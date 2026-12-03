@@ -715,6 +715,95 @@ test "cabi: NIT -- tree_key Tab on an empty focus ring reports consumed=0" {
     try testing.expectEqual(@as(u8, 0), consumed);
 }
 
+test "cabi: prism_tree_key routes an arrow through the control first, then the ring (01M8Y1HC6)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const KS = prism.KeySentinel;
+    const a = generated.prism_button_new(t, "A", 1).?;
+    const ptrs = [_]?[*]const u8{ "r0", "r1" };
+    const lens = [_]usize{ 2, 2 };
+    const list = generated.prism_list_new(t, &ptrs, &lens, 2).?;
+    const b = generated.prism_button_new(t, "B", 1).?;
+    const field = generated.prism_textinput_new(t).?;
+    var items = [_]?*PrismControl{ a, list, b, field };
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 4));
+    const ca = cabi.nodeOf(a).?.control();
+    const cl = cabi.nodeOf(list).?.control();
+    const cb = cabi.nodeOf(b).?.control();
+    const cf = cabi.nodeOf(field).?.control();
+    var consumed: u8 = 0;
+
+    // A Button declines every arrow: Down moves focus to the List, and says so.
+    try testing.expect(ca.focused);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, KS.down, &consumed));
+    try testing.expectEqual(@as(u8, 1), consumed);
+    try testing.expect(cl.focused and !ca.focused);
+    // The List keeps Down (cursor 0 -> 1), and at its last row keeps it still: focus stays.
+    consumed = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, KS.down, &consumed));
+    try testing.expectEqual(@as(u8, 1), consumed);
+    try testing.expect(cl.focused);
+    consumed = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, KS.down, &consumed));
+    try testing.expectEqual(@as(u8, 1), consumed);
+    try testing.expect(cl.focused); // the edge keeps the arrow
+    // The List declines Right, so the ring moves forward to B; Up from B walks back to the List.
+    consumed = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, KS.right, &consumed));
+    try testing.expectEqual(@as(u8, 1), consumed);
+    try testing.expect(cb.focused);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, KS.up, &consumed));
+    try testing.expect(cl.focused);
+    // A single-line TextInput keeps Left at the caret's edge (focus stays) and declines Up (the ring moves).
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, KS.right, &consumed)); // List -> B
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, KS.right, &consumed)); // B -> field
+    try testing.expect(cf.focused);
+    consumed = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, KS.left, &consumed));
+    try testing.expectEqual(@as(u8, 1), consumed);
+    try testing.expect(cf.focused);
+    consumed = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, KS.up, &consumed));
+    try testing.expectEqual(@as(u8, 1), consumed);
+    try testing.expect(cb.focused);
+}
+
+test "cabi: prism_tree_key answers 0 for an arrow on an empty ring (nothing to move focus to)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    var consumed: u8 = 1;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, prism.KeySentinel.down, &consumed));
+    try testing.expectEqual(@as(u8, 0), consumed);
+}
+
+test "cabi: prism_tree_run hands PrismRunOptions.raw_arrows to the loop through the tree (01M8Y1HC6)" {
+    if (@import("builtin").target.os.tag == .windows) return; // native mode is reachable there
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const tb = generated.prism_textblock_new(t, "x", 1).?;
+    var opts = cabi.PrismRunOptions{
+        .struct_size = @sizeOf(cabi.PrismRunOptions),
+        .mode = 2, // native: refused as UNSUPPORTED off Windows, after the options were read
+        .width = 10,
+        .height = 10,
+        .raw_arrows = 1,
+        .quit_keys_ptr = null,
+        .quit_keys_len = 0,
+        .title_ptr = null,
+        .title_len = 0,
+        .on_tick = null,
+        .tick_user = null,
+    };
+    try testing.expectEqual(cabi.PRISM_ERR_UNSUPPORTED, cabi.prism_tree_run(t, tb, &opts));
+    try testing.expect(tree.raw_arrows);
+    opts.raw_arrows = 0;
+    try testing.expectEqual(cabi.PRISM_ERR_UNSUPPORTED, cabi.prism_tree_run(t, tb, &opts));
+    try testing.expect(!tree.raw_arrows);
+}
+
 test "cabi: frame reports painted=0 on an already-clean tree (second frame, nothing changed)" {
     var tree = newTestTree();
     defer tree.deinit();

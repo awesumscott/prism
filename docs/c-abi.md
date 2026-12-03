@@ -1218,6 +1218,14 @@ button's edges (a WinForms host has `MouseDown`/`MouseUp` and `ContextMenu` even
 gesture is one request. It is a tree setting, held across every later `prism_tree_layout_px` and settable before the
 first, so a host sets it once. `PRISM_ERR_NULL` for a NULL tree. C#: `PrismTree.SetContextSynthesis(bool)`.
 
+`PRISM_ABI_MINOR` 8 → 9, a behavior change with no new symbol (the 5 → 6 precedent; 01M8Y1HC6): `prism_tree_key` routes
+an arrow through `FocusRing.handleArrow`. The focused control's `on_key` is offered it and its answer is the claim; a
+declined arrow is kept by a text control (Left/Right, and Up/Down when multi-line), else it moves focus (Up/Left back,
+Down/Right forward), and `*consumed` is 1 for all three, 0 only on an empty ring. It used to answer 0 for an arrow
+nobody took and never moved focus. `prism_tree_run`'s `PrismRunOptions.raw_arrows` is passed to the loop's
+`raw_arrows` ("an arrow never moves focus"); the hook that offered the arrow to the control is gone, so it is offered once,
+and a declined arrow no longer moves focus under it.
+
 C#: `TableView.Context` (`row` an `int?`, null for `PRISM_ROW_NONE`), beside `ContextMenu.Open(x, y)`;
 `Prism.Sample`'s row menu is a "Copy ID" row calling `PrismTree.SetClipboardText` (§9g). Pinned by `cabi_test.zig`
 and `Prism.Tests`.

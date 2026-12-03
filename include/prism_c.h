@@ -290,7 +290,15 @@ uint32_t prism_abi_version(void);
                                 depth) -- and TreeView's depth parse tightened to the strict §3a rule (a
                                 behavior change a caller could observe): one bump, both changes (01M28J4MT,
                                 01M28K41M). */
-#define PRISM_ABI_MINOR 8u  /* major 4: (8, this bump) prism_tree_set_context_synthesis(t, on) -- whether the
+#define PRISM_ABI_MINOR 9u  /* major 4: (9, this bump) a BEHAVIOR change, no new symbol -- prism_tree_key routes an arrow
+                                through FocusRing.handleArrow: offered to the focused control's on_key (its answer
+                                is the claim), kept by a text control (Left/Right; Up/Down when multi-line), else it
+                                moves focus; consumed = 1 for each of those. It answered 0 for an arrow no control
+                                took and never moved focus. prism_tree_run no longer offers a declined arrow to the
+                                control twice, and PrismRunOptions.raw_arrows = 1 now means exactly "an arrow never
+                                moves focus" (a declined arrow no longer does). A caller that read consumed = 0 as
+                                "an arrow nobody wanted" sees 1. An ABI-4.8 caller links and runs unchanged.
+                                (8) prism_tree_set_context_synthesis(t, on) -- whether the
                                 pixel seam's router makes the context request from the secondary button (c-abi.md
                                 §9h), so a host that sends PRISM_POINTER_KIND_CONTEXT and the secondary button's
                                 edges makes one request per gesture. One new symbol, nothing existing touched, so an
@@ -1003,8 +1011,12 @@ int32_t prism_tree_row_text(PrismTree* t, uint16_t y, uint8_t* buf, size_t cap, 
 int32_t prism_tree_set_focus(PrismTree* t, PrismControl* const* controls, size_t n);
 /* Route one key (<= 0x1FFFFF, else PRISM_ERR_ARG) through the FocusRing exactly as the terminal loop
  * would: Tab/Shift-Tab cycle (consumed = 0 on an EMPTY ring — nothing to move focus to); every other key
- * goes to the focused control's on_key (arrows are NOT remapped here — that is a backend policy).
- * *out_consumed = 1 if something took it. */
+ * goes to the focused control's on_key. An ARROW (Up/Down/Left/Right) is offered to the focused control
+ * first and what its on_key returns is the claim; an arrow it declines is still kept by a text control
+ * (Left/Right, and Up/Down when multi-line: a caret at its edge stays in its field), and otherwise moves
+ * focus (Up/Left back, Down/Right forward). So *out_consumed = 1 for a claimed arrow, a kept caret edge
+ * and a focus move; 0 only on an empty ring. prism_tree_run's raw_arrows is a run option (an arrow never
+ * moves focus) and this call has no such mode. *out_consumed = 1 if something took it. */
 int32_t prism_tree_key(PrismTree* t, uint32_t key, uint8_t* out_consumed);
 /* The cap-gated semantic projection of `root` for a viewer holding `caps`, serialized through
  * SemanticWire into buf (byte 0 = PRISM_SEM_FLAG_* bits; at most PRISM_SEMANTIC_MAX_EVENTS events).

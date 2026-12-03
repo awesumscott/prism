@@ -290,7 +290,15 @@ uint32_t prism_abi_version(void);
                                 depth) -- and TreeView's depth parse tightened to the strict §3a rule (a
                                 behavior change a caller could observe): one bump, both changes (01M28J4MT,
                                 01M28K41M). */
-#define PRISM_ABI_MINOR 8u  /* major 4: (8, this bump) prism_tree_set_context_synthesis(t, on) -- whether the
+#define PRISM_ABI_MINOR 9u  /* major 4: (9, this bump) a BEHAVIOR change, no new symbol -- prism_tree_key routes an arrow
+                                through FocusRing.handleArrow: offered to the focused control's on_key (its answer
+                                is the claim), kept by a text control (Left/Right; Up/Down when multi-line), else it
+                                moves focus; consumed = 1 for each of those. It answered 0 for an arrow no control
+                                took and never moved focus. prism_tree_run no longer offers a declined arrow to the
+                                control twice, and PrismRunOptions.raw_arrows = 1 now means exactly "an arrow never
+                                moves focus" (a declined arrow no longer does). A caller that read consumed = 0 as
+                                "an arrow nobody wanted" sees 1. An ABI-4.8 caller links and runs unchanged.
+                                (8) prism_tree_set_context_synthesis(t, on) -- whether the
                                 pixel seam's router makes the context request from the secondary button (c-abi.md
                                 §9h), so a host that sends PRISM_POINTER_KIND_CONTEXT and the secondary button's
                                 edges makes one request per gesture. One new symbol, nothing existing touched, so an

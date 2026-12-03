@@ -171,8 +171,7 @@ pub const Options = struct {
     on_tick: ?*const fn (ctx: ?*anyopaque, tick: prism.Tick) void = null,
     tick_ctx: ?*anyopaque = null,
     /// Host-first key hook for `terminal` mode, forwarded verbatim to `terminal.RunOptions.on_key`/
-    /// `key_ctx` (the C ABI's `raw_arrows` rides this — cabi.zig installs its own hook here). `null`
-    /// (default) = unchanged historical routing. Ignored by every other mode.
+    /// `key_ctx`. `null` (default) = unchanged historical routing. Ignored by every other mode.
     on_key: ?*const fn (ctx: ?*anyopaque, key: u21) bool = null,
     key_ctx: ?*anyopaque = null,
     /// Host-first physical key-edge hook for the pixel hosts: `PixelSession.Config.on_key_edge` /
@@ -197,6 +196,9 @@ pub const Options = struct {
     /// `prism.Repl.onKey` intercepting 0xF002/0xF003 for command-history recall — gets to (prismsh-TUI,
     /// 01M0TMZ71). Ignored on every hosted target and outside `.terminal` mode.
     enix_raw_arrows: bool = false,
+    /// Hosted `.terminal` mode only: `terminal.RunOptions.raw_arrows` (an arrow never moves focus), the
+    /// hosted twin of `enix_raw_arrows`; the C ABI's `PrismRunOptions.raw_arrows` rides it.
+    raw_arrows: bool = false,
     /// Extra raw bytes that quit the loop, forwarded to the HOSTED `.terminal` arm's
     /// `terminal.RunOptions.quit_keys` (`prism_terminal.runOpts`). A lone Escape quits on BOTH arms
     /// UNLESS the focused control (or `on_key`) claims it — never unconditionally (01M0VHVAX: this
@@ -331,6 +333,7 @@ pub fn runRoot(alloc: std.mem.Allocator, root: *prism.Control, opts: Options) !v
                     .quit_keys = opts.quit_keys, // RISK-1: forwarded, not silently defaulted — see Options.quit_keys
                     .on_key = opts.on_key,
                     .key_ctx = opts.key_ctx,
+                    .raw_arrows = opts.raw_arrows,
                     .quit_requested = opts.quit_requested,
                     .ring = opts.ring, // BUG-2/BUG-5: share the caller's ring when given one
                     .overlay = opts.overlay, // 01M28K3PP: composite + route keys through the overlay stack
