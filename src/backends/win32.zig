@@ -2145,7 +2145,12 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             if (windowFromHwnd(hwnd)) |w| {
                 w.releaseKeys();
                 w.releasePointers();
+                w.invalidateIslands(); // the islands' focus cues follow whether this window holds the keyboard
             }
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        },
+        WM_SETFOCUS, WM_ACTIVATE => {
+            if (windowFromHwnd(hwnd)) |w| w.invalidateIslands();
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
         WM_KEYDOWN => {
@@ -2699,6 +2704,9 @@ fn paintOwnerDraw(hwnd: HWND, hdc: HDC, control: *prism.Control) void {
 
     var surface = prism.Surface.init(alloc, grid.w, grid.h) catch return;
     defer surface.deinit(alloc);
+    // An island never takes the OS keyboard itself: its keys arrive at the top-level window's own key path, so a focus cue is lit exactly
+    // while that window holds the keyboard (not while another window is active, nor while a native child, an EDIT or the sash, holds it).
+    if (ownerDrawDataFrom(hwnd)) |d| surface.host_focused = (GetFocus() == d.window.hwnd);
 
     // The control's OWN cell render, laid out in island cells; its host-pixel slot survives the paint.
     coords.renderIsland(control, grid, &surface);
@@ -4473,6 +4481,13 @@ pub const Window = struct {
         const consumed = self.key_edges.route(self.overlay, null, self.focus_ring, keys.edge(d, currentMods()));
         if (consumed) self.afterKey();
         return consumed;
+    }
+
+    /// Repaint every owner-draw island: its `Surface.host_focused` (`paintOwnerDraw`) changed with the keyboard or the activation.
+    fn invalidateIslands(self: *Window) void {
+        for (self.widgets[0..self.n_widgets]) |e| if (e.owner_draw) {
+            _ = InvalidateRect(e.hwnd, null, 1);
+        };
     }
 
     /// Synthetic ups to every consumer still holding a key (WM_KILLFOCUS).
@@ -6649,6 +6664,65 @@ test "the Menu key on a TableView inside an owner-draw island: the request names
     try testing.expectEqual(@as(?prism.DataRow, .at(2)), g_ctx_row);
     try testing.expectEqual(@as(u16, @intCast(row_rect.x)), g_ctx_x);
     try testing.expectEqual(@as(u16, @intCast(row_rect.y + row_rect.h)), g_ctx_y);
+}
+
+extern "user32" fn GetUpdateRect(HWND, ?*RECT, BOOL) callconv(.winapi) BOOL;
+extern "user32" fn ValidateRect(HWND, ?*const RECT) callconv(.winapi) BOOL;
+
+test "island focus cue: a focused TableView in a Card island shows its cue only while the top-level window holds the keyboard; focus moving to a native EDIT repaints it (01M8Y4A1D)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var tv = try prism.TableView.init(arena.allocator(), &verify_ctx_cols, &verify_ctx_rows);
+    var card = prism.Card.init("rows", &tv.control);
+    var ti = prism.TextInput.init();
+    var kids = [_]*prism.Control{ &ti.control, &card.control };
+    var stack = prism.StackPanel.init(&kids);
+    var w = try Window.open("verify island host_focused", 500, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&stack.control);
+    const isl = vOwnerDraw(&w) orelse return error.NoIsland;
+    try testing.expect(isl.control == &card.control);
+    const edit = vWidget(&w, .edit);
+    try testing.expect(edit != null);
+    const ring_items = [_]*prism.Control{&tv.control};
+    var ring = prism.FocusRing.init(&ring_items);
+    w.setFocusRing(&ring);
+    tv.setRowCursor(.at(1));
+    w.sync();
+    try testing.expect(tv.control.focused); // the ring owns the table: only the host's keyboard differs below
+
+    // Keys reach the ring: the top-level window holds the keyboard.
+    _ = SetFocus(w.hwnd);
+    vPump(30);
+    try testing.expect(GetFocus() == w.hwnd);
+    var pw: i32 = 0;
+    var ph: i32 = 0;
+    const keys_here = try vPrintClient(testing.allocator, isl.hwnd, isl.control, &pw, &ph);
+    defer testing.allocator.free(keys_here);
+
+    // A native EDIT holds it: keys go to the EDIT, so the island's cue must be gone. The move itself must queue the island's repaint.
+    _ = ValidateRect(isl.hwnd, null);
+    try testing.expect(GetUpdateRect(isl.hwnd, null, 0) == 0);
+    _ = SetFocus(edit);
+    try testing.expect(GetFocus() == edit);
+    try testing.expect(GetUpdateRect(isl.hwnd, null, 0) != 0); // WM_KILLFOCUS on the top level invalidated the islands
+    var pw2: i32 = 0;
+    var ph2: i32 = 0;
+    const keys_elsewhere = try vPrintClient(testing.allocator, isl.hwnd, isl.control, &pw2, &ph2);
+    defer testing.allocator.free(keys_elsewhere);
+    try testing.expectEqual(keys_here.len, keys_elsewhere.len);
+    try testing.expect(!std.mem.eql(u32, keys_here, keys_elsewhere));
+
+    // And back: the keyboard returns to the window, the cue returns with the same pixels, and the repaint is queued again.
+    _ = ValidateRect(isl.hwnd, null);
+    _ = SetFocus(w.hwnd);
+    try testing.expect(GetUpdateRect(isl.hwnd, null, 0) != 0);
+    const back = try vPrintClient(testing.allocator, isl.hwnd, isl.control, &pw, &ph);
+    defer testing.allocator.free(back);
+    try testing.expect(std.mem.eql(u32, keys_here, back));
 }
 
 // ── in-process checklist (01M8XMD25): the real-Windows items of 01M8QEP4K that need no pointer and no foreground ──
