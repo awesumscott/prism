@@ -27,8 +27,8 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 - **Kept, deprecated**: `addWin32ResourceFile` (`build.zig`, two call sites) is deprecated in 0.17.1 and moves to the
   `codeberg.org/ziglang/rc` package; that package has only a `main` line tracking Zig master (0.18-dev) and would be prism's first
   dependency, so the call stays for 0.17 pending an owner decision.
-- **Verified**: every gate leg PASS on 0.17.1 (host incl. cabi-check, windows cross, wasm32, web, web-test, cite); the unit tests count
-  matches 0.16 (2101/2101); the C# binding tests and web-shot pass. A 0.17 `zig build test` prints a `failed command: ... gen-cabi check`
+- **Verified**: every gate leg PASS on 0.17.1 (host incl. cabi-check, windows cross, wasm32, web, web-test, cite); the host unit tests pass (2063/2063 on an uncached run)
+  the C# binding tests (89/89) and web-shot passed in 01M8X7WWV. A 0.17 `zig build test` prints a `failed command: ... gen-cabi check`
   line after a passing `cabi-check` on an uncached run; the exit code is 0.
 - **Known-regression watchlist exposure** (all open after 0.17.1): #36269 (SafeAllocator/SmpAllocator lock spin) reaches the tests
   through `std.testing.allocator`, now a `SafeAllocator`; no gate run has hung. #36375 (ReleaseFast vector-code performance, loop
