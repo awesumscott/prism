@@ -1,6 +1,6 @@
 #!/bin/sh
 # package-check.sh -- prism as its consumers get it: the working tree's tracked and new files, packed and fetched by
-# URL (file://) into a throwaway consumer, whose `zig build` then (1) configures prism's build.zig as a fetched
+# URL (file://) into a throwaway consumer under .zig-cache, whose `zig build` then (1) configures prism's build.zig as a fetched
 # package, which keeps only `.paths` (trk-gui's shape: `prism` and `prism_app` from the dependency), and (2) compiles
 # `src/backends/run_app.zig` for a freestanding target in a module of the consumer's own with `prism` as its one import
 # (Enix's shape). Exit 0 when both build. The package lands in the global cache under its own content hash, so the
@@ -8,7 +8,7 @@
 set -u
 ZIG=${ZIG:-zig}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/prism-package-check.XXXXXX") || exit 2
+mkdir -p "$ROOT/.zig-cache" && WORK=$(mktemp -d "$ROOT/.zig-cache/package-check.XXXXXX") || exit 2 # not /tmp: the consumer compiles (README)
 trap 'rm -rf "$WORK"' EXIT
 
 (cd "$ROOT" && git ls-files -z --cached --others --exclude-standard) |
