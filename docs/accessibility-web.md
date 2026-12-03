@@ -144,6 +144,7 @@ DOM focus follows it.**
 | `listitem` | by its parent: `option`, `treeitem`, `row` (a `grid`'s) or `listitem`, with `aria-selected` where the role takes it |
 | `menuitem` | `menuitem` under a `menu`, else `button` |
 | a `field` of kind `edit` in a `row` | `gridcell`, named by the column, its text the cell's value (a table cell is read-only; ARIA wants a cell inside a row) |
+| any other child of a `row` (a control column's `button`) | its own element inside a `gridcell` wrapper that carries the box; the element keeps its role, name, click and focus |
 | `disabled`, `checked`, `selected` | `aria-disabled`, `aria-checked`, `aria-selected` |
 | typed value | `aria-valuetext` (a date as ISO 8601, an index as "n of m" with its label) |
 
