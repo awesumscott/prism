@@ -477,8 +477,12 @@ export function createMirror(env) {
   let sx = 1;
   let sy = 1;
   let placed = "";
-  let focused = null; // the entry of the ring member the module says holds focus
+  let focused = null; // the entry of the node the module says holds focus
   let textNode = null; // the focused node that takes text, if any
+  // Whether `focused`/`textNode` came from a ring member. A ring member outranks any other focused node: a TableView's
+  // cursor cell carries `focused` whether or not the table holds focus. A node off the ring holds focus only when no
+  // ring member does (a menu row: with a menu open the keyboard is the overlay's and the ring's focus is not emitted).
+  let focusFromRing = false;
   const me = { root, syncing: false };
 
   const entryOf = (el) => {
@@ -618,7 +622,12 @@ export function createMirror(env) {
       if (old) { old.el.remove(); byEl.delete(old.el); }
       en.node = n;
       const org = write(en, n, spec, origin);
-      if (n.state.focused && !n.tomb) {
+      if (n.state.focused && !n.tomb && (n.ring || !focusFromRing)) {
+        if (n.ring && !focusFromRing) {
+          focusFromRing = true;
+          focused = null;
+          textNode = null;
+        }
         if (n.text) textNode = n;
         else focused = en;
       }
@@ -638,6 +647,7 @@ export function createMirror(env) {
       seen.clear();
       focused = null;
       textNode = null;
+      focusFromRing = false;
       place(root, m.roots, null, { x: 0, y: 0 });
       for (const [k, en] of entries) {
         if (seen.has(k)) continue;

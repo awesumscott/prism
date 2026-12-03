@@ -1312,6 +1312,29 @@ await test("mirror diff: a click is act(toggle) when the node offers it, else in
   } finally { r.restore(); }
 });
 
+await test("mirror diff: DOM focus goes to the focused ring member over a later focused cell; with no ring member focused, a focused menu row takes it", async () => {
+  const r = diffRig();
+  try {
+    const focusedState = { focused: true, disabled: false, checked: false, selected: false };
+    // A TableView's cursor cell (a control-column button) carries `focused` whether or not the table holds focus.
+    const cell = r.node(12, "button", "Open", [], { state: focusedState });
+    r.show([r.node(1, "group", "g", [
+      r.node(2, "button", "Save", [], { ring: true, state: focusedState }),
+      r.node(10, "field", "", [r.node(11, "listitem", "row", [cell])], { kind: "table", ring: true }),
+    ])]);
+    const save = r.mirror.root.children[0].children[0];
+    assert.equal(r.mirror.focusTarget(), save, "the ring's focused member, not the table's cursor cell after it");
+    // A menu open: the keyboard belongs to the overlay, so only its row is focused (no ring member in it).
+    r.show([
+      r.node(1, "group", "g", [r.node(2, "button", "Save", [], { ring: true })]),
+      r.node(20, "group", "", [r.node(21, "menuitem", "Copy ID", [], { state: focusedState })], { layer: true }),
+    ]);
+    const row = r.mirror.root.children[1].children[0];
+    assert.equal(r.mirror.focusTarget(), row, "a focused menu row takes DOM focus");
+    assert.equal(row.attrs.tabindex, "-1");
+  } finally { r.restore(); }
+});
+
 await test("ABI refusal: a module reporting version+1 is rejected; version itself is accepted", async () => {
   assert.equal(ABI_VERSION, 6);
   await assert.rejects(instantiate(stubModule(ABI_VERSION - 1)), /ABI version 5/, "a version-5 module (no context kind) is refused");
