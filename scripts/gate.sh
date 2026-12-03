@@ -1,8 +1,8 @@
 #!/bin/sh
 # gate.sh -- prism's gate: the host unit tests (cabi-check included), the x86_64-windows-gnu cross-build, the
 # wasm32-freestanding library check, the browser host build (web_demo for both wasm targets + the prism_web
-# compile-fail probes), the browser host's page half (the Node harness over both built wasm tags; needs `node`)
-# and the doc citation check, each leg a PASS/FAIL line; exit 0 only when every leg passes.
+# compile-fail probes), the browser host's page half (the Node harness over both built wasm tags; needs `node`),
+# the doc citation check and a zig fmt --check over the formatted tree, each leg a PASS/FAIL line; exit 0 only when every leg passes.
 # Caches are Zig's defaults unless ZIG_LOCAL_CACHE_DIR / ZIG_GLOBAL_CACHE_DIR are set by the caller.
 set -u
 ZIG=${ZIG:-zig}
@@ -83,6 +83,17 @@ if [ "$rc" -eq 0 ]; then
 else
     echo "FAIL gate cite: scripts/doc-cite-check.sh exit $rc"
     cat "$LOGDIR/cite.log"
+    fail=$((fail + 1))
+fi
+
+"$ZIG" fmt --check src build.zig examples tools probes >"$LOGDIR/fmt.log" 2>&1
+rc=$?
+if [ "$rc" -eq 0 ]; then
+    echo "PASS gate fmt: zig fmt --check clean over src, build.zig, examples, tools, probes"
+    pass=$((pass + 1))
+else
+    echo "FAIL gate fmt: zig fmt --check exit $rc; unformatted files (run zig fmt on them):"
+    cat "$LOGDIR/fmt.log"
     fail=$((fail + 1))
 fi
 

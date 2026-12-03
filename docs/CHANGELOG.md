@@ -9,6 +9,7 @@ Enix's `semantic-ui.md`. The Enix-side *adoption* of prism (DM4 M0: the `prismde
 the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-12-03
+- **`scripts/gate.sh` gained a `fmt` leg** (01M8WC0MF): `zig fmt --check` over `src`, `build.zig`, `examples`, `tools` and `probes`, listing the unformatted files on failure. A mis-spaced `const` that every other leg passed (win32.zig, 1342074) now reds the gate. The tree was already clean after the 0.17.1 `zig fmt`. Sabotaged (one mis-formatted line in `src/core/time.zig`): FAIL naming the file; reverted.
 - **Zig 0.16 -> 0.17.1** (01M8R43NS), so prism can depend on wgz and share the ecosystem's toolchain. `minimum_zig_version` is `0.17.1`
   (0.17.0 had #37006). Source renames: `std.mem.indexOf*` -> `find*`, `fmt.allocPrint`/`bufPrint` -> `Allocator.print`/`mem.print`,
   `copyForwards`/`copyBackwards` -> `@memmove`, `builtin.os`/`cpu`/`abi` -> `builtin.target.*`, `@intFromEnum`/`@enumFromInt` ->
