@@ -106,8 +106,9 @@ top level, so the two focus authorities partition rather than fight. `Window.on_
 timer before the dirty-control push) is the native analog of `prism_terminal`'s `RunOptions.on_tick` — the
 periodic app pump a networked program needs; `runApp` forwards both focus and tick into the `native` arm.
 The cross-build proves ABI/link correctness only, never that a widget renders or behaves; that is proved
-on a real Windows host — `build-win32-verify`'s headless probe runs there, and the backend runs in real
-Windows sessions. A constant no run exercises is marked CHECKED (header cross-reference), never VERIFIED.
+on a real Windows host — `build-win32-verify`'s headless probe runs there (it drives the OS menu, sash, status
+bar, edits, lists, scroll host and shells by sent and posted messages, never input or the foreground), and the
+backend runs in real Windows sessions. A constant no run exercises is marked CHECKED (header cross-reference), never VERIFIED.
 AppKit/GTK remain unexplored. The analysis below is the timeless why-it's-a-separate-framework record. This reuses prism's **layout arithmetic** and **semantic/cap
 model** — and almost nothing else. It is honest to call it *a separate per-toolkit host*, not a backend.
 
@@ -165,7 +166,8 @@ with the popup seam wired routes every key to a completion popup nobody can see.
   an owner-draw composite's subtree lays out in island-local cells at (0,0), while the composite's own rect
   stays its slot in window pixels. `win32_coords.zig` names each space in the types, so a point in one
   cannot reach a hit test in another. A control inside a composite that anchors an entry to its own rect —
-  the Repl — yields a rect in island cells.
+  the Repl — yields a rect in island cells, so `routeKey` runs the focused island's key handler inside
+  `win32_coords.inIslandScope` (outside it the composite's rect is its pixel slot).
 - Native has no host-testable gate beyond the cross-build, so logic that can live in model code should.
 
 **Chosen shape: the native host reconciles the overlay into owned native surfaces, one per entry, each

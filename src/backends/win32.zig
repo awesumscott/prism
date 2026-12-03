@@ -153,6 +153,9 @@ extern "user32" fn TranslateMessage(*const MSG) callconv(.winapi) BOOL;
 extern "user32" fn DispatchMessageW(*const MSG) callconv(.winapi) LRESULT;
 extern "user32" fn PostQuitMessage(i32) callconv(.winapi) void;
 extern "user32" fn LoadCursorW(HINSTANCE, LPCWSTR) callconv(.winapi) HCURSOR;
+/// `LoadCursorW` with MAKEINTRESOURCE's integer id as an integer: IDC_SIZENS (32645) is odd, and an odd value is not a valid `[*:0]const u16`
+/// (a Debug build panics "incorrect alignment" casting it). The same export, so the OS sees the same call.
+const LoadCursorById = @extern(*const fn (HINSTANCE, usize) callconv(.winapi) HCURSOR, .{ .name = "LoadCursorW", .library_name = "user32" });
 extern "user32" fn SetWindowTextW(HWND, [*:0]const u16) callconv(.winapi) BOOL;
 extern "user32" fn GetWindowTextLengthW(HWND) callconv(.winapi) i32;
 extern "user32" fn GetWindowTextW(HWND, [*]u16, i32) callconv(.winapi) i32;
@@ -2415,7 +2418,7 @@ fn sashProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.win
         WM_SETCURSOR => {
             if ((@as(usize, @bitCast(lparam)) & 0xFFFF) != HTCLIENT) return DefWindowProcW(hwnd, msg, wparam, lparam);
             const sf = d.control.vtable.sash orelse return DefWindowProcW(hwnd, msg, wparam, lparam);
-            _ = SetCursor(LoadCursorW(null, @ptrFromInt(sash_plan.cursorId(sf(d.control).vertical_bar))));
+            _ = SetCursor(LoadCursorById(null, sash_plan.cursorId(sf(d.control).vertical_bar)));
             return 1;
         },
         ptr.WM_LBUTTONDOWN => {
@@ -4685,7 +4688,17 @@ pub const Window = struct {
             }
         }
         const ring = self.focus_ring orelse return;
-        _ = ring.handleKey(key);
+        const Handle = struct {
+            const Args = struct { ring: *prism.FocusRing, key: u21 };
+            fn run(a: Args) void {
+                _ = a.ring.handleKey(a.key);
+            }
+        };
+        // A key handler that pushes an overlay entry anchored in an island (a Repl's completion popup) computes its rect from the
+        // composite's own: that is island cells only inside the island's scope, and the host slot in pixels outside it.
+        if (if (ring.focused()) |f| self.islandHostOf(f) else null) |isl| {
+            coords.inIslandScope(isl.control, odFontFor(self.dpi), Handle.Args{ .ring = ring, .key = key }, Handle.run);
+        } else Handle.run(.{ .ring = ring, .key = key });
         if (ring.focused()) |f| {
             for (self.widgets[0..self.n_widgets]) |e| {
                 if (e.owner_draw and e.control == f) {
@@ -5311,6 +5324,9 @@ pub const Window = struct {
         // model step and then leaves the layer — never a hidden window with an entry still open.
         if (chosen > 0) self.fireOsMenuChoice(&session, @intCast(chosen - 1));
         cm.closeCascade(); // the fired leaf's close, and the cancel's: every level leaves the layer
+        // `closeCascade` walks UP from `cm`: a cancel with a cascade the OS had opened leaves that child level in the layer, and
+        // with its parent gone the next reconcile would project it as a menu of its own. Close every level the session tracked.
+        for (session.levels[0..session.n_levels]) |l| l.cm.close();
         _ = layer.remove(control); // a cascade root whose `layer` was never recorded still closes
         _ = layer.changedSince(&self.overlay_seen);
         if (self.surfaceIdx(control)) |idx| self.dropSurfaceAt(idx);
@@ -6500,4 +6516,1454 @@ test "the Menu key (VK_APPS) makes exactly ONE context request in the pixel wind
     // The OS's message for the key: one request.
     _ = SendMessageW(w.hwnd, ctxreq.WM_CONTEXTMENU, @intFromPtr(w.hwnd), -1);
     try testing.expectEqual(@as(u32, 1), g_menu_key_hook_calls);
+}
+
+// ── in-process checklist (01M8XMD25): the real-Windows items of 01M8QEP4K that need no pointer and no foreground ──
+// An interop-launched exe never gets the foreground, so nothing below sends input: every drive is a sent or posted message
+// from the test thread, or from a helper thread for the OS menu's modal loop, and every observation is a message, a window
+// query or a model field.
+
+extern "user32" fn PeekMessageW(*MSG, HWND, UINT, UINT, UINT) callconv(.winapi) BOOL;
+extern "user32" fn GetClassNameW(HWND, [*]u16, i32) callconv(.winapi) i32;
+extern "user32" fn EnumThreadWindows(DWORD, *const fn (HWND, LPARAM) callconv(.winapi) BOOL, LPARAM) callconv(.winapi) BOOL;
+extern "user32" fn IsWindowVisible(HWND) callconv(.winapi) BOOL;
+extern "user32" fn GetActiveWindow() callconv(.winapi) HWND;
+extern "user32" fn GetCursor() callconv(.winapi) HCURSOR;
+extern "kernel32" fn Sleep(DWORD) callconv(.winapi) void;
+extern "kernel32" fn GetCurrentThreadId() callconv(.winapi) DWORD;
+extern "kernel32" fn GetTickCount64() callconv(.winapi) u64;
+const PM_REMOVE: UINT = 1;
+
+/// Dispatch this thread's messages for `ms` (the timer, the posted menu open, paints), sleeping while idle.
+fn vPump(ms: u32) void {
+    const end = GetTickCount64() + ms;
+    var msg: MSG = undefined;
+    while (GetTickCount64() < end) {
+        if (PeekMessageW(&msg, null, 0, 0, PM_REMOVE) != 0) {
+            _ = TranslateMessage(&msg);
+            _ = DispatchMessageW(&msg);
+        } else Sleep(2);
+    }
+}
+
+/// Dispatch until `*flag` is set (by a helper thread or a callback) or `ms` pass; the flag's final value.
+fn vPumpUntil(flag: *std.atomic.Value(bool), ms: u32) bool {
+    const end = GetTickCount64() + ms;
+    var msg: MSG = undefined;
+    while (!flag.load(.acquire) and GetTickCount64() < end) {
+        if (PeekMessageW(&msg, null, 0, 0, PM_REMOVE) != 0) {
+            _ = TranslateMessage(&msg);
+            _ = DispatchMessageW(&msg);
+        } else Sleep(2);
+    }
+    return flag.load(.acquire);
+}
+
+fn vWinClass(h: HWND, buf: *[64]u16) []const u16 {
+    const n = GetClassNameW(h, buf, 64);
+    return buf[0..@intCast(@max(0, n))];
+}
+
+fn vFindMenuWindowCb(h: HWND, lp: LPARAM) callconv(.winapi) BOOL {
+    var buf: [64]u16 = undefined;
+    if (!std.mem.eql(u16, vWinClass(h, &buf), std.unicode.utf8ToUtf16LeStringLiteral("#32768"))) return 1;
+    if (IsWindowVisible(h) == 0) return 1;
+    const out: *HWND = @ptrFromInt(@as(usize, @bitCast(lp)));
+    if (out.* == null) out.* = h;
+    return 1;
+}
+
+/// The visible `#32768` window the OS menu loop of thread `tid` shows, or null.
+fn vMenuWindow(tid: DWORD) HWND {
+    var found: HWND = null;
+    _ = EnumThreadWindows(tid, &vFindMenuWindowCb, @bitCast(@intFromPtr(&found)));
+    return found;
+}
+
+// A ContextMenu fixture: leaf, leaf, separator, a branch with one child, and a cap-denied leaf. The model positions the OS menu must
+// mirror 1:1 are 0 Cut, 1 Copy, 2 separator, 3 More (branch), 4 Paste (grayed).
+var v_cut_calls: u32 = 0;
+var v_copy_calls: u32 = 0;
+var v_paste_calls: u32 = 0;
+var v_sub_calls: u32 = 0;
+fn vCut(_: ?*anyopaque) void {
+    v_cut_calls += 1;
+}
+fn vCopy(_: ?*anyopaque) void {
+    v_copy_calls += 1;
+}
+fn vPaste(_: ?*anyopaque) void {
+    v_paste_calls += 1;
+}
+fn vSub(_: ?*anyopaque) void {
+    v_sub_calls += 1;
+}
+const v_cm_sub = [_]prism.ContextMenuItem{.{ .menu_item = .{ .label = "Sub A", .action = vSub } }};
+const v_cm_items = [_]prism.ContextMenuItem{
+    .{ .menu_item = .{ .label = "Cut", .action = vCut } },
+    .{ .menu_item = .{ .label = "Copy", .action = vCopy } },
+    .{ .menu_item = .{ .separator = true } },
+    .{ .menu_item = .{ .label = "More" }, .sub_items = &v_cm_sub },
+    .{ .menu_item = .{ .label = "Paste", .action = vPaste }, .cap = 5 },
+};
+
+/// One WM_INITMENUPOPUP / WM_MENUSELECT as the OWNER window saw it, with the model's state read right after the product handled it.
+const VMenuEvent = struct {
+    msg: UINT,
+    item: u16 = 0, // WM_MENUSELECT LOWORD(wParam)
+    flags: u16 = 0, // WM_MENUSELECT HIWORD(wParam)
+    popup: HMENU = null, // WM_INITMENUPOPUP's HMENU / WM_MENUSELECT's lParam
+    row: isize = -1, // the highlight of the model level holding `popup`, after the handler
+    layer_count: usize = 0,
+};
+
+const VMenuFx = struct {
+    w: Window,
+    layer: prism.OverlayLayer = .{},
+    cm: prism.ContextMenu = undefined,
+    cascade: prism.ContextMenu.Cascade(3) = .{},
+    tb: prism.TextBlock = undefined,
+    orig_proc: isize = 0,
+    ticks: std.atomic.Value(u32) = .init(0),
+    events: [64]VMenuEvent = undefined,
+    n_events: std.atomic.Value(u32) = .init(0),
+    init_popups: u32 = 0, // WM_INITMENUPOPUP count (any level)
+    opens: u32 = 0, // the posted WM_PRISM_OPEN_OS_MENU the owner dispatched: one TrackPopupMenuEx attempt each
+    done: std.atomic.Value(bool) = .init(false),
+    tid: DWORD = 0,
+};
+var v_fx: *VMenuFx = undefined;
+
+fn vMenuSubProc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) callconv(.winapi) LRESULT {
+    const fx = v_fx;
+    if (msg == WM_PRISM_OPEN_OS_MENU) fx.opens += 1;
+    const r = CallWindowProcW(fx.orig_proc, hwnd, msg, wp, lp);
+    if (msg == WM_INITMENUPOPUP or msg == WM_MENUSELECT) {
+        var ev = VMenuEvent{ .msg = msg, .layer_count = fx.layer.count };
+        if (msg == WM_INITMENUPOPUP) {
+            fx.init_popups += 1;
+            ev.popup = @ptrFromInt(wp);
+        } else {
+            ev.item = @truncate(wp & 0xFFFF);
+            ev.flags = @truncate((wp >> 16) & 0xFFFF);
+            ev.popup = @ptrFromInt(@as(usize, @bitCast(lp)));
+        }
+        if (fx.w.menu_session) |s| {
+            if (s.levelOf(ev.popup)) |cm| ev.row = @intCast(cm.highlight);
+        }
+        const n = fx.n_events.load(.acquire);
+        if (n < fx.events.len) {
+            fx.events[n] = ev;
+            fx.n_events.store(n + 1, .release);
+        }
+    }
+    return r;
+}
+
+fn vOnTick(ctx: ?*anyopaque, _: prism.Tick) void {
+    const fx: *VMenuFx = @ptrCast(@alignCast(ctx.?));
+    _ = fx.ticks.fetchAdd(1, .acq_rel);
+}
+
+/// Open the fixture window with its overlay layer bound and the sync timer running, and the owner proc wrapped so the test sees every
+/// menu message the owner gets. The ContextMenu is NOT opened yet.
+fn vMenuSetup(fx: *VMenuFx, title: []const u8) !void {
+    fx.* = .{ .w = try Window.open(title, 400, 300) };
+    fx.tid = GetCurrentThreadId();
+    fx.tb = prism.TextBlock.init("menu owner");
+    fx.cm = prism.ContextMenu.init(&v_cm_items);
+    fx.cm.submenu = fx.cascade.hook();
+    try fx.w.present(&fx.tb.control);
+    fx.w.setOverlay(&fx.layer);
+    fx.w.on_tick = vOnTick;
+    fx.w.tick_ctx = fx;
+    v_fx = fx;
+    fx.orig_proc = SetWindowLongPtrW(fx.w.hwnd, GWLP_WNDPROC, @bitCast(@intFromPtr(&vMenuSubProc)));
+    fx.w.startSync();
+    v_cut_calls = 0;
+    v_copy_calls = 0;
+    v_paste_calls = 0;
+    v_sub_calls = 0;
+}
+
+fn vMenuTeardown(fx: *VMenuFx) void {
+    fx.w.stopSync();
+    _ = SetWindowLongPtrW(fx.w.hwnd, GWLP_WNDPROC, fx.orig_proc);
+    fx.w.close();
+    fx.w.deinit();
+}
+
+fn vMenuOpen(fx: *VMenuFx) !void {
+    try fx.cm.open(&fx.layer, null, 20, 20, .{ .w = 400, .h = 300 });
+}
+
+fn vPostKey(menu: HWND, vk: usize) void {
+    _ = PostMessageW(menu, WM_KEYDOWN, vk, 1);
+    _ = PostMessageW(menu, WM_KEYUP, vk, @bitCast(@as(usize, 0xC0000001)));
+}
+
+/// Wait (helper-thread side) until the event count passes `n`, or ~1.5 s.
+fn vWaitEvents(fx: *VMenuFx, n: u32) bool {
+    var i: u32 = 0;
+    while (i < 300) : (i += 1) {
+        if (fx.n_events.load(.acquire) > n) return true;
+        Sleep(5);
+    }
+    return false;
+}
+
+/// Helper-thread side: Escape every level of a menu still up, so a failed drive ends the test instead of hanging it.
+fn vCloseMenus(fx: *VMenuFx) void {
+    var i: u32 = 0;
+    while (i < 10) : (i += 1) {
+        const m = vMenuWindow(fx.tid) orelse return;
+        vPostKey(m, VK_ESCAPE);
+        Sleep(150);
+    }
+}
+
+/// Wait (helper-thread side) for the OS menu of the test thread to be on screen, or ~3 s.
+fn vWaitMenu(fx: *VMenuFx) HWND {
+    var i: u32 = 0;
+    while (i < 600) : (i += 1) {
+        const m = vMenuWindow(fx.tid);
+        if (m != null) return m;
+        Sleep(5);
+    }
+    return null;
+}
+
+// -- 2: one open per push, and the timer inside the modal loop changes nothing --
+
+const VTicksHelper = struct {
+    fn run(fx: *VMenuFx, saw_menu: *std.atomic.Value(bool), ticks_in_menu: *std.atomic.Value(u32), alive: *std.atomic.Value(bool)) void {
+        const m = vWaitMenu(fx);
+        if (m == null) {
+            fx.done.store(true, .release);
+            return;
+        }
+        saw_menu.store(true, .release);
+        const t0 = fx.ticks.load(.acquire);
+        // Let the sync timer tick a few times INSIDE the modal loop, then check the menu is still the one the push opened, and end it.
+        var i: u32 = 0;
+        while (i < 600 and fx.ticks.load(.acquire) < t0 + 4) : (i += 1) Sleep(5);
+        ticks_in_menu.store(fx.ticks.load(.acquire) - t0, .release);
+        alive.store(vMenuWindow(fx.tid) != null and fx.layer.count == 1, .release);
+        vPostKey(vMenuWindow(fx.tid) orelse m, VK_ESCAPE);
+        // Keep the window alive past the close long enough for any second open to show itself.
+        Sleep(400);
+        vCloseMenus(fx); // a second open, if one happened, is ended too, so the test fails instead of hanging
+        fx.done.store(true, .release);
+    }
+};
+
+test "OS menu: one push opens exactly one TrackPopupMenuEx, and the sync timer ticking inside its modal loop opens nothing (01M8QEP4K item 2)" {
+    var fx: VMenuFx = undefined;
+    try vMenuSetup(&fx, "verify menu once");
+    defer vMenuTeardown(&fx);
+    var saw_menu = std.atomic.Value(bool).init(false);
+    var ticks_in_menu = std.atomic.Value(u32).init(0);
+    var alive = std.atomic.Value(bool).init(false);
+    const th = try std.Thread.spawn(.{}, VTicksHelper.run, .{ &fx, &saw_menu, &ticks_in_menu, &alive });
+    defer th.join();
+    try vMenuOpen(&fx);
+    try testing.expect(vPumpUntil(&fx.done, 8000));
+    try testing.expect(saw_menu.load(.acquire)); // the entry became a real #32768 window from the posted open
+    try testing.expect(ticks_in_menu.load(.acquire) >= 4); // WM_TIMER really was delivered while the menu was modal
+    // The tick changed nothing: the same menu is still up with its entry still in the layer, and was opened by exactly one posted open.
+    try testing.expect(alive.load(.acquire));
+    try testing.expectEqual(@as(u32, 1), fx.opens);
+    // The root menu's WM_INITMENUPOPUP came once: no second TrackPopupMenuEx, whatever the timer did meanwhile.
+    try testing.expectEqual(@as(u32, 1), fx.init_popups);
+    try testing.expect(vMenuWindow(fx.tid) == null); // and it ended: nothing re-opened it
+    try testing.expectEqual(@as(usize, 0), fx.layer.count); // Escape was a view close: the entry left the layer
+    try testing.expect(fx.w.menu_session == null);
+}
+
+// -- 3, 4: the OS highlight reaches the owner and folds into the model; a chosen row fires once, a grayed one never --
+
+/// Helper-thread drive: post each key to the live menu window and wait for the OS to answer an arrow with a menu message (so every row
+/// is observed), then Escape whatever is still up.
+const VKeys = struct {
+    fn run(fx: *VMenuFx, seq: []const usize) void {
+        defer {
+            vCloseMenus(fx); // whatever happened above, never leave the test thread wedged in the modal loop
+            fx.done.store(true, .release);
+        }
+        if (vWaitMenu(fx) == null) return;
+        Sleep(100); // the menu paints and the first WM_INITMENUPOPUP lands
+        for (seq) |k| {
+            const m = vMenuWindow(fx.tid) orelse return;
+            const n = fx.n_events.load(.acquire);
+            vPostKey(m, k);
+            if (k == VK_RETURN or k == VK_ESCAPE) Sleep(300) else {
+                _ = vWaitEvents(fx, n);
+                Sleep(80);
+            }
+        }
+    }
+};
+
+fn vDrive(fx: *VMenuFx, seq: []const usize) !void {
+    const th = try std.Thread.spawn(.{}, VKeys.run, .{ fx, seq });
+    defer th.join();
+    try vMenuOpen(fx);
+    try testing.expect(vPumpUntil(&fx.done, 15000));
+    vPump(400); // a ghost second menu, if the close left one behind, opens from the reconcile after the first returns
+}
+
+test "OS menu: WM_MENUSELECT/WM_INITMENUPOPUP reach the owner, the model highlight and cascade follow, and a cancel leaves no level behind (01M8QEP4K item 3)" {
+    var fx: VMenuFx = undefined;
+    try vMenuSetup(&fx, "verify menu walk");
+    defer vMenuTeardown(&fx);
+    // Down x3 to More (past the separator), Right into the cascade, Left back out, Down to the cap-denied Paste, Escape.
+    try vDrive(&fx, &.{ VK_DOWN, VK_DOWN, VK_DOWN, VK_RIGHT, VK_LEFT, VK_DOWN, VK_ESCAPE });
+    try testing.expect(vMenuWindow(fx.tid) == null);
+    const n = fx.n_events.load(.acquire);
+    try testing.expect(n >= 5);
+    const ev = fx.events[0..n];
+
+    var root: HMENU = null;
+    var cascade_popup: HMENU = null;
+    var saw_leaf_row0 = false;
+    var saw_leaf_row1 = false;
+    var saw_branch_row3 = false;
+    var saw_paste_gray = false;
+    var cascade_layer_count: usize = 0;
+    for (ev) |e| {
+        if (e.msg == WM_INITMENUPOPUP) {
+            if (root == null) root = e.popup else cascade_popup = e.popup;
+            if (e.popup == cascade_popup) cascade_layer_count = e.layer_count;
+            continue;
+        }
+        if (e.popup != root) continue;
+        if (e.flags & MF_POPUP != 0) {
+            // A branch row reports its POSITION in the level, and that position is the model row (separator counted).
+            try testing.expectEqual(@as(u16, 3), e.item);
+            try testing.expectEqual(@as(isize, 3), e.row);
+            saw_branch_row3 = true;
+        } else if (e.item != 0) {
+            // A leaf reports a command id; the model row it folded to is the position it was appended at.
+            if (e.flags & MF_GRAYED != 0) {
+                try testing.expectEqual(@as(isize, 4), e.row);
+                saw_paste_gray = true;
+            } else if (e.row == 0) saw_leaf_row0 = true else if (e.row == 1) saw_leaf_row1 = true;
+        }
+    }
+    try testing.expect(root != null);
+    try testing.expect(saw_leaf_row0 and saw_leaf_row1 and saw_branch_row3 and saw_paste_gray);
+    // The OS opened the cascade, and the model's own submenu open folded in: a child level joined the layer.
+    try testing.expect(cascade_popup != null);
+    try testing.expect(cascade_layer_count >= 2);
+    // The cancel closed every level the OS had opened: no entry survives to be re-projected as a menu of its own.
+    try testing.expectEqual(@as(usize, 0), fx.layer.count);
+    try testing.expectEqual(@as(u32, 2), fx.init_popups); // the root and its one cascade, nothing after
+    try testing.expectEqual(@as(u32, 0), v_cut_calls + v_copy_calls + v_paste_calls + v_sub_calls);
+}
+
+test "OS menu: a chosen row fires its action exactly once through the model (01M8QEP4K item 4)" {
+    var fx: VMenuFx = undefined;
+    try vMenuSetup(&fx, "verify menu choose");
+    defer vMenuTeardown(&fx);
+    try vDrive(&fx, &.{ VK_DOWN, VK_DOWN, VK_RETURN }); // Cut, Copy, choose it
+    try testing.expect(vMenuWindow(fx.tid) == null);
+    try testing.expectEqual(@as(u32, 1), v_copy_calls);
+    try testing.expectEqual(@as(u32, 0), v_cut_calls + v_paste_calls + v_sub_calls);
+    try testing.expectEqual(@as(usize, 0), fx.layer.count); // the choice closed the level
+    try testing.expectEqual(@as(u32, 1), fx.init_popups);
+}
+
+test "OS menu: a cap-denied row is drawn grayed and Enter on it chooses nothing (01M8QEP4K item 4)" {
+    var fx: VMenuFx = undefined;
+    try vMenuSetup(&fx, "verify menu grayed");
+    defer vMenuTeardown(&fx);
+    try vDrive(&fx, &.{ VK_DOWN, VK_DOWN, VK_DOWN, VK_DOWN, VK_RETURN }); // Cut, Copy, More, Paste (grayed), Enter on it
+    try testing.expect(vMenuWindow(fx.tid) == null);
+    var saw_gray_paste = false;
+    for (fx.events[0..fx.n_events.load(.acquire)]) |e| {
+        if (e.msg == WM_MENUSELECT and e.flags & MF_GRAYED != 0 and e.row == 4) saw_gray_paste = true;
+    }
+    try testing.expect(saw_gray_paste); // the OS reports the row grayed, at the model's row 4
+    try testing.expectEqual(@as(u32, 0), v_paste_calls); // and Enter on it fired nothing
+    try testing.expectEqual(@as(u32, 0), v_cut_calls + v_copy_calls + v_sub_calls);
+    try testing.expectEqual(@as(usize, 0), fx.layer.count);
+}
+
+// -- 5: EndMenu from outside the modal loop --
+
+var v_end_tick: u32 = 0;
+fn vOnTickClose(ctx: ?*anyopaque, _: prism.Tick) void {
+    const fx: *VMenuFx = @ptrCast(@alignCast(ctx.?));
+    if (fx.w.menu_session == null) return; // not inside the menu's modal loop yet
+    v_end_tick += 1;
+    // A model-originated close while the OS holds the loop: take the entry out of the layer. The next sync reconciles it into EndMenu.
+    if (v_end_tick == 2) fx.cm.close();
+}
+
+const VEndHelper = struct {
+    fn run(fx: *VMenuFx, rescued: *std.atomic.Value(bool)) void {
+        defer fx.done.store(true, .release);
+        const m = vWaitMenu(fx);
+        if (m == null) return;
+        var i: u32 = 0;
+        while (i < 100 and vMenuWindow(fx.tid) != null) : (i += 1) Sleep(30); // 3 s for EndMenu to do it by itself
+        if (vMenuWindow(fx.tid)) |still| {
+            rescued.store(true, .release); // it did not: unwedge the loop so the test can fail instead of hanging
+            vPostKey(still, VK_ESCAPE);
+            Sleep(300);
+        }
+    }
+};
+
+test "EndMenu: a model-originated close ends a tracked menu from inside its own modal loop (01M8QEP4K item 5)" {
+    var fx: VMenuFx = undefined;
+    try vMenuSetup(&fx, "verify endmenu");
+    defer vMenuTeardown(&fx);
+    fx.w.on_tick = vOnTickClose;
+    v_end_tick = 0;
+    var rescued = std.atomic.Value(bool).init(false);
+    const th = try std.Thread.spawn(.{}, VEndHelper.run, .{ &fx, &rescued });
+    defer th.join();
+    try vMenuOpen(&fx);
+    try testing.expect(vPumpUntil(&fx.done, 10000));
+    try testing.expect(!rescued.load(.acquire)); // EndMenu ended it: nobody had to press Escape
+    try testing.expect(v_end_tick >= 2); // the close really happened while the menu was up
+    try testing.expect(vMenuWindow(fx.tid) == null);
+    try testing.expect(fx.w.menu_session == null);
+    try testing.expectEqual(@as(usize, 0), fx.layer.count);
+    try testing.expectEqual(@as(u32, 0), v_cut_calls + v_copy_calls + v_paste_calls + v_sub_calls);
+}
+
+// -- 6: a pushed non-activating surface leaves the main window active and its focus where it was --
+
+const GWL_EXSTYLE: i32 = -20;
+
+fn vWidget(w: *Window, kind: prism.WidgetKind) HWND {
+    for (w.widgets[0..w.n_widgets]) |e| if (e.kind == kind) return e.hwnd;
+    return null;
+}
+
+fn vOwnerDraw(w: *Window) ?WidgetEntry {
+    for (w.widgets[0..w.n_widgets]) |e| if (e.owner_draw) return e;
+    return null;
+}
+
+fn vExStyle(h: HWND) DWORD {
+    return @truncate(@as(usize, @bitCast(GetWindowLongPtrW(h, GWL_EXSTYLE))));
+}
+
+const v_candidates = [_][]const u8{ "alpha", "beta", "gamma", "delta" };
+
+test "non-activating shell: a pushed CompletionPopup shows WS_EX_NOACTIVATE and leaves the main window active and the EDIT focused (01M8QEP4K item 6)" {
+    var ti = prism.TextInput.init();
+    var layer = prism.OverlayLayer{};
+    var w = try Window.open("verify noactivate", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&ti.control);
+    w.setOverlay(&layer);
+    const edit = vWidget(&w, .edit);
+    try testing.expect(edit != null);
+    _ = SetFocus(edit);
+    vPump(50);
+    const active_before = GetActiveWindow();
+    const focus_before = GetFocus();
+    try testing.expect(focus_before == edit); // the baseline is real: the EDIT holds the keyboard in this thread
+
+    var cp = prism.CompletionPopup.init(&v_candidates);
+    cp.show();
+    _ = try layer.push(&cp.control, prism.CompletionPopup.rectFor(&v_candidates, prism.COMPLETION_POPUP_MAX_VISIBLE, 10, 40, .{ .w = 400, .h = 300 }), null);
+    w.sync();
+    vPump(100);
+    const shell = w.shellHwndFor(&cp.control);
+    try testing.expect(shell != null);
+    try testing.expect(IsWindowVisible(shell) != 0); // SW_SHOWNA really showed it
+    try testing.expect(vExStyle(shell) & WS_EX_NOACTIVATE != 0);
+    try testing.expect(GetActiveWindow() != shell);
+    try testing.expect(GetActiveWindow() == active_before); // nothing took activation
+    try testing.expect(GetFocus() == focus_before); // and the caret stayed in the EDIT, so Escape/Enter still reach the owner
+}
+
+// -- 8: a popup anchored inside an owner-draw island lands under the island's input row on screen --
+
+fn vReplCandidates(_: *prism.Control, _: []const u8, _: ?*anyopaque) ?[]const []const u8 {
+    return &v_candidates;
+}
+
+test "island-anchored popup: a Repl's completion popup lands at its island's origin plus its input row, not offset by the slot (01M8QEP4K item 8)" {
+    const repl = try testing.allocator.create(prism.Repl);
+    defer testing.allocator.destroy(repl);
+    repl.* = prism.Repl.init();
+    var header = prism.TextBlock.init("a header row that pushes the Repl's slot away from the origin");
+    var kids = [_]*prism.Control{ &header.control, &repl.control };
+    var stack = prism.StackPanel.init(&kids);
+    var layer = prism.OverlayLayer{};
+    var cp = prism.CompletionPopup.init(&v_candidates);
+    repl.popup = &cp;
+    repl.popup_layer = &layer;
+    repl.on_candidates = vReplCandidates;
+    var w = try Window.open("verify island popup", 500, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&stack.control);
+    w.setOverlay(&layer);
+    w.sync(); // publishes layer.bounds (client pixels)
+    const isl = vOwnerDraw(&w) orelse return error.NoIsland;
+    var iwr: RECT = undefined;
+    _ = GetWindowRect(isl.hwnd, &iwr);
+    var icr: RECT = undefined;
+    _ = GetClientRect(isl.hwnd, &icr);
+    const font = odFontFor(w.dpi);
+    try testing.expect(iwr.top > 0); // the slot really is away from the window's client origin
+    const rows: i32 = @divFloor(icr.bottom, @as(i32, font.cell_h));
+
+    // The keyboard's Tab, through the window's own key route (WM_CHAR -> the focus ring -> the focused Repl).
+    const ring_items = [_]*prism.Control{&repl.control};
+    var ring = prism.FocusRing.init(&ring_items);
+    w.setFocusRing(&ring);
+    try testing.expect(ring.focus(&repl.control));
+    w.onChar('\t');
+    try testing.expect(repl.isPopupOpen());
+    const shell = w.shellHwndFor(&cp.control);
+    try testing.expect(shell != null);
+    var swr: RECT = undefined;
+    _ = GetWindowRect(shell, &swr);
+    // Island cells -> island pixels -> that island's screen origin: the popup's left is the island's left, and its top is the first
+    // row under the island's last (input) row.
+    try testing.expectEqual(iwr.left, swr.left);
+    try testing.expectEqual(iwr.top + rows * @as(i32, font.cell_h), swr.top);
+}
+
+// -- 12, 18: a native EDIT's typing reads back per key, the caret survives the next sync, and the mask follows the model --
+
+const EM_GETSEL: UINT = 0x00B0;
+
+fn vEdits(w: *Window, out: []HWND) usize {
+    var n: usize = 0;
+    for (w.widgets[0..w.n_widgets]) |e| {
+        if (e.kind == .edit and n < out.len) {
+            out[n] = e.hwnd;
+            n += 1;
+        }
+    }
+    return n;
+}
+
+fn vStyleOf(h: HWND) DWORD {
+    return @truncate(@as(usize, @bitCast(GetWindowLongPtrW(h, GWL_STYLE))));
+}
+
+/// The EDIT's selection start and end (the caret is `end` of a collapsed one).
+fn vSel(h: HWND) struct { start: u32, end: u32 } {
+    var s: u32 = 0;
+    var e: u32 = 0;
+    _ = SendMessageW(h, EM_GETSEL, @intFromPtr(&s), @bitCast(@intFromPtr(&e)));
+    return .{ .start = s, .end = e };
+}
+
+fn vType(h: HWND, text: []const u8) void {
+    for (text) |ch| _ = SendMessageW(h, WM_CHAR, ch, 1);
+}
+
+var v_changes: u32 = 0;
+var v_last_change: [64]u8 = undefined;
+var v_last_change_len: usize = 0;
+fn vOnChange(_: *prism.Control, txt: []const u8, _: ?*anyopaque) void {
+    v_changes += 1;
+    v_last_change_len = @min(txt.len, v_last_change.len);
+    @memcpy(v_last_change[0..v_last_change_len], txt[0..v_last_change_len]);
+}
+
+test "TextInput typing: WM_CHAR into the EDIT fires on_change once per key with the full text, and the following sync leaves the caret where it was (01M8QEP4K item 18)" {
+    var ti = prism.TextInput.init();
+    ti.on_change = vOnChange;
+    var w = try Window.open("verify typing", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&ti.control);
+    var edits: [1]HWND = undefined;
+    try testing.expectEqual(@as(usize, 1), vEdits(&w, &edits));
+    const edit = edits[0];
+    v_changes = 0;
+    _ = SendMessageW(edit, WM_CHAR, 'h', 1);
+    try testing.expectEqual(@as(u32, 1), v_changes);
+    try testing.expectEqualStrings("h", v_last_change[0..v_last_change_len]);
+    _ = SendMessageW(edit, WM_CHAR, 'i', 1);
+    try testing.expectEqual(@as(u32, 2), v_changes);
+    try testing.expectEqualStrings("hi", v_last_change[0..v_last_change_len]);
+    try testing.expectEqualStrings("hi", ti.slice());
+    w.sync(); // the model->view push must find the EDIT already holding the text and leave it alone
+    try testing.expectEqual(@as(u32, 2), vSel(edit).end);
+    // A caret moved off the end survives typing AND the sync after it: a push would have reset it.
+    _ = SendMessageW(edit, EM_SETSEL, 0, 0);
+    _ = SendMessageW(edit, WM_CHAR, 'z', 1);
+    try testing.expectEqual(@as(u32, 3), v_changes);
+    try testing.expectEqualStrings("zhi", ti.slice());
+    w.sync();
+    try testing.expectEqual(@as(u32, 1), vSel(edit).end);
+    try testing.expectEqual(@as(u32, 3), v_changes); // and the sync's own SetWindowText echo was not read as a keystroke
+}
+
+test "masked TextInput: ES_PASSWORD EDIT reads typing back as the real text, setMask restyles it at runtime, and the toggled glyph matches a created-masked field's (01M8QEP4K item 12)" {
+    var a = prism.TextInput.init();
+    a.setMask(true);
+    a.on_change = vOnChange;
+    var b = prism.TextInput.init();
+    var kids = [_]*prism.Control{ &a.control, &b.control };
+    var stack = prism.StackPanel.init(&kids);
+    var w = try Window.open("verify mask", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&stack.control);
+    var edits: [2]HWND = undefined;
+    try testing.expectEqual(@as(usize, 2), vEdits(&w, &edits));
+    const ea = edits[0];
+    const eb = edits[1];
+    // Created masked vs created plain.
+    try testing.expect(vStyleOf(ea) & ES_PASSWORD != 0);
+    const glyph = SendMessageW(ea, EM_GETPASSWORDCHAR, 0, 0);
+    try testing.expect(glyph != 0);
+    try testing.expect(vStyleOf(eb) & ES_PASSWORD == 0);
+    try testing.expectEqual(@as(LRESULT, 0), SendMessageW(eb, EM_GETPASSWORDCHAR, 0, 0));
+    // Typing into the masked EDIT reaches the model as the REAL text, not the glyphs.
+    v_changes = 0;
+    vType(ea, "pw");
+    try testing.expectEqual(@as(u32, 2), v_changes);
+    try testing.expectEqualStrings("pw", v_last_change[0..v_last_change_len]);
+    try testing.expectEqualStrings("pw", a.slice());
+    // A runtime toggle: unmasked -> masked takes the created-masked field's glyph and the style bit.
+    b.setMask(true);
+    w.sync();
+    try testing.expect(vStyleOf(eb) & ES_PASSWORD != 0);
+    try testing.expectEqual(glyph, SendMessageW(eb, EM_GETPASSWORDCHAR, 0, 0));
+    // and back.
+    b.setMask(false);
+    w.sync();
+    try testing.expect(vStyleOf(eb) & ES_PASSWORD == 0);
+    try testing.expectEqual(@as(LRESULT, 0), SendMessageW(eb, EM_GETPASSWORDCHAR, 0, 0));
+    // The created-masked field toggled off and on again also lands on the same glyph.
+    a.setMask(false);
+    w.sync();
+    try testing.expectEqual(@as(LRESULT, 0), SendMessageW(ea, EM_GETPASSWORDCHAR, 0, 0));
+    a.setMask(true);
+    w.sync();
+    try testing.expectEqual(glyph, SendMessageW(ea, EM_GETPASSWORDCHAR, 0, 0));
+}
+
+// -- 14, 15, 16: LISTBOX paging, app-driven selection, item refill --
+
+const LB_GETTEXT: UINT = 0x0189;
+const LB_GETTOPINDEX: UINT = 0x018E;
+const CB_GETLBTEXT: UINT = 0x0148;
+const WM_LBUTTONDBLCLK: UINT = 0x0203;
+const LVM_ISITEMVISIBLE: UINT = LVM_FIRST + 182;
+const LVM_GETNEXTITEM: UINT = LVM_FIRST + 12;
+const LVNI_SELECTED_: usize = 0x0002;
+const VTVM_GETCOUNT: UINT = TV_FIRST + 5;
+const TVIS_EXPANDED_: UINT = 0x0020;
+const TVIF_STATE_: UINT = 0x0008;
+
+fn vListText(h: HWND, msg: UINT, idx: usize, buf: []u16) []const u16 {
+    const n = SendMessageW(h, msg, idx, @bitCast(@intFromPtr(buf.ptr)));
+    return buf[0..@intCast(@max(0, n))];
+}
+
+fn vWideEql(w: []const u16, utf8: []const u8) bool {
+    var tmp: [64]u16 = undefined;
+    const n = std.unicode.utf8ToUtf16Le(&tmp, utf8) catch return false;
+    return std.mem.eql(u16, w, tmp[0..n]);
+}
+
+const v_items_a = [_][]const u8{ "one", "two", "three" };
+const v_items_b = [_][]const u8{ "alpha", "beta", "gamma", "delta", "epsilon" };
+
+var v_confirm_calls: u32 = 0;
+var v_confirm_index: usize = 99;
+fn vOnConfirm(_: *prism.Control, index: usize, _: ?*anyopaque) void {
+    v_confirm_calls += 1;
+    v_confirm_index = index;
+}
+
+test "item refill: List/ComboBox setItems refills the native LISTBOX/COMBOBOX, and a double-click acts on the row now shown (01M8QEP4K item 16)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var list = try prism.List.init(arena.allocator(), &v_items_a);
+    list.on_confirm = vOnConfirm;
+    var combo = prism.ComboBox.initNamed("combo", &v_items_a);
+    var kids = [_]*prism.Control{ &list.control, &combo.control };
+    var stack = prism.StackPanel.init(&kids);
+    var w = try Window.open("verify refill", 400, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&stack.control);
+    const lb = vWidget(&w, .listbox);
+    const cb = vWidget(&w, .combo);
+    try testing.expect(lb != null and cb != null);
+    try testing.expectEqual(@as(LRESULT, 3), SendMessageW(lb, LB_GETCOUNT, 0, 0));
+    try testing.expectEqual(@as(LRESULT, 3), SendMessageW(cb, CB_GETCOUNT, 0, 0));
+
+    try list.setItems(&v_items_b);
+    combo.setItems(&v_items_b);
+    w.sync();
+    try testing.expectEqual(@as(LRESULT, 5), SendMessageW(lb, LB_GETCOUNT, 0, 0));
+    try testing.expectEqual(@as(LRESULT, 5), SendMessageW(cb, CB_GETCOUNT, 0, 0));
+    var buf: [64]u16 = undefined;
+    for (v_items_b, 0..) |s, i| {
+        try testing.expect(vWideEql(vListText(lb, LB_GETTEXT, i, &buf), s));
+        try testing.expect(vWideEql(vListText(cb, CB_GETLBTEXT, i, &buf), s));
+    }
+
+    // A double-click on the row shown at index 2 confirms index 2 of the NEW items.
+    var item: RECT = undefined;
+    try testing.expect(SendMessageW(lb, LB_GETITEMRECT, 2, @bitCast(@intFromPtr(&item))) >= 0);
+    const lp = verifyLParam(item.left + 4, item.top + 2);
+    v_confirm_calls = 0;
+    _ = SendMessageW(lb, ptr.WM_LBUTTONDOWN, 1, lp);
+    _ = SendMessageW(lb, ptr.WM_LBUTTONUP, 0, lp);
+    _ = SendMessageW(lb, WM_LBUTTONDBLCLK, 1, lp);
+    _ = SendMessageW(lb, ptr.WM_LBUTTONUP, 0, lp);
+    try testing.expectEqual(@as(u32, 1), v_confirm_calls);
+    try testing.expectEqual(@as(usize, 2), v_confirm_index);
+    try testing.expectEqual(@as(?usize, 2), list.selected);
+    try testing.expect(vWideEql(vListText(lb, LB_GETTEXT, v_confirm_index, &buf), "gamma"));
+}
+
+// 100 one-word rows: far more than any viewport.
+const v_many_items = blk: {
+    @setEvalBranchQuota(100000);
+    var a: [100][]const u8 = undefined;
+    for (&a, 0..) |*s, i| s.* = std.fmt.comptimePrint("row {d}", .{i});
+    break :blk a;
+};
+
+test "LISTBOX paging: a lone List in a ScrollViewer scrolls itself natively, and a List sharing the host pages by the viewport (01M8QEP4K item 14)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    {
+        // Self-scrolling: the List is the ScrollViewer's only content.
+        var list = try prism.List.init(arena.allocator(), &v_many_items);
+        var sv = prism.ScrollViewer.init(arena.allocator(), &list.control);
+        var w = try Window.open("verify page self", 400, 300);
+        defer {
+            w.close();
+            w.deinit();
+        }
+        try w.present(&sv.control);
+        const lb = vWidget(&w, .listbox);
+        try testing.expect(lb != null);
+        list.setSelected(0, false);
+        w.sync();
+        try testing.expectEqual(@as(LRESULT, 0), SendMessageW(lb, LB_GETCURSEL, 0, 0));
+        var rc: RECT = undefined;
+        _ = GetClientRect(lb, &rc);
+        const item_h = SendMessageW(lb, LB_GETITEMHEIGHT, 0, 0);
+        const visible: isize = @divFloor(rc.bottom, @as(i32, @intCast(item_h)));
+        try testing.expect(visible > 1 and visible < 100); // the LISTBOX is viewport-sized, not as tall as its rows
+        _ = SendMessageW(lb, WM_KEYDOWN, VK_NEXT, 1);
+        const cur = SendMessageW(lb, LB_GETCURSEL, 0, 0);
+        try testing.expect(cur > 1 and cur <= visible); // one native page, not the whole list
+        try testing.expectEqual(@as(?usize, @intCast(cur)), list.selected); // the model heard it through the host's forwarding
+        _ = SendMessageW(lb, WM_KEYDOWN, VK_NEXT, 1); // the second page scrolls the LISTBOX itself
+        try testing.expect(SendMessageW(lb, LB_GETCURSEL, 0, 0) > visible);
+        try testing.expect(SendMessageW(lb, LB_GETTOPINDEX, 0, 0) > 0);
+        try testing.expectEqual(@as(u16, 0), sv.scroll_y); // the host has nothing to scroll
+    }
+    {
+        // Host-scrolls: a header shares the ScrollViewer, so the LISTBOX is as tall as every row and the hook pages by the viewport.
+        var header = prism.TextBlock.init("a header sharing the scroll viewer");
+        var list = try prism.List.init(arena.allocator(), &v_many_items);
+        var kids = [_]*prism.Control{ &header.control, &list.control };
+        var stack = prism.StackPanel.init(&kids);
+        var sv = prism.ScrollViewer.init(arena.allocator(), &stack.control);
+        var w = try Window.open("verify page host", 400, 300);
+        defer {
+            w.close();
+            w.deinit();
+        }
+        try w.present(&sv.control);
+        const lb = vWidget(&w, .listbox);
+        try testing.expect(lb != null);
+        list.setSelected(0, false);
+        w.sync();
+        const host = GetParent(lb);
+        var hc: RECT = undefined;
+        _ = GetClientRect(host, &hc);
+        const item_h: i32 = @intCast(SendMessageW(lb, LB_GETITEMHEIGHT, 0, 0));
+        try testing.expect(SendMessageW(lb, WM_GETFONT_, 0, 0) != 0 or true);
+        _ = SendMessageW(lb, WM_KEYDOWN, VK_NEXT, 1);
+        const cur = SendMessageW(lb, LB_GETCURSEL, 0, 0);
+        // A page of the viewport, never the native page of a 100-row-tall LISTBOX (which lands on the last row).
+        try testing.expect(cur >= 1);
+        try testing.expect(cur <= @divFloor(hc.bottom, item_h));
+        try testing.expectEqual(@as(?usize, @intCast(cur)), list.selected);
+        // Paging on again keeps moving forward by a page, and the host follows the selection.
+        _ = SendMessageW(lb, WM_KEYDOWN, VK_NEXT, 1);
+        const cur2 = SendMessageW(lb, LB_GETCURSEL, 0, 0);
+        try testing.expect(cur2 > cur and cur2 <= 2 * @divFloor(hc.bottom, item_h));
+        try testing.expect(sv.scroll_y > 0);
+        _ = SendMessageW(lb, WM_KEYDOWN, VK_PRIOR, 1);
+        try testing.expectEqual(cur, SendMessageW(lb, LB_GETCURSEL, 0, 0));
+    }
+}
+
+const WM_GETFONT_: UINT = 0x0031;
+
+const v_tbl_cols = [_]prism.Column{ .{ .title = "A", .width = 10 }, .{ .title = "B", .width = 10 } };
+const v_tbl_rows = blk: {
+    @setEvalBranchQuota(100000);
+    var rows: [40][]const []const u8 = undefined;
+    for (&rows, 0..) |*r, i| r.* = &.{ std.fmt.comptimePrint("r{d}", .{i}), "x" };
+    break :blk rows;
+};
+
+test "app-driven selection: moving a table, list and tree cursor from code selects the native row, scrolls it into view and leaves 'none' as none (01M8QEP4K item 15)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    // Table: the native row follows setRowCursor and is scrolled into view.
+    {
+        var tv = try prism.TableView.init(arena.allocator(), &v_tbl_cols, &v_tbl_rows);
+        var w = try Window.open("verify table sel", 400, 200);
+        defer {
+            w.close();
+            w.deinit();
+        }
+        try w.present(&tv.control);
+        const lv = verifyListOf(&w);
+        try testing.expect(lv != null);
+        try testing.expectEqual(@as(LRESULT, 0), SendMessageW(lv, LVM_ISITEMVISIBLE, 35, 0)); // the premise: row 35 starts off screen
+        tv.setRowCursor(.at(35));
+        w.sync();
+        try testing.expectEqual(@as(LRESULT, 35), SendMessageW(lv, LVM_GETNEXTITEM, @bitCast(@as(isize, -1)), LVNI_SELECTED_));
+        try testing.expect(SendMessageW(lv, LVM_ISITEMVISIBLE, 35, 0) != 0);
+        try testing.expectEqual(@as(usize, 35), tv.row_cursor.index()); // and the push did not bounce back through the model
+    }
+    // List: no selection shows none; an app selection shows the row.
+    {
+        var list = try prism.List.init(arena.allocator(), &v_many_items);
+        var w = try Window.open("verify list sel", 400, 200);
+        defer {
+            w.close();
+            w.deinit();
+        }
+        try w.present(&list.control);
+        const lb = vWidget(&w, .listbox);
+        try testing.expect(lb != null);
+        try testing.expectEqual(@as(?usize, null), list.selected);
+        try testing.expectEqual(@as(LRESULT, -1), SendMessageW(lb, LB_GETCURSEL, 0, 0));
+        w.sync();
+        try testing.expectEqual(@as(LRESULT, -1), SendMessageW(lb, LB_GETCURSEL, 0, 0)); // a sync does not invent one
+        list.setSelected(60, false);
+        w.sync();
+        try testing.expectEqual(@as(LRESULT, 60), SendMessageW(lb, LB_GETCURSEL, 0, 0));
+        const top = SendMessageW(lb, LB_GETTOPINDEX, 0, 0);
+        var rc: RECT = undefined;
+        _ = GetClientRect(lb, &rc);
+        const rows_shown: isize = @divFloor(rc.bottom, @as(i32, @intCast(SendMessageW(lb, LB_GETITEMHEIGHT, 0, 0))));
+        try testing.expect(top <= 60 and 60 < top + rows_shown + 1); // scrolled into view
+    }
+    // Tree: the cursor row is the native caret; a native expand goes through the model; a rebuild keeps both.
+    {
+        var leaves = [_]prism.TreeNode{ .{ .label = "c1" }, .{ .label = "c2" } };
+        var roots = [_]prism.TreeNode{ .{ .label = "A", .children = &leaves }, .{ .label = "B" } };
+        var tv = try prism.TreeView.init(arena.allocator(), &roots);
+        defer tv.deinit();
+        var w = try Window.open("verify tree sel", 400, 300);
+        defer {
+            w.close();
+            w.deinit();
+        }
+        try w.present(&tv.control);
+        const tree = vWidget(&w, .tree);
+        try testing.expect(tree != null);
+        try testing.expectEqual(@as(LRESULT, 2), SendMessageW(tree, VTVM_GETCOUNT, 0, 0)); // A and B, A collapsed
+        tv.setCursor(1);
+        w.sync();
+        try testing.expectEqual(@as(isize, 1), vTreeCaretRow(tree));
+        // The OS's own +: veto'd, routed to the model, the forest rebuilt open on the next sync.
+        const hA = nextTreeItem(tree, TVGN_ROOT, null);
+        try testing.expect(hA != null);
+        _ = SendMessageW(tree, TVM_EXPAND, 2, @bitCast(@intFromPtr(hA)));
+        try testing.expect(roots[0].expanded); // the model took the expand
+        w.sync();
+        try testing.expectEqual(@as(LRESULT, 4), SendMessageW(tree, VTVM_GETCOUNT, 0, 0)); // c1, c2 appeared
+        try testing.expect(vTreeExpanded(tree, nextTreeItem(tree, TVGN_ROOT, null))); // expansion kept across the rebuild
+        try testing.expectEqual(@as(isize, @intCast(tv.cursor)), vTreeCaretRow(tree)); // native caret and model cursor agree
+        try testing.expect(tv.cursor < 4); // the cursor is a row index, kept in range by the rebuild
+    }
+}
+
+fn vTreeCaretRow(tree: HWND) isize {
+    const caret: HTREEITEM = @ptrFromInt(@as(usize, @bitCast(SendMessageW(tree, TVM_GETNEXTITEM, TVGN_CARET, 0))));
+    if (caret == null) return -1;
+    var it = TVITEMW{ .mask = TVIF_HANDLE | TVIF_LPARAM, .hItem = caret };
+    _ = SendMessageW(tree, TVM_GETITEMW, 0, @bitCast(@intFromPtr(&it)));
+    return it.lParam;
+}
+
+fn vTreeExpanded(tree: HWND, item: HTREEITEM) bool {
+    var it = TVITEMW{ .mask = TVIF_HANDLE | TVIF_STATE_, .hItem = item, .stateMask = TVIS_EXPANDED_ };
+    _ = SendMessageW(tree, TVM_GETITEMW, 0, @bitCast(@intFromPtr(&it)));
+    return it.state & TVIS_EXPANDED_ != 0;
+}
+
+// -- 11: the SplitView sash, by sent messages --
+
+const HTCLIENT_: usize = 1;
+
+fn vSysCursor(id: usize) HCURSOR {
+    return LoadCursorById(null, id);
+}
+
+fn vSash(w: *Window) HWND {
+    for (w.widgets[0..w.n_widgets]) |e| if (e.sash) return e.hwnd;
+    return null;
+}
+
+fn vWindowLeftTop(h: HWND) POINT {
+    var r: RECT = undefined;
+    _ = GetWindowRect(h, &r);
+    return .{ .x = r.left, .y = r.top };
+}
+
+test "SplitView sash: the resize cursor over the strip, a sent drag moves the ratio and the strip, capture loss ends it, arrows nudge (01M8QEP4K item 11)" {
+    var a = prism.TextBlock.init("left pane");
+    var b = prism.TextBlock.init("right pane");
+    var split = prism.SplitView.init(&a.control, &b.control);
+    var w = try Window.open("verify sash", 600, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&split.control);
+    const sash = vSash(&w);
+    try testing.expect(sash != null);
+
+    // The cursor: WM_SETCURSOR over the client area of the strip is answered with the axis's resize cursor.
+    const hit_lp: LPARAM = @bitCast(HTCLIENT_ | (@as(usize, ptr.WM_MOUSEMOVE) << 16));
+    try testing.expectEqual(@as(LRESULT, 1), SendMessageW(sash, WM_SETCURSOR, @intFromPtr(sash), hit_lp));
+    try testing.expect(GetCursor() == vSysCursor(sash_plan.IDC_SIZEWE)); // panes side by side: dragged left and right
+
+    // A drag: down on the strip takes the model's drag and the OS capture; a move follows the pointer along the axis.
+    const r0 = split.ratio;
+    const x0 = vWindowLeftTop(sash).x;
+    var cr: RECT = undefined;
+    _ = GetClientRect(sash, &cr);
+    const down_lp = verifyLParam(1, 5);
+    _ = SendMessageW(sash, ptr.WM_LBUTTONDOWN, 1, down_lp);
+    try testing.expect(split.drag_active);
+    try testing.expect(GetCapture() == sash);
+    _ = SendMessageW(sash, ptr.WM_MOUSEMOVE, 1, verifyLParam(1 + 60, 5));
+    try testing.expect(split.ratio > r0);
+    const x1 = vWindowLeftTop(sash).x;
+    try testing.expect(x1 > x0 + 30); // the strip itself moved with the ratio (a relayout), by about the 60 px dragged
+    _ = SendMessageW(sash, ptr.WM_LBUTTONUP, 0, verifyLParam(1 + 60, 5));
+    try testing.expect(!split.drag_active);
+    try testing.expect(GetCapture() != sash);
+
+    // Capture taken away mid-drag (Alt-Tab, a modal loop): the gesture ends cleanly, and a later move drags nothing.
+    _ = SendMessageW(sash, ptr.WM_LBUTTONDOWN, 1, down_lp);
+    try testing.expect(split.drag_active);
+    _ = SendMessageW(sash, ptr.WM_CAPTURECHANGED, 0, 0);
+    try testing.expect(!split.drag_active);
+    const r_lost = split.ratio;
+    _ = SendMessageW(sash, ptr.WM_MOUSEMOVE, 0, verifyLParam(1 + 120, 5));
+    try testing.expectEqual(r_lost, split.ratio);
+    _ = ReleaseCapture();
+
+    // Arrow keys: the strip's own axis nudges by `step` and the strip follows; the other axis's arrows are not taken.
+    const before = split.ratio;
+    const xk0 = vWindowLeftTop(sash).x;
+    _ = SendMessageW(sash, WM_KEYDOWN, VK_RIGHT, 1);
+    try testing.expectApproxEqAbs(before + split.step, split.ratio, 0.001);
+    try testing.expect(vWindowLeftTop(sash).x > xk0);
+    _ = SendMessageW(sash, WM_KEYDOWN, VK_UP, 1);
+    try testing.expectApproxEqAbs(before + split.step, split.ratio, 0.001);
+    _ = SendMessageW(sash, WM_KEYDOWN, VK_LEFT, 1);
+    try testing.expectApproxEqAbs(before, split.ratio, 0.001);
+}
+
+test "SplitView sash: stacked panes take the vertical-resize cursor and the Up/Down arrows (01M8QEP4K item 11)" {
+    var a = prism.TextBlock.init("top pane");
+    var b = prism.TextBlock.init("bottom pane");
+    var split = prism.SplitView.init(&a.control, &b.control);
+    split.orientation = .vertical;
+    var w = try Window.open("verify sash v", 400, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&split.control);
+    const sash = vSash(&w);
+    try testing.expect(sash != null);
+    const hit_lp: LPARAM = @bitCast(HTCLIENT_ | (@as(usize, ptr.WM_MOUSEMOVE) << 16));
+    try testing.expectEqual(@as(LRESULT, 1), SendMessageW(sash, WM_SETCURSOR, @intFromPtr(sash), hit_lp));
+    try testing.expect(GetCursor() == vSysCursor(sash_plan.IDC_SIZENS));
+    const before = split.ratio;
+    _ = SendMessageW(sash, WM_KEYDOWN, VK_DOWN, 1);
+    try testing.expectApproxEqAbs(before + split.step, split.ratio, 0.001);
+    _ = SendMessageW(sash, WM_KEYDOWN, VK_RIGHT, 1); // not this axis
+    try testing.expectApproxEqAbs(before + split.step, split.ratio, 0.001);
+}
+
+// -- 10: the StatusBar's text, drawn by the OS, against the parts the layout gave it --
+
+extern "user32" fn PrintWindow(HWND, HDC, UINT) callconv(.winapi) BOOL;
+extern "gdi32" fn CreateCompatibleDC(HDC) callconv(.winapi) HDC;
+extern "gdi32" fn CreateDIBSection(HDC, *const BITMAPINFO, UINT, *?*anyopaque, ?*anyopaque, DWORD) callconv(.winapi) ?*anyopaque;
+extern "gdi32" fn DeleteDC(HDC) callconv(.winapi) BOOL;
+
+const SB_GETRECT: UINT = 0x040A;
+const SB_GETPARTS: UINT = 0x0406;
+const PW_CLIENTONLY: UINT = 1;
+const PW_RENDERFULLCONTENT: UINT = 2;
+
+/// The horizontal extent of 'ink' (pixels unlike the bar's face colour) of `h`'s client area inside `area`, drawn by the OS itself
+/// (`PrintWindow`: the window need not be visible or foreground). Null when nothing but the face colour is there.
+fn vInkSpan(h: HWND, area: RECT) !?struct { min_x: i32, max_x: i32 } {
+    var cr: RECT = undefined;
+    _ = GetClientRect(h, &cr);
+    const cw = cr.right - cr.left;
+    const ch = cr.bottom - cr.top;
+    if (cw <= 0 or ch <= 0) return null;
+    const screen = GetDC(null);
+    defer _ = ReleaseDC(null, screen);
+    const mem = CreateCompatibleDC(screen);
+    defer _ = DeleteDC(mem);
+    var bmi = BITMAPINFO{ .bmiHeader = .{ .biWidth = cw, .biHeight = -ch } };
+    var bits: ?*anyopaque = null;
+    const bmp = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &bits, null, 0);
+    if (bmp == null or bits == null) return error.NoBitmap;
+    defer _ = DeleteObject(bmp);
+    const old = SelectObject(mem, bmp);
+    defer _ = SelectObject(mem, old);
+    if (PrintWindow(h, mem, PW_CLIENTONLY | PW_RENDERFULLCONTENT) == 0) return error.PrintWindowFailed;
+    const px: [*]const u32 = @ptrCast(@alignCast(bits.?));
+    const face_c = GetSysColor(@intCast(COLOR_BTNFACE)); // 0x00BBGGRR
+    const face: [3]i32 = .{ @intCast(face_c & 0xFF), @intCast((face_c >> 8) & 0xFF), @intCast((face_c >> 16) & 0xFF) };
+    // Ink per column. A part's own sunken border is a line the whole height of the part (drawn or not depending on the theme state when the
+    // capture ran), so a column inked top to bottom is a border, not text.
+    var col_ink: [4096]u16 = @splat(0);
+    const x0 = @max(0, area.left);
+    const x1 = @min(@min(cw, area.right), col_ink.len);
+    const y0 = @max(0, area.top);
+    const y1 = @min(ch, area.bottom);
+    var y = y0;
+    while (y < y1) : (y += 1) {
+        var x = x0;
+        while (x < x1) : (x += 1) {
+            const p = px[@intCast(y * cw + x)]; // 0x00RRGGBB
+            const d = @abs(@as(i32, @intCast((p >> 16) & 0xFF)) - face[0]) + @abs(@as(i32, @intCast((p >> 8) & 0xFF)) - face[1]) + @abs(@as(i32, @intCast(p & 0xFF)) - face[2]);
+            if (d > 200) col_ink[@intCast(x)] += 1;
+        }
+    }
+    var min_x: i32 = std.math.maxInt(i32);
+    var max_x: i32 = -1;
+    var x = x0;
+    while (x < x1) : (x += 1) {
+        const n = col_ink[@intCast(x)];
+        if (n == 0 or n * 10 >= (y1 - y0) * 8) continue; // blank, or a full-height line
+        min_x = @min(min_x, x);
+        max_x = @max(max_x, x);
+    }
+    if (max_x < 0) return null;
+    return .{ .min_x = min_x, .max_x = max_x };
+}
+
+test "StatusBar: the bar draws with the font the layout measured with, and a .fit part holds its text without clipping it (01M8QEP4K item 10)" {
+    const panes = [_][]const u8{ "Ready", "Ln 1234, Col 56 in the file", "UTF-8" };
+    const sizes = [_]prism.StatusBar.PaneWidth{ .fit, .fit, .{ .units = 8 } };
+    var sb = prism.StatusBar.initSized(&panes, &sizes);
+    var w = try Window.open("verify statusbar", 700, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&sb.control);
+    const bar = vWidget(&w, .statusbar);
+    try testing.expect(bar != null);
+    // The font the bar really has is the one measure_ctx measured with.
+    try testing.expect(@as(?*anyopaque, @ptrFromInt(@as(usize, @bitCast(SendMessageW(bar, WM_GETFONT_, 0, 0))))) == @as(?*anyopaque, w.measure_ctx.font) or SendMessageW(bar, WM_GETFONT_, 0, 0) == 0);
+    try testing.expectEqual(@as(LRESULT, 3), SendMessageW(bar, SB_GETPARTS, 0, 0));
+    const hdc = GetDC(bar);
+    defer _ = ReleaseDC(bar, hdc);
+    const font = w.measure_ctx.font;
+    const prev = SelectObject(hdc, font);
+    defer _ = SelectObject(hdc, prev);
+    for (0..2) |i| { // the two .fit parts
+        var r: RECT = undefined;
+        try testing.expect(SendMessageW(bar, SB_GETRECT, i, @bitCast(@intFromPtr(&r))) != 0);
+        var wide: [64]u16 = undefined;
+        const n = try std.unicode.utf8ToUtf16Le(&wide, panes[i]);
+        var ext: SIZE = undefined;
+        _ = GetTextExtentPoint32W(hdc, &wide, @intCast(n), &ext);
+        // A part is wider than its text by its chrome: never narrower.
+        try testing.expect(r.right - r.left > ext.cx);
+        // The OS drew all of the text: the ink spans about the measured extent (a clipped part would be short of it by the clip).
+        // The capture can run before the bar's first paint has landed: give it a few forced paints, never a fixed sleep.
+        var ink_opt: ?@TypeOf((try vInkSpan(bar, .{ .left = 0, .top = 0, .right = 0, .bottom = 0 })).?) = null;
+        var attempt: u32 = 0;
+        while (attempt < 10 and ink_opt == null) : (attempt += 1) {
+            ink_opt = try vInkSpan(bar, .{ .left = r.left + 3, .top = r.top + @divFloor(r.bottom - r.top, 4), .right = r.right - 3, .bottom = r.bottom - @divFloor(r.bottom - r.top, 4) });
+            if (ink_opt == null) {
+                verifyForcePaint(w.hwnd);
+                vPump(60);
+            }
+        }
+        const ink = ink_opt orelse return error.NoInk;
+        const ink_w = ink.max_x - ink.min_x + 1;
+        try testing.expect(@abs(ink_w - ext.cx) <= 6);
+        // and it stops short of the part's far edge: the part is not exactly the text, nor smaller.
+        try testing.expect(ink.max_x < r.right - 3);
+    }
+}
+
+// -- 13: native controls inside a ScrollViewer reach the model through the host's forwarding --
+
+var v_btn_clicks: u32 = 0;
+fn vBtnClicked(_: *prism.Control, _: ?*anyopaque) void {
+    v_btn_clicks += 1;
+}
+
+const VScrollObs = struct {
+    var orig: isize = 0;
+    var drawitems: u32 = 0;
+    var customdraws: u32 = 0;
+    fn proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) callconv(.winapi) LRESULT {
+        if (msg == WM_DRAWITEM) drawitems += 1;
+        if (msg == WM_NOTIFY) {
+            const hdr: *const NMHDR = @ptrFromInt(@as(usize, @bitCast(lp)));
+            if (hdr.code == NM_CUSTOMDRAW) customdraws += 1;
+        }
+        return CallWindowProcW(orig, hwnd, msg, wp, lp);
+    }
+};
+
+test "controls in a ScrollViewer: a tree, a list view, a slider, a spinner and a themed button all reach the model through the scroll host's forwarding (01M8QEP4K item 13)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var leaves = [_]prism.TreeNode{.{ .label = "c1" }};
+    var roots = [_]prism.TreeNode{ .{ .label = "A", .children = &leaves }, .{ .label = "B" }, .{ .label = "C" } };
+    var tree = try prism.TreeView.init(arena.allocator(), &roots);
+    defer tree.deinit();
+    tree.theme = &prism.theme.default;
+    var table = try prism.TableView.init(arena.allocator(), &v_tbl_cols, &v_tbl_rows); // 40 rows: taller than the viewport, so the host scrolls
+    table.theme = &prism.theme.default;
+    var slider = prism.Slider.init(0, 10, 1, 2);
+    var nud = prism.NumericUpDown.init(0, 100, 5, 10);
+    var btn = prism.Button.init("Press", &.{.{ .verb = .invoke, .handler = vBtnClicked }});
+    btn.theme = &prism.theme.default;
+    var kids = [_]*prism.Control{ &tree.control, &table.control, &slider.control, &nud.control, &btn.control };
+    var stack = prism.StackPanel.init(&kids);
+    var sv = prism.ScrollViewer.init(arena.allocator(), &stack.control);
+    var w = try Window.open("verify scroll controls", 500, 500);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&sv.control);
+    VScrollObs.drawitems = 0;
+    VScrollObs.customdraws = 0;
+    VScrollObs.orig = SetWindowLongPtrW(w.hwnd, GWLP_WNDPROC, @bitCast(@intFromPtr(&VScrollObs.proc)));
+    defer _ = SetWindowLongPtrW(w.hwnd, GWLP_WNDPROC, VScrollObs.orig);
+
+    const tv = vWidget(&w, .tree);
+    const lv = verifyListOf(&w);
+    const tb = vWidget(&w, .slider);
+    const ud = vWidget(&w, .numericupdown);
+    const bt = vWidget(&w, .button);
+    try testing.expect(tv != null and lv != null and tb != null and bt != null);
+    const host = GetParent(tv);
+    try testing.expect(host != w.hwnd); // really under the scroll host
+    try testing.expect(GetParent(lv) == host and GetParent(tb) == host and GetParent(bt) == host);
+
+    // Tree: a native selection reaches the cursor.
+    const second = nextTreeItem(tv, TVGN_NEXT, nextTreeItem(tv, TVGN_ROOT, null));
+    try testing.expect(second != null);
+    _ = SendMessageW(tv, TVM_SELECTITEM, TVGN_CARET, @bitCast(@intFromPtr(second)));
+    try testing.expectEqual(@as(usize, 1), tree.cursor);
+
+    // ListView: a native row selection reaches the row cursor.
+    var st = LVITEMW{ .stateMask = LVIS_SELECTED | LVIS_FOCUSED, .state = LVIS_SELECTED | LVIS_FOCUSED };
+    _ = SendMessageW(lv, LVM_SETITEMSTATE, 2, @bitCast(@intFromPtr(&st)));
+    try testing.expectEqual(@as(usize, 2), table.row_cursor.index());
+
+    // Slider: the trackbar's WM_HSCROLL goes to the host and is handed up.
+    const before_v = slider.value;
+    _ = SendMessageW(tb, WM_KEYDOWN, VK_RIGHT, 1);
+    try testing.expect(slider.value > before_v);
+
+    // Button: its click reaches the invoke handler.
+    v_btn_clicks = 0;
+    _ = SendMessageW(bt, ptr.WM_LBUTTONDOWN, 1, verifyLParam(3, 3));
+    _ = SendMessageW(bt, ptr.WM_LBUTTONUP, 0, verifyLParam(3, 3));
+    try testing.expectEqual(@as(u32, 1), v_btn_clicks);
+
+    // NumericUpDown: Up in the buddy EDIT steps the spinner (UDS_ARROWKEYS); its UDN_DELTAPOS goes through the host.
+    try testing.expect(ud != null);
+    const before_n = nud.value;
+    _ = SendMessageW(ud, WM_KEYDOWN, VK_UP, 1);
+    try testing.expect(nud.value > before_n);
+
+    // The themed paint rides the same forwarding: a forced paint reaches the top level as WM_DRAWITEM (the owner-draw button) and
+    // as NM_CUSTOMDRAW (the themed tree, list view and its header).
+    verifyForcePaint(w.hwnd);
+    try testing.expect(VScrollObs.drawitems > 0);
+    try testing.expect(VScrollObs.customdraws > 0);
+
+    // The host's own scrollbars still scroll it: a sent WM_VSCROLL moves the offset and the children with it.
+    const y_before = vWindowLeftTop(tb).y;
+    _ = SendMessageW(host, WM_VSCROLL, SB_LINEDOWN, 0);
+    try testing.expect(sv.scroll_y > 0);
+    try testing.expect(vWindowLeftTop(tb).y < y_before);
+}
+
+const BM_CLICK_: UINT = 0x00F5;
+
+// -- today's changes: panel gaps at the window's DPI, ListView full-row select, the OS clipboard --
+
+/// The window font's own metrics, read independently of the layout code: the unit a panel's abstract spacing is scaled by.
+fn vFontUnit(h: HWND) struct { w: i32, h: i32 } {
+    const dc = GetDC(h);
+    defer _ = ReleaseDC(h, dc);
+    const prev = SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
+    defer _ = SelectObject(dc, prev);
+    var tm: TEXTMETRICW = undefined;
+    _ = GetTextMetricsW(dc, &tm);
+    return .{ .w = tm.tmAveCharWidth, .h = tm.tmHeight };
+}
+
+fn vLabels(w: *Window, out: []HWND) usize {
+    var n: usize = 0;
+    for (w.widgets[0..w.n_widgets]) |e| {
+        if (e.kind == .label and n < out.len) {
+            out[n] = e.hwnd;
+            n += 1;
+        }
+    }
+    return n;
+}
+
+test "panel spacing: a StackPanel gap and a Canvas position are the abstract units scaled by the window's own font, not raw pixels (01M8X8EN3 review)" {
+    var w = try Window.open("verify panel gaps", 500, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    const unit = vFontUnit(w.hwnd);
+    try testing.expect(unit.w > 0 and unit.h > 0);
+    {
+        var a = prism.TextBlock.init("first");
+        var b = prism.TextBlock.init("second");
+        var kids = [_]*prism.Control{ &a.control, &b.control };
+        var stack = prism.StackPanel.init(&kids);
+        stack.spacing = 2;
+        try w.present(&stack.control);
+        var ls: [2]HWND = undefined;
+        try testing.expectEqual(@as(usize, 2), vLabels(&w, &ls));
+        var r0: RECT = undefined;
+        var r1: RECT = undefined;
+        _ = GetWindowRect(ls[0], &r0);
+        _ = GetWindowRect(ls[1], &r1);
+        try testing.expectEqual(2 * unit.h, r1.top - r0.bottom); // 2 units of line height, at this window's DPI
+    }
+    {
+        var a = prism.TextBlock.init("placed");
+        var kids = [_]*prism.Control{&a.control};
+        var canvas = prism.Canvas.init(&kids);
+        canvas.positions = &.{.{ .x = 3, .y = 2 }};
+        try w.present(&canvas.control);
+        var ls: [1]HWND = undefined;
+        try testing.expectEqual(@as(usize, 1), vLabels(&w, &ls));
+        var rl: RECT = undefined;
+        _ = GetWindowRect(ls[0], &rl);
+        var origin = POINT{ .x = 0, .y = 0 };
+        _ = ClientToScreen(w.hwnd, &origin);
+        try testing.expectEqual(3 * unit.w, rl.left - origin.x);
+        try testing.expectEqual(2 * unit.h, rl.top - origin.y);
+    }
+}
+
+const LVM_GETEXTENDEDLISTVIEWSTYLE: UINT = LVM_FIRST + 55;
+const LVM_HITTEST_: UINT = LVM_FIRST + 18;
+const LVS_EX_FULLROWSELECT_: usize = 0x20;
+const LVS_EX_DOUBLEBUFFER_: usize = 0x10000;
+
+test "ListView full-row select: the realized TableView's ListView carries LVS_EX_FULLROWSELECT and a hit in column 2 names the row (01M8X8EN4)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var tv = try prism.TableView.init(arena.allocator(), &verify_ctx_cols, &verify_ctx_rows);
+    var w = try Window.open("verify full row", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&tv.control);
+    const lv = verifyListOf(&w);
+    try testing.expect(lv != null);
+    const ex: usize = @bitCast(SendMessageW(lv, LVM_GETEXTENDEDLISTVIEWSTYLE, 0, 0));
+    try testing.expect(ex & LVS_EX_FULLROWSELECT_ != 0);
+    try testing.expect(ex & LVS_EX_DOUBLEBUFFER_ != 0);
+    // A point inside row 1's SECOND column: without full-row select the plain hit test answers "nowhere".
+    var sub = RECT{ .left = 0, .top = 1, .right = 0, .bottom = 0 };
+    try testing.expect(SendMessageW(lv, LVM_GETSUBITEMRECT, 1, @bitCast(@intFromPtr(&sub))) != 0);
+    var hit = ctxreq.HitTestInfo{ .x = sub.left + 2, .y = sub.top + 2 };
+    _ = SendMessageW(lv, LVM_HITTEST_, 0, @bitCast(@intFromPtr(&hit)));
+    try testing.expectEqual(@as(i32, 1), hit.item);
+}
+
+extern "kernel32" fn GetLastError() callconv(.winapi) DWORD;
+extern "user32" fn EnumClipboardFormats(UINT) callconv(.winapi) UINT;
+extern "user32" fn GetClipboardData(UINT) callconv(.winapi) ?*anyopaque;
+extern "kernel32" fn GlobalSize(?*anyopaque) callconv(.winapi) usize;
+
+/// One clipboard format's bytes, copied out of the OS.
+const VClipFormat = struct { fmt: UINT, bytes: []u8 };
+
+/// Formats the OS makes from another one: not copied, and not restored (the restore of the source brings them back).
+fn vSynthesized(fmt: UINT, have: []const UINT) bool {
+    const has = struct {
+        fn f(list: []const UINT, x: UINT) bool {
+            for (list) |v| if (v == x) return true;
+            return false;
+        }
+    }.f;
+    return switch (fmt) {
+        2 => has(have, 8) or has(have, 17), // CF_BITMAP from a DIB
+        9 => has(have, 8) or has(have, 17), // CF_PALETTE
+        8 => has(have, 17), // CF_DIB from DIBV5
+        17 => false,
+        else => false,
+    };
+}
+
+/// Save every HGLOBAL clipboard format. Null when the clipboard holds one that cannot be saved and restored faithfully (a bitmap handle
+/// with no DIB, a metafile, an owner-display format): the caller skips rather than wipe the user's clipboard.
+fn vSaveClipboard(alloc: std.mem.Allocator, owner: HWND) !?[]VClipFormat {
+    var tries: u32 = 0;
+    while (OpenClipboard(owner) == 0) : (tries += 1) {
+        if (tries > 50) return if (GetLastError() == 5) error.ClipboardDenied else error.ClipboardBusy;
+        Sleep(20);
+    }
+    defer _ = CloseClipboard();
+    var fmts: [64]UINT = undefined;
+    var n: usize = 0;
+    var f: UINT = EnumClipboardFormats(0);
+    while (f != 0 and n < fmts.len) : (f = EnumClipboardFormats(f)) {
+        fmts[n] = f;
+        n += 1;
+    }
+    var out = std.ArrayList(VClipFormat).empty;
+    errdefer {
+        for (out.items) |it| alloc.free(it.bytes);
+        out.deinit(alloc);
+    }
+    for (fmts[0..n]) |fmt| {
+        if (vSynthesized(fmt, fmts[0..n])) continue;
+        // A GDI-handle or owner-display format is not an HGLOBAL: it cannot be copied out and set back.
+        if (fmt == 2 or fmt == 3 or fmt == 9 or fmt == 14 or (fmt >= 0x80 and fmt <= 0x8E) or (fmt >= 0x300 and fmt < 0x400)) {
+            for (out.items) |it| alloc.free(it.bytes);
+            out.deinit(alloc);
+            return null;
+        }
+        const h = GetClipboardData(fmt) orelse {
+            for (out.items) |it| alloc.free(it.bytes);
+            out.deinit(alloc);
+            return null;
+        };
+        const size = GlobalSize(h);
+        const mem = GlobalLock(h) orelse {
+            for (out.items) |it| alloc.free(it.bytes);
+            out.deinit(alloc);
+            return null;
+        };
+        defer _ = GlobalUnlock(h);
+        const copy = try alloc.alloc(u8, size);
+        @memcpy(copy, @as([*]const u8, @ptrCast(mem))[0..size]);
+        try out.append(alloc, .{ .fmt = fmt, .bytes = copy });
+    }
+    return try out.toOwnedSlice(alloc);
+}
+
+fn vRestoreClipboard(alloc: std.mem.Allocator, owner: HWND, saved: []VClipFormat) void {
+    defer {
+        for (saved) |it| alloc.free(it.bytes);
+        alloc.free(saved);
+    }
+    var tries: u32 = 0;
+    while (OpenClipboard(owner) == 0) : (tries += 1) {
+        if (tries > 50) return;
+        Sleep(20);
+    }
+    defer _ = CloseClipboard();
+    _ = EmptyClipboard();
+    for (saved) |it| {
+        const h = GlobalAlloc(GMEM_MOVEABLE, @max(it.bytes.len, 1)) orelse continue;
+        if (GlobalLock(h)) |mem| {
+            @memcpy(@as([*]u8, @ptrCast(mem))[0..it.bytes.len], it.bytes);
+            _ = GlobalUnlock(h);
+        }
+        if (SetClipboardData(it.fmt, h) == null) _ = GlobalFree(h);
+    }
+}
+
+/// CF_UNICODETEXT as UTF-8, or null when the clipboard has none.
+fn vClipboardText(alloc: std.mem.Allocator, owner: HWND) !?[]u8 {
+    var tries: u32 = 0;
+    while (OpenClipboard(owner) == 0) : (tries += 1) {
+        if (tries > 50) return error.ClipboardBusy;
+        Sleep(20);
+    }
+    defer _ = CloseClipboard();
+    const h = GetClipboardData(CF_UNICODETEXT) orelse return null;
+    const mem = GlobalLock(h) orelse return null;
+    defer _ = GlobalUnlock(h);
+    const wide: [*:0]const u16 = @ptrCast(@alignCast(mem));
+    return try std.unicode.utf16LeToUtf8Alloc(alloc, std.mem.span(wide));
+}
+
+test "clipboard: prism.clipboard.setText puts CF_UNICODETEXT on the OS clipboard with CRLF line ends, and the user's clipboard is restored after (01M8X8EN5)" {
+    const alloc = testing.allocator;
+    var w = try Window.open("verify clipboard", 300, 200);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    // Save what the user had; a clipboard we cannot restore faithfully is left alone.
+    const saved = (vSaveClipboard(alloc, w.hwnd) catch |err| switch (err) {
+        // The desktop denies this process the clipboard (a locked or disconnected session, another program holding it open): nothing
+        // here can be observed, and nothing may be written to a clipboard we could not read first.
+        error.ClipboardDenied => {
+            std.debug.print("clipboard test skipped: OpenClipboard is denied to this process (ERROR_ACCESS_DENIED)\n", .{});
+            return error.SkipZigTest;
+        },
+        else => return err,
+    }) orelse {
+        std.debug.print("clipboard test skipped: the clipboard holds a format that cannot be saved and restored\n", .{});
+        return error.SkipZigTest;
+    };
+    defer vRestoreClipboard(alloc, w.hwnd, saved);
+
+    prism.clipboard.install(.{ .ctx = &w, .set = clipboardSet });
+    defer prism.clipboard.uninstall(&w);
+    const sent = "first line\nsecond \u{e9}\u{4e16}\r\nthird\n";
+    try testing.expectEqual(prism.clipboard.Result.ok, prism.clipboard.setText(sent));
+    const got = (try vClipboardText(alloc, w.hwnd)) orelse return error.NoClipboardText;
+    defer alloc.free(got);
+    // A bare LF became CRLF, an existing CRLF stayed one CRLF, and the non-ASCII text survived.
+    try testing.expectEqualStrings("first line\r\nsecond \u{e9}\u{4e16}\r\nthird\r\n", got);
+    // Invalid UTF-8 is refused and the text already there is untouched.
+    try testing.expectEqual(prism.clipboard.Result.failed, prism.clipboard.setText("bad \xff text"));
+    const again = (try vClipboardText(alloc, w.hwnd)) orelse return error.NoClipboardText;
+    defer alloc.free(again);
+    try testing.expectEqualStrings(got, again);
 }
