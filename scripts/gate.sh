@@ -102,7 +102,7 @@ fi
 ZIG="$ZIG" sh "$ROOT/scripts/package-check.sh" >"$LOGDIR/package.log" 2>&1
 rc=$?
 if [ "$rc" -eq 0 ]; then
-    echo "PASS gate package: fetched by URL, configured, and built as trk-gui and Enix consume it"
+    echo "PASS gate package: fetched by URL, configured, and built as trk-gui and Enix consume it; a standalone clone configures"
     pass=$((pass + 1))
 else
     echo "FAIL gate package: scripts/package-check.sh exit $rc"
