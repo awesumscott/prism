@@ -19,8 +19,9 @@ public readonly record struct CellButton(uint Row, uint Col, string Label, ushor
 // HAND ADAPTER (class C, 01M1SZMYSK; control columns 01M28J533) from src/cabi/spec.zig's FROZEN tableview
 // entry — `init` needs an allocator (like List/TreeView). Cells cross as a FLAT row-major array
 // (rows.Length * columns.Length); cell buttons cross as a flat (row, col)-keyed descriptor array.
-public sealed class TableView : Control, ICellInvoked
+public sealed class TableView : Control, ICellInvoked, IRowContext
 {
+    private Action<TableView, int?, ushort, ushort>? _context;
     private Action<TableView, uint, uint>? _cellInvoked;
     private bool _registered;
 
@@ -99,6 +100,34 @@ public sealed class TableView : Control, ICellInvoked
         }
         remove => _cellInvoked -= value;
     }
+
+    /// <summary>Raised when the user asks for the table's context menu: a right-click or the Menu key / Shift+F10
+    /// (ABI minor 7). <c>row</c> is the DATA row asked about, as supplied at construction (so it is right under a
+    /// sort), or null for the header, the blank area below the rows or an empty table; the table has already moved
+    /// its row cursor there. <c>x</c>, <c>y</c> are a point in the root's layout space (cells, surface pixels, or
+    /// window client pixels natively) that <see cref="ContextMenu.Open"/> takes as it is. With no handler the
+    /// request is not taken and the platform keeps its default.</summary>
+    public event Action<TableView, int?, ushort, ushort>? Context
+    {
+        add
+        {
+            Tree.CheckThread();
+            var first = _context is null;
+            _context += value;
+            if (first) SetContextHook(true);
+        }
+        remove
+        {
+            Tree.CheckThread();
+            _context -= value;
+            if (_context is null) SetContextHook(false);
+        }
+    }
+
+    private unsafe void SetContextHook(bool on) =>
+        PrismException.ThrowIfError(NativeMethods.prism_tableview_on_context(Handle, on ? Trampolines.RowContextFn : null));
+
+    void IRowContext.RaiseContext(int? row, ushort x, ushort y) => _context?.Invoke(this, row, x, y);
 
     private unsafe void EnsureRegistered()
     {

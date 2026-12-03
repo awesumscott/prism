@@ -164,6 +164,9 @@ pub const Node = struct {
     // than by a single index -- each cell's own `cabi.CellCtx` carries that pair and
     // `cabi.cellButtonTrampoline` forwards it here.
     cell_cb: ?cabi.PrismCellFn = null,
+    // New in ABI minor 7 (01M8XMBKFP): TableView's context hook (`prism_tableview_on_context`); the
+    // library's `on_context` is `cabi.tableContextTrampoline`, which reads this slot at fire time.
+    row_context_cb: ?cabi.PrismRowContextFn = null,
     eval_cb: ?cabi.PrismEvalFn = null,
     // N4 (01M1TAHM6C): a plain [PRISM_EVAL_OUT_CAP]u8 (4096 bytes) here sat on EVERY Node
     // regardless of kind -- only `.repl` ever uses it. An optional arena-allocated slice costs
@@ -3442,6 +3445,17 @@ pub export fn prism_tableview_on_cell_invoke(c: ?*cabi.PrismControl, fn_: ?cabi.
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     _ = node.bodyOf(.tableview) orelse return cabi.PRISM_ERR_KIND; // guard only: this fn touches the node, not the body
     node.cell_cb = fn_;
+    return cabi.PRISM_OK;
+}
+
+/// Register TableView's context hook (new in ABI minor 7, 01M8XMBKFP). The library's `TableView.on_context` is
+/// `cabi.tableContextTrampoline`, installed here and cleared with a NULL `fn_`, so with no hook the request is not
+/// taken and continues outward (the platform keeps its default). The slot is read at fire time.
+pub export fn prism_tableview_on_context(c: ?*cabi.PrismControl, fn_: ?cabi.PrismRowContextFn) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    const b = node.bodyOf(.tableview) orelse return cabi.PRISM_ERR_KIND;
+    node.row_context_cb = fn_;
+    b.on_context = if (fn_ != null) cabi.tableContextTrampoline else null;
     return cabi.PRISM_OK;
 }
 

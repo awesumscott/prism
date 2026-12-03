@@ -367,7 +367,7 @@ pub fn routeLoopKey(overlay: ?*OverlayLayer, host: ?HostKeyHook, ring: *FocusRin
 /// The keyboard form of a context request: the focused control's shown bottom-left (`x`, `y + h`, saturated
 /// to the layout space: where a menu opened for it can sit without covering it), offered outward from the
 /// focused control. False when nothing is focused or shown, or no control on the path took it.
-fn keyboardContextRequest(ring: *FocusRing) bool {
+pub fn keyboardContextRequest(ring: *FocusRing) bool {
     const f = ring.focused() orelse return false;
     const r = core.shownRect(f) orelse return false;
     const sat = std.math.maxInt(u16);

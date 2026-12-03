@@ -15,6 +15,10 @@ PrismControl* prism_tableview_new(PrismTree* t, const PrismTableColumnDesc* cols
  * registering replaces. Registering AFTER construction is the normal case -- every cell's trampoline is
  * installed at construction and reads this slot when it fires. */
 int32_t       prism_tableview_on_cell_invoke(PrismControl* c, prism_cell_fn fn);
+/* The context-request hook (prism_row_context_fn, ABI minor 7): fires on a right-click or the Menu key on the
+ * table with the DATA row (or PRISM_ROW_NONE) and a point a menu can open at. One per control; registering
+ * replaces, NULL clears it (the request then continues outward and the platform keeps its default). */
+int32_t       prism_tableview_on_context(PrismControl* c, prism_row_context_fn fn);
 int32_t       prism_tableview_set_row_cursor(PrismControl* c, uint32_t row_index);   /* a DISPLAY position (sorted order), not a data row; no-op if out of range */
 int32_t       prism_tableview_click_header(PrismControl* c, uint32_t col_index);     /* toggle/activate sort on that column */
 /* Route one key through the control's own on_key: Up/Down move the row cursor, Left/Right the column

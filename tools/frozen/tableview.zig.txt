@@ -184,6 +184,17 @@ pub export fn prism_tableview_on_cell_invoke(c: ?*cabi.PrismControl, fn_: ?cabi.
     return cabi.PRISM_OK;
 }
 
+/// Register TableView's context hook (new in ABI minor 7, 01M8XMBKFP). The library's `TableView.on_context` is
+/// `cabi.tableContextTrampoline`, installed here and cleared with a NULL `fn_`, so with no hook the request is not
+/// taken and continues outward (the platform keeps its default). The slot is read at fire time.
+pub export fn prism_tableview_on_context(c: ?*cabi.PrismControl, fn_: ?cabi.PrismRowContextFn) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    const b = node.bodyOf(.tableview) orelse return cabi.PRISM_ERR_KIND;
+    node.row_context_cb = fn_;
+    b.on_context = if (fn_ != null) cabi.tableContextTrampoline else null;
+    return cabi.PRISM_OK;
+}
+
 pub export fn prism_tableview_set_row_cursor(c: ?*cabi.PrismControl, row_index: u32) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.tableview) orelse return cabi.PRISM_ERR_KIND;

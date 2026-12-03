@@ -5073,3 +5073,136 @@ test "pixel seam: hover_mix is read from the caller's metrics - nonzero repaints
     try testing.expect(try hoverMixRepaintDiffers(64));
     try testing.expect(!(try hoverMixRepaintDiffers(0)));
 }
+
+// ── TableView context request (01M8XMBKFP, ABI minor 7) ──────────────────────────────────────────────────
+
+const RowCtx = struct {
+    var n: usize = 0;
+    var last_row: u32 = 0;
+    var last_x: u16 = 0xFFFF;
+    var last_y: u16 = 0xFFFF;
+    var last_user: ?*anyopaque = null;
+    fn reset() void {
+        n = 0;
+        last_row = 0;
+        last_x = 0xFFFF;
+        last_y = 0xFFFF;
+        last_user = null;
+    }
+    fn cb(_: ?*PrismControl, row: u32, x: u16, y: u16, user: ?*anyopaque) callconv(.c) void {
+        n += 1;
+        last_row = row;
+        last_x = x;
+        last_y = y;
+        last_user = user;
+    }
+};
+
+const PK_CONTEXT: u8 = @backingInt(prism.PointerKind.context);
+
+fn ctxPointer(t: ?*PrismTree, kind: u8, button: u8, buttons: u8, x: i32, y: i32, flags: *u32) i32 {
+    return cabi.prism_tree_pointer_event(t, kind, x, y, button, buttons, 0, null, 0, flags, null);
+}
+
+test "TableView context, pointer kind 5: the data row under a sort, the cursor follows, header and blank are PRISM_ROW_NONE" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const h = (try tvNew(t, &.{})).?;
+    var tag: u8 = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_on_context(h, RowCtx.cb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, h, 120, 140, PRISM_THEME_NATIVE));
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_click_header(h, 0));
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_click_header(h, 0)); // descending: c, b, a = data 0, 2, 1
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, h, 120, 140, PRISM_THEME_NATIVE));
+    cabi.nodeOf(h).?.user = &tag;
+    const body = cabi.nodeOf(h).?.bodyOf(.tableview).?;
+    var flags: u32 = 0;
+
+    // Pixel rows (pad 6, header 6..34, row n at 34 + 28n): display row 1 shows at y 62..90.
+    RowCtx.reset();
+    try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_CONTEXT, BTN_PRIMARY, 0, 10, 70, &flags));
+    try testing.expect(flags & 0x04 != 0); // consumed
+    try testing.expectEqual(@as(usize, 1), RowCtx.n);
+    try testing.expectEqual(@as(u32, 2), RowCtx.last_row); // the data row, not display index 1
+    try testing.expectEqual(@as(u16, 10), RowCtx.last_x);
+    try testing.expectEqual(@as(u16, 70), RowCtx.last_y);
+    try testing.expect(RowCtx.last_user == @as(?*anyopaque, &tag));
+    try testing.expectEqual(@as(usize, 1), body.row_cursor.index()); // the right-clicked row is selected
+
+    // The header and the blank area below the rows: PRISM_ROW_NONE, the cursor stays.
+    RowCtx.reset();
+    try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_CONTEXT, BTN_PRIMARY, 0, 10, 10, &flags));
+    try testing.expectEqual(@as(usize, 1), RowCtx.n);
+    try testing.expectEqual(cabi.PRISM_ROW_NONE, RowCtx.last_row);
+    RowCtx.reset();
+    try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_CONTEXT, BTN_PRIMARY, 0, 10, 130, &flags));
+    try testing.expectEqual(cabi.PRISM_ROW_NONE, RowCtx.last_row);
+    try testing.expectEqual(@as(usize, 1), body.row_cursor.index());
+
+    // Cleared (NULL): the request is not taken.
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_on_context(h, null));
+    RowCtx.reset();
+    try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_CONTEXT, BTN_PRIMARY, 0, 10, 70, &flags));
+    try testing.expect(flags & 0x04 == 0);
+    try testing.expectEqual(@as(usize, 0), RowCtx.n);
+}
+
+test "TableView context, a secondary press and release is ONE request at the release point (the router synthesizes)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const h = (try tvNew(t, &.{})).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_on_context(h, RowCtx.cb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, h, 120, 140, PRISM_THEME_NATIVE));
+    const BTN_SECONDARY: u8 = @backingInt(prism.MouseButton.secondary);
+    var flags: u32 = 0;
+    RowCtx.reset();
+    try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_DOWN, BTN_SECONDARY, 0x02, 10, 70, &flags));
+    try testing.expectEqual(@as(usize, 0), RowCtx.n); // nothing on the press
+    try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_UP, BTN_SECONDARY, 0, 10, 70, &flags));
+    try testing.expectEqual(@as(usize, 1), RowCtx.n);
+    try testing.expectEqual(@as(u32, 1), RowCtx.last_row); // unsorted: display row 1 is data row 1
+}
+
+test "TableView context, key 0xF00E through prism_tree_key: the cursor's data row at its shown bottom-left" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const h = (try tvNew(t, &.{})).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_on_context(h, RowCtx.cb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 30, 10));
+    var items = [_]?*PrismControl{h};
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 1));
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_click_header(h, 0));
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_click_header(h, 0)); // descending: data rows 0, 2, 1
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 30, 10));
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_set_row_cursor(h, 1));
+
+    var consumed: u8 = 0;
+    RowCtx.reset();
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, 0xF00E, &consumed));
+    try testing.expectEqual(@as(u8, 1), consumed);
+    try testing.expectEqual(@as(usize, 1), RowCtx.n);
+    try testing.expectEqual(@as(u32, 2), RowCtx.last_row);
+    try testing.expectEqual(@as(u16, 0), RowCtx.last_x);
+    try testing.expectEqual(@as(u16, 3), RowCtx.last_y); // header y 0, display row 1 at y 2: bottom-left (0, 3)
+
+    // No hook: the key is not taken.
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_on_context(h, null));
+    RowCtx.reset();
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, 0xF00E, &consumed));
+    try testing.expectEqual(@as(u8, 0), consumed);
+    try testing.expectEqual(@as(usize, 0), RowCtx.n);
+}
+
+test "prism_tableview_on_context: NULL handle, wrong kind, and the constants" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, generated.prism_tableview_on_context(null, RowCtx.cb));
+    const other = generated.prism_textblock_new(t, "x", 1).?;
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_tableview_on_context(other, RowCtx.cb));
+    try testing.expectEqual(@as(u32, 0xFFFF_FFFF), cabi.PRISM_ROW_NONE);
+    try testing.expectEqual(@as(u32, 7), cabi.PRISM_ABI_MINOR);
+}
