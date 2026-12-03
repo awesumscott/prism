@@ -4,7 +4,7 @@
 native-widget dual-mode arc (Projection 2) are shipped; native OS-hosted widgets (Projection 3) are built
 for win32 (`src/backends/win32.zig` — USER32/comctl32; AppKit/GTK unexplored), with the remaining
 control-mapping gaps tracked under Enix arc 01KW18; the native projection's overlay contract (§3a) is
-`[candidate]`, as is the context request ("Context requests", 01M8XBS4N: designed; the core and router are built, the hosts and TableView are not). The pixel hosts section (the stepped session and the browser host) is `[candidate]`; its
+`[candidate]`, as is the context request ("Context requests", 01M8XBS4N: designed; the core, router, keyboard and TableView are built, the hosts are not). The pixel hosts section (the stepped session and the browser host) is `[candidate]`; its
 continuations are `pointer-model.md` (wheel, capture, pointer events to a control), `desktop-host.md` (a
 desktop window host) and `accessibility-web.md` (the semantic face's browser binding). Companion to the toolkit thesis in
 Enix's `semantic-ui.md`. Red-teamed 2026-06-19 (record at the end); the body below is the
@@ -846,8 +846,8 @@ reached from a menu row: "Context requests" below.
 ## Context requests: the secondary press and the Menu key
 
 `[candidate]` (01M8XBS4N) — promotes when a right-click and the Menu key each open a TableView row's menu in the
-terminal, the browser and on a real Windows session. Built so far (01M8XMBKD, 01M8XMBKDK: steps 1 and 2 of 7): items 1 and 2, `core.ContextRequest`,
-`Control.on_context_request`, `pointer.Kind.context`, `PointerInput.context` and the router's synthesis; item 3, `KeySentinel.context`, the `routeLoopKey` fall-through (the point is `x`, `y + h` of the focused control's shown rect) and the terminal decoders; the rest follows the arc.
+terminal, the browser and on a real Windows session. Built so far (01M8XMBKD, 01M8XMBKDK, 01M8XMBKE: steps 1 to 3 of 7): items 1 and 2, `core.ContextRequest`,
+`Control.on_context_request`, `pointer.Kind.context`, `PointerInput.context` and the router's synthesis; item 3, `KeySentinel.context`, the `routeLoopKey` fall-through (the point is `x`, `y + h` of the focused control's shown rect) and the terminal decoders; item 4, TableView's `on_context`, `requestContext` and `onContextRequest` (cell and pixel looks); the rest follows the arc.
 
 **Problem.** No projection tells a control that the user asked for its context menu. `PointerRouter` delivers a
 secondary press only to a per-instance `on_pointer_event`, which a TableView leaves to the program; the native
