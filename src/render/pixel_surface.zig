@@ -679,7 +679,7 @@ pub const PixelSurface = struct {
             if (cx >= clip_x1 or cx >= self.width) break;
             const seq_len = std.unicode.utf8ByteSequenceLength(str[i]) catch 1;
             const end = @min(i + seq_len, str.len);
-            const cp = std.unicode.utf8Decode(str[i..end]) catch '?';
+            const cp = fb.decodeSeq(str[i..end]) orelse '?';
             const avail_w = @min(clip_x1 - cx, self.width - cx);
             self.metrics.glyphDraw(
                 self.pixels,
@@ -725,7 +725,7 @@ pub const PixelSurface = struct {
             if (cx >= clip_x1) break;
             const seq_len = std.unicode.utf8ByteSequenceLength(str[i]) catch 1;
             const end = @min(i + seq_len, str.len);
-            const cp = std.unicode.utf8Decode(str[i..end]) catch '?';
+            const cp = fb.decodeSeq(str[i..end]) orelse '?';
             i += seq_len;
             const bw = @min(cw, clip_x1 - cx);
             defer cx +|= cw;
@@ -1785,7 +1785,7 @@ pub const CellAdapter = struct {
                     if (glyph_bytes.len == 0) break :blk ' ';
                     const n = std.unicode.utf8ByteSequenceLength(glyph_bytes[0]) catch break :blk '?';
                     const seq = glyph_bytes[0..@min(n, glyph_bytes.len)];
-                    break :blk std.unicode.utf8Decode(seq) catch '?';
+                    break :blk fb.decodeSeq(seq) orelse '?';
                 };
                 const avail_w = @min(clip_w, ps.width - px);
                 // glyphDraw writes directly to ps.pixels (bypassing put), so hand it the ALREADY-folded
@@ -2030,6 +2030,43 @@ test "drawTextPixel: paints glyphs at the expected pixel columns" {
     try testing.expectEqual(black, ps.get(0, 0)); // 'A' col 0 = background (bit 7 unset)
     // 'B' starts at pixel col 8 — its row 0 = 0xFC = 0b11111100: cols 0..5 lit
     try testing.expectEqual(green, ps.get(8, 0)); // 'B' col 0 = lit (bit 7 set in 0xFC)
+}
+
+test "drawTextPixel / drawTextPixelLead / flush: an invalid sequence draws as '?', not as its decoded value" {
+    // "\xc1\x81" is an overlong 'A': a lax decoder draws 'A'; the strict one draws '?'.
+    const bad = "\xc1\x81";
+    var want = try PixelSurface.init(testing.allocator, 8, 8);
+    defer want.deinit(testing.allocator);
+    var got = try PixelSurface.init(testing.allocator, 8, 8);
+    defer got.deinit(testing.allocator);
+    var a_ref = try PixelSurface.init(testing.allocator, 8, 8);
+    defer a_ref.deinit(testing.allocator);
+    a_ref.drawTextPixel(0, 0, 8, 8, "A", 0xFFFFFF, 0x000000);
+    want.drawTextPixel(0, 0, 8, 8, "?", 0xFFFFFF, 0x000000);
+    try testing.expect(!std.mem.eql(Rgba, want.pixels, a_ref.pixels));
+
+    got.drawTextPixel(0, 0, 8, 8, bad, 0xFFFFFF, 0x000000);
+    try testing.expectEqualSlices(Rgba, want.pixels, got.pixels);
+
+    @memset(got.pixels, 0);
+    got.drawTextPixelLead(0, 0, .{ .x = 0, .y = 0, .w = 8, .h = 8 }, bad, 0xFFFFFF, 0x000000);
+    try testing.expectEqualSlices(Rgba, want.pixels, got.pixels);
+
+    // The cell-flush path decodes the cluster's first code point too.
+    @memset(got.pixels, 0);
+    got.theme = &default_pixel_theme;
+    var adapter = try CellAdapter.init(testing.allocator, &got);
+    defer adapter.deinit(testing.allocator);
+    adapter.surface.putCluster(0, 0, bad, 1, .default, .default);
+    adapter.flush();
+    var ref2 = try PixelSurface.init(testing.allocator, 8, 8);
+    defer ref2.deinit(testing.allocator);
+    ref2.theme = &default_pixel_theme;
+    var adapter2 = try CellAdapter.init(testing.allocator, &ref2);
+    defer adapter2.deinit(testing.allocator);
+    adapter2.surface.putCluster(0, 0, "?", 1, .default, .default);
+    adapter2.flush();
+    try testing.expectEqualSlices(Rgba, ref2.pixels, got.pixels);
 }
 
 test "drawTextPixel: clips at clip_x1" {

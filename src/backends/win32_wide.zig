@@ -25,7 +25,8 @@ pub fn fit(s: []const u8, cap: usize) Error!Fit {
     while (i < s.len) {
         const n = std.unicode.utf8ByteSequenceLength(s[i]) catch return error.InvalidUtf8;
         if (i + n > s.len) return error.InvalidUtf8; // a sequence cut off by the end of the string
-        const cp = std.unicode.utf8Decode(s[i .. i + n]) catch return error.InvalidUtf8;
+        var it = (std.unicode.Utf8View.init(s[i .. i + n]) catch return error.InvalidUtf8).iterator();
+        const cp = it.nextCodepoint() orelse return error.InvalidUtf8;
         const u: usize = if (cp < 0x10000) 1 else 2;
         if (units + u > cap) break;
         units += u;
@@ -95,6 +96,10 @@ test "invalid UTF-8 is an error, including a sequence cut off at the end" {
     try testing.expectError(error.InvalidUtf8, toWide(&buf, "a\xff"));
     try testing.expectError(error.InvalidUtf8, toWide(&buf, "a\xe6\x97")); // 3-byte lead, 2 bytes left
     try testing.expectError(error.InvalidUtf8, utf16Len("\xe6"));
+    try testing.expectError(error.InvalidUtf8, utf16Len("\xc1\x81")); // overlong 'A'
+    try testing.expectError(error.InvalidUtf8, utf16Len("\xc3\x28")); // bad continuation
+    try testing.expectError(error.InvalidUtf8, utf16Len("\xed\xa0\x80")); // surrogate half
+    try testing.expectError(error.InvalidUtf8, utf16Len("\xf4\x90\x80\x80")); // above U+10FFFF
 }
 
 test "Wide: fits on the stack, else allocates the whole text (no truncation)" {
