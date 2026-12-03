@@ -2,7 +2,7 @@
     .name = .prism,
     .version = "0.1.0",
     .fingerprint = 0x8ed1b8ba72663d29,
-    .minimum_zig_version = "0.16.0",
+    .minimum_zig_version = "0.17.1",
     .dependencies = .{},
     .paths = .{
         "build.zig",

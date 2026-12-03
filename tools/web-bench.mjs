@@ -3,7 +3,7 @@
 //
 //   zig build web-bench-build && node tools/web-bench.mjs [dir] [frames]
 //
-// For each of ReleaseFast/ReleaseSmall x {demo, gallery} x {640x480, 1280x720, 1920x1080}, with the Image
+// For each of fast/small (-Doptimize) x {demo, gallery} x {640x480, 1280x720, 1920x1080}, with the Image
 // invalidated every frame (examples/web_bench.zig's tick), it times `frame()` alone and `frame()` +
 // `frameImage()` (+ a read of the view's first byte), for `frames` frames (default 600) after a warmup, on
 // the build with the RGBA conversion and on the build with it stubbed out. Paint = the stubbed build's
@@ -25,7 +25,7 @@ const dir = process.argv[2] ?? path.join(here, "..", "zig-out", "web-bench");
 const FRAMES = Number(process.argv[3] ?? 600);
 const WARMUP = 120;
 const SIZES = [[640, 480], [1280, 720], [1920, 1080]];
-const OPTS = ["ReleaseFast", "ReleaseSmall"];
+const OPTS = ["fast", "small"];
 const TREES = ["demo", "gallery"];
 
 const ms = (ns) => Number(ns) / 1e6;

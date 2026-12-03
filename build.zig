@@ -172,19 +172,19 @@ pub fn build(b: *std.Build) void {
     const spec_host_prism = b.createModule(.{
         .root_source_file = b.path("src/prism.zig"),
         .target = b.graph.host,
-        .optimize = .Debug,
+        .optimize = .debug,
     });
     spec_host_prism.addImport("prism_canary", disarmedCanary(b));
     const spec_mod = b.createModule(.{
         .root_source_file = b.path("src/cabi/spec.zig"),
         .target = b.graph.host,
-        .optimize = .Debug,
+        .optimize = .debug,
         .imports = &.{.{ .name = "prism", .module = spec_host_prism }},
     });
     const gen_cabi_mod = b.createModule(.{
         .root_source_file = b.path("tools/gen-cabi.zig"),
         .target = b.graph.host,
-        .optimize = .Debug,
+        .optimize = .debug,
         .imports = &.{ .{ .name = "spec", .module = spec_mod }, .{ .name = "prism", .module = spec_host_prism } },
     });
     const gen_cabi_exe = b.addExecutable(.{ .name = "gen-cabi", .root_module = gen_cabi_mod });
@@ -195,29 +195,30 @@ pub fn build(b: *std.Build) void {
     const gen_test_zig_path = "src/cabi/generated_test.zig";
     const cs_controls_dir_path = "bindings/csharp/Prism/Generated/Controls";
 
+    // The five artifacts are source-tree paths the generator OVERWRITES, passed as make-phase path args (the maker
+    // renders them relative to the child's cwd). No output arg, so the step has side effects and always runs.
     const cabi_gen_run = b.addRunArtifact(gen_cabi_exe);
     cabi_gen_run.addArg("write");
-    cabi_gen_run.addArg(b.path(gen_zig_path).getPath(b));
-    cabi_gen_run.addArg(b.path(header_path).getPath(b));
-    cabi_gen_run.addArg(b.path(native_methods_path).getPath(b));
-    cabi_gen_run.addArg(b.path(gen_test_zig_path).getPath(b));
-    cabi_gen_run.addArg(b.path(cs_controls_dir_path).getPath(b));
+    cabi_gen_run.addFileArg2(b.path(gen_zig_path), .{});
+    cabi_gen_run.addFileArg2(b.path(header_path), .{});
+    cabi_gen_run.addFileArg2(b.path(native_methods_path), .{});
+    cabi_gen_run.addFileArg2(b.path(gen_test_zig_path), .{});
+    cabi_gen_run.addDirectoryArg2(b.path(cs_controls_dir_path), .{});
     b.step("cabi-gen", "Regenerate generated.zig / prism_c.h / NativeMethods.Generated.cs / generated_test.zig / Generated/Controls/*.cs from spec.zig — run after editing spec.zig, then `zig build test` + bindings/csharp/test.sh, then commit").dependOn(&cabi_gen_run.step);
 
-    // `check` regenerates into a tmp dir under the worktree (never /tmp — Enix's CLAUDE.md) that PERSISTS
-    // across runs — each artifact is TRUNCATED, not deleted, before every write (gen-cabi.zig's
-    // `.flags = .{ .truncate = true }`), so a stale file from a prior run can never leak into the diff
-    // — and diffs byte-for-byte against the five committed artifacts above (the 5th, Generated/Controls,
-    // is a whole DIRECTORY diffed file-by-file, catching a missing OR an extra file too); fails the build on any
-    // drift (same shape as scenarios/generated.mk's own selftest in the Enix repo).
+    // `check` regenerates into a fresh build-system output directory (never /tmp — Enix's CLAUDE.md) and diffs
+    // byte-for-byte against the five committed artifacts above (the 5th, Generated/Controls, is a whole DIRECTORY
+    // diffed file-by-file, catching a missing OR an extra file too); fails the build on any drift (same shape as
+    // scenarios/generated.mk's own selftest in the Enix repo). The committed artifacts are file/directory INPUTS,
+    // so the step re-runs exactly when one of them or the generator changes.
     const cabi_check_run = b.addRunArtifact(gen_cabi_exe);
     cabi_check_run.addArg("check");
-    cabi_check_run.addArg(b.path(".zig-cache/cabi-check-tmp").getPath(b));
-    cabi_check_run.addArg(b.path(gen_zig_path).getPath(b));
-    cabi_check_run.addArg(b.path(header_path).getPath(b));
-    cabi_check_run.addArg(b.path(native_methods_path).getPath(b));
-    cabi_check_run.addArg(b.path(gen_test_zig_path).getPath(b));
-    cabi_check_run.addArg(b.path(cs_controls_dir_path).getPath(b));
+    _ = cabi_check_run.addOutputDirectoryArg2("cabi-check", .{});
+    cabi_check_run.addFileArg2(b.path(gen_zig_path), .{});
+    cabi_check_run.addFileArg2(b.path(header_path), .{});
+    cabi_check_run.addFileArg2(b.path(native_methods_path), .{});
+    cabi_check_run.addFileArg2(b.path(gen_test_zig_path), .{});
+    cabi_check_run.addDirectoryArg2(b.path(cs_controls_dir_path), .{});
     const cabi_check_step = b.step("cabi-check", "Fail if generated.zig / prism_c.h / NativeMethods.Generated.cs / generated_test.zig / Generated/Controls/*.cs differ from a fresh `gen-cabi` run");
     cabi_check_step.dependOn(&cabi_check_run.step);
 
@@ -256,7 +257,7 @@ pub fn build(b: *std.Build) void {
             // Win32 GUI exes: suppress the console window by default (WINDOWS subsystem).
             // -Dwin32console=true restores CONSOLE so stdout/debug output flows in the terminal.
             if (ex.win32 and target.result.os.tag == .windows) {
-                exe.subsystem = if (win32console) .Console else .Windows;
+                exe.subsystem = if (win32console) .console else .windows;
             }
             // Embed the comctl32-v6 manifest so the native controls use the modern themed implementations
             // (floating combo dropdown — no overlap with siblings). Windows targets that link USER32 only.
@@ -265,7 +266,7 @@ pub fn build(b: *std.Build) void {
             }
             b.installArtifact(exe);
             const run = b.addRunArtifact(exe);
-            if (b.args) |args| run.addArgs(args);
+            run.addPassthruArgs();
             b.step(b.fmt("run-{s}", .{ex.name}), b.fmt("Run the {s} example", .{ex.name})).dependOn(&run.step);
             // `zig build run` ⇒ the first (headless) example, which runs anywhere.
             if (std.mem.eql(u8, ex.name, examples[0].name)) {
@@ -290,7 +291,7 @@ pub fn build(b: *std.Build) void {
         nm_mod.linkSystemLibrary("gdi32", .{});
         nm_mod.linkSystemLibrary("comctl32", .{});
         const nm_exe = b.addExecutable(.{ .name = "prism-win32_gallery_nomanifest", .root_module = nm_mod });
-        nm_exe.subsystem = if (win32console) .Console else .Windows;
+        nm_exe.subsystem = if (win32console) .console else .windows;
         b.installArtifact(nm_exe);
     }
 
@@ -693,16 +694,17 @@ pub fn build(b: *std.Build) void {
     // `web-test`: the page half under Node. The harness loads the built `.wasm` of both OS tags through
     // `prism_web.js`'s DOM-free core and asserts on the real ABI (a recording canvas stub, a manual frame pump).
     const web_test = b.step("web-test", "Run tools/web-harness.mjs (Node) against the built web_demo wasm of both OS tags");
-    const harness = b.addSystemCommand(&.{ "node", "--disable-warning=ExperimentalWarning", "tools/web-harness.mjs" });
-    harness.addArg(b.pathJoin(&.{ b.install_path, "web" }));
+    const harness = b.addSystemCommand(&.{ "node", "--disable-warning=ExperimentalWarning" });
+    harness.addFileArg2(b.path("tools/web-harness.mjs"), .{});
+    harness.addDirectoryArg2(.{ .relative = .{ .base = .install_prefix, .sub_path = "web" } }, .{});
     harness.has_side_effects = true;
     harness.step.dependOn(web_install);
     web_test.dependOn(&harness.step);
     // `web-bench-build`: the per-frame cost measurement's builds (`tools/web-bench.mjs`; not a gate leg).
-    // `examples/web_bench.zig` for wasm32-freestanding at ReleaseFast and ReleaseSmall, with and without
+    // `examples/web_bench.zig` for wasm32-freestanding at `.fast` and `.small`, with and without
     // the GalleryScene, with and without the RGBA conversion (`stub_rgba`), under `zig-out/web-bench/`.
-    const web_bench_build = b.step("web-bench-build", "Build the web_bench variants (ReleaseFast/ReleaseSmall x demo/gallery x conversion/stubbed) into zig-out/web-bench/");
-    for ([_]std.builtin.OptimizeMode{ .ReleaseFast, .ReleaseSmall }) |bo| {
+    const web_bench_build = b.step("web-bench-build", "Build the web_bench variants (fast/small x demo/gallery x conversion/stubbed) into zig-out/web-bench/");
+    for ([_]std.lang.Optimize{ .fast, .small }) |bo| {
         for ([_]bool{ false, true }) |gallery| {
             for ([_]bool{ false, true }) |stub| {
                 const wtarget = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding });
