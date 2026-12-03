@@ -926,12 +926,10 @@ landed AFTER a review found the first four artifacts existed but this one didn't
 paragraph and the header preamble already claiming it did — the whole per-control class directory was
 still 100% hand-written). The header is therefore a **committed, regenerated artifact** — `-femit-h` is
 not used, because it cannot emit the C# half and the two must never drift. `zig build cabi-check` (wired
-into `zig build test`) regenerates into a tmp dir under the worktree — which PERSISTS across runs; each
-artifact is truncated, not deleted, before every write (N1, 01M1TAHM6C: "cold" described build.zig's
-OLD shape, fixed since — a stale file from a prior run can no longer leak into the diff) — and diffs
-byte-for-byte against
+into `zig build test`) regenerates into a fresh build-system output directory and diffs byte-for-byte against
 the five committed artifacts (the 5th, a whole DIRECTORY, is diffed file-by-file — a missing OR an extra
-file is drift too), failing the build on any drift; `zig build cabi-gen` regenerates in place after a
+file is drift too), failing the build on any drift. It is a cached step that re-runs when the generator or any
+committed artifact changes (each `Generated/Controls` file is a file input; `build.zig` has why); `zig build cabi-gen` regenerates in place after a
 `spec.zig` edit. The FROZEN controls' hand-ported tests (the 20 that pre-dated the generator split, plus
 a test per review fix) live in `src/cabi/cabi_test.zig` — covering the template-only exports no table row
 describes; the generated tests cover a frozen control's table-described exports too (below) — and both
