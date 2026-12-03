@@ -731,6 +731,21 @@ pub fn build(b: *std.Build) !void {
     });
     b.step("win32-drive", "Cross-build tools/win32_drive.zig (the real-Windows driver; run it with scripts/win32-drive.sh)").dependOn(&win32_drive_install.step);
 
+    // ── conpty-run (tracker 01M8XMDMP): a ConPTY runner so a `--mode terminal` program runs on a real console ──────
+    // A Windows exe (fixed x86_64-windows-gnu) that attaches a child to a pseudo console and saves its output;
+    // `scripts/conpty-check.sh` uses it to run the C# sample's terminal mode. Not a gate leg: it needs Windows.
+    const conpty_run_mod = b.createModule(.{
+        .root_source_file = b.path("tools/conpty_run.zig"),
+        .target = win32_verify_target,
+        .optimize = optimize,
+    });
+    conpty_run_mod.linkSystemLibrary("kernel32", .{});
+    const conpty_run_exe = b.addExecutable(.{ .name = "conpty-run", .root_module = conpty_run_mod });
+    const conpty_run_install = b.addInstallArtifact(conpty_run_exe, .{
+        .dest_dir = .{ .override = .{ .custom = "conpty-run" } },
+    });
+    b.step("conpty-run", "Cross-build tools/conpty_run.zig (the ConPTY runner; run it with scripts/conpty-check.sh)").dependOn(&conpty_run_install.step);
+
     // ── wasm32 library cross-build check ─────────────────────────────────────────────────────────────
     // Compiles the prism LIBRARY module (never the examples/backends: std.Io.Threaded, reached by their
     // default log/panic paths, does not build for wasm) for wasm32-freestanding, where pointers are 4
