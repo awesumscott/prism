@@ -5,7 +5,10 @@
 // ABI (src/backends/web.zig): scalars, plus descriptors of u32s in module memory valid until the next
 // export. Every view over module memory is re-derived on use, because growing memory detaches them all.
 
-export const ABI_VERSION = 4;
+export const ABI_VERSION = 5;
+
+/** What the `clipboard` import answers the module. */
+export const CLIPBOARD = Object.freeze({ UNSUPPORTED: 0, OK: 1, FAILED: 2 });
 
 /** `frame` result bits. */
 export const FRAME = Object.freeze({ PAINTED: 1, QUIT: 2, TEXT_FOCUS: 4, SEMANTIC: 8 });
@@ -31,17 +34,34 @@ export const LOG_LEVELS = Object.freeze(["err", "warn", "info", "debug"]);
 
 const TEXT_CAP = 4096;
 
+/** The `clipboard` import's body, on its own so the harness can drive it. `sink` is the page's override or null. */
+function writeClipboard(sink, text) {
+  try {
+    if (sink) return sink(text) === false ? CLIPBOARD.UNSUPPORTED : CLIPBOARD.OK;
+    const api = globalThis.navigator && globalThis.navigator.clipboard;
+    if (!api || typeof api.writeText !== "function") return CLIPBOARD.UNSUPPORTED;
+    Promise.resolve(api.writeText(text)).catch(() => {}); // a refusal arrives after we have answered
+    return CLIPBOARD.OK;
+  } catch {
+    return CLIPBOARD.FAILED;
+  }
+}
+
 /**
  * Load a prism_web module and start it.
  * `bytes`: a BufferSource or a WebAssembly.Module.
  * `imports`: the caller's import namespaces (a WASI object, a program's own); merged with `prism_web`.
  * `start(instance)`: replaces the default start (`_initialize` if exported, else `_start`), for a WASI
  *   shim that must run the start itself.
- * `onlog(level, message)` and `onquit()`: the page's side of the two imports.
+ * `onlog(level, message)` and `onquit()`: the page's side of the log and quit imports.
+ * `onclipboard(text)`: the page's side of the clipboard import (`prism.clipboard.setText`); return false for
+ *   "no clipboard here", throw for "refused". Without it the import uses `navigator.clipboard.writeText`, which
+ *   a browser grants only inside a user gesture, so a module calls it from a key or pointer handler; the promise's
+ *   later rejection is swallowed (it cannot be reported back).
  * Rejects when the module reports an ABI version this page does not know.
  */
-export async function instantiate(bytes, { imports = {}, start = null, onlog = null, onquit = null } = {}) {
-  const host = { exports: null, onlog, onquit };
+export async function instantiate(bytes, { imports = {}, start = null, onlog = null, onquit = null, onclipboard = null } = {}) {
+  const host = { exports: null, onlog, onquit, onclipboard };
   const merged = {};
   for (const [ns, members] of Object.entries(imports)) merged[ns] = { ...members };
   merged.prism_web = {
@@ -54,6 +74,10 @@ export async function instantiate(bytes, { imports = {}, start = null, onlog = n
     },
     quit() {
       if (host.onquit) host.onquit();
+    },
+    clipboard(ptr, len) {
+      const text = new TextDecoder().decode(new Uint8Array(host.exports.memory.buffer, ptr, len));
+      return writeClipboard(host.onclipboard, text);
     },
   };
   const module = bytes instanceof WebAssembly.Module ? bytes : await WebAssembly.compile(bytes);

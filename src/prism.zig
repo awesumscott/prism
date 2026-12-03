@@ -60,6 +60,7 @@ pub const NativeWidget = core.NativeWidget; // …and its descriptor (caption + 
 pub const TreeNodeDesc = core.TreeNodeDesc; // a `.tree` descriptor's flattened depth-tagged node
 pub const ColumnDesc = core.ColumnDesc; // a `.table` descriptor's column (title + width)
 pub const FixedBuf = core.FixedBuf;
+pub const clipboard = core.clipboard; // the host's OS clipboard service: `prism.clipboard.setText(utf8)` -> ok / unsupported / failed
 pub const glyphs = core.glyphs; // library-wide glyph-tier policy (e.g. prism.glyphs.force(.ascii7))
 pub const layout = core.layout; // per-projection layout metrics (prism.layout.cell is the default)
 pub const LayoutContext = core.LayoutContext;

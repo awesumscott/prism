@@ -277,7 +277,10 @@ uint32_t prism_abi_version(void);
                                 depth) -- and TreeView's depth parse tightened to the strict §3a rule (a
                                 behavior change a caller could observe): one bump, both changes (01M28J4MT,
                                 01M28K41M). */
-#define PRISM_ABI_MINOR 5u  /* major 4: (5, this bump, 01M8SDEFG) word wrap -- prism_textblock_set_wrap and
+#define PRISM_ABI_MINOR 6u  /* major 4: (6, this bump, 01M8X8EN5) the OS clipboard -- prism_clipboard_set_text(text, len),
+                                process-wide, valid while a loop runs (c-abi.md §9g). One new symbol, nothing existing
+                                touched, so an ABI-4.5 caller links and runs unchanged.
+                                (5, 01M8SDEFG) word wrap -- prism_textblock_set_wrap and
                                 prism_richtext_set_wrap (uint8_t flag, 0 = one clipped row), through the
                                 controls' setWrap so measure invalidates. Two new symbols, nothing existing
                                 touched, so an ABI-4.4 caller links and runs unchanged.
@@ -1124,6 +1127,13 @@ int32_t prism_tree_run(PrismTree* t, PrismControl* root, const PrismRunOptions* 
 /* Ask a running loop to end after the current iteration (terminal: a flag the loop checks each pass;
  * native: Window.close). Callable from a callback. PRISM_ERR_STATE if not running. */
 int32_t prism_tree_request_quit(PrismTree* t);
+
+/* Put UTF-8 text on the OS clipboard of the host running the loop: Windows CF_UNICODETEXT (native), OSC 52
+ * (terminal), navigator.clipboard (browser). Process-wide, no tree handle; call it from a callback on the thread
+ * that entered prism_tree_run. PRISM_ERR_UNSUPPORTED: no running host has a clipboard (not running, a headless
+ * seam, a pixel host); PRISM_ERR_ARG: not valid UTF-8; PRISM_ERR_IO: the host has one and the write failed;
+ * PRISM_ERR_NULL: text NULL with len > 0. A terminal that ignores OSC 52 still answers PRISM_OK. */
+int32_t prism_clipboard_set_text(const uint8_t* text, size_t len);
 
 #ifdef __cplusplus
 }

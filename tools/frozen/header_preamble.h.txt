@@ -277,7 +277,10 @@ uint32_t prism_abi_version(void);
                                 depth) -- and TreeView's depth parse tightened to the strict §3a rule (a
                                 behavior change a caller could observe): one bump, both changes (01M28J4MT,
                                 01M28K41M). */
-#define PRISM_ABI_MINOR 5u  /* major 4: (5, this bump, 01M8SDEFG) word wrap -- prism_textblock_set_wrap and
+#define PRISM_ABI_MINOR 6u  /* major 4: (6, this bump, 01M8X8EN5) the OS clipboard -- prism_clipboard_set_text(text, len),
+                                process-wide, valid while a loop runs (c-abi.md §9g). One new symbol, nothing existing
+                                touched, so an ABI-4.5 caller links and runs unchanged.
+                                (5, 01M8SDEFG) word wrap -- prism_textblock_set_wrap and
                                 prism_richtext_set_wrap (uint8_t flag, 0 = one clipped row), through the
                                 controls' setWrap so measure invalidates. Two new symbols, nothing existing
                                 touched, so an ABI-4.4 caller links and runs unchanged.

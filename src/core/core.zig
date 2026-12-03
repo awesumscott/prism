@@ -74,6 +74,9 @@ pub const DEC_MAX = @import("buf.zig").DEC_MAX;
 /// Library-wide glyph policy (Unicode vs ASCII fallback); see `glyphs.zig`.
 pub const glyphs = @import("glyphs.zig");
 
+/// The host's OS clipboard as a service (`setText`, with an explicit `.unsupported`); see `clipboard.zig`.
+pub const clipboard = @import("clipboard.zig");
+
 /// Per-projection layout metrics, threaded through `measure`; see `layout.zig`.
 pub const layout = @import("layout.zig");
 pub const LayoutContext = layout.LayoutContext;
@@ -85,5 +88,6 @@ test {
     _ = @import("buf.zig");
     _ = @import("theme.zig");
     _ = glyphs;
+    _ = clipboard;
     _ = layout;
 }

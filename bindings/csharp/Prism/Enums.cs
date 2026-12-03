@@ -1,5 +1,13 @@
 namespace Prism;
 
+/// <summary>What <see cref="PrismTree.SetClipboardText"/> reports (prism_clipboard_set_text's status, mapped).</summary>
+public enum ClipboardResult
+{
+    Ok,
+    Unsupported,
+    Failed,
+}
+
 /// <summary>Mirrors prism_c.h's `enum prism_verb` (wire_sink.zig's stable verbId numbering).</summary>
 public enum Verb : byte
 {

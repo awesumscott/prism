@@ -121,6 +121,10 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
     // Declared after `term`'s defer so it runs first: reporting is off before the main screen returns.
     if (opts.mouse) term.setMouse(true);
     defer if (opts.mouse) term.setMouse(false);
+    // The terminal's clipboard is OSC 52 (`core/clipboard.zig`): installed for the life of the loop, so
+    // `prism.clipboard.setText` from a key or tick handler reaches the terminal emulator's clipboard.
+    prism.clipboard.install(.{ .ctx = &term, .set = termClipboardSet });
+    defer prism.clipboard.uninstall(&term);
 
     var local_ring: prism.FocusRing = undefined;
     const ring: *prism.FocusRing = if (opts.ring) |r| r else blk: {
@@ -201,6 +205,13 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
             .caps = opts.caps,
         }) == .quit) break;
     }
+}
+
+/// `prism.clipboard`'s sink for this loop: OSC 52 through the terminal's own output path. A terminal that
+/// ignores OSC 52 drops it silently, which the sequence cannot tell us; `.ok` means the bytes were sent.
+fn termClipboardSet(ctx: ?*anyopaque, utf8: []const u8) prism.clipboard.Result {
+    const term: *Terminal = @ptrCast(@alignCast(ctx.?));
+    return prism.clipboard.setViaOsc52(std.heap.page_allocator, term, utf8);
 }
 
 /// What `pumpInput` needs from the loop.

@@ -1172,6 +1172,18 @@ painted-only because a layout flag changes no glyph on its own); TextBlock's is 
 template. C#: write-only `TextBlock.Wrap` / `RichText.Wrap` (`bool`). Pinned by `cabi_test.zig` (rows rendered
 before, with and after wrap) and `Prism.Tests/WrapTests.cs`.
 
+### 9g. The OS clipboard (01M8X8EN5)
+
+`PRISM_ABI_MINOR` 5 → 6, additive: `prism_clipboard_set_text(text, len)`, nothing existing touched. It is
+`prism.clipboard.setText` (rendering-projections.md "Host services"), so it is process-wide, not a method of a tree,
+and it works only while a loop is running, from a callback on the run thread (§8): the loop installs the host's
+clipboard for its life. Statuses: `PRISM_OK`; `PRISM_ERR_UNSUPPORTED` (no running host has one: not running, a headless
+or pixel seam); `PRISM_ERR_ARG` (not UTF-8); `PRISM_ERR_IO` (the host has one and the write failed); `PRISM_ERR_NULL`
+(`text` NULL with `len` > 0). C#: `PrismTree.SetClipboardText(string) -> ClipboardResult` (`Ok`, `Unsupported`,
+`Failed`). The embedding mode (§9c) has no loop of ours and so never has a clipboard: the host that owns the window
+owns the clipboard. Pinned by `cabi_test.zig` (a fake host: each status, arguments checked before the host) and
+`Prism.Tests/ClipboardTests.cs` (no host: `Unsupported`, not an exception).
+
 ## Rejected
 
 - **Expose raw `*Control` as the handle.** Cheaper by one tag compare; makes every wrong-typed call

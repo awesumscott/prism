@@ -27,8 +27,8 @@
 //!
 //! **Clipboard**: a static per-type buffer (`clipboard_buf` / `clipboard_len`). Shared across all
 //! instances of the same `TextInputTyped(N)` in the process — a single in-toolkit slot, no OS clipboard
-//! integration at this layer. Cut / Copy write to it; Paste reads from it. An OS clipboard bridge is
-//! a follow-on for the native backend.
+//! integration at this layer. Cut / Copy write to it; Paste reads from it. The OS clipboard is a separate,
+//! host-level service an app calls (`prism.clipboard.setText`, `core/clipboard.zig`); this slot does not use it.
 //!
 //! **Caret render**: mid-text caret is rendered by walking grapheme clusters to find the caret column,
 //! emitting "|" there, and rendering the remainder of the text shifted right by one column.
@@ -115,8 +115,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
 
         /// In-toolkit clipboard: a static slot shared across all `TextInputTyped(cap)` instances.
         /// Cut/copy write here; paste reads from here. No heap, no OS clipboard at this layer.
-        /// An OS clipboard bridge (win32 `OpenClipboard`/`CF_UNICODETEXT`) is a native-backend
-        /// follow-on; this slot is the cell-backend primitive.
+        /// The OS clipboard is the host service `prism.clipboard.setText`; this slot is the in-toolkit primitive.
         var clipboard_buf: [cap]u8 = undefined;
         var clipboard_len: usize = 0;
 

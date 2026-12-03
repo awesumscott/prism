@@ -30,15 +30,24 @@ pub const FrameFlags = core.FrameFlags;
 pub const KeyFlags = core.KeyFlags;
 pub const key_codes = core.key_codes;
 
-// The page's two imports, module "prism_web".
+// The page's three imports, module "prism_web".
 extern "prism_web" fn log(ptr: [*]const u8, len: u32, level: u32) void;
 extern "prism_web" fn quit() void;
+/// `navigator.clipboard.writeText` for `prism.clipboard.setText`: 0 unsupported (no async clipboard API in this
+/// page), 1 the write was issued, 2 failed. A browser accepts the write only inside a user gesture, so it works
+/// from a key or pointer handler; a later refusal (permission, focus) is the promise's and cannot come back.
+extern "prism_web" fn clipboard(ptr: [*]const u8, len: u32) u32;
 
 /// Make `app` the instance's session and route its log through the page. `error.AlreadyRunning` when the
 /// instance already has one.
 pub fn register(app: *WebApp) error{AlreadyRunning}!void {
     try core.register(app);
     app.log_sink = .{ .f = sinkLog };
+    prism.clipboard.install(.{ .set = sinkClipboard });
+}
+
+fn sinkClipboard(_: ?*anyopaque, utf8: []const u8) prism.clipboard.Result {
+    return core.clipboardResult(clipboard(utf8.ptr, @intCast(utf8.len)));
 }
 
 pub fn isRunning() bool {

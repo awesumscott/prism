@@ -381,6 +381,11 @@ internal static unsafe partial class NativeMethods
     /// PRISM_ERR_STATE if not running.</summary>
     [LibraryImport(LibraryName)]
     public static partial int prism_tree_request_quit(nint t);
+
+    /// <summary>Put UTF-8 text on the OS clipboard of the host running the loop (c-abi.md §9g). Process-wide;
+    /// call it on the run thread. PRISM_ERR_UNSUPPORTED when no running host has a clipboard.</summary>
+    [LibraryImport(LibraryName)]
+    public static partial int prism_clipboard_set_text(byte* text, nuint len);
 }
 
 /// <summary>Mirrors prism_c.h's `PrismRunOptions` exactly: field order and types as declared. No

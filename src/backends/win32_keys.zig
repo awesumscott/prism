@@ -209,6 +209,25 @@ pub fn dispatch(ctx: anytype, msg: u32, wparam: usize, lparam: isize, to_top_lev
     return .pass;
 }
 
+pub const VK_C: usize = 0x43;
+
+/// The key a native list's Ctrl+C reaches the control's `on_key` as: ETX (3), the byte a terminal delivers for
+/// the chord, so one handler serves both projections. Only an unmodified Ctrl+C (no Shift, Alt) on a key DOWN;
+/// null for anything else. The OS ListView does nothing with Ctrl+C itself, and Ctrl+A / Ctrl+X stay the OS's.
+pub fn listCopyKey(msg: u32, wparam: usize, mods: prism.Mods) ?u21 {
+    if (msg != WM_KEYDOWN or wparam != VK_C) return null;
+    if (!mods.ctrl or mods.shift or mods.alt) return null;
+    return 3;
+}
+
+/// What the pump does with a key message aimed at a focused native child: a Ctrl+C is offered to the child's
+/// control through `ctx.listKey(code) bool` (false when the child is not a list or its `on_key` declines); a
+/// taken chord is swallowed whole, so the OS control never sees it. Everything else passes.
+pub fn dispatchChildChord(ctx: anytype, msg: u32, wparam: usize, mods: prism.Mods) Outcome {
+    const code = listCopyKey(msg, wparam, mods) orelse return .pass;
+    return if (ctx.listKey(code)) .swallow else .pass;
+}
+
 pub fn edge(d: Decoded, mods: prism.Mods) KeyEdge {
     return .{ .key = d.key, .action = d.action, .mods = mods };
 }
@@ -340,4 +359,38 @@ test "dispatch: PgUp/PgDn go to the key-edge consumer FIRST; only an unconsumed 
     try testing.expectEqual(Outcome.swallow, dispatch(&ta, WM_KEYDOWN, VK_NEXT, 0x0151_0001, false));
     try testing.expectEqual(@as(u32, 0), ta.edges);
     try testing.expectEqual(@as(u32, 1), ta.pages);
+}
+
+test "listCopyKey: an unmodified Ctrl+C key-down is ETX; every other chord and message is not" {
+    const ctrl = prism.Mods{ .ctrl = true };
+    try testing.expectEqual(@as(?u21, 3), listCopyKey(WM_KEYDOWN, VK_C, ctrl));
+    try testing.expectEqual(@as(?u21, null), listCopyKey(WM_KEYDOWN, VK_C, .{})); // plain C types a letter
+    try testing.expectEqual(@as(?u21, null), listCopyKey(WM_KEYDOWN, VK_C, .{ .ctrl = true, .shift = true }));
+    try testing.expectEqual(@as(?u21, null), listCopyKey(WM_KEYDOWN, VK_C, .{ .ctrl = true, .alt = true })); // AltGr reads as Ctrl+Alt
+    try testing.expectEqual(@as(?u21, null), listCopyKey(WM_KEYDOWN, 0x41, ctrl)); // Ctrl+A stays the OS's
+    try testing.expectEqual(@as(?u21, null), listCopyKey(WM_KEYUP, VK_C, ctrl));
+    try testing.expectEqual(@as(?u21, null), listCopyKey(WM_SYSKEYDOWN, VK_C, ctrl));
+}
+
+const ListFake = struct {
+    takes: bool,
+    got: ?u21 = null,
+    fn listKey(self: *ListFake, code: u21) bool {
+        self.got = code;
+        return self.takes;
+    }
+};
+
+test "dispatchChildChord: Ctrl+C taken by the list is swallowed; declined, or any other key, passes untouched" {
+    const ctrl = prism.Mods{ .ctrl = true };
+    var taken = ListFake{ .takes = true };
+    try testing.expectEqual(Outcome.swallow, dispatchChildChord(&taken, WM_KEYDOWN, VK_C, ctrl));
+    try testing.expectEqual(@as(?u21, 3), taken.got);
+    var declined = ListFake{ .takes = false };
+    try testing.expectEqual(Outcome.pass, dispatchChildChord(&declined, WM_KEYDOWN, VK_C, ctrl));
+    try testing.expectEqual(@as(?u21, 3), declined.got); // it was offered
+    var other = ListFake{ .takes = true };
+    try testing.expectEqual(Outcome.pass, dispatchChildChord(&other, WM_KEYDOWN, VK_C, .{}));
+    try testing.expectEqual(Outcome.pass, dispatchChildChord(&other, WM_KEYUP, VK_C, ctrl));
+    try testing.expectEqual(@as(?u21, null), other.got); // never offered
 }
