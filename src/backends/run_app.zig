@@ -53,7 +53,16 @@ const win32 = if (builtin.target.os.tag == .windows) @import("prism_win32") else
 
 // The desktop window host (docs/desktop-host.md): the build imports `prism_desktop` into this module only
 // under `-Ddesktop=wgz`, and `prism_build_options` says so, so the default build never names it (or wgz).
-const desktop_wgz = @import("prism_build_options").desktop_wgz;
+// Only a hosted OS reads the options module: Enix roots its own module here with `prism` alone (no build
+// options), and a freestanding target has no desktop host, the same gate the win32 arm has.
+const hosted_os = switch (builtin.target.os.tag) {
+    .windows, .linux, .macos => true,
+    else => false,
+};
+const build_options = if (hosted_os) @import("prism_build_options") else struct {
+    pub const desktop_wgz = false;
+};
+const desktop_wgz = build_options.desktop_wgz;
 const desktop = if (desktop_wgz) @import("prism_desktop") else void;
 comptime {
     if (desktop_wgz) _ = desktop; // referenced so `-Ddesktop=wgz` really analyzes the import

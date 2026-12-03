@@ -1,0 +1,88 @@
+#!/bin/sh
+# package-check.sh -- prism as its consumers get it: the working tree's tracked and new files, packed and fetched by
+# URL (file://) into a throwaway consumer, whose `zig build` then (1) configures prism's build.zig as a fetched
+# package, which keeps only `.paths` (trk-gui's shape: `prism` and `prism_app` from the dependency), and (2) compiles
+# `src/backends/run_app.zig` for a freestanding target in a module of the consumer's own with `prism` as its one import
+# (Enix's shape). Exit 0 when both build. The package lands in the global cache under its own content hash, so the
+# fetch touches nothing another checkout uses.
+set -u
+ZIG=${ZIG:-zig}
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/prism-package-check.XXXXXX") || exit 2
+trap 'rm -rf "$WORK"' EXIT
+
+(cd "$ROOT" && git ls-files -z --cached --others --exclude-standard) |
+    tar -C "$ROOT" --null -T - --ignore-failed-read --transform 's,^,prism/,' -czf "$WORK/prism.tar.gz" || exit 2
+
+mkdir -p "$WORK/consumer" || exit 2
+cd "$WORK/consumer" || exit 2
+cat >build.zig.zon <<'EOF'
+.{
+    .name = .prism_package_check,
+    .version = "0.0.0",
+    .fingerprint = 0xe3d6e658180e5fd8,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{},
+    .paths = .{""},
+}
+EOF
+cat >build.zig <<'EOF'
+const std = @import("std");
+
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
+    const optimize = b.standardOptimizeOption(.{});
+    const dep = b.dependency("prism", .{ .target = target, .optimize = optimize });
+
+    // trk-gui: the dependency's own modules.
+    const hosted = b.addExecutable(.{ .name = "hosted", .root_module = b.createModule(.{
+        .root_source_file = b.path("hosted.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "prism", .module = dep.module("prism") },
+            .{ .name = "prism_app", .module = dep.module("prism_app") },
+        },
+    }) });
+    b.getInstallStep().dependOn(&hosted.step);
+
+    // Enix: its own modules over the package's files, for a freestanding target.
+    const free = b.resolveTargetQuery(.{ .cpu_arch = .x86, .os_tag = .freestanding });
+    const canary = b.addOptions();
+    canary.addOption(bool, "assert_no_prism", false);
+    const prism = b.createModule(.{ .root_source_file = dep.path("src/prism.zig"), .target = free, .optimize = optimize });
+    prism.addImport("prism_canary", canary.createModule());
+    const app = b.createModule(.{ .root_source_file = dep.path("src/backends/run_app.zig"), .target = free, .optimize = optimize });
+    app.addImport("prism", prism);
+    const obj = b.addObject(.{ .name = "freestanding", .root_module = b.createModule(.{
+        .root_source_file = b.path("freestanding.zig"),
+        .target = free,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "prism_app", .module = app }},
+    }) });
+    b.getInstallStep().dependOn(&obj.step);
+}
+EOF
+cat >hosted.zig <<'EOF'
+const prism = @import("prism");
+const app = @import("prism_app");
+pub fn main() void {
+    _ = prism;
+    _ = &app.runApp;
+}
+EOF
+cat >freestanding.zig <<'EOF'
+const app = @import("prism_app");
+export fn prism_package_check() usize {
+    return @sizeOf(app.Mode);
+}
+EOF
+
+if ! "$ZIG" fetch --save=prism "file://$WORK/prism.tar.gz" >"$WORK/fetch.log" 2>&1; then
+    cat "$WORK/fetch.log"
+    exit 1
+fi
+"$ZIG" build >"$WORK/build.log" 2>&1
+rc=$?
+cat "$WORK/build.log"
+exit "$rc"

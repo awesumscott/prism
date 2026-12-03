@@ -2,7 +2,7 @@
 # gate.sh -- prism's gate: the host unit tests (cabi-check included), the x86_64-windows-gnu cross-build, the
 # wasm32-freestanding library check, the browser host build (web_demo for both wasm targets + the prism_web
 # compile-fail probes), the browser host's page half (the Node harness over both built wasm tags; needs `node`), the desktop host's wgz adapters
-# (`zig build test -Ddesktop=wgz`; SKIP when ../wgz does not exist),
+# (`zig build test -Ddesktop=wgz`; SKIP when ../wgz does not exist), prism fetched by URL and built as its consumers do,
 # the doc citation check and a zig fmt --check over the formatted tree, each leg a PASS/FAIL line; exit 0 only when every leg passes.
 # Caches are Zig's defaults unless ZIG_LOCAL_CACHE_DIR / ZIG_GLOBAL_CACHE_DIR are set by the caller.
 set -u
@@ -77,7 +77,7 @@ else
 fi
 
 # The desktop host's wgz adapters (desktop_wgz.zig, docs/desktop-host.md) build only under -Ddesktop=wgz, which needs
-# the sibling ../wgz checkout (the path build.zig.zon's lazy dependency names, resolved from this checkout). No
+# the sibling ../wgz checkout (the path the lazy deps/wgz shim names, resolved from this checkout). No
 # checkout is not a failure: the leg SKIPs and the default build is unaffected.
 if [ -d "$ROOT/../wgz" ]; then
     "$ZIG" build test -Ddesktop=wgz -Dtest-rerun --summary all >"$LOGDIR/desktop.log" 2>&1
@@ -97,6 +97,19 @@ else
     echo "SKIP gate desktop: no ../wgz checkout beside this one (zig build test -Ddesktop=wgz not run)"
 fi
 
+# prism as Enix and trk-gui get it: fetched by URL (a path dependency leaving the package fails that fetch, lazy or not)
+# and built in both consumer shapes (scripts/package-check.sh).
+ZIG="$ZIG" sh "$ROOT/scripts/package-check.sh" >"$LOGDIR/package.log" 2>&1
+rc=$?
+if [ "$rc" -eq 0 ]; then
+    echo "PASS gate package: fetched by URL, configured, and built as trk-gui and Enix consume it"
+    pass=$((pass + 1))
+else
+    echo "FAIL gate package: scripts/package-check.sh exit $rc"
+    cat "$LOGDIR/package.log"
+    fail=$((fail + 1))
+fi
+
 sh "$ROOT/scripts/doc-cite-check.sh" >"$LOGDIR/cite.log" 2>&1
 rc=$?
 if [ "$rc" -eq 0 ]; then
@@ -108,10 +121,10 @@ else
     fail=$((fail + 1))
 fi
 
-"$ZIG" fmt --check src build.zig examples tools probes >"$LOGDIR/fmt.log" 2>&1
+"$ZIG" fmt --check src build.zig deps examples tools probes >"$LOGDIR/fmt.log" 2>&1
 rc=$?
 if [ "$rc" -eq 0 ]; then
-    echo "PASS gate fmt: zig fmt --check clean over src, build.zig, examples, tools, probes"
+    echo "PASS gate fmt: zig fmt --check clean over src, build.zig, deps, examples, tools, probes"
     pass=$((pass + 1))
 else
     echo "FAIL gate fmt: zig fmt --check exit $rc; unformatted files (run zig fmt on them):"

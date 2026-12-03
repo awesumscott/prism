@@ -1,6 +1,6 @@
 # prism desktop window host — a pixel window over a wgz shell
 
-`[candidate]` — promotes to `[built]` when `web_demo` runs in a desktop window on Windows through the wgz shell. The core (`backends/desktop_core.zig`, 01M8XMCPK) is built and host-tested, the build wiring (`-Ddesktop=wgz`, lazy `../wgz`, `prism_desktop`) is in, and so are the wgz adapters (`backends/desktop_wgz.zig`, 01M8XMCPM: keys, mods, pointer, wheel, metrics); the shell is not.
+`[candidate]` — promotes to `[built]` when `web_demo` runs in a desktop window on Windows through the wgz shell. The core (`backends/desktop_core.zig`, 01M8XMCPK) is built and host-tested, the build wiring (`-Ddesktop=wgz`, the lazy `deps/wgz` shim naming `../wgz`, `prism_desktop`) is in, and so are the wgz adapters (`backends/desktop_wgz.zig`, 01M8XMCPM: keys, mods, pointer, wheel, metrics); the shell is not.
 A Projection 2 pixel host over `PixelSession` (`rendering-projections.md` "Pixel hosts"), not native widgets
 (Projection 3, §3 there). The shell was ruled 2026-12-01 (01M8QSBZJ): wgz, the ecosystem's GPU and
 platform-window layer, and no per-OS window code in prism. Windows first; Linux and macOS follow wgz's windows.
@@ -36,8 +36,10 @@ no desktop one. On a hosted OS `Mode.window` rasterizes once and prints a summar
 - wgz's default WebGPU implementation is a pinned wgpu-native static library (libc, and a 13.6 MB Debug
   exe for the probe above). Its Zig port (`-Dgpu-impl=port`) is Vulkan-only and mid-build.
 - prism has no dependency and no C. The library and `prism_web` link nothing; only `prism_c` needs libc.
-  Enix fetches prism by URL, where a sibling checkout does not exist. A lazy path dependency whose directory is
-  missing is not an error until it is asked for (measured).
+  Enix and trk-gui fetch prism by URL, where a sibling checkout does not exist, and Enix roots its own module at
+  `run_app.zig` with `prism` as its only import. A lazy path dependency whose directory is missing is not an error
+  until it is asked for, but one whose path leaves the package fails every URL fetch of the package, lazy or not
+  (measured, 0.17.1: "dependency path outside project").
 
 **Chosen shape: a platform-free, stepped `DesktopApp` that owns the session and every decision, behind a
 narrow `Shell`; the shell is wgz's window, input queue and frame loop, with the session on the thread that
@@ -56,8 +58,11 @@ called `runApp`.**
    when none is; a named sink is always render-to-buffer, so tests and the PPM dump are unchanged. The Win32
    arm does not share it: `.native` stays OS widgets. The build option is `-Ddesktop=wgz` (default none):
    `backends/desktop_wgz.zig` is compiled, and `prism_app` imports it, only then, behind the comptime gate
-   `prism_win32` already has. wgz is a lazy path dependency (`../wgz`) asked for only under the option, so no
-   existing module gains a dependency and a build without the sibling checkout is unchanged. `prism_tree_run`
+   `prism_win32` already has. wgz is reached through `deps/wgz`, a shim package outside `.paths` whose only
+   job is the path dependency on the sibling `../wgz`; prism depends on the shim lazily and asks for it only
+   under the option, so no existing module gains a dependency, a build without the sibling checkout is
+   unchanged, and a fetched prism has no path that leaves it. `run_app.zig` reads the option on a hosted OS
+   only, so a module rooted there with `prism` alone (Enix's) still compiles. `prism_tree_run`
    reaches the window through the same mode when `libprism_c` is built with the option.
 
 3. **Threads: the caller's thread is the session's.** `runApp` runs wgz's frame loop on the thread that called
@@ -197,7 +202,9 @@ called `runApp`.**
   ran on the calling thread. Sabotages: upload nothing after the first frame; run the session on the window
   thread.
 - *The default build.* With `-Ddesktop` unset the module graph is unchanged, `.window` prints the summary, and
-  the build succeeds with no wgz checkout beside it.
+  the build succeeds with no wgz checkout beside it. `scripts/package-check.sh` (a gate leg) fetches the working
+  tree by URL into a throwaway consumer and builds both consumer shapes: the dependency's own `prism` and
+  `prism_app` modules, and `run_app.zig` rooted in the consumer's own freestanding module.
 - *Hands-on, each recorded seen or not seen.* A CJK IME: the candidate window sits at the caret, only the
   commit inserts, and whether the preedit string is visible anywhere. A second monitor at another scale. Held
   keys across alt-tab return to none. A Slider dragged outside the window keeps following. A touchpad scroll

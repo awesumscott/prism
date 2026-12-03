@@ -1,0 +1,15 @@
+// The one place prism names the sibling wgz checkout (docs/desktop-host.md item 2). A path dependency that leaves its
+// package is an error in a package fetched by URL even when it is lazy (Zig's Fetch checks the path before laziness
+// matters), so prism's own manifest cannot name `../wgz`. This package is outside prism's `.paths`: a fetched prism
+// does not contain it, and prism's lazy `.wgz_shim` dependency on it is never resolved unless `-Ddesktop=wgz` asks.
+.{
+    .name = .prism_wgz_shim,
+    .version = "0.0.0",
+    .fingerprint = 0xfab9a4ff79883eb1,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        // From this directory: prism's parent, then wgz.
+        .wgz = .{ .path = "../../../wgz" },
+    },
+    .paths = .{""},
+}

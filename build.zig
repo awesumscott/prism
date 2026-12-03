@@ -103,7 +103,7 @@ pub fn build(b: *std.Build) !void {
         .{ .name = "prism_terminal", .module = prism_terminal },
     };
     // The desktop window host (docs/desktop-host.md). `-Ddesktop=wgz` is the only way the build asks for
-    // wgz: the `.wgz` dependency is lazy, so a build that never names it never resolves `../wgz`. `prism_app`
+    // wgz: the `.wgz_shim` dependency (deps/wgz, which names ../wgz) is lazy, so a build that never names it never resolves either. `prism_app`
     // imports `prism_desktop` only under the option, and `run_app.zig` gates its `@import` on the same
     // `prism_build_options`, so no default module gains a dependency.
     const desktop = b.option(Desktop, "desktop", "Interactive window host for Mode.window on hosted targets: none (default) or wgz (needs the sibling ../wgz checkout)") orelse .none;
@@ -117,10 +117,11 @@ pub fn build(b: *std.Build) !void {
     });
     var desktop_wgz_mod: ?*std.Build.Module = null;
     if (desktop_wgz) {
+        // `deps/wgz` is the shim package that names ../wgz (see build.zig.zon) and hands its module back as `wgz`.
         const wgz_dep = if (gpu_impl) |impl|
-            b.lazyDependency("wgz", .{ .target = target, .optimize = optimize, .@"gpu-impl" = impl })
+            b.lazyDependency("wgz_shim", .{ .target = target, .optimize = optimize, .@"gpu-impl" = impl })
         else
-            b.lazyDependency("wgz", .{ .target = target, .optimize = optimize });
+            b.lazyDependency("wgz_shim", .{ .target = target, .optimize = optimize });
         if (wgz_dep) |d| {
             prism_desktop.addImport("wgz", d.module("wgz"));
             // The adapters from wgz's events to the core's `ShellEvent`s (`desktop_wgz.zig`), tested here and later
@@ -889,10 +890,15 @@ pub fn build(b: *std.Build) !void {
 /// Every regular file directly in the build-root-relative directory `sub_path` becomes a file input of `run` (its
 /// contents hashed into the step's cache key), and the configuration depends on the directory's listing, so adding
 /// or removing a file there reconfigures and changes the input list.
+/// A directory that is not there adds nothing: `bindings/` is outside `.paths`, so prism fetched as a package (Enix,
+/// trk-gui) has none, and configuring that package must not fail on a dev-tree check it never runs.
 fn addDirectoryFileInputs(b: *std.Build, run: *std.Build.Step.Run, sub_path: []const u8) !void {
     const io = b.graph.io;
+    var dir = b.root.openDir(io, sub_path, .{ .iterate = true }) catch |err| switch (err) {
+        error.FileNotFound => return,
+        else => |e| return e,
+    };
     b.dependOnDirectoryMetadata(b.path(sub_path));
-    var dir = try b.root.openDir(io, sub_path, .{ .iterate = true });
     defer dir.close(io);
     var names: std.ArrayList([]const u8) = .empty;
     var it = dir.iterate();
