@@ -150,6 +150,109 @@ DOM focus follows it.**
 No ARIA equivalent, and dropped: `hovered`; the `keys` bit of a layer beyond where focus sits; a tombstone's
 sealed-ness beyond `aria-disabled`.
 
+**Slider value text** `[designed, not built]` (tracker 01M8XV7SS). The page writes a Slider as a native range
+scaled 0..1000 with an `aria-valuetext` of "n%" it makes up from the normalized value, and `ax-values` saw both
+engines report the raw number.
+
+*What was seen is the instruments.* Chromium serializes a range input's value and its `aria-valuetext` as two
+attributes (`kValue`, `kAriaValueText`); every platform mapping prefers the text for a range control
+(`AXNode::GetAriaValueTextOrValue`: MSAA/IA2 `accValue`, UIA `Value`, UIA `AriaProperties`; Android puts it in
+the state description), and the DevTools tree alone builds its `valuetext` property from `kValue`. Chromium 120
+still had one attribute holding the text, which is why older write-ups show CDP honouring it. Firefox has honoured
+it on the implicit slider role since 63 (`LocalAccessible::Value` tries the attribute first), and Playwright's
+`ariaSnapshot` is not Firefox's tree. WebKit returns it as the value description of any range control, and iOS
+speaks that in place of the number. So on a native range the text is spoken, by source in all three engines; it
+was not measured here (the Windows session was locked when this was designed), and build step 1 measures it.
+([`ax_node.cc`](https://github.com/chromium/chromium/blob/158.0.8127.0/ui/accessibility/ax_node.cc),
+[`ax_platform_node_win.cc`](https://github.com/chromium/chromium/blob/158.0.8127.0/ui/accessibility/platform/ax_platform_node_win.cc),
+[`inspector_type_builder_helper.cc`](https://github.com/chromium/chromium/blob/158.0.8127.0/third_party/blink/renderer/modules/accessibility/inspector_type_builder_helper.cc),
+[`browser_accessibility_android.cc`](https://github.com/chromium/chromium/blob/main/content/browser/accessibility/browser_accessibility_android.cc),
+[crbug 512865828](https://crbug.com/512865828),
+[Firefox bug 1475376](https://bugzilla.mozilla.org/show_bug.cgi?id=1475376),
+[`LocalAccessible.cpp`](https://github.com/mozilla-firefox/firefox/blob/main/accessible/generic/LocalAccessible.cpp),
+[`AccessibilityNodeObject.cpp`](https://github.com/WebKit/WebKit/blob/main/Source/WebCore/accessibility/AccessibilityNodeObject.cpp),
+[`WebAccessibilityObjectWrapperIOS.mm`](https://github.com/WebKit/WebKit/blob/main/Source/WebCore/accessibility/ios/WebAccessibilityObjectWrapperIOS.mm),
+[the same finding in another project's tooling](https://github.com/prism-ds/prism3/issues/2308))
+
+*Decision: the native range stays, in the control's own units, with the value text written from the same number.*
+- **`div role=slider` is rejected.** A reader's increment reaches a `div` only as a synthesized arrow key. WebKit
+  sends one when it cannot set the value. Chromium sends one only under the runtime feature
+  `SynthesizedKeyboardEventsForAccessibilityActions`, `experimental` in 158; without it `AlterSliderOrSpinButtonValue`
+  sets the value of a native slider and does nothing for an ARIA one, so TalkBack's adjust on Chrome would announce
+  a slider and move nothing, as reported in the field. It would buy a text channel the native range already has.
+  ([`ax_node_object.cc`](https://github.com/chromium/chromium/blob/158.0.8127.0/third_party/blink/renderer/modules/accessibility/ax_node_object.cc),
+  [`runtime_enabled_features.json5`](https://github.com/chromium/chromium/blob/158.0.8127.0/third_party/blink/renderer/platform/runtime_enabled_features.json5),
+  [WebAIM thread 9067](https://webaim.org/discussion/mail_thread?thread=9067),
+  [Flutter's `incrementable.dart`](https://github.com/flutter/flutter/blob/master/engine/src/flutter/lib/web_ui/lib/src/engine/semantics/incrementable.dart))
+- **Own units**, because a range has two channels and a client picks one: the text, and the number (UIA
+  `RangeValue`, Android's `RangeInfo`, the macOS value, iOS's two-decimal number when there is no text). 0..1000
+  makes the number a scale nobody chose, and "n%" is wrong for a Slider of 0..10. With `min`, `max` and `value`
+  in the control's units and the text the same number, both channels say one true thing, and the design does not
+  depend on which a reader takes or on an engine keeping its text mapping.
+- **The text is always written** on a Slider (the typed value's text when there is one, else the number): without
+  it TalkBack speaks a percentage of the range and iOS two decimals, and the readers disagree.
+
+*Expected, for `web_demo`'s "level" (0..100, step 5) at 80.* From source unless marked.
+
+| reader | spoken value | adjust |
+|---|---|---|
+| Windows UIA client in Edge (measured by the proof below) | `Value` "80", `RangeValue` 80 of 0..100 | `SetValue` as now |
+| NVDA, JAWS with Chrome or Edge (`accValue`) | "80" | arrow keys, the key path |
+| Narrator with Edge | "80" by either pattern | arrow keys |
+| NVDA with Firefox | "80" | arrow keys |
+| VoiceOver with Safari, macOS | "80" (value description) | VO increment: the input changes, one step |
+| VoiceOver with Safari, iOS | "80"; without the text it would be "80.00" | swipe up or down: one step |
+| TalkBack with Chrome | "80" (state description); without the text "80 percent" | volume keys or swipe: one step |
+| TalkBack with Firefox | not known | not known |
+
+A scroll bar has no units of its own: it is 0..100 with the text "n%".
+
+*The stream, version 3.* `has_num` becomes `num_kind`: 0 none; 1 a fraction, `num` in 0..1 (scroll bar, progress
+bar); 2 ranged, `num` in the control's units (Slider, NumericUpDown). Three `f32` follow `num` in every `open`:
+`min`, `max`, `step`, zero unless ranged. `NativeWidget` carries them for both ranged kinds (`nud_min`, `nud_max`,
+`nud_step` become `range_min`, `range_max`, `range_step`, and the Slider fills them) with `range_value`, the value
+in those units; `value` stays normalized for a Slider, which the Win32 trackbar and agents read. A page built for
+version 2 reads nothing from a version 3 stream. The module ABI does not change.
+
+*The page.* Numbers from the stream are `f32`; each is written as its shortest seven-digit decimal.
+- Slider: `min` and `max` are the control's. `step` is a display grid, a hundredth of the control's step (never
+  finer than a hundred-thousandth of the range; a thousandth of the range when the control's step is not
+  positive): a pointer drag leaves the Slider between its steps, and a range input rounds its value to its grid, so
+  at the control's own step the element would misstate a dragged value and, rounded up to `max`, could no longer be
+  incremented. `step="any"` is out: WebKit's increment adds the `step` attribute's number. The value is the
+  control's rounded to the grid, and never an end the control is not at (one grid short instead). `aria-valuetext`
+  is the typed value's text, else that same number.
+- Scroll bar: 0..100, step 1, the value the rounded percentage under the same end rule, text "n%".
+- Spin button: gains `aria-valuemin` and `aria-valuemax`.
+- The `input` listener compares against the element's own `min` and `max` where it has 0 and 1000. One change is
+  still one key: the control's key path owns the step.
+- The role mapping row is unchanged.
+
+*Proofs.*
+- Engine premise (`Prism.UiaCheck --probe`, a fixture page `examples/web/range-probe.html`: a range of 0..10 at 3
+  with `aria-valuetext="low"`, one without the attribute, a `div role=slider` with it): UIA `Value` reads "low",
+  "3" and "low", `RangeValue` 3 each. Sabotage: drop the attribute from the fixture. Run against Firefox too when it
+  is installed, reported and not required. This is the measurement the design did not have.
+- Host: a `Slider.init(0, 10, 1, 5)` opens with `num_kind` 2, `num` 5, 0, 10, 1; a scroll bar with `num_kind` 1
+  and zeros; the header says 3. Sabotage: emit the normalized value.
+- Harness, the mapping as a pure function: 0..100 step 5 at 64.93506 gives value and text "64.95" on step "0.05";
+  at 99.99 gives "99.95"; a step of 0 gives a thousandth of the range; 0..1 step 0.05 at 0.4 gives "0.4".
+  Sabotage: drop the end rule; write the unrounded number as the text.
+- Harness (fake DOM, both wasm tags): the demo's range has `min` 0, `max` 100; an `input` at 100 from 0 is End
+  (module 100), at 0 is Home, at one grid above is one step (5). Sabotage: compare against 1000.
+- Browser (`ax-values`): Chromium's tree gives the slider `valuemin` 0, `valuemax` 100 and a value equal to the
+  status line's; in both engines the element's `value`, its `aria-valuetext` and the status line agree after a
+  pointer click at 65% and three arrows. Sabotage: the 0..1000 scale; the unrounded text. The mismatch note goes:
+  the DevTools `valuetext` and the ARIA snapshot are not asserted as text.
+- Windows UIA (`Prism.UiaCheck`): `RangeValue` is 0..100 and equals the status line's number; `Value` equals that
+  number as text; `SetValue(100)` and `SetValue(0)` read back exactly, another value is one step. Sabotage: a
+  `max` of 1000; `aria-valuetext` "n%" (the old text) fails `Value`.
+- Hands-on, seen or not seen: each row of the table above that is not the UIA client, and that no reader speaks
+  the value twice.
+
+Not designed here: a reader's `SetValue` to an exact number stays one step toward it; reaching `set_value` from
+the range's `input` would need the verb to take a number.
+
 **Crossing the other hosts.** The sink is the library's. A terminal has the terminal's own reader over its
 cells. Win32 native widgets carry the OS's accessibility and its owner-draw islands are opaque; the UIA
 bridge of §3 would consume this stream (key, rect, kind), as would AT-SPI or NSAccessibility bridges for
@@ -210,8 +313,9 @@ through `activate_at` (a TreeView row) offers no verb, so a reader operates it b
   roles and names of the demo's controls and the absence of the canvas; the Slider a range whose value follows the
   module; focus in the tree following Tab; the opened context menu a `menu` of `menuitem`s with focus inside it.
   Sabotage: a wrong role, a dropped name, a wrong range scale, no focus hand-off, a menu left a `list`, a menu row
-  that cannot take focus. Known mismatches, printed and not failed: neither engine uses `aria-valuetext` on a native
-  range input (the tree speaks the raw 0..1000 value, not "n%"), The table is a `grid` because ARIA 1.2 allows `aria-selected` on
+  that cannot take focus. Known mismatches, printed and not failed: neither instrument reports
+  `aria-valuetext` on a native range input (both give the raw 0..1000 value, not "n%"), which is the instruments and
+  not the engines ("Slider value text"). The table is a `grid` because ARIA 1.2 allows `aria-selected` on
   a row only inside a `grid` or `treegrid`: Chromium dropped it on a `role=table` row and now reports the selected row. The demo has no checkbox, disabled node or disclosure, so
   `checked`, `disabled` and `expanded` are asserted absent and not yet present.
 - Windows UI Automation (`bindings/csharp/win-uia-check.sh`, program `Prism.UiaCheck`; orchestrator-run, needs
