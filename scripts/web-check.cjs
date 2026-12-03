@@ -386,7 +386,8 @@ check('ax-roles', 'the computed tree carries each control with the role and acce
 	one('region', 'a frame-rate picture');
 	one('slider', 'level');
 	one('grid');
-	one('region', 'Scrollable area'); // the Viewer: a focusable stop with a role and a name, not a bare node
+	one('region', 'demo rows'); // the Viewer: a focusable stop with a role and the app's own name, not a bare node
+	t.expect(axFind(tree, 'region', 'Scrollable area').length === 0, 'the Viewer shows the page fallback though the app named it');
 	for (const r of ['A-101', 'B-202', 'C-303']) one('row', r);
 	t.expect(axFind(tree, 'gridcell', 'ID').length === 3 && axFind(tree, 'gridcell', 'Name').length === 3, 'the table cells are not three ID and three Name gridcells');
 	t.expect(tree.some((n) => n.role === 'text' && /^keys held: /.test(n.name)), 'the status line is not in the tree as text');

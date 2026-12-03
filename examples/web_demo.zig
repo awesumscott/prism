@@ -186,6 +186,7 @@ fn buildTree(alloc: std.mem.Allocator) anyerror!*prism.Control {
     a.row_stack = prism.StackPanel.init(&a.row_kids);
     a.viewer = prism.ScrollViewer.init(alloc, &a.row_stack.control);
     a.viewer.show_scrollbar = true;
+    a.viewer.control.name = "demo rows"; // the normal accessible name; the page's fallback shows only for an unnamed Viewer
     a.table = try prism.TableView.init(alloc, &tbl_cols, &tbl_rows);
     a.table.on_context = onContext;
     a.table.control.ctx = a;

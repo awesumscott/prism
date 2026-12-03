@@ -1161,7 +1161,7 @@ for (const tag of TAGS) {
 // ── the keyed diff, on hand-made streams ─────────────────────────────────────────────────────────────
 
 /** A mirror over a fake canvas with a scripted module; `show(roots)` applies a model as the module's next stream. */
-function diffRig() {
+function diffRig(labels) {
   const h = { app: null };
   const doc = new FakeEl(null, "document");
   doc.doc = doc;
@@ -1180,7 +1180,7 @@ function diffRig() {
     act: (...a) => { acts.push(a); return ACT.DONE; }, mirror: () => h.model,
     key: (ordinal, action) => { if (action === KEY_ACTION.DOWN) sent.push(names[ordinal - 1]); return 0; }, translated: () => 0,
   };
-  const mirror = createMirror({ canvas, app, label: "t", listen: (el, t, fn) => el.addEventListener(t, fn), keyMap, isMoving: () => false, handOff: (el) => el.focus() });
+  const mirror = createMirror({ canvas, app, label: "t", labels, listen: (el, t, fn) => el.addEventListener(t, fn), keyMap, isMoving: () => false, handOff: (el) => el.focus() });
   let gen = 0;
   const node = (key, role, name, children = [], extra = {}) => ({
     key, tomb: false, layer: false, role, kind: null, state: { focused: false, disabled: false, checked: false, selected: false },
@@ -1192,6 +1192,20 @@ function diffRig() {
     restore() { globalThis.document = saved; },
   };
 }
+
+await test("mirror labels: an unnamed ScrollViewer takes the page's scrollArea label, English when none is given, and its own name beats both", async () => {
+  const viewer = (r, name) => r.node(2, "region", name, [], { kind: "scrollviewer", ring: true, rect: { x: 0, y: 0, w: 10, h: 5 } });
+  const labelOf = (labels, name) => {
+    const r = diffRig(labels);
+    try {
+      r.show([r.node(1, "group", "app", [viewer(r, name)])]);
+      return r.mirror.root.children[0].children[0].attrs["aria-label"];
+    } finally { r.restore(); }
+  };
+  assert.equal(labelOf(undefined, ""), "Scrollable area", "no option: the English default");
+  assert.equal(labelOf({ scrollArea: "Zone defilable" }, ""), "Zone defilable", "the page's words");
+  assert.equal(labelOf({ scrollArea: "Zone defilable" }, "rows"), "rows", "the control's own name wins");
+});
 
 await test("mirror diff: an unchanged stream rewrites and moves nothing; a changed name rewrites one attribute of the same element", async () => {
   const r = diffRig();
