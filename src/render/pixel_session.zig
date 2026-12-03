@@ -168,6 +168,42 @@ pub const PixelSession = struct {
         self.applyLook();
     }
 
+    /// `resize` for a host that knows its device scale (`scale_milli`, thousandths; 0 = unknown, the
+    /// reference 96 dpi): the box model's dpi follows it, and with `scale_bitmap` the bitmap face takes the
+    /// rounded integer scale (`scaledBitmapMetrics`, an atlas session ignores that). Both pixel hosts share
+    /// this rule. A huge scale saturates the dpi and the face's scale instead of trapping.
+    pub fn resizeScaled(self: *PixelSession, w: u16, h: u16, scale_milli: u32, scale_bitmap: bool) !void {
+        const dpi: u16 = if (scale_milli == 0) 0 else @intCast(@min(@as(u64, scale_milli) * 96 / 1000, std.math.maxInt(u16)));
+        if (scale_bitmap) {
+            const k: u8 = @intCast(std.math.clamp((@as(u64, scale_milli) + 500) / 1000, 1, ps_mod.max_font_scale));
+            self.setMetrics(ps_mod.scaledBitmapMetrics(ps_mod.font8x16_metrics, k));
+        }
+        try self.resize(w, h, dpi);
+    }
+
+    /// Whether the focused control takes committed text (a `TextInput`).
+    pub fn textFocused(self: *const PixelSession) bool {
+        const ring = self.cfg.ring orelse return false;
+        const f = ring.focused() orelse return false;
+        return f.accepts_text;
+    }
+
+    /// Commit UTF-8 text to the focused text control, one scalar at a time through `key`. An invalid
+    /// string is dropped whole. Control characters are not text and are skipped, as is everything when the
+    /// focused control takes none. Returns the scalars delivered.
+    pub fn text(self: *PixelSession, utf8: []const u8) u32 {
+        if (!std.unicode.utf8ValidateSlice(utf8)) return 0;
+        if (!self.textFocused()) return 0;
+        var n: u32 = 0;
+        var it = (std.unicode.Utf8View.init(utf8) catch return 0).iterator();
+        while (it.nextCodepoint()) |cp| {
+            if (cp < 0x20 or (cp >= 0x7F and cp < 0xA0)) continue;
+            _ = self.key(cp);
+            n += 1;
+        }
+        return n;
+    }
+
     /// Replace the face measure and paint share (a host that learns its device pixel ratio after `init`
     /// picks the bitmap face's integer scale). Takes effect at the next `resize`, which re-derives the
     /// layout context and the grid from it. Ignored when the session was built with an atlas.
@@ -1840,4 +1876,44 @@ test "arrows_to_control: Up/Down stay in a multi-line text field at its first/la
     var ta = controls.TextArea.init();
     try testing.expect(ta.control.vtable.text_multiline.?(&ta.control));
     try testing.expect(!row.b.control.vtable.text_multiline.?(&row.b.control));
+}
+
+test "text: commits to a focused TextInput one scalar at a time; invalid, control and unfocused input insert nothing" {
+    var ti = controls.TextInput.init();
+    var btn = controls.Button.init("go", &.{});
+    var items = [_]*Control{ &ti.control, &btn.control };
+    var ring = FocusRing.init(&items);
+    var kids = items;
+    var stack = controls.StackPanel.init(&kids);
+    const sess = try PixelSession.init(testing.allocator, &stack.control, .{ .ring = &ring });
+    defer sess.deinit();
+    try sess.resize(160, 120, 0);
+    _ = ring.focus(&ti.control);
+    try testing.expect(sess.textFocused());
+    try testing.expectEqual(@as(u32, 2), sess.text("a\xE3\x81\x82"));
+    try testing.expectEqualStrings("a\xE3\x81\x82", ti.slice());
+    try testing.expectEqual(@as(u32, 0), sess.text("b\xE3\x81")); // truncated: dropped whole, the 'b' included
+    try testing.expectEqual(@as(u32, 1), sess.text("\x01c\x7F")); // control characters are not text
+    try testing.expectEqualStrings("a\xE3\x81\x82c", ti.slice());
+    _ = ring.focus(&btn.control);
+    try testing.expect(!sess.textFocused());
+    try testing.expectEqual(@as(u32, 0), sess.text("d"));
+    try testing.expectEqualStrings("a\xE3\x81\x82c", ti.slice());
+}
+
+test "resizeScaled: the scale sets the dpi and the bitmap face's integer scale; 0 is the reference; huge saturates" {
+    var root = controls.TextBlock.init("x");
+    const sess = try PixelSession.init(testing.allocator, &root.control, .{});
+    defer sess.deinit();
+    try sess.resizeScaled(32, 32, 0, true);
+    const h1 = sess.metrics.line_height;
+    try testing.expectEqual(@as(u16, 0), sess.cfg.dpi);
+    try sess.resizeScaled(32, 32, 1500, true); // 1.5 rounds to 2
+    try testing.expectEqual(h1 * 2, sess.metrics.line_height);
+    try testing.expectEqual(@as(u16, 144), sess.cfg.dpi);
+    try sess.resizeScaled(32, 32, 2000, false); // the face is left as it was
+    try testing.expectEqual(h1 * 2, sess.metrics.line_height);
+    try testing.expectEqual(@as(u16, 192), sess.cfg.dpi);
+    try sess.resizeScaled(32, 32, std.math.maxInt(u32), true);
+    try testing.expectEqual(ps_mod.max_font_scale * h1, sess.metrics.line_height);
 }

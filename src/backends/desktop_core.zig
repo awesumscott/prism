@@ -1,0 +1,690 @@
+//! `DesktopApp` — the desktop window host's core ("desktop-host.md" item 1): `ShellEvent`s in, a `Shell`'s
+//! `present` and `setTextInput` out, over a `PixelSession`, stepped by `frame(now)` as `WebApp` is. Platform-free,
+//! no dependency but `prism`: the shell (wgz's window, input queue and frame loop) holds no policy and no prism
+//! state. Every decision (what a key becomes, when text input is on, what a frame presents, when the host is
+//! done) is here, so it is host-tested against a recording `Shell` on every platform.
+
+const std = @import("std");
+const prism = @import("prism");
+
+const PixelSession = prism.PixelSession;
+const Key = prism.Key;
+const KeyAction = prism.KeyAction;
+const Mods = prism.Mods;
+const KS = prism.KeySentinel;
+pub const PixelRect = prism.pixel_surface.PixelRect;
+
+/// What the shell reports. Positions are surface pixels (signed: a captured drag leaves the window).
+pub const ShellEvent = union(enum) {
+    /// The client area in physical pixels and the display scale in thousandths (0 = unknown).
+    resize: struct { w: u16, h: u16, scale_milli: u32 = 0 },
+    /// One physical key edge. `char` is the character the platform says this press types (the DOM's `key`),
+    /// 0 when the shell has none: the core then falls back to the US legend of the key.
+    key: struct { key: Key, action: KeyAction, mods: Mods = .{}, char: u21 = 0 },
+    /// Committed text (UTF-8, valid for the call): the platform's IME or layout result.
+    text: []const u8,
+    /// `button` names the button a `down` or `up` is for (primary when null). A shell that can only report a
+    /// button change as a `move` names the button there, and the core makes that button's edge of it from
+    /// whether `buttons` (the mask held after the event) holds it.
+    pointer: struct { kind: prism.PointerKind, x: i32, y: i32, button: ?prism.MouseButton = null, buttons: prism.MouseButtons = .{} },
+    /// A wheel at a position: `line` and `page` deltas in 120ths, `pixel` in surface pixels.
+    wheel: struct { x: i32, y: i32, dx: i32 = 0, dy: i32 = 0, unit: prism.WheelUnit = .line },
+    /// The window gained or lost the keyboard.
+    focus: bool,
+    /// The window can be seen. False (minimized, hidden) means no frames until it can.
+    visible: bool,
+    /// The surface was lost or reconfigured: the next frame presents the whole buffer without a repaint.
+    expose,
+    /// The user asked to close the window: the next frame answers `quit`.
+    close,
+};
+
+/// What the core asks of the platform.
+pub const Shell = struct {
+    ctx: ?*anyopaque = null,
+    /// Show `rect` of `pixels` (`w * h` words `0x00RRGGBB`, row pitch `w`). The rest of the buffer is as the
+    /// last present left it.
+    presentFn: *const fn (ctx: ?*anyopaque, pixels: []const u32, w: u16, h: u16, rect: PixelRect) void,
+    /// Turn the platform's text input (and its IME) on with the candidate window at `caret`, or off (null).
+    /// Called only when the answer changes.
+    setTextInputFn: *const fn (ctx: ?*anyopaque, caret: ?PixelRect) void,
+};
+
+pub const Config = struct {
+    session: PixelSession.Config = .{},
+    /// The bitmap face takes the display's rounded integer scale (an atlas session ignores it).
+    scale_bitmap: bool = true,
+};
+
+/// What a frame came to: `painted` presented something (the shell's loop answers render), `idle` did not,
+/// `quit` ends the loop.
+pub const Frame = enum { idle, painted, quit };
+
+/// How the shell's loop is paced between events: `poll` at the display's refresh interval (the program has an
+/// `on_tick` to run), `idle` sleeps until an event.
+pub const Pacing = enum { poll, idle };
+
+// ── keys ──────────────────────────────────────────────────────────────────────────────────────────
+
+/// What a key is to the translated stream: a command (a C0 code or a `KeySentinel`, the same on every
+/// layout), or the character it types on a US layout.
+const KeyMap = struct {
+    command: ?u21 = null,
+    plain: u21 = 0,
+    shifted: u21 = 0,
+};
+
+/// Every `Key` named: a `Key` added without an entry does not compile.
+const key_map = std.enums.EnumArray(Key, KeyMap).init(.{
+    .a = .{ .plain = 'a', .shifted = 'A' },
+    .b = .{ .plain = 'b', .shifted = 'B' },
+    .c = .{ .plain = 'c', .shifted = 'C' },
+    .d = .{ .plain = 'd', .shifted = 'D' },
+    .e = .{ .plain = 'e', .shifted = 'E' },
+    .f = .{ .plain = 'f', .shifted = 'F' },
+    .g = .{ .plain = 'g', .shifted = 'G' },
+    .h = .{ .plain = 'h', .shifted = 'H' },
+    .i = .{ .plain = 'i', .shifted = 'I' },
+    .j = .{ .plain = 'j', .shifted = 'J' },
+    .k = .{ .plain = 'k', .shifted = 'K' },
+    .l = .{ .plain = 'l', .shifted = 'L' },
+    .m = .{ .plain = 'm', .shifted = 'M' },
+    .n = .{ .plain = 'n', .shifted = 'N' },
+    .o = .{ .plain = 'o', .shifted = 'O' },
+    .p = .{ .plain = 'p', .shifted = 'P' },
+    .q = .{ .plain = 'q', .shifted = 'Q' },
+    .r = .{ .plain = 'r', .shifted = 'R' },
+    .s = .{ .plain = 's', .shifted = 'S' },
+    .t = .{ .plain = 't', .shifted = 'T' },
+    .u = .{ .plain = 'u', .shifted = 'U' },
+    .v = .{ .plain = 'v', .shifted = 'V' },
+    .w = .{ .plain = 'w', .shifted = 'W' },
+    .x = .{ .plain = 'x', .shifted = 'X' },
+    .y = .{ .plain = 'y', .shifted = 'Y' },
+    .z = .{ .plain = 'z', .shifted = 'Z' },
+    .digit0 = .{ .plain = '0', .shifted = ')' },
+    .digit1 = .{ .plain = '1', .shifted = '!' },
+    .digit2 = .{ .plain = '2', .shifted = '@' },
+    .digit3 = .{ .plain = '3', .shifted = '#' },
+    .digit4 = .{ .plain = '4', .shifted = '$' },
+    .digit5 = .{ .plain = '5', .shifted = '%' },
+    .digit6 = .{ .plain = '6', .shifted = '^' },
+    .digit7 = .{ .plain = '7', .shifted = '&' },
+    .digit8 = .{ .plain = '8', .shifted = '*' },
+    .digit9 = .{ .plain = '9', .shifted = '(' },
+    .backquote = .{ .plain = '`', .shifted = '~' },
+    .minus = .{ .plain = '-', .shifted = '_' },
+    .equal = .{ .plain = '=', .shifted = '+' },
+    .bracket_left = .{ .plain = '[', .shifted = '{' },
+    .bracket_right = .{ .plain = ']', .shifted = '}' },
+    .backslash = .{ .plain = '\\', .shifted = '|' },
+    .semicolon = .{ .plain = ';', .shifted = ':' },
+    .quote = .{ .plain = '\'', .shifted = '"' },
+    .comma = .{ .plain = ',', .shifted = '<' },
+    .period = .{ .plain = '.', .shifted = '>' },
+    .slash = .{ .plain = '/', .shifted = '?' },
+    .space = .{ .plain = ' ', .shifted = ' ' },
+    .enter = .{ .command = 0x0D },
+    .tab = .{ .command = 0x09 },
+    .backspace = .{ .command = 0x7F },
+    .escape = .{ .command = 0x1B },
+    .f1 = .{},
+    .f2 = .{},
+    .f3 = .{},
+    .f4 = .{},
+    .f5 = .{},
+    .f6 = .{},
+    .f7 = .{},
+    .f8 = .{},
+    .f9 = .{},
+    .f10 = .{},
+    .f11 = .{},
+    .f12 = .{},
+    .arrow_up = .{ .command = KS.up },
+    .arrow_down = .{ .command = KS.down },
+    .arrow_left = .{ .command = KS.left },
+    .arrow_right = .{ .command = KS.right },
+    .insert = .{},
+    .delete = .{},
+    .home = .{ .command = KS.home },
+    .end = .{ .command = KS.end },
+    .page_up = .{ .command = KS.pgup },
+    .page_down = .{ .command = KS.pgdn },
+    .shift_left = .{},
+    .shift_right = .{},
+    .control_left = .{},
+    .control_right = .{},
+    .alt_left = .{},
+    .alt_right = .{},
+    .meta_left = .{},
+    .meta_right = .{},
+    .caps_lock = .{},
+    .numpad0 = .{ .plain = '0', .shifted = '0' },
+    .numpad1 = .{ .plain = '1', .shifted = '1' },
+    .numpad2 = .{ .plain = '2', .shifted = '2' },
+    .numpad3 = .{ .plain = '3', .shifted = '3' },
+    .numpad4 = .{ .plain = '4', .shifted = '4' },
+    .numpad5 = .{ .plain = '5', .shifted = '5' },
+    .numpad6 = .{ .plain = '6', .shifted = '6' },
+    .numpad7 = .{ .plain = '7', .shifted = '7' },
+    .numpad8 = .{ .plain = '8', .shifted = '8' },
+    .numpad9 = .{ .plain = '9', .shifted = '9' },
+    .numpad_add = .{ .plain = '+', .shifted = '+' },
+    .numpad_subtract = .{ .plain = '-', .shifted = '-' },
+    .numpad_multiply = .{ .plain = '*', .shifted = '*' },
+    .numpad_divide = .{ .plain = '/', .shifted = '/' },
+    .numpad_decimal = .{ .plain = '.', .shifted = '.' },
+    .numpad_enter = .{ .command = 0x0D },
+    .numpad_equal = .{ .plain = '=', .shifted = '=' },
+    .intl_backslash = .{ .plain = '\\', .shifted = '|' },
+    .intl_ro = .{},
+    .context_menu = .{ .command = KS.context },
+});
+
+/// The translated-stream code for one unconsumed key `down` or `repeat`, or null when it has none.
+/// Command keys always translate (Enter, Tab, Backspace, the arrows, the Menu key); Ctrl with a letter is that
+/// letter's C0 code (the clipboard chords); Shift+Tab is the back-tab code and Shift with Left, Right, Home or
+/// End their selecting sentinels; Shift+F10 is `KeySentinel.context`. Anything else is a character, and a
+/// character is the platform's `char` when it reported one, else the key's US legend: but not while a text
+/// control is focused (`text_focused`), where text enters once, as committed text, and not under Ctrl, Alt or
+/// Meta, which make a chord rather than text (AltGr reads as Ctrl+Alt and keeps the character the platform
+/// reported).
+pub fn translate(key: Key, mods: Mods, char: u21, text_focused: bool) ?u21 {
+    if (key == .f10 and mods.shift and !mods.ctrl and !mods.alt) return KS.context;
+    if (mods.ctrl and !mods.alt and !mods.shift and !mods.meta) {
+        const k = @backingInt(key);
+        if (k <= @backingInt(Key.z)) return @as(u21, k) + 1; // a..z are ordinals 0..25: ^A is 1
+    }
+    const m = key_map.get(key);
+    if (m.command) |c| return shiftedCommand(key, mods, c);
+    if (text_focused) return null;
+    if (mods.meta or (mods.ctrl and !mods.alt)) return null;
+    if (isPrintable(char)) return char;
+    if (mods.ctrl or mods.alt) return null;
+    const legend = if (mods.shift) m.shifted else m.plain;
+    return if (legend == 0) null else legend;
+}
+
+fn shiftedCommand(key: Key, mods: Mods, plain: u21) u21 {
+    if (!mods.shift) return plain;
+    return switch (key) {
+        .tab => 0x19, // the back-tab code `FocusRing.handleKey` reverses focus on
+        .arrow_left => KS.shift_left,
+        .arrow_right => KS.shift_right,
+        .home => KS.shift_home,
+        .end => KS.shift_end,
+        else => plain,
+    };
+}
+
+fn isPrintable(c: u21) bool {
+    return c >= 0x20 and !(c >= 0x7F and c < 0xA0) and !(c >= 0xF000 and c <= 0xF00F) and c <= 0x10FFFF and !(c >= 0xD800 and c <= 0xDFFF);
+}
+
+// ── the app ───────────────────────────────────────────────────────────────────────────────────────
+
+pub const DesktopApp = struct {
+    alloc: std.mem.Allocator,
+    session: *PixelSession,
+    shell: Shell,
+    scale_bitmap: bool,
+    w: u16 = 0,
+    h: u16 = 0,
+    /// A close request arrived. It is also the default `quit_requested` target.
+    closing: bool = false,
+    visible: bool = true,
+    /// The surface must be shown whole at the next frame whatever the session paints.
+    owed: bool = false,
+    /// The modifiers of the last key event: a pointer event carries none, and a wheel or a click's chord needs them.
+    mods: Mods = .{},
+    /// What the shell was last told about text input.
+    caret: ?PixelRect = null,
+
+    pub fn init(alloc: std.mem.Allocator, root: *prism.Control, shell: Shell, cfg: Config) !*DesktopApp {
+        const self = try alloc.create(DesktopApp);
+        errdefer alloc.destroy(self);
+        self.* = .{
+            .alloc = alloc,
+            .session = undefined,
+            .shell = shell,
+            .scale_bitmap = cfg.scale_bitmap,
+        };
+        var sc = cfg.session;
+        sc.arrows_to_control = true; // an arrow reaches the focused control first, as in the browser
+        if (sc.quit_requested == null) sc.quit_requested = &self.closing;
+        self.session = try PixelSession.init(alloc, root, sc);
+        return self;
+    }
+
+    pub fn deinit(self: *DesktopApp) void {
+        self.session.deinit();
+        self.alloc.destroy(self);
+    }
+
+    /// How the shell's loop waits between frames.
+    pub fn pacing(self: *const DesktopApp) Pacing {
+        return if (self.session.cfg.on_tick != null) .poll else .idle;
+    }
+
+    /// One event from the shell. Only a resize can fail (the new buffer); the old one then stays.
+    pub fn event(self: *DesktopApp, ev: ShellEvent) !void {
+        switch (ev) {
+            .resize => |r| {
+                try self.session.resizeScaled(r.w, r.h, r.scale_milli, self.scale_bitmap);
+                self.w = r.w;
+                self.h = r.h;
+            },
+            .key => |k| self.keyEvent(k.key, k.action, k.mods, k.char),
+            .text => |s| _ = self.session.text(s),
+            .pointer => |p| self.pointerEvent(p.kind, p.x, p.y, p.button, p.buttons),
+            .wheel => |w| _ = self.session.wheelReported(w.x, w.y, w.dx, w.dy, w.unit, self.mods),
+            .focus => |f| self.session.hostFocus(f),
+            .visible => |v| {
+                if (v and !self.visible) self.owed = true; // what the surface holds is unknown after a hide
+                self.visible = v;
+            },
+            .expose => self.owed = true,
+            .close => self.closing = true,
+        }
+    }
+
+    fn keyEvent(self: *DesktopApp, key: Key, action: KeyAction, mods: Mods, char: u21) void {
+        self.mods = mods;
+        const consumed = self.session.keyEdge(.{ .key = key, .action = action, .mods = mods });
+        if (consumed or action == .up) return;
+        // An Escape nothing claims does nothing here: a window is closed by its close request.
+        const code = translate(key, mods, char, self.session.textFocused()) orelse return;
+        _ = self.session.key(code);
+    }
+
+    fn pointerEvent(self: *DesktopApp, kind: prism.PointerKind, x: i32, y: i32, button: ?prism.MouseButton, buttons: prism.MouseButtons) void {
+        const b = button orelse .primary;
+        // A button change reported as a move is that button's edge, down when the mask holds it after.
+        const k: prism.PointerKind = if (kind == .move and button != null) (if (buttons.has(b)) .down else .up) else kind;
+        _ = self.session.pointerReported(k, x, y, b, buttons, self.mods);
+    }
+
+    /// One frame at the shell's monotonic `now`: the session's frame (tick, quit check, gate, paint), then the
+    /// present: the damage rect of a painted frame, the whole surface when one is owed (an expose, or the window
+    /// shown again), nothing for an idle one, and no frame at all while hidden.
+    pub fn frame(self: *DesktopApp, now: prism.Instant) Frame {
+        if (self.closing) return .quit;
+        if (!self.visible) return .idle;
+        var out: Frame = .idle;
+        switch (self.session.frame(now)) {
+            .quit => return .quit,
+            .idle => {},
+            .painted => out = .painted,
+        }
+        const whole = PixelRect{ .w = self.w, .h = self.h };
+        if (self.owed) {
+            self.present(whole);
+            self.owed = false;
+            out = .painted;
+        } else if (out == .painted) {
+            self.present(self.session.damage());
+        }
+        self.syncTextInput();
+        return out;
+    }
+
+    fn present(self: *DesktopApp, rect: PixelRect) void {
+        if (rect.w == 0 or rect.h == 0 or self.w == 0 or self.h == 0) return;
+        self.shell.presentFn(self.shell.ctx, self.session.pixels(), self.w, self.h, rect);
+    }
+
+    /// Tell the shell where the caret is while a text control is focused, and that there is none otherwise.
+    fn syncTextInput(self: *DesktopApp) void {
+        const now = self.session.textAnchor();
+        if (std.meta.eql(now, self.caret)) return;
+        self.caret = now;
+        self.shell.setTextInputFn(self.shell.ctx, now);
+    }
+};
+
+// ── tests ─────────────────────────────────────────────────────────────────────────────────────────
+
+const testing = std.testing;
+
+const Rec = struct {
+    presents: [32]PixelRect = undefined,
+    n_present: usize = 0,
+    inputs: [32]?PixelRect = undefined,
+    n_input: usize = 0,
+
+    fn shell(self: *Rec) Shell {
+        return .{ .ctx = self, .presentFn = onPresent, .setTextInputFn = onInput };
+    }
+    fn onPresent(ctx: ?*anyopaque, _: []const u32, _: u16, _: u16, rect: PixelRect) void {
+        const self: *Rec = @ptrCast(@alignCast(ctx.?));
+        self.presents[self.n_present] = rect;
+        self.n_present += 1;
+    }
+    fn onInput(ctx: ?*anyopaque, caret: ?PixelRect) void {
+        const self: *Rec = @ptrCast(@alignCast(ctx.?));
+        self.inputs[self.n_input] = caret;
+        self.n_input += 1;
+    }
+    fn last(self: *const Rec) PixelRect {
+        return self.presents[self.n_present - 1];
+    }
+};
+
+var edge_downs: u32 = 0;
+var edge_ups: u32 = 0;
+var invokes: u32 = 0;
+var ticks: u32 = 0;
+
+fn onEdge(_: *prism.Control, edge: prism.KeyEdge) bool {
+    if (edge.key != .arrow_left) return false;
+    switch (edge.action) {
+        .down => edge_downs += 1,
+        .up => edge_ups += 1,
+        .repeat => {},
+    }
+    return true;
+}
+
+fn onInvoke(_: *prism.Control, _: ?*anyopaque) void {
+    invokes += 1;
+}
+
+fn onTick(_: ?*anyopaque, _: prism.Tick) void {
+    ticks += 1;
+}
+
+const invoke_actions = [_]prism.Action{.{ .verb = .invoke, .handler = onInvoke }};
+
+const Fixture = struct {
+    rec: Rec = .{},
+    ti: prism.TextInput,
+    btn: prism.Button,
+    img: prism.Image,
+    items: [3]*prism.Control,
+    ring: prism.FocusRing,
+    stack_kids: [3]*prism.Control,
+    stack: prism.StackPanel,
+    app: *DesktopApp = undefined,
+
+    fn setup(self: *Fixture, extra: PixelSession.Config) !void {
+        edge_downs = 0;
+        edge_ups = 0;
+        invokes = 0;
+        ticks = 0;
+        self.* = .{
+            .ti = prism.TextInput.init(),
+            .btn = prism.Button.init("go", &invoke_actions),
+            .img = prism.Image.init("pic"),
+            .items = undefined,
+            .ring = undefined,
+            .stack_kids = undefined,
+            .stack = undefined,
+        };
+        self.img.control.on_key_edge = onEdge;
+        self.items = .{ &self.ti.control, &self.btn.control, &self.img.control };
+        self.ring = prism.FocusRing.init(&self.items);
+        self.stack_kids = self.items;
+        self.stack = prism.StackPanel.init(&self.stack_kids);
+        var sc = extra;
+        sc.ring = &self.ring;
+        self.app = try DesktopApp.init(testing.allocator, &self.stack.control, self.rec.shell(), .{ .session = sc });
+        try self.app.event(.{ .resize = .{ .w = 160, .h = 120, .scale_milli = 1000 } });
+    }
+
+    fn deinit(self: *Fixture) void {
+        self.app.deinit();
+    }
+
+    fn at(n: u64) prism.Instant {
+        return prism.Instant.fromMicros(n * 1000);
+    }
+
+    /// The middle of a control in surface pixels.
+    fn centerOf(self: *Fixture, c: *const prism.Control) struct { x: i32, y: i32 } {
+        const r = c.rect;
+        const cell = self.app.session.cellSize();
+        const sx: i32 = if (self.app.session.look == .cell) @intCast(cell.w) else 1;
+        const sy: i32 = if (self.app.session.look == .cell) @intCast(cell.h) else 1;
+        return .{ .x = (@as(i32, r.x) + r.w / 2) * sx, .y = (@as(i32, r.y) + r.h / 2) * sy };
+    }
+};
+
+fn press(app: *DesktopApp, key: Key, mods: Mods, char: u21) !void {
+    try app.event(.{ .key = .{ .key = key, .action = .down, .mods = mods, .char = char } });
+    try app.event(.{ .key = .{ .key = key, .action = .up, .mods = mods } });
+}
+
+test "present: the first frame shows the whole surface, an idle one nothing, an Image-only one its damage rect" {
+    var fx: Fixture = undefined;
+    try fx.setup(.{});
+    defer fx.deinit();
+    try testing.expectEqual(Frame.painted, fx.app.frame(Fixture.at(0)));
+    try testing.expectEqual(@as(usize, 1), fx.rec.n_present);
+    try testing.expectEqual(PixelRect{ .w = 160, .h = 120 }, fx.rec.last());
+    // Idle: nothing to paint, nothing presented.
+    try testing.expectEqual(Frame.idle, fx.app.frame(Fixture.at(1)));
+    try testing.expectEqual(@as(usize, 1), fx.rec.n_present);
+    // The Image alone repaints: its damage rect, which covers the Image and is not the surface.
+    fx.img.control.invalidate(.visual);
+    try testing.expectEqual(Frame.painted, fx.app.frame(Fixture.at(2)));
+    try testing.expectEqual(@as(usize, 2), fx.rec.n_present);
+    const d = fx.rec.last();
+    try testing.expect(d.w > 0 and d.h > 0 and d.h < 120);
+    try testing.expectEqual(fx.app.session.damage(), d);
+}
+
+test "present: an expose owes the whole surface with no repaint; hidden has no frames and showing owes it" {
+    var fx: Fixture = undefined;
+    try fx.setup(.{ .on_tick = onTick });
+    defer fx.deinit();
+    _ = fx.app.frame(Fixture.at(0));
+    const before = fx.app.session.damage();
+    const n = fx.rec.n_present;
+    try fx.app.event(.expose);
+    try testing.expectEqual(Frame.painted, fx.app.frame(Fixture.at(1)));
+    try testing.expectEqual(n + 1, fx.rec.n_present);
+    try testing.expectEqual(PixelRect{ .w = 160, .h = 120 }, fx.rec.last());
+    try testing.expectEqual(before, fx.app.session.damage()); // the session painted nothing
+    try testing.expectEqual(Frame.idle, fx.app.frame(Fixture.at(2))); // owed once
+    try testing.expectEqual(n + 1, fx.rec.n_present);
+    // Hidden: no tick, no present, even with a repaint due.
+    try fx.app.event(.{ .visible = false });
+    const t = ticks;
+    fx.img.control.invalidate(.visual);
+    try testing.expectEqual(Frame.idle, fx.app.frame(Fixture.at(3)));
+    try testing.expectEqual(t, ticks);
+    try testing.expectEqual(n + 1, fx.rec.n_present);
+    try fx.app.event(.{ .visible = true });
+    try testing.expectEqual(Frame.painted, fx.app.frame(Fixture.at(4)));
+    try testing.expectEqual(PixelRect{ .w = 160, .h = 120 }, fx.rec.last());
+}
+
+test "key: a down reaches the focused control's on_key_edge and is not translated" {
+    var fx: Fixture = undefined;
+    try fx.setup(.{});
+    defer fx.deinit();
+    _ = fx.app.frame(Fixture.at(0));
+    _ = fx.ring.focus(&fx.img.control);
+    try fx.app.event(.{ .key = .{ .key = .arrow_left, .action = .down } });
+    try testing.expectEqual(@as(u32, 1), edge_downs);
+    try fx.app.event(.{ .key = .{ .key = .arrow_left, .action = .up } });
+    try testing.expectEqual(@as(u32, 1), edge_ups);
+}
+
+test "text: with a TextInput focused a commit inserts once and the same key's down is not translated; command keys still are" {
+    var fx: Fixture = undefined;
+    try fx.setup(.{});
+    defer fx.deinit();
+    _ = fx.ring.focus(&fx.ti.control);
+    _ = fx.app.frame(Fixture.at(0));
+    try press(fx.app, .a, .{}, 'a');
+    try testing.expectEqualStrings("", fx.ti.slice());
+    try fx.app.event(.{ .text = "a" });
+    try testing.expectEqualStrings("a", fx.ti.slice());
+    try fx.app.event(.{ .text = "\xE3\x81\x82" });
+    try testing.expectEqualStrings("a\xE3\x81\x82", fx.ti.slice());
+    try press(fx.app, .backspace, .{}, 0); // a command: Backspace deletes the scalar
+    try testing.expectEqualStrings("a", fx.ti.slice());
+    try press(fx.app, .a, .{ .ctrl = true }, 0); // a chord is never text
+    try testing.expectEqualStrings("a", fx.ti.slice());
+}
+
+test "text: with a Button focused a key is translated, from the reported character, else from the US legend" {
+    var fx: Fixture = undefined;
+    try fx.setup(.{});
+    defer fx.deinit();
+    _ = fx.ring.focus(&fx.btn.control);
+    _ = fx.app.frame(Fixture.at(0));
+    try press(fx.app, .space, .{}, 0); // no character: the legend of Space activates
+    try testing.expectEqual(@as(u32, 1), invokes);
+    try press(fx.app, .a, .{}, ' '); // this layout's A types a space: the reported character wins
+    try testing.expectEqual(@as(u32, 2), invokes);
+    try press(fx.app, .space, .{}, 'x'); // and this layout's Space types an x: it does not activate
+    try testing.expectEqual(@as(u32, 2), invokes);
+    try press(fx.app, .enter, .{}, 0);
+    try testing.expectEqual(@as(u32, 3), invokes);
+}
+
+test "setTextInput: the caret rect while a text control is focused, null after, and only on a change" {
+    var fx: Fixture = undefined;
+    try fx.setup(.{});
+    defer fx.deinit();
+    _ = fx.ring.focus(&fx.btn.control);
+    _ = fx.app.frame(Fixture.at(0));
+    try testing.expectEqual(@as(usize, 0), fx.rec.n_input); // never on, never told
+    _ = fx.ring.focus(&fx.ti.control);
+    fx.ti.control.invalidate(.visual);
+    _ = fx.app.frame(Fixture.at(1));
+    try testing.expectEqual(@as(usize, 1), fx.rec.n_input);
+    const c = fx.rec.inputs[0].?;
+    try testing.expect(c.w > 0 and c.h > 0);
+    try testing.expectEqual(fx.app.session.textAnchor().?, c);
+    _ = fx.app.frame(Fixture.at(2));
+    try testing.expectEqual(@as(usize, 1), fx.rec.n_input);
+    _ = fx.ring.focus(&fx.img.control);
+    _ = fx.app.frame(Fixture.at(3));
+    try testing.expectEqual(@as(usize, 2), fx.rec.n_input);
+    try testing.expectEqual(@as(?PixelRect, null), fx.rec.inputs[1]);
+}
+
+test "resize: a scale of 2000 doubles the cell size" {
+    var fx: Fixture = undefined;
+    try fx.setup(.{});
+    defer fx.deinit();
+    const h1 = fx.app.session.metrics.line_height;
+    try fx.app.event(.{ .resize = .{ .w = 160, .h = 120, .scale_milli = 2000 } });
+    try testing.expectEqual(h1 * 2, fx.app.session.metrics.line_height);
+    try testing.expectEqual(@as(u16, 160), fx.app.w);
+}
+
+test "close: a request makes the next frame quit, and it paints nothing" {
+    var fx: Fixture = undefined;
+    try fx.setup(.{});
+    defer fx.deinit();
+    _ = fx.app.frame(Fixture.at(0));
+    const n = fx.rec.n_present;
+    fx.img.control.invalidate(.visual);
+    try fx.app.event(.close);
+    try testing.expectEqual(Frame.quit, fx.app.frame(Fixture.at(1)));
+    try testing.expectEqual(n, fx.rec.n_present);
+}
+
+test "pacing: poll with an on_tick, idle without" {
+    var a: Fixture = undefined;
+    try a.setup(.{});
+    defer a.deinit();
+    try testing.expectEqual(Pacing.idle, a.app.pacing());
+    var b: Fixture = undefined;
+    try b.setup(.{ .on_tick = onTick });
+    defer b.deinit();
+    try testing.expectEqual(Pacing.poll, b.app.pacing());
+    _ = b.app.frame(Fixture.at(0));
+    try testing.expectEqual(@as(u32, 1), ticks);
+}
+
+test "focus: losing it after a down delivers exactly one up" {
+    var fx: Fixture = undefined;
+    try fx.setup(.{});
+    defer fx.deinit();
+    _ = fx.app.frame(Fixture.at(0));
+    _ = fx.ring.focus(&fx.img.control);
+    try fx.app.event(.{ .key = .{ .key = .arrow_left, .action = .down } });
+    try testing.expectEqual(@as(u32, 0), edge_ups);
+    try fx.app.event(.{ .focus = false });
+    try testing.expectEqual(@as(u32, 1), edge_ups);
+    try fx.app.event(.{ .focus = false });
+    try testing.expectEqual(@as(u32, 1), edge_ups);
+}
+
+test "pointer: a button change reported as a move is that button's edge" {
+    var fx: Fixture = undefined;
+    try fx.setup(.{});
+    defer fx.deinit();
+    _ = fx.app.frame(Fixture.at(0));
+    const p = fx.centerOf(&fx.btn.control);
+    try fx.app.event(.{ .pointer = .{ .kind = .move, .x = p.x, .y = p.y } });
+    try testing.expectEqual(@as(u32, 0), invokes);
+    // The shell names the primary button on a move with the mask now holding it: a press.
+    try fx.app.event(.{ .pointer = .{ .kind = .move, .x = p.x, .y = p.y, .button = .primary, .buttons = .{ .primary = true } } });
+    try testing.expectEqual(@as(u32, 0), invokes); // a click completes on the release
+    try testing.expect(fx.app.session.router.buttons.has(.primary));
+    // Naming it again with the mask clear: the release, which clicks.
+    try fx.app.event(.{ .pointer = .{ .kind = .move, .x = p.x, .y = p.y, .button = .primary } });
+    try testing.expect(!fx.app.session.router.buttons.has(.primary));
+    try testing.expectEqual(@as(u32, 1), invokes);
+    // A real down and up pair does the same.
+    try fx.app.event(.{ .pointer = .{ .kind = .down, .x = p.x, .y = p.y, .buttons = .{ .primary = true } } });
+    try fx.app.event(.{ .pointer = .{ .kind = .up, .x = p.x, .y = p.y } });
+    try testing.expectEqual(@as(u32, 2), invokes);
+}
+
+test "translate: commands are layout-free, characters follow the reported one then the US legend" {
+    const none = Mods{};
+    try testing.expectEqual(@as(?u21, 0x0D), translate(.enter, none, 0, false));
+    try testing.expectEqual(@as(?u21, 0x0D), translate(.numpad_enter, none, 0, true)); // commands translate in a text field too
+    try testing.expectEqual(@as(?u21, 0x09), translate(.tab, none, 0, false));
+    try testing.expectEqual(@as(?u21, 0x19), translate(.tab, .{ .shift = true }, 0, false));
+    try testing.expectEqual(@as(?u21, 0x1B), translate(.escape, none, 0, false));
+    try testing.expectEqual(@as(?u21, 0x7F), translate(.backspace, none, 0, false));
+    try testing.expectEqual(@as(?u21, KS.left), translate(.arrow_left, none, 0, false));
+    try testing.expectEqual(@as(?u21, KS.shift_left), translate(.arrow_left, .{ .shift = true }, 0, false));
+    try testing.expectEqual(@as(?u21, KS.shift_end), translate(.end, .{ .shift = true }, 0, false));
+    try testing.expectEqual(@as(?u21, KS.pgdn), translate(.page_down, none, 0, false));
+    try testing.expectEqual(@as(?u21, KS.up), translate(.arrow_up, .{ .shift = true }, 0, false));
+    // The Menu key and Shift+F10 are the context request.
+    try testing.expectEqual(@as(?u21, KS.context), translate(.context_menu, none, 0, false));
+    try testing.expectEqual(@as(?u21, KS.context), translate(.f10, .{ .shift = true }, 0, false));
+    try testing.expectEqual(@as(?u21, null), translate(.f10, none, 0, false));
+    // Ctrl with a letter is its C0 code, whatever the layout says the key types.
+    try testing.expectEqual(@as(?u21, 1), translate(.a, .{ .ctrl = true }, 'q', false));
+    try testing.expectEqual(@as(?u21, 3), translate(.c, .{ .ctrl = true }, 0, true));
+    try testing.expectEqual(@as(?u21, null), translate(.c, .{ .ctrl = true, .shift = true }, 0, false));
+    try testing.expectEqual(@as(?u21, null), translate(.digit1, .{ .ctrl = true }, '1', false));
+    // Characters: reported, else legend, never in a text field, never for a chord.
+    try testing.expectEqual(@as(?u21, 'z'), translate(.y, none, 'z', false)); // a QWERTZ layout's Y key
+    try testing.expectEqual(@as(?u21, 'y'), translate(.y, none, 0, false));
+    try testing.expectEqual(@as(?u21, 'Y'), translate(.y, .{ .shift = true }, 0, false));
+    try testing.expectEqual(@as(?u21, '!'), translate(.digit1, .{ .shift = true }, 0, false));
+    try testing.expectEqual(@as(?u21, '7'), translate(.numpad7, none, 0, false));
+    try testing.expectEqual(@as(?u21, 0xE9), translate(.semicolon, none, 0xE9, false));
+    try testing.expectEqual(@as(?u21, null), translate(.a, none, 'a', true));
+    try testing.expectEqual(@as(?u21, null), translate(.a, .{ .alt = true }, 0, false));
+    try testing.expectEqual(@as(?u21, null), translate(.a, .{ .meta = true }, 'a', false));
+    try testing.expectEqual(@as(?u21, '@'), translate(.q, .{ .ctrl = true, .alt = true }, '@', false)); // AltGr
+    try testing.expectEqual(@as(?u21, null), translate(.shift_left, none, 0, false));
+    try testing.expectEqual(@as(?u21, null), translate(.f1, none, 0, false));
+    try testing.expectEqual(@as(?u21, null), translate(.delete, none, 0, false));
+    // A reported control character or sentinel is not text.
+    try testing.expectEqual(@as(?u21, 'a'), translate(.a, none, 0x0D, false));
+    try testing.expectEqual(@as(?u21, 'a'), translate(.a, none, KS.left, false));
+}
+
+test "key_map: a key is a command or a character, never both, and every letter and digit has a legend" {
+    for (0..Key.count) |i| {
+        const k: Key = @fromBackingInt(@intCast(i));
+        const m = key_map.get(k);
+        if (m.command != null) try testing.expect(m.plain == 0 and m.shifted == 0);
+        if (m.plain != 0) try testing.expect(m.shifted != 0);
+    }
+    inline for (.{ .a, .m, .z, .digit0, .digit9, .space, .numpad0, .slash }) |k| try testing.expect(key_map.get(k).plain != 0);
+}

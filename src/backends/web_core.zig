@@ -196,13 +196,7 @@ pub const WebApp = struct {
         const fresh = try self.alloc.alloc(u8, bytes);
         errdefer self.alloc.free(fresh);
         @memset(fresh, 0);
-        // dpr 0 is "unknown": the reference 96 dpi and scale 1.
-        const dpi: u16 = if (dpr_milli == 0) 0 else @intCast(@min(@as(u64, dpr_milli) * 96 / 1000, std.math.maxInt(u16)));
-        if (self.scale_bitmap) {
-            const k: u8 = @intCast(std.math.clamp((@as(u64, dpr_milli) + 500) / 1000, 1, ps.max_font_scale));
-            self.session.setMetrics(ps.scaledBitmapMetrics(ps.font8x16_metrics, k));
-        }
-        try self.session.resize(w, h, dpi);
+        try self.session.resizeScaled(w, h, dpr_milli, self.scale_bitmap);
         if (self.rgba.len > 0) self.alloc.free(self.rgba);
         self.rgba = fresh;
         self.w = w;
@@ -332,16 +326,7 @@ pub const WebApp = struct {
         if (!self.enter("text")) return 0;
         defer self.leave();
         if (len > text_cap) return 0;
-        const s = self.text_buf[0..len];
-        if (!std.unicode.utf8ValidateSlice(s)) return 0;
-        if (!self.textFocused()) return 0;
-        var n: u32 = 0;
-        var it = (std.unicode.Utf8View.init(s) catch return 0).iterator();
-        while (it.nextCodepoint()) |cp| {
-            if (cp < 0x20 or (cp >= 0x7F and cp < 0xA0)) continue;
-            _ = self.session.key(cp);
-            n += 1;
-        }
+        const n = self.session.text(self.text_buf[0..len]);
         if (n > 0) self.retire();
         return n;
     }
@@ -512,9 +497,7 @@ pub const WebApp = struct {
     }
 
     fn textFocused(self: *const WebApp) bool {
-        const ring = self.session.cfg.ring orelse return false;
-        const f = ring.focused() orelse return false;
-        return f.accepts_text;
+        return self.session.textFocused();
     }
 };
 
@@ -635,6 +618,7 @@ pub const key_codes = std.enums.EnumArray(Key, []const u8).init(.{
     .numpad_equal = "NumpadEqual",
     .intl_backslash = "IntlBackslash",
     .intl_ro = "IntlRo",
+    .context_menu = "ContextMenu",
 });
 
 /// The `code` string for a page-supplied ordinal; empty when out of range.
