@@ -93,6 +93,26 @@ pub const FocusRing = struct {
         }
         return false;
     }
+
+    /// Route an arrow (a `KeySentinel` up/down/left/right): the focused control's `on_key` is offered it
+    /// first and what it returns is the claim; a declined arrow is kept by a text control that accepts it
+    /// (Left/Right always, Up/Down when `text_multiline` answers true: a caret at its edge stays in its
+    /// field); otherwise the ring moves (Up/Left back, Down/Right forward). False only on an empty ring
+    /// (nothing to move focus TO), as Tab's. Any other key is not an arrow and is not consumed.
+    pub fn handleArrow(self: *FocusRing, key: u21) bool {
+        const horizontal = key == core.KeySentinel.left or key == core.KeySentinel.right;
+        if (!horizontal and key != core.KeySentinel.up and key != core.KeySentinel.down) return false;
+        if (self.focused()) |f| {
+            if (f.on_key) |h| if (h(f, key)) return true;
+            if (f.accepts_text) {
+                const multiline = if (f.vtable.text_multiline) |m| m(f) else false;
+                if (horizontal or multiline) return true;
+            }
+        }
+        if (self.items.len == 0) return false;
+        self.move(if (key == core.KeySentinel.up or key == core.KeySentinel.left) -1 else 1);
+        return true;
+    }
 };
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
@@ -179,4 +199,89 @@ test "FocusRing: unlight clears the cue; relight re-asserts it after an external
     ring.relight(); // after the rebuild: the ring's index survives, the flag is re-asserted
     try testing.expect(a.control.focused);
     try testing.expect(!b.control.focused);
+}
+
+fn arrowHandlerCount(_: *Control, _: u21) bool {
+    test_key_hits += 1;
+    return false;
+}
+
+const KSa = core.KeySentinel;
+const controls_mod = @import("../controls/controls.zig");
+
+test "FocusRing.handleArrow: Button, List, Button: the List keeps Up/Down, edges keep, Left/Right and Buttons move the ring" {
+    var fba_buf: [4096]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&fba_buf);
+    const rows = [_][]const u8{ "a", "b" };
+    var b1 = controls_mod.Button.init("1", &.{});
+    var list = try controls_mod.List.init(fba.allocator(), &rows);
+    var b2 = controls_mod.Button.init("2", &.{});
+    const items = [_]*Control{ &b1.control, &list.control, &b2.control };
+    var ring = FocusRing.init(&items);
+    try testing.expect(ring.focus(&list.control));
+    // Down on the List moves the selection, not the ring.
+    try testing.expect(ring.handleArrow(KSa.down));
+    try testing.expect(ring.focused().? == &list.control);
+    try testing.expectEqual(@as(?usize, 0), list.selectedIndex());
+    try testing.expect(ring.handleArrow(KSa.down));
+    try testing.expectEqual(@as(?usize, 1), list.selectedIndex());
+    // Down at the last row moves neither (consumed).
+    try testing.expect(ring.handleArrow(KSa.down));
+    try testing.expect(ring.focused().? == &list.control);
+    try testing.expectEqual(@as(?usize, 1), list.selectedIndex());
+    // Right on the List moves the ring.
+    try testing.expect(ring.handleArrow(KSa.right));
+    try testing.expect(ring.focused().? == &b2.control);
+    // Down on a Button moves the ring (wraps); Up goes back.
+    try testing.expect(ring.handleArrow(KSa.down));
+    try testing.expect(ring.focused().? == &b1.control);
+    try testing.expect(ring.handleArrow(KSa.up));
+    try testing.expect(ring.focused().? == &b2.control);
+    try testing.expect(!ring.handleArrow('x')); // not an arrow
+}
+
+test "FocusRing.handleArrow: an empty List's Down moves the ring" {
+    var list = try controls_mod.List.init(std.testing.allocator, &.{});
+    var b2 = controls_mod.Button.init("2", &.{});
+    const items = [_]*Control{ &list.control, &b2.control };
+    var ring = FocusRing.init(&items);
+    try testing.expect(ring.handleArrow(KSa.down));
+    try testing.expect(ring.focused().? == &b2.control);
+}
+
+test "FocusRing.handleArrow: the focused control is offered the arrow before the ring moves" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    a.control.on_key = arrowHandlerCount;
+    const items = [_]*Control{ &a.control, &b.control };
+    var ring = FocusRing.init(&items);
+    test_key_hits = 0;
+    try testing.expect(ring.handleArrow(KSa.down)); // declined, so the ring moves
+    try testing.expectEqual(@as(u32, 1), test_key_hits);
+    try testing.expect(b.control.focused);
+}
+
+test "FocusRing.handleArrow: a text field keeps Left/Right; Up/Down only when multi-line" {
+    var single = controls_mod.TextInput.init();
+    var multi = controls_mod.TextArea.init();
+    var btn = controls_mod.Button.init("b", &.{});
+    const items = [_]*Control{ &single.control, &multi.control, &btn.control };
+    var ring = FocusRing.init(&items);
+    // single line: Left/Right stay (even at the caret's edge), Up/Down move the ring
+    try testing.expect(ring.handleArrow(KSa.left));
+    try testing.expect(ring.handleArrow(KSa.right));
+    try testing.expect(ring.focused().? == &single.control);
+    try testing.expect(ring.handleArrow(KSa.down));
+    try testing.expect(ring.focused().? == &multi.control);
+    // multi-line: all four stay, at the first and last line too
+    for ([_]u21{ KSa.up, KSa.down, KSa.left, KSa.right }) |k| {
+        try testing.expect(ring.handleArrow(k));
+        try testing.expect(ring.focused().? == &multi.control);
+    }
+}
+
+test "FocusRing.handleArrow: an empty ring is not consumed" {
+    var ring = FocusRing.init(&.{});
+    try testing.expect(!ring.handleArrow(KSa.down));
+    try testing.expect(!ring.handleArrow(KSa.left));
 }
