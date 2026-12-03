@@ -185,6 +185,8 @@ zig build web            # the browser host's wasm (freestanding + wasi reactor)
 zig build web-test       # Node harness (tools/web-harness.mjs) asserting on both built wasm tags
                          #   in the browser: serve the repo root (python3 -m http.server) and open /examples/web/
 sh scripts/web-shot.sh   # after `zig build web`: headless Chromium screenshot check of that page (not a gate leg)
+node scripts/web-check.cjs   # after `zig build web`: Playwright input and display checks on Chromium, Firefox, WebKit (not a gate leg;
+                         #   playwright-core from ../wgz's tools/browser-smoke, see the script's header)
 ```
 Prefix builds with `ZIG_LOCAL_CACHE_DIR=$(sh ../../scripts/cache-dir.sh)` — the repo's cache
 convention: one global cache shared by every tree, one local cache *per tree*, derived rather than

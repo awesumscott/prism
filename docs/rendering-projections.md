@@ -500,8 +500,14 @@ calls it. The browser host is that session behind a dozen wasm exports.**
    surviving memory growth. Real DOM event values, IME, HiDPI and what the canvas shows need a browser
    and are checked there, outside the gate. `scripts/web-shot.sh` (orchestrator-run) is the automated part:
    it serves the page, screenshots it in headless Chromium and asserts the demo picture is on screen at
-   the requested size, and absent when the `.wasm` is missing. The rest is hands-on, on real browsers,
-   each recorded seen / not seen:
+   the requested size, and absent when the `.wasm` is missing. `scripts/web-check.cjs` (orchestrator-run,
+   Playwright on Chromium, Firefox and WebKit) automates what a synthetic browser can reach: real scale
+   factors 1, 1.5, 2 and 3 (canvas backing is the device-pixel box; a click at a button's edge activates it),
+   touch taps (activation on release; the text element is the active element only while the TextInput has
+   focus), a held key released by a blur, Escape then Tab leaving the demo, an IME composition inserting only its
+   commit (CDP, Chromium), and exactly one context request per right-click, Menu key and Shift+F10. What a person
+   still has to see (a real IME's candidate window, a real panel's crispness, a touch device's soft keyboard,
+   Safari itself) is hands-on, on real browsers, each recorded seen / not seen:
    - typing in the TextInput with a CJK IME: the candidate window sits at the caret and only the commit
      inserts;
    - a HiDPI display or 200% zoom: the picture is crisp and hit targets are correctly sized;
@@ -943,7 +949,10 @@ calling the program, which opens a menu by pushing it.**
    control wants one (the translated key is prevented as every translated key is: the page cannot tell whether a
    control took it). The session's router does not synthesize (`WebApp.init` turns `synth_context` off). A
    `contextmenu` on a mirror element with no key before it (an assistive technology) is left to the browser; an
-   `act` of `focus` first is not built. Web ABI 6.
+   `act` of `focus` first is not built. Web ABI 6. Measured in `scripts/web-check.cjs` (Chromium 153, Firefox 155,
+   WebKit 26.6 on Linux): Playwright's Menu key and Shift+F10 raise no `contextmenu` at all, so the keydown-versus-keyup
+   order of a real keyboard's event is still unobserved; the de-duplication is proved by replaying the event in the
+   keydown's and the keyup's own task.
 
 7. **C ABI and C#.** `prism_tableview_on_context(c, fn)` with
    `prism_row_context_fn(control, row, x, y, user)`: `row` is the data row or `PRISM_ROW_NONE` (`UINT32_MAX`), and

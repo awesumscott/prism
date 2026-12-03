@@ -1,0 +1,399 @@
+#!/usr/bin/env node
+// web-check.cjs -- real-browser input and display checks of the browser host (examples/web/ + zig-out/web/), driven
+// through Playwright. Orchestrator-run like scripts/web-shot.sh, NOT a gate leg: it needs browser binaries.
+// Needs `zig build web` first. It serves the repository on localhost (node:http, port 0), opens the demo page in a
+// fresh context per check and reads the program back through the page's accessibility mirror: the demo's status
+// line ("keys held: N  clicks: N  ... ctx: N  ctx_row: N") and each control's CSS rect. Each check group:
+//   display  deviceScaleFactor 1, 2 and X (200% and 150% zoom = a larger scale factor over a smaller
+//            CSS viewport): the canvas backing store is the device-pixel box, and a click at the bottom edge of a
+//            button's CSS rect activates that button and no other (a mis-scaled hit lands elsewhere).
+//   touch    hasTouch: a tap activates; a touch held down has not activated yet (activation is on release, Chromium
+//            only: CDP); document.activeElement is the page's text element only while the TextInput has focus.
+//   keys     a held arrow key counts 1; blurring the page element holding focus, or moving focus elsewhere in
+//            the page, brings the count back to 0.
+//   escape   Escape on a control that does not claim it moves focus off the canvas, and Tab then reaches the page's
+//            next tab stop (an injected button after the demo) instead of cycling inside the demo.
+//   ime      (Chromium only: CDP Input.imeSetComposition / insertText) a composition in the TextInput inserts
+//            nothing until it is committed, and then only the committed string. Every browser also takes a plain
+//            text insertion (Playwright keyboard.insertText).
+//   context  a right-click on the web_demo table, the Menu key and Shift+F10 each make exactly one context request;
+//            the event order each browser produces for the two keys (keydown, contextmenu, keyup) is printed.
+// Usage: node scripts/web-check.cjs [chromium] [firefox] [webkit]     (default: every browser that launches)
+// Playwright: $PRISM_PLAYWRIGHT (a playwright-core package directory), else playwright-core resolvable from here,
+// else the checkout of wgz that prism's desktop host already needs ($WGZ, default ../wgz next to the repository):
+// tools/browser-smoke/node_modules/playwright-core (wgz pins it; `npm ci` there). prism gains no node_modules.
+// Browsers: Playwright's own, under ~/.cache/ms-playwright (`node <playwright-core>/cli.js install firefox webkit`
+// downloads them without sudo; WebKit also needs system libraries, and is reported SKIP without. Without root those can
+// be taken out of the Debian packages (`apt-get download libgtk-4-1 libevent-2.1-7t64 libharfbuzz-subset0
+// libcairo-script-interpreter2`, `dpkg-deb -x` each into a directory D) and the run made with
+// PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=1 LD_PRELOAD=D/usr/lib/x86_64-linux-gnu/libevent-2.1.so.7 (the headless
+// WebKit's own launcher replaces LD_LIBRARY_PATH, which is why the preload). WEB_CHECK_GROUP=<regex> runs only the
+// matching check groups.
+// Exit 0: every check of every browser that ran passed (at least one ran); 1: a check failed; 2: cannot run.
+const fs = require('node:fs');
+const http = require('node:http');
+const path = require('node:path');
+
+const ROOT = path.resolve(__dirname, '..');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function loadPlaywright() {
+	const tries = [];
+	if (process.env.PRISM_PLAYWRIGHT) tries.push(process.env.PRISM_PLAYWRIGHT);
+	tries.push('playwright-core');
+	const wgz = process.env.WGZ || path.join(ROOT, '..', 'wgz');
+	tries.push(path.join(wgz, 'tools', 'browser-smoke', 'node_modules', 'playwright-core'));
+	for (const t of tries) {
+		try { return require(t); } catch (e) { if (e.code !== 'MODULE_NOT_FOUND') throw e; }
+	}
+	console.log('FAIL web-check: playwright-core not found. Tried: ' + tries.join(', '));
+	console.log('  set PRISM_PLAYWRIGHT=<playwright-core dir>, or `npm ci` in <wgz>/tools/browser-smoke (WGZ=<wgz checkout>)');
+	process.exit(2);
+}
+
+function serve() {
+	const types = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' };
+	const server = http.createServer((req, res) => {
+		const p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+		const file = path.join(ROOT, p);
+		const ok = /^\/(src|examples|zig-out)\//.test(p) && !p.includes('..');
+		if (!ok || !fs.existsSync(file) || !fs.statSync(file).isFile()) { res.writeHead(404).end(); return; }
+		res.writeHead(200, { 'content-type': types[path.extname(file)] || 'application/octet-stream' });
+		res.end(fs.readFileSync(file));
+	});
+	return new Promise((r) => server.listen(0, '127.0.0.1', () => r(server)));
+}
+
+// ---- reading the demo back -----------------------------------------------------------------------------------------
+const statusOf = (page) => page.evaluate(() => {
+	for (const d of document.querySelectorAll('div')) {
+		if (d.children.length === 0 && d.textContent.startsWith('keys held: ')) return d.textContent;
+	}
+	return null;
+}).then((s) => {
+	if (!s) return null;
+	const o = {};
+	for (const m of s.matchAll(/([a-z_ ]+?): (-?\d+)/g)) o[m[1].trim().replace('keys held', 'held')] = Number(m[2]);
+	return o;
+});
+const rectOf = (page, label) => page.evaluate((l) => {
+	const e = document.querySelector('[aria-label="' + l + '"]');
+	if (!e) return null;
+	const r = e.getBoundingClientRect();
+	return { x: r.x, y: r.y, w: r.width, h: r.height };
+}, label);
+const activeDesc = (page) => page.evaluate(() => {
+	const a = document.activeElement;
+	return a ? a.tagName + (a.getAttribute('aria-label') ? '[' + a.getAttribute('aria-label') + ']' : '') : 'null';
+});
+async function until(fn, ms = 4000) {
+	const t0 = Date.now();
+	for (;;) {
+		const v = await fn();
+		if (v) return v;
+		if (Date.now() - t0 > ms) return v;
+		await sleep(40);
+	}
+}
+// After an input the frame loop (rAF) runs the module and the mirror updates: wait for a status change, or settle.
+async function statusWhere(page, pred, ms = 3000) {
+	let last = null;
+	await until(async () => { last = await statusOf(page); return last && pred(last); }, ms);
+	return last;
+}
+
+// ---- checks --------------------------------------------------------------------------------------------------------
+// A check gets `t`: t.open(ctxOptions) -> { page, ctx }, t.expect(cond, msg), t.note(msg), t.browser (name).
+// It throws (or fails an expect) to fail.
+const checks = [];
+const check = (group, name, fn) => checks.push({ group, name, fn });
+
+for (const c of [
+	{ name: 'dsf1', dsf: 1 },
+	{ name: 'dsf2', dsf: 2 },
+	{ name: 'zoom150', dsf: 1.5 },
+	{ name: 'zoom300', dsf: 3 },
+]) {
+	check('display', c.name + ': canvas backing is the device-pixel box, and a click at a button edge activates it', async (t) => {
+		const { page } = await t.openDsf(c.dsf);
+		const sz = await page.evaluate(() => {
+			const cv = document.getElementById('screen');
+			const r = cv.getBoundingClientRect();
+			return { bw: cv.width, bh: cv.height, cw: r.width, ch: r.height, dpr: window.devicePixelRatio };
+		});
+		t.expect(Math.abs(sz.dpr - c.dsf) < 0.01, `devicePixelRatio ${sz.dpr}, wanted ${c.dsf}`);
+		t.expect(Math.abs(sz.bw - sz.cw * c.dsf) <= 1.01 && Math.abs(sz.bh - sz.ch * c.dsf) <= 1.01,
+			`canvas ${sz.bw}x${sz.bh} for a ${sz.cw}x${sz.ch} CSS box at ${c.dsf}x`);
+		// the last CSS row of each button, at its middle column: a scale error moves it onto a neighbour
+		for (const [label, field, other] of [['Click me', 'clicks', 'paused'], ['Pause', 'paused', 'clicks']]) {
+			const r = await rectOf(page, label);
+			t.expect(r && r.w > 0 && r.h > 0, `no rect for ${label}`);
+			const before = await statusOf(page);
+			await page.mouse.click(r.x + r.w / 2, r.y + r.h - 1.5);
+			const after = await statusWhere(page, (s) => s[field] !== before[field]);
+			t.expect(after[field] === before[field] + 1 && after[other] === before[other],
+				`${label} at ${c.dsf}x: ${field} ${before[field]} -> ${after[field]}, ${other} ${before[other]} -> ${after[other]}`);
+		}
+	});
+}
+
+check('touch', 'a tap activates; activation is on release; the text element is the active element only while the TextInput has focus', async (t) => {
+	const { page, ctx } = await t.open({ viewport: { width: 800, height: 600 }, deviceScaleFactor: 2, hasTouch: true });
+	const btn = await rectOf(page, 'Click me');
+	const inp = await rectOf(page, 'your name');
+	const bx = btn.x + btn.w / 2, by = btn.y + btn.h / 2;
+	const before = await statusOf(page);
+	await page.touchscreen.tap(bx, by);
+	const after = await statusWhere(page, (s) => s.clicks === before.clicks + 1);
+	t.expect(after.clicks === before.clicks + 1, `tap: clicks ${before.clicks} -> ${after.clicks}`);
+	if (t.browser === 'chromium') {
+		const cdp = await ctx.newCDPSession(page);
+		const pt = [{ x: bx, y: by, id: 1 }];
+		await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: pt });
+		await sleep(400);
+		const held = await statusOf(page);
+		t.expect(held.clicks === after.clicks, `a touch held down already activated: clicks ${after.clicks} -> ${held.clicks}`);
+		await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+		const rel = await statusWhere(page, (s) => s.clicks === after.clicks + 1);
+		t.expect(rel.clicks === after.clicks + 1, `release: clicks ${after.clicks} -> ${rel.clicks}`);
+	} else t.note('held-touch step needs CDP: chromium only');
+	await page.touchscreen.tap(inp.x + 20, inp.y + inp.h / 2);
+	t.expect(await until(async () => (await activeDesc(page)).startsWith('TEXTAREA')), `after tapping the TextInput the active element is ${await activeDesc(page)}`);
+	await page.touchscreen.tap(bx, by);
+	t.expect(await until(async () => !(await activeDesc(page)).startsWith('TEXTAREA')), `after tapping a Button the active element is still ${await activeDesc(page)}`);
+});
+
+check('keys', 'a held arrow key counts 1; blurring the focused element, or moving focus elsewhere, brings the count to 0', async (t) => {
+	for (const how of ['blur()', 'focus another element']) {
+		const { page } = await t.open({ viewport: { width: 800, height: 600 } });
+		await page.evaluate(() => {
+			const b = document.createElement('button');
+			b.id = 'elsewhere';
+			b.textContent = 'elsewhere';
+			document.body.appendChild(b);
+		});
+		const pic = await rectOf(page, 'a frame-rate picture');
+		await page.mouse.click(pic.x + pic.w / 2, pic.y + pic.h / 2);
+		await page.keyboard.down('ArrowRight');
+		const held = await statusWhere(page, (s) => s.held === 1);
+		t.expect(held.held === 1, `${how}: held arrow reads ${held.held}, wanted 1`);
+		if (how === 'blur()') await page.evaluate(() => document.activeElement.blur());
+		else await page.evaluate(() => document.getElementById('elsewhere').focus());
+		const gone = await statusWhere(page, (s) => s.held === 0);
+		t.expect(gone.held === 0, `${how}: after the blur the held count is ${gone.held}, wanted 0`);
+		await page.keyboard.up('ArrowRight');
+		await sleep(150);
+		t.expect((await statusOf(page)).held === 0, `${how}: the late key-up changed the count`);
+	}
+});
+
+check('escape', 'Escape that nothing claims leaves the canvas, and Tab continues through the page', async (t) => {
+	// From the Slider (reached by Tab from the picture; the Slider does not take Escape), and from the TextInput.
+	for (const from of ['Slider', 'TextInput']) {
+		const { page } = await t.open({ viewport: { width: 800, height: 600 } });
+		await page.evaluate(() => {
+			// a tab stop on each side of the demo: a browser that remembers where the blurred element was (Chromium,
+			// Firefox) continues after it; one that restarts from the document's start (WebKit) reaches the first
+			for (const [id, put] of [['before', (b) => document.body.prepend(b)], ['after', (b) => document.body.appendChild(b)]]) {
+				const b = document.createElement('button');
+				b.id = id;
+				b.textContent = id;
+				b.style.cssText = 'position:fixed;right:0;bottom:0;width:1px;height:1px;opacity:0.01'; // out of the layout
+				put(b);
+			}
+		});
+		const want = from === 'Slider' ? 'INPUT[level]' : 'TEXTAREA[your name]';
+		if (from === 'Slider') {
+			const pic = await rectOf(page, 'a frame-rate picture');
+			await page.mouse.click(pic.x + pic.w / 2, pic.y + pic.h / 2);
+			await sleep(150);
+			await page.keyboard.press('Tab');
+		} else {
+			const inp = await rectOf(page, 'your name');
+			await page.mouse.click(inp.x + 20, inp.y + inp.h / 2);
+		}
+		t.expect(await until(async () => (await activeDesc(page)) === want), `${from}: focus is on ${await activeDesc(page)} (${await page.evaluate(() => document.activeElement.outerHTML.slice(0, 160))}) before Escape, wanted ${want}`);
+		await page.keyboard.press('Escape');
+		t.expect(await until(() => page.evaluate(() => !document.activeElement.closest('main'))), `${from}: Escape left focus on ${await activeDesc(page)}`);
+		await page.keyboard.press('Tab');
+		await sleep(300);
+		const id = await page.evaluate(() => document.activeElement.id);
+		const outside = id === 'after' || id === 'before';
+		if (from === 'Slider') t.expect(outside, `${from}: after Escape then Tab the active element is ${await activeDesc(page)}, wanted a tab stop outside the demo`);
+		// From the TextInput the page's own text element is the blurred one and sits just before the mirror's tab stop:
+		// recorded, not asserted (Chromium's Tab goes on into the demo; see the report of the task).
+		else t.note(`Escape in the TextInput, then Tab: ${outside ? 'left the demo, reaching #' + id : 'the demo took focus back (' + await activeDesc(page) + ')'}`);
+	}
+});
+
+check('ime', 'a composition inserts only its commit', async (t) => {
+	const { page, ctx } = await t.open({ viewport: { width: 800, height: 600 } });
+	const inp = await rectOf(page, 'your name');
+	await page.mouse.click(inp.x + 20, inp.y + inp.h / 2);
+	t.expect(await until(async () => (await activeDesc(page)).startsWith('TEXTAREA')), `TextInput did not hand focus to the text element: ${await activeDesc(page)}`);
+	// the module's value, from the mirror's textbox node (the page's text element also holds a composition's text)
+	const value = () => page.evaluate(() => document.querySelector('div[role=textbox]').textContent);
+	await page.keyboard.insertText('ab');
+	const plain = await until(async () => (await value()).includes('ab') && (await value()), 2000);
+	t.expect(plain, `a plain insertion did not arrive: ${await value()}`);
+	if (t.browser !== 'chromium') { t.note('IME composition needs CDP: chromium only; plain insertion checked'); return; }
+	const cdp = await ctx.newCDPSession(page);
+	await cdp.send('Input.imeSetComposition', { text: 'ni', selectionStart: 2, selectionEnd: 2 });
+	await sleep(300);
+	const mid = await value();
+	t.expect(!mid.includes('ni'), `a composition in progress reached the TextInput: ${mid}`);
+	await cdp.send('Input.insertText', { text: '你好' });
+	const done = await until(async () => (await value()).includes('你好') && (await value()), 2000);
+	t.expect(done, `the commit did not arrive: ${await value()}`);
+	t.expect(!done.includes('ni') && done.includes('ab你好'), `the field holds ${done}, wanted ab + the commit only`);
+});
+
+check('context', 'a right-click, the Menu key and Shift+F10 each make exactly one context request', async (t) => {
+	// On a data row the request opens the demo's menu, which then takes anything further; on the header it names no
+	// row and opens nothing, so a doubled request would show in the count.
+	for (const [on, how] of ['row', 'header'].flatMap((on) => ['right-click', 'ContextMenu', 'Shift+F10'].map((how) => [on, how]))) {
+		if (on === 'header' && how !== 'right-click') continue; // a key names the table's current row, not the pointer's
+		const { page } = await t.open({ viewport: { width: 800, height: 600 } }, async (p) => {
+			await p.addInitScript(() => {
+				window.__ev = [];
+				for (const ty of ['keydown', 'keyup', 'contextmenu']) {
+					addEventListener(ty, (e) => window.__ev.push(ty + (e.code ? ':' + e.code : '')), true);
+				}
+			});
+		});
+		const tb = await rectOf(page, 'table') ?? await page.evaluate(() => {
+			const r = document.querySelector('[role=table]').getBoundingClientRect();
+			return { x: r.x, y: r.y, w: r.width, h: r.height };
+		});
+		const row = [tb.x + 30, tb.y + (on === 'row' ? 16 * 2 + 8 : 8)]; // the header line, then data row 1
+		const base = await statusOf(page);
+		if (how === 'right-click') {
+			await page.mouse.click(row[0], row[1], { button: 'right' });
+		} else {
+			await page.mouse.click(row[0], row[1]); // left: focuses the table on that row
+			await sleep(200);
+			await page.evaluate(() => { window.__ev.length = 0; });
+			await page.keyboard.press(how);
+		}
+		await statusWhere(page, (s) => s.ctx !== base.ctx);
+		await sleep(1300); // past the page's one-second window for the browser's own contextmenu event
+		const s = await statusOf(page);
+		t.expect(s.ctx === base.ctx + 1, `${how} on the ${on}: ctx ${base.ctx} -> ${s.ctx}, wanted exactly one request`);
+		t.expect((s.ctx_row >= 0) === (on === 'row'), `${how} on the ${on}: the request named row ${s.ctx_row}`);
+		if (how !== 'right-click' && on === 'row') t.note(`${how} event order: ${(await page.evaluate(() => window.__ev)).join(' ')}`);
+	}
+});
+
+check('context', 'a browser contextmenu event that follows the Menu key (after its keydown, or after its keyup) is not a second request', async (t) => {
+	// Playwright's synthetic keys never make the browser raise its own contextmenu, so the platform orderings (Linux:
+	// on keydown; Windows: on keyup) are replayed by dispatching the event by hand at the point a platform would.
+	for (const when of ['after keydown', 'after keyup']) {
+		const { page } = await t.open({ viewport: { width: 800, height: 600 } });
+		const tb = await page.evaluate(() => { const r = document.querySelector('[role=table]').getBoundingClientRect(); return { x: r.x, y: r.y }; });
+		await page.mouse.click(tb.x + 30, tb.y + 40);
+		await sleep(200);
+		const base = await statusOf(page);
+		// the platform's event, raised in the same task as the key event it follows (after the page's own handlers: a
+		// bubbling listener on the window), at the canvas: the target of a context key's event when the page runs
+		// without the mirror (the canvas holds focus)
+		await page.evaluate(([ty, x, y]) => {
+			addEventListener(ty, (e) => {
+				if (e.code === 'ContextMenu') document.getElementById('screen').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+			});
+		}, [when === 'after keydown' ? 'keydown' : 'keyup', tb.x + 30, tb.y + 40]);
+		await page.keyboard.down('ContextMenu');
+		await page.keyboard.up('ContextMenu');
+		await statusWhere(page, (s) => s.ctx !== base.ctx);
+		await sleep(500);
+		const s = await statusOf(page);
+		t.expect(s.ctx === base.ctx + 1, `${when}: ctx ${base.ctx} -> ${s.ctx}, wanted exactly one request`);
+	}
+});
+
+// ---- runner --------------------------------------------------------------------------------------------------------
+async function runBrowser(pw, name, base, only) {
+	let browser;
+	try {
+		browser = await pw[name].launch();
+	} catch (e) {
+		const m = String(e.message);
+		const why = /missing dependencies/.test(m) ? 'the host is missing system libraries (apt-get install libgtk-4-1 libevent-2.1-7t64; see the header)' : m.split('\n').find((l) => l.trim()) ?? m;
+		console.log(`SKIP web-check ${name}: cannot launch: ${why}`);
+		return null;
+	}
+	console.log(`-- ${name} ${browser.version()}`);
+	let failed = 0, ran = 0;
+	for (const c of checks) {
+		if (only && !only.test(c.group)) continue;
+		const ctxs = [];
+		const extra = [];
+		const msgs = [];
+		const open = async (ctx, pre) => {
+			ctxs.push(ctx);
+			const page = await ctx.newPage();
+			page.on('pageerror', (e) => msgs.push('pageerror: ' + e.message));
+			if (pre) await pre(page);
+			await page.goto(base + '/examples/web/index.html');
+			if (!await until(() => statusOf(page), 15000)) throw new Error('the demo never came up (is zig-out/web built? `zig build web`)');
+			await until(async () => { const r = await rectOf(page, 'Click me'); return r && r.w > 0 && r.h > 0; }, 5000);
+			await sleep(100);
+			return { page, ctx };
+		};
+		const t = {
+			browser: name,
+			expect(cond, msg) { if (!cond) throw new Error(msg); },
+			note(m) { msgs.push(m); },
+			async open(opts, pre) { return open(await browser.newContext(opts), pre); },
+			// A REAL scale factor, not Playwright's emulated one: with emulation Chromium and Firefox report a
+			// ResizeObserver device-pixel-content-box in CSS pixels, so only the real thing exercises the host's
+			// sizing. A zoom is the same thing to a page (a larger scale factor over a smaller CSS viewport). One
+			// browser per factor: Chromium --force-device-scale-factor, Firefox layout.css.devPixelsPerPx; WebKit
+			// has no such switch and gets the emulated factor.
+			async openDsf(dsf) {
+				if (name === 'webkit' || dsf === 1) return open(await browser.newContext({ viewport: { width: 800, height: 600 }, deviceScaleFactor: dsf }));
+				const opts = name === 'chromium' ? { args: ['--force-device-scale-factor=' + dsf] } : { firefoxUserPrefs: { 'layout.css.devPixelsPerPx': String(dsf) } };
+				const b = await pw[name].launch(opts);
+				extra.push(b);
+				return open(await b.newContext({ viewport: null }));
+			},
+		};
+		try {
+			await c.fn(t);
+			console.log(`PASS web-check ${name} ${c.group}: ${c.name}`);
+		} catch (e) {
+			failed++;
+			console.log(`FAIL web-check ${name} ${c.group}: ${c.name}\n     ${e.message}`);
+		}
+		ran++;
+		for (const m of msgs) console.log('     ' + m);
+		for (const x of ctxs) await x.close().catch(() => {});
+		for (const x of extra) await x.close().catch(() => {});
+	}
+	await browser.close();
+	return { failed, ran };
+}
+
+(async () => {
+	if (!fs.existsSync(path.join(ROOT, 'zig-out/web/web_demo_freestanding.wasm'))) {
+		console.log('FAIL web-check: no zig-out/web (run: zig build web)');
+		process.exit(2);
+	}
+	const args = process.argv.slice(2);
+	const names = args.filter((a) => ['chromium', 'firefox', 'webkit'].includes(a));
+	const only = process.env.WEB_CHECK_GROUP ? new RegExp(process.env.WEB_CHECK_GROUP) : null;
+	const pw = loadPlaywright();
+	const server = await serve();
+	const base = 'http://127.0.0.1:' + server.address().port;
+	let failed = 0, ranAny = 0;
+	try {
+		for (const n of names.length ? names : ['chromium', 'firefox', 'webkit']) {
+			const r = await runBrowser(pw, n, base, only);
+			if (r) { failed += r.failed; ranAny++; }
+		}
+	} finally {
+		server.close();
+	}
+	if (!ranAny) { console.log('FAIL web-check: no browser could launch'); process.exit(2); }
+	console.log(failed ? `FAIL web-check: ${failed} check(s) failed` : 'PASS web-check');
+	process.exit(failed ? 1 : 0);
+})().catch((e) => { console.log('FAIL web-check: ' + (e.stack || e)); process.exit(2); });
