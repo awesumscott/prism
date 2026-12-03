@@ -1029,6 +1029,134 @@ calling the program, which opens a menu by pushing it.**
   same; the same in a terminal with `RunOptions.mouse` and in a browser; a right-click on the browser's Image
   still shows the browser's menu.
 
+## Arrow keys: the focused control first, then the ring
+
+`[candidate]` (01M8Y11V0) — designed, not built.
+
+**Problem.** Four hosts answer "who gets an arrow" four ways. The terminal loops never offer it to the focused
+control (`routeLoopKey` turns it into `ring.move`), so a focused List, TableView, TreeView or Slider is inert under
+the arrows and a TextInput's caret cannot move; `raw_arrows` is the only way out and it is per program, all or
+nothing. The browser and desktop hosts offer it to the control first and move the ring on a decline
+(`PixelSession.Config.arrows_to_control`). `prism_tree_key` offers it to the control and never moves the ring. The C
+ABI's `raw_arrows` rides a host hook that returns the control's answer, so a declined arrow moves the ring there,
+which the Zig `raw_arrows` forbids. The terminal default was not ruled: the first terminal loop had only Buttons
+and mapped the arrows to focus so the escape sequence did something (1e3f455), and `raw_arrows` was added when a
+Repl's history turned out unreachable (91706bb).
+
+**Decision.** One rule, in the core, for every host that routes translated keys: an arrow is offered to the focused
+control's `on_key`; what the handler returns is the claim; an arrow nobody keeps moves the ring (Up and Left back,
+Down and Right forward). `arrows_to_control` becomes the rule and the option is deleted. No `wants_arrows` field.
+
+1. **The claim is `on_key`'s return, per key and per state.** A control keeps exactly the arrows it has a use for
+   right now, and the rule reads nothing else. A static flag cannot say what the table below says (an empty
+   TableView, a vertical ScrollBar's Left, a single-line field's Up), and beside the handler it is a second
+   statement of the same fact: every one of the twenty controls that already handle arrows would be inert in the
+   terminal until someone remembered the flag, which is this defect again. `wants_tab` exists for a reason arrows
+   do not share: Tab is a scalar a text handler would insert, and a control that swallowed it would close the only
+   way out. The arrows are sentinels a text control declines by construction (`isKeySentinel`), and Tab and
+   Shift-Tab stay the ring's, so no arrow claim can trap focus.
+
+2. **The rule** is `FocusRing.handleArrow(key) bool`, beside `handleKey`:
+   - the focused control's `on_key` took it: consumed;
+   - else the control `accepts_text` and the arrow is Left or Right, or it is Up or Down and
+     `VTable.text_multiline` answers true: consumed, nothing moves (a caret at its edge stays in its field);
+   - else `ring.move`, consumed unless the ring is empty (Tab's answer).
+
+   `routeLoopKey`'s arrow arm calls it, or `handleKey` under `raw_arrows`, whose meaning is now exactly "an
+   arrow never moves focus". `PixelSession.key` loses its arrow block.
+
+3. **An edge keeps the arrow; a control with nothing to walk declines it.** A List at its last row, a TreeView at
+   its first, a TableView at its last column consume the arrow and do not move. Focus leaving a list because the
+   cursor reached its end makes a held Down run on into the next control and start changing it (the next Slider's
+   value, the next ComboBox's choice). The APG grid, listbox and tree patterns agree (at the last cell focus does
+   not move; Tab leaves the widget), as does a USER32 LISTBOX. A control with no rows has no cursor, declines
+   every key, and the arrow moves focus, so an empty table is never a dead stop.
+
+   | control | keeps | declines |
+   |---|---|---|
+   | List | Up, Down while it has rows | Left, Right; everything when empty |
+   | TableView, TreeView | all four while it has rows | everything when empty |
+   | TabControl, Pagination, Stepper | Left, Right (TabControl: with two or more pages) | Up, Down |
+   | Slider, NumericUpDown, TimePicker, ColorPicker | all four | |
+   | Calendar, DatePicker | all four (changed, below) | |
+   | ComboBox | Up, Down while it has items | Left, Right |
+   | ScrollBar, SplitView | its own axis | the other axis |
+   | ScrollViewer | an axis its content overflows (changed, below) | an axis with nothing to scroll |
+   | TextInput (single line) | Left, Right, at the caret's edges too | Up, Down |
+   | TextInput (multi-line), TextArea, Repl, Console | all four | |
+   | Button, Checkbox, RadioButton, Expander, Tag, Accordion header | | all four |
+
+   Two handlers change; every other row is what the handlers return today.
+   - ScrollViewer returns true for every arrow whether or not anything can scroll, so a viewer whose content
+     fits would hold the arrows for nothing. It declines an arrow on an axis with no range, and keeps it at the
+     limit of an axis that has one, as a list at its edge does. (`on_wheel` passes outward at the limit; a wheel
+     has no focus to lose, so that contract does not carry over.)
+   - Calendar declines Left on day 1, Right on the last day, and Up or Down that would leave the month, so
+     walking the days throws focus out of the grid at the month's edge. It consumes them without moving.
+
+4. **Overlays, menus, the app hook.** `routeLoopKey`'s order is unchanged and the rule sits where the arrow arm
+   is: the overlay's key owner first and exclusively (an open ContextMenu takes Up, Down, Left and Right, and an
+   arrow it declines reaches nothing behind it), then the app's hook, then the rule. A key-transparent entry (a
+   CompletionPopup, a Tooltip) leaves the arrow to the focused control, which is how a Repl drives its popup. The
+   `owned` test in `PixelSession.key` goes away with the block: the order already gives it. A key edge is
+   untouched: a control that consumed an arrow's `down` on `on_key_edge` gets no translated arrow.
+
+5. **Each host.**
+   - *Terminal loops* (`terminal.zig`, `run_app.zig`): the rule, by `routeLoopKey`. `terminal.RunOptions` gains
+     `raw_arrows`, the twin of `run_app`'s `enix_raw_arrows`, and passes it through.
+   - *Browser and desktop hosts*: unchanged in behavior; they stop setting `arrows_to_control`. The mirror's range
+     input still sends one translated arrow, and a vertical ScrollBar still declines Left and Right.
+   - *C ABI*: `prism_tree_key` calls `handleArrow` for an arrow, so a headless host, an embedding host and a real
+     run agree key for key (`c-abi.md` §9 says they do, and for arrows they did not). `*consumed` is 1 for a
+     claimed arrow, a kept caret edge and a focus move. `prism_tree_run` passes `PrismRunOptions.raw_arrows` to
+     `RunOptions.raw_arrows`, and `rawArrowsOnKey` is deleted: left in place it would offer the arrow to the control
+     twice, and it is the drift named in the problem.
+   - *Win32 native*: no change, and no ring move on a declined arrow. A native child with OS focus (LISTBOX, tree
+     view, EDIT, trackbar, the sash's `DLGC_WANTARROWS`) takes its arrows from USER32 and the top-level window
+     never sees them; `Window.routeKey` sees arrows only for an owner-draw composite and offers them by
+     `handleKey`. Moving the ring from there would give one window two arrow conventions, split by which of its
+     controls happen to be native.
+
+6. **Versions.** No signature, struct or stream changes: `PrismRunOptions.raw_arrows` keeps its offset and its
+   header comment stays true; the web ABI stays 6 (the page sends the same keys); the semantic stream carries
+   nothing about arrows. `PRISM_ABI_MINOR` takes the next free minor as a behavior change (the 5 → 6 precedent
+   in `c-abi.md`): a caller can observe `prism_tree_key` moving focus and answering 1 for an arrow it used to
+   answer 0 for, a terminal run offering an arrow to the control, and `raw_arrows = 1` no longer moving focus
+   on a decline. `prism_c.h`'s "arrows are NOT remapped here" on `prism_tree_key` is rewritten.
+
+**What changes for a program.** In a terminal, an arrow on a control that takes it no longer moves focus; Tab
+does. A program whose per-instance `on_key` returns true for every key now receives the arrows it never saw
+and keeps them; it should decline what it does not use. A `raw_arrows` program (a lone Repl) behaves as before.
+
+**Proofs**, each with the sabotage that must redden it:
+- `handleArrow` over a ring of Button, List, Button: Down on the List moves its selection and not the ring; Down
+  at the last row moves neither; Right moves the ring forward; with `items` empty, Down moves the ring. Paired
+  positive: Down on the first Button moves the ring, so the "ring did not move" assertions are over a ring that
+  can. Sabotage: `handleArrow` moving without offering (the old arm) reddens the first; List's `onKey` returning
+  false at its last row reddens the second.
+- The same for a TableView (rows: Up, Down, Left, Right all stay; no rows: each moves the ring) and a TreeView.
+  Sabotage: the `rows.len == 0` decline returning true.
+- A single-line TextInput between two Buttons: Left at caret 0 and Right at the end stay; Up moves the ring; a
+  multi-line one keeps Up at its first line. This is today's `pixel_session.zig` and `web_core.zig` pair, moved
+  to the rule and also run through `routeLoopKey` with no session. Sabotage: delete the `accepts_text` clause.
+- `routeLoopKey` with a ContextMenu owning the keys over a focused List: Down moves the menu's row, the List's
+  selection and the ring are unchanged, including for an arrow the menu declines. Sabotage: the arrow arm moved
+  above the overlay step.
+- `raw_arrows`: a declined arrow moves nothing, in `routeLoopKey`, in `runEnixTerminal` (the existing fake-Io
+  pair, rewritten: the default test's Up reaches a consuming handler, and its Up on a declining control moves
+  focus) and through `prism_tree_run`'s option. Sabotage: `prism_tree_run` passing `false`.
+- The hosted terminal, by script: bytes `ESC [ B` with a List focused leave the second row selected and the focus
+  cue on the List. Sabotage: `ring.move` restored in the arm.
+- A ScrollViewer whose content fits declines all four and focus moves; one that overflows vertically keeps Down
+  at its limit and declines Right. A Calendar on the month's last day keeps Right and focus stays. Sabotage: the
+  unconditional `return true`; the `return false` at the month edge.
+- `prism_tree_key`: Down on a focused List answers 1 and the selection callback fires once; Down on a Button
+  answers 1 and `prism_tree_semantic` shows focus on the next control; on an empty ring it answers 0; the
+  header's minor equals the library's. Sabotage: arrows routed by `handleKey` again.
+- Browser and desktop: the existing arrow tests (a Slider steps, a Button's declined arrow moves focus, the
+  text-edge pair) pass unchanged with `arrows_to_control` gone; they are the regression net for the move.
+- `grep -rn arrows_to_control src docs` and `grep -rn rawArrowsOnKey src` find nothing.
+
 ## Known omissions (called out so they're not surprises)
 
 - **Pointer input: the router and the built-in controls' wheel and drag exist; most hosts do not cross it yet.**
