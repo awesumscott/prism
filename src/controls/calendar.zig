@@ -2,8 +2,9 @@
 //!
 //! Given `year` / `month` fields, renders a 7-column grid (`Su Mo Tu We Th Fr Sa` header row +
 //! day-number rows). The `selected_day` (1-based, 0 = none) is highlighted with the theme accent
-//! color. Arrow keys move the selection: Left/Right = ±1 day, Up/Down = ±1 week. Wrapping across
-//! month boundaries is intentionally NOT done (the owning DatePicker navigates months). Enter/Space
+//! color. Arrow keys move the selection: Left/Right = ±1 day, Up/Down = ±1 week; with no selection any
+//! arrow selects day 1. Wrapping across month boundaries is intentionally NOT done (the owning DatePicker
+//! navigates months). Enter/Space
 //! are not consumed here (the DatePicker may act on them). An optional `*Signal(u8)` binding keeps
 //! `selected_day` in sync with external state.
 //!
@@ -261,6 +262,15 @@ pub const Calendar = struct {
         const self: *Calendar = @fieldParentPtr("control", c);
         const cur = self.currentDay();
         const max = daysInMonth(self.year, self.month);
+        // No selection (day 0): any arrow selects the first day, the grid's first cell. Kept so the arrow is
+        // not a dead key, and not declined, since the grid has days to walk.
+        if (cur == 0) switch (key) {
+            KS.right, KS.left, KS.down, KS.up => {
+                self.setDay(1);
+                return true;
+            },
+            else => return false,
+        };
         switch (key) {
             KS.right => { // Right → next day
                 if (cur < max) {
@@ -377,6 +387,15 @@ test "Calendar: arrow keys move selection; the month edge keeps the arrow (no wr
     try testing.expectEqual(@as(u8, 31), cal.currentDay());
     // other keys not consumed
     try testing.expect(!cal.control.on_key.?(&cal.control, 'x'));
+}
+
+test "Calendar: with no selection (day 0) every arrow selects the month's first day, never a dead key" {
+    for ([_]u21{ KS.left, KS.right, KS.up, KS.down }) |k| {
+        var cal = Calendar.init(2026, 1);
+        cal.setDay(0);
+        try testing.expect(cal.control.on_key.?(&cal.control, k));
+        try testing.expectEqual(@as(u8, 1), cal.currentDay());
+    }
 }
 
 test "Calendar: signal binding drives selectedDay + invalidates; unbind stops it" {
