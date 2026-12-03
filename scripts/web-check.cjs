@@ -23,7 +23,7 @@
 //            the engine's computed tree against docs/accessibility-web.md's role table: roles and accessible names of
 //            the demo's controls, the Slider as a range whose value follows the module, focus in the tree following
 //            Tab, the selected row, and the opened context menu (role menu, one menuitem, focus inside it, gone on
-//            Escape). A mismatch no engine honours (aria-valuetext on a range) is printed as a note, not failed.
+//            Escape). The Slider is asserted in its own units (0..100): the tree's value, the element's value and its aria-valuetext.
 // Usage: node scripts/web-check.cjs [chromium] [firefox] [webkit]     (default: every browser that launches)
 // Playwright: $PRISM_PLAYWRIGHT (a playwright-core package directory), else playwright-core resolvable from here,
 // else the checkout of wgz that prism's desktop host already needs ($WGZ, default ../wgz next to the repository):
@@ -406,21 +406,23 @@ check('ax-values', 'the Slider is a range in the tree and its value follows the 
 	const tree = await axUntil(t, page, ctx, (tr) => axFind(tr, 'slider', 'level').length === 1 && axFind(tr, 'slider', 'level')[0].value !== '0');
 	const sd = axFind(tree, 'slider', 'level');
 	t.expect(sd.length === 1, `slider "level": ${sd.length} in the tree`);
-	// the mirror's range input is 0..1000 over the module's 0..100: value / 10 is the status line's number
+	// the mirror's range input is in the control's own units (0..100 here): the tree's value is the status line's number,
+	// to the status line's rounding (it prints the value rounded to an integer; the element keeps the display grid, 0.05)
 	const v = Number(sd[0].value);
-	t.expect(Math.abs(v / 10 - s.slider) <= 0.6, `the tree's slider value ${sd[0].value}, the module's ${s.slider} (wanted ${s.slider * 10} +-6 of 1000)`);
+	t.expect(Math.abs(v - s.slider) <= 0.55, `the tree's slider value ${sd[0].value}, the module's ${s.slider}`);
 	if (t.browser === 'chromium') {
-		t.expect(sd[0].valuemin === 0 && sd[0].valuemax === 1000, `range ${sd[0].valuemin}..${sd[0].valuemax}, wanted 0..1000`);
+		t.expect(sd[0].valuemin === 0 && sd[0].valuemax === 100, `range ${sd[0].valuemin}..${sd[0].valuemax}, wanted 0..100`);
 		// the table's cells carry their text as the gridcell's text
 		const txt = tree.filter((n) => n.role === 'text').map((n) => n.name);
 		t.expect(['alpha', 'beta', 'gamma'].every((w) => txt.includes(w)), `the Name cells' text is not in the tree: ${txt.join()}`);
 	}
-	// KNOWN MISMATCH (product finding): the mirror writes aria-valuetext "n%", and neither engine's tree has it for a
-	// native range input: the value a reader speaks is the raw 0..1000 number. Recorded, not failed.
-	const dom = await page.evaluate(() => document.querySelector('input[type=range]').getAttribute('aria-valuetext'));
-	t.expect(/^\d+%$/.test(dom ?? ''), `the mirror's aria-valuetext is ${dom}, wanted "n%"`);
-	const heard = t.browser === 'chromium' ? sd[0].valuetext : sd[0].value;
-	if (String(heard) !== dom) t.note(`mismatch: the mirror sets aria-valuetext="${dom}" and the ${t.browser} tree reports "${heard}" (module value ${s.slider})`);
+	// the element itself: its value, its aria-valuetext and the status line are one number. The DevTools tree builds its
+	// `valuetext` from the value, not the attribute, and Playwright's ariaSnapshot is not Firefox's tree: neither is
+	// asserted as text.
+	const dom = await page.evaluate(() => { const e = document.querySelector('input[type=range]'); return { value: e.value, text: e.getAttribute('aria-valuetext') }; });
+	t.expect(dom.value === dom.text, `the element's value ${dom.value} and its aria-valuetext ${dom.text} differ`);
+	t.expect(Math.abs(Number(dom.value) - s.slider) <= 0.55, `the element's value ${dom.value}, the module's ${s.slider}`);
+	if (t.browser === 'chromium') t.note(`CDP: value "${sd[0].value}", valuetext "${sd[0].valuetext}"; element value "${dom.value}", aria-valuetext "${dom.text}"`);
 });
 
 check('ax-states', 'focus follows Tab in the tree; the selected row is selected; no node claims a state the demo has none of', async (t) => {

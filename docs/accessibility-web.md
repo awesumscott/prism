@@ -150,7 +150,7 @@ DOM focus follows it.**
 No ARIA equivalent, and dropped: `hovered`; the `keys` bit of a layer beyond where focus sits; a tombstone's
 sealed-ness beyond `aria-disabled`.
 
-**Slider value text** `[designed; stream and page mapping built (steps 3-4), browser proofs not; listener built (step 5)]` (tracker 01M8XV7SS). The page writes a Slider as a native range
+**Slider value text** `[designed; stream and page mapping built (steps 3-4), listener and `ax-values` built (steps 5-6); UIA proof not]` (tracker 01M8XV7SS). The page writes a Slider as a native range
 scaled 0..1000 with an `aria-valuetext` of "n%" it makes up from the normalized value, and `ax-values` saw both
 engines report the raw number.
 
@@ -313,8 +313,8 @@ through `activate_at` (a TreeView row) offers no verb, so a reader operates it b
   roles and names of the demo's controls and the absence of the canvas; the Slider a range whose value follows the
   module; focus in the tree following Tab; the opened context menu a `menu` of `menuitem`s with focus inside it.
   Sabotage: a wrong role, a dropped name, a wrong range scale, no focus hand-off, a menu left a `list`, a menu row
-  that cannot take focus. Known mismatches, printed and not failed: neither instrument reports
-  `aria-valuetext` on a native range input (both give the raw 0..1000 value, not "n%"), which is the instruments and
+  that cannot take focus. The Slider is asserted in its own units (0..100; the element's value equals its
+  `aria-valuetext`); the DevTools `valuetext` and the ARIA snapshot are not asserted as text, which is the instruments and
   not the engines ("Slider value text"). The table is a `grid` because ARIA 1.2 allows `aria-selected` on
   a row only inside a `grid` or `treegrid`: Chromium dropped it on a `role=table` row and now reports the selected row. The demo has no checkbox, disabled node or disclosure, so
   `checked`, `disabled` and `expanded` are asserted absent and not yet present.
