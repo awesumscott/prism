@@ -1,5 +1,5 @@
 //! `prism_web` — the wasm32 browser host ("rendering-projections.md" "Pixel hosts" item 8): `web_core.zig`'s
-//! `WebApp` behind a dozen scalar `export fn`s, plus the two imports (`log`, `quit`) and the `logFn` and
+//! `WebApp` behind a dozen scalar `export fn`s, plus the three imports (`log`, `quit`, `clipboard`) and the `logFn` and
 //! `panic` handlers a freestanding program assigns in its `std_options` / root.
 //!
 //! The ABI is scalars. A result bigger than a scalar is a small descriptor in this module's linear memory:

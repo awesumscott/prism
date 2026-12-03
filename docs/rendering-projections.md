@@ -430,7 +430,7 @@ calls it. The browser host is that session behind a dozen wasm exports.**
 
 8. **The browser host** (`backends/web.zig`, the `prism_web` module).
    - *Toolchain.* Plain wasm32, freestanding or WASI, with no emscripten. The host's whole need is one
-     import namespace of its own (`log`, `quit`) and its exports, so it is the same for both OS tags. A
+     import namespace of its own (`log`, `quit`, `clipboard`) and its exports, so it is the same for both OS tags. A
      program that wants `std.Io` files or `std.debug` builds for WASI and its page supplies the WASI
      object; one that wants neither builds freestanding and takes `prism_web`'s log and panic handlers
      as its `std_options`. On WASI the reactor exec model is required and checked at compile time: a
@@ -838,7 +838,9 @@ clipboard is a paste, which each host already delivers as keys or text, so there
 Native lists: a focused SysListView32 receives its keys from the OS, not through the focus ring, so the pump offers
 an unmodified Ctrl+C to a focused `.table`'s `on_key` as ETX (3), the byte the terminal delivers for the chord, and
 swallows it when the handler takes it (`win32_keys.dispatchChildChord`). One `on_key` that copies the selected row
-serves both projections. A TableView row context menu ("Copy") needs a right-click route the toolkit does not have:
+serves both projections, and the browser's (Ctrl+letter is its control code there too). In the terminal the byte reaches
+`on_key` only when it is not a quit key: `runApp`'s default `quit_keys` is empty, but a direct `terminal.runOpts` caller
+keeps `RunOptions`' `q`/Ctrl-C default and must narrow it. A TableView row context menu ("Copy") needs a right-click route the toolkit does not have:
 neither projection carries a secondary press to a TableView (`on_pointer_event` is unset, the native `NM_RCLICK` is
 not handled) and a ContextMenu is opened by the app into the overlay layer, so the missing piece is a TableView
 `on_context(row, x, y)` hook in both projections. Not built.
