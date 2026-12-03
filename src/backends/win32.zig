@@ -211,6 +211,7 @@ const WS_OVERLAPPEDWINDOW: DWORD = 0x00CF0000; // caption + sysmenu + thickframe
 const WS_CHILD: DWORD = 0x40000000;
 const WS_VISIBLE: DWORD = 0x10000000;
 const WS_POPUP: DWORD = 0x80000000; // an OWNED top-level surface (Popup/CompletionPopup's shared shell)
+const WS_CLIPSIBLINGS: DWORD = 0x04000000; // exclude sibling windows stacked above this one from its paint
 const WS_CLIPCHILDREN: DWORD = 0x02000000; // parent doesn't paint under child rects → far less flicker
 const WS_HSCROLL: DWORD = 0x00100000; // the window's OWN frame horizontal scrollbar (winuser.h)
 // WM_SETREDRAW + RedrawWindow: batch a multi-HWND rebuild so the window paints ONCE (no intermediate
@@ -3448,6 +3449,7 @@ pub const Window = struct {
                 style |= if (spec.horizontal) SBS_HORZ else SBS_VERT;
             }
             if (spec.kind == .label) style = labelStyle(style, spec.wrap);
+            if (realize_plan.clipsSiblings(spec.kind)) style |= WS_CLIPSIBLINGS;
             if (spec.kind == .edit and spec.password) style |= ES_PASSWORD;
             // Themed owner-draw: when a button carries a prism Theme override, replace the default
             // BS_PUSHBUTTON style with BS_OWNERDRAW so the parent window handles all painting via
