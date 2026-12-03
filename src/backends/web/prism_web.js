@@ -548,7 +548,8 @@ export function createMirror(env) {
       if (n.role === "label" && leaf) text = n.name;
       else if (leaf && (spec.role === "textbox" || (n.role === "field" && spec.role === "group"))) text = n.value;
     }
-    if (n.ring && !n.tomb) { if (!standing) want.tabindex = "-1"; }
+    // a ring member, or the node the projection says holds focus (a menu row: the menu owns the keys, not the ring)
+    if ((n.ring || n.state.focused) && !n.tomb) { if (!standing) want.tabindex = "-1"; }
     if (standing) want["aria-hidden"] = "true";
     setAttrs(en, want);
     if (en.text !== text) { en.el.textContent = text; en.text = text; }
@@ -615,7 +616,7 @@ export function createMirror(env) {
       if (old) { old.el.remove(); byEl.delete(old.el); }
       en.node = n;
       const org = write(en, n, spec, origin);
-      if (n.state.focused && n.ring && !n.tomb) {
+      if (n.state.focused && !n.tomb) {
         if (n.text) textNode = n;
         else focused = en;
       }

@@ -100,7 +100,8 @@ DOM focus follows it.**
    `set_value`, `scroll` and `text` have no assistive-technology event and are reached through focus and
    keys.
 
-6. **Focus.** Ring members are the mirror's only focusable elements (`tabindex="-1"`). After each sync,
+6. **Focus.** Ring members, and the node the projection says holds focus (a menu row: the menu owns the keys,
+   its rows are not ring members), are the mirror's only focusable elements (`tabindex="-1"`). After each sync,
    while the host holds focus, DOM focus is put on the element of the node projected `focused` (the gate's
    conjunction, so a menu that owns the keys takes it and gives it back). The key listeners move to the
    container, so a key on any mirror element takes the path it takes on the canvas; Tab moves the ring and
@@ -200,6 +201,16 @@ through `activate_at` (a TreeView row) offers no verb, so a reader operates it b
   the same element object is there with new text; Tab moves `document.activeElement` to the next ring
   member's element; a foreign `focus` event moves `focusRect`; with a TextInput focused the input element
   carries its name and value; `a11y: "off"` creates nothing and never calls `prism_web_mirror`.
+- Browser (`scripts/web-check.cjs`, groups `ax-roles`, `ax-values`, `ax-states`, `ax-menu`; orchestrator-run,
+  Chromium via CDP `Accessibility.getFullAXTree`, Firefox via Playwright's `ariaSnapshot`, which is the ARIA name
+  and role rules applied to the DOM, not Firefox's native tree: Playwright's Firefox exposes none): the computed
+  roles and names of the demo's controls and the absence of the canvas; the Slider a range whose value follows the
+  module; focus in the tree following Tab; the opened context menu a `menu` of `menuitem`s with focus inside it.
+  Sabotage: a wrong role, a dropped name, a wrong range scale, no focus hand-off, a menu left a `list`, a menu row
+  that cannot take focus. Known mismatches, printed and not failed: neither engine uses `aria-valuetext` on a native
+  range input (the tree speaks the raw 0..1000 value, not "n%"), and Chromium drops `aria-selected` on a row of a
+  `role=table` (ARIA 1.2 allows it on grid rows). The demo has no checkbox, disabled node or disclosure, so
+  `checked`, `disabled` and `expanded` are asserted absent and not yet present.
 - Bench: `frame()` with the mirror on against off, the number in the changelog.
 - Hands-on, each recorded seen or not seen: NVDA with Firefox and Chrome, VoiceOver with Safari, TalkBack
   and VoiceOver on a phone exploring by touch; whether transparent elements are announced; whether `click`
