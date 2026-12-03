@@ -579,7 +579,8 @@ test "mirror: a scroll bar carries its axis, so a page can send the arrow that m
 test "mirror: a ranged node carries its units, a fraction its normalized value, and the header says 3" {
     var sl = controls.Slider.init(0, 10, 1, 5);
     var sb = controls.ScrollBar.initNamed("v", .vertical);
-    var kids = [_]*Control{ &sl.control, &sb.control };
+    var nud = controls.NumericUpDown.init(-4, 20, 2, 6);
+    var kids = [_]*Control{ &sl.control, &sb.control, &nud.control };
     var root = controls.StackPanel.init(&kids);
     var m = SemanticMirror.init(testing.allocator);
     defer m.deinit();
@@ -601,4 +602,11 @@ test "mirror: a ranged node carries its units, a fraction its normalized value, 
     try testing.expectEqual(@as(f32, 0), b.min);
     try testing.expectEqual(@as(f32, 0), b.max);
     try testing.expectEqual(@as(f32, 0), b.step);
+    _ = rd.next(); // close
+    const c = rd.next().?.open; // a NumericUpDown is ranged too: its raw value with its own bounds and step
+    try testing.expectEqual(num_ranged, c.num_kind);
+    try testing.expectEqual(@as(?f32, 6), c.num);
+    try testing.expectEqual(@as(f32, -4), c.min);
+    try testing.expectEqual(@as(f32, 20), c.max);
+    try testing.expectEqual(@as(f32, 2), c.step);
 }

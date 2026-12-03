@@ -286,6 +286,36 @@ test "FocusRing.handleArrow: an empty ring is not consumed" {
     try testing.expect(!ring.handleArrow(KSa.left));
 }
 
+test "FocusRing.handleArrow: a TableView and a TreeView keep all four while they have rows; empty, each arrow moves the ring" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cols = [_]controls_mod.Column{.{ .title = "N", .width = 4 }};
+    const rows = [_][]const []const u8{ &.{"x"}, &.{"y"} };
+    var tbl = try controls_mod.TableView.init(a, &cols, &rows);
+    var empty_tbl = try controls_mod.TableView.init(a, &cols, &.{});
+    var roots = [_]controls_mod.TreeNode{ .{ .label = "one" }, .{ .label = "two" } };
+    var tree = try controls_mod.TreeView.init(a, &roots);
+    var empty_tree = try controls_mod.TreeView.init(a, &.{});
+    var btn = controls_mod.Button.init("b", &.{});
+    const items = [_]*Control{ &tbl.control, &tree.control, &btn.control, &empty_tbl.control, &empty_tree.control };
+    var ring = FocusRing.init(&items);
+    for ([_]*Control{ &tbl.control, &tree.control }) |c| {
+        try testing.expect(ring.focus(c));
+        for ([_]u21{ KSa.up, KSa.down, KSa.left, KSa.right, KSa.down, KSa.down }) |k| {
+            try testing.expect(ring.handleArrow(k));
+            try testing.expect(ring.focused().? == c); // edges included
+        }
+    }
+    for ([_]*Control{ &empty_tbl.control, &empty_tree.control }) |c| {
+        for ([_]u21{ KSa.up, KSa.down, KSa.left, KSa.right }) |k| {
+            try testing.expect(ring.focus(c));
+            try testing.expect(ring.handleArrow(k));
+            try testing.expect(ring.focused().? != c);
+        }
+    }
+}
+
 test "FocusRing.handleArrow: a PropertyGrid editing a value keeps Left/Right at the caret's edge, as a text field does" {
     const rows = [_]controls_mod.PropertyRow{.{ .name = "Width", .value = "100" }};
     var pg = controls_mod.PropertyGrid.init(&rows);
