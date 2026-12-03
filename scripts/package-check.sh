@@ -3,7 +3,8 @@
 # URL (file://) into a throwaway consumer under .zig-cache, whose `zig build` then (1) configures prism's build.zig as a fetched
 # package, which keeps only `.paths` (trk-gui's shape: `prism` and `prism_app` from the dependency), and (2) compiles
 # `src/backends/run_app.zig` for a freestanding target in a module of the consumer's own with `prism` as its one import
-# (Enix's shape). Exit 0 when both build. The package lands in the global cache under its own content hash, so the
+# (Enix's shape); and (3) configures the whole checkout (deps/ included) unpacked where no sibling ../wgz exists, the
+# shape of a standalone clone. Exit 0 when all three pass. The package lands in the global cache under its own content hash, so the
 # fetch touches nothing another checkout uses.
 set -u
 ZIG=${ZIG:-zig}
@@ -77,6 +78,15 @@ export fn prism_package_check() usize {
     return @sizeOf(app.Mode);
 }
 EOF
+
+# (3) a standalone clone: every present path dependency's build.zig is compiled into the runner, so the deps/wgz shim
+# must compile with no ../wgz beside it.
+mkdir -p "$WORK/clone" && tar -C "$WORK/clone" -xzf "$WORK/prism.tar.gz" || exit 2
+if ! (cd "$WORK/clone/prism" && "$ZIG" build --help >"$WORK/clone.log" 2>&1); then
+    echo "package-check: a standalone clone (no sibling ../wgz) does not configure:"
+    cat "$WORK/clone.log"
+    exit 1
+fi
 
 if ! "$ZIG" fetch --save=prism "file://$WORK/prism.tar.gz" >"$WORK/fetch.log" 2>&1; then
     cat "$WORK/fetch.log"
