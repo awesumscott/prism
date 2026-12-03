@@ -4,7 +4,7 @@
 > mutate via `trk add`/`dep`/`in`/`edit`/`state` and regenerate.
 > Brief form: a title and a one-line summary per arc and task; read a body with `trk show <id>`.
 
-> Arc-less drift: 3 remaining task(s) belong to no arc (`trk list --no-arc`).
+> Arc-less drift: 2 remaining task(s) belong to no arc (`trk list --no-arc`).
 
 ## Arc: prism hosts, input and the browser host (moved from Enix arc 01KVKHBYS, Display / WM / prism)  (01M8QEP46)
 
@@ -45,8 +45,6 @@ ARC. The OS-hosted native-widget projection (USER32 + comctl32) — prism's Cont
 
 ## Arc-less
 
-- [ ] `01M8SDEFG` C ABI + C#: expose TextBlock/RichText word wrap (set_wrap) #prism #cabi
-  01M8SCYGT added `wrap` to TextBlock and RichText (Zig only). Add `prism_textblock_set_wrap(PrismControl*, bool)` and…
 - [ ] `01M8X8EN4` win32: TableView's ListView selects a row only by clicking its first column — no LVS_EX_FULLROWSELECT #prism #win32
   `.table` is created `LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS`, and no `LVM_SETEXTENDEDLISTVIEWSTYLE` is sent, so a click selects…
 - [ ] `01M8X8EN5` OS clipboard: no way for an app to put text on the system clipboard (win32 CF_UNICODETEXT, terminal OSC 52), and no Ctrl+C / context menu route from a native ListView to the app #prism #win32
