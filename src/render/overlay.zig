@@ -332,7 +332,9 @@ pub const HostKeyHook = struct {
 ///   2. the app's hook (`host`);
 ///   3. Escape → the focus ring; unconsumed ⇒ `.quit` (a control with its own use for Escape — a Repl
 ///      closing its completion popup — keeps the loop alive, RISK-2/01M0VHVAX);
-///   4. an arrow → focus movement, or (`raw_arrows`) the focused control's `on_key`;
+///   4. an arrow → `FocusRing.handleArrow` (the focused control's `on_key` first; a text field keeps its
+///      caret arrows; an arrow nobody keeps moves focus), or (`raw_arrows`) `handleKey` alone: the
+///      focused control's `on_key`, and a declined arrow moves nothing;
 ///   5. `KeySentinel.context` → the ring like any key; declined, a keyboard `ContextRequest` at the bottom-left of
 ///      the focused control's shown rect (the cell below its first column), offered from the focused control
 ///      outward through `parent` to the first `on_context_request` that answers true;
@@ -346,13 +348,7 @@ pub fn routeLoopKey(overlay: ?*OverlayLayer, host: ?HostKeyHook, ring: *FocusRin
     switch (key) {
         K.esc => return if (ring.handleKey(key)) .handled else .quit,
         K.up, K.down, K.left, K.right => {
-            if (raw_arrows) {
-                _ = ring.handleKey(key);
-            } else if (key == K.up or key == K.left) {
-                ring.move(-1);
-            } else {
-                ring.move(1);
-            }
+            if (raw_arrows) _ = ring.handleKey(key) else _ = ring.handleArrow(key);
         },
         core.KeySentinel.context => {
             if (!ring.handleKey(key)) _ = keyboardContextRequest(ring);
@@ -675,6 +671,39 @@ test "routeLoopKey: a key the overlay's owner DECLINES is still handled -- never
     route_hits = 0;
     try testing.expectEqual(LoopKey.quit, routeLoopKey(&layer, null, &ring, LoopKeys.esc, false));
     try testing.expectEqual(@as(u32, 1), route_hits); // offered to the ring's focused control first
+}
+
+test "routeLoopKey: a ContextMenu owning the keys over a focused List -- Down moves the menu row only, even though the menu declines it" {
+    var buf: [4096]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&buf);
+    const rows = [_][]const u8{ "r0", "r1", "r2" };
+    var list = try controls.List.init(fba.allocator(), &rows);
+    const items = [_]*Control{&list.control};
+    var ring = FocusRing.init(&items);
+    const menu_items = [_]controls.context_menu.Item{
+        .{ .menu_item = .{ .label = "One" } },
+        .{ .menu_item = .{ .label = "Two" } },
+    };
+    var cm = controls.ContextMenu.init(&menu_items);
+    var layer = OverlayLayer{};
+    try cm.open(&layer, null, 0, 0, .{ .w = 40, .h = 10 });
+    try testing.expectEqual(@as(usize, 0), cm.highlight);
+    const sel_before = list.selected;
+    // ContextMenu's handler moves its row and returns false for Down: the arrow still reaches nothing
+    // behind the menu (not the List, not the ring).
+    try testing.expectEqual(LoopKey.handled, routeLoopKey(&layer, null, &ring, LoopKeys.down, false));
+    try testing.expectEqual(@as(usize, 1), cm.highlight);
+    try testing.expectEqual(sel_before, list.selected);
+    try testing.expect(list.control.focused);
+    // Left is an arrow the menu has no use for at all: nothing behind it moves either.
+    try testing.expectEqual(LoopKey.handled, routeLoopKey(&layer, null, &ring, LoopKeys.left, false));
+    try testing.expectEqual(@as(usize, 1), cm.highlight);
+    try testing.expectEqual(sel_before, list.selected);
+    // Menu closed: the same Down now reaches the List.
+    cm.close();
+    try testing.expectEqual(LoopKey.handled, routeLoopKey(&layer, null, &ring, LoopKeys.down, false));
+    try testing.expect(list.selected != sel_before);
+    try testing.expectEqual(@as(usize, 1), cm.highlight);
 }
 
 test "OverlayLayer.contains: membership is open-state" {
