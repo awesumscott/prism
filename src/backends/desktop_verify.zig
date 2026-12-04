@@ -414,6 +414,8 @@ const X11 = struct {
     var xtest: u8 = 0;
     var saved_display: ?[:0]u8 = null;
     var saved_xauth: ?[:0]u8 = null;
+    /// `DISPLAY` and `XAUTHORITY` were pointed at the server, so `end` puts them back (to empty when they were unset).
+    var env_set = false;
 
     fn save(name: [*:0]const u8) ?[:0]u8 {
         const v = std.c.getenv(name) orelse return null;
@@ -434,7 +436,10 @@ const X11 = struct {
         if (std.c.getenv("WGZ_XVFB")) |p| if (p[0] != 0) {
             exe = std.mem.span(p);
         };
-        const argv = [_][]const u8{ exe, "-displayfd", "1", "-screen", "0", "1024x768x24", "-noreset", "-nolisten", "unix" };
+        // `-terminate`, not `-noreset`: the server exits once its last client has gone. `poke` is connected from here until
+        // `end`, so that is `end`, or this process dying by any path that skips it (a panic, a kill by the build runner): the
+        // kernel closes its sockets and no Xvfb outlives the test.
+        const argv = [_][]const u8{ exe, "-displayfd", "1", "-screen", "0", "1024x768x24", "-terminate", "-nolisten", "unix" };
         server = std.process.spawn(io, .{ .argv = &argv, .stdin = .ignore, .stdout = .pipe, .stderr = .ignore }) catch |e| {
             std.debug.print("desktop-verify (X11) needs Xvfb (on PATH, or named by WGZ_XVFB), which could not be started: {s}\n", .{@errorName(e)});
             return error.XvfbUnavailable;
@@ -458,6 +463,7 @@ const X11 = struct {
 
         saved_display = save("DISPLAY");
         saved_xauth = save("XAUTHORITY");
+        env_set = true;
         _ = setenv("DISPLAY", display.ptr, 1);
         _ = setenv("XAUTHORITY", no_auth, 1); // the server takes any client; a cookie file of the desktop's would be the wrong one
         // No GPU in a headless run: lavapipe presents to any X server. A caller's own choice is left alone.
@@ -467,18 +473,22 @@ const X11 = struct {
         }
         poke = try Conn.connect(std.testing.allocator, .{ .display = display, .authority_file = no_auth });
         connected = true;
-        xtest = (try poke.queryExtension("XTEST")).?.major_opcode;
+        xtest = (try poke.queryExtension("XTEST") orelse {
+            std.debug.print("desktop-verify (X11): the Xvfb started has no XTEST extension\n", .{});
+            return error.XvfbNoXtest;
+        }).major_opcode;
     }
 
     fn end() void {
         const io = std.testing.io;
         if (connected) poke.deinit();
         connected = false;
-        if (saved_display != null or saved_xauth != null) {
+        if (env_set) {
             restore("DISPLAY", saved_display);
             restore("XAUTHORITY", saved_xauth);
             saved_display = null;
             saved_xauth = null;
+            env_set = false;
         }
         if (serving) {
             if (server.id) |pid| {
