@@ -48,12 +48,13 @@ pub fn mods(m: input.Mods) prism.Mods {
     return .{ .shift = m.shift, .ctrl = m.ctrl, .alt = m.alt, .meta = m.super };
 }
 
-/// A key transition as a shell event, or null for a key prism has none for. The character the press types is
-/// not reported by wgz yet, so `char` stays 0 and the core falls back to the key's US legend.
+/// A key transition as a shell event, or null for a key prism has none for. `char` is the character the press
+/// types under the layout (wgz's `KeyEvent.char`, the DOM's `key`), 0 for a key that types none, and then the core
+/// falls back to the key's US legend.
 pub fn keyEvent(ev: input.KeyEvent) ?ShellEvent {
     const k = key(ev.key) orelse return null;
     const action: prism.KeyAction = if (ev.phase == .up) .up else if (ev.repeat) .repeat else .down;
-    return .{ .key = .{ .key = k, .action = action, .mods = mods(ev.mods) } };
+    return .{ .key = .{ .key = k, .action = action, .mods = mods(ev.mods), .char = ev.char } };
 }
 
 // ── pointer ───────────────────────────────────────────────────────────────────────────────────────
@@ -90,6 +91,18 @@ fn buttons(b: input.Buttons) prism.MouseButtons {
     return .{ .primary = b.primary, .secondary = b.secondary, .middle = b.middle };
 }
 
+const WheelStep = struct { dx: f32, dy: f32, unit: prism.WheelUnit };
+
+fn perNotch(n: u32) f32 {
+    return if (n == input.wheel_page) 120 else @as(f32, @floatFromInt(@min(n, 1000))) * 120;
+}
+
+/// 120ths per notch on each axis, and the unit: lines, or a page when the axis that moved is set to page scrolling.
+fn wheelStep(ev: input.PointerEvent, m: input.Metrics) WheelStep {
+    const page = if (ev.wheel_y != 0) m.lines_per_notch == input.wheel_page else m.chars_per_notch == input.wheel_page;
+    return .{ .dx = perNotch(m.chars_per_notch), .dy = perNotch(m.lines_per_notch), .unit = if (page) .page else .line };
+}
+
 fn coord(v: f32) i32 {
     if (std.math.isNan(v)) return 0;
     const lim: f32 = @floatFromInt(prism.pointer_coord_limit);
@@ -100,19 +113,23 @@ fn coord(v: f32) i32 {
 /// `down` or `up` for a button prism lacks, or for a wheel with no travel. wgz reports the first button down
 /// and the last up as `down` and `up`, and any other button change as a `move` naming the button: that move
 /// becomes the button's own edge, down when the mask after the event holds it, up when it does not. `enter`
-/// is a move to the position. A `wheel` is a notch count: three lines a notch, `dy` positive toward later
-/// content (wgz's positive `wheel_y` is away from the user), in 120ths of a line.
-pub fn pointer(filter: *PrimaryPointer, ev: input.PointerEvent) ?ShellEvent {
+/// is a move to the position. A `wheel` is a travel in notches (`wheel_unit` says how the source measured them; a
+/// fractional travel scales the same way): the system's lines per notch from `m` (`Metrics.lines_per_notch`, vertical;
+/// `chars_per_notch`, horizontal), a page a notch when that is `wheel_page`, nothing when the user turned wheel
+/// scrolling off (0). `dy` is positive toward later content (wgz's positive `wheel_y` is away from the user), in 120ths
+/// of a line.
+pub fn pointer(filter: *PrimaryPointer, ev: input.PointerEvent, m: input.Metrics) ?ShellEvent {
     if (!filter.admit(ev)) return null;
     const x = coord(ev.x);
     const y = coord(ev.y);
     const held = buttons(ev.buttons);
     switch (ev.phase) {
         .wheel => {
-            const dx = coord(ev.wheel_x * 360);
-            const dy = coord(-ev.wheel_y * 360);
+            const w = wheelStep(ev, m);
+            const dx = coord(ev.wheel_x * w.dx);
+            const dy = coord(-ev.wheel_y * w.dy);
             if (dx == 0 and dy == 0) return null;
-            return .{ .wheel = .{ .x = x, .y = y, .dx = dx, .dy = dy, .unit = .line } };
+            return .{ .wheel = .{ .x = x, .y = y, .dx = dx, .dy = dy, .unit = w.unit } };
         },
         .leave => return .{ .pointer = .{ .kind = .leave, .x = x, .y = y, .buttons = held } },
         .cancel => return .{ .pointer = .{ .kind = .cancel, .x = x, .y = y, .buttons = held } },
@@ -184,6 +201,8 @@ test "keyEvent: down, repeat and up carry the mapped key and mods; an unmapped k
     try testing.expectEqual(prism.KeyAction.down, d.action);
     try testing.expect(d.mods.meta and !d.mods.ctrl);
     try testing.expectEqual(@as(u21, 0), d.char);
+    try testing.expectEqual(@as(u21, 'A'), keyEvent(.{ .key = .a, .phase = .down, .char = 'A' }).?.key.char);
+    try testing.expectEqual(@as(u21, 0x20AC), keyEvent(.{ .key = .digit4, .phase = .up, .char = 0x20AC }).?.key.char);
     try testing.expectEqual(prism.KeyAction.repeat, keyEvent(.{ .key = .a, .phase = .down, .repeat = true }).?.key.action);
     try testing.expectEqual(prism.KeyAction.up, keyEvent(.{ .key = .a, .phase = .up }).?.key.action);
     try testing.expect(keyEvent(.{ .key = .print_screen, .phase = .down }) == null);
@@ -193,18 +212,23 @@ fn pev(id: u32, phase: input.PointerPhase) input.PointerEvent {
     return .{ .id = id, .kind = .mouse, .phase = phase, .x = 10.4, .y = 20.6 };
 }
 
+/// `pointer` under wgz's default wheel settings (three lines, three characters).
+fn ptr(f: *PrimaryPointer, ev: input.PointerEvent) ?ShellEvent {
+    return pointer(f, ev, .{ .width = 0, .height = 0 });
+}
+
 test "pointer: the first contact is the primary; others are dropped until it leaves" {
     var f = PrimaryPointer{};
-    try testing.expect(pointer(&f, pev(1, .move)) != null);
-    try testing.expect(pointer(&f, pev(2, .down)) == null);
-    try testing.expect(pointer(&f, pev(2, .move)) == null);
-    try testing.expect(pointer(&f, pev(1, .down)) != null);
-    try testing.expect(pointer(&f, pev(1, .leave)) != null);
-    try testing.expect(pointer(&f, pev(2, .leave)) == null); // not over: not a first contact
-    try testing.expect(pointer(&f, pev(2, .enter)) != null); // 2 is now the primary
-    try testing.expect(pointer(&f, pev(1, .move)) == null);
-    try testing.expect(pointer(&f, pev(2, .cancel)) != null);
-    try testing.expect(pointer(&f, pev(1, .move)) != null);
+    try testing.expect(ptr(&f, pev(1, .move)) != null);
+    try testing.expect(ptr(&f, pev(2, .down)) == null);
+    try testing.expect(ptr(&f, pev(2, .move)) == null);
+    try testing.expect(ptr(&f, pev(1, .down)) != null);
+    try testing.expect(ptr(&f, pev(1, .leave)) != null);
+    try testing.expect(ptr(&f, pev(2, .leave)) == null); // not over: not a first contact
+    try testing.expect(ptr(&f, pev(2, .enter)) != null); // 2 is now the primary
+    try testing.expect(ptr(&f, pev(1, .move)) == null);
+    try testing.expect(ptr(&f, pev(2, .cancel)) != null);
+    try testing.expect(ptr(&f, pev(1, .move)) != null);
 }
 
 test "pointer: phases, rounded position and the held mask" {
@@ -212,24 +236,24 @@ test "pointer: phases, rounded position and the held mask" {
     var e = pev(1, .down);
     e.buttons = .{ .primary = true };
     e.button = .primary;
-    const d = pointer(&f, e).?.pointer;
+    const d = ptr(&f, e).?.pointer;
     try testing.expectEqual(prism.PointerKind.down, d.kind);
     try testing.expectEqual(@as(i32, 10), d.x);
     try testing.expectEqual(@as(i32, 21), d.y);
     try testing.expectEqual(@as(?prism.MouseButton, .primary), d.button);
     try testing.expect(d.buttons.primary);
-    try testing.expectEqual(prism.PointerKind.move, pointer(&f, pev(1, .enter)).?.pointer.kind);
-    try testing.expectEqual(prism.PointerKind.move, pointer(&f, pev(1, .move)).?.pointer.kind);
-    try testing.expectEqual(prism.PointerKind.up, pointer(&f, pev(1, .up)).?.pointer.kind);
-    try testing.expectEqual(prism.PointerKind.cancel, pointer(&f, pev(1, .cancel)).?.pointer.kind);
+    try testing.expectEqual(prism.PointerKind.move, ptr(&f, pev(1, .enter)).?.pointer.kind);
+    try testing.expectEqual(prism.PointerKind.move, ptr(&f, pev(1, .move)).?.pointer.kind);
+    try testing.expectEqual(prism.PointerKind.up, ptr(&f, pev(1, .up)).?.pointer.kind);
+    try testing.expectEqual(prism.PointerKind.cancel, ptr(&f, pev(1, .cancel)).?.pointer.kind);
     // A coordinate that is not a number or is far outside does not trap.
     var w = pev(1, .move);
     w.x = std.math.nan(f32);
     w.y = 1e30;
-    const c = pointer(&f, w).?.pointer;
+    const c = ptr(&f, w).?.pointer;
     try testing.expectEqual(@as(i32, 0), c.x);
     try testing.expectEqual(prism.pointer_coord_limit, c.y);
-    try testing.expectEqual(prism.PointerKind.leave, pointer(&f, pev(1, .leave)).?.pointer.kind);
+    try testing.expectEqual(prism.PointerKind.leave, ptr(&f, pev(1, .leave)).?.pointer.kind);
 }
 
 test "pointer: a button change reported with a move is that button's edge" {
@@ -237,38 +261,61 @@ test "pointer: a button change reported with a move is that button's edge" {
     var e = pev(1, .move);
     e.button = .secondary;
     e.buttons = .{ .primary = true, .secondary = true }; // second button pressed while the first is held
-    const dn = pointer(&f, e).?.pointer;
+    const dn = ptr(&f, e).?.pointer;
     try testing.expectEqual(prism.PointerKind.down, dn.kind);
     try testing.expectEqual(@as(?prism.MouseButton, .secondary), dn.button);
     e.buttons = .{ .primary = true }; // and released while the first stays
-    const up = pointer(&f, e).?.pointer;
+    const up = ptr(&f, e).?.pointer;
     try testing.expectEqual(prism.PointerKind.up, up.kind);
     try testing.expectEqual(@as(?prism.MouseButton, .secondary), up.button);
     // A button prism lacks is not an edge: its move is a plain move, its down and up are dropped.
     e.button = .x1;
-    try testing.expectEqual(prism.PointerKind.move, pointer(&f, e).?.pointer.kind);
+    try testing.expectEqual(prism.PointerKind.move, ptr(&f, e).?.pointer.kind);
     var x = pev(1, .down);
     x.button = .x2;
-    try testing.expect(pointer(&f, x) == null);
+    try testing.expect(ptr(&f, x) == null);
 }
 
 test "wheel: three lines a notch in 120ths, away from the user is up" {
     var f = PrimaryPointer{};
     var e = pev(1, .wheel);
     e.wheel_y = 1; // one notch away from the user: content moves up, dy negative
-    const w = pointer(&f, e).?.wheel;
+    const w = ptr(&f, e).?.wheel;
     try testing.expectEqual(@as(i32, -360), w.dy);
     try testing.expectEqual(@as(i32, 0), w.dx);
     try testing.expectEqual(prism.WheelUnit.line, w.unit);
     try testing.expectEqual(@as(i32, 10), w.x);
     e.wheel_y = -0.5;
     e.wheel_x = 2;
-    const h = pointer(&f, e).?.wheel;
+    const h = ptr(&f, e).?.wheel;
     try testing.expectEqual(@as(i32, 180), h.dy);
     try testing.expectEqual(@as(i32, 720), h.dx);
     e.wheel_x = 0;
     e.wheel_y = 0;
-    try testing.expect(pointer(&f, e) == null);
+    try testing.expect(ptr(&f, e) == null);
+}
+
+test "wheel: the system's lines and characters per notch, a page, and off" {
+    var f = PrimaryPointer{};
+    var e = pev(1, .wheel);
+    e.wheel_y = -1;
+    const five = pointer(&f, e, .{ .width = 0, .height = 0, .lines_per_notch = 5 }).?.wheel;
+    try testing.expectEqual(@as(i32, 600), five.dy);
+    try testing.expectEqual(prism.WheelUnit.line, five.unit);
+    const page = pointer(&f, e, .{ .width = 0, .height = 0, .lines_per_notch = input.wheel_page }).?.wheel;
+    try testing.expectEqual(@as(i32, 120), page.dy);
+    try testing.expectEqual(prism.WheelUnit.page, page.unit);
+    try testing.expect(pointer(&f, e, .{ .width = 0, .height = 0, .lines_per_notch = 0 }) == null);
+    // The horizontal axis reads its own setting.
+    e.wheel_y = 0;
+    e.wheel_x = 1;
+    const h = pointer(&f, e, .{ .width = 0, .height = 0, .lines_per_notch = 5, .chars_per_notch = 2 }).?.wheel;
+    try testing.expectEqual(@as(i32, 240), h.dx);
+    try testing.expectEqual(prism.WheelUnit.line, h.unit);
+    // A fractional travel is proportional.
+    e.wheel_x = 0;
+    e.wheel_y = 0.25;
+    try testing.expectEqual(@as(i32, -90), ptr(&f, e).?.wheel.dy);
 }
 
 test "metrics: size in physical pixels, scale in thousandths" {

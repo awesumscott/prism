@@ -1,6 +1,6 @@
 # prism desktop window host — a pixel window over a wgz shell
 
-`[candidate]` — promotes to `[built]` when `web_demo` runs in a desktop window on Windows through the wgz shell. The core (`backends/desktop_core.zig`, 01M8XMCPK) is built and host-tested, the build wiring (`-Ddesktop=wgz`, the lazy `deps/wgz` shim naming `../wgz`, `prism_desktop`) is in, and so are the wgz adapters (`backends/desktop_wgz.zig`, 01M8XMCPM: keys, mods, pointer, wheel, metrics); the shell is not.
+`[candidate]` — promotes to `[built]` when `web_demo` runs in a desktop window on Windows through the wgz shell. The core (`backends/desktop_core.zig`, 01M8XMCPK) is built and host-tested, the build wiring (`-Ddesktop=wgz`, the lazy `deps/wgz` shim naming `../wgz`, `prism_desktop`) is in, and so are the wgz adapters (`backends/desktop_wgz.zig`, 01M8XMCPM: keys, mods, pointer, wheel, metrics) and the shell (`backends/desktop_shell_wgz.zig`, 01M8XMCPMV: `run`, proved on Windows by `zig build desktop-verify -Ddesktop=wgz`). What is not: the entry (`Options.window_sink`, the `.window` arm of `runApp`, `prism_tree_run`, `web_demo --mode window`).
 A Projection 2 pixel host over `PixelSession` (`rendering-projections.md` "Pixel hosts"), not native widgets
 (Projection 3, §3 there). The shell was ruled 2026-12-01 (01M8QSBZJ): wgz, the ecosystem's GPU and
 platform-window layer, and no per-OS window code in prism. Windows first; Linux and macOS follow wgz's windows.
@@ -31,8 +31,8 @@ no desktop one. On a hosted OS `Mode.window` rasterizes once and prints a summar
   `bgra8_unorm` texture by rect and copied into the surface texture come out of `PrintWindow` as the same
   colors, with no validation error and no shader.
 - wgz's `Key` uses the same DOM `code` names as prism's, in a different order and with more keys; each
-  enum's ordinals are frozen by its own web shim. Its `KeyEvent` names the physical key and carries no
-  character, and `text` arrives only while text input is on, which also attaches the IME.
+  enum's ordinals are frozen by its own web shim. Its `KeyEvent` names the physical key and, since wgz 2007b42, the
+  character it types (`char`); `text` arrives only while text input is on, which also attaches the IME.
 - wgz's default WebGPU implementation is a pinned wgpu-native static library (libc, and a 13.6 MB Debug
   exe for the probe above). Its Zig port (`-Dgpu-impl=port`) is Vulkan-only and mid-build.
 - prism has no dependency and no C. The library and `prism_web` link nothing; only `prism_c` needs libc.
@@ -66,15 +66,17 @@ called `runApp`.**
    reaches the window through the same mode when `libprism_c` is built with the option.
 
 3. **Threads: the caller's thread is the session's.** `runApp` runs wgz's frame loop on the thread that called
-   it, so `on_tick`, every handler and every C ABI callback keep `c-abi.md` §8. The shell starts one more
-   thread, the window thread, which creates the `HostWindow` and `ChildWindow`, pumps their messages and does
-   nothing else. wgz's queue carries its events to the session; `setTextInput` is callable from any thread.
+   it (`FrameLoop.run`), so `on_tick`, every handler and every C ABI callback keep `c-abi.md` §8. The shell starts one more
+   thread, the window thread, which creates the `HostWindow` and `ChildWindow`, pumps their messages (`HostWindow.wait`,
+   woken by `wake`) and does nothing else. wgz's queue carries its events to the session; `setTextInput` is callable
+   from any thread. The window thread is told to leave only after the session has released the surface, so the
+   surface never outlives its window; the allocator `run` is given is used from both threads.
 
 4. **The frame is the stepped form of the shared one.** wgz's tick drains the queue into `event`, then calls
    `frame(now)` with wgz's monotonic clock as the `Instant`. `painted`, or a frame wgz says is owed (a
    reconfigured or lost surface), answers `render`; `quit` stops the loop; otherwise the answer is `poll` at
-   the display's refresh interval when the program has an `on_tick` (60 Hz when unknown) and `idle` when it
-   has none, which sleeps until the queue wakes it. A painting program is paced by the vsync of its presents.
+   the display's refresh interval (`Metrics.refresh_ns`, set as `Tick.poll_ns`) when the program has an `on_tick`
+   (60 Hz when unknown) and `idle` when it has none, which sleeps until the queue wakes it. A painting program is paced by the vsync of its presents.
    A minimized window has no size, and wgz runs no tick for it: there is no frame opportunity, as in a hidden
    tab.
 
@@ -106,7 +108,9 @@ called `runApp`.**
    (`pointer-model.md` item 8) through `PixelSession.pointerReported`; further touch contacts are not
    forwarded, as in the browser. wgz reports the first button down and the last up as `down` and `up` and any
    other button change as a `move` naming the button, which the shell turns back into that button's edge. A
-   wheel notch is three lines (`dy = -wheel_y * 360`, `unit = line`). Pointer events carry no modifiers, so
+   wheel travel is in notches (a precision touchpad's fractions too) and scales by the system's setting from wgz's
+   `Metrics`: `dy = -wheel_y * lines_per_notch * 120` in lines, a page a notch when the setting is a page, nothing
+   when the user turned wheel scrolling off; horizontally `chars_per_notch`. Pointer events carry no modifiers, so
    the shell keeps the ones the last key event reported. wgz holds platform capture from a press to the last
    release itself, so the shell has no capture call. Focus loss is `hostFocus(false)`, which cancels the
    pointer and releases held keys; wgz has already sent the key-ups.
@@ -132,22 +136,16 @@ called `runApp`.**
     it. wgz rules host-shell services out of its scope, and prism's Win32 clipboard code belongs to the native
     backend's pump.
 
-**What wgz lacks today** (for its tracker, arc "prism support"; prism builds none of it).
-- *The frame loop on the caller's thread.* `FrameLoop.start` spawns the render thread and the loop body is
-  private. Item 3 needs a public blocking run. Required.
-- *The character a key press types.* `KeyEvent` has the physical key only. Item 6 needs the layout-mapped
-  character on `down` and `repeat` (the DOM's `key`), on Windows and the web. Until it exists the shell reports
-  none and the core falls back to the US legend of the key, which is wrong for a command key on another layout.
-  Required for `[built]`.
-- *A close request.* `HostWindow` destroys itself on `WM_CLOSE` and reports it only as `pump()` returning
-  false, after the surface's window is gone. Needed: the request as an event, and destruction left to the host,
-  so the loop stops before the surface dies. Required for a clean exit; the fallback is tolerating the lost
-  surface on the way out.
-- *A blocking pump.* `HostWindow.pump` peeks and returns; the window thread would sleep and poll. Wanted.
-- *The display's refresh interval*, and *the wheel's unit and the system's lines per notch*: prism assumes
-  60 Hz and three lines without them. Wanted.
-- *A Linux window and input path* (filed there, 01M8R44HM) and *a macOS window with a CAMetalLayer surface*
-  (not filed). Each unlocks that platform here with no prism change beyond the build's target check.
+**What wgz lacked, and has.** Five items were filed for wgz's tracker (arc "prism support") and landed there
+(wgz 2007b42); the shell uses each. A caller-thread blocking `FrameLoop.run` (one atomic run state, `requestStop`
+from a tick, `Tick.poll_ns` for the pacing); `KeyEvent.char`, the layout-mapped character of a press (the DOM's
+`key`, 0 for a key that types none), which the adapter hands the core so a command key is right on another layout;
+the close request, a flag on `HostWindow` and `InputEvent.close_request` in order with the input, with destruction
+left to the host so the loop stops before the surface dies; a blocking `HostWindow.wait` with `wake`; and
+`Metrics.refresh_ns`, `lines_per_notch` and `chars_per_notch` (`QueryDisplayConfig`, the wheel settings), which pace
+the loop and scale the wheel. What is still missing, each unlocking its platform here with no prism change beyond
+the build's target check: *a Linux window and input path* (filed there, 01M8R44HM; its X11 window exists and has no
+refresh or wheel setting yet, so 60 Hz and three lines) and *a macOS window with a CAMetalLayer surface* (not filed).
 
 **Rejected.**
 - **SDL3, or prism's own X11, Wayland and AppKit shells.** The first draft's recommendation and its
@@ -194,13 +192,18 @@ called `runApp`.**
   which wgz does not have, so nothing maps to it); a wgz key prism lacks maps to nothing. One test per adapter
   function (key, mods, key event, the first-contact filter, a button change as a move, the wheel, metrics),
   run by `zig build test -Ddesktop=wgz` and by a gate leg that skips when `../wgz` does not exist.
-- *The shell, on Windows from WSL* (`zig build desktop-verify`: a cross-built test exe run through interop, as
-  `build-win32-verify` and wgz's `test-windows` are). Key, character and mouse messages posted to the child
-  HWND reach the session (posted, not `SendInput`: a process started through interop does not get the
-  foreground); the window captured with `PrintWindow` equals `pixels()`; after one control changes, only the
-  damage rect was uploaded and the capture still equals `pixels()`; a `WM_CLOSE` ends `runApp`; every callback
-  ran on the calling thread. Sabotages: upload nothing after the first frame; run the session on the window
-  thread.
+- *The shell, on Windows from WSL* (`zig build desktop-verify -Ddesktop=wgz`: a cross-built test exe,
+  `backends/desktop_verify.zig`, run through interop, as `build-win32-verify` and wgz's `test-windows` are; the
+  option is what makes the build resolve wgz, so the step fails with a message without it; not a gate leg, it needs
+  a desktop session). Key, character and mouse messages posted to the child HWND reach the session (posted, not
+  `SendInput`: a process started through interop does not get the foreground; a posted key goes through the
+  window thread's `TranslateMessage`, which makes the one `WM_CHAR` a real key makes); the window captured with
+  `PrintWindow` (`PW_RENDERFULLCONTENT`, the host window, cropped to the child's client area) equals `pixels()` word
+  for word; after one control changes, only the damage rect was uploaded (the shell counts its texture writes) and
+  the capture still equals `pixels()`; a `WM_CLOSE` ends `run`; every callback ran on the calling thread. The driver
+  runs from the session's own tick, so it needs no second thread. Sabotages: upload nothing after the first frame
+  (the capture differs in the changed control's pixels, and the upload count is wrong); run the session on the window
+  thread (callbacks are counted on a foreign thread).
 - *The default build.* With `-Ddesktop` unset the module graph is unchanged, `.window` prints the summary, and
   the build succeeds with no wgz checkout beside it. `scripts/package-check.sh` (a gate leg) fetches the working
   tree by URL into a throwaway consumer and builds both consumer shapes: the dependency's own `prism` and
@@ -208,5 +211,5 @@ called `runApp`.**
 - *Hands-on, each recorded seen or not seen.* A CJK IME: the candidate window sits at the caret, only the
   commit inserts, and whether the preedit string is visible anywhere. A second monitor at another scale. Held
   keys across alt-tab return to none. A Slider dragged outside the window keeps following. A touchpad scroll
-  is smooth and a wheel notch is three lines. A drag-resize keeps animating. On Linux and macOS, when wgz has
+  is smooth and a wheel notch is the system's lines per notch. A drag-resize keeps animating. On Linux and macOS, when wgz has
   those windows: the same list, and the window has decorations under GNOME on Wayland.

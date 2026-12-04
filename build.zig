@@ -47,6 +47,29 @@ fn desktopOptions(b: *std.Build, desktop_wgz: bool) *std.Build.Module {
     return o.createModule();
 }
 
+/// The wgz shell (`backends/desktop_shell_wgz.zig`) over the core, the adapters and wgz, for one target.
+fn desktopShellModule(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    prism: *std.Build.Module,
+    core: *std.Build.Module,
+    adapters: *std.Build.Module,
+    wgz: *std.Build.Module,
+) *std.Build.Module {
+    return b.createModule(.{
+        .root_source_file = b.path("src/backends/desktop_shell_wgz.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "prism", .module = prism },
+            .{ .name = "prism_desktop", .module = core },
+            .{ .name = "desktop_wgz", .module = adapters },
+            .{ .name = "wgz", .module = wgz },
+        },
+    });
+}
+
 pub fn build(b: *std.Build) !void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
@@ -116,6 +139,7 @@ pub fn build(b: *std.Build) !void {
         .imports = &.{.{ .name = "prism", .module = prism }},
     });
     var desktop_wgz_mod: ?*std.Build.Module = null;
+    var desktop_shell_mod: ?*std.Build.Module = null;
     if (desktop_wgz) {
         // `deps/wgz` is the shim package that names ../wgz (see build.zig.zon) and hands its module back as `wgz`.
         const wgz_dep = if (gpu_impl) |impl|
@@ -136,6 +160,7 @@ pub fn build(b: *std.Build) !void {
                     .{ .name = "wgz", .module = d.module("wgz") },
                 },
             });
+            desktop_shell_mod = desktopShellModule(b, target, optimize, prism, prism_desktop, desktop_wgz_mod.?, d.module("wgz"));
         }
     }
     const build_options = desktopOptions(b, desktop_wgz);
@@ -629,6 +654,10 @@ pub fn build(b: *std.Build) !void {
         const desktop_wgz_unit = b.addTest(.{ .root_module = m, .filters = test_filters });
         test_step.dependOn(testRun(b, desktop_wgz_unit, test_rerun));
     }
+    if (desktop_shell_mod) |m| {
+        const desktop_shell_unit = b.addTest(.{ .root_module = m, .filters = test_filters });
+        test_step.dependOn(testRun(b, desktop_shell_unit, test_rerun));
+    }
 
     // The C ABI's host-unit tests (cabi.zig calls its own `export fn`s directly as Zig functions over a
     // `std.testing.allocator`-backed tree — a leak fails the test).
@@ -730,6 +759,61 @@ pub fn build(b: *std.Build) !void {
         .dest_dir = .{ .override = .{ .custom = "win32-drive" } },
     });
     b.step("win32-drive", "Cross-build tools/win32_drive.zig (the real-Windows driver; run it with scripts/win32-drive.sh)").dependOn(&win32_drive_install.step);
+
+    // ── desktop-verify (tracker 01M8XMCPMV): the wgz shell on a real Windows desktop ─────────────────────
+    // A Windows test exe (fixed x86_64-windows-gnu) that opens the shell's window over a small tree, drives it with posted
+    // messages and reads it back with PrintWindow (src/backends/desktop_verify.zig). `zig build desktop-verify
+    // -Ddesktop=wgz` cross-builds it and runs it through WSL interop. Not a gate leg: it needs a Windows desktop session.
+    // It needs the option because that option is the only thing that asks the build for wgz (a plain build never resolves it).
+    const desktop_verify_step = b.step("desktop-verify", "Run the wgz shell on a real Windows desktop through WSL interop (needs -Ddesktop=wgz and a desktop session)");
+    if (desktop_wgz) {
+        const v_wgz_dep = if (gpu_impl) |impl|
+            b.lazyDependency("wgz_shim", .{ .target = win32_verify_target, .optimize = optimize, .@"gpu-impl" = impl })
+        else
+            b.lazyDependency("wgz_shim", .{ .target = win32_verify_target, .optimize = optimize });
+        if (v_wgz_dep) |d| {
+            const v_core = b.createModule(.{
+                .root_source_file = b.path("src/backends/desktop_core.zig"),
+                .target = win32_verify_target,
+                .optimize = optimize,
+                .imports = &.{.{ .name = "prism", .module = win32_verify_prism }},
+            });
+            const v_wgz = d.module("wgz");
+            v_core.addImport("wgz", v_wgz);
+            const v_adapt = b.createModule(.{
+                .root_source_file = b.path("src/backends/desktop_wgz.zig"),
+                .target = win32_verify_target,
+                .optimize = optimize,
+                .imports = &.{
+                    .{ .name = "prism", .module = win32_verify_prism },
+                    .{ .name = "prism_desktop", .module = v_core },
+                    .{ .name = "wgz", .module = v_wgz },
+                },
+            });
+            const v_shell = desktopShellModule(b, win32_verify_target, optimize, win32_verify_prism, v_core, v_adapt, v_wgz);
+            const v_test = b.createModule(.{
+                .root_source_file = b.path("src/backends/desktop_verify.zig"),
+                .target = win32_verify_target,
+                .optimize = optimize,
+                .imports = &.{
+                    .{ .name = "prism", .module = win32_verify_prism },
+                    .{ .name = "prism_desktop", .module = v_core },
+                    .{ .name = "desktop_shell", .module = v_shell },
+                },
+            });
+            v_test.linkSystemLibrary("user32", .{});
+            v_test.linkSystemLibrary("gdi32", .{});
+            addManifest(b, v_test);
+            const v_exe = b.addTest(.{ .root_module = v_test, .name = "desktop-verify" });
+            const v_install = b.addInstallArtifact(v_exe, .{ .dest_dir = .{ .override = .{ .custom = "desktop-verify" } } });
+            const v_run = b.addRunArtifact(v_exe);
+            v_run.has_side_effects = true; // a real window: every invocation runs it
+            desktop_verify_step.dependOn(&v_install.step);
+            desktop_verify_step.dependOn(&v_run.step);
+        }
+    } else {
+        desktop_verify_step.dependOn(&b.addFail("desktop-verify needs -Ddesktop=wgz: that option is what makes the build resolve the sibling wgz checkout").step);
+    }
 
     // ── conpty-run (tracker 01M8XMDMP): a ConPTY runner so a `--mode terminal` program runs on a real console ──────
     // A Windows exe (fixed x86_64-windows-gnu) that attaches a child to a pseudo console and saves its output;

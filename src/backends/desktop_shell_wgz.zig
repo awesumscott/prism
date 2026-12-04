@@ -1,0 +1,396 @@
+//! The desktop host's wgz shell ("desktop-host.md" items 3 to 5): a window, a present and a loop around the
+//! platform-free `DesktopApp`, holding no policy and no prism state. Windows today (`wgz.win32`); a platform
+//! gains a shell here when wgz has its window.
+//!
+//! Two threads. The caller's thread is the session's: it builds the `DesktopApp`, runs wgz's `FrameLoop` on
+//! itself, drains the window's input queue into the app from the loop's tick and presents from the loop's
+//! frame, so every prism callback fires on the thread that entered `run` (`c-abi.md` section 8). The window
+//! thread creates the `HostWindow` and its `ChildWindow`, pumps their messages and does nothing else, so a
+//! drag-resize or a menu's modal loop does not stop frames. wgz's queue carries the events across.
+//!
+//! The present is a copy: one texture the size of the surface, in the surface's byte order, always whole. A
+//! painted frame uploads the session's damage rect into it in place; every frame the loop presents, painted or
+//! owed, copies the whole texture into the acquired surface texture. No pipeline, no shader.
+
+const std = @import("std");
+const builtin = @import("builtin");
+const prism = @import("prism");
+const core = @import("prism_desktop");
+const adapt = @import("desktop_wgz");
+const wgz = @import("wgz");
+
+const gpu = wgz.gpu;
+const input = wgz.input;
+const fl = wgz.frame_loop;
+const sync = wgz.sync;
+
+pub const PixelRect = core.PixelRect;
+
+/// Whether this target has a wgz window to host.
+pub const supported = builtin.os.tag == .windows;
+
+const HostPtr = if (supported) *wgz.win32.HostWindow else *anyopaque;
+const ChildPtr = if (supported) *wgz.win32.ChildWindow else *anyopaque;
+
+/// What the present has done, for a test or a program that wants to know. Written on the session thread only.
+pub const Stats = struct {
+    /// Texture writes, and the pixels they carried.
+    uploads: u64 = 0,
+    uploaded_px: u64 = 0,
+    /// The rect of the last write.
+    last_upload: PixelRect = .{},
+    /// Surface frames the loop presented (each a whole-texture copy).
+    copies: u64 = 0,
+    /// Times the texture was (re)created.
+    textures: u32 = 0,
+};
+
+/// The open window, as `Options.on_open` sees it (on the session thread, before the loop runs).
+pub const Window = struct {
+    /// The top-level window and the child window the surface lives on (Win32 `HWND`s).
+    host_hwnd: *anyopaque,
+    child_hwnd: *anyopaque,
+    app: *core.DesktopApp,
+    stats: *const Stats,
+};
+
+pub const Options = struct {
+    title: []const u8 = "prism",
+    /// The client area at scale 1; the window opens at this times its display's scale.
+    width: u32 = 640,
+    height: u32 = 480,
+    on_open: ?*const fn (ctx: ?*anyopaque, w: Window) void = null,
+    on_open_ctx: ?*anyopaque = null,
+};
+
+pub const Error = error{
+    /// This target has no wgz window yet.
+    NoWindowSystem,
+    WindowFailed,
+    /// The surface offers no format the present can copy or convert.
+    UnsupportedSurfaceFormat,
+    /// The frame loop reported an error (the device's message is logged).
+    FrameFailed,
+};
+
+/// How the surface's words differ from the session's.
+const Layout = enum { bgra, rgba };
+
+fn layoutOf(f: gpu.TextureFormat) ?Layout {
+    return switch (f) {
+        .bgra8_unorm, .bgra8_unorm_srgb => .bgra,
+        .rgba8_unorm, .rgba8_unorm_srgb => .rgba,
+        else => null,
+    };
+}
+
+/// The session's `0x00RRGGBB` words for an `rgba8` surface: bytes R, G, B, opaque. `dst` is `src` row by row.
+fn toRgba(dst: []u32, src: []const u32) void {
+    for (dst, src) |*d, s| d.* = 0xFF00_0000 | ((s & 0xFF) << 16) | (s & 0xFF00) | ((s >> 16) & 0xFF);
+}
+
+/// Opens a window for `root`'s session and runs it on the calling thread until the window is closed or the
+/// program quits. `alloc` is used from both threads and must be thread safe.
+pub fn run(alloc: std.mem.Allocator, root: *prism.Control, cfg: core.Config, opts: Options) !void {
+    if (comptime !supported) return error.NoWindowSystem;
+    var shell: Shell = .{ .alloc = alloc, .opts = opts, .root = root, .cfg = cfg };
+    return shell.runAll();
+}
+
+const Shell = struct {
+    alloc: std.mem.Allocator,
+    opts: Options,
+    root: *prism.Control,
+    cfg: core.Config,
+
+    // Window thread to session thread.
+    host: HostPtr = undefined,
+    child: ChildPtr = undefined,
+    ready: std.atomic.Value(u32) = .init(0), // 0 starting, 1 up, 2 failed
+    window_err: ?anyerror = null,
+    /// The window thread's run ended without being asked: the window is gone.
+    window_gone: std.atomic.Value(bool) = .init(false),
+    // Session thread to window thread.
+    shutdown: std.atomic.Value(bool) = .init(false),
+
+    // The session thread's.
+    app: *core.DesktopApp = undefined,
+    loop: fl.FrameLoop = .{},
+    primary: adapt.PrimaryPointer = .{},
+    metrics: input.Metrics = .{ .width = 0, .height = 0 },
+    device: gpu.Device = undefined,
+    queue: gpu.Queue = undefined,
+    layout: Layout = .bgra,
+    format: gpu.TextureFormat = .bgra8_unorm,
+    tex: ?gpu.Texture = null,
+    tex_w: u32 = 0,
+    tex_h: u32 = 0,
+    scratch: []u32 = &.{},
+    stats: Stats = .{},
+    err: ?anyerror = null,
+    /// The loop's frame and the session's size disagreed (a resize between the two): ask for another frame.
+    skewed: bool = false,
+
+    fn runAll(self: *Shell) !void {
+        const wt = try std.Thread.spawn(.{}, windowMain, .{self});
+        const result = self.sessionMain();
+        self.shutdown.store(true, .release);
+        if (comptime supported) self.host.wake();
+        wt.join();
+        if (self.window_err) |e| return e;
+        return result;
+    }
+
+    // ── the window thread ─────────────────────────────────────────────────────────────────────────
+
+    fn windowMain(self: *Shell) void {
+        self.windowRun() catch |e| {
+            self.window_err = e;
+            self.ready.store(2, .release);
+        };
+        self.window_gone.store(true, .release);
+        self.loop.requestStop();
+    }
+
+    fn windowRun(self: *Shell) !void {
+        const w = wgz.win32;
+        const title = try std.unicode.utf8ToUtf16LeAllocZ(self.alloc, self.opts.title);
+        defer self.alloc.free(title);
+        const host = w.HostWindow.create(self.alloc, title.ptr, self.opts.width, self.opts.height, true) catch return error.WindowFailed;
+        defer host.destroy();
+        const child = w.ChildWindow.create(self.alloc, host.hwnd, .{ .width = self.opts.width, .height = self.opts.height, .keyboard = true }) catch return error.WindowFailed;
+        defer child.destroy();
+        host.attach(child);
+        child.setMetricsHook(onMetrics, self);
+        const scale = child.metrics().scale;
+        if (scale != 1.0) host.resizeClient(scaled(self.opts.width, scale), scaled(self.opts.height, scale));
+        self.host = host;
+        self.child = child;
+        self.ready.store(1, .release);
+        while (!self.shutdown.load(.acquire)) {
+            if (!host.pump()) break;
+            _ = host.takeCloseRequest(); // the same request is in the input queue, where the session reads it
+            if (self.shutdown.load(.acquire)) break;
+            host.wait(std.math.maxInt(u32));
+        }
+        // The session unconfigures and releases its surface before it sets `shutdown`; the window goes now.
+    }
+
+    fn scaled(n: u32, scale: f32) u32 {
+        return @intFromFloat(@max(1, @round(@as(f32, @floatFromInt(n)) * scale)));
+    }
+
+    /// Window thread, inside the window procedure: the surface follows the window at once, the session when its tick
+    /// reads the same event from the queue.
+    fn onMetrics(ctx: ?*anyopaque, m: input.Metrics) void {
+        const self: *Shell = @ptrCast(@alignCast(ctx.?));
+        self.loop.resize(m);
+    }
+
+    // ── the session thread ────────────────────────────────────────────────────────────────────────
+
+    fn sessionMain(self: *Shell) !void {
+        while (self.ready.load(.acquire) == 0) sync.sleepMs(1);
+        if (self.ready.load(.acquire) == 2) return self.window_err orelse error.WindowFailed;
+        const child = self.child;
+
+        const instance = try gpu.Instance.init();
+        defer instance.deinit();
+        const surf = try child.createSurface(instance);
+        defer surf.deinit();
+        const adapter = try instance.requestAdapter(.{ .backend_type = gpu.default_backend });
+        defer adapter.deinit();
+        const device = try adapter.requestDevice(instance, .{ .on_error = fl.FrameLoop.gpuErrorCallback, .on_error_ctx = &self.loop });
+        defer device.deinit();
+        self.format = surf.preferredFormat(adapter) orelse return error.UnsupportedSurfaceFormat;
+        self.layout = layoutOf(self.format) orelse return error.UnsupportedSurfaceFormat;
+        self.device = device;
+        self.queue = device.queue();
+        defer self.queue.deinit();
+        defer if (self.tex) |t| t.deinit();
+        defer if (self.scratch.len > 0) self.alloc.free(self.scratch);
+
+        self.app = try core.DesktopApp.init(self.alloc, self.root, .{ .ctx = self, .presentFn = present, .setTextInputFn = setTextInput }, self.cfg);
+        defer self.app.deinit();
+        self.metrics = child.metrics();
+        try self.sizeApp(self.metrics);
+
+        self.loop.init(.{
+            .surface = surf,
+            .device = device,
+            .format = self.format,
+            .metrics = self.metrics,
+            .usage = .{ .copy_dst = true },
+            .on_frame = onFrame,
+            .on_tick = onTick,
+            .poll_ns = 16_666_667,
+            .userdata = self,
+            .input = &child.input,
+        });
+        if (self.opts.on_open) |f| f(self.opts.on_open_ctx, .{ .host_hwnd = self.host.hwnd, .child_hwnd = child.hwnd, .app = self.app, .stats = &self.stats });
+
+        self.loop.run() catch |e| return e;
+        self.loop.deinit();
+        var failed = false;
+        while (self.loop.pollEvent()) |ev| switch (ev) {
+            .frame_error => |m| {
+                std.log.err("desktop shell: frame error {s}", .{m});
+                failed = true;
+            },
+            .gpu_error => {
+                std.log.err("desktop shell: gpu error {s}", .{ev.gpuMessage()});
+                failed = true;
+            },
+            else => {},
+        };
+        if (self.err) |e| return e;
+        if (failed) return error.FrameFailed;
+    }
+
+    /// A resize to the session. A window with no area (minimized) is not a size: the session keeps its own.
+    fn sizeApp(self: *Shell, m: input.Metrics) !void {
+        if (m.width == 0 or m.height == 0) return;
+        try self.app.event(adapt.metrics(m));
+    }
+
+    fn fail(self: *Shell, e: anyerror) void {
+        if (self.err == null) self.err = e;
+        self.loop.requestStop();
+    }
+
+    /// The loop's tick: the queue into the session, the session's frame, and what the loop does next.
+    fn onTick(ud: ?*anyopaque, t: *fl.Tick) anyerror!fl.TickResult {
+        const self: *Shell = @ptrCast(@alignCast(ud.?));
+        const child = self.child;
+        while (child.input.pop()) |ev| switch (ev) {
+            .metrics => |m| {
+                self.metrics = m;
+                self.sizeApp(m) catch |e| self.fail(e);
+            },
+            .key => |k| if (adapt.keyEvent(k)) |e| self.app.event(e) catch |e2| self.fail(e2),
+            .text => |cp| {
+                var buf: [4]u8 = undefined;
+                const n = std.unicode.utf8Encode(cp, &buf) catch continue;
+                self.app.event(.{ .text = buf[0..n] }) catch |e| self.fail(e);
+            },
+            .pointer => |p| if (adapt.pointer(&self.primary, p, self.metrics)) |e| self.app.event(e) catch |e2| self.fail(e2),
+            .focus => |f| self.app.event(.{ .focus = f }) catch |e| self.fail(e),
+            .close_request => self.app.event(.close) catch |e| self.fail(e),
+            .preedit => {}, // composition stays in the platform's own window
+        };
+        if (self.window_gone.load(.acquire)) self.app.event(.close) catch |e| self.fail(e);
+        if (self.skewed) {
+            self.skewed = false;
+            self.loop.invalidate();
+        }
+        if (self.metrics.refresh_ns != 0) t.poll_ns = self.metrics.refresh_ns;
+        const now = prism.Instant.fromMicros(@intCast(@divTrunc(sync.nowNs(), 1000)));
+        return switch (self.app.frame(now)) {
+            .quit => {
+                self.loop.requestStop();
+                return .idle;
+            },
+            .painted => .render,
+            .idle => if (t.forced) .render else switch (self.app.pacing()) {
+                .poll => .poll,
+                .idle => .idle,
+            },
+        };
+    }
+
+    /// The loop's frame: the whole texture into the acquired surface texture.
+    fn onFrame(ud: ?*anyopaque, f: *fl.Frame) anyerror!void {
+        const self: *Shell = @ptrCast(@alignCast(ud.?));
+        const tex = self.tex orelse return; // nothing painted yet: the first painted frame comes first
+        const w = @min(self.tex_w, f.width);
+        const h = @min(self.tex_h, f.height);
+        if (w != f.width or h != f.height or w != self.tex_w or h != self.tex_h) self.skewed = true;
+        const enc = try f.device.createCommandEncoder(null);
+        defer enc.deinit();
+        enc.copyTextureToTexture(.{ .texture = tex }, .{ .texture = f.texture }, .{ .width = w, .height = h });
+        const cb = try enc.finish();
+        defer cb.deinit();
+        f.queue.submit(&.{cb});
+        self.stats.copies += 1;
+    }
+
+    // ── the Shell the core calls ──────────────────────────────────────────────────────────────────
+
+    /// Write `rect` of `pixels` into the texture, making the texture first when the surface's size changed (then the whole).
+    fn present(ctx: ?*anyopaque, pixels: []const u32, w: u16, h: u16, rect: PixelRect) void {
+        const self: *Shell = @ptrCast(@alignCast(ctx.?));
+        self.upload(pixels, w, h, rect) catch |e| self.fail(e);
+    }
+
+    fn upload(self: *Shell, pixels: []const u32, w: u16, h: u16, rect_in: PixelRect) !void {
+        var rect = rect_in;
+        if (self.tex == null or self.tex_w != w or self.tex_h != h) {
+            const fresh = try self.device.createTexture(.{
+                .usage = .{ .copy_src = true, .copy_dst = true },
+                .size = .{ .width = w, .height = h },
+                .format = self.format,
+            });
+            if (self.tex) |old| old.deinit();
+            self.tex = fresh;
+            self.tex_w = w;
+            self.tex_h = h;
+            self.stats.textures += 1;
+            rect = .{ .w = w, .h = h };
+        }
+        const x = @min(rect.x, w);
+        const y = @min(rect.y, h);
+        const rw = @min(rect.w, w - x);
+        const rh = @min(rect.h, h - y);
+        if (rw == 0 or rh == 0) return;
+        const start = @as(usize, y) * w + x;
+        const words = pixels[start..][0 .. (@as(usize, rh) - 1) * w + rw];
+        const data: []const u32 = if (self.layout == .bgra) words else blk: {
+            if (self.scratch.len < words.len) {
+                if (self.scratch.len > 0) self.alloc.free(self.scratch);
+                self.scratch = try self.alloc.alloc(u32, words.len);
+            }
+            toRgba(self.scratch[0..words.len], words);
+            break :blk self.scratch[0..words.len];
+        };
+        self.queue.writeTexture(
+            .{ .texture = self.tex.?, .origin = .{ .x = x, .y = y } },
+            std.mem.sliceAsBytes(data),
+            .{ .bytes_per_row = @as(u32, w) * 4, .rows_per_image = rh },
+            .{ .width = rw, .height = rh },
+        );
+        self.stats.uploads += 1;
+        self.stats.uploaded_px += @as(u64, rw) * rh;
+        self.stats.last_upload = .{ .x = x, .y = y, .w = rw, .h = rh };
+    }
+
+    fn setTextInput(ctx: ?*anyopaque, caret: ?PixelRect) void {
+        const self: *Shell = @ptrCast(@alignCast(ctx.?));
+        const r: input.Rect = if (caret) |c|
+            .{ .x = @floatFromInt(c.x), .y = @floatFromInt(c.y), .width = @floatFromInt(c.w), .height = @floatFromInt(c.h) }
+        else
+            .{};
+        self.child.setTextInput(caret != null, r);
+    }
+};
+
+test "toRgba swaps red and blue, keeps green, makes the word opaque" {
+    const src = [_]u32{ 0x00112233, 0x00FF0000, 0x000000FF, 0 };
+    var dst: [4]u32 = undefined;
+    toRgba(&dst, &src);
+    try std.testing.expectEqualSlices(u32, &.{ 0xFF332211, 0xFF0000FF, 0xFFFF0000, 0xFF000000 }, &dst);
+    // As bytes: R, G, B, A.
+    try std.testing.expectEqualSlices(u8, &.{ 0x11, 0x22, 0x33, 0xFF }, std.mem.sliceAsBytes(dst[0..1]));
+}
+
+test "layoutOf: the byte order of the formats the present copies" {
+    try std.testing.expectEqual(@as(?Layout, .bgra), layoutOf(.bgra8_unorm));
+    try std.testing.expectEqual(@as(?Layout, .bgra), layoutOf(.bgra8_unorm_srgb));
+    try std.testing.expectEqual(@as(?Layout, .rgba), layoutOf(.rgba8_unorm));
+    try std.testing.expectEqual(@as(?Layout, null), layoutOf(.rgb10_a2_unorm));
+}
+
+test "run: a target with no wgz window says so" {
+    if (supported) return error.SkipZigTest;
+    var root = prism.Button.init("x", &.{});
+    try std.testing.expectError(error.NoWindowSystem, run(std.testing.allocator, &root.control, .{}, .{}));
+}
