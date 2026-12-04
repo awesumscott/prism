@@ -68,8 +68,9 @@ called `runApp`.**
 
 3. **Threads: the caller's thread is the session's.** `runApp` runs wgz's frame loop on the thread that called
    it (`FrameLoop.run`), so `on_tick`, every handler and every C ABI callback keep `c-abi.md` §8. The shell starts one more
-   thread, the window thread, which creates the `HostWindow` and `ChildWindow`, pumps their messages (`HostWindow.wait`,
-   woken by `wake`) and does nothing else. wgz's queue carries its events to the session; `setTextInput` is callable
+   thread, the window thread, which creates the `HostWindow` and `ChildWindow` and the GPU instance and surface (on X11 the
+   surface's server connection is the child's, drained by its `pump`, so wgz makes `createSurface` a window-thread call), pumps
+   their messages (`HostWindow.wait`, woken by `wake`) and does nothing else. wgz's queue carries its events to the session; `setTextInput` is callable
    from any thread. The window thread is told to leave only after the session has released the surface, so the
    surface never outlives its window; the allocator `run` is given is used from both threads.
 

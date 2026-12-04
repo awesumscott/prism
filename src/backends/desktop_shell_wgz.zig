@@ -6,8 +6,9 @@
 //! Two threads. The caller's thread is the session's: it builds the `DesktopApp`, runs wgz's `FrameLoop` on
 //! itself, drains the window's input queue into the app from the loop's tick and presents from the loop's
 //! frame, so every prism callback fires on the thread that entered `run` (`c-abi.md` section 8). The window
-//! thread creates the `HostWindow` and its `ChildWindow`, pumps their messages and does nothing else, so a
-//! drag-resize or a menu's modal loop does not stop frames. wgz's queue carries the events across.
+//! thread creates the `HostWindow` and its `ChildWindow` and the GPU instance and surface (wgz's X11 child makes the surface's
+//! own server connection, which its `pump` reads, so the surface is the window thread's to make), then pumps their messages
+//! and does nothing else, so a drag-resize or a menu's modal loop does not stop frames. wgz's queue carries the events across.
 //!
 //! The present is a copy: one texture the size of the surface, in the surface's byte order, always whole. A
 //! painted frame uploads the session's damage rect into it in place; every frame the loop presents, painted or
@@ -180,6 +181,9 @@ const Shell = struct {
     // Window thread to session thread.
     host: HostPtr = undefined,
     child: ChildPtr = undefined,
+    /// Made on the window thread before it publishes its windows; the session owns and releases them.
+    instance: gpu.Instance = undefined,
+    surf: wgz.surface.Surface = undefined,
     window_err: ?anyerror = null,
     /// The window went without being asked (destroyed, or a `WM_QUIT` reached the window thread).
     window_gone: std.atomic.Value(bool) = .init(false),
@@ -264,6 +268,12 @@ const Shell = struct {
         if (comptime is_linux) child.setDamageHook(onDamage, self);
         const scale = child.metrics().scale;
         if (scale != 1.0) host.resizeClient(scaled(self.opts.width, scale), scaled(self.opts.height, scale));
+        // The surface is made here, not on the session thread: on X11 `createSurface` opens the child's second connection,
+        // which this thread's `pump` drains, and wgz makes it a window-thread call.
+        const instance = gpu.Instance.init() catch |e| return graphicsFailed("instance", e);
+        errdefer instance.deinit();
+        self.surf = child.createSurface(instance) catch |e| return graphicsFailed("surface", e);
+        self.instance = instance;
         self.host = host;
         self.child = child;
         self.handoff.up();
@@ -326,9 +336,9 @@ const Shell = struct {
         if (!self.handoff.awaitWindow()) return self.window_err orelse error.WindowFailed;
         const child = self.child;
 
-        const instance = gpu.Instance.init() catch |e| return graphicsFailed("instance", e);
+        const instance = self.instance;
         defer instance.deinit();
-        const surf = child.createSurface(instance) catch |e| return graphicsFailed("surface", e);
+        const surf = self.surf;
         defer surf.deinit();
         const adapter = instance.requestAdapter(.{ .backend_type = gpu.default_backend }) catch |e| return graphicsFailed("adapter", e);
         defer adapter.deinit();
