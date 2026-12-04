@@ -199,8 +199,9 @@ refresh or wheel setting yet, so 60 Hz and three lines) and *a macOS window with
   `SendInput`: a process started through interop does not get the foreground; a posted key goes through the
   window thread's `TranslateMessage`, which makes the one `WM_CHAR` a real key makes); the window captured with
   `PrintWindow` (`PW_RENDERFULLCONTENT`, the host window, cropped to the child's client area) equals `pixels()` word
-  for word; after one control changes, only the damage rect was uploaded (the shell counts its texture writes) and
-  the capture still equals `pixels()`; a `WM_CLOSE` ends `run`; every callback ran on the calling thread. The driver
+  for word; after one control changes, the last texture write is the session's damage rect and under half the surface
+  (the shell counts its writes and keeps the last rect) and the capture still equals `pixels()`; a `WM_CLOSE` ends
+  `run`; a title that is not UTF-8 is `run`'s error, not a crash; every callback ran on the calling thread. The driver
   runs from the session's own tick, so it needs no second thread. Sabotages: upload nothing after the first frame
   (the capture differs in the changed control's pixels, and the upload count is wrong); run the session on the window
   thread (callbacks are counted on a foreign thread).

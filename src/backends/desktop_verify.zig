@@ -9,7 +9,8 @@
 //! - a posted key reaches a control's `on_key_edge`; posted characters enter a focused `TextInput` once (the same
 //!   key's `down` is not translated); a posted Space reaches a Button as the translated key; a posted click
 //!   reaches it as a pointer;
-//! - after one control changed, only the damage rect was uploaded and the capture still equals `pixels()`;
+//! - after the typing and a focus move, the last upload is the session's damage rect and under half the surface, and
+//!   the capture still equals `pixels()` (the uploads before it are counted, not measured);
 //! - a posted `WM_CLOSE` ends `run`;
 //! - every prism callback ran on the thread that called `run`;
 //! - a window the window thread cannot make (a title that is not UTF-8) is `run`'s error, not a crash.
@@ -234,8 +235,9 @@ const Driver = struct {
                 } else if (self.timedOut("the posted characters to reach the TextInput")) return;
             },
             .damage => {
-                // One control changed. The window shows what the session painted (the capture equals `pixels()`), and the
-                // frames since the typing uploaded the damage rect and nothing wider.
+                // One control changed. The window shows what the session painted (the capture equals `pixels()`), the typing
+                // uploaded something, and the last upload is the session's damage rect, under half the surface. Only the
+                // last upload's rect is known (`Stats` keeps no history), so an earlier whole upload would not show here.
                 if (!self.quietNow(w)) return self.checkDamageTimeout();
                 if (self.compare(w) != .equal) {
                     _ = self.timedOut("the capture after the change to equal pixels()");
