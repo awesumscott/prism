@@ -540,3 +540,4 @@
 {"op":"setState","id":"01M8ZKGWNK0AKJR24K3XPG64R1","state":"done","ts":1796420225996}
 {"op":"add","id":"01M91GBG7T93R12TRHF53FPMVH","title":"gate + desktop-verify-x11: find lavapipe's ICD by glob (lvp_icd*.json), not the Debian name lvp_icd.json","body":"From review of 07a4ed0. scripts/gate.sh's desktop-x11 SKIP check and desktop_verify.zig's VK_ICD_FILENAMES default hard-code /usr/share/vulkan/icd.d/lvp_icd.json; Fedora and Arch name it lvp_icd.x86_64.json, so the leg SKIPs there. Search icd.d (and /etc/vulkan/icd.d) for lvp_icd*.json. Proof: a test of the search over a temp dir holding only lvp_icd.x86_64.json; sabotage the exact-name match.","tags":["prism","linux"],"short":"01M91GBG7","ts":1796420780282}
 {"op":"in","task":"01M91GBG7T93R12TRHF53FPMVH","arc":"01M8QSBE9QRXHCER7K0S5Y53N0","seq":0,"ts":1796420780286}
+{"op":"setState","id":"01M91GBG7T93R12TRHF53FPMVH","state":"done","ts":1796420925360}
