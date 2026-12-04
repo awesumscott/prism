@@ -140,6 +140,7 @@ pub fn build(b: *std.Build) !void {
     });
     var desktop_wgz_mod: ?*std.Build.Module = null;
     var desktop_shell_mod: ?*std.Build.Module = null;
+    var desktop_wgz_root: ?*std.Build.Module = null;
     if (desktop_wgz) {
         // `deps/wgz` is the shim package that names ../wgz (see build.zig.zon) and hands its module back as `wgz`.
         const wgz_dep = if (gpu_impl) |impl|
@@ -148,6 +149,7 @@ pub fn build(b: *std.Build) !void {
             b.lazyDependency("wgz_shim", .{ .target = target, .optimize = optimize });
         if (wgz_dep) |d| {
             prism_desktop.addImport("wgz", d.module("wgz"));
+            desktop_wgz_root = d.module("wgz");
             // The adapters from wgz's events to the core's `ShellEvent`s (`desktop_wgz.zig`), tested here and later
             // imported by the shell; pure functions, so it is a test target before it is anything else.
             desktop_wgz_mod = b.createModule(.{
@@ -819,6 +821,41 @@ pub fn build(b: *std.Build) !void {
         const no_option = b.addFail("desktop-verify needs -Ddesktop=wgz: that option is what makes the build resolve the sibling wgz checkout");
         desktop_verify_step.dependOn(&no_option.step);
         desktop_verify_build_step.dependOn(&no_option.step);
+    }
+
+    // ── desktop-verify-x11 (tracker 01M8ZKGWN): the wgz shell on Linux, headless under an Xvfb of its own ──────────
+    // The same driver (src/backends/desktop_verify.zig) built native: it starts Xvfb, points the Vulkan loader at lavapipe,
+    // drives the window through XTEST from a second X connection and reads it back with GetImage. Needs Xvfb on PATH (or
+    // WGZ_XVFB) and a Vulkan driver (lavapipe); scripts/gate.sh's desktop leg runs it when both exist. Not for another target.
+    const desktop_verify_x11_step = b.step("desktop-verify-x11", "Run the wgz shell headless under Xvfb on Linux, driven by XTEST (needs -Ddesktop=wgz, Xvfb and lavapipe)");
+    const desktop_verify_x11_build_step = b.step("desktop-verify-x11-build", "Build the Linux desktop-verify exe without running it (needs -Ddesktop=wgz)");
+    const linux_desktop_target = target.result.os.tag == .linux and !target.result.abi.isAndroid();
+    if (desktop_wgz and linux_desktop_target) {
+        if (desktop_shell_mod) |shell_mod| {
+            const x_test = b.createModule(.{
+                .root_source_file = b.path("src/backends/desktop_verify.zig"),
+                .target = target,
+                .optimize = optimize,
+                .link_libc = true,
+                .imports = &.{
+                    .{ .name = "prism", .module = prism },
+                    .{ .name = "prism_desktop", .module = prism_desktop },
+                    .{ .name = "desktop_shell", .module = shell_mod },
+                    .{ .name = "wgz", .module = desktop_wgz_root.? },
+                },
+            });
+            const x_exe = b.addTest(.{ .root_module = x_test, .name = "desktop-verify-x11" });
+            const x_install = b.addInstallArtifact(x_exe, .{ .dest_dir = .{ .override = .{ .custom = "desktop-verify-x11" } } });
+            const x_run = b.addRunArtifact(x_exe);
+            x_run.has_side_effects = true; // a real server and window: every invocation runs it
+            desktop_verify_x11_step.dependOn(&x_install.step);
+            desktop_verify_x11_step.dependOn(&x_run.step);
+            desktop_verify_x11_build_step.dependOn(&x_install.step);
+        }
+    } else {
+        const no_option = b.addFail("desktop-verify-x11 needs -Ddesktop=wgz and a Linux (not Android) target: that option is what makes the build resolve the sibling wgz checkout");
+        desktop_verify_x11_step.dependOn(&no_option.step);
+        desktop_verify_x11_build_step.dependOn(&no_option.step);
     }
 
     // ── conpty-run (tracker 01M8XMDMP): a ConPTY runner so a `--mode terminal` program runs on a real console ──────

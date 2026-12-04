@@ -1234,8 +1234,9 @@ and `Prism.Tests`.
 ### 9i. The desktop window (01M8XMCPN)
 
 `PRISM_ABI_MINOR` 9 → 10, a behavior change with no new symbol: `prism_tree_run` with `PRISM_MODE_WINDOW` opens a pixel
-window over wgz (`desktop-host.md`) in a library built with `-Ddesktop=wgz`, on a target wgz has a window for (Windows
-today). `width` by `height` are the first client size in cells at the face's cell size (a zero is `PRISM_ERR_ARG`, as
+window over wgz (`desktop-host.md`) in a library built with `-Ddesktop=wgz`, on a target wgz has a window for (Windows,
+and Linux on X11, where no `DISPLAY` or an X server that refuses the connection is `error.NoWindowSystem`, so
+`PRISM_ERR_UNSUPPORTED`; a window with no Vulkan surface behind it is `error.GraphicsUnavailable`, a plain failure). `width` by `height` are the first client size in cells at the face's cell size (a zero is `PRISM_ERR_ARG`, as
 for native), times the window's scale; `title` is the window title; the run ends when the window is closed or
 `prism_tree_request_quit` is called. Every callback, `on_tick` included, fires on the thread that entered `prism_tree_run`
 (§8): the library's window thread pumps messages and calls nothing of the caller's. A library built without the option

@@ -1,6 +1,7 @@
 //! The desktop host's wgz shell ("desktop-host.md" items 3 to 5): a window, a present and a loop around the
-//! platform-free `DesktopApp`, holding no policy and no prism state. Windows today (`wgz.win32`); a platform
-//! gains a shell here when wgz has its window.
+//! platform-free `DesktopApp`, holding no policy and no prism state. Windows (`wgz.win32`) and Linux on X11
+//! (`wgz.linux`, the same `HostWindow` and `ChildWindow` names), chosen at comptime; a platform gains a shell
+//! here when wgz has its window.
 //!
 //! Two threads. The caller's thread is the session's: it builds the `DesktopApp`, runs wgz's `FrameLoop` on
 //! itself, drains the window's input queue into the app from the loop's tick and presents from the loop's
@@ -27,10 +28,15 @@ const sync = wgz.sync;
 pub const PixelRect = core.PixelRect;
 
 /// Whether this target has a wgz window to host.
-pub const supported = builtin.os.tag == .windows;
+pub const supported = is_windows or is_linux;
 
-const HostPtr = if (supported) *wgz.win32.HostWindow else *anyopaque;
-const ChildPtr = if (supported) *wgz.win32.ChildWindow else *anyopaque;
+const is_windows = builtin.os.tag == .windows;
+const is_linux = builtin.os.tag == .linux and !builtin.abi.isAndroid();
+/// wgz's window namespace for this target; the two have the same `HostWindow` and `ChildWindow` method names.
+const plat = if (is_windows) wgz.win32 else if (is_linux) wgz.linux else struct {};
+
+const HostPtr = if (supported) *plat.HostWindow else *anyopaque;
+const ChildPtr = if (supported) *plat.ChildWindow else *anyopaque;
 
 /// What the present has done, for a test or a program that wants to know. Written on the session thread only.
 pub const Stats = struct {
@@ -47,9 +53,9 @@ pub const Stats = struct {
 
 /// The open window, as `Options.on_open` sees it (on the session thread, before the loop runs).
 pub const Window = struct {
-    /// The top-level window and the child window the surface lives on (Win32 `HWND`s).
-    host_hwnd: *anyopaque,
-    child_hwnd: *anyopaque,
+    /// The top-level window and the child window the surface lives on: Win32 `HWND`s, or X window ids.
+    host_window: usize,
+    child_window: usize,
     app: *core.DesktopApp,
     stats: *const Stats,
 };
@@ -64,9 +70,13 @@ pub const Options = struct {
 };
 
 pub const Error = error{
-    /// This target has no wgz window yet.
+    /// This target has no wgz window yet, or (Linux) there is no X server to open one on: `DISPLAY` is unset or
+    /// malformed, the server cannot be reached, or it refuses the connection.
     NoWindowSystem,
     WindowFailed,
+    /// Linux: the window exists but has no GPU surface: `libxcb.so.1` or the Vulkan loader or a driver is missing
+    /// (the cause is logged), or the server lacks an extension wgz needs (XInput 2.2, XKEYBOARD).
+    GraphicsUnavailable,
     /// The surface offers no format the present can copy or convert.
     UnsupportedSurfaceFormat,
     /// The frame loop reported an error (the device's message is logged).
@@ -218,16 +228,40 @@ const Shell = struct {
         if (comptime supported) self.host.wake();
     }
 
+    /// Maps what wgz's X11 window creation reports onto the shell's errors.
+    fn linuxWindowError(e: anyerror) anyerror {
+        return switch (e) {
+            error.NoDisplay, error.ConnectFailed, error.AuthFailed => error.NoWindowSystem,
+            error.MissingExtension => blk: {
+                std.log.warn("desktop shell: the X server lacks an extension wgz needs (XInput 2.2 and XKEYBOARD)", .{});
+                break :blk error.GraphicsUnavailable;
+            },
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.WindowFailed,
+        };
+    }
+
     fn windowRun(self: *Shell) !void {
-        const w = wgz.win32;
-        const title = try std.unicode.utf8ToUtf16LeAllocZ(self.alloc, self.opts.title);
-        defer self.alloc.free(title);
-        const host = w.HostWindow.create(self.alloc, title.ptr, self.opts.width, self.opts.height, true) catch return error.WindowFailed;
+        const w = plat;
+        const host: *w.HostWindow = if (comptime is_windows) blk: {
+            const title = try std.unicode.utf8ToUtf16LeAllocZ(self.alloc, self.opts.title);
+            defer self.alloc.free(title);
+            break :blk w.HostWindow.create(self.alloc, title.ptr, self.opts.width, self.opts.height, true) catch return error.WindowFailed;
+        } else blk: {
+            // The title is UTF-8 on the wire; refuse what is not, as the Windows conversion does.
+            if (!std.unicode.utf8ValidateSlice(self.opts.title)) return error.InvalidUtf8;
+            break :blk w.HostWindow.create(self.alloc, self.opts.title, self.opts.width, self.opts.height, true, .auto) catch |e| return linuxWindowError(e);
+        };
         defer host.destroy();
-        const child = w.ChildWindow.create(self.alloc, host.hwnd, .{ .width = self.opts.width, .height = self.opts.height, .keyboard = true }) catch return error.WindowFailed;
+        const child: *w.ChildWindow = if (comptime is_windows)
+            w.ChildWindow.create(self.alloc, host.hwnd, .{ .width = self.opts.width, .height = self.opts.height, .keyboard = true }) catch return error.WindowFailed
+        else
+            w.ChildWindow.create(self.alloc, .{ .host = host }, .{ .width = self.opts.width, .height = self.opts.height, .keyboard = true }) catch |e| return linuxWindowError(e);
         defer child.destroy();
         host.attach(child);
         child.setMetricsHook(onMetrics, self);
+        // An X server with no compositor discards a covered window's contents and says so with an Expose.
+        if (comptime is_linux) child.setDamageHook(onDamage, self);
         const scale = child.metrics().scale;
         if (scale != 1.0) host.resizeClient(scaled(self.opts.width, scale), scaled(self.opts.height, scale));
         self.host = host;
@@ -254,6 +288,14 @@ const Shell = struct {
         self.handoff.awaitRelease();
     }
 
+    fn hostId(self: *Shell) usize {
+        return if (comptime is_windows) @intFromPtr(self.host.hwnd) else self.host.window;
+    }
+
+    fn childId(self: *Shell) usize {
+        return if (comptime is_windows) @intFromPtr(self.child.hwnd) else self.child.window;
+    }
+
     fn scaled(n: u32, scale: f32) u32 {
         return @intFromFloat(@max(1, @round(@as(f32, @floatFromInt(n)) * scale)));
     }
@@ -265,21 +307,35 @@ const Shell = struct {
         self.loop.resize(m);
     }
 
+    /// Linux, window thread: the server threw the window's contents away; another frame (the texture is whole) restores them.
+    fn onDamage(ctx: ?*anyopaque) void {
+        const self: *Shell = @ptrCast(@alignCast(ctx.?));
+        self.loop.invalidate();
+    }
+
+    /// Linux: a missing `libxcb.so.1`, Vulkan loader or driver is not a crash; it is `GraphicsUnavailable`, said once in the log.
+    fn graphicsFailed(what: []const u8, e: anyerror) anyerror {
+        if (comptime !is_linux) return e;
+        std.log.warn("desktop shell: no GPU surface ({s}: {s}); needs libxcb.so.1, the Vulkan loader and a Vulkan driver (lavapipe works headless)", .{ what, @errorName(e) });
+        return error.GraphicsUnavailable;
+    }
+
     // ── the session thread ────────────────────────────────────────────────────────────────────────
 
     fn sessionMain(self: *Shell) !void {
         if (!self.handoff.awaitWindow()) return self.window_err orelse error.WindowFailed;
         const child = self.child;
 
-        const instance = try gpu.Instance.init();
+        const instance = gpu.Instance.init() catch |e| return graphicsFailed("instance", e);
         defer instance.deinit();
-        const surf = try child.createSurface(instance);
+        const surf = child.createSurface(instance) catch |e| return graphicsFailed("surface", e);
         defer surf.deinit();
-        const adapter = try instance.requestAdapter(.{ .backend_type = gpu.default_backend });
+        const adapter = instance.requestAdapter(.{ .backend_type = gpu.default_backend }) catch |e| return graphicsFailed("adapter", e);
         defer adapter.deinit();
         const device = try adapter.requestDevice(instance, .{ .on_error = fl.FrameLoop.gpuErrorCallback, .on_error_ctx = &self.loop });
         defer device.deinit();
-        self.format = surf.preferredFormat(adapter) orelse return error.UnsupportedSurfaceFormat;
+        // No format at all is a surface the adapter cannot present to: with no Vulkan driver that is what wgpu reports.
+        self.format = surf.preferredFormat(adapter) orelse return if (comptime is_linux) graphicsFailed("surface formats", error.NoSurfaceFormat) else error.UnsupportedSurfaceFormat;
         self.layout = layoutOf(self.format) orelse return error.UnsupportedSurfaceFormat;
         self.device = device;
         self.queue = device.queue();
@@ -304,7 +360,7 @@ const Shell = struct {
             .userdata = self,
             .input = &child.input,
         });
-        if (self.opts.on_open) |f| f(self.opts.on_open_ctx, .{ .host_hwnd = self.host.hwnd, .child_hwnd = child.hwnd, .app = self.app, .stats = &self.stats });
+        if (self.opts.on_open) |f| f(self.opts.on_open_ctx, .{ .host_window = self.hostId(), .child_window = self.childId(), .app = self.app, .stats = &self.stats });
 
         self.loop.run() catch |e| return e;
         self.loop.deinit();
@@ -466,7 +522,7 @@ test "layoutOf: the byte order of the formats the present copies" {
 }
 
 test "run: a target with no wgz window says so" {
-    if (supported) return error.SkipZigTest;
+    if (supported) return; // a target with a window has nothing to refuse here: desktop_verify.zig covers no DISPLAY on Linux
     var root = prism.Button.init("x", &.{});
     try std.testing.expectError(error.NoWindowSystem, run(std.testing.allocator, &root.control, .{}, .{}));
 }

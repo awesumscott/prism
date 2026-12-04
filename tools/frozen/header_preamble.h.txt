@@ -292,7 +292,7 @@ uint32_t prism_abi_version(void);
                                 01M28K41M). */
 #define PRISM_ABI_MINOR 10u /* major 4: (10, this bump) a BEHAVIOR change, no new symbol -- prism_tree_run with PRISM_MODE_WINDOW
                                 opens the desktop window (c-abi.md §9i) in a library built with the desktop host
-                                (-Ddesktop=wgz, Windows today); every other build answers PRISM_ERR_UNSUPPORTED for it,
+                                (-Ddesktop=wgz; Windows and Linux/X11); every other build answers PRISM_ERR_UNSUPPORTED for it,
                                 as before. A caller that treated the answer as "this library has no window" can read
                                 the capability off it. An ABI-4.9 caller links and runs unchanged.
                                 (9) a BEHAVIOR change, no new symbol -- prism_tree_key routes an arrow

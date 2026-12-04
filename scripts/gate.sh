@@ -2,7 +2,7 @@
 # gate.sh -- prism's gate: the host unit tests (cabi-check included), the x86_64-windows-gnu cross-build, the
 # wasm32-freestanding library check, the browser host build (web_demo for both wasm targets + the prism_web
 # compile-fail probes), the browser host's page half (the Node harness over both built wasm tags; needs `node`), the desktop host's wgz adapters
-# (`zig build test -Ddesktop=wgz` and its x86_64-windows-gnu cross-build; SKIP when ../wgz does not exist), prism fetched by URL and built as its consumers do,
+# (`zig build test -Ddesktop=wgz`, its x86_64-windows-gnu cross-build, and on Linux the shell run headless under Xvfb; SKIP when ../wgz does not exist), prism fetched by URL and built as its consumers do,
 # the doc citation check and a zig fmt --check over the formatted tree, each leg a PASS/FAIL line; exit 0 only when every leg passes.
 # Caches are Zig's defaults unless ZIG_LOCAL_CACHE_DIR / ZIG_GLOBAL_CACHE_DIR are set by the caller.
 set -u
@@ -90,12 +90,34 @@ if [ -d "$ROOT/../wgz" ]; then
     "$ZIG" build -Dtarget=x86_64-windows-gnu -Ddesktop=wgz -p "$LOGDIR/desktop-win" >"$LOGDIR/desktop-cross.log" 2>&1 &&
         "$ZIG" build desktop-verify-build -Ddesktop=wgz -p "$LOGDIR/desktop-win" >>"$LOGDIR/desktop-cross.log" 2>&1
     xrc=$?
-    if [ "$rc" -eq 0 ] && [ "$xrc" -eq 0 ] && [ -n "$count" ] && [ "$passed" = "$total" ] && [ "$passed" -gt 0 ]; then
-        echo "PASS gate desktop: $count (zig build test -Ddesktop=wgz, the wgz adapters and shell included; x86_64-windows-gnu cross-build with the host clean)"
+    # The Linux shell, run: desktop-verify-x11 starts an Xvfb of its own, points Vulkan at lavapipe unless the caller named a
+    # driver, drives the window with XTEST and reads it back with GetImage (docs/desktop-host.md). It needs a Linux host, Xvfb
+    # (on PATH, or WGZ_XVFB) and a Vulkan driver (lavapipe's ICD file, or VK_ICD_FILENAMES / VK_DRIVER_FILES); without them it is
+    # a SKIP line, not a failure.
+    vrc=0
+    xvfb=${WGZ_XVFB:-Xvfb}
+    if [ "$(uname -s)" != Linux ]; then
+        echo "SKIP gate desktop-x11: not a Linux host (zig build desktop-verify-x11 -Ddesktop=wgz not run)"
+    elif ! command -v "$xvfb" >/dev/null 2>&1; then
+        echo "SKIP gate desktop-x11: no Xvfb on PATH or in WGZ_XVFB (zig build desktop-verify-x11 -Ddesktop=wgz not run)"
+    elif [ -z "${VK_ICD_FILENAMES:-}${VK_DRIVER_FILES:-}" ] && [ ! -f /usr/share/vulkan/icd.d/lvp_icd.json ]; then
+        echo "SKIP gate desktop-x11: no Vulkan driver (no lavapipe lvp_icd.json, no VK_ICD_FILENAMES or VK_DRIVER_FILES; zig build desktop-verify-x11 -Ddesktop=wgz not run)"
+    else
+        "$ZIG" build desktop-verify-x11 -Ddesktop=wgz >"$LOGDIR/desktop-x11.log" 2>&1
+        vrc=$?
+        if [ "$vrc" -eq 0 ] && grep -q 'desktop-verify: PASS' "$LOGDIR/desktop-x11.log"; then
+            echo "PASS gate desktop-x11: the wgz shell under Xvfb (XTEST in, GetImage out): $(grep 'desktop-verify: PASS' "$LOGDIR/desktop-x11.log" | tail -n 1 | sed 's/^desktop-verify: //')"
+        else
+            [ "$vrc" -eq 0 ] && vrc=1
+        fi
+    fi
+    if [ "$rc" -eq 0 ] && [ "$xrc" -eq 0 ] && [ "$vrc" -eq 0 ] && [ -n "$count" ] && [ "$passed" = "$total" ] && [ "$passed" -gt 0 ]; then
+        echo "PASS gate desktop: $count (zig build test -Ddesktop=wgz, the wgz adapters and shell included; x86_64-windows-gnu cross-build with the host clean; the Linux shell run under Xvfb unless a SKIP line says otherwise)"
         pass=$((pass + 1))
     else
-        echo "FAIL gate desktop: zig build test -Ddesktop=wgz exit $rc, count ${count:-none}, windows cross-build exit $xrc"
+        echo "FAIL gate desktop: zig build test -Ddesktop=wgz exit $rc, count ${count:-none}, windows cross-build exit $xrc, desktop-verify-x11 exit $vrc"
         cat "$LOGDIR/desktop.log" "$LOGDIR/desktop-cross.log"
+        [ -f "$LOGDIR/desktop-x11.log" ] && cat "$LOGDIR/desktop-x11.log"
         fail=$((fail + 1))
     fi
 else

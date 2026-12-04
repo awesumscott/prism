@@ -1,9 +1,9 @@
 # prism desktop window host — a pixel window over a wgz shell
 
-`[candidate]` — promotes to `[built]` when `web_demo` has run in a desktop window on Windows (done, below) and the hands-on list under "What each tier can prove" is recorded seen or not seen by a person (not done). Everything else is built: the core (`backends/desktop_core.zig`, 01M8XMCPK, host-tested), the build wiring (`-Ddesktop=wgz`, the lazy `deps/wgz` shim naming `../wgz`, `prism_desktop`), the wgz adapters (`backends/desktop_wgz.zig`, 01M8XMCPM), the shell (`backends/desktop_shell_wgz.zig`, 01M8XMCPMV, proved on Windows by `zig build desktop-verify -Ddesktop=wgz`) and the entry (01M8XMCPN: `Options.window_sink`, the `.window` arm of `runApp` and of `prism_tree_run`, `web_demo --mode window`; `PRISM_ABI_MINOR` 10, `c-abi.md` 9i).
+`[candidate]` — promotes to `[built]` when `web_demo` has run in a desktop window on Windows (done, below) and on Linux X11 (done under Xvfb, below) and the hands-on list under "What each tier can prove" is recorded seen or not seen by a person (not done). Everything else is built: the core (`backends/desktop_core.zig`, 01M8XMCPK, host-tested), the build wiring (`-Ddesktop=wgz`, the lazy `deps/wgz` shim naming `../wgz`, `prism_desktop`), the wgz adapters (`backends/desktop_wgz.zig`, 01M8XMCPM), the shell (`backends/desktop_shell_wgz.zig`, 01M8XMCPMV, proved on Windows by `zig build desktop-verify -Ddesktop=wgz` and on Linux X11 by `zig build desktop-verify-x11 -Ddesktop=wgz`, 01M8ZKGWN) and the entry (01M8XMCPN: `Options.window_sink`, the `.window` arm of `runApp` and of `prism_tree_run`, `web_demo --mode window`; `PRISM_ABI_MINOR` 10, `c-abi.md` 9i).
 A Projection 2 pixel host over `PixelSession` (`rendering-projections.md` "Pixel hosts"), not native widgets
 (Projection 3, §3 there). The shell was ruled 2026-12-01 (01M8QSBZJ): wgz, the ecosystem's GPU and
-platform-window layer, and no per-OS window code in prism. Windows first; Linux and macOS follow wgz's windows.
+platform-window layer, and no per-OS window code in prism. Windows first, then Linux on X11 (item 13); macOS and Wayland follow wgz's windows.
 
 **Problem.** A prism program that shows a framebuffer (the FPGA emulator front end) has a browser host and
 no desktop one. On a hosted OS `Mode.window` rasterizes once and prints a summary or a PPM
@@ -19,8 +19,9 @@ no desktop one. On a hosted OS `Mode.window` rasterizes once and prints a summar
   HWND), whose window procedure pushes `input.InputEvent`s (`pointer`, `metrics`, `key`, `text`, `focus`) into a
   thread-safe queue; `ChildWindow.setTextInput(enabled, rect)` attaches the IME and places its candidate window;
   `frame_loop.FrameLoop` acquires, calls back and presents, idle-gated by `Options.on_tick`; `surface.Surface`
-  over D3D12 or Vulkan. It meets the same input contract on a WebGPU canvas, has an Android surface, and has no
-  Linux or macOS window yet.
+  over D3D12 or Vulkan. It meets the same input contract on a WebGPU canvas, has an Android surface, has X11 windows on Linux
+  (`wgz.linux`, the same `HostWindow` and `ChildWindow` names, no libxcb or Xlib for the window itself), and has no
+  macOS window yet.
 - wgz splits threads: the window's thread pumps messages, a render thread it spawns runs the loop, and the
   queue joins them, so a drag-resize or a menu's modal loop does not stop frames. A window belongs to the thread
   that created it.
@@ -108,7 +109,8 @@ called `runApp`.**
    and the scale; `PixelSession.resizeScaled(w, h, scale_milli)` holds the rule `WebApp.resize` has now (box
    model by `scaledFor`, the bitmap face at the rounded integer scale) for both hosts. The first size is
    `Options.width` by `height` cells at the face's cell size, times the window's scale once it exists. The
-   process is Per-Monitor-V2 by the manifest prism's exes embed (`addWin32Manifest`).
+   process is Per-Monitor-V2 by the manifest prism's exes embed (`addWin32Manifest`). On X11 the scale is `Xft.dpi` / 96 from the
+   root window's `RESOURCE_MANAGER` (1 when it sets none, as a bare Xvfb does), followed as that property changes.
 
 8. **Pointer.** wgz's positions are already surface pixels. The primary pointer becomes `PointerInput`
    (`pointer-model.md` item 8) through `PixelSession.pointerReported`; further touch contacts are not
@@ -149,9 +151,37 @@ from a tick, `Tick.poll_ns` for the pacing); `KeyEvent.char`, the layout-mapped 
 the close request, a flag on `HostWindow` and `InputEvent.close_request` in order with the input, with destruction
 left to the host so the loop stops before the surface dies; a blocking `HostWindow.wait` with `wake`; and
 `Metrics.refresh_ns`, `lines_per_notch` and `chars_per_notch` (`QueryDisplayConfig`, the wheel settings), which pace
-the loop and scale the wheel. What is still missing, each unlocking its platform here with no prism change beyond
-the build's target check: *a Linux window and input path* (filed there, 01M8R44HM; its X11 window exists and has no
-refresh or wheel setting yet, so 60 Hz and three lines) and *a macOS window with a CAMetalLayer surface* (not filed).
+the loop and scale the wheel. Linux X11 followed (wgz X1 to X5, 99bf246: window, Vulkan surface, XInput 2.2 pointer, keys, focus and keymap text; item 13).
+What is still missing: *an IME on X11* (wgz X6, so no `preedit`), *the display's refresh rate on Linux* (01M8YVCS4, so 60 Hz
+and three lines), *Wayland* (W1 to W4) and *a macOS window with a CAMetalLayer surface* (not filed), each unlocking its
+platform or setting here with no prism change beyond the build's target check.
+
+13. **Linux on X11: the same shell, a different `plat`.** `desktop_shell_wgz.zig` picks `wgz.win32` or `wgz.linux` at
+    comptime (`supported` is Windows or Linux that is not Android; `has_desktop_window`, `runApp` and the C ABI follow from the
+    build option as before, and `run_app.zig`'s `NoWindowSystem` is what any other target answers). The loop, the tick, the present
+    and the handoff are shared; the differences are the window's creation (`HostWindow.create(alloc, utf8_title, w, h, true, .auto)`,
+    `ChildWindow.create(alloc, .{ .host = host }, ...)`), the ids `Options.on_open` sees (`Window.host_window` and `child_window`
+    are `HWND`s or X window ids), and a damage hook (an X server with no compositor throws a covered window's contents away and
+    sends `Expose`; the hook is `FrameLoop.invalidate`, and the texture is whole, so one more frame restores it).
+    - *No display.* `DISPLAY` unset, empty or malformed, a server that cannot be reached, or one that refuses the connection
+      (`NoDisplay`, `ConnectFailed`, `AuthFailed` in wgz) is `error.NoWindowSystem`, so `PRISM_ERR_UNSUPPORTED` through
+      `prism_tree_run` (`c-abi.md` 9i), as for a target with no window at all. A title that is not UTF-8 is `error.InvalidUtf8`,
+      as on Windows. An X server without XInput 2.2 or XKEYBOARD is `error.GraphicsUnavailable` (logged), the same error as a
+      missing surface.
+    - *No GPU path.* wgz opens a second connection for Vulkan with `libxcb.so.1` (`dlopen`ed); without it `createSurface` is
+      `CreateFailed` and the window works on. The shell does not run on a window it cannot present to: that, no Vulkan
+      loader or driver, and an adapter with no surface format are `error.GraphicsUnavailable`, with one warning in the log naming
+      what is needed. No crash and no hang (the window thread leaves through the handoff as for any failed session).
+    - *Text.* `KeyEvent.char` and `text` come from the server's keymap and the locale's Compose file (wgz X5, 99bf246), so
+      dead keys and Compose sequences commit once as `text` while a text control is focused; `ChildWindow.setTextInput`
+      takes the caret rect and ignores it. There is no IME yet (wgz X6): `preedit` stays absent, so composition has no home on
+      Linux and CJK input through an input method does not work until it lands.
+    - *Refresh and wheel.* wgz has no RANDR client (01M8YVCS4), so `Metrics.refresh_ns` is 0 and the shell keeps its 16.67 ms
+      default; the wheel settings are 3 lines and 3 characters a notch, as on the web.
+    - *Windows of its own.* Nothing here assumes a window manager: under Xvfb there is none, the keyboard focus is set by hand
+      (the verify does), and the window sits at the root's origin.
+    - *Wayland* is wgz W1 to W4; `Backend.wayland` is `NoDisplay` there until then, so a Wayland-only session without XWayland
+      is `NoWindowSystem`.
 
 **Rejected.**
 - **SDL3, or prism's own X11, Wayland and AppKit shells.** The first draft's recommendation and its
@@ -211,6 +241,23 @@ refresh or wheel setting yet, so 60 Hz and three lines) and *a macOS window with
   runs from the session's own tick, so it needs no second thread. Sabotages: upload nothing after the first frame
   (the capture differs in the changed control's pixels, and the upload count is wrong); run the session on the window
   thread (callbacks are counted on a foreign thread).
+- *The shell, on Linux, headless* (`zig build desktop-verify-x11 -Ddesktop=wgz`: the same `backends/desktop_verify.zig` built native, one
+  driver and two platforms chosen at comptime; the gate's desktop leg runs it when Xvfb and a Vulkan driver exist and prints a SKIP
+  line naming the missing one otherwise). The test starts an Xvfb of its own (`-displayfd`, abstract socket only, a 1024x768x24 screen),
+  points `DISPLAY` at it and the Vulkan loader at lavapipe (`lvp_icd.json`, unless the caller set `VK_ICD_FILENAMES` or
+  `VK_DRIVER_FILES`), so it needs no GPU, no desktop and no WSLg. Input is XTEST from a second X connection, which the server turns into
+  real key and XInput 2 pointer events (wgz's own tests inject the same way; wgz exports no rig, so the verify reaches its wire
+  client through the type of `ChildWindow.conn`); `SetInputFocus` by hand (no window manager); the close is a `WM_DELETE_WINDOW`
+  client message to the host window. The capture is `GetImage` on the child window, compared word for word with `pixels()`. The same
+  steps as Windows: first upload whole and capture equal; an arrow key reaches `on_key_edge`; three typed keys enter the `TextInput`
+  once as "abc"; the last upload is the damage rect and under half the surface and the capture still equals; a Space invokes the
+  Button as a translated key; a click invokes it as a pointer; the close request ends `run`; every callback on the calling thread.
+  Also: no `DISPLAY` (empty) and a display with no server (`:9999`) are `NoWindowSystem`, a title that is not UTF-8 is
+  `InvalidUtf8`, and a Vulkan loader pointed at no driver is `GraphicsUnavailable`. Sabotages: upload nothing after the first
+  frame (the capture differs in 934 of 86400 pixels), and the session on the window thread (82 of 82 callbacks foreign). The
+  C ABI's no-`DISPLAY` answer (`PRISM_ERR_UNSUPPORTED`) is `cabi_test.zig`'s, run under `-Ddesktop=wgz` with `DISPLAY` emptied. Not
+  covered: a missing `libxcb.so.1` (the `CreateFailed` mapping is the same code as the no-driver case, but nothing removes the
+  library), the IME, a window manager, a second monitor, the hands-on list.
 - *The default build.* With `-Ddesktop` unset the module graph is unchanged, `.window` prints the summary, and
   the build succeeds with no wgz checkout beside it (host tests in `run_app.zig`: a named sink never opens a window,
   a null one is the summary, or `error.NoWindowSystem` where the option is set on a target wgz has no window for;
@@ -229,8 +276,10 @@ refresh or wheel setting yet, so 60 Hz and three lines) and *a macOS window with
   window ended the process with exit code 0. Sabotages, each reverted: no Pause click (the identical-captures check
   failed, 19200 pixels differ), no `WM_CHAR`s (the typed-row check failed, 0 pixels), no `WM_CLOSE` (still running after
   10 s). Not covered by it: key edges and the IME (desktop-verify's), scroll, a second monitor, the hands-on list.
+- *`web_demo --mode window` on Linux X11, under Xvfb.* **Run 2026-12-04 (WSL2, Xvfb 1024x768x24 with no window manager, lavapipe, no `-Dgpu-impl`).** `prism-web_demo --mode window`, built with `-Ddesktop=wgz`, opened a 480x192 window (60x24 cells at scale 1) named "prism" at the root's origin; a root capture (`xwd`) showed 14723 distinct colours in it, and a second capture a second later differed in 14720 pixels (the plasma picture runs); a `WM_DELETE_WINDOW` client message to it ended the process with exit code 0. By hand, not a script: there is no Linux counterpart of `desktop-drive.sh`'s clicks, typed characters and captures, which `desktop-verify-x11` covers on its own tree. No sabotage was run for this by-hand check.
 - *Hands-on, each recorded seen or not seen.* **None recorded yet; a person does these (01M8QSBEB).** A CJK IME: the candidate window sits at the caret, only the
   commit inserts, and whether the preedit string is visible anywhere. A second monitor at another scale. Held
   keys across alt-tab return to none. A Slider dragged outside the window keeps following. A touchpad scroll
-  is smooth and a wheel notch is the system's lines per notch. A drag-resize keeps animating. On Linux and macOS, when wgz has
+  is smooth and a wheel notch is the system's lines per notch. A drag-resize keeps animating. On Linux X11, which wgz has now: the same list on a real desktop with a window manager (decorations, the close button, Alt+F4, a second monitor,
+  a drag-resize, `Xft.dpi` at another scale), and a compose or dead key typed into a TextInput. On macOS and Wayland, when wgz has
   those windows: the same list, and the window has decorations under GNOME on Wayland.

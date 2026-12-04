@@ -12,7 +12,7 @@ Design + rationale: Enix's `semantic-ui.md` + `docs/` (the projection + Views no
 in `TODO.md`. A standalone library; Enix consumes it as a `build.zig.zon` dependency, the GUI +
 automation-tree foundation of its display server. Its gate is `scripts/gate.sh` (host tests, the
 x86_64-windows-gnu cross-build, the wasm32 library check, the browser host build and its Node harness, the
-desktop host (the wgz adapters and shell, and the Windows cross-build with it) when `../wgz` exists, prism fetched by URL and built as its consumers do, the doc
+desktop host (the wgz adapters and shell, the Windows cross-build with it, and on Linux the shell run under Xvfb) when `../wgz` exists, prism fetched by URL and built as its consumers do, the doc
 cites, `zig fmt`).
 
 ## Source layout
@@ -84,12 +84,12 @@ for `wasm32-freestanding` (`zig build check-wasm32`). `zig build -Dtarget=wasm32
 (future) or the VGA text-mode core (`render/vga_text.zig`, host-tested).
 
 *Desktop window.* `.window` on a hosted OS is a real pixel window when the build asks for it: `zig build -Ddesktop=wgz`
-(Windows today; needs the sibling `../wgz` checkout, which a build without the option never resolves; `-Dgpu-impl` is passed
-through to wgz). `runApp` and `prism_tree_run` then open the window for `Mode.window` when `Options.window_sink` is null (the
+(Windows, and Linux on X11; needs the sibling `../wgz` checkout, which a build without the option never resolves; `-Dgpu-impl` is passed
+through to wgz; on Linux the window needs `DISPLAY`, `libxcb.so.1` and a Vulkan driver, and no `DISPLAY` is `error.NoWindowSystem`, `PRISM_ERR_UNSUPPORTED` in the C ABI). `runApp` and `prism_tree_run` then open the window for `Mode.window` when `Options.window_sink` is null (the
 default), on the thread that called them, with every callback on that thread. A named sink (`.summary`, `.ppm`, `.pixel`) is
 still render-to-buffer, and a build without the option prints the summary as before (`prism_tree_run` answers
 `PRISM_ERR_UNSUPPORTED`). Try it: `zig build run-web_demo -Ddesktop=wgz -- --mode window`; `sh scripts/desktop-drive.sh` drives it
-on the Windows desktop from WSL. Clipboard is `.unsupported` in this host. See `docs/desktop-host.md`.
+on the Windows desktop from WSL, and `zig build desktop-verify-x11 -Ddesktop=wgz` drives the Linux shell headless under Xvfb (lavapipe, XTEST, `GetImage`). Clipboard is `.unsupported` in this host. See `docs/desktop-host.md`.
 
 The `-Dlive` demo is **confirmed running on Linux, macOS, and Windows** (2026-06-19; Windows in both
 `cmd` and PowerShell) — focus/arrows/activation and terminal-resize reflow all working.
@@ -195,6 +195,7 @@ zig build web-test       # Node harness (tools/web-harness.mjs) asserting on bot
                          #   in the browser: serve the repo root (python3 -m http.server) and open /examples/web/
 sh scripts/web-shot.sh   # after `zig build web`: headless Chromium screenshot check of that page (not a gate leg)
 sh scripts/win32-drive.sh   # from WSL: build the win32 gallery exes + tools/win32_drive.zig, drive them on the Windows desktop, save a PNG per page (not a gate leg)
+zig build desktop-verify-x11 -Ddesktop=wgz   # Linux: the wgz shell under an Xvfb of its own (lavapipe, XTEST in, GetImage out; needs Xvfb and a Vulkan driver; the gate's desktop leg runs it when both exist)
 sh scripts/desktop-drive.sh   # from WSL: build web_demo with -Ddesktop=wgz, run `--mode window` on the Windows desktop with posted messages and PrintWindow captures, close it with WM_CLOSE (not a gate leg)
 sh scripts/conpty-check.sh   # from WSL: run the C# sample's --mode terminal on a real Windows pseudo console (tools/conpty_run.zig), assert the VT stream and input (not a gate leg)
 node scripts/web-check.cjs   # after `zig build web`: Playwright input and display checks on Chromium, Firefox, WebKit (not a gate leg;

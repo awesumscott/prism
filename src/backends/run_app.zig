@@ -866,10 +866,10 @@ test "Options.window_sink null: .summary without a desktop host, a defined error
     if (comptime !has_desktop_window) {
         try testing.expect(!has_desktop_window);
         try runRoot(testing.allocator, root, .{ .mode = .window, .width = 10, .height = 3 });
-    } else if (comptime builtin.target.os.tag != .windows) {
+    } else if (comptime !desktop_shell.supported) {
         // `-Ddesktop=wgz` on a target wgz has no window for: asked for, refused, not a crash.
         try testing.expectError(error.NoWindowSystem, runRoot(testing.allocator, root, .{ .mode = .window, .width = 10, .height = 3 }));
-    } else return error.SkipZigTest; // a real window: driven by scripts/desktop-drive.sh
+    } // else a real window opens: driven by scripts/desktop-drive.sh (Windows) and desktop-verify-x11 (Linux), and the C ABI's NoWindowSystem answer by cabi_test.zig
 }
 
 test "renderToFramebuffer: cell render rasterizes into a non-blank pixel buffer" {

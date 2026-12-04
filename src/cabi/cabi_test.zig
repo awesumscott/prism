@@ -815,10 +815,23 @@ test "cabi: prism_tree_run's loop options carry raw_arrows to run_app, both ways
     try testing.expect(!cabi.runOptionsOf(&tree, .terminal, &opts, "", &.{}).raw_arrows);
 }
 
+extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+
 test "cabi: prism_tree_run PRISM_MODE_WINDOW is UNSUPPORTED unless the library has the desktop window, and then needs a size (01M8XMCPN, c-abi.md 9i)" {
     const builtin = @import("builtin");
-    // A real window is the Windows driver's to prove (scripts/desktop-drive.sh); here every answer that opens none.
+    // A real window is the drivers' to prove (scripts/desktop-drive.sh on Windows, desktop-verify-x11 on Linux); here every
+    // answer that opens none. On Linux that takes an empty DISPLAY (as good as unset to wgz): no X server, so UNSUPPORTED.
+    const linux_x11 = builtin.target.os.tag == .linux and !builtin.target.abi.isAndroid();
     if (prism_app.has_desktop_window and builtin.target.os.tag == .windows) return error.SkipZigTest;
+    const saved_display: ?[:0]u8 = if (comptime linux_x11 and prism_app.has_desktop_window) blk: {
+        const d = std.c.getenv("DISPLAY") orelse break :blk null;
+        break :blk try testing.allocator.dupeSentinel(u8, std.mem.span(d), 0);
+    } else null;
+    defer if (saved_display) |d| testing.allocator.free(d);
+    if (comptime linux_x11 and prism_app.has_desktop_window) _ = setenv("DISPLAY", "", 1);
+    defer if (comptime linux_x11 and prism_app.has_desktop_window) {
+        _ = setenv("DISPLAY", if (saved_display) |d| d.ptr else "", 1);
+    };
     var tree = newTestTree();
     defer tree.deinit();
     const t = asTreePtr(&tree);
