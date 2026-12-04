@@ -43,7 +43,10 @@ pub fn Signal(comptime T: type) type {
             self.list.unsubscribe(c);
         }
         /// Write a new value; if it actually changed, invalidate every subscriber (a no-op write does
-        /// NOT invalidate — the fine-grained "one field → one node" property).
+        /// NOT invalidate — the fine-grained "one field → one node" property). A slice value is compared by
+        /// content and held by reference: the caller's buffer must outlive it and must NOT be rewritten in
+        /// place for the next `set` (the stored slice would then equal the new one, no subscriber would be
+        /// told, and the control would keep showing the old text); alternate two buffers, or `set` a copy.
         pub fn set(self: *Self, v: T) void {
             if (contentEql(T, self.value, v)) return;
             self.value = v;

@@ -34,10 +34,12 @@ const is_windows = builtin.os.tag == .windows;
 /// What the driver needs of a platform: `begin`/`end` (a server, a connection), `prepare` (once, as the window settles), `key`,
 /// `char`, `mouse`, `requestClose` and `compare` (the capture against `pixels()`).
 const Plat = if (is_windows) Win else X11;
-const Key = enum { arrow_left, a, space };
+const Key = enum { arrow_left, arrow_right, a, space };
 const Mouse = enum { move, down, up };
 const Compare = enum { equal, different, no_capture };
 
+/// Down/up pairs the stress step posts to the held-key line, and as many Slider arrows after them.
+const stress_n = 50;
 const ticks_per_step = 240; // a tick is a refresh interval: seconds, with room for a slow capture
 
 // ── what the controls recorded, and on which thread ──────────────────────────────────────────────────
@@ -54,14 +56,38 @@ fn note() void {
     if (std.Thread.getCurrentId() != main_tid) foreign_callbacks += 1;
 }
 
+const img_w = 120;
+const img_h = 90;
+var img_px: [img_w * img_h]u32 = @splat(0);
+
+/// Two buffers, flipped per update (a `Signal` slice must not be rewritten in place: `set` would compare it with itself).
+var held_buf: [2][64]u8 = undefined;
+var held_bi: u1 = 0;
+var held_sig = prism.Signal([]const u8).init("");
+
+/// The status line the stress step watches, as the web demo's is: a count of held keys in a bound TextBlock.
+fn showHeld() void {
+    held_bi ^= 1;
+    held_sig.set(std.mem.print(&held_buf[held_bi], "keys held: {d}  downs: {d}  slider: {d}", .{ edge_downs -% edge_ups, edge_downs, slider_val }) catch "keys held");
+}
+
+var slider_val: u32 = 0;
+
+fn onSlide(_: *prism.Control, v: f32, _: ?*anyopaque) void {
+    note();
+    slider_val = @intFromFloat(@round(v));
+    showHeld();
+}
+
 fn onEdge(_: *prism.Control, edge: prism.KeyEdge) bool {
     note();
     if (edge.key != .arrow_left) return false;
     switch (edge.action) {
         .down => edge_downs += 1,
         .up => edge_ups += 1,
-        .repeat => {},
+        .repeat => return true,
     }
+    showHeld();
     return true;
 }
 
@@ -74,15 +100,19 @@ const invoke_actions = [_]prism.Action{.{ .verb = .invoke, .handler = onInvoke }
 
 // ── the driver ─────────────────────────────────────────────────────────────────────────────────────
 
-const Step = enum { settle, capture_first, keys, text, translated_key, click, damage, close, done };
+const Step = enum { settle, capture_first, keys, text, translated_key, click, damage, stress, close, done };
 
 const Driver = struct {
     ti: prism.TextInput = prism.TextInput.init(),
     btn: prism.Button = prism.Button.init("go", &invoke_actions),
     img: prism.Image = prism.Image.init("pic"),
-    items: [3]*prism.Control = undefined,
+    /// The area the stress comparison leaves out: the Image, once it animates (the step's second half).
+    skip: core.PixelRect = .{},
+    status: prism.TextBlock = prism.TextBlock.init(""),
+    slider: prism.Slider = prism.Slider.initNamed("level", 0, 100, 5, 0),
+    items: [4]*prism.Control = undefined,
     ring: prism.FocusRing = undefined,
-    kids: [3]*prism.Control = undefined,
+    kids: [5]*prism.Control = undefined,
     stack: prism.StackPanel = undefined,
 
     win: ?shell.Window = null,
@@ -95,13 +125,31 @@ const Driver = struct {
     sent: bool = false,
     sent2: bool = false,
     flags: u32 = 2, // Windows: PW_RENDERFULLCONTENT
+    s_iter: u32 = 0,
+    s_focused_at: u32 = 0,
+    s_phase: enum { change, release, settle, snapshot, full, check } = .change,
+    s_stale: u32 = 0,
+    s_snap: []u32 = &.{},
+    s_wait: u32 = 0,
+    s_gap: u32 = 0,
+    s_quiet: u32 = 0,
+    s_last: u64 = 0,
+    s_tries: u32 = 0,
+    s_transient: u32 = 0,
+    s_persistent: u32 = 0,
+    s_worst: u32 = 0,
     log_buf: [256]u8 = undefined,
 
     fn setup(self: *Driver) void {
-        self.items = .{ &self.ti.control, &self.btn.control, &self.img.control };
+        self.items = .{ &self.ti.control, &self.btn.control, &self.img.control, &self.slider.control };
         self.ring = prism.FocusRing.init(&self.items);
-        self.kids = self.items;
+        self.kids = .{ &self.ti.control, &self.btn.control, &self.img.control, &self.status.control, &self.slider.control };
+        held_sig = prism.Signal([]const u8).init("");
+        self.status.bindText(&held_sig);
+        self.slider.on_change = onSlide;
+        showHeld();
         self.stack = prism.StackPanel.init(&self.kids);
+        self.img.bindPixels(img_w, img_h, &img_px);
         self.img.control.on_key_edge = onEdge;
     }
 
@@ -154,6 +202,15 @@ const Driver = struct {
         if (self.failure != null or self.step == .done) return;
         self.in_step += 1;
         const app = w.app;
+        if (self.step == .stress and self.s_iter >= stress_n) { // the Slider half: the Image repaints every tick, as the web demo's plasma does
+            for (&img_px, 0..) |*px, i| px.* = @as(u32, @truncate(i)) *% 0x010203 +% self.in_step *% 0x070707;
+            self.img.control.invalidate(.visual);
+            const sess = app.session;
+            const cs = sess.cellSize();
+            const cell = sess.look == .cell;
+            const r = self.img.control.rect;
+            self.skip = if (cell) .{ .x = r.x * cs.w, .y = r.y * cs.h, .w = @as(u32, r.w) * cs.w, .h = @as(u32, r.h) * cs.h } else .{ .x = r.x, .y = r.y, .w = r.w, .h = r.h };
+        }
         switch (self.step) {
             .settle => {
                 if (self.in_step == 1) Plat.prepare(self);
@@ -230,8 +287,9 @@ const Driver = struct {
                     Plat.mouse(self, .down, c.x, c.y);
                     Plat.mouse(self, .up, c.x, c.y);
                 }
-                if (invokes == 2) self.advance(.close) else if (self.timedOut("the posted click to invoke the Button")) return;
+                if (invokes == 2) self.advance(.stress) else if (self.timedOut("the posted click to invoke the Button")) return;
             },
+            .stress => self.stressTick(w),
             .close => {
                 if (self.once()) {
                     Plat.requestClose(self, w);
@@ -241,6 +299,111 @@ const Driver = struct {
             },
             .done => {},
         }
+    }
+
+    /// Many small changes to the status line, each followed by a wait for the uploads to stop and a comparison of the capture
+    /// with `pixels()`. First a held key (the arrow edge on the Image, `stress_n` down/up pairs with 0 to 3 ticks between
+    /// them), then the Slider (posted arrows). A capture that differs is re-read for a few ticks: one that comes right is
+    /// transient (a late present), one that does not is persistent (a region never uploaded).
+    fn stressTick(self: *Driver, w: shell.Window) void {
+        if (self.s_iter >= stress_n * 2) {
+            std.debug.print("desktop-verify: stress {d} changes: {d} stale against a whole repaint, {d} captures differed from pixels() ({d} of them for good); worst {d} px\n", .{ self.s_iter, self.s_stale, self.s_transient + self.s_persistent, self.s_persistent, self.s_worst });
+            if (self.s_stale != 0 or self.s_persistent != 0 or self.s_transient != 0) return self.fail("stress: {d} stale against a whole repaint, {d} captures differed from pixels() ({d} persistent)", .{ self.s_stale, self.s_transient + self.s_persistent, self.s_persistent });
+            return self.advance(.close);
+        }
+        const on_slider = self.s_iter >= stress_n;
+        switch (self.s_phase) {
+            .change => {
+                if (self.s_iter == self.s_focused_at) {
+                    self.s_focused_at = if (self.s_iter == 0) stress_n else std.math.maxInt(u32);
+                    _ = self.ring.focus(if (on_slider) &self.slider.control else &self.img.control);
+                    self.s_wait = 6; // the focus ring's own repaint settles first
+                }
+                if (self.s_wait > 0) {
+                    self.s_wait -= 1;
+                    return;
+                }
+                const n = self.s_iter % stress_n;
+                self.s_gap = n % 4;
+                if (on_slider) {
+                    Plat.key(self, if (n % 2 == 0) .arrow_right else .arrow_left, true);
+                    Plat.key(self, if (n % 2 == 0) .arrow_right else .arrow_left, false);
+                } else {
+                    Plat.key(self, .arrow_left, true);
+                }
+                self.s_phase = if (on_slider) .settle else .release;
+                self.s_wait = self.s_gap;
+                self.s_quiet = 0;
+            },
+            .release => {
+                if (self.s_wait > 0) {
+                    self.s_wait -= 1;
+                    return;
+                }
+                Plat.key(self, .arrow_left, false);
+                self.s_phase = .settle;
+                self.s_quiet = 0;
+                self.s_wait = 0;
+            },
+            .settle => {
+                // Uploads stopped for a few ticks, and the session has seen every posted message (the count it shows is final).
+                // The Image uploads every tick, so quiet is ticks since the change, not uploads stopping.
+                self.s_quiet += 1;
+                if (self.s_quiet < 8) return;
+                self.s_phase = .snapshot;
+                self.s_tries = 0;
+            },
+            .snapshot => {
+                // What the session shows is what a whole repaint of the tree would show: a control that changed without being
+                // invalidated (a bound text whose signal saw "no change") keeps its old pixels, and the capture equals them.
+                const px = w.app.session.pixels();
+                if (self.s_snap.len != px.len) {
+                    if (self.s_snap.len > 0) std.testing.allocator.free(self.s_snap);
+                    self.s_snap = std.testing.allocator.alloc(u32, px.len) catch return self.fail("out of memory", .{});
+                }
+                @memcpy(self.s_snap, px);
+                w.app.session.repaintAll();
+                self.s_phase = .full;
+            },
+            .full => {
+                const now = w.app.session.pixels();
+                var bad: u32 = 0;
+                var first: usize = 0;
+                for (self.s_snap, now, 0..) |a, b, i| {
+                    if (self.skip.contains(@intCast(i % w.app.w), @intCast(i / w.app.w))) continue;
+                    if (a != b) {
+                        if (bad == 0) first = i;
+                        bad += 1;
+                    }
+                }
+                if (bad != 0) {
+                    self.s_stale += 1;
+                    self.s_worst = @max(self.s_worst, bad);
+                    std.debug.print("desktop-verify: stress iter {d}: the session's pixels differ from a whole repaint in {d} px, first ({d},{d}); status \"{s}\"\n", .{ self.s_iter, bad, first % w.app.w, first / w.app.w, held_sig.get() });
+                }
+                self.s_phase = .check;
+            },
+            .check => {
+                const r = Plat.compare(self, w);
+                if (r == .equal) {
+                    if (self.s_tries > 0) self.s_transient += 1;
+                    self.next();
+                } else if (r == .different) {
+                    self.s_tries += 1;
+                    if (self.s_tries >= 12) {
+                        self.s_persistent += 1;
+                        self.next();
+                    }
+                } else if (self.timedOut("the stress capture")) return;
+            },
+        }
+    }
+
+    fn next(self: *Driver) void {
+        self.s_iter += 1;
+        self.in_step = 0;
+        self.s_phase = .change;
+        self.s_wait = 0;
     }
 
     fn checkDamageTimeout(self: *Driver) void {
@@ -313,6 +476,7 @@ const Win = struct {
     fn key(self: *Driver, k: Key, down: bool) void {
         switch (k) {
             .arrow_left => keyMsg(self, 0x25, 0x4B, true, down), // VK_LEFT, extended
+            .arrow_right => keyMsg(self, 0x27, 0x4D, true, down), // VK_RIGHT, extended
             .a => keyMsg(self, 0x41, 0x1E, false, down),
             .space => keyMsg(self, 0x20, 0x39, false, down),
         }
@@ -377,6 +541,7 @@ const Win = struct {
         for (0..sh) |y| {
             const row = px[(@as(usize, @intCast(oy)) + y) * bw + @as(usize, @intCast(ox)) ..][0..sw];
             for (row, want[y * sw ..][0..sw], 0..) |g, e, x| {
+                if (self.skip.contains(@intCast(x), @intCast(y))) continue;
                 if (g & 0xFFFFFF == 0) black += 1;
                 if ((g ^ e) & 0xFFFFFF != 0) {
                     bad += 1;
@@ -385,6 +550,8 @@ const Win = struct {
             }
         }
         if (bad == 0) return .equal;
+        self.s_worst = @max(self.s_worst, bad);
+        if (self.step == .stress) std.debug.print("desktop-verify: stress iter {d} try {d}: {d} px differ, first ({d},{d}); stats {any}; damage {any}\n", .{ self.s_iter, self.s_tries, bad, first.?.x, first.?.y, self.win.?.stats.last_upload, self.win.?.app.session.damage() });
         if (self.in_step % 40 == 1 or self.in_step == ticks_per_step - 1) {
             const f = first.?;
             std.debug.print("desktop-verify: capture differs in {d} of {d} pixels (black {d}); first at ({d},{d}) got {x:0>8} want {x:0>8}; flags {d}\n", .{ bad, sw * sh, black, f.x, f.y, f.got, f.want, self.flags });
@@ -428,6 +595,29 @@ const X11 = struct {
         return null;
     }
 
+    /// Test displays start here, well above what a desktop session or WSLg uses.
+    const first_display = 90;
+
+    /// The first display number from `start` that has neither `<tmp>/.X<n>-lock` nor `<tmp>/.X11-unix/X<n>`: either one means
+    /// an X server of someone else's is (or was) there. Null when none of 200 numbers is free.
+    fn displayNumber(io: std.Io, tmp: []const u8, start: u32) ?u32 {
+        var n = start;
+        while (n < start + 200) : (n += 1) {
+            var buf: [std.fs.max_path_bytes]u8 = undefined;
+            const lock = std.fmt.bufPrint(&buf, "{s}/.X{d}-lock", .{ tmp, n }) catch return null;
+            if (exists(io, lock)) continue;
+            const sock = std.fmt.bufPrint(&buf, "{s}/.X11-unix/X{d}", .{ tmp, n }) catch return null;
+            if (exists(io, sock)) continue;
+            return n;
+        }
+        return null;
+    }
+
+    fn exists(io: std.Io, path: []const u8) bool {
+        std.Io.Dir.accessAbsolute(io, path, .{}) catch return false;
+        return true;
+    }
+
     var server: std.process.Child = undefined;
     var serving = false;
     var poke: Conn = undefined;
@@ -457,30 +647,49 @@ const X11 = struct {
         if (std.c.getenv("WGZ_XVFB")) |p| if (p[0] != 0) {
             exe = std.mem.span(p);
         };
+        // The display number is chosen here, high and free of both a lock file and a socket (`displayNumber`): `-displayfd`
+        // would take 0 under WSLg, whose X server has `/tmp/.X11-unix/X0` and no lock, and Xvfb's abstract socket is tried
+        // before the file one, so the desktop's own clients would land in the test's server.
         // `-terminate`, not `-noreset`: the server exits once its last client has gone. `poke` is connected from here until
         // `end`, so that is `end`, or this process dying by any path that skips it (a panic, a kill by the build runner): the
         // kernel closes its sockets and no Xvfb outlives the test.
-        const argv = [_][]const u8{ exe, "-displayfd", "1", "-screen", "0", "1024x768x24", "-terminate", "-nolisten", "unix" };
-        server = std.process.spawn(io, .{ .argv = &argv, .stdin = .ignore, .stdout = .pipe, .stderr = .ignore }) catch |e| {
-            std.debug.print("desktop-verify (X11) needs Xvfb (on PATH, or named by WGZ_XVFB), which could not be started: {s}\n", .{@errorName(e)});
-            return error.XvfbUnavailable;
-        };
-        serving = true;
-        errdefer end();
-        var line: [16]u8 = undefined;
-        var len: usize = 0;
-        const fd = server.stdout.?.handle;
-        while (std.mem.indexOfScalar(u8, line[0..len], '\n') == null) {
-            var pfd = [_]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN }};
-            const ready = linux.poll(&pfd, 1, 20_000);
-            if (linux.errno(ready) != .SUCCESS or ready == 0) return error.XvfbNoDisplay;
-            const got = linux.read(fd, line[len..].ptr, line.len - len);
-            if (linux.errno(got) != .SUCCESS or got == 0 or len + got == line.len) return error.XvfbNoDisplay;
-            len += got;
-        }
-        const number = try std.fmt.parseInt(u16, line[0..std.mem.indexOfScalar(u8, line[0..len], '\n').?], 10);
         var name: [24]u8 = undefined;
-        const display = try std.fmt.bufPrintSentinel(&name, ":{d}", .{number}, 0);
+        var display: [:0]const u8 = undefined;
+        var attempt: u32 = 0;
+        const base: u32 = first_display + @as(u32, @intCast(@mod(linux.getpid(), 100)));
+        while (true) : (attempt += 1) {
+            if (attempt == 8) return error.XvfbNoDisplay;
+            const n = displayNumber(io, "/tmp", base + attempt * 7) orelse return error.XvfbNoDisplay;
+            display = try std.fmt.bufPrintSentinel(&name, ":{d}", .{n}, 0);
+            const argv = [_][]const u8{ exe, display, "-screen", "0", "1024x768x24", "-terminate", "-nolisten", "unix" };
+            server = std.process.spawn(io, .{ .argv = &argv, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch |e| {
+                std.debug.print("desktop-verify (X11) needs Xvfb (on PATH, or named by WGZ_XVFB), which could not be started: {s}\n", .{@errorName(e)});
+                return error.XvfbUnavailable;
+            };
+            serving = true;
+            // Ready when a client can connect; a server that exited (the number was taken meanwhile) is a number to skip.
+            var waited: u32 = 0;
+            const up = while (waited < 400) : (waited += 1) {
+                if (Conn.connect(std.testing.allocator, .{ .display = display, .authority_file = no_auth })) |c| {
+                    poke = c;
+                    break true;
+                } else |_| {}
+                var status: i32 = 0;
+                if (linux.waitpid(server.id.?, &status, linux.W.NOHANG) != 0) {
+                    server.id = null;
+                    break false;
+                }
+                std.testing.io.sleep(.fromMilliseconds(50), .awake) catch {};
+            } else false;
+            if (up) break;
+            serving = false;
+            if (server.id) |pid| {
+                _ = linux.kill(pid, .TERM);
+                _ = server.wait(io) catch {};
+            }
+        }
+        connected = true;
+        errdefer end();
 
         saved_display = save("DISPLAY");
         saved_xauth = save("XAUTHORITY");
@@ -494,8 +703,6 @@ const X11 = struct {
                 _ = setenv("VK_DRIVER_FILES", icd.ptr, 1);
             }
         }
-        poke = try Conn.connect(std.testing.allocator, .{ .display = display, .authority_file = no_auth });
-        connected = true;
         xtest = (try poke.queryExtension("XTEST") orelse {
             std.debug.print("desktop-verify (X11): the Xvfb started has no XTEST extension\n", .{});
             return error.XvfbNoXtest;
@@ -516,8 +723,6 @@ const X11 = struct {
         if (serving) {
             if (server.id) |pid| {
                 _ = linux.kill(pid, .TERM);
-                server.stdout.?.close(io);
-                server.stdout = null;
                 _ = server.wait(io) catch {};
             }
         }
@@ -551,6 +756,7 @@ const X11 = struct {
     fn key(d: *Driver, k: Key, down: bool) void {
         const code = switch (k) {
             .arrow_left => wgz.input.evdevFromKey(.arrow_left),
+            .arrow_right => wgz.input.evdevFromKey(.arrow_right),
             .a => wgz.input.evdevFromKey(.a),
             .space => wgz.input.evdevFromKey(.space),
         };
@@ -617,6 +823,7 @@ const X11 = struct {
         var first: ?struct { i: usize, got: u32 } = null;
         for (0..@as(usize, sw) * sh) |i| {
             const got = std.mem.readInt(u32, px[i * 4 ..][0..4], .little);
+            if (d.skip.contains(@intCast(i % sw), @intCast(i / sw))) continue;
             if (got & 0xFFFFFF == 0) black += 1;
             if ((got ^ want[i]) & 0xFFFFFF != 0) {
                 bad += 1;
@@ -624,6 +831,8 @@ const X11 = struct {
             }
         }
         if (bad == 0) return .equal;
+        d.s_worst = @max(d.s_worst, bad);
+        if (d.step == .stress) std.debug.print("desktop-verify: stress iter {d} try {d}: {d} px differ, first ({d},{d})\n", .{ d.s_iter, d.s_tries, bad, first.?.i % sw, first.?.i / sw });
         if (d.in_step % 40 == 1 or d.in_step == ticks_per_step - 1) {
             const f = first.?;
             std.debug.print("desktop-verify: capture differs in {d} of {d} pixels (black {d}); first at ({d},{d}) got {x:0>8} want {x:0>8}\n", .{ bad, @as(u32, sw) * sh, black, f.i % sw, f.i / sw, f.got, want[f.i] });
@@ -663,6 +872,7 @@ test "the wgz shell: input, present by damage, capture equals pixels(), close, o
         .height = 240,
         .on_open = onOpen,
     });
+    defer if (driver.s_snap.len > 0) std.testing.allocator.free(driver.s_snap);
     if (driver.failure) |f| {
         std.debug.print("desktop-verify FAILED at step {s}: {s}\n", .{ @tagName(driver.step), f });
         return error.TestUnexpectedResult;
@@ -688,6 +898,22 @@ test "the wgz shell (Linux): lavapipe's ICD is found by lvp_icd*.json, whatever 
     const found = X11.findLavapipe(io, &.{ missing, dir_path }, &out) orelse return error.TestUnexpectedResult;
     try std.testing.expect(std.mem.endsWith(u8, found, "/lvp_icd.x86_64.json"));
     try std.testing.expect(X11.findLavapipe(io, &.{missing}, &out) == null);
+}
+
+test "the wgz shell (Linux): the test's display number skips a lock file and a socket, and starts high" {
+    if (comptime is_windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = dir_buf[0..try tmp.dir.realPath(io, &dir_buf)];
+    try tmp.dir.createDir(io, ".X11-unix", .default_dir);
+    try std.testing.expectEqual(@as(?u32, 0), X11.displayNumber(io, dir, 0)); // nothing there: the first is free
+    try tmp.dir.writeFile(io, .{ .sub_path = ".X11-unix/X0", .data = "" }); // WSLg: a socket and no lock
+    try tmp.dir.writeFile(io, .{ .sub_path = ".X1-lock", .data = "" }); // a server that left a lock and no socket
+    try tmp.dir.writeFile(io, .{ .sub_path = ".X11-unix/X2", .data = "" });
+    try std.testing.expectEqual(@as(?u32, 3), X11.displayNumber(io, dir, 0));
+    try std.testing.expect(X11.first_display >= 90);
 }
 
 test "the wgz shell (Linux): no DISPLAY, or a display with no server, is NoWindowSystem" {

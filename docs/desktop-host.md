@@ -246,7 +246,7 @@ platform or setting here with no prism change beyond the build's target check.
   thread (callbacks are counted on a foreign thread).
 - *The shell, on Linux, headless* (`zig build desktop-verify-x11 -Ddesktop=wgz`: the same `backends/desktop_verify.zig` built native, one
   driver and two platforms chosen at comptime; the gate's desktop leg runs it when Xvfb and a Vulkan driver exist and prints a SKIP
-  line naming the missing one otherwise). The test starts an Xvfb of its own (`-displayfd`, abstract socket only, a 1024x768x24 screen),
+  line naming the missing one otherwise). The test starts an Xvfb of its own (display number chosen from 90 up with neither `/tmp/.X<n>-lock` nor `/tmp/.X11-unix/X<n>`, never `-displayfd`: WSLg's `X0` has a socket and no lock, so the server would take 0 on its abstract socket and the desktop's clients would land in it; abstract socket only, a 1024x768x24 screen),
   points `DISPLAY` at it and the Vulkan loader at lavapipe (the first `lvp_icd*.json` in `/usr/share/vulkan/icd.d` or `/etc/vulkan/icd.d`: Debian's `lvp_icd.json`, Fedora's and Arch's `lvp_icd.x86_64.json`; unless the caller set `VK_ICD_FILENAMES` or
   `VK_DRIVER_FILES`), so it needs no GPU, no desktop and no WSLg. Input is XTEST from a second X connection, which the server turns into
   real key and XInput 2 pointer events (wgz's own tests inject the same way; wgz exports no rig, so the verify reaches its wire

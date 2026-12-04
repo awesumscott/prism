@@ -1277,6 +1277,10 @@ const Rig = struct {
     sess: *PixelSession = undefined,
 
     fn init(self: *Rig, atlas: ?*const ps_mod.GlyphAtlas) !void {
+        return self.initScaled(atlas, 0);
+    }
+
+    fn initScaled(self: *Rig, atlas: ?*const ps_mod.GlyphAtlas, scale_milli: u32) !void {
         self.btn = Button.init("One", &.{});
         self.img = controls.Image.initSized("screen", img_w, img_h);
         self.tb = TextBlock.init("label");
@@ -1290,7 +1294,7 @@ const Rig = struct {
         for (&self.pix, 0..) |*p, i| p.* = @as(u32, @truncate(i)) *% 0x010203;
         self.img.bindPixels(img_w, img_h, &self.pix);
         self.sess = try PixelSession.init(testing.allocator, &self.panel.control, .{ .ring = &self.ring, .overlay = &self.layer, .atlas = atlas });
-        try self.sess.resize(320, 240, 0);
+        if (scale_milli == 0) try self.sess.resize(320, 240, 0) else try self.sess.resizeScaled(320, 240, scale_milli, true);
     }
 
     fn deinit(self: *Rig) void {
@@ -1371,6 +1375,93 @@ test "damage: an Image-only invalidation repaints just the Image's cells and equ
     try testing.expect(d.x + d.w - (r.x + r.w) < cs.w and d.y + d.h - (r.y + r.h) < cs.h);
     try testing.expect(d.w * d.h < 320 * 240 / 2);
     try expectSameAsFull(&.{ .image_frame, .image_frame, .image_frame }, null);
+}
+
+const Sigl = @import("../reactivity/reactivity.zig").Signal;
+
+/// A status line bound to a signal, set from printed text each update: `alternate` flips between two buffers (the pattern a
+/// `Signal` slice needs), otherwise one buffer is rewritten in place under the slice the signal still holds.
+const StatusRig = struct {
+    sig: Sigl([]const u8) = Sigl([]const u8).init(""),
+    tb: TextBlock = TextBlock.init(""),
+    btn: Button = Button.init("Click me", &.{}),
+    kids: [2]*Control = undefined,
+    panel: StackPanel = undefined,
+    sess: *PixelSession = undefined,
+    buf: [2][128]u8 = undefined,
+    bi: u1 = 0,
+
+    fn init(self: *StatusRig, scale_milli: u32) !void {
+        self.* = .{};
+        self.tb.bindText(&self.sig);
+        self.sig.set("keys held: 0  clicks: 0  paused: 0  slider: 0  scroll: 0");
+        self.kids = .{ &self.btn.control, &self.tb.control };
+        self.panel = StackPanel.init(&self.kids);
+        self.sess = try PixelSession.init(testing.allocator, &self.panel.control, .{});
+        try self.sess.resizeScaled(1080, 432, scale_milli, true);
+    }
+
+    fn set(self: *StatusRig, i: usize, alternate: bool) void {
+        if (alternate) self.bi ^= 1;
+        self.sig.set(std.mem.print(&self.buf[self.bi], "keys held: {d}  clicks: {d}  paused: {d}  slider: {d}  scroll: {d}", .{ i % 2, i % 3, (i / 2) % 2, i % 7, i % 10 }) catch "x");
+    }
+};
+
+/// Updates the status line `n` times on a clipped session and on one forced to repaint whole after each; the pixels must match.
+fn statusStaleCount(scale_milli: u32, alternate: bool, n: usize) !u32 {
+    var a: StatusRig = undefined;
+    var b: StatusRig = undefined;
+    try a.init(scale_milli);
+    defer a.sess.deinit();
+    try b.init(scale_milli);
+    defer b.sess.deinit();
+    _ = a.sess.frame(core.Instant.fromMicros(0));
+    _ = b.sess.frame(core.Instant.fromMicros(0));
+    var stale: u32 = 0;
+    for (1..n) |i| {
+        a.set(i, alternate);
+        b.set(i, alternate);
+        _ = a.sess.frame(core.Instant.fromMicros(i));
+        b.sess.repaintAll();
+        _ = b.sess.frame(core.Instant.fromMicros(i));
+        if (!std.mem.eql(u32, a.sess.pixels(), b.sess.pixels())) stale += 1;
+    }
+    return stale;
+}
+
+test "damage: a bound status line set from alternating buffers repaints at every scale" {
+    for ([_]u32{ 1000, 1500, 2000, 2250, 3000 }) |sc| try testing.expectEqual(@as(u32, 0), try statusStaleCount(sc, true, 60));
+}
+
+test "damage: a signal set from a buffer rewritten in place is not told of a same-length change (the hazard Signal.set documents)" {
+    try testing.expect(try statusStaleCount(2250, false, 60) > 0);
+}
+
+test "damage: a label change and image frames equal a full repaint at every scale" {
+    for ([_]u32{ 1000, 1250, 1500, 1750, 2000, 2250, 2500, 3000 }) |sc| {
+        var a: Rig = undefined;
+        var b: Rig = undefined;
+        try a.initScaled(null, sc);
+        defer a.deinit();
+        try b.initScaled(null, sc);
+        defer b.deinit();
+        var t: u64 = 0;
+        _ = a.sess.frame(core.Instant.fromMicros(t));
+        _ = b.sess.frame(core.Instant.fromMicros(t));
+        for (0..40) |i| {
+            t += 1;
+            const st: Step = if (i % 2 == 0) .label_longer else .image_frame;
+            apply(&a, st, @intCast(i));
+            apply(&b, st, @intCast(i));
+            _ = a.sess.frame(core.Instant.fromMicros(t));
+            b.sess.repaintAll();
+            _ = b.sess.frame(core.Instant.fromMicros(t));
+            testing.expectEqualSlices(u32, b.sess.pixels(), a.sess.pixels()) catch |e| {
+                std.debug.print("scale {d} step {d} {s} damage {any}\n", .{ sc, i, @tagName(st), a.sess.damage() });
+                return e;
+            };
+        }
+    }
 }
 
 const all_steps = [_]Step{

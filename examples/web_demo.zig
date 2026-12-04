@@ -38,7 +38,10 @@ const App = struct {
     paused: bool = false,
     held_text: prism.TextBlock,
     held_sig: prism.Signal([]const u8),
-    held_buf: [96]u8 = undefined,
+    /// Two buffers, flipped per update: `held_sig` holds a slice of the last one written, so rewriting that buffer in place
+    /// would make `Signal.set` compare the new bytes with themselves, see no change, and never repaint a same-length line.
+    held_buf: [2][96]u8 = undefined,
+    held_bi: u1 = 0,
     pic: prism.Image,
     pixels: [img_w * img_h]u32 = undefined,
     held: [prism.Key.count]bool = @splat(false),
@@ -80,7 +83,8 @@ const menu_items = [_]prism.ContextMenuItem{
 var app: *App = undefined;
 
 fn showHeld(a: *App) void {
-    const msg = std.mem.print(&a.held_buf, "keys held: {d}  clicks: {d}  paused: {d}  slider: {d}  scroll: {d}  ctx: {d}  ctx_row: {d}", .{ a.held_n, a.clicks, @intFromBool(a.paused), a.slider_val, a.scroll_y, a.ctx_n, a.ctx_row }) catch "keys held";
+    a.held_bi ^= 1;
+    const msg = std.mem.print(&a.held_buf[a.held_bi], "keys held: {d}  clicks: {d}  paused: {d}  slider: {d}  scroll: {d}  ctx: {d}  ctx_row: {d}", .{ a.held_n, a.clicks, @intFromBool(a.paused), a.slider_val, a.scroll_y, a.ctx_n, a.ctx_row }) catch "keys held";
     a.held_sig.set(msg);
     a.held_text.control.name = msg; // the semantic face names the counters too, so a page-side reader sees them
 }
