@@ -8,6 +8,10 @@ Enix's `semantic-ui.md`. The Enix-side *adoption* of prism (DM4 M0: the `prismde
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
+## 2026-12-04
+
+- **Desktop shell: a minimized window ticks without painting, and closes** (`src/backends/desktop_shell_wgz.zig`, `src/backends/desktop_core.zig`, `src/render/pixel_session.zig`, `tools/win32_drive.zig`, `docs/desktop-host.md`). wgz f189c1b runs the tick while the window is zero-sized, so the close request reaches the session and a C caller's hook keeps running. The shell now tells the core `visible` false at zero size and true when a size returns; a hidden `DesktopApp.frame` runs only the app's tick and quit check (new `PixelSession.tickOnly`: no gate, no paint, no present, no upload), and showing again repaints all and owes a whole present. Pacing stays `poll` for a program with an `on_tick`, `idle` otherwise. Host tests: hidden ticks run but paint nothing (damage unchanged, no present), a close quits while hidden. `win32-drive --web-demo` gains a minimized-close scenario (posted `SC_MINIMIZE`, iconic, posted `WM_CLOSE`, exit 0 within 5 s while still minimized): 17 passed, 0 failed. Sabotage (the shell ignores `close_request` while the width is 0) gave the one FAIL (still running 5 s after WM_CLOSE), reverted.
+
 ## 2026-12-03
 
 - **Gate: the desktop leg compiles desktop-verify** (`build.zig`, `scripts/gate.sh`). Nothing in the build referenced `desktop_verify.zig` except the step that runs it on a Windows desktop, so a broken desktop-verify passed the gate. `zig build desktop-verify-build -Ddesktop=wgz` builds the exe without running it, and the desktop leg's Windows cross-build runs it. Sabotage (a type error in `desktop_verify.zig`): the leg's old cross-build exits 0, the new step exits 1; reverted.

@@ -287,6 +287,15 @@ pub const PixelSession = struct {
         self.force = true;
     }
 
+    /// A frame without the paint, for a host whose surface cannot be seen: the app's tick and the quit check, and nothing
+    /// is painted or gated. What the tick invalidated stays owed; `repaintAll` before the next `frame` repaints whatever the
+    /// buffer no longer holds.
+    pub fn tickOnly(self: *PixelSession, now: core.Instant) FrameResult {
+        if (self.cfg.on_tick) |tick| tick(self.cfg.tick_ctx, .{ .now = now });
+        if (self.cfg.quit_requested) |qr| if (qr.*) return .quit;
+        return .idle;
+    }
+
     /// One frame: the app's tick, the quit check, the gate, the paint. `now` is the host's monotonic
     /// frame time, handed to the tick.
     pub fn frame(self: *PixelSession, now: core.Instant) FrameResult {

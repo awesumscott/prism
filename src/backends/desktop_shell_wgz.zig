@@ -242,7 +242,7 @@ const Shell = struct {
         if (!self.handoff.leaveAsked()) {
             // The window went unasked. The session closes and stops its loop; until it has released its surface it
             // still reads the child's queue, so the objects stay. The stop is asked again each pass: a stop before
-            // `run` has claimed the loop is not remembered, and a minimized window runs no tick to see `window_gone`.
+            // `run` has claimed the loop is not remembered.
             self.window_gone.store(true, .release);
             while (!self.handoff.leaveAsked()) {
                 self.loop.requestStop();
@@ -317,10 +317,15 @@ const Shell = struct {
         std.log.err("desktop shell: {s} {s}", .{ what, msg });
     }
 
-    /// A resize to the session. A window with no area (minimized) is not a size: the session keeps its own.
+    /// A resize to the session. A window with no area (minimized) is not a size: the session keeps its own, and is told it
+    /// cannot be seen (its tick and close still run; nothing is painted or uploaded) until a size comes back.
     fn sizeApp(self: *Shell, m: input.Metrics) !void {
-        if (m.width == 0 or m.height == 0) return;
+        if (m.width == 0 or m.height == 0) {
+            try self.app.event(.{ .visible = false });
+            return;
+        }
         try self.app.event(adapt.metrics(m));
+        try self.app.event(.{ .visible = true });
     }
 
     fn fail(self: *Shell, e: anyerror) void {

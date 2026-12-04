@@ -31,7 +31,8 @@ pub const ShellEvent = union(enum) {
     wheel: struct { x: i32, y: i32, dx: i32 = 0, dy: i32 = 0, unit: prism.WheelUnit = .line },
     /// The window gained or lost the keyboard.
     focus: bool,
-    /// The window can be seen. False (minimized, hidden) means no frames until it can.
+    /// The window can be seen. False (minimized, hidden) means the app's tick still runs, but nothing is painted or
+    /// presented until it can.
     visible: bool,
     /// The surface was lost or reconfigured: the next frame presents the whole buffer without a repaint.
     expose,
@@ -279,7 +280,10 @@ pub const DesktopApp = struct {
             .wheel => |w| _ = self.session.wheelReported(w.x, w.y, w.dx, w.dy, w.unit, self.mods),
             .focus => |f| self.session.hostFocus(f),
             .visible => |v| {
-                if (v and !self.visible) self.owed = true; // what the surface holds is unknown after a hide
+                if (v and !self.visible) { // the surface is unknown after a hide, and nothing was painted into the buffer meanwhile
+                    self.owed = true;
+                    self.session.repaintAll();
+                }
                 self.visible = v;
             },
             .expose => self.owed = true,
@@ -305,10 +309,13 @@ pub const DesktopApp = struct {
 
     /// One frame at the shell's monotonic `now`: the session's frame (tick, quit check, gate, paint), then the
     /// present: the damage rect of a painted frame, the whole surface when one is owed (an expose, or the window
-    /// shown again), nothing for an idle one, and no frame at all while hidden.
+    /// shown again), nothing for an idle one, and while hidden only the app's tick and quit check.
     pub fn frame(self: *DesktopApp, now: prism.Instant) Frame {
         if (self.closing) return .quit;
-        if (!self.visible) return .idle;
+        if (!self.visible) return switch (self.session.tickOnly(now)) { // the app's tick and quit still run: no paint, no present
+            .quit => .quit,
+            else => .idle,
+        };
         var out: Frame = .idle;
         switch (self.session.frame(now)) {
             .quit => return .quit,
@@ -486,16 +493,31 @@ test "present: an expose owes the whole surface with no repaint; hidden has no f
     try testing.expectEqual(before, fx.app.session.damage()); // the session painted nothing
     try testing.expectEqual(Frame.idle, fx.app.frame(Fixture.at(2))); // owed once
     try testing.expectEqual(n + 1, fx.rec.n_present);
-    // Hidden: no tick, no present, even with a repaint due.
+    // Hidden: the tick runs, nothing is painted or presented, even with a repaint due; a close still quits.
     try fx.app.event(.{ .visible = false });
     const t = ticks;
     fx.img.control.invalidate(.visual);
     try testing.expectEqual(Frame.idle, fx.app.frame(Fixture.at(3)));
-    try testing.expectEqual(t, ticks);
+    try testing.expectEqual(t + 1, ticks);
+    try testing.expectEqual(before, fx.app.session.damage()); // nothing painted
     try testing.expectEqual(n + 1, fx.rec.n_present);
     try fx.app.event(.{ .visible = true });
     try testing.expectEqual(Frame.painted, fx.app.frame(Fixture.at(4)));
     try testing.expectEqual(PixelRect{ .w = 160, .h = 120 }, fx.rec.last());
+}
+
+test "hidden: a close request still quits, and the app's tick keeps running" {
+    var fx: Fixture = undefined;
+    try fx.setup(.{ .on_tick = onTick });
+    defer fx.deinit();
+    _ = fx.app.frame(Fixture.at(0));
+    try fx.app.event(.{ .visible = false });
+    const t = ticks;
+    _ = fx.app.frame(Fixture.at(1));
+    _ = fx.app.frame(Fixture.at(2));
+    try testing.expectEqual(t + 2, ticks);
+    try fx.app.event(.close);
+    try testing.expectEqual(Frame.quit, fx.app.frame(Fixture.at(3)));
 }
 
 test "key: a down reaches the focused control's on_key_edge and is not translated" {

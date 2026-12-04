@@ -125,6 +125,7 @@ extern "user32" fn GetWindowThreadProcessId(HWND, ?*u32) callconv(.winapi) u32;
 extern "user32" fn GetClassNameW(HWND, [*]u16, i32) callconv(.winapi) i32;
 extern "user32" fn IsWindowVisible(HWND) callconv(.winapi) BOOL;
 extern "user32" fn IsWindow(HWND) callconv(.winapi) BOOL;
+extern "user32" fn IsIconic(HWND) callconv(.winapi) BOOL;
 extern "user32" fn GetParent(HWND) callconv(.winapi) ?HWND;
 extern "user32" fn GetDlgCtrlID(HWND) callconv(.winapi) i32;
 extern "user32" fn GetWindowRect(HWND, *RECT) callconv(.winapi) BOOL;
@@ -143,6 +144,8 @@ extern "gdi32" fn DeleteDC(HDC) callconv(.winapi) BOOL;
 extern "gdi32" fn GetDIBits(HDC, *anyopaque, u32, u32, ?*anyopaque, *BITMAPINFOHEADER, u32) callconv(.winapi) i32;
 
 const WM_CLOSE: u32 = 0x0010;
+const WM_SYSCOMMAND: u32 = 0x0112;
+const SC_MINIMIZE: usize = 0xF020;
 const WM_GETTEXT: u32 = 0x000D;
 const WM_GETTEXTLENGTH: u32 = 0x000E;
 const WM_NOTIFY: u32 = 0x004E;
@@ -1037,6 +1040,35 @@ fn driveWebDemo(alloc: Allocator, exe: []const u8, dir: []const u8) void {
     } else check(false, "web_demo window: still running 10 s after WM_CLOSE", .{});
 }
 
+/// A minimized window is closed from the taskbar: the close request must reach the session while the surface is zero-sized
+/// (wgz f189c1b ticks a zero-sized window), so `run` returns and the process exits 0 without a restore.
+fn driveWebDemoMinimizedClose(alloc: Allocator, exe: []const u8) void {
+    var p = launch(alloc, "web_demo", exe, "--mode window", null) orelse return;
+    defer p.kill();
+    const host = waitAnyWindow(alloc, &p, 30000) orelse {
+        return check(false, "web_demo minimized close: no visible window within 30 s (process exit {?d})", .{p.exitCode()});
+    };
+    Sleep(1500);
+    _ = PostMessageW(host, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+    var iconic = false;
+    {
+        const end = GetTickCount64() + 5000;
+        while (GetTickCount64() < end and !iconic) {
+            iconic = IsIconic(host) != 0;
+            if (!iconic) Sleep(50);
+        }
+    }
+    check(iconic, "web_demo minimized close: a posted SC_MINIMIZE leaves the window iconic", .{});
+    Sleep(1000); // the zero-sized metrics reach the session and a few ticks run
+    check(p.exitCode() == null, "web_demo minimized close: still alive while minimized", .{});
+    _ = PostMessageW(host, WM_CLOSE, 0, 0);
+    const wait_end = GetTickCount64() + 5000;
+    while (p.exitCode() == null and GetTickCount64() < wait_end) Sleep(50);
+    if (p.exitCode()) |code| {
+        check(code == 0, "web_demo minimized close: exits {d} within 5 s of a posted WM_CLOSE while still minimized (0 expected)", .{code});
+    } else check(false, "web_demo minimized close: still running 5 s after WM_CLOSE while minimized", .{});
+}
+
 // ── win ─────────────────────────────────────────────────────────────────────────────────────────────
 
 const usage =
@@ -1081,7 +1113,10 @@ pub fn main(init: std.process.Init) !u8 {
             driveTrkGui(alloc, exe, trk_args, trk_cwd, dir.?);
         } else skip("trk-gui item 19: no --trk-gui given", .{});
     }
-    if (web_demo) |exe| driveWebDemo(alloc, exe, dir.?);
+    if (web_demo) |exe| {
+        driveWebDemo(alloc, exe, dir.?);
+        driveWebDemoMinimizedClose(alloc, exe);
+    }
 
     out("win32-drive: {d} passed, {d} failed, {d} skipped\n", .{ n_pass, n_fail, n_skip });
     return if (n_fail == 0) 0 else 1;

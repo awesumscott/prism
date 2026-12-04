@@ -77,8 +77,13 @@ called `runApp`.**
    reconfigured or lost surface), answers `render`; `quit` stops the loop; otherwise the answer is `poll` at
    the display's refresh interval (`Metrics.refresh_ns`, set as `Tick.poll_ns`) when the program has an `on_tick`
    (60 Hz when unknown) and `idle` when it has none, which sleeps until the queue wakes it. A painting program is paced by the vsync of its presents.
-   A minimized window has no size, and wgz runs no tick for it: there is no frame opportunity, as in a hidden
-   tab.
+   A minimized window has no size. wgz still runs the tick for it (its `width` is 0, `forced` false, nothing is
+   acquired or presented, whatever the answer), paced by the `poll` answer or woken by input and a resize. The shell
+   tells the core the window cannot be seen (`visible` false) and a size back (`visible` true, a whole present owed
+   and a full repaint), so a minimized window paints nothing, uploads nothing and presents nothing, while the app's
+   `on_tick` (and so a C caller's per-tick hook and its timers) and the close request are still honoured: closing a
+   minimized window from the taskbar ends `run` without a restore. The answer is `poll` when the program has an
+   `on_tick`, `idle` otherwise.
 
 5. **Present by damage, composed on the GPU.** The shell keeps one texture the size of the surface, in the
    surface's format (`bgra8_unorm` or its sRGB twin, the bytes the session's words are). A painted frame uploads `damage()` into it from the session's buffer in place (the buffer's row
@@ -182,7 +187,7 @@ refresh or wheel setting yet, so 60 Hz and three lines) and *a macOS window with
 **What each tier can prove.**
 - *Host tests, core against a recording fake `Shell`* (every platform, no dependency). A first frame presents
   the whole surface and an idle one presents nothing; an Image-only frame presents its damage rect; an owed
-  frame presents the whole surface with no repaint, and a hidden window has no frames. A key reaches `on_key_edge`. With a TextInput focused a text commit
+  frame presents the whole surface with no repaint, and a hidden window runs the app's tick and nothing else (no paint, no present). A key reaches `on_key_edge`. With a TextInput focused a text commit
   inserts once and the same key's `down` is not translated; with a Button focused it is, from the reported
   character, and from the US legend when none is reported. `setTextInput` gets the caret rect while a text
   control is focused and null otherwise. A resize at scale 2000 doubles the cell size. A close request makes
