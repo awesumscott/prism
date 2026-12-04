@@ -97,6 +97,25 @@ pub fn run(alloc: std.mem.Allocator, root: *prism.Control, cfg: core.Config, opt
     return shell.runAll();
 }
 
+/// Takes every event the loop has queued, reporting each frame or device error; true when there was one. The shell
+/// drains each tick: the loop's event queue is bounded (256) and every reconfigure adds one, so a queue left until
+/// `run` ends fills during a drag-resize and drops the errors that come after.
+fn drainLoopEvents(loop: *fl.FrameLoop, comptime report: fn (what: []const u8, msg: []const u8) void) bool {
+    var failed = false;
+    while (loop.pollEvent()) |ev| switch (ev) {
+        .frame_error => |m| {
+            report("frame error", m);
+            failed = true;
+        },
+        .gpu_error => {
+            report("gpu error", ev.gpuMessage());
+            failed = true;
+        },
+        else => {},
+    };
+    return failed;
+}
+
 /// Where the window thread and the session thread meet, so neither touches the other's objects once they are gone. The
 /// window thread publishes its windows (`up`) or its failure (`fail`); the session, once its surface is released, asks
 /// it to leave (`release`), waking it only if it published windows; the window thread destroys them only after
@@ -171,6 +190,8 @@ const Shell = struct {
     scratch: []u32 = &.{},
     stats: Stats = .{},
     err: ?anyerror = null,
+    /// The loop reported a frame or device error (each logged); `run` returns `FrameFailed` at the end.
+    frame_failed: bool = false,
     /// The loop's frame and the session's size disagreed (a resize between the two): ask for another frame.
     skewed: bool = false,
 
@@ -287,20 +308,13 @@ const Shell = struct {
 
         self.loop.run() catch |e| return e;
         self.loop.deinit();
-        var failed = false;
-        while (self.loop.pollEvent()) |ev| switch (ev) {
-            .frame_error => |m| {
-                std.log.err("desktop shell: frame error {s}", .{m});
-                failed = true;
-            },
-            .gpu_error => {
-                std.log.err("desktop shell: gpu error {s}", .{ev.gpuMessage()});
-                failed = true;
-            },
-            else => {},
-        };
+        if (drainLoopEvents(&self.loop, logLoopError)) self.frame_failed = true;
         if (self.err) |e| return e;
-        if (failed) return error.FrameFailed;
+        if (self.frame_failed) return error.FrameFailed;
+    }
+
+    fn logLoopError(what: []const u8, msg: []const u8) void {
+        std.log.err("desktop shell: {s} {s}", .{ what, msg });
     }
 
     /// A resize to the session. A window with no area (minimized) is not a size: the session keeps its own.
@@ -335,6 +349,7 @@ const Shell = struct {
             .preedit => {}, // composition stays in the platform's own window
         };
         if (self.window_gone.load(.acquire)) self.app.event(.close) catch |e| self.fail(e);
+        if (drainLoopEvents(&self.loop, logLoopError)) self.frame_failed = true;
         if (self.skewed) {
             self.skewed = false;
             self.loop.invalidate();
@@ -489,4 +504,31 @@ test "Handoff: the window's objects outlive the session's wake" {
     try std.testing.expectEqual(@as(u32, 1), p.wakes);
     try std.testing.expectEqual(@as(u32, 0), p.late);
     try std.testing.expect(p.destroyed.load(.acquire));
+}
+
+fn ignoreLoopError(_: []const u8, _: []const u8) void {}
+
+/// Hundreds of reconfigures (a drag-resize), then a frame error, the queue drained every `drain_every` events (as the
+/// shell's ticks do) or, when null, only at the end.
+fn resizeStormThenError(loop: *fl.FrameLoop, drain_every: ?u32) bool {
+    var failed = false;
+    var i: u32 = 0;
+    while (i < 600) : (i += 1) {
+        _ = loop.mailbox.emit(.{ .reconfigured = .{ .width = i + 1, .height = 1, .reason = .resize } });
+        if (drain_every) |n| {
+            if (i % n == 0 and drainLoopEvents(loop, ignoreLoopError)) failed = true;
+        }
+    }
+    _ = loop.mailbox.emit(.{ .frame_error = "CreateFailed" });
+    return drainLoopEvents(loop, ignoreLoopError) or failed;
+}
+
+test "drainLoopEvents: drained each tick, an error after a resize storm is still seen" {
+    var loop: fl.FrameLoop = .{};
+    try std.testing.expect(resizeStormThenError(&loop, 16));
+}
+
+test "drainLoopEvents: drained only when run ends, the full queue drops the error (why the shell drains each tick)" {
+    var loop: fl.FrameLoop = .{};
+    try std.testing.expect(!resizeStormThenError(&loop, null));
 }
