@@ -179,6 +179,8 @@ platform or setting here with no prism change beyond the build's target check.
       Linux and CJK input through an input method does not work until it lands.
     - *Refresh and wheel.* wgz has no RANDR client (01M8YVCS4), so `Metrics.refresh_ns` is 0 and the shell keeps its 16.67 ms
       default; the wheel settings are 3 lines and 3 characters a notch, as on the web.
+    - *Minimized.* An iconified X window keeps its size and wgz.linux reports no unmap, so item 4's zero-size path never runs
+      on X11: a minimized window goes on painting, uploading and presenting as a shown one, until wgz says it cannot be seen.
     - *Windows of its own.* Nothing here assumes a window manager: under Xvfb there is none, the keyboard focus is set by hand
       (the verify does), and the window sits at the root's origin.
     - *Wayland* is wgz W1 to W4; `Backend.wayland` is `NoDisplay` there until then, so a Wayland-only session without XWayland
