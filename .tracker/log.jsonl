@@ -536,3 +536,4 @@
 {"op":"add","id":"01M8ZX7PSV6Q5AARPRTAW6WC6P","title":"desktop shell: a minimized window ticks (wgz f189c1b) but paints nothing; a taskbar close ends run","body":"Landed 3e7b2de: hidden DesktopApp runs PixelSession.tickOnly (app on_tick + quit check), no paint/upload; shown again repaints whole. Drive 17/17 (orchestrator rerun on main), sabotage (close ignored at width 0) red 16/1.","tags":["prism"],"short":"01M8ZX7PS","ts":1796367178555}
 {"op":"in","task":"01M8ZX7PSV6Q5AARPRTAW6WC6P","arc":"01M8QSBE9QRXHCER7K0S5Y53N0","seq":0,"ts":1796367178560}
 {"op":"setState","id":"01M8ZX7PSV6Q5AARPRTAW6WC6P","state":"done","ts":1796367178572}
+{"op":"setState","id":"01M8ZKGWNK0AKJR24K3XPG64R1","state":"open","ts":1796419406065}
