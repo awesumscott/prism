@@ -405,7 +405,28 @@ const X11 = struct {
     extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
 
     const no_auth = "/nonexistent/Xauthority";
-    const lvp_icd = "/usr/share/vulkan/icd.d/lvp_icd.json";
+    /// Where a distribution puts Vulkan ICD manifests; lavapipe's is `lvp_icd.json` on Debian and `lvp_icd.x86_64.json` on
+    /// Fedora and Arch, so it is found by `lvp_icd*.json`, not by one name.
+    const icd_dirs = [_][]const u8{ "/usr/share/vulkan/icd.d", "/etc/vulkan/icd.d" };
+    var icd_buf: [std.fs.max_path_bytes]u8 = undefined;
+
+    fn isLavapipeManifest(name: []const u8) bool {
+        return std.mem.startsWith(u8, name, "lvp_icd") and std.mem.endsWith(u8, name, ".json");
+    }
+
+    /// The first `lvp_icd*.json` in `dirs` (in order), as a path in `out`; null when none is there.
+    fn findLavapipe(io: std.Io, dirs: []const []const u8, out: []u8) ?[:0]const u8 {
+        for (dirs) |dir_path| {
+            var dir = std.Io.Dir.openDirAbsolute(io, dir_path, .{ .iterate = true }) catch continue;
+            defer dir.close(io);
+            var it = dir.iterate();
+            while (it.next(io) catch null) |entry| {
+                if (!isLavapipeManifest(entry.name)) continue;
+                return std.fmt.bufPrintSentinel(out, "{s}/{s}", .{ dir_path, entry.name }, 0) catch continue;
+            }
+        }
+        return null;
+    }
 
     var server: std.process.Child = undefined;
     var serving = false;
@@ -468,8 +489,10 @@ const X11 = struct {
         _ = setenv("XAUTHORITY", no_auth, 1); // the server takes any client; a cookie file of the desktop's would be the wrong one
         // No GPU in a headless run: lavapipe presents to any X server. A caller's own choice is left alone.
         if (std.c.getenv("VK_ICD_FILENAMES") == null and std.c.getenv("VK_DRIVER_FILES") == null) {
-            _ = setenv("VK_ICD_FILENAMES", lvp_icd, 1);
-            _ = setenv("VK_DRIVER_FILES", lvp_icd, 1);
+            if (findLavapipe(io, &icd_dirs, &icd_buf)) |icd| {
+                _ = setenv("VK_ICD_FILENAMES", icd.ptr, 1);
+                _ = setenv("VK_DRIVER_FILES", icd.ptr, 1);
+            }
         }
         poke = try Conn.connect(std.testing.allocator, .{ .display = display, .authority_file = no_auth });
         connected = true;
@@ -649,6 +672,22 @@ test "the wgz shell: input, present by damage, capture equals pixels(), close, o
     if (foreign_callbacks != 0) std.debug.print("desktop-verify FAILED: {d} of {d} callbacks ran on a thread other than the one that called run\n", .{ foreign_callbacks, callbacks });
     try std.testing.expectEqual(@as(u32, 0), foreign_callbacks);
     std.debug.print("desktop-verify: PASS ({d} callbacks, all on the calling thread)\n", .{callbacks});
+}
+
+test "the wgz shell (Linux): lavapipe's ICD is found by lvp_icd*.json, whatever the distribution calls it" {
+    if (comptime is_windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "lvp_icd.x86_64.json", .data = "{}" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "other_icd.json", .data = "{}" });
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir_path = dir_buf[0..try tmp.dir.realPath(io, &dir_buf)];
+    var out: [std.fs.max_path_bytes]u8 = undefined;
+    const missing = "/nonexistent/icd.d";
+    const found = X11.findLavapipe(io, &.{ missing, dir_path }, &out) orelse return error.TestUnexpectedResult;
+    try std.testing.expect(std.mem.endsWith(u8, found, "/lvp_icd.x86_64.json"));
+    try std.testing.expect(X11.findLavapipe(io, &.{missing}, &out) == null);
 }
 
 test "the wgz shell (Linux): no DISPLAY, or a display with no server, is NoWindowSystem" {

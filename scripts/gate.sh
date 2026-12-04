@@ -95,13 +95,19 @@ if [ -d "$ROOT/../wgz" ]; then
     # (on PATH, or WGZ_XVFB) and a Vulkan driver (lavapipe's ICD file, or VK_ICD_FILENAMES / VK_DRIVER_FILES); without them it is
     # a SKIP line, not a failure.
     vrc=0
+    has_lvp_icd() {
+        for f in /usr/share/vulkan/icd.d/lvp_icd*.json /etc/vulkan/icd.d/lvp_icd*.json; do
+            [ -f "$f" ] && return 0
+        done
+        return 1
+    }
     xvfb=${WGZ_XVFB:-Xvfb}
     if [ "$(uname -s)" != Linux ]; then
         echo "SKIP gate desktop-x11: not a Linux host (zig build desktop-verify-x11 -Ddesktop=wgz not run)"
     elif ! command -v "$xvfb" >/dev/null 2>&1; then
         echo "SKIP gate desktop-x11: no Xvfb on PATH or in WGZ_XVFB (zig build desktop-verify-x11 -Ddesktop=wgz not run)"
-    elif [ -z "${VK_ICD_FILENAMES:-}${VK_DRIVER_FILES:-}" ] && [ ! -f /usr/share/vulkan/icd.d/lvp_icd.json ]; then
-        echo "SKIP gate desktop-x11: no Vulkan driver (no lavapipe lvp_icd.json, no VK_ICD_FILENAMES or VK_DRIVER_FILES; zig build desktop-verify-x11 -Ddesktop=wgz not run)"
+    elif [ -z "${VK_ICD_FILENAMES:-}${VK_DRIVER_FILES:-}" ] && ! has_lvp_icd; then
+        echo "SKIP gate desktop-x11: no Vulkan driver (no lavapipe lvp_icd*.json in /usr/share/vulkan/icd.d or /etc/vulkan/icd.d, no VK_ICD_FILENAMES or VK_DRIVER_FILES; zig build desktop-verify-x11 -Ddesktop=wgz not run)"
     else
         "$ZIG" build desktop-verify-x11 -Ddesktop=wgz >"$LOGDIR/desktop-x11.log" 2>&1
         vrc=$?
