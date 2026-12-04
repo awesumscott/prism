@@ -1,6 +1,6 @@
 # prism desktop window host — a pixel window over a wgz shell
 
-`[candidate]` — promotes to `[built]` when `web_demo` runs in a desktop window on Windows through the wgz shell. The core (`backends/desktop_core.zig`, 01M8XMCPK) is built and host-tested, the build wiring (`-Ddesktop=wgz`, the lazy `deps/wgz` shim naming `../wgz`, `prism_desktop`) is in, and so are the wgz adapters (`backends/desktop_wgz.zig`, 01M8XMCPM: keys, mods, pointer, wheel, metrics) and the shell (`backends/desktop_shell_wgz.zig`, 01M8XMCPMV: `run`, proved on Windows by `zig build desktop-verify -Ddesktop=wgz`). What is not: the entry (`Options.window_sink`, the `.window` arm of `runApp`, `prism_tree_run`, `web_demo --mode window`).
+`[candidate]` — promotes to `[built]` when `web_demo` has run in a desktop window on Windows (done, below) and the hands-on list under "What each tier can prove" is recorded seen or not seen by a person (not done). Everything else is built: the core (`backends/desktop_core.zig`, 01M8XMCPK, host-tested), the build wiring (`-Ddesktop=wgz`, the lazy `deps/wgz` shim naming `../wgz`, `prism_desktop`), the wgz adapters (`backends/desktop_wgz.zig`, 01M8XMCPM), the shell (`backends/desktop_shell_wgz.zig`, 01M8XMCPMV, proved on Windows by `zig build desktop-verify -Ddesktop=wgz`) and the entry (01M8XMCPN: `Options.window_sink`, the `.window` arm of `runApp` and of `prism_tree_run`, `web_demo --mode window`; `PRISM_ABI_MINOR` 10, `c-abi.md` 9i).
 A Projection 2 pixel host over `PixelSession` (`rendering-projections.md` "Pixel hosts"), not native widgets
 (Projection 3, §3 there). The shell was ruled 2026-12-01 (01M8QSBZJ): wgz, the ecosystem's GPU and
 platform-window layer, and no per-OS window code in prism. Windows first; Linux and macOS follow wgz's windows.
@@ -205,10 +205,24 @@ refresh or wheel setting yet, so 60 Hz and three lines) and *a macOS window with
   (the capture differs in the changed control's pixels, and the upload count is wrong); run the session on the window
   thread (callbacks are counted on a foreign thread).
 - *The default build.* With `-Ddesktop` unset the module graph is unchanged, `.window` prints the summary, and
-  the build succeeds with no wgz checkout beside it. `scripts/package-check.sh` (a gate leg) fetches the working
+  the build succeeds with no wgz checkout beside it (host tests in `run_app.zig`: a named sink never opens a window,
+  a null one is the summary, or `error.NoWindowSystem` where the option is set on a target wgz has no window for;
+  and `cabi_test.zig`: `prism_tree_run` refuses `PRISM_MODE_WINDOW` without the host). `scripts/package-check.sh` (a gate leg) fetches the working
   tree by URL into a throwaway consumer and builds both consumer shapes: the dependency's own `prism` and
   `prism_app` modules, and `run_app.zig` rooted in the consumer's own freestanding module.
-- *Hands-on, each recorded seen or not seen.* A CJK IME: the candidate window sits at the caret, only the
+- *`web_demo --mode window` on Windows, from WSL* (`scripts/desktop-drive.sh`: `prism-web_demo.exe`, built with
+  `-Ddesktop=wgz` for x86_64-windows-gnu, driven by `win32-drive --web-demo`; posted messages only, `PrintWindow`
+  captures, not a gate leg). **Run 2026-12-03 on Windows, Intel Arc (D3D12), 225% display scale: 14 passed, 0 failed.**
+  The window opened at 1080x432 client pixels (60x24 cells at the bitmap face's integer scale 2, in a 2.25-scaled
+  window); its capture held 64+ distinct colours and showed the TextInput, "Click me", "Pause", the status line, the
+  plasma picture, the Slider and the first ScrollViewer row (the 60x24 cell grid is smaller than the demo's content, so
+  the table is below the fold); the picture changed between captures 400 ms apart (19200 pixels); a posted click on
+  the TextInput and two posted `WM_CHAR`s ("hi") changed its row (368 pixels); a posted click on Pause made two captures
+  500 ms apart identical (0 pixels), where without the click they differed by 19200; a posted `WM_CLOSE` to the host
+  window ended the process with exit code 0. Sabotages, each reverted: no Pause click (the identical-captures check
+  failed, 19200 pixels differ), no `WM_CHAR`s (the typed-row check failed, 0 pixels), no `WM_CLOSE` (still running after
+  10 s). Not covered by it: key edges and the IME (desktop-verify's), scroll, a second monitor, the hands-on list.
+- *Hands-on, each recorded seen or not seen.* **None recorded yet; a person does these (01M8QSBEB).** A CJK IME: the candidate window sits at the caret, only the
   commit inserts, and whether the preedit string is visible anywhere. A second monitor at another scale. Held
   keys across alt-tab return to none. A Slider dragged outside the window keeps following. A touchpad scroll
   is smooth and a wheel notch is the system's lines per notch. A drag-resize keeps animating. On Linux and macOS, when wgz has

@@ -8,11 +8,11 @@ mash-up, but the semantic face is first-class and the actions are capabilities.
 
 Design + rationale: Enix's `semantic-ui.md` + `docs/` (the projection + Views notes;
 `c-abi.md` — the C ABI + C# bindings, contract in `include/prism_c.h`; `pointer-model.md`,
-`desktop-host.md` — designed, not built; `accessibility-web.md` — built, awaiting a screen-reader pass); backlog
+`desktop-host.md` — the desktop window host, built, awaiting its hands-on list; `accessibility-web.md` — built, awaiting a screen-reader pass); backlog
 in `TODO.md`. A standalone library; Enix consumes it as a `build.zig.zon` dependency, the GUI +
 automation-tree foundation of its display server. Its gate is `scripts/gate.sh` (host tests, the
 x86_64-windows-gnu cross-build, the wasm32 library check, the browser host build and its Node harness, the
-desktop host's wgz adapters when `../wgz` exists, prism fetched by URL and built as its consumers do, the doc
+desktop host (the wgz adapters and shell, and the Windows cross-build with it) when `../wgz` exists, prism fetched by URL and built as its consumers do, the doc
 cites, `zig fmt`).
 
 ## Source layout
@@ -49,8 +49,9 @@ backends/     terminal — the `prism_terminal` runtime (Terminal dispatcher + t
                 `examples/web/index.html` the example page, `tools/web-harness.mjs` the Node harness
                 (`zig build web-test`)
               desktop — `desktop_core.zig`, the desktop window host's core: `DesktopApp` over a `PixelSession`
-                behind a `Shell` (present, text input), host-tested with no dependency; the wgz shell is
-                not built yet (`docs/desktop-host.md`)
+                behind a `Shell` (present, text input), host-tested with no dependency; `desktop_wgz.zig` and
+                `desktop_shell_wgz.zig` are the wgz adapters and shell, built only under `-Ddesktop=wgz`
+                (`docs/desktop-host.md`)
 cabi/         the C ABI (`prism_c` module → libprism_c.so / prism_c.dll, the `cabi` build step): every
                 function in `include/prism_c.h` — 56 controls in `spec.zig`'s table (TextBlock/Button/
                 Checkbox/StackPanel/Border frozen from slice 1, 31 more class-A generated, 7 class-C
@@ -81,6 +82,14 @@ Builds for Linux, macOS, and Windows from one tree — the library is platform-f
 cross-compiles, e.g. `zig build -Dtarget=x86_64-windows-gnu`. The library module alone also builds
 for `wasm32-freestanding` (`zig build check-wasm32`). `zig build -Dtarget=wasm32-wasi` builds the headless examples only: `prism_terminal` `@compileError`s on wasm (no TTY; drive the Scheduler from the `prism` module, as `examples/cell_gallery.zig` does), so the terminal/`prism_app` examples and `prism_c` (needs libc) are skipped there. The browser host is its own build: `zig build web` (also part of the default install) builds `web_demo` for wasm32-freestanding and wasm32-wasi (reactor) into `zig-out/web/`, and `zig build check-web` adds the `prism_web` compile-fail probes; `runApp` on wasm defaults to `.window` and registers the session with the page. Enix presents via the display server
 (future) or the VGA text-mode core (`render/vga_text.zig`, host-tested).
+
+*Desktop window.* `.window` on a hosted OS is a real pixel window when the build asks for it: `zig build -Ddesktop=wgz`
+(Windows today; needs the sibling `../wgz` checkout, which a build without the option never resolves; `-Dgpu-impl` is passed
+through to wgz). `runApp` and `prism_tree_run` then open the window for `Mode.window` when `Options.window_sink` is null (the
+default), on the thread that called them, with every callback on that thread. A named sink (`.summary`, `.ppm`, `.pixel`) is
+still render-to-buffer, and a build without the option prints the summary as before (`prism_tree_run` answers
+`PRISM_ERR_UNSUPPORTED`). Try it: `zig build run-web_demo -Ddesktop=wgz -- --mode window`; `sh scripts/desktop-drive.sh` drives it
+on the Windows desktop from WSL. Clipboard is `.unsupported` in this host. See `docs/desktop-host.md`.
 
 The `-Dlive` demo is **confirmed running on Linux, macOS, and Windows** (2026-06-19; Windows in both
 `cmd` and PowerShell) — focus/arrows/activation and terminal-resize reflow all working.
@@ -186,6 +195,7 @@ zig build web-test       # Node harness (tools/web-harness.mjs) asserting on bot
                          #   in the browser: serve the repo root (python3 -m http.server) and open /examples/web/
 sh scripts/web-shot.sh   # after `zig build web`: headless Chromium screenshot check of that page (not a gate leg)
 sh scripts/win32-drive.sh   # from WSL: build the win32 gallery exes + tools/win32_drive.zig, drive them on the Windows desktop, save a PNG per page (not a gate leg)
+sh scripts/desktop-drive.sh   # from WSL: build web_demo with -Ddesktop=wgz, run `--mode window` on the Windows desktop with posted messages and PrintWindow captures, close it with WM_CLOSE (not a gate leg)
 sh scripts/conpty-check.sh   # from WSL: run the C# sample's --mode terminal on a real Windows pseudo console (tools/conpty_run.zig), assert the VT stream and input (not a gate leg)
 node scripts/web-check.cjs   # after `zig build web`: Playwright input and display checks on Chromium, Firefox, WebKit (not a gate leg;
                          #   playwright-core from ../wgz's tools/browser-smoke, see the script's header)

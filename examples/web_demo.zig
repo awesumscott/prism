@@ -13,6 +13,8 @@
 //!
 //!   zig build run-web_demo -- --mode terminal   # the tree in a TTY (no key edges there: the count stays 0)
 //!   zig build run-web_demo -- --mode semantic   # the agent projection to stderr
+//!   zig build run-web_demo -Ddesktop=wgz -- --mode window   # a desktop window over wgz (docs/desktop-host.md); without
+//!                                                            # the option, `--mode window` prints a one-line summary
 
 const std = @import("std");
 const builtin = @import("builtin");

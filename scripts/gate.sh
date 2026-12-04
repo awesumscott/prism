@@ -2,7 +2,7 @@
 # gate.sh -- prism's gate: the host unit tests (cabi-check included), the x86_64-windows-gnu cross-build, the
 # wasm32-freestanding library check, the browser host build (web_demo for both wasm targets + the prism_web
 # compile-fail probes), the browser host's page half (the Node harness over both built wasm tags; needs `node`), the desktop host's wgz adapters
-# (`zig build test -Ddesktop=wgz`; SKIP when ../wgz does not exist), prism fetched by URL and built as its consumers do,
+# (`zig build test -Ddesktop=wgz` and its x86_64-windows-gnu cross-build; SKIP when ../wgz does not exist), prism fetched by URL and built as its consumers do,
 # the doc citation check and a zig fmt --check over the formatted tree, each leg a PASS/FAIL line; exit 0 only when every leg passes.
 # Caches are Zig's defaults unless ZIG_LOCAL_CACHE_DIR / ZIG_GLOBAL_CACHE_DIR are set by the caller.
 set -u
@@ -85,12 +85,15 @@ if [ -d "$ROOT/../wgz" ]; then
     count=$(grep -Eo '[0-9]+/[0-9]+ tests passed' "$LOGDIR/desktop.log" | tail -n 1)
     passed=${count%%/*}
     total=$(echo "$count" | sed -E 's|[0-9]+/([0-9]+) .*|\1|')
-    if [ "$rc" -eq 0 ] && [ -n "$count" ] && [ "$passed" = "$total" ] && [ "$passed" -gt 0 ]; then
-        echo "PASS gate desktop: $count (zig build test -Ddesktop=wgz, the wgz adapters included)"
+    # The same option cross-built for Windows: the shell and the entry compile where the window is (not run: it needs a desktop).
+    "$ZIG" build -Dtarget=x86_64-windows-gnu -Ddesktop=wgz -p "$LOGDIR/desktop-win" >"$LOGDIR/desktop-cross.log" 2>&1
+    xrc=$?
+    if [ "$rc" -eq 0 ] && [ "$xrc" -eq 0 ] && [ -n "$count" ] && [ "$passed" = "$total" ] && [ "$passed" -gt 0 ]; then
+        echo "PASS gate desktop: $count (zig build test -Ddesktop=wgz, the wgz adapters and shell included; x86_64-windows-gnu cross-build with the host clean)"
         pass=$((pass + 1))
     else
-        echo "FAIL gate desktop: zig build test -Ddesktop=wgz exit $rc, count ${count:-none}"
-        cat "$LOGDIR/desktop.log"
+        echo "FAIL gate desktop: zig build test -Ddesktop=wgz exit $rc, count ${count:-none}, windows cross-build exit $xrc"
+        cat "$LOGDIR/desktop.log" "$LOGDIR/desktop-cross.log"
         fail=$((fail + 1))
     fi
 else

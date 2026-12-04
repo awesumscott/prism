@@ -168,6 +168,7 @@ pub fn build(b: *std.Build) !void {
         app_imports,
         &.{.{ .name = "prism_build_options", .module = build_options }},
         if (desktop_wgz) &.{.{ .name = "prism_desktop", .module = prism_desktop }} else &.{},
+        if (desktop_shell_mod) |m| &.{.{ .name = "desktop_shell", .module = m }} else &.{},
     }) catch @panic("OOM");
     const prism_app = b.addModule("prism_app", .{
         .root_source_file = b.path("src/backends/run_app.zig"),

@@ -290,7 +290,12 @@ uint32_t prism_abi_version(void);
                                 depth) -- and TreeView's depth parse tightened to the strict §3a rule (a
                                 behavior change a caller could observe): one bump, both changes (01M28J4MT,
                                 01M28K41M). */
-#define PRISM_ABI_MINOR 9u  /* major 4: (9, this bump) a BEHAVIOR change, no new symbol -- prism_tree_key routes an arrow
+#define PRISM_ABI_MINOR 10u /* major 4: (10, this bump) a BEHAVIOR change, no new symbol -- prism_tree_run with PRISM_MODE_WINDOW
+                                opens the desktop window (c-abi.md §9i) in a library built with the desktop host
+                                (-Ddesktop=wgz, Windows today); every other build answers PRISM_ERR_UNSUPPORTED for it,
+                                as before. A caller that treated the answer as "this library has no window" can read
+                                the capability off it. An ABI-4.9 caller links and runs unchanged.
+                                (9) a BEHAVIOR change, no new symbol -- prism_tree_key routes an arrow
                                 through FocusRing.handleArrow: offered to the focused control's on_key (its answer
                                 is the claim), kept by a text control (Left/Right; Up/Down when multi-line), else it
                                 moves focus; consumed = 1 for each of those. It answered 0 for an arrow no control
@@ -1146,7 +1151,7 @@ int32_t prism_image_clear_pixels(PrismControl* img);
  * quit_keys_len@24 title_ptr@32 title_len@40 on_tick@48 tick_user@56, sizeof 64. */
 typedef struct PrismRunOptions {
     uint32_t        struct_size;  /* = sizeof(PrismRunOptions) */
-    uint8_t         mode;         /* enum prism_run_mode; TERMINAL + NATIVE in slice 1, others PRISM_ERR_UNSUPPORTED */
+    uint8_t         mode;         /* enum prism_run_mode; TERMINAL, NATIVE (Windows), WINDOW (a desktop-host build); SEMANTIC and any mode this library lacks are PRISM_ERR_UNSUPPORTED */
     uint8_t         _pad0;
     uint16_t        width;        /* non-terminal modes: the cell grid / initial window size */
     uint16_t        height;
@@ -1157,15 +1162,16 @@ typedef struct PrismRunOptions {
                                      of the Ctrl-C/`q` default), distinct from NULL. A lone Escape quits in every mode
                                      unless the focused control claims it. */
     size_t          quit_keys_len;
-    const uint8_t*  title_ptr;    /* native mode window title */
+    const uint8_t*  title_ptr;    /* native and window mode: the window title */
     size_t          title_len;
     prism_tick_fn   on_tick;      /* per-iteration hook (may be NULL); fires on the run thread */
     void*           tick_user;
 } PrismRunOptions;
 /* Blocks until the program quits (terminal: a quit key / unclaimed Esc / prism_tree_request_quit; native:
- * window closed / prism_tree_request_quit). Uses the focus order from prism_tree_set_focus. PRISM_ERR_STATE
+ * window closed / prism_tree_request_quit; window: the same, a pixel window over the cell grid, width x height
+ * cells at the face's cell size). Uses the focus order from prism_tree_set_focus. PRISM_ERR_STATE
  * if re-entered while running. PRISM_ERR_UNSUPPORTED for a recognized-but-unavailable mode (native on a
- * non-Windows build). */
+ * non-Windows build; window in a library built without the desktop host). */
 int32_t prism_tree_run(PrismTree* t, PrismControl* root, const PrismRunOptions* opts);
 /* Ask a running loop to end after the current iteration (terminal: a flag the loop checks each pass;
  * native: Window.close). Callable from a callback. PRISM_ERR_STATE if not running. */

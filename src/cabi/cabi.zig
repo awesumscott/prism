@@ -69,7 +69,10 @@ pub const PRISM_ABI_MAJOR: u32 = 4; // 01M28J533: `prism_tableview_new` gains a 
 // rule ("major bumps on an incompatible change; minor on an additive one" -- prism_c.h).
 // `include/prism_c.h` states these two numbers too; cabi_test.zig fails the build when they disagree
 // (01M28T85G BUG 8 — the header once said minor 0 while this said 1).
-pub const PRISM_ABI_MINOR: u32 = 9; // major 4, minor 9 (01M8Y1HC6): a BEHAVIOR change, no new symbol -- `prism_tree_key` routes an
+pub const PRISM_ABI_MINOR: u32 = 10; // major 4, minor 10 (01M8XMCPN): a BEHAVIOR change, no new symbol -- `prism_tree_run` with
+// `PRISM_MODE_WINDOW` opens the desktop window in a library built with `-Ddesktop=wgz` (docs/desktop-host.md; c-abi.md §9i);
+// every other build still answers PRISM_ERR_UNSUPPORTED for it.
+// (previous: major 4, minor 9 (01M8Y1HC6): a BEHAVIOR change, no new symbol -- `prism_tree_key` routes an
 // arrow through `FocusRing.handleArrow` (the control's `on_key` is the claim, a text caret keeps its edge, else the
 // ring moves; consumed 1 for each) and `prism_tree_run` passes `raw_arrows` to the loop ("an arrow never moves focus")
 // instead of a hook that offered the arrow to the control (c-abi.md §9; rendering-projections.md "Arrow keys").
@@ -2314,9 +2317,12 @@ pub export fn prism_tree_run(t: ?*PrismTree, root: ?*PrismControl, opts_ptr: ?*c
     const mode: prism_app.Mode = switch (tag) {
         .terminal => .terminal,
         .native => .native,
-        .window, .semantic => return PRISM_ERR_UNSUPPORTED,
+        // The desktop window (desktop-host.md): only a library built with `-Ddesktop=wgz` has one; without it
+        // `.window` would be the one-line summary of a render, which is not what a caller of `run` asked for.
+        .window => if (prism_app.has_desktop_window) .window else return PRISM_ERR_UNSUPPORTED,
+        .semantic => return PRISM_ERR_UNSUPPORTED,
     };
-    if (mode == .native and (opts.width == 0 or opts.height == 0)) return PRISM_ERR_ARG;
+    if ((mode == .native or mode == .window) and (opts.width == 0 or opts.height == 0)) return PRISM_ERR_ARG;
     if (opts.title_len > 0 and opts.title_ptr == null) return PRISM_ERR_NULL;
     if (opts.quit_keys_len > 0 and opts.quit_keys_ptr == null) return PRISM_ERR_NULL;
     const title: []const u8 = if (opts.title_len > 0) opts.title_ptr.?[0..opts.title_len] else &.{};
@@ -2343,7 +2349,8 @@ pub export fn prism_tree_run(t: ?*PrismTree, root: ?*PrismControl, opts_ptr: ?*c
         // naming it directly fails to compile on whichever target doesn't reach that arm. `@errorName`
         // is a runtime string compare over ANY error value, sidestepping the whole static-membership
         // question. Anything else (a real terminal/window I/O failure) stays PRISM_ERR_IO.
-        if (std.mem.eql(u8, @errorName(err), "Unsupported")) return PRISM_ERR_UNSUPPORTED;
+        // `NoWindowSystem`: the desktop host is built in but this target has no wgz window (desktop-host.md).
+        if (std.mem.eql(u8, @errorName(err), "Unsupported") or std.mem.eql(u8, @errorName(err), "NoWindowSystem")) return PRISM_ERR_UNSUPPORTED;
         return PRISM_ERR_IO;
     };
     return PRISM_OK;

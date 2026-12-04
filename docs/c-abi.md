@@ -1231,6 +1231,18 @@ C#: `TableView.Context` (`row` an `int?`, null for `PRISM_ROW_NONE`), beside `Co
 `Prism.Sample`'s row menu is a "Copy ID" row calling `PrismTree.SetClipboardText` (§9g). Pinned by `cabi_test.zig`
 and `Prism.Tests`.
 
+### 9i. The desktop window (01M8XMCPN)
+
+`PRISM_ABI_MINOR` 9 → 10, a behavior change with no new symbol: `prism_tree_run` with `PRISM_MODE_WINDOW` opens a pixel
+window over wgz (`desktop-host.md`) in a library built with `-Ddesktop=wgz`, on a target wgz has a window for (Windows
+today). `width` by `height` are the first client size in cells at the face's cell size (a zero is `PRISM_ERR_ARG`, as
+for native), times the window's scale; `title` is the window title; the run ends when the window is closed or
+`prism_tree_request_quit` is called. Every callback, `on_tick` included, fires on the thread that entered `prism_tree_run`
+(§8): the library's window thread pumps messages and calls nothing of the caller's. A library built without the option
+answers `PRISM_ERR_UNSUPPORTED` for the mode, as before, and so does one built with it for a target that has no wgz
+window. This is the mode where prism owns the window and the loop (§9c's first two modes); a host that owns its window
+uses the pixel seam. `PrismRunOptions` is unchanged.
+
 ## Rejected
 
 - **Expose raw `*Control` as the handle.** Cheaper by one tag compare; makes every wrong-typed call

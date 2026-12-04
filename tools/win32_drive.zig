@@ -16,6 +16,12 @@
 //! Every process it starts is in one kill-on-close job object and is terminated on the way out, so a failed or
 //! crashed run leaves no window behind. Exit code: 0 only when no check failed.
 //!
+//! `--web-demo EXE` (tracker 01M8XMCPN, docs/desktop-host.md) drives the desktop window host instead: `web_demo --mode window`
+//! built with `-Ddesktop=wgz`. It asserts the window opens and renders (a PrintWindow capture of many colours, whose
+//! animated picture changes between captures), that posted mouse and character messages reach the program (a click on
+//! the TextInput and two posted characters change its row; a click on Pause freezes the picture), and that a posted
+//! WM_CLOSE ends the process with exit code 0. `scripts/desktop-drive.sh` builds and runs it.
+//!
 //! Not in scripts/gate.sh: it needs a Windows desktop session. `zig build win32-drive` cross-builds it.
 
 const std = @import("std");
@@ -142,6 +148,10 @@ const WM_GETTEXTLENGTH: u32 = 0x000E;
 const WM_NOTIFY: u32 = 0x004E;
 const WM_KEYDOWN: u32 = 0x0100;
 const WM_KEYUP: u32 = 0x0101;
+const WM_CHAR: u32 = 0x0102;
+const WM_MOUSEMOVE: u32 = 0x0200;
+const WM_LBUTTONDOWN: u32 = 0x0201;
+const WM_LBUTTONUP: u32 = 0x0202;
 const BM_CLICK: u32 = 0x00F5;
 const CB_GETCOUNT: u32 = 0x0146;
 const CB_GETCURSEL: u32 = 0x0147;
@@ -877,6 +887,156 @@ fn driveTrkGui(alloc: Allocator, exe: []const u8, args: []const u8, cwd: ?[]cons
     } else check(false, "trk-gui item 19: still running 10 s after WM_CLOSE", .{});
 }
 
+// ── the desktop window host: web_demo --mode window (tracker 01M8XMCPN) ─────────────────────────────
+
+/// The largest visible top-level window of `p`, polled up to `ms` (wgz's window class is its own; the size picks it).
+fn waitAnyWindow(alloc: Allocator, p: *const Proc, ms: u64) ?HWND {
+    const end = GetTickCount64() + ms;
+    while (GetTickCount64() < end) {
+        var best: ?HWND = null;
+        var best_area: i64 = 0;
+        for (topWindows(alloc, p.pid)) |w| {
+            if (IsWindowVisible(w) == 0) continue;
+            var r: RECT = undefined;
+            if (GetWindowRect(w, &r) == 0) continue;
+            const area = @as(i64, r.right - r.left) * (r.bottom - r.top);
+            if (area > best_area) {
+                best_area = area;
+                best = w;
+            }
+        }
+        if (best != null) return best;
+        if (p.exitCode() != null) return null;
+        Sleep(100);
+    }
+    return null;
+}
+
+fn pointParam(x: i32, y: i32) isize {
+    return @as(isize, @as(u16, @truncate(@as(u32, @bitCast(x))))) | (@as(isize, @as(u16, @truncate(@as(u32, @bitCast(y))))) << 16);
+}
+
+/// How many pixels of `a` and `b` (same size) differ inside the rect.
+fn diffPixels(a: Shot, b: Shot, x0: i32, y0: i32, x1: i32, y1: i32) usize {
+    var n: usize = 0;
+    var y = y0;
+    while (y < y1) : (y += 1) {
+        var x = x0;
+        while (x < x1) : (x += 1) {
+            const pa = a.at(x, y) orelse continue;
+            const pb = b.at(x, y) orelse continue;
+            if (!std.mem.eql(u8, &pa, &pb)) n += 1;
+        }
+    }
+    return n;
+}
+
+/// Distinct colours in the rect, capped at `cap`.
+fn distinctColours(s: Shot, x0: i32, y0: i32, x1: i32, y1: i32, cap: usize) usize {
+    var seen: [256]u32 = undefined;
+    var n: usize = 0;
+    var y = y0;
+    while (y < y1) : (y += 1) {
+        var x = x0;
+        while (x < x1) : (x += 1) {
+            const p = s.at(x, y) orelse continue;
+            const v = @as(u32, p[0]) << 16 | @as(u32, p[1]) << 8 | p[2];
+            if (std.mem.indexOfScalar(u32, seen[0..n], v) != null) continue;
+            if (n == seen.len or n >= cap) return n;
+            seen[n] = v;
+            n += 1;
+        }
+    }
+    return n;
+}
+
+/// Where the demo's controls sit in the surface, in 1/480ths of its width (the 60 cells of the 8 px face at the
+/// window's scale 1; measured from a capture, so it holds at any scale).
+const web_demo_layout = struct {
+    const textinput_y = 12;
+    const textinput_h = 26;
+    const textinput_x = 100;
+    const pause_x = 240;
+    const pause_y = 66;
+};
+
+fn driveWebDemo(alloc: Allocator, exe: []const u8, dir: []const u8) void {
+    var p = launch(alloc, "web_demo", exe, "--mode window", null) orelse return;
+    defer p.kill();
+    const host = waitAnyWindow(alloc, &p, 30000) orelse {
+        return check(false, "web_demo --mode window: no visible window within 30 s (process exit {?d})", .{p.exitCode()});
+    };
+    check(true, "web_demo --mode window: started pid {d}, a window opened", .{p.pid});
+    // The surface lives on the host's child window: its client rect is what the session draws.
+    var child: ?HWND = null;
+    {
+        const end = GetTickCount64() + 10000;
+        while (GetTickCount64() < end and child == null) {
+            for (descendants(alloc, host)) |h| if (IsWindowVisible(h) != 0) {
+                child = h;
+                break;
+            };
+            if (child == null) Sleep(100);
+        }
+    }
+    const kid = child orelse return check(false, "web_demo --mode window: the host window has no child surface window", .{});
+    Sleep(1500); // the first frames and the creation-time resizes
+
+    var hr: RECT = undefined;
+    var cr: RECT = undefined;
+    _ = GetWindowRect(host, &hr);
+    _ = GetWindowRect(kid, &cr);
+    const cx0 = cr.left - hr.left; // the surface's client origin in the host capture
+    const cy0 = cr.top - hr.top;
+    const cw = cr.right - cr.left;
+    const ch = cr.bottom - cr.top;
+    check(cw >= 480 and ch >= 192, "web_demo window: the surface is {d}x{d} px (60x24 cells of the 8 px face is 480x192 at scale 1)", .{ cw, ch });
+
+    const first = capturePng(alloc, host, outPath(alloc, dir, "webdemo-00-open.png", .{})) orelse return;
+    const colours = distinctColours(first, cx0, cy0, cx0 + cw, cy0 + ch, 64);
+    check(colours >= 16, "web_demo window: the capture renders {d}+ distinct colours in the client area", .{colours});
+    Sleep(400);
+    const second = capturePng(alloc, host, outPath(alloc, dir, "webdemo-01-later.png", .{})) orelse return;
+    const moved = diffPixels(first, second, cx0, cy0, cx0 + cw, cy0 + ch);
+    check(moved > 1000, "web_demo window: the on_tick picture animates between captures ({d} pixels changed)", .{moved});
+
+    // Typing: a click on the TextInput (the first row), then two posted characters. The row's pixels change.
+    const ti_x = @divTrunc(web_demo_layout.textinput_x * cw, 480);
+    const ti_y = @divTrunc(web_demo_layout.textinput_y * cw, 480);
+    _ = PostMessageW(kid, WM_MOUSEMOVE, 0, pointParam(ti_x, ti_y));
+    _ = PostMessageW(kid, WM_LBUTTONDOWN, 1, pointParam(ti_x, ti_y));
+    _ = PostMessageW(kid, WM_LBUTTONUP, 0, pointParam(ti_x, ti_y));
+    Sleep(600);
+    const before_text = capturePng(alloc, host, outPath(alloc, dir, "webdemo-02-focused.png", .{})) orelse return;
+    _ = PostMessageW(kid, WM_CHAR, 'h', 0x230001);
+    _ = PostMessageW(kid, WM_CHAR, 'i', 0x170001);
+    Sleep(600);
+    const after_text = capturePng(alloc, host, outPath(alloc, dir, "webdemo-03-typed.png", .{})) orelse return;
+    const typed = diffPixels(before_text, after_text, cx0, cy0, cx0 + cw, cy0 + @divTrunc(web_demo_layout.textinput_h * cw, 480));
+    check(typed > 4, "web_demo window: two posted WM_CHARs changed the TextInput row ({d} pixels)", .{typed});
+
+    // Pause: a click on its button stops the picture.
+    const px = @divTrunc(web_demo_layout.pause_x * cw, 480);
+    const py = @divTrunc(web_demo_layout.pause_y * cw, 480);
+    _ = PostMessageW(kid, WM_MOUSEMOVE, 0, pointParam(px, py));
+    _ = PostMessageW(kid, WM_LBUTTONDOWN, 1, pointParam(px, py));
+    _ = PostMessageW(kid, WM_LBUTTONUP, 0, pointParam(px, py));
+    Sleep(800);
+    const still_a = capturePng(alloc, host, outPath(alloc, dir, "webdemo-04-paused-a.png", .{})) orelse return;
+    Sleep(500);
+    const still_b = capturePng(alloc, host, outPath(alloc, dir, "webdemo-05-paused-b.png", .{})) orelse return;
+    const drift = diffPixels(still_a, still_b, cx0, cy0, cx0 + cw, cy0 + ch);
+    check(drift == 0, "web_demo window: after the posted click on Pause two captures 500 ms apart are identical ({d} pixels differ)", .{drift});
+    check(p.exitCode() == null, "web_demo window: still alive before the close", .{});
+
+    _ = PostMessageW(host, WM_CLOSE, 0, 0);
+    const wait_end = GetTickCount64() + 10000;
+    while (p.exitCode() == null and GetTickCount64() < wait_end) Sleep(100);
+    if (p.exitCode()) |code| {
+        check(code == 0, "web_demo window: exits {d} after a posted WM_CLOSE (0 expected)", .{code});
+    } else check(false, "web_demo window: still running 10 s after WM_CLOSE", .{});
+}
+
 // ── win ─────────────────────────────────────────────────────────────────────────────────────────────
 
 const usage =
@@ -895,17 +1055,18 @@ pub fn main(init: std.process.Init) !u8 {
     var trk: ?[]const u8 = null;
     var trk_args: []const u8 = "--mode native";
     var trk_cwd: ?[]const u8 = null;
+    var web_demo: ?[]const u8 = null;
     while (it.next()) |a| {
         const v = it.next() orelse {
             out("{s}", .{usage});
             return 2;
         };
-        if (std.mem.eql(u8, a, "--out")) dir = v else if (std.mem.eql(u8, a, "--gallery")) gallery = v else if (std.mem.eql(u8, a, "--nomanifest")) nomanifest = v else if (std.mem.eql(u8, a, "--trk-gui")) trk = v else if (std.mem.eql(u8, a, "--trk-args")) trk_args = v else if (std.mem.eql(u8, a, "--trk-cwd")) trk_cwd = v else {
+        if (std.mem.eql(u8, a, "--out")) dir = v else if (std.mem.eql(u8, a, "--gallery")) gallery = v else if (std.mem.eql(u8, a, "--nomanifest")) nomanifest = v else if (std.mem.eql(u8, a, "--trk-gui")) trk = v else if (std.mem.eql(u8, a, "--trk-args")) trk_args = v else if (std.mem.eql(u8, a, "--trk-cwd")) trk_cwd = v else if (std.mem.eql(u8, a, "--web-demo")) web_demo = v else {
             out("{s}", .{usage});
             return 2;
         }
     }
-    if (dir == null or gallery == null or nomanifest == null) {
+    if (dir == null or (gallery == null) != (nomanifest == null) or (gallery == null and web_demo == null)) {
         out("{s}", .{usage});
         return 2;
     }
@@ -913,11 +1074,14 @@ pub fn main(init: std.process.Init) !u8 {
     makeJob();
     if (wide(alloc, dir.?)) |w| _ = CreateDirectoryW(w.ptr, null) else |_| {}
 
-    driveGallery(alloc, "gallery", gallery.?, dir.?);
-    driveGallery(alloc, "nomanifest", nomanifest.?, dir.?);
-    if (trk) |exe| {
-        driveTrkGui(alloc, exe, trk_args, trk_cwd, dir.?);
-    } else skip("trk-gui item 19: no --trk-gui given", .{});
+    if (gallery) |g| {
+        driveGallery(alloc, "gallery", g, dir.?);
+        driveGallery(alloc, "nomanifest", nomanifest.?, dir.?);
+        if (trk) |exe| {
+            driveTrkGui(alloc, exe, trk_args, trk_cwd, dir.?);
+        } else skip("trk-gui item 19: no --trk-gui given", .{});
+    }
+    if (web_demo) |exe| driveWebDemo(alloc, exe, dir.?);
 
     out("win32-drive: {d} passed, {d} failed, {d} skipped\n", .{ n_pass, n_fail, n_skip });
     return if (n_fail == 0) 0 else 1;

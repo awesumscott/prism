@@ -30,6 +30,7 @@ const std = @import("std");
 const testing = std.testing;
 const prism = @import("prism");
 const cabi = @import("cabi.zig");
+const prism_app = @import("prism_app");
 const generated = @import("generated.zig");
 
 const PrismControl = cabi.PrismControl;
@@ -812,6 +813,30 @@ test "cabi: prism_tree_run's loop options carry raw_arrows to run_app, both ways
     try testing.expect(cabi.runOptionsOf(&tree, .terminal, &opts, "", &.{}).raw_arrows);
     tree.raw_arrows = false;
     try testing.expect(!cabi.runOptionsOf(&tree, .terminal, &opts, "", &.{}).raw_arrows);
+}
+
+test "cabi: prism_tree_run PRISM_MODE_WINDOW is UNSUPPORTED unless the library has the desktop window, and then needs a size (01M8XMCPN, c-abi.md 9i)" {
+    const builtin = @import("builtin");
+    // A real window is the Windows driver's to prove (scripts/desktop-drive.sh); here every answer that opens none.
+    if (prism_app.has_desktop_window and builtin.target.os.tag == .windows) return error.SkipZigTest;
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const tb = generated.prism_textblock_new(t, "x", 1).?;
+    var opts = std.mem.zeroInit(cabi.PrismRunOptions, .{ .struct_size = @sizeOf(cabi.PrismRunOptions), .mode = 1, .width = 10, .height = 3 });
+    // No desktop host built in, or one with no window on this target (`error.NoWindowSystem`): refused, not a summary, not IO.
+    try testing.expectEqual(cabi.PRISM_ERR_UNSUPPORTED, cabi.prism_tree_run(t, tb, &opts));
+    if (prism_app.has_desktop_window) {
+        opts.width = 0; // a window needs its size, as native does
+        try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_run(t, tb, &opts));
+    }
+}
+
+test "cabi: prism_tree_run's loop options leave window_sink null, so PRISM_MODE_WINDOW is the interactive window (01M8XMCPN)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const opts = std.mem.zeroInit(cabi.PrismRunOptions, .{ .struct_size = @sizeOf(cabi.PrismRunOptions) });
+    try testing.expect(cabi.runOptionsOf(&tree, .window, &opts, "", &.{}).window_sink == null);
 }
 
 test "cabi: frame reports painted=0 on an already-clean tree (second frame, nothing changed)" {

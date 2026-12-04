@@ -64,6 +64,10 @@ const build_options = if (hosted_os) @import("prism_build_options") else struct 
 };
 const desktop_wgz = build_options.desktop_wgz;
 const desktop = if (desktop_wgz) @import("prism_desktop") else void;
+const desktop_shell = if (desktop_wgz) @import("desktop_shell") else void;
+/// Whether this build opens an interactive desktop window for `.window` (`-Ddesktop=wgz` on a hosted OS);
+/// otherwise `.window` with no named sink prints the summary.
+pub const has_desktop_window = desktop_wgz;
 comptime {
     if (desktop_wgz) _ = desktop; // referenced so `-Ddesktop=wgz` really analyzes the import
 }
@@ -155,8 +159,10 @@ pub const Options = struct {
     overlay: ?*prism.OverlayLayer = null,
     /// Cap-set the `semantic` projection is rendered against (an agent's held caps).
     caps: prism.CapSet = .{},
-    /// What `window` mode emits on the host (no compositor): a one-line summary or a PPM image to stdout.
-    window_sink: WindowSink = .summary,
+    /// What `window` mode does on a hosted OS. Null (default): open the interactive window when the build has
+    /// the desktop host (`-Ddesktop=wgz`, docs/desktop-host.md), else `.summary`. A named sink is always
+    /// render-to-buffer (a one-line summary, a PPM image to stdout), so a test or a dump is unchanged.
+    window_sink: ?WindowSink = null,
     /// Window title for `native` mode. Ignored on wasm: the page owns `document.title`.
     title: []const u8 = "prism",
     /// The browser host's themes and looks (`.window` on wasm; every other target ignores them). `theme`
@@ -374,27 +380,8 @@ fn runWeb(alloc: std.mem.Allocator, root: *prism.Control, opts: Options) !void {
                 r.* = prism.FocusRing.init(items);
                 ring = r;
             }
-            var sc = prism.PixelSession.Config{
-                .theme = opts.theme orelse prism.theme.native,
-                .policy = opts.policy,
-                .ring = ring,
-                .overlay = opts.overlay,
-                .caps = opts.caps,
-                .on_tick = opts.on_tick,
-                .tick_ctx = opts.tick_ctx,
-                .quit_requested = opts.quit_requested,
-                .on_key_edge = opts.on_key_edge,
-                .key_edge_ctx = opts.key_edge_ctx,
-            };
-            var scale_bitmap = true;
-            switch (opts.font) {
-                .bitmap => {},
-                .metrics => |m| {
-                    sc.metrics = m;
-                    scale_bitmap = false;
-                },
-                .atlas => |a| sc.atlas = a,
-            }
+            const sc = pixelSessionConfig(opts, ring);
+            const scale_bitmap = opts.font != .metrics;
             const app = try web.WebApp.init(alloc, root, .{ .session = sc, .scale_bitmap = scale_bitmap });
             errdefer app.deinit();
             try web.register(app);
@@ -589,11 +576,65 @@ fn modeFromArgs(alloc: std.mem.Allocator, args: std.process.Args) !?Mode {
 /// `window` mode on the host: rasterize the cell render into an in-memory pixel `Framebuffer` (the EXACT
 /// path the Enix M1 windowed present uses), then emit it. No compositor on a host OS ⇒ render-to-buffer.
 fn runWindow(alloc: std.mem.Allocator, root: *prism.Control, opts: Options) !void {
+    const sink = opts.window_sink orelse {
+        if (desktop_wgz) return runDesktop(alloc, root, opts);
+        return renderWindowSink(alloc, root, opts, .summary);
+    };
+    return renderWindowSink(alloc, root, opts, sink);
+}
+
+/// The desktop arm of `.window`: a window over wgz, the session on this thread (docs/desktop-host.md).
+fn runDesktop(alloc: std.mem.Allocator, root: *prism.Control, opts: Options) !void {
+    var local_ring: prism.FocusRing = undefined;
+    var ring = opts.ring;
+    if (ring == null) {
+        local_ring = prism.FocusRing.init(if (opts.focus_from) |f| f(root) else opts.focus_items);
+        ring = &local_ring;
+    }
+    const cfg = desktop.Config{ .session = pixelSessionConfig(opts, ring), .scale_bitmap = opts.font != .metrics };
+    const cell = switch (opts.font) {
+        .bitmap => prism.pixel_surface.font8x8_metrics,
+        .metrics => |m| m,
+        .atlas => |a| blk: {
+            var ctx: prism.pixel_surface.AtlasContext = .{ .atlas = a };
+            break :blk prism.pixel_surface.atlasMetrics(&ctx);
+        },
+    };
+    try desktop_shell.run(alloc, root, cfg, .{
+        .title = opts.title,
+        .width = @as(u32, opts.width) * @max(cell.font.cell_w, 1),
+        .height = @as(u32, opts.height) * @max(cell.line_height, 1),
+    });
+}
+
+/// `PixelSession.Config` from `opts`, for either pixel host.
+fn pixelSessionConfig(opts: Options, ring: ?*prism.FocusRing) prism.PixelSession.Config {
+    var sc = prism.PixelSession.Config{
+        .theme = opts.theme orelse prism.theme.native,
+        .policy = opts.policy,
+        .ring = ring,
+        .overlay = opts.overlay,
+        .caps = opts.caps,
+        .on_tick = opts.on_tick,
+        .tick_ctx = opts.tick_ctx,
+        .quit_requested = opts.quit_requested,
+        .on_key_edge = opts.on_key_edge,
+        .key_edge_ctx = opts.key_edge_ctx,
+    };
+    switch (opts.font) {
+        .bitmap => {},
+        .metrics => |m| sc.metrics = m,
+        .atlas => |a| sc.atlas = a,
+    }
+    return sc;
+}
+
+fn renderWindowSink(alloc: std.mem.Allocator, root: *prism.Control, opts: Options, sink: WindowSink) !void {
     // The PIXEL sink (M1-A): rasterize through the prism PixelSurface backend — the same present path the
     // Enix `window` arm drives (Control tree → cell render → CellAdapter → truecolor pixel buffer,
     // theme-resolved). On Enix the resulting pixel buffer is handed to the compositor window backing;
     // here (no compositor) we emit the one-line summary, the buffer host-exercised + test-inspectable.
-    if (opts.window_sink == .pixel) {
+    if (sink == .pixel) {
         var ps_store = try renderToPixelSurface(alloc, root, opts.width, opts.height);
         defer ps_store.deinit(alloc);
         std.debug.print(
@@ -610,7 +651,7 @@ fn runWindow(alloc: std.mem.Allocator, root: *prism.Control, opts: Options) !voi
     // Output goes through `std.debug.print` (stderr) — the repo's example convention (see gallery/
     // projections); a PPM dump is still redirectable (`2>frame.ppm`). On Enix this whole arm is replaced
     // by the real windowed-pixel present (M1) — the framebuffer is handed to the compositor, not printed.
-    switch (opts.window_sink) {
+    switch (sink) {
         .summary => std.debug.print(
             "prism window mode (host render-to-buffer): {d}x{d} cells -> {d}x{d} px ({d} pixels)\n",
             .{ opts.width, opts.height, fb.width, fb.height, fb.pixels.len },
@@ -807,6 +848,28 @@ test "Mode.parse: maps the flag strings and rejects junk" {
     try testing.expectEqual(Mode.native, Mode.parse("native").?);
     try testing.expectEqual(Mode.semantic, Mode.parse("semantic").?);
     try testing.expect(Mode.parse("nope") == null);
+}
+
+test "Options.window_sink: null by default; a named sink renders to a buffer and never opens a window (desktop-host.md item 2)" {
+    try testing.expect((Options{}).window_sink == null);
+    const root = try buildSmallTree(testing.allocator);
+    defer destroySmallTree(testing.allocator, root);
+    // A named sink in any build, including `-Ddesktop=wgz`, is the render-to-buffer path: it returns, with no window.
+    try runRoot(testing.allocator, root, .{ .mode = .window, .window_sink = .summary, .width = 10, .height = 3 });
+    try runRoot(testing.allocator, root, .{ .mode = .window, .window_sink = .pixel, .width = 10, .height = 3 });
+}
+
+test "Options.window_sink null: .summary without a desktop host, a defined error on a target with no window (desktop-host.md item 2)" {
+    if (comptime builtin.target.os.tag == .freestanding or builtin.target.cpu.arch.isWasm()) return error.SkipZigTest;
+    const root = try buildSmallTree(testing.allocator);
+    defer destroySmallTree(testing.allocator, root);
+    if (comptime !has_desktop_window) {
+        try testing.expect(!has_desktop_window);
+        try runRoot(testing.allocator, root, .{ .mode = .window, .width = 10, .height = 3 });
+    } else if (comptime builtin.target.os.tag != .windows) {
+        // `-Ddesktop=wgz` on a target wgz has no window for: asked for, refused, not a crash.
+        try testing.expectError(error.NoWindowSystem, runRoot(testing.allocator, root, .{ .mode = .window, .width = 10, .height = 3 }));
+    } else return error.SkipZigTest; // a real window: driven by scripts/desktop-drive.sh
 }
 
 test "renderToFramebuffer: cell render rasterizes into a non-blank pixel buffer" {

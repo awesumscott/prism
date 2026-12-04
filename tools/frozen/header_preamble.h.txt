@@ -290,7 +290,12 @@ uint32_t prism_abi_version(void);
                                 depth) -- and TreeView's depth parse tightened to the strict §3a rule (a
                                 behavior change a caller could observe): one bump, both changes (01M28J4MT,
                                 01M28K41M). */
-#define PRISM_ABI_MINOR 9u  /* major 4: (9, this bump) a BEHAVIOR change, no new symbol -- prism_tree_key routes an arrow
+#define PRISM_ABI_MINOR 10u /* major 4: (10, this bump) a BEHAVIOR change, no new symbol -- prism_tree_run with PRISM_MODE_WINDOW
+                                opens the desktop window (c-abi.md §9i) in a library built with the desktop host
+                                (-Ddesktop=wgz, Windows today); every other build answers PRISM_ERR_UNSUPPORTED for it,
+                                as before. A caller that treated the answer as "this library has no window" can read
+                                the capability off it. An ABI-4.9 caller links and runs unchanged.
+                                (9) a BEHAVIOR change, no new symbol -- prism_tree_key routes an arrow
                                 through FocusRing.handleArrow: offered to the focused control's on_key (its answer
                                 is the claim), kept by a text control (Left/Right; Up/Down when multi-line), else it
                                 moves focus; consumed = 1 for each of those. It answered 0 for an arrow no control
