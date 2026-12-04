@@ -80,13 +80,14 @@ called `runApp`.**
    A minimized window has no size, and wgz runs no tick for it: there is no frame opportunity, as in a hidden
    tab.
 
-5. **Present by damage, composed on the GPU.** The shell keeps one `bgra8_unorm` texture the size of the
-   surface. A painted frame uploads `damage()` into it from the session's buffer in place (the buffer's row
+5. **Present by damage, composed on the GPU.** The shell keeps one texture the size of the surface, in the
+   surface's format (`bgra8_unorm` or its sRGB twin, the bytes the session's words are). A painted frame uploads `damage()` into it from the session's buffer in place (the buffer's row
    pitch, no copy), and every presented frame, painted or owed, copies the whole texture into the acquired
    surface texture (`Options.usage` with `copy_dst`). A swapchain's buffers are not each other's history, so
    the copy is whole while the upload is the damage; an owed frame needs no repaint because the texture is
-   always complete. No pipeline and no shader. A surface that offers neither `bgra8_unorm` nor its sRGB twin
-   takes an `rgba8_unorm` texture and `web_core`'s RGBA conversion of the damage.
+   always complete. No pipeline and no shader. A surface whose preferred format is `rgba8_unorm` (or its sRGB
+   twin) takes a texture in that format and the shell's own swizzled copy of the damage rows (`toRgba`, into a
+   scratch buffer); any other format is `error.UnsupportedSurfaceFormat`.
 
 6. **Keys.** A wgz `KeyEvent` maps to a prism `Key` by name at comptime (item 10) and enters as an edge
    through `keyEdge`. An unconsumed `down` or `repeat` is translated by the core into the existing `u21`
