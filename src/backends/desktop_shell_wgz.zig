@@ -97,6 +97,51 @@ pub fn run(alloc: std.mem.Allocator, root: *prism.Control, cfg: core.Config, opt
     return shell.runAll();
 }
 
+/// Where the window thread and the session thread meet, so neither touches the other's objects once they are gone. The
+/// window thread publishes its windows (`up`) or its failure (`fail`); the session, once its surface is released, asks
+/// it to leave (`release`), waking it only if it published windows; the window thread destroys them only after
+/// `release` is done with them (`awaitRelease`). Platform-free, so the order is host-tested.
+const Handoff = struct {
+    ready: std.atomic.Value(u8) = .init(starting),
+    stage: std.atomic.Value(u8) = .init(running),
+
+    const starting = 0;
+    const published = 1;
+    const failed = 2;
+    const running = 0;
+    const leaving = 1;
+    const released = 2;
+
+    /// Window thread: its windows exist and the session may read them.
+    fn up(h: *Handoff) void {
+        h.ready.store(published, .release);
+    }
+    /// Window thread: it made no windows, or destroyed what it made, and is ending.
+    fn fail(h: *Handoff) void {
+        h.ready.store(failed, .release);
+    }
+    /// Session: waits for the window thread; true when it published windows, false when it failed.
+    fn awaitWindow(h: *Handoff) bool {
+        while (h.ready.load(.acquire) == starting) sync.sleepMs(1);
+        return h.ready.load(.acquire) == published;
+    }
+    /// Window thread: the session asked it to leave.
+    fn leaveAsked(h: *Handoff) bool {
+        return h.stage.load(.acquire) != running;
+    }
+    /// Session, last: asks the window thread to leave and wakes it, if it published windows (a failed one has none to
+    /// wake with). The window thread may see `leaving` before the wake and is held in `awaitRelease` until `released`.
+    fn release(h: *Handoff, ctx: anytype, comptime wake: fn (@TypeOf(ctx)) void) void {
+        h.stage.store(leaving, .release);
+        if (h.ready.load(.acquire) == published) wake(ctx);
+        h.stage.store(released, .release);
+    }
+    /// Window thread, once `leaveAsked`: waits until `release` is done with its objects (one wake call).
+    fn awaitRelease(h: *Handoff) void {
+        while (h.stage.load(.acquire) != released) std.atomic.spinLoopHint();
+    }
+};
+
 const Shell = struct {
     alloc: std.mem.Allocator,
     opts: Options,
@@ -106,12 +151,10 @@ const Shell = struct {
     // Window thread to session thread.
     host: HostPtr = undefined,
     child: ChildPtr = undefined,
-    ready: std.atomic.Value(u32) = .init(0), // 0 starting, 1 up, 2 failed
     window_err: ?anyerror = null,
-    /// The window thread's run ended without being asked: the window is gone.
+    /// The window went without being asked (destroyed, or a `WM_QUIT` reached the window thread).
     window_gone: std.atomic.Value(bool) = .init(false),
-    // Session thread to window thread.
-    shutdown: std.atomic.Value(bool) = .init(false),
+    handoff: Handoff = .{},
 
     // The session thread's.
     app: *core.DesktopApp = undefined,
@@ -134,8 +177,7 @@ const Shell = struct {
     fn runAll(self: *Shell) !void {
         const wt = try std.Thread.spawn(.{}, windowMain, .{self});
         const result = self.sessionMain();
-        self.shutdown.store(true, .release);
-        if (comptime supported) self.host.wake();
+        self.handoff.release(self, wakeWindow);
         wt.join();
         if (self.window_err) |e| return e;
         return result;
@@ -146,10 +188,13 @@ const Shell = struct {
     fn windowMain(self: *Shell) void {
         self.windowRun() catch |e| {
             self.window_err = e;
-            self.ready.store(2, .release);
+            self.handoff.fail();
         };
-        self.window_gone.store(true, .release);
-        self.loop.requestStop();
+    }
+
+    /// `Handoff.release`'s wake: called only when the window thread published its windows, which it keeps until then.
+    fn wakeWindow(self: *Shell) void {
+        if (comptime supported) self.host.wake();
     }
 
     fn windowRun(self: *Shell) !void {
@@ -166,14 +211,26 @@ const Shell = struct {
         if (scale != 1.0) host.resizeClient(scaled(self.opts.width, scale), scaled(self.opts.height, scale));
         self.host = host;
         self.child = child;
-        self.ready.store(1, .release);
-        while (!self.shutdown.load(.acquire)) {
+        self.handoff.up();
+        while (!self.handoff.leaveAsked()) {
             if (!host.pump()) break;
             _ = host.takeCloseRequest(); // the same request is in the input queue, where the session reads it
-            if (self.shutdown.load(.acquire)) break;
+            if (self.handoff.leaveAsked()) break;
             host.wait(std.math.maxInt(u32));
         }
-        // The session unconfigures and releases its surface before it sets `shutdown`; the window goes now.
+        if (!self.handoff.leaveAsked()) {
+            // The window went unasked. The session closes and stops its loop; until it has released its surface it
+            // still reads the child's queue, so the objects stay. The stop is asked again each pass: a stop before
+            // `run` has claimed the loop is not remembered, and a minimized window runs no tick to see `window_gone`.
+            self.window_gone.store(true, .release);
+            while (!self.handoff.leaveAsked()) {
+                self.loop.requestStop();
+                _ = host.pump();
+                host.wait(10);
+            }
+        }
+        // The session has unconfigured and released its surface; once `release` is done with the host, the window goes.
+        self.handoff.awaitRelease();
     }
 
     fn scaled(n: u32, scale: f32) u32 {
@@ -190,8 +247,7 @@ const Shell = struct {
     // ── the session thread ────────────────────────────────────────────────────────────────────────
 
     fn sessionMain(self: *Shell) !void {
-        while (self.ready.load(.acquire) == 0) sync.sleepMs(1);
-        if (self.ready.load(.acquire) == 2) return self.window_err orelse error.WindowFailed;
+        if (!self.handoff.awaitWindow()) return self.window_err orelse error.WindowFailed;
         const child = self.child;
 
         const instance = try gpu.Instance.init();
@@ -393,4 +449,44 @@ test "run: a target with no wgz window says so" {
     if (supported) return error.SkipZigTest;
     var root = prism.Button.init("x", &.{});
     try std.testing.expectError(error.NoWindowSystem, run(std.testing.allocator, &root.control, .{}, .{}));
+}
+
+const HandoffProbe = struct {
+    h: Handoff = .{},
+    wakes: u32 = 0,
+    destroyed: std.atomic.Value(bool) = .init(false),
+    /// Wakes that found the window's objects already destroyed.
+    late: u32 = 0,
+
+    fn wake(p: *HandoffProbe) void {
+        sync.sleepMs(20); // a slow wake: a window thread not held back destroys meanwhile
+        if (p.destroyed.load(.acquire)) p.late += 1;
+        p.wakes += 1;
+    }
+
+    fn window(p: *HandoffProbe) void {
+        p.h.up();
+        while (!p.h.leaveAsked()) std.atomic.spinLoopHint();
+        p.h.awaitRelease();
+        p.destroyed.store(true, .release);
+    }
+};
+
+test "Handoff: a window thread that failed is never woken (its host was never published, or is destroyed)" {
+    var p: HandoffProbe = .{};
+    p.h.fail();
+    try std.testing.expect(!p.h.awaitWindow());
+    p.h.release(&p, HandoffProbe.wake);
+    try std.testing.expectEqual(@as(u32, 0), p.wakes);
+}
+
+test "Handoff: the window's objects outlive the session's wake" {
+    var p: HandoffProbe = .{};
+    const t = try std.Thread.spawn(.{}, HandoffProbe.window, .{&p});
+    try std.testing.expect(p.h.awaitWindow());
+    p.h.release(&p, HandoffProbe.wake);
+    t.join();
+    try std.testing.expectEqual(@as(u32, 1), p.wakes);
+    try std.testing.expectEqual(@as(u32, 0), p.late);
+    try std.testing.expect(p.destroyed.load(.acquire));
 }

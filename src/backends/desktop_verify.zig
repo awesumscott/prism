@@ -11,7 +11,8 @@
 //!   reaches it as a pointer;
 //! - after one control changed, only the damage rect was uploaded and the capture still equals `pixels()`;
 //! - a posted `WM_CLOSE` ends `run`;
-//! - every prism callback ran on the thread that called `run`.
+//! - every prism callback ran on the thread that called `run`;
+//! - a window the window thread cannot make (a title that is not UTF-8) is `run`'s error, not a crash.
 
 const std = @import("std");
 const prism = @import("prism");
@@ -345,6 +346,13 @@ fn onSessionTick(_: ?*anyopaque, _: prism.Tick) void {
 fn onOpen(_: ?*anyopaque, w: shell.Window) void {
     note();
     driver.win = w;
+}
+
+test "the wgz shell: a window that cannot be made is an error, not a crash" {
+    // A title that is not UTF-8 (a C caller's bytes) fails on the window thread before any window exists; the session
+    // must neither wait forever nor wake a host that was never made.
+    var btn = prism.Button.init("x", &.{});
+    try std.testing.expectError(error.InvalidUtf8, shell.run(std.testing.allocator, &btn.control, .{}, .{ .title = "\xff" }));
 }
 
 test "the wgz shell: input, present by damage, capture equals pixels(), close, one thread" {
