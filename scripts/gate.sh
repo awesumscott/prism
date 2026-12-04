@@ -85,8 +85,10 @@ if [ -d "$ROOT/../wgz" ]; then
     count=$(grep -Eo '[0-9]+/[0-9]+ tests passed' "$LOGDIR/desktop.log" | tail -n 1)
     passed=${count%%/*}
     total=$(echo "$count" | sed -E 's|[0-9]+/([0-9]+) .*|\1|')
-    # The same option cross-built for Windows: the shell and the entry compile where the window is (not run: it needs a desktop).
-    "$ZIG" build -Dtarget=x86_64-windows-gnu -Ddesktop=wgz -p "$LOGDIR/desktop-win" >"$LOGDIR/desktop-cross.log" 2>&1
+    # The same option cross-built for Windows: the shell, the entry and desktop-verify's exe compile where the window is
+    # (not run: they need a desktop).
+    "$ZIG" build -Dtarget=x86_64-windows-gnu -Ddesktop=wgz -p "$LOGDIR/desktop-win" >"$LOGDIR/desktop-cross.log" 2>&1 &&
+        "$ZIG" build desktop-verify-build -Ddesktop=wgz -p "$LOGDIR/desktop-win" >>"$LOGDIR/desktop-cross.log" 2>&1
     xrc=$?
     if [ "$rc" -eq 0 ] && [ "$xrc" -eq 0 ] && [ -n "$count" ] && [ "$passed" = "$total" ] && [ "$passed" -gt 0 ]; then
         echo "PASS gate desktop: $count (zig build test -Ddesktop=wgz, the wgz adapters and shell included; x86_64-windows-gnu cross-build with the host clean)"

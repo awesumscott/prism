@@ -767,6 +767,8 @@ pub fn build(b: *std.Build) !void {
     // -Ddesktop=wgz` cross-builds it and runs it through WSL interop. Not a gate leg: it needs a Windows desktop session.
     // It needs the option because that option is the only thing that asks the build for wgz (a plain build never resolves it).
     const desktop_verify_step = b.step("desktop-verify", "Run the wgz shell on a real Windows desktop through WSL interop (needs -Ddesktop=wgz and a desktop session)");
+    // The same exe built and not run, so the gate's desktop leg compiles it (nothing else in the build references it).
+    const desktop_verify_build_step = b.step("desktop-verify-build", "Cross-build the desktop-verify exe without running it (needs -Ddesktop=wgz)");
     if (desktop_wgz) {
         const v_wgz_dep = if (gpu_impl) |impl|
             b.lazyDependency("wgz_shim", .{ .target = win32_verify_target, .optimize = optimize, .@"gpu-impl" = impl })
@@ -811,9 +813,12 @@ pub fn build(b: *std.Build) !void {
             v_run.has_side_effects = true; // a real window: every invocation runs it
             desktop_verify_step.dependOn(&v_install.step);
             desktop_verify_step.dependOn(&v_run.step);
+            desktop_verify_build_step.dependOn(&v_install.step);
         }
     } else {
-        desktop_verify_step.dependOn(&b.addFail("desktop-verify needs -Ddesktop=wgz: that option is what makes the build resolve the sibling wgz checkout").step);
+        const no_option = b.addFail("desktop-verify needs -Ddesktop=wgz: that option is what makes the build resolve the sibling wgz checkout");
+        desktop_verify_step.dependOn(&no_option.step);
+        desktop_verify_build_step.dependOn(&no_option.step);
     }
 
     // ── conpty-run (tracker 01M8XMDMP): a ConPTY runner so a `--mode terminal` program runs on a real console ──────
