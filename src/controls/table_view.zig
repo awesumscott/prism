@@ -1342,6 +1342,35 @@ test "TableView cell render: focus cue — focused vs unfocused differ on the cu
     try testing.expectEqual(core.Color.default, off.at(0, 2).bg);
 }
 
+test "TableView cell projection: the focused selected row presents its accent FILL as a background SGR, not just ink (01M9422ZT)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cols = [_]Column{ .{ .title = "Name", .width = 6 }, .{ .title = "Size", .width = 5 } };
+    const rows = [_][]const []const u8{ &.{ "alpha", "12" }, &.{ "beta", "34" }, &.{ "gamma", "56" } };
+    var tbl = try TableView.init(a, &cols, &rows);
+    _ = tbl.control.on_key.?(&tbl.control, KS.down); // cursor -> data row 1 (screen y = 2)
+    _ = tbl.control.measure(.{ .w = 11, .h = 4 }, core.layout.cell);
+    tbl.control.arrange(.{ .x = 0, .y = 0, .w = 11, .h = 4 });
+    var back = try Surface.init(testing.allocator, 11, 4);
+    defer back.deinit(testing.allocator);
+    tbl.control.focused = true;
+    tbl.control.render(&back);
+    var blank = try Surface.init(testing.allocator, back.w, back.h);
+    defer blank.deinit(testing.allocator);
+    var out = render.AnsiBuf{};
+    try testing.expect(render.diffToAnsi(&blank, &back, &out));
+    const theme = back.theme;
+    const ink = theme.color(.bg);
+    const fill = theme.color(.accent);
+    try testing.expect(ink != fill and fill != .default and ink != .default); // else the bytes below prove nothing
+    // The row's first cell: cursor move, then fg = the bg token, bg = the accent token, then the glyph.
+    const want = [_]u8{ 0x1b, '[', '3', '0' + (@backingInt(ink) - 1), 'm', 0x1b, '[', '4', '0' + (@backingInt(fill) - 1), 'm', "beta"[0] };
+    const move = "\x1b[3;1H";
+    const at = std.mem.find(u8, out.slice(), move) orelse return error.TestUnexpectedResult;
+    try testing.expect(std.mem.startsWith(u8, out.slice()[at + move.len ..], &want));
+}
+
 test "TableView: clickHeader recomputes cell focus + row selected for the cursor's NEW data row" {
     // Regression from the 01M0DSSXS relocation: clickHeader rebuilds the sort permutation but (pre-fix)
     // never recomputes focus/selection, so a sort left both cues naming the PRE-sort data row until the
