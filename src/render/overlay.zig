@@ -59,6 +59,11 @@ pub const Entry = struct {
     /// is expressed in the anchor's layout space (rendering-projections.md §3a item 6). Borrowed, like
     /// `control`.
     anchor: ?*const Control,
+    /// Opt-in light-dismiss (01M93RT8J): a press that misses every entry of the layer closes this one
+    /// (`OverlayLayer.dismissOutside`, which the `PointerRouter` runs on a miss) and is consumed. Default
+    /// false: an entry the host did not flag keeps the host-owned contract (the host sees the miss and
+    /// decides), so existing hosts are unchanged. Set with `setDismissOnOutside` after the push.
+    dismiss_on_outside: bool = false,
 };
 
 /// The overlay/z-layer host: a fixed-depth stack of floating entries painted above — and hit-tested
@@ -89,7 +94,7 @@ pub const OverlayLayer = struct {
     /// its stack index. `error.Full` if `MAX_OVERLAYS` are already open.
     pub fn push(self: *OverlayLayer, control: *Control, rect: Rect, anchor: ?*const Control) error{Full}!usize {
         if (self.count >= MAX_OVERLAYS) return error.Full;
-        self.entries[self.count] = .{ .control = control, .rect = rect, .anchor = anchor };
+        self.entries[self.count] = .{ .control = control, .rect = rect, .anchor = anchor, .dismiss_on_outside = false };
         self.count += 1;
         self.gen +%= 1;
         return self.count - 1;
@@ -171,6 +176,41 @@ pub const OverlayLayer = struct {
             }
         }
         return false;
+    }
+
+    /// Flag (or unflag) the entry for `control` for light-dismiss (`Entry.dismiss_on_outside`). Returns
+    /// false if `control` is not an entry. A cascade child opened by `ContextMenu.openSubmenu` inherits its
+    /// parent's flag, so one call on the root menu covers the whole cascade.
+    pub fn setDismissOnOutside(self: *OverlayLayer, control: *const Control, on: bool) bool {
+        for (self.entries[0..self.count]) |*e| if (e.control == control) {
+            e.dismiss_on_outside = on;
+            return true;
+        };
+        return false;
+    }
+
+    /// Is `control` an entry flagged for light-dismiss?
+    pub fn dismissesOnOutside(self: *const OverlayLayer, control: *const Control) bool {
+        for (self.entries[0..self.count]) |e| if (e.control == control) return e.dismiss_on_outside;
+        return false;
+    }
+
+    /// Close every entry flagged `dismiss_on_outside`, leaving the rest stacked in order. Returns how many
+    /// closed. The caller has already established the press missed every entry (`hitTestAt` null): the
+    /// `PointerRouter` does, on every `down`, and consumes the press when this is nonzero.
+    pub fn dismissOutside(self: *OverlayLayer) usize {
+        var closed: usize = 0;
+        var i: usize = self.count;
+        while (i > 0) {
+            i -= 1;
+            if (!self.entries[i].dismiss_on_outside) continue;
+            var j = i;
+            while (j + 1 < self.count) : (j += 1) self.entries[j] = self.entries[j + 1];
+            self.count -= 1;
+            closed += 1;
+        }
+        if (closed != 0) self.gen +%= 1;
+        return closed;
     }
 
     /// Close every overlay (dismiss the whole stack).

@@ -328,7 +328,8 @@ native message loop) routes atop — and remained the ABI's *only* pointer-shape
 host-embed seam grew `prism_tree_pointer`, joined by §9d's `prism_tree_pointer_move`; both consult this
 layer top-down before the main root (the move through `OverlayLayer.pointerMove`, the layer's own hover
 twin). The DISMISS half is still the host's: `prism_tree_pointer` reporting a NULL hit while the stack
-is non-empty is the outside-click, not a decision about it. Every other control's click equivalent remains
+is non-empty is the outside-click, not a decision about it. (Zig hosts driving a `PointerRouter` can opt an entry
+into light-dismiss with `OverlayLayer.setDismissOnOutside`, default off — the C surface has no such flag yet.) Every other control's click equivalent remains
 `prism_control_invoke`, called directly against a known handle.
 
 Two integration points, not a bolt-on: the headless seam (§9) composites the overlay stack over

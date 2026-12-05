@@ -14,6 +14,10 @@
 //!   * OUTSIDE-CLICK → the host hit-tests the click against the overlay (`OverlayLayer.hitTest`); a NULL
 //!     result means the point missed every overlay ⇒ the host closes the popup (and may or may not also
 //!     route the click to the main tree — a "light-dismiss" flyout does both, a modal popup swallows it).
+//!     OPT-IN SHORTCUT (01M93RT8J): a host that wants plain light-dismiss flags the entry
+//!     (`OverlayLayer.setDismissOnOutside`); the `PointerRouter` then closes it on a press that misses every
+//!     entry and consumes that press (the click does NOT also reach the tree). Default off, so the policy
+//!     above stays the host's unless it asks.
 //!   * INSIDE-CLICK → routed normally (the child's controls invoke under their caps).
 //! The Popup documents this contract and provides the helper (`wantsClose`) so every host
 //! implements it identically, but the policy mechanism (which pointer events exist, when to pop) lives in

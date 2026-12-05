@@ -406,6 +406,15 @@ pub const PointerRouter = struct {
             return .{ .hit = c, .consumed = took, .captured = true };
         }
         var m = false;
+        // A press that misses every overlay entry closes the ones flagged `dismiss_on_outside` and is
+        // consumed (01M93RT8J); with none flagged this changes nothing and the press routes on.
+        if (scene.overlay) |layer| {
+            if (layer.count != 0 and layer.hitTestAt(s.x, s.y) == null and layer.dismissOutside() != 0) {
+                self.buttons = self.buttons.with(b, false);
+                const gone = self.resolveHover(scene, false, &m);
+                return .{ .hover_changed = gone, .consumed = true };
+            }
+        }
         const changed = self.resolveHover(scene, false, &m);
         const hit = hitAt(scene, s.x, s.y);
         if (hit) |h| {

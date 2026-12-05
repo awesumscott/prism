@@ -56,7 +56,13 @@
 //! rendering-projections.md §3a). Up/Down move, Enter/Space fire a leaf under `invoke_caps` (then the
 //! whole cascade closes) or open a branch, Right opens a branch, Left closes a cascade child, Escape
 //! closes this level. Closing is a `layer.remove` — open-state is overlay membership, never a flag here.
-//! **Dismiss contract** (host-owned): identical to `Popup` — Escape pops, an outside-click closes.
+//! **Pointer** (cell projection, 01M93RT8J): `on_pointer_event` is the mouse twin of `on_key` — hover (and a
+//! drag across the menu) moves the highlight, a press on a branch opens it, a primary release over a leaf
+//! fires it under `invoke_caps` and closes the whole cascade. Rows are cell units; the native
+//! `TrackPopupMenuEx` menu owns its own pointer.
+//! **Dismiss contract** (host-owned): identical to `Popup` — Escape pops, an outside-click closes. The
+//! outside-click half is opt-in on the layer: `layer.setDismissOnOutside(&menu.control, true)` makes the
+//! `PointerRouter` close the menu (and its cascade, which inherits the flag) on a press that misses every entry.
 //! **Glyph tiers + theme** throughout.
 //! **Native mapping**: `widget` returns `.context_menu` (a discoverability tag only — see
 //! `core.WidgetKind.context_menu`'s doc comment). The win32 backend's overlay reconcile reads `items`/
@@ -246,7 +252,7 @@ pub const ContextMenu = struct {
     /// value, copying it into a field or an arena slot, all need nothing further.
     pub fn init(items: []const Item) ContextMenu {
         return .{
-            .control = .{ .vtable = &vtable, .role = .list, .on_key = onKeyFn },
+            .control = .{ .vtable = &vtable, .role = .list, .on_key = onKeyFn, .on_pointer_event = onPointerFn },
             .items = items,
             .highlight = firstSelectableOf(items),
         };
@@ -476,7 +482,9 @@ pub const ContextMenu = struct {
         // Push the child into the overlay, floating from THIS menu: it is projected only while this menu is
         // (a cascade child is never more visible than the level it opened from).
         const child_rect = subRectFor(child_slice, parent_rect, self.highlight, bounds);
-        _ = layer.push(&child.control, child_rect, &self.control) catch return false; // overlay full
+        const idx = layer.push(&child.control, child_rect, &self.control) catch return false; // overlay full
+        // A child of a light-dismissed menu is light-dismissed with it (one flag on the root covers the cascade).
+        layer.entries[idx].dismiss_on_outside = layer.dismissesOnOutside(&self.control);
         return true;
     }
 
@@ -670,6 +678,60 @@ pub const ContextMenu = struct {
             else => return false,
         }
         return true;
+    }
+
+    /// The item row under a menu-local point, or null on the border, past the last row or off the menu.
+    /// Rows are one cell each inside the border, separators included (the order `renderFn` draws them).
+    /// Cell units: the pointer handler serves the cell projection; a pixel/native menu owns its own pointer.
+    fn rowAt(self: *const ContextMenu, lx: i32, ly: i32) ?usize {
+        const r = self.control.rect;
+        if (lx < 1 or lx >= @as(i32, r.w) - 1 or ly < 1 or ly >= @as(i32, r.h) - 1) return null;
+        const row: usize = @intCast(ly - 1);
+        if (row >= self.items.len) return null;
+        return row;
+    }
+
+    /// The generic pointer handler (`Control.on_pointer_event`): the pointer twin of `onKeyFn`, so a menu
+    /// open in the cell projection takes the mouse the way it takes the keyboard (01M93RT8J). Hover (and a
+    /// drag across the open menu) moves the highlight; a press on a branch opens it (the keyboard's Right);
+    /// a primary release over a leaf fires it under `invoke_caps` and closes the whole cascade, exactly as
+    /// Enter does. Every press inside the menu is taken, so a click on its border or a separator neither
+    /// falls through to the tree behind nor routes a bogus `.invoke`. A cascade child is its own overlay
+    /// entry and so its own recipient: the router's top-down overlay hit picks it.
+    fn onPointerFn(c: *Control, ev: pointer_mod.PointerEvent, caps: CapSet) bool {
+        _ = caps; // the menu presents its own `invoke_caps`, the set its keyboard path uses
+        const self: *ContextMenu = @fieldParentPtr("control", c);
+        const row = self.rowAt(ev.x, ev.y);
+        switch (ev.phase) {
+            .enter, .move => {
+                const rw = row orelse return false;
+                if (!self.items[rw].selectable()) return false;
+                if (self.highlight != rw) {
+                    self.highlight = rw;
+                    self.control.invalidate(.visual);
+                }
+                return true;
+            },
+            .down => {
+                if (ev.button != .primary) return true;
+                const rw = row orelse return true;
+                if (!self.items[rw].selectable()) return true;
+                self.highlight = rw;
+                self.control.invalidate(.visual);
+                if (self.items[rw].isBranch()) _ = self.openFromKeyboard();
+                return true;
+            },
+            .up => {
+                if (ev.button != .primary or ev.synthetic) return true;
+                const rw = row orelse return true;
+                const it = self.items[rw];
+                if (!it.selectable() or it.isBranch()) return true;
+                self.highlight = rw;
+                if (self.activate(self.invoke_caps)) self.closeCascade();
+                return true;
+            },
+            .leave => return false,
+        }
     }
 
     fn openFromKeyboard(self: *ContextMenu) bool {
@@ -1693,4 +1755,151 @@ test "ContextMenu attenuation: narrowing an intermediate restricts the whole sub
     try testing.expectEqual(@as(usize, 2), leaf.items.len);
     try testing.expectEqual(@as(Cap, core.PUBLIC), leaf.items[0].cap); // GcPublic ⊆ PUBLIC → honored
     try testing.expectEqual(UNREACHABLE, leaf.items[1].cap); // GcCap7 ⊄ PUBLIC → rejected (narrowing composed)
+}
+
+// ── pointer input in the cell projection (01M93RT8J) ────────────────────────────────────────────
+const pointer_mod = @import("../input/pointer.zig");
+
+/// A menu open in `layer` at (10, 5), arranged (what a composited frame does), under a bare root.
+fn pointerMenuScene(cm: *ContextMenu, layer: *OverlayLayer, root: *Control, items: []const Item) !Rect {
+    const bounds = Size{ .w = 80, .h = 24 };
+    try cm.open(layer, null, 10, 5, bounds);
+    const r = ContextMenu.rectFor(items, 10, 5, bounds);
+    cm.control.arrange(r);
+    _ = root;
+    return r;
+}
+
+fn pressAt(router: *pointer_mod.PointerRouter, scene: pointer_mod.Scene, x: i32, y: i32) pointer_mod.Result {
+    var r = router.input(scene, .{ .move = .{ .x = x, .y = y } });
+    _ = &r;
+    const d = router.input(scene, .{ .down = .{ .x = x, .y = y, .button = .primary } });
+    const u = router.input(scene, .{ .up = .{ .x = x, .y = y, .button = .primary } });
+    return .{ .hit = u.hit orelse d.hit, .consumed = d.consumed or u.consumed, .hover_changed = d.hover_changed or u.hover_changed };
+}
+
+test "ContextMenu pointer: a press+release on a leaf fires it and closes the cascade (01M93RT8J repro)" {
+    var root = ContextMenu.init(&.{}); // any inert control as the tree root
+    const items = sampleItems();
+    var cm = ContextMenu.init(&items);
+    var layer = OverlayLayer{};
+    const r = try pointerMenuScene(&cm, &layer, &root.control, &items);
+    var router = pointer_mod.PointerRouter{};
+    const scene = pointer_mod.Scene{ .root = &root.control, .overlay = &layer };
+    cm_fired = 0;
+    // Row 1 ("Copy") is at interior row index 1 → y = r.y + 1 + 1.
+    const res = pressAt(&router, scene, r.x + 2, r.y + 2);
+    try testing.expectEqual(@as(u32, 1), cm_fired);
+    try testing.expectEqual(@as(usize, 1), cm.highlight);
+    try testing.expectEqual(@as(usize, 0), layer.count);
+    try testing.expect(res.consumed);
+}
+
+test "ContextMenu pointer: hover moves the highlight, over a separator it stays" {
+    var root = ContextMenu.init(&.{});
+    const items = sampleItems();
+    var cm = ContextMenu.init(&items);
+    var layer = OverlayLayer{};
+    const r = try pointerMenuScene(&cm, &layer, &root.control, &items);
+    var router = pointer_mod.PointerRouter{};
+    const scene = pointer_mod.Scene{ .root = &root.control, .overlay = &layer };
+    _ = router.input(scene, .{ .move = .{ .x = r.x + 2, .y = r.y + 2 } });
+    try testing.expectEqual(@as(usize, 1), cm.highlight);
+    _ = router.input(scene, .{ .move = .{ .x = r.x + 2, .y = r.y + 3 } }); // the separator row
+    try testing.expectEqual(@as(usize, 1), cm.highlight);
+    _ = router.input(scene, .{ .move = .{ .x = r.x + 2, .y = r.y + 4 } });
+    try testing.expectEqual(@as(usize, 3), cm.highlight);
+}
+
+test "ContextMenu pointer: a cap-denied leaf fires nothing and the menu stays open; border and separator presses are swallowed" {
+    var root = ContextMenu.init(&.{});
+    const items = sampleItems();
+    var cm = ContextMenu.init(&items);
+    var layer = OverlayLayer{};
+    const r = try pointerMenuScene(&cm, &layer, &root.control, &items);
+    var router = pointer_mod.PointerRouter{};
+    const scene = pointer_mod.Scene{ .root = &root.control, .overlay = &layer };
+    cm_fired = 0;
+    _ = pressAt(&router, scene, r.x + 2, r.y + 4); // "Paste", cap 5, menu holds none
+    try testing.expectEqual(@as(u32, 0), cm_fired);
+    try testing.expectEqual(@as(usize, 1), layer.count);
+    cm.invoke_caps = .{ .held = &.{5} };
+    _ = pressAt(&router, scene, r.x + 2, r.y + 3); // separator
+    _ = pressAt(&router, scene, r.x, r.y + 2); // left border
+    try testing.expectEqual(@as(u32, 0), cm_fired);
+    try testing.expectEqual(@as(usize, 1), layer.count);
+    _ = pressAt(&router, scene, r.x + 2, r.y + 4); // now held: fires
+    try testing.expectEqual(@as(u32, 1), cm_fired);
+    try testing.expectEqual(@as(usize, 0), layer.count);
+}
+
+test "ContextMenu pointer: a press on a branch opens the cascade; a press on the child's leaf fires it and closes both" {
+    const bounds = Size{ .w = 60, .h = 20 };
+    var root = ContextMenu.init(&.{});
+    var cm = ContextMenu.init(&branch_items_global);
+    var cascade = ContextMenu.Cascade(2){};
+    cm.submenu = cascade.hook();
+    var layer = OverlayLayer{};
+    try cm.open(&layer, null, 2, 2, bounds);
+    const r = ContextMenu.rectFor(&branch_items_global, 2, 2, bounds);
+    cm.control.arrange(r);
+    var router = pointer_mod.PointerRouter{};
+    const scene = pointer_mod.Scene{ .root = &root.control, .overlay = &layer };
+    sub_fired = 0;
+    _ = pressAt(&router, scene, r.x + 2, r.y + 1); // "Edit", a branch
+    try testing.expectEqual(@as(usize, 2), layer.count);
+    const child = &cascade.children[0];
+    const cr = layer.entries[1].rect;
+    child.control.arrange(cr);
+    _ = pressAt(&router, scene, cr.x + 2, cr.y + 2); // child row 1 = "Sub2"
+    try testing.expectEqual(@as(u32, 1), sub_fired);
+    try testing.expectEqual(@as(usize, 1), child.highlight);
+    try testing.expectEqual(@as(usize, 0), layer.count);
+}
+
+test "OverlayLayer dismiss_on_outside: a flagged entry closes on a press that misses every entry, and the press is consumed" {
+    var root = ContextMenu.init(&.{});
+    const items = sampleItems();
+    var cm = ContextMenu.init(&items);
+    var layer = OverlayLayer{};
+    const r = try pointerMenuScene(&cm, &layer, &root.control, &items);
+    var router = pointer_mod.PointerRouter{};
+    const scene = pointer_mod.Scene{ .root = &root.control, .overlay = &layer };
+    // Unflagged (the default): the miss changes nothing, the press is not consumed.
+    var res = router.input(scene, .{ .down = .{ .x = 0, .y = 0, .button = .primary } });
+    _ = router.input(scene, .{ .up = .{ .x = 0, .y = 0, .button = .primary } });
+    try testing.expect(!res.consumed);
+    try testing.expectEqual(@as(usize, 1), layer.count);
+    // A press INSIDE a flagged entry does not dismiss it.
+    try testing.expect(layer.setDismissOnOutside(&cm.control, true));
+    _ = router.input(scene, .{ .down = .{ .x = r.x + 2, .y = r.y + 3, .button = .primary } }); // separator
+    _ = router.input(scene, .{ .up = .{ .x = r.x + 2, .y = r.y + 3, .button = .primary } });
+    try testing.expectEqual(@as(usize, 1), layer.count);
+    // Flagged: the outside press closes it and is consumed, and nothing fires.
+    cm_fired = 0;
+    res = router.input(scene, .{ .down = .{ .x = 0, .y = 0, .button = .primary } });
+    try testing.expect(res.consumed);
+    try testing.expectEqual(@as(usize, 0), layer.count);
+    try testing.expectEqual(@as(u32, 0), cm_fired);
+}
+
+test "OverlayLayer dismiss_on_outside: only flagged entries close, and a cascade child inherits the root's flag" {
+    const bounds = Size{ .w = 60, .h = 20 };
+    var root = ContextMenu.init(&.{});
+    var plain = ContextMenu.init(&.{});
+    var cm = ContextMenu.init(&branch_items_global);
+    var cascade = ContextMenu.Cascade(2){};
+    cm.submenu = cascade.hook();
+    var layer = OverlayLayer{};
+    _ = try layer.push(&plain.control, .{ .x = 40, .y = 15, .w = 5, .h = 3 }, null); // unflagged, stays
+    try cm.open(&layer, null, 2, 2, bounds);
+    try testing.expect(layer.setDismissOnOutside(&cm.control, true));
+    try testing.expect(cm.openFromKeyboard());
+    try testing.expect(layer.dismissesOnOutside(&cascade.children[0].control));
+    var router = pointer_mod.PointerRouter{};
+    const scene = pointer_mod.Scene{ .root = &root.control, .overlay = &layer };
+    const res = router.input(scene, .{ .down = .{ .x = 0, .y = 19, .button = .primary } });
+    try testing.expect(res.consumed);
+    try testing.expectEqual(@as(usize, 1), layer.count);
+    try testing.expectEqual(&plain.control, layer.top().?);
 }
