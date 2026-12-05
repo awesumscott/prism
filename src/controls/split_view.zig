@@ -21,7 +21,8 @@
 //!
 //! **Keys**: Left/Right (horizontal) or Up/Down (vertical) nudge the ratio by `step` (default 0.05), or move the
 //! divider exactly `step_cells` layout units when that is set, and invalidate at `.measure` (the children are
-//! measured against their share, so a ratio change is a measure change).
+//! measured against their share, so a ratio change is a measure change). A key (and a drag) is a no-op while the split
+//! has no pool or is too short for both `min_pane` floors: the stored ratio is left untouched for when it grows back.
 //!
 //! **Pointer drag**: its `on_pointer_event` takes a primary press on the divider (capture), follows the
 //! pointer along the main axis through `setRatio` (clamped to `min_ratio`), and ends on the release.
@@ -166,6 +167,7 @@ pub const SplitView = struct {
                 const g = self.geometry(ext);
                 if (ext <= g.divider) return false;
                 const at: i32 = if (self.orientation == .horizontal) ev.x else ev.y;
+                if (self.noRoom(g)) return true; // the drag is still ours, but it cannot move anything
                 self.setRatio(dragRatio(at, self._grab, ext, g.divider));
                 return true;
             },
@@ -401,10 +403,20 @@ pub const SplitView = struct {
         return true;
     }
 
+    /// True when `g` leaves the user nothing to move: no pool (not laid out yet, or collapsed), or a pool too short for
+    /// both pane floors, where `geometry` ignores `ratio` and returns an even split. User input derived from that
+    /// geometry would overwrite the stored ratio with a value nothing shows, so the key and drag paths (the native
+    /// sash calls `on_key` directly) do nothing there; `setRatio` by the app still stores.
+    fn noRoom(self: *const SplitView, g: Geometry) bool {
+        const pool: u32 = @as(u32, g.first) + g.second;
+        return pool == 0 or @as(u32, self.min_pane *| self._unit) * 2 > pool;
+    }
+
     /// One key press toward `dir` (-1 / +1): `step` of the ratio, or `step_cells` layout units exactly.
     fn nudge(self: *SplitView, dir: i32) void {
         const ext = self.mainExtent(self.control.rect);
         const g = self.geometry(ext);
+        if (self.noRoom(g)) return;
         const pool: u16 = g.first +| g.second;
         if (self.step_cells == 0 or pool == 0) {
             self.setRatio(self.ratio + @as(f32, @floatFromInt(dir)) * self.step);
@@ -567,6 +579,7 @@ test "SplitView(horizontal): Left/Right nudge ratio by step" {
     var sv = SplitView.init(&a.control, &b.control);
     sv.ratio = 0.5;
     sv.step = 0.1;
+    laidOut(&sv, 40, 40, core.layout.cell); // a key needs a laid-out split (01M9452AD)
     try testing.expect(sv.control.on_key.?(&sv.control, KS.right)); // Right → 0.6
     try testing.expectApproxEqAbs(@as(f32, 0.6), sv.ratio, 1e-5);
     try testing.expect(sv.control.on_key.?(&sv.control, KS.left)); // Left → 0.5
@@ -588,6 +601,7 @@ test "SplitView(vertical): Up/Down nudge ratio by step" {
     sv.orientation = .vertical;
     sv.ratio = 0.5;
     sv.step = 0.1;
+    laidOut(&sv, 40, 40, core.layout.cell); // a key needs a laid-out split (01M9452AD)
     try testing.expect(sv.control.on_key.?(&sv.control, KS.down)); // Down → 0.6
     try testing.expectApproxEqAbs(@as(f32, 0.6), sv.ratio, 1e-5);
     try testing.expect(sv.control.on_key.?(&sv.control, KS.up)); // Up → 0.5
@@ -609,6 +623,7 @@ test "SplitView: keyboard nudge clamps ratio at min_ratio" {
     var sv = SplitView.init(&a.control, &b.control);
     sv.ratio = 0.15;
     sv.step = 0.1;
+    laidOut(&sv, 40, 40, core.layout.cell); // a key needs a laid-out split (01M9452AD)
     // Left nudge: 0.15 - 0.1 = 0.05 → clamped to min_ratio=0.1
     _ = sv.control.on_key.?(&sv.control, KS.left);
     try testing.expectApproxEqAbs(@as(f32, 0.1), sv.ratio, 1e-5);
@@ -1278,4 +1293,68 @@ test "SplitView step_cells: a key moves the divider by exactly that many cells, 
         try gateFrame(&gate, &surf, area);
         try testing.expectEqual(expect_first, a.control.rect.h);
     }
+}
+
+fn expectRatioBits(want: f32, sv: *const SplitView) !void {
+    try testing.expectEqual(@as(u32, @bitCast(want)), @as(u32, @bitCast(sv.ratio)));
+}
+
+test "SplitView: a step_cells key on a split too short for its floors leaves the stored ratio bit-identical (01M9452AD)" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var sv = SplitView.init(&a.control, &b.control);
+    sv.min_pane = 5;
+    sv.step_cells = 1;
+    sv.ratio = 0.72;
+    laidOut(&sv, 10, 3, core.layout.cell); // pool 9 < 2*5: geometry is the even split
+    for ([_]u21{ KS.left, KS.right, KS.right, KS.left }) |k| {
+        try testing.expect(sv.control.on_key.?(&sv.control, k));
+        try expectRatioBits(0.72, &sv);
+    }
+}
+
+test "SplitView: a plain step key on a too-short, not-laid-out or collapsed split leaves the stored ratio bit-identical (01M9452AD)" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var sv = SplitView.init(&a.control, &b.control);
+    sv.min_pane = 5;
+    sv.ratio = 0.72;
+    laidOut(&sv, 10, 3, core.layout.cell); // too short
+    try testing.expect(sv.control.on_key.?(&sv.control, KS.left));
+    try expectRatioBits(0.72, &sv);
+
+    var c = TextBlock.init("c");
+    var d = TextBlock.init("d");
+    var pre = SplitView.init(&c.control, &d.control); // pool 0: never laid out
+    pre.ratio = 0.72;
+    try testing.expect(pre.control.on_key.?(&pre.control, KS.right));
+    try expectRatioBits(0.72, &pre);
+
+    var e = TextBlock.init("e");
+    var f = TextBlock.init("f");
+    var col = SplitView.init(&e.control, &f.control); // collapsed to the divider alone
+    col.ratio = 0.72;
+    laidOut(&col, 1, 3, core.layout.cell);
+    try testing.expect(col.control.on_key.?(&col.control, KS.left));
+    try expectRatioBits(0.72, &col);
+
+    // an app's own setRatio is not user input: it still stores
+    pre.setRatio(0.3);
+    try expectRatioBits(0.3, &pre);
+}
+
+test "SplitView: a pointer drag on a too-short split leaves the stored ratio bit-identical (01M9452AD)" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var sv = SplitView.init(&a.control, &b.control);
+    sv.min_pane = 5;
+    sv.ratio = 0.72;
+    laidOut(&sv, 10, 3, core.layout.cell);
+    const g = sv.geometry(10);
+    try testing.expect(pDown(&sv, g.first, 1));
+    for ([_]i32{ 1, 8, 3 }) |x| {
+        pMove(&sv, x, 1);
+        try expectRatioBits(0.72, &sv);
+    }
+    pUp(&sv);
 }
