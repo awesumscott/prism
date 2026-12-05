@@ -3745,6 +3745,8 @@ fn findOpenChild(tree: *cabi.Tree, node: *Node) ?*Node {
 /// Close whatever cascade is open FROM `node` — its own open child, and (recursively, deepest-first)
 /// everything THAT child opened. A no-op if nothing of `node`'s is open.
 fn closeCascadeFrom(tree: *cabi.Tree, node: *Node) void {
+    // The library's `closeCascade` walks `ContextMenu.open_child` down; keep it in step (01M93YAKB).
+    if (node.bodyOf(.contextmenu)) |b| b.open_child = null;
     if (findOpenChild(tree, node)) |child| {
         closeCascadeFrom(tree, child);
         _ = tree.overlay.remove(child.control());
@@ -3832,6 +3834,7 @@ fn openSubmenuOf(node: *Node, caps: prism.CapSet) OpenSubmenuError!*Node {
     // later re-grant on the parent never leaves this slice pointing at freed storage.
     const ccm = child_node.bodyOf(.contextmenu).?; // the cascade child this file just created/adopted
     ccm.parent_menu = cm;
+    cm.open_child = ccm; // so a leaf fired by a pointer press on `cm` closes this child too (01M93YAKB)
     try cabi.replaceBuf(u16, tree.galloc, &child_node.invoke_caps_buf, cm.invoke_caps.held);
     ccm.invoke_caps = .{ .held = child_node.invoke_caps_buf.items };
     const child_rect = prism.ContextMenu.subRectFor(ccm.items, parent_rect, cm.highlight, bounds);
