@@ -63,7 +63,8 @@ pub const win_key_seq_max = 12;
 /// `ESC [ n ; m ~` forms; an unmodified arrow, PgUp or PgDn as its plain sequence (the keys the decoder
 /// models); `ESC` + the character for a key typed with Alt held (`uchar` is the record's `uChar`, ASCII
 /// only). Empty for a key with no translation (the caller then reads `uChar` as before). AltGr (reported
-/// as Right-Alt + Left-Ctrl) is neither Alt nor Ctrl: it types a character. Shift+F10 and the Menu key stay
+/// as Right-Alt + Left-Ctrl, or Left-Ctrl + Left-Alt) is neither Alt nor Ctrl: it types the character.
+/// Alt+[ and Alt+Shift+O go as CSI-u (`ESC [ 91 ; 3 u`, `ESC [ 111 ; 4 u`), not as the `ESC [` / `ESC O` openers. Shift+F10 and the Menu key stay
 /// `winContextKeySeq`'s, which the caller tries first. Pure, so the mapping is host-tested.
 pub fn winKeySeq(vk: u16, ctrl_state: u32, uchar: u16, out: *[win_key_seq_max]u8) []const u8 {
     const right_alt: u32 = 0x1;
@@ -103,6 +104,19 @@ pub fn winKeySeq(vk: u16, ctrl_state: u32, uchar: u16, out: *[win_key_seq_max]u8
         0x7A => .{ .tilde = 23 },
         0x7B => .{ .tilde = 24 }, // VK_F12
         else => {
+            // Ctrl and Alt both held (either side) with a printable uChar is a layout character typed
+            // (AltGr as Left-Ctrl + Left-Alt, or Right-Alt + Left-Ctrl): the character itself. A real
+            // Ctrl+Alt chord reports a C0 code or 0.
+            const ctrl_any = ctrl_state & (left_ctrl | right_ctrl) != 0;
+            const alt_any = ctrl_state & (left_alt | right_alt) != 0;
+            if (ctrl_any and alt_any and uchar >= 0x20 and uchar < 0x80) {
+                out[0] = @intCast(uchar);
+                return out[0..1];
+            }
+            // Alt+[ and Alt+Shift+O would be `ESC [` / `ESC O`, the CSI/SS3 openers. The console knows
+            // the key, so send the CSI-u form (`CSI codepoint ; mods u`) the decoder reads as the chord.
+            if (alt and !ctrl and uchar == '[') return std.mem.print(out, "\x1b[91;{d}u", .{param}) catch out[0..0];
+            if (alt and !ctrl and uchar == 'O') return std.mem.print(out, "\x1b[111;{d}u", .{param}) catch out[0..0];
             // Not a sequence key: Alt + a typed character is ESC + that byte.
             if (alt and uchar != 0 and uchar < 0x80) {
                 out[0] = 0x1b;
@@ -284,8 +298,7 @@ pub const Decoder = struct {
                     return .pending;
                 }
                 // ESC followed by an ASCII byte is that byte with Alt held (`altChord`). `ESC [` and `ESC O`
-                // stay the CSI/SS3 openers, so Alt+[ and Alt+Shift+O cannot be told from them (a terminal
-                // limit). ESC followed by ESC is different: the second one OPENS the next sequence (an
+                // stay the CSI/SS3 openers, so those two chords arrive as CSI-u instead (`csiFinal`'s 'u'). ESC followed by ESC is different: the second one OPENS the next sequence (an
                 // Escape press, then a mouse report or an arrow), so it is kept via `redo` and fed fresh,
                 // or the sequence's tail would arrive as printable keys. Any other byte (a UTF-8 lead) is
                 // a lone Escape and the byte is discarded. A lone ESC with nothing after it is still
@@ -339,6 +352,18 @@ pub const Decoder = struct {
             'Q' => return if (modified) chord(.f2, mods, null) else .pending,
             'R' => return if (modified) chord(.f3, mods, null) else .pending,
             'S' => return if (modified) chord(.f4, mods, null) else .pending,
+            // CSI-u (`CSI codepoint ; mods u`): a key sent as itself with its modifiers. Only the form that
+            // keeps Alt+[ and Alt+Shift+O (which `ESC [` / `ESC O` cannot carry) is modeled: a printable
+            // ASCII codepoint with a modifier. The codepoint names the unshifted key; Shift in the
+            // parameter adds to whatever the codepoint's own case implies.
+            'u' => {
+                const cp = self.csi_first orelse return .pending;
+                if (!modified or cp > 0x7f) return .pending;
+                const a = asciiKey(@intCast(cp)) orelse return .pending;
+                var m = mods;
+                m.shift = m.shift or a.shift;
+                return chord(a.key, m, null);
+            },
             'Z' => return .{ .key = Key.back_tab }, // CBT: the terminal's Shift-Tab
             // The `~`-terminated family (the kernel's own emissions — src/kernel/drivers/input/input.zig):
             // PgUp = `ESC[5~`, PgDn = `ESC[6~`. Matched by parameter VALUE (see csi_param).
@@ -1150,9 +1175,27 @@ test "winKeySeq: console key records become the VT bytes the decoder reads as th
     // Alt + a character is ESC + the byte; AltGr (Right-Alt + Left-Ctrl) is not Alt.
     try testing.expectEqualStrings("\x1bx", winKeySeq(0x58, LALT, 'x', &buf));
     try testing.expectEqualStrings("\x1b\x03", winKeySeq(0x43, LALT | LCTRL, 3, &buf));
-    try testing.expectEqual(@as(usize, 0), winKeySeq(0x51, RALT | LCTRL, '@', &buf).len);
+    try testing.expectEqualStrings("@", winKeySeq(0x51, RALT | LCTRL, '@', &buf));
+    // Ctrl+Alt layout characters (German AltGr+Q is '@' with Left-Ctrl + Left-Alt) are typed, not dropped.
+    try testing.expectEqualStrings("@", winKeySeq(0x51, LCTRL | LALT, '@', &buf));
+    try testing.expectEqualStrings("{", winKeySeq(0x37, LCTRL | LALT, '{', &buf));
+    try testing.expectEqualStrings("\\", winKeySeq(0xDB, LCTRL | LALT, '\\', &buf));
+    // Alt+[ and Alt+Shift+O are not the CSI/SS3 openers: the real chord, through CSI-u.
+    try testing.expectEqualStrings("\x1b[91;3u", winKeySeq(0xDB, LALT, '[', &buf));
+    try testing.expectEqualStrings("\x1b[111;4u", winKeySeq(0x4F, LALT | SHIFT, 'O', &buf));
     // End to end: the decoder reads each as the same chord the POSIX bytes give.
     var d = Decoder{};
+    const ab = feedAll(&d, winKeySeq(0xDB, LALT, '[', &buf)).chord;
+    try testing.expectEqual(key_mod.Key.bracket_left, ab.key);
+    try testing.expectEqual(M{ .alt = true }, ab.mods);
+    const ao = feedAll(&d, winKeySeq(0x4F, LALT | SHIFT, 'O', &buf)).chord;
+    try testing.expectEqual(key_mod.Key.o, ao.key);
+    try testing.expectEqual(M{ .shift = true, .alt = true }, ao.mods);
+    // A POSIX terminal sending the same CSI-u forms decodes identically.
+    try testing.expectEqual(key_mod.Key.bracket_left, feedAll(&d, "\x1b[91;3u").chord.key);
+    try testing.expectEqual(M{ .shift = true, .alt = true }, feedAll(&d, "\x1b[111;4u").chord.mods);
+    try testing.expectEqual(M{ .shift = true, .alt = true }, feedAll(&d, "\x1b[79;4u").chord.mods);
+    try testing.expect(feedAll(&d, "\x1b[91u") == .pending); // unmodified CSI-u: unmodeled, swallowed
     const r = feedAll(&d, winKeySeq(0x27, LCTRL | SHIFT, 0, &buf)).chord;
     try testing.expectEqual(key_mod.Key.arrow_right, r.key);
     try testing.expectEqual(M{ .shift = true, .ctrl = true }, r.mods);

@@ -391,7 +391,9 @@ calls it. The browser host is that session behind a dozen wasm exports.**
      above. A chord nobody takes routes its plain key (an arrow, PgUp, PgDn) or is dropped, so an app with no
      edge hook sees the keys it always did. Unmodified keys stay translated keys, never edges, and a lone ESC
      still waits for idle to resolve to Escape. The Windows console feeds the same decoder (`winKeySeq` turns
-     each key record into the xterm bytes). Limits: Alt+`[` and Alt+Shift+`O` read as the CSI/SS3 openers, and a
+     each key record into the xterm bytes). Alt+`[` and Alt+Shift+`O` cannot be `ESC [` / `ESC O` (the openers), so the console sends them as CSI-u
+     (`ESC [ 91 ; 3 u`, `ESC [ 111 ; 4 u`), which the decoder reads on any terminal; Ctrl+Alt with a printable
+     character is typed text (AltGr layouts). Limit: a POSIX terminal that sends those two as `ESC [` / `ESC O`, or a
      terminal that sends no modifier parameter (or that eats a chord itself) sends nothing to decode.
    - The Win32 native projection delivers them for keys aimed at the top-level window (cell composites and
      owner-draw islands): `pumpUntilClosed` decodes WM_KEYDOWN/WM_KEYUP (scancode + extended bit to `Key`,
