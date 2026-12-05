@@ -19,7 +19,7 @@ const ESC = "\x1b";
 
 fn sgrCode(c: Color) u16 {
     return switch (c) {
-        .default => 9, // SGR 39 = default foreground
+        .default => 9, // 39 / 49 = the terminal's default foreground / background
         .black => 0,
         .red => 1,
         .green => 2,
@@ -48,8 +48,13 @@ pub const AnsiBuf = struct {
     }
 };
 
-/// Worst-case bytes one changed cell appends: `ESC[row;colH` (<= 14) + `ESC[3<n>m` (<= 6) + the cluster.
-const CELL_RESERVE = 20 + core.MAX_CLUSTER_BYTES;
+/// The end-of-chunk reset: default foreground AND background, so a styled last cell never bleeds into
+/// whatever the host writes next (a `ESC[2J` clear fills with the current background).
+const RESET = ESC ++ "[39;49m";
+
+/// Worst-case bytes one changed cell appends: `ESC[row;colH` (<= 14) + `ESC[3<n>m` (<= 6) +
+/// `ESC[4<n>m` (<= 6) + the cluster, plus the chunk's closing `RESET`, which must always still fit.
+const CELL_RESERVE = 26 + RESET.len + core.MAX_CLUSTER_BYTES;
 
 /// Where a chunked diff resumes: the linear cell index (`y * w + x`) of the next cell to examine.
 pub const DiffCursor = struct { next: usize = 0 };
@@ -58,9 +63,12 @@ pub const DiffCursor = struct { next: usize = 0 };
 /// `cur`, and stop BEFORE a cell whose bytes would not fit whole (a cell is emitted entirely or not at
 /// all). Returns true when the whole frame has been examined; false means `out` is full and the caller
 /// must present it, then call again with a fresh buffer and the same cursor. Cursor moves are
-/// `ESC[row;colH` (1-based); a foreground SGR is emitted at a chunk's first cell and on change.
+/// `ESC[row;colH` (1-based); a foreground SGR (`ESC[3Nm`, 39 = default) and a background SGR (`ESC[4Nm`,
+/// 49 = default) are each emitted at a chunk's first cell and on change. A chunk that emitted any cell
+/// ends with `ESC[39;49m`, so every chunk leaves the terminal at default colours.
 pub fn diffChunk(old: *const Surface, new: *const Surface, out: *AnsiBuf, cur: *DiffCursor) bool {
     var cur_fg: ?Color = null;
+    var cur_bg: ?Color = null;
     const total = @as(usize, new.w) * new.h;
     while (cur.next < total) : (cur.next += 1) {
         const y: u16 = @intCast(cur.next / new.w);
@@ -68,7 +76,10 @@ pub fn diffChunk(old: *const Surface, new: *const Surface, out: *AnsiBuf, cur: *
         const nc = new.at(x, y);
         if (std.meta.eql(old.at(x, y), nc)) continue;
         if (nc.cont) continue; // a wide glyph's right half — emitted with the cell to its left
-        if (out.buf.bytes.len - out.buf.len < CELL_RESERVE) return false;
+        if (out.buf.bytes.len - out.buf.len < CELL_RESERVE) {
+            if (cur_fg != null) out.put(RESET);
+            return false;
+        }
         out.put(ESC ++ "[");
         out.num(y + 1);
         out.put(";");
@@ -80,9 +91,16 @@ pub fn diffChunk(old: *const Surface, new: *const Surface, out: *AnsiBuf, cur: *
             out.put("m");
             cur_fg = nc.fg;
         }
+        if (cur_bg == null or cur_bg.? != nc.bg) {
+            out.put(ESC ++ "[4");
+            out.num(sgrCode(nc.bg));
+            out.put("m");
+            cur_bg = nc.bg;
+        }
         out.put(nc.glyph()); // the cluster's UTF-8 (the terminal advances the cursor by its width)
         out.changed += 1;
     }
+    if (cur_fg != null) out.put(RESET);
     return true;
 }
 
@@ -132,6 +150,77 @@ test "diffToAnsi: emits only the changed cells; identical frames emit nothing" {
     try testing.expect(std.mem.find(u8, out.slice(), ESC ++ "[1;3H") != null);
     try testing.expect(std.mem.find(u8, out.slice(), ESC ++ "[31m") != null);
     try testing.expect(std.mem.find(u8, out.slice(), "Z") != null);
+}
+
+test "diffToAnsi: a non-default background is emitted (ESC[4Nm); default is 49; bg only on first cell and on change; frame resets fg+bg (01M9422ZT)" {
+    var a = try Surface.init(testing.allocator, 6, 1);
+    defer a.deinit(testing.allocator);
+    var b = try Surface.init(testing.allocator, 6, 1);
+    defer b.deinit(testing.allocator);
+    // black ink over a green fill (a focused selected row), two cells; then a default-bg cell; then the
+    // same green fill again.
+    b.putCluster(0, 0, "A", 1, .black, .green);
+    b.putCluster(1, 0, "B", 1, .black, .green);
+    b.putCluster(2, 0, "C", 1, .black, .default);
+    b.putCluster(3, 0, "D", 1, .black, .green);
+    var out = AnsiBuf{};
+    try testing.expect(diffToAnsi(&a, &b, &out));
+    // One fg (30) at the chunk's first cell only; bg 42 on the first cell, 49 on change to default, 42 on change back.
+    try testing.expectEqualStrings(
+        ESC ++ "[1;1H" ++ ESC ++ "[30m" ++ ESC ++ "[42mA" ++
+            ESC ++ "[1;2HB" ++
+            ESC ++ "[1;3H" ++ ESC ++ "[49mC" ++
+            ESC ++ "[1;4H" ++ ESC ++ "[42mD" ++
+            ESC ++ "[39;49m",
+        out.slice(),
+    );
+    // A bg-only change is a changed cell (the dirty check covers bg).
+    var c = try Surface.init(testing.allocator, 6, 1);
+    defer c.deinit(testing.allocator);
+    c.putCluster(0, 0, " ", 1, .default, .red);
+    out = AnsiBuf{};
+    try testing.expect(diffToAnsi(&a, &c, &out));
+    try testing.expectEqual(@as(usize, 1), out.changed);
+    try testing.expect(std.mem.find(u8, out.slice(), ESC ++ "[41m") != null);
+}
+
+test "diffPresent: every chunk of a multi-chunk frame ends at default fg+bg and leads with its own colours (01M9422ZT)" {
+    const W = 120;
+    const H = 30;
+    var blank = try Surface.init(testing.allocator, W, H);
+    defer blank.deinit(testing.allocator);
+    var full = try Surface.init(testing.allocator, W, H);
+    defer full.deinit(testing.allocator);
+    var y: u16 = 0;
+    while (y < H) : (y += 1) {
+        var x: u16 = 0;
+        while (x < W) : (x += 1) full.putCluster(x, y, "\u{2588}", 1, .red, .blue);
+    }
+    const Chunks = struct {
+        n: usize = 0,
+        ok: bool = true,
+        fn write(self: *@This(), bytes: []const u8) void {
+            self.n += 1;
+            if (!std.mem.endsWith(u8, bytes, ESC ++ "[39;49m")) self.ok = false;
+            // the chunk is self-contained: it sets its own bg before the first glyph
+            const first_glyph = std.mem.find(u8, bytes, "\u{2588}") orelse return;
+            if (std.mem.find(u8, bytes[0..first_glyph], ESC ++ "[44m") == null) self.ok = false;
+        }
+    };
+    var ch = Chunks{};
+    diffPresent(&blank, &full, &ch, Chunks.write);
+    try testing.expect(ch.n > 1);
+    try testing.expect(ch.ok);
+}
+
+test "diffToAnsi: an unchanged frame emits no bytes at all (no stray reset)" {
+    var a = try Surface.init(testing.allocator, 3, 1);
+    defer a.deinit(testing.allocator);
+    var b = try Surface.init(testing.allocator, 3, 1);
+    defer b.deinit(testing.allocator);
+    var out = AnsiBuf{};
+    try testing.expect(diffToAnsi(&a, &b, &out));
+    try testing.expectEqual(@as(usize, 0), out.slice().len);
 }
 
 const Collect = struct {

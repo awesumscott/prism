@@ -1,6 +1,6 @@
 //! Enix terminal backend — an in-place diff-present TUI driver for the Enix kernel console, now that
 //! the console parses the ANSI cursor-addressing subset prism emits (`render/compositor.zig`
-//! `diffToAnsi`: ESC[r;cH cursor, ESC[3<n>m / ESC[m SGR-fg, ESC[2J clear). It replaces prismtui's
+//! `diffToAnsi`: ESC[r;cH cursor, ESC[3<n>m / ESC[4<n>m SGR fg / bg (39 / 49 = default; every chunk ends ESC[39;49m), ESC[2J clear). It replaces prismtui's
 //! stop-gap of scrolling a whole frame per key: each frame renders into a `back` surface, diffs it
 //! against the presented `front`, and writes ONLY the changed-cell escapes — minimal blit.
 //!

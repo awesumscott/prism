@@ -935,6 +935,33 @@ test "List cell render: focus cue — focused vs unfocused differ on the selecte
     try testing.expectEqual(core.Color.default, off.at(0, 1).bg);
 }
 
+test "List cell projection: the focused selected row presents its accent FILL as a background SGR, not just ink (01M9422ZT)" {
+    var buf: [4096]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&buf);
+    const items = [_][]const u8{ "AA", "BB", "CC" };
+    var list = try List.init(fba.allocator(), &items);
+    list.setSelected(1, false);
+    _ = list.control.measure(.{ .w = 10, .h = 3 }, core.layout.cell);
+    list.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 3 });
+    var back = try Surface.init(testing.allocator, 10, 3);
+    defer back.deinit(testing.allocator);
+    list.control.focused = true;
+    list.control.render(&back);
+    var blank = try Surface.init(testing.allocator, back.w, back.h);
+    defer blank.deinit(testing.allocator);
+    var out = render.AnsiBuf{};
+    try testing.expect(render.diffToAnsi(&blank, &back, &out));
+    const theme = back.theme;
+    const ink = theme.color(.bg);
+    const fill = theme.color(.accent);
+    try testing.expect(ink != fill and fill != .default and ink != .default); // else the bytes below prove nothing
+    // The row's first cell: cursor move, then fg = the bg token, bg = the accent token, then the glyph.
+    const want = [_]u8{ 0x1b, '[', '3', '0' + (@backingInt(ink) - 1), 'm', 0x1b, '[', '4', '0' + (@backingInt(fill) - 1), 'm', "BB"[0] };
+    const move = "\x1b[2;1H";
+    const at = std.mem.find(u8, out.slice(), move) orelse return error.TestUnexpectedResult;
+    try testing.expect(std.mem.startsWith(u8, out.slice()[at + move.len ..], &want));
+}
+
 test "List native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
     var buf: [4096]u8 = undefined;
     var fba = std.heap.FixedBufferAllocator.init(&buf);
