@@ -581,3 +581,5 @@
 {"op":"setState","id":"01M9422ZTFNNKSE1HAX0HYH4GA","state":"leased","holder":"lane-GH","ts":1796507290896}
 {"op":"setState","id":"01M9422ZV8HF2WD6J50K7X8YKS","state":"leased","holder":"lane-GH","ts":1796507290896}
 {"op":"setState","id":"01M9422ZV8HF2WD6J50K7X8YKS","state":"done","ts":1796507688440}
+{"op":"appendBody","id":"01M93YM1Z58CVPWBEK5S355KQ0","text":"2026-12-05, lane G (70dc4c2) saw it again. The tail it kept read `+- run test stderr` and then `failed command: ... --seed=0x623dfef1`, so the failing step is the TEST RUN (the test binary), not a compile step. The text above that line was lost to grep/head again. An immediate rerun passed, 76/76 steps. Seed 0x623dfef1 is the one to try: `zig build test -- --seed=0x623dfef1`, or run the test binary directly with that seed, several times.","ts":1796507796287}
+{"op":"setState","id":"01M9422ZTFNNKSE1HAX0HYH4GA","state":"done","ts":1796507804659}
