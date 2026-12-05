@@ -5380,3 +5380,94 @@ test "prism_tableview_on_context: NULL handle, wrong kind, and the constants" {
     try testing.expectEqual(@as(u32, 0xFFFF_FFFF), cabi.PRISM_ROW_NONE);
     try testing.expect(cabi.PRISM_ABI_MINOR >= 7); // the hook arrived at minor 7
 }
+
+// ── TreeView context request (01M93RDVZ, ABI minor 11) ────────────────────────────────────────────────────
+
+fn tvTreeNew(t: ?*PrismTree) !?*PrismControl {
+    const nodes = [_]generated.PrismTreeNodeDesc{
+        .{ .label_ptr = "src", .label_len = 3, .depth = 0, .expanded = 1 },
+        .{ .label_ptr = "a", .label_len = 1, .depth = 1, .expanded = 0 },
+        .{ .label_ptr = "b", .label_len = 1, .depth = 1, .expanded = 0 },
+        .{ .label_ptr = "docs", .label_len = 4, .depth = 0, .expanded = 0 },
+    };
+    return generated.prism_treeview_new(t, &nodes, nodes.len);
+}
+
+test "TreeView context, pointer kind 5: the VISIBLE row under the point, the cursor follows, the blank area is PRISM_ROW_NONE" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const h = (try tvTreeNew(t)).?;
+    var tag: u8 = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_treeview_on_context(h, RowCtx.cb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, h, 120, 140, PRISM_THEME_NATIVE));
+    cabi.nodeOf(h).?.user = &tag;
+    const body = cabi.nodeOf(h).?.bodyOf(.treeview).?;
+    const pad: i32 = body.nat_pad;
+    const lh: i32 = body.nat_lh;
+    try testing.expect(lh > 0);
+    var flags: u32 = 0;
+
+    // Row 3 ("docs") shows at pad + 3 * lh.
+    RowCtx.reset();
+    try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_CONTEXT, BTN_PRIMARY, 0, 10, pad + 3 * lh + 1, &flags));
+    try testing.expect(flags & 0x04 != 0); // consumed
+    try testing.expectEqual(@as(usize, 1), RowCtx.n);
+    try testing.expectEqual(@as(u32, 3), RowCtx.last_row);
+    try testing.expectEqual(@as(u16, 10), RowCtx.last_x);
+    try testing.expect(RowCtx.last_user == @as(?*anyopaque, &tag));
+    try testing.expectEqual(@as(usize, 3), body.cursor); // the right-clicked row is selected
+    try testing.expect(!body.roots[1].expanded); // and not toggled
+
+    // Below the last row: PRISM_ROW_NONE, the cursor stays.
+    RowCtx.reset();
+    try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_CONTEXT, BTN_PRIMARY, 0, 10, pad + 4 * lh + 1, &flags));
+    try testing.expectEqual(@as(usize, 1), RowCtx.n);
+    try testing.expectEqual(cabi.PRISM_ROW_NONE, RowCtx.last_row);
+    try testing.expectEqual(@as(usize, 3), body.cursor);
+
+    // Cleared (NULL): the request is not taken.
+    try testing.expectEqual(PRISM_OK, generated.prism_treeview_on_context(h, null));
+    RowCtx.reset();
+    try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_CONTEXT, BTN_PRIMARY, 0, 10, pad + 3 * lh + 1, &flags));
+    try testing.expect(flags & 0x04 == 0);
+    try testing.expectEqual(@as(usize, 0), RowCtx.n);
+}
+
+test "TreeView context, key 0xF00E through prism_tree_key: the cursor's visible row at its shown bottom-left" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const h = (try tvTreeNew(t)).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_treeview_on_context(h, RowCtx.cb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 20, 10));
+    var items = [_]?*PrismControl{h};
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 1));
+    try testing.expectEqual(PRISM_OK, generated.prism_treeview_set_cursor(h, 1));
+
+    var consumed: u8 = 0;
+    RowCtx.reset();
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, 0xF00E, &consumed));
+    try testing.expectEqual(@as(u8, 1), consumed);
+    try testing.expectEqual(@as(usize, 1), RowCtx.n);
+    try testing.expectEqual(@as(u32, 1), RowCtx.last_row);
+    try testing.expectEqual(@as(u16, 2), RowCtx.last_x); // row "a" is one indent in
+    try testing.expectEqual(@as(u16, 2), RowCtx.last_y); // shown at y 1: its bottom-left is (2, 2)
+
+    // No hook: the key is not taken.
+    try testing.expectEqual(PRISM_OK, generated.prism_treeview_on_context(h, null));
+    RowCtx.reset();
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, 0xF00E, &consumed));
+    try testing.expectEqual(@as(u8, 0), consumed);
+    try testing.expectEqual(@as(usize, 0), RowCtx.n);
+}
+
+test "prism_treeview_on_context: NULL handle, wrong kind, and the minor" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, generated.prism_treeview_on_context(null, RowCtx.cb));
+    const other = generated.prism_textblock_new(t, "x", 1).?;
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_treeview_on_context(other, RowCtx.cb));
+    try testing.expect(cabi.PRISM_ABI_MINOR >= 11); // the hook arrived at minor 11
+}

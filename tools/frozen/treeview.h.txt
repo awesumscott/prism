@@ -7,4 +7,8 @@ int32_t       prism_treeview_row_count(PrismControl* c, uint32_t* out_count);   
 /* Route one key through the control's own on_key: Up/Down move the cursor, Left/Right collapse/expand
  * (or step to parent/first child), Enter/Space toggle the branch under the cursor. */
 int32_t       prism_treeview_key(PrismControl* c, uint32_t key, uint8_t* out_consumed);
-
+/* The context-request hook (prism_row_context_fn, ABI minor 11): fires on a right-click or the Menu key on the
+ * tree with the VISIBLE row (the index prism_treeview_set_cursor takes; PRISM_ROW_NONE on the blank area or an
+ * empty tree) and a point a menu can open at; the tree has already moved its cursor to the row. One per control;
+ * registering replaces, NULL clears it (the request then continues outward and the platform keeps its default). */
+int32_t       prism_treeview_on_context(PrismControl* c, prism_row_context_fn fn);

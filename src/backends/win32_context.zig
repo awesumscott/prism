@@ -34,6 +34,24 @@ pub const HitTestInfo = extern struct {
     group: i32 = 0,
 };
 
+const TV_FIRST: u32 = 0x1100;
+/// Which tree item is under a point (`TVHITTESTINFO`, in the tree's client pixels): `hItem` is null off every item.
+pub const TVM_HITTEST: u32 = TV_FIRST + 17;
+/// An item's rect in the tree's client pixels: `wParam` is `fTextOnly`, and the RECT buffer must hold the HTREEITEM in
+/// its first bytes on the way in (the message reads the item from there).
+pub const TVM_GETITEMRECT: u32 = TV_FIRST + 4;
+/// The tree's selected item (`wParam` = `TVGN_CARET`), null when none.
+pub const TVM_GETNEXTITEM: u32 = TV_FIRST + 10;
+pub const TVGN_CARET: usize = 0x0009;
+
+/// `TVHITTESTINFO` (commctrl.h): `x`, `y` its POINT in the tree's client pixels; `item` the HTREEITEM hit, or null.
+pub const TreeHitTestInfo = extern struct {
+    x: i32,
+    y: i32,
+    flags: u32 = 0,
+    item: ?*anyopaque = null,
+};
+
 pub const Point = struct { x: i32, y: i32 };
 
 /// Where a request began: the keyboard, or a point in screen pixels.
@@ -74,6 +92,8 @@ pub const Source = enum {
     table,
     /// The top-level window's own client area.
     window,
+    /// A native SysTreeView32 realized for a `TreeView`.
+    tree,
     /// An owner-draw island.
     island,
     /// Anything else (an EDIT, a scroll host's own bars, a popup shell): the OS keeps its default.
@@ -85,6 +105,10 @@ pub const Plan = union(enum) {
     table_at: Point,
     /// A table from the keyboard: the focused item and its bottom-left.
     table_focused,
+    /// A tree at a screen point: hit-test it (`TVM_HITTEST`), map the point to the top-level's client.
+    tree_at: Point,
+    /// A tree from the keyboard: the selected item and its bottom-left.
+    tree_focused,
     /// The window's router (`.window`) or the island's own (`.island`) at a screen point.
     surface_at: Point,
     /// A keyboard request through the key path (`routeLoopKey` with `KeySentinel.context`).
@@ -97,6 +121,10 @@ pub fn plan(src: Source, origin: Origin) Plan {
         .table => switch (origin) {
             .keyboard => .table_focused,
             .screen => |p| .{ .table_at = p },
+        },
+        .tree => switch (origin) {
+            .keyboard => .tree_focused,
+            .screen => |p| .{ .tree_at = p },
         },
         .window, .island => switch (origin) {
             .keyboard => .surface_key,
@@ -163,4 +191,17 @@ test "HitTestInfo is the 24-byte LVHITTESTINFO and the LVM_* values are commctrl
     try testing.expectEqual(@as(u32, 0x1039), LVM_SUBITEMHITTEST);
     try testing.expectEqual(@as(u32, 0x100C), LVM_GETNEXTITEM);
     try testing.expectEqual(@as(u32, 0x100E), LVM_GETITEMRECT);
+}
+
+test "plan: a tree asks for its item the way a table asks for its row" {
+    try testing.expectEqual(Plan.tree_focused, plan(.tree, .keyboard));
+    try testing.expectEqual(Point{ .x = 4, .y = 5 }, plan(.tree, .{ .screen = .{ .x = 4, .y = 5 } }).tree_at);
+}
+
+test "TreeHitTestInfo is the 24-byte TVHITTESTINFO and the TVM_* values are commctrl.h's" {
+    try testing.expectEqual(@as(usize, 24), @sizeOf(TreeHitTestInfo));
+    try testing.expectEqual(@as(usize, 16), @offsetOf(TreeHitTestInfo, "item"));
+    try testing.expectEqual(@as(u32, 0x1111), TVM_HITTEST);
+    try testing.expectEqual(@as(u32, 0x1104), TVM_GETITEMRECT);
+    try testing.expectEqual(@as(u32, 0x110A), TVM_GETNEXTITEM);
 }

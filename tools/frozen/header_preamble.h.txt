@@ -290,7 +290,11 @@ uint32_t prism_abi_version(void);
                                 depth) -- and TreeView's depth parse tightened to the strict §3a rule (a
                                 behavior change a caller could observe): one bump, both changes (01M28J4MT,
                                 01M28K41M). */
-#define PRISM_ABI_MINOR 10u /* major 4: (10, this bump) a BEHAVIOR change, no new symbol -- prism_tree_run with PRISM_MODE_WINDOW
+#define PRISM_ABI_MINOR 11u /* major 4: (11, this bump, 01M93RDVZ) prism_treeview_on_context(c, fn) -- the TreeView twin of
+                                prism_tableview_on_context, the same prism_row_context_fn with `row` the VISIBLE row or
+                                PRISM_ROW_NONE (c-abi.md §9h). One new symbol, nothing existing touched, so an ABI-4.10
+                                caller links and runs unchanged.
+                                (10) a BEHAVIOR change, no new symbol -- prism_tree_run with PRISM_MODE_WINDOW
                                 opens the desktop window (c-abi.md §9i) in a library built with the desktop host
                                 (-Ddesktop=wgz; Windows and Linux/X11); every other build answers PRISM_ERR_UNSUPPORTED for it,
                                 as before. A caller that treated the answer as "this library has no window" can read

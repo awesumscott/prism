@@ -3171,6 +3171,17 @@ pub export fn prism_treeview_key(c: ?*cabi.PrismControl, key: u32, out_consumed:
     if (out_consumed) |o| o.* = @intFromBool(consumed);
     return cabi.PRISM_OK;
 }
+
+/// Register TreeView's context hook (new in ABI minor 11, 01M93RDVZ). The library's `TreeView.on_context` is
+/// `cabi.treeContextTrampoline`, installed here and cleared with a NULL `fn_`, so with no hook the request is not
+/// taken and continues outward (the platform keeps its default). `row` is the VISIBLE row or `PRISM_ROW_NONE`.
+pub export fn prism_treeview_on_context(c: ?*cabi.PrismControl, fn_: ?cabi.PrismRowContextFn) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    const b = node.bodyOf(.treeview) orelse return cabi.PRISM_ERR_KIND;
+    node.row_context_cb = fn_;
+    b.on_context = if (fn_ != null) cabi.treeContextTrampoline else null;
+    return cabi.PRISM_OK;
+}
 // ── List (class C hand adapter, 01M1SZMYSK) — `init(alloc, items) !List` needs an ALLOCATOR (like
 // TreeView/TableView), which no ArgKind expresses; `items` itself is a plain `items_str` shape (reused
 // by hand here). `bindSelected`/`unbindSelected`/`setSelected` mirror the mechanical Bind/Setter

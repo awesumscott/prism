@@ -551,6 +551,9 @@ const TVITEMW = extern struct {
     cChildren: i32 = 0,
     lParam: LPARAM = 0,
 };
+/// `TVM_GETITEMRECT`'s buffer: the HTREEITEM goes in on the way in, the RECT comes back out over it.
+const TreeItemRectBuf = extern union { item: HTREEITEM, rect: RECT };
+
 // TVINSERTSTRUCTW — where + what to insert (commctrl.h). `item` is a union of {TVITEMEXW, TVITEMW} sized by the larger TVITEMEXW (TVITEMW + `iIntegral`);
 // we embed a TVITEMW, pad with `iIntegral`, and only write the TVITEMW prefix. The `_WIN32_IE >= 0x0600` tail fields (`uStateEx`, `hwnd`, `iExpandedImage`)
 // are safe to omit: TVITEMEXW has no `cbSize` and the OS never reads a field whose mask bit is unset. Verified by a real TVM_INSERTITEMW round trip.
@@ -4598,7 +4601,7 @@ pub const Window = struct {
         } else for (self.widgets[0..self.n_widgets]) |e| {
             if (e.hwnd != src_hwnd and !(e.header_hwnd != null and e.header_hwnd == src_hwnd)) continue;
             entry = e;
-            src = if (e.owner_draw) .island else if (e.kind == .table) .table else .other;
+            src = if (e.owner_draw) .island else if (e.kind == .table) .table else if (e.kind == .tree) .tree else .other;
             break;
         }
         const origin = ctxreq.originFromLParam(lparam);
@@ -4615,6 +4618,37 @@ pub const Window = struct {
                 _ = ScreenToClient(self.hwnd, &in_top);
                 const row = if (ctxreq.rowFromItem(hit.item)) |r| prism.DisplayRow.at(r) else null;
                 const took = tv.requestContext(row, ctxreq.layoutCoord(in_top.x), ctxreq.layoutCoord(in_top.y));
+                if (took) self.sync();
+                return took;
+            },
+            .tree_at => |sp| {
+                const e = entry orelse return false;
+                const tv = prism.TreeView.fromControl(e.control) orelse return false;
+                var in_tree = POINT{ .x = sp.x, .y = sp.y };
+                _ = ScreenToClient(e.hwnd, &in_tree);
+                var hit = ctxreq.TreeHitTestInfo{ .x = in_tree.x, .y = in_tree.y };
+                _ = SendMessageW(e.hwnd, ctxreq.TVM_HITTEST, 0, @bitCast(@intFromPtr(&hit)));
+                var in_top = POINT{ .x = sp.x, .y = sp.y };
+                _ = ScreenToClient(self.hwnd, &in_top);
+                const took = tv.requestContext(treeItemRow(e.hwnd, hit.item, tv.rowCount()), ctxreq.layoutCoord(in_top.x), ctxreq.layoutCoord(in_top.y));
+                if (took) self.sync();
+                return took;
+            },
+            .tree_focused => {
+                const e = entry orelse return false;
+                const tv = prism.TreeView.fromControl(e.control) orelse return false;
+                const item: HTREEITEM = @ptrFromInt(@as(usize, @bitCast(SendMessageW(e.hwnd, ctxreq.TVM_GETNEXTITEM, ctxreq.TVGN_CARET, 0))));
+                var rc: ?ctxreq.Rect = null;
+                if (item != null) {
+                    var buf = TreeItemRectBuf{ .item = item };
+                    if (SendMessageW(e.hwnd, ctxreq.TVM_GETITEMRECT, 0, @bitCast(@intFromPtr(&buf))) != 0)
+                        rc = .{ .left = buf.rect.left, .top = buf.rect.top, .right = buf.rect.right, .bottom = buf.rect.bottom };
+                }
+                const a = ctxreq.keyboardAnchor(rc);
+                var pt = POINT{ .x = a.x, .y = a.y };
+                _ = ClientToScreen(e.hwnd, &pt);
+                _ = ScreenToClient(self.hwnd, &pt);
+                const took = tv.requestContext(treeItemRow(e.hwnd, item, tv.rowCount()), ctxreq.layoutCoord(pt.x), ctxreq.layoutCoord(pt.y));
                 if (took) self.sync();
                 return took;
             },
@@ -4666,6 +4700,14 @@ pub const Window = struct {
                 return res.consumed;
             },
         }
+    }
+
+    /// The model row of a native tree item: the `lParam` `populateTree` stored on it, or null for no item / a stale one.
+    fn treeItemRow(tree: HWND, item: HTREEITEM, rows: usize) ?usize {
+        if (item == null) return null;
+        var it = TVITEMW{ .mask = TVIF_HANDLE | TVIF_LPARAM, .hItem = item };
+        _ = SendMessageW(tree, TVM_GETITEMW, 0, @bitCast(@intFromPtr(&it)));
+        return tree_plan.rowFromParam(it.lParam, rows);
     }
 
     /// One mouse message aimed at an owner-draw island's HWND, through the island's own router in island cells. Same contract as
@@ -5808,7 +5850,7 @@ pub const Window = struct {
 
         pub fn listKey(k: ChordPump, code: u21) bool {
             const e = k.win.widgetByHwnd(k.msg_hwnd) orelse return false;
-            if (e.kind != .table) return false;
+            if (e.kind != .table and e.kind != .tree) return false;
             const h = e.control.on_key orelse return false;
             if (!h(e.control, code)) return false;
             k.win.sync(); // the handler may have changed the model (a status line, a toast)
@@ -6585,6 +6627,136 @@ test "WM_CONTEXTMENU through PrismScrollHost: a TableView inside a ScrollViewer 
     _ = SendMessageW(list, ctxreq.WM_CONTEXTMENU, @intFromPtr(list), verifyLParam(pt.x, pt.y));
     try testing.expectEqual(@as(u32, 1), g_ctx_calls);
     try testing.expectEqual(@as(?prism.DataRow, .at(3)), g_ctx_row);
+}
+
+// ── a native TreeView (01M93RDVZ): the same two proofs as the ListView's, over a real SysTreeView32 ──
+
+var g_tctx_calls: u32 = 0;
+var g_tctx_node: ?*prism.TreeNode = null;
+var g_tctx_x: u16 = 0;
+var g_tctx_y: u16 = 0;
+var g_tree_keys: u32 = 0;
+var g_tree_last_key: u21 = 0;
+
+fn verifyTreeOnContext(_: *prism.Control, node: ?*prism.TreeNode, x: u16, y: u16, _: ?*anyopaque) void {
+    g_tctx_calls += 1;
+    g_tctx_node = node;
+    g_tctx_x = x;
+    g_tctx_y = y;
+}
+
+fn verifyTreeKey(_: *prism.Control, key: u21) bool {
+    g_tree_keys += 1;
+    g_tree_last_key = key;
+    return true;
+}
+
+fn verifyTreeRowRect(tree: HWND, row: usize) RECT {
+    var item: HTREEITEM = nextTreeItem(tree, TVGN_ROOT, null);
+    var i: usize = 0;
+    // Pre-order walk: a child first, else the next sibling, else the parent's next sibling.
+    while (i < row) : (i += 1) {
+        if (nextTreeItem(tree, TVGN_CHILD, item)) |c| {
+            item = c;
+            continue;
+        }
+        var cur = item;
+        while (nextTreeItem(tree, TVGN_NEXT, cur) == null) cur = nextTreeItem(tree, TVGN_PARENT, cur);
+        item = nextTreeItem(tree, TVGN_NEXT, cur);
+    }
+    var buf = TreeItemRectBuf{ .item = item };
+    _ = SendMessageW(tree, ctxreq.TVM_GETITEMRECT, 0, @bitCast(@intFromPtr(&buf)));
+    return buf.rect;
+}
+
+test "a native TreeView: Ctrl+C reaches its on_key as ETX, and WM_CONTEXTMENU reports the hit node (pointer) or the selected node at its bottom-left (keyboard)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var kids = [_]prism.TreeNode{ .{ .label = "c1" }, .{ .label = "c2" } };
+    var roots = [_]prism.TreeNode{
+        .{ .label = "A", .children = &kids, .expanded = true },
+        .{ .label = "B" },
+        .{ .label = "C" },
+    };
+    var tv = try prism.TreeView.init(arena.allocator(), &roots);
+    defer tv.deinit();
+    tv.on_context = verifyTreeOnContext;
+    tv.control.on_key = verifyTreeKey;
+    var w = try Window.open("verify tree context", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&tv.control);
+    const tree = vWidget(&w, .tree);
+    try testing.expect(tree != null);
+    try testing.expectEqual(@as(LRESULT, 5), SendMessageW(tree, VTVM_GETCOUNT, 0, 0)); // A, c1, c2, B, C
+
+    // Ctrl+C: the pump's chord context offers ETX to a focused native tree, as it does a ListView.
+    g_tree_keys = 0;
+    try testing.expect((Window.ChordPump{ .win = &w, .msg_hwnd = tree }).listKey(3));
+    try testing.expectEqual(@as(u32, 1), g_tree_keys);
+    try testing.expectEqual(@as(u21, 3), g_tree_last_key);
+
+    // Pointer: row 3 ("B"), at a point in its rect (the constants are the real ones: a real tree answers both messages).
+    const rc = verifyTreeRowRect(tree, 3);
+    try testing.expect(rc.bottom > rc.top);
+    var pt = POINT{ .x = rc.left + 4, .y = rc.top + 2 };
+    var hit = ctxreq.TreeHitTestInfo{ .x = pt.x, .y = pt.y };
+    _ = SendMessageW(tree, ctxreq.TVM_HITTEST, 0, @bitCast(@intFromPtr(&hit)));
+    try testing.expect(hit.item != null);
+    _ = ClientToScreen(tree, &pt);
+    g_tctx_calls = 0;
+    const r1 = SendMessageW(w.hwnd, ctxreq.WM_CONTEXTMENU, @intFromPtr(tree), verifyLParam(pt.x, pt.y));
+    try testing.expectEqual(@as(LRESULT, 0), r1);
+    try testing.expectEqual(@as(u32, 1), g_tctx_calls);
+    try testing.expectEqual(@as(?*prism.TreeNode, &roots[1]), g_tctx_node);
+    var back = POINT{ .x = pt.x, .y = pt.y };
+    _ = ScreenToClient(w.hwnd, &back);
+    try testing.expectEqual(@as(u16, @intCast(back.x)), g_tctx_x);
+    try testing.expectEqual(@as(u16, @intCast(back.y)), g_tctx_y);
+    try testing.expectEqual(@as(usize, 3), tv.cursor); // a right-clicked node is selected
+
+    // Sent to the tree itself, it bubbles to the top-level through DefWindowProc and arrives once.
+    g_tctx_calls = 0;
+    _ = SendMessageW(tree, ctxreq.WM_CONTEXTMENU, @intFromPtr(tree), verifyLParam(pt.x, pt.y));
+    try testing.expectEqual(@as(u32, 1), g_tctx_calls);
+    try testing.expectEqual(@as(?*prism.TreeNode, &roots[1]), g_tctx_node);
+
+    // Blank area below the last item: TVM_HITTEST names no item, the node is null, the cursor stays.
+    var rtree: RECT = undefined;
+    _ = GetClientRect(tree, &rtree);
+    var blank = POINT{ .x = 4, .y = rtree.bottom - 2 };
+    var bhit = ctxreq.TreeHitTestInfo{ .x = blank.x, .y = blank.y };
+    _ = SendMessageW(tree, ctxreq.TVM_HITTEST, 0, @bitCast(@intFromPtr(&bhit)));
+    try testing.expect(bhit.item == null);
+    _ = ClientToScreen(tree, &blank);
+    g_tctx_calls = 0;
+    _ = SendMessageW(w.hwnd, ctxreq.WM_CONTEXTMENU, @intFromPtr(tree), verifyLParam(blank.x, blank.y));
+    try testing.expectEqual(@as(u32, 1), g_tctx_calls);
+    try testing.expectEqual(@as(?*prism.TreeNode, null), g_tctx_node);
+    try testing.expectEqual(@as(usize, 3), tv.cursor);
+
+    // Keyboard: -1 with row 1 ("c1") selected reports c1 at its item rect's bottom-left (client pixels of the top-level).
+    tv.setCursor(1);
+    w.sync();
+    try testing.expectEqual(@as(isize, 1), vTreeCaretRow(tree));
+    const c1 = verifyTreeRowRect(tree, 1);
+    var bl = POINT{ .x = c1.left, .y = c1.bottom };
+    _ = ClientToScreen(tree, &bl);
+    _ = ScreenToClient(w.hwnd, &bl);
+    g_tctx_calls = 0;
+    _ = SendMessageW(tree, ctxreq.WM_CONTEXTMENU, @intFromPtr(tree), -1);
+    try testing.expectEqual(@as(u32, 1), g_tctx_calls);
+    try testing.expectEqual(@as(?*prism.TreeNode, &kids[0]), g_tctx_node);
+    try testing.expectEqual(@as(u16, @intCast(bl.x)), g_tctx_x);
+    try testing.expectEqual(@as(u16, @intCast(bl.y)), g_tctx_y);
+
+    // No hook: not taken, so the OS default continues.
+    tv.on_context = null;
+    g_tctx_calls = 0;
+    _ = SendMessageW(tree, ctxreq.WM_CONTEXTMENU, @intFromPtr(tree), -1);
+    try testing.expectEqual(@as(u32, 0), g_tctx_calls);
 }
 
 var g_menu_key_hook_calls: u32 = 0;

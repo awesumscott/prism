@@ -290,7 +290,11 @@ uint32_t prism_abi_version(void);
                                 depth) -- and TreeView's depth parse tightened to the strict §3a rule (a
                                 behavior change a caller could observe): one bump, both changes (01M28J4MT,
                                 01M28K41M). */
-#define PRISM_ABI_MINOR 10u /* major 4: (10, this bump) a BEHAVIOR change, no new symbol -- prism_tree_run with PRISM_MODE_WINDOW
+#define PRISM_ABI_MINOR 11u /* major 4: (11, this bump, 01M93RDVZ) prism_treeview_on_context(c, fn) -- the TreeView twin of
+                                prism_tableview_on_context, the same prism_row_context_fn with `row` the VISIBLE row or
+                                PRISM_ROW_NONE (c-abi.md §9h). One new symbol, nothing existing touched, so an ABI-4.10
+                                caller links and runs unchanged.
+                                (10) a BEHAVIOR change, no new symbol -- prism_tree_run with PRISM_MODE_WINDOW
                                 opens the desktop window (c-abi.md §9i) in a library built with the desktop host
                                 (-Ddesktop=wgz; Windows and Linux/X11); every other build answers PRISM_ERR_UNSUPPORTED for it,
                                 as before. A caller that treated the answer as "this library has no window" can read
@@ -759,7 +763,11 @@ int32_t       prism_treeview_row_count(PrismControl* c, uint32_t* out_count);   
 /* Route one key through the control's own on_key: Up/Down move the cursor, Left/Right collapse/expand
  * (or step to parent/first child), Enter/Space toggle the branch under the cursor. */
 int32_t       prism_treeview_key(PrismControl* c, uint32_t key, uint8_t* out_consumed);
-
+/* The context-request hook (prism_row_context_fn, ABI minor 11): fires on a right-click or the Menu key on the
+ * tree with the VISIBLE row (the index prism_treeview_set_cursor takes; PRISM_ROW_NONE on the blank area or an
+ * empty tree) and a point a menu can open at; the tree has already moved its cursor to the row. One per control;
+ * registering replaces, NULL clears it (the request then continues outward and the platform keeps its default). */
+int32_t       prism_treeview_on_context(PrismControl* c, prism_row_context_fn fn);
 /* ── List (class C hand adapter, 01M1SZMYSK) — init needs an allocator (like TreeView/TableView) ───── */
 PrismControl* prism_list_new(PrismTree* t, const uint8_t* const* items_ptrs, const size_t* items_lens, size_t items_n);
 /* has_value = 0 clears the selection; confirm != 0 also fires on_confirm. PRISM_ERR_STATE while selected

@@ -844,8 +844,8 @@ clipboard is a paste, which each host already delivers as keys or text, so there
 | browser | the page's `prism_web.clipboard` import (ABI 5): `navigator.clipboard.writeText`, or the `onclipboard` hook; `unsupported` where the page has no async clipboard (an insecure context) | the write was issued; a browser grants it only inside a user gesture (a key or pointer handler) and a later refusal cannot come back |
 | Enix console, pixel desktop window, semantic, headless seams | none | n/a: `.unsupported` |
 
-Native lists: a focused SysListView32 receives its keys from the OS, not through the focus ring, so the pump offers
-an unmodified Ctrl+C to a focused `.table`'s `on_key` as ETX (3), the byte the terminal delivers for the chord, and
+Native lists and trees: a focused SysListView32 or SysTreeView32 receives its keys from the OS, not through the focus ring, so the pump offers
+an unmodified Ctrl+C to a focused `.table`'s or `.tree`'s `on_key` as ETX (3), the byte the terminal delivers for the chord, and
 swallows it when the handler takes it (`win32_keys.dispatchChildChord`). One `on_key` that copies the selected row
 serves both projections, and the browser's (Ctrl+letter is its control code there too). In the terminal the byte reaches
 `on_key` only when it is not a quit key: `runApp`'s default `quit_keys` is empty, but a direct `terminal.runOpts` caller
@@ -922,9 +922,18 @@ calling the program, which opens a menu by pushing it.**
    (the header or the blank area below the rows is a null row, cursor unmoved) and the request point; for the
    keyboard the cursor row, scrolled into view, and the bottom-left of its shown rect.
 
+   **TreeView** (01M93RDVZ) is the same step over its visible rows: `on_context: ?*const fn (*Control, node: ?*TreeNode,
+   x: u16, y: u16, ctx: ?*anyopaque) void` and `requestContext(row: ?usize, x, y) bool`. The cursor moves to the row
+   (nothing expands) and the hook gets its node; the blank area, or an empty tree, is a null node. A pointer request
+   resolves the row from the point by the tree's own row arithmetic (cell rows, or native pixel pitch and frame
+   inset); the keyboard asks about the cursor row, scrolled into view, at the bottom-left of its shown rect.
+
 5. **The native face.** `wndProc` handles `WM_CONTEXTMENU`, which reaches it from any child or island through
    `DefWindowProc`, and from a ListView inside a ScrollViewer because `PrismScrollHost` forwards it (measured: sent to
    that class, `DefWindowProc` does not hand it up); no router on Win32 synthesizes. By `wParam`:
+   - a `.tree` child (01M93RDVZ): the item is `TVM_HITTEST` at the point (null off every item), or for -1 the selected item
+     (`TVGN_CARET`) with the bottom-left of its `TVM_GETITEMRECT`; the item's row is the `lParam` `populateTree` stored on
+     it, handed to `TreeView.requestContext` with the point mapped as a table's is;
    - a `.table` child: the row is `LVM_SUBITEMHITTEST` at the point (any column), or for -1 the focused item
      (`LVM_GETNEXTITEM`) with the bottom-left of its `LVM_GETITEMRECT`; the point is mapped to the top-level's
      client pixels and handed to `TableView.requestContext`. The backend runs no copy of the model step;
@@ -956,7 +965,8 @@ calling the program, which opens a menu by pushing it.**
    order of a real keyboard's event is still unobserved; the de-duplication is proved by replaying the event in the
    keydown's and the keyup's own task.
 
-7. **C ABI and C#.** `prism_tableview_on_context(c, fn)` with
+7. **C ABI and C#.** `prism_tableview_on_context(c, fn)` (and, at minor 11, `prism_treeview_on_context(c, fn)` with the same callback, `row` the
+   visible row) with
    `prism_row_context_fn(control, row, x, y, user)`: `row` is the data row or `PRISM_ROW_NONE` (`UINT32_MAX`), and
    `x`, `y` go to `prism_contextmenu_open` as they are. `PRISM_POINTER_KIND_CONTEXT` is generated for a host that
    forwards its toolkit's context event; a host that forwards the button sends nothing more, and one that

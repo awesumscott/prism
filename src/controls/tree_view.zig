@@ -104,6 +104,12 @@ pub const TreeView = struct {
     /// the app assigns must outlive the control, like every node slice.
     on_expand: ?*const fn (ctx: ?*anyopaque, node: *TreeNode, expanded: bool) void = null,
     on_expand_ctx: ?*anyopaque = null,
+    /// The program's context-request hook (a right-click or the Menu key on the tree), the TableView's `on_context`
+    /// for a forest (01M93RDVZ): `node` is the node asked about (null on the blank area, or an empty tree), `x`, `y`
+    /// a point in the root's layout space that `ContextMenu.open` takes as it is, `ctx` is `control.ctx`. A
+    /// right-clicked row is selected first (cursor only; expansion is untouched). The program opens its menu from
+    /// here by pushing it. Unset, the request is not taken and continues outward.
+    on_context: ?*const fn (*Control, node: ?*TreeNode, x: u16, y: u16, ctx: ?*anyopaque) void = null,
 
     const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn, .activate_at = onPointer, .paint = paintFn };
 
@@ -122,7 +128,7 @@ pub const TreeView = struct {
     /// like `List.init`.
     pub fn init(alloc: std.mem.Allocator, roots: []TreeNode) !TreeView {
         var self = TreeView{
-            .control = .{ .vtable = &vtable, .role = .list, .on_key = onKey, .on_wheel = onWheel },
+            .control = .{ .vtable = &vtable, .role = .list, .on_key = onKey, .on_wheel = onWheel, .on_context_request = onContextRequest },
             .roots = roots,
             .alloc = alloc,
             .scratch = std.heap.ArenaAllocator.init(alloc),
@@ -385,25 +391,75 @@ pub const TreeView = struct {
         _ = x;
         _ = caps; // TreeView activation is PUBLIC; no cap-gated action to deny (contract-explicit).
         const self: *TreeView = @fieldParentPtr("control", c);
-        if (self.rows.len == 0) return false;
         const r = self.control.rect;
-        if (r.h == 0 or y < r.y) return false; // not yet laid out, or above the first visible row
-        const rel_raw: usize = @intCast(y - r.y);
-        // In NATIVE mode, rows begin at nat_pad pixels below rect.y (the sunken-frame inset). Subtract
-        // the pad first, then divide by the active row unit. In CELL mode nat_pad==0 and unit==1 — identity.
-        const pad_off: usize = self.nat_pad;
-        if (rel_raw < pad_off) return false; // click in the top frame, above the first row
-        const inner_rel: usize = rel_raw - pad_off;
-        const unit: usize = if (self.nat_lh > 0) self.nat_lh else 1;
-        const rel: usize = inner_rel / unit; // the row index within the current viewport window
-        const vp = self.viewportRows();
-        if (rel >= vp) return false; // below the viewport's last visible row (or in the bottom frame)
-        const row = self.scroll_top + rel;
-        if (row >= self.rows.len) return false; // past the last row (viewport taller than the forest)
+        if (y < r.y) return false; // above the first visible row
+        const row = self.rowAtOffset(y - r.y) orelse return false;
         self.moveCursor(row); // a click selects the clicked row (mirrors Up/Down)
         const node = self.rows[row].node;
         if (node.isBranch()) self.setExpanded(node, !node.expanded); // …and toggles it (mirrors Enter)
         return true;
+    }
+
+    /// The visible row at `rel_raw` layout units below the control's top edge, or null in the frame, past the
+    /// last row, or before layout. In NATIVE mode rows begin `nat_pad` pixels in and are `nat_lh` apart; in CELL
+    /// mode `nat_pad == 0` and the unit is 1, so the same arithmetic is the identity.
+    fn rowAtOffset(self: *const TreeView, rel_raw: usize) ?usize {
+        if (self.rows.len == 0 or self.control.rect.h == 0) return null;
+        const pad_off: usize = self.nat_pad;
+        if (rel_raw < pad_off) return null; // in the top frame, above the first row
+        const unit: usize = if (self.nat_lh > 0) self.nat_lh else 1;
+        const rel: usize = (rel_raw - pad_off) / unit; // the row index within the current viewport window
+        if (rel >= self.viewportRows()) return null; // below the viewport's last visible row (or in the bottom frame)
+        const row = self.scroll_top + rel;
+        if (row >= self.rows.len) return null; // past the last row (viewport taller than the forest)
+        return row;
+    }
+
+    /// The ONE model step of a context request, for every projection: a right-clicked row is selected (the cursor
+    /// moves, nothing expands), then the program's hook gets its node. `row` null leaves the cursor alone and
+    /// reports a null node. False, with nothing done, when no hook is set, so the request continues outward and
+    /// the platform keeps its default. A row past the end is a null row.
+    pub fn requestContext(self: *TreeView, row: ?usize, x: u16, y: u16) bool {
+        const hook = self.on_context orelse return false;
+        var node: ?*TreeNode = null;
+        if (row) |r| if (r < self.rows.len) {
+            if (r != self.cursor) self.moveCursor(r);
+            node = self.rows[r].node;
+        };
+        hook(&self.control, node, x, y, self.control.ctx);
+        return true;
+    }
+
+    /// The cell and pixel faces' `on_context_request`: a pointer request resolves the row at the point (the blank
+    /// area below the rows is a null node); the keyboard asks about the cursor row, scrolled into view, anchored at
+    /// the bottom-left of its shown rect.
+    fn onContextRequest(c: *Control, req: core.ContextRequest) bool {
+        const self: *TreeView = @fieldParentPtr("control", c);
+        if (self.on_context == null) return false;
+        const sat = std.math.maxInt(u16);
+        if (req.source == .keyboard) {
+            if (self.rows.len == 0) return self.requestContext(null, req.x, req.y);
+            self.scrollToCursor();
+            const shown = core.shownRect(&self.control) orelse return self.requestContext(self.cursor, req.x, req.y);
+            const k: i32 = @intCast(self.cursor -| self.scroll_top);
+            var ax: i32 = undefined;
+            var ay: i32 = undefined;
+            if (self.nat_lh > 0) {
+                ax = @as(i32, shown.x) + self.nat_pad;
+                ay = @as(i32, shown.y) + self.nat_pad + (k + 1) * self.nat_lh;
+            } else if (core.shownRect(&self.items[self.cursor].control)) |r| {
+                ax = r.x;
+                ay = @as(i32, r.y) + r.h;
+            } else {
+                ax = req.x;
+                ay = req.y;
+            }
+            return self.requestContext(self.cursor, @intCast(std.math.clamp(ax, 0, sat)), @intCast(std.math.clamp(ay, 0, sat)));
+        }
+        const shown = core.shownRect(&self.control) orelse return self.requestContext(null, req.x, req.y);
+        const off: i32 = @as(i32, req.y) - shown.y;
+        const row: ?usize = if (off < 0) null else self.rowAtOffset(@intCast(off));
+        return self.requestContext(row, req.x, req.y);
     }
 
     fn moveCursor(self: *TreeView, to: usize) void {
@@ -1525,4 +1581,122 @@ test "TreeView focus cue reads the conjunction: focused in a backgrounded window
     tv.control.focused = false;
     tv.control.render(&s_off);
     for (s_bg.cells, s_off.cells) |x, y| try testing.expect(std.meta.eql(x, y));
+}
+
+// ── context requests (01M93RDVZ): the TableView's on_context for a forest ────────────────────────
+const overlay_mod = @import("../render/overlay.zig");
+const FocusRing = @import("../input/focus.zig").FocusRing;
+
+var tctx_calls: u32 = 0;
+var tctx_node: ?*TreeNode = null;
+var tctx_x: u16 = 0;
+var tctx_y: u16 = 0;
+var tctx_tag: ?*anyopaque = null;
+fn tctxRecord(_: *Control, node: ?*TreeNode, x: u16, y: u16, tag: ?*anyopaque) void {
+    tctx_calls += 1;
+    tctx_node = node;
+    tctx_x = x;
+    tctx_y = y;
+    tctx_tag = tag;
+}
+
+/// A right-click on row 3 ("B"), the blank area below the rows, then the Menu key with the cursor on row 1
+/// ("a1"): the same proof in the cell look and the native pixel look (the caller's coordinates are cells or
+/// pixels). `kids` are A's children; rows are A, a1, a2, B, C.
+fn treeContextProof(tv: *TreeView, roots: []TreeNode, x: i32, row3_y: i32, blank_y: i32, kb_x: u16, kb_y: u16) !void {
+    tctx_calls = 0;
+    var tag: u8 = 0;
+    tv.control.ctx = &tag;
+    tv.on_context = tctxRecord;
+    try testing.expectEqual(@as(usize, 5), tv.rowCount());
+    var r = pointer.PointerRouter{ .synth_context = false };
+    const sc = pointer.Scene{ .root = &tv.control };
+
+    const hit = r.input(sc, .{ .context = .{ .x = x, .y = row3_y } });
+    try testing.expect(hit.consumed);
+    try testing.expectEqual(@as(u32, 1), tctx_calls);
+    try testing.expectEqual(@as(?*TreeNode, &roots[1]), tctx_node); // "B"
+    try testing.expectEqual(@as(usize, 3), tv.cursor); // the right-clicked row is selected
+    try testing.expect(!roots[1].expanded); // and nothing toggled
+    try testing.expectEqual(@as(u16, @intCast(x)), tctx_x);
+    try testing.expectEqual(@as(u16, @intCast(row3_y)), tctx_y);
+    try testing.expect(tctx_tag == @as(?*anyopaque, &tag));
+
+    // The blank area below the rows: a null node, the cursor unmoved.
+    try testing.expect(r.input(sc, .{ .context = .{ .x = x, .y = blank_y } }).consumed);
+    try testing.expectEqual(@as(u32, 2), tctx_calls);
+    try testing.expectEqual(@as(?*TreeNode, null), tctx_node);
+    try testing.expectEqual(@as(usize, 3), tv.cursor);
+
+    // The Menu key: the cursor row's node at that row's shown bottom-left.
+    tv.setCursor(1);
+    var members = [_]*Control{&tv.control};
+    var ring = FocusRing.init(&members);
+    try testing.expectEqual(overlay_mod.LoopKey.handled, overlay_mod.routeLoopKey(null, null, &ring, KS.context, false));
+    try testing.expectEqual(@as(u32, 3), tctx_calls);
+    try testing.expectEqual(@as(?*TreeNode, &roots[0].children[0]), tctx_node); // "a1"
+    try testing.expectEqual(kb_x, tctx_x);
+    try testing.expectEqual(kb_y, tctx_y);
+
+    // No hook: not taken, the request continues outward, the cursor stays.
+    tv.on_context = null;
+    tv.setCursor(0);
+    try testing.expect(!r.input(sc, .{ .context = .{ .x = x, .y = row3_y } }).consumed);
+    try testing.expect(!tv.control.on_context_request.?(&tv.control, .{ .x = 0, .y = 0, .source = .keyboard }));
+    try testing.expectEqual(@as(usize, 0), tv.cursor);
+    try testing.expectEqual(@as(u32, 3), tctx_calls);
+}
+
+test "TreeView context request, cell look: a right-click reports the node under it and selects it; blank is null; the Menu key anchors on the cursor row" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var kids = [_]TreeNode{ .{ .label = "a1" }, .{ .label = "a2" } };
+    var roots = [_]TreeNode{
+        .{ .label = "A", .children = &kids, .expanded = true },
+        .{ .label = "B", .children = &kids },
+        .{ .label = "C" },
+    };
+    var tv = try TreeView.init(arena.allocator(), &roots);
+    defer tv.deinit();
+    _ = tv.control.measure(.{ .w = 12, .h = 8 }, core.layout.cell);
+    tv.control.arrange(.{ .x = 0, .y = 0, .w = 12, .h = 8 });
+    // Rows A, a1, a2, B, C at y 0..4; B is row 3; blank at y 6; a1 shows at (2, 1), its bottom-left is (2, 2).
+    try treeContextProof(&tv, &roots, 3, 3, 6, 2, 2);
+}
+
+test "TreeView context request, pixel look: the same proof at the native pixel rows" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var kids = [_]TreeNode{ .{ .label = "a1" }, .{ .label = "a2" } };
+    var roots = [_]TreeNode{
+        .{ .label = "A", .children = &kids, .expanded = true },
+        .{ .label = "B", .children = &kids },
+        .{ .label = "C" },
+    };
+    var tv = try TreeView.init(arena.allocator(), &roots);
+    defer tv.deinit();
+    tv.control.native_paint = true;
+    _ = tv.control.measure(.{ .w = 100, .h = 100 }, nativeCtxPtr());
+    tv.control.arrange(.{ .x = 0, .y = 0, .w = 100, .h = 100 });
+    try testing.expectEqual(@as(u16, 8), tv.nat_lh);
+    // pad 6, pitch 8: row n spans y 6 + 8n .. 14 + 8n. Row 3 (B) is y 30..38; the blank below row 4 starts at 46.
+    // Row 1 (a1) spans 14..22, so its bottom-left is (pad, 22).
+    try treeContextProof(&tv, &roots, 10, 33, 60, 6, 22);
+}
+
+test "TreeView context request: a Menu key on a wheeled-away cursor scrolls it into view first" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var roots: [10]TreeNode = undefined;
+    for (&roots) |*n| n.* = .{ .label = "r" };
+    var tv = try TreeView.init(arena.allocator(), &roots);
+    defer tv.deinit();
+    _ = tv.control.measure(.{ .w = 8, .h = 3 }, core.layout.cell);
+    tv.control.arrange(.{ .x = 0, .y = 0, .w = 8, .h = 3 });
+    tv.on_context = tctxRecord;
+    try testing.expect(tv.control.on_wheel.?(&tv.control, .{ .dy = 360 }));
+    try testing.expect(tv.scroll_top > 0); // cursor 0 is off screen
+    try testing.expect(tv.control.on_context_request.?(&tv.control, .{ .x = 0, .y = 0, .source = .keyboard }));
+    try testing.expectEqual(@as(usize, 0), tv.scroll_top);
+    try testing.expectEqual(@as(u16, 1), tctx_y); // row 0 shows at y 0, its bottom edge is 1
 }

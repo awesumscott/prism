@@ -10,8 +10,10 @@ public sealed record TreeNode(string Label, TreeNode[]? Children = null, bool Ex
 // HAND ADAPTER (class C, 01M1SZMYSK) from src/cabi/spec.zig's FROZEN treeview entry — `[]TreeNode` is
 // recursive and `init` needs an allocator, neither of which any ArgKind expresses. See
 // tools/frozen/treeview.zig.txt's header comment for the flatten/rebuild shape.
-public sealed class TreeView : Control
+public sealed class TreeView : Control, IRowContext
 {
+    private Action<TreeView, int?, ushort, ushort>? _context;
+
     public unsafe TreeView(PrismTree tree, TreeNode[] roots) : base(tree, Create(tree, roots))
     {
     }
@@ -95,4 +97,32 @@ public sealed class TreeView : Control
         PrismException.ThrowIfError(NativeMethods.prism_treeview_key(Handle, key, &consumed));
         return consumed != 0;
     }
+
+    /// <summary>Raised when the user asks for the tree's context menu: a right-click or the Menu key / Shift+F10
+    /// (ABI minor 11). <c>row</c> is the VISIBLE row asked about (the index <see cref="SetCursor"/> and
+    /// <see cref="RowCount"/> use), or null for the blank area below the rows or an empty tree; the tree has already
+    /// moved its cursor there. <c>x</c>, <c>y</c> are a point in the root's layout space (cells, surface pixels, or
+    /// window client pixels natively) that <see cref="ContextMenu.Open"/> takes as it is. With no handler the
+    /// request is not taken and the platform keeps its default.</summary>
+    public event Action<TreeView, int?, ushort, ushort>? Context
+    {
+        add
+        {
+            Tree.CheckThread();
+            var first = _context is null;
+            _context += value;
+            if (first) SetContextHook(true);
+        }
+        remove
+        {
+            Tree.CheckThread();
+            _context -= value;
+            if (_context is null) SetContextHook(false);
+        }
+    }
+
+    private unsafe void SetContextHook(bool on) =>
+        PrismException.ThrowIfError(NativeMethods.prism_treeview_on_context(Handle, on ? Trampolines.RowContextFn : null));
+
+    void IRowContext.RaiseContext(int? row, ushort x, ushort y) => _context?.Invoke(this, row, x, y);
 }

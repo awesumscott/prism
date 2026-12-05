@@ -69,7 +69,10 @@ pub const PRISM_ABI_MAJOR: u32 = 4; // 01M28J533: `prism_tableview_new` gains a 
 // rule ("major bumps on an incompatible change; minor on an additive one" -- prism_c.h).
 // `include/prism_c.h` states these two numbers too; cabi_test.zig fails the build when they disagree
 // (01M28T85G BUG 8 — the header once said minor 0 while this said 1).
-pub const PRISM_ABI_MINOR: u32 = 10; // major 4, minor 10 (01M8XMCPN): a BEHAVIOR change, no new symbol -- `prism_tree_run` with
+pub const PRISM_ABI_MINOR: u32 = 11; // major 4, minor 11 (01M93RDVZ): `prism_treeview_on_context(c, fn)`, additive (c-abi.md §9h) -- the
+// TreeView twin of `prism_tableview_on_context`, the same `prism_row_context_fn` with `row` the VISIBLE row (the index
+// `prism_treeview_set_cursor` takes) or `PRISM_ROW_NONE`. One new symbol, nothing existing touched.
+// (previous: major 4, minor 10 (01M8XMCPN): a BEHAVIOR change, no new symbol -- `prism_tree_run` with
 // `PRISM_MODE_WINDOW` opens the desktop window in a library built with `-Ddesktop=wgz` (docs/desktop-host.md; c-abi.md §9i);
 // every other build still answers PRISM_ERR_UNSUPPORTED for it.
 // (previous: major 4, minor 9 (01M8Y1HC6): a BEHAVIOR change, no new symbol -- `prism_tree_key` routes an
@@ -805,6 +808,20 @@ pub fn tableContextTrampoline(_: *prism.Control, row: ?prism.DataRow, x: u16, y:
     node.tree.in_callback += 1;
     defer node.tree.in_callback -= 1;
     const r: u32 = if (row) |d| std.math.cast(u32, d.index()) orelse PRISM_ROW_NONE else PRISM_ROW_NONE;
+    cb(@ptrCast(node), r, x, y, node.user);
+}
+
+/// `TreeView.on_context`'s shape (`fn(*Control, ?*TreeNode, x, y, ctx) void`, `ctx` the node) — the library hook the
+/// C ABI's `prism_treeview_on_context` installs; forwards to the registered `row_context_cb` with the VISIBLE row. The
+/// tree has already moved its cursor to the node's row (`TreeView.requestContext`), so the cursor IS that row. New in
+/// ABI minor 11.
+pub fn treeContextTrampoline(c: *prism.Control, node_: ?*prism.TreeNode, x: u16, y: u16, ctx: ?*anyopaque) void {
+    const node: *generated.Node = @ptrCast(@alignCast(ctx.?));
+    const cb = node.row_context_cb orelse return;
+    node.tree.in_callback += 1;
+    defer node.tree.in_callback -= 1;
+    const tv = prism.TreeView.fromControl(c);
+    const r: u32 = if (node_ != null and tv != null) std.math.cast(u32, tv.?.cursor) orelse PRISM_ROW_NONE else PRISM_ROW_NONE;
     cb(@ptrCast(node), r, x, y, node.user);
 }
 

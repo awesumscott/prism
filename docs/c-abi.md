@@ -1232,6 +1232,11 @@ C#: `TableView.Context` (`row` an `int?`, null for `PRISM_ROW_NONE`), beside `Co
 `Prism.Sample`'s row menu is a "Copy ID" row calling `PrismTree.SetClipboardText` (§9g). Pinned by `cabi_test.zig`
 and `Prism.Tests`.
 
+`PRISM_ABI_MINOR` 10 → 11 (01M93RDVZ), additive: `prism_treeview_on_context(c, fn)`, the TreeView twin, with the same
+`prism_row_context_fn`. `row` is the VISIBLE row (the index `prism_treeview_set_cursor` takes) or `PRISM_ROW_NONE` for
+the blank area below the rows or an empty tree; the tree has moved its cursor to the row first, and nothing expands.
+C#: `TreeView.Context` (`row` an `int?`).
+
 ### 9i. The desktop window (01M8XMCPN)
 
 `PRISM_ABI_MINOR` 9 → 10, a behavior change with no new symbol: `prism_tree_run` with `PRISM_MODE_WINDOW` opens a pixel

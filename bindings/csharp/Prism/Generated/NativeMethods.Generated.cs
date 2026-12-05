@@ -477,6 +477,8 @@ internal static unsafe partial class NativeMethods
     public static partial int prism_treeview_key(nint c, uint key, byte* outConsumed);
 
     [LibraryImport(LibraryName)]
+    public static partial int prism_treeview_on_context(nint c, delegate* unmanaged[Cdecl]<nint, uint, ushort, ushort, nint, void> fn);
+    [LibraryImport(LibraryName)]
     public static partial nint prism_list_new(nint t, byte** itemsPtrs, nuint* itemsLens, nuint itemsN);
 
     [LibraryImport(LibraryName)]
