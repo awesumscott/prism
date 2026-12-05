@@ -203,9 +203,17 @@ pub const SplitView = struct {
         const lo = self.min_pane *| self._unit;
         // The epsilon keeps a ratio that was derived FROM a cell count (a drag, a floor) from flooring one cell short on float error.
         const raw: u16 = @min(@as(u16, @intFromFloat(@floor(self.clampRatio(self.ratio) * @as(f32, @floatFromInt(pool)) + 1e-3))), pool);
-        // The pane floor, when both panes can have it; otherwise an even split (the floor is a promise to both panes).
-        const first: u16 = if (@as(u32, lo) * 2 <= pool) std.math.clamp(raw, lo, pool - lo) else pool / 2;
+        // One position only (see `pinned`): an even split. Otherwise the ratio, held to the pane floor.
+        const first: u16 = if (self.pinned(pool)) pool / 2 else std.math.clamp(raw, lo, pool - lo);
         return .{ .first = first, .divider = div, .second = pool - first };
+    }
+
+    /// True when a pool of `pool` cells leaves the divider ONE possible position, so `ratio` has no say: no pool, a pool
+    /// too short for both pane floors (an even split; the floor is a promise to both panes), a pool of exactly twice the
+    /// floor (the floors meet), or a `min_ratio` >= 0.5 (the ratio clamp's own range is empty). THE shared test:
+    /// `geometry`, `clampRatioFor` and `noRoom` all read it, so what a user can move and what is shown cannot drift apart.
+    fn pinned(self: *const SplitView, pool: u32) bool {
+        return pool == 0 or self.min_ratio >= 1.0 - self.min_ratio or @as(u32, self.min_pane *| self._unit) * 2 >= pool;
     }
 
     fn clampRatio(self: *const SplitView, r: f32) f32 {
@@ -223,6 +231,7 @@ pub const SplitView = struct {
         const pool: f32 = @floatFromInt(g.first +| g.second);
         const floor_px: f32 = @floatFromInt(self.min_pane *| self._unit);
         if (extent == 0 or pool <= 0 or floor_px * 2 > pool) return base;
+        if (self.pinned(g.first +| g.second)) return 0.5;
         const lo = @max(self.min_ratio, floor_px / pool);
         const hi = @min(1.0 - self.min_ratio, 1.0 - floor_px / pool);
         if (lo >= hi) return 0.5;
@@ -403,13 +412,13 @@ pub const SplitView = struct {
         return true;
     }
 
-    /// True when `g` leaves the user nothing to move: no pool (not laid out yet, or collapsed), or a pool too short for
-    /// both pane floors, where `geometry` ignores `ratio` and returns an even split. User input derived from that
+    /// True when `g` leaves the user nothing to move: the divider has a single position (`pinned`), where `geometry`
+    /// ignores `ratio`. User input derived from that
     /// geometry would overwrite the stored ratio with a value nothing shows, so the key and drag paths (the native
     /// sash calls `on_key` directly) do nothing there; `setRatio` by the app still stores.
     fn noRoom(self: *const SplitView, g: Geometry) bool {
         const pool: u32 = @as(u32, g.first) + g.second;
-        return pool == 0 or @as(u32, self.min_pane *| self._unit) * 2 > pool;
+        return self.pinned(pool);
     }
 
     /// One key press toward `dir` (-1 / +1): `step` of the ratio, or `step_cells` layout units exactly.
@@ -1357,4 +1366,67 @@ test "SplitView: a pointer drag on a too-short split leaves the stored ratio bit
         try expectRatioBits(0.72, &sv);
     }
     pUp(&sv);
+}
+
+test "SplitView: at pool == 2*min_pane (the floors meet) a step key leaves the stored ratio bit-identical (01M9452AD)" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var sv = SplitView.init(&a.control, &b.control);
+    sv.min_pane = 5;
+    sv.ratio = 0.72;
+    laidOut(&sv, 11, 3, core.layout.cell); // pool 10: geometry is pinned at 5, whatever the ratio
+    try testing.expectEqual(@as(u16, 5), sv.geometry(11).first);
+    try testing.expect(sv.control.on_key.?(&sv.control, KS.left));
+    try expectRatioBits(0.72, &sv);
+}
+
+test "SplitView: at pool == 2*min_pane a step_cells key leaves the stored ratio bit-identical (01M9452AD)" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var sv = SplitView.init(&a.control, &b.control);
+    sv.min_pane = 5;
+    sv.step_cells = 1;
+    sv.ratio = 0.72;
+    laidOut(&sv, 11, 3, core.layout.cell);
+    try testing.expect(sv.control.on_key.?(&sv.control, KS.right));
+    try expectRatioBits(0.72, &sv);
+}
+
+test "SplitView: at pool == 2*min_pane a pointer drag leaves the stored ratio bit-identical (01M9452AD)" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var sv = SplitView.init(&a.control, &b.control);
+    sv.min_pane = 5;
+    sv.ratio = 0.72;
+    laidOut(&sv, 11, 3, core.layout.cell);
+    const g = sv.geometry(11);
+    try testing.expect(pDown(&sv, g.first, 1));
+    pMove(&sv, 8, 1);
+    try expectRatioBits(0.72, &sv);
+    pUp(&sv);
+}
+
+test "SplitView: a min_ratio >= 0.5 pins the divider, so a key leaves the stored ratio bit-identical (01M9452AD)" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var sv = SplitView.init(&a.control, &b.control);
+    sv.min_ratio = 0.5;
+    sv.ratio = 0.72;
+    laidOut(&sv, 40, 3, core.layout.cell);
+    try testing.expect(sv.control.on_key.?(&sv.control, KS.left));
+    try expectRatioBits(0.72, &sv);
+}
+
+test "SplitView: one cell above the floors' meeting point (pool 11, min_pane 5) a nudge still moves the divider (01M9452AD)" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var sv = SplitView.init(&a.control, &b.control);
+    sv.min_pane = 5;
+    sv.step_cells = 1;
+    sv.ratio = 0.72;
+    laidOut(&sv, 12, 3, core.layout.cell); // pool 11: the divider can sit at 5 or 6
+    try testing.expectEqual(@as(u16, 6), sv.geometry(12).first);
+    try testing.expect(sv.control.on_key.?(&sv.control, KS.left));
+    try expectRatioBits(5.0 / 11.0, &sv);
+    try testing.expectEqual(@as(u16, 5), sv.geometry(12).first);
 }
