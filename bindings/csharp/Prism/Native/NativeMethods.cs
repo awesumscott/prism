@@ -391,6 +391,11 @@ internal static unsafe partial class NativeMethods
     /// call it on the run thread. PRISM_ERR_UNSUPPORTED when no running host has a clipboard.</summary>
     [LibraryImport(LibraryName)]
     public static partial int prism_clipboard_set_text(byte* text, nuint len);
+
+    /// <summary>prism_clipboard_set_text that also reports, in *outSent, whether the OK was only an unconfirmed
+    /// request (1: OSC 52, the browser) or a native clipboard's confirmation (0). ABI 4.11.</summary>
+    [LibraryImport(LibraryName)]
+    public static partial int prism_clipboard_set_text_ex(byte* text, nuint len, byte* outSent);
 }
 
 /// <summary>Mirrors prism_c.h's `PrismRunOptions` exactly: field order and types as declared. No

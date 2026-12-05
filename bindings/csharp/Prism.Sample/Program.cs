@@ -146,6 +146,7 @@ internal static class Program
             status.Value = tree.SetClipboardText(ids[r]) switch
             {
                 ClipboardResult.Ok => $"status: copied {ids[r]}",
+                ClipboardResult.Sent => $"status: sent {ids[r]} to the clipboard",
                 ClipboardResult.Unsupported => "status: no clipboard here",
                 _ => "status: clipboard write failed",
             };

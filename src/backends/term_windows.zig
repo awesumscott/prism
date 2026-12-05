@@ -32,10 +32,6 @@ const CP_UTF8: c_uint = 65001;
 const KEY_EVENT: u16 = 0x0001;
 const MOUSE_EVENT: u16 = 0x0002;
 const WINDOW_BUFFER_SIZE_EVENT: u16 = 0x0004;
-const VK_LEFT: u16 = 0x25;
-const VK_UP: u16 = 0x26;
-const VK_RIGHT: u16 = 0x27;
-const VK_DOWN: u16 = 0x28;
 
 const COORD = extern struct { X: i16, Y: i16 };
 const SMALL_RECT = extern struct { Left: i16, Top: i16, Right: i16, Bottom: i16 };
@@ -192,25 +188,21 @@ pub const Terminal = struct {
             KEY_EVENT => {
                 const ke = rec.Event.key;
                 if (ke.bKeyDown == 0) return null; // ignore key-up
-                const arrow: ?u8 = switch (ke.wVirtualKeyCode) {
-                    VK_UP => 'A',
-                    VK_DOWN => 'B',
-                    VK_RIGHT => 'C',
-                    VK_LEFT => 'D',
-                    else => null,
-                };
                 if (prism.enix_term.winContextKeySeq(ke.wVirtualKeyCode, ke.dwControlKeyState)) |seq| {
                     @memcpy(self.pending[0 .. seq.len - 1], seq[1..]); // the first byte (ESC) is returned now
                     self.pend_len = @intCast(seq.len - 1);
                     self.pend_pos = 0;
                     return seq[0];
                 }
-                if (arrow) |fin| { // emit ESC [ <fin>: the shared loop's escape handler routes it
-                    self.pending[0] = '[';
-                    self.pending[1] = fin;
-                    self.pend_len = 2;
+                // Arrows, PgUp/PgDn, Home/End, Insert/Delete, F1..F12 with their modifiers, and Alt+character:
+                // the VT bytes a POSIX terminal sends, so the shared `Decoder` yields the same events.
+                var kseq: [prism.enix_term.win_key_seq_max]u8 = undefined;
+                const seq = prism.enix_term.winKeySeq(ke.wVirtualKeyCode, ke.dwControlKeyState, ke.uChar, &kseq);
+                if (seq.len != 0) { // the first byte (ESC) is returned now, the rest queued
+                    @memcpy(self.pending[0 .. seq.len - 1], seq[1..]);
+                    self.pend_len = @intCast(seq.len - 1);
                     self.pend_pos = 0;
-                    return 0x1b;
+                    return seq[0];
                 }
                 if (ke.uChar != 0 and ke.uChar < 0x80) return @intCast(ke.uChar); // ASCII (incl. \r \t Esc ^C)
                 return null;

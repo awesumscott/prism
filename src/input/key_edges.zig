@@ -85,6 +85,16 @@ pub const KeyEdges = struct {
         }
     }
 
+    /// Route one keystroke of a host that has no key-up (a terminal): a `down`, and when a recipient takes
+    /// it an immediate `up` marked `synthetic` (the table made it, the keyboard did not), so the recipient's
+    /// pairing contract holds and nothing stays recorded. Returns true when a recipient consumed the down;
+    /// false leaves the keystroke for the caller's translated-key fallback.
+    pub fn tap(self: *KeyEdges, overlay: ?*overlay_mod.OverlayLayer, host_hook: ?HostEdgeHook, ring: ?*FocusRing, key: Key, mods: key_mod.Mods) bool {
+        if (!self.route(overlay, host_hook, ring, .{ .key = key, .action = .down, .mods = mods })) return false;
+        _ = self.route(overlay, host_hook, ring, .{ .key = key, .action = .up, .mods = mods, .synthetic = true });
+        return true;
+    }
+
     /// A synthetic `up` to every recorded recipient, then an empty table: the host lost focus or the
     /// tree/ring the recipients live in is being replaced.
     pub fn releaseAll(self: *KeyEdges) void {

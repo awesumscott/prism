@@ -61,6 +61,15 @@ pub const RunOptions = struct {
     /// Null = the default routing alone.
     on_key: ?*const fn (ctx: ?*anyopaque, key: u21) bool = null,
     key_ctx: ?*anyopaque = null,
+    /// Host-first hook for a key that arrived with modifiers (Ctrl+Right `ESC [ 1 ; 5 C`, Alt+x `ESC x`,
+    /// Shift+Delete, Ctrl+F5 ...): the `KeyEdge` a pixel host delivers, `down` then a `synthetic` `up` at once
+    /// (a terminal reports no release), offered here first and then to the focused control's `on_key_edge`.
+    /// An open overlay's key owner suppresses it, as for any edge. A chord nobody consumes falls back to the
+    /// plain key it decoded to before modifiers were read (an arrow, PgUp, PgDn) or is dropped (Alt+x and the
+    /// rest), so an app that sets neither hook sees exactly the keys it always did. Unmodified keys never
+    /// arrive as edges. Null = no hook.
+    on_key_edge: ?*const fn (ctx: ?*anyopaque, edge: prism.KeyEdge) bool = null,
+    key_edge_ctx: ?*anyopaque = null,
     /// An arrow never moves focus: it goes to the focused control's `on_key` like any other key and a
     /// decline is dropped (a lone Repl whose history recall owns the arrows). `false`: an arrow the
     /// focused control declines moves the ring. The twin of `run_app.Options.enix_raw_arrows`.
@@ -203,7 +212,8 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
 }
 
 /// `prism.clipboard`'s sink for this loop: OSC 52 through the terminal's own output path. A terminal that
-/// ignores OSC 52 drops it silently, which the sequence cannot tell us; `.ok` means the bytes were sent.
+/// ignores OSC 52 drops it silently, which the sequence cannot tell us; `.sent` says the bytes were written, not
+/// that a clipboard took them.
 fn termClipboardSet(ctx: ?*anyopaque, utf8: []const u8) prism.clipboard.Result {
     const term: *Terminal = @ptrCast(@alignCast(ctx.?));
     return prism.clipboard.setViaOsc52(std.heap.page_allocator, term, utf8);
@@ -214,6 +224,7 @@ const InputHost = struct {
     quit_keys: []const u8,
     overlay: ?*prism.OverlayLayer,
     hook: ?prism.HostKeyHook,
+    edge_hook: ?prism.HostEdgeHook = null,
     ring: *prism.FocusRing,
     router: *prism.PointerRouter,
     root: *prism.Control,
@@ -227,6 +238,7 @@ fn inputHost(opts: RunOptions, ring: *prism.FocusRing, router: *prism.PointerRou
         .quit_keys = opts.quit_keys,
         .overlay = opts.overlay,
         .hook = if (opts.on_key) |f| .{ .f = f, .ctx = opts.key_ctx } else null,
+        .edge_hook = if (opts.on_key_edge) |f| .{ .f = f, .ctx = opts.key_edge_ctx } else null,
         .ring = ring,
         .router = router,
         .root = root,
@@ -240,6 +252,8 @@ fn inputHost(opts: RunOptions, ring: *prism.FocusRing, router: *prism.PointerRou
 const InputState = struct {
     dec: prism.enix_term.Decoder,
     redo: ?u8 = null,
+    /// The pairing table the modified-key edges route through (`KeyEdges.tap`; empty between keys).
+    edges: prism.KeyEdges = .{},
 };
 
 /// Take input for one loop iteration: one top-level byte, then whatever its sequence needs (a key, a
@@ -264,7 +278,7 @@ fn pumpInput(term: anytype, st: *InputState, h: InputHost) enum { more, quit } {
     while (true) {
         switch (res) {
             .key => |key| {
-                // ESC then another byte is an Alt-combo we do not model: dropped. ESC ESC is an Escape
+                // ESC then a byte the decoder cannot read as Alt+key (a UTF-8 lead) is dropped, no Escape. ESC ESC is an Escape
                 // press (the second ESC is kept in the decoder's redo and opens the next sequence).
                 const alt_combo = key == enix.Key.esc and dec.redo == null;
                 st.redo = dec.takeRedo();
@@ -280,6 +294,16 @@ fn pumpInput(term: anytype, st: *InputState, h: InputHost) enum { more, quit } {
                 _ = h.router.input(.{ .root = h.root, .overlay = h.overlay, .ring = h.ring, .caps = h.caps }, p);
                 st.redo = dec.takeRedo();
                 return .more;
+            },
+            .chord => |c| {
+                st.redo = dec.takeRedo();
+                if (st.edges.tap(h.overlay, h.edge_hook, h.ring, c.key, c.mods)) return .more;
+                // Nobody took the edge: the key it was before modifiers were read, or nothing.
+                const key = c.fallback orelse return .more;
+                return switch (prism.routeLoopKey(h.overlay, h.hook, h.ring, key, h.raw_arrows)) {
+                    .handled => .more,
+                    .quit => .quit,
+                };
             },
             .pending => {
                 if (!dec.inSequence() and dec.state == .ground) { // an unmodeled final, or a cut-off report
@@ -353,7 +377,7 @@ pub fn messageBoxModal(term: *Terminal, req: prism.message_box.Request) !prism.m
         const key: u21 = blk: {
             switch (dec.feed(raw)) {
                 .key => |k| break :blk k, // ground-state pass-through (raw != ESC)
-                .pointer => break :blk 0, // unreachable: this decoder has `mouse` off
+                .pointer, .chord => break :blk 0, // pointer: unreachable (`mouse` off); a chord: a modal has no use for it
                 .pending => if (dec.state == .utf8) {
                     // A UTF-8 lead: assemble the scalar (a modal has no use for it, but its
                     // continuation bytes must not read as keys). Starved or broken ⇒ ignore.
@@ -361,7 +385,7 @@ pub fn messageBoxModal(term: *Terminal, req: prism.message_box.Request) !prism.m
                         const b = term.readByte() orelse break :blk 0;
                         switch (dec.feed(b)) {
                             .pending => {},
-                            .pointer => break :blk 0,
+                            .pointer, .chord => break :blk 0,
                             .key => |k| break :blk k,
                         }
                     }
@@ -369,7 +393,7 @@ pub fn messageBoxModal(term: *Terminal, req: prism.message_box.Request) !prism.m
             }
             const k2 = term.readByte() orelse break :blk prism.enix_term.Key.esc;
             switch (dec.feed(k2)) {
-                .key => break :blk prism.enix_term.Key.esc, // ESC + non-CSI byte ⇒ treat as lone ESC
+                .key, .chord => break :blk prism.enix_term.Key.esc, // ESC + non-CSI byte ⇒ treat as lone ESC
                 .pointer => break :blk 0,
                 .pending => {}, // CSI/SS3 opened ('[' or 'O') — drain params + final below
             }
@@ -384,6 +408,7 @@ pub fn messageBoxModal(term: *Terminal, req: prism.message_box.Request) !prism.m
                         continue; // skip params/intermediates
                     },
                     .pointer => break :blk 0,
+                    .chord => |c| break :blk c.fallback orelse 0, // Ctrl+Left moves like Left; a modal reads no other chord
                     .key => |k| break :blk k, // an arrow — the only `.key` this state yields
                 }
             }
@@ -487,7 +512,7 @@ test "pumpInput: a sequence left open is abandoned by a whole idle poll, so a la
     try testing.expectEqual(@as(u32, 1), keys_claimed); // the 'a'
 }
 
-test "pumpInput: a lone Escape quits unclaimed, quit keys quit at the top level only, an Alt-combo is dropped" {
+test "pumpInput: a lone Escape quits unclaimed, quit keys quit at the top level only, an unclaimed Alt-combo is dropped" {
     var f: PumpFixture = undefined;
     f.init();
     f.btn.control.on_key = null;
@@ -499,10 +524,62 @@ test "pumpInput: a lone Escape quits unclaimed, quit keys quit at the top level 
     // A 'q' that ends a CSI is its final byte, not a quit key.
     var t3 = ScriptTerm{ .plan = &.{ 0x1b, '[', '1', 'q' } };
     try testing.expectEqual(.more, pumpInput(&t3, &f.st, f.host()));
-    // Alt-x: the Escape is dropped with its byte.
+    // Alt-x: a chord no edge hook takes, so it types nothing and is no Escape.
     var t4 = ScriptTerm{ .plan = &.{ 0x1b, 'x' } };
     try testing.expectEqual(.more, pumpInput(&t4, &f.st, f.host()));
     try testing.expectEqual(@as(u32, 0), keys_claimed);
+}
+
+var edge_log: [8]prism.KeyEdge = undefined;
+var edge_n: usize = 0;
+var edge_take: bool = true;
+fn takeEdge(_: ?*anyopaque, e: prism.KeyEdge) bool {
+    if (edge_n < edge_log.len) edge_log[edge_n] = e;
+    edge_n += 1;
+    return edge_take;
+}
+
+test "pumpInput: a modified key reaches the edge hook as a down and a synthetic up; an app tells Ctrl+Right from Right (01M93SW0Q)" {
+    var f: PumpFixture = undefined;
+    f.init();
+    f.btn.control.on_key = null;
+    edge_n = 0;
+    edge_take = true;
+    var h = f.host();
+    h.edge_hook = .{ .f = takeEdge };
+    // Ctrl+Right (CSI), Alt+x (ESC x), Ctrl+Right (SS3), then a plain Right.
+    const plan = bytesPlan("\x1b[1;5C\x1bx\x1bO5C\x1b[C");
+    var t = ScriptTerm{ .plan = &plan };
+    while (t.idx < plan.len) _ = pumpInput(&t, &f.st, h);
+    try testing.expectEqual(@as(usize, 6), edge_n); // three chords, a down and an up each; the plain Right is no edge
+    try testing.expectEqual(prism.Key.arrow_right, edge_log[0].key);
+    try testing.expectEqual(prism.KeyAction.down, edge_log[0].action);
+    try testing.expect(edge_log[0].mods.ctrl and !edge_log[0].mods.shift and !edge_log[0].mods.alt);
+    try testing.expect(edge_log[1].action == .up and edge_log[1].synthetic);
+    try testing.expectEqual(prism.Key.x, edge_log[2].key);
+    try testing.expect(edge_log[2].mods.alt and !edge_log[2].mods.ctrl);
+    try testing.expect(edge_log[4].mods.ctrl and edge_log[4].key == .arrow_right);
+    try testing.expectEqual(@as(usize, 0), f.st.edges.heldCount()); // nothing stays recorded
+}
+
+test "pumpInput: a chord no hook takes falls back to the plain arrow, and an Alt chord is dropped (01M93SW0Q)" {
+    var a = prism.Button.init("A", &.{});
+    var b = prism.Button.init("B", &.{});
+    const kids = [_]*prism.Control{ &a.control, &b.control };
+    var panel = prism.StackPanel.init(&kids);
+    var ring = prism.FocusRing.init(&kids);
+    var router: prism.PointerRouter = .{ .buttonless_motion = false };
+    var st: InputState = .{ .dec = .{} };
+    edge_n = 0;
+    edge_take = false;
+    const h: InputHost = .{ .quit_keys = &.{}, .overlay = null, .hook = null, .edge_hook = .{ .f = takeEdge }, .ring = &ring, .router = &router, .root = &panel.control, .caps = .{} };
+    const plan = bytesPlan("\x1b[1;5B\x1bx");
+    var t = ScriptTerm{ .plan = &plan };
+    _ = pumpInput(&t, &st, h); // Ctrl+Down, declined: moves focus exactly as Down does
+    try testing.expectEqual(@as(usize, 1), ring.idx);
+    _ = pumpInput(&t, &st, h); // Alt+x, declined: dropped
+    try testing.expectEqual(@as(usize, 1), ring.idx);
+    try testing.expectEqual(@as(usize, 2), edge_n); // each offered once (a declined down has no up)
 }
 
 test "pumpInput: raw_arrows keeps a declined arrow from moving focus; without it the arrow moves the ring (01M8Y1HC6)" {

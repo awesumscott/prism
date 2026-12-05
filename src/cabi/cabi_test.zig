@@ -1035,6 +1035,31 @@ test "cabi: prism_clipboard_set_text maps the host's answer onto PRISM_OK / UNSU
     try testing.expectEqual(cabi.PRISM_ERR_IO, cabi.prism_clipboard_set_text("abc", 3));
     f.answer = .unsupported;
     try testing.expectEqual(cabi.PRISM_ERR_UNSUPPORTED, cabi.prism_clipboard_set_text("abc", 3));
+    f.answer = .sent; // an unconfirmed request is still PRISM_OK to the original call (ABI-4.10 callers unchanged)
+    try testing.expectEqual(PRISM_OK, cabi.prism_clipboard_set_text("abc", 3));
+}
+
+test "cabi: prism_clipboard_set_text_ex says whether the OK was confirmed (.ok -> 0) or only sent (.sent -> 1), and 0 for every failure (01M93SW0QV)" {
+    var f = ClipFake{};
+    prism.clipboard.install(.{ .ctx = &f, .set = ClipFake.set });
+    defer prism.clipboard.uninstall(&f);
+    var sent: u8 = 9;
+    f.answer = .ok;
+    try testing.expectEqual(PRISM_OK, cabi.prism_clipboard_set_text_ex("abc", 3, &sent));
+    try testing.expectEqual(@as(u8, 0), sent);
+    f.answer = .sent;
+    try testing.expectEqual(PRISM_OK, cabi.prism_clipboard_set_text_ex("abc", 3, &sent));
+    try testing.expectEqual(@as(u8, 1), sent);
+    try testing.expectEqual(PRISM_OK, cabi.prism_clipboard_set_text_ex("abc", 3, null)); // out_sent is optional
+    f.answer = .failed;
+    sent = 9;
+    try testing.expectEqual(cabi.PRISM_ERR_IO, cabi.prism_clipboard_set_text_ex("abc", 3, &sent));
+    try testing.expectEqual(@as(u8, 0), sent);
+    f.answer = .sent;
+    sent = 9;
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_clipboard_set_text_ex("a\xffb", 3, &sent));
+    try testing.expectEqual(@as(u8, 0), sent); // an argument error never reports "sent"
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_clipboard_set_text_ex(null, 3, &sent));
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════

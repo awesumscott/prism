@@ -382,7 +382,17 @@ calls it. The browser host is that session behind a dozen wasm exports.**
      `0xF0xx` editing sentinels) and routed by `routeLoopKey`. An `up` never translates.
    - *The translated stream carries any Unicode scalar.* No router filters by code point: a scalar the
      focused control declines is dropped by that control.
-   - A terminal delivers no edges. That is the projection's limit, as an unpainted bevel is.
+   - A terminal has no key release, so it delivers edges only for what the decoder can name: a key that arrives
+     with modifiers (`ESC [ 1 ; 5 C` Ctrl+Right, the xterm `1;2`..`1;9` parameter on arrows, Home/End, PgUp/PgDn,
+     Insert/Delete and F1..F12, in CSI and SS3 forms; `ESC` + a byte is Alt + that key, an upper-case letter or
+     shifted symbol adding Shift, a C0 byte Ctrl). `Decoder` yields it as a `chord` (`Key`, `Mods`, and the plain
+     key it decoded to before modifiers were read); the host offers it as a `down` and an immediate `synthetic`
+     `up` (`KeyEdges.tap`) to the app's `on_key_edge` hook, then the focused control's, under the overlay rule
+     above. A chord nobody takes routes its plain key (an arrow, PgUp, PgDn) or is dropped, so an app with no
+     edge hook sees the keys it always did. Unmodified keys stay translated keys, never edges, and a lone ESC
+     still waits for idle to resolve to Escape. The Windows console feeds the same decoder (`winKeySeq` turns
+     each key record into the xterm bytes). Limits: Alt+`[` and Alt+Shift+`O` read as the CSI/SS3 openers, and a
+     terminal that sends no modifier parameter (or that eats a chord itself) sends nothing to decode.
    - The Win32 native projection delivers them for keys aimed at the top-level window (cell composites and
      owner-draw islands): `pumpUntilClosed` decodes WM_KEYDOWN/WM_KEYUP (scancode + extended bit to `Key`,
      bit 30 for repeat; `win32_keys.zig`, host-tested) and routes through the `Window`'s own `KeyEdges`; a
@@ -830,18 +840,22 @@ the embedded asset, and kerned proportional advance are built (CHANGELOG 2026-07
 
 ## Host services: the OS clipboard
 
-`prism.clipboard.setText(utf8) -> ok | unsupported | failed` (`core/clipboard.zig`) is how a program puts text on
+`prism.clipboard.setText(utf8) -> ok | sent | unsupported | failed` (`core/clipboard.zig`) is how a program puts text on
 the system clipboard. It is the one host service with no tree to hang on: a key, click or tick handler has the
 control it serves and nothing of its host, so the service is process-wide and the host that owns the loop installs
 what it can do while the loop runs (the shape `glyphs.setDetected` has). A host that installs nothing answers
 `.unsupported`, never a silent `.ok`; text that is not valid UTF-8 is `.failed` before any host sees it. Reading the
-clipboard is a paste, which each host already delivers as keys or text, so there is no `getText`.
+clipboard is a paste, which each host already delivers as keys or text, so there is no `getText`. `.ok` is only
+what a native clipboard confirmed; `.sent` is an escape or request that was emitted and cannot be confirmed (OSC 52,
+the browser's async write), so an app words its status "sent to the clipboard" for it and "copied" for `.ok`. The
+Windows console host (`term_windows`) has no clipboard window to own `CF_UNICODETEXT` and answers `.sent` through
+OSC 52 like any terminal.
 
-| host | how | `.ok` means |
+| host | how | answer |
 |---|---|---|
-| native (win32) | `CF_UNICODETEXT`: a `GlobalAlloc`'d NUL-terminated UTF-16 block, LF written as CRLF, `OpenClipboard` owned by the window (`win32_clipboard.zig`, installed by `pumpUntilClosed`) | the clipboard took the block |
-| hosted terminal | OSC 52, `ESC ] 52 ; c ; <base64> BEL` through the terminal's output (`clipboard.osc52`), at most 74994 bytes of text (xterm's 100000-byte payload cap; longer is `.failed`) | the bytes were written; a terminal that ignores OSC 52 drops them silently and the sequence cannot say so |
-| browser | the page's `prism_web.clipboard` import (ABI 5): `navigator.clipboard.writeText`, or the `onclipboard` hook; `unsupported` where the page has no async clipboard (an insecure context) | the write was issued; a browser grants it only inside a user gesture (a key or pointer handler) and a later refusal cannot come back |
+| native (win32) | `CF_UNICODETEXT`: a `GlobalAlloc`'d NUL-terminated UTF-16 block, LF written as CRLF, `OpenClipboard` owned by the window (`win32_clipboard.zig`, installed by `pumpUntilClosed`) | `.ok`: the clipboard took the block |
+| hosted terminal | OSC 52, `ESC ] 52 ; c ; <base64> BEL` through the terminal's output (`clipboard.osc52`), at most 74994 bytes of text (xterm's 100000-byte payload cap; longer is `.failed`) | `.sent`: the bytes were written; a terminal that ignores OSC 52 (legacy conhost, tmux without `set-clipboard on`) drops them silently and the sequence cannot say so |
+| browser | the page's `prism_web.clipboard` import (ABI 5): `navigator.clipboard.writeText`, or the `onclipboard` hook; `unsupported` where the page has no async clipboard (an insecure context) | `.sent`: the write was issued; a browser grants it only inside a user gesture (a key or pointer handler) and a later refusal cannot come back to prism, so it is not confirmed |
 | Enix console, pixel desktop window, semantic, headless seams | none | n/a: `.unsupported` |
 
 Native lists and trees: a focused SysListView32 or SysTreeView32 receives its keys from the OS, not through the focus ring, so the pump offers

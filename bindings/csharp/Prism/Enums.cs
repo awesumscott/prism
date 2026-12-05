@@ -3,9 +3,12 @@ namespace Prism;
 /// <summary>What <see cref="PrismTree.SetClipboardText"/> reports (prism_clipboard_set_text's status, mapped).</summary>
 public enum ClipboardResult
 {
+    /// <summary>A native clipboard confirmed the write (Windows CF_UNICODETEXT): "copied".</summary>
     Ok,
     Unsupported,
     Failed,
+    /// <summary>The host emitted a request nothing can confirm (a terminal's OSC 52, the browser's async write): "sent to the clipboard".</summary>
+    Sent,
 }
 
 /// <summary>Mirrors prism_c.h's `enum prism_verb` (wire_sink.zig's stable verbId numbering).</summary>

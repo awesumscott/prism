@@ -290,10 +290,14 @@ uint32_t prism_abi_version(void);
                                 depth) -- and TreeView's depth parse tightened to the strict §3a rule (a
                                 behavior change a caller could observe): one bump, both changes (01M28J4MT,
                                 01M28K41M). */
-#define PRISM_ABI_MINOR 11u /* major 4: (11, this bump, 01M93RDVZ) prism_treeview_on_context(c, fn) -- the TreeView twin of
+#define PRISM_ABI_MINOR 11u /* major 4: (11, this bump, 01M93SW0QV) the clipboard call that says what its OK was --
+                                prism_clipboard_set_text_ex(text, len, out_sent): out_sent 1 = the host sent a request
+                                nothing can confirm (a terminal's OSC 52, the browser), 0 = a native clipboard confirmed
+                                it (c-abi.md §9g). One new symbol, nothing existing touched; prism_clipboard_set_text
+                                answers PRISM_OK for both as before, so an ABI-4.10 caller links and runs unchanged.
+                                Also at 11 (01M93RDVZ): prism_treeview_on_context(c, fn) -- the TreeView twin of
                                 prism_tableview_on_context, the same prism_row_context_fn with `row` the VISIBLE row or
-                                PRISM_ROW_NONE (c-abi.md §9h). One new symbol, nothing existing touched, so an ABI-4.10
-                                caller links and runs unchanged.
+                                PRISM_ROW_NONE (c-abi.md §9h). A second new symbol, nothing existing touched.
                                 (10) a BEHAVIOR change, no new symbol -- prism_tree_run with PRISM_MODE_WINDOW
                                 opens the desktop window (c-abi.md §9i) in a library built with the desktop host
                                 (-Ddesktop=wgz; Windows and Linux/X11); every other build answers PRISM_ERR_UNSUPPORTED for it,

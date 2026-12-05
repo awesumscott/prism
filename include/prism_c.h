@@ -290,10 +290,14 @@ uint32_t prism_abi_version(void);
                                 depth) -- and TreeView's depth parse tightened to the strict §3a rule (a
                                 behavior change a caller could observe): one bump, both changes (01M28J4MT,
                                 01M28K41M). */
-#define PRISM_ABI_MINOR 11u /* major 4: (11, this bump, 01M93RDVZ) prism_treeview_on_context(c, fn) -- the TreeView twin of
+#define PRISM_ABI_MINOR 11u /* major 4: (11, this bump, 01M93SW0QV) the clipboard call that says what its OK was --
+                                prism_clipboard_set_text_ex(text, len, out_sent): out_sent 1 = the host sent a request
+                                nothing can confirm (a terminal's OSC 52, the browser), 0 = a native clipboard confirmed
+                                it (c-abi.md §9g). One new symbol, nothing existing touched; prism_clipboard_set_text
+                                answers PRISM_OK for both as before, so an ABI-4.10 caller links and runs unchanged.
+                                Also at 11 (01M93RDVZ): prism_treeview_on_context(c, fn) -- the TreeView twin of
                                 prism_tableview_on_context, the same prism_row_context_fn with `row` the VISIBLE row or
-                                PRISM_ROW_NONE (c-abi.md §9h). One new symbol, nothing existing touched, so an ABI-4.10
-                                caller links and runs unchanged.
+                                PRISM_ROW_NONE (c-abi.md §9h). A second new symbol, nothing existing touched.
                                 (10) a BEHAVIOR change, no new symbol -- prism_tree_run with PRISM_MODE_WINDOW
                                 opens the desktop window (c-abi.md §9i) in a library built with the desktop host
                                 (-Ddesktop=wgz; Windows and Linux/X11); every other build answers PRISM_ERR_UNSUPPORTED for it,
@@ -1191,6 +1195,11 @@ int32_t prism_tree_request_quit(PrismTree* t);
  * seam, a pixel host); PRISM_ERR_ARG: not valid UTF-8; PRISM_ERR_IO: the host has one and the write failed;
  * PRISM_ERR_NULL: text NULL with len > 0. A terminal that ignores OSC 52 still answers PRISM_OK. */
 int32_t prism_clipboard_set_text(const uint8_t* text, size_t len);
+/* prism_clipboard_set_text that also says what the PRISM_OK meant (additive at PRISM_ABI_MINOR 11). If out_sent is
+ * not NULL, *out_sent is 1 when the host emitted a request nothing can confirm (a terminal's OSC 52, the browser's
+ * async write: word the status "sent to the clipboard"), and 0 when a native clipboard confirmed the write (Windows
+ * CF_UNICODETEXT: "copied") or the call did not succeed. Same statuses and argument checks as the call above. */
+int32_t prism_clipboard_set_text_ex(const uint8_t* text, size_t len, uint8_t* out_sent);
 
 /* ── the pointer stream over the pixel seam (c-abi.md §9d, 01M8QSBE5) ────────────────────────────── *
  * Additive at PRISM_ABI_MINOR 4: an ABI-4.3 caller links and runs against this library unchanged. */
