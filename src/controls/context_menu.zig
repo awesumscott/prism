@@ -218,6 +218,10 @@ pub const ContextMenu = struct {
     layer: ?*OverlayLayer = null,
     /// The menu this one cascades from; null ⇒ a root. Set by `openSubmenu`.
     parent_menu: ?*ContextMenu = null,
+    /// The cascade child this menu last opened (`openSubmenu`); null ⇒ none. `closeCascade` walks it down so a
+    /// leaf fired from a level closes every descendant too. May go stale when the child closes on its own;
+    /// every use re-checks `child.parent_menu == this`.
+    open_child: ?*ContextMenu = null,
     /// Caps the keyboard presents on Enter/Space and on a keyboard submenu open (mirrors
     /// `Button.invoke_caps`; PUBLIC by default). A cascade child inherits its parent's at every open.
     invoke_caps: CapSet = .{},
@@ -233,6 +237,9 @@ pub const ContextMenu = struct {
     pub const Submenu = struct {
         ctx: ?*anyopaque = null,
         open: *const fn (ctx: ?*anyopaque, menu: *ContextMenu) bool,
+        /// Called by `closeCascade` once the levels are closed, with the menu whose leaf fired: the host drops
+        /// its bookkeeping for every child below it. null ⇒ nothing to reset.
+        closed: ?*const fn (ctx: ?*anyopaque, menu: *ContextMenu) void = null,
     };
 
     /// Name-arena capacity (bytes of mnemonic-stripped label text across one menu level's items).
@@ -373,8 +380,17 @@ pub const ContextMenu = struct {
 
     /// Close this level and every level it cascades from — what a fired leaf does to the whole menu.
     pub fn closeCascade(self: *ContextMenu) void {
+        var d = self.open_child;
+        self.open_child = null;
+        while (d) |cur| {
+            const next = cur.open_child;
+            cur.open_child = null;
+            if (cur.parent_menu != null) cur.close();
+            d = next;
+        }
         var m: ?*ContextMenu = self;
         while (m) |cur| : (m = cur.parent_menu) cur.close();
+        if (self.submenu) |sm| if (sm.closed) |f| f(sm.ctx, self);
     }
 
     /// The overlay rect this menu wants anchored at `(ax, ay)` (typically the right-click point, absolute),
@@ -476,6 +492,7 @@ pub const ContextMenu = struct {
         // it hand the keyboard back to this menu (the new top).
         child.layer = layer;
         child.parent_menu = self;
+        self.open_child = child;
         child.invoke_caps = self.invoke_caps;
         child.bounds = bounds;
         child.submenu = self.submenu;
@@ -501,7 +518,16 @@ pub const ContextMenu = struct {
             open_at: [depth]bool = @splat(false),
 
             pub fn hook(self: *Self) Submenu {
-                return .{ .ctx = self, .open = openFn };
+                return .{ .ctx = self, .open = openFn, .closed = closedFn };
+            }
+
+            fn closedFn(ctx: ?*anyopaque, m: *ContextMenu) void {
+                const self: *Self = @ptrCast(@alignCast(ctx.?));
+                var d: usize = 0;
+                var p = m.parent_menu;
+                while (p) |pm| : (p = pm.parent_menu) d += 1;
+                var k = d;
+                while (k < depth) : (k += 1) self.open_at[k] = false;
             }
 
             fn openFn(ctx: ?*anyopaque, m: *ContextMenu) bool {
@@ -1855,6 +1881,29 @@ test "ContextMenu pointer: a press on a branch opens the cascade; a press on the
     try testing.expectEqual(@as(u32, 1), sub_fired);
     try testing.expectEqual(@as(usize, 1), child.highlight);
     try testing.expectEqual(@as(usize, 0), layer.count);
+}
+
+test "ContextMenu pointer: a root leaf firing while a cascade child is open closes the child too (01M93YAKB)" {
+    const bounds = Size{ .w = 60, .h = 20 };
+    var root = ContextMenu.init(&.{});
+    var cm = ContextMenu.init(&branch_items_global);
+    var cascade = ContextMenu.Cascade(2){};
+    cm.submenu = cascade.hook();
+    var layer = OverlayLayer{};
+    try cm.open(&layer, null, 2, 2, bounds);
+    const r = ContextMenu.rectFor(&branch_items_global, 2, 2, bounds);
+    cm.control.arrange(r);
+    var router = pointer_mod.PointerRouter{};
+    const scene = pointer_mod.Scene{ .root = &root.control, .overlay = &layer };
+    cm_fired = 0;
+    _ = pressAt(&router, scene, r.x + 2, r.y + 1); // "Edit": the child opens
+    try testing.expectEqual(@as(usize, 2), layer.count);
+    try testing.expect(cascade.open_at[0]);
+    _ = pressAt(&router, scene, r.x + 2, r.y + 2); // "View", a leaf of the ROOT, under the open child
+    try testing.expectEqual(@as(u32, 1), cm_fired);
+    try testing.expectEqual(@as(usize, 0), layer.count);
+    try testing.expect(!cascade.open_at[0]);
+    try testing.expectEqual(@as(?usize, null), layer.keyOwner());
 }
 
 test "OverlayLayer dismiss_on_outside: a flagged entry closes on a press that misses every entry, and the press is consumed" {
