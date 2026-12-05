@@ -2863,6 +2863,39 @@ test "ContextMenu cascade: reopening the branch already open returns the SAME ch
     try testing.expectEqual(first, third);
 }
 
+test "ContextMenu cascade: a pointer press on a root leaf under an open child closes the child too (01M93YAKB)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    // 0 Edit (branch) -> 1 Undo; 2 View (leaf of the ROOT)
+    const items = [_]generated.PrismMenuItemDesc{
+        .{ .label_ptr = "Edit", .label_len = 4, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 },
+        .{ .label_ptr = "Undo", .label_len = 4, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 1 },
+        .{ .label_ptr = "View", .label_len = 4, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 },
+    };
+    const root = generated.prism_contextmenu_new(t, &items, items.len).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, root, 60, 20));
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_open(root, 2, 2));
+    const r = tree.overlay.entries[0].rect;
+    tree.overlay.entries[0].control.arrange(r);
+    // The C ABI exposes no cell-pointer export (prism_tree_pointer_event is the pixel seam), so route through a
+    // library router over the tree's own overlay, as a cell host does.
+    var inert = prism.ContextMenu.init(&.{});
+    var router = prism.PointerRouter{};
+    const scene = prism.PointerScene{ .root = &inert.control, .overlay = &tree.overlay };
+    // "Edit": the press opens the child.
+    _ = router.input(scene, .{ .move = .{ .x = r.x + 2, .y = r.y + 1 } });
+    _ = router.input(scene, .{ .down = .{ .x = r.x + 2, .y = r.y + 1, .button = .primary } });
+    _ = router.input(scene, .{ .up = .{ .x = r.x + 2, .y = r.y + 1, .button = .primary } });
+    try testing.expectEqual(@as(usize, 2), tree.overlay.count);
+    // "View", a leaf of the root, under the open child.
+    _ = router.input(scene, .{ .move = .{ .x = r.x + 2, .y = r.y + 2 } });
+    _ = router.input(scene, .{ .down = .{ .x = r.x + 2, .y = r.y + 2, .button = .primary } });
+    _ = router.input(scene, .{ .up = .{ .x = r.x + 2, .y = r.y + 2, .button = .primary } });
+    try testing.expectEqual(@as(usize, 0), tree.overlay.count);
+    try testing.expectEqual(@as(?usize, null), tree.overlay.keyOwner());
+}
+
 test "ContextMenu cascade: §3a rejects a separator followed by a deeper row (a separator can't be a branch)" {
     var tree = newTestTree();
     defer tree.deinit();
