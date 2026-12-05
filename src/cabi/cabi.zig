@@ -69,7 +69,10 @@ pub const PRISM_ABI_MAJOR: u32 = 4; // 01M28J533: `prism_tableview_new` gains a 
 // rule ("major bumps on an incompatible change; minor on an additive one" -- prism_c.h).
 // `include/prism_c.h` states these two numbers too; cabi_test.zig fails the build when they disagree
 // (01M28T85G BUG 8 — the header once said minor 0 while this said 1).
-pub const PRISM_ABI_MINOR: u32 = 10; // major 4, minor 10 (01M8XMCPN): a BEHAVIOR change, no new symbol -- `prism_tree_run` with
+pub const PRISM_ABI_MINOR: u32 = 11; // major 4, minor 11 (01M93SW0QV): additive (c-abi.md §9g) -- `prism_clipboard_set_text_ex(text, len, out_sent)`,
+// the clipboard call that says whether its OK was confirmed (a native clipboard) or only sent (OSC 52, the browser).
+// One new symbol, nothing existing touched: `prism_clipboard_set_text` answers PRISM_OK for both, as before.
+// (previous: major 4, minor 10 (01M8XMCPN): a BEHAVIOR change, no new symbol -- `prism_tree_run` with
 // `PRISM_MODE_WINDOW` opens the desktop window in a library built with `-Ddesktop=wgz` (docs/desktop-host.md; c-abi.md §9i);
 // every other build still answers PRISM_ERR_UNSUPPORTED for it.
 // (previous: major 4, minor 9 (01M8Y1HC6): a BEHAVIOR change, no new symbol -- `prism_tree_key` routes an
@@ -2368,11 +2371,26 @@ pub export fn prism_tree_request_quit(t: ?*PrismTree) callconv(.c) i32 {
 /// `PRISM_ERR_UNSUPPORTED`: no running host has a clipboard (before `run`, after it, a headless seam, a pixel host);
 /// `PRISM_ERR_ARG`: not valid UTF-8; `PRISM_ERR_IO`: the host has one and the write did not happen; `PRISM_ERR_NULL`:
 /// `text` NULL with `len` > 0 (NULL with 0 is the empty string).
+/// A host that can only emit an unconfirmed request (the terminal's OSC 52, the browser's async write) answers
+/// `PRISM_OK` here exactly as before; `prism_clipboard_set_text_ex` is the call that says which kind of OK it was.
 pub export fn prism_clipboard_set_text(text: ?[*]const u8, len: usize) callconv(.c) i32 {
+    return prism_clipboard_set_text_ex(text, len, null);
+}
+
+/// `prism_clipboard_set_text` that also reports what the OK means (c-abi.md §9g, `PRISM_ABI_MINOR` 11). When
+/// `out_sent` is non-NULL it is written on every call that reaches the host: 1 = the host emitted a request nothing
+/// can confirm (`prism.clipboard.Result.sent`: OSC 52, the browser), 0 = a native clipboard confirmed it (or the call
+/// failed). Same statuses and argument checks as `prism_clipboard_set_text`; on an argument error `*out_sent` is 0.
+pub export fn prism_clipboard_set_text_ex(text: ?[*]const u8, len: usize, out_sent: ?*u8) callconv(.c) i32 {
+    if (out_sent) |o| o.* = 0;
     const s: []const u8 = if (text) |p| p[0..len] else if (len == 0) "" else return PRISM_ERR_NULL;
     if (!std.unicode.utf8ValidateSlice(s)) return PRISM_ERR_ARG;
     return switch (prism.clipboard.setText(s)) {
         .ok => PRISM_OK,
+        .sent => blk: {
+            if (out_sent) |o| o.* = 1;
+            break :blk PRISM_OK;
+        },
         .unsupported => PRISM_ERR_UNSUPPORTED,
         .failed => PRISM_ERR_IO,
     };

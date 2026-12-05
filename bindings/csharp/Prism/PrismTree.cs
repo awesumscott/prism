@@ -624,19 +624,22 @@ public sealed class PrismTree : IDisposable
     /// <summary>Puts <paramref name="text"/> on the OS clipboard of the host running this tree's loop (Windows
     /// CF_UNICODETEXT, the terminal's OSC 52, the browser's clipboard). Call it from a callback (a key, a click,
     /// OnTick) fired during Run. Unsupported when no running host has a clipboard (not running, a headless seam, a
-    /// pixel host); Failed when the host has one and the write did not happen. A terminal that ignores OSC 52 still
-    /// reports Ok. (c-abi.md §9g)</summary>
+    /// pixel host); Failed when the host has one and the write did not happen. Ok means a native clipboard confirmed
+    /// it; Sent means a request went out that nothing can confirm (a terminal's OSC 52, which a legacy console or a tmux
+    /// without set-clipboard drops silently, or the browser's async write), so word it "sent", not "copied".
+    /// (c-abi.md §9g)</summary>
     public unsafe ClipboardResult SetClipboardText(string text)
     {
         CheckThread();
         ArgumentNullException.ThrowIfNull(text);
         var bytes = System.Text.Encoding.UTF8.GetBytes(text);
         int status;
+        byte sent = 0;
         fixed (byte* p = bytes)
         {
-            status = NativeMethods.prism_clipboard_set_text(p, (nuint)bytes.Length);
+            status = NativeMethods.prism_clipboard_set_text_ex(p, (nuint)bytes.Length, &sent);
         }
-        if (status == 0) return ClipboardResult.Ok;
+        if (status == 0) return sent != 0 ? ClipboardResult.Sent : ClipboardResult.Ok;
         if (status == (int)PrismStatus.Unsupported) return ClipboardResult.Unsupported;
         if (status == (int)PrismStatus.Io) return ClipboardResult.Failed;
         throw new PrismException(status);

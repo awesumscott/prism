@@ -28,11 +28,12 @@ const ps = prism.pixel_surface;
 /// `KeySentinel.context` (0xF00E, the Menu key and Shift+F10).
 pub const abi_version: u32 = 6;
 
-/// The page's `clipboard` import answer as the service's result: 0 unsupported, 1 ok, anything else failed.
+/// The page's `clipboard` import answer as the service's result: 0 unsupported, 1 sent (the write was issued; the page
+/// cannot report a later refusal, so it is not `.ok`), anything else failed.
 pub fn clipboardResult(answer: u32) prism.clipboard.Result {
     return switch (answer) {
         0 => .unsupported,
-        1 => .ok,
+        1 => .sent,
         else => .failed,
     };
 }
@@ -1327,9 +1328,9 @@ test "translated: an arrow steps the focused Slider; one a Button declines still
     try testing.expectEqual(@as(f32, 5), sl.value);
 }
 
-test "clipboardResult: the page's 0 is unsupported, 1 ok, and anything else (2, a stray value) failed" {
+test "clipboardResult: the page's 0 is unsupported, 1 sent, and anything else (2, a stray value) failed" {
     try std.testing.expectEqual(prism.clipboard.Result.unsupported, clipboardResult(0));
-    try std.testing.expectEqual(prism.clipboard.Result.ok, clipboardResult(1));
+    try std.testing.expectEqual(prism.clipboard.Result.sent, clipboardResult(1));
     try std.testing.expectEqual(prism.clipboard.Result.failed, clipboardResult(2));
     try std.testing.expectEqual(prism.clipboard.Result.failed, clipboardResult(0xFFFF_FFFF));
 }

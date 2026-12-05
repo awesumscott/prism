@@ -840,18 +840,22 @@ the embedded asset, and kerned proportional advance are built (CHANGELOG 2026-07
 
 ## Host services: the OS clipboard
 
-`prism.clipboard.setText(utf8) -> ok | unsupported | failed` (`core/clipboard.zig`) is how a program puts text on
+`prism.clipboard.setText(utf8) -> ok | sent | unsupported | failed` (`core/clipboard.zig`) is how a program puts text on
 the system clipboard. It is the one host service with no tree to hang on: a key, click or tick handler has the
 control it serves and nothing of its host, so the service is process-wide and the host that owns the loop installs
 what it can do while the loop runs (the shape `glyphs.setDetected` has). A host that installs nothing answers
 `.unsupported`, never a silent `.ok`; text that is not valid UTF-8 is `.failed` before any host sees it. Reading the
-clipboard is a paste, which each host already delivers as keys or text, so there is no `getText`.
+clipboard is a paste, which each host already delivers as keys or text, so there is no `getText`. `.ok` is only
+what a native clipboard confirmed; `.sent` is an escape or request that was emitted and cannot be confirmed (OSC 52,
+the browser's async write), so an app words its status "sent to the clipboard" for it and "copied" for `.ok`. The
+Windows console host (`term_windows`) has no clipboard window to own `CF_UNICODETEXT` and answers `.sent` through
+OSC 52 like any terminal.
 
-| host | how | `.ok` means |
+| host | how | answer |
 |---|---|---|
-| native (win32) | `CF_UNICODETEXT`: a `GlobalAlloc`'d NUL-terminated UTF-16 block, LF written as CRLF, `OpenClipboard` owned by the window (`win32_clipboard.zig`, installed by `pumpUntilClosed`) | the clipboard took the block |
-| hosted terminal | OSC 52, `ESC ] 52 ; c ; <base64> BEL` through the terminal's output (`clipboard.osc52`), at most 74994 bytes of text (xterm's 100000-byte payload cap; longer is `.failed`) | the bytes were written; a terminal that ignores OSC 52 drops them silently and the sequence cannot say so |
-| browser | the page's `prism_web.clipboard` import (ABI 5): `navigator.clipboard.writeText`, or the `onclipboard` hook; `unsupported` where the page has no async clipboard (an insecure context) | the write was issued; a browser grants it only inside a user gesture (a key or pointer handler) and a later refusal cannot come back |
+| native (win32) | `CF_UNICODETEXT`: a `GlobalAlloc`'d NUL-terminated UTF-16 block, LF written as CRLF, `OpenClipboard` owned by the window (`win32_clipboard.zig`, installed by `pumpUntilClosed`) | `.ok`: the clipboard took the block |
+| hosted terminal | OSC 52, `ESC ] 52 ; c ; <base64> BEL` through the terminal's output (`clipboard.osc52`), at most 74994 bytes of text (xterm's 100000-byte payload cap; longer is `.failed`) | `.sent`: the bytes were written; a terminal that ignores OSC 52 (legacy conhost, tmux without `set-clipboard on`) drops them silently and the sequence cannot say so |
+| browser | the page's `prism_web.clipboard` import (ABI 5): `navigator.clipboard.writeText`, or the `onclipboard` hook; `unsupported` where the page has no async clipboard (an insecure context) | `.sent`: the write was issued; a browser grants it only inside a user gesture (a key or pointer handler) and a later refusal cannot come back to prism, so it is not confirmed |
 | Enix console, pixel desktop window, semantic, headless seams | none | n/a: `.unsupported` |
 
 Native lists: a focused SysListView32 receives its keys from the OS, not through the focus ring, so the pump offers

@@ -212,7 +212,8 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
 }
 
 /// `prism.clipboard`'s sink for this loop: OSC 52 through the terminal's own output path. A terminal that
-/// ignores OSC 52 drops it silently, which the sequence cannot tell us; `.ok` means the bytes were sent.
+/// ignores OSC 52 drops it silently, which the sequence cannot tell us; `.sent` says the bytes were written, not
+/// that a clipboard took them.
 fn termClipboardSet(ctx: ?*anyopaque, utf8: []const u8) prism.clipboard.Result {
     const term: *Terminal = @ptrCast(@alignCast(ctx.?));
     return prism.clipboard.setViaOsc52(std.heap.page_allocator, term, utf8);

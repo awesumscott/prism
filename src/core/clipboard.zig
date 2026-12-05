@@ -4,8 +4,8 @@
 //! program asks (`setText`). A host with no clipboard installs nothing and the answer is `.unsupported`, never a
 //! silent success. `TextInput`'s clipboard slot is a different thing (in-toolkit, per type) and is untouched.
 //!
-//! Who installs: the win32 pump (`CF_UNICODETEXT`), the hosted terminal loop (OSC 52, below) and the browser host
-//! (`navigator.clipboard.writeText`). The pixel desktop host, the Enix console, the semantic projection and a
+//! Who installs: the win32 pump (`CF_UNICODETEXT`, answers `.ok`), the hosted terminal loop (OSC 52, below, answers
+//! `.sent`) and the browser host (`navigator.clipboard.writeText`, answers `.sent`). The pixel desktop host, the Enix console, the semantic projection and a
 //! headless render have none.
 //!
 //! One thread: the one that runs the loop (c-abi.md §8). Set-only: reading the clipboard is a paste, which each
@@ -14,8 +14,13 @@
 const std = @import("std");
 
 pub const Result = enum {
-    /// The host took the text. For the browser this means the write was issued; the page cannot report a later refusal.
+    /// A native clipboard confirmed it: the host's own clipboard call returned success (Windows `SetClipboardData`).
     ok,
+    /// An escape or request was emitted and nothing can confirm it landed: the terminal's OSC 52 (which legacy
+    /// conhost and a tmux without `set-clipboard on` drop silently) and the browser's `navigator.clipboard.writeText`
+    /// (issued, but a browser refuses outside a user gesture and the refusal comes back only to the page). An app that
+    /// words its status ("copied") treats `.sent` as "sent to the clipboard", never as done.
+    sent,
     /// No host in this process has a clipboard to give.
     unsupported,
     /// A host has one and the write did not happen (invalid UTF-8, too long for the channel, the OS refused).
@@ -82,14 +87,15 @@ pub fn osc52(out: []u8, text: []const u8) Osc52Error![]const u8 {
 }
 
 /// `setText` for a terminal: encode and hand the bytes to `term.present`. `term` is any value with
-/// `present([]const u8) void` (the real `Terminal`, or a recording fake).
+/// `present([]const u8) void` (the real `Terminal`, or a recording fake). `.sent`, never `.ok`: the bytes were
+/// written and a terminal that ignores OSC 52 drops them without a word.
 pub fn setViaOsc52(alloc: std.mem.Allocator, term: anytype, text: []const u8) Result {
     if (text.len > osc52_max_text) return .failed;
     const buf = alloc.alloc(u8, osc52Len(text.len)) catch return .failed;
     defer alloc.free(buf);
     const seq = osc52(buf, text) catch return .failed;
     term.present(seq);
-    return .ok;
+    return .sent;
 }
 
 // ── tests ─────────────────────────────────────────────────────────────────────────────────────────
@@ -122,6 +128,8 @@ test "setText: an installed sink gets the text and its answer comes back; uninst
     try testing.expect(supported());
     try testing.expectEqual(Result.ok, setText("abc"));
     try testing.expectEqualStrings("abc", f.last[0..f.last_len]);
+    f.answer = .sent;
+    try testing.expectEqual(Result.sent, setText("abc")); // an unconfirmed request is not .ok
     f.answer = .failed;
     try testing.expectEqual(Result.failed, setText("abc"));
     uninstall(&f);
@@ -188,7 +196,7 @@ const FakeTerm = struct {
 
 test "setViaOsc52: one write of the exact sequence; an over-long text writes nothing and is .failed" {
     var t = FakeTerm{};
-    try testing.expectEqual(Result.ok, setViaOsc52(testing.allocator, &t, "abc"));
+    try testing.expectEqual(Result.sent, setViaOsc52(testing.allocator, &t, "abc"));
     try testing.expectEqual(@as(u32, 1), t.writes);
     try testing.expectEqualStrings("\x1b]52;c;YWJj\x07", t.bytes[0..t.len]);
 

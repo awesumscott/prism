@@ -1185,8 +1185,12 @@ before, with and after wrap) and `Prism.Tests/WrapTests.cs`.
 and it works only while a loop is running, from a callback on the run thread (§8): the loop installs the host's
 clipboard for its life. Statuses: `PRISM_OK`; `PRISM_ERR_UNSUPPORTED` (no running host has one: not running, a headless
 or pixel seam); `PRISM_ERR_ARG` (not UTF-8); `PRISM_ERR_IO` (the host has one and the write failed); `PRISM_ERR_NULL`
-(`text` NULL with `len` > 0). C#: `PrismTree.SetClipboardText(string) -> ClipboardResult` (`Ok`, `Unsupported`,
-`Failed`). The embedding mode (§9c) has no loop of ours and so never has a clipboard: the host that owns the window
+(`text` NULL with `len` > 0). `PRISM_OK` does not say whether anything confirmed the write: a terminal's OSC 52 and the
+browser's async write are requests nothing can confirm (`prism.clipboard.Result.sent`), a native clipboard's is
+(`.ok`). `PRISM_ABI_MINOR` 10 → 11, additive: `prism_clipboard_set_text_ex(text, len, out_sent)` is the same call
+with a `uint8_t*` (optional) that gets 1 for a sent-only OK and 0 for a confirmed one or any failure; the original call
+still answers `PRISM_OK` for both, so an ABI-4.10 caller is unchanged. C#: `PrismTree.SetClipboardText(string) ->
+ClipboardResult` (`Ok`, `Unsupported`, `Failed`, `Sent`, the last appended so existing ordinals hold). The embedding mode (§9c) has no loop of ours and so never has a clipboard: the host that owns the window
 owns the clipboard. Pinned by `cabi_test.zig` (a fake host: each status, arguments checked before the host) and
 `Prism.Tests/ClipboardTests.cs` (no host: `Unsupported`, not an exception).
 
