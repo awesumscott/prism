@@ -182,7 +182,10 @@ pub const Options = struct {
     key_ctx: ?*anyopaque = null,
     /// Host-first physical key-edge hook for the pixel hosts: `PixelSession.Config.on_key_edge` /
     /// `key_edge_ctx`, offered every key `down` before the focused control's `on_key_edge`. A terminal
-    /// delivers no edges, so `.terminal` ignores it.
+    /// has no key release and reports plain keys as text, so `.terminal` (both arms) offers this hook, and
+    /// the focused control's `on_key_edge`, only the keys that arrive with modifiers (Ctrl/Shift/Alt+arrow,
+    /// Alt+letter, ...), each as a `down` and an immediate `synthetic` `up`; see
+    /// `terminal.RunOptions.on_key_edge`.
     on_key_edge: ?*const fn (ctx: ?*anyopaque, edge: prism.KeyEdge) bool = null,
     key_edge_ctx: ?*anyopaque = null,
     /// Caller-owned "please end the loop" flag (the C ABI's `prism_tree_request_quit` — c-abi.md
@@ -308,6 +311,8 @@ fn terminalOptions(opts: Options) terminal.RunOptions {
         .quit_keys = opts.quit_keys, // RISK-1: forwarded, not silently defaulted — see Options.quit_keys
         .on_key = opts.on_key,
         .key_ctx = opts.key_ctx,
+        .on_key_edge = opts.on_key_edge,
+        .key_edge_ctx = opts.key_edge_ctx,
         .raw_arrows = opts.raw_arrows,
         .quit_requested = opts.quit_requested,
         .ring = opts.ring, // BUG-2/BUG-5: share the caller's ring when given one
@@ -419,6 +424,8 @@ fn runEnixTerminal(root: *prism.Control, opts: Options) !void {
     const focus = if (opts.focus_from) |f| f(root) else opts.focus_items;
     var ring = prism.FocusRing.init(focus);
     var dec = et.Decoder{ .mouse = opts.mouse };
+    var edges = prism.KeyEdges{};
+    const edge_hook: ?prism.HostEdgeHook = if (opts.on_key_edge) |f| .{ .f = f, .ctx = opts.key_edge_ctx } else null;
     var router = prism.PointerRouter{ .buttonless_motion = false }; // a terminal reports no motion without a button
     if (opts.mouse) et_opts.io.write(et_opts.io.ctx, et.mouse_on);
     defer if (opts.mouse) et_opts.io.write(et_opts.io.ctx, et.mouse_off);
@@ -481,6 +488,7 @@ fn runEnixTerminal(root: *prism.Control, opts: Options) !void {
                 idle_reads = 0;
                 switch (dec.feed(raw)) {
                     .key => |k| if (!enixRouteKey(&ring, k, opts.enix_raw_arrows, opts.overlay)) return,
+                    .chord => |c| if (!enixRouteChord(&edges, edge_hook, &ring, c, opts.enix_raw_arrows, opts.overlay)) return,
                     .pointer => |p| _ = router.input(.{ .root = root, .overlay = opts.overlay, .ring = &ring, .caps = opts.caps }, p),
                     .pending => {
                         // Mid-escape: pull the continuation bytes until the decoder yields a key (or
@@ -506,6 +514,10 @@ fn runEnixTerminal(root: *prism.Control, opts: Options) !void {
                                         .key => |k| {
                                             const keep_going = enixRouteKey(&ring, k, opts.enix_raw_arrows, opts.overlay);
                                             if (!keep_going) return;
+                                            break;
+                                        },
+                                        .chord => |c| {
+                                            if (!enixRouteChord(&edges, edge_hook, &ring, c, opts.enix_raw_arrows, opts.overlay)) return;
                                             break;
                                         },
                                         .pointer => |p| {
@@ -552,6 +564,16 @@ const utf8_idle_flush: u32 = 8;
 /// open menu's Escape closes the menu instead of reaching the quit path.
 fn enixRouteKey(ring: *prism.FocusRing, k: u21, raw_arrows: bool, overlay: ?*prism.OverlayLayer) bool {
     return prism.routeLoopKey(overlay, null, ring, k, raw_arrows) == .handled;
+}
+
+/// Route one modified key (`Decoder.Chord`) on the freestanding arm: offered as a `KeyEdge` first (the app's
+/// `on_key_edge`, then the focused control's; `KeyEdges.tap`), else the plain key it was before modifiers were
+/// read, else dropped. Returns `false` only when that plain key is an Escape nobody claimed (never today: a
+/// chord's fallback is an arrow, PgUp or PgDn).
+fn enixRouteChord(edges: *prism.KeyEdges, hook: ?prism.HostEdgeHook, ring: *prism.FocusRing, c: prism.enix_term.Decoder.Chord, raw_arrows: bool, overlay: ?*prism.OverlayLayer) bool {
+    if (edges.tap(overlay, hook, ring, c.key, c.mods)) return true;
+    const k = c.fallback orelse return true;
+    return enixRouteKey(ring, k, raw_arrows, overlay);
 }
 
 /// Parse `--mode <x>` / `--mode=<x>` from the process args, ignoring everything else. Returns null when no
@@ -2343,12 +2365,13 @@ test "runEnixTerminal (mouse): a malformed report yields no pointer and no stray
     route_key_hits = 0;
     const O = prism.enix_term.ReadOutcome;
     // A malformed report (a non-numeric parameter byte) and one missing a field, then 'a'; an Up arrow with
-    // mouse on; a report cut off by an Up arrow; and last Alt-x, which resolves to an unclaimed Escape and
-    // quits, exactly as with mouse off.
+    // mouse on; a report cut off by an Up arrow; then Alt-x (a chord nobody takes: dropped, no key), and last a
+    // lone Escape that goes idle, which resolves to an unclaimed Escape and quits, exactly as with mouse off.
     const plan = [_]O{
         .{ .byte = 0x1b }, .{ .byte = '[' },  .{ .byte = '<' }, .{ .byte = '6' }, .{ .byte = ':' }, .{ .byte = ';' },  .{ .byte = '1' }, .{ .byte = ';' }, .{ .byte = '1' },  .{ .byte = 'M' },
         .{ .byte = 0x1b }, .{ .byte = '[' },  .{ .byte = '<' }, .{ .byte = '6' }, .{ .byte = ';' }, .{ .byte = '1' },  .{ .byte = 'M' }, .{ .byte = 'a' }, .{ .byte = 0x1b }, .{ .byte = '[' },
         .{ .byte = 'A' },  .{ .byte = 0x1b }, .{ .byte = '[' }, .{ .byte = '<' }, .{ .byte = '6' }, .{ .byte = 0x1b }, .{ .byte = '[' }, .{ .byte = 'A' }, .{ .byte = 0x1b }, .{ .byte = 'x' },
+        .{ .byte = 0x1b }, .idle,
     };
     var io_state = ScriptedIo{ .plan = &plan };
     var force_full: bool = true;
@@ -2364,9 +2387,50 @@ test "runEnixTerminal (mouse): a malformed report yields no pointer and no stray
             .force_full = &force_full,
         },
     });
-    try testing.expectEqual(plan.len, io_state.idx); // nothing before the Alt-x quit early
-    try testing.expectEqual(@as(u32, 4), route_key_hits); // the plain 'a', the two Up arrows (offered, declined), then the Alt-x's Escape
+    try testing.expectEqual(plan.len, io_state.idx); // nothing before the final Escape quit early
+    try testing.expectEqual(@as(u32, 4), route_key_hits); // the plain 'a', the two Up arrows (offered, declined), then the final Escape (Alt-x delivers none)
     try testing.expect(a.control.focused); // both declined Ups moved the two-item ring: back where it began
+}
+
+var chord_edges: u32 = 0;
+var chord_last: prism.KeyEdge = undefined;
+fn recordEdge(_: *prism.Control, e: prism.KeyEdge) bool {
+    if (e.action == .down) chord_edges += 1;
+    chord_last = e;
+    return true;
+}
+
+test "runEnixTerminal: a Ctrl+Right chord reaches the focused control's on_key_edge, not on_key; plain Right does not (01M93SW0Q)" {
+    var a = prism.TextBlock.init("a");
+    a.control.on_key = declineKeyHandler;
+    a.control.on_key_edge = recordEdge;
+    var kids = [_]*prism.Control{&a.control};
+    var panel = prism.StackPanel.init(&kids);
+    const w: u16 = 12;
+    const h: u16 = 3;
+    var front = try prism.Surface.init(testing.allocator, w, h);
+    defer front.deinit(testing.allocator);
+    var back = try prism.Surface.init(testing.allocator, w, h);
+    defer back.deinit(testing.allocator);
+    route_key_hits = 0;
+    chord_edges = 0;
+    var io_state = FakeIo{ .script = "\x1b[1;5C\x1b[C\x1bx" };
+    var force_full: bool = true;
+    try runEnixTerminal(&panel.control, .{
+        .width = w,
+        .height = h,
+        .focus_items = &kids,
+        .enix_terminal = .{
+            .io = .{ .ctx = &io_state, .write = FakeIo.write, .readByte = FakeIo.readByte, .now = zeroNow },
+            .front = &front,
+            .back = &back,
+            .force_full = &force_full,
+        },
+    });
+    try testing.expectEqual(@as(u32, 2), chord_edges); // Ctrl+Right and Alt+x
+    try testing.expectEqual(prism.Key.x, chord_last.key); // (the synthetic up of Alt+x is the last edge)
+    try testing.expect(chord_last.mods.alt and chord_last.synthetic);
+    try testing.expectEqual(@as(u32, 1), route_key_hits); // only the plain Right reached on_key
 }
 
 var claimed_keys: u32 = 0;
