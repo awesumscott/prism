@@ -19,8 +19,9 @@
 //! `on_key` below, so the drag arithmetic is this module's. The strip is `divider * LayoutContext.sash_px` pixels
 //! thick there (the OS sash is wider than a one-cell bar).
 //!
-//! **Keys**: Left/Right (horizontal) or Up/Down (vertical) nudge the ratio by `step` (default 0.05)
-//! and invalidate at `.arrange`.
+//! **Keys**: Left/Right (horizontal) or Up/Down (vertical) nudge the ratio by `step` (default 0.05), or move the
+//! divider exactly `step_cells` layout units when that is set, and invalidate at `.measure` (the children are
+//! measured against their share, so a ratio change is a measure change).
 //!
 //! **Pointer drag**: its `on_pointer_event` takes a primary press on the divider (capture), follows the
 //! pointer along the main axis through `setRatio` (clamped to `min_ratio`), and ends on the release.
@@ -71,6 +72,9 @@ pub const SplitView = struct {
     divider: u16 = 1,
     /// Keyboard nudge step per keypress (fraction of the [0, 1] range).
     step: f32 = 0.05,
+    /// When nonzero, a key moves the divider by exactly this many layout units (cells on the cell projection)
+    /// instead of `step` of the ratio, once laid out. `0` = use `step`.
+    step_cells: u16 = 0,
     /// True while a pointer-drag of the divider is in progress.
     drag_active: bool = false,
     /// Where on the sash a drag took hold, from its leading edge, so a wide sash does not jump to the pointer.
@@ -107,13 +111,15 @@ pub const SplitView = struct {
     }
 
     /// Set the split ratio directly. Clamps to [min_ratio, 1 - min_ratio] and, once laid out, to the minimum pane
-    /// sizes at the current extent (so a key past the floor is not a dead press), then invalidates at `.arrange`
-    /// (geometry changes; no measure cascade needed because the total size is fixed).
+    /// sizes at the current extent (so a key past the floor is not a dead press), then invalidates at `.measure`:
+    /// `measureFn` measures each child against its own share, so a new ratio is a new avail for both children, and a
+    /// persistent scheduler (one `FrameGate` for the whole run) would otherwise arrange them from the old measures.
+    /// `.measure` also marks the spine arrange-dirty, so the one call covers both passes.
     pub fn setRatio(self: *SplitView, r: f32) void {
         const clamped = self.clampRatioFor(r, self.mainExtent(self.control.rect));
         if (clamped == self.ratio) return;
         self.ratio = clamped;
-        self.control.invalidate(.arrange);
+        self.control.invalidate(.measure);
     }
 
     /// The divider strip in the control's own coordinate space (`Control.rect`'s): empty for a `divider == 0` split.
@@ -378,31 +384,35 @@ pub const SplitView = struct {
 
     fn onKey(c: *Control, key: u21) bool {
         const self: *SplitView = @fieldParentPtr("control", c);
-        switch (self.orientation) {
+        const dir: i32 = switch (self.orientation) {
             .horizontal => switch (key) {
-                KS.left => {
-                    self.setRatio(self.ratio - self.step);
-                    return true;
-                }, // Left
-                KS.right => {
-                    self.setRatio(self.ratio + self.step);
-                    return true;
-                }, // Right
-                else => {},
+                KS.left => -1,
+                KS.right => 1,
+                else => return false,
             },
+            // Up: the divider moves up. Down: it moves down.
             .vertical => switch (key) {
-                KS.up => {
-                    self.setRatio(self.ratio - self.step);
-                    return true;
-                }, // Up: the divider moves up
-                KS.down => {
-                    self.setRatio(self.ratio + self.step);
-                    return true;
-                }, // Down: the divider moves down
-                else => {},
+                KS.up => -1,
+                KS.down => 1,
+                else => return false,
             },
+        };
+        self.nudge(dir);
+        return true;
+    }
+
+    /// One key press toward `dir` (-1 / +1): `step` of the ratio, or `step_cells` layout units exactly.
+    fn nudge(self: *SplitView, dir: i32) void {
+        const ext = self.mainExtent(self.control.rect);
+        const g = self.geometry(ext);
+        const pool: u16 = g.first +| g.second;
+        if (self.step_cells == 0 or pool == 0) {
+            self.setRatio(self.ratio + @as(f32, @floatFromInt(dir)) * self.step);
+            return;
         }
-        return false;
+        const delta: i32 = dir * @as(i32, self.step_cells) * self._unit;
+        const first: i32 = std.math.clamp(@as(i32, g.first) + delta, 0, pool);
+        self.setRatio(@as(f32, @floatFromInt(first)) / @as(f32, @floatFromInt(pool)));
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────────────────────────────
@@ -411,6 +421,7 @@ pub const SplitView = struct {
 // ── tests ──────────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
 const TextBlock = @import("text_block.zig").TextBlock;
+const StackPanel = @import("panels/stack_panel.zig").StackPanel;
 
 fn pEvent(sv: *SplitView, phase: pointer.Phase, x: i32, y: i32) bool {
     return sv.control.on_pointer_event.?(&sv.control, .{ .phase = phase, .x = x, .y = y }, .{});
@@ -1152,4 +1163,119 @@ test "SplitView sash: the arrow keys the sash forwards move the strip the way th
     try testing.expect(sv.control.on_key.?(&sv.control, KS.right));
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 200, .h = 100 });
     try testing.expect(sv.sashRect().x > x0);
+}
+
+const FrameGate = @import("../scheduling/frame_gate.zig").FrameGate;
+
+/// One persistent gate, the terminal loop's shape: each frame is `begin` then the cell render, and the second pane's
+/// text is read back from the surface at the origin `arrange` gave it.
+fn gateFrame(gate: *FrameGate, surf: *Surface, area: Rect) !void {
+    @memset(surf.cells, .{});
+    try testing.expect(gate.begin(area, false));
+    gate.sched.root.render(surf);
+}
+
+/// A pane that depends on its measure: a wrapped line inside a `StackPanel`, whose arrange hands the line the height
+/// its LAST measure reported, so a stale measure (taken against the old share) shows as a clipped or blank pane.
+const Pane = struct {
+    tb: TextBlock,
+    panel: StackPanel,
+    kids: [1]*Control = undefined,
+    fn init(self: *Pane, str: []const u8) void {
+        self.tb = TextBlock.init(str);
+        self.tb.setWrap(true);
+        self.kids = .{&self.tb.control};
+        self.panel = StackPanel.init(&self.kids);
+    }
+};
+
+/// Every character of the pane's 20-char wrapped text is on the surface inside the pane, in as many rows as its share needs.
+fn expectPaneDrawn(surf: *const Surface, pane: *const Pane, ch: u8) !void {
+    const r = pane.panel.control.rect;
+    try testing.expect(r.w > 0);
+    const want_rows: u16 = (20 + r.w - 1) / r.w;
+    try testing.expectEqual(want_rows, pane.tb.control.rect.h);
+    var y: u16 = 0;
+    var seen: usize = 0;
+    while (y < r.h) : (y += 1) {
+        var x: u16 = 0;
+        while (x < r.w) : (x += 1) {
+            if (surf.at(r.x + x, r.y + y).glyph()[0] == ch) seen += 1;
+        }
+    }
+    try testing.expectEqual(@as(usize, 20), seen);
+}
+
+test "SplitView: alternating nudges through one persistent FrameGate keep the second pane drawn every frame (01M9422ZV)" {
+    var a: Pane = undefined;
+    var b: Pane = undefined;
+    a.init("aaaaaaaaaaaaaaaaaaaa");
+    b.init("bbbbbbbbbbbbbbbbbbbb");
+    var sv = SplitView.init(&a.panel.control, &b.panel.control);
+    sv.ratio = 0.5;
+    sv.step = 0.2; // big enough that each press changes the wrapped row count
+    var surf = try Surface.init(testing.allocator, 25, 12);
+    defer surf.deinit(testing.allocator);
+    const area = Rect{ .w = 25, .h = 12 };
+    var gate = FrameGate.init(&sv.control, null);
+    try gateFrame(&gate, &surf, area);
+    try expectPaneDrawn(&surf, &b, 'b');
+    var press: usize = 0;
+    while (press < 8) : (press += 1) {
+        // alternate Right, Left, Right, ...: the odd presses are the ones that went stale
+        try testing.expect(sv.control.on_key.?(&sv.control, if (press % 2 == 0) KS.right else KS.left));
+        try gateFrame(&gate, &surf, area);
+        try expectPaneDrawn(&surf, &a, 'a');
+        try expectPaneDrawn(&surf, &b, 'b');
+    }
+}
+
+test "SplitView: a sash drag through one persistent FrameGate re-places both panes every frame (01M9422ZV)" {
+    var a: Pane = undefined;
+    var b: Pane = undefined;
+    a.init("aaaaaaaaaaaaaaaaaaaa");
+    b.init("bbbbbbbbbbbbbbbbbbbb");
+    var sv = SplitView.init(&a.panel.control, &b.panel.control);
+    var surf = try Surface.init(testing.allocator, 25, 12);
+    defer surf.deinit(testing.allocator);
+    const area = Rect{ .w = 25, .h = 12 };
+    var gate = FrameGate.init(&sv.control, null);
+    try gateFrame(&gate, &surf, area);
+    const g0 = sv.geometry(25);
+    try testing.expect(pDown(&sv, g0.first, 1));
+    for ([_]i32{ 8, 14, 9, 15, 11 }) |x| {
+        pMove(&sv, x, 1);
+        try gateFrame(&gate, &surf, area);
+        try testing.expectEqual(@as(u16, @intCast(x)), sv.geometry(25).first);
+        try expectPaneDrawn(&surf, &a, 'a');
+        try expectPaneDrawn(&surf, &b, 'b');
+    }
+    pUp(&sv);
+}
+
+test "SplitView step_cells: a key moves the divider by exactly that many cells, whatever the extent" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var sv = SplitView.init(&a.control, &b.control);
+    sv.orientation = .vertical;
+    sv.step_cells = 1;
+    var gate = FrameGate.init(&sv.control, null);
+    var surf = try Surface.init(testing.allocator, 4, 23);
+    defer surf.deinit(testing.allocator);
+    const area = Rect{ .w = 4, .h = 23 };
+    try gateFrame(&gate, &surf, area);
+    var expect_first = a.control.rect.h;
+    var i: usize = 0;
+    while (i < 6) : (i += 1) {
+        try testing.expect(sv.control.on_key.?(&sv.control, KS.down));
+        expect_first += 1;
+        try gateFrame(&gate, &surf, area);
+        try testing.expectEqual(expect_first, a.control.rect.h);
+    }
+    while (i > 0) : (i -= 1) {
+        try testing.expect(sv.control.on_key.?(&sv.control, KS.up));
+        expect_first -= 1;
+        try gateFrame(&gate, &surf, area);
+        try testing.expectEqual(expect_first, a.control.rect.h);
+    }
 }
