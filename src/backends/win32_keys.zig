@@ -94,6 +94,29 @@ pub fn listCopyChord(msg: u32, wparam: usize, mods: prism.Mods) ?prism.Keystroke
     return prism.Keystroke.with(.c, .{ .ctrl = true });
 }
 
+/// The arrow a virtual-key code names, or null. Arrows generate no WM_CHAR, so every window procedure maps the VK itself.
+pub fn arrowKey(vk: usize) ?Key {
+    return switch (vk) {
+        w32.VK_UP => .arrow_up,
+        w32.VK_DOWN => .arrow_down,
+        w32.VK_LEFT => .arrow_left,
+        w32.VK_RIGHT => .arrow_right,
+        else => null,
+    };
+}
+
+/// The keystroke a WM_KEYDOWN of a navigation key (an arrow, Home, End, Delete: none produces a WM_CHAR that carries it)
+/// reaches an owner-draw composite as, with the live modifiers (named keys carry theirs, so Shift+Left selects); null for any other VK.
+pub fn navKeystroke(vk: usize, mods: prism.Mods) ?prism.Keystroke {
+    const k: Key = arrowKey(vk) orelse switch (vk) {
+        w32.VK_HOME => .home,
+        w32.VK_END => .end,
+        w32.VK_DELETE => .delete,
+        else => return null,
+    };
+    return prism.Keystroke.fromKey(k, mods);
+}
+
 /// A folded WM_CHAR scalar as a `Keystroke`: a control code is its chord (Enter, Tab, Ctrl+C), anything else text; null for
 /// a scalar that is neither (a C1 code).
 pub fn charKeystroke(cp: u21) ?prism.Keystroke {
@@ -302,4 +325,32 @@ test "WM_CHAR code points become keystrokes: a control code is its chord, text i
     try testing.expectEqual(@as(?K, K.char(0xF003)), charKeystroke(0xF003));
     try testing.expect(!charKeystroke(0xF003).?.isArrow());
     try testing.expectEqual(@as(?K, null), charKeystroke(0x85));
+}
+
+test "arrowKey: the four arrow VKs, nothing else" {
+    try testing.expectEqual(@as(?Key, .arrow_up), arrowKey(w32.VK_UP));
+    try testing.expectEqual(@as(?Key, .arrow_down), arrowKey(w32.VK_DOWN));
+    try testing.expectEqual(@as(?Key, .arrow_left), arrowKey(w32.VK_LEFT));
+    try testing.expectEqual(@as(?Key, .arrow_right), arrowKey(w32.VK_RIGHT));
+    try testing.expectEqual(@as(?Key, null), arrowKey(w32.VK_HOME));
+    try testing.expectEqual(@as(?Key, null), arrowKey(0x41));
+}
+
+test "navKeystroke: arrows, Home, End and Delete carry the live modifiers; other VKs are none" {
+    const shift: prism.Mods = .{ .shift = true };
+    try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.with(.arrow_left, shift)), navKeystroke(w32.VK_LEFT, shift));
+    try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.with(.home, .{ .ctrl = true, .shift = true })), navKeystroke(w32.VK_HOME, .{ .ctrl = true, .shift = true }));
+    try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.key(.end)), navKeystroke(w32.VK_END, .{}));
+    try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.key(.delete)), navKeystroke(w32.VK_DELETE, .{}));
+    try testing.expectEqual(@as(?prism.Keystroke, null), navKeystroke(w32.VK_RETURN, .{}));
+}
+
+test "Utf16Assembler (wgz's) folds a pair to one scalar; a lone low half yields null and a dangling high half is voided" {
+    var a: input.Utf16Assembler = .{};
+    try testing.expectEqual(@as(?u21, null), a.push(0xD83D));
+    try testing.expectEqual(@as(?u21, 0x1F600), a.push(0xDE00));
+    try testing.expectEqual(@as(?u21, null), a.push(0xDE00)); // lone low
+    try testing.expectEqual(@as(?u21, null), a.push(0xD83D));
+    try testing.expectEqual(@as(?u21, 'x'), a.push('x')); // the dangling high is dropped
+    try testing.expectEqual(@as(?u21, null), a.push(0xDE00)); // and does not pair with a later low half
 }

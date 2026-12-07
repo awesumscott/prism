@@ -13,6 +13,7 @@ const std = @import("std");
 const w32 = @import("win32_consts.zig");
 const builtin = @import("builtin");
 const prism = @import("prism");
+const input = @import("wgz_input"); // wgz's UTF-16 assembler for WM_CHAR (the scancode decode is in win32_keys.zig)
 
 const hostNow = @import("prism_terminal").hostNow; // the OS monotonic clock as a frame `Instant`: one home, terminal.zig
 // Platform-free theme helpers (extracted so their tests run on the host under `zig build test`).
@@ -1523,10 +1524,9 @@ const PopupShellData = struct {
     /// Does this shell take activation (§3a item 3)? False for every non-activating surface, which is
     /// what `WM_MOUSEACTIVATE` answers `MA_NOACTIVATE` to.
     activating: bool = false,
-    /// WM_CHAR delivers UTF-16 code units; a supplementary-plane char arrives as two messages. The high
-    /// half parks here until its partner folds both into one u21 — the same fold `Window.onChar` does for
-    /// the top-level window, kept per shell so two surfaces cannot interleave into each other's pair.
-    pending_high_surrogate: u16 = 0,
+    /// WM_CHAR delivers UTF-16 code units; a supplementary-plane char arrives as two messages. wgz's assembler folds them
+    /// into one u21, kept per shell so two surfaces cannot interleave into each other's pair.
+    chars: input.Utf16Assembler = .{},
     /// The `[first, last)` range of `Window.widgets` this shell's realized content holds (a `.popup` shell only; empty = none).
     /// A closed shell releases it (`releaseShellContent`) and a reopen realizes afresh: a hidden shell keeps its HWND, never
     /// entries whose controls its host may free. Ranges sit above the main tree's and in realize order, so releasing one
@@ -1605,15 +1605,9 @@ fn popupShellProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callcon
                         viewCloseShell(d);
                         return 0;
                     }
-                    // Arrows generate no WM_CHAR, so map the VKs to arrow keystrokes, exactly as the
-                    // top-level window does for its own owner-draw composites.
-                    const ks: ?prism.Keystroke = switch (wparam) {
-                        w32.VK_UP => prism.Keystroke.key(.arrow_up),
-                        w32.VK_DOWN => prism.Keystroke.key(.arrow_down),
-                        w32.VK_LEFT => prism.Keystroke.key(.arrow_left),
-                        w32.VK_RIGHT => prism.Keystroke.key(.arrow_right),
-                        else => null,
-                    };
+                    // Arrows, Home, End and Delete generate no WM_CHAR, so map the VKs to keystrokes (with the live modifiers),
+                    // exactly as the top-level window does for its own owner-draw composites.
+                    const ks = keys.navKeystroke(wparam, Window.currentMods());
                     if (ks) |k| {
                         routeShellKey(d, k);
                         return 0;
@@ -1628,7 +1622,7 @@ fn popupShellProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callcon
             // WM_CHAR and never bubbles here, so the two authorities partition rather than fight).
             if (userData(PopupShellData, hwnd)) |d| {
                 if (d.activating) {
-                    if (shellFoldChar(d, @truncate(wparam))) |cp| if (keys.charKeystroke(cp)) |ks| routeShellKey(d, ks);
+                    if (d.chars.push(@truncate(wparam))) |cp| if (keys.charKeystroke(cp)) |ks| routeShellKey(d, ks);
                     return 0;
                 }
             }
@@ -1655,23 +1649,6 @@ fn popupShellProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callcon
         },
         else => return DefWindowProcW(hwnd, msg, wparam, lparam),
     }
-}
-
-/// One WM_CHAR code unit → a complete codepoint, or null while a surrogate pair is still half-delivered.
-/// Mirrors `Window.onChar`; an unpaired half is dropped (malformed input, nothing sane to route).
-fn shellFoldChar(data: *PopupShellData, cu: u16) ?u21 {
-    if (cu >= 0xD800 and cu <= 0xDBFF) {
-        data.pending_high_surrogate = cu;
-        return null;
-    }
-    if (cu >= 0xDC00 and cu <= 0xDFFF) {
-        const hi = data.pending_high_surrogate;
-        data.pending_high_surrogate = 0;
-        if (hi == 0) return null;
-        return 0x10000 + ((@as(u21, hi) - 0xD800) << 10) + (@as(u21, cu) - 0xDC00);
-    }
-    data.pending_high_surrogate = 0; // any non-surrogate voids a dangling high half
-    return cu;
 }
 
 /// Offer a key to the entry this shell realizes, then repaint it: an owner-draw composite hides its
@@ -1906,6 +1883,7 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             // The keyboard went elsewhere (another window, or a native child of this one): a consumer holding keys is owed its
             // ups now, because the real ones will go to whoever has focus. A held press is taken away the same way.
             if (userData(Window, hwnd)) |w| {
+                w.chars = .{}; // half a surrogate pair never joins a unit typed after the focus returns
                 w.releaseKeys();
                 w.releasePointers();
                 w.invalidateIslands(); // the islands' focus cues follow whether this window holds the keyboard
@@ -1917,17 +1895,11 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
         w32.WM_KEYDOWN => {
-            // Arrows only: they generate no WM_CHAR, so map the VKs to arrow keystrokes, which
-            // prism's controls already understand (Repl history nav, Console scroll). Everything else
+            // Arrows, Home, End, Delete: they generate no WM_CHAR, so map the VKs to keystrokes with the live modifiers, which
+            // prism's controls already understand (Repl history nav, Console scroll, Shift+arrow selection). Everything else
             // falls through — TranslateMessage turns it into the WM_CHAR handled above.
             if (userData(Window, hwnd)) |w| {
-                const ks: ?prism.Keystroke = switch (wparam) {
-                    w32.VK_UP => prism.Keystroke.key(.arrow_up),
-                    w32.VK_DOWN => prism.Keystroke.key(.arrow_down),
-                    w32.VK_LEFT => prism.Keystroke.key(.arrow_left),
-                    w32.VK_RIGHT => prism.Keystroke.key(.arrow_right),
-                    else => null,
-                };
+                const ks = keys.navKeystroke(wparam, Window.currentMods());
                 if (ks) |k| {
                     w.routeKey(k);
                     return 0;
@@ -3090,8 +3062,8 @@ pub const Window = struct {
     // focus and never bubble WM_CHAR here, so the two paths cannot fight.
     focus_ring: ?*prism.FocusRing = null,
     // WM_CHAR delivers UTF-16 code units: a supplementary-plane char arrives as two messages (high then
-    // low surrogate); the high half parks here until its partner folds both into one u21.
-    pending_high_surrogate: u16 = 0,
+    // low surrogate); wgz's assembler folds them into one u21 and is reset on WM_KILLFOCUS.
+    chars: input.Utf16Assembler = .{},
     /// The key-edge pairing table (`prism.KeyEdges`): which control consumed each held physical key, so its up
     /// reaches it whatever has focus by then. Fed from `pumpUntilClosed` (`onKeyEdge`), emptied on WM_KILLFOCUS.
     key_edges: prism.KeyEdges = .{},
@@ -4258,23 +4230,12 @@ pub const Window = struct {
         self.focus_ring = ring;
     }
 
-    /// One WM_CHAR code unit → a scalar → a `Keystroke` (`fromTyped`: a control code is its chord, anything else text) → the ring. Folds a UTF-16 surrogate pair (two WM_CHARs) into one
-    /// codepoint; an unpaired half is dropped (malformed input, nothing sane to route).
+    /// One WM_CHAR code unit → a scalar → a `Keystroke` (`fromTyped`: a control code is its chord, anything else text) → the ring. wgz's
+    /// assembler folds a UTF-16 surrogate pair (two WM_CHARs) into one codepoint and drops an unpaired half. Its result is not
+    /// filtered through `isTextCodepoint`: Enter, Tab and Backspace arrive here as control codes and `charKeystroke` makes their chords.
     fn onChar(self: *Window, cu: u16) void {
-        if (cu >= 0xD800 and cu <= 0xDBFF) { // high surrogate: park until the low half arrives
-            self.pending_high_surrogate = cu;
-            return;
-        }
-        var key: u21 = cu;
-        if (cu >= 0xDC00 and cu <= 0xDFFF) { // low surrogate: fold with the parked high half
-            const hi = self.pending_high_surrogate;
-            self.pending_high_surrogate = 0;
-            if (hi == 0) return; // unpaired low half: drop
-            key = 0x10000 + ((@as(u21, hi) - 0xD800) << 10) + (@as(u21, cu) - 0xDC00);
-        } else {
-            self.pending_high_surrogate = 0; // any non-surrogate voids a dangling high half
-        }
-        const ks = keys.charKeystroke(key) orelse return;
+        const cp = self.chars.push(cu) orelse return;
+        const ks = keys.charKeystroke(cp) orelse return;
         self.routeKey(ks);
     }
 
@@ -4613,15 +4574,7 @@ pub const Window = struct {
         if (if (ring.focused()) |f| self.islandHostOf(f) else null) |isl| {
             coords.inIslandScope(isl.control, odFontFor(self.dpi), Handle.Args{ .ring = ring, .key = ks }, Handle.run);
         } else Handle.run(.{ .ring = ring, .key = ks });
-        if (ring.focused()) |f| {
-            for (self.widgets[0..self.n_widgets]) |e| {
-                if (e.owner_draw and e.control == f) {
-                    _ = InvalidateRect(e.hwnd, null, 1);
-                    break;
-                }
-            }
-        }
-        self.sync();
+        self.afterKey();
     }
 
     /// A child widget sent a WM_COMMAND: `id` = its control id, `notify` = the HIWORD notification code.
@@ -8870,6 +8823,48 @@ test "light dismiss: a press on an island inside a non-activating flyout reaches
     try testing.expectEqual(@as(u32, 1), v_fly_clicks); // the Button fired
     try testing.expect(layer.contains(&pop.control)); // the press was inside the surface: no light dismiss
     try testing.expect(w.n_widgets > 1);
+}
+
+var v_shell_keys: u32 = 0;
+var v_shell_last: ?prism.Keystroke = null;
+fn vShellKey(_: *prism.Control, ks: prism.Keystroke) bool {
+    v_shell_keys += 1;
+    v_shell_last = ks;
+    return true;
+}
+
+test "activating shell: Home reaches the entry's on_keystroke and the owner-draw island child is left invalid for repaint (01M970B9D; the shell InvalidateRect already covers a child)" {
+    var main_label = prism.TextBlock.init("main");
+    var layer = prism.OverlayLayer{};
+    var w = try Window.open("verify shell key repaint", 500, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&main_label.control);
+    w.setOverlay(&layer);
+    var btn = prism.Button.init("Go", &.{.{ .verb = .invoke, .handler = vFlyClicked }}); // a native focus target: the shell activates
+    var inner = prism.TextBlock.init("island body");
+    var card = prism.Card.init("c", &inner.control); // an island child of the shell
+    var kids = [_]*prism.Control{ &btn.control, &card.control };
+    var stack = prism.StackPanel.init(&kids);
+    var pop = prism.Popup.init(&stack.control);
+    pop.control.on_keystroke = vShellKey;
+    _ = try layer.push(&pop.control, .{ .x = 10, .y = 10, .w = 240, .h = 200 }, null);
+    w.sync();
+    const isl = vEntryHwnd(&w, &card.control);
+    try testing.expect(isl != null);
+    const shell = w.shellHwndFor(&pop.control);
+    try testing.expect(shell != null);
+    try testing.expect(userData(PopupShellData, shell).?.activating);
+    _ = ValidateRect(shell, null);
+    _ = ValidateRect(isl, null);
+    try testing.expectEqual(@as(BOOL, 0), GetUpdateRect(isl, null, 0));
+    v_shell_keys = 0;
+    _ = SendMessageW(shell, w32.WM_KEYDOWN, w32.VK_HOME, 1);
+    try testing.expectEqual(@as(u32, 1), v_shell_keys);
+    try testing.expect(v_shell_last != null and v_shell_last.? == .chord and v_shell_last.?.chord.key == .home); // Home reaches a shell
+    try testing.expect(GetUpdateRect(isl, null, 0) != 0); // the island child repaints, not only the shell
 }
 
 var pn_top_count: u32 = 0;

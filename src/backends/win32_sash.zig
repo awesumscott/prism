@@ -12,6 +12,7 @@
 const std = @import("std");
 const w32 = @import("win32_consts.zig");
 const prism = @import("prism");
+const keys = @import("win32_keys.zig");
 
 /// A point in the split's own space: what `Control.on_pointer_event` takes.
 pub const Point = struct { x: i32, y: i32 };
@@ -35,13 +36,7 @@ pub fn cursorId(vertical_bar: bool) usize {
 /// control itself answers only its own axis's pair (Left/Right for a vertical bar, Up/Down for a horizontal one) and
 /// declines the rest, which then fall through to the default window procedure.
 pub fn keyFor(vk: usize) ?prism.Keystroke {
-    return switch (vk) {
-        w32.VK_LEFT => prism.Keystroke.key(.arrow_left),
-        w32.VK_RIGHT => prism.Keystroke.key(.arrow_right),
-        w32.VK_UP => prism.Keystroke.key(.arrow_up),
-        w32.VK_DOWN => prism.Keystroke.key(.arrow_down),
-        else => null,
-    };
+    return prism.Keystroke.key(keys.arrowKey(vk) orelse return null);
 }
 
 /// One divider unit in pixels: the grab strip. A bevel stroke on each side, never thinner than 4px, matching the
