@@ -28,17 +28,12 @@ pub export fn prism_textarea_get_text(c: ?*cabi.PrismControl, out_ptr: ?*?[*]con
 pub export fn prism_textarea_bind_output(c: ?*cabi.PrismControl, sig: ?*cabi.PrismSignal) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.textarea) orelse return cabi.PRISM_ERR_KIND;
-    const sn = cabi.signalOf(sig) orelse return cabi.PRISM_ERR_NULL;
-    if (sn.kind != .str) return cabi.PRISM_ERR_KIND;
-    if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG; // BUG-1 (01M1TAHM6C)
-    b.bindOutput(&sn.body.str);
-    return cabi.PRISM_OK;
+    return cabi.bindOutbound(node, sig, b);
 }
 pub export fn prism_textarea_unbind_output(c: ?*cabi.PrismControl) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.textarea) orelse return cabi.PRISM_ERR_KIND;
-    b.out_sig = null;
-    return cabi.PRISM_OK;
+    return cabi.unbindOutbound(b);
 }
 pub export fn prism_textarea_on_change(c: ?*cabi.PrismControl, fn_: ?cabi.PrismStrFn) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;

@@ -806,21 +806,14 @@ fn emitZigBind(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, b: spec
         \\    // B would leave EITHER tree's destroy dangling the other's pointer (a freed *Control still
         \\    // in the signal's subscriber list, or a freed signal a control still points at).
         \\    if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG;
-        \\    const ctrl_holder = b;
-        \\    const ctrl = &ctrl_holder.control;
-        \\    if (!sn.body.{s}.trySubscribe(ctrl, .{s})) return cabi.PRISM_ERR_FULL;
-        \\    // BUG-C (01M1T2JKAH): trySubscribe is IDEMPOTENT (true, no new entry, when already
-        \\    // subscribed) -- re-binding the SAME signal must not unsubscribe it (old == new here), or
-        \\    // the control ends up PRISM_OK with a dead binding (subscribed to nothing).
-        \\    if (ctrl_holder.{s}) |old| {{
-        \\        if (old != &sn.body.{s}) old.unsubscribe(ctrl);
-        \\    }}
-        \\    ctrl_holder.{s} = &sn.body.{s};
-        \\    ctrl.invalidate(.{s});
+        \\    // BUG-C (01M1T2JKAH): the new signal is subscribed first (`PRISM_ERR_FULL` leaves the old binding
+        \\    // intact) and re-binding the SAME signal must not unsubscribe it: both are `tryBindOptional`'s contract.
+        \\    prism.tryBindOptional(@TypeOf(sn.body.{s}.value), &b.{s}, &b.control, &sn.body.{s}, .{s}) catch return cabi.PRISM_ERR_FULL;
+        \\    b.control.invalidate(.{s});
         \\    return cabi.PRISM_OK;
         \\}}
         \\
-    , .{ s.name, bindKindTag(b.kind), bindKindTag(b.kind), invalidationTag(b.level), b.field, bindKindTag(b.kind), b.field, bindKindTag(b.kind), invalidationTag(b.level) });
+    , .{ s.name, bindKindTag(b.kind), bindKindTag(b.kind), b.field, bindKindTag(b.kind), invalidationTag(b.level), invalidationTag(b.level) });
 
     try w(alloc, buf, "pub export fn prism_{s}_unbind_{s}(c: ?*cabi.PrismControl) callconv(.c) i32 {{\n", .{ s.name, b.suffix });
     try w(alloc, buf,

@@ -107,10 +107,7 @@ pub export fn prism_treeview_row_count(c: ?*cabi.PrismControl, out_v: ?*u32) cal
 pub export fn prism_treeview_key(c: ?*cabi.PrismControl, key: u32, out_consumed: ?*u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     _ = node.bodyOf(.treeview) orelse return cabi.PRISM_ERR_KIND; // guard only: this fn touches the node, not the body
-    const ks = prism.Keystroke.fromWire(key) orelse return cabi.PRISM_ERR_ARG;
-    const consumed = node.control().keystroke(ks);
-    if (out_consumed) |o| o.* = @intFromBool(consumed);
-    return cabi.PRISM_OK;
+    return cabi.routeOwnKey(node, key, out_consumed);
 }
 
 /// Register TreeView's context hook (new in ABI minor 11, 01M93RDVZ). The library's `TreeView.on_context` is

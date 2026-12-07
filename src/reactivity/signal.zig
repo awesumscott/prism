@@ -162,6 +162,19 @@ pub fn bindOptional(comptime T: type, sig_field: *?*Signal(T), c: *Control, sig:
     sig_field.* = sig;
 }
 
+/// `bindOptional`'s twin for the C ABI's bind path (c-abi.md §6), which reports a full subscriber list as a status
+/// code instead of an error to propagate and keeps the idempotent `trySubscribe` contract: the NEW signal is
+/// subscribed first (`error.Full` at `MAX_SUBS` leaves the prior binding fully intact), re-binding the SAME signal
+/// must not unsubscribe it (a dead binding), and only then is the prior signal dropped and `sig_field` re-pointed.
+/// The caller still invalidates `c` at `level` by hand.
+pub fn tryBindOptional(comptime T: type, sig_field: *?*Signal(T), c: *Control, sig: *Signal(T), level: Invalidation) error{Full}!void {
+    if (!sig.trySubscribe(c, level)) return error.Full;
+    if (sig_field.*) |old| {
+        if (old != sig) old.unsubscribe(c);
+    }
+    sig_field.* = sig;
+}
+
 /// Shared body for a control's `unbindX(self)`: drop the binding held in an optional `?*Signal(T)`
 /// FIELD (passed by pointer) if one is set, unsubscribing `c`, copying the signal's current value into
 /// the control's `local` field (so the control keeps showing it, not a stale mirror from before an
@@ -178,6 +191,46 @@ pub fn unbindOptional(comptime T: type, sig_field: *?*Signal(T), local: anytype,
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
+
+test "tryBindOptional: first subscribes the new signal, same-signal rebind keeps it, a switch drops the old, a full list changes nothing" {
+    const Stub = struct {
+        fn measure(_: *Control, _: core.Size, _: core.LayoutContext) core.Size {
+            return .{};
+        }
+        fn arrange(_: *Control, _: core.Rect) void {}
+        fn render(_: *const Control, _: *core.Surface) void {}
+        fn children(_: *const Control) []const *Control {
+            return &.{};
+        }
+        const vt = Control.VTable{ .measure = measure, .arrange = arrange, .render = render, .children = children };
+    };
+    var c = Control{ .vtable = &Stub.vt };
+    var a = Signal(u32).init(0);
+    var b = Signal(u32).init(0);
+    var field: ?*Signal(u32) = null;
+    try tryBindOptional(u32, &field, &c, &a, .visual);
+    try testing.expect(field == &a);
+    try tryBindOptional(u32, &field, &c, &a, .visual); // same signal: still subscribed
+    c.needs_render = false;
+    a.set(1);
+    try testing.expect(c.needs_render);
+    try tryBindOptional(u32, &field, &c, &b, .visual); // switch: `a` dropped
+    try testing.expect(field == &b);
+    c.needs_render = false;
+    a.set(2);
+    try testing.expect(!c.needs_render);
+    b.set(3);
+    try testing.expect(c.needs_render);
+    // a full signal refuses and leaves the binding on `b` intact
+    var full = Signal(u32).init(0);
+    var others: [sub_list.MAX_SUBS]Control = undefined;
+    for (&others) |*o| {
+        o.* = .{ .vtable = &Stub.vt };
+        try full.subscribe(o, .visual);
+    }
+    try testing.expectError(error.Full, tryBindOptional(u32, &field, &c, &full, .visual));
+    try testing.expect(field == &b);
+}
 
 test "Signal: a real change notifies subscribers; a no-op set is silent; get returns the value" {
     // a bare control to receive invalidations (no concrete control needed to test the Signal itself)

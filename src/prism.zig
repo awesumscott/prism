@@ -95,6 +95,7 @@ pub const theme = @import("core/theme.zig");
 pub const Signal = @import("reactivity/reactivity.zig").Signal;
 pub const Bound = @import("reactivity/reactivity.zig").Bound;
 pub const Computed = @import("reactivity/reactivity.zig").Computed;
+pub const tryBindOptional = @import("reactivity/reactivity.zig").tryBindOptional;
 pub const subscribeComputed = @import("reactivity/reactivity.zig").subscribeComputed;
 pub const unsubscribeComputed = @import("reactivity/reactivity.zig").unsubscribeComputed;
 pub const TwoWay = @import("reactivity/reactivity.zig").TwoWay;

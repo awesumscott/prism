@@ -402,25 +402,15 @@ pub export fn prism_textblock_bind_text(c: ?*cabi.PrismControl, str_sig: ?*cabi.
     const sn = cabi.signalOf(str_sig) orelse return cabi.PRISM_ERR_NULL;
     if (sn.kind != .str) return cabi.PRISM_ERR_KIND;
     if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG; // BUG-1 (01M1TAHM6C)
-    var tb = b;
-    const ctrl = &tb.control;
-    // Try the NEW signal FIRST — if it's already at PRISM_MAX_SUBS, nothing about the old binding is
-    // touched (c-abi.md §6: PRISM_ERR_FULL at PRISM_MAX_SUBS).
-    if (!sn.body.str.trySubscribe(ctrl, .measure)) return cabi.PRISM_ERR_FULL;
-    // BUG-C (01M1T2JKAH): `trySubscribe` is IDEMPOTENT (returns true WITHOUT adding a second entry when
-    // already subscribed) — re-binding the SAME signal a control is already bound to must NOT unsubscribe
-    // it (old == new here), or the control is left PRISM_OK but with a dead binding (subscribed to
-    // nothing).
-    if (tb.text_sig) |old| {
-        if (old != &sn.body.str) old.unsubscribe(ctrl);
-    }
-    tb.text_sig = &sn.body.str;
+    // The new signal is subscribed first (`PRISM_ERR_FULL` at PRISM_MAX_SUBS leaves the old binding untouched,
+    // c-abi.md §6) and re-binding the SAME signal must not unsubscribe it (BUG-C, 01M1T2JKAH): `tryBindOptional`.
+    prism.tryBindOptional([]const u8, &b.text_sig, &b.control, &sn.body.str, .measure) catch return cabi.PRISM_ERR_FULL;
     // BUG-3 (cabi review 01M1SQ5S3P): the C ABI's bind bypasses the control's own `bindX` (which would
     // call `bindOptional` → `subscribe`, an error-returning path this status-code layer does not use — c-abi.md §6), so it
     // must invalidate by hand at the SAME level a real `bindX` would. Without this, a bind issued AFTER
     // the first `prism_tree_layout` rendered stale text until an unrelated change happened to mark the
     // tree dirty (Scheduler short-circuits a clean tree).
-    ctrl.invalidate(.measure);
+    b.control.invalidate(.measure);
     return cabi.PRISM_OK;
 }
 pub export fn prism_textblock_unbind_text(c: ?*cabi.PrismControl) callconv(.c) i32 {
@@ -653,17 +643,10 @@ pub export fn prism_progressbar_bind_value(c: ?*cabi.PrismControl, sig_h: ?*cabi
     // B would leave EITHER tree's destroy dangling the other's pointer (a freed *Control still
     // in the signal's subscriber list, or a freed signal a control still points at).
     if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG;
-    const ctrl_holder = b;
-    const ctrl = &ctrl_holder.control;
-    if (!sn.body.f32.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
-    // BUG-C (01M1T2JKAH): trySubscribe is IDEMPOTENT (true, no new entry, when already
-    // subscribed) -- re-binding the SAME signal must not unsubscribe it (old == new here), or
-    // the control ends up PRISM_OK with a dead binding (subscribed to nothing).
-    if (ctrl_holder.range.b.sig) |old| {
-        if (old != &sn.body.f32) old.unsubscribe(ctrl);
-    }
-    ctrl_holder.range.b.sig = &sn.body.f32;
-    ctrl.invalidate(.visual);
+    // BUG-C (01M1T2JKAH): the new signal is subscribed first (`PRISM_ERR_FULL` leaves the old binding
+    // intact) and re-binding the SAME signal must not unsubscribe it: both are `tryBindOptional`'s contract.
+    prism.tryBindOptional(@TypeOf(sn.body.f32.value), &b.range.b.sig, &b.control, &sn.body.f32, .visual) catch return cabi.PRISM_ERR_FULL;
+    b.control.invalidate(.visual);
     return cabi.PRISM_OK;
 }
 pub export fn prism_progressbar_unbind_value(c: ?*cabi.PrismControl) callconv(.c) i32 {
@@ -709,17 +692,10 @@ pub export fn prism_slider_bind_value(c: ?*cabi.PrismControl, sig_h: ?*cabi.Pris
     // B would leave EITHER tree's destroy dangling the other's pointer (a freed *Control still
     // in the signal's subscriber list, or a freed signal a control still points at).
     if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG;
-    const ctrl_holder = b;
-    const ctrl = &ctrl_holder.control;
-    if (!sn.body.f32.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
-    // BUG-C (01M1T2JKAH): trySubscribe is IDEMPOTENT (true, no new entry, when already
-    // subscribed) -- re-binding the SAME signal must not unsubscribe it (old == new here), or
-    // the control ends up PRISM_OK with a dead binding (subscribed to nothing).
-    if (ctrl_holder.range.b.sig) |old| {
-        if (old != &sn.body.f32) old.unsubscribe(ctrl);
-    }
-    ctrl_holder.range.b.sig = &sn.body.f32;
-    ctrl.invalidate(.visual);
+    // BUG-C (01M1T2JKAH): the new signal is subscribed first (`PRISM_ERR_FULL` leaves the old binding
+    // intact) and re-binding the SAME signal must not unsubscribe it: both are `tryBindOptional`'s contract.
+    prism.tryBindOptional(@TypeOf(sn.body.f32.value), &b.range.b.sig, &b.control, &sn.body.f32, .visual) catch return cabi.PRISM_ERR_FULL;
+    b.control.invalidate(.visual);
     return cabi.PRISM_OK;
 }
 pub export fn prism_slider_unbind_value(c: ?*cabi.PrismControl) callconv(.c) i32 {
@@ -772,17 +748,10 @@ pub export fn prism_scrollbar_bind_value(c: ?*cabi.PrismControl, sig_h: ?*cabi.P
     // B would leave EITHER tree's destroy dangling the other's pointer (a freed *Control still
     // in the signal's subscriber list, or a freed signal a control still points at).
     if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG;
-    const ctrl_holder = b;
-    const ctrl = &ctrl_holder.control;
-    if (!sn.body.f32.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
-    // BUG-C (01M1T2JKAH): trySubscribe is IDEMPOTENT (true, no new entry, when already
-    // subscribed) -- re-binding the SAME signal must not unsubscribe it (old == new here), or
-    // the control ends up PRISM_OK with a dead binding (subscribed to nothing).
-    if (ctrl_holder.value_sig) |old| {
-        if (old != &sn.body.f32) old.unsubscribe(ctrl);
-    }
-    ctrl_holder.value_sig = &sn.body.f32;
-    ctrl.invalidate(.visual);
+    // BUG-C (01M1T2JKAH): the new signal is subscribed first (`PRISM_ERR_FULL` leaves the old binding
+    // intact) and re-binding the SAME signal must not unsubscribe it: both are `tryBindOptional`'s contract.
+    prism.tryBindOptional(@TypeOf(sn.body.f32.value), &b.value_sig, &b.control, &sn.body.f32, .visual) catch return cabi.PRISM_ERR_FULL;
+    b.control.invalidate(.visual);
     return cabi.PRISM_OK;
 }
 pub export fn prism_scrollbar_unbind_value(c: ?*cabi.PrismControl) callconv(.c) i32 {
@@ -836,17 +805,10 @@ pub export fn prism_stepper_bind_step(c: ?*cabi.PrismControl, sig_h: ?*cabi.Pris
     // B would leave EITHER tree's destroy dangling the other's pointer (a freed *Control still
     // in the signal's subscriber list, or a freed signal a control still points at).
     if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG;
-    const ctrl_holder = b;
-    const ctrl = &ctrl_holder.control;
-    if (!sn.body.u32.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
-    // BUG-C (01M1T2JKAH): trySubscribe is IDEMPOTENT (true, no new entry, when already
-    // subscribed) -- re-binding the SAME signal must not unsubscribe it (old == new here), or
-    // the control ends up PRISM_OK with a dead binding (subscribed to nothing).
-    if (ctrl_holder.step_sig) |old| {
-        if (old != &sn.body.u32) old.unsubscribe(ctrl);
-    }
-    ctrl_holder.step_sig = &sn.body.u32;
-    ctrl.invalidate(.visual);
+    // BUG-C (01M1T2JKAH): the new signal is subscribed first (`PRISM_ERR_FULL` leaves the old binding
+    // intact) and re-binding the SAME signal must not unsubscribe it: both are `tryBindOptional`'s contract.
+    prism.tryBindOptional(@TypeOf(sn.body.u32.value), &b.step_sig, &b.control, &sn.body.u32, .visual) catch return cabi.PRISM_ERR_FULL;
+    b.control.invalidate(.visual);
     return cabi.PRISM_OK;
 }
 pub export fn prism_stepper_unbind_step(c: ?*cabi.PrismControl) callconv(.c) i32 {
@@ -892,17 +854,10 @@ pub export fn prism_calendar_bind_day(c: ?*cabi.PrismControl, sig_h: ?*cabi.Pris
     // B would leave EITHER tree's destroy dangling the other's pointer (a freed *Control still
     // in the signal's subscriber list, or a freed signal a control still points at).
     if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG;
-    const ctrl_holder = b;
-    const ctrl = &ctrl_holder.control;
-    if (!sn.body.u8.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
-    // BUG-C (01M1T2JKAH): trySubscribe is IDEMPOTENT (true, no new entry, when already
-    // subscribed) -- re-binding the SAME signal must not unsubscribe it (old == new here), or
-    // the control ends up PRISM_OK with a dead binding (subscribed to nothing).
-    if (ctrl_holder.day_sig) |old| {
-        if (old != &sn.body.u8) old.unsubscribe(ctrl);
-    }
-    ctrl_holder.day_sig = &sn.body.u8;
-    ctrl.invalidate(.visual);
+    // BUG-C (01M1T2JKAH): the new signal is subscribed first (`PRISM_ERR_FULL` leaves the old binding
+    // intact) and re-binding the SAME signal must not unsubscribe it: both are `tryBindOptional`'s contract.
+    prism.tryBindOptional(@TypeOf(sn.body.u8.value), &b.day_sig, &b.control, &sn.body.u8, .visual) catch return cabi.PRISM_ERR_FULL;
+    b.control.invalidate(.visual);
     return cabi.PRISM_OK;
 }
 pub export fn prism_calendar_unbind_day(c: ?*cabi.PrismControl) callconv(.c) i32 {
@@ -1189,17 +1144,10 @@ pub export fn prism_numericupdown_bind_value(c: ?*cabi.PrismControl, sig_h: ?*ca
     // B would leave EITHER tree's destroy dangling the other's pointer (a freed *Control still
     // in the signal's subscriber list, or a freed signal a control still points at).
     if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG;
-    const ctrl_holder = b;
-    const ctrl = &ctrl_holder.control;
-    if (!sn.body.f32.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
-    // BUG-C (01M1T2JKAH): trySubscribe is IDEMPOTENT (true, no new entry, when already
-    // subscribed) -- re-binding the SAME signal must not unsubscribe it (old == new here), or
-    // the control ends up PRISM_OK with a dead binding (subscribed to nothing).
-    if (ctrl_holder.range.b.sig) |old| {
-        if (old != &sn.body.f32) old.unsubscribe(ctrl);
-    }
-    ctrl_holder.range.b.sig = &sn.body.f32;
-    ctrl.invalidate(.visual);
+    // BUG-C (01M1T2JKAH): the new signal is subscribed first (`PRISM_ERR_FULL` leaves the old binding
+    // intact) and re-binding the SAME signal must not unsubscribe it: both are `tryBindOptional`'s contract.
+    prism.tryBindOptional(@TypeOf(sn.body.f32.value), &b.range.b.sig, &b.control, &sn.body.f32, .visual) catch return cabi.PRISM_ERR_FULL;
+    b.control.invalidate(.visual);
     return cabi.PRISM_OK;
 }
 pub export fn prism_numericupdown_unbind_value(c: ?*cabi.PrismControl) callconv(.c) i32 {
@@ -1253,17 +1201,10 @@ pub export fn prism_pagination_bind_page(c: ?*cabi.PrismControl, sig_h: ?*cabi.P
     // B would leave EITHER tree's destroy dangling the other's pointer (a freed *Control still
     // in the signal's subscriber list, or a freed signal a control still points at).
     if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG;
-    const ctrl_holder = b;
-    const ctrl = &ctrl_holder.control;
-    if (!sn.body.u32.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
-    // BUG-C (01M1T2JKAH): trySubscribe is IDEMPOTENT (true, no new entry, when already
-    // subscribed) -- re-binding the SAME signal must not unsubscribe it (old == new here), or
-    // the control ends up PRISM_OK with a dead binding (subscribed to nothing).
-    if (ctrl_holder.page_sig) |old| {
-        if (old != &sn.body.u32) old.unsubscribe(ctrl);
-    }
-    ctrl_holder.page_sig = &sn.body.u32;
-    ctrl.invalidate(.visual);
+    // BUG-C (01M1T2JKAH): the new signal is subscribed first (`PRISM_ERR_FULL` leaves the old binding
+    // intact) and re-binding the SAME signal must not unsubscribe it: both are `tryBindOptional`'s contract.
+    prism.tryBindOptional(@TypeOf(sn.body.u32.value), &b.page_sig, &b.control, &sn.body.u32, .visual) catch return cabi.PRISM_ERR_FULL;
+    b.control.invalidate(.visual);
     return cabi.PRISM_OK;
 }
 pub export fn prism_pagination_unbind_page(c: ?*cabi.PrismControl) callconv(.c) i32 {
@@ -1642,17 +1583,10 @@ pub export fn prism_timepicker_bind_hour(c: ?*cabi.PrismControl, sig_h: ?*cabi.P
     // B would leave EITHER tree's destroy dangling the other's pointer (a freed *Control still
     // in the signal's subscriber list, or a freed signal a control still points at).
     if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG;
-    const ctrl_holder = b;
-    const ctrl = &ctrl_holder.control;
-    if (!sn.body.u8.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
-    // BUG-C (01M1T2JKAH): trySubscribe is IDEMPOTENT (true, no new entry, when already
-    // subscribed) -- re-binding the SAME signal must not unsubscribe it (old == new here), or
-    // the control ends up PRISM_OK with a dead binding (subscribed to nothing).
-    if (ctrl_holder.hour_sig) |old| {
-        if (old != &sn.body.u8) old.unsubscribe(ctrl);
-    }
-    ctrl_holder.hour_sig = &sn.body.u8;
-    ctrl.invalidate(.visual);
+    // BUG-C (01M1T2JKAH): the new signal is subscribed first (`PRISM_ERR_FULL` leaves the old binding
+    // intact) and re-binding the SAME signal must not unsubscribe it: both are `tryBindOptional`'s contract.
+    prism.tryBindOptional(@TypeOf(sn.body.u8.value), &b.hour_sig, &b.control, &sn.body.u8, .visual) catch return cabi.PRISM_ERR_FULL;
+    b.control.invalidate(.visual);
     return cabi.PRISM_OK;
 }
 pub export fn prism_timepicker_unbind_hour(c: ?*cabi.PrismControl) callconv(.c) i32 {
@@ -1672,17 +1606,10 @@ pub export fn prism_timepicker_bind_minute(c: ?*cabi.PrismControl, sig_h: ?*cabi
     // B would leave EITHER tree's destroy dangling the other's pointer (a freed *Control still
     // in the signal's subscriber list, or a freed signal a control still points at).
     if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG;
-    const ctrl_holder = b;
-    const ctrl = &ctrl_holder.control;
-    if (!sn.body.u8.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
-    // BUG-C (01M1T2JKAH): trySubscribe is IDEMPOTENT (true, no new entry, when already
-    // subscribed) -- re-binding the SAME signal must not unsubscribe it (old == new here), or
-    // the control ends up PRISM_OK with a dead binding (subscribed to nothing).
-    if (ctrl_holder.minute_sig) |old| {
-        if (old != &sn.body.u8) old.unsubscribe(ctrl);
-    }
-    ctrl_holder.minute_sig = &sn.body.u8;
-    ctrl.invalidate(.visual);
+    // BUG-C (01M1T2JKAH): the new signal is subscribed first (`PRISM_ERR_FULL` leaves the old binding
+    // intact) and re-binding the SAME signal must not unsubscribe it: both are `tryBindOptional`'s contract.
+    prism.tryBindOptional(@TypeOf(sn.body.u8.value), &b.minute_sig, &b.control, &sn.body.u8, .visual) catch return cabi.PRISM_ERR_FULL;
+    b.control.invalidate(.visual);
     return cabi.PRISM_OK;
 }
 pub export fn prism_timepicker_unbind_minute(c: ?*cabi.PrismControl) callconv(.c) i32 {
@@ -1773,17 +1700,10 @@ pub export fn prism_combobox_bind_index(c: ?*cabi.PrismControl, sig_h: ?*cabi.Pr
     // B would leave EITHER tree's destroy dangling the other's pointer (a freed *Control still
     // in the signal's subscriber list, or a freed signal a control still points at).
     if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG;
-    const ctrl_holder = b;
-    const ctrl = &ctrl_holder.control;
-    if (!sn.body.u32.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
-    // BUG-C (01M1T2JKAH): trySubscribe is IDEMPOTENT (true, no new entry, when already
-    // subscribed) -- re-binding the SAME signal must not unsubscribe it (old == new here), or
-    // the control ends up PRISM_OK with a dead binding (subscribed to nothing).
-    if (ctrl_holder.index_sig) |old| {
-        if (old != &sn.body.u32) old.unsubscribe(ctrl);
-    }
-    ctrl_holder.index_sig = &sn.body.u32;
-    ctrl.invalidate(.visual);
+    // BUG-C (01M1T2JKAH): the new signal is subscribed first (`PRISM_ERR_FULL` leaves the old binding
+    // intact) and re-binding the SAME signal must not unsubscribe it: both are `tryBindOptional`'s contract.
+    prism.tryBindOptional(@TypeOf(sn.body.u32.value), &b.index_sig, &b.control, &sn.body.u32, .visual) catch return cabi.PRISM_ERR_FULL;
+    b.control.invalidate(.visual);
     return cabi.PRISM_OK;
 }
 pub export fn prism_combobox_unbind_index(c: ?*cabi.PrismControl) callconv(.c) i32 {
@@ -2036,17 +1956,10 @@ pub export fn prism_tabcontrol_bind_selected(c: ?*cabi.PrismControl, sig_h: ?*ca
     // B would leave EITHER tree's destroy dangling the other's pointer (a freed *Control still
     // in the signal's subscriber list, or a freed signal a control still points at).
     if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG;
-    const ctrl_holder = b;
-    const ctrl = &ctrl_holder.control;
-    if (!sn.body.u32.trySubscribe(ctrl, .measure)) return cabi.PRISM_ERR_FULL;
-    // BUG-C (01M1T2JKAH): trySubscribe is IDEMPOTENT (true, no new entry, when already
-    // subscribed) -- re-binding the SAME signal must not unsubscribe it (old == new here), or
-    // the control ends up PRISM_OK with a dead binding (subscribed to nothing).
-    if (ctrl_holder.selected_sig) |old| {
-        if (old != &sn.body.u32) old.unsubscribe(ctrl);
-    }
-    ctrl_holder.selected_sig = &sn.body.u32;
-    ctrl.invalidate(.measure);
+    // BUG-C (01M1T2JKAH): the new signal is subscribed first (`PRISM_ERR_FULL` leaves the old binding
+    // intact) and re-binding the SAME signal must not unsubscribe it: both are `tryBindOptional`'s contract.
+    prism.tryBindOptional(@TypeOf(sn.body.u32.value), &b.selected_sig, &b.control, &sn.body.u32, .measure) catch return cabi.PRISM_ERR_FULL;
+    b.control.invalidate(.measure);
     return cabi.PRISM_OK;
 }
 pub export fn prism_tabcontrol_unbind_selected(c: ?*cabi.PrismControl) callconv(.c) i32 {
@@ -2199,20 +2112,12 @@ pub export fn prism_textinput_get_text(c: ?*cabi.PrismControl, out_ptr: ?*?[*]co
 pub export fn prism_textinput_bind_output(c: ?*cabi.PrismControl, sig: ?*cabi.PrismSignal) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.textinput) orelse return cabi.PRISM_ERR_KIND;
-    const sn = cabi.signalOf(sig) orelse return cabi.PRISM_ERR_NULL;
-    if (sn.kind != .str) return cabi.PRISM_ERR_KIND;
-    if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG; // BUG-1 (01M1TAHM6C)
-    // OUTBOUND only: TextInput WRITES this signal on every edit (bindOutput is a plain pointer
-    // assignment on the prism side) -- unlike an INBOUND bind there is no subscribe/PRISM_MAX_SUBS
-    // involved, so no PRISM_ERR_FULL path exists here.
-    b.bindOutput(&sn.body.str);
-    return cabi.PRISM_OK;
+    return cabi.bindOutbound(node, sig, b);
 }
 pub export fn prism_textinput_unbind_output(c: ?*cabi.PrismControl) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.textinput) orelse return cabi.PRISM_ERR_KIND;
-    b.out_sig = null;
-    return cabi.PRISM_OK;
+    return cabi.unbindOutbound(b);
 }
 pub export fn prism_textinput_on_change(c: ?*cabi.PrismControl, fn_: ?cabi.PrismStrFn) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
@@ -2273,17 +2178,12 @@ pub export fn prism_textarea_get_text(c: ?*cabi.PrismControl, out_ptr: ?*?[*]con
 pub export fn prism_textarea_bind_output(c: ?*cabi.PrismControl, sig: ?*cabi.PrismSignal) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.textarea) orelse return cabi.PRISM_ERR_KIND;
-    const sn = cabi.signalOf(sig) orelse return cabi.PRISM_ERR_NULL;
-    if (sn.kind != .str) return cabi.PRISM_ERR_KIND;
-    if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG; // BUG-1 (01M1TAHM6C)
-    b.bindOutput(&sn.body.str);
-    return cabi.PRISM_OK;
+    return cabi.bindOutbound(node, sig, b);
 }
 pub export fn prism_textarea_unbind_output(c: ?*cabi.PrismControl) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.textarea) orelse return cabi.PRISM_ERR_KIND;
-    b.out_sig = null;
-    return cabi.PRISM_OK;
+    return cabi.unbindOutbound(b);
 }
 pub export fn prism_textarea_on_change(c: ?*cabi.PrismControl, fn_: ?cabi.PrismStrFn) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
@@ -2479,17 +2379,12 @@ pub export fn prism_repl_get_hist(c: ?*cabi.PrismControl, index: u32, out_ptr: ?
 pub export fn prism_repl_bind_output(c: ?*cabi.PrismControl, sig: ?*cabi.PrismSignal) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.repl) orelse return cabi.PRISM_ERR_KIND;
-    const sn = cabi.signalOf(sig) orelse return cabi.PRISM_ERR_NULL;
-    if (sn.kind != .str) return cabi.PRISM_ERR_KIND;
-    if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG; // BUG-1 (01M1TAHM6C)
-    b.bindOutput(&sn.body.str);
-    return cabi.PRISM_OK;
+    return cabi.bindOutbound(node, sig, b);
 }
 pub export fn prism_repl_unbind_output(c: ?*cabi.PrismControl) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.repl) orelse return cabi.PRISM_ERR_KIND;
-    b.out_sig = null;
-    return cabi.PRISM_OK;
+    return cabi.unbindOutbound(b);
 }
 pub export fn prism_repl_on_eval(c: ?*cabi.PrismControl, fn_: ?cabi.PrismEvalFn) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
@@ -2573,13 +2468,10 @@ pub export fn prism_repl_on_complete(c: ?*cabi.PrismControl, fn_: ?cabi.PrismEva
 pub export fn prism_repl_key(c: ?*cabi.PrismControl, key: u32, out_consumed: ?*u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     _ = node.bodyOf(.repl) orelse return cabi.PRISM_ERR_KIND; // guard only: this fn touches the node, not the body
-    const ks = prism.Keystroke.fromWire(key) orelse return cabi.PRISM_ERR_ARG;
     // Tab (popup seam) pushes/removes the Repl-owned popup through the core Zig OverlayLayer API
     // DIRECTLY (repl.zig's onKeystroke) -- no before/after compare needed: `OverlayLayer.push`/`remove` bump
     // the layer's own generation (01M28PCSY finding 5), so this is picked up automatically.
-    const consumed = node.control().keystroke(ks);
-    if (out_consumed) |o| o.* = @intFromBool(consumed);
-    return cabi.PRISM_OK;
+    return cabi.routeOwnKey(node, key, out_consumed);
 }
 // ── RadioButton (class D, 01M1ST0E4) ────────────────────────────────────────────────────────────────
 pub export fn prism_radiobutton_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usize, index: u32, group: ?*cabi.PrismSignal) callconv(.c) ?*cabi.PrismControl {
@@ -2951,10 +2843,7 @@ pub export fn prism_treeview_row_count(c: ?*cabi.PrismControl, out_v: ?*u32) cal
 pub export fn prism_treeview_key(c: ?*cabi.PrismControl, key: u32, out_consumed: ?*u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     _ = node.bodyOf(.treeview) orelse return cabi.PRISM_ERR_KIND; // guard only: this fn touches the node, not the body
-    const ks = prism.Keystroke.fromWire(key) orelse return cabi.PRISM_ERR_ARG;
-    const consumed = node.control().keystroke(ks);
-    if (out_consumed) |o| o.* = @intFromBool(consumed);
-    return cabi.PRISM_OK;
+    return cabi.routeOwnKey(node, key, out_consumed);
 }
 
 /// Register TreeView's context hook (new in ABI minor 11, 01M93RDVZ). The library's `TreeView.on_context` is
@@ -3019,18 +2908,16 @@ pub export fn prism_list_bind_selected(c: ?*cabi.PrismControl, sig_h: ?*cabi.Pri
     const sn = cabi.signalOf(sig_h) orelse return cabi.PRISM_ERR_NULL;
     if (sn.kind != .u32) return cabi.PRISM_ERR_KIND;
     if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG; // BUG-1 (01M1TAHM6C)
-    var lst = b;
-    const ctrl = &lst.control;
-    if (!sn.body.u32.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
-    // BUG-C (01M1T2JKAH): trySubscribe is idempotent -- re-binding the SAME signal must not unsubscribe it.
-    switch (lst.sel) {
-        .bound => |old| if (old != &sn.body.u32) old.unsubscribe(ctrl),
-        .local => {},
-    }
-    // The signal is now the one source (`List.bindSelected`'s own logic, via `trySubscribe` rather than the
-    // error-returning `bindOptional`/`subscribe`, which this status-code layer does not use).
-    lst.sel = .{ .bound = &sn.body.u32 };
-    ctrl.invalidate(.visual);
+    // `tryBindOptional` over the signal `sel` currently names (the `.local` arm has none): the new signal is
+    // subscribed first and the SAME signal re-bound stays subscribed (BUG-C, 01M1T2JKAH). The signal is then the
+    // one source (`List.bindSelected`'s own logic, via the status-code path rather than the error-returning `bindOptional`).
+    var cur: ?*prism.Signal(usize) = switch (b.sel) {
+        .bound => |old| old,
+        .local => null,
+    };
+    prism.tryBindOptional(usize, &cur, &b.control, &sn.body.u32, .visual) catch return cabi.PRISM_ERR_FULL;
+    b.sel = .{ .bound = cur.? };
+    b.control.invalidate(.visual);
     return cabi.PRISM_OK;
 }
 pub export fn prism_list_unbind_selected(c: ?*cabi.PrismControl) callconv(.c) i32 {
@@ -3268,10 +3155,7 @@ pub export fn prism_tableview_click_header(c: ?*cabi.PrismControl, col_index: u3
 pub export fn prism_tableview_key(c: ?*cabi.PrismControl, key: u32, out_consumed: ?*u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     _ = node.bodyOf(.tableview) orelse return cabi.PRISM_ERR_KIND; // guard only: this fn touches the node, not the body
-    const ks = prism.Keystroke.fromWire(key) orelse return cabi.PRISM_ERR_ARG;
-    const consumed = node.control().keystroke(ks);
-    if (out_consumed) |o| o.* = @intFromBool(consumed);
-    return cabi.PRISM_OK;
+    return cabi.routeOwnKey(node, key, out_consumed);
 }
 // ── Breadcrumb (class C hand adapter, 01M1SZMYSK) — `Segment{label, action: core.Action}` needs a
 // per-item CAP + no ArgKind converts a wire cap into an Action's field. `prism_breadcrumb_activate`

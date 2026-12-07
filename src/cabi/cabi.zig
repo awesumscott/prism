@@ -605,6 +605,17 @@ pub fn parentOneChild(tree: *Tree, child_h: ?*PrismControl) !*prism.Control {
     return child.control();
 }
 
+/// `prism_<ctrl>_key` for the controls that expose one (Repl/TreeView/TableView): route the wire keystroke `key`
+/// through the node's OWN `on_keystroke` directly, no focus ring built. The caller has already checked the kind;
+/// a keystroke `Keystroke.fromWire` refuses is `PRISM_ERR_ARG`, and `out_consumed` (may be NULL) reports whether
+/// the control took it.
+pub fn routeOwnKey(node: *generated.Node, key: u32, out_consumed: ?*u8) i32 {
+    const ks = prism.Keystroke.fromWire(key) orelse return PRISM_ERR_ARG;
+    const consumed = node.control().keystroke(ks);
+    if (out_consumed) |o| o.* = @intFromBool(consumed);
+    return PRISM_OK;
+}
+
 // ── the C-layer Node record (c-abi.md §2, §4) — `Kind`/`Node` themselves live in `generated.zig` ─────
 // (the only per-control-extensible part; everything below operates on `*generated.Node` GENERICALLY,
 // touching only its common fields and its public `control()` method, never a specific `Kind` arm).
@@ -973,6 +984,22 @@ fn tickTrampoline(ctx: ?*anyopaque, _: prism.Tick) void {
     tree.in_callback += 1;
     defer tree.in_callback -= 1;
     cb(tree.run_tick_user);
+}
+
+/// `prism_<ctrl>_bind_output` for the controls that WRITE a str signal on every edit (TextInput/TextArea/Repl): resolve
+/// and check `sig` (NULL, not a str signal, or another tree's), then `body.bindOutput`. OUTBOUND only: a plain
+/// pointer assignment on the prism side, no subscription involved, so there is no `PRISM_ERR_FULL` path.
+pub fn bindOutbound(node: *generated.Node, sig: ?*PrismSignal, body: anytype) i32 {
+    const sn = signalOf(sig) orelse return PRISM_ERR_NULL;
+    if (sn.kind != .str) return PRISM_ERR_KIND;
+    if (sn.tree != node.tree) return PRISM_ERR_ARG; // BUG-1 (01M1TAHM6C)
+    body.bindOutput(&sn.body.str);
+    return PRISM_OK;
+}
+/// `prism_<ctrl>_unbind_output`: stop writing the signal (`bindOutbound`'s pair).
+pub fn unbindOutbound(body: anytype) i32 {
+    body.out_sig = null;
+    return PRISM_OK;
 }
 
 // ── the C-layer Signal record (c-abi.md §6) ────────────────────────────────────────────────────────

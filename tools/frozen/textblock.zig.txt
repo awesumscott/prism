@@ -56,25 +56,15 @@ pub export fn prism_textblock_bind_text(c: ?*cabi.PrismControl, str_sig: ?*cabi.
     const sn = cabi.signalOf(str_sig) orelse return cabi.PRISM_ERR_NULL;
     if (sn.kind != .str) return cabi.PRISM_ERR_KIND;
     if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG; // BUG-1 (01M1TAHM6C)
-    var tb = b;
-    const ctrl = &tb.control;
-    // Try the NEW signal FIRST — if it's already at PRISM_MAX_SUBS, nothing about the old binding is
-    // touched (c-abi.md §6: PRISM_ERR_FULL at PRISM_MAX_SUBS).
-    if (!sn.body.str.trySubscribe(ctrl, .measure)) return cabi.PRISM_ERR_FULL;
-    // BUG-C (01M1T2JKAH): `trySubscribe` is IDEMPOTENT (returns true WITHOUT adding a second entry when
-    // already subscribed) — re-binding the SAME signal a control is already bound to must NOT unsubscribe
-    // it (old == new here), or the control is left PRISM_OK but with a dead binding (subscribed to
-    // nothing).
-    if (tb.text_sig) |old| {
-        if (old != &sn.body.str) old.unsubscribe(ctrl);
-    }
-    tb.text_sig = &sn.body.str;
+    // The new signal is subscribed first (`PRISM_ERR_FULL` at PRISM_MAX_SUBS leaves the old binding untouched,
+    // c-abi.md §6) and re-binding the SAME signal must not unsubscribe it (BUG-C, 01M1T2JKAH): `tryBindOptional`.
+    prism.tryBindOptional([]const u8, &b.text_sig, &b.control, &sn.body.str, .measure) catch return cabi.PRISM_ERR_FULL;
     // BUG-3 (cabi review 01M1SQ5S3P): the C ABI's bind bypasses the control's own `bindX` (which would
     // call `bindOptional` → `subscribe`, an error-returning path this status-code layer does not use — c-abi.md §6), so it
     // must invalidate by hand at the SAME level a real `bindX` would. Without this, a bind issued AFTER
     // the first `prism_tree_layout` rendered stale text until an unrelated change happened to mark the
     // tree dirty (Scheduler short-circuits a clean tree).
-    ctrl.invalidate(.measure);
+    b.control.invalidate(.measure);
     return cabi.PRISM_OK;
 }
 pub export fn prism_textblock_unbind_text(c: ?*cabi.PrismControl) callconv(.c) i32 {

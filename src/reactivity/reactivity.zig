@@ -3,6 +3,7 @@
 
 pub const Signal = @import("signal.zig").Signal;
 pub const bindOptional = @import("signal.zig").bindOptional;
+pub const tryBindOptional = @import("signal.zig").tryBindOptional;
 pub const unbindOptional = @import("signal.zig").unbindOptional;
 pub const Bound = @import("signal.zig").Bound;
 pub const Computed = @import("computed.zig").Computed;
