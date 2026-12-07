@@ -332,3 +332,20 @@ test "an underlined cell is written between ESC[4m and ESC[24m, and the chunk en
     try std.testing.expect(std.mem.indexOf(u8, s, "a").? < off);
     try std.testing.expect(off < std.mem.indexOf(u8, s, "b").?);
 }
+
+test "diffChunk: a worst-case cell emitted with exactly CELL_RESERVE free still fits its underline-off and the closing reset" {
+    // Column 20000 (5 digits), a 16-byte cluster, fg and bg both changing, underline switching on: the
+    // longest cell a realistic surface produces, with only the reserve left in the buffer.
+    var old = try Surface.init(testing.allocator, 20000, 1);
+    defer old.deinit(testing.allocator);
+    var new = try Surface.init(testing.allocator, 20000, 1);
+    defer new.deinit(testing.allocator);
+    new.cells[19999] = .{ .fg = .red, .bg = .blue, .underline = true, .len = core.MAX_CLUSTER_BYTES };
+    @memset(new.cells[19999].bytes[0..], 'x');
+    var out = AnsiBuf{};
+    out.buf.len = out.buf.bytes.len - CELL_RESERVE;
+    var cur = DiffCursor{ .next = 19999 };
+    try testing.expect(try diffChunk(&old, &new, &out, &cur));
+    try testing.expect(!out.buf.truncated);
+    try testing.expect(std.mem.endsWith(u8, out.slice(), ESC ++ "[24m" ++ RESET));
+}
