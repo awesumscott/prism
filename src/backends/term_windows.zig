@@ -194,7 +194,7 @@ pub const Terminal = struct {
                     self.pend_pos = 0;
                     return seq[0];
                 }
-                // Arrows, PgUp/PgDn, Home/End, Insert/Delete, F1..F12 with their modifiers, and Alt+character:
+                // Arrows, PgUp/PgDn, Home/End, Insert/Delete, F1..F12 (modified or not), and Alt+character:
                 // the VT bytes a POSIX terminal sends, so the shared `Decoder` yields the same events.
                 var kseq: [prism.enix_term.win_key_seq_max]u8 = undefined;
                 const seq = prism.enix_term.winKeySeq(ke.wVirtualKeyCode, ke.dwControlKeyState, ke.uChar, &kseq);

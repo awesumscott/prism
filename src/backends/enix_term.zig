@@ -22,7 +22,8 @@ const Control = core.Control;
 const Surface = core.Surface;
 const layout = core.layout;
 
-/// Neutral key codes the decoder yields. Printable bytes pass through as their ASCII value (< 0x100);
+// LEGACY (deleted by keystrokes 11/11): the decoder yields `key_mod.Keystroke` now; nothing here uses this.
+/// Neutral key codes the decoder yielded. Printable bytes pass through as their ASCII value (< 0x100);
 /// the arrow keys map to the private-use codes prism's controls already understand (see
 /// `backends/terminal.zig`'s message-box decode), so a consumer routes them the same way.
 pub const Key = struct {
@@ -58,10 +59,10 @@ pub fn winContextKeySeq(vk: u16, ctrl_state: u32) ?[]const u8 {
 pub const win_key_seq_max = 12;
 
 /// One console `KEY_EVENT_RECORD` key-down as the bytes a POSIX terminal sends for the same chord, so the
-/// Windows console feeds the same `Decoder` and an app sees the same `.chord` on both: arrows, Home/End,
+/// Windows console feeds the same `Decoder` and an app sees the same `Keystroke` on both: arrows, Home/End,
 /// Insert/Delete, PgUp/PgDn and F1..F12 with any of Shift/Alt/Ctrl as the xterm `ESC [ 1 ; m X` /
-/// `ESC [ n ; m ~` forms; an unmodified arrow, PgUp or PgDn as its plain sequence (the keys the decoder
-/// models); `ESC` + the character for a key typed with Alt held (`uchar` is the record's `uChar`, ASCII
+/// `ESC [ n ; m ~` forms; unmodified, `ESC [ <final>` for an arrow, Home, End and F1..F4 and `ESC [ n ~`
+/// for Insert, Delete, PgUp, PgDn and F5..F12; `ESC` + the character for a key typed with Alt held (`uchar` is the record's `uChar`, ASCII
 /// only). Empty for a key with no translation (the caller then reads `uChar` as before). AltGr (reported
 /// as Right-Alt + Left-Ctrl, or Left-Ctrl + Left-Alt) is neither Alt nor Ctrl: it types the character.
 /// Alt+[ and Alt+Shift+O go as CSI-u (`ESC [ 91 ; 3 u`, `ESC [ 111 ; 4 u`), not as the `ESC [` / `ESC O` openers. Shift+F10 and the Menu key stay
@@ -128,8 +129,6 @@ pub fn winKeySeq(vk: u16, ctrl_state: u32, uchar: u16, out: *[win_key_seq_max]u8
     };
     switch (form) {
         .final => |f| {
-            // Plain F1..F4 and Home/End have no sequence the decoder models: leave them to the caller.
-            if (!modified and f != 'A' and f != 'B' and f != 'C' and f != 'D') return out[0..0];
             const w = if (modified)
                 std.mem.print(out, "\x1b[1;{d}{c}", .{ param, f }) catch return out[0..0]
             else
@@ -137,7 +136,6 @@ pub fn winKeySeq(vk: u16, ctrl_state: u32, uchar: u16, out: *[win_key_seq_max]u8
             return w;
         },
         .tilde => |n| {
-            if (!modified and n != 5 and n != 6) return out[0..0];
             const w = if (modified)
                 std.mem.print(out, "\x1b[{d};{d}~", .{ n, param }) catch return out[0..0]
             else
@@ -180,14 +178,15 @@ pub const ReadOutcome = union(enum) {
 /// arrow arrives as `ESC [ <final>` (or `ESC O <final>`); a lone `ESC` is Escape. Because the injected
 /// `readByte` is non-blocking, the decoder is FED one byte at a time and carries its own state across
 /// calls (it cannot read-ahead like the blocking POSIX backend does). It returns:
-///   - `.key` when a complete key (printable, Escape, or arrow) is decoded;
+///   - `.keystroke` when a complete key (text, or a named key as a chord) is decoded;
 ///   - `.pending` when mid-sequence (the byte was consumed, more needed);
 /// A lone ESC only resolves to Escape on the NEXT non-continuation byte (or an explicit `flush`), since
 /// we can't tell "ESC then nothing" from "ESC then [" without the following byte — the standard VT
 /// ambiguity. `flush` resolves a dangling ESC to Escape when input is known idle.
 ///
-/// A key that arrives with modifiers (the xterm `1;2`..`1;9` parameter on a CSI or SS3 key, or `ESC` + a byte
-/// for Alt) is a `.chord` carrying `prism.Key` and `prism.Mods`; an unmodified key is a `.key` as ever.
+/// Text (a printable byte or a UTF-8 scalar) is `.keystroke = .text`; every other key is a `.chord` carrying
+/// `prism.Key` and `prism.Mods`: C0 bytes (`fromC0`), every CSI/SS3 key (Home, End, Insert, Delete and F1..F12
+/// included, with the xterm `1;2`..`1;9` modifier parameter when present) and `ESC` + a byte (Alt).
 ///
 /// With `mouse` set the decoder also reads an SGR 1006 report, `ESC [ < b ; x ; y M|m`, into a `.pointer`
 /// result (cells, zero-based): a press (`M`), a release (`m`), a drag (the motion bit) and the four wheel
@@ -224,24 +223,12 @@ pub const Decoder = struct {
     ss3: bool = false,
 
     pub const Result = union(enum) {
-        key: u21,
+        /// A decoded key: text, or a chord (`prism.Key` and `prism.Mods`, the vocabulary a pixel host's
+        /// `KeyEdge` carries). A host offers a chord with a modifier as a `KeyEdge` first (`KeyEdges.tap`),
+        /// then routes the same chord.
+        keystroke: key_mod.Keystroke,
         pending: void,
         pointer: pointer.PointerInput,
-        /// A key that arrived with modifiers: `ESC [ 1 ; 5 C` (Ctrl+Right), `ESC [ 3 ; 2 ~` (Shift+Delete),
-        /// `ESC O 5 P` (Ctrl+F1), or `ESC` + a byte (Alt+byte). An UNmodified key is never a chord: it is a
-        /// `.key` exactly as before.
-        chord: Chord,
-    };
-
-    /// A modified key: the physical `key` and its `mods` (the same `prism.Key` / `prism.Mods` a pixel host's
-    /// `KeyEdge` carries, so an app tells Ctrl+Right from Right the way it does there), and `fallback`, the
-    /// translated code the key decoded to before modifiers were read (the arrows, PgUp, PgDn; null for the
-    /// rest). A host offers the chord as a `KeyEdge` first (`KeyEdges.tap`); one nobody consumes routes
-    /// `fallback` as a plain key, or is dropped when null, so a consumer that never reads edges is unaffected.
-    pub const Chord = struct {
-        key: key_mod.Key,
-        mods: key_mod.Mods,
-        fallback: ?u21 = null,
     };
 
     /// True while the decoder is inside a CSI or SGR mouse sequence that more bytes will extend (the
@@ -258,14 +245,15 @@ pub const Decoder = struct {
                     self.state = .esc;
                     return .pending;
                 }
-                if (b < 0x80) return .{ .key = b };
+                if (b < 0x20 or b == 0x7f) return if (key_mod.Keystroke.fromC0(b)) |ks| .{ .keystroke = ks } else .pending;
+                if (b < 0x80) return .{ .keystroke = key_mod.Keystroke.char(b) };
                 // A UTF-8 lead opens a pending scalar; a stray continuation or an invalid lead
                 // (C0, C1, F5..FF) is one U+FFFD.
                 const lead: struct { need: u8, bits: u8, min: u21 } = switch (b) {
                     0xC2...0xDF => .{ .need = 1, .bits = b & 0x1f, .min = 0x80 },
                     0xE0...0xEF => .{ .need = 2, .bits = b & 0x0f, .min = 0x800 },
                     0xF0...0xF4 => .{ .need = 3, .bits = b & 0x07, .min = 0x10000 },
-                    else => return .{ .key = replacement },
+                    else => return .{ .keystroke = key_mod.Keystroke.char(replacement) },
                 };
                 self.state = .utf8;
                 self.utf8_need = lead.need;
@@ -278,7 +266,7 @@ pub const Decoder = struct {
                     // Not a continuation: the sequence is broken. Emit U+FFFD, keep `b` to be re-fed.
                     self.state = .ground;
                     self.redo = b;
-                    return .{ .key = replacement };
+                    return .{ .keystroke = key_mod.Keystroke.char(replacement) };
                 }
                 self.utf8_acc = (self.utf8_acc << 6) | (b & 0x3f);
                 self.utf8_need -= 1;
@@ -286,7 +274,8 @@ pub const Decoder = struct {
                 self.state = .ground;
                 const cp = self.utf8_acc;
                 const ok = cp >= self.utf8_min and cp <= 0x10FFFF and !(cp >= 0xD800 and cp <= 0xDFFF);
-                return .{ .key = if (ok) cp else replacement };
+                const ks = if (ok) (key_mod.Keystroke.fromScalar(cp) orelse return .pending) else key_mod.Keystroke.char(replacement);
+                return .{ .keystroke = ks };
             },
             .esc => {
                 if (b == '[' or b == 'O') {
@@ -304,9 +293,9 @@ pub const Decoder = struct {
                 // a lone Escape and the byte is discarded. A lone ESC with nothing after it is still
                 // Escape: it waits here until `flush` (input idle) resolves it, as before.
                 self.state = .ground;
-                if (altChord(b)) |c| return .{ .chord = c };
+                if (altChord(b)) |c| return .{ .keystroke = .{ .chord = c } };
                 if (b == 0x1b) self.redo = b;
-                return .{ .key = Key.esc };
+                return .{ .keystroke = key_mod.Keystroke.key(.escape) };
             },
             .mouse => return self.feedMouse(b),
             .csi => {
@@ -341,17 +330,18 @@ pub const Decoder = struct {
         // The xterm modifier parameter: `1 ; m` after CSI, and either that or a lone `m` after SS3.
         const mods: key_mod.Mods = if (self.csi_first != null or self.ss3) modsOf(self.csi_param orelse 0) else .{};
         const modified = @as(u8, @bitCast(mods)) != 0;
+        const KS = key_mod.Keystroke;
         switch (b) {
-            'A' => return if (modified) chord(.arrow_up, mods, Key.up) else .{ .key = Key.up },
-            'B' => return if (modified) chord(.arrow_down, mods, Key.down) else .{ .key = Key.down },
-            'C' => return if (modified) chord(.arrow_right, mods, Key.right) else .{ .key = Key.right },
-            'D' => return if (modified) chord(.arrow_left, mods, Key.left) else .{ .key = Key.left },
-            'H' => return if (modified) chord(.home, mods, null) else .pending,
-            'F' => return if (modified) chord(.end, mods, null) else .pending,
-            'P' => return if (modified) chord(.f1, mods, null) else .pending,
-            'Q' => return if (modified) chord(.f2, mods, null) else .pending,
-            'R' => return if (modified) chord(.f3, mods, null) else .pending,
-            'S' => return if (modified) chord(.f4, mods, null) else .pending,
+            'A' => return .{ .keystroke = KS.with(.arrow_up, mods) },
+            'B' => return .{ .keystroke = KS.with(.arrow_down, mods) },
+            'C' => return .{ .keystroke = KS.with(.arrow_right, mods) },
+            'D' => return .{ .keystroke = KS.with(.arrow_left, mods) },
+            'H' => return .{ .keystroke = KS.with(.home, mods) },
+            'F' => return .{ .keystroke = KS.with(.end, mods) },
+            'P' => return .{ .keystroke = KS.with(.f1, mods) },
+            'Q' => return .{ .keystroke = KS.with(.f2, mods) },
+            'R' => return .{ .keystroke = KS.with(.f3, mods) },
+            'S' => return .{ .keystroke = KS.with(.f4, mods) },
             // CSI-u (`CSI codepoint ; mods u`): a key sent as itself with its modifiers. Only the form that
             // keeps Alt+[ and Alt+Shift+O (which `ESC [` / `ESC O` cannot carry) is modeled: a printable
             // ASCII codepoint with a modifier. The codepoint names the unshifted key; Shift in the
@@ -362,35 +352,23 @@ pub const Decoder = struct {
                 const a = asciiKey(@intCast(cp)) orelse return .pending;
                 var m = mods;
                 m.shift = m.shift or a.shift;
-                return chord(a.key, m, null);
+                return .{ .keystroke = KS.with(a.key, m) };
             },
-            'Z' => return .{ .key = Key.back_tab }, // CBT: the terminal's Shift-Tab
-            // The `~`-terminated family (the kernel's own emissions — src/kernel/drivers/input/input.zig):
-            // PgUp = `ESC[5~`, PgDn = `ESC[6~`. Matched by parameter VALUE (see csi_param).
+            'Z' => return .{ .keystroke = KS.with(.tab, .{ .shift = true }) }, // CBT: the terminal's Shift-Tab
+            // The `~`-terminated family: `CSI n ~` (or `CSI n ; m ~`), matched by parameter VALUE (see
+            // csi_param). 29 is the Menu key; Shift+F10 is `CSI 21 ; 2 ~`, which `Keystroke.isContextRequest` reads.
             '~' => {
                 if (self.csi_first) |first| {
-                    if (first == 21 and self.csi_param == 2) return .{ .key = Key.context }; // Shift+F10 (`CSI 21 ; 2 ~`); plain F10 is `CSI 21 ~`, unmodeled
-                    if (!modified) return .pending;
-                    const k = tildeKey(first) orelse return .pending;
-                    return chord(k, mods, switch (first) {
-                        5 => Key.pgup,
-                        6 => Key.pgdn,
-                        else => null,
-                    });
+                    if (self.csi_param == null) return .pending; // a third parameter: not a form we model
+                    const k = tildeKey(first) orelse (if (first == 29) key_mod.Key.context_menu else return .pending);
+                    return .{ .keystroke = KS.with(k, mods) };
                 }
-                return switch (self.csi_param orelse 0) {
-                    5 => .{ .key = Key.pgup },
-                    6 => .{ .key = Key.pgdn },
-                    29 => .{ .key = Key.context }, // the Menu key
-                    else => .pending, // Home/End/Del/F-keys: consumed, yields nothing (unmodeled)
-                };
+                const n = self.csi_param orelse 0;
+                const k = tildeKey(n) orelse (if (n == 29) key_mod.Key.context_menu else return .pending);
+                return .{ .keystroke = KS.key(k) };
             },
             else => return .pending, // an unmodeled final: consumed, yields nothing
         }
-    }
-
-    fn chord(k: key_mod.Key, mods: key_mod.Mods, fallback: ?u21) Result {
-        return .{ .chord = .{ .key = k, .mods = mods, .fallback = fallback } };
     }
 
     fn feedMouse(self: *Decoder, b: u8) Result {
@@ -435,14 +413,14 @@ pub const Decoder = struct {
     /// Resolve a dangling lone ESC (state `.esc` with no continuation) to Escape, or a truncated UTF-8 sequence to U+FFFD; otherwise nothing.
     /// Called when the consumer knows input is idle (readByte returned null) so a bare Escape press
     /// isn't swallowed waiting for a continuation that will never come.
-    pub fn flush(self: *Decoder) ?u21 {
+    pub fn flush(self: *Decoder) ?key_mod.Keystroke {
         if (self.state == .esc) {
             self.state = .ground;
-            return Key.esc;
+            return key_mod.Keystroke.key(.escape);
         }
         if (self.state == .utf8) { // input went idle mid-scalar
             self.state = .ground;
-            return replacement;
+            return key_mod.Keystroke.char(replacement);
         }
         return null;
     }
@@ -531,7 +509,7 @@ fn asciiKey(b: u8) ?Typed {
 /// The chord `ESC b` is: Alt plus the key `b` types. A printable ASCII byte maps through `asciiKey` (an
 /// upper-case letter or shifted symbol adds Shift); CR is Enter, HT Tab, DEL Backspace; the other C0 bytes
 /// `0x01..0x1A` are Ctrl+letter, so `ESC 0x03` is Ctrl+Alt+C. Null for anything else.
-fn altChord(b: u8) ?Decoder.Chord {
+fn altChord(b: u8) ?key_mod.Chord {
     var mods = key_mod.Mods{ .alt = true };
     const k: key_mod.Key = switch (b) {
         '\r' => .enter,
@@ -700,53 +678,43 @@ pub fn presentDiff(io: Io, front: *Surface, back: *Surface, force_full: *bool) v
 // swaps the baseline (using an in-memory Io).
 const std = @import("std");
 const testing = std.testing;
+const Ks = key_mod.Keystroke;
 
 test "Decoder: printable bytes pass through; arrows decode from ESC [ <final>" {
     var d = Decoder{};
-    try testing.expectEqual(@as(u21, 'x'), d.feed('x').key);
+    try testing.expectEqual(Ks.char('x'), d.feed('x').keystroke);
     // Up arrow: ESC [ A
     try testing.expect(d.feed(0x1b) == .pending);
     try testing.expect(d.feed('[') == .pending);
-    try testing.expectEqual(Key.up, d.feed('A').key);
+    try testing.expectEqual(Ks.key(.arrow_up), d.feed('A').keystroke);
     // Down / Right / Left
     _ = d.feed(0x1b);
     _ = d.feed('[');
-    try testing.expectEqual(Key.down, d.feed('B').key);
+    try testing.expectEqual(Ks.key(.arrow_down), d.feed('B').keystroke);
     _ = d.feed(0x1b);
     _ = d.feed('[');
-    try testing.expectEqual(Key.right, d.feed('C').key);
+    try testing.expectEqual(Ks.key(.arrow_right), d.feed('C').keystroke);
     _ = d.feed(0x1b);
     _ = d.feed('[');
-    try testing.expectEqual(Key.left, d.feed('D').key);
+    try testing.expectEqual(Ks.key(.arrow_left), d.feed('D').keystroke);
 }
 
-test "Decoder: the Menu key (CSI 29 ~) and Shift+F10 (CSI 21 ; 2 ~) are the context sentinel; plain F10 (CSI 21 ~) and other 21 ; n forms are not" {
+test "Decoder: the context keys" {
     var d = Decoder{};
-    const cases = [_]struct { seq: []const u8, want: ?u21 }{
-        .{ .seq = "\x1b[29~", .want = Key.context },
-        .{ .seq = "\x1b[21;2~", .want = Key.context },
-        .{ .seq = "\x1b[21~", .want = null },
-        .{ .seq = "\x1b[21;5~", .want = null },
-        .{ .seq = "\x1b[29;2~", .want = null },
-        .{ .seq = "\x1b[21;2;3~", .want = null },
-        .{ .seq = "\x1b[5;2~", .want = null },
-    };
-    for (cases) |c| {
-        var got: ?u21 = null;
-        for (c.seq) |b| switch (d.feed(b)) {
-            .key => |k| got = k,
-            else => {},
-        };
-        try testing.expectEqual(c.want, got);
-    }
-    // The Windows console's mapping yields sequences the decoder reads as the sentinel.
+    try testing.expectEqual(Ks.key(.context_menu), feedAll(&d, "\x1b[29~").keystroke);
+    const sf10 = feedAll(&d, "\x1b[21;2~").keystroke;
+    try testing.expectEqual(Ks.with(.f10, .{ .shift = true }), sf10);
+    try testing.expect(sf10.isContextRequest());
+    const f10 = feedAll(&d, "\x1b[21~").keystroke;
+    try testing.expectEqual(Ks.key(.f10), f10);
+    try testing.expect(!f10.isContextRequest());
+    // Other two-parameter forms are not context requests.
+    try testing.expect(!feedAll(&d, "\x1b[21;5~").keystroke.isContextRequest());
+    try testing.expect(feedAll(&d, "\x1b[21;2;3~") == .pending);
+    try testing.expect(feedAll(&d, "\x1b[7;2;3~") == .pending);
+    // The Windows console's mapping yields sequences the decoder reads as context requests.
     for ([_]?[]const u8{ winContextKeySeq(0x5D, 0), winContextKeySeq(0x79, 0x10) }) |seq| {
-        var got: ?u21 = null;
-        for (seq.?) |b| switch (d.feed(b)) {
-            .key => |k| got = k,
-            else => {},
-        };
-        try testing.expectEqual(@as(?u21, Key.context), got);
+        try testing.expect(feedAll(&d, seq.?).keystroke.isContextRequest());
     }
     try testing.expect(winContextKeySeq(0x79, 0) == null);
     try testing.expect(winContextKeySeq(0x41, 0x10) == null);
@@ -756,8 +724,7 @@ test "Decoder: ESC [ Z (Shift-Tab) decodes to back-tab" {
     var d = Decoder{};
     _ = d.feed(0x1b);
     try testing.expect(d.feed('[') == .pending);
-    try testing.expectEqual(Key.back_tab, d.feed('Z').key);
-    try testing.expectEqual(@as(u21, 0x19), Key.back_tab);
+    try testing.expectEqual(Ks.with(.tab, .{ .shift = true }), d.feed('Z').keystroke);
 }
 
 test "Decoder: ESC O <final> form, parameterized CSI, and a lone ESC via flush" {
@@ -765,17 +732,17 @@ test "Decoder: ESC O <final> form, parameterized CSI, and a lone ESC via flush" 
     // ESC O A (application-cursor-key mode) also decodes to Up.
     _ = d.feed(0x1b);
     try testing.expect(d.feed('O') == .pending);
-    try testing.expectEqual(Key.up, d.feed('A').key);
-    // A parameterized CSI (ESC [ 1 ; 5 A — Ctrl-Up) is a chord whose fallback is Up (the full table is below).
+    try testing.expectEqual(Ks.key(.arrow_up), d.feed('A').keystroke);
+    // A parameterized CSI (ESC [ 1 ; 5 A — Ctrl-Up) is a chord with Ctrl (the full table is below).
     _ = d.feed(0x1b);
     _ = d.feed('[');
     try testing.expect(d.feed('1') == .pending);
     try testing.expect(d.feed(';') == .pending);
     try testing.expect(d.feed('5') == .pending);
-    try testing.expectEqual(Key.up, d.feed('A').chord.fallback.?);
+    try testing.expectEqual(Ks.with(.arrow_up, .{ .ctrl = true }), d.feed('A').keystroke);
     // A lone ESC with no continuation resolves to Escape only on flush.
     try testing.expect(d.feed(0x1b) == .pending);
-    try testing.expectEqual(Key.esc, d.flush().?);
+    try testing.expectEqual(Ks.key(.escape), d.flush().?);
     try testing.expect(d.flush() == null); // idempotent once resolved
 }
 
@@ -785,19 +752,19 @@ test "Decoder: `~`-family decodes by parameter VALUE — PgUp/PgDn land; F5 (15~
     _ = d.feed(0x1b);
     _ = d.feed('[');
     try testing.expect(d.feed('5') == .pending);
-    try testing.expectEqual(Key.pgup, d.feed('~').key);
+    try testing.expectEqual(Ks.key(.page_up), d.feed('~').keystroke);
     // PgDn = ESC [ 6 ~.
     _ = d.feed(0x1b);
     _ = d.feed('[');
     _ = d.feed('6');
-    try testing.expectEqual(Key.pgdn, d.feed('~').key);
+    try testing.expectEqual(Ks.key(.page_down), d.feed('~').keystroke);
     // The trap this parse exists for: F5 = ESC [ 1 5 ~ — its LAST DIGIT is '5', but the parameter
     // VALUE is 15, so it must NOT decode as PgUp (a last-byte match would).
     _ = d.feed(0x1b);
     _ = d.feed('[');
     _ = d.feed('1');
     _ = d.feed('5');
-    try testing.expect(d.feed('~') == .pending); // unmodeled: consumed, yields nothing
+    try testing.expectEqual(Ks.key(.f5), d.feed('~').keystroke);
     // A modifier form (ESC [ 5 ; 5 ~, Ctrl-PgUp): the ';' invalidates the single-param value — a chord
     // (Ctrl+PgUp) rather than misread as a bare PgUp.
     _ = d.feed(0x1b);
@@ -805,9 +772,9 @@ test "Decoder: `~`-family decodes by parameter VALUE — PgUp/PgDn land; F5 (15~
     _ = d.feed('5');
     _ = d.feed(';');
     _ = d.feed('5');
-    try testing.expectEqual(Key.pgup, d.feed('~').chord.fallback.?);
+    try testing.expectEqual(Ks.with(.page_up, .{ .ctrl = true }), d.feed('~').keystroke);
     // And the decoder is back in ground: the next plain byte passes straight through.
-    try testing.expectEqual(@as(u21, 'x'), d.feed('x').key);
+    try testing.expectEqual(Ks.char('x'), d.feed('x').keystroke);
 }
 
 const Cap = struct {
@@ -865,28 +832,28 @@ test "present: first frame clears + emits the full delta; second frame emits onl
 test "Decoder: UTF-8 sequences assemble to one scalar; malformed input is U+FFFD and never wedges (01M8QEP4G)" {
     var d = Decoder{};
     try testing.expectEqual(Decoder.Result.pending, d.feed(0xC3));
-    try testing.expectEqual(Decoder.Result{ .key = 0xE9 }, d.feed(0xA9));
+    try testing.expectEqual(Decoder.Result{ .keystroke = Ks.char(0xE9) }, d.feed(0xA9));
     try testing.expectEqual(Decoder.Result.pending, d.feed(0xE3));
     try testing.expectEqual(Decoder.Result.pending, d.feed(0x81));
-    try testing.expectEqual(Decoder.Result{ .key = 0x3042 }, d.feed(0x82));
-    try testing.expectEqual(Decoder.Result{ .key = replacement }, d.feed(0xA9)); // lone continuation
-    try testing.expectEqual(Decoder.Result{ .key = 'x' }, d.feed('x')); // not wedged
+    try testing.expectEqual(Decoder.Result{ .keystroke = Ks.char(0x3042) }, d.feed(0x82));
+    try testing.expectEqual(Decoder.Result{ .keystroke = Ks.char(replacement) }, d.feed(0xA9)); // lone continuation
+    try testing.expectEqual(Decoder.Result{ .keystroke = Ks.char('x') }, d.feed('x')); // not wedged
     // Broken sequence: U+FFFD now, the breaking byte handed back for re-feeding.
     try testing.expectEqual(Decoder.Result.pending, d.feed(0xC3));
-    try testing.expectEqual(Decoder.Result{ .key = replacement }, d.feed('y'));
+    try testing.expectEqual(Decoder.Result{ .keystroke = Ks.char(replacement) }, d.feed('y'));
     try testing.expectEqual(@as(?u8, 'y'), d.takeRedo());
     try testing.expectEqual(@as(?u8, null), d.takeRedo());
     // Overlong (C0, E0 80 80), surrogate (ED A0 80), and a truncated scalar flushed on idle.
-    try testing.expectEqual(Decoder.Result{ .key = replacement }, d.feed(0xC0));
+    try testing.expectEqual(Decoder.Result{ .keystroke = Ks.char(replacement) }, d.feed(0xC0));
     _ = d.feed(0xE0);
     _ = d.feed(0x80);
-    try testing.expectEqual(Decoder.Result{ .key = replacement }, d.feed(0x80));
+    try testing.expectEqual(Decoder.Result{ .keystroke = Ks.char(replacement) }, d.feed(0x80));
     _ = d.feed(0xED);
     _ = d.feed(0xA0);
-    try testing.expectEqual(Decoder.Result{ .key = replacement }, d.feed(0x80));
+    try testing.expectEqual(Decoder.Result{ .keystroke = Ks.char(replacement) }, d.feed(0x80));
     _ = d.feed(0xF0);
-    try testing.expectEqual(@as(?u21, replacement), d.flush());
-    try testing.expectEqual(Decoder.Result{ .key = 'z' }, d.feed('z'));
+    try testing.expectEqual(@as(?Ks, Ks.char(replacement)), d.flush());
+    try testing.expectEqual(Decoder.Result{ .keystroke = Ks.char('z') }, d.feed('z'));
 }
 
 fn feedAll(d: *Decoder, bytes: []const u8) Decoder.Result {
@@ -939,23 +906,23 @@ test "Decoder (mouse): a malformed report yields no pointer and no key, and the 
         try testing.expect(d.state == .ground);
         try testing.expectEqual(@as(?u8, null), d.takeRedo());
     }
-    try testing.expectEqual(Decoder.Result{ .key = 'x' }, d.feed('x'));
+    try testing.expectEqual(Decoder.Result{ .keystroke = Ks.char('x') }, d.feed('x'));
     // A report cut off by ESC: dropped, the ESC handed back to be fed, then it opens the next sequence.
     _ = feedAll(&d, "\x1b[<6");
     try testing.expect(d.feed(0x1b) == .pending);
     try testing.expectEqual(@as(?u8, 0x1b), d.takeRedo());
-    try testing.expectEqual(Key.up, feedAll(&d, "\x1b[A").key);
+    try testing.expectEqual(Ks.key(.arrow_up), feedAll(&d, "\x1b[A").keystroke);
 }
 
 test "Decoder (mouse): lone Escape, Alt-key and arrows keep their meaning with mouse on; mouse off swallows a report whole" {
     var d = Decoder{ .mouse = true };
     try testing.expect(d.feed(0x1b) == .pending);
-    try testing.expectEqual(Key.esc, d.flush().?);
-    try testing.expectEqual(key_mod.Key.x, feedAll(&d, "\x1bx").chord.key); // Alt-x is a chord now (no Escape, no drop)
-    try testing.expectEqual(Key.up, feedAll(&d, "\x1b[A").key);
-    try testing.expectEqual(Key.pgup, feedAll(&d, "\x1b[5~").key);
-    try testing.expectEqual(Key.up, feedAll(&d, "\x1b[1;5A").chord.fallback.?);
-    try testing.expectEqual(Key.up, feedAll(&d, "\x1bOA").key);
+    try testing.expectEqual(Ks.key(.escape), d.flush().?);
+    try testing.expectEqual(key_mod.Key.x, feedAll(&d, "\x1bx").keystroke.chord.key); // Alt-x is a chord now (no Escape, no drop)
+    try testing.expectEqual(Ks.key(.arrow_up), feedAll(&d, "\x1b[A").keystroke);
+    try testing.expectEqual(Ks.key(.page_up), feedAll(&d, "\x1b[5~").keystroke);
+    try testing.expectEqual(Ks.with(.arrow_up, .{ .ctrl = true }), feedAll(&d, "\x1b[1;5A").keystroke);
+    try testing.expectEqual(Ks.key(.arrow_up), feedAll(&d, "\x1bOA").keystroke);
     // `<` after a parameter, or after SS3, is not a mouse report.
     try testing.expect(feedAll(&d, "\x1b[1<0;1;1M") == .pending);
     try testing.expect(feedAll(&d, "\x1bO<0;1;1M") == .pending);
@@ -963,13 +930,13 @@ test "Decoder (mouse): lone Escape, Alt-key and arrows keep their meaning with m
     var off = Decoder{};
     try testing.expect(feedAll(&off, "\x1b[<0;1;1M") == .pending);
     try testing.expect(off.state == .ground);
-    try testing.expectEqual(Decoder.Result{ .key = 'y' }, off.feed('y'));
+    try testing.expectEqual(Decoder.Result{ .keystroke = Ks.char('y') }, off.feed('y'));
 }
 
 test "Decoder: ESC ESC yields Escape and keeps the second ESC to open the next sequence (a report after an Escape is not typed as text)" {
     var d = Decoder{ .mouse = true };
     try testing.expect(d.feed(0x1b) == .pending);
-    try testing.expectEqual(Decoder.Result{ .key = Key.esc }, d.feed(0x1b));
+    try testing.expectEqual(Decoder.Result{ .keystroke = Ks.key(.escape) }, d.feed(0x1b));
     try testing.expectEqual(@as(?u8, 0x1b), d.takeRedo());
     // The kept ESC opens the report; it decodes whole instead of its tail arriving as keys.
     try testing.expect(d.feed(0x1b) == .pending);
@@ -978,9 +945,9 @@ test "Decoder: ESC ESC yields Escape and keeps the second ESC to open the next s
     try testing.expect(r == .pointer);
     // An Alt-combo consumes its second byte (no redo); a byte with no chord (a UTF-8 lead) is an Escape
     // that drops it.
-    try testing.expectEqual(key_mod.Key.x, feedAll(&d, "\x1bx").chord.key);
+    try testing.expectEqual(key_mod.Key.x, feedAll(&d, "\x1bx").keystroke.chord.key);
     try testing.expectEqual(@as(?u8, null), d.takeRedo());
-    try testing.expectEqual(Key.esc, feedAll(&d, "\x1b\xc3").key);
+    try testing.expectEqual(Ks.key(.escape), feedAll(&d, "\x1b\xc3").keystroke);
     try testing.expectEqual(@as(?u8, null), d.takeRedo());
 }
 
@@ -1032,11 +999,14 @@ test "winMouseReport: a coalesced record that changes several buttons reports ev
 const M = key_mod.Mods;
 
 /// Feed `bytes` and return the chord the last one completes (fails the test when it is not one).
-fn chordOf(bytes: []const u8) !Decoder.Chord {
+fn chordOf(bytes: []const u8) !key_mod.Chord {
     var d = Decoder{};
     const r = feedAll(&d, bytes);
     return switch (r) {
-        .chord => |c| c,
+        .keystroke => |k| switch (k) {
+            .chord => |c| c,
+            .text => error.NotAChord,
+        },
         else => error.NotAChord,
     };
 }
@@ -1044,7 +1014,6 @@ fn chordOf(bytes: []const u8) !Decoder.Chord {
 test "Decoder: every xterm modifier parameter 2..9 on each CSI arrow decodes to its Shift/Alt/Ctrl/Meta set" {
     const finals = "ABCD";
     const keys = [_]key_mod.Key{ .arrow_up, .arrow_down, .arrow_right, .arrow_left };
-    const fallbacks = [_]u21{ Key.up, Key.down, Key.right, Key.left };
     const want = [_]M{
         .{ .shift = true }, // 2
         .{ .alt = true }, // 3
@@ -1055,14 +1024,13 @@ test "Decoder: every xterm modifier parameter 2..9 on each CSI arrow decodes to 
         .{ .shift = true, .alt = true, .ctrl = true }, // 8
         .{ .meta = true }, // 9
     };
-    for (finals, keys, fallbacks) |fin, k, fb| {
+    for (finals, keys) |fin, k| {
         for (want, 2..) |m, param| {
             var buf: [16]u8 = undefined;
             const seq = try std.fmt.bufPrint(&buf, "\x1b[1;{d}{c}", .{ param, fin });
             const c = try chordOf(seq);
             try testing.expectEqual(k, c.key);
             try testing.expectEqual(m, c.mods);
-            try testing.expectEqual(@as(?u21, fb), c.fallback);
         }
     }
 }
@@ -1071,16 +1039,13 @@ test "Decoder: Home/End, PgUp/PgDn and the `~` keys carry their modifiers; F-key
     const c1 = try chordOf("\x1b[1;5H");
     try testing.expectEqual(key_mod.Key.home, c1.key);
     try testing.expectEqual(M{ .ctrl = true }, c1.mods);
-    try testing.expectEqual(@as(?u21, null), c1.fallback);
     try testing.expectEqual(key_mod.Key.end, (try chordOf("\x1b[1;2F")).key);
     const pu = try chordOf("\x1b[5;3~");
     try testing.expectEqual(key_mod.Key.page_up, pu.key);
     try testing.expectEqual(M{ .alt = true }, pu.mods);
-    try testing.expectEqual(@as(?u21, Key.pgup), pu.fallback);
     const pd = try chordOf("\x1b[6;4~");
     try testing.expectEqual(key_mod.Key.page_down, pd.key);
     try testing.expectEqual(M{ .shift = true, .alt = true }, pd.mods);
-    try testing.expectEqual(@as(?u21, Key.pgdn), pd.fallback);
     try testing.expectEqual(key_mod.Key.delete, (try chordOf("\x1b[3;5~")).key);
     try testing.expectEqual(key_mod.Key.insert, (try chordOf("\x1b[2;2~")).key);
     try testing.expectEqual(key_mod.Key.home, (try chordOf("\x1b[1;6~")).key);
@@ -1099,20 +1064,18 @@ test "Decoder: SS3 keys carry the modifier when the terminal sends it (`ESC O 5 
     const a = try chordOf("\x1bO5C");
     try testing.expectEqual(key_mod.Key.arrow_right, a.key);
     try testing.expectEqual(M{ .ctrl = true }, a.mods);
-    try testing.expectEqual(@as(?u21, Key.right), a.fallback);
     try testing.expectEqual(M{ .shift = true }, (try chordOf("\x1bO2P")).mods);
     try testing.expectEqual(key_mod.Key.f1, (try chordOf("\x1bO2P")).key);
     try testing.expectEqual(key_mod.Key.arrow_up, (try chordOf("\x1bO1;3A")).key);
     var d = Decoder{};
-    try testing.expectEqual(Key.up, feedAll(&d, "\x1bOA").key);
-    try testing.expect(feedAll(&d, "\x1bOP") == .pending); // plain F1: swallowed as ever
+    try testing.expectEqual(Ks.key(.arrow_up), feedAll(&d, "\x1bOA").keystroke);
+    try testing.expectEqual(Ks.key(.f1), feedAll(&d, "\x1bOP").keystroke);
 }
 
 test "Decoder: ESC + byte is Alt + that key; the lone-ESC and ESC ESC disambiguation is untouched" {
     const x = try chordOf("\x1bx");
     try testing.expectEqual(key_mod.Key.x, x.key);
     try testing.expectEqual(M{ .alt = true }, x.mods);
-    try testing.expectEqual(@as(?u21, null), x.fallback);
     try testing.expectEqual(M{ .alt = true, .shift = true }, (try chordOf("\x1bX")).mods);
     try testing.expectEqual(key_mod.Key.digit7, (try chordOf("\x1b7")).key);
     try testing.expectEqual(key_mod.Key.digit1, (try chordOf("\x1b!")).key);
@@ -1126,26 +1089,26 @@ test "Decoder: ESC + byte is Alt + that key; the lone-ESC and ESC ESC disambigua
     // A lone ESC still waits for idle and resolves to Escape; ESC ESC is Escape + a fresh ESC.
     var d = Decoder{};
     try testing.expect(d.feed(0x1b) == .pending);
-    try testing.expectEqual(Key.esc, d.flush().?);
+    try testing.expectEqual(Ks.key(.escape), d.flush().?);
     _ = d.feed(0x1b);
-    try testing.expectEqual(Decoder.Result{ .key = Key.esc }, d.feed(0x1b));
+    try testing.expectEqual(Decoder.Result{ .keystroke = Ks.key(.escape) }, d.feed(0x1b));
     try testing.expectEqual(@as(?u8, 0x1b), d.takeRedo());
 }
 
-test "Decoder: unmodified keys decode exactly as before; `;1` (no modifier) is not a chord" {
+test "Decoder: unmodified keys are chords with no modifiers; `;1` (no modifier) adds none" {
     var d = Decoder{};
-    try testing.expectEqual(Key.up, feedAll(&d, "\x1b[A").key);
-    try testing.expectEqual(Key.left, feedAll(&d, "\x1b[D").key);
-    try testing.expectEqual(Key.pgup, feedAll(&d, "\x1b[5~").key);
-    try testing.expectEqual(Key.pgdn, feedAll(&d, "\x1b[6~").key);
-    try testing.expectEqual(Key.back_tab, feedAll(&d, "\x1b[Z").key);
-    try testing.expectEqual(Key.context, feedAll(&d, "\x1b[29~").key);
-    try testing.expectEqual(Key.context, feedAll(&d, "\x1b[21;2~").key); // Shift+F10 stays the context key
-    try testing.expectEqual(Key.up, feedAll(&d, "\x1b[1;1A").key);
-    try testing.expect(feedAll(&d, "\x1b[H") == .pending);
-    try testing.expect(feedAll(&d, "\x1b[3~") == .pending);
-    try testing.expectEqual(@as(u21, 'a'), feedAll(&d, "a").key);
-    try testing.expectEqual(@as(u21, 0x03), feedAll(&d, "\x03").key);
+    try testing.expectEqual(Ks.key(.arrow_up), feedAll(&d, "\x1b[A").keystroke);
+    try testing.expectEqual(Ks.key(.arrow_left), feedAll(&d, "\x1b[D").keystroke);
+    try testing.expectEqual(Ks.key(.page_up), feedAll(&d, "\x1b[5~").keystroke);
+    try testing.expectEqual(Ks.key(.page_down), feedAll(&d, "\x1b[6~").keystroke);
+    try testing.expectEqual(Ks.with(.tab, .{ .shift = true }), feedAll(&d, "\x1b[Z").keystroke);
+    try testing.expectEqual(Ks.key(.context_menu), feedAll(&d, "\x1b[29~").keystroke);
+    try testing.expectEqual(Ks.with(.f10, .{ .shift = true }), feedAll(&d, "\x1b[21;2~").keystroke);
+    try testing.expectEqual(Ks.key(.arrow_up), feedAll(&d, "\x1b[1;1A").keystroke);
+    try testing.expectEqual(Ks.key(.home), feedAll(&d, "\x1b[H").keystroke);
+    try testing.expectEqual(Ks.key(.delete), feedAll(&d, "\x1b[3~").keystroke);
+    try testing.expectEqual(Ks.char('a'), feedAll(&d, "a").keystroke);
+    try testing.expectEqual(Ks.with(.c, .{ .ctrl = true }), feedAll(&d, "\x03").keystroke);
 }
 
 test "winKeySeq: console key records become the VT bytes the decoder reads as the same chord a POSIX terminal sends" {
@@ -1165,12 +1128,12 @@ test "winKeySeq: console key records become the VT bytes the decoder reads as th
     try testing.expectEqualStrings("\x1b[15;7~", winKeySeq(0x74, LCTRL | LALT, 0, &buf));
     try testing.expectEqualStrings("\x1b[1;5H", winKeySeq(0x24, LCTRL, 0, &buf));
     try testing.expectEqualStrings("\x1b[1;5P", winKeySeq(0x70, LCTRL, 0, &buf));
-    // Unmodified: arrows and PgUp/PgDn as the plain sequences; the keys the decoder does not model are none.
+    // Unmodified: every sequence key as its plain sequence; a plain letter is none (the caller reads uChar).
     try testing.expectEqualStrings("\x1b[A", winKeySeq(0x26, 0, 0, &buf));
     try testing.expectEqualStrings("\x1b[5~", winKeySeq(0x21, 0, 0, &buf));
     try testing.expectEqualStrings("\x1b[6~", winKeySeq(0x22, 0, 0, &buf));
-    try testing.expectEqual(@as(usize, 0), winKeySeq(0x24, 0, 0, &buf).len);
-    try testing.expectEqual(@as(usize, 0), winKeySeq(0x2E, 0, 0, &buf).len);
+    try testing.expectEqualStrings("\x1b[H", winKeySeq(0x24, 0, 0, &buf));
+    try testing.expectEqualStrings("\x1b[3~", winKeySeq(0x2E, 0, 0, &buf));
     try testing.expectEqual(@as(usize, 0), winKeySeq(0x41, 0, 'a', &buf).len); // a plain letter: the caller reads uChar
     // Alt + a character is ESC + the byte; AltGr (Right-Alt + Left-Ctrl) is not Alt.
     try testing.expectEqualStrings("\x1bx", winKeySeq(0x58, LALT, 'x', &buf));
@@ -1185,21 +1148,21 @@ test "winKeySeq: console key records become the VT bytes the decoder reads as th
     try testing.expectEqualStrings("\x1b[111;4u", winKeySeq(0x4F, LALT | SHIFT, 'O', &buf));
     // End to end: the decoder reads each as the same chord the POSIX bytes give.
     var d = Decoder{};
-    const ab = feedAll(&d, winKeySeq(0xDB, LALT, '[', &buf)).chord;
+    const ab = feedAll(&d, winKeySeq(0xDB, LALT, '[', &buf)).keystroke.chord;
     try testing.expectEqual(key_mod.Key.bracket_left, ab.key);
     try testing.expectEqual(M{ .alt = true }, ab.mods);
-    const ao = feedAll(&d, winKeySeq(0x4F, LALT | SHIFT, 'O', &buf)).chord;
+    const ao = feedAll(&d, winKeySeq(0x4F, LALT | SHIFT, 'O', &buf)).keystroke.chord;
     try testing.expectEqual(key_mod.Key.o, ao.key);
     try testing.expectEqual(M{ .shift = true, .alt = true }, ao.mods);
     // A POSIX terminal sending the same CSI-u forms decodes identically.
-    try testing.expectEqual(key_mod.Key.bracket_left, feedAll(&d, "\x1b[91;3u").chord.key);
-    try testing.expectEqual(M{ .shift = true, .alt = true }, feedAll(&d, "\x1b[111;4u").chord.mods);
-    try testing.expectEqual(M{ .shift = true, .alt = true }, feedAll(&d, "\x1b[79;4u").chord.mods);
+    try testing.expectEqual(key_mod.Key.bracket_left, feedAll(&d, "\x1b[91;3u").keystroke.chord.key);
+    try testing.expectEqual(M{ .shift = true, .alt = true }, feedAll(&d, "\x1b[111;4u").keystroke.chord.mods);
+    try testing.expectEqual(M{ .shift = true, .alt = true }, feedAll(&d, "\x1b[79;4u").keystroke.chord.mods);
     try testing.expect(feedAll(&d, "\x1b[91u") == .pending); // unmodified CSI-u: unmodeled, swallowed
-    const r = feedAll(&d, winKeySeq(0x27, LCTRL | SHIFT, 0, &buf)).chord;
+    const r = feedAll(&d, winKeySeq(0x27, LCTRL | SHIFT, 0, &buf)).keystroke.chord;
     try testing.expectEqual(key_mod.Key.arrow_right, r.key);
     try testing.expectEqual(M{ .shift = true, .ctrl = true }, r.mods);
-    const al = feedAll(&d, winKeySeq(0x58, LALT, 'x', &buf)).chord;
+    const al = feedAll(&d, winKeySeq(0x58, LALT, 'x', &buf)).keystroke.chord;
     try testing.expectEqual(key_mod.Key.x, al.key);
     try testing.expectEqual(M{ .alt = true }, al.mods);
     // Every modifier set on every sequence key survives the round trip with the modifier it was sent with.
@@ -1213,9 +1176,65 @@ test "winKeySeq: console key records become the VT bytes the decoder reads as th
     for (vks) |e| {
         for (1..8) |bits| {
             const st: u32 = (if (bits & 1 != 0) SHIFT else 0) | (if (bits & 2 != 0) LALT else 0) | (if (bits & 4 != 0) LCTRL else 0);
-            const c = feedAll(&d, winKeySeq(e.vk, st, 0, &buf)).chord;
+            const c = feedAll(&d, winKeySeq(e.vk, st, 0, &buf)).keystroke.chord;
             try testing.expectEqual(e.key, c.key);
             try testing.expectEqual(M{ .shift = bits & 1 != 0, .alt = bits & 2 != 0, .ctrl = bits & 4 != 0 }, c.mods);
         }
+    }
+}
+
+test "Decoder: unmodified named keys" {
+    const cases = [_]struct { seq: []const u8, key: key_mod.Key }{
+        .{ .seq = "\x1b[H", .key = .home },
+        .{ .seq = "\x1b[F", .key = .end },
+        .{ .seq = "\x1b[1~", .key = .home },
+        .{ .seq = "\x1b[4~", .key = .end },
+        .{ .seq = "\x1b[2~", .key = .insert },
+        .{ .seq = "\x1b[3~", .key = .delete },
+        .{ .seq = "\x1bOP", .key = .f1 },
+        .{ .seq = "\x1b[15~", .key = .f5 },
+        .{ .seq = "\x1b[24~", .key = .f12 },
+    };
+    for (cases) |c| {
+        var d = Decoder{};
+        try testing.expectEqual(Ks.key(c.key), feedAll(&d, c.seq).keystroke);
+    }
+}
+
+test "Decoder: C0 bytes are chords, never text" {
+    const cases = [_]struct { b: u8, ks: Ks }{
+        .{ .b = '\r', .ks = Ks.key(.enter) },
+        .{ .b = '\n', .ks = Ks.key(.enter) },
+        .{ .b = '\t', .ks = Ks.key(.tab) },
+        .{ .b = 0x7f, .ks = Ks.key(.backspace) },
+        .{ .b = 0x08, .ks = Ks.key(.backspace) },
+        .{ .b = 0x03, .ks = Ks.with(.c, .{ .ctrl = true }) },
+        .{ .b = 0x19, .ks = Ks.with(.y, .{ .ctrl = true }) }, // not a tab
+        .{ .b = 0x00, .ks = Ks.with(.space, .{ .ctrl = true }) },
+    };
+    for (cases) |c| {
+        var d = Decoder{};
+        try testing.expectEqual(Ks{ .chord = c.ks.chord }, d.feed(c.b).keystroke);
+    }
+}
+
+test "Decoder: a PUA scalar is text; a C1 scalar is dropped" {
+    var d = Decoder{};
+    try testing.expectEqual(@as(u21, 0xF002), feedAll(&d, "\xEF\x80\x82").keystroke.text);
+    try testing.expect(feedAll(&d, "\xC2\x85") == .pending);
+    try testing.expectEqual(Ks.char('x'), d.feed('x').keystroke); // not wedged
+}
+
+test "winKeySeq + Decoder round trip: unmodified sequence keys" {
+    const cases = [_]struct { vk: u16, key: key_mod.Key }{
+        .{ .vk = 0x24, .key = .home },   .{ .vk = 0x23, .key = .end },
+        .{ .vk = 0x2D, .key = .insert }, .{ .vk = 0x2E, .key = .delete },
+        .{ .vk = 0x70, .key = .f1 },     .{ .vk = 0x74, .key = .f5 },
+        .{ .vk = 0x7B, .key = .f12 },
+    };
+    var buf: [win_key_seq_max]u8 = undefined;
+    for (cases) |c| {
+        var d = Decoder{};
+        try testing.expectEqual(Ks.key(c.key), feedAll(&d, winKeySeq(c.vk, 0, 0, &buf)).keystroke);
     }
 }
