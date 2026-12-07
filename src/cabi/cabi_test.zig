@@ -6422,3 +6422,58 @@ test "prism_tree_take_composition_cancel: preedit, internal focus move, layout -
     try testing.expectEqualStrings("abに", out_ptr.?[0..out_len]);
     try testing.expectEqual(@as(u8, 0), cabi.prism_tree_take_composition_cancel(null));
 }
+
+// ═══════════════════════════════════════════════════════════════════════════════════════════════════
+// ── 01M970B9J: typed hooks and setters read back, not just registered ────────────────────────────
+// ═══════════════════════════════════════════════════════════════════════════════════════════════════
+
+var g_cp_hits: u32 = 0;
+var g_cp_last: u8 = 255;
+fn cpChangeCb(_: ?*PrismControl, v: u8, _: ?*anyopaque) callconv(.c) void {
+    g_cp_hits += 1;
+    g_cp_last = v;
+}
+
+test "ColorPicker on_change fires through prism_tree_key with the colour's own wire ordinal" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const cp = generated.prism_colorpicker_new(t, @backingInt(prism.Color.red)).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_colorpicker_on_change(cp, cpChangeCb));
+    var items = [_]?*PrismControl{cp};
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 1));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, cp, 30, 3));
+    g_cp_hits = 0;
+    g_cp_last = 255;
+    var consumed: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.arrow_right)), &consumed));
+    try testing.expectEqual(@as(u8, 1), consumed);
+    try testing.expectEqual(@as(u32, 1), g_cp_hits);
+    try testing.expectEqual(@backingInt(prism.Color.green), g_cp_last); // red -> green
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.arrow_left)), &consumed));
+    try testing.expectEqual(@backingInt(prism.Color.red), g_cp_last);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.end)), &consumed));
+    try testing.expectEqual(@backingInt(prism.Color.white), g_cp_last);
+    try testing.expectEqual(@as(u32, 3), g_cp_hits);
+    // Enter selects nothing new: the picker does not take it, and no hook fires
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.enter)), &consumed));
+    try testing.expectEqual(@as(u8, 0), consumed);
+    try testing.expectEqual(@as(u32, 3), g_cp_hits);
+}
+
+test "TimePicker set_hour and set_minute each change only their own half of the rendered time" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const tp = generated.prism_timepicker_new(t, 1, 2).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, tp, 24, 3));
+    try testing.expect(try ts.rowsContain(t, 3, "01:02"));
+    try testing.expectEqual(PRISM_OK, generated.prism_timepicker_set_hour(tp, 17));
+    var painted: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted);
+    try testing.expect(try ts.rowsContain(t, 3, "17:02")); // the minute is untouched
+    try testing.expectEqual(PRISM_OK, generated.prism_timepicker_set_minute(tp, 45));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expect(try ts.rowsContain(t, 3, "17:45")); // and the hour
+}
