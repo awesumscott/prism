@@ -74,6 +74,18 @@ pub const Wide = struct {
         return .{ .z = dst[0..n :0], .heap = heap };
     }
 
+    /// `init`, but invalid UTF-8 is the empty caption (as `toWideOrEmpty`), so only an allocation failure is an error. For a window's
+    /// own text: a label the model got wrong is not a reason to abandon the whole realize.
+    pub fn initOrEmpty(stack: []u16, s: []const u8, gpa: std.mem.Allocator) error{OutOfMemory}!Wide {
+        return init(stack, s, gpa) catch |err| switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.InvalidUtf8 => {
+                stack[0] = 0;
+                return .{ .z = stack[0..0 :0] };
+            },
+        };
+    }
+
     pub fn deinit(self: Wide, gpa: std.mem.Allocator) void {
         if (self.heap) |h| gpa.free(h);
     }
@@ -142,4 +154,18 @@ test "Wide: fits on the stack, else allocates the whole text (no truncation)" {
     const e = try Wide.init(&exact, "abc", testing.allocator);
     defer e.deinit(testing.allocator);
     try testing.expect(e.heap != null);
+}
+
+test "Wide.initOrEmpty: invalid UTF-8 is an empty caption, valid text and a long text round-trip" {
+    var stack: [8]u16 = undefined;
+    const bad = try Wide.initOrEmpty(&stack, "a\xff", testing.allocator);
+    defer bad.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 0), bad.z.len);
+    try testing.expectEqual(@as(u16, 0), bad.z[0]);
+    const ok = try Wide.initOrEmpty(&stack, "ok", testing.allocator);
+    defer ok.deinit(testing.allocator);
+    try testing.expectEqualSlices(u16, &.{ 'o', 'k' }, ok.z);
+    const long = try Wide.initOrEmpty(&stack, "0123456789", testing.allocator); // does not fit the stack buffer
+    defer long.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 10), long.z.len);
 }

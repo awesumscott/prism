@@ -254,3 +254,10 @@ test "nativeControlH / nativeIndicatorH: cell context (layout.cell) is unchanged
     try testing.expectEqual(@as(u16, 0), cell.nativeControlH(0));
     try testing.expectEqual(@as(u16, 0), cell.nativeIndicatorH(0));
 }
+
+test "sashGripPx: a bevel stroke each side, never under 4 px, saturating" {
+    try std.testing.expectEqual(@as(u16, 4), sashGripPx(0));
+    try std.testing.expectEqual(@as(u16, 4), sashGripPx(2));
+    try std.testing.expectEqual(@as(u16, 6), sashGripPx(3));
+    try std.testing.expectEqual(@as(u16, std.math.maxInt(u16)), sashGripPx(std.math.maxInt(u16)));
+}

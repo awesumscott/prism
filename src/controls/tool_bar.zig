@@ -27,8 +27,8 @@ const Color = core.Color;
 const Theme = core.Theme;
 const StackPanel = @import("panels/stack_panel.zig").StackPanel;
 
-/// Cap on the button labels a native backend reads off `widget().items`. Toolbar buttons beyond this
-/// are realized as owner-draw children (the standard cell fallback) by the win32 backend.
+/// Cap on the button labels a native backend reads off `widget().items`. Children past this have no label, so the win32 backend
+/// realizes no button for them (they are truncated, not drawn another way); they still lay out and render in the cell projection.
 pub const MAX_TB_BUTTONS = 32;
 
 pub const ToolBar = struct {

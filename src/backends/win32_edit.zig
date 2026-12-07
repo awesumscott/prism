@@ -31,6 +31,30 @@ pub fn applyEnChange(echo_active: bool, ctl: *prism.Control, native: []const u8)
     return hook(ctl, native);
 }
 
+/// A NumericUpDown's buddy EDIT text (what the user typed) as a value, or null when it is not one to take: not a number, not
+/// finite, or outside `[min, max]`. Null means "ignore, the user is mid-typing" (a "4" under a minimum of 10 is the first key of
+/// "42"): taking it clamped would push "10" back into the field and fight the next keystroke.
+pub fn nudValueFromText(text: []const u8, min: f32, max: f32) ?f32 {
+    const v = parseNumber(text) orelse return null;
+    if (v < min or v > max) return null;
+    return v;
+}
+
+/// Does the sync push of the model's `value` into the buddy EDIT have anything to do? Not when the EDIT already shows that very
+/// number: re-setting its text would move the caret in the middle of typing.
+pub fn nudNeedsPush(native: []const u8, value: f32) bool {
+    const shown = parseNumber(native) orelse return true;
+    return shown != value;
+}
+
+fn parseNumber(text: []const u8) ?f32 {
+    const t = std.mem.trim(u8, text, " \t\r\n");
+    if (t.len == 0) return null;
+    const v = std.fmt.parseFloat(f32, t) catch return null;
+    if (!std.math.isFinite(v)) return null;
+    return v;
+}
+
 /// The mask glyph the OS draws for a created-ES_PASSWORD EDIT in this process, from the `EM_GETPASSWORDCHAR` reply of a
 /// probe EDIT (0 if the probe could not be made): v6 comctl32 (manifest) draws U+25CF, v5 draws '*', so it is read, not
 /// assumed. '*' is only the last-resort fallback for a failed probe.
@@ -216,4 +240,25 @@ test "Narrow: text longer than any fixed buffer is read whole" {
 test "Narrow: a lone surrogate is an error, not a crash" {
     var stack: [16]u8 = undefined;
     try testing.expectError(error.InvalidUtf16, Narrow.init(&stack, &.{0xD800}, testing.allocator));
+}
+
+test "nudValueFromText: a number in range is taken, anything else is left to the user" {
+    try testing.expectEqual(@as(?f32, 42), nudValueFromText("42", 0, 100));
+    try testing.expectEqual(@as(?f32, -3), nudValueFromText(" -3 ", -10, 10));
+    try testing.expectEqual(@as(?f32, 1.5), nudValueFromText("1.5", 0, 10));
+    try testing.expectEqual(@as(?f32, null), nudValueFromText("", 0, 100)); // cleared to retype
+    try testing.expectEqual(@as(?f32, null), nudValueFromText("-", -10, 10)); // a sign alone
+    try testing.expectEqual(@as(?f32, null), nudValueFromText("4a", 0, 100));
+    try testing.expectEqual(@as(?f32, null), nudValueFromText("nan", 0, 100));
+    try testing.expectEqual(@as(?f32, null), nudValueFromText("inf", 0, 100));
+    try testing.expectEqual(@as(?f32, null), nudValueFromText("4", 10, 100)); // below the minimum: the first key of "42"
+    try testing.expectEqual(@as(?f32, null), nudValueFromText("101", 0, 100));
+}
+
+test "nudNeedsPush: the EDIT already showing the model's number is left alone, the caret with it" {
+    try testing.expect(!nudNeedsPush("42", 42));
+    try testing.expect(!nudNeedsPush(" 42", 42));
+    try testing.expect(nudNeedsPush("41", 42)); // the model moved on (or the arrows stepped it)
+    try testing.expect(nudNeedsPush("", 42));
+    try testing.expect(nudNeedsPush("x", 42));
 }
