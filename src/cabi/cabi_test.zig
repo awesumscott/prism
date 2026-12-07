@@ -908,7 +908,10 @@ test "cabi: prism_control_rect reports the laid-out rect" {
     var w: u16 = 0;
     var h: u16 = 0;
     try testing.expectEqual(PRISM_OK, cabi.prism_control_rect(tb, &x, &y, &w, &h));
-    try testing.expect(w > 0 and h > 0);
+    try testing.expectEqual(@as(u16, 0), x);
+    try testing.expectEqual(@as(u16, 0), y);
+    try testing.expectEqual(@as(u16, 10), w);
+    try testing.expectEqual(@as(u16, 1), h);
 }
 
 test "cabi: prism_textblock_set_fg / prism_border_set_fg accept a valid Color, reject a garbage one" {
@@ -1461,7 +1464,7 @@ test "cabi: console set_prompt + on_submit fires with the typed input line, then
     try testing.expectEqualStrings("hi", g_console_submit_buf[0..g_console_submit_len]);
 }
 
-test "cabi: console scroll_up/scroll_down return PRISM_OK and don't crash" {
+test "cabi: console scroll_up/scroll_down move the scrollback offset" {
     var tree = ts.tree();
     defer tree.deinit();
     const t = ts.treePtr(&tree);
@@ -1471,8 +1474,14 @@ test "cabi: console scroll_up/scroll_down return PRISM_OK and don't crash" {
         const s = std.mem.print(&buf, "L{d}", .{i}) catch unreachable;
         try testing.expectEqual(PRISM_OK, generated.prism_console_appendline(con, s.ptr, s.len));
     }
+    const cb = cabi.nodeOf(con).?.bodyOf(.console).?;
+    try testing.expectEqual(@as(usize, 0), cb.scroll_up);
     try testing.expectEqual(PRISM_OK, generated.prism_console_scroll_up(con, 2));
+    try testing.expectEqual(@as(usize, 2), cb.scroll_up);
     try testing.expectEqual(PRISM_OK, generated.prism_console_scroll_down(con, 1));
+    try testing.expectEqual(@as(usize, 1), cb.scroll_up);
+    try testing.expectEqual(PRISM_OK, generated.prism_console_scroll_up(con, 99)); // clamped to the oldest line
+    try testing.expectEqual(@as(usize, 4), cb.scroll_up);
 }
 
 test "cabi: console wrong-kind handle returns PRISM_ERR_KIND on every typed export" {
@@ -1820,6 +1829,9 @@ test "cabi: remotepane reconstructs a projection captured via prism_tree_semanti
     var out_trunc: u8 = 0;
     try testing.expectEqual(PRISM_OK, generated.prism_remotepane_is_truncated(pane, &out_trunc));
     try testing.expectEqual(@as(u8, 0), out_trunc);
+    // the reconstructed projection is what the pane draws: the captured button's label
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, pane, 20, 3));
+    try testing.expect(try ts.rowsContain(t, 3, "OK"));
 }
 
 test "cabi: remotepane wrong-kind handle returns PRISM_ERR_KIND" {
@@ -1855,14 +1867,27 @@ test "cabi: scrollviewer clips its child to the viewport; set_scroll reveals con
     try testing.expect(!try ts.rowsContain(t, 2, "L0")); // scrolled past
 }
 
-test "cabi: scrollviewer set_show_scrollbar/ensure_visible don't crash; wrong-kind is PRISM_ERR_KIND" {
+test "cabi: scrollviewer set_show_scrollbar sets the flag, ensure_visible scrolls the row into view; wrong-kind is PRISM_ERR_KIND" {
     var tree = ts.tree();
     defer tree.deinit();
     const t = ts.treePtr(&tree);
-    const child = generated.prism_textblock_new(t, "x", 1).?;
-    const sv = generated.prism_scrollviewer_new(t, child).?;
+    const t0 = generated.prism_textblock_new(t, "L0", 2).?;
+    const t1 = generated.prism_textblock_new(t, "L1", 2).?;
+    const t2 = generated.prism_textblock_new(t, "L2", 2).?;
+    const t3 = generated.prism_textblock_new(t, "L3", 2).?;
+    const kids = [_]?*PrismControl{ t0, t1, t2, t3 };
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 4).?;
+    const sv = generated.prism_scrollviewer_new(t, panel).?;
+    const svb = cabi.nodeOf(sv).?.bodyOf(.scrollviewer).?;
+    try testing.expect(!svb.show_scrollbar);
     try testing.expectEqual(PRISM_OK, generated.prism_scrollviewer_set_show_scrollbar(sv, 1));
-    try testing.expectEqual(PRISM_OK, generated.prism_scrollviewer_ensure_visible(sv, 3, 1));
+    try testing.expect(svb.show_scrollbar);
+    try testing.expectEqual(PRISM_OK, generated.prism_scrollviewer_set_show_scrollbar(sv, 0));
+    try testing.expect(!svb.show_scrollbar);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, sv, 10, 2)); // a 2-row viewport over 4 rows
+    try testing.expectEqual(@as(u16, 0), svb.scroll_y);
+    try testing.expectEqual(PRISM_OK, generated.prism_scrollviewer_ensure_visible(sv, 3, 1)); // row 3, one tall
+    try testing.expectEqual(@as(u16, 2), svb.scroll_y); // the smallest scroll that shows it: rows 2..3
     const other = generated.prism_avatar_new(t, "Z", 1).?;
     try testing.expectEqual(PRISM_ERR_KIND, generated.prism_scrollviewer_set_scroll(other, 0, 0));
     try testing.expectEqual(PRISM_ERR_KIND, generated.prism_scrollviewer_ensure_visible(other, 0, 0));
@@ -2358,7 +2383,10 @@ test "TreeView: prism_treeview_key drives real expand/collapse + cursor nav thro
     try testing.expectEqual(@as(u8, 1), consumed);
     try testing.expectEqual(PRISM_OK, generated.prism_treeview_row_count(h, &count));
     try testing.expectEqual(@as(u32, 2), count); // "one" + "kid"
+    const tv = cabi.nodeOf(h).?.bodyOf(.treeview).?;
+    try testing.expectEqual(@as(usize, 0), tv.cursor);
     try testing.expectEqual(PRISM_OK, generated.prism_treeview_set_cursor(h, 1));
+    try testing.expectEqual(@as(usize, 1), tv.cursor);
 }
 
 test "TreeView: an empty forest is a valid, zero-row control" {
@@ -2449,11 +2477,28 @@ test "TableView: ctor from a flat cell array, row cursor, header-click sort, key
     const cells = [_][]const u8{ "b", "2", "a", "1" }; // 2 rows x 2 cols, row-major
     const sa = ts.strArray(&cells);
     const h = generated.prism_tableview_new(t, &cols, cols.len, &sa.ptrs, &sa.lens, cells.len, 2, null, 0).?;
+    const tv = cabi.nodeOf(h).?.bodyOf(.tableview).?;
     try testing.expectEqual(PRISM_OK, generated.prism_tableview_set_row_cursor(h, 1));
+    try testing.expectEqual(@as(usize, 1), tv.row_cursor.index());
     try testing.expectEqual(PRISM_OK, generated.prism_tableview_click_header(h, 0)); // sort by Name asc
+    try testing.expectEqual(@as(?usize, 0), tv.sort_col);
+    try testing.expect(tv.sort_asc);
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 30, 10));
+    // sorted: the data row "a/1" is shown above "b/2" (row 0 is the header)
+    var r1: [64]u8 = undefined;
+    var r2: [64]u8 = undefined;
+    const r1len = readRow(t, 1, &r1);
+    const r2len = readRow(t, 2, &r2);
+    try testing.expect(std.mem.startsWith(u8, std.mem.trim(u8, r1[0..r1len], " "), "a"));
+    try testing.expect(std.mem.startsWith(u8, std.mem.trim(u8, r2[0..r2len], " "), "b"));
+    // key nav moves the DISPLAY cursor and reports it consumed
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_set_row_cursor(h, 0));
     var consumed: u8 = 0;
     try testing.expectEqual(PRISM_OK, generated.prism_tableview_key(h, kw(Keystroke.key(.arrow_down)), &consumed)); // Down
+    try testing.expectEqual(@as(u8, 1), consumed);
+    try testing.expectEqual(@as(usize, 1), tv.row_cursor.index());
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_key(h, kw(Keystroke.key(.arrow_up)), &consumed));
+    try testing.expectEqual(@as(usize, 0), tv.row_cursor.index());
 }
 
 test "TableView: cells_n must equal rows_n * cols_n" {
@@ -3679,7 +3724,8 @@ test "Repl.on_complete: the suffix seam reuses prism_eval_fn's out-buffer conven
     _ = repl_node.control().keystroke(Keystroke.key(.enter)); // submit -> on_eval (a SEPARATE hook)
     var count: u32 = 0;
     try testing.expectEqual(PRISM_OK, generated.prism_repl_line_count(h, &count));
-    try testing.expect(count >= 1);
+    try testing.expectEqual(@as(u32, 2), count);
+    try testing.expectEqualStrings("EVAL", repl_node.body.repl.console.lineSlice(1).?); // on_eval ran, not on_complete's "llo"
 }
 
 // ── smaller class-C omissions (01M1SZMYSK) ─────────────────────────────────────────────────────────
@@ -3703,17 +3749,6 @@ test "CompletionPopup.on_accept fires via the ctx-first trampoline" {
     // Drive the popup's own accept() directly (Zig-side) -- it calls on_accept(ctx, chosen).
     cabi.nodeOf(h).?.body.completionpopup.accept();
     try testing.expectEqualStrings("alpha", got_buf[0..5]);
-}
-
-test "StatusBar.initWidths — a second ctor variant with explicit per-pane widths" {
-    var tree = ts.tree();
-    defer tree.deinit();
-    const t = ts.treePtr(&tree);
-    const panes = [_][]const u8{ "A", "B" };
-    const sa = ts.strArray(&panes);
-    const widths = [_]u16{5};
-    const h = cabi.prism_statusbar_new_widths(t, &sa.ptrs, &sa.lens, panes.len, &widths, widths.len).?;
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 20, 1));
 }
 
 test "StatusBar.initWidths — widths are layout units; PRISM_PANE_FIT (0xFFFF) sizes a pane to its text" {
@@ -3786,9 +3821,11 @@ test "Repl.on_eval — the out-buffer convention round-trips a real result" {
     const repl_node = cabi.nodeOf(h).?;
     _ = repl_node.control().keystroke(Keystroke.char('x'));
     _ = repl_node.control().keystroke(Keystroke.key(.enter)); // submit -> invokes on_eval -> appends "42"
+    // exactly the echoed input line and the callback's one result line, in that order
     var count: u32 = 0;
     try testing.expectEqual(PRISM_OK, generated.prism_repl_line_count(h, &count));
-    try testing.expect(count >= 1);
+    try testing.expectEqual(@as(u32, 2), count);
+    try testing.expectEqualStrings("42", repl_node.body.repl.console.lineSlice(1).?);
 }
 
 // ── OverlayLayer C surface (01M1TT62Z) ─────────────────────────────────────────────────────────────
