@@ -170,10 +170,24 @@ test "tier glyphs: ProgressBar draws #/- on ascii7 and RadioButton draws (*) on 
     try testing.expectEqualStrings("*", s2.at(1, 0).glyph());
 }
 
-test "tier glyphs: NumericUpDown measures the strings it draws (cp437 ▲▼ are one cell each)" {
-    const r = glyphs.force(.cp437);
-    defer r.restore();
-    var nud = try NumericUpDown.initRange(0, 10, 1, 3);
-    const d = nud.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell);
-    try testing.expectEqual(@as(u16, 2 + 1 + 2), d.w); // widest value "10" + " " + ▲▼
+test "tier glyphs: NumericUpDown measures the strings it draws, not a fixed stand-in (a byte-counting width)" {
+    // In the cell context every spin glyph is one column, so a measure of the ascii "^v" cannot be told from one of
+    // the tier's own ▲▼. This context counts bytes: ▲ and ▼ are 3 bytes each, "^" and "v" are 1.
+    const bytes = struct {
+        fn width(_: ?*const anyopaque, str: []const u8) u16 {
+            return @intCast(str.len);
+        }
+    };
+    const ctx = core.LayoutContext{ .textWidthFn = bytes.width };
+    for ([_]struct { tier: glyphs.Tier, w: u16 }{
+        .{ .tier = .cp437, .w = 2 + 1 + 3 + 3 }, // widest value "10" + " " + ▲▼
+        .{ .tier = .unicode, .w = 2 + 1 + 3 + 3 },
+        .{ .tier = .ascii7, .w = 2 + 1 + 1 + 1 },
+    }) |cs| {
+        const r = glyphs.force(cs.tier);
+        defer r.restore();
+        var nud = try NumericUpDown.initRange(0, 10, 1, 3);
+        const d = nud.control.measure(.{ .w = 40, .h = 1 }, ctx);
+        try testing.expectEqual(cs.w, d.w);
+    }
 }
