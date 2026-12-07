@@ -138,7 +138,7 @@ called `runApp`.**
    nothing here prevents and nothing here designs.
 
 10. **Two vocabularies, one adapter.** prism's `Key`, `Mods` and pointer types stay prism's; wgz's stay wgz's.
-    `desktop_wgz.zig` maps wgz's `Key` to prism's by tag name at comptime, with a comptime check and a test that every prism key
+    the `wgz_key_map` module (`backends/wgz_key_map.zig`, created once per configuration in `build.zig` over that configuration's `prism` and `wgz_input`, and imported by name by `desktop_wgz.zig` and `win32_keys.zig`) maps wgz's `Key` to prism's by tag name at comptime, with a comptime check and a test that every prism key
     has a source (a prism key wgz lacked would have to be named; none is), so neither table can drift from the other unnoticed and no third list exists. `Key` gains
     `context_menu` (appended). The library cannot import wgz (the purity rule, wasm, Enix), and both ordinal
     orders are other ABIs' contracts, so a shared enum would have to be a third package every prism build

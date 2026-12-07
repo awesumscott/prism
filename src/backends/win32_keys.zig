@@ -16,21 +16,14 @@ const Key = prism.Key;
 const KeyEdge = prism.KeyEdge;
 
 /// The scancode decoder is wgz's (`wgz_input`: set-1 table, the lParam fields, the fake Shift, repeat); prism keeps only the
-/// map from wgz's `Key` to its own, by tag name (both use the DOM `code` names), as `desktop_wgz.zig` does for the desktop host.
+/// map from wgz's `Key` to its own, the `wgz_key_map` module `desktop_wgz.zig` shares.
 const input = @import("wgz_input");
-
-/// Every wgz key's prism key by tag name, or null when prism has none (`unidentified`, Pause, PrintScreen, the lock keys, the JIS keys).
-const key_table = blk: {
-    const names = @typeInfo(input.Key).@"enum".field_names;
-    var t: [names.len]?Key = undefined;
-    for (names, 0..) |n, i| t[i] = if (@hasField(Key, n)) @field(Key, n) else null;
-    break :blk t;
-};
+const key_map = @import("wgz_key_map");
 
 /// The physical key at a scancode and its extended (`E0`) flag, or null for one `prism.Key` does not name (including the
 /// fake `E0 2A` / `E0 36` shifts the OS wraps around Shift+navigation, which wgz's table leaves unidentified).
 pub fn keyFromScancode(scan: u8, extended: bool) ?Key {
-    return key_table[@backingInt(input.keyFromScan(scan, extended))];
+    return key_map.key(input.keyFromScan(scan, extended));
 }
 
 /// What a WM_KEYDOWN/WM_KEYUP became.

@@ -33,6 +33,7 @@ const Surface = core.Surface;
 const Color = core.Color;
 const Theme = core.Theme;
 const glyphs = core.glyphs;
+const text_unicode = @import("../text/unicode.zig");
 
 // Unicode circled digits ①–⑨ (U+2460–U+2468), encoded as UTF-8.
 // For steps 1–9 in unicode tier; ascii7/cp437 fall back to "(N)".
@@ -185,6 +186,40 @@ pub const Stepper = struct {
         return .{ .w = w, .h = @min(ctx.line_height, avail.h) };
     }
 
+    /// Cells step `i` takes with the connector before it (` ─ `), when `cur` is the current step.
+    fn cellSlot(i: usize, cur: usize) u32 {
+        var buf: [32]u8 = undefined;
+        return @as(u32, text_unicode.displayWidth(stepText(i, cur, &buf))) + 2 + text_unicode.displayWidth(connector());
+    }
+
+    /// The first step the cell render draws in a rect `width` cells wide: 0 when the whole strip fits, else a
+    /// window that holds the current step with about half the rect after it (less at the end of the strip, where the
+    /// rest goes before it). Bounded by `width`, whatever the step count.
+    fn cellFirst(self: *const Stepper, cur: usize, width: u16) usize {
+        const n = self.idx.count;
+        var buf: [32]u8 = undefined;
+        const cur_w: u32 = text_unicode.displayWidth(stepText(cur, cur, &buf));
+        const room: u32 = @as(u32, width) -| cur_w;
+        var after: u32 = 0;
+        var j = cur + 1;
+        while (j < n) : (j += 1) {
+            const w = cellSlot(j, cur);
+            if (after + w > room / 2) break;
+            after += w;
+        }
+        // If the strip ends inside the window, the leftover goes before the current step.
+        const left = room -| (if (j >= n) after else room / 2);
+        var first = cur;
+        var used: u32 = 0;
+        while (first > 0) {
+            const w = cellSlot(first - 1, cur);
+            if (used + w > left) break;
+            used += w;
+            first -= 1;
+        }
+        return first;
+    }
+
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const Stepper = @fieldParentPtr("control", c);
         const r = c.rect;
@@ -198,7 +233,9 @@ pub const Stepper = struct {
 
         var x = r.x;
         var glyph_buf: [32]u8 = undefined;
-        for (0..self.idx.count) |i| {
+        // When the strip is wider than the rect the window follows the current step (as the native rail's does),
+        // so the current step is never off the right edge.
+        for (self.cellFirst(cur, r.w)..self.idx.count) |i| {
             if (x >= end) break;
             // Determine color: done or current = accent; pending = fg
             const col: Color = if (i <= cur) accent else base_fg;
@@ -670,4 +707,42 @@ test "Stepper: a billion steps measure, render and paint in bounded time and kee
         if (ps.get(x, 12) == accent) found = true;
     }
     try testing.expect(found);
+}
+
+fn rowHas(s: *const Surface, y: u16, needle: []const u8) bool {
+    var buf: [128]u8 = undefined;
+    var n: usize = 0;
+    var x: u16 = 0;
+    while (x < s.w and n + 8 <= buf.len) : (x += 1) {
+        const g = s.at(x, y).glyph();
+        @memcpy(buf[n..][0..g.len], g);
+        n += g.len;
+    }
+    return std.mem.indexOf(u8, buf[0..n], needle) != null;
+}
+
+test "Stepper: the cell render windows to the current step when the strip is wider than the rect (01M98VCD2)" {
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
+    const Case = struct { cur: usize, show: []const u8, hide: []const u8 };
+    for ([_]Case{
+        .{ .cur = 500, .show = "[501]", .hide = "(1) - (2)" },
+        .{ .cur = 999, .show = "[1000]", .hide = "(1) - (2)" },
+        .{ .cur = 0, .show = "[1] - (2)", .hide = "(1000)" },
+    }) |cs| {
+        var st = Stepper.init(1000, cs.cur);
+        st.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 1 });
+        var s = try Surface.init(testing.allocator, 40, 1);
+        defer s.deinit(testing.allocator);
+        st.control.render(&s);
+        try testing.expect(rowHas(&s, 0, cs.show));
+        try testing.expect(!rowHas(&s, 0, cs.hide));
+    }
+    // a strip that fits is drawn whole, from step 1
+    var small = Stepper.init(3, 2);
+    small.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 1 });
+    var s = try Surface.init(testing.allocator, 40, 1);
+    defer s.deinit(testing.allocator);
+    small.control.render(&s);
+    try testing.expect(rowHas(&s, 0, "(1) - (2) - [3]"));
 }

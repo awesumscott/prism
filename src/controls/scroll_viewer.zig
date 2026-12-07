@@ -624,8 +624,9 @@ pub const ScrollViewer = struct {
         child_blit: {
             if (content_w == 0 or self.child_w == 0 or self.child_h == 0) break :child_blit;
             // The band origin must land on the CELL grid (the adapter's rows are indivisible), and the grid is
-            // the bitmap face's: for an atlas surface that is not the text line height.
-            const lh: u32 = @max(@as(u32, ps.cellMetrics().line_height), 1);
+            // the bitmap face's: for an atlas surface that is not the text line height. This is the very height
+            // `CellAdapter.setOriginY` snaps to, so `origin_px` below is what it sets and `rem` stays true.
+            const lh: u32 = @max(@as(u32, ps.cellFont().cellH()), 1);
             const origin_px: u32 = (@as(u32, self.scroll_y) / lh) * lh; // cell-aligned floor of scroll_y
             const rem: u32 = @as(u32, self.scroll_y) - origin_px; // sub-cell remainder ∈ [0, lh)
             // Band height = viewport + one line of overhang (covers the remainder so the topmost visible line
@@ -654,7 +655,7 @@ pub const ScrollViewer = struct {
             // leaves), the CELL adapter surface folds cell-row writes (paintless/cell subtrees). Both fold to
             // the SAME absolute origin (`origin_px == cell_origin·lh`), so a mixed cell/native child bands
             // coherently — a native leaf and a cell sibling land at matching band rows.
-            _ = adapter.setOriginY(origin_px); // origin_px is cell-aligned, so nothing snaps
+            std.debug.assert(adapter.setOriginY(origin_px) == origin_px); // origin_px is cell-aligned, so nothing snaps
             // Render the child's cell tree (harmless blanks for native leaves — never flushed), then paint
             // its native subtree over it. This is the surface-root pipeline applied to the child alone, so a
             // child that is itself a mixed cell/native tree composites exactly as it would at the top level.
@@ -1720,6 +1721,38 @@ test "ScrollViewer native paint: an ATLAS line straddling the band's top edge is
     try testing.expect(ink != 0);
     var y: u32 = 0;
     while (y < H) : (y += 1) try testing.expectEqual(ink, ps.get(0, y));
+}
+
+test "ScrollViewer native paint: the band origin and the blit remainder use the cell grid's own height (01M98VCD2 item 16)" {
+    const dpt = pixel_surface.default_pixel_theme;
+    var b0 = BandStub.init(.red);
+    var b1 = BandStub.init(.green);
+    var b2 = BandStub.init(.blue);
+    var b3 = BandStub.init(.cyan);
+    var kids = [_]*Control{ &b0.control, &b1.control, &b2.control, &b3.control };
+    var sp = StackPanel.init(&kids);
+    var sv = ScrollViewer.init(testing.allocator, &sp.control);
+    defer sv.deinit();
+    _ = sv.control.measure(.{ .w = 16, .h = 16 }, pixel_surface.layoutContext(pixel_surface.font8x8_metrics));
+    try testing.expectEqual(@as(u16, 32), sv.child_h); // 4 bands x 8 px
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 16, .h = 16 });
+
+    var ps = try PixelSurface.init(testing.allocator, 16, 16);
+    defer ps.deinit(testing.allocator);
+    // A surface whose reported line height (12) is not its bitmap font's cell height (8): the grid is 8 px.
+    var m = pixel_surface.font8x8_metrics;
+    m.line_height = 12;
+    ps.metrics = m;
+    var adapter = try CellAdapter.init(testing.allocator, &ps);
+    defer adapter.deinit(testing.allocator);
+    sv.scroll_y = 20;
+    sv.control.render(&adapter.surface);
+    pixel_surface.paintSurface(&sv.control, &ps, &pxt.native_theme, &adapter);
+    // Child y 20..23 is the tail of the blue band, 24..31 the cyan one.
+    try testing.expectEqual(dpt.resolveCell(.blue, false), ps.get(0, 0));
+    try testing.expectEqual(dpt.resolveCell(.blue, false), ps.get(0, 3));
+    try testing.expectEqual(dpt.resolveCell(.cyan, false), ps.get(0, 4));
+    try testing.expectEqual(dpt.resolveCell(.cyan, false), ps.get(0, 11));
 }
 
 fn nativeSv(sv: *ScrollViewer, w: u16, h: u16) void {

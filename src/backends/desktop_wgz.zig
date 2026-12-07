@@ -1,47 +1,23 @@
 //! The adapters from wgz's input vocabulary to `desktop_core.ShellEvent` ("desktop-host.md" items 6, 8, 10):
 //! pure functions, no window, no thread, no present. prism's `Key`, `Mods` and pointer types stay prism's and
-//! wgz's stay wgz's; the keys are matched by tag name at comptime (both enums use the DOM `code` names), so
-//! neither table can drift from the other unnoticed and no third list exists. Built only under
+//! wgz's stay wgz's; the keys go through the `wgz_key_map` module (matched by tag name at comptime, the one map the
+//! win32 backend shares). Built only under
 //! `-Ddesktop=wgz`, and tested by `zig build test -Ddesktop=wgz`.
 
 const std = @import("std");
 const prism = @import("prism");
 const core = @import("prism_desktop");
 const wgz = @import("wgz");
+const key_map = @import("wgz_key_map");
 
 const input = wgz.input;
 pub const ShellEvent = core.ShellEvent;
 
 // ── keys ──────────────────────────────────────────────────────────────────────────────────────────
 
-/// Every wgz key's prism key by tag name, or null when prism has none (`unidentified`, the lock and print keys).
-const key_table = blk: {
-    const names = @typeInfo(input.Key).@"enum".field_names;
-    var t: [names.len]?prism.Key = undefined;
-    for (names, 0..) |n, i| t[i] = if (@hasField(prism.Key, n)) @field(prism.Key, n) else null;
-    break :blk t;
-};
-
-/// The prism keys wgz has no key for: nothing wgz sends maps to them. Empty since wgz gained `intl_ro`; kept so
-/// that a prism key wgz lacks that is not named here does not compile, and so the test notices when wgz gains one.
-const no_wgz_source = [_]prism.Key{};
-
-fn hasWgzSource(comptime k: prism.Key) bool {
-    return @hasField(input.Key, @tagName(k));
-}
-
-comptime {
-    for (@typeInfo(prism.Key).@"enum".field_names) |n| {
-        const k = @field(prism.Key, n);
-        if (!hasWgzSource(k) and std.mem.indexOfScalar(prism.Key, &no_wgz_source, k) == null)
-            @compileError("prism.Key." ++ n ++ " has no wgz.input.Key of that name; name it in no_wgz_source or add it to wgz");
-    }
-}
-
-/// The prism key for a wgz key, or null (the event is dropped) when prism has no key of that name.
-pub fn key(k: input.Key) ?prism.Key {
-    return key_table[@backingInt(k)];
-}
+/// The prism key for a wgz key, or null (the event is dropped) when prism has no key of that name. The one map is the
+/// `wgz_key_map` module, shared with the win32 backend.
+pub const key = key_map.key;
 
 /// wgz's modifiers as prism's: `super` is `meta`; the Caps Lock toggle is not a modifier here.
 pub fn mods(m: input.Mods) prism.Mods {
@@ -165,32 +141,6 @@ pub fn metrics(m: input.Metrics) ShellEvent {
 // ── tests ─────────────────────────────────────────────────────────────────────────────────────────
 
 const testing = std.testing;
-
-test "key: every prism key has a wgz key of its name, and every wgz key maps to its name or to nothing" {
-    inline for (@typeInfo(prism.Key).@"enum".field_names) |n| {
-        const k = @field(prism.Key, n);
-        if (comptime hasWgzSource(k)) {
-            try testing.expectEqual(@as(?prism.Key, k), key(@field(input.Key, n)));
-        } else {
-            // Only the named exceptions lack a source, and each is named because wgz really has no such key.
-            try testing.expect(std.mem.indexOfScalar(prism.Key, &no_wgz_source, k) != null);
-        }
-    }
-    inline for (no_wgz_source) |k| try testing.expect(!hasWgzSource(k));
-    inline for (@typeInfo(input.Key).@"enum".field_names) |n| {
-        const got = key(@field(input.Key, n));
-        if (@hasField(prism.Key, n)) {
-            try testing.expectEqualStrings(n, @tagName(got.?));
-        } else {
-            try testing.expectEqual(@as(?prism.Key, null), got);
-        }
-    }
-    // wgz keys prism lacks map to nothing; the two orders differ, so an ordinal copy would be wrong.
-    try testing.expectEqual(@as(?prism.Key, null), key(.unidentified));
-    try testing.expectEqual(@as(?prism.Key, null), key(.pause));
-    try testing.expectEqual(@as(?prism.Key, .context_menu), key(.context_menu));
-    try testing.expect(@backingInt(input.Key.digit0) != @backingInt(prism.Key.digit0));
-}
 
 test "preedit maps text and cursor; a null cursor stays null" {
     const p = input.Preedit.fromUtf8("\xE3\x81\xAB\xE3\x81\xBB", .{ .start = 3, .end = 6 });
@@ -343,8 +293,10 @@ test "metrics: size in physical pixels, scale in thousandths" {
     try testing.expectEqual(@as(u16, 65535), metrics(.{ .width = 100_000, .height = 0 }).resize.w);
 }
 
-test "the build resolves -Dgpu-impl to the port on Linux and Windows unless it was named" {
+test "the build resolves -Dgpu-impl to the port on Linux and Windows unless it was named, and that is what wgz was built with" {
     const o = @import("prism_build_options");
     try std.testing.expect(o.desktop_wgz);
     if (!o.gpu_impl_explicit) try std.testing.expectEqualStrings("port", o.gpu_impl);
+    // What reached wgz: the compiled wgz reports its own choice, which must be the one this build resolved and recorded.
+    try std.testing.expectEqualStrings(o.gpu_impl, @tagName(wgz.gpu.impl));
 }

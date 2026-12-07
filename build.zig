@@ -49,6 +49,21 @@ fn desktopOptions(b: *std.Build, desktop_wgz: bool, gpu_impl: []const u8, gpu_im
     return o.createModule();
 }
 
+/// The one wgz `Key` to prism `Key` map (`backends/wgz_key_map.zig`) for one configuration: over that configuration's `prism` and
+/// its `wgz_input`. Created once per configuration and imported by name by `win32_keys.zig` and `desktop_wgz.zig`, never
+/// by path (the same file in two modules is an error on Windows under `-Ddesktop=wgz`).
+fn wgzKeyMapModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, prism: *std.Build.Module, wgz_input: *std.Build.Module) *std.Build.Module {
+    return b.createModule(.{
+        .root_source_file = b.path("src/backends/wgz_key_map.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "prism", .module = prism },
+            .{ .name = "wgz_input", .module = wgz_input },
+        },
+    });
+}
+
 /// The wgz shell (`backends/desktop_shell_wgz.zig`) over the core, the adapters and wgz, for one target.
 fn desktopShellModule(
     b: *std.Build,
@@ -145,7 +160,11 @@ pub fn build(b: *std.Build) !void {
         // The one wgz instance of this configuration (see `wgzFullDep`): `wgz` and `wgz_input` both come from it.
         const wgz_dep = wgzFullDep(b, target, optimize);
         if (wgz_dep) |d| {
-            if (is_windows) prism_win32.addImport("wgz_input", d.module("wgz_input"));
+            const key_map = wgzKeyMapModule(b, target, optimize, prism, d.module("wgz_input"));
+            if (is_windows) {
+                prism_win32.addImport("wgz_input", d.module("wgz_input"));
+                prism_win32.addImport("wgz_key_map", key_map);
+            }
             desktop_wgz_root = d.module("wgz");
             // The adapters from wgz's events to the core's `ShellEvent`s (`desktop_wgz.zig`), tested here and later
             // imported by the shell; pure functions, so it is a test target before it is anything else.
@@ -157,6 +176,7 @@ pub fn build(b: *std.Build) !void {
                     .{ .name = "prism", .module = prism },
                     .{ .name = "prism_desktop", .module = prism_desktop },
                     .{ .name = "wgz", .module = d.module("wgz") },
+                    .{ .name = "wgz_key_map", .module = key_map },
                     .{ .name = "prism_build_options", .module = build_options },
                 },
             });
@@ -166,7 +186,10 @@ pub fn build(b: *std.Build) !void {
     // No desktop option on a Windows target: the win32 backend takes wgz's input package alone, from an `input_only`
     // dependency that fetches nothing GPU-related. (Under the option the block above already gave it the full instance's.)
     if (is_windows and !desktop_wgz) {
-        if (wgzInputDep(b)) |d| prism_win32.addImport("wgz_input", d.module("wgz_input"));
+        if (wgzInputDep(b)) |d| {
+            prism_win32.addImport("wgz_input", d.module("wgz_input"));
+            prism_win32.addImport("wgz_key_map", wgzKeyMapModule(b, target, optimize, prism, d.module("wgz_input")));
+        }
     }
     const app_imports_all = std.mem.concat(b.allocator, std.Build.Module.Import, &.{
         app_imports,
@@ -467,6 +490,7 @@ pub fn build(b: *std.Build) !void {
         .{ .file = "win32_keys", .prism = true, .wgz_input = true }, // WM_KEYDOWN/WM_KEYUP: wgz's scancode decode to Key, consumed edges (01M8QEP4D, 01M978DQN)
         .{ .file = "win32_consts", .prism = false }, // every WM_/VK_/LVM_/TV/TCN/UDN/TB constant and RECT, declared once; derived codes vs header literals (01M970B9K)
         .{ .file = "win32_pointer", .prism = true }, // mouse message to PointerInput, leave tracker, capture (01M8QSBE6)
+        .{ .file = "wgz_key_map", .prism = true, .wgz_input = true }, // the one wgz Key to prism Key map both win32_keys and desktop_wgz import (01M98VCD2)
     };
     for (win32_host_roots) |r| {
         // A test root that needs wgz exists only in prism's own (root) build: as a dependency `b.pkg_hash` is not empty, and Enix
@@ -480,7 +504,11 @@ pub fn build(b: *std.Build) !void {
         });
         // wgz's input package is pure (no dependencies, any target), so its `input_only` instance serves a host test of the root build.
         if (r.wgz_input) {
-            if (wgzInputDep(b)) |d| m.addImport("wgz_input", d.module("wgz_input"));
+            if (wgzInputDep(b)) |d| {
+                m.addImport("wgz_input", d.module("wgz_input"));
+                // `win32_keys` (and so `win32_sash`) imports the key map by name: a module of this same configuration, not the file.
+                if (!std.mem.eql(u8, r.file, "wgz_key_map")) m.addImport("wgz_key_map", wgzKeyMapModule(b, target, optimize, prism, d.module("wgz_input")));
+            }
         }
         test_step.dependOn(testRun(b, b.addTest(.{ .root_module = m, .filters = test_filters }), test_rerun));
     }
@@ -629,9 +657,15 @@ pub fn build(b: *std.Build) !void {
     // resolves that same instance), else an `input_only` one, and only when this build is for Windows or asks for wgz at all
     // (a plain Linux build fetches no wgz; `build-win32-verify` then needs `-Dtarget=x86_64-windows-gnu`, as the gate runs it).
     if (desktop_wgz) {
-        if (wgzFullDep(b, win32_verify_target, optimize)) |d| win32_verify_mod.addImport("wgz_input", d.module("wgz_input"));
+        if (wgzFullDep(b, win32_verify_target, optimize)) |d| {
+            win32_verify_mod.addImport("wgz_input", d.module("wgz_input"));
+            win32_verify_mod.addImport("wgz_key_map", wgzKeyMapModule(b, win32_verify_target, optimize, win32_verify_prism, d.module("wgz_input")));
+        }
     } else if (is_windows) {
-        if (wgzInputDep(b)) |d| win32_verify_mod.addImport("wgz_input", d.module("wgz_input"));
+        if (wgzInputDep(b)) |d| {
+            win32_verify_mod.addImport("wgz_input", d.module("wgz_input"));
+            win32_verify_mod.addImport("wgz_key_map", wgzKeyMapModule(b, win32_verify_target, optimize, win32_verify_prism, d.module("wgz_input")));
+        }
     }
     win32_verify_mod.linkSystemLibrary("user32", .{});
     win32_verify_mod.linkSystemLibrary("gdi32", .{});
@@ -699,6 +733,7 @@ pub fn build(b: *std.Build) !void {
                     .{ .name = "prism", .module = win32_verify_prism },
                     .{ .name = "prism_desktop", .module = v_core },
                     .{ .name = "wgz", .module = v_wgz },
+                    .{ .name = "wgz_key_map", .module = wgzKeyMapModule(b, win32_verify_target, optimize, win32_verify_prism, d.module("wgz_input")) },
                     .{ .name = "prism_build_options", .module = build_options },
                 },
             });
