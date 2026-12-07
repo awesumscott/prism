@@ -16,7 +16,7 @@ pub export fn prism_checkbox_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: us
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     };
-    node.* = .{ .kind = .checkbox, .tree = tree, .body = undefined };
+    node.* = .{ .tree = tree, .body = .{ .checkbox = undefined } };
     node.body = .{ .checkbox = prism.Checkbox.init(label, checked != 0) };
     return cabi.commitNode(tree, node);
 }

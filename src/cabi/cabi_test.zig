@@ -6183,7 +6183,7 @@ test "cabi: prism_tree_pointer_move during a slider drag is bracketed: a nested 
     // Root of the session's tree: the panel (the control that has no parent in this rig).
     var root: ?*PrismControl = null;
     for (tree.node_list.items) |n| {
-        if (n.kind == .stackpanel) root = @ptrCast(n);
+        if (n.kind() == .stackpanel) root = @ptrCast(n);
     }
     g_nested_tree = f.t;
     g_nested_root = root;

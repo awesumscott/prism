@@ -18,7 +18,7 @@ pub export fn prism_list_new(t: ?*cabi.PrismTree, items_ptrs: ?[*]const ?[*]cons
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     };
-    node.* = .{ .kind = .list, .tree = tree, .body = .{ .list = prism.List.init(tree.arena.allocator(), items) catch {
+    node.* = .{ .tree = tree, .body = .{ .list = prism.List.init(tree.arena.allocator(), items) catch {
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     } } };

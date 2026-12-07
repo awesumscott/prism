@@ -15,13 +15,13 @@
 // every subsequent open, and it means `prism_contextmenu_open_submenu` below never touches caps at all;
 // it only pushes an already-correct, already-built child.
 //
-// ONE CHILD NODE PER BRANCH ROW: `node.cm_children[local_index]` (local to THAT level's own `items`,
+// ONE CHILD NODE PER BRANCH ROW: `node.extra.contextmenu.children[local_index]` (local to THAT level's own `items`,
 // lazily allocated on first open, REUSED on every re-open, c-abi.md §9b "who owns a child"). A reopen only
 // `resetForOpen`s the menu (highlight back to the first row): the Node owns fields on its control -- `ctx`
 // (the trampolines' only way back to the Node), a name, an id, the caller's action slots -- that a re-init
 // would wipe, and did (01M28T85G BUG 3: a reopened child's `prism_control_invoke` panicked on a null
 // `ctx`). A child is born `parented` (§9b), so no layout constructor can adopt it into the main tree
-// (BUG 7). `cm_is_cascade_child` marks every Node this file allocates so `prism_contextmenu_open`/
+// (BUG 7). `extra.contextmenu.is_cascade_child` marks every Node this file allocates so `prism_contextmenu_open`/
 // `_on_invoke` can refuse one (PRISM_ERR_STATE): only a Node returned from `prism_contextmenu_new` is a root.
 //
 // KEYBOARD: every menu Node carries the core ContextMenu's generic `on_keystroke`, so while it is the topmost
@@ -153,7 +153,7 @@ pub export fn prism_contextmenu_new(t: ?*cabi.PrismTree, items: ?[*]const PrismM
     // Written straight into the arena Node (`initInPlace`). No address fix-up follows: the menu's semantic
     // face is derived at whatever address it is walked at (context_menu.zig's `deriveSemFace`, 01M28T85G
     // BUG 6), so construction has nothing address-dependent to re-seat.
-    node.* = .{ .kind = .contextmenu, .tree = tree, .body = .{ .contextmenu = undefined }, .cm_children = cm_children };
+    node.* = .{ .tree = tree, .body = .{ .contextmenu = undefined }, .extra = .{ .contextmenu = .{ .children = cm_children } } };
     const b = node.bodyOf(.contextmenu).?; // just written above; a proven pointer (01M2F31M8)
     b.initInPlace(roots);
     armKeyboard(node);
@@ -169,12 +169,12 @@ fn overlayRectOf(tree: *cabi.Tree, node: *Node) ?prism.Rect {
     }
     return null;
 }
-/// Which (if any) of `node`'s own `cm_children` is currently pushed into the overlay — open-state is
+/// Which (if any) of `node`'s own `extra.contextmenu.children` is currently pushed into the overlay — open-state is
 /// ALWAYS derived this way, never cached (c-abi.md §9b: a generic `prism_tree_overlay_pop`, e.g. Escape
 /// routed by a host, must never desync a cached index).
 fn findOpenChild(tree: *cabi.Tree, node: *Node) ?*Node {
     for (tree.overlay.entries[0..tree.overlay.count]) |e| {
-        for (node.cm_children) |maybe_child| {
+        for (node.extra.contextmenu.children) |maybe_child| {
             if (maybe_child) |child| {
                 if (child.control() == e.control) return child;
             }
@@ -221,7 +221,7 @@ fn keyboardOpenSubmenu(_: ?*anyopaque, m: *prism.ContextMenu) bool {
 pub export fn prism_contextmenu_open(c: ?*cabi.PrismControl, ax: u16, ay: u16) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.contextmenu) orelse return cabi.PRISM_ERR_KIND;
-    if (node.cm_is_cascade_child) return cabi.PRISM_ERR_STATE;
+    if (node.extra.contextmenu.is_cascade_child) return cabi.PRISM_ERR_STATE;
     // `OverlayLayer.push` bumps the layer's own generation (01M28PCSY finding 5) -- nothing separate to raise.
     b.open(&node.tree.overlay, null, ax, ay) catch |err| return switch (err) {
         error.NoBounds, error.AlreadyOpen => cabi.PRISM_ERR_STATE,
@@ -243,7 +243,7 @@ fn openSubmenuOf(node: *Node, caps: prism.CapSet) OpenSubmenuError!*Node {
     const it = cm.items[cm.highlight];
     if (!it.selectable() or !it.isBranch()) return error.State;
     if (!it.permits(caps)) return error.Denied;
-    const slot = &node.cm_children[cm.highlight];
+    const slot = &node.extra.contextmenu.children[cm.highlight];
     if (findOpenChild(tree, node)) |open_child| {
         if (slot.* != null and slot.*.? == open_child) return open_child; // the branch already open: unchanged
         closeCascadeFrom(tree, open_child);
@@ -260,7 +260,7 @@ fn openSubmenuOf(node: *Node, caps: prism.CapSet) OpenSubmenuError!*Node {
         @memset(cm_children, null);
         // Born `parented` (c-abi.md §9b): a cascade child lives only in the overlay, so no layout
         // constructor may adopt it into the main tree (01M28T85G BUG 7).
-        child.* = .{ .kind = .contextmenu, .tree = tree, .body = .{ .contextmenu = undefined }, .cm_children = cm_children, .cm_is_cascade_child = true, .parented = true };
+        child.* = .{ .tree = tree, .body = .{ .contextmenu = undefined }, .extra = .{ .contextmenu = .{ .children = cm_children, .is_cascade_child = true } }, .parented = true };
         child.bodyOf(.contextmenu).?.initInPlace(it.sub_items); // just constructed above (01M2F31M8)
         armKeyboard(child);
         cabi.seedBuiltins(child);
@@ -296,7 +296,7 @@ fn openSubmenuOf(node: *Node, caps: prism.CapSet) OpenSubmenuError!*Node {
 /// returns its handle unchanged.
 pub export fn prism_contextmenu_open_submenu(c: ?*cabi.PrismControl, caps: ?[*]const u16, n: usize) callconv(.c) ?*cabi.PrismControl {
     const node = cabi.nodeOf(c) orelse return null;
-    if (node.kind != .contextmenu) {
+    if (node.bodyOf(.contextmenu) == null) {
         node.tree.last_error = cabi.PRISM_ERR_KIND;
         return null;
     }
@@ -337,7 +337,7 @@ pub export fn prism_contextmenu_on_invoke(c: ?*cabi.PrismControl, fn_: ?cabi.Pri
     _ = node.bodyOf(.contextmenu) orelse return cabi.PRISM_ERR_KIND; // guard only: this fn touches the node, not the body
     // §9b: registered on the ROOT; a cascade child reports through the SAME root's idx_cb regardless of
     // how deep it fired (contextMenuActionTrampoline's ctx always names the root — buildMenuLevel's doc).
-    if (node.cm_is_cascade_child) return cabi.PRISM_ERR_STATE;
+    if (node.extra.contextmenu.is_cascade_child) return cabi.PRISM_ERR_STATE;
     node.idx_cb = fn_;
     return cabi.PRISM_OK;
 }

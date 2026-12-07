@@ -16,7 +16,7 @@ pub export fn prism_textblock_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: u
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     };
-    node.* = .{ .kind = .textblock, .tree = tree, .body = undefined };
+    node.* = .{ .tree = tree, .body = .{ .textblock = undefined } };
     node.body = .{ .textblock = prism.TextBlock.init(label) };
     return cabi.commitNode(tree, node);
 }

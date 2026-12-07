@@ -30,7 +30,7 @@ pub export fn prism_radiobutton_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len:
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     };
-    node.* = .{ .kind = .radiobutton, .tree = tree, .body = .{ .radiobutton = prism.RadioButton.init(label, @as(usize, index), &sn.body.u32) } };
+    node.* = .{ .tree = tree, .body = .{ .radiobutton = prism.RadioButton.init(label, @as(usize, index), &sn.body.u32) } };
     // The body was just WRITTEN, so its tag is known here; `bodyOf(...).?` re-states that as a proven
     // pointer so the accesses below cost nothing (01M2F31M8 -- an unproven `node.body.radiobutton` is a
     // whole-union stack copy per access in Debug).

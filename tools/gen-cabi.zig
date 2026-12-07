@@ -42,6 +42,13 @@ fn hasFieldPath(comptime T: type, comptime path: []const u8) bool {
     return true;
 }
 
+/// Whether `T` declares a `deinit` taking only `self`: the bodies `Node.deinit` calls (a `deinit` that takes an
+/// allocator is the caller's to run, so it is not matched).
+fn hasSelfOnlyDeinit(comptime T: type) bool {
+    if (!@hasDecl(T, "deinit")) return false;
+    return @typeInfo(@TypeOf(T.deinit)).@"fn".param_types.len == 1;
+}
+
 /// Whether the ctor `s.ctor_fn` returns an error union (derived from the function's own type; no spec
 /// flag). Its error is mapped through `cabi.statusOf` and the ctor returns NULL (PRISM_ERR_ARG for a
 /// rejected argument), so an invalid range or date never constructs.
@@ -710,10 +717,10 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
         try w(alloc, buf, "    const _body = prism.{s}.{s}({s}) catch |e| {{ tree.last_error = cabi.statusOf(e); return null; }};\n", .{ type_name, s.ctor_fn, ctor_call.items });
         try raw(alloc, buf, reserve_node);
         try raw(alloc, buf, parent.items);
-        try w(alloc, buf, "    node.* = .{{ .kind = .{s}, .tree = tree, .body = .{{ .{s} = _body }} }};\n", .{ s.name, s.name });
+        try w(alloc, buf, "    node.* = .{{ .tree = tree, .body = .{{ .{s} = _body }} }};\n", .{s.name});
     } else {
         try raw(alloc, buf, parent.items);
-        try w(alloc, buf, "    node.* = .{{ .kind = .{s}, .tree = tree, .body = .{{ .{s} = prism.{s}.{s}({s}) }} }};\n", .{ s.name, s.name, type_name, s.ctor_fn, ctor_call.items });
+        try w(alloc, buf, "    node.* = .{{ .tree = tree, .body = .{{ .{s} = prism.{s}.{s}({s}) }} }};\n", .{ s.name, type_name, s.ctor_fn, ctor_call.items });
     }
     var has_signal_arg = false;
     for (s.ctor) |a| {
@@ -878,7 +885,7 @@ pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
         }
     }
     try raw(alloc, &buf,
-        \\const Kind = enum {
+        \\pub const Kind = enum {
         \\
     );
     inline for (specs) |s| try w(alloc, &buf, "    {s},\n", .{s.name});
@@ -886,7 +893,6 @@ pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
         \\};
         \\
         \\pub const Node = struct {
-        \\    kind: Kind,
         \\    tree: *cabi.Tree,
         \\    user: ?*anyopaque = null,
         \\    parented: bool = false,
@@ -912,33 +918,14 @@ pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
         \\    // library's `on_context` is `cabi.tableContextTrampoline`, which reads this slot at fire time.
         \\    row_context_cb: ?cabi.PrismRowContextFn = null,
         \\    eval_cb: ?cabi.PrismEvalFn = null,
-        \\    // N4 (01M1TAHM6C): a plain [PRISM_EVAL_OUT_CAP]u8 (4096 bytes) here sat on EVERY Node
-        \\    // regardless of kind -- only `.repl` ever uses it. An optional arena-allocated slice costs
-        \\    // the other 55 kinds one pointer + one length (16 bytes) instead of 4096; the repl ctor
-        \\    // (tools/frozen/repl.zig.txt) allocates it once, and `onEvalTrampoline` (cabi.zig) force-
-        \\    // unwraps it -- sound because `eval_cb` (and therefore this trampoline) is only ever
-        \\    // non-null on a `.repl` node.
-        \\    eval_out_buf: ?[]u8 = null,
-        \\    // New in ABI major 2 (01M28J4W2/01M28K4A8): Repl's popup seam. `strlist_cb`/`candidates_sink`
-        \\    // parallel `eval_cb`'s own pattern (a §4a PrismStrSink instead of an out-buffer);
-        \\    // `complete_cb` is a SEPARATE prism_eval_fn slot from `eval_cb` (on_complete vs on_eval are two
-        \\    // different hooks that happen to share one wire shape) so both can be wired simultaneously.
+        \\    // Repl's popup seam (c-abi.md §9b): `strlist_cb` parallels `eval_cb`'s pattern (a §4a PrismStrSink
+        \\    // instead of an out-buffer); `complete_cb` is a SEPARATE prism_eval_fn slot from `eval_cb` (on_complete
+        \\    // vs on_eval are two different hooks that happen to share one wire shape) so both can be wired at once.
         \\    strlist_cb: ?cabi.PrismStrListFn = null,
-        \\    candidates_sink: ?*cabi.StrSinkNode = null,
         \\    complete_cb: ?cabi.PrismEvalFn = null,
-        \\    // A Repl-owned CompletionPopup Node (allocated once, on the first prism_repl_on_candidates
-        \\    // registration) -- `popup_node` on the .repl node points AT it; `repl_owned_popup` on the
-        \\    // .completionpopup node itself so prism_completionpopup_on_accept can refuse a caller trying
-        \\    // to steal its accept hook (the seam owns it -- c-abi.md §9b).
-        \\    popup_node: ?*Node = null,
-        \\    repl_owned_popup: bool = false,
-        \\    // New in ABI major 2 (01M28J4MT): ContextMenu's submenu cascade. One child Node per branch
-        \\    // row in THIS level's own `items` (local index, lazily allocated on first open, reused on every
-        \\    // re-open -- c-abi.md §9b); `cm_is_cascade_child` marks a Node this file allocated as a child
-        \\    // (never returned from prism_contextmenu_new), so prism_contextmenu_open/on_invoke can refuse
-        \\    // it (PRISM_ERR_STATE) the way the doc requires.
-        \\    cm_children: []?*Node = &.{},
-        \\    cm_is_cascade_child: bool = false,
+        \\    /// The per-kind scratch that is not part of a control's body (the Repl's out-buffer, sink and popup,
+        \\    /// a ContextMenu's cascade): see `cabi.Extra`.
+        \\    extra: cabi.Extra = .none,
         \\    str_buf: std.ArrayList(u8) = .empty,
         \\    name_buf: std.ArrayList(u8) = .empty,
         \\    id_buf: std.ArrayList(u8) = .empty,
@@ -950,10 +937,16 @@ pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
     try raw(alloc, &buf,
         \\    },
         \\
-        \\    /// Switches on `body` ITSELF, not on the parallel `kind` field, and takes the payload by
+        \\    /// This node's kind: the active tag of `body`, the ONE record of it (there is no parallel `kind` field
+        \\    /// to drift from the body, 01M970B9J).
+        \\    pub fn kind(self: *const Node) Kind {
+        \\        return std.meta.activeTag(self.body);
+        \\    }
+        \\
+        \\    /// Switches on `body` ITSELF and takes the payload by
         \\    /// POINTER. Both halves are load-bearing (01M2EYVG6):
         \\    ///
-        \\    /// `switch (self.kind)` left Zig no proof of `body`'s active tag, so every `self.body.<f>`
+        \\    /// A switch on anything but the union left Zig no proof of `body`'s active tag, so every `self.body.<f>`
         \\    /// arm was an UNPROVEN tagged-union field access. Debug lowers that to a safety check that
         \\    /// loads the WHOLE union by value to read its tag -- a 31 KB memcpy into a per-arm stack
         \\    /// slot, once for each of the arms, for a 1.68 MB stack frame on a function that returns a
@@ -974,10 +967,10 @@ pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
         \\    /// NARROWING AS ONE ACT, which is the point (01M2F31M8). The shape every typed export used
         \\    /// to open with was:
         \\    ///
-        \\    ///     if (node.kind != .repl) return cabi.PRISM_ERR_KIND;
+        \\    ///     if (node.kind() != .repl) return cabi.PRISM_ERR_KIND;
         \\    ///     ... node.body.repl ...          // and again, and again
         \\    ///
-        \\    /// That guard tests the PARALLEL `kind` field, so it proves nothing to the compiler about
+        \\    /// That guard tests a DERIVED value, so it proves nothing to the compiler about
         \\    /// `body`'s active tag: every `node.body.repl` after it is an UNPROVEN tagged-union field
         \\    /// access, which Debug lowers to a safety check that copies the WHOLE union (31 KB) into a
         \\    /// fresh stack slot to read one tag byte. N accesses, N copies —
@@ -994,6 +987,29 @@ pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
         \\            k => |*payload| payload,
         \\            else => null,
         \\        };
+        \\    }
+        \\
+        \\    /// Free everything this node holds on the general allocator: its own buffers, every body `deinit()` the
+        \\    /// control declares (generated from the table: a `deinit` taking only `self`), and its `extra`. The
+        \\    /// record itself lives in the tree arena.
+        \\    pub fn deinit(self: *Node) void {
+        \\        const alloc = self.tree.galloc;
+        \\        self.str_buf.deinit(alloc);
+        \\        self.name_buf.deinit(alloc);
+        \\        self.id_buf.deinit(alloc);
+        \\        self.invoke_caps_buf.deinit(alloc);
+        \\        self.extra.deinit(alloc);
+        \\        switch (self.body) {
+        \\
+    );
+    // The bodies that declare a `deinit` taking only `self` (ScrollViewer's scratch Surface, TreeView's/TableView's
+    // arenas): derived from the table, so a control that gains one is freed without a hand-kept list.
+    inline for (specs) |s| {
+        if (comptime hasSelfOnlyDeinit(s.Type)) try w(alloc, &buf, "            .{s} => |*p| p.deinit(),\n", .{s.name});
+    }
+    try raw(alloc, &buf,
+        \\            else => {},
+        \\        }
         \\    }
         \\};
         \\
@@ -1014,25 +1030,22 @@ pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
         \\    // while it owns the keyboard as the topmost overlay entry; its cascade children copy them at
         \\    // every open (contextmenu.zig.txt, 01M28T85G).
         \\    // A Slider's and a NumericUpDown's are the caps its keyboard presents for `set_value` (01M970B8X).
-        \\    if (node.kind != .button and node.kind != .checkbox and node.kind != .radiobutton and node.kind != .tag and node.kind != .contextmenu and node.kind != .slider and node.kind != .numericupdown) return cabi.PRISM_ERR_KIND;
+        \\    // ONE switch on `body` resolves the field to write (01M2F31M8: switching on the union makes the
+        \\    // active tag the switch's own premise, so each arm's pointer capture is proven and costs nothing); a
+        \\    // kind without the field is the error, so there is no second kind list to keep in step.
+        \\    const slot: *prism.CapSet = switch (node.body) {
+        \\        .button => |*p| &p.invoke_caps,
+        \\        .checkbox => |*p| &p.invoke_caps,
+        \\        .radiobutton => |*p| &p.invoke_caps,
+        \\        .tag => |*p| &p.invoke_caps,
+        \\        .contextmenu => |*p| &p.invoke_caps,
+        \\        .slider => |*p| &p.invoke_caps,
+        \\        .numericupdown => |*p| &p.invoke_caps,
+        \\        else => return cabi.PRISM_ERR_KIND,
+        \\    };
         \\    if (n > 0 and caps == null) return cabi.PRISM_ERR_NULL;
         \\    cabi.replaceBuf(u16, node.tree.galloc, &node.invoke_caps_buf, cabi.sliceOfU16(caps, n) catch |e| return cabi.statusOf(e)) catch return cabi.PRISM_ERR_OOM;
-        \\    const held = node.invoke_caps_buf.items;
-        \\    // Switch on `body`, NOT on the parallel `kind` field (01M2F31M8): switching on the union
-        \\    // makes the active tag the switch's OWN premise, so each arm's pointer capture is proven and
-        \\    // costs nothing. The `node.kind` form this replaced produced five UNPROVEN accesses, each
-        \\    // lowered in Debug to a whole-union (31 KB) stack copy just to read a tag byte. The kind
-        \\    // guard above keeps its place: it owns the ERROR CODE and must run before the allocation.
-        \\    switch (node.body) {
-        \\        .button => |*p| p.invoke_caps = .{ .held = cabi.capsOf(held) },
-        \\        .checkbox => |*p| p.invoke_caps = .{ .held = cabi.capsOf(held) },
-        \\        .radiobutton => |*p| p.invoke_caps = .{ .held = cabi.capsOf(held) },
-        \\        .tag => |*p| p.invoke_caps = .{ .held = cabi.capsOf(held) },
-        \\        .contextmenu => |*p| p.invoke_caps = .{ .held = cabi.capsOf(held) },
-        \\        .slider => |*p| p.invoke_caps = .{ .held = cabi.capsOf(held) },
-        \\        .numericupdown => |*p| p.invoke_caps = .{ .held = cabi.capsOf(held) },
-        \\        else => unreachable,
-        \\    }
+        \\    slot.* = .{ .held = cabi.capsOf(node.invoke_caps_buf.items) };
         \\    return cabi.PRISM_OK;
         \\}
         \\

@@ -36,7 +36,7 @@ pub export fn prism_breadcrumb_new(t: ?*cabi.PrismTree, segments: ?[*]const Pris
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     };
-    node.* = .{ .kind = .breadcrumb, .tree = tree, .body = .{ .breadcrumb = prism.Breadcrumb.init(segs) } };
+    node.* = .{ .tree = tree, .body = .{ .breadcrumb = prism.Breadcrumb.init(segs) } };
     return cabi.commitNode(tree, node);
 }
 
