@@ -66,7 +66,9 @@ pub const NumericUpDown = @import("numeric_up_down.zig").NumericUpDown;
 pub const Image = @import("image.zig").Image;
 pub const Expander = @import("expander.zig").Expander;
 pub const ToolBar = @import("tool_bar.zig").ToolBar;
+pub const MAX_TB_BUTTONS = @import("tool_bar.zig").MAX_TB_BUTTONS;
 pub const Rebar = @import("rebar.zig").Rebar;
+pub const MAX_REBAR_BANDS = @import("rebar.zig").MAX_REBAR_BANDS;
 pub const StatusBar = @import("status_bar.zig").StatusBar;
 // Modal-message + menu MODELS (not retained controls — transient interaction / command structures).
 pub const message_box = @import("message_box.zig");

@@ -21,8 +21,8 @@ pub const Terminal = switch (builtin.target.os.tag) {
     else => @import("term_posix.zig").Terminal, // linux, macos, *bsd
 };
 
-/// The OS monotonic clock as a frame `Instant` (hosted backends read it themselves).
-fn hostNow() prism.Instant {
+/// The OS monotonic clock as a frame `Instant` (hosted backends read it themselves: terminal.zig, and win32.zig through its import of this).
+pub fn hostNow() prism.Instant {
     const io = std.Io.Threaded.global_single_threaded.io();
     const us = std.Io.Timestamp.now(io, .awake).toMicroseconds();
     return prism.Instant.fromMicros(@intCast(@max(us, 0)));

@@ -54,6 +54,7 @@ pub const CW_USEDEFAULT: i32 = @bitCast(@as(u32, 0x80000000));
 pub const SW_SHOW: i32 = 5;
 pub const SW_HIDE: i32 = 0; // ShowWindow: hide the window (winuser.h SW_HIDE = 0)
 pub const WM_DESTROY: u32 = 0x0002;
+pub const WM_CLOSE: u32 = 0x0010;
 pub const WM_SIZE: u32 = 0x0005;
 pub const WM_DPICHANGED: u32 = 0x02E0; // (winuser.h) PMv2: this window's DPI changed; lParam = the OS's suggested new window RECT*
 pub const WM_COMMAND: u32 = 0x0111;
@@ -65,7 +66,7 @@ pub const BM_SETCHECK: u32 = 0x00F1;
 pub const WM_PAINT: u32 = 0x000F; // (winuser.h WM_PAINT = 15) — paint the invalid region (owner-draw children)
 pub const WM_ERASEBKGND: u32 = 0x0014; // (winuser.h = 20) — erase the bg; we own-paint, so we swallow it
 pub const WM_INITMENUPOPUP: u32 = 0x0117; // (winuser.h = 279) — a popup menu is about to be displayed
-pub const WM_MENUSELECT: u32 = 0x011F; // (winuser.h = 287) — the menu cursor moved onto an item: LOWORD(wParam)
+pub const WM_MENUSELECT: u32 = 0x011F; // (winuser.h = 287) — the menu cursor moved onto an item: LOWORD(wParam) is its command id, or its POSITION when HIWORD(wParam) carries MF_POPUP; lParam is the containing HMENU. The OS owns a tracked menu's highlight (§3a item 2), so the reconcile folds it back into `ContextMenu.highlight` (§3a item 7)
 pub const SW_SHOWNA: i32 = 8; // ShowWindow: show WITHOUT activating — a non-activating overlay surface (§3a item 3)
 pub const WM_MOUSEACTIVATE: u32 = 0x0021; // asked before a click activates a window; MA_NOACTIVATE refuses
 pub const MA_NOACTIVATE: isize = 3; // "don't activate, and do deliver the click"
@@ -139,7 +140,7 @@ pub const CB_ERR: isize = -1; // CB_GETCURSEL / LB_GETCURSEL "no selection" sent
 pub const TBM_SETPOS: u32 = 0x0405; // set the thumb position (wParam = redraw bool, lParam = pos)
 pub const TBM_SETRANGE: u32 = 0x0406; // set min/max (wParam = redraw, lParam = MAKELONG(min, max))
 pub const TBM_GETPOS: u32 = 0x0400; // WM_USER+0 — returns the thumb's current position (after a WM_HSCROLL)
-pub const TBS_NOTICKS: u32 = 0x0010;
+pub const TBS_NOTICKS: u32 = 0x0010; // a COMPACT trackbar: channel + thumb only (the default reserves a tick row that squashes both at one text-row height)
 pub const SBS_HORZ: u32 = 0x0000; // horizontal standalone scrollbar (winuser.h)
 pub const SBS_VERT: u32 = 0x0001; // vertical standalone scrollbar (winuser.h)
 pub const SIF_RANGE: u32 = 0x0001; // nMin and nMax are valid
@@ -189,7 +190,7 @@ pub const LVM_SETITEMSTATE: u32 = LVM_FIRST + 43; // 0x102B — set an item's st
 pub const LVIS_SELECTED: u32 = 0x0002;
 pub const LVIS_FOCUSED: u32 = 0x0001;
 pub const LVM_ENSUREVISIBLE: u32 = LVM_FIRST + 19; // 0x1013 — scroll an item into view (wParam row, lParam fPartialOK)
-pub const TVN_FIRST: u32 = @as(u32, 0) -% 400; // (UINT)(0U-400U)
+pub const TVN_FIRST: u32 = @as(u32, 0) -% 400; // (UINT)(0U-400U); the tree is created via CreateWindowExW, so the OS sends only the W codes (`TVN_FIRST-51`), never the ANSI TVN_SELCHANGEDA
 pub const TVN_SELCHANGEDW: u32 = TVN_FIRST -% 51; // 0xFFFFFE3D — selection changed (new item set), W variant
 pub const TVN_ITEMEXPANDINGW: u32 = TVN_FIRST -% 54; // 0xFFFFFE3A — a branch is about to expand/collapse (return nonzero to veto), W variant
 pub const LVN_FIRST: u32 = @as(u32, 0) -% 100; // (UINT)(0U-100U)
@@ -404,7 +405,6 @@ pub const TTM_UPDATETIPTEXTW: u32 = WM_USER + 57; // 0x0439 — lParam: *TOOLINF
 pub const TVE_COLLAPSE: u32 = 0x0001;
 pub const TVE_EXPAND: u32 = 0x0002;
 pub const TVE_TOGGLE: u32 = 0x0003;
-pub const T = struct { depth: u16, has_children: bool };
 
 // The values the Windows headers document, spelled out as literals: a constant misdeclared above (a wrong base, a wrong offset, a
 // notification code derived from the wrong *_FIRST) fails here on any host, before it reaches a SendMessage.

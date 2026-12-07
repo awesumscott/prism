@@ -7,7 +7,7 @@
 //!     Pushing text the user just typed would reset the native caret and selection.
 //! A textarea's model speaks LF: the EDIT's CRLF is read back as LF, and text a model hands over with CRLF matches its EDIT (both sides
 //! compare in LF) until the first native keystroke, which loads the EDIT's text, now LF, into the model (`on_change` sees no `\r`).
-//! `Narrow` is the UTF-16 → UTF-8 readback, sized from the EDIT's own length (no fixed buffer that truncates).
+//! `win32_wide.Narrow` is the UTF-16 → UTF-8 readback, sized from the EDIT's own length (no fixed buffer that truncates).
 //!
 //! No extern, no `@compileError` guard: `zig build test` runs this on any host, like win32_tree.zig.
 
@@ -114,30 +114,6 @@ pub const Crlf = struct {
     }
 
     pub fn deinit(self: Crlf, gpa: std.mem.Allocator) void {
-        if (self.heap) |h| gpa.free(h);
-    }
-};
-
-/// The EDIT's UTF-16 text as UTF-8, in `stack` when it fits and in an allocation otherwise.
-pub const Narrow = struct {
-    s: []const u8,
-    heap: ?[]u8 = null,
-
-    pub const Error = error{ InvalidUtf16, OutOfMemory };
-
-    pub fn init(stack: []u8, wide: []const u16, gpa: std.mem.Allocator) Error!Narrow {
-        // 3 UTF-8 bytes bound each UTF-16 unit (a surrogate pair is 4 bytes for 2 units).
-        const need = wide.len * 3;
-        const dst: []u8, const heap: ?[]u8 = if (need <= stack.len) .{ stack, null } else blk: {
-            const h = try gpa.alloc(u8, need);
-            break :blk .{ h, h };
-        };
-        errdefer if (heap) |h| gpa.free(h);
-        const n = std.unicode.utf16LeToUtf8(dst, wide) catch return error.InvalidUtf16;
-        return .{ .s = dst[0..n], .heap = heap };
-    }
-
-    pub fn deinit(self: Narrow, gpa: std.mem.Allocator) void {
         if (self.heap) |h| gpa.free(h);
     }
 };
@@ -316,25 +292,6 @@ test "a textarea round trip compares equal" {
     var copy: [16]u8 = undefined;
     @memcpy(copy[0..x.s.len], x.s);
     try testing.expect(!needsPush(crlfToLf(copy[0..x.s.len]), "x\ny"));
-}
-
-test "Narrow: text longer than any fixed buffer is read whole" {
-    var stack: [8]u8 = undefined;
-    var wide: [300]u16 = undefined;
-    for (&wide) |*u| u.* = 0x00E9; // 2 UTF-8 bytes each
-    const n = try Narrow.init(&stack, &wide, testing.allocator);
-    defer n.deinit(testing.allocator);
-    try testing.expectEqual(@as(usize, 600), n.s.len);
-    var small: [64]u8 = undefined;
-    const m = try Narrow.init(&small, wide[0..4], testing.allocator);
-    defer m.deinit(testing.allocator);
-    try testing.expect(m.heap == null);
-    try testing.expectEqual(@as(usize, 8), m.s.len);
-}
-
-test "Narrow: a lone surrogate is an error, not a crash" {
-    var stack: [16]u8 = undefined;
-    try testing.expectError(error.InvalidUtf16, Narrow.init(&stack, &.{0xD800}, testing.allocator));
 }
 
 test "nudValueFromText: a number in range is taken, anything else is left to the user" {

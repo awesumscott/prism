@@ -14,12 +14,7 @@ const w32 = @import("win32_consts.zig");
 const builtin = @import("builtin");
 const prism = @import("prism");
 
-/// The OS monotonic clock as a frame `Instant`.
-fn hostNow() prism.Instant {
-    const io = std.Io.Threaded.global_single_threaded.io();
-    const us = std.Io.Timestamp.now(io, .awake).toMicroseconds();
-    return prism.Instant.fromMicros(@intCast(@max(us, 0)));
-}
+const hostNow = @import("prism_terminal").hostNow; // the OS monotonic clock as a frame `Instant`: one home, terminal.zig
 // Platform-free theme helpers (extracted so their tests run on the host under `zig build test`).
 const win32_theme = @import("win32_theme.zig");
 // Platform-free Tooltip TTM_*/TOOLINFOW helpers (same extraction reason — see its module doc for the
@@ -260,15 +255,10 @@ extern "user32" fn InvalidateRect(HWND, ?*const RECT, BOOL) callconv(.winapi) BO
 extern "user32" fn FillRect(HDC, *const RECT, HBRUSH) callconv(.winapi) i32;
 extern "gdi32" fn SetDIBitsToDevice(HDC, i32, i32, DWORD, DWORD, i32, i32, UINT, UINT, ?*const anyopaque, *const BITMAPINFO, UINT) callconv(.winapi) i32;
 
-// WM_SETREDRAW + RedrawWindow: batch a multi-HWND rebuild so the window paints ONCE (no intermediate
-// flicker), then force a full child repaint (RDW_ALLCHILDREN) so freshly-created children — notably a
-// COMBOBOX, which otherwise may not paint until interacted with — show immediately.
-
 /// A `.label` STATIC's style bits for its `wrap` flag: SS_LEFT wraps, SS_LEFTNOWORDWRAP clips to one row.
 fn labelStyle(style: DWORD, wrap: bool) DWORD {
     return (style & ~w32.SS_TYPEMASK) | (if (wrap) w32.SS_LEFT else w32.SS_LEFTNOWORDWRAP);
 }
-// ── EDIT styles for `.textarea` (TextArea's multi-line mapping — winuser.h). ─────────────────────────
 // The `.textarea` sync push scratch: a chat-log TextArea is thousands of bytes (LF from the model; converted here), far past
 // the 512-unit stack idiom every other text push uses, so this saves an allocation per push; a longer log
 // allocates (`wide_mod.Wide`). Module-level is safe — sync runs only on the UI/message-loop thread.
@@ -286,9 +276,6 @@ fn applyTextRoom(hwnd: HWND, room: ?usize) void {
 // The LF -> CRLF scratch for the same push (`win32_edit.Crlf`); same one-thread rule.
 var textarea_crlf_buf: [32768]u8 = undefined;
 const PROGRESS_RANGE: i32 = 1000; // we map value 0.0–1.0 onto 0–1000 for smooth fill
-// is the item's command id, or its POSITION when HIWORD(wParam) carries MF_POPUP; lParam is the containing
-// HMENU. The OS owns a tracked menu's highlight (§3a item 2), so this is where the reconcile folds it back
-// into `ContextMenu.highlight` — or the semantic face shows a stale cursor (§3a item 7).
 // Our own posted message (§3a item 5): "open the overlay entry marked projected". WM_APP is the base of
 // the range reserved for an application's PRIVATE messages, so this can never collide with a control's
 // WM_USER+n.
@@ -297,19 +284,6 @@ const WM_PRISM_OPEN_OS_MENU: UINT = w32.WM_APP + 1;
 /// Posted, never run inline: closing a shell below the pressed one re-realizes the later shells, destroying the very island or
 /// native child whose message is still being handled.
 const WM_PRISM_DISMISS_OTHERS: UINT = w32.WM_APP + 2;
-
-// ── Popup-family (ContextMenu / Popup / CompletionPopup) messages + flags (winuser.h) — transcribed
-// verbatim from wine's include/winuser.h + winuser.rh. ─────────────────────────────────────────────────
-// the message loop intercepts this directly for a completion popup's accept-on-Enter (see `pumpUntilClosed`).
-// Arrow VKs (winuser.h): they generate no WM_CHAR, so the focus-ring routing maps them from WM_KEYDOWN
-// to the arrow `Keystroke`s the terminal backend's VT decoder yields.
-// TrackPopupMenu(Ex) flags (winuser.h "Flags for TrackPopupMenu"): alignment bits are 0 (left/top-align is
-// the zero default) so only the non-zero bits we actually pass are named.
-
-// ── MessageBoxW MB_* flags (winuser.h): a button-set flag OR'd with an icon flag; the return is an ID*. ─
-// The IDOK/… return codes MessageBoxW yields (winuser.h).
-
-// ── BUTTON styles for the new BUTTON-family kinds (winuser.h). ───────────────────────────────────────
 
 // ── COMBOBOX styles + messages (winuser.h). ──────────────────────────────────────────────────────────
 // A combo HWND's height is its selection field PLUS its dropped list (`comboHwndHeight`, win32_combo.zig), on every comctl32
@@ -320,12 +294,6 @@ const WM_PRISM_DISMISS_OTHERS: UINT = w32.WM_APP + 2;
 const HWND_TOP: HWND = null; // (HWND)0 — top of the z-order (HWND is already nullable: ?*anyopaque)
 const HWND_BOTTOM: HWND = @ptrFromInt(1); // (HWND)1 — bottom of the z-order
 
-// ── LISTBOX styles + messages (winuser.h). ───────────────────────────────────────────────────────────
-
-// ── TRACKBAR (slider) class messages (commctrl.h). ───────────────────────────────────────────────────
-// TBS_NOTICKS: a COMPACT trackbar — channel + thumb only, no tick-mark gutter. Without it the default
-// trackbar reserves a tick row below the channel, so at one text-row height the channel + thumb squash to
-// a sliver (a few side pixels + a 1px thumb). The slider gets one line-height slot, so compact is correct.
 const TRACKBAR_MAX: i32 = 1000; // we map the normalized value 0.0–1.0 onto 0–1000 like the progress bar
 
 // ── SCROLLBAR window class styles + messages (winuser.h). ────────────────────────────────────────
@@ -450,13 +418,6 @@ const LVITEMW = extern struct {
     puColumns: ?*anyopaque = null,
 };
 
-// ── WM_NOTIFY selection-change notifications for tree + list (commctrl.h) ─────────────────────────
-
-// TVN_FIRST = (UINT)(0U-400U). The tree is created via CreateWindowExW, so the OS sends only the W code
-// (`TVN_FIRST-51`); `TVN_FIRST-2` is the ANSI TVN_SELCHANGEDA and never fires `onTreeSelChange`. Runtime-confirmed by
-// the "TVN_SELCHANGEDW: real tree selection" test below, which captures the code comctl32 sends and compares it.
-// LVN_FIRST = (UINT)(0U-100U); LVN_ITEMCHANGED = LVN_FIRST-1.
-
 // NMTREEVIEW — WM_NOTIFY payload for TVN_SELCHANGEDW (commctrl.h tag _NMTREEVIEWW). The `itemNew`
 // field carries the newly selected item; we read `lParam` (the row index we store at insert time).
 // POINT is two i32; we include it to keep the struct the correct ABI size even though we ignore it.
@@ -567,9 +528,6 @@ comptime {
     std.debug.assert(@offsetOf(NMTBCUSTOMDRAW, "clrBtnFace") == 116);
     std.debug.assert(@offsetOf(NMTBCUSTOMDRAW, "clrHighlightHotTrack") == 124);
 }
-// TBCDRF_* — toolbar custom-draw return flags ORed onto the LRESULT to make the toolbar HONOR our colors
-// (without USECDCOLORS the clr* fields are ignored). Header-checked, not runtime-exercised.
-// Trackbar custom-draw part ids carried in NMCUSTOMDRAW.dwItemSpec (commctrl.h TBCD_*). Header-checked, not runtime-exercised.
 
 // ── owner-draw bridge (DIB blit of a composite's cell render) — GDI structs/consts (wingdi.h). ──────
 const BITMAPINFOHEADER = extern struct {
@@ -711,8 +669,8 @@ const TBBUTTON = extern struct {
 };
 // The toolbar window class (WC_TOOLBAR, commctrl.h):
 const cls_toolbar: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("ToolbarWindow32"); // WC_TOOLBAR
-// Cap on toolbar buttons we realize natively (buttons beyond this are dropped).
-const MAX_TB_REALIZE_BUTTONS = 32;
+// Cap on toolbar buttons we realize natively (buttons beyond this are dropped): the control's own cap, so the model and the native bar agree.
+const MAX_TB_REALIZE_BUTTONS = prism.MAX_TB_BUTTONS;
 
 // ── REBAR (ReBarWindow32) styles, messages + REBARBANDINFOW struct (commctrl.h). ─────────────────
 // A rebar hosts toolbar "bands" (one child HWND each) in a resizable, draggable layout. Constants and layout are
@@ -745,8 +703,6 @@ const REBARBANDINFOW = extern struct {
     lParam: LPARAM = 0, // application-defined value
     cxHeader: UINT = 0, // header width; 0 = default
 };
-// ICC_COOL_CLASSES: register the ReBarWindow32 class (commctrl.h). Separate ICC flag from bar classes.
-
 // The rebar window class (REBARCLASSNAMEW, commctrl.h):
 const cls_rebar: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("ReBarWindow32"); // REBARCLASSNAME
 
@@ -903,10 +859,10 @@ const WidgetEntry = struct {
     /// For a `.listbox` / `.combo`: what the native rows were last filled from (`win32_list.Seen`); `sync` refills when the model's
     /// `items_gen`/slice moved on.
     items_seen: list_plan.Seen = .{},
-    /// For a `.listbox`: the native selection last pushed (`LB_SETCURSEL` index, -1 none); `sync` reveals the row only when it moves. For a
+    /// For a `.listbox`: the native selection last pushed (`LB_SETCURSEL` index, null none); `sync` reveals the row only when it moves. For a
     /// `.tree` / `.table`: the row last selected natively (our push, or the user's pick as its notification arrives), so `sync` pushes the
     /// model cursor only when it differs from the native one: an app-moved cursor, including one its change handler vetoed (01M8SF097).
-    sel_pushed: isize = -1,
+    sel_pushed: ?usize = null,
     /// For a `.listbox`: the heap `ListHook` of its PgUp/PgDn subclass (freed on teardown).
     lb_hook: ?*ListHook = null,
 };
@@ -2522,11 +2478,11 @@ fn paintOwnerDraw(hwnd: HWND, hdc: HDC, control: *prism.Control) void {
 // ── Incremental tree/table sync messages (commctrl.h) — used by `sync()`'s content diff ─────────────
 // Standard commctrl.h literals (same TV_FIRST/LVM_FIRST + offset pattern as the realize-path constants), header-checked.
 // LVM_GETITEMCOUNT is also runtime-confirmed by the real-Windows probe below; the incremental diff path itself is not.
-var g_list_echo: tree_plan.EchoGuard = .{}; // marks the notifications `sync`'s own LB_/CB_ refill + SETCURSEL pushes could raise
+var g_list_echo: list_plan.EchoGuard = .{}; // marks the notifications `sync`'s own LB_/CB_ refill + SETCURSEL pushes could raise
 var g_mask_char: u16 = 0; // the process's default ES_PASSWORD glyph (`maskChar`), 0 until first probed
-var g_edit_echo: tree_plan.EchoGuard = .{}; // marks the EN_CHANGE a `SetWindowTextW` push into a TextInput/TextArea EDIT raises synchronously
-var g_table_echo: tree_plan.EchoGuard = .{}; // marks the LVN_ITEMCHANGED a cursor push (LVM_SETITEMSTATE) raises synchronously
-var g_tree_echo: tree_plan.EchoGuard = .{}; // marks the notifications our own TVM_DELETEITEM/EXPAND/SELECTITEM pushes raise
+var g_edit_echo: list_plan.EchoGuard = .{}; // marks the EN_CHANGE a `SetWindowTextW` push into a TextInput/TextArea EDIT raises synchronously
+var g_table_echo: list_plan.EchoGuard = .{}; // marks the LVN_ITEMCHANGED a cursor push (LVM_SETITEMSTATE) raises synchronously
+var g_tree_echo: list_plan.EchoGuard = .{}; // marks the notifications our own TVM_DELETEITEM/EXPAND/SELECTITEM pushes raise
 const TREE_SYNC_MAX = 512; // pre-order item cap for the in-place diff; over it → full rebuild fallback
 
 /// Compare two NUL-terminated UTF-16 strings for equality (a null pointer compares equal only to null).
@@ -2644,9 +2600,9 @@ fn rebuildTree(hwnd: HWND, nodes: []const prism.TreeNodeDesc, selected: usize) v
 }
 
 /// `rebuildTree`, then record the row it selected as the last-pushed cursor (`WidgetEntry.sel_pushed`).
-fn rebuildTracked(hwnd: HWND, nodes: []const prism.TreeNodeDesc, selected: usize, pushed: *isize) void {
+fn rebuildTracked(hwnd: HWND, nodes: []const prism.TreeNodeDesc, selected: usize, pushed: *?usize) void {
     rebuildTree(hwnd, nodes, selected);
-    pushed.* = if (tree_plan.selectionAfterRebuild(selected, nodes.len)) |r| @intCast(r) else -1;
+    pushed.* = tree_plan.selectionAfterRebuild(selected, nodes.len);
 }
 
 /// Incrementally reconcile a realized SysTreeView32 with the model's flattened `nodes` (the `sync()` diff).
@@ -2657,7 +2613,7 @@ fn rebuildTracked(hwnd: HWND, nodes: []const prism.TreeNodeDesc, selected: usize
 /// differs, or the tree exceeds `TREE_SYNC_MAX`) falls back to `rebuildTree` (the prior clear+repopulate),
 /// which is correct if heavier, and re-opens the expanded branches and re-selects the model cursor (`selected`) without echoing the
 /// selection change back as a user event (01M8SVY7H). An unchanged shape pushes the cursor only when the app moved it off what was last pushed (01M8SF097).
-fn syncTree(hwnd: HWND, nodes: []const prism.TreeNodeDesc, selected: usize, pushed: *isize) void {
+fn syncTree(hwnd: HWND, nodes: []const prism.TreeNodeDesc, selected: usize, pushed: *?usize) void {
     // Collect the live items in pre-order with their depth (a child has depth = parent+1), via TVGN_*.
     var items: [TREE_SYNC_MAX]HTREEITEM = undefined;
     var depths: [TREE_SYNC_MAX]u16 = undefined;
@@ -2708,11 +2664,11 @@ fn syncTree(hwnd: HWND, nodes: []const prism.TreeNodeDesc, selected: usize, push
         _ = SendMessageW(hwnd, w32.TVM_SETITEMW, 0, @bitCast(@intFromPtr(&set)));
     }
     // The cursor the APP moved (`setCursor`, a bound Signal) reaches the native selection; one unchanged since the last push is left alone.
-    if (tree_plan.cursorToPush(selected, nodes.len, pushed.*)) |row| {
+    if (list_plan.cursorToPush(selected, nodes.len, pushed.*)) |row| {
         g_tree_echo.enter(); // TVN_SELCHANGED (and any TVN_ITEMEXPANDING a reveal raises) is ours, not the user's
         defer g_tree_echo.leave();
         _ = SendMessageW(hwnd, w32.TVM_SELECTITEM, w32.TVGN_CARET, @bitCast(@intFromPtr(items[row])));
-        pushed.* = @intCast(row);
+        pushed.* = row;
     }
 }
 
@@ -2731,7 +2687,7 @@ fn nextTreeItem(hwnd: HWND, rel: WPARAM, from: HTREEITEM) HTREEITEM {
 /// Columns are set once at realize and not re-diffed here (a column-schema change needs a structural rebuild).
 /// The row cursor the APP moved (`setRowCursor`, a bound Signal) is pushed (LVIS_SELECTED|FOCUSED + LVM_ENSUREVISIBLE) under `g_table_echo`;
 /// one unchanged since the last push (`pushed`) is left to the OS, so a user's own click is never fought (01M8SF097).
-fn syncTable(hwnd: HWND, cols: []const prism.ColumnDesc, rows: []const []const []const u8, selected: usize, pushed: *isize) void {
+fn syncTable(hwnd: HWND, cols: []const prism.ColumnDesc, rows: []const []const []const u8, selected: usize, pushed: *?usize) void {
     const raw = SendMessageW(hwnd, w32.LVM_GETITEMCOUNT, 0, 0);
     const old_count: usize = if (raw > 0) @intCast(raw) else 0;
     const new_count = rows.len;
@@ -2773,14 +2729,14 @@ fn syncTable(hwnd: HWND, cols: []const prism.ColumnDesc, rows: []const []const [
     while (k > new_count) : (k -= 1) {
         _ = SendMessageW(hwnd, w32.LVM_DELETEITEM, k - 1, 0);
     }
-    pushed.* = tree_plan.pushedAfterRows(pushed.*, new_count); // a deleted selected row is no longer selected natively
-    if (tree_plan.cursorToPush(selected, new_count, pushed.*)) |row| {
+    pushed.* = list_plan.pushedAfterRows(pushed.*, new_count); // a deleted selected row is no longer selected natively
+    if (list_plan.cursorToPush(selected, new_count, pushed.*)) |row| {
         g_table_echo.enter(); // the LVN_ITEMCHANGEDs (old row deselected, new one selected) are ours, not the user's
         defer g_table_echo.leave();
         var st = LVITEMW{ .state = w32.LVIS_SELECTED | w32.LVIS_FOCUSED, .stateMask = w32.LVIS_SELECTED | w32.LVIS_FOCUSED };
         _ = SendMessageW(hwnd, w32.LVM_SETITEMSTATE, row, @bitCast(@intFromPtr(&st)));
         _ = SendMessageW(hwnd, w32.LVM_ENSUREVISIBLE, row, 0);
-        pushed.* = @intCast(row);
+        pushed.* = row;
     }
 }
 
@@ -2838,19 +2794,20 @@ fn insertRebarBand(rebar: HWND, toolbar: HWND, caption: []const u8, dpi: u16) vo
     _ = SendMessageW(rebar, w32.RB_INSERTBAND_W, 0xFFFFFFFF, @bitCast(@intFromPtr(&band)));
 }
 
-/// The EDIT's live text as UTF-8, sized from `GetWindowTextLengthW` (a stack buffer when it fits, an allocation when not; the
-/// caller `deinit`s with `page_allocator`). null when the read fails or the text is not valid UTF-16.
-fn readEditText(hwnd: HWND, wstack: []u16, ustack: []u8) ?edit_plan.Narrow {
+/// The EDIT's live text as UTF-8, sized from `GetWindowTextLengthW` (inline when it fits, an allocation when not; the caller
+/// `deinit`s with `page_allocator`). null when the read fails or the text is not valid UTF-16.
+fn readEditText(hwnd: HWND) ?wide_mod.Narrow {
+    var wstack: [512]u16 = undefined;
     const len = GetWindowTextLengthW(hwnd);
     if (len < 0) return null;
     const units: usize = @intCast(len);
     const gpa = std.heap.page_allocator;
     const heap: ?[]u16 = if (units + 1 > wstack.len) gpa.alloc(u16, units + 1) catch return null else null;
     defer if (heap) |h| gpa.free(h);
-    const buf: []u16 = heap orelse wstack;
+    const buf: []u16 = heap orelse &wstack;
     const got = GetWindowTextW(hwnd, buf.ptr, @intCast(buf.len)); // copies at most `units` (the text may have shrunk since)
     if (got < 0) return null;
-    return edit_plan.Narrow.init(ustack, buf[0..@intCast(got)], gpa) catch null;
+    return wide_mod.Narrow.init(buf[0..@intCast(got)], gpa) catch null;
 }
 
 /// `text` in LF form: itself when it has no `\r\n`, else a normalised copy (in `scratch`, or allocated when longer).
@@ -2875,15 +2832,13 @@ fn lfView(text: []const u8, scratch: []u8, gpa: std.mem.Allocator) ?LfView {
 /// True when the EDIT's text differs from `shown` (the model's push): a read failure counts as "push". A `.textarea` compares in LF
 /// (its EDIT holds CRLF, the model speaks LF); an out-of-memory comparison also counts as "push".
 fn editNeedsPush(hwnd: HWND, kind: prism.WidgetKind, shown: []const u8) bool {
-    var wbuf: [512]u16 = undefined;
-    var ubuf: [1536]u8 = undefined;
-    const text = readEditText(hwnd, &wbuf, &ubuf) orelse return true;
+    const text = readEditText(hwnd) orelse return true;
     defer text.deinit(std.heap.page_allocator);
-    if (kind != .textarea) return edit_plan.needsPush(text.s, shown);
+    if (kind != .textarea) return edit_plan.needsPush(text.text(), shown);
     var s1: [1536]u8 = undefined;
     var s2: [1536]u8 = undefined;
     const gpa = std.heap.page_allocator;
-    const native_lf = lfView(text.s, &s1, gpa) orelse return true;
+    const native_lf = lfView(text.text(), &s1, gpa) orelse return true;
     defer native_lf.deinit(gpa);
     const shown_lf = lfView(shown, &s2, gpa) orelse return true;
     defer shown_lf.deinit(gpa);
@@ -3536,8 +3491,7 @@ pub const Window = struct {
                     .listbox => |lb| {
                         populateStrings(child, w32.LB_ADDSTRING, lb.items);
                         // A List with no selection must not pre-select row 0 (-1 clears).
-                        const lb_sel: usize = @bitCast(list_plan.selectionToPush(lb.selected, lb.items.len));
-                        _ = SendMessageW(child, w32.LB_SETCURSEL, lb_sel, 0);
+                        _ = SendMessageW(child, w32.LB_SETCURSEL, list_plan.indexToWParam(list_plan.selectionToPush(lb.selected, lb.items.len)), 0);
                     },
                     .tab => |tb| {
                         insertTabs(child, tb.items);
@@ -3721,10 +3675,10 @@ pub const Window = struct {
                             }, spec.items()),
                             .sel_pushed = switch (spec.payload) {
                                 // populateTree/populateTable selected the cursor's row (when it names one).
-                                .tree => |tr| if (tree_plan.selectionAfterRebuild(tr.selected orelse 0, tr.nodes.len)) |sel_row| @as(isize, @intCast(sel_row)) else -1,
-                                .table => |tbl| if (tree_plan.selectionAfterRebuild(tbl.selected orelse 0, tbl.rows.len)) |sel_row| @as(isize, @intCast(sel_row)) else -1,
+                                .tree => |tr| tree_plan.selectionAfterRebuild(tr.selected orelse 0, tr.nodes.len),
+                                .table => |tbl| tree_plan.selectionAfterRebuild(tbl.selected orelse 0, tbl.rows.len),
                                 inline .combo, .tab, .listbox, .statusbar, .completion_list => |p| list_plan.selectionToPush(p.selected, p.items.len),
-                                else => list_plan.selectionToPush(null, 0),
+                                else => null,
                             },
                         });
                     }
@@ -4043,7 +3997,7 @@ pub const Window = struct {
             const slice = list_scroll.visibleSliceH(e.control.rect.y, e.control.rect.h, sv.scroll_y, he.control.rect.h);
             const rows = list_scroll.pageRows(slice, std.math.lossyCast(u16, item_h));
             const count: usize = @intCast(@max(0, SendMessageW(hwnd, w32.LB_GETCOUNT, 0, 0)));
-            const target = list_scroll.pageTarget(dir, SendMessageW(hwnd, w32.LB_GETCURSEL, 0, 0), count, rows) orelse return true;
+            const target = list_scroll.pageTarget(dir, list_plan.selectionFromReply(SendMessageW(hwnd, w32.LB_GETCURSEL, 0, 0)), count, rows) orelse return true;
             _ = SendMessageW(hwnd, w32.LB_SETCURSEL, target, 0);
             self.onCommand(@intCast(i + 1), w32.LBN_SELCHANGE);
             return true;
@@ -4211,14 +4165,13 @@ pub const Window = struct {
                         }
                         _ = InvalidateRect(e.hwnd, null, 1);
                     }
-                    const sel: usize = @bitCast(list_plan.selectionToPush(lst.selected, lst.items.len));
-                    _ = SendMessageW(e.hwnd, if (is_combo) w32.CB_SETCURSEL else w32.LB_SETCURSEL, sel, 0);
+                    const sel = list_plan.selectionToPush(lst.selected, lst.items.len);
+                    _ = SendMessageW(e.hwnd, if (is_combo) w32.CB_SETCURSEL else w32.LB_SETCURSEL, list_plan.indexToWParam(sel), 0);
                     // A selection the app moved (setSelected, a bound Signal) is revealed in a host that scrolls; an unchanged one is not.
                     if (!is_combo) {
-                        const pushed: isize = @bitCast(sel);
                         const shape: list_scroll.Shape = if (e.scroll_child) (if (self.scrollHostEntry(GetParent(e.hwnd))) |h| list_scroll.shapeOf(h.control) else .self_scrolling) else .self_scrolling;
-                        if (list_scroll.revealOnPush(shape, e.sel_pushed, pushed)) self.revealListRow(e.*, sel);
-                        e.sel_pushed = pushed;
+                        if (list_scroll.revealOnPush(shape, e.sel_pushed, sel)) self.revealListRow(e.*, sel.?);
+                        e.sel_pushed = sel;
                     }
                 },
                 // The tab strip's selected page is OS-driven; `TCN_SELCHANGE` swaps the page content, so there is no sync push.
@@ -4244,11 +4197,9 @@ pub const Window = struct {
                     const nud_val = spec.payload.numericupdown.value;
                     const nud_pos: i32 = udPos(nud_val);
                     // Not while the EDIT already shows the model's number (the user's typing): setting its text again moves the caret.
-                    var wbuf: [64]u16 = undefined;
-                    var ubuf: [192]u8 = undefined;
-                    const typed = readEditText(e.hwnd, &wbuf, &ubuf);
+                    const typed = readEditText(e.hwnd);
                     defer if (typed) |t| t.deinit(std.heap.page_allocator);
-                    const push = if (typed) |t| edit_plan.nudNeedsPush(t.s, nud_val) else true;
+                    const push = if (typed) |t| edit_plan.nudNeedsPush(t.text(), nud_val) else true;
                     if (push) if (e.buddy_hwnd) |sp| {
                         g_edit_echo.enter(); // UDS_SETBUDDYINT writes the buddy's text, which sends EN_CHANGE synchronously: ours, not the user's
                         defer g_edit_echo.leave();
@@ -4412,27 +4363,22 @@ pub const Window = struct {
     fn onPointer(self: *Window, msg: UINT, wparam: WPARAM, lparam: LPARAM) bool {
         const root = self.root orelse return false;
         var in = ptr.decode(.host_px, msg, wparam, lparam, pointerCtx(self.hwnd, msg)) orelse return false;
-        switch (in) {
-            .wheel => |w| {
-                if (self.wheel_bubbling) return false; // an island or scroll host already took its turn at this one
-                if (coords.islandAt(root, w.x, w.y)) |isl| {
-                    for (self.widgets[0..self.n_widgets]) |e| {
-                        if (!e.owner_draw or e.control != isl) continue;
-                        self.wheel_bubbling = true; // the island's own bubbling must not come back here
-                        defer self.wheel_bubbling = false;
-                        _ = SendMessageW(e.hwnd, msg, wparam, lparam);
-                        return true;
-                    }
-                    return false;
-                }
-            },
-            else => {},
-        }
+        if (in == .wheel and self.wheel_bubbling) return false; // an island or scroll host already took its turn at this one
         // A point in an island's slot is never hit-tested in the host tree (`coords.hostRoute`): a down there is the island's, a
         // move there a leave, and an up there that ends a press begun on the host area still reaches the router (as a missed up),
         // or the router and the OS capture would stay held with every island dead.
         switch (coords.hostRoute(root, in, self.pointer.capture != null, self.pointer.buttons.any())) {
             .decline => return false,
+            .forward_island => |isl| {
+                for (self.widgets[0..self.n_widgets]) |e| {
+                    if (!e.owner_draw or e.control != isl) continue;
+                    self.wheel_bubbling = true; // the island's own bubbling must not come back here
+                    defer self.wheel_bubbling = false;
+                    _ = SendMessageW(e.hwnd, msg, wparam, lparam);
+                    return true;
+                }
+                return false;
+            },
             .route => |r| in = r,
         }
         trackLeave(self.hwnd, &self.track, in);
@@ -4743,13 +4689,11 @@ pub const Window = struct {
     /// sync; the EDIT already holds the text, so the push is skipped (`editNeedsPush`).
     fn onEditChange(self: *Window, e: WidgetEntry) void {
         if (g_edit_echo.active()) return; // our own push: skip the readback entirely
-        var wbuf: [512]u16 = undefined;
-        var ubuf: [1536]u8 = undefined;
-        const text = readEditText(e.hwnd, &wbuf, &ubuf) orelse return;
+        const text = readEditText(e.hwnd) orelse return;
         defer text.deinit(std.heap.page_allocator);
         if (e.kind == .textarea) { // the model speaks LF; the EDIT holds CRLF
             var scratch: [1536]u8 = undefined;
-            const lf = lfView(text.s, &scratch, std.heap.page_allocator) orelse return;
+            const lf = lfView(text.text(), &scratch, std.heap.page_allocator) orelse return;
             defer lf.deinit(std.heap.page_allocator);
             // An edit that would take the model past its byte room (a char of 2-3 bytes in one unit, a paste) is refused whole, as on
             // the other faces: the sync pushes the model's text back over it and the caret goes back to where it was before the edit
@@ -4768,7 +4712,7 @@ pub const Window = struct {
             if (edit_plan.applyEnChange(g_edit_echo.active(), e.control, lf.s)) self.sync();
             return;
         }
-        if (edit_plan.applyEnChange(g_edit_echo.active(), e.control, text.s)) self.sync();
+        if (edit_plan.applyEnChange(g_edit_echo.active(), e.control, text.text())) self.sync();
     }
 
     /// EN_CHANGE on a NumericUpDown's buddy EDIT: a number typed in range goes through the control's own `setValue` (clamping, the
@@ -4786,11 +4730,9 @@ pub const Window = struct {
             }
             return;
         }
-        var wbuf: [64]u16 = undefined;
-        var ubuf: [192]u8 = undefined;
-        const text = readEditText(e.hwnd, &wbuf, &ubuf) orelse return;
+        const text = readEditText(e.hwnd) orelse return;
         defer text.deinit(std.heap.page_allocator);
-        const v = edit_plan.nudValueFromText(text.s, nud.min(), nud.max()) orelse return;
+        const v = edit_plan.nudValueFromText(text.text(), nud.min(), nud.max()) orelse return;
         nud.setValue(v);
         self.sync();
     }
@@ -5036,8 +4978,8 @@ pub const Window = struct {
         // Our own rebuild/select pushes, and a selection naming no item, are not the user's (`win32_tree.userSelection`).
         const row = tree_plan.userSelection(g_tree_echo.active(), nmtv.itemNew.hItem != null, nmtv.itemNew.lParam, tv.rowCount()) orelse return;
         // The native selection is now `row`: record it BEFORE the model hears it, so a cursor the app's handler moves elsewhere
-        // (a veto, a redirect) differs from it and is pushed at the next sync (`tree_plan.cursorToPush`).
-        if (self.entryByHwnd(nmtv.hdr.hwndFrom)) |we| we.sel_pushed = @intCast(row);
+        // (a veto, a redirect) differs from it and is pushed at the next sync (`list_plan.cursorToPush`).
+        if (self.entryByHwnd(nmtv.hdr.hwndFrom)) |we| we.sel_pushed = row;
         tv.setCursor(row);
     }
 
@@ -5066,11 +5008,11 @@ pub const Window = struct {
     fn onListItemChange(self: *Window, lp: LPARAM) void {
         const nmlv: *const NMLISTVIEW = @ptrFromInt(@as(usize, @bitCast(lp)));
         // Only act when LVIS_SELECTED is newly set (avoid spurious fires on deselect of the old row).
-        const row = tree_plan.userTableRow(g_table_echo.active(), (nmlv.uChanged & w32.LVIF_STATE) != 0, (nmlv.uNewState & w32.LVIS_SELECTED) != 0, nmlv.iItem) orelse return;
+        const row = list_plan.userTableRow(g_table_echo.active(), (nmlv.uChanged & w32.LVIF_STATE) != 0, (nmlv.uNewState & w32.LVIS_SELECTED) != 0, nmlv.iItem) orelse return;
         const e = self.widgetByHwnd(nmlv.hdr.hwndFrom) orelse return;
         if (e.kind != .table) return;
         const tv = prism.TableView.fromControl(e.control) orelse return;
-        if (self.entryByHwnd(nmlv.hdr.hwndFrom)) |we| we.sel_pushed = @intCast(row); // the native selection, as in `onTreeSelChange`
+        if (self.entryByHwnd(nmlv.hdr.hwndFrom)) |we| we.sel_pushed = row; // the native selection, as in `onTreeSelChange`
         tv.setRowCursor(.at(row)); // iItem indexes the display-ordered table_rows
     }
 
@@ -5904,11 +5846,9 @@ pub const Window = struct {
                 if (self.widgetByHwnd(msg.hwnd)) |e| {
                     if (e.kind == .edit) {
                         if (e.control.set_text) |st| {
-                            var wbuf: [512]u16 = undefined;
-                            var u8buf: [1536]u8 = undefined;
-                            if (readEditText(msg.hwnd, &wbuf, &u8buf)) |text| {
+                            if (readEditText(msg.hwnd)) |text| {
                                 defer text.deinit(std.heap.page_allocator);
-                                st(e.control, text.s);
+                                st(e.control, text.text());
                             }
                         }
                         if (e.control.keystroke(prism.Keystroke.key(.enter))) {

@@ -161,6 +161,17 @@ pub const WheelSample = struct {
     dy: i32 = 0,
     unit: WheelUnit = .line,
     mods: Mods = .{},
+
+    /// The wheel as a control sees it: the sample's delta and unit, with Shift turning a vertical wheel horizontal. The router and a
+    /// native host that scrolls through `Control.on_wheel` directly both build their event here.
+    pub fn event(self: WheelSample) WheelEvent {
+        var ev = WheelEvent{ .dx = self.dx, .dy = self.dy, .unit = self.unit, .mods = self.mods };
+        if (self.mods.shift and ev.dx == 0) {
+            ev.dx = ev.dy;
+            ev.dy = 0;
+        }
+        return ev;
+    }
 };
 
 pub const PointerInput = union(enum) {
@@ -505,11 +516,9 @@ pub const PointerRouter = struct {
     fn onWheelRoute(self: *PointerRouter, scene: Scene, w: WheelSample) Result {
         self.at(w.x, w.y, w.mods);
         const hit = hitAt(scene, self.x, self.y);
-        var ev = WheelEvent{ .dx = clampCoord(w.dx), .dy = clampCoord(w.dy), .unit = w.unit, .mods = w.mods };
-        if (w.mods.shift and ev.dx == 0) {
-            ev.dx = ev.dy;
-            ev.dy = 0;
-        }
+        var ev = w.event();
+        ev.dx = clampCoord(ev.dx);
+        ev.dy = clampCoord(ev.dy);
         var consumed = false;
         var c = hit;
         while (c) |x| : (c = x.parent) {

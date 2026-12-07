@@ -39,14 +39,7 @@ const w32 = @import("win32_consts.zig");
 /// tooltip control itself (`CreateWindowExW`'s `lpClassName`).
 pub const TOOLTIPS_CLASSW: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("tooltips_class32");
 
-// TTS_* — tooltip control CREATE styles (commctrl.h).
-
-// TTF_* — `TOOLINFO.uFlags` (commctrl.h).
-// hover-subclass mode; recorded for the successor, unused by this file's TRACK-mode builder.
-// TTM_TRACKPOSITION, never by the control's own mouse tracking — the mode `trackToolInfo` builds.
-// cursor-avoidance adjustment) — set unconditionally by `trackToolInfo`.
-
-// TTM_* — tooltip control messages (commctrl.h; `WM_USER` = 0x0400).
+// The TTS_* styles, TTF_* flags and TTM_* messages are in win32_consts.zig.
 
 /// `TOOLINFOW` (commctrl.h `tagTOOLINFOW`). Field order + widths transcribed verbatim; the x64 layout is
 /// comptime-asserted below against the documented 72-byte size (44 on x86 — this backend only ever

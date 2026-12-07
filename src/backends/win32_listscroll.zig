@@ -79,10 +79,10 @@ pub fn revealRow(shape: Shape, sv: *prism.ScrollViewer, list_top: u16, item_top:
 }
 
 /// Whether a selection `sync` is pushing into a LISTBOX should also scroll the host to its row: only when the host is the scroller,
-/// the pushed selection (-1 = none) is a row, and it differs from the one last pushed — an unchanged one must not fight the
+/// the pushed selection (null = none) is a row, and it differs from the one last pushed — an unchanged one must not fight the
 /// user's manual scroll of the host.
-pub fn revealOnPush(shape: Shape, last_pushed: isize, pushed: isize) bool {
-    return shape == .host_scrolls and pushed >= 0 and pushed != last_pushed;
+pub fn revealOnPush(shape: Shape, last_pushed: ?usize, pushed: ?usize) bool {
+    return shape == .host_scrolls and pushed != null and pushed != last_pushed;
 }
 
 pub const PageDir = enum { up, down };
@@ -108,11 +108,11 @@ pub fn pageRows(slice_h: u16, item_h: u16) usize {
     return @max(1, @as(usize, slice_h) / item_h);
 }
 
-/// The row a PgUp/PgDn selects, from the current selection `cur` (-1 = none) in a list of `count` rows, clamped to the list.
+/// The row a PgUp/PgDn selects, from the current selection `cur` (null = none) in a list of `count` rows, clamped to the list.
 /// Null when there is nothing to select. From no selection the page starts at the first row.
-pub fn pageTarget(dir: PageDir, cur: isize, count: usize, rows: usize) ?usize {
+pub fn pageTarget(dir: PageDir, cur: ?usize, count: usize, rows: usize) ?usize {
     if (count == 0) return null;
-    const from: usize = if (cur < 0) 0 else @min(@as(usize, @intCast(cur)), count - 1);
+    const from: usize = @min(cur orelse 0, count - 1);
     return switch (dir) {
         .down => @min(from +| rows, count - 1),
         .up => from -| rows,
@@ -222,9 +222,9 @@ test "revealRow: a self-scrolling host is never scrolled" {
 
 test "revealOnPush: reveals exactly when the host scrolls, the selection is a row, and it changed" {
     try testing.expect(revealOnPush(.host_scrolls, 2, 5));
-    try testing.expect(revealOnPush(.host_scrolls, -1, 0));
+    try testing.expect(revealOnPush(.host_scrolls, null, 0));
     try testing.expect(!revealOnPush(.host_scrolls, 5, 5)); // unchanged: leave the user's manual scroll alone
-    try testing.expect(!revealOnPush(.host_scrolls, 5, -1)); // cleared: nothing to reveal
+    try testing.expect(!revealOnPush(.host_scrolls, 5, null)); // cleared: nothing to reveal
     try testing.expect(!revealOnPush(.self_scrolling, 2, 5)); // the LISTBOX scrolls itself
 }
 
@@ -247,8 +247,8 @@ test "pageTarget: PgDn/PgUp move a viewport page and clamp at the ends, not the 
     try testing.expectEqual(@as(?usize, 4), pageTarget(.up, 10, 1000, 6));
     try testing.expectEqual(@as(?usize, 999), pageTarget(.down, 997, 1000, 6));
     try testing.expectEqual(@as(?usize, 0), pageTarget(.up, 2, 1000, 6));
-    try testing.expectEqual(@as(?usize, 6), pageTarget(.down, -1, 1000, 6)); // no selection: the page starts at row 0
-    try testing.expectEqual(@as(?usize, null), pageTarget(.down, -1, 0, 6));
+    try testing.expectEqual(@as(?usize, 6), pageTarget(.down, null, 1000, 6)); // no selection: the page starts at row 0
+    try testing.expectEqual(@as(?usize, null), pageTarget(.down, null, 0, 6));
 }
 
 test "pagesByHost: only a host-scrolled list is paged by the host" {

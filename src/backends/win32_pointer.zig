@@ -137,12 +137,7 @@ pub fn islandRepaint(in: prism.PointerInput, consumed: bool, hover_changed: bool
 /// The wheel as a control sees it, with Shift turning a vertical wheel horizontal as the router does. For a
 /// native host (the `.scrollviewer` child window) that scrolls through `Control.on_wheel` directly.
 pub fn wheelEvent(w: prism.WheelSample) prism.WheelEvent {
-    var ev = prism.WheelEvent{ .dx = w.dx, .dy = w.dy, .unit = w.unit, .mods = w.mods };
-    if (w.mods.shift and ev.dx == 0) {
-        ev.dx = ev.dy;
-        ev.dy = 0;
-    }
-    return ev;
+    return w.event();
 }
 
 // ── tests ─────────────────────────────────────────────────────────────────────────────────────────

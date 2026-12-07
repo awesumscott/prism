@@ -62,7 +62,7 @@ pub fn contextMenuOf(c: *Control) ?*ContextMenu {
 /// correct under re-entrancy — a tooltip pushed between a parent menu and its child, a second root menu
 /// opened from a tick — where "the entry below me in the stack" is not.
 ///
-/// The walk is bounded by `MAX_OVERLAYS`-ish depth in practice, but a malformed cycle (a menu made its
+/// The walk is bounded by `prism.MAX_OVERLAYS`-ish depth in practice, but a malformed cycle (a menu made its
 /// own ancestor by a host writing `parent_menu` by hand) would spin, so it is hard-bounded.
 pub fn hasLayerAncestor(layer: *const OverlayLayer, cm: *const ContextMenu) bool {
     var p = cm.parent_menu;
@@ -75,9 +75,13 @@ pub fn hasLayerAncestor(layer: *const OverlayLayer, cm: *const ContextMenu) bool
     return false;
 }
 
-/// Hard bound on the `parent_menu` walk — deeper than any real cascade (`MAX_OVERLAYS` is 8), so it only
+/// Hard bound on the `parent_menu` walk — deeper than any real cascade (`prism.MAX_OVERLAYS`), so it only
 /// ever trips on a malformed cycle, which it turns into "not subsumed" instead of a hang.
 pub const MAX_LINEAGE_DEPTH: usize = 64;
+
+comptime {
+    std.debug.assert(MAX_LINEAGE_DEPTH > prism.MAX_OVERLAYS);
+}
 
 /// How the entry at stack index `i` is realized. Out-of-range ⇒ null.
 pub fn realizationAt(layer: *const OverlayLayer, i: usize) ?Realization {

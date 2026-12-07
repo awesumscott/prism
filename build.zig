@@ -101,7 +101,8 @@ pub fn build(b: *std.Build) !void {
         .root_source_file = b.path("src/backends/win32.zig"),
         .target = target,
         .optimize = optimize,
-        .imports = &.{.{ .name = "prism", .module = prism }},
+        // `prism_terminal` for its `hostNow`, the one OS-clock read both hosted backends use.
+        .imports = &.{ .{ .name = "prism", .module = prism }, .{ .name = "prism_terminal", .module = prism_terminal } },
     });
 
     // The multi-projection entry point (`runApp(buildTree, .{ .mode = … })`). Lives in the backend layer,
@@ -594,11 +595,17 @@ pub fn build(b: *std.Build) !void {
     // real OS. Not wired into `test_step` — it never runs on the host, only via an explicit invocation.
     const win32_verify_target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .windows, .abi = .gnu });
     const win32_verify_prism = prismModule(b, win32_verify_target, optimize);
+    const win32_verify_terminal = b.createModule(.{
+        .root_source_file = b.path("src/backends/terminal.zig"),
+        .target = win32_verify_target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "prism", .module = win32_verify_prism }},
+    });
     const win32_verify_mod = b.createModule(.{
         .root_source_file = b.path("src/backends/win32.zig"),
         .target = win32_verify_target,
         .optimize = optimize,
-        .imports = &.{.{ .name = "prism", .module = win32_verify_prism }},
+        .imports = &.{ .{ .name = "prism", .module = win32_verify_prism }, .{ .name = "prism_terminal", .module = win32_verify_terminal } },
     });
     win32_verify_mod.linkSystemLibrary("user32", .{});
     win32_verify_mod.linkSystemLibrary("gdi32", .{});

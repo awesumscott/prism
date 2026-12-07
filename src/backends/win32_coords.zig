@@ -241,8 +241,9 @@ pub fn routeIsland(
 
 /// What the host window's own router does with a pointer input whose point may lie in an owner-draw island's
 /// slot (`Window.onPointer`): `.decline` hands the message back to `DefWindowProc`, `.route` is the input to
-/// feed the router (possibly rewritten).
-pub const HostRoute = union(enum) { decline, route: prism.PointerInput };
+/// feed the router (possibly rewritten), `.forward_island` a wheel over an island's slot that belongs to the island's own HWND
+/// (the wheel's point is a host point; the island's router reads cells).
+pub const HostRoute = union(enum) { decline, route: prism.PointerInput, forward_island: *const Control };
 
 /// Decide a button or move message for the host router. A host-tree router must never hit-test inside an island's slot
 /// (the descendants are in cells), so with no capture a DOWN there is declined (the island's HWND takes its own) and a MOVE
@@ -251,11 +252,13 @@ pub const HostRoute = union(enum) { decline, route: prism.PointerInput };
 /// did not see happen (`missed`: it clears the buttons and the pending click without completing one, since the point is
 /// not a host-space point to click at), or the buttons stay held and every island stays dead until a full host click.
 /// `capture_held` is the router's capture, `buttons_held` its button mask. Anything off a slot, or while a control
-/// holds capture (its drag follows the pointer anywhere), routes as it came.
+/// holds capture (its drag follows the pointer anywhere), routes as it came. A wheel over a slot, capture or not, is the island's
+/// (`.forward_island`): the host router would hit-test cell rects with a pixel point.
 pub fn hostRoute(root: *Control, in: prism.PointerInput, capture_held: bool, buttons_held: bool) HostRoute {
     switch (in) {
         .move => |s| if (!capture_held and inIslandSlot(root, s.x, s.y)) return .{ .route = .leave },
         .down => |s| if (!capture_held and inIslandSlot(root, s.x, s.y)) return .decline,
+        .wheel => |w| if (islandAt(root, w.x, w.y)) |isl| return .{ .forward_island = isl },
         .up => |s| if (!capture_held and inIslandSlot(root, s.x, s.y)) {
             if (!buttons_held) return .decline; // nothing was pressed on the host: not ours
             var missed = s;
@@ -574,7 +577,7 @@ test "releaseIsland: focus loss takes the island's hover away; a move hovers the
 /// Feed the host router as `Window.onPointer` does: through `hostRoute`, then (when routed) `router.input`.
 fn hostFeed(f: *Fixture, router: *prism.PointerRouter, in: prism.PointerInput) ?prism.PointerResult {
     return switch (hostRoute(&f.root.control, in, router.capture != null, router.buttons.any())) {
-        .decline => null,
+        .decline, .forward_island => null,
         .route => |r| router.input(.{ .root = &f.root.control }, r),
     };
 }
@@ -617,6 +620,18 @@ test "hostRoute: with nothing held an up in a slot is declined; a down in a slot
     const br = f.below.control.rect;
     const r = hostRoute(&f.root.control, .{ .up = .{ .x = br.x + 1, .y = br.y + 1 } }, false, true).route;
     try testing.expect(!r.up.missed);
+}
+
+test "hostRoute: a wheel over an island slot is the island's, capture or not; off a slot it routes as it came" {
+    var f: Fixture = undefined;
+    f.init();
+    const slot = f.card.control.rect;
+    const over: prism.WheelSample = .{ .x = slot.x + 2, .y = slot.y + 2, .dy = 120 };
+    try testing.expectEqual(@as(*const Control, &f.card.control), hostRoute(&f.root.control, .{ .wheel = over }, false, false).forward_island);
+    try testing.expectEqual(@as(*const Control, &f.card.control), hostRoute(&f.root.control, .{ .wheel = over }, true, true).forward_island);
+    const br = f.below.control.rect;
+    const off = hostRoute(&f.root.control, .{ .wheel = .{ .x = br.x + 1, .y = br.y + 1, .dy = 120 } }, false, false);
+    try testing.expect(off == .route);
 }
 
 /// A NumericUpDown float (range bound or value) as the updown's `i32` position: NaN is 0, out-of-range saturates. The range

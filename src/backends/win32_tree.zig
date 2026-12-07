@@ -8,22 +8,6 @@
 const std = @import("std");
 const w32 = @import("win32_consts.zig");
 
-/// Counts the notifications our own pushes (TVM_DELETEITEM, TVM_EXPAND, TVM_SELECTITEM) provoke. Those arrive
-/// synchronously inside the SendMessage that caused them, so a counter held across the push marks exactly them.
-/// Nested pushes balance; the UI thread is the only caller.
-pub const EchoGuard = struct {
-    depth: u32 = 0,
-    pub fn enter(self: *EchoGuard) void {
-        self.depth += 1;
-    }
-    pub fn leave(self: *EchoGuard) void {
-        self.depth -|= 1;
-    }
-    pub fn active(self: *const EchoGuard) bool {
-        return self.depth != 0;
-    }
-};
-
 /// A row index from an item's stored `lParam`, or null when it is not a row of the `n` projected rows.
 pub fn rowFromParam(lparam: isize, n: usize) ?usize {
     if (lparam < 0) return null;
@@ -73,28 +57,6 @@ pub fn selectionAfterRebuild(cursor: usize, rows: usize) ?usize {
     return if (cursor < rows) cursor else null;
 }
 
-/// The row to push to a native tree/table on a same-shape sync (01M8SF097): the model cursor, when it names a row AND differs
-/// from what was last pushed (`pushed`, -1 for none). A cursor the model already absorbed from the user's own click equals `pushed`
-/// or is re-pushed as a harmless no-op, so a sync never fights the user's native selection; a cursor the APP moved differs, so it lands.
-pub fn cursorToPush(cursor: usize, rows: usize, pushed: isize) ?usize {
-    if (cursor >= rows) return null;
-    if (pushed >= 0 and @as(usize, @intCast(pushed)) == cursor) return null;
-    return cursor;
-}
-
-/// `pushed` after the native table lost trailing rows: a selection on a deleted row is gone natively, so the next push must land.
-pub fn pushedAfterRows(pushed: isize, rows: usize) isize {
-    if (pushed < 0) return -1;
-    return if (@as(usize, @intCast(pushed)) < rows) pushed else -1;
-}
-
-/// LVN_ITEMCHANGED: the row the model cursor should move to, or null when the change is not a user's selecting a row (one of our own
-/// pushes under `echo_active`, a change that is not a state change or does not set LVIS_SELECTED, or no item).
-pub fn userTableRow(echo_active: bool, state_changed: bool, now_selected: bool, item: i32) ?usize {
-    if (echo_active or !state_changed or !now_selected or item < 0) return null;
-    return @intCast(item);
-}
-
 test "decideExpanding routes a user expand to the model and vetoes the OS change" {
     const d = decideExpanding(false, w32.TVE_EXPAND, 3, 10, false);
     try std.testing.expectEqual(@as(usize, 3), d.route.row);
@@ -123,21 +85,10 @@ test "userSelection suppresses echoes and the null-item selection a delete repor
     try std.testing.expectEqual(@as(?usize, null), userSelection(false, true, 9, 5)); // stale row
 }
 
-test "EchoGuard nests and balances" {
-    var g = EchoGuard{};
-    try std.testing.expect(!g.active());
-    g.enter();
-    g.enter();
-    g.leave();
-    try std.testing.expect(g.active());
-    g.leave();
-    try std.testing.expect(!g.active());
-    g.leave(); // an unbalanced leave never wraps
-    try std.testing.expect(!g.active());
-}
+const T = struct { depth: u16, has_children: bool };
 
 test "isOpen: a branch is open exactly when its children are projected under it" {
-    const nodes = [_]w32.T{
+    const nodes = [_]T{
         .{ .depth = 0, .has_children = true }, // open: next is deeper
         .{ .depth = 1, .has_children = true }, // collapsed: next is shallower
         .{ .depth = 0, .has_children = true }, // collapsed, followed by a sibling root
@@ -156,36 +107,4 @@ test "selectionAfterRebuild pushes the model cursor when it names a row" {
     try std.testing.expectEqual(@as(?usize, 2), selectionAfterRebuild(2, 5));
     try std.testing.expectEqual(@as(?usize, null), selectionAfterRebuild(5, 5));
     try std.testing.expectEqual(@as(?usize, null), selectionAfterRebuild(0, 0));
-}
-
-test "cursorToPush pushes an app-moved cursor, never a repeat, never off the end" {
-    try std.testing.expectEqual(@as(?usize, 3), cursorToPush(3, 5, 0)); // app moved the cursor
-    try std.testing.expectEqual(@as(?usize, 0), cursorToPush(0, 5, -1)); // nothing pushed yet
-    try std.testing.expectEqual(@as(?usize, null), cursorToPush(3, 5, 3)); // already there (user click absorbed)
-    try std.testing.expectEqual(@as(?usize, null), cursorToPush(5, 5, 0)); // names no row
-    try std.testing.expectEqual(@as(?usize, null), cursorToPush(0, 0, -1)); // no rows
-}
-
-test "pushedAfterRows forgets a selection whose row was deleted" {
-    try std.testing.expectEqual(@as(isize, 2), pushedAfterRows(2, 5));
-    try std.testing.expectEqual(@as(isize, -1), pushedAfterRows(4, 4));
-    try std.testing.expectEqual(@as(isize, -1), pushedAfterRows(-1, 4));
-    // after the delete, the same cursor (clamped model) is pushed again
-    try std.testing.expectEqual(@as(?usize, 3), cursorToPush(3, 4, pushedAfterRows(4, 4)));
-}
-
-test "userTableRow: only a user's newly-selected row reaches the model" {
-    try std.testing.expectEqual(@as(?usize, 2), userTableRow(false, true, true, 2));
-    try std.testing.expectEqual(@as(?usize, null), userTableRow(true, true, true, 2)); // our LVM_SETITEMSTATE echo
-    try std.testing.expectEqual(@as(?usize, null), userTableRow(false, false, true, 2));
-    try std.testing.expectEqual(@as(?usize, null), userTableRow(false, true, false, 2)); // deselect of the old row
-    try std.testing.expectEqual(@as(?usize, null), userTableRow(false, true, true, -1));
-}
-
-test "cursorToPush: a user's pick the app vetoes (cursor sent back) is pushed, because `pushed` records the native pick" {
-    // The user selects row 5 natively; the notification records pushed = 5 before the model hears it.
-    // The app's handler sends the cursor back to row 2: the native highlight must follow it.
-    try std.testing.expectEqual(@as(?usize, 2), cursorToPush(2, 10, 5));
-    // The app accepts the pick: nothing to push (no ENSUREVISIBLE/SELECTITEM churn after every click).
-    try std.testing.expectEqual(@as(?usize, null), cursorToPush(5, 10, 5));
 }
