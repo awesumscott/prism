@@ -1213,3 +1213,4 @@
 {"op":"setState","id":"01M972P747T2A2VB1YKY94JJG7","state":"leased","holder":"lane-08pd","ts":1796645733036}
 {"op":"appendBody","id":"01M970B9YRN0AY0KEXQD84QJJF","text":"Note from 08p-c (2026-12-07): the web page now declines Alt+ASCII-letter (no Ctrl/Meta) as text, but desktop_core.translate still turns a non-text-focused Alt+letter with a reported char into text. Make the host match the page (Alt+letter is a chord), add the non-text-focused Alt rows to src/backends/key_cases.json so both run it. Also: a real browser's blur()/compositionend ordering for the swallow path is untested (fake DOM) — add it to the web hands-on checklist (01M8QEP4E).","ts":1796645893931}
 {"op":"setState","id":"01M972P726HNWPRTH8ZRFND1EM","state":"done","ts":1796645999899}
+{"op":"setState","id":"01M970B9E87Q7ZXSM9RKKZG65M","state":"leased","holder":"lane-17b","ts":1796646021414}
