@@ -49,9 +49,7 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Stem: 18g-bound-migrate
 - [ ] `01M970B9Y` (seq 65) Cleanup: dead code, stale comments and misleading names from all 24 review reports
   Stem: 19-cleanup
-- [c] `01M972P6X` (seq 76) Inline IME composition 1/4: Preedit state, VTable.text_preedit, TextInput and TextArea draw the composition at the caret, PixelSession.preedit carries and clears it
-  Stem: 08p-a-preedit-controls
-- [ ] `01M972P70` (seq 77) Inline IME composition 2/4: the wgz desktop shell requests preedit and forwards it; desktop-verify drives it with wgz's fake IME
+- [c] `01M972P70` (seq 77) Inline IME composition 2/4: the wgz desktop shell requests preedit and forwards it; desktop-verify drives it with wgz's fake IME
   Stem: 08p-b-preedit-desktop
 - [ ] `01M972P72` (seq 78) Inline IME composition 3/4: the web host forwards compositionupdate as preedit (prism_web_preedit); the canvas draws it
   Stem: 08p-c-preedit-web
