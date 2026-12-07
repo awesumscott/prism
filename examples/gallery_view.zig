@@ -6,8 +6,8 @@
 //! ANY projection unchanged. This is the MVVM showcase (a smaller, reactive control set); the breadth
 //! showcase (49 controls, static/non-VM by design) is `prism.gallery.GalleryScene`
 //! (`src/gallery/gallery.zig`), hosted by `win32_gallery.zig` and Enix's `user/win/prismdemo.zig`. THIS
-//! View's thin hosts are `cell_gallery.zig` and `fb_gallery.zig`; `live_gallery.zig` imports THIS
-//! `GalleryVM` (below) behind its own View + a hand-rolled interactive-TTY loop.
+//! View's thin hosts are `cell_gallery.zig` and `fb_gallery.zig`; `live_gallery.zig` embeds THIS View too
+//! (`Options.text_input`: a TextInput row and its echo cell) and runs it on `terminal.runOpts`.
 //!
 //! Format notes (see `views.md`):
 //!   - The View RECEIVES a typed `*VM` (stored, not closure-captured), so the same View is authored in
@@ -56,8 +56,8 @@ pub const GalleryVM = struct {
     // the VM doesn't change `live_gallery.zig`'s field shape.
     combo_sig: prism.Signal(usize),
 
-    // text-input echo — `live_gallery.zig`-only (its TextInput row binds this); this View has no
-    // TextInput, so its own consumers never touch it.
+    // text-input echo — the View's TextInput row (`Options.text_input`) publishes here; without that row nothing
+    // writes it.
     text_echo_sig: prism.Signal([]const u8),
 
     /// `gallery_view.zig`'s own seed (0.4). `live_gallery.zig` uses `initSeeded` with its own seed
@@ -119,28 +119,24 @@ pub const GalleryVM = struct {
         self.combo_label_sig.set(t);
         self.combo_label_bi ^= 1;
     }
-
-    /// `live_gallery.zig`-only command: its TextInput's `on_change` drives this.
-    pub fn setText(self: *GalleryVM, text: []const u8) void {
-        self.text_echo_sig.set(text);
-    }
 };
 
 // ── static layout tables (comptime-constant — no self-pointers, safe at file scope) ──────────────
 
 const combo_items = [_][]const u8{ "Apples", "Oranges", "Bananas", "Grapes" };
 
-// main form: col 0 labels (fixed 14), col 1 controls (star). 7 auto rows.
+// main form: col 0 labels (fixed 14), col 1 controls (star). One auto row per form entry: 7, or 9 with the TextInput
+// row and its echo; the grid is given the first `n` rows / `2n` placements.
+const max_form_rows = 9;
 const form_cols = [_]prism.Track{ .{ .fixed = 14 }, .{ .star = 1 } };
-const form_rows = [_]prism.Track{ .auto, .auto, .auto, .auto, .auto, .auto, .auto };
-const form_place = [_]prism.GridPos{
-    .{ .row = 0, .col = 0 }, .{ .row = 0, .col = 1 }, // buttons
-    .{ .row = 1, .col = 0 }, .{ .row = 1, .col = 1 }, // counter value
-    .{ .row = 2, .col = 0 }, .{ .row = 2, .col = 1 }, // checkbox
-    .{ .row = 3, .col = 0 }, .{ .row = 3, .col = 1 }, // slider
-    .{ .row = 4, .col = 0 }, .{ .row = 4, .col = 1 }, // progress
-    .{ .row = 5, .col = 0 }, .{ .row = 5, .col = 1 }, // radio group
-    .{ .row = 6, .col = 0 }, .{ .row = 6, .col = 1 }, // combo
+const form_rows: [max_form_rows]prism.Track = @splat(.auto);
+const form_place = blk: {
+    var p: [2 * max_form_rows]prism.GridPos = undefined;
+    for (0..max_form_rows) |r| {
+        p[2 * r] = .{ .row = @intCast(r), .col = 0 };
+        p[2 * r + 1] = .{ .row = @intCast(r), .col = 1 };
+    }
+    break :blk p;
 };
 const btn_cols = [_]prism.Track{ .auto, .auto, .auto };
 const btn_rows = [_]prism.Track{.auto};
@@ -150,6 +146,15 @@ const rb_rows = [_]prism.Track{.auto};
 const rb_place = [_]prism.GridPos{ .{ .row = 0, .col = 0 }, .{ .row = 0, .col = 1 }, .{ .row = 0, .col = 2 } };
 
 // ── the View: owns its control subtree, stores `*VM`, exposes `root()` ────────────────────────────
+
+/// What a host adds to the shared View.
+pub const Options = struct {
+    /// A TextInput row (in the focus ring before the combo) and a row echoing its text, through
+    /// `GalleryVM.text_echo_sig`.
+    text_input: bool = false,
+    /// The line under the heading.
+    sub: []const u8 = "one tree · many controls · View+VM",
+};
 
 pub const GalleryView = struct {
     vm: *GalleryVM,
@@ -167,11 +172,14 @@ pub const GalleryView = struct {
     lbl_prog: prism.TextBlock,
     lbl_radio: prism.TextBlock,
     lbl_combo: prism.TextBlock,
+    lbl_text: prism.TextBlock,
+    lbl_echo: prism.TextBlock,
 
     // bound display value (col 1)
     v_count: prism.TextBlock,
     v_radio: prism.TextBlock,
     v_combo: prism.TextBlock,
+    v_text_echo: prism.TextBlock,
 
     // interactive controls (col 1)
     btn_inc: prism.Button,
@@ -184,6 +192,8 @@ pub const GalleryView = struct {
     rb1: prism.RadioButton,
     rb2: prism.RadioButton,
     combo: prism.ComboBox,
+    text_input: prism.TextInput,
+    with_text: bool,
 
     // sub-layouts
     btn_kids: [3]*prism.Control,
@@ -191,7 +201,8 @@ pub const GalleryView = struct {
     rb_kids: [3]*prism.Control,
     rb_box: prism.GroupBox,
     rb_grid: prism.Grid,
-    form_kids: [14]*prism.Control,
+    form_kids: [2 * max_form_rows]*prism.Control,
+    form_n: usize,
     form: prism.Grid,
 
     // display-only decoration (a static subtree the View owns; no VM binding)
@@ -213,8 +224,9 @@ pub const GalleryView = struct {
     outer: prism.StackPanel,
     border: prism.Border,
 
-    // focus ring (the interactive controls, in tab order)
-    focus_items: [8]*prism.Control,
+    // focus ring (the interactive controls, in tab order): the first `focus_n`
+    focus_items: [9]*prism.Control,
+    focus_n: usize,
 
     // The tree's row arena (a dynamic control needs an allocator — held so it outlives the View).
     arena: std.heap.ArenaAllocator,
@@ -222,14 +234,19 @@ pub const GalleryView = struct {
     /// Wire the whole subtree in place over `vm`. Run ONCE; the View must not move after (controls hold
     /// pointers to each other + `self.vm`). `init` is fallible because `TreeView` allocates its rows.
     pub fn init(self: *GalleryView, vm: *GalleryVM, gpa: std.mem.Allocator) !void {
+        return self.initWith(vm, gpa, .{});
+    }
+
+    pub fn initWith(self: *GalleryView, vm: *GalleryVM, gpa: std.mem.Allocator, opts: Options) !void {
         self.vm = vm;
+        self.with_text = opts.text_input;
         self.arena = std.heap.ArenaAllocator.init(gpa);
         const a = self.arena.allocator();
 
         // header
         self.heading = prism.TextBlock.init("prism control gallery");
         self.heading.fg = .green;
-        self.sub = prism.TextBlock.init("one tree · many controls · View+VM");
+        self.sub = prism.TextBlock.init(opts.sub);
         self.sub.fg = .cyan;
         self.sep0 = prism.Separator.initOriented(.horizontal);
 
@@ -241,6 +258,8 @@ pub const GalleryView = struct {
         self.lbl_prog = prism.TextBlock.init("Progress");
         self.lbl_radio = prism.TextBlock.init("Alignment");
         self.lbl_combo = prism.TextBlock.init("Fruit");
+        self.lbl_text = prism.TextBlock.init("TextInput");
+        self.lbl_echo = prism.TextBlock.init("Echo");
 
         // bound display values
         self.v_count = prism.TextBlock.init("");
@@ -252,6 +271,8 @@ pub const GalleryView = struct {
         self.v_combo = prism.TextBlock.init("");
         try self.v_combo.bindText(&vm.combo_label_sig);
         self.v_combo.fg = .yellow;
+        self.v_text_echo = prism.TextBlock.init("");
+        self.v_text_echo.fg = .yellow;
 
         // buttons — opaque-ctx command handlers
         self.btn_inc = prism.Button.init("  +  ", &.{.{ .verb = .invoke, .handler = onInc }});
@@ -292,6 +313,16 @@ pub const GalleryView = struct {
         self.combo.on_change = onCombo;
         self.combo.control.ctx = self;
 
+        // text input (a host's option): its typed text publishes straight to the VM's echo signal, which the echo cell
+        // reads, so nothing copies the field's buffer into a signal
+        self.text_input = prism.TextInput.init();
+        if (opts.text_input) {
+            self.text_input.setText("type here");
+            self.text_input.bindOutput(&vm.text_echo_sig);
+            vm.text_echo_sig.replace(self.text_input.slice());
+            try self.v_text_echo.bindText(&vm.text_echo_sig);
+        }
+
         // button row + radio row Grids
         self.btn_kids = .{ &self.btn_inc.control, &self.btn_dec.control, &self.btn_reset.control };
         self.btn_grid = try prism.Grid.init(&btn_cols, &btn_rows, &self.btn_kids, &btn_place);
@@ -299,17 +330,20 @@ pub const GalleryView = struct {
         self.rb_grid = try prism.Grid.init(&rb_cols, &rb_rows, &self.rb_kids, &rb_place);
         self.rb_box = prism.GroupBox.init("Alignment", &self.rb_grid.control);
 
-        // main form Grid (7 rows × 2 cols)
-        self.form_kids = .{
-            &self.lbl_btns.control,  &self.btn_grid.control,
-            &self.lbl_count.control, &self.v_count.control,
-            &self.lbl_check.control, &self.cb_flag.control,
-            &self.lbl_slide.control, &self.slider.control,
-            &self.lbl_prog.control,  &self.progress.control,
-            &self.lbl_radio.control, &self.rb_box.control,
-            &self.lbl_combo.control, &self.combo.control,
-        };
-        self.form = try prism.Grid.init(&form_cols, &form_rows, &self.form_kids, &form_place);
+        // main form Grid: a label and a control per row
+        self.form_n = 0;
+        self.formRow(&self.lbl_btns, &self.btn_grid.control);
+        self.formRow(&self.lbl_count, &self.v_count.control);
+        self.formRow(&self.lbl_check, &self.cb_flag.control);
+        self.formRow(&self.lbl_slide, &self.slider.control);
+        self.formRow(&self.lbl_prog, &self.progress.control);
+        self.formRow(&self.lbl_radio, &self.rb_box.control);
+        if (opts.text_input) {
+            self.formRow(&self.lbl_text, &self.text_input.control);
+            self.formRow(&self.lbl_echo, &self.v_text_echo.control);
+        }
+        self.formRow(&self.lbl_combo, &self.combo.control);
+        self.form = try prism.Grid.init(&form_cols, form_rows[0..self.form_n], self.form_kids[0 .. 2 * self.form_n], form_place[0 .. 2 * self.form_n]);
 
         // display-only decoration: toolbar (top), tree, status (bottom)
         self.toolbar_new = prism.Button.init("[New]", &.{.{ .verb = .invoke }});
@@ -348,16 +382,26 @@ pub const GalleryView = struct {
         self.border.fg = .blue;
 
         // focus ring
-        self.focus_items = .{
-            &self.btn_inc.control,
-            &self.btn_dec.control,
-            &self.btn_reset.control,
-            &self.cb_flag.control,
-            &self.slider.control,
-            &self.rb0.control,
-            &self.rb1.control,
-            &self.combo.control,
-        };
+        self.focus_n = 0;
+        for ([_]*prism.Control{ &self.btn_inc.control, &self.btn_dec.control, &self.btn_reset.control, &self.cb_flag.control, &self.slider.control, &self.rb0.control, &self.rb1.control }) |c| self.focusAdd(c);
+        if (opts.text_input) self.focusAdd(&self.text_input.control);
+        self.focusAdd(&self.combo.control);
+    }
+
+    fn formRow(self: *GalleryView, label: *prism.TextBlock, ctl: *prism.Control) void {
+        self.form_kids[2 * self.form_n] = &label.control;
+        self.form_kids[2 * self.form_n + 1] = ctl;
+        self.form_n += 1;
+    }
+
+    fn focusAdd(self: *GalleryView, c: *prism.Control) void {
+        self.focus_items[self.focus_n] = c;
+        self.focus_n += 1;
+    }
+
+    /// The interactive controls in tab order, for the host's `FocusRing`.
+    pub fn focus(self: *GalleryView) []const *prism.Control {
+        return self.focus_items[0..self.focus_n];
     }
 
     pub fn root(self: *GalleryView) *prism.Control {
@@ -370,6 +414,10 @@ pub const GalleryView = struct {
         self.v_count.unbind();
         self.v_radio.unbind();
         self.v_combo.unbind();
+        if (self.with_text) {
+            self.v_text_echo.unbind();
+            self.text_input.out_sig = null;
+        }
         self.slider.unbind();
         self.progress.unbind();
         self.rb0.unbindGroup();

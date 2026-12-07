@@ -88,7 +88,7 @@ for `wasm32-freestanding` (`zig build check-wasm32`). `zig build -Dtarget=wasm32
 (Windows, and Linux on X11; needs the sibling `../wgz` checkout, which a build without the option never resolves; `-Dgpu-impl` is `port` (wgz's Zig webgpu.h, Vulkan-only) unless `-Dgpu-impl=wgpu_native` is named, for machines with no Vulkan driver; on Linux the window needs `DISPLAY`, `libxcb.so.1` and a Vulkan driver, and no `DISPLAY` is `error.NoWindowSystem`, `PRISM_ERR_UNSUPPORTED` in the C ABI). `runApp` and `prism_tree_run` then open the window for `Mode.window` when `Options.window_sink` is null (the
 default), on the thread that called them, with every callback on that thread. A named sink (`.summary`, `.ppm`, `.pixel`) is
 still render-to-buffer, and a build without the option prints the summary as before (`prism_tree_run` answers
-`PRISM_ERR_UNSUPPORTED`). Try it: `zig build run-web_demo -Ddesktop=wgz -- --mode window`; `sh scripts/desktop-drive.sh` drives it
+`PRISM_ERR_UNSUPPORTED`). Try it: `zig build run-web_demo -Ddesktop=wgz -- --mode window` (`runapp_demo` takes `--ppm` for the PPM sink, which opens no window); `sh scripts/desktop-drive.sh` drives it
 on the Windows desktop from WSL, and `zig build desktop-verify-x11 -Ddesktop=wgz` drives the Linux shell headless under Xvfb (lavapipe, XTEST, `GetImage`). Clipboard is `.unsupported` in this host. See `desktop-host.md`.
 
 The `-Dlive` demo is **confirmed running on Linux, macOS, and Windows** (2026-06-19; Windows in both
@@ -152,7 +152,7 @@ design) composes the breadth of them in one tree — hosted natively by `example
 `prism-win32_gallery_nomanifest` is the same program without the manifest) and
 by Enix's `user/win/prismdemo.zig`. `examples/gallery_view.zig`'s `GalleryVM`/`GalleryView` is the MVVM
 sibling (a smaller, reactive control set), hosted by `examples/cell_gallery.zig`/`fb_gallery.zig`
-(headless) and imported by `examples/live_gallery.zig` (`run-live_gallery`, interactive terminal).
+(headless) and embedded, with a TextInput row, by `examples/live_gallery.zig` (`run-live_gallery`, interactive terminal, on `terminal.runOpts`).
 
 **Theming** (`core/theme.zig`): a `Theme` is a function from semantic role → tokens
 (`{bg,fg,accent,danger,hover,border,bevel_light,bevel_dark}` + `Density`), carried per-window on

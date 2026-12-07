@@ -181,6 +181,15 @@ const key_map = std.enums.EnumArray(Key, KeyMap).init(.{
     .context_menu = .{},
 });
 
+/// The letter key a Ctrl chord names: the layout's character when it is an ASCII letter (Dvorak Ctrl+C is C, AZERTY
+/// Ctrl+A is the key that types A), else the physical key (no character, or a non-Latin layout).
+fn ctrlLetter(key: Key, char: u21) Key {
+    comptime std.debug.assert(@backingInt(Key.z) - @backingInt(Key.a) == 25);
+    const lower = char | 0x20;
+    if (char > 0x7F or lower < 'a' or lower > 'z') return key;
+    return @fromBackingInt(@intCast(@backingInt(Key.a) + @as(u8, @intCast(lower - 'a'))));
+}
+
 /// The `Keystroke` for one unconsumed key `down` or `repeat`, or null when it has none. A key without a legend
 /// is a named key and translates as a chord with its modifiers, in a text field too (Enter, Tab, Escape,
 /// Backspace, the arrows, Home/End, PgUp/PgDn, Insert, Delete, F1..F12, the Menu key; `numpad_enter` is
@@ -192,7 +201,7 @@ const key_map = std.enums.EnumArray(Key, KeyMap).init(.{
 pub fn translate(key: Key, mods: Mods, char: u21, text_focused: bool) ?Keystroke {
     const m = key_map.get(key);
     if (m.plain == 0) return Keystroke.fromKey(key, mods);
-    if (mods.eql(.{ .ctrl = true }) and @backingInt(key) <= @backingInt(Key.z)) return Keystroke.with(key, mods);
+    if (mods.eql(.{ .ctrl = true }) and @backingInt(key) <= @backingInt(Key.z)) return Keystroke.with(ctrlLetter(key, char), mods);
     if (text_focused) return null;
     if (mods.meta or (mods.ctrl and !mods.alt)) return null;
     if (prism.isTextScalar(char)) return .{ .text = char };
@@ -684,7 +693,10 @@ test "translate: named keys are chords, characters follow the reported one then 
     try testing.expectEqual(@as(?Keystroke, Keystroke.with(.f10, shift)), translate(.f10, shift, 0, false));
     try testing.expectEqual(@as(?Keystroke, Keystroke.key(.f10)), translate(.f10, none, 0, false));
     // Ctrl with a letter is that chord, whatever the layout says the key types.
-    try testing.expectEqual(@as(?Keystroke, Keystroke.with(.a, ctrl)), translate(.a, ctrl, 'q', false));
+    try testing.expectEqual(@as(?Keystroke, Keystroke.with(.q, ctrl)), translate(.a, ctrl, 'q', false)); // AZERTY
+    try testing.expectEqual(@as(?Keystroke, Keystroke.with(.c, ctrl)), translate(.i, ctrl, 'c', false)); // Dvorak
+    try testing.expectEqual(@as(?Keystroke, Keystroke.with(.c, ctrl)), translate(.i, ctrl, 'C', false));
+    try testing.expectEqual(@as(?Keystroke, Keystroke.with(.a, ctrl)), translate(.a, ctrl, 0x444, false)); // Cyrillic: physical key
     try testing.expectEqual(@as(?Keystroke, Keystroke.with(.c, ctrl)), translate(.c, ctrl, 0, true));
     try testing.expectEqual(@as(?Keystroke, null), translate(.c, .{ .ctrl = true, .shift = true }, 0, false));
     try testing.expectEqual(@as(?Keystroke, null), translate(.digit1, ctrl, '1', false));

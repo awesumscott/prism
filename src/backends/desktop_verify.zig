@@ -625,8 +625,16 @@ const X11 = struct {
     var xtest: u8 = 0;
     var saved_display: ?[:0]u8 = null;
     var saved_xauth: ?[:0]u8 = null;
-    /// `DISPLAY` and `XAUTHORITY` were pointed at the server, so `end` puts them back (to empty when they were unset).
+    var saved_vk_icd: ?[:0]u8 = null;
+    var saved_vk_driver: ?[:0]u8 = null;
+    /// `DISPLAY`, `XAUTHORITY` and the two Vulkan driver variables are `begin`'s to change, so `end` puts them back (to empty when they were unset).
     var env_set = false;
+
+    /// Unset or empty (`restore` leaves an empty value behind, and wgz reads that as unset).
+    fn isUnset(name: [*:0]const u8) bool {
+        const v = std.c.getenv(name) orelse return true;
+        return v[0] == 0;
+    }
 
     fn save(name: [*:0]const u8) ?[:0]u8 {
         const v = std.c.getenv(name) orelse return null;
@@ -693,11 +701,13 @@ const X11 = struct {
 
         saved_display = save("DISPLAY");
         saved_xauth = save("XAUTHORITY");
+        saved_vk_icd = save("VK_ICD_FILENAMES");
+        saved_vk_driver = save("VK_DRIVER_FILES");
         env_set = true;
         _ = setenv("DISPLAY", display.ptr, 1);
         _ = setenv("XAUTHORITY", no_auth, 1); // the server takes any client; a cookie file of the desktop's would be the wrong one
         // No GPU in a headless run: lavapipe presents to any X server. A caller's own choice is left alone.
-        if (std.c.getenv("VK_ICD_FILENAMES") == null and std.c.getenv("VK_DRIVER_FILES") == null) {
+        if (isUnset("VK_ICD_FILENAMES") and isUnset("VK_DRIVER_FILES")) {
             if (findLavapipe(io, &icd_dirs, &icd_buf)) |icd| {
                 _ = setenv("VK_ICD_FILENAMES", icd.ptr, 1);
                 _ = setenv("VK_DRIVER_FILES", icd.ptr, 1);
@@ -716,8 +726,12 @@ const X11 = struct {
         if (env_set) {
             restore("DISPLAY", saved_display);
             restore("XAUTHORITY", saved_xauth);
+            restore("VK_ICD_FILENAMES", saved_vk_icd);
+            restore("VK_DRIVER_FILES", saved_vk_driver);
             saved_display = null;
             saved_xauth = null;
+            saved_vk_icd = null;
+            saved_vk_driver = null;
             env_set = false;
         }
         if (serving) {
@@ -863,6 +877,7 @@ test "the wgz shell: a window that cannot be made is an error, not a crash" {
 test "the wgz shell: input, present by damage, capture equals pixels(), close, one thread" {
     main_tid = std.Thread.getCurrentId();
     driver = .{};
+    defer if (driver.s_snap.len > 0) std.testing.allocator.free(driver.s_snap); // above `run`, so an error from it frees too
     try driver.setup();
     try Plat.begin();
     defer Plat.end();
@@ -872,7 +887,6 @@ test "the wgz shell: input, present by damage, capture equals pixels(), close, o
         .height = 240,
         .on_open = onOpen,
     });
-    defer if (driver.s_snap.len > 0) std.testing.allocator.free(driver.s_snap);
     if (driver.failure) |f| {
         std.debug.print("desktop-verify FAILED at step {s}: {s}\n", .{ @tagName(driver.step), f });
         return error.TestUnexpectedResult;
@@ -939,4 +953,21 @@ test "the wgz shell (Linux): a window with no Vulkan driver behind it is Graphic
     _ = X11.setenv("VK_DRIVER_FILES", "/nonexistent/icd.json", 1);
     var btn = prism.Button.init("x", &.{});
     try std.testing.expectError(error.GraphicsUnavailable, shell.run(std.testing.allocator, &btn.control, .{}, .{}));
+}
+
+test "the wgz shell (Linux): begin/end put the Vulkan driver variables back" {
+    if (comptime is_windows) return error.SkipZigTest;
+    const icd = X11.save("VK_ICD_FILENAMES");
+    const drv = X11.save("VK_DRIVER_FILES");
+    defer X11.restore("VK_ICD_FILENAMES", icd);
+    defer X11.restore("VK_DRIVER_FILES", drv);
+    _ = X11.setenv("VK_ICD_FILENAMES", "", 1);
+    _ = X11.setenv("VK_DRIVER_FILES", "", 1);
+    X11.begin() catch |e| switch (e) {
+        error.XvfbUnavailable => return error.SkipZigTest,
+        else => return e,
+    };
+    X11.end();
+    try std.testing.expect(X11.isUnset("VK_ICD_FILENAMES"));
+    try std.testing.expect(X11.isUnset("VK_DRIVER_FILES"));
 }

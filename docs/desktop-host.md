@@ -100,7 +100,7 @@ called `runApp`.**
 6. **Keys.** A wgz `KeyEvent` maps to a prism `Key` by name at comptime (item 10) and enters as an edge
    through `keyEdge`. An unconsumed `down` or `repeat` becomes a `Keystroke`: a key without a legend is a chord with its
    modifiers (Enter, Tab, Escape, Backspace, the arrows, Home/End, PgUp/PgDn, Insert, Delete, F1..F12, the Menu
-   key), Ctrl with a letter is that chord, anything else is text from the character the shell reported for that press. While a text control is focused
+   key), Ctrl with a letter is that chord (the letter the layout types when it is an ASCII one, so Dvorak Ctrl+C is C and AZERTY Ctrl+A is the key that types A; the physical key when the shell reported no character or a non-Latin one), anything else is text from the character the shell reported for that press. While a text control is focused
    the core turns the shell's text input on with the caret rect, converted from surface pixels, and does not
    translate printable keys, so text enters once, as committed scalars through `PixelSession.text` (hoisted
    from `WebApp.text`). Composition stays in the platform's own window. An Escape nothing claims does nothing:

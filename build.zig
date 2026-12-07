@@ -548,6 +548,19 @@ pub fn build(b: *std.Build) !void {
     const gallery_view_unit = b.addTest(.{ .root_module = gallery_view_mod, .filters = test_filters });
     test_step.dependOn(testRun(b, gallery_view_unit, test_rerun));
 
+    // `examples/live_gallery.zig`'s key policy over the input pump, host-tested with a byte script (no terminal).
+    const live_gallery_mod = b.createModule(.{
+        .root_source_file = b.path("examples/live_gallery.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "prism", .module = prism },
+            .{ .name = "prism_terminal", .module = prism_terminal },
+        },
+    });
+    const live_gallery_unit = b.addTest(.{ .root_module = live_gallery_mod, .filters = test_filters });
+    test_step.dependOn(testRun(b, live_gallery_unit, test_rerun));
+
     // The "Win32 checks" pages (`examples/win32_checks_view.zig`, tracker 01M8QEP4K): projection-agnostic like
     // gallery_view, so the page's handlers (menu fire counters, cap toggle, timer close, setItems swaps, cursor
     // moves, lazy tree) are host-tested here; `win32_gallery` adds the pages to its tab strip.
