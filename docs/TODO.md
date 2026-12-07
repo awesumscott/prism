@@ -15,9 +15,7 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Split out of 28-key-residue item 5 (2026-12-06) so the rest of 28 and everything after it need not wait for wgz.
 - [ ] `01M970B9D` (seq 49) Win32 key paths: one UTF-16 fold, one arrow-VK map, routeKey reuses afterKey, routeShellKey repaints the island
   Stem: 12d-win32-keys
-- [c] `01M970B9W` (seq 63) One shared pixel test-fixture module instead of 44 copies
-  Stem: 18f-test-fixtures
-- [ ] `01M970B9X` (seq 64) Migrate value-or-signal pairs to Bound(T), ClampedIndex for Pagination/Stepper, one field leaf, no @constCast in childrenFn
+- [c] `01M970B9X` (seq 64) Migrate value-or-signal pairs to Bound(T), ClampedIndex for Pagination/Stepper, one field leaf, no @constCast in childrenFn
   Stem: 18g-bound-migrate
 - [ ] `01M970B9Y` (seq 65) Cleanup: dead code, stale comments and misleading names from all 24 review reports
   Stem: 19-cleanup
