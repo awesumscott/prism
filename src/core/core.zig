@@ -86,6 +86,7 @@ pub const LayoutContext = layout.LayoutContext;
 
 test {
     _ = @import("surface.zig");
+    _ = geometry;
     _ = time;
     _ = @import("control.zig");
     _ = @import("buf.zig");

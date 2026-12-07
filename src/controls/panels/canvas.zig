@@ -1,7 +1,7 @@
 //! `Canvas` — absolute-positioned layout panel (WPF Canvas). Each child is placed at an explicit
 //! (x, y) position in abstract layout units. Children are measured at their desired size (no
-//! constraint negotiation). The panel's desired size is the bounding box of all placed children,
-//! or the available space if larger. Widget is null — pure layout.
+//! constraint negotiation). The panel's desired size is the bounding box of all placed children
+//! ONLY (never the available space; the parent decides the arranged size). Widget is null — pure layout.
 
 const std = @import("std");
 const core = @import("../../core/core.zig");
@@ -66,8 +66,9 @@ pub const Canvas = struct {
             const d = child.measure(avail, ctx);
             const px = pos.x *| ctx.unit_w;
             const py = pos.y *| ctx.unit_h;
-            right = @max(right, px +| attrs.margin.left *| ctx.unit_w +| d.w +| attrs.margin.right *| ctx.unit_w);
-            bottom = @max(bottom, py +| attrs.margin.top *| ctx.unit_h +| d.h +| attrs.margin.bottom *| ctx.unit_h);
+            const m = attrs.margin.scaled(ctx.unit_w, ctx.unit_h);
+            right = @max(right, px +| m.left +| d.w +| m.right);
+            bottom = @max(bottom, py +| m.top +| d.h +| m.bottom);
         }
         return .{ .w = right, .h = bottom };
     }
@@ -76,10 +77,9 @@ pub const Canvas = struct {
         const self: *Canvas = @fieldParentPtr("control", c);
         for (self.children, 0..) |child, i| {
             const p = self.posAt(i);
-            const a = self.attrsAt(i).margin;
             // Arrange has no LayoutContext: positions and margins are abstract units, scaled by the unit measureFn resolved.
             const pos = CanvasPos{ .x = p.x *| self.unit_w, .y = p.y *| self.unit_h };
-            const m = Thickness{ .left = a.left *| self.unit_w, .right = a.right *| self.unit_w, .top = a.top *| self.unit_h, .bottom = a.bottom *| self.unit_h };
+            const m = self.attrsAt(i).margin.scaled(self.unit_w, self.unit_h);
             const cx = final.x +| pos.x +| m.left;
             const cy = final.y +| pos.y +| m.top;
             // Clip to panel bounds.

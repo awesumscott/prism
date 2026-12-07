@@ -91,7 +91,7 @@ pub const App = struct {
             &self.l_key.control,    &self.v_key.control,
             &self.l_opt.control,    &self.cb_wrap.control,
         };
-        self.grid = prism.Grid.init(&cols, &grid_rows, &self.grid_kids, &place);
+        self.grid = try prism.Grid.init(&cols, &grid_rows, &self.grid_kids, &place);
         self.grid.control.role = .group;
         self.grid.control.name = "settings";
 

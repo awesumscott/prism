@@ -4,9 +4,10 @@
 //! color for the top row and `border` as a subtle underline on the last row — a lightweight "bevel"
 //! band. Children are typically Buttons but any control is accepted.
 //!
-//! **Layout**: delegates measure + arrange to the horizontal StackPanel algorithm (reused inline
-//! rather than composing a StackPanel control, to keep the struct size small). Spacing between
-//! children defaults to 1 cell.
+//! **Layout**: delegates measure + arrange to the horizontal StackPanel algorithm
+//! (`StackPanel.measureLine` / `arrangeLine`, called directly rather than composing a StackPanel control,
+//! to keep the struct size small). Spacing between children defaults to 1 abstract unit, scaled by the
+//! layout context's `unit_w` (1 cell in the cell look).
 //!
 //! **role = .group**. No focusable on the toolbar itself (individual children handle their own
 //! focus). Maps to `WidgetKind.toolbar` (win32 → `ToolbarWindow32` via `TB_ADDBUTTONS`; children
@@ -24,6 +25,7 @@ const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
 const Theme = core.Theme;
+const StackPanel = @import("panels/stack_panel.zig").StackPanel;
 
 /// Cap on the button labels a native backend reads off `widget().items`. Toolbar buttons beyond this
 /// are realized as owner-draw children (the standard cell fallback) by the win32 backend.
@@ -33,8 +35,12 @@ pub const ToolBar = struct {
     control: Control,
     /// The child controls (typically Buttons). Caller-owned, must outlive the toolbar.
     children: []const *Control,
-    /// Gap between children along the horizontal axis (in cells).
+    /// Gap between children along the horizontal axis, in abstract layout units (scaled by
+    /// `LayoutContext.unit_w`, like `StackPanel.spacing`; 1 unit = 1 cell).
     spacing: u16 = 1,
+    /// The layout unit scale the last `measureFn` resolved; `arrangeFn` scales the gap by it. 1 until measured (cell).
+    unit_w: u16 = 1,
+    unit_h: u16 = 1,
     /// Scratch the descriptor's `items` slice points at — the button labels, packed from children that
     /// carry a `widget()` descriptor. Repacked on each `widget()` read (like `TabControl.title_cache`).
     label_cache: [MAX_TB_BUTTONS][]const u8 = undefined,
@@ -72,41 +78,23 @@ pub const ToolBar = struct {
         return .{ .kind = .toolbar, .items = self.label_cache[0..n] };
     }
 
-    // ── horizontal StackPanel-style measure (sum widths + gap; cross = max height) ────────────────
+    // ── layout: the horizontal StackPanel algorithm (`StackPanel.measureLine` / `arrangeLine`) ──────
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *ToolBar = @fieldParentPtr("control", c);
-        var total_w: u16 = 0;
-        var max_h: u16 = 0;
-        for (self.children, 0..) |child, i| {
-            const pre_gap: u16 = if (i > 0) self.spacing else 0;
-            const child_avail_w: u16 = if (avail.w > total_w +| pre_gap)
-                avail.w - total_w -| pre_gap
-            else
-                0;
-            const d = child.measure(.{ .w = child_avail_w, .h = avail.h }, ctx);
-            if (i > 0) total_w +|= self.spacing;
-            total_w +|= d.w;
-            max_h = @max(max_h, d.h);
-        }
+        self.unit_w = ctx.unit_w;
+        self.unit_h = ctx.unit_h;
+        const d = StackPanel.measureLine(self.children, &.{}, .horizontal, self.spacing, avail, ctx);
         return .{
-            .w = @min(total_w, avail.w),
-            .h = if (avail.h == 0) 0 else @min(max_h, avail.h),
+            .w = @min(d.w, avail.w),
+            .h = if (avail.h == 0) 0 else @min(d.h, avail.h),
         };
     }
 
     fn arrangeFn(c: *Control, final: Rect) void {
         const self: *ToolBar = @fieldParentPtr("control", c);
-        var x = final.x;
-        const right = final.x +| final.w;
-        for (self.children, 0..) |child, i| {
-            if (x >= right) break;
-            if (i > 0) x +|= self.spacing;
-            if (x >= right) break;
-            const cw = @min(child.desired.w, right - x);
-            child.arrange(.{ .x = x, .y = final.y, .w = cw, .h = final.h });
-            x +|= cw;
-        }
+        // Arrange has no LayoutContext: the gap is scaled by the unit measureFn resolved, as measure scaled it.
+        StackPanel.arrangeLine(self.children, &.{}, .horizontal, self.spacing, self.unit_w, self.unit_h, final);
     }
 
     fn renderFn(c: *const Control, s: *Surface) void {
@@ -339,4 +327,17 @@ test "ToolBar native paint: the CELL render is UNCHANGED by the paint slot (dual
     // The cell band still inks bevel_light on the first row and border on the last — unperturbed.
     try testing.expectEqual(s.theme.color(.bevel_light), s.at(4, 0).fg);
     try testing.expectEqual(s.theme.color(.border), s.at(4, 1).fg);
+}
+
+// ── 01M970B8F: the gap is in abstract units, like StackPanel.spacing ──────────────────────────────
+test "ToolBar: spacing is 1 abstract unit and scales with unit_w (a pixel unit gives 8 px)" {
+    var a = TextBlock.init("aa");
+    var b = TextBlock.init("bb");
+    var tb = ToolBar.init(&.{ &a.control, &b.control }); // spacing defaults to 1
+    var ctx = core.layout.cell;
+    ctx.unit_w = 8;
+    const d = tb.control.measure(.{ .w = 200, .h = 4 }, ctx);
+    try testing.expectEqual(@as(u16, 2 + 8 + 2), d.w);
+    tb.control.arrange(.{ .x = 0, .y = 0, .w = 12, .h = 1 });
+    try testing.expectEqual(@as(u16, 2 + 8), b.control.rect.x);
 }

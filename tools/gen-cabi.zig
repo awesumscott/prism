@@ -75,8 +75,8 @@ comptime {
                     if (f.kind == .u8_enum and f.enum_name == null) @compileError(s.name ++ ": an items_struct u8_enum field needs enum_name");
                 }
             }
-            // BUG-A (01M1T2JKAH): a `parallel_to` name must be a REAL sibling ctor arg, or `countParamName`
-            // (the emitter) hits its `unreachable` at generate time instead of a compile error here.
+            // BUG-A (01M1T2JKAH): a `parallel_to` name must be a REAL sibling ctor arg, or the managed-side
+            // emitter's count lookup hits its `unreachable` at generate time instead of a compile error here.
             if (a.parallel_to) |other| {
                 var found = false;
                 for (s.ctor) |a2| {
@@ -468,22 +468,6 @@ fn emitCsDescStruct(alloc: std.mem.Allocator, buf: *Buf, d: DescRef) !void {
 // ── generated.zig ──────────────────────────────────────────────────────────────────────────────────
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════
 
-/// The emitted parameter that carries arg `name`'s element count (BUG-A, 01M1T2JKAH's `parallel_to`):
-/// a `.children`-kind arg's count parameter is always the bare `n` (see `emitZigCtor`'s signature
-/// loop); every other counted kind (`items_str`/`items_struct`/`items_track`) uses `<name>_n`. Caller
-/// frees the returned slice.
-fn countParamName(alloc: std.mem.Allocator, ctor: []const spec.CtorArg, name: []const u8) ![]const u8 {
-    for (ctor) |a| {
-        if (std.mem.eql(u8, a.name, name)) {
-            return switch (a.kind) {
-                .children => try alloc.dupe(u8, "n"),
-                else => try alloc.print("{s}_n", .{a.name}),
-            };
-        }
-    }
-    unreachable; // validateSpecs' comptime check catches a bad parallel_to name before this ever runs
-}
-
 fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
     // Signature.
     try w(alloc, buf, "pub export fn prism_{s}_new(t: ?*cabi.PrismTree", .{s.name});
@@ -574,9 +558,8 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
             },
             .items_track => {
                 try w(alloc, buf, "    if ({s}_n > 0 and {s}_ptr == null) {{ tree.last_error = cabi.PRISM_ERR_NULL; return null; }}\n", .{ a.name, a.name });
-                // BUG-B (01M1T2JKAH): MAX_GRID_TRACKS(16) sizes Grid's col_px/row_px fixed arrays; more
-                // tracks than that writes OOB in measureFn.
-                try w(alloc, buf, "    if ({s}_n > prism.MAX_GRID_TRACKS) {{ tree.last_error = cabi.PRISM_ERR_ARG; return null; }}\n", .{a.name});
+                // The track cap (`MAX_GRID_TRACKS`) and the `placement`/`children` count match are Grid.init's own
+                // checks (01M970B8F): its error becomes PRISM_ERR_ARG through `statusOf`, run before any child commits.
                 try w(alloc, buf, "    {{\n        var _i0: usize = 0;\n        while (_i0 < {s}_n) : (_i0 += 1) {{\n            const _d0 = {s}_ptr.?[_i0];\n            _ = cabi.trackFromDesc(_d0.kind, _d0.v) orelse {{ tree.last_error = cabi.PRISM_ERR_ARG; return null; }};\n        }}\n    }}\n", .{ a.name, a.name });
             },
             .caps => try w(alloc, buf, "    _ = cabi.sliceOfU16({s}_ptr, {s}_n) catch |e| {{ tree.last_error = cabi.statusOf(e); return null; }};\n", .{ a.name, a.name }),
@@ -598,24 +581,12 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
             else => {},
         }
     }
-    // BUG-A (01M1T2JKAH): a `parallel_to` ctor arg must have exactly as many elements as the arg it
-    // names (Grid's `placement` vs `children` — a `for (children, placement, 0..)` over unequal slices
-    // is a safety panic at the next layout, not a caught error). Each arg's own count expression
-    // (`.children`'s is always the literal `n`; every other counted kind's is `<name>_n`).
-    for (s.ctor) |a| {
-        if (a.parallel_to) |other_name| {
-            const this_n = try countParamName(alloc, s.ctor, a.name);
-            defer alloc.free(this_n);
-            const other_n = try countParamName(alloc, s.ctor, other_name);
-            defer alloc.free(other_n);
-            try w(alloc, buf, "    if ({s} != {s}) {{ tree.last_error = cabi.PRISM_ERR_ARG; return null; }}\n", .{ this_n, other_n });
-        }
-    }
-
     // The node and its `node_list` slot are reserved BEFORE anything is parented (01M970B8B): an OOM here
     // strands nothing, and `commitNode`'s append below cannot fail.
-    try raw(alloc, buf, "    const node = tree.arena.allocator().create(Node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };\n");
-    try raw(alloc, buf, "    tree.node_list.ensureUnusedCapacity(tree.galloc, 1) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };\n");
+    // An error-union `init` runs before this (see `early`), so a refused ctor never allocates the Node either.
+    const early = comptime ctorFallible(s);
+    const reserve_node = "    const node = tree.arena.allocator().create(Node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };\n    tree.node_list.ensureUnusedCapacity(tree.galloc, 1) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };\n";
+    if (!early) try raw(alloc, buf, reserve_node);
 
     // PREP: every allocation (strings, arrays, tracks, caps copies) in declared order. Child kinds are
     // collected into `parent` and committed AFTER every allocation, so no allocation failure can strand a
@@ -625,6 +596,9 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
     var parent = std.ArrayList(u8).empty;
     defer parent.deinit(alloc);
     var first = true;
+    // An `init` that can refuse (an error union) runs BEFORE any child is committed, on the children's recovered
+    // `*Control`s (`cabi.recoverChildren`, no marking), so a refusal strands nothing; the `parent` steps then
+    // only mark the handles parented (`cabi.markParented`), which cannot fail.
     for (s.ctor) |a| {
         if (!first) try raw(alloc, &ctor_call, ", ");
         first = false;
@@ -640,14 +614,24 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
             .u8_enum => try w(alloc, &ctor_call, "{s}_v", .{a.name}),
             .u32_as_usize => try w(alloc, &ctor_call, "@as(usize, {s})", .{a.name}),
             .child => {
-                try w(alloc, &parent, "    const {s}_c = cabi.parentOneChild(tree, {s}_h) catch unreachable;\n", .{ a.name, a.name });
+                if (early) {
+                    try w(alloc, buf, "    const {s}_c = cabi.nodeOf({s}_h).?.control();\n", .{ a.name, a.name });
+                    try w(alloc, &parent, "    cabi.nodeOf({s}_h).?.parented = true;\n", .{a.name});
+                } else try w(alloc, &parent, "    const {s}_c = cabi.parentOneChild(tree, {s}_h) catch unreachable;\n", .{ a.name, a.name });
                 try w(alloc, &ctor_call, "{s}_c", .{a.name});
             },
             .child_opt => {
-                try w(alloc, &parent, "    const {s}_c: ?*prism.Control = if ({s}_h) |ch| (cabi.parentOneChild(tree, ch) catch unreachable) else null;\n", .{ a.name, a.name });
+                if (early) {
+                    try w(alloc, buf, "    const {s}_c: ?*prism.Control = if ({s}_h) |ch| cabi.nodeOf(ch).?.control() else null;\n", .{ a.name, a.name });
+                    try w(alloc, &parent, "    if ({s}_h) |ch| cabi.nodeOf(ch).?.parented = true;\n", .{a.name});
+                } else try w(alloc, &parent, "    const {s}_c: ?*prism.Control = if ({s}_h) |ch| (cabi.parentOneChild(tree, ch) catch unreachable) else null;\n", .{ a.name, a.name });
                 try w(alloc, &ctor_call, "{s}_c", .{a.name});
             },
-            .children => {
+            .children => if (early) {
+                try w(alloc, buf, "    const {s}_kids = cabi.recoverChildren(tree, cabi.sliceOfControls({s}, n) catch unreachable) catch {{ tree.last_error = cabi.PRISM_ERR_OOM; return null; }};\n", .{ a.name, a.name });
+                try w(alloc, &parent, "    cabi.markParented(cabi.sliceOfControls({s}, n) catch unreachable);\n", .{a.name});
+                try w(alloc, &ctor_call, "{s}_kids", .{a.name});
+            } else {
                 // `parentChildren` allocates the recovered slice BEFORE it marks anything parented, so a
                 // failure there strands nothing; it is the last committing step for that reason.
                 try w(alloc, &parent, "    const {s}_kids = cabi.parentChildren(tree, cabi.sliceOfControls({s}, n) catch unreachable) catch |e| {{ tree.last_error = cabi.statusOf(e); return null; }};\n", .{ a.name, a.name });
@@ -680,6 +664,7 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
                     }
                 }
                 try raw(alloc, buf, "            };\n        }\n    }\n");
+                if (has_child and early) std.debug.panic("emitZigCtor: '{s}' has an error-union ctor and an items_struct with child fields -- recover them before init first", .{s.name});
                 if (has_child) {
                     try w(alloc, &parent, "    {{\n        var _i: usize = 0;\n        while (_i < {s}_n) : (_i += 1) {{\n            const _d = {s}_ptr.?[_i];\n", .{ a.name, a.name });
                     for (a.desc_fields) |f| {
@@ -717,19 +702,17 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
             else => try w(alloc, &ctor_call, "{s}", .{a.name}),
         }
     }
-    // COMMIT: the infallible-on-arguments steps (PASS 0 proved them), children last.
-    try raw(alloc, buf, parent.items);
-
+    // COMMIT: the infallible-on-arguments steps (PASS 0 proved them), children last. An error-union `init` (an
+    // invalid range or date, Grid's track cap) runs first: its error becomes the status and the ctor returns NULL
+    // with nothing committed (see `early` above).
     const type_name = @typeName(s.Type)[std.mem.findLast(u8, @typeName(s.Type), ".").? + 1 ..];
-    if (comptime ctorFallible(s)) {
-        // An error-union `init` (an invalid range or date): the error becomes the status and the ctor
-        // returns NULL. It runs after the children are parented (they are named in its call), so a
-        // fallible ctor with children would strand them: that needs its init moved ahead of the commit,
-        // which no control needs yet.
-        if (parent.items.len != 0) std.debug.panic("emitZigCtor: '{s}' has an error-union ctor and children/child args -- order its init before the parent commit first", .{s.name});
+    if (early) {
         try w(alloc, buf, "    const _body = prism.{s}.{s}({s}) catch |e| {{ tree.last_error = cabi.statusOf(e); return null; }};\n", .{ type_name, s.ctor_fn, ctor_call.items });
+        try raw(alloc, buf, reserve_node);
+        try raw(alloc, buf, parent.items);
         try w(alloc, buf, "    node.* = .{{ .kind = .{s}, .tree = tree, .body = .{{ .{s} = _body }} }};\n", .{ s.name, s.name });
     } else {
+        try raw(alloc, buf, parent.items);
         try w(alloc, buf, "    node.* = .{{ .kind = .{s}, .tree = tree, .body = .{{ .{s} = prism.{s}.{s}({s}) }} }};\n", .{ s.name, s.name, type_name, s.ctor_fn, ctor_call.items });
     }
     var has_signal_arg = false;
@@ -3163,6 +3146,27 @@ test "emitZigCtor: an error-union init maps its error through statusOf and retur
     defer plain.deinit(alloc);
     try emitZigCtor(alloc, &plain, testing_only_synth.no_signal_spec);
     try std.testing.expect(std.mem.find(u8, plain.items, "_body") == null);
+}
+
+test "emitZigCtor: an error-union init with children runs before any child is marked parented" {
+    const alloc = std.testing.allocator;
+    const Fallible = struct {
+        pub fn init(kids: []const *prism.Control) error{Bad}!@This() {
+            _ = kids;
+            return .{};
+        }
+    };
+    const ctor: [1]spec.CtorArg = .{.{ .name = "children", .kind = .children }};
+    const fallible_spec = spec.ControlSpec{ .name = "synthkids", .Type = Fallible, .kind_tag = 252, .frozen = false, .ctor = &ctor };
+    var buf = Buf.empty;
+    defer buf.deinit(alloc);
+    try emitZigCtor(alloc, &buf, fallible_spec);
+    const out = buf.items;
+    const recover = std.mem.find(u8, out, "cabi.recoverChildren(tree,") orelse return error.TestUnexpectedResult;
+    const init_at = std.mem.find(u8, out, "prism.Fallible.init(children_kids) catch |e| { tree.last_error = cabi.statusOf(e); return null; }") orelse return error.TestUnexpectedResult;
+    const mark = std.mem.find(u8, out, "cabi.markParented(") orelse return error.TestUnexpectedResult;
+    try std.testing.expect(recover < init_at and init_at < mark); // a refusal returns before the mark
+    try std.testing.expect(std.mem.find(u8, out, "parentChildren") == null);
 }
 
 test "emitZigCtor: mechanical .usize passes through as a bare size_t/usize param" {

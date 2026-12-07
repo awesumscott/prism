@@ -211,11 +211,11 @@ const GalleryView = struct {
 
         // button row (3-column Grid so they share horizontal space)
         self.btn_kids = .{ &self.btn_inc.control, &self.btn_dec.control, &self.btn_reset.control };
-        self.btn_grid = prism.Grid.init(&btn_cols, &btn_rows, &self.btn_kids, &btn_place);
+        self.btn_grid = try prism.Grid.init(&btn_cols, &btn_rows, &self.btn_kids, &btn_place);
 
         // radio row (3-column Grid)
         self.rb_kids = .{ &self.rb0.control, &self.rb1.control, &self.rb2.control };
-        self.rb_grid = prism.Grid.init(&rb_cols, &rb_rows, &self.rb_kids, &rb_place);
+        self.rb_grid = try prism.Grid.init(&rb_cols, &rb_rows, &self.rb_kids, &rb_place);
 
         // main form Grid: 8 rows × 2 cols
         self.form_kids = .{
@@ -228,7 +228,7 @@ const GalleryView = struct {
             &self.lbl_text.control,  &self.text_input.control,
             &self.lbl_combo.control, &self.combo.control,
         };
-        self.form = prism.Grid.init(&form_cols, &form_rows, &self.form_kids, &form_place);
+        self.form = try prism.Grid.init(&form_cols, &form_rows, &self.form_kids, &form_place);
 
         // outer stack: title + hints + the form
         self.outer_kids = .{

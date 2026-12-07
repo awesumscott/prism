@@ -1997,6 +1997,42 @@ test "BUG-B: prism_grid_new rejects more tracks than MAX_GRID_TRACKS" {
     try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
 }
 
+test "01M970B8F: a Grid ctor refused by Grid.init strands no child and records no node" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const c0 = generated.prism_textblock_new(t, "a", 1).?;
+    var cols: [prism.MAX_GRID_TRACKS + 1]generated.PrismGridTrack = undefined;
+    for (&cols) |*c| c.* = .{ .kind = 1, .v = 0 };
+    const rows = [_]generated.PrismGridTrack{.{ .kind = 1, .v = 0 }};
+    const children = [_]?*cabi.PrismControl{c0};
+    const placement = [_]generated.PrismGridPos{.{ .row = 0, .col = 0 }};
+    const nodes_before = tree.node_list.items.len;
+    try testing.expect(generated.prism_grid_new(t, &cols, cols.len, &rows, rows.len, &children, children.len, &placement, placement.len) == null);
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+    try testing.expectEqual(nodes_before, tree.node_list.items.len);
+    // the child was not parented: a valid grid can still take it
+    const ok_cols = [_]generated.PrismGridTrack{.{ .kind = 1, .v = 0 }};
+    try testing.expect(generated.prism_grid_new(t, &ok_cols, ok_cols.len, &rows, rows.len, &children, children.len, &placement, placement.len) != null);
+}
+
+test "01M970B8F: a refused fallible ctor allocates no Node in the tree arena" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const nodes_before = tree.node_list.items.len;
+    // The arena bumps upward: two 1-byte probes either side of the refusal are adjacent iff nothing was allocated between.
+    const probe_a = try tree.arena.allocator().create(u8);
+    try testing.expect(generated.prism_slider_new(t, 10, 0, 1, 5) == null); // min > max
+    const probe_b = try tree.arena.allocator().create(u8);
+    try testing.expectEqual(@intFromPtr(probe_a) + 1, @intFromPtr(probe_b));
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+    try testing.expectEqual(nodes_before, tree.node_list.items.len);
+    // and it is the Node the refusal would have leaked: an accepted one does grow the arena's use
+    try testing.expect(generated.prism_slider_new(t, 0, 1, 1, 0.5) != null);
+    try testing.expectEqual(nodes_before + 1, tree.node_list.items.len);
+}
+
 test "BUG-C: re-binding the SAME signal a control is already bound to does not kill the binding" {
     var tree = newTestTree();
     defer tree.deinit();

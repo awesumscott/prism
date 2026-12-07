@@ -88,6 +88,10 @@ pub const Damage = struct {
 /// control that is dirty with no marked descendant and no mark of its own was dirtied through a child
 /// `children()` hides (an embedded composite), so its own rect is the damage.
 fn collectDamage(c: *Control, d: *Damage) void {
+    // A control that shows its children somewhere other than where it arranged them (`content_view`: List rows,
+    // ScrollViewer) must paint them itself: the walk below adds the children's ARRANGED rects, which are not
+    // where they show. It says so with `paints_subtree`, which stops the walk at this node.
+    std.debug.assert(c.vtable.content_view == null or c.vtable.paints_subtree);
     const own = c.damaged;
     c.damaged = false;
     if (c.paintsSubtree()) {
@@ -308,4 +312,33 @@ test "Damage: add unions, an empty rect adds nothing, within clips to the bounds
     try testing.expectEqual(Rect{}, d.within(.{ .x = 100, .y = 100, .w = 5, .h = 5 }));
     d.full = true;
     try testing.expectEqual(Rect{ .w = 20, .h = 20 }, d.within(.{ .w = 20, .h = 20 }));
+}
+
+test "Scheduler: a child re-measured at a new avail whose size changed is re-arranged, not left at last frame's rect" {
+    // The dock gives G (a Grid with fixed 10x4 cells) the width A leaves. A grows, so G is re-measured at a
+    // narrower avail (a cache miss, off A's dirty spine): the wrapped text inside needs a second line, G's own
+    // size and slot are unchanged, and the arrange memo would skip G and leave the text one row tall.
+    var status = Signal([]const u8).init("x");
+    var a = TextBlock.init("");
+    try a.bindText(&status);
+    var tb = TextBlock.init("aaaa bbbb cccc dddd");
+    tb.wrap = true;
+    var inner = StackPanel.init(&.{&tb.control});
+    const cols = [_]controls.Track{.{ .fixed = 10 }};
+    const rows = [_]controls.Track{.{ .fixed = 4 }};
+    const kids = [_]*Control{&inner.control};
+    const place = [_]controls.GridPos{.{}};
+    var g = try controls.Grid.init(&cols, &rows, &kids, &place);
+    var dock = controls.DockPanel.init(&.{ &a.control, &g.control });
+    dock.docks = &.{ .right, .left };
+    dock.last_child_fill = false;
+    var sched = Scheduler.init(&dock.control);
+    const area = Rect{ .x = 0, .y = 0, .w = 60, .h = 10 };
+
+    try testing.expect(sched.frameLayout(area));
+    try testing.expectEqual(@as(u16, 1), tb.control.rect.h); // 19 columns fit the 59 left of A
+    status.set("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"); // 50 wide: G is offered 10
+    try testing.expect(sched.frameLayout(area));
+    try testing.expect(tb.control.desired.h > 1);
+    try testing.expectEqual(tb.control.desired.h, tb.control.rect.h);
 }
