@@ -130,10 +130,12 @@ pub const ReconNode = struct {
 pub const MAX_NODES = semantic.MAX_EVENTS;
 
 /// The result of `reconstruct`: the decoded node count + whether the view is PARTIAL. `truncated` is
-/// true iff the wire's `FLAG_TRUNCATED` header was set (the producer's sink overflowed a `FixedBuf`
-/// bound and the projection tail was clamped) OR the consumer's own `out` buffer was too small to hold
-/// all emitted events (the `out.len` clamp). Either way the returned nodes are a PREFIX of the full
-/// projection — a consumer MUST treat a truncated reconstruction as partial, never as a complete tree.
+/// true iff the wire's `FLAG_TRUNCATED` header was set OR the consumer's own `out` buffer was too small to hold
+/// all emitted events (the `out.len` clamp). The wire flag has two meanings, and the consumer cannot tell which:
+/// the producer dropped events (the nodes are a PREFIX of the full projection), or it cut a name, value or label
+/// (arena full, or over the wire's one-byte length of 255) while every node is present. The `out.len` clamp is
+/// always a prefix. A consumer MUST treat a truncated reconstruction as partial, never as a complete one: a node
+/// may be missing, or a string in it cut.
 /// This is the A4 surface-truncation property carried one layer downstream into the consumer API.
 pub const ReconResult = struct {
     /// Nodes written into `out` (0 ≤ n ≤ out.len).
@@ -150,7 +152,7 @@ pub const ReconResult = struct {
 /// pages over WIN_SEM_READ) back into a typed node tree in `out`, recovering each node's tree DEPTH from
 /// the open/close balance. Returns a `ReconResult` with `.n` = node count written (≤ out.len) and
 /// `.truncated` = true iff either truncation source fired: the wire's `FLAG_TRUNCATED` header (the
-/// producer's sink clamped) OR the consumer's `out` buffer ran out (its own clamp). `close` events only
+/// producer's sink dropped events or cut a string) OR the consumer's `out` buffer ran out (its own clamp). `close` events only
 /// pop depth (no node); `open`/`tomb` record a node at the current depth. A bad/truncated record stops
 /// the walk (the reader's `next` returns null), so a clamped stream reconstructs the parsable prefix.
 ///
@@ -289,7 +291,8 @@ pub fn renderToSurface(nodes: []const ReconNode, surface: *Surface, truncated: b
 }
 
 /// The partial-view indicator row (01KWJDMTP): a styled marker telling the embedder's end-user the
-/// reconstruction is a PREFIX, not the whole remote tree. Drawn below the last node when `truncated`.
+/// reconstruction is partial (a missing tail of nodes, or a cut string: the flag does not say which), not the
+/// whole remote tree. Drawn below the last node when `truncated`.
 pub const TRUNCATED_INDICATOR = "... (truncated)";
 
 /// One run of a node's row: `text`, drawn `gap` cells after the previous run.
@@ -461,8 +464,8 @@ pub const RemotePane = struct {
     /// no allocation, the wire-sink `FixedBuf` discipline. `node_n` is how many of `nodes` are live.
     nodes: [MAX_NODES]ReconNode = undefined,
     node_n: usize = 0,
-    /// True iff the last `setProjection` call yielded a PARTIAL view (the wire flagged truncation or the
-    /// consumer's node buffer clamped). The embedder can query this to show a "more…" indicator or log a
+    /// True iff the last `setProjection` call yielded a PARTIAL view (the wire flagged truncation, whether events dropped or a
+    /// string cut, or the consumer's node buffer clamped). The embedder can query this to show a "more…" indicator or log a
     /// warning — a truncated reconstruction must not be treated as the complete projection.
     view_truncated: bool = false,
 
@@ -499,7 +502,7 @@ pub const RemotePane = struct {
 
     /// True iff the last `setProjection` call yielded a partial view (truncation from the wire or from
     /// this pane's fixed node buffer). An embedder should not treat a truncated pane as showing the complete
-    /// remote tree — the reconstruction is a prefix only.
+    /// remote tree: nodes may be missing (a prefix), or a name or value in it cut.
     pub fn isTruncated(self: *const RemotePane) bool {
         return self.view_truncated;
     }
