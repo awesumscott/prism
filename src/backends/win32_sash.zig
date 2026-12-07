@@ -10,6 +10,7 @@
 //! No extern, no `@compileError` guard: `zig build test` runs this on any host, like win32_list.zig.
 
 const std = @import("std");
+const w32 = @import("win32_consts.zig");
 const prism = @import("prism");
 
 /// A point in the split's own space: what `Control.on_pointer_event` takes.
@@ -26,30 +27,19 @@ pub fn splitPoint(split: prism.Rect, sash: prism.Rect, px: i32, py: i32) Point {
     };
 }
 
-/// `IDC_SIZEWE` / `IDC_SIZENS` (winuser.h): the cursor a strip takes. A vertical bar (panes side by side) is dragged
-/// left and right.
-pub const IDC_SIZEWE: usize = 32644;
-pub const IDC_SIZENS: usize = 32645;
-
 pub fn cursorId(vertical_bar: bool) usize {
-    return if (vertical_bar) IDC_SIZEWE else IDC_SIZENS;
+    return if (vertical_bar) w32.IDC_SIZEWE else w32.IDC_SIZENS;
 }
-
-/// VK_LEFT..VK_DOWN (winuser.h).
-pub const VK_LEFT: usize = 0x25;
-pub const VK_UP: usize = 0x26;
-pub const VK_RIGHT: usize = 0x27;
-pub const VK_DOWN: usize = 0x28;
 
 /// The keystroke the control's `on_keystroke` hears for a WM_KEYDOWN on the sash, or null for a key a sash does not take. The
 /// control itself answers only its own axis's pair (Left/Right for a vertical bar, Up/Down for a horizontal one) and
 /// declines the rest, which then fall through to the default window procedure.
 pub fn keyFor(vk: usize) ?prism.Keystroke {
     return switch (vk) {
-        VK_LEFT => prism.Keystroke.key(.arrow_left),
-        VK_RIGHT => prism.Keystroke.key(.arrow_right),
-        VK_UP => prism.Keystroke.key(.arrow_up),
-        VK_DOWN => prism.Keystroke.key(.arrow_down),
+        w32.VK_LEFT => prism.Keystroke.key(.arrow_left),
+        w32.VK_RIGHT => prism.Keystroke.key(.arrow_right),
+        w32.VK_UP => prism.Keystroke.key(.arrow_up),
+        w32.VK_DOWN => prism.Keystroke.key(.arrow_down),
         else => null,
     };
 }
@@ -89,16 +79,16 @@ test "splitPoint: a split that is not at its parent's origin offsets by the stri
 }
 
 test "cursorId: a vertical bar takes east-west, a horizontal bar north-south" {
-    try testing.expectEqual(IDC_SIZEWE, cursorId(true));
-    try testing.expectEqual(IDC_SIZENS, cursorId(false));
-    try testing.expect(IDC_SIZEWE != IDC_SIZENS);
+    try testing.expectEqual(w32.IDC_SIZEWE, cursorId(true));
+    try testing.expectEqual(w32.IDC_SIZENS, cursorId(false));
+    try testing.expect(w32.IDC_SIZEWE != w32.IDC_SIZENS);
 }
 
 test "keyFor: the four arrows reach the control as arrow keystrokes, nothing else does" {
-    try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.key(.arrow_left)), keyFor(VK_LEFT));
-    try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.key(.arrow_right)), keyFor(VK_RIGHT));
-    try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.key(.arrow_up)), keyFor(VK_UP));
-    try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.key(.arrow_down)), keyFor(VK_DOWN));
+    try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.key(.arrow_left)), keyFor(w32.VK_LEFT));
+    try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.key(.arrow_right)), keyFor(w32.VK_RIGHT));
+    try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.key(.arrow_up)), keyFor(w32.VK_UP));
+    try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.key(.arrow_down)), keyFor(w32.VK_DOWN));
     try testing.expectEqual(@as(?prism.Keystroke, null), keyFor(0x0D)); // Enter
     try testing.expectEqual(@as(?prism.Keystroke, null), keyFor(0x41)); // 'A'
 }

@@ -74,7 +74,7 @@ pub fn revealRow(shape: Shape, sv: *prism.ScrollViewer, list_top: u16, item_top:
     if (shape != .host_scrolls) return false;
     const top: i32 = @max(0, @as(i32, list_top) + item_top);
     const h: i32 = @max(1, item_h);
-    sv.ensureVisible(@intCast(@min(top, std.math.maxInt(u16))), @intCast(@min(h, std.math.maxInt(u16))));
+    sv.ensureVisible(std.math.lossyCast(u16, top), std.math.lossyCast(u16, h));
     return true;
 }
 

@@ -28,6 +28,7 @@
 //! transcribed below too, for that successor, but nothing here builds a subclass-mode tool).
 
 const std = @import("std");
+const w32 = @import("win32_consts.zig");
 
 // ── Windows SDK constants (transcribed verbatim from commctrl.h; CHECKED against header text, not
 // runtime-VERIFIED — no real-Windows run is possible from this host; the win32-verify probe (01KXK2Q7B's
@@ -39,35 +40,13 @@ const std = @import("std");
 pub const TOOLTIPS_CLASSW: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("tooltips_class32");
 
 // TTS_* — tooltip control CREATE styles (commctrl.h).
-pub const TTS_ALWAYSTIP: u32 = 0x01; // show even when the owner window is inactive
-pub const TTS_NOPREFIX: u32 = 0x02; // don't strip '&' mnemonics from the tip text
-pub const TTS_NOANIMATE: u32 = 0x10;
-pub const TTS_NOFADE: u32 = 0x20;
 
 // TTF_* — `TOOLINFO.uFlags` (commctrl.h).
-pub const TTF_IDISHWND: u32 = 0x0001; // uId is an HWND (the whole tool window IS the tool) — hover-subclass mode
-pub const TTF_SUBCLASS: u32 = 0x0010; // the tooltip subclasses the tool window to catch WM_MOUSEMOVE itself —
 // hover-subclass mode; recorded for the successor, unused by this file's TRACK-mode builder.
-pub const TTF_TRACK: u32 = 0x0020; // a TRACKING tool: shown/hidden/positioned via TTM_TRACKACTIVATE/
 // TTM_TRACKPOSITION, never by the control's own mouse tracking — the mode `trackToolInfo` builds.
-pub const TTF_ABSOLUTE: u32 = 0x0080; // with TTF_TRACK: use the TTM_TRACKPOSITION point EXACTLY (no
 // cursor-avoidance adjustment) — set unconditionally by `trackToolInfo`.
 
 // TTM_* — tooltip control messages (commctrl.h; `WM_USER` = 0x0400).
-const WM_USER: u32 = 0x0400;
-pub const TTM_ACTIVATE: u32 = WM_USER + 1; // 0x0401 — wParam: BOOL, enable/disable the WHOLE control
-pub const TTM_TRACKACTIVATE: u32 = WM_USER + 17; // 0x0411 — wParam: BOOL show/hide, lParam: *TOOLINFOW
-pub const TTM_TRACKPOSITION: u32 = WM_USER + 18; // 0x0412 — lParam: MAKELONG(x, y), SCREEN coords
-pub const TTM_SETMAXTIPWIDTH: u32 = WM_USER + 24; // 0x0418 — lParam: i32 max width in px (-1 = no wrap)
-pub const TTM_GETBUBBLESIZE: u32 = WM_USER + 30; // 0x041E — lParam: *TOOLINFOW; returns MAKELONG(width, height) of the tip's bubble
-pub const TTM_ADDTOOLW: u32 = WM_USER + 50; // 0x0432 — lParam: *TOOLINFOW
-pub const TTM_DELTOOLW: u32 = WM_USER + 51; // 0x0433 — lParam: *TOOLINFOW (matching hwnd/uId)
-pub const TTM_UPDATETIPTEXTW: u32 = WM_USER + 57; // 0x0439 — lParam: *TOOLINFOW (text + matching id/hwnd)
-
-/// `RECT` (winuser.h), duplicated here (not imported from win32.zig, which `@compileError`s off-Windows)
-/// so this module stays platform-free. Only present because `TOOLINFOW.rect` needs the field; TRACK-mode
-/// tools ignore it (position comes from `TTM_TRACKPOSITION`), so `trackToolInfo` always zeroes it.
-pub const RECT = extern struct { left: i32, top: i32, right: i32, bottom: i32 };
 
 /// `TOOLINFOW` (commctrl.h `tagTOOLINFOW`). Field order + widths transcribed verbatim; the x64 layout is
 /// comptime-asserted below against the documented 72-byte size (44 on x86 — this backend only ever
@@ -77,7 +56,7 @@ pub const TOOLINFOW = extern struct {
     uFlags: u32,
     hwnd: ?*anyopaque,
     uId: usize,
-    rect: RECT,
+    rect: w32.RECT,
     hinst: ?*anyopaque,
     lpszText: ?[*:0]const u16,
     lParam: isize,
@@ -102,7 +81,7 @@ comptime {
 pub fn trackToolInfo(hwndOwner: ?*anyopaque, uId: usize, text: [*:0]const u16) TOOLINFOW {
     return .{
         .cbSize = @sizeOf(TOOLINFOW),
-        .uFlags = TTF_TRACK | TTF_ABSOLUTE,
+        .uFlags = w32.TTF_TRACK | w32.TTF_ABSOLUTE,
         .hwnd = hwndOwner,
         .uId = uId,
         .rect = .{ .left = 0, .top = 0, .right = 0, .bottom = 0 },
@@ -136,7 +115,7 @@ test "trackToolInfo: cbSize is sizeof(TOOLINFOW), uFlags is TTF_TRACK|TTF_ABSOLU
     const text = std.unicode.utf8ToUtf16LeStringLiteral("hi");
     const ti = trackToolInfo(null, 1, text);
     try testing.expectEqual(@as(u32, @sizeOf(TOOLINFOW)), ti.cbSize);
-    try testing.expectEqual(TTF_TRACK | TTF_ABSOLUTE, ti.uFlags);
+    try testing.expectEqual(w32.TTF_TRACK | w32.TTF_ABSOLUTE, ti.uFlags);
     try testing.expectEqual(@as(i32, 0), ti.rect.left);
     try testing.expectEqual(@as(i32, 0), ti.rect.top);
     try testing.expectEqual(@as(i32, 0), ti.rect.right);
@@ -172,11 +151,11 @@ test "trackToolInfo: identical hwndOwner/uId across two calls (add-time vs. upda
 
 // TTM_* message id sanity — the well-known ones a reader can cross-check by hand against WM_USER+n.
 test "TTM_* message ids: WM_USER + the documented offsets (commctrl.h)" {
-    try testing.expectEqual(@as(u32, 0x0401), TTM_ACTIVATE);
-    try testing.expectEqual(@as(u32, 0x0411), TTM_TRACKACTIVATE);
-    try testing.expectEqual(@as(u32, 0x0412), TTM_TRACKPOSITION);
-    try testing.expectEqual(@as(u32, 0x0418), TTM_SETMAXTIPWIDTH);
-    try testing.expectEqual(@as(u32, 0x0432), TTM_ADDTOOLW);
-    try testing.expectEqual(@as(u32, 0x0433), TTM_DELTOOLW);
-    try testing.expectEqual(@as(u32, 0x0439), TTM_UPDATETIPTEXTW);
+    try testing.expectEqual(@as(u32, 0x0401), w32.TTM_ACTIVATE);
+    try testing.expectEqual(@as(u32, 0x0411), w32.TTM_TRACKACTIVATE);
+    try testing.expectEqual(@as(u32, 0x0412), w32.TTM_TRACKPOSITION);
+    try testing.expectEqual(@as(u32, 0x0418), w32.TTM_SETMAXTIPWIDTH);
+    try testing.expectEqual(@as(u32, 0x0432), w32.TTM_ADDTOOLW);
+    try testing.expectEqual(@as(u32, 0x0433), w32.TTM_DELTOOLW);
+    try testing.expectEqual(@as(u32, 0x0439), w32.TTM_UPDATETIPTEXTW);
 }

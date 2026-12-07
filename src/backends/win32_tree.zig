@@ -6,12 +6,7 @@
 //! No extern, no `@compileError` guard: `zig build test` runs this on any host, like win32_combo.zig.
 
 const std = @import("std");
-
-/// NMTREEVIEW.action values (commctrl.h). Flags ride above the low two bits (`TVE_COLLAPSERESET` 0x8000, `TVE_EXPANDPARTIAL` 0x4000);
-/// the low two bits decide.
-pub const TVE_COLLAPSE: u32 = 0x0001;
-pub const TVE_EXPAND: u32 = 0x0002;
-pub const TVE_TOGGLE: u32 = 0x0003;
+const w32 = @import("win32_consts.zig");
 
 /// Counts the notifications our own pushes (TVM_DELETEITEM, TVM_EXPAND, TVM_SELECTITEM) provoke. Those arrive
 /// synchronously inside the SendMessage that caused them, so a counter held across the push marks exactly them.
@@ -50,9 +45,9 @@ pub fn decideExpanding(echo_active: bool, action: u32, lparam: isize, rows: usiz
     if (echo_active) return .allow;
     const row = rowFromParam(lparam, rows) orelse return .allow;
     const expand = switch (action & 0x0003) {
-        TVE_EXPAND => true,
-        TVE_COLLAPSE => false,
-        TVE_TOGGLE => !currently_expanded,
+        w32.TVE_EXPAND => true,
+        w32.TVE_COLLAPSE => false,
+        w32.TVE_TOGGLE => !currently_expanded,
         else => return .allow,
     };
     return .{ .route = .{ .row = row, .expand = expand } };
@@ -100,26 +95,24 @@ pub fn userTableRow(echo_active: bool, state_changed: bool, now_selected: bool, 
     return @intCast(item);
 }
 
-const T = struct { depth: u16, has_children: bool };
-
 test "decideExpanding routes a user expand to the model and vetoes the OS change" {
-    const d = decideExpanding(false, TVE_EXPAND, 3, 10, false);
+    const d = decideExpanding(false, w32.TVE_EXPAND, 3, 10, false);
     try std.testing.expectEqual(@as(usize, 3), d.route.row);
     try std.testing.expect(d.route.expand);
 }
 
 test "decideExpanding: collapse, collapse-reset and toggle resolve against the model state" {
-    try std.testing.expect(!decideExpanding(false, TVE_COLLAPSE, 0, 4, true).route.expand);
-    try std.testing.expect(!decideExpanding(false, 0x8000 | TVE_COLLAPSE, 0, 4, true).route.expand);
-    try std.testing.expect(decideExpanding(false, 0x4000 | TVE_EXPAND, 0, 4, false).route.expand); // TVE_EXPANDPARTIAL
-    try std.testing.expect(decideExpanding(false, TVE_TOGGLE, 0, 4, false).route.expand);
-    try std.testing.expect(!decideExpanding(false, TVE_TOGGLE, 0, 4, true).route.expand);
+    try std.testing.expect(!decideExpanding(false, w32.TVE_COLLAPSE, 0, 4, true).route.expand);
+    try std.testing.expect(!decideExpanding(false, 0x8000 | w32.TVE_COLLAPSE, 0, 4, true).route.expand);
+    try std.testing.expect(decideExpanding(false, 0x4000 | w32.TVE_EXPAND, 0, 4, false).route.expand); // TVE_EXPANDPARTIAL
+    try std.testing.expect(decideExpanding(false, w32.TVE_TOGGLE, 0, 4, false).route.expand);
+    try std.testing.expect(!decideExpanding(false, w32.TVE_TOGGLE, 0, 4, true).route.expand);
 }
 
 test "decideExpanding lets our own pushes and unusable rows through untouched" {
-    try std.testing.expect(decideExpanding(true, TVE_EXPAND, 1, 4, false) == .allow);
-    try std.testing.expect(decideExpanding(false, TVE_EXPAND, -1, 4, false) == .allow);
-    try std.testing.expect(decideExpanding(false, TVE_EXPAND, 4, 4, false) == .allow);
+    try std.testing.expect(decideExpanding(true, w32.TVE_EXPAND, 1, 4, false) == .allow);
+    try std.testing.expect(decideExpanding(false, w32.TVE_EXPAND, -1, 4, false) == .allow);
+    try std.testing.expect(decideExpanding(false, w32.TVE_EXPAND, 4, 4, false) == .allow);
     try std.testing.expect(decideExpanding(false, 0, 1, 4, false) == .allow);
 }
 
@@ -144,7 +137,7 @@ test "EchoGuard nests and balances" {
 }
 
 test "isOpen: a branch is open exactly when its children are projected under it" {
-    const nodes = [_]T{
+    const nodes = [_]w32.T{
         .{ .depth = 0, .has_children = true }, // open: next is deeper
         .{ .depth = 1, .has_children = true }, // collapsed: next is shallower
         .{ .depth = 0, .has_children = true }, // collapsed, followed by a sibling root

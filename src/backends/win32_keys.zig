@@ -9,6 +9,7 @@
 //! and of the VK a layout produced, which is exactly `prism.Key`'s vocabulary.
 
 const std = @import("std");
+const w32 = @import("win32_consts.zig");
 const prism = @import("prism");
 
 const Key = prism.Key;
@@ -170,13 +171,6 @@ pub fn passesToTranslate(consumed: bool) bool {
     return !consumed;
 }
 
-pub const WM_KEYDOWN: u32 = 0x0100;
-pub const WM_KEYUP: u32 = 0x0101;
-pub const WM_SYSKEYDOWN: u32 = 0x0104;
-pub const WM_SYSKEYUP: u32 = 0x0105;
-pub const VK_PRIOR: usize = 0x21; // PgUp
-pub const VK_NEXT: usize = 0x22; // PgDn
-
 /// Whether a key message is a physical-key EDGE the top-level window routes, and which: true = a down, false = an up,
 /// null = not routed. A key released while Alt is held arrives as `WM_SYSKEYUP`, not `WM_KEYUP`, so the up must be routed
 /// too or a consumer whose key was consumed on its down (before Alt) is never told it ended. An up is safe to route
@@ -185,8 +179,8 @@ pub const VK_NEXT: usize = 0x22; // PgDn
 /// mnemonics, Alt-F4), and routing it would let a control swallow those.
 pub fn edgeOf(msg: u32) ?bool {
     return switch (msg) {
-        WM_KEYDOWN => true,
-        WM_KEYUP, WM_SYSKEYUP => false,
+        w32.WM_KEYDOWN => true,
+        w32.WM_KEYUP, w32.WM_SYSKEYUP => false,
         else => null,
     };
 }
@@ -204,19 +198,17 @@ pub fn dispatch(ctx: anytype, msg: u32, wparam: usize, lparam: isize, to_top_lev
             if (!passesToTranslate(ctx.edge(is_down, lparam))) return .swallow;
         }
     }
-    if (msg == WM_KEYDOWN and (wparam == VK_PRIOR or wparam == VK_NEXT)) {
-        if (ctx.pageLog(wparam == VK_PRIOR)) return .swallow;
+    if (msg == w32.WM_KEYDOWN and (wparam == w32.VK_PRIOR or wparam == w32.VK_NEXT)) {
+        if (ctx.pageLog(wparam == w32.VK_PRIOR)) return .swallow;
     }
     return .pass;
 }
-
-pub const VK_C: usize = 0x43;
 
 /// The keystroke a native list's Ctrl+C reaches the control's `on_keystroke` as: the chord Ctrl+C, the one a
 /// terminal delivers, so one handler serves both projections. Only an unmodified Ctrl+C (no Shift, Alt) on a key DOWN;
 /// null for anything else. The OS ListView does nothing with Ctrl+C itself, and Ctrl+A / Ctrl+X stay the OS's.
 pub fn listCopyChord(msg: u32, wparam: usize, mods: prism.Mods) ?prism.Keystroke {
-    if (msg != WM_KEYDOWN or wparam != VK_C) return null;
+    if (msg != w32.WM_KEYDOWN or wparam != w32.VK_C) return null;
     if (!mods.ctrl or mods.shift or mods.alt) return null;
     return prism.Keystroke.with(.c, .{ .ctrl = true });
 }
@@ -327,56 +319,56 @@ const FakeCtx = struct {
 };
 
 test "edgeOf: WM_SYSKEYUP is an up edge (a key released under Alt); WM_SYSKEYDOWN is the system's, not routed" {
-    try testing.expectEqual(@as(?bool, true), edgeOf(WM_KEYDOWN));
-    try testing.expectEqual(@as(?bool, false), edgeOf(WM_KEYUP));
-    try testing.expectEqual(@as(?bool, false), edgeOf(WM_SYSKEYUP));
-    try testing.expectEqual(@as(?bool, null), edgeOf(WM_SYSKEYDOWN));
+    try testing.expectEqual(@as(?bool, true), edgeOf(w32.WM_KEYDOWN));
+    try testing.expectEqual(@as(?bool, false), edgeOf(w32.WM_KEYUP));
+    try testing.expectEqual(@as(?bool, false), edgeOf(w32.WM_SYSKEYUP));
+    try testing.expectEqual(@as(?bool, null), edgeOf(w32.WM_SYSKEYDOWN));
     try testing.expectEqual(@as(?bool, null), edgeOf(0x0102)); // WM_CHAR
 }
 
 test "dispatch: a WM_SYSKEYUP reaches the edge router as an up, and is swallowed only when a consumer took it" {
     var c = FakeCtx{};
-    try testing.expectEqual(Outcome.pass, dispatch(&c, WM_SYSKEYUP, 0x41, 0x001E_0001, true));
+    try testing.expectEqual(Outcome.pass, dispatch(&c, w32.WM_SYSKEYUP, 0x41, 0x001E_0001, true));
     try testing.expectEqual(@as(u32, 1), c.ups); // delivered as an up
     c.consume_edge = true;
-    try testing.expectEqual(Outcome.swallow, dispatch(&c, WM_SYSKEYUP, 0x41, 0x001E_0001, true));
+    try testing.expectEqual(Outcome.swallow, dispatch(&c, w32.WM_SYSKEYUP, 0x41, 0x001E_0001, true));
     // The opposite: an Alt chord's DOWN never reaches the router, so the system keeps it.
     var d = FakeCtx{ .consume_edge = true };
-    try testing.expectEqual(Outcome.pass, dispatch(&d, WM_SYSKEYDOWN, 0x41, 0x001E_0001, true));
+    try testing.expectEqual(Outcome.pass, dispatch(&d, w32.WM_SYSKEYDOWN, 0x41, 0x001E_0001, true));
     try testing.expectEqual(@as(u32, 0), d.edges);
     // A key aimed at a native child (not the top-level window) is not routed either.
-    try testing.expectEqual(Outcome.pass, dispatch(&d, WM_KEYUP, 0x41, 0x001E_0001, false));
+    try testing.expectEqual(Outcome.pass, dispatch(&d, w32.WM_KEYUP, 0x41, 0x001E_0001, false));
     try testing.expectEqual(@as(u32, 0), d.edges);
 }
 
 test "dispatch: PgUp/PgDn go to the key-edge consumer FIRST; only an unconsumed one pages the log" {
     var taken = FakeCtx{ .consume_edge = true };
-    try testing.expectEqual(Outcome.swallow, dispatch(&taken, WM_KEYDOWN, VK_NEXT, 0x0151_0001, true));
+    try testing.expectEqual(Outcome.swallow, dispatch(&taken, w32.WM_KEYDOWN, w32.VK_NEXT, 0x0151_0001, true));
     try testing.expectEqual(@as(u32, 1), taken.edges);
     try testing.expectEqual(@as(u32, 0), taken.pages); // the consumed edge won; the log did not page
     var free = FakeCtx{};
-    try testing.expectEqual(Outcome.swallow, dispatch(&free, WM_KEYDOWN, VK_PRIOR, 0x0149_0001, true));
+    try testing.expectEqual(Outcome.swallow, dispatch(&free, w32.WM_KEYDOWN, w32.VK_PRIOR, 0x0149_0001, true));
     try testing.expectEqualSlices(u8, "ep", free.order[0..2]); // edge asked first, then the log
     try testing.expectEqual(@as(u32, 1), free.pages);
     // No log to page: the key passes on (translated, dispatched) as before.
     var nolog = FakeCtx{ .page_ok = false };
-    try testing.expectEqual(Outcome.pass, dispatch(&nolog, WM_KEYDOWN, VK_NEXT, 0x0151_0001, true));
+    try testing.expectEqual(Outcome.pass, dispatch(&nolog, w32.WM_KEYDOWN, w32.VK_NEXT, 0x0151_0001, true));
     // Aimed at a focused textarea (not the top level): no edge, just the log paging.
     var ta = FakeCtx{};
-    try testing.expectEqual(Outcome.swallow, dispatch(&ta, WM_KEYDOWN, VK_NEXT, 0x0151_0001, false));
+    try testing.expectEqual(Outcome.swallow, dispatch(&ta, w32.WM_KEYDOWN, w32.VK_NEXT, 0x0151_0001, false));
     try testing.expectEqual(@as(u32, 0), ta.edges);
     try testing.expectEqual(@as(u32, 1), ta.pages);
 }
 
 test "listCopyChord: an unmodified Ctrl+C key-down is the chord Ctrl+C; every other chord and message is not" {
     const ctrl = prism.Mods{ .ctrl = true };
-    try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.with(.c, .{ .ctrl = true })), listCopyChord(WM_KEYDOWN, VK_C, ctrl));
-    try testing.expectEqual(@as(?prism.Keystroke, null), listCopyChord(WM_KEYDOWN, VK_C, .{})); // plain C types a letter
-    try testing.expectEqual(@as(?prism.Keystroke, null), listCopyChord(WM_KEYDOWN, VK_C, .{ .ctrl = true, .shift = true }));
-    try testing.expectEqual(@as(?prism.Keystroke, null), listCopyChord(WM_KEYDOWN, VK_C, .{ .ctrl = true, .alt = true })); // AltGr reads as Ctrl+Alt
-    try testing.expectEqual(@as(?prism.Keystroke, null), listCopyChord(WM_KEYDOWN, 0x41, ctrl)); // Ctrl+A stays the OS's
-    try testing.expectEqual(@as(?prism.Keystroke, null), listCopyChord(WM_KEYUP, VK_C, ctrl));
-    try testing.expectEqual(@as(?prism.Keystroke, null), listCopyChord(WM_SYSKEYDOWN, VK_C, ctrl));
+    try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.with(.c, .{ .ctrl = true })), listCopyChord(w32.WM_KEYDOWN, w32.VK_C, ctrl));
+    try testing.expectEqual(@as(?prism.Keystroke, null), listCopyChord(w32.WM_KEYDOWN, w32.VK_C, .{})); // plain C types a letter
+    try testing.expectEqual(@as(?prism.Keystroke, null), listCopyChord(w32.WM_KEYDOWN, w32.VK_C, .{ .ctrl = true, .shift = true }));
+    try testing.expectEqual(@as(?prism.Keystroke, null), listCopyChord(w32.WM_KEYDOWN, w32.VK_C, .{ .ctrl = true, .alt = true })); // AltGr reads as Ctrl+Alt
+    try testing.expectEqual(@as(?prism.Keystroke, null), listCopyChord(w32.WM_KEYDOWN, 0x41, ctrl)); // Ctrl+A stays the OS's
+    try testing.expectEqual(@as(?prism.Keystroke, null), listCopyChord(w32.WM_KEYUP, w32.VK_C, ctrl));
+    try testing.expectEqual(@as(?prism.Keystroke, null), listCopyChord(w32.WM_SYSKEYDOWN, w32.VK_C, ctrl));
 }
 
 const ListFake = struct {
@@ -391,14 +383,14 @@ const ListFake = struct {
 test "dispatchChildChord: Ctrl+C taken by the list is swallowed; declined, or any other key, passes untouched" {
     const ctrl = prism.Mods{ .ctrl = true };
     var taken = ListFake{ .takes = true };
-    try testing.expectEqual(Outcome.swallow, dispatchChildChord(&taken, WM_KEYDOWN, VK_C, ctrl));
+    try testing.expectEqual(Outcome.swallow, dispatchChildChord(&taken, w32.WM_KEYDOWN, w32.VK_C, ctrl));
     try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.with(.c, .{ .ctrl = true })), taken.got);
     var declined = ListFake{ .takes = false };
-    try testing.expectEqual(Outcome.pass, dispatchChildChord(&declined, WM_KEYDOWN, VK_C, ctrl));
+    try testing.expectEqual(Outcome.pass, dispatchChildChord(&declined, w32.WM_KEYDOWN, w32.VK_C, ctrl));
     try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.with(.c, .{ .ctrl = true })), declined.got); // it was offered
     var other = ListFake{ .takes = true };
-    try testing.expectEqual(Outcome.pass, dispatchChildChord(&other, WM_KEYDOWN, VK_C, .{}));
-    try testing.expectEqual(Outcome.pass, dispatchChildChord(&other, WM_KEYUP, VK_C, ctrl));
+    try testing.expectEqual(Outcome.pass, dispatchChildChord(&other, w32.WM_KEYDOWN, w32.VK_C, .{}));
+    try testing.expectEqual(Outcome.pass, dispatchChildChord(&other, w32.WM_KEYUP, w32.VK_C, ctrl));
     try testing.expectEqual(@as(?prism.Keystroke, null), other.got); // never offered
 }
 

@@ -438,7 +438,7 @@ pub fn build(b: *std.Build) !void {
         .{ .file = "win32_tabpage", .prism = true }, // where a tab control's page sits, agreeing with TabControl's arrange (01M8X8EN3)
         .{ .file = "win32_wide", .prism = false }, // UTF-8 to UTF-16 for the W APIs, sized before any write (01M8SDAEJ)
         .{ .file = "win32_clipboard", .prism = true }, // CF_UNICODETEXT sizing, CRLF, call order, block ownership (01M8X8EN5)
-        .{ .file = "win32_context", .prism = false }, // WM_CONTEXTMENU: origin, surface, ListView row and anchor (01M8XMBKEP)
+        .{ .file = "win32_context", .prism = true }, // WM_CONTEXTMENU: origin, surface, ListView row and anchor (01M8XMBKEP)
         .{ .file = "win32_overlay", .prism = true }, // overlay reconcile decisions (rendering-projections.md 3a, 01M28MT3F)
         .{ .file = "win32_realize", .prism = true }, // whether Window.realize descends into a mapped control's children (01M8SGNB1)
         .{ .file = "win32_combo", .prism = false }, // the HWND height of a native combo (01M8SGNB3)
@@ -452,6 +452,7 @@ pub fn build(b: *std.Build) !void {
         .{ .file = "win32_scroll", .prism = false }, // scroll-code step arithmetic and the follow-tail bottom test (01M970B8V)
         .{ .file = "win32_activation", .prism = true }, // what caps a control presents on user activation (01M2EZYZ1S)
         .{ .file = "win32_keys", .prism = true }, // WM_KEYDOWN/WM_KEYUP: scancode to Key, repeat, consumed edges (01M8QEP4D)
+        .{ .file = "win32_consts", .prism = false }, // every WM_/VK_/LVM_/TV/TCN/UDN/TB constant and RECT, declared once; derived codes vs header literals (01M970B9K)
         .{ .file = "win32_pointer", .prism = true }, // mouse message to PointerInput, leave tracker, capture (01M8QSBE6)
     };
     for (win32_host_roots) |r| {

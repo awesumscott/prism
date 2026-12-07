@@ -29,6 +29,7 @@
 //! - Linux: no `DISPLAY`, or a display with no server behind it, is `error.NoWindowSystem`.
 
 const std = @import("std");
+const w32 = @import("win32_consts.zig");
 const prism = @import("prism");
 const core = @import("prism_desktop");
 const shell = @import("desktop_shell");
@@ -513,7 +514,7 @@ const Win = struct {
     const HDC = *anyopaque;
     const HGDIOBJ = *anyopaque;
     const POINT = extern struct { x: i32, y: i32 };
-    const RECT = extern struct { left: i32, top: i32, right: i32, bottom: i32 };
+    const RECT = w32.RECT;
     const BITMAPINFOHEADER = extern struct {
         biSize: u32 = @sizeOf(BITMAPINFOHEADER),
         biWidth: i32,
@@ -538,14 +539,6 @@ const Win = struct {
     extern "gdi32" fn DeleteObject(HGDIOBJ) callconv(.winapi) i32;
     extern "gdi32" fn DeleteDC(HDC) callconv(.winapi) i32;
 
-    const WM_SETFOCUS = 0x0007;
-    const WM_CLOSE = 0x0010;
-    const WM_KEYDOWN = 0x0100;
-    const WM_KEYUP = 0x0101;
-    const WM_CHAR = 0x0102;
-    const WM_MOUSEMOVE = 0x0200;
-    const WM_LBUTTONDOWN = 0x0201;
-    const WM_LBUTTONUP = 0x0202;
     const PW_RENDERFULLCONTENT = 2;
 
     fn hwnd(id: usize) HWND {
@@ -566,7 +559,7 @@ const Win = struct {
     /// A process started through interop has no foreground, so the child never has the keyboard focus, and wgz cancels a
     /// composition that reaches a window without it: the focus message the window would get is posted to it.
     fn prepare(d: *Driver) void {
-        post(d, WM_SETFOCUS, 0, 0);
+        post(d, w32.WM_SETFOCUS, 0, 0);
     }
 
     fn opened(w: shell.Window) void {
@@ -599,7 +592,7 @@ const Win = struct {
     fn keyMsg(self: *Driver, vk: usize, scan: u32, extended: bool, down: bool) void {
         var l: u32 = 1 | (scan << 16) | (if (extended) @as(u32, 1) << 24 else 0);
         if (!down) l |= (@as(u32, 1) << 30) | (@as(u32, 1) << 31);
-        post(self, if (down) WM_KEYDOWN else WM_KEYUP, vk, @as(i32, @bitCast(l)));
+        post(self, if (down) w32.WM_KEYDOWN else w32.WM_KEYUP, vk, @as(i32, @bitCast(l)));
     }
 
     fn point(x: i32, y: i32) isize {
@@ -618,22 +611,22 @@ const Win = struct {
     /// A character, as the pump's `TranslateMessage` makes it for a real key.
     fn char(self: *Driver, c: u8) void {
         switch (c) {
-            'b' => post(self, WM_CHAR, 'b', 0x300001),
-            'c' => post(self, WM_CHAR, 'c', 0x2E0001),
+            'b' => post(self, w32.WM_CHAR, 'b', 0x300001),
+            'c' => post(self, w32.WM_CHAR, 'c', 0x2E0001),
             else => unreachable,
         }
     }
 
     fn mouse(self: *Driver, what: Mouse, x: i32, y: i32) void {
         switch (what) {
-            .move => post(self, WM_MOUSEMOVE, 0, point(x, y)),
-            .down => post(self, WM_LBUTTONDOWN, 1, point(x, y)),
-            .up => post(self, WM_LBUTTONUP, 0, point(x, y)),
+            .move => post(self, w32.WM_MOUSEMOVE, 0, point(x, y)),
+            .down => post(self, w32.WM_LBUTTONDOWN, 1, point(x, y)),
+            .up => post(self, w32.WM_LBUTTONUP, 0, point(x, y)),
         }
     }
 
     fn requestClose(self: *Driver, w: shell.Window) void {
-        if (PostMessageW(hwnd(w.host_window), WM_CLOSE, 0, 0) == 0) self.fail("PostMessageW WM_CLOSE failed", .{});
+        if (PostMessageW(hwnd(w.host_window), w32.WM_CLOSE, 0, 0) == 0) self.fail("PostMessageW WM_CLOSE failed", .{});
     }
 
     /// Reads the window with `PrintWindow` and compares its client area with `pixels()`: exact words.

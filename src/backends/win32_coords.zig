@@ -65,14 +65,21 @@ pub const IslandCell = Point(.island_cell);
 pub const HostRect = Rect(.host_px);
 pub const IslandGrid = Size(.island_cell);
 
-/// Decode a mouse message's `lParam` (winuser.h: LOWORD = x, HIWORD = y, each a signed 16-bit client
+/// The two signed 16-bit halves of a mouse message's `lParam` (winuser.h: LOWORD = x, HIWORD = y): the one decode every
+/// point read from an `lParam` builds on.
+pub const Words = struct { x: i16, y: i16 };
+
+pub fn wordsFromLParam(lparam: isize) Words {
+    return .{ .x = @truncate(lparam & 0xFFFF), .y = @truncate((lparam >> 16) & 0xFFFF) };
+}
+
+/// Decode a mouse message's `lParam` (each half a signed 16-bit client
 /// coordinate) as a point in the receiving HWND's client pixels. A point above or left of the client area
 /// (a captured drag) clamps to 0. A mouse message carries pixels, never cells.
 pub fn pointFromLParam(comptime space: Space, lparam: isize) Point(space) {
     comptime std.debug.assert(space != .island_cell);
-    const x: i16 = @truncate(lparam & 0xFFFF);
-    const y: i16 = @truncate((lparam >> 16) & 0xFFFF);
-    return .{ .x = @intCast(@max(0, x)), .y = @intCast(@max(0, y)) };
+    const w = wordsFromLParam(lparam);
+    return .{ .x = @intCast(@max(0, w.x)), .y = @intCast(@max(0, w.y)) };
 }
 
 /// A point in `space` that may lie outside the client area: a captured drag's message coordinates are
@@ -88,15 +95,13 @@ pub fn SPoint(comptime space: Space) type {
 /// Decode a mouse message's `lParam` keeping the sign of each 16-bit client coordinate.
 pub fn signedFromLParam(comptime space: Space, lparam: isize) SPoint(space) {
     comptime std.debug.assert(space != .island_cell);
-    const x: i16 = @truncate(lparam & 0xFFFF);
-    const y: i16 = @truncate((lparam >> 16) & 0xFFFF);
-    return .{ .x = x, .y = y };
+    const w = wordsFromLParam(lparam);
+    return .{ .x = w.x, .y = w.y };
 }
 
 /// A client extent (a `GetClientRect` width/height) as a size in `space`, clamped into `u16`.
 pub fn sizeFromExtent(comptime space: Space, w: i32, h: i32) Size(space) {
-    const max = std.math.maxInt(u16);
-    return .{ .w = @intCast(std.math.clamp(w, 0, max)), .h = @intCast(std.math.clamp(h, 0, max)) };
+    return .{ .w = std.math.lossyCast(u16, w), .h = std.math.lossyCast(u16, h) };
 }
 
 /// The island grid a pixel client area holds: whole glyph cells, the partial edge dropped
@@ -481,6 +486,15 @@ test "settleIsland: after a host layout pass, the subtree is back in island cell
     try testing.expect(within(f.x.control.rect, g));
     try testing.expect(within(f.y.control.rect, g));
     try testing.expect(f.y.control.rect.y < slot.y);
+}
+
+test "wordsFromLParam: each half is a signed 16-bit value, the high half's sign included" {
+    try testing.expectEqual(Words{ .x = 7, .y = 5 }, wordsFromLParam((5 << 16) | 7));
+    try testing.expectEqual(Words{ .x = -1, .y = 5 }, wordsFromLParam((5 << 16) | 0xFFFF));
+    try testing.expectEqual(Words{ .x = 7, .y = -1 }, wordsFromLParam((0xFFFF << 16) | 7));
+    try testing.expectEqual(Words{ .x = -32768, .y = 32767 }, wordsFromLParam((0x7FFF << 16) | 0x8000));
+    // a negative isize (the sign-extended LPARAM a 64-bit message carries) decodes the same halves
+    try testing.expectEqual(Words{ .x = -200, .y = -300 }, wordsFromLParam(@as(isize, -300) << 16 | (@as(isize, -200) & 0xFFFF)));
 }
 
 test "signedFromLParam keeps the sign pointFromLParam clamps; islandInput floors pixels into cells" {
