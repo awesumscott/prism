@@ -156,7 +156,6 @@ pub const Node = struct {
     u8enum_cb: ?cabi.PrismU8EnumFn = null,
     str_cb: ?cabi.PrismStrFn = null,
     str_submit_cb: ?cabi.PrismStrFn = null,
-    void_cb: ?cabi.PrismActionFn = null,
     idx_cb: ?cabi.PrismIndexFn = null,
     idx_str_cb: ?cabi.PrismIndexStrFn = null,
     // New in ABI major 4 (01M28J533): TableView's control-column cell buttons. ONE callback per
@@ -244,7 +243,7 @@ pub const Node = struct {
         tabcontrol: prism.TabControl,
         grid: prism.Grid,
         textinput: prism.TextInputTyped(256),
-        textarea: prism.TextAreaTyped(16, 128),
+        textarea: prism.TextAreaTyped(4096),
         console: prism.ConsoleTyped(64, 256, 256),
         repl: prism.ReplTyped(64, 256, 256, 50, 256),
         radiobutton: prism.RadioButton,
@@ -2240,7 +2239,7 @@ pub export fn prism_textinput_set_fg(c: ?*cabi.PrismControl, color: u8) callconv
     node.control().invalidate(.visual);
     return cabi.PRISM_OK;
 }
-// ── TextArea (class B, 01M1ST0DP) — TextAreaTyped(16, 128), the barrel default ─────────────────────────
+// ── TextArea (class B, 01M1ST0DP) — TextAreaTyped(4096), the barrel default ─────────────────────────
 pub export fn prism_textarea_new(t: ?*cabi.PrismTree) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
     const node = tree.arena.allocator().create(Node) catch {
@@ -2254,9 +2253,7 @@ pub export fn prism_textarea_set_text(c: ?*cabi.PrismControl, ptr: ?[*]const u8,
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.textarea) orelse return cabi.PRISM_ERR_KIND;
     const text = cabi.sliceOf(ptr, len) catch |e| return cabi.statusOf(e);
-    // One atomic `TextArea.setText`: validates the whole split first (a rejected set leaves the control
-    // untouched), resets every state field, writes the rows directly and notifies once.
-    b.setText(text) catch return cabi.PRISM_ERR_ARG;
+    b.setText(text) catch return cabi.PRISM_ERR_ARG; // over PRISM_TEXTAREA_CAP bytes: nothing changes
     return cabi.PRISM_OK;
 }
 pub export fn prism_textarea_get_text(c: ?*cabi.PrismControl, out_ptr: ?*?[*]const u8, out_len: ?*usize) callconv(.c) i32 {
@@ -2264,29 +2261,9 @@ pub export fn prism_textarea_get_text(c: ?*cabi.PrismControl, out_ptr: ?*?[*]con
     const b = node.bodyOf(.textarea) orelse return cabi.PRISM_ERR_KIND;
     const op = out_ptr orelse return cabi.PRISM_ERR_NULL;
     const ol = out_len orelse return cabi.PRISM_ERR_NULL;
-    var ta = b;
-    // Serialize into the control's OWN `sig_buf` (`\n`-joined -- the SAME format `notifyChange` already
-    // computes there when an out_sig is bound; zero extra allocation, no Node-level scratch needed).
-    // NARROWER borrow contract than TextBlock's get_text: this rebuilds `sig_buf` on EVERY call, so the
-    // returned pointer is valid only until the NEXT `prism_textarea_get_text` call too, not just until
-    // the next mutating one.
-    var pos: usize = 0;
-    for (0..ta.num_lines) |ri| {
-        const line = ta.lineSlice(ri);
-        const room = ta.sig_buf.len -| pos;
-        const n = @min(line.len, room);
-        @memcpy(ta.sig_buf[pos..][0..n], line[0..n]);
-        pos += n;
-        if (ri + 1 < ta.num_lines and pos < ta.sig_buf.len) {
-            ta.sig_buf[pos] = '\n';
-            pos += 1;
-        }
-    }
-    ta.sig_len = pos;
-    // An empty result's ptr is NULL (header_preamble.h.txt's conventions block, 01M1T5HZV item 5 —
-    // this used to return sig_buf's base address even at pos 0, the inconsistency that NIT fixed).
-    op.* = if (pos > 0) ta.sig_buf[0..].ptr else null;
-    ol.* = pos;
+    const txt = b.slice();
+    op.* = if (txt.len > 0) txt.ptr else null; // an empty result's ptr is NULL (header_preamble conventions)
+    ol.* = txt.len;
     return cabi.PRISM_OK;
 }
 pub export fn prism_textarea_bind_output(c: ?*cabi.PrismControl, sig: ?*cabi.PrismSignal) callconv(.c) i32 {
@@ -2304,13 +2281,11 @@ pub export fn prism_textarea_unbind_output(c: ?*cabi.PrismControl) callconv(.c) 
     b.out_sig = null;
     return cabi.PRISM_OK;
 }
-pub export fn prism_textarea_on_change(c: ?*cabi.PrismControl, fn_: ?cabi.PrismActionFn) callconv(.c) i32 {
+pub export fn prism_textarea_on_change(c: ?*cabi.PrismControl, fn_: ?cabi.PrismStrFn) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.textarea) orelse return cabi.PRISM_ERR_KIND;
-    // TextArea.on_change carries NO value (unlike TextInput's) -- it reuses the existing prism_action_fn
-    // shape (control, user) via a dedicated generic void_cb slot, not the new prism_str_fn.
-    node.void_cb = fn_;
-    b.on_change = if (fn_ != null) cabi.onVoidChangeTrampoline else null;
+    node.str_cb = fn_;
+    b.on_change = if (fn_ != null) cabi.onStrChangeTrampoline else null;
     return cabi.PRISM_OK;
 }
 pub export fn prism_textarea_set_follow_tail(c: ?*cabi.PrismControl, v: u8) callconv(.c) i32 {
@@ -2324,6 +2299,14 @@ pub export fn prism_textarea_set_read_only(c: ?*cabi.PrismControl, v: u8) callco
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.textarea) orelse return cabi.PRISM_ERR_KIND;
     b.read_only = v != 0;
+    node.control().invalidate(.visual);
+    return cabi.PRISM_OK;
+}
+pub export fn prism_textarea_append_line(c: ?*cabi.PrismControl, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    const b = node.bodyOf(.textarea) orelse return cabi.PRISM_ERR_KIND;
+    const text = cabi.sliceOf(ptr, len) catch |e| return cabi.statusOf(e);
+    b.appendLine(text);
     return cabi.PRISM_OK;
 }
 // ── Console (class B, 01M1ST0DP) — ConsoleTyped(64, 256, 256), the barrel default ─────────────────────

@@ -901,7 +901,6 @@ pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
         \\    u8enum_cb: ?cabi.PrismU8EnumFn = null,
         \\    str_cb: ?cabi.PrismStrFn = null,
         \\    str_submit_cb: ?cabi.PrismStrFn = null,
-        \\    void_cb: ?cabi.PrismActionFn = null,
         \\    idx_cb: ?cabi.PrismIndexFn = null,
         \\    idx_str_cb: ?cabi.PrismIndexStrFn = null,
         \\    // New in ABI major 4 (01M28J533): TableView's control-column cell buttons. ONE callback per

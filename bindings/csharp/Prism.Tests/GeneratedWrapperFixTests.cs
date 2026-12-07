@@ -36,7 +36,7 @@ public class GeneratedWrapperFixTests
         tree.Root = area;
         tree.Layout(20, 4);
         var boom = new InvalidOperationException("boom");
-        area.Changed += _ => throw boom;
+        area.Changed += (_, _) => throw boom;
         Assert.Same(boom, Assert.Throws<InvalidOperationException>(() => area.Text = "x"));
         tree.Frame();
     }

@@ -278,6 +278,9 @@ uint32_t prism_abi_version(void);
                                 The break is semantic: the signatures stand, and an old caller's 0x0D is now
                                 PRISM_ERR_ARG and its 0xF002 is text. Minor resets to 0.
                                 Also removed in major 5: prism_textinput_set_multiline (TextInput is single-line; use a TextArea).
+                                prism_textarea_on_change takes prism_str_fn; prism_textarea_set_text is limited by PRISM_TEXTAREA_CAP bytes
+                                (no line limits); prism_textarea_get_text borrows until the next mutation;
+                                prism_textarea_append_line added.
                                 (previous: major 4, 01M28J533: prism_tableview_new gains a `buttons` parameter -- the control
                                 column cell buttons (PrismCellButtonDesc[], c-abi.md §4b). A cell button
                                 is CONSTRUCTION data (prism.Column.buttons is consumed by TableView.init's
@@ -691,16 +694,17 @@ int32_t       prism_textinput_on_submit(PrismControl* c, prism_str_fn fn);  /* E
 int32_t       prism_textinput_set_mask(PrismControl* c, uint8_t mask);      /* 1 = passphrase mode (every face shows one '*' per grapheme cluster) */
 int32_t       prism_textinput_set_fg(PrismControl* c, uint8_t color);
 
-/* ── TextArea (class B hand adapter, 01M1ST0DP) — TextAreaTyped(16, 128) ──────────────────────────── */
+/* ── TextArea (class B hand adapter, 01M1ST0DP) — TextAreaTyped(4096) ────────────────────────────── */
+#define PRISM_TEXTAREA_CAP 4096u  /* the text's capacity in bytes ('\n' included) */
 PrismControl* prism_textarea_new(PrismTree* t);
-int32_t       prism_textarea_set_text(PrismControl* c, const uint8_t* ptr, size_t len); /* PRISM_ERR_ARG if it doesn't fit (a line > 128 bytes, or > 16 lines) */
-int32_t       prism_textarea_get_text(PrismControl* c, const uint8_t** out_ptr, size_t* out_len); /* '\n'-joined; rebuilt on EVERY call -- valid only until the NEXT get_text too, not just a mutation */
-int32_t       prism_textarea_bind_output(PrismControl* c, PrismSignal* str_sig);   /* OUTBOUND: '\n'-joined content, written on every edit */
+int32_t       prism_textarea_set_text(PrismControl* c, const uint8_t* ptr, size_t len); /* PRISM_ERR_ARG if len > PRISM_TEXTAREA_CAP; no line limits */
+int32_t       prism_textarea_get_text(PrismControl* c, const uint8_t** out_ptr, size_t* out_len); /* '\n'-separated; borrowed, valid until the next mutation of this control */
+int32_t       prism_textarea_bind_output(PrismControl* c, PrismSignal* str_sig);   /* OUTBOUND: the text, written on every change */
 int32_t       prism_textarea_unbind_output(PrismControl* c);
-int32_t       prism_textarea_on_change(PrismControl* c, prism_action_fn fn);   /* carries no value (unlike TextInput's) -- read it back via get_text */
-int32_t       prism_textarea_set_follow_tail(PrismControl* c, uint8_t follow_tail);  /* log stance: window the render to the tail, scroll-to-end on push */
+int32_t       prism_textarea_on_change(PrismControl* c, prism_str_fn fn);   /* fires on every change, carrying the text */
+int32_t       prism_textarea_set_follow_tail(PrismControl* c, uint8_t follow_tail);  /* log stance: scroll-to-end on push */
 int32_t       prism_textarea_set_read_only(PrismControl* c, uint8_t read_only);
-
+int32_t       prism_textarea_append_line(PrismControl* c, const uint8_t* ptr, size_t len); /* log append: drops the oldest lines when the text would exceed the capacity */
 /* ── Console (class B hand adapter, 01M1ST0DP) — ConsoleTyped(64, 256, 256) ───────────────────────── */
 PrismControl* prism_console_new(PrismTree* t);
 int32_t       prism_console_append(PrismControl* c, const uint8_t* ptr, size_t len);      /* appends to the current partial line */
