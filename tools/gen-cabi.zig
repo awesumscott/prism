@@ -1,18 +1,19 @@
 //! gen-cabi — the one-table generator (c-abi.md §12, tracker 01M1SKSW98). Walks `src/cabi/spec.zig`'s
-//! `specs` and emits three artifacts: `src/cabi/generated.zig` (the per-control Zig export shims,
+//! `specs` and emits five artifacts: `src/cabi/generated.zig` (the per-control Zig export shims,
 //! INCLUDING slice 1 — regenerated from a stored verbatim template for each FROZEN entry, and derived
-//! mechanically from `ctor`/`setters`/`binds`/`callbacks` for every other entry), `include/prism_c.h`
-//! (the whole header), and `bindings/csharp/Prism/Generated/*.cs` (NativeMethods partial + one wrapper
-//! class per control).
+//! mechanically from `ctor`/`setters`/`binds`/`callbacks` for every other entry), `src/cabi/generated_test.zig`
+//! (the mechanical tests), `include/prism_c.h` (the whole header), `bindings/csharp/Prism/Generated/NativeMethods.Generated.cs`
+//! (the P/Invoke partial) and `bindings/csharp/Prism/Generated/Controls/*.cs` (one wrapper class per control).
 //!
 //! Two modes (argv[1]):
-//!   write <generated.zig path> <header path> <csharp dir path>
-//!       Overwrites the three artifacts in place. This is how they get regenerated after a `spec.zig`
-//!       edit — run it, then `zig build test` + the C# `test.sh` to confirm nothing broke, then commit.
-//!   check <tmp dir> <generated.zig path> <header path> <csharp dir path>
+//!   write <generated.zig> <header> <NativeMethods.Generated.cs> <generated_test.zig> <controls dir>
+//!       Overwrites the five artifacts in place (the controls directory is wiped and recreated). This is how they
+//!       get regenerated after a `spec.zig` edit — run it (`zig build cabi-gen`), then `zig build test` + the C#
+//!       `test.sh` to confirm nothing broke, then commit.
+//!   check <tmp dir> <generated.zig> <header> <NativeMethods.Generated.cs> <generated_test.zig> <controls dir>
 //!       Regenerates into `<tmp dir>` (inside the worktree, never /tmp) and diffs each artifact against
 //!       the committed one at the given real path, byte for byte. Exits 1 and prints every path that
-//!       differs; exits 0 if all three match. This is `zig build cabi-check` (wired into `zig build
+//!       differs; exits 0 if all match. This is `zig build cabi-check` (wired into `zig build
 //!       test`) — the same "committed output + regenerate command + a selftest that fails on drift"
 //!       shape as `scenarios/generated.mk`'s own selftest in the Enix repo.
 //!
@@ -1144,16 +1145,12 @@ pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
         try raw(alloc, &buf, "\n// ── ");
         try raw(alloc, &buf, s.name);
         try raw(alloc, &buf, " ──\n");
-        const ctor_start = buf.items.len;
         try emitZigCtor(alloc, &buf, s);
-        // Prefix the just-appended ctor with "export " already added above; re-add for setters/binds/cbs below.
-        _ = ctor_start;
         for (s.setters) |st| {
             try emitZigSetter(alloc, &buf, s, st);
         }
         for (s.binds) |b| {
-            try emitZigBind(alloc, &buf, s, b);
-            // (unbind emitted as the second export inside emitZigBind's own "export " prefix below)
+            try emitZigBind(alloc, &buf, s, b); // also emits the bind's unbind export
         }
         for (s.callbacks) |cb| {
             try emitZigCallback(alloc, &buf, s, cb);
@@ -3211,7 +3208,11 @@ fn filesDiffer(io: std.Io, a_path: []const u8, b_path: []const u8, alloc: std.me
 }
 
 pub fn main(init: std.process.Init) !void {
-    const alloc = std.heap.page_allocator; // short-lived CLI tool — no leak-checking needed
+    // One arena for the whole run: the emitters hand back freshly allocated strings (`csPascalFromSnake`, `upperSnake`)
+    // that nothing frees one by one; the arena owns them and the process exit drops it.
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
     const io = init.io;
 
     var args = try init.minimal.args.iterateAllocator(alloc);

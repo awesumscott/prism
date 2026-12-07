@@ -1,30 +1,10 @@
-//! The 20 host-unit tests that pre-dated the generator split (01M1ST89S — dropped by the
-//! `cabi.zig`/`generated.zig` split, tracker evidence: `git show 5d4c09f9:src/cabi/cabi.zig
-//! | grep -c 'test "'` = 20 vs 0 on the tree the split landed). Ported verbatim from that commit's
-//! `cabi.zig` (its tests lived at the bottom of the monolithic file, calling every export fn directly as
-//! a Zig function in the SAME file) into this file, now a THIRD file alongside the split: every export
-//! this file calls that moved into `generated.zig` is referenced through `generated.<name>` and every one
-//! that stayed in `cabi.zig` through `cabi.<name>`.
+//! Host-unit tests that call the C ABI's export fns directly as Zig functions. Every export that lives in
+//! `generated.zig` is referenced as `generated.<name>`, every one in `cabi.zig` as `cabi.<name>`; a Zig-level
+//! caller needs the export marked `pub` (`export` alone only gives C linkage), which the frozen templates and the
+//! generator's inline shims carry.
 //!
-//! Referenced from `cabi.zig`'s `test {}` block (`_ = @import("cabi_test.zig");`) so Zig's test
-//! collector — which only walks `test {}` blocks it can SEE from a referenced file — picks these up.
-//! Every test runs under `std.testing.allocator` so a leak fails the test (Enix's debugging.md
-//! §Diagnostic integrity).
-//!
-//! Test-seam fix landed alongside this file: the five FROZEN controls' `generated.zig` export fns
-//! (`prism_textblock_*`, `prism_button_*`, `prism_checkbox_*`, `prism_stackpanel_new`, `prism_border_*`)
-//! and the hand-written `prism_control_set_invoke_caps` were `export fn` WITHOUT `pub` — fine for the
-//! monolithic file (same-file access needs no `pub`) and fine for the C ABI itself (`export` alone gives
-//! external/C linkage), but Zig's OWN cross-file privacy is separate from `export`: a non-`pub` decl is
-//! invisible to another Zig file's `@import`, `pub` or not, regardless of linkage (confirmed empirically:
-//! a same-shape two-file `export fn`-without-`pub` reproduction fails `zig test` with "is not marked
-//! 'pub'"). Every mechanical (non-frozen) control's export in `generated.zig` already used `pub export
-//! fn` — only the FROZEN templates (`tools/frozen/*.zig.txt`) and gen-cabi.zig's inline
-//! `set_invoke_caps` text lacked it, so this file (a genuine cross-file Zig-level caller, unlike the C
-//! ABI's own linkage) could not have called them without the fix. Added `pub` to all six frozen
-//! templates + the generator's inline shim, then `zig build cabi-gen` to regenerate `generated.zig`
-//! (verified: only `generated.zig` changed — `pub` is Zig-only, so the header and
-//! `NativeMethods.Generated.cs` are byte-identical before/after).
+//! Referenced from `cabi.zig`'s `test {}` block so Zig's test collector picks these up. Every test runs under
+//! `std.testing.allocator` so a leak fails the test.
 
 const std = @import("std");
 const testing = std.testing;
@@ -568,22 +548,15 @@ test "cabi: stackpanel_new refuses a child from another tree" {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════
-// ── one test per fix in 01M1SQ5S3's body (01M1ST89S deliverable #2) ───────────────────────────────────
+// ── one test per fix of the review's bug list ───────────────────────────────────
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════
 
 test "cabi: BUG-1 -- an equal-LENGTH, different-content str signal set twice reads back correctly (was a UAF)" {
-    // Before the fix, `prism_signal_str_set` re-pointed `str_buf` via `replaceBuf` (freeing the OLD
-    // allocation) and then called `Signal.set`, whose OWN internal `contentEql` compare read
-    // `sig.value` -- which by then pointed at the just-freed buffer -- a real use-after-free read, and
-    // (per the review) a spurious "equal" on some allocators leaves `sig.value` dangling forever with
-    // the notify skipped. The fix bypasses `Signal.set`'s compare entirely once THIS export's own
-    // (correct, pre-free) compare has already proven the bytes differ. NOTE: verified NOT to be one of
-    // this file's two revert-checks: the freed slot holds either its untouched OLD bytes (Zig 0.16's
-    // `DebugAllocator`) or 0x55 fill (0.17's `SafeAllocator`), and neither can equal the new bytes (the
-    // pre-free guard already proved old != new; "cd"/"ef" are not 0x55), so reverting to
-    // `sig.set(node.str_buf.items)` still passes (re-measured on 0.17.1: 15/15 with that revert). Kept as a real regression
-    // test of the code path (it exercises the exact call this export makes), just not a discriminating
-    // revert-check — see the two that ARE (R5, BUG-3) in this file's report.
+    // `prism_signal_str_set` used to re-point `str_buf` via `replaceBuf` (freeing the OLD allocation) and then call
+    // `Signal.set`, whose own `contentEql` read the freed buffer. The export now bypasses `Signal.set`'s compare once its
+    // own pre-free compare has proven the bytes differ. This test exercises that exact call but is not a discriminating
+    // revert-check: the freed slot holds either its old bytes or 0x55 fill, and neither equals the new bytes, so
+    // reverting to `sig.set(node.str_buf.items)` still passes.
     var tree = ts.tree();
     defer tree.deinit();
     const t = ts.treePtr(&tree);
@@ -874,7 +847,7 @@ test "cabi: frame reports painted=0 on an already-clean tree (second frame, noth
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════
-// ── the review's "19 exports without a Zig test" list (01M1ST89S deliverable #4) ──────────────────────
+// ── exports that had no Zig test ──────────────────────
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════
 
 test "cabi: prism_abi_version packs major/minor as documented" {
@@ -961,8 +934,7 @@ test "cabi: prism_signal_str_get reads back the current value" {
 
 test "cabi: prism_signal_str_new's signal_list.append OOM frees str_buf and reports NULL/PRISM_ERR_OOM, no leak" {
     // fail_index=1: the FIRST galloc allocation (str_buf.appendSlice's grow, on the empty ArrayList)
-    // succeeds; the SECOND (tree.signal_list.append's grow) fails -- exactly the path R6's fix (already
-    // landed in prism_signal_str_new, cabi.zig) guards: without it, this SignalNode would never reach
+    // succeeds; the SECOND (tree.signal_list.append's grow) fails -- the path `prism_signal_str_new` guards: without that guard, this SignalNode would never reach
     // `signal_list`, so `Tree.deinit` would never iterate it to free `str_buf`, and `testing.allocator`
     // catches the leak. The arena uses a REAL (non-failing) backing allocator so the Node itself always
     // allocates -- only `galloc`-routed calls are made to fail.

@@ -908,7 +908,7 @@ pub fn onPropertyGridCommitTrampoline(_: *prism.Control, row: usize, new_value: 
 
 /// `CompletionPopup.on_accept`'s shape (`fn(ctx: ?*anyopaque, chosen: []const u8) void` — ctx FIRST, no
 /// `*Control` at all, unlike `prism_str_fn`'s own signature) — reuses the generic `str_cb` scratch slot
-/// (unused by CompletionPopup otherwise; c-abi.md §12's "considered but not wired" note). New in ABI
+/// (unused by CompletionPopup otherwise; c-abi.md §12 explains the shape). New in ABI
 /// minor 5.
 pub fn onAcceptTrampoline(ctx: ?*anyopaque, text: []const u8) void {
     const node: *generated.Node = @ptrCast(@alignCast(ctx.?));
@@ -946,8 +946,8 @@ pub fn onCandidatesTrampoline(_: *prism.Control, prefix: []const u8, ctx: ?*anyo
 }
 
 /// `Repl.on_complete`'s shape (`fn(*Control, prefix: []const u8, ctx) ?[]const u8`) — reuses
-/// `prism_eval_fn`'s out-buffer convention verbatim (c-abi.md §9b: "the suffix seam's on_complete returns
-/// one string bounded by a cap the callee sees — prism_eval_fn's contract, reused"), via the SAME
+/// `prism_eval_fn`'s out-buffer convention verbatim (c-abi.md §9b: the suffix seam's `on_complete` returns
+/// one string bounded by a cap the callee sees, `prism_eval_fn`'s contract reused), via the SAME
 /// `eval_out_buf` scratch `onEvalTrampoline` uses (the two are never in flight at once — single-threaded,
 /// and Tab / submit are two different keys). New in ABI major 2.
 pub fn onCompleteTrampoline(_: *prism.Control, prefix: []const u8, ctx: ?*anyopaque) ?[]const u8 {
@@ -1431,7 +1431,7 @@ pub export fn prism_tag_new_closable(t: ?*PrismTree, ptr: ?[*]const u8, len: usi
 // statusbar/propertygrid) and needs no new Kind ────────────────────────────────────────────────────
 /// CompletionPopup's `on_accept` — omitted from 01M1ST0DX's landing because its signature (ctx-only, no
 /// `*Control`) collided with `prism_str_fn`'s own shape; wired here via `onAcceptTrampoline` instead of
-/// inventing a new typedef (c-abi.md §12's "considered but not wired" note).
+/// inventing a new typedef (c-abi.md §12).
 pub export fn prism_completionpopup_on_accept(c: ?*PrismControl, fn_: ?PrismStrFn) callconv(.c) i32 {
     const node = nodeOf(c) orelse return PRISM_ERR_NULL;
     const cp = node.bodyOf(.completionpopup) orelse return PRISM_ERR_KIND;
@@ -2497,8 +2497,7 @@ test {
     // test block — its `export fn`s are retained regardless, but Zig's test collector only walks
     // `test {}` blocks it can SEE from a referenced file).
     _ = generated;
-    // The 20 tests ported from the pre-split monolithic cabi.zig (01M1ST89S) + the per-fix and
-    // generator-emitted mechanical tests.
+    // The hand-written ABI tests, then the generator-emitted mechanical ones.
     _ = @import("cabi_test.zig");
     _ = @import("generated_test.zig");
 }

@@ -794,10 +794,9 @@ PrismControl* prism_repl_popup(PrismControl* c);
 /* Suffix completion: one string via prism_eval_fn's out-buffer convention. A SEPARATE slot from
  * prism_repl_on_eval -- on_eval fires on submit, on_complete on Tab (when the popup seam is unwired). */
 int32_t       prism_repl_on_complete(PrismControl* c, prism_eval_fn fn);
-/* Route one key through the control's own on_keystroke directly (mirrors prism_treeview_key) -- prism_tree_key's
- * generic FocusRing routing hard-codes Tab/Shift-Tab as focus-cycle keys and never reaches a focused
- * control at all, so Tab-driven completion (either seam) needs this to be drivable without a real
- * terminal loop's raw-key routing. */
+/* Route one key through the control's own on_keystroke directly (mirrors prism_treeview_key), focused or not.
+ * prism_tree_key already reaches a FOCUSED Repl (it wants Tab, so the focus ring offers it Tab before cycling
+ * focus); this export is for driving a Repl that is not the focused control. */
 int32_t       prism_repl_key(PrismControl* c, uint32_t key, uint8_t* out_consumed);
 
 /* ── RadioButton (class D hand adapter, 01M1ST0E4) — group is a u32/usize PrismSignal, shared by every

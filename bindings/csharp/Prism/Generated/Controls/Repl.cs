@@ -213,9 +213,9 @@ public sealed class Repl : Control, IEval, ICandidates, IComplete
     string? IComplete.RaiseComplete(string prefix) => _complete?.Invoke(prefix);
 
     /// <summary>Route one key through the control's OWN on_keystroke directly (mirrors <see
-    /// cref="TreeView.SendKey"/>) — PrismTree.SendKey's generic FocusRing routing hard-codes Tab/Shift-Tab
-    /// as focus-cycle keys and never reaches a focused control at all, so driving either completion seam
-    /// without a real terminal loop needs this. <paramref name="key"/> is a keystroke (<see cref="Key"/> constants or a character). Returns whether the key was consumed.</summary>
+    /// cref="TreeView.SendKey"/>), focused or not. PrismTree.SendKey already reaches a FOCUSED Repl (it wants Tab,
+    /// so the focus ring offers it Tab before cycling focus); this is for driving a Repl that is not the focused
+    /// control. <paramref name="key"/> is a keystroke (<see cref="Key"/> constants or a character). Returns whether the key was consumed.</summary>
     public unsafe bool SendKey(uint key)
     {
         Tree.CheckThread();

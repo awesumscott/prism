@@ -2,53 +2,21 @@
 //! `include/prism_c.h`, and `bindings/csharp/Prism/Generated/*.cs`. This file is DATA only — no
 //! generation logic lives here (that's the generator's job) so the table stays readable as a census.
 //!
-//! Coverage (red-team 01M1SKSW1W's census, corrected against the source — see the generator tasks'
-//! final reports for the full classification table): the five slice-1 controls are FROZEN (`frozen =
-//! true`) — their Zig export bodies and header/C# declarations are the generator's own verbatim
-//! templates (`tools/gen-cabi.zig`'s `frozenZigBody` and siblings), never derived from `ctor`/`setters`/
-//! `binds`/`callbacks` here; on a frozen entry those fields describe the template's real exports
-//! exactly and drive the generated tests plus its descriptor mirrors (see `ControlSpec.frozen`). The
-//! other 31 entries are fully
-//! mechanical (`frozen = false`) and drive REAL generation: 14 landed first (01M1SKSW98) to prove every
-//! ctor/bind/callback SHAPE the vocabulary expresses; 17 more landed in 01M1ST0DE (Badge, Tooltip,
-//! NumericUpDown, Pagination, DatePicker, Card, Expander, Popup, DockPanel, UniformGrid, WrapPanel,
-//! Rebar, ToolBar, TileBox, Image, TimePicker, ColorPicker) — the same shapes with different field
-//! names, PLUS `CbKind.u8_u8`/`u8_enum` (new in this wave) for TimePicker's two-value and ColorPicker's
-//! enum-valued `on_change`. 36 controls total (the full class-A census).
+//! 56 controls. 18 are FROZEN (`frozen = true`): their Zig export bodies and header/C# declarations are the
+//! generator's verbatim templates (`tools/frozen/<name>.zig.txt` and siblings), never derived from
+//! `ctor`/`setters`/`binds`/`callbacks` here; on a frozen entry those fields describe the template's real exports
+//! exactly and drive the generated tests plus its descriptor mirrors (see `ControlSpec.frozen`). A frozen entry is
+//! one whose real ctor-arg shape has no mechanical rendering: a `*Signal(usize)`, a `CapSet`, an `Allocator`
+//! (`ArgKind.signal`/`.caps`), a mutable retained arena copy (Accordion), or a per-item fn-pointer descriptor
+//! (Breadcrumb, ContextMenu).
 //!
-//! 01M1ST0DX added 7 class-C **descriptor-array** controls — ComboBox, CompletionPopup, StatusBar,
-//! PropertyGrid, RichText, TabControl, Grid (kind_tags 36-42) — via three NEW `ArgKind` members:
-//! `items_str` (an arena-copied `[]const []const u8`), `items_struct` (an arena-copied, per-field-
-//! converted array into a real Zig struct, via a generated `Prism<desc_name>` mirror), `items_track`
-//! (Grid's own escape hatch for its `Track` tagged union).
-//!
-//! 01M1ST0DP/01M1ST0E4 (this wave) added class B (TextInput/TextArea/Console/Repl) and class D
-//! (RadioButton/RemotePane/ScrollViewer) as FROZEN entries (kind_tags 43-49) — their real ctor-arg
-//! shapes (a `*Signal(usize)`, a `CapSet`, an `Allocator`) have no mechanical rendering, so their real
-//! export bodies live in `tools/frozen/<name>.zig.txt`, spliced in exactly like the five slice-1
-//! controls (their `ctor` rows use the frozen-only `ArgKind.signal`/`.caps` — 01M28HAJA). `Tag.initClosable`
-//! (a second ctor variant on the already-tabled mechanical `tag` entry) is a hand export in `cabi.zig`
-//! directly — it needs no new Kind, so it never touches this table.
-//!
-//! 01M1SZMYSK landed the LAST 6 class-C controls — Accordion, TreeView, List, TableView, Breadcrumb,
-//! ContextMenu (kind_tags 50-55) — all as FROZEN hand adapters rather than widening the mechanical
-//! vocabulary for shapes only 1-2 controls each would ever use: Accordion needs a MUTABLE, retained
-//! arena copy (`items_struct` already allocates mutable memory via `.alloc()`, so the real gap was
-//! Accordion's own `_accordion` back-pointer dangling on a by-value return — worked around with a
-//! fixup, same pattern as TreeView below) plus a real `bool` ctor arg (no ArgKind converts a wire `u8`
-//! into one); TreeView/List/TableView all need an ALLOCATOR at construction; Breadcrumb/ContextMenu need
-//! a per-item fn-pointer+cap descriptor (the new `prism_index_fn`, c-abi.md §4). ContextMenu's own
-//! `buildSemNodes` had a SEPARATE dangling-self-pointer bug (its semantic-stub backing is entirely
-//! self-referential, exactly the `Accordion._accordion` class of bug) — fixed in `context_menu.zig`
-//! itself (made `pub`, re-run once the value settles at its final tree-owned address) and confirmed via
-//! a real crash surfaced by combining ContextMenu with TableView in one tree. Three surfaces were FILED
-//! out of that wave and have each landed since: ContextMenu submenus + the Repl/CompletionPopup seam
-//! (ABI major 2, c-abi.md §9b/§4a) and TableView's control-column cell buttons (ABI major 4, §4b — the
-//! `buttons` ctor arg + `prism_cell_fn`). Also
-//! landed: the smaller omissions within the 7 earlier class-C controls (CompletionPopup.on_accept,
-//! StatusBar.initWidths, PropertyGrid.selected/on_commit, via new hand exports beside their mechanical
-//! entries) and Repl.on_eval (the new `prism_eval_fn` out-buffer convention — the one callback in this
-//! ABI that returns data). 56 controls total in this table.
+//! The other 38 are mechanical (`frozen = false`) and drive REAL generation from `ctor`/`setters`/`binds`/
+//! `callbacks`. The class-C descriptor-array controls among them use the `items_str` (an arena-copied
+//! `[]const []const u8`), `items_struct` (an arena-copied, per-field-converted array into a real Zig struct, via
+//! a generated `Prism<desc_name>` mirror) and `items_track` (Grid's own escape hatch for its `Track` tagged union)
+//! `ArgKind`s. A surface a mechanical entry cannot express is a hand export beside it in `cabi.zig`
+//! (`Tag.initClosable`, `CompletionPopup.on_accept`, `StatusBar.initWidths`, `PropertyGrid.selected`/`on_commit`);
+//! a hand export needs no new Kind, so it never touches this table.
 
 const std = @import("std");
 const prism = @import("prism");
@@ -523,21 +491,21 @@ pub const specs = [_]ControlSpec{
     }, .callbacks = &.{
         .{ .suffix = "change", .field = "on_change", .kind = .u32 },
     } },
-    // CompletionPopup: ctor only — `on_accept: ?*const fn(?*anyopaque, []const u8) void` doesn't fit any
-    // CbKind (no `*Control` first arg, and a `[]const u8` payload needs a `prism_str_fn`-shaped typedef,
-    // the sibling lane's region per the task's OUT section); left out rather than colliding with that
-    // addition. Filed (01M1SZMYSK).
+    // CompletionPopup: ctor only. `on_accept: ?*const fn(?*anyopaque, []const u8) void` fits no CbKind (no `*Control`
+    // first arg, and a `[]const u8` payload needs a `prism_str_fn`-shaped typedef), so it is the hand export
+    // `prism_completionpopup_on_accept` in `cabi.zig`.
     .{ .name = "completionpopup", .Type = prism.CompletionPopup, .kind_tag = 37, .ctor = &.{
         .{ .name = "candidates", .kind = .items_str },
     } },
-    // StatusBar: `.init(panes)` only — `initWidths(panes, widths)` is a distinct ctor_fn the table's
-    // one-ctor-per-spec shape can't express alongside plain `init` (same reasoning as Image's omitted
-    // `initSized`); filed (01M1SZMYSK).
+    // StatusBar: `.init(panes)` only. `initWidths(panes, widths)` is a distinct ctor_fn the table's one-ctor-per-spec
+    // shape can't express alongside plain `init` (same reasoning as Image's omitted `initSized`), so it is the hand
+    // export `prism_statusbar_new_widths` in `cabi.zig`.
     .{ .name = "statusbar", .Type = prism.StatusBar, .kind_tag = 38, .ctor = &.{
         .{ .name = "panes", .kind = .items_str },
     } },
-    // PropertyGrid: ctor only — `selected` has no setter method (`?usize` field, no `setSelected`) and
-    // `on_commit`'s `(row: usize, new_value: []const u8)` payload doesn't fit any CbKind; filed (01M1SZMYSK).
+    // PropertyGrid: ctor only. `selected` has no setter method (`?usize` field, no `setSelected`) and
+    // `on_commit`'s `(row: usize, new_value: []const u8)` payload fits no CbKind, so they are the hand exports
+    // `prism_propertygrid_set_selected` and `prism_propertygrid_on_commit` in `cabi.zig`.
     .{ .name = "propertygrid", .Type = prism.PropertyGrid, .kind_tag = 39, .ctor = &.{
         .{ .name = "rows", .kind = .items_struct, .desc_name = "PropertyRow", .target_ty = "prism.PropertyRow", .desc_fields = &.{
             .{ .name = "name", .kind = .str },

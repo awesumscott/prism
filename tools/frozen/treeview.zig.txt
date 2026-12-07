@@ -9,9 +9,9 @@
 
 /// Parse `descs[start.*..]` into a real `[]TreeNode` forest at `depth`, consuming every row equal to
 /// `depth` as a SIBLING and recursing on a run of deeper rows as that sibling's children (the child
-/// group's own level is whatever depth its FIRST row actually carries -- gracefully absorbs any depth
-/// jump instead of validating a strict +1 step, so a malformed input still parses to a deterministic,
-/// crash-free tree rather than failing the whole construction). Every label + the returned slice itself
+/// group's own level is whatever depth its FIRST row actually carries). `prism_treeview_new` runs `checkDepthSeq`
+/// first and refuses a malformed sequence (the first row not at depth 0, or a row more than one level deeper than the one before it), so this only ever
+/// sees a well-formed sequence. Every label + the returned slice itself
 /// is arena-copied, so the produced forest outlives the call exactly like every other construction-time
 /// copy (`cabi.copyToArena`'s doc).
 fn buildForest(tree: *cabi.Tree, descs: []const PrismTreeNodeDesc, start: *usize, depth: u8) std.mem.Allocator.Error![]prism.TreeNode {

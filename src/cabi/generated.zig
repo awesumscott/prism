@@ -375,9 +375,8 @@ pub export fn prism_textblock_set_text(c: ?*cabi.PrismControl, ptr: ?[*]const u8
     if (b.text.sig != null) return cabi.PRISM_ERR_STATE;
     if (len > 0 and ptr == null) return cabi.PRISM_ERR_NULL;
     cabi.replaceBuf(u8, node.tree.galloc, &node.str_buf, cabi.sliceOf(ptr, len) catch |e| return cabi.statusOf(e)) catch return cabi.PRISM_ERR_OOM;
-    var tb = b;
-    tb.text.local = node.str_buf.items;
-    tb.control.invalidate(.measure);
+    b.text.local = node.str_buf.items;
+    b.control.invalidate(.measure);
     return cabi.PRISM_OK;
 }
 pub export fn prism_textblock_get_text(c: ?*cabi.PrismControl, out_ptr: ?*?[*]const u8, out_len: ?*usize) callconv(.c) i32 {
@@ -385,8 +384,7 @@ pub export fn prism_textblock_get_text(c: ?*cabi.PrismControl, out_ptr: ?*?[*]co
     const b = node.bodyOf(.textblock) orelse return cabi.PRISM_ERR_KIND;
     const op = out_ptr orelse return cabi.PRISM_ERR_NULL;
     const ol = out_len orelse return cabi.PRISM_ERR_NULL;
-    const tb = b;
-    const txt: []const u8 = tb.text.get(null);
+    const txt: []const u8 = b.text.get(null);
     // 01M1TT636 (ABI minor 6): apply the uniform (NULL, 0) empty-OUT-string rule here too -- textblock
     // was the sole historical exception (header_preamble.h.txt used to carve it out explicitly), left
     // over from slice 1 predating the rule. An exception every binding must special-case is worse than a
@@ -2764,9 +2762,9 @@ pub export fn prism_accordion_expanded(c: ?*cabi.PrismControl, index: u32, out_v
 
 /// Parse `descs[start.*..]` into a real `[]TreeNode` forest at `depth`, consuming every row equal to
 /// `depth` as a SIBLING and recursing on a run of deeper rows as that sibling's children (the child
-/// group's own level is whatever depth its FIRST row actually carries -- gracefully absorbs any depth
-/// jump instead of validating a strict +1 step, so a malformed input still parses to a deterministic,
-/// crash-free tree rather than failing the whole construction). Every label + the returned slice itself
+/// group's own level is whatever depth its FIRST row actually carries). `prism_treeview_new` runs `checkDepthSeq`
+/// first and refuses a malformed sequence (the first row not at depth 0, or a row more than one level deeper than the one before it), so this only ever
+/// sees a well-formed sequence. Every label + the returned slice itself
 /// is arena-copied, so the produced forest outlives the call exactly like every other construction-time
 /// copy (`cabi.copyToArena`'s doc).
 fn buildForest(tree: *cabi.Tree, descs: []const PrismTreeNodeDesc, start: *usize, depth: u8) std.mem.Allocator.Error![]prism.TreeNode {
