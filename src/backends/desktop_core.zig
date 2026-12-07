@@ -545,6 +545,32 @@ test "text: with a Button focused a key is translated, from the reported charact
     try testing.expectEqual(@as(u32, 3), invokes);
 }
 
+test "Ctrl+M does not activate a focused Button; Ctrl+I/J do not either" {
+    var fx: Fixture = undefined;
+    try fx.setup(.{});
+    defer fx.deinit();
+    _ = fx.ring.focus(&fx.btn.control);
+    _ = fx.app.frame(Fixture.at(0));
+    try press(fx.app, .m, .{ .ctrl = true }, 0);
+    try press(fx.app, .j, .{ .ctrl = true }, 0);
+    try testing.expectEqual(@as(u32, 0), invokes);
+    try press(fx.app, .enter, .{}, 0);
+    try testing.expectEqual(@as(u32, 1), invokes);
+}
+
+test "Ctrl+H does not delete in a focused TextInput" {
+    var fx: Fixture = undefined;
+    try fx.setup(.{});
+    defer fx.deinit();
+    _ = fx.ring.focus(&fx.ti.control);
+    _ = fx.app.frame(Fixture.at(0));
+    try fx.app.event(.{ .text = "ab" });
+    try press(fx.app, .h, .{ .ctrl = true }, 0);
+    try testing.expectEqualStrings("ab", fx.ti.slice());
+    try press(fx.app, .backspace, .{}, 0);
+    try testing.expectEqualStrings("a", fx.ti.slice());
+}
+
 test "setTextInput: the caret rect while a text control is focused, null after, and only on a change" {
     var fx: Fixture = undefined;
     try fx.setup(.{});
