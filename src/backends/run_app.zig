@@ -395,7 +395,8 @@ fn runWeb(alloc: std.mem.Allocator, root: *prism.Control, opts: Options) !void {
         .semantic => {
             var sink = prism.SemanticText{};
             prism.semanticView(root, .{ .caps = opts.caps, .host_focused = true, .overlay = opts.overlay }, &sink);
-            web.logSlice(.info, sink.slice());
+            var out: [prism.SemanticText.REPORT_CAP]u8 = undefined;
+            web.logSlice(.info, sink.report(&out));
         },
     }
 }
@@ -827,7 +828,8 @@ fn runSemantic(root: *prism.Control, opts: Options) !void {
     // "A tree with no window is host_focused = true"). The same layer the render modes composite floats
     // above the root here too — the semantic face is projection-invariant (rendering-projections.md §3a).
     prism.semanticView(root, .{ .caps = opts.caps, .host_focused = true, .overlay = opts.overlay }, &sink);
-    std.debug.print("{s}", .{sink.slice()});
+    var out: [prism.SemanticText.REPORT_CAP]u8 = undefined;
+    std.debug.print("{s}", .{sink.report(&out)});
 }
 
 // ── tests (host) — the dispatcher's render-to-buffer half + the mode parse ──────────────────────────

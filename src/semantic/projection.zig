@@ -9,6 +9,7 @@ const Keystroke = core.Keystroke;
 const overlay_mod = @import("../render/overlay.zig");
 const Control = core.Control;
 const Verb = core.Verb;
+const VerbSet = core.VerbSet;
 const CapSet = core.CapSet;
 const OverlayLayer = overlay_mod.OverlayLayer;
 const MAX_OVERLAYS = overlay_mod.MAX_OVERLAYS;
@@ -115,9 +116,11 @@ pub const ViewCtx = struct {
 };
 
 /// Project `node` (the root) and every `view.overlay` entry floating above it, under `view`, into `sink`:
-///   sink.open(role, name, id, state, actions, caps, value, typed) — an observable node (actions still
-///     cap-attenuated; `id` = the author-assigned automation id, "" = none; `value` = the `.edit`-widget
-///     live text, see below; `typed` = the control's own declared `SemanticValue`, see below)
+///   sink.open(role, name, id, state, verbs, actable, value, typed) — an observable node (`verbs` = the
+///     node's actions attenuated ONCE here by the viewer's caps, as a `VerbSet`; `actable` = the node
+///     has any action at all, held or not — the wire's id gate asks it; `id` = the author-assigned
+///     automation id, "" = none; `value` = the `.edit`-widget live text, see below; `typed` = the
+///     control's own declared `SemanticValue`, see below)
 ///   sink.tomb(role)                                  — an unobservable-but-tombstoned node (a sealed marker)
 ///   sink.close(role)                                 — end of an opened node's children
 ///   sink.layer(keys)                                 — a floating entry's subtree follows (after the base
@@ -173,16 +176,19 @@ pub fn semanticView(node: *const Control, view: ViewCtx, sink: anytype) void {
             // The emitted name: `vtable.semanticName` if the control derives it fresh (Tooltip's `text`),
             // else the plain `name` field every other control still uses (`control.zig`'s doc).
             const name: []const u8 = if (n.vtable.semanticName) |sn| sn(n) else n.name;
-            const state: core.State = .{
-                // the gate — computed here, never stored
-                .focused = n.focused and self.key_target and self.view.host_focused,
-                .disabled = n.sem_state.disabled,
-                .checked = if (n.vtable.semChecked) |sc| sc(n) else n.sem_state.checked,
-                .selected = n.sem_state.selected,
-                .hovered = n.sem_state.hovered,
-            };
+            // The stored flags copied WHOLE (a flag added to `TreeState` cannot be dropped here); only
+            // `checked` has a live source that may differ from its stored copy.
+            var tree = n.sem_state;
+            if (n.vtable.semChecked) |sc| tree.checked = sc(n);
+            // the gate (`focused`) is computed here, never stored
+            const state = core.State.of(tree, n.focused and self.key_target and self.view.host_focused);
+            // Attenuate ONCE, here: a verb whose cap the viewer does not hold is never handed to any sink.
+            var verbs: VerbSet = .empty;
+            for (n.actions) |a| {
+                if (self.view.caps.has(a.cap)) verbs.insert(a.verb);
+            }
             if (comptime wants_node) self.s.at(n);
-            self.s.open(n.role, name, n.id, state, n.actions, self.view.caps, value, typed);
+            self.s.open(n.role, name, n.id, state, verbs, n.actions.len > 0, value, typed);
             return false;
         }
         fn tomb(self: *@This(), n: *const Control) bool {
@@ -200,6 +206,12 @@ pub fn semanticView(node: *const Control, view: ViewCtx, sink: anytype) void {
     _ = projectForest(node, view.overlay, view.caps, &adapter);
 }
 
+/// A projection ordinal (see `resolveProjected`) and a mirror key (a control's address, see `resolveByKey`)
+/// as distinct, non-numeric types: the two are both "a number off a wire", and swapping them is a compile
+/// error. Mint one with `@enumFromInt` at the boundary that received the number.
+pub const Ordinal = enum(usize) { _ };
+pub const MirrorKey = enum(usize) { _ };
+
 /// The PROJECTION-STABLE node id: a node's 0-based ordinal among the nodes `semanticView` emits as
 /// `open`/`tomb` (its position in the projected pre-order stream), under `caps`. This is the SAME order a
 /// consumer's `reconstruct` assigns (`semview_core` records one node per open/tomb in stream order), so the
@@ -212,7 +224,7 @@ pub fn semanticView(node: *const Control, view: ViewCtx, sink: anytype) void {
 /// `overlay` must be the SAME layer the projection was read with, so a node in an open menu resolves at
 /// the ordinal the reader saw it at. A tomb node resolves too (it has an ordinal), but it carries no
 /// actions, so an invoke on it is `ActionNotFound`.
-pub fn resolveProjected(node: *Control, overlay: ?*const OverlayLayer, caps: CapSet, ordinal: usize) ?*Control {
+pub fn resolveProjected(node: *Control, overlay: ?*const OverlayLayer, caps: CapSet, ordinal: Ordinal) ?*Control {
     const Resolver = struct {
         target: usize,
         seen: usize = 0,
@@ -240,7 +252,7 @@ pub fn resolveProjected(node: *Control, overlay: ?*const OverlayLayer, caps: Cap
             return false;
         }
     };
-    var r = Resolver{ .target = ordinal };
+    var r = Resolver{ .target = @backingInt(ordinal) };
     _ = projectForest(node, overlay, caps, &r);
     return r.hit;
 }
@@ -288,7 +300,7 @@ pub fn resolveById(node: *Control, overlay: ?*const OverlayLayer, caps: CapSet, 
 /// dereferenced, so a key from a tree that has since been rebuilt resolves to whichever node now sits at
 /// that address, or to nothing. Shares `projectForest` (one walk, one redaction predicate): a node the
 /// viewer cannot observe is unresolvable, and only an OPENED node matches (a tombstone offers no actions).
-pub fn resolveByKey(node: *Control, overlay: ?*const OverlayLayer, caps: CapSet, key: usize) ?*Control {
+pub fn resolveByKey(node: *Control, overlay: ?*const OverlayLayer, caps: CapSet, key: MirrorKey) ?*Control {
     const Resolver = struct {
         target: usize,
         hit: ?*Control = null,
@@ -309,7 +321,7 @@ pub fn resolveByKey(node: *Control, overlay: ?*const OverlayLayer, caps: CapSet,
             return false;
         }
     };
-    var r = Resolver{ .target = key };
+    var r = Resolver{ .target = @backingInt(key) };
     _ = projectForest(node, overlay, caps, &r);
     return r.hit;
 }
@@ -319,12 +331,20 @@ pub fn resolveByKey(node: *Control, overlay: ?*const OverlayLayer, caps: CapSet,
 /// The cap check here is the **enforcement** — the same cap the semantic projection uses to *hide* the
 /// action (discovery). So an agent that guesses a hidden verb is still `Denied`: the projection is the
 /// boundary, and the invoke path re-checks it (never trusts that hiding alone gates).
-pub const InvokeError = error{ ActionNotFound, Denied };
+///   - `ActionNotFound`: the node offers no action for `verb`.
+///   - `Denied`: it does, under a cap `caps` does not hold.
+///   - `Disabled`: the node is `sem_state.disabled` — a disabled control refuses every verb, whoever asks.
+///   - `NoHandler`: the action exists (discoverable, cap-held) but nothing is wired to it. Callers that
+///     swallow errors with `catch {}` behave as before; a caller that reports to a user (the C ABI, the
+///     web mirror) now says so instead of claiming the verb ran.
+pub const InvokeError = error{ ActionNotFound, Denied, Disabled, NoHandler };
 pub fn invokeAction(node: *Control, verb: Verb, caps: CapSet) InvokeError!void {
     for (node.actions) |a| {
         if (a.verb != verb) continue;
         if (!caps.has(a.cap)) return error.Denied; // holds for a hidden action AND a guessed one
-        if (a.handler) |h| h(node, node.ctx);
+        if (node.sem_state.disabled) return error.Disabled; // the projection shows `disabled`; the invoke path honours it
+        const h = a.handler orelse return error.NoHandler;
+        h(node, node.ctx);
         return;
     }
     return error.ActionNotFound;
@@ -347,11 +367,9 @@ test "semanticView: redaction-default + opt-in tombstone + per-action attenuatio
     const SECRET: Cap = 2;
     var save = TextBlock.init("Save");
     save.control.role = .button;
-    save.control.name = "Save";
     save.control.actions = &.{.{ .verb = .invoke }}; // public action
     var del = TextBlock.init("Delete");
     del.control.role = .button;
-    del.control.name = "Delete";
     del.control.actions = &.{.{ .verb = .invoke, .cap = ADMIN }}; // gated action
     var pw = TextBlock.init("k");
     pw.control.role = .field;
@@ -380,12 +398,10 @@ test "semanticView: redaction-default + opt-in tombstone + per-action attenuatio
 test "semanticView: a redacted (non-tombstoned) node is omitted with its whole subtree" {
     const SECRET: Cap = 9;
     var inner = TextBlock.init("x");
-    inner.control.role = .label;
     inner.control.name = "inner-secret";
     var hidden = StackPanel.init(&.{&inner.control});
     hidden.control.observe_cap = SECRET; // NOT tombstoned ⇒ silence
     var shown = TextBlock.init("x");
-    shown.control.role = .label;
     shown.control.name = "shown";
     var root = StackPanel.init(&.{ &shown.control, &hidden.control });
 
@@ -403,8 +419,9 @@ test "semanticView: a redacted (non-tombstoned) node is omitted with its whole s
 const PtrSink = struct {
     nodes: [16]*const Control = undefined,
     n: usize = 0,
-    // `semanticView` calls sink.open(role,name,state,actions,caps) — it does NOT pass the node pointer, so a
-    // pointer sink can't ride semanticView. Instead this test drives the SAME projectWalk via a recorder
+    // `semanticView` calls sink.open(role,name,id,state,verbs,actable,value,typed) — it does NOT pass the node
+    // pointer (a sink that wants it declares `at(node)`, as the mirror does), so this test's pointer sink does
+    // not ride semanticView. Instead this test drives the SAME projectWalk via a recorder
     // visitor below; PtrSink is the typed result it fills.
 };
 const PtrRecorder = struct {
@@ -431,7 +448,6 @@ test "resolveProjected: READ and INVOKE address the IDENTICAL node set (one walk
     const SECRET: Cap = 5;
     var run = TextBlock.init("Run");
     run.control.role = .button;
-    run.control.name = "Run";
     var sec = TextBlock.init("k");
     sec.control.role = .field;
     sec.control.name = "API key";
@@ -445,12 +461,12 @@ test "resolveProjected: READ and INVOKE address the IDENTICAL node set (one walk
     // For EVERY ordinal READ emitted, resolveProjected returns the SAME pointer — the collapse proof.
     var i: usize = 0;
     while (i < pub_seen.n) : (i += 1) {
-        try testing.expectEqual(pub_seen.nodes[i], resolveProjected(&panel.control, null, .{}, i));
+        try testing.expectEqual(pub_seen.nodes[i], resolveProjected(&panel.control, null, .{}, @fromBackingInt(@intCast(i))));
     }
     // The redacted field is unaddressable: its ordinal isn't in the stream (out of range ⇒ null).
-    try testing.expect(resolveProjected(&panel.control, null, .{}, pub_seen.n) == null);
+    try testing.expect(resolveProjected(&panel.control, null, .{}, @fromBackingInt(@intCast(pub_seen.n))) == null);
     // Run is at ordinal 1 (the panel root is 0) and is the SAME node both paths name.
-    try testing.expectEqual(&run.control, resolveProjected(&panel.control, null, .{}, 1).?);
+    try testing.expectEqual(&run.control, resolveProjected(&panel.control, null, .{}, @fromBackingInt(@intCast(1))).?);
 
     // OWNER viewer: the field now HAS an ordinal (2) — and READ/INVOKE still agree across the longer set.
     var own_seen = PtrSink{};
@@ -458,16 +474,15 @@ test "resolveProjected: READ and INVOKE address the IDENTICAL node set (one walk
     try testing.expectEqual(@as(usize, 3), own_seen.n);
     i = 0;
     while (i < own_seen.n) : (i += 1) {
-        try testing.expectEqual(own_seen.nodes[i], resolveProjected(&panel.control, null, .{ .held = &.{SECRET} }, i));
+        try testing.expectEqual(own_seen.nodes[i], resolveProjected(&panel.control, null, .{ .held = &.{SECRET} }, @fromBackingInt(@intCast(i))));
     }
-    try testing.expectEqual(&sec.control, resolveProjected(&panel.control, null, .{ .held = &.{SECRET} }, 2).?);
+    try testing.expectEqual(&sec.control, resolveProjected(&panel.control, null, .{ .held = &.{SECRET} }, @fromBackingInt(@intCast(2))).?);
 }
 
 test "resolveById: the id resolves under the SAME redaction predicate as the projection" {
     const SECRET: Cap = 5;
     var run = TextBlock.init("Run");
     run.control.role = .button;
-    run.control.name = "Run";
     run.control.id = "run";
     run.control.actions = &.{.{ .verb = .invoke }};
     var sec = TextBlock.init("k");
@@ -506,16 +521,14 @@ test "resolveProjected: same-name nodes are DISAMBIGUATED by ordinal (the name-w
     // could disagree on WHICH "Run". The ordinal addresses each unambiguously.
     var a = TextBlock.init("Run");
     a.control.role = .button;
-    a.control.name = "Run";
     var b = TextBlock.init("Run");
     b.control.role = .button;
-    b.control.name = "Run";
     var panel = StackPanel.init(&.{ &a.control, &b.control });
 
     // Stream: [panel(0), a(1), b(2)] — ordinals 1 and 2 are DISTINCT nodes despite the shared name.
-    try testing.expectEqual(&a.control, resolveProjected(&panel.control, null, .{}, 1).?);
-    try testing.expectEqual(&b.control, resolveProjected(&panel.control, null, .{}, 2).?);
-    try testing.expect(resolveProjected(&panel.control, null, .{}, 1).? != resolveProjected(&panel.control, null, .{}, 2).?);
+    try testing.expectEqual(&a.control, resolveProjected(&panel.control, null, .{}, @fromBackingInt(@intCast(1))).?);
+    try testing.expectEqual(&b.control, resolveProjected(&panel.control, null, .{}, @fromBackingInt(@intCast(2))).?);
+    try testing.expect(resolveProjected(&panel.control, null, .{}, @fromBackingInt(@intCast(1))).? != resolveProjected(&panel.control, null, .{}, @fromBackingInt(@intCast(2))).?);
 }
 
 test "resolveProjected: a tombstoned redacted node consumes an ordinal but offers no actions" {
@@ -528,7 +541,7 @@ test "resolveProjected: a tombstoned redacted node consumes an ordinal but offer
     var panel = StackPanel.init(&.{&pw.control});
 
     // Capless viewer: stream is [panel(0), tomb(1)] — the tomb HAS ordinal 1 (mirrors the wire's tomb event).
-    const tombn = resolveProjected(&panel.control, null, .{}, 1) orelse return error.TombMissing;
+    const tombn = resolveProjected(&panel.control, null, .{}, @fromBackingInt(@intCast(1))) orelse return error.TombMissing;
     try testing.expectEqual(&pw.control, tombn);
     // It carries no actions, so an invoke on it is ActionNotFound (the secret stays inert through addressing).
     try testing.expectError(error.ActionNotFound, invokeAction(tombn, .invoke, .{}));
@@ -552,11 +565,55 @@ test "invokeAction: held cap invokes the handler, unheld is Denied, unknown verb
     try testing.expectError(error.ActionNotFound, invokeAction(&btn.control, .toggle, .{ .held = &.{ADMIN} }));
 }
 
+test "invokeAction: a disabled control refuses every verb and its handler never runs; an action with no handler says so" {
+    var btn = Button.init("Go", &.{.{ .verb = .invoke, .handler = testInvokeHandler }});
+    test_invoke_count = 0;
+    try invokeAction(&btn.control, .invoke, .{});
+    try testing.expectEqual(@as(u32, 1), test_invoke_count);
+
+    btn.control.sem_state.disabled = true;
+    try testing.expectError(error.Disabled, invokeAction(&btn.control, .invoke, .{}));
+    try testing.expectEqual(@as(u32, 1), test_invoke_count); // refused, not run
+    // A verb the node never offered stays "not found" (disabled does not turn it into a different answer),
+    // and a cap denial is still a denial.
+    try testing.expectError(error.ActionNotFound, invokeAction(&btn.control, .toggle, .{}));
+    btn.control.sem_state.disabled = false;
+    try invokeAction(&btn.control, .invoke, .{});
+    try testing.expectEqual(@as(u32, 2), test_invoke_count);
+
+    var bare = Button.init("Bare", &.{.{ .verb = .invoke }});
+    try testing.expectError(error.NoHandler, invokeAction(&bare.control, .invoke, .{}));
+}
+
+test "every sink receives verbs attenuated once: a verb the viewer's caps do not hold reaches none of them" {
+    const ADMIN: Cap = 4;
+    var btn = Button.init("Delete", &.{ .{ .verb = .invoke, .cap = ADMIN }, .{ .verb = .focus } });
+    btn.control.id = "del";
+    var text = SemanticText{};
+    semanticView(&btn.control, .{ .host_focused = true, .overlay = null }, &text);
+    try testing.expect(std.mem.find(u8, text.slice(), "{focus}") != null);
+    try testing.expect(std.mem.find(u8, text.slice(), "{invoke}") == null);
+    var wire = SemanticWire{};
+    semanticView(&btn.control, .{ .host_focused = true, .overlay = null }, &wire);
+    try testing.expectEqual(@as(usize, 1), wire.slice()[0].verbs.len);
+    try testing.expectEqual(Verb.focus, wire.slice()[0].verbs[0]);
+    var a11y = @import("a11y_reader.zig").A11yReader{};
+    semanticView(&btn.control, .{ .host_focused = true, .overlay = null }, &a11y);
+    try testing.expectEqual(@as(usize, 1), a11y.slice()[0].verbs.len);
+    var mirror = @import("mirror_sink.zig").SemanticMirror.init(testing.allocator);
+    defer mirror.deinit();
+    const building = mirror.begin();
+    semanticView(&btn.control, .{ .host_focused = true, .overlay = null }, &mirror);
+    try testing.expect(mirror.finish(building, 1) != null);
+    var rd = @import("mirror_sink.zig").Reader.init(mirror.slice()).?;
+    const o = rd.next().?.open;
+    try testing.expect(o.has(.focus) and !o.has(.invoke));
+}
+
 test "invokeAction enforces the cap the projection hides: a guessed hidden verb is still Denied" {
     const ADMIN: Cap = 7;
     var btn = TextBlock.init("Delete");
     btn.control.role = .button;
-    btn.control.name = "Delete";
     btn.control.actions = &.{.{ .verb = .invoke, .cap = ADMIN, .handler = testInvokeHandler }};
     // a capless viewer's projection hides the action entirely (discovery)…
     var v = SemanticText{};
@@ -815,8 +872,6 @@ test "forest: a cascade parent under its open child keeps its row selected but n
         .{ .menu_item = .{ .label = "&More" }, .sub_items = &sub },
     };
     var base = TextBlock.init("page");
-    base.control.role = .label;
-    base.control.name = "page";
     var root = ContextMenu.init(&items);
     var layer = OverlayLayer{};
     try root.open(&layer, null, 0, 0, .{ .w = 40, .h = 12 });
@@ -849,8 +904,6 @@ test "forest: a key-transparent entry over the open menu does not hand the keys 
     f.init();
     try f.open();
     var tip = TextBlock.init("hint");
-    tip.control.role = .label;
-    tip.control.name = "hint";
     _ = try f.layer.push(&tip.control, .{ .x = 0, .y = 0, .w = 4, .h = 1 }, null);
     var buf: [512]u8 = undefined;
     const s = try f.wire(f.view(.{}, true), &buf);
@@ -897,7 +950,6 @@ test "forest: a PUBLIC projection of an owner-only menu redacts it WHOLE — ite
 
 test "forest: an entry is never more visible than its anchor — a PUBLIC popup floating from an owner-only control is redacted with it" {
     var title = TextBlock.init("t");
-    title.control.role = .label;
     title.control.name = "title";
     var key = TextBlock.init("k");
     key.control.role = .field;
@@ -906,7 +958,6 @@ test "forest: an entry is never more visible than its anchor — a PUBLIC popup 
     var root = StackPanel.init(&.{ &title.control, &key.control });
     // A library-built popup: its own observe_cap is the PUBLIC default — nobody gated it.
     var popup = TextBlock.init("p");
-    popup.control.role = .label;
     popup.control.name = "suggestions";
     popup.control.id = "sugg";
     var layer = OverlayLayer{};
@@ -935,16 +986,16 @@ test "forest: READ and INVOKE address the same forest — every emitted ordinal 
     f.init();
     f.menu.control.id = "menu";
     // Closed: the base's ordinals.
-    try testing.expectEqual(&f.go.control, resolveProjected(&f.base.control, &f.layer, .{}, 1).?);
-    try testing.expect(resolveProjected(&f.base.control, &f.layer, .{}, 2) == null);
+    try testing.expectEqual(&f.go.control, resolveProjected(&f.base.control, &f.layer, .{}, @fromBackingInt(@intCast(1))).?);
+    try testing.expect(resolveProjected(&f.base.control, &f.layer, .{}, @fromBackingInt(@intCast(2))) == null);
     try f.open();
     // Open: the base ordinals are unchanged, and the menu's nodes follow them in stream order.
-    try testing.expectEqual(&f.base.control, resolveProjected(&f.base.control, &f.layer, .{}, 0).?);
-    try testing.expectEqual(&f.go.control, resolveProjected(&f.base.control, &f.layer, .{}, 1).?);
-    try testing.expectEqual(&f.menu.control, resolveProjected(&f.base.control, &f.layer, .{}, 2).?);
-    try testing.expectEqualStrings("Cut", resolveProjected(&f.base.control, &f.layer, .{}, 3).?.name);
-    try testing.expectEqualStrings("Paste", resolveProjected(&f.base.control, &f.layer, .{}, 5).?.name);
-    try testing.expect(resolveProjected(&f.base.control, &f.layer, .{}, 6) == null);
+    try testing.expectEqual(&f.base.control, resolveProjected(&f.base.control, &f.layer, .{}, @fromBackingInt(@intCast(0))).?);
+    try testing.expectEqual(&f.go.control, resolveProjected(&f.base.control, &f.layer, .{}, @fromBackingInt(@intCast(1))).?);
+    try testing.expectEqual(&f.menu.control, resolveProjected(&f.base.control, &f.layer, .{}, @fromBackingInt(@intCast(2))).?);
+    try testing.expectEqualStrings("Cut", resolveProjected(&f.base.control, &f.layer, .{}, @fromBackingInt(@intCast(3))).?.name);
+    try testing.expectEqualStrings("Paste", resolveProjected(&f.base.control, &f.layer, .{}, @fromBackingInt(@intCast(5))).?.name);
+    try testing.expect(resolveProjected(&f.base.control, &f.layer, .{}, @fromBackingInt(@intCast(6))) == null);
     // The id resolves inside the layer — the executor finds what the gate authorized…
     try testing.expectEqual(&f.menu.control, resolveById(&f.base.control, &f.layer, .{}, "menu").?);
     // …and not without the layer, nor for a viewer the menu is redacted from.
@@ -977,9 +1028,9 @@ test "resolveByKey: an address resolves under the caps that show the node, and n
     hidden.control.role = .button;
     hidden.control.observe_cap = SECRET;
     var root = StackPanel.init(&.{ &shown.control, &hidden.control });
-    try testing.expectEqual(&shown.control, resolveByKey(&root.control, null, .{}, @intFromPtr(&shown.control)).?);
-    try testing.expect(resolveByKey(&root.control, null, .{}, @intFromPtr(&hidden.control)) == null); // unobservable
-    try testing.expectEqual(&hidden.control, resolveByKey(&root.control, null, .{ .held = &.{SECRET} }, @intFromPtr(&hidden.control)).?);
-    try testing.expect(resolveByKey(&root.control, null, .{}, 0) == null);
-    try testing.expect(resolveByKey(&root.control, null, .{}, 0x1234_5678) == null); // compared, never dereferenced
+    try testing.expectEqual(&shown.control, resolveByKey(&root.control, null, .{}, @fromBackingInt(@intCast(@intFromPtr(&shown.control)))).?);
+    try testing.expect(resolveByKey(&root.control, null, .{}, @fromBackingInt(@intCast(@intFromPtr(&hidden.control)))) == null); // unobservable
+    try testing.expectEqual(&hidden.control, resolveByKey(&root.control, null, .{ .held = &.{SECRET} }, @fromBackingInt(@intCast(@intFromPtr(&hidden.control)))).?);
+    try testing.expect(resolveByKey(&root.control, null, .{}, @fromBackingInt(@intCast(0))) == null);
+    try testing.expect(resolveByKey(&root.control, null, .{}, @fromBackingInt(@intCast(0x1234_5678))) == null); // compared, never dereferenced
 }

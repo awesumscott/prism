@@ -49,11 +49,14 @@ pub const Chord = @import("../input/key.zig").Chord;
 pub const isTextScalar = @import("../input/key.zig").isTextScalar;
 pub const State = control.State;
 pub const Verb = control.Verb;
+pub const VerbSet = control.VerbSet;
 pub const Cap = control.Cap;
 pub const PUBLIC = control.PUBLIC;
 pub const ID_MAX = control.ID_MAX; // max automation-id bytes (Control.id — the act-wire address)
 pub const Action = control.Action;
 pub const SemanticValue = control.SemanticValue;
+pub const TypedStyle = control.TypedStyle;
+pub const formatTyped = control.formatTyped;
 pub const CapSet = control.CapSet;
 pub const Invalidation = control.Invalidation;
 pub const Control = control.Control;
@@ -71,6 +74,7 @@ pub const TreeNodeDesc = control.TreeNodeDesc;
 pub const ColumnDesc = control.ColumnDesc;
 
 pub const FixedBuf = @import("buf.zig").FixedBuf;
+pub const SliceBuf = @import("buf.zig").SliceBuf;
 pub const decimalPadded = @import("buf.zig").decimalPadded;
 pub const DEC_MAX = @import("buf.zig").DEC_MAX;
 

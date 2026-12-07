@@ -54,9 +54,16 @@ fn tabStubChildren(_: *const Control) []const *Control {
     return &.{};
 }
 
-/// The scroll action offered by each tab stub (switches to that tab; the host maps it to `selectTab`).
-/// One shared const is safe because the action is identical for all tab stubs (cap = PUBLIC, verb = scroll).
-const tab_scroll_action = [1]core.Action{.{ .verb = .scroll }};
+/// The scroll action offered by each tab stub: switch to that tab. The stub's `ctx` is its `*TabControl`
+/// and its index is its offset in `sem_tabs`, so one shared const serves every stub (cap = PUBLIC).
+const tab_scroll_action = [1]core.Action{.{ .verb = .scroll, .handler = tabStubSelect }};
+
+fn tabStubSelect(node: *Control, ctx: ?*anyopaque) void {
+    const tc: *TabControl = @ptrCast(@alignCast(ctx orelse return));
+    const offset = @intFromPtr(node) - @intFromPtr(&tc.sem_tabs);
+    const i = offset / @sizeOf(Control);
+    if (i < tc.pages.len) tc.selectTab(i);
+}
 
 pub const TabControl = struct {
     control: Control,
@@ -388,6 +395,7 @@ pub const TabControl = struct {
                 .name = p.title,
                 .sem_state = .{ .selected = (i == sel) },
                 .actions = &tab_scroll_action,
+                .ctx = self,
                 .needs_measure = false,
                 .needs_arrange = false,
                 .needs_render = false,
@@ -756,6 +764,26 @@ test "TabControl a11y: each tab stub carries scroll verb for switching" {
     try testing.expectEqual(@as(usize, 1), kids[0].actions.len);
     try testing.expectEqual(core.Verb.scroll, kids[0].actions[0].verb);
     try testing.expectEqual(core.PUBLIC, kids[0].actions[0].cap);
+}
+
+test "TabControl a11y: invokeAction(.scroll) on a tab stub selects THAT tab" {
+    var pa = TextBlock.init("a");
+    var pb = TextBlock.init("b");
+    var pc = TextBlock.init("c");
+    var tc = TabControl.init(&.{
+        .{ .title = "A", .content = &pa.control },
+        .{ .title = "B", .content = &pb.control },
+        .{ .title = "C", .content = &pc.control },
+    });
+    const kids = tc.control.vtable.children(&tc.control);
+    try semantic_tc.invokeAction(kids[2], .scroll, .{});
+    try testing.expectEqual(@as(usize, 2), tc.selectedIndex());
+    try semantic_tc.invokeAction(kids[1], .scroll, .{});
+    try testing.expectEqual(@as(usize, 1), tc.selectedIndex());
+    // An action nothing is wired to is an error, not a silent success.
+    var bare = TextBlock.init("x");
+    bare.control.actions = &.{.{ .verb = .invoke }};
+    try testing.expectError(error.NoHandler, semantic_tc.invokeAction(&bare.control, .invoke, .{}));
 }
 
 test "TabControl a11y: semantic projection emits tab titles + page content (revert-proof)" {

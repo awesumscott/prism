@@ -417,19 +417,22 @@ pub const WebApp = struct {
                 m.cell_h = c.h;
             },
         }
-        m.begin();
+        const building = m.begin();
         prism.semanticView(self.session.root, .{
             .caps = self.session.cfg.caps,
             .host_focused = self.session.host_focused,
             .overlay = self.session.cfg.overlay,
         }, m);
-        if (!m.finish(self.mirror_gen)) {
+        const sealed = m.finish(building, self.mirror_gen) orelse {
             // Out of memory: serve nothing rather than half a tree, and rebuild at the next painted frame.
             m.bytes.clearRetainingCapacity();
             self.mirror_hash = null;
+            // The generation the page holds still names a tree it saw, but it is no longer the tree a handler
+            // would run on: refuse its acts until a build succeeds and moves the generation.
+            self.mirror_retired = true;
             self.log(.warn, "prism_web: the accessibility mirror ran out of memory");
             return false;
-        }
+        };
         const h = m.hash();
         // Retired by input: announce even a byte-identical stream under a new generation, the one the
         // page may now act on.
@@ -438,7 +441,7 @@ pub const WebApp = struct {
         if (!retired) if (self.mirror_hash) |old| if (old == h) return false;
         self.mirror_hash = h;
         self.mirror_gen +%= 1;
-        m.setGeneration(self.mirror_gen);
+        m.setGeneration(sealed, self.mirror_gen);
         return true;
     }
 
@@ -494,7 +497,7 @@ pub const WebApp = struct {
         if (gen != self.mirror_gen or self.mirror_retired) return .stale;
         const v = std.enums.fromInt(prism.Verb, verb) orelse return .refused;
         if (node_key > std.math.maxInt(usize)) return .unknown;
-        const node = prism.resolveByKey(self.session.root, self.session.cfg.overlay, self.session.cfg.caps, @intCast(node_key)) orelse return .unknown;
+        const node = prism.resolveByKey(self.session.root, self.session.cfg.overlay, self.session.cfg.caps, @fromBackingInt(@intCast(@as(usize, @intCast(node_key))))) orelse return .unknown;
         if (v == .focus) {
             const ring = self.session.cfg.ring orelse return .refused;
             return if (ring.focus(node)) .done else .refused;
@@ -1117,6 +1120,34 @@ test "act: a held cap runs the handler once; an unheld one, a stale generation a
     try testing.expectEqual(@as(u32, 1), act_runs);
 }
 
+test "act: after a mirror rebuild ran out of memory the old generation answers stale (the page was never shown the tree an act would run on)" {
+    var btn = prism.Button.init("go", &.{.{ .verb = .invoke, .handler = actHandler }});
+    var kids = [_]*prism.Control{&btn.control};
+    var root = prism.StackPanel.init(&kids);
+    var ring = prism.FocusRing.init(&kids);
+    const key: u64 = @intFromPtr(&btn.control);
+    const a = try WebApp.init(testing.allocator, &root.control, .{ .session = .{ .ring = &ring } });
+    defer a.deinit();
+    try a.resize(160, 120, 1000);
+    _ = a.frame(0);
+    const inv: u32 = @backingInt(prism.Verb.invoke);
+    const g = a.generation();
+    try testing.expect(a.mirror().len > 0);
+
+    // The next painted frame rebuilds the stream, and the allocator refuses.
+    a.mirror_sink.bytes.clearAndFree(testing.allocator);
+    var failing = std.testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+    a.mirror_sink.alloc = failing.allocator();
+    defer a.mirror_sink.alloc = testing.allocator;
+    btn.control.invalidate(.visual);
+    _ = a.frame(1);
+    try testing.expectEqual(@as(usize, 0), a.mirror().len); // nothing served rather than half a tree
+    try testing.expectEqual(g, a.generation()); // the generation did not move…
+    act_runs = 0;
+    try testing.expectEqual(ActResult.stale, a.act(key, inv, g)); // …but acting on it is refused
+    try testing.expectEqual(@as(u32, 0), act_runs);
+}
+
 test "act: a handler that ran retires the generation, so a second act answers stale until a frame re-syncs (the user was never shown the rebuilt tree)" {
     var btn = prism.Button.init("go", &.{.{ .verb = .invoke, .handler = actHandler }});
     var kids = [_]*prism.Control{&btn.control};
@@ -1268,10 +1299,7 @@ test "act: focus moves the ring to a member and refuses a non-member; with the m
 test "mirror: a node behind an unheld observe_cap contributes no byte of its name; the holder reads it" {
     const secret: prism.Cap = 9;
     var open_label = prism.TextBlock.init("visible-name");
-    open_label.control.role = .label;
-    open_label.control.name = "visible-name";
     var hidden = prism.TextBlock.init("x");
-    hidden.control.role = .label;
     hidden.control.name = "classified-name";
     hidden.control.observe_cap = secret;
     var kids = [_]*prism.Control{ &open_label.control, &hidden.control };

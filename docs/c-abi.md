@@ -317,7 +317,7 @@ of that size and renders it; `prism_tree_row_text(tree, y, buf, cap, &len)` read
 UTF-8 (continuation cells skipped, as `Surface.dumpPlain` does); `prism_tree_key(tree, key)` routes
 a key through a `FocusRing` over `prism_tree_set_focus(tree, controls, n)` (an arrow by `handleArrow`, as a real
 run does: the focused control first, then the ring; ABI 4.9);
-`prism_control_invoke(control, verb, caps, n)` drives a verb the way an agent would. Together they let
+`prism_control_invoke(control, verb, caps, n)` drives a verb the way an agent would. It answers `PRISM_ERR_DENIED` (cap not held), `PRISM_ERR_NOT_FOUND` (no such verb) and `PRISM_ERR_STATE` (the control is disabled: a disabled control refuses every verb, and so does a click or Enter on it). A verb registered with a NULL callback is a discoverable, cap-gated action with nothing to run: presenting the cap is `PRISM_OK`. Together they let
 a C# test build a tree, assert the rendered text, click a button, and assert the bound text changed —
 on Linux, with no TTY, in milliseconds. The SHAPE is what an embedding host needs — host-driven,
 non-blocking, pull-based — so these are not test-only; the OUTPUT is a text grid, which is why the

@@ -87,7 +87,9 @@ DOM focus follows it.**
    when it sends no pointer) calls `prism_web_act(key, verb, generation)`. A generation that is not the
    current one is refused and the page re-syncs. Otherwise the key resolves through `resolveByKey` and the
    verb runs through `invokeAction` under the session's human-input caps, the same enforcement a pointer
-   click gets. Input that may have run a handler retires the generation: a successful `act` (other than
+   click gets. A disabled node refuses every verb (the stream's `disabled` bit is the same fact `invokeAction`
+   honours), and so does an action nothing is wired to; both answer `refused`, never `done`. A mirror rebuild
+   that ran out of memory leaves the old generation in place but retires it, so an act on it answers stale. Input that may have run a handler retires the generation: a successful `act` (other than
    `focus`), a consumed pointer press, release or drag, a consumed wheel, a consumed key edge, a handled
    translated key, committed text and a blur (`focus(false)`, which runs the synthetic ups and the leave) each mark the stream retired and repaint, so `act` answers stale
    until the next painted frame has rebuilt the stream under a new generation (a handler can rebuild a
@@ -136,7 +138,7 @@ DOM focus follows it.**
 | `group` | `role=group` when named, else a bare element |
 | `region` | `role=region` when named (ARIA requires the name), else bare; `progress` kind: `progressbar` with `aria-valuenow`; a tooltip entry: `tooltip` |
 | `region` of kind `scrollviewer` | `region` always, named by the control, else by the page's `a11y.labels.scrollArea` (default `Scrollable area`): it is a ring member, so a focusable stop must not be a bare node |
-| `label` | a bare element whose text is the name |
+| `label` | a bare element whose text is the name (a `TextBlock` is a label named by its text, a `RichText` by its runs joined) |
 | `button` | `button` |
 | `toggle` | `checkbox`, or `radio` for the `radio` kind, with `aria-checked` |
 | `field` | `edit`: `textbox`; `textarea`: `textbox` with `aria-multiline`; `slider`, `scrollbar`: native `<input type=range>` (a scroll bar adds `aria-orientation`); `numericupdown`: `spinbutton`; no kind: `group` whose text is the value |

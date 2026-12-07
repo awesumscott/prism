@@ -224,6 +224,23 @@ test "cabi: invoke enforces cap gating (DENIED) and reports a missing verb (NOT_
     try testing.expectEqual(PRISM_ERR_NOT_FOUND, cabi.prism_control_invoke(btn, @backingInt(prism.Verb.toggle), null, 0));
 }
 
+test "cabi: a DISABLED control refuses invoke (STATE); a verb registered with a NULL callback stays a discoverable, runnable-by-cap no-op (OK)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const btn = generated.prism_button_new(t, "S", 1).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_add_action(btn, @backingInt(prism.Verb.invoke), 0, countingCb));
+    g_invoke_hits = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_invoke(btn, @backingInt(prism.Verb.invoke), null, 0));
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_state(btn, 0x01)); // PRISM_STATE_DISABLED
+    try testing.expectEqual(PRISM_ERR_STATE, cabi.prism_control_invoke(btn, @backingInt(prism.Verb.invoke), null, 0));
+    try testing.expectEqual(@as(u32, 1), g_invoke_hits); // the disabled invoke ran nothing
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_state(btn, 0));
+
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_add_action(btn, @backingInt(prism.Verb.toggle), 0, null));
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_invoke(btn, @backingInt(prism.Verb.toggle), null, 0));
+}
+
 test "cabi: invoke_caps lets Enter fire a cap-gated action; without it Enter is a silent no-op" {
     var tree = newTestTree();
     defer tree.deinit();

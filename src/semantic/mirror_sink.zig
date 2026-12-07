@@ -28,20 +28,27 @@
 //!   version 1 reads nothing from a version 2 stream rather than a vertical bar's arrows as horizontal ones.
 //!   version 3 replaced has_num with `num_kind` (0 none; 1 a fraction, `num` in 0..1: scroll bar, progress bar; 2 ranged,
 //!   `num` in the control's units: Slider, NumericUpDown) and added `min`, `max`, `step` after `num`, zero unless ranged.
-//!   verbs: bit i is `Verb` ordinal i. A rect of zero width or height is empty (clipped or unarranged).
+//!   verbs: bit i is `Verb` ordinal i (a byte: `Verb` may not outgrow 8 members without a version bump — checked
+//!   at compile time below). A rect of zero width or height is empty (clipped or unarranged).
 
 const std = @import("std");
 const core = @import("../core/core.zig");
 const Control = core.Control;
 const Role = core.Role;
 const State = core.State;
-const Action = core.Action;
-const CapSet = core.CapSet;
+const VerbSet = core.VerbSet;
 const SemanticValue = core.SemanticValue;
 const WidgetKind = core.WidgetKind;
 const Verb = core.Verb;
 
 pub const version: u32 = 3;
+
+// The verb field is one byte, bit i = `Verb` ordinal i. A ninth verb would shift past it: widen the field
+// and bump `version` first.
+comptime {
+    if (@typeInfo(Verb).@"enum".field_names.len > 8)
+        @compileError("mirror_sink: the verbs byte holds 8 verbs; widen the field and bump `version` before adding a ninth Verb");
+}
 pub const header_len = 16;
 pub const no_kind: u8 = 255;
 pub const num_none: u8 = 0;
@@ -104,29 +111,39 @@ pub const SemanticMirror = struct {
         self.bytes.deinit(self.alloc);
     }
 
+    /// Proof a stream is being built: `begin` hands one out, `finish` consumes it, so a `finish` without a
+    /// `begin` has no token to pass. Build a stream by walking the mirror as the sink in between.
+    pub const Building = struct { mirror: *const SemanticMirror };
+    /// Proof a stream is sealed: `finish` hands one out (null when the build failed), `setGeneration` takes
+    /// it, so a re-stamp of an unsealed (empty) buffer has no token to pass.
+    pub const Sealed = struct { mirror: *const SemanticMirror };
+
     /// Start a fresh stream (the buffer's capacity is kept).
-    pub fn begin(self: *SemanticMirror) void {
+    pub fn begin(self: *SemanticMirror) Building {
         self.bytes.clearRetainingCapacity();
         self.nodes = 0;
         self.failed = false;
         self.cur = null;
         self.put(&@as([header_len]u8, @splat(0)));
+        return .{ .mirror = self };
     }
 
-    /// Seal the stream under `generation`. False when the build ran out of memory.
-    pub fn finish(self: *SemanticMirror, generation: u32) bool {
-        if (self.failed) return false;
+    /// Seal the stream under `generation`. Null when the build ran out of memory.
+    pub fn finish(self: *SemanticMirror, building: Building, generation: u32) ?Sealed {
+        std.debug.assert(building.mirror == self);
+        if (self.failed) return null;
         const body: u32 = @intCast(self.bytes.items.len - header_len);
         const h = self.bytes.items[0..header_len];
         std.mem.writeInt(u32, h[0..4], version, .little);
         std.mem.writeInt(u32, h[4..8], generation, .little);
         std.mem.writeInt(u32, h[8..12], body, .little);
         std.mem.writeInt(u32, h[12..16], self.nodes, .little);
-        return true;
+        return .{ .mirror = self };
     }
 
     /// Re-stamp a sealed stream with another generation (the body, and so its hash, is unchanged).
-    pub fn setGeneration(self: *SemanticMirror, generation: u32) void {
+    pub fn setGeneration(self: *SemanticMirror, sealed: Sealed, generation: u32) void {
+        std.debug.assert(sealed.mirror == self);
         std.mem.writeInt(u32, self.bytes.items[4..8], generation, .little);
     }
 
@@ -187,7 +204,7 @@ pub const SemanticMirror = struct {
         self.p32(@as(u32, r.h) * self.cell_h);
     }
 
-    pub fn open(self: *SemanticMirror, role: Role, name: []const u8, _: []const u8, state: State, actions: []const Action, caps: CapSet, value: []const u8, typed: SemanticValue) void {
+    pub fn open(self: *SemanticMirror, role: Role, name: []const u8, _: []const u8, state: State, verb_set: VerbSet, _: bool, value: []const u8, typed: SemanticValue) void {
         const n = self.cur orelse {
             self.failed = true; // a walk that never said which node: a mirror without keys is useless
             return;
@@ -236,9 +253,8 @@ pub const SemanticMirror = struct {
         if (horizontal) fl |= flag_horizontal;
         self.p8(fl);
         var verbs: u8 = 0;
-        for (actions) |a| if (caps.has(a.cap)) {
-            verbs |= @as(u8, 1) << @intCast(@backingInt(a.verb));
-        };
+        var vit = verb_set.iterator();
+        while (vit.next()) |v| verbs |= @as(u8, 1) << @intCast(@backingInt(v));
         self.p8(verbs);
         self.p8(num_kind);
         self.p8(switch (typed) {
@@ -506,9 +522,9 @@ test "mirror: a tree of more than 64 nodes mirrors whole (the wire's 64-event ca
     var root = controls.StackPanel.init(&kids);
     var m = SemanticMirror.init(testing.allocator);
     defer m.deinit();
-    m.begin();
+    const bld = m.begin();
     projection.semanticView(&root.control, .{ .host_focused = true, .overlay = null }, &m);
-    try testing.expect(m.finish(1));
+    try testing.expect(m.finish(bld, 1) != null);
     var rd = Reader.init(m.slice()).?;
     try testing.expectEqual(@as(u32, 101), rd.node_count);
     var opens: usize = 0;
@@ -538,9 +554,9 @@ test "mirror: a node carries its key, kind, verbs under caps, name and value; ho
     var m = SemanticMirror.init(testing.allocator);
     defer m.deinit();
     m.ring = &kids;
-    m.begin();
+    const bld = m.begin();
     projection.semanticView(&root.control, .{ .host_focused = true, .overlay = null }, &m);
-    _ = m.finish(1);
+    _ = m.finish(bld, 1);
     const h0 = m.hash();
     var rd = Reader.init(m.slice()).?;
     _ = rd.next(); // the panel
@@ -550,9 +566,9 @@ test "mirror: a node carries its key, kind, verbs under caps, name and value; ho
     try testing.expect(b.has(.invoke) and !b.has(.toggle)); // the toggle's cap is not held
     try testing.expect(b.ring);
     btn.control.sem_state.hovered = true;
-    m.begin();
+    const bld2 = m.begin();
     projection.semanticView(&root.control, .{ .host_focused = true, .overlay = null }, &m);
-    _ = m.finish(2);
+    _ = m.finish(bld2, 2);
     try testing.expectEqual(h0, m.hash()); // generation 2 vs 1 and a hover: the same body
 }
 
@@ -563,9 +579,9 @@ test "mirror: a scroll bar carries its axis, so a page can send the arrow that m
     var root = controls.StackPanel.init(&kids);
     var m = SemanticMirror.init(testing.allocator);
     defer m.deinit();
-    m.begin();
+    const bld = m.begin();
     projection.semanticView(&root.control, .{ .host_focused = true, .overlay = null }, &m);
-    try testing.expect(m.finish(1));
+    try testing.expect(m.finish(bld, 1) != null);
     var rd = Reader.init(m.slice()).?;
     _ = rd.next(); // the panel
     const a = rd.next().?.open;
@@ -584,9 +600,9 @@ test "mirror: a ranged node carries its units, a fraction its normalized value, 
     var root = controls.StackPanel.init(&kids);
     var m = SemanticMirror.init(testing.allocator);
     defer m.deinit();
-    m.begin();
+    const bld = m.begin();
     projection.semanticView(&root.control, .{ .host_focused = true, .overlay = null }, &m);
-    try testing.expect(m.finish(1));
+    try testing.expect(m.finish(bld, 1) != null);
     try testing.expectEqual(@as(u32, 3), std.mem.readInt(u32, m.slice()[0..4], .little));
     var rd = Reader.init(m.slice()).?;
     _ = rd.next(); // the panel
@@ -609,4 +625,27 @@ test "mirror: a ranged node carries its units, a fraction its normalized value, 
     try testing.expectEqual(@as(f32, -4), c.min);
     try testing.expectEqual(@as(f32, 20), c.max);
     try testing.expectEqual(@as(f32, 2), c.step);
+}
+
+test "mirror: a stream is sealed by the token begin hands out, and a generation is stamped by the token finish hands out" {
+    // `finish` takes a `Building` and `setGeneration` a `Sealed`: calling either with no begin/finish before
+    // it has nothing to pass, so the call-order mistakes (a finish that underflows an empty buffer, a
+    // re-stamp of a stream that was never sealed) do not compile.
+    try testing.expect(@typeInfo(@TypeOf(SemanticMirror.finish)).@"fn".param_types[1].? == SemanticMirror.Building);
+    try testing.expect(@typeInfo(@TypeOf(SemanticMirror.setGeneration)).@"fn".param_types[1].? == SemanticMirror.Sealed);
+    var lbl = controls.TextBlock.init("x");
+    var m = SemanticMirror.init(testing.allocator);
+    defer m.deinit();
+    const building = m.begin();
+    projection.semanticView(&lbl.control, .{ .host_focused = true, .overlay = null }, &m);
+    const sealed = m.finish(building, 1).?;
+    m.setGeneration(sealed, 9);
+    try testing.expectEqual(@as(u32, 9), Reader.init(m.slice()).?.generation);
+
+    // A build that failed has no seal to stamp.
+    var failing = std.testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+    var f = SemanticMirror.init(failing.allocator());
+    const fb = f.begin();
+    projection.semanticView(&lbl.control, .{ .host_focused = true, .overlay = null }, &f);
+    try testing.expect(f.finish(fb, 1) == null);
 }

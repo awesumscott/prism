@@ -2,17 +2,30 @@
 //! library's byte emitters: the ANSI delta buffer and the semantic-tree text sink both build on it.
 
 const std = @import("std");
+const unicode = @import("../text/unicode.zig");
 
 pub fn FixedBuf(comptime cap: usize) type {
     return struct {
         const Self = @This();
         bytes: [cap]u8 = undefined,
         len: usize = 0,
+        /// Set once a `put`/`push` clamped (some bytes did not fit). Sticky: it is how a consumer tells a
+        /// whole buffer from a cut one.
+        truncated: bool = false,
 
+        /// Append `s`, clamped to the room left and to a UTF-8 scalar boundary (a clamp never splits a
+        /// scalar); a clamp sets `truncated`.
         pub fn put(self: *Self, s: []const u8) void {
-            const n = @min(s.len, cap - self.len);
-            @memcpy(self.bytes[self.len..][0..n], s[0..n]);
-            self.len += n;
+            _ = self.push(s);
+        }
+        /// `put`, returning the slice of `bytes` that now holds the stored part of `s` (shorter than `s`
+        /// when it clamped, empty when nothing fit). Valid until the buffer is reset or moved.
+        pub fn push(self: *Self, s: []const u8) []const u8 {
+            var sb = SliceBuf{ .bytes = &self.bytes, .len = self.len, .truncated = self.truncated };
+            const stored = sb.push(s);
+            self.len = sb.len;
+            self.truncated = sb.truncated;
+            return stored;
         }
         /// Append the decimal form of `v` (best-effort; a formatting failure appends nothing).
         pub fn putNum(self: *Self, v: u16) void {
@@ -24,6 +37,33 @@ pub fn FixedBuf(comptime cap: usize) type {
         }
     };
 }
+
+/// `FixedBuf` over a caller's slice: the same clamp-to-a-scalar-boundary `put`/`push`, with the capacity a
+/// run-time fact. For an emitter whose destination is the caller's buffer (a serializer, a narration).
+pub const SliceBuf = struct {
+    bytes: []u8,
+    len: usize = 0,
+    truncated: bool = false,
+
+    pub fn init(bytes: []u8) SliceBuf {
+        return .{ .bytes = bytes };
+    }
+    pub fn put(self: *SliceBuf, s: []const u8) void {
+        _ = self.push(s);
+    }
+    pub fn push(self: *SliceBuf, s: []const u8) []const u8 {
+        const room = self.bytes.len - self.len;
+        const n = if (s.len <= room) s.len else unicode.floorScalar(s, room);
+        if (n < s.len) self.truncated = true;
+        const start = self.len;
+        @memcpy(self.bytes[start..][0..n], s[0..n]);
+        self.len += n;
+        return self.bytes[start..self.len];
+    }
+    pub fn slice(self: *const SliceBuf) []const u8 {
+        return self.bytes[0..self.len];
+    }
+};
 
 /// Room for any `u64` in decimal (maxInt is 20 digits).
 pub const DEC_MAX = 20;
@@ -68,4 +108,21 @@ test "FixedBuf: appends bytes + numbers, then clamps at capacity" {
     try testing.expect(std.mem.eql(u8, b.slice(), "ab34"));
     b.put("XXXXXXXX"); // only 4 bytes of room left ⇒ clamps, no overflow
     try testing.expectEqual(@as(usize, 8), b.slice().len);
+}
+
+test "FixedBuf: a clamp lands on a scalar boundary, sets truncated, and push returns the stored slice" {
+    const testing = std.testing;
+    var b = FixedBuf(5){};
+    try testing.expectEqualStrings("ab", b.push("ab"));
+    try testing.expect(!b.truncated);
+    // U+20AC is 3 bytes; 3 bytes of room remain after "ab" but only 3 - so it fits whole.
+    try testing.expectEqualStrings("\u{20AC}", b.push("\u{20AC}x"));
+    try testing.expect(b.truncated); // the "x" did not fit
+    try testing.expectEqualStrings("ab\u{20AC}", b.slice());
+
+    var c = FixedBuf(4){};
+    c.put("ab");
+    try testing.expectEqualStrings("", c.push("\u{20AC}")); // 2 bytes of room, 3-byte scalar: nothing stored
+    try testing.expect(c.truncated);
+    try testing.expectEqualStrings("ab", c.slice()); // no stray lead byte
 }

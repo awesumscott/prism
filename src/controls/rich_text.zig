@@ -6,9 +6,10 @@
 //! is the only styling axis prism currently supports; bold/italic/underline are deferred until the
 //! cell model grows those bits.
 //!
-//! **Semantic face**: `role = .label`; `name` is the plain-text concatenation of all runs'
-//! `text` slices — a screen-reader or agent projection sees the logical reading-order string,
-//! independent of per-run color splits. Maps to the native `label` widget (same as `TextBlock`).
+//! **Semantic face**: `role = .label`; the name (`vtable.semanticName`) is the plain-text concatenation of
+//! all runs' `text` slices, capped at `PLAIN_CAP` bytes (a cut lands on a scalar boundary) — a screen-reader
+//! or agent projection sees the logical reading-order string, independent of per-run color splits. The
+//! native `label` widget's text is the same string. A control's own `name`, when an author sets one, wins.
 //!
 //! **Layout**: a horizontal composite. `measure` sums the display width of every run (in grapheme
 //! columns), clamped to `avail.w`; wrapped, it reports the widest line and the line count (`text.wrap`
@@ -44,6 +45,12 @@ pub const RichText = struct {
     runs: []const Run,
     /// Word-wrap across runs to the arranged width (off: one row, clipped). Set before layout, or via `setWrap`.
     wrap: bool = false,
+    /// Scratch the concatenated runs are built into (`plain`); rebuilt on every read, never a second copy of
+    /// the runs to keep in step.
+    plain_buf: core.FixedBuf(PLAIN_CAP) = .{},
+
+    /// Most bytes of concatenated run text the semantic name and the native widget's text carry.
+    pub const PLAIN_CAP = 512;
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -52,6 +59,7 @@ pub const RichText = struct {
         .children = childrenFn,
         .widget = widgetFn,
         .paint = paintFn,
+        .semanticName = semanticNameFn,
     };
 
     /// Create a `RichText` from a slice of `Run` values.
@@ -61,9 +69,7 @@ pub const RichText = struct {
             .control = .{
                 .vtable = &vtable,
                 .role = .label,
-                // `name` is left blank at comptime; the semantic projection reads through
-                // `widgetFn` which calls `plainText` at projection time. This matches how
-                // `TextBlock` exposes its text via `widgetFn` without storing a pre-built name.
+                // `name` stays blank: the projection reads `semanticNameFn`, which joins the runs fresh.
             },
             .runs = runs,
         };
@@ -176,18 +182,23 @@ pub const RichText = struct {
         return &.{}; // leaf — all content is inline paint
     }
 
+    /// The runs' text, concatenated into `plain_buf` (cut at `PLAIN_CAP`). Valid until the next call. The
+    /// walk that reads it is single-threaded and the buffer is scratch, hence the const-cast (the
+    /// `ContextMenu` stubs' precedent).
+    fn plain(c: *const Control) []const u8 {
+        const self: *RichText = @constCast(@as(*const RichText, @fieldParentPtr("control", c)));
+        self.plain_buf = .{};
+        for (self.runs) |run| self.plain_buf.put(run.text);
+        return self.plain_buf.slice();
+    }
+
+    fn semanticNameFn(c: *const Control) []const u8 {
+        return if (c.name.len > 0) c.name else plain(c);
+    }
+
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const RichText = @fieldParentPtr("control", c);
-        // The native widget projection needs a single text string. We can only return a slice
-        // into the first non-empty run (safe, cheap, good enough for a label hint). A richer
-        // projection (concatenating runs into a scratch buf) is deferred until it's needed.
-        // OPEN_QUESTION: should widgetFn return the full concatenated text? That requires an
-        // allocator or a comptime-capped buffer. Today we return the first run's text — fine
-        // for accessibility hints (the role+text pair) but not for screen-reader verbatim read.
-        for (self.runs) |run| {
-            if (run.text.len > 0) return .{ .kind = .label, .text = run.text, .wrap = self.wrap };
-        }
-        return .{ .kind = .label, .text = "", .wrap = self.wrap };
+        return .{ .kind = .label, .text = plain(c), .wrap = self.wrap };
     }
 
     /// Pixel-paint vtable body (rendering Projection 2). RichText is a Label (frameless, content-only —
@@ -253,6 +264,7 @@ pub const RichText = struct {
 
 // ── tests ────────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
+const semantic = @import("../semantic/semantic.zig");
 
 test "RichText: empty runs → zero size" {
     var rt = RichText.init(&.{});
@@ -420,7 +432,7 @@ test "RichText: semantic projection — role = label, widget kind = label" {
     try testing.expectEqualStrings("hello", wgt.text);
 }
 
-test "RichText: semantic projection — widgetFn skips empty runs to find first text" {
+test "RichText: semantic projection — widgetFn joins the runs, empty ones contributing nothing" {
     const runs = [_]Run{
         .{ .text = "", .fg = .red },
         .{ .text = "world", .fg = .blue },
@@ -428,6 +440,14 @@ test "RichText: semantic projection — widgetFn skips empty runs to find first 
     var rt = RichText.init(&runs);
     const wgt = rt.control.vtable.widget.?(&rt.control);
     try testing.expectEqualStrings("world", wgt.text);
+}
+
+test "RichText: a two-run block projects as a label named by all its text (no hand-set name)" {
+    const runs = [_]Run{ .{ .text = "Disk ", .fg = .red }, .{ .text = "full", .fg = .blue } };
+    var rt = RichText.init(&runs);
+    var v = semantic.SemanticText{};
+    semantic.semanticView(&rt.control, .{ .host_focused = true, .overlay = null }, &v);
+    try testing.expectEqualStrings("label \"Disk full\"\n", v.slice());
 }
 
 test "RichText: children() always empty" {

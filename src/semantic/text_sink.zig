@@ -1,18 +1,19 @@
 //! `SemanticText` — a projection sink that renders the semantic tree as an indented text outline (the
-//! verifiable demo/test output). An action shows only if the viewer holds its cap. Other sinks (an
+//! verifiable demo/test output). A verb shows only if the viewer holds its cap (the projection attenuates once). Other sinks (an
 //! automation/AT bridge, a structured-wire encoder) implement the same open/tomb/close/layer shape.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
 const Role = core.Role;
 const State = core.State;
-const Action = core.Action;
-const CapSet = core.CapSet;
+const VerbSet = core.VerbSet;
 const FixedBuf = core.FixedBuf;
 const SemanticValue = core.SemanticValue;
 
+const BUF_CAP = 8192;
+
 pub const SemanticText = struct {
-    buf: FixedBuf(8192) = .{},
+    buf: FixedBuf(BUF_CAP) = .{},
     depth: usize = 0,
 
     fn indent(self: *SemanticText) void {
@@ -21,7 +22,7 @@ pub const SemanticText = struct {
     }
     // The automation `id` is deliberately not rendered — this is the human-facing outline; the id is
     // the machine address (the wire sink carries it).
-    pub fn open(self: *SemanticText, role: Role, name: []const u8, _: []const u8, state: State, actions: []const Action, caps: CapSet, value: []const u8, typed: SemanticValue) void {
+    pub fn open(self: *SemanticText, role: Role, name: []const u8, _: []const u8, state: State, verbs: VerbSet, _: bool, value: []const u8, typed: SemanticValue) void {
         self.indent();
         self.buf.put(@tagName(role));
         if (name.len > 0) {
@@ -37,50 +38,17 @@ pub const SemanticText = struct {
             self.buf.put(value);
             self.buf.put("\"");
         }
-        // The control's own DECLARED typed value (SemanticValue) — a Calendar/Stepper's current
-        // selection, independent of the `.edit`-widget `value` above (Calendar/Stepper have no widget
-        // face at all). Formatted for the human-facing outline, not machine-parsed here. Written piece
-        // by piece straight into the outline (numbers through the infallible `decimalPadded`, the label
-        // as-is), never through an intermediate fixed buffer whose format error could be swallowed —
-        // the shape that once narrated every date as a placeholder (01M28T85G BUG 2 / RISK 15).
-        switch (typed) {
-            .none => {},
-            .date => |d| {
-                var n: [core.DEC_MAX]u8 = undefined;
-                self.buf.put(" @");
-                self.buf.put(core.decimalPadded(&n, d.year, 4));
-                self.buf.put("-");
-                self.buf.put(core.decimalPadded(&n, d.month, 2));
-                self.buf.put("-");
-                self.buf.put(core.decimalPadded(&n, d.day, 2));
-            },
-            .index => |ix| {
-                var n: [core.DEC_MAX]u8 = undefined;
-                self.buf.put(" @");
-                self.buf.put(core.decimalPadded(&n, @as(u64, ix.index) + 1, 0)); // 1-based; u64 so maxInt(u32) can't overflow
-                self.buf.put("/");
-                self.buf.put(core.decimalPadded(&n, ix.count, 0));
-                if (ix.label.len > 0) {
-                    self.buf.put(" \"");
-                    self.buf.put(ix.label);
-                    self.buf.put("\"");
-                }
-            },
-            .text => |t| {
-                if (t.len > 0) {
-                    self.buf.put(" @\"");
-                    self.buf.put(t);
-                    self.buf.put("\"");
-                }
-            },
-        }
+        // The control's own DECLARED typed value (a Calendar/Stepper's current selection), independent of
+        // the `.edit`-widget `value` above.
+        core.formatTyped(&self.buf, typed, .{ .lead = " @", .of = "/" });
         if (state.focused) self.buf.put(" *focused");
         if (state.checked) self.buf.put(" *checked");
-        for (actions) |a| if (caps.has(a.cap)) {
+        var it = verbs.iterator();
+        while (it.next()) |v| {
             self.buf.put(" {");
-            self.buf.put(@tagName(a.verb));
+            self.buf.put(@tagName(v));
             self.buf.put("}");
-        };
+        }
         self.buf.put("\n");
         self.depth += 1;
     }
@@ -106,4 +74,43 @@ pub const SemanticText = struct {
     pub fn slice(self: *const SemanticText) []const u8 {
         return self.buf.slice();
     }
+    /// True iff the outline outgrew its buffer and its tail was dropped.
+    pub fn truncated(self: *const SemanticText) bool {
+        return self.buf.truncated;
+    }
+    pub const REPORT_CAP = BUF_CAP + TRUNCATED_LINE.len;
+    const TRUNCATED_LINE = "\xe2\x80\xa6 (truncated)\n";
+    /// What a host prints: the outline, then a trailing "… (truncated)" line when it was cut — a cut outline
+    /// is never presented as the whole tree. Written into `out`; the slice is the report.
+    pub fn report(self: *const SemanticText, out: *[REPORT_CAP]u8) []const u8 {
+        var w = core.SliceBuf.init(out);
+        w.put(self.slice());
+        if (self.truncated()) w.put(TRUNCATED_LINE);
+        return w.slice();
+    }
 };
+
+// ── tests ───────────────────────────────────────────────────────────────────────────────────────
+test "SemanticText: an outline past the buffer is flagged truncated, cut on a scalar boundary, and the report ends with the marker" {
+    const testing = std.testing;
+    const controls = @import("../controls/controls.zig");
+    const semanticView = @import("projection.zig").semanticView;
+    // Euro signs (3 bytes each): 8192 is not a multiple of 3 past the `label "` prefix, so a byte clamp
+    // would split one.
+    var name: [BUF_CAP + 100]u8 = undefined;
+    for (0..name.len / 3) |i| @memcpy(name[i * 3 ..][0..3], "\u{20AC}");
+    var tb = controls.TextBlock.init("x");
+    tb.control.name = name[0 .. name.len / 3 * 3];
+    var v = SemanticText{};
+    semanticView(&tb.control, .{ .host_focused = true, .overlay = null }, &v);
+    try testing.expect(v.truncated());
+    try testing.expect(std.unicode.utf8ValidateSlice(v.slice())); // never a split scalar
+    var out: [SemanticText.REPORT_CAP]u8 = undefined;
+    try testing.expect(std.mem.endsWith(u8, v.report(&out), "\xe2\x80\xa6 (truncated)\n"));
+
+    // A whole outline reports exactly itself.
+    var small = SemanticText{};
+    semanticView(&controls.TextBlock.init("ok").control, .{ .host_focused = true, .overlay = null }, &small);
+    try testing.expect(!small.truncated());
+    try testing.expectEqualStrings(small.slice(), small.report(&out));
+}

@@ -589,7 +589,6 @@ const SECRET: Cap = 1;
 fn serializeFixture(out: []u8, viewer: CapSet) usize {
     var run_tb = TextBlock.init("Run");
     run_tb.control.role = .button;
-    run_tb.control.name = "Run";
     run_tb.control.id = "run"; // actable ⇒ the wire sink's id authoring gate requires one
     const acts = [_]core.Action{.{ .verb = .invoke }}; // PUBLIC invoke
     run_tb.control.actions = &acts;
@@ -658,7 +657,6 @@ test "remote_pane core: an OWNER projection (full caps) DOES reconstruct the sec
 fn serializeFocusFixture(out: []u8, focused: bool) usize {
     var run_tb = TextBlock.init("Run");
     run_tb.control.role = .button;
-    run_tb.control.name = "Run";
     run_tb.control.id = "run"; // actable ⇒ the wire sink's id authoring gate requires one
     run_tb.control.focused = focused;
     const acts = [_]core.Action{.{ .verb = .invoke }};
@@ -863,7 +861,6 @@ test "remote_pane core: wire FLAG_TRUNCATED propagates into ReconResult.truncate
     var huge_name: [1040]u8 = undefined; // > 1024 = NAME_CAP in wire_sink.zig — guaranteed overflow
     @memset(&huge_name, 'x');
     var tb = TextBlock.init("x");
-    tb.control.role = .label;
     tb.control.name = &huge_name;
     var sink = SemanticWire{};
     semanticView(&tb.control, .{ .host_focused = true, .overlay = null }, &sink);
@@ -879,8 +876,6 @@ test "remote_pane core: wire FLAG_TRUNCATED propagates into ReconResult.truncate
 
     // Revert-proof: a normal (non-overflowing) tree sets no flag → truncated = false.
     var small_tb = TextBlock.init("ok");
-    small_tb.control.role = .label;
-    small_tb.control.name = "ok";
     var small_sink = SemanticWire{};
     semanticView(&small_tb.control, .{ .host_focused = true, .overlay = null }, &small_sink);
     try testing.expect(!small_sink.overflowed);
@@ -896,10 +891,8 @@ test "remote_pane core: out.len overflow sets ReconResult.truncated (consumer-si
     // even though the wire carried no FLAG_TRUNCATED (the producer fit fine).
     var btn1 = TextBlock.init("A");
     btn1.control.role = .button;
-    btn1.control.name = "A";
     var btn2 = TextBlock.init("B");
     btn2.control.role = .button;
-    btn2.control.name = "B";
     var kids = [_]*Control{ &btn1.control, &btn2.control };
     var panel = StackPanel.init(&kids);
     var sink = SemanticWire{};
@@ -1256,7 +1249,6 @@ test "reconstruct: an open menu reconstructs as a keys LAYER after the base — 
     const OverlayLayer = render.OverlayLayer;
     var run_tb = TextBlock.init("Run");
     run_tb.control.role = .button;
-    run_tb.control.name = "Run";
     run_tb.control.focused = true; // the base's ring target
     var kids = [_]*Control{&run_tb.control};
     var panel = StackPanel.init(&kids);
@@ -1290,8 +1282,8 @@ test "reconstruct: an open menu reconstructs as a keys LAYER after the base — 
     try testing.expectEqual(@as(u8, 1), nodes[3].depth);
     try testing.expect(nodes[3].state.focused and nodes[3].state.selected);
     // Every reconstruction index IS the producer's ordinal for the same node (READ = INVOKE addressing).
-    try testing.expectEqual(&menu.control, semantic.resolveProjected(&panel.control, &layer, .{}, 2).?);
-    try testing.expectEqualStrings("Copy", semantic.resolveProjected(&panel.control, &layer, .{}, 4).?.name);
+    try testing.expectEqual(&menu.control, semantic.resolveProjected(&panel.control, &layer, .{}, @fromBackingInt(@intCast(2))).?);
+    try testing.expectEqualStrings("Copy", semantic.resolveProjected(&panel.control, &layer, .{}, @fromBackingInt(@intCast(4))).?.name);
 
     // Rendered: one row per node (row i = ordinal i), the layer root marked floating.
     var cells: [30 * 6]core.Cell = @splat(.{});

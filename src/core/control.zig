@@ -24,6 +24,8 @@ pub const Keystroke = @import("../input/key.zig").Keystroke;
 const pointer = @import("../input/pointer.zig");
 const LayoutContext = @import("layout.zig").LayoutContext;
 const Theme = @import("theme.zig").Theme;
+const DEC_MAX = @import("buf.zig").DEC_MAX;
+const decimalPadded = @import("buf.zig").decimalPadded;
 
 /// A request for the context menu of what the user pointed at or has focused (`Control.on_context_request`).
 /// `x`, `y` are a point in the root's layout space, shown geometry applied, that an overlay push takes
@@ -70,7 +72,23 @@ pub const State = packed struct {
     selected: bool = false,
     hovered: bool = false, // pointer is over the control (set by whoever owns the pointer: compositor /
     // native backend / a mouse-event router); the cell render inks the theme's `hover` token for it.
+
+    /// The projected state of a node: its stored `TreeState` copied WHOLE, field by field, plus the
+    /// computed `focused`. A flag added to `TreeState` that `State` lacks stops the build here (and at the
+    /// layout assert below), so the projection cannot silently drop it.
+    pub fn of(tree: TreeState, focused: bool) State {
+        var s: State = .{ .focused = focused };
+        inline for (@typeInfo(TreeState).@"struct".field_names) |f| @field(s, f) = @field(tree, f);
+        return s;
+    }
 };
+comptime {
+    // The wire byte (`wire_sink.stateByte`) is `focused` then `TreeState`'s bits in declaration order.
+    const ts = @typeInfo(TreeState).@"struct".field_names;
+    const st = @typeInfo(State).@"struct".field_names;
+    if (st.len != ts.len + 1 or !std.mem.eql(u8, st[0], "focused")) @compileError("State must be `focused` plus every TreeState flag");
+    for (ts, st[1..]) |a, b| if (!std.mem.eql(u8, a, b)) @compileError("State's flags must follow TreeState's order: the wire byte depends on it");
+}
 // Append-only — ordinals are wire-stable (the WIN_SEM_INVOKE `SemVerb` mirror in wire/display.zig matches
 // declaration order, and `MAX_VERBS` derives from this cardinality). `text` is the keystroke-AFFORDANCE verb
 // (Enix's semantic-embed.md B′): a node that accepts free-form text entry carries a `.text` Action whose `cap` gates
@@ -78,6 +96,8 @@ pub const State = packed struct {
 // the compositor's `deliverKey` runs (via the `invokeAction` predicate) BEFORE handing a key to `on_keystroke`, so a
 // text affordance is discoverable in the projection (the discovery/enforcement pair) exactly like `.invoke`.
 pub const Verb = enum { invoke, toggle, set_value, focus, scroll, text };
+/// A set of verbs — what the projection hands a sink: the node's actions attenuated ONCE by the viewer's caps.
+pub const VerbSet = std.EnumSet(Verb);
 
 /// A platform-neutral descriptor of the native widget a control maps to, for a native-widget backend
 /// (USER32 today; GTK/Cocoa conceivable). LAYOUT-ONLY controls (panels, decorators) have NO widget —
@@ -283,6 +303,46 @@ pub const SemanticValue = union(enum) {
     /// ComboBox's selected label) — not populated by anything as of this wave.
     text: []const u8,
 };
+
+/// How `formatTyped` words a value: `lead` introduces it (" @", " value "), `of` joins an index to its count.
+pub const TypedStyle = struct { lead: []const u8, of: []const u8 };
+
+/// Write `typed` through `sink.put([]const u8)` as `<lead><value>` — nothing for `.none` and for empty text.
+/// The one formatter the human-facing sinks share (`SemanticText`'s outline, `A11yReader`'s narration).
+/// Piece by piece, numbers through the infallible `decimalPadded`, never an intermediate fixed buffer whose
+/// format error could be swallowed (that once narrated every date as a placeholder, 01M28T85G BUG 2). An
+/// index is widened before its +1 (1-based) so maxInt(u32) cannot overflow.
+pub fn formatTyped(sink: anytype, typed: SemanticValue, style: TypedStyle) void {
+    var n: [DEC_MAX]u8 = undefined;
+    switch (typed) {
+        .none => {},
+        .date => |d| {
+            sink.put(style.lead);
+            sink.put(decimalPadded(&n, d.year, 4));
+            sink.put("-");
+            sink.put(decimalPadded(&n, d.month, 2));
+            sink.put("-");
+            sink.put(decimalPadded(&n, d.day, 2));
+        },
+        .index => |ix| {
+            sink.put(style.lead);
+            sink.put(decimalPadded(&n, @as(u64, ix.index) + 1, 0));
+            sink.put(style.of);
+            sink.put(decimalPadded(&n, ix.count, 0));
+            if (ix.label.len > 0) {
+                sink.put(" \"");
+                sink.put(ix.label);
+                sink.put("\"");
+            }
+        },
+        .text => |t| if (t.len > 0) {
+            sink.put(style.lead);
+            sink.put("\"");
+            sink.put(t);
+            sink.put("\"");
+        },
+    }
+}
 
 /// A capability id. `0` = public (no cap required — structural nodes, labels). Real caps are opaque
 /// tokens a grantor hands an agent membrane; here they're small ids for the standalone lib.

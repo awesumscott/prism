@@ -620,8 +620,8 @@ pub fn seedBuiltins(node: *generated.Node) void {
 
 /// Register a C callback on `node`'s action slot for `verb` (shared body for `prism_control_add_action`
 /// and every control's `on_click`-shaped convenience). `fn_ == null` is legal — a cap-gated,
-/// discoverable action with no handler (`invokeAction` already treats a null handler as a no-op
-/// success). Re-registering an existing CALLER slot replaces it; re-registering a BUILT-IN slot's verb
+/// discoverable action with no handler (`prism_control_invoke` answers `PRISM_OK` for it once the cap is
+/// presented: there is nothing to run). Re-registering an existing CALLER slot replaces it; re-registering a BUILT-IN slot's verb
 /// is `PRISM_ERR_ARG`; a brand new verb consumes a fresh slot, `PRISM_ERR_FULL` past `PRISM_MAX_ACTIONS`.
 pub fn addAction(node: *generated.Node, verb: u8, cap: u16, fn_: ?PrismActionFn) i32 {
     const v = checkedEnum(prism.Verb, verb) orelse return PRISM_ERR_ARG;
@@ -1221,6 +1221,10 @@ pub export fn prism_control_invoke(c: ?*PrismControl, verb: u8, caps: ?[*]const 
     prism.invokeAction(node.control(), v, capSetOf(caps, n) catch |e| return statusOf(e)) catch |err| return switch (err) {
         error.Denied => PRISM_ERR_DENIED,
         error.ActionNotFound => PRISM_ERR_NOT_FOUND,
+        error.Disabled => PRISM_ERR_STATE, // a disabled control refuses every verb
+        // A verb registered with a NULL callback is a discoverable, cap-gated action with nothing to run
+        // (`prism_c.h`: the callback MAY be NULL): presenting the cap succeeds, as it always has.
+        error.NoHandler => PRISM_OK,
     };
     return PRISM_OK;
 }
