@@ -21,7 +21,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
-const KS = core.KeySentinel;
+const Keystroke = core.Keystroke;
 const semantic = @import("../semantic/semantic.zig");
 const draw = @import("../render/draw.zig");
 const render = @import("../render/render.zig");
@@ -268,14 +268,14 @@ pub fn anyFocused(nodes: []const ReconNode) bool {
 }
 
 /// Does forwarding THIS keystroke to `node` mean "run its default action" rather than "edit its text"?
-/// Enter (`\r`/`\n`) asks for INVOKE when the addressed node offers that verb — `TextInput.onKey`
+/// Enter (the `.enter` chord) asks for INVOKE when the addressed node offers that verb — `TextInput.onKey`
 /// deliberately leaves Enter unconsumed "for an enclosing FocusRing to act on" (its own doc comment); an
 /// embedder forwarding keys with no FocusRing of its own (Enix's semantic-embed.md's B′ note: "the HOST decides
 /// when to address an INVOKE at 'input' instead of forwarding another KEY") is exactly that missing
 /// decision-maker, and this is the one-line rule it applies. Anything else (a printed char, an arrow,
 /// Backspace, Tab) stays a plain KEY forward — never misroutes a real edit into a spurious invoke.
-pub fn wantsInvokeOnKey(key: u32, node: *const ReconNode) bool {
-    return (key == '\r' or key == '\n') and node.hasVerb(.invoke);
+pub fn wantsInvokeOnKey(ks: Keystroke, node: *const ReconNode) bool {
+    return ks == .chord and ks.chord.key == .enter and node.hasVerb(.invoke);
 }
 
 /// Render the reconstructed tree into `surface` as one indented row per node, ORIGIN-anchored at the
@@ -938,11 +938,12 @@ test "wantsInvokeOnKey: Enter asks for INVOKE only when the node offers it; any 
     textOnly.verbs[0] = .text;
     textOnly.verb_n = 1;
 
-    try testing.expect(wantsInvokeOnKey('\r', &invokable));
-    try testing.expect(wantsInvokeOnKey('\n', &invokable));
-    try testing.expect(!wantsInvokeOnKey('\r', &textOnly)); // no .invoke verb ⇒ Enter stays a raw KEY
-    try testing.expect(!wantsInvokeOnKey('a', &invokable)); // a printed char is never an invoke, even if offered
-    try testing.expect(!wantsInvokeOnKey(KS.left, &invokable)); // an arrow sentinel stays a KEY forward
+    try testing.expect(wantsInvokeOnKey(Keystroke.key(.enter), &invokable));
+    try testing.expect(!wantsInvokeOnKey(Keystroke.key(.enter), &textOnly)); // no .invoke verb ⇒ Enter stays a raw KEY
+    try testing.expect(!wantsInvokeOnKey(Keystroke.char('a'), &invokable)); // a printed char is never an invoke, even if offered
+    try testing.expect(!wantsInvokeOnKey(Keystroke.key(.arrow_left), &invokable)); // an arrow stays a KEY forward
+    try testing.expect(!wantsInvokeOnKey(Keystroke.with(.m, .{ .ctrl = true }), &invokable)); // Ctrl+M is not Enter
+    try testing.expect(!wantsInvokeOnKey(Keystroke.char(0xF004), &invokable)); // private-use text is text
 }
 
 test "remote_pane S4: hitOrdinal maps a window-relative click to the row's projection-stable ordinal" {
