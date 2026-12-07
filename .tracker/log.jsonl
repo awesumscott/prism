@@ -1140,3 +1140,6 @@
 {"op":"setState","id":"01M970B8RNRS296AVG3199P772","state":"leased","holder":"lane-05b","ts":1796628957705}
 {"op":"setState","id":"01M970B8RNRS296AVG3199P772","state":"done","ts":1796630161934}
 {"op":"setState","id":"01M970B8VW2NP9GR13GJBG07M8","state":"leased","holder":"lane-12b","ts":1796630169217}
+{"op":"appendBody","id":"01M970B92W801J0XV0M99TCYMC","text":"Note from 14 (2026-12-07): Stepper's cell render and native paint loop over every step, so a huge step count (C ABI setStepCount up to u32/usize) hangs the frame (~4e9 iterations). Iterate only the steps that fit the rect (window like Pagination's), and test a 1e9-step stepper renders in bounded time.","ts":1796631233487}
+{"op":"setState","id":"01M970B8QHKX10Y5C7GRKYHAZ7","state":"done","ts":1796631515503}
+{"op":"setState","id":"01M972P6HJ4S56WSGXAZF7258J","state":"leased","holder":"lane-08b","ts":1796631534012}
