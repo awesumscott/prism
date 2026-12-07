@@ -19,8 +19,6 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Stem: 01b-cabi-shape
 - [ ] `01M970B9N` (seq 56) Derive the ABI mirrors: header constants/enums/capacities, Theme/Font/RunMode tags, mods/buttons masks, C# enums, prism_web.js tables, frozen Key/pointer ordinals
   Stem: 17a-derive-abi
-- [c] `01M970B9P` (seq 57) Derive control-level duplicates: shared semantic-item caps, RemotePane MAX_NODES, ConsoleConfig, one Orientation, ColorPicker palette table, picker widths from their strings
-  Stem: 17c-derive-controls
 - [ ] `01M970B9Q` (seq 58) Dedup no-op vtable pieces: one semantic stub vtable, noopMeasure/noopRender, leaf arrange/children through core.noop*
   Stem: 18a-stub-vtables
 - [ ] `01M970B9R` (seq 59) Dedup control identity and activation: one generic core.downcast for fromControl, one isActivate key test
