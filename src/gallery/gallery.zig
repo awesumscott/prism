@@ -160,7 +160,7 @@ pub const GalleryScene = struct {
     p1_combo: prism.ComboBox = undefined,
     p1_badge: prism.Badge = undefined,
     p1_avatar: prism.Avatar = undefined,
-    p1_tag: prism.Tag = undefined, // closable (on_key)
+    p1_tag: prism.Tag = undefined, // closable (on_keystroke)
     p1_spin: prism.Spinner = undefined, // tick() called each frame
     p1_kids: [8]*prism.Control = undefined,
     p1_panel: prism.StackPanel = undefined,
@@ -238,7 +238,7 @@ pub const GalleryScene = struct {
     p7_popup: prism.Popup = undefined,
     p7_tip: prism.Tooltip = undefined,
     p7_ctx: prism.ContextMenu = undefined,
-    p7_console: prism.Console = undefined, // interactive: on_key; scrollback + input
+    p7_console: prism.Console = undefined, // interactive: on_keystroke; scrollback + input
     p7_ph_menu: prism.TextBlock = undefined,
     p7_ph_msgbox: prism.TextBlock = undefined,
     p7_ph_remote: prism.TextBlock = undefined,
@@ -531,7 +531,7 @@ pub const GalleryScene = struct {
         return self.tab_ctl.tabAt(x, y);
     }
 
-    /// Fill `out` with the INTERACTIVE (on_key) controls on `p`, in tab order — the host's FocusRing
+    /// Fill `out` with the INTERACTIVE (on_keystroke) controls on `p`, in tab order — the host's FocusRing
     /// items for that page (incl. the Accordion section headers, valid after `init`'s _accordion fixup).
     /// Returns the count written. `out` must hold ≥ 8 (the widest page's item count).
     pub fn pageFocusItems(self: *GalleryScene, p: usize, out: []*prism.Control) usize {

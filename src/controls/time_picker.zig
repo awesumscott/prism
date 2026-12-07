@@ -12,7 +12,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
-const KS = core.KeySentinel;
+const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
@@ -63,7 +63,7 @@ pub const TimePicker = struct {
             .control = .{
                 .vtable = &vtable,
                 .role = .field,
-                .on_key = onKey,
+                .on_keystroke = onKeystroke,
             },
             .hour = @min(hour, 23),
             .minute = @min(minute, 59),
@@ -265,34 +265,38 @@ pub const TimePicker = struct {
         painter.drawText(tx +| 3 *| adv, ty, time_str[3..5], painter.resolveColor(m_col, false), bg_rgba);
     }
 
-    fn onKey(c: *Control, key: u21) bool {
+    fn onKeystroke(c: *Control, ks: Keystroke) bool {
         const self: *TimePicker = @fieldParentPtr("control", c);
-        switch (key) {
-            '\t' => { // Tab: cycle hour → minute → (let FocusRing handle it on second Tab)
-                if (self.active == .hour) {
-                    self.active = .minute;
-                    self.control.invalidate(.visual);
-                    return true; // consumed: moved to minute
-                }
-                return false; // pass to FocusRing
+        switch (ks) {
+            .text => return false,
+            .chord => |ch| switch (ch.key) {
+                .tab => { // Tab: cycle hour → minute → (let FocusRing handle it on second Tab)
+                    if (ch.mods.shift) return false; // Shift+Tab is the ring's
+                    if (self.active == .hour) {
+                        self.active = .minute;
+                        self.control.invalidate(.visual);
+                        return true; // consumed: moved to minute
+                    }
+                    return false; // pass to FocusRing
+                },
+                .arrow_up, .arrow_right => { // Up / Right → increment
+                    self.adjustActive(1);
+                    return true;
+                },
+                .arrow_down, .arrow_left => { // Down / Left → decrement
+                    self.adjustActive(-1);
+                    return true;
+                },
+                .home => { // Home → zero the active field
+                    if (self.active == .hour) self.setHour(0) else self.setMinute(0);
+                    return true;
+                },
+                .end => { // End → max the active field
+                    if (self.active == .hour) self.setHour(23) else self.setMinute(59);
+                    return true;
+                },
+                else => return false,
             },
-            KS.up, KS.right => { // Up / Right → increment
-                self.adjustActive(1);
-                return true;
-            },
-            KS.down, KS.left => { // Down / Left → decrement
-                self.adjustActive(-1);
-                return true;
-            },
-            KS.home => { // Home → zero the active field
-                if (self.active == .hour) self.setHour(0) else self.setMinute(0);
-                return true;
-            },
-            KS.end => { // End → max the active field
-                if (self.active == .hour) self.setHour(23) else self.setMinute(59);
-                return true;
-            },
-            else => return false,
         }
     }
 };
@@ -357,26 +361,26 @@ test "TimePicker: adjustActive wraps at both ends (minute field)" {
 test "TimePicker: Up/Down/Left/Right keys adjust active field; Home=0, End=max" {
     var tp = TimePicker.init(12, 30);
     tp.active = .hour;
-    try testing.expect(tp.control.on_key.?(&tp.control, KS.up)); // Up → 13
+    try testing.expect(tp.control.keystroke(Keystroke.key(.arrow_up))); // Up → 13
     try testing.expectEqual(@as(u8, 13), tp.currentHour());
-    try testing.expect(tp.control.on_key.?(&tp.control, KS.down)); // Down → 12
+    try testing.expect(tp.control.keystroke(Keystroke.key(.arrow_down))); // Down → 12
     try testing.expectEqual(@as(u8, 12), tp.currentHour());
-    try testing.expect(tp.control.on_key.?(&tp.control, KS.home)); // Home → 0
+    try testing.expect(tp.control.keystroke(Keystroke.key(.home))); // Home → 0
     try testing.expectEqual(@as(u8, 0), tp.currentHour());
-    try testing.expect(tp.control.on_key.?(&tp.control, KS.end)); // End → 23
+    try testing.expect(tp.control.keystroke(Keystroke.key(.end))); // End → 23
     try testing.expectEqual(@as(u8, 23), tp.currentHour());
     // switch to minute
     tp.active = .minute;
-    try testing.expect(tp.control.on_key.?(&tp.control, KS.end)); // End → 59
+    try testing.expect(tp.control.keystroke(Keystroke.key(.end))); // End → 59
     try testing.expectEqual(@as(u8, 59), tp.currentMinute());
 }
 
 test "TimePicker: Tab cycles hour→minute; second Tab passes through" {
     var tp = TimePicker.init(0, 0);
     tp.active = .hour;
-    try testing.expect(tp.control.on_key.?(&tp.control, '\t')); // consumed: hour→minute
+    try testing.expect(tp.control.keystroke(Keystroke.key(.tab))); // consumed: hour→minute
     try testing.expectEqual(Field.minute, tp.active);
-    try testing.expect(!tp.control.on_key.?(&tp.control, '\t')); // not consumed: pass to FocusRing
+    try testing.expect(!tp.control.keystroke(Keystroke.key(.tab))); // not consumed: pass to FocusRing
 }
 
 test "TimePicker: on_change fires on hour + minute change, not on same value" {
@@ -460,7 +464,7 @@ test "TimePicker: renders HH:MM ^v in ascii7" {
 test "TimePicker: role = .field, focusable, no native widget" {
     const tp = TimePicker.init(0, 0);
     try testing.expectEqual(core.Role.field, tp.control.role);
-    try testing.expect(tp.control.on_key != null);
+    try testing.expect(tp.control.on_keystroke != null);
     try testing.expect(tp.control.vtable.widget == null);
 }
 
@@ -548,4 +552,13 @@ test "TimePicker native paint: the CELL render is UNCHANGED by the paint slot (d
     tp.control.render(&s);
     try testing.expectEqualStrings("1", s.at(0, 0).glyph()); // "14:05 ^v" header unchanged
     try testing.expectEqualStrings(":", s.at(2, 0).glyph());
+}
+
+test "TimePicker: Shift+Tab is the ring's" {
+    var tp = TimePicker.init(0, 0);
+    tp.active = .hour;
+    try testing.expect(!tp.control.keystroke(Keystroke.with(.tab, .{ .shift = true })));
+    try testing.expectEqual(Field.hour, tp.active);
+    try testing.expect(tp.control.keystroke(Keystroke.key(.tab)));
+    try testing.expectEqual(Field.minute, tp.active);
 }

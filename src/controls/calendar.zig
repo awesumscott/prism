@@ -17,7 +17,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
-const KS = core.KeySentinel;
+const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
@@ -90,7 +90,7 @@ pub const Calendar = struct {
             .control = .{
                 .vtable = &vtable,
                 .role = .group,
-                .on_key = onKey,
+                .on_keystroke = onKeystroke,
             },
             .year = year,
             .month = month,
@@ -258,39 +258,41 @@ pub const Calendar = struct {
         return .{ .date = .{ .year = self.year, .month = self.month, .day = d } };
     }
 
-    fn onKey(c: *Control, key: u21) bool {
+    fn onKeystroke(c: *Control, ks: Keystroke) bool {
         const self: *Calendar = @fieldParentPtr("control", c);
         const cur = self.currentDay();
         const max = daysInMonth(self.year, self.month);
         // No selection (day 0): any arrow selects the first day, the grid's first cell. Kept so the arrow is
         // not a dead key, and not declined, since the grid has days to walk.
-        if (cur == 0) switch (key) {
-            KS.right, KS.left, KS.down, KS.up => {
-                self.setDay(1);
-                return true;
-            },
-            else => return false,
+        if (cur == 0) {
+            if (!ks.isArrow()) return false;
+            self.setDay(1);
+            return true;
+        }
+        const ch = switch (ks) {
+            .chord => |ch| ch,
+            .text => return false,
         };
-        switch (key) {
-            KS.right => { // Right → next day
+        switch (ch.key) {
+            .arrow_right => { // Right → next day
                 if (cur < max) {
                     self.setDay(cur + 1);
                 }
                 return true; // at the month's edge: kept, nothing moves
             },
-            KS.left => { // Left → prev day
+            .arrow_left => { // Left → prev day
                 if (cur > 1) {
                     self.setDay(cur - 1);
                 }
                 return true; // at the month's edge: kept, nothing moves
             },
-            KS.down => { // Down → next week
+            .arrow_down => { // Down → next week
                 if (cur + 7 <= max) {
                     self.setDay(cur + 7);
                 }
                 return true; // at the month's edge: kept, nothing moves
             },
-            KS.up => { // Up → prev week
+            .arrow_up => { // Up → prev week
                 if (cur > 7) {
                     self.setDay(cur - 7);
                 }
@@ -339,7 +341,7 @@ test "Calendar: init defaults" {
     try testing.expectEqual(@as(u8, 6), cal.month);
     try testing.expectEqual(@as(u8, 1), cal.selected_day);
     try testing.expectEqual(core.Role.group, cal.control.role);
-    try testing.expect(cal.control.on_key != null);
+    try testing.expect(cal.control.on_keystroke != null);
     try testing.expect(cal.control.vtable.widget == null);
 }
 
@@ -366,34 +368,34 @@ test "Calendar: setDay clamps to daysInMonth; 0 is a valid no-selection value" {
 test "Calendar: arrow keys move selection; the month edge keeps the arrow (no wrap)" {
     var cal = Calendar.init(2026, 1); // January 2026 = 31 days
     cal.setDay(5);
-    try testing.expect(cal.control.on_key.?(&cal.control, KS.right)); // Right → 6
+    try testing.expect(cal.control.keystroke(Keystroke.key(.arrow_right))); // Right → 6
     try testing.expectEqual(@as(u8, 6), cal.currentDay());
-    try testing.expect(cal.control.on_key.?(&cal.control, KS.left)); // Left → 5
+    try testing.expect(cal.control.keystroke(Keystroke.key(.arrow_left))); // Left → 5
     try testing.expectEqual(@as(u8, 5), cal.currentDay());
-    try testing.expect(cal.control.on_key.?(&cal.control, KS.down)); // Down → 12
+    try testing.expect(cal.control.keystroke(Keystroke.key(.arrow_down))); // Down → 12
     try testing.expectEqual(@as(u8, 12), cal.currentDay());
-    try testing.expect(cal.control.on_key.?(&cal.control, KS.up)); // Up → 5
+    try testing.expect(cal.control.keystroke(Keystroke.key(.arrow_up))); // Up → 5
     try testing.expectEqual(@as(u8, 5), cal.currentDay());
     // boundary cases
     cal.setDay(1);
-    try testing.expect(cal.control.on_key.?(&cal.control, KS.left)); // Left at day 1: kept, no move
+    try testing.expect(cal.control.keystroke(Keystroke.key(.arrow_left))); // Left at day 1: kept, no move
     try testing.expectEqual(@as(u8, 1), cal.currentDay());
-    try testing.expect(cal.control.on_key.?(&cal.control, KS.up)); // Up from day 1 would leave the month
+    try testing.expect(cal.control.keystroke(Keystroke.key(.arrow_up))); // Up from day 1 would leave the month
     try testing.expectEqual(@as(u8, 1), cal.currentDay());
     cal.setDay(31);
-    try testing.expect(cal.control.on_key.?(&cal.control, KS.right)); // Right at day 31: kept, no move
+    try testing.expect(cal.control.keystroke(Keystroke.key(.arrow_right))); // Right at day 31: kept, no move
     try testing.expectEqual(@as(u8, 31), cal.currentDay());
-    try testing.expect(cal.control.on_key.?(&cal.control, KS.down)); // Down from day 31 would leave the month
+    try testing.expect(cal.control.keystroke(Keystroke.key(.arrow_down))); // Down from day 31 would leave the month
     try testing.expectEqual(@as(u8, 31), cal.currentDay());
     // other keys not consumed
-    try testing.expect(!cal.control.on_key.?(&cal.control, 'x'));
+    try testing.expect(!cal.control.keystroke(Keystroke.char('x')));
 }
 
 test "Calendar: with no selection (day 0) every arrow selects the month's first day, never a dead key" {
-    for ([_]u21{ KS.left, KS.right, KS.up, KS.down }) |k| {
+    for ([_]Keystroke{ Keystroke.key(.arrow_left), Keystroke.key(.arrow_right), Keystroke.key(.arrow_up), Keystroke.key(.arrow_down) }) |k| {
         var cal = Calendar.init(2026, 1);
         cal.setDay(0);
-        try testing.expect(cal.control.on_key.?(&cal.control, k));
+        try testing.expect(cal.control.keystroke(k));
         try testing.expectEqual(@as(u8, 1), cal.currentDay());
     }
 }
@@ -586,4 +588,13 @@ test "Calendar native paint: the CELL render is UNCHANGED by the paint slot (dua
     cal.control.render(&s);
     try testing.expectEqualStrings("S", s.at(0, 0).glyph()); // header 'Su' unchanged
     try testing.expectEqual(core.Color.yellow, s.at(0, 1).fg); // day 1 still accent
+}
+
+test "Calendar: private-use text is not a key; a modified arrow steps as the plain arrow" {
+    var cal = Calendar.init(2026, 1);
+    cal.setDay(5);
+    try testing.expect(!cal.control.keystroke(Keystroke.char(0xF005)));
+    try testing.expectEqual(@as(u8, 5), cal.currentDay());
+    try testing.expect(cal.control.keystroke(Keystroke.with(.arrow_right, .{ .ctrl = true })));
+    try testing.expectEqual(@as(u8, 6), cal.currentDay());
 }

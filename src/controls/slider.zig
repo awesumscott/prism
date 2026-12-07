@@ -4,8 +4,8 @@
 //! `Signal(f32)` (call `bindValue`) or direct `setValue`. Both paths clamp to `[min, max]`, fire
 //! the optional `on_change` callback, and invalidate visually.
 //!
-//! **Keys**: Left / Down decrease by `step`; Right / Up (`core.KeySentinel`)
-//! increase by `step`; Home (0xF006) → min; End (0xF007) → max. Tab/Escape NOT consumed.
+//! **Keys**: Left / Down decrease by `step`; Right / Up
+//! increase by `step`; Home → min; End → max. Tab/Escape NOT consumed.
 //!
 //! **Semantic face**: `role = .field`, focusable, `Verb.set_value` (public action for agent control
 //! — currently wired to the keyboard path; an agent calls `setValue` directly via the semantic text
@@ -18,7 +18,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
-const KS = core.KeySentinel;
+const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
@@ -81,7 +81,7 @@ pub const Slider = struct {
             .control = .{
                 .vtable = &vtable,
                 .role = .field,
-                .on_key = onKey,
+                .on_keystroke = onKeystroke,
                 .on_pointer_event = onPointer,
             },
             .min = min,
@@ -98,7 +98,7 @@ pub const Slider = struct {
                 .vtable = &vtable,
                 .role = .field,
                 .name = name,
-                .on_key = onKey,
+                .on_keystroke = onKeystroke,
                 .on_pointer_event = onPointer,
             },
             .min = min,
@@ -165,27 +165,30 @@ pub const Slider = struct {
         unbindOptional(f32, &self.value_sig, &self.control);
     }
 
-    fn onKey(c: *Control, key: u21) bool {
+    fn onKeystroke(c: *Control, ks: Keystroke) bool {
         const self: *Slider = @fieldParentPtr("control", c);
-        return switch (key) {
-            KS.left, KS.down => blk: { // Left / Down: decrease
-                self.adjust(-1);
-                break :blk true;
+        return switch (ks) {
+            .text => false,
+            .chord => |ch| switch (ch.key) {
+                .arrow_left, .arrow_down => blk: { // Left / Down: decrease
+                    self.adjust(-1);
+                    break :blk true;
+                },
+                .arrow_right, .arrow_up => blk: { // Right / Up: increase
+                    self.adjust(1);
+                    break :blk true;
+                },
+                .home => blk: { // Home: min
+                    self.setValue(self.min);
+                    break :blk true;
+                },
+                .end => blk: { // End: max
+                    self.setValue(self.max);
+                    break :blk true;
+                },
+                .tab, .escape => false, // Tab / Escape: pass through
+                else => false,
             },
-            KS.right, KS.up => blk: { // Right / Up: increase
-                self.adjust(1);
-                break :blk true;
-            },
-            KS.home => blk: { // Home: min
-                self.setValue(self.min);
-                break :blk true;
-            },
-            KS.end => blk: { // End: max
-                self.setValue(self.max);
-                break :blk true;
-            },
-            '\t', 0x1B => false, // Tab / Escape: pass through
-            else => false,
         };
     }
 
@@ -373,28 +376,28 @@ test "Slider: adjust increases/decreases by step, clamps at bounds" {
 
 test "Slider: Right/Up key increases, Left/Down decreases" {
     var sl = Slider.init(0, 10, 1, 5);
-    try testing.expect(sl.control.on_key.?(&sl.control, KS.right)); // Right
+    try testing.expect(sl.control.keystroke(Keystroke.key(.arrow_right))); // Right
     try testing.expectApproxEqAbs(@as(f32, 6), sl.currentValue(), 1e-5);
-    try testing.expect(sl.control.on_key.?(&sl.control, KS.left)); // Left
+    try testing.expect(sl.control.keystroke(Keystroke.key(.arrow_left))); // Left
     try testing.expectApproxEqAbs(@as(f32, 5), sl.currentValue(), 1e-5);
-    try testing.expect(sl.control.on_key.?(&sl.control, KS.up)); // Up
+    try testing.expect(sl.control.keystroke(Keystroke.key(.arrow_up))); // Up
     try testing.expectApproxEqAbs(@as(f32, 6), sl.currentValue(), 1e-5);
-    try testing.expect(sl.control.on_key.?(&sl.control, KS.down)); // Down
+    try testing.expect(sl.control.keystroke(Keystroke.key(.arrow_down))); // Down
     try testing.expectApproxEqAbs(@as(f32, 5), sl.currentValue(), 1e-5);
 }
 
 test "Slider: Home/End jump to min/max" {
     var sl = Slider.init(0, 10, 1, 5);
-    try testing.expect(sl.control.on_key.?(&sl.control, KS.end)); // End
+    try testing.expect(sl.control.keystroke(Keystroke.key(.end))); // End
     try testing.expectApproxEqAbs(@as(f32, 10), sl.currentValue(), 1e-5);
-    try testing.expect(sl.control.on_key.?(&sl.control, KS.home)); // Home
+    try testing.expect(sl.control.keystroke(Keystroke.key(.home))); // Home
     try testing.expectApproxEqAbs(@as(f32, 0), sl.currentValue(), 1e-5);
 }
 
 test "Slider: Tab and Escape not consumed" {
     var sl = Slider.init(0, 10, 1, 5);
-    try testing.expect(!sl.control.on_key.?(&sl.control, '\t'));
-    try testing.expect(!sl.control.on_key.?(&sl.control, 0x1B));
+    try testing.expect(!sl.control.keystroke(Keystroke.key(.tab)));
+    try testing.expect(!sl.control.keystroke(Keystroke.key(.escape)));
 }
 
 test "Slider: normalizedValue proportional to position" {
@@ -486,10 +489,10 @@ test "Slider: renders track with thumb, brackets, correct lengths" {
     try testing.expectEqualStrings("]", s.at(11, 0).glyph());
 }
 
-test "Slider: role is .field, focusable (on_key set)" {
+test "Slider: role is .field, focusable (on_keystroke set)" {
     const sl = Slider.init(0, 10, 1, 5);
     try testing.expectEqual(core.Role.field, sl.control.role);
-    try testing.expect(sl.control.on_key != null);
+    try testing.expect(sl.control.on_keystroke != null);
 }
 
 test "Slider: measureFn height == nativeControlH (native ctx adds bevel+pad; cell unchanged)" {
@@ -667,4 +670,12 @@ test "Slider pointer, native look: the thumb's centre follows the pointer along 
     try testing.expectApproxEqAbs(@as(f32, 49.0 / 97.0), sl.currentValue(), 1e-4);
     _ = router.input(scene, .{ .move = .{ .x = 200, .y = 10 } });
     try testing.expectEqual(@as(f32, 1), sl.currentValue());
+}
+
+test "Slider: private-use text is not a key; a modified arrow steps as the plain arrow" {
+    var sl = Slider.init(0, 10, 1, 5);
+    try testing.expect(!sl.control.keystroke(Keystroke.char(0xF005)));
+    try testing.expectApproxEqAbs(@as(f32, 5), sl.currentValue(), 1e-5);
+    try testing.expect(sl.control.keystroke(Keystroke.with(.arrow_right, .{ .ctrl = true })));
+    try testing.expectApproxEqAbs(@as(f32, 6), sl.currentValue(), 1e-5);
 }

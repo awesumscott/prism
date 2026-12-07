@@ -13,7 +13,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
-const KS = core.KeySentinel;
+const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
@@ -70,7 +70,7 @@ pub const DatePicker = struct {
             .control = .{
                 .vtable = &vtable,
                 .role = .field,
-                .on_key = onKey,
+                .on_keystroke = onKeystroke,
             },
             .calendar = Calendar.init(year, month),
             ._cal_child = undefined, // will be set on first children() call
@@ -217,21 +217,22 @@ pub const DatePicker = struct {
         painter.drawText(r.x +| pad, r.y +| pad, date_str, txt_rgba, bg_rgba);
     }
 
-    fn onKey(c: *Control, key: u21) bool {
+    fn onKeystroke(c: *Control, ks: Keystroke) bool {
         const self: *DatePicker = @fieldParentPtr("control", c);
-        switch (key) {
-            '[', ',' => {
-                self.advanceMonth(-1);
-                return true;
+        if (ks.isArrow()) return self.calendar.control.keystroke(ks);
+        switch (ks) {
+            .text => |cp| switch (cp) {
+                '[', ',' => {
+                    self.advanceMonth(-1);
+                    return true;
+                },
+                ']', '.' => {
+                    self.advanceMonth(1);
+                    return true;
+                },
+                else => return false,
             },
-            ']', '.' => {
-                self.advanceMonth(1);
-                return true;
-            },
-            KS.up, KS.down, KS.left, KS.right => {
-                return self.calendar.control.on_key.?(&self.calendar.control, key);
-            },
-            else => return false,
+            .chord => return false,
         }
     }
 };
@@ -263,7 +264,7 @@ test "DatePicker: init sets year/month/day" {
     try testing.expectEqual(@as(u8, 6), dp.getMonth());
     try testing.expectEqual(@as(u8, 15), dp.getDay());
     try testing.expectEqual(core.Role.field, dp.control.role);
-    try testing.expect(dp.control.on_key != null);
+    try testing.expect(dp.control.on_keystroke != null);
     try testing.expect(dp.control.vtable.widget == null);
 }
 
@@ -302,20 +303,20 @@ test "DatePicker: advanceMonth clamps day to new month length" {
 
 test "DatePicker: bracket keys navigate months; arrow keys delegate to calendar" {
     var dp = DatePicker.init(2025, 6, 10);
-    try testing.expect(dp.control.on_key.?(&dp.control, ']')); // next month
+    try testing.expect(dp.control.keystroke(Keystroke.char(']'))); // next month
     try testing.expectEqual(@as(u8, 7), dp.getMonth());
-    try testing.expect(dp.control.on_key.?(&dp.control, '[')); // prev month
+    try testing.expect(dp.control.keystroke(Keystroke.char('['))); // prev month
     try testing.expectEqual(@as(u8, 6), dp.getMonth());
     // Arrow key (Right) delegated to calendar
     const old_day = dp.getDay();
-    try testing.expect(dp.control.on_key.?(&dp.control, KS.right)); // Right → next day
+    try testing.expect(dp.control.keystroke(Keystroke.key(.arrow_right))); // Right → next day
     try testing.expectEqual(old_day + 1, dp.getDay());
     // The month's last day: the Calendar keeps the arrow, so the DatePicker does too
     dp.calendar.setDay(30);
-    try testing.expect(dp.control.on_key.?(&dp.control, KS.right));
+    try testing.expect(dp.control.keystroke(Keystroke.key(.arrow_right)));
     try testing.expectEqual(@as(u8, 30), dp.getDay());
     // Other keys not consumed
-    try testing.expect(!dp.control.on_key.?(&dp.control, 'z'));
+    try testing.expect(!dp.control.keystroke(Keystroke.char('z')));
 }
 
 test "DatePicker: header row renders YYYY-MM-DD" {

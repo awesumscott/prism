@@ -18,7 +18,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
-const KS = core.KeySentinel;
+const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
@@ -68,7 +68,7 @@ pub const ColorPicker = struct {
             .control = .{
                 .vtable = &vtable,
                 .role = .group,
-                .on_key = onKey,
+                .on_keystroke = onKeystroke,
             },
             .selected = normalizePaletteColor(selected),
         };
@@ -205,28 +205,31 @@ pub const ColorPicker = struct {
         }
     }
 
-    fn onKey(c: *Control, key: u21) bool {
+    fn onKeystroke(c: *Control, ks: Keystroke) bool {
         const self: *ColorPicker = @fieldParentPtr("control", c);
-        switch (key) {
-            KS.right, KS.down => {
-                self.adjustSelection(1);
-                return true;
-            }, // Right/Down → next
-            KS.left, KS.up => {
-                self.adjustSelection(-1);
-                return true;
-            }, // Left/Up → prev
-            KS.home => {
-                self.selected = PALETTE[0];
-                self.control.invalidate(.visual);
-                return true;
-            }, // Home
-            KS.end => {
-                self.selected = PALETTE[PALETTE.len - 1];
-                self.control.invalidate(.visual);
-                return true;
-            }, // End
-            else => return false,
+        switch (ks) {
+            .text => return false,
+            .chord => |ch| switch (ch.key) {
+                .arrow_right, .arrow_down => {
+                    self.adjustSelection(1);
+                    return true;
+                }, // Right/Down → next
+                .arrow_left, .arrow_up => {
+                    self.adjustSelection(-1);
+                    return true;
+                }, // Left/Up → prev
+                .home => {
+                    self.selected = PALETTE[0];
+                    self.control.invalidate(.visual);
+                    return true;
+                }, // Home
+                .end => {
+                    self.selected = PALETTE[PALETTE.len - 1];
+                    self.control.invalidate(.visual);
+                    return true;
+                }, // End
+                else => return false,
+            },
         }
     }
 };
@@ -238,7 +241,7 @@ test "ColorPicker: init normalizes to a palette entry; default.white is valid" {
     const cp = ColorPicker.init(.white);
     try testing.expectEqual(Color.white, cp.selected);
     try testing.expectEqual(core.Role.group, cp.control.role);
-    try testing.expect(cp.control.on_key != null);
+    try testing.expect(cp.control.on_keystroke != null);
     try testing.expect(cp.control.vtable.widget == null);
 }
 
@@ -295,15 +298,15 @@ test "ColorPicker: setSelected changes color; same color is no-op (callback not 
 
 test "ColorPicker: Right/Left/Home/End keys navigate; unknown keys not consumed" {
     var cp = ColorPicker.init(.black);
-    try testing.expect(cp.control.on_key.?(&cp.control, KS.right)); // Right → red
+    try testing.expect(cp.control.keystroke(Keystroke.key(.arrow_right))); // Right → red
     try testing.expectEqual(Color.red, cp.selected);
-    try testing.expect(cp.control.on_key.?(&cp.control, KS.left)); // Left → black
+    try testing.expect(cp.control.keystroke(Keystroke.key(.arrow_left))); // Left → black
     try testing.expectEqual(Color.black, cp.selected);
-    try testing.expect(cp.control.on_key.?(&cp.control, KS.end)); // End → white
+    try testing.expect(cp.control.keystroke(Keystroke.key(.end))); // End → white
     try testing.expectEqual(Color.white, cp.selected);
-    try testing.expect(cp.control.on_key.?(&cp.control, KS.home)); // Home → black
+    try testing.expect(cp.control.keystroke(Keystroke.key(.home))); // Home → black
     try testing.expectEqual(Color.black, cp.selected);
-    try testing.expect(!cp.control.on_key.?(&cp.control, 'x'));
+    try testing.expect(!cp.control.keystroke(Keystroke.char('x')));
 }
 
 test "ColorPicker: row 0 renders '[]' marker at selected swatch position" {
@@ -362,7 +365,7 @@ test "ColorPicker: on_change fires on navigation" {
         }
     }.f;
     cp.control.ctx = &last;
-    _ = cp.control.on_key.?(&cp.control, KS.right); // Right → red
+    _ = cp.control.keystroke(Keystroke.key(.arrow_right)); // Right → red
     try testing.expectEqual(Color.red, last);
 }
 
@@ -447,4 +450,12 @@ test "ColorPicker native paint: the CELL render is UNCHANGED by the paint slot (
     cp.control.render(&s);
     try testing.expectEqualStrings("[", s.at(0, 0).glyph()); // bracket marker on selected swatch unchanged
     try testing.expectEqualStrings("]", s.at(1, 0).glyph());
+}
+
+test "ColorPicker: private-use text is not a key; a modified arrow steps as the plain arrow" {
+    var cp = ColorPicker.init(.black);
+    try testing.expect(!cp.control.keystroke(Keystroke.char(0xF005)));
+    try testing.expectEqual(Color.black, cp.selected);
+    try testing.expect(cp.control.keystroke(Keystroke.with(.arrow_right, .{ .ctrl = true })));
+    try testing.expectEqual(Color.red, cp.selected);
 }

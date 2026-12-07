@@ -9,14 +9,14 @@
 //! **Keys**: Left (0xF004) / Right (0xF005) move one page; digit keys `1`–`9` jump to that page number
 //! (1-based, clamped). Tab/Escape NOT consumed.
 //!
-//! **Semantic face**: `role = .group`, focusable (on_key set). No child Controls — the page buttons are
+//! **Semantic face**: `role = .group`, focusable (on_keystroke set). No child Controls — the page buttons are
 //! inline text only.
 //!
 //! **Widget**: `null` — cell-composite only, no native widget mapping in this wave.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
-const KS = core.KeySentinel;
+const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
@@ -72,7 +72,7 @@ pub const Pagination = struct {
                 .vtable = &vtable,
                 .role = .group,
                 .actions = &actions,
-                .on_key = onKey,
+                .on_keystroke = onKeystroke,
             },
             .page_count = n,
             .current = @min(current, n - 1),
@@ -256,26 +256,30 @@ pub const Pagination = struct {
         painter.drawText(nx, ty, ">", if (cur + 1 >= self.page_count) base_rgba else accent_rgba, bg_rgba);
     }
 
-    fn onKey(c: *Control, key: u21) bool {
+    fn onKeystroke(c: *Control, ks: Keystroke) bool {
         const self: *Pagination = @fieldParentPtr("control", c);
-        switch (key) {
-            KS.left => { // Left arrow — previous page
-                const cur = self.currentPage();
-                if (cur > 0) self.setPage(cur - 1);
-                return true;
+        switch (ks) {
+            .chord => |ch| switch (ch.key) {
+                .arrow_left => { // Left arrow — previous page
+                    const cur = self.currentPage();
+                    if (cur > 0) self.setPage(cur - 1);
+                    return true;
+                },
+                .arrow_right => { // Right arrow — next page
+                    const cur = self.currentPage();
+                    if (cur + 1 < self.page_count) self.setPage(cur + 1);
+                    return true;
+                },
+                .tab, .escape => return false, // Tab / Escape: pass through
+                else => return false,
             },
-            KS.right => { // Right arrow — next page
-                const cur = self.currentPage();
-                if (cur + 1 < self.page_count) self.setPage(cur + 1);
-                return true;
+            .text => |cp| switch (cp) {
+                '1'...'9' => { // digit jump (1-based, clamped)
+                    self.setPage(cp - '1');
+                    return true;
+                },
+                else => return false,
             },
-            '1'...'9' => { // digit jump (1-based, clamped)
-                const page_1based: usize = key - '0';
-                if (page_1based >= 1) self.setPage(page_1based - 1);
-                return true;
-            },
-            '\t', 0x1B => return false, // Tab / Escape: pass through
-            else => return false,
         }
     }
 };
@@ -320,30 +324,30 @@ test "Pagination: Left/Right key changes page; clamped at boundaries" {
     var pg = Pagination.init(3, 1); // start at page 1 (middle)
     try testing.expectEqual(@as(usize, 1), pg.currentPage());
 
-    try testing.expect(pg.control.on_key.?(&pg.control, KS.left)); // Left → 0
+    try testing.expect(pg.control.keystroke(Keystroke.key(.arrow_left))); // Left → 0
     try testing.expectEqual(@as(usize, 0), pg.currentPage());
-    try testing.expect(pg.control.on_key.?(&pg.control, KS.left)); // Left at boundary — no change, consumed
+    try testing.expect(pg.control.keystroke(Keystroke.key(.arrow_left))); // Left at boundary — no change, consumed
     try testing.expectEqual(@as(usize, 0), pg.currentPage());
 
-    try testing.expect(pg.control.on_key.?(&pg.control, KS.right)); // Right → 1
+    try testing.expect(pg.control.keystroke(Keystroke.key(.arrow_right))); // Right → 1
     try testing.expectEqual(@as(usize, 1), pg.currentPage());
-    try testing.expect(pg.control.on_key.?(&pg.control, KS.right)); // Right → 2
+    try testing.expect(pg.control.keystroke(Keystroke.key(.arrow_right))); // Right → 2
     try testing.expectEqual(@as(usize, 2), pg.currentPage());
-    try testing.expect(pg.control.on_key.?(&pg.control, KS.right)); // Right at last — no change
+    try testing.expect(pg.control.keystroke(Keystroke.key(.arrow_right))); // Right at last — no change
     try testing.expectEqual(@as(usize, 2), pg.currentPage());
 }
 
 test "Pagination: digit keys jump 1-based; Tab/Escape not consumed" {
     var pg = Pagination.init(9, 0);
 
-    try testing.expect(pg.control.on_key.?(&pg.control, '3')); // '3' → page 2 (0-based)
+    try testing.expect(pg.control.keystroke(Keystroke.char('3'))); // '3' → page 2 (0-based)
     try testing.expectEqual(@as(usize, 2), pg.currentPage());
 
-    try testing.expect(pg.control.on_key.?(&pg.control, '1')); // '1' → page 0
+    try testing.expect(pg.control.keystroke(Keystroke.char('1'))); // '1' → page 0
     try testing.expectEqual(@as(usize, 0), pg.currentPage());
 
-    try testing.expect(!pg.control.on_key.?(&pg.control, '\t'));
-    try testing.expect(!pg.control.on_key.?(&pg.control, 0x1B));
+    try testing.expect(!pg.control.keystroke(Keystroke.key(.tab)));
+    try testing.expect(!pg.control.keystroke(Keystroke.key(.escape)));
 }
 
 test "Pagination: signal binding — sig.set drives page, invalidates control" {
@@ -410,7 +414,7 @@ test "Pagination: children always empty" {
 test "Pagination: role = .group, focusable, no native widget" {
     const pg = Pagination.init(5, 0);
     try testing.expectEqual(core.Role.group, pg.control.role);
-    try testing.expect(pg.control.on_key != null);
+    try testing.expect(pg.control.on_keystroke != null);
     try testing.expect(pg.control.vtable.widget == null);
 }
 
@@ -554,4 +558,12 @@ test "Pagination native paint: the CELL render is UNCHANGED by the paint slot (d
     try testing.expectEqualStrings("<", s.at(0, 0).glyph()); // strip unchanged
     try testing.expectEqualStrings("[", s.at(4, 0).glyph()); // current page bracketed
     try testing.expectEqual(core.Color.yellow, s.at(5, 0).fg); // selected → accent
+}
+
+test "Pagination: digits are text" {
+    var pg = Pagination.init(9, 0);
+    try testing.expect(pg.control.keystroke(Keystroke.char('3')));
+    try testing.expectEqual(@as(usize, 2), pg.currentPage());
+    try testing.expect(!pg.control.keystroke(Keystroke.key(.digit3)));
+    try testing.expectEqual(@as(usize, 2), pg.currentPage());
 }

@@ -5,7 +5,7 @@
 //! `bindValue` (reads through the signal; `sig.set()` drives the control). An `on_change`
 //! callback fires on every value change. Both may coexist (same model as Slider).
 //!
-//! **Keys**: Up / Right (`core.KeySentinel`) increase by `step`; Down / Left
+//! **Keys**: Up / Right increase by `step`; Down / Left
 //! decrease. Home → min, End → max. Tab/Escape NOT consumed (FocusRing acts on them).
 //!
 //! **Semantic face**: `role = .field`, focusable, value agent-readable via `NativeWidget.value`
@@ -16,7 +16,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
-const KS = core.KeySentinel;
+const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
@@ -96,7 +96,7 @@ pub const NumericUpDown = struct {
                 .vtable = &vtable,
                 .role = .field,
                 .actions = &actions,
-                .on_key = onKey,
+                .on_keystroke = onKeystroke,
             },
             .min = min,
             .max = max,
@@ -112,7 +112,7 @@ pub const NumericUpDown = struct {
                 .role = .field,
                 .name = name,
                 .actions = &actions,
-                .on_key = onKey,
+                .on_keystroke = onKeystroke,
             },
             .min = min,
             .max = max,
@@ -175,27 +175,30 @@ pub const NumericUpDown = struct {
 
     // ── vtable implementations ─────────────────────────────────────────────────────────────────────
 
-    fn onKey(c: *Control, key: u21) bool {
+    fn onKeystroke(c: *Control, ks: Keystroke) bool {
         const self: *NumericUpDown = @fieldParentPtr("control", c);
-        return switch (key) {
-            KS.up, KS.right => blk: { // Up / Right: increase
-                self.adjust(1);
-                break :blk true;
+        return switch (ks) {
+            .text => false,
+            .chord => |ch| switch (ch.key) {
+                .arrow_up, .arrow_right => blk: { // Up / Right: increase
+                    self.adjust(1);
+                    break :blk true;
+                },
+                .arrow_down, .arrow_left => blk: { // Down / Left: decrease
+                    self.adjust(-1);
+                    break :blk true;
+                },
+                .home => blk: { // Home: jump to min
+                    self.setValue(self.min);
+                    break :blk true;
+                },
+                .end => blk: { // End: jump to max
+                    self.setValue(self.max);
+                    break :blk true;
+                },
+                .tab, .escape => false, // Tab / Escape: pass through
+                else => false,
             },
-            KS.down, KS.left => blk: { // Down / Left: decrease
-                self.adjust(-1);
-                break :blk true;
-            },
-            KS.home => blk: { // Home: jump to min
-                self.setValue(self.min);
-                break :blk true;
-            },
-            KS.end => blk: { // End: jump to max
-                self.setValue(self.max);
-                break :blk true;
-            },
-            '\t', 0x1B => false, // Tab / Escape: pass through
-            else => false,
         };
     }
 
@@ -379,20 +382,20 @@ test "NumericUpDown: adjust changes value by step, clamps at bounds" {
 
 test "NumericUpDown: Up/Down/Left/Right keys adjust; Home→min, End→max; Tab/Escape pass through" {
     var nud = NumericUpDown.init(0, 10, 1, 5);
-    try testing.expect(nud.control.on_key.?(&nud.control, KS.up)); // Up
+    try testing.expect(nud.control.keystroke(Keystroke.key(.arrow_up))); // Up
     try testing.expectApproxEqAbs(@as(f32, 6), nud.currentValue(), 1e-5);
-    try testing.expect(nud.control.on_key.?(&nud.control, KS.down)); // Down
+    try testing.expect(nud.control.keystroke(Keystroke.key(.arrow_down))); // Down
     try testing.expectApproxEqAbs(@as(f32, 5), nud.currentValue(), 1e-5);
-    try testing.expect(nud.control.on_key.?(&nud.control, KS.right)); // Right
+    try testing.expect(nud.control.keystroke(Keystroke.key(.arrow_right))); // Right
     try testing.expectApproxEqAbs(@as(f32, 6), nud.currentValue(), 1e-5);
-    try testing.expect(nud.control.on_key.?(&nud.control, KS.left)); // Left
+    try testing.expect(nud.control.keystroke(Keystroke.key(.arrow_left))); // Left
     try testing.expectApproxEqAbs(@as(f32, 5), nud.currentValue(), 1e-5);
-    try testing.expect(nud.control.on_key.?(&nud.control, KS.home)); // Home → min
+    try testing.expect(nud.control.keystroke(Keystroke.key(.home))); // Home → min
     try testing.expectApproxEqAbs(@as(f32, 0), nud.currentValue(), 1e-5);
-    try testing.expect(nud.control.on_key.?(&nud.control, KS.end)); // End → max
+    try testing.expect(nud.control.keystroke(Keystroke.key(.end))); // End → max
     try testing.expectApproxEqAbs(@as(f32, 10), nud.currentValue(), 1e-5);
-    try testing.expect(!nud.control.on_key.?(&nud.control, '\t'));
-    try testing.expect(!nud.control.on_key.?(&nud.control, 0x1B));
+    try testing.expect(!nud.control.keystroke(Keystroke.key(.tab)));
+    try testing.expect(!nud.control.keystroke(Keystroke.key(.escape)));
 }
 
 test "NumericUpDown: signal binding — sig.set drives value + invalidates; unbind stops it" {
@@ -413,7 +416,7 @@ test "NumericUpDown: signal binding — sig.set drives value + invalidates; unbi
 test "NumericUpDown: role = .field, focusable, native widget maps to .numericupdown" {
     const nud = NumericUpDown.init(0, 10, 1, 5);
     try testing.expectEqual(core.Role.field, nud.control.role);
-    try testing.expect(nud.control.on_key != null);
+    try testing.expect(nud.control.on_keystroke != null);
     try testing.expect(nud.control.vtable.widget != null);
     const wgt = nud.control.vtable.widget.?(&nud.control);
     try testing.expectEqual(core.WidgetKind.numericupdown, wgt.kind);
@@ -572,4 +575,12 @@ test "NumericUpDown native paint: the CELL render is UNCHANGED (dual-mode invari
     try testing.expectEqualStrings("2", s.at(1, 0).glyph());
     try testing.expectEqualStrings("^", s.at(3, 0).glyph()); // spinner glyphs unperturbed
     try testing.expectEqualStrings("v", s.at(4, 0).glyph());
+}
+
+test "NumericUpDown: private-use text is not a key; a modified arrow steps as the plain arrow" {
+    var nud = NumericUpDown.init(0, 10, 1, 5);
+    try testing.expect(!nud.control.keystroke(Keystroke.char(0xF005)));
+    try testing.expectApproxEqAbs(@as(f32, 5), nud.currentValue(), 1e-5);
+    try testing.expect(nud.control.keystroke(Keystroke.with(.arrow_right, .{ .ctrl = true })));
+    try testing.expectApproxEqAbs(@as(f32, 6), nud.currentValue(), 1e-5);
 }

@@ -16,7 +16,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
-const KS = core.KeySentinel;
+const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
@@ -104,7 +104,7 @@ pub const Stepper = struct {
                 .vtable = &vtable,
                 .role = .group,
                 .actions = &actions,
-                .on_key = onKey,
+                .on_keystroke = onKeystroke,
             },
             .step_count = n,
             .current = @min(current, n - 1),
@@ -262,21 +262,24 @@ pub const Stepper = struct {
         return .{ .index = .{ .index = @intCast(self.currentStep()), .count = @intCast(self.step_count) } };
     }
 
-    fn onKey(c: *Control, key: u21) bool {
+    fn onKeystroke(c: *Control, ks: Keystroke) bool {
         const self: *Stepper = @fieldParentPtr("control", c);
-        switch (key) {
-            KS.left => { // Left — previous step
-                const cur = self.currentStep();
-                if (cur > 0) self.setCurrent(cur - 1);
-                return true;
+        switch (ks) {
+            .text => return false,
+            .chord => |ch| switch (ch.key) {
+                .arrow_left => { // Left — previous step
+                    const cur = self.currentStep();
+                    if (cur > 0) self.setCurrent(cur - 1);
+                    return true;
+                },
+                .arrow_right => { // Right — next step
+                    const cur = self.currentStep();
+                    if (cur + 1 < self.step_count) self.setCurrent(cur + 1);
+                    return true;
+                },
+                .tab, .escape => return false,
+                else => return false,
             },
-            KS.right => { // Right — next step
-                const cur = self.currentStep();
-                if (cur + 1 < self.step_count) self.setCurrent(cur + 1);
-                return true;
-            },
-            '\t', 0x1B => return false,
-            else => return false,
         }
     }
 };
@@ -320,23 +323,23 @@ test "Stepper: setCurrent clamps, fires callback on change only" {
 test "Stepper: Left/Right key; clamped at boundaries" {
     var st = Stepper.init(3, 1);
 
-    try testing.expect(st.control.on_key.?(&st.control, KS.left)); // Left → 0
+    try testing.expect(st.control.keystroke(Keystroke.key(.arrow_left))); // Left → 0
     try testing.expectEqual(@as(usize, 0), st.currentStep());
-    try testing.expect(st.control.on_key.?(&st.control, KS.left)); // Left at 0 — stays, consumed
+    try testing.expect(st.control.keystroke(Keystroke.key(.arrow_left))); // Left at 0 — stays, consumed
     try testing.expectEqual(@as(usize, 0), st.currentStep());
 
-    try testing.expect(st.control.on_key.?(&st.control, KS.right)); // Right → 1
+    try testing.expect(st.control.keystroke(Keystroke.key(.arrow_right))); // Right → 1
     try testing.expectEqual(@as(usize, 1), st.currentStep());
-    try testing.expect(st.control.on_key.?(&st.control, KS.right)); // Right → 2
+    try testing.expect(st.control.keystroke(Keystroke.key(.arrow_right))); // Right → 2
     try testing.expectEqual(@as(usize, 2), st.currentStep());
-    try testing.expect(st.control.on_key.?(&st.control, KS.right)); // Right at last — stays
+    try testing.expect(st.control.keystroke(Keystroke.key(.arrow_right))); // Right at last — stays
     try testing.expectEqual(@as(usize, 2), st.currentStep());
 }
 
 test "Stepper: Tab/Escape not consumed" {
     var st = Stepper.init(3, 0);
-    try testing.expect(!st.control.on_key.?(&st.control, '\t'));
-    try testing.expect(!st.control.on_key.?(&st.control, 0x1B));
+    try testing.expect(!st.control.keystroke(Keystroke.key(.tab)));
+    try testing.expect(!st.control.keystroke(Keystroke.key(.escape)));
 }
 
 test "Stepper: signal binding — sig.set drives step, invalidates control" {
@@ -428,7 +431,7 @@ test "Stepper: children always empty" {
 test "Stepper: role = .group, focusable, no native widget" {
     const st = Stepper.init(3, 0);
     try testing.expectEqual(core.Role.group, st.control.role);
-    try testing.expect(st.control.on_key != null);
+    try testing.expect(st.control.on_keystroke != null);
     try testing.expect(st.control.vtable.widget == null);
 }
 
