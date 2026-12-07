@@ -40,7 +40,7 @@ fn addManifest(owner: *std.Build, mod: *std.Build.Module) void {
 
 const Desktop = enum { none, wgz };
 /// `run_app.zig`'s `prism_build_options`: every module rooted there carries it.
-/// `gpu_impl` is what the `wgz_shim` dependency is built with; `gpu_impl_explicit` is whether `-Dgpu-impl` named it.
+/// `gpu_impl` is what the full `wgz` dependency is built with; `gpu_impl_explicit` is whether `-Dgpu-impl` named it.
 fn desktopOptions(b: *std.Build, desktop_wgz: bool, gpu_impl: []const u8, gpu_impl_explicit: bool) *std.Build.Module {
     const o = b.addOptions();
     o.addOption(bool, "desktop_wgz", desktop_wgz);
@@ -123,13 +123,13 @@ pub fn build(b: *std.Build) !void {
         .{ .name = "prism_terminal", .module = prism_terminal },
     };
     // The desktop window host (desktop-host.md). `-Ddesktop=wgz` is the only way the build asks for
-    // wgz: the `.wgz_shim` dependency (deps/wgz, which names ../wgz) is lazy, so a build that never names it never resolves either. `prism_app`
+    // wgz: the `.wgz` dependency (a URL, lazy) is fetched only by a build that names it (`wgzDep`). `prism_app`
     // imports `prism_desktop` only under the option, and `run_app.zig` gates its `@import` on the same
     // `prism_build_options`, so no default module gains a dependency.
-    const desktop = b.option(Desktop, "desktop", "Interactive window host for Mode.window on hosted targets: none (default) or wgz (needs the sibling ../wgz checkout)") orelse .none;
+    const desktop = b.option(Desktop, "desktop", "Interactive window host for Mode.window on hosted targets: none (default) or wgz (fetches wgz; `--fork=../wgz` builds against a live checkout)") orelse .none;
     // A string, forwarded for wgz to validate against its own enum (prism keeps no copy of it).
     const gpu_impl_opt = b.option([]const u8, "gpu-impl", "With -Ddesktop=wgz: wgz's webgpu.h implementation: port (default, Vulkan) or wgpu_native (D3D12/Vulkan/GL, for machines without a Vulkan driver)");
-    // Always passed to the wgz_shim dependency, so prism's choice does not follow wgz's own default.
+    // Always passed to the full wgz dependency, so prism's choice does not follow wgz's own default.
     const gpu_impl: []const u8 = gpu_impl_opt orelse "port";
     const desktop_wgz = desktop == .wgz and !is_wasm;
     const build_options = desktopOptions(b, desktop_wgz, gpu_impl, gpu_impl_opt != null);
@@ -143,9 +143,10 @@ pub fn build(b: *std.Build) !void {
     var desktop_shell_mod: ?*std.Build.Module = null;
     var desktop_wgz_root: ?*std.Build.Module = null;
     if (desktop_wgz) {
-        // `deps/wgz` is the shim package that names ../wgz (see build.zig.zon) and hands its module back as `wgz`.
-        const wgz_dep = wgzShim(b, target, optimize, gpu_impl);
+        // The one wgz instance of this configuration (see `wgzDep`): `wgz` and `wgz_input` both come from it.
+        const wgz_dep = wgzDep(b, target, optimize, gpu_impl);
         if (wgz_dep) |d| {
+            if (is_windows) prism_win32.addImport("wgz_input", d.module("wgz_input"));
             prism_desktop.addImport("wgz", d.module("wgz"));
             desktop_wgz_root = d.module("wgz");
             // The adapters from wgz's events to the core's `ShellEvent`s (`desktop_wgz.zig`), tested here and later
@@ -163,6 +164,11 @@ pub fn build(b: *std.Build) !void {
             });
             desktop_shell_mod = desktopShellModule(b, target, optimize, prism, prism_desktop, desktop_wgz_mod.?, d.module("wgz"));
         }
+    }
+    // No desktop option on a Windows target: the win32 backend takes wgz's input package alone, from an `input_only`
+    // dependency that fetches nothing GPU-related. (Under the option the block above already gave it the full instance's.)
+    if (is_windows and !desktop_wgz) {
+        if (wgzDep(b, target, optimize, null)) |d| prism_win32.addImport("wgz_input", d.module("wgz_input"));
     }
     const app_imports_all = std.mem.concat(b.allocator, std.Build.Module.Import, &.{
         app_imports,
@@ -614,6 +620,14 @@ pub fn build(b: *std.Build) !void {
         .optimize = optimize,
         .imports = &.{ .{ .name = "prism", .module = win32_verify_prism }, .{ .name = "prism_terminal", .module = win32_verify_terminal } },
     });
+    // `wgz_input` for the Windows test binary: the full instance's under the desktop option (the desktop-verify exe below
+    // resolves that same instance), else an `input_only` one, and only when this build is for Windows or asks for wgz at all
+    // (a plain Linux build fetches no wgz; `build-win32-verify` then needs `-Dtarget=x86_64-windows-gnu`, as the gate runs it).
+    if (desktop_wgz) {
+        if (wgzDep(b, win32_verify_target, optimize, gpu_impl)) |d| win32_verify_mod.addImport("wgz_input", d.module("wgz_input"));
+    } else if (is_windows) {
+        if (wgzDep(b, win32_verify_target, optimize, null)) |d| win32_verify_mod.addImport("wgz_input", d.module("wgz_input"));
+    }
     win32_verify_mod.linkSystemLibrary("user32", .{});
     win32_verify_mod.linkSystemLibrary("gdi32", .{});
     win32_verify_mod.linkSystemLibrary("comctl32", .{});
@@ -662,7 +676,7 @@ pub fn build(b: *std.Build) !void {
     // The same exe built and not run, so the gate's desktop leg compiles it (nothing else in the build references it).
     const desktop_verify_build_step = b.step("desktop-verify-build", "Cross-build the desktop-verify exe without running it (needs -Ddesktop=wgz)");
     if (desktop_wgz) {
-        const v_wgz_dep = wgzShim(b, win32_verify_target, optimize, gpu_impl);
+        const v_wgz_dep = wgzDep(b, win32_verify_target, optimize, gpu_impl);
         if (v_wgz_dep) |d| {
             const v_core = b.createModule(.{
                 .root_source_file = b.path("src/backends/desktop_core.zig"),
@@ -707,7 +721,7 @@ pub fn build(b: *std.Build) !void {
             desktop_verify_build_step.dependOn(&v_install.step);
         }
     } else {
-        const no_option = b.addFail("desktop-verify needs -Ddesktop=wgz: that option is what makes the build resolve the sibling wgz checkout");
+        const no_option = b.addFail("desktop-verify needs -Ddesktop=wgz: that option is what makes the build fetch wgz");
         desktop_verify_step.dependOn(&no_option.step);
         desktop_verify_build_step.dependOn(&no_option.step);
     }
@@ -742,7 +756,7 @@ pub fn build(b: *std.Build) !void {
             desktop_verify_x11_build_step.dependOn(&x_install.step);
         }
     } else {
-        const no_option = b.addFail("desktop-verify-x11 needs -Ddesktop=wgz and a Linux (not Android) target: that option is what makes the build resolve the sibling wgz checkout");
+        const no_option = b.addFail("desktop-verify-x11 needs -Ddesktop=wgz and a Linux (not Android) target: that option is what makes the build fetch wgz");
         desktop_verify_x11_step.dependOn(&no_option.step);
         desktop_verify_x11_build_step.dependOn(&no_option.step);
     }
@@ -966,10 +980,14 @@ fn webAppModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     });
 }
 
-/// The lazy `wgz_shim` dependency (deps/wgz, which names ../wgz) for one target, built with `gpu_impl` forwarded as the
-/// string the shim hands wgz's own `-Dgpu-impl` to parse. Null until the dependency is fetched (a lazy dependency).
-fn wgzShim(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, gpu_impl: []const u8) ?*std.Build.Dependency {
-    return b.lazyDependency("wgz_shim", .{ .target = target, .optimize = optimize, .@"gpu-impl" = gpu_impl });
+/// The lazy `wgz` dependency (build.zig.zon, a URL) for one target. With `gpu_impl` it is the full wgz, built with that string
+/// forwarded to wgz's own `-Dgpu-impl`; with null it is `input_only`, which publishes `wgz_input` alone and fetches no GPU
+/// package. One configuration takes `wgz` and `wgz_input` from the same call's result: two instances in one compilation put
+/// wgz's input.zig in two modules, a compile error. Null until the dependency is fetched (a lazy dependency).
+fn wgzDep(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, gpu_impl: ?[]const u8) ?*std.Build.Dependency {
+    if (gpu_impl) |impl| return b.lazyDependency("wgz", .{ .target = target, .optimize = optimize, .@"gpu-impl" = impl });
+    // Only `input_only`: wgz declares nothing else in this mode, and Zig rejects an option the dependency never declared.
+    return b.lazyDependency("wgz", .{ .input_only = true });
 }
 
 /// The `prism_canary` options every src/prism.zig-rooted module needs, disarmed (see `prismModule`).

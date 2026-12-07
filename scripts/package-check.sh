@@ -3,8 +3,9 @@
 # URL (file://) into a throwaway consumer under .zig-cache, whose `zig build` then (1) configures prism's build.zig as a fetched
 # package, which keeps only `.paths` (trk-gui's shape: `prism` and `prism_app` from the dependency), and (2) compiles
 # `src/backends/run_app.zig` for a freestanding target in a module of the consumer's own with `prism` as its one import
-# (Enix's shape, the entry's `runRoot`/`runApp` analyzed); and (3) configures the whole checkout (deps/ included) unpacked where no sibling ../wgz exists, the
-# shape of a standalone clone. Exit 0 when all three pass. The package lands in the global cache under its own content hash, so the
+# (Enix's shape, the entry's `runRoot`/`runApp` analyzed); and (3) configures the whole checkout unpacked where no sibling ../wgz exists, the
+# shape of a standalone clone; and (4) builds the consumer's hosted exe for x86_64-windows-gnu with an empty package directory, where the win32
+# backend takes wgz's `wgz_input` through an `input_only` dependency: wgz is fetched by URL and nothing GPU-related is. Exit 0 when all four pass. The package lands in the global cache under its own content hash, so the
 # fetch touches nothing another checkout uses.
 set -u
 ZIG=${ZIG:-zig}
@@ -85,8 +86,8 @@ export fn prism_package_check() usize {
 }
 EOF
 
-# (3) a standalone clone: every present path dependency's build.zig is compiled into the runner, so the deps/wgz shim
-# must compile with no ../wgz beside it.
+# (3) a standalone clone: its build.zig must configure with no ../wgz beside it and no wgz fetched (a lazy URL dependency
+# is asked for only by a Windows target or -Ddesktop=wgz).
 mkdir -p "$WORK/clone" && tar -C "$WORK/clone" -xzf "$WORK/prism.tar.gz" || exit 2
 if ! (cd "$WORK/clone/prism" && "$ZIG" build --help >"$WORK/clone.log" 2>&1); then
     echo "package-check: a standalone clone (no sibling ../wgz) does not configure:"
@@ -101,4 +102,27 @@ fi
 "$ZIG" build >"$WORK/build.log" 2>&1
 rc=$?
 cat "$WORK/build.log"
-exit "$rc"
+[ "$rc" -eq 0 ] || exit "$rc"
+
+# (4) The Windows target: the one build that needs wgz without asking for the desktop host. It runs on a global cache of its
+# own, empty: Zig 0.17 unpacks into the consumer's zig-pkg every package whose archive the global cache already holds, so only
+# an empty cache shows what this build fetches. (It also recompiles the Windows libc support: the leg is slow.)
+rm -rf "$WORK/consumer/zig-pkg"
+if ! ZIG_GLOBAL_CACHE_DIR="$WORK/global-cache" "$ZIG" build -Dtarget=x86_64-windows-gnu -p "$WORK/win" >"$WORK/win.log" 2>&1; then
+    echo "package-check: the fetched prism does not build for x86_64-windows-gnu:"
+    cat "$WORK/win.log"
+    exit 1
+fi
+if ! ls "$WORK/consumer/zig-pkg" | grep -q '^wgz-'; then
+    echo "package-check: the Windows build fetched no wgz (wgz_input comes from it):"
+    ls "$WORK/consumer/zig-pkg"
+    exit 1
+fi
+# Only prism and wgz: wgpu-native, webgpu_headers and the Vulkan headers are what a GPU build adds. (The `input_only` build
+# configures none of wgz's other dependencies, so none is fetched.)
+if ls "$WORK/consumer/zig-pkg" | grep -Evq '^(prism|wgz)-'; then
+    echo "package-check: the Windows build fetched a package besides prism and wgz (the GPU dependencies are not for an input-only wgz):"
+    ls "$WORK/consumer/zig-pkg"
+    exit 1
+fi
+exit 0

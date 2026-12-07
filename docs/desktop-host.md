@@ -1,6 +1,6 @@
 # prism desktop window host — a pixel window over a wgz shell
 
-`[candidate]` — promotes to `[built]` when `web_demo` has run in a desktop window on Windows (done, below) and on Linux X11 (done under Xvfb, below) and the hands-on list under "What each tier can prove" is recorded seen or not seen by a person (not done). Everything else is built: the core (`backends/desktop_core.zig`, 01M8XMCPK, host-tested), the build wiring (`-Ddesktop=wgz`, the lazy `deps/wgz` shim naming `../wgz`, `prism_desktop`), the wgz adapters (`backends/desktop_wgz.zig`, 01M8XMCPM), the shell (`backends/desktop_shell_wgz.zig`, 01M8XMCPMV, proved on Windows by `zig build desktop-verify -Ddesktop=wgz` and on Linux X11 by `zig build desktop-verify-x11 -Ddesktop=wgz`, 01M8ZKGWN) and the entry (01M8XMCPN: `Options.window_sink`, the `.window` arm of `runApp` and of `prism_tree_run`, `web_demo --mode window`; `PRISM_ABI_MINOR` 10, `c-abi.md` 9i).
+`[candidate]` — promotes to `[built]` when `web_demo` has run in a desktop window on Windows (done, below) and on Linux X11 (done under Xvfb, below) and the hands-on list under "What each tier can prove" is recorded seen or not seen by a person (not done). Everything else is built: the core (`backends/desktop_core.zig`, 01M8XMCPK, host-tested), the build wiring (`-Ddesktop=wgz`, the lazy URL dependency on wgz, `prism_desktop`), the wgz adapters (`backends/desktop_wgz.zig`, 01M8XMCPM), the shell (`backends/desktop_shell_wgz.zig`, 01M8XMCPMV, proved on Windows by `zig build desktop-verify -Ddesktop=wgz` and on Linux X11 by `zig build desktop-verify-x11 -Ddesktop=wgz`, 01M8ZKGWN) and the entry (01M8XMCPN: `Options.window_sink`, the `.window` arm of `runApp` and of `prism_tree_run`, `web_demo --mode window`; `PRISM_ABI_MINOR` 10, `c-abi.md` 9i).
 A Projection 2 pixel host over `PixelSession` (`rendering-projections.md` "Pixel hosts"), not native widgets
 (Projection 3, §3 there). The shell was ruled 2026-12-01 (01M8QSBZJ): wgz, the ecosystem's GPU and
 platform-window layer, and no per-OS window code in prism. Windows first, then Linux on X11 (item 13); macOS and Wayland follow wgz's windows.
@@ -37,11 +37,11 @@ no desktop one. On a hosted OS `Mode.window` rasterizes once and prints a summar
 - wgz offers two WebGPU implementations: a pinned wgpu-native static library (libc; `web_demo` for Windows at
   `-Doptimize=ReleaseSmall` is 11.2 MB) and its Zig port (complete Vulkan backend: textures, copies, surfaces; 0.92 MB for
   the same exe). prism builds the port by default; D3D12 and Metal backends for the port are coming in wgz.
-- prism has no dependency and no C. The library and `prism_web` link nothing; only `prism_c` needs libc.
+- prism's library has no dependency and no C. The library and `prism_web` link nothing; only `prism_c` needs libc.
   Enix and trk-gui fetch prism by URL, where a sibling checkout does not exist, and Enix roots its own module at
-  `run_app.zig` with `prism` as its only import. A lazy path dependency whose directory is missing is not an error
-  until it is asked for, but one whose path leaves the package fails every URL fetch of the package, lazy or not
-  (measured, 0.17.1: "dependency path outside project").
+  `run_app.zig` with `prism` as its only import; its freestanding build resolves no wgz. The one dependency is the
+  lazy URL one on wgz (item 2). A path dependency that leaves the package fails every URL fetch of the package, lazy
+  or not (measured, 0.17.1: "dependency path outside project"), which is why wgz is a URL and not `../wgz`.
 
 **Chosen shape: a platform-free, stepped `DesktopApp` that owns the session and every decision, behind a
 narrow `Shell`; the shell is wgz's window, input queue and frame loop, with the session on the thread that
@@ -60,10 +60,13 @@ called `runApp`.**
    when none is; a named sink is always render-to-buffer, so tests and the PPM dump are unchanged. The Win32
    arm does not share it: `.native` stays OS widgets. The build option is `-Ddesktop=wgz` (default none):
    `backends/desktop_wgz.zig` is compiled, and `prism_app` imports it, only then, behind the comptime gate
-   `prism_win32` already has. wgz is reached through `deps/wgz`, a shim package outside `.paths` whose only
-   job is the path dependency on the sibling `../wgz`; prism depends on the shim lazily and asks for it only
-   under the option, so no existing module gains a dependency, a build without the sibling checkout is
-   unchanged, and a fetched prism has no path that leaves it. `run_app.zig` reads the option on a hosted OS
+   `prism_win32` already has. wgz is a lazy URL dependency pinned in `build.zig.zon` (commit and hash); prism asks for it only
+   under the option, and, as `input_only` (wgz publishes `wgz_input` alone and fetches no GPU package), for a
+   Windows target, where the win32 backend imports `wgz_input`. A Linux, wasm or freestanding build resolves no
+   wgz, so no existing module gains a dependency and a fetched prism has no path that leaves it. Each
+   configuration takes `wgz` and `wgz_input` from one wgz instance (two would put wgz's input.zig in two
+   modules). `zig build --fork=../wgz ...` substitutes a live checkout for the pin (Zig 0.17); the gate passes
+   it to every build that resolves wgz when `../wgz` exists. `run_app.zig` reads the option on a hosted OS
    only, so a module rooted there with `prism` alone (Enix's) still compiles. `prism_tree_run`
    reaches the window through the same mode when `libprism_c` is built with the option.
 
@@ -243,7 +246,7 @@ platform or setting here with no prism change beyond the build's target check.
 - *The adapter, at comptime and in a host test.* Every prism `Key` has a wgz key of the same name
   (a key wgz lacked would have to be named; none is); a wgz key prism lacks maps to nothing. One test per adapter
   function (key, mods, key event, the first-contact filter, a button change as a move, the wheel, metrics),
-  run by `zig build test -Ddesktop=wgz` and by a gate leg that skips when `../wgz` does not exist.
+  run by `zig build test -Ddesktop=wgz` and by a gate leg that skips when `../wgz` does not exist (the leg builds against it with `--fork`).
 - *The shell, on Windows from WSL* (`zig build desktop-verify -Ddesktop=wgz`: a cross-built test exe,
   `backends/desktop_verify.zig`, run through interop, as `build-win32-verify` and wgz's `test-windows` are; the
   option is what makes the build resolve wgz, so the step fails with a message without it; not a gate leg, it needs

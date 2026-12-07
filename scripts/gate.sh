@@ -2,7 +2,7 @@
 # gate.sh -- prism's gate: the host unit tests (cabi-check included), the x86_64-windows-gnu cross-build, the
 # wasm32-freestanding library check (the type-returning generics instantiated), the browser host build (web_demo for both wasm
 # targets + one web_bench variant + the prism_web compile-fail probes), the browser host's page half (the Node harness over both built wasm tags; needs `node`), the desktop host's wgz adapters
-# (`zig build test -Ddesktop=wgz`, its x86_64-windows-gnu cross-build, and on Linux the shell run headless under Xvfb; SKIP when ../wgz does not exist), prism fetched by URL and built as its consumers do,
+# (`zig build test -Ddesktop=wgz`, its x86_64-windows-gnu cross-build, and on Linux the shell run headless under Xvfb; SKIP when ../wgz does not exist, which the leg passes as --fork=../wgz so it tests the live checkout), prism fetched by URL and built as its consumers do,
 # the headless examples run (a leg of their own), the C# xunit suite (SKIP without dotnet), the doc citation check and a zig fmt --check
 # over the formatted tree, each leg a PASS/FAIL line; exit 0 only when every leg passes. The package leg also compiles Enix's
 # freestanding entry (run_app.zig's runRoot/runApp for x86-freestanding), and the cross leg also the win32-verify test binary
@@ -16,6 +16,10 @@ LOGDIR=$(mktemp -d "$ROOT/.zig-cache/gate.XXXXXX" 2>/dev/null || { mkdir -p "$RO
 trap 'rm -rf "$LOGDIR"' EXIT
 fail=0
 pass=0
+# Every build that resolves wgz (the Windows cross-build takes `wgz_input`; the desktop leg takes all of wgz) runs against the
+# live ../wgz checkout when it exists, not the build.zig.zon pin (`zig build --fork`, Zig 0.17); unquoted so it vanishes when empty.
+FORK=
+[ -d "$ROOT/../wgz" ] && FORK="--fork=$ROOT/../wgz"
 
 "$ZIG" build test -Dtest-rerun --summary all >"$LOGDIR/host.log" 2>&1
 rc=$?
@@ -36,7 +40,7 @@ fi
 
 # The default install set, plus what that set leaves out and nothing else compiles: build-win32-verify (win32.zig's own
 # test blocks, as a Windows test binary), win32-drive and conpty-run (the Windows tools). Compiled, not run: they need Windows.
-"$ZIG" build install build-win32-verify win32-drive conpty-run -Dtarget=x86_64-windows-gnu -p "$LOGDIR/win" >"$LOGDIR/cross.log" 2>&1
+"$ZIG" build $FORK install build-win32-verify win32-drive conpty-run -Dtarget=x86_64-windows-gnu -p "$LOGDIR/win" >"$LOGDIR/cross.log" 2>&1
 rc=$?
 if [ "$rc" -eq 0 ]; then
     echo "PASS gate cross: x86_64-windows-gnu cross-build clean (the install set, win32-verify's test binary, win32-drive, conpty-run)"
@@ -108,18 +112,19 @@ else
 fi
 
 # The desktop host's wgz adapters (desktop_wgz.zig, desktop-host.md) build only under -Ddesktop=wgz, which needs
-# the sibling ../wgz checkout (the path the lazy deps/wgz shim names, resolved from this checkout). No
-# checkout is not a failure: the leg SKIPs and the default build is unaffected.
+# the live ../wgz checkout beside this one, which `--fork` substitutes for the URL dependency (a build.zig.zon pin is what
+# consumers get; the gate tests the checkout the owner develops). No checkout is not a failure: the leg SKIPs and the default
+# build is unaffected.
 if [ -d "$ROOT/../wgz" ]; then
-    "$ZIG" build test -Ddesktop=wgz -Dtest-rerun --summary all >"$LOGDIR/desktop.log" 2>&1
+    "$ZIG" build $FORK test -Ddesktop=wgz -Dtest-rerun --summary all >"$LOGDIR/desktop.log" 2>&1
     rc=$?
     count=$(grep -Eo '[0-9]+/[0-9]+ tests passed' "$LOGDIR/desktop.log" | tail -n 1)
     passed=${count%%/*}
     total=$(echo "$count" | sed -E 's|[0-9]+/([0-9]+) .*|\1|')
     # The same option cross-built for Windows: the shell, the entry and desktop-verify's exe compile where the window is
     # (not run: they need a desktop).
-    "$ZIG" build -Dtarget=x86_64-windows-gnu -Ddesktop=wgz -p "$LOGDIR/desktop-win" >"$LOGDIR/desktop-cross.log" 2>&1 &&
-        "$ZIG" build desktop-verify-build -Ddesktop=wgz -p "$LOGDIR/desktop-win" >>"$LOGDIR/desktop-cross.log" 2>&1
+    "$ZIG" build $FORK -Dtarget=x86_64-windows-gnu -Ddesktop=wgz -p "$LOGDIR/desktop-win" >"$LOGDIR/desktop-cross.log" 2>&1 &&
+        "$ZIG" build $FORK desktop-verify-build -Ddesktop=wgz -p "$LOGDIR/desktop-win" >>"$LOGDIR/desktop-cross.log" 2>&1
     xrc=$?
     # The Linux shell, run: desktop-verify-x11 starts an Xvfb of its own, points Vulkan at lavapipe unless the caller named a
     # driver, drives the window with XTEST and reads it back with GetImage (desktop-host.md). It needs a Linux host, Xvfb
@@ -140,7 +145,7 @@ if [ -d "$ROOT/../wgz" ]; then
     elif [ -z "${VK_ICD_FILENAMES:-}${VK_DRIVER_FILES:-}" ] && ! has_lvp_icd; then
         echo "SKIP gate desktop-x11: no Vulkan driver (no lavapipe lvp_icd*.json in /usr/share/vulkan/icd.d or /etc/vulkan/icd.d, no VK_ICD_FILENAMES or VK_DRIVER_FILES; zig build desktop-verify-x11 -Ddesktop=wgz not run)"
     else
-        "$ZIG" build desktop-verify-x11 -Ddesktop=wgz >"$LOGDIR/desktop-x11.log" 2>&1
+        "$ZIG" build $FORK desktop-verify-x11 -Ddesktop=wgz >"$LOGDIR/desktop-x11.log" 2>&1
         vrc=$?
         if [ "$vrc" -eq 0 ] && grep -q 'desktop-verify: PASS' "$LOGDIR/desktop-x11.log"; then
             echo "PASS gate desktop-x11: the wgz shell under Xvfb (XTEST in, GetImage out): $(grep 'desktop-verify: PASS' "$LOGDIR/desktop-x11.log" | tail -n 1 | sed 's/^desktop-verify: //')"
@@ -149,13 +154,13 @@ if [ -d "$ROOT/../wgz" ]; then
         fi
     fi
     # wgpu-native stays an opt-in (desktop-host.md item 11): compiled and tested here so it cannot rot; no second Xvfb run.
-    "$ZIG" build test -Ddesktop=wgz -Dgpu-impl=wgpu_native -Dtest-rerun --summary all >"$LOGDIR/desktop-wn.log" 2>&1
+    "$ZIG" build $FORK test -Ddesktop=wgz -Dgpu-impl=wgpu_native -Dtest-rerun --summary all >"$LOGDIR/desktop-wn.log" 2>&1
     nrc=$?
     ncount=$(grep -Eo '[0-9]+/[0-9]+ tests passed' "$LOGDIR/desktop-wn.log" | tail -n 1)
     npassed=${ncount%%/*}
     ntotal=$(echo "$ncount" | sed -E 's|[0-9]+/([0-9]+) .*|\1|')
-    "$ZIG" build -Dtarget=x86_64-windows-gnu -Ddesktop=wgz -Dgpu-impl=wgpu_native -p "$LOGDIR/desktop-win-wn" >"$LOGDIR/desktop-cross-wn.log" 2>&1 &&
-        "$ZIG" build desktop-verify-build -Ddesktop=wgz -Dgpu-impl=wgpu_native -p "$LOGDIR/desktop-win-wn" >>"$LOGDIR/desktop-cross-wn.log" 2>&1
+    "$ZIG" build $FORK -Dtarget=x86_64-windows-gnu -Ddesktop=wgz -Dgpu-impl=wgpu_native -p "$LOGDIR/desktop-win-wn" >"$LOGDIR/desktop-cross-wn.log" 2>&1 &&
+        "$ZIG" build $FORK desktop-verify-build -Ddesktop=wgz -Dgpu-impl=wgpu_native -p "$LOGDIR/desktop-win-wn" >>"$LOGDIR/desktop-cross-wn.log" 2>&1
     nxrc=$?
     if [ "$nrc" -ne 0 ] || [ "$nxrc" -ne 0 ] || [ -z "$ncount" ] || [ "$npassed" != "$ntotal" ]; then
         echo "gate desktop wgpu_native: test exit $nrc, count ${ncount:-none}, windows cross-build exit $nxrc"

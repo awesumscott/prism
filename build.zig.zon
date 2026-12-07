@@ -4,10 +4,13 @@
     .fingerprint = 0x8ed1b8ba72663d29,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
-        // Asked for only under -Ddesktop=wgz (docs/desktop-host.md item 2). It is the in-tree shim that names the sibling
-        // ../wgz checkout: a path here that left this package would fail every URL fetch of prism, lazy or not, and
-        // `deps/` is outside `.paths`, so a fetched prism has no such directory and never resolves it.
-        .wgz_shim = .{ .path = "deps/wgz", .lazy = true },
+        // Lazy: fetched only by a build that names it (-Ddesktop=wgz, or a Windows target for `wgz_input` via `input_only`),
+        // never by a Linux, wasm or freestanding build. `zig build --fork=../wgz` builds against a live checkout instead.
+        .wgz = .{
+            .url = "git+https://github.com/awesumscott/wgz.git#8f690204548a85fe741d322cf99e60debbe1f666",
+            .hash = "wgz-0.0.0-R_ogJXW-aQAw3V4pbCO6e_24cil52BG27ekJCQHBjSXa",
+            .lazy = true,
+        },
     },
     .paths = .{
         "build.zig",

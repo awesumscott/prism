@@ -13,7 +13,7 @@ in `TODO.md`. A standalone library; Enix consumes it as a `build.zig.zon` depend
 automation-tree foundation of its display server. Its gate is `scripts/gate.sh` (host tests, the
 x86_64-windows-gnu cross-build with the win32-verify test binary and the Windows tools, the wasm32 library check, the browser host build and its Node harness, the headless examples run,
 the C# xunit suite when `dotnet` is found, the
-desktop host (the wgz adapters and shell, the Windows cross-build with it, and on Linux the shell run under Xvfb) when `../wgz` exists, prism fetched by URL and built as Enix and trk-gui consume it (Enix's freestanding entry compiled), the doc
+desktop host (the wgz adapters and shell, the Windows cross-build with it, and on Linux the shell run under Xvfb) when `../wgz` exists (passed as `--fork=../wgz`, so the gate tests the live checkout rather than the pin), prism fetched by URL and built as Enix and trk-gui consume it (Enix's freestanding entry compiled), the doc
 cites, `zig fmt`).
 
 ## Source layout
@@ -87,7 +87,7 @@ for `wasm32-freestanding` (`zig build check-wasm32`). `zig build -Dtarget=wasm32
 (future) or the VGA text-mode core (`render/vga_text.zig`, host-tested).
 
 *Desktop window.* `.window` on a hosted OS is a real pixel window when the build asks for it: `zig build -Ddesktop=wgz`
-(Windows, and Linux on X11; needs the sibling `../wgz` checkout, which a build without the option never resolves; `-Dgpu-impl` is `port` (wgz's Zig webgpu.h, Vulkan-only) unless `-Dgpu-impl=wgpu_native` is named, for machines with no Vulkan driver; on Linux the window needs `DISPLAY`, `libxcb.so.1` and a Vulkan driver, and no `DISPLAY` is `error.NoWindowSystem`, `PRISM_ERR_UNSUPPORTED` in the C ABI). `runApp` and `prism_tree_run` then open the window for `Mode.window` when `Options.window_sink` is null (the
+(Windows, and Linux on X11; fetches wgz, pinned by URL in `build.zig.zon`, which a build without the option never does except `input_only` for a Windows target; `zig build --fork=../wgz -Ddesktop=wgz ...` builds against a live wgz checkout instead; `-Dgpu-impl` is `port` (wgz's Zig webgpu.h, Vulkan-only) unless `-Dgpu-impl=wgpu_native` is named, for machines with no Vulkan driver; on Linux the window needs `DISPLAY`, `libxcb.so.1` and a Vulkan driver, and no `DISPLAY` is `error.NoWindowSystem`, `PRISM_ERR_UNSUPPORTED` in the C ABI). `runApp` and `prism_tree_run` then open the window for `Mode.window` when `Options.window_sink` is null (the
 default), on the thread that called them, with every callback on that thread. A named sink (`.summary`, `.ppm`, `.pixel`) is
 still render-to-buffer, and a build without the option prints the summary as before (`prism_tree_run` answers
 `PRISM_ERR_UNSUPPORTED`). Try it: `zig build run-web_demo -Ddesktop=wgz -- --mode window` (`runapp_demo` takes `--ppm` for the PPM sink, which opens no window); `sh scripts/desktop-drive.sh` drives it
