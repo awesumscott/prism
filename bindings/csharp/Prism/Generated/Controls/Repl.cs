@@ -144,6 +144,11 @@ public sealed class Repl : Control, IEval, ICandidates, IComplete
         get => _candidates;
         set
         {
+            if (value is null)
+            {
+                UnwireCandidates();
+                return;
+            }
             EnsureCandidatesRegistered();
             _candidates = value;
         }
@@ -159,10 +164,26 @@ public sealed class Repl : Control, IEval, ICandidates, IComplete
         Tree.CheckThread();
         PrismException.ThrowIfError(NativeMethods.prism_repl_on_candidates(Handle, Trampolines.CandidatesFn));
         _candidatesRegistered = true;
+        // Re-wiring after a null keeps the popup the first registration adopted: the native side reuses
+        // its one Repl-owned popup, and a second wrapper over the same handle must not exist.
+        if (_popup is not null) return;
         // "adopts prism_repl_popup's handle on first set" (c-abi.md §9b) — before anything else can
         // surface this native handle and get a SEPARATE managed wrapper for the same popup.
         var popupHandle = PrismTree.CheckHandle(Tree, NativeMethods.prism_repl_popup(Handle), nameof(NativeMethods.prism_repl_popup));
         _popup = CompletionPopup.AdoptReplOwned(Tree, popupHandle);
+    }
+
+    /// <summary>Unwires the popup seam natively (Tab is no longer consumed, so <see cref="OnComplete"/>
+    /// fires again) and keeps <see cref="Popup"/>: the native popup is reused if the seam is wired again.</summary>
+    private unsafe void UnwireCandidates()
+    {
+        Tree.CheckThread();
+        if (_candidatesRegistered)
+        {
+            PrismException.ThrowIfError(NativeMethods.prism_repl_on_candidates(Handle, null));
+            _candidatesRegistered = false;
+        }
+        _candidates = null;
     }
 
     IEnumerable<string>? ICandidates.RaiseCandidates(string prefix) => _candidates?.Invoke(prefix);

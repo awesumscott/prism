@@ -1352,6 +1352,17 @@ fn emitNativeMethodsDecl(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpe
     }
 }
 
+/// PRISM_ABI_MINOR as the header preamble defines it (`#define PRISM_ABI_MINOR <n>u`), so the C#
+/// binding's required-minor constant comes from the same line the header ships.
+fn headerAbiMinor() ![]const u8 {
+    const pre = @embedFile("frozen/header_preamble.h.txt");
+    const key = "#define PRISM_ABI_MINOR ";
+    const at = std.mem.find(u8, pre, key) orelse return error.NoAbiMinorDefine;
+    var p = at + key.len;
+    while (p < pre.len and std.ascii.isDigit(pre[p])) p += 1;
+    return pre[at + key.len .. p];
+}
+
 pub fn writeNativeMethodsGenerated(alloc: std.mem.Allocator) ![]u8 {
     var buf = Buf.empty;
     defer buf.deinit(alloc);
@@ -1366,8 +1377,12 @@ pub fn writeNativeMethodsGenerated(alloc: std.mem.Allocator) ![]u8 {
         \\/// run. Do not hand-edit; edit spec.zig and regenerate.</summary>
         \\internal static unsafe partial class NativeMethods
         \\{
+        \\    /// <summary>prism_c.h's PRISM_ABI_MINOR — the minor this binding's declarations were generated
+        \\    /// against. A native library reporting a lower minor lacks exports this file binds, so
+        \\    /// EnsureLoaded rejects it (c-abi.md §10a).</summary>
         \\
     );
+    try w(alloc, &buf, "    public const uint AbiMinor = {s}u;\n\n", .{try headerAbiMinor()});
     inline for (specs) |s| try emitNativeMethodsDecl(alloc, &buf, s);
     try raw(alloc, &buf, "}\n\n");
     {
@@ -1801,33 +1816,32 @@ fn emitCsCtorAndCreate(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec,
     try raw(alloc, buf, "    }\n\n");
 }
 
+/// The native call of a setter, as C# statements at `indent`. A control with a callback can fire it from
+/// inside the setter (Slider.Value = 7 -> on_change), where an exception the handler threw is parked on
+/// the tree; the setter rethrows it BEFORE the status check, same as Checkbox.Checked (c-abi.md §4), or
+/// the NEXT unrelated call would surface it.
+fn emitCsSetterCall(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, indent: []const u8, call: []const u8) !void {
+    if (s.callbacks.len > 0) {
+        try w(alloc, buf, "{s}int status = {s};\n{s}Tree.RethrowIfParked();\n{s}PrismException.ThrowIfError(status);\n", .{ indent, call, indent, indent });
+    } else {
+        try w(alloc, buf, "{s}PrismException.ThrowIfError({s});\n", .{ indent, call });
+    }
+}
+
 fn emitCsSetter(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, st: spec.Setter) !void {
     const pascal = try csPascalFromSnake(alloc, st.suffix);
     switch (st.kind) {
         .child_opt => {
             const camel = try csCamelFromSnake(alloc, st.suffix);
-            try w(alloc, buf,
-                \\    public void Set{s}(Control? {s})
-                \\    {{
-                \\        Tree.CheckThread();
-                \\        PrismException.ThrowIfError(NativeMethods.prism_{s}_set_{s}(Handle, {s}?.Handle ?? 0));
-                \\    }}
-                \\
-                \\
-            , .{ pascal, camel, s.name, st.suffix, camel });
+            try w(alloc, buf, "    public void Set{s}(Control? {s})\n    {{\n        Tree.CheckThread();\n", .{ pascal, camel });
+            try emitCsSetterCall(alloc, buf, s, "        ", try alloc.print("NativeMethods.prism_{s}_set_{s}(Handle, {s}?.Handle ?? 0)", .{ s.name, st.suffix, camel }));
+            try raw(alloc, buf, "    }\n\n");
         },
-        .flag => try w(alloc, buf,
-            \\    public bool {s}
-            \\    {{
-            \\        set
-            \\        {{
-            \\            Tree.CheckThread();
-            \\            PrismException.ThrowIfError(NativeMethods.prism_{s}_set_{s}(Handle, value ? (byte)1 : (byte)0));
-            \\        }}
-            \\    }}
-            \\
-            \\
-        , .{ pascal, s.name, st.suffix }),
+        .flag => {
+            try w(alloc, buf, "    public bool {s}\n    {{\n        set\n        {{\n            Tree.CheckThread();\n", .{pascal});
+            try emitCsSetterCall(alloc, buf, s, "            ", try alloc.print("NativeMethods.prism_{s}_set_{s}(Handle, value ? (byte)1 : (byte)0)", .{ s.name, st.suffix }));
+            try raw(alloc, buf, "        }\n    }\n\n");
+        },
         .f32, .u32_as_usize, .color => {
             const ty: []const u8 = switch (st.kind) {
                 .f32 => "float",
@@ -1835,18 +1849,9 @@ fn emitCsSetter(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, st: sp
                 .color => "byte",
                 .child_opt, .flag => unreachable,
             };
-            try w(alloc, buf,
-                \\    public {s} {s}
-                \\    {{
-                \\        set
-                \\        {{
-                \\            Tree.CheckThread();
-                \\            PrismException.ThrowIfError(NativeMethods.prism_{s}_set_{s}(Handle, value));
-                \\        }}
-                \\    }}
-                \\
-                \\
-            , .{ ty, pascal, s.name, st.suffix });
+            try w(alloc, buf, "    public {s} {s}\n    {{\n        set\n        {{\n            Tree.CheckThread();\n", .{ ty, pascal });
+            try emitCsSetterCall(alloc, buf, s, "            ", try alloc.print("NativeMethods.prism_{s}_set_{s}(Handle, value)", .{ s.name, st.suffix }));
+            try raw(alloc, buf, "        }\n    }\n\n");
         },
     }
 }

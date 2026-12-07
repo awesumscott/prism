@@ -66,7 +66,7 @@ public class DescriptorArrayControlsTests
         var combo = new ComboBox(tree, "Empty", Array.Empty<string>());
         tree.Root = combo;
         tree.Layout(20, 1);
-        Assert.NotNull(tree.Text()); // must not throw / crash reading items[selectedIndex()]
+        Assert.Contains("▼", tree.Text()); // painted its drop arrow without crashing on items[selectedIndex()]
     }
 
     [Fact]

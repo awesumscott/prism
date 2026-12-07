@@ -43,7 +43,12 @@ public sealed class Button : Control
         if (_registered) return;
         Tree.CheckThread();
         int slot = RegisterActionSlot(c => _clicked?.Invoke((Button)c));
-        PrismException.ThrowIfError(NativeMethods.prism_button_on_click(Handle, Trampolines.ActionFnFor(slot)));
+        int status = NativeMethods.prism_button_on_click(Handle, Trampolines.ActionFnFor(slot));
+        if (status < 0)
+        {
+            ReleaseActionSlot(slot); // the native call refused (e.g. PRISM_ERR_FULL): don't keep the slot for a callback never wired
+            PrismException.ThrowIfError(status);
+        }
         _registered = true;
     }
 }

@@ -46,7 +46,9 @@ public sealed class TextInput : Control, IStrChanged, IStrSubmit
             var bytes = Encoding.UTF8.GetBytes(value);
             fixed (byte* p = bytes)
             {
-                PrismException.ThrowIfError(NativeMethods.prism_textinput_set_text(Handle, p, (nuint)bytes.Length));
+                int status = NativeMethods.prism_textinput_set_text(Handle, p, (nuint)bytes.Length);
+                Tree.RethrowIfParked(); // setting text can fire Changed: rethrow a parked exception before the status
+                PrismException.ThrowIfError(status);
             }
         }
     }

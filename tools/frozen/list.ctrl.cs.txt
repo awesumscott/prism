@@ -53,7 +53,9 @@ public sealed class List : Control, IIndexInvoked
     public void SetSelected(uint? index, bool confirm = false)
     {
         Tree.CheckThread();
-        PrismException.ThrowIfError(NativeMethods.prism_list_set_selected(Handle, (byte)(index.HasValue ? 1 : 0), index ?? 0, (byte)(confirm ? 1 : 0)));
+        int status = NativeMethods.prism_list_set_selected(Handle, (byte)(index.HasValue ? 1 : 0), index ?? 0, (byte)(confirm ? 1 : 0));
+        Tree.RethrowIfParked(); // `confirm` fires Confirmed inside the call: rethrow a parked exception before the status
+        PrismException.ThrowIfError(status);
     }
 
     /// <summary>Named `BindSelected`, not bare `Bind` (N5, 01M1TAHM6C), matching the mechanical

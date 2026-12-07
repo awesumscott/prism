@@ -151,7 +151,12 @@ split `prism_tree_row_text` already uses, not a new convention.
 
 **Managed exceptions never cross.** The C# `[UnmanagedCallersOnly]` trampolines catch everything,
 park the exception on the owning tree, and the managed `Run`/`SendKey`/`Invoke` call that re-entered
-native code rethrows it on return. An exception escaping an unmanaged callback aborts the process.
+native code rethrows it on return. That includes a PROPERTY SETTER whose native call can fire a callback
+(`Slider.Value = 7` runs `on_change` inside the call): the generator emits `status = …;
+Tree.RethrowIfParked(); ThrowIfError(status)` for every setter of a control with a callback, and the frozen
+templates (`Checkbox.Checked`, `TextInput.Text`, `TextArea.Text`, `List.SetSelected`) do the same, so the
+handler's exception surfaces from the assignment and not from the next unrelated call. An exception
+escaping an unmanaged callback aborts the process.
 
 ### 4a. A variable-count string result crosses through a sink
 
@@ -884,7 +889,10 @@ grammar `streamWellFormed` enforces around it.
 `PrismRunOptions` opens with `struct_size`, so a field can be added without an ABI break (the library
 rejects an unknown size) — the treatment every descriptor struct a caller CONFIGURES with gets, which is
 why §9d's `PrismPixelOptions` opens the same way rather than crossing as a bare struct. `prism_abi_version` packs major/minor so an additive release is expressible
-and the C# side gates on major, probing optional symbols for a newer minor. `prism_tree_request_quit`
+and the C# side gates on both: the major must equal `NativeMethods.AbiMajor`, and the native minor must be at
+least `NativeMethods.AbiMinor`, which `gen-cabi` emits into `NativeMethods.Generated.cs` from the header's
+`PRISM_ABI_MINOR` (the generated declarations bind exports a lower minor lacks, so a mismatch is a
+`PrismAbiException` at load, not an `EntryPointNotFoundException` at first use). `prism_tree_request_quit`
 lets a program's own "Exit" end `run` — the terminal loop checks a flag each pass, native closes the
 window — because a loop that only a keystroke can end is not a loop an application controls.
 

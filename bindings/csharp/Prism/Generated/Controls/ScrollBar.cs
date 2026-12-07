@@ -27,7 +27,9 @@ public sealed class ScrollBar : Control, IFloatChanged
         set
         {
             Tree.CheckThread();
-            PrismException.ThrowIfError(NativeMethods.prism_scrollbar_set_value(Handle, value));
+            int status = NativeMethods.prism_scrollbar_set_value(Handle, value);
+            Tree.RethrowIfParked();
+            PrismException.ThrowIfError(status);
         }
     }
 

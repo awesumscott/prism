@@ -106,19 +106,8 @@ public sealed class TreeView : Control, IRowContext
     /// request is not taken and the platform keeps its default.</summary>
     public event Action<TreeView, int?, ushort, ushort>? Context
     {
-        add
-        {
-            Tree.CheckThread();
-            var first = _context is null;
-            _context += value;
-            if (first) SetContextHook(true);
-        }
-        remove
-        {
-            Tree.CheckThread();
-            _context -= value;
-            if (_context is null) SetContextHook(false);
-        }
+        add => AddContextHandler(ref _context, value, SetContextHook);
+        remove => RemoveContextHandler(ref _context, value, SetContextHook);
     }
 
     private unsafe void SetContextHook(bool on) =>

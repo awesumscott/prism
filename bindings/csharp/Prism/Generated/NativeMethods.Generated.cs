@@ -8,6 +8,11 @@ namespace Prism.Native;
 /// run. Do not hand-edit; edit spec.zig and regenerate.</summary>
 internal static unsafe partial class NativeMethods
 {
+    /// <summary>prism_c.h's PRISM_ABI_MINOR — the minor this binding's declarations were generated
+    /// against. A native library reporting a lower minor lacks exports this file binds, so
+    /// EnsureLoaded rejects it (c-abi.md §10a).</summary>
+    public const uint AbiMinor = 0u;
+
     [LibraryImport(LibraryName)]
     public static partial nint prism_textblock_new(nint t, byte* ptr, nuint len);
 

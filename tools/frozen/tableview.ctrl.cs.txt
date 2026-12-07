@@ -49,6 +49,11 @@ public sealed class TableView : Control, ICellInvoked, IRowContext
             var cellLens = new nuint[rows.Length * columns.Length];
             for (int r = 0; r < rows.Length; r++)
             {
+                if (rows[r] is null) throw new ArgumentNullException(nameof(rows), $"row {r} is null");
+                if (rows[r].Length > columns.Length)
+                {
+                    throw new ArgumentException($"row {r} has {rows[r].Length} cells but the table has {columns.Length} columns", nameof(rows));
+                }
                 for (int c = 0; c < columns.Length; c++)
                 {
                     var text = c < rows[r].Length ? rows[r][c] : string.Empty;
@@ -109,19 +114,8 @@ public sealed class TableView : Control, ICellInvoked, IRowContext
     /// request is not taken and the platform keeps its default.</summary>
     public event Action<TableView, int?, ushort, ushort>? Context
     {
-        add
-        {
-            Tree.CheckThread();
-            var first = _context is null;
-            _context += value;
-            if (first) SetContextHook(true);
-        }
-        remove
-        {
-            Tree.CheckThread();
-            _context -= value;
-            if (_context is null) SetContextHook(false);
-        }
+        add => AddContextHandler(ref _context, value, SetContextHook);
+        remove => RemoveContextHandler(ref _context, value, SetContextHook);
     }
 
     private unsafe void SetContextHook(bool on) =>

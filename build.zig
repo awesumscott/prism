@@ -522,6 +522,7 @@ pub fn build(b: *std.Build) !void {
     }
     cabi_test_mod.addAnonymousImport("prism_c_h", .{ .root_source_file = b.path("include/prism_c.h") });
     cabi_test_mod.addAnonymousImport("native_methods_cs", .{ .root_source_file = b.path("bindings/csharp/Prism/Native/NativeMethods.cs") });
+    cabi_test_mod.addAnonymousImport("native_methods_generated_cs", .{ .root_source_file = b.path("bindings/csharp/Prism/Generated/NativeMethods.Generated.cs") });
     const cabi_unit = b.addTest(.{ .root_module = cabi_test_mod, .filters = test_filters });
     test_step.dependOn(testRun(b, cabi_unit, test_rerun));
 

@@ -63,7 +63,7 @@ public class GeneratedControlsTests
         // pass is exactly the "construct every generated wrapper" coverage this test exists for.
         tree.Layout(200, 400);
         tree.Frame();
-        Assert.NotNull(tree.Text());
+        Assert.Contains("[AB]", tree.Text()); // the first child (Avatar) really painted, not just "did not throw"
     }
 
     [Fact]
@@ -400,6 +400,8 @@ public class GeneratedControlsTests
         var beta = new RadioButton(tree, "Beta", 1, group);
         uint? last = null;
         beta.Changed += (_, v) => last = v;
+        uint? alphaLast = null;
+        alpha.Changed += (_, v) => alphaLast = v;
 
         tree.Root = new StackPanel(tree, Orientation.Vertical, alpha, beta);
         tree.Layout(30, 2);
@@ -418,6 +420,7 @@ public class GeneratedControlsTests
 
         tree.SetFocus(alpha);
         tree.SendKey(' '); // alpha becomes selected via ITS OWN select() -- fires alpha's on_change, not beta's
+        Assert.Equal(0u, alphaLast);
         Assert.Null(last);
     }
 

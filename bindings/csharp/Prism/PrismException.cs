@@ -63,10 +63,12 @@ public sealed class PrismAbiException : Exception
     public uint ActualMajor { get; }
     public uint ActualMinor { get; }
     public uint ExpectedMajor { get; }
+    public uint ExpectedMinor { get; }
 
-    public PrismAbiException(uint actualMajor, uint actualMinor, uint expectedMajor)
-        : base($"prism_c ABI major-version mismatch: native library reports {actualMajor}.{actualMinor}, this binding expects major {expectedMajor}")
+    public PrismAbiException(uint actualMajor, uint actualMinor, uint expectedMajor, uint expectedMinor = 0)
+        : base($"prism_c ABI mismatch: native library reports {actualMajor}.{actualMinor}, this binding expects major {expectedMajor} and minor at least {expectedMinor}")
     {
+        ExpectedMinor = expectedMinor;
         ActualMajor = actualMajor;
         ActualMinor = actualMinor;
         ExpectedMajor = expectedMajor;

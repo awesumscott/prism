@@ -26,20 +26,19 @@ internal static unsafe partial class NativeMethods
     public const int MaxOverlays = 8;
 
     /// <summary>prism_c.h's PRISM_ABI_MAJOR — the major version this binding was written against.
-    /// prism_abi_version() packs (major &lt;&lt; 16) | minor; only major is gated (c-abi.md §10a).</summary>
+    /// prism_abi_version() packs (major &lt;&lt; 16) | minor; the major must match exactly and the native
+    /// minor must be at least the generated <c>AbiMinor</c> (c-abi.md §10a).</summary>
     public const uint AbiMajor = 5u;
 
-    private static uint _abiMinor;
+    private static uint _nativeAbiMinor;
 
-    /// <summary>The native library's reported minor version, read once at first use. This binding does
-    /// not currently probe any optional newer-minor symbol, so it is exposed for callers/diagnostics
-    /// only.</summary>
-    public static uint AbiMinor
+    /// <summary>The native library's reported minor version, read once at first use.</summary>
+    public static uint NativeAbiMinor
     {
         get
         {
             EnsureLoaded();
-            return _abiMinor;
+            return _nativeAbiMinor;
         }
     }
 
@@ -53,16 +52,20 @@ internal static unsafe partial class NativeMethods
         return true;
     });
 
-    /// <summary>Gates on the major of a packed prism_abi_version() value and records its minor.</summary>
-    internal static void CheckAbi(uint raw)
+    /// <summary>Gates a packed prism_abi_version() value: the major must equal <see cref="AbiMajor"/> and the
+    /// minor must be at least <see cref="AbiMinor"/> (the generated declarations bind exports a lower minor
+    /// lacks, and would fail later as an EntryPointNotFoundException). <paramref name="requiredMinor"/> is
+    /// a test seam; callers pass nothing.</summary>
+    internal static void CheckAbi(uint raw, uint requiredMinor = AbiMinor)
     {
         uint major = raw >> 16;
         uint minor = raw & 0xFFFFu;
-        _abiMinor = minor;
-        if (major != AbiMajor)
+        if (major != AbiMajor || minor < requiredMinor)
         {
-            throw new PrismAbiException(major, minor, AbiMajor);
+            throw new PrismAbiException(major, minor, AbiMajor, requiredMinor);
         }
+
+        _nativeAbiMinor = minor;
     }
 
     /// <summary>Loads the native library and checks its ABI major, once. Throws <see

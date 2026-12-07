@@ -3372,6 +3372,18 @@ test "cabi: the C# binding's NativeMethods.AbiMajor agrees with prism_abi_versio
     try testing.expectError(error.MissingConst, csAbiMajor("public const uint AbiMinor = 4u;"));
 }
 
+test "cabi: the generated C# NativeMethods.AbiMinor is the library's PRISM_ABI_MINOR (the minor gate's required value)" {
+    // EnsureLoaded rejects a native whose minor is below this constant, so a stale one would either let
+    // an older library through (missing exports fail late) or refuse the current one.
+    const src = @embedFile("native_methods_generated_cs");
+    const key = "public const uint AbiMinor = ";
+    const at = std.mem.find(u8, src, key) orelse return error.MissingConst;
+    var p = at + key.len;
+    const start = p;
+    while (p < src.len and std.ascii.isDigit(src[p])) p += 1;
+    try testing.expectEqual(cabi.PRISM_ABI_MINOR, try std.fmt.parseInt(u32, src[start..p], 10));
+}
+
 test "cabi: prism_abi_stamp is the marker the NuGet pack step reads out of the native binary" {
     // `PrismVerifyNatives` (bindings/csharp/Prism/Prism.csproj) searches the raw bytes of each native it
     // is about to package for "PRISM_ABI_STAMP=<major>.<minor>" and refuses to pack one whose numbers
