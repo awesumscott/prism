@@ -4907,7 +4907,7 @@ test "range and date constructors: an invalid range or date is NULL with PRISM_E
     try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
     try testing.expect(generated.prism_datepicker_new(t, 10000, 1, 1) == null);
     try testing.expect(generated.prism_datepicker_new(t, 2026, 2, 29) == null); // 2026 is no leap year
-    try testing.expect(generated.prism_datepicker_new(t, 2026, 6, 0) == null);
+    try testing.expect(generated.prism_datepicker_new(t, 2026, 2, 0) != null); // day 0: no selection
     try testing.expect(generated.prism_datepicker_new(t, 2024, 2, 29) != null);
 }
 

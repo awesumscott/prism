@@ -6,7 +6,7 @@
 //! gate the whole control's visibility (future overlay concern).
 //!
 //! `init(year, month, day)` is `error.InvalidDate` unless the date exists (proleptic Gregorian, year 1..9999,
-//! day 1..days in the month).
+//! day 0 (no selection) or 1..days in the month).
 //!
 //! Navigation: Left/Right/Up/Down keys delegate to the embedded Calendar. `[` / `]` advance
 //! month −1 / +1, rolling the year. The selected day is clamped to the new month's length.
@@ -71,9 +71,9 @@ pub const DatePicker = struct {
     }
 
     /// A picker on `year`/`month` with `day` selected. `error.InvalidDate` unless the month is 1..12, the
-    /// year 1..9999 (proleptic Gregorian) and the day 1..`daysInMonth(year, month)`.
+    /// year 1..9999 (proleptic Gregorian) and the day 0 (no selection) or 1..`daysInMonth(year, month)`.
     pub fn init(year: u16, month: u8, day: u8) DateError!DatePicker {
-        if (!validMonth(year, month) or day < 1 or day > daysInMonth(year, month)) return error.InvalidDate;
+        if (!validMonth(year, month) or day > daysInMonth(year, month)) return error.InvalidDate;
         var dp = DatePicker{
             .control = .{
                 .vtable = &vtable,
@@ -467,7 +467,7 @@ test "DatePicker: init refuses an impossible date" {
     try testing.expectError(error.InvalidDate, DatePicker.init(40000, 1, 1));
     try testing.expectError(error.InvalidDate, DatePicker.init(2026, 2, 29)); // not a leap year
     try testing.expectError(error.InvalidDate, DatePicker.init(2026, 4, 31));
-    try testing.expectError(error.InvalidDate, DatePicker.init(2026, 6, 0));
+    _ = try DatePicker.init(2026, 6, 0); // day 0 = no selection is supported
     _ = try DatePicker.init(2024, 2, 29);
 }
 
