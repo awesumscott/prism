@@ -15,7 +15,7 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Split out of 28-key-residue item 5 (2026-12-06) so the rest of 28 and everything after it need not wait for wgz.
 - [c] `01M970B91` (seq 38) Terminal hosts: one platform-free input pump, Windows console Shift-Tab and non-ASCII, ESC+UTF-8, EOF/error is quit, resize without double free, Enix arm honours Options, explicit RunError
   Stem: 13-terminal
-- [ ] `01M970B92` (seq 39) Assorted control fixes: Avatar/Spinner/Checkbox/Tag/Breadcrumb/ComboBox/ToolBar/StatusBar/MessageBox/menu mnemonics/WindowLeaf/TabControl/FrameClock/Accordion
+- [c] `01M970B92` (seq 39) Assorted control fixes: Avatar/Spinner/Checkbox/Tag/Breadcrumb/ComboBox/ToolBar/StatusBar/MessageBox/menu mnemonics/WindowLeaf/TabControl/FrameClock/Accordion
   Stem: 14b-misc-controls
 - [ ] `01M970B94` (seq 40) Desktop key mapping uses the layout's character; desktop_verify test hygiene; live_gallery/runapp_demo run on the real loops
   Stem: 13b-desktop-examples
