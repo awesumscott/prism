@@ -1084,3 +1084,6 @@
 {"op":"setState","id":"01M97822SRD8PF2TA7GR21NVZT","state":"open","ts":1796618595731}
 {"op":"appendBody","id":"01M97822SRD8PF2TA7GR21NVZT","text":"Blocked (2026-12-07, lane-29): the wgz remote is private (Gitea answers 401 to an unauthenticated git-upload-pack); zig fetch has no credentials, so no hash can be computed and URL-fetching consumers would fail the same way. Needs an owner decision: make wgz anonymously readable (public or a public mirror) or publish fetchable tarballs. Commit 7df56f6304a9bfb67f3770e7ce785b492adc9f75 is the pin. Note: outside a prism checkout the PATH zig wrapper runs 0.16; use ZIG_VERSION=0.17.1 for zig fetch from a scratch dir.","ts":1796618595775}
 {"op":"setState","id":"01M970B8AFQJGD9AA13410RF01","state":"leased","holder":"lane-16","ts":1796618595845}
+{"op":"setState","id":"01M970B8B8209GTNKF2B1PZMJ0","state":"done","ts":1796618927398}
+{"op":"appendBody","id":"01M970B8B8209GTNKF2B1PZMJ0","text":"Landed on review 2026-12-07 (180627c). ABI: rides major 5 (orchestrator: major 5 is this arc's unreleased bump, so its tightened statuses — out-of-range index, set_state bits, bevel_depth — are part of the same break; c-abi.md's major-5 notes should list them, check in 17a).","ts":1796618927451}
+{"op":"setState","id":"01M970B8C1Z5HENPW6SXK7RBFM","state":"leased","holder":"lane-03","ts":1796618931250}
