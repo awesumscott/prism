@@ -1,5 +1,5 @@
-/* ── TextArea (class B hand adapter, 01M1ST0DP) — TextAreaTyped(4096) ────────────────────────────── */
-#define PRISM_TEXTAREA_CAP 4096u  /* the text's capacity in bytes ('\n' included) */
+/* ── TextArea (class B hand adapter, 01M1ST0DP) — TextAreaTyped(PRISM_TEXTAREA_CAP) ──────────────── */
+@@define PRISM_TEXTAREA_CAP /* the text's capacity in bytes ('\n' included) */
 PrismControl* prism_textarea_new(PrismTree* t);
 int32_t       prism_textarea_set_text(PrismControl* c, const uint8_t* ptr, size_t len); /* PRISM_ERR_ARG if len > PRISM_TEXTAREA_CAP; no line limits */
 int32_t       prism_textarea_get_text(PrismControl* c, const uint8_t** out_ptr, size_t* out_len); /* '\n'-separated; borrowed, valid until the next mutation of this control */

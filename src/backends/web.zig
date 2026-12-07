@@ -145,8 +145,8 @@ export fn prism_web_pointer(kind: u32, x: i32, y: i32, button: u32, buttons: u32
     const a = instance() orelse return 0;
     const k = std.enums.fromInt(core.PointerKind, kind) orelse return 0;
     const b = std.enums.fromInt(prism.MouseButton, button) orelse return 0;
-    const held: prism.MouseButtons = @bitCast(@as(u8, @truncate(buttons & 0x07)));
-    return @bitCast(a.pointer(k, x, y, b, held, modsOf(mods)));
+    const held: prism.MouseButtons = @bitCast(@as(u8, @truncate(buttons & prism.MouseButtons.known_mask)));
+    return @bitCast(a.pointer(k, x, y, b, held, core.modsOf(mods)));
 }
 
 /// unit: 0 line, 1 pixel, 2 page. dx, dy: 120ths of a line or page, or surface pixels (positive = toward
@@ -155,17 +155,13 @@ export fn prism_web_pointer(kind: u32, x: i32, y: i32, button: u32, buttons: u32
 export fn prism_web_wheel(x: i32, y: i32, dx: i32, dy: i32, unit: u32, mods: u32) u32 {
     const a = instance() orelse return 0;
     const u = std.enums.fromInt(prism.WheelUnit, unit) orelse return 0;
-    return @bitCast(a.wheel(x, y, dx, dy, u, modsOf(mods)));
-}
-
-fn modsOf(bits: u32) prism.Mods {
-    return @bitCast(@as(u8, @truncate(bits & 0x0F)));
+    return @bitCast(a.wheel(x, y, dx, dy, u, core.modsOf(mods)));
 }
 
 /// action: 0 down, 1 repeat, 2 up; mods: bit 0 shift, 1 ctrl, 2 alt, 3 meta.
 export fn prism_web_key(key_ordinal: u32, action: u32, mods: u32) u32 {
     const a = instance() orelse return 0;
-    return @bitCast(a.key(key_ordinal, action, mods));
+    return @bitCast(a.key(key_ordinal, action, core.modsOf(mods)));
 }
 
 /// `wire` is `Keystroke.toWire`: a text scalar (bit 31 clear), or `0x80000000 | mods << 8 | key ordinal`.

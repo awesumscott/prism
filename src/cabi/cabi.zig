@@ -33,24 +33,29 @@ const std = @import("std");
 const prism = @import("prism");
 const prism_app = @import("prism_app");
 const generated = @import("generated.zig");
+const abi = @import("abi.zig");
 
-// ── status codes (prism_c.h) ───────────────────────────────────────────────────────────────────────
-pub const PRISM_OK: i32 = 0;
-pub const PRISM_ERR_NULL: i32 = -1;
-pub const PRISM_ERR_KIND: i32 = -2;
-pub const PRISM_ERR_OOM: i32 = -3;
-pub const PRISM_ERR_ARG: i32 = -4;
-pub const PRISM_ERR_FULL: i32 = -5;
-pub const PRISM_ERR_STATE: i32 = -6;
-pub const PRISM_ERR_UNSUPPORTED: i32 = -7;
-pub const PRISM_ERR_DENIED: i32 = -8;
-pub const PRISM_ERR_NOT_FOUND: i32 = -9;
-pub const PRISM_ERR_TOO_SMALL: i32 = -10;
-pub const PRISM_ERR_IO: i32 = -11;
+// ── status codes (prism_c.h; `abi.Status` is the one definition the header is generated from) ──────
+pub const PRISM_OK: i32 = @backingInt(abi.Status.ok);
+pub const PRISM_ERR_NULL: i32 = @backingInt(abi.Status.err_null);
+pub const PRISM_ERR_KIND: i32 = @backingInt(abi.Status.err_kind);
+pub const PRISM_ERR_OOM: i32 = @backingInt(abi.Status.err_oom);
+pub const PRISM_ERR_ARG: i32 = @backingInt(abi.Status.err_arg);
+pub const PRISM_ERR_FULL: i32 = @backingInt(abi.Status.err_full);
+pub const PRISM_ERR_STATE: i32 = @backingInt(abi.Status.err_state);
+pub const PRISM_ERR_UNSUPPORTED: i32 = @backingInt(abi.Status.err_unsupported);
+pub const PRISM_ERR_DENIED: i32 = @backingInt(abi.Status.err_denied);
+pub const PRISM_ERR_NOT_FOUND: i32 = @backingInt(abi.Status.err_not_found);
+pub const PRISM_ERR_TOO_SMALL: i32 = @backingInt(abi.Status.err_too_small);
+pub const PRISM_ERR_IO: i32 = @backingInt(abi.Status.err_io);
 
 pub const PRISM_ABI_MAJOR: u32 = 5; // 01M970B84: `key` in `prism_tree_key` and the three per-control `_key` exports is a
 // keystroke in wire form (c-abi.md §9j); the C0 and U+F0xx command codes are gone. The break is semantic: the
 // signatures stand, and an old caller's 0x0D is now `PRISM_ERR_ARG` and its 0xF002 is text. Minor resets to 0.
+// Also semantic in major 5 (01M970B8B), each answered something milder before: an out-of-range `prism_treeview_set_cursor`,
+// `prism_tableview_set_row_cursor` or `prism_tableview_click_header` is `PRISM_ERR_ARG`; `prism_control_set_state` with a bit
+// beyond DISABLED|CHECKED|SELECTED|HOVERED is `PRISM_ERR_ARG` (HOVERED is known, not settable); `PrismPixelOptions.bevel_depth`
+// above 1 is `PRISM_ERR_ARG`; a NULL pointer with a count is `PRISM_ERR_NULL` everywhere. (c-abi.md §9j lists them too.)
 // (previous: major 4, 01M28J533: `prism_tableview_new` gains a `buttons` parameter (the
 // control-column cell buttons, `PrismCellButtonDesc[]`, c-abi.md §4b). `Column.buttons` is consumed by
 // `TableView.init`'s own row build, so the cell buttons are CONSTRUCTION data -- there is no
@@ -149,19 +154,15 @@ pub const PRISM_ABI_MINOR: u32 = 1; // major 5, minor 1 (01M972P74), see above.
 /// than returning an owned pointer across the boundary (c-abi.md §2's "no allocation crosses the
 /// boundary" invariant). 4096 comfortably covers a REPL's single-line eval result; a longer one is
 /// truncated (the callback's own `out_cap` tells it the limit, same convention as `prism_tree_row_text`).
-pub const PRISM_EVAL_OUT_CAP: usize = 4096;
-pub const PRISM_MAX_ACTIONS: usize = 4;
+pub const PRISM_EVAL_OUT_CAP: usize = abi.EVAL_OUT_CAP;
+pub const PRISM_MAX_ACTIONS: usize = abi.MAX_ACTIONS;
 pub const PRISM_CAP_PUBLIC: u16 = 0;
 /// `prism_tree_semantic`'s in-band stream format version (byte 1 = `0x80 | this`; c-abi.md §10) — the
 /// library's own `SemanticWire.WIRE_VERSION`, stated in the header as `PRISM_SEM_WIRE_VERSION` and held
 /// equal to it by cabi_test.zig.
 pub const PRISM_SEM_WIRE_VERSION: u32 = prism.SemanticWire.WIRE_VERSION;
-pub const PRISM_SEM_FLAG_TRUNCATED: u8 = 0x01;
-pub const PRISM_SEM_FLAG_BAD_ID: u8 = 0x02;
-const PRISM_STATE_DISABLED: u8 = 0x01;
-const PRISM_STATE_CHECKED: u8 = 0x02;
-const PRISM_STATE_SELECTED: u8 = 0x04;
-const PRISM_STATE_HOVERED: u8 = 0x08;
+pub const PRISM_SEM_FLAG_TRUNCATED: u8 = prism.SemanticWire.FLAG_TRUNCATED;
+pub const PRISM_SEM_FLAG_BAD_ID: u8 = prism.SemanticWire.FLAG_BAD_ID;
 
 // ── opaque handles (prism_c.h) ─────────────────────────────────────────────────────────────────────
 pub const PrismTree = opaque {};
@@ -213,7 +214,7 @@ pub const PrismIndexStrFn = *const fn (?*PrismControl, u32, ?[*]const u8, usize,
 /// point in the root's layout space that `prism_contextmenu_open` takes unchanged.
 pub const PrismRowContextFn = *const fn (?*PrismControl, u32, u16, u16, ?*anyopaque) callconv(.c) void;
 /// `row` of a `PrismRowContextFn` when no row was asked about (the header, below the rows, an empty table).
-pub const PRISM_ROW_NONE: u32 = 0xFFFF_FFFF;
+pub const PRISM_ROW_NONE: u32 = abi.ROW_NONE;
 pub const PrismCellFn = *const fn (?*PrismControl, u32, u32, ?*anyopaque) callconv(.c) void;
 /// New in ABI minor 5: Repl's `on_eval` — the one callback in this ABI that RETURNS data. `in`/`in_len`
 /// carry the submitted command; the callback writes its result (if any) into the caller-provided
@@ -259,39 +260,21 @@ comptime {
 // ── verb/role/color/orientation/run-mode tag validation ────────────────────────────────────────────
 // A garbage tag off the boundary is a status code, never `@fromBackingInt` (c-abi.md §5): every checked
 // conversion is `std.enums.fromInt(E, tag) orelse <PRISM_ERR_ARG>`. `prism.Verb`/`prism.Role`/`prism.Color`/
-// `prism.Orientation` already carry the SAME ordinals the header hand-declares, so it serves every enum here —
+// `prism.Orientation` ARE the ordinals the header's enums are generated from, so it serves every enum here —
 // INCLUDING each new control's own `Orientation`-shaped enum (`generated.zig`'s per-control ctors call it with
 // their own type).
 
-/// The full `prism_run_mode` tag set (prism_c.h) — used ONLY to tell a garbage tag (`PRISM_ERR_ARG`)
-/// from a recognized-but-unsupported one (`PRISM_ERR_UNSUPPORTED`: WINDOW/SEMANTIC, slice-1 out of
-/// scope). Ordinals match `prism_app.Mode`'s own declaration order 1:1.
-const RunModeTag = enum(u8) { terminal = 0, window = 1, native = 2, semantic = 3 };
+/// The tag sets that cross as `uint8_t` (`abi.zig` holds the definitions and their docs; the header's enums are generated
+/// from them). `RunModeTag` tells a garbage run mode (`PRISM_ERR_ARG`) from a recognized-but-unsupported one.
+pub const RunModeTag = abi.RunModeTag;
+pub const ThemeTag = abi.ThemeTag;
+pub const FontTag = abi.FontTag;
 
-/// `prism_tree_layout_px`'s theme selector (c-abi.md §9c) — the preset whose COLOR identity the
-/// host-embed pixel surface is painted in. The wire tags are the order `theme.presetByName` lists.
-/// Still a closed set, but it is no longer the ONLY way to name a palette: `PrismPixelOptions` (§9d)
-/// takes a preset as its BASE and overrides the eight role colors on top of it.
-const ThemeTag = enum(u8) { default = 0, light = 1, high_contrast = 2, classic = 3, native = 4 };
-
-/// `PrismPixelOptions.font`'s selector — which built-in bitmap face the pixel seam measures and
-/// rasterizes with. Closed, and closed for a reason the theme tag's set is not: a `FontMetrics` is
-/// three FUNCTION POINTERS and a glyph table, not data, so it cannot cross a C boundary as a struct at
-/// all; what a caller can name is which of the library's own faces to use. `font_scale` supplies the
-/// sizes in between (`pixel_surface.scaledBitmapMetrics` — integer replication of the 1-bit face,
-/// which is the only enlargement a bitmap font has). The atlas face is deliberately absent: it has
-/// per-glyph advances and is incompatible with the `CellAdapter` this seam builds
-/// (`glyph_atlas.atlasMetrics`' own doc comment).
-const FontTag = enum(u8) { font_8x16 = 0, font_8x8 = 1 };
-
-/// `PrismPixelOptions.flags` — which OPTIONAL groups of the struct the caller actually filled in.
-/// Explicit bits rather than sentinel values because every field in both groups has a legitimate zero
-/// (`0x000000` is black, `border_radius = 0` is the square Win9x corner), so "unset" is not expressible
-/// in the value itself. An unknown bit is `PRISM_ERR_ARG`, the same rule §5 applies to a garbage enum
-/// tag: a caller setting a bit this library does not implement is asking for something it will not get.
-pub const PRISM_PIXEL_OPT_COLORS: u32 = 0x01;
-pub const PRISM_PIXEL_OPT_METRICS: u32 = 0x02;
-const PIXEL_OPT_KNOWN: u32 = PRISM_PIXEL_OPT_COLORS | PRISM_PIXEL_OPT_METRICS;
+/// `PrismPixelOptions.flags` bits (`abi.PixelOpt`): which OPTIONAL groups of the struct the caller filled in. An unknown
+/// bit is `PRISM_ERR_ARG`, the same rule §5 applies to a garbage enum tag.
+pub const PRISM_PIXEL_OPT_COLORS: u32 = @bitCast(abi.PixelOpt{ .colors = true });
+pub const PRISM_PIXEL_OPT_METRICS: u32 = @bitCast(abi.PixelOpt{ .metrics = true });
+const PIXEL_OPT_KNOWN: u32 = abi.PixelOpt.known_mask;
 
 /// `PrismPixelOptions` (prism_c.h, c-abi.md §9d) — the host-embed pixel seam's caller-supplied theme +
 /// metrics, opening with `struct_size` exactly as `PrismRunOptions` does (§10a) so the palette, the box
@@ -324,7 +307,7 @@ pub const PrismPixelOptions = extern struct {
     _pad1: u16 = 0,
     /// `PRISM_PIXEL_OPT_COLORS`: the eight role colors as `0x00RRGGBB`, in `core.ColorToken` order —
     /// bg, fg, accent, danger, hover, border, bevel_light, bevel_dark.
-    colors: [8]u32 = @splat(0),
+    colors: [abi.PIXEL_COLORS]u32 = @splat(0),
     /// `PRISM_PIXEL_OPT_METRICS`: the `core.PixelMetrics` box model, in device pixels at the REFERENCE
     /// DPI (96) — `dpi` above rescales them, so a caller writes one set of numbers whatever the display.
     control_pad: u16 = 0,
@@ -359,7 +342,7 @@ comptime {
     // itself so a role added to the vocabulary fails HERE rather than silently reading a neighbour's
     // color — the same guard shape `pixel_surface.zig`'s `pixelThemeFrom` convergence block uses.
     const tok_values = @typeInfo(prism.ColorToken).@"enum".field_values;
-    if (tok_values.len != 8) @compileError("PrismPixelOptions.colors is 8 entries but core.ColorToken has a different count — grow the array, the header and PRISM_ABI_MAJOR together (an array size change is NOT additive)");
+    if (tok_values.len != 8) @compileError("PrismPixelOptions.colors was 8 entries; core.ColorToken has a different count now — an array size change is NOT additive: bump PRISM_ABI_MAJOR (the header and C# follow abi.PIXEL_COLORS)");
     for (tok_values, 0..) |value, i| {
         if (value != i) @compileError("core.ColorToken ordinals are no longer 0..7 in declaration order — PrismPixelOptions.colors indexes by them");
     }
@@ -1195,12 +1178,13 @@ pub export fn prism_control_set_state(c: ?*PrismControl, state_bits: u8) callcon
     const node = nodeOf(c) orelse return PRISM_ERR_NULL;
     // Unknown bits are rejected (the section 5 rule `prism_tree_key_edge`/`_pointer_event` follow). HOVERED is
     // known but not settable: the pointer router owns `hovered`, so it is ignored here and the current value kept.
-    if (state_bits & ~(PRISM_STATE_DISABLED | PRISM_STATE_CHECKED | PRISM_STATE_SELECTED | PRISM_STATE_HOVERED) != 0) return PRISM_ERR_ARG;
+    if (state_bits & ~abi.StateBit.known_mask != 0) return PRISM_ERR_ARG;
+    const bits: abi.StateBit = @bitCast(state_bits);
     const ctrl = node.control();
     ctrl.sem_state = .{
-        .disabled = (state_bits & PRISM_STATE_DISABLED) != 0,
-        .checked = (state_bits & PRISM_STATE_CHECKED) != 0,
-        .selected = (state_bits & PRISM_STATE_SELECTED) != 0,
+        .disabled = bits.disabled,
+        .checked = bits.checked,
+        .selected = bits.selected,
         .hovered = ctrl.sem_state.hovered,
     };
     ctrl.invalidate(.visual);
@@ -1469,7 +1453,7 @@ pub export fn prism_completionpopup_on_accept(c: ?*PrismControl, fn_: ?PrismStrF
 /// shorter than `panes` (StatusBar.paneEdges falls back to equal-share for the unspecified tail) or empty
 /// (equal-share throughout). The last pane always fills the remainder.
 /// A `prism_statusbar_new_widths` width entry meaning "fit this pane to its text" (`StatusBar.PaneWidth.fit`).
-pub const PRISM_PANE_FIT: u16 = 0xFFFF;
+pub const PRISM_PANE_FIT: u16 = abi.PANE_FIT;
 
 pub export fn prism_statusbar_new_widths(
     t: ?*PrismTree,
@@ -1484,10 +1468,10 @@ pub export fn prism_statusbar_new_widths(
         tree.last_error = PRISM_ERR_NULL;
         return null;
     }
-    if (widths_n > 0 and widths == null) {
-        tree.last_error = PRISM_ERR_NULL;
+    const given_widths = sliceOfU16(widths, widths_n) catch |e| {
+        tree.last_error = statusOf(e);
         return null;
-    }
+    };
     const panes = copyStrArray(tree, panes_ptrs, panes_lens, panes_n) catch |e| {
         tree.last_error = statusOf(e);
         return null;
@@ -1497,7 +1481,7 @@ pub export fn prism_statusbar_new_widths(
         return null;
     };
     for (w, 0..) |*slot, i| {
-        const v = widths.?[i];
+        const v = given_widths[i];
         slot.* = if (v == PRISM_PANE_FIT) .fit else .{ .units = v };
     }
     const node = tree.arena.allocator().create(generated.Node) catch {
@@ -1640,11 +1624,11 @@ pub export fn prism_tree_set_focus(t: ?*PrismTree, controls: ?[*]const ?*PrismCo
     // order out from under a loop mid-iteration is still surprising behavior a caller almost certainly
     // didn't intend from a callback; refuse it outright instead (defense in depth, per the fix note).
     if (tree.running) return PRISM_ERR_STATE;
-    if (n > 0 and controls == null) return PRISM_ERR_NULL;
+    const given = sliceOfControls(controls, n) catch |e| return statusOf(e);
     const items = tree.galloc.alloc(*prism.Control, n) catch return PRISM_ERR_OOM;
     var i: usize = 0;
     while (i < n) : (i += 1) {
-        const node = nodeOf(controls.?[i]) orelse {
+        const node = nodeOf(given[i]) orelse {
             tree.galloc.free(items);
             return PRISM_ERR_NULL;
         };
@@ -2033,7 +2017,7 @@ pub export fn prism_tree_key_edge(
     const out = out_consumed orelse return PRISM_ERR_NULL;
     const k = std.enums.fromInt(prism.Key, key) orelse return PRISM_ERR_ARG;
     const a = std.enums.fromInt(prism.KeyAction, action) orelse return PRISM_ERR_ARG;
-    if (mods & ~PRISM_MOD_KNOWN != 0) return PRISM_ERR_ARG;
+    if (mods & ~prism.Mods.known_mask != 0) return PRISM_ERR_ARG;
     const sess = tree.px orelse return PRISM_ERR_STATE;
     tree.px_route += 1;
     defer tree.px_route -= 1;
@@ -2076,7 +2060,7 @@ pub export fn prism_tree_preedit(
 ) callconv(.c) i32 {
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
     const sess = tree.px orelse return PRISM_ERR_STATE;
-    if (len > 0 and ptr == null) return PRISM_ERR_NULL;
+    const bytes = sliceOf(ptr, len) catch |e| return statusOf(e);
     var cursor: ?prism.PreeditCursor = null;
     if (cursor_start != PRISM_PREEDIT_NO_CURSOR) {
         if (cursor_start > cursor_end) return PRISM_ERR_ARG;
@@ -2089,7 +2073,6 @@ pub export fn prism_tree_preedit(
     defer tree.px_route -= 1;
     tree.in_callback += 1;
     defer tree.in_callback -= 1;
-    const bytes: []const u8 = if (len == 0) "" else ptr.?[0..len];
     const taken = sess.preedit(bytes, cursor);
     if (out_taken) |o| o.* = @intFromBool(taken);
     return PRISM_OK;
@@ -2124,13 +2107,6 @@ pub export fn prism_tree_take_composition_cancel(t: ?*PrismTree) callconv(.c) u8
     const sess = tree.px orelse return 0;
     return @intFromBool(sess.takeCompositionCancel());
 }
-
-/// `prism_tree_key_edge`'s `mods` bits (`prism.Mods`' declaration order); the rest are reserved zero.
-pub const PRISM_MOD_KNOWN: u8 = 0x0F;
-
-/// `prism_tree_pointer_event`'s `buttons` bits (`prism.MouseButtons`' declaration order); the rest are
-/// reserved zero. Generated into the header as `PRISM_BUTTONS_*`.
-pub const PRISM_BUTTONS_KNOWN: u8 = 0x07;
 
 /// Bring the cached hover handle in line with the router's hover (see `prism_tree_pointer_move`).
 fn syncHover(tree: *Tree, sess: *prism.PixelSession) void {
@@ -2174,7 +2150,7 @@ pub export fn prism_tree_pointer_event(
     if (n > 0 and caps == null) return PRISM_ERR_NULL;
     const k = std.enums.fromInt(prism.PointerKind, kind) orelse return PRISM_ERR_ARG;
     const b = std.enums.fromInt(prism.MouseButton, button) orelse return PRISM_ERR_ARG;
-    if (buttons & ~PRISM_BUTTONS_KNOWN != 0 or mods & ~PRISM_MOD_KNOWN != 0) return PRISM_ERR_ARG;
+    if (buttons & ~prism.MouseButtons.known_mask != 0 or mods & ~prism.Mods.known_mask != 0) return PRISM_ERR_ARG;
     const sess = tree.px orelse return PRISM_ERR_STATE;
     tree.px_route += 1;
     defer tree.px_route -= 1;
@@ -2210,7 +2186,7 @@ pub export fn prism_tree_pointer_wheel(
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
     const out = out_consumed orelse return PRISM_ERR_NULL;
     const u = std.enums.fromInt(prism.WheelUnit, unit) orelse return PRISM_ERR_ARG;
-    if (mods & ~PRISM_MOD_KNOWN != 0) return PRISM_ERR_ARG;
+    if (mods & ~prism.Mods.known_mask != 0) return PRISM_ERR_ARG;
     const sess = tree.px orelse return PRISM_ERR_STATE;
     tree.px_route += 1;
     defer tree.px_route -= 1;
@@ -2422,8 +2398,8 @@ pub fn runOptionsOf(tree: *Tree, mode: prism_app.Mode, opts: *const PrismRunOpti
 // ── the run loop ────────────────────────────────────────────────────────────────────────────────────
 /// `prism_tree_run`'s status for a run error. Exhaustive over `RunError`, so a new error is a compile error here until
 /// someone decides its status (BUG-4, cabi review 01M1SQ5S3P: every failure used to collapse to `PRISM_ERR_IO`). A mode
-/// with no projection on this target, or a window with no window system behind it, is `PRISM_ERR_UNSUPPORTED`; the rest are
-/// `PRISM_ERR_IO` (a real terminal/window failure).
+/// with no projection on this target, or a window with no window system behind it, is `PRISM_ERR_UNSUPPORTED`; an allocation
+/// failure is `PRISM_ERR_OOM` like every other export's; the rest are `PRISM_ERR_IO` (a real terminal/window failure).
 pub fn runStatusOf(err: prism_app.RunError) i32 {
     return switch (err) {
         error.Unsupported, error.NoWindowSystem => PRISM_ERR_UNSUPPORTED,
@@ -2444,8 +2420,8 @@ pub fn runStatusOf(err: prism_app.RunError) i32 {
         error.NotATerminal,
         error.TerminalSetupFailed,
         error.BuildFailed,
-        error.OutOfMemory,
         => PRISM_ERR_IO,
+        error.OutOfMemory => PRISM_ERR_OOM,
     };
 }
 
@@ -2467,15 +2443,15 @@ pub export fn prism_tree_run(t: ?*PrismTree, root: ?*PrismControl, opts_ptr: ?*c
         .semantic => return PRISM_ERR_UNSUPPORTED,
     };
     if ((mode == .native or mode == .window) and (opts.width == 0 or opts.height == 0)) return PRISM_ERR_ARG;
-    if (opts.title_len > 0 and opts.title_ptr == null) return PRISM_ERR_NULL;
-    if (opts.quit_keys_len > 0 and opts.quit_keys_ptr == null) return PRISM_ERR_NULL;
-    const title: []const u8 = if (opts.title_len > 0) opts.title_ptr.?[0..opts.title_len] else &.{};
+    const title = sliceOf(opts.title_ptr, opts.title_len) catch |e| return statusOf(e);
+    // A non-NULL `quit_keys_ptr` with length 0 is the deliberate empty set below; NULL with a length is `PRISM_ERR_NULL`.
+    const quit_keys_given = sliceOf(opts.quit_keys_ptr, opts.quit_keys_len) catch |e| return statusOf(e);
     const default_quit_keys = [_]u8{0x03}; // Ctrl-C, per prism_c.h's documented NULL default
     // NIT (cabi review 01M1SQ5S3P): `quit_keys_ptr != NULL, quit_keys_len == 0` is a DELIBERATE empty
     // set (Escape-only quit; the caller opted OUT of the Ctrl-C/`q` default) — distinct from `NULL`,
     // which asks for the default above. `p[0..0]` already expresses this correctly; documented here so
     // the distinction isn't mistaken for a caller bug on review.
-    const quit_keys: []const u8 = if (opts.quit_keys_ptr) |p| p[0..opts.quit_keys_len] else &default_quit_keys;
+    const quit_keys: []const u8 = if (opts.quit_keys_ptr != null) quit_keys_given else &default_quit_keys;
 
     tree.run_on_tick = opts.on_tick;
     tree.run_tick_user = opts.tick_user;

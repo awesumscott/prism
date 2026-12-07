@@ -1561,9 +1561,10 @@ await test("mirror diff: DOM focus goes to the focused ring member over a later 
 });
 
 await test("ABI refusal: a module reporting version+1 is rejected; version itself is accepted", async () => {
-  assert.equal(ABI_VERSION, 8);
-  await assert.rejects(instantiate(stubModule(ABI_VERSION - 1)), /ABI version 7/, "a version-7 module (no preedit export) is refused");
-  await assert.rejects(instantiate(stubModule(ABI_VERSION + 1)), /ABI version 9/);
+  // The messages are built from ABI_VERSION, so a bump needs no edit here (the page's number is pinned to the module's by the
+  // instantiate of the built wasm in every other test).
+  await assert.rejects(instantiate(stubModule(ABI_VERSION - 1)), new RegExp(`ABI version ${ABI_VERSION - 1}\\b`), "the previous version is refused");
+  await assert.rejects(instantiate(stubModule(ABI_VERSION + 1)), new RegExp(`ABI version ${ABI_VERSION + 1}\\b`), "the next version is refused");
   const ok = await instantiate(stubModule(ABI_VERSION));
   assert.ok(ok, "the matching version loads");
 });

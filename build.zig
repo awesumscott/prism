@@ -245,11 +245,19 @@ pub fn build(b: *std.Build) !void {
         .optimize = .debug,
         .imports = &.{.{ .name = "prism", .module = spec_host_prism }},
     });
+    // `abi.zig` (the status codes, tag sets, bit sets and capacities the header is formatted from) is named for the
+    // same reason; `cabi.zig` imports it relatively, which is a different compilation.
+    const abi_mod = b.createModule(.{
+        .root_source_file = b.path("src/cabi/abi.zig"),
+        .target = b.graph.host,
+        .optimize = .debug,
+        .imports = &.{.{ .name = "prism", .module = spec_host_prism }},
+    });
     const gen_cabi_mod = b.createModule(.{
         .root_source_file = b.path("tools/gen-cabi.zig"),
         .target = b.graph.host,
         .optimize = .debug,
-        .imports = &.{ .{ .name = "spec", .module = spec_mod }, .{ .name = "prism", .module = spec_host_prism } },
+        .imports = &.{ .{ .name = "spec", .module = spec_mod }, .{ .name = "abi", .module = abi_mod }, .{ .name = "prism", .module = spec_host_prism } },
     });
     const gen_cabi_exe = b.addExecutable(.{ .name = "gen-cabi", .root_module = gen_cabi_mod });
 
@@ -524,7 +532,6 @@ pub fn build(b: *std.Build) !void {
         cabi_test_mod.linkSystemLibrary("comctl32", .{});
     }
     cabi_test_mod.addAnonymousImport("prism_c_h", .{ .root_source_file = b.path("include/prism_c.h") });
-    cabi_test_mod.addAnonymousImport("native_methods_cs", .{ .root_source_file = b.path("bindings/csharp/Prism/Native/NativeMethods.cs") });
     cabi_test_mod.addAnonymousImport("native_methods_generated_cs", .{ .root_source_file = b.path("bindings/csharp/Prism/Generated/NativeMethods.Generated.cs") });
     const cabi_unit = b.addTest(.{ .root_module = cabi_test_mod, .filters = test_filters });
     test_step.dependOn(testRun(b, cabi_unit, test_rerun));

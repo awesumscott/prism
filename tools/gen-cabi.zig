@@ -24,6 +24,7 @@
 const std = @import("std");
 const spec = @import("spec");
 const prism = @import("prism");
+const abi = @import("abi");
 const specs = spec.specs;
 
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════
@@ -63,6 +64,21 @@ fn frozenNativeMethodsBlock(name: []const u8) []const u8 {
 fn frozenCtrlBody(name: []const u8) []const u8 {
     return frozenFile(".ctrl.cs.txt", name);
 }
+
+/// Whether `s`'s body carries a control-level `invoke_caps` cap set that `prism_control_set_invoke_caps` can write
+/// (TableView's is per cell, in its `CellButton`, so it has no such field).
+fn hasInvokeCaps(comptime s: spec.ControlSpec) bool {
+    return @hasField(s.Type, "invoke_caps") and @FieldType(s.Type, "invoke_caps") == prism.CapSet;
+}
+
+/// `Button/Checkbox/...`: the kinds `hasInvokeCaps` selects, as the header names them.
+const invoke_caps_kinds: []const u8 = blk: {
+    var out: []const u8 = "";
+    for (specs) |s| {
+        if (hasInvokeCaps(s)) out = out ++ (if (out.len > 0) "/" else "") ++ typeNameOf(s.Type);
+    }
+    break :blk out;
+};
 
 /// `T`'s bare type name (`prism.Button` -> `Button`): the text after the last `.` of its `@typeName`.
 fn typeNameOf(comptime T: type) []const u8 {
@@ -1095,13 +1111,14 @@ pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
         \\    // active tag the switch's own premise, so each arm's pointer capture is proven and costs nothing); a
         \\    // kind without the field is the error, so there is no second kind list to keep in step.
         \\    const slot: *prism.CapSet = switch (node.body) {
-        \\        .button => |*p| &p.invoke_caps,
-        \\        .checkbox => |*p| &p.invoke_caps,
-        \\        .radiobutton => |*p| &p.invoke_caps,
-        \\        .tag => |*p| &p.invoke_caps,
-        \\        .contextmenu => |*p| &p.invoke_caps,
-        \\        .slider => |*p| &p.invoke_caps,
-        \\        .numericupdown => |*p| &p.invoke_caps,
+        \\
+    );
+    // The arms are the specs whose body HAS a control-level `invoke_caps` CapSet (`hasInvokeCaps`), so a control that
+    // gains one is reachable here and the header's kind list (`{{invoke_caps_kinds}}`, from the same predicate) follows.
+    inline for (specs) |s| {
+        if (comptime hasInvokeCaps(s)) try w(alloc, &buf, "        .{s} => |*p| &p.invoke_caps,\n", .{s.name});
+    }
+    try raw(alloc, &buf,
         \\        else => return cabi.PRISM_ERR_KIND,
         \\    };
         \\    if (n > 0 and caps == null) return cabi.PRISM_ERR_NULL;
@@ -1142,11 +1159,350 @@ pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
 /// Slice 1's frozen bodies — verbatim, never derived. See spec.zig's module doc comment.
 
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════
+// ── the ABI vocabulary: constants, bit sets and tag enums (17a, 01M970B9N) ───────────────────────────
+// Everything in prism_c.h and the C# binding that is a NUMBER with a name is formatted here from the Zig declaration
+// it mirrors (`src/cabi/abi.zig`, the `prism` enums and capacities, `prism.Key`/`Mods`/pointer types). A frozen
+// template (`header_preamble.h.txt`, `<name>.h.txt`) keeps the PROSE and names a generated line with a marker:
+//   @@define PRISM_NAME  trailing comment   ->  `#define PRISM_NAME <value>  trailing comment`
+//   @@enum prism_name                       ->  `enum prism_name { ... };`
+// A name the tables below do not carry is a generator error, so a template cannot drift from them.
+// ═══════════════════════════════════════════════════════════════════════════════════════════════════
+
+/// `s` upper-cased, as a comptime string.
+fn upperComptime(comptime s: []const u8) *const [s.len]u8 {
+    comptime {
+        @setEvalBranchQuota(100_000);
+        var b: [s.len]u8 = undefined;
+        for (s, 0..) |c, i| b[i] = std.ascii.toUpper(c);
+        const f = b;
+        return &f;
+    }
+}
+
+const DefFmt = enum { dec, udec, hex };
+/// One `#define`: `value` formatted per `fmt` (`hex` is zero-padded to `hex_width` digits and takes a `u` suffix in C).
+const Def = struct { name: []const u8, value: i64, fmt: DefFmt = .udec, hex_width: u8 = 2 };
+
+/// The flag bits of a `packed struct` (a field whose name does not start with `_`, at its bit offset) as `#define`s
+/// named `prefix` ++ UPPER(field). The ONE place a flag struct's named bits are enumerated: the header's `PRISM_MOD_*`,
+/// `PRISM_BUTTONS_*`, `PRISM_POINTER_*`, `PRISM_STATE_*`, `PRISM_PIXEL_OPT_*` and the C# flag enums all read it.
+fn flagDefs(comptime T: type, comptime prefix: []const u8) [flagCount(T)]Def {
+    var out: [flagCount(T)]Def = undefined;
+    var i: usize = 0;
+    inline for (@typeInfo(T).@"struct".field_names) |fname| {
+        if (fname[0] == '_') continue;
+        out[i] = .{ .name = prefix ++ upperComptime(fname), .value = @as(i64, 1) << @bitOffsetOf(T, fname), .fmt = .hex };
+        i += 1;
+    }
+    return out;
+}
+fn flagCount(comptime T: type) usize {
+    var n: usize = 0;
+    inline for (@typeInfo(T).@"struct".field_names) |fname| {
+        if (fname[0] != '_') n += 1;
+    }
+    return n;
+}
+
+fn statusDefs() [@typeInfo(abi.Status).@"enum".field_names.len]Def {
+    var out: [@typeInfo(abi.Status).@"enum".field_names.len]Def = undefined;
+    inline for (@typeInfo(abi.Status).@"enum".field_names, @typeInfo(abi.Status).@"enum".field_values, 0..) |fname, fvalue, i| {
+        out[i] = .{ .name = "PRISM_" ++ upperComptime(fname), .value = fvalue, .fmt = .dec };
+    }
+    return out;
+}
+
+/// Every `#define` the header carries from a Zig declaration (the flag sets of keys and pointers are emitted whole by
+/// `emitHeaderKeys`/`emitHeaderPointer`, from `flagDefs` too). PRISM_ABI_MAJOR/MINOR are the header's own, bumped by hand.
+const defs = statusDefs() ++ flagDefs(abi.StateBit, "PRISM_STATE_") ++ flagDefs(abi.PixelOpt, "PRISM_PIXEL_OPT_") ++ [_]Def{
+    .{ .name = "PRISM_CAP_PUBLIC", .value = @backingInt(prism.PUBLIC) },
+    .{ .name = "PRISM_MAX_ACTIONS", .value = abi.MAX_ACTIONS },
+    .{ .name = "PRISM_MAX_SUBS", .value = prism.MAX_SUBS },
+    .{ .name = "PRISM_ID_MAX", .value = prism.ID_MAX },
+    .{ .name = "PRISM_SEMANTIC_MAX_EVENTS", .value = prism.MAX_EVENTS },
+    .{ .name = "PRISM_SEM_FLAG_TRUNCATED", .value = prism.SemanticWire.FLAG_TRUNCATED, .fmt = .hex },
+    .{ .name = "PRISM_SEM_FLAG_BAD_ID", .value = prism.SemanticWire.FLAG_BAD_ID, .fmt = .hex },
+    .{ .name = "PRISM_SEM_WIRE_VERSION", .value = prism.SemanticWire.WIRE_VERSION },
+    .{ .name = "PRISM_EVAL_OUT_CAP", .value = abi.EVAL_OUT_CAP },
+    .{ .name = "PRISM_MAX_GRID_TRACKS", .value = prism.MAX_GRID_TRACKS },
+    .{ .name = "PRISM_MAX_OVERLAYS", .value = prism.MAX_OVERLAYS },
+    .{ .name = "PRISM_MAX_SUB_ITEMS", .value = prism.CTX_MAX_SUB_ITEMS },
+    .{ .name = "PRISM_MAX_FONT_SCALE", .value = prism.pixel_surface.max_font_scale },
+    .{ .name = "PRISM_PIXEL_COLORS", .value = abi.PIXEL_COLORS },
+    .{ .name = "PRISM_ROW_NONE", .value = abi.ROW_NONE, .fmt = .hex, .hex_width = 8 },
+    .{ .name = "PRISM_PANE_FIT", .value = abi.PANE_FIT, .fmt = .hex, .hex_width = 4 },
+    .{ .name = "PRISM_TEXTINPUT_CAP", .value = abi.TEXTINPUT_CAP },
+    .{ .name = "PRISM_TEXTAREA_CAP", .value = abi.TEXTAREA_CAP },
+    .{ .name = "PRISM_MAX_ACCORDION_SECTIONS", .value = abi.MAX_ACCORDION_SECTIONS },
+};
+
+fn defNamed(name: []const u8) ?Def {
+    inline for (defs) |d| {
+        if (std.mem.eql(u8, d.name, name)) return d;
+    }
+    return null;
+}
+
+fn emitDefValue(alloc: std.mem.Allocator, buf: *Buf, d: Def, comptime cs: bool) !void {
+    switch (d.fmt) {
+        .dec => try w(alloc, buf, "{d}", .{d.value}),
+        .udec => try w(alloc, buf, if (cs) "{d}" else "{d}u", .{d.value}),
+        .hex => {
+            var digits: [16]u8 = undefined;
+            const hex = std.fmt.bufPrint(&digits, "{X}", .{@as(u64, @intCast(d.value))}) catch unreachable;
+            try raw(alloc, buf, "0x");
+            var pad: usize = if (d.hex_width > hex.len) d.hex_width - hex.len else 0;
+            while (pad > 0) : (pad -= 1) try raw(alloc, buf, "0");
+            try raw(alloc, buf, hex);
+            if (!cs) try raw(alloc, buf, "u"); // C#: an int constant converts to the byte/uint it lands in; a uint one would not reach a byte
+        },
+    }
+}
+
+/// A generated tag enum: its C `enum` name and member prefix, the Zig type, the leading part of each field name the
+/// member name drops, and what the C# mirror (if any) is called, documented as, and where its names differ from the
+/// PascalCase of the field.
+const EnumDef = struct {
+    c_name: []const u8,
+    prefix: []const u8,
+    T: type,
+    strip: []const u8 = "",
+    cs_name: []const u8 = "",
+    cs_doc: []const u8 = "",
+    cs_member_prefix: []const u8 = "",
+    cs_rename: []const [2][]const u8 = &.{},
+    cs_member_docs: []const [2][]const u8 = &.{},
+};
+
+const enum_defs = [_]EnumDef{
+    .{ .c_name = "prism_verb", .prefix = "PRISM_VERB_", .T = prism.Verb, .cs_name = "Verb", .cs_doc = "Mirrors prism_c.h's `enum prism_verb` (wire_sink.zig's stable verbId numbering)." },
+    .{ .c_name = "prism_role", .prefix = "PRISM_ROLE_", .T = prism.Role, .cs_name = "Role", .cs_doc = "Mirrors prism_c.h's `enum prism_role` (the semantic-face role tag).", .cs_rename = &.{ .{ "listitem", "ListItem" }, .{ "menuitem", "MenuItem" } } },
+    .{ .c_name = "prism_color", .prefix = "PRISM_COLOR_", .T = prism.Color, .cs_name = "Color", .cs_doc = "Mirrors prism_c.h's `enum prism_color` (core/cell.zig Color) — TextBlock.Foreground and Border.Foreground." },
+    .{ .c_name = "prism_orientation", .prefix = "PRISM_ORIENT_", .T = prism.Orientation, .cs_name = "Orientation", .cs_doc = "Mirrors prism_c.h's `enum prism_orientation`." },
+    .{ .c_name = "prism_run_mode", .prefix = "PRISM_MODE_", .T = abi.RunModeTag, .cs_name = "RunMode", .cs_doc = "Mirrors prism_c.h's `enum prism_run_mode`. Terminal and Native run everywhere; Window needs a library built with the desktop host, and Semantic is not built yet — an unavailable mode returns PRISM_ERR_UNSUPPORTED from prism_tree_run." },
+    .{ .c_name = "prism_theme", .prefix = "PRISM_THEME_", .T = abi.ThemeTag, .cs_name = "PrismTheme", .cs_doc = "Mirrors prism_c.h's `enum prism_theme` — the preset whose COLOR identity the host-embed pixel seam paints in (<see cref=\"PrismTree.LayoutPixels\"/>, c-abi.md §9c). Dimensional metrics are supplied unconditionally by the library, so <see cref=\"Default\"/> is a pixel-native black/green program rather than a refusal to paint." },
+    .{
+        .c_name = "prism_font",
+        .prefix = "PRISM_FONT_",
+        .T = abi.FontTag,
+        .strip = "font_",
+        .cs_name = "PrismFont",
+        .cs_doc = "Mirrors prism_c.h's `enum prism_font` — which BUILT-IN bitmap face the host-embed pixel seam measures and rasterizes with (<see cref=\"PixelOptions.Font\"/>, c-abi.md §9d). A prism FontMetrics is function pointers plus a glyph table, so a caller names a face rather than supplying one; <see cref=\"PixelOptions.FontScale\"/> covers the sizes in between.",
+        .cs_member_prefix = "Bitmap",
+        .cs_member_docs = &.{ .{ "font_8x16", "8×16 — the seam's default face." }, .{ "font_8x8", "8×8 — same advance, half the line height." } },
+    },
+    .{ .c_name = "prism_color_token", .prefix = "PRISM_TOK_", .T = prism.ColorToken },
+};
+
+fn enumDefNamed(comptime c_name: []const u8) EnumDef {
+    inline for (enum_defs) |e| {
+        if (comptime std.mem.eql(u8, e.c_name, c_name)) return e;
+    }
+    @compileError("no enum_defs entry named " ++ c_name);
+}
+
+/// `field` with `strip` removed from its front (the field must start with it).
+fn stripped(comptime field: []const u8, comptime strip: []const u8) []const u8 {
+    if (strip.len == 0) return field;
+    if (field.len < strip.len or !std.mem.eql(u8, field[0..strip.len], strip)) @compileError(field ++ " does not start with " ++ strip);
+    return field[strip.len..];
+}
+
+/// The members of a Zig enum as `    <prefix><UPPER(name)> = <ordinal>,` lines. Shared by every header enum, hand-keyed
+/// (`prism_key`, the pointer kinds) or table-driven (`enum_defs`).
+fn emitEnumMembers(alloc: std.mem.Allocator, buf: *Buf, comptime T: type, comptime prefix: []const u8, comptime strip: []const u8) !void {
+    inline for (@typeInfo(T).@"enum".field_names, @typeInfo(T).@"enum".field_values) |fname, fvalue| {
+        try w(alloc, buf, "    {s}{s} = {d},\n", .{ prefix, comptime upperComptime(stripped(fname, strip)), fvalue });
+    }
+}
+
+fn emitEnumNamed(alloc: std.mem.Allocator, buf: *Buf, name: []const u8) !void {
+    inline for (enum_defs) |e| {
+        if (std.mem.eql(u8, e.c_name, name)) {
+            try w(alloc, buf, "enum {s} {{\n", .{e.c_name});
+            try emitEnumMembers(alloc, buf, e.T, e.prefix, e.strip);
+            try raw(alloc, buf, "};");
+            return;
+        }
+    }
+    if (!@import("builtin").is_test) std.debug.print("gen-cabi: a template names `@@enum {s}`, which enum_defs does not carry\n", .{name});
+    return error.UnknownTemplateEnum;
+}
+
+/// Format a frozen template: `raw`, except the `@@define` / `@@enum` marker lines (see the section comment above).
+fn emitTemplate(alloc: std.mem.Allocator, buf: *Buf, text: []const u8) !void {
+    var rest = text;
+    while (rest.len > 0) {
+        const nl = std.mem.findScalar(u8, rest, '\n');
+        const line = rest[0 .. nl orelse rest.len];
+        rest = rest[if (nl) |n| n + 1 else rest.len..];
+        if (std.mem.startsWith(u8, line, "@@define ")) {
+            const body = line["@@define ".len..];
+            const sp = std.mem.findScalar(u8, body, ' ') orelse body.len;
+            const name = body[0..sp];
+            const d = defNamed(name) orelse {
+                if (!@import("builtin").is_test) std.debug.print("gen-cabi: a template names `@@define {s}`, which the vocabulary tables do not carry\n", .{name});
+                return error.UnknownTemplateDefine;
+            };
+            try w(alloc, buf, "#define {s} ", .{name});
+            try emitDefValue(alloc, buf, d, false);
+            const trailing = std.mem.trimStart(u8, body[sp..], " ");
+            if (trailing.len > 0) try w(alloc, buf, "  {s}", .{trailing});
+        } else if (std.mem.startsWith(u8, line, "@@enum ")) {
+            try emitEnumNamed(alloc, buf, std.mem.trim(u8, line["@@enum ".len..], " "));
+        } else if (std.mem.find(u8, line, "{{invoke_caps_kinds}}")) |at| {
+            try raw(alloc, buf, line[0..at]);
+            try raw(alloc, buf, invoke_caps_kinds);
+            try raw(alloc, buf, line[at + "{{invoke_caps_kinds}}".len ..]);
+        } else {
+            try raw(alloc, buf, line);
+        }
+        if (nl != null) try raw(alloc, buf, "\n");
+    }
+}
+
+/// `#define`s for the named bits of a flag struct (`flagDefs`), as the header lists them.
+fn emitFlagDefines(alloc: std.mem.Allocator, buf: *Buf, comptime T: type, comptime prefix: []const u8) !void {
+    inline for (comptime flagDefs(T, prefix)) |d| {
+        try w(alloc, buf, "#define {s} ", .{d.name});
+        try emitDefValue(alloc, buf, d, false);
+        try raw(alloc, buf, "\n");
+    }
+}
+
+// ── the C# half ────────────────────────────────────────────────────────────────────────────────────
+
+/// `    <Name> = <ordinal>,` lines for a Zig enum's members, the name being PascalCase of the field (less `strip`, with
+/// `member_prefix` put in front) unless `rename` gives it, and an XML doc line for a member `member_docs` names.
+fn emitCsEnumMembers(
+    alloc: std.mem.Allocator,
+    buf: *Buf,
+    comptime T: type,
+    comptime strip: []const u8,
+    comptime member_prefix: []const u8,
+    comptime rename: []const [2][]const u8,
+    comptime member_docs: []const [2][]const u8,
+) !void {
+    inline for (@typeInfo(T).@"enum".field_names, @typeInfo(T).@"enum".field_values) |fname, fvalue| {
+        inline for (member_docs) |md| {
+            if (comptime std.mem.eql(u8, md[0], fname)) try w(alloc, buf, "    /// <summary>{s}</summary>\n", .{md[1]});
+        }
+        const name: []const u8 = blk: {
+            inline for (rename) |r| {
+                if (comptime std.mem.eql(u8, r[0], fname)) break :blk r[1];
+            }
+            break :blk try std.mem.concat(alloc, u8, &.{ member_prefix, try csPascalFromSnake(alloc, comptime stripped(fname, strip)) });
+        };
+        try w(alloc, buf, "    {s} = {d},\n", .{ name, fvalue });
+    }
+}
+
+/// `    <Name> = 0x01,` lines for a flag struct's named bits (`flagDefs`).
+fn emitCsFlagMembers(alloc: std.mem.Allocator, buf: *Buf, comptime T: type) !void {
+    inline for (@typeInfo(T).@"struct".field_names) |fname| {
+        if (comptime fname[0] == '_') continue;
+        try w(alloc, buf, "    {s} = 0x{X:0>2},\n", .{ try csPascalFromSnake(alloc, fname), @as(u64, 1) << @bitOffsetOf(T, fname) });
+    }
+}
+
+/// `[Flags]` members for every `defs` entry named `prefix`+X, the member being PascalCase of X; `docs` keyed by X.
+fn emitCsDefFlags(alloc: std.mem.Allocator, buf: *Buf, comptime prefix: []const u8, comptime docs: []const [2][]const u8) !void {
+    inline for (defs) |d| {
+        if (comptime std.mem.startsWith(u8, d.name, prefix)) {
+            const x = comptime d.name[prefix.len..];
+            inline for (docs) |dd| {
+                if (comptime std.mem.eql(u8, dd[0], x)) try w(alloc, buf, "    /// <summary>{s}</summary>\n", .{dd[1]});
+            }
+            const lower = try std.ascii.allocLowerString(alloc, x);
+            try w(alloc, buf, "    {s} = ", .{try csPascalFromSnake(alloc, lower)});
+            try emitDefValue(alloc, buf, d, true);
+            try raw(alloc, buf, ",\n");
+        }
+    }
+}
+
+const CsLimit = struct { cs_name: []const u8, c_name: []const u8, cs_type: []const u8 = "int", doc: []const u8 };
+const cs_limits = [_]CsLimit{
+    .{ .cs_name = "MaxActions", .c_name = "PRISM_MAX_ACTIONS", .doc = "per-control action slots, built-ins included" },
+    .{ .cs_name = "MaxSubs", .c_name = "PRISM_MAX_SUBS", .doc = "binds per signal" },
+    .{ .cs_name = "IdMax", .c_name = "PRISM_ID_MAX", .doc = "automation id bytes" },
+    .{ .cs_name = "SemanticMaxEvents", .c_name = "PRISM_SEMANTIC_MAX_EVENTS", .doc = "events per semantic stream; beyond it the stream is flagged truncated" },
+    .{ .cs_name = "SemanticWireVersion", .c_name = "PRISM_SEM_WIRE_VERSION", .cs_type = "byte", .doc = "the stream layout this binding's docs describe (c-abi.md §10)" },
+    .{ .cs_name = "MaxGridTracks", .c_name = "PRISM_MAX_GRID_TRACKS", .doc = "Grid's column/row cap" },
+    .{ .cs_name = "MaxOverlays", .c_name = "PRISM_MAX_OVERLAYS", .doc = "the overlay layer's stack depth" },
+    .{ .cs_name = "MaxSubItems", .c_name = "PRISM_MAX_SUB_ITEMS", .doc = "a ContextMenu branch's direct-children cap" },
+    .{ .cs_name = "TextInputCap", .c_name = "PRISM_TEXTINPUT_CAP", .doc = "a TextInput's text capacity in bytes" },
+    .{ .cs_name = "TextAreaCap", .c_name = "PRISM_TEXTAREA_CAP", .doc = "a TextArea's text capacity in bytes ('\\n' included)" },
+    .{ .cs_name = "MaxAccordionSections", .c_name = "PRISM_MAX_ACCORDION_SECTIONS", .doc = "an Accordion's section cap" },
+    .{ .cs_name = "MaxFontScale", .c_name = "PRISM_MAX_FONT_SCALE", .cs_type = "byte", .doc = "PixelOptions.FontScale's cap" },
+    .{ .cs_name = "PixelColors", .c_name = "PRISM_PIXEL_COLORS", .doc = "the role colors in PixelOptions.Colors, one per color token" },
+};
+
+fn emitCsLimits(alloc: std.mem.Allocator, buf: *Buf) !void {
+    try raw(alloc, buf,
+        \\/// <summary>GENERATED. Fixed-capacity limits from prism_c.h, mirrored for callers who want to reason about them
+        \\/// (e.g. PRISM_ERR_FULL from AddAction beyond MaxActions, or a signal beyond MaxSubs binds).</summary>
+        \\public static class Limits
+        \\{
+        \\
+    );
+    inline for (cs_limits) |l| {
+        try w(alloc, buf, "    /// <summary>{s} — {s}.</summary>\n    public const {s} {s} = ", .{ l.c_name, l.doc, l.cs_type, l.cs_name });
+        try emitDefValue(alloc, buf, defNamed(l.c_name).?, true);
+        try raw(alloc, buf, ";\n");
+    }
+    try raw(alloc, buf, "}\n");
+}
+
+/// `Generated/Controls/PrismAbi.cs`: the C# enums, flag sets, `Cap` and `Limits` mirroring the header's tags and
+/// constants, formatted from the same tables the header is (`enum_defs`, `defs`).
+fn writeCsAbi(alloc: std.mem.Allocator) ![]u8 {
+    var buf = Buf.empty;
+    try raw(alloc, &buf, "namespace Prism;\n");
+    inline for (enum_defs) |e| {
+        if (e.cs_name.len > 0) {
+            try w(alloc, &buf, "\n/// <summary>GENERATED (c-abi.md §12) from the Zig tag set by tools/gen-cabi.zig. {s}</summary>\npublic enum {s} : byte\n{{\n", .{ e.cs_doc, e.cs_name });
+            try emitCsEnumMembers(alloc, &buf, e.T, e.strip, e.cs_member_prefix, e.cs_rename, e.cs_member_docs);
+            try raw(alloc, &buf, "}\n");
+        }
+    }
+    try raw(alloc, &buf, "\n/// <summary>GENERATED. Mirrors prism_c.h's PRISM_STATE_* bits (abi.StateBit) — Control.State.</summary>\n[Flags]\npublic enum ControlState : byte\n{\n    None = 0,\n");
+    try emitCsDefFlags(alloc, &buf, "PRISM_STATE_", &.{.{ "HOVERED", "The pointer router owns this bit: <see cref=\"Control.State\"/> ignores it and keeps the current hover." }});
+    try raw(alloc, &buf, "}\n\n/// <summary>GENERATED. Mirrors prism_c.h's PRISM_SEM_FLAG_* bits — byte 0 of a serialized semantic stream.</summary>\n[Flags]\npublic enum SemanticFlags : byte\n{\n    None = 0,\n");
+    try emitCsDefFlags(alloc, &buf, "PRISM_SEM_FLAG_", &.{
+        .{ "TRUNCATED", "The stream lacks something the tree had: events past PRISM_SEMANTIC_MAX_EVENTS were dropped, or a name/value/label was cut." },
+        .{ "BAD_ID", "An action-bearing node had no/over-long automation id; its verbs were withheld." },
+    });
+    try raw(alloc, &buf, "}\n\n/// <summary>GENERATED. PRISM_CAP_PUBLIC — the no-cap-required sentinel (core.PUBLIC).</summary>\npublic static class Cap\n{\n    public const ushort Public = ");
+    try emitDefValue(alloc, &buf, defNamed("PRISM_CAP_PUBLIC").?, true);
+    try raw(alloc, &buf, ";\n}\n\n");
+    try emitCsLimits(alloc, &buf);
+    return buf.toOwnedSlice(alloc);
+}
+
+/// The `NativeMethods` constants this vocabulary supplies, spliced into NativeMethods.Generated.cs.
+fn emitNativeMethodsConsts(alloc: std.mem.Allocator, buf: *Buf) !void {
+    const consts = [_]struct { name: []const u8, c_name: []const u8, ty: []const u8, doc: []const u8 }{
+        .{ .name = "MaxActions", .c_name = "PRISM_MAX_ACTIONS", .ty = "int", .doc = "the per-control action-slot cap Trampolines.cs mirrors with exactly this many static UnmanagedCallersOnly methods. Built-ins (a Checkbox's own .toggle) count against it too" },
+        .{ .name = "MaxOverlays", .c_name = "PRISM_MAX_OVERLAYS", .ty = "int", .doc = "the OverlayLayer's fixed stack-depth cap. prism_tree_overlay_push returns PRISM_ERR_FULL beyond this many concurrently-open entries" },
+        .{ .name = "PixelOptColors", .c_name = "PRISM_PIXEL_OPT_COLORS", .ty = "uint", .doc = "PrismPixelOptions.Flags: the Colors group is filled in. An unknown bit is PRISM_ERR_ARG" },
+        .{ .name = "PixelOptMetrics", .c_name = "PRISM_PIXEL_OPT_METRICS", .ty = "uint", .doc = "PrismPixelOptions.Flags: the box-metrics group is filled in" },
+        .{ .name = "MaxFontScale", .c_name = "PRISM_MAX_FONT_SCALE", .ty = "byte", .doc = "PrismPixelOptions.FontScale's cap" },
+        .{ .name = "PixelColorCount", .c_name = "PRISM_PIXEL_COLORS", .ty = "int", .doc = "the role colors in PrismPixelOptions.Colors, one per color token" },
+    };
+    inline for (consts) |c| {
+        try w(alloc, buf, "    /// <summary>prism_c.h's {s} — {s}.</summary>\n    public const {s} {s} = ", .{ c.c_name, c.doc, c.ty, c.name });
+        try emitDefValue(alloc, buf, defNamed(c.c_name).?, true);
+        try raw(alloc, buf, ";\n\n");
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════════════════════════
 // ── header ─────────────────────────────────────────────────────────────────────────────────────────
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════
 fn emitHeaderProto(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
     if (s.frozen) {
-        try raw(alloc, buf, frozenHeaderBlock(s.name));
+        try emitTemplate(alloc, buf, frozenHeaderBlock(s.name));
         return;
     }
     try w(alloc, buf, "PrismControl* prism_{s}_new(PrismTree* t", .{s.name});
@@ -1186,12 +1542,6 @@ fn emitHeaderProto(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !vo
     try raw(alloc, buf, "\n");
 }
 
-/// `PRISM_KEYCODE_FOO` for `Key.foo`: upper-cased. The names are the `key` of `prism_tree_key_edge` and the
-/// `keycode` of `PRISM_CHORD` (the keystroke wire form of `prism_tree_key`).
-fn upperSnake(alloc: std.mem.Allocator, name: []const u8) ![]u8 {
-    return std.ascii.allocUpperString(alloc, name);
-}
-
 /// The physical-key vocabulary, generated from `prism.Key`/`KeyAction`/`Mods` so the header cannot drift
 /// from the library (c-abi.md §9e): `enum prism_key`, `enum prism_key_action`, `PRISM_MOD_*`.
 fn emitHeaderKeys(alloc: std.mem.Allocator, buf: *Buf) !void {
@@ -1202,20 +1552,11 @@ fn emitHeaderKeys(alloc: std.mem.Allocator, buf: *Buf) !void {
         \\enum prism_key {
         \\
     );
-    inline for (@typeInfo(prism.Key).@"enum".field_names, @typeInfo(prism.Key).@"enum".field_values) |fname, fvalue| {
-        try w(alloc, buf, "    PRISM_KEYCODE_{s} = {d},\n", .{ try upperSnake(alloc, fname), fvalue });
-    }
+    try emitEnumMembers(alloc, buf, prism.Key, "PRISM_KEYCODE_", "");
     try raw(alloc, buf, "};\n/* prism_tree_key_edge's `action`. */\nenum prism_key_action {\n");
-    inline for (@typeInfo(prism.KeyAction).@"enum".field_names, @typeInfo(prism.KeyAction).@"enum".field_values) |fname, fvalue| {
-        try w(alloc, buf, "    PRISM_KEY_ACTION_{s} = {d},\n", .{ try upperSnake(alloc, fname), fvalue });
-    }
+    try emitEnumMembers(alloc, buf, prism.KeyAction, "PRISM_KEY_ACTION_", "");
     try raw(alloc, buf, "};\n/* prism_tree_key_edge's `mods`: a bit set; any other bit is PRISM_ERR_ARG. */\n");
-    comptime var bit: u8 = 0;
-    inline for (@typeInfo(prism.Mods).@"struct".field_names) |fname| {
-        if (fname[0] == '_') continue;
-        try w(alloc, buf, "#define PRISM_MOD_{s} 0x{X:0>2}u\n", .{ try upperSnake(alloc, fname), @as(u8, 1) << bit });
-        bit += 1;
-    }
+    try emitFlagDefines(alloc, buf, prism.Mods, "PRISM_MOD_");
     try raw(alloc, buf, "\n");
 }
 
@@ -1229,38 +1570,22 @@ fn emitHeaderPointer(alloc: std.mem.Allocator, buf: *Buf) !void {
         \\enum prism_pointer_kind {
         \\
     );
-    inline for (@typeInfo(prism.PointerKind).@"enum".field_names, @typeInfo(prism.PointerKind).@"enum".field_values) |fname, fvalue| {
-        try w(alloc, buf, "    PRISM_POINTER_KIND_{s} = {d},\n", .{ try upperSnake(alloc, fname), fvalue });
-    }
+    try emitEnumMembers(alloc, buf, prism.PointerKind, "PRISM_POINTER_KIND_", "");
     try raw(alloc, buf, "};\n/* prism_tree_pointer_event's `button`: the one a down or up is for. */\nenum prism_pointer_button {\n");
-    inline for (@typeInfo(prism.MouseButton).@"enum".field_names, @typeInfo(prism.MouseButton).@"enum".field_values) |fname, fvalue| {
-        try w(alloc, buf, "    PRISM_POINTER_BUTTON_{s} = {d},\n", .{ try upperSnake(alloc, fname), fvalue });
-    }
+    try emitEnumMembers(alloc, buf, prism.MouseButton, "PRISM_POINTER_BUTTON_", "");
     try raw(alloc, buf, "};\n/* prism_tree_pointer_wheel's `unit`. line and page deltas are in 120ths of a unit; pixel is surface pixels. */\nenum prism_wheel_unit {\n");
-    inline for (@typeInfo(prism.WheelUnit).@"enum".field_names, @typeInfo(prism.WheelUnit).@"enum".field_values) |fname, fvalue| {
-        try w(alloc, buf, "    PRISM_WHEEL_UNIT_{s} = {d},\n", .{ try upperSnake(alloc, fname), fvalue });
-    }
+    try emitEnumMembers(alloc, buf, prism.WheelUnit, "PRISM_WHEEL_UNIT_", "");
     try raw(alloc, buf, "};\n/* prism_tree_pointer_event's `buttons`: the mask held AFTER the event; any other bit is PRISM_ERR_ARG. */\n");
-    comptime var bit: u8 = 0;
-    inline for (@typeInfo(prism.MouseButtons).@"struct".field_names) |fname| {
-        if (fname[0] == '_') continue;
-        try w(alloc, buf, "#define PRISM_BUTTONS_{s} 0x{X:0>2}u\n", .{ try upperSnake(alloc, fname), @as(u8, 1) << bit });
-        bit += 1;
-    }
+    try emitFlagDefines(alloc, buf, prism.MouseButtons, "PRISM_BUTTONS_");
     try raw(alloc, buf, "/* prism_tree_pointer_event's `*out_flags` bits. */\n");
-    comptime var fbit: u5 = 0;
-    inline for (@typeInfo(prism.PointerFlags).@"struct".field_names) |fname| {
-        if (fname[0] == '_') continue;
-        try w(alloc, buf, "#define PRISM_POINTER_{s} 0x{X:0>2}u\n", .{ try upperSnake(alloc, fname), @as(u32, 1) << fbit });
-        fbit += 1;
-    }
+    try emitFlagDefines(alloc, buf, prism.PointerFlags, "PRISM_POINTER_");
     try raw(alloc, buf, "\n");
 }
 
 pub fn writeHeader(alloc: std.mem.Allocator) ![]u8 {
     var buf = Buf.empty;
     defer buf.deinit(alloc);
-    try raw(alloc, &buf, @embedFile("frozen/header_preamble.h.txt"));
+    try emitTemplate(alloc, &buf, @embedFile("frozen/header_preamble.h.txt"));
     {
         var descs: [MAX_DESCS]DescRef = undefined;
         const n = collectDescs(&descs);
@@ -1362,12 +1687,12 @@ fn emitNativeMethodsDecl(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpe
     }
 }
 
-/// PRISM_ABI_MINOR as the header preamble defines it (`#define PRISM_ABI_MINOR <n>u`), so the C#
-/// binding's required-minor constant comes from the same line the header ships.
-fn headerAbiMinor() ![]const u8 {
+/// A `#define <name> <n>u` of the header preamble (PRISM_ABI_MAJOR / PRISM_ABI_MINOR, which are bumped by hand there), so
+/// the C# binding's version constants come from the same lines the header ships.
+fn headerVersionDefine(comptime name: []const u8) ![]const u8 {
     const pre = @embedFile("frozen/header_preamble.h.txt");
-    const key = "#define PRISM_ABI_MINOR ";
-    const at = std.mem.find(u8, pre, key) orelse return error.NoAbiMinorDefine;
+    const key = "#define " ++ name ++ " ";
+    const at = std.mem.find(u8, pre, key) orelse return error.NoAbiVersionDefine;
     var p = at + key.len;
     while (p < pre.len and std.ascii.isDigit(pre[p])) p += 1;
     return pre[at + key.len .. p];
@@ -1392,7 +1717,9 @@ pub fn writeNativeMethodsGenerated(alloc: std.mem.Allocator) ![]u8 {
         \\    /// EnsureLoaded rejects it (c-abi.md §10a).</summary>
         \\
     );
-    try w(alloc, &buf, "    public const uint AbiMinor = {s}u;\n\n", .{try headerAbiMinor()});
+    try w(alloc, &buf, "    public const uint AbiMinor = {s}u;\n\n", .{try headerVersionDefine("PRISM_ABI_MINOR")});
+    try w(alloc, &buf, "    /// <summary>prism_c.h's PRISM_ABI_MAJOR — the major version this binding was generated against. prism_abi_version() packs\n    /// (major &lt;&lt; 16) | minor; the major must match exactly (c-abi.md §10a).</summary>\n    public const uint AbiMajor = {s}u;\n\n", .{try headerVersionDefine("PRISM_ABI_MAJOR")});
+    try emitNativeMethodsConsts(alloc, &buf);
     inline for (specs) |s| try emitNativeMethodsDecl(alloc, &buf, s);
     try raw(alloc, &buf, "}\n\n");
     {
@@ -2077,20 +2404,11 @@ fn writeCsKeys(alloc: std.mem.Allocator) ![]u8 {
         \\{
         \\
     );
-    inline for (@typeInfo(prism.Key).@"enum".field_names, @typeInfo(prism.Key).@"enum".field_values) |fname, fvalue| {
-        try w(alloc, &buf, "    {s} = {d},\n", .{ try csPascalFromSnake(alloc, fname), fvalue });
-    }
+    try emitCsEnumMembers(alloc, &buf, prism.Key, "", "", &.{}, &.{});
     try raw(alloc, &buf, "}\n\n/// <summary>GENERATED. A key transition.</summary>\npublic enum PrismKeyAction : byte\n{\n");
-    inline for (@typeInfo(prism.KeyAction).@"enum".field_names, @typeInfo(prism.KeyAction).@"enum".field_values) |fname, fvalue| {
-        try w(alloc, &buf, "    {s} = {d},\n", .{ try csPascalFromSnake(alloc, fname), fvalue });
-    }
+    try emitCsEnumMembers(alloc, &buf, prism.KeyAction, "", "", &.{}, &.{});
     try raw(alloc, &buf, "}\n\n/// <summary>GENERATED. Modifier bits at a key edge.</summary>\n[Flags]\npublic enum PrismMods : byte\n{\n    None = 0,\n");
-    comptime var bit: u8 = 0;
-    inline for (@typeInfo(prism.Mods).@"struct".field_names) |fname| {
-        if (fname[0] == '_') continue;
-        try w(alloc, &buf, "    {s} = 0x{X:0>2},\n", .{ try csPascalFromSnake(alloc, fname), @as(u8, 1) << bit });
-        bit += 1;
-    }
+    try emitCsFlagMembers(alloc, &buf, prism.Mods);
     try raw(alloc, &buf, "}\n");
     return buf.toOwnedSlice(alloc);
 }
@@ -2108,31 +2426,15 @@ fn writeCsPointer(alloc: std.mem.Allocator) ![]u8 {
         \\{
         \\
     );
-    inline for (@typeInfo(prism.PointerKind).@"enum".field_names, @typeInfo(prism.PointerKind).@"enum".field_values) |fname, fvalue| {
-        try w(alloc, &buf, "    {s} = {d},\n", .{ try csPascalFromSnake(alloc, fname), fvalue });
-    }
+    try emitCsEnumMembers(alloc, &buf, prism.PointerKind, "", "", &.{}, &.{});
     try raw(alloc, &buf, "}\n\n/// <summary>GENERATED. The button a pointer down or up is for.</summary>\npublic enum PrismPointerButton : byte\n{\n");
-    inline for (@typeInfo(prism.MouseButton).@"enum".field_names, @typeInfo(prism.MouseButton).@"enum".field_values) |fname, fvalue| {
-        try w(alloc, &buf, "    {s} = {d},\n", .{ try csPascalFromSnake(alloc, fname), fvalue });
-    }
+    try emitCsEnumMembers(alloc, &buf, prism.MouseButton, "", "", &.{}, &.{});
     try raw(alloc, &buf, "}\n\n/// <summary>GENERATED. A wheel delta's unit: Line and Page are in 120ths of a unit, Pixel in surface pixels.</summary>\npublic enum PrismWheelUnit : byte\n{\n");
-    inline for (@typeInfo(prism.WheelUnit).@"enum".field_names, @typeInfo(prism.WheelUnit).@"enum".field_values) |fname, fvalue| {
-        try w(alloc, &buf, "    {s} = {d},\n", .{ try csPascalFromSnake(alloc, fname), fvalue });
-    }
+    try emitCsEnumMembers(alloc, &buf, prism.WheelUnit, "", "", &.{}, &.{});
     try raw(alloc, &buf, "}\n\n/// <summary>GENERATED. The mouse buttons held.</summary>\n[Flags]\npublic enum PrismButtons : byte\n{\n    None = 0,\n");
-    comptime var bit: u8 = 0;
-    inline for (@typeInfo(prism.MouseButtons).@"struct".field_names) |fname| {
-        if (fname[0] == '_') continue;
-        try w(alloc, &buf, "    {s} = 0x{X:0>2},\n", .{ try csPascalFromSnake(alloc, fname), @as(u8, 1) << bit });
-        bit += 1;
-    }
+    try emitCsFlagMembers(alloc, &buf, prism.MouseButtons);
     try raw(alloc, &buf, "}\n\n/// <summary>GENERATED. What a pointer event answered.</summary>\n[Flags]\npublic enum PrismPointerFlags : uint\n{\n    None = 0,\n");
-    comptime var fbit: u5 = 0;
-    inline for (@typeInfo(prism.PointerFlags).@"struct".field_names) |fname| {
-        if (fname[0] == '_') continue;
-        try w(alloc, &buf, "    {s} = 0x{X:0>2},\n", .{ try csPascalFromSnake(alloc, fname), @as(u32, 1) << fbit });
-        fbit += 1;
-    }
+    try emitCsFlagMembers(alloc, &buf, prism.PointerFlags);
     try raw(alloc, &buf, "}\n");
     return buf.toOwnedSlice(alloc);
 }
@@ -2147,6 +2449,7 @@ fn writeCsControlFiles(alloc: std.mem.Allocator) ![]ControlFile {
     }
     try out.append(alloc, .{ .name = "PrismKey.cs", .content = try writeCsKeys(alloc) });
     try out.append(alloc, .{ .name = "PrismPointer.cs", .content = try writeCsPointer(alloc) });
+    try out.append(alloc, .{ .name = "PrismAbi.cs", .content = try writeCsAbi(alloc) });
     return out.toOwnedSlice(alloc);
 }
 
@@ -3272,4 +3575,36 @@ test "csCtorArgType: .usize/.signal/.caps have real (non-unreachable) C# wrapper
     try std.testing.expectEqualStrings("nuint", try csCtorArgType(alloc, testing_only_synth.ctor[0], false));
     try std.testing.expectEqualStrings("UIntSignal", try csCtorArgType(alloc, testing_only_synth.ctor[1], false));
     try std.testing.expectEqualStrings("ushort[]", try csCtorArgType(alloc, testing_only_synth.ctor[2], true));
+}
+
+test "vocabulary: every table entry reaches the header, and a template marker the tables do not carry is an error" {
+    const alloc = std.testing.allocator;
+    const header = try writeHeader(alloc);
+    defer alloc.free(header);
+    inline for (defs) |d| {
+        // A define the tables carry but no template marks would be generated nowhere: the header would silently lack it.
+        const key = "#define " ++ d.name ++ " ";
+        if (std.mem.find(u8, header, key) == null) {
+            std.debug.print("vocabulary: {s} is in the tables but no template line emits it\n", .{d.name});
+            return error.DefineNotEmitted;
+        }
+    }
+    inline for (enum_defs) |e| {
+        try std.testing.expect(std.mem.find(u8, header, "enum " ++ e.c_name ++ " {\n") != null);
+    }
+    var buf = Buf.empty;
+    defer buf.deinit(alloc);
+    try std.testing.expectError(error.UnknownTemplateDefine, emitTemplate(alloc, &buf, "@@define PRISM_NO_SUCH_THING /* x */\n"));
+    try std.testing.expectError(error.UnknownTemplateEnum, emitTemplate(alloc, &buf, "@@enum prism_no_such\n"));
+    // A marker line is replaced, its trailing comment kept, and an ordinary line passes through unchanged.
+    try emitTemplate(alloc, &buf, "keep me\n@@define PRISM_MAX_ACTIONS /* c */\n");
+    try std.testing.expectEqualStrings("keep me\n#define PRISM_MAX_ACTIONS 4u  /* c */\n", buf.items);
+}
+
+test "vocabulary: Mods and the pointer buttons derive their bits from the field offsets, and a status keeps its sign" {
+    const mods = comptime flagDefs(prism.Mods, "PRISM_MOD_");
+    try std.testing.expectEqual(@as(usize, 4), mods.len);
+    try std.testing.expectEqual(@as(i64, prism.Mods.known_mask), mods[0].value | mods[1].value | mods[2].value | mods[3].value);
+    try std.testing.expectEqual(@as(i64, -4), defNamed("PRISM_ERR_ARG").?.value);
+    try std.testing.expectEqual(@as(i64, 0), defNamed("PRISM_OK").?.value);
 }

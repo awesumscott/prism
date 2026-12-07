@@ -1,5 +1,6 @@
 /* ── Accordion (class C hand adapter, 01M1SZMYSK) — a []Section retained MUTABLE arena copy; see
  *    tools/frozen/accordion.zig.txt's header comment for the back-pointer fixup this ctor performs ──── */
+@@define PRISM_MAX_ACCORDION_SECTIONS /* sections_n beyond this is PRISM_ERR_ARG (Accordion's fixed section array) */
 PrismControl* prism_accordion_new(PrismTree* t, const PrismSectionDesc* sections, size_t sections_n, uint8_t single_expand);
 int32_t       prism_accordion_toggle(PrismControl* c, uint32_t index);      /* expand<->collapse; single_expand collapses the others */
 int32_t       prism_accordion_expanded(PrismControl* c, uint32_t index, uint8_t* out_expanded);

@@ -5,6 +5,7 @@ pub const FocusRing = @import("focus.zig").FocusRing;
 // Physical key edges: the vocabulary and the pairing table that gives every consumed down its up.
 pub const Key = @import("key.zig").Key;
 pub const Mods = @import("key.zig").Mods;
+pub const knownMask = @import("key.zig").knownMask;
 pub const Keystroke = @import("key.zig").Keystroke;
 pub const Chord = @import("key.zig").Chord;
 pub const isTextScalar = @import("key.zig").isTextScalar;

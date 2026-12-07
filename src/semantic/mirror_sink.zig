@@ -660,3 +660,108 @@ test "mirror: a stream is sealed by the token begin hands out, and a generation 
     projection.semanticView(&lbl.control, .{ .host_focused = true, .overlay = null }, &f);
     try testing.expect(f.finish(fb, 1) == null);
 }
+
+// ── prism_web.js carries copies of these tables (it is a page script, with no way to import Zig); this reads the
+// committed script and compares every literal with the declaration it mirrors, so a Role/Verb/kind/bit change fails here
+// until the page's table follows it. ─────────────────────────────────────────────────────────────────────────────
+const prism_web_js = @embedFile("../backends/web/prism_web.js");
+
+/// The text between the bracket that opens `const <name> = ...` and its close (the page's tables are flat).
+fn jsTable(comptime name: []const u8) ![]const u8 {
+    const key = "const " ++ name ++ " = ";
+    const at = std.mem.find(u8, prism_web_js, key) orelse return error.TableMissing;
+    const open = std.mem.findAnyPos(u8, prism_web_js, at, "{[") orelse return error.TableMissing;
+    const close = std.mem.findAnyPos(u8, prism_web_js, open, "}]") orelse return error.TableMissing;
+    return prism_web_js[open + 1 .. close];
+}
+
+/// The `,`-separated entries of a table body, trimmed; whitespace after a trailing comma is no entry.
+const JsEntries = struct {
+    it: std.mem.TokenIterator(u8, .any),
+    fn next(self: *JsEntries) ?[]const u8 {
+        while (self.it.next()) |e| {
+            const t = std.mem.trim(u8, e, " \n\t\r");
+            if (t.len > 0) return t;
+        }
+        return null;
+    }
+};
+fn jsEntries(body: []const u8) JsEntries {
+    return .{ .it = std.mem.tokenizeAny(u8, body, ",") };
+}
+
+/// `NAME: <int>` entries of a frozen object against `expected` (name, value) pairs, in order, none missing or extra.
+fn expectJsInts(comptime table: []const u8, comptime expected: anytype) !void {
+    var it = jsEntries(try jsTable(table));
+    inline for (expected) |e| {
+        const entry = it.next() orelse {
+            std.debug.print("prism_web.js {s}: missing {s}\n", .{ table, e[0] });
+            return error.TableMismatch;
+        };
+        var buf: [96]u8 = undefined;
+        const want = try std.fmt.bufPrint(&buf, "{s}: {d}", .{ e[0], e[1] });
+        if (!std.mem.eql(u8, entry, want)) {
+            std.debug.print("prism_web.js {s}: has `{s}`, the Zig table says `{s}`\n", .{ table, entry, want });
+            return error.TableMismatch;
+        }
+    }
+    if (it.next()) |extra| {
+        std.debug.print("prism_web.js {s}: extra entry `{s}`\n", .{ table, extra });
+        return error.TableMismatch;
+    }
+}
+
+fn upper(comptime s: []const u8) []const u8 {
+    var b: [s.len]u8 = undefined;
+    for (s, 0..) |c, i| b[i] = std.ascii.toUpper(c);
+    const f = b;
+    return &f;
+}
+
+test "prism_web.js: MIRROR_VERSION is the stream version" {
+    const key = "const MIRROR_VERSION = ";
+    const at = std.mem.find(u8, prism_web_js, key) orelse return error.TableMissing;
+    const rest = prism_web_js[at + key.len ..];
+    const end = std.mem.findScalar(u8, rest, ';') orelse return error.TableMissing;
+    try testing.expectEqual(version, try std.fmt.parseInt(u32, rest[0..end], 10));
+}
+
+test "prism_web.js: ROLES lists every Role in ordinal order" {
+    var it = jsEntries(try jsTable("ROLES"));
+    inline for (@typeInfo(Role).@"enum".field_names) |name| {
+        const want = "\"" ++ name ++ "\"";
+        try testing.expectEqualStrings(want, it.next() orelse return error.TableMismatch);
+    }
+    try testing.expect(it.next() == null);
+}
+
+test "prism_web.js: KINDS carries every wire kind code under the WidgetKind's name, and nothing else" {
+    var it = jsEntries(try jsTable("KINDS"));
+    var n: usize = 0;
+    while (it.next()) |entry| : (n += 1) {
+        const colon = std.mem.findScalar(u8, entry, ':') orelse return error.TableMismatch;
+        const code = try std.fmt.parseInt(u8, entry[0..colon], 10);
+        const kind = kindFromCode(code) orelse {
+            std.debug.print("prism_web.js KINDS: code {d} names no WidgetKind\n", .{code});
+            return error.TableMismatch;
+        };
+        var buf: [64]u8 = undefined;
+        try testing.expectEqualStrings(try std.fmt.bufPrint(&buf, "\"{s}\"", .{@tagName(kind)}), std.mem.trim(u8, entry[colon + 1 ..], " "));
+    }
+    try testing.expectEqual(kind_codes.len, n);
+}
+
+test "prism_web.js: VERB, the record tags and the state and flag bits are the Zig ones" {
+    const verbs = comptime blk: {
+        var out: [@typeInfo(Verb).@"enum".field_names.len]struct { []const u8, u8 } = undefined;
+        for (@typeInfo(Verb).@"enum".field_names, @typeInfo(Verb).@"enum".field_values, 0..) |name, v, i| out[i] = .{ upper(name), @intCast(v) };
+        break :blk out;
+    };
+    try expectJsInts("VERB", verbs);
+    try expectJsInts("MIRROR_TAG", .{ .{ "OPEN", @backingInt(Tag.open) }, .{ "TOMB", @backingInt(Tag.tomb) }, .{ "CLOSE", @backingInt(Tag.close) }, .{ "LAYER", @backingInt(Tag.layer) } });
+    try expectJsInts("MIRROR_STATE", .{
+        .{ "FOCUSED", state_focused },   .{ "DISABLED", state_disabled },     .{ "CHECKED", state_checked },
+        .{ "SELECTED", state_selected }, .{ "EXPANDABLE", state_expandable }, .{ "EXPANDED", state_expanded },
+    });
+    try expectJsInts("MIRROR_FLAG", .{ .{ "RING", flag_ring }, .{ "TEXT", flag_text }, .{ "HORIZONTAL", flag_horizontal } });
+}

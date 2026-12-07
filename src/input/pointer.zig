@@ -31,6 +31,9 @@ pub const Buttons = packed struct(u8) {
     middle: bool = false,
     _pad: u5 = 0,
 
+    /// The named bits (primary 0x01, secondary 0x02, middle 0x04); every other bit is reserved zero.
+    pub const known_mask: u8 = key_mod.knownMask(Buttons);
+
     pub fn has(self: Buttons, b: Button) bool {
         return switch (b) {
             .primary => self.primary,
@@ -587,6 +590,28 @@ test "WheelAccum: pixels divide by the consumer's pixel size and keep the remain
     try testing.expectEqual(@as(i32, 1), a.take(10, .pixel, s));
     var p = WheelAccum{};
     try testing.expectEqual(@as(i32, 10), p.take(120, .page, s));
+}
+
+test "pointer vocabulary: every Kind, Button and WheelUnit ordinal and every Buttons and Flags bit is pinned (they cross the C and web ABIs)" {
+    const t = std.testing;
+    const kinds = [_][]const u8{ "move", "down", "up", "leave", "cancel", "context" };
+    try t.expectEqual(kinds.len, @typeInfo(Kind).@"enum".field_names.len);
+    inline for (kinds, 0..) |name, i| try t.expectEqualStrings(name, @tagName(@as(Kind, @fromBackingInt(i))));
+    const buttons = [_][]const u8{ "primary", "secondary", "middle" };
+    try t.expectEqual(buttons.len, @typeInfo(Button).@"enum".field_names.len);
+    inline for (buttons, 0..) |name, i| try t.expectEqualStrings(name, @tagName(@as(Button, @fromBackingInt(i))));
+    const units = [_][]const u8{ "line", "pixel", "page" };
+    try t.expectEqual(units.len, @typeInfo(WheelUnit).@"enum".field_names.len);
+    inline for (units, 0..) |name, i| try t.expectEqualStrings(name, @tagName(@as(WheelUnit, @fromBackingInt(i))));
+    try t.expectEqual(@as(u8, 0x01), @as(u8, @bitCast(Buttons{ .primary = true })));
+    try t.expectEqual(@as(u8, 0x02), @as(u8, @bitCast(Buttons{ .secondary = true })));
+    try t.expectEqual(@as(u8, 0x04), @as(u8, @bitCast(Buttons{ .middle = true })));
+    try t.expectEqual(@as(u8, 0x07), Buttons.known_mask);
+    try t.expectEqual(@as(u32, 0x01), @as(u32, @bitCast(Flags{ .hit = true })));
+    try t.expectEqual(@as(u32, 0x02), @as(u32, @bitCast(Flags{ .hover_changed = true })));
+    try t.expectEqual(@as(u32, 0x04), @as(u32, @bitCast(Flags{ .consumed = true })));
+    try t.expectEqual(@as(u32, 0x08), @as(u32, @bitCast(Flags{ .captured = true })));
+    try t.expectEqual(@as(u32, 0x0F), key_mod.knownMask(Flags));
 }
 
 test "Buttons: with and has round-trip" {

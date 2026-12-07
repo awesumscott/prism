@@ -13,6 +13,28 @@ internal static unsafe partial class NativeMethods
     /// EnsureLoaded rejects it (c-abi.md §10a).</summary>
     public const uint AbiMinor = 1u;
 
+    /// <summary>prism_c.h's PRISM_ABI_MAJOR — the major version this binding was generated against. prism_abi_version() packs
+    /// (major &lt;&lt; 16) | minor; the major must match exactly (c-abi.md §10a).</summary>
+    public const uint AbiMajor = 5u;
+
+    /// <summary>prism_c.h's PRISM_MAX_ACTIONS — the per-control action-slot cap Trampolines.cs mirrors with exactly this many static UnmanagedCallersOnly methods. Built-ins (a Checkbox's own .toggle) count against it too.</summary>
+    public const int MaxActions = 4;
+
+    /// <summary>prism_c.h's PRISM_MAX_OVERLAYS — the OverlayLayer's fixed stack-depth cap. prism_tree_overlay_push returns PRISM_ERR_FULL beyond this many concurrently-open entries.</summary>
+    public const int MaxOverlays = 8;
+
+    /// <summary>prism_c.h's PRISM_PIXEL_OPT_COLORS — PrismPixelOptions.Flags: the Colors group is filled in. An unknown bit is PRISM_ERR_ARG.</summary>
+    public const uint PixelOptColors = 0x01;
+
+    /// <summary>prism_c.h's PRISM_PIXEL_OPT_METRICS — PrismPixelOptions.Flags: the box-metrics group is filled in.</summary>
+    public const uint PixelOptMetrics = 0x02;
+
+    /// <summary>prism_c.h's PRISM_MAX_FONT_SCALE — PrismPixelOptions.FontScale's cap.</summary>
+    public const byte MaxFontScale = 4;
+
+    /// <summary>prism_c.h's PRISM_PIXEL_COLORS — the role colors in PrismPixelOptions.Colors, one per color token.</summary>
+    public const int PixelColorCount = 8;
+
     [LibraryImport(LibraryName)]
     public static partial nint prism_textblock_new(nint t, byte* ptr, nuint len);
 

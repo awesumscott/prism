@@ -81,6 +81,11 @@ pub const KeyFlags = packed struct(u32) {
 
 pub const PointerFlags = prism.PointerFlags;
 
+/// A page's modifier bits (bit 0 shift, 1 ctrl, 2 alt, 3 meta) as `prism.Mods`; the reserved bits are dropped, not refused.
+pub fn modsOf(bits: u32) prism.Mods {
+    return @bitCast(@as(u8, @truncate(bits & prism.Mods.known_mask)));
+}
+
 /// `cancel` is a gesture taken away (`pointercancel`, `lostpointercapture`): held buttons are released.
 pub const PointerKind = prism.PointerKind;
 
@@ -299,13 +304,12 @@ pub const WebApp = struct {
 
     /// One physical key edge. `key_ordinal`, `action` and `mods` are page input: an out-of-range ordinal
     /// or action is rejected (unconsumed, reaches nothing), never cast.
-    pub fn key(self: *WebApp, key_ordinal: u32, action: u32, mods: u32) KeyFlags {
+    pub fn key(self: *WebApp, key_ordinal: u32, action: u32, mods: prism.Mods) KeyFlags {
         if (!self.enter("key")) return .{};
         defer self.leave();
         const k = std.enums.fromInt(Key, key_ordinal) orelse return .{};
         const a = std.enums.fromInt(KeyAction, action) orelse return .{};
-        const m: prism.Mods = @bitCast(@as(u8, @truncate(mods & 0x0F)));
-        const consumed = self.session.keyEdge(.{ .key = k, .action = a, .mods = m });
+        const consumed = self.session.keyEdge(.{ .key = k, .action = a, .mods = mods });
         if (consumed) self.retire();
         return .{ .consumed = consumed, .translated = !consumed and a != .up };
     }
@@ -834,18 +838,18 @@ test "key: arrow_left down reaches the control's on_key_edge; ordinal 255 and a 
     defer fx.deinit();
     _ = fx.app.frame(0);
     _ = fx.ring.focus(&fx.img.control);
-    const k = fx.app.key(@backingInt(Key.arrow_left), 0, 0);
+    const k = fx.app.key(@backingInt(Key.arrow_left), 0, .{});
     try testing.expect(k.consumed and !k.translated);
     try testing.expectEqual(@as(u32, 1), edge_downs);
-    const bad = fx.app.key(255, 0, 0);
+    const bad = fx.app.key(255, 0, .{});
     try testing.expectEqual(@as(u32, 0), @as(u32, @bitCast(bad)));
-    const bad_action = fx.app.key(@backingInt(Key.arrow_left), 9, 0);
+    const bad_action = fx.app.key(@backingInt(Key.arrow_left), 9, .{});
     try testing.expectEqual(@as(u32, 0), @as(u32, @bitCast(bad_action)));
     try testing.expectEqual(@as(u32, 1), edge_downs);
     // An unconsumed down owes a translated key; an unconsumed up does not.
     _ = fx.ring.focus(&fx.btn.control);
-    try testing.expect(fx.app.key(@backingInt(Key.a), 0, 0).translated);
-    try testing.expect(!fx.app.key(@backingInt(Key.a), 2, 0).translated);
+    try testing.expect(fx.app.key(@backingInt(Key.a), 0, .{}).translated);
+    try testing.expect(!fx.app.key(@backingInt(Key.a), 2, .{}).translated);
 }
 
 test "text_focus: set with the TextInput focused, clear with the Image focused" {

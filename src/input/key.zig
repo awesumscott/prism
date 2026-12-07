@@ -125,6 +125,18 @@ pub const Key = enum(u8) {
     pub const count = @typeInfo(Key).@"enum".field_names.len;
 };
 
+/// The mask of a `packed struct(uN)` of flags: every field whose name does not start with `_` (the padding), at its
+/// bit offset. The one derivation of "which bits are named" the ABIs share (`Mods.known_mask`, `Buttons.known_mask`).
+pub fn knownMask(comptime T: type) @typeInfo(T).@"struct".backing_integer.? {
+    const Int = @typeInfo(T).@"struct".backing_integer.?;
+    var m: Int = 0;
+    inline for (@typeInfo(T).@"struct".field_names) |name| {
+        if (name[0] == '_') continue;
+        m |= @as(Int, 1) << @bitOffsetOf(T, name);
+    }
+    return m;
+}
+
 /// Modifier state at the edge.
 pub const Mods = packed struct(u8) {
     shift: bool = false,
@@ -132,6 +144,9 @@ pub const Mods = packed struct(u8) {
     alt: bool = false,
     meta: bool = false,
     _pad: u4 = 0,
+
+    /// The named bits (shift 0x01, ctrl 0x02, alt 0x04, meta 0x08); every other bit is reserved zero.
+    pub const known_mask: u8 = knownMask(Mods);
 
     pub fn isNone(m: Mods) bool {
         return @as(u8, @bitCast(m)) == 0;
@@ -231,7 +246,7 @@ pub const Keystroke = union(enum) {
     pub fn toWire(self: Keystroke) u32 {
         return switch (self) {
             .text => |cp| cp,
-            .chord => |c| 0x8000_0000 | (@as(u32, @as(u8, @bitCast(c.mods)) & 0x0F) << 8) | @backingInt(c.key),
+            .chord => |c| 0x8000_0000 | (@as(u32, @as(u8, @bitCast(c.mods)) & Mods.known_mask) << 8) | @backingInt(c.key),
         };
     }
     pub fn fromWire(w: u32) ?Keystroke {
@@ -239,9 +254,9 @@ pub const Keystroke = union(enum) {
             if (w > 0x10FFFF) return null;
             return fromScalar(@intCast(w));
         }
-        if (w & 0x7FFF_F000 != 0) return null;
+        if (w & 0x7FFF_F000 != 0) return null; // bits 12..30
         const k = std.enums.fromInt(Key, w & 0xFF) orelse return null;
-        const mods: Mods = @bitCast(@as(u8, @intCast((w >> 8) & 0x0F)));
+        const mods: Mods = @bitCast(@as(u8, @intCast((w >> 8) & Mods.known_mask)));
         return fromKey(k, mods);
     }
 };
@@ -257,11 +272,45 @@ pub const KeyEdge = struct {
     synthetic: bool = false,
 };
 
-test "Key: ordinals fit the table and the first few are pinned (append-only)" {
+/// Every `Key`, by ordinal. The ordinals cross the C and web ABIs (`enum prism_key`, `prism_web_key`), so an insertion or a
+/// reorder silently renumbers every host: this table pins all of them. Adding a key is two edits: append it to the enum, and
+/// append its name here.
+const frozen_keys = [_][]const u8{
+    "a",             "b",              "c",            "d",            "e",               "f",
+    "g",             "h",              "i",            "j",            "k",               "l",
+    "m",             "n",              "o",            "p",            "q",               "r",
+    "s",             "t",              "u",            "v",            "w",               "x",
+    "y",             "z",              "digit0",       "digit1",       "digit2",          "digit3",
+    "digit4",        "digit5",         "digit6",       "digit7",       "digit8",          "digit9",
+    "backquote",     "minus",          "equal",        "bracket_left", "bracket_right",   "backslash",
+    "semicolon",     "quote",          "comma",        "period",       "slash",           "space",
+    "enter",         "tab",            "backspace",    "escape",       "f1",              "f2",
+    "f3",            "f4",             "f5",           "f6",           "f7",              "f8",
+    "f9",            "f10",            "f11",          "f12",          "arrow_up",        "arrow_down",
+    "arrow_left",    "arrow_right",    "insert",       "delete",       "home",            "end",
+    "page_up",       "page_down",      "shift_left",   "shift_right",  "control_left",    "control_right",
+    "alt_left",      "alt_right",      "meta_left",    "meta_right",   "caps_lock",       "numpad0",
+    "numpad1",       "numpad2",        "numpad3",      "numpad4",      "numpad5",         "numpad6",
+    "numpad7",       "numpad8",        "numpad9",      "numpad_add",   "numpad_subtract", "numpad_multiply",
+    "numpad_divide", "numpad_decimal", "numpad_enter", "numpad_equal", "intl_backslash",  "intl_ro",
+    "context_menu",
+};
+
+test "Key: every ordinal is pinned (append-only): an insertion or a reorder fails here, not in a host" {
+    try std.testing.expectEqual(frozen_keys.len, Key.count);
     try std.testing.expect(Key.count <= 256);
-    try std.testing.expectEqual(@as(u8, 0), @backingInt(Key.a));
-    try std.testing.expectEqual(@as(u8, 25), @backingInt(Key.z));
-    try std.testing.expectEqual(@as(u8, 26), @backingInt(Key.digit0));
+    inline for (frozen_keys, 0..) |name, i| {
+        try std.testing.expectEqualStrings(name, @tagName(@as(Key, @fromBackingInt(i))));
+    }
+}
+
+test "KeyAction and Mods: ordinals and bits are pinned" {
+    try std.testing.expectEqualSlices(u8, &.{ 0, 1, 2 }, &.{ @backingInt(KeyAction.down), @backingInt(KeyAction.repeat), @backingInt(KeyAction.up) });
+    try std.testing.expectEqual(@as(u8, 0x01), @as(u8, @bitCast(Mods{ .shift = true })));
+    try std.testing.expectEqual(@as(u8, 0x02), @as(u8, @bitCast(Mods{ .ctrl = true })));
+    try std.testing.expectEqual(@as(u8, 0x04), @as(u8, @bitCast(Mods{ .alt = true })));
+    try std.testing.expectEqual(@as(u8, 0x08), @as(u8, @bitCast(Mods{ .meta = true })));
+    try std.testing.expectEqual(@as(u8, 0x0F), Mods.known_mask);
 }
 
 test "isTextScalar" {

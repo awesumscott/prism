@@ -124,6 +124,7 @@ pub const font = render.font; // embedded default proportional font (Lato, OFL 1
 pub const PixelSession = render.PixelSession; // the stepped pixel host core: buffer, gate, both looks, the pointer gesture
 pub const OverlayLayer = render.OverlayLayer;
 pub const OverlayEntry = render.OverlayEntry; // { control: *Control, rect: Rect } — one floating entry
+pub const MAX_SUBS = @import("reactivity/subscriber_list.zig").MAX_SUBS; // binds per signal / computed (the C ABI's PRISM_MAX_SUBS)
 pub const MAX_OVERLAYS = render.MAX_OVERLAYS; // the fixed overlay-stack depth cap
 pub const routeLoopKey = render.routeLoopKey; // the one run-loop key-routing rule (overlay owner → app hook → focus ring)
 pub const keyboardContextRequest = render.keyboardContextRequest; // `Keystroke.isContextRequest` declined by the ring: the focused control's keyboard ContextRequest
@@ -270,6 +271,7 @@ pub const gallery = @import("gallery/gallery.zig"); // the 49-control, 8-page Ga
 pub const FocusRing = @import("input/input.zig").FocusRing;
 pub const Key = @import("input/input.zig").Key; // a physical key by US-layout legend (the W3C `code` set); ordinals append-only
 pub const Mods = @import("input/input.zig").Mods;
+pub const knownMask = @import("input/input.zig").knownMask; // the named-bit mask of a packed flag struct (`Mods.known_mask`)
 pub const KeyAction = @import("input/input.zig").KeyAction; // down / repeat / up
 pub const KeyEdge = @import("input/input.zig").KeyEdge; // { key, action, mods, synthetic }: `Control.on_key_edge`'s argument
 pub const KeyEdges = @import("input/input.zig").KeyEdges; // the pairing table: every consumed down gets its up
@@ -327,6 +329,7 @@ pub const SemanticMirror = semantic.SemanticMirror; // allocator-backed unbounde
 pub const mirror_sink = semantic.mirror_sink; // its stream constants and Reader
 pub const streamIdsUnique = semantic.streamIdsUnique; // consumer-side duplicate-id stream reject (fail-closed)
 pub const streamWellFormed = semantic.streamWellFormed; // consumer-side structural validity: a stream serialize could have produced (fail-closed)
+pub const MAX_EVENTS = semantic.MAX_EVENTS; // max events (nodes) per wire projection (the C ABI's PRISM_SEMANTIC_MAX_EVENTS)
 pub const MAX_VERBS = semantic.MAX_VERBS; // max verbs per wire node (bounds the SemanticWire verb_buf)
 
 // Pull every subsystem's tests into `zig build test` (each subsystem's tests live beside its code).

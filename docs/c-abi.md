@@ -310,11 +310,18 @@ handle) is documented UB, as in any C API.
 
 **NULL with a count is NULL, everywhere (01M970B8B).** Every `(ptr, len)` pair, every array and every descriptor string field
 (`label_ptr`/`label_len` of an accordion section, breadcrumb segment, tree node, table column, menu row) with `ptr == NULL`
-and `len > 0` is `PRISM_ERR_NULL`, never treated as empty and never an abort: the C layer reads each pair through one
-function, `cabi.sliceOf`, that returns an error, so no export can forget the guard. A descriptor's strings are checked
-before any child is parented, so a refused constructor leaves every handle it was given adoptable; `copyStrArray`'s
-per-ELEMENT rule (a NULL `ptrs[i]` is an empty string) is the one documented exception. A constructor that runs out of
-memory is `PRISM_ERR_OOM` (not `PRISM_ERR_ARG`) and likewise parents nothing.
+and `len > 0` is `PRISM_ERR_NULL`, never treated as empty and never an abort. An input pair is read through the
+`cabi.sliceOf` family (`sliceOf`, `sliceOfU16`, `sliceOfControls`, `capSetOf`, and `copyStrArray` for a `(ptrs, lens)`
+array), which returns the error, so a read cannot skip the guard: `prism_tree_run`'s title and quit keys,
+`prism_statusbar_new_widths`' widths, `prism_tree_set_focus`' controls and `prism_tree_preedit`'s text included. An export
+may also test the pair by hand ahead of its other checks, so that NULL is answered before a state or argument error
+(`prism_control_invoke`, the pointer exports); that is the same answer, taken earlier. Two exports have a reason to act
+before the read: `prism_strsink_push` marks its sink failed first, and an OUT buffer's `(buf, cap)` (`prism_tree_row_text`,
+`prism_tree_semantic`) has nothing to slice, only a write to guard. A
+descriptor's strings are checked before any child is parented, so a refused constructor leaves every handle it was given
+adoptable; `copyStrArray`'s per-ELEMENT rule (a NULL `ptrs[i]` is an empty string) is the one documented exception. A
+constructor that runs out of memory is `PRISM_ERR_OOM` (not `PRISM_ERR_ARG`) and likewise parents nothing. So is a run:
+`prism_tree_run` answers `PRISM_ERR_OOM` for `RunError.OutOfMemory`, like every other export (it said `PRISM_ERR_IO`).
 
 ### 8. Threading: one thread, the one that entered `run`
 
@@ -983,6 +990,24 @@ refuses a template that declares one, and one `desc_name` carrying two field lis
 wire struct is exactly the drift this section exists to prevent, and the C# copy would not even collide:
 a template's struct nests inside `NativeMethods` while the generated one is top-level, so the two would
 marshal as distinct types of whatever layouts each happened to have.
+**The vocabulary is derived too (01M970B9N).** Everything in the header and the C# binding that is a named number is formatted from
+the Zig declaration it mirrors, never typed twice. `src/cabi/abi.zig` holds what only the ABI has (`Status`, `RunModeTag`,
+`ThemeTag`, `FontTag`, the `PixelOpt` and `StateBit` flag sets, `MAX_ACTIONS`, `EVAL_OUT_CAP`, `ROW_NONE`, `PANE_FIT`, and the
+capacities `TEXTINPUT_CAP`/`TEXTAREA_CAP`/`MAX_ACCORDION_SECTIONS`, which it reads off the controls' `buf` field and
+`MAX_SECTIONS`); the rest comes from `prism` (`Verb`, `Role`, `Color`, `Orientation`, `ColorToken`, `Key`, `Mods`, the pointer
+types, `MAX_SUBS`, `ID_MAX`, `MAX_EVENTS`, `MAX_GRID_TRACKS`, `MAX_OVERLAYS`, `CTX_MAX_SUB_ITEMS`, `SemanticWire`'s flags and
+version). A flag set is enumerated once (`flagDefs`: a `packed struct`'s non-`_` fields at their bit offsets), and
+`Mods.known_mask`/`Buttons.known_mask` are the same walk, so the ABI's "unknown bit" tests, the web host and the header
+cannot disagree. The frozen templates (`header_preamble.h.txt`, `<name>.h.txt`) keep the prose and name each generated
+line with a marker: `@@define PRISM_X  comment` and `@@enum prism_x` (a name the generator's tables do not carry is a
+generator error). The C# half is `Generated/Controls/PrismAbi.cs` (the enums, `ControlState`, `SemanticFlags`, `Cap`,
+`Limits`) plus the constants at the top of `NativeMethods.Generated.cs`, and `AbiMajor`/`AbiMinor` come from the preamble's
+own `#define`s. `PRISM_ABI_MAJOR`/`MINOR` stay the one hand-bumped pair, checked against the library by `cabi_test.zig`.
+`src/semantic/mirror_sink.zig` reads the page's `prism_web.js` and compares its `ROLES`, `KINDS`, `VERB`, record-tag, state
+and flag tables with the Zig ones, so a new `Role` fails a host test until the page follows; and the `Key`, pointer `Kind`
+and `Flags` ordinals are each pinned member by member (`key.zig`, `pointer.zig`), so an insertion fails a test instead of
+renumbering the header.
+
 Every other spec entry (`frozen = false`) is genuinely mechanical: the generator derives its
 ctor/setter/bind/callback exports (Zig, header, AND the C# wrapper class) from the table alone, and a
 spec naming a field or method the control doesn't have is a **compile error in the generator itself**
@@ -1294,7 +1319,13 @@ uses the pixel seam. `PrismRunOptions` is unchanged.
 
 ### 9j. Keystrokes are typed (major 5, 01M970B84)
 
-`PRISM_ABI_MAJOR` 4 → 5, minor 0. `key` in `prism_tree_key`, `prism_repl_key`, `prism_treeview_key` and
+`PRISM_ABI_MAJOR` 4 → 5, minor 0. Major 5 carries the keystroke wire form below and these other semantic tightenings, which
+the `PRISM_ABI_MAJOR` comment in the header repeats: an out-of-range `prism_treeview_set_cursor`, `prism_tableview_set_row_cursor`
+and `prism_tableview_click_header` is `PRISM_ERR_ARG` (it clamped or ignored); `prism_control_set_state` with a bit beyond
+`DISABLED|CHECKED|SELECTED|HOVERED` is `PRISM_ERR_ARG` (it was masked; `HOVERED` is known and kept, not settable);
+`PrismPixelOptions.bevel_depth` above 1 is `PRISM_ERR_ARG`; and a NULL pointer with a count is `PRISM_ERR_NULL` everywhere
+(§7, 01M970B8B), where some exports read it as empty. A caller that passed one of those and relied on the old answer sees
+a status now. `key` in `prism_tree_key`, `prism_repl_key`, `prism_treeview_key` and
 `prism_tableview_key` stays a `uint32_t` and is now the wire form of `prism.Keystroke` (keystrokes 1/11): bit 31
 clear is a text scalar, bit 31 set is a chord (bits 0..7 an `enum prism_key` ordinal, bits 8..11 `PRISM_MOD_*`, bits
 12..30 zero). Before it the integer was the `u21` stream, in which commands were C0 codes and Private Use

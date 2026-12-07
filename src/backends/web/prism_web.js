@@ -290,6 +290,11 @@ class PrismApp {
 }
 
 const MIRROR_VERSION = 4;
+/** A mirror record's tag byte, and the bits of a node's `state` and `flags` bytes (mirror_sink.zig `Tag`, `state_*`, `flag_*`;
+ * a host test in mirror_sink.zig compares these tables with the Zig ones, as it does ROLES, KINDS and VERB). */
+const MIRROR_TAG = Object.freeze({ OPEN: 1, TOMB: 2, CLOSE: 3, LAYER: 4 });
+const MIRROR_STATE = Object.freeze({ FOCUSED: 1, DISABLED: 2, CHECKED: 4, SELECTED: 8, EXPANDABLE: 16, EXPANDED: 32 });
+const MIRROR_FLAG = Object.freeze({ RING: 1, TEXT: 2, HORIZONTAL: 4 });
 const ROLES = ["group", "region", "label", "button", "field", "toggle", "list", "listitem", "menuitem"];
 const KINDS = {
   1: "label", 2: "button", 3: "checkbox", 4: "edit", 5: "progress", 6: "radio", 7: "combo", 8: "slider", 9: "group",
@@ -324,12 +329,12 @@ export function decodeMirror(bytes) {
     let layer = false;
     while (p < bytes.length) {
       const tag = u8();
-      if (tag === 1 || tag === 2) {
+      if (tag === MIRROR_TAG.OPEN || tag === MIRROR_TAG.TOMB) {
         const lo = u32();
         const hi = u32();
-        const node = { key: hi * 4294967296 + lo, tomb: tag === 2, layer, children: [] };
+        const node = { key: hi * 4294967296 + lo, tomb: tag === MIRROR_TAG.TOMB, layer, children: [] };
         layer = false;
-        if (tag === 2) {
+        if (tag === MIRROR_TAG.TOMB) {
           node.role = ROLES[u8()];
           node.rect = rect();
           Object.assign(node, { kind: null, state: { focused: false, disabled: true, checked: false, selected: false, expanded: null }, ring: false, text: false, horizontal: false, verbs: 0, num: null, min: 0, max: 0, step: 0, name: "", value: "", typed: null });
@@ -348,10 +353,10 @@ export function decodeMirror(bytes) {
           node.max = f32();
           node.step = f32();
           node.kind = kind === 255 ? null : (KINDS[kind] ?? "other");
-          node.state = { focused: !!(st & 1), disabled: !!(st & 2), checked: !!(st & 4), selected: !!(st & 8), expanded: st & 16 ? !!(st & 32) : null };
-          node.ring = !!(fl & 1);
-          node.text = !!(fl & 2);
-          node.horizontal = !!(fl & 4);
+          node.state = { focused: !!(st & MIRROR_STATE.FOCUSED), disabled: !!(st & MIRROR_STATE.DISABLED), checked: !!(st & MIRROR_STATE.CHECKED), selected: !!(st & MIRROR_STATE.SELECTED), expanded: st & MIRROR_STATE.EXPANDABLE ? !!(st & MIRROR_STATE.EXPANDED) : null };
+          node.ring = !!(fl & MIRROR_FLAG.RING);
+          node.text = !!(fl & MIRROR_FLAG.TEXT);
+          node.horizontal = !!(fl & MIRROR_FLAG.HORIZONTAL);
           node.num = numKind ? num : null;
           node.name = str();
           node.value = str();
@@ -363,10 +368,10 @@ export function decodeMirror(bytes) {
         }
         if (node.role === undefined) return null;
         (stack.length ? stack[stack.length - 1].children : roots).push(node);
-        if (tag === 1) stack.push(node);
-      } else if (tag === 3) {
+        if (tag === MIRROR_TAG.OPEN) stack.push(node);
+      } else if (tag === MIRROR_TAG.CLOSE) {
         if (!stack.pop()) return null;
-      } else if (tag === 4) {
+      } else if (tag === MIRROR_TAG.LAYER) {
         u8();
         stack.length = 0;
         layer = true;

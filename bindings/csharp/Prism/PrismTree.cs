@@ -226,15 +226,15 @@ public sealed class PrismTree : IDisposable
     /// <summary><see cref="LayoutPixels(ushort, ushort, PrismTheme)"/> with the host's OWN palette, box
     /// metrics, DPI and font instead of a bare preset (c-abi.md §9d) — identical in every other respect.
     /// The native options struct is VERSIONED, so a prism release can add a knob here without breaking
-    /// this binding. Throws <see cref="PrismStatus.Arg"/> for an unknown theme/font, a FontScale above 4,
+    /// this binding. Throws <see cref="PrismStatus.Arg"/> for an unknown theme/font, a FontScale above <see cref="Limits.MaxFontScale"/>,
     /// or a <see cref="PixelOptions.Colors"/> array that is not exactly eight entries.</summary>
     public unsafe void LayoutPixels(ushort width, ushort height, PixelOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
         CheckThread();
         if (Root is null) throw new InvalidOperationException("PrismTree.Root must be set before LayoutPixels.");
-        if (options.Colors is { } c && c.Length != 8)
-            throw new ArgumentException("PixelOptions.Colors must have exactly 8 entries (one per role).", nameof(options));
+        if (options.Colors is { } c && c.Length != NativeMethods.PixelColorCount)
+            throw new ArgumentException($"PixelOptions.Colors must have exactly {NativeMethods.PixelColorCount} entries (one per role).", nameof(options));
 
         PixelGeneration++;
         var o = default(PrismPixelOptions);
@@ -246,7 +246,7 @@ public sealed class PrismTree : IDisposable
         if (options.Colors is { } colors)
         {
             o.Flags |= NativeMethods.PixelOptColors;
-            for (int i = 0; i < 8; i++) o.Colors[i] = colors[i];
+            for (int i = 0; i < NativeMethods.PixelColorCount; i++) o.Colors[i] = colors[i];
         }
 
         if (options.Metrics is { } m)

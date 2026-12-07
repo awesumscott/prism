@@ -519,7 +519,7 @@ test "cabi: prism_tree_run rejects a mismatched PrismRunOptions.struct_size" {
     const tb = generated.prism_textblock_new(t, "x", 1).?;
     const opts = cabi.PrismRunOptions{
         .struct_size = 4, // deliberately wrong
-        .mode = 0,
+        .mode = @backingInt(cabi.RunModeTag.terminal),
         .width = 0,
         .height = 0,
         .raw_arrows = 0,
@@ -660,12 +660,13 @@ test "cabi: BUG-3 -- an unbind issued AFTER layout also repaints, falling back t
     try testing.expect(!try ts.rowsContain(t, 1, "boundtext"));
 }
 
-test "cabi: runStatusOf (an exhaustive switch over RunError, checked at compile time); unsupported and no window are UNSUPPORTED, the rest IO (01M970B91)" {
+test "cabi: runStatusOf (an exhaustive switch over RunError, checked at compile time); unsupported and no window are UNSUPPORTED, out of memory is OOM, the rest IO (01M970B91)" {
     try testing.expectEqual(cabi.PRISM_ERR_UNSUPPORTED, cabi.runStatusOf(error.Unsupported));
     try testing.expectEqual(cabi.PRISM_ERR_UNSUPPORTED, cabi.runStatusOf(error.NoWindowSystem));
     try testing.expectEqual(cabi.PRISM_ERR_IO, cabi.runStatusOf(error.GraphicsUnavailable));
     try testing.expectEqual(cabi.PRISM_ERR_IO, cabi.runStatusOf(error.Overflow));
     try testing.expectEqual(cabi.PRISM_ERR_IO, cabi.runStatusOf(error.NotATerminal));
+    try testing.expectEqual(cabi.PRISM_ERR_OOM, cabi.runStatusOf(error.OutOfMemory)); // an allocation failure is OOM, not a backend I/O failure (review b10 F3)
 }
 
 test "cabi: BUG-4 + struct_size positive pair -- native mode on non-Windows is PRISM_ERR_UNSUPPORTED, never ERR_IO or ERR_ARG" {
@@ -678,7 +679,7 @@ test "cabi: BUG-4 + struct_size positive pair -- native mode on non-Windows is P
         .struct_size = @sizeOf(cabi.PrismRunOptions), // CORRECT this time -- the positive pair for the
         // existing "rejects a mismatched struct_size" test above: a correct size must reach PAST the
         // ARG check into the mode dispatch, landing on UNSUPPORTED (native, non-Windows), not IO.
-        .mode = 2, // RunModeTag.native
+        .mode = @backingInt(cabi.RunModeTag.native),
         .width = 10,
         .height = 10,
         .raw_arrows = 0,
@@ -794,7 +795,7 @@ test "cabi: prism_tree_run hands PrismRunOptions.raw_arrows to the loop through 
     const tb = generated.prism_textblock_new(t, "x", 1).?;
     var opts = cabi.PrismRunOptions{
         .struct_size = @sizeOf(cabi.PrismRunOptions),
-        .mode = 2, // native: refused as UNSUPPORTED off Windows, after the options were read
+        .mode = @backingInt(cabi.RunModeTag.native), // refused as UNSUPPORTED off Windows, after the options were read
         .width = 10,
         .height = 10,
         .raw_arrows = 1,
@@ -845,7 +846,7 @@ test "cabi: prism_tree_run PRISM_MODE_WINDOW is UNSUPPORTED unless the library h
     defer tree.deinit();
     const t = ts.treePtr(&tree);
     const tb = generated.prism_textblock_new(t, "x", 1).?;
-    var opts = std.mem.zeroInit(cabi.PrismRunOptions, .{ .struct_size = @sizeOf(cabi.PrismRunOptions), .mode = 1, .width = 10, .height = 3 });
+    var opts = std.mem.zeroInit(cabi.PrismRunOptions, .{ .struct_size = @sizeOf(cabi.PrismRunOptions), .mode = @backingInt(cabi.RunModeTag.window), .width = 10, .height = 3 });
     // No desktop host built in, or one with no window on this target (`error.NoWindowSystem`): refused, not a summary, not IO.
     try testing.expectEqual(cabi.PRISM_ERR_UNSUPPORTED, cabi.prism_tree_run(t, tb, &opts));
     if (prism_app.has_desktop_window) {
@@ -3488,7 +3489,7 @@ test "cabi: include/prism_c.h ends with its extern \"C\" and include-guard close
     try testing.expectEqual(@as(usize, 1), std.mem.count(u8, header, "#endif /* PRISM_C_H */"));
 }
 
-/// Parse `public const uint AbiMajor = <digits>u;` out of the C# binding's hand-written NativeMethods.cs.
+/// Parse `public const uint AbiMajor = <digits>u;` out of the C# binding's generated NativeMethods.Generated.cs.
 fn csAbiMajor(src: []const u8) !u32 {
     const key = "public const uint AbiMajor = ";
     const at = std.mem.find(u8, src, key) orelse return error.MissingConst;
@@ -3500,12 +3501,11 @@ fn csAbiMajor(src: []const u8) !u32 {
 }
 
 test "cabi: the C# binding's NativeMethods.AbiMajor agrees with prism_abi_version" {
-    // The SAME failure the header check above exists for, one binding further out: `AbiMajor` is
-    // hand-written (not generated from spec.zig), and the major-3 bump left it at 2 — so every
-    // `new PrismTree()` threw PrismAbiException, and nothing caught it until the wrapper was run on a real
-    // Windows desktop (CHANGELOG 2026-09-14), because this annex's gate never executes the C# leg. Reading
-    // the committed .cs here makes that drift a BUILD failure instead.
-    const src = @embedFile("native_methods_cs");
+    // The SAME failure the header check above exists for, one binding further out: `AbiMajor` was hand-written, and
+    // the major-3 bump left it at 2 — so every `new PrismTree()` threw PrismAbiException, and nothing caught it until
+    // the wrapper was run on a real Windows desktop (CHANGELOG 2026-09-14). The generator now takes it from the header
+    // preamble's define; this reads the committed generated .cs so a stale one is still a BUILD failure.
+    const src = @embedFile("native_methods_generated_cs");
     try testing.expectEqual(cabi.PRISM_ABI_MAJOR, try csAbiMajor(src));
     // The paired positive for the parser itself: a nonexistent constant is an ERROR, not a silent 0 that
     // would make the assertion above pass for the wrong reason on any parse drift.
@@ -3953,9 +3953,9 @@ test "OverlayLayer: prism_tree_key routes to the topmost overlay's on_keystroke 
 // host's pointer. Every test below asserts BOTH directions of the thing it checks (Enix's debugging.md rule 5):
 // a probe that can only come out one way proves nothing about the mechanism under it.
 
-const PRISM_THEME_DEFAULT: u8 = 0;
-const PRISM_THEME_LIGHT: u8 = 1;
-const PRISM_THEME_NATIVE: u8 = 4;
+const PRISM_THEME_DEFAULT: u8 = @backingInt(cabi.ThemeTag.default);
+const PRISM_THEME_LIGHT: u8 = @backingInt(cabi.ThemeTag.light);
+const PRISM_THEME_NATIVE: u8 = @backingInt(cabi.ThemeTag.native);
 
 /// The painted background for a theme, derived the way the library derives it rather than transcribed —
 /// a hardcoded literal here would still pass if the seam ignored its `theme` argument.
@@ -4367,8 +4367,8 @@ test "pixel seam: frame_px is incremental — idle skips, a bound signal change 
 // asserted in BOTH directions, and every "the seam consulted my value" claim is paired with a case where
 // a seam that IGNORED it would come out differently.
 
-const PRISM_FONT_8X16: u8 = 0;
-const PRISM_FONT_8X8: u8 = 1;
+const PRISM_FONT_8X16: u8 = @backingInt(cabi.FontTag.font_8x16);
+const PRISM_FONT_8X8: u8 = @backingInt(cabi.FontTag.font_8x8);
 
 /// A default-filled options value — what `prism_tree_layout_px` itself forwards.
 fn pxOpts(theme: u8) cabi.PrismPixelOptions {
@@ -4924,8 +4924,8 @@ test "key edge: a known key reaches the focused control's handler; an unknown ta
     // Out-of-range key, action, and a reserved mod bit: each PRISM_ERR_ARG, handler counts unchanged.
     try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_key_edge(f.t, @intCast(prism.Key.count), DOWN, 0, &consumed));
     try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_key_edge(f.t, 255, DOWN, 0, &consumed));
-    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_key_edge(f.t, A, 3, 0, &consumed));
-    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_key_edge(f.t, A, DOWN, 0x10, &consumed));
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_key_edge(f.t, A, @typeInfo(prism.KeyAction).@"enum".field_names.len, 0, &consumed));
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_key_edge(f.t, A, DOWN, MODS_PAST, &consumed));
     try testing.expectEqual(@as(u32, 1), g_edge_downs);
     try testing.expectEqual(@as(u32, 1), g_edge_ups);
 
@@ -5028,7 +5028,15 @@ const PK_DOWN: u8 = @backingInt(prism.PointerKind.down);
 const PK_UP: u8 = @backingInt(prism.PointerKind.up);
 const PK_LEAVE: u8 = @backingInt(prism.PointerKind.leave);
 const BTN_PRIMARY: u8 = @backingInt(prism.MouseButton.primary);
-const MASK_PRIMARY: u8 = 0x01;
+const MASK_PRIMARY: u8 = @bitCast(prism.MouseButtons{ .primary = true });
+const PF_HIT: u32 = @bitCast(prism.PointerFlags{ .hit = true });
+const PF_CONSUMED: u32 = @bitCast(prism.PointerFlags{ .consumed = true });
+const PF_CAPTURED: u32 = @bitCast(prism.PointerFlags{ .captured = true });
+/// The first ordinal / bit past each pointer vocabulary, which the ABI refuses.
+const PK_PAST: u8 = @typeInfo(prism.PointerKind).@"enum".field_names.len;
+const BTN_PAST: u8 = @typeInfo(prism.MouseButton).@"enum".field_names.len;
+const MASK_PAST: u8 = prism.MouseButtons.known_mask + 1;
+const MODS_PAST: u8 = prism.Mods.known_mask + 1;
 
 var g_slider_value: f32 = -1;
 var g_slider_changes: u32 = 0;
@@ -5103,8 +5111,8 @@ test "pointer stream: a slider drag through down/move/up moves its value, outsid
 
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_event(f.t, PK_DOWN, cx, cy, BTN_PRIMARY, MASK_PRIMARY, 0, null, 0, &flags, &hit));
     try testing.expectEqual(f.slider, hit.?);
-    try testing.expect(flags & 0x04 != 0); // consumed
-    try testing.expect(flags & 0x08 != 0); // captured: the host holds platform capture
+    try testing.expect(flags & PF_CONSUMED != 0); // consumed
+    try testing.expect(flags & PF_CAPTURED != 0); // captured: the host holds platform capture
     try testing.expect(g_slider_changes >= 1);
     try testing.expect(g_slider_value > 30 and g_slider_value < 70);
 
@@ -5116,7 +5124,7 @@ test "pointer stream: a slider drag through down/move/up moves its value, outsid
     try testing.expectEqual(@as(f32, 0), g_slider_value);
 
     try testing.expectEqual(PRISM_OK, pev(f.t, PK_UP, 5000, cy, 0, &flags));
-    try testing.expect(flags & 0x08 == 0); // capture ended with the last button
+    try testing.expect(flags & PF_CAPTURED == 0); // capture ended with the last button
     // The opposite: with no button held and no capture, a move changes no value.
     const before = g_slider_changes;
     try testing.expectEqual(PRISM_OK, pev(f.t, PK_MOVE, cx, cy, 0, &flags));
@@ -5135,11 +5143,11 @@ test "pointer stream: a mask lacking the held button is the up the host missed; 
     // A move that reports the button still held keeps dragging...
     try testing.expectEqual(PRISM_OK, pev(f.t, PK_MOVE, 5000, cy, MASK_PRIMARY, &flags));
     try testing.expectEqual(@as(f32, 100), g_slider_value);
-    try testing.expect(flags & 0x08 != 0);
+    try testing.expect(flags & PF_CAPTURED != 0);
     // ...one that reports no button held recovers the missed up first: capture ends, nothing is dragged.
     try testing.expectEqual(PRISM_OK, pev(f.t, PK_MOVE, -5000, cy, 0, &flags));
     try testing.expectEqual(@as(f32, 100), g_slider_value);
-    try testing.expect(flags & 0x08 == 0);
+    try testing.expect(flags & PF_CAPTURED == 0);
 }
 
 test "pointer stream: an out-of-range kind, button, buttons bit or mods bit is ERR_ARG and delivers nothing" {
@@ -5151,11 +5159,11 @@ test "pointer stream: an out-of-range kind, button, buttons bit or mods bit is E
     var flags: u32 = 0xFFFF;
     var hit: ?*PrismControl = null;
 
-    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_pointer_event(f.t, 6, cx, cy, BTN_PRIMARY, MASK_PRIMARY, 0, null, 0, &flags, &hit));
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_pointer_event(f.t, PK_PAST, cx, cy, BTN_PRIMARY, MASK_PRIMARY, 0, null, 0, &flags, &hit));
     try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_pointer_event(f.t, 255, cx, cy, BTN_PRIMARY, MASK_PRIMARY, 0, null, 0, &flags, &hit));
-    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_pointer_event(f.t, PK_DOWN, cx, cy, 3, MASK_PRIMARY, 0, null, 0, &flags, &hit));
-    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_pointer_event(f.t, PK_DOWN, cx, cy, BTN_PRIMARY, 0x08, 0, null, 0, &flags, &hit));
-    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_pointer_event(f.t, PK_DOWN, cx, cy, BTN_PRIMARY, MASK_PRIMARY, 0x10, null, 0, &flags, &hit));
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_pointer_event(f.t, PK_DOWN, cx, cy, BTN_PAST, MASK_PRIMARY, 0, null, 0, &flags, &hit));
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_pointer_event(f.t, PK_DOWN, cx, cy, BTN_PRIMARY, MASK_PAST, 0, null, 0, &flags, &hit));
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_pointer_event(f.t, PK_DOWN, cx, cy, BTN_PRIMARY, MASK_PRIMARY, MODS_PAST, null, 0, &flags, &hit));
     try testing.expectEqual(@as(u32, 0), g_slider_changes);
     try testing.expectEqual(@as(u32, 0xFFFF), flags); // an out-param is not written on an error
     // Nothing was routed: no capture exists, so a move with the button "held" drags nothing.
@@ -5232,7 +5240,7 @@ test "pointer stream: release_input mid-drag delivers exactly one synthetic up; 
 
     try testing.expectEqual(PRISM_OK, pev(t, PK_DOWN, 10, 10, MASK_PRIMARY, &flags));
     try testing.expectEqual(@as(u32, 1), g_img_downs);
-    try testing.expect(flags & 0x08 != 0);
+    try testing.expect(flags & PF_CAPTURED != 0);
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_release_input(t));
     try testing.expectEqual(@as(u32, 1), g_img_ups);
     try testing.expectEqual(@as(u32, 1), g_img_synth_ups);
@@ -5272,8 +5280,8 @@ test "pointer stream: a wheel is consumed over a scroller and not over a label; 
     try testing.expectEqual(@as(u8, 0), consumed);
 
     consumed = 9;
-    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_pointer_wheel(t, rs.x + 2, rs.y + 2, 0, 360, 3, 0, &consumed));
-    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_pointer_wheel(t, rs.x + 2, rs.y + 2, 0, 360, LINE, 0x10, &consumed));
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_pointer_wheel(t, rs.x + 2, rs.y + 2, 0, 360, @typeInfo(prism.WheelUnit).@"enum".field_names.len, 0, &consumed));
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_pointer_wheel(t, rs.x + 2, rs.y + 2, 0, 360, LINE, MODS_PAST, &consumed));
     try testing.expectEqual(@as(u8, 9), consumed);
     try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_tree_pointer_wheel(t, 0, 0, 0, 0, LINE, 0, null));
 }
@@ -5299,7 +5307,7 @@ test "pointer stream: prism_tree_pointer and prism_tree_pointer_move behave as b
     // The stream's hover and the old pair's hover are one router.
     var flags: u32 = 0;
     try testing.expectEqual(PRISM_OK, pev(t, PK_MOVE, ra.x + 1, ra.y + 1, 0, &flags));
-    try testing.expect(flags & 0x01 != 0);
+    try testing.expect(flags & PF_HIT != 0);
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_move(t, ra.x + 2, ra.y + 1, &hit, &changed));
     try testing.expectEqual(@as(u8, 0), changed);
     try testing.expectEqual(PRISM_OK, pev(t, PK_LEAVE, 0, 0, 0, &flags));
@@ -5523,6 +5531,17 @@ fn ctxPointer(t: ?*PrismTree, kind: u8, button: u8, buttons: u8, x: i32, y: i32,
     return cabi.prism_tree_pointer_event(t, kind, x, y, button, buttons, 0, null, 0, flags, null);
 }
 
+/// Pixel y inside a TableView's header band, display row `n`'s band, and the blank area below its rows: from the body's own
+/// `nat_pad` / `nat_row_h` (read after a layout_px), like the TreeView twin below, so a metrics change moves the probe too.
+fn tvHeaderY(h: ?*PrismControl) i32 {
+    const b = cabi.nodeOf(h).?.bodyOf(.tableview).?;
+    return @as(i32, b.nat_pad) + @divTrunc(@as(i32, b.nat_row_h), 2);
+}
+fn tvRowY(h: ?*PrismControl, display_row: i32) i32 {
+    const b = cabi.nodeOf(h).?.bodyOf(.tableview).?;
+    return @as(i32, b.nat_pad) + @as(i32, b.nat_row_h) * (display_row + 1) + @divTrunc(@as(i32, b.nat_row_h), 2);
+}
+
 test "TableView context, pointer kind 5: the data row under a sort, the cursor follows, header and blank are PRISM_ROW_NONE" {
     var tree = ts.tree();
     defer tree.deinit();
@@ -5538,32 +5557,32 @@ test "TableView context, pointer kind 5: the data row under a sort, the cursor f
     const body = cabi.nodeOf(h).?.bodyOf(.tableview).?;
     var flags: u32 = 0;
 
-    // Pixel rows (pad 6, header 6..34, row n at 34 + 28n): display row 1 shows at y 62..90.
+    // Pixel rows: the header band, then one `nat_row_h` band per row; display row 1 is the second.
     RowCtx.reset();
-    try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_CONTEXT, BTN_PRIMARY, 0, 10, 70, &flags));
-    try testing.expect(flags & 0x04 != 0); // consumed
+    try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_CONTEXT, BTN_PRIMARY, 0, 10, tvRowY(h, 1), &flags));
+    try testing.expect(flags & PF_CONSUMED != 0); // consumed
     try testing.expectEqual(@as(usize, 1), RowCtx.n);
     try testing.expectEqual(@as(u32, 2), RowCtx.last_row); // the data row, not display index 1
     try testing.expectEqual(@as(u16, 10), RowCtx.last_x);
-    try testing.expectEqual(@as(u16, 70), RowCtx.last_y);
+    try testing.expectEqual(@as(u16, @intCast(tvRowY(h, 1))), RowCtx.last_y);
     try testing.expect(RowCtx.last_user == @as(?*anyopaque, &tag));
     try testing.expectEqual(@as(usize, 1), body.row_cursor.index()); // the right-clicked row is selected
 
     // The header and the blank area below the rows: PRISM_ROW_NONE, the cursor stays.
     RowCtx.reset();
-    try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_CONTEXT, BTN_PRIMARY, 0, 10, 10, &flags));
+    try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_CONTEXT, BTN_PRIMARY, 0, 10, tvHeaderY(h), &flags));
     try testing.expectEqual(@as(usize, 1), RowCtx.n);
     try testing.expectEqual(cabi.PRISM_ROW_NONE, RowCtx.last_row);
     RowCtx.reset();
-    try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_CONTEXT, BTN_PRIMARY, 0, 10, 130, &flags));
+    try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_CONTEXT, BTN_PRIMARY, 0, 10, tvRowY(h, 3), &flags));
     try testing.expectEqual(cabi.PRISM_ROW_NONE, RowCtx.last_row);
     try testing.expectEqual(@as(usize, 1), body.row_cursor.index());
 
     // Cleared (NULL): the request is not taken.
     try testing.expectEqual(PRISM_OK, generated.prism_tableview_on_context(h, null));
     RowCtx.reset();
-    try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_CONTEXT, BTN_PRIMARY, 0, 10, 70, &flags));
-    try testing.expect(flags & 0x04 == 0);
+    try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_CONTEXT, BTN_PRIMARY, 0, 10, tvRowY(h, 1), &flags));
+    try testing.expect(flags & PF_CONSUMED == 0);
     try testing.expectEqual(@as(usize, 0), RowCtx.n);
 }
 
@@ -5577,9 +5596,9 @@ test "TableView context, a secondary press and release is ONE request at the rel
     const BTN_SECONDARY: u8 = @backingInt(prism.MouseButton.secondary);
     var flags: u32 = 0;
     RowCtx.reset();
-    try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_DOWN, BTN_SECONDARY, 0x02, 10, 70, &flags));
+    try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_DOWN, BTN_SECONDARY, @bitCast(prism.MouseButtons{ .secondary = true }), 10, tvRowY(h, 1), &flags));
     try testing.expectEqual(@as(usize, 0), RowCtx.n); // nothing on the press
-    try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_UP, BTN_SECONDARY, 0, 10, 70, &flags));
+    try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_UP, BTN_SECONDARY, 0, 10, tvRowY(h, 1), &flags));
     try testing.expectEqual(@as(usize, 1), RowCtx.n);
     try testing.expectEqual(@as(u32, 1), RowCtx.last_row); // unsorted: display row 1 is data row 1
 }
@@ -5599,17 +5618,17 @@ test "prism_tree_set_context_synthesis(0): a host sending kind 5 and the seconda
         try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, h, 120, 140, PRISM_THEME_NATIVE));
         // One right-click as a WinForms host reports it: MouseDown, MouseUp, then its ContextMenu event as kind 5.
         RowCtx.reset();
-        try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_DOWN, BTN_SECONDARY, 0x02, 10, 70, &flags));
-        try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_UP, BTN_SECONDARY, 0, 10, 70, &flags));
-        try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_CONTEXT, BTN_PRIMARY, 0, 10, 70, &flags));
+        try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_DOWN, BTN_SECONDARY, @bitCast(prism.MouseButtons{ .secondary = true }), 10, tvRowY(h, 1), &flags));
+        try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_UP, BTN_SECONDARY, 0, 10, tvRowY(h, 1), &flags));
+        try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_CONTEXT, BTN_PRIMARY, 0, 10, tvRowY(h, 1), &flags));
         try testing.expectEqual(@as(usize, 1), RowCtx.n);
         try testing.expectEqual(@as(u32, 1), RowCtx.last_row);
     }
     // On again, on the live session: the buttons alone make the request.
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_context_synthesis(t, 1));
     RowCtx.reset();
-    try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_DOWN, BTN_SECONDARY, 0x02, 10, 70, &flags));
-    try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_UP, BTN_SECONDARY, 0, 10, 70, &flags));
+    try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_DOWN, BTN_SECONDARY, @bitCast(prism.MouseButtons{ .secondary = true }), 10, tvRowY(h, 1), &flags));
+    try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_UP, BTN_SECONDARY, 0, 10, tvRowY(h, 1), &flags));
     try testing.expectEqual(@as(usize, 1), RowCtx.n);
 }
 
@@ -5683,7 +5702,7 @@ test "TreeView context, pointer kind 5: the VISIBLE row under the point, the cur
     // Row 3 ("docs") shows at pad + 3 * lh.
     RowCtx.reset();
     try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_CONTEXT, BTN_PRIMARY, 0, 10, pad + 3 * lh + 1, &flags));
-    try testing.expect(flags & 0x04 != 0); // consumed
+    try testing.expect(flags & PF_CONSUMED != 0); // consumed
     try testing.expectEqual(@as(usize, 1), RowCtx.n);
     try testing.expectEqual(@as(u32, 3), RowCtx.last_row);
     try testing.expectEqual(@as(u16, 10), RowCtx.last_x);
@@ -5702,7 +5721,7 @@ test "TreeView context, pointer kind 5: the VISIBLE row under the point, the cur
     try testing.expectEqual(PRISM_OK, generated.prism_treeview_on_context(h, null));
     RowCtx.reset();
     try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_CONTEXT, BTN_PRIMARY, 0, 10, pad + 3 * lh + 1, &flags));
-    try testing.expect(flags & 0x04 == 0);
+    try testing.expect(flags & PF_CONSUMED == 0);
     try testing.expectEqual(@as(usize, 0), RowCtx.n);
 }
 

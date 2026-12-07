@@ -331,11 +331,11 @@ pub export fn prism_control_set_invoke_caps(c: ?*cabi.PrismControl, caps: ?[*]co
     const slot: *prism.CapSet = switch (node.body) {
         .button => |*p| &p.invoke_caps,
         .checkbox => |*p| &p.invoke_caps,
-        .radiobutton => |*p| &p.invoke_caps,
-        .tag => |*p| &p.invoke_caps,
-        .contextmenu => |*p| &p.invoke_caps,
         .slider => |*p| &p.invoke_caps,
+        .tag => |*p| &p.invoke_caps,
         .numericupdown => |*p| &p.invoke_caps,
+        .radiobutton => |*p| &p.invoke_caps,
+        .contextmenu => |*p| &p.invoke_caps,
         else => return cabi.PRISM_ERR_KIND,
     };
     if (n > 0 and caps == null) return cabi.PRISM_ERR_NULL;

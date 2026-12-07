@@ -16,20 +16,6 @@ internal static unsafe partial class NativeMethods
 {
     private const string LibraryName = "prism_c";
 
-    /// <summary>prism_c.h's PRISM_MAX_ACTIONS — the per-control action-slot cap Trampolines.cs mirrors
-    /// with exactly this many static UnmanagedCallersOnly methods. Built-ins (a Checkbox's own .toggle)
-    /// count against it too.</summary>
-    public const int MaxActions = 4;
-
-    /// <summary>prism_c.h's PRISM_MAX_OVERLAYS — the OverlayLayer's fixed stack-depth cap.
-    /// prism_tree_overlay_push returns PRISM_ERR_FULL beyond this many concurrently-open entries.</summary>
-    public const int MaxOverlays = 8;
-
-    /// <summary>prism_c.h's PRISM_ABI_MAJOR — the major version this binding was written against.
-    /// prism_abi_version() packs (major &lt;&lt; 16) | minor; the major must match exactly and the native
-    /// minor must be at least the generated <c>AbiMinor</c> (c-abi.md §10a).</summary>
-    public const uint AbiMajor = 5u;
-
     private static uint _nativeAbiMinor;
 
     /// <summary>The native library's reported minor version, read once at first use.</summary>
@@ -421,14 +407,6 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName)]
     public static partial int prism_tree_layout_px_opts(nint t, nint root, ushort w, ushort h, PrismPixelOptions* opts);
 
-    /// <summary>PrismPixelOptions.Flags — which optional groups are filled in (prism_c.h's
-    /// PRISM_PIXEL_OPT_*). An unknown bit is PRISM_ERR_ARG.</summary>
-    public const uint PixelOptColors = 0x01u;
-    public const uint PixelOptMetrics = 0x02u;
-
-    /// <summary>prism_c.h's PRISM_MAX_FONT_SCALE — PrismPixelOptions.FontScale's cap.</summary>
-    public const byte MaxFontScale = 4;
-
     // ── overlay layer (01M1TT62Z) — float a control subtree ABOVE the main tree, hit-tested first ─
     [LibraryImport(LibraryName)]
     public static partial int prism_tree_overlay_push(nint t, nint c, ushort x, ushort y, ushort w, ushort h);
@@ -507,7 +485,7 @@ internal unsafe struct PrismPixelOptions
     public byte Pad0;
     public ushort Dpi;           // 0 => 96 (unscaled)
     public ushort Pad1;
-    public fixed uint Colors[8]; // 0x00RRGGBB, in ColorToken order
+    public fixed uint Colors[NativeMethods.PixelColorCount]; // 0x00RRGGBB, in ColorToken order
     public ushort ControlPad;
     public ushort ControlGap;
     public ushort BevelWidth;
