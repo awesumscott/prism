@@ -19,7 +19,7 @@
 //!   translated); a Space reaches a Button as the translated key; a click reaches it as a pointer;
 //! - after the typing and a focus move, the last upload is the session's damage rect and under half the surface, and
 //!   the capture still equals `pixels()` (the uploads before it are counted, not measured);
-//! - IME (the Windows and Linux drivers each use wgz's fake IME: `wgz.win32.testing.FakeIme`, `wgz.linux.testing.ime`): a composition
+//! - IME (the Windows and Linux drivers each use wgz's fake IME, the Linux one in both its fcitx5 and ibus flavours, one run each: `wgz.win32.testing.FakeIme`, `wgz.linux.testing.ime`): a composition
 //!   reaches the focused TextInput as its preedit with the text untouched and the capture equal to `pixels()`; a commit replaces
 //!   it; a composition left by a focus move is committed into its field and the IME is told to discard it, and the new field
 //!   gets none of it;
@@ -701,8 +701,10 @@ const X11 = struct {
     extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
 
     const ime = wgz.linux.testing.ime;
-    /// wgz's fake IME daemon (fcitx5's interface), found by the window the way a real one is: through the environment.
+    /// wgz's fake IME daemon, found by the window the way a real one is: through the environment. Which one it plays (fcitx5 or
+    /// ibus: the two interfaces a window talks) is `flavor`, which a test sets before `begin`.
     var daemon: ?*ime.Fake = null;
+    var flavor: ime.Flavor = .fcitx;
     var ime_env: ime.Env = undefined;
     var ime_env_set = false;
     /// Whether `n` resets is what one focus move during a composition costs the daemon: one from `cancelComposition`, and one
@@ -861,7 +863,7 @@ const X11 = struct {
         // the environment at the pump after its first `setTextInput(true)` with focus, so this is before the window exists.
         ime_env = try ime.Env.isolate(std.testing.allocator);
         ime_env_set = true;
-        daemon = try ime.Fake.start(std.testing.allocator, .{ .flavor = .fcitx });
+        daemon = try ime.Fake.start(std.testing.allocator, .{ .flavor = flavor });
         ime_env.use(daemon.?);
     }
 
@@ -1048,7 +1050,25 @@ test "the wgz shell: a window that cannot be made is an error, not a crash" {
 }
 
 test "the wgz shell: input, present by damage, capture equals pixels(), close, one thread" {
+    if (!is_windows) X11.flavor = .fcitx;
+    try verifyShell();
+}
+
+test "the wgz shell (Linux): the same drive with the IME speaking ibus's interface" {
+    if (is_windows) return error.SkipZigTest;
+    X11.flavor = .ibus;
+    defer X11.flavor = .fcitx;
+    try verifyShell();
+}
+
+fn verifyShell() !void {
     main_tid = std.Thread.getCurrentId();
+    callbacks = 0;
+    foreign_callbacks = 0;
+    edge_downs = 0;
+    edge_ups = 0;
+    invokes = 0;
+    slider_val = 0;
     driver = .{};
     defer if (driver.s_snap.len > 0) std.testing.allocator.free(driver.s_snap); // above `run`, so an error from it frees too
     try driver.setup();

@@ -197,7 +197,7 @@ platform or setting here with no prism change beyond the build's target check.
       dead keys and Compose sequences commit once as `text` while a text control is focused; `ChildWindow.setTextInput`
       takes the caret rect and ignores it. The IME is wgz X6 (ibus and fcitx5 over D-Bus), and the shell asks for `preedit` on Linux as on Windows (item 6), so the
       composition is drawn in the field and the daemon draws only the candidates. Not tested against a real daemon, only
-      wgz's fake (below), so a person with ibus or fcitx5 still has to look.
+      wgz's fake (below; `desktop-verify-x11` drives the whole tree once with the fake speaking fcitx5's interface and once with ibus's), so a person with ibus or fcitx5 still has to look.
     - *Refresh and wheel.* `Metrics.refresh_ns` is the refresh interval of the RANDR CRTC under the window's centre, read again when the window moves or
       resizes and on RANDR's change events, and the shell paces the loop with it. It is 0 (so the 16.67 ms default) when the
       server has no RANDR 1.3 or the window is off every output. The wheel settings are 3 lines and 3 characters a notch, as on the web.
