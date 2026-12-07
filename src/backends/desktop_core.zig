@@ -11,7 +11,7 @@ const PixelSession = prism.PixelSession;
 const Key = prism.Key;
 const KeyAction = prism.KeyAction;
 const Mods = prism.Mods;
-const KS = prism.KeySentinel;
+const Keystroke = prism.Keystroke;
 pub const PixelRect = prism.pixel_surface.PixelRect;
 
 /// What the shell reports. Positions are surface pixels (signed: a captured drag leaves the window).
@@ -67,10 +67,9 @@ pub const Pacing = enum { poll, idle };
 
 // ── keys ──────────────────────────────────────────────────────────────────────────────────────────
 
-/// What a key is to the translated stream: a command (a C0 code or a `KeySentinel`, the same on every
-/// layout), or the character it types on a US layout.
+/// What a key is to the translated stream: a key with a legend is a character key (the character it types
+/// on a US layout); a key with none (`plain == 0`) is a named key, the same on every layout.
 const KeyMap = struct {
-    command: ?u21 = null,
     plain: u21 = 0,
     shifted: u21 = 0,
 };
@@ -125,10 +124,10 @@ const key_map = std.enums.EnumArray(Key, KeyMap).init(.{
     .period = .{ .plain = '.', .shifted = '>' },
     .slash = .{ .plain = '/', .shifted = '?' },
     .space = .{ .plain = ' ', .shifted = ' ' },
-    .enter = .{ .command = 0x0D },
-    .tab = .{ .command = 0x09 },
-    .backspace = .{ .command = 0x7F },
-    .escape = .{ .command = 0x1B },
+    .enter = .{},
+    .tab = .{},
+    .backspace = .{},
+    .escape = .{},
     .f1 = .{},
     .f2 = .{},
     .f3 = .{},
@@ -141,16 +140,16 @@ const key_map = std.enums.EnumArray(Key, KeyMap).init(.{
     .f10 = .{},
     .f11 = .{},
     .f12 = .{},
-    .arrow_up = .{ .command = KS.up },
-    .arrow_down = .{ .command = KS.down },
-    .arrow_left = .{ .command = KS.left },
-    .arrow_right = .{ .command = KS.right },
+    .arrow_up = .{},
+    .arrow_down = .{},
+    .arrow_left = .{},
+    .arrow_right = .{},
     .insert = .{},
     .delete = .{},
-    .home = .{ .command = KS.home },
-    .end = .{ .command = KS.end },
-    .page_up = .{ .command = KS.pgup },
-    .page_down = .{ .command = KS.pgdn },
+    .home = .{},
+    .end = .{},
+    .page_up = .{},
+    .page_down = .{},
     .shift_left = .{},
     .shift_right = .{},
     .control_left = .{},
@@ -175,51 +174,31 @@ const key_map = std.enums.EnumArray(Key, KeyMap).init(.{
     .numpad_multiply = .{ .plain = '*', .shifted = '*' },
     .numpad_divide = .{ .plain = '/', .shifted = '/' },
     .numpad_decimal = .{ .plain = '.', .shifted = '.' },
-    .numpad_enter = .{ .command = 0x0D },
+    .numpad_enter = .{},
     .numpad_equal = .{ .plain = '=', .shifted = '=' },
     .intl_backslash = .{ .plain = '\\', .shifted = '|' },
     .intl_ro = .{},
-    .context_menu = .{ .command = KS.context },
+    .context_menu = .{},
 });
 
-/// The translated-stream code for one unconsumed key `down` or `repeat`, or null when it has none.
-/// Command keys always translate (Enter, Tab, Backspace, the arrows, the Menu key); Ctrl with a letter is that
-/// letter's C0 code (the clipboard chords); Shift+Tab is the back-tab code and Shift with Left, Right, Home or
-/// End their selecting sentinels; Shift+F10 is `KeySentinel.context`. Anything else is a character, and a
-/// character is the platform's `char` when it reported one, else the key's US legend: but not while a text
-/// control is focused (`text_focused`), where text enters once, as committed text, and not under Ctrl, Alt or
-/// Meta, which make a chord rather than text (AltGr reads as Ctrl+Alt and keeps the character the platform
-/// reported).
-pub fn translate(key: Key, mods: Mods, char: u21, text_focused: bool) ?u21 {
-    if (key == .f10 and mods.shift and !mods.ctrl and !mods.alt) return KS.context;
-    if (mods.ctrl and !mods.alt and !mods.shift and !mods.meta) {
-        const k = @backingInt(key);
-        if (k <= @backingInt(Key.z)) return @as(u21, k) + 1; // a..z are ordinals 0..25: ^A is 1
-    }
+/// The `Keystroke` for one unconsumed key `down` or `repeat`, or null when it has none. A key without a legend
+/// is a named key and translates as a chord with its modifiers, in a text field too (Enter, Tab, Escape,
+/// Backspace, the arrows, Home/End, PgUp/PgDn, Insert, Delete, F1..F12, the Menu key; `numpad_enter` is
+/// `enter`; a modifier or lock key is null). Ctrl alone with a letter is that chord, never a control code.
+/// Anything else is text: the platform's `char` when it reported a text scalar, else the key's US legend; but
+/// not while a text control is focused (`text_focused`), where text enters once, as committed text, and not
+/// under Ctrl, Alt or Meta, which make a chord rather than text (AltGr reads as Ctrl+Alt and keeps the
+/// character the platform reported).
+pub fn translate(key: Key, mods: Mods, char: u21, text_focused: bool) ?Keystroke {
     const m = key_map.get(key);
-    if (m.command) |c| return shiftedCommand(key, mods, c);
+    if (m.plain == 0) return Keystroke.fromKey(key, mods);
+    if (mods.eql(.{ .ctrl = true }) and @backingInt(key) <= @backingInt(Key.z)) return Keystroke.with(key, mods);
     if (text_focused) return null;
     if (mods.meta or (mods.ctrl and !mods.alt)) return null;
-    if (isPrintable(char)) return char;
+    if (prism.isTextScalar(char)) return .{ .text = char };
     if (mods.ctrl or mods.alt) return null;
     const legend = if (mods.shift) m.shifted else m.plain;
-    return if (legend == 0) null else legend;
-}
-
-fn shiftedCommand(key: Key, mods: Mods, plain: u21) u21 {
-    if (!mods.shift) return plain;
-    return switch (key) {
-        .tab => 0x19, // the back-tab code `FocusRing.handleKey` reverses focus on
-        .arrow_left => KS.shift_left,
-        .arrow_right => KS.shift_right,
-        .home => KS.shift_home,
-        .end => KS.shift_end,
-        else => plain,
-    };
-}
-
-fn isPrintable(c: u21) bool {
-    return c >= 0x20 and !(c >= 0x7F and c < 0xA0) and !(c >= 0xF000 and c <= 0xF00F) and c <= 0x10FFFF and !(c >= 0xD800 and c <= 0xDFFF);
+    return if (legend == 0) null else .{ .text = legend };
 }
 
 // ── the app ───────────────────────────────────────────────────────────────────────────────────────
@@ -296,8 +275,8 @@ pub const DesktopApp = struct {
         const consumed = self.session.keyEdge(.{ .key = key, .action = action, .mods = mods });
         if (consumed or action == .up) return;
         // An Escape nothing claims does nothing here: a window is closed by its close request.
-        const code = translate(key, mods, char, self.session.textFocused()) orelse return;
-        _ = self.session.key(code);
+        const ks = translate(key, mods, char, self.session.textFocused()) orelse return;
+        _ = self.session.key(ks);
     }
 
     fn pointerEvent(self: *DesktopApp, kind: prism.PointerKind, x: i32, y: i32, button: ?prism.MouseButton, buttons: prism.MouseButtons) void {
@@ -659,52 +638,92 @@ test "pointer: a button change reported as a move is that button's edge" {
     try testing.expectEqual(@as(u32, 2), invokes);
 }
 
-test "translate: commands are layout-free, characters follow the reported one then the US legend" {
+test "translate: named keys are chords, characters follow the reported one then the US legend" {
     const none = Mods{};
-    try testing.expectEqual(@as(?u21, 0x0D), translate(.enter, none, 0, false));
-    try testing.expectEqual(@as(?u21, 0x0D), translate(.numpad_enter, none, 0, true)); // commands translate in a text field too
-    try testing.expectEqual(@as(?u21, 0x09), translate(.tab, none, 0, false));
-    try testing.expectEqual(@as(?u21, 0x19), translate(.tab, .{ .shift = true }, 0, false));
-    try testing.expectEqual(@as(?u21, 0x1B), translate(.escape, none, 0, false));
-    try testing.expectEqual(@as(?u21, 0x7F), translate(.backspace, none, 0, false));
-    try testing.expectEqual(@as(?u21, KS.left), translate(.arrow_left, none, 0, false));
-    try testing.expectEqual(@as(?u21, KS.shift_left), translate(.arrow_left, .{ .shift = true }, 0, false));
-    try testing.expectEqual(@as(?u21, KS.shift_end), translate(.end, .{ .shift = true }, 0, false));
-    try testing.expectEqual(@as(?u21, KS.pgdn), translate(.page_down, none, 0, false));
-    try testing.expectEqual(@as(?u21, KS.up), translate(.arrow_up, .{ .shift = true }, 0, false));
-    // The Menu key and Shift+F10 are the context request.
-    try testing.expectEqual(@as(?u21, KS.context), translate(.context_menu, none, 0, false));
-    try testing.expectEqual(@as(?u21, KS.context), translate(.f10, .{ .shift = true }, 0, false));
-    try testing.expectEqual(@as(?u21, null), translate(.f10, none, 0, false));
-    // Ctrl with a letter is its C0 code, whatever the layout says the key types.
-    try testing.expectEqual(@as(?u21, 1), translate(.a, .{ .ctrl = true }, 'q', false));
-    try testing.expectEqual(@as(?u21, 3), translate(.c, .{ .ctrl = true }, 0, true));
-    try testing.expectEqual(@as(?u21, null), translate(.c, .{ .ctrl = true, .shift = true }, 0, false));
-    try testing.expectEqual(@as(?u21, null), translate(.digit1, .{ .ctrl = true }, '1', false));
+    const shift = Mods{ .shift = true };
+    const ctrl = Mods{ .ctrl = true };
+    try testing.expectEqual(@as(?Keystroke, Keystroke.key(.enter)), translate(.enter, none, 0, false));
+    try testing.expectEqual(@as(?Keystroke, Keystroke.key(.enter)), translate(.numpad_enter, none, 0, true)); // named keys translate in a text field too
+    try testing.expectEqual(@as(?Keystroke, Keystroke.key(.tab)), translate(.tab, none, 0, false));
+    try testing.expectEqual(@as(?Keystroke, Keystroke.with(.tab, shift)), translate(.tab, shift, 0, false));
+    try testing.expectEqual(@as(?Keystroke, Keystroke.key(.escape)), translate(.escape, none, 0, false));
+    try testing.expectEqual(@as(?Keystroke, Keystroke.key(.backspace)), translate(.backspace, none, 0, false));
+    try testing.expectEqual(@as(?Keystroke, Keystroke.key(.arrow_left)), translate(.arrow_left, none, 0, false));
+    try testing.expectEqual(@as(?Keystroke, Keystroke.with(.arrow_left, shift)), translate(.arrow_left, shift, 0, false));
+    try testing.expectEqual(@as(?Keystroke, Keystroke.with(.end, shift)), translate(.end, shift, 0, false));
+    try testing.expectEqual(@as(?Keystroke, Keystroke.key(.page_down)), translate(.page_down, none, 0, false));
+    try testing.expectEqual(@as(?Keystroke, Keystroke.with(.arrow_up, shift)), translate(.arrow_up, shift, 0, false));
+    // The Menu key and Shift+F10 are chords; routing reads them as the context request.
+    try testing.expectEqual(@as(?Keystroke, Keystroke.key(.context_menu)), translate(.context_menu, none, 0, false));
+    try testing.expectEqual(@as(?Keystroke, Keystroke.with(.f10, shift)), translate(.f10, shift, 0, false));
+    try testing.expectEqual(@as(?Keystroke, Keystroke.key(.f10)), translate(.f10, none, 0, false));
+    // Ctrl with a letter is that chord, whatever the layout says the key types.
+    try testing.expectEqual(@as(?Keystroke, Keystroke.with(.a, ctrl)), translate(.a, ctrl, 'q', false));
+    try testing.expectEqual(@as(?Keystroke, Keystroke.with(.c, ctrl)), translate(.c, ctrl, 0, true));
+    try testing.expectEqual(@as(?Keystroke, null), translate(.c, .{ .ctrl = true, .shift = true }, 0, false));
+    try testing.expectEqual(@as(?Keystroke, null), translate(.digit1, ctrl, '1', false));
     // Characters: reported, else legend, never in a text field, never for a chord.
-    try testing.expectEqual(@as(?u21, 'z'), translate(.y, none, 'z', false)); // a QWERTZ layout's Y key
-    try testing.expectEqual(@as(?u21, 'y'), translate(.y, none, 0, false));
-    try testing.expectEqual(@as(?u21, 'Y'), translate(.y, .{ .shift = true }, 0, false));
-    try testing.expectEqual(@as(?u21, '!'), translate(.digit1, .{ .shift = true }, 0, false));
-    try testing.expectEqual(@as(?u21, '7'), translate(.numpad7, none, 0, false));
-    try testing.expectEqual(@as(?u21, 0xE9), translate(.semicolon, none, 0xE9, false));
-    try testing.expectEqual(@as(?u21, null), translate(.a, none, 'a', true));
-    try testing.expectEqual(@as(?u21, null), translate(.a, .{ .alt = true }, 0, false));
-    try testing.expectEqual(@as(?u21, null), translate(.a, .{ .meta = true }, 'a', false));
-    try testing.expectEqual(@as(?u21, '@'), translate(.q, .{ .ctrl = true, .alt = true }, '@', false)); // AltGr
-    try testing.expectEqual(@as(?u21, null), translate(.shift_left, none, 0, false));
-    try testing.expectEqual(@as(?u21, null), translate(.f1, none, 0, false));
-    try testing.expectEqual(@as(?u21, null), translate(.delete, none, 0, false));
-    // A reported control character or sentinel is not text.
-    try testing.expectEqual(@as(?u21, 'a'), translate(.a, none, 0x0D, false));
-    try testing.expectEqual(@as(?u21, 'a'), translate(.a, none, KS.left, false));
+    try testing.expectEqual(@as(?Keystroke, Keystroke.char('z')), translate(.y, none, 'z', false)); // a QWERTZ layout's Y key
+    try testing.expectEqual(@as(?Keystroke, Keystroke.char('y')), translate(.y, none, 0, false));
+    try testing.expectEqual(@as(?Keystroke, Keystroke.char('Y')), translate(.y, shift, 0, false));
+    try testing.expectEqual(@as(?Keystroke, Keystroke.char('!')), translate(.digit1, shift, 0, false));
+    try testing.expectEqual(@as(?Keystroke, Keystroke.char('7')), translate(.numpad7, none, 0, false));
+    try testing.expectEqual(@as(?Keystroke, Keystroke.char(0xE9)), translate(.semicolon, none, 0xE9, false));
+    try testing.expectEqual(@as(?Keystroke, null), translate(.a, none, 'a', true));
+    try testing.expectEqual(@as(?Keystroke, null), translate(.a, .{ .alt = true }, 0, false));
+    try testing.expectEqual(@as(?Keystroke, null), translate(.a, .{ .meta = true }, 'a', false));
+    try testing.expectEqual(@as(?Keystroke, Keystroke.char('@')), translate(.q, .{ .ctrl = true, .alt = true }, '@', false)); // AltGr
+    try testing.expectEqual(@as(?Keystroke, null), translate(.shift_left, none, 0, false));
+    try testing.expectEqual(@as(?Keystroke, Keystroke.key(.f1)), translate(.f1, none, 0, false));
+    try testing.expectEqual(@as(?Keystroke, Keystroke.key(.delete)), translate(.delete, none, 0, false));
+    // A reported control character is not text; a Private Use character is.
+    try testing.expectEqual(@as(?Keystroke, Keystroke.char('a')), translate(.a, none, 0x0D, false));
+    try testing.expectEqual(@as(?Keystroke, Keystroke.char(0xF004)), translate(.a, none, 0xF004, false));
 }
 
-test "key_map: a key is a command or a character, never both, and every letter and digit has a legend" {
+test "translate: a Private Use character the platform reports is text" {
+    try testing.expectEqual(@as(u21, 0xF004), translate(.a, .{}, 0xF004, false).?.text);
+    try testing.expectEqual(@as(u21, 0xE0A0), translate(.a, .{}, 0xE0A0, false).?.text);
+}
+
+test "translate: Ctrl with a letter is that chord, never a control code" {
+    inline for (.{ .y, .m, .i, .h, .j }) |k| {
+        const ks = translate(k, .{ .ctrl = true }, 0, false).?;
+        try testing.expectEqual(Keystroke.with(k, .{ .ctrl = true }), ks);
+        try testing.expect(!ks.isArrow());
+        try testing.expect(!std.meta.eql(ks, Keystroke.key(.tab)));
+        try testing.expect(!std.meta.eql(ks, Keystroke.key(.enter)));
+        try testing.expect(!std.meta.eql(ks, Keystroke.key(.backspace)));
+    }
+}
+
+test "translate: named keys carry their modifiers" {
+    try testing.expectEqual(@as(?Keystroke, Keystroke.with(.arrow_right, .{ .ctrl = true })), translate(.arrow_right, .{ .ctrl = true }, 0, false));
+    try testing.expectEqual(@as(?Keystroke, Keystroke.with(.enter, .{ .alt = true })), translate(.enter, .{ .alt = true }, 0, true));
+}
+
+test "Ctrl+Y does not move focus" {
+    var rec: Rec = .{};
+    var b1 = prism.Button.init("one", &invoke_actions);
+    var b2 = prism.Button.init("two", &invoke_actions);
+    var items = [_]*prism.Control{ &b1.control, &b2.control };
+    var ring = prism.FocusRing.init(&items);
+    var kids = items;
+    var stack = prism.StackPanel.init(&kids);
+    const app = try DesktopApp.init(testing.allocator, &stack.control, rec.shell(), .{ .session = .{ .ring = &ring } });
+    defer app.deinit();
+    try app.event(.{ .resize = .{ .w = 160, .h = 120, .scale_milli = 1000 } });
+    _ = ring.focus(&b1.control);
+    _ = app.frame(Fixture.at(0));
+    try press(app, .y, .{ .ctrl = true }, 0);
+    try testing.expect(ring.focused().? == &b1.control);
+}
+
+test "key_map: a key is named or a character, never both, and every letter and digit has a legend" {
     for (0..Key.count) |i| {
         const k: Key = @fromBackingInt(@intCast(i));
         const m = key_map.get(k);
-        if (m.command != null) try testing.expect(m.plain == 0 and m.shifted == 0);
+        if (m.plain == 0) try testing.expect(m.shifted == 0);
         if (m.plain != 0) try testing.expect(m.shifted != 0);
     }
     inline for (.{ .a, .m, .z, .digit0, .digit9, .space, .numpad0, .slash }) |k| try testing.expect(key_map.get(k).plain != 0);

@@ -97,10 +97,9 @@ called `runApp`.**
    scratch buffer); any other format is `error.UnsupportedSurfaceFormat`.
 
 6. **Keys.** A wgz `KeyEvent` maps to a prism `Key` by name at comptime (item 10) and enters as an edge
-   through `keyEdge`. An unconsumed `down` or `repeat` is translated by the core into the existing `u21`
-   vocabulary: command keys from a table (Enter, Tab and back-tab, Escape, Backspace, the arrows and the
-   editing sentinels, the Menu key and Shift+F10 as `KeySentinel.context`, Ctrl with a letter as its C0
-   code), anything else from the character the shell reported for that press. While a text control is focused
+   through `keyEdge`. An unconsumed `down` or `repeat` becomes a `Keystroke`: a key without a legend is a chord with its
+   modifiers (Enter, Tab, Escape, Backspace, the arrows, Home/End, PgUp/PgDn, Insert, Delete, F1..F12, the Menu
+   key), Ctrl with a letter is that chord, anything else is text from the character the shell reported for that press. While a text control is focused
    the core turns the shell's text input on with the caret rect, converted from surface pixels, and does not
    translate printable keys, so text enters once, as committed scalars through `PixelSession.text` (hoisted
    from `WebApp.text`). Composition stays in the platform's own window. An Escape nothing claims does nothing:
