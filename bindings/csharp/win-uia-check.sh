@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Windows UI Automation check of the browser host's accessibility mirror (docs/accessibility-web.md): builds the web
+# Windows UI Automation check of the browser host's accessibility mirror (accessibility-web.md): builds the web
 # demo, serves the repository to Windows, publishes Prism.UiaCheck for win-x64 and runs it through interop. It
 # starts headed Edge (a window appears briefly), invokes the mirror's Pause button, sets the Slider's range value and
 # selects table rows through UIA patterns, and ends Edge. Out of the gate like win-validate.sh: it needs Windows

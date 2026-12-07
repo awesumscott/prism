@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# NVDA check of the browser host's accessibility mirror (docs/accessibility-web.md "Testing", tracker 01M8XMDMMP):
+# NVDA check of the browser host's accessibility mirror (accessibility-web.md "Testing", tracker 01M8XMDMMP):
 # builds the web demo, serves the repository to Windows, runs a PORTABLE NVDA (never installed) with the "No speech"
 # synthesizer and a plugin (tools/nvda/prismdrive.py) that drives NVDA from inside, and asserts on what NVDA would
 # have spoken, which the plugin writes to a file. Headed Edge shows web_demo; no key is sent and no screen is read.

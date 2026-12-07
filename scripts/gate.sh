@@ -1,9 +1,12 @@
 #!/bin/sh
 # gate.sh -- prism's gate: the host unit tests (cabi-check included), the x86_64-windows-gnu cross-build, the
-# wasm32-freestanding library check, the browser host build (web_demo for both wasm targets + the prism_web
-# compile-fail probes), the browser host's page half (the Node harness over both built wasm tags; needs `node`), the desktop host's wgz adapters
+# wasm32-freestanding library check (the type-returning generics instantiated), the browser host build (web_demo for both wasm
+# targets + one web_bench variant + the prism_web compile-fail probes), the browser host's page half (the Node harness over both built wasm tags; needs `node`), the desktop host's wgz adapters
 # (`zig build test -Ddesktop=wgz`, its x86_64-windows-gnu cross-build, and on Linux the shell run headless under Xvfb; SKIP when ../wgz does not exist), prism fetched by URL and built as its consumers do,
-# the doc citation check and a zig fmt --check over the formatted tree, each leg a PASS/FAIL line; exit 0 only when every leg passes.
+# the headless examples run (a leg of their own), the C# xunit suite (SKIP without dotnet), the doc citation check and a zig fmt --check
+# over the formatted tree, each leg a PASS/FAIL line; exit 0 only when every leg passes. The package leg also compiles Enix's
+# freestanding entry (run_app.zig's runRoot/runApp for x86-freestanding), and the cross leg also the win32-verify test binary
+# and the Windows tools.
 # Caches are Zig's defaults unless ZIG_LOCAL_CACHE_DIR / ZIG_GLOBAL_CACHE_DIR are set by the caller.
 set -u
 ZIG=${ZIG:-zig}
@@ -31,10 +34,12 @@ else
     fail=1
 fi
 
-"$ZIG" build -Dtarget=x86_64-windows-gnu >"$LOGDIR/cross.log" 2>&1
+# The default install set, plus what that set leaves out and nothing else compiles: build-win32-verify (win32.zig's own
+# test blocks, as a Windows test binary), win32-drive and conpty-run (the Windows tools). Compiled, not run: they need Windows.
+"$ZIG" build install build-win32-verify win32-drive conpty-run -Dtarget=x86_64-windows-gnu -p "$LOGDIR/win" >"$LOGDIR/cross.log" 2>&1
 rc=$?
 if [ "$rc" -eq 0 ]; then
-    echo "PASS gate cross: x86_64-windows-gnu cross-build clean"
+    echo "PASS gate cross: x86_64-windows-gnu cross-build clean (the install set, win32-verify's test binary, win32-drive, conpty-run)"
     pass=$((pass + 1))
 else
     echo "FAIL gate cross: x86_64-windows-gnu cross-build exit $rc"
@@ -76,7 +81,33 @@ else
     fail=$((fail + 1))
 fi
 
-# The desktop host's wgz adapters (desktop_wgz.zig, docs/desktop-host.md) build only under -Ddesktop=wgz, which needs
+"$ZIG" build run-headless-examples >"$LOGDIR/examples.log" 2>&1
+rc=$?
+if [ "$rc" -eq 0 ]; then
+    echo "PASS gate examples: the headless examples (projections, a11y_reader, cell_gallery, fb_gallery, runapp_demo --mode semantic) built and ran, exit 0"
+    pass=$((pass + 1))
+else
+    echo "FAIL gate examples: zig build run-headless-examples exit $rc"
+    cat "$LOGDIR/examples.log"
+    fail=$((fail + 1))
+fi
+
+# The C# binding: libprism_c.so built, then the xunit suite run against it. No dotnet (bindings/csharp/test.sh looks in $DOTNET, on
+# PATH, then ~/.dotnet/dotnet) is a SKIP, exit 77 there, not a failure.
+ZIG="$ZIG" bash "$ROOT/bindings/csharp/test.sh" >"$LOGDIR/csharp.log" 2>&1
+rc=$?
+if [ "$rc" -eq 77 ]; then
+    echo "SKIP gate csharp: no dotnet (set DOTNET, put dotnet on PATH, or install ~/.dotnet/dotnet; bindings/csharp/test.sh not run)"
+elif [ "$rc" -eq 0 ] && grep -Eq 'Passed!.*Failed: +0, +Passed: +[1-9]' "$LOGDIR/csharp.log"; then
+    echo "PASS gate csharp: $(grep -E 'Passed!' "$LOGDIR/csharp.log" | tail -n 1 | sed -E 's/^Passed! +- *//; s/ - Prism.Tests.*//') (bindings/csharp/test.sh: libprism_c.so built, the xunit suite run against it)"
+    pass=$((pass + 1))
+else
+    echo "FAIL gate csharp: bindings/csharp/test.sh exit $rc (or no passing xunit summary)"
+    cat "$LOGDIR/csharp.log"
+    fail=$((fail + 1))
+fi
+
+# The desktop host's wgz adapters (desktop_wgz.zig, desktop-host.md) build only under -Ddesktop=wgz, which needs
 # the sibling ../wgz checkout (the path the lazy deps/wgz shim names, resolved from this checkout). No
 # checkout is not a failure: the leg SKIPs and the default build is unaffected.
 if [ -d "$ROOT/../wgz" ]; then
@@ -91,7 +122,7 @@ if [ -d "$ROOT/../wgz" ]; then
         "$ZIG" build desktop-verify-build -Ddesktop=wgz -p "$LOGDIR/desktop-win" >>"$LOGDIR/desktop-cross.log" 2>&1
     xrc=$?
     # The Linux shell, run: desktop-verify-x11 starts an Xvfb of its own, points Vulkan at lavapipe unless the caller named a
-    # driver, drives the window with XTEST and reads it back with GetImage (docs/desktop-host.md). It needs a Linux host, Xvfb
+    # driver, drives the window with XTEST and reads it back with GetImage (desktop-host.md). It needs a Linux host, Xvfb
     # (on PATH, or WGZ_XVFB) and a Vulkan driver (lavapipe's ICD file, or VK_ICD_FILENAMES / VK_DRIVER_FILES); without them it is
     # a SKIP line, not a failure.
     vrc=0
@@ -117,7 +148,7 @@ if [ -d "$ROOT/../wgz" ]; then
             [ "$vrc" -eq 0 ] && vrc=1
         fi
     fi
-    # wgpu-native stays an opt-in (docs/desktop-host.md item 11): compiled and tested here so it cannot rot; no second Xvfb run.
+    # wgpu-native stays an opt-in (desktop-host.md item 11): compiled and tested here so it cannot rot; no second Xvfb run.
     "$ZIG" build test -Ddesktop=wgz -Dgpu-impl=wgpu_native -Dtest-rerun --summary all >"$LOGDIR/desktop-wn.log" 2>&1
     nrc=$?
     ncount=$(grep -Eo '[0-9]+/[0-9]+ tests passed' "$LOGDIR/desktop-wn.log" | tail -n 1)

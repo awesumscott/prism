@@ -20,7 +20,7 @@
 //            the event order each browser produces for the two keys (keydown, contextmenu, keyup) is printed.
 //   ax-roles, ax-values, ax-states, ax-menu   (Chromium: CDP Accessibility.getFullAXTree; Firefox: Playwright's ariaSnapshot,
 //            see "the browser's accessibility tree" below for what that is and is not; WebKit has neither: skipped)
-//            the engine's computed tree against docs/accessibility-web.md's role table: roles and accessible names of
+//            the engine's computed tree against accessibility-web.md's role table: roles and accessible names of
 //            the demo's controls, the Slider as a range whose value follows the module, focus in the tree following
 //            Tab, the selected row, and the opened context menu (role menu, one menuitem, focus inside it, gone on
 //            Escape). The Slider is asserted in its own units (0..100): the tree's value, the element's value and its aria-valuetext.
@@ -35,7 +35,7 @@
 // PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=1 LD_PRELOAD=D/usr/lib/x86_64-linux-gnu/libevent-2.1.so.7 (the headless
 // WebKit's own launcher replaces LD_LIBRARY_PATH, which is why the preload). WEB_CHECK_GROUP=<regex> runs only the
 // matching check groups.
-// Exit 0: every check of every browser that ran passed (at least one ran); 1: a check failed; 2: cannot run.
+// Exit 0: every check of every browser that ran passed (at least one ran; a SKIP is not a run); 1: a check failed; 2: cannot run, or no check ran.
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
@@ -369,7 +369,9 @@ async function axUntil(t, page, ctx, pred, ms = 4000) {
 	await until(async () => { tree = await axTree(t, page, ctx); return tree && pred(tree); }, ms);
 	return tree;
 }
-const axSkip = (t) => { if (t.browser === 'chromium' || t.browser === 'firefox') return false; t.note('no accessibility tree to read in ' + t.browser + ': skipped'); return true; };
+// A check that cannot run in this browser throws Skip: the runner prints SKIP for it, never PASS, and does not count it as run.
+class Skip extends Error {}
+const axSkip = (t) => { if (t.browser === 'chromium' || t.browser === 'firefox') return false; throw new Skip('no accessibility tree to read in ' + t.browser); };
 
 check('ax-roles', 'the computed tree carries each control with the role and accessible name the mirror promises, and not the canvas', async (t) => {
 	if (axSkip(t)) return;
@@ -481,7 +483,7 @@ async function runBrowser(pw, name, base, only) {
 		return null;
 	}
 	console.log(`-- ${name} ${browser.version()}`);
-	let failed = 0, ran = 0;
+	let failed = 0, ran = 0, skipped = 0;
 	for (const c of checks) {
 		if (only && !only.test(c.group)) continue;
 		const ctxs = [];
@@ -519,17 +521,23 @@ async function runBrowser(pw, name, base, only) {
 		try {
 			await c.fn(t);
 			console.log(`PASS web-check ${name} ${c.group}: ${c.name}`);
+			ran++;
 		} catch (e) {
-			failed++;
-			console.log(`FAIL web-check ${name} ${c.group}: ${c.name}\n     ${e.message}`);
+			if (e instanceof Skip) {
+				skipped++;
+				console.log(`SKIP web-check ${name} ${c.group}: ${c.name} (${e.message})`);
+			} else {
+				failed++;
+				ran++;
+				console.log(`FAIL web-check ${name} ${c.group}: ${c.name}\n     ${e.message}`);
+			}
 		}
-		ran++;
 		for (const m of msgs) console.log('     ' + m);
 		for (const x of ctxs) await x.close().catch(() => {});
 		for (const x of extra) await x.close().catch(() => {});
 	}
 	await browser.close();
-	return { failed, ran };
+	return { failed, ran, skipped };
 }
 
 (async () => {
@@ -543,16 +551,17 @@ async function runBrowser(pw, name, base, only) {
 	const pw = loadPlaywright();
 	const server = await serve();
 	const base = 'http://127.0.0.1:' + server.address().port;
-	let failed = 0, ranAny = 0;
+	let failed = 0, ranAny = 0, ran = 0, skipped = 0;
 	try {
 		for (const n of names.length ? names : ['chromium', 'firefox', 'webkit']) {
 			const r = await runBrowser(pw, n, base, only);
-			if (r) { failed += r.failed; ranAny++; }
+			if (r) { failed += r.failed; ran += r.ran; skipped += r.skipped; ranAny++; }
 		}
 	} finally {
 		server.close();
 	}
 	if (!ranAny) { console.log('FAIL web-check: no browser could launch'); process.exit(2); }
-	console.log(failed ? `FAIL web-check: ${failed} check(s) failed` : 'PASS web-check');
+	if (!ran) { console.log(`FAIL web-check: no check ran (${skipped} skipped${only ? `; WEB_CHECK_GROUP=${process.env.WEB_CHECK_GROUP} matched none` : ''})`); process.exit(2); }
+	console.log(failed ? `FAIL web-check: ${failed} check(s) failed` : `PASS web-check: ${ran} ran, ${skipped} skipped`);
 	process.exit(failed ? 1 : 0);
 })().catch((e) => { console.log('FAIL web-check: ' + (e.stack || e)); process.exit(2); });

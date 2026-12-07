@@ -51,7 +51,7 @@ const web = if (builtin.target.cpu.arch.isWasm()) @import("prism_web") else void
 // `void` on non-Windows ⇒ the `native` arm below is a stub there.
 const win32 = if (builtin.target.os.tag == .windows) @import("prism_win32") else void;
 
-// The desktop window host (docs/desktop-host.md): the build imports `prism_desktop` into this module only
+// The desktop window host (desktop-host.md): the build imports `prism_desktop` into this module only
 // under `-Ddesktop=wgz`, and `prism_build_options` says so, so the default build never names it (or wgz).
 // Only a hosted OS reads the options module: Enix roots its own module here with `prism` alone (no build
 // options), and a freestanding target has no desktop host, the same gate the win32 arm has.
@@ -160,7 +160,7 @@ pub const Options = struct {
     /// Cap-set the `semantic` projection is rendered against (an agent's held caps).
     caps: prism.CapSet = .{},
     /// What `window` mode does on a hosted OS. Null (default): open the interactive window when the build has
-    /// the desktop host (`-Ddesktop=wgz`, docs/desktop-host.md), else `.summary`. A named sink is always
+    /// the desktop host (`-Ddesktop=wgz`, desktop-host.md), else `.summary`. A named sink is always
     /// render-to-buffer (a one-line summary, a PPM image to stdout), so a test or a dump is unchanged.
     window_sink: ?WindowSink = null,
     /// Window title for `native` mode. Ignored on wasm: the page owns `document.title`.
@@ -592,7 +592,7 @@ fn runWindow(alloc: std.mem.Allocator, root: *prism.Control, opts: Options) !voi
     return renderWindowSink(alloc, root, opts, sink);
 }
 
-/// The desktop arm of `.window`: a window over wgz, the session on this thread (docs/desktop-host.md).
+/// The desktop arm of `.window`: a window over wgz, the session on this thread (desktop-host.md).
 fn runDesktop(alloc: std.mem.Allocator, root: *prism.Control, opts: Options) !void {
     var local_ring: prism.FocusRing = undefined;
     var ring = opts.ring;

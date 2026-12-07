@@ -11,8 +11,9 @@ Design + rationale: Enix's `semantic-ui.md` + `docs/` (the projection + Views no
 `desktop-host.md` — the desktop window host, built, awaiting its hands-on list; `accessibility-web.md` — built, awaiting a screen-reader pass); backlog
 in `TODO.md`. A standalone library; Enix consumes it as a `build.zig.zon` dependency, the GUI +
 automation-tree foundation of its display server. Its gate is `scripts/gate.sh` (host tests, the
-x86_64-windows-gnu cross-build, the wasm32 library check, the browser host build and its Node harness, the
-desktop host (the wgz adapters and shell, the Windows cross-build with it, and on Linux the shell run under Xvfb) when `../wgz` exists, prism fetched by URL and built as its consumers do, the doc
+x86_64-windows-gnu cross-build with the win32-verify test binary and the Windows tools, the wasm32 library check, the browser host build and its Node harness, the headless examples run,
+the C# xunit suite when `dotnet` is found, the
+desktop host (the wgz adapters and shell, the Windows cross-build with it, and on Linux the shell run under Xvfb) when `../wgz` exists, prism fetched by URL and built as Enix and trk-gui consume it (Enix's freestanding entry compiled), the doc
 cites, `zig fmt`).
 
 ## Source layout
@@ -51,7 +52,7 @@ backends/     terminal — the `prism_terminal` runtime (Terminal dispatcher + t
               desktop — `desktop_core.zig`, the desktop window host's core: `DesktopApp` over a `PixelSession`
                 behind a `Shell` (present, text input), host-tested with no dependency; `desktop_wgz.zig` and
                 `desktop_shell_wgz.zig` are the wgz adapters and shell, built only under `-Ddesktop=wgz`
-                (`docs/desktop-host.md`)
+                (`desktop-host.md`)
 cabi/         the C ABI (`prism_c` module → libprism_c.so / prism_c.dll, the `cabi` build step): every
                 function in `include/prism_c.h` — 56 controls in `spec.zig`'s table (TextBlock/Button/
                 Checkbox/StackPanel/Border frozen from slice 1, 31 more class-A generated, 7 class-C
@@ -88,7 +89,7 @@ for `wasm32-freestanding` (`zig build check-wasm32`). `zig build -Dtarget=wasm32
 default), on the thread that called them, with every callback on that thread. A named sink (`.summary`, `.ppm`, `.pixel`) is
 still render-to-buffer, and a build without the option prints the summary as before (`prism_tree_run` answers
 `PRISM_ERR_UNSUPPORTED`). Try it: `zig build run-web_demo -Ddesktop=wgz -- --mode window`; `sh scripts/desktop-drive.sh` drives it
-on the Windows desktop from WSL, and `zig build desktop-verify-x11 -Ddesktop=wgz` drives the Linux shell headless under Xvfb (lavapipe, XTEST, `GetImage`). Clipboard is `.unsupported` in this host. See `docs/desktop-host.md`.
+on the Windows desktop from WSL, and `zig build desktop-verify-x11 -Ddesktop=wgz` drives the Linux shell headless under Xvfb (lavapipe, XTEST, `GetImage`). Clipboard is `.unsupported` in this host. See `desktop-host.md`.
 
 The `-Dlive` demo is **confirmed running on Linux, macOS, and Windows** (2026-06-19; Windows in both
 `cmd` and PowerShell) — focus/arrows/activation and terminal-resize reflow all working.

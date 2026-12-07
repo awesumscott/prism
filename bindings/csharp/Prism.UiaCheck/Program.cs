@@ -1,4 +1,4 @@
-// Windows UI Automation client for the browser host's accessibility mirror (docs/accessibility-web.md, tracker
+// Windows UI Automation client for the browser host's accessibility mirror (accessibility-web.md, tracker
 // 01M8XMDMM). Starts headed Edge on the served web_demo page with a throwaway profile, then drives the mirror the
 // way a Windows screen reader's activate does: through UIA patterns, never SendInput or a screen read.
 //   prism-uia-check.exe <url> [--dump] [--probe]

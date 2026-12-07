@@ -332,5 +332,5 @@ test "metrics: size in physical pixels, scale in thousandths" {
 test "the build resolves -Dgpu-impl to the port unless it was named" {
     const o = @import("prism_build_options");
     try std.testing.expect(o.desktop_wgz);
-    if (!o.gpu_impl_explicit) try std.testing.expectEqual(.port, o.gpu_impl);
+    if (!o.gpu_impl_explicit) try std.testing.expectEqualStrings("port", o.gpu_impl);
 }

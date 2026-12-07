@@ -2,6 +2,8 @@
 //! containers and `decorators/` the single-child wrappers. Grows widely: Checkbox, TextInput, Slider,
 //! ProgressBar, List, … (leaves); Dock/Wrap/Canvas (panels); ScrollViewer/Viewbox (decorators).
 
+const std = @import("std");
+
 pub const TextBlock = @import("text_block.zig").TextBlock;
 pub const Button = @import("button.zig").Button;
 pub const Checkbox = @import("checkbox.zig").Checkbox;
@@ -124,6 +126,7 @@ pub const remote_pane = @import("remote_pane.zig"); // the reconstruct→render 
 pub const WindowLeaf = @import("window_leaf.zig").WindowLeaf; // the opaque-pixel tiling leaf (Enix's tiling-as-prism.md keystone)
 
 test {
+    std.testing.refAllDecls(@This()); // every exported control, so a control the lists below forget (Mount, Rebar) still runs its tests
     _ = @import("box_chrome.zig");
     _ = @import("scroll_cursor.zig");
     _ = @import("frame_glyphs.zig");

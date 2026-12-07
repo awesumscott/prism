@@ -1,4 +1,4 @@
-# NVDA global plugin for the browser host's screen-reader check (docs/accessibility-web.md, tracker 01M8XMDMMP).
+# NVDA global plugin for the browser host's screen-reader check (accessibility-web.md, tracker 01M8XMDMMP).
 # Runs inside a portable NVDA with the "No speech" synthesizer. NVDA follows the foreground window and takes its key
 # commands through a low-level keyboard hook, neither of which a process launched through WSL interop can use, so
 # this plugin drives NVDA from within: it reads command lines appended to $PRISM_NVDA_DIR\cmd.txt, finds the

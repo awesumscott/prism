@@ -413,7 +413,7 @@ export function isText(wire) {
   return wire !== 0 && wire < CHORD;
 }
 
-// ── the accessibility mirror's page half (docs/accessibility-web.md) ─────────────────────────────────
+// ── the accessibility mirror's page half (accessibility-web.md) ─────────────────────────────────
 
 const STYLE_BASE = {
   position: "absolute", margin: "0", padding: "0", border: "0", boxSizing: "border-box", overflow: "visible",
@@ -836,7 +836,7 @@ export function createMirror(env) {
  * included: the IME owns them. Command keys still go as translated keys with their default prevented.
  *
  * The accessibility mirror (`a11y`, on unless `"off"`; `{ label }` names its container, `{ labels: { scrollArea } }` the fallback name of an unnamed ScrollViewer (English default)): a positioned
- * container beside the canvas of keyed elements that mirror the semantic tree (docs/accessibility-web.md).
+ * container beside the canvas of keyed elements that mirror the semantic tree (accessibility-web.md).
  * The canvas is then `aria-hidden` and the mirror's ring members take DOM focus in its place; the key
  * listeners sit on the container, a `click` on an element is `act`, and the element for the focused text
  * control is this textarea.

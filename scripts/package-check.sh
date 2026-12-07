@@ -3,7 +3,7 @@
 # URL (file://) into a throwaway consumer under .zig-cache, whose `zig build` then (1) configures prism's build.zig as a fetched
 # package, which keeps only `.paths` (trk-gui's shape: `prism` and `prism_app` from the dependency), and (2) compiles
 # `src/backends/run_app.zig` for a freestanding target in a module of the consumer's own with `prism` as its one import
-# (Enix's shape); and (3) configures the whole checkout (deps/ included) unpacked where no sibling ../wgz exists, the
+# (Enix's shape, the entry's `runRoot`/`runApp` analyzed); and (3) configures the whole checkout (deps/ included) unpacked where no sibling ../wgz exists, the
 # shape of a standalone clone. Exit 0 when all three pass. The package lands in the global cache under its own content hash, so the
 # fetch touches nothing another checkout uses.
 set -u
@@ -74,6 +74,12 @@ pub fn main() void {
 EOF
 cat >freestanding.zig <<'EOF'
 const app = @import("prism_app");
+// Analyze the entry's freestanding arm, not just a type: taking the functions' addresses compiles runRoot/runApp and
+// so runEnixTerminal, which a hosted-only call there (std.posix.getenv, a file read) would fail.
+comptime {
+    _ = &app.runRoot;
+    _ = &app.runApp;
+}
 export fn prism_package_check() usize {
     return @sizeOf(app.Mode);
 }

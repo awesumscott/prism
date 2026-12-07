@@ -1,5 +1,7 @@
 //! panels — layout containers (sub-barrel). Grows here: Dock, Wrap, Canvas, Uniform, …
 
+const std = @import("std");
+
 const stack_panel = @import("stack_panel.zig");
 pub const StackPanel = stack_panel.StackPanel;
 pub const Orientation = stack_panel.Orientation;
@@ -40,6 +42,7 @@ const panel_attrs = @import("panel_attrs.zig");
 pub const attrsAt = panel_attrs.attrsAt;
 
 test {
+    std.testing.refAllDecls(@This()); // every exported decl, so a file the list below forgets still runs its tests
     _ = stack_panel;
     _ = grid;
     _ = canvas;

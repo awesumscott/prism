@@ -16,7 +16,7 @@
 //! Every process it starts is in one kill-on-close job object and is terminated on the way out, so a failed or
 //! crashed run leaves no window behind. Exit code: 0 only when no check failed.
 //!
-//! `--web-demo EXE` (tracker 01M8XMCPN, docs/desktop-host.md) drives the desktop window host instead: `web_demo --mode window`
+//! `--web-demo EXE` (tracker 01M8XMCPN, desktop-host.md) drives the desktop window host instead: `web_demo --mode window`
 //! built with `-Ddesktop=wgz`. It asserts the window opens and renders (a PrintWindow capture of many colours, whose
 //! animated picture changes between captures), that posted mouse and character messages reach the program (a click on
 //! the TextInput and two posted characters change its row; a click on Pause freezes the picture), and that a posted
