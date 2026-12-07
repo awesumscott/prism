@@ -1602,17 +1602,8 @@ pub export fn prism_tree_row_text(t: ?*PrismTree, y: u16, buf: ?[*]u8, cap: usiz
     const s = &tree.surface.?;
     if (y >= s.h) return PRISM_ERR_ARG;
     var needed: usize = 0;
-    var x: u16 = 0;
-    while (x < s.w) : (x += 1) {
-        const cell = s.at(x, y);
-        if (cell.cont) continue; // covered by the wide glyph to its left (Surface.dumpPlain's rule)
-        const g = cell.glyph();
-        if (g.len == 1 and (g[0] < 0x20 or g[0] == 0x7f)) {
-            putRowByte(buf, cap, &needed, '?');
-        } else {
-            for (g) |b| putRowByte(buf, cap, &needed, b);
-        }
-    }
+    var glyphs = s.rowGlyphs(y);
+    while (glyphs.next()) |g| for (g) |b| putRowByte(buf, cap, &needed, b);
     ol.* = needed;
     if (needed > cap) return PRISM_ERR_TOO_SMALL;
     return PRISM_OK;

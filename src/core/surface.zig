@@ -119,17 +119,9 @@ pub const Surface = struct {
         while (y < self.h) : (y += 1) {
             var buf: [2048]u8 = undefined;
             var n: usize = 0;
-            var x: u16 = 0;
-            while (x < self.w) : (x += 1) {
-                const c = self.at(x, y);
-                if (c.cont) continue; // covered by the wide glyph to the left
-                const g = c.glyph();
-                if (c.isControl()) {
-                    if (n < buf.len) {
-                        buf[n] = '?';
-                        n += 1;
-                    }
-                } else if (n + g.len <= buf.len) {
+            var glyphs = self.rowGlyphs(y);
+            while (glyphs.next()) |g| {
+                if (n + g.len <= buf.len) {
                     @memcpy(buf[n..][0..g.len], g);
                     n += g.len;
                 }
@@ -137,6 +129,29 @@ pub const Surface = struct {
             try w.print("|{s}|\n", .{buf[0..n]});
         }
     }
+
+    /// The glyph bytes of row `y`, left to right: the one dump rule every plain-text view of a surface
+    /// shares (`dumpPlain`, the C ABI's `prism_tree_row_text`, tests). A continuation cell (the right half of
+    /// a wide glyph) is skipped, a lone control byte is shown as "?", anything else is the cell's cluster.
+    pub fn rowGlyphs(self: *const Surface, y: u16) RowGlyphs {
+        return .{ .surface = self, .y = y };
+    }
+
+    pub const RowGlyphs = struct {
+        surface: *const Surface,
+        y: u16,
+        x: u16 = 0,
+
+        pub fn next(self: *RowGlyphs) ?[]const u8 {
+            while (self.x < self.surface.w) {
+                const c = self.surface.at(self.x, self.y);
+                self.x += 1;
+                if (c.cont) continue;
+                return if (c.isControl()) "?" else c.glyph();
+            }
+            return null;
+        }
+    };
 };
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
@@ -239,4 +254,20 @@ test "dumpPlain: a full 2048-byte row followed by a control cell does not overru
     defer aw.deinit();
     try s.dumpPlain(&aw.writer);
     try testing.expectEqual(@as(usize, 2048 + 3), aw.written().len); // |…|\n, control cell dropped
+}
+
+test "rowGlyphs: skips a wide glyph's continuation, shows controls (C0, DEL, C1) as '?'" {
+    var s = try Surface.init(testing.allocator, 6, 1);
+    defer s.deinit(testing.allocator);
+    s.putCluster(0, 0, "日", 2, .default, .default); // cells 0-1
+    s.putCluster(2, 0, "\x1b", 1, .default, .default);
+    s.putCluster(3, 0, "\xc2\x9b", 1, .default, .default); // C1 CSI
+    s.putCluster(4, 0, "a", 1, .default, .default);
+    var g = s.rowGlyphs(0);
+    try testing.expectEqualStrings("日", g.next().?);
+    try testing.expectEqualStrings("?", g.next().?);
+    try testing.expectEqualStrings("?", g.next().?);
+    try testing.expectEqualStrings("a", g.next().?);
+    try testing.expect(g.next() != null); // the blank last cell
+    try testing.expect(g.next() == null);
 }

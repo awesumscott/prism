@@ -1988,25 +1988,17 @@ test "cabi: TabControl page switch via set_selected shows the NEWLY selected pag
 // for this comparison, and both are reproduced exactly below.
 const app_tree = @import("app_tree");
 
-/// Read `s`'s rendered rows `[0, h)` into `buf`, mirroring `prism_tree_row_text`'s own glyph-dump rule
-/// (skip continuation cells, '?' for a control byte) — this is the Zig-SIDE half of the row-equality
-/// proof below (the cabi-SIDE half already has `prism_tree_row_text` for free).
+/// Read `s`'s rendered rows `[0, h)` into `buf` through `Surface.rowGlyphs`, the same glyph-dump rule
+/// `prism_tree_row_text` uses: the library against itself, so this half of the row-equality proof pins the
+/// C ABI's buffer handling and tree plumbing, not the dump rule (that has its own `Surface` tests).
 fn dumpSurfaceRows(s: *const prism.Surface, h: u16, buf: []u8) usize {
     var total: usize = 0;
     var y: u16 = 0;
     while (y < h) : (y += 1) {
-        var x: u16 = 0;
-        while (x < s.w) : (x += 1) {
-            const c = s.at(x, y);
-            if (c.cont) continue;
-            const g = c.glyph();
-            if (g.len == 1 and (g[0] < 0x20 or g[0] == 0x7f)) {
-                if (total < buf.len) buf[total] = '?';
-                total += 1;
-            } else if (total + g.len <= buf.len) {
-                @memcpy(buf[total..][0..g.len], g);
-                total += g.len;
-            }
+        var glyphs = s.rowGlyphs(y);
+        while (glyphs.next()) |g| {
+            if (total + g.len <= buf.len) @memcpy(buf[total..][0..g.len], g);
+            total += g.len;
         }
     }
     return total;
