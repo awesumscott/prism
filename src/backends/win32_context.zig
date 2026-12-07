@@ -111,7 +111,7 @@ pub const Plan = union(enum) {
     tree_focused,
     /// The window's router (`.window`) or the island's own (`.island`) at a screen point.
     surface_at: Point,
-    /// A keyboard request through the key path (`routeLoopKey` with `KeySentinel.context`).
+    /// A keyboard request through the key path (`routeLoopKey` with the Menu-key chord).
     surface_key,
     default,
 };

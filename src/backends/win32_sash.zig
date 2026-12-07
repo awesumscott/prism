@@ -4,7 +4,7 @@
 //! window (`PrismSash`) at the control's `VTable.sash` strip. What the strip means is decided here and in the control,
 //! host-tested; `win32.zig` keeps the USER32 calls (create, capture, cursor, paint) and the cross-build as its gate.
 //! The drag arithmetic is NOT here: the sash window forwards its pointer and arrow keys to the control's own
-//! `on_pointer_event` / `on_key`, so the clamp to `min_ratio` / `min_pane` is the one the cell and pixel projections
+//! `on_pointer_event` / `on_keystroke`, so the clamp to `min_ratio` / `min_pane` is the one the cell and pixel projections
 //! use. This module only translates between the two coordinate spaces and names the cursor.
 //!
 //! No extern, no `@compileError` guard: `zig build test` runs this on any host, like win32_list.zig.
@@ -41,15 +41,15 @@ pub const VK_UP: usize = 0x26;
 pub const VK_RIGHT: usize = 0x27;
 pub const VK_DOWN: usize = 0x28;
 
-/// The key the control's `on_key` hears for a WM_KEYDOWN on the sash, or null for a key a sash does not take. The
+/// The keystroke the control's `on_keystroke` hears for a WM_KEYDOWN on the sash, or null for a key a sash does not take. The
 /// control itself answers only its own axis's pair (Left/Right for a vertical bar, Up/Down for a horizontal one) and
 /// declines the rest, which then fall through to the default window procedure.
-pub fn keyFor(vk: usize) ?u21 {
+pub fn keyFor(vk: usize) ?prism.Keystroke {
     return switch (vk) {
-        VK_LEFT => prism.KeySentinel.left,
-        VK_RIGHT => prism.KeySentinel.right,
-        VK_UP => prism.KeySentinel.up,
-        VK_DOWN => prism.KeySentinel.down,
+        VK_LEFT => prism.Keystroke.key(.arrow_left),
+        VK_RIGHT => prism.Keystroke.key(.arrow_right),
+        VK_UP => prism.Keystroke.key(.arrow_up),
+        VK_DOWN => prism.Keystroke.key(.arrow_down),
         else => null,
     };
 }
@@ -94,13 +94,13 @@ test "cursorId: a vertical bar takes east-west, a horizontal bar north-south" {
     try testing.expect(IDC_SIZEWE != IDC_SIZENS);
 }
 
-test "keyFor: the four arrows reach the control as its key sentinels, nothing else does" {
-    try testing.expectEqual(@as(?u21, prism.KeySentinel.left), keyFor(VK_LEFT));
-    try testing.expectEqual(@as(?u21, prism.KeySentinel.right), keyFor(VK_RIGHT));
-    try testing.expectEqual(@as(?u21, prism.KeySentinel.up), keyFor(VK_UP));
-    try testing.expectEqual(@as(?u21, prism.KeySentinel.down), keyFor(VK_DOWN));
-    try testing.expectEqual(@as(?u21, null), keyFor(0x0D)); // Enter
-    try testing.expectEqual(@as(?u21, null), keyFor(0x41)); // 'A'
+test "keyFor: the four arrows reach the control as arrow keystrokes, nothing else does" {
+    try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.key(.arrow_left)), keyFor(VK_LEFT));
+    try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.key(.arrow_right)), keyFor(VK_RIGHT));
+    try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.key(.arrow_up)), keyFor(VK_UP));
+    try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.key(.arrow_down)), keyFor(VK_DOWN));
+    try testing.expectEqual(@as(?prism.Keystroke, null), keyFor(0x0D)); // Enter
+    try testing.expectEqual(@as(?prism.Keystroke, null), keyFor(0x41)); // 'A'
 }
 
 test "sashPx: never thinner than a 4px grab, a bevel stroke each side beyond that" {

@@ -360,7 +360,7 @@ const VK_ESCAPE: usize = 0x1B;
 const VK_PRIOR: usize = 0x21; // PgUp
 const VK_NEXT: usize = 0x22; // PgDn
 // Arrow VKs (winuser.h): they generate no WM_CHAR, so the focus-ring routing maps them from WM_KEYDOWN
-// to the same neutral `enix_term.Key` codes the terminal backend's VT decoder yields.
+// to the arrow `Keystroke`s the terminal backend's VT decoder yields.
 const VK_LEFT: usize = 0x25;
 const VK_UP: usize = 0x26;
 const VK_RIGHT: usize = 0x27;
@@ -1856,16 +1856,16 @@ fn popupShellProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callcon
                         viewCloseShell(d);
                         return 0;
                     }
-                    // Arrows generate no WM_CHAR, so map the VKs to the neutral `enix_term.Key` codes,
-                    // exactly as the top-level window does for its own owner-draw composites.
-                    const key: ?u21 = switch (wparam) {
-                        VK_UP => prism.enix_term.Key.up,
-                        VK_DOWN => prism.enix_term.Key.down,
-                        VK_LEFT => prism.enix_term.Key.left,
-                        VK_RIGHT => prism.enix_term.Key.right,
+                    // Arrows generate no WM_CHAR, so map the VKs to arrow keystrokes, exactly as the
+                    // top-level window does for its own owner-draw composites.
+                    const ks: ?prism.Keystroke = switch (wparam) {
+                        VK_UP => prism.Keystroke.key(.arrow_up),
+                        VK_DOWN => prism.Keystroke.key(.arrow_down),
+                        VK_LEFT => prism.Keystroke.key(.arrow_left),
+                        VK_RIGHT => prism.Keystroke.key(.arrow_right),
                         else => null,
                     };
-                    if (key) |k| {
+                    if (ks) |k| {
                         routeShellKey(d, k);
                         return 0;
                     }
@@ -1875,11 +1875,11 @@ fn popupShellProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callcon
         },
         WM_CHAR => {
             // §3a item 3's tail: an ACTIVATED shell holds the keyboard; a key its native children did not consume lands here
-            // and goes to the ENTRY's own `on_key`, as the top-level `onChar` does (a focused native child gets its own
+            // and goes to the ENTRY's own `on_keystroke`, as the top-level `onChar` does (a focused native child gets its own
             // WM_CHAR and never bubbles here, so the two authorities partition rather than fight).
             if (popupShellDataFrom(hwnd)) |d| {
                 if (d.activating) {
-                    if (shellFoldChar(d, @truncate(wparam))) |key| routeShellKey(d, key);
+                    if (shellFoldChar(d, @truncate(wparam))) |cp| if (keys.charKeystroke(cp)) |ks| routeShellKey(d, ks);
                     return 0;
                 }
             }
@@ -1917,9 +1917,9 @@ fn shellFoldChar(data: *PopupShellData, cu: u16) ?u21 {
 /// internals from `children()` (a Repl's embedded Console), so neither a root flag nor a subtree walk can
 /// see the keystroke's dirt — the same blindness `Window.routeKey` bridges by invalidating the known
 /// target. A repaint on an ignored key is a wasted blit, not a bug.
-fn routeShellKey(data: *PopupShellData, key: u21) void {
+fn routeShellKey(data: *PopupShellData, ks: prism.Keystroke) void {
     const c = data.control;
-    if (c.on_key) |h| _ = h(c, key);
+    _ = c.keystroke(ks);
     _ = InvalidateRect(data.win.shellHwndFor(c), null, 1);
 }
 
@@ -2157,18 +2157,18 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
         WM_KEYDOWN => {
-            // Arrows only: they generate no WM_CHAR, so map the VKs to the neutral `enix_term.Key` codes
+            // Arrows only: they generate no WM_CHAR, so map the VKs to arrow keystrokes, which
             // prism's controls already understand (Repl history nav, Console scroll). Everything else
             // falls through — TranslateMessage turns it into the WM_CHAR handled above.
             if (windowFromHwnd(hwnd)) |w| {
-                const key: ?u21 = switch (wparam) {
-                    VK_UP => prism.enix_term.Key.up,
-                    VK_DOWN => prism.enix_term.Key.down,
-                    VK_LEFT => prism.enix_term.Key.left,
-                    VK_RIGHT => prism.enix_term.Key.right,
+                const ks: ?prism.Keystroke = switch (wparam) {
+                    VK_UP => prism.Keystroke.key(.arrow_up),
+                    VK_DOWN => prism.Keystroke.key(.arrow_down),
+                    VK_LEFT => prism.Keystroke.key(.arrow_left),
+                    VK_RIGHT => prism.Keystroke.key(.arrow_right),
                     else => null,
                 };
-                if (key) |k| {
+                if (ks) |k| {
                     w.routeKey(k);
                     return 0;
                 }
@@ -2385,7 +2385,7 @@ fn islandClientSize(hwnd: HWND) coords.Size(.island_px) {
 // A SplitView maps to no widget and is not an island: `realize` creates this one child at the control's `VTable.sash` strip and then
 // descends into both panes, which realize as whatever they are (LISTBOX, ListView, EDIT, a nested split, a scroll host). The strip is
 // a plain window of its own class so it owns its cursor, its capture and its focus without touching the top-level routing. It holds
-// no drag arithmetic: pointer and arrow keys go to the control's own `on_pointer_event` / `on_key` (the clamp to min_ratio/min_pane
+// no drag arithmetic: pointer and arrow keys go to the control's own `on_pointer_event` / `on_keystroke` (the clamp to min_ratio/min_pane
 // is the one every projection uses), and a ratio that moved is applied with the same `relayout` a resize runs. Point translation,
 // the cursor, the key map and the move test are `win32_sash.zig`.
 
@@ -2468,9 +2468,8 @@ fn sashProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.win
         },
         WM_GETDLGCODE => return DLGC_WANTARROWS,
         WM_KEYDOWN => {
-            const k = sash_plan.keyFor(wparam) orelse return DefWindowProcW(hwnd, msg, wparam, lparam);
-            const h = d.control.on_key orelse return DefWindowProcW(hwnd, msg, wparam, lparam);
-            if (!h(d.control, k)) return DefWindowProcW(hwnd, msg, wparam, lparam); // the other axis's arrows are not ours
+            const ks = sash_plan.keyFor(wparam) orelse return DefWindowProcW(hwnd, msg, wparam, lparam);
+            if (!d.control.keystroke(ks)) return DefWindowProcW(hwnd, msg, wparam, lparam); // the other axis's arrows are not ours
             d.window.settleSashes();
             return 0;
         },
@@ -3264,7 +3263,7 @@ pub const Window = struct {
     tooltip_hwnd: HWND = null,
     tooltip_shown: bool = false,
     // Native-mode keyboard routing: a keypress on the TOP-LEVEL window routes through this ring like the terminal loop's
-    // `ring.handleKey` (same u21 codes), so cell-composite controls are typeable. Native child widgets hold their own
+    // `ring.handleKey` (same keystrokes), so cell-composite controls are typeable. Native child widgets hold their own
     // focus and never bubble WM_CHAR here, so the two paths cannot fight.
     focus_ring: ?*prism.FocusRing = null,
     // WM_CHAR delivers UTF-16 code units: a supplementary-plane char arrives as two messages (high then
@@ -4445,7 +4444,7 @@ pub const Window = struct {
         self.focus_ring = ring;
     }
 
-    /// One WM_CHAR code unit → u21 → the ring. Folds a UTF-16 surrogate pair (two WM_CHARs) into one
+    /// One WM_CHAR code unit → a scalar → a `Keystroke` (`fromTyped`: a control code is its chord, anything else text) → the ring. Folds a UTF-16 surrogate pair (two WM_CHARs) into one
     /// codepoint; an unpaired half is dropped (malformed input, nothing sane to route).
     fn onChar(self: *Window, cu: u16) void {
         if (cu >= 0xD800 and cu <= 0xDBFF) { // high surrogate: park until the low half arrives
@@ -4461,7 +4460,8 @@ pub const Window = struct {
         } else {
             self.pending_high_surrogate = 0; // any non-surrogate voids a dangling high half
         }
-        self.routeKey(key);
+        const ks = keys.charKeystroke(key) orelse return;
+        self.routeKey(ks);
     }
 
     /// The modifier state at the message being handled (GetKeyState reflects the queue, not the live keyboard).
@@ -4672,7 +4672,7 @@ pub const Window = struct {
             },
             .surface_key => {
                 const ring = self.focus_ring orelse return false;
-                _ = prism.routeLoopKey(self.overlay, null, ring, prism.KeySentinel.context, false);
+                _ = prism.routeLoopKey(self.overlay, null, ring, prism.Keystroke.key(.context_menu), false);
                 self.afterKey();
                 return true;
             },
@@ -4771,20 +4771,20 @@ pub const Window = struct {
     /// invalidated UNCONDITIONALLY: a composite may hide its internals from `children()` (the Repl's embedded Console), so neither
     /// the root flag nor the subtree walk sees the keystroke's dirt, and the focus target known here is the one place the
     /// blindness is bridgeable. A repaint on an ignored key is a wasted DIB blit, not a bug.
-    fn routeKey(self: *Window, key: u21) void {
-        // THE ONE KEY RULE, in every projection (§3a item 3): the topmost entry with a wired `on_key` owns the keyboard EXCLUSIVELY,
+    fn routeKey(self: *Window, ks: prism.Keystroke) void {
+        // THE ONE KEY RULE, in every projection (§3a item 3): the topmost entry with a wired `on_keystroke` owns the keyboard EXCLUSIVELY,
         // consumed or not, so an open menu's Escape closes the menu and never reaches the ring. A key-transparent entry (Tooltip,
         // CompletionPopup) passes keys to that owner or, absent one, to the main tree's `FocusRing`; non-activating surfaces keep this true.
         // see: rendering-projections.md#3a-the-overlay-layer-under-the-native-projection
         if (self.overlay) |layer| {
-            if (layer.routeKey(key) != null) {
+            if (layer.routeKey(ks) != null) {
                 self.sync(); // the owner may have moved a highlight or closed a level
                 return;
             }
         }
         const ring = self.focus_ring orelse return;
         const Handle = struct {
-            const Args = struct { ring: *prism.FocusRing, key: u21 };
+            const Args = struct { ring: *prism.FocusRing, key: prism.Keystroke };
             fn run(a: Args) void {
                 _ = a.ring.handleKey(a.key);
             }
@@ -4792,8 +4792,8 @@ pub const Window = struct {
         // A key handler that pushes an overlay entry anchored in an island (a Repl's completion popup) computes its rect from the
         // composite's own: that is island cells only inside the island's scope, and the host slot in pixels outside it.
         if (if (ring.focused()) |f| self.islandHostOf(f) else null) |isl| {
-            coords.inIslandScope(isl.control, odFontFor(self.dpi), Handle.Args{ .ring = ring, .key = key }, Handle.run);
-        } else Handle.run(.{ .ring = ring, .key = key });
+            coords.inIslandScope(isl.control, odFontFor(self.dpi), Handle.Args{ .ring = ring, .key = ks }, Handle.run);
+        } else Handle.run(.{ .ring = ring, .key = ks });
         if (ring.focused()) |f| {
             for (self.widgets[0..self.n_widgets]) |e| {
                 if (e.owner_draw and e.control == f) {
@@ -5842,17 +5842,17 @@ pub const Window = struct {
         }
     };
 
-    /// `keys.dispatchChildChord`'s context: Ctrl+C aimed at a focused native list reaches that list's control as ETX, the
-    /// byte the terminal delivers for it, so one `on_key` serves both projections.
+    /// `keys.dispatchChildChord`'s context: Ctrl+C aimed at a focused native list reaches that list's control as the chord
+    /// Ctrl+C, the one the terminal delivers, so one `on_keystroke` serves both projections.
     const ChordPump = struct {
         win: *Window,
         msg_hwnd: HWND,
 
-        pub fn listKey(k: ChordPump, code: u21) bool {
+        pub fn listKey(k: ChordPump, ks: prism.Keystroke) bool {
             const e = k.win.widgetByHwnd(k.msg_hwnd) orelse return false;
             if (e.kind != .table and e.kind != .tree) return false;
-            const h = e.control.on_key orelse return false;
-            if (!h(e.control, code)) return false;
+            if (!e.control.takesKeys()) return false;
+            if (!e.control.keystroke(ks)) return false;
             k.win.sync(); // the handler may have changed the model (a status line, a toast)
             return true;
         }
@@ -5879,7 +5879,7 @@ pub const Window = struct {
             if (keys.dispatchChildChord(ChordPump{ .win = self, .msg_hwnd = msg.hwnd }, msg.message, msg.wParam, currentMods()) == .swallow) continue;
             if (msg.message == WM_KEYDOWN and msg.wParam == VK_RETURN) {
                 // Enter on a focused native EDIT (the prompt-line contract): the OS owns the EDIT's live text (the model->HWND push is one-way),
-                // so read it BACK into the model (`Control.set_text`) and synthesize '\r' through the control's own `on_key`, the cell face's
+                // so read it BACK into the model (`Control.set_text`) and synthesize Enter through the control's `keystroke`, the cell face's
                 // submit path. Consumed => sync now and swallow the message (a single-line EDIT would beep); no hook => fall through.
                 if (self.widgetByHwnd(msg.hwnd)) |e| {
                     if (e.kind == .edit) {
@@ -5891,11 +5891,9 @@ pub const Window = struct {
                                 st(e.control, text.s);
                             }
                         }
-                        if (e.control.on_key) |h| {
-                            if (h(e.control, '\r')) {
-                                self.sync();
-                                continue;
-                            }
+                        if (e.control.keystroke(prism.Keystroke.key(.enter))) {
+                            self.sync();
+                            continue;
                         }
                     }
                 }
@@ -6636,7 +6634,7 @@ var g_tctx_node: ?*prism.TreeNode = null;
 var g_tctx_x: u16 = 0;
 var g_tctx_y: u16 = 0;
 var g_tree_keys: u32 = 0;
-var g_tree_last_key: u21 = 0;
+var g_tree_last_key: ?prism.Keystroke = null;
 
 fn verifyTreeOnContext(_: *prism.Control, node: ?*prism.TreeNode, x: u16, y: u16, _: ?*anyopaque) void {
     g_tctx_calls += 1;
@@ -6645,7 +6643,7 @@ fn verifyTreeOnContext(_: *prism.Control, node: ?*prism.TreeNode, x: u16, y: u16
     g_tctx_y = y;
 }
 
-fn verifyTreeKey(_: *prism.Control, key: u21) bool {
+fn verifyTreeKey(_: *prism.Control, key: prism.Keystroke) bool {
     g_tree_keys += 1;
     g_tree_last_key = key;
     return true;
@@ -6669,7 +6667,7 @@ fn verifyTreeRowRect(tree: HWND, row: usize) RECT {
     return buf.rect;
 }
 
-test "a native TreeView: Ctrl+C reaches its on_key as ETX, and WM_CONTEXTMENU reports the hit node (pointer) or the selected node at its bottom-left (keyboard)" {
+test "a native TreeView: Ctrl+C reaches its on_keystroke as the chord Ctrl+C, and WM_CONTEXTMENU reports the hit node (pointer) or the selected node at its bottom-left (keyboard)" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     var kids = [_]prism.TreeNode{ .{ .label = "c1" }, .{ .label = "c2" } };
@@ -6681,7 +6679,7 @@ test "a native TreeView: Ctrl+C reaches its on_key as ETX, and WM_CONTEXTMENU re
     var tv = try prism.TreeView.init(arena.allocator(), &roots);
     defer tv.deinit();
     tv.on_context = verifyTreeOnContext;
-    tv.control.on_key = verifyTreeKey;
+    tv.control.on_keystroke = verifyTreeKey;
     var w = try Window.open("verify tree context", 400, 300);
     defer {
         w.close();
@@ -6692,11 +6690,11 @@ test "a native TreeView: Ctrl+C reaches its on_key as ETX, and WM_CONTEXTMENU re
     try testing.expect(tree != null);
     try testing.expectEqual(@as(LRESULT, 5), SendMessageW(tree, VTVM_GETCOUNT, 0, 0)); // A, c1, c2, B, C
 
-    // Ctrl+C: the pump's chord context offers ETX to a focused native tree, as it does a ListView.
+    // Ctrl+C: the pump's chord context offers the chord to a focused native tree, as it does a ListView.
     g_tree_keys = 0;
-    try testing.expect((Window.ChordPump{ .win = &w, .msg_hwnd = tree }).listKey(3));
+    try testing.expect((Window.ChordPump{ .win = &w, .msg_hwnd = tree }).listKey(prism.Keystroke.with(.c, .{ .ctrl = true })));
     try testing.expectEqual(@as(u32, 1), g_tree_keys);
-    try testing.expectEqual(@as(u21, 3), g_tree_last_key);
+    try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.with(.c, .{ .ctrl = true })), g_tree_last_key);
 
     // Pointer: row 3 ("B"), at a point in its rect (the constants are the real ones: a real tree answers both messages).
     const rc = verifyTreeRowRect(tree, 3);

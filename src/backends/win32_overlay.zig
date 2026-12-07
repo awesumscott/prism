@@ -167,7 +167,7 @@ pub fn hostsNativeFocusTarget(c: *const Control) bool {
 /// Only a surface holding native focus targets does — then the OS's focus IS the key authority inside it
 /// (§3's partition). Everything else stays non-activating (`WS_EX_NOACTIVATE` / `MA_NOACTIVATE`), which
 /// is what keeps the ONE key rule intact: a key-transparent entry (a Tooltip, the Repl's CompletionPopup)
-/// never becomes a second key authority beside the model's, and an owner-draw entry with its own `on_key`
+/// never becomes a second key authority beside the model's, and an owner-draw entry with its own `on_keystroke`
 /// is reached through the top-level window's `routeKey`, not through a focus the OS handed its shell.
 ///
 /// The rejected shape is exactly the inverse (§3a "Rejected": an activating CompletionPopup shell) —

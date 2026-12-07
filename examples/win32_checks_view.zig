@@ -971,8 +971,8 @@ test "repl: Tab opens the completion popup on the view's layer" {
     defer arena.deinit();
     const v = try newView(&arena);
     try testing.expect(!v.repl.isPopupOpen());
-    try testing.expect(v.repl.control.on_key.?(&v.repl.control, 'a'));
-    try testing.expect(v.repl.control.on_key.?(&v.repl.control, '\t'));
+    try testing.expect(v.repl.control.keystroke(prism.Keystroke.char('a')));
+    try testing.expect(v.repl.control.keystroke(prism.Keystroke.key(.tab)));
     try testing.expect(v.repl.isPopupOpen());
     try testing.expect(v.layer.contains(&v.completion.control));
 }
@@ -994,8 +994,8 @@ test "masked input: typing counts on_change and logs the length only; toggle fli
     defer arena.deinit();
     const v = try newView(&arena);
     try testing.expect(v.mask_in.mask);
-    _ = v.mask_in.control.on_key.?(&v.mask_in.control, 's');
-    _ = v.mask_in.control.on_key.?(&v.mask_in.control, 'e');
+    _ = v.mask_in.control.keystroke(prism.Keystroke.char('s'));
+    _ = v.mask_in.control.keystroke(prism.Keystroke.char('e'));
     try testing.expectEqual(@as(u32, 2), v.mask_changes);
     try testing.expectEqual(@as(usize, 2), v.mask_len);
     try testing.expect(std.mem.find(u8, v.lastLog(), "length 2") != null);
@@ -1011,9 +1011,9 @@ test "text input / text area on_change are counted per edit" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const v = try newView(&arena);
-    _ = v.ti.control.on_key.?(&v.ti.control, 'x');
-    _ = v.ti.control.on_key.?(&v.ti.control, 'y');
-    _ = v.ta.control.on_key.?(&v.ta.control, 'z');
+    _ = v.ti.control.keystroke(prism.Keystroke.char('x'));
+    _ = v.ti.control.keystroke(prism.Keystroke.char('y'));
+    _ = v.ta.control.keystroke(prism.Keystroke.char('z'));
     try testing.expectEqual(@as(u32, 2), v.ti_changes);
     try testing.expectEqual(@as(u32, 1), v.ta_changes);
 }
