@@ -217,7 +217,7 @@ pub const List = struct {
     fn onKeystroke(c: *Control, ks: Keystroke) bool {
         const self: *List = @fieldParentPtr("control", c);
         if (self.items.len == 0) return false;
-        if (scroll_cursor.stepRow(ks, self.selectedIndex(), self.items.len, self.viewportRows())) |to| {
+        if (scroll_cursor.stepRow(ks, self.selectedIndex(), self.items.len, if (self.nat_lh == 0) 0 else self.viewportRows())) |to| {
             if (to != self.selectedIndex()) self.setSelected(to, false);
             return true;
         }
@@ -1586,7 +1586,7 @@ test "List: a shrink leaves ONE answer: a bound value past the new end reads as 
     try testing.expectEqual(@as(usize, 0), sig.list.n_subs);
 }
 
-test "List: Home/End/PgUp/PgDn move the selection (a page is the viewport less a row)" {
+test "List: Home/End/PgUp/PgDn move the selection (PgUp/PgDn are left to the ScrollViewer in the cell look)" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     var list = try List.init(arena.allocator(), &.{ "a", "b", "c", "d", "e", "f", "g", "h", "i", "j" });
@@ -1597,8 +1597,9 @@ test "List: Home/End/PgUp/PgDn move the selection (a page is the viewport less a
     try testing.expectEqual(@as(?usize, 9), list.selectedIndex());
     _ = list.control.measure(.{ .w = 4, .h = 4 }, core.layout.cell);
     list.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 4 });
-    try testing.expect(list.control.keystroke(Keystroke.key(.page_up)));
-    try testing.expectEqual(@as(?usize, 0), list.selectedIndex()); // cell mode: the viewport is every row
+    // Cell mode has no window of its own: PgUp/PgDn are the enclosing ScrollViewer's, not End/Home.
+    try testing.expect(!list.control.keystroke(Keystroke.key(.page_up)));
+    try testing.expectEqual(@as(?usize, 9), list.selectedIndex());
 }
 
 test "List: a native window pages by the viewport less a row" {

@@ -35,7 +35,9 @@ pub fn followCursor(scroll_top: *usize, cursor: usize, viewport: usize) void {
 /// PgUp/PgDn (`pageRows(viewport)` rows). Returns where `ks` puts the cursor (clamped, no wrap; it may equal
 /// `cursor` at an edge, which the key still consumes), or null when `ks` is not a row key or there are no rows.
 /// With no cursor (`null`), a forward key (Down, PgDn, Home) lands on the first row and a backward one (Up,
-/// PgUp, End) on the last. Modifiers are not consulted (Shift+Down steps as Down does).
+/// PgUp, End) on the last. Shift+Down steps as Down does; a chord with Ctrl or Alt is not a row key (null), so it
+/// reaches an enclosing handler. `viewport == 0` means the control has no window of its own (a cell-look List
+/// is painted whole inside a ScrollViewer): PgUp/PgDn are then null, so the enclosing scroller pages.
 pub fn stepRow(ks: Keystroke, cursor: ?usize, len: usize, viewport: usize) ?usize {
     if (len == 0) return null;
     const Step = enum { up, down, home, end, pgup, pgdn };
@@ -45,7 +47,7 @@ pub fn stepRow(ks: Keystroke, cursor: ?usize, len: usize, viewport: usize) ?usiz
             'j' => .down,
             else => return null,
         },
-        .chord => |ch| switch (ch.key) {
+        .chord => |ch| if (ch.mods.ctrl or ch.mods.alt) return null else switch (ch.key) {
             .arrow_up => .up,
             .arrow_down => .down,
             .home => .home,
@@ -55,6 +57,7 @@ pub fn stepRow(ks: Keystroke, cursor: ?usize, len: usize, viewport: usize) ?usiz
             else => return null,
         },
     };
+    if (viewport == 0 and (step == .pgup or step == .pgdn)) return null;
     const last = len - 1;
     const cur = cursor orelse return switch (step) {
         .down, .home, .pgdn => 0,
@@ -240,6 +243,13 @@ test "stepRow: Up/Down/j/k clamp, Home/End jump, PgUp/PgDn move a viewport less 
     try testing.expectEqual(@as(?usize, null), stepRow(Keystroke.key(.end), 0, 0, 4));
     try testing.expectEqual(@as(?usize, null), stepRow(Keystroke.key(.enter), 2, 10, 4));
     try testing.expectEqual(@as(?usize, null), stepRow(Keystroke.char('x'), 2, 10, 4));
+    // Ctrl/Alt chords are not row keys; Shift is.
+    try testing.expectEqual(@as(?usize, null), stepRow(Keystroke.with(.end, .{ .ctrl = true }), 2, 10, 4));
+    try testing.expectEqual(@as(?usize, null), stepRow(Keystroke.with(.arrow_down, .{ .alt = true }), 2, 10, 4));
+    try testing.expectEqual(@as(?usize, 3), stepRow(Keystroke.with(.arrow_down, .{ .shift = true }), 2, 10, 4));
+    // No window of its own (viewport 0): paging is the enclosing scroller's, Home/End stay ours.
+    try testing.expectEqual(@as(?usize, null), stepRow(Keystroke.key(.page_down), 2, 10, 0));
+    try testing.expectEqual(@as(?usize, 9), stepRow(Keystroke.key(.end), 2, 10, 0));
 }
 
 test "contextAnchor: the bottom-left of the shown rect, the request's point when nothing shows" {
