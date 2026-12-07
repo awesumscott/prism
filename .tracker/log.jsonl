@@ -1170,3 +1170,7 @@
 {"op":"setState","id":"01M970B8X5D7HX8DMA41QVREAH","state":"done","ts":1796636716726}
 {"op":"setState","id":"01M970B908AJCWY08KB35ZNN8P","state":"leased","holder":"lane-10b","ts":1796636723065}
 {"op":"setState","id":"01M970B8Y9NANEPF3NKMTAJ75S","state":"done","ts":1796636933290}
+{"op":"appendBody","id":"01M970B9N1AF2B71P803114SE5","text":"## From review batch 9 (2026-12-07)\n- W3: FLAG_TRUNCATED now also fires when a node's value is cut to 255 bytes (f8d1f8a); the C header and the C# enum still describe it only as 'events were dropped'. Derive/document the flag meaning once (wire_sink) and update header + C# docs.\n- W1 (medium): cutting each value to 255 bytes doesn't bound the shared 1 KB name arena — four long values still starve later ids (verbs withheld). Give ids their own arena (or reserve id space first) in wire_sink and a11y_reader; test four 255-byte values then a Button keeps its id and verbs.","ts":1796637536102}
+{"op":"appendBody","id":"01M970B9YRN0AY0KEXQD84QJJF","text":"## From review batch 9 (2026-12-07)\n- U1: unicode zero set (Default_Ignorable) makes U+115F HANGUL CHOSEONG FILLER width 0, so a syllable starting with it measures 0 instead of 2: exclude U+115F (EAW W) from the zero set in tools/gen-unicode.py and regenerate; keep U+1160 at 0; document the U+3164/U+FFA0 choice in the unicode.zig header.","ts":1796637536127}
+{"op":"setState","id":"01M970B908AJCWY08KB35ZNN8P","state":"done","ts":1796637546251}
+{"op":"setState","id":"01M970B91EGQCA1TB46TQ5GMCN","state":"leased","holder":"lane-13","ts":1796638069456}
