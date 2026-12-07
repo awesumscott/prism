@@ -52,10 +52,13 @@ public sealed class Breadcrumb : Control, IIndexInvoked
     {
         Tree.CheckThread();
         caps ??= Array.Empty<ushort>();
+        int status;
         fixed (ushort* p = caps)
         {
-            PrismException.ThrowIfError(NativeMethods.prism_breadcrumb_activate(Handle, index, p, (nuint)caps.Length));
+            status = NativeMethods.prism_breadcrumb_activate(Handle, index, p, (nuint)caps.Length);
         }
+        Tree.RethrowIfParked(); // a handler fires inside the call: rethrow a parked exception before the status
+        PrismException.ThrowIfError(status);
     }
 
     public event Action<Breadcrumb, uint>? Invoked

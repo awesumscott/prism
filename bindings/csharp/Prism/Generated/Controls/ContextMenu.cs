@@ -138,10 +138,13 @@ public sealed class ContextMenu : Control, IIndexInvoked
         Tree.CheckThread();
         caps ??= Array.Empty<ushort>();
         byte fired;
+        int status;
         fixed (ushort* p = caps)
         {
-            PrismException.ThrowIfError(NativeMethods.prism_contextmenu_activate(Handle, p, (nuint)caps.Length, &fired));
+            status = NativeMethods.prism_contextmenu_activate(Handle, p, (nuint)caps.Length, &fired);
         }
+        Tree.RethrowIfParked(); // a handler fires inside the call: rethrow a parked exception before the status
+        PrismException.ThrowIfError(status);
         return fired != 0;
     }
 

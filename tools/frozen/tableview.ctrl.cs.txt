@@ -151,7 +151,9 @@ public sealed class TableView : Control, ICellInvoked, IRowContext
     {
         Tree.CheckThread();
         byte consumed;
-        PrismException.ThrowIfError(NativeMethods.prism_tableview_key(Handle, key, &consumed));
+        var status = NativeMethods.prism_tableview_key(Handle, key, &consumed);
+        Tree.RethrowIfParked(); // a handler fires inside the call: rethrow a parked exception before the status
+        PrismException.ThrowIfError(status);
         return consumed != 0;
     }
 }
