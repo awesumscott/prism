@@ -141,7 +141,7 @@ pub fn build(b: *std.Build) !void {
     // wgz: the `.wgz` dependency (a URL, lazy) is fetched only by a build that names it (`wgzFullDep`). `prism_app`
     // imports `prism_desktop` only under the option, and `run_app.zig` gates its `@import` on the same
     // `prism_build_options`, so no default module gains a dependency.
-    const desktop = b.option(Desktop, "desktop", "Interactive window host for Mode.window on hosted targets: none (default) or wgz (fetches wgz; `--fork=../wgz` builds against a live checkout)") orelse .none;
+    const desktop = b.option(Desktop, "desktop", "Interactive window host for Mode.window on hosted targets: none (default) or wgz (fetches wgz; Zig 0.17.1's --fork cannot load wgz, so test an unpushed wgz by pointing build.zig.zon at it with .path)") orelse .none;
     // wgz's own options (`-Dgpu-impl` and the rest) are declared on this builder by wgz's `options`, inside `wgzFullDep`, and
     // reach wgz through its `depArgs`: the same arguments any consumer of wgz passes, so one wgz instance serves both.
     const desktop_wgz = desktop == .wgz and !is_wasm;

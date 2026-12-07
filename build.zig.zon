@@ -5,7 +5,7 @@
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
         // Lazy: fetched only by a build that names it (-Ddesktop=wgz, or a Windows target for `wgz_input` via `input_only`),
-        // never by a Linux, wasm or freestanding build. `zig build --fork=../wgz` builds against a live checkout instead.
+        // never by a Linux, wasm or freestanding build. Zig 0.17.1's `--fork` cannot load wgz; test an unpushed one with a temporary `.path` here.
         .wgz = .{
             .url = "git+https://github.com/awesumscott/wgz.git#8f690204548a85fe741d322cf99e60debbe1f666",
             .hash = "wgz-0.0.0-R_ogJXW-aQAw3V4pbCO6e_24cil52BG27ekJCQHBjSXa",

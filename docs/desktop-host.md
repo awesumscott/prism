@@ -73,8 +73,7 @@ called `runApp`.**
    `options` declares it and the rest on prism's builder, and the defaults are wgz's), so both resolve one instance. Hand-built
    arguments are a second instance and fail with `file exists in modules 'wgz' and 'wgz0'` (`scripts/package-check.sh` leg 5).
    A wgz option the consumer sets on its own command line reaches prism only if the consumer forwards it to its prism dependency.
-   `zig build --fork=../wgz ...` substitutes a live checkout for the pin (Zig 0.17); the gate passes
-   it to every `zig build` line but the package leg when `../wgz` exists, so all legs test the same wgz. A wgz option on a
+   Zig 0.17.1's `--fork` cannot load wgz (its `wgz_input` path dependency), so an unpushed wgz is tested by pointing `build.zig.zon` at it temporarily (`.path`) or by pushing and bumping the pin; the gate's desktop legs always test the pin. A wgz option on a
    cold cache (`-Ddesktop=wgz -Dgpu-impl=wgpu_native` before wgz is fetched) is accepted because `build.zig` declares
    placeholders for wgz's option names until the fetch, and fails the build if they differ from wgz's `Options`
    (`scripts/package-check.sh` leg 6). `run_app.zig` reads the option on a hosted OS
@@ -258,7 +257,7 @@ platform or setting here with no prism change beyond the build's target check.
 - *The adapter, at comptime and in a host test.* Every prism `Key` has a wgz key of the same name
   (a key wgz lacked would have to be named; none is); a wgz key prism lacks maps to nothing. One test per adapter
   function (key, mods, key event, the first-contact filter, a button change as a move, the wheel, metrics),
-  run by `zig build test -Ddesktop=wgz` and by a gate leg that skips when `../wgz` does not exist (the leg builds against it with `--fork`).
+  run by `zig build test -Ddesktop=wgz` and by a gate leg (against the pinned wgz).
 - *The shell, on Windows from WSL* (`zig build desktop-verify -Ddesktop=wgz`: a cross-built test exe,
   `backends/desktop_verify.zig`, run through interop, as `build-win32-verify` and wgz's `test-windows` are; the
   option is what makes the build resolve wgz, so the step fails with a message without it; not a gate leg, it needs
