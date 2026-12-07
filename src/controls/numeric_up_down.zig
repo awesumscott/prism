@@ -240,68 +240,23 @@ pub const NumericUpDown = struct {
         const m = pc.m;
         const r = pc.r;
 
-        const bevel = painter.bevelPairPx(theme, .raised);
-        const lit_c = bevel.light;
-        const dark_c = bevel.dark; // calculated shadow
-        const bg_rgba = painter.fill(theme, .bg);
-
-        // Spin-button column: a square-ish strip on the right, width = its (spinner) area. Cap so the
-        // value field always keeps room; default to the line height so the two stacked buttons stay
-        // roughly square.
-        const lh = @as(u32, painter.ps.metrics.line_height);
-        const spin_w = @min(@max(lh, 6), r.w / 3);
-        const field_w = r.w -| spin_w;
+        // Value field (SUNKEN, left) + the stacked RAISED spin buttons (right).
+        const split = painter.spinSplit(r);
 
         // 1) The value field — a SUNKEN (recessed) field over the left region.
-        const field = PixelRect{ .x = r.x, .y = r.y, .w = field_w, .h = r.h };
-        if (field.w != 0) {
-            painter.fillRect(field, bg_rgba);
-            painter.sunkenFrame(field, lit_c, dark_c, m.bevel_width);
+        if (split.field.w != 0) {
+            const inner = painter.sunkenField(split.field, theme, m);
 
             // The formatted value text, inset by the bevel + pad. fg unfocused, accent focused.
             const val_color: Color = theme.contentInk(self.fg, c.focusLit(painter.ps.host_focused));
             const val_rgba = painter.resolveColor(val_color, false);
-            const pad = @as(u32, m.bevel_width) + @as(u32, m.control_pad);
             var buf: [64]u8 = undefined;
             const val_str = formatNumber(self.currentValue(), self.decimals, &buf);
-            painter.drawText(field.x +| pad, field.y +| pad, val_str, val_rgba, bg_rgba);
+            painter.drawText(inner.x, inner.y, val_str, val_rgba, painter.fill(theme, .bg));
         }
 
-        // 2) The stacked spin buttons — two RAISED buttons (up over down) at the right end.
-        const spin_x = r.x +| field_w;
-        const up_h = r.h / 2;
-        const dn_h = r.h -| up_h;
-        const up_btn = PixelRect{ .x = spin_x, .y = r.y, .w = spin_w, .h = up_h };
-        const dn_btn = PixelRect{ .x = spin_x, .y = r.y +| up_h, .w = spin_w, .h = dn_h };
-        const spin_face = painter.fill(theme, .border);
-        const arrow_rgba = painter.ink(theme, .fg);
-        if (up_btn.w != 0 and up_btn.h != 0) {
-            painter.fillRect(up_btn, spin_face);
-            painter.bevelFrame(up_btn, lit_c, dark_c, m.bevel_width);
-            drawArrow(painter, up_btn, true, arrow_rgba);
-        }
-        if (dn_btn.w != 0 and dn_btn.h != 0) {
-            painter.fillRect(dn_btn, spin_face);
-            painter.bevelFrame(dn_btn, lit_c, dark_c, m.bevel_width);
-            drawArrow(painter, dn_btn, false, arrow_rgba);
-        }
-    }
-
-    /// Draw a triangular arrow (▲ when `up`, ▼ when down) inside `box` via `fillTriangle`.
-    fn drawArrow(painter: *PixelPainter, box: PixelRect, up: bool, color: pixel_surface.Rgba) void {
-        const n: u32 = @min(@max(box.h / 3, 2), box.h -| 2);
-        if (n == 0 or box.w < 3) return;
-        const cx = box.x +| box.w / 2;
-        const half_w = @min(n, box.w / 2 -| 1);
-        const top = box.y +| (box.h -| n) / 2;
-        const bot = top +| n;
-        if (up) {
-            // ▲ — apex at top-center, base at bottom: (cx,top), (cx-half_w,bot), (cx+half_w,bot)
-            painter.fillTriangle(cx, top, cx -| half_w, bot, cx +| half_w, bot, color);
-        } else {
-            // ▼ — apex at bottom-center, base at top: (cx-half_w,top), (cx+half_w,top), (cx,bot)
-            painter.fillTriangle(cx -| half_w, top, cx +| half_w, top, cx, bot, color);
-        }
+        // 2) The stacked spin buttons (up over down) at the right end.
+        painter.spinAffordance(split.button, theme, m, painter.ink(theme, .fg));
     }
 };
 

@@ -290,7 +290,7 @@ pub const PropertyGrid = struct {
         const dark_c = bevel.dark; // calculated shadow
         painter.sunkenFrame(r, lit_c, dark_c, m.bevel_width);
 
-        const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
+        const pad = @as(u32, m.fieldInset());
         const lh = @as(u32, painter.ps.metrics.line_height);
         const x0 = r.x +| pad;
         const inner_right = r.x +| r.w -| pad;

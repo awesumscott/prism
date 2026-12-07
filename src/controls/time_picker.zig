@@ -218,7 +218,7 @@ pub const TimePicker = struct {
 
     /// Pixel-paint vtable body (Projection 2) — the native spin-field look: a SUNKEN edit field showing the
     /// formatted `HH:MM` (the active sub-field inked accent when focused), with a RAISED up/down spin
-    /// affordance (▲/▼ triangles drawn via `fillTriangle`) at the right. No-op fallback when not engaged.
+    /// affordance (NumericUpDown's `spinAffordance`) at the right. No-op fallback when not engaged.
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const self: *const TimePicker = @fieldParentPtr("control", c);
         const pc = pixel_surface.beginPaint(c, painter_opaque, rect, theme) orelse return;
@@ -226,33 +226,11 @@ pub const TimePicker = struct {
         const m = pc.m;
         const r = pc.r;
 
-        // 1) Sunken recessed field.
+        // Sunken value field (left) + the stacked spin buttons (right), NumericUpDown's own affordance.
+        const split = painter.spinSplit(r);
+        const inner = painter.sunkenField(split.field, theme, m);
         const bg_rgba = painter.fill(theme, .bg);
-        painter.fillRect(r, bg_rgba);
-        const bevel = painter.bevelPairPx(theme, .raised);
-        const lit_c = bevel.light;
-        const dark_c = bevel.dark; // calculated shadow
-        painter.sunkenFrame(r, lit_c, dark_c, m.bevel_width);
-
-        const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
-        const lh = @as(u32, painter.ps.metrics.line_height);
-
-        // 2) Raised up/down spin affordance at the right: two stacked half-height boxes with chevrons.
-        const aff_w = @min(lh, r.w / 4);
-        if (aff_w >= 4 and r.h > 2 *| @as(u32, m.bevel_width)) {
-            const aff_x = r.x +| r.w -| aff_w -| @as(u32, m.bevel_width);
-            const aff_y = r.y +| @as(u32, m.bevel_width);
-            const aff_h = r.h -| 2 *| @as(u32, m.bevel_width);
-            const up = PixelRect{ .x = aff_x, .y = aff_y, .w = aff_w, .h = aff_h / 2 };
-            const dn = PixelRect{ .x = aff_x, .y = aff_y +| aff_h / 2, .w = aff_w, .h = aff_h -| aff_h / 2 };
-            const fg_rgba = painter.ink(theme, .fg);
-            painter.fillRect(up, bg_rgba);
-            painter.bevelFrame(up, lit_c, dark_c, m.bevel_width);
-            drawChevron(painter, up, fg_rgba, true);
-            painter.fillRect(dn, bg_rgba);
-            painter.bevelFrame(dn, lit_c, dark_c, m.bevel_width);
-            drawChevron(painter, dn, fg_rgba, false);
-        }
+        painter.spinAffordance(split.button, theme, m, painter.ink(theme, .fg));
 
         // 3) The formatted time text, active sub-field accent-inked when focused.
         const base: Color = theme.contentInk(self.fg, false);
@@ -263,8 +241,8 @@ pub const TimePicker = struct {
         const border_rgba = painter.ink(theme, .border);
         var buf: [5]u8 = undefined;
         const time_str = std.mem.print(&buf, "{d:0>2}:{d:0>2}", .{ self.currentHour(), self.currentMinute() }) catch "??:??";
-        const tx = r.x +| pad;
-        const ty = r.y +| pad;
+        const tx = inner.x;
+        const ty = inner.y;
         const adv = @as(u32, painter.ps.metrics.textWidth("0"));
         painter.drawText(tx, ty, time_str[0..2], painter.resolveColor(h_col, false), bg_rgba);
         painter.drawText(tx +| 2 *| adv, ty, time_str[2..3], border_rgba, bg_rgba);
@@ -315,22 +293,6 @@ pub const TimePicker = struct {
         }
     }
 };
-
-/// Draw a ▲ (up=true) or ▼ (up=false) triangle centered in `box` via `fillTriangle`.
-fn drawChevron(painter: *PixelPainter, box: PixelRect, color: pixel_surface.Rgba, up: bool) void {
-    const half = @min(box.w, box.h) / 4;
-    if (half == 0) return;
-    const cx = box.x +| box.w / 2;
-    const y0 = box.y +| box.h / 2 -| half / 2;
-    const y1 = y0 +| half;
-    if (up) {
-        // ▲ — apex at top-center, base at bottom: (cx,y0), (cx-half,y1), (cx+half,y1)
-        painter.fillTriangle(cx, y0, cx -| half, y1, cx +| half, y1, color);
-    } else {
-        // ▼ — apex at bottom-center, base at top: (cx-half,y0), (cx+half,y0), (cx,y1)
-        painter.fillTriangle(cx -| half, y0, cx +| half, y0, cx, y1, color);
-    }
-}
 
 // ── tests ─────────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
@@ -585,8 +547,9 @@ test "TimePicker native: measure under the native context sizes the field it pai
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = d.w, .h = d.h });
     tp.control.paint(&painter, tp.control.rect, &native_test_theme);
-    // The sunken frame spans the whole rect: its lit bottom-right corner is the last pixel.
-    try testing.expectEqual(rgbaOf(.cyan, false), ps.get(d.w - 1, d.h - 1));
+    // The sunken field ends where NumericUpDown's spin column begins: its lit bottom-right corner is there.
+    const field = painter.spinSplit(.{ .x = 0, .y = 0, .w = d.w, .h = d.h }).field;
+    try testing.expectEqual(rgbaOf(.cyan, false), ps.get(field.w - 1, d.h - 1));
     // The text sits inside the field: the glyph rows fit between the insets.
     try testing.expect(d.h >= pixel_surface.font8x8_metrics.line_height + 2 * ctx.fieldInset());
     // The cell look is unchanged: 8 x 1.

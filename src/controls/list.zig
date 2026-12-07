@@ -258,7 +258,7 @@ pub const List = struct {
         // last row falls past `inner_bottom` and clips (the metal "last item missing" bug). Also capture
         // the row pitch + inset so `scrollToSelected` can size the viewport without a painter.
         if (ctx.pixel) |m| {
-            self.nat_pad = m.bevel_width +| m.control_pad;
+            self.nat_pad = m.fieldInset();
             self.nat_lh = ctx.line_height;
             h +|= 2 *| self.nat_pad;
         } else {

@@ -175,7 +175,7 @@ pub const Expander = struct {
         const marker_rgba = painter.ink(theme, .border);
 
         const lh = @as(u32, painter.ps.metrics.line_height);
-        const pad = @as(u32, m.bevel_width) + @as(u32, m.control_pad);
+        const pad = @as(u32, m.fieldInset());
 
         // 1) The disclosure marker box — a small etched square at the header's left, with a `-` (always)
         //    and a `|` when collapsed (→ `+` collapsed, `-` expanded), composed from `fillRect` strokes.

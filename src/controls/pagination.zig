@@ -266,7 +266,7 @@ pub const Pagination = struct {
         const bg_rgba = painter.fill(theme, .bg);
         painter.fillRect(r, bg_rgba);
 
-        const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
+        const pad = @as(u32, m.fieldInset());
         const adv = @as(u32, painter.ps.metrics.textWidth("0"));
         const base: Color = theme.contentInk(self.fg, false);
         const base_rgba = painter.resolveColor(base, false);

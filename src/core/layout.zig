@@ -99,7 +99,7 @@ pub const LayoutContext = struct {
     /// Per-side room a bevel-framed field keeps between its edge and its content: `bevel_width +
     /// control_pad` under `pixel`, 0 in cells.
     pub inline fn fieldInset(self: LayoutContext) u16 {
-        if (self.pixel) |m| return m.bevel_width +| m.control_pad;
+        if (self.pixel) |m| return m.fieldInset();
         return 0;
     }
 

@@ -411,7 +411,7 @@ pub fn ConsoleTyped(
             const self: *const Self = @fieldParentPtr("control", c);
             const ctx = c.last_ctx orelse return .{};
             const r = c.rect;
-            const pad: u16 = if (ctx.pixel) |m| m.bevel_width +| m.control_pad else 0;
+            const pad: u16 = if (ctx.pixel) |m| m.fieldInset() else 0;
             const lh: u16 = @max(1, ctx.line_height);
             const inner_h = r.h -| pad -| pad;
             const sb_rows: u16 = (inner_h / lh) -| 1;

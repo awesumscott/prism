@@ -816,6 +816,12 @@ pub const PixelSurface = struct {
 /// native-widget arc") — compose the USER32/AppKit *look* and are what a per-control `paint` body (S4+)
 /// draws through. A control's `paint` body should restore the `*anyopaque` handed to the vtable via
 /// `PixelPainter.from`.
+/// Direction of `PixelPainter.arrowIn`.
+pub const ArrowDir = enum { up, down };
+
+/// A field and the button beside it (`PixelPainter.spinSplit` / `dropSplit`).
+pub const FieldSplit = struct { field: PixelRect, button: PixelRect };
+
 pub const PixelPainter = struct {
     ps: *PixelSurface,
     /// The control's arranged pixel rect — every draw is clipped to this (a control may not paint
@@ -1015,6 +1021,16 @@ pub const PixelPainter = struct {
         }
     }
 
+    /// `r` inset by `m.fieldInset()` on every side (zero-sized once the insets meet), the content rect of a field.
+    fn insetField(r: PixelRect, m: core.PixelMetrics) PixelRect {
+        const pad = @as(u32, m.fieldInset());
+        const ix = r.x +| pad;
+        const iy = r.y +| pad;
+        const iright = r.x +| r.w -| pad;
+        const ibottom = r.y +| r.h -| pad;
+        return .{ .x = ix, .y = iy, .w = iright -| ix, .h = ibottom -| iy };
+    }
+
     /// The recessed input-field idiom shared by List / TableView / StatusBar: fill `r` with the `.bg`
     /// token, stroke a SUNKEN bevel frame at `m.bevel_width` (lit/shadow from `bevelPairPx(.raised)`),
     /// and return the CONTENT rect inset by `bevel_width + control_pad` on every side. The returned
@@ -1026,12 +1042,76 @@ pub const PixelPainter = struct {
         self.fillRect(r, self.fill(theme, .bg));
         const bevel = self.bevelPairPx(theme, .raised);
         self.sunkenFrame(r, bevel.light, bevel.dark, m.bevel_width);
-        const pad = @as(u32, m.bevel_width) + @as(u32, m.control_pad);
-        const ix = r.x +| pad;
-        const iy = r.y +| pad;
-        const iright = r.x +| r.w -| pad;
-        const ibottom = r.y +| r.h -| pad;
-        return .{ .x = ix, .y = iy, .w = iright -| ix, .h = ibottom -| iy };
+        return PixelPainter.insetField(r, m);
+    }
+
+    /// Fill a triangular arrow (▲ / ▼) centred in `box`, sized to it: `max(h/3, 2)` tall (never past `h - 2`),
+    /// half-width capped by the box's. The one arrow every spin button, drop-down button and scrollbar gutter
+    /// draws; a box too small for it (under 3px wide or no room for 2px) draws nothing.
+    pub fn arrowIn(self: *PixelPainter, box: PixelRect, dir: ArrowDir, color: Rgba) void {
+        const n: u32 = @min(@max(box.h / 3, 2), box.h -| 2);
+        if (n == 0 or box.w < 3) return;
+        const cx = box.x +| box.w / 2;
+        const half_w = @min(n, box.w / 2 -| 1);
+        const top = box.y +| (box.h -| n) / 2;
+        const bot = top +| n;
+        switch (dir) {
+            // apex at top-centre, base along the bottom
+            .up => self.fillTriangle(cx, top, cx -| half_w, bot, cx +| half_w, bot, color),
+            // base along the top, apex at bottom-centre
+            .down => self.fillTriangle(cx -| half_w, top, cx +| half_w, top, cx, bot, color),
+        }
+    }
+
+    /// Split `r` into a value field (left) and a spin column (right), the column `min(max(line_height, 6), w/3)` wide.
+    pub fn spinSplit(self: *const PixelPainter, r: PixelRect) FieldSplit {
+        const lh = @as(u32, self.ps.metrics.line_height);
+        const w = @min(@max(lh, 6), r.w / 3);
+        return .{ .field = .{ .x = r.x, .y = r.y, .w = r.w -| w, .h = r.h }, .button = .{ .x = r.x +| (r.w -| w), .y = r.y, .w = w, .h = r.h } };
+    }
+
+    /// Split `r` into a value field (left) and a drop-down button (right), the button a square on the field
+    /// height, at least a scrollbar thick (and never wider than `r`).
+    pub fn dropSplit(r: PixelRect, m: core.PixelMetrics) FieldSplit {
+        const w: u32 = @min(@max(@as(u32, m.scrollbar_thick), r.h), r.w);
+        return .{ .field = .{ .x = r.x, .y = r.y, .w = r.w -| w, .h = r.h }, .button = .{ .x = r.x +| (r.w -| w), .y = r.y, .w = w, .h = r.h } };
+    }
+
+    /// The spin affordance of NumericUpDown and TimePicker: two RAISED buttons stacked in `r` (up over down),
+    /// `.border`-faced, each carrying an `arrowIn` in `arrow`.
+    pub fn spinAffordance(self: *PixelPainter, r: PixelRect, theme: *const core.Theme, m: core.PixelMetrics, arrow: Rgba) void {
+        const bevel = self.bevelPairPx(theme, .raised);
+        const face = self.fill(theme, .border);
+        const up_h = r.h / 2;
+        const parts = [2]struct { rect: PixelRect, dir: ArrowDir }{
+            .{ .rect = .{ .x = r.x, .y = r.y, .w = r.w, .h = up_h }, .dir = .up },
+            .{ .rect = .{ .x = r.x, .y = r.y +| up_h, .w = r.w, .h = r.h -| up_h }, .dir = .down },
+        };
+        for (parts) |p| {
+            if (p.rect.w == 0 or p.rect.h == 0) continue;
+            self.fillRect(p.rect, face);
+            self.bevelFrame(p.rect, bevel.light, bevel.dark, m.bevel_width);
+            self.arrowIn(p.rect, p.dir, arrow);
+        }
+    }
+
+    /// The drop affordance of ComboBox and DatePicker: one RAISED `.bg`-faced button over `r` carrying a down
+    /// `arrowIn` in `arrow`.
+    pub fn dropAffordance(self: *PixelPainter, r: PixelRect, theme: *const core.Theme, m: core.PixelMetrics, arrow: Rgba) void {
+        const bevel = self.bevelPairPx(theme, .raised);
+        self.fillRect(r, self.fill(theme, .bg));
+        self.bevelFrame(r, bevel.light, bevel.dark, m.bevel_width);
+        self.arrowIn(r, .down, arrow);
+    }
+
+    /// The raised-panel idiom shared by Popup / Tooltip / ContextMenu: fill `r` with the `.bg` token, stroke a
+    /// RAISED bevel frame at `m.bevel_width`, and return the CONTENT rect inset by `bevel_width + control_pad`
+    /// on every side (the twin of `sunkenField`).
+    pub fn raisedPanel(self: *PixelPainter, r: PixelRect, theme: *const core.Theme, m: core.PixelMetrics) PixelRect {
+        self.fillRect(r, self.fill(theme, .bg));
+        const bevel = self.bevelPairPx(theme, .raised);
+        self.bevelFrame(r, bevel.light, bevel.dark, m.bevel_width);
+        return PixelPainter.insetField(r, m);
     }
 
     /// Draw one list/table/tree/popup row's text for `cue`: fg over bg (plain), accent ink over bg (selected,
@@ -4488,4 +4568,67 @@ test "drawTextAtlas: a line whose top is above the band's origin is drawn cut at
     try testing.expectEqual(@as(Rgba, 0x112233), ps.get(0, 16));
     try testing.expectEqual(@as(Rgba, 0x112233), ps.get(0, 20));
     try testing.expectEqual(@as(Rgba, 0), ps.get(0, 21)); // past the line box
+}
+
+test "chrome helpers: sunkenField / raisedPanel return the bevel+pad content rect and paint the frame (01M970B9T)" {
+    var ps = try PixelSurface.init(testing.allocator, 40, 30);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 40, .h = 30 });
+    const t = core.Theme{ .bg = .black, .fg = .green, .accent = .yellow, .danger = .red, .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black };
+    const m = core.PixelMetrics{};
+    const pad = @as(u32, m.fieldInset());
+    try testing.expectEqual(@as(u16, 6), m.fieldInset()); // bevel 2 + pad 4
+    const lit = painter.bevelPairPx(&t, .raised).light;
+    const dark = painter.bevelPairPx(&t, .raised).dark;
+    const r = PixelRect{ .x = 3, .y = 4, .w = 30, .h = 20 };
+
+    const s = painter.sunkenField(r, &t, m);
+    try testing.expectEqual(PixelRect{ .x = 3 + pad, .y = 4 + pad, .w = 30 - 2 * pad, .h = 20 - 2 * pad }, s);
+    try testing.expectEqual(dark, ps.get(3, 4)); // sunken: shadow top-left
+    try testing.expectEqual(lit, ps.get(32, 23)); // lit bottom-right
+
+    const p = painter.raisedPanel(r, &t, m);
+    try testing.expectEqual(s, p);
+    try testing.expectEqual(lit, ps.get(3, 4)); // raised: lit top-left
+    try testing.expectEqual(dark, ps.get(32, 23));
+
+    // A rect smaller than twice the inset collapses to zero, never wraps.
+    const tiny = painter.sunkenField(.{ .x = 0, .y = 0, .w = 5, .h = 5 }, &t, m);
+    try testing.expectEqual(@as(u32, 0), tiny.w);
+    try testing.expectEqual(@as(u32, 0), tiny.h);
+}
+
+test "chrome helpers: arrowIn centres an up/down triangle; a box too small draws nothing (01M970B9T)" {
+    var ps = try PixelSurface.init(testing.allocator, 16, 16);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 16, .h = 16 });
+    const white: Rgba = 0xFFFFFFFF;
+    // 12x12 box: n = max(12/3, 2) = 4 tall, centred: top = (12-4)/2 = 4.
+    painter.arrowIn(.{ .x = 0, .y = 0, .w = 12, .h = 12 }, .up, white);
+    try testing.expectEqual(white, ps.get(6, 4)); // the apex pixel, top-centre
+    try testing.expect(ps.get(6, 0) != white and ps.get(0, 6) != white); // nothing outside the glyph
+    var ps2 = try PixelSurface.init(testing.allocator, 16, 16);
+    defer ps2.deinit(testing.allocator);
+    var p2 = PixelPainter.init(&ps2, .{ .x = 0, .y = 0, .w = 16, .h = 16 });
+    p2.arrowIn(.{ .x = 0, .y = 0, .w = 2, .h = 12 }, .down, white); // under 3px wide
+    p2.arrowIn(.{ .x = 0, .y = 0, .w = 12, .h = 2 }, .down, white); // no room for the 2px glyph
+    for (0..16) |y| for (0..16) |x| try testing.expect(ps2.get(@intCast(x), @intCast(y)) != white);
+}
+
+test "chrome helpers: rowText inks by cue (plain fg, selected accent, selected_focused bg over accent fill) (01M970B9T)" {
+    var ps = try PixelSurface.init(testing.allocator, 24, 12);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 24, .h = 12 });
+    const t = core.Theme{ .bg = .black, .fg = .green, .accent = .yellow, .danger = .red, .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black };
+    const band = PixelRect{ .x = 0, .y = 0, .w = 24, .h = 8 };
+    painter.rowBand(&t, band, .selected);
+    try testing.expect(ps.get(23, 7) != painter.fill(&t, .accent)); // only selected_focused fills
+    painter.rowBand(&t, band, .selected_focused);
+    try testing.expectEqual(painter.fill(&t, .accent), ps.get(23, 7));
+    painter.rowText(&t, 0, 0, "I", .selected_focused);
+    var found_bg_ink = false;
+    for (0..8) |y| for (0..8) |x| {
+        if (ps.get(@intCast(x), @intCast(y)) == painter.ink(&t, .bg)) found_bg_ink = true;
+    };
+    try testing.expect(found_bg_ink);
 }

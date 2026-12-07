@@ -104,7 +104,7 @@ pub const Badge = struct {
         painter.bevelFrame(r, lit_c, dark_c, m.bevel_width);
 
         // 2) The count/text over the pill in the bg color, inset by the bevel + pad.
-        const pad = @as(u32, m.bevel_width) + @as(u32, m.control_pad);
+        const pad = @as(u32, m.fieldInset());
         painter.drawText(r.x +| pad, r.y +| pad, self.text, text_rgba, fill_rgba);
     }
 };

@@ -518,7 +518,7 @@ pub const TreeView = struct {
         // Native: capture the row pitch + frame inset for pointer hit-math and scroll viewport sizing.
         // Mirrors `List.measureFn` exactly: bevel_width+control_pad gives the sunken-field offset.
         if (ctx.pixel) |m| {
-            self.nat_pad = m.bevel_width +| m.control_pad;
+            self.nat_pad = m.fieldInset();
             self.nat_lh = ctx.line_height;
         } else {
             self.nat_lh = 0;

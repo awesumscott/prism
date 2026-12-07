@@ -130,7 +130,7 @@ pub const DatePicker = struct {
         self._header_h = @min(ctx.nativeControlH(avail.h), avail.h);
         const cal = self.calendar.control.measure(.{ .w = avail.w, .h = avail.h -| self._header_h }, ctx);
         const field_w = if (ctx.pixel != null)
-            2 *| ctx.fieldInset() +| ctx.textWidth("0000-00-00") +| ctx.line_height
+            2 *| ctx.fieldInset() +| ctx.textWidth("0000-00-00") +| @max(ctx.scrollbarThick(), self._header_h)
         else
             0;
         return .{
@@ -198,28 +198,13 @@ pub const DatePicker = struct {
         const m = pc.m;
         const r = pc.r;
 
-        const lh = @as(u32, painter.ps.metrics.line_height);
         const field_h = @min(@as(u32, self._header_h), r.h); // measure's nativeControlH, the height arrange gave the calendar
-        const field = PixelRect{ .x = r.x, .y = r.y, .w = r.w, .h = field_h };
+        const split = pixel_surface.PixelPainter.dropSplit(.{ .x = r.x, .y = r.y, .w = r.w, .h = field_h }, m);
 
-        // 1) Sunken recessed field.
+        // 1) Sunken recessed field (left) + 2) the raised drop button (right), ComboBox's own affordance.
+        const inner = painter.sunkenField(split.field, theme, m);
         const bg_rgba = painter.fill(theme, .bg);
-        painter.fillRect(field, bg_rgba);
-        const bevel = painter.bevelPairPx(theme, .raised);
-        const lit_c = bevel.light;
-        const dark_c = bevel.dark; // calculated shadow
-        painter.sunkenFrame(field, lit_c, dark_c, m.bevel_width);
-
-        const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
-
-        // 2) A raised drop affordance (square) at the right, with a down-arrow chevron inked over it.
-        const aff_w = @min(lh, r.w / 4);
-        if (aff_w >= 4 and field_h > 2 *| pad) {
-            const aff = PixelRect{ .x = r.x +| r.w -| aff_w -| @as(u32, m.bevel_width), .y = r.y +| @as(u32, m.bevel_width), .w = aff_w, .h = field_h -| 2 *| @as(u32, m.bevel_width) };
-            painter.fillRect(aff, bg_rgba);
-            painter.bevelFrame(aff, lit_c, dark_c, m.bevel_width);
-            drawDownArrow(painter, aff, painter.ink(theme, .fg));
-        }
+        painter.dropAffordance(split.button, theme, m, painter.ink(theme, .fg));
 
         // 3) The formatted date text, inked fg (accent when focused), inset by the bevel + pad.
         const txt_col: Color = theme.contentInk(self.fg, c.focusLit(painter.ps.host_focused));
@@ -228,7 +213,7 @@ pub const DatePicker = struct {
         const date_str = std.mem.print(&buf, "{d:0>4}-{d:0>2}-{d:0>2}", .{
             self.calendar.year, @backingInt(self.calendar.month), self.calendar.currentDay(),
         }) catch "????-??-??";
-        painter.drawText(r.x +| pad, r.y +| pad, date_str, txt_rgba, bg_rgba);
+        painter.drawText(inner.x, inner.y, date_str, txt_rgba, bg_rgba);
     }
 
     fn onKeystroke(c: *Control, ks: Keystroke) bool {
@@ -250,24 +235,6 @@ pub const DatePicker = struct {
         }
     }
 };
-
-/// Draw a downward ▼ triangle centered in `box` via `fillTriangle`.
-fn drawDownArrow(painter: *PixelPainter, box: PixelRect, color: pixel_surface.Rgba) void {
-    const half = @min(box.w, box.h) / 4;
-    if (half == 0) return;
-    const cx = box.x +| box.w / 2;
-    const y0 = box.y +| box.h / 2 -| half / 2;
-    // Three vertices: top-left, top-right, bottom-center (point-down ▼).
-    painter.fillTriangle(
-        cx -| half,
-        y0,
-        cx +| half,
-        y0,
-        cx,
-        y0 +| half,
-        color,
-    );
-}
 
 // ── tests ─────────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
@@ -525,7 +492,9 @@ test "DatePicker native: the calendar starts below a native-control-high header 
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = d.w, .h = d.h });
     dp.control.paint(&painter, dp.control.rect, &native_test_theme);
-    try testing.expectEqual(rgbaOf(.cyan, false), ps.get(d.w - 1, hdr - 1));
+    // (The field ends where ComboBox's drop button begins, so the bottom-right corner is the field's.)
+    const field = PixelPainter.dropSplit(.{ .x = 0, .y = 0, .w = d.w, .h = hdr }, pm).field;
+    try testing.expectEqual(rgbaOf(.cyan, false), ps.get(field.w - 1, hdr - 1));
     // Cells unchanged.
     dp.control.invalidate(.measure);
     const cd = dp.control.measure(.{ .w = 80, .h = 40 }, core.layout.cell);

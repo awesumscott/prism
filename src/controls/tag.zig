@@ -174,7 +174,7 @@ pub const Tag = struct {
         painter.fillRect(r, face_rgba);
         painter.bevelFrame(r, lit_c, dark_c, m.bevel_width);
 
-        const pad = @as(u32, m.bevel_width) + @as(u32, m.control_pad);
+        const pad = @as(u32, m.fieldInset());
 
         // 2) The `×` close affordance at the right (closable only), composed from two crossing diagonals.
         //    Reserve its cell first so the label doesn't overrun it.
@@ -492,7 +492,7 @@ test "Tag native paint: a multi-byte label clips at the close glyph by width, no
     var b = Tag.init("\u{e9}\u{e9}\u{e9}");
     const cw = a_ps.metrics.cellW();
     const m = core.PixelMetrics{};
-    const pad = @as(u32, m.bevel_width) + @as(u32, m.control_pad);
+    const pad = @as(u32, m.fieldInset());
     a.control.rect = .{ .x = 0, .y = 0, .w = @intCast(2 * pad + 3 * cw), .h = 24 };
     b.control.rect = .{ .x = 0, .y = 0, .w = @intCast(2 * pad + 6 * cw), .h = 24 };
     var pa = PixelPainter.init(&a_ps, .{ .x = 0, .y = 0, .w = 80, .h = 24 });

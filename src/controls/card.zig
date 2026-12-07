@@ -201,7 +201,7 @@ pub const Card = struct {
         if (self.title.len != 0) {
             const title_col = theme.contentInk(self.fg, false);
             const title_rgba = painter.resolveColor(title_col, false);
-            const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
+            const pad = @as(u32, m.fieldInset());
             painter.drawText(r.x +| pad, r.y +| pad, self.title, title_rgba, face);
         }
     }

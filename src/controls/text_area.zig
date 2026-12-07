@@ -127,7 +127,7 @@ pub fn TextAreaTyped(comptime cap: usize) type {
         fn caretFn(c: *const Control) Rect {
             const self: *const Self = @fieldParentPtr("control", c);
             const ctx = c.last_ctx orelse return .{};
-            const pad: u16 = if (ctx.pixel) |m| m.bevel_width +| m.control_pad else 0;
+            const pad: u16 = if (ctx.pixel) |m| m.fieldInset() else 0;
             const lh: u16 = @max(1, ctx.line_height);
             const rows: usize = @max(1, (c.rect.h -| pad -| pad) / lh);
             const top = self.resolveTop(rows);
@@ -389,7 +389,7 @@ pub fn TextAreaTyped(comptime cap: usize) type {
             const ctx = self.control.last_ctx orelse return 0;
             const rect_w = self.control.rect.w;
             if (rect_w == 0) return 0;
-            const pad: u16 = if (ctx.pixel) |m| m.bevel_width +| m.control_pad else 0;
+            const pad: u16 = if (ctx.pixel) |m| m.fieldInset() else 0;
             const inner = rect_w -| 2 *| pad;
             return @max(1, inner -| ctx.textWidth("|"));
         }

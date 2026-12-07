@@ -190,7 +190,7 @@ pub const ComboBox = struct {
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native COMBOBOX). DEFINING feature: a SUNKEN
     /// edit field showing the selected item text, with a RAISED drop-down arrow BUTTON at the right end (a
-    /// downward ▼ triangle drawn via `fillTriangle`). No-op when not engaged.
+    /// `dropAffordance`). No-op when not engaged.
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const self: *const ComboBox = @fieldParentPtr("control", c);
         const pc = pixel_surface.beginPaint(c, painter_opaque, rect, theme) orelse return;
@@ -198,52 +198,21 @@ pub const ComboBox = struct {
         const m = pc.m;
         const r = pc.r;
 
-        const bw = @as(u32, m.bevel_width);
-        const bevel = painter.bevelPairPx(theme, .raised);
-        const light = bevel.light;
-        const dark = bevel.dark; // calculated shadow
-        const field_bg = painter.fill(theme, .bg);
         const ink: Color = theme.contentInk(self.fg, false); // the per-instance override, as renderFn
         const fg_rgba = painter.resolveColor(ink, false);
-        const btn_face = painter.fill(theme, .bg);
-        const arrow_rgba = fg_rgba;
 
-        // The drop-down button span at the right end (a square button on the field height).
-        const btn_w: u32 = @min(@max(@as(u32, m.scrollbar_thick), r.h), r.w);
-        const field_w: u32 = r.w -| btn_w;
+        // The sunken edit field (left) and the raised drop-down button (right, a square on the field height).
+        const split = pixel_surface.PixelPainter.dropSplit(r, m);
 
-        // 1) The SUNKEN edit field (left region).
-        if (field_w > 0) {
-            const field = PixelRect{ .x = r.x, .y = r.y, .w = field_w, .h = r.h };
-            painter.fillRect(field, field_bg);
-            painter.sunkenFrame(field, light, dark, bw);
-            // The selected item text, inset by the bevel + pad.
-            const pad = bw +| @as(u32, m.control_pad);
-            const tx = r.x +| pad;
-            const lh = @as(u32, painter.ps.metrics.line_height);
-            const ty = r.y +| (if (r.h > lh) (r.h - lh) / 2 else 0);
-            painter.drawText(tx, ty, self.selectedText(), fg_rgba, field_bg);
+        // 1) The SUNKEN edit field with the selected item text inside the bevel + pad.
+        if (split.field.w > 0) {
+            const inner = painter.sunkenField(split.field, theme, m);
+            const ty = r.y +| pixel_surface.centerOffset(r.h, painter.ps.metrics.line_height);
+            painter.drawText(inner.x, ty, self.selectedText(), fg_rgba, painter.fill(theme, .bg));
         }
 
-        // 2) The RAISED drop-down arrow button (right region).
-        const btn = PixelRect{ .x = r.x +| field_w, .y = r.y, .w = btn_w, .h = r.h };
-        painter.fillRect(btn, btn_face);
-        painter.bevelFrame(btn, light, dark, bw);
-
-        // 3) The downward ▼ marker, centered in the button: a filled triangle via fillTriangle.
-        //    Three vertices: top-left, top-right, bottom-center (point-down ▼).
-        const cx = btn.x +| btn.w / 2;
-        const wedge_h: u32 = @max(2, btn.h / 5);
-        const wedge_top = btn.y +| (if (btn.h > wedge_h) (btn.h - wedge_h) / 2 else 0);
-        painter.fillTriangle(
-            cx -| wedge_h,
-            wedge_top,
-            cx +| wedge_h,
-            wedge_top,
-            cx,
-            wedge_top +| wedge_h,
-            arrow_rgba,
-        );
+        // 2) The RAISED drop-down button with its down arrow, inked like the text.
+        painter.dropAffordance(split.button, theme, m, fg_rgba);
 
         // 4) Focus ring around the whole control when focused.
         if (c.focusLit(painter.ps.host_focused)) {

@@ -709,7 +709,7 @@ pub const TableView = struct {
             // it's a sliver and adjacent rows overlap — the metal bug). Width = whole-grid cells × cell
             // advance + the frame inset; height = the frame inset + a bevel-inclusive row per line.
             const cw = ctx.textWidth("M"); // one fixed-cell advance in px (proportional fonts: a typical em)
-            const pad = m.bevel_width +| m.control_pad;
+            const pad = m.fieldInset();
             const row_h = ctx.nativeControlH(avail.h); // line_height + 2×(bevel_width + control_pad), 0 if avail.h==0
             self.nat_cw = cw;
             self.nat_pad = pad;
@@ -918,7 +918,7 @@ pub const TableView = struct {
         const measured = self.nat_row_h > 0;
         const lh = @as(u32, painter.ps.metrics.line_height);
         const cw: u32 = if (measured) self.nat_cw else @as(u32, painter.ps.metrics.cellW());
-        const pad: u32 = if (measured) self.nat_pad else @as(u32, m.bevel_width) + @as(u32, m.control_pad);
+        const pad: u32 = if (measured) self.nat_pad else @as(u32, m.fieldInset());
         // Bevel-INCLUSIVE row height: a beveled cell button (or a highlight band) needs more than the bare
         // glyph line, or it's a sliver and adjacent rows overlap (the metal bug). Matches the native measure
         // (`LayoutContext.nativeControlH` = line_height + 2×(bevel_width + control_pad)) so arrange/paint agree.

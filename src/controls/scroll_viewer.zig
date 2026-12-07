@@ -701,31 +701,9 @@ pub const ScrollViewer = struct {
         painter.fillRect(.{ .x = gx, .y = r.y, .w = gutter_px, .h = r.h }, track_col);
 
         const arrow_h = @min(ch, r.h);
-        // ▲ up arrow: apex at the top-centre, base along the bottom of the top zone.
-        if (arrow_h >= 1) {
-            painter.fillTriangle(
-                gx +| gutter_px / 2,
-                r.y,
-                gx,
-                r.y +| arrow_h -| 1,
-                gx +| gutter_px -| 1,
-                r.y +| arrow_h -| 1,
-                fg,
-            );
-        }
-        // ▼ down arrow: base along the top of the bottom zone, apex at the bottom-centre.
-        if (r.h > arrow_h) {
-            const by = r.y +| r.h -| arrow_h; // top of the bottom arrow zone
-            painter.fillTriangle(
-                gx,
-                by,
-                gx +| gutter_px -| 1,
-                by,
-                gx +| gutter_px / 2,
-                r.y +| r.h -| 1,
-                fg,
-            );
-        }
+        // ▲ in the top zone, ▼ in the bottom zone (when there is room for both).
+        if (arrow_h >= 1) painter.arrowIn(.{ .x = gx, .y = r.y, .w = gutter_px, .h = arrow_h }, .up, fg);
+        if (r.h > arrow_h) painter.arrowIn(.{ .x = gx, .y = r.y +| r.h -| arrow_h, .w = gutter_px, .h = arrow_h }, .down, fg);
 
         // Thumb: proportional to viewport/content, positioned by scroll fraction, within the track between
         // the two arrow zones. Needs room for a track between arrows; otherwise the arrows fill the gutter.

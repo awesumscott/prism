@@ -80,7 +80,7 @@ pub const StatusBar = struct {
     /// `SB_GETBORDERS` metrics via `paneEdgesIn`'s `native_chrome`.
     pub fn fitChrome(ctx: core.LayoutContext, i: usize) u16 {
         const divider: u16 = if (i > 0) (if (ctx.pixel != null) 2 else 1) else 0;
-        if (ctx.pixel) |m| return 2 *| (m.bevel_width +| m.control_pad) +| divider;
+        if (ctx.pixel) |m| return 2 *| (m.fieldInset()) +| divider;
         return 1 +| divider;
     }
 

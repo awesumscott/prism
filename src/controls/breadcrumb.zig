@@ -210,7 +210,7 @@ pub const Breadcrumb = struct {
         const base_rgba = painter.resolveColor(base, false);
         const accent_rgba = painter.ink(theme, .accent);
         const border_rgba = painter.ink(theme, .border);
-        const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
+        const pad = @as(u32, m.fieldInset());
         const right = r.x +| r.w -| pad;
         const ty = r.y +| pad;
         const last_i = self.segments.len - 1;
@@ -571,7 +571,7 @@ test "Breadcrumb native paint: the separator is sep(), not a hard-coded '>' (01M
     const bg = rgbaOf(.black, true);
     rp.fillRect(.{ .x = 0, .y = 0, .w = 80, .h = 20 }, bg);
     const m = core.PixelMetrics{};
-    const pad = @as(u32, m.bevel_width) + @as(u32, m.control_pad);
+    const pad = @as(u32, m.fieldInset());
     var x = pad;
     rp.drawText(x, pad, "A", rgbaOf(.green, false), bg);
     x += rs.metrics.textWidth("A");

@@ -148,7 +148,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
         fn caretFn(c: *const Control) Rect {
             const self: *const Self = @fieldParentPtr("control", c);
             const ctx = c.last_ctx orelse return .{};
-            const pad: u16 = if (ctx.pixel) |m| m.bevel_width +| m.control_pad else 0;
+            const pad: u16 = if (ctx.pixel) |m| m.fieldInset() else 0;
             return .{
                 .x = c.rect.x +| pad +| text_row.caretAdvance(ctx, self.slice(), 0, self.deco()),
                 .y = c.rect.y +| pad,

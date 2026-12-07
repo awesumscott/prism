@@ -144,18 +144,9 @@ pub const Tooltip = struct {
         const m = pc.m;
         const r = pc.r;
 
-        // Opaque field + raised bevel frame.
-        const bg_rgba = painter.fill(theme, .bg);
-        painter.fillRect(r, bg_rgba);
-        const bevel = painter.bevelPairPx(theme, .raised);
-        const lit_c = bevel.light;
-        const dark_c = bevel.dark; // calculated shadow
-        painter.bevelFrame(r, lit_c, dark_c, m.bevel_width);
-
-        // The advisory text, inset by the bevel + pad, inked fg over the field bg.
-        const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
-        const fg_rgba = painter.ink(theme, .fg);
-        painter.drawText(r.x +| pad, r.y +| pad, self.text, fg_rgba, bg_rgba);
+        // Opaque field + raised bevel frame; the advisory text sits in the content rect, inked fg over the bg.
+        const inner = painter.raisedPanel(r, theme, m);
+        painter.drawText(inner.x, inner.y, self.text, painter.ink(theme, .fg), painter.fill(theme, .bg));
     }
 };
 

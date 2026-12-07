@@ -175,16 +175,9 @@ pub const Popup = struct {
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const pc = pixel_surface.beginPaint(c, painter_opaque, rect, theme) orelse return;
         const painter = pc.painter;
-        const m = pc.m;
-        const r = pc.r;
 
         // Opaque field (so the popup occludes the tree beneath it) + the raised bevel frame.
-        const bg_rgba = painter.fill(theme, .bg);
-        painter.fillRect(r, bg_rgba);
-        const bevel = painter.bevelPairPx(theme, .raised);
-        const lit_c = bevel.light;
-        const dark_c = bevel.dark; // calculated shadow
-        painter.bevelFrame(r, lit_c, dark_c, m.bevel_width);
+        _ = painter.raisedPanel(pc.r, theme, pc.m);
     }
 };
 

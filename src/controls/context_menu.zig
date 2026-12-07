@@ -917,21 +917,16 @@ pub const ContextMenu = struct {
         const r = pc.r;
 
         // 1) Panel face fill + a raised bevel frame (the popup pops UP off the surface).
-        const bg = painter.fill(theme, .bg);
-        painter.fillRect(r, bg);
+        const inner = painter.raisedPanel(r, theme, m);
         const bevel = painter.bevelPairPx(theme, .raised);
         const lit = bevel.light;
-        const dark = bevel.dark; // calculated shadow
-        painter.bevelFrame(r, lit, dark, m.bevel_width);
+        const dark = bevel.dark; // calculated shadow (the separator rule's two walls)
 
         // 2) Rows: one pixel-line-height apart, inset by the bevel + pad. A separator is an etched 1px rule;
         //    the highlighted row gets an accent fill with bg-inked text; others ink fg over bg.
-        const fg = painter.ink(theme, .fg);
-        const accent = painter.fill(theme, .accent);
-        const sel_text = painter.ink(theme, .bg);
-        const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
+        const pad = inner.x -| r.x;
         const lh = @as(u32, painter.ps.metrics.line_height);
-        const x0 = r.x +| pad;
+        const x0 = inner.x;
         const inner_right = r.x +| r.w -| pad;
         const inner_bottom = r.y +| r.h -| pad;
 
@@ -948,13 +943,10 @@ pub const ContextMenu = struct {
                 const highlighted = (row == @min(self.highlight, std.math.maxInt(usize)));
                 var buf: [DISPLAY_BUF]u8 = undefined;
                 const text = displayLabel(&buf, it.menu_item.label);
-                const ink = if (highlighted) sel_text else fg;
-                if (highlighted) {
-                    painter.fillRect(.{ .x = x0, .y = ty, .w = inner_right -| x0, .h = lh }, accent);
-                    painter.drawText(x0, ty, text, sel_text, accent);
-                } else {
-                    painter.drawText(x0, ty, text, fg, bg);
-                }
+                const cue: core.RowCue = if (highlighted) .selected_focused else .plain;
+                const ink = painter.resolveColor(cue.ink(theme), false);
+                painter.rowBand(theme, .{ .x = x0, .y = ty, .w = inner_right -| x0, .h = lh }, cue);
+                painter.rowText(theme, x0, ty, text, cue);
                 // Branch indicator: a filled right-pointing triangle in the last interior column (the
                 // pixel twin of the cell render's `▶`), inked like the row's text.
                 if (it.isBranch()) {

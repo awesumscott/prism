@@ -264,7 +264,7 @@ pub const Stepper = struct {
         const cy = r.y +| r.h / 2;
         const my = cy -| marker / 2;
         // Evenly distribute marker centers across the inner width.
-        const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
+        const pad = @as(u32, m.fieldInset());
         const span = r.w -| 2 *| pad -| marker; // the last marker ends at the inner edge, not past it
         // Only the steps that fit are drawn: at most one marker per `marker + 1` px of the span (so a huge step
         // count neither hangs the frame nor stacks its markers on one spot). When some do not fit, the window

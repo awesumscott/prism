@@ -263,6 +263,11 @@ pub const PixelMetrics = struct {
         return false;
     }
 
+    /// Per-side room a bevel-framed field keeps between its edge and its content: `bevel_width + control_pad`.
+    pub inline fn fieldInset(self: PixelMetrics) u16 {
+        return self.bevel_width +| self.control_pad;
+    }
+
     /// This metric set rescaled to `dpi`. EVERY `u16` field here is a device-pixel length written at
     /// `reference_dpi`, so on a scaled display they are all wrong by the scale factor — a 13 px
     /// checkbox indicator is 29 px at 225%, and a backend that budgets 13 measures a control the OS
