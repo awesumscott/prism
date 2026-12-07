@@ -129,11 +129,21 @@ pub const RemotePane = @import("remote_pane.zig").RemotePane;
 pub const remote_pane = @import("remote_pane.zig"); // the reconstruct→render core: ReconNode/reconstruct/renderInto
 pub const WindowLeaf = @import("window_leaf.zig").WindowLeaf; // the opaque-pixel tiling leaf (Enix's tiling-as-prism.md keystone)
 
+// ContextMenu and CompletionPopup share one semantic-face cap (sem_items.zig): a file that restates it fails to build.
+comptime {
+    const sem_items = @import("sem_items.zig");
+    std.debug.assert(@import("context_menu.zig").MAX_SEM_ITEMS == sem_items.MAX_SEM_ITEMS);
+    std.debug.assert(@import("completion_popup.zig").MAX_SEM_ITEMS == sem_items.MAX_SEM_ITEMS);
+    std.debug.assert(@import("context_menu.zig").ContextMenu.SEM_NAMES_CAP == sem_items.SEM_NAMES_CAP);
+    std.debug.assert(@import("completion_popup.zig").SEM_NAMES_CAP == sem_items.SEM_NAMES_CAP);
+}
+
 test {
     std.testing.refAllDecls(@This()); // every exported control, so a control the lists below forget (Mount, Rebar) still runs its tests
     _ = @import("box_chrome.zig");
     _ = @import("scroll_cursor.zig");
     _ = @import("line_ring.zig");
+    _ = @import("sem_items.zig");
     _ = @import("frame_glyphs.zig");
     _ = @import("frame_geom.zig");
     _ = @import("text_block.zig");

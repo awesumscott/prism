@@ -79,6 +79,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
+const sem_items = @import("sem_items.zig");
 const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
@@ -172,7 +173,7 @@ pub const Item = struct {
 };
 
 /// Maximum non-separator items exposed in the semantic face (the visual render is unbounded).
-pub const MAX_SEM_ITEMS: usize = 64;
+pub const MAX_SEM_ITEMS = sem_items.MAX_SEM_ITEMS;
 
 /// Maximum children in a submenu (branch MenuItem.children). Items beyond this are silently dropped.
 pub const MAX_SUB_ITEMS: usize = 64;
@@ -261,7 +262,7 @@ pub const ContextMenu = struct {
     };
 
     /// Name-arena capacity (bytes of mnemonic-stripped label text across one menu level's items).
-    pub const SEM_NAMES_CAP: usize = MAX_SEM_ITEMS * 64;
+    pub const SEM_NAMES_CAP = sem_items.SEM_NAMES_CAP;
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -322,7 +323,7 @@ pub const ContextMenu = struct {
             var buf: [DISPLAY_BUF]u8 = undefined;
             bytes += displayLabel(&buf, it.menu_item.label).len;
         }
-        return rows <= MAX_SEM_ITEMS and bytes <= SEM_NAMES_CAP;
+        return sem_items.semFits(rows, bytes);
     }
 
     /// Derive `sem_nodes` / `sem_kids` / `sem_actions` / `sem_names` from `items` AT `self`'s current

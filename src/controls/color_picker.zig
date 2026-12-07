@@ -1,9 +1,8 @@
-//! `ColorPicker` — a palette swatch grid for the theme/ANSI 8–16 terminal colors.
+//! `ColorPicker` — a palette swatch grid of the named terminal colors.
 //!
-//! Displays the 8 named ANSI colors (`black` through `white`, from `core.Color`) as a swatch grid.
-//! Each swatch is 3 columns wide (2-char color name abbreviation + 1 space), arranged in a
-//! horizontal row (all 8 fit in 24 columns). The selected `Color` is highlighted with a `[…]`
-//! bracket marker.
+//! Displays every named color of `core.Color` except `.default` as a swatch grid. Each swatch is 3
+//! columns wide (2-char color name abbreviation + 1 space), arranged in a horizontal row. The
+//! selected `Color` is highlighted with a `[…]` bracket marker.
 //!
 //! Layout: 2 rows — row 0 is the bracket markers (`[ ]` / `   `), row 1 is the color abbreviations
 //! (rendered in their own color as the swatch). Arrow keys (Left/Right) move the selection. Enter
@@ -17,7 +16,7 @@
 //! not a selectable swatch — the picker is for explicit color choice. The palette could grow; the
 //! layout is factored for that (SWATCH_COUNT drives the width).
 //!
-//! **Semantic face**: `role = .group`, swatches are `.listitem`, focusable.
+//! **Semantic face**: `role = .group`, focusable; the swatches are not individual nodes.
 //! **Composite layout**: cells, 2 rows × (SWATCH_COUNT * SWATCH_W) columns; native, one control-high row of square chips.
 
 const std = @import("std");
@@ -34,20 +33,56 @@ const Surface = core.Surface;
 const Color = core.Color;
 const Theme = core.Theme;
 
-/// The palette — the 8 named ANSI terminal colors, in order. `Color.default` is excluded.
-pub const PALETTE = [_]Color{ .black, .red, .green, .yellow, .blue, .magenta, .cyan, .white };
+/// One palette entry: the colour and its 2-char swatch label.
+const Swatch = struct { color: Color, abbrev: []const u8 };
+
+/// The swatch label of `c`. Exhaustive: a colour added to `Color` must be given one here.
+fn abbrevOf(c: Color) []const u8 {
+    return switch (c) {
+        .default => "",
+        .black => "Bk",
+        .red => "Rd",
+        .green => "Gn",
+        .yellow => "Yw",
+        .blue => "Bl",
+        .magenta => "Mg",
+        .cyan => "Cy",
+        .white => "Wh",
+    };
+}
+
+/// Every named colour in `Color` order, `.default` excluded, each with its label.
+const SWATCHES = blk: {
+    const all = std.enums.values(Color);
+    var t: [all.len - 1]Swatch = undefined;
+    var n: usize = 0;
+    for (all) |c| {
+        if (c == .default) continue;
+        t[n] = .{ .color = c, .abbrev = abbrevOf(c) };
+        n += 1;
+    }
+    break :blk t;
+};
+
+/// The palette — the named terminal colors, in `Color` order. `Color.default` is excluded.
+pub const PALETTE = blk: {
+    var p: [SWATCHES.len]Color = undefined;
+    for (SWATCHES, 0..) |sw, i| p[i] = sw.color;
+    break :blk p;
+};
 pub const Index = std.math.IntFittingRange(0, PALETTE.len - 1);
 pub const SWATCH_COUNT: u16 = @intCast(PALETTE.len);
 /// Each swatch is 3 columns: 2-char abbreviation + 1 space (last swatch has no trailing space but
 /// we still allocate it so the width formula is uniform).
 pub const SWATCH_W: u16 = 3;
-/// Total width: 8 swatches × 3 = 24 columns.
+/// Total width: every swatch slot.
 pub const COLOR_PICKER_W: u16 = SWATCH_COUNT * SWATCH_W;
 /// Total height: 2 rows (marker row + name row).
 pub const COLOR_PICKER_H: u16 = 2;
 
-/// Short 2-char abbreviation for each palette color (parallel to PALETTE).
-const ABBREV = [_][]const u8{ "Bk", "Rd", "Gn", "Yw", "Bl", "Mg", "Cy", "Wh" };
+comptime {
+    for (SWATCHES) |sw| std.debug.assert(sw.abbrev.len + 1 == SWATCH_W); // 2-char label + 1 space
+}
 
 pub const ColorPicker = struct {
     control: Control,
@@ -175,7 +210,7 @@ pub const ColorPicker = struct {
                 const sx: u16 = r.x +| (@as(u16, @intCast(i)) *| SWATCH_W);
                 if (sx +| 2 > end_x) break;
                 const text_col = if (col == .black) border else col; // black-on-black invisible; use border
-                _ = render.drawText(s, sx, r.y +| 1, sx +| 2, ABBREV[i], text_col);
+                _ = render.drawText(s, sx, r.y +| 1, sx +| 2, SWATCHES[i].abbrev, text_col);
                 if (i + 1 < PALETTE.len and sx +| 3 <= end_x) {
                     _ = render.drawText(s, sx +| 2, r.y +| 1, sx +| 3, " ", base);
                 }

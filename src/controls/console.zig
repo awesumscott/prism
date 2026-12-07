@@ -549,15 +549,18 @@ pub fn ConsoleTyped(
     };
 }
 
-/// Default Console: 64 output lines × 256 bytes each, 256-byte input field.
-pub const Console = ConsoleTyped(64, 256, 256);
-
-/// Documentation stub for common capacity choices (not stored in any control).
+/// A Console's capacities. The defaults are the default `Console`'s: 64 output lines × 256 bytes each,
+/// 256-byte input field.
 pub const ConsoleConfig = struct {
     max_lines: usize = 64,
     line_cap: usize = 256,
     input_cap: usize = 256,
 };
+
+const default_config: ConsoleConfig = .{};
+
+/// The default Console, sized by `ConsoleConfig`'s defaults.
+pub const Console = ConsoleTyped(default_config.max_lines, default_config.line_cap, default_config.input_cap);
 
 // ── tests ──────────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;

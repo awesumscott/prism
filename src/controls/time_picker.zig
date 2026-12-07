@@ -31,8 +31,10 @@ const Color = core.Color;
 const Theme = core.Theme;
 const glyphs = core.glyphs;
 
-/// Minimum width: "HH:MM ^v" = 8 columns.
-pub const TIME_PICKER_W: u16 = 8;
+/// The drawn cell-grid text: `HH:MM`, a space, and the two spin glyphs (one column each).
+const DRAWN = "HH:MM ^v";
+/// Minimum width: the drawn text's columns.
+pub const TIME_PICKER_W: u16 = DRAWN.len;
 
 /// Which inner field is active.
 const Field = enum { hour, minute };

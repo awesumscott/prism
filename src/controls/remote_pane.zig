@@ -124,9 +124,9 @@ pub const ReconNode = struct {
     }
 };
 
-/// Max nodes a reconstruction holds (the wire sink caps a projection at 64 events; opens ≤ events, so
-/// 64 is a safe ceiling). Overflow clamps (drops the surplus tail) — the wire-sink `FixedBuf` discipline.
-pub const MAX_NODES = 64;
+/// Max nodes a reconstruction holds: the wire sink's event cap (opens ≤ events, so it is a safe ceiling).
+/// Overflow clamps (drops the surplus tail) — the wire-sink `FixedBuf` discipline.
+pub const MAX_NODES = semantic.MAX_EVENTS;
 
 /// The result of `reconstruct`: the decoded node count + whether the view is PARTIAL. `truncated` is
 /// true iff the wire's `FLAG_TRUNCATED` header was set (the producer's sink overflowed a `FixedBuf`

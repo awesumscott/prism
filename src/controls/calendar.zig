@@ -36,9 +36,11 @@ const Surface = core.Surface;
 const Color = core.Color;
 const Theme = core.Theme;
 
-/// Minimum render width: "Su Mo Tu We Th Fr Sa" = 20 columns.
-pub const CAL_MIN_W: u16 = 20;
-/// Fixed allocated rows: 1 header + 6 week rows = 7. We expose 8 so a parent can leave a gap.
+/// The weekday header row.
+const CAL_HEADER = "Su Mo Tu We Th Fr Sa";
+/// Minimum render width: the weekday header's columns.
+pub const CAL_MIN_W: u16 = CAL_HEADER.len;
+/// Allocated rows: 1 header + 6 week rows + 1 spare so a parent can leave a gap.
 pub const CAL_ROWS: u16 = 8;
 
 /// What a date constructor refuses: a month outside 1..12, a year outside 1..9999 (the proleptic
@@ -213,8 +215,7 @@ pub const Calendar = struct {
         const border = s.theme.color(.border);
 
         // Header row — always at row 0
-        const header = "Su Mo Tu We Th Fr Sa";
-        _ = render.drawText(s, r.x, r.y, end_x, header, border);
+        _ = render.drawText(s, r.x, r.y, end_x, CAL_HEADER, border);
         if (r.h < 2) return;
 
         const first_dow = weekdayOfFirst(self.year, self.month);

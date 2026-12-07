@@ -38,7 +38,7 @@ const Theme = core.Theme;
 
 /// Stacking axis for the progress bar. `.horizontal` (default) fills left-to-right; `.vertical`
 /// fills bottom-up (natural for level meters, download thermometers, etc.).
-pub const Orientation = enum { horizontal, vertical };
+pub const Orientation = @import("panels/stack_panel.zig").Orientation;
 
 pub const ProgressBar = struct {
     control: Control,

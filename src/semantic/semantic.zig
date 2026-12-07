@@ -19,6 +19,7 @@ pub const SemanticWire = wire_sink.SemanticWire;
 pub const SemEvent = wire_sink.Event;
 pub const SemEventKind = wire_sink.EventKind;
 pub const SemWireReader = wire_sink.Reader;
+pub const MAX_EVENTS = wire_sink.MAX_EVENTS; // max events (nodes) per wire projection
 pub const MAX_VERBS = wire_sink.MAX_VERBS; // max attenuated verbs per wire node (bounds the verb_buf)
 pub const streamIdsUnique = wire_sink.streamIdsUnique; // consumer-side duplicate-id reject (fail-closed)
 pub const streamWellFormed = wire_sink.streamWellFormed; // consumer-side structural validity (decodes whole + nests)

@@ -58,6 +58,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
+const sem_items = @import("sem_items.zig");
 const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
@@ -80,13 +81,12 @@ const box = box_chrome.box;
 pub const DEFAULT_MAX_VISIBLE: u16 = 8;
 
 /// Maximum non-surplus candidates exposed in the semantic face (the visual render is unbounded — it
-/// scrolls through every candidate via `max_visible`/`scroll_offset` regardless). Mirrors
-/// `ContextMenu.MAX_SEM_ITEMS`'s role for this control's own bounded scratch storage.
-pub const MAX_SEM_ITEMS: usize = 64;
+/// scrolls through every candidate via `max_visible`/`scroll_offset` regardless). The same cap as
+/// `ContextMenu`'s (`sem_items.zig`).
+pub const MAX_SEM_ITEMS = sem_items.MAX_SEM_ITEMS;
 
-/// Name-arena capacity (bytes of candidate text across one popup's face). Mirrors
-/// `ContextMenu.SEM_NAMES_CAP`'s sizing (`MAX_SEM_ITEMS * 64`).
-pub const SEM_NAMES_CAP: usize = MAX_SEM_ITEMS * 64;
+/// Name-arena capacity (bytes of candidate text across one popup's face); `ContextMenu`'s too.
+pub const SEM_NAMES_CAP = sem_items.SEM_NAMES_CAP;
 
 /// A dummy vtable for semantic-stub Control nodes (no layout/render; children() → &.{}) — identical in
 /// shape to `context_menu.zig`'s own (each file owns its copy; these are leaf stubs the projection only
@@ -258,10 +258,7 @@ pub const CompletionPopup = struct {
     /// seam (`repl.zig`'s Tab handling) is that boundary here, the way ContextMenu's C-ABI construction
     /// path is for menu items.
     pub fn semFaceFits(candidates: []const []const u8) bool {
-        if (candidates.len > MAX_SEM_ITEMS) return false;
-        var bytes: usize = 0;
-        for (candidates) |c| bytes += c.len;
-        return bytes <= SEM_NAMES_CAP;
+        return sem_items.namesFit(candidates);
     }
 
     /// Derive `sem_nodes` / `sem_kids` / `sem_names` from `candidates` AT `self`'s current address —

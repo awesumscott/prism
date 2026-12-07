@@ -45,7 +45,7 @@ const Color = core.Color;
 const Theme = core.Theme;
 
 /// The axis the scrollbar tracks.
-pub const Orientation = enum { vertical, horizontal };
+pub const Orientation = @import("panels/stack_panel.zig").Orientation;
 
 pub const ScrollBar = struct {
     control: Control,
