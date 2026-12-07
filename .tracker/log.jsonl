@@ -1224,3 +1224,5 @@
 {"op":"setState","id":"01M970B9E87Q7ZXSM9RKKZG65M","state":"done","ts":1796647295880}
 {"op":"setState","id":"01M970B9FERKCQV7VYCM8W1Z87","state":"done","ts":1796647295926}
 {"op":"setState","id":"01M970B9GMGV3TJY0SN8GNWQXM","state":"leased","holder":"lane-24b","ts":1796647307236}
+{"op":"setState","id":"01M970B9GMGV3TJY0SN8GNWQXM","state":"done","ts":1796647990971}
+{"op":"setState","id":"01M970B9HNW8ZV54NBZD186YYA","state":"leased","holder":"lane-24c","ts":1796647996608}
