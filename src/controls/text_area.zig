@@ -86,6 +86,8 @@ pub fn TextAreaTyped(comptime cap: usize) type {
         /// equals the caret, the caret sits at the END of the row before that offset, not the start of the next. Set
         /// by End; any other caret move or edit clears it.
         end_affinity: ?usize = null,
+        /// `wrapW` when `end_affinity` was set: a different width re-breaks the rows and voids it.
+        affinity_w: u16 = 0,
         /// Viewport height in rows as last seen by a software pass: what a page means. 0 until the first pass.
         last_view_rows: usize = 0,
         /// The wheel's remainder, in 120ths of a line.
@@ -145,9 +147,8 @@ pub fn TextAreaTyped(comptime cap: usize) type {
                 .text = self.slice(),
                 .follow_tail = self.follow_tail,
                 .read_only = self.read_only,
-                // The EDIT counts UTF-16 units, the buffer UTF-8 bytes: `cap` units refuses typing at the
-                // capacity for ASCII text; wider text can still exceed it and is refused by the model.
-                .max_text = cap,
+                // The EDIT counts UTF-16 units (a newline is two), the buffer UTF-8 bytes: state what is left.
+                .text_room = cap - self.ed.len,
             };
         }
 
@@ -250,25 +251,44 @@ pub fn TextAreaTyped(comptime cap: usize) type {
         pub fn appendLine(self: *Self, txt: []const u8) void {
             const line = unicode.cutScalar(txt, cap);
             // A line that points into our own buffer (`appendLine(lastLine())`, the C `get_text` pointer) would be
-            // moved or overwritten by the eviction below: stage it outside first.
+            // moved or overwritten by the eviction below. Evictions only slide the text down by `k` bytes: a line
+            // starting at or after `k` survives at `p - k`; only the part inside the first `k` bytes needs staging.
             const base = @intFromPtr(&self.buf);
             const at = @intFromPtr(line.ptr);
-            if (line.len > 0 and at >= base and at < base + cap) return self.appendStaged(line);
-            self.appendBytes(line);
+            if (line.len == 0 or at < base or at >= base + cap) return self.appendBytes(line, null);
+            const p = at - base;
+            const k = self.evictBytes(line.len);
+            if (p >= k) return self.appendBytes("", .{ .off = p - k, .n = line.len });
+            @call(.never_inline, appendStaged, .{ self, p, @min(line.len, k - p), line.len });
         }
 
-        /// `appendLine` for bytes inside `buf`: the copy lives on the stack (at most `cap` bytes) for the call.
-        fn appendStaged(self: *Self, line: []const u8) void {
+        /// How many bytes of the oldest lines `appendLine` of an `n`-byte line drops.
+        fn evictBytes(self: *const Self, n: usize) usize {
+            const t = self.slice();
+            var k: usize = 0;
+            while (t.len - k > 0 and t.len - k + 1 + n > cap) {
+                const e = edit.lineEnd(t, k);
+                k = if (e < t.len) e + 1 else t.len;
+            }
+            return k;
+        }
+
+        /// `appendLine` for a line that starts inside the bytes about to be evicted: its first `lost` bytes are
+        /// staged on the stack (at most `cap`; this is why it is never inlined into `appendLine`), the rest slides
+        /// to the front and is read from there.
+        fn appendStaged(self: *Self, p: usize, lost: usize, n: usize) void {
             var tmp: [cap]u8 = undefined;
-            @memcpy(tmp[0..line.len], line);
-            self.appendBytes(tmp[0..line.len]);
+            @memcpy(tmp[0..lost], self.buf[p..][0..lost]);
+            self.appendBytes(tmp[0..lost], if (lost < n) .{ .off = 0, .n = n - lost } else null);
         }
 
-        fn appendBytes(self: *Self, line: []const u8) void {
+        /// Append `head` and then the `rest` bytes of `buf` (a line that survived the eviction, read after it).
+        fn appendBytes(self: *Self, head: []const u8, rest: ?struct { off: usize, n: usize }) void {
+            const total = head.len + if (rest) |r| r.n else 0;
             const was_end = self.ed.caret == self.ed.len and self.ed.anchor == null;
             var saved = self.ed;
             var changed = false;
-            while (self.ed.len > 0 and self.ed.len + 1 + line.len > cap) {
+            while (self.ed.len > 0 and self.ed.len + 1 + total > cap) {
                 const t = self.slice();
                 const e = edit.lineEnd(t, 0);
                 const k = if (e < t.len) e + 1 else t.len;
@@ -279,7 +299,10 @@ pub fn TextAreaTyped(comptime cap: usize) type {
             if (self.ed.len > 0) {
                 if (self.change(self.ed.len, self.ed.len, "\n") == .changed) changed = true;
             }
-            if (self.change(self.ed.len, self.ed.len, line) == .changed) changed = true;
+            if (self.change(self.ed.len, self.ed.len, head) == .changed) changed = true;
+            if (rest) |r| {
+                if (self.change(self.ed.len, self.ed.len, self.buf[r.off..][0..r.n]) == .changed) changed = true;
+            }
             if (was_end) {
                 self.ed.caret = self.ed.len;
                 self.ed.anchor = null;
@@ -293,7 +316,7 @@ pub fn TextAreaTyped(comptime cap: usize) type {
         // ── rows: the only code that finds where a screen line starts and ends ─────────────────────
 
         /// One screen line: buffer offsets of its first byte, the exclusive end of what it draws (trailing
-        /// whitespace at a soft break is trimmed), and the start of the following row (null at the document's end).
+        /// whitespace at a soft break is trimmed; the last row of a logical line is not), and the start of the following row (null at the document's end).
         const Row = struct { start: usize, end: usize, next: ?usize };
 
         /// The wrap width in the unit last measured in: the inner width less the caret glyph, at least 1. 0 means
@@ -332,7 +355,9 @@ pub fn TextAreaTyped(comptime cap: usize) type {
             var ad = Adapter{ .base = line_start, .out = sink };
             wrap.forEachLine(&[_][]const u8{t[line_start..le]}, w, m, &ad);
             if (!ad.stopped) {
-                if (ad.pending) |p| _ = sink.row(.{ .start = line_start + p.start, .end = line_start + p.end, .next = after });
+                // The last row runs to the real line end: `wrap` trims whitespace at the end of its text, but only a soft
+                // break trims; trailing spaces on a logical line are text the caret can sit after.
+                if (ad.pending) |p| _ = sink.row(.{ .start = line_start + p.start, .end = le, .next = after });
             }
         }
 
@@ -357,14 +382,20 @@ pub fn TextAreaTyped(comptime cap: usize) type {
         /// The row the caret is drawn on and the row keys act from: the row its offset starts, or, when `end_affinity`
         /// holds, the row that ends there.
         fn caretRow(self: *const Self) Row {
-            if (self.end_affinity == self.ed.caret and self.ed.caret > 0) return self.rowAt(self.ed.caret - 1);
+            if (self.affinity() == self.ed.caret and self.ed.caret > 0) return self.rowAt(self.ed.caret - 1);
             return self.rowAt(self.ed.caret);
+        }
+
+        /// `end_affinity` while the width it was set under still holds.
+        fn affinity(self: *const Self) ?usize {
+            if (self.end_affinity != null and self.affinity_w == self.wrapW()) return self.end_affinity;
+            return null;
         }
 
         /// The caret as drawn on `row`, honouring `end_affinity` (null: not on this row).
         fn caretOn(self: *const Self, row: Row) ?usize {
             const c = self.ed.caret;
-            if (self.end_affinity == c) {
+            if (self.affinity() == c) {
                 if (row.next == c) return c;
                 if (row.start == c) return null;
             }
@@ -424,7 +455,7 @@ pub fn TextAreaTyped(comptime cap: usize) type {
                 .tail => tail,
                 .free => v,
                 .caret => blk: {
-                    const cr = self.rowStart(self.ed.caret);
+                    const cr = self.caretRow().start;
                     if (cr < v) break :blk cr;
                     if (self.rowsFwd(v, rows)) |r| {
                         if (cr >= r) break :blk self.rowsBack(cr, rows - 1);
@@ -540,7 +571,14 @@ pub fn TextAreaTyped(comptime cap: usize) type {
             const was = self.view;
             self.view = .caret;
             self.end_affinity = null;
-            const moved = edit.moveTo(&self.ed, self.offsetAtX(target, goal), extend);
+            const to = self.offsetAtX(target, goal);
+            const moved = edit.moveTo(&self.ed, to, extend);
+            // A goal at or past a hard-broken row's width lands on the next row's start: keep the caret on this row.
+            const trow = self.rowAt(target);
+            if (trow.next == to and trow.end == to and to < self.ed.len) {
+                self.end_affinity = to;
+                self.affinity_w = self.wrapW();
+            }
             self.goal_x = goal;
             if (moved or was != .caret) self.control.invalidate(.visual);
             return true;
@@ -641,6 +679,7 @@ pub fn TextAreaTyped(comptime cap: usize) type {
                             // A hard break puts `to` at the next row's start: keep the caret on this row.
                             if (!ch.mods.ctrl and row.next == to and to < self.ed.len) {
                                 self.end_affinity = to;
+                                self.affinity_w = self.wrapW();
                                 self.control.invalidate(.visual);
                             }
                             return true;
@@ -692,7 +731,12 @@ pub fn TextAreaTyped(comptime cap: usize) type {
             const w: u16 = @min(@max(max_w +| ctx.textWidth("|"), 2) +| 2 *| ctx.fieldInset(), avail.w);
             // Height: one row per wrapped line at that width, plus the field inset above and below under pixel (`nativeLinesH`).
             const caret_w = ctx.textWidth("|");
-            const rows = wrap.extent(&[_][]const u8{self.slice()}, @max(1, w -| 2 *| ctx.fieldInset() -| caret_w), ctx).lines;
+            // Per logical line, as `rowsOfLine` breaks them: `wrap` also breaks at a `\r`, and "\r\n" over the whole
+            // text is one cluster, so wrapping the whole slice would count differently from what is drawn.
+            const ww: u16 = @max(1, w -| 2 *| ctx.fieldInset() -| caret_w);
+            var rows: u16 = 0;
+            var lines = std.mem.splitScalar(u8, self.slice(), '\n');
+            while (lines.next()) |line| rows +|= wrap.extent(&[_][]const u8{line}, ww, ctx).lines;
             const h: u16 = @min(ctx.nativeLinesH(rows, avail.h), avail.h);
             return .{ .w = w, .h = h };
         }
@@ -1882,4 +1926,112 @@ test "appendLine of text that points into its own buffer survives the eviction" 
     try ta.setText("aaaa\nbbbb\ncccc");
     ta.appendLine(ta.slice()); // the whole text, every byte of it evicted first
     try testing.expectEqualStrings("aaaa\nbbbb\ncccc", ta.slice());
+}
+
+// ── review batch 9 (b9 S1-S4, E1, E2) ───────────────────────────────────────────────────────────
+
+test "trailing spaces are text the caret can sit after (b9 S1)" {
+    const saved = core.glyphs.mode;
+    core.glyphs.force(.ascii7);
+    defer core.glyphs.mode = saved;
+    var ta = TextAreaTyped(64).init();
+    try wrapped(64, &ta, "", 10, 2);
+    typeStr(&ta, "abc ");
+    ta.control.focused = true;
+    var s = try Surface.init(testing.allocator, 10, 2);
+    defer s.deinit(testing.allocator);
+    ta.control.render(&s);
+    var b: [32]u8 = undefined;
+    try testing.expectEqualStrings("abc |", rowStr(&s, 0, 10, &b));
+    try testing.expectEqual(@as(u16, 4), ta.control.vtable.text_caret.?(&ta.control).x);
+    // the pixel face's caret rect is after the space too
+    const pm = core.PixelMetrics{};
+    const ctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
+    ta.control.last_ctx = ctx;
+    ta.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 50 };
+    try testing.expectEqual(ctx.fieldInset() + ctx.textWidth("abc "), ta.control.vtable.text_caret.?(&ta.control).x);
+    // indentation on an otherwise empty line
+    ta.control.last_ctx = core.layout.cell;
+    ta.control.rect = .{ .x = 0, .y = 0, .w = 10, .h = 2 };
+    try ta.setText("   ");
+    var s2 = try Surface.init(testing.allocator, 10, 2);
+    defer s2.deinit(testing.allocator);
+    ta.control.render(&s2);
+    try testing.expectEqualStrings("   |", rowStr(&s2, 0, 10, &b));
+    // End goes past trailing spaces
+    try ta.setText("abc   ");
+    ta.ed.caret = 1;
+    _ = ta.control.keystroke(key(.end));
+    try testing.expectEqual(@as(usize, 6), ta.ed.caret);
+}
+
+test "Down and Up across hard-broken rows at a full-width goal skip nothing and stick nowhere (b9 S2)" {
+    var ta = TextAreaTyped(64).init();
+    try wrapped(64, &ta, "xxxxx\naaaaaaaaaa", 6, 6); // wrap width 5: rows [0,5) [6,11) [11,16)
+    ta.ed.caret = 5; // goal 5
+    try testing.expect(ta.control.keystroke(key(.arrow_down)));
+    try testing.expectEqual(@as(usize, 11), ta.ed.caret);
+    try testing.expectEqual(@as(usize, 6), ta.caretRow().start); // drawn on row 1, not row 2
+    try testing.expect(ta.control.keystroke(key(.arrow_up)));
+    try testing.expectEqual(@as(usize, 5), ta.ed.caret);
+    try testing.expect(ta.control.keystroke(key(.arrow_down)));
+    try testing.expect(ta.control.keystroke(key(.arrow_down)));
+    try testing.expectEqual(@as(usize, 16), ta.ed.caret);
+}
+
+test "appendLine stages only what the eviction would destroy (b9 S3)" {
+    var ta = TextAreaTyped(16).init();
+    try ta.setText("aaaa\nbbbb\ncccc");
+    ta.appendLine(ta.slice()[3..]); // starts inside the evicted bytes, ends past them
+    try testing.expectEqualStrings("cccc\na\nbbbb\ncccc", ta.slice());
+    try ta.setText("aaaa\nbbbb\ncccc");
+    ta.appendLine(ta.lastLine()); // survives the eviction: needs no staging
+    try testing.expectEqualStrings("bbbb\ncccc\ncccc", ta.slice());
+}
+
+test "a large capacity: appendLine of its own tail works (b9 S3)" {
+    const Big = TextAreaTyped(200 * 1024);
+    var ta: *Big = try testing.allocator.create(Big);
+    defer testing.allocator.destroy(ta);
+    ta.initInPlace();
+    const line: [1000]u8 = @splat('x');
+    for (0..210) |_| ta.appendLine(&line);
+    try testing.expect(ta.slice().len <= 200 * 1024);
+    ta.appendLine(ta.lastLine());
+    const t = ta.slice();
+    try testing.expectEqual(@as(u8, '\n'), t[t.len - 1001]);
+    try testing.expectEqual(@as(u8, '\n'), t[t.len - 2002]);
+}
+
+test "a carriage return counts the same rows in measure and in the drawn rows (b9 S4)" {
+    var ta = TextAreaTyped(64).init();
+    try wrapped(64, &ta, "abc\r\ndef", 20, 10);
+    const d = ta.control.measure(.{ .w = 20, .h = 10 }, core.layout.cell);
+    var n: usize = 1;
+    var row = ta.rowAt(0);
+    while (row.next) |nx| : (row = ta.rowAt(nx)) n += 1;
+    try testing.expectEqual(n, d.h);
+}
+
+test "End on the last visible row does not scroll (b9 E1)" {
+    var ta = TextAreaTyped(64).init();
+    try wrapped(64, &ta, "aaaaaaaaaaaaaaaaaaaaaaaaa", 6, 4); // five rows of 5, a 4-row view
+    var s = try Surface.init(testing.allocator, 6, 4);
+    defer s.deinit(testing.allocator);
+    ta.ed.caret = 17; // on row 3
+    ta.control.render(&s);
+    try testing.expectEqual(@as(usize, 0), ta.view_off);
+    _ = ta.control.keystroke(key(.end)); // 20: the end of row 3, drawn there
+    ta.control.render(&s);
+    try testing.expectEqual(@as(usize, 0), ta.view_off);
+}
+
+test "an end-of-row affinity does not survive a width change (b9 E2)" {
+    var ta = TextAreaTyped(64).init();
+    try wrapped(64, &ta, "aaaaaaaaaa", 6, 4);
+    ta.ed.caret = 2;
+    _ = ta.control.keystroke(key(.end));
+    try testing.expectEqual(@as(?usize, 5), ta.affinity());
+    ta.control.rect.w = 8;
+    try testing.expectEqual(@as(?usize, null), ta.affinity());
 }

@@ -303,6 +303,7 @@ const ES_AUTOVSCROLL: DWORD = 0x0040; // auto-scroll vertically past the visible
 const ES_READONLY: DWORD = 0x0800; // a read-only edit (EM_SETREADONLY sets and clears it)
 const EM_SETLIMITTEXT: UINT = 0x00C5; // EDIT: the most UTF-16 units the user can type (WM_SETTEXT is not limited)
 const EM_GETLIMITTEXT: UINT = 0x00D5;
+const EM_UNDO: UINT = 0x00C7;
 const ES_WANTRETURN: DWORD = 0x1000; // Enter inserts a newline into the control (instead of a dialog default-button)
 const EM_SETSEL: UINT = 0x00B1; // EDIT: set the selection/caret (wParam=start, lParam=end; huge = clamp to end)
 const EM_SCROLL: UINT = 0x00B5; // EDIT: scroll vertically without moving the caret (wParam = SB_PAGEUP/SB_PAGEDOWN — the log-paging verb)
@@ -312,6 +313,16 @@ const EM_SETREADONLY: UINT = 0x00CF; // EDIT: set/clear ES_READONLY at runtime (
 // the 512-unit stack idiom every other text push uses, so this saves an allocation per push; a longer log
 // allocates (`wide_mod.Wide`). Module-level is safe — sync runs only on the UI/message-loop thread.
 var textarea_wide_buf: [16384]u16 = undefined;
+
+/// Tell a `.textarea` EDIT how much more the model can take (`NativeWidget.text_room`): its current length in UTF-16 units plus twice
+/// the room in bytes (a newline is two units for one byte, so that is the most the model could still accept; an edit that still
+/// overshoots the byte count is undone in `onEditChange`). Null: unstated, the EDIT keeps its limit.
+fn applyTextRoom(hwnd: HWND, room: ?usize) void {
+    const r = room orelse return;
+    const cur: usize = @intCast(@max(GetWindowTextLengthW(hwnd), 0));
+    const want = @min(cur +| 2 *| r, 0x7FFF_FFFE);
+    if (@as(usize, @bitCast(SendMessageW(hwnd, EM_GETLIMITTEXT, 0, 0))) != want) _ = SendMessageW(hwnd, EM_SETLIMITTEXT, want, 0);
+}
 // The LF -> CRLF scratch for the same push (`win32_edit.Crlf`); same one-thread rule.
 var textarea_crlf_buf: [32768]u8 = undefined;
 const PBM_SETRANGE32: UINT = 0x0406; // commctrl: set the progress range as two i32s (wParam=low, lParam=high)
@@ -3822,7 +3833,7 @@ pub const Window = struct {
                         // read_only via the runtime message (no per-kind style fork in mappedClass),
                         // and an initial tail pin so a pre-populated log opens at its end.
                         if (spec.read_only) _ = SendMessageW(child, EM_SETREADONLY, 1, 0);
-                        if (spec.max_text > 0) _ = SendMessageW(child, EM_SETLIMITTEXT, spec.max_text, 0);
+                        applyTextRoom(child, spec.text_room);
                         if (spec.follow_tail) {
                             _ = SendMessageW(child, EM_SETSEL, 0x0FFF_FFFF, 0x0FFF_FFFF);
                             _ = SendMessageW(child, EM_SCROLLCARET, 0, 0);
@@ -4462,13 +4473,14 @@ pub const Window = struct {
                     // `read_only` and the limit are runtime state of the EDIT: re-apply when the model's differ (the realize-time send is not enough).
                     const style: DWORD = @truncate(@as(usize, @bitCast(GetWindowLongPtrW(e.hwnd, GWL_STYLE))));
                     if ((style & ES_READONLY != 0) != spec.read_only) _ = SendMessageW(e.hwnd, EM_SETREADONLY, @intFromBool(spec.read_only), 0);
-                    if (spec.max_text > 0 and @as(usize, @bitCast(SendMessageW(e.hwnd, EM_GETLIMITTEXT, 0, 0))) != spec.max_text) _ = SendMessageW(e.hwnd, EM_SETLIMITTEXT, spec.max_text, 0);
                     const push = editNeedsPush(e.hwnd, .textarea, spec.text); // the user's typing is already in the EDIT: a push resets its caret
                     var si = SCROLLINFO{ .fMask = SIF_ALL };
                     const was_at_bottom = if (spec.follow_tail and GetScrollInfo(e.hwnd, SB_VERT, &si) != 0)
                         win32_scroll.atBottom(si.nPos, si.nPage, si.nMax)
                     else
                         true;
+                    if (push) _ = SendMessageW(e.hwnd, EM_SETLIMITTEXT, 0x7FFF_FFFE, 0); // a model push is not the user typing; the limit is re-stated below
+                    defer applyTextRoom(e.hwnd, spec.text_room);
                     const crlf = if (push) edit_plan.Crlf.init(&textarea_crlf_buf, spec.text, std.heap.page_allocator) catch null else null;
                     defer if (crlf) |c| c.deinit(std.heap.page_allocator);
                     if (!push or crlf == null) {} else if (wide_mod.Wide.init(&textarea_wide_buf, crlf.?.s, std.heap.page_allocator)) |w| {
@@ -5052,6 +5064,20 @@ pub const Window = struct {
             var scratch: [1536]u8 = undefined;
             const lf = lfView(text.s, &scratch, std.heap.page_allocator) orelse return;
             defer lf.deinit(std.heap.page_allocator);
+            // An edit that would take the model past its byte room (a char of 2-3 bytes in one unit, a paste) is refused whole, as on
+            // the other faces: the sync pushes the model's text back over it and the caret goes back to where it was before the edit
+            // (EM_UNDO would undo the whole typing run, not the last key).
+            const wgt = if (e.control.vtable.widget) |wf| wf(e.control) else null;
+            if (wgt) |wg| if (wg.text_room) |room| if (lf.s.len > wg.text.len +| room) {
+                const caret: usize = @as(usize, @bitCast(SendMessageW(e.hwnd, EM_GETSEL, 0, 0))) >> 16 & 0xFFFF;
+                const was: usize = @intCast(@max(GetWindowTextLengthW(e.hwnd), 0));
+                e.control.invalidate(.visual); // so the sync revisits this control
+                self.sync();
+                const now: usize = @intCast(@max(GetWindowTextLengthW(e.hwnd), 0));
+                const back = @min(caret -| (was -| now), now);
+                _ = SendMessageW(e.hwnd, EM_SETSEL, back, @intCast(back));
+                return;
+            };
             if (edit_plan.applyEnChange(g_edit_echo.active(), e.control, lf.s)) self.sync();
             return;
         }
@@ -9674,14 +9700,14 @@ test "reconcile: a close made from inside a pass ends its surface and loses noth
 }
 
 fn vLimitWidget(_: *const prism.Control) prism.NativeWidget {
-    return .{ .kind = .textarea, .text = "", .max_text = 8 };
+    return .{ .kind = .textarea, .text = "", .text_room = 8 };
 }
 fn vLimitMeasure(_: *prism.Control, _: prism.Size, _: prism.LayoutContext) prism.Size {
     return .{ .w = 20, .h = 4 };
 }
 const v_limit_vtable = prism.Control.VTable{ .measure = vLimitMeasure, .arrange = vProbeArrange, .render = vProbeRender, .children = vProbeChildren, .widget = vLimitWidget };
 
-test "textarea EDIT: read_only follows the model after present, and the descriptor's max_text limits what the user can type (01M972P6N follow-up, b8 T2/T3)" {
+test "textarea EDIT: read_only follows the model after present, and the descriptor's text_room limits what the user can type (01M972P6N follow-up, b8 T2/T3)" {
     var ta = prism.TextArea.init();
     var w = try Window.open("verify textarea state", 400, 300);
     defer {
@@ -9717,7 +9743,43 @@ test "textarea EDIT: read_only follows the model after present, and the descript
     try w2.present(&lim);
     const e2 = vEntryHwnd(&w2, &lim);
     try testing.expect(e2 != null);
-    try testing.expectEqual(@as(isize, 8), SendMessageW(e2, EM_GETLIMITTEXT, 0, 0));
-    for ("abcdefghij") |ch| _ = SendMessageW(e2, WM_CHAR, ch, 1);
-    try testing.expectEqual(@as(i32, 8), GetWindowTextLengthW(e2)); // the ninth key was refused at the limit
+    // The room is bytes; the limit is units: the current length plus twice the room (a newline is two units for one byte).
+    try testing.expectEqual(@as(isize, 16), SendMessageW(e2, EM_GETLIMITTEXT, 0, 0));
+}
+
+test "textarea EDIT: a real TextArea takes typing up to its byte cap through newlines, and refuses a wide char at the cap with the caret kept (b9 W2)" {
+    var ta = prism.TextAreaTyped(16).init();
+    var w = try Window.open("verify textarea room", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&ta.control);
+    const ed = vEntryHwnd(&w, &ta.control);
+    try testing.expect(ed != null);
+    // 16 bytes as "abc\n" x 4 is 20 EDIT units: the old `cap`-units limit refused the 16th unit.
+    for (0..4) |_| {
+        for ("abc\r") |ch| _ = SendMessageW(ed, WM_CHAR, ch, 1);
+    }
+    try testing.expectEqual(@as(usize, 16), ta.ed.len);
+    _ = SendMessageW(ed, WM_CHAR, 'z', 1); // full: refused
+    try testing.expectEqual(@as(usize, 16), ta.ed.len);
+    try testing.expectEqual(@as(i32, 20), GetWindowTextLengthW(ed));
+
+    // Non-ASCII: one unit, three bytes. At 2 bytes of room the EDIT would take it; the model cannot, so it is undone.
+    var tb = prism.TextAreaTyped(16).init();
+    var w2 = try Window.open("verify textarea wide", 400, 300);
+    defer {
+        w2.close();
+        w2.deinit();
+    }
+    try w2.present(&tb.control);
+    const e2 = vEntryHwnd(&w2, &tb.control);
+    for ("aaaaaaaaaaaaaa") |ch| _ = SendMessageW(e2, WM_CHAR, ch, 1); // 14 bytes
+    try testing.expectEqual(@as(usize, 14), tb.ed.len);
+    _ = SendMessageW(e2, WM_CHAR, 0x20AC, 1); // the euro sign
+    try testing.expectEqual(@as(usize, 14), tb.ed.len);
+    try testing.expectEqual(@as(i32, 14), GetWindowTextLengthW(e2));
+    const sel: usize = @bitCast(SendMessageW(e2, EM_GETSEL, 0, 0));
+    try testing.expectEqual(@as(usize, 14), sel & 0xFFFF); // the caret stayed at the end
 }
