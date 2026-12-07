@@ -1185,3 +1185,6 @@
 {"op":"setState","id":"01M970B96F59C47Q5GQJWWCFF8","state":"leased","holder":"lane-20b","ts":1796640899021}
 {"op":"appendBody","id":"01M970B9C7QTHBRTSV2RT2K7DY","text":"Note from 13b (2026-12-07): live_gallery's embedded GalleryView is ~24 rows; on a 24-row terminal the status bar is clipped (the Fruit row sits on row 23). Fit the default terminal (e.g. a ScrollViewer around the form or a compact option).","ts":1796641014467}
 {"op":"setState","id":"01M970B949NVRVK99MJ8DCJFJH","state":"done","ts":1796641207882}
+{"op":"setState","id":"01M970B96F59C47Q5GQJWWCFF8","state":"done","ts":1796641498994}
+{"op":"setState","id":"01M970B97CB57CAJBZ396T27WP","state":"leased","holder":"lane-21","ts":1796641525352}
+{"op":"setState","id":"01M970B996TMP29RMYRKY3SMVN","state":"leased","holder":"lane-26","ts":1796641525376}
