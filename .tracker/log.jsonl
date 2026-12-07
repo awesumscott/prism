@@ -1239,3 +1239,5 @@
 {"op":"appendBody","id":"01M970B9YRN0AY0KEXQD84QJJF","text":"Note from 17a: C# PrismStatus (PrismException.cs) is the one remaining hand-written ABI mirror; generate it from abi.Status like PrismAbi.cs.","ts":1796651490559}
 {"op":"setState","id":"01M970B9N1AF2B71P803114SE5","state":"done","ts":1796651589925}
 {"op":"setState","id":"01M970B9QHFVZ8W29RSYBMYJ6Y","state":"leased","holder":"lane-18a","ts":1796651595597}
+{"op":"setState","id":"01M970B9QHFVZ8W29RSYBMYJ6Y","state":"done","ts":1796652023507}
+{"op":"setState","id":"01M970B9RJ3TT2178DN2EZ3SAB","state":"leased","holder":"lane-18b","ts":1796652029455}
