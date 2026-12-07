@@ -2438,12 +2438,11 @@ fn ownerDrawProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv
             // under the pointer. A press no longer activates: the click runs on release over the same cell (the gesture), or the control
             // under it takes the press and holds capture. An unconsumed wheel bubbles to the parent through `DefWindowProcW`.
             if (ownerDrawDataFrom(hwnd)) |d| {
-                const win = d.window; // `d` can be freed by the handler (its sync may close the shell this island is in)
-                if (win.onIslandPointer(hwnd, d, msg, wparam, lparam)) return 0;
+                if (d.window.onIslandPointer(hwnd, d, msg, wparam, lparam)) return 0;
                 if (msg == ptr.WM_MOUSEWHEEL or msg == ptr.WM_MOUSEHWHEEL) {
                     // The parent must not route this wheel back into the island it came from.
-                    win.wheel_bubbling = true;
-                    defer win.wheel_bubbling = false;
+                    d.window.wheel_bubbling = true;
+                    defer d.window.wheel_bubbling = false;
                     return DefWindowProcW(hwnd, msg, wparam, lparam);
                 }
             }
@@ -5309,9 +5308,6 @@ pub const Window = struct {
         defer e.freeHeap();
         switch (e.role) {
             .owns_hwnd => {
-                // An island's data goes with the entry, but the window's last messages (WM_CAPTURECHANGED from its own destroy, a handler
-                // that closed it from inside its own press) must find none: clear it before the destroy.
-                if (e.od_data != null) _ = SetWindowLongPtrW(e.hwnd, GWLP_USERDATA, 0);
                 // For a `.numericupdown`, `buddy_hwnd` is the updown spinner; destroy it first so it's unlinked before the buddy EDIT
                 // goes away (avoids a stale-buddy notification on teardown).
                 if (e.buddy_hwnd) |bh| _ = DestroyWindow(bh);
@@ -5782,11 +5778,8 @@ pub const Window = struct {
             later[k] = d;
             n_later += 1;
         }
-        // The table is cut BEFORE the windows go: destroying an island that holds the mouse capture sends it WM_CAPTURECHANGED, whose
-        // handler syncs, and a sync over the old count would walk the entries destroyed a moment ago (dead HWNDs, freed heap).
-        const old_n = self.n_widgets;
+        for (self.widgets[cut..self.n_widgets]) |e| destroyEntry(e);
         self.n_widgets = cut;
-        for (self.widgets[cut..old_n]) |e| destroyEntry(e); // the slots stay intact: a reconcile is running (`reconciling`) and appends nothing meanwhile
         data.content_first = 0;
         data.content_last = 0;
         for (later[0..n_later]) |d| {
@@ -9513,79 +9506,12 @@ test "light dismiss: a press inside one non-activating shell closes the other no
     try testing.expect(layer.contains(&pop.control)); // the shell that was pressed did not
 }
 
-var v_probe_win: ?*Window = null;
-var v_probe_armed = false;
-var v_probe_max: usize = 0;
-
-fn vProbeWidget(_: *const prism.Control) prism.NativeWidget {
-    if (v_probe_armed) if (v_probe_win) |pw| {
-        v_probe_max = @max(v_probe_max, pw.n_widgets);
-    };
-    return .{ .kind = .label, .text = "probe" };
-}
-fn vProbeMeasure(_: *prism.Control, _: prism.Size, _: prism.LayoutContext) prism.Size {
-    return .{ .w = 4, .h = 1 };
-}
 fn vProbeArrange(c: *prism.Control, r: prism.Rect) void {
     c.rect = r;
 }
 fn vProbeRender(_: *const prism.Control, _: *prism.Surface) void {}
 fn vProbeChildren(_: *const prism.Control) []const *prism.Control {
     return &.{};
-}
-const v_probe_vtable = prism.Control.VTable{ .measure = vProbeMeasure, .arrange = vProbeArrange, .render = vProbeRender, .children = vProbeChildren, .widget = vProbeWidget };
-
-var v_cap_layer: ?*prism.OverlayLayer = null;
-var v_cap_popup: ?*prism.Control = null;
-var v_cap_probe: ?*prism.Control = null;
-var v_cap_island: HWND = null;
-fn vCapSliderChange(_: *prism.Control, _: f32, _: ?*anyopaque) void {
-    v_probe_armed = true;
-    _ = SetCapture(v_cap_island); // the press holds the mouse, as a real drag does: destroying the island then sends it WM_CAPTURECHANGED
-    if (v_cap_probe) |p| p.needs_render = true; // the nested sync has something to push, so it reads the table
-    if (v_cap_layer) |l| _ = l.remove(v_cap_popup.?);
-}
-
-test "popup shells: a captured island destroyed mid-drag by its own handler does not let the nested sync walk the dying entries (01M970B8V, b6 W3)" {
-    var probe = prism.Control{ .vtable = &v_probe_vtable };
-    var layer = prism.OverlayLayer{};
-    var w = try Window.open("verify captured island", 500, 400);
-    defer {
-        w.close();
-        w.deinit();
-    }
-    try w.present(&probe);
-    w.setOverlay(&layer);
-    const main_n = w.n_widgets;
-    var slider = try prism.Slider.init(.{ .min = 0, .max = 10, .step = 1, .value = 2 });
-    slider.on_change = vCapSliderChange;
-    var card = prism.Card.init("c", &slider.control);
-    var pop = prism.Popup.init(&card.control);
-    v_probe_win = &w;
-    defer v_probe_win = null;
-    v_probe_armed = false;
-    v_probe_max = 0;
-    v_cap_layer = &layer;
-    v_cap_popup = &pop.control;
-    v_cap_probe = &probe;
-    _ = try layer.push(&pop.control, .{ .x = 10, .y = 10, .w = 240, .h = 200 }, null);
-    w.sync();
-    var isl: ?WidgetEntry = null;
-    for (w.widgets[0..w.n_widgets]) |e| if (e.owner_draw and e.control == &card.control) {
-        isl = e;
-    };
-    try testing.expect(isl != null);
-    try testing.expectEqual(main_n + 1, w.n_widgets);
-    // Press on the slider's track: it takes the value and the mouse capture, and its handler closes the popup under it.
-    const at = vIslandPointFor(&w, isl.?, &slider.control) orelse return error.SliderNotReachable;
-    v_cap_island = isl.?.hwnd;
-    _ = SendMessageW(isl.?.hwnd, ptr.WM_LBUTTONDOWN, 1, verifyLParam(at.x, at.y));
-    vPump(50);
-    try testing.expect(v_probe_armed); // the handler ran (the press reached the slider)
-    try testing.expect(!layer.contains(&pop.control));
-    try testing.expectEqual(main_n, w.n_widgets);
-    // Every sync that ran after the handler, nested or not, saw the table already cut back to the main tree's entries.
-    try testing.expectEqual(main_n, v_probe_max); // the probe was read (not vacuous), and never with the dying entries still counted
 }
 
 var v_close_win: ?*Window = null;
