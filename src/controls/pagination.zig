@@ -113,8 +113,8 @@ pub const Pagination = struct {
     }
 
     /// Bind to a `Signal(usize)`. Reads through the signal; `sig.set(p)` drives the pagination.
-    pub fn bindPage(self: *Pagination, sig: *Signal(usize)) void {
-        bindOptional(usize, &self.page_sig, &self.control, sig, .visual);
+    pub fn bindPage(self: *Pagination, sig: *Signal(usize)) error{TooManySubscribers}!void {
+        try bindOptional(usize, &self.page_sig, &self.control, sig, .visual);
         self.current = @min(sig.get(), self.page_count - 1);
     }
 
@@ -353,7 +353,7 @@ test "Pagination: digit keys jump 1-based; Tab/Escape not consumed" {
 test "Pagination: signal binding — sig.set drives page, invalidates control" {
     var sig = Signal(usize).init(0);
     var pg = Pagination.init(5, 0);
-    pg.bindPage(&sig);
+    try pg.bindPage(&sig);
     pg.control.needs_render = false;
     sig.set(3);
     try testing.expect(pg.control.needs_render);
@@ -363,7 +363,7 @@ test "Pagination: signal binding — sig.set drives page, invalidates control" {
 test "Pagination: unbind stops signal invalidation" {
     var sig = Signal(usize).init(0);
     var pg = Pagination.init(5, 0);
-    pg.bindPage(&sig);
+    try pg.bindPage(&sig);
     pg.unbind();
     pg.control.needs_render = false;
     sig.set(4);
@@ -373,7 +373,7 @@ test "Pagination: unbind stops signal invalidation" {
 test "Pagination: setPage writes signal when bound" {
     var sig = Signal(usize).init(0);
     var pg = Pagination.init(5, 0);
-    pg.bindPage(&sig);
+    try pg.bindPage(&sig);
     pg.setPage(2);
     try testing.expectEqual(@as(usize, 2), sig.get());
 }

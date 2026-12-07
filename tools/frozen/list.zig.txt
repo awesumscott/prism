@@ -59,7 +59,7 @@ pub export fn prism_list_bind_selected(c: ?*cabi.PrismControl, sig_h: ?*cabi.Pri
     }
     lst.selected_sig = &sn.body.u32;
     // Sync local state from the signal's current value (mirrors `List.bindSelected`'s own logic, via
-    // `trySubscribe` rather than the assert-based `bindOptional`/`subscribe` c-abi.md §6 forbids here).
+    // `trySubscribe` rather than the error-returning `bindOptional`/`subscribe`, which this status-code layer does not use).
     if (lst.items.len > 0) {
         const v = sn.body.u32.get();
         lst.selected = if (v < lst.items.len) v else null;

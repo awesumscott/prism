@@ -282,7 +282,7 @@ every `bindX` in `src/controls` binds `[]const u8` (4 controls), `usize` (5, plu
 takes its group signal at *construction*), `f32` (4), or `u8` (3); no control binds `bool` or `i32`, so
 neither is exposed — a kind with no binder is dead surface. `u32` carries prism's `usize` indices. A
 signal is a tree-owned node like a control (destroyed with the tree), and a signal's bind slots are
-finite (`MAX_SUBS = 16`): the 17th bind is `PRISM_ERR_FULL`, never the library's internal assert.
+finite (`MAX_SUBS = 16`): the 17th bind is `PRISM_ERR_FULL` (the Zig API returns `error.TooManySubscribers`).
 
 ### 7. Status codes, never panics
 
@@ -1124,7 +1124,7 @@ Node/SignalNode it owns in one arena together), so a ctor-time subscriber and it
 one tree and die in the same instant — the same-tree check is what makes that atomic co-ownership hold,
 since it is the only way one could otherwise outlive the other in this ABI. RadioButton's frozen `group`
 still cannot convert to mechanical: `RadioButton.init` only STORES the pointer (real subscription is the
-separate, assert-based `bindGroup`, which the ABI must never call), which is a DIFFERENT contract than
+separate, error-returning `bindGroup`, which the ABI does not call), which is a DIFFERENT contract than
 `.signal`'s ctor-time-subscribe — not a rendering gap. No control in `specs` uses `.signal`/`.caps`/
 `.usize` on a mechanical entry yet, so `cabi-check`'s own byte-diff never reaches this code; `gen-cabi.zig`
 carries its own host-unit tests (`zig build test`) that call the four emitters directly against a

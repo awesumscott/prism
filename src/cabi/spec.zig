@@ -81,7 +81,7 @@ const prism = @import("prism");
 /// life (RemotePane's frozen `caps`). On a FROZEN entry these still just describe the template's real
 /// export exactly (the generated ctor test is the proof — it calls that export with one argument per
 /// `ctor` entry and fails to COMPILE on any mismatch); RadioButton's frozen `group` stays hand-written
-/// because `RadioButton.init` only STORES the pointer (real subscription is the separate, assert-based
+/// because `RadioButton.init` only STORES the pointer (real subscription is the separate, error-returning
 /// `bindGroup`, which the C ABI must never call — c-abi.md §6), which is NOT the mechanical `.signal`
 /// contract below, so it can never convert.
 ///
@@ -180,7 +180,7 @@ pub const CtorArg = struct {
 pub const BindKind = enum { str, u8, u32, f32 };
 /// The invalidation level the control's own `bindX`/direct setter passes to `Scheduler` — recorded here
 /// because the C ABI's bind path bypasses the control's own `bindX` method (c-abi.md §6: it must use
-/// `trySubscribe`, the bool-returning twin, never the assert-based `subscribe` a real `bindX` calls
+/// `trySubscribe`, the bool-returning twin, never the error-returning `subscribe` a real `bindX` calls
 /// through `bindOptional`) and so must invalidate at the SAME level by hand (BUG-3, cabi review
 /// 01M1SQ5S3P: a bind/unbind that forgets this renders stale until an unrelated change repaints).
 pub const InvalidationLevel = enum { measure, visual };

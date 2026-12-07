@@ -184,7 +184,7 @@ const Signal = @import("../reactivity/reactivity.zig").Signal;
 test "Scheduler: paints when dirty, skips an idle frame, repaints on a real change" {
     var status = Signal([]const u8).init("idle");
     var line = TextBlock.init("");
-    line.bindText(&status);
+    try line.bindText(&status);
     var panel = StackPanel.init(&.{&line.control});
     var s = try Surface.init(testing.allocator, 20, 1);
     defer s.deinit(testing.allocator);

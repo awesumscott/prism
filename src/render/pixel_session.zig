@@ -1393,7 +1393,7 @@ const StatusRig = struct {
 
     fn init(self: *StatusRig, scale_milli: u32) !void {
         self.* = .{};
-        self.tb.bindText(&self.sig);
+        try self.tb.bindText(&self.sig);
         self.sig.set("keys held: 0  clicks: 0  paused: 0  slider: 0  scroll: 0");
         self.kids = .{ &self.btn.control, &self.tb.control };
         self.panel = StackPanel.init(&self.kids);

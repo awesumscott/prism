@@ -113,8 +113,8 @@ pub const ComboBox = struct {
     }
 
     /// Bind to a `Signal(usize)`. Reads through the signal from now on; `sig.set(n)` drives the combo.
-    pub fn bindIndex(self: *ComboBox, sig: *Signal(usize)) void {
-        bindOptional(usize, &self.index_sig, &self.control, sig, .visual);
+    pub fn bindIndex(self: *ComboBox, sig: *Signal(usize)) error{TooManySubscribers}!void {
+        try bindOptional(usize, &self.index_sig, &self.control, sig, .visual);
     }
 
     /// Drop the signal binding. Falls back to `self.index`.
@@ -350,7 +350,7 @@ test "ComboBox: on_change fires on selection change, not on same-index set" {
 test "ComboBox: signal binding — sig.set drives combo, invalidates control" {
     var sig = Signal(usize).init(0);
     var cb = ComboBox.initNamed("Fruit", &test_items);
-    cb.bindIndex(&sig);
+    try cb.bindIndex(&sig);
     cb.control.needs_render = false;
 
     sig.set(2);
@@ -362,7 +362,7 @@ test "ComboBox: signal binding — sig.set drives combo, invalidates control" {
 test "ComboBox: unbind stops signal invalidation" {
     var sig = Signal(usize).init(0);
     var cb = ComboBox.initNamed("Fruit", &test_items);
-    cb.bindIndex(&sig);
+    try cb.bindIndex(&sig);
     cb.unbind();
     cb.control.needs_render = false;
     sig.set(1);

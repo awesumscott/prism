@@ -41,11 +41,11 @@ pub const TextBlock = struct {
     }
     /// Bind the text to a signal: register the dependency (text width affects layout ⇒ `.measure`)
     /// and read through it from then on. A `sig.set("...")` invalidates this control's measure.
-    pub fn bindText(self: *TextBlock, sig: *Signal([]const u8)) void {
+    pub fn bindText(self: *TextBlock, sig: *Signal([]const u8)) error{TooManySubscribers}!void {
         // `bindOptional` unsubscribes any PRIOR binding first (this used to skip that step — a
         // second `bindText` call on an already-bound TextBlock would leave the old signal's
         // subscriber list holding a stale entry; fixed as part of the 2026-08-11 convergence).
-        bindOptional([]const u8, &self.text_sig, &self.control, sig, .measure);
+        try bindOptional([]const u8, &self.text_sig, &self.control, sig, .measure);
     }
     /// Drop the binding (unsubscribe from the bound signal) — call on View teardown before the control's
     /// memory goes away, so the signal never invalidates a dangling control.
@@ -196,7 +196,7 @@ test "TextBlock: a wide glyph occupies two columns (cluster cell + continuation)
 test "TextBlock: bound text is read through the signal in measure + render" {
     var sig = Signal([]const u8).init("ab");
     var t = TextBlock.init("UNUSED-FALLBACK");
-    t.bindText(&sig);
+    try t.bindText(&sig);
     try testing.expectEqual(@as(u16, 2), t.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell).w);
     sig.set("abcd"); // a data change widens the measured size
     try testing.expectEqual(@as(u16, 4), t.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell).w);
@@ -205,7 +205,7 @@ test "TextBlock: bound text is read through the signal in measure + render" {
 test "Signal binding: a changing set invalidates the bound control (cascading); a no-op does not" {
     var t = TextBlock.init("x");
     var sig = Signal([]const u8).init("hello");
-    t.bindText(&sig); // subscribes at .measure
+    try t.bindText(&sig); // subscribes at .measure
     t.control.needs_measure = false;
     t.control.needs_arrange = false;
     t.control.needs_render = false;
@@ -228,7 +228,7 @@ test "TextBlock: maps to a native label widget carrying its (live) text" {
 test "TextBlock: unbind stops the signal from invalidating the control (View teardown)" {
     var sig = Signal([]const u8).init("a");
     var t = TextBlock.init("");
-    t.bindText(&sig);
+    try t.bindText(&sig);
     t.unbind();
     t.control.needs_measure = false;
     sig.set("b"); // no longer subscribed ⇒ no invalidation

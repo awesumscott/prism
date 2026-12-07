@@ -35,10 +35,10 @@ pub export fn prism_radiobutton_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len:
     // pointer so the accesses below cost nothing (01M2F31M8 -- an unproven `node.body.radiobutton` is a
     // whole-union stack copy per access in Debug).
     const b = node.bodyOf(.radiobutton).?;
-    // Manual subscribe, NOT `RadioButton.bindGroup()` -- bindGroup calls the ASSERT-based
+    // Manual subscribe, NOT `RadioButton.bindGroup()` -- bindGroup calls the error-returning
     // `Signal.subscribe` (spec.zig's Bind doc / c-abi.md §6: the C ABI must use the bool-returning
-    // `trySubscribe`, never the assert-based path a real `bindX` calls, so a full signal is a status
-    // code here, never a panic).
+    // `trySubscribe`, never the error-union path a real `bindX` calls, so a full signal is a status
+    // code here, never a Zig error escaping the ABI).
     if (!sn.body.u32.trySubscribe(&b.control, .visual)) {
         tree.last_error = cabi.PRISM_ERR_FULL;
         return null;

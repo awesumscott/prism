@@ -148,7 +148,7 @@ pub const WindowView = struct {
 
         // left cell
         self.l_left = prism.TextBlock.init("Vertical stack (click below):");
-        self.l_left.bindText(&vm.status);
+        try self.l_left.bindText(&vm.status);
         self.b_top = prism.Button.init("Top", &.{.{ .verb = .invoke, .handler = onTop }});
         self.b_mid = prism.Button.init("Middle", &.{.{ .verb = .invoke, .handler = onMiddle }});
         self.cb = prism.Checkbox.init("A checkbox", false);
@@ -168,8 +168,8 @@ pub const WindowView = struct {
         self.slider.control.ctx = self;
         self.radio_a = prism.RadioButton.init("Option A", 0, &vm.radio_group);
         self.radio_b = prism.RadioButton.init("Option B", 1, &vm.radio_group);
-        self.radio_a.bindGroup();
-        self.radio_b.bindGroup();
+        try self.radio_a.bindGroup();
+        try self.radio_b.bindGroup();
         self.radios_kids = .{ &self.radio_a.control, &self.radio_b.control };
         self.radios = prism.StackPanel.init(&self.radios_kids);
         self.group = prism.GroupBox.init("Pick one", &self.radios.control);
