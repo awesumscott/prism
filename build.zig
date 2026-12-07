@@ -654,8 +654,9 @@ pub fn build(b: *std.Build) !void {
         .imports = &.{ .{ .name = "prism", .module = win32_verify_prism }, .{ .name = "prism_terminal", .module = win32_verify_terminal } },
     });
     // `wgz_input` for the Windows test binary: the full instance's under the desktop option (the desktop-verify exe below
-    // resolves that same instance), else an `input_only` one, and only when this build is for Windows or asks for wgz at all
-    // (a plain Linux build fetches no wgz; `build-win32-verify` then needs `-Dtarget=x86_64-windows-gnu`, as the gate runs it).
+    // resolves that same instance), else an `input_only` one for a Windows target. Neither: `build-win32-verify` fails with a
+    // message (a consumer on another target fetches no wgz; prism's own root build fetches the input-only one for its host tests).
+    var win32_verify_has_wgz = true;
     if (desktop_wgz) {
         if (wgzFullDep(b, win32_verify_target, optimize)) |d| {
             win32_verify_mod.addImport("wgz_input", d.module("wgz_input"));
@@ -666,6 +667,8 @@ pub fn build(b: *std.Build) !void {
             win32_verify_mod.addImport("wgz_input", d.module("wgz_input"));
             win32_verify_mod.addImport("wgz_key_map", wgzKeyMapModule(b, win32_verify_target, optimize, win32_verify_prism, d.module("wgz_input")));
         }
+    } else {
+        win32_verify_has_wgz = false;
     }
     win32_verify_mod.linkSystemLibrary("user32", .{});
     win32_verify_mod.linkSystemLibrary("gdi32", .{});
@@ -947,10 +950,15 @@ pub fn build(b: *std.Build) !void {
         check_web.dependOn(&r_obj.step);
     }
 
-    b.step(
+    const win32_verify_step = b.step(
         "build-win32-verify",
         "Cross-compile the win32 GUESS-LIST verify probe (x86_64-windows-gnu test binary) to zig-out/win32-verify/ — run the emitted exe on real Windows to see PASS/FAIL",
-    ).dependOn(&win32_verify_install.step);
+    );
+    if (win32_verify_has_wgz) {
+        win32_verify_step.dependOn(&win32_verify_install.step);
+    } else {
+        win32_verify_step.dependOn(&b.addFail("build-win32-verify needs -Dtarget=x86_64-windows-gnu (or -Ddesktop=wgz): the win32 backend imports wgz's input package, which this build does not resolve").step);
+    }
 }
 
 /// Every regular file directly in the build-root-relative directory `sub_path` becomes a file input of `run` (its
@@ -1027,7 +1035,11 @@ fn webAppModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
 /// `wgz` and `wgz_input` from the same call's result. Null until wgz is fetched (a lazy dependency); wgz's build script is
 /// imported only here, so a build that asks for no wgz fetches none.
 fn wgzFullDep(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) ?*std.Build.Dependency {
-    const wgz_build = b.lazyImport(@This(), "wgz") orelse return null;
+    const wgz_build = b.lazyImport(@This(), "wgz") orelse {
+        wgzPlaceholderOptions(b);
+        return null;
+    };
+    wgzCheckOptionNames(wgz_build);
     return b.lazyDependency("wgz", wgz_build.depArgs(b, target, optimize));
 }
 
@@ -1037,11 +1049,38 @@ fn wgzInputDep(b: *std.Build) ?*std.Build.Dependency {
     return b.lazyDependency("wgz", .{ .input_only = true });
 }
 
+/// wgz's option names as prism knows them for the cold-cache pass (`wgzBuildScript`). Checked against `wgz.Options` once wgz is
+/// fetched, so a wgz that adds or renames an option fails the build here instead of drifting.
+const wgz_option_names = [_][]const u8{ "gpu-impl", "gpu-backends", "port-validation", "shader-format", "android-ndk" };
+
+/// While wgz is not fetched, the configure pass exists only to make Zig fetch it, and Zig rejects a user option nothing declared
+/// before it does (`-Dgpu-impl=...` on a cold cache): so wgz's option names are declared as placeholders (any string). The pass
+/// after the fetch declares the real ones through wgz's `options`, never both.
+fn wgzPlaceholderOptions(b: *std.Build) void {
+    for (wgz_option_names) |name| {
+        if (!b.available_options_map.contains(name)) _ = b.option([]const u8, name, "a wgz option (declared by wgz once it is fetched)");
+    }
+}
+
+/// Fails the build when `wgz_option_names` is not wgz's `Options` field list.
+fn wgzCheckOptionNames(comptime wgz_build: type) void {
+    const real = comptime std.meta.fieldNames(wgz_build.Options);
+    var same = real.len == wgz_option_names.len;
+    if (same) for (real, wgz_option_names) |n, m| {
+        if (!std.mem.eql(u8, n, m)) same = false;
+    };
+    if (!same) @panic("build.zig's wgz_option_names differs from wgz's Options fields: update wgz_option_names (build.zig) to match wgz's build.zig");
+}
+
 const GpuImplInfo = struct { name: []const u8, explicit: bool };
 
 /// What `-Dgpu-impl` resolves to for the full wgz: the named one, else wgz's default for `target`. "port" until wgz is fetched.
 fn gpuImplInfo(b: *std.Build, target: std.Build.ResolvedTarget) GpuImplInfo {
-    const wgz_build = b.lazyImport(@This(), "wgz") orelse return .{ .name = "port", .explicit = false };
+    const wgz_build = b.lazyImport(@This(), "wgz") orelse {
+        wgzPlaceholderOptions(b);
+        return .{ .name = "port", .explicit = false };
+    };
+    wgzCheckOptionNames(wgz_build);
     if (wgz_build.options(b).@"gpu-impl") |i| return .{ .name = @tagName(i), .explicit = true };
     const d = wgz_build.GpuImpl.default(target.result);
     return .{ .name = if (d) |i| @tagName(i) else "none", .explicit = false };

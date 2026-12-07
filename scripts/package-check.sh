@@ -1,12 +1,19 @@
 #!/bin/sh
-# package-check.sh -- prism as its consumers get it: the working tree's tracked and new files, packed and fetched by
-# URL (file://) into a throwaway consumer under .zig-cache, whose `zig build` then (1) configures prism's build.zig as a fetched
-# package, which keeps only `.paths` (trk-gui's shape: `prism` and `prism_app` from the dependency), and (2) compiles
-# `src/backends/run_app.zig` for a freestanding target in a module of the consumer's own with `prism` as its one import
-# (Enix's shape, the entry's `runRoot`/`runApp` analyzed); and (3) configures the whole checkout unpacked where no sibling ../wgz exists, the
-# shape of a standalone clone; and (4) builds the consumer's hosted exe for x86_64-windows-gnu with an empty package directory, where the win32
-# backend takes wgz's `wgz_input` through an `input_only` dependency: wgz is fetched by URL and nothing GPU-related is. and (3b) that a native and freestanding consumer on an empty global cache fetches no wgz. Exit 0 when all pass. The package lands in the global cache under its own content hash, so the
-# fetch touches nothing another checkout uses. (5) An A2-shaped consumer: prism (.desktop = .wgz) and wgz itself at prism's pin, sharing one wgz instance through wgz's `depArgs`.
+# package-check.sh -- prism as its consumers get it: the working tree's tracked and new files, packed and fetched by URL
+# (file://) into a throwaway consumer under .zig-cache. Legs, in order:
+#   (1) the consumer's `zig build` configures prism's build.zig as a fetched package, which keeps only `.paths` (trk-gui's shape:
+#       `prism` and `prism_app` from the dependency);
+#   (2) the same build compiles `src/backends/run_app.zig` for a freestanding target in a module of the consumer's own with `prism`
+#       as its one import (Enix's shape, the entry's `runRoot`/`runApp` analyzed);
+#   (3) the whole checkout, unpacked where no sibling ../wgz exists, configures (the shape of a standalone clone; as a root build it
+#       fetches wgz's input-only package for its host tests);
+#   (3b) a native and freestanding consumer on an empty global cache fetches no wgz;
+#   (4) the consumer's hosted exe for x86_64-windows-gnu builds with an empty package directory, where the win32 backend takes
+#       wgz's `wgz_input` through an `input_only` dependency: wgz is fetched by URL and nothing GPU-related is;
+#   (5) an A2-shaped consumer: prism (.desktop = .wgz) and wgz itself at prism's pin, sharing one wgz instance through wgz's `depArgs`;
+#   (6) a cold-cache `-Ddesktop=wgz -Dgpu-impl=wgpu_native` build of the unpacked checkout: a wgz option is accepted before wgz is fetched.
+# Exit 0 when all pass. The package lands in the global cache under its own content hash, so the fetch touches nothing another
+# checkout uses.
 set -u
 ZIG=${ZIG:-zig}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -88,8 +95,8 @@ export fn prism_package_check() usize {
 }
 EOF
 
-# (3) a standalone clone: its build.zig must configure with no ../wgz beside it and no wgz fetched (a lazy URL dependency
-# is asked for only by a Windows target or -Ddesktop=wgz).
+# (3) a standalone clone: its build.zig must configure with no ../wgz beside it. As a root build it resolves wgz's input-only
+# package for its host tests (win32_keys, win32_sash, wgz_key_map), so this leg fetches wgz; it asserts only that configure succeeds.
 mkdir -p "$WORK/clone" && tar -C "$WORK/clone" -xzf "$WORK/prism.tar.gz" || exit 2
 if ! (cd "$WORK/clone/prism" && "$ZIG" build --help >"$WORK/clone.log" 2>&1); then
     echo "package-check: a standalone clone (no sibling ../wgz) does not configure:"
@@ -106,8 +113,9 @@ rc=$?
 cat "$WORK/build.log"
 [ "$rc" -eq 0 ] || exit "$rc"
 
-# (3b) Non-Windows consumers fetch no wgz (Enix's rule): the same consumer, hosted and freestanding, on an empty global cache. prism's own
-# `zig build test` roots, which need wgz_input, must not exist when prism is a dependency.
+# (3b) A consumer on a non-Windows target without -Ddesktop=wgz fetches no wgz (Enix's rule): the same consumer, hosted and
+# freestanding, on an empty global cache. prism's own `zig build test` roots, which need wgz_input, must not exist when prism is a
+# dependency.
 rm -rf "$WORK/consumer/zig-pkg"
 if ! ZIG_GLOBAL_CACHE_DIR="$WORK/global-cache-native" "$ZIG" build -p "$WORK/native" >"$WORK/native.log" 2>&1; then
     echo "package-check: the fetched prism does not build natively on an empty cache:"
@@ -206,6 +214,16 @@ fi
 if ! ZIG_GLOBAL_CACHE_DIR="$WORK/global-cache" "$ZIG" build -p "$WORK/uses-wgz" >"$WORK/uses-wgz.log" 2>&1; then
     echo "package-check: a consumer that uses wgz itself (prism's pin, wgz's depArgs) does not build:"
     cat "$WORK/uses-wgz.log"
+    exit 1
+fi
+
+# (6) Cold cache, a wgz option on the command line: prism declares none of wgz's options until wgz is fetched, so without the
+# placeholders in build.zig (`wgzPlaceholderOptions`) Zig rejects `-Dgpu-impl` ("invalid option") before it ever fetches wgz.
+# cabi-check configures the full build and compiles only the small generator; no GPU is needed.
+rm -rf "$WORK/clone/prism/zig-pkg"
+if ! (cd "$WORK/clone/prism" && ZIG_GLOBAL_CACHE_DIR="$WORK/global-cache-cold" ZIG_LOCAL_CACHE_DIR="$WORK/local-cache-cold" "$ZIG" build -Ddesktop=wgz -Dgpu-impl=wgpu_native cabi-check >"$WORK/cold.log" 2>&1); then
+    echo "package-check: a cold-cache -Ddesktop=wgz -Dgpu-impl=wgpu_native build fails:"
+    cat "$WORK/cold.log"
     exit 1
 fi
 exit 0
