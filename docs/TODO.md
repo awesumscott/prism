@@ -17,8 +17,6 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Stem: 14-pickers
 - [ ] `01M970B8R` (seq 30) Pixel-measure rule (part 2): avatar, spinner, separator, vertical progress, combo box, multiline text, popup inset, completion popup, radio pad, ScrollViewer gutter/page/drag/wheel
   Stem: 05b-pixel-measure-b
-- [c] `01M970B8S` (seq 31) C# and script dedup: trampoline helpers, one repo server, one cache-dir block, one LockApp probe, MaxActions alias
-  Stem: 16b-csharp-tidy
 - [ ] `01M970B8T` (seq 32) Text controls: caret inside a cluster, Console on the shared edit core, Repl popup seam, native_edit doc
   Stem: 08-text-controls
 - [ ] `01M970B8V` (seq 33) Win32 realize/widgets/theme: explicit realize errors, table-full before CreateWindow, entry ownership union, scroll math helper, NUD edit text, toolbar caps, themed disabled ink, fromControl casts
