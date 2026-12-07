@@ -13,6 +13,9 @@
 //!                               → Extended_Pictographic                    → `ext_pic`
 //!     DerivedCoreProperties.txt → Grapheme_Extend ∪ Default_Ignorable      → `zero`  (width 0; keeps ZWSP/ZWJ/LRM/RLM/BOM zero)
 //!                               → InCB=Consonant/Linker/Extend             → `incb_*`
+//!   `zero` leaves out U+115F (HANGUL CHOSEONG FILLER: East Asian Wide, and it starts a syllable, so the syllable
+//!   is 2 columns); U+1160 stays 0. U+3164 and U+FFA0 (the other Hangul fillers) stay in `zero`: they stand alone
+//!   and draw nothing.
 //!     GraphemeBreakProperty.txt → Control/Prepend/SpacingMark/Extend/L/V/T → the GCB tables
 //! To resync: `python3 tools/gen-unicode.py <ucd-dir>` (a missing UCD file is a hard error). The GCB tables
 //! are checked disjoint at compile time, and the test at the bottom runs the vendored GraphemeBreakTest.txt
@@ -914,6 +917,17 @@ test "charWidth: generated sentinels (zero-width Cf kept at 0, Emoji_Presentatio
     try testing.expectEqual(@as(u2, 2), charWidth(0x26D4));
     try testing.expectEqual(@as(u2, 2), charWidth(0x1F7E0));
     try testing.expectEqual(@as(u2, 1), charWidth('a'));
+}
+
+test "charWidth: the Hangul choseong filler U+115F is wide (a syllable it starts is 2 columns), the jungseong filler U+1160 is 0" {
+    try testing.expectEqual(@as(u2, 2), charWidth(0x115F));
+    try testing.expectEqual(@as(u2, 0), charWidth(0x1160));
+    try testing.expectEqual(@as(u2, 0), charWidth(0x3164)); // the lone fillers draw nothing
+    try testing.expectEqual(@as(u2, 0), charWidth(0xFFA0));
+    var it = GraphemeIterator.init("\u{115F}\u{1161}\u{11A8}"); // L filler + V + T: one syllable cluster
+    const cl = it.next().?;
+    try testing.expectEqual(@as(u2, 2), cl.width);
+    try testing.expect(it.next() == null);
 }
 
 test "nextScalar: a stray continuation byte or 0xF8+ is one byte, like GraphemeIterator" {

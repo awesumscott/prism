@@ -17,7 +17,8 @@ every one is required, a missing file is a hard error):
 (GraphemeBreakTest.txt of the same version is what src/text/unicode.zig's conformance test checks;
 src/text/testdata/ holds its vendored copy.)
 
-`zero` is Grapheme_Extend UNION Default_Ignorable_Code_Point, which keeps U+200B, U+200D-U+200F,
+`zero` is Grapheme_Extend UNION Default_Ignorable_Code_Point minus U+115F (HANGUL CHOSEONG FILLER, East Asian
+Wide: a syllable it starts is 2 columns), which keeps U+200B, U+200D-U+200F,
 U+2060-U+2064 and U+FEFF at width 0. All tables are sorted, disjoint, inclusive [lo, hi] ranges.
 """
 import os
@@ -88,6 +89,20 @@ def coalesce(ranges):
     return out
 
 
+def subtract(ranges, lo, hi):
+    """`ranges` (coalesced) minus the inclusive range [lo, hi]."""
+    out = []
+    for a, b in coalesce(ranges):
+        if b < lo or a > hi:
+            out.append((a, b))
+            continue
+        if a < lo:
+            out.append((a, lo - 1))
+        if b > hi:
+            out.append((hi + 1, b))
+    return out
+
+
 def version_of(path):
     with open(path, encoding="utf-8") as f:
         m = re.search(r"(\d+\.\d+\.\d+)", f.readline())
@@ -115,7 +130,11 @@ def main():
     gcb = lambda v: parse(gbp, v)
     tables = [
         ("zero", "Grapheme_Extend + Default_Ignorable_Code_Point: width 0.",
-         parse(dcp, "Grapheme_Extend") + parse(dcp, "Default_Ignorable_Code_Point")),
+         # U+115F HANGUL CHOSEONG FILLER is Default_Ignorable but East Asian Wide, and it STARTS a syllable
+         # (L filler + V + T): left in `zero` a syllable that begins with it would measure 0 instead of 2.
+         # U+1160 (the jungseong filler) stays zero. U+3164 and U+FFA0 (the other fillers, also
+         # Default_Ignorable) stay zero too: they stand alone and draw nothing.
+         subtract(parse(dcp, "Grapheme_Extend") + parse(dcp, "Default_Ignorable_Code_Point"), 0x115F, 0x115F)),
         ("wide", "East_Asian_Width W/F + Emoji_Presentation: width 2.",
          parse_eaw(eaw, {"W", "F"}) + parse(emo, "Emoji_Presentation")),
         ("control", "GCB=Control (CR and LF are separate).", [r for r in gcb("Control")]),
