@@ -650,7 +650,7 @@ pub const ChecksView = struct {
             return;
         }
         const b = &self.menus.kids[6].rect;
-        const rect = prism.Popup.rectFor(.{ .w = 360, .h = 20 }, b.x, b.y +| b.h, self.bounds());
+        const rect = prism.Popup.rectFor(.{ .w = 360, .h = 20 }, 1, b.x, b.y +| b.h, self.bounds());
         _ = self.layer.push(&self.popup.control, rect, null) catch {
             self.logf("popup: push failed (layer full)", .{});
             return;

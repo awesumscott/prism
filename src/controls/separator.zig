@@ -59,7 +59,8 @@ pub const Separator = struct {
                 .h = if (avail.h == 0) 0 else ctx.line_height,
             },
             .vertical => .{
-                .w = 1,
+                // The etched groove is two pixel columns (dark, lit); one cell in the cell look.
+                .w = if (ctx.pixel != null) @min(2, avail.w) else 1,
                 .h = avail.h,
             },
         };
@@ -295,4 +296,28 @@ test "Separator native paint: the CELL render is UNCHANGED by the paint slot (du
     sep.control.render(&s);
     try testing.expectEqual(s.theme.color(.border), s.at(0, 0).fg); // cell line still inks border token
     try testing.expect(!std.mem.eql(u8, s.at(0, 0).glyph(), " ")); // and carries a drawing glyph
+}
+
+test "Separator native (vertical): measures the 2 px groove wide, and both groove columns paint inside the rect (01M970B8R)" {
+    var sep = Separator.initOriented(.vertical);
+    sep.control.native_paint = true;
+    const pm = core.PixelMetrics{};
+    const ctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
+    const d = sep.control.measure(.{ .w = 50, .h = 20 }, ctx);
+    try testing.expectEqual(@as(u16, 2), d.w);
+    sep.control.arrange(.{ .x = 4, .y = 0, .w = d.w, .h = d.h });
+    var ps = try PixelSurface.init(testing.allocator, 12, 20);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 12, .h = 20 });
+    sep.control.paint(&painter, sep.control.rect, &native_test_theme);
+    var y: u16 = 0;
+    while (y < 20) : (y += 1) {
+        var x: u16 = 0;
+        while (x < 12) : (x += 1) {
+            const inside = x >= 4 and x < 4 + d.w;
+            try testing.expectEqual(inside, ps.get(x, y) != 0);
+        }
+    }
+    // The cell look keeps one column.
+    try testing.expectEqual(@as(u16, 1), sep.control.measure(.{ .w = 50, .h = 20 }, core.layout.cell).w);
 }

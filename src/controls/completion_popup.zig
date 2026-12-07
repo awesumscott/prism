@@ -162,16 +162,19 @@ pub const CompletionPopup = struct {
 
     /// The overlay rect for this popup anchored at `(ax, ay)` (e.g. the cursor position in the text
     /// input, in absolute coords), clamped within `bounds`. Width = widest candidate + 2 border cols
-    /// (min 4); height = min(candidates.len, max_visible) + 2 border rows. Pure geometry.
-    pub fn rectFor(candidates: []const []const u8, max_visible: u16, ax: u16, ay: u16, bounds: Size) Rect {
-        var max_w: u16 = 2; // minimum interior width 2 (so the popup is at least 4 wide)
+    /// (min 4); height = min(candidates.len, max_visible) + 2 border rows. Pure geometry, in `ctx`'s
+    /// unit: under pixel the widths are `textWidth`, the rows `line_height` tall and the border is
+    /// `boxInset()` per side (what `paintFn` insets by).
+    pub fn rectFor(candidates: []const []const u8, max_visible: u16, ctx: core.LayoutContext, ax: u16, ay: u16, bounds: Size) Rect {
+        var max_w: u16 = ctx.textWidth("  "); // minimum interior width of 2 blanks (so the popup is at least 4 wide)
         for (candidates) |c| {
-            const w = unicode.displayWidth(c);
+            const w = ctx.textWidth(c);
             if (w > max_w) max_w = w;
         }
         const visible = @min(@as(u16, @intCast(@min(candidates.len, 0xFFFD))), max_visible);
-        const w = @min(max_w +| 2, bounds.w);
-        const h = @min(visible +| 2, bounds.h);
+        const b = 2 *| ctx.boxInset();
+        const w = @min(max_w +| b, bounds.w);
+        const h = @min(visible *| ctx.line_height +| b, bounds.h);
         var x = ax;
         var y = ay;
         if (x +| w > bounds.w) x = bounds.w -| w;
@@ -302,8 +305,7 @@ pub const CompletionPopup = struct {
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *CompletionPopup = @fieldParentPtr("control", c);
-        _ = ctx;
-        const want = rectFor(self.candidates, self.max_visible, 0, 0, .{ .w = 0xFFFF, .h = 0xFFFF });
+        const want = rectFor(self.candidates, self.max_visible, ctx, 0, 0, .{ .w = 0xFFFF, .h = 0xFFFF });
         return .{ .w = @min(want.w, avail.w), .h = @min(want.h, avail.h) };
     }
 
@@ -446,7 +448,7 @@ test "CompletionPopup: show resets cursor and accepted; open-state is overlay me
     try testing.expect(!cp.accepted); // reset on show
     var layer = OverlayLayer{};
     try testing.expect(!layer.contains(&cp.control)); // shown-but-not-pushed is not open
-    _ = try layer.push(&cp.control, CompletionPopup.rectFor(&sample_candidates, DEFAULT_MAX_VISIBLE, 0, 0, .{ .w = 40, .h = 20 }), null);
+    _ = try layer.push(&cp.control, CompletionPopup.rectFor(&sample_candidates, DEFAULT_MAX_VISIBLE, core.layout.cell, 0, 0, .{ .w = 40, .h = 20 }), null);
     try testing.expect(layer.contains(&cp.control)); // open = in the layer
     _ = layer.pop(); // ANY close — here a generic pop — is a whole close
     try testing.expect(!layer.contains(&cp.control));
@@ -514,7 +516,7 @@ test "CompletionPopup: accept with no on_accept still sets accepted" {
 }
 
 test "CompletionPopup: rectFor sizes to widest candidate + border, clamped" {
-    const r = CompletionPopup.rectFor(&sample_candidates, DEFAULT_MAX_VISIBLE, 2, 3, .{ .w = 40, .h = 20 });
+    const r = CompletionPopup.rectFor(&sample_candidates, DEFAULT_MAX_VISIBLE, core.layout.cell, 2, 3, .{ .w = 40, .h = 20 });
     // widest candidate: "alpha"/"gamma"/"delta" = 5 → w = 5 + 2 = 7
     try testing.expectEqual(@as(u16, 7), r.w);
     // 4 candidates < max_visible (8) → h = 4 + 2 = 6
@@ -522,13 +524,13 @@ test "CompletionPopup: rectFor sizes to widest candidate + border, clamped" {
     try testing.expectEqual(@as(u16, 2), r.x);
     try testing.expectEqual(@as(u16, 3), r.y);
     // Clamped at right/bottom edge
-    const clamped = CompletionPopup.rectFor(&sample_candidates, DEFAULT_MAX_VISIBLE, 38, 19, .{ .w = 40, .h = 20 });
+    const clamped = CompletionPopup.rectFor(&sample_candidates, DEFAULT_MAX_VISIBLE, core.layout.cell, 38, 19, .{ .w = 40, .h = 20 });
     try testing.expect(clamped.x + clamped.w <= 40);
     try testing.expect(clamped.y + clamped.h <= 20);
 }
 
 test "CompletionPopup: max_visible caps the visible rows" {
-    const r = CompletionPopup.rectFor(&sample_candidates, 2, 0, 0, .{ .w = 40, .h = 20 });
+    const r = CompletionPopup.rectFor(&sample_candidates, 2, core.layout.cell, 0, 0, .{ .w = 40, .h = 20 });
     // max_visible = 2 → h = 2 + 2 = 4 (even though there are 4 candidates)
     try testing.expectEqual(@as(u16, 4), r.h);
 }
@@ -543,7 +545,7 @@ test "CompletionPopup: renders a bordered list with selected row in accent (asci
     cp.move(1); // select "beta"
 
     var layer = OverlayLayer{};
-    const r = CompletionPopup.rectFor(&sample_candidates, DEFAULT_MAX_VISIBLE, 0, 0, .{ .w = 20, .h = 12 });
+    const r = CompletionPopup.rectFor(&sample_candidates, DEFAULT_MAX_VISIBLE, core.layout.cell, 0, 0, .{ .w = 20, .h = 12 });
     _ = try layer.push(&cp.control, r, null);
 
     var s = try Surface.init(testing.allocator, 20, 12);
@@ -570,7 +572,7 @@ test "CompletionPopup: empty candidate list — zero-size, accept is a no-op" {
     cp.accept(); // no-op, no crash
     // Actually accept() checks len == 0 and returns early, so accepted stays false
     try testing.expect(!cp.accepted);
-    const r = CompletionPopup.rectFor(&.{}, DEFAULT_MAX_VISIBLE, 0, 0, .{ .w = 40, .h = 20 });
+    const r = CompletionPopup.rectFor(&.{}, DEFAULT_MAX_VISIBLE, core.layout.cell, 0, 0, .{ .w = 40, .h = 20 });
     // 0 candidates → visible = 0 → h = 0 + 2 = 2; w = 2 + 2 = 4 (min interior 2)
     try testing.expectEqual(@as(u16, 4), r.w);
     try testing.expectEqual(@as(u16, 2), r.h);
@@ -582,7 +584,7 @@ test "CompletionPopup: in-overlay dismiss — onKeystroke Enter returns true, ho
     cp.show();
 
     var layer = OverlayLayer{};
-    const r = CompletionPopup.rectFor(&sample_candidates, DEFAULT_MAX_VISIBLE, 0, 0, .{ .w = 40, .h = 20 });
+    const r = CompletionPopup.rectFor(&sample_candidates, DEFAULT_MAX_VISIBLE, core.layout.cell, 0, 0, .{ .w = 40, .h = 20 });
     _ = try layer.push(&cp.control, r, null);
 
     var s = try Surface.init(testing.allocator, 40, 20);
@@ -759,7 +761,7 @@ test "CompletionPopup: scroll — render shows the scrolled slice, selected in a
     // Arrange + render into a surface
     var layer = OverlayLayer{};
     // max_visible=4 → height = 4 + 2 = 6
-    const r = CompletionPopup.rectFor(&scroll_candidates, 4, 0, 0, .{ .w = 20, .h = 10 });
+    const r = CompletionPopup.rectFor(&scroll_candidates, 4, core.layout.cell, 0, 0, .{ .w = 20, .h = 10 });
     try testing.expectEqual(@as(u16, 6), r.h);
     _ = try layer.push(&cp.control, r, null);
 
@@ -869,7 +871,7 @@ test "CompletionPopup native paint: the CELL render is UNCHANGED (dual-mode inva
     cp.move(1); // select "beta"
 
     var layer = OverlayLayer{};
-    const r = CompletionPopup.rectFor(&sample_candidates, DEFAULT_MAX_VISIBLE, 0, 0, .{ .w = 20, .h = 12 });
+    const r = CompletionPopup.rectFor(&sample_candidates, DEFAULT_MAX_VISIBLE, core.layout.cell, 0, 0, .{ .w = 20, .h = 12 });
     _ = try layer.push(&cp.control, r, null);
 
     var s = try Surface.init(testing.allocator, 20, 12);

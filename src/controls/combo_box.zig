@@ -151,13 +151,19 @@ pub const ComboBox = struct {
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *ComboBox = @fieldParentPtr("control", c);
-        // Width = widest item + 2 (space + "▼" marker). Minimum 4.
+        // Cell width = widest item + 2 (space + "▼" marker), minimum 4.
         var max_item_w: u16 = 0;
         for (self.items) |item| {
             const iw: u16 = @intCast(@min(ctx.textWidth(item), std.math.maxInt(u16)));
             if (iw > max_item_w) max_item_w = iw;
         }
-        const w: u16 = @min(@max(max_item_w +| 2, 4), avail.w);
+        // Pixel: the item text, a field inset each side, and the drop-down button (`paintFn`'s square of
+        // max(scrollbar_thick, row height)) the field never overlaps.
+        const want: u16 = if (ctx.pixel != null)
+            max_item_w +| 2 *| ctx.fieldInset() +| @max(ctx.scrollbarThick(), ctx.nativeControlH(avail.h))
+        else
+            @max(max_item_w +| 2, 4);
+        const w: u16 = @min(want, avail.w);
         // Native: add bevel + control_pad so the sunken field + dropdown button have room.
         // Cell: line_height unchanged.
         return .{ .w = w, .h = ctx.nativeControlH(avail.h) };
@@ -493,4 +499,16 @@ test "ComboBox: takes Keystrokes; Ctrl+M is not Enter" {
     try testing.expect(cb.control.on_keystroke != null);
     try testing.expect(cb.control.keystroke(Keystroke.key(.enter)));
     try testing.expect(!cb.control.keystroke(Keystroke.with(.m, .{ .ctrl = true })));
+}
+
+test "ComboBox native: the field left of the drop-down button holds the widest item inside its inset (01M970B8R)" {
+    var cb = ComboBox.initNamed("Fruit", &test_items);
+    const pm = core.PixelMetrics{};
+    const ctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
+    const d = cb.control.measure(.{ .w = 300, .h = 100 }, ctx);
+    const btn_w = @max(pm.scrollbar_thick, d.h); // paintFn's button span
+    const field_w = d.w - btn_w;
+    try testing.expect(field_w >= ctx.textWidth("Banana") + 2 * ctx.fieldInset());
+    // The cell look keeps the 2-column recipe.
+    try testing.expectEqual(@as(u16, 8), cb.control.measure(.{ .w = 300, .h = 100 }, core.layout.cell).w);
 }

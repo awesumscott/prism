@@ -57,10 +57,11 @@ pub const Avatar = struct {
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *Avatar = @fieldParentPtr("control", c);
-        // "[" + initials (1–2 chars) + "]"
-        const init_w: u16 = @min(@as(u16, @intCast(self.visibleInitials().len)), 2);
-        const w: u16 = @min(1 +| init_w +| 1, avail.w); // "[" + initials + "]"
-        return .{ .w = w, .h = if (avail.h == 0) 0 else ctx.line_height };
+        // Cell: "[" + initials (1–2 chars) + "]". Pixel: the initials' pixel width plus the field inset
+        // each side (the brackets have no glyph there), one native control row tall.
+        const tw: u16 = ctx.textWidth(self.visibleInitials());
+        const w: u16 = @min(if (ctx.pixel != null) tw +| 2 *| ctx.fieldInset() else tw +| 2, avail.w);
+        return .{ .w = w, .h = ctx.nativeControlH(avail.h) };
     }
 
     fn renderFn(c: *const Control, s: *Surface) void {
@@ -98,7 +99,8 @@ pub const Avatar = struct {
         // 1) The filled disc face — a true circle inscribed in the control rect, via fillCircle.
         const cx = r.x +| r.w / 2;
         const cy = r.y +| r.h / 2;
-        const radius = @min(r.w, r.h) / 2;
+        // fillCircle spans cx-radius..cx+radius inclusive (2r+1 px), so (side-1)/2 keeps the disc in the rect.
+        const radius = (@min(r.w, r.h) -| 1) / 2;
         // First flood the bounding square with bg so corners outside the disc are cleared.
         painter.fillRect(r, painter.resolveColor(theme.color(.bg), true));
         painter.fillCircle(cx, cy, radius, fill_rgba);
@@ -133,6 +135,38 @@ test "Avatar: measure — >2 initials clipped to 2, width = 4" {
     var a = Avatar.init("ABC");
     const d = a.control.measure(.{ .w = 40, .h = 5 }, core.layout.cell);
     try testing.expectEqual(@as(u16, 4), d.w); // visibleInitials = "AB"
+}
+
+test "Avatar native: measure is textWidth + 2*fieldInset wide and nativeControlH tall; the initials paint inside the rect (01M970B8R)" {
+    var a = Avatar.init("JD");
+    a.control.native_paint = true;
+    const pm = core.PixelMetrics{};
+    const ctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
+    const d = a.control.measure(.{ .w = 200, .h = 200 }, ctx);
+    try testing.expectEqual(ctx.textWidth("JD") + 2 * ctx.fieldInset(), d.w);
+    try testing.expectEqual(ctx.nativeControlH(200), d.h);
+    try testing.expect(d.w > 4);
+    a.control.arrange(.{ .x = 5, .y = 5, .w = d.w, .h = d.h });
+    var ps = try PixelSurface.init(testing.allocator, 80, 60);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 80, .h = 60 });
+    var th = native_test_theme;
+    th.bg = .white; // a non-zero ink, so an unpainted (0) pixel is distinguishable
+    a.control.paint(&painter, a.control.rect, &th);
+    const ink = rgbaOf(.white, false);
+    var inside: usize = 0;
+    var outside: usize = 0;
+    var y: u16 = 0;
+    while (y < 60) : (y += 1) {
+        var x: u16 = 0;
+        while (x < 80) : (x += 1) {
+            if (ps.get(x, y) == 0) continue;
+            const in = x >= 5 and x < 5 + d.w and y >= 5 and y < 5 + d.h;
+            if (!in) outside += 1 else if (ps.get(x, y) == ink) inside += 1;
+        }
+    }
+    try testing.expectEqual(@as(usize, 0), outside);
+    try testing.expect(inside > 0);
 }
 
 test "Avatar: measure — zero height returns zero size" {

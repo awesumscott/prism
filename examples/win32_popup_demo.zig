@@ -76,7 +76,7 @@ fn onRightClickInvoked(c: *prism.Control, _: ?*anyopaque) void {
 fn onFlyoutInvoked(c: *prism.Control, _: ?*anyopaque) void {
     flyout_body = prism.TextBlock.init("A flyout, natively hosted (owned WS_POPUP shell).");
     flyout = prism.Popup.init(&flyout_body.control);
-    const rect = prism.Popup.rectFor(.{ .w = 220, .h = 20 }, c.rect.x, c.rect.y +| c.rect.h, layerBounds());
+    const rect = prism.Popup.rectFor(.{ .w = 220, .h = 20 }, 1, c.rect.x, c.rect.y +| c.rect.h, layerBounds());
     _ = layer.push(&flyout.control, rect, c) catch |err| {
         std.debug.print("overlay push failed: {}\n", .{err});
     };
@@ -86,7 +86,7 @@ fn onCompleteInvoked(c: *prism.Control, _: ?*anyopaque) void {
     completion = prism.CompletionPopup.init(&candidates);
     completion.on_accept = onCandidateAccepted;
     completion.show(); // the control's own "ready for another open" reset; the push is what OPENS it
-    const rect = prism.CompletionPopup.rectFor(&candidates, prism.COMPLETION_POPUP_MAX_VISIBLE, c.rect.x, c.rect.y +| c.rect.h, layerBounds());
+    const rect = prism.CompletionPopup.rectFor(&candidates, prism.COMPLETION_POPUP_MAX_VISIBLE, c.last_ctx orelse prism.layout.cell, c.rect.x, c.rect.y +| c.rect.h, layerBounds());
     _ = layer.push(&completion.control, rect, c) catch |err| {
         std.debug.print("overlay push failed: {}\n", .{err});
     };

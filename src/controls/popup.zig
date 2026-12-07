@@ -62,6 +62,9 @@ pub const Popup = struct {
     child: *Control,
     /// Cached single-child slice for `children()`.
     _children: [1]*Control = undefined,
+    /// Per-side border room, recorded by `measure` from its context (`insetFor`) so `arrange` and the
+    /// host's `rectFor` agree with it. 1 (one cell of border) until measured.
+    inset: u16 = 1,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -80,12 +83,12 @@ pub const Popup = struct {
     }
 
     /// The overlay rect a popup wants for `child_size` anchored at `(ax, ay)` (typically a control's
-    /// bottom-left, in absolute coords), clamped within `bounds`. Adds a 1-cell border on every side. If
-    /// the box would overflow the right/bottom it shifts back onto the screen. Pure (host sizes the child
-    /// first via `child.measure`, passes the desired size here).
-    pub fn rectFor(child_size: Size, ax: u16, ay: u16, bounds: Size) Rect {
-        const w = @min(child_size.w +| 2, bounds.w);
-        const h = @min(child_size.h +| 2, bounds.h);
+    /// bottom-left, in absolute coords), clamped within `bounds`. Adds `inset` (`ctx.boxInset()`) on every
+    /// side. If the box would overflow the right/bottom it shifts back onto the screen. Pure (host sizes
+    /// the child first via `child.measure`, passes the desired size here).
+    pub fn rectFor(child_size: Size, inset: u16, ax: u16, ay: u16, bounds: Size) Rect {
+        const w = @min(child_size.w +| 2 *| inset, bounds.w);
+        const h = @min(child_size.h +| 2 *| inset, bounds.h);
         var x = ax;
         var y = ay;
         if (x +| w > bounds.w) x = bounds.w -| w;
@@ -102,20 +105,23 @@ pub const Popup = struct {
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *Popup = @fieldParentPtr("control", c);
-        if (avail.w < 2 or avail.h < 2) return .{ .w = @min(avail.w, 2), .h = @min(avail.h, 2) };
-        // Border eats 2 cols + 2 rows; the child measures into the interior.
-        const cs = self.child.measure(.{ .w = avail.w - 2, .h = avail.h - 2 }, ctx);
-        return .{ .w = @min(cs.w +| 2, avail.w), .h = @min(cs.h +| 2, avail.h) };
+        self.inset = ctx.boxInset();
+        const b = 2 *| self.inset;
+        if (avail.w < b or avail.h < b) return .{ .w = @min(avail.w, b), .h = @min(avail.h, b) };
+        // The border eats `inset` per side; the child measures into the interior.
+        const cs = self.child.measure(.{ .w = avail.w - b, .h = avail.h - b }, ctx);
+        return .{ .w = @min(cs.w +| b, avail.w), .h = @min(cs.h +| b, avail.h) };
     }
 
     fn arrangeFn(c: *Control, final: Rect) void {
         const self: *Popup = @fieldParentPtr("control", c);
-        if (final.w < 3 or final.h < 3) return; // no interior to place the child in
+        const b = 2 *| self.inset;
+        if (final.w <= b or final.h <= b) return; // no interior to place the child in
         self.child.arrange(.{
-            .x = final.x + 1,
-            .y = final.y + 1,
-            .w = final.w - 2,
-            .h = final.h - 2,
+            .x = final.x +| self.inset,
+            .y = final.y +| self.inset,
+            .w = final.w - b,
+            .h = final.h - b,
         });
     }
 
@@ -175,14 +181,14 @@ const TextBlock = @import("text_block.zig").TextBlock;
 const OverlayLayer = @import("../render/render.zig").OverlayLayer;
 
 test "Popup: rectFor wraps the child with a 1-cell border and clamps on-screen" {
-    const r = Popup.rectFor(.{ .w = 4, .h = 1 }, 2, 3, .{ .w = 40, .h = 20 });
+    const r = Popup.rectFor(.{ .w = 4, .h = 1 }, 1, 2, 3, .{ .w = 40, .h = 20 });
     try testing.expectEqual(@as(u16, 6), r.w); // child 4 + 2 border
     try testing.expectEqual(@as(u16, 3), r.h); // child 1 + 2 border
     try testing.expectEqual(@as(u16, 2), r.x);
     try testing.expectEqual(@as(u16, 3), r.y);
 
     // Anchored near the right/bottom edge → shifts back so the box stays on-screen.
-    const clamped = Popup.rectFor(.{ .w = 10, .h = 4 }, 38, 19, .{ .w = 40, .h = 20 });
+    const clamped = Popup.rectFor(.{ .w = 10, .h = 4 }, 1, 38, 19, .{ .w = 40, .h = 20 });
     try testing.expect(clamped.x + clamped.w <= 40);
     try testing.expect(clamped.y + clamped.h <= 20);
 }
@@ -195,7 +201,7 @@ test "Popup: open-state is overlay membership; children() is always the child" {
     try testing.expectEqual(&body.control, ch[0]);
     var layer = OverlayLayer{};
     try testing.expect(!layer.contains(&pop.control));
-    _ = try layer.push(&pop.control, Popup.rectFor(.{ .w = 4, .h = 1 }, 0, 0, .{ .w = 20, .h = 8 }), null);
+    _ = try layer.push(&pop.control, Popup.rectFor(.{ .w = 4, .h = 1 }, 1, 0, 0, .{ .w = 20, .h = 8 }), null);
     try testing.expect(layer.contains(&pop.control)); // open = pushed
     layer.clear(); // any close — here a clear — is a whole close
     try testing.expect(!layer.contains(&pop.control));
@@ -209,7 +215,7 @@ test "Popup: renders a bordered box with the child inside (ascii7)" {
     var body = TextBlock.init("hi");
     var pop = Popup.init(&body.control);
     var layer = OverlayLayer{};
-    const r = Popup.rectFor(.{ .w = 2, .h = 1 }, 1, 1, .{ .w = 20, .h = 8 });
+    const r = Popup.rectFor(.{ .w = 2, .h = 1 }, 1, 1, 1, .{ .w = 20, .h = 8 });
     _ = try layer.push(&pop.control, r, null);
 
     var s = try Surface.init(testing.allocator, 20, 8);
@@ -313,11 +319,30 @@ test "Popup native paint: the CELL render is UNCHANGED by the paint slot (dual-m
     var body = TextBlock.init("hi");
     var pop = Popup.init(&body.control); // native_paint = false (default)
     var layer = OverlayLayer{};
-    const r = Popup.rectFor(.{ .w = 2, .h = 1 }, 1, 1, .{ .w = 20, .h = 8 });
+    const r = Popup.rectFor(.{ .w = 2, .h = 1 }, 1, 1, 1, .{ .w = 20, .h = 8 });
     _ = try layer.push(&pop.control, r, null);
     var s = try Surface.init(testing.allocator, 20, 8);
     defer s.deinit(testing.allocator);
     layer.render(&s, core.layout.cell);
     try testing.expectEqualStrings("+", s.at(r.x, r.y).glyph()); // frame corner unchanged
     try testing.expectEqualStrings("h", s.at(r.x + 1, r.y + 1).glyph()); // child inside the frame
+}
+
+test "Popup native: the child sits fieldInset inside the rect, clear of the bevel stroke, and rectFor sizes with the same inset (01M970B8R)" {
+    const pixel = render.pixel_surface;
+    var body = TextBlock.init("hi");
+    var pop = Popup.init(&body.control);
+    const pm = core.PixelMetrics{};
+    const ctx = pixel.layoutContextNative(pixel.font8x8_metrics, &pm);
+    const d = pop.control.measure(.{ .w = 200, .h = 100 }, ctx);
+    const inset = ctx.fieldInset();
+    try testing.expect(inset > pm.bevel_width);
+    try testing.expectEqual(body.control.desired.w + 2 * inset, d.w);
+    pop.control.arrange(.{ .x = 10, .y = 10, .w = d.w, .h = d.h });
+    try testing.expectEqual(@as(u16, 10) + inset, body.control.rect.x);
+    try testing.expectEqual(@as(u16, 10) + inset, body.control.rect.y);
+    try testing.expectEqual(d.w - 2 * inset, body.control.rect.w);
+    const r = Popup.rectFor(body.control.desired, ctx.boxInset(), 0, 0, .{ .w = 200, .h = 100 });
+    try testing.expectEqual(d.w, r.w);
+    try testing.expectEqual(d.h, r.h);
 }

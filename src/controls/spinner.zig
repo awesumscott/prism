@@ -97,11 +97,18 @@ pub const Spinner = struct {
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *const Spinner = @fieldParentPtr("control", c);
         if (avail.h == 0 or avail.w == 0) return .{ .w = 0, .h = 0 };
-        // Width: 1 (glyph column, always 1 wide in cell context) + optional " label"
-        const glyph_w: u16 = 1;
-        const label_w: u16 = if (self.label.len > 0) 1 +| ctx.textWidth(self.label) else 0;
+        // Cell: 1 glyph column + " " + label. Pixel: the glyph cell (a square one line tall, or the glyph's
+        // text width when wider) + control_pad + label, the exact span `paintFn` lays out.
+        const gap: u16 = if (ctx.pixel) |m| m.control_pad else 1;
+        const glyph_w: u16 = if (ctx.pixel != null) glyphCellW(ctx.indicatorW(currentGlyph(self.frame)), ctx.line_height) else 1;
+        const label_w: u16 = if (self.label.len > 0) gap +| ctx.textWidth(self.label) else 0;
         const w: u16 = @min(glyph_w +| label_w, avail.w);
         return .{ .w = w, .h = ctx.line_height };
+    }
+
+    /// Width of the pixel glyph cell: a one-line-tall square, widened to the glyph when that is wider.
+    fn glyphCellW(glyph_text_w: u16, line_height: u16) u16 {
+        return @max(glyph_text_w, line_height);
     }
 
     fn renderFn(c: *const Control, s: *Surface) void {
@@ -155,7 +162,8 @@ pub const Spinner = struct {
             const col: Color = if (self.fg == .default) theme.color(.fg) else self.fg;
             const fg_rgba = painter.resolveColor(col, false);
             const bg_rgba = painter.resolveColor(theme.color(.bg), true);
-            const lx = r.x +| cell +| @as(u32, m.control_pad);
+            const gcw = glyphCellW(painter.ps.metrics.textWidth(currentGlyph(self.frame)), painter.ps.metrics.line_height);
+            const lx = r.x +| @as(u32, gcw) +| @as(u32, m.control_pad);
             painter.drawText(lx, r.y, self.label, fg_rgba, bg_rgba);
         }
     }
@@ -354,4 +362,30 @@ test "Spinner native paint: the CELL render is UNCHANGED by the paint slot (dual
     defer s.deinit(testing.allocator);
     sp.control.render(&s);
     try testing.expectEqualStrings("|", s.at(0, 0).glyph()); // frame-0 glyph unchanged
+}
+
+test "Spinner native: the measured width covers the glyph cell, pad and label, so every painted pixel lies inside the rect (01M970B8R)" {
+    var sp = Spinner.init();
+    sp.label = "Hi";
+    sp.control.native_paint = true;
+    const pm = core.PixelMetrics{};
+    const ctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
+    const d = sp.control.measure(.{ .w = 200, .h = 200 }, ctx);
+    try testing.expect(d.w >= ctx.indicatorW(Spinner.currentGlyph(0)) + pm.control_pad + ctx.textWidth("Hi"));
+    sp.control.arrange(.{ .x = 3, .y = 2, .w = d.w, .h = d.h });
+    var ps = try PixelSurface.init(testing.allocator, 100, 30);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 100, .h = 30 });
+    sp.control.paint(&painter, sp.control.rect, &native_test_theme);
+    var painted: usize = 0;
+    var y: u16 = 0;
+    while (y < 30) : (y += 1) {
+        var x: u16 = 0;
+        while (x < 100) : (x += 1) {
+            if (ps.get(x, y) == 0) continue;
+            painted += 1;
+            try testing.expect(x >= 3 and x < 3 + d.w and y >= 2 and y < 2 + d.h);
+        }
+    }
+    try testing.expect(painted > 0);
 }

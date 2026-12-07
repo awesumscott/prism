@@ -103,6 +103,13 @@ pub const LayoutContext = struct {
         return 0;
     }
 
+    /// Per-side room of a plain bordered box (a popup, a menu): `fieldInset()` under `pixel`, so content
+    /// clears the bevel stroke, and the 1-cell border in the cell look.
+    pub inline fn boxInset(self: LayoutContext) u16 {
+        if (self.pixel != null) return self.fieldInset();
+        return 1;
+    }
+
     /// Thickness of a scrollbar track across its axis: `pixel.scrollbar_thick`, 1 cell otherwise.
     pub inline fn scrollbarThick(self: LayoutContext) u16 {
         if (self.pixel) |m| return m.scrollbar_thick;

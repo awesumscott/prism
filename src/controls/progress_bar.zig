@@ -144,7 +144,7 @@ pub const ProgressBar = struct {
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *ProgressBar = @fieldParentPtr("control", c);
         // Horizontal: take all available width, one line high. Min width = 2.
-        // Vertical: take all available height, one column wide. Min height = 2.
+        // Vertical: take all available height, `scrollbarThick` wide. Min height = 2.
         // Native: add bevel + control_pad to the horizontal bar's height so the sunken frame
         // doesn't eat into the fill area. Vertical bar uses avail.h so the bevel is absorbed.
         return switch (self.orientation) {
@@ -153,7 +153,8 @@ pub const ProgressBar = struct {
                 .h = ctx.nativeControlH(avail.h),
             },
             .vertical => .{
-                .w = if (avail.w == 0) 0 else 1, // one column wide
+                // One column in cells; a scrollbar-thick track under pixel (the bevel insets both sides, so 1 px has no fill).
+                .w = if (avail.w == 0) 0 else ctx.scrollbarThick(),
                 .h = @max(avail.h, 2),
             },
         };
@@ -661,4 +662,25 @@ test "ProgressBar: bandSpan trails its leading edge and wraps at span + band" {
     try testing.expectEqual(ProgressBar.Span{ .start = 19, .end = 20 }, b(24, 20)); // the last wrap step: one cell left
     try testing.expectEqual(ProgressBar.Span{ .start = 0, .end = 0 }, b(25, 20)); // wrapped
     try testing.expectEqual(ProgressBar.Span{ .start = 0, .end = 0 }, b(7, 0));
+}
+
+test "ProgressBar native (vertical): measures scrollbar-thick wide and its accent fill is non-empty (01M970B8R)" {
+    var pb = ProgressBar.init("x");
+    pb.orientation = .vertical;
+    pb.setValue(1.0);
+    pb.control.native_paint = true;
+    const ctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &native_pm);
+    const d = pb.control.measure(.{ .w = 50, .h = 40 }, ctx);
+    try testing.expectEqual(ctx.scrollbarThick(), d.w);
+    pb.control.arrange(.{ .x = 0, .y = 0, .w = d.w, .h = d.h });
+    var ps = try PixelSurface.init(testing.allocator, 50, 40);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 50, .h = 40 });
+    pb.control.paint(&painter, pb.control.rect, &native_test_theme);
+    const accent = rgbaOf(native_test_theme.accent, true);
+    var fill: usize = 0;
+    for (ps.pixels) |p| {
+        if (p == accent) fill += 1;
+    }
+    try testing.expect(fill > 0);
 }

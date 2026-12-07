@@ -254,12 +254,13 @@ pub fn ReplTyped(
         /// by whichever projection composites it) — else directly above the input row, so a bottom-row
         /// Repl (the usual shell layout) shows it over the scrollback instead of off the surface or over
         /// the line being completed (01M28T85G RISK 14). Neither fits whole ⇒ `rectFor`'s clamp.
-        fn popupRect(pr: Rect, candidates: []const []const u8, max_visible: u16, bounds_opt: ?core.Size) Rect {
+        fn popupRect(pr: Rect, candidates: []const []const u8, max_visible: u16, ctx: core.LayoutContext, bounds_opt: ?core.Size) Rect {
             const bounds = bounds_opt orelse core.Size{ .w = 0xFFFF, .h = 0xFFFF };
-            const input_y = pr.y +| pr.h -| 1;
-            const below = CompletionPopup.rectFor(candidates, max_visible, pr.x, input_y +| 1, bounds);
-            if (@as(u32, input_y) + 1 + below.h <= bounds.h) return below;
-            if (input_y >= below.h) return CompletionPopup.rectFor(candidates, max_visible, pr.x, input_y - below.h, bounds);
+            const lh = @max(ctx.line_height, 1);
+            const input_y = pr.y +| pr.h -| lh;
+            const below = CompletionPopup.rectFor(candidates, max_visible, ctx, pr.x, input_y +| lh, bounds);
+            if (@as(u32, input_y) + lh + below.h <= bounds.h) return below;
+            if (input_y >= below.h) return CompletionPopup.rectFor(candidates, max_visible, ctx, pr.x, input_y - below.h, bounds);
             return below;
         }
 
@@ -410,7 +411,7 @@ pub fn ReplTyped(
                                         p.ctx = self;
                                         p.on_accept = popupOnAccept;
                                         p.show(); // resets selected + accepted
-                                        _ = layer.push(&p.control, popupRect(self.control.rect, candidates, p.max_visible, layer.bounds), &self.control) catch {};
+                                        _ = layer.push(&p.control, popupRect(self.control.rect, candidates, p.max_visible, self.control.last_ctx orelse core.layout.cell, layer.bounds), &self.control) catch {};
                                         self.control.invalidate(.visual);
                                         return true; // consumed
                                     }
@@ -1280,4 +1281,44 @@ test "Repl: setPrompt invalidates" {
     r.control.needs_render = false;
     r.setPrompt("$ ");
     try testing.expect(r.control.needs_render);
+}
+
+test "Repl popup seam: under a native pixel look the popup rect is in pixels and every candidate row paints (01M970B8R)" {
+    var r = TestRepl.init();
+    var popup = CompletionPopup.init(&popup_test_candidates);
+    var layer = OverlayLayer{};
+    layer.bounds = .{ .w = 300, .h = 200 };
+    r.popup = &popup;
+    r.popup_layer = &layer;
+    r.on_candidates = candidatesFn;
+    const pm = core.PixelMetrics{};
+    const ctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
+    _ = r.control.measure(.{ .w = 200, .h = 60 }, ctx);
+    r.control.arrange(.{ .x = 0, .y = 0, .w = 200, .h = 60 });
+    try testing.expect(r.control.keystroke(Keystroke.key(.tab)));
+    try testing.expectEqual(@as(usize, 1), layer.count);
+    const rect = layer.entries[0].rect;
+    const inset = ctx.boxInset();
+    try testing.expect(rect.w >= ctx.textWidth("gamma") + 2 * inset);
+    try testing.expectEqual(3 * ctx.line_height + 2 * inset, rect.h);
+
+    const theme = core.Theme{ .bg = .black, .fg = .green, .accent = .yellow, .danger = .red, .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .red, .pixel = pm };
+    var ps = try PixelSurface.init(testing.allocator, 300, 200);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 300, .h = 200 });
+    popup.control.native_paint = true;
+    popup.control.rect = rect;
+    popup.control.paint(&painter, rect, &theme);
+    const ink = pixel_surface.default_palette[pixel_surface.paletteIndex(.green, false)];
+    // The third candidate ("gamma") sits in the last row band; its fg ink must be there, inside the rect.
+    const y0: u16 = rect.y + inset + 2 * ctx.line_height;
+    var found = false;
+    var y: u16 = y0;
+    while (y < y0 + ctx.line_height) : (y += 1) {
+        var x: u16 = rect.x;
+        while (x < rect.x + rect.w) : (x += 1) {
+            if (ps.get(x, y) == ink) found = true;
+        }
+    }
+    try testing.expect(found);
 }
