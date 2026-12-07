@@ -1123,3 +1123,5 @@
 {"op":"setState","id":"01M972P6FH4Z9DWC0PNRY69AHK","state":"done","ts":1796626488095}
 {"op":"setState","id":"01M970B8MNFN5BRZR50TAYS7VS","state":"leased","holder":"lane-10","ts":1796626492625}
 {"op":"setState","id":"01M970B8NM6QQ8DYT2AESJJCD7","state":"leased","holder":"lane-16a","ts":1796626492661}
+{"op":"setState","id":"01M970B8NM6QQ8DYT2AESJJCD7","state":"done","ts":1796626972252}
+{"op":"setState","id":"01M970B8PJ4YMP5FSPNN3FNBZF","state":"leased","holder":"lane-06b","ts":1796626979192}
