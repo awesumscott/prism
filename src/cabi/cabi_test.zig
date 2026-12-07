@@ -2934,6 +2934,21 @@ test "ContextMenu cascade: a 3-level menu builds the right tree and on_invoke re
     try testing.expectEqual(PRISM_ERR_STATE, generated.prism_contextmenu_open(file_sub, 0, 0));
 }
 
+test "ContextMenu open: before any projection has composited (no layer bounds) is PRISM_ERR_STATE, and nothing is pushed" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const items = [_]generated.PrismMenuItemDesc{
+        .{ .label_ptr = "File", .label_len = 4, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 },
+    };
+    const root = generated.prism_contextmenu_new(t, &items, items.len).?;
+    try testing.expectEqual(PRISM_ERR_STATE, generated.prism_contextmenu_open(root, 1, 1));
+    try testing.expectEqual(@as(usize, 0), tree.overlay.count);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, root, 40, 20));
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_open(root, 1, 1));
+    try testing.expectEqual(@as(usize, 1), tree.overlay.count);
+}
+
 test "prism_tree_semantic projects tree.overlay: an open menu and its cascade float after the root as layers, the top one owning the keys; an owner-only menu stays out of a PUBLIC stream" {
     var tree = newTestTree();
     defer tree.deinit();

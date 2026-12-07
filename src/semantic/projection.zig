@@ -714,7 +714,8 @@ const Forest = struct {
         self.layer = .{};
     }
     fn open(self: *Forest) !void {
-        try self.menu.open(&self.layer, null, 1, 1, .{ .w = 40, .h = 12 });
+        self.layer.bounds = .{ .w = 40, .h = 12 };
+        try self.menu.open(&self.layer, null, 1, 1);
     }
     fn view(self: *const Forest, caps: CapSet, host_focused: bool) ViewCtx {
         return .{ .caps = caps, .host_focused = host_focused, .overlay = &self.layer };
@@ -875,7 +876,8 @@ test "forest: a cascade parent under its open child keeps its row selected but n
     var base = TextBlock.init("page");
     var root = ContextMenu.init(&items);
     var layer = OverlayLayer{};
-    try root.open(&layer, null, 0, 0, .{ .w = 40, .h = 12 });
+    layer.bounds = .{ .w = 40, .h = 12 };
+    try root.open(&layer, null, 0, 0);
     root.move(1); // onto the "More" branch
     var child: ContextMenu = undefined;
     var child_buf: [controls.context_menu.MAX_SUB_ITEMS]ContextMenuItem = undefined;

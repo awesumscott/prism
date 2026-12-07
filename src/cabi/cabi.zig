@@ -2229,13 +2229,17 @@ pub export fn prism_image_clear_pixels(img: ?*PrismControl) callconv(.c) i32 {
 // call, never baked in here.
 /// Push `c` (must belong to `t`) onto the top of the overlay stack at absolute rect `(x, y, w, h)` — it
 /// becomes the visually-topmost, first-hit-tested, first-key-routed entry. `PRISM_ERR_FULL` beyond
-/// `PRISM_MAX_OVERLAYS` concurrently-open entries.
+/// `PRISM_MAX_OVERLAYS` concurrently-open entries; `PRISM_ERR_STATE` if `c` is already an entry (open is
+/// membership: one control, one entry).
 pub export fn prism_tree_overlay_push(t: ?*PrismTree, c: ?*PrismControl, x: u16, y: u16, w: u16, h: u16) callconv(.c) i32 {
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
     const node = nodeOf(c) orelse return PRISM_ERR_NULL;
     if (node.tree != tree) return PRISM_ERR_ARG;
     // `OverlayLayer.push` bumps the layer's own generation (01M28PCSY finding 5) -- nothing separate to raise.
-    _ = tree.overlay.push(node.control(), .{ .x = x, .y = y, .w = w, .h = h }, null) catch return PRISM_ERR_FULL;
+    _ = tree.overlay.push(node.control(), .{ .x = x, .y = y, .w = w, .h = h }, null) catch |e| return switch (e) {
+        error.Full => PRISM_ERR_FULL,
+        error.AlreadyOpen => PRISM_ERR_STATE,
+    };
     return PRISM_OK;
 }
 /// Pop the topmost overlay entry (close the most-recently-opened popup). `PRISM_ERR_STATE` if the

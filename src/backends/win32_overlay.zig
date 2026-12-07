@@ -237,7 +237,8 @@ test "cascade-child subsumption is by LINEAGE, not stack position (§3a item 2)"
     var child_buf: [prism.CTX_MAX_SUB_ITEMS]prism.ContextMenuItem = undefined;
 
     var layer = OverlayLayer{};
-    try root.open(&layer, null, 0, 0, .{ .w = 40, .h = 20 });
+    layer.bounds = .{ .w = 40, .h = 20 };
+    try root.open(&layer, null, 0, 0);
     try testing.expect(root.openSubmenu(&child, &child_buf, &layer, root.control.rect, .{ .w = 40, .h = 20 }, .{}));
 
     // The child is subsumed into its parent's ONE OS menu object; the root is its own surface.
@@ -274,7 +275,8 @@ test "subsumption walks the WHOLE lineage: a grandchild of a layer-held root is 
     const bounds = prism.Size{ .w = 60, .h = 20 };
 
     var layer = OverlayLayer{};
-    try root.open(&layer, null, 0, 0, bounds);
+    layer.bounds = bounds;
+    try root.open(&layer, null, 0, 0);
     try testing.expect(root.openSubmenu(&c1, &b1, &layer, root.control.rect, bounds, .{}));
     try testing.expect(c1.openSubmenu(&c2, &b2, &layer, c1.control.rect, bounds, .{}));
     try testing.expectEqual(Realization.subsumed, realizationOf(&layer, &c2.control));

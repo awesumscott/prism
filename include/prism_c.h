@@ -1130,7 +1130,7 @@ int32_t prism_tree_layout_px_opts(PrismTree* t, PrismControl* root, uint16_t w, 
 /* Push `c` (must belong to `t`) onto the top of the stack at absolute rect (x, y, w, h) -- it becomes
  * the visually-topmost, first-hit-tested entry, and the key owner if it wires an on_keystroke. It floats from
  * the root it is projected with (gate it with prism_control_set_observe_cap -- c-abi.md §10).
- * PRISM_ERR_FULL beyond PRISM_MAX_OVERLAYS concurrently-open entries. */
+ * PRISM_ERR_FULL beyond PRISM_MAX_OVERLAYS concurrently-open entries; PRISM_ERR_STATE if `c` is already an entry. */
 int32_t       prism_tree_overlay_push(PrismTree* t, PrismControl* c, uint16_t x, uint16_t y, uint16_t w, uint16_t h);
 /* Pop the topmost entry (close the most-recently-opened popup). PRISM_ERR_STATE if the stack is empty. */
 int32_t       prism_tree_overlay_pop(PrismTree* t);

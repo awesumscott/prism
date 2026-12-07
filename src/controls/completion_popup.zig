@@ -183,6 +183,14 @@ pub const CompletionPopup = struct {
         return .{ .x = x, .y = y, .w = w, .h = h };
     }
 
+    /// Open this popup in `layer` at `(ax, ay)` (typically the anchor's bottom-left): `rectFor` against
+    /// `layer.bounds` under `ctx`, pushed floating from `anchor`. Does NOT `show()` (the reset for another
+    /// open is the caller's). `error.NoBounds` before the layer has bounds, `error.AlreadyOpen`, `error.Full`.
+    pub fn openIn(self: *CompletionPopup, layer: *OverlayLayer, anchor: ?*const Control, ctx: core.LayoutContext, ax: u16, ay: u16) OverlayLayer.OpenError!void {
+        const bounds = layer.bounds orelse return error.NoBounds;
+        _ = try layer.push(&self.control, rectFor(self.candidates, self.max_visible, ctx, ax, ay, bounds), anchor);
+    }
+
     /// Adjust `scroll_offset` so `selected` stays within the visible window of `max_visible` rows.
     /// Mirrors `TableView.scrollToCursor`. Called by `move` after each cursor update.
     fn scrollToCursor(self: *CompletionPopup) void {
@@ -949,4 +957,14 @@ test "CompletionPopup: Space accepts, other text does not" {
     try testing.expect(!cp.onKeystroke(Keystroke.char('x')));
     try testing.expect(!cp.accepted);
     try testing.expect(cp.onKeystroke(Keystroke.char(' ')));
+}
+
+test "CompletionPopup.openIn: rectFor against layer.bounds; NoBounds, then AlreadyOpen" {
+    var cp = CompletionPopup.init(&sample_candidates);
+    var layer = OverlayLayer{};
+    try testing.expectError(error.NoBounds, cp.openIn(&layer, null, core.layout.cell, 1, 1));
+    layer.bounds = .{ .w = 40, .h = 20 };
+    try cp.openIn(&layer, null, core.layout.cell, 1, 1);
+    try testing.expectEqual(CompletionPopup.rectFor(&sample_candidates, cp.max_visible, core.layout.cell, 1, 1, layer.bounds.?), layer.entries[0].rect);
+    try testing.expectError(error.AlreadyOpen, cp.openIn(&layer, null, core.layout.cell, 1, 1));
 }

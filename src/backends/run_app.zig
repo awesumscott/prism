@@ -1704,8 +1704,8 @@ test "runEnixTerminal: Escape with a ContextMenu open CLOSES THE MENU and the ap
     const w: u16 = 20;
     const h: u16 = 6;
     var layer = prism.OverlayLayer{};
-    try cm.open(&layer, null, 1, 1, .{ .w = w, .h = h });
-
+    layer.bounds = .{ .w = w, .h = h };
+    try cm.open(&layer, null, 1, 1);
     var front = try prism.Surface.init(testing.allocator, w, h);
     defer front.deinit(testing.allocator);
     var back = try prism.Surface.init(testing.allocator, w, h);

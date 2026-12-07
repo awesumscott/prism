@@ -236,7 +236,6 @@ pub const ContextMenu = controls.ContextMenu; // right-click popup over menu.Men
 pub const ContextMenuItem = controls.ContextMenuItem; // a ContextMenu entry: { menu_item, cap, sub_items }
 pub const ctxAttenuateChildCap = controls.context_menu.attenuateChildCap; // submenu cap membrane: child vs parent
 pub const ctxCapSubset = controls.context_menu.capSubset; // child ⊆ parent in the opaque cap lattice
-pub const CTX_CAP_UNREACHABLE = controls.context_menu.UNREACHABLE; // sentinel for a rejected (forged) child cap
 pub const CTX_MAX_SUB_ITEMS = controls.context_menu.MAX_SUB_ITEMS; // cap on a branch's submenu children (a native
 // backend wrapping the legacy `menu_item.children` path into cap-carrying `Item`s needs this scratch bound)
 pub const CompletionPopup = controls.CompletionPopup; // floating candidate-list popup (Tab→overlay, Enter accepts)

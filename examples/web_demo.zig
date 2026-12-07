@@ -74,11 +74,10 @@ const tbl_rows = [_][]const []const u8{ &tbl_r0, &tbl_r1, &tbl_r2 };
 
 /// The overlay the context menu is pushed into: static, because on wasm it outlives `runApp`.
 var layer: prism.OverlayLayer = .{};
-var menu: prism.ContextMenu = undefined;
-var menu_built = false;
 const menu_items = [_]prism.ContextMenuItem{
     .{ .menu_item = .{ .label = "Copy &ID", .action = copyId } },
 };
+var menu = prism.ContextMenu.init(&menu_items);
 
 var app: *App = undefined;
 
@@ -118,10 +117,9 @@ fn onContext(c: *prism.Control, row: ?prism.DataRow, x: u16, y: u16, ctx: ?*anyo
     a.ctx_row = if (row) |r| @intCast(r.index()) else -1;
     showHeld(a);
     if (row == null) return;
-    if (menu_built) menu.close();
-    menu_built = true;
-    menu = prism.ContextMenu.init(&menu_items);
-    menu.open(&layer, c, x, y, layer.bounds orelse .{ .w = 0xFFFF, .h = 0xFFFF }) catch {};
+    menu.close(); // a request while it is up moves it: close, then open at the new point
+    menu.resetForOpen();
+    menu.open(&layer, c, x, y) catch {}; // NoBounds before the first composite: nothing to show yet
 }
 
 fn onEdge(_: *prism.Control, edge: prism.KeyEdge) bool {

@@ -51,6 +51,7 @@ const Theme = core.Theme;
 const glyphs = core.glyphs;
 const box_chrome = @import("box_chrome.zig");
 const box = box_chrome.box;
+const OverlayLayer = render.OverlayLayer;
 
 pub const Popup = struct {
     control: Control,
@@ -94,6 +95,20 @@ pub const Popup = struct {
         if (x +| w > bounds.w) x = bounds.w -| w;
         if (y +| h > bounds.h) y = bounds.h -| h;
         return .{ .x = x, .y = y, .w = w, .h = h };
+    }
+
+    /// Open this popup in `layer` anchored at `(ax, ay)`: measure it against `layer.bounds` under `ctx` (the
+    /// unit the layer's entries are laid out in — pixels under a pixel context), then push it at `rectFor`'s
+    /// clamped rect, floating from `anchor` (`OverlayLayer.Entry.anchor`). No caller passes a size.
+    /// `error.NoBounds` before any projection has published the layer's bounds; `error.AlreadyOpen` if it
+    /// is already in the layer; `error.Full` past `MAX_OVERLAYS`.
+    pub fn openIn(self: *Popup, layer: *OverlayLayer, anchor: ?*const Control, ax: u16, ay: u16, ctx: core.LayoutContext) OverlayLayer.OpenError!void {
+        const bounds = layer.bounds orelse return error.NoBounds;
+        if (layer.contains(&self.control)) return error.AlreadyOpen;
+        const outer = self.control.measure(bounds, ctx); // also records `inset` from `ctx`
+        const b = 2 *| self.inset;
+        const rect = rectFor(.{ .w = outer.w -| b, .h = outer.h -| b }, self.inset, ax, ay, bounds);
+        _ = try layer.push(&self.control, rect, anchor);
     }
 
     /// Should an outside-click close this popup? The host hit-tests a click against the overlay; a null
@@ -178,7 +193,6 @@ const drawBox = box_chrome.drawBox;
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
 const TextBlock = @import("text_block.zig").TextBlock;
-const OverlayLayer = @import("../render/render.zig").OverlayLayer;
 
 test "Popup: rectFor wraps the child with a 1-cell border and clamps on-screen" {
     const r = Popup.rectFor(.{ .w = 4, .h = 1 }, 1, 2, 3, .{ .w = 40, .h = 20 });
@@ -343,4 +357,18 @@ test "Popup native: the child sits fieldInset inside the rect, clear of the beve
     const r = Popup.rectFor(body.control.desired, ctx.boxInset(), 0, 0, .{ .w = 200, .h = 100 });
     try testing.expectEqual(d.w, r.w);
     try testing.expectEqual(d.h, r.h);
+}
+
+test "Popup.openIn: sizes from its child against layer.bounds; NoBounds, then AlreadyOpen" {
+    var body = TextBlock.init("hello");
+    var pop = Popup.init(&body.control);
+    var layer = OverlayLayer{};
+    try testing.expectError(error.NoBounds, pop.openIn(&layer, null, 2, 3, core.layout.cell));
+    try testing.expectEqual(@as(usize, 0), layer.count);
+    layer.bounds = .{ .w = 40, .h = 20 };
+    try pop.openIn(&layer, null, 2, 3, core.layout.cell);
+    try testing.expectEqual(Rect{ .x = 2, .y = 3, .w = 7, .h = 3 }, layer.entries[0].rect); // 5 wide + 2 border, 1 tall + 2
+    try testing.expectError(error.AlreadyOpen, pop.openIn(&layer, null, 2, 3, core.layout.cell));
+    try testing.expect(layer.remove(&pop.control)); // one remove closes it
+    try testing.expect(!layer.contains(&pop.control));
 }
