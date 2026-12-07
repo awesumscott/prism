@@ -272,7 +272,7 @@ const TextBlock = @import("../text_block.zig").TextBlock;
 
 test "WrapPanel: layout-only — no native widget" {
     const wp = WrapPanel.init(&.{});
-    try testing.expect(wp.control.vtable.widget == null);
+    try testing.expect(wp.control.nativeWidget() == null);
 }
 
 test "WrapPanel(horizontal): children that fit on one line are laid out left-to-right" {

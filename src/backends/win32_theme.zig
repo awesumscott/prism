@@ -266,11 +266,11 @@ test "Button: widgetFn propagates theme pointer when set" {
     const th = &prism.theme.default;
     var b = prism.Button.init("OK", &.{});
     b.theme = th;
-    const wgt = b.control.vtable.widget.?(&b.control);
+    const wgt = b.control.nativeWidget().?;
     try testing.expectEqual(th, wgt.theme);
     // A button with no theme override carries null (the default OS-visual-style path).
     var b2 = prism.Button.init("Cancel", &.{});
-    const wgt2 = b2.control.vtable.widget.?(&b2.control);
+    const wgt2 = b2.control.nativeWidget().?;
     try testing.expectEqual(@as(?*const prism.Theme, null), wgt2.theme);
 }
 
@@ -309,21 +309,21 @@ test "TreeView/TableView: widgetFn propagates theme pointer for the NM_CUSTOMDRA
     var nodes = [_]prism.TreeNode{.{ .label = "root" }};
     var tv = try prism.TreeView.init(a, &nodes);
     tv.theme = th;
-    const twgt = tv.control.vtable.widget.?(&tv.control);
+    const twgt = tv.control.nativeWidget().?;
     try testing.expectEqual(th, twgt.theme);
-    try testing.expectEqual(prism.WidgetKind.tree, twgt.kind);
+    try testing.expectEqual(prism.WidgetKind.tree, twgt.kind());
 
     const cols = [_]prism.Column{.{ .title = "A", .width = 4 }};
     const rows = [_][]const []const u8{&.{"x"}};
     var tbl = try prism.TableView.init(a, &cols, &rows);
     tbl.theme = th;
-    const lwgt = tbl.control.vtable.widget.?(&tbl.control);
+    const lwgt = tbl.control.nativeWidget().?;
     try testing.expectEqual(th, lwgt.theme);
-    try testing.expectEqual(prism.WidgetKind.table, lwgt.kind);
+    try testing.expectEqual(prism.WidgetKind.table, lwgt.kind());
 
     // No-theme controls carry null → the OS-visual-style path (realize won't flag themed_customdraw).
     var tv2 = try prism.TreeView.init(a, &nodes);
-    const twgt2 = tv2.control.vtable.widget.?(&tv2.control);
+    const twgt2 = tv2.control.nativeWidget().?;
     try testing.expectEqual(@as(?*const prism.Theme, null), twgt2.theme);
 }
 

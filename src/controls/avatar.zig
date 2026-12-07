@@ -38,7 +38,7 @@ pub const Avatar = struct {
         .children = core.noopChildren,
         .paint = paintFn,
         // widget = null — composite cell only
-        .owner_draw = true,
+        .native = .owner_draw,
     };
 
     pub fn init(initials: []const u8) Avatar {
@@ -223,7 +223,7 @@ test "Avatar: explicit fg override replaces accent for brackets" {
 test "Avatar: role = .label, widget = null, name = initials" {
     const a = Avatar.init("JS");
     try testing.expectEqual(core.Role.label, a.control.role);
-    try testing.expect(a.control.vtable.widget == null);
+    try testing.expect(a.control.nativeWidget() == null);
     try testing.expectEqualStrings("JS", a.control.name);
 }
 

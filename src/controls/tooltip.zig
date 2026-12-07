@@ -52,7 +52,7 @@ pub const Tooltip = struct {
         .render = renderFn,
         .children = core.noopChildren,
         .paint = paintFn,
-        .widget = widgetFn,
+        .native = .{ .widget = widgetFn },
         .semanticName = semanticNameFn,
     };
 
@@ -127,11 +127,11 @@ pub const Tooltip = struct {
 
     /// `.tooltip`-kind descriptor with no payload — the win32 reconcile casts back to `*Tooltip` and
     /// reads `text` off it (the `.statusbar`/`.context_menu` kinds' `@fieldParentPtr` cast-back is the
-    /// existing precedent for this shape). Present only so `vtable.widget != null` is a discoverable,
+    /// existing precedent for this shape). Present only so `vtable.native == .widget` is a discoverable,
     /// host-testable "has a native mapping" contract, matching every other mapped control.
     fn widgetFn(c: *const Control) core.NativeWidget {
         _ = c;
-        return .{ .kind = .tooltip };
+        return .{ .payload = .tooltip };
     }
 
     /// Pixel-paint vtable body (Projection 2) — a RAISED info panel (the classic tooltip chrome): an opaque
@@ -238,9 +238,9 @@ test "Tooltip a11y: the projection emits the derived name, not the unset `contro
 
 test "Tooltip: maps to WidgetKind.tooltip (native TTF_TRACK mapping)" {
     const tip = Tooltip.init("x");
-    try testing.expect(tip.control.vtable.widget != null);
-    const wgt = tip.control.vtable.widget.?(&tip.control);
-    try testing.expectEqual(core.WidgetKind.tooltip, wgt.kind);
+    try testing.expect(tip.control.hasNativeWidget());
+    const wgt = tip.control.nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.tooltip, wgt.kind());
 }
 
 // ── native pixel paint — the raised info panel + advisory text (rendering Projection 2) ─────────────

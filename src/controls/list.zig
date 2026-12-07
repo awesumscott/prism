@@ -83,7 +83,7 @@ pub const List = struct {
         .arrange = arrangeFn,
         .render = renderFn,
         .children = childrenFn,
-        .widget = widgetFn,
+        .native = .{ .widget = widgetFn },
         .paint = paintFn,
         .activate_at = onPointer,
         // Content-owning paint leaf: paintFn draws ALL rows + the selection highlight itself, so the pixel
@@ -239,7 +239,7 @@ pub const List = struct {
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const List = @fieldParentPtr("control", c);
         const sel = self.selectedIndex();
-        return .{ .kind = .listbox, .items = self.items, .items_gen = self.items_gen, .selected = sel orelse 0, .has_selection = sel != null };
+        return .{ .payload = .{ .listbox = .{ .items = self.items, .items_gen = self.items_gen, .selected = sel } } };
     }
 
     // Vertical stack over the dynamic child set (the StackPanel algebra, unit-polymorphic via `ctx`).
@@ -581,11 +581,11 @@ test "List: maps to WidgetKind.listbox, descriptor carries the source items" {
     var fba = std.heap.FixedBufferAllocator.init(&buf);
     const items = [_][]const u8{ "one", "two", "three" };
     var list = try List.init(fba.allocator(), &items);
-    const wgt = list.control.vtable.widget.?(&list.control);
-    try testing.expectEqual(core.WidgetKind.listbox, wgt.kind);
-    try testing.expectEqual(@as(usize, 3), wgt.items.len);
-    try testing.expectEqualStrings("one", wgt.items[0]);
-    try testing.expectEqualStrings("three", wgt.items[2]);
+    const wgt = list.control.nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.listbox, wgt.kind());
+    try testing.expectEqual(@as(usize, 3), wgt.items().len);
+    try testing.expectEqualStrings("one", wgt.items()[0]);
+    try testing.expectEqualStrings("three", wgt.items()[2]);
     try testing.expectEqual(core.Role.list, list.control.role); // semantic role set in init
 }
 
@@ -689,12 +689,12 @@ test "List: setItems bumps items_gen (also for the same buffer) and the descript
     var fba = std.heap.FixedBufferAllocator.init(&arena_buf);
     var buf = [_][]const u8{ "a", "b" };
     var list = try List.init(fba.allocator(), &buf);
-    const g0 = list.control.vtable.widget.?(&list.control).items_gen;
+    const g0 = list.control.nativeWidget().?.payload.listbox.items_gen;
     buf[0] = "changed"; // same buffer, new contents
     try list.setItems(&buf);
-    const w1 = list.control.vtable.widget.?(&list.control);
-    try testing.expect(w1.items_gen != g0);
-    try testing.expectEqualStrings("changed", w1.items[0]);
+    const w1 = list.control.nativeWidget().?;
+    try testing.expect(w1.payload.listbox.items_gen != g0);
+    try testing.expectEqualStrings("changed", w1.items()[0]);
 }
 
 test "List: Enter key fires on_confirm with selected index" {
@@ -869,9 +869,8 @@ test "List: widget descriptor carries selected index" {
     const items = [_][]const u8{ "one", "two", "three" };
     var list = try List.init(fba.allocator(), &items);
     list.setSelected(2, false);
-    const wgt = list.control.vtable.widget.?(&list.control);
-    try testing.expectEqual(@as(usize, 2), wgt.selected);
-    try testing.expect(wgt.has_selection);
+    const wgt = list.control.nativeWidget().?;
+    try testing.expectEqual(@as(?usize, 2), wgt.payload.listbox.selected);
 }
 
 test "List: widget descriptor reports NO selection (not row 0) when the model selection is null" {
@@ -879,9 +878,9 @@ test "List: widget descriptor reports NO selection (not row 0) when the model se
     var fba = std.heap.FixedBufferAllocator.init(&buf);
     const items = [_][]const u8{ "one", "two" };
     var list = try List.init(fba.allocator(), &items);
-    try testing.expect(!list.control.vtable.widget.?(&list.control).has_selection);
+    try testing.expectEqual(@as(?usize, null), list.control.nativeWidget().?.payload.listbox.selected);
     list.setSelected(0, false);
-    try testing.expect(list.control.vtable.widget.?(&list.control).has_selection);
+    try testing.expectEqual(@as(?usize, 0), list.control.nativeWidget().?.payload.listbox.selected);
 }
 
 // ── S5: native pixel paint — List (USER32 LISTBOX: sunken frame + rows + selection highlight) ───────

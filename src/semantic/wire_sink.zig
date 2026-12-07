@@ -50,7 +50,7 @@ pub const Event = struct {
     /// `open` event carries one; a tomb never does (a sealed node's id is not disclosed).
     id: []const u8 = "",
     /// The node's LIVE display value ("" = none / not applicable) — DISTINCT from `name` (the author's
-    /// static label/identity). Sourced from `Control.vtable.widget(node).text` when the control has one
+    /// static label/identity). Sourced from `Control.nativeWidget().text` when the control has one
     /// (a `TextInput`'s live typed buffer, a `Checkbox`'s label, …); `name` never changes on edit, so
     /// without this a viewer paging the projection could never observe a field's typed content — only
     /// its static caption. Same redaction/mask discipline as everything else on this event: sourced from

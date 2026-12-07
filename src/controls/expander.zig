@@ -45,7 +45,7 @@ pub const Expander = struct {
         .children = childrenFn,
         .paint = paintFn,
         // widget = null — no direct native mapping in this wave
-        .owner_draw = true,
+        .native = .owner_draw,
     };
 
     pub fn init(title: []const u8, content: *Control) Expander {
@@ -319,7 +319,7 @@ test "Expander: role = .group, focusable, no native widget" {
     const exp = Expander.init("T", &content.control);
     try testing.expectEqual(core.Role.group, exp.control.role);
     try testing.expect(exp.control.takesKeys());
-    try testing.expect(exp.control.vtable.widget == null);
+    try testing.expect(exp.control.nativeWidget() == null);
 }
 
 // ── S9: native pixel paint — Expander (disclosure marker box + header label + content frame) ────────

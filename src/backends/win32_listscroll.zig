@@ -30,8 +30,8 @@ pub const Shape = enum { self_scrolling, host_scrolls };
 pub fn shapeOf(sv: *Control) Shape {
     const kids = sv.vtable.children(sv);
     if (kids.len != 1) return .host_scrolls;
-    const wfn = kids[0].vtable.widget orelse return .host_scrolls;
-    return if (wfn(kids[0]).kind == .listbox) .self_scrolling else .host_scrolls;
+    const wgt = kids[0].nativeWidget() orelse return .host_scrolls;
+    return if (wgt.kind() == .listbox) .self_scrolling else .host_scrolls;
 }
 
 /// The content extent (one axis) the host's native scrollbar range is built from: the model's measured extent, except a

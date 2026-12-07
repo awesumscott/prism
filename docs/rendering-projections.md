@@ -89,15 +89,35 @@ element, the native HWND is the view. The win32 host exists: `src/backends/win32
 the per-control `widget` vtable slot (`control.zig` — distinct from Projection 2's `paint`), the leaf
 controls mapped onto real HWND classes (button/edit/tree/table/tab/toolbar/rebar/…), the
 `win32_window`/`win32_gallery` examples, gated by the `x86_64-windows-gnu` cross-build. A control that
-is composite, transparent, or layout-only returns no `widget` **by design** — the unmapped set is a
-property of the control's role, not a backlog; read the per-control `widget` slot for the current truth.
-A **split container** is neither: `SplitView` has no widget and no `owner_draw`, but carries `VTable.sash`. `realize` creates one
+is composite, transparent, or layout-only maps to no native widget **by design** — the unmapped set is a
+property of the control's role, not a backlog; read the per-control `VTable.native` for the current truth.
+`VTable.native` is one tagged field, `none` (layout-only), `widget` (a fn returning the `NativeWidget` descriptor) or `owner_draw`, so a control cannot be both a widget and owner-draw. `NativeWidget` is `text` + an optional `theme` + a `payload` union keyed by `WidgetKind`, so a field exists only on the kind that reads it:
+
+| payload | fields |
+|---|---|
+| `label` | `wrap` |
+| `checkbox`, `radio` | `checked` |
+| `edit` | `password_text` (`?[]const u8`: the real secret of a masked field; `text` stays the stars) |
+| `progress` | `value` |
+| `slider`, `numericupdown` | `value`, `range_min`, `range_max`, `range_step`, `range_value` |
+| `scrollbar` | `value`, `thumb_ratio`, `horizontal` |
+| `combo`, `listbox`, `tab`, `statusbar`, `completion_list` | `items`, `items_gen`, `selected: ?usize` (null = no selection) |
+| `tree` | `nodes`, `selected: ?usize` (null for an empty forest) |
+| `table` | `columns`, `rows`, `selected: ?usize` (null for an empty table) |
+| `toolbar`, `rebar` | `items` |
+| `scrollviewer` | `content_w`, `content_h`, `scroll_x`, `scroll_y` |
+| `textarea` | `follow_tail`, `read_only`, `text_room` |
+| `button`, `group`, `context_menu`, `flyout_popup`, `tooltip` | none |
+
+`Control.nativeWidget()` is the descriptor or null; `hasNativeWidget()` / `isOwnerDraw()` test the arm.
+
+A **split container** is neither: `SplitView` has `native = .none` (no widget, not owner-draw), but carries `VTable.sash`. `realize` creates one
 `PrismSash` child window at the divider strip (`core.Sash`: its rect and axis) and then realizes BOTH panes as themselves (a LISTBOX, a
 ListView, an EDIT, a nested split, a scroll host), so a native pane is never rasterized into a bitmap. The strip is a window rather than a
 parent hit-test because it owns its cursor (`IDC_SIZEWE`/`IDC_SIZENS`), capture and focus, and nests under a scroll host. It holds no drag
 arithmetic: its pointer and arrow keys go to the control's own `on_pointer_event` / `on_keystroke` (the clamp to `min_ratio` and the layout-unit
 `min_pane` is the one the cell projection runs), and a moved ratio relays out through the same `relayout` a resize does. The divider is
-`divider * LayoutContext.sash_px` pixels there. Decisions: `win32_sash.zig`. A composite with `owner_draw = true` appears as its cell render DIB-blitted into a pixel child window,
+`divider * LayoutContext.sash_px` pixels there. Decisions: `win32_sash.zig`. A composite with `native = .owner_draw` appears as its cell render DIB-blitted into a pixel child window,
 with sub-cell click hit-testing — and, since the commlink win face (2026-08-13), with **keyboard**: the
 top-level window routes WM_CHAR (+ arrow VKs; each code unit becomes a `Keystroke`, a control code its chord, anything else text) through an app-installed
 `FocusRing` (`Window.setFocusRing`) — the terminal loop's exact dispatch, so a Repl/Console composite is

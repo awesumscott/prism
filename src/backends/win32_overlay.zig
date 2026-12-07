@@ -93,8 +93,8 @@ pub fn realizationOf(layer: *const OverlayLayer, control: *Control) Realization 
         if (hasLayerAncestor(layer, cm)) return .subsumed;
         return .os_menu;
     }
-    const widgetFn = control.vtable.widget orelse return .shell;
-    return switch (widgetFn(control).kind) {
+    const wgt = control.nativeWidget() orelse return .shell;
+    return switch (wgt.kind()) {
         .completion_list => .completion_shell,
         .tooltip => .tooltip,
         else => .shell,
@@ -155,8 +155,8 @@ pub fn hostsNativeFocusTarget(c: *const Control) bool {
     // `widget` takes a mutable pointer (a descriptor may be derived from live state); the walk is
     // read-only in intent, so cast back here rather than making every caller hold a `*Control`.
     const mutable: *Control = @constCast(c);
-    if (mutable.vtable.widget) |widgetFn| {
-        const kind = widgetFn(mutable).kind;
+    if (mutable.nativeWidget()) |wgt| {
+        const kind = wgt.kind();
         if (isNativeFocusTarget(kind)) return true;
         if (kind == .flyout_popup) {
             for (mutable.vtable.children(mutable)) |k| if (hostsNativeFocusTarget(k)) return true;

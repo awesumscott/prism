@@ -54,7 +54,7 @@ pub const ReconNode = struct {
     id_len: u8 = 0,
     /// The node's LIVE display value ("" = none) — a `TextInput`'s typed buffer, distinct from `name`
     /// (the static label, which an edit never changes). See `wire_sink.zig`'s `Event.value` doc: sourced
-    /// from the producer's `Control.vtable.widget(node).text`, so a masked field's value is already
+    /// from the producer's `Control.nativeWidget().text`, so a masked field's value is already
     /// starred here, never the secret.
     value_buf: [VALUE_CAP]u8 = @splat(0),
     value_len: u8 = 0,
@@ -474,7 +474,7 @@ pub const RemotePane = struct {
         // mapping. owner_draw=true so the win32 backend rasterizes its cell Surface via a child window.
         // paint=paintFn handles the PIXEL (Enix-native) backend: renders the reconstructed tree directly to
         // pixels so the pane is NOT blank in native/pixel render mode (Enix's semantic-embed.md S1 capstone fix).
-        .owner_draw = true,
+        .native = .owner_draw,
         .paint = paintFn,
     };
 
@@ -1097,7 +1097,7 @@ test "RemotePane: hasPaint() is true (paint vtable present — paintNode takes t
     const pane = RemotePane.init(0, .{});
     try testing.expect(pane.control.hasPaint());
     // owner_draw must also remain set (win32 backend still needs it).
-    try testing.expect(pane.control.vtable.owner_draw);
+    try testing.expect(pane.control.isOwnerDraw());
 }
 
 test "RemotePane: paintFn renders a tombstone as non-blank pixels in native mode (redaction path exercised)" {

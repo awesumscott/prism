@@ -49,7 +49,7 @@ pub const Card = struct {
         // widget = null — composite cell only; no native mapping. `owner_draw` ⇒ the native (USER32)
         // backend paints it via the cell→DIB fallback (its frame + title + child rasterized to pixels)
         // instead of leaving it blank.
-        .owner_draw = true,
+        .native = .owner_draw,
     };
 
     pub fn init(title: []const u8, child: *Control) Card {
@@ -278,7 +278,7 @@ test "Card: role = .group, widget = null" {
     var tb = TextBlock.init("x");
     const card = Card.init("T", &tb.control);
     try testing.expectEqual(core.Role.group, card.control.role);
-    try testing.expect(card.control.vtable.widget == null);
+    try testing.expect(card.control.nativeWidget() == null);
 }
 
 test "Card: name is set to the title" {

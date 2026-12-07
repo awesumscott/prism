@@ -68,7 +68,7 @@ pub const Breadcrumb = struct {
         .children = childrenFn,
         .paint = paintFn,
         // widget = null — cell-composite only
-        .owner_draw = true,
+        .native = .owner_draw,
         .semanticName = semanticNameFn,
     };
 
@@ -398,7 +398,7 @@ test "Breadcrumb: role = .group, no on_keystroke, no native widget" {
     const bc = Breadcrumb.init(&.{.{ .label = "X" }});
     try testing.expectEqual(core.Role.group, bc.control.role);
     try testing.expect(!bc.control.takesKeys());
-    try testing.expect(bc.control.vtable.widget == null);
+    try testing.expect(bc.control.nativeWidget() == null);
 }
 
 test "Breadcrumb: last segment renders in accent, earlier in fg (ascii7)" {

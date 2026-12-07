@@ -65,7 +65,7 @@ pub const DatePicker = struct {
         .paint = paintFn,
         .semanticValue = semanticValueFn,
         // widget = null — composite cell control
-        .owner_draw = true,
+        .native = .owner_draw,
     };
 
     /// The picker's current value as a typed property on ITS OWN node (Scott's 01M28M28Q ruling: a
@@ -280,7 +280,7 @@ test "DatePicker: init sets year/month/day" {
     try testing.expectEqual(@as(u8, 15), dp.getDay());
     try testing.expectEqual(core.Role.field, dp.control.role);
     try testing.expect(dp.control.on_keystroke != null);
-    try testing.expect(dp.control.vtable.widget == null);
+    try testing.expect(dp.control.nativeWidget() == null);
 }
 
 test "DatePicker: measure returns CAL_MIN_W x DATE_PICKER_H when avail is large" {

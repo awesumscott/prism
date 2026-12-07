@@ -173,7 +173,7 @@ pub const TableView = struct {
     // the selection highlight, and each control-column cell button (via the embedded Button's own paint).
     // So the pixel paint walk must NOT recurse into the RowItem children (that double-painted every row at
     // its arranged rect — the metal "doubled-list" bug). Hit-test/semantics still walk the rows + cells.
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn, .paint = paintFn, .paints_subtree = true, .activate_at = onPointer };
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .native = .{ .widget = widgetFn }, .paint = paintFn, .paints_subtree = true, .activate_at = onPointer };
 
     /// The native `.table` descriptor: the column schema (titles + widths) + the data rows, for a
     /// SysListView32 report-mode realization (header columns + report rows). `table_rows` carries the
@@ -185,7 +185,17 @@ pub const TableView = struct {
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const TableView = @fieldParentPtr("control", c);
         const display_rows = self.perm_rows orelse self.rows;
-        return .{ .kind = .table, .columns = self.col_descs, .table_rows = display_rows, .selected = self.row_cursor.index(), .theme = self.theme };
+        return .{
+            .theme = self.theme,
+            .payload = .{
+                .table = .{
+                    .columns = self.col_descs,
+                    .rows = display_rows,
+                    // An empty table has no selection (null), not row 0.
+                    .selected = if (display_rows.len == 0) null else self.row_cursor.index(),
+                },
+            },
+        };
     }
 
     /// Build a TableView. Allocates one `.listitem` control per data row (with one `.field` child per
@@ -1044,7 +1054,7 @@ pub const CellField = struct {
         .arrange = core.noopArrange,
         .render = renderFn,
         .children = core.noopChildren,
-        .widget = widgetFn,
+        .native = .{ .widget = widgetFn },
     };
 
     fn init(col_title: []const u8, cell_text: []const u8) CellField {
@@ -1055,7 +1065,7 @@ pub const CellField = struct {
     }
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const CellField = @fieldParentPtr("control", c);
-        return .{ .kind = .edit, .text = self.text };
+        return .{ .text = self.text, .payload = .{ .edit = .{} } };
     }
     fn measureFn(_: *Control, _: Size, _: core.LayoutContext) Size {
         return .{};
@@ -1204,14 +1214,22 @@ test "TableView: maps to WidgetKind.table with a column schema + data rows descr
     const rows = [_][]const []const u8{ &.{ "a.txt", "12" }, &.{ "b.zig", "340" } };
     var tbl = try TableView.init(a, &sample_cols, &rows);
     _ = tbl.control.keystroke(Keystroke.key(.arrow_down)); // Down → row 1 selected
-    const wgt = tbl.control.vtable.widget.?(&tbl.control);
-    try testing.expectEqual(core.WidgetKind.table, wgt.kind);
-    try testing.expectEqual(@as(usize, 2), wgt.columns.len);
-    try testing.expectEqualStrings("Name", wgt.columns[0].title);
-    try testing.expectEqual(@as(u16, 6), wgt.columns[0].width);
-    try testing.expectEqual(@as(usize, 2), wgt.table_rows.len);
-    try testing.expectEqualStrings("a.txt", wgt.table_rows[0][0]);
-    try testing.expectEqual(@as(usize, 1), wgt.selected); // the row cursor rides `selected`
+    const wgt = tbl.control.nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.table, wgt.kind());
+    try testing.expectEqual(@as(usize, 2), wgt.payload.table.columns.len);
+    try testing.expectEqualStrings("Name", wgt.payload.table.columns[0].title);
+    try testing.expectEqual(@as(u16, 6), wgt.payload.table.columns[0].width);
+    try testing.expectEqual(@as(usize, 2), wgt.payload.table.rows.len);
+    try testing.expectEqualStrings("a.txt", wgt.payload.table.rows[0][0]);
+    try testing.expectEqual(@as(?usize, 1), wgt.payload.table.selected); // the row cursor rides `selected`
+}
+
+test "TableView: an empty table reports NO native selection (null), not row 0" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const none = [_][]const []const u8{};
+    var tbl = try TableView.init(arena.allocator(), &sample_cols, &none);
+    try testing.expectEqual(@as(?usize, null), tbl.control.nativeWidget().?.payload.table.selected);
 }
 
 test "TableView: widgetFn hands the native descriptor rows in DISPLAY order under an active sort, not data order" {
@@ -1233,23 +1251,23 @@ test "TableView: widgetFn hands the native descriptor rows in DISPLAY order unde
     };
     var tbl = try TableView.init(a, &cols, &rows);
     tbl.clickHeader(0); // ascending sort on Name → display order: alice, bob, charlie
-    const wgt = tbl.control.vtable.widget.?(&tbl.control);
-    try testing.expectEqual(@as(usize, 3), wgt.table_rows.len);
-    try testing.expectEqualStrings("alice", wgt.table_rows[0][0]);
-    try testing.expectEqualStrings("bob", wgt.table_rows[1][0]);
-    try testing.expectEqualStrings("charlie", wgt.table_rows[2][0]);
+    const wgt = tbl.control.nativeWidget().?;
+    try testing.expectEqual(@as(usize, 3), wgt.payload.table.rows.len);
+    try testing.expectEqualStrings("alice", wgt.payload.table.rows[0][0]);
+    try testing.expectEqualStrings("bob", wgt.payload.table.rows[1][0]);
+    try testing.expectEqualStrings("charlie", wgt.payload.table.rows[2][0]);
     // `selected` is still a display index (row_cursor never moved off its default 0), and it now names
-    // the SAME row the cell renderer paints at display 0: `wgt.table_rows[wgt.selected]` must agree with
+    // the SAME row the cell renderer paints at display 0: `wgt.payload.table.rows[wgt.payload.table.selected]` must agree with
     // `tbl.rows[tbl.sortedRow(tbl.row_cursor).index()]` — the cell/pixel side's own row lookup.
-    try testing.expectEqual(@as(usize, 0), wgt.selected);
-    try testing.expectEqualStrings(tbl.rows[tbl.sortedRow(tbl.row_cursor).index()][0], wgt.table_rows[wgt.selected][0]);
+    try testing.expectEqual(@as(usize, 0), wgt.payload.table.selected);
+    try testing.expectEqualStrings(tbl.rows[tbl.sortedRow(tbl.row_cursor).index()][0], wgt.payload.table.rows[wgt.payload.table.selected.?][0]);
     // Move the cursor to display row 1 ("bob") and re-derive the descriptor — the agreement must hold
     // there too, not just at the default cursor position.
     _ = tbl.control.keystroke(Keystroke.key(.arrow_down)); // Down → row_cursor 1 (display)
-    const wgt2 = tbl.control.vtable.widget.?(&tbl.control);
-    try testing.expectEqual(@as(usize, 1), wgt2.selected);
-    try testing.expectEqualStrings("bob", wgt2.table_rows[wgt2.selected][0]);
-    try testing.expectEqualStrings(tbl.rows[tbl.sortedRow(tbl.row_cursor).index()][0], wgt2.table_rows[wgt2.selected][0]);
+    const wgt2 = tbl.control.nativeWidget().?;
+    try testing.expectEqual(@as(usize, 1), wgt2.payload.table.selected);
+    try testing.expectEqualStrings("bob", wgt2.payload.table.rows[wgt2.payload.table.selected.?][0]);
+    try testing.expectEqualStrings(tbl.rows[tbl.sortedRow(tbl.row_cursor).index()][0], wgt2.payload.table.rows[wgt2.payload.table.selected.?][0]);
 }
 
 // ── sort tests ──────────────────────────────────────────────────────────────────────────────────
@@ -1282,9 +1300,9 @@ test "TableView: DisplayRow → DataRow names ONE record on every path, under a 
         // The cursor path: setRowCursor takes the display position; the native descriptor reports it
         // back unchanged, and its row there is the SAME record the cell path paints.
         tbl.setRowCursor(d);
-        const wgt = tbl.control.vtable.widget.?(&tbl.control);
-        try testing.expectEqual(d.index(), wgt.selected);
-        try testing.expectEqualStrings(want[i], wgt.table_rows[wgt.selected][0]);
+        const wgt = tbl.control.nativeWidget().?;
+        try testing.expectEqual(d.index(), wgt.payload.table.selected);
+        try testing.expectEqualStrings(want[i], wgt.payload.table.rows[wgt.payload.table.selected.?][0]);
         // The semantic path: `items` is keyed by DATA row, and exactly that record carries `selected`.
         for (tbl.items, 0..) |it, k| try testing.expectEqual(k == ri.index(), it.control.sem_state.selected);
     }
@@ -1696,13 +1714,13 @@ test "TableView: each listitem exposes .field children, one per column (name=tit
         // Field 0: name="Name", widget().text="a.txt"
         try testing.expectEqual(core.Role.field, fields[0].role);
         try testing.expectEqualStrings("Name", fields[0].name);
-        const f0_wgt = fields[0].vtable.widget.?(fields[0]);
-        try testing.expectEqual(core.WidgetKind.edit, f0_wgt.kind);
+        const f0_wgt = fields[0].nativeWidget().?;
+        try testing.expectEqual(core.WidgetKind.edit, f0_wgt.kind());
         try testing.expectEqualStrings("a.txt", f0_wgt.text);
         // Field 1: name="Size", widget().text="12"
         try testing.expectEqual(core.Role.field, fields[1].role);
         try testing.expectEqualStrings("Size", fields[1].name);
-        const f1_wgt = fields[1].vtable.widget.?(fields[1]);
+        const f1_wgt = fields[1].nativeWidget().?;
         try testing.expectEqualStrings("12", f1_wgt.text);
     }
 
@@ -1712,16 +1730,16 @@ test "TableView: each listitem exposes .field children, one per column (name=tit
         const fields = row1.vtable.children(row1);
         try testing.expectEqual(@as(usize, 2), fields.len);
         try testing.expectEqualStrings("Name", fields[0].name);
-        const f0_wgt = fields[0].vtable.widget.?(fields[0]);
+        const f0_wgt = fields[0].nativeWidget().?;
         try testing.expectEqualStrings("b.zig", f0_wgt.text);
         try testing.expectEqualStrings("Size", fields[1].name);
-        const f1_wgt = fields[1].vtable.widget.?(fields[1]);
+        const f1_wgt = fields[1].nativeWidget().?;
         try testing.expectEqualStrings("340", f1_wgt.text);
     }
 }
 
 test "TableView: .field child carries empty text for missing cells (ragged rows)" {
-    // A row with fewer cells than columns: missing cell → field.widget().text = "".
+    // A row with fewer cells than columns: missing cell → field.nativeWidget().text = "".
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1733,9 +1751,9 @@ test "TableView: .field child carries empty text for missing cells (ragged rows)
     try testing.expectEqual(@as(usize, 1), listitems.len);
     const fields = listitems[0].vtable.children(listitems[0]);
     try testing.expectEqual(@as(usize, 3), fields.len); // one field per column, even if cell is absent
-    try testing.expectEqualStrings("x", fields[0].vtable.widget.?(fields[0]).text); // present
-    try testing.expectEqualStrings("y", fields[1].vtable.widget.?(fields[1]).text); // present
-    try testing.expectEqualStrings("", fields[2].vtable.widget.?(fields[2]).text); // missing → ""
+    try testing.expectEqualStrings("x", fields[0].nativeWidget().?.text); // present
+    try testing.expectEqualStrings("y", fields[1].nativeWidget().?.text); // present
+    try testing.expectEqualStrings("", fields[2].nativeWidget().?.text); // missing → ""
 }
 
 // ── S9: native pixel paint — TableView (sunken grid + raised header + selection highlight) ──────────

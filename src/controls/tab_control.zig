@@ -106,7 +106,7 @@ pub const TabControl = struct {
     /// Combined children slice: sem_tabs[0..n] pointers + the selected page pointer. Rebuilt each call.
     sem_all: [MAX_TAB_TITLES + 1]*Control = undefined,
 
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn, .paint = paintFn };
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .native = .{ .widget = widgetFn }, .paint = paintFn };
 
     pub fn init(pages: []const Page) TabControl {
         return .{
@@ -143,7 +143,7 @@ pub const TabControl = struct {
         const n = @min(self.pages.len, MAX_TAB_TITLES);
         for (self.pages[0..n], 0..) |p, i| self.title_cache[i] = p.title;
         self.title_count = n;
-        return .{ .kind = .tab, .items = self.title_cache[0..n], .selected = self.selectedIndex() };
+        return .{ .payload = .{ .tab = .{ .items = self.title_cache[0..n], .selected = self.selectedIndex() } } };
     }
 
     fn clampIndex(self: *const TabControl, i: usize) usize {
@@ -514,8 +514,8 @@ fn layoutAndRender(tc: *TabControl, alloc: std.mem.Allocator, w: u16, h: u16) !S
 test "TabControl: maps to a native tab widget" {
     var a = TextBlock.init("AAA");
     var tc = TabControl.init(&.{.{ .title = "One", .content = &a.control }});
-    const wgt = tc.control.vtable.widget.?(&tc.control);
-    try testing.expectEqual(core.WidgetKind.tab, wgt.kind);
+    const wgt = tc.control.nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.tab, wgt.kind());
 }
 
 test "TabControl: widget() carries the page titles + selected index for the native strip" {
@@ -527,15 +527,15 @@ test "TabControl: widget() carries the page titles + selected index for the nati
         .{ .title = "Two", .content = &b.control },
         .{ .title = "Three", .content = &c.control },
     });
-    const w0 = tc.control.vtable.widget.?(&tc.control);
-    try testing.expectEqual(@as(usize, 3), w0.items.len); // every page title, repacked contiguously
-    try testing.expectEqualStrings("One", w0.items[0]);
-    try testing.expectEqualStrings("Three", w0.items[2]);
-    try testing.expectEqual(@as(usize, 0), w0.selected); // tab 0 selected by default
+    const w0 = tc.control.nativeWidget().?;
+    try testing.expectEqual(@as(usize, 3), w0.items().len); // every page title, repacked contiguously
+    try testing.expectEqualStrings("One", w0.items()[0]);
+    try testing.expectEqualStrings("Three", w0.items()[2]);
+    try testing.expectEqual(@as(usize, 0), w0.payload.tab.selected); // tab 0 selected by default
     // selectTab drives the selection (the native TCN_SELCHANGE path) — the descriptor tracks it
     tc.selectTab(2);
-    const w1 = tc.control.vtable.widget.?(&tc.control);
-    try testing.expectEqual(@as(usize, 2), w1.selected);
+    const w1 = tc.control.nativeWidget().?;
+    try testing.expectEqual(@as(usize, 2), w1.payload.tab.selected);
     // children() = [tab0, tab1, tab2, page_content]: selected page is the last (at index n_pages=3).
     try testing.expectEqual(&c.control, tc.control.vtable.children(&tc.control)[3]); // page 3 now live
 }

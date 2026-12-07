@@ -222,19 +222,22 @@ pub const SemanticMirror = struct {
         var num_kind: u8 = num_none;
         var range = [3]f32{ 0, 0, 0 };
         var horizontal = false;
-        if (n.vtable.widget) |w| {
-            const wgt = w(n);
-            kind = kindCode(wgt.kind);
-            horizontal = wgt.kind == .scrollbar and wgt.horizontal;
-            switch (wgt.kind) {
-                .scrollbar, .progress => {
-                    num = if (std.math.isFinite(wgt.value)) wgt.value else 0;
+        if (n.nativeWidget()) |wgt| {
+            kind = kindCode(wgt.kind());
+            switch (wgt.payload) {
+                .scrollbar => |p| {
+                    horizontal = p.horizontal;
+                    num = if (std.math.isFinite(p.value)) p.value else 0;
                     num_kind = num_fraction;
                 },
-                .slider, .numericupdown => {
-                    num = if (std.math.isFinite(wgt.range_value)) wgt.range_value else 0;
+                .progress => |p| {
+                    num = if (std.math.isFinite(p.value)) p.value else 0;
+                    num_kind = num_fraction;
+                },
+                .slider, .numericupdown => |p| {
+                    num = if (std.math.isFinite(p.range_value)) p.range_value else 0;
                     num_kind = num_ranged;
-                    range = .{ finite(wgt.range_min), finite(wgt.range_max), finite(wgt.range_step) };
+                    range = .{ finite(p.range_min), finite(p.range_max), finite(p.range_step) };
                 },
                 else => {},
             }

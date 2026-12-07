@@ -53,13 +53,13 @@ pub const ComboBox = struct {
         .arrange = core.noopArrange,
         .render = renderFn,
         .children = core.noopChildren,
-        .widget = widgetFn,
+        .native = .{ .widget = widgetFn },
         .paint = paintFn,
     };
 
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const ComboBox = @fieldParentPtr("control", c);
-        return .{ .kind = .combo, .text = self.selectedText(), .items = self.items, .items_gen = self.items_gen, .selected = self.selectedIndex() };
+        return .{ .text = self.selectedText(), .payload = .{ .combo = .{ .items = self.items, .items_gen = self.items_gen, .selected = self.selectedIndex() } } };
     }
 
     /// Initialise with a named label (sets `control.name` so the semantic projection identifies it).
@@ -265,19 +265,19 @@ const test_items = [_][]const u8{ "Apple", "Banana", "Cherry" };
 
 test "ComboBox: maps to WidgetKind.combo, selectedText readable" {
     var cb = ComboBox.initNamed("Fruit", &test_items);
-    const wgt = cb.control.vtable.widget.?(&cb.control);
-    try testing.expectEqual(core.WidgetKind.combo, wgt.kind);
+    const wgt = cb.control.nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.combo, wgt.kind());
     try testing.expectEqualStrings("Apple", wgt.text); // index 0
 }
 
 test "ComboBox: widget descriptor carries items + selected index" {
     var cb = ComboBox.initNamed("Fruit", &test_items);
     cb.setIndex(2);
-    const wgt = cb.control.vtable.widget.?(&cb.control);
-    try testing.expectEqual(@as(usize, 3), wgt.items.len);
-    try testing.expectEqualStrings("Apple", wgt.items[0]);
-    try testing.expectEqualStrings("Cherry", wgt.items[2]);
-    try testing.expectEqual(@as(usize, 2), wgt.selected); // tracks the selected index
+    const wgt = cb.control.nativeWidget().?;
+    try testing.expectEqual(@as(usize, 3), wgt.items().len);
+    try testing.expectEqualStrings("Apple", wgt.items()[0]);
+    try testing.expectEqualStrings("Cherry", wgt.items()[2]);
+    try testing.expectEqual(@as(usize, 2), wgt.payload.combo.selected); // tracks the selected index
     try testing.expectEqualStrings("Cherry", wgt.text);
 }
 
@@ -299,13 +299,13 @@ test "ComboBox: setIndex changes selection, clamps to valid range" {
 test "ComboBox: setItems bumps items_gen, clamps the selection and reaches the descriptor" {
     var cb = ComboBox.initNamed("Fruit", &test_items);
     cb.setIndex(2);
-    const g0 = cb.control.vtable.widget.?(&cb.control).items_gen;
+    const g0 = cb.control.nativeWidget().?.payload.combo.items_gen;
     const fewer = [_][]const u8{ "Fig", "Kiwi" };
     cb.setItems(&fewer);
-    const w = cb.control.vtable.widget.?(&cb.control);
-    try testing.expect(w.items_gen != g0);
-    try testing.expectEqual(@as(usize, 2), w.items.len);
-    try testing.expectEqual(@as(usize, 1), w.selected); // 2 clamped to the new last row
+    const w = cb.control.nativeWidget().?;
+    try testing.expect(w.payload.combo.items_gen != g0);
+    try testing.expectEqual(@as(usize, 2), w.items().len);
+    try testing.expectEqual(@as(usize, 1), w.payload.combo.selected); // 2 clamped to the new last row
 }
 
 test "ComboBox: Down arrow cycles forward through items (wrapping)" {

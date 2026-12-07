@@ -29,7 +29,7 @@ pub const TextBlock = struct {
     /// Word-wrap to the arranged width (off: one row, clipped). Set before layout, or via `setWrap`.
     wrap: bool = false,
 
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn, .paint = paintFn, .semanticName = semanticNameFn };
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .native = .{ .widget = widgetFn }, .paint = paintFn, .semanticName = semanticNameFn };
 
     /// The semantic name: the author's own `name` when one is set, else the text shown (the bound signal's
     /// current value, read fresh) — a TextBlock is a label named by its text, never a nameless node.
@@ -40,7 +40,7 @@ pub const TextBlock = struct {
 
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const TextBlock = @fieldParentPtr("control", c);
-        return .{ .kind = .label, .text = self.currentText(), .wrap = self.wrap }; // STATIC label; reflects the bound signal
+        return .{ .text = self.currentText(), .payload = .{ .label = .{ .wrap = self.wrap } } }; // STATIC label; reflects the bound signal
     }
 
     pub fn init(str: []const u8) TextBlock {
@@ -249,8 +249,8 @@ test "Signal binding: a changing set invalidates the bound control (cascading); 
 
 test "TextBlock: maps to a native label widget carrying its (live) text" {
     var t = TextBlock.init("hi");
-    const wgt = t.control.vtable.widget.?(&t.control);
-    try testing.expectEqual(core.WidgetKind.label, wgt.kind);
+    const wgt = t.control.nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.label, wgt.kind());
     try testing.expect(std.mem.eql(u8, "hi", wgt.text));
 }
 
@@ -410,7 +410,7 @@ test "TextBlock wrap: setWrap invalidates measure; the native label carries the 
     try testing.expect(!t.control.needs_measure);
     t.setWrap(true);
     try testing.expect(t.control.needs_measure);
-    try testing.expect(t.control.vtable.widget.?(&t.control).wrap);
+    try testing.expect(t.control.nativeWidget().?.payload.label.wrap);
 }
 
 test "TextBlock wrap native paint: each wrapped line inks its own text row" {

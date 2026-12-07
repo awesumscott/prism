@@ -59,7 +59,7 @@ pub const TimePicker = struct {
         .children = core.noopChildren,
         .paint = paintFn,
         // widget = null — composite cell control
-        .owner_draw = true,
+        .native = .owner_draw,
     };
 
     pub fn init(hour: u8, minute: u8) TimePicker {
@@ -476,7 +476,7 @@ test "TimePicker: role = .field, focusable, no native widget" {
     const tp = TimePicker.init(0, 0);
     try testing.expectEqual(core.Role.field, tp.control.role);
     try testing.expect(tp.control.on_keystroke != null);
-    try testing.expect(tp.control.vtable.widget == null);
+    try testing.expect(tp.control.nativeWidget() == null);
 }
 
 // ── native pixel paint — the sunken time field + spin affordance (rendering Projection 2) ───────────

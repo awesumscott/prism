@@ -108,7 +108,7 @@ const TextBlock = @import("../text_block.zig").TextBlock;
 
 test "Canvas: layout-only — no native widget" {
     const cv = Canvas.init(&.{});
-    try testing.expect(cv.control.vtable.widget == null);
+    try testing.expect(cv.control.nativeWidget() == null);
 }
 
 test "Canvas: children placed at their absolute positions" {

@@ -33,7 +33,7 @@ pub const Separator = struct {
         .children = core.noopChildren,
         .paint = paintFn,
         // widget = null — no native widget (purely visual)
-        .owner_draw = true,
+        .native = .owner_draw,
     };
 
     pub fn init() Separator {
@@ -157,7 +157,7 @@ test "Separator: avail h=0 → zero height (horizontal)" {
 test "Separator: not focusable (on_keystroke is null), no native widget" {
     const sep = Separator.init();
     try testing.expect(!sep.control.takesKeys());
-    try testing.expect(sep.control.vtable.widget == null);
+    try testing.expect(sep.control.nativeWidget() == null);
 }
 
 test "Separator(horizontal): renders a line glyph in border color across its width" {

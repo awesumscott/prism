@@ -112,7 +112,7 @@ pub const Calendar = struct {
         // widget = null — composite cell control; no WidgetKind variant added. `owner_draw` ⇒ the native
         // backend rasterizes its month-grid cell render to pixels rather than leaving it blank (display-only
         // in native mode — keyboard day-navigation rides the focused control, not native clicks).
-        .owner_draw = true,
+        .native = .owner_draw,
         .semanticValue = semanticValueFn,
     };
 
@@ -409,7 +409,7 @@ test "Calendar: init defaults" {
     try testing.expectEqual(@as(?u5, 1), cal.selected_day);
     try testing.expectEqual(core.Role.group, cal.control.role);
     try testing.expect(cal.control.on_keystroke != null);
-    try testing.expect(cal.control.vtable.widget == null);
+    try testing.expect(cal.control.nativeWidget() == null);
 }
 
 test "Calendar: measure clamps to avail; zero avail → zero size" {

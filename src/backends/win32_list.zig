@@ -2,7 +2,7 @@
 //! OS control, filled once at realize; the model's items can change afterwards (`List.setItems`), so `sync` must
 //! decide when the native rows are stale and which selection to push after a refill.
 //!
-//! "Changed" is a generation counter the control bumps in every mutator (`NativeWidget.items_gen`), NOT slice
+//! "Changed" is a generation counter the control bumps in every mutator (`NativeWidget.Items.items_gen`), NOT slice
 //! identity: an app may rebuild into the same buffer. Slice pointer/length ride along only to catch a direct write
 //! of the public `items` field that bypassed the mutator.
 //!

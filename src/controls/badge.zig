@@ -35,7 +35,7 @@ pub const Badge = struct {
         .children = core.noopChildren,
         .paint = paintFn,
         // widget = null — composite cell only
-        .owner_draw = true,
+        .native = .owner_draw,
     };
 
     pub fn init(text: []const u8) Badge {
@@ -163,7 +163,7 @@ test "Badge: explicit fg override wins over accent" {
 test "Badge: role = .label, widget = null, name = text" {
     const b = Badge.init("NEW");
     try testing.expectEqual(core.Role.label, b.control.role);
-    try testing.expect(b.control.vtable.widget == null);
+    try testing.expect(b.control.nativeWidget() == null);
     try testing.expectEqualStrings("NEW", b.control.name);
 }
 

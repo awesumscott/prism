@@ -44,7 +44,7 @@
 //! `widget()` projection (a masked field must not leak its secret into a published projection either).
 //! Editing semantics are unchanged (the buffer holds the real text; `slice()` still returns it — the
 //! CALLER is trusted, the screen/projection is not). Caret and selection render over the stars.
-//! The win32 native EDIT is the one exception: `widget()` carries the real text in `NativeWidget.native_text` (`password`
+//! The win32 native EDIT is the one exception: `nativeWidget()` carries the real text in `NativeWidget.payload.edit.password_text` (`password`
 //! set, `text` stays the stars) so the EDIT is realized with ES_PASSWORD, draws the mask itself and reads typing back.
 
 const std = @import("std");
@@ -137,7 +137,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
             .arrange = core.noopArrange,
             .render = renderFn,
             .children = core.noopChildren,
-            .widget = widgetFn,
+            .native = .{ .widget = widgetFn },
             .paint = paintFn,
             .text_caret = caretFn,
             .text_preedit = preeditFn,
@@ -167,8 +167,8 @@ pub fn TextInputTyped(comptime cap: usize) type {
         fn widgetFn(c: *const Control) core.NativeWidget {
             const self: *const Self = @fieldParentPtr("control", c);
             // Masked field ⇒ masked projection: a published semantic tree must not carry the secret.
-            // `text` is the stars; the real text rides `native_text` for the native EDIT alone (ES_PASSWORD draws the mask).
-            return .{ .kind = .edit, .text = self.displayOf(self.slice()), .password = self.mask, .native_text = if (self.mask) self.slice() else "" };
+            // `text` is the stars; the real text rides `payload.edit.password_text` for the native EDIT alone (ES_PASSWORD draws the mask).
+            return .{ .text = self.displayOf(self.slice()), .payload = .{ .edit = .{ .password_text = if (self.mask) self.slice() else null } } };
         }
 
         /// Initialise with an empty buffer.
@@ -445,8 +445,8 @@ test "TextInput: accepts_text comes with text_caret" {
 
 test "TextInput: maps to WidgetKind.edit" {
     var ti = TextInput.init();
-    const wgt = ti.control.vtable.widget.?(&ti.control);
-    try testing.expectEqual(core.WidgetKind.edit, wgt.kind);
+    const wgt = ti.control.nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.edit, wgt.kind());
 }
 
 test "TextInput mask: cell render shows one star per cluster, never the secret; buffer keeps the real text" {
@@ -474,8 +474,8 @@ test "TextInput.setMask dirties the control (a runtime toggle reaches the native
     ti.control.needs_render = false;
     ti.setMask(true);
     try testing.expect(ti.control.needs_render);
-    const w = ti.control.vtable.widget.?(&ti.control);
-    try testing.expect(w.password);
+    const w = ti.control.nativeWidget().?;
+    try testing.expect(w.isPassword());
     try testing.expectEqualStrings("*******", w.text);
     ti.control.needs_render = false;
     ti.setMask(true); // no change: stays clean
@@ -499,10 +499,10 @@ test "TextInput mask: the semantic widget projection is masked (no secret in a p
     var ti = TextInput.init();
     ti.mask = true;
     ti.setText("s3cret!!");
-    const wgt = ti.control.vtable.widget.?(&ti.control);
+    const wgt = ti.control.nativeWidget().?;
     try testing.expectEqualStrings("********", wgt.text);
     ti.mask = false; // an unmasked field still projects its real text
-    const plain = ti.control.vtable.widget.?(&ti.control);
+    const plain = ti.control.nativeWidget().?;
     try testing.expectEqualStrings("s3cret!!", plain.text);
 }
 
@@ -1485,7 +1485,7 @@ test "the preedit is drawn at the caret, underlined, and is not in the text" {
     for ([_]u16{ 1, 2, 3, 4 }) |x| try testing.expect(s.at(x, 0).underline);
     for ([_]u16{ 0, 5, 6 }) |x| try testing.expect(!s.at(x, 0).underline);
     try testing.expectEqualStrings("ab", ti.slice());
-    try testing.expectEqualStrings("ab", ti.control.vtable.widget.?(&ti.control).text);
+    try testing.expectEqualStrings("ab", ti.control.nativeWidget().?.text);
     try testing.expectEqual(@as(u32, 0), pre_changes);
     try testing.expectEqualStrings("zz", sig.get());
 }

@@ -60,7 +60,7 @@ pub const RadioButton = struct {
         .arrange = core.noopArrange,
         .render = renderFn,
         .children = core.noopChildren,
-        .widget = widgetFn,
+        .native = .{ .widget = widgetFn },
         .paint = paintFn,
         .semChecked = semCheckedFn,
     };
@@ -71,7 +71,7 @@ pub const RadioButton = struct {
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const RadioButton = @fieldParentPtr("control", c);
         const checked = self.isChecked();
-        return .{ .kind = .radio, .text = self.label, .checked = checked };
+        return .{ .text = self.label, .payload = .{ .radio = .{ .checked = checked } } };
     }
 
     fn semCheckedFn(c: *const Control) bool {
@@ -275,12 +275,12 @@ test "RadioButton: maps to WidgetKind.radio, checked reflects group signal" {
     var ra = RadioButton.init("Alpha", 0, &group);
     var rb = RadioButton.init("Beta", 1, &group);
     // Initially index 0 selected
-    const wgt_a = ra.control.vtable.widget.?(&ra.control);
-    const wgt_b = rb.control.vtable.widget.?(&rb.control);
-    try testing.expectEqual(core.WidgetKind.radio, wgt_a.kind);
-    try testing.expectEqual(core.WidgetKind.radio, wgt_b.kind);
-    try testing.expect(wgt_a.checked);
-    try testing.expect(!wgt_b.checked);
+    const wgt_a = ra.control.nativeWidget().?;
+    const wgt_b = rb.control.nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.radio, wgt_a.kind());
+    try testing.expectEqual(core.WidgetKind.radio, wgt_b.kind());
+    try testing.expect(wgt_a.payload.radio.checked);
+    try testing.expect(!wgt_b.payload.radio.checked);
 }
 
 test "RadioButton: mutual exclusion — selecting one deselects siblings via shared signal" {

@@ -115,8 +115,7 @@ pub fn TextAreaTyped(comptime cap: usize) type {
             .text_caret = caretFn,
             .text_preedit = preeditFn,
             .text_multiline = multilineFn,
-            .widget = widgetFn, // WidgetKind.textarea (see the file-header doc comment)
-            .owner_draw = true,
+            .native = .{ .widget = widgetFn }, // WidgetKind.textarea (see the file-header doc comment)
         };
 
         fn multilineFn(_: *const Control) bool {
@@ -157,12 +156,15 @@ pub fn TextAreaTyped(comptime cap: usize) type {
         fn widgetFn(c: *const Control) core.NativeWidget {
             const self: *const Self = @fieldParentPtr("control", c);
             return .{
-                .kind = .textarea,
                 .text = self.slice(),
-                .follow_tail = self.follow_tail,
-                .read_only = self.read_only,
-                // The EDIT counts UTF-16 units (a newline is two), the buffer UTF-8 bytes: state what is left.
-                .text_room = cap - self.ed.len,
+                .payload = .{
+                    .textarea = .{
+                        .follow_tail = self.follow_tail,
+                        .read_only = self.read_only,
+                        // The EDIT counts UTF-16 units (a newline is two), the buffer UTF-8 bytes: state what is left.
+                        .text_room = cap - self.ed.len,
+                    },
+                },
             };
         }
 
@@ -1610,8 +1612,8 @@ test "role, focusable, WidgetKind.textarea" {
     var ta = TextArea.init();
     try testing.expectEqual(core.Role.field, ta.control.role);
     try testing.expect(ta.control.takesKeys());
-    const wgt = ta.control.vtable.widget.?(&ta.control);
-    try testing.expectEqual(core.WidgetKind.textarea, wgt.kind);
+    const wgt = ta.control.nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.textarea, wgt.kind());
 }
 
 test "widget text is LF" {
@@ -1619,12 +1621,12 @@ test "widget text is LF" {
     typeStr(&ta, "AB");
     _ = ta.control.keystroke(key(.enter));
     typeStr(&ta, "C");
-    const wgt = ta.control.vtable.widget.?(&ta.control);
+    const wgt = ta.control.nativeWidget().?;
     try testing.expectEqualStrings("AB\nC", wgt.text);
     ta.follow_tail = true;
     ta.read_only = true;
-    const w2 = ta.control.vtable.widget.?(&ta.control);
-    try testing.expect(w2.follow_tail and w2.read_only);
+    const w2 = ta.control.nativeWidget().?;
+    try testing.expect(w2.payload.textarea.follow_tail and w2.payload.textarea.read_only);
 }
 
 test "nativeEditHook returns false for the text it already holds, loads and notifies otherwise" {
