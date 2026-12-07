@@ -9,8 +9,8 @@
 ## prism whole-tree refactor (2026-12-06 review): typed Keystroke, input hardening, layout/lifetime fixes, derive/dedup/cleanup  (01M970B7X)
 Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools/, scripts/, build.zig, examples/, probes/ and the…
 
-- [c] `01M970B9Y` (seq 65) Cleanup: dead code, stale comments and misleading names from all 24 review reports
-  Stem: 19-cleanup
+- [c] `01M98VCD2` Cleanup follow-up: the decided forks and the items lane 19 did not reach
+  What the cleanup sweep (01M970B9Y, lane 19, merged 2026-12-07) left undone or raised as forks. The orchestrator has decided every fork…
 
 ## Arc: prism hosts, input and the browser host (moved from Enix arc 01KVKHBYS, Display / WM / prism)  (01M8QEP46)
 
