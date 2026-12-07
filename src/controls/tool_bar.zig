@@ -123,7 +123,7 @@ pub const ToolBar = struct {
         for (self.children) |child| child.render(s);
     }
 
-    fn childrenFn(c: *const Control) []const *Control {
+    fn childrenFn(c: *Control) []const *Control {
         const self: *const ToolBar = @fieldParentPtr("control", c);
         return self.children;
     }

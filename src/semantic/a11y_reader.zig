@@ -537,7 +537,8 @@ test "A11yReader: a name the arena cannot hold whole raises overflowed (and is s
 
     // Free text past the arena fills the arena's tail: its stored copy is short, and that is reported too.
     var fit = A11yReader{};
-    semanticView(&TextBlock.init("fits").control, .{ .host_focused = true, .overlay = null }, &fit);
+    var fits_tb = TextBlock.init("fits");
+    semanticView(&fits_tb.control, .{ .host_focused = true, .overlay = null }, &fit);
     try testing.expect(!fit.overflowed);
     var wide: [NAME_ARENA_CAP]u8 = undefined;
     for (0..wide.len / 3) |i| @memcpy(wide[i * 3 ..][0..3], "\u{20AC}");

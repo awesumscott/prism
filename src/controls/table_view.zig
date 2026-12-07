@@ -892,7 +892,7 @@ pub const TableView = struct {
         }
     }
 
-    fn childrenFn(c: *const Control) []const *Control {
+    fn childrenFn(c: *Control) []const *Control {
         const self: *const TableView = @fieldParentPtr("control", c);
         return self.kids; // one listitem per data row (the header is chrome, not a semantic item)
     }
@@ -1021,7 +1021,7 @@ pub const RowItem = struct {
         return .{ .w = 0, .h = 1 };
     }
     fn renderFn(_: *const Control, _: *Surface) void {}
-    fn childrenFn(c: *const Control) []const *Control {
+    fn childrenFn(c: *Control) []const *Control {
         const self: *const RowItem = @fieldParentPtr("control", c);
         return self.fields;
     }

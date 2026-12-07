@@ -190,7 +190,7 @@ pub const DatePicker = struct {
         self._cal_n = 1;
     }
 
-    fn childrenFn(c: *const Control) []const *Control {
+    fn childrenFn(c: *Control) []const *Control {
         const self: *const DatePicker = @fieldParentPtr("control", c);
         return self._cal_kids[0..self._cal_n];
     }

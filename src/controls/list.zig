@@ -494,7 +494,7 @@ pub const List = struct {
             }
         }
     }
-    fn childrenFn(c: *const Control) []const *Control {
+    fn childrenFn(c: *Control) []const *Control {
         const self: *const List = @fieldParentPtr("control", c);
         return self.kids;
     }

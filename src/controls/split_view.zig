@@ -342,12 +342,11 @@ pub const SplitView = struct {
 
     // ── children ─────────────────────────────────────────────────────────────────────────────────────
 
-    fn childrenFn(c: *const Control) []const *Control {
-        const self: *const SplitView = @fieldParentPtr("control", c);
-        const m: *SplitView = @constCast(self);
-        m._children_buf[0] = self.first;
-        m._children_buf[1] = self.second;
-        return m._children_buf[0..2];
+    fn childrenFn(c: *Control) []const *Control {
+        const self: *SplitView = @fieldParentPtr("control", c);
+        self._children_buf[0] = self.first;
+        self._children_buf[1] = self.second;
+        return self._children_buf[0..2];
     }
 
     /// Pixel-paint vtable body (Projection 2) — draws the divider SASH only: a raised beveled grip at the

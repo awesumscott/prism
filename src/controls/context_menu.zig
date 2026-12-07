@@ -877,12 +877,12 @@ pub const ContextMenu = struct {
         }
     }
 
-    fn childrenFn(c: *const Control) []const *Control {
+    fn childrenFn(c: *Control) []const *Control {
         // The semantic stubs (separators excluded) — the item-level nodes the a11y projection walks:
         // role=.menuitem, name=display label, actions cap-gated. Derived HERE, at the address being
-        // walked, on every call (`deriveSemFace`'s doc) — the TabControl children() shape,
-        // const-cast and single-threaded-walk safe. The visual render never reads them.
-        const self: *ContextMenu = @constCast(@as(*const ContextMenu, @fieldParentPtr("control", c)));
+        // walked, on every call (`deriveSemFace`'s doc) — the TabControl children() shape
+        // (`children` takes `*Control`, so the write needs no cast). The visual render never reads them.
+        const self: *ContextMenu = @fieldParentPtr("control", c);
         self.deriveSemFace();
         return self.sem_kids[0..self.sem_n];
     }

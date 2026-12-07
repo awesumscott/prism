@@ -9,8 +9,8 @@
 //! stub carries `sem_state.selected = true`. The selected page's content is included AFTER the tab stubs
 //! in the children slice (so a reader sees: tabs first, then the live page).
 //!
-//! `childrenFn` returns both stubs + selected page via the `sem_all` scratch array (rebuilt on each call
-//! via `@constCast`, like `widgetFn`'s `title_cache` repacking — single-threaded semantic-walk safe).
+//! `childrenFn` returns both stubs + selected page via the `sem_all` scratch array (rebuilt on each call;
+//! `children` takes `*Control`, so the walk-time write needs no cast).
 //! The tab stubs live in `sem_tabs[0..MAX_TAB_TITLES]`; `sem_all` is `sem_tabs[0..n] ++ [page_ptr]`.
 //! Extra tabs beyond `MAX_TAB_TITLES` are excluded from the semantic face only (layout unaffected).
 
@@ -83,7 +83,7 @@ pub const TabControl = struct {
     tab_spans: [MAX_TAB_TITLES]u16 = @splat(0),
     // ── Semantic-face backing for the tab strip ────────────────────────────────────────────────────
     /// Per-tab semantic stub Controls: role=.button, name=title, state.selected=true for the active tab,
-    /// actions=[{.scroll}] (switch to this tab). Populated / refreshed in `childrenFn` (via @constCast).
+    /// actions=[{.scroll}] (switch to this tab). Populated / refreshed in `childrenFn`.
     sem_tabs: [MAX_TAB_TITLES]Control = undefined,
     /// Combined children slice: sem_tabs[0..n] pointers + the selected page pointer. Rebuilt each call.
     sem_all: [MAX_TAB_TITLES + 1]*Control = undefined,
@@ -355,13 +355,13 @@ pub const TabControl = struct {
         if (self.selectedPage()) |pg| pg.render(s);
     }
 
-    fn childrenFn(c: *const Control) []const *Control {
-        const self: *TabControl = @constCast(@fieldParentPtr("control", c));
+    fn childrenFn(c: *Control) []const *Control {
+        const self: *TabControl = @fieldParentPtr("control", c);
         if (self.pages.len == 0) return &.{};
         const sel = self.selectedIndex();
         const n = @min(self.pages.len, MAX_TAB_TITLES);
         // Rebuild the tab-title stubs (role=.button, name=title, state.selected, actions=[{scroll}]).
-        // This mirrors widgetFn's title_cache repacking — const-cast, single-threaded semantic-walk safe.
+        // This mirrors widgetFn's title_cache repacking — single-threaded semantic-walk safe.
         // Rebuilding at the walked address is also what keeps `sem_all`'s self-pointers valid across a
         // move of the TabControl (01M28T85G BUG 6 audit). The stubs are born CLEAN: they draw nothing
         // (the strip is this control's own render), and a stub re-derived dirty on every `children()` call

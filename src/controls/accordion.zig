@@ -179,25 +179,24 @@ pub const Accordion = struct {
         }
     }
 
-    fn childrenFn(c: *const Control) []const *Control {
-        const self: *const Accordion = @fieldParentPtr("control", c);
-        const self_mut: *Accordion = @constCast(self);
+    fn childrenFn(c: *Control) []const *Control {
+        const self: *Accordion = @fieldParentPtr("control", c);
         var n: usize = 0;
         for (self.sections) |*sec| {
             // Re-seat the back-pointer at the Accordion's CURRENT address on every walk: `init` returns
             // by value, so the `&acc` it stored points into its own dead frame the moment the value lands
             // in its real home (01M28T85G BUG 6 audit — the ContextMenu/TreeItem class). Every layout,
             // render and semantic walk passes through here before a header can take a key or a verb.
-            sec._accordion = self_mut;
-            self_mut._children_buf[n] = &sec.header_ctrl;
+            sec._accordion = self;
+            self._children_buf[n] = &sec.header_ctrl;
             n += 1;
             if (sec.expanded) {
-                self_mut._children_buf[n] = sec.content;
+                self._children_buf[n] = sec.content;
                 n += 1;
             }
         }
-        self_mut._children_len = n;
-        return self_mut._children_buf[0..n];
+        self._children_len = n;
+        return self._children_buf[0..n];
     }
 
     /// Pixel-paint vtable body (Projection 2) — the Accordion's OWN chrome: a thin ETCHED frame around each

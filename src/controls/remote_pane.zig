@@ -522,7 +522,7 @@ pub const RemotePane = struct {
         const self: *const RemotePane = @fieldParentPtr("control", c);
         _ = renderInto(self.tree(), s, c.rect, self.view_truncated); // reconstruction into the arranged rect, clipped + partial-view indicator
     }
-    fn childrenFn(c: *const Control) []const *Control {
+    fn childrenFn(c: *Control) []const *Control {
         _ = c;
         return &.{}; // the remote tree is reconstructed DATA, not child controls (it lives across the boundary)
     }

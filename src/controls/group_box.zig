@@ -98,7 +98,7 @@ pub const GroupBox = struct {
         self.child.render(s);
     }
 
-    fn childrenFn(c: *const Control) []const *Control {
+    fn childrenFn(c: *Control) []const *Control {
         const self: *const GroupBox = @fieldParentPtr("control", c);
         return (&self.child)[0..1];
     }

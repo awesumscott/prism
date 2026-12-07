@@ -22,7 +22,7 @@ const MAX_OVERLAYS = overlay_mod.MAX_OVERLAYS;
 /// A visitor may return `true` from `open`/`tomb` to STOP the walk early (resolve-by-ordinal needs this);
 /// `semanticView`'s sink visitor never stops. Observable iff the viewer holds `observe_cap` (PUBLIC =
 /// always); unobservable + untombstoned ⇒ omitted with its whole subtree (redaction-default: silence).
-fn projectWalk(node: *const Control, caps: CapSet, visitor: anytype) bool {
+fn projectWalk(node: *Control, caps: CapSet, visitor: anytype) bool {
     if (!caps.has(node.observe_cap)) {
         if (node.tombstone) return visitor.tomb(node);
         return false; // redaction-default: silence (the subtree is not walked)
@@ -56,7 +56,7 @@ fn emitsAnything(node: *const Control, caps: CapSet) bool {
 ///       inherits its opener's redaction without its author ever setting a cap on it; and
 ///   (2) its own root would emit something (`emitsAnything`) — otherwise it gets no marker at all.
 /// A layer marker is not a node: it consumes no ordinal, so base ordinals do not depend on the overlay.
-fn projectForest(root: *const Control, overlay: ?*const OverlayLayer, caps: CapSet, visitor: anytype) bool {
+fn projectForest(root: *Control, overlay: ?*const OverlayLayer, caps: CapSet, visitor: anytype) bool {
     const layer = overlay orelse return projectWalk(root, caps, visitor);
     const n = layer.count;
     // Records, per entry, whether its anchor has been OPENED so far — the one observation the walk makes
@@ -134,7 +134,7 @@ pub const ViewCtx = struct {
 /// rides, never read from a stored per-node copy. A control cannot honour it and cannot forget it,
 /// because a control never participates in it (`Control.focused` holds only the tree-local half; see
 /// `core/control.zig`).
-pub fn semanticView(node: *const Control, view: ViewCtx, sink: anytype) void {
+pub fn semanticView(node: *Control, view: ViewCtx, sink: anytype) void {
     // A sink that declares `at(node)` is told which node the next `open`/`tomb` is for (the mirror's key
     // and rect come from the node; every other sink needs only the arguments).
     const SinkT = switch (@typeInfo(@TypeOf(sink))) {
@@ -721,14 +721,14 @@ const Forest = struct {
     fn view(self: *const Forest, caps: CapSet, host_focused: bool) ViewCtx {
         return .{ .caps = caps, .host_focused = host_focused, .overlay = &self.layer };
     }
-    fn text(self: *const Forest, v: ViewCtx) SemanticText {
+    fn text(self: *Forest, v: ViewCtx) SemanticText {
         var t = SemanticText{};
         semanticView(&self.base.control, v, &t);
         return t;
     }
     /// The serialized wire stream of the forest under `v` — asserted well-formed on the way out, so no
     /// test below reads a stream the consumer-side validator would refuse.
-    fn wire(self: *const Forest, v: ViewCtx, out: []u8) ![]const u8 {
+    fn wire(self: *Forest, v: ViewCtx, out: []u8) ![]const u8 {
         var w = SemanticWire{};
         semanticView(&self.base.control, v, &w);
         const n = w.serialize(out);

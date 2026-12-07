@@ -16,7 +16,7 @@ const Surface = core.Surface;
 const Rect = core.Rect;
 const Invalidation = core.Invalidation;
 
-fn anyDirty(c: *const Control, level: Invalidation) bool {
+fn anyDirty(c: *Control, level: Invalidation) bool {
     const here = switch (level) {
         .measure => c.needs_measure,
         .arrange => c.needs_arrange,

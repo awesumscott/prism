@@ -259,7 +259,7 @@ test "Spinner: w=0/h=0 guard — render and measure do not panic" {
 }
 
 test "Spinner: no children" {
-    const sp = Spinner.init();
+    var sp = Spinner.init();
     try testing.expectEqual(@as(usize, 0), sp.control.vtable.children(&sp.control).len);
 }
 

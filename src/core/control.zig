@@ -572,7 +572,7 @@ pub const Control = struct {
         /// Paint the control's cells into `s`, clipped to its arranged `rect`.
         render: *const fn (*const Control, s: *Surface) void,
         /// The child controls, for tree walks (semantic projection, hit-testing). Leaves return `&.{}`.
-        children: *const fn (*const Control) []const *Control,
+        children: *const fn (*Control) []const *Control,
         /// How the native (USER32) backend realizes this control: `.none` (default) for a LAYOUT-ONLY panel/decorator that only positions
         /// its children (nothing of its own; the backend descends into them); `.widget` for a control that maps to a native widget, carrying
         /// the fn that builds its `NativeWidget` descriptor; `.owner_draw` for a COMPOSITE that draws its own cells but has no native mapping,
@@ -911,9 +911,9 @@ pub const Control = struct {
 pub fn noopArrange(_: *Control, _: Rect) void {}
 
 /// Shared `VTable.children` body for a leaf control (no children). Point a leaf's vtable at this
-/// instead of hand-writing `fn childrenFn(_: *const Control) []const *Control { return &.{}; }` per
+/// instead of hand-writing `fn childrenFn(_: *Control) []const *Control { return &.{}; }` per
 /// file (reuse-sweep 2026-08-03, Enix's prism-controls.md finding 3 / Enix's followups-2026-08-11-user-prism.md item 9).
-pub fn noopChildren(_: *const Control) []const *Control {
+pub fn noopChildren(_: *Control) []const *Control {
     return &.{};
 }
 
@@ -1008,7 +1008,7 @@ const Probe = struct {
     }
     fn arr(_: *Control, _: Rect) void {}
     fn ren(_: *const Control, _: *Surface) void {}
-    fn ch(_: *const Control) []const *Control {
+    fn ch(_: *Control) []const *Control {
         return &.{};
     }
 };
@@ -1037,7 +1037,7 @@ const Box = struct {
     }
     fn arr(_: *Control, _: Rect) void {}
     fn ren(_: *const Control, _: *Surface) void {}
-    fn ch(c: *const Control) []const *Control {
+    fn ch(c: *Control) []const *Control {
         const self: *const Box = @fieldParentPtr("control", c);
         return self.kids;
     }
@@ -1048,6 +1048,10 @@ const Box = struct {
 fn clearMeasure(c: *Control) void {
     c.needs_measure = false;
     for (c.vtable.children(c)) |kid| clearMeasure(kid);
+}
+
+test "VTable.children takes *Control: a walk-time derivation writes through a mutable pointer, not @constCast" {
+    comptime std.debug.assert(@FieldType(Control.VTable, "children") == *const fn (*Control) []const *Control);
 }
 
 test "acceptsText follows VTable.text_caret: a control that supplies it is text with no other opt-in" {
@@ -1178,7 +1182,7 @@ const ArrLeaf = struct {
         self.arr_calls += 1;
     }
     fn ren(_: *const Control, _: *Surface) void {}
-    fn ch(_: *const Control) []const *Control {
+    fn ch(_: *Control) []const *Control {
         return &.{};
     }
 };
@@ -1216,7 +1220,7 @@ const ArrStack = struct {
         }
     }
     fn ren(_: *const Control, _: *Surface) void {}
-    fn ch(c: *const Control) []const *Control {
+    fn ch(c: *Control) []const *Control {
         const self: *const ArrStack = @fieldParentPtr("control", c);
         return self.kids;
     }

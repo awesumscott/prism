@@ -130,13 +130,12 @@ pub const Expander = struct {
         }
     }
 
-    fn childrenFn(c: *const Control) []const *Control {
-        const self: *const Expander = @fieldParentPtr("control", c);
+    fn childrenFn(c: *Control) []const *Control {
+        const self: *Expander = @fieldParentPtr("control", c);
         if (!self.expanded) return &.{}; // content is NOT in the tree when collapsed
         // Return a slice pointing to our cached single-element array.
-        const self_mut: *Expander = @constCast(self);
-        self_mut._expanded_children[0] = self.content;
-        return self_mut._expanded_children[0..1];
+        self._expanded_children[0] = self.content;
+        return self._expanded_children[0..1];
     }
 
     fn onKeystroke(c: *Control, ks: Keystroke) bool {

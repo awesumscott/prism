@@ -121,7 +121,7 @@ test "activationCaps: a bare Control that REPORTS .button gets empty caps, not a
         }
         fn arrange(_: *Control, _: prism.Rect) void {}
         fn render(_: *const Control, _: *prism.Surface) void {}
-        fn children(_: *const Control) []const *Control {
+        fn children(_: *Control) []const *Control {
             return &.{};
         }
         const vt = Control.VTable{ .measure = measure, .arrange = arrange, .render = render, .children = children, .native = .{ .widget = widget } };

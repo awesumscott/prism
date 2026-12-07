@@ -97,7 +97,7 @@ pub const Border = struct {
         frame_glyphs.drawFrame(s, r, g, edge, .default);
         self.child.render(s);
     }
-    fn childrenFn(c: *const Control) []const *Control {
+    fn childrenFn(c: *Control) []const *Control {
         const self: *const Border = @fieldParentPtr("control", c);
         return (&self.child)[0..1];
     }

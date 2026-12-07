@@ -667,7 +667,7 @@ pub const Recorder = struct {
 
     fn renderFn(_: *const Control, _: *core.Surface) void {}
 
-    fn childrenFn(c: *const Control) []const *Control {
+    fn childrenFn(c: *Control) []const *Control {
         return of(c).kids;
     }
 

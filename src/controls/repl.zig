@@ -469,7 +469,7 @@ pub fn ReplTyped(
             c.invalidate(.visual);
         }
 
-        fn childrenFn(c: *const Control) []const *Control {
+        fn childrenFn(c: *Control) []const *Control {
             _ = c;
             return &.{}; // the Console is embedded — not a separate tree node
         }

@@ -223,7 +223,7 @@ test "realize walk: a TreeView and a List realize only themselves (no per-node F
 
 test "realize walk: a GroupBox still realizes its child (the one kind that descends)" {
     const lbl_vt = Control.VTable{ .measure = undefined, .arrange = undefined, .render = undefined, .children = struct {
-        fn kids(_: *const Control) []const *Control {
+        fn kids(_: *Control) []const *Control {
             return &.{};
         }
     }.kids, .native = .{ .widget = struct {
@@ -241,7 +241,7 @@ test "realize walk: a GroupBox still realizes its child (the one kind that desce
 
 test "realize walk: a SplitView is a native container, so both panes (native leaves) are realized, not rasterized into an island" {
     const lbl_vt = Control.VTable{ .measure = undefined, .arrange = undefined, .render = undefined, .children = struct {
-        fn kids(_: *const Control) []const *Control {
+        fn kids(_: *Control) []const *Control {
             return &.{};
         }
     }.kids, .native = .{ .widget = struct {

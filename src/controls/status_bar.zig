@@ -210,7 +210,7 @@ pub const StatusBar = struct {
             x = pane_end;
         }
     }
-    fn childrenFn(c: *const Control) []const *Control {
+    fn childrenFn(c: *Control) []const *Control {
         _ = c;
         return &.{}; // a leaf strip (the panes are text, not child controls)
     }

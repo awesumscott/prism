@@ -646,7 +646,7 @@ pub const TreeView = struct {
         }
     }
 
-    fn childrenFn(c: *const Control) []const *Control {
+    fn childrenFn(c: *Control) []const *Control {
         const self: *const TreeView = @fieldParentPtr("control", c);
         return self.kids; // exactly the visible rows — collapsed subtrees are NOT here (the ruling)
     }
@@ -814,7 +814,7 @@ pub const TreeItem = struct {
     fn pin(self: *TreeItem) void {
         self.field_kid[0] = &self.label_field.control;
     }
-    fn childrenFn(c: *const Control) []const *Control {
+    fn childrenFn(c: *Control) []const *Control {
         const self: *const TreeItem = @fieldParentPtr("control", c);
         return &self.field_kid;
     }

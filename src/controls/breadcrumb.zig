@@ -170,8 +170,8 @@ pub const Breadcrumb = struct {
         }
     }
 
-    fn childrenFn(c: *const Control) []const *Control {
-        const self: *Breadcrumb = @constCast(@fieldParentPtr("control", c));
+    fn childrenFn(c: *Control) []const *Control {
+        const self: *Breadcrumb = @fieldParentPtr("control", c);
         const n = @min(self.segments.len, MAX_SEGMENT_STUBS);
         // The segments are inline text; only their semantic stubs are children (zero rect, born clean, as
         // TabControl's). Rebuilt at the walked address, so a moved Breadcrumb's self-pointers stay valid.

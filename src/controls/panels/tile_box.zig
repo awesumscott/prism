@@ -178,7 +178,7 @@ pub const TileBox = struct {
         const self: *const TileBox = @fieldParentPtr("control", c);
         for (self.children[0..self.count]) |child| child.render(s);
     }
-    fn childrenFn(c: *const Control) []const *Control {
+    fn childrenFn(c: *Control) []const *Control {
         const self: *const TileBox = @fieldParentPtr("control", c);
         return self.children[0..self.count];
     }

@@ -84,7 +84,7 @@ pub const Rebar = struct {
         for (self.children) |child| child.render(s);
     }
 
-    fn childrenFn(c: *const Control) []const *Control {
+    fn childrenFn(c: *Control) []const *Control {
         const self: *const Rebar = @fieldParentPtr("control", c);
         return self.children;
     }

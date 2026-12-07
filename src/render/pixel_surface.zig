@@ -1592,7 +1592,7 @@ pub const BackendPolicy = struct {
 /// paint-capable control. `theme` is the cell appearance theme (`PixelTheme` colors live on `ps`; `theme`
 /// supplies the semantic tokens + `bevel(elevation)` an S2 paint body reads).
 pub fn paintControl(
-    root: *const core.Control,
+    root: *core.Control,
     ps: *PixelSurface,
     theme: *const core.Theme,
     adapter: *CellAdapter,
@@ -1651,7 +1651,7 @@ const Dispatch = union(enum) {
 ///     `.cell` for EVERY node (policy is per-surface), so the root flushes the whole surface once and
 ///     no recursion runs: byte-identical to the legacy flat flush.
 fn paintNode(
-    node: *const core.Control,
+    node: *core.Control,
     ps: *PixelSurface,
     theme: *const core.Theme,
     adapter: *CellAdapter,
@@ -1717,7 +1717,7 @@ fn intersectRect(a: PixelRect, b: PixelRect) PixelRect {
 /// The caller must have rendered `root`'s cell tree into `adapter.surface` BEFORE calling (same contract as
 /// `paintControl`'s fallback) so the cell branch has cells to flush.
 pub fn paintControlPolicy(
-    root: *const core.Control,
+    root: *core.Control,
     ps: *PixelSurface,
     theme: *const core.Theme,
     adapter: *CellAdapter,
@@ -1733,7 +1733,7 @@ pub fn paintControlPolicy(
 /// untouched. That holds only when `clip` lies on the cell grid (`PixelSession` snaps its damage to it): a cell flush
 /// emits whole cells, and one straddling the clip's edge would write outside it.
 pub fn paintControlPolicyClipped(
-    root: *const core.Control,
+    root: *core.Control,
     ps: *PixelSurface,
     theme: *const core.Theme,
     adapter: *CellAdapter,
@@ -1758,7 +1758,7 @@ pub fn paintControlPolicyClipped(
 /// program that set its backend choice on the surface once (rather than threading a policy per call). Equal
 /// to `paintControlPolicy(root, ps, theme, adapter, ps.backend_policy)`.
 pub fn paintSurface(
-    root: *const core.Control,
+    root: *core.Control,
     ps: *PixelSurface,
     theme: *const core.Theme,
     adapter: *CellAdapter,
@@ -1768,7 +1768,7 @@ pub fn paintSurface(
 
 /// `paintSurface` confined to `clip` (see `paintControlPolicyClipped`).
 pub fn paintSurfaceClipped(
-    root: *const core.Control,
+    root: *core.Control,
     ps: *PixelSurface,
     theme: *const core.Theme,
     adapter: *CellAdapter,

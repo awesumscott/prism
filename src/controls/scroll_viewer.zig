@@ -718,7 +718,7 @@ pub const ScrollViewer = struct {
         }
     }
 
-    fn childrenFn(c: *const Control) []const *Control {
+    fn childrenFn(c: *Control) []const *Control {
         const self: *const ScrollViewer = @fieldParentPtr("control", c);
         return (&self.child)[0..1];
     }
@@ -1118,7 +1118,7 @@ const BandStub = struct {
         _ = c;
         _ = s;
     }
-    fn kids(c: *const Control) []const *Control {
+    fn kids(c: *Control) []const *Control {
         _ = c;
         return &.{};
     }

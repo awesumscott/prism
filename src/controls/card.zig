@@ -118,11 +118,10 @@ pub const Card = struct {
         self.child.render(s);
     }
 
-    fn childrenFn(c: *const Control) []const *Control {
-        const self: *const Card = @fieldParentPtr("control", c);
-        // Return a pointer to the single-child slot (we cast to mutable via @constCast for the slice)
-        const self_mut: *Card = @constCast(self);
-        return @as(*[1]*Control, @ptrCast(&self_mut.child))[0..1];
+    fn childrenFn(c: *Control) []const *Control {
+        const self: *Card = @fieldParentPtr("control", c);
+        // Return a pointer to the single-child slot.
+        return @as(*[1]*Control, @ptrCast(&self.child))[0..1];
     }
 
     /// Pixel-paint vtable body (Projection 2) — the raised PANEL surface: a filled face inside a raised (or

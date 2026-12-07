@@ -144,13 +144,12 @@ pub const Popup = struct {
         if (r.w >= 3 and r.h >= 3) self.child.render(s);
     }
 
-    fn childrenFn(c: *const Control) []const *Control {
-        const self: *const Popup = @fieldParentPtr("control", c);
+    fn childrenFn(c: *Control) []const *Control {
+        const self: *Popup = @fieldParentPtr("control", c);
         // Always the child: a popup is walked (laid out, hit-tested, rendered) only while it floats in its
         // layer, so "closed" needs no gating here — it simply isn't in the overlay to be walked.
-        const self_mut: *Popup = @constCast(self);
-        self_mut._children[0] = self.child;
-        return self_mut._children[0..1];
+        self._children[0] = self.child;
+        return self._children[0..1];
     }
 
     /// Native-widget mapping (win32 owned `WS_POPUP` shell, see the file doc comment). A bare

@@ -142,7 +142,7 @@ pub const WindowLeaf = struct {
         // compositor into `control.rect`. On a cell Surface there is nothing to draw (an opaque pixel leaf
         // has no semantic cell projection) — the rect is a hole the compositor fills, never garbage prism paints.
     }
-    fn childrenFn(c: *const Control) []const *Control {
+    fn childrenFn(c: *Control) []const *Control {
         _ = c;
         return &.{}; // a leaf: the window lives across the compositor boundary, not as prism child controls.
     }

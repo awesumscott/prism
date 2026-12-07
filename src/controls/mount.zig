@@ -53,7 +53,7 @@ pub const Mount = struct {
         if (self.child) |ch| ch.render(s);
     }
 
-    fn childrenFn(c: *const Control) []const *Control {
+    fn childrenFn(c: *Control) []const *Control {
         const self: *const Mount = @fieldParentPtr("control", c);
         return if (self.child != null) self.kid[0..1] else &.{};
     }

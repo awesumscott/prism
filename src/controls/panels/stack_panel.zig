@@ -210,7 +210,7 @@ pub const StackPanel = struct {
         if (c.rect.w > 0 and c.rect.h > 0) s.theme.fillBackground(s, c.rect);
         for (self.children) |child| child.render(s);
     }
-    fn childrenFn(c: *const Control) []const *Control {
+    fn childrenFn(c: *Control) []const *Control {
         const self: *const StackPanel = @fieldParentPtr("control", c);
         return self.children;
     }

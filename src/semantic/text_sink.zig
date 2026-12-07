@@ -111,7 +111,8 @@ test "SemanticText: an outline past the buffer is flagged truncated, cut on a sc
 
     // A whole outline reports exactly itself.
     var small = SemanticText{};
-    semanticView(&controls.TextBlock.init("ok").control, .{ .host_focused = true, .overlay = null }, &small);
+    var ok_tb = controls.TextBlock.init("ok");
+    semanticView(&ok_tb.control, .{ .host_focused = true, .overlay = null }, &small);
     try testing.expect(!small.truncated());
     try testing.expectEqualStrings(small.slice(), small.report(&out));
 }

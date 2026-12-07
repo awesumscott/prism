@@ -446,7 +446,7 @@ test "PropertyGrid: zero rows renders nothing (no panic)" {
 }
 
 test "PropertyGrid: has on_keystroke (now interactive)" {
-    const pg = PropertyGrid.init(&.{});
+    var pg = PropertyGrid.init(&.{});
     try testing.expectEqual(@as(usize, 0), pg.control.vtable.children(&pg.control).len);
     try testing.expect(pg.control.takesKeys()); // interactive since editing landed
 }
