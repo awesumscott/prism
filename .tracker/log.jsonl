@@ -1163,3 +1163,7 @@
 {"op":"appendBody","id":"01M970B8TMA3011GRD1RJZYKMC","text":"Note from 08e (2026-12-07, low): on a wrapped row that ends in a hard mid-word break (no trimmed whitespace), End puts the caret at the next row's start offset, so it is drawn at the start of the NEXT row. End must stay on its row: give the caret a row affinity (end-of-row vs start-of-next) for offsets at a soft break, set by End/Right-to-break, and draw/step accordingly; test End on a hard-broken row stays on that row.","ts":1796635267156}
 {"op":"setState","id":"01M972P6V4EANPS6W88PZYRQCD","state":"done","ts":1796635416686}
 {"op":"setState","id":"01M970B8TMA3011GRD1RJZYKMC","state":"leased","holder":"lane-08","ts":1796635424072}
+{"op":"appendBody","id":"01M970B9KXC12VD041G537GVZB","text":"Note (2026-12-07, from review batch 8 T3): TextArea now states max_text = cap (UTF-8 bytes) and win32 sends it as EM_SETLIMITTEXT (UTF-16 units). For non-ASCII text the EDIT can still accept more than the model holds; when the model refuses an EN_CHANGE readback, restore the EDIT's text AND caret/selection (EM_SETSEL) instead of leaving the caret at the start. Windows test: a cap-16 TextArea, type 10 'é' (20 bytes) — the 9th is refused, the caret stays at the end.","ts":1796636041363}
+{"op":"setState","id":"01M970B8TMA3011GRD1RJZYKMC","state":"done","ts":1796636221512}
+{"op":"setState","id":"01M970B8X5D7HX8DMA41QVREAH","state":"leased","holder":"lane-02b","ts":1796636232984}
+{"op":"setState","id":"01M970B8Y9NANEPF3NKMTAJ75S","state":"leased","holder":"lane-23","ts":1796636233016}
