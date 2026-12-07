@@ -89,9 +89,10 @@ pub fn clearSlot() void {
 pub const osc52_prefix = "\x1b]52;c;";
 pub const osc52_suffix = "\x07";
 
-/// The longest text sent: its base64 stays under 100000 bytes, xterm's cap on an OSC 52 payload (74994 / 3 * 4
-/// = 99992). Past it a terminal drops the sequence without a word, so we refuse instead.
-pub const osc52_max_text: usize = 74994;
+/// The longest text sent: its base64 stays under 100000 bytes, xterm's cap on an OSC 52 payload (74997 / 3 * 4
+/// = 99996). Past it a terminal drops the sequence without a word, so we refuse instead.
+const xterm_osc52_cap = 100_000;
+pub const osc52_max_text: usize = (xterm_osc52_cap - 1) / 4 * 3;
 
 pub const Osc52Error = error{ TooLong, NoSpaceLeft };
 
@@ -200,6 +201,8 @@ test "osc52: osc52Len is exactly what is written, a short buffer is NoSpaceLeft,
 test "osc52: the longest text fits under xterm's 100000-byte payload; one more byte is refused" {
     const max = osc52_max_text;
     try testing.expect(std.base64.standard.Encoder.calcSize(max) < 100_000);
+    // One more 3-byte group would reach the cap: the constant is exact, not merely safe.
+    try testing.expect(std.base64.standard.Encoder.calcSize(max + 3) >= 100_000);
     const big = try testing.allocator.alloc(u8, max + 1);
     defer testing.allocator.free(big);
     @memset(big, 'x');

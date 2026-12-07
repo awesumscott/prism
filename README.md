@@ -75,7 +75,9 @@ cabi/         the C ABI (`prism_c` module → libprism_c.so / prism_c.dll, the `
 
 examples/     standalone programs (each its own exe + `zig build run-<name>`):
                 projections (headless tour — the default `zig build run`) · dashboard (interactive, needs a TTY)
-                win32_window (native USER32 widgets from a prism tree — Windows targets only)
+                live_gallery (interactive gallery, TTY) · runapp_demo (one tree, `--mode ...`) · web_demo (the browser host's program)
+                a11y_reader (AT-style consumer) · cell_gallery / fb_gallery (headless; cell and framebuffer projections)
+                win32_window · win32_gallery · win32_popup_demo (native USER32 widgets from a prism tree — Windows targets only)
 ```
 
 Builds for Linux, macOS, and Windows from one tree — the library is platform-free, so only the

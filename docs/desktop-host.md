@@ -159,8 +159,8 @@ the close request, a flag on `HostWindow` and `InputEvent.close_request` in orde
 left to the host so the loop stops before the surface dies; a blocking `HostWindow.wait` with `wake`; and
 `Metrics.refresh_ns`, `lines_per_notch` and `chars_per_notch` (`QueryDisplayConfig`, the wheel settings), which pace
 the loop and scale the wheel. Linux X11 followed (wgz X1 to X5, 99bf246: window, Vulkan surface, XInput 2.2 pointer, keys, focus and keymap text; item 13).
-What is still missing: *the display's refresh rate on Linux* (01M8YVCS4, so 60 Hz
-and three lines), *Wayland* (W1 to W4) and *a macOS window with a CAMetalLayer surface* (not filed), each unlocking its
+Linux has since gained the IME (wgz X6), the display's refresh rate (a RANDR client, `Metrics.refresh_ns`) and 0 x 0 metrics for an unmapped window (item 13).
+What is still missing: *Linux's own wheel settings* (wgz.linux reports the default three lines and three characters a notch), *Wayland* (W1 to W4) and *a macOS window with a CAMetalLayer surface* (not filed), each unlocking its
 platform or setting here with no prism change beyond the build's target check.
 
 13. **Linux on X11: the same shell, a different `plat`.** `desktop_shell_wgz.zig` picks `wgz.win32` or `wgz.linux` at
@@ -185,13 +185,15 @@ platform or setting here with no prism change beyond the build's target check.
       is the superset the C ABI switches over exhaustively (`cabi.runStatusOf`).
     - *Text.* `KeyEvent.char` and `text` come from the server's keymap and the locale's Compose file (wgz X5, 99bf246), so
       dead keys and Compose sequences commit once as `text` while a text control is focused; `ChildWindow.setTextInput`
-      takes the caret rect and ignores it. The IME is wgz X6 (ibus and fcitx5 over D-Bus): the shell asks for `preedit`, so the
+      takes the caret rect and ignores it. The IME is wgz X6 (ibus and fcitx5 over D-Bus), and the shell asks for `preedit` on Linux as on Windows (item 6), so the
       composition is drawn in the field and the daemon draws only the candidates. Not tested against a real daemon, only
       wgz's fake (below), so a person with ibus or fcitx5 still has to look.
-    - *Refresh and wheel.* wgz has no RANDR client (01M8YVCS4), so `Metrics.refresh_ns` is 0 and the shell keeps its 16.67 ms
-      default; the wheel settings are 3 lines and 3 characters a notch, as on the web.
-    - *Minimized.* An iconified X window keeps its size and wgz.linux reports no unmap, so item 4's zero-size path never runs
-      on X11: a minimized window goes on painting, uploading and presenting as a shown one, until wgz says it cannot be seen.
+    - *Refresh and wheel.* `Metrics.refresh_ns` is the refresh interval of the RANDR CRTC under the window's centre, read again when the window moves or
+      resizes and on RANDR's change events, and the shell paces the loop with it. It is 0 (so the 16.67 ms default) when the
+      server has no RANDR 1.3 or the window is off every output. The wheel settings are 3 lines and 3 characters a notch, as on the web.
+    - *Minimized.* wgz.linux treats an unmapped window, or one whose host is unmapped (an iconified window), as hidden and reports 0 x 0
+      metrics until it is mapped again, as a minimised Win32 window does, so item 4's zero-size path runs on X11 too: a minimized
+      window stops painting, uploading and presenting.
     - *Windows of its own.* Nothing here assumes a window manager: under Xvfb there is none, the keyboard focus is set by hand
       (the verify does), and the window sits at the root's origin.
     - *Wayland* is wgz W1 to W4; `Backend.wayland` is `NoDisplay` there until then, so a Wayland-only session without XWayland

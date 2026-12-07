@@ -181,14 +181,6 @@ comptime {
     }
 }
 
-/// Resolve a cell-mode `Color` to its truecolor `Rgba` through `default_palette`/`paletteIndex` — the
-/// same lookup `resolveCell` uses for non-`.default` colors. `is_bg` is threaded through for
-/// signature parity with `paletteIndex`; it never actually matters for `default_pixel_theme`'s 8
-/// role colors below because none of them is `.default` (only `.default` branches on `is_bg`).
-fn paletteRgba(c: core.Color) Rgba {
-    return default_palette[paletteIndex(c, false)];
-}
-
 /// The truecolor twin of ANY cell `Theme` — each of the eight role tokens resolved through the SAME
 /// `default_palette` lookup `default_pixel_theme` was hand-derived with. A pixel projection of a tree
 /// authored against a cell theme (the C ABI's host-embed seam, `c-abi.md` §9c) needs the palette that
@@ -227,41 +219,11 @@ pub const default_pixel_theme = PixelTheme{
 };
 
 // ── default_pixel_theme convergence guard ──────────────────────────────────────────────────────
-// The comment above claims `default_pixel_theme` is "derived from `default_palette` ... so the
-// visual identity matches the cell projection exactly" — true when written, but (until this guard)
-// an UNCHECKED claim: the struct above is a hand-typed literal with no comptime or test drift-guard,
-// unlike the structurally identical prism↔compositor convergence in `user/win/theme_bridge.zig`, which
-// IS comptime-asserted (Enix's `theming.md` §"Convergence-Guarded Geometry" — the reusable
-// pattern this instantiates). Same idiom here: derive the truecolor value from the canonical
-// cell-mode source (`core.default_theme`) through the SAME palette lookup `resolveCell` uses, and
-// `@compileError` on any field that disagrees with the hand-typed literal above — matching
-// `theme_bridge.zig`'s per-field `@compileError` block shape rather than inventing a new guard shape.
+// `default_pixel_theme` is a hand-typed literal; the claim that it is the `default_palette` truecolor
+// of `theme.default` is checked here against `pixelThemeFrom` (the one derivation), so any role that
+// drifts from the cell theme fails to compile.
 comptime {
     const want = core.default_theme;
-    if (default_pixel_theme.bg != paletteRgba(want.bg)) @compileError(
-        "default_pixel_theme.bg drifted from theme.default.bg (via default_palette) — update one or the other",
-    );
-    if (default_pixel_theme.fg != paletteRgba(want.fg)) @compileError(
-        "default_pixel_theme.fg drifted from theme.default.fg (via default_palette) — update one or the other",
-    );
-    if (default_pixel_theme.accent != paletteRgba(want.accent)) @compileError(
-        "default_pixel_theme.accent drifted from theme.default.accent (via default_palette) — update one or the other",
-    );
-    if (default_pixel_theme.danger != paletteRgba(want.danger)) @compileError(
-        "default_pixel_theme.danger drifted from theme.default.danger (via default_palette) — update one or the other",
-    );
-    if (default_pixel_theme.hover != paletteRgba(want.hover)) @compileError(
-        "default_pixel_theme.hover drifted from theme.default.hover (via default_palette) — update one or the other",
-    );
-    if (default_pixel_theme.border != paletteRgba(want.border)) @compileError(
-        "default_pixel_theme.border drifted from theme.default.border (via default_palette) — update one or the other",
-    );
-    if (default_pixel_theme.bevel_light != paletteRgba(want.bevel_light)) @compileError(
-        "default_pixel_theme.bevel_light drifted from theme.default.bevel_light (via default_palette) — update one or the other",
-    );
-    if (default_pixel_theme.bevel_dark != paletteRgba(want.bevel_dark)) @compileError(
-        "default_pixel_theme.bevel_dark drifted from theme.default.bevel_dark (via default_palette) — update one or the other",
-    );
     // …and the GENERAL derivation (`pixelThemeFrom`, the C ABI host-embed seam's theme resolver) must
     // reproduce the hand-typed literal exactly for the one theme both describe. Two derivations of the
     // same palette is the drift this whole block exists to prevent; a field added to `PixelTheme` that
