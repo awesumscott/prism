@@ -1,9 +1,12 @@
 //! `TimePicker` — 24-hour hour:minute selection via two spinner fields.
 //!
 //! Renders as `HH:MM ^v` (ascii7) / `HH:MM ▲▼` (unicode): the formatted time followed by up/down
-//! glyphs from the active (focused) field. Tab moves between the two internal fields (hour, minute).
-//! Up/Down (or Right/Left for a spinner) increment/decrement the active field with wraparound:
-//! hour wraps 23→0 / 0→23, minute wraps 59→0 / 0→59.
+//! glyphs from the active (focused) field. The picker is one focus stop with `wants_tab`: Tab moves hour to
+//! minute, and on minute it is declined so the ring moves on; Shift+Tab is always the ring's. Focus arriving
+//! (`on_focus`) resets the active field to hour, so every visit starts there. `hour`/`minute` change only
+//! through `setHour`/`setMinute`, which clamp to 0..23 / 0..59 as `init` does.
+//! Up/Down (or Right/Left for a spinner) increment/decrement the active field with wraparound
+//! (`adjustActive`): hour wraps 23→0 / 0→23, minute wraps 59→0 / 0→59.
 //!
 //! Optional `Signal(u8)` bindings for hour and minute follow the NumericUpDown pattern.
 //!

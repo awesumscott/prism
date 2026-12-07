@@ -294,7 +294,7 @@ pub const SemanticValue = union(enum) {
     /// format the control never uses, for no benefit (the wire consumer wants the same fields a human
     /// date picker would render). `day == 0` is Calendar's own "no selection" sentinel — a control with
     /// nothing selected returns `.none` instead, so a wire consumer never has to know that convention.
-    date: struct { year: u16, month: u8, day: u8 },
+    date: struct { year: u16, month: std.time.epoch.Month, day: u8 },
     /// A 0-based index into an ordered sequence (Stepper's current step) plus the sequence length and
     /// an optional per-item label IF the control's model carries one (empty = none — Stepper's model is
     /// index-only today; a future control with labelled items populates it without a new variant).
@@ -320,7 +320,7 @@ pub fn formatTyped(sink: anytype, typed: SemanticValue, style: TypedStyle) void 
             sink.put(style.lead);
             sink.put(decimalPadded(&n, d.year, 4));
             sink.put("-");
-            sink.put(decimalPadded(&n, d.month, 2));
+            sink.put(decimalPadded(&n, @backingInt(d.month), 2));
             sink.put("-");
             sink.put(decimalPadded(&n, d.day, 2));
         },

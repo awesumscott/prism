@@ -1,8 +1,9 @@
 //! `Calendar` — a month grid showing one calendar month.
 //!
 //! Given `year` / `month` fields, renders a 7-column grid (`Su Mo Tu We Th Fr Sa` header row +
-//! day-number rows). The `selected_day` (1-based, 0 = none) is highlighted with the theme accent
-//! color. Arrow keys move the selection: Left/Right = ±1 day, Up/Down = ±1 week; with no selection any
+//! day-number rows). The `selected_day` (1-based, null = none; `currentDay()`, `setDay`, the bound signal and
+//! the semantic value state none as 0) is highlighted with the theme accent
+//! color. `month` is std's `Month`. Arrow keys move the selection: Left/Right = ±1 day, Up/Down = ±1 week; with no selection any
 //! arrow selects day 1. Wrapping across month boundaries is intentionally NOT done (the owning DatePicker
 //! navigates months). Enter/Space
 //! are not consumed here (the DatePicker may act on them). An optional `*Signal(u8)` binding keeps
@@ -52,25 +53,38 @@ pub fn validMonth(year: u16, month: u8) bool {
 
 /// `month` as std's month enum. A month outside 1..12 is a caller bug (the constructors refuse it); it
 /// is asserted here rather than silently given a length.
-fn monthOf(month: u8) std.time.epoch.Month {
+fn monthOf(month: u8) Month {
     std.debug.assert(month >= 1 and month <= 12);
-    return @fromBackingInt(@intCast(@as(u4, @intCast(month))));
+    return @fromBackingInt(@intCast(month));
 }
+
+/// std's month enum: what a `Calendar` stores and a `.date` semantic value carries.
+pub const Month = std.time.epoch.Month;
 
 /// Weekday of the 1st of year/month (0 = Sunday … 6 = Saturday).
 /// Sakamoto's method — valid for all Gregorian dates (year ≥ 1583; proleptic before). `month` is 1..12.
 pub fn weekdayOf1st(year: u16, month: u8) u8 {
-    std.debug.assert(month >= 1 and month <= 12);
+    return weekdayOfFirst(year, monthOf(month));
+}
+
+/// `weekdayOf1st` for a month already known to be valid.
+pub fn weekdayOfFirst(year: u16, month: Month) u8 {
     const t = [_]u8{ 0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4 };
     var y: u32 = year;
-    if (month < 3) y -|= 1;
-    const w = (y + y / 4 - y / 100 + y / 400 + t[month - 1] + 1) % 7;
+    const m = @backingInt(month);
+    if (m < 3) y -|= 1;
+    const w = (y + y / 4 - y / 100 + y / 400 + t[m - 1] + 1) % 7;
     return @intCast(w);
 }
 
 /// Number of days in the given month (handles leap years). `month` is 1..12.
 pub fn daysInMonth(year: u16, month: u8) u8 {
-    return std.time.epoch.getDaysInMonth(year, monthOf(month));
+    return daysIn(year, monthOf(month));
+}
+
+/// `daysInMonth` for a month already known to be valid.
+pub fn daysIn(year: u16, month: Month) u8 {
+    return std.time.epoch.getDaysInMonth(year, month);
 }
 
 fn isLeap(year: u16) bool {
@@ -80,9 +94,10 @@ fn isLeap(year: u16) bool {
 pub const Calendar = struct {
     control: Control,
     year: u16 = 2025,
-    month: u8 = 1, // 1-based (1 = January … 12 = December)
-    /// Selected day (1-based). 0 = no selection.
-    selected_day: u8 = 1,
+    month: Month = .jan,
+    /// Selected day (1-based); null = no selection. The 0 of `day_sig` and of the semantic edge is read at
+    /// those edges only (`rawDay`, `semanticValueFn`); write it with `setDay`.
+    selected_day: ?u5 = 1,
     /// Optional bound signal. When set, `currentDay()` reads through it; `setDay()` writes it.
     day_sig: ?*Signal(u8) = null,
     /// Per-instance foreground override. `.default` ⇒ theme fg.
@@ -112,7 +127,7 @@ pub const Calendar = struct {
                 .on_keystroke = onKeystroke,
             },
             .year = year,
-            .month = month,
+            .month = monthOf(month),
             .selected_day = 1,
         };
     }
@@ -121,32 +136,49 @@ pub const Calendar = struct {
 
     pub fn bindDay(self: *Calendar, sig: *Signal(u8)) error{TooManySubscribers}!void {
         try bindOptional(u8, &self.day_sig, &self.control, sig, .visual);
-        self.selected_day = sig.get();
+        self.selected_day = fieldDay(sig.get());
     }
 
     pub fn unbindDay(self: *Calendar) void {
-        unbindOptional(u8, &self.day_sig, &self.selected_day, &self.control);
+        if (self.day_sig) |sg| self.selected_day = fieldDay(sg.get());
+        unbindOptional(u8, &self.day_sig, null, &self.control);
+    }
+
+    /// A day as the signal / C ABI states it (0 = none) to the stored form.
+    fn fieldDay(d: u8) ?u5 {
+        return if (d == 0) null else @intCast(@min(d, 31));
     }
 
     /// Current effective selected day (reads through signal if bound), clamped to the month's length so
     /// a day signal written past it (250, say) never reaches the grid, the keys or the semantic value.
     /// 0 = no selection.
     pub fn currentDay(self: *const Calendar) u8 {
-        const raw = if (self.day_sig) |s| s.get() else self.selected_day;
-        return @min(raw, daysInMonth(self.year, self.month));
+        return @min(self.rawDay(), daysIn(self.year, self.month));
     }
 
     /// The stored day, unclamped (the bound signal's when bound): what month navigation compares to the
     /// new month's length so it can write the clamped day back.
     pub fn rawDay(self: *const Calendar) u8 {
-        return if (self.day_sig) |s| s.get() else self.selected_day;
+        return if (self.day_sig) |s| s.get() else self.selected_day orelse 0;
+    }
+
+    /// Show `year`/`month`, keeping the selected day inside it: a day past the new month's length is
+    /// clamped and written back (to a bound signal too), so the app never sees a day the month lacks. A
+    /// year or month outside the grid's range is ignored. Remeasures: the weekday offset moved.
+    pub fn showMonth(self: *Calendar, year: u16, month: Month) void {
+        if (year < 1 or year > 9999) return;
+        self.year = year;
+        self.month = month;
+        const max = daysIn(year, month);
+        if (self.rawDay() > max) self.setDay(max); // raw, not the read-clamped day: write it back
+        self.control.invalidate(.measure);
     }
 
     /// Set the selected day. Clamps to valid range [0, daysInMonth]. Fires signal if bound.
     pub fn setDay(self: *Calendar, d: u8) void {
-        const max = daysInMonth(self.year, self.month);
+        const max = daysIn(self.year, self.month);
         const clamped: u8 = if (d == 0) 0 else @min(d, max);
-        self.selected_day = clamped;
+        self.selected_day = fieldDay(clamped);
         if (self.day_sig) |s| s.set(clamped);
         self.control.invalidate(.visual);
     }
@@ -185,8 +217,8 @@ pub const Calendar = struct {
         _ = render.drawText(s, r.x, r.y, end_x, header, border);
         if (r.h < 2) return;
 
-        const first_dow = weekdayOf1st(self.year, self.month);
-        const days = daysInMonth(self.year, self.month);
+        const first_dow = weekdayOfFirst(self.year, self.month);
+        const days = daysIn(self.year, self.month);
         const sel = self.currentDay();
 
         var day: u8 = 1;
@@ -198,12 +230,12 @@ pub const Calendar = struct {
             // Each column occupies 2 chars at offset col*3 (col 0..5: 3-wide with trailing space;
             // col 6: 2-wide, no trailing space needed because it's the last column).
             while (col < 7 and day <= days) {
-                const cell_x: u16 = r.x +| (@as(u16, col) * 3);
-                if (cell_x + 2 > end_x) break; // not enough room
+                const cell_x: u16 = r.x +| (@as(u16, col) *| 3);
+                if (cell_x +| 2 > end_x) break; // not enough room
                 var buf: [2]u8 = undefined;
                 const day_str = std.mem.print(&buf, "{d:>2}", .{day}) catch "??";
                 const color: Color = if (sel != 0 and day == sel) accent else base;
-                _ = render.drawText(s, cell_x, r.y +| grid_row, cell_x + 2, day_str, color);
+                _ = render.drawText(s, cell_x, r.y +| grid_row, cell_x +| 2, day_str, color);
                 col += 1;
                 day += 1;
             }
@@ -250,8 +282,8 @@ pub const Calendar = struct {
         const base_rgba = painter.resolveColor(base, false);
         const accent_rgba = painter.resolveColor(theme.color(.accent), true);
         const sel_text = painter.resolveColor(theme.color(.bg), false);
-        const first_dow = weekdayOf1st(self.year, self.month);
-        const days = daysInMonth(self.year, self.month);
+        const first_dow = weekdayOfFirst(self.year, self.month);
+        const days = daysIn(self.year, self.month);
         const sel = self.currentDay();
 
         var day: u8 = 1;
@@ -296,7 +328,7 @@ pub const Calendar = struct {
     fn onKeystroke(c: *Control, ks: Keystroke) bool {
         const self: *Calendar = @fieldParentPtr("control", c);
         const cur = self.currentDay();
-        const max = daysInMonth(self.year, self.month);
+        const max = daysIn(self.year, self.month);
         // No selection (day 0): any arrow selects the first day, the grid's first cell. Kept so the arrow is
         // not a dead key, and not declined, since the grid has days to walk.
         if (cur == 0) {
@@ -373,8 +405,8 @@ test "Calendar: isLeap" {
 test "Calendar: init defaults" {
     const cal = try Calendar.init(2025, 6);
     try testing.expectEqual(@as(u16, 2025), cal.year);
-    try testing.expectEqual(@as(u8, 6), cal.month);
-    try testing.expectEqual(@as(u8, 1), cal.selected_day);
+    try testing.expectEqual(Month.jun, cal.month);
+    try testing.expectEqual(@as(?u5, 1), cal.selected_day);
     try testing.expectEqual(core.Role.group, cal.control.role);
     try testing.expect(cal.control.on_keystroke != null);
     try testing.expect(cal.control.vtable.widget == null);
@@ -455,12 +487,12 @@ test "Calendar: semanticValue publishes the current day, and setDay/signal-set i
     // Direct vtable call — no measure/arrange/render anywhere in this test — the change-notification
     // requirement: the property reads through to the CURRENT value, not a copy synced at render.
     try testing.expectEqual(
-        core.SemanticValue{ .date = .{ .year = 2025, .month = 6, .day = 3 } },
+        core.SemanticValue{ .date = .{ .year = 2025, .month = .jun, .day = 3 } },
         cal.control.vtable.semanticValue.?(&cal.control),
     );
     cal.setDay(17);
     try testing.expectEqual(
-        core.SemanticValue{ .date = .{ .year = 2025, .month = 6, .day = 17 } },
+        core.SemanticValue{ .date = .{ .year = 2025, .month = .jun, .day = 17 } },
         cal.control.vtable.semanticValue.?(&cal.control),
     );
 
@@ -470,7 +502,7 @@ test "Calendar: semanticValue publishes the current day, and setDay/signal-set i
     try bound.bindDay(&sig);
     sig.set(9);
     try testing.expectEqual(
-        core.SemanticValue{ .date = .{ .year = 2025, .month = 6, .day = 9 } },
+        core.SemanticValue{ .date = .{ .year = 2025, .month = .jun, .day = 9 } },
         bound.control.vtable.semanticValue.?(&bound.control),
     );
 

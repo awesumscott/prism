@@ -2718,7 +2718,7 @@ fn paintOwnerDraw(hwnd: HWND, hdc: HDC, control: *prism.Control) void {
 
     // An Image with a bound pixel source shows the SOURCE (integer scale, centred: the same picture the pixel paint draws),
     // not the cell render's alt-text box. The letterbox is the window colour (COLORREF 0x00BBGGRR -> DIB 0x00RRGGBB).
-    if (prism.Image.fromControl(control)) |img| if (img.src_w != 0) {
+    if (prism.Image.fromControl(control)) |img| if (img.hasSource()) {
         const npix_src = @as(usize, w_px) * @as(usize, h_px);
         const buf = alloc.alloc(u32, npix_src) catch return;
         defer alloc.free(buf);

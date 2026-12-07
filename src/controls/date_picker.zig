@@ -8,11 +8,15 @@
 //! `init(year, month, day)` is `error.InvalidDate` unless the date exists (proleptic Gregorian, year 1..9999,
 //! day 0 (no selection) or 1..days in the month).
 //!
-//! Navigation: Left/Right/Up/Down keys delegate to the embedded Calendar. `[` / `]` advance
-//! month −1 / +1, rolling the year. The selected day is clamped to the new month's length.
+//! Navigation: Left/Right/Up/Down keys delegate to the embedded Calendar. `[` / `]` call
+//! `advanceMonth(.prev / .next)`, rolling the year (it stops at January of year 1 and December of year
+//! 9999). The selected day is clamped to the new month's length and written back to a bound signal. The
+//! month is std's `Month` (`getMonth`, `Calendar.month`, `SemanticValue.date.month`).
 //!
 //! **Semantic face**: `role = .field`, focusable.
 //! **Composite layout**: one native-control-high header field + the Calendar's CAL_ROWS lines below it. Width = the Calendar's.
+//! Measure stores the header's height (`_header_h`); arrange puts the Calendar below it and the native paint
+//! draws the field at exactly that height, whatever font the painter holds.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
@@ -34,6 +38,7 @@ const CAL_ROWS = @import("calendar.zig").CAL_ROWS;
 const daysInMonth = @import("calendar.zig").daysInMonth;
 const validMonth = @import("calendar.zig").validMonth;
 const DateError = @import("calendar.zig").DateError;
+const Month = @import("calendar.zig").Month;
 
 /// Total height: 1 header row + calendar rows.
 pub const DATE_PICKER_H: u16 = 1 + CAL_ROWS;
@@ -95,25 +100,24 @@ pub const DatePicker = struct {
     pub fn getYear(self: *const DatePicker) u16 {
         return self.calendar.year;
     }
-    pub fn getMonth(self: *const DatePicker) u8 {
+    pub fn getMonth(self: *const DatePicker) Month {
         return self.calendar.month;
     }
     pub fn getDay(self: *const DatePicker) u8 {
         return self.calendar.currentDay();
     }
 
-    /// Navigate to a different month (+1 or -1). Rolls the year. Clamps day to new month length.
-    pub fn advanceMonth(self: *DatePicker, delta: i8) void {
-        // Months since year 0, in i32 (a year near the u16 limit must not overflow the sum).
-        const total: i32 = @as(i32, self.calendar.year) * 12 + (@as(i32, self.calendar.month) - 1) + delta;
-        const y: i32 = @divFloor(total, 12);
-        const m: i32 = @mod(total, 12) + 1;
+    /// Navigate one month. Rolls the year and clamps the selected day to the new month's length (written
+    /// back, to a bound day signal too). Stays put at the ends of the grid (January of year 1, December of
+    /// year 9999).
+    pub fn advanceMonth(self: *DatePicker, dir: enum { prev, next }) void {
+        // Months since year 0 as a count, in i32 (a year near the u16 limit must not overflow the sum).
+        const delta: i32 = if (dir == .next) 1 else -1;
+        const total: i32 = @as(i32, self.calendar.year) * 12 + (@as(i32, @backingInt(self.calendar.month)) - 1) + delta;
+        const y = @divFloor(total, 12);
         if (y < 1 or y > 9999) return;
-        self.calendar.year = @intCast(y);
-        self.calendar.month = @intCast(m);
-        // Clamp day to new month's length
-        const max = daysInMonth(self.calendar.year, self.calendar.month);
-        if (self.calendar.rawDay() > max) self.calendar.setDay(max); // raw, not the read-clamped day: write it back
+        const m: Month = @fromBackingInt(@intCast(@mod(total, 12) + 1));
+        self.calendar.showMonth(@intCast(y), m);
         self.control.invalidate(.measure);
     }
 
@@ -161,12 +165,12 @@ pub const DatePicker = struct {
         var buf: [10]u8 = undefined;
         const date_str = std.mem.print(&buf, "{d:0>4}-{d:0>2}-{d:0>2}", .{
             self.calendar.year,
-            self.calendar.month,
+            @backingInt(self.calendar.month),
             self.calendar.currentDay(),
         }) catch "????-??-??";
         _ = render.drawText(s, r.x, r.y, end_x, date_str, hdr_col);
         // Month nav arrows at the right end of the header if there's room
-        if (end_x >= r.x + 14) {
+        if (end_x >= r.x +| 14) {
             _ = render.drawText(s, end_x - 4, r.y, end_x, " < >", border);
         }
 
@@ -195,7 +199,7 @@ pub const DatePicker = struct {
         const r = pc.r;
 
         const lh = @as(u32, painter.ps.metrics.line_height);
-        const field_h = @min(lh +| 2 *| (@as(u32, m.bevel_width) +| @as(u32, m.control_pad)), r.h); // = nativeControlH
+        const field_h = @min(@as(u32, self._header_h), r.h); // measure's nativeControlH, the height arrange gave the calendar
         const field = PixelRect{ .x = r.x, .y = r.y, .w = r.w, .h = field_h };
 
         // 1) Sunken recessed field.
@@ -223,7 +227,7 @@ pub const DatePicker = struct {
         const txt_rgba = painter.resolveColor(txt_col, false);
         var buf: [10]u8 = undefined;
         const date_str = std.mem.print(&buf, "{d:0>4}-{d:0>2}-{d:0>2}", .{
-            self.calendar.year, self.calendar.month, self.calendar.currentDay(),
+            self.calendar.year, @backingInt(self.calendar.month), self.calendar.currentDay(),
         }) catch "????-??-??";
         painter.drawText(r.x +| pad, r.y +| pad, date_str, txt_rgba, bg_rgba);
     }
@@ -234,11 +238,11 @@ pub const DatePicker = struct {
         switch (ks) {
             .text => |cp| switch (cp) {
                 '[', ',' => {
-                    self.advanceMonth(-1);
+                    self.advanceMonth(.prev);
                     return true;
                 },
                 ']', '.' => {
-                    self.advanceMonth(1);
+                    self.advanceMonth(.next);
                     return true;
                 },
                 else => return false,
@@ -272,7 +276,7 @@ const testing = std.testing;
 test "DatePicker: init sets year/month/day" {
     const dp = try DatePicker.init(2025, 6, 15);
     try testing.expectEqual(@as(u16, 2025), dp.getYear());
-    try testing.expectEqual(@as(u8, 6), dp.getMonth());
+    try testing.expectEqual(Month.jun, dp.getMonth());
     try testing.expectEqual(@as(u8, 15), dp.getDay());
     try testing.expectEqual(core.Role.field, dp.control.role);
     try testing.expect(dp.control.on_keystroke != null);
@@ -295,43 +299,43 @@ test "DatePicker: measure returns zero for zero avail" {
 
 test "DatePicker: advanceMonth increments month, rolls year" {
     var dp = try DatePicker.init(2025, 12, 15);
-    dp.advanceMonth(1); // December → January next year
+    dp.advanceMonth(.next); // December → January next year
     try testing.expectEqual(@as(u16, 2026), dp.getYear());
-    try testing.expectEqual(@as(u8, 1), dp.getMonth());
+    try testing.expectEqual(Month.jan, dp.getMonth());
     try testing.expectEqual(@as(u8, 15), dp.getDay()); // day unchanged (Jan has 31 days)
 
-    dp.advanceMonth(-1); // back to December 2025
+    dp.advanceMonth(.prev); // back to December 2025
     try testing.expectEqual(@as(u16, 2025), dp.getYear());
-    try testing.expectEqual(@as(u8, 12), dp.getMonth());
+    try testing.expectEqual(Month.dec, dp.getMonth());
 }
 
 test "DatePicker: advanceMonth clamps day to new month length" {
     var dp = try DatePicker.init(2025, 1, 31);
-    dp.advanceMonth(1); // January (31) → February (28 in 2025)
-    try testing.expectEqual(@as(u8, 2), dp.getMonth());
+    dp.advanceMonth(.next); // January (31) → February (28 in 2025)
+    try testing.expectEqual(Month.feb, dp.getMonth());
     try testing.expectEqual(@as(u8, 28), dp.getDay()); // clamped
 }
 
 test "DatePicker: Jan 31 -> Feb -> Mar stays 28, and a bound day signal is written back" {
     var dp = try DatePicker.init(2025, 1, 31);
-    dp.advanceMonth(1);
-    dp.advanceMonth(1);
-    try testing.expectEqual(@as(u8, 3), dp.getMonth());
+    dp.advanceMonth(.next);
+    dp.advanceMonth(.next);
+    try testing.expectEqual(Month.mar, dp.getMonth());
     try testing.expectEqual(@as(u8, 28), dp.getDay()); // not 31 again
 
     var sig = Signal(u8).init(31);
     var dp2 = try DatePicker.init(2025, 1, 1);
     try dp2.calendar.bindDay(&sig);
-    dp2.advanceMonth(1);
+    dp2.advanceMonth(.next);
     try testing.expectEqual(@as(u8, 28), sig.get()); // the app's signal sees a real date
 }
 
 test "DatePicker: bracket keys navigate months; arrow keys delegate to calendar" {
     var dp = try DatePicker.init(2025, 6, 10);
     try testing.expect(dp.control.keystroke(Keystroke.char(']'))); // next month
-    try testing.expectEqual(@as(u8, 7), dp.getMonth());
+    try testing.expectEqual(Month.jul, dp.getMonth());
     try testing.expect(dp.control.keystroke(Keystroke.char('['))); // prev month
-    try testing.expectEqual(@as(u8, 6), dp.getMonth());
+    try testing.expectEqual(Month.jun, dp.getMonth());
     // Arrow key (Right) delegated to calendar
     const old_day = dp.getDay();
     try testing.expect(dp.control.keystroke(Keystroke.key(.arrow_right))); // Right → next day
@@ -393,12 +397,12 @@ test "DatePicker: its OWN node carries the typed date, live, over the wire" {
     var rd = semantic.SemWireReader.init(buf[0..n]);
     const first = rd.next().?; // the pre-order stream opens with the picker itself, before its Calendar
     try testing.expectEqual(core.Role.field, first.role);
-    try testing.expectEqual(core.SemanticValue{ .date = .{ .year = 2026, .month = 9, .day = 11 } }, first.typed);
+    try testing.expectEqual(core.SemanticValue{ .date = .{ .year = 2026, .month = .sep, .day = 11 } }, first.typed);
     // Live: a month step moves the picker's own property with no render pass in between.
-    dp.advanceMonth(1);
+    dp.advanceMonth(.next);
     var wire2 = semantic.SemanticWire{};
     semantic.semanticView(&dp.control, .{ .host_focused = true, .overlay = null }, &wire2);
-    try testing.expectEqual(core.SemanticValue{ .date = .{ .year = 2026, .month = 10, .day = 11 } }, wire2.events[0].typed);
+    try testing.expectEqual(core.SemanticValue{ .date = .{ .year = 2026, .month = .oct, .day = 11 } }, wire2.events[0].typed);
 }
 
 // ── native pixel paint — the sunken date field + drop affordance (rendering Projection 2) ───────────
@@ -496,17 +500,17 @@ test "DatePicker: init refuses an impossible date" {
 
 test "DatePicker: advanceMonth across both year limits holds still, and a large step does not overflow" {
     var lo = try DatePicker.init(1, 1, 1);
-    lo.advanceMonth(-1);
+    lo.advanceMonth(.prev);
     try testing.expectEqual(@as(u16, 1), lo.getYear());
-    try testing.expectEqual(@as(u8, 1), lo.getMonth());
+    try testing.expectEqual(Month.jan, lo.getMonth());
     var hi = try DatePicker.init(9999, 12, 31);
-    hi.advanceMonth(1);
+    hi.advanceMonth(.next);
     try testing.expectEqual(@as(u16, 9999), hi.getYear());
-    try testing.expectEqual(@as(u8, 12), hi.getMonth());
+    try testing.expectEqual(Month.dec, hi.getMonth());
     var dp = try DatePicker.init(2026, 1, 31);
-    dp.advanceMonth(127); // 127 months on: 2036-08
+    for (0..127) |_| dp.advanceMonth(.next); // 127 months on: 2036-08
     try testing.expectEqual(@as(u16, 2036), dp.getYear());
-    try testing.expectEqual(@as(u8, 8), dp.getMonth());
+    try testing.expectEqual(Month.aug, dp.getMonth());
 }
 
 test "DatePicker native: the calendar starts below a native-control-high header (01M970B8H)" {
@@ -533,4 +537,46 @@ test "DatePicker native: the calendar starts below a native-control-high header 
     try testing.expectEqual(DATE_PICKER_H, cd.h);
     dp.control.arrange(.{ .x = 0, .y = 0, .w = cd.w, .h = cd.h });
     try testing.expectEqual(@as(u16, 1), dp.calendar.control.rect.y);
+}
+
+test "DatePicker: prev from January rolls into the previous year's December; Jan 31 of a leap year goes to Feb 29" {
+    var dp = try DatePicker.init(2024, 1, 31);
+    dp.advanceMonth(.next);
+    try testing.expectEqual(Month.feb, dp.getMonth());
+    try testing.expectEqual(@as(u8, 29), dp.getDay()); // 2024 is a leap year
+    dp.advanceMonth(.prev);
+    dp.advanceMonth(.prev);
+    try testing.expectEqual(@as(u16, 2023), dp.getYear());
+    try testing.expectEqual(Month.dec, dp.getMonth());
+    try testing.expectEqual(@as(u8, 29), dp.getDay()); // 29 still fits December
+}
+
+test "DatePicker: the header is painted from the stored height, not the painter's font (F12)" {
+    var dp = try DatePicker.init(2026, 7, 1);
+    const pm = core.PixelMetrics{};
+    const ctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
+    const d = dp.control.measure(.{ .w = 300, .h = 300 }, ctx);
+    dp.control.arrange(.{ .x = 0, .y = 0, .w = d.w, .h = d.h });
+    // A host whose painter font is taller than the font the picker was measured in: the layout (calendar
+    // placement) used `_header_h`, so the field's sunken frame must end exactly there.
+    dp._header_h = 40;
+    dp.control.native_paint = true;
+    var ps = try pixel_surface.PixelSurface.init(testing.allocator, d.w, d.h);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = d.w, .h = d.h });
+    const theme = core.Theme{
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .blue,
+        .bevel_light = .cyan,
+        .bevel_dark = .red,
+        .pixel = .{},
+    };
+    dp.control.paint(&painter, dp.control.rect, &theme);
+    const lit = pixel_surface.default_palette[pixel_surface.paletteIndex(.cyan, false)];
+    // The sunken frame's lit bottom edge sits on the last row of the stored header height.
+    try testing.expectEqual(lit, ps.get(d.w / 2, 39));
 }

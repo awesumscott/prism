@@ -37,10 +37,17 @@ pub const Image = struct {
     alt: []const u8 = "",
     /// Per-instance foreground override for the interior marker. `.default` ⇒ theme fg.
     fg: Color = .default,
-    /// Borrowed pixel source (`0x00RRGGBB`, row-major, `src_w * src_h` words); empty ⇒ the placeholder.
-    src_pixels: []const u32 = &.{},
-    src_w: u16 = 0,
-    src_h: u16 = 0,
+    /// Borrowed pixel source; null ⇒ the placeholder. Set only by `bindPixels`/`bindPixelSlice` (which
+    /// check the extent against the buffer) and cleared by `clearPixels`; read it with `hasSource`.
+    src: ?Source = null,
+
+    /// A borrowed `0x00RRGGBB` buffer, row-major, exactly `w * h` words (both non-zero).
+    pub const Source = struct { pixels: []const u32, w: u16, h: u16 };
+
+    /// Whether a pixel source is bound (the placeholder is shown otherwise).
+    pub fn hasSource(self: *const Image) bool {
+        return self.src != null;
+    }
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -74,9 +81,7 @@ pub const Image = struct {
     /// the same buffer is the caller's `control.invalidate(.visual)`.
     pub fn bindPixels(self: *Image, comptime w: u16, comptime h: u16, buf: *const [@as(usize, w) * h]u32) void {
         if (w == 0 or h == 0) @compileError("Image.bindPixels: zero extent");
-        self.src_pixels = buf;
-        self.src_w = w;
-        self.src_h = h;
+        self.src = .{ .pixels = buf, .w = w, .h = h };
         self.control.invalidate(.measure);
     }
 
@@ -85,9 +90,7 @@ pub const Image = struct {
         if (w == 0 or h == 0) return error.BadGeometry;
         const n = @as(usize, w) * h;
         if (buf.len < n) return error.BadGeometry;
-        self.src_pixels = buf[0..n];
-        self.src_w = w;
-        self.src_h = h;
+        self.src = .{ .pixels = buf[0..n], .w = w, .h = h };
         self.control.invalidate(.measure);
     }
 
@@ -100,7 +103,8 @@ pub const Image = struct {
     /// For a program that sets `on_pointer_event` on its instance to make the image an emulated device's
     /// screen (a mouse, a light pen, a touch panel).
     pub fn sourcePoint(self: *const Image, x: i32, y: i32) ?Point {
-        if (self.src_w == 0 or x < 0 or y < 0) return null;
+        const src = self.src orelse return null;
+        if (x < 0 or y < 0) return null;
         const r = self.control.rect;
         const f = self.fit(r.w, r.h) orelse return null;
         const ux: u32 = @intCast(x);
@@ -108,7 +112,7 @@ pub const Image = struct {
         if (ux < f.ox or uy < f.oy or ux >= r.w or uy >= r.h) return null;
         const px = (ux - f.ox) / f.scale;
         const py = (uy - f.oy) / f.scale;
-        if (px >= self.src_w or py >= self.src_h) return null;
+        if (px >= src.w or py >= src.h) return null;
         return .{ .x = @intCast(px), .y = @intCast(py) };
     }
 
@@ -119,9 +123,9 @@ pub const Image = struct {
     pub const Fit = struct { scale: u32, ox: u32, oy: u32 };
 
     pub fn fit(self: *const Image, w: u32, h: u32) ?Fit {
-        if (self.src_w == 0 or self.src_h == 0) return null;
-        const sw: u32 = self.src_w;
-        const sh: u32 = self.src_h;
+        const src = self.src orelse return null;
+        const sw: u32 = src.w;
+        const sh: u32 = src.h;
         const scale = @max(1, @min(w / sw, h / sh));
         return .{
             .scale = scale,
@@ -145,13 +149,14 @@ pub const Image = struct {
         const f = self.fit(w, h) orelse return false;
         if (out.len < @as(usize, w) * h) return false;
         @memset(out[0 .. @as(usize, w) * h], bg);
-        const sw: u32 = self.src_w;
-        const sh: u32 = self.src_h;
-        const x1 = @min(w, f.ox + sw * f.scale);
-        const y1 = @min(h, f.oy + sh * f.scale);
+        const src = self.src.?; // `fit` returned non-null
+        const sw: u32 = src.w;
+        const sh: u32 = src.h;
+        const x1 = @min(w, f.ox +| sw *| f.scale);
+        const y1 = @min(h, f.oy +| sh *| f.scale);
         var y = f.oy;
         while (y < y1) : (y += 1) {
-            const src_row = self.src_pixels[((y - f.oy) / f.scale) * sw ..][0..sw];
+            const src_row = src.pixels[((y - f.oy) / f.scale) * sw ..][0..sw];
             const drow = out[@as(usize, y) * w ..][0..w];
             var x = f.ox;
             while (x < x1) : (x += 1) drow[x] = src_row[(x - f.ox) / f.scale];
@@ -161,18 +166,16 @@ pub const Image = struct {
 
     /// Drop the pixel source; the control returns to the placeholder. Invalidates `.measure`.
     pub fn clearPixels(self: *Image) void {
-        self.src_pixels = &.{};
-        self.src_w = 0;
-        self.src_h = 0;
+        self.src = null;
         self.control.invalidate(.measure);
     }
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *Image = @fieldParentPtr("control", c);
-        if (ctx.pixel != null and self.src_w != 0) {
+        if (ctx.pixel != null and self.src != null) {
             // A pixel source: its own extent unless the app named one, clamped to what is offered.
-            const pw: u16 = if (self.desired_w > 0) self.desired_w else self.src_w;
-            const ph: u16 = if (self.desired_h > 0) self.desired_h else self.src_h;
+            const pw: u16 = if (self.desired_w > 0) self.desired_w else self.src.?.w;
+            const ph: u16 = if (self.desired_h > 0) self.desired_h else self.src.?.h;
             return .{ .w = @min(pw, avail.w), .h = @min(ph, avail.h) };
         }
         const w: u16 = if (self.desired_w > 0) @min(self.desired_w, avail.w) else avail.w;
@@ -207,33 +210,33 @@ pub const Image = struct {
         const x_end = r.x +| r.w;
 
         // Top border
-        _ = render.drawText(s, x0, y0, x0 + 1, tl, border_col);
-        var bx = x0 + 1;
+        _ = render.drawText(s, x0, y0, x0 +| 1, tl, border_col);
+        var bx = x0 +| 1;
         while (bx < x1) : (bx += 1) {
-            _ = render.drawText(s, bx, y0, bx + 1, hz, border_col);
+            _ = render.drawText(s, bx, y0, bx +| 1, hz, border_col);
         }
-        if (r.w >= 2) _ = render.drawText(s, x1, y0, x1 + 1, tr, border_col);
+        if (r.w >= 2) _ = render.drawText(s, x1, y0, x1 +| 1, tr, border_col);
 
         // Bottom border (only if height >= 2)
         if (r.h >= 2) {
-            _ = render.drawText(s, x0, y1, x0 + 1, bl, border_col);
-            bx = x0 + 1;
+            _ = render.drawText(s, x0, y1, x0 +| 1, bl, border_col);
+            bx = x0 +| 1;
             while (bx < x1) : (bx += 1) {
-                _ = render.drawText(s, bx, y1, bx + 1, hz, border_col);
+                _ = render.drawText(s, bx, y1, bx +| 1, hz, border_col);
             }
-            if (r.w >= 2) _ = render.drawText(s, x1, y1, x1 + 1, br, border_col);
+            if (r.w >= 2) _ = render.drawText(s, x1, y1, x1 +| 1, br, border_col);
         }
 
         // Side verticals (rows between top and bottom border)
-        var by = y0 + 1;
+        var by = y0 +| 1;
         while (by < y1) : (by += 1) {
-            _ = render.drawText(s, x0, by, x0 + 1, vt, border_col);
-            if (r.w >= 2) _ = render.drawText(s, x1, by, x1 + 1, vt, border_col);
+            _ = render.drawText(s, x0, by, x0 +| 1, vt, border_col);
+            if (r.w >= 2) _ = render.drawText(s, x1, by, x1 +| 1, vt, border_col);
         }
 
         // ── Draw interior marker + alt text (centered on the middle row) ─────────────────────────
         if (r.h >= 3 and r.w >= 3) {
-            const mid_y: u16 = y0 + r.h / 2;
+            const mid_y: u16 = y0 +| r.h / 2;
             // Compose: [marker_glyph] [alt text] (space-separated if alt is non-empty)
             const marker: []const u8 = if (tier == .ascii7) "[?]" else "\xe2\x96\xa6"; // ▦
             // Measure and center within the inner area [x0+1 .. x1).
@@ -241,7 +244,7 @@ pub const Image = struct {
             if (inner_w == 0) return;
 
             // Draw marker at the inner left; if there's room, draw alt text beside it.
-            const inner_x0 = x0 + 1;
+            const inner_x0 = x0 +| 1;
             const inner_x_end = x_end -| 1;
             if (self.alt.len == 0) {
                 // Just the marker, centered.
@@ -277,8 +280,9 @@ pub const Image = struct {
         // A pixel source replaces the placeholder: the largest integer scale that fits (at least 1,
         // clipped when the rect is smaller than the source), centred.
         if (self.fit(r.w, r.h)) |f| {
-            const sw: u32 = self.src_w;
-            const sh: u32 = self.src_h;
+            const src = self.src.?; // `fit` returned non-null
+            const sw: u32 = src.w;
+            const sh: u32 = src.h;
             const scale = f.scale;
             const dw = sw * scale;
             const dh = sh * scale;
@@ -288,7 +292,7 @@ pub const Image = struct {
                 .w = @min(dw, r.w),
                 .h = @min(dh, r.h),
             };
-            painter.blitScaled(dst, self.src_pixels, sw, sh, scale);
+            painter.blitScaled(dst, src.pixels, sw, sh, scale);
             return;
         }
 
@@ -630,13 +634,13 @@ test "Image pixels: bindPixelSlice rejects a short buffer and keeps the previous
     var img = Image.init("");
     try img.bindPixelSlice(2, 2, &other);
     try testing.expectError(error.BadGeometry, img.bindPixelSlice(4, 4, buf[0..15]));
-    try testing.expectEqual(@as(u16, 2), img.src_w);
-    try testing.expectEqual(@as(u32, 0x00FFFFFF), img.src_pixels[0]);
+    try testing.expectEqual(@as(u16, 2), img.src.?.w);
+    try testing.expectEqual(@as(u32, 0x00FFFFFF), img.src.?.pixels[0]);
     try testing.expectError(error.BadGeometry, img.bindPixelSlice(0, 4, buf[0..16]));
     try img.bindPixelSlice(4, 4, buf[0..16]);
-    try testing.expectEqual(@as(u16, 4), img.src_w);
+    try testing.expectEqual(@as(u16, 4), img.src.?.w);
     img.clearPixels();
-    try testing.expectEqual(@as(u16, 0), img.src_w);
+    try testing.expect(!img.hasSource());
 }
 
 test "Image pixels: a new frame in the bound buffer shows only after invalidate(.visual)" {

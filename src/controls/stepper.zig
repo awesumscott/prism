@@ -658,8 +658,6 @@ test "Stepper native paint: the current step is a ring (centre not filled), done
     const accent = rgbaOf(.yellow, true);
     const bg = rgbaOf(.black, true);
     const marker: u32 = 8; // the 8x8 test font's line height
-    const pad: u32 = 4; // default PixelMetrics bevel + control_pad
-    _ = pad;
     const pm = core.PixelMetrics{};
     const inset: u32 = @as(u32, pm.bevel_width) + pm.control_pad;
     const pitch = (200 - 2 * inset - marker) / 2;
@@ -673,6 +671,8 @@ test "Stepper native paint: the current step is a ring (centre not filled), done
     const last_x = inset + 2 * pitch;
     try testing.expect(last_x + marker <= 200 - inset);
     try testing.expectEqual(@as(u32, 200 - inset), last_x + marker);
+    // ... and it is really painted there: its outline (border token) reaches its last column.
+    try testing.expectEqual(rgbaOf(.blue, false), ps.get(last_x + marker - 1, cy));
 }
 
 test "Stepper: setStepCount normalises to >= 1, clamps current and fires on_change once" {

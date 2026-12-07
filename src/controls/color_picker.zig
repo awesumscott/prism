@@ -9,6 +9,10 @@
 //! (rendered in their own color as the swatch). Arrow keys (Left/Right) move the selection. Enter
 //! does NOT consume (the parent acts on the selection).
 //!
+//! The selection is a palette index (`index`, written only by `setIndex`); `selected()` derives the colour.
+//! Every route (arrows, Home/End, `setSelected`) goes through it, so each real change invalidates and fires
+//! `on_change` once. `setSelected` with a colour the palette lacks (`.default`) does nothing.
+//!
 //! Design call: only the 8 named non-default colors are shown (`black`…`white`). `Color.default` is
 //! not a selectable swatch — the picker is for explicit color choice. The palette could grow; the
 //! layout is factored for that (SWATCH_COUNT drives the width).
