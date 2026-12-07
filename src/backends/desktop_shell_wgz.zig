@@ -37,7 +37,7 @@ const is_linux = builtin.os.tag == .linux and !builtin.abi.isAndroid();
 const plat = if (is_windows) wgz.win32 else if (is_linux) wgz.linux else struct {};
 
 const HostPtr = if (supported) *plat.HostWindow else *anyopaque;
-const ChildPtr = if (supported) *plat.ChildWindow else *anyopaque;
+pub const ChildPtr = if (supported) *plat.ChildWindow else *anyopaque;
 
 /// What the present has done, for a test or a program that wants to know. Written on the session thread only.
 pub const Stats = struct {
@@ -70,6 +70,12 @@ pub const Options = struct {
     height: u32 = 480,
     on_open: ?*const fn (ctx: ?*anyopaque, w: Window) void = null,
     on_open_ctx: ?*anyopaque = null,
+    /// The window thread's two hooks, for what wgz documents as window-thread-only (a test's fake IME): `on_window` runs
+    /// once the child exists, before the shell publishes its windows; `on_window_end` runs when the thread is leaving,
+    /// before the windows are destroyed. The session thread has not started `on_open` by the first, and is done with the
+    /// windows by the second.
+    on_window: ?*const fn (ctx: ?*anyopaque, child: ChildPtr) void = null,
+    on_window_end: ?*const fn (ctx: ?*anyopaque, child: ChildPtr) void = null,
 };
 
 pub const Error = error{
@@ -306,6 +312,7 @@ const Shell = struct {
         self.instance = instance;
         self.host = host;
         self.child = child;
+        if (self.opts.on_window) |f| f(self.opts.on_open_ctx, child);
         self.handoff.up();
         while (!self.handoff.leaveAsked()) {
             if (!host.pump()) break;
@@ -326,6 +333,7 @@ const Shell = struct {
         }
         // The session has unconfigured and released its surface; once `release` is done with the host, the window goes.
         self.handoff.awaitRelease();
+        if (self.opts.on_window_end) |f| f(self.opts.on_open_ctx, child);
     }
 
     fn hostId(self: *Shell) usize {
@@ -460,9 +468,8 @@ const Shell = struct {
         }
         if (self.metrics.refresh_ns != 0) t.poll_ns = self.metrics.refresh_ns;
         const now = prism.Instant.fromMicros(@intCast(@divTrunc(sync.nowNs(), 1000)));
-        const framed = self.app.frame(now);
-        // A focus move committed the composition into its old field: the IME discards what it still holds.
-        if (self.app.session.takeCompositionCancel()) self.child.cancelComposition();
+        // A focus move that committed a composition into its old field has the IME discard what it still holds.
+        const framed = self.app.frameFor(now, child);
         return switch (framed) {
             .quit => {
                 self.loop.requestStop();

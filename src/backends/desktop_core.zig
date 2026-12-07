@@ -306,6 +306,15 @@ pub const DesktopApp = struct {
         _ = self.session.pointerReported(k, x, y, b, buttons, self.mods);
     }
 
+    /// `frame`, then what the host owes after it: a focus move committed a composition into its old field, so the host's IME
+    /// is told to discard what it still holds (`host.cancelComposition()`). The core's null-then-rect text-input toggle
+    /// cancels it on a host whose IME drops its composition when text input goes off; this call is for one that does not.
+    pub fn frameFor(self: *DesktopApp, now: prism.Instant, host: anytype) Frame {
+        const out = self.frame(now);
+        if (self.session.takeCompositionCancel()) host.cancelComposition();
+        return out;
+    }
+
     /// One frame at the shell's monotonic `now`: the session's frame (tick, quit check, gate, paint), then the
     /// present: the damage rect of a painted frame, the whole surface when one is owed (the window
     /// shown again), nothing for an idle one, and while hidden only the app's tick and quit check.
@@ -659,6 +668,45 @@ test "a focus move during a composition turns text input off, then on at the new
     _ = app.frame(Fixture.at(2));
     try testing.expectEqual(@as(usize, 4), rec.n_input);
     try testing.expect(rec.inputs[3] != null);
+}
+
+/// A host whose IME keeps its composition when text input goes off (setTextInput is a record, nothing more): only
+/// `cancelComposition` clears it.
+const StubbornIme = struct {
+    held: bool = false,
+    cancels: u32 = 0,
+    fn cancelComposition(self: *StubbornIme) void {
+        self.held = false;
+        self.cancels += 1;
+    }
+};
+
+test "frameFor: a focus move during a composition tells a host whose IME does not toggle to discard it" {
+    var a = prism.TextInput.init();
+    var b = prism.TextInput.init();
+    var items = [_]*prism.Control{ &a.control, &b.control };
+    var ring = prism.FocusRing.init(&items);
+    var kids = items;
+    var stack = prism.StackPanel.init(&kids);
+    var rec: Rec = .{};
+    var ime: StubbornIme = .{};
+    const app = try DesktopApp.init(testing.allocator, &stack.control, rec.shell(), .{ .session = .{ .ring = &ring } });
+    defer app.deinit();
+    try app.event(.{ .resize = .{ .w = 160, .h = 120, .scale_milli = 1000 } });
+    _ = ring.focus(&a.control);
+    _ = app.frameFor(Fixture.at(0), &ime);
+    try app.event(.{ .preedit = .{ .text = "\xE3\x81\xAB" } });
+    ime.held = true; // the IME's side of the same composition
+    _ = ring.focus(&b.control);
+    _ = app.frameFor(Fixture.at(1), &ime);
+    try testing.expect(!ime.held);
+    try testing.expectEqual(@as(u32, 1), ime.cancels);
+    try testing.expectEqualStrings("\xE3\x81\xAB", a.slice()); // committed into the field it was composed in
+    try testing.expectEqualStrings("", b.slice());
+    // No composition, no cancel.
+    _ = ring.focus(&a.control);
+    _ = app.frameFor(Fixture.at(2), &ime);
+    try testing.expectEqual(@as(u32, 1), ime.cancels);
 }
 
 test "preedit with no text control focused changes nothing and does not set composing" {

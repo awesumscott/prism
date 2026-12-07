@@ -541,7 +541,8 @@ const Win = struct {
     }
 
     const FakeIme = @import("wgz").win32.testing.FakeIme;
-    /// wgz's in-process IME, attached to the child window as it opens (the window thread is idle then).
+    /// wgz's in-process IME. Its `attach` and `detach` are the window thread's (wgz's thread contract), so the shell's
+    /// window-thread hooks make them: attached before the shell publishes the window, detached as the thread leaves.
     var fake_ime: FakeIme = .{};
     /// Whether `n` cancels is what one focus move during a composition costs: a `CPS_CANCEL` from `cancelComposition`, and
     /// another when the window thread sees text input go off between the core's null and the new rect (a pump between the two).
@@ -557,8 +558,15 @@ const Win = struct {
         post(d, w32.WM_SETFOCUS, 0, 0);
     }
 
-    fn opened(w: shell.Window) void {
-        fake_ime.attach(w.child, .{ .result = .sent });
+    const on_window: ?*const fn (?*anyopaque, shell.ChildPtr) void = windowUp;
+    const on_window_end: ?*const fn (?*anyopaque, shell.ChildPtr) void = windowEnd;
+
+    fn windowUp(_: ?*anyopaque, child: shell.ChildPtr) void {
+        fake_ime.attach(child, .{ .result = .sent });
+    }
+
+    fn windowEnd(_: ?*anyopaque, _: shell.ChildPtr) void {
+        fake_ime.detach();
     }
 
     /// Text input is on and the fake holds the window's input context.
@@ -891,7 +899,8 @@ const X11 = struct {
         poke.sync() catch d.fail("SetInputFocus was refused", .{});
     }
 
-    fn opened(_: shell.Window) void {}
+    const on_window: ?*const fn (?*anyopaque, shell.ChildPtr) void = null;
+    const on_window_end: ?*const fn (?*anyopaque, shell.ChildPtr) void = null;
 
     /// The daemon has the window's input context focused and has its caret rectangle: text input is on.
     fn imeReady(_: *Driver) bool {
@@ -1029,7 +1038,6 @@ fn onSessionTick(_: ?*anyopaque, _: prism.Tick) void {
 fn onOpen(_: ?*anyopaque, w: shell.Window) void {
     note();
     driver.win = w;
-    Plat.opened(w);
 }
 
 test "the wgz shell: a window that cannot be made is an error, not a crash" {
@@ -1051,6 +1059,8 @@ test "the wgz shell: input, present by damage, capture equals pixels(), close, o
         .width = 360,
         .height = 240,
         .on_open = onOpen,
+        .on_window = Plat.on_window,
+        .on_window_end = Plat.on_window_end,
     });
     if (driver.failure) |f| {
         std.debug.print("desktop-verify FAILED at step {s}: {s}\n", .{ @tagName(driver.step), f });
