@@ -382,7 +382,7 @@ uint32_t prism_abi_version(void);
                                 -- a key-transparent entry above it no longer returns the keys to the focus
                                 ring (01M28TCAF). A library/header mismatch here fails the prism test build
                                 (cabi_test.zig). */
-#define PRISM_SEM_WIRE_VERSION 2u    /* prism_tree_semantic's in-band stream format version: byte 1 of every
+#define PRISM_SEM_WIRE_VERSION 3u    /* prism_tree_semantic's in-band stream format version: byte 1 of every
                                         stream is (0x80 | PRISM_SEM_WIRE_VERSION); see c-abi.md §10 */
 #define PRISM_EVAL_OUT_CAP 4096u     /* prism_eval_fn's out/out_cap scratch buffer size (Repl.on_eval/on_complete) */
 #define PRISM_MAX_GRID_TRACKS 16u    /* Grid's cols/rows cap (prism.MAX_GRID_TRACKS) -- prism_grid_new rejects more */

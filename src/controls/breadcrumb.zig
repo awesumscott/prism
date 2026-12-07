@@ -59,7 +59,7 @@ pub const Breadcrumb = struct {
     sem_actions: [MAX_SEGMENT_STUBS][1]Action = undefined,
     sem_kids: [MAX_SEGMENT_STUBS]*Control = undefined,
 
-    pub const ActivateError = error{ OutOfRange, Denied };
+    pub const ActivateError = error{ OutOfRange, Denied, Disabled };
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -84,10 +84,11 @@ pub const Breadcrumb = struct {
     fn stubArrange(_: *Control, _: Rect) void {}
     fn stubRender(_: *const Control, _: *Surface) void {}
 
-    /// Navigate to segment `index` if `caps` holds its cap: the segment's handler, then `on_navigate`.
+    /// Navigate to segment `index` if `caps` holds its cap and the breadcrumb is not disabled: the segment's handler, then `on_navigate`.
     pub fn activate(self: *Breadcrumb, index: usize, caps: core.CapSet) ActivateError!void {
         if (index >= self.segments.len) return error.OutOfRange;
         if (!caps.has(self.segments[index].action.cap)) return error.Denied;
+        if (self.control.sem_state.disabled) return error.Disabled; // as `invokeAction`: a disabled control refuses every verb
         self.fire(index);
     }
 
@@ -366,6 +367,18 @@ test "Breadcrumb: activate checks the range and the cap, then navigates" {
     try testing.expectError(error.Denied, bc.activate(1, .{}));
     try testing.expectEqual(@as(usize, 99), nav_last);
     try bc.activate(1, .{ .held = &.{3} });
+    try testing.expectEqual(@as(usize, 1), nav_last);
+}
+
+test "Breadcrumb: activate on a disabled breadcrumb is refused and navigates nothing" {
+    nav_last = 99;
+    var bc = Breadcrumb.init(&.{ .{ .label = "A" }, .{ .label = "B" } });
+    bc.on_navigate = onNav;
+    bc.control.sem_state.disabled = true;
+    try testing.expectError(error.Disabled, bc.activate(1, .{}));
+    try testing.expectEqual(@as(usize, 99), nav_last);
+    bc.control.sem_state.disabled = false;
+    try bc.activate(1, .{});
     try testing.expectEqual(@as(usize, 1), nav_last);
 }
 

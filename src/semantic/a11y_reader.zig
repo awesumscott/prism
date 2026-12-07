@@ -207,6 +207,7 @@ pub const A11yReader = struct {
             }
             if (e.state.focused) out.put(" focused");
             if (e.state.checked) out.put(" checked");
+            if (e.state.expanded) |x| out.put(if (x) " expanded" else " collapsed");
             if (e.state.selected) out.put(" selected");
             if (e.state.disabled) out.put(" disabled");
             core.formatTyped(&out, e.typed, .{ .lead = " value ", .of = " of " });
@@ -594,4 +595,19 @@ test "A11yReader: a TextArea's long value is cut like the wire's and does not st
         if (std.mem.eql(u8, e.name, "After")) saw_after = true;
     }
     try std.testing.expect(saw_after);
+}
+
+test "A11yReader: a disclosure's expanded state is kept in the entry and narrated" {
+    var tb = TextBlock.init("src");
+    tb.control.role = .listitem;
+    tb.control.sem_state.expanded = false;
+    var reader = A11yReader{};
+    semanticView(&tb.control, .{ .host_focused = true, .overlay = null }, &reader);
+    try testing.expectEqual(@as(?bool, false), reader.slice()[0].state.expanded);
+    var buf: [256]u8 = undefined;
+    try testing.expect(std.mem.find(u8, reader.narrate(&buf).text, " collapsed") != null);
+    tb.control.sem_state.expanded = true;
+    var r2 = A11yReader{};
+    semanticView(&tb.control, .{ .host_focused = true, .overlay = null }, &r2);
+    try testing.expect(std.mem.find(u8, r2.narrate(&buf).text, " expanded") != null);
 }

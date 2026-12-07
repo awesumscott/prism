@@ -185,11 +185,12 @@ pub fn semanticView(node: *const Control, view: ViewCtx, sink: anytype) void {
             const state = core.State.of(tree, n.focused and self.key_target and self.view.host_focused);
             // Attenuate ONCE, here: a verb whose cap the viewer does not hold is never handed to any sink.
             var verbs: VerbSet = .empty;
-            for (n.actions) |a| {
+            const acts = n.actionList();
+            for (acts) |a| {
                 if (self.view.caps.has(a.cap)) verbs.insert(a.verb);
             }
             if (comptime wants_node) self.s.at(n);
-            self.s.open(n.role, name, n.id, state, verbs, n.actions.len > 0, value, typed);
+            self.s.open(n.role, name, n.id, state, verbs, acts.len > 0, value, typed);
             return false;
         }
         fn tomb(self: *@This(), n: *const Control) bool {
@@ -340,7 +341,7 @@ pub fn resolveByKey(node: *Control, overlay: ?*const OverlayLayer, caps: CapSet,
 ///     web mirror) now says so instead of claiming the verb ran.
 pub const InvokeError = error{ ActionNotFound, Denied, Disabled, NoHandler };
 pub fn invokeAction(node: *Control, verb: Verb, caps: CapSet) InvokeError!void {
-    for (node.actions) |a| {
+    for (node.actionList()) |a| {
         if (a.verb != verb) continue;
         if (!caps.has(a.cap)) return error.Denied; // holds for a hidden action AND a guessed one
         if (node.sem_state.disabled) return error.Disabled; // the projection shows `disabled`; the invoke path honours it

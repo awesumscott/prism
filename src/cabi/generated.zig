@@ -3337,6 +3337,7 @@ pub export fn prism_breadcrumb_activate(c: ?*cabi.PrismControl, index: u32, caps
     bc.activate(index, capset) catch |e| return switch (e) {
         error.OutOfRange => cabi.PRISM_ERR_ARG,
         error.Denied => cabi.PRISM_ERR_DENIED,
+        error.Disabled => cabi.PRISM_ERR_STATE, // as prism_control_invoke on a disabled control
     };
     return cabi.PRISM_OK;
 }

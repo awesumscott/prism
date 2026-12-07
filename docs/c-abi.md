@@ -880,7 +880,7 @@ walks. A reader written before the version byte existed fails closed as well: it
 first event's `kind`, and the high bit is one no `EventKind` has ever had. Stream-layout changes are
 therefore signaled in the stream, not by `PRISM_ABI_*`, which covers the exported symbols, signatures and
 descriptor structs; the header states `PRISM_SEM_WIRE_VERSION` beside `PRISM_ABI_MAJOR`/`_MINOR`, and the
-prism test build fails if any of the three disagree with the library (`cabi_test.zig`). Version 2 is the
+prism test build fails if any of the three disagree with the library (`cabi_test.zig`). Version 3 puts a disclosure's `expanded` in the state byte (bit 5: the node is a disclosure, bit 6: it is expanded; a byte with bit 6 and not 5, or bit 7, is malformed; TreeView branch rows). Version 2 is the
 `layer` record — exactly `[kind = 4][flags]`, bit 0 `keys`, any other bit malformed — and the forest
 grammar `streamWellFormed` enforces around it.
 

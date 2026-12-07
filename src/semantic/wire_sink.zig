@@ -80,16 +80,19 @@ pub fn verbFromId(id: u8) ?Verb {
     return std.enums.fromInt(Verb, id);
 }
 
-/// Pack the `State` flags into a single wire byte (`expanded` is not carried here: the byte stays the five bool flags; the wire carries a
+/// Pack the `State` flags into a single wire byte (bits 0-4 the five bool flags, bit 5 `expanded` is known, bit 6 its value; the wire carries a
 /// full byte so the layout stays fixed even if a bit is added). `stateFromByte` is the inverse, and refuses
 /// a byte with a bit this layout does not define (no honest producer writes one).
 pub fn stateByte(s: State) u8 {
-    return @as(u8, @intFromBool(s.focused)) | @as(u8, @intFromBool(s.disabled)) << 1 | @as(u8, @intFromBool(s.checked)) << 2 |
+    var b = @as(u8, @intFromBool(s.focused)) | @as(u8, @intFromBool(s.disabled)) << 1 | @as(u8, @intFromBool(s.checked)) << 2 |
         @as(u8, @intFromBool(s.selected)) << 3 | @as(u8, @intFromBool(s.hovered)) << 4;
+    if (s.expanded) |e| b |= 0x20 | @as(u8, @intFromBool(e)) << 6; // bit 5: a disclosure; bit 6: its value
+    return b;
 }
 pub fn stateFromByte(b: u8) ?State {
-    if (b >> 5 != 0) return null;
-    return .{ .focused = b & 1 != 0, .disabled = b & 2 != 0, .checked = b & 4 != 0, .selected = b & 8 != 0, .hovered = b & 16 != 0 };
+    if (b >> 7 != 0) return null;
+    if (b & 0x40 != 0 and b & 0x20 == 0) return null; // a value with no disclosure flag
+    return .{ .focused = b & 1 != 0, .disabled = b & 2 != 0, .checked = b & 4 != 0, .selected = b & 8 != 0, .hovered = b & 16 != 0, .expanded = if (b & 0x20 != 0) b & 0x40 != 0 else null };
 }
 
 /// The structured-wire sink. Buffers typed events (the `open`/`tomb`/`close` calls the projection
@@ -258,9 +261,9 @@ pub const SemanticWire = struct {
     pub const LAYER_KEYS: u8 = 1 << 0;
 
     /// The stream's format version, carried IN the stream (byte 1 = `VERSION_BYTE`). Bump it with ANY
-    /// change to the per-event layout below. 2: the `layer` record (a floating overlay entry follows —
+    /// change to the per-event layout below. 3: the state byte's bits 5-6 (a disclosure's `expanded`, 01M970B90); 2: the `layer` record (a floating overlay entry follows —
     /// 01M28TCAF); 1: the first versioned layout.
-    pub const WIRE_VERSION: u8 = 2;
+    pub const WIRE_VERSION: u8 = 3;
     /// Byte 1 of every stream: the version with the high bit set. The high bit is what makes a reader
     /// FAIL CLOSED across a layout change in both directions: a current reader rejects any version byte
     /// but its own (`Reader.bad_version`), and a reader written before the stream carried a version reads
@@ -940,6 +943,12 @@ test "Reader: a state byte with a bit the layout lacks (0xE0) is a malformed rec
     try testing.expect(rd.next() == null);
     try testing.expect(!streamWellFormed(buf[0..n]));
     try testing.expect(stateFromByte(0xE0) == null);
+    try testing.expect(stateFromByte(0x40) == null); // an expanded value with no disclosure flag
+    for ([_]?bool{ null, false, true }) |x| {
+        const st = State{ .selected = true, .expanded = x };
+        try testing.expectEqual(x, stateFromByte(stateByte(st)).?.expanded);
+    }
+    try testing.expectEqual(@as(u8, 0), stateByte(.{})); // not a disclosure: byte unchanged from version 2
     try testing.expect(stateFromByte(stateByte(.{ .focused = true, .hovered = true })) != null);
 }
 
@@ -1417,4 +1426,17 @@ test "a TextArea's 4 KB value is cut to the wire's length field, flagged, and st
     const n = sink.serialize(&buf);
     try testing.expect((buf[0] & SemanticWire.FLAG_TRUNCATED) != 0);
     try testing.expect(n < 700);
+}
+
+test "SemanticWire: a disclosure's expanded state survives serialize and Reader" {
+    var tb = TextBlock.init("src");
+    tb.control.role = .listitem;
+    tb.control.sem_state.expanded = true;
+    var sink = SemanticWire{};
+    semanticView(&tb.control, .{ .host_focused = true, .overlay = null }, &sink);
+    var buf: [128]u8 = undefined;
+    const n = sink.serialize(&buf);
+    var rd = Reader.init(buf[0..n]);
+    const e = rd.next().?;
+    try testing.expectEqual(@as(?bool, true), e.state.expanded);
 }

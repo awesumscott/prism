@@ -570,6 +570,11 @@ pub const Control = struct {
         /// `null` (default) ⇒ the plain `name` field, unchanged for every other control — most controls'
         /// name is author-set once and never drifts from what it was constructed with.
         semanticName: ?*const fn (*const Control) []const u8 = null,
+        /// The control's actions when they are DERIVED from the control's own state (a closable Tag's close),
+        /// read at the live address on every use, so no stored slice can dangle after a move. Consulted by
+        /// `actionList` only when the `actions` field is empty: a host that installs `actions` itself wins.
+        /// `null` (default) ⇒ the `actions` field alone.
+        derivedActions: ?*const fn (*const Control) []const Action = null,
         /// Owner-draw opt-in for the native (USER32) backend. A COMPOSITE control draws its own cells but
         /// has NO native-widget mapping (`widget == null`): in native mode the backend would otherwise leave
         /// it BLANK. Setting `owner_draw = true` tells the backend to give it a pixel child window painted by
@@ -699,11 +704,18 @@ pub const Control = struct {
     pub fn render(self: *const Control, s: *Surface) void {
         self.vtable.render(self, s);
     }
+    /// The control's actions: the `actions` field if set, else what `vtable.derivedActions` derives (if anything).
+    /// Every reader of a control's actions (the projection, `invokeAction`, `verbHeld`) goes through here.
+    pub fn actionList(self: *const Control) []const Action {
+        if (self.actions.len > 0) return self.actions;
+        if (self.vtable.derivedActions) |f| return f(self);
+        return self.actions;
+    }
     /// May a pointer hook do what `verb` does? A control that offers `verb` in `actions` needs that
     /// action's cap held in `caps`; one that does not offer it has nothing to gate (`invokeAction` would say
     /// `ActionNotFound`), so the hook is public. The check a hook makes before it does what a verb does.
     pub fn verbHeld(self: *const Control, verb: Verb, caps: CapSet) bool {
-        for (self.actions) |a| {
+        for (self.actionList()) |a| {
             if (a.verb == verb) return caps.has(a.cap);
         }
         return true;

@@ -43,6 +43,7 @@ pub const SemanticText = struct {
         core.formatTyped(&self.buf, typed, .{ .lead = " @", .of = "/" });
         if (state.focused) self.buf.put(" *focused");
         if (state.checked) self.buf.put(" *checked");
+        if (state.expanded) |e| self.buf.put(if (e) " *expanded" else " *collapsed");
         var it = verbs.iterator();
         while (it.next()) |v| {
             self.buf.put(" {");
@@ -113,4 +114,24 @@ test "SemanticText: an outline past the buffer is flagged truncated, cut on a sc
     semanticView(&controls.TextBlock.init("ok").control, .{ .host_focused = true, .overlay = null }, &small);
     try testing.expect(!small.truncated());
     try testing.expectEqualStrings(small.slice(), small.report(&out));
+}
+
+test "SemanticText: a disclosure row narrates expanded or collapsed; a leaf says neither" {
+    const testing = std.testing;
+    const controls = @import("../controls/controls.zig");
+    const semanticView = @import("projection.zig").semanticView;
+    var tb = controls.TextBlock.init("src");
+    tb.control.role = .listitem;
+    var v = SemanticText{};
+    tb.control.sem_state.expanded = true;
+    semanticView(&tb.control, .{ .host_focused = true, .overlay = null }, &v);
+    try testing.expect(std.mem.find(u8, v.slice(), " *expanded") != null);
+    tb.control.sem_state.expanded = false;
+    var v2 = SemanticText{};
+    semanticView(&tb.control, .{ .host_focused = true, .overlay = null }, &v2);
+    try testing.expect(std.mem.find(u8, v2.slice(), " *collapsed") != null);
+    tb.control.sem_state.expanded = null;
+    var v3 = SemanticText{};
+    semanticView(&tb.control, .{ .host_focused = true, .overlay = null }, &v3);
+    try testing.expect(std.mem.find(u8, v3.slice(), "*expanded") == null and std.mem.find(u8, v3.slice(), "*collapsed") == null);
 }

@@ -9,9 +9,10 @@
 //!     (`kind`) and is not reassignable.
 //! **Semantic face**: a closable tag offers one `invoke` verb (the close, under its cap) in `control.actions`;
 //!   Enter/Space goes through `invokeAction`, so the key and an agent share one cap check (a denied close is not
-//!   consumed). The one-element action slice lives in the tag (`kind.closable`) and is pointed at lazily, once the
-//!   tag has a stable address: on arrange, children, the projection's name read, or the first key. A host that
-//!   installs its own `control.actions` (the C ABI) is left alone. The name is the live `label` (`semanticName`).
+//!   consumed). The close action is derived from `kind` at the tag's live address on every read
+//!   (`vtable.derivedActions`), so a moved tag never leaves a dangling slice. PRECEDENCE: a host that sets
+//!   `control.actions` itself (the C ABI does, to carry its own cap and callback) REPLACES the derived close
+//!   action; the key and the projection then both read the host's table. The name is the live `label`.
 //! **Layout**: `[ ` + label (+ ` ×`) + ` ]` — width = 4 + label width (+ 2 for the close glyph).
 //! **Colors**: bracket chrome inks `border`; label inks `fg`; close glyph inks `danger`.
 //!             Focus cue: the entire tag switches to `accent`.
@@ -45,45 +46,36 @@ pub const Tag = struct {
     kind: Kind = .label,
     /// The cap set the keyboard path invokes the close action with. PUBLIC by default.
     invoke_caps: CapSet = .{},
-    /// Where `control.actions` was last pointed (inside `kind`), to re-point it after the tag is moved.
-    _wired: ?[*]const Action = null,
-
     pub const Kind = union(enum) { label, closable: Action };
 
     const vtable = Control.VTable{
         .measure = measureFn,
-        .arrange = arrangeFn,
+        .arrange = core.noopArrange,
         .render = renderFn,
-        .children = childrenFn,
+        .children = core.noopChildren,
         .paint = paintFn,
         // widget = null — composite cell only
         .owner_draw = true,
         .semanticName = semanticNameFn,
+        .derivedActions = derivedActionsFn,
     };
 
     fn semanticNameFn(c: *const Control) []const u8 {
-        const self: *Tag = @constCast(@fieldParentPtr("control", c));
-        self.wire(); // the projection reads `actions` right after the name
+        const self: *const Tag = @fieldParentPtr("control", c);
         return self.label;
+    }
+
+    /// The close action, derived from `kind` at the tag's live address on every read (`vtable.derivedActions`).
+    fn derivedActionsFn(c: *const Control) []const Action {
+        const self: *const Tag = @fieldParentPtr("control", c);
+        return switch (self.kind) {
+            .label => &.{},
+            .closable => |*a| @as(*const [1]Action, a),
+        };
     }
 
     fn isClosable(self: *const Tag) bool {
         return self.kind == .closable;
-    }
-
-    /// Point `control.actions` at the close action stored in `kind`, unless something else owns the slice.
-    fn wire(self: *Tag) void {
-        switch (self.kind) {
-            .label => {},
-            .closable => |*a| {
-                const mine = self._wired;
-                if (self.control.actions.len == 0 or (mine != null and self.control.actions.ptr == mine.?)) {
-                    const one: *const [1]Action = a;
-                    self.control.actions = one;
-                    self._wired = one;
-                }
-            },
-        }
     }
 
     /// Create a non-closable label tag.
@@ -115,15 +107,6 @@ pub const Tag = struct {
             .ascii7 => "x",
             .cp437, .unicode => "\xc3\x97", // U+00D7 ×
         };
-    }
-
-    fn arrangeFn(c: *Control, _: Rect) void {
-        @as(*Tag, @fieldParentPtr("control", c)).wire();
-    }
-
-    fn childrenFn(c: *const Control) []const *Control {
-        @as(*Tag, @constCast(@fieldParentPtr("control", c))).wire();
-        return &.{};
     }
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
@@ -175,7 +158,6 @@ pub const Tag = struct {
     fn onKeystroke(c: *Control, ks: Keystroke) bool {
         const self: *Tag = @fieldParentPtr("control", c);
         if (!isActivate(ks) or !self.isClosable()) return false;
-        self.wire();
         // The semantic path (cap-checked): a denied or disabled close is not consumed; an unwired one is (as before).
         invokeAction(c, self.kind.closable.verb, self.invoke_caps) catch |e| return e == error.NoHandler;
         return true;
@@ -464,7 +446,7 @@ test "Tag: a closable tag lists invoke in the projection and invokeAction closes
     close_hits = 0;
     var t = Tag.initClosable("x", .{ .verb = .invoke, .cap = 5, .handler = countClose });
     var v = @import("../semantic/text_sink.zig").SemanticText{};
-    // never arranged: the projection's own name read wires the actions
+    // never arranged: the action is derived, nothing to wire
     @import("../semantic/projection.zig").semanticView(&t.control, .{ .caps = .{ .held = &.{5} }, .host_focused = true, .overlay = null }, &v);
     try testing.expect(std.mem.find(u8, v.slice(), "button \"x\" {invoke}") != null);
     var v2 = @import("../semantic/text_sink.zig").SemanticText{};
@@ -490,13 +472,23 @@ test "Tag: Enter without the close cap is not consumed and does not close; with 
     try testing.expectEqual(@as(u32, 1), close_hits);
 }
 
-test "Tag: a moved closable tag re-points its actions at the new address" {
+test "Tag: the close action is derived at the live address: a moved tag invokes through the NEW tag, never the old copy" {
     close_hits = 0;
-    var a = Tag.initClosable("x", .{ .verb = .invoke, .handler = countClose });
-    _ = a.control.vtable.children(&a.control);
-    var b = a; // moved: `actions` still points into `a`
-    _ = b.control.vtable.children(&b.control);
-    try testing.expect(b.control.actions.ptr == @as([*]const Action, @ptrCast(&b.kind.closable)));
+    var a = Tag.initClosable("x", .{ .verb = .invoke, .cap = 5, .handler = countClose });
+    var b = a; // moved with no walk in between
+    a.kind = .{ .closable = .{ .verb = .invoke, .cap = 5, .handler = null } }; // the old copy is changed / gone
+    try invokeAction(&b.control, .invoke, .{ .held = &.{5} });
+    try testing.expectEqual(@as(u32, 1), close_hits);
+    try testing.expect(b.control.actionList().ptr == @as([*]const Action, @ptrCast(&b.kind.closable)));
+}
+
+test "Tag: precedence: an app-installed `control.actions` replaces the derived close action (key and projection agree)" {
+    close_hits = 0;
+    var t = Tag.initClosable("x", .{ .verb = .invoke, .handler = countClose });
+    t.control.actions = &.{.{ .verb = .invoke, .cap = 9, .handler = null }}; // the host's own table
+    try testing.expectError(error.Denied, invokeAction(&t.control, .invoke, .{}));
+    try testing.expect(!t.control.keystroke(Keystroke.key(.enter))); // denied by the host's cap
+    try testing.expectEqual(@as(u32, 0), close_hits); // the derived close never ran
 }
 
 test "Tag: reassigning `label` is followed by the projected name" {
