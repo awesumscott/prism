@@ -27,7 +27,11 @@ pub const GridChildAttrs = struct {
 
 pub const Grid = struct {
     control: Control,
+    /// Private: written only by `init` and `setTracks`, which hold it to `MAX_GRID_TRACKS` (the resolved sizes below
+    /// live in fixed arrays of that length, so a longer slice assigned here would index past them at measure).
+    /// Read freely.
     cols: []const Track,
+    /// Private, like `cols`.
     rows: []const Track,
     children: []const *Control,
     placement: []const GridPos, // placement[i] = the cell of children[i]
@@ -67,6 +71,15 @@ pub const Grid = struct {
         if (cols.len > MAX_GRID_TRACKS or rows.len > MAX_GRID_TRACKS) return error.TooManyTracks;
         if (placement.len != children.len) return error.PlacementMismatch;
         return .{ .control = .{ .vtable = &vtable }, .cols = cols, .rows = rows, .children = children, .placement = placement };
+    }
+
+    /// Replace the column and row tracks, under `init`'s cap: more than `MAX_GRID_TRACKS` of either is
+    /// `error.TooManyTracks` and nothing changes. The slices must outlive the grid (it borrows them).
+    pub fn setTracks(self: *Grid, cols: []const Track, rows: []const Track) InitError!void {
+        if (cols.len > MAX_GRID_TRACKS or rows.len > MAX_GRID_TRACKS) return error.TooManyTracks;
+        self.cols = cols;
+        self.rows = rows;
+        self.control.invalidate(.measure);
     }
 
     fn attrsAt(self: *const Grid, i: usize) GridChildAttrs {
@@ -473,6 +486,20 @@ test "Grid: a child whose placement is outside the tracks is arranged empty, not
     g.control.invalidate(.arrange);
     g.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 5 });
     try testing.expectEqual(Rect{ .x = 40, .y = 5, .w = 0, .h = 0 }, a.control.rect);
+}
+
+test "Grid.setTracks: replaces the tracks under init's cap, and a refusal changes nothing" {
+    const cols = [_]Track{ .{ .fixed = 4 }, .auto };
+    const rows = [_]Track{.auto};
+    var g = try Grid.init(&cols, &rows, &.{}, &.{});
+    const more = [_]Track{ .auto, .auto, .auto };
+    try g.setTracks(&more, &rows);
+    try testing.expectEqual(@as(usize, 3), g.cols.len);
+    const many: [MAX_GRID_TRACKS + 1]Track = @splat(.auto);
+    try testing.expectError(error.TooManyTracks, g.setTracks(&many, &rows));
+    try testing.expectError(error.TooManyTracks, g.setTracks(&more, &many));
+    try testing.expectEqual(@as(usize, 3), g.cols.len); // unchanged by either refusal
+    try testing.expectEqual(@as(usize, 1), g.rows.len);
 }
 
 test "Grid.init: more than MAX_GRID_TRACKS tracks, or a placement not parallel to the children, is an error" {
