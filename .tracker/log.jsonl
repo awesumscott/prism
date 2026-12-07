@@ -1247,3 +1247,5 @@
 {"op":"setState","id":"01M970B9TNNH6TE6CV75P9KAJJ","state":"leased","holder":"lane-18d","ts":1796652461189}
 {"op":"setState","id":"01M970B9TNNH6TE6CV75P9KAJJ","state":"done","ts":1796653223650}
 {"op":"setState","id":"01M970B9VJVZ5SW5JD79F49MWZ","state":"leased","holder":"lane-18e","ts":1796653223682}
+{"op":"setState","id":"01M970B9VJVZ5SW5JD79F49MWZ","state":"done","ts":1796654067592}
+{"op":"setState","id":"01M970B9WP25QTRA71ZYBXP0Z4","state":"leased","holder":"lane-18f","ts":1796654067637}
