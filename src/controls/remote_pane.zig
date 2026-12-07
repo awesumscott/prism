@@ -268,7 +268,7 @@ pub fn anyFocused(nodes: []const ReconNode) bool {
 }
 
 /// Does forwarding THIS keystroke to `node` mean "run its default action" rather than "edit its text"?
-/// Enter (the `.enter` chord) asks for INVOKE when the addressed node offers that verb — `TextInput.onKey`
+/// Enter (the `.enter` chord) asks for INVOKE when the addressed node offers that verb — `TextInput.onKeystroke`
 /// deliberately leaves Enter unconsumed "for an enclosing FocusRing to act on" (its own doc comment); an
 /// embedder forwarding keys with no FocusRing of its own (Enix's semantic-embed.md's B′ note: "the HOST decides
 /// when to address an INVOKE at 'input' instead of forwarding another KEY") is exactly that missing

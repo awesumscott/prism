@@ -2,7 +2,7 @@
 //!
 //! `Key` names a key by the US-layout legend at its position: the W3C UI Events `code` set, which is the
 //! USB HID keyboard page respelled. It says WHICH key moved, never what character it types: text is the
-//! translated `u21` stream (`routeLoopKey`) or the platform's committed text. Ordinals are append-only
+//! `Keystroke` stream's `.text` (`routeLoopKey`) or the platform's committed text. Ordinals are append-only
 //! (they cross the web ABI): add new keys at the end, never reorder or remove.
 
 const std = @import("std");
@@ -119,7 +119,7 @@ pub const Key = enum(u8) {
     // the two international keys
     intl_backslash,
     intl_ro,
-    // the Menu key (the keyboard's context-menu request; the translated stream's `KeySentinel.context`)
+    // the Menu key (the keyboard's context-menu request; `Keystroke.isContextRequest`)
     context_menu,
 
     pub const count = @typeInfo(Key).@"enum".field_names.len;
@@ -244,77 +244,6 @@ pub const Keystroke = union(enum) {
         const mods: Mods = @bitCast(@as(u8, @intCast((w >> 8) & 0x0F)));
         return fromKey(k, mods);
     }
-
-    // LEGACY (deleted by keystrokes 11/11)
-    pub fn fromLegacy(k: u21) Keystroke {
-        const shift: Mods = .{ .shift = true };
-        return switch (k) {
-            0xF002 => key(.arrow_up),
-            0xF003 => key(.arrow_down),
-            0xF004 => key(.arrow_left),
-            0xF005 => key(.arrow_right),
-            0xF006 => key(.home),
-            0xF007 => key(.end),
-            0xF008 => with(.arrow_left, shift),
-            0xF009 => with(.arrow_right, shift),
-            0xF00A => with(.home, shift),
-            0xF00B => with(.end, shift),
-            0xF00C => key(.page_up),
-            0xF00D => key(.page_down),
-            0xF00E => key(.context_menu),
-            0x19 => with(.tab, shift),
-            else => if (k < 0x20 or k == 0x7F) (fromC0(@intCast(k)) orelse .{ .text = k }) else .{ .text = k },
-        };
-    }
-
-    // LEGACY (deleted by keystrokes 11/11)
-    pub fn toLegacy(self: Keystroke) ?u21 {
-        switch (self) {
-            .text => |cp| {
-                if (cp >= 0xF000 and cp <= 0xF00F) return null;
-                if (!isTextScalar(cp)) return null;
-                return cp;
-            },
-            .chord => |c| {
-                const shift = c.mods.shift;
-                return switch (c.key) {
-                    .arrow_up => 0xF002,
-                    .arrow_down => 0xF003,
-                    .arrow_left => if (shift) 0xF008 else 0xF004,
-                    .arrow_right => if (shift) 0xF009 else 0xF005,
-                    .home => if (shift) 0xF00A else 0xF006,
-                    .end => if (shift) 0xF00B else 0xF007,
-                    .page_up => 0xF00C,
-                    .page_down => 0xF00D,
-                    .context_menu => 0xF00E,
-                    .f10 => if (self.isContextRequest()) 0xF00E else null,
-                    .enter => '\r',
-                    .tab => if (shift) 0x19 else '\t',
-                    .escape => 0x1B,
-                    .backspace => 0x7F,
-                    .a, .b, .c, .d, .e, .f, .g, .h, .i, .j, .k, .l, .m, .n, .o, .p, .q, .r, .s, .t, .u, .v, .w, .x, .y, .z => if (c.mods.eql(.{ .ctrl = true }))
-                        @as(u21, @backingInt(c.key)) + 1
-                    else
-                        null,
-                    else => null,
-                };
-            },
-        }
-    }
-
-    // LEGACY (deleted by keystrokes 11/11)
-    /// Routing functions take `anytype` until the u21 path is deleted: a `Keystroke` passes through, an
-    /// integer is a legacy code.
-    pub fn from(x: anytype) Keystroke {
-        const T = @TypeOf(x);
-        if (T == Keystroke) return x;
-        if (T == comptime_int) return fromLegacy(@as(u21, x));
-        switch (@typeInfo(T)) {
-            .int => |i| if (i.signedness == .unsigned and i.bits <= 21) return fromLegacy(@as(u21, x)),
-            else => {},
-        }
-        @compileError("expected a Keystroke");
-    }
 };
 
 pub const KeyAction = enum { down, repeat, up };
@@ -393,16 +322,4 @@ test "wire" {
     for ([_]u32{ 0x0D, 0x7F, 0xD800, 0x110000, 0x8000_1000, 0x8000_00FF, 0x8000_0000 | @as(u32, @backingInt(Key.shift_left)) }) |w| {
         try t.expectEqual(@as(?Keystroke, null), K.fromWire(w));
     }
-}
-
-test "legacy" {
-    const t = std.testing;
-    const K = Keystroke;
-    const codes = [_]u21{ 0xF002, 0xF003, 0xF004, 0xF005, 0xF006, 0xF007, 0xF008, 0xF009, 0xF00A, 0xF00B, 0xF00C, 0xF00D, 0xF00E, '\r', '\t', 0x19, 0x1B, 0x7F, 0x03 };
-    for (codes) |s| try t.expectEqual(@as(?u21, s), K.fromLegacy(s).toLegacy());
-    try t.expectEqualDeep(K.key(.enter), K.fromLegacy('\n'));
-    try t.expectEqual(@as(?u21, null), K.char(0xF004).toLegacy());
-    try t.expectEqual(@as(?u21, 'a'), K.char('a').toLegacy());
-    try t.expectEqual(@as(?u21, 0xF005), K.with(.arrow_right, .{ .ctrl = true }).toLegacy());
-    try t.expectEqual(@as(?u21, null), K.with(.x, .{ .alt = true }).toLegacy());
 }

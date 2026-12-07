@@ -495,7 +495,7 @@ the trampoline has no way to find its node — and pushes a Zig caller into glob
   hook, which applies the choice to the Repl's input.
 - The candidates the popup borrows (`CompletionPopup.candidates` is caller-owned, never copied) are the
   Repl's §4a sink storage. `on_candidates` fires only on Tab with the popup CLOSED — while it is open
-  `Repl.onKey` routes every key to the popup (Escape closes it) — so the storage is never rewritten while
+  `Repl.onKeystroke` routes every key to the popup (Escape closes it) — so the storage is never rewritten while
   borrowed. "Open" is the popup's membership in `tree.overlay` and nothing else (the rule the cascade
   follows below), so every close — the Repl's own, an unwire, a host's generic `prism_tree_overlay_pop`
   — is a whole close, and the Repl never routes keys to a popup that is no longer there.
@@ -1028,7 +1028,7 @@ need an ALLOCATOR at construction (`tree.arena.allocator()`); TreeView's wire sh
 pre-order, depth-tagged `PrismTreeNodeDesc` array (the same shape the native `.tree` projection already
 uses), rebuilt into the real recursive tree by a depth-stack parse — `has_children` is never sent, it's
 implicit in the depth sequence. Breadcrumb/ContextMenu need a per-item fn-pointer+cap descriptor, landed
-as the new `prism_index_fn` (c-abi.md §4) — Breadcrumb has no on_key/on_pointer/widget of its own, so the
+as the new `prism_index_fn` (c-abi.md §4) — Breadcrumb has no on_keystroke/on_pointer/widget of its own, so the
 host drives activation directly (`prism_breadcrumb_activate`, cap-checked, fires `on_invoke`); ContextMenu
 needs a real per-item ctx-only action (`menu.MenuItem.action` has no `*Control` param at all), so each
 item gets its own small arena-allocated `{node, index}` record (`cabi.IdxCtx`) and a dedicated trampoline.

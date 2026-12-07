@@ -236,7 +236,7 @@ test "cabi: invoke_caps lets Enter fire a cap-gated action; without it Enter is 
     g_invoke_hits = 0;
     var consumed: u8 = 0;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.enter)), &consumed)); // no invoke_caps yet ⇒ Denied, swallowed
-    try testing.expectEqual(@as(u8, 1), consumed); // Button.onKey consumes Enter regardless of the cap outcome
+    try testing.expectEqual(@as(u8, 1), consumed); // Button.onKeystroke consumes Enter regardless of the cap outcome
     try testing.expectEqual(@as(u32, 0), g_invoke_hits);
 
     var caps = [_]u16{5};
@@ -1619,7 +1619,7 @@ test "cabi: prism_tag_new_closable cap-gates the agent-invoke path (DENIED witho
 }
 
 test "BUG-3: prism_control_set_invoke_caps now accepts .tag -- WITHOUT the grant, keyboard Enter on a cap-gated closable Tag is DENIED" {
-    // Tag.onKey gates the close action on `self.invoke_caps.has(act.cap)` (tag.zig) -- with cap=7 at
+    // Tag.onKeystroke gates the close action on `self.invoke_caps.has(act.cap)` (tag.zig) -- with cap=7 at
     // construction and invoke_caps left at its EMPTY default, Enter must NOT fire the close callback,
     // even though the AGENT path (prism_control_invoke, which presents its own caps directly) CAN fire
     // it by presenting cap 7 explicitly (the existing "cap-gates the agent-invoke path" test above).
@@ -1632,7 +1632,7 @@ test "BUG-3: prism_control_set_invoke_caps now accepts .tag -- WITHOUT the grant
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 1));
     var consumed: u8 = 0;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.enter)), &consumed));
-    try testing.expectEqual(@as(u8, 1), consumed); // Tag.onKey still consumes Enter regardless of outcome
+    try testing.expectEqual(@as(u8, 1), consumed); // Tag.onKeystroke still consumes Enter regardless of outcome
     try testing.expectEqual(@as(u32, 0), g_tag_close_hits); // DENIED -- no invoke_caps granted
 }
 
@@ -1694,7 +1694,7 @@ test "cabi: re-registering a stricter cap on a closable Tag denies BOTH the keyb
     // Construct PUBLIC (cap=0), so Enter fires with no invoke_caps set (matching the existing
     // "Enter fires the close callback" test above) -- then register a STRICTER cap through
     // prism_control_add_action, mirroring the agent's own re-registration path. Before the
-    // syncTagCloseAction fix, `Tag.onKey` kept checking the TAG'S OWN close_action.cap, frozen at
+    // syncTagCloseAction fix, `Tag.onKeystroke` kept checking the TAG'S OWN close_action.cap, frozen at
     // the ORIGINAL (PUBLIC) value -- so the keyboard path would still ALLOW even though the agent
     // path (which reads node.actions[0].cap, correctly updated by addAction) now DENIES: an
     // authority-gate divergence. Revert-proof: without the fix, the keyboard assertion below fails
@@ -1710,7 +1710,7 @@ test "cabi: re-registering a stricter cap on a closable Tag denies BOTH the keyb
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 1));
     var consumed: u8 = 0;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.enter)), &consumed)); // keyboard path, no caps presented
-    try testing.expectEqual(@as(u8, 1), consumed); // Tag.onKey consumes Enter regardless of the cap outcome
+    try testing.expectEqual(@as(u8, 1), consumed); // Tag.onKeystroke consumes Enter regardless of the cap outcome
     try testing.expectEqual(@as(u32, 0), g_tag_close_hits); // DENIED — the stricter cap is not held
 
     try testing.expectEqual(PRISM_ERR_DENIED, cabi.prism_control_invoke(tag, @backingInt(prism.Verb.invoke), null, 0)); // invoke path, no caps

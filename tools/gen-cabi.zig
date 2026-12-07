@@ -963,7 +963,7 @@ pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
         \\
         \\pub export fn prism_control_set_invoke_caps(c: ?*cabi.PrismControl, caps: ?[*]const u16, n: usize) callconv(.c) i32 {
         \\    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-        \\    // BUG-3 (01M1TAHM6C): Tag.onKey gates its close action on `self.invoke_caps.has(cap)` exactly
+        \\    // BUG-3 (01M1TAHM6C): Tag.onKeystroke gates its close action on `self.invoke_caps.has(cap)` exactly
         \\    // like Button/Checkbox/RadioButton do, but this export used to reject `.tag` with
         \\    // PRISM_ERR_KIND -- a closable Tag with a non-PUBLIC cap could be invoked from the agent path
         \\    // (prism_control_invoke, which presents its own caps directly) but never from Enter/Space,

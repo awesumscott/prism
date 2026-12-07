@@ -197,7 +197,7 @@ internal static unsafe partial class NativeMethods
     public static partial int prism_control_rect(nint c, ushort* x, ushort* y, ushort* w, ushort* h);
 
     /// <summary>Tag's second ctor variant (class D, 01M1ST0E4): a closable chip whose close callback is
-    /// baked into `close_action` at CONSTRUCTION (Tag.onKey reads it directly, bypassing the generic
+    /// baked into `close_action` at CONSTRUCTION (Tag.onKeystroke reads it directly, bypassing the generic
     /// action-slot table) — `fn` cannot be registered later the way Checkbox.Changed's lazy
     /// EnsureRegistered can. Hand export beside the mechanical `prism_tag_new`; needs no new Kind.</summary>
     [LibraryImport(LibraryName)]
@@ -412,7 +412,7 @@ internal unsafe struct PrismRunOptions
     public byte Pad0;
     public ushort Width;
     public ushort Height;
-    public byte RawArrows;     // terminal: 1 = arrows go to the focused control's on_key, not focus movement
+    public byte RawArrows;     // terminal: 1 = arrows go to the focused control's on_keystroke, not focus movement
     public fixed byte Pad1[5];
     public byte* QuitKeysPtr;  // terminal: raw bytes that quit the loop. NULL => { 0x03 } (Ctrl-C)
     public nuint QuitKeysLen;

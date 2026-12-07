@@ -122,14 +122,12 @@ pub const OverlayLayer = render.OverlayLayer;
 pub const OverlayEntry = render.OverlayEntry; // { control: *Control, rect: Rect } — one floating entry
 pub const MAX_OVERLAYS = render.MAX_OVERLAYS; // the fixed overlay-stack depth cap
 pub const routeLoopKey = render.routeLoopKey; // the one run-loop key-routing rule (overlay owner → app hook → focus ring)
-pub const keyboardContextRequest = render.keyboardContextRequest; // `KeySentinel.context` declined by the ring: the focused control's keyboard ContextRequest
+pub const keyboardContextRequest = render.keyboardContextRequest; // `Keystroke.isContextRequest` declined by the ring: the focused control's keyboard ContextRequest
 pub const LoopKey = render.LoopKey;
 pub const HostKeyHook = render.HostKeyHook;
-pub const LoopKeys = render.LoopKeys;
 pub const Keystroke = core.Keystroke; // the translated key stream's unit: `.text` (a scalar, never a command) or `.chord` (a key with its modifiers)
 pub const Chord = core.Chord;
 pub const isTextScalar = core.isTextScalar;
-pub const KeySentinel = core.KeySentinel; // the translated stream's arrow / Home / End / PgUp / PgDn codes: match these names, never the raw 0xF0xx
 
 // ── controls (leaves + panels/ + decorators/) ─────────────────────────────────────────────────────
 const controls = @import("controls/controls.zig");

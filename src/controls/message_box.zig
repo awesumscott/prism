@@ -455,7 +455,7 @@ test "ModalState: after done, further step calls return .closed (idempotent)" {
 
 test "ModalState: Space confirms; arrow keys move focus (virtual keys)" {
     var ms = ModalState.init(.{ .title = "Q", .text = "?", .buttons = .ok_cancel });
-    // Right arrow (0xF005) → move +1 → Cancel (index 1)
+    // Right arrow chord → move +1 → Cancel (index 1)
     try testing.expect(ms.step(Keystroke.key(.arrow_right)) == null);
     try testing.expectEqual(@as(usize, 1), ms.focused);
     // Space confirms

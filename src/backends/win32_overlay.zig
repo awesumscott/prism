@@ -171,7 +171,7 @@ pub fn hostsNativeFocusTarget(c: *const Control) bool {
 /// is reached through the top-level window's `routeKey`, not through a focus the OS handed its shell.
 ///
 /// The rejected shape is exactly the inverse (§3a "Rejected": an activating CompletionPopup shell) —
-/// it made the LISTBOX a second key authority beside `Repl.onKey`, so Escape and Enter bypassed the
+/// it made the LISTBOX a second key authority beside `Repl.onKeystroke`, so Escape and Enter bypassed the
 /// model and needed message-pump intercepts to patch back.
 pub fn surfaceActivates(layer: *const OverlayLayer, control: *Control) bool {
     return switch (realizationOf(layer, control)) {

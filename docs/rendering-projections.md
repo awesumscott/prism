@@ -194,8 +194,8 @@ in both directions.**
    - `.tooltip` → the shared tracking tooltip, non-activating.
    - `.flyout_popup` and every other control → the shell, the entry realized into it by the main tree's
      realize rule (native HWNDs for mapped leaves, an owner-draw DIB for composites).
-3. **Keys: activation follows the model's key authority.** Every projection's rule: the topmost entry with a
-   one that `takesKeys()` owns the keyboard (`OverlayLayer.keyOwner`); an entry without one is key-transparent —
+3. **Keys: activation follows the model's key authority.** Every projection's rule: the topmost entry that
+   `takesKeys()` owns the keyboard (`OverlayLayer.keyOwner`); an entry without one is key-transparent —
    keys pass through it to that owner, or, when no entry owns them, reach the main tree's `FocusRing`,
    whose owner may drive the popup through its own API (Repl → CompletionPopup). The
    native projection realizes that rule rather than replacing it: the top-level key path (`routeKey`)
@@ -261,7 +261,7 @@ in both directions.**
   model-owned — parity bought with the native look, OS keyboard behavior and OS accessibility, for state the
   semantic face already reads from the model.
 - **An activating CompletionPopup shell** (the shell as first built). It makes the LISTBOX a second key
-  authority beside `Repl.onKey`, so Escape and Enter bypass the model — the message-pump Escape/Enter
+  authority beside `Repl.onKeystroke`, so Escape and Enter bypass the model — the message-pump Escape/Enter
   intercepts it needed are patches for exactly that.
 
 **Invariants.**
@@ -271,7 +271,7 @@ in both directions.**
   every consumer, never a bool beside it.
 - A native-originated action runs the control's own model step (accept, activate, the attenuated-cap
   recheck), never a backend copy of it.
-- Key routing is one rule in every projection — the topmost entry with an `on_key`, else the `FocusRing`;
+- Key routing is one rule in every projection — the topmost entry with an `on_keystroke`, else the `FocusRing`;
   native activation realizes it, never replaces it.
 - A modal native primitive is entered from the top of the message loop, never nested in the mutation that
   requested it.
@@ -381,9 +381,7 @@ calls it. The browser host is that session behind a dozen wasm exports.**
      one is translated by the host into a `Keystroke` (text, or a chord for every command) and routed by
      `routeLoopKey`. An `up` never translates.
    - *Text is never a command.* A `.text` scalar of any value (Private Use included) reaches only the
-     focused control; routing reads chords only (Tab, arrows, Escape, the context request). Until the
-     controls migrate (keystrokes 8/11 to 10/11), the legacy `u21` adapter drops text a legacy handler
-     would misread.
+     focused control; routing reads chords only (Tab, arrows, Escape, the context request).
    - A terminal has no key release. `Decoder` yields a `Keystroke`: UTF-8 scalars as text; every other key as a chord
      (`Key`, `Mods`): a C0 byte (`Keystroke.fromC0`: `0x03` is Ctrl+C, `0x19` Ctrl+Y, `0x09` Tab), `ESC` + a byte
      (Alt + that key, an upper-case letter or shifted symbol adding Shift), and every CSI/SS3 key with the xterm
@@ -577,6 +575,7 @@ calls it. The browser host is that session behind a dozen wasm exports.**
   (01M8NKJ9C measures whether it is owed).
 
 **Invariants.**
+- Text is never a command: routing reads chords only.
 - Every host's frame is tick, quit check, gate, raster, present, in that order; a present happens only
   for a painted frame.
 - A session takes surface pixels and returns surface pixels in both looks.
@@ -872,7 +871,7 @@ Native lists and trees: a focused SysListView32 or SysTreeView32 receives its ke
 an unmodified Ctrl+C to a focused `.table`'s or `.tree`'s `on_keystroke` as the chord Ctrl+C, the one the terminal delivers, and
 swallows it when the handler takes it (`win32_keys.dispatchChildChord`). One `on_keystroke` that copies the selected row
 serves both projections, and the browser's (Ctrl+letter is its control code there too). In the terminal the byte reaches
-`on_key` only when it is not a quit key: `runApp`'s default `quit_keys` is empty, but a direct `terminal.runOpts` caller
+`on_keystroke` only when it is not a quit key: `runApp`'s default `quit_keys` is empty, but a direct `terminal.runOpts` caller
 keeps `RunOptions`' `q`/Ctrl-C default and must narrow it. A row context menu ("Copy ID") is the same copy
 reached from a menu row: "Context requests" below.
 
@@ -916,7 +915,7 @@ calling the program, which opens a menu by pushing it.**
 1. **The request.** `core.ContextRequest = { x: u16, y: u16, source: pointer | keyboard, hit: ?*Control }`: a point
    in the root's layout space, shown geometry applied, that an overlay push takes unchanged, and for a pointer the
    deepest control under it. `Control.on_context_request: ?*const fn (*Control, ContextRequest) bool` is set by a
-   control type, as `on_key` and `on_wheel` are, or per instance by a program on a control that has none. It
+   control type, as `on_keystroke` and `on_wheel` are, or per instance by a program on a control that has none. It
    takes no `CapSet`: it opens a view, and each menu row is cap-checked when it runs.
 
 2. **Pointer.** `PointerInput` and `pointer.Kind` gain `context` (appended; the kind crosses the web and C ABIs).
@@ -929,9 +928,9 @@ calling the program, which opens a menu by pushing it.**
    platform reports the request turns synthesis off, so each gesture is one request: the browser and Win32. A
    secondary `down` that an `on_pointer_event` took is that control's gesture and makes no request.
 
-3. **Keyboard.** `KeySentinel.context` (`0xF00E`, inside the block `isKeySentinel` already declines for text) is
+3. **Keyboard.** The Menu-key chord (`Keystroke.isContextRequest`: `.context_menu`, or Shift+F10) is
    the translated key for "the context menu of what has focus". `routeLoopKey` offers it as any key (the overlay's
-   key owner, the host hook, the focused control's `on_key`); declined, it becomes a request with
+   key owner, the host hook, the focused control's `on_keystroke`); declined, it becomes a request with
    `source = .keyboard`, `hit = null` and the bottom-left of the focused control's shown rect, offered from the
    focused control outward. Sources: the terminal decoders (`CSI 29 ~` and `CSI 21 ; 2 ~`, xterm's Menu and
    Shift+F10; `VK_APPS` and Shift+`VK_F10` on the Windows console), the browser page, the desktop shell
@@ -962,7 +961,7 @@ calling the program, which opens a menu by pushing it.**
      (`LVM_GETNEXTITEM`) with the bottom-left of its `LVM_GETITEMRECT`; the point is mapped to the top-level's
      client pixels and handed to `TableView.requestContext`. The backend runs no copy of the model step;
    - the window itself or an owner-draw island: a pointer origin is a `context` input to that surface's router in
-     its own space (`win32_coords.zig`); -1 is `routeLoopKey(.., KeySentinel.context, ..)`. The Menu key makes ONE
+     its own space (`win32_coords.zig`); -1 is `routeLoopKey(.., Keystroke.key(.context_menu), ..)`. The Menu key makes ONE
      request there: `VK_APPS` is `Key.context_menu` in the key-edge table, no control takes that edge, so the pump
      dispatches it and the OS's `WM_CONTEXTMENU(-1)` is the request (the edge path makes none; a verify test counts);
    - anything else, or a request nothing took: `DefWindowProcW`, so an EDIT keeps the OS's own menu.
@@ -1089,10 +1088,10 @@ and mapped the arrows to focus so the escape sequence did something (1e3f455), a
 Repl's history turned out unreachable (91706bb).
 
 **Decision.** One rule, in the core, for every host that routes translated keys: an arrow is offered to the focused
-control's `on_key`; what the handler returns is the claim; an arrow nobody keeps moves the ring (Up and Left back,
+control's `on_keystroke`; what the handler returns is the claim; an arrow nobody keeps moves the ring (Up and Left back,
 Down and Right forward). The pixel hosts' option becomes the rule and is deleted. No `wants_arrows` field.
 
-1. **The claim is `on_key`'s return, per key and per state.** A control keeps exactly the arrows it has a use for
+1. **The claim is `on_keystroke`'s return, per key and per state.** A control keeps exactly the arrows it has a use for
    right now, and the rule reads nothing else. A static flag cannot say what the table below says (an empty
    TableView, a vertical ScrollBar's Left, a single-line field's Up), and beside the handler it is a second
    statement of the same fact: every one of the twenty controls that already handle arrows would be inert in the
@@ -1102,7 +1101,7 @@ Down and Right forward). The pixel hosts' option becomes the rule and is deleted
    Shift-Tab stay the ring's, so no arrow claim can trap focus.
 
 2. **The rule** is `FocusRing.handleArrow(key) bool`, beside `handleKey`:
-   - the focused control's `on_key` took it: consumed;
+   - the focused control's `on_keystroke` took it: consumed;
    - else the control `accepts_text` and the arrow is Left or Right, or it is Up or Down and
      `VTable.text_multiline` answers true: consumed, nothing moves (a caret at its edge stays in its field);
    - else `ring.move`, consumed unless the ring is empty (Tab's answer).
@@ -1170,7 +1169,7 @@ Down and Right forward). The pixel hosts' option becomes the rule and is deleted
    on a decline. `prism_c.h`'s "arrows are NOT remapped here" on `prism_tree_key` is rewritten.
 
 **What changes for a program.** In a terminal, an arrow on a control that takes it no longer moves focus; Tab
-does. A program whose per-instance `on_key` returns true for every key now receives the arrows it never saw
+does. A program whose per-instance `on_keystroke` returns true for every key now receives the arrows it never saw
 and keeps them; it should decline what it does not use. A `raw_arrows` program (a lone Repl) behaves as before.
 
 **Proofs**, each with the sabotage that must redden it:

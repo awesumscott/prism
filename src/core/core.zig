@@ -44,8 +44,6 @@ pub const chrome_glyph_inset = theme.chrome_glyph_inset;
 
 const control = @import("control.zig");
 pub const Role = control.Role;
-pub const isKeySentinel = control.isKeySentinel;
-pub const KeySentinel = control.KeySentinel;
 pub const Keystroke = control.Keystroke;
 pub const Chord = @import("../input/key.zig").Chord;
 pub const isTextScalar = @import("../input/key.zig").isTextScalar;

@@ -131,7 +131,7 @@ cell grid (full UAX-#29 / a drop-in Unicode lib are the same swap).
 **5b — `Grid` + `Border` + focus/routed input.** `Grid` with per-axis `.fixed`/`.auto`/`.star` tracks
 (star = weighted share of the leftover) and (row, col) placement; `Border`, a one-cell box-drawing frame
 decorator; a `FocusRing` (explicit tab order) that owns the `focused` state and routes keys (Tab cycles,
-the rest go to the focused control's `on_key`). `Button` (an interactive leaf) ties these together: it's
+the rest go to the focused control's `on_keystroke`). `Button` (an interactive leaf) ties these together: it's
 focusable, highlights while focused, and on Enter/Space invokes its own cap-checked action.
 
 **5c — dirty-flag frame scheduler.** `Scheduler.frame()` runs only the dirty passes and skips a fully

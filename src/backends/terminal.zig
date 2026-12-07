@@ -41,7 +41,7 @@ pub const RunOptions = struct {
     /// input line must be able to TYPE `q` (a chat, an editor) narrows this to Ctrl-C alone. A lone
     /// Escape quits UNLESS an open overlay's key owner, the host hook or the `FocusRing` claims it first (it's the decoder's
     /// no-continuation resolution, not a member of this set — RISK-4/01M0VHVAX: a control with its own
-    /// reason to consume Escape, e.g. `prism.Repl.onKey` dismissing an open completion popup, gets to,
+    /// reason to consume Escape, e.g. `prism.Repl.onKeystroke` dismissing an open completion popup, gets to,
     /// the same parity `run_app.zig`'s freestanding `enixRouteKey` established first).
     ///
     /// NOTE (NIT-6, 01M0VHVAX): `prism_app.runApp`'s freestanding-parity `Options.quit_keys` forwards
@@ -61,9 +61,6 @@ pub const RunOptions = struct {
     /// A chord that carries a modifier reaches it only when no `on_key_edge` consumer took the edge.
     /// Null = the default routing alone.
     on_keystroke: ?*const fn (ctx: ?*anyopaque, ks: prism.Keystroke) bool = null,
-    /// LEGACY (deleted by keystrokes 11/11): `on_keystroke` with the keystroke read as a `u21`
-    /// (`Keystroke.toLegacy`; a key with no such code is not offered). Ignored when `on_keystroke` is set.
-    on_key: ?*const fn (ctx: ?*anyopaque, key: u21) bool = null,
     key_ctx: ?*anyopaque = null,
     /// Host-first hook for a key that arrived with modifiers (Ctrl+Right `ESC [ 1 ; 5 C`, Alt+x `ESC x`,
     /// Shift+Delete, Ctrl+F5 ...): the `KeyEdge` a pixel host delivers, `down` then a `synthetic` `up` at once
@@ -73,7 +70,7 @@ pub const RunOptions = struct {
     /// Null = no hook.
     on_key_edge: ?*const fn (ctx: ?*anyopaque, edge: prism.KeyEdge) bool = null,
     key_edge_ctx: ?*anyopaque = null,
-    /// An arrow never moves focus: it goes to the focused control's `on_key` like any other key and a
+    /// An arrow never moves focus: it goes to the focused control's `on_keystroke` like any other key and a
     /// decline is dropped (a lone Repl whose history recall owns the arrows). `false`: an arrow the
     /// focused control declines moves the ring. The twin of `run_app.Options.enix_raw_arrows`.
     raw_arrows: bool = false,
@@ -102,8 +99,8 @@ pub const RunOptions = struct {
     ///   - the loop publishes its own surface size as `OverlayLayer.bounds` every frame, so a control
     ///     opening an entry while the loop runs clamps against the live terminal, not a stale headless
     ///     layout (RISK 10);
-    ///   - keys route by `prism.routeLoopKey`: the topmost entry with an `on_key` owns them exclusively —
-    ///     AHEAD of `on_key` above and the ring, so an open menu never leaks a key and Escape never
+    ///   - keys route by `prism.routeLoopKey`: the topmost entry with an `on_keystroke` owns them exclusively —
+    ///     AHEAD of `on_keystroke` above and the ring, so an open menu never leaks a key and Escape never
     ///     reaches the quit path while it is up (RISK 9; the rule `prism_tree_key` applies).
     overlay: ?*prism.OverlayLayer = null,
     /// Opt-in mouse: enable button-event reporting in SGR encoding (DECSET 1002 and 1006) for the life of
@@ -240,7 +237,7 @@ fn inputHost(opts: RunOptions, ring: *prism.FocusRing, router: *prism.PointerRou
     return .{
         .quit_keys = opts.quit_keys,
         .overlay = opts.overlay,
-        .hook = if (opts.on_keystroke) |f| .{ .f = f, .ctx = opts.key_ctx } else if (opts.on_key) |f| .{ .legacy = f, .ctx = opts.key_ctx } else null,
+        .hook = if (opts.on_keystroke) |f| .{ .f = f, .ctx = opts.key_ctx } else null,
         .edge_hook = if (opts.on_key_edge) |f| .{ .f = f, .ctx = opts.key_edge_ctx } else null,
         .ring = ring,
         .router = router,
@@ -660,11 +657,6 @@ fn recordKs(_: *prism.Control, ks: prism.Keystroke) bool {
 fn recordHook(_: ?*anyopaque, ks: prism.Keystroke) bool {
     return recordKs(undefined, ks);
 }
-var hook_legacy: ?u21 = null;
-fn legacyHook(_: ?*anyopaque, key: u21) bool {
-    hook_legacy = key;
-    return true;
-}
 
 test "pumpInput: pasted PUA text reaches a text control as text" {
     var a = prism.Button.init("A", &.{});
@@ -732,17 +724,4 @@ test "pumpInput: a modified chord is an edge first" {
     _ = pumpInput(&t2, &f.st, h_noquit);
     try testing.expectEqual(@as(usize, 1), got_n);
     try testing.expectEqual(prism.Keystroke.with(.c, .{ .ctrl = true }), got_ks[0]);
-}
-
-test "RunOptions: a legacy on_key hook still sees arrows" {
-    var f: PumpFixture = undefined;
-    f.init();
-    hook_legacy = null;
-    var ring = f.ring;
-    var router = f.router;
-    const h = inputHost(.{ .on_key = legacyHook, .quit_keys = &.{} }, &ring, &router, &f.panel.control);
-    const plan = bytesPlan("\x1b[A");
-    var t = ScriptTerm{ .plan = &plan };
-    _ = pumpInput(&t, &f.st, h);
-    try testing.expectEqual(@as(?u21, 0xF002), hook_legacy);
 }

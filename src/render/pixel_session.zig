@@ -415,9 +415,9 @@ pub const PixelSession = struct {
 
     /// One translated key through the shared loop rule (`routeLoopKey`): an open overlay's owner, then
     /// an arrow to the focused control before the ring (`FocusRing.handleArrow`), then the ring. `.quit` is an Escape nothing claimed; a host that does not quit on it ignores it.
-    pub fn key(self: *PixelSession, k: anytype) overlay_mod.LoopKey {
+    pub fn key(self: *PixelSession, ks: key_mod.Keystroke) overlay_mod.LoopKey {
         var none = FocusRing{ .items = &.{} };
-        return overlay_mod.routeLoopKey(self.cfg.overlay, null, self.cfg.ring orelse &none, key_mod.Keystroke.from(k), false);
+        return overlay_mod.routeLoopKey(self.cfg.overlay, null, self.cfg.ring orelse &none, ks, false);
     }
 
     /// One physical key edge through the pairing table: no delivery while an overlay entry owns the
@@ -1185,11 +1185,11 @@ test "routeLoopKey: a scalar above U+00FF reaches a focused TextInput; an unmode
     var ti = controls.TextInput.init();
     const items = [_]*Control{&ti.control};
     var ring = FocusRing.init(&items);
-    try testing.expectEqual(overlay_mod.LoopKey.handled, overlay_mod.routeLoopKey(null, null, &ring, 0x3042, false));
+    try testing.expectEqual(overlay_mod.LoopKey.handled, overlay_mod.routeLoopKey(null, null, &ring, Keystroke.char(0x3042), false));
     try testing.expectEqualStrings("\xE3\x81\x82", ti.slice());
     try testing.expectEqual(overlay_mod.LoopKey.handled, overlay_mod.routeLoopKey(null, null, &ring, Keystroke.key(.page_up), false));
     try testing.expectEqualStrings("\xE3\x81\x82", ti.slice());
-    try testing.expectEqual(overlay_mod.LoopKey.handled, overlay_mod.routeLoopKey(null, null, &ring, 0x20AC, false));
+    try testing.expectEqual(overlay_mod.LoopKey.handled, overlay_mod.routeLoopKey(null, null, &ring, Keystroke.char(0x20AC), false));
     try testing.expectEqualStrings("\xE3\x81\x82\xE2\x82\xAC", ti.slice());
 }
 
@@ -1205,7 +1205,7 @@ fn declineKey(_: *Control, _: Keystroke) bool {
     return false;
 }
 
-test "routeLoopKey: KeySentinel.context is a keyboard request at the focused control's shown bottom-left, hooks walking outward" {
+test "routeLoopKey: the context-request chord is a keyboard request at the focused control's shown bottom-left, hooks walking outward" {
     ctx_calls = 0;
     ctx_answer = true;
     // A focused control with the hook: the request is at the bottom-left of its rect, no hit, keyboard source.

@@ -22,27 +22,6 @@ const Control = core.Control;
 const Surface = core.Surface;
 const layout = core.layout;
 
-// LEGACY (deleted by keystrokes 11/11): the decoder yields `key_mod.Keystroke` now; nothing here uses this.
-/// Neutral key codes the decoder yielded. Printable bytes pass through as their ASCII value (< 0x100);
-/// the arrow keys map to the private-use codes prism's controls already understand (see
-/// `backends/terminal.zig`'s message-box decode), so a consumer routes them the same way.
-pub const Key = struct {
-    pub const up: u21 = 0xF002;
-    pub const down: u21 = 0xF003;
-    pub const left: u21 = 0xF004;
-    pub const right: u21 = 0xF005;
-    // 0xF006..0xF00B are TextInput's Home/End/Shift-nav block (text_input.zig header) — the next
-    // free sentinels in prism's 0xF000..0xF00F block are 0xF00C/0xF00D, the same codes the
-    // wire (wire/display.zig WIN_SEM lockstep mapping) uses for PgUp/PgDn; 0xF00E is `context`.
-    pub const pgup: u21 = 0xF00C;
-    pub const pgdn: u21 = 0xF00D;
-    /// The Menu key (`CSI 29 ~`) and Shift+F10 (`CSI 21 ; 2 ~`): `core.KeySentinel.context`.
-    pub const context: u21 = 0xF00E;
-    pub const esc: u21 = 0x1B;
-    /// Shift-Tab (`ESC [ Z`): the back-tab code `FocusRing.handleKey` reverses focus on (the same 0x19 the message box decodes).
-    pub const back_tab: u21 = 0x19;
-};
-
 /// The Windows console's context-request keys as the VT sequences the `Decoder` reads: `VK_APPS` (the Menu
 /// key) is `ESC [ 29 ~`; Shift+`VK_F10` (`dwControlKeyState` bit `SHIFT_PRESSED`) is `ESC [ 21 ; 2 ~`. Null for
 /// any other key, plain F10 included. Pure, so the mapping is host-tested; `term_windows.zig` queues the bytes.

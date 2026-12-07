@@ -8,7 +8,8 @@ public enum PrismStatus
     Kind = -2,          // PRISM_ERR_KIND: the handle is not the control/signal kind this function expects
     Oom = -3,           // PRISM_ERR_OOM: allocation failed
     Arg = -4,           // PRISM_ERR_ARG: an argument was out of range (bad enum tag, over-cap id, w/h 0,
-                        // key > 0x1FFFFF, y >= h, a child from another tree or already parented,
+                        // a key Keystroke.fromWire refuses (reserved bits, control characters,
+                        // surrogates, unknown key ordinals), y >= h, a child from another tree or already parented,
                         // re-registering a built-in verb)
     Full = -5,          // PRISM_ERR_FULL: a fixed-capacity slot set is full (PRISM_MAX_ACTIONS actions;
                         // PRISM_MAX_SUBS binds on one signal)

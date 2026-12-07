@@ -393,10 +393,8 @@ pub const Control = struct {
     tombstone: bool = false, // if unobservable, emit an opaque seal instead of omitting
     // Routed input: a focusable control sets `on_keystroke`; the FocusRing dispatches a keypress to the
     // focused control's handler (returns true if it consumed the key). null ⇒ not interactive.
-    // LEGACY (deleted by keystrokes 11/11): use on_keystroke.
-    on_key: ?*const fn (*Control, key: u21) bool = null,
     /// The translated channel's handler: text arrives as `.text`, every command as a `.chord`. Returns
-    /// true when it consumed the keystroke. null = not interactive (unless the legacy `on_key` is set).
+    /// true when it consumed the keystroke. null = not interactive.
     on_keystroke: ?*const fn (*Control, ks: Keystroke) bool = null,
     /// Physical key edges (down / repeat / up), the second input channel beside `on_keystroke`'s translated
     /// stream. A control that returns true for a `down` is the recipient of that key's `repeat`s and its
@@ -651,19 +649,14 @@ pub const Control = struct {
     pub fn paint(self: *const Control, painter: *anyopaque, rect: Rect, theme: *const Theme) void {
         self.vtable.paint.?(self, painter, rect, theme);
     }
-    /// Deliver one keystroke: `on_keystroke` when set; otherwise the legacy `on_key` through
-    /// `Keystroke.toLegacy` (text a legacy handler would misread is not delivered). False when consumed by none.
+    /// Deliver one keystroke to `on_keystroke`. False when there is no handler or it declined.
     pub fn keystroke(self: *Control, ks: Keystroke) bool {
         if (self.on_keystroke) |h| return h(self, ks);
-        if (self.on_key) |h| {
-            const k = ks.toLegacy() orelse return false;
-            return h(self, k);
-        }
         return false;
     }
     /// True when the control is interactive: it has a keystroke handler (`OverlayLayer.keyOwner` reads this).
     pub fn takesKeys(self: *const Control) bool {
-        return self.on_keystroke != null or self.on_key != null;
+        return self.on_keystroke != null;
     }
     /// Mark this control dirty at `level` (and the levels it cascades into). Called by `Signal.set`
     /// on every subscriber, which is how a data change reaches the frame loop. If `on_invalidate` is
@@ -751,36 +744,6 @@ pub const Control = struct {
 pub fn setNativePaintAll(root: *Control) void {
     root.native_paint = true;
     for (root.vtable.children(root)) |child| setNativePaintAll(child);
-}
-
-/// LEGACY (deleted by keystrokes 11/11).
-/// The translated key stream's command sentinels (the `0xF000..0xF00F` block): what a terminal decoder, the
-/// web host and the pixel session deliver for arrows, Home/End, the Shift-selection variants and PgUp/PgDn.
-/// A control matches these names, never the raw literals (the review of 1e9eb83..0b01886 found Up and Down
-/// swapped in four controls because each spelled the numbers by hand). Up is 0xF002 and Down 0xF003.
-pub const KeySentinel = struct {
-    pub const up: u21 = 0xF002;
-    pub const down: u21 = 0xF003;
-    pub const left: u21 = 0xF004;
-    pub const right: u21 = 0xF005;
-    pub const home: u21 = 0xF006;
-    pub const end: u21 = 0xF007;
-    pub const shift_left: u21 = 0xF008;
-    pub const shift_right: u21 = 0xF009;
-    pub const shift_home: u21 = 0xF00A;
-    pub const shift_end: u21 = 0xF00B;
-    pub const pgup: u21 = 0xF00C;
-    pub const pgdn: u21 = 0xF00D;
-    /// "The context menu of what has focus" (the Menu key, Shift+F10): `routeLoopKey` offers it as any key, then
-    /// makes a keyboard `ContextRequest` of it. Never a scalar to insert.
-    pub const context: u21 = 0xF00E;
-};
-
-/// LEGACY (deleted by keystrokes 11/11).
-/// True for a translated-stream code that is a command sentinel (arrows, Home/End, PgUp/PgDn, context: the
-/// `0xF000..0xF00F` block), never a scalar to insert. A control that inserts text declines these.
-pub fn isKeySentinel(key: u21) bool {
-    return key >= 0xF000 and key <= 0xF00F;
 }
 
 /// Shared `VTable.arrange` body for a leaf control (nothing to position — it has no children and its
@@ -1239,16 +1202,9 @@ test "invalidate(.measure) walks past an already measure-dirty ancestor to reach
 
 test "Control.keystroke" {
     const S = struct {
-        var legacy_seen: ?u21 = null;
-        var legacy_calls: u32 = 0;
-        var new_calls: u32 = 0;
-        fn legacy(_: *Control, k: u21) bool {
-            legacy_seen = k;
-            legacy_calls += 1;
-            return true;
-        }
-        fn typed(_: *Control, _: Keystroke) bool {
-            new_calls += 1;
+        var seen: ?Keystroke = null;
+        fn typed(_: *Control, ks: Keystroke) bool {
+            seen = ks;
             return true;
         }
     };
@@ -1257,15 +1213,8 @@ test "Control.keystroke" {
     const c = &tb.control;
     try std.testing.expect(!c.takesKeys());
     try std.testing.expect(!c.keystroke(Keystroke.key(.arrow_down)));
-    c.on_key = S.legacy;
-    try std.testing.expect(c.takesKeys());
-    try std.testing.expect(c.keystroke(Keystroke.key(.arrow_down)));
-    try std.testing.expectEqual(@as(?u21, 0xF003), S.legacy_seen);
-    S.legacy_calls = 0;
-    try std.testing.expect(!c.keystroke(Keystroke.char(0xF003)));
-    try std.testing.expectEqual(@as(u32, 0), S.legacy_calls);
     c.on_keystroke = S.typed;
-    try std.testing.expect(c.keystroke(Keystroke.key(.arrow_down)));
-    try std.testing.expectEqual(@as(u32, 0), S.legacy_calls);
-    try std.testing.expectEqual(@as(u32, 1), S.new_calls);
+    try std.testing.expect(c.takesKeys());
+    try std.testing.expect(c.keystroke(Keystroke.char(0xF003)));
+    try std.testing.expectEqual(@as(?Keystroke, Keystroke.char(0xF003)), S.seen);
 }

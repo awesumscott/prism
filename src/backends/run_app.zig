@@ -179,9 +179,6 @@ pub const Options = struct {
     /// Host-first key hook for `terminal` mode, forwarded verbatim to `terminal.RunOptions.on_keystroke`/
     /// `key_ctx`. `null` (default) = unchanged historical routing. Ignored by every other mode.
     on_keystroke: ?*const fn (ctx: ?*anyopaque, ks: prism.Keystroke) bool = null,
-    /// LEGACY (deleted by keystrokes 11/11): `on_keystroke` with the key as a `u21`, forwarded to
-    /// `terminal.RunOptions.on_key`. Ignored when `on_keystroke` is set.
-    on_key: ?*const fn (ctx: ?*anyopaque, key: u21) bool = null,
     key_ctx: ?*anyopaque = null,
     /// Host-first physical key-edge hook for the pixel hosts: `PixelSession.Config.on_key_edge` /
     /// `key_edge_ctx`, offered every key `down` before the focused control's `on_key_edge`. A terminal
@@ -201,8 +198,8 @@ pub const Options = struct {
     /// `error.MissingEnixTerminal` otherwise. Ignored on every hosted target.
     enix_terminal: ?EnixTerminal = null,
     /// Freestanding-Enix `.terminal` mode only: `false` (default): an arrow is offered to the focused
-    /// control's `on_key` first and moves the `FocusRing` only on a decline (`FocusRing.handleArrow`).
-    /// `true`: an arrow never moves focus; it goes to the focused control's `on_key` like any other key
+    /// control's `on_keystroke` first and moves the `FocusRing` only on a decline (`FocusRing.handleArrow`).
+    /// `true`: an arrow never moves focus; it goes to the focused control's `on_keystroke` like any other key
     /// and a decline is dropped (Tab/Shift-Tab still cycle focus), for a program whose one control owns
     /// the arrows (prismsh-TUI's Repl history recall, 01M0TMZ71). Ignored on every hosted target and
     /// outside `.terminal` mode; the hosted twin is `raw_arrows`.
@@ -212,10 +209,10 @@ pub const Options = struct {
     raw_arrows: bool = false,
     /// Extra raw bytes that quit the loop, forwarded to the HOSTED `.terminal` arm's
     /// `terminal.RunOptions.quit_keys` (`prism_terminal.runOpts`). A lone Escape quits on BOTH arms
-    /// UNLESS the focused control (or `on_key`) claims it — never unconditionally (01M0VHVAX: this
+    /// UNLESS the focused control (or `on_keystroke`) claims it — never unconditionally (01M0VHVAX: this
     /// used to say "ALWAYS quits", which RISK-2's fix (below, `enixRouteKey`) falsified on the
     /// freestanding side alone; `terminal.zig`'s hosted `runOpts` now offers a lone Escape to
-    /// `opts.on_key` then the `FocusRing` FIRST too, the same shape, so the two arms genuinely agree
+    /// `opts.on_keystroke` then the `FocusRing` FIRST too, the same shape, so the two arms genuinely agree
     /// again — see terminal.zig's own `runOpts` doc). This field is only the ADDITIONAL-keys set for
     /// an UNCONSUMED key; the decoder's no-continuation Escape resolution itself is not gated by it on
     /// either arm.
@@ -313,7 +310,6 @@ fn terminalOptions(opts: Options) terminal.RunOptions {
         .tick_ctx = opts.tick_ctx,
         .quit_keys = opts.quit_keys, // RISK-1: forwarded, not silently defaulted — see Options.quit_keys
         .on_keystroke = opts.on_keystroke,
-        .on_key = opts.on_key,
         .key_ctx = opts.key_ctx,
         .on_key_edge = opts.on_key_edge,
         .key_edge_ctx = opts.key_edge_ctx,
@@ -549,7 +545,7 @@ const utf8_idle_flush: u32 = 8;
 /// like any other key and a decline is dropped: an arrow never moves focus.
 ///
 /// RISK-2: Escape is offered to the FocusRing/focused-control FIRST — never quits unconditionally. A
-/// control can have its own reason to consume Escape (e.g. `prism.Repl.onKey` dismissing an open
+/// control can have its own reason to consume Escape (e.g. `prism.Repl.onKeystroke` dismissing an open
 /// completion popup without accepting it, repl.zig:353) and that consumption must win: an app wiring
 /// the popup seam would otherwise be killed by this dispatcher's default route instead of getting its
 /// popup closed. `ring.handleKey` already returns `false` when nothing consumes the key (repl.zig's own
@@ -557,7 +553,7 @@ const utf8_idle_flush: u32 = 8;
 /// unchanged for every app that doesn't wire a popup — only a control that actively claims Escape now
 /// gets to.
 ///
-/// `overlay` (01M28K3PP, 01M28T85G RISK 9): when set and its topmost entry wires `on_key` (a ContextMenu
+/// `overlay` (01M28K3PP, 01M28T85G RISK 9): when set and its topmost entry wires `on_keystroke` (a ContextMenu
 /// does), that entry takes EVERY key exclusively — consumed or not, nothing behind it sees the key, so an
 /// open menu's Escape closes the menu instead of reaching the quit path.
 fn enixRouteKey(edges: *prism.KeyEdges, hook: ?prism.HostEdgeHook, ring: *prism.FocusRing, ks: prism.Keystroke, raw_arrows: bool, overlay: ?*prism.OverlayLayer) bool {
@@ -1007,14 +1003,14 @@ test "enixRouteKey: table — Escape-only quit (Ks.char('q') is an ordinary prin
     try testing.expect(a.control.focused);
 
     // Ks.char('q') is no longer special (01M0TMZ71: prismsh-TUI needs it typeable) — it's an ordinary printable
-    // that reaches the focused control's on_key via FocusRing.handleKey, same as any other letter.
+    // that reaches the focused control's on_keystroke via FocusRing.handleKey, same as any other letter.
     route_key_hits = 0;
     try testing.expect(enixRouteKey(&edges, null, &ring, Ks.char('q'), false, null));
     try testing.expectEqual(@as(u32, 1), route_key_hits);
     try testing.expect(a.control.focused); // Ks.char('q') doesn't move focus
 
     // raw_arrows = false (default): the arrow is OFFERED to the focused control, and a handler that
-    // consumes it keeps it -- all four reach on_key and nothing moves.
+    // consumes it keeps it -- all four reach on_keystroke and nothing moves.
     route_key_hits = 0;
     try testing.expect(enixRouteKey(&edges, null, &ring, Ks.key(.arrow_up), false, null));
     try testing.expect(enixRouteKey(&edges, null, &ring, Ks.key(.arrow_left), false, null));
@@ -1050,7 +1046,7 @@ test "enixRouteKey: table — Escape-only quit (Ks.char('q') is an ordinary prin
     try testing.expectEqual(@as(u32, 2), route_key_hits);
 
     // raw_arrows = true (prismsh-TUI's Repl history recall): arrows route to the focused control's
-    // on_key alone — focus does NOT move.
+    // on_keystroke alone — focus does NOT move.
     route_key_hits = 0;
     try testing.expect(enixRouteKey(&edges, null, &ring, Ks.key(.arrow_up), true, null));
     try testing.expect(a.control.focused); // unchanged — no focus move under raw_arrows
@@ -1060,7 +1056,7 @@ test "enixRouteKey: table — Escape-only quit (Ks.char('q') is an ordinary prin
     try testing.expect(enixRouteKey(&edges, null, &ring, Ks.key(.tab), true, null));
     try testing.expect(b.control.focused);
 
-    // A plain printable < 0x100 reaches the focused control's on_key via FocusRing.handleKey.
+    // A plain printable < 0x100 reaches the focused control's on_keystroke via FocusRing.handleKey.
     route_key_hits = 0;
     try testing.expect(enixRouteKey(&edges, null, &ring, Ks.char('x'), false, null));
     try testing.expectEqual(@as(u32, 1), route_key_hits);
@@ -1184,7 +1180,7 @@ test "runEnixTerminal (fake Io, raw_arrows=false): a plain key + a byte-by-byte 
     var back = try prism.Surface.init(testing.allocator, w, h);
     defer back.deinit(testing.allocator);
 
-    // 'a' (a plain key, routed to on_key) — then an Up-arrow escape sequence delivered ONE BYTE PER
+    // 'a' (a plain key, routed to on_keystroke) — then an Up-arrow escape sequence delivered ONE BYTE PER
     // readByte call (ESC, '[', 'A' — exercising the mid-escape read-ahead loop) — then a lone ESC with
     // nothing after it: the script is now EXHAUSTED, so the inner loop's next `readByte` reports
     // `.quit` (FakeIo's contract, 01M0TM9H8) and `runEnixTerminal` returns UNCONDITIONALLY right there
@@ -1218,7 +1214,7 @@ test "runEnixTerminal (fake Io, raw_arrows=false): a plain key + a byte-by-byte 
     // without invalidating, so iters 2 and 3 are idle and skipped. Total: 2.
     try testing.expectEqual(@as(u32, 2), io_state.write_calls);
     // The Up arrow was OFFERED to the focused control and its handler consumed it: both keys reached
-    // on_key and focus stayed on `a` (the ring moves only on a decline: the next test).
+    // on_keystroke and focus stayed on `a` (the ring moves only on a decline: the next test).
     try testing.expect(a.control.focused);
     try testing.expect(!b.control.focused);
     try testing.expectEqual(@as(u32, 2), route_key_hits);
@@ -1243,7 +1239,7 @@ test "runEnixTerminal (fake Io, raw_arrows=false): an arrow escape on a control 
     var back = try prism.Surface.init(testing.allocator, w, h);
     defer back.deinit(testing.allocator);
 
-    // 'a' (a plain key, routed to on_key) — then an Up-arrow escape sequence delivered ONE BYTE PER
+    // 'a' (a plain key, routed to on_keystroke) — then an Up-arrow escape sequence delivered ONE BYTE PER
     // readByte call (ESC, '[', 'A' — exercising the mid-escape read-ahead loop) — then a lone ESC with
     // nothing after it: the script is now EXHAUSTED, so the inner loop's next `readByte` reports
     // `.quit` (FakeIo's contract, 01M0TM9H8) and `runEnixTerminal` returns UNCONDITIONALLY right there
@@ -1280,7 +1276,7 @@ test "runEnixTerminal (fake Io, raw_arrows=false): an arrow escape on a control 
     try testing.expect(io_state.write_len > 0);
 }
 
-test "runEnixTerminal (fake Io, raw_arrows=true): the same arrow byte sequence routes to on_key instead of moving focus" {
+test "runEnixTerminal (fake Io, raw_arrows=true): the same arrow byte sequence routes to on_keystroke instead of moving focus" {
     var a = prism.TextBlock.init("a");
     var b = prism.TextBlock.init("b");
     a.control.on_keystroke = routeKeyHandler;
@@ -1324,11 +1320,11 @@ test "runEnixTerminal (fake Io, raw_arrows=true): the same arrow byte sequence r
     // invalidate). So only iter 1's initial-dirty frame ever presents; iters 2 and 3 are genuinely idle
     // and the dirty-gate skips them — this is the exact CPU saving RISK-1 exists for.
     try testing.expectEqual(@as(u32, 2), io_state.write_calls);
-    // raw_arrows=true: the Up arrow did NOT move focus — it routed to the focused control's on_key,
+    // raw_arrows=true: the Up arrow did NOT move focus — it routed to the focused control's on_keystroke,
     // same as 'a' did. Focus is still on `a` (FocusRing's initial focus) for both hits.
     try testing.expect(a.control.focused);
     try testing.expect(!b.control.focused);
-    try testing.expectEqual(@as(u32, 2), route_key_hits); // 'a' AND the Up arrow both reached on_key
+    try testing.expectEqual(@as(u32, 2), route_key_hits); // 'a' AND the Up arrow both reached on_keystroke
 }
 
 test "runEnixTerminal (fake Io): a lone Escape at an exhausted script quits via .quit (EOF), not Decoder.flush" {
@@ -1626,7 +1622,7 @@ test "runEnixTerminal composites a pushed overlay over the base render, not just
     try testing.expectEqualStrings("R", front.at(2, 1).glyph());
 }
 
-test "runEnixTerminal: the topmost overlay's on_key gets first crack at every key" {
+test "runEnixTerminal: the topmost overlay's on_keystroke gets first crack at every key" {
     var base = prism.TextBlock.init("BASE");
     const root = &base.control;
 
@@ -1676,34 +1672,15 @@ test "runEnixTerminal: the topmost overlay's on_key gets first crack at every ke
     });
 
     // Without the fix, `enixRouteKey` never consults the overlay at all: Escape falls straight to the
-    // (unfocused, empty) FocusRing, is never consumed, and the loop quits WITHOUT the overlay's on_key
+    // (unfocused, empty) FocusRing, is never consumed, and the loop quits WITHOUT the overlay's on_keystroke
     // ever firing.
     try testing.expectEqual(@as(u32, 1), hit_count);
-}
-
-test "routeLoopKey's key codes are the decoder's (the core mirror of enix_term.Key cannot drift)" {
-    const et = prism.enix_term;
-    const ov = prism.LoopKeys;
-    try testing.expectEqual(et.Key.esc, ov.esc);
-    try testing.expectEqual(et.Key.up, ov.up);
-    try testing.expectEqual(et.Key.down, ov.down);
-    try testing.expectEqual(et.Key.left, ov.left);
-    try testing.expectEqual(et.Key.right, ov.right);
-    // The control layer's names (`core.KeySentinel`) are the same codes.
-    const ks = prism.KeySentinel;
-    try testing.expectEqual(et.Key.up, ks.up);
-    try testing.expectEqual(et.Key.down, ks.down);
-    try testing.expectEqual(et.Key.left, ks.left);
-    try testing.expectEqual(et.Key.right, ks.right);
-    try testing.expectEqual(et.Key.pgup, ks.pgup);
-    try testing.expectEqual(et.Key.pgdn, ks.pgdn);
-    try testing.expectEqual(et.Key.context, ks.context);
 }
 
 test "runEnixTerminal: Escape with a ContextMenu open CLOSES THE MENU and the app keeps running" {
     // The review's hazard: the menu wired no key handling and the loop let a key the top entry didn't
     // consume fall through to the ring, so an open menu was display-only and Escape QUIT THE APP. Now the
-    // menu owns the keyboard while it floats (its generic on_key), and the loop routes exclusively to it.
+    // menu owns the keyboard while it floats (its generic on_keystroke), and the loop routes exclusively to it.
     var typed = prism.TextBlock.init("base");
     const Typed = struct {
         var got: ?prism.Keystroke = null;
@@ -1762,7 +1739,7 @@ test "enixRouteKey: Escape is offered to the focused control FIRST — a control
     const items = [_]*prism.Control{&a.control};
     var ring = prism.FocusRing.init(&items);
 
-    // A control that claims Escape for itself (mirrors `prism.Repl.onKey`'s popup-dismiss case,
+    // A control that claims Escape for itself (mirrors `prism.Repl.onKeystroke`'s popup-dismiss case,
     // repl.zig:353 — `0x1B => { self.closePopup(); return true; }`): consumed, the loop keeps going.
     a.control.on_keystroke = struct {
         fn h(_: *prism.Control, ks: prism.Keystroke) bool {
@@ -1780,8 +1757,8 @@ test "enixRouteKey: Escape is offered to the focused control FIRST — a control
     }.h;
     try testing.expect(!enixRouteKey(&edges, null, &ring, prism.Keystroke.key(.escape), false, null)); // not consumed ⇒ false ⇒ caller quits
 
-    // No `on_key` at all (the common case: most apps never wire one) — FocusRing.handleKey's own
-    // `if (f.on_key) |h| return h(f, key); return false;` — still quits, matching every consumer
+    // No `on_keystroke` at all (the common case: most apps never wire one) — FocusRing.handleKey's own
+    // `if (f.on_keystroke) |h| return h(f, ks); return false;` — still quits, matching every consumer
     // before this fix (prismtui, prismsh's Repl-without-a-popup).
     a.control.on_keystroke = null;
     try testing.expect(!enixRouteKey(&edges, null, &ring, prism.Keystroke.key(.escape), false, null));
@@ -2392,7 +2369,7 @@ fn recordEdge(_: *prism.Control, e: prism.KeyEdge) bool {
     return true;
 }
 
-test "runEnixTerminal: a Ctrl+Right chord reaches the focused control's on_key_edge, not on_key; plain Right does not (01M93SW0Q)" {
+test "runEnixTerminal: a Ctrl+Right chord reaches the focused control's on_key_edge, not on_keystroke; plain Right does not (01M93SW0Q)" {
     var a = prism.TextBlock.init("a");
     a.control.on_keystroke = declineKeyHandler;
     a.control.on_key_edge = recordEdge;
@@ -2422,7 +2399,7 @@ test "runEnixTerminal: a Ctrl+Right chord reaches the focused control's on_key_e
     try testing.expectEqual(@as(u32, 2), chord_edges); // Ctrl+Right and Alt+x
     try testing.expectEqual(prism.Key.x, chord_last.key); // (the synthetic up of Alt+x is the last edge)
     try testing.expect(chord_last.mods.alt and chord_last.synthetic);
-    try testing.expectEqual(@as(u32, 1), route_key_hits); // only the plain Right reached on_key
+    try testing.expectEqual(@as(u32, 1), route_key_hits); // only the plain Right reached on_keystroke
 }
 
 var chord_seen: ?prism.Keystroke = null;

@@ -799,7 +799,7 @@ test "forest: focused moves to the key-owning menu while it is open, and back to
 
     // Escape, through the key rule — the menu closes itself (open-state is layer membership), and the
     // focus is the base's again with no edge anyone had to deliver.
-    try testing.expectEqual(@as(?bool, true), f.layer.routeKey(0x1B));
+    try testing.expectEqual(@as(?bool, true), f.layer.routeKey(Keystroke.key(.escape)));
     try testing.expect(f.layer.isEmpty());
     s = try f.wire(f.view(.{}, true), &buf);
     try testing.expect(stateOf(s, "Go").?.focused);

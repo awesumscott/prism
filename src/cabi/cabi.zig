@@ -600,12 +600,12 @@ pub fn addAction(node: *generated.Node, verb: u8, cap: u16, fn_: ?PrismActionFn)
     return PRISM_OK;
 }
 
-/// Keep `Tag.initClosable`'s bespoke `close_action` field -- read DIRECTLY by `Tag.onKey`, bypassing
+/// Keep `Tag.initClosable`'s bespoke `close_action` field -- read DIRECTLY by `Tag.onKeystroke`, bypassing
 /// the generic `control.actions` walk `invokeAction`/`prism_control_invoke` use (see
 /// `prism_tag_new_closable`'s doc comment) -- in lockstep with `node.actions[slot]` whenever `addAction`
 /// mutates that slot on a closable Tag node. Without this, `prism_control_add_action(tag, .invoke,
 /// stricter_cap, fn2)` updates the agent-invoke path's authority check (`control.actions[0].cap`) but
-/// leaves the KEYBOARD path (`Tag.onKey` → `self.close_action.cap`) checking the ORIGINAL, looser cap
+/// leaves the KEYBOARD path (`Tag.onKeystroke` → `self.close_action.cap`) checking the ORIGINAL, looser cap
 /// forever -- an authority-gate divergence where the keyboard path can fire a callback the agent path
 /// would deny (01M1T5HZV item 3b). A no-op for every other control kind (cheap kind check).
 fn syncTagCloseAction(node: *generated.Node, slot: usize) void {
@@ -1372,7 +1372,7 @@ pub export fn prism_signal_f32_get(s: ?*PrismSignal, out_v: ?*f32) callconv(.c) 
 // `Tag.initClosable` is a SECOND constructor on the already-tabled MECHANICAL `tag` entry (kind_tag
 // already registered by spec.zig's plain `Tag.init` row) -- no new Kind/Node.body arm is needed, so this
 // is a hand export placed directly beside the mechanical table (`generated.zig`) rather than a new
-// `frozen` spec entry. `Tag.onKey` invokes `close_action.handler` DIRECTLY (bypassing the generic
+// `frozen` spec entry. `Tag.onKeystroke` invokes `close_action.handler` DIRECTLY (bypassing the generic
 // `control.actions` walk `invokeAction`/`prism_control_invoke` use), so `addAction` below ALSO points
 // `control.actions[0]` at the SAME trampoline + C callback -- the keyboard path and the agent-invoke
 // path converge on one callback instead of silently diverging. That convergence has to be MAINTAINED,

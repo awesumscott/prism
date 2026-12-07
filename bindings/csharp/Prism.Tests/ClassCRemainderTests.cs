@@ -364,7 +364,7 @@ public class ClassCRemainderTests
     {
         // PrismTree.SendKey routes through the generic FocusRing (prism_tree_key), which hard-codes Tab
         // as a focus-cycle key and never reaches the focused control -- Repl.SendKey (prism_repl_key)
-        // drives the control's own on_key directly, the same way TreeView.SendKey does. (The candidate
+        // drives the control's own on_keystroke directly, the same way TreeView.SendKey does. (The candidate
         // STRING content round-trips through the PrismStrSink convention -- proven at the Zig level,
         // cabi_test.zig; Repl always claims its tree's full height, so the popup anchors below the
         // visible surface here and isn't a reliable pixel-level assertion through this headless seam.)

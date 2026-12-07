@@ -37,7 +37,6 @@ pub const routeLoopKey = overlay.routeLoopKey;
 pub const keyboardContextRequest = overlay.keyboardContextRequest;
 pub const LoopKey = overlay.LoopKey;
 pub const HostKeyHook = overlay.HostKeyHook;
-pub const LoopKeys = overlay.LoopKeys;
 
 // TrueType (.ttf) runtime rasterizer: parse a real (untrusted) font + rasterize glyphs to grayscale coverage
 // (prism.ttf.*); the glyph atlas below bakes that coverage for the pixel path.

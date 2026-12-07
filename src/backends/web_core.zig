@@ -25,7 +25,7 @@ const ps = prism.pixel_surface;
 /// 5: the page supplies a third import, `clipboard` (`prism.clipboard.setText`); a page without it cannot instantiate the module.
 /// 6: `pointer` takes kind 5, `context` (the page's `contextmenu` at its point; the session's router no longer
 /// makes a request from the secondary button, so the page's event is the one request), and `translated` takes
-/// `KeySentinel.context` (0xF00E, the Menu key and Shift+F10).
+/// the context-request key (the Menu key and Shift+F10).
 /// 7: `translated` takes a keystroke in wire form (text scalar, or `0x80000000 | mods << 8 | key ordinal`); the `0xF0xx` and C0 command codes are gone.
 pub const abi_version: u32 = 7;
 
@@ -1367,7 +1367,7 @@ test "pointer: the browser's session makes no request from the secondary button;
     try testing.expectEqual(prism.ContextRequest.Source.pointer, ctx_last.source);
     try testing.expectEqual(@as(u16, @intCast(x)), ctx_last.x);
     try testing.expectEqual(@as(u16, @intCast(y)), ctx_last.y);
-    // The Menu key (0xF00E) is a keyboard request on what has focus.
+    // The Menu-key chord is a keyboard request on what has focus.
     try testing.expectEqual(Translated.handled, a.translated(prism.Keystroke.key(.context_menu).toWire()));
     try testing.expectEqual(@as(u32, 2), ctx_requests);
     try testing.expectEqual(prism.ContextRequest.Source.keyboard, ctx_last.source);

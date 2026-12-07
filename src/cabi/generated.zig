@@ -307,7 +307,7 @@ pub const Node = struct {
 
 pub export fn prism_control_set_invoke_caps(c: ?*cabi.PrismControl, caps: ?[*]const u16, n: usize) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    // BUG-3 (01M1TAHM6C): Tag.onKey gates its close action on `self.invoke_caps.has(cap)` exactly
+    // BUG-3 (01M1TAHM6C): Tag.onKeystroke gates its close action on `self.invoke_caps.has(cap)` exactly
     // like Button/Checkbox/RadioButton do, but this export used to reject `.tag` with
     // PRISM_ERR_KIND -- a closable Tag with a non-PUBLIC cap could be invoked from the agent path
     // (prism_control_invoke, which presents its own caps directly) but never from Enter/Space,
@@ -2613,7 +2613,7 @@ pub export fn prism_console_on_submit(c: ?*cabi.PrismControl, fn_: ?cabi.PrismSt
 // + `&tree.overlay` directly (the OverlayLayer C surface, 01M1TT62Z, that this seam was blocked on). The
 // candidates themselves cross through the §4a `PrismStrSink` convention (`cabi.onCandidatesTrampoline`) --
 // `CompletionPopup.candidates` borrows the sink's committed storage, which the core Repl only re-fires
-// on Tab while the popup is CLOSED (repl.zig's onKey), so it is never rewritten while borrowed.
+// on Tab while the popup is CLOSED (repl.zig's onKeystroke), so it is never rewritten while borrowed.
 //
 // The suffix seam (`on_complete`, 01M28K4A8) reuses `prism_eval_fn`'s shape verbatim (one string bounded
 // by a cap the callee sees) via its OWN Node scratch field (`complete_cb`), separate from `eval_cb` since
@@ -2793,7 +2793,7 @@ pub export fn prism_repl_key(c: ?*cabi.PrismControl, key: u32, out_consumed: ?*u
     _ = node.bodyOf(.repl) orelse return cabi.PRISM_ERR_KIND; // guard only: this fn touches the node, not the body
     const ks = prism.Keystroke.fromWire(key) orelse return cabi.PRISM_ERR_ARG;
     // Tab (popup seam) pushes/removes the Repl-owned popup through the core Zig OverlayLayer API
-    // DIRECTLY (repl.zig's onKey) -- no before/after compare needed: `OverlayLayer.push`/`remove` bump
+    // DIRECTLY (repl.zig's onKeystroke) -- no before/after compare needed: `OverlayLayer.push`/`remove` bump
     // the layer's own generation (01M28PCSY finding 5), so this is picked up automatically.
     const consumed = node.control().keystroke(ks);
     if (out_consumed) |o| o.* = @intFromBool(consumed);
@@ -3041,7 +3041,7 @@ pub export fn prism_accordion_new(t: ?*cabi.PrismTree, sections: ?[*]const Prism
 }
 
 /// Toggle section `index` (expand<->collapse; `single_expand` collapses the others). Mirrors what
-/// `headerOnKey`/Enter-Space already does on the section's own header sub-control, addressed by index
+/// `headerOnKeystroke`/Enter-Space already does on the section's own header sub-control, addressed by index
 /// instead (the section headers carry no `PrismControl` handle of their own to invoke through).
 pub export fn prism_accordion_toggle(c: ?*cabi.PrismControl, index: u32) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;

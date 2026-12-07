@@ -7,7 +7,7 @@
 //! **Value model**: holds a `current: usize` index into `[0, step_count)`. Two modes — either a direct
 //! `setCurrent` or a bound `*Signal(usize)`. Both clamp to `[0, step_count - 1]`.
 //!
-//! **Keys**: Left (0xF004) moves back one step; Right (0xF005) advances one step (clamped, no wrap).
+//! **Keys**: Left moves back one step; Right advances one step (clamped, no wrap).
 //! Tab/Escape NOT consumed.
 //!
 //! **Semantic face**: `role = .group`, focusable. No child Controls — steps are inline text.

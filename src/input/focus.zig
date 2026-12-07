@@ -71,13 +71,12 @@ pub const FocusRing = struct {
             f.invalidate(.visual);
         }
     }
-    /// Route a keystroke (a `Keystroke`, or a legacy integer code until the u21 path is deleted): Tab and
+    /// Route a keystroke: Tab and
     /// Shift+Tab cycle focus; anything else goes to the focused control's handler. A focused control that
     /// `wants_tab` is offered Tab first and keeps it iff its handler consumes it (a Repl's completion:
     /// otherwise unreachable in any run loop, 01M28T85G RISK 14). Text is never routing. Returns true if
     /// the keystroke was consumed.
-    pub fn handleKey(self: *FocusRing, key: anytype) bool {
-        const ks = Keystroke.from(key);
+    pub fn handleKey(self: *FocusRing, ks: Keystroke) bool {
         if (ks == .chord and ks.chord.key == .tab) {
             if (ks.chord.mods.shift) {
                 if (self.items.len == 0) return false;
@@ -100,8 +99,7 @@ pub const FocusRing = struct {
     /// (Left/Right always, Up/Down when `text_multiline` answers true: a caret at its edge stays in its
     /// field); otherwise the ring moves (Up/Left back, Down/Right forward). False only on an empty ring
     /// (nothing to move focus TO), as Tab's. Anything else is not an arrow and is not consumed.
-    pub fn handleArrow(self: *FocusRing, key: anytype) bool {
-        const ks = Keystroke.from(key);
+    pub fn handleArrow(self: *FocusRing, ks: Keystroke) bool {
         if (!ks.isArrow()) return false;
         const k = ks.chord.key;
         const horizontal = k == .arrow_left or k == .arrow_right;
@@ -359,4 +357,9 @@ test "FocusRing: text is never routing" {
     try testing.expect(a.control.focused);
     try testing.expect(ring.handleKey(Keystroke.with(.tab, .{ .ctrl = true })));
     try testing.expect(b.control.focused);
+}
+
+test "the routing functions take a Keystroke" {
+    try testing.expect(@typeInfo(@TypeOf(FocusRing.handleKey)).@"fn".param_types[1].? == Keystroke);
+    try testing.expect(@typeInfo(@TypeOf(FocusRing.handleArrow)).@"fn".param_types[1].? == Keystroke);
 }

@@ -6,7 +6,7 @@
 //! theme accent; all others render in `fg`. The prev (`‹`/`<`) and next (`›`/`>`) arrows sit at the far
 //! left and right; they are dim when at the boundary.
 //!
-//! **Keys**: Left (0xF004) / Right (0xF005) move one page; digit keys `1`–`9` jump to that page number
+//! **Keys**: Left / Right move one page; digit keys `1`–`9` jump to that page number
 //! (1-based, clamped). Tab/Escape NOT consumed.
 //!
 //! **Semantic face**: `role = .group`, focusable (on_keystroke set). No child Controls — the page buttons are

@@ -29,10 +29,11 @@ public class KeystrokeTests
         tree.Root = ti;
         tree.Layout(20, 1);
         tree.SetFocus(ti);
-        // U+F003 was Down. Whether the field inserts it is the text controls' task (keystrokes 8/11); here it
-        // is accepted as text and never acts as a command.
-        tree.SendKey(0xF003);
-        Assert.True(ti.Text == "" || ti.Text == "");
+        // U+F004 was Left: as text it is inserted between the letters, never a caret move.
+        tree.SendKey('a');
+        tree.SendKey(0xF004);
+        tree.SendKey('b');
+        Assert.Equal("a\uF004b", ti.Text);
     }
 
     [Fact]

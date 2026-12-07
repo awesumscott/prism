@@ -80,7 +80,7 @@ pub export fn prism_accordion_new(t: ?*cabi.PrismTree, sections: ?[*]const Prism
 }
 
 /// Toggle section `index` (expand<->collapse; `single_expand` collapses the others). Mirrors what
-/// `headerOnKey`/Enter-Space already does on the section's own header sub-control, addressed by index
+/// `headerOnKeystroke`/Enter-Space already does on the section's own header sub-control, addressed by index
 /// instead (the section headers carry no `PrismControl` handle of their own to invoke through).
 pub export fn prism_accordion_toggle(c: ?*cabi.PrismControl, index: u32) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;

@@ -76,8 +76,8 @@ extern "C" {
 #define PRISM_ERR_NULL          -1   /* a required pointer argument was NULL */
 #define PRISM_ERR_KIND          -2   /* the handle is not the control/signal kind this function expects */
 #define PRISM_ERR_OOM           -3   /* allocation failed */
-#define PRISM_ERR_ARG           -4   /* an argument was out of range (bad enum tag, over-cap id, w/h 0, key > 0x1FFFFF,
-                                        y >= h, a child OR a signal from another tree, a child already parented,
+#define PRISM_ERR_ARG           -4   /* an argument was out of range (bad enum tag, over-cap id, w/h 0, a key Keystroke.fromWire
+                                        refuses (reserved bits, control characters, surrogates, unknown key ordinals), y >= h, a child OR a signal from another tree, a child already parented,
                                         re-registering a built-in verb, an item index at/beyond the control's count) */
 #define PRISM_ERR_FULL          -5   /* a fixed-capacity slot set is full (PRISM_MAX_ACTIONS actions; PRISM_MAX_SUBS binds on one signal) */
 #define PRISM_ERR_STATE         -6   /* call out of order (row_text before layout, run re-entered, destroy/run from a callback,
@@ -309,7 +309,7 @@ uint32_t prism_abi_version(void);
                                 as before. A caller that treated the answer as "this library has no window" can read
                                 the capability off it. An ABI-4.9 caller links and runs unchanged.
                                 (9) a BEHAVIOR change, no new symbol -- prism_tree_key routes an arrow
-                                through FocusRing.handleArrow: offered to the focused control's on_key (its answer
+                                through FocusRing.handleArrow: offered to the focused control's on_keystroke (its answer
                                 is the claim), kept by a text control (Left/Right; Up/Down when multi-line), else it
                                 moves focus; consumed = 1 for each of those. It answered 0 for an arrow no control
                                 took and never moved focus. prism_tree_run no longer offers a declined arrow to the
@@ -324,7 +324,7 @@ uint32_t prism_abi_version(void);
                                 (7, 01M8XMBKFP) the context request -- prism_tableview_on_context(c, fn)
                                 with prism_row_context_fn and PRISM_ROW_NONE (c-abi.md §9h). One new symbol; and two
                                 existing inputs became valid with no symbol of their own: prism_tree_pointer_event
-                                kind PRISM_POINTER_KIND_CONTEXT (5) and prism_tree_key's key 0xF00E (the Menu key and
+                                kind PRISM_POINTER_KIND_CONTEXT (5) and prism_tree_key's Menu-key chord (the Menu key and
                                 Shift+F10; enum prism_key's PRISM_KEYCODE_CONTEXT_MENU is the key-edge form). Also new at this minor
                                 with no symbol: PrismPixelOptions.hover_mix (01M8QEP4J), the first former _pad2
                                 byte, read with PRISM_PIXEL_OPT_METRICS. An ABI-4.6 caller links and runs unchanged.
@@ -373,7 +373,7 @@ uint32_t prism_abi_version(void);
                                 (prism_control_set_invoke_caps grants its keyboard caps), and a focused Repl
                                 gets Tab before the focus ring (01M28T85G); (3) prism_tree_semantic projects
                                 the overlay entries floating above `root` (stream version 2's `layer`
-                                record), and prism_tree_key's key owner is the topmost entry WITH an on_key
+                                record), and prism_tree_key's key owner is the topmost entry WITH an on_keystroke
                                 -- a key-transparent entry above it no longer returns the keys to the focus
                                 ring (01M28TCAF). A library/header mismatch here fails the prism test build
                                 (cabi_test.zig). */

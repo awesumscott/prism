@@ -5670,7 +5670,7 @@ pub const Window = struct {
     /// Realize a `.completion_list` entry: the SAME shell kind, hosting a native LISTBOX populated from
     /// `candidates`/`selected`, and NON-ACTIVATING (§3a item 2). The non-activating half is the whole
     /// point: the rejected "activating CompletionPopup shell" made the LISTBOX a second key authority
-    /// beside `Repl.onKey`, so Escape and Enter bypassed the model and needed message-pump intercepts to
+    /// beside `Repl.onKeystroke`, so Escape and Enter bypassed the model and needed message-pump intercepts to
     /// patch back. Here the popup is key-transparent, its owner drives it, and a POINTER choice runs the
     /// control's own `accept` (`acceptCompletionChoice`).
     fn showCompletionShell(self: *Window, cp: *prism.CompletionPopup, entry: prism.OverlayEntry) !void {
