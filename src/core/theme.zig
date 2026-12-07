@@ -253,7 +253,17 @@ pub const PixelMetrics = struct {
     /// defaults can be transcribed from USER32 unchanged.
     pub const reference_dpi: u16 = 96;
 
-    /// This metric set rescaled to `dpi`. EVERY field here is a device-pixel length written at
+    /// `u16` fields that are NOT reference-dpi lengths and so stay as written. Empty today: every `u16`
+    /// here is a length, and the non-length fields (`bevel_depth`, `hover_mix`, `tab_display_inset`) are
+    /// other types, which `scaledFor` skips by type. A future `u16` that is not a length is listed here.
+    const unscaled = [_][]const u8{};
+
+    fn isUnscaled(comptime name: []const u8) bool {
+        inline for (unscaled) |u| if (std.mem.eql(u8, u, name)) return true;
+        return false;
+    }
+
+    /// This metric set rescaled to `dpi`. EVERY `u16` field here is a device-pixel length written at
     /// `reference_dpi`, so on a scaled display they are all wrong by the scale factor — a 13 px
     /// checkbox indicator is 29 px at 225%, and a backend that budgets 13 measures a control the OS
     /// then draws too big for. A DPI-aware backend calls this once per window per DPI and lays out
@@ -267,17 +277,11 @@ pub const PixelMetrics = struct {
     pub fn scaledFor(self: PixelMetrics, dpi: u16) PixelMetrics {
         if (dpi == reference_dpi) return self;
         var out = self;
-        out.control_pad = scaleLen(self.control_pad, dpi);
-        out.control_gap = scaleLen(self.control_gap, dpi);
-        out.bevel_width = scaleLen(self.bevel_width, dpi);
-        out.border_radius = scaleLen(self.border_radius, dpi);
-        out.focus_ring_inset = scaleLen(self.focus_ring_inset, dpi);
-        out.focus_ring_width = scaleLen(self.focus_ring_width, dpi);
-        out.button_pad_h = scaleLen(self.button_pad_h, dpi);
-        out.button_pad_v = scaleLen(self.button_pad_v, dpi);
-        out.checkbox_box_px = scaleLen(self.checkbox_box_px, dpi);
-        out.scrollbar_thick = scaleLen(self.scrollbar_thick, dpi);
-        out.tab_page_pad = scaleLen(self.tab_page_pad, dpi);
+        inline for (@typeInfo(PixelMetrics).@"struct".field_names) |name| {
+            if (@FieldType(PixelMetrics, name) != u16) continue; // modes, weights and optionals are not lengths
+            if (comptime isUnscaled(name)) continue;
+            @field(out, name) = scaleLen(@field(self, name), dpi);
+        }
         return out;
     }
 };
@@ -311,14 +315,7 @@ pub const Theme = struct {
     /// mapping stays in one place (a token gains a fallback here, not at every call site).
     pub fn color(self: *const Theme, token: ColorToken) Color {
         return switch (token) {
-            .bg => self.bg,
-            .fg => self.fg,
-            .accent => self.accent,
-            .danger => self.danger,
-            .hover => self.hover,
-            .border => self.border,
-            .bevel_light => self.bevel_light,
-            .bevel_dark => self.bevel_dark,
+            inline else => |t| @field(self, @tagName(t)),
         };
     }
 
@@ -427,18 +424,13 @@ pub const classic = Theme{
 /// dimensional values (2 px bevel, 13 px checkbox, 16 px scrollbar, etc.) so a first-pass pixel
 /// paint body looks like a credible native dialog without tuning. A user may supply custom
 /// `PixelMetrics` for a modern look while keeping the same color palette.
-pub const native = Theme{
-    .bg = .white,
-    .fg = .black,
-    .accent = .blue,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .black,
-    .bevel_light = .white,
-    .bevel_dark = .black,
-    .density = .{ .pad = 1, .gap = 1 },
-    .pixel = .{}, // all PixelMetrics fields at their defaults (the Win9x/USER32 literals)
-};
+pub const native = nativeFrom(classic);
+
+fn nativeFrom(base: Theme) Theme {
+    var t = base;
+    t.pixel = .{}; // all PixelMetrics fields at their defaults (the Win9x/USER32 literals)
+    return t;
+}
 
 /// Look a preset up by name (the user-facing handle a config string carries). Returns `null` for an
 /// unknown name so the caller picks its own fallback (typically `default`). Cheap: a comptime string
@@ -732,6 +724,34 @@ test "PixelMetrics.scaledFor: scales every length, leaves the reference DPI alon
     try testing.expectEqual(BevelDepth.gradient, gradient.scaledFor(48).bevel_depth);
     gradient.bevel_depth = .solid;
     try testing.expectEqual(BevelDepth.solid, gradient.scaledFor(216).bevel_depth);
+}
+
+test "PixelMetrics.scaledFor: every u16 field is scaled (a new length needs no edit here), non-lengths are not" {
+    var m = PixelMetrics{};
+    inline for (@typeInfo(PixelMetrics).@"struct".field_names) |name| {
+        if (@FieldType(PixelMetrics, name) == u16) @field(m, name) = 10;
+    }
+    m.hover_mix = 77;
+    m.bevel_depth = .gradient;
+    const s = m.scaledFor(192); // 200%
+    inline for (@typeInfo(PixelMetrics).@"struct".field_names) |name| {
+        if (@FieldType(PixelMetrics, name) == u16) try testing.expectEqual(@as(u16, 20), @field(s, name));
+    }
+    try testing.expectEqual(@as(u8, 77), s.hover_mix);
+    try testing.expectEqual(BevelDepth.gradient, s.bevel_depth);
+}
+
+test "Theme.color: every token resolves to the field of the same name" {
+    const t = Theme{ .bg = .red, .fg = .green, .accent = .yellow, .danger = .blue, .hover = .magenta, .border = .cyan, .bevel_light = .white, .bevel_dark = .black };
+    inline for (@typeInfo(ColorToken).@"enum".field_names) |name| {
+        try testing.expectEqual(@field(t, name), t.color(@field(ColorToken, name)));
+    }
+}
+
+test "native is classic plus default pixel metrics" {
+    var want = classic;
+    want.pixel = .{};
+    try testing.expect(std.meta.eql(want, native));
 }
 
 test "PixelMetrics.hover_mix: defaults to 64 (the presets' hover face) and scaledFor leaves it alone" {

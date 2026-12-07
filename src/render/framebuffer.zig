@@ -78,19 +78,23 @@ pub const BitmapFont = struct {
     }
 };
 
+comptime {
+    // `Color` is `default` followed by the eight ANSI colours in ANSI order (black, red, green, yellow,
+    // blue, magenta, cyan, white): `paletteIndex`, the compositor's SGR code and the VGA attribute all
+    // derive from that order. Reordering `Color` fails here, not silently on screen.
+    const names = [_][]const u8{ "default", "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white" };
+    const fields = @typeInfo(Color).@"enum".field_names;
+    std.debug.assert(fields.len == names.len);
+    for (names, 0..) |n, i| {
+        std.debug.assert(std.mem.eql(u8, n, fields[i]));
+        std.debug.assert(@backingInt(@field(Color, n)) == i);
+    }
+}
+
 /// Map a `Color` to a palette index 0..7 (ANSI order). `default` ⇒ black background / light-grey text.
 pub fn paletteIndex(c: Color, is_bg: bool) u3 {
-    return switch (c) {
-        .default => if (is_bg) 0 else 7,
-        .black => 0,
-        .red => 1,
-        .green => 2,
-        .yellow => 3,
-        .blue => 4,
-        .magenta => 5,
-        .cyan => 6,
-        .white => 7,
-    };
+    if (c == .default) return if (is_bg) 0 else 7;
+    return @intCast(@backingInt(c) - 1);
 }
 
 /// The classic dim 8-colour VGA/ANSI palette as `0x00RRGGBB`, indexed by `paletteIndex`.

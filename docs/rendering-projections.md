@@ -51,11 +51,12 @@ code, out of any seam's reach), and accepting the glyph tier is **cell-only and 
 Controls paint grapheme-cluster cells into a `Surface`; the ANSI-diff compositor presents to a terminal.
 prism owns rendering. Unit = character cells. The library today.
 
-### 1b. Cell → framebuffer / VGA (PARTLY BUILT — the cheap Enix path)
+### 1b. Cell → framebuffer / VGA (BUILT — the cheap Enix path)
 Same cell `Surface`, presented to memory instead of a terminal: the CP437 VGA-text encoder
-(`render/vga_text.zig`, host-tested) already does this for text-mode; a **bitmap-font framebuffer
-presenter** is the small remaining piece (draw each cell's glyph from a fixed font into a pixel buffer).
-This reuses the *entire* existing render path — no proportional metrics, no shaping, no font stack — and
+(`render/vga_text.zig`) does this for text-mode, and the **bitmap-font framebuffer presenter**
+(`render/framebuffer.zig`: `present` draws each cell's glyph from a `BitmapFont` into a `Framebuffer`) does it for linear
+pixels; both are host-tested, and `examples/fb_gallery.zig` renders through the latter. Both read the one ANSI
+`Color` order (`framebuffer.paletteIndex`). This reuses the *entire* existing render path — no proportional metrics, no shaping, no font stack — and
 **serves Enix's console now**. It is the cheapest way to put prism on a framebuffer and the reason
 proportional self-pixel (below) is not on the Enix critical path.
 
@@ -70,10 +71,9 @@ runtime TrueType rasterizer + glyph-atlas seam (`render/ttf.zig` + `render/glyph
 the present path through `FontMetrics.face` (`.bitmap` → fixed cell; `.atlas` → proportional, kerned, variable
 advance). Antialiased-blend niceties + shaping (eventually bidi) are the remaining convergence tail (see the
 font note below); (b) `Surface`/`Cell` is a
-character grid — there is no pixel target type, and the render vtable is `render(*const Control, *Surface)`
-with `Surface` concrete, so this needs a `RenderTarget` abstraction (cell + pixel impls) **or a second
-`paint(*Painter)` vtable method, and a second render body per control** (you can't rasterize a `Border`
-from its cluster output); (c) a frame clock for animation (the scheduler is pull-once-on-dirty with no time
+character grid, so the pixel target is its own type, `PixelSurface` (`render/pixel_surface.zig`), and the vtable
+carries a second method, `paint(*Painter)`, beside `render(*const Control, *Surface)` (a `Border` cannot be
+rasterized from its cluster output, so a control that draws as pixels has a second render body); (c) a frame clock for animation (the scheduler is pull-once-on-dirty with no time
 source) — needed only for *animated* affordances (hover/press transitions), not static widgets.
 
 This projection was gated on "a consumer that actually needs a graphical native-widget look" — the Enix

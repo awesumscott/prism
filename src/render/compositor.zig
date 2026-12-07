@@ -14,21 +14,13 @@ const core = @import("../core/core.zig");
 const Surface = core.Surface;
 const Color = core.Color;
 const FixedBuf = core.FixedBuf;
+const framebuffer = @import("framebuffer.zig");
 
 const ESC = "\x1b";
 
 fn sgrCode(c: Color) u16 {
-    return switch (c) {
-        .default => 9, // 39 / 49 = the terminal's default foreground / background
-        .black => 0,
-        .red => 1,
-        .green => 2,
-        .yellow => 3,
-        .blue => 4,
-        .magenta => 5,
-        .cyan => 6,
-        .white => 7,
-    };
+    // 9 = 39 / 49, the terminal's default foreground / background.
+    return if (c == .default) 9 else framebuffer.paletteIndex(c, false);
 }
 
 /// A fixed-capacity ANSI delta buffer over a `FixedBuf` (one chunk of a diff; a frame that needs more
@@ -52,9 +44,11 @@ pub const AnsiBuf = struct {
 /// whatever the host writes next (a `ESC[2J` clear fills with the current background).
 const RESET = ESC ++ "[39;49m";
 
-/// Worst-case bytes one changed cell appends: `ESC[row;colH` (<= 14) + `ESC[3<n>m` (<= 6) +
-/// `ESC[4<n>m` (<= 6) + the cluster, plus the chunk's closing `RESET`, which must always still fit.
-const CELL_RESERVE = 26 + RESET.len + core.MAX_CLUSTER_BYTES;
+/// Worst-case bytes one changed cell appends, from the emitter's parts: `ESC[row;colH` (2 + 5 digits + 1 +
+/// 5 digits + 1), an fg and a bg SGR (`ESC[3<n>m`: ESC [ 3 n m = 5 each), an underline switch
+/// (`ESC[24m` = 5) and its chunk-end close (5), the cluster, plus the chunk's closing `RESET`, which must
+/// always still fit.
+const CELL_RESERVE = (2 + 5 + 1 + 5 + 1) + 2 * (3 + 1 + 1) + 2 * 5 + core.MAX_CLUSTER_BYTES + RESET.len;
 
 /// `diffChunk`/`diffToAnsi`/`diffPresent` compare cell for cell, so both surfaces must have the same
 /// dimensions; anything else is refused rather than diffed against blanks (a smaller baseline would
@@ -146,6 +140,22 @@ pub fn diffPresent(old: *const Surface, new: *const Surface, ctx: anytype, compt
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
+
+test "sgrCode and paletteIndex agree for every non-default colour (one ANSI order)" {
+    inline for (@typeInfo(Color).@"enum".field_names) |name| {
+        const c = @field(Color, name);
+        if (c == .default) {
+            try testing.expectEqual(@as(u16, 9), sgrCode(c));
+        } else {
+            try testing.expectEqual(@as(u16, framebuffer.paletteIndex(c, false)), sgrCode(c));
+            try testing.expectEqual(@as(u16, framebuffer.paletteIndex(c, true)), sgrCode(c));
+        }
+    }
+    // the ANSI SGR digits themselves: 30 black, 31 red, ... 37 white
+    try testing.expectEqual(@as(u16, 1), sgrCode(.red));
+    try testing.expectEqual(@as(u16, 3), sgrCode(.yellow));
+    try testing.expectEqual(@as(u16, 7), sgrCode(.white));
+}
 
 test "diffToAnsi: emits only the changed cells; identical frames emit nothing" {
     var a = try Surface.init(testing.allocator, 4, 1);
