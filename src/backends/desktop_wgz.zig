@@ -22,9 +22,9 @@ const key_table = blk: {
     break :blk t;
 };
 
-/// The prism keys wgz has no key for (the Japanese Ro key, `IntlRo`): nothing wgz sends maps to them. Listed so
+/// The prism keys wgz has no key for: nothing wgz sends maps to them. Empty since wgz gained `intl_ro`; kept so
 /// that a prism key wgz lacks that is not named here does not compile, and so the test notices when wgz gains one.
-const no_wgz_source = [_]prism.Key{.intl_ro};
+const no_wgz_source = [_]prism.Key{};
 
 fn hasWgzSource(comptime k: prism.Key) bool {
     return @hasField(input.Key, @tagName(k));

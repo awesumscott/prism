@@ -129,7 +129,7 @@ called `runApp`.**
 
 10. **Two vocabularies, one adapter.** prism's `Key`, `Mods` and pointer types stay prism's; wgz's stay wgz's.
     `desktop_wgz.zig` maps wgz's `Key` to prism's by tag name at comptime, with a comptime check and a test that every prism key
-    has a source (the one exception, `intl_ro`, which wgz has no key for, is named), so neither table can drift from the other unnoticed and no third list exists. `Key` gains
+    has a source (a prism key wgz lacked would have to be named; none is), so neither table can drift from the other unnoticed and no third list exists. `Key` gains
     `context_menu` (appended). The library cannot import wgz (the purity rule, wasm, Enix), and both ordinal
     orders are other ABIs' contracts, so a shared enum would have to be a third package every prism build
     depends on. What the ruling removes is the third copy of the platform decoders: the desktop host has none.
@@ -215,7 +215,7 @@ platform or setting here with no prism change beyond the build's target check.
 - The frame is tick, quit check, gate, raster, present, in that order; a present happens only for a painted
   frame or one the surface is owed, and an owed one repaints nothing.
 - Text enters once: as committed scalars while a text control is focused, as translated keys otherwise.
-- prism's `Key` and wgz's name the same keys by the same names; the mapping is derived, never listed (`intl_ro`, which wgz lacks, is the one named exception).
+- prism's `Key` and wgz's name the same keys by the same names; the mapping is derived, never listed (no exceptions since wgz gained `intl_ro`).
 
 **What each tier can prove.**
 - *Host tests, core against a recording fake `Shell`* (every platform, no dependency). A first frame presents
@@ -227,8 +227,8 @@ platform or setting here with no prism change beyond the build's target check.
   the next frame `quit`. With no `on_tick` an idle frame answers idle, with one it answers poll. Focus loss
   after a `down` delivers one `up`. A button change reported as a move becomes that button's edge. Sabotages:
   present unconditionally; translate while text is focused; skip the release.
-- *The adapter, at comptime and in a host test.* Every prism `Key` has a wgz key of the same name (except the named `intl_ro`,
-  which wgz does not have, so nothing maps to it); a wgz key prism lacks maps to nothing. One test per adapter
+- *The adapter, at comptime and in a host test.* Every prism `Key` has a wgz key of the same name
+  (a key wgz lacked would have to be named; none is); a wgz key prism lacks maps to nothing. One test per adapter
   function (key, mods, key event, the first-contact filter, a button change as a move, the wheel, metrics),
   run by `zig build test -Ddesktop=wgz` and by a gate leg that skips when `../wgz` does not exist.
 - *The shell, on Windows from WSL* (`zig build desktop-verify -Ddesktop=wgz`: a cross-built test exe,
