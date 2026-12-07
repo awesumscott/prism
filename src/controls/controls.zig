@@ -131,6 +131,7 @@ test {
     std.testing.refAllDecls(@This()); // every exported control, so a control the lists below forget (Mount, Rebar) still runs its tests
     _ = @import("box_chrome.zig");
     _ = @import("scroll_cursor.zig");
+    _ = @import("line_ring.zig");
     _ = @import("frame_glyphs.zig");
     _ = @import("frame_geom.zig");
     _ = @import("text_block.zig");

@@ -1386,6 +1386,26 @@ test "cabi: console append accumulates a partial line; flush commits it WITHOUT 
     try testing.expectEqualStrings("second", out_ptr.?[0..out_len]);
 }
 
+test "cabi: console flush with nothing partial adds no line; an empty appendline after the ring wraps is empty" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const con = generated.prism_console_new(t).?;
+    var count: u32 = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_console_flush(con));
+    try testing.expectEqual(PRISM_OK, generated.prism_console_line_count(con, &count));
+    try testing.expectEqual(@as(u32, 0), count);
+    for (0..64) |_| try testing.expectEqual(PRISM_OK, generated.prism_console_appendline(con, "x", 1));
+    try testing.expectEqual(PRISM_OK, generated.prism_console_flush(con));
+    try testing.expectEqual(PRISM_OK, generated.prism_console_appendline(con, "", 0));
+    try testing.expectEqual(PRISM_OK, generated.prism_console_line_count(con, &count));
+    try testing.expectEqual(@as(u32, 64), count);
+    var out_ptr: ?[*]const u8 = null;
+    var out_len: usize = 99;
+    try testing.expectEqual(PRISM_OK, generated.prism_console_get_line(con, 63, &out_ptr, &out_len));
+    try testing.expectEqual(@as(usize, 0), out_len);
+}
+
 var g_console_submit_hits: u32 = 0;
 var g_console_submit_buf: [64]u8 = undefined;
 var g_console_submit_len: usize = 0;

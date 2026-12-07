@@ -36,6 +36,8 @@ const core = @import("../core/core.zig");
 const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const console_mod = @import("console.zig");
+const LineRing = @import("line_ring.zig").LineRing;
+const unicode = @import("../text/unicode.zig");
 const completion_popup_mod = @import("completion_popup.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
@@ -81,10 +83,7 @@ pub fn ReplTyped(
 
         // ── history ring ─────────────────────────────────────────────────────────────────────────────
 
-        hist: [hist_cap][hist_line_cap]u8 = undefined,
-        hist_len: [hist_cap]usize = @splat(0),
-        /// Total entries ever pushed (monotonic).  Live count = min(hist_total, hist_cap).
-        hist_total: usize = 0,
+        hist: LineRing(hist_cap, hist_line_cap) = .{},
 
         // ── history navigation state ─────────────────────────────────────────────────────────────────
 
@@ -207,27 +206,25 @@ pub fn ReplTyped(
         /// Set the prompt string.
         pub fn setPrompt(self: *Self, p: []const u8) void {
             self.console.prompt = p;
+            self.control.invalidate(.visual);
         }
 
         /// Number of live history entries.
         pub fn histCount(self: *const Self) usize {
-            return @min(self.hist_total, hist_cap);
+            return self.hist.count();
         }
 
-        /// Get history entry `i` counting oldest=0 to newest=histCount()-1.
-        pub fn histSlice(self: *const Self, i: usize) []const u8 {
-            const count = self.histCount();
-            if (i >= count) return "";
-            const oldest: usize = if (self.hist_total > hist_cap) self.hist_total - hist_cap else 0;
-            const slot = (oldest + i) % hist_cap;
-            return self.hist[slot][0..self.hist_len[slot]];
+        /// History entry `i`, oldest = 0; null when out of range.
+        pub fn histSlice(self: *const Self, i: usize) ?[]const u8 {
+            return self.hist.get(i);
         }
 
         /// Replace the current input buffer with `text` (clamped to `input_cap`), moving the
         /// caret to the end.  Used by the popup seam's `on_accept` to apply the chosen candidate.
         pub fn applyCompletion(self: *Self, text: []const u8) void {
-            const n = @min(text.len, input_cap);
-            @memcpy(self.console.input[0..n], text[0..n]);
+            const cut = unicode.cutScalar(text, input_cap);
+            const n = cut.len;
+            @memcpy(self.console.input[0..n], cut);
             self.console.input_len = n;
             self.console.input_caret = n;
             self.control.invalidate(.visual);
@@ -270,12 +267,7 @@ pub fn ReplTyped(
 
         fn pushHistory(self: *Self, cmd: []const u8) void {
             if (cmd.len == 0) return; // don't store empty commands
-            const slot = self.hist_total % hist_cap;
-            const n = @min(cmd.len, hist_line_cap);
-            @memcpy(self.hist[slot][0..n], cmd[0..n]);
-            self.hist_len[slot] = n;
-            self.hist_total += 1;
-            self.hist_pos = 0; // reset navigation
+            self.hist.push(cmd); // cut at a scalar boundary to hist_line_cap
         }
 
         /// Navigate into history: pos = 1 is newest, pos = histCount() is oldest.
@@ -300,9 +292,9 @@ pub fn ReplTyped(
             } else {
                 // Load the history entry at new_pos (newest = 1, oldest = histCount).
                 const entry_i = count - new_pos; // oldest=0 index in histSlice
-                const entry = self.histSlice(entry_i);
-                const n = @min(entry.len, input_cap);
-                @memcpy(self.console.input[0..n], entry[0..n]);
+                const entry = unicode.cutScalar(self.histSlice(entry_i) orelse "", input_cap);
+                const n = entry.len;
+                @memcpy(self.console.input[0..n], entry);
                 self.console.input_len = n;
                 self.console.input_caret = n;
             }
@@ -318,14 +310,15 @@ pub fn ReplTyped(
             const inner: *Inner = @fieldParentPtr("control", ctrl);
             const self: *Self = @fieldParentPtr("console", inner);
 
-            // Push to history.
+            // Push to history; any submit (an empty one too) ends history browsing.
             self.pushHistory(line);
+            self.hist_pos = 0;
 
             // Notify out_sig with the submitted command (clamped to sig_buf capacity).
             // Guard: skip empty commands (mirrors pushHistory's empty-skip rule).
             if (line.len > 0) {
                 if (self.out_sig) |sig| {
-                    sig.setOwned(&self.sig_buf, &self.sig_len, line);
+                    sig.setOwned(&self.sig_buf, &self.sig_len, unicode.cutScalar(line, hist_line_cap));
                 }
             }
 
@@ -336,7 +329,7 @@ pub fn ReplTyped(
                 const prompt = self.console.prompt;
                 self.console.append(prompt);
                 self.console.append(line);
-                self.console.flushLine(); // flush the partial line built above
+                self.console.endEchoLine(); // commit the echo (an empty prompt + empty command is an empty line)
             }
 
             // Invoke on_eval; append result if any.
@@ -429,20 +422,11 @@ pub fn ReplTyped(
                         if (self.on_complete) |complete| {
                             if (complete(&self.control, self.console.inputSlice(), self.control.ctx)) |suffix| {
                                 if (suffix.len > 0) {
-                                    // Append the suffix to the console's input.
-                                    var remaining = suffix;
-                                    while (remaining.len > 0) {
-                                        const avail = input_cap -| self.console.input_len;
-                                        if (avail == 0) break;
-                                        const chunk = @min(remaining.len, avail);
-                                        // Insert at end (after current caret — move caret to end first).
-                                        self.console.input_caret = self.console.input_len;
-                                        const n = @min(chunk, avail);
-                                        @memcpy(self.console.input[self.console.input_len..][0..n], remaining[0..n]);
-                                        self.console.input_len += n;
-                                        self.console.input_caret += n;
-                                        remaining = remaining[chunk..];
-                                    }
+                                    // Append the suffix at the end of the input, as much as fits whole scalars.
+                                    const fit = unicode.cutScalar(suffix, input_cap -| self.console.input_len);
+                                    @memcpy(self.console.input[self.console.input_len..][0..fit.len], fit);
+                                    self.console.input_len += fit.len;
+                                    self.console.input_caret = self.console.input_len;
                                     self.control.invalidate(.visual);
                                     return true; // consumed — do not forward Tab to FocusRing
                                 }
@@ -559,11 +543,11 @@ test "Repl: submit echoes '<prompt><cmd>' and pushes history" {
     _ = r.control.keystroke(Keystroke.key(.enter));
     // History has "ls"
     try testing.expectEqual(@as(usize, 1), r.histCount());
-    try testing.expectEqualStrings("ls", r.histSlice(0));
+    try testing.expectEqualStrings("ls", r.histSlice(0).?);
     // Scrollback has "% ls"
     var found = false;
     for (0..r.lineCount()) |i| {
-        if (std.mem.eql(u8, r.console.lineSlice(i), "% ls")) {
+        if (std.mem.eql(u8, r.console.lineSlice(i).?, "% ls")) {
             found = true;
             break;
         }
@@ -621,7 +605,7 @@ test "Repl: on_eval result is appended to scrollback" {
     // "42" should be in the scrollback
     var found = false;
     for (0..r.lineCount()) |i| {
-        if (std.mem.eql(u8, r.console.lineSlice(i), "42")) {
+        if (std.mem.eql(u8, r.console.lineSlice(i).?, "42")) {
             found = true;
             break;
         }
@@ -667,8 +651,8 @@ test "Repl: history ring wraps — oldest overwritten" {
         _ = r.control.keystroke(Keystroke.key(.enter));
     }
     try testing.expectEqual(@as(usize, 3), r.histCount());
-    try testing.expectEqualStrings("b", r.histSlice(0)); // oldest surviving
-    try testing.expectEqualStrings("d", r.histSlice(2)); // newest
+    try testing.expectEqualStrings("b", r.histSlice(0).?); // oldest surviving
+    try testing.expectEqualStrings("d", r.histSlice(2).?); // newest
 }
 
 test "Repl: Tab completion appends suffix" {
@@ -1205,8 +1189,8 @@ test "Repl native scroll: the painted scrollback window follows the Console's sc
     defer ref.deinit(testing.allocator);
     const pad: u32 = 6;
     const lh: u32 = 8;
-    ref.drawTextPixel(pad, pad, W, H, r.console.lineSlice(5), rgbaOf(.green, false), rgbaOf(.black, true));
-    try testing.expectEqualStrings("line5", r.console.lineSlice(5));
+    ref.drawTextPixel(pad, pad, W, H, r.console.lineSlice(5).?, rgbaOf(.green, false), rgbaOf(.black, true));
+    try testing.expectEqualStrings("line5", r.console.lineSlice(5).?);
 
     var y: u32 = pad;
     while (y < pad + lh) : (y += 1) {
@@ -1232,4 +1216,68 @@ test "Repl: Shift+Tab is not completion" {
     try testing.expectEqualStrings("h", r.console.inputSlice());
     try testing.expect(r.control.keystroke(Keystroke.key(.tab)));
     try testing.expectEqualStrings("hello", r.console.inputSlice());
+}
+
+test "Repl: empty prompt + empty Enter after the ring wrapped echoes an empty line" {
+    var r = ReplTyped(3, 16, 16, 4, 16).init();
+    r.console.prompt = "";
+    r.appendLine("A");
+    r.appendLine("B");
+    r.appendLine("C");
+    try testing.expect(r.control.keystroke(Keystroke.key(.enter)));
+    try testing.expectEqual(@as(usize, 3), r.lineCount());
+    try testing.expectEqualStrings("", r.console.lineSlice(2).?);
+    try testing.expectEqualStrings("B", r.console.lineSlice(0).?);
+}
+
+test "Repl: an empty submit while browsing history ends browsing (Up gives the newest again)" {
+    var r = TestRepl.init();
+    for ("one") |ch| _ = r.control.keystroke(Keystroke.char(ch));
+    _ = r.control.keystroke(Keystroke.key(.enter));
+    for ("two") |ch| _ = r.control.keystroke(Keystroke.char(ch));
+    _ = r.control.keystroke(Keystroke.key(.enter));
+    _ = r.control.keystroke(Keystroke.key(.arrow_up));
+    try testing.expectEqualStrings("two", r.console.inputSlice());
+    for (0..3) |_| _ = r.control.keystroke(Keystroke.key(.backspace));
+    _ = r.control.keystroke(Keystroke.key(.enter)); // empty submit
+    _ = r.control.keystroke(Keystroke.key(.arrow_up));
+    try testing.expectEqualStrings("two", r.console.inputSlice());
+}
+
+test "Repl: applyCompletion and the suffix seam never cut a scalar at input_cap" {
+    const R = ReplTyped(4, 16, 4, 2, 8);
+    var r = R.init();
+    r.applyCompletion("ab\u{20AC}"); // 5 bytes into 4: the euro does not fit
+    try testing.expectEqualStrings("ab", r.console.inputSlice());
+    try testing.expectEqual(@as(usize, 2), r.console.input_caret);
+    const completeFn = struct {
+        fn f(_: *Control, _: []const u8, _: ?*anyopaque) ?[]const u8 {
+            return "\u{20AC}\u{20AC}";
+        }
+    }.f;
+    var q = R.init();
+    q.on_complete = completeFn;
+    _ = q.control.keystroke(Keystroke.char('x'));
+    _ = q.control.keystroke(Keystroke.char('y'));
+    try testing.expect(q.control.keystroke(Keystroke.key(.tab)));
+    try testing.expectEqualStrings("xy", q.console.inputSlice()); // 2 bytes left: no euro fits whole
+    try testing.expectEqual(@as(usize, 2), q.console.input_caret);
+}
+
+test "Repl: a history entry and the out_sig copy are cut at a scalar" {
+    const R = ReplTyped(4, 16, 8, 2, 4);
+    var r = R.init();
+    var sig = Signal([]const u8).init("");
+    r.bindOutput(&sig);
+    for ([_]u21{ 'a', 'b', 0x20AC }) |cp| _ = r.control.keystroke(Keystroke.char(cp));
+    _ = r.control.keystroke(Keystroke.key(.enter));
+    try testing.expectEqualStrings("ab", r.histSlice(0).?);
+    try testing.expectEqualStrings("ab", sig.get());
+}
+
+test "Repl: setPrompt invalidates" {
+    var r = TestRepl.init();
+    r.control.needs_render = false;
+    r.setPrompt("$ ");
+    try testing.expect(r.control.needs_render);
 }

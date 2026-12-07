@@ -147,7 +147,10 @@ per-instance hooks on `Control`.**
      layout, a resize, a bound signal), not on every arrange, which would snap a wheeled view back. In the
      cell look a List has no window of its own and declines, so the enclosing ScrollViewer scrolls.
    - `TextArea` (the `follow_tail` log; the editor face declines), `Console`: `on_wheel` moves the scrollback
-     by lines through the same anchor PgUp uses (`TextArea.scrollLines`, `Console.scrollUp`/`scrollDown`).
+     by lines through the same anchor PgUp uses (`TextArea.scrollLines`, `Console.scrollUp`/`scrollDown`). Console's wheel
+     is `scroll_cursor.wheelRows` over the top anchored line (a page is the rows less two; a partial row is consumed
+     unless the view is at that end). A scrolled-up Console is anchored: each committed line raises `scroll_up`, so the
+     same lines stay on screen.
    - `Slider`, `ScrollBar`: `down` sets the value from the position (a ScrollBar's arrows step), `move` drags
      it. A control that offers `set_value` in its `actions` needs that cap held (`Control.verbHeld`); one
      that does not offer it has nothing to gate.

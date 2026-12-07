@@ -55,8 +55,7 @@ pub export fn prism_repl_set_prompt(c: ?*cabi.PrismControl, ptr: ?[*]const u8, l
     const b = node.bodyOf(.repl) orelse return cabi.PRISM_ERR_KIND;
     if (len > 0 and ptr == null) return cabi.PRISM_ERR_NULL;
     cabi.replaceBuf(u8, node.tree.galloc, &node.str_buf, cabi.sliceOf(ptr, len) catch |e| return cabi.statusOf(e)) catch return cabi.PRISM_ERR_OOM;
-    b.setPrompt(node.str_buf.items);
-    node.control().invalidate(.visual);
+    b.setPrompt(node.str_buf.items); // invalidates
     return cabi.PRISM_OK;
 }
 pub export fn prism_repl_hist_count(c: ?*cabi.PrismControl, out_v: ?*u32) callconv(.c) i32 {
@@ -71,8 +70,7 @@ pub export fn prism_repl_get_hist(c: ?*cabi.PrismControl, index: u32, out_ptr: ?
     const b = node.bodyOf(.repl) orelse return cabi.PRISM_ERR_KIND;
     const op = out_ptr orelse return cabi.PRISM_ERR_NULL;
     const ol = out_len orelse return cabi.PRISM_ERR_NULL;
-    if (index >= b.histCount()) return cabi.PRISM_ERR_ARG;
-    const entry = b.histSlice(@intCast(index));
+    const entry = b.histSlice(@intCast(index)) orelse return cabi.PRISM_ERR_ARG;
     op.* = if (entry.len > 0) entry.ptr else null;
     ol.* = entry.len;
     return cabi.PRISM_OK;

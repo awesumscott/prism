@@ -4,17 +4,18 @@
 //! Use `ConsoleTyped(max_lines, line_cap, input_cap)` for custom capacities; `Console` is the default
 //! (64 output lines × 256 bytes each, 256-byte input line).
 //!
-//! **Scrollback ring**: `appendLine(text)` writes a whole line and advances the head.  `append(text)`
-//! appends to the current partial line and wraps to a new slot when `line_cap` would be exceeded.
-//! The ring overwrites the oldest entry when full, keeping a rolling `max_lines` window.
+//! **Scrollback ring**: a `LineRing`. `appendLine(text)` writes a whole line and advances the head.
+//! `append(text)` appends to the current partial line and wraps to a new slot when `line_cap` would be
+//! exceeded; `flush()` commits a partial line (a no-op when there is none). The ring overwrites the
+//! oldest entry when full, keeping a rolling `max_lines` window.
 //!
 //! **Input line**: an editable bottom row — printable Unicode inserts at caret; Backspace deletes
 //! one scalar left; Enter submits the content to `on_submit` (with the line slice) then clears it;
 //! Left/Right move the caret; Home/End jump to bounds.
 //!
-//! **Scroll**: Up/Down arrow and PageUp/PageDown scroll the scrollback viewport.  The view
-//! auto-follows new output UNLESS the user has scrolled up (the `scroll_held` flag clears on a
-//! scroll-to-bottom event).
+//! **Scroll**: Up/Down arrow, PageUp/PageDown and the wheel scroll the scrollback viewport.  At the
+//! bottom (`scroll_up == 0`) the view follows new output; scrolled up, it is anchored: each committed
+//! line raises `scroll_up` so the same lines stay on screen (until the top one is evicted).
 //!
 //! **Render**: scrollback lines above, then the input row (prompt + text + caret when focused).
 //!
@@ -25,6 +26,8 @@ const core = @import("../core/core.zig");
 const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const unicode = @import("../text/unicode.zig");
+const LineRing = @import("line_ring.zig").LineRing;
+const scroll_cursor = @import("scroll_cursor.zig");
 const pointer = @import("../input/pointer.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
@@ -69,13 +72,7 @@ pub fn ConsoleTyped(
 
         // ── scrollback ring ──────────────────────────────────────────────────────────────────────────
 
-        /// Fixed line buffers, indexed via `ringSlot(i)`.
-        lines: [max_lines][line_cap]u8 = undefined,
-        /// Valid byte length for each slot.
-        line_len: [max_lines]usize = @splat(0),
-        /// Total lines COMMITTED to the ring (monotonic).  The live count = min(committed, max_lines).
-        /// Head (next write target) = committed % max_lines (wraps on overflow).
-        committed: usize = 0,
+        ring: LineRing(max_lines, line_cap) = .{},
         /// True when the head slot has uncommitted bytes (partial line in progress via `append`).
         partial: bool = false,
 
@@ -92,10 +89,8 @@ pub fn ConsoleTyped(
 
         // ── scroll state ─────────────────────────────────────────────────────────────────────────────
 
-        /// Lines scrolled UP from the bottom (0 = auto-follow bottom).
+        /// Lines scrolled UP from the bottom (0 = follow the bottom); anchored while above 0.
         scroll_up: usize = 0,
-        /// True after the user scrolls up manually; cleared by scrollDown-to-zero.
-        scroll_held: bool = false,
         /// The wheel's remainder, in 120ths of a line.
         wheel_acc: pointer.WheelAccum = .{},
 
@@ -118,7 +113,7 @@ pub fn ConsoleTyped(
         // ── init ─────────────────────────────────────────────────────────────────────────────────────
 
         pub fn init() Self {
-            var self: Self = .{
+            return .{
                 .control = .{
                     .vtable = &vtable,
                     .role = .region,
@@ -127,9 +122,6 @@ pub fn ConsoleTyped(
                     .accepts_text = true,
                 },
             };
-            // Zero the first slot so `append` sees a clean buffer.
-            self.lines[0] = @splat(0);
-            return self;
         }
 
         // ── public scrollback API ────────────────────────────────────────────────────────────────────
@@ -138,16 +130,12 @@ pub fn ConsoleTyped(
         pub fn append(self: *Self, text: []const u8) void {
             var remaining = text;
             while (remaining.len > 0) {
-                const slot = self.headSlot();
-                // If we are starting fresh on this slot (not mid-partial), zero it out.
-                // This is the correct moment to evict an old entry: only when we're about to write.
-                if (!self.partial) {
-                    self.lines[slot] = @splat(0);
-                    self.line_len[slot] = 0;
-                }
-                const avail = line_cap -| self.line_len[slot];
+                // Starting fresh on the head slot (not mid-partial): clear it. This is the moment the
+                // evicted entry goes: only when we are about to write.
+                if (!self.partial) self.ring.clearHead();
+                const avail = line_cap -| self.ring.headLen();
                 if (avail == 0) {
-                    self.wrapCarryingTail(slot);
+                    self.wrapCarryingTail();
                     continue;
                 }
                 const raw_chunk = @min(remaining.len, avail);
@@ -156,14 +144,12 @@ pub fn ConsoleTyped(
                     // Wrapping (not writing all of `remaining` this pass): back `chunk` off to the
                     // last complete UTF-8 code-point boundary <= avail, so a wrap never splits a code
                     // point across two scrollback lines -- the Zig twin of the C# `Eval` guard
-                    // (Trampolines.cs, 01M28K4R6): walk back over continuation bytes (0b10xxxxxx).
-                    // `text` is UTF-8 by contract and `remaining` is always a suffix starting on a
-                    // boundary, so this can only land mid-sequence at the CUT, never earlier in the
-                    // slice (01M28PCSY finding 2).
-                    while (chunk > 0 and (remaining[chunk] & 0xC0) == 0x80) chunk -= 1;
+                    // (Trampolines.cs, 01M28K4R6). `text` is UTF-8 by contract and `remaining` is
+                    // always a suffix starting on a boundary (01M28PCSY finding 2).
+                    chunk = unicode.floorScalar(remaining, chunk);
                 }
                 if (chunk == 0) {
-                    if (self.line_len[slot] == 0) {
+                    if (self.ring.headLen() == 0) {
                         // A FRESH, maximally-available slot still can't fit one whole code point
                         // (`line_cap` narrower than a UTF-8 scalar -- a degenerate `ConsoleTyped`
                         // config, never `Console`'s default 256). There is no boundary left to retreat
@@ -174,16 +160,14 @@ pub fn ConsoleTyped(
                     } else {
                         // A PARTIALLY-filled slot: flush what's committed and retry into a fresh slot
                         // (a full `line_cap` of room), rather than write nothing forever.
-                        self.wrapCarryingTail(slot);
+                        self.wrapCarryingTail();
                         continue;
                     }
                 }
-                @memcpy(self.lines[slot][self.line_len[slot]..][0..chunk], remaining[0..chunk]);
-                self.line_len[slot] += chunk;
+                self.ring.headWrite(remaining[0..chunk]);
                 self.partial = true;
                 remaining = remaining[chunk..];
             }
-            self.autoFollow();
             self.control.invalidate(.visual);
         }
 
@@ -193,85 +177,85 @@ pub fn ConsoleTyped(
         /// socket read) can end one call mid-code-point and start the next on its continuation bytes —
         /// the lead bytes must follow them to the new line, or the code point is split across two lines
         /// (01M28T85G nit). A tail that is the WHOLE line (a degenerate `line_cap`) stays put.
-        fn wrapCarryingTail(self: *Self, slot: usize) void {
-            const line = self.lines[slot][0..self.line_len[slot]];
+        fn wrapCarryingTail(self: *Self) void {
+            const line = self.ring.head();
             const carry = incompleteUtf8Tail(line);
             if (carry == 0 or carry == line.len) {
-                self.flushLine();
+                self.commit();
                 return;
             }
             var held: [3]u8 = undefined;
             @memcpy(held[0..carry], line[line.len - carry ..]);
-            self.line_len[slot] -= carry;
-            self.flushLine();
-            const next = self.headSlot();
-            self.lines[next] = @splat(0);
-            @memcpy(self.lines[next][0..carry], held[0..carry]);
-            self.line_len[next] = carry;
+            self.ring.headTrim(carry);
+            self.commit();
+            self.ring.clearHead();
+            self.ring.headWrite(held[0..carry]);
             self.partial = true;
         }
 
         /// Write `text` as a complete, standalone line.
         /// If a partial line is in progress it is committed first; after writing `text` the new
-        /// line is committed immediately so the next call starts fresh.
+        /// line is committed immediately (an empty `text` is an empty line) so the next call starts fresh.
         pub fn appendLine(self: *Self, text: []const u8) void {
-            if (self.partial) self.flushLine(); // flush any partial line
-            self.append(text); // write into the fresh head slot
-            self.flushLine(); // commit it as a complete line
+            self.flush();
+            self.append(text);
+            self.endEchoLine();
+        }
+
+        /// Commit the partial line, if there is one; a no-op otherwise (the `prism_console_flush`
+        /// contract: it never adds a phantom line).
+        pub fn flush(self: *Self) void {
+            if (self.partial) self.commit();
+        }
+
+        /// End a line built with `append`: commit it, and when nothing was appended (an empty line) commit
+        /// an empty one. Repl's echo of an empty prompt and an empty command.
+        pub fn endEchoLine(self: *Self) void {
+            if (self.partial) {
+                self.commit();
+            } else {
+                self.ring.push("");
+                self.noteCommitted();
+            }
         }
 
         /// Number of live (committed) lines in the ring (≤ max_lines).
         pub fn lineCount(self: *const Self) usize {
-            return @min(self.committed, max_lines);
+            return self.ring.count();
         }
 
-        /// Get committed line `i` counting oldest=0 to newest=lineCount()-1.
-        pub fn lineSlice(self: *const Self, i: usize) []const u8 {
-            const count = self.lineCount();
-            if (i >= count) return "";
-            const oldest: usize = if (self.committed > max_lines) self.committed - max_lines else 0;
-            const slot = (oldest + i) % max_lines;
-            return self.lines[slot][0..self.line_len[slot]];
+        /// Committed line `i`, oldest = 0; null when out of range.
+        pub fn lineSlice(self: *const Self, i: usize) ?[]const u8 {
+            return self.ring.get(i);
         }
 
-        /// Scroll up by `n` lines (clamped; sets `scroll_held`).
+        /// Scroll up by `n` lines (clamped to the oldest line).
         pub fn scrollUp(self: *Self, n: usize) void {
             const count = self.lineCount();
             const max_up = if (count > 0) count - 1 else 0;
             self.scroll_up = @min(self.scroll_up +| n, max_up);
-            if (self.scroll_up > 0) self.scroll_held = true;
             self.control.invalidate(.visual);
         }
 
-        /// Scroll down by `n` lines; clears `scroll_held` when reaching the bottom.
+        /// Scroll down by `n` lines; the bottom (0) follows new output again.
         pub fn scrollDown(self: *Self, n: usize) void {
-            if (n >= self.scroll_up) {
-                self.scroll_up = 0;
-                self.scroll_held = false;
-            } else {
-                self.scroll_up -= n;
-            }
+            self.scroll_up -|= n;
             self.control.invalidate(.visual);
         }
 
-        /// The wheel moves the scrollback by lines through `scrollUp`/`scrollDown` (positive toward the
-        /// newest). False at either end, so the wheel passes outward.
+        /// The wheel moves the scrollback through `scroll_cursor.wheelRows` over the index of the top
+        /// anchored line (`count - 1 - scroll_up`); a page is the rows less two. False at either end, so the
+        /// wheel passes outward.
         fn onWheel(c: *Control, ev: pointer.WheelEvent) bool {
             const self: *Self = @fieldParentPtr("control", c);
             const px: i32 = if (c.last_ctx) |lc| (if (lc.pixel != null) @max(lc.line_height, 1) else 1) else 1;
             const rows: usize = if (c.last_ctx) |lc| @max(c.rect.h / @max(lc.line_height, 1), 3) else 3;
-            const d = self.wheel_acc.take(ev.dy, ev.unit, .{
-                .per_line = 1,
-                .per_page = @intCast(rows - 2),
-                .px_per_unit = px,
-            });
-            if (d == 0) return false;
-            const before = self.scroll_up;
-            if (d < 0) self.scrollUp(@intCast(-d)) else if (d > 0) self.scrollDown(@intCast(d));
-            if (self.scroll_up == before) {
-                self.wheel_acc.reset();
-                return false;
-            }
+            const count = self.lineCount();
+            if (count == 0) return false;
+            var top: usize = count - 1 - self.scroll_up;
+            if (!scroll_cursor.wheelRows(&top, &self.wheel_acc, ev, count, 1, rows - 2, px)) return false;
+            self.scroll_up = count - 1 - top;
+            self.control.invalidate(.visual);
             return true;
         }
 
@@ -282,20 +266,18 @@ pub fn ConsoleTyped(
 
         // ── ring internals ───────────────────────────────────────────────────────────────────────────
 
-        fn headSlot(self: *const Self) usize {
-            return self.committed % max_lines;
-        }
-
-        /// Mark the head slot as committed.  The next head slot is zeroed lazily in `append`
-        /// so we do not clobber ring entries that are still live.
-        /// Flush the current partial head line as a committed entry.  No-op when not partial.
-        pub fn flushLine(self: *Self) void {
-            self.committed += 1;
+        /// Commit the head line. The next head slot is cleared lazily in `append`, so a live entry is not
+        /// clobbered before it is evicted.
+        fn commit(self: *Self) void {
+            self.ring.commit();
             self.partial = false;
+            self.noteCommitted();
         }
 
-        fn autoFollow(self: *Self) void {
-            if (!self.scroll_held) self.scroll_up = 0;
+        /// A line was committed: a scrolled-up view keeps its lines (`scroll_up` rises with the ring, to the
+        /// oldest line); at the bottom it follows.
+        fn noteCommitted(self: *Self) void {
+            if (self.scroll_up > 0) self.scroll_up = @min(self.scroll_up + 1, self.lineCount() - 1);
         }
 
         // ── input helpers ────────────────────────────────────────────────────────────────────────────
@@ -454,7 +436,7 @@ pub fn ConsoleTyped(
             while (di < view_count) : (di += 1) {
                 const y = r.y +| @as(u16, @intCast(di));
                 if (y >= input_y) break;
-                _ = render.drawText(s, r.x, y, end_x, self.lineSlice(view_start + di), base_col);
+                _ = render.drawText(s, r.x, y, end_x, (self.lineSlice(view_start + di) orelse ""), base_col);
             }
 
             // ── input row ───────────────────────────────────────────────────────────────────────────
@@ -520,7 +502,7 @@ pub fn ConsoleTyped(
             while (di < view_count) : (di += 1) {
                 const ty = inner.y +| @as(u32, @intCast(di)) *| lh;
                 if (ty +| lh > input_ty) break; // never overrun into the input row band
-                painter.drawText(x0, ty, self.lineSlice(view_start + di), base_rgba, bg_rgba);
+                painter.drawText(x0, ty, (self.lineSlice(view_start + di) orelse ""), base_rgba, bg_rgba);
             }
 
             // ── input row: prompt (accent), then the buffer (fg), then the caret when focused ──
@@ -572,7 +554,6 @@ test "Console: init — empty ring, no input, no scroll" {
     try testing.expectEqualStrings("", c.inputSlice());
     try testing.expectEqual(@as(usize, 0), c.input_caret);
     try testing.expectEqual(@as(usize, 0), c.scroll_up);
-    try testing.expect(!c.scroll_held);
 }
 
 test "Console: appendLine adds committed lines, lineSlice oldest→newest" {
@@ -580,8 +561,8 @@ test "Console: appendLine adds committed lines, lineSlice oldest→newest" {
     c.appendLine("hello");
     c.appendLine("world");
     try testing.expectEqual(@as(usize, 2), c.lineCount());
-    try testing.expectEqualStrings("hello", c.lineSlice(0));
-    try testing.expectEqualStrings("world", c.lineSlice(1));
+    try testing.expectEqualStrings("hello", c.lineSlice(0).?);
+    try testing.expectEqualStrings("world", c.lineSlice(1).?);
 }
 
 test "Console: append accumulates in the partial head line" {
@@ -594,8 +575,8 @@ test "Console: append accumulates in the partial head line" {
     c.appendLine("baz");
     // Now: "foobar" committed (slot 0), "baz" committed (slot 1)
     try testing.expectEqual(@as(usize, 2), c.lineCount());
-    try testing.expectEqualStrings("foobar", c.lineSlice(0));
-    try testing.expectEqualStrings("baz", c.lineSlice(1));
+    try testing.expectEqualStrings("foobar", c.lineSlice(0).?);
+    try testing.expectEqualStrings("baz", c.lineSlice(1).?);
 }
 
 test "Console: append never splits a UTF-8 code point across two scrollback lines" {
@@ -603,10 +584,10 @@ test "Console: append never splits a UTF-8 code point across two scrollback line
     // E2 82 AC) — the wrap must land BEFORE the euro sign's lead byte, not mid-sequence.
     var c = ConsoleTyped(4, 8, 8).init();
     c.append("abcdef\u{20AC}");
-    c.flushLine(); // commit the still-partial second slot so both lines are readable
+    c.flush(); // commit the still-partial second slot so both lines are readable
     try testing.expectEqual(@as(usize, 2), c.lineCount());
-    try testing.expectEqualStrings("abcdef", c.lineSlice(0)); // wrap landed on a clean boundary
-    try testing.expectEqualStrings("\u{20AC}", c.lineSlice(1)); // the euro sign arrived WHOLE
+    try testing.expectEqualStrings("abcdef", c.lineSlice(0).?); // wrap landed on a clean boundary
+    try testing.expectEqualStrings("\u{20AC}", c.lineSlice(1).?); // the euro sign arrived WHOLE
 }
 
 test "Console: a code point split ACROSS two append calls still lands whole on one line" {
@@ -616,16 +597,16 @@ test "Console: a code point split ACROSS two append calls still lands whole on o
     var c = ConsoleTyped(4, 8, 8).init();
     c.append("abcdef\xE2\x82");
     c.append("\xAC!");
-    c.flushLine();
+    c.flush();
     try testing.expectEqual(@as(usize, 2), c.lineCount());
-    try testing.expectEqualStrings("abcdef", c.lineSlice(0));
-    try testing.expectEqualStrings("\u{20AC}!", c.lineSlice(1));
+    try testing.expectEqualStrings("abcdef", c.lineSlice(0).?);
+    try testing.expectEqualStrings("\u{20AC}!", c.lineSlice(1).?);
     // With room, a split across calls simply joins on the same line.
     var d = ConsoleTyped(4, 16, 8).init();
     d.append("ab\xE2");
     d.append("\x82\xAC");
-    d.flushLine();
-    try testing.expectEqualStrings("ab\u{20AC}", d.lineSlice(0));
+    d.flush();
+    try testing.expectEqualStrings("ab\u{20AC}", d.lineSlice(0).?);
 }
 
 test "Console: append terminates (no hang) when line_cap can't hold even one code point" {
@@ -634,7 +615,7 @@ test "Console: append terminates (no hang) when line_cap can't hold even one cod
     // backing off to 0 and re-flushing into an equally-too-small fresh slot.
     var c = ConsoleTyped(4, 2, 8).init();
     c.append("\u{20AC}"); // 3-byte code point into a 2-byte line_cap
-    c.flushLine();
+    c.flush();
     try testing.expect(c.lineCount() >= 1); // terminated with SOME forward progress, not a hang
 }
 
@@ -646,9 +627,9 @@ test "Console: ring wraps — oldest entry overwritten" {
     try testing.expectEqual(@as(usize, 3), c.lineCount());
     c.appendLine("D"); // overwrites A
     try testing.expectEqual(@as(usize, 3), c.lineCount()); // cap stays at 3
-    try testing.expectEqualStrings("B", c.lineSlice(0)); // oldest surviving
-    try testing.expectEqualStrings("C", c.lineSlice(1));
-    try testing.expectEqualStrings("D", c.lineSlice(2));
+    try testing.expectEqualStrings("B", c.lineSlice(0).?); // oldest surviving
+    try testing.expectEqualStrings("C", c.lineSlice(1).?);
+    try testing.expectEqualStrings("D", c.lineSlice(2).?);
 }
 
 test "Console: ring wrap — many lines stabilise at max_lines" {
@@ -659,8 +640,8 @@ test "Console: ring wrap — many lines stabilise at max_lines" {
         c.appendLine(sl);
     }
     try testing.expectEqual(@as(usize, 4), c.lineCount());
-    try testing.expectEqualStrings("L6", c.lineSlice(0));
-    try testing.expectEqualStrings("L9", c.lineSlice(3));
+    try testing.expectEqualStrings("L6", c.lineSlice(0).?);
+    try testing.expectEqualStrings("L9", c.lineSlice(3).?);
 }
 
 test "Console: input submit → callback receives line, input cleared" {
@@ -721,24 +702,55 @@ test "Console: auto-follow — new output stays at bottom" {
     c.appendLine("A");
     c.appendLine("B");
     try testing.expectEqual(@as(usize, 0), c.scroll_up);
-    try testing.expect(!c.scroll_held);
 }
 
-test "Console: scroll_held — manual scroll up prevents auto-follow" {
-    var c = ConsoleTyped(8, 32, 32).init();
+test "Console: scrolled up, new output keeps the same lines on screen (anchor)" {
+    var c = ConsoleTyped(16, 32, 32).init();
+    for (0..6) |i| {
+        var b: [8]u8 = undefined;
+        c.appendLine(std.fmt.bufPrint(&b, "L{d}", .{i}) catch unreachable);
+    }
+    c.scrollUp(3);
+    const top_before = c.lineSlice(c.lineCount() - 1 - c.scroll_up).?;
+    try testing.expectEqualStrings("L2", top_before);
+    for (0..5) |_| c.appendLine("new");
+    try testing.expectEqual(@as(usize, 8), c.scroll_up);
+    try testing.expectEqualStrings("L2", c.lineSlice(c.lineCount() - 1 - c.scroll_up).?);
+    // Back at the bottom it follows again.
+    c.scrollDown(100);
+    c.appendLine("x");
+    try testing.expectEqual(@as(usize, 0), c.scroll_up);
+}
+
+test "Console: the anchor stops at the oldest line when the ring evicts" {
+    var c = ConsoleTyped(4, 8, 8).init();
+    for (0..4) |_| c.appendLine("a");
+    c.scrollUp(2);
+    for (0..10) |_| c.appendLine("b");
+    try testing.expectEqual(@as(usize, 3), c.scroll_up); // count - 1
+}
+
+test "Console: appendLine(\"\") after the ring wraps is an empty line, not the evicted one" {
+    var c = ConsoleTyped(3, 8, 8).init();
     c.appendLine("A");
     c.appendLine("B");
     c.appendLine("C");
-    c.scrollUp(1);
-    try testing.expect(c.scroll_held);
-    try testing.expectEqual(@as(usize, 1), c.scroll_up);
-    // New output does NOT move scroll_up
-    c.appendLine("D");
-    try testing.expectEqual(@as(usize, 1), c.scroll_up);
-    // Scroll back to bottom clears held
-    c.scrollDown(100);
-    try testing.expect(!c.scroll_held);
-    try testing.expectEqual(@as(usize, 0), c.scroll_up);
+    c.appendLine("");
+    try testing.expectEqual(@as(usize, 3), c.lineCount());
+    try testing.expectEqualStrings("B", c.lineSlice(0).?);
+    try testing.expectEqualStrings("", c.lineSlice(2).?);
+    try testing.expect(c.lineSlice(3) == null);
+}
+
+test "Console: flush with nothing partial adds no line" {
+    var c = ConsoleTyped(3, 8, 8).init();
+    c.appendLine("A");
+    c.flush();
+    try testing.expectEqual(@as(usize, 1), c.lineCount());
+    c.append("p");
+    c.flush();
+    c.flush();
+    try testing.expectEqual(@as(usize, 2), c.lineCount());
 }
 
 test "Console: Up/Down arrow keys scroll the viewport" {
@@ -1017,8 +1029,8 @@ test "Console native scroll: the painted top scrollback row follows scroll_up (m
     const lh: u32 = 8;
     const fg = rgbaOf(.green, false);
     const bg = rgbaOf(.black, true); // 0x000000
-    ref.drawTextPixel(pad, pad, W, H, c.lineSlice(5), fg, bg);
-    try testing.expectEqualStrings("line5", c.lineSlice(5)); // sanity: the offset we expect
+    ref.drawTextPixel(pad, pad, W, H, c.lineSlice(5).?, fg, bg);
+    try testing.expectEqualStrings("line5", c.lineSlice(5).?); // sanity: the offset we expect
 
     // The top scrollback row band must match the reference byte-for-byte (the window honoured scroll_up).
     var y: u32 = pad;
@@ -1038,15 +1050,33 @@ test "Console wheel: scrolls the scrollback by lines (up holds it), down returns
     try testing.expect(!wheel(&c.control, .{ .dy = 360 })); // already at the newest
     try testing.expect(wheel(&c.control, .{ .dy = -360 })); // a detent up: three lines
     try testing.expectEqual(@as(usize, 3), c.scroll_up);
-    try testing.expect(c.scroll_held);
     try testing.expect(wheel(&c.control, .{ .dy = 120 }));
     try testing.expectEqual(@as(usize, 2), c.scroll_up);
     try testing.expect(wheel(&c.control, .{ .dy = 1200 }));
     try testing.expectEqual(@as(usize, 0), c.scroll_up);
-    try testing.expect(!c.scroll_held);
     try testing.expect(wheel(&c.control, .{ .dy = -120000 }));
     try testing.expectEqual(@as(usize, 7), c.scroll_up); // the oldest line is the top
     try testing.expect(!wheel(&c.control, .{ .dy = -120 }));
+}
+
+test "Console wheel: a page unit pages by rows - 2; minInt dy does not overflow; partial deltas are taken until the limit" {
+    var c = ConsoleTyped(16, 8, 8).init();
+    for (0..12) |_| c.appendLine("l");
+    c.control.rect = .{ .x = 0, .y = 0, .w = 8, .h = 6 };
+    c.control.last_ctx = core.layout.cell;
+    const wheel = c.control.on_wheel.?;
+    try testing.expect(wheel(&c.control, .{ .dy = -120, .unit = .page }));
+    try testing.expectEqual(@as(usize, 4), c.scroll_up); // rows 6 - 2
+    try testing.expect(wheel(&c.control, .{ .dy = std.math.minInt(i32), .unit = .page }));
+    try testing.expectEqual(@as(usize, 11), c.scroll_up);
+    try testing.expect(!wheel(&c.control, .{ .dy = std.math.minInt(i32), .unit = .page }));
+    // A fraction of a line, in the middle of the range, is consumed (kept for the next delta).
+    c.scroll_up = 5;
+    try testing.expect(wheel(&c.control, .{ .dy = -30 }));
+    try testing.expectEqual(@as(usize, 5), c.scroll_up);
+    // At the oldest line, a fraction passes outward.
+    c.scroll_up = 11;
+    try testing.expect(!wheel(&c.control, .{ .dy = -30 }));
 }
 
 test "Console: '!' and '\"' are typed text, real PgUp/PgDn page the scrollback" {

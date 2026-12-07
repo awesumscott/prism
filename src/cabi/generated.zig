@@ -2369,12 +2369,11 @@ pub export fn prism_console_get_line(c: ?*cabi.PrismControl, index: u32, out_ptr
     const b = node.bodyOf(.console) orelse return cabi.PRISM_ERR_KIND;
     const op = out_ptr orelse return cabi.PRISM_ERR_NULL;
     const ol = out_len orelse return cabi.PRISM_ERR_NULL;
-    if (index >= b.lineCount()) return cabi.PRISM_ERR_ARG;
     // Returns a slice DIRECTLY into the ring's own storage (no scratch copy, mirroring TextBlock's
     // get_text) -- valid until the ring evicts this slot (max_lines further appendLine/appendLine-via-
     // append-then-flush calls), a narrower but explicit staleness window than the tree-wide "next
     // non-get call" rule, inherent to a fixed-capacity ring.
-    const line = b.lineSlice(@intCast(index));
+    const line = b.lineSlice(@intCast(index)) orelse return cabi.PRISM_ERR_ARG;
     op.* = if (line.len > 0) line.ptr else null;
     ol.* = line.len;
     return cabi.PRISM_OK;
@@ -2385,8 +2384,8 @@ pub export fn prism_console_flush(c: ?*cabi.PrismControl) callconv(.c) i32 {
     // Commits whatever `append` has accumulated in the partial head line as a complete entry, WITHOUT
     // writing more text -- the only way to close a partial line from the C side (`appendline` itself
     // always flushes an EXISTING partial as its OWN line first, per Console.appendLine's own doc comment,
-    // so it cannot be used to CONTINUE one).
-    b.flushLine();
+    // so it cannot be used to CONTINUE one). A no-op when no line is partial: it never adds a line.
+    b.flush();
     return cabi.PRISM_OK;
 }
 pub export fn prism_console_scroll_up(c: ?*cabi.PrismControl, n: u32) callconv(.c) i32 {
@@ -2477,8 +2476,7 @@ pub export fn prism_repl_set_prompt(c: ?*cabi.PrismControl, ptr: ?[*]const u8, l
     const b = node.bodyOf(.repl) orelse return cabi.PRISM_ERR_KIND;
     if (len > 0 and ptr == null) return cabi.PRISM_ERR_NULL;
     cabi.replaceBuf(u8, node.tree.galloc, &node.str_buf, cabi.sliceOf(ptr, len) catch |e| return cabi.statusOf(e)) catch return cabi.PRISM_ERR_OOM;
-    b.setPrompt(node.str_buf.items);
-    node.control().invalidate(.visual);
+    b.setPrompt(node.str_buf.items); // invalidates
     return cabi.PRISM_OK;
 }
 pub export fn prism_repl_hist_count(c: ?*cabi.PrismControl, out_v: ?*u32) callconv(.c) i32 {
@@ -2493,8 +2491,7 @@ pub export fn prism_repl_get_hist(c: ?*cabi.PrismControl, index: u32, out_ptr: ?
     const b = node.bodyOf(.repl) orelse return cabi.PRISM_ERR_KIND;
     const op = out_ptr orelse return cabi.PRISM_ERR_NULL;
     const ol = out_len orelse return cabi.PRISM_ERR_NULL;
-    if (index >= b.histCount()) return cabi.PRISM_ERR_ARG;
-    const entry = b.histSlice(@intCast(index));
+    const entry = b.histSlice(@intCast(index)) orelse return cabi.PRISM_ERR_ARG;
     op.* = if (entry.len > 0) entry.ptr else null;
     ol.* = entry.len;
     return cabi.PRISM_OK;

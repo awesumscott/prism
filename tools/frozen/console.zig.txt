@@ -34,12 +34,11 @@ pub export fn prism_console_get_line(c: ?*cabi.PrismControl, index: u32, out_ptr
     const b = node.bodyOf(.console) orelse return cabi.PRISM_ERR_KIND;
     const op = out_ptr orelse return cabi.PRISM_ERR_NULL;
     const ol = out_len orelse return cabi.PRISM_ERR_NULL;
-    if (index >= b.lineCount()) return cabi.PRISM_ERR_ARG;
     // Returns a slice DIRECTLY into the ring's own storage (no scratch copy, mirroring TextBlock's
     // get_text) -- valid until the ring evicts this slot (max_lines further appendLine/appendLine-via-
     // append-then-flush calls), a narrower but explicit staleness window than the tree-wide "next
     // non-get call" rule, inherent to a fixed-capacity ring.
-    const line = b.lineSlice(@intCast(index));
+    const line = b.lineSlice(@intCast(index)) orelse return cabi.PRISM_ERR_ARG;
     op.* = if (line.len > 0) line.ptr else null;
     ol.* = line.len;
     return cabi.PRISM_OK;
@@ -50,8 +49,8 @@ pub export fn prism_console_flush(c: ?*cabi.PrismControl) callconv(.c) i32 {
     // Commits whatever `append` has accumulated in the partial head line as a complete entry, WITHOUT
     // writing more text -- the only way to close a partial line from the C side (`appendline` itself
     // always flushes an EXISTING partial as its OWN line first, per Console.appendLine's own doc comment,
-    // so it cannot be used to CONTINUE one).
-    b.flushLine();
+    // so it cannot be used to CONTINUE one). A no-op when no line is partial: it never adds a line.
+    b.flush();
     return cabi.PRISM_OK;
 }
 pub export fn prism_console_scroll_up(c: ?*cabi.PrismControl, n: u32) callconv(.c) i32 {

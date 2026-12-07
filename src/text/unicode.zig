@@ -395,6 +395,20 @@ pub fn prevScalar(buf: []const u8, pos: usize) usize {
     return p;
 }
 
+/// The largest scalar boundary of `s` at or before `n`: `n` itself when it is already on one (or past the
+/// end, which gives `s.len`). A byte clamp that lands mid-sequence backs off over the continuation bytes.
+pub fn floorScalar(s: []const u8, n: usize) usize {
+    if (n >= s.len) return s.len;
+    var p = n;
+    while (p > 0 and (s[p] & 0xC0) == 0x80) p -= 1;
+    return p;
+}
+
+/// `s` cut to at most `max` bytes without splitting a scalar.
+pub fn cutScalar(s: []const u8, max: usize) []const u8 {
+    return s[0..floorScalar(s, max)];
+}
+
 // Tables MUST be sorted + disjoint — enforced at compile time.
 comptime {
     assertSortedDisjoint(&data.zero);
@@ -1654,4 +1668,17 @@ test "GraphemeIterator: an overlong or malformed sequence is one byte per cluste
 
     var it2 = GraphemeIterator.init("\xed\xa0\x80"); // surrogate half
     try testing.expectEqual(@as(usize, 1), it2.next().?.bytes.len);
+}
+
+test "floorScalar/cutScalar: back off to a scalar boundary, never split" {
+    const s = "a\u{20AC}b"; // a, E2 82 AC, b
+    try testing.expectEqual(@as(usize, 0), floorScalar(s, 0));
+    try testing.expectEqual(@as(usize, 1), floorScalar(s, 1));
+    try testing.expectEqual(@as(usize, 1), floorScalar(s, 2)); // mid-euro
+    try testing.expectEqual(@as(usize, 1), floorScalar(s, 3)); // mid-euro
+    try testing.expectEqual(@as(usize, 4), floorScalar(s, 4));
+    try testing.expectEqual(@as(usize, 5), floorScalar(s, 99));
+    try testing.expectEqualStrings("a", cutScalar(s, 3));
+    try testing.expectEqualStrings("a\u{20AC}", cutScalar(s, 4));
+    try testing.expectEqualStrings("", cutScalar("\u{20AC}", 2));
 }
