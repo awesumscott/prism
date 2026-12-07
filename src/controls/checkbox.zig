@@ -163,8 +163,8 @@ pub const Checkbox = struct {
             // two-tone `[`/`]` reads as a bug, and the old `]`=bevel_dark vanished on a black bg.
             const edge = s.theme.bevelCell();
             var x = render.drawText(s, r.x, r.y, end, "[", edge);
-            // inner mark: the char between [ and ] — `' '` (unchecked) or `'x'` (checked)
-            const inner: []const u8 = if (self._checked) "x" else " ";
+            // inner mark: the glyph between the brackets of the current mark (`[x] `, `[*] `, ...)
+            const inner: []const u8 = if (box.len >= 4 and box[0] == '[') box[1 .. box.len - 2] else " ";
             x = render.drawText(s, x, r.y, end, inner, col);
             x = render.drawText(s, x, r.y, end, "]", edge);
             // trailing space in col (part of the box prefix, separates from label)
@@ -685,4 +685,18 @@ test "Checkbox native paint: the check mark is ink over the hovered box face, no
         }
     }
     try testing.expect(ink > 0);
+}
+
+test "Checkbox: a custom [*] mark bevels with its own inner glyph, not a literal x (01M970B92)" {
+    core.glyphs.force(.ascii7);
+    defer core.glyphs.mode = .auto;
+    var cb = Checkbox.init("On", true);
+    cb.marks = .{ .off = "[ ] ", .on = "[*] " };
+    cb.elevation = .raised;
+    _ = cb.control.measure(.{ .w = 10, .h = 1 }, core.layout.cell);
+    cb.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 1 });
+    var s = try Surface.init(testing.allocator, 10, 1);
+    defer s.deinit(testing.allocator);
+    cb.control.render(&s);
+    try testing.expectEqualStrings("*", s.at(1, 0).glyph());
 }

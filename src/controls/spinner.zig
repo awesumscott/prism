@@ -5,7 +5,7 @@
 //! threads. This mirrors the prism design principle of keeping controls free of scheduling side-effects.
 //!
 //! **Glyph tiers**:
-//! - `unicode`/`cp437`: braille spinner `⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏` (8-frame)
+//! - `unicode`/`cp437`: braille spinner `⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏` (10-frame)
 //! - `ascii7`: `| / - \` (4-frame)
 //!
 //! **Optional label**: when `label` is non-empty it is rendered to the right of the glyph with a
@@ -87,6 +87,13 @@ pub const Spinner = struct {
         };
     }
 
+    /// The pixel mark's slot among `slots` clock positions: the frame's fraction of the cycle (so the mark
+    /// advances monotonically through the whole `frameCount()` cycle and wraps once, with no jump).
+    fn clockPosition(frame: usize, slots: usize) usize {
+        const n = frameCount();
+        return (frame % n) * slots / n;
+    }
+
     fn currentGlyph(frame: usize) []const u8 {
         return switch (glyphs.current()) {
             .ascii7 => ascii_frames[frame % ascii_frames.len],
@@ -147,7 +154,7 @@ pub const Spinner = struct {
             .{ 0, -1 }, .{ 1, -1 }, .{ 1, 0 },  .{ 1, 1 },
             .{ 0, 1 },  .{ -1, 1 }, .{ -1, 0 }, .{ -1, -1 },
         };
-        const idx = self.frame % offs.len;
+        const idx = clockPosition(self.frame, offs.len);
         const dx = offs[idx][0] * @as(i32, @intCast(radius));
         const dy = offs[idx][1] * @as(i32, @intCast(radius));
         // Mark size: a small square (~quarter cell), at least 2px.
@@ -388,4 +395,20 @@ test "Spinner native: the measured width covers the glyph cell, pad and label, s
         }
     }
     try testing.expect(painted > 0);
+}
+
+test "Spinner: pixel clock position is monotonic over the whole cycle (01M970B92)" {
+    const saved = glyphs.mode;
+    glyphs.force(.unicode);
+    defer glyphs.mode = saved;
+    var prev: usize = 0;
+    var f: usize = 0;
+    while (f < Spinner.frameCount()) : (f += 1) {
+        const p = Spinner.clockPosition(f, 8);
+        try testing.expect(p >= prev);
+        try testing.expect(p < 8);
+        prev = p;
+    }
+    try testing.expectEqual(@as(usize, 7), Spinner.clockPosition(9, 8));
+    try testing.expectEqual(@as(usize, 0), Spinner.clockPosition(10, 8)); // wraps once, at the cycle boundary
 }

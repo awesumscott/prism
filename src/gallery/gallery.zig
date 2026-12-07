@@ -381,10 +381,7 @@ pub const GalleryScene = struct {
         // Accordion sections (mutable: expanded toggled in place)
         self.acc_secs[0] = .{ .title = "Alpha", .content = &self.p5_acc_la.control };
         self.acc_secs[1] = .{ .title = "Beta", .content = &self.p5_acc_lb.control };
-        self.p5_acc = prism.Accordion.init(&self.acc_secs, false);
-        // Fix up _accordion back-pointers: result-location semantics are not guaranteed for field assignment.
-        // sec._accordion inside init points to a stack local that is now stale. Repoint them.
-        for (&self.acc_secs) |*sec| sec._accordion = &self.p5_acc;
+        self.p5_acc = try prism.Accordion.init(&self.acc_secs, false); // the first layout walk seats the back-pointers
 
         self.p5_split_l = prism.TextBlock.init("left pane (Left/Right adjusts divider)");
         self.p5_split_r = prism.TextBlock.init("right pane");

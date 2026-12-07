@@ -214,7 +214,7 @@ pub const Breadcrumb = struct {
 
     /// Pixel-paint vtable body (Projection 2) — the trail is inline text, so the honest native projection is
     /// a flat panel strip carrying each segment label (earlier segments fg, the last/current segment accent)
-    /// joined by separators (`>` in the border token). No-op fallback when not engaged.
+    /// joined by `sep()` separators (in the border token). No-op fallback when not engaged.
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const self: *const Breadcrumb = @fieldParentPtr("control", c);
         const pc = pixel_surface.beginPaint(c, painter_opaque, rect, theme) orelse return;
@@ -242,9 +242,11 @@ pub const Breadcrumb = struct {
             painter.drawText(x, ty, seg.label, col_rgba, bg_rgba);
             x +|= @as(u32, painter.ps.metrics.textWidth(seg.label));
             if (i < last_i) {
-                const sep_w = @as(u32, painter.ps.metrics.textWidth(" > "));
-                painter.drawText(x, ty, " > ", border_rgba, bg_rgba);
-                x +|= sep_w;
+                // " sep " — the same three pieces the trail's width counts
+                for ([_][]const u8{ " ", sep(), " " }) |piece| {
+                    painter.drawText(x, ty, piece, border_rgba, bg_rgba);
+                    x +|= @as(u32, painter.ps.metrics.textWidth(piece));
+                }
             }
         }
     }
@@ -567,4 +569,35 @@ test "Breadcrumb native paint: the CELL render is UNCHANGED by the paint slot (d
     bc.control.render(&s);
     try testing.expectEqualStrings("A", s.at(0, 0).glyph()); // strip unchanged
     try testing.expectEqual(core.Color.yellow, s.at(4, 0).fg); // last segment accent
+}
+
+test "Breadcrumb native paint: the separator is sep(), not a hard-coded '>' (01M970B92)" {
+    const saved = glyphs.mode;
+    glyphs.force(.unicode); // sep() is U+203A here, so a literal " > " paints differently
+    defer glyphs.mode = saved;
+    var bc = Breadcrumb.init(&.{ .{ .label = "A" }, .{ .label = "B" } });
+    bc.control.native_paint = true;
+    bc.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 20 };
+    var ps = try PixelSurface.init(testing.allocator, 80, 20);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 80, .h = 20 });
+    bc.control.paint(&painter, bc.control.rect, &native_test_theme);
+
+    // The reference: the same trail laid out by hand with sep().
+    var rs = try PixelSurface.init(testing.allocator, 80, 20);
+    defer rs.deinit(testing.allocator);
+    var rp = PixelPainter.init(&rs, .{ .x = 0, .y = 0, .w = 80, .h = 20 });
+    const bg = rgbaOf(.black, true);
+    rp.fillRect(.{ .x = 0, .y = 0, .w = 80, .h = 20 }, bg);
+    const m = core.PixelMetrics{};
+    const pad = @as(u32, m.bevel_width) + @as(u32, m.control_pad);
+    var x = pad;
+    rp.drawText(x, pad, "A", rgbaOf(.green, false), bg);
+    x += rs.metrics.textWidth("A");
+    for ([_][]const u8{ " ", Breadcrumb.sep(), " " }) |piece| {
+        rp.drawText(x, pad, piece, rgbaOf(.blue, false), bg);
+        x += rs.metrics.textWidth(piece);
+    }
+    rp.drawText(x, pad, "B", rgbaOf(.yellow, false), bg);
+    try testing.expectEqualSlices(u32, rs.pixels[0 .. 80 * 20], ps.pixels[0 .. 80 * 20]);
 }

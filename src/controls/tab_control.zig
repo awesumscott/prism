@@ -178,6 +178,18 @@ pub const TabControl = struct {
         self.setSelected(i);
     }
 
+    /// The one narrow-strip guard `renderFn`, `paintFn` and `tabAt` share: the index of the selected tab when it
+    /// must render ALONE at the strip start, because the tabs before it exhaust the strip `[x0, strip_end)`; else
+    /// null. Reads the measure-time `tab_spans`, so it only covers the first `MAX_TAB_TITLES` tabs: a selection
+    /// past that cap (which has no span) takes the normal left-to-right path in all three, never in only some.
+    fn narrowSelected(self: *const TabControl, x0: u32, strip_end: u32) ?usize {
+        const sel = self.selectedIndex();
+        if (sel == 0 or sel >= @min(self.pages.len, MAX_TAB_TITLES)) return null;
+        var sel_start: u32 = x0;
+        for (self.tab_spans[0..sel]) |sp| sel_start +|= sp;
+        return if (sel_start >= strip_end) sel else null;
+    }
+
     /// Which tab's strip cell contains `(x, y)` — in the control's ARRANGED coordinate space (cells in
     /// a cell layout, pixels in native; the same space `control.rect`/`pointerDown` use), so a host maps
     /// a pointer press to a tab without re-deriving the strip layout (the drift progman's hand-rolled
@@ -191,16 +203,11 @@ pub const TabControl = struct {
         if (y < r.y or y >= r.y +| self.strip_h) return null; // the strip is the top strip_h rows
         const n = @min(self.pages.len, MAX_TAB_TITLES);
         const strip_end = r.x +| r.w;
-        const sel = self.selectedIndex();
         // Narrow-strip mirror (renderFn): the selected tab renders ALONE at the strip start when the
         // preceding tabs would push it off-screen — a strip hit inside its span maps to it.
-        if (sel > 0 and sel < n) {
-            var sel_start: u16 = r.x;
-            for (self.tab_spans[0..sel]) |sp| sel_start +|= sp;
-            if (sel_start >= strip_end) {
-                const end = @min(r.x +| self.tab_spans[sel], strip_end);
-                return if (x >= r.x and x < end) sel else null;
-            }
+        if (self.narrowSelected(r.x, strip_end)) |sel| {
+            const end = @min(r.x +| self.tab_spans[sel], strip_end);
+            return if (x >= r.x and x < end) sel else null;
         }
         var cx = r.x;
         for (self.tab_spans[0..n], 0..) |sp, i| {
@@ -348,18 +355,11 @@ pub const TabControl = struct {
         // Narrow-strip guard: when the selected tab would be entirely off-screen (all preceding
         // tabs exhaust the strip width), render ONLY the selected tab at the strip start so the
         // selection indicator stays visible at any width. The normal left-to-right path is used
-        // when the selected tab falls within the visible area.
-        //
-        // sel_start: the column where the selected tab would begin in an unclipped strip.
-        const sel_start: u16 = blk: {
-            var col: u16 = r.x;
-            for (self.pages[0..sel]) |p| col +|= 1 +| text.displayWidth(p.title) +| 1;
-            break :blk col;
-        };
-        if (sel > 0 and sel_start >= strip_end) {
+        // when the selected tab falls within the visible area (`narrowSelected` decides, as in tabAt/paintFn).
+        if (self.narrowSelected(r.x, strip_end)) |alone| {
             // Selected tab is off-screen — render it first (accent, clipped to strip_end).
             x = render.drawText(s, x, r.y, strip_end, " ", accent);
-            x = render.drawText(s, x, r.y, strip_end, self.pages[sel].title, accent);
+            x = render.drawText(s, x, r.y, strip_end, self.pages[alone].title, accent);
             _ = render.drawText(s, x, r.y, strip_end, " ", accent);
             if (self.selectedPage()) |pg| pg.render(s);
             return;
@@ -458,16 +458,12 @@ pub const TabControl = struct {
         // exhaust the strip width), render ONLY the selected tab at the strip start so the selection
         // indicator stays visible at any width. Mirrors the tabAt + renderFn guard; reads tab_spans
         // (the measure-time one-source) for the pixel-unit widths.
-        const n_paint = @min(self.pages.len, MAX_TAB_TITLES);
         narrow_guard: {
-            if (sel == 0 or sel >= n_paint) break :narrow_guard;
-            var sel_start: u32 = rect.x;
-            for (self.tab_spans[0..sel]) |sp| sel_start +|= @as(u32, sp);
-            if (sel_start < strip_end) break :narrow_guard;
+            const nsel = self.narrowSelected(rect.x, strip_end) orelse break :narrow_guard;
             // Selected tab is off-screen — paint it alone at the strip start (priority pass).
-            const p = self.pages[sel];
+            const p = self.pages[nsel];
             const text_w = @as(u32, painter.ps.metrics.textWidth(p.title));
-            const captured: u32 = self.tab_spans[sel]; // sel < n_paint ≤ MAX_TAB_TITLES
+            const captured: u32 = self.tab_spans[nsel]; // nsel < MAX_TAB_TITLES
             const tab_w: u32 = if (captured != 0) captured else text_w +| (2 *| @as(u32, m.control_pad));
             const tab_h = strip_h +| @as(u32, m.bevel_width); // selected tab always laps the page frame
             const tab = PixelRect{ .x = x, .y = rect.y, .w = @min(tab_w, strip_end -| x), .h = tab_h };
@@ -1161,4 +1157,25 @@ test "TabControl.pageRect: the page is inset from the frame and the strip, symme
     tc.frame_pad = 0;
     tc.page_pad = 0;
     try testing.expectEqual(core.Rect{ .x = 2, .y = 2, .w = 30, .h = 9 }, tc.pageRect(.{ .x = 2, .y = 1, .w = 30, .h = 10 }));
+}
+
+test "TabControl: selection past the tab-span cap takes the normal path in render, tabAt and the guard (01M970B92)" {
+    var blocks: [40]TextBlock = undefined;
+    var pages: [40]Page = undefined;
+    for (&blocks, &pages) |*b, *p| {
+        b.* = TextBlock.init("x");
+        p.* = .{ .title = "Tab", .content = &b.control };
+    }
+    var tc = TabControl.init(&pages);
+    tc.selectTab(35); // past MAX_TAB_TITLES (32): no measure-time span
+    var s = try layoutAndRender(&tc, testing.allocator, 20, 3);
+    defer s.deinit(testing.allocator);
+    // Render and hit-test agree: the strip reads left to right from tab 0 (fg), not "tab 35 alone" in accent.
+    try testing.expectEqual(core.default_theme.color(.fg), s.at(1, 0).fg);
+    try testing.expectEqual(@as(usize, 0), tc.tabAt(2, 0).?);
+    try testing.expect(tc.narrowSelected(0, 20) == null);
+    // The guard still fires for a selection inside the cap that does not fit.
+    tc.selectTab(31);
+    _ = tc.control.measure(.{ .w = 20, .h = 3 }, core.layout.cell);
+    try testing.expectEqual(@as(?usize, 31), tc.narrowSelected(0, 20));
 }

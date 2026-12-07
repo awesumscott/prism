@@ -115,7 +115,7 @@ pub const ToolBar = struct {
             const row_col = if (by == last_row) uline_col else band_col;
             var bx = r.x;
             while (bx < r.x +| r.w) : (bx += 1) {
-                _ = render.drawText(s, bx, by, bx + 1, " ", row_col);
+                s.putCluster(bx, by, " ", 1, row_col, row_col); // a blank cell whose BACKGROUND is the band
             }
         }
 
@@ -248,8 +248,8 @@ test "ToolBar: background fill uses bevel_light color; last row uses border colo
     tb.control.render(&s);
     // The background cells in row 0 carry bevel_light color; row 1 carries border color.
     // x=4 (past the TextBlock "x" at x=0) should be the raw background.
-    try testing.expectEqual(s.theme.color(.bevel_light), s.at(4, 0).fg);
-    try testing.expectEqual(s.theme.color(.border), s.at(4, 1).fg);
+    try testing.expectEqual(s.theme.color(.bevel_light), s.at(4, 0).bg);
+    try testing.expectEqual(s.theme.color(.border), s.at(4, 1).bg);
 }
 
 // ── native pixel paint — the raised toolbar band (rendering Projection 2) ───────────────────────────
@@ -325,8 +325,8 @@ test "ToolBar native paint: the CELL render is UNCHANGED by the paint slot (dual
     defer s.deinit(testing.allocator);
     tb.control.render(&s);
     // The cell band still inks bevel_light on the first row and border on the last — unperturbed.
-    try testing.expectEqual(s.theme.color(.bevel_light), s.at(4, 0).fg);
-    try testing.expectEqual(s.theme.color(.border), s.at(4, 1).fg);
+    try testing.expectEqual(s.theme.color(.bevel_light), s.at(4, 0).bg);
+    try testing.expectEqual(s.theme.color(.border), s.at(4, 1).bg);
 }
 
 // ── 01M970B8F: the gap is in abstract units, like StackPanel.spacing ──────────────────────────────

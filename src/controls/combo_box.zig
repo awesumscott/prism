@@ -92,18 +92,25 @@ pub const ComboBox = struct {
         return self.items[self.selectedIndex()];
     }
 
-    /// Replace the item set (caller-owned; must outlive the control). The selection index is kept and reads clamped
-    /// (`selectedIndex`); the native COMBOBOX is refilled on the next sync.
+    /// Replace the item set (caller-owned; must outlive the control). The selection index is clamped into the new set
+    /// and stored (through a bound signal too); when that moves the selection `on_change` fires once. The native
+    /// COMBOBOX is refilled on the next sync.
     pub fn setItems(self: *ComboBox, items: []const []const u8) void {
+        const old = self.selectedIndex();
         self.items = items;
         self.items_gen +%= 1;
         self.control.invalidate(.measure);
+        self.commitIndex(self.selectedIndex(), old);
     }
 
     /// Set the selected index directly (no signal). Clamps to valid range. Invalidates + fires callback.
     pub fn setIndex(self: *ComboBox, idx: usize) void {
         const clamped = if (self.items.len == 0) 0 else @min(idx, self.items.len - 1);
-        const old = self.selectedIndex();
+        self.commitIndex(clamped, self.selectedIndex());
+    }
+
+    /// Store the (already clamped) index and, when it differs from `old`, repaint and fire `on_change`.
+    fn commitIndex(self: *ComboBox, clamped: usize, old: usize) void {
         self.index = clamped;
         if (self.index_sig) |s| s.set(clamped);
         if (clamped != old) {
@@ -201,9 +208,10 @@ pub const ComboBox = struct {
         const light = bevel.light;
         const dark = bevel.dark; // calculated shadow
         const field_bg = painter.resolveColor(theme.color(.bg), true);
-        const fg_rgba = painter.resolveColor(theme.color(.fg), false);
+        const ink: Color = if (self.fg == .default) theme.color(.fg) else self.fg; // the per-instance override, as renderFn
+        const fg_rgba = painter.resolveColor(ink, false);
         const btn_face = painter.resolveColor(theme.color(.bg), true);
-        const arrow_rgba = painter.resolveColor(theme.color(.fg), false);
+        const arrow_rgba = fg_rgba;
 
         // The drop-down button span at the right end (a square button on the field height).
         const btn_w: u32 = @min(@max(@as(u32, m.scrollbar_thick), r.h), r.w);
@@ -511,4 +519,48 @@ test "ComboBox native: the field left of the drop-down button holds the widest i
     try testing.expect(field_w >= ctx.textWidth("Banana") + 2 * ctx.fieldInset());
     // The cell look keeps the 2-column recipe.
     try testing.expectEqual(@as(u16, 8), cb.control.measure(.{ .w = 300, .h = 100 }, core.layout.cell).w);
+}
+
+var set_items_hits: u32 = 0;
+fn countSetItems(_: *Control, _: usize, _: ?*anyopaque) void {
+    set_items_hits += 1;
+}
+
+test "ComboBox: setItems stores the clamped index and fires on_change once when the selection moved (01M970B92)" {
+    set_items_hits = 0;
+    var cb = ComboBox.initNamed("Fruit", &test_items);
+    cb.on_change = countSetItems;
+    cb.setIndex(2);
+    set_items_hits = 0;
+    const fewer = [_][]const u8{ "Fig", "Kiwi" };
+    cb.setItems(&fewer);
+    try testing.expectEqual(@as(u32, 1), set_items_hits);
+    try testing.expectEqual(@as(usize, 1), cb.index); // the stored index is clamped, not just the read
+    cb.setItems(&fewer); // nothing moved: no second callback
+    try testing.expectEqual(@as(u32, 1), set_items_hits);
+}
+
+test "ComboBox native paint: the per-instance fg inks the text and the arrow, as renderFn does (01M970B92)" {
+    var ps = try PixelSurface.init(testing.allocator, 120, 24);
+    defer ps.deinit(testing.allocator);
+    var cb = ComboBox.initNamed("Fruit", &test_items);
+    cb.fg = .magenta;
+    cb.control.native_paint = true;
+    cb.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 24 });
+    cb.control.paint(&painter, cb.control.rect, &native_test_theme);
+    const mag = rgbaOf(.magenta, false);
+    const theme_fg = rgbaOf(.green, false);
+    var n_mag: usize = 0;
+    var n_theme: usize = 0;
+    var y: u32 = 2;
+    while (y < 22) : (y += 1) {
+        var x: u32 = 2;
+        while (x < 118) : (x += 1) {
+            if (ps.get(x, y) == mag) n_mag += 1;
+            if (ps.get(x, y) == theme_fg) n_theme += 1;
+        }
+    }
+    try testing.expect(n_mag > 0);
+    try testing.expectEqual(@as(usize, 0), n_theme);
 }

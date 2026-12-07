@@ -42,18 +42,23 @@ const Surface = core.Surface;
 /// which the COMPOSITOR (not this control) pixel-composites the window's backing. Composes like any other
 /// control — a `SplitView` half, a node in the WM's prism tiling tree — but paints no cells of its own.
 pub const WindowLeaf = struct {
+    /// A compositor window handle (the winpool SLOT id), distinct from `Incarnation` so the two cannot be swapped.
+    pub const WinHandle = enum(u32) { _ };
+    /// A winpool incarnation counter (`WinInfo.incarnation`), distinct from `WinHandle`.
+    pub const Incarnation = enum(u32) { _ };
+
     control: Control,
     /// The compositor window handle whose backing fills this leaf's arranged rect. Opaque to prism — it is
     /// the winpool SLOT id the compositor blits from; prism never dereferences it. Addresses the window by
     /// HANDLE, never by focus (the same discipline `RemotePane` follows: an embedded leaf is never `focused`).
-    handle: u32,
+    handle: WinHandle,
     /// The winpool incarnation (`WinInfo.incarnation`, bumped ONLY on alloc — resize-INVARIANT, 01KWHRTG4)
     /// this leaf was bound to. The IDENTITY guard: a slot reused by a new window bumps its incarnation, so
     /// a leaf whose `incarnation` no longer matches the live one must not inherit the pane (`isStale`). A
     /// top-level RESIZE bumps the winpool `epoch` (the pixel-stride token) but NOT `incarnation` — the SAME
     /// incarnation, so this guard must NOT fire on a mere resize. Bound at `init`/`rebind` time from the
     /// compositor's current incarnation for `handle`.
-    incarnation: u32,
+    incarnation: Incarnation,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -67,8 +72,13 @@ pub const WindowLeaf = struct {
 
     /// Bind a leaf to remote window `handle` at winpool `incarnation`. Starts UNARRANGED (its rect is
     /// the zero rect until the first `arrange` pass places it in the tiling tree).
-    pub fn init(handle: u32, incarnation: u32) WindowLeaf {
+    pub fn init(handle: WinHandle, incarnation: Incarnation) WindowLeaf {
         return .{ .control = .{ .vtable = &vtable, .role = .region }, .handle = handle, .incarnation = incarnation };
+    }
+
+    /// `init` from the raw `u32` pair the C ABI (and a foreign compositor) carries: handle first, incarnation second.
+    pub fn fromRaw(handle: u32, incarnation: u32) WindowLeaf {
+        return init(@fromBackingInt(@intCast(handle)), @fromBackingInt(@intCast(incarnation)));
     }
 
     /// Re-point this leaf at a (possibly new) window incarnation `(handle, incarnation)` and mark it for
@@ -76,7 +86,7 @@ pub const WindowLeaf = struct {
     /// keeps the leaf node but rebinds its identity so `isStale` clears and the compositor resumes
     /// compositing. A no-op rebind to the SAME identity does not invalidate (nothing changed) — in
     /// particular, a mere RESIZE (incarnation unchanged) is never a rebind.
-    pub fn rebind(self: *WindowLeaf, handle: u32, incarnation: u32) void {
+    pub fn rebind(self: *WindowLeaf, handle: WinHandle, incarnation: Incarnation) void {
         if (self.handle == handle and self.incarnation == incarnation) return;
         self.handle = handle;
         self.incarnation = incarnation;
@@ -88,14 +98,14 @@ pub const WindowLeaf = struct {
     /// bumped winpool incarnation), so this leaf is STALE and must not composite the new window's backing
     /// into the old leaf's rect — the guard against a died-and-reused handle inheriting a stale pane. A
     /// mere resize (incarnation unchanged) must NOT read as stale here — only a genuine slot reuse does.
-    pub fn isStale(self: *const WindowLeaf, current_incarnation: u32) bool {
+    pub fn isStale(self: *const WindowLeaf, current_incarnation: Incarnation) bool {
         return self.incarnation != current_incarnation;
     }
 
     /// True iff this leaf names exactly the incarnation `(handle, incarnation)` — the identity match the
     /// compositor uses to find the leaf for a given live window (handle AND incarnation, so a reused slot
     /// never matches the prior tenant's leaf).
-    pub fn matches(self: *const WindowLeaf, handle: u32, incarnation: u32) bool {
+    pub fn matches(self: *const WindowLeaf, handle: WinHandle, incarnation: Incarnation) bool {
         return self.handle == handle and self.incarnation == incarnation;
     }
 
@@ -141,17 +151,23 @@ pub const WindowLeaf = struct {
 
 // ── host tests: geometry, the greedy measure, the incarnation guard, and the compositor's downcast seam ─
 const testing = std.testing;
+fn H(n: u32) WindowLeaf.WinHandle {
+    return @fromBackingInt(@intCast(n));
+}
+fn I(n: u32) WindowLeaf.Incarnation {
+    return @fromBackingInt(@intCast(n));
+}
 const cell = core.layout.cell;
 
 test "WindowLeaf: greedy measure fills the parent's grant (a window backing scales to its pane)" {
-    var leaf = WindowLeaf.init(7, 1);
+    var leaf = WindowLeaf.init(H(7), I(1));
     const d = leaf.control.measure(.{ .w = 80, .h = 25 }, cell);
     try testing.expectEqual(@as(u16, 80), d.w);
     try testing.expectEqual(@as(u16, 25), d.h);
 }
 
 test "WindowLeaf: arrange stores the rect the compositor blits into (paneRect)" {
-    var leaf = WindowLeaf.init(7, 1);
+    var leaf = WindowLeaf.init(H(7), I(1));
     try testing.expectEqual(Rect{}, leaf.paneRect()); // unarranged ⇒ the zero rect
     leaf.control.arrange(.{ .x = 10, .y = 2, .w = 30, .h = 20 });
     try testing.expectEqual(Rect{ .x = 10, .y = 2, .w = 30, .h = 20 }, leaf.paneRect());
@@ -159,7 +175,7 @@ test "WindowLeaf: arrange stores the rect the compositor blits into (paneRect)" 
 }
 
 test "WindowLeaf: renders NOTHING on a cell surface (the compositor owns its pixels)" {
-    var leaf = WindowLeaf.init(3, 1);
+    var leaf = WindowLeaf.init(H(3), I(1));
     leaf.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 10 });
     var cells: [@as(usize, 20) * 10]core.Cell = @splat(.{});
     var surface = Surface{ .cells = &cells, .w = 20, .h = 10 };
@@ -172,7 +188,7 @@ test "WindowLeaf: renders NOTHING on a cell surface (the compositor owns its pix
 }
 
 test "WindowLeaf: it is a childless leaf, role .region, no native widget, not owner-draw" {
-    var leaf = WindowLeaf.init(1, 1);
+    var leaf = WindowLeaf.init(H(1), I(1));
     try testing.expectEqual(@as(usize, 0), leaf.control.vtable.children(&leaf.control).len);
     try testing.expectEqual(core.Role.region, leaf.control.role);
     try testing.expect(leaf.control.vtable.widget == null);
@@ -180,34 +196,34 @@ test "WindowLeaf: it is a childless leaf, role .region, no native widget, not ow
 }
 
 test "WindowLeaf: the incarnation guard — a bumped incarnation makes the bound leaf stale" {
-    var leaf = WindowLeaf.init(5, 3); // handle 5, incarnation 3
-    try testing.expect(leaf.matches(5, 3)); // exact identity
-    try testing.expect(!leaf.isStale(3)); // same incarnation ⇒ live, the compositor blits
+    var leaf = WindowLeaf.init(H(5), I(3)); // handle 5, incarnation 3
+    try testing.expect(leaf.matches(H(5), I(3))); // exact identity
+    try testing.expect(!leaf.isStale(I(3))); // same incarnation ⇒ live, the compositor blits
     // The slot 5 dies and is reused by a NEW window: the winpool incarnation advances to 4.
-    try testing.expect(leaf.isStale(4)); // the leaf no longer names the live incarnation ⇒ do NOT inherit
-    try testing.expect(!leaf.matches(5, 4)); // and it is not the new incarnation's leaf
-    try testing.expect(!leaf.matches(6, 3)); // nor a different handle's
+    try testing.expect(leaf.isStale(I(4))); // the leaf no longer names the live incarnation ⇒ do NOT inherit
+    try testing.expect(!leaf.matches(H(5), I(4))); // and it is not the new incarnation's leaf
+    try testing.expect(!leaf.matches(H(6), I(3))); // nor a different handle's
 }
 
 test "WindowLeaf: rebind re-points identity, clears staleness, invalidates for a re-blit" {
-    var leaf = WindowLeaf.init(5, 3);
+    var leaf = WindowLeaf.init(H(5), I(3));
     leaf.control.needs_render = false; // simulate a clean, already-painted frame
-    leaf.rebind(5, 4); // slot 5 re-tenanted by the next incarnation
-    try testing.expect(leaf.matches(5, 4));
-    try testing.expect(!leaf.isStale(4)); // staleness cleared against the new live incarnation
+    leaf.rebind(H(5), I(4)); // slot 5 re-tenanted by the next incarnation
+    try testing.expect(leaf.matches(H(5), I(4)));
+    try testing.expect(!leaf.isStale(I(4))); // staleness cleared against the new live incarnation
     try testing.expect(leaf.control.needs_render); // identity changed ⇒ the compositor must re-composite
 
     // A no-op rebind to the same identity does not invalidate (nothing to re-blit).
     leaf.control.needs_render = false;
-    leaf.rebind(5, 4);
+    leaf.rebind(H(5), I(4));
     try testing.expect(!leaf.control.needs_render);
 }
 
 test "WindowLeaf.fromControl: vtable-keyed downcast finds a window leaf, rejects other controls" {
-    var leaf = WindowLeaf.init(9, 2);
+    var leaf = WindowLeaf.init(H(9), I(2));
     const got = WindowLeaf.fromControl(&leaf.control) orelse return error.LeafNotRecognized;
-    try testing.expectEqual(@as(u32, 9), got.handle);
-    try testing.expectEqual(@as(u32, 2), got.incarnation);
+    try testing.expectEqual(H(9), got.handle);
+    try testing.expectEqual(I(2), got.incarnation);
 
     // A different control type (its own distinct vtable) is NOT a window leaf ⇒ null.
     const TextBlock = @import("text_block.zig").TextBlock;
@@ -219,8 +235,8 @@ test "WindowLeaf: composes as a SplitView half — the tiling tree receives a re
     // The keystone property: a WindowLeaf placed in a prism split gets a real arranged rect (the pane the
     // compositor blits into), exactly like any other control composed into a SplitView.
     const SplitView = @import("split_view.zig").SplitView;
-    var left = WindowLeaf.init(11, 1);
-    var right = WindowLeaf.init(22, 1);
+    var left = WindowLeaf.init(H(11), I(1));
+    var right = WindowLeaf.init(H(22), I(1));
     var sv = SplitView.init(&left.control, &right.control);
     sv.ratio = 0.5;
     _ = sv.control.measure(.{ .w = 40, .h = 10 }, cell);
@@ -229,6 +245,14 @@ test "WindowLeaf: composes as a SplitView half — the tiling tree receives a re
     try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 19, .h = 10 }, left.paneRect());
     try testing.expectEqual(Rect{ .x = 20, .y = 0, .w = 20, .h = 10 }, right.paneRect());
     // Each leaf still names its own window — the compositor blits handle 11 into the left pane, 22 into the right.
-    try testing.expectEqual(@as(u32, 11), left.handle);
-    try testing.expectEqual(@as(u32, 22), right.handle);
+    try testing.expectEqual(H(11), left.handle);
+    try testing.expectEqual(H(22), right.handle);
+}
+
+test "WindowLeaf: fromRaw takes the raw u32 pair (handle, incarnation); the typed init cannot be called swapped (01M970B92)" {
+    const leaf = WindowLeaf.fromRaw(7, 3);
+    try testing.expectEqual(H(7), leaf.handle);
+    try testing.expectEqual(I(3), leaf.incarnation);
+    // WindowLeaf.init(I(3), H(7)) does not compile: the two are distinct enum types.
+    try testing.expect(WindowLeaf.WinHandle != WindowLeaf.Incarnation);
 }

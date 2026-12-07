@@ -394,7 +394,7 @@ pub const specs = [_]ControlSpec{
     }, .setters = &.{
         .{ .suffix = "ratio", .method = "setRatio", .kind = .f32 },
     } },
-    .{ .name = "windowleaf", .Type = prism.WindowLeaf, .kind_tag = 16, .ctor = &.{
+    .{ .name = "windowleaf", .Type = prism.WindowLeaf, .kind_tag = 16, .ctor_fn = "fromRaw", .ctor = &.{
         .{ .name = "handle", .kind = .u32 },
         .{ .name = "incarnation", .kind = .u32 },
     } },
