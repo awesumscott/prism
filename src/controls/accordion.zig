@@ -11,6 +11,7 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const disclosure = @import("disclosure.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
@@ -254,13 +255,9 @@ pub const Accordion = struct {
         @constCast(c).sem_state.checked = sec.expanded;
         const r = c.rect;
         if (r.w == 0 or r.h == 0) return;
-        const end = r.x +| r.w;
         const base: Color = s.theme.color(.fg);
         const col: Color = if (c.focusLit(s.host_focused)) s.theme.color(.accent) else base;
-        const arrow = glyphs.set(if (sec.expanded) .disclosure_open else .disclosure_closed);
-        var x = render.drawText(s, r.x, r.y, end, arrow, col);
-        x = render.drawText(s, x, r.y, end, " ", col);
-        _ = render.drawText(s, x, r.y, end, sec.title, col);
+        disclosure.drawHeader(s, r, sec.expanded, sec.title, col);
     }
 
     /// Pixel-paint vtable body for a section HEADER sub-control (Projection 2) — a RAISED strip carrying a
@@ -295,13 +292,7 @@ pub const Accordion = struct {
         const mk_x = r.x +| pad;
         const mk_y = r.y +| r.h / 2 -| mk / 2;
         const marker_rgba = painter.ink(theme, .fg);
-        const bar: u32 = @max(mk / 4, 1);
-        // horizontal bar (present for both + and -)
-        painter.fillRect(.{ .x = mk_x, .y = mk_y +| mk / 2 -| bar / 2, .w = mk, .h = bar }, marker_rgba);
-        if (!c.sem_state.checked) {
-            // vertical bar → "+" (collapsed)
-            painter.fillRect(.{ .x = mk_x +| mk / 2 -| bar / 2, .y = mk_y, .w = bar, .h = mk }, marker_rgba);
-        }
+        disclosure.paintMarker(painter, mk_x, mk_y, mk, c.sem_state.checked, marker_rgba);
 
         // Title text, inked fg (accent when focused), to the right of the marker.
         const col: Color = if (c.focusLit(painter.ps.host_focused)) theme.color(.accent) else theme.color(.fg);

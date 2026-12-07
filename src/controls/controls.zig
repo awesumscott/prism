@@ -167,6 +167,7 @@ test {
     _ = @import("numeric_up_down.zig");
     _ = @import("image.zig");
     _ = @import("expander.zig");
+    _ = @import("disclosure.zig");
     _ = @import("tool_bar.zig");
     _ = @import("status_bar.zig");
     _ = @import("message_box.zig");

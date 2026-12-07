@@ -856,9 +856,10 @@ These are the durable shapes the realized native projection settled on; the *why
 - **The native-paint primitive toolkit (`pixel_surface`).** Every native `paintFn` is built from a small
   shared vocabulary rather than open-coding pixel math per control: `beginPaint` (resolve painter + clip +
   bevel-aware geometry, returning null when paint is disengaged — the single early-out that makes a
-  paint-disabled surface a no-op), `sunkenField`/the bevel helpers (the recessed/raised well), `ink`/`fill`
-  (resolve a theme color token to an `Rgba` for stroke vs area), `rowText` (a baseline-placed text row), and
-  `centerOffset` (center content within a span). DRY by construction: a bevel/color/centering fix lands once
+  paint-disabled surface a no-op), `sunkenField`/`raisedPanel`/the bevel helpers (the recessed/raised well, returning the content rect),
+  `ink`/`fill` (resolve a theme color token to an `Rgba` for stroke vs area), `rowText`/`rowBand` (a list row
+  drawn for its `RowCue`), `arrowIn` with the `spinAffordance`/`dropAffordance` built on it, and `centerOffset`
+  (center content within a span). DRY by construction: a bevel/color/centering fix lands once
   in the toolkit, not in N hand-rolled paint bodies, and every control's native look stays consistent.
 - **Native scroll / virtualization at cell-parity.** A native `List`/`TableView` paintFn honors the same
   `scroll_top` + cursor-follow the cell renderer uses, and **virtualizes** — it paints only the rows in the

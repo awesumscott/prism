@@ -4626,6 +4626,12 @@ test "chrome helpers: arrowIn centres an up/down triangle; a box too small draws
     painter.arrowIn(.{ .x = 0, .y = 0, .w = 12, .h = 12 }, .up, white);
     try testing.expectEqual(white, ps.get(6, 4)); // the apex pixel, top-centre
     try testing.expect(ps.get(6, 0) != white and ps.get(0, 6) != white); // nothing outside the glyph
+    try testing.expectEqual(white, ps.get(3, 8)); // ▲'s base is its bottom row...
+    try testing.expect(ps.get(3, 4) != white); // ...and its top row is just the apex
+    painter.fillRect(.{ .x = 0, .y = 0, .w = 16, .h = 16 }, 0);
+    painter.arrowIn(.{ .x = 0, .y = 0, .w = 12, .h = 12 }, .down, white);
+    try testing.expectEqual(white, ps.get(3, 4)); // ▼'s base is its top row
+    try testing.expect(ps.get(3, 8) != white);
     var ps2 = try PixelSurface.init(testing.allocator, 16, 16);
     defer ps2.deinit(testing.allocator);
     var p2 = PixelPainter.init(&ps2, .{ .x = 0, .y = 0, .w = 16, .h = 16 });

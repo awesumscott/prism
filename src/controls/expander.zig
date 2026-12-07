@@ -20,6 +20,7 @@ const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
 const Theme = core.Theme;
+const disclosure = @import("disclosure.zig");
 const glyphs = core.glyphs;
 
 pub const Expander = struct {
@@ -117,17 +118,10 @@ pub const Expander = struct {
         const self: *const Expander = @fieldParentPtr("control", c);
         const r = c.rect;
         if (r.w == 0 or r.h == 0) return;
-        const end = r.x +| r.w;
 
-        // Header row
+        // Header row: the tier's disclosure arrow (▸/▾ unicode, ►/▼ cp437, > / v ascii7), a space, the title.
         const hdr_col: Color = s.theme.contentInk(self.fg, c.focusLit(s.host_focused));
-
-        // Arrow glyph from the tier table (▸/▾ unicode, ►/▼ cp437, > / v ascii7).
-        const arrow = glyphs.set(if (self.expanded) .disclosure_open else .disclosure_closed);
-
-        var x = render.drawText(s, r.x, r.y, end, arrow, hdr_col);
-        x = render.drawText(s, x, r.y, end, " ", hdr_col);
-        _ = render.drawText(s, x, r.y, end, self.title, hdr_col);
+        disclosure.drawHeader(s, r, self.expanded, self.title, hdr_col);
 
         // Content (only when expanded and there's room below the header)
         if (self.expanded and r.h >= 2) {
@@ -185,15 +179,9 @@ pub const Expander = struct {
             const by = r.y +| (lh -| box_side) / 2;
             const box = PixelRect{ .x = bx, .y = by, .w = box_side, .h = box_side };
             painter.etchedFrame(box, lit_c, dark_c);
-            // Horizontal bar (the `-`), centered.
-            const mid_y = by +| box_side / 2;
+            // The `-` / `+` inside the etched frame (its two 1px walls leave a `box_side - 4` square).
             const inset = 2;
-            painter.fillRect(.{ .x = bx +| inset, .y = mid_y, .w = box_side -| 2 *| inset, .h = 1 }, marker_rgba);
-            // Vertical bar (the `|`) only when collapsed → makes a `+`.
-            if (!self.expanded) {
-                const mid_x = bx +| box_side / 2;
-                painter.fillRect(.{ .x = mid_x, .y = by +| inset, .w = 1, .h = box_side -| 2 *| inset }, marker_rgba);
-            }
+            disclosure.paintMarker(painter, bx +| inset, by +| inset, box_side -| 2 *| inset, self.expanded, marker_rgba);
         }
 
         // 2) The header label, to the right of the marker box.
