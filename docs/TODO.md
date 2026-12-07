@@ -47,11 +47,9 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Stem: 18g-bound-migrate
 - [ ] `01M970B9Y` (seq 65) Cleanup: dead code, stale comments and misleading names from all 24 review reports
   Stem: 19-cleanup
-- [c] `01M972P70` (seq 77) Inline IME composition 2/4: the wgz desktop shell requests preedit and forwards it; desktop-verify drives it with wgz's fake IME
-  Stem: 08p-b-preedit-desktop
 - [c] `01M972P72` (seq 78) Inline IME composition 3/4: the web host forwards compositionupdate as preedit (prism_web_preedit); the canvas draws it
   Stem: 08p-c-preedit-web
-- [ ] `01M972P74` (seq 79) Inline IME composition 4/4: C ABI pixel seam gets prism_tree_preedit and prism_tree_text_anchor (additive), with C# wrappers
+- [c] `01M972P74` (seq 79) Inline IME composition 4/4: C ABI pixel seam gets prism_tree_preedit and prism_tree_text_anchor (additive), with C# wrappers
   Stem: 08p-d-preedit-cabi
 
 ## Arc: prism hosts, input and the browser host (moved from Enix arc 01KVKHBYS, Display / WM / prism)  (01M8QEP46)
