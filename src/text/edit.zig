@@ -26,7 +26,8 @@ pub fn selection(st: State) ?Range {
 
 /// Replace `buf[lo..hi]` with `bytes`. `.rejected`: it does not fit, nothing touched. `.unchanged`: `bytes` equals
 /// what is there (caret to `hi`, anchor cleared). `.changed`: written, caret after `bytes`, anchor cleared.
-/// `bytes` may alias `buf` provided it does not lie over the tail that moves.
+/// `bytes` may be a slice of the live text `buf[0..st.len]` (a paste or reinsert from the field's own text,
+/// overlapping `[lo, len)` in any way): the result is the same as if it were a separate copy.
 pub fn replace(buf: []u8, st: *State, lo: usize, hi: usize, bytes: []const u8) Outcome {
     std.debug.assert(lo <= hi and hi <= st.len);
     if (st.len - (hi - lo) + bytes.len > buf.len) return .rejected;
@@ -35,11 +36,36 @@ pub fn replace(buf: []u8, st: *State, lo: usize, hi: usize, bytes: []const u8) O
         st.anchor = null;
         return .unchanged;
     }
+    const n = bytes.len;
     const tail = st.len - hi;
-    @memmove(buf[lo + bytes.len ..][0..tail], buf[hi..st.len]);
-    @memmove(buf[lo..][0..bytes.len], bytes);
-    st.len = lo + bytes.len + tail;
-    st.caret = lo + bytes.len;
+    const base = @intFromPtr(buf.ptr);
+    const at = @intFromPtr(bytes.ptr);
+    if (n != 0 and at >= base and at < base + buf.len) {
+        // `bytes` lives in `buf`: name it by offset and order the moves so none reads what another wrote.
+        const b = at - base;
+        std.debug.assert(b + n <= st.len);
+        if (n <= hi - lo) {
+            // Shrinking or equal: the copy lands below `hi`, so it cannot touch the tail; the source is still whole.
+            @memmove(buf[lo..][0..n], buf[b..][0..n]);
+            @memmove(buf[lo + n ..][0..tail], buf[hi..st.len]);
+        } else {
+            // Growing: move the tail up first. What lay below `hi` is untouched (the tail lands at `lo + n > hi`),
+            // what lay at or above `hi` is now `n - (hi - lo)` higher; the source is those two runs, in order.
+            const delta = n - (hi - lo);
+            @memmove(buf[lo + n ..][0..tail], buf[hi..st.len]);
+            const len1 = if (b >= hi) 0 else @min(n, hi - b);
+            if (len1 != 0) @memmove(buf[lo..][0..len1], buf[b..][0..len1]);
+            if (len1 < n) {
+                const src2 = (if (b >= hi) b else hi) + delta;
+                @memmove(buf[lo + len1 ..][0 .. n - len1], buf[src2..][0 .. n - len1]);
+            }
+        }
+    } else {
+        @memmove(buf[lo + n ..][0..tail], buf[hi..st.len]);
+        @memcpy(buf[lo..][0..n], bytes);
+    }
+    st.len = lo + n + tail;
+    st.caret = lo + n;
     st.anchor = null;
     return .changed;
 }
@@ -195,6 +221,43 @@ test "replace with bytes that alias the buffer" {
     loaded(&buf, &st, "abcd");
     try std.testing.expectEqual(Outcome.changed, replace(&buf, &st, 4, 4, buf[0..2]));
     try std.testing.expectEqualStrings("abcdab", text(&buf, st));
+}
+
+test "replace with bytes that overlap the moved tail or the replaced span" {
+    var buf: [8]u8 = undefined;
+    var st: State = .{};
+    loaded(&buf, &st, "abcd");
+    try std.testing.expectEqual(Outcome.changed, replace(&buf, &st, 0, 1, buf[2..4]));
+    try std.testing.expectEqualStrings("cdbcd", text(&buf, st));
+    loaded(&buf, &st, "abcd");
+    try std.testing.expectEqual(Outcome.changed, replace(&buf, &st, 0, 3, buf[1..2]));
+    try std.testing.expectEqualStrings("bd", text(&buf, st));
+}
+
+test "replace: every aliased source against a separate-copy model" {
+    const src = "abcdefg";
+    var lo: usize = 0;
+    while (lo <= src.len) : (lo += 1) {
+        var hi = lo;
+        while (hi <= src.len) : (hi += 1) {
+            var b: usize = 0;
+            while (b <= src.len) : (b += 1) {
+                var n: usize = 0;
+                while (b + n <= src.len) : (n += 1) {
+                    var buf: [16]u8 = undefined;
+                    var st: State = .{};
+                    loaded(&buf, &st, src);
+                    var want: [16]u8 = undefined;
+                    @memcpy(want[0..lo], src[0..lo]);
+                    @memcpy(want[lo..][0..n], src[b..][0..n]);
+                    @memcpy(want[lo + n ..][0 .. src.len - hi], src[hi..]);
+                    _ = replace(&buf, &st, lo, hi, buf[b..][0..n]);
+                    try std.testing.expectEqualStrings(want[0 .. lo + n + src.len - hi], text(&buf, st));
+                    try std.testing.expectEqual(lo + n, st.caret);
+                }
+            }
+        }
+    }
 }
 
 test "encode" {
