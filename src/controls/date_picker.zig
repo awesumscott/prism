@@ -12,7 +12,7 @@
 //! month −1 / +1, rolling the year. The selected day is clamped to the new month's length.
 //!
 //! **Semantic face**: `role = .field`, focusable.
-//! **Composite layout**: 1 header row + CAL_ROWS rows from the Calendar. Width = CAL_MIN_W.
+//! **Composite layout**: one native-control-high header field + the Calendar's CAL_ROWS lines below it. Width = the Calendar's.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
@@ -47,6 +47,8 @@ pub const DatePicker = struct {
     fg: Color = .default,
     /// Mutable slot for the children() return slice — points to `self.calendar.control`.
     _cal_child: *Control = undefined,
+    /// The header field's height as measured (`nativeControlH`): where the calendar starts. Written by measure.
+    _header_h: u16 = 1,
 
     // ── declarations ──────────────────────────────────────────────────────────────────────────────
 
@@ -120,17 +122,23 @@ pub const DatePicker = struct {
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *DatePicker = @fieldParentPtr("control", c);
         if (avail.w == 0 or avail.h == 0) return .{ .w = 0, .h = 0 };
-        _ = self.calendar.control.measure(avail, ctx);
+        // The header field is one native control high; the calendar sits below it. Kept for arrange and paint.
+        self._header_h = @min(ctx.nativeControlH(avail.h), avail.h);
+        const cal = self.calendar.control.measure(.{ .w = avail.w, .h = avail.h -| self._header_h }, ctx);
+        const field_w = if (ctx.pixel != null)
+            2 *| ctx.fieldInset() +| ctx.textWidth("0000-00-00") +| ctx.line_height
+        else
+            0;
         return .{
-            .w = @min(CAL_MIN_W, avail.w),
-            .h = @min(DATE_PICKER_H, avail.h),
+            .w = @min(@max(cal.w, field_w), avail.w),
+            .h = @min(self._header_h +| cal.h, avail.h),
         };
     }
 
     fn arrangeFn(c: *Control, final: Rect) void {
         const self: *DatePicker = @fieldParentPtr("control", c);
-        const cal_y = final.y +| 1;
-        const cal_h: u16 = if (final.h > 1) final.h - 1 else 0;
+        const cal_y = final.y +| self._header_h;
+        const cal_h: u16 = final.h -| self._header_h;
         self.calendar.control.arrange(.{
             .x = final.x,
             .y = cal_y,
@@ -187,7 +195,7 @@ pub const DatePicker = struct {
         const r = pc.r;
 
         const lh = @as(u32, painter.ps.metrics.line_height);
-        const field_h = @min(lh +| 2 *| @as(u32, m.bevel_width), r.h);
+        const field_h = @min(lh +| 2 *| (@as(u32, m.bevel_width) +| @as(u32, m.control_pad)), r.h); // = nativeControlH
         const field = PixelRect{ .x = r.x, .y = r.y, .w = r.w, .h = field_h };
 
         // 1) Sunken recessed field.
@@ -499,4 +507,30 @@ test "DatePicker: advanceMonth across both year limits holds still, and a large 
     dp.advanceMonth(127); // 127 months on: 2036-08
     try testing.expectEqual(@as(u16, 2036), dp.getYear());
     try testing.expectEqual(@as(u8, 8), dp.getMonth());
+}
+
+test "DatePicker native: the calendar starts below a native-control-high header (01M970B8H)" {
+    var dp = try DatePicker.init(2025, 6, 15);
+    const pm = core.PixelMetrics{};
+    const ctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
+    const d = dp.control.measure(.{ .w = 400, .h = 400 }, ctx);
+    const hdr = ctx.nativeControlH(400);
+    try testing.expectEqual(hdr + ctx.nativeLinesH(CAL_ROWS, 400), d.h);
+    dp.control.arrange(.{ .x = 0, .y = 0, .w = d.w, .h = d.h });
+    try testing.expectEqual(hdr, dp.calendar.control.rect.y); // not y + 1
+    try testing.expectEqual(d.h - hdr, dp.calendar.control.rect.h);
+    // The painted header field is that same height: its sunken frame's lit bottom row is the row above the grid.
+    dp.control.native_paint = true;
+    var ps = try PixelSurface.init(testing.allocator, d.w, d.h);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = d.w, .h = d.h });
+    dp.control.paint(&painter, dp.control.rect, &native_test_theme);
+    try testing.expectEqual(rgbaOf(.cyan, false), ps.get(d.w - 1, hdr - 1));
+    // Cells unchanged.
+    dp.control.invalidate(.measure);
+    const cd = dp.control.measure(.{ .w = 80, .h = 40 }, core.layout.cell);
+    try testing.expectEqual(CAL_MIN_W, cd.w);
+    try testing.expectEqual(DATE_PICKER_H, cd.h);
+    dp.control.arrange(.{ .x = 0, .y = 0, .w = cd.w, .h = cd.h });
+    try testing.expectEqual(@as(u16, 1), dp.calendar.control.rect.y);
 }

@@ -28,9 +28,10 @@ const glyphs = core.glyphs;
 
 pub const Image = struct {
     control: Control,
-    /// Desired width of the image box (in cells). 0 ⇒ take all available width.
+    /// Desired width of the image box in the context's unit (cells, or pixels natively). 0 ⇒ take all available width.
     desired_w: u16 = 0,
-    /// Desired height of the image box (in cells). 0 ⇒ take all available height (min 3).
+    /// Desired height of the placeholder box in text rows (each `line_height` high: a cell, or a pixel line). 0 ⇒ 8
+    /// rows. Over a bound pixel source it is pixels.
     desired_h: u16 = 0,
     /// Alt text / description (also mirrored to `control.name` for the semantic projection).
     alt: []const u8 = "",
@@ -175,15 +176,10 @@ pub const Image = struct {
             return .{ .w = @min(pw, avail.w), .h = @min(ph, avail.h) };
         }
         const w: u16 = if (self.desired_w > 0) @min(self.desired_w, avail.w) else avail.w;
-        // Minimum sensible height: 3 rows (top border, content, bottom border).
-        const min_h: u16 = 3 * ctx.line_height;
-        const h: u16 = if (avail.h == 0)
-            0
-        else if (self.desired_h > 0)
-            @min(self.desired_h, avail.h)
-        else
-            @max(@min(avail.h, 8), min_h); // default: 8 rows, at least 3
-        return .{ .w = w, .h = h };
+        // The placeholder is text rows: `desired_h` of them (default 8), each one line high in this context's unit,
+        // never more than is offered (a frame needs 3 rows, but a smaller offer is not exceeded).
+        const rows: u16 = if (self.desired_h > 0) self.desired_h else 8;
+        return .{ .w = w, .h = @min(rows *| ctx.line_height, avail.h) };
     }
 
     fn renderFn(c: *const Control, s: *Surface) void {
@@ -779,4 +775,23 @@ test "Image.fromControl: an Image is found, any other control is not" {
     try testing.expect(Image.fromControl(&img.control) == &img);
     var sp = @import("separator.zig").Separator.init();
     try testing.expect(Image.fromControl(&sp.control) == null);
+}
+
+test "Image placeholder: rows go through line_height and the measure never exceeds avail (01M970B8H)" {
+    var img = Image.init("x");
+    const m = core.PixelMetrics{};
+    const pctx: core.LayoutContext = .{ .textWidthFn = core.layout.cell.textWidthFn, .line_height = 8, .pixel = &m };
+    // No source, default 8 rows of 8 px, offered plenty.
+    try testing.expectEqual(@as(u16, 64), img.control.measure(.{ .w = 100, .h = 200 }, pctx).h);
+    // Offered less than 3 rows: not exceeded.
+    img.control.invalidate(.measure);
+    try testing.expectEqual(@as(u16, 10), img.control.measure(.{ .w = 100, .h = 10 }, pctx).h);
+    // desired_h is rows too.
+    img.desired_h = 2;
+    img.control.invalidate(.measure);
+    try testing.expectEqual(@as(u16, 16), img.control.measure(.{ .w = 100, .h = 200 }, pctx).h);
+    // Cells unchanged.
+    img.desired_h = 0;
+    img.control.invalidate(.measure);
+    try testing.expectEqual(@as(u16, 8), img.control.measure(.{ .w = 30, .h = 20 }, core.layout.cell).h);
 }

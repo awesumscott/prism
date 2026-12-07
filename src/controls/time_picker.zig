@@ -8,7 +8,7 @@
 //! Optional `Signal(u8)` bindings for hour and minute follow the NumericUpDown pattern.
 //!
 //! **Semantic face**: `role = .field`, focusable. No native widget (`widget = null`).
-//! **Composite**: single row, measures to `HH:MM ^v` = 8 columns minimum.
+//! **Composite**: single row, measures to `HH:MM ^v` = 8 columns in cells; native, one control high, text plus a spin box.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
@@ -159,12 +159,19 @@ pub const TimePicker = struct {
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         _ = c;
-        _ = ctx;
         if (avail.w == 0 or avail.h == 0) return .{ .w = 0, .h = 0 };
         return .{
-            .w = @min(TIME_PICKER_W, avail.w),
-            .h = @min(1, avail.h),
+            .w = @min(naturalW(ctx), avail.w),
+            .h = @min(ctx.nativeControlH(avail.h), avail.h),
         };
+    }
+
+    /// The `HH:MM` text plus the up/down affordance, in the context's unit: native, the field's inset twice,
+    /// the text, and a square spin box one line high; cells, `"HH:MM "` and the two arrow glyphs
+    /// (`TIME_PICKER_W`).
+    pub fn naturalW(ctx: core.LayoutContext) u16 {
+        if (ctx.pixel == null) return ctx.textWidth("00:00 ") +| ctx.indicatorW("^v");
+        return 2 *| ctx.fieldInset() +| ctx.textWidth("00:00") +| ctx.line_height;
     }
 
     fn renderFn(c: *const Control, s: *Surface) void {
@@ -561,4 +568,28 @@ test "TimePicker: Shift+Tab is the ring's" {
     try testing.expectEqual(Field.hour, tp.active);
     try testing.expect(tp.control.keystroke(Keystroke.key(.tab)));
     try testing.expectEqual(Field.minute, tp.active);
+}
+
+test "TimePicker native: measure under the native context sizes the field it paints (01M970B8H)" {
+    var tp = TimePicker.init(14, 5);
+    const pm = core.PixelMetrics{};
+    const ctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
+    const d = tp.control.measure(.{ .w = 200, .h = 100 }, ctx);
+    try testing.expectEqual(ctx.nativeControlH(100), d.h); // not one pixel
+    try testing.expect(d.w >= ctx.textWidth("00:00") + 2 * ctx.fieldInset() + ctx.line_height);
+    tp.control.arrange(.{ .x = 0, .y = 0, .w = d.w, .h = d.h });
+    tp.control.native_paint = true;
+    var ps = try PixelSurface.init(testing.allocator, d.w, d.h);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = d.w, .h = d.h });
+    tp.control.paint(&painter, tp.control.rect, &native_test_theme);
+    // The sunken frame spans the whole rect: its lit bottom-right corner is the last pixel.
+    try testing.expectEqual(rgbaOf(.cyan, false), ps.get(d.w - 1, d.h - 1));
+    // The text sits inside the field: the glyph rows fit between the insets.
+    try testing.expect(d.h >= pixel_surface.font8x8_metrics.line_height + 2 * ctx.fieldInset());
+    // The cell look is unchanged: 8 x 1.
+    tp.control.invalidate(.measure);
+    const cd = tp.control.measure(.{ .w = 40, .h = 5 }, core.layout.cell);
+    try testing.expectEqual(TIME_PICKER_W, cd.w);
+    try testing.expectEqual(@as(u16, 1), cd.h);
 }

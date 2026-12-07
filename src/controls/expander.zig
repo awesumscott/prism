@@ -5,7 +5,7 @@
 //!
 //! **Keys**: Enter/Space on the header toggle expanded/collapsed.
 //! **Semantic face**: `role = .group`, focusable (header is the interactive element).
-//! **Composite layout**: total height = header row (1 cell) + content height (only when expanded).
+//! **Composite layout**: total height = the header (`nativeControlH`: 1 cell, or a native control's height in pixels, the same value measure arranges and paints) + content height (only when expanded).
 
 const std = @import("std");
 const core = @import("../core/core.zig");
@@ -34,6 +34,9 @@ pub const Expander = struct {
     fg: Color = .default,
     /// Cached child list: `&.{content}` when expanded, `&.{}` when collapsed.
     _expanded_children: [1]*Control = undefined,
+    /// The header height measure resolved (`nativeControlH`); arrange and paint read it, so the header is the
+    /// measured one in every projection.
+    _header_h: u16 = 1,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -64,14 +67,15 @@ pub const Expander = struct {
         self.control.invalidate(.measure);
     }
 
-    // ── header row height is always ctx.line_height ────────────────────────────────────────────────
+    // ── header row height is ctx.nativeControlH, kept in `_header_h` ───────────────────────────────
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *Expander = @fieldParentPtr("control", c);
         if (avail.h == 0) return .{ .w = 0, .h = 0 };
-        const header_h = ctx.line_height;
-        // Header width: "▸ " or "▾ " (2 cols) + title
-        const arrow_w: u16 = 2; // arrow glyph (1 col) + space (1 col)
+        const header_h = ctx.nativeControlH(avail.h);
+        self._header_h = header_h;
+        // Header width: arrow glyph + space + title, through ctx so a pixel projection scales it.
+        const arrow_w: u16 = ctx.indicatorW("> ");
         const header_w: u16 = arrow_w +| ctx.textWidth(self.title);
 
         if (!self.expanded) {
@@ -96,7 +100,7 @@ pub const Expander = struct {
     fn arrangeFn(c: *Control, final: Rect) void {
         const self: *Expander = @fieldParentPtr("control", c);
         // The header occupies the top row; content (if expanded) fills the rest.
-        const header_h: u16 = 1; // cell context: 1 row
+        const header_h = self._header_h;
         if (self.expanded) {
             const content_y = final.y +| header_h;
             const content_h: u16 = if (final.h > header_h) final.h - header_h else 0;
@@ -214,8 +218,9 @@ pub const Expander = struct {
         painter.drawText(label_x, r.y +| pad, self.title, hdr_rgba, bg_rgba);
 
         // 3) When expanded, a thin content frame below the header (the content child paints inside it).
-        if (self.expanded and r.h > lh) {
-            const frame = PixelRect{ .x = r.x, .y = r.y +| lh, .w = r.w, .h = r.h -| lh };
+        const header_h: u32 = self._header_h;
+        if (self.expanded and r.h > header_h) {
+            const frame = PixelRect{ .x = r.x, .y = r.y +| header_h, .w = r.w, .h = r.h -| header_h };
             if (frame.w != 0 and frame.h != 0) painter.etchedFrame(frame, lit_c, dark_c);
         }
     }
@@ -446,4 +451,27 @@ test "Expander: wires on_keystroke; Enter and Space activate, other keys do not"
     try testing.expect(!exp.control.keystroke(Keystroke.char(0xF003)));
     try testing.expect(!exp.control.keystroke(Keystroke.key(.arrow_down)));
     try testing.expect(exp.expanded);
+}
+
+test "Expander native: the header is nativeControlH for measure, arrange and the arrow width (01M970B8H)" {
+    var content = TextBlock.init("body");
+    var exp = Expander.init("Title", &content.control);
+    exp.toggle();
+    const pm = core.PixelMetrics{};
+    const ctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
+    const d = exp.control.measure(.{ .w = 200, .h = 200 }, ctx);
+    const hdr = ctx.nativeControlH(200);
+    try testing.expectEqual(hdr + content.control.desired.h, d.h);
+    exp.control.arrange(.{ .x = 0, .y = 4, .w = d.w, .h = d.h });
+    try testing.expectEqual(@as(u16, 4) + hdr, content.control.rect.y);
+    // Arrow width goes through the context: a context twice as wide per glyph measures a wider header.
+    const wide = struct {
+        fn f(_: ?*const anyopaque, str: []const u8) u16 {
+            return @as(u16, @intCast(str.len)) *| 6;
+        }
+    }.f;
+    exp.control.invalidate(.measure);
+    var collapsed = Expander.init("Title", &content.control);
+    const dw = collapsed.control.measure(.{ .w = 200, .h = 200 }, .{ .textWidthFn = wide, .line_height = 8 });
+    try testing.expectEqual(@as(u16, 6 * ("> Title".len)), dw.w);
 }

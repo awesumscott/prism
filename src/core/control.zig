@@ -1235,3 +1235,23 @@ test "Control.keystroke" {
     try std.testing.expect(c.keystroke(Keystroke.char(0xF003)));
     try std.testing.expectEqual(@as(?Keystroke, Keystroke.char(0xF003)), S.seen);
 }
+
+test "incremental measure: an in-place metric change is re-measured only once the host bumps `generation` (01M970B8H)" {
+    var a = Probe.init(3);
+    var root = Box.init(&.{&a.control});
+    var pm = @import("theme.zig").PixelMetrics{};
+    var ctx: LayoutContext = .{ .textWidthFn = cell.textWidthFn, .line_height = 8, .pixel = &pm };
+    _ = root.control.measure(.{ .w = 10, .h = 10 }, ctx);
+    clearMeasure(&root.control);
+    try testing.expectEqual(@as(usize, 1), a.calls);
+
+    // The host rewrites the metrics behind the same pointer: nothing the memo can see changed.
+    pm.control_pad = 9;
+    _ = root.control.measure(.{ .w = 10, .h = 10 }, ctx);
+    try testing.expectEqual(@as(usize, 1), a.calls);
+
+    // The host announces the change: every node re-measures.
+    ctx.generation += 1;
+    _ = root.control.measure(.{ .w = 10, .h = 10 }, ctx);
+    try testing.expectEqual(@as(usize, 2), a.calls);
+}

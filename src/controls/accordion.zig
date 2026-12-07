@@ -6,7 +6,7 @@
 //! Up to `MAX_SECTIONS` sections (comptime constant — no allocator needed).
 //!
 //! **Keys** (when a section header is focused): Enter/Space toggle that section.
-//! **Layout**: stacks sections vertically; each header row is 1 cell tall; content rows below.
+//! **Layout**: stacks sections vertically; each header row is the measured `nativeControlH` tall (1 cell, or a native control's height in pixels); content below.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
@@ -50,6 +50,9 @@ pub const Accordion = struct {
     /// Cached children list: header controls + expanded content controls, rebuilt in childrenFn.
     _children_buf: [MAX_SECTIONS * 2]*Control = undefined,
     _children_len: usize = 0,
+    /// The header row height measure resolved (`nativeControlH`); arrange stacks sections with it, so the
+    /// arranged header is the measured one in every projection.
+    _header_h: u16 = 1,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -116,6 +119,7 @@ pub const Accordion = struct {
         // Native: each header row needs room for the bevel frame + padding. Cell: line_height (1).
         // avail.h > 0 is guaranteed by the guard above; pass 1 as the sentinel non-zero avail_h.
         const header_h = ctx.nativeControlH(1);
+        self._header_h = header_h;
         // arrow glyph + space: measure through ctx so pixel projections scale correctly.
         // Use "> " (ascii7 form) — it's always 2 columns in cell, but ctx.textWidth scales to pixels.
         const arrow_w: u16 = ctx.textWidth("> ");
@@ -140,7 +144,7 @@ pub const Accordion = struct {
 
     fn arrangeFn(c: *Control, final: Rect) void {
         const self: *Accordion = @fieldParentPtr("control", c);
-        const header_h: u16 = 1;
+        const header_h = self._header_h;
         var y = final.y;
         const bottom = final.y +| final.h;
         for (self.sections) |*sec| {
@@ -687,4 +691,23 @@ test "Accordion: wires on_keystroke; Enter and Space activate, other keys do not
     try testing.expect(!h.keystroke(Keystroke.char(0xF003)));
     try testing.expect(!h.keystroke(Keystroke.key(.arrow_down)));
     try testing.expect(secs[0].expanded);
+}
+
+test "Accordion native: the content starts one measured header below, and the header is nativeControlH (01M970B8H)" {
+    var c1 = TextBlock.init("content");
+    var secs = [_]Section{
+        .{ .title = "S1", .content = &c1.control },
+        .{ .title = "S2", .content = &c1.control },
+    };
+    var acc = Accordion.init(&secs, false);
+    acc.toggle(0);
+    const pm = core.PixelMetrics{};
+    const ctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
+    const d = acc.control.measure(.{ .w = 200, .h = 200 }, ctx);
+    acc.control.arrange(.{ .x = 0, .y = 10, .w = d.w, .h = d.h });
+    const hdr = ctx.nativeControlH(200);
+    try testing.expectEqual(hdr, secs[0].header_ctrl.rect.h);
+    try testing.expectEqual(@as(u16, 10) + hdr, c1.control.rect.y);
+    try testing.expectEqual(@as(u16, 10) + hdr + c1.control.desired.h, secs[1].header_ctrl.rect.y);
+    try testing.expect(hdr > 1);
 }

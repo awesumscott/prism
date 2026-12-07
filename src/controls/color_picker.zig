@@ -14,7 +14,7 @@
 //! layout is factored for that (SWATCH_COUNT drives the width).
 //!
 //! **Semantic face**: `role = .group`, swatches are `.listitem`, focusable.
-//! **Composite layout**: fixed 2 rows × (SWATCH_COUNT * SWATCH_W) columns.
+//! **Composite layout**: cells, 2 rows × (SWATCH_COUNT * SWATCH_W) columns; native, one control-high row of square chips.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
@@ -117,12 +117,24 @@ pub const ColorPicker = struct {
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         _ = c;
-        _ = ctx;
         if (avail.w == 0 or avail.h == 0) return .{ .w = 0, .h = 0 };
         return .{
-            .w = @min(COLOR_PICKER_W, avail.w),
-            .h = @min(COLOR_PICKER_H, avail.h),
+            .w = @min(SWATCH_COUNT *| swatchPitch(ctx), avail.w),
+            .h = @min(naturalH(ctx, avail.h), avail.h),
         };
+    }
+
+    /// One swatch slot's width: native, a square chip one control high plus the gap the paint leaves between
+    /// chips; cells, `"Bk "` (`SWATCH_W`).
+    fn swatchPitch(ctx: core.LayoutContext) u16 {
+        const m = ctx.pixel orelse return ctx.textWidth("Bk ");
+        return ctx.nativeControlH(1) +| m.control_gap;
+    }
+
+    /// Native: one chip row; cells: the marker row and the name row (`COLOR_PICKER_H`).
+    fn naturalH(ctx: core.LayoutContext, avail_h: u16) u16 {
+        if (ctx.pixel != null) return ctx.nativeControlH(avail_h);
+        return ctx.nativeLinesH(2, avail_h);
     }
 
     fn renderFn(c: *const Control, s: *Surface) void {
@@ -458,4 +470,29 @@ test "ColorPicker: private-use text is not a key; a modified arrow steps as the 
     try testing.expectEqual(Color.black, cp.selected);
     try testing.expect(cp.control.keystroke(Keystroke.with(.arrow_right, .{ .ctrl = true })));
     try testing.expectEqual(Color.red, cp.selected);
+}
+
+test "ColorPicker native: measure under the native context sizes the chips it paints (01M970B8H)" {
+    var cp = ColorPicker.init(.red);
+    const pm = core.PixelMetrics{};
+    const ctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
+    const d = cp.control.measure(.{ .w = 400, .h = 100 }, ctx);
+    try testing.expectEqual(ctx.nativeControlH(100), d.h);
+    // Eight chips, each at least a line plus its frame wide, with the control gap between them.
+    try testing.expect(d.w >= SWATCH_COUNT * (ctx.line_height + 2 * ctx.fieldInset()));
+    cp.control.arrange(.{ .x = 0, .y = 0, .w = d.w, .h = d.h });
+    cp.control.native_paint = true;
+    var ps = try PixelSurface.init(testing.allocator, d.w, d.h);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = d.w, .h = d.h });
+    cp.control.paint(&painter, cp.control.rect, &native_test_theme);
+    // The last chip's fill (white) reaches the last painted column: the row is not cut short of the rect.
+    const pitch = d.w / SWATCH_COUNT;
+    const last_x = (SWATCH_COUNT - 1) * pitch + (pitch - pm.control_gap) / 2;
+    try testing.expectEqual(rgbaOf(.white, true), ps.get(last_x, d.h / 2));
+    // Cells unchanged.
+    cp.control.invalidate(.measure);
+    const cd = cp.control.measure(.{ .w = 80, .h = 20 }, core.layout.cell);
+    try testing.expectEqual(COLOR_PICKER_W, cd.w);
+    try testing.expectEqual(COLOR_PICKER_H, cd.h);
 }

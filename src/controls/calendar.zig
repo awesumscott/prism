@@ -155,12 +155,19 @@ pub const Calendar = struct {
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         _ = c;
-        _ = ctx;
         if (avail.h == 0 or avail.w == 0) return .{ .w = 0, .h = 0 };
         return .{
-            .w = @min(CAL_MIN_W, avail.w),
-            .h = @min(CAL_ROWS, avail.h),
+            .w = @min(naturalW(ctx), avail.w),
+            .h = @min(ctx.nativeLinesH(CAL_ROWS, avail.h), avail.h),
         };
+    }
+
+    /// The grid's width in the context's unit: seven day columns of `"dd "` plus the field's inset on both
+    /// sides (the native paint's `inner_w / 7` columns). The cell grid is `CAL_MIN_W`: the last column has no
+    /// trailing space.
+    pub fn naturalW(ctx: core.LayoutContext) u16 {
+        if (ctx.pixel == null) return 7 *| ctx.textWidth("88 ") -| ctx.textWidth(" ");
+        return 7 *| ctx.textWidth("88 ") +| 2 *| ctx.fieldInset();
     }
 
     fn renderFn(c: *const Control, s: *Surface) void {
@@ -659,4 +666,34 @@ test "Calendar: daysInMonth takes its lengths from std (28/29/30/31) and refuses
     }
     try testing.expectEqual(@as(u8, 29), daysInMonth(2024, 2));
     try testing.expectEqual(@as(u8, 28), daysInMonth(2100, 2));
+}
+
+test "Calendar native: measure under the native context holds the 8 line grid it paints (01M970B8H)" {
+    var cal = try Calendar.init(2025, 6);
+    cal.setDay(30);
+    const pm = core.PixelMetrics{};
+    const ctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
+    const d = cal.control.measure(.{ .w = 400, .h = 400 }, ctx);
+    try testing.expect(d.h >= CAL_ROWS * ctx.line_height);
+    try testing.expectEqual(ctx.nativeLinesH(CAL_ROWS, 400), d.h);
+    try testing.expect(d.w >= 7 * ctx.textWidth("88") + 2 * ctx.fieldInset());
+    cal.control.arrange(.{ .x = 0, .y = 0, .w = d.w, .h = d.h });
+    cal.control.native_paint = true;
+    var ps = try PixelSurface.init(testing.allocator, d.w, d.h);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = d.w, .h = d.h });
+    cal.control.paint(&painter, cal.control.rect, &native_test_theme);
+    // June 2025 starts on a Sunday: day 30 is on grid row 5 (header row 0), and the selected highlight, painted
+    // only when the grid row fits inside the field, is there.
+    const accent = rgbaOf(.yellow, true);
+    var found = false;
+    for (ps.pixels) |p| {
+        if (p == accent) found = true;
+    }
+    try testing.expect(found);
+    // The cell look is unchanged.
+    cal.control.invalidate(.measure);
+    const cd = cal.control.measure(.{ .w = 80, .h = 20 }, core.layout.cell);
+    try testing.expectEqual(CAL_MIN_W, cd.w);
+    try testing.expectEqual(CAL_ROWS, cd.h);
 }
