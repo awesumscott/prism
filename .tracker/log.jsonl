@@ -1117,3 +1117,4 @@
 {"op":"appendBody","id":"01M970B9YRN0AY0KEXQD84QJJF","text":"## From review batch 5 (2026-12-07; scratchpad arc/review-b5.md)\n- F10: one TileBox assertion added by 01M970B8F cannot fail; make it discriminate or drop it.\n- F13 (nit): CHANGELOG proof line for 01M970B8E still names the replaced setRows test.","ts":1796625505362}
 {"op":"appendBody","id":"01M970B8QHKX10Y5C7GRKYHAZ7","text":"## From review batch 5 (2026-12-07; scratchpad arc/review-b5.md)\n- F12: DatePicker paints its header height from the painter's font, not the stored `_header_h` (date_picker.zig ~197); the docs say it paints from the stored height. Paint from `_header_h`; test in a pixel context where they differ.","ts":1796625505392}
 {"op":"setState","id":"01M970B8JRSNR5BRX1SA0FRA0G","state":"done","ts":1796625656935}
+{"op":"setState","id":"01M972P6FH4Z9DWC0PNRY69AHK","state":"leased","holder":"lane-08a","ts":1796626012924}

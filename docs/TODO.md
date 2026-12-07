@@ -95,7 +95,7 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Stem: 18g-bound-migrate
 - [ ] `01M970B9Y` (seq 65) Cleanup: dead code, stale comments and misleading names from all 24 review reports
   Stem: 19-cleanup
-- [ ] `01M972P6F` (seq 71) text/edit.zig: one editing core (buffer + caret + selection) and one in-toolkit clipboard slot, for TextInput, TextArea and Console
+- [c] `01M972P6F` (seq 71) text/edit.zig: one editing core (buffer + caret + selection) and one in-toolkit clipboard slot, for TextInput, TextArea and Console
   Stem: 08a-edit-core
 - [ ] `01M972P6H` (seq 72) TextInput is single-line only, on the shared edit core: multiline mode and prism_textinput_set_multiline removed (C ABI major 5), Delete and Ctrl+A, one row renderer
   Stem: 08b-textinput-single-line
