@@ -1164,6 +1164,9 @@ Down and Right forward). The pixel hosts' option becomes the rule and is deleted
    | TextArea, Repl, Console | all four | |
    | Button, Checkbox, RadioButton, Expander, Tag, Accordion header | | all four |
 
+   A TextArea wraps to its width on every face (cell, pixel, and the native EDIT, which wraps without `ES_AUTOHSCROLL`); there is no
+   horizontal scroll. "Row" in the Up/Down/Home/End rules means a wrapped screen line, not a logical line (01M972P6V).
+
    Two handlers change; every other row is what the handlers return today.
    - ScrollViewer returns true for every arrow whether or not anything can scroll, so a viewer whose content
      fits would hold the arrows for nothing. It declines an arrow on an axis with no range, and keeps it at the

@@ -20,7 +20,9 @@
 //! (pinned to the last rows, set when a `follow_tail` reader scrolls to the end). `resolveTop` is the one function the
 //! cell render, the pixel paint and `text_caret` share, so the faces cannot disagree. An edit keeps the anchor on the
 //! same line (`shiftView`), so a paged-up log reader does not move under arrivals and clamps to the oldest line when
-//! theirs is evicted. A row is a logical line in this version (a long line clips at the right edge).
+//! theirs is evicted. A row is a screen line: a line wider than the field soft-wraps (`text/wrap.zig`, at the inner width less the caret
+//! glyph), on every face, so there is no horizontal scroll and the caret never leaves the visible area. Up/Down/Home/End
+//! work by row; a caret at a soft break is drawn at the start of the next row.
 //!
 //! **Log stance**: `appendLine` adds a line at the end; the caret follows only when it sat at the end with no
 //! selection, and the view mode is untouched. `follow_tail` also makes the native EDIT scroll to the end after each
@@ -43,6 +45,7 @@ const PixelPainter = pixel_surface.PixelPainter;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 const unicode = @import("../text/unicode.zig");
 const text_mod = @import("../text/text.zig");
+const wrap = text_mod.wrap;
 const edit = text_mod.edit;
 const text_row = @import("text_row.zig");
 const pointer = @import("../input/pointer.zig");
@@ -113,7 +116,8 @@ pub fn TextAreaTyped(comptime cap: usize) type {
             const lh: u16 = @max(1, ctx.line_height);
             const rows: usize = @max(1, (c.rect.h -| pad -| pad) / lh);
             const top = self.resolveTop(rows);
-            const cr = self.rowStart(self.ed.caret);
+            const crow = self.rowAt(self.ed.caret);
+            const cr = crow.start;
             var idx: usize = 0;
             var row = top;
             while (row < cr) {
@@ -122,7 +126,7 @@ pub fn TextAreaTyped(comptime cap: usize) type {
             }
             const vis: u16 = @intCast(@min(idx, std.math.maxInt(u16)));
             return .{
-                .x = c.rect.x +| pad +| ctx.textWidth(self.slice()[cr..self.ed.caret]),
+                .x = c.rect.x +| pad +| ctx.textWidth(self.slice()[cr..@min(self.ed.caret, crow.end)]),
                 .y = c.rect.y +| pad +| vis *| lh,
                 .w = ctx.textWidth("|"),
                 .h = ctx.line_height,
@@ -262,26 +266,94 @@ pub fn TextAreaTyped(comptime cap: usize) type {
             if (changed) self.notify(.changed);
         }
 
-        // ── rows: the only code that reads `\n` to find a row ───────────────────────────────────────
+        // ── rows: the only code that finds where a screen line starts and ends ─────────────────────
+
+        /// One screen line: buffer offsets of its first byte, the exclusive end of what it draws (trailing
+        /// whitespace at a soft break is trimmed), and the start of the following row (null at the document's end).
+        const Row = struct { start: usize, end: usize, next: ?usize };
+
+        /// The wrap width in the unit last measured in: the inner width less the caret glyph, at least 1. 0 means
+        /// "not laid out" (no layout context yet, or an empty rect): nothing wraps.
+        fn wrapW(self: *const Self) u16 {
+            const ctx = self.control.last_ctx orelse return 0;
+            const rect_w = self.control.rect.w;
+            if (rect_w == 0) return 0;
+            const pad: u16 = if (ctx.pixel) |m| m.bevel_width +| m.control_pad else 0;
+            const inner = rect_w -| 2 *| pad;
+            return @max(1, inner -| ctx.textWidth("|"));
+        }
+
+        /// Run `sink.row(Row) bool` over the rows of the logical line starting at `line_start`, in order, until it
+        /// returns false. `w` is the wrap width (0: no wrapping), `m` the measurer.
+        fn rowsOfLine(self: *const Self, line_start: usize, w: u16, m: anytype, sink: anytype) void {
+            const t = self.slice();
+            const le = edit.lineEnd(t, line_start);
+            const after: ?usize = if (le < t.len) le + 1 else null;
+            const Adapter = struct {
+                base: usize,
+                out: @TypeOf(sink),
+                pending: ?wrap.Line = null,
+                stopped: bool = false,
+                pub fn line(a: *@This(), l: wrap.Line) bool {
+                    if (a.pending) |p| {
+                        if (!a.out.row(.{ .start = a.base + p.start, .end = a.base + p.end, .next = a.base + l.start })) {
+                            a.stopped = true;
+                            return false;
+                        }
+                    }
+                    a.pending = l;
+                    return true;
+                }
+            };
+            var ad = Adapter{ .base = line_start, .out = sink };
+            wrap.forEachLine(&[_][]const u8{t[line_start..le]}, w, m, &ad);
+            if (!ad.stopped) {
+                if (ad.pending) |p| _ = sink.row(.{ .start = line_start + p.start, .end = line_start + p.end, .next = after });
+            }
+        }
+
+        /// The row `off` is in: the last row of its logical line whose start is `<= off`.
+        fn rowAt(self: *const Self, off: usize) Row {
+            const Find = struct {
+                off: usize,
+                best: ?Row = null,
+                pub fn row(f: *@This(), r: Row) bool {
+                    if (r.start > f.off) return false;
+                    f.best = r;
+                    return true;
+                }
+            };
+            const t = self.slice();
+            const ls = edit.lineStart(t, @min(off, t.len));
+            var f = Find{ .off = off };
+            self.rowsOfLine(ls, self.wrapW(), self.measurer(), &f);
+            return f.best orelse .{ .start = ls, .end = ls, .next = null };
+        }
 
         /// The start of the row `off` is in.
         fn rowStart(self: *const Self, off: usize) usize {
-            return edit.lineStart(self.slice(), off);
+            return self.rowAt(off).start;
         }
 
         /// The exclusive end of what the row starting at `row_start` draws.
         fn rowEnd(self: *const Self, row_start: usize) usize {
-            return edit.lineEnd(self.slice(), row_start);
+            return self.rowAt(row_start).end;
         }
 
         /// The start of the row after the one at `row_start`; null when it is the last.
         fn rowNext(self: *const Self, row_start: usize) ?usize {
-            const e = self.rowEnd(row_start);
-            if (e >= self.ed.len) return null;
-            return e + 1;
+            return self.rowAt(row_start).next;
         }
 
-        /// The start of the row `n` rows above the one `off` is in (the first row at most).
+        /// The caret `c` as drawn on `row`: owned by the last row whose start is `<= c`, clamped to what the row draws.
+        fn rowCaret(row: Row, c: usize) ?usize {
+            if (c < row.start) return null;
+            if (row.next) |n| if (c >= n) return null;
+            return @min(c, row.end);
+        }
+
+        /// The start of the row `n` rows above the one `off` is in (the first row at most): within the logical line
+        /// while a row precedes, else the last row of the line above (the row containing the `\n` before it).
         fn rowsBack(self: *const Self, off: usize, n: usize) usize {
             var at = self.rowStart(off);
             var i: usize = 0;
@@ -379,14 +451,16 @@ pub fn TextAreaTyped(comptime cap: usize) type {
 
         /// The width of the caret's row before the caret.
         fn caretX(self: *const Self) u16 {
-            return self.measurer().textWidth(self.slice()[self.rowStart(self.ed.caret)..self.ed.caret]);
+            const row = self.rowAt(self.ed.caret);
+            return self.measurer().textWidth(self.slice()[row.start..@min(self.ed.caret, row.end)]);
         }
 
         /// The cluster boundary in the row at `row` with the largest prefix width `<= x`.
         fn offsetAtX(self: *const Self, row: usize, x: u16) usize {
             const m = self.measurer();
-            var it = text_mod.GraphemeIterator.init(self.slice()[row..self.rowEnd(row)]);
-            var pos = row;
+            const rw = self.rowAt(row);
+            var it = text_mod.GraphemeIterator.init(self.slice()[rw.start..rw.end]);
+            var pos = rw.start;
             var w: u32 = 0;
             while (it.next()) |cl| {
                 w += m.textWidth(cl.bytes);
@@ -566,8 +640,10 @@ pub fn TextAreaTyped(comptime cap: usize) type {
             // Width: the widest line + the caret glyph, plus the field inset each side under pixel (paintFn
             // starts the text `bevel + pad` in).
             const w: u16 = @min(@max(max_w +| ctx.textWidth("|"), 2) +| 2 *| ctx.fieldInset(), avail.w);
-            // Height: one row per line, plus the field inset above and below under pixel (`nativeLinesH`).
-            const h: u16 = @min(ctx.nativeLinesH(@intCast(@min(self.lineCount(), std.math.maxInt(u16))), avail.h), avail.h);
+            // Height: one row per wrapped line at that width, plus the field inset above and below under pixel (`nativeLinesH`).
+            const caret_w = ctx.textWidth("|");
+            const rows = wrap.extent(&[_][]const u8{self.slice()}, @max(1, w -| 2 *| ctx.fieldInset() -| caret_w), ctx).lines;
+            const h: u16 = @min(ctx.nativeLinesH(rows, avail.h), avail.h);
             return .{ .w = w, .h = h };
         }
 
@@ -591,13 +667,14 @@ pub fn TextAreaTyped(comptime cap: usize) type {
             var i: usize = 0;
             while (i < rows) : (i += 1) {
                 const y = r.y +| @as(u16, @intCast(i));
-                const bytes = t[row..self.rowEnd(row)];
+                const rw = self.rowAt(row);
+                const bytes = t[rw.start..rw.end];
                 if (focused) {
-                    text_row.renderRow(s, r.x, y, end, col, bytes, row, .{ .caret = if (sel == null) self.ed.caret else null, .sel = sel });
+                    text_row.renderRow(s, r.x, y, end, col, bytes, rw.start, .{ .caret = if (sel == null) rowCaret(rw, self.ed.caret) else null, .sel = sel });
                 } else {
                     _ = render.drawText(s, r.x, y, end, bytes, col);
                 }
-                row = self.rowNext(row) orelse break;
+                row = rw.next orelse break;
             }
         }
 
@@ -640,15 +717,16 @@ pub fn TextAreaTyped(comptime cap: usize) type {
             self.view_off = top;
             self.last_view_rows = rows;
             const sel = self.selRange();
-            const deco: text_row.Deco = if (focused) .{ .caret = if (sel == null) self.ed.caret else null, .sel = sel } else .{};
             const t = self.slice();
             var row = top;
             var i: usize = 0;
             while (i < rows) : (i += 1) {
                 const ty = r.y +| pad +| @as(u32, @intCast(i)) *| lh;
                 if (ty +| lh > inner_bottom) break; // past the inner field
-                text_row.paintRow(painter, x0, ty, t[row..self.rowEnd(row)], row, deco, ink);
-                row = self.rowNext(row) orelse break;
+                const rw = self.rowAt(row);
+                const deco: text_row.Deco = if (focused) .{ .caret = if (sel == null) rowCaret(rw, self.ed.caret) else null, .sel = sel } else .{};
+                text_row.paintRow(painter, x0, ty, t[rw.start..rw.end], rw.start, deco, ink);
+                row = rw.next orelse break;
             }
 
             // 4) Focus ring.
@@ -1530,4 +1608,190 @@ test "native: the measured height is nativeLinesH, so all 3 lines paint inside t
     try testing.expectEqual(@as(usize, 3), ta.last_view_rows); // every line fits the inner field
     try testing.expectEqual(@as(usize, 0), ta.view_off);
     try testing.expectEqual(@as(u16, 3), ta.control.measure(.{ .w = 40, .h = 40 }, core.layout.cell).h);
+}
+
+// ── soft wrap (01M972P6V) ───────────────────────────────────────────────────────────────────────
+
+/// Screen row `y` of `s`, `w` cells, trailing blanks trimmed, into `buf`.
+fn rowStr(s: *const Surface, y: u16, w: u16, buf: []u8) []const u8 {
+    var n: usize = 0;
+    var x: u16 = 0;
+    while (x < w) : (x += 1) {
+        const g = s.at(x, y).glyph();
+        @memcpy(buf[n..][0..g.len], g);
+        n += g.len;
+    }
+    return std.mem.trimEnd(u8, buf[0..n], " ");
+}
+
+/// A cell-face TextArea of `txt` laid out in a `w`×`h` rect (so `last_ctx` is set and wrapping is on).
+fn wrapped(comptime cap: usize, ta: *TextAreaTyped(cap), txt: []const u8, w: u16, h: u16) !void {
+    try ta.setText(txt);
+    ta.control.last_ctx = core.layout.cell;
+    ta.control.rect = .{ .x = 0, .y = 0, .w = w, .h = h };
+}
+
+test "a long line wraps to the field width on the cell face" {
+    var ta = TextAreaTyped(128).init();
+    try wrapped(128, &ta, "aaaa bbbb cccc", 6, 4);
+    var s = try Surface.init(testing.allocator, 6, 4);
+    defer s.deinit(testing.allocator);
+    ta.control.render(&s);
+    var b: [32]u8 = undefined;
+    try testing.expectEqualStrings("aaaa", rowStr(&s, 0, 6, &b));
+    try testing.expectEqualStrings("bbbb", rowStr(&s, 1, 6, &b));
+    try testing.expectEqualStrings("cccc", rowStr(&s, 2, 6, &b));
+    try testing.expectEqualStrings("", rowStr(&s, 3, 6, &b));
+}
+
+test "the pixel face wraps at the same breaks" {
+    var ta = TextAreaTyped(128).init();
+    ta.control.native_paint = true;
+    try ta.setText("aaaa bbbb cccc");
+    const pm = core.PixelMetrics{};
+    const ctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
+    ta.control.last_ctx = ctx;
+    const inner = ctx.textWidth("aaaaa") + ctx.textWidth("|");
+    const lh = ctx.line_height;
+    ta.control.rect = .{ .x = 0, .y = 0, .w = inner + 2 * ctx.fieldInset(), .h = 3 * lh + 2 * ctx.fieldInset() };
+    try testing.expectEqual(@as(usize, 9), ta.rowEnd(5));
+    try testing.expectEqual(@as(?usize, 10), ta.rowNext(5));
+    var ps = try PixelSurface.init(testing.allocator, 100, 100);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 100, .h = 100 });
+    ta.control.paint(&painter, ta.control.rect, &native_test_theme);
+    const bg = rgbaOf(.black);
+    const pad = ctx.fieldInset();
+    var inked: usize = 0;
+    for (0..3) |i| {
+        const y0: u16 = @intCast(pad + i * lh);
+        var any = false;
+        for (y0..y0 + lh) |y| {
+            for (pad..pad + inner) |x| {
+                if (ps.get(@intCast(x), @intCast(y)) != bg) any = true;
+            }
+        }
+        if (any) inked += 1;
+    }
+    try testing.expectEqual(@as(usize, 3), inked);
+}
+
+test "Down moves one visual row inside one logical line and keeps the goal column" {
+    var ta = TextAreaTyped(128).init();
+    try wrapped(128, &ta, "aaaa bbbb cccc", 6, 4);
+    ta.ed.caret = 2;
+    try testing.expect(ta.control.keystroke(key(.arrow_down)));
+    try testing.expectEqual(@as(usize, 7), ta.ed.caret);
+    try testing.expect(ta.control.keystroke(key(.arrow_down)));
+    try testing.expectEqual(@as(usize, 12), ta.ed.caret);
+    try testing.expect(!ta.control.keystroke(key(.arrow_down)));
+    try testing.expect(ta.control.keystroke(key(.arrow_up)));
+    try testing.expectEqual(@as(usize, 7), ta.ed.caret);
+}
+
+test "Home and End are row bounds; Ctrl+Home/End the document's" {
+    var ta = TextAreaTyped(128).init();
+    try wrapped(128, &ta, "aaaa bbbb cccc", 6, 4);
+    ta.ed.caret = 7;
+    _ = ta.control.keystroke(key(.home));
+    try testing.expectEqual(@as(usize, 5), ta.ed.caret);
+    ta.ed.caret = 7;
+    _ = ta.control.keystroke(key(.end));
+    try testing.expectEqual(@as(usize, 9), ta.ed.caret);
+    _ = ta.control.keystroke(ctrl(.home));
+    try testing.expectEqual(@as(usize, 0), ta.ed.caret);
+    _ = ta.control.keystroke(ctrl(.end));
+    try testing.expectEqual(@as(usize, 14), ta.ed.caret);
+}
+
+test "a caret at a soft break is drawn at the start of the next row, once" {
+    const saved = core.glyphs.mode;
+    core.glyphs.force(.ascii7);
+    defer core.glyphs.mode = saved;
+    var ta = TextAreaTyped(128).init();
+    try wrapped(128, &ta, "aaaa bbbb cccc", 6, 4);
+    ta.ed.caret = 5;
+    ta.control.focused = true;
+    var s = try Surface.init(testing.allocator, 6, 4);
+    defer s.deinit(testing.allocator);
+    ta.control.render(&s);
+    var b: [32]u8 = undefined;
+    try testing.expectEqualStrings("aaaa", rowStr(&s, 0, 6, &b));
+    try testing.expectEqualStrings("|bbbb", rowStr(&s, 1, 6, &b));
+    try testing.expectEqualStrings("cccc", rowStr(&s, 2, 6, &b));
+}
+
+test "the viewport counts visual rows" {
+    var ta = TextAreaTyped(128).init();
+    try wrapped(128, &ta, "aaaa bbbb cccc dddd eeee", 6, 2); // five rows
+    var s = try Surface.init(testing.allocator, 6, 2);
+    defer s.deinit(testing.allocator);
+    _ = ta.control.keystroke(ctrl(.end));
+    ta.control.render(&s);
+    var b: [32]u8 = undefined;
+    try testing.expectEqualStrings("dddd", rowStr(&s, 0, 6, &b));
+    try testing.expectEqualStrings("eeee", rowStr(&s, 1, 6, &b));
+    try testing.expect(ta.scrollLines(-1));
+    ta.control.render(&s);
+    try testing.expectEqualStrings("cccc", rowStr(&s, 0, 6, &b));
+    try testing.expectEqualStrings("dddd", rowStr(&s, 1, 6, &b));
+    try testing.expect(ta.scrollLines(-1));
+    ta.control.render(&s);
+    try testing.expectEqualStrings("bbbb", rowStr(&s, 0, 6, &b));
+    try testing.expectEqualStrings("cccc", rowStr(&s, 1, 6, &b));
+}
+
+test "measure reports wrapped height" {
+    var ta = TextAreaTyped(128).init();
+    try ta.setText("aaaa bbbb cccc");
+    try testing.expectEqual(@as(u16, 3), ta.control.measure(.{ .w = 6, .h = 20 }, core.layout.cell).h);
+    try testing.expectEqual(@as(u16, 1), ta.control.measure(.{ .w = 40, .h = 20 }, core.layout.cell).h);
+}
+
+test "a width change keeps the first visible text" {
+    var ta = TextAreaTyped(128).init();
+    try wrapped(128, &ta, "aaaa bbbb cccc dddd eeee", 6, 2);
+    var s = try Surface.init(testing.allocator, 20, 2);
+    defer s.deinit(testing.allocator);
+    ta.control.focused = false;
+    _ = ta.control.keystroke(ctrl(.home));
+    ta.control.render(&s);
+    try testing.expect(ta.scrollLines(2)); // row 2 ("cccc", offset 10) on top
+    ta.control.render(&s);
+    try testing.expectEqual(@as(usize, 10), ta.view_off);
+    ta.control.rect.w = 12; // "aaaa bbbb" / "cccc dddd" / "eeee"
+    ta.control.render(&s);
+    try testing.expect(ta.view_off <= 10);
+    try testing.expectEqual(@as(usize, 10), ta.view_off); // "cccc dddd" starts at 10
+    ta.control.rect.w = 20; // one row: the top row starts at or before the same byte
+    ta.control.render(&s);
+    try testing.expect(ta.view_off <= 10);
+}
+
+test "appendLine of a line wider than the field stays pinned to the tail" {
+    var ta = TextAreaTyped(128).init();
+    ta.follow_tail = true;
+    ta.control.last_ctx = core.layout.cell;
+    ta.control.rect = .{ .x = 0, .y = 0, .w = 6, .h = 3 };
+    var s = try Surface.init(testing.allocator, 6, 3);
+    defer s.deinit(testing.allocator);
+    ta.appendLine("one");
+    ta.appendLine("two");
+    ta.appendLine("aaaa bbbb");
+    ta.control.render(&s);
+    var b: [32]u8 = undefined;
+    try testing.expectEqualStrings("two", rowStr(&s, 0, 6, &b));
+    try testing.expectEqualStrings("aaaa", rowStr(&s, 1, 6, &b));
+    try testing.expectEqualStrings("bbbb", rowStr(&s, 2, 6, &b));
+}
+
+test "before any layout nothing wraps" {
+    var ta = TextAreaTyped(128).init();
+    try ta.setText("aaaa bbbb cccc");
+    ta.control.rect = .{ .x = 0, .y = 0, .w = 6, .h = 4 }; // a rect, but never measured: no layout context
+    try testing.expect(ta.control.last_ctx == null);
+    try testing.expectEqual(@as(u16, 0), ta.wrapW());
+    ta.ed.caret = 3;
+    try testing.expect(!ta.control.keystroke(key(.arrow_down)));
+    try testing.expect(!ta.control.keystroke(key(.arrow_up)));
 }
