@@ -9,7 +9,8 @@
 ## prism whole-tree refactor (2026-12-06 review): typed Keystroke, input hardening, layout/lifetime fixes, derive/dedup/cleanup  (01M970B7X)
 Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools/, scripts/, build.zig, examples/, probes/ and the…
 
-*(no open members under this arc)*
+- [c] `01M98YVR9` Gate: drop --fork (Zig 0.17.1 cannot fork wgz) and the deleted deps dir; desktop legs test the pin
+  Found by the arc-end full gate (2026-12-07, log scratchpad/arc/gate-final.log): every leg that passes `$FORK` fails with…
 
 ## Arc: prism hosts, input and the browser host (moved from Enix arc 01KVKHBYS, Display / WM / prism)  (01M8QEP46)
 
