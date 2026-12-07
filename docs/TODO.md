@@ -13,13 +13,11 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Depend on wgz by URL, one instance per build, and wire `wgz_input` for every Windows build (wgz decision 2026-12-06, after wgz 01M9746J7).
 - [ ] `01M978DQN` Win32 backend decodes scancodes through wgz_input; prism's scancode table deleted
   Split out of 28-key-residue item 5 (2026-12-06) so the rest of 28 and everything after it need not wait for wgz.
-- [c] `01M970B8H` (seq 22) Pixel-measure rule (part 1): one ctx-aware sizing rule in LayoutContext; pickers, Accordion/Expander headers, SplitView sash, ScrollBar, Image measure what they paint
-  Stem: 05-pixel-measure
 - [c] `01M970B8HX` (seq 23) Win32 overlay shells and menus: closed shells release their widgets, reused shells re-layout, OS-menu failure closes through the model, light dismiss everywhere, shell children reach the model
   Stem: 12a-win32-shells
 - [ ] `01M970B8J` (seq 24) Console/Repl: empty line after wrap, scroll anchor, shared LineRing, UTF-8-safe clamps, history reset
   Stem: 07-console-repl
-- [ ] `01M970B8K` (seq 25) Pixel text: FontMetrics face union (no no-op glyph draw), atlas baseline/descenders, glyphs blend instead of erasing, clip fixes, pending metrics, BitmapFont box invariant, stable AtlasCache
+- [c] `01M970B8K` (seq 25) Pixel text: FontMetrics face union (no no-op glyph draw), atlas baseline/descenders, glyphs blend instead of erasing, clip fixes, pending metrics, BitmapFont box invariant, stable AtlasCache
   Stem: 09b-atlas
 - [ ] `01M970B8M` (seq 26) Semantic projection: TextBlock/RichText names, disabled refuses invoke, verbs attenuated once (EnumSet), wire id never clipped, truncation flagged, TabControl stubs act
   Stem: 10-semantic
@@ -131,26 +129,6 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
 
 ## prism: the desktop window host — DesktopApp core behind a Shell, Mode.window on hosted targets, and a wgz shell (Windows first; Linux/macOS when wgz has those windows)  (01M8QSBE9)
 Design: desktop-host.md. Why: a prism program that shows a framebuffer (the FPGA emulator front end) has no desktop host; `.window` on a…
-
-*(no open members under this arc)*
-
-## prism: upgrade the Zig pin from 0.16 to 0.17.1, so prism can depend on wgz (and share the ecosystem's toolchain)  (01M8R43NS)
-Why: ruled 2026-12-01 (01M8QSBZJ) that prism's desktop window host is a wgz shell, and wgz pins Zig 0.17.0 (`minimum_zig_version`), so…
-
-*(no open members under this arc)*
-
-## TableView: secondary press (right-click / Menu key) reaches the app as on_context(row, x, y) in both projections, so a row context menu ("Copy ID") is possible  (01M8XBS4N)
-Split out of 01M8X8EN5 (OS clipboard, e198b3f), whose last wanted item was a right-click context menu on a TableView row. Not buildable…
-
-*(no open members under this arc)*
-
-## Slider value text in the web mirror: native range in the control's own units + aria-valuetext (designed 0f7997c)  (01M8XV7SS)
-Found by 01M8XMDMK (7ff027a): mirror writes aria-valuetext="80%" on the native range; both engines report e.g. "802". Confirmed on a…
-
-*(no open members under this arc)*
-
-## Arrow keys go to the focused control first, then the ring, in every host that routes translated keys (designed fe08a85)  (01M8Y11V0)
-Found by review 5. Reviewer recommends a per-control claim on arrow keys (like wants_tab) set by TableView, List and Tree, rather than…
 
 *(no open members under this arc)*
 

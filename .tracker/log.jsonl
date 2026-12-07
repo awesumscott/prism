@@ -1106,3 +1106,7 @@
 {"op":"setState","id":"01M970B8FAH4YFN60AR1Y4DX9J","state":"done","ts":1796623538348}
 {"op":"setState","id":"01M970B8HXC1MX3995Q55MTKYP","state":"leased","holder":"lane-12a","ts":1796623745509}
 {"op":"setState","id":"01M970B8H2D7ZX55V6D8TV7P8F","state":"leased","holder":"lane-05","ts":1796623927530}
+{"op":"appendBody","id":"01M970B8VW2NP9GR13GJBG07M8","text":"Note from 05 (2026-12-07): (1) win32_sash.zig `sashPx` duplicates the new `SplitView.gripPx(bevel_width)` — make it `return prism.SplitView.gripPx(bevel_width);`. (2) `LayoutContext.generation` exists now: `reprimeForDpi` must bump it when it changes metrics so measure memos refresh; test that a DPI change re-measures.","ts":1796624586879}
+{"op":"appendBody","id":"01M970B8KQQFTF5WB84M1845J0","text":"Note from 05 (2026-12-07): `LayoutContext.generation` exists now; any PixelSession metric change (setMetrics/resizeScaled/font swap) must bump it so measure memos refresh; test it.","ts":1796624586987}
+{"op":"setState","id":"01M970B8H2D7ZX55V6D8TV7P8F","state":"done","ts":1796624760955}
+{"op":"setState","id":"01M970B8KQQFTF5WB84M1845J0","state":"leased","holder":"lane-09b","ts":1796624761005}
