@@ -184,6 +184,9 @@ pub const PixelSession = struct {
         if (scale_bitmap) {
             const k: u8 = @intCast(std.math.clamp((@as(u64, scale_milli) + 500) / 1000, 1, ps_mod.max_font_scale));
             self.setMetrics(ps_mod.scaledBitmapMetrics(ps_mod.font8x16_metrics, k));
+        } else {
+            // This call no longer asks for a scaled face: one a failed earlier call left pending is superseded.
+            self.pending_metrics = null;
         }
         try self.resize(w, h, dpi);
     }
@@ -2121,10 +2124,15 @@ test "resize: a pending face commits once, and the layout context's generation m
     const h0 = sess.metrics.line_height;
     sess.setMetrics(ps_mod.scaledBitmapMetrics(ps_mod.font8x16_metrics, 2));
     try testing.expectEqual(g0, sess.gate.sched.ctx.generation); // not yet
+    // Nothing but a successful `resize` commits it: a policy switch re-derives the context from the OLD face.
+    sess.setPolicy(.{});
+    try testing.expectEqual(h0, sess.gate.sched.ctx.line_height);
+    try testing.expectEqual(h0, sess.metrics.line_height);
+    const g1 = sess.gate.sched.ctx.generation;
     try sess.resize(64, 32, 0);
     try testing.expectEqual(h0 * 2, sess.metrics.line_height);
     try testing.expect(sess.pending_metrics == null);
-    try testing.expect(sess.gate.sched.ctx.generation != g0); // cached sizes re-measure
+    try testing.expectEqual(g1 +% 1, sess.gate.sched.ctx.generation); // cached sizes re-measure
     try testing.expectEqual(h0 * 2, sess.gate.sched.ctx.line_height); // the context carries the new face
 }
 
@@ -2173,4 +2181,23 @@ test "CellAdapter: an atlas face with a zero space advance still tiles the grid 
     var ad = try ps_mod.CellAdapter.init(testing.allocator, &s);
     defer ad.deinit(testing.allocator);
     ad.flush();
+}
+
+test "resizeScaled: a face left pending by a failed call is superseded by a later call that wants none" {
+    var tb = TextBlock.init("x");
+    const sess = try PixelSession.init(testing.allocator, &tb.control, .{});
+    defer sess.deinit();
+    try sess.resize(64, 32, 0);
+    const h1 = sess.metrics.line_height;
+    var failing = std.testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+    const real = sess.alloc;
+    sess.alloc = failing.allocator();
+    try testing.expectError(error.OutOfMemory, sess.resizeScaled(64, 32, 3000, true)); // 3x left pending
+    sess.alloc = real;
+    try testing.expect(sess.pending_metrics != null);
+    // The host has changed its mind (a scale without the bitmap face): the 3x face must not appear.
+    try sess.resizeScaled(64, 32, 3000, false);
+    try testing.expectEqual(h1, sess.metrics.line_height);
+    try sess.resize(64, 32, 0); // nor on a plain resize afterwards
+    try testing.expectEqual(h1, sess.metrics.line_height);
 }

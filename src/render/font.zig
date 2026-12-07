@@ -361,23 +361,23 @@ test "descenders (real font): g j p q y and _ hang below the baseline, within th
     const w: u32 = 90;
     const h: u32 = @as(u32, atlas.line_height) + 6;
     const baseline: u32 = 2 + atlas.ascent; // the first row below the baseline
-    const bottom: u32 = 2 + atlas.line_height;
     try std.testing.expect(atlas.descent > 0);
 
     const px = try drawRun(alloc, atlas, w, h, "gjpqy");
     defer alloc.free(px);
     var below: usize = 0;
-    var past_box: usize = 0;
     for (0..h) |row| {
         for (0..w) |col| {
-            if (px[row * w + col] == 0) continue;
-            if (row >= baseline) below += 1;
-            if (row >= bottom) past_box += 1;
+            if (px[row * w + col] != 0 and row >= baseline) below += 1;
         }
     }
     try std.testing.expect(below > 0); // the tails exist
-    try std.testing.expectEqual(@as(usize, 0), past_box); // and fit the line box
-
+    // ...and fit the line box: each tail ends within `descent` rows (plus the edge row) of the baseline (the draw clips at the box,
+    // so the pixels alone cannot show an overflow; the entries can).
+    for ("gjpqy_") |c| {
+        const e = atlas.lookup(c);
+        try std.testing.expect(@as(i32, e.height) - e.bearing_y <= @as(i32, atlas.descent) + 1); // +1: the anti-aliased edge row
+    }
     // The underscore lies below the baseline: none of its ink is above it.
     try std.testing.expect(atlas.lookup('_').bearing_y <= 0);
     const us = try drawRun(alloc, atlas, w, h, "_");
@@ -425,6 +425,15 @@ test "AV (real font, negative kern): drawing V does not erase the ink of A" {
     }
     try std.testing.expect(lit > 0);
     try std.testing.expectEqual(@as(usize, 0), erased);
+}
+
+test "fromTtf at 8000 px: every glyph is over the raster cap, which is SizeUnsupported, not an empty atlas" {
+    const alloc = std.testing.allocator;
+    const font = try embeddedFont();
+    // A bitmap past `ttf.max_raster_dim` is a size error; it must not be skipped as a "bad glyph" (that built an
+    // atlas with no entries that drew nothing).
+    try std.testing.expectError(error.SizeUnsupported, ga.fromTtf(alloc, font, 8000, &[_]u21{'A'}));
+    try std.testing.expectError(error.SizeUnsupported, ga.fromTtf(alloc, font, 8000, null));
 }
 
 test "fromTtf at 2000 px: SizeUnsupported once the sheet outgrows u16, never a panic" {

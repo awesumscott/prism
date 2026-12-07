@@ -810,18 +810,18 @@ pub const PixelSurface = struct {
         fg: Rgba,
         bg: ?Rgba,
     ) void {
-        // origin_y fold (see `drawTextPixel`): skip a line whose top straddles the band edge; fold `y`
-        // and the absolute bottom clip `clip_y1` into buffer rows. A clip that ends at or above the line's
-        // top draws nothing (a wrapping subtract would turn it into a huge bottom edge).
-        // `drawGlyph` carries its own `< pixels.len` guards, so the folded-and-clamped `cy1` fully bounds
-        // the write.
-        if (y < self.origin_y) return;
-        const ty = y - self.origin_y;
-        if (ty >= self.height) return;
+        // origin_y fold (see `drawTextPixel`): fold `y` and the absolute bottom clip `clip_y1` into buffer rows.
+        // Unlike a bitmap cell, an atlas run can start mid-row, so a line whose top straddles the band edge is
+        // drawn cut at it (its folded top is negative). A clip that ends at or above the line's top draws
+        // nothing (a wrapping subtract would turn it into a huge bottom edge). `drawGlyph` carries its own
+        // `< pixels.len` guards, so the folded-and-clamped `cy1` fully bounds the write.
         if (clip_y1 <= y) return;
+        const top: i64 = @as(i64, y) - self.origin_y;
+        if (top >= self.height) return;
+        const cy1: i64 = @min(@as(i64, clip_y1) - self.origin_y, self.height);
+        if (cy1 <= 0) return;
         const cx1 = @min(clip_x1, self.width);
-        const cy1 = @min(clip_y1 - self.origin_y, self.height);
-        ga.drawTextPixelAtlas(self.pixels, self.pitch, atlas, x, ty, cx1, cy1, str, fg, bg);
+        ga.drawTextPixelAtlasAt(self.pixels, self.pitch, atlas, x, top, cx1, @intCast(cy1), str, fg, bg);
     }
 };
 
@@ -4412,4 +4412,26 @@ test "paintNode: a paint-less control on an ATLAS surface still shows its text (
     try testing.expectEqual(fg, ps.get(8, 8));
     try testing.expectEqual(fg, ps.get(10, 8));
     try testing.expectEqual(@as(Rgba, 0), ps.get(11, 8));
+}
+
+test "drawTextAtlas: a line whose top is above the band's origin is drawn cut at the origin (a scrolled atlas line is not skipped)" {
+    var ps = try PixelSurface.init(testing.allocator, 8, 20);
+    defer ps.deinit(testing.allocator);
+    ps.origin_y = 16; // the band shows absolute rows [16, 36)
+    // test_atlas: line 8, ascent 8; 'i' is 5 rows with bearing_y 6, so its ink is abs rows y+2 .. y+6.
+    // The line at y = 13 has its ink at 15..19: rows 16..19 are in the band, buffer rows 0..3.
+    ps.drawTextAtlas(&ga.test_atlas, 0, 13, 8, 36, "i", 0xFFFFFF, null);
+    try testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(2, 16));
+    try testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(2, 19));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(2, 20)); // the ink ends at abs row 19
+    // A line wholly above the band, and a clip that ends above the band, draw nothing.
+    @memset(ps.pixels, 0);
+    ps.drawTextAtlas(&ga.test_atlas, 0, 4, 8, 36, "i", 0xFFFFFF, 0x112233);
+    ps.drawTextAtlas(&ga.test_atlas, 0, 13, 8, 15, "i", 0xFFFFFF, 0x112233);
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+    // With a bg, the straddler's visible rows are cleared too (rows 16..20 of the 13..21 line).
+    ps.drawTextAtlas(&ga.test_atlas, 0, 13, 8, 36, "i", 0xFFFFFF, 0x112233);
+    try testing.expectEqual(@as(Rgba, 0x112233), ps.get(0, 16));
+    try testing.expectEqual(@as(Rgba, 0x112233), ps.get(0, 20));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 21)); // past the line box
 }

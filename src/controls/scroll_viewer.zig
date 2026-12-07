@@ -1677,3 +1677,46 @@ test "ScrollViewer: takes Keystrokes; a text scalar in the old sentinel block sc
     try testing.expect(!sv.control.keystroke(Keystroke.char(0xF003)));
     try testing.expectEqual(@as(u16, 0), sv.scroll_y);
 }
+
+test "ScrollViewer native paint: an ATLAS line straddling the band's top edge is drawn cut there, not skipped (01M970B8K review F1)" {
+    // The atlas line is 12 px, the bitmap cell grid the band aligns to is 16: at scroll_y = 20 the band origin
+    // is 16 and line 1 (rows 12..23) starts above it. Its rows 20..23 are the top of the viewport.
+    const ga = render.glyph_atlas;
+    const sheet: [2 * 12]u8 = @splat(255);
+    const ents = [_]ga.GlyphEntry{
+        .{ .codepoint = 'A', .u_start = 0, .v_start = 0, .width = 2, .height = 12, .bearing_x = 0, .bearing_y = 10, .advance = 3 },
+    };
+    const atlas = ga.GlyphAtlas.init(&ents, &.{}, .{ .sheet = &sheet, .sheet_w = 2, .sheet_h = 12, .fallback = ents[0], .ascent = 10, .descent = 2, .space_advance = 3 });
+    var actx = ga.AtlasContext{ .atlas = &atlas };
+    const metrics = ga.atlasMetrics(&actx);
+
+    var t0 = TextBlock.init("A");
+    var t1 = TextBlock.init("A");
+    var t2 = TextBlock.init("A");
+    var kids = [_]*Control{ &t0.control, &t1.control, &t2.control };
+    var sp = StackPanel.init(&kids);
+    var sv = ScrollViewer.init(testing.allocator, &sp.control);
+    defer sv.deinit();
+    core.setNativePaintAll(&sv.control);
+    const W: u16 = 16;
+    const H: u16 = 16;
+    _ = sv.control.measure(.{ .w = W, .h = H }, pixel_surface.layoutContext(metrics));
+    try testing.expectEqual(@as(u16, 36), sv.child_h); // 3 lines x 12
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = W, .h = H });
+
+    var ps = try PixelSurface.init(testing.allocator, W, H);
+    defer ps.deinit(testing.allocator);
+    ps.metrics = metrics;
+    ps.cell_metrics = pixel_surface.font8x16_metrics; // the grid, and so the band alignment, is 16 px
+    var adapter = try CellAdapter.init(testing.allocator, &ps);
+    defer adapter.deinit(testing.allocator);
+    sv.scroll_y = 20;
+    sv.control.render(&adapter.surface);
+    pixel_surface.paintSurface(&sv.control, &ps, &sv_native_theme, &adapter);
+
+    // The first viewport rows are the tail of line 1: ink, the same colour as the rows of line 2 below them.
+    const ink = ps.get(0, 8);
+    try testing.expect(ink != 0);
+    var y: u32 = 0;
+    while (y < H) : (y += 1) try testing.expectEqual(ink, ps.get(0, y));
+}

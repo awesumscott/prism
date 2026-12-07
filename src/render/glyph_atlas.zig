@@ -261,7 +261,7 @@ pub const GlyphAtlas = struct {
         pixels: []u32,
         pitch: u32,
         pen_x: u32,
-        line_y: u32,
+        line_y: i64,
         clip: Clip,
         cp: u21,
         fg: Rgba,
@@ -271,7 +271,7 @@ pub const GlyphAtlas = struct {
         if (entry.width == 0 or entry.height == 0) return;
 
         const ink_x: i64 = @as(i64, pen_x) + entry.bearing_x;
-        const ink_y: i64 = @as(i64, line_y) + @as(i64, self.ascent) - entry.bearing_y;
+        const ink_y: i64 = line_y + @as(i64, self.ascent) - entry.bearing_y;
         // The visible window of the glyph's own pixel grid.
         const gx0: i64 = @max(0, @as(i64, clip.x0) - ink_x);
         const gx1: i64 = @min(entry.width, @as(i64, clip.x1) - ink_x);
@@ -435,6 +435,9 @@ pub fn fromTtfOpts(
         try staged.ensureUnusedCapacity(alloc, 1);
         var gb = font.rasterizeGlyph(alloc, gid, px_size) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
+            // A bitmap past the raster cap is a SIZE problem (a huge px_size), not a bad glyph: skipping
+            // every glyph would build an empty atlas that draws nothing.
+            error.TooLarge => return error.SizeUnsupported,
             // A hostile or damaged glyph draws as .notdef: no entry, the atlas still builds.
             error.Truncated, error.Malformed, error.OutOfRange => continue,
             else => |e| return e,
@@ -496,6 +499,7 @@ pub fn fromTtfOpts(
     // (or a new row if it would overflow). The fallback sits after all staged glyphs.
     var fb_gb = font.rasterizeGlyph(alloc, 0, px_size) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
+        error.TooLarge => return error.SizeUnsupported,
         error.Truncated, error.Malformed, error.OutOfRange => ttf.GlyphBitmap{ .cov = &[_]u8{}, .w = 0, .h = 0, .left = 0, .top = 0, .advance = 0 },
         else => |e| return e,
     };
@@ -745,9 +749,29 @@ pub fn drawTextPixelAtlas(
     fg: Rgba,
     bg: ?Rgba,
 ) void {
-    if (y >= clip_y1) return;
-    const avail_h = @min(clip_y1 - y, @as(u32, atlas.line_height));
-    if (avail_h == 0 or x >= clip_x1) return;
+    drawTextPixelAtlasAt(pixels, pitch, atlas, x, y, clip_x1, clip_y1, str, fg, bg);
+}
+
+/// `drawTextPixelAtlas` for a line whose top may lie ABOVE the buffer (`top < 0`): the rows of the line that
+/// are inside `[0, clip_y1)` are drawn and the rest cut, unlike a bitmap cell an atlas run can start mid-row.
+/// A scrolled band (`PixelSurface.origin_y`) draws the line that straddles its top edge this way.
+pub fn drawTextPixelAtlasAt(
+    pixels: []u32,
+    pitch: u32,
+    atlas: *const GlyphAtlas,
+    x: u32,
+    top: i64,
+    clip_x1: u32,
+    clip_y1: u32,
+    str: []const u8,
+    fg: Rgba,
+    bg: ?Rgba,
+) void {
+    const row0: i64 = @max(top, 0);
+    const row1: i64 = @min(top + atlas.line_height, clip_y1);
+    if (row0 >= row1 or x >= clip_x1) return;
+    const y: u32 = @intCast(row0);
+    const avail_h: u32 = @intCast(row1 - row0);
 
     if (bg) |b| {
         var end = x;
@@ -765,7 +789,7 @@ pub fn drawTextPixelAtlas(
 
     const clip = GlyphAtlas.Clip{ .x0 = x, .x1 = clip_x1, .y0 = y, .y1 = y + avail_h };
     var run = Run.init(atlas, x, clip_x1, str);
-    while (run.next()) |s| atlas.drawGlyph(pixels, pitch, s.pen, y, clip, s.cp, fg);
+    while (run.next()) |s| atlas.drawGlyph(pixels, pitch, s.pen, top, clip, s.cp, fg);
 }
 
 // ── Test atlas fixture ────────────────────────────────────────────────────────────────────────────

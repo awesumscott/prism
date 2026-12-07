@@ -23,7 +23,7 @@
 //!   - `max_composite_components` (4096): the total components visited while assembling one glyph, so a
 //!     composite that lists itself K times cannot cost K^depth work (`Malformed` when exhausted).
 //!   - `max_glyph_points`: the total flattened outline points of one glyph (`Malformed`).
-//!   - `max_raster_dim` (4096): a glyph whose bitmap would exceed this per side is `OutOfRange`.
+//!   - `max_raster_dim` (4096): a glyph whose bitmap would exceed this per side is `TooLarge`.
 //!   - every float→int goes through `satI32` (NaN → 0, clamped), so non-finite sizes and coordinates cannot
 //!     trap. Fill buffers are sized from the bitmap width and the edge count.
 //!
@@ -54,8 +54,10 @@ pub const Error = error{
     /// Structurally invalid data (bad unitsPerEm, non-monotonic contour end points, exhausted work budget).
     Malformed,
     UnsupportedCmap,
-    /// A glyph index past numGlyphs, or a bitmap larger than `max_raster_dim` per side.
+    /// A glyph index past numGlyphs.
     OutOfRange,
+    /// A bitmap larger than `max_raster_dim` per side (a size problem, not a damaged glyph).
+    TooLarge,
 };
 
 /// The smallest unitsPerEm the spec allows; anything below it is `Malformed`.
@@ -306,7 +308,7 @@ pub const TtfFont = struct {
     /// Rasterize glyph `gid` at `px_size` into a freshly-allocated grayscale coverage bitmap. An empty
     /// glyph (space / no outline) yields a 0×0 bitmap with the correct advance. SIMPLE and COMPOSITE
     /// glyphs are both rendered (composites recursively assembled). A malformed glyph is an `Error`; a
-    /// bitmap wider or taller than `max_raster_dim` is `OutOfRange`. The caller owns the result and must
+    /// bitmap wider or taller than `max_raster_dim` is `TooLarge`. The caller owns the result and must
     /// `deinit` it.
     pub fn rasterizeGlyph(self: TtfFont, alloc: std.mem.Allocator, gid: u16, px_size: f32) (Error || std.mem.Allocator.Error)!GlyphBitmap {
         const scale = self.scaleFor(px_size);
@@ -349,7 +351,7 @@ pub const TtfFont = struct {
         const w_f = px1 - px0;
         const h_f = py1 - py0;
         if (!(w_f > 0 and h_f > 0)) return emptyGlyph(advance); // also NaN (a NaN/inf size)
-        if (w_f > max_raster_dim or h_f > max_raster_dim) return Error.OutOfRange;
+        if (w_f > max_raster_dim or h_f > max_raster_dim) return Error.TooLarge;
         const w: u32 = @intCast(satI32(w_f));
         const h: u32 = @intCast(satI32(h_f));
 
@@ -1302,7 +1304,7 @@ test "ttf: huge coordinates cap the raster instead of allocating it; non-finite 
     const big = boxPoints(0, 0, 30000, 30000);
     const font = try TtfFont.init(try synth.fontFromGlyphs(a, &.{ "", try polyGlyph(a, &.{&big}) }, .{ .upem = 16 }));
     // 30000 units at 100px / 16 upem is ~187 500 px per side.
-    try testing.expectError(Error.OutOfRange, font.rasterizeGlyph(testing.allocator, 1, 100));
+    try testing.expectError(Error.TooLarge, font.rasterizeGlyph(testing.allocator, 1, 100));
     // Within the cap it still renders.
     var gb = try font.rasterizeGlyph(testing.allocator, 1, 0.1);
     gb.deinit(testing.allocator);
