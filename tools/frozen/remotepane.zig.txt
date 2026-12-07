@@ -16,7 +16,7 @@ pub export fn prism_remotepane_new(t: ?*cabi.PrismTree, handle: u32, caps: ?[*]c
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     };
-    node.* = .{ .kind = .remotepane, .tree = tree, .body = .{ .remotepane = prism.RemotePane.init(handle, .{ .held = cabi.capsOf(caps_copy) }) } };
+    node.* = .{ .tree = tree, .body = .{ .remotepane = prism.RemotePane.init(handle, .{ .held = cabi.capsOf(caps_copy) }) } };
     return cabi.commitNode(tree, node);
 }
 pub export fn prism_remotepane_set_projection(c: ?*cabi.PrismControl, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {

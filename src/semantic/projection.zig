@@ -815,14 +815,14 @@ test "forest: the highlighted menu row carries the highlight — selected + focu
     try f.open();
     var buf: [512]u8 = undefined;
     var s = try f.wire(f.view(.{}, true), &buf);
-    try testing.expect(stateOf(s, "Cut").?.selected and stateOf(s, "Cut").?.focused);
-    try testing.expect(!stateOf(s, "Copy").?.selected and !stateOf(s, "Copy").?.focused);
+    try testing.expect(stateOf(s, "Cut").?.tree.selected and stateOf(s, "Cut").?.focused);
+    try testing.expect(!stateOf(s, "Copy").?.tree.selected and !stateOf(s, "Copy").?.focused);
 
     // Down, through the ONE key rule every projection shares: the menu owns the keyboard.
     try testing.expectEqual(@as(?bool, true), f.layer.routeKey(Keystroke.key(.arrow_down)));
     s = try f.wire(f.view(.{}, true), &buf);
-    try testing.expect(!stateOf(s, "Cut").?.selected and !stateOf(s, "Cut").?.focused);
-    try testing.expect(stateOf(s, "Copy").?.selected and stateOf(s, "Copy").?.focused);
+    try testing.expect(!stateOf(s, "Cut").?.tree.selected and !stateOf(s, "Cut").?.focused);
+    try testing.expect(stateOf(s, "Copy").?.tree.selected and stateOf(s, "Copy").?.focused);
     const t = f.text(f.view(.{}, true));
     try testing.expect(std.mem.find(u8, t.slice(), "    menuitem \"Copy\" *focused {invoke}\n") != null);
     try testing.expect(std.mem.find(u8, t.slice(), "    menuitem \"Cut\" {invoke}\n") != null);
@@ -830,7 +830,7 @@ test "forest: the highlighted menu row carries the highlight — selected + focu
     // A background window: the row is still the menu's current row (selected), but the keyboard is not
     // there — `focused` is the conjunction, `selected` is not.
     s = try f.wire(f.view(.{}, false), &buf);
-    try testing.expect(stateOf(s, "Copy").?.selected and !stateOf(s, "Copy").?.focused);
+    try testing.expect(stateOf(s, "Copy").?.tree.selected and !stateOf(s, "Copy").?.focused);
 }
 
 test "forest: focused moves to the key-owning menu while it is open, and back to the base when it closes" {
@@ -892,8 +892,8 @@ test "forest: a cascade parent under its open child keeps its row selected but n
     const lc = layerCounts(s);
     try testing.expectEqual(@as(usize, 2), lc.layers);
     try testing.expectEqual(@as(usize, 1), lc.keys);
-    try testing.expect(stateOf(s, "More").?.selected and !stateOf(s, "More").?.focused);
-    try testing.expect(stateOf(s, "Deep").?.selected and stateOf(s, "Deep").?.focused);
+    try testing.expect(stateOf(s, "More").?.tree.selected and !stateOf(s, "More").?.focused);
+    try testing.expect(stateOf(s, "Deep").?.tree.selected and stateOf(s, "Deep").?.focused);
     // The keys layer is the LAST (the child's): stream order is z-order.
     var rd = WireReader.init(s);
     var last_keys = false;

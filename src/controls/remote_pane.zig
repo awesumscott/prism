@@ -1338,7 +1338,7 @@ test "reconstruct: an open menu reconstructs as a keys LAYER after the base — 
     try testing.expectEqual(@as(u8, 0), nodes[2].depth);
     try testing.expectEqualStrings("Cut", nodes[3].name());
     try testing.expectEqual(@as(u8, 1), nodes[3].depth);
-    try testing.expect(nodes[3].state.focused and nodes[3].state.selected);
+    try testing.expect(nodes[3].state.focused and nodes[3].state.tree.selected);
     // Every reconstruction index IS the producer's ordinal for the same node (READ = INVOKE addressing).
     try testing.expectEqual(&menu.control, semantic.resolveProjected(&panel.control, &layer, .{}, @fromBackingInt(@intCast(2))).?);
     try testing.expectEqualStrings("Copy", semantic.resolveProjected(&panel.control, &layer, .{}, @fromBackingInt(@intCast(4))).?.name);

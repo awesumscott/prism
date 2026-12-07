@@ -5,7 +5,7 @@ pub export fn prism_console_new(t: ?*cabi.PrismTree) callconv(.c) ?*cabi.PrismCo
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     };
-    node.* = .{ .kind = .console, .tree = tree, .body = .{ .console = prism.Console.init() } };
+    node.* = .{ .tree = tree, .body = .{ .console = prism.Console.init() } };
     return cabi.commitNode(tree, node);
 }
 pub export fn prism_console_append(c: ?*cabi.PrismControl, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {

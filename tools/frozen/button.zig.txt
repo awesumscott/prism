@@ -16,7 +16,7 @@ pub export fn prism_button_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usiz
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     };
-    node.* = .{ .kind = .button, .tree = tree, .body = undefined };
+    node.* = .{ .tree = tree, .body = .{ .button = undefined } };
     // `Button.init` takes the actions slice at init: start empty, re-point on add_action/on_click — the
     // slice must point INTO the node (stable arena address).
     node.body = .{ .button = prism.Button.init(label, node.actions[0..0]) };

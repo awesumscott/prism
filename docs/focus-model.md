@@ -146,6 +146,8 @@ at landing: `SemVerb`/`MAX_VERBS` derive from the unrelated `Verb` enum's cardin
 `State`), so `prism`'s existing sinks and the `RemotePane` reconstruction needed no changes at
 the type level — only the ~130 `prism/src` and ~34 Enix call sites that touched the STORED
 tree-local bit, all compiler-named, all revisited.
+`State` later grew to embed the stored `TreeState` whole (`State{ .focused, .tree }`, 01M970B9J): a flag added to
+`TreeState` reaches every sink, and `stateByte` (which names the five it encodes) is guarded at compile time.
 
 This landed **together with** Enix's `semantic-ui.md`'s decoupled-publish ruling: that publish computes
 `focused` at the projection walk (never written back), which *is* the derive-only half of this split —

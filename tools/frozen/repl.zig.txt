@@ -20,13 +20,13 @@ pub export fn prism_repl_new(t: ?*cabi.PrismTree) callconv(.c) ?*cabi.PrismContr
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     };
-    node.* = .{ .kind = .repl, .tree = tree, .body = .{ .repl = prism.Repl.init() } };
-    // N4 (01M1TAHM6C): `eval_out_buf` moved from an unconditional per-Node field to a per-repl-instance
-    // arena allocation -- only THIS kind ever uses it (onEvalTrampoline, cabi.zig).
-    node.eval_out_buf = tree.arena.allocator().alloc(u8, cabi.PRISM_EVAL_OUT_CAP) catch {
+    // The repl-only scratch (`cabi.ReplExtra`: the eval out-buffer, the candidates sink, the owned popup)
+    // lives in `node.extra`, so the trampolines reach it without an unwrap (01M970B9J).
+    const out_buf = tree.arena.allocator().alloc(u8, cabi.PRISM_EVAL_OUT_CAP) catch {
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     };
+    node.* = .{ .tree = tree, .body = .{ .repl = prism.Repl.init() }, .extra = .{ .repl = .{ .eval_out_buf = out_buf, .sink = .{ .alloc = tree.galloc } } } };
     return cabi.commitNode(tree, node);
 }
 pub export fn prism_repl_append(c: ?*cabi.PrismControl, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
@@ -78,17 +78,12 @@ pub export fn prism_repl_get_hist(c: ?*cabi.PrismControl, index: u32, out_ptr: ?
 pub export fn prism_repl_bind_output(c: ?*cabi.PrismControl, sig: ?*cabi.PrismSignal) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.repl) orelse return cabi.PRISM_ERR_KIND;
-    const sn = cabi.signalOf(sig) orelse return cabi.PRISM_ERR_NULL;
-    if (sn.kind != .str) return cabi.PRISM_ERR_KIND;
-    if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG; // BUG-1 (01M1TAHM6C)
-    b.bindOutput(&sn.body.str);
-    return cabi.PRISM_OK;
+    return cabi.bindOutbound(node, sig, b);
 }
 pub export fn prism_repl_unbind_output(c: ?*cabi.PrismControl) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.repl) orelse return cabi.PRISM_ERR_KIND;
-    b.out_sig = null;
-    return cabi.PRISM_OK;
+    return cabi.unbindOutbound(b);
 }
 pub export fn prism_repl_on_eval(c: ?*cabi.PrismControl, fn_: ?cabi.PrismEvalFn) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
@@ -99,8 +94,8 @@ pub export fn prism_repl_on_eval(c: ?*cabi.PrismControl, fn_: ?cabi.PrismEvalFn)
 }
 
 /// Wire (non-NULL) or unwire (NULL) the popup-completion seam. Wiring allocates a Repl-owned
-/// `CompletionPopup` Node + a `cabi.StrSinkNode` on FIRST registration only (both arena-owned, reused
-/// forever after); unwiring closes an open popup (if any) and detaches the seam, leaving both allocated
+/// `CompletionPopup` Node on FIRST registration only (arena-owned, reused forever after; the
+/// `cabi.StrSinkNode` is born with the Repl, in `node.extra`); unwiring closes an open popup (if any) and detaches the seam, leaving both allocated
 /// for a later re-wire. The close is `Repl.closePopup` — a removal from `tree.overlay`, which is the
 /// whole close because the popup's open-state IS its overlay membership (01M28TBWV): a re-wired Repl never
 /// routes keys to a popup the unwire left behind (01M28T85G BUG 5). `PRISM_ERR_STATE` from inside this
@@ -110,26 +105,22 @@ pub export fn prism_repl_on_candidates(c: ?*cabi.PrismControl, fn_: ?cabi.PrismS
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.repl) orelse return cabi.PRISM_ERR_KIND;
     const tree = node.tree;
-    if (node.candidates_sink) |sink| if (sink.open) return cabi.PRISM_ERR_STATE;
+    const rx = &node.extra.repl;
+    if (rx.sink.open) return cabi.PRISM_ERR_STATE;
     if (fn_ != null) {
-        if (node.candidates_sink == null) {
-            const sink = tree.arena.allocator().create(cabi.StrSinkNode) catch return cabi.PRISM_ERR_OOM;
-            sink.* = .{ .alloc = tree.galloc };
-            node.candidates_sink = sink;
-        }
-        if (node.popup_node == null) {
+        if (rx.popup_node == null) {
             const popup = tree.arena.allocator().create(Node) catch return cabi.PRISM_ERR_OOM;
             // Born `parented` (c-abi.md §9b): the popup lives only in the overlay, so no layout
             // constructor may adopt it into the main tree (01M28T85G BUG 7).
-            popup.* = .{ .kind = .completionpopup, .tree = tree, .body = .{ .completionpopup = prism.CompletionPopup.init(&.{}) }, .repl_owned_popup = true, .parented = true };
+            popup.* = .{ .tree = tree, .body = .{ .completionpopup = prism.CompletionPopup.init(&.{}) }, .extra = .repl_popup, .parented = true };
             cabi.seedBuiltins(popup);
             popup.control().ctx = popup;
             tree.node_list.append(tree.galloc, popup) catch return cabi.PRISM_ERR_OOM;
-            node.popup_node = popup;
+            rx.popup_node = popup;
         }
         node.strlist_cb = fn_;
         b.on_candidates = cabi.onCandidatesTrampoline;
-        b.popup = .{ .popup = &node.popup_node.?.body.completionpopup, .layer = &tree.overlay };
+        b.popup = .{ .popup = &rx.popup_node.?.body.completionpopup, .layer = &tree.overlay };
     } else {
         b.closePopup(); // removal from the overlay = the whole close (see the doc above)
         node.strlist_cb = null;
@@ -144,11 +135,11 @@ pub export fn prism_repl_on_candidates(c: ?*cabi.PrismControl, fn_: ?cabi.PrismS
 /// seam.
 pub export fn prism_repl_popup(c: ?*cabi.PrismControl) callconv(.c) ?*cabi.PrismControl {
     const node = cabi.nodeOf(c) orelse return null;
-    if (node.kind != .repl) {
+    if (node.bodyOf(.repl) == null) {
         node.tree.last_error = cabi.PRISM_ERR_KIND;
         return null;
     }
-    const popup = node.popup_node orelse {
+    const popup = node.extra.repl.popup_node orelse {
         node.tree.last_error = cabi.PRISM_ERR_STATE;
         return null;
     };
@@ -176,11 +167,8 @@ pub export fn prism_repl_on_complete(c: ?*cabi.PrismControl, fn_: ?cabi.PrismEva
 pub export fn prism_repl_key(c: ?*cabi.PrismControl, key: u32, out_consumed: ?*u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     _ = node.bodyOf(.repl) orelse return cabi.PRISM_ERR_KIND; // guard only: this fn touches the node, not the body
-    const ks = prism.Keystroke.fromWire(key) orelse return cabi.PRISM_ERR_ARG;
     // Tab (popup seam) pushes/removes the Repl-owned popup through the core Zig OverlayLayer API
     // DIRECTLY (repl.zig's onKeystroke) -- no before/after compare needed: `OverlayLayer.push`/`remove` bump
     // the layer's own generation (01M28PCSY finding 5), so this is picked up automatically.
-    const consumed = node.control().keystroke(ks);
-    if (out_consumed) |o| o.* = @intFromBool(consumed);
-    return cabi.PRISM_OK;
+    return cabi.routeOwnKey(node, key, out_consumed);
 }

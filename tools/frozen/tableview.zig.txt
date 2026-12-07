@@ -113,7 +113,7 @@ pub export fn prism_tableview_new(
             return null;
         };
     }
-    node.* = .{ .kind = .tableview, .tree = tree, .body = .{ .tableview = prism.TableView.init(tree.arena.allocator(), columns, rows) catch {
+    node.* = .{ .tree = tree, .body = .{ .tableview = prism.TableView.init(tree.arena.allocator(), columns, rows) catch {
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     } } };
@@ -218,8 +218,5 @@ pub export fn prism_tableview_click_header(c: ?*cabi.PrismControl, col_index: u3
 pub export fn prism_tableview_key(c: ?*cabi.PrismControl, key: u32, out_consumed: ?*u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     _ = node.bodyOf(.tableview) orelse return cabi.PRISM_ERR_KIND; // guard only: this fn touches the node, not the body
-    const ks = prism.Keystroke.fromWire(key) orelse return cabi.PRISM_ERR_ARG;
-    const consumed = node.control().keystroke(ks);
-    if (out_consumed) |o| o.* = @intFromBool(consumed);
-    return cabi.PRISM_OK;
+    return cabi.routeOwnKey(node, key, out_consumed);
 }

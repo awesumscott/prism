@@ -76,7 +76,7 @@ pub export fn prism_accordion_new(t: ?*cabi.PrismTree, sections: ?[*]const Prism
         tree.last_error = cabi.statusOf(e); // TooManySections: the count check above already refused it
         return null;
     };
-    node.* = .{ .kind = .accordion, .tree = tree, .body = .{ .accordion = acc } };
+    node.* = .{ .tree = tree, .body = .{ .accordion = acc } };
     const b = node.bodyOf(.accordion).?; // just written above; a proven pointer (01M2F31M8)
     // See this file's header comment: seat every section's `_accordion` at the REAL, stable
     // `node.body.accordion` before any verb can reach a header.

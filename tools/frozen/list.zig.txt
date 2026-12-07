@@ -18,7 +18,7 @@ pub export fn prism_list_new(t: ?*cabi.PrismTree, items_ptrs: ?[*]const ?[*]cons
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     };
-    node.* = .{ .kind = .list, .tree = tree, .body = .{ .list = prism.List.init(tree.arena.allocator(), items) catch {
+    node.* = .{ .tree = tree, .body = .{ .list = prism.List.init(tree.arena.allocator(), items) catch {
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     } } };
@@ -50,18 +50,16 @@ pub export fn prism_list_bind_selected(c: ?*cabi.PrismControl, sig_h: ?*cabi.Pri
     const sn = cabi.signalOf(sig_h) orelse return cabi.PRISM_ERR_NULL;
     if (sn.kind != .u32) return cabi.PRISM_ERR_KIND;
     if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG; // BUG-1 (01M1TAHM6C)
-    var lst = b;
-    const ctrl = &lst.control;
-    if (!sn.body.u32.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
-    // BUG-C (01M1T2JKAH): trySubscribe is idempotent -- re-binding the SAME signal must not unsubscribe it.
-    switch (lst.sel) {
-        .bound => |old| if (old != &sn.body.u32) old.unsubscribe(ctrl),
-        .local => {},
-    }
-    // The signal is now the one source (`List.bindSelected`'s own logic, via `trySubscribe` rather than the
-    // error-returning `bindOptional`/`subscribe`, which this status-code layer does not use).
-    lst.sel = .{ .bound = &sn.body.u32 };
-    ctrl.invalidate(.visual);
+    // `tryBindOptional` over the signal `sel` currently names (the `.local` arm has none): the new signal is
+    // subscribed first and the SAME signal re-bound stays subscribed (BUG-C, 01M1T2JKAH). The signal is then the
+    // one source (`List.bindSelected`'s own logic, via the status-code path rather than the error-returning `bindOptional`).
+    var cur: ?*prism.Signal(usize) = switch (b.sel) {
+        .bound => |old| old,
+        .local => null,
+    };
+    prism.tryBindOptional(usize, &cur, &b.control, &sn.body.u32, .visual) catch return cabi.PRISM_ERR_FULL;
+    b.sel = .{ .bound = cur.? };
+    b.control.invalidate(.visual);
     return cabi.PRISM_OK;
 }
 pub export fn prism_list_unbind_selected(c: ?*cabi.PrismControl) callconv(.c) i32 {

@@ -1143,7 +1143,7 @@ test "TreeView: the mirror stream carries a branch's expanded state through an e
         var found = false;
         while (rd.next()) |e| switch (e) {
             .open => |o| if (o.role == .listitem and !found) {
-                seen = o.state.expanded;
+                seen = o.state.tree.expanded;
                 found = true;
             },
             else => {},

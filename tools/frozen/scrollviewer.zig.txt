@@ -21,7 +21,7 @@ pub export fn prism_scrollviewer_new(t: ?*cabi.PrismTree, child_h: ?*cabi.PrismC
     // GENERAL allocator (`tree.galloc`), NOT the arena: `scratch` (the off-screen child-render Surface)
     // is grown/replaced across frames exactly like every other MUTABLE tree-owned buffer (c-abi.md §3),
     // and an arena bump-allocator would never reclaim a stale scratch on resize, ballooning per frame.
-    node.* = .{ .kind = .scrollviewer, .tree = tree, .body = .{ .scrollviewer = prism.ScrollViewer.init(tree.galloc, child) } };
+    node.* = .{ .tree = tree, .body = .{ .scrollviewer = prism.ScrollViewer.init(tree.galloc, child) } };
     return cabi.commitNode(tree, node);
 }
 pub export fn prism_scrollviewer_set_scroll(c: ?*cabi.PrismControl, x: u16, y: u16) callconv(.c) i32 {
