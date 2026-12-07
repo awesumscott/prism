@@ -27,6 +27,7 @@ const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const unicode = @import("../text/unicode.zig");
 const edit = @import("../text/edit.zig");
+const text_row = @import("text_row.zig");
 const LineRing = @import("line_ring.zig").LineRing;
 const scroll_cursor = @import("scroll_cursor.zig");
 const pointer = @import("../input/pointer.zig");
@@ -96,6 +97,9 @@ pub fn ConsoleTyped(
 
         // ── appearance ───────────────────────────────────────────────────────────────────────────────
 
+        /// The IME composition in progress (`VTable.text_preedit`): drawn on the input row at the caret, never in the input.
+        preedit: edit.Preedit = .{},
+
         fg: Color = .default, // output text; `.default` → theme `.fg`
         prompt_fg: Color = .default, // prompt string; `.default` → theme `.accent`
 
@@ -106,6 +110,7 @@ pub fn ConsoleTyped(
             .children = core.noopChildren,
             .paint = paintFn,
             .text_caret = caretFn,
+            .text_preedit = preeditFn,
             // widget = null — cell-composite only
             .native = .owner_draw,
         };
@@ -285,16 +290,41 @@ pub fn ConsoleTyped(
         /// Replace the whole input row with `text` (cut to `input_cap` at a scalar boundary), the caret at the end.
         /// What Repl's history recall and completion write.
         pub fn setInput(self: *Self, text: []const u8) void {
+            self.dropPreedit();
             _ = edit.load(&self.input, &self.ed, text);
             self.control.invalidate(.visual);
         }
 
         /// Append as much of `text` as fits whole scalars at the end of the input, the caret after it.
         pub fn appendInput(self: *Self, text: []const u8) void {
+            self.dropPreedit();
             const fit = unicode.cutScalar(text, input_cap - self.ed.len);
             _ = edit.moveTo(&self.ed, self.ed.len, false);
             _ = edit.insert(&self.input, &self.ed, fit);
             self.control.invalidate(.visual);
+        }
+
+        /// `VTable.text_preedit`: a non-empty composition over a selection first deletes the selection.
+        fn preeditFn(c: *Control, txt: []const u8, cursor: ?core.PreeditCursor) void {
+            const self: *Self = @fieldParentPtr("control", c);
+            if (txt.len > 0 and edit.selection(self.ed) != null) _ = edit.deleteLeft(&self.input, &self.ed);
+            self.preedit.set(txt, cursor);
+            self.control.invalidate(.visual);
+        }
+
+        /// End an active composition (a key, `setInput` or `appendInput` replaces what it was anchored to).
+        pub fn dropPreedit(self: *Self) void {
+            if (!self.preedit.active()) return;
+            self.preedit.clear();
+            self.control.invalidate(.visual);
+        }
+
+        fn deco(self: *const Self) text_row.Deco {
+            return .{
+                .caret = self.ed.caret,
+                .preedit = self.preedit.slice(),
+                .pre_cur = if (self.preedit.active()) self.preedit.cur else null,
+            };
         }
 
         fn inputInsert(self: *Self, encoded: []const u8) void {
@@ -319,6 +349,7 @@ pub fn ConsoleTyped(
 
         fn onKeystroke(c: *Control, ks: Keystroke) bool {
             const self: *Self = @fieldParentPtr("control", c);
+            self.dropPreedit();
             return switch (ks) {
                 .text => |cp| blk: {
                     if (!core.isTextScalar(cp)) break :blk false;
@@ -386,7 +417,7 @@ pub fn ConsoleTyped(
             const inner_h = r.h -| pad -| pad;
             const sb_rows: u16 = (inner_h / lh) -| 1;
             return .{
-                .x = r.x +| pad +| ctx.textWidth(self.prompt) +| ctx.textWidth(self.input[0..self.ed.caret]),
+                .x = r.x +| pad +| ctx.textWidth(self.prompt) +| text_row.caretAdvance(ctx, self.inputSlice(), 0, self.deco()),
                 .y = r.y +| pad +| sb_rows *| lh,
                 .w = ctx.textWidth("|"),
                 .h = ctx.line_height,
@@ -429,6 +460,10 @@ pub fn ConsoleTyped(
 
             // ── input row ───────────────────────────────────────────────────────────────────────────
             const x_after_prompt = render.drawText(s, r.x, input_y, end_x, self.prompt, prm_col);
+            if (self.preedit.active() and c.focused and s.host_focused) {
+                text_row.renderRow(s, x_after_prompt, input_y, end_x, base_col, self.inputSlice(), 0, self.deco());
+                return;
+            }
             _ = render.drawText(s, x_after_prompt, input_y, end_x, self.inputSlice(), base_col);
 
             if (c.focused and s.host_focused) {
@@ -497,6 +532,11 @@ pub fn ConsoleTyped(
             painter.drawText(x0, input_ty, self.prompt, prm_rgba, bg_rgba);
             const prompt_w = @as(u32, painter.ps.metrics.textWidth(self.prompt));
             const after_prompt_x = x0 +| prompt_w;
+            if (self.preedit.active() and c.focused and painter.ps.host_focused) {
+                const ink = text_row.Ink{ .text = base_rgba, .bg = bg_rgba, .sel_fg = bg_rgba, .sel_bg = accent_rgba, .caret = accent_rgba };
+                text_row.paintRow(painter, after_prompt_x, input_ty, self.inputSlice(), 0, self.deco(), ink);
+                return;
+            }
             painter.drawText(after_prompt_x, input_ty, self.inputSlice(), base_rgba, bg_rgba);
             if (c.focused and painter.ps.host_focused) {
                 // Caret pixel offset = advance of the text before the caret (byte offset at a UTF-8
@@ -1117,4 +1157,43 @@ test "Console: a Private Use scalar is text" {
     try testing.expect(c.control.on_keystroke != null);
     try testing.expect(c.control.keystroke(Keystroke.char(0xF004)));
     try testing.expectEqualStrings("\u{F004}", c.inputSlice());
+}
+
+// ── IME composition (b11 M1) ─────────────────────────────────────────────────────────────────────
+
+test "Console: the preedit is drawn on the input row at the caret, underlined, and is not in the input" {
+    var c = Console.init();
+    c.setInput("ab");
+    _ = edit.moveTo(&c.ed, 1, false);
+    c.control.focused = true;
+    c.control.last_ctx = core.layout.cell;
+    c.control.rect = .{ .x = 0, .y = 0, .w = 20, .h = 3 };
+    try testing.expect(c.control.setPreedit("にほ", .{ .start = 6, .end = 6 }));
+    var s = try Surface.init(testing.allocator, 20, 3);
+    defer s.deinit(testing.allocator);
+    c.control.render(&s);
+    try testing.expectEqualStrings("a", s.at(2, 2).glyph());
+    try testing.expectEqualStrings("に", s.at(3, 2).glyph());
+    try testing.expect(s.at(3, 2).underline and s.at(4, 2).underline);
+    try testing.expect(!s.at(2, 2).underline);
+    try testing.expectEqualStrings("ほ", s.at(5, 2).glyph());
+    try testing.expectEqualStrings("|", s.at(7, 2).glyph());
+    try testing.expectEqualStrings("b", s.at(8, 2).glyph());
+    try testing.expectEqualStrings("ab", c.inputSlice());
+    // The caret rect (where the IME window opens) follows the preedit cursor: "> " + "a" + "に" + "ほ".
+    try testing.expectEqual(@as(u16, 2 + 1 + 2 + 2), c.control.vtable.text_caret.?(&c.control).x);
+}
+
+test "Console: a key, setInput and an empty preedit each clear the preedit" {
+    var c = Console.init();
+    _ = c.control.setPreedit("に", null);
+    try testing.expect(c.preedit.active());
+    _ = c.control.keystroke(Keystroke.key(.arrow_left));
+    try testing.expect(!c.preedit.active());
+    _ = c.control.setPreedit("に", null);
+    c.setInput("x");
+    try testing.expect(!c.preedit.active());
+    _ = c.control.setPreedit("に", null);
+    _ = c.control.setPreedit("", null);
+    try testing.expect(!c.preedit.active());
 }

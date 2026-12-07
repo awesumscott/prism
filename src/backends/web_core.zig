@@ -27,6 +27,7 @@ const ps = prism.pixel_surface;
 /// makes a request from the secondary button, so the page's event is the one request), and `translated` takes
 /// the context-request key (the Menu key and Shift+F10).
 /// 7: `translated` takes a keystroke in wire form (text scalar, or `0x80000000 | mods << 8 | key ordinal`); the `0xF0xx` and C0 command codes are gone.
+/// 8: the composition: `prism_web_preedit` (the page's `compositionupdate`) and `prism_web_take_composition_cancel`.
 pub const abi_version: u32 = 8;
 
 /// The page's `clipboard` import answer as the service's result: 0 unsupported, 1 sent (the write was issued; the page

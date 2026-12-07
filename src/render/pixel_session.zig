@@ -103,6 +103,9 @@ pub const PixelSession = struct {
     /// A copy of the composition's text (`preedit`), so a focus move can commit it into its owner.
     preedit_text: [edit_mod.max_preedit]u8 = undefined,
     preedit_len: u16 = 0,
+    /// Bytes of `preedit_text` an internal focus move just committed into the old owner: the platform's own commit of
+    /// the same text, if it arrives before the host takes the cancel, is swallowed (it would land in the new field).
+    committed_len: u16 = 0,
     /// An internal focus move committed the composition into its owner: the host tells the IME to discard
     /// what it still holds (`takeCompositionCancel`), or it would commit the same text into the new field.
     composition_cancel_pending: bool = false,
@@ -211,6 +214,11 @@ pub const PixelSession = struct {
     pub fn text(self: *PixelSession, utf8: []const u8) u32 {
         if (!std.unicode.utf8ValidateSlice(utf8)) return 0;
         self.dropPreedit(.commit); // a commit ends the composition
+        if (self.committed_len > 0) {
+            const was = self.preedit_text[0..self.committed_len];
+            self.committed_len = 0;
+            if (std.mem.eql(u8, utf8, was)) return 0;
+        }
         if (!self.textFocused()) return 0;
         var n: u32 = 0;
         var it = (std.unicode.Utf8View.init(utf8) catch return 0).iterator();
@@ -228,7 +236,8 @@ pub const PixelSession = struct {
     pub fn preedit(self: *PixelSession, utf8: []const u8, cursor: ?core.PreeditCursor) bool {
         const txt = if (std.unicode.utf8ValidateSlice(utf8)) utf8 else "";
         const f = (self.cfg.ring orelse return false).focused() orelse return false;
-        if (f.vtable.text_preedit == null) return false;
+        if (!f.accepts_text or f.vtable.text_preedit == null) return false;
+        self.committed_len = 0;
         // A composition in another control (focus moved since) ends first.
         if (self.preedit_owner != null and self.preedit_owner.? != f) self.dropPreedit(.commit_if_moved);
         _ = f.setPreedit(txt, cursor);
@@ -248,6 +257,7 @@ pub const PixelSession = struct {
     /// flag. The host then tells the IME to discard the composition it still holds.
     pub fn takeCompositionCancel(self: *PixelSession) bool {
         const was = self.composition_cancel_pending;
+        self.committed_len = 0;
         self.composition_cancel_pending = false;
         return was;
     }
@@ -284,6 +294,7 @@ pub const PixelSession = struct {
                     _ = owner.keystroke(ks);
                 }
                 self.composition_cancel_pending = true;
+                self.committed_len = n;
             }
             return;
         }
@@ -2396,4 +2407,30 @@ test "an owner no longer in the ring is dropped without a call" {
     try testing.expectEqual(@as(u32, 1), hook_calls);
     try testing.expect(f.sess.preedit_owner == null);
     try testing.expect(!f.sess.takeCompositionCancel());
+}
+
+test "preedit is delivered only to a control that accepts text (b11 L3)" {
+    var f: TwoFields = undefined;
+    try f.init();
+    defer f.deinit();
+    var v = f.btn.control.vtable.*;
+    v.text_preedit = countingHook;
+    f.btn.control.vtable = &v;
+    _ = f.ring.focus(&f.btn.control); // a control with a text_preedit hook but no accepts_text
+    try testing.expect(!f.btn.control.accepts_text);
+    try testing.expect(!f.sess.preedit("に", null));
+}
+
+test "a platform commit of the text a focus move just committed is not typed into the new field (b11 L2)" {
+    var f: TwoFields = undefined;
+    try f.init();
+    defer f.deinit();
+    try testing.expect(f.sess.preedit("に", null));
+    _ = f.ring.focus(&f.b.control);
+    try testing.expectEqual(@as(u32, 0), f.sess.text("に")); // same pump, before the frame: the IME's own commit
+    try testing.expectEqualStrings("に", f.a.slice());
+    try testing.expectEqualStrings("", f.b.slice());
+    try testing.expect(f.sess.takeCompositionCancel());
+    try testing.expectEqual(@as(u32, 1), f.sess.text("に")); // later typing is real
+    try testing.expectEqualStrings("に", f.b.slice());
 }

@@ -1120,6 +1120,7 @@ export function mount(canvas, app, { onlog = null, a11y = {} } = {}) {
   // With the element focused a printable press keeps its default (the element produces the text, which
   // arrives through `input`), and a press during a composition belongs to the IME.
   const onKey = (down) => (e) => {
+    if (down) swallowCompositionEnd = false; // a key press after the hand-off: the browser's old composition is over
     if (!down && keyContext !== null && (e.code === "ContextMenu" || e.code === "F10")) setTimeout(() => { keyContext = null; }, 0);
     if (down && isContextKey(e)) keyContext = performance.now();
     // A composition belongs to the IME, so its downs are skipped; its ups are still forwarded (they never
@@ -1153,7 +1154,7 @@ export function mount(canvas, app, { onlog = null, a11y = {} } = {}) {
   const commit = (s) => {
     if (typeof s === "string" && s !== "") app.text(s);
   };
-  listen(ta, "compositionstart", () => { composing = true; app.preedit("", null); });
+  listen(ta, "compositionstart", () => { composing = true; swallowCompositionEnd = false; app.preedit("", null); });
   listen(ta, "compositionupdate", (e) => {
     const s = typeof e.data === "string" ? e.data : "";
     const sel = ta.selectionStart - taBase.length;
@@ -1163,7 +1164,12 @@ export function mount(canvas, app, { onlog = null, a11y = {} } = {}) {
     composing = false;
     if (swallowCompositionEnd) { // prism already inserted the text when focus moved inside it
       swallowCompositionEnd = false;
+      const text = typeof e.data === "string" ? e.data : "";
       ta.value = taBase;
+      if (text) { // Safari follows compositionend with an `input` repeating the string: not into the new field either
+        justCommitted = text;
+        setTimeout(() => { justCommitted = null; }, 0);
+      }
       return;
     }
     app.preedit("", null);
@@ -1204,7 +1210,9 @@ export function mount(canvas, app, { onlog = null, a11y = {} } = {}) {
     if (!app.takeCompositionCancel() || !composing) return;
     composing = false;
     swallowCompositionEnd = true;
-    setTimeout(() => { swallowCompositionEnd = false; }, 0); // a browser that sent no compositionend
+    // Cleared by the next compositionstart or key press; this bounds it for a browser that sends no compositionend (a
+    // compositionend dispatched asynchronously still arrives inside it).
+    setTimeout(() => { swallowCompositionEnd = false; }, 500);
     moving = true; // the element leaving and regaining focus is not the host losing the keyboard
     try { ta.blur(); ta.focus({ preventScroll: true }); } finally { moving = false; }
     ta.value = taBase;

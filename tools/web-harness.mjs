@@ -630,6 +630,34 @@ for (const tag of TAGS) {
     assert.equal(inputValue(m.app), "x");
   });
 
+  await mountedTest("dom: after a swallowed compositionend a trailing `input` repeating it is not typed (b11 M2)", async (m) => {
+    m.ta.fire("compositionstart", {});
+    m.ta.value = "にほ";
+    m.ta.fire("compositionupdate", { data: "にほ" });
+    let cancels = 1;
+    m.app.takeCompositionCancel = () => cancels-- > 0;
+    m.dom.step(1032);
+    m.ta.fire("compositionend", { data: "にほ" });
+    m.ta.fire("input", { data: "にほ", inputType: "insertText" }); // Safari's trailing input
+    assert.equal(inputValue(m.app), "", "neither the swallowed end nor the input reached the new field");
+  });
+
+  await mountedTest("dom: an asynchronously dispatched compositionend is still swallowed (b11 L6)", async (m) => {
+    m.ta.fire("compositionstart", {});
+    m.ta.value = "にほ";
+    m.ta.fire("compositionupdate", { data: "にほ" });
+    let cancels = 1;
+    m.app.takeCompositionCancel = () => cancels-- > 0;
+    m.dom.step(1032);
+    await new Promise((res) => setTimeout(res, 20)); // well past the old zero-delay clear
+    m.ta.fire("compositionend", { data: "にほ" });
+    assert.equal(inputValue(m.app), "", "the late compositionend is the one prism already inserted");
+    m.ta.fire("keydown", { code: "KeyA", key: "a" }); // a key press ends the swallow: a later end is a new composition's
+    m.ta.fire("compositionstart", {});
+    m.ta.fire("compositionend", { data: "x" });
+    assert.equal(inputValue(m.app), "x");
+  });
+
   await mountedTest("dom: AltGr text (Ctrl+Alt with a printable key) is no chord; the element's input carries it", async (m) => {
     const d = m.ta.fire("keydown", { code: "KeyQ", key: "@", ctrlKey: true, altKey: true });
     assert.equal(d.defaultPrevented, false, "the element produces the character");

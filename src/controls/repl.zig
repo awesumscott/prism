@@ -156,6 +156,7 @@ pub fn ReplTyped(
             .children = childrenFn,
             .paint = paintFn,
             .text_caret = caretFn,
+            .text_preedit = preeditFn,
             // widget = null — cell-composite only
             .native = .owner_draw,
         };
@@ -346,6 +347,7 @@ pub fn ReplTyped(
 
         fn onKeystroke(c: *Control, ks: Keystroke) bool {
             const self: *Self = @fieldParentPtr("control", c);
+            self.console.dropPreedit(); // any key ends the composition, even one the popup takes
 
             // ── popup seam: route keys to the popup while it is open ─────────────────────────────
             if (self.isPopupOpen()) {
@@ -459,6 +461,13 @@ pub fn ReplTyped(
         fn caretFn(c: *const Control) Rect {
             const self: *const Self = @fieldParentPtr("control", c);
             return self.console.control.vtable.text_caret.?(&self.console.control);
+        }
+
+        /// The composition belongs to the embedded Console's input row, which draws it.
+        fn preeditFn(c: *Control, txt: []const u8, cursor: ?core.PreeditCursor) void {
+            const self: *Self = @fieldParentPtr("control", c);
+            _ = self.console.control.setPreedit(txt, cursor);
+            c.invalidate(.visual);
         }
 
         fn childrenFn(c: *const Control) []const *Control {
@@ -1304,4 +1313,22 @@ test "Repl popup seam: under a native pixel look the popup rect is in pixels and
         }
     }
     try testing.expect(found);
+}
+
+test "Repl: a composition reaches the embedded Console's input row, is drawn there, and a key clears it" {
+    var r = TestRepl.init();
+    r.console.prompt = "% ";
+    r.control.focused = true;
+    _ = r.control.measure(.{ .w = 20, .h = 3 }, core.layout.cell);
+    r.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 3 });
+    try testing.expect(r.control.setPreedit("に", null));
+    try testing.expect(r.console.preedit.active());
+    var s = try core.Surface.init(testing.allocator, 20, 3);
+    defer s.deinit(testing.allocator);
+    r.control.render(&s);
+    try testing.expectEqualStrings("に", s.at(2, 2).glyph());
+    try testing.expect(s.at(2, 2).underline);
+    try testing.expectEqualStrings("", r.console.inputSlice());
+    _ = r.control.keystroke(Keystroke.key(.arrow_up)); // history navigation the Console never sees
+    try testing.expect(!r.console.preedit.active());
 }
