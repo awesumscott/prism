@@ -25,6 +25,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
+const wire_sink = @import("wire_sink.zig");
 const Role = core.Role;
 const State = core.State;
 const VerbSet = core.VerbSet;
@@ -100,7 +101,10 @@ pub const A11yReader = struct {
             return;
         }
         const stored_name = self.store(name);
-        const stored_value = self.store(value);
+        // Cut like the wire's value (a TextArea's whole text is its value; the 1 KB arena is shared by every entry).
+        const clamped = wire_sink.clampValue(value);
+        if (clamped.len != value.len) self.overflowed = true;
+        const stored_value = self.store(clamped);
         // The projection already attenuated `verbs`: a viewer never sees a verb whose cap it doesn't hold.
         var vbuf = &self.verb_buf[self.n];
         var vn: usize = 0;
@@ -571,4 +575,23 @@ test "A11yReader: narrate carries a field's live value and a selected row, and r
     const cut = reader.narrate(&small);
     try testing.expect(cut.truncated);
     try testing.expect(cut.text.len <= small.len);
+}
+
+test "A11yReader: a TextArea's long value is cut like the wire's and does not starve the next entry (b8 L1)" {
+    var ta = controls.TextArea.init();
+    ta.control.role = .field;
+    ta.control.name = "Log";
+    var big: [4000]u8 = @splat('x');
+    try ta.setText(&big);
+    var lbl = controls.TextBlock.init("After");
+    lbl.control.role = .label;
+    var form = controls.StackPanel.init(&.{ &ta.control, &lbl.control });
+    var r = A11yReader{};
+    semanticView(&form.control, .{ .host_focused = true, .overlay = null }, &r);
+    var saw_after = false;
+    for (r.entries[0..r.n]) |e| {
+        if (e.role == .field) try std.testing.expect(e.value.len <= wire_sink.VALUE_MAX);
+        if (std.mem.eql(u8, e.name, "After")) saw_after = true;
+    }
+    try std.testing.expect(saw_after);
 }

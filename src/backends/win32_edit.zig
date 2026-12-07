@@ -5,6 +5,8 @@
 //!     shows as the model's own)?
 //!   - `needsPush`: does the sync push of the model's text have anything to do, or does the EDIT already hold it?
 //!     Pushing text the user just typed would reset the native caret and selection.
+//! A textarea's model speaks LF: the EDIT's CRLF is read back as LF, and text a model hands over with CRLF matches its EDIT (both sides
+//! compare in LF) until the first native keystroke, which loads the EDIT's text, now LF, into the model (`on_change` sees no `\r`).
 //! `Narrow` is the UTF-16 → UTF-8 readback, sized from the EDIT's own length (no fixed buffer that truncates).
 //!
 //! No extern, no `@compileError` guard: `zig build test` runs this on any host, like win32_tree.zig.

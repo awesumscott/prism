@@ -18,6 +18,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
+const unicode = @import("../text/unicode.zig");
 const Role = core.Role;
 const State = core.State;
 const Verb = core.Verb;
@@ -100,6 +101,15 @@ pub fn stateFromByte(b: u8) ?State {
 /// never `open`ed it.
 pub const MAX_EVENTS = 64;
 pub const NAME_CAP = 1024;
+/// The longest value the wire carries: its length field is one byte. A value is cut here, at a scalar boundary, BEFORE it enters
+/// the tree-wide name arena: a TextArea's whole text is its value, and a kilobyte of it would fill the arena and starve every
+/// later node of its name and id.
+pub const VALUE_MAX: usize = std.math.maxInt(u8);
+
+/// `v` cut to `VALUE_MAX` at a scalar boundary.
+pub fn clampValue(v: []const u8) []const u8 {
+    return unicode.cutScalar(v, VALUE_MAX);
+}
 /// Max attenuated verbs a node may carry on the wire: the `Verb` cardinality, so a node offering every verb
 /// discloses every verb (a `VerbSet` cannot hold more). It follows the enum, never a number to keep in step.
 pub const MAX_VERBS = @typeInfo(Verb).@"enum".field_names.len;
@@ -151,8 +161,10 @@ pub const SemanticWire = struct {
 
         // The live value: same arena, same clamp discipline as `name` — no authoring gate (unlike the
         // id, an absent/empty value is simply "this node has no live content", never an authoring defect).
-        const stored_value = self.names.push(value);
-        if (stored_value.len != value.len) self.overflowed = true; // the arena clamped
+        const clamped = clampValue(value);
+        if (clamped.len != value.len) self.overflowed = true; // cut to the wire's one-byte length: surfaced as FLAG_TRUNCATED
+        const stored_value = self.names.push(clamped);
+        if (stored_value.len != clamped.len) self.overflowed = true; // the arena clamped
 
         // The typed value's own text/label payload (if any) — same arena, same clamp discipline: a
         // `SemanticValue.date` carries no separate bytes to copy, but `.text`/a non-empty `.index.label`
@@ -1368,4 +1380,41 @@ test "SemanticWire: a layer record round-trips serialize → Reader and is sized
     _ = rd.next();
     try testing.expect(rd.next() == null);
     try testing.expectEqual(n, rd.pos);
+}
+
+test "a TextArea's 4 KB value is cut to the wire's length field, flagged, and starves no later node (b8 L1)" {
+    var ta = controls.TextArea.init();
+    ta.control.role = .field;
+    ta.control.name = "Log";
+    var big: [4000]u8 = @splat('x');
+    big[VALUE_MAX - 1] = 0xC3; // a two-byte scalar straddling the cut: dropped whole, not split
+    big[VALUE_MAX] = 0xA9;
+    try ta.setText(&big);
+    var btn = controls.Button.init("Go", &.{.{ .verb = .invoke }});
+    btn.control.id = "go";
+    var form = controls.StackPanel.init(&.{ &ta.control, &btn.control });
+    var sink = SemanticWire{};
+    semanticView(&form.control, .{ .host_focused = true, .overlay = null }, &sink);
+    var found = false;
+    var goes = false;
+    for (sink.events[0..sink.n]) |e| {
+        if (std.mem.eql(u8, e.name, "Log")) {
+            try testing.expectEqual(VALUE_MAX - 1, e.value.len);
+            found = true;
+        }
+        if (std.mem.eql(u8, e.name, "Go")) {
+            try testing.expectEqualStrings("Go", e.name);
+            try testing.expectEqualStrings("go", e.id);
+            try testing.expectEqual(@as(usize, 1), e.verbs.len);
+            goes = true;
+        }
+    }
+    try testing.expect(found);
+    try testing.expect(goes);
+    try testing.expect(!sink.bad_id);
+    try testing.expect(sink.overflowed); // the cut is surfaced
+    var buf: [1200]u8 = undefined;
+    const n = sink.serialize(&buf);
+    try testing.expect((buf[0] & SemanticWire.FLAG_TRUNCATED) != 0);
+    try testing.expect(n < 700);
 }

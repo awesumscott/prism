@@ -300,6 +300,9 @@ const EM_GETPASSWORDCHAR: UINT = 0x00D2; // EDIT: the mask char (0 when not mask
 // ── EDIT styles for `.textarea` (TextArea's multi-line mapping — winuser.h). ─────────────────────────
 const ES_MULTILINE: DWORD = 0x0004; // a multi-line edit (Enter inserts a newline instead of the default action)
 const ES_AUTOVSCROLL: DWORD = 0x0040; // auto-scroll vertically past the visible bottom as the caret advances
+const ES_READONLY: DWORD = 0x0800; // a read-only edit (EM_SETREADONLY sets and clears it)
+const EM_SETLIMITTEXT: UINT = 0x00C5; // EDIT: the most UTF-16 units the user can type (WM_SETTEXT is not limited)
+const EM_GETLIMITTEXT: UINT = 0x00D5;
 const ES_WANTRETURN: DWORD = 0x1000; // Enter inserts a newline into the control (instead of a dialog default-button)
 const EM_SETSEL: UINT = 0x00B1; // EDIT: set the selection/caret (wParam=start, lParam=end; huge = clamp to end)
 const EM_SCROLL: UINT = 0x00B5; // EDIT: scroll vertically without moving the caret (wParam = SB_PAGEUP/SB_PAGEDOWN — the log-paging verb)
@@ -2440,11 +2443,12 @@ fn ownerDrawProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv
             // under the pointer. A press no longer activates: the click runs on release over the same cell (the gesture), or the control
             // under it takes the press and holds capture. An unconsumed wheel bubbles to the parent through `DefWindowProcW`.
             if (ownerDrawDataFrom(hwnd)) |d| {
-                if (d.window.onIslandPointer(hwnd, d, msg, wparam, lparam)) return 0;
+                const win = d.window; // `d` can be freed by the handler (its sync may close the shell this island is in)
+                if (win.onIslandPointer(hwnd, d, msg, wparam, lparam)) return 0;
                 if (msg == ptr.WM_MOUSEWHEEL or msg == ptr.WM_MOUSEHWHEEL) {
                     // The parent must not route this wheel back into the island it came from.
-                    d.window.wheel_bubbling = true;
-                    defer d.window.wheel_bubbling = false;
+                    win.wheel_bubbling = true;
+                    defer win.wheel_bubbling = false;
                     return DefWindowProcW(hwnd, msg, wparam, lparam);
                 }
             }
@@ -3818,6 +3822,7 @@ pub const Window = struct {
                         // read_only via the runtime message (no per-kind style fork in mappedClass),
                         // and an initial tail pin so a pre-populated log opens at its end.
                         if (spec.read_only) _ = SendMessageW(child, EM_SETREADONLY, 1, 0);
+                        if (spec.max_text > 0) _ = SendMessageW(child, EM_SETLIMITTEXT, spec.max_text, 0);
                         if (spec.follow_tail) {
                             _ = SendMessageW(child, EM_SETSEL, 0x0FFF_FFFF, 0x0FFF_FFFF);
                             _ = SendMessageW(child, EM_SCROLLCARET, 0, 0);
@@ -4454,6 +4459,10 @@ pub const Window = struct {
                     // Same push as `.edit` (`spec.text` is LF from the model; converted here to the EDIT's CRLF) but through the LARGE module scratch: a chat-log
                     // TextArea is thousands of bytes, and a 512-unit stack buffer makes toWide FAIL so the push would vanish. Read the scroll
                     // state BEFORE the push resets it: at-bottom iff nPos + nPage > nMax (`nMax` is inclusive); a scrollbar-less log reads pinned.
+                    // `read_only` and the limit are runtime state of the EDIT: re-apply when the model's differ (the realize-time send is not enough).
+                    const style: DWORD = @truncate(@as(usize, @bitCast(GetWindowLongPtrW(e.hwnd, GWL_STYLE))));
+                    if ((style & ES_READONLY != 0) != spec.read_only) _ = SendMessageW(e.hwnd, EM_SETREADONLY, @intFromBool(spec.read_only), 0);
+                    if (spec.max_text > 0 and @as(usize, @bitCast(SendMessageW(e.hwnd, EM_GETLIMITTEXT, 0, 0))) != spec.max_text) _ = SendMessageW(e.hwnd, EM_SETLIMITTEXT, spec.max_text, 0);
                     const push = editNeedsPush(e.hwnd, .textarea, spec.text); // the user's typing is already in the EDIT: a push resets its caret
                     var si = SCROLLINFO{ .fMask = SIF_ALL };
                     const was_at_bottom = if (spec.follow_tail and GetScrollInfo(e.hwnd, SB_VERT, &si) != 0)
@@ -5055,7 +5064,7 @@ pub const Window = struct {
     /// overwrote it.
     fn onNudChange(self: *Window, e: WidgetEntry) void {
         if (g_edit_echo.active()) return;
-        const nud: *prism.NumericUpDown = @fieldParentPtr("control", e.control);
+        const nud = prism.NumericUpDown.fromControl(e.control) orelse return;
         var wbuf: [64]u16 = undefined;
         var ubuf: [192]u8 = undefined;
         const text = readEditText(e.hwnd, &wbuf, &ubuf) orelse return;
@@ -5283,7 +5292,7 @@ pub const Window = struct {
         const e = self.widgetByBuddyHwnd(spinner) orelse return false;
         if (e.kind != .numericupdown) return false;
         const nm: *const NMUPDOWN = @ptrFromInt(@as(usize, @bitCast(lp)));
-        const nud: *prism.NumericUpDown = @fieldParentPtr("control", e.control);
+        const nud = prism.NumericUpDown.fromControl(e.control) orelse return false;
         // iDelta is positive for ↑ (increment) and negative for ↓ (decrement).
         nud.adjust(nm.iDelta); // adjust clamps to [min, max] and fires on_change + invalidates
         self.sync(); // pushes the new number into the EDIT (guarded) now, in place of the OS step this vetoes
@@ -5347,6 +5356,9 @@ pub const Window = struct {
         defer e.freeHeap();
         switch (e.role) {
             .owns_hwnd => {
+                // An island's data goes with the entry, but the window's last messages (WM_CAPTURECHANGED from its own destroy, a handler
+                // that closed it from inside its own press) must find none: clear it before the destroy.
+                if (e.od_data != null) _ = SetWindowLongPtrW(e.hwnd, GWLP_USERDATA, 0);
                 // For a `.numericupdown`, `buddy_hwnd` is the updown spinner; destroy it first so it's unlinked before the buddy EDIT
                 // goes away (avoids a stale-buddy notification on teardown).
                 if (e.buddy_hwnd) |bh| _ = DestroyWindow(bh);
@@ -9596,4 +9608,53 @@ test "reconcile: a close made from inside a pass ends its surface and loses noth
     // The close made inside the pass did not consume the layer's change (that is only for a close outside one): the next sync checks again.
     try testing.expect(layer.changedSince(&w.overlay_seen));
     try testing.expectEqual(layer.count, w.n_surfaces);
+}
+
+fn vLimitWidget(_: *const prism.Control) prism.NativeWidget {
+    return .{ .kind = .textarea, .text = "", .max_text = 8 };
+}
+fn vLimitMeasure(_: *prism.Control, _: prism.Size, _: prism.LayoutContext) prism.Size {
+    return .{ .w = 20, .h = 4 };
+}
+const v_limit_vtable = prism.Control.VTable{ .measure = vLimitMeasure, .arrange = vProbeArrange, .render = vProbeRender, .children = vProbeChildren, .widget = vLimitWidget };
+
+test "textarea EDIT: read_only follows the model after present, and the descriptor's max_text limits what the user can type (01M972P6N follow-up, b8 T2/T3)" {
+    var ta = prism.TextArea.init();
+    var w = try Window.open("verify textarea state", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&ta.control);
+    const ed = vEntryHwnd(&w, &ta.control);
+    try testing.expect(ed != null);
+    const ro = struct {
+        fn on(h: HWND) bool {
+            const st: DWORD = @truncate(@as(usize, @bitCast(GetWindowLongPtrW(h, GWL_STYLE))));
+            return st & ES_READONLY != 0;
+        }
+    }.on;
+    try testing.expect(!ro(ed));
+    ta.read_only = true; // after present: a runtime toggle (`prism_textarea_set_read_only`)
+    ta.control.needs_render = true;
+    w.sync();
+    try testing.expect(ro(ed));
+    ta.read_only = false;
+    ta.control.needs_render = true;
+    w.sync();
+    try testing.expect(!ro(ed));
+
+    // T3: a descriptor that states a limit makes the EDIT refuse typing at it.
+    var lim = prism.Control{ .vtable = &v_limit_vtable };
+    var w2 = try Window.open("verify textarea limit", 400, 300);
+    defer {
+        w2.close();
+        w2.deinit();
+    }
+    try w2.present(&lim);
+    const e2 = vEntryHwnd(&w2, &lim);
+    try testing.expect(e2 != null);
+    try testing.expectEqual(@as(isize, 8), SendMessageW(e2, EM_GETLIMITTEXT, 0, 0));
+    for ("abcdefghij") |ch| _ = SendMessageW(e2, WM_CHAR, ch, 1);
+    try testing.expectEqual(@as(i32, 8), GetWindowTextLengthW(e2)); // the ninth key was refused at the limit
 }
