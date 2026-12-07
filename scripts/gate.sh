@@ -16,12 +16,14 @@ LOGDIR=$(mktemp -d "$ROOT/.zig-cache/gate.XXXXXX" 2>/dev/null || { mkdir -p "$RO
 trap 'rm -rf "$LOGDIR"' EXIT
 fail=0
 pass=0
-# Every build that resolves wgz (the Windows cross-build takes `wgz_input`; the desktop leg takes all of wgz) runs against the
-# live ../wgz checkout when it exists, not the build.zig.zon pin (`zig build --fork`, Zig 0.17); unquoted so it vanishes when empty.
+# Every build resolves wgz (prism's root build takes the input-only `wgz_input` for its host tests on every host; the desktop leg
+# takes all of wgz), so every zig build line here runs against the live ../wgz checkout when it exists, not the build.zig.zon pin
+# (`zig build --fork`, Zig 0.17), and all legs test the same wgz; unquoted so it vanishes when empty. The package leg is the
+# exception: it builds prism as a consumer fetches it, by URL.
 FORK=
 [ -d "$ROOT/../wgz" ] && FORK="--fork=$ROOT/../wgz"
 
-"$ZIG" build test -Dtest-rerun --summary all >"$LOGDIR/host.log" 2>&1
+"$ZIG" build $FORK test -Dtest-rerun --summary all >"$LOGDIR/host.log" 2>&1
 rc=$?
 # 0.17 caches a passed test run and leaves a cached run out of the summary's count, so a partly cached run would
 # print a partial "N/N". -Dtest-rerun re-executes every test binary (recompiling nothing), so the count is the whole
@@ -51,7 +53,7 @@ else
     fail=$((fail + 1))
 fi
 
-"$ZIG" build check-wasm32 >"$LOGDIR/wasm32.log" 2>&1
+"$ZIG" build $FORK check-wasm32 >"$LOGDIR/wasm32.log" 2>&1
 rc=$?
 if [ "$rc" -eq 0 ]; then
     echo "PASS gate wasm32: library module cross-compiles for wasm32-freestanding"
@@ -62,7 +64,7 @@ else
     fail=$((fail + 1))
 fi
 
-"$ZIG" build check-web >"$LOGDIR/web.log" 2>&1
+"$ZIG" build $FORK check-web >"$LOGDIR/web.log" 2>&1
 rc=$?
 if [ "$rc" -eq 0 ]; then
     echo "PASS gate web: web_demo builds for wasm32-freestanding and wasm32-wasi (reactor); prism_web refusals hold"
@@ -73,7 +75,7 @@ else
     fail=$((fail + 1))
 fi
 
-"$ZIG" build web-test >"$LOGDIR/webtest.log" 2>&1
+"$ZIG" build $FORK web-test >"$LOGDIR/webtest.log" 2>&1
 rc=$?
 # Zero assertions must not read as green: require a TAP plan of at least one and no `not ok`.
 if [ "$rc" -eq 0 ] && grep -Eq '^1\.\.[1-9][0-9]*$' "$LOGDIR/webtest.log" && ! grep -Eq '^not ok' "$LOGDIR/webtest.log"; then
@@ -85,7 +87,7 @@ else
     fail=$((fail + 1))
 fi
 
-"$ZIG" build run-headless-examples >"$LOGDIR/examples.log" 2>&1
+"$ZIG" build $FORK run-headless-examples >"$LOGDIR/examples.log" 2>&1
 rc=$?
 if [ "$rc" -eq 0 ]; then
     echo "PASS gate examples: the headless examples (projections, a11y_reader, cell_gallery, fb_gallery, runapp_demo --mode semantic) built and ran, exit 0"
@@ -137,6 +139,11 @@ if [ -d "$ROOT/../wgz" ]; then
         done
         return 1
     }
+    # True when a failed run's log carries the shell's "no GPU surface" warning (desktop_shell_wgz.zig): the host has
+    # no presentable adapter, which is the host's gap, not a regression.
+    no_gpu() {
+        grep -q 'desktop shell: no GPU surface' "$1"
+    }
     xvfb=${WGZ_XVFB:-Xvfb}
     if [ "$(uname -s)" != Linux ]; then
         echo "SKIP gate desktop-x11: not a Linux host (zig build desktop-verify-x11 -Ddesktop=wgz not run)"
@@ -149,6 +156,11 @@ if [ -d "$ROOT/../wgz" ]; then
         vrc=$?
         if [ "$vrc" -eq 0 ] && grep -q 'desktop-verify: PASS' "$LOGDIR/desktop-x11.log"; then
             echo "PASS gate desktop-x11: the wgz shell under Xvfb (XTEST in, GetImage out): $(grep 'desktop-verify: PASS' "$LOGDIR/desktop-x11.log" | tail -n 1 | sed 's/^desktop-verify: //')"
+        elif no_gpu "$LOGDIR/desktop-x11.log"; then
+            # Only the shell's own "no GPU surface" warning (a missing libxcb / Vulkan loader / presentable adapter at runtime)
+            # is a SKIP; any other failure of this run stays a FAIL.
+            echo "SKIP gate desktop-x11: no presentable GPU surface at runtime ($(grep -m1 'no GPU surface' "$LOGDIR/desktop-x11.log" | sed 's/^.*desktop shell: //')); the shell run was not verified"
+            vrc=0
         else
             [ "$vrc" -eq 0 ] && vrc=1
         fi

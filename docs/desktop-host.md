@@ -62,17 +62,22 @@ called `runApp`.**
    `backends/desktop_wgz.zig` is compiled, and `prism_app` imports it, only then, behind the comptime gate
    `prism_win32` already has. wgz is a lazy URL dependency pinned in `build.zig.zon` (commit and hash); prism asks for it only
    under the option, and, as `input_only` (wgz publishes `wgz_input` alone and fetches no GPU package), for a
-   Windows target, where the win32 backend imports `wgz_input`. A Linux, wasm or freestanding build resolves no
-   wgz, so no existing module gains a dependency and a fetched prism has no path that leaves it. Each
-   configuration takes `wgz` and `wgz_input` from one wgz instance (two would put wgz's input.zig in two
-   modules). A consumer that uses wgz itself (its own windows, input, GPU) declares a `wgz` dependency at prism's pin and passes
+   Windows target, where the win32 backend imports `wgz_input`. Prism's own root build also fetches that input-only
+   package on every host, for its host tests (`win32_keys`, `win32_sash`, `wgz_key_map`); a consumer (prism as a
+   dependency) on a non-Windows target without the option fetches none (`scripts/package-check.sh` leg 3b), so no
+   existing module gains a dependency and a fetched prism has no path that leaves it. Each compilation takes `wgz`
+   and `wgz_input` from one wgz instance (two would put wgz's input.zig in two modules); under `-Ddesktop=wgz` the
+   root build's host tests take an input-only instance next to the full one, and no compilation mixes them. A consumer that uses wgz itself (its own windows, input, GPU) declares a `wgz` dependency at prism's pin and passes
    wgz's `depArgs` (`b.dependency("wgz", wgz_build.depArgs(b, target, optimize))`, `wgz_build = @import("wgz")`): the target,
    the mode and every wgz option, which is the arguments prism passes too (prism declares no `-Dgpu-impl` of its own; wgz's
    `options` declares it and the rest on prism's builder, and the defaults are wgz's), so both resolve one instance. Hand-built
    arguments are a second instance and fail with `file exists in modules 'wgz' and 'wgz0'` (`scripts/package-check.sh` leg 5).
    A wgz option the consumer sets on its own command line reaches prism only if the consumer forwards it to its prism dependency.
    `zig build --fork=../wgz ...` substitutes a live checkout for the pin (Zig 0.17); the gate passes
-   it to every build that resolves wgz when `../wgz` exists. `run_app.zig` reads the option on a hosted OS
+   it to every `zig build` line but the package leg when `../wgz` exists, so all legs test the same wgz. A wgz option on a
+   cold cache (`-Ddesktop=wgz -Dgpu-impl=wgpu_native` before wgz is fetched) is accepted because `build.zig` declares
+   placeholders for wgz's option names until the fetch, and fails the build if they differ from wgz's `Options`
+   (`scripts/package-check.sh` leg 6). `run_app.zig` reads the option on a hosted OS
    only, so a module rooted there with `prism` alone (Enix's) still compiles. `prism_tree_run`
    reaches the window through the same mode when `libprism_c` is built with the option.
 
