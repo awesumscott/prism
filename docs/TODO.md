@@ -17,11 +17,9 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Stem: 12d-win32-keys
 - [c] `01M970B9J` (seq 54) C ABI shape: Node.kind derived from the body, per-kind extras union, generated deinit, trampoline/frozen/signal dedup, SetterKind.u8, shared test support, generated unbind tests
   Stem: 01b-cabi-shape
-- [c] `01M970B9K` (seq 55) Win32 tidy: one constants home, userData/class-registration/lParam helpers, lossyCast, EchoGuard/Narrow/Wide homes, optional selection state, derived caps and codes
-  Stem: 12c-win32-tidy
 - [ ] `01M970B9N` (seq 56) Derive the ABI mirrors: header constants/enums/capacities, Theme/Font/RunMode tags, mods/buttons masks, C# enums, prism_web.js tables, frozen Key/pointer ordinals
   Stem: 17a-derive-abi
-- [ ] `01M970B9P` (seq 57) Derive control-level duplicates: shared semantic-item caps, RemotePane MAX_NODES, ConsoleConfig, one Orientation, ColorPicker palette table, picker widths from their strings
+- [c] `01M970B9P` (seq 57) Derive control-level duplicates: shared semantic-item caps, RemotePane MAX_NODES, ConsoleConfig, one Orientation, ColorPicker palette table, picker widths from their strings
   Stem: 17c-derive-controls
 - [ ] `01M970B9Q` (seq 58) Dedup no-op vtable pieces: one semantic stub vtable, noopMeasure/noopRender, leaf arrange/children through core.noop*
   Stem: 18a-stub-vtables
