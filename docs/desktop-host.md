@@ -104,7 +104,7 @@ called `runApp`.**
    the core turns the shell's text input on with the caret rect, converted from surface pixels, and does not
    translate printable keys, so text enters once, as committed scalars through `PixelSession.text` (hoisted
    from `WebApp.text`). `translate` and the web page's `translateKey` share one case table, `src/backends/key_cases.json`
-   (a host test runs it through `translate`, the web harness through `translateKey`), so the two cannot drift apart. Composition stays in the platform's own window. An Escape nothing claims does nothing:
+   (a host test runs it through `translate`, the web harness through `translateKey`), so the two cannot drift apart. The shell asks wgz for preedit (`ChildOptions.preedit`) and forwards each composition as `ShellEvent.preedit`; the focused text control draws it at the caret (rendering-projections.md) and the candidate window is placed at the preedit cursor. A focus move during a composition is committed into the old field by the session, which the shell answers with `ChildWindow.cancelComposition()` (`PixelSession.takeCompositionCancel`), and the core turns text input off and on again at the new caret so the platform ends what it holds. An Escape nothing claims does nothing:
    a window is closed by its close request, which sets the quit flag. `Options.quit_keys` is the terminal's.
 
 7. **Scale.** The session works in device pixels. wgz's `Metrics` carries the client size in physical pixels
@@ -159,7 +159,7 @@ the close request, a flag on `HostWindow` and `InputEvent.close_request` in orde
 left to the host so the loop stops before the surface dies; a blocking `HostWindow.wait` with `wake`; and
 `Metrics.refresh_ns`, `lines_per_notch` and `chars_per_notch` (`QueryDisplayConfig`, the wheel settings), which pace
 the loop and scale the wheel. Linux X11 followed (wgz X1 to X5, 99bf246: window, Vulkan surface, XInput 2.2 pointer, keys, focus and keymap text; item 13).
-What is still missing: *an IME on X11* (wgz X6, so no `preedit`), *the display's refresh rate on Linux* (01M8YVCS4, so 60 Hz
+What is still missing: *the display's refresh rate on Linux* (01M8YVCS4, so 60 Hz
 and three lines), *Wayland* (W1 to W4) and *a macOS window with a CAMetalLayer surface* (not filed), each unlocking its
 platform or setting here with no prism change beyond the build's target check.
 
@@ -167,7 +167,7 @@ platform or setting here with no prism change beyond the build's target check.
     comptime (`supported` is Windows or Linux that is not Android; `has_desktop_window`, `runApp` and the C ABI follow from the
     build option as before, and `run_app.zig`'s `NoWindowSystem` is what any other target answers). The loop, the tick, the present
     and the handoff are shared; the differences are the window's creation (`HostWindow.create(alloc, utf8_title, w, h, true, .auto)`,
-    `ChildWindow.create(alloc, .{ .host = host }, ...)`), the ids `Options.on_open` sees (`Window.host_window` and `child_window`
+    `ChildWindow.create(alloc, .{ .host = host }, ...)`), the ids `Options.on_open` sees (`Window.host_window` and `child_window`, and `child`, wgz's `ChildWindow`, for a test that drives its IME
     are `HWND`s or X window ids), and a damage hook (an X server with no compositor throws a covered window's contents away and
     sends `Expose`; the hook is `FrameLoop.invalidate`, and the texture is whole, so one more frame restores it).
     - *No display.* `DISPLAY` unset, empty or malformed, a server that cannot be reached, or one that refuses the connection
@@ -185,8 +185,9 @@ platform or setting here with no prism change beyond the build's target check.
       is the superset the C ABI switches over exhaustively (`cabi.runStatusOf`).
     - *Text.* `KeyEvent.char` and `text` come from the server's keymap and the locale's Compose file (wgz X5, 99bf246), so
       dead keys and Compose sequences commit once as `text` while a text control is focused; `ChildWindow.setTextInput`
-      takes the caret rect and ignores it. There is no IME yet (wgz X6): `preedit` stays absent, so composition has no home on
-      Linux and CJK input through an input method does not work until it lands.
+      takes the caret rect and ignores it. The IME is wgz X6 (ibus and fcitx5 over D-Bus): the shell asks for `preedit`, so the
+      composition is drawn in the field and the daemon draws only the candidates. Not tested against a real daemon, only
+      wgz's fake (below), so a person with ibus or fcitx5 still has to look.
     - *Refresh and wheel.* wgz has no RANDR client (01M8YVCS4), so `Metrics.refresh_ns` is 0 and the shell keeps its 16.67 ms
       default; the wheel settings are 3 lines and 3 characters a notch, as on the web.
     - *Minimized.* An iconified X window keeps its size and wgz.linux reports no unmap, so item 4's zero-size path never runs
@@ -270,7 +271,7 @@ platform or setting here with no prism change beyond the build's target check.
   frame (the capture differs in 934 of 86400 pixels), and the session on the window thread (82 of 82 callbacks foreign). The
   C ABI's no-`DISPLAY` answer (`PRISM_ERR_UNSUPPORTED`) is `cabi_test.zig`'s, run under `-Ddesktop=wgz` with `DISPLAY` emptied. Not
   covered: a missing `libxcb.so.1` (the `CreateFailed` mapping is the same code as the no-driver case, but nothing removes the
-  library), the IME, a window manager, a second monitor, the hands-on list.
+  library), a real IME (desktop-verify drives wgz's fakes: `wgz.linux.testing.ime` on Linux, `wgz.win32.testing.FakeIme` on Windows: a composition reaches the focused TextInput as its preedit with its text untouched and the capture equal to `pixels()`, a commit replaces it, a focus move to another field commits the composition into the first and the IME is told to discard it), a window manager, a second monitor, the hands-on list.
 - *The default build.* With `-Ddesktop` unset the module graph is unchanged, `.window` prints the summary, and
   the build succeeds with no wgz checkout beside it (host tests in `run_app.zig`: a named sink never opens a window,
   a null one is the summary, or `error.NoWindowSystem` where the option is set on a target wgz has no window for;
@@ -292,7 +293,7 @@ platform or setting here with no prism change beyond the build's target check.
   **Run 2026-12-06 on the same machine, on the port (`-Dgpu-impl=port`, now the default): `win32-drive: 17 passed, 0 failed, 0 skipped`** (the color, animation, typed-row, Pause and close checks above all PASS). `zig build desktop-verify -Ddesktop=wgz` on the port FAILS at step `stress` on this machine (steps settle..click ok; "0 stale against a whole repaint, 41 captures differed from pixels() (0 persistent)", worst 1387 px at (528,214), the same on two runs); the same command with `-Dgpu-impl=wgpu_native` PASSes ("100 changes: 0 stale, 0 captures differed"). Open as a wgz item: the port's Windows present can be captured stale by `PrintWindow` for a frame.
 - *`web_demo --mode window` on Linux X11, under Xvfb.* **Run 2026-12-04 (WSL2, Xvfb 1024x768x24 with no window manager, lavapipe, wgz's then-default wgpu_native; no `-Dgpu-impl`).** `prism-web_demo --mode window`, built with `-Ddesktop=wgz`, opened a 480x192 window (60x24 cells at scale 1) named "prism" at the root's origin; a root capture (`xwd`) showed 14723 distinct colours in it, and a second capture a second later differed in 14720 pixels (the plasma picture runs); a `WM_DELETE_WINDOW` client message to it ended the process with exit code 0. By hand, not a script: there is no Linux counterpart of `desktop-drive.sh`'s clicks, typed characters and captures, which `desktop-verify-x11` covers on its own tree. No sabotage was run for this by-hand check.
 - *Hands-on, each recorded seen or not seen.* **Recorded 2026-12-04/05 by a person, `web_demo --mode window`:** Windows 11 at 225%, Intel Arc: seen, held keys across alt-tab return to none; a Slider dragged outside the window keeps following; a wheel notch is 3 rows; a drag-resize keeps animating. Not seen: a touchpad scroll (not tried), a second monitor and a CJK IME (neither present). The check found a half-drawn status digit, a `web_demo` bug (a bound slice rewritten in place, e6ae826), fixed and confirmed by the same person. Linux X11 under WSLg (Weston's window manager): seen, decorations, the close button, Alt+F4, a drag-resize that keeps animating, a Slider outside the window, 3 rows a notch; the window is small, because WSLg publishes no `Xft.dpi` (scale 1 on a 225% screen). Not seen: keys and a dead or compose key (WSLg's X server stopped answering mid-check: a new `xclock` was disconnected at once; to redo after a `wsl --shutdown`). Still for a person (01M8QSBEB): A CJK IME: the candidate window sits at the caret, only the
-  commit inserts, and whether the preedit string is visible anywhere. A second monitor at another scale. Held
+  commit inserts, and the preedit is underlined in the field at the caret and the candidate window sits under it. A second monitor at another scale. Held
   keys across alt-tab return to none. A Slider dragged outside the window keeps following. A touchpad scroll
   is smooth and a wheel notch is the system's lines per notch. A drag-resize keeps animating. On Linux X11, which wgz has now: the same list on a real desktop with a window manager (decorations, the close button, Alt+F4, a second monitor,
   a drag-resize, `Xft.dpi` at another scale), and a compose or dead key typed into a TextInput. On macOS and Wayland, when wgz has

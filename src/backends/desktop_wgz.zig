@@ -57,6 +57,11 @@ pub fn keyEvent(ev: input.KeyEvent) ?ShellEvent {
     return .{ .key = .{ .key = k, .action = action, .mods = mods(ev.mods), .char = ev.char } };
 }
 
+/// The IME composition as a shell event: the text borrows from `p`, so it is valid while `p` is. A null cursor stays null.
+pub fn preedit(p: *const input.Preedit) ShellEvent {
+    return .{ .preedit = .{ .text = p.text(), .cursor = if (p.cursor) |c| .{ .start = c.start, .end = c.end } else null } };
+}
+
 // ── pointer ───────────────────────────────────────────────────────────────────────────────────────
 
 /// The first-contact filter ("desktop-host.md" item 8): only the primary pointer reaches the session, as in the
@@ -185,6 +190,16 @@ test "key: every prism key has a wgz key of its name, and every wgz key maps to 
     try testing.expectEqual(@as(?prism.Key, null), key(.pause));
     try testing.expectEqual(@as(?prism.Key, .context_menu), key(.context_menu));
     try testing.expect(@backingInt(input.Key.digit0) != @backingInt(prism.Key.digit0));
+}
+
+test "preedit maps text and cursor; a null cursor stays null" {
+    const p = input.Preedit.fromUtf8("\xE3\x81\xAB\xE3\x81\xBB", .{ .start = 3, .end = 6 });
+    const ev = preedit(&p).preedit;
+    try std.testing.expectEqualStrings("\xE3\x81\xAB\xE3\x81\xBB", ev.text);
+    try std.testing.expectEqual(prism.PreeditCursor{ .start = 3, .end = 6 }, ev.cursor.?);
+    const q = input.Preedit.fromUtf8("a", null);
+    try std.testing.expectEqual(@as(?prism.PreeditCursor, null), preedit(&q).preedit.cursor);
+    try std.testing.expectEqual(@as(usize, 0), preedit(&input.Preedit{}).preedit.text.len);
 }
 
 test "mods: super is meta, caps is dropped" {

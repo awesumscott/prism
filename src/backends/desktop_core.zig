@@ -23,6 +23,8 @@ pub const ShellEvent = union(enum) {
     key: struct { key: Key, action: KeyAction, mods: Mods = .{}, char: u21 = 0 },
     /// Committed text (UTF-8, valid for the call): the platform's IME or layout result.
     text: []const u8,
+    /// The IME composition in progress (UTF-8, valid for the call); empty text clears it.
+    preedit: struct { text: []const u8, cursor: ?prism.PreeditCursor = null },
     /// `button` names the button a `down` or `up` is for (primary when null). A shell that can only report a
     /// button change as a `move` names the button there, and the core makes that button's edge of it from
     /// whether `buttons` (the mask held after the event) holds it.
@@ -47,7 +49,7 @@ pub const Shell = struct {
     /// last present left it.
     presentFn: *const fn (ctx: ?*anyopaque, pixels: []const u32, w: u16, h: u16, rect: PixelRect) void,
     /// Turn the platform's text input (and its IME) on with the candidate window at `caret`, or off (null).
-    /// Called only when the answer changes.
+    /// Called only when the answer changes. A null between two rects ends any composition the platform holds.
     setTextInputFn: *const fn (ctx: ?*anyopaque, caret: ?PixelRect) void,
 };
 
@@ -233,6 +235,10 @@ pub const DesktopApp = struct {
     mods: Mods = .{},
     /// What the shell was last told about text input.
     caret: ?PixelRect = null,
+    /// The control that was focused at the last text-input sync, compared by address only.
+    text_target: ?*prism.Control = null,
+    /// The host's IME has a composition in progress that a control is drawing.
+    composing: bool = false,
 
     pub fn init(alloc: std.mem.Allocator, root: *prism.Control, shell: Shell, cfg: Config) !*DesktopApp {
         const self = try alloc.create(DesktopApp);
@@ -269,6 +275,7 @@ pub const DesktopApp = struct {
             },
             .key => |k| self.keyEvent(k.key, k.action, k.mods, k.char),
             .text => |s| _ = self.session.text(s),
+            .preedit => |p| self.composing = self.session.preedit(p.text, p.cursor) and p.text.len > 0,
             .pointer => |p| self.pointerEvent(p.kind, p.x, p.y, p.button, p.buttons),
             .wheel => |w| _ = self.session.wheelReported(w.x, w.y, w.dx, w.dy, w.unit, self.mods),
             .focus => |f| self.session.hostFocus(f),
@@ -332,9 +339,19 @@ pub const DesktopApp = struct {
         self.shell.presentFn(self.shell.ctx, self.session.pixels(), self.w, self.h, rect);
     }
 
-    /// Tell the shell where the caret is while a text control is focused, and that there is none otherwise.
+    /// Tell the shell where the caret is while a text control is focused, and that there is none otherwise. A focus
+    /// move during a composition turns text input off first, so the platform ends the composition it holds, then on
+    /// at the new caret.
     fn syncTextInput(self: *DesktopApp) void {
         const now = self.session.textAnchor();
+        const target = if (self.session.cfg.ring) |r| r.focused() else null;
+        const moved = self.composing and target != self.text_target;
+        self.text_target = target;
+        if (moved) {
+            self.composing = false;
+            self.caret = null;
+            self.shell.setTextInputFn(self.shell.ctx, null);
+        }
         if (std.meta.eql(now, self.caret)) return;
         self.caret = now;
         self.shell.setTextInputFn(self.shell.ctx, now);
@@ -607,6 +624,66 @@ test "setTextInput: the caret rect while a text control is focused, null after, 
     _ = fx.app.frame(Fixture.at(3));
     try testing.expectEqual(@as(usize, 2), fx.rec.n_input);
     try testing.expectEqual(@as(?PixelRect, null), fx.rec.inputs[1]);
+}
+
+test "preedit event reaches the focused TextInput and a commit replaces it" {
+    var fx: Fixture = undefined;
+    try fx.setup(.{});
+    defer fx.deinit();
+    _ = fx.ring.focus(&fx.ti.control);
+    _ = fx.app.frame(Fixture.at(0));
+    try fx.app.event(.{ .preedit = .{ .text = "\xE3\x81\xAB" } });
+    try testing.expectEqualStrings("\xE3\x81\xAB", fx.ti.preedit.slice());
+    try testing.expectEqualStrings("", fx.ti.slice());
+    try testing.expect(fx.app.composing);
+    try fx.app.event(.{ .preedit = .{ .text = "" } });
+    try fx.app.event(.{ .text = "\xE6\x97\xA5" });
+    try testing.expect(!fx.ti.preedit.active());
+    try testing.expectEqualStrings("\xE6\x97\xA5", fx.ti.slice());
+    try testing.expect(!fx.app.composing);
+}
+
+test "a focus move during a composition turns text input off, then on at the new caret" {
+    var a = prism.TextInput.init();
+    var b = prism.TextInput.init();
+    var items = [_]*prism.Control{ &a.control, &b.control };
+    var ring = prism.FocusRing.init(&items);
+    var kids = items;
+    var stack = prism.StackPanel.init(&kids);
+    var rec: Rec = .{};
+    const app = try DesktopApp.init(testing.allocator, &stack.control, rec.shell(), .{ .session = .{ .ring = &ring } });
+    defer app.deinit();
+    try app.event(.{ .resize = .{ .w = 160, .h = 120, .scale_milli = 1000 } });
+    _ = ring.focus(&a.control);
+    _ = app.frame(Fixture.at(0));
+    try testing.expectEqual(@as(usize, 1), rec.n_input);
+    try app.event(.{ .preedit = .{ .text = "\xE3\x81\xAB" } });
+    _ = ring.focus(&b.control);
+    _ = app.frame(Fixture.at(1));
+    try testing.expectEqual(@as(usize, 3), rec.n_input);
+    try testing.expectEqual(@as(?PixelRect, null), rec.inputs[1]);
+    try testing.expectEqual(app.session.textAnchor().?, rec.inputs[2].?);
+    try testing.expect(!app.composing);
+    // Without a composition a focus move is one call, as before.
+    _ = ring.focus(&a.control);
+    _ = app.frame(Fixture.at(2));
+    try testing.expectEqual(@as(usize, 4), rec.n_input);
+    try testing.expect(rec.inputs[3] != null);
+}
+
+test "preedit with no text control focused changes nothing and does not set composing" {
+    var fx: Fixture = undefined;
+    try fx.setup(.{});
+    defer fx.deinit();
+    _ = fx.ring.focus(&fx.btn.control);
+    _ = fx.app.frame(Fixture.at(0));
+    try fx.app.event(.{ .preedit = .{ .text = "\xE3\x81\xAB" } });
+    try testing.expect(!fx.app.composing);
+    _ = fx.ring.focus(&fx.ti.control);
+    _ = fx.app.frame(Fixture.at(1));
+    try testing.expect(!fx.ti.preedit.active());
+    try testing.expectEqual(@as(usize, 1), fx.rec.n_input); // the rect only: no off-then-on
+    try testing.expect(fx.rec.inputs[0] != null);
 }
 
 test "resize: a scale of 2000 doubles the cell size" {

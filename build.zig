@@ -677,6 +677,7 @@ pub fn build(b: *std.Build) !void {
                     .{ .name = "prism", .module = win32_verify_prism },
                     .{ .name = "prism_desktop", .module = v_core },
                     .{ .name = "desktop_shell", .module = v_shell },
+                    .{ .name = "wgz", .module = v_wgz }, // the fake IME, `wgz.win32.testing.FakeIme`
                 },
             });
             v_test.linkSystemLibrary("user32", .{});
