@@ -323,13 +323,6 @@ pub const OwnedAtlas = struct {
     }
 };
 
-fn clampI8(v: i32) i8 {
-    return @intCast(std.math.clamp(v, -128, 127));
-}
-fn clampU8(v: i32) u8 {
-    return @intCast(std.math.clamp(v, 0, 255));
-}
-
 /// The maximum width of a single atlas row used by `fromTtf`. Glyphs that would push a row past
 /// this wrap to a new row. 4096 px fits ASCII + Latin-Extended at any reasonable size without
 /// splitting (≈ 320 glyphs × ≤12 px wide = ~3840 px). Callers that need a narrower atlas (e.g.
@@ -378,7 +371,7 @@ pub fn fromTtf(
     var cur_row_y: u32 = 0; // top of the current row in the sheet
     var cur_row_h: u32 = 0; // tallest glyph placed in the current row so far
     var sheet_max_w: u32 = 0; // max row width seen (becomes sheet_w)
-    var space_advance: u8 = clampU8(@intFromFloat(@round(px_size / 4.0)));
+    var space_advance: u8 = std.math.lossyCast(u8, @round(px_size / 4.0));
 
     for (cps) |cp| {
         const gid = font.glyphIndex(cp);
@@ -459,10 +452,10 @@ pub fn fromTtf(
             .codepoint = s.cp,
             .u_start = s.u_start,
             .v_start = s.v_start,
-            .width = clampU8(@intCast(s.gb.w)),
-            .height = clampU8(@intCast(s.gb.h)),
-            .bearing_x = clampI8(s.gb.left),
-            .bearing_y = clampU8(-s.gb.top),
+            .width = std.math.lossyCast(u8, s.gb.w),
+            .height = std.math.lossyCast(u8, s.gb.h),
+            .bearing_x = std.math.lossyCast(i8, s.gb.left),
+            .bearing_y = std.math.lossyCast(u8, @as(i32, 0) -| s.gb.top),
             // Canonical advance (the TTF-convergence source of truth) — see `TtfFont.advancePx`.
             .advance = font.advancePx(s.cp, px_size),
         };
@@ -477,16 +470,16 @@ pub fn fromTtf(
         .codepoint = 0xFFFD, // the TOFU/replacement codepoint, conventionally the .notdef box
         .u_start = fb_u_start,
         .v_start = fb_v_start,
-        .width = clampU8(@intCast(fb_gb.w)),
-        .height = clampU8(@intCast(fb_gb.h)),
-        .bearing_x = clampI8(fb_gb.left),
-        .bearing_y = clampU8(-fb_gb.top),
+        .width = std.math.lossyCast(u8, fb_gb.w),
+        .height = std.math.lossyCast(u8, fb_gb.h),
+        .bearing_x = std.math.lossyCast(i8, fb_gb.left),
+        .bearing_y = std.math.lossyCast(u8, @as(i32, 0) -| fb_gb.top),
         // Fallback is the font's `.notdef` (gid 0); its advance comes from the same canonical source.
         .advance = font.advanceGidPx(0, px_size),
     };
 
     const per_row_h: u32 = if (cur_row_h > 0) cur_row_h else (if (fb_gb.h > 0) fb_gb.h else 0);
-    const line_h: u8 = clampU8(@max(@as(i32, @intFromFloat(@ceil(px_size))), @as(i32, @intCast(per_row_h))));
+    const line_h: u8 = @max(std.math.lossyCast(u8, @ceil(px_size)), std.math.lossyCast(u8, per_row_h));
 
     // ── Bake the kern-pair table from the font's `kern` table over every ordered pair of atlased
     // codepoints. `entries` is sorted ascending by codepoint, so iterating it left-then-right emits
@@ -495,7 +488,7 @@ pub fn fromTtf(
     // empty table (byte-identical un-kerned measure/draw). Skipped entirely when the font has no kern.
     var kerns: std.ArrayList(KernPair) = .empty;
     errdefer kerns.deinit(alloc);
-    if (font.kern_off != 0) {
+    if (font.kern_table != null) {
         const scale = font.scaleFor(px_size);
         // Precompute each atlased codepoint's glyph index once (avoids a cmap lookup per inner pair).
         const gids = try alloc.alloc(u16, entries.len);
@@ -505,9 +498,9 @@ pub fn fromTtf(
             for (entries, 0..) |re, ri| {
                 const kfu = font.kern(gids[li], gids[ri]);
                 if (kfu == 0) continue;
-                const kpx = @as(i32, @intFromFloat(@round(@as(f32, @floatFromInt(kfu)) * scale)));
+                const kpx = std.math.lossyCast(i8, @round(@as(f32, @floatFromInt(kfu)) * scale));
                 if (kpx == 0) continue;
-                try kerns.append(alloc, .{ .left = le.codepoint, .right = re.codepoint, .adjust = clampI8(kpx) });
+                try kerns.append(alloc, .{ .left = le.codepoint, .right = re.codepoint, .adjust = kpx });
             }
         }
     }
@@ -985,56 +978,7 @@ test "blendRgba: colour channels blend independently" {
 // glyphs ('A','B','X') each a filled square, mapped via a cmap format-4 table. This exercises the full
 // rasterization path AND the sort/binary-search invariants over real generated entries.
 
-const SynBuf = struct {
-    list: std.ArrayList(u8),
-    a: std.mem.Allocator,
-    fn init(a: std.mem.Allocator) SynBuf {
-        return .{ .list = .empty, .a = a };
-    }
-    fn u8v(self: *SynBuf, v: u8) !void {
-        try self.list.append(self.a, v);
-    }
-    fn u16v(self: *SynBuf, v: u16) !void {
-        try self.list.append(self.a, @intCast(v >> 8));
-        try self.list.append(self.a, @intCast(v & 0xFF));
-    }
-    fn i16v(self: *SynBuf, v: i16) !void {
-        try self.u16v(@bitCast(v));
-    }
-    fn u32v(self: *SynBuf, v: u32) !void {
-        try self.u16v(@intCast(v >> 16));
-        try self.u16v(@intCast(v & 0xFFFF));
-    }
-    fn tag(self: *SynBuf, s: []const u8) !void {
-        try self.list.appendSlice(self.a, s);
-    }
-    fn padTo(self: *SynBuf, n: usize) !void {
-        while (self.list.items.len < n) try self.u8v(0);
-    }
-};
-
-// One simple-glyph record: a filled square from (100,0)..(900,800) in font units.
-fn synSquareGlyph(g: *SynBuf) !void {
-    try g.i16v(1); // numberOfContours
-    try g.i16v(100); // xMin
-    try g.i16v(0); // yMin
-    try g.i16v(900); // xMax
-    try g.i16v(800); // yMax
-    try g.u16v(3); // endPtsOfContours[0] = 3 (4 points)
-    try g.u16v(0); // instructionLength
-    try g.u8v(0x01); // 4 on-curve points, long deltas
-    try g.u8v(0x01);
-    try g.u8v(0x01);
-    try g.u8v(0x01);
-    try g.i16v(100); // x deltas → 100,900,900,100
-    try g.i16v(800);
-    try g.i16v(0);
-    try g.i16v(-800);
-    try g.i16v(0); // y deltas → 0,0,800,800
-    try g.i16v(0);
-    try g.i16v(800);
-    try g.i16v(0);
-}
+const synth = @import("ttf_synth.zig");
 
 // Build a 4-glyph synthetic TTF (units_per_em=1000): gid0=.notdef square, gid1..3 = squares for
 // 'A'(0x41), 'B'(0x42), 'X'(0x58). cmap format 4, one segment per char (delta-mapped).
@@ -1042,159 +986,19 @@ fn synthAtlasTtf(out_alloc: std.mem.Allocator) ![]u8 {
     var arena = std.heap.ArenaAllocator.init(out_alloc);
     defer arena.deinit();
     const a = arena.allocator();
-
-    var head = SynBuf.init(a);
-    try head.u32v(0x00010000);
-    try head.u32v(0x00010000);
-    try head.u32v(0);
-    try head.u32v(0x5F0F3CF5);
-    try head.u16v(0);
-    try head.u16v(1000); // unitsPerEm
-    try head.u32v(0);
-    try head.u32v(0);
-    try head.u32v(0);
-    try head.u32v(0);
-    try head.i16v(0);
-    try head.i16v(0);
-    try head.i16v(1000);
-    try head.i16v(1000);
-    try head.u16v(0);
-    try head.u16v(8);
-    try head.i16v(2);
-    try head.i16v(0); // indexToLocFormat: short
-    try head.i16v(0);
-    try head.padTo(54);
-
-    var maxp = SynBuf.init(a);
-    try maxp.u32v(0x00010000);
-    try maxp.u16v(4); // numGlyphs
-
-    var hhea = SynBuf.init(a);
-    try hhea.u32v(0x00010000);
-    try hhea.i16v(800);
-    try hhea.i16v(-200);
-    try hhea.i16v(0);
-    try hhea.u16v(1000);
-    try hhea.i16v(0);
-    try hhea.i16v(0);
-    try hhea.i16v(1000);
-    try hhea.i16v(1);
-    try hhea.i16v(0);
-    try hhea.i16v(0);
-    try hhea.i16v(0);
-    try hhea.i16v(0);
-    try hhea.i16v(0);
-    try hhea.i16v(0);
-    try hhea.i16v(0);
-    try hhea.u16v(4); // numberOfHMetrics
-    try hhea.padTo(36);
-
-    var hmtx = SynBuf.init(a);
-    // 4 longHorMetric entries (advance, lsb).
-    try hmtx.u16v(1000);
-    try hmtx.i16v(100); // gid0 .notdef
-    try hmtx.u16v(1000);
-    try hmtx.i16v(100); // gid1 'A'
-    try hmtx.u16v(1000);
-    try hmtx.i16v(100); // gid2 'B'
-    try hmtx.u16v(1000);
-    try hmtx.i16v(100); // gid3 'X'
-
-    // glyf: 4 square records back-to-back; loca records their offsets.
-    var glyf = SynBuf.init(a);
-    var offsets: [5]usize = undefined;
-    offsets[0] = 0;
-    try synSquareGlyph(&glyf);
-    offsets[1] = glyf.list.items.len;
-    try synSquareGlyph(&glyf);
-    offsets[2] = glyf.list.items.len;
-    try synSquareGlyph(&glyf);
-    offsets[3] = glyf.list.items.len;
-    try synSquareGlyph(&glyf);
-    offsets[4] = glyf.list.items.len;
-
-    var loca = SynBuf.init(a);
-    for (offsets) |o| try loca.u16v(@intCast(o / 2)); // short loca = offset/2
-
-    // cmap format 4: three single-char segments (sorted by endCode) + the 0xFFFF terminator.
-    var cmap = SynBuf.init(a);
-    try cmap.u16v(0); // version
-    try cmap.u16v(1); // numTables
-    try cmap.u16v(3); // platformID
-    try cmap.u16v(1); // encodingID
-    try cmap.u32v(12); // subtable offset
-    const seg_count = 4; // 'A','B','X', terminator
-    const sub_start = cmap.list.items.len;
-    try cmap.u16v(4); // format
-    try cmap.u16v(0); // length (patched)
-    try cmap.u16v(0); // language
-    try cmap.u16v(seg_count * 2); // segCountX2
-    try cmap.u16v(0); // searchRange (unused by parser)
-    try cmap.u16v(0); // entrySelector
-    try cmap.u16v(0); // rangeShift
-    // endCode[]
-    try cmap.u16v(0x41); // 'A'
-    try cmap.u16v(0x42); // 'B'
-    try cmap.u16v(0x58); // 'X'
-    try cmap.u16v(0xFFFF); // terminator
-    try cmap.u16v(0); // reservedPad
-    // startCode[]
-    try cmap.u16v(0x41);
-    try cmap.u16v(0x42);
-    try cmap.u16v(0x58);
-    try cmap.u16v(0xFFFF);
-    // idDelta[]: gid = cp + delta. 'A'(0x41)→1: delta=1-0x41. 'B'(0x42)→2: delta=2-0x42.
-    //            'X'(0x58)→3: delta=3-0x58.
-    try cmap.i16v(@as(i16, 1) - 0x41);
-    try cmap.i16v(@as(i16, 2) - 0x42);
-    try cmap.i16v(@as(i16, 3) - 0x58);
-    try cmap.u16v(1); // terminator delta
-    // idRangeOffset[] all 0 → use delta directly
-    try cmap.u16v(0);
-    try cmap.u16v(0);
-    try cmap.u16v(0);
-    try cmap.u16v(0);
-    const sub_len = cmap.list.items.len - sub_start;
-    cmap.list.items[sub_start + 2] = @intCast(sub_len >> 8);
-    cmap.list.items[sub_start + 3] = @intCast(sub_len & 0xFF);
-
-    const Table = struct { tag: []const u8, body: []const u8 };
-    const tables = [_]Table{
-        .{ .tag = "cmap", .body = cmap.list.items },
-        .{ .tag = "glyf", .body = glyf.list.items },
-        .{ .tag = "head", .body = head.list.items },
-        .{ .tag = "hhea", .body = hhea.list.items },
-        .{ .tag = "hmtx", .body = hmtx.list.items },
-        .{ .tag = "loca", .body = loca.list.items },
-        .{ .tag = "maxp", .body = maxp.list.items },
-    };
-    const num = tables.len;
-    var out = SynBuf.init(a);
-    try out.u32v(0x00010000);
-    try out.u16v(num);
-    try out.u16v(0);
-    try out.u16v(0);
-    try out.u16v(0);
-    const body_off = 12 + num * 16;
-    var offs: [num]usize = undefined;
-    {
-        var acc = body_off;
-        for (tables, 0..) |t, k| {
-            offs[k] = acc;
-            acc += (t.body.len + 3) & ~@as(usize, 3);
-        }
-    }
-    for (tables, 0..) |t, k| {
-        try out.tag(t.tag);
-        try out.u32v(0);
-        try out.u32v(@intCast(offs[k]));
-        try out.u32v(@intCast(t.body.len));
-    }
-    for (tables, 0..) |t, k| {
-        try out.padTo(offs[k]);
-        try out.list.appendSlice(a, t.body);
-    }
-    return out_alloc.dupe(u8, out.list.items);
+    var sq = synth.Buf.init(a);
+    try synth.squareGlyph(&sq);
+    const cmap = try synth.cmap4(a, &.{
+        .{ .start = 0x41, .end = 0x41, .delta = 1 - 0x41 },
+        .{ .start = 0x42, .end = 0x42, .delta = 2 - 0x42 },
+        .{ .start = 0x58, .end = 0x58, .delta = 3 - 0x58 },
+    });
+    const m: synth.HMetric = .{ .advance = 1000, .lsb = 100 };
+    const blob = try synth.fontFromGlyphs(a, &.{ sq.bytes(), sq.bytes(), sq.bytes(), sq.bytes() }, .{
+        .cmap = cmap,
+        .metrics = &.{ m, m, m, m },
+    });
+    return out_alloc.dupe(u8, blob);
 }
 
 test "fromTtf: rasterizes a known glyph to non-empty coverage, entries sorted, fallback on miss" {
@@ -1283,7 +1087,7 @@ test "TTF convergence: atlas advances agree with the ttf raster + metric paths (
         const gid = font.glyphIndex(cp);
         var gb = try font.rasterizeGlyph(alloc, gid, px);
         defer gb.deinit(alloc);
-        const raster_adv = clampU8(@intFromFloat(@round(gb.advance)));
+        const raster_adv = std.math.lossyCast(u8, @round(gb.advance));
         const atlas_adv = atlas.lookup(cp).advance;
         try testing.expectEqual(font.advancePx(cp, px), atlas_adv); // measure == canonical metric
         try testing.expectEqual(raster_adv, atlas_adv); //              measure == raster source

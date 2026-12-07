@@ -113,7 +113,7 @@ pub const presentVgaText = render.presentVgaText; // VGA text-mode present (Enix
 pub const enix_term = @import("backends/enix_term.zig"); // Enix in-place diff-present TUI driver (I/O-injected, platform-free) + arrow decoder
 pub const framebuffer = render.framebuffer; // cell → pixel framebuffer present (prism.framebuffer.present)
 pub const pixel_surface = render.pixel_surface; // pixel-native surface + CellAdapter + FontMetrics hook
-pub const ttf = render.ttf; // TrueType runtime rasterizer (prism.ttf.TtfFont / .rasterizeGlyph / .cellFont)
+pub const ttf = render.ttf; // TrueType runtime rasterizer (prism.ttf.TtfFont / .rasterizeGlyph)
 pub const glyph_atlas = render.glyph_atlas; // per-codepoint glyph atlas: GlyphAtlas / fromTtf / drawTextPixelAtlas
 pub const font = render.font; // embedded default proportional font (Lato, OFL 1.1) + AtlasCache (prism.font.defaultAtlas)
 // The overlay/z-layer primitive: float a control subtree ABOVE the main tree, hit-tested first (popups, tooltips).
