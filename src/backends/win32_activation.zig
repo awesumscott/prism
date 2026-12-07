@@ -114,7 +114,7 @@ test "activationCaps: a bare Control that REPORTS .button gets empty caps, not a
     // kind read `invoke_caps` out of whatever bytes lay around the Control. `fromControl` checks the vtable, so the answer is `.{}`.
     const Fake = struct {
         fn widget(_: *const Control) prism.NativeWidget {
-            return .{ .kind = .button };
+            return .{ .payload = .button };
         }
         fn measure(_: *Control, _: prism.Size, _: prism.LayoutContext) prism.Size {
             return .{};
@@ -124,7 +124,7 @@ test "activationCaps: a bare Control that REPORTS .button gets empty caps, not a
         fn children(_: *const Control) []const *Control {
             return &.{};
         }
-        const vt = Control.VTable{ .measure = measure, .arrange = arrange, .render = render, .children = children, .widget = widget };
+        const vt = Control.VTable{ .measure = measure, .arrange = arrange, .render = render, .children = children, .native = .{ .widget = widget } };
     };
     var c = Control{ .vtable = &Fake.vt };
     try testing.expect(!activationCaps(&c).has(ADMIN));

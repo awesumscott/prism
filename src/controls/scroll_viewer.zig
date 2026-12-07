@@ -137,7 +137,7 @@ pub const ScrollViewer = struct {
         .paints_subtree = true,
         // NATIVE widget mapping (rendering Projection 3, win32 P3 01KXK2Q6) — see the file-header doc
         // comment "NATIVE WIDGET MAPPING". Independent of `paint` above (a different backend).
-        .widget = widgetFn,
+        .native = .{ .widget = widgetFn },
         .content_view = contentViewFn,
     };
 
@@ -151,7 +151,7 @@ pub const ScrollViewer = struct {
     /// scrollbars (SetScrollInfo) without reaching into private fields.
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const ScrollViewer = @fieldParentPtr("control", c);
-        return .{ .kind = .scrollviewer, .content_w = self.child_w, .content_h = self.child_h, .scroll_x = self.scroll_x, .scroll_y = self.scroll_y };
+        return .{ .payload = .{ .scrollviewer = .{ .content_w = self.child_w, .content_h = self.child_h, .scroll_x = self.scroll_x, .scroll_y = self.scroll_y } } };
     }
 
     /// Where the child is shown: it was arranged at (0, 0) and the blit scrolls it, so its shown origin is
@@ -870,12 +870,12 @@ test "ScrollViewer: maps to WidgetKind.scrollviewer, carrying content extent + s
     _ = sv.control.measure(.{ .w = 4, .h = 2 }, core.layout.cell);
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 2 });
     _ = sv.control.keystroke(Keystroke.key(.arrow_down)); // Down: scroll_y becomes nonzero (clamped by content)
-    const wgt = sv.control.vtable.widget.?(&sv.control);
-    try testing.expectEqual(core.WidgetKind.scrollviewer, wgt.kind);
-    try testing.expectEqual(sv.child_w, wgt.content_w);
-    try testing.expectEqual(sv.child_h, wgt.content_h);
-    try testing.expectEqual(sv.scroll_x, wgt.scroll_x);
-    try testing.expectEqual(sv.scroll_y, wgt.scroll_y);
+    const wgt = sv.control.nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.scrollviewer, wgt.kind());
+    try testing.expectEqual(sv.child_w, wgt.payload.scrollviewer.content_w);
+    try testing.expectEqual(sv.child_h, wgt.payload.scrollviewer.content_h);
+    try testing.expectEqual(sv.scroll_x, wgt.payload.scrollviewer.scroll_x);
+    try testing.expectEqual(sv.scroll_y, wgt.payload.scrollviewer.scroll_y);
 }
 
 test "ScrollViewer.setScroll: sets the ABSOLUTE offset, clamped to child_extent − viewport" {
@@ -1347,7 +1347,7 @@ test "ScrollViewer: the native paint vtable + paints_subtree leaf flag are wired
     defer sv.deinit();
     try testing.expect(sv.control.hasPaint()); // a pixel paint body exists (Projection 2)
     try testing.expect(sv.control.paintsSubtree()); // it owns its child's paint — the walk does not recurse
-    try testing.expect(sv.control.vtable.widget != null); // ALSO maps to a win32 native widget (Projection 3)
+    try testing.expect(sv.control.hasNativeWidget()); // ALSO maps to a win32 native widget (Projection 3)
 }
 
 // ── child-composite OOM signal (01KXMRZ) ────────────────────────────────────────────────────────

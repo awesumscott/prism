@@ -728,7 +728,7 @@ test "SplitView: role=.group, takes keystrokes, no native widget" {
     const sv = SplitView.init(&a.control, &b.control);
     try testing.expectEqual(core.Role.group, sv.control.role);
     try testing.expect(sv.control.takesKeys());
-    try testing.expect(sv.control.vtable.widget == null);
+    try testing.expect(sv.control.nativeWidget() == null);
 }
 
 // ── w==0 / h==0 guard ────────────────────────────────────────────────────────────────────────────
@@ -1117,7 +1117,7 @@ test "SplitView sash: the native seam names the divider strip and which cursor i
     var b = TextBlock.init("b");
     var sv = SplitView.init(&a.control, &b.control);
     try testing.expect(sv.control.vtable.sash != null);
-    try testing.expect(!sv.control.vtable.owner_draw); // not an island: the children are realized as themselves
+    try testing.expect(!sv.control.isOwnerDraw()); // not an island: the children are realized as themselves
     sv.ratio = 0.5;
     laidOut(&sv, 200, 100, nativeCtx()); // divider 6px; pool 194; first 97
     var sash = sv.control.vtable.sash.?(&sv.control);

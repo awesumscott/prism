@@ -57,7 +57,7 @@ pub const RichText = struct {
         .arrange = arrangeFn,
         .render = renderFn,
         .children = childrenFn,
-        .widget = widgetFn,
+        .native = .{ .widget = widgetFn },
         .paint = paintFn,
         .semanticName = semanticNameFn,
     };
@@ -198,7 +198,7 @@ pub const RichText = struct {
 
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const RichText = @fieldParentPtr("control", c);
-        return .{ .kind = .label, .text = plain(c), .wrap = self.wrap };
+        return .{ .text = plain(c), .payload = .{ .label = .{ .wrap = self.wrap } } };
     }
 
     /// Pixel-paint vtable body (rendering Projection 2). RichText is a Label (frameless, content-only —
@@ -427,8 +427,8 @@ test "RichText: semantic projection — role = label, widget kind = label" {
     const runs = [_]Run{.{ .text = "hello", .fg = .green }};
     var rt = RichText.init(&runs);
     try testing.expectEqual(core.Role.label, rt.control.role);
-    const wgt = rt.control.vtable.widget.?(&rt.control);
-    try testing.expectEqual(core.WidgetKind.label, wgt.kind);
+    const wgt = rt.control.nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.label, wgt.kind());
     try testing.expectEqualStrings("hello", wgt.text);
 }
 
@@ -438,7 +438,7 @@ test "RichText: semantic projection — widgetFn joins the runs, empty ones cont
         .{ .text = "world", .fg = .blue },
     };
     var rt = RichText.init(&runs);
-    const wgt = rt.control.vtable.widget.?(&rt.control);
+    const wgt = rt.control.nativeWidget().?;
     try testing.expectEqualStrings("world", wgt.text);
 }
 
@@ -594,5 +594,5 @@ test "RichText wrap: lines cross run boundaries and keep each run's colours" {
     try testing.expectEqual(Color.blue, s.at(2, 2).fg);
     try testing.expectEqualStrings("e", s.at(3, 2).glyph());
     try testing.expectEqual(Color.green, s.at(3, 2).fg);
-    try testing.expect(rt.control.vtable.widget.?(&rt.control).wrap);
+    try testing.expect(rt.control.nativeWidget().?.payload.label.wrap);
 }

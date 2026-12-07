@@ -56,7 +56,7 @@ pub const Image = struct {
         .children = core.noopChildren,
         .paint = paintFn,
         // widget = null — no native widget (cell placeholder; pixel backend maps this later)
-        .owner_draw = true,
+        .native = .owner_draw,
         .semanticName = semanticNameFn,
     };
 
@@ -375,7 +375,7 @@ test "Image: role = .region, not focusable, no native widget" {
     const img = Image.init("x");
     try testing.expectEqual(core.Role.region, img.control.role);
     try testing.expect(!img.control.takesKeys());
-    try testing.expect(img.control.vtable.widget == null);
+    try testing.expect(img.control.nativeWidget() == null);
 }
 
 test "Image: renders border corners into surface" {
@@ -530,7 +530,7 @@ test "Image: hasPaint() is true (paint vtable present — paintNode takes the na
     const img = Image.init("x");
     try testing.expect(img.control.hasPaint());
     // owner_draw must also remain set (win32 backend still needs it).
-    try testing.expect(img.control.vtable.owner_draw);
+    try testing.expect(img.control.isOwnerDraw());
 }
 
 // ── pixel source (rendering-projections.md "Pixel hosts" item 7) ──────────────────────────────────

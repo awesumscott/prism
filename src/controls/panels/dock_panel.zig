@@ -213,7 +213,7 @@ const TextBlock = @import("../text_block.zig").TextBlock;
 
 test "DockPanel: layout-only — no native widget" {
     const dp = DockPanel.init(&.{});
-    try testing.expect(dp.control.vtable.widget == null);
+    try testing.expect(dp.control.nativeWidget() == null);
 }
 
 test "DockPanel: left dock and fill child partition the width" {

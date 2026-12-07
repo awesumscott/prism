@@ -76,7 +76,7 @@ pub const PropertyGrid = struct {
         .children = core.noopChildren,
         .paint = paintFn,
         // widget = null: no direct native mapping; composite cell render.
-        .owner_draw = true,
+        .native = .owner_draw,
     };
 
     pub fn init(rows: []const PropertyRow) PropertyGrid {
@@ -349,7 +349,7 @@ test "PropertyGrid: init, zero rows, no selection" {
     try testing.expectEqual(@as(usize, 0), pg.rows.len);
     try testing.expect(pg.selected == null);
     try testing.expectEqual(core.Role.group, pg.control.role);
-    try testing.expect(pg.control.vtable.widget == null);
+    try testing.expect(pg.control.nativeWidget() == null);
 }
 
 test "PropertyGrid: measures height = row count, width = name_width + widest value" {

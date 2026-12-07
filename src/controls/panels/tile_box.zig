@@ -190,7 +190,7 @@ const TextBlock = @import("../text_block.zig").TextBlock;
 
 test "TileBox: layout-only — no native widget" {
     const tb = TileBox.init(.horizontal);
-    try testing.expect(tb.control.vtable.widget == null);
+    try testing.expect(tb.control.nativeWidget() == null);
 }
 
 test "TileBox(horizontal): three equal peers split the width 33/33/33 (remainder to the first)" {

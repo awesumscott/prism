@@ -39,11 +39,11 @@ pub const Button = struct {
     /// Pointer must outlive the realize pass; typically `&theme.default`, `&theme.classic`, etc.
     theme: ?*const core.Theme = null,
 
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = core.noopArrange, .render = renderFn, .children = core.noopChildren, .widget = widgetFn, .paint = paintFn };
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = core.noopArrange, .render = renderFn, .children = core.noopChildren, .native = .{ .widget = widgetFn }, .paint = paintFn };
 
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const Button = @fieldParentPtr("control", c);
-        return .{ .kind = .button, .text = self.label, .theme = self.theme };
+        return .{ .text = self.label, .theme = self.theme, .payload = .button };
     }
 
     /// Recover the `*Button` from its embedded control ONLY if `c` is genuinely one (its vtable matches). A host control
@@ -207,8 +207,8 @@ fn testInvokeHandler(_: *Control, _: ?*anyopaque) void {
 
 test "Button: maps to a native button widget carrying its label" {
     var b = Button.init("Go", &.{});
-    const wgt = b.control.vtable.widget.?(&b.control);
-    try testing.expectEqual(core.WidgetKind.button, wgt.kind);
+    const wgt = b.control.nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.button, wgt.kind());
     try testing.expect(std.mem.eql(u8, "Go", wgt.text));
 }
 

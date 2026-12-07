@@ -109,7 +109,7 @@ pub const VerbSet = std.EnumSet(Verb);
 
 /// A platform-neutral descriptor of the native widget a control maps to, for a native-widget backend
 /// (USER32 today; GTK/Cocoa conceivable). LAYOUT-ONLY controls (panels, decorators) have NO widget —
-/// they only compute the geometry that sizes + positions the inner widgets, so they leave `VTable.widget`
+/// they only compute the geometry that sizes + positions the inner widgets, so they leave `VTable.native`
 /// null. A leaf control sets it and supplies its caption (and toggle state). The backend maps `kind` to
 /// its toolkit's class; this stays neutral.
 pub const WidgetKind = enum {
@@ -158,12 +158,12 @@ pub const WidgetKind = enum {
     // descriptor's `text` is the model's text with `\n` line breaks; a backend whose native control wants another
     // convention converts (win32: `win32_edit.Crlf`).
     // ── popup-family + tooltip native mappings (append-only) — OWNED top-level surfaces, not WS_CHILD
-    // widgets. A leaf/panel's `widget` fn is consumed by the GENERIC `realize()` tree walk (which only has
+    // widgets. A leaf/panel's `native = .{ .widget }` fn is consumed by the GENERIC `realize()` tree walk (which only has
     // a `*Control` + this descriptor to go on); these are instead opened and closed by the backend's
     // OVERLAY RECONCILE, which realizes one owned surface per `OverlayLayer` entry and casts back to the
     // CONCRETE control type for what the descriptor cannot carry (the `.statusbar` kind's
     // `@fieldParentPtr` cast-back is the existing precedent for "the descriptor alone doesn't carry
-    // enough — read the concrete struct"). `widget` stays set on these anyway so `vtable.widget != null`
+    // enough — read the concrete struct"). the `.widget` arm stays set on these anyway so `vtable.native == .widget`
     // is a discoverable, host-testable "this control has a native mapping" contract, matching every other
     // mapped control. `realize()` intercepts all of them BEFORE `mappedClass` (which has no arm for them —
     // see win32.zig for the shared shape).
@@ -186,7 +186,7 @@ pub const WidgetKind = enum {
     // doesn't have; TRACK mode is host-triggered, like the popup family, needing none). Same "OWNED
     // surface, not a WS_CHILD widget" shape as the popup-family kinds above: `realize()` intercepts it
     // BEFORE `mappedClass` (no arm for it there either), and `win32.zig`'s OVERLAY RECONCILE (not the
-    // generic tree walk) realizes it, casting back to `*Tooltip`. `widget` stays set for the same
+    // generic tree walk) realizes it, casting back to `*Tooltip`. the `.widget` arm stays set for the same
     // discoverable-contract reason the popup family's does.
 };
 
@@ -206,86 +206,118 @@ pub const ColumnDesc = struct {
     title: []const u8,
     width: u16,
 };
+/// The descriptor of the native widget a control maps to (`VTable.native = .{ .widget = fn }`). What every kind
+/// shares sits on the struct (`text`, the optional `theme`); everything a kind alone reads rides its `payload`
+/// arm, so a field is only reachable on the kind that owns it and no backend can read a stale default from
+/// another kind. Payload slices are caller-owned and must outlive the realize/sync pass.
 pub const NativeWidget = struct {
-    /// The text the native EDIT holds: the real secret for a `password` edit, `text` for everything else. NATIVE
-    /// BACKENDS' EDIT PUSH/READBACK ONLY; any other surface must read `text`.
-    pub fn editText(self: NativeWidget) []const u8 {
-        return if (self.password) self.native_text else self.text;
-    }
-
-    kind: WidgetKind,
+    /// The caption / text content (the label text, a button caption, an edit's DISPLAY text, a group title, a combo's selected
+    /// text). For a masked `.edit` this is the star string; the real secret rides `payload.edit.password_text`.
     text: []const u8 = "",
-    /// A masked `.edit` (`TextInput.mask`): the native EDIT is realized with ES_PASSWORD and holds the REAL text, so the
-    /// OS draws the mask and typing reads back through `Control.native_edit`. `text` stays the star display string for
-    /// every other consumer (semantic tree, wire, C ABI, agent surfaces); the secret travels ONLY in `native_text`, which
-    /// only the native EDIT push/readback reads, through `editText()`. False for every other kind.
-    password: bool = false,
-    /// The real text of a `password` edit (valid only when `password`); caller-owned, must outlive the call.
-    native_text: []const u8 = "",
-    checked: bool = false,
-    /// LOG stance for a text-bearing kind (01KZYVNE8, the chat-log contract — TextArea sets both
-    /// from its own fields): `follow_tail` keeps the view pinned to the END after every content
-    /// push (native: EM_SETSEL end + EM_SCROLLCARET after the SetWindowTextW; the cell face windows
-    /// its render to the tail independently); `read_only` realizes the native EDIT with
-    /// EM_SETREADONLY (the cell face's equivalent is simply not focusing the control).
-    follow_tail: bool = false,
-    read_only: bool = false,
-    /// How many more bytes of text the model can take for a `.textarea` (null = unstated; 0 = full): the win32 EDIT
-    /// is limited to its current length plus twice that (`EM_SETLIMITTEXT`, UTF-16 units; a newline is two units for
-    /// one byte, so twice is the most the model could still take), and an edit that still overshoots the byte count
-    /// is undone by the backend. Re-stated on every sync.
-    text_room: ?usize = null,
-    /// A `.label` that word-wraps to its rect (`TextBlock.wrap`); off, the native label clips to one row.
-    wrap: bool = false,
-    /// Numeric value in [0, 1] (used by ProgressBar + Slider + ScrollBar; ignored by other kinds). Exposed
-    /// here so an agent can read the value through the semantic face without casting to the concrete type.
-    value: f32 = 0,
-    /// Thumb size as a fraction of the track ([0,1]) for a `.scrollbar` kind. Determines the native page
-    /// size (`nPage` in SCROLLINFO): `nPage = thumb_ratio * (nMax - nMin)`. 0 for non-scrollbar kinds.
-    thumb_ratio: f32 = 0,
-    /// Axis for a `.scrollbar` kind: false = vertical (SBS_VERT), true = horizontal (SBS_HORZ).
-    /// Ignored for other kinds (default false keeps existing descriptors valid).
-    horizontal: bool = false,
-    /// The selectable rows of an item-bearing widget (List → LISTBOX, ComboBox → COMBOBOX, TabControl →
-    /// the tab strip titles). Empty for non-item kinds, so every existing descriptor stays valid. The
-    /// native backend populates the control's items from this slice (it must outlive the realize pass —
-    /// the controls hold caller-owned/arena-backed item storage).
-    items: []const []const u8 = &.{},
-    /// Bumped by the control on every change to `items`' contents or identity (`List.setItems`, `ComboBox.setItems`), so a native
-    /// backend that filled its control from `items` once can tell a later push is stale even when the slice is the same buffer.
-    items_gen: u64 = 0,
-    /// The selected/active index into `items` (ComboBox selection, TabControl active page). 0 default.
-    selected: usize = 0,
-    /// False when the control has NO selection (a `List` whose `selectedIndex()` is null); `selected` is then 0 and must be
-    /// ignored. True (default) for every other kind, so existing descriptors keep their meaning.
-    has_selection: bool = true,
-    /// A `.tree` kind's flattened (pre-order, depth-tagged) projected node forest. Empty for non-tree
-    /// kinds. Caller/arena-backed; must outlive the realize pass (the native backend reads it once to build
-    /// the node tree). The backend reconstructs parent/child from `depth` (a child has `depth = parent+1`).
-    tree_nodes: []const TreeNodeDesc = &.{},
-    /// A `.table` kind's column schema (header titles + widths). Empty for non-table kinds.
-    columns: []const ColumnDesc = &.{},
-    /// A `.table` kind's data rows (row × cell-text). Empty for non-table kinds. Caller/arena-backed.
-    table_rows: []const []const []const u8 = &.{},
-    /// Range bounds for a ranged kind (`.numericupdown`, `.slider`), in the control's own units. 0 for other kinds.
-    range_min: f32 = 0,
-    range_max: f32 = 0,
-    /// Step per ± click / key for a ranged kind. 0 for other kinds.
-    range_step: f32 = 0,
-    /// The current value of a ranged kind in `range_min..range_max` units (a Slider's `value` stays normalized). 0 otherwise.
-    range_value: f32 = 0,
     /// Optional prism `Theme` override for the native-widget draw path. When non-null, a native backend
     /// that supports owner-draw (win32 WM_DRAWITEM / BS_OWNERDRAW for buttons) paints the control using
     /// this theme's color tokens instead of the OS visual style, overriding system colors. `null` means
     /// "draw with the OS visual style" (the default for all kinds). Pointer must outlive the realize pass;
     /// typically points at a long-lived theme constant (`&theme.default`, `&theme.classic`, etc.).
     theme: ?*const Theme = null,
-    /// A `.scrollviewer` kind's content extent (the child's full measured size) and current scroll
-    /// offset, all in the projection's pixel/cell unit. 0 for non-scrollviewer kinds.
-    content_w: u16 = 0,
-    content_h: u16 = 0,
-    scroll_x: u16 = 0,
-    scroll_y: u16 = 0,
+    payload: Payload,
+
+    /// Rows of an item-bearing widget (List → LISTBOX, ComboBox → COMBOBOX, TabControl → the tab strip titles, StatusBar panes).
+    pub const Items = struct {
+        /// The selectable rows; the native backend populates the control from this slice.
+        items: []const []const u8 = &.{},
+        /// Bumped by the control on every change to `items`' contents or identity (`List.setItems`, `ComboBox.setItems`), so a native
+        /// backend that filled its control from `items` once can tell a later push is stale even when the slice is the same buffer.
+        items_gen: u64 = 0,
+        /// The selected/active index into `items` (ComboBox selection, TabControl active page); null = NO selection.
+        selected: ?usize = null,
+    };
+    /// A ranged kind (`.slider`, `.numericupdown`).
+    pub const Range = struct {
+        /// Slider: normalized position in [0, 1]. NumericUpDown: the raw current value.
+        value: f32 = 0,
+        /// Range bounds in the control's own units.
+        range_min: f32 = 0,
+        range_max: f32 = 0,
+        /// Step per +/- click / key.
+        range_step: f32 = 0,
+        /// The current value in `range_min..range_max` units (a Slider's `value` stays normalized).
+        range_value: f32 = 0,
+    };
+
+    /// One arm per `WidgetKind`; `void` where the kind carries nothing beyond `text`/`theme`.
+    pub const Payload = union(WidgetKind) {
+        /// `wrap`: word-wrap to the rect (`TextBlock.wrap`); off, the native label clips to one row.
+        label: struct { wrap: bool = false },
+        button: void,
+        checkbox: struct { checked: bool = false },
+        /// `password_text`: the REAL text of a masked field (`TextInput.mask`), else null. The native EDIT is realized with ES_PASSWORD and
+        /// holds the real text, so the OS draws the mask and typing reads back through `Control.native_edit`; `text` stays the star
+        /// display string for every other consumer (semantic tree, wire, C ABI, agent surfaces). Caller-owned.
+        edit: struct { password_text: ?[]const u8 = null },
+        /// `value` in [0, 1].
+        progress: struct { value: f32 = 0 },
+        radio: struct { checked: bool = false },
+        combo: Items,
+        slider: Range,
+        group: void,
+        tab: Items,
+        listbox: Items,
+        statusbar: Items,
+        /// The flattened (pre-order, depth-tagged) projected node forest; the backend reconstructs parent/child from `depth`.
+        /// `selected` is null for an empty forest.
+        tree: struct { nodes: []const TreeNodeDesc = &.{}, selected: ?usize = null },
+        /// Column schema + data rows (row x cell-text). `selected` is null for an empty table.
+        table: struct { columns: []const ColumnDesc = &.{}, rows: []const []const []const u8 = &.{}, selected: ?usize = null },
+        /// `value` position in [0,1]; `thumb_ratio` page/content fraction ([0,1], native `nPage`); `horizontal` false = SBS_VERT.
+        scrollbar: struct { value: f32 = 0, thumb_ratio: f32 = 0, horizontal: bool = false },
+        numericupdown: Range,
+        /// The button labels, one per child (empty for a child with no native mapping).
+        toolbar: struct { items: []const []const u8 = &.{} },
+        /// The toolbar band captions, one per child ToolBar.
+        rebar: struct { items: []const []const u8 = &.{} },
+        /// The child's full measured extent and the current scroll offset, in the projection's pixel/cell unit.
+        scrollviewer: struct { content_w: u16 = 0, content_h: u16 = 0, scroll_x: u16 = 0, scroll_y: u16 = 0 },
+        /// LOG stance (the chat-log contract): `follow_tail` pins the view to the END after every content push; `read_only` realizes
+        /// the native EDIT with EM_SETREADONLY. `text_room`: how many more bytes the model can take (null = unstated; 0 = full): the
+        /// win32 EDIT is limited to its current length plus twice that (`EM_SETLIMITTEXT`, UTF-16 units; a newline is two units for one
+        /// byte), and an edit that still overshoots the byte count is undone by the backend. Re-stated on every sync.
+        textarea: struct { follow_tail: bool = false, read_only: bool = false, text_room: ?usize = null },
+        context_menu: void,
+        flyout_popup: void,
+        completion_list: Items,
+        tooltip: void,
+    };
+
+    /// The kind this descriptor is (the payload's tag).
+    pub fn kind(self: NativeWidget) WidgetKind {
+        return self.payload;
+    }
+
+    /// The rows of an item-bearing kind (`combo`, `tab`, `listbox`, `statusbar`, `completion_list`, `toolbar`, `rebar`); empty for the rest.
+    pub fn items(self: NativeWidget) []const []const u8 {
+        return switch (self.payload) {
+            inline .combo, .tab, .listbox, .statusbar, .completion_list, .toolbar, .rebar => |p| p.items,
+            else => &.{},
+        };
+    }
+
+    /// The text the native EDIT holds: the real secret for a masked `edit`, `text` for everything else. NATIVE
+    /// BACKENDS' EDIT PUSH/READBACK ONLY; any other surface must read `text`.
+    pub fn editText(self: NativeWidget) []const u8 {
+        return switch (self.payload) {
+            .edit => |e| e.password_text orelse self.text,
+            else => self.text,
+        };
+    }
+
+    /// True for a masked `edit` (the native EDIT is realized with ES_PASSWORD).
+    pub fn isPassword(self: NativeWidget) bool {
+        return switch (self.payload) {
+            .edit => |e| e.password_text != null,
+            else => false,
+        };
+    }
 };
 
 /// A control's own current VALUE, published as a TYPED semantic property — general mechanism, not a
@@ -296,7 +328,7 @@ pub const NativeWidget = struct {
 /// COSMETIC display text (a Button's glyph is routinely renamed away from its semantic `.name`, so it
 /// is deliberately narrow); this is the control's own DECLARED current value — a fact about the model,
 /// not the paint. Read via the optional `Control.VTable.semanticValue` accessor, independent of
-/// `.edit`/`vtable.widget` entirely (Calendar/Stepper have no native-widget mapping at all). A small
+/// `.edit`/the native widget entirely (Calendar/Stepper have no native-widget mapping at all). A small
 /// closed union, not stringly-typed, so a consumer decodes a real value rather than re-parsing text.
 pub const SemanticValue = union(enum) {
     /// No declared value (the default — most controls have none).
@@ -525,6 +557,12 @@ pub const Control = struct {
     on_invalidate: ?*const fn (*Control) void = null,
 
     pub const VTable = struct {
+        pub const Native = union(enum) {
+            none,
+            widget: *const fn (*const Control) NativeWidget,
+            owner_draw,
+        };
+
         /// Return the size the control wants within `avail`, measuring text through `ctx` (WPF's
         /// MeasureOverride). Pure-ish; the base caches the result in `desired` for Arrange. Pass `ctx`
         /// down to children's `measure` so the whole pass shares one projection's metrics.
@@ -535,10 +573,12 @@ pub const Control = struct {
         render: *const fn (*const Control, s: *Surface) void,
         /// The child controls, for tree walks (semantic projection, hit-testing). Leaves return `&.{}`.
         children: *const fn (*const Control) []const *Control,
-        /// The native widget this control maps to (native-widget backend), or `null` if it's LAYOUT-ONLY
-        /// (a panel/decorator that only positions its children — no widget of its own). Default null, so
-        /// existing layout controls need no change; leaf controls set it.
-        widget: ?*const fn (*const Control) NativeWidget = null,
+        /// How the native (USER32) backend realizes this control: `.none` (default) for a LAYOUT-ONLY panel/decorator that only positions
+        /// its children (nothing of its own; the backend descends into them); `.widget` for a control that maps to a native widget, carrying
+        /// the fn that builds its `NativeWidget` descriptor; `.owner_draw` for a COMPOSITE that draws its own cells but has no native mapping,
+        /// so the backend gives it a pixel child window painted by rasterizing its cell `Surface` ("native where mapped, DRAWN where not").
+        /// One field, so a control cannot be both: the illegal state does not compile.
+        native: Native = .none,
         /// OPTIONAL native CONTAINER seam (`SplitView`): the control maps to no OS widget of its own and its children are
         /// real controls the backend realizes as such, but it owns ONE draggable strip between two of them. The native
         /// backend creates a small child window at the returned `Sash.rect` (its arranged strip, in the same space as
@@ -577,14 +617,6 @@ pub const Control = struct {
         /// `actionList` only when the `actions` field is empty: a host that installs `actions` itself wins.
         /// `null` (default) ⇒ the `actions` field alone.
         derivedActions: ?*const fn (*const Control) []const Action = null,
-        /// Owner-draw opt-in for the native (USER32) backend. A COMPOSITE control draws its own cells but
-        /// has NO native-widget mapping (`widget == null`): in native mode the backend would otherwise leave
-        /// it BLANK. Setting `owner_draw = true` tells the backend to give it a pixel child window painted by
-        /// rasterizing its cell `Surface` (so "native where mapped, DRAWN where not"). LAYOUT-ONLY panels/
-        /// decorators leave this false (they paint nothing — they only position children, which the backend
-        /// descends into). A control must not set both a `widget` and `owner_draw` (the widget path wins; the
-        /// backend asserts the precedence). Default false ⇒ existing layout controls are unaffected.
-        owner_draw: bool = false,
         /// CONTENT-OWNING PAINT LEAF opt-in (the pixel `paintNode` recursion control). A composite control
         /// whose native `paint` body draws its ENTIRE subtree itself — every row + the selection/cursor
         /// feedback (List, TableView) — sets this `true`. `paintNode` then paints the node but does NOT
@@ -764,6 +796,21 @@ pub const Control = struct {
         if (self.on_keystroke) |h| return h(self, ks);
         return false;
     }
+    /// The native widget descriptor, or null when this control has no native widget mapping (layout-only, or owner-draw).
+    pub fn nativeWidget(self: *const Control) ?NativeWidget {
+        return switch (self.vtable.native) {
+            .widget => |f| f(self),
+            .none, .owner_draw => null,
+        };
+    }
+    /// True when this control maps to a native widget (`VTable.native == .widget`).
+    pub fn hasNativeWidget(self: *const Control) bool {
+        return self.vtable.native == .widget;
+    }
+    /// True when this control is a composite the backend paints into a pixel child window (`VTable.native == .owner_draw`).
+    pub fn isOwnerDraw(self: *const Control) bool {
+        return self.vtable.native == .owner_draw;
+    }
     /// True when the control is interactive: it has a keystroke handler (`OverlayLayer.keyOwner` reads this).
     pub fn takesKeys(self: *const Control) bool {
         return self.on_keystroke != null;
@@ -820,7 +867,7 @@ pub const Control = struct {
                 // trusting `needs_render(x) ⇒ needs_render(parent(x))` to already hold transitively to the
                 // root — sound only if every clear of a node's `needs_render` keeps the WHOLE tree's clears
                 // in lockstep. It does not: `win32.zig`'s `realize()` only creates a `WidgetEntry` (and so
-                // only ever clears `needs_render`) for a control with a non-null `vtable.widget`; a
+                // only ever clears `needs_render`) for a control with a native widget; a
                 // LAYOUT-ONLY control (StackPanel, and any panel/decorator with no native mapping) is never
                 // realized, so its `needs_render` is never cleared by the backend and simply stays at the
                 // field default (`true`) forever. A tree shaped GroupBox(realized, cleared) →
@@ -960,6 +1007,18 @@ const Box = struct {
 fn clearMeasure(c: *Control) void {
     c.needs_measure = false;
     for (c.vtable.children(c)) |kid| clearMeasure(kid);
+}
+
+test "VTable.native is exactly one of none / widget / owner_draw: a control cannot be both a widget and owner-draw" {
+    const names = @typeInfo(Control.VTable.Native).@"union".field_names;
+    comptime std.debug.assert(names.len == 3);
+    comptime std.debug.assert(std.mem.eql(u8, names[0], "none"));
+    comptime std.debug.assert(std.mem.eql(u8, names[1], "widget"));
+    comptime std.debug.assert(std.mem.eql(u8, names[2], "owner_draw"));
+    comptime std.debug.assert(!@hasField(Control.VTable, "widget") and !@hasField(Control.VTable, "owner_draw"));
+    // every WidgetKind has a payload arm, and the kind of a descriptor is its payload tag
+    const w = NativeWidget{ .payload = .{ .tree = .{} } };
+    try testing.expectEqual(WidgetKind.tree, w.kind());
 }
 
 test "incremental measure: clean sibling is skipped; dirtied node + ancestor spine re-measure" {
@@ -1240,7 +1299,7 @@ test "invalidate(.visual) propagates up the parent spine; a clean sibling is unt
 // Pins the exact partially-cleared-spine shape that panicked/dropped repaints on the FIRST click of
 // any win32 app (Opus review finding, 2026-08-19): `win32.zig`'s `realize()` only creates a
 // `WidgetEntry` — and so only ever clears `needs_render` — for a control with a non-null
-// `vtable.widget`. A layout-only panel (StackPanel: no native mapping) is never realized, so its
+// native widget. A layout-only panel (StackPanel: no native mapping) is never realized, so its
 // `needs_render` is never cleared by the backend and stays at the field default (`true`) forever,
 // while a realized ancestor further up the SAME spine (GroupBox: has a native `.group` mapping) DOES
 // get cleared by `present()`. `grandparent` below stands in for that realized-and-cleared GroupBox,

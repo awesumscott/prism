@@ -213,7 +213,7 @@ A scroll bar has no units of its own: it is 0..100 with the text "n%".
 
 *The stream, version 4* (`mirror_sink.zig`, `MIRROR_VERSION` in `prism_web.js`). `has_num` is `num_kind`: 0 none; 1 a fraction, `num` in 0..1 (scroll bar, progress
 bar); 2 ranged, `num` in the control's units (Slider, NumericUpDown). Three `f32` follow `num` in every `open`:
-`min`, `max`, `step`, zero unless ranged. `NativeWidget` carries them for both ranged kinds (`range_min`, `range_max`,
+`min`, `max`, `step`, zero unless ranged. `NativeWidget` carries them in the `slider` and `numericupdown` payloads (`range_min`, `range_max`,
 `range_step`, formerly `nud_*`; the Slider and NumericUpDown fill them) with `range_value`, the value
 in those units; `value` stays normalized for a Slider, which the Win32 trackbar and agents read. Version 4 added state bits 4 and 5 (`expanded` is known; its value) so a TreeView branch row carries `State.expanded` (`?bool`, `null` = not a disclosure; it was `checked`); `SemanticWire`'s state byte does not carry it. A page built for
 version 3 reads nothing from a version 4 stream, and the reverse. The module ABI does not change.

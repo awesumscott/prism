@@ -73,7 +73,7 @@ pub const Popup = struct {
         .render = renderFn,
         .children = childrenFn,
         .paint = paintFn,
-        .widget = widgetFn,
+        .native = .{ .widget = widgetFn },
     };
 
     pub fn init(child: *Control) Popup {
@@ -162,10 +162,10 @@ pub const Popup = struct {
     /// Native-widget mapping (win32 owned `WS_POPUP` shell, see the file doc comment). A bare
     /// `.flyout_popup`-kind descriptor with no payload — the wrapped `child` is an arbitrary subtree, not
     /// scalar data a generic descriptor can carry; the win32 reconcile casts back to `*Popup` and reaches
-    /// `child` off it. Present only so `vtable.widget != null` is discoverable/host-testable.
+    /// `child` off it. Present only so `vtable.native == .widget` is discoverable/host-testable.
     fn widgetFn(c: *const Control) core.NativeWidget {
         _ = c;
-        return .{ .kind = .flyout_popup };
+        return .{ .payload = .flyout_popup };
     }
 
     /// Pixel-paint vtable body (Projection 2) — a RAISED floating panel: an opaque bg fill under a raised
@@ -257,9 +257,9 @@ test "Popup: role = .group" {
 test "Popup: maps to WidgetKind.flyout_popup (native owned-window mapping)" {
     var body = TextBlock.init("x");
     const pop = Popup.init(&body.control);
-    try testing.expect(pop.control.vtable.widget != null);
-    const wgt = pop.control.vtable.widget.?(&pop.control);
-    try testing.expectEqual(core.WidgetKind.flyout_popup, wgt.kind);
+    try testing.expect(pop.control.hasNativeWidget());
+    const wgt = pop.control.nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.flyout_popup, wgt.kind());
 }
 
 // ── native pixel paint — the raised floating panel (rendering Projection 2) ─────────────────────────

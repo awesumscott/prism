@@ -28,8 +28,7 @@ pub fn needsPush(native: []const u8, shown: []const u8) bool {
 pub fn applyEnChange(echo_active: bool, ctl: *prism.Control, native: []const u8) bool {
     if (echo_active) return false;
     const hook = ctl.native_edit orelse return false;
-    const w = ctl.vtable.widget orelse return false;
-    const wgt = w(ctl);
+    const wgt = ctl.nativeWidget() orelse return false;
     if (!needsPush(native, wgt.editText())) return false;
     return hook(ctl, native);
 }
@@ -204,7 +203,7 @@ test "an EN_CHANGE for text the model already shows is not an edit" {
 test "after a readback the sync push has nothing to do, so the caret is not reset" {
     var ti = prism.TextInput.init();
     try testing.expect(applyEnChange(false, &ti.control, "abc"));
-    const shown = ti.control.vtable.widget.?(&ti.control).text;
+    const shown = ti.control.nativeWidget().?.text;
     try testing.expect(!needsPush("abc", shown));
     try testing.expect(needsPush("abx", shown)); // a model-side change still pushes
 }
@@ -216,30 +215,30 @@ test "a masked TextInput reads its real typed text back (ES_PASSWORD EDIT holds 
     ti.on_change = Counter.onChange;
     ti.control.ctx = &n;
     ti.setText("hunter2");
-    const w = ti.control.vtable.widget.?(&ti.control);
-    try testing.expect(w.password);
+    const w = ti.control.nativeWidget().?;
+    try testing.expect(w.isPassword());
     try testing.expectEqualStrings("hunter2", w.editText());
     try testing.expect(!applyEnChange(false, &ti.control, "hunter2")); // the EDIT already holds the secret
     try testing.expect(applyEnChange(false, &ti.control, "hunter2x"));
     try testing.expectEqualStrings("hunter2x", ti.slice());
     try testing.expectEqual(@as(usize, 1), n.calls);
     // the model's push now equals the EDIT: no caret reset
-    try testing.expect(!needsPush("hunter2x", ti.control.vtable.widget.?(&ti.control).editText()));
+    try testing.expect(!needsPush("hunter2x", ti.control.nativeWidget().?.editText()));
 }
 
-test "a masked widget descriptor carries the secret only in native_text; text stays the stars" {
+test "a masked widget descriptor carries the secret only in payload.edit.password_text; text stays the stars" {
     var ti = prism.TextInput.init();
     ti.mask = true;
     ti.setText("hunter2");
-    const w = ti.control.vtable.widget.?(&ti.control);
+    const w = ti.control.nativeWidget().?;
     try testing.expectEqualStrings("*******", w.text);
     try testing.expect(std.mem.find(u8, w.text, "hunter2") == null);
-    try testing.expectEqualStrings("hunter2", w.native_text);
+    try testing.expectEqualStrings("hunter2", w.payload.edit.password_text.?);
     ti.mask = false;
-    const plain = ti.control.vtable.widget.?(&ti.control);
-    try testing.expect(!plain.password);
+    const plain = ti.control.nativeWidget().?;
+    try testing.expect(!plain.isPassword());
     try testing.expectEqualStrings("hunter2", plain.editText());
-    try testing.expectEqualStrings("", plain.native_text);
+    try testing.expect(plain.payload.edit.password_text == null);
 }
 
 test "passwordCharChange: a runtime mask toggle sends EM_SETPASSWORDCHAR only on a change, with the control's own glyph" {

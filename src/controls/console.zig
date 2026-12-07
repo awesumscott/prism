@@ -107,7 +107,7 @@ pub fn ConsoleTyped(
             .paint = paintFn,
             .text_caret = caretFn,
             // widget = null — cell-composite only
-            .owner_draw = true,
+            .native = .owner_draw,
         };
 
         // ── init ─────────────────────────────────────────────────────────────────────────────────────
@@ -841,7 +841,7 @@ test "Console: role = .region, focusable, no native widget" {
     const c = Console.init();
     try testing.expectEqual(core.Role.region, c.control.role);
     try testing.expect(c.control.takesKeys());
-    try testing.expect(c.control.vtable.widget == null);
+    try testing.expect(c.control.nativeWidget() == null);
 }
 
 // ── unicode caret-width tests ─────────────────────────────────────────────────────────────────────

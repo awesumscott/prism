@@ -156,7 +156,7 @@ pub fn semanticView(node: *const Control, view: ViewCtx, sink: anytype) void {
         fn open(self: *@This(), n: *const Control) bool {
             // The node's LIVE EDITABLE value ("" if it has none) — DISTINCT from `n.name` (the static
             // author label/identity, which an edit never changes). Restricted to `.edit`-kind widgets
-            // (TextInput's typed buffer) rather than every `vtable.widget`: a Button/CellButton's `.text`
+            // (TextInput's typed buffer) rather than every native widget: a Button/CellButton's `.text`
             // is often a cosmetic glyph independently RENAMED from `.name` for the agent-facing identity
             // (progman deliberately sets a close-button's `.name = "close"` while its glyph stays "x") —
             // surfacing that glyph as a second "value" would be redundant noise, not live content. `.edit`
@@ -165,12 +165,12 @@ pub fn semanticView(node: *const Control, view: ViewCtx, sink: anytype) void {
             // Sourced from the SAME `widgetFn` the pixel/mask paths already trust, so a masked field's
             // value is already starred here, never the secret (text_input.zig's `widgetFn` respects `mask`
             // before this ever sees it).
-            const value: []const u8 = if (n.vtable.widget) |w| blk: {
-                const wgt = w(n);
-                break :blk if (wgt.kind == .edit or wgt.kind == .textarea) wgt.text else "";
+            const value: []const u8 = if (n.nativeWidget()) |wgt| switch (wgt.payload) {
+                .edit, .textarea => wgt.text,
+                else => "",
             } else "";
             // The control's own DECLARED value as a typed property (core/control.zig's `SemanticValue`
-            // doc) — read fresh on every walk, independent of `.edit`/`vtable.widget` entirely (Calendar/
+            // doc) — read fresh on every walk, independent of `.edit`/the native widget entirely (Calendar/
             // Stepper have no native-widget mapping at all). `null` ⇒ `.none`, so an unmigrated control
             // is unaffected.
             const typed: core.SemanticValue = if (n.vtable.semanticValue) |sv| sv(n) else .none;

@@ -58,14 +58,14 @@ pub const ProgressBar = struct {
         .arrange = core.noopArrange,
         .render = renderFn,
         .children = core.noopChildren,
-        .widget = widgetFn,
+        .native = .{ .widget = widgetFn },
         .paint = paintFn,
     };
 
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const ProgressBar = @fieldParentPtr("control", c);
         // `value` is in NativeWidget so an agent can read it without visiting the concrete type.
-        return .{ .kind = .progress, .value = self.currentValue() };
+        return .{ .payload = .{ .progress = .{ .value = self.currentValue() } } };
     }
 
     pub fn init(name: []const u8) ProgressBar {
@@ -241,15 +241,15 @@ const testing = std.testing;
 
 test "ProgressBar: maps to WidgetKind.progress" {
     var pb = ProgressBar.init("Load");
-    const wgt = pb.control.vtable.widget.?(&pb.control);
-    try testing.expectEqual(core.WidgetKind.progress, wgt.kind);
+    const wgt = pb.control.nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.progress, wgt.kind());
 }
 
 test "ProgressBar: NativeWidget carries the current value (agent-readable)" {
     var pb = ProgressBar.init("Load");
     pb.setValue(0.5);
-    const wgt = pb.control.vtable.widget.?(&pb.control);
-    try testing.expectApproxEqAbs(@as(f32, 0.5), wgt.value, 1e-6);
+    const wgt = pb.control.nativeWidget().?;
+    try testing.expectApproxEqAbs(@as(f32, 0.5), wgt.payload.progress.value, 1e-6);
 }
 
 test "ProgressBar: setValue clamps to [0, 1]" {
@@ -608,7 +608,7 @@ test "ProgressBar: a bound signal at NaN / -0.2 / 1e20 reads clamped; cell and n
             pb.orientation = o;
             try pb.bindValue(&sig);
             try testing.expectEqual(cs.want, pb.currentValue());
-            try testing.expectEqual(cs.want, pb.control.vtable.widget.?(&pb.control).value);
+            try testing.expectEqual(cs.want, pb.control.nativeWidget().?.payload.progress.value);
             pb.control.rect = .{ .x = 0, .y = 0, .w = if (o == .horizontal) 8 else 1, .h = if (o == .horizontal) 1 else 8 };
             var s = try Surface.init(testing.allocator, 8, 8);
             defer s.deinit(testing.allocator);

@@ -147,7 +147,7 @@ pub fn islandPxSize(slot: HostRect) Size(.island_px) {
 
 /// Does `c` project as an owner-draw island? A composite with no native widget (the `realize` rule).
 pub fn isIsland(c: *const Control) bool {
-    return c.vtable.widget == null and c.vtable.owner_draw;
+    return c.nativeWidget() == null and c.isOwnerDraw();
 }
 
 /// The island containing `c`, walking up to and including `root`, or null if `c` is in host space.
@@ -613,9 +613,9 @@ pub fn updownPos(v: f32) i32 {
 
 test "updownPos: a NumericUpDown whose range is wider than i32 saturates its bounds and value instead of trapping" {
     var nud = try prism.NumericUpDown.init(.{ .min = -1e20, .max = 1e20, .step = 1, .value = 1e20 });
-    const spec = nud.control.vtable.widget.?(&nud.control);
-    try std.testing.expectEqual(@as(i32, std.math.minInt(i32)), updownPos(spec.range_min));
-    try std.testing.expectEqual(@as(i32, std.math.maxInt(i32)), updownPos(spec.range_max));
-    try std.testing.expectEqual(@as(i32, std.math.maxInt(i32)), updownPos(spec.value));
+    const spec = nud.control.nativeWidget().?;
+    try std.testing.expectEqual(@as(i32, std.math.minInt(i32)), updownPos(spec.payload.numericupdown.range_min));
+    try std.testing.expectEqual(@as(i32, std.math.maxInt(i32)), updownPos(spec.payload.numericupdown.range_max));
+    try std.testing.expectEqual(@as(i32, std.math.maxInt(i32)), updownPos(spec.payload.numericupdown.value));
     try std.testing.expectEqual(@as(i32, 0), updownPos(std.math.nan(f32)));
 }

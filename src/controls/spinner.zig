@@ -43,7 +43,7 @@ pub const Spinner = struct {
         .children = core.noopChildren,
         .paint = paintFn,
         // widget = null — composite cell only
-        .owner_draw = true,
+        .native = .owner_draw,
     };
 
     pub fn init() Spinner {
@@ -161,7 +161,7 @@ test "Spinner: init — frame 0, role = .region, no widget, not focusable" {
     const sp = Spinner.init();
     try testing.expectEqual(@as(usize, 0), sp.frame);
     try testing.expectEqual(core.Role.region, sp.control.role);
-    try testing.expect(sp.control.vtable.widget == null);
+    try testing.expect(sp.control.nativeWidget() == null);
     try testing.expect(!sp.control.takesKeys());
 }
 

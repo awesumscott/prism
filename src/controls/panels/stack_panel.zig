@@ -222,7 +222,7 @@ const TextBlock = @import("../text_block.zig").TextBlock;
 
 test "StackPanel: layout-only — no native widget (it only positions its children)" {
     const sp = StackPanel.init(&.{});
-    try testing.expect(sp.control.vtable.widget == null);
+    try testing.expect(sp.control.nativeWidget() == null);
 }
 
 test "StackPanel(horizontal): measure sums widths + takes the max height; arrange flows left-to-right" {

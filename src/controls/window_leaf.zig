@@ -191,8 +191,8 @@ test "WindowLeaf: it is a childless leaf, role .region, no native widget, not ow
     var leaf = WindowLeaf.init(H(1), I(1));
     try testing.expectEqual(@as(usize, 0), leaf.control.vtable.children(&leaf.control).len);
     try testing.expectEqual(core.Role.region, leaf.control.role);
-    try testing.expect(leaf.control.vtable.widget == null);
-    try testing.expect(!leaf.control.vtable.owner_draw); // it draws no cells — pixels are the window backing
+    try testing.expect(leaf.control.nativeWidget() == null);
+    try testing.expect(!leaf.control.isOwnerDraw()); // it draws no cells — pixels are the window backing
 }
 
 test "WindowLeaf: the incarnation guard — a bumped incarnation makes the bound leaf stale" {

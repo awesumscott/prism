@@ -55,7 +55,7 @@ pub const Tag = struct {
         .children = core.noopChildren,
         .paint = paintFn,
         // widget = null — composite cell only
-        .owner_draw = true,
+        .native = .owner_draw,
         .semanticName = semanticNameFn,
         .derivedActions = derivedActionsFn,
     };
@@ -224,7 +224,7 @@ test "Tag: non-closable — role = .label, no on_keystroke" {
     const t = Tag.init("zig");
     try testing.expectEqual(core.Role.label, t.control.role);
     try testing.expect(!t.control.takesKeys());
-    try testing.expect(t.control.vtable.widget == null);
+    try testing.expect(t.control.nativeWidget() == null);
 }
 
 test "Tag: closable — role = .button, has on_keystroke" {

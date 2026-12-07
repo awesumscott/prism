@@ -30,7 +30,7 @@ pub const Rebar = struct {
         .arrange = arrangeFn,
         .render = renderFn,
         .children = childrenFn,
-        .widget = widgetFn,
+        .native = .{ .widget = widgetFn },
     };
 
     pub fn init(children: []const *Control) Rebar {
@@ -47,9 +47,9 @@ pub const Rebar = struct {
         const self: *Rebar = @constCast(@fieldParentPtr("control", c));
         const n = @min(self.children.len, MAX_REBAR_BANDS);
         for (self.children[0..n], 0..) |child, i| {
-            self.band_cache[i] = if (child.vtable.widget) |wfn| wfn(child).text else "";
+            self.band_cache[i] = if (child.nativeWidget()) |w| w.text else "";
         }
-        return .{ .kind = .rebar, .items = self.band_cache[0..n] };
+        return .{ .payload = .{ .rebar = .{ .items = self.band_cache[0..n] } } };
     }
 
     // ── measure: vertical stack of children (each child occupies its natural height) ───────────────
@@ -102,10 +102,10 @@ test "Rebar: maps to WidgetKind.rebar; band_cache carries child labels" {
     var tb = ToolBar.init(&.{ &b1.control, &b2.control });
     var rb = Rebar.init(&.{&tb.control});
 
-    const wgt = rb.control.vtable.widget.?(&rb.control);
-    try testing.expectEqual(core.WidgetKind.rebar, wgt.kind);
-    // The band caption for the ToolBar is its widget text — ToolBar.widget().text is "".
-    try testing.expectEqual(@as(usize, 1), wgt.items.len);
+    const wgt = rb.control.nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.rebar, wgt.kind());
+    // The band caption for the ToolBar is its widget text — ToolBar.nativeWidget().text is "".
+    try testing.expectEqual(@as(usize, 1), wgt.items().len);
 }
 
 test "Rebar: measure stacks children vertically; arrange places each at successive y" {

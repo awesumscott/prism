@@ -157,7 +157,7 @@ pub fn ReplTyped(
             .paint = paintFn,
             .text_caret = caretFn,
             // widget = null — cell-composite only
-            .owner_draw = true,
+            .native = .owner_draw,
         };
 
         pub fn init() Self {
@@ -727,7 +727,7 @@ test "Repl: role = .region, focusable, no native widget" {
     const r = TestRepl.init();
     try testing.expectEqual(core.Role.region, r.control.role);
     try testing.expect(r.control.takesKeys());
-    try testing.expect(r.control.vtable.widget == null);
+    try testing.expect(r.control.nativeWidget() == null);
 }
 
 test "Repl: empty command not pushed to history" {

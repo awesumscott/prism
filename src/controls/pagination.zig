@@ -63,7 +63,7 @@ pub const Pagination = struct {
         .children = core.noopChildren,
         .paint = paintFn,
         // widget = null — cell-composite only
-        .owner_draw = true,
+        .native = .owner_draw,
     };
 
     /// Initialise with a total page count and starting page (0-based, clamped).
@@ -465,7 +465,7 @@ test "Pagination: role = .group, focusable, no native widget" {
     const pg = Pagination.init(5, 0);
     try testing.expectEqual(core.Role.group, pg.control.role);
     try testing.expect(pg.control.on_keystroke != null);
-    try testing.expect(pg.control.vtable.widget == null);
+    try testing.expect(pg.control.nativeWidget() == null);
 }
 
 test "Pagination: render — current page bracketed in accent (ascii7)" {

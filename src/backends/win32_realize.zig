@@ -59,7 +59,7 @@ pub fn clipsSiblings(kind: WidgetKind) bool {
 /// a child without a descriptor, and `populateToolbar` skips blanks). `Window.realize` records one table entry per such child,
 /// so the command ids line up with the buttons the OS holds; this is the one predicate both use.
 pub fn toolbarButton(child: *const Control, label: []const u8) bool {
-    return child.vtable.widget != null and label.len != 0;
+    return child.hasNativeWidget() and label.len != 0;
 }
 
 /// The widget-table entries `Window.realize` records for a control of `kind`: one, plus one per button of a ToolBar. Checked against
@@ -98,16 +98,16 @@ pub fn listViewExStyles(kind: WidgetKind) u32 {
 /// with no native widget and no sash): its subtree is the composite's own cell structure, painted into ONE child window
 /// (`realizeOwnerDraw`), so nothing under it is ever a native widget. The focus walk and the tests share this answer.
 pub fn childrenToRealize(c: *Control) []const *Control {
-    if (c.vtable.widget == null and c.vtable.sash == null and c.vtable.owner_draw) return &.{};
-    if (c.vtable.widget) |widgetFn| {
-        if (!descendsIntoChildren(widgetFn(c).kind)) return &.{};
+    if (c.nativeWidget() == null and c.vtable.sash == null and c.isOwnerDraw()) return &.{};
+    if (c.nativeWidget()) |wgt| {
+        if (!descendsIntoChildren(wgt.kind())) return &.{};
     }
     return c.vtable.children(c);
 }
 
 /// Test helper: how many mapped (widget-bearing) controls a realize walk from `c` would create.
 fn countWidgets(c: *Control, out: []*Control, n: *usize) void {
-    if (c.vtable.widget != null) {
+    if (c.hasNativeWidget()) {
         out[n.*] = c;
         n.* += 1;
     }
@@ -145,7 +145,7 @@ test "childrenToRealize: an owner-draw island realizes no children, a native con
 }
 
 fn coordsIsland(c: *const Control) bool {
-    return c.vtable.widget == null and c.vtable.owner_draw;
+    return c.nativeWidget() == null and c.isOwnerDraw();
 }
 
 test "descendsIntoChildren: only a group walks its children in the trailing recursion" {
@@ -167,7 +167,7 @@ test "realize walk: a TableView of N rows x M columns realizes ONE widget, not N
     // The premise: the semantic face DOES carry cell widgets that would be realized if walked.
     const row0 = tbl.control.vtable.children(&tbl.control)[0];
     const cell0 = row0.vtable.children(row0)[0];
-    try testing.expectEqual(WidgetKind.edit, cell0.vtable.widget.?(cell0).kind);
+    try testing.expectEqual(WidgetKind.edit, cell0.nativeWidget().?.kind());
 
     var got: [64]*Control = undefined;
     var n: usize = 0;
@@ -211,7 +211,7 @@ test "realize walk: a TreeView and a List realize only themselves (no per-node L
     var tv = try prism.TreeView.init(a, &roots);
     const item0 = tv.control.vtable.children(&tv.control)[0];
     const lf = item0.vtable.children(item0)[0];
-    try testing.expectEqual(WidgetKind.label, lf.vtable.widget.?(lf).kind); // premise
+    try testing.expectEqual(WidgetKind.label, lf.nativeWidget().?.kind()); // premise
 
     var got: [32]*Control = undefined;
     var n: usize = 0;
@@ -230,11 +230,11 @@ test "realize walk: a GroupBox still realizes its child (the one kind that desce
         fn kids(_: *const Control) []const *Control {
             return &.{};
         }
-    }.kids, .widget = struct {
+    }.kids, .native = .{ .widget = struct {
         fn w(_: *const Control) prism.NativeWidget {
-            return .{ .kind = .label, .text = "x" };
+            return .{ .text = "x", .payload = .{ .label = .{} } };
         }
-    }.w };
+    }.w } };
     var leaf: Control = .{ .vtable = &lbl_vt };
     var gb = prism.GroupBox.init("g", &leaf);
     var got: [4]*Control = undefined;
@@ -248,17 +248,17 @@ test "realize walk: a SplitView is a native container, so both panes (native lea
         fn kids(_: *const Control) []const *Control {
             return &.{};
         }
-    }.kids, .widget = struct {
+    }.kids, .native = .{ .widget = struct {
         fn w(_: *const Control) prism.NativeWidget {
-            return .{ .kind = .listbox, .text = "x" };
+            return .{ .text = "x", .payload = .{ .listbox = .{} } };
         }
-    }.w };
+    }.w } };
     var left: Control = .{ .vtable = &lbl_vt };
     var right: Control = .{ .vtable = &lbl_vt };
     var sv = prism.SplitView.init(&left, &right);
     // Not an island (`realize`'s `owner_draw` branch returns before descending), and it carries the sash seam instead.
-    try testing.expect(!sv.control.vtable.owner_draw);
-    try testing.expect(sv.control.vtable.widget == null);
+    try testing.expect(!sv.control.isOwnerDraw());
+    try testing.expect(sv.control.nativeWidget() == null);
     try testing.expect(sv.control.vtable.sash != null);
     var got: [4]*Control = undefined;
     var n: usize = 0;

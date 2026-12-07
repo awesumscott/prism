@@ -527,7 +527,7 @@ test "GalleryView: root() exposes the bound subtree; the bound value tracks a VM
     // a VM command write propagates to the bound display cell: the TextBlock reads its text THROUGH
     // the bound signal (`bindText`), so its native-widget descriptor reflects the VM's new value.
     vm.increment();
-    const wgt = gv.v_count.control.vtable.widget.?(&gv.v_count.control);
+    const wgt = gv.v_count.control.nativeWidget().?;
     try testing.expectEqualStrings("counter: 1", wgt.text);
 }
 

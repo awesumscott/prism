@@ -1,7 +1,7 @@
 //! `StatusBar` — a bottom-docked strip of N text panes (a window's status line). A real `Control` (unlike
 //! MessageBox/Menu, a status bar IS a persistent node in the retained tree), so it carries a `widget()`
 //! mapping to `WidgetKind.statusbar` (win32 → `msctls_statusbar32`, GTK → a GtkStatusbar/box). Its pane
-//! texts ride the `NativeWidget.items` slice (the same channel List uses for its rows), so the native
+//! texts ride the `NativeWidget.payload.statusbar.items` slice (the same channel List uses for its rows), so the native
 //! backend reads them straight off the descriptor to set the bar's parts.
 //!
 //! Cell render: the panes are laid left→right across the bar's row, separated by a thin divider, each pane
@@ -47,7 +47,7 @@ pub const StatusBar = struct {
     /// its entry and fills the remainder.
     pub const PaneWidth = union(enum) { units: u16, fit };
 
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn, .paint = paintFn };
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .native = .{ .widget = widgetFn }, .paint = paintFn };
 
     /// A status bar over the given pane texts. The `panes` slice is caller-owned (typically a static or
     /// arena-backed array) and must outlive the control — the native descriptor exposes it directly.
@@ -156,7 +156,7 @@ pub const StatusBar = struct {
     /// backend (win32 `msctls_statusbar32`) reads `items` to set the bar's parts + per-part text.
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const StatusBar = @fieldParentPtr("control", c);
-        return .{ .kind = .statusbar, .items = self.panes };
+        return .{ .payload = .{ .statusbar = .{ .items = self.panes } } };
     }
 
     // A status bar is one row tall and spans the offered width (it docks across the bottom of its host).
@@ -300,11 +300,11 @@ test "StatusBar: statusbar_is_chrome collapses the in-tree slot; every other pro
 test "StatusBar: maps to WidgetKind.statusbar, descriptor carries the pane texts in items" {
     const panes = [_][]const u8{ "Ready", "Modified" };
     var sb = StatusBar.init(&panes);
-    const wgt = sb.control.vtable.widget.?(&sb.control);
-    try testing.expectEqual(core.WidgetKind.statusbar, wgt.kind);
-    try testing.expectEqual(@as(usize, 2), wgt.items.len);
-    try testing.expectEqualStrings("Ready", wgt.items[0]);
-    try testing.expectEqualStrings("Modified", wgt.items[1]);
+    const wgt = sb.control.nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.statusbar, wgt.kind());
+    try testing.expectEqual(@as(usize, 2), wgt.items().len);
+    try testing.expectEqualStrings("Ready", wgt.items()[0]);
+    try testing.expectEqualStrings("Modified", wgt.items()[1]);
     try testing.expectEqual(core.Role.region, sb.control.role); // semantic role set in init
 }
 

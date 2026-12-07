@@ -149,7 +149,7 @@ const TextBlock = @import("../text_block.zig").TextBlock;
 
 test "UniformGrid: layout-only — no native widget" {
     const ug = UniformGrid.init(&.{});
-    try testing.expect(ug.control.vtable.widget == null);
+    try testing.expect(ug.control.nativeWidget() == null);
 }
 
 test "UniformGrid: explicit 2x2 splits space into equal cells" {

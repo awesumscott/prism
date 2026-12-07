@@ -65,7 +65,7 @@ pub const ColorPicker = struct {
         .children = core.noopChildren,
         .paint = paintFn,
         // widget = null — composite cell control
-        .owner_draw = true,
+        .native = .owner_draw,
     };
 
     pub fn init(initial: Color) ColorPicker {
@@ -256,7 +256,7 @@ test "ColorPicker: init normalizes to a palette entry; default.white is valid" {
     try testing.expectEqual(Color.white, cp.selected());
     try testing.expectEqual(core.Role.group, cp.control.role);
     try testing.expect(cp.control.on_keystroke != null);
-    try testing.expect(cp.control.vtable.widget == null);
+    try testing.expect(cp.control.nativeWidget() == null);
 }
 
 test "ColorPicker: init normalizes Color.default to black (first palette entry)" {

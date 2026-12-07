@@ -112,7 +112,7 @@ pub const Stepper = struct {
         .children = core.noopChildren,
         .paint = paintFn,
         // widget = null — cell-composite only
-        .owner_draw = true,
+        .native = .owner_draw,
         .semanticValue = semanticValueFn,
     };
 
@@ -482,7 +482,7 @@ test "Stepper: role = .group, focusable, no native widget" {
     const st = Stepper.init(3, 0);
     try testing.expectEqual(core.Role.group, st.control.role);
     try testing.expect(st.control.on_keystroke != null);
-    try testing.expect(st.control.vtable.widget == null);
+    try testing.expect(st.control.nativeWidget() == null);
 }
 
 test "Stepper: render — done steps in accent, pending in fg, connector follows (ascii7)" {

@@ -12,7 +12,7 @@
 //! PgUp / PgDn move ten steps. They need the `set_value` cap held in `invoke_caps` when the action is gated.
 //! Tab/Escape NOT consumed (FocusRing acts on them).
 //!
-//! **Semantic face**: `role = .field`, focusable, value agent-readable via `NativeWidget.value`
+//! **Semantic face**: `role = .field`, focusable, value agent-readable via `NativeWidget.payload.numericupdown.value`
 //! (raw current value). Native mapping: `.numericupdown` → win32 msctls_updown32 + buddy EDIT.
 //!
 //! **Render**: `42 ^v` (ascii7) / `42 ▲▼` (unicode) — formatted value then a space and the
@@ -82,7 +82,7 @@ pub const NumericUpDown = struct {
         // `owner_draw` is intentionally NOT set: that flag is the explicit opt-in for composites that
         // have NO native widget, telling win32 to rasterize the cell Surface into a PrismOwnerDraw child
         // as a fallback. Now that `.widget` is wired, win32 takes the native path, not owner-draw.
-        .widget = widgetFn,
+        .native = .{ .widget = widgetFn },
         .paint = paintFn,
     };
 
@@ -91,14 +91,13 @@ pub const NumericUpDown = struct {
         // `value` is the raw (non-normalized) current value — win32 realize reads it via
         // `toI32Saturating(spec.value)`. `range_min`/`range_max` are the integer range bounds fed to
         // UDM_SETRANGE32. `range_step` is informational (onNudDelta drives via NumericUpDown.adjust(iDelta)).
-        return .{
-            .kind = .numericupdown,
+        return .{ .payload = .{ .numericupdown = .{
             .value = self.currentValue(),
             .range_min = self.range.min,
             .range_max = self.range.max,
             .range_step = self.range.step,
             .range_value = self.currentValue(),
-        };
+        } } };
     }
 
     pub const Options = struct {
@@ -393,15 +392,15 @@ test "NumericUpDown: role = .field, focusable, native widget maps to .numericupd
     const nud = try NumericUpDown.init(.{ .min = 0, .max = 10, .step = 1, .value = 5 });
     try testing.expectEqual(core.Role.field, nud.control.role);
     try testing.expect(nud.control.on_keystroke != null);
-    try testing.expect(nud.control.vtable.widget != null);
-    const wgt = nud.control.vtable.widget.?(&nud.control);
-    try testing.expectEqual(core.WidgetKind.numericupdown, wgt.kind);
-    try testing.expectApproxEqAbs(@as(f32, 5), wgt.value, 1e-5);
-    try testing.expectApproxEqAbs(@as(f32, 0), wgt.range_min, 1e-5);
-    try testing.expectApproxEqAbs(@as(f32, 10), wgt.range_max, 1e-5);
-    try testing.expectApproxEqAbs(@as(f32, 1), wgt.range_step, 1e-5);
+    try testing.expect(nud.control.hasNativeWidget());
+    const wgt = nud.control.nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.numericupdown, wgt.kind());
+    try testing.expectApproxEqAbs(@as(f32, 5), wgt.payload.numericupdown.value, 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 0), wgt.payload.numericupdown.range_min, 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 10), wgt.payload.numericupdown.range_max, 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 1), wgt.payload.numericupdown.range_step, 1e-5);
     // owner_draw must NOT be set (win32 takes the native path, not the PrismOwnerDraw fallback)
-    try testing.expect(!nud.control.vtable.owner_draw);
+    try testing.expect(!nud.control.isOwnerDraw());
 }
 
 test "NumericUpDown: renders value text + spinner glyphs (ascii7)" {
@@ -586,8 +585,8 @@ test "NumericUpDown: a bound signal at NaN / -0.2 / 1e20 renders clamped text, n
         defer s.deinit(testing.allocator);
         nud.control.render(&s);
         try testing.expectEqualStrings(cs.want[0..1], s.at(0, 0).glyph());
-        const wgt = nud.control.vtable.widget.?(&nud.control);
-        try testing.expect(wgt.range_value >= 0 and wgt.range_value <= 100); // what win32 will cast
+        const wgt = nud.control.nativeWidget().?;
+        try testing.expect(wgt.payload.numericupdown.range_value >= 0 and wgt.payload.numericupdown.range_value <= 100); // what win32 will cast
         // native paint
         var ps = try PixelSurface.init(testing.allocator, 96, 24);
         defer ps.deinit(testing.allocator);

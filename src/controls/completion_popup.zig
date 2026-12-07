@@ -143,7 +143,7 @@ pub const CompletionPopup = struct {
         .render = renderFn,
         .children = childrenFn,
         .paint = paintFn,
-        .widget = widgetFn,
+        .native = .{ .widget = widgetFn },
     };
 
     pub fn init(candidates: []const []const u8) CompletionPopup {
@@ -355,7 +355,7 @@ pub const CompletionPopup = struct {
     /// is a genuine data-bearing descriptor, not a bare tag.
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const CompletionPopup = @fieldParentPtr("control", c);
-        return .{ .kind = .completion_list, .items = self.candidates, .selected = self.selected };
+        return .{ .payload = .{ .completion_list = .{ .items = self.candidates, .selected = self.selected } } };
     }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native autocomplete list panel). DEFINING
@@ -434,16 +434,16 @@ test "CompletionPopup: init — default state" {
 
 test "CompletionPopup: maps to WidgetKind.completion_list, descriptor carries candidates + selected" {
     var cp = CompletionPopup.init(&sample_candidates);
-    try testing.expect(cp.control.vtable.widget != null);
-    var wgt = cp.control.vtable.widget.?(&cp.control);
-    try testing.expectEqual(core.WidgetKind.completion_list, wgt.kind);
-    try testing.expectEqual(@as(usize, 4), wgt.items.len);
-    try testing.expectEqualStrings("beta", wgt.items[1]);
-    try testing.expectEqual(@as(usize, 0), wgt.selected);
+    try testing.expect(cp.control.hasNativeWidget());
+    var wgt = cp.control.nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.completion_list, wgt.kind());
+    try testing.expectEqual(@as(usize, 4), wgt.items().len);
+    try testing.expectEqualStrings("beta", wgt.items()[1]);
+    try testing.expectEqual(@as(usize, 0), wgt.payload.completion_list.selected);
 
     cp.move(1); // select "beta"
-    wgt = cp.control.vtable.widget.?(&cp.control);
-    try testing.expectEqual(@as(usize, 1), wgt.selected);
+    wgt = cp.control.nativeWidget().?;
+    try testing.expectEqual(@as(usize, 1), wgt.payload.completion_list.selected);
 }
 
 test "CompletionPopup: show resets cursor and accepted; open-state is overlay membership" {

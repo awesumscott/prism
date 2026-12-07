@@ -269,7 +269,7 @@ pub const ContextMenu = struct {
         .render = renderFn,
         .children = childrenFn,
         .paint = paintFn,
-        .widget = widgetFn,
+        .native = .{ .widget = widgetFn },
     };
 
     /// Recover the `*ContextMenu` from its embedded control ONLY if `c` is genuinely one (its vtable matches). A host control
@@ -915,10 +915,10 @@ pub const ContextMenu = struct {
     /// can carry without re-deriving `attenuateChildCap`'s membrane a second time; the win32 reconcile
     /// casts back to `*ContextMenu` and reads `items`/`sub_items` off it (the
     /// `.statusbar` kind's `@fieldParentPtr` cast-back is the existing precedent for this shape). Present
-    /// only so `vtable.widget != null` is a discoverable, host-testable "has a native mapping" contract.
+    /// only so `vtable.native == .widget` is a discoverable, host-testable "has a native mapping" contract.
     fn widgetFn(c: *const Control) core.NativeWidget {
         _ = c;
-        return .{ .kind = .context_menu };
+        return .{ .payload = .context_menu };
     }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the USER32 `TrackPopupMenu` panel). DEFINING
@@ -1020,9 +1020,9 @@ test "ContextMenu: init highlights the first selectable row" {
 test "ContextMenu: maps to WidgetKind.context_menu (native TrackPopupMenu mapping)" {
     const items = sampleItems();
     var cm = ContextMenu.init(&items);
-    try testing.expect(cm.control.vtable.widget != null);
-    const wgt = cm.control.vtable.widget.?(&cm.control);
-    try testing.expectEqual(core.WidgetKind.context_menu, wgt.kind);
+    try testing.expect(cm.control.hasNativeWidget());
+    const wgt = cm.control.nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.context_menu, wgt.kind());
 }
 
 test "ContextMenu: move skips separators and wraps" {

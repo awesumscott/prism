@@ -22,7 +22,7 @@
 //! Horizontal: `◀`/`▶` arrows, `█` thumb, `─` track. Falls back to `^`/`v` / `<`/`>` / `#` / `-`
 //! on ascii7 tier. Arrows are colored `fg`, track with `border`, thumb with `accent`.
 //!
-//! **role = .field** (value is agent-readable). `NativeWidget.kind = .scrollbar`, `value = self.value`
+//! **role = .field** (value is agent-readable). `NativeWidget.payload = .scrollbar`, `value = self.value`
 //! (position-in-[0,1]), `thumb_ratio` (the page/content fraction → native `nPage`), `horizontal`
 //! (axis → `SBS_HORZ`/`SBS_VERT`). Win32 maps it to the built-in `"SCROLLBAR"` window class.
 
@@ -70,18 +70,17 @@ pub const ScrollBar = struct {
         .arrange = core.noopArrange,
         .render = renderFn,
         .children = core.noopChildren,
-        .widget = widgetFn,
+        .native = .{ .widget = widgetFn },
         .paint = paintFn,
     };
 
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const ScrollBar = @fieldParentPtr("control", c);
-        return .{
-            .kind = .scrollbar,
+        return .{ .payload = .{ .scrollbar = .{
             .value = self.clampedValue(),
             .thumb_ratio = self.thumb_ratio,
             .horizontal = (self.orientation == .horizontal),
-        };
+        } } };
     }
 
     /// Initialise a scrollbar on the given axis.
@@ -421,15 +420,15 @@ test "ScrollBar: maps to WidgetKind.scrollbar; NativeWidget carries value, thumb
     var sb = ScrollBar.init(.vertical);
     sb.value = 0.5;
     sb.thumb_ratio = 0.25;
-    const wgt = sb.control.vtable.widget.?(&sb.control);
-    try testing.expectEqual(core.WidgetKind.scrollbar, wgt.kind);
-    try testing.expectApproxEqAbs(@as(f32, 0.5), wgt.value, 1e-5);
-    try testing.expectApproxEqAbs(@as(f32, 0.25), wgt.thumb_ratio, 1e-5);
-    try testing.expect(!wgt.horizontal); // vertical → horizontal = false
+    const wgt = sb.control.nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.scrollbar, wgt.kind());
+    try testing.expectApproxEqAbs(@as(f32, 0.5), wgt.payload.scrollbar.value, 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 0.25), wgt.payload.scrollbar.thumb_ratio, 1e-5);
+    try testing.expect(!wgt.payload.scrollbar.horizontal); // vertical → horizontal = false
 
     var sbh = ScrollBar.init(.horizontal);
-    const wgth = sbh.control.vtable.widget.?(&sbh.control);
-    try testing.expect(wgth.horizontal); // horizontal → horizontal = true
+    const wgth = sbh.control.nativeWidget().?;
+    try testing.expect(wgth.payload.scrollbar.horizontal); // horizontal → horizontal = true
 }
 
 test "ScrollBar: setValue(NaN) goes to the low end, not 1.0" {

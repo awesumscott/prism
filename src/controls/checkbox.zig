@@ -61,11 +61,11 @@ pub const Checkbox = struct {
     // The toggle is auto-wired as a public `.toggle` action whose handler flips the state — so an agent
     // can drive the checkbox by verb, and the keyboard routes through the same action (below).
     const actions = [_]core.Action{.{ .verb = .toggle, .handler = toggleHandler }};
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = core.noopArrange, .render = renderFn, .children = core.noopChildren, .widget = widgetFn, .paint = paintFn, .semChecked = semCheckedFn };
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = core.noopArrange, .render = renderFn, .children = core.noopChildren, .native = .{ .widget = widgetFn }, .paint = paintFn, .semChecked = semCheckedFn };
 
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const Checkbox = @fieldParentPtr("control", c);
-        return .{ .kind = .checkbox, .text = self.label, .checked = self._checked };
+        return .{ .text = self.label, .payload = .{ .checkbox = .{ .checked = self._checked } } };
     }
 
     /// Recover the `*Checkbox` from its embedded control ONLY if `c` is genuinely one (its vtable matches). A host control
@@ -236,9 +236,9 @@ fn testOnChange(_: *Control, v: bool, _: ?*anyopaque) void {
 
 test "Checkbox: maps to a native checkbox widget carrying its label + checked state" {
     var cb = Checkbox.init("On", true);
-    const wgt = cb.control.vtable.widget.?(&cb.control);
-    try testing.expectEqual(core.WidgetKind.checkbox, wgt.kind);
-    try testing.expect(wgt.checked);
+    const wgt = cb.control.nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.checkbox, wgt.kind());
+    try testing.expect(wgt.payload.checkbox.checked);
 }
 
 test "Checkbox: renders the box + label, measures '[x] ' + label" {

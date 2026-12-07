@@ -62,7 +62,7 @@ pub const Accordion = struct {
         .children = childrenFn,
         .paint = paintFn,
         // widget = null — composite cell control, no native mapping
-        .owner_draw = true,
+        .native = .owner_draw,
     };
 
     /// vtable for each section header sub-control (registered at init).
@@ -487,7 +487,7 @@ test "Accordion: role = .group, widget = null" {
     var secs = [_]Section{.{ .title = "T", .content = &c1.control }};
     const acc = try Accordion.init(&secs, false);
     try testing.expectEqual(core.Role.group, acc.control.role);
-    try testing.expect(acc.control.vtable.widget == null);
+    try testing.expect(acc.control.nativeWidget() == null);
 }
 
 test "Accordion: section header semantic face — role=region, name=title, toggle action" {

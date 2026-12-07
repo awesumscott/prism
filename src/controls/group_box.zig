@@ -39,7 +39,7 @@ pub const GroupBox = struct {
     inset_w: u16 = 1,
     inset_h: u16 = 1,
 
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn, .paint = paintFn };
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .native = .{ .widget = widgetFn }, .paint = paintFn };
 
     pub fn init(title: []const u8, child: *Control) GroupBox {
         return .{
@@ -51,7 +51,7 @@ pub const GroupBox = struct {
 
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const GroupBox = @fieldParentPtr("control", c);
-        return .{ .kind = .group, .text = self.title };
+        return .{ .text = self.title, .payload = .group };
     }
 
     const currentGlyphs = frame_glyphs.current;
@@ -193,8 +193,8 @@ fn layoutAndRender(gb: *GroupBox, alloc: std.mem.Allocator, avail: Size) !Surfac
 test "GroupBox: layout-only-but-themed — maps to a native group frame carrying its title" {
     var t = TextBlock.init("x");
     var gb = GroupBox.init("Opts", &t.control);
-    const wgt = gb.control.vtable.widget.?(&gb.control);
-    try testing.expectEqual(core.WidgetKind.group, wgt.kind);
+    const wgt = gb.control.nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.group, wgt.kind());
     try testing.expect(std.mem.eql(u8, "Opts", wgt.text));
     try testing.expectEqual(core.Role.group, gb.control.role);
     try testing.expect(std.mem.eql(u8, "Opts", gb.control.name)); // title is the semantic name

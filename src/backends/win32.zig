@@ -2201,7 +2201,7 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
                                 const disabled = (dis.itemState & ODS_DISABLED) != 0;
                                 const colors = themedButtonColors(th, pressed, focused, disabled);
                                 // Retrieve the label from the control's current widget descriptor.
-                                const lbl: []const u8 = if (e.control.vtable.widget) |wfn| wfn(e.control).text else "";
+                                const lbl: []const u8 = if (e.control.nativeWidget()) |nw| nw.text else "";
                                 paintThemedButton(dis.hDC, dis.rcItem, colors, focused, lbl);
                                 return 1; // non-zero return = we handled it
                             }
@@ -3332,8 +3332,8 @@ fn dumpRects(c: *prism.Control, depth: usize) void {
     const r = c.rect;
     const d = c.desired;
     std.debug.print("[layout] {s}rect x={d} y={d} w={d} h={d} (desired {d}x{d}, od={}, widget={})\n", .{
-        pad[0..@min(depth * 2, pad.len)], r.x,                     r.y, r.w, r.h, d.w, d.h,
-        c.vtable.owner_draw,              c.vtable.widget != null,
+        pad[0..@min(depth * 2, pad.len)], r.x,                 r.y, r.w, r.h, d.w, d.h,
+        c.isOwnerDraw(),                  c.hasNativeWidget(),
     });
     for (c.vtable.children(c)) |k| dumpRects(k, depth + 1);
 }
@@ -3750,12 +3750,11 @@ pub const Window = struct {
         // A control whose rect its sibling widgets overlay (`realize_plan.clipsSiblings`: a tab's pages, a group's children),
         // sunk below them once they exist. See `sinkBelowSiblings`.
         var sink_after: HWND = null;
-        if (c.vtable.widget) |widgetFn| {
-            const spec = widgetFn(c);
+        if (c.nativeWidget()) |spec| {
             // Popup-family kinds and Tooltip are OWNED surfaces the OVERLAY RECONCILE creates for a pushed entry (`reconcileOverlay` ->
             // `realizeEntry`), not WS_CHILD widgets of the static walk, so they return here (the reconcile re-enters for a shell's CONTENTS).
             // Embedded directly in the static tree they are a silent no-HWND no-op, matching their hidden => no `children()` cell semantics.
-            switch (spec.kind) {
+            switch (spec.kind()) {
                 .context_menu, .flyout_popup, .completion_list, .tooltip => return,
                 else => {},
             }
@@ -3763,12 +3762,12 @@ pub const Window = struct {
             // EXHAUSTIVENESS GUARD: `mappedClass` is a `switch` with NO `else` — a new `WidgetKind` variant
             // breaks the WINDOWS cross-build here (a compile error, not a silent blank), so the native path
             // can't fall out of sync with the enum. The post-create population switch below also has no else.
-            const mapped = mappedClass(spec.kind);
+            const mapped = mappedClass(spec.kind());
             // The scroll host is an APP-registered class (like PrismOwnerDraw) — lazily register it before
             // the shared CreateWindowExW below, mirroring `realizeOwnerDraw`'s `ensureOwnerDrawClass` call.
-            if (spec.kind == .scrollviewer) ensureScrollHostClass(self.hinst);
+            if (spec.kind() == .scrollviewer) ensureScrollHostClass(self.hinst);
             // Table room first, so a refused control creates no window at all (a ToolBar needs one entry per button).
-            try self.reserve(realize_plan.slotsNeeded(spec.kind, if (spec.kind == .toolbar) c.vtable.children(c) else &.{}, spec.items));
+            try self.reserve(realize_plan.slotsNeeded(spec.kind(), if (spec.kind() == .toolbar) c.vtable.children(c) else &.{}, spec.items()));
             var buf: [512]u16 = undefined;
             const id = self.n_widgets + 1; // control id = widget index + 1 (WM_COMMAND LOWORD)
             // WS_GROUP marks the FIRST control of an auto-radio exclusion run: it goes on the first radio of a run and on the first NON-radio after
@@ -3777,27 +3776,27 @@ pub const Window = struct {
             var style = mapped[1];
             // A scrollbar's axis style isn't in mappedClass (the switch returns the bare base style so its
             // exhaustiveness stays simple); inject it here from the descriptor's `horizontal` flag.
-            if (spec.kind == .scrollbar) {
-                style |= if (spec.horizontal) SBS_HORZ else SBS_VERT;
+            if (spec.kind() == .scrollbar) {
+                style |= if (spec.payload.scrollbar.horizontal) SBS_HORZ else SBS_VERT;
             }
-            if (spec.kind == .label) style = labelStyle(style, spec.wrap);
-            if (realize_plan.clipsSiblings(spec.kind)) style |= WS_CLIPSIBLINGS;
-            if (spec.kind == .edit and spec.password) style |= ES_PASSWORD;
+            if (spec.kind() == .label) style = labelStyle(style, spec.payload.label.wrap);
+            if (realize_plan.clipsSiblings(spec.kind())) style |= WS_CLIPSIBLINGS;
+            if (spec.isPassword()) style |= ES_PASSWORD;
             // Themed owner-draw: when a button carries a prism Theme override, replace the default
             // BS_PUSHBUTTON style with BS_OWNERDRAW so the parent window handles all painting via
             // WM_DRAWITEM. Only the `.button` kind is owner-drawn here.
-            const is_themed_button = (spec.kind == .button and spec.theme != null);
+            const is_themed_button = (spec.kind() == .button and spec.theme != null);
             // Themed common controls cannot be flipped to BS_OWNERDRAW; the parent honors the theme via NM_CUSTOMDRAW (WM_NOTIFY ->
             // `handleCustomDraw`), so we only remember the theme and flag the entry. tree/list theme rows; trackbar + toolbar theme parts.
-            const is_themed_customdraw = ((spec.kind == .tree or spec.kind == .table or
-                spec.kind == .slider or spec.kind == .toolbar) and spec.theme != null);
+            const is_themed_customdraw = ((spec.kind() == .tree or spec.kind() == .table or
+                spec.kind() == .slider or spec.kind() == .toolbar) and spec.theme != null);
             if (is_themed_button) {
                 // Clear the button-class style bits and set BS_OWNERDRAW (= 0x0B). WS_CHILD | WS_VISIBLE
                 // are not button-style bits; mask them out, keep them, and OR in BS_OWNERDRAW.
                 const WS_STYLE_MASK: DWORD = 0x0000FFFF; // the lower 16 bits of a BUTTON style are the BS_* bits
                 style = (style & ~WS_STYLE_MASK) | WS_CHILD | WS_VISIBLE | BS_OWNERDRAW;
             }
-            if (spec.kind == .radio) {
+            if (spec.kind() == .radio) {
                 if (self.prev_radio) style &= ~WS_GROUP; // a continuing radio is NOT a group boundary
                 // a run-opening radio keeps the WS_GROUP already in its mapped style
             } else if (self.prev_radio) {
@@ -3832,70 +3831,70 @@ pub const Window = struct {
                 // A themed `.table`'s embedded column header (SysHeader32) HWND, captured below for the
                 // NM_CUSTOMDRAW header-theming path. `null` for every other kind.
                 var table_header_hwnd: HWND = null;
-                switch (spec.kind) {
+                switch (spec.payload) {
                     .label, .button, .edit, .group => {}, // caption-only: set by the window text already
-                    .textarea => {
+                    .textarea => |ta| {
                         // Caption set by CreateWindowExW already; apply the LOG stance:
                         // read_only via the runtime message (no per-kind style fork in mappedClass),
                         // and an initial tail pin so a pre-populated log opens at its end.
-                        if (spec.read_only) _ = SendMessageW(child, EM_SETREADONLY, 1, 0);
-                        applyTextRoom(child, spec.text_room);
-                        if (spec.follow_tail) {
+                        if (ta.read_only) _ = SendMessageW(child, EM_SETREADONLY, 1, 0);
+                        applyTextRoom(child, ta.text_room);
+                        if (ta.follow_tail) {
                             _ = SendMessageW(child, EM_SETSEL, 0x0FFF_FFFF, 0x0FFF_FFFF);
                             _ = SendMessageW(child, EM_SCROLLCARET, 0, 0);
                         }
                     },
-                    .checkbox, .radio => if (spec.checked) {
+                    inline .checkbox, .radio => |tg| if (tg.checked) {
                         _ = SendMessageW(child, BM_SETCHECK, 1, 0);
                     },
-                    .progress => {
+                    .progress => |pr| {
                         _ = SendMessageW(child, PBM_SETRANGE32, 0, PROGRESS_RANGE);
-                        _ = SendMessageW(child, PBM_SETPOS, progressPos(spec.value), 0);
+                        _ = SendMessageW(child, PBM_SETPOS, progressPos(pr.value), 0);
                     },
-                    .slider => {
+                    .slider => |sl| {
                         // TBM_SETRANGE lParam packs min(low word)/max(high word); we map [0,1]→0–TRACKBAR_MAX.
                         _ = SendMessageW(child, TBM_SETRANGE, 1, makeLong(0, TRACKBAR_MAX));
-                        _ = SendMessageW(child, TBM_SETPOS, 1, trackbarPos(spec.value));
+                        _ = SendMessageW(child, TBM_SETPOS, 1, trackbarPos(sl.value));
                     },
-                    .combo => {
-                        populateStrings(child, CB_ADDSTRING, spec.items);
-                        if (spec.items.len > 0) _ = SendMessageW(child, CB_SETCURSEL, @min(spec.selected, spec.items.len - 1), 0);
+                    .combo => |cb| {
+                        populateStrings(child, CB_ADDSTRING, cb.items);
+                        if (cb.items.len > 0) _ = SendMessageW(child, CB_SETCURSEL, @min(cb.selected orelse 0, cb.items.len - 1), 0);
                         // Created at the cell height above; now that the font and items are in, give it field + list.
                         _ = MoveWindow(child, @intCast(r.x), @intCast(r.y), @intCast(r.w), comboHwndHeight(child, r.h, self.dpi), 1);
                     },
-                    .listbox => {
-                        populateStrings(child, LB_ADDSTRING, spec.items);
+                    .listbox => |lb| {
+                        populateStrings(child, LB_ADDSTRING, lb.items);
                         // A List with no selection must not pre-select row 0 (-1 clears).
-                        const lb_sel: usize = @bitCast(list_plan.selectionToPush(if (spec.has_selection) spec.selected else null, spec.items.len));
+                        const lb_sel: usize = @bitCast(list_plan.selectionToPush(lb.selected, lb.items.len));
                         _ = SendMessageW(child, LB_SETCURSEL, lb_sel, 0);
                     },
-                    .tab => {
-                        insertTabs(child, spec.items);
+                    .tab => |tb| {
+                        insertTabs(child, tb.items);
                         // Restore the selected tab: rebuildBody() recreates the strip per page switch and a fresh SysTabControl32 defaults
                         // to tab 0, so without this a click on the falsely-selected tab fires no TCN_SELCHANGE and wedges the switch.
                         // Programmatic TCM_SETCURSEL does NOT re-fire TCN_SELCHANGE (no realize loop).
-                        _ = SendMessageW(child, TCM_SETCURSEL, spec.selected, 0);
+                        _ = SendMessageW(child, TCM_SETCURSEL, tb.selected orelse 0, 0);
                     },
                     .statusbar => {
                         const sb: *const prism.StatusBar = @fieldParentPtr("control", c);
                         setStatusParts(child, sb, layoutPx(&self.measure_ctx, &self.pixel_metrics));
                     },
-                    .tree => populateTree(child, spec.tree_nodes, spec.selected),
-                    .table => {
+                    .tree => |tr| populateTree(child, tr.nodes, tr.selected orelse 0),
+                    .table => |tbl| {
                         // Whole-row hit target + double buffering, before any row exists (01M8X8EN4); mask 0 = set exactly these.
-                        const lv_ex = realize_plan.listViewExStyles(spec.kind);
+                        const lv_ex = realize_plan.listViewExStyles(spec.kind());
                         if (lv_ex != 0) _ = SendMessageW(child, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, lv_ex);
-                        populateTable(child, spec.columns, spec.table_rows, spec.selected);
+                        populateTable(child, tbl.columns, tbl.rows, tbl.selected orelse 0);
                         // The header is the listview's own child; record its HWND so a header NM_CUSTOMDRAW
                         // (if forwarded to us) themes via `themeForHeaderHwnd`. LVM_GETHEADER → HWND.
                         if (is_themed_customdraw) {
                             table_header_hwnd = @ptrFromInt(@as(usize, @bitCast(SendMessageW(child, LVM_GETHEADER, 0, 0))));
                         }
                     },
-                    .scrollbar => {
+                    .scrollbar => |sb| {
                         // Set range + page + initial position via SetScrollInfo (SIF_ALL). The control
                         // redraws itself once positioned. The axis style was already injected above.
-                        const si = scrollbarInfo(spec.value, spec.thumb_ratio);
+                        const si = scrollbarInfo(sb.value, sb.thumb_ratio);
                         _ = SetScrollInfo(child, SB_CTL, &si, 1);
                     },
                     .numericupdown => {}, // handled below (multi-HWND path)
@@ -3912,10 +3911,11 @@ pub const Window = struct {
                 // NumericUpDown needs a companion updown spinner HWND: create it separately, link it to
                 // the buddy EDIT via UDM_SETBUDDY (auto-positions the spinner, resizes both), and record
                 // both HWNDs in one WidgetEntry. All other kinds use the standard single-HWND push below.
-                if (spec.kind == .numericupdown) {
-                    const nud_range_lo: i32 = udPos(spec.range_min);
-                    const nud_range_hi: i32 = udPos(spec.range_max);
-                    const nud_pos: i32 = udPos(spec.value);
+                if (spec.kind() == .numericupdown) {
+                    const nud = spec.payload.numericupdown;
+                    const nud_range_lo: i32 = udPos(nud.range_min);
+                    const nud_range_hi: i32 = udPos(nud.range_max);
+                    const nud_pos: i32 = udPos(nud.value);
                     // The spinner has no control id (hMenu = null); WM_NOTIFY/UDN_DELTAPOS carries hwndFrom, resolved via
                     // widgetByBuddyHwnd. UDS_SETBUDDYINT formats the integer into the buddy EDIT on each step; UDS_ARROWKEYS
                     // makes Up/Down drive the value; UDS_ALIGNRIGHT places the spinner on the right.
@@ -3937,13 +3937,13 @@ pub const Window = struct {
                         _ = SendMessageW(spinner, UDM_SETRANGE32, @bitCast(@as(isize, @intCast(nud_range_lo))), @intCast(nud_range_hi));
                         _ = SendMessageW(spinner, UDM_SETBUDDY, @intFromPtr(child), 0);
                         _ = SendMessageW(spinner, UDM_SETPOS32, 0, @intCast(nud_pos));
-                        self.record(.{ .control = c, .hwnd = child, .kind = spec.kind, .buddy_hwnd = spinner, .tab_page = self.realize_tab_page });
+                        self.record(.{ .control = c, .hwnd = child, .kind = spec.kind(), .buddy_hwnd = spinner, .tab_page = self.realize_tab_page });
                     } else {
                         // Spinner creation failed: record a plain EDIT entry (the value text still shows).
-                        self.record(.{ .control = c, .hwnd = child, .kind = spec.kind, .tab_page = self.realize_tab_page });
+                        self.record(.{ .control = c, .hwnd = child, .kind = spec.kind(), .tab_page = self.realize_tab_page });
                     }
                     self.prev_radio = false;
-                } else if (spec.kind == .toolbar) {
+                } else if (spec.kind() == .toolbar) {
                     // A ToolBar: record the toolbar HWND as a single WidgetEntry (for MoveWindow on resize),
                     // then populate the button strip and record one entry PER CHILD so WM_COMMAND(id) routes
                     // to the right prism child. Children are NOT separately realized (we stop the recursion).
@@ -3962,15 +3962,15 @@ pub const Window = struct {
                     // `self.n_widgets + 1` (next available slot id). `populateToolbar` fills the HWND.
                     const tb_base_id: i32 = @intCast(self.n_widgets + 1);
                     const tb_children = c.vtable.children(c);
-                    _ = populateToolbar(child, spec.items, tb_base_id);
+                    _ = populateToolbar(child, spec.items(), tb_base_id);
                     // Record one WidgetEntry per child (same HWND; the id is tb_base_id + child_index so
                     // onCommand(id) finds the right child through the normal id→widget[id-1] lookup).
                     var ci: usize = 0;
                     for (tb_children) |tb_child| {
                         // Skip children that have no widget descriptor (composites, blank-label items) — the
-                        // populateToolbar also skipped them, so their slot in spec.items is an empty string. The
+                        // populateToolbar also skipped them, so their slot in spec.items() is an empty string. The
                         // capacity for every button was reserved above (`slotsNeeded` uses this same predicate).
-                        const label = if (ci < spec.items.len) spec.items[ci] else "";
+                        const label = if (ci < spec.items().len) spec.items()[ci] else "";
                         ci += 1;
                         if (!realize_plan.toolbarButton(tb_child, label)) continue;
                         self.record(.{ .control = tb_child, .hwnd = child, .kind = .toolbar, .role = .{ .shares_hwnd_with = bar_idx }, .tab_page = self.realize_tab_page });
@@ -3979,7 +3979,7 @@ pub const Window = struct {
                     // Do NOT recurse: the ToolBar's children are encoded as TBBUTTON entries in the native
                     // HWND; separate HWND realize of them would create duplicate ghost controls.
                     return;
-                } else if (spec.kind == .rebar) {
+                } else if (spec.kind() == .rebar) {
                     // A Rebar container: record the rebar HWND (for MoveWindow), realize each child as a child of THE REBAR (every create
                     // parents to it, so the toolbars are visible band contents), and insert each realized ToolBar as a band captioned by
                     // ITS OWN child index (a non-toolbar child, or a toolbar that failed to realize, makes no band and so shifts nothing).
@@ -3996,18 +3996,19 @@ pub const Window = struct {
                         const bar_hwnd: HWND = for (self.widgets[first..self.n_widgets]) |we| {
                             if (we.kind == .toolbar and we.role == .owns_hwnd) break we.hwnd;
                         } else continue;
-                        insertRebarBand(child, bar_hwnd, if (ci < spec.items.len) spec.items[ci] else "", dpi);
+                        insertRebarBand(child, bar_hwnd, if (ci < spec.items().len) spec.items()[ci] else "", dpi);
                     }
                     self.tagHosted(n_before, .rebar);
                     self.prev_radio = false;
                     return; // children already realized above; skip the standard recursion
-                } else if (spec.kind == .scrollviewer) {
+                } else if (spec.kind() == .scrollviewer) {
                     // A ScrollViewer: `child` is the PrismScrollHost at the viewport's arranged rect. Set its frame-scrollbar range/page/position
                     // per axis, record the entry, then realize the single child subtree AS A CHILD OF THIS HOST (the Rebar branch's swapped-`self.hwnd`
                     // recursion). `ScrollViewer.arrangeFn` arranges its child at (0,0), so every descendant's `c.rect` is already host-local.
                     const shape = list_scroll.shapeOf(c);
-                    const hinfo = scrollHostRangeInfo(list_scroll.hostContent(shape, spec.content_w, r.w), r.w, list_scroll.hostOffset(shape, spec.scroll_x));
-                    const vinfo = scrollHostRangeInfo(list_scroll.hostContent(shape, spec.content_h, r.h), r.h, list_scroll.hostOffset(shape, spec.scroll_y));
+                    const svp = spec.payload.scrollviewer;
+                    const hinfo = scrollHostRangeInfo(list_scroll.hostContent(shape, svp.content_w, r.w), r.w, list_scroll.hostOffset(shape, svp.scroll_x));
+                    const vinfo = scrollHostRangeInfo(list_scroll.hostContent(shape, svp.content_h, r.h), r.h, list_scroll.hostOffset(shape, svp.scroll_y));
                     _ = SetScrollInfo(child, SB_HORZ, &hinfo, 1);
                     _ = SetScrollInfo(child, SB_VERT, &vinfo, 1);
                     const sh_data = entry_heap.create(ScrollHostData) catch {
@@ -4027,8 +4028,8 @@ pub const Window = struct {
                     // Honor a nonzero INITIAL scroll offset (rare, but correctness-complete): children were
                     // just created at their UNSCROLLED local position.
                     // A self-scrolling host's LISTBOX was created at the model's full-height rect: size it to the viewport now.
-                    if (spec.scroll_x != 0 or spec.scroll_y != 0 or shape == .self_scrolling) {
-                        self.repositionScrollChildren(child, spec.scroll_x, spec.scroll_y);
+                    if (svp.scroll_x != 0 or svp.scroll_y != 0 or shape == .self_scrolling) {
+                        self.repositionScrollChildren(child, svp.scroll_x, svp.scroll_y);
                     }
                     self.prev_radio = false;
                     return; // children already realized above; skip the standard trailing recursion
@@ -4037,28 +4038,32 @@ pub const Window = struct {
                         self.record(.{
                             .control = c,
                             .hwnd = child,
-                            .kind = spec.kind,
+                            .kind = spec.kind(),
                             .themed_draw = is_themed_button,
                             .themed_customdraw = is_themed_customdraw,
                             .theme_ptr = if (is_themed_button or is_themed_customdraw) spec.theme else null,
                             .tab_page = self.realize_tab_page,
                             .header_hwnd = table_header_hwnd, // non-null only for a themed `.table`
-                            .items_seen = list_plan.Seen.of(spec.items_gen, spec.items),
-                            .sel_pushed = switch (spec.kind) {
+                            .items_seen = list_plan.Seen.of(switch (spec.payload) {
+                                inline .combo, .tab, .listbox, .statusbar, .completion_list => |p| p.items_gen,
+                                else => 0,
+                            }, spec.items()),
+                            .sel_pushed = switch (spec.payload) {
                                 // populateTree/populateTable selected the cursor's row (when it names one).
-                                .tree => if (tree_plan.selectionAfterRebuild(spec.selected, spec.tree_nodes.len)) |sel_row| @as(isize, @intCast(sel_row)) else -1,
-                                .table => if (tree_plan.selectionAfterRebuild(spec.selected, spec.table_rows.len)) |sel_row| @as(isize, @intCast(sel_row)) else -1,
-                                else => list_plan.selectionToPush(if (spec.has_selection) spec.selected else null, spec.items.len),
+                                .tree => |tr| if (tree_plan.selectionAfterRebuild(tr.selected orelse 0, tr.nodes.len)) |sel_row| @as(isize, @intCast(sel_row)) else -1,
+                                .table => |tbl| if (tree_plan.selectionAfterRebuild(tbl.selected orelse 0, tbl.rows.len)) |sel_row| @as(isize, @intCast(sel_row)) else -1,
+                                inline .combo, .tab, .listbox, .statusbar, .completion_list => |p| list_plan.selectionToPush(p.selected, p.items.len),
+                                else => list_plan.selectionToPush(null, 0),
                             },
                         });
                     }
-                    if (spec.kind == .listbox) self.hookListPaging(child);
-                    self.prev_radio = (spec.kind == .radio); // track for the next widget's WS_GROUP decision
+                    if (spec.kind() == .listbox) self.hookListPaging(child);
+                    self.prev_radio = (spec.kind() == .radio); // track for the next widget's WS_GROUP decision
                     // A TabControl: pre-realize ALL page subtrees (not just the selected page `children()` exposes) so the per-page
                     // HWND show/hide cache is populated; widgets are tagged with their page index (`realize_tab_page`) and
                     // non-selected pages are hidden. `onTabSelChange` then shows/hides instead of rebuilding.
-                    if (realize_plan.clipsSiblings(spec.kind)) sink_after = child;
-                    if (spec.kind == .tab) {
+                    if (realize_plan.clipsSiblings(spec.kind())) sink_after = child;
+                    if (spec.kind() == .tab) {
                         try self.realizeTabPages(parent, c);
                         sinkBelowSiblings(child);
                         return; // skip the standard children() recursion — realizeTabPages handled it
@@ -4069,7 +4074,7 @@ pub const Window = struct {
             // A split container (SplitView): its divider is one small window of its own, and BOTH panes realize as themselves in the
             // trailing recursion below (an island would rasterize a native pane into a bitmap).
             try self.realizeSash(parent, c, sashFn(c));
-        } else if (c.vtable.owner_draw) {
+        } else if (c.isOwnerDraw()) {
             // A COMPOSITE control with no native widget: owner-draw it (its cell render rasterized to pixels
             // into a PrismOwnerDraw child). The whole subtree is painted by that child, so we do NOT recurse
             // into its children (they're the composite's own internal cell structure, not native widgets).
@@ -4109,7 +4114,7 @@ pub const Window = struct {
         if (n == 0) return;
         // Read the selected index via the public widget descriptor — the selected index is in
         // spec.selected (filled by widgetFn which calls the internal selectedIndex including sig path).
-        const sel = if (c.vtable.widget) |wfn| wfn(c).selected else 0;
+        const sel = if (c.nativeWidget()) |w| w.payload.tab.selected orelse 0 else 0;
         const r = c.rect;
         const page_rect = tc.pageRect(r);
         const page_avail = prism.Size{ .w = page_rect.w, .h = page_rect.h };
@@ -4271,7 +4276,7 @@ pub const Window = struct {
             // MoveWindow is skipped for them (the entry whose control IS the ToolBar moves the HWND). Detect: kind == .toolbar
             // AND the control's widget kind != .toolbar.
             if (e.kind == .toolbar) {
-                const is_bar_entry = if (e.control.vtable.widget) |wfn| wfn(e.control).kind == .toolbar else false;
+                const is_bar_entry = if (e.control.nativeWidget()) |w| w.kind() == .toolbar else false;
                 if (!is_bar_entry) continue; // per-button sub-entry — skip MoveWindow
                 // This is the toolbar bar entry; fall through to MoveWindow the whole HWND below.
             }
@@ -4319,15 +4324,14 @@ pub const Window = struct {
 
     /// Push a `.scrollviewer` entry's model state natively: both axes' range/page/pos, then its children's positions.
     fn pushScrollHost(self: *Window, e: *const WidgetEntry) void {
-        const wfn = e.control.vtable.widget orelse return;
-        const spec = wfn(e.control);
+        const sv = (e.control.nativeWidget() orelse return).payload.scrollviewer;
         const vp = e.control.rect;
         const shape = list_scroll.shapeOf(e.control);
-        const hinfo = scrollHostRangeInfo(list_scroll.hostContent(shape, spec.content_w, vp.w), vp.w, list_scroll.hostOffset(shape, spec.scroll_x));
-        const vinfo = scrollHostRangeInfo(list_scroll.hostContent(shape, spec.content_h, vp.h), vp.h, list_scroll.hostOffset(shape, spec.scroll_y));
+        const hinfo = scrollHostRangeInfo(list_scroll.hostContent(shape, sv.content_w, vp.w), vp.w, list_scroll.hostOffset(shape, sv.scroll_x));
+        const vinfo = scrollHostRangeInfo(list_scroll.hostContent(shape, sv.content_h, vp.h), vp.h, list_scroll.hostOffset(shape, sv.scroll_y));
         _ = SetScrollInfo(e.hwnd, SB_HORZ, &hinfo, 1);
         _ = SetScrollInfo(e.hwnd, SB_VERT, &vinfo, 1);
-        self.repositionScrollChildren(e.hwnd, spec.scroll_x, spec.scroll_y);
+        self.repositionScrollChildren(e.hwnd, sv.scroll_x, sv.scroll_y);
     }
 
     /// Reposition every realized widget whose immediate native parent is `host` (a `.scrollviewer` scroll
@@ -4446,20 +4450,20 @@ pub const Window = struct {
                 continue;
             }
             if (!e.control.needs_render) continue;
-            const spec = if (e.control.vtable.widget) |w| w(e.control) else continue;
+            const spec = e.control.nativeWidget() orelse continue;
             switch (e.kind) {
                 .label, .button, .edit, .group => {
                     // `group` caption + the text leaves: SetWindowTextW (a groupbox's title IS its window text).
                     var buf: [512]u16 = undefined;
                     if (e.kind == .label) { // `wrap` may have changed since realize: restyle, then the text push repaints
                         const cur: DWORD = @truncate(@as(usize, @bitCast(GetWindowLongPtrW(e.hwnd, GWL_STYLE))));
-                        const want = labelStyle(cur, spec.wrap);
+                        const want = labelStyle(cur, spec.payload.label.wrap);
                         if (want != cur) _ = SetWindowLongPtrW(e.hwnd, GWL_STYLE, @bitCast(@as(usize, want)));
                     }
                     // An EDIT that already holds the model's text (the user just typed it) is left alone: a push resets its caret.
                     if (e.kind == .edit) { // the mask may have toggled since realize
                         const cur: DWORD = @truncate(@as(usize, @bitCast(GetWindowLongPtrW(e.hwnd, GWL_STYLE))));
-                        if (edit_plan.passwordCharChange(cur & ES_PASSWORD != 0, spec.password, if (cur & ES_PASSWORD != 0 or !spec.password) 0 else maskChar(self.hwnd, self.hinst))) |ch| {
+                        if (edit_plan.passwordCharChange(cur & ES_PASSWORD != 0, spec.isPassword(), if (cur & ES_PASSWORD != 0 or !spec.isPassword()) 0 else maskChar(self.hwnd, self.hinst))) |ch| {
                             _ = SendMessageW(e.hwnd, EM_SETPASSWORDCHAR, ch, 0);
                             _ = InvalidateRect(e.hwnd, null, 1);
                         }
@@ -4473,20 +4477,21 @@ pub const Window = struct {
                     } else |_| {}
                 },
                 .textarea => {
+                    const ta = spec.payload.textarea;
                     // Same push as `.edit` (`spec.text` is LF from the model; converted here to the EDIT's CRLF) but through the LARGE module scratch: a chat-log
                     // TextArea is thousands of bytes, and a 512-unit stack buffer makes toWide FAIL so the push would vanish. Read the scroll
                     // state BEFORE the push resets it: at-bottom iff nPos + nPage > nMax (`nMax` is inclusive); a scrollbar-less log reads pinned.
                     // `read_only` and the limit are runtime state of the EDIT: re-apply when the model's differ (the realize-time send is not enough).
                     const style: DWORD = @truncate(@as(usize, @bitCast(GetWindowLongPtrW(e.hwnd, GWL_STYLE))));
-                    if ((style & ES_READONLY != 0) != spec.read_only) _ = SendMessageW(e.hwnd, EM_SETREADONLY, @intFromBool(spec.read_only), 0);
+                    if ((style & ES_READONLY != 0) != ta.read_only) _ = SendMessageW(e.hwnd, EM_SETREADONLY, @intFromBool(ta.read_only), 0);
                     const push = editNeedsPush(e.hwnd, .textarea, spec.text); // the user's typing is already in the EDIT: a push resets its caret
                     var si = SCROLLINFO{ .fMask = SIF_ALL };
-                    const was_at_bottom = if (spec.follow_tail and GetScrollInfo(e.hwnd, SB_VERT, &si) != 0)
+                    const was_at_bottom = if (ta.follow_tail and GetScrollInfo(e.hwnd, SB_VERT, &si) != 0)
                         win32_scroll.atBottom(si.nPos, si.nPage, si.nMax)
                     else
                         true;
                     if (push) _ = SendMessageW(e.hwnd, EM_SETLIMITTEXT, 0x7FFF_FFFE, 0); // a model push is not the user typing; the limit is re-stated below
-                    defer applyTextRoom(e.hwnd, spec.text_room);
+                    defer applyTextRoom(e.hwnd, ta.text_room);
                     const crlf = if (push) edit_plan.Crlf.init(&textarea_crlf_buf, spec.text, std.heap.page_allocator) catch null else null;
                     defer if (crlf) |c| c.deinit(std.heap.page_allocator);
                     if (!push or crlf == null) {} else if (wide_mod.Wide.init(&textarea_wide_buf, crlf.?.s, std.heap.page_allocator)) |w| {
@@ -4494,7 +4499,7 @@ pub const Window = struct {
                         g_edit_echo.enter(); // see `.edit` above
                         defer g_edit_echo.leave();
                         _ = SetWindowTextW(e.hwnd, w.z.ptr);
-                        if (spec.follow_tail and was_at_bottom) {
+                        if (ta.follow_tail and was_at_bottom) {
                             // The LOG stance: pin the view to the end (caret to the text end, then scroll it into view) ONLY when the
                             // reader was already at the bottom; a paged-up reader must not be yanked down by every arriving message.
                             // Paging back to the bottom re-pins.
@@ -4504,34 +4509,38 @@ pub const Window = struct {
                     } else |_| {}
                 },
                 .checkbox, .radio => {
-                    _ = SendMessageW(e.hwnd, BM_SETCHECK, if (spec.checked) 1 else 0, 0);
+                    _ = SendMessageW(e.hwnd, BM_SETCHECK, if (spec.payload == .checkbox) (if (spec.payload.checkbox.checked) 1 else 0) else (if (spec.payload.radio.checked) 1 else 0), 0);
                 },
                 .progress => {
-                    _ = SendMessageW(e.hwnd, PBM_SETPOS, progressPos(spec.value), 0);
+                    _ = SendMessageW(e.hwnd, PBM_SETPOS, progressPos(spec.payload.progress.value), 0);
                 },
                 .slider => {
-                    _ = SendMessageW(e.hwnd, TBM_SETPOS, 1, trackbarPos(spec.value));
+                    _ = SendMessageW(e.hwnd, TBM_SETPOS, 1, trackbarPos(spec.payload.slider.value));
                 },
                 // The strings were pushed once at realize; refill when the model's items moved on (`List.setItems`), else just the
                 // selection. Either push runs under `g_list_echo` so no notification it raises reads as a user's pick.
                 .combo, .listbox => {
+                    const lst: prism.NativeWidget.Items = switch (spec.payload) {
+                        inline .combo, .listbox => |p| p,
+                        else => unreachable,
+                    };
                     const is_combo = e.kind == .combo;
                     g_list_echo.enter();
                     defer g_list_echo.leave();
-                    if (list_plan.needsRefill(e.items_seen, spec.items_gen, spec.items)) {
+                    if (list_plan.needsRefill(e.items_seen, lst.items_gen, lst.items)) {
                         const old_len = e.items_seen.len;
-                        e.items_seen = list_plan.Seen.of(spec.items_gen, spec.items);
+                        e.items_seen = list_plan.Seen.of(lst.items_gen, lst.items);
                         _ = SendMessageW(e.hwnd, WM_SETREDRAW, 0, 0);
                         _ = SendMessageW(e.hwnd, if (is_combo) CB_RESETCONTENT else LB_RESETCONTENT, 0, 0);
-                        populateStrings(e.hwnd, if (is_combo) CB_ADDSTRING else LB_ADDSTRING, spec.items);
+                        populateStrings(e.hwnd, if (is_combo) CB_ADDSTRING else LB_ADDSTRING, lst.items);
                         _ = SendMessageW(e.hwnd, WM_SETREDRAW, 1, 0);
                         // The combo's HWND height counts its list rows (`comboHwndHeight`); the layout rect is unchanged.
-                        if (is_combo and list_plan.comboNeedsResize(old_len, spec.items.len)) {
+                        if (is_combo and list_plan.comboNeedsResize(old_len, lst.items.len)) {
                             _ = SetWindowPos(e.hwnd, null, 0, 0, @intCast(e.control.rect.w), comboHwndHeight(e.hwnd, e.control.rect.h, self.dpi), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
                         }
                         _ = InvalidateRect(e.hwnd, null, 1);
                     }
-                    const sel: usize = @bitCast(list_plan.selectionToPush(if (spec.has_selection) spec.selected else null, spec.items.len));
+                    const sel: usize = @bitCast(list_plan.selectionToPush(lst.selected, lst.items.len));
                     _ = SendMessageW(e.hwnd, if (is_combo) CB_SETCURSEL else LB_SETCURSEL, sel, 0);
                     // A selection the app moved (setSelected, a bound Signal) is revealed in a host that scrolls; an unchanged one is not.
                     if (!is_combo) {
@@ -4551,23 +4560,24 @@ pub const Window = struct {
                 // A native tree/table content change is reconciled incrementally (changed cells/labels, trailing rows) so the OS-owned
                 // selection and a tree's expand/collapse survive; a structural tree change falls back to clear+repopulate in `syncTree`.
                 // The cursor is pushed only when the app moved it off `sel_pushed` (01M8SF097), echo-guarded.
-                .tree => syncTree(e.hwnd, spec.tree_nodes, spec.selected, &e.sel_pushed),
-                .table => syncTable(e.hwnd, spec.columns, spec.table_rows, spec.selected, &e.sel_pushed),
+                .tree => syncTree(e.hwnd, spec.payload.tree.nodes, spec.payload.tree.selected orelse 0, &e.sel_pushed),
+                .table => syncTable(e.hwnd, spec.payload.table.columns, spec.payload.table.rows, spec.payload.table.selected orelse 0, &e.sel_pushed),
                 .scrollbar => {
                     // Model value or thumb_ratio changed: update the native scrollbar's pos/page/range.
-                    const si = scrollbarInfo(spec.value, spec.thumb_ratio);
+                    const si = scrollbarInfo(spec.payload.scrollbar.value, spec.payload.scrollbar.thumb_ratio);
                     _ = SetScrollInfo(e.hwnd, SB_CTL, &si, 1);
                 },
                 .numericupdown => {
                     // Push the new value to the updown spinner via UDM_SETPOS32. UDS_SETBUDDYINT will
                     // auto-format the integer into the buddy EDIT, so the visible text stays in sync.
-                    const nud_pos: i32 = udPos(spec.value);
+                    const nud_val = spec.payload.numericupdown.value;
+                    const nud_pos: i32 = udPos(nud_val);
                     // Not while the EDIT already shows the model's number (the user's typing): setting its text again moves the caret.
                     var wbuf: [64]u16 = undefined;
                     var ubuf: [192]u8 = undefined;
                     const typed = readEditText(e.hwnd, &wbuf, &ubuf);
                     defer if (typed) |t| t.deinit(std.heap.page_allocator);
-                    const push = if (typed) |t| edit_plan.nudNeedsPush(t.s, spec.value) else true;
+                    const push = if (typed) |t| edit_plan.nudNeedsPush(t.s, nud_val) else true;
                     if (push) if (e.buddy_hwnd) |sp| {
                         g_edit_echo.enter(); // UDS_SETBUDDYINT writes the buddy's text, which sends EN_CHANGE synchronously: ours, not the user's
                         defer g_edit_echo.leave();
@@ -5073,8 +5083,8 @@ pub const Window = struct {
             // An edit that would take the model past its byte room (a char of 2-3 bytes in one unit, a paste) is refused whole, as on
             // the other faces: the sync pushes the model's text back over it and the caret goes back to where it was before the edit
             // (EM_UNDO would undo the whole typing run, not the last key).
-            const wgt = if (e.control.vtable.widget) |wf| wf(e.control) else null;
-            if (wgt) |wg| if (wg.text_room) |room| if (lf.s.len > wg.text.len +| room) {
+            const wgt = e.control.nativeWidget();
+            if (wgt) |wg| if (wg.payload == .textarea) if (wg.payload.textarea.text_room) |room| if (lf.s.len > wg.text.len +| room) {
                 const caret: usize = @as(usize, @bitCast(SendMessageW(e.hwnd, EM_GETSEL, 0, 0))) >> 16 & 0xFFFF;
                 const was: usize = @intCast(@max(GetWindowTextLengthW(e.hwnd), 0));
                 e.control.invalidate(.visual); // so the sync revisits this control
@@ -5975,7 +5985,7 @@ pub const Window = struct {
         const data = try std.heap.page_allocator.create(PopupShellData);
         errdefer std.heap.page_allocator.destroy(data);
         // A `Popup` keeps its wrapped child; anything else realizes itself.
-        const is_popup = if (entry.control.vtable.widget) |w| w(entry.control).kind == .flyout_popup else false;
+        const is_popup = if (entry.control.nativeWidget()) |w| w.kind() == .flyout_popup else false;
         const popup: ?*prism.Popup = if (is_popup) @as(*prism.Popup, @fieldParentPtr("control", entry.control)) else null;
         data.* = .{
             .win = self,
@@ -6147,8 +6157,8 @@ pub const Window = struct {
     fn firstFollowTailTextarea(self: *Window) ?HWND {
         for (self.widgets[0..self.n_widgets]) |e| {
             if (e.kind == .textarea) {
-                if (e.control.vtable.widget) |wfn| {
-                    if (wfn(e.control).follow_tail) return e.hwnd;
+                if (e.control.nativeWidget()) |w| {
+                    if (w.payload.textarea.follow_tail) return e.hwnd;
                 }
             }
         }
@@ -9708,12 +9718,12 @@ test "reconcile: a close made from inside a pass ends its surface and loses noth
 }
 
 fn vLimitWidget(_: *const prism.Control) prism.NativeWidget {
-    return .{ .kind = .textarea, .text = "", .text_room = 8 };
+    return .{ .payload = .{ .textarea = .{ .text_room = 8 } } };
 }
 fn vLimitMeasure(_: *prism.Control, _: prism.Size, _: prism.LayoutContext) prism.Size {
     return .{ .w = 20, .h = 4 };
 }
-const v_limit_vtable = prism.Control.VTable{ .measure = vLimitMeasure, .arrange = vProbeArrange, .render = vProbeRender, .children = vProbeChildren, .widget = vLimitWidget };
+const v_limit_vtable = prism.Control.VTable{ .measure = vLimitMeasure, .arrange = vProbeArrange, .render = vProbeRender, .children = vProbeChildren, .native = .{ .widget = vLimitWidget } };
 
 test "textarea EDIT: read_only follows the model after present, and the descriptor's text_room limits what the user can type (01M972P6N follow-up, b8 T2/T3)" {
     var ta = prism.TextArea.init();

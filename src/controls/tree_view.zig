@@ -112,7 +112,7 @@ pub const TreeView = struct {
     /// here by pushing it. Unset, the request is not taken and continues outward.
     on_context: ?*const fn (*Control, node: ?*TreeNode, x: u16, y: u16, ctx: ?*anyopaque) void = null,
 
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn, .activate_at = onPointer, .paint = paintFn };
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .native = .{ .widget = widgetFn }, .activate_at = onPointer, .paint = paintFn };
 
     /// The native `.tree` descriptor: the flattened (pre-order, depth-tagged) PROJECTED forest — exactly the
     /// visible rows the cell render + the semantic face expose, so a SysTreeView32 enumerates the same nodes
@@ -120,7 +120,16 @@ pub const TreeView = struct {
     /// outlive the realize pass. The control still renders its OWN cells when no native backend is present.
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const TreeView = @fieldParentPtr("control", c);
-        return .{ .kind = .tree, .tree_nodes = self.node_descs, .selected = self.cursor, .theme = self.theme };
+        return .{
+            .theme = self.theme,
+            .payload = .{
+                .tree = .{
+                    .nodes = self.node_descs,
+                    // An empty forest has no selection (null), not row 0.
+                    .selected = if (self.node_descs.len == 0) null else self.cursor,
+                },
+            },
+        };
     }
 
     /// Build a TreeView over `roots`. Allocates the visible-row index on an internal `scratch` arena seeded
@@ -837,7 +846,7 @@ pub const LabelField = struct {
         .arrange = core.noopArrange,
         .render = renderFn,
         .children = core.noopChildren,
-        .widget = widgetFn,
+        .native = .{ .widget = widgetFn },
     };
 
     fn init(label: []const u8) LabelField {
@@ -848,7 +857,7 @@ pub const LabelField = struct {
     }
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const LabelField = @fieldParentPtr("control", c);
-        return .{ .kind = .label, .text = self.text };
+        return .{ .text = self.text, .payload = .{ .label = .{} } };
     }
     fn measureFn(_: *Control, _: Size, _: core.LayoutContext) Size {
         return .{};
@@ -1168,6 +1177,14 @@ test "TreeView: an empty forest is a zero-size, child-free control" {
     try testing.expect(!tv.control.keystroke(Keystroke.key(.arrow_down))); // a key on an empty tree is not consumed
 }
 
+test "TreeView: an empty forest reports NO native selection (null), not row 0" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var roots = [_]TreeNode{};
+    var tv = try TreeView.init(arena.allocator(), &roots);
+    try testing.expectEqual(@as(?usize, null), tv.control.nativeWidget().?.payload.tree.selected);
+}
+
 test "TreeView: maps to WidgetKind.tree with a flattened depth-tagged node descriptor" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -1175,23 +1192,23 @@ test "TreeView: maps to WidgetKind.tree with a flattened depth-tagged node descr
     var src_kids = [_]TreeNode{ .{ .label = "a" }, .{ .label = "b" } };
     var roots = [_]TreeNode{ .{ .label = "src", .children = &src_kids, .expanded = true }, .{ .label = "docs" } };
     var tv = try TreeView.init(a, &roots);
-    const wgt = tv.control.vtable.widget.?(&tv.control);
-    try testing.expectEqual(core.WidgetKind.tree, wgt.kind);
+    const wgt = tv.control.nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.tree, wgt.kind());
     // visible (expanded) forest, pre-order with depth: src(d0,branch), a(d1), b(d1), docs(d0)
-    try testing.expectEqual(@as(usize, 4), wgt.tree_nodes.len);
-    try testing.expectEqualStrings("src", wgt.tree_nodes[0].label);
-    try testing.expectEqual(@as(u16, 0), wgt.tree_nodes[0].depth);
-    try testing.expect(wgt.tree_nodes[0].has_children);
-    try testing.expectEqualStrings("a", wgt.tree_nodes[1].label);
-    try testing.expectEqual(@as(u16, 1), wgt.tree_nodes[1].depth);
-    try testing.expect(!wgt.tree_nodes[1].has_children); // leaf
-    try testing.expectEqualStrings("docs", wgt.tree_nodes[3].label);
-    try testing.expectEqual(@as(u16, 0), wgt.tree_nodes[3].depth);
+    try testing.expectEqual(@as(usize, 4), wgt.payload.tree.nodes.len);
+    try testing.expectEqualStrings("src", wgt.payload.tree.nodes[0].label);
+    try testing.expectEqual(@as(u16, 0), wgt.payload.tree.nodes[0].depth);
+    try testing.expect(wgt.payload.tree.nodes[0].has_children);
+    try testing.expectEqualStrings("a", wgt.payload.tree.nodes[1].label);
+    try testing.expectEqual(@as(u16, 1), wgt.payload.tree.nodes[1].depth);
+    try testing.expect(!wgt.payload.tree.nodes[1].has_children); // leaf
+    try testing.expectEqualStrings("docs", wgt.payload.tree.nodes[3].label);
+    try testing.expectEqual(@as(u16, 0), wgt.payload.tree.nodes[3].depth);
     // a collapsed branch projects only itself (the ruling) — re-flatten after collapsing "src"
     src_kids[0].label = "a"; // (no-op; keep slice alive)
     tv.setExpanded(&roots[0], false);
-    const wgt2 = tv.control.vtable.widget.?(&tv.control);
-    try testing.expectEqual(@as(usize, 2), wgt2.tree_nodes.len); // src(collapsed) + docs
+    const wgt2 = tv.control.nativeWidget().?;
+    try testing.expectEqual(@as(usize, 2), wgt2.payload.tree.nodes.len); // src(collapsed) + docs
 }
 
 // ── virtualization tests ─────────────────────────────────────────────────────────────────────────
@@ -1363,8 +1380,8 @@ test "TreeView: each visible listitem exposes one .field child with name='label'
     try testing.expectEqual(@as(usize, 1), alpha_fields.len);
     try testing.expectEqual(core.Role.field, alpha_fields[0].role);
     try testing.expectEqualStrings("label", alpha_fields[0].name);
-    const alpha_wgt = alpha_fields[0].vtable.widget.?(alpha_fields[0]);
-    try testing.expectEqual(core.WidgetKind.label, alpha_wgt.kind);
+    const alpha_wgt = alpha_fields[0].nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.label, alpha_wgt.kind());
     try testing.expectEqualStrings("alpha", alpha_wgt.text);
 
     // Second listitem (beta) → one .field child with name="label", widget().text="beta"
@@ -1374,7 +1391,7 @@ test "TreeView: each visible listitem exposes one .field child with name='label'
     try testing.expectEqual(@as(usize, 1), beta_fields.len);
     try testing.expectEqual(core.Role.field, beta_fields[0].role);
     try testing.expectEqualStrings("label", beta_fields[0].name);
-    const beta_wgt = beta_fields[0].vtable.widget.?(beta_fields[0]);
+    const beta_wgt = beta_fields[0].nativeWidget().?;
     try testing.expectEqualStrings("beta", beta_wgt.text);
 }
 
@@ -1394,7 +1411,7 @@ test "TreeView: .field children survive expand/collapse (re-flatten re-seats poi
         try testing.expectEqual(@as(usize, 1), visible.len);
         const root_fields = visible[0].vtable.children(visible[0]);
         try testing.expectEqual(@as(usize, 1), root_fields.len);
-        const wgt = root_fields[0].vtable.widget.?(root_fields[0]);
+        const wgt = root_fields[0].nativeWidget().?;
         try testing.expectEqualStrings("root", wgt.text);
     }
 
@@ -1407,7 +1424,7 @@ test "TreeView: .field children survive expand/collapse (re-flatten re-seats poi
         // row 1 = "child_a" listitem → .field with "child_a"
         const ca_fields = visible[1].vtable.children(visible[1]);
         try testing.expectEqual(@as(usize, 1), ca_fields.len);
-        const wgt = ca_fields[0].vtable.widget.?(ca_fields[0]);
+        const wgt = ca_fields[0].nativeWidget().?;
         try testing.expectEqualStrings("child_a", wgt.text);
     }
 }
