@@ -139,7 +139,6 @@ const tb_btn_actions = [_]prism.Action{.{ .verb = .invoke, .handler = onToolbarB
 fn onToolbarBtn(_: *prism.Control, ctx: ?*anyopaque) void {
     sceneOf(ctx).tb_clicks += 1;
 }
-const tag_actions = [_]prism.Action{.{ .verb = .invoke, .handler = onTagClose }};
 fn onTagClose(_: *prism.Control, ctx: ?*anyopaque) void {
     sceneOf(ctx).tag_closes += 1;
 }
@@ -310,8 +309,7 @@ pub const GalleryScene = struct {
         self.p1_combo = prism.ComboBox.initNamed("mode", &combo_opts);
         self.p1_badge = prism.Badge.init("42");
         self.p1_avatar = prism.Avatar.init("SK");
-        self.p1_tag = prism.Tag.initClosable("gallery", .{ .verb = .invoke });
-        self.p1_tag.control.actions = &tag_actions; // the close verb dispatches through the control's own actions
+        self.p1_tag = prism.Tag.initClosable("gallery", .{ .verb = .invoke, .handler = onTagClose });
         self.p1_tag.control.ctx = self;
         self.p1_spin = prism.Spinner.init();
         self.p1_kids = .{

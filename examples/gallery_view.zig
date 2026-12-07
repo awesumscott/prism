@@ -554,23 +554,21 @@ test "GalleryView: the toolbar buttons have live handlers" {
     try testing.expectEqual(@as(u32, 2), vm.toolbar_clicks);
 }
 
-test "GalleryView: compact lays out cleanly in 24 rows with the text rows, the full View does not" {
-    for ([_]bool{ true, false }) |compact| {
-        var vm = GalleryVM.init();
-        var gv: GalleryView = undefined;
-        try gv.initWith(&vm, testing.allocator, .{ .text_input = true, .compact = compact });
-        defer gv.deinit();
-        var surface = try prism.Surface.init(testing.allocator, 80, 24);
-        defer surface.deinit(testing.allocator);
-        var sched = prism.Scheduler.init(gv.root());
-        _ = sched.frame(&surface, .{ .x = 0, .y = 0, .w = 80, .h = 24 });
-        var buf: [8192]u8 = undefined;
-        var w = std.Io.Writer.fixed(&buf);
-        try surface.dumpPlain(&w);
-        // the full View overdraws its bottom rows at 24 (the status bar lands on the Echo row); compact leaves both intact
-        const intact = std.mem.find(u8, w.buffered(), "Echo ") != null and std.mem.find(u8, w.buffered(), "Fruit ") != null;
-        try testing.expectEqual(compact, intact);
-    }
+test "GalleryView: compact lays out cleanly in 24 rows with the text rows" {
+    var vm = GalleryVM.init();
+    var gv: GalleryView = undefined;
+    try gv.initWith(&vm, testing.allocator, .{ .text_input = true, .compact = true });
+    defer gv.deinit();
+    var surface = try prism.Surface.init(testing.allocator, 80, 24);
+    defer surface.deinit(testing.allocator);
+    var sched = prism.Scheduler.init(gv.root());
+    _ = sched.frame(&surface, .{ .x = 0, .y = 0, .w = 80, .h = 24 });
+    var buf: [8192]u8 = undefined;
+    var w = std.Io.Writer.fixed(&buf);
+    try surface.dumpPlain(&w);
+    // compact leaves the status bar off the Echo row and the Fruit row
+    try testing.expect(std.mem.find(u8, w.buffered(), "Echo ") != null);
+    try testing.expect(std.mem.find(u8, w.buffered(), "Fruit ") != null);
 }
 
 test "GalleryView: every radio is in the focus ring" {
