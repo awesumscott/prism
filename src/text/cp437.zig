@@ -13,6 +13,7 @@
 //! these bytes to video memory) is separate. The mapping is the load-bearing, host-testable part.
 
 const std = @import("std");
+const unicode = @import("unicode.zig");
 
 /// CP437 byte for `cp`, or `'?'` if CP437 can't represent it.
 pub fn encode(cp: u21) u8 {
@@ -70,11 +71,7 @@ pub fn encode(cp: u21) u8 {
 /// or an empty cluster → '?'.
 pub fn encodeCluster(bytes: []const u8) u8 {
     if (bytes.len == 0) return '?';
-    const n = std.unicode.utf8ByteSequenceLength(bytes[0]) catch return '?';
-    if (n > bytes.len) return '?';
-    var it = (std.unicode.Utf8View.init(bytes[0..n]) catch return '?').iterator();
-    const cp = it.nextCodepoint() orelse return '?';
-    return encode(cp);
+    return encode(unicode.firstCodepoint(bytes));
 }
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────

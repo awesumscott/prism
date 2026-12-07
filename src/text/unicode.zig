@@ -130,6 +130,44 @@ fn isExtendedPictographic(cp: u21) bool {
     return inRanges(cp, &ud.ext_pic);
 }
 
+/// The code point of one complete UTF-8 sequence `seq` (non-empty); null if it is not exactly one valid
+/// code point (bad continuation, overlong, surrogate, too large, or a sequence cut short).
+pub fn decodeSeq(seq: []const u8) ?u21 {
+    var it = (std.unicode.Utf8View.init(seq) catch return null).iterator();
+    return it.nextCodepoint();
+}
+
+/// One code point of a lossy walk and the bytes it spans.
+pub const LossyCodepoint = struct { cp: u21, len: usize };
+
+/// Walk UTF-8 `bytes` one code point at a time, never failing: an invalid, overlong, surrogate or cut-short
+/// sequence yields '?'. The advance rule is the lead byte's sequence length clamped to the bytes left (a
+/// lead byte that is not a valid start advances 1), so every text-measuring and text-drawing walk
+/// agrees on how many glyphs a run holds.
+pub const LossyCodepoints = struct {
+    bytes: []const u8,
+    i: usize = 0,
+
+    pub fn init(bytes: []const u8) LossyCodepoints {
+        return .{ .bytes = bytes };
+    }
+
+    pub fn next(self: *LossyCodepoints) ?LossyCodepoint {
+        if (self.i >= self.bytes.len) return null;
+        const want = std.unicode.utf8ByteSequenceLength(self.bytes[self.i]) catch 1;
+        const len = @min(want, self.bytes.len - self.i);
+        const cp = decodeSeq(self.bytes[self.i..][0..len]) orelse '?';
+        self.i += len;
+        return .{ .cp = cp, .len = len };
+    }
+};
+
+/// The first code point of `bytes` (a cell's cluster): ' ' for an empty slice, '?' if it is not valid UTF-8.
+pub fn firstCodepoint(bytes: []const u8) u21 {
+    var it = LossyCodepoints.init(bytes);
+    return if (it.next()) |c| c.cp else ' ';
+}
+
 /// Iterate the grapheme clusters of a UTF-8 string. Implements full UAX-#29 (Unicode 15.1)
 /// grapheme cluster boundary rules GB1–GB13 + GB999.
 ///
@@ -887,4 +925,25 @@ test "nextScalar: a stray continuation byte or 0xF8+ is one byte, like GraphemeI
 test "GraphemeIterator: Regional Indicators are not Extended_Pictographic" {
     try testing.expect(!isExtendedPictographic(0x1F1E6));
     try testing.expect(isExtendedPictographic(0x1F600));
+}
+
+test "firstCodepoint / LossyCodepoints: invalid UTF-8 is '?' (an overlong 'A' is not 'A')" {
+    try testing.expectEqual(@as(u21, '?'), firstCodepoint("\xc1\x81"));
+    try testing.expectEqual(@as(u21, '?'), firstCodepoint("\xed\xa0\x80"));
+    try testing.expectEqual(@as(u21, '?'), firstCodepoint("\xe6\x97")); // cut short
+    try testing.expectEqual(@as(u21, '?'), firstCodepoint("\xc3\x28"));
+    try testing.expectEqual(@as(u21, 0x65E5), firstCodepoint("日"));
+    try testing.expectEqual(@as(u21, ' '), firstCodepoint(""));
+    try testing.expect(decodeSeq("\xc3\x28") == null);
+    try testing.expectEqual(@as(?u21, 'A'), decodeSeq("A"));
+
+    // The shared advance rule: a bad continuation swallows its lead's whole length, a stray continuation
+    // byte advances 1, a cut-short tail takes what is left.
+    var it = LossyCodepoints.init("a\xc1\x81\x80b\xe6\x97");
+    const want = [_]LossyCodepoint{
+        .{ .cp = 'a', .len = 1 }, .{ .cp = '?', .len = 2 }, .{ .cp = '?', .len = 1 },
+        .{ .cp = 'b', .len = 1 }, .{ .cp = '?', .len = 2 },
+    };
+    for (want) |w| try testing.expectEqualDeep(w, it.next().?);
+    try testing.expect(it.next() == null);
 }

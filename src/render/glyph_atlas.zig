@@ -44,6 +44,7 @@ const std = @import("std");
 const ps = @import("pixel_surface.zig");
 const fb = @import("framebuffer.zig");
 const ttf = @import("ttf.zig");
+const unicode = @import("../text/unicode.zig");
 
 const FontMetrics = ps.FontMetrics;
 const BitmapFont = fb.BitmapFont;
@@ -231,16 +232,13 @@ pub const GlyphAtlas = struct {
     pub fn measureText(self: *const GlyphAtlas, str: []const u8) u16 {
         var total: i32 = 0;
         var prev_cp: ?u21 = null;
-        var i: usize = 0;
-        while (i < str.len) {
-            const seq_len = std.unicode.utf8ByteSequenceLength(str[i]) catch 1;
-            const end = @min(i + seq_len, str.len);
-            const cp = fb.decodeSeq(str[i..end]) orelse '?';
+        var walk = unicode.LossyCodepoints.init(str);
+        while (walk.next()) |c| {
+            const cp = c.cp;
             if (prev_cp) |pc| total += self.kernAdjust(pc, cp);
             const entry = self.lookup(cp);
             total += entry.advance;
             prev_cp = cp;
-            i += end - i;
         }
         return @intCast(std.math.clamp(total, 0, std.math.maxInt(u16)));
     }
@@ -689,24 +687,22 @@ pub fn atlasMetrics(ctx: *const AtlasContext) FontMetrics {
 /// starts at or past `clip_x1`. Shared by the background fill and the glyph blend of `drawTextPixelAtlas`.
 const Run = struct {
     atlas: *const GlyphAtlas,
-    str: []const u8,
     x: u32,
     clip_x1: u32,
-    i: usize = 0,
+    walk: unicode.LossyCodepoints,
     pen: u32,
     prev: ?u21 = null,
 
     const Step = struct { cp: u21, pen: u32, advance: u16 };
 
     fn init(atlas: *const GlyphAtlas, x: u32, clip_x1: u32, str: []const u8) Run {
-        return .{ .atlas = atlas, .str = str, .x = x, .clip_x1 = clip_x1, .pen = x };
+        return .{ .atlas = atlas, .walk = unicode.LossyCodepoints.init(str), .x = x, .clip_x1 = clip_x1, .pen = x };
     }
 
     fn next(self: *Run) ?Step {
-        if (self.i >= self.str.len or self.pen >= self.clip_x1) return null;
-        const seq_len = std.unicode.utf8ByteSequenceLength(self.str[self.i]) catch 1;
-        const end = @min(self.i + seq_len, self.str.len);
-        const cp = fb.decodeSeq(self.str[self.i..end]) orelse '?';
+        if (self.pen >= self.clip_x1) return null;
+        const c = self.walk.next() orelse return null;
+        const cp = c.cp;
         // Apply the baked kern adjustment BEFORE placing this glyph (0 for un-kerned atlases → the pen
         // lands identically to the pure-advance path). A negative kern can pull the pen back, but never
         // before the run's start `x` (saturating subtract keeps it in-bounds).
@@ -720,7 +716,6 @@ const Run = struct {
         const step = Step{ .cp = cp, .pen = self.pen, .advance = advance };
         self.pen +|= advance;
         self.prev = cp;
-        self.i = end;
         return step;
     }
 };

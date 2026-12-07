@@ -9,6 +9,7 @@ const std = @import("std");
 const core = @import("../core/core.zig");
 const Surface = core.Surface;
 const Color = core.Color;
+const unicode = @import("../text/unicode.zig");
 
 /// A linear 32-bit framebuffer (`0x00RRGGBB`), `pitch` pixels per row (stride, ≥ width).
 pub const Framebuffer = struct {
@@ -102,20 +103,6 @@ pub const default_palette = [8]u32{
     0x000000, 0xAA0000, 0x00AA00, 0xAA5500, 0x0000AA, 0xAA00AA, 0x00AAAA, 0xAAAAAA,
 };
 
-/// The code point of one complete UTF-8 sequence `seq` (non-empty); null if it is not exactly one valid
-/// code point (bad continuation, overlong, surrogate, too large, or a sequence cut short).
-pub fn decodeSeq(seq: []const u8) ?u21 {
-    var it = (std.unicode.Utf8View.init(seq) catch return null).iterator();
-    return it.nextCodepoint();
-}
-
-fn firstCp(bytes: []const u8) u21 {
-    if (bytes.len == 0) return ' ';
-    const n = std.unicode.utf8ByteSequenceLength(bytes[0]) catch return '?';
-    if (n > bytes.len) return '?';
-    return decodeSeq(bytes[0..n]) orelse '?';
-}
-
 /// Blit `surface` into `fb` using `font` and `palette`. Each cell becomes a `cell_w × cell_h` block at
 /// `(x·cell_w, y·cell_h)`: glyph bits → foreground, the rest → background. A continuation cell (the right
 /// half of a wide glyph) paints background; the wide glyph is drawn in its own (left) cell, clipped —
@@ -126,7 +113,7 @@ pub fn present(surface: *const Surface, fb: Framebuffer, font: BitmapFont, palet
         var x: u16 = 0;
         while (x < surface.w) : (x += 1) {
             const cell = surface.at(x, y);
-            const rows: [16]u8 = if (cell.cont) @splat(0) else font.glyph(firstCp(cell.glyph()));
+            const rows: [16]u8 = if (cell.cont) @splat(0) else font.glyph(unicode.firstCodepoint(cell.glyph()));
             const fg = palette[paletteIndex(cell.fg, false)];
             const bg = palette[paletteIndex(cell.bg, true)];
             const base_x = @as(u32, x) * font.cellW();
@@ -609,15 +596,6 @@ test "present at scale 2: a glyph with INTERIOR structure replicates horizontall
             try testing.expectEqual(p1[(y / 2) * 8 + (x / 2)], p2[y * 16 + x]);
         }
     }
-}
-
-test "firstCp / decodeSeq: invalid UTF-8 is '?' (an overlong 'A' is not 'A')" {
-    try testing.expectEqual(@as(u21, '?'), firstCp("\xc1\x81"));
-    try testing.expectEqual(@as(u21, '?'), firstCp("\xed\xa0\x80"));
-    try testing.expectEqual(@as(u21, '?'), firstCp("\xe6\x97")); // cut short
-    try testing.expectEqual(@as(u21, 0x65E5), firstCp("日"));
-    try testing.expect(decodeSeq("\xc3\x28") == null);
-    try testing.expectEqual(@as(?u21, 'A'), decodeSeq("A"));
 }
 
 test "present: blits a cell's glyph into the framebuffer with fg/bg colours" {

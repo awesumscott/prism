@@ -39,6 +39,7 @@ const std = @import("std");
 const core = @import("../core/core.zig");
 const fb = @import("framebuffer.zig");
 const ga = @import("glyph_atlas.zig");
+const unicode = @import("../text/unicode.zig");
 
 const BitmapFont = fb.BitmapFont;
 pub const font8x8 = fb.font8x8;
@@ -292,12 +293,8 @@ fn fixedTextWidth(comptime cell_w: u16) *const fn (?*const anyopaque, []const u8
     return struct {
         fn f(_: ?*const anyopaque, str: []const u8) u16 {
             var n: u16 = 0;
-            var i: usize = 0;
-            while (i < str.len) {
-                const len = std.unicode.utf8ByteSequenceLength(str[i]) catch 1;
-                n +|= cell_w;
-                i += len;
-            }
+            var walk = unicode.LossyCodepoints.init(str);
+            while (walk.next()) |_| n +|= cell_w;
             return n;
         }
     }.f;
@@ -692,16 +689,12 @@ pub const PixelSurface = struct {
             return;
         if (avail_h == 0) return;
         var cx = x;
-        var i: usize = 0;
-        while (i < str.len) {
-            if (cx >= clip_x1 or cx >= self.width) break;
-            const seq_len = std.unicode.utf8ByteSequenceLength(str[i]) catch 1;
-            const end = @min(i + seq_len, str.len);
-            const cp = fb.decodeSeq(str[i..end]) orelse '?';
+        var walk = unicode.LossyCodepoints.init(str);
+        while (cx < clip_x1 and cx < self.width) {
+            const cp = (walk.next() orelse break).cp;
             const avail_w = @min(clip_x1 - cx, self.width - cx);
             bitmapGlyphDraw(self.pixels, self.pitch, cx, ty, avail_w, @min(ch, avail_h), cp, fg, bg, font);
             cx +|= cw;
-            i += seq_len;
         }
     }
 
@@ -734,13 +727,9 @@ pub const PixelSurface = struct {
         const bh = @min(ch, clip_y1 - y);
         var scratch: [lead_scratch_px]u32 = undefined;
         var cx = x;
-        var i: usize = 0;
-        while (i < str.len) {
-            if (cx >= clip_x1) break;
-            const seq_len = std.unicode.utf8ByteSequenceLength(str[i]) catch 1;
-            const end = @min(i + seq_len, str.len);
-            const cp = fb.decodeSeq(str[i..end]) orelse '?';
-            i += seq_len;
+        var walk = unicode.LossyCodepoints.init(str);
+        while (cx < clip_x1) {
+            const cp = (walk.next() orelse break).cp;
             const bw = @min(cw, clip_x1 - cx);
             defer cx +|= cw;
             // The block's visible part: inside the clip on every side.
@@ -1944,12 +1933,7 @@ pub const CellAdapter = struct {
                 const fg = ps.theme.resolveCell(cell.fg, false);
                 // Decode the first codepoint from the cluster
                 const glyph_bytes = cell.glyph();
-                const cp: u21 = blk: {
-                    if (glyph_bytes.len == 0) break :blk ' ';
-                    const n = std.unicode.utf8ByteSequenceLength(glyph_bytes[0]) catch break :blk '?';
-                    const seq = glyph_bytes[0..@min(n, glyph_bytes.len)];
-                    break :blk fb.decodeSeq(seq) orelse '?';
-                };
+                const cp = unicode.firstCodepoint(glyph_bytes);
                 const avail_w = @min(clip_w, ps.width - px);
                 // The blit writes directly to ps.pixels (bypassing put), so hand it the ALREADY-folded
                 // band row `ty` and the band-relative height budget.
