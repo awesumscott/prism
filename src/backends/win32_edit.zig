@@ -27,7 +27,19 @@ pub fn applyEnChange(echo_active: bool, ctl: *prism.Control, native: []const u8)
     if (echo_active) return false;
     const hook = ctl.native_edit orelse return false;
     const w = ctl.vtable.widget orelse return false;
-    if (!needsPush(native, w(ctl).editText())) return false;
+    const wgt = w(ctl);
+    if (wgt.kind == .textarea) {
+        // until 08d: TextArea still sends CRLF; `native` is LF, so compare through an LF view of the model's text
+        var stack: [4096]u8 = undefined;
+        const mt = wgt.editText();
+        const differs = if (mt.len > stack.len) true else blk: {
+            @memcpy(stack[0..mt.len], mt);
+            break :blk needsPush(native, crlfToLf(stack[0..mt.len]));
+        };
+        if (!differs) return false;
+        return hook(ctl, native);
+    }
+    if (!needsPush(native, wgt.editText())) return false;
     return hook(ctl, native);
 }
 
@@ -70,6 +82,51 @@ pub fn passwordCharChange(has: bool, want: bool, mask_char: u16) ?u16 {
     if (has == want) return null;
     return if (want) mask_char else 0;
 }
+
+/// `buf` with every `\r` that is directly followed by `\n` dropped, in place; returns the shortened prefix. A lone `\r` stays.
+pub fn crlfToLf(buf: []u8) []u8 {
+    var w: usize = 0;
+    for (buf, 0..) |ch, i| {
+        if (ch == '\r' and i + 1 < buf.len and buf[i + 1] == '\n') continue;
+        buf[w] = ch;
+        w += 1;
+    }
+    return buf[0..w];
+}
+
+/// The LF text `lf` as CRLF (a `\n` whose previous byte is not `\r` gets one), in `stack` when it fits and in an allocation
+/// otherwise. Text with no bare `\n` is returned as itself, uncopied.
+pub const Crlf = struct {
+    s: []const u8,
+    heap: ?[]u8 = null,
+
+    pub fn init(stack: []u8, lf: []const u8, gpa: std.mem.Allocator) error{OutOfMemory}!Crlf {
+        var extra: usize = 0;
+        for (lf, 0..) |ch, i| {
+            if (ch == '\n' and (i == 0 or lf[i - 1] != '\r')) extra += 1;
+        }
+        if (extra == 0) return .{ .s = lf };
+        const need = lf.len + extra;
+        const dst: []u8, const heap: ?[]u8 = if (need <= stack.len) .{ stack, null } else blk: {
+            const h = try gpa.alloc(u8, need);
+            break :blk .{ h, h };
+        };
+        var w: usize = 0;
+        for (lf, 0..) |ch, i| {
+            if (ch == '\n' and (i == 0 or lf[i - 1] != '\r')) {
+                dst[w] = '\r';
+                w += 1;
+            }
+            dst[w] = ch;
+            w += 1;
+        }
+        return .{ .s = dst[0..w], .heap = heap };
+    }
+
+    pub fn deinit(self: Crlf, gpa: std.mem.Allocator) void {
+        if (self.heap) |h| gpa.free(h);
+    }
+};
 
 /// The EDIT's UTF-16 text as UTF-8, in `stack` when it fits and in an allocation otherwise.
 pub const Narrow = struct {
@@ -218,9 +275,57 @@ test "TextArea: CRLF text splits into lines and fires on_change once" {
     try testing.expectEqual(@as(usize, 1), n.calls);
     try testing.expectEqual(@as(usize, 2), ta.caret_row);
     try testing.expectEqual(@as(usize, 5), ta.caret_col);
-    // the model's own push now equals the EDIT's text
-    try testing.expect(!needsPush("one\r\ntwo\r\nthree", ta.control.vtable.widget.?(&ta.control).text));
-    try testing.expect(!applyEnChange(false, &ta.control, "one\r\ntwo\r\nthree"));
+    // the model's own push (CRLF until 08d) equals the EDIT's text, which the readback hands over as LF
+    try testing.expect(!applyEnChange(false, &ta.control, "one\ntwo\nthree"));
+}
+
+test "EN_CHANGE on a textarea whose EDIT holds what the model holds is an echo" {
+    var n = Counter{};
+    var ta = prism.TextArea.init();
+    ta.on_change = Counter.onAreaChange;
+    ta.control.ctx = &n;
+    try ta.setText("one\ntwo");
+    n.calls = 0;
+    try testing.expect(!applyEnChange(false, &ta.control, "one\ntwo"));
+    try testing.expectEqual(@as(usize, 0), n.calls);
+}
+
+test "crlfToLf" {
+    var a = "a\r\nb\r\n\r\nc".*;
+    try testing.expectEqualStrings("a\nb\n\nc", crlfToLf(&a));
+    var b = "a\rb".*;
+    try testing.expectEqualStrings("a\rb", crlfToLf(&b));
+    var e: [0]u8 = .{};
+    try testing.expectEqualStrings("", crlfToLf(&e));
+}
+
+test "Crlf" {
+    var stack: [64]u8 = undefined;
+    const a = try Crlf.init(&stack, "a\nb", testing.allocator);
+    defer a.deinit(testing.allocator);
+    try testing.expectEqualStrings("a\r\nb", a.s);
+    const in = "a\r\nb";
+    const b = try Crlf.init(&stack, in, testing.allocator);
+    defer b.deinit(testing.allocator);
+    try testing.expectEqualStrings("a\r\nb", b.s);
+    try testing.expect(b.s.ptr == in.ptr);
+    const c = try Crlf.init(&stack, "\n\n", testing.allocator);
+    defer c.deinit(testing.allocator);
+    try testing.expectEqualStrings("\r\n\r\n", c.s);
+    var tiny: [3]u8 = undefined;
+    const d = try Crlf.init(&tiny, "a\nb\nc", testing.allocator);
+    defer d.deinit(testing.allocator);
+    try testing.expect(d.heap != null);
+    try testing.expectEqualStrings("a\r\nb\r\nc", d.s);
+}
+
+test "a textarea round trip compares equal" {
+    var stack: [16]u8 = undefined;
+    const x = try Crlf.init(&stack, "x\ny", testing.allocator);
+    defer x.deinit(testing.allocator);
+    var copy: [16]u8 = undefined;
+    @memcpy(copy[0..x.s.len], x.s);
+    try testing.expect(!needsPush(crlfToLf(copy[0..x.s.len]), "x\ny"));
 }
 
 test "Narrow: text longer than any fixed buffer is read whole" {

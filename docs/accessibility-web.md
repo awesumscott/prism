@@ -141,7 +141,7 @@ DOM focus follows it.**
 | `label` | a bare element whose text is the name (a `TextBlock` is a label named by its text, a `RichText` by its runs joined) |
 | `button` | `button` |
 | `toggle` | `checkbox`, or `radio` for the `radio` kind, with `aria-checked` |
-| `field` | `edit`: `textbox`; `textarea`: `textbox` with `aria-multiline`; `slider`, `scrollbar`: native `<input type=range>` (a scroll bar adds `aria-orientation`); `numericupdown`: `spinbutton`; no kind: `group` whose text is the value |
+| `field` | `edit`: `textbox`; `textarea`: `textbox` with `aria-multiline`, its text as the value like `edit`; `slider`, `scrollbar`: native `<input type=range>` (a scroll bar adds `aria-orientation`); `numericupdown`: `spinbutton`; no kind: `group` whose text is the value |
 | `list` | `listbox`, `completion_list`: `listbox`; `combo`: `combobox`; `tree`: `tree`; `table`: `grid`; `context_menu`: `menu`; else `list` |
 | `listitem` | by its parent: `option`, `treeitem`, `row` (a `grid`'s) or `listitem`, with `aria-selected` where the role takes it |
 | `menuitem` | `menuitem` under a `menu`, else `button` |

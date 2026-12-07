@@ -160,13 +160,14 @@ pub fn semanticView(node: *const Control, view: ViewCtx, sink: anytype) void {
             // is often a cosmetic glyph independently RENAMED from `.name` for the agent-facing identity
             // (progman deliberately sets a close-button's `.name = "close"` while its glyph stays "x") —
             // surfacing that glyph as a second "value" would be redundant noise, not live content. `.edit`
-            // is the one kind whose text genuinely changes independent of its static name post-construction.
+            // is the one kind whose text genuinely changes independent of its static name post-construction (a `.textarea`
+            // is the other: its text is live content too).
             // Sourced from the SAME `widgetFn` the pixel/mask paths already trust, so a masked field's
             // value is already starred here, never the secret (text_input.zig's `widgetFn` respects `mask`
             // before this ever sees it).
             const value: []const u8 = if (n.vtable.widget) |w| blk: {
                 const wgt = w(n);
-                break :blk if (wgt.kind == .edit) wgt.text else "";
+                break :blk if (wgt.kind == .edit or wgt.kind == .textarea) wgt.text else "";
             } else "";
             // The control's own DECLARED value as a typed property (core/control.zig's `SemanticValue`
             // doc) — read fresh on every walk, independent of `.edit`/`vtable.widget` entirely (Calendar/
@@ -1033,4 +1034,28 @@ test "resolveByKey: an address resolves under the caps that show the node, and n
     try testing.expectEqual(&hidden.control, resolveByKey(&root.control, null, .{ .held = &.{SECRET} }, @fromBackingInt(@intCast(@intFromPtr(&hidden.control)))).?);
     try testing.expect(resolveByKey(&root.control, null, .{}, @fromBackingInt(@intCast(0))) == null);
     try testing.expect(resolveByKey(&root.control, null, .{}, @fromBackingInt(@intCast(0x1234_5678))) == null); // compared, never dereferenced
+}
+
+test "a TextArea's text is its value" {
+    var ta = controls.TextArea.init();
+    ta.control.role = .field;
+    ta.control.name = "Notes";
+    try ta.setText("one\ntwo");
+    var b = Button.init("Go", &.{.{ .verb = .invoke }});
+    var form = StackPanel.init(&.{ &ta.control, &b.control });
+    var v = SemanticText{};
+    semanticView(&form.control, .{ .host_focused = true, .overlay = null }, &v);
+    const out = v.slice();
+    const head = "field \"Notes\" = \"";
+    const at = std.mem.find(u8, out, head).? + head.len;
+    const end = at + std.mem.find(u8, out[at..], "\"").?;
+    var norm: [32]u8 = undefined; // 08d: the control sends LF; until then drop the CR of a CRLF
+    var n: usize = 0;
+    for (out[at..end]) |ch| {
+        if (ch == '\r') continue;
+        norm[n] = ch;
+        n += 1;
+    }
+    try testing.expectEqualStrings("one\ntwo", norm[0..n]);
+    try testing.expect(std.mem.find(u8, out, "button \"Go\" =") == null); // a caption is not a value
 }

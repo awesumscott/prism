@@ -305,10 +305,12 @@ const EM_SETSEL: UINT = 0x00B1; // EDIT: set the selection/caret (wParam=start, 
 const EM_SCROLL: UINT = 0x00B5; // EDIT: scroll vertically without moving the caret (wParam = SB_PAGEUP/SB_PAGEDOWN — the log-paging verb)
 const EM_SCROLLCARET: UINT = 0x00B7; // EDIT: scroll the caret into view (the follow-tail pin)
 const EM_SETREADONLY: UINT = 0x00CF; // EDIT: set/clear ES_READONLY at runtime (the log stance)
-// The `.textarea` sync push scratch: a chat-log TextArea is thousands of bytes CRLF-joined, far past
+// The `.textarea` sync push scratch: a chat-log TextArea is thousands of bytes (LF from the model; converted here), far past
 // the 512-unit stack idiom every other text push uses, so this saves an allocation per push; a longer log
 // allocates (`wide_mod.Wide`). Module-level is safe — sync runs only on the UI/message-loop thread.
 var textarea_wide_buf: [16384]u16 = undefined;
+// The LF -> CRLF scratch for the same push (`win32_edit.Crlf`); same one-thread rule.
+var textarea_crlf_buf: [32768]u8 = undefined;
 const PBM_SETRANGE32: UINT = 0x0406; // commctrl: set the progress range as two i32s (wParam=low, lParam=high)
 const PBM_SETPOS: UINT = 0x0402; // commctrl: set the progress position (wParam=pos)
 const PROGRESS_RANGE: i32 = 1000; // we map value 0.0–1.0 onto 0–1000 for smooth fill
@@ -3154,13 +3156,41 @@ fn readEditText(hwnd: HWND, wstack: []u16, ustack: []u8) ?edit_plan.Narrow {
     return edit_plan.Narrow.init(ustack, buf[0..@intCast(got)], gpa) catch null;
 }
 
-/// True when the EDIT's text differs from `shown` (the model's push): a read failure counts as "push".
-fn editNeedsPush(hwnd: HWND, shown: []const u8) bool {
+/// `text` in LF form: itself when it has no `\r\n`, else a normalised copy (in `scratch`, or allocated when longer).
+const LfView = struct {
+    s: []const u8,
+    heap: ?[]u8 = null,
+
+    fn deinit(self: LfView, gpa: std.mem.Allocator) void {
+        if (self.heap) |h| gpa.free(h);
+    }
+};
+
+/// Null on OOM.
+fn lfView(text: []const u8, scratch: []u8, gpa: std.mem.Allocator) ?LfView {
+    if (std.mem.find(u8, text, "\r\n") == null) return .{ .s = text };
+    const heap: ?[]u8 = if (text.len > scratch.len) (gpa.alloc(u8, text.len) catch return null) else null;
+    const dst: []u8 = heap orelse scratch;
+    @memcpy(dst[0..text.len], text);
+    return .{ .s = edit_plan.crlfToLf(dst[0..text.len]), .heap = heap };
+}
+
+/// True when the EDIT's text differs from `shown` (the model's push): a read failure counts as "push". A `.textarea` compares in LF
+/// (its EDIT holds CRLF, the model speaks LF); an out-of-memory comparison also counts as "push".
+fn editNeedsPush(hwnd: HWND, kind: prism.WidgetKind, shown: []const u8) bool {
     var wbuf: [512]u16 = undefined;
     var ubuf: [1536]u8 = undefined;
     const text = readEditText(hwnd, &wbuf, &ubuf) orelse return true;
     defer text.deinit(std.heap.page_allocator);
-    return edit_plan.needsPush(text.s, shown);
+    if (kind != .textarea) return edit_plan.needsPush(text.s, shown);
+    var s1: [1536]u8 = undefined;
+    var s2: [1536]u8 = undefined;
+    const gpa = std.heap.page_allocator;
+    const native_lf = lfView(text.s, &s1, gpa) orelse return true;
+    defer native_lf.deinit(gpa);
+    const shown_lf = lfView(shown, &s2, gpa) orelse return true;
+    defer shown_lf.deinit(gpa);
+    return edit_plan.needsPush(native_lf.s, shown_lf.s);
 }
 
 /// The glyph a created-ES_PASSWORD EDIT draws in this process, probed once with a hidden masked EDIT under `parent` (a field
@@ -4412,7 +4442,7 @@ pub const Window = struct {
                             _ = InvalidateRect(e.hwnd, null, 1);
                         }
                     }
-                    const push = e.kind != .edit or editNeedsPush(e.hwnd, spec.editText());
+                    const push = e.kind != .edit or editNeedsPush(e.hwnd, .edit, spec.editText());
                     if (!push) {} else if (wide_mod.Wide.init(&buf, spec.editText(), std.heap.page_allocator)) |w| {
                         defer w.deinit(std.heap.page_allocator);
                         g_edit_echo.enter(); // SetWindowTextW sends EN_CHANGE synchronously: our push, not the user's edit
@@ -4421,16 +4451,18 @@ pub const Window = struct {
                     } else |_| {}
                 },
                 .textarea => {
-                    // Same push as `.edit` (`spec.text` is CRLF-joined by `TextArea.widgetFn`) but through the LARGE module scratch: a chat-log
+                    // Same push as `.edit` (`spec.text` is LF from the model; converted here to the EDIT's CRLF) but through the LARGE module scratch: a chat-log
                     // TextArea is thousands of bytes, and a 512-unit stack buffer makes toWide FAIL so the push would vanish. Read the scroll
                     // state BEFORE the push resets it: at-bottom iff nPos + nPage > nMax (`nMax` is inclusive); a scrollbar-less log reads pinned.
-                    const push = editNeedsPush(e.hwnd, spec.text); // the user's typing is already in the EDIT: a push resets its caret
+                    const push = editNeedsPush(e.hwnd, .textarea, spec.text); // the user's typing is already in the EDIT: a push resets its caret
                     var si = SCROLLINFO{ .fMask = SIF_ALL };
                     const was_at_bottom = if (spec.follow_tail and GetScrollInfo(e.hwnd, SB_VERT, &si) != 0)
                         win32_scroll.atBottom(si.nPos, si.nPage, si.nMax)
                     else
                         true;
-                    if (!push) {} else if (wide_mod.Wide.init(&textarea_wide_buf, spec.text, std.heap.page_allocator)) |w| {
+                    const crlf = if (push) edit_plan.Crlf.init(&textarea_crlf_buf, spec.text, std.heap.page_allocator) catch null else null;
+                    defer if (crlf) |c| c.deinit(std.heap.page_allocator);
+                    if (!push or crlf == null) {} else if (wide_mod.Wide.init(&textarea_wide_buf, crlf.?.s, std.heap.page_allocator)) |w| {
                         defer w.deinit(std.heap.page_allocator);
                         g_edit_echo.enter(); // see `.edit` above
                         defer g_edit_echo.leave();
@@ -5007,6 +5039,13 @@ pub const Window = struct {
         var ubuf: [1536]u8 = undefined;
         const text = readEditText(e.hwnd, &wbuf, &ubuf) orelse return;
         defer text.deinit(std.heap.page_allocator);
+        if (e.kind == .textarea) { // the model speaks LF; the EDIT holds CRLF
+            var scratch: [1536]u8 = undefined;
+            const lf = lfView(text.s, &scratch, std.heap.page_allocator) orelse return;
+            defer lf.deinit(std.heap.page_allocator);
+            if (edit_plan.applyEnChange(g_edit_echo.active(), e.control, lf.s)) self.sync();
+            return;
+        }
         if (edit_plan.applyEnChange(g_edit_echo.active(), e.control, text.s)) self.sync();
     }
 

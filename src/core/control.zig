@@ -147,8 +147,8 @@ pub const WidgetKind = enum {
     // ES_WANTRETURN / GTK TextView); a DISTINCT kind from `.edit` (TextInput's single-line mapping) because
     // the win32 class style differs (ES_MULTILINE etc.) even though both realize the same "EDIT" class —
     // the same distinction `.numericupdown` already draws against `.edit` for its buddy field. The
-    // descriptor's `text` carries all active lines CRLF-joined (the win32 multiline EDIT line-break
-    // convention); see `TextArea.widgetFn`.
+    // descriptor's `text` is the model's text with `\n` line breaks; a backend whose native control wants another
+    // convention converts (win32: `win32_edit.Crlf`).
     // ── popup-family + tooltip native mappings (append-only) — OWNED top-level surfaces, not WS_CHILD
     // widgets. A leaf/panel's `widget` fn is consumed by the GENERIC `realize()` tree walk (which only has
     // a `*Control` + this descriptor to go on); these are instead opened and closed by the backend's
