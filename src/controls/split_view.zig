@@ -16,7 +16,7 @@
 //! **Native projection** (win32): the control maps to no widget but is not an island either; both children are
 //! realized as whatever they are, and `sash` (the `VTable.sash` seam) hands the backend the divider strip, which the
 //! backend hosts as a small child window. That window's pointer and arrow keys are forwarded to `on_pointer_event` /
-//! `on_key` below, so the drag arithmetic is this module's. The strip is `divider * LayoutContext.sash_px` pixels
+//! `onKeystroke` below, so the drag arithmetic is this module's. The strip is `divider * LayoutContext.sash_px` pixels
 //! thick there (the OS sash is wider than a one-cell bar).
 //!
 //! **Keys**: Left/Right (horizontal) or Up/Down (vertical) nudge the ratio by `step` (default 0.05), or move the
@@ -32,7 +32,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
-const KS = core.KeySentinel;
+const Keystroke = core.Keystroke;
 const pointer = @import("../input/pointer.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
@@ -103,7 +103,7 @@ pub const SplitView = struct {
             .control = .{
                 .vtable = &vtable,
                 .role = .group,
-                .on_key = onKey,
+                .on_keystroke = onKeystroke,
                 .on_pointer_event = onPointer,
             },
             .first = first,
@@ -393,18 +393,22 @@ pub const SplitView = struct {
 
     // ── keyboard ─────────────────────────────────────────────────────────────────────────────────────
 
-    fn onKey(c: *Control, key: u21) bool {
+    fn onKeystroke(c: *Control, ks: Keystroke) bool {
         const self: *SplitView = @fieldParentPtr("control", c);
+        const ch = switch (ks) {
+            .text => return false,
+            .chord => |ch| ch,
+        };
         const dir: i32 = switch (self.orientation) {
-            .horizontal => switch (key) {
-                KS.left => -1,
-                KS.right => 1,
+            .horizontal => switch (ch.key) {
+                .arrow_left => -1,
+                .arrow_right => 1,
                 else => return false,
             },
             // Up: the divider moves up. Down: it moves down.
-            .vertical => switch (key) {
-                KS.up => -1,
-                KS.down => 1,
+            .vertical => switch (ch.key) {
+                .arrow_up => -1,
+                .arrow_down => 1,
                 else => return false,
             },
         };
@@ -415,7 +419,7 @@ pub const SplitView = struct {
     /// True when `g` leaves the user nothing to move: the divider has a single position (`pinned`), where `geometry`
     /// ignores `ratio`. User input derived from that
     /// geometry would overwrite the stored ratio with a value nothing shows, so the key and drag paths (the native
-    /// sash calls `on_key` directly) do nothing there; `setRatio` by the app still stores.
+    /// sash calls `onKeystroke` directly) do nothing there; `setRatio` by the app still stores.
     fn noRoom(self: *const SplitView, g: Geometry) bool {
         const pool: u32 = @as(u32, g.first) + g.second;
         return self.pinned(pool);
@@ -589,9 +593,9 @@ test "SplitView(horizontal): Left/Right nudge ratio by step" {
     sv.ratio = 0.5;
     sv.step = 0.1;
     laidOut(&sv, 40, 40, core.layout.cell); // a key needs a laid-out split (01M9452AD)
-    try testing.expect(sv.control.on_key.?(&sv.control, KS.right)); // Right → 0.6
+    try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_right))); // Right → 0.6
     try testing.expectApproxEqAbs(@as(f32, 0.6), sv.ratio, 1e-5);
-    try testing.expect(sv.control.on_key.?(&sv.control, KS.left)); // Left → 0.5
+    try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_left))); // Left → 0.5
     try testing.expectApproxEqAbs(@as(f32, 0.5), sv.ratio, 1e-5);
 }
 
@@ -599,8 +603,8 @@ test "SplitView(horizontal): Up/Down are NOT consumed" {
     var a = TextBlock.init("a");
     var b = TextBlock.init("b");
     var sv = SplitView.init(&a.control, &b.control);
-    try testing.expect(!sv.control.on_key.?(&sv.control, KS.up)); // Up — not consumed
-    try testing.expect(!sv.control.on_key.?(&sv.control, KS.down)); // Down — not consumed
+    try testing.expect(!sv.control.keystroke(Keystroke.key(.arrow_up))); // Up — not consumed
+    try testing.expect(!sv.control.keystroke(Keystroke.key(.arrow_down))); // Down — not consumed
 }
 
 test "SplitView(vertical): Up/Down nudge ratio by step" {
@@ -611,9 +615,9 @@ test "SplitView(vertical): Up/Down nudge ratio by step" {
     sv.ratio = 0.5;
     sv.step = 0.1;
     laidOut(&sv, 40, 40, core.layout.cell); // a key needs a laid-out split (01M9452AD)
-    try testing.expect(sv.control.on_key.?(&sv.control, KS.down)); // Down → 0.6
+    try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_down))); // Down → 0.6
     try testing.expectApproxEqAbs(@as(f32, 0.6), sv.ratio, 1e-5);
-    try testing.expect(sv.control.on_key.?(&sv.control, KS.up)); // Up → 0.5
+    try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_up))); // Up → 0.5
     try testing.expectApproxEqAbs(@as(f32, 0.5), sv.ratio, 1e-5);
 }
 
@@ -622,8 +626,8 @@ test "SplitView(vertical): Left/Right are NOT consumed" {
     var b = TextBlock.init("b");
     var sv = SplitView.init(&a.control, &b.control);
     sv.orientation = .vertical;
-    try testing.expect(!sv.control.on_key.?(&sv.control, KS.left)); // Left — not consumed
-    try testing.expect(!sv.control.on_key.?(&sv.control, KS.right)); // Right — not consumed
+    try testing.expect(!sv.control.keystroke(Keystroke.key(.arrow_left))); // Left — not consumed
+    try testing.expect(!sv.control.keystroke(Keystroke.key(.arrow_right))); // Right — not consumed
 }
 
 test "SplitView: keyboard nudge clamps ratio at min_ratio" {
@@ -634,7 +638,7 @@ test "SplitView: keyboard nudge clamps ratio at min_ratio" {
     sv.step = 0.1;
     laidOut(&sv, 40, 40, core.layout.cell); // a key needs a laid-out split (01M9452AD)
     // Left nudge: 0.15 - 0.1 = 0.05 → clamped to min_ratio=0.1
-    _ = sv.control.on_key.?(&sv.control, KS.left);
+    _ = sv.control.keystroke(Keystroke.key(.arrow_left));
     try testing.expectApproxEqAbs(@as(f32, 0.1), sv.ratio, 1e-5);
 }
 
@@ -733,12 +737,12 @@ test "SplitView(unicode): vertical divider uses U+2500 ─" {
 
 // ── role / focus / widget ────────────────────────────────────────────────────────────────────────
 
-test "SplitView: role=.group, on_key set, no native widget" {
+test "SplitView: role=.group, takes keystrokes, no native widget" {
     var a = TextBlock.init("a");
     var b = TextBlock.init("b");
     const sv = SplitView.init(&a.control, &b.control);
     try testing.expectEqual(core.Role.group, sv.control.role);
-    try testing.expect(sv.control.on_key != null);
+    try testing.expect(sv.control.takesKeys());
     try testing.expect(sv.control.vtable.widget == null);
 }
 
@@ -1109,7 +1113,7 @@ test "SplitView min_pane: a drag stops at the floor, and a key past it is not a 
     pUp(&sv);
     // The stored ratio is the floor itself, so one step back moves the divider at once.
     const before = sv.ratio;
-    try testing.expect(sv.control.on_key.?(&sv.control, KS.down));
+    try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_down)));
     try testing.expect(sv.ratio > before);
 }
 
@@ -1184,7 +1188,7 @@ test "SplitView sash: the arrow keys the sash forwards move the strip the way th
     sv.ratio = 0.5;
     laidOut(&sv, 200, 100, nativeCtx());
     const x0 = sv.sashRect().x;
-    try testing.expect(sv.control.on_key.?(&sv.control, KS.right));
+    try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_right)));
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 200, .h = 100 });
     try testing.expect(sv.sashRect().x > x0);
 }
@@ -1247,7 +1251,7 @@ test "SplitView: alternating nudges through one persistent FrameGate keep the se
     var press: usize = 0;
     while (press < 8) : (press += 1) {
         // alternate Right, Left, Right, ...: the odd presses are the ones that went stale
-        try testing.expect(sv.control.on_key.?(&sv.control, if (press % 2 == 0) KS.right else KS.left));
+        try testing.expect(sv.control.keystroke(if (press % 2 == 0) Keystroke.key(.arrow_right) else Keystroke.key(.arrow_left)));
         try gateFrame(&gate, &surf, area);
         try expectPaneDrawn(&surf, &a, 'a');
         try expectPaneDrawn(&surf, &b, 'b');
@@ -1291,13 +1295,13 @@ test "SplitView step_cells: a key moves the divider by exactly that many cells, 
     var expect_first = a.control.rect.h;
     var i: usize = 0;
     while (i < 6) : (i += 1) {
-        try testing.expect(sv.control.on_key.?(&sv.control, KS.down));
+        try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_down)));
         expect_first += 1;
         try gateFrame(&gate, &surf, area);
         try testing.expectEqual(expect_first, a.control.rect.h);
     }
     while (i > 0) : (i -= 1) {
-        try testing.expect(sv.control.on_key.?(&sv.control, KS.up));
+        try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_up)));
         expect_first -= 1;
         try gateFrame(&gate, &surf, area);
         try testing.expectEqual(expect_first, a.control.rect.h);
@@ -1316,8 +1320,8 @@ test "SplitView: a step_cells key on a split too short for its floors leaves the
     sv.step_cells = 1;
     sv.ratio = 0.72;
     laidOut(&sv, 10, 3, core.layout.cell); // pool 9 < 2*5: geometry is the even split
-    for ([_]u21{ KS.left, KS.right, KS.right, KS.left }) |k| {
-        try testing.expect(sv.control.on_key.?(&sv.control, k));
+    for ([_]Keystroke{ Keystroke.key(.arrow_left), Keystroke.key(.arrow_right), Keystroke.key(.arrow_right), Keystroke.key(.arrow_left) }) |k| {
+        try testing.expect(sv.control.keystroke(k));
         try expectRatioBits(0.72, &sv);
     }
 }
@@ -1329,14 +1333,14 @@ test "SplitView: a plain step key on a too-short, not-laid-out or collapsed spli
     sv.min_pane = 5;
     sv.ratio = 0.72;
     laidOut(&sv, 10, 3, core.layout.cell); // too short
-    try testing.expect(sv.control.on_key.?(&sv.control, KS.left));
+    try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_left)));
     try expectRatioBits(0.72, &sv);
 
     var c = TextBlock.init("c");
     var d = TextBlock.init("d");
     var pre = SplitView.init(&c.control, &d.control); // pool 0: never laid out
     pre.ratio = 0.72;
-    try testing.expect(pre.control.on_key.?(&pre.control, KS.right));
+    try testing.expect(pre.control.keystroke(Keystroke.key(.arrow_right)));
     try expectRatioBits(0.72, &pre);
 
     var e = TextBlock.init("e");
@@ -1344,7 +1348,7 @@ test "SplitView: a plain step key on a too-short, not-laid-out or collapsed spli
     var col = SplitView.init(&e.control, &f.control); // collapsed to the divider alone
     col.ratio = 0.72;
     laidOut(&col, 1, 3, core.layout.cell);
-    try testing.expect(col.control.on_key.?(&col.control, KS.left));
+    try testing.expect(col.control.keystroke(Keystroke.key(.arrow_left)));
     try expectRatioBits(0.72, &col);
 
     // an app's own setRatio is not user input: it still stores
@@ -1376,7 +1380,7 @@ test "SplitView: at pool == 2*min_pane (the floors meet) a step key leaves the s
     sv.ratio = 0.72;
     laidOut(&sv, 11, 3, core.layout.cell); // pool 10: geometry is pinned at 5, whatever the ratio
     try testing.expectEqual(@as(u16, 5), sv.geometry(11).first);
-    try testing.expect(sv.control.on_key.?(&sv.control, KS.left));
+    try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_left)));
     try expectRatioBits(0.72, &sv);
 }
 
@@ -1388,7 +1392,7 @@ test "SplitView: at pool == 2*min_pane a step_cells key leaves the stored ratio 
     sv.step_cells = 1;
     sv.ratio = 0.72;
     laidOut(&sv, 11, 3, core.layout.cell);
-    try testing.expect(sv.control.on_key.?(&sv.control, KS.right));
+    try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_right)));
     try expectRatioBits(0.72, &sv);
 }
 
@@ -1413,7 +1417,7 @@ test "SplitView: a min_ratio >= 0.5 pins the divider, so a key leaves the stored
     sv.min_ratio = 0.5;
     sv.ratio = 0.72;
     laidOut(&sv, 40, 3, core.layout.cell);
-    try testing.expect(sv.control.on_key.?(&sv.control, KS.left));
+    try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_left)));
     try expectRatioBits(0.72, &sv);
 }
 
@@ -1426,7 +1430,18 @@ test "SplitView: one cell above the floors' meeting point (pool 11, min_pane 5) 
     sv.ratio = 0.72;
     laidOut(&sv, 12, 3, core.layout.cell); // pool 11: the divider can sit at 5 or 6
     try testing.expectEqual(@as(u16, 6), sv.geometry(12).first);
-    try testing.expect(sv.control.on_key.?(&sv.control, KS.left));
+    try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_left)));
     try expectRatioBits(5.0 / 11.0, &sv);
     try testing.expectEqual(@as(u16, 5), sv.geometry(12).first);
+}
+
+test "SplitView: takes Keystrokes; a text scalar in the old sentinel block moves nothing" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var sv = SplitView.init(&a.control, &b.control);
+    try testing.expect(sv.control.on_keystroke != null);
+    const before = sv.ratio;
+    try testing.expect(!sv.control.keystroke(Keystroke.char(0xF004)));
+    try testing.expect(!sv.control.keystroke(Keystroke.char(0xF005)));
+    try testing.expectEqual(before, sv.ratio);
 }

@@ -5393,7 +5393,7 @@ pub const Window = struct {
     /// cascade child the model opens above it is subsumed rather than given a second surface. Every leaf
     /// AND branch header is `MF_GRAYED` against its EFFECTIVE cap — `attenuateChildCap` walked eagerly
     /// down the tree, the native equivalent of `openSubmenu`'s per-open membrane — using the menu's own
-    /// `invoke_caps`, the SAME cap-set its keyboard path presents (`ContextMenu.onKeyFn`), so the two
+    /// `invoke_caps`, the SAME cap-set its keyboard path presents (`ContextMenu.onKeystrokeFn`), so the two
     /// input paths into one control can never disagree about what is enabled.
     ///
     /// `TrackPopupMenuEx` BLOCKS in its own modal loop. While it does, this window's procedure keeps
@@ -5493,7 +5493,7 @@ pub const Window = struct {
         parent.highlight = site.row;
         const layer = self.overlay orelse return;
         const before = layer.count;
-        // The control's OWN submenu-storage hook — literally what `ContextMenu.onKeyFn` calls for
+        // The control's OWN submenu-storage hook — literally what `ContextMenu.onKeystrokeFn` calls for
         // Right/Enter on a branch, so the OS-driven and keyboard-driven opens are one path.
         const sm = parent.submenu orelse return;
         if (!sm.open(sm.ctx, parent)) return;

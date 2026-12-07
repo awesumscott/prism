@@ -14,7 +14,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
-const KS = core.KeySentinel;
+const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
@@ -95,7 +95,7 @@ pub const List = struct {
     pub fn init(alloc: std.mem.Allocator, items: []const []const u8) !List {
         const built = try makeRows(alloc, items);
         return .{
-            .control = .{ .vtable = &vtable, .role = .list, .on_key = onKey, .on_invalidate = onInvalidate, .on_wheel = onWheel },
+            .control = .{ .vtable = &vtable, .role = .list, .on_keystroke = onKeystroke, .on_invalidate = onInvalidate, .on_wheel = onWheel },
             .rows = built.rows,
             .kids = built.kids,
             .items = items,
@@ -197,27 +197,38 @@ pub const List = struct {
         unbindOptional(usize, &self.selected_sig, &self.control);
     }
 
-    fn onKey(c: *Control, key: u21) bool {
+    fn onKeystroke(c: *Control, ks: Keystroke) bool {
         const self: *List = @fieldParentPtr("control", c);
         if (self.items.len == 0) return false;
-        switch (key) {
-            KS.up, 'k' => { // Up arrow
-                const cur = self.selected orelse self.items.len; // if none, Up selects last
-                if (cur > 0) self.setSelected(cur - 1, false);
-                return true;
+        switch (ks) {
+            .text => |cp| switch (cp) {
+                'k' => return self.stepUp(),
+                'j' => return self.stepDown(),
+                else => return false,
             },
-            KS.down, 'j' => { // Down arrow
-                const cur = self.selected orelse std.math.maxInt(usize);
-                const next = if (cur == std.math.maxInt(usize)) 0 else cur + 1;
-                if (next < self.items.len) self.setSelected(next, false);
-                return true;
+            .chord => |ch| switch (ch.key) {
+                .arrow_up => return self.stepUp(),
+                .arrow_down => return self.stepDown(),
+                .enter => { // confirm current selection
+                    if (self.selected) |idx| self.setSelected(idx, true);
+                    return true;
+                },
+                else => return false,
             },
-            '\r', '\n' => { // Enter: confirm current selection
-                if (self.selected) |idx| self.setSelected(idx, true);
-                return true;
-            },
-            else => return false,
         }
+    }
+
+    fn stepUp(self: *List) bool {
+        const cur = self.selected orelse self.items.len; // if none, Up selects last
+        if (cur > 0) self.setSelected(cur - 1, false);
+        return true;
+    }
+
+    fn stepDown(self: *List) bool {
+        const cur = self.selected orelse std.math.maxInt(usize);
+        const next = if (cur == std.math.maxInt(usize)) 0 else cur + 1;
+        if (next < self.items.len) self.setSelected(next, false);
+        return true;
     }
 
     /// Native projection: a scrollable single-select row list. The cell render stays a stack of text rows
@@ -544,25 +555,25 @@ test "List: Up/Down keys move selection; Down from null selects first; clamped a
     const items = [_][]const u8{ "A", "B", "C" };
     var list = try List.init(fba.allocator(), &items);
     // Down from null → selects index 0
-    _ = list.control.on_key.?(&list.control, KS.down);
+    _ = list.control.keystroke(Keystroke.key(.arrow_down));
     try testing.expectEqual(@as(?usize, 0), list.selectedIndex());
     // Down → 1
-    _ = list.control.on_key.?(&list.control, KS.down);
+    _ = list.control.keystroke(Keystroke.key(.arrow_down));
     try testing.expectEqual(@as(?usize, 1), list.selectedIndex());
     // Down → 2
-    _ = list.control.on_key.?(&list.control, KS.down);
+    _ = list.control.keystroke(Keystroke.key(.arrow_down));
     try testing.expectEqual(@as(?usize, 2), list.selectedIndex());
     // Down at end — clamped, stays at 2 (no wrap)
-    _ = list.control.on_key.?(&list.control, KS.down);
+    _ = list.control.keystroke(Keystroke.key(.arrow_down));
     try testing.expectEqual(@as(?usize, 2), list.selectedIndex());
     // Up → 1
-    _ = list.control.on_key.?(&list.control, KS.up);
+    _ = list.control.keystroke(Keystroke.key(.arrow_up));
     try testing.expectEqual(@as(?usize, 1), list.selectedIndex());
     // Up → 0
-    _ = list.control.on_key.?(&list.control, KS.up);
+    _ = list.control.keystroke(Keystroke.key(.arrow_up));
     try testing.expectEqual(@as(?usize, 0), list.selectedIndex());
     // Up at 0 — clamped, stays at 0
-    _ = list.control.on_key.?(&list.control, KS.up);
+    _ = list.control.keystroke(Keystroke.key(.arrow_up));
     try testing.expectEqual(@as(?usize, 0), list.selectedIndex());
 }
 
@@ -631,7 +642,7 @@ test "List: Enter key fires on_confirm with selected index" {
     list.on_confirm = onConfirm;
     list.control.ctx = &confirmed;
     list.setSelected(2, false);
-    _ = list.control.on_key.?(&list.control, '\r');
+    _ = list.control.keystroke(Keystroke.key(.enter));
     try testing.expectEqual(@as(usize, 2), confirmed);
 }
 
@@ -1135,7 +1146,7 @@ test "List.follow_sv: wired with key navigation — arrows scroll the viewport" 
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 3 });
     // Navigate down past the initial viewport window via arrow keys.
     // 5× Down from null: press 1 selects 0, presses 2-5 advance to 1,2,3,4 → selected = 4.
-    for (0..5) |_| _ = list.control.on_key.?(&list.control, KS.down);
+    for (0..5) |_| _ = list.control.keystroke(Keystroke.key(.arrow_down));
     try testing.expectEqual(@as(?usize, 4), list.selectedIndex());
     // Row 4 at y=4, h=1: bottom=5 > scroll_y(0)+vp_h(3)=3. ensureVisible → scroll_y = 5-3 = 2.
     try testing.expectEqual(@as(u16, 2), sv.scroll_y); // viewport now shows rows 2..4
@@ -1156,19 +1167,19 @@ test "List native nav: arrow-up at list bottom moves selection within viewport b
     _ = list.control.measure(.{ .w = 200, .h = 40 }, nativeCtx()); // 3 rows visible
     list.control.arrange(.{ .x = 0, .y = 0, .w = 200, .h = 40 });
     // Navigate DOWN to the last item via arrow keys.
-    for (0..10) |_| _ = list.control.on_key.?(&list.control, KS.down);
+    for (0..10) |_| _ = list.control.keystroke(Keystroke.key(.arrow_down));
     try testing.expectEqual(@as(?usize, 9), list.selectedIndex());
     try testing.expectEqual(@as(usize, 7), list.scroll_top); // viewport [7,8,9]
     // UP press 1: selection moves 9→8, stays within viewport — scroll_top must NOT change.
-    _ = list.control.on_key.?(&list.control, KS.up);
+    _ = list.control.keystroke(Keystroke.key(.arrow_up));
     try testing.expectEqual(@as(?usize, 8), list.selectedIndex());
     try testing.expectEqual(@as(usize, 7), list.scroll_top); // still [7,8,9]
     // UP press 2: selection moves 8→7 (viewport top) — scroll_top must still NOT change.
-    _ = list.control.on_key.?(&list.control, KS.up);
+    _ = list.control.keystroke(Keystroke.key(.arrow_up));
     try testing.expectEqual(@as(?usize, 7), list.selectedIndex());
     try testing.expectEqual(@as(usize, 7), list.scroll_top); // still [7,8,9], sel at top
     // UP press 3: selection moves 7→6 (leaves the viewport top) — scroll_top advances by 1.
-    _ = list.control.on_key.?(&list.control, KS.up);
+    _ = list.control.keystroke(Keystroke.key(.arrow_up));
     try testing.expectEqual(@as(?usize, 6), list.selectedIndex());
     try testing.expectEqual(@as(usize, 6), list.scroll_top); // now [6,7,8]
 }
@@ -1191,19 +1202,19 @@ test "List.follow_sv: arrow-up at list bottom moves selection within viewport be
     _ = sv.control.measure(.{ .w = 4, .h = 3 }, core.layout.cell); // viewport 3 rows
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 3 });
     // Navigate DOWN to the last item via arrow keys.
-    for (0..10) |_| _ = list.control.on_key.?(&list.control, KS.down);
+    for (0..10) |_| _ = list.control.keystroke(Keystroke.key(.arrow_down));
     try testing.expectEqual(@as(?usize, 9), list.selectedIndex());
     try testing.expectEqual(@as(u16, 7), sv.scroll_y); // viewport [7,8,9]
     // UP press 1: selection moves 9→8, within viewport — scroll_y must NOT change.
-    _ = list.control.on_key.?(&list.control, KS.up);
+    _ = list.control.keystroke(Keystroke.key(.arrow_up));
     try testing.expectEqual(@as(?usize, 8), list.selectedIndex());
     try testing.expectEqual(@as(u16, 7), sv.scroll_y); // still [7,8,9]
     // UP press 2: selection moves 8→7 (viewport top) — scroll_y must still NOT change.
-    _ = list.control.on_key.?(&list.control, KS.up);
+    _ = list.control.keystroke(Keystroke.key(.arrow_up));
     try testing.expectEqual(@as(?usize, 7), list.selectedIndex());
     try testing.expectEqual(@as(u16, 7), sv.scroll_y); // still [7,8,9]
     // UP press 3: selection moves 7→6 (leaves viewport top) — scroll_y advances to 6.
-    _ = list.control.on_key.?(&list.control, KS.up);
+    _ = list.control.keystroke(Keystroke.key(.arrow_up));
     try testing.expectEqual(@as(?usize, 6), list.selectedIndex());
     try testing.expectEqual(@as(u16, 6), sv.scroll_y); // now [6,7,8]
 }
@@ -1312,4 +1323,48 @@ test "List focus cue reads the conjunction: focused in a backgrounded window (ho
     list.control.focused = false;
     list.control.render(&s_off);
     for (s_bg.cells, s_off.cells) |x, y| try testing.expect(std.meta.eql(x, y));
+}
+
+test "List: takes Keystrokes" {
+    var buf: [4096]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&buf);
+    const items = [_][]const u8{ "A", "B", "C" };
+    const list = try List.init(fba.allocator(), &items);
+    try testing.expect(list.control.on_keystroke != null);
+}
+
+test "List: Ctrl+M is not Enter" {
+    var buf: [4096]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&buf);
+    const items = [_][]const u8{ "A", "B", "C" };
+    var list = try List.init(fba.allocator(), &items);
+    var confirmed: usize = 0;
+    const onConfirm = struct {
+        fn f(_: *Control, _: usize, ctx: ?*anyopaque) void {
+            const p: *usize = @ptrCast(@alignCast(ctx.?));
+            p.* += 1;
+        }
+    }.f;
+    list.on_confirm = onConfirm;
+    list.control.ctx = &confirmed;
+    list.setSelected(1, false);
+    try testing.expect(!list.control.keystroke(Keystroke.with(.m, .{ .ctrl = true })));
+    try testing.expectEqual(@as(usize, 0), confirmed);
+}
+
+test "List: letters are text, arrows are chords" {
+    var buf: [4096]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&buf);
+    const items = [_][]const u8{ "A", "B", "C", "D", "E" };
+    var list = try List.init(fba.allocator(), &items);
+    list.setSelected(0, false);
+    try testing.expect(list.control.keystroke(Keystroke.char('j')));
+    try testing.expectEqual(@as(?usize, 1), list.selected);
+    try testing.expect(list.control.keystroke(Keystroke.key(.arrow_down)));
+    try testing.expectEqual(@as(?usize, 2), list.selected);
+    try testing.expect(!list.control.keystroke(Keystroke.with(.j, .{ .ctrl = true })));
+    try testing.expect(!list.control.keystroke(Keystroke.char(0xF003)));
+    try testing.expectEqual(@as(?usize, 2), list.selected);
+    try testing.expect(list.control.keystroke(Keystroke.with(.arrow_down, .{ .shift = true })));
+    try testing.expectEqual(@as(?usize, 3), list.selected);
 }

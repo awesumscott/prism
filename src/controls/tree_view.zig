@@ -25,7 +25,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
-const KS = core.KeySentinel;
+const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
@@ -128,7 +128,7 @@ pub const TreeView = struct {
     /// like `List.init`.
     pub fn init(alloc: std.mem.Allocator, roots: []TreeNode) !TreeView {
         var self = TreeView{
-            .control = .{ .vtable = &vtable, .role = .list, .on_key = onKey, .on_wheel = onWheel, .on_context_request = onContextRequest },
+            .control = .{ .vtable = &vtable, .role = .list, .on_keystroke = onKeystroke, .on_wheel = onWheel, .on_context_request = onContextRequest },
             .roots = roots,
             .alloc = alloc,
             .scratch = std.heap.ArenaAllocator.init(alloc),
@@ -333,47 +333,69 @@ pub const TreeView = struct {
         self.control.invalidate(.measure); // collapse/expand changes the visible row count ⇒ re-layout
     }
 
-    fn onKey(c: *Control, key: u21) bool {
+    fn onKeystroke(c: *Control, ks: Keystroke) bool {
         const self: *TreeView = @fieldParentPtr("control", c);
         if (self.rows.len == 0) return false;
-        const node = self.rows[self.cursor].node;
-        switch (key) {
-            // Up / 'k' — previous visible row (clamped, no wrap)
-            KS.up, 'k' => {
-                if (self.cursor > 0) self.moveCursor(self.cursor - 1);
-                return true;
+        switch (ks) {
+            .text => |cp| switch (cp) {
+                'k' => return self.keyUp(),
+                'j' => return self.keyDown(),
+                'l' => return self.keyRight(),
+                'h' => return self.keyLeft(),
+                ' ' => return self.keyToggle(),
+                else => return false,
             },
-            // Down / 'j' — next visible row
-            KS.down, 'j' => {
-                if (self.cursor + 1 < self.rows.len) self.moveCursor(self.cursor + 1);
-                return true;
+            .chord => |ch| switch (ch.key) {
+                .arrow_up => return self.keyUp(),
+                .arrow_down => return self.keyDown(),
+                .arrow_right => return self.keyRight(),
+                .arrow_left => return self.keyLeft(),
+                .enter => return self.keyToggle(),
+                else => return false,
             },
-            // Right / 'l' — expand a collapsed branch; if already expanded, step into the first child
-            KS.right, 'l' => {
-                if (node.isBranch() and !node.expanded) {
-                    self.setExpanded(node, true);
-                } else if (self.cursor + 1 < self.rows.len) {
-                    self.moveCursor(self.cursor + 1);
-                }
-                return true;
-            },
-            // Left / 'h' — collapse an expanded branch; if already collapsed (or a leaf), step to parent
-            KS.left, 'h' => {
-                if (node.isBranch() and node.expanded) {
-                    self.setExpanded(node, false);
-                } else self.moveToParent();
-                return true;
-            },
-            // Enter (0x0D) / Space (0x20) — toggle the branch
-            0x0D, 0x20 => {
-                if (node.isBranch()) self.setExpanded(node, !node.expanded);
-                return true;
-            },
-            else => return false,
         }
     }
 
-    /// Click activation (Control.VTable.activate_at) — the pointer twin of `onKey`'s Enter/Space toggle.
+    /// Up / 'k' — previous visible row (clamped, no wrap).
+    fn keyUp(self: *TreeView) bool {
+        if (self.cursor > 0) self.moveCursor(self.cursor - 1);
+        return true;
+    }
+
+    /// Down / 'j' — next visible row.
+    fn keyDown(self: *TreeView) bool {
+        if (self.cursor + 1 < self.rows.len) self.moveCursor(self.cursor + 1);
+        return true;
+    }
+
+    /// Right / 'l' — expand a collapsed branch; if already expanded, step into the first child.
+    fn keyRight(self: *TreeView) bool {
+        const node = self.rows[self.cursor].node;
+        if (node.isBranch() and !node.expanded) {
+            self.setExpanded(node, true);
+        } else if (self.cursor + 1 < self.rows.len) {
+            self.moveCursor(self.cursor + 1);
+        }
+        return true;
+    }
+
+    /// Left / 'h' — collapse an expanded branch; if already collapsed (or a leaf), step to parent.
+    fn keyLeft(self: *TreeView) bool {
+        const node = self.rows[self.cursor].node;
+        if (node.isBranch() and node.expanded) {
+            self.setExpanded(node, false);
+        } else self.moveToParent();
+        return true;
+    }
+
+    /// Enter / Space — toggle the branch.
+    fn keyToggle(self: *TreeView) bool {
+        const node = self.rows[self.cursor].node;
+        if (node.isBranch()) self.setExpanded(node, !node.expanded);
+        return true;
+    }
+
+    /// Click activation (Control.VTable.activate_at) — the pointer twin of `onKeystroke`'s Enter/Space toggle.
     /// `pointerDown` routes a non-`.invoke` click here (the TreeView exposes no `.invoke`; its activation
     /// lives in the cursor-keyed key handler). We map the click y (in the TreeView's own space, see `Hit.handler_y`) to the visible row under it,
     /// MOVE the cursor there (so a click selects the row the way Up/Down would), and toggle that branch —
@@ -845,12 +867,12 @@ test "TreeView: expand/collapse toggles the visible row count" {
     _ = tv.control.measure(.{ .w = 20, .h = 10 }, core.layout.cell);
     try testing.expectEqual(@as(usize, 1), tv.rows.len); // collapsed: just "src"
     // cursor on "src"; Right expands ⇒ 3 rows
-    try testing.expect(tv.control.on_key.?(&tv.control, KS.right));
+    try testing.expect(tv.control.keystroke(Keystroke.key(.arrow_right)));
     try testing.expectEqual(@as(usize, 3), tv.rows.len);
     try testing.expect(roots[0].expanded);
     // Left on the (still-selected) "src" collapses ⇒ back to 1 row
     try testing.expectEqual(@as(usize, 0), tv.cursor); // expand kept the cursor on src
-    try testing.expect(tv.control.on_key.?(&tv.control, KS.left));
+    try testing.expect(tv.control.keystroke(Keystroke.key(.arrow_left)));
     try testing.expectEqual(@as(usize, 1), tv.rows.len);
     try testing.expect(!roots[0].expanded);
 }
@@ -992,7 +1014,7 @@ test "TreeView: collapsed children are NOT in children() (the ruling); expanding
     try testing.expectEqual(core.Role.listitem, kids0[0].role);
     try testing.expectEqualStrings("src", kids0[0].name);
     // expand ⇒ the two children become visible listitems (now reachable to the semantic projection)
-    _ = tv.control.on_key.?(&tv.control, KS.right);
+    _ = tv.control.keystroke(Keystroke.key(.arrow_right));
     const kids1 = tv.control.vtable.children(&tv.control);
     try testing.expectEqual(@as(usize, 3), kids1.len);
     try testing.expectEqualStrings("a", kids1[1].name);
@@ -1006,13 +1028,13 @@ test "TreeView: arrow Up/Down move the selection cursor; the selected row inks t
     var roots = [_]TreeNode{ .{ .label = "one" }, .{ .label = "two" }, .{ .label = "three" } };
     var tv = try TreeView.init(a, &roots);
     try testing.expectEqual(@as(usize, 0), tv.cursor);
-    _ = tv.control.on_key.?(&tv.control, KS.down); // Down → row 1
+    _ = tv.control.keystroke(Keystroke.key(.arrow_down)); // Down → row 1
     try testing.expectEqual(@as(usize, 1), tv.cursor);
-    _ = tv.control.on_key.?(&tv.control, KS.down); // Down → row 2
+    _ = tv.control.keystroke(Keystroke.key(.arrow_down)); // Down → row 2
     try testing.expectEqual(@as(usize, 2), tv.cursor);
-    _ = tv.control.on_key.?(&tv.control, KS.down); // Down at the last row: clamped
+    _ = tv.control.keystroke(Keystroke.key(.arrow_down)); // Down at the last row: clamped
     try testing.expectEqual(@as(usize, 2), tv.cursor);
-    _ = tv.control.on_key.?(&tv.control, KS.up); // Up → row 1
+    _ = tv.control.keystroke(Keystroke.key(.arrow_up)); // Up → row 1
     try testing.expectEqual(@as(usize, 1), tv.cursor);
     // render: the selected row (row 1, "two", a leaf at col 1) inks the accent (yellow); row 0 inks fg
     var s = try layoutAndRender(&tv, testing.allocator, 12, 6);
@@ -1045,9 +1067,9 @@ test "TreeView: Enter/Space toggle the branch under the cursor" {
     var tv = try TreeView.init(a, &roots);
     _ = tv.control.measure(.{ .w = 20, .h = 10 }, core.layout.cell);
     try testing.expect(!roots[0].expanded);
-    try testing.expect(tv.control.on_key.?(&tv.control, 0x0D)); // Enter expands
+    try testing.expect(tv.control.keystroke(Keystroke.key(.enter))); // Enter expands
     try testing.expect(roots[0].expanded);
-    try testing.expect(tv.control.on_key.?(&tv.control, 0x20)); // Space collapses
+    try testing.expect(tv.control.keystroke(Keystroke.char(' '))); // Space collapses
     try testing.expect(!roots[0].expanded);
 }
 
@@ -1057,7 +1079,7 @@ test "TreeView: an empty forest is a zero-size, child-free control" {
     const d = tv.control.measure(.{ .w = 10, .h = 10 }, core.layout.cell);
     try testing.expectEqual(@as(u16, 0), d.h);
     try testing.expectEqual(@as(usize, 0), tv.control.vtable.children(&tv.control).len);
-    try testing.expect(!tv.control.on_key.?(&tv.control, KS.down)); // a key on an empty tree is not consumed
+    try testing.expect(!tv.control.keystroke(Keystroke.key(.arrow_down))); // a key on an empty tree is not consumed
 }
 
 test "TreeView: maps to WidgetKind.tree with a flattened depth-tagged node descriptor" {
@@ -1136,7 +1158,7 @@ test "TreeView virt: scrolling shifts the rendered window correctly" {
     _ = tv.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     tv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
     // Move cursor to row 7 via 7 × Down keypresses.
-    for (0..7) |_| _ = tv.control.on_key.?(&tv.control, KS.down);
+    for (0..7) |_| _ = tv.control.keystroke(Keystroke.key(.arrow_down));
     try testing.expectEqual(@as(usize, 7), tv.cursor);
     // scroll_top must have advanced so cursor (7) is within [scroll_top, scroll_top+5).
     try testing.expect(tv.scroll_top <= tv.cursor);
@@ -1198,7 +1220,7 @@ test "TreeView virt: edge case — cursor at the top, scroll_top = 0" {
     try testing.expectEqual(@as(usize, 0), tv.cursor);
     try testing.expectEqual(@as(usize, 0), tv.scroll_top);
     // Press Up at the top: clamped, scroll_top stays 0.
-    _ = tv.control.on_key.?(&tv.control, KS.up);
+    _ = tv.control.keystroke(Keystroke.key(.arrow_up));
     try testing.expectEqual(@as(usize, 0), tv.cursor);
     try testing.expectEqual(@as(usize, 0), tv.scroll_top);
 }
@@ -1218,12 +1240,12 @@ test "TreeView virt: edge case — cursor scrolled to the bottom" {
     _ = tv.control.measure(.{ .w = 20, .h = 4 }, core.layout.cell);
     tv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 4 });
     // Navigate to the last row (row 9) via 9 × Down.
-    for (0..9) |_| _ = tv.control.on_key.?(&tv.control, KS.down);
+    for (0..9) |_| _ = tv.control.keystroke(Keystroke.key(.arrow_down));
     try testing.expectEqual(@as(usize, 9), tv.cursor);
     // scroll_top = 9 - 4 + 1 = 6 (last 4 rows: 6,7,8,9 are visible)
     try testing.expectEqual(@as(usize, 6), tv.scroll_top);
     // Press Down at the last row: clamped, scroll_top unchanged.
-    _ = tv.control.on_key.?(&tv.control, KS.down);
+    _ = tv.control.keystroke(Keystroke.key(.arrow_down));
     try testing.expectEqual(@as(usize, 9), tv.cursor);
     try testing.expectEqual(@as(usize, 6), tv.scroll_top);
     // Render: the cursor row "r09" must appear at y = cursor - scroll_top = 9 - 6 = 3.
@@ -1291,7 +1313,7 @@ test "TreeView: .field children survive expand/collapse (re-flatten re-seats poi
     }
 
     // Expand "root" → 3 visible rows: root, child_a, child_b
-    _ = tv.control.on_key.?(&tv.control, KS.right); // Right expands
+    _ = tv.control.keystroke(Keystroke.key(.arrow_right)); // Right expands
     try testing.expectEqual(@as(usize, 3), tv.rows.len);
     {
         const visible = tv.control.vtable.children(&tv.control);
@@ -1370,7 +1392,7 @@ test "TreeView native paint: a sunken frame + a branch marker + the cursor selec
 fn focusPaint(a: std.mem.Allocator, focused: bool, host_focused: bool) !PixelSurface {
     var roots = [_]TreeNode{ .{ .label = "one" }, .{ .label = "two" }, .{ .label = "three" } };
     var tv = try TreeView.init(a, &roots);
-    _ = tv.control.on_key.?(&tv.control, KS.down); // cursor → row 1
+    _ = tv.control.keystroke(Keystroke.key(.arrow_down)); // cursor → row 1
     tv.control.focused = focused;
     tv.control.native_paint = true;
     tv.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 96 };
@@ -1413,7 +1435,7 @@ test "TreeView cell render: focus cue — focused vs unfocused differ on the cur
     const a = arena.allocator();
     var roots = [_]TreeNode{ .{ .label = "one" }, .{ .label = "two" }, .{ .label = "three" } };
     var tv = try TreeView.init(a, &roots);
-    _ = tv.control.on_key.?(&tv.control, KS.down); // cursor → row 1
+    _ = tv.control.keystroke(Keystroke.key(.arrow_down)); // cursor → row 1
     tv.control.focused = true;
     var on = try layoutAndRender(&tv, testing.allocator, 12, 3);
     defer on.deinit(testing.allocator);
@@ -1498,7 +1520,7 @@ test "TreeView wheel: scrolls the rows and never the cursor; a layout pass keeps
     try testing.expect(wheel(&tv.control, .{ .dy = 12000 }));
     try testing.expectEqual(@as(usize, 15), tv.scroll_top);
     try testing.expect(!wheel(&tv.control, .{ .dy = 120 }));
-    _ = tv.control.on_key.?(&tv.control, KS.down); // Down: the cursor moves to row 1 and the view follows it
+    _ = tv.control.keystroke(Keystroke.key(.arrow_down)); // Down: the cursor moves to row 1 and the view follows it
     try testing.expectEqual(@as(usize, 1), tv.scroll_top);
 }
 
@@ -1568,7 +1590,7 @@ test "TreeView focus cue reads the conjunction: focused in a backgrounded window
     // Cell look.
     var roots = [_]TreeNode{ .{ .label = "one" }, .{ .label = "two" }, .{ .label = "three" } };
     var tv = try TreeView.init(arena.allocator(), &roots);
-    _ = tv.control.on_key.?(&tv.control, KS.down);
+    _ = tv.control.keystroke(Keystroke.key(.arrow_down));
     _ = tv.control.measure(.{ .w = 12, .h = 3 }, core.layout.cell);
     tv.control.arrange(.{ .x = 0, .y = 0, .w = 12, .h = 3 });
     var s_bg = try Surface.init(testing.allocator, 12, 3);
@@ -1632,7 +1654,7 @@ fn treeContextProof(tv: *TreeView, roots: []TreeNode, x: i32, row3_y: i32, blank
     tv.setCursor(1);
     var members = [_]*Control{&tv.control};
     var ring = FocusRing.init(&members);
-    try testing.expectEqual(overlay_mod.LoopKey.handled, overlay_mod.routeLoopKey(null, null, &ring, KS.context, false));
+    try testing.expectEqual(overlay_mod.LoopKey.handled, overlay_mod.routeLoopKey(null, null, &ring, Keystroke.key(.context_menu), false));
     try testing.expectEqual(@as(u32, 3), tctx_calls);
     try testing.expectEqual(@as(?*TreeNode, &roots[0].children[0]), tctx_node); // "a1"
     try testing.expectEqual(kb_x, tctx_x);
@@ -1699,4 +1721,22 @@ test "TreeView context request: a Menu key on a wheeled-away cursor scrolls it i
     try testing.expect(tv.control.on_context_request.?(&tv.control, .{ .x = 0, .y = 0, .source = .keyboard }));
     try testing.expectEqual(@as(usize, 0), tv.scroll_top);
     try testing.expectEqual(@as(u16, 1), tctx_y); // row 0 shows at y 0, its bottom edge is 1
+}
+
+test "TreeView: takes Keystrokes" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var roots = [_]TreeNode{.{ .label = "src" }};
+    const tv = try TreeView.init(arena.allocator(), &roots);
+    try testing.expect(tv.control.on_keystroke != null);
+}
+
+test "TreeView: Ctrl+M is not Enter" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var src_kids = [_]TreeNode{.{ .label = "a" }};
+    var roots = [_]TreeNode{.{ .label = "src", .children = &src_kids }};
+    var tv = try TreeView.init(arena.allocator(), &roots);
+    try testing.expect(!tv.control.keystroke(Keystroke.with(.m, .{ .ctrl = true })));
+    try testing.expect(!roots[0].expanded);
 }

@@ -16,7 +16,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
-const KS = core.KeySentinel;
+const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const text = @import("../text/text.zig"); // for displayWidth — narrow-strip guard in renderFn
 const pixel_surface = render.pixel_surface;
@@ -103,7 +103,7 @@ pub const TabControl = struct {
 
     pub fn init(pages: []const Page) TabControl {
         return .{
-            .control = .{ .vtable = &vtable, .role = .group, .on_key = onKey },
+            .control = .{ .vtable = &vtable, .role = .group, .on_keystroke = onKeystroke },
             .pages = pages,
         };
     }
@@ -205,23 +205,35 @@ pub const TabControl = struct {
         return null;
     }
 
-    fn onKey(c: *Control, key: u21) bool {
+    fn onKeystroke(c: *Control, ks: Keystroke) bool {
         const self: *TabControl = @fieldParentPtr("control", c);
         if (self.pages.len <= 1) return false;
-        const cur = self.selectedIndex();
-        switch (key) {
-            // Arrow Left / 'h' (vi-style) — previous tab (clamped, no wrap)
-            KS.left, 'h' => {
-                if (cur > 0) self.setSelected(cur - 1);
-                return true;
+        switch (ks) {
+            .text => |cp| switch (cp) {
+                'h' => return self.tabPrev(),
+                'l' => return self.tabNext(),
+                else => return false,
             },
-            // Arrow Right / 'l' — next tab (clamped, no wrap)
-            KS.right, 'l' => {
-                if (cur + 1 < self.pages.len) self.setSelected(cur + 1);
-                return true;
+            .chord => |ch| switch (ch.key) {
+                .arrow_left => return self.tabPrev(),
+                .arrow_right => return self.tabNext(),
+                else => return false,
             },
-            else => return false,
         }
+    }
+
+    /// Arrow Left / 'h' (vi-style) — previous tab (clamped, no wrap).
+    fn tabPrev(self: *TabControl) bool {
+        const cur = self.selectedIndex();
+        if (cur > 0) self.setSelected(cur - 1);
+        return true;
+    }
+
+    /// Arrow Right / 'l' — next tab (clamped, no wrap).
+    fn tabNext(self: *TabControl) bool {
+        const cur = self.selectedIndex();
+        if (cur + 1 < self.pages.len) self.setSelected(cur + 1);
+        return true;
     }
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
@@ -590,15 +602,15 @@ test "TabControl: Left/Right switch the selected tab (clamped, no wrap)" {
     });
     try testing.expectEqual(@as(usize, 0), tc.selectedIndex());
     // Left at the first tab is consumed (a tabbed container owns the arrow) but clamps — no movement.
-    try testing.expect(tc.control.on_key.?(&tc.control, KS.left));
+    try testing.expect(tc.control.keystroke(Keystroke.key(.arrow_left)));
     try testing.expectEqual(@as(usize, 0), tc.selectedIndex());
-    try testing.expect(tc.control.on_key.?(&tc.control, KS.right)); // Right → tab 1
+    try testing.expect(tc.control.keystroke(Keystroke.key(.arrow_right))); // Right → tab 1
     try testing.expectEqual(@as(usize, 1), tc.selectedIndex());
-    try testing.expect(tc.control.on_key.?(&tc.control, KS.right)); // Right → tab 2
+    try testing.expect(tc.control.keystroke(Keystroke.key(.arrow_right))); // Right → tab 2
     try testing.expectEqual(@as(usize, 2), tc.selectedIndex());
-    try testing.expect(tc.control.on_key.?(&tc.control, KS.right)); // Right at the last tab: clamped
+    try testing.expect(tc.control.keystroke(Keystroke.key(.arrow_right))); // Right at the last tab: clamped
     try testing.expectEqual(@as(usize, 2), tc.selectedIndex());
-    try testing.expect(tc.control.on_key.?(&tc.control, KS.left)); // Left → tab 1
+    try testing.expect(tc.control.keystroke(Keystroke.key(.arrow_left))); // Left → tab 1
     try testing.expectEqual(@as(usize, 1), tc.selectedIndex());
 }
 
@@ -628,7 +640,7 @@ test "TabControl: a bound Signal drives the selection (reactive)" {
     // children() = [tabA_stub, tabB_stub, page_content]; page is at index 2.
     try testing.expectEqual(&a.control, tc.control.vtable.children(&tc.control)[2]);
     // switching via the key writes the signal…
-    _ = tc.control.on_key.?(&tc.control, KS.right); // Right
+    _ = tc.control.keystroke(Keystroke.key(.arrow_right)); // Right
     try testing.expectEqual(@as(usize, 1), sig.get());
     try testing.expectEqual(&b.control, tc.control.vtable.children(&tc.control)[2]);
     // …and writing the signal directly drives the selection too
@@ -1073,4 +1085,15 @@ test "TabControl: normal-width strip is unaffected by the narrow-strip guard" {
     try testing.expectEqual(core.default_theme.color(.fg), s.at(1, 0).fg); // 'P' of "Programs" is fg
     // Tab 1 "Processes" renders after "Programs" (10 cols) in accent (selected).
     try testing.expectEqual(core.default_theme.color(.accent), s.at(11, 0).fg); // 'P' of "Processes" is accent
+}
+
+test "TabControl: takes Keystrokes; a text scalar in the old sentinel block is not an arrow" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    const pages = [_]Page{ .{ .title = "A", .content = &a.control }, .{ .title = "B", .content = &b.control } };
+    var tc = TabControl.init(&pages);
+    try testing.expect(tc.control.on_keystroke != null);
+    try testing.expect(!tc.control.keystroke(Keystroke.char(0xF004)));
+    try testing.expect(!tc.control.keystroke(Keystroke.char(0xF005)));
+    try testing.expectEqual(@as(usize, 0), tc.selectedIndex());
 }

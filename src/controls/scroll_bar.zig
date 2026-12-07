@@ -26,7 +26,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
-const KS = core.KeySentinel;
+const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
@@ -85,7 +85,7 @@ pub const ScrollBar = struct {
     /// Initialise a scrollbar on the given axis.
     pub fn init(orientation: Orientation) ScrollBar {
         return .{
-            .control = .{ .vtable = &vtable, .role = .field, .on_key = onKey, .on_pointer_event = onPointer },
+            .control = .{ .vtable = &vtable, .role = .field, .on_keystroke = onKeystroke, .on_pointer_event = onPointer },
             .orientation = orientation,
         };
     }
@@ -93,7 +93,7 @@ pub const ScrollBar = struct {
     /// Initialise with a semantic name (for the semantic projection to identify it).
     pub fn initNamed(name: []const u8, orientation: Orientation) ScrollBar {
         return .{
-            .control = .{ .vtable = &vtable, .role = .field, .name = name, .on_key = onKey, .on_pointer_event = onPointer },
+            .control = .{ .vtable = &vtable, .role = .field, .name = name, .on_keystroke = onKeystroke, .on_pointer_event = onPointer },
             .orientation = orientation,
         };
     }
@@ -135,53 +135,57 @@ pub const ScrollBar = struct {
         unbindOptional(f32, &self.value_sig, &self.control);
     }
 
-    fn onKey(c: *Control, key: u21) bool {
+    fn onKeystroke(c: *Control, ks: Keystroke) bool {
         const self: *ScrollBar = @fieldParentPtr("control", c);
         const is_vert = self.orientation == .vertical;
         const step = self.step;
         const page = self.thumbRatio();
-        switch (key) {
-            KS.up => { // Up (the decoder's `Key.up`)
+        const ch = switch (ks) {
+            .text => return false,
+            .chord => |ch| ch,
+        };
+        switch (ch.key) {
+            .arrow_up => {
                 if (is_vert) {
                     self.adjust(-step);
                     return true;
                 }
             },
-            KS.down => { // Down (`Key.down`)
+            .arrow_down => {
                 if (is_vert) {
                     self.adjust(step);
                     return true;
                 }
             },
-            KS.left => { // Left
+            .arrow_left => {
                 if (!is_vert) {
                     self.adjust(-step);
                     return true;
                 }
             },
-            KS.right => { // Right
+            .arrow_right => {
                 if (!is_vert) {
                     self.adjust(step);
                     return true;
                 }
             },
-            KS.home => {
+            .home => {
                 self.setValue(0.0);
                 return true;
-            }, // Home
-            KS.end => {
+            },
+            .end => {
                 self.setValue(1.0);
                 return true;
-            }, // End
-            KS.pgup => { // PageUp (`Key.pgup`)
+            },
+            .page_up => {
                 self.adjust(-page);
                 return true;
             },
-            KS.pgdn => { // PageDown (`Key.pgdn`)
+            .page_down => {
                 self.adjust(page);
                 return true;
             },
-            '\t', 0x1B => return false, // pass through
+            .tab, .escape => return false, // pass through
             else => {},
         }
         return false;
@@ -419,10 +423,10 @@ pub const ScrollBar = struct {
 // ── tests ─────────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
 
-test "ScrollBar: role is .field, focusable (on_key set)" {
+test "ScrollBar: role is .field, focusable (takes keystrokes)" {
     const sb = ScrollBar.init(.vertical);
     try testing.expectEqual(core.Role.field, sb.control.role);
-    try testing.expect(sb.control.on_key != null);
+    try testing.expect(sb.control.takesKeys());
 }
 
 test "ScrollBar: maps to WidgetKind.scrollbar; NativeWidget carries value, thumb_ratio, horizontal" {
@@ -523,28 +527,27 @@ test "ScrollBar: on_change fires on value change only (not on clamp-to-same)" {
 test "ScrollBar: horizontal — Right/Left keys adjust" {
     var sb = ScrollBar.init(.horizontal);
     sb.step = 0.1;
-    _ = sb.control.on_key.?(&sb.control, KS.right); // Right → forward
+    _ = sb.control.keystroke(Keystroke.key(.arrow_right)); // Right → forward
     try testing.expectApproxEqAbs(@as(f32, 0.1), sb.currentValue(), 1e-5);
-    _ = sb.control.on_key.?(&sb.control, KS.left); // Left → backward
+    _ = sb.control.keystroke(Keystroke.key(.arrow_left)); // Left → backward
     try testing.expectApproxEqAbs(@as(f32, 0.0), sb.currentValue(), 1e-5);
 }
 
 test "ScrollBar: vertical — Down/Up keys adjust" {
     var sb = ScrollBar.init(.vertical);
     sb.step = 0.1;
-    const K = @import("../backends/enix_term.zig").Key; // the codes a terminal or the browser host sends
-    try testing.expect(sb.control.on_key.?(&sb.control, K.down));
+    try testing.expect(sb.control.keystroke(Keystroke.key(.arrow_down)));
     try testing.expectApproxEqAbs(@as(f32, 0.1), sb.currentValue(), 1e-5);
-    try testing.expect(sb.control.on_key.?(&sb.control, K.up));
+    try testing.expect(sb.control.keystroke(Keystroke.key(.arrow_up)));
     try testing.expectApproxEqAbs(@as(f32, 0.0), sb.currentValue(), 1e-5);
 }
 
 test "ScrollBar: Home/End jump to 0/1" {
     var sb = ScrollBar.init(.vertical);
     sb.setValue(0.5);
-    _ = sb.control.on_key.?(&sb.control, KS.home); // Home
+    _ = sb.control.keystroke(Keystroke.key(.home)); // Home
     try testing.expectApproxEqAbs(@as(f32, 0.0), sb.currentValue(), 1e-5);
-    _ = sb.control.on_key.?(&sb.control, KS.end); // End
+    _ = sb.control.keystroke(Keystroke.key(.end)); // End
     try testing.expectApproxEqAbs(@as(f32, 1.0), sb.currentValue(), 1e-5);
 }
 
@@ -552,21 +555,20 @@ test "ScrollBar: PageUp/PageDown adjust by thumb_ratio" {
     var sb = ScrollBar.init(.vertical);
     sb.thumb_ratio = 0.25;
     sb.setValue(0.5);
-    const K = @import("../backends/enix_term.zig").Key;
-    try testing.expect(sb.control.on_key.?(&sb.control, K.pgdn));
+    try testing.expect(sb.control.keystroke(Keystroke.key(.page_down)));
     try testing.expectApproxEqAbs(@as(f32, 0.75), sb.currentValue(), 1e-5);
-    try testing.expect(sb.control.on_key.?(&sb.control, K.pgup));
+    try testing.expect(sb.control.keystroke(Keystroke.key(.page_up)));
     try testing.expectApproxEqAbs(@as(f32, 0.5), sb.currentValue(), 1e-5);
     // The old codes were '!' and '"': printable keys must not move the bar.
-    try testing.expect(!sb.control.on_key.?(&sb.control, 0x22));
-    try testing.expect(!sb.control.on_key.?(&sb.control, 0x21));
+    try testing.expect(!sb.control.keystroke(Keystroke.char('"')));
+    try testing.expect(!sb.control.keystroke(Keystroke.char('!')));
     try testing.expectApproxEqAbs(@as(f32, 0.5), sb.currentValue(), 1e-5);
 }
 
 test "ScrollBar: Tab and Escape not consumed" {
     var sb = ScrollBar.init(.vertical);
-    try testing.expect(!sb.control.on_key.?(&sb.control, '\t'));
-    try testing.expect(!sb.control.on_key.?(&sb.control, 0x1B));
+    try testing.expect(!sb.control.keystroke(Keystroke.key(.tab)));
+    try testing.expect(!sb.control.keystroke(Keystroke.key(.escape)));
 }
 
 test "ScrollBar: vertical render — correct measure and no crash" {
@@ -758,4 +760,12 @@ test "ScrollBar pointer: horizontal follows x; with its set_value cap unheld not
     try testing.expectApproxEqAbs(@as(f32, 0.2), sb.currentValue(), 1e-5);
     _ = sbPtr(&sb, .move, 9, 0, .{}); // the cap lost mid-drag: no change
     try testing.expectApproxEqAbs(@as(f32, 0.2), sb.currentValue(), 1e-5);
+}
+
+test "ScrollBar: takes Keystrokes; a text scalar in the old sentinel block moves nothing" {
+    var sb = ScrollBar.init(.vertical);
+    try testing.expect(sb.control.on_keystroke != null);
+    try testing.expect(!sb.control.keystroke(Keystroke.char(0xF004)));
+    try testing.expect(!sb.control.keystroke(Keystroke.char(0xF003)));
+    try testing.expectApproxEqAbs(@as(f32, 0.0), sb.currentValue(), 1e-5);
 }

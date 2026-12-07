@@ -18,7 +18,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
-const KS = core.KeySentinel;
+const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
@@ -69,7 +69,7 @@ pub const ComboBox = struct {
                 .vtable = &vtable,
                 .role = .list,
                 .name = name,
-                .on_key = onKey,
+                .on_keystroke = onKeystroke,
             },
             .items = items,
         };
@@ -122,28 +122,31 @@ pub const ComboBox = struct {
         unbindOptional(usize, &self.index_sig, &self.control);
     }
 
-    fn onKey(c: *Control, key: u21) bool {
+    fn onKeystroke(c: *Control, ks: Keystroke) bool {
         const self: *ComboBox = @fieldParentPtr("control", c);
         if (self.items.len == 0) return false;
-        return switch (key) {
-            // Up arrow (0xF002) or 'k': cycle backward
-            KS.up => blk: {
-                const cur = self.selectedIndex();
-                const next = if (cur == 0) self.items.len - 1 else cur - 1;
-                self.setIndex(next);
-                break :blk true;
+        switch (ks) {
+            .text => return false,
+            .chord => |ch| switch (ch.key) {
+                // Up arrow: cycle backward
+                .arrow_up => {
+                    const cur = self.selectedIndex();
+                    const next = if (cur == 0) self.items.len - 1 else cur - 1;
+                    self.setIndex(next);
+                    return true;
+                },
+                // Down arrow: cycle forward
+                .arrow_down => {
+                    const cur = self.selectedIndex();
+                    const next = (cur + 1) % self.items.len;
+                    self.setIndex(next);
+                    return true;
+                },
+                .enter => return true, // selection already live; consume but no-op
+                .tab, .escape => return false, // pass through to FocusRing
+                else => return false,
             },
-            // Down arrow (0xF003) or 'j': cycle forward
-            KS.down => blk: {
-                const cur = self.selectedIndex();
-                const next = (cur + 1) % self.items.len;
-                self.setIndex(next);
-                break :blk true;
-            },
-            '\r', '\n' => true, // Enter: selection already live; consume but no-op
-            '\t', 0x1B => false, // Tab / Escape: pass through to FocusRing
-            else => false,
-        };
+        }
     }
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
@@ -293,31 +296,31 @@ test "ComboBox: setItems bumps items_gen, clamps the selection and reaches the d
 
 test "ComboBox: Down arrow cycles forward through items (wrapping)" {
     var cb = ComboBox.initNamed("Fruit", &test_items);
-    try testing.expect(cb.control.on_key.?(&cb.control, KS.down)); // Down: 0→1
+    try testing.expect(cb.control.keystroke(Keystroke.key(.arrow_down))); // Down: 0→1
     try testing.expectEqual(@as(usize, 1), cb.selectedIndex());
-    try testing.expect(cb.control.on_key.?(&cb.control, KS.down)); // Down: 1→2
+    try testing.expect(cb.control.keystroke(Keystroke.key(.arrow_down))); // Down: 1→2
     try testing.expectEqual(@as(usize, 2), cb.selectedIndex());
-    try testing.expect(cb.control.on_key.?(&cb.control, KS.down)); // Down: 2→0 (wrap)
+    try testing.expect(cb.control.keystroke(Keystroke.key(.arrow_down))); // Down: 2→0 (wrap)
     try testing.expectEqual(@as(usize, 0), cb.selectedIndex());
 }
 
 test "ComboBox: Up arrow cycles backward through items (wrapping)" {
     var cb = ComboBox.initNamed("Fruit", &test_items);
-    try testing.expect(cb.control.on_key.?(&cb.control, KS.up)); // Up: 0→2 (wrap)
+    try testing.expect(cb.control.keystroke(Keystroke.key(.arrow_up))); // Up: 0→2 (wrap)
     try testing.expectEqual(@as(usize, 2), cb.selectedIndex());
-    try testing.expect(cb.control.on_key.?(&cb.control, KS.up)); // Up: 2→1
+    try testing.expect(cb.control.keystroke(Keystroke.key(.arrow_up))); // Up: 2→1
     try testing.expectEqual(@as(usize, 1), cb.selectedIndex());
 }
 
 test "ComboBox: Tab and Escape are not consumed" {
     var cb = ComboBox.initNamed("Fruit", &test_items);
-    try testing.expect(!cb.control.on_key.?(&cb.control, '\t'));
-    try testing.expect(!cb.control.on_key.?(&cb.control, 0x1B));
+    try testing.expect(!cb.control.keystroke(Keystroke.key(.tab)));
+    try testing.expect(!cb.control.keystroke(Keystroke.key(.escape)));
 }
 
 test "ComboBox: Enter is consumed (confirms selection, no-op)" {
     var cb = ComboBox.initNamed("Fruit", &test_items);
-    try testing.expect(cb.control.on_key.?(&cb.control, '\r'));
+    try testing.expect(cb.control.keystroke(Keystroke.key(.enter)));
 }
 
 test "ComboBox: on_change fires on selection change, not on same-index set" {
@@ -483,4 +486,11 @@ test "ComboBox native paint: the CELL render is UNCHANGED (dual-mode invariant)"
     cb.control.render(&s);
     try testing.expectEqualStrings("G", s.at(0, 0).glyph()); // selected text unchanged
     try testing.expectEqualStrings("v", s.at(3, 0).glyph()); // ASCII dropdown marker unchanged
+}
+
+test "ComboBox: takes Keystrokes; Ctrl+M is not Enter" {
+    var cb = ComboBox.initNamed("Fruit", &test_items);
+    try testing.expect(cb.control.on_keystroke != null);
+    try testing.expect(cb.control.keystroke(Keystroke.key(.enter)));
+    try testing.expect(!cb.control.keystroke(Keystroke.with(.m, .{ .ctrl = true })));
 }

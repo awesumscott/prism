@@ -52,11 +52,11 @@
 //! is unaffected); `semFaceFits` is the check a boundary that never clamps silently runs first (the C ABI).
 //! Separators are excluded from the semantic tree (they are presentation-only, not interactive).
 //! **Keyboard authority**: a menu owns the keyboard while it is the topmost overlay entry — its generic
-//! `on_key` is what every run loop and `prism_tree_key` route to (one rule in every projection,
+//! `on_keystroke` is what every run loop and `prism_tree_key` route to (one rule in every projection,
 //! rendering-projections.md §3a). Up/Down move, Enter/Space fire a leaf under `invoke_caps` (then the
 //! whole cascade closes) or open a branch, Right opens a branch, Left closes a cascade child, Escape
 //! closes this level. Closing is a `layer.remove` — open-state is overlay membership, never a flag here.
-//! **Pointer** (cell projection, 01M93RT8J): `on_pointer_event` is the mouse twin of `on_key` — hover (and a
+//! **Pointer** (cell projection, 01M93RT8J): `on_pointer_event` is the mouse twin of `on_keystroke` — hover (and a
 //! drag across the menu) moves the highlight, a press on a branch opens it, a primary release over a leaf
 //! fires it under `invoke_caps` and closes the whole cascade. Rows are cell units; the native
 //! `TrackPopupMenuEx` menu owns its own pointer.
@@ -78,7 +78,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
-const KS = core.KeySentinel;
+const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
@@ -211,7 +211,7 @@ pub const ContextMenu = struct {
     /// Name arena: display text (mnemonic-stripped) for all items, contiguous.
     sem_names: core.FixedBuf(SEM_NAMES_CAP) = .{},
 
-    // ── Keyboard authority (the generic `on_key`; see the file doc) ────────────────────────────────
+    // ── Keyboard authority (the generic `on_keystroke`; see the file doc) ────────────────────────────────
     /// The overlay this menu is open in — recorded by `open`/`openSubmenu` (or set by a host that pushes
     /// it itself). The keyboard closes a level by removing it from here; null ⇒ the keys still move and
     /// fire, but nothing can close (there is no layer to leave).
@@ -259,7 +259,7 @@ pub const ContextMenu = struct {
     /// value, copying it into a field or an arena slot, all need nothing further.
     pub fn init(items: []const Item) ContextMenu {
         return .{
-            .control = .{ .vtable = &vtable, .role = .list, .on_key = onKeyFn, .on_pointer_event = onPointerFn },
+            .control = .{ .vtable = &vtable, .role = .list, .on_keystroke = onKeystrokeFn, .on_pointer_event = onPointerFn },
             .items = items,
             .highlight = firstSelectableOf(items),
         };
@@ -606,38 +606,41 @@ pub const ContextMenu = struct {
     /// Classify + apply a keypress: Up/Down move the highlight, Enter/Space activate a leaf (returns true
     /// if it fired ⇒ host closes), Escape requests close (returns false, host pops on its own Escape
     /// handling). Enter on a branch returns false (no leaf fired) — the host should call `openSubmenu`.
-    /// Right-arrow (0xF005) opens a branch submenu when called via `onKeyInOverlay`; here it returns false
-    /// without a layer reference. The arrow codes are `enix_term.Key`'s (up 0xF002, down 0xF003, left
-    /// 0xF004, right 0xF005) — what every run loop's decoder delivers.
-    pub fn onKey(self: *ContextMenu, key: u21, caps: CapSet) bool {
-        switch (key) {
-            KS.up => {
-                self.move(-1);
-                return false;
-            }, // Up
-            KS.down => {
-                self.move(1);
-                return false;
-            }, // Down
-            '\r', '\n', ' ' => return self.activate(caps),
-            else => return false,
+    /// Arrow Right opens a branch submenu when called via `onKeystrokeInOverlay`; here it returns false
+    /// without a layer reference.
+    pub fn onKeystroke(self: *ContextMenu, ks: Keystroke, caps: CapSet) bool {
+        switch (ks) {
+            .text => |cp| switch (cp) {
+                ' ' => return self.activate(caps),
+                else => return false,
+            },
+            .chord => |ch| switch (ch.key) {
+                .arrow_up => {
+                    self.move(-1);
+                    return false;
+                },
+                .arrow_down => {
+                    self.move(1);
+                    return false;
+                },
+                .enter => return self.activate(caps),
+                else => return false,
+            },
         }
     }
 
-    /// Full overlay-aware key handler: identical to `onKey` but with access to the overlay layer,
+    /// Full overlay-aware key handler: identical to `onKeystroke` but with access to the overlay layer,
     /// parent rect, and caller-provided child storage so it can open/close submenus inline. The host
-    /// should call THIS method (not `onKey`) when the ContextMenu is in an overlay and submenu
+    /// should call THIS method (not `onKeystroke`) when the ContextMenu is in an overlay and submenu
     /// cascades are desired. `child` and `child_items_buf` are the same caller-owned storage passed to
     /// `openSubmenu`; the host keeps them stable for the duration the submenu may be open.
     ///   Enter/Space on a branch → `openSubmenu` (returns false, submenu opened, no leaf fired).
-    ///   Right-arrow (0xF005) on a branch → `openSubmenu` (same as Enter for a branch).
-    ///   Left-arrow  (0xF004) → `closeSubmenu` on `child` (returns false, child dismissed).
-    ///   All other keys → same as `onKey`.
-    /// (The arrows used to be matched as Right = 0xF004, Left = 0xF001 — 0xF004 is the decoder's LEFT and
-    /// 0xF001 no key at all, so in a real run Left opened a submenu and nothing closed one.)
+    ///   Arrow Right on a branch → `openSubmenu` (same as Enter for a branch).
+    ///   Arrow Left → `closeSubmenu` on `child` (returns false, child dismissed).
+    ///   All other keys → same as `onKeystroke`.
     pub fn onKeyInOverlay(
         self: *ContextMenu,
-        key: u21,
+        ks: Keystroke,
         caps: CapSet,
         child: *ContextMenu,
         child_items_buf: []Item,
@@ -645,65 +648,82 @@ pub const ContextMenu = struct {
         parent_rect: Rect,
         bounds: Size,
     ) bool {
-        switch (key) {
-            KS.up => {
-                self.move(-1);
-                return false;
-            }, // Up
-            KS.down => {
-                self.move(1);
-                return false;
-            }, // Down
-            KS.right => { // Right-arrow: open submenu on a branch
-                _ = self.openSubmenu(child, child_items_buf, layer, parent_rect, bounds, caps);
-                return false;
+        switch (ks) {
+            .text => |cp| switch (cp) {
+                ' ' => return self.enterInOverlay(caps, child, child_items_buf, layer, parent_rect, bounds),
+                else => return false,
             },
-            KS.left => { // Left-arrow: close child submenu (return focus to parent)
-                closeSubmenu(child, layer);
-                return false;
-            },
-            '\r', '\n', ' ' => {
-                // For a branch: open its submenu (don't fire a leaf action).
-                if (self.highlight < self.items.len and self.items[self.highlight].isBranch()) {
+            .chord => |ch| switch (ch.key) {
+                .arrow_up => {
+                    self.move(-1);
+                    return false;
+                },
+                .arrow_down => {
+                    self.move(1);
+                    return false;
+                },
+                .arrow_right => { // open submenu on a branch
                     _ = self.openSubmenu(child, child_items_buf, layer, parent_rect, bounds, caps);
                     return false;
-                }
-                return self.activate(caps);
+                },
+                .arrow_left => { // close child submenu (return focus to parent)
+                    closeSubmenu(child, layer);
+                    return false;
+                },
+                .enter => return self.enterInOverlay(caps, child, child_items_buf, layer, parent_rect, bounds),
+                else => return false,
             },
-            else => return false,
         }
     }
 
-    /// The generic key handler (`Control.on_key`) — how a menu owns the keyboard as the topmost overlay
+    /// Enter / Space in the overlay: a branch opens its submenu (no leaf fires), a leaf activates.
+    fn enterInOverlay(self: *ContextMenu, caps: CapSet, child: *ContextMenu, child_items_buf: []Item, layer: *OverlayLayer, parent_rect: Rect, bounds: Size) bool {
+        if (self.highlight < self.items.len and self.items[self.highlight].isBranch()) {
+            _ = self.openSubmenu(child, child_items_buf, layer, parent_rect, bounds, caps);
+            return false;
+        }
+        return self.activate(caps);
+    }
+
+    /// The generic key handler (`Control.on_keystroke`) — how a menu owns the keyboard as the topmost overlay
     /// entry in every projection (`OverlayLayer.routeKey`; the file doc's "Keyboard authority"). Returns
     /// true iff the key did something: a menu that is not in a layer (a gallery showcase in the main
     /// tree) consumes nothing it cannot act on, so its Escape still reaches the loop.
-    fn onKeyFn(c: *Control, key: u21) bool {
+    fn onKeystrokeFn(c: *Control, ks: Keystroke) bool {
         const self: *ContextMenu = @fieldParentPtr("control", c);
-        switch (key) {
-            KS.up => self.move(-1), // Up
-            KS.down => self.move(1), // Down
-            KS.right => { // Right: enter a branch
-                _ = self.openFromKeyboard();
+        switch (ks) {
+            .text => |cp| switch (cp) {
+                ' ' => self.fireOrOpen(),
+                else => return false,
             },
-            KS.left => { // Left: back out of a cascade child (a root has nowhere to go back to)
-                if (self.parent_menu == null or self.layer == null) return false;
-                self.close();
-            },
-            0x1B => { // Escape: close this level; the parent (if any) is the new top again
-                if (self.layer == null) return false;
-                self.close();
-            },
-            '\r', '\n', ' ' => {
-                if (self.highlight < self.items.len and self.items[self.highlight].isBranch()) {
+            .chord => |ch| switch (ch.key) {
+                .arrow_up => self.move(-1),
+                .arrow_down => self.move(1),
+                .arrow_right => { // Right: enter a branch
                     _ = self.openFromKeyboard();
-                } else if (self.activate(self.invoke_caps)) {
-                    self.closeCascade(); // a fired leaf closes the whole menu
-                }
+                },
+                .arrow_left => { // Left: back out of a cascade child (a root has nowhere to go back to)
+                    if (self.parent_menu == null or self.layer == null) return false;
+                    self.close();
+                },
+                .escape => { // close this level; the parent (if any) is the new top again
+                    if (self.layer == null) return false;
+                    self.close();
+                },
+                .enter => self.fireOrOpen(),
+                else => return false,
             },
-            else => return false,
         }
         return true;
+    }
+
+    /// Enter / Space: open the highlighted branch, or fire the highlighted leaf and close the cascade.
+    fn fireOrOpen(self: *ContextMenu) void {
+        if (self.highlight < self.items.len and self.items[self.highlight].isBranch()) {
+            _ = self.openFromKeyboard();
+        } else if (self.activate(self.invoke_caps)) {
+            self.closeCascade(); // a fired leaf closes the whole menu
+        }
     }
 
     /// The item row under a menu-local point, or null on the border, past the last row or off the menu.
@@ -717,7 +737,7 @@ pub const ContextMenu = struct {
         return row;
     }
 
-    /// The generic pointer handler (`Control.on_pointer_event`): the pointer twin of `onKeyFn`, so a menu
+    /// The generic pointer handler (`Control.on_pointer_event`): the pointer twin of `onKeystrokeFn`, so a menu
     /// open in the cell projection takes the mouse the way it takes the keyboard (01M93RT8J). Hover (and a
     /// drag across the open menu) moves the highlight; a press on a branch opens it (the keyboard's Right);
     /// a primary release over a leaf fires it under `invoke_caps` and closes the whole cascade, exactly as
@@ -974,15 +994,15 @@ test "ContextMenu: activating a separator-highlighted row fires nothing" {
     try testing.expectEqual(@as(u32, 0), cm_fired);
 }
 
-test "ContextMenu: onKey routes arrows to move, Enter to activate" {
+test "ContextMenu: onKeystroke routes arrows to move, Enter to activate" {
     const items = sampleItems();
     var cm = ContextMenu.init(&items);
     cm_fired = 0;
-    try testing.expect(!cm.onKey(KS.down, .{})); // Down → 1 (no fire)
+    try testing.expect(!cm.onKeystroke(Keystroke.key(.arrow_down), .{})); // Down → 1 (no fire)
     try testing.expectEqual(@as(usize, 1), cm.highlight);
-    try testing.expect(!cm.onKey(KS.up, .{})); // Up → 0
+    try testing.expect(!cm.onKeystroke(Keystroke.key(.arrow_up), .{})); // Up → 0
     try testing.expectEqual(@as(usize, 0), cm.highlight);
-    try testing.expect(cm.onKey('\r', .{})); // Enter → fire "Cut"
+    try testing.expect(cm.onKeystroke(Keystroke.key(.enter), .{})); // Enter → fire "Cut"
     try testing.expectEqual(@as(u32, 1), cm_fired);
 }
 
@@ -1336,12 +1356,12 @@ test "ContextMenu submenu: onKeyInOverlay Right-arrow opens branch, Left-arrow c
     var child_buf: [MAX_SUB_ITEMS]Item = undefined;
 
     // Right-arrow: opens the submenu.
-    _ = cm.onKeyInOverlay(KS.right, .{}, &child_cm, &child_buf, &layer, parent_rect, bounds);
+    _ = cm.onKeyInOverlay(Keystroke.key(.arrow_right), .{}, &child_cm, &child_buf, &layer, parent_rect, bounds);
     try testing.expectEqual(@as(usize, 2), layer.count);
     try testing.expectEqual(&child_cm.control, layer.top().?);
 
     // Left-arrow: closes the child.
-    _ = cm.onKeyInOverlay(KS.left, .{}, &child_cm, &child_buf, &layer, parent_rect, bounds);
+    _ = cm.onKeyInOverlay(Keystroke.key(.arrow_left), .{}, &child_cm, &child_buf, &layer, parent_rect, bounds);
     try testing.expectEqual(@as(usize, 1), layer.count);
     try testing.expectEqual(&cm.control, layer.top().?);
 }
@@ -1358,7 +1378,7 @@ test "ContextMenu submenu: onKeyInOverlay Enter on a branch opens submenu (no le
     var child_buf: [MAX_SUB_ITEMS]Item = undefined;
 
     sub_fired = 0;
-    const result = cm.onKeyInOverlay('\r', .{}, &child_cm, &child_buf, &layer, parent_rect, bounds);
+    const result = cm.onKeyInOverlay(Keystroke.key(.enter), .{}, &child_cm, &child_buf, &layer, parent_rect, bounds);
     try testing.expect(!result); // false: submenu opened, no leaf action fired
     try testing.expectEqual(@as(u32, 0), sub_fired);
     try testing.expectEqual(@as(usize, 2), layer.count); // child pushed
@@ -1377,7 +1397,7 @@ test "ContextMenu submenu: onKeyInOverlay Enter on a leaf fires action and retur
     var child_buf: [MAX_SUB_ITEMS]Item = undefined;
 
     cm_fired = 0;
-    const result = cm.onKeyInOverlay('\r', .{}, &child_cm, &child_buf, &layer, parent_rect, bounds);
+    const result = cm.onKeyInOverlay(Keystroke.key(.enter), .{}, &child_cm, &child_buf, &layer, parent_rect, bounds);
     try testing.expect(result); // true: leaf fired
     try testing.expectEqual(@as(u32, 1), cm_fired);
     try testing.expectEqual(@as(usize, 1), layer.count); // no child pushed
@@ -1951,4 +1971,29 @@ test "OverlayLayer dismiss_on_outside: only flagged entries close, and a cascade
     try testing.expect(res.consumed);
     try testing.expectEqual(@as(usize, 1), layer.count);
     try testing.expectEqual(&plain.control, layer.top().?);
+}
+
+test "ContextMenu: takes Keystrokes" {
+    const items = sampleItems();
+    const cm = ContextMenu.init(&items);
+    try testing.expect(cm.control.on_keystroke != null);
+}
+
+test "ContextMenu: Space (text) activates the highlighted leaf" {
+    const items = sampleItems();
+    var cm = ContextMenu.init(&items);
+    cm_fired = 0;
+    try testing.expect(cm.onKeystroke(Keystroke.char(' '), .{}));
+    try testing.expectEqual(@as(u32, 1), cm_fired);
+}
+
+test "ContextMenu: Ctrl+M is not Enter" {
+    const items = sampleItems();
+    var cm = ContextMenu.init(&items);
+    cm_fired = 0;
+    const ctrl_m = Keystroke.with(.m, .{ .ctrl = true });
+    try testing.expect(!cm.onKeystroke(ctrl_m, .{}));
+    try testing.expect(!cm.control.keystroke(ctrl_m));
+    try testing.expectEqual(@as(u32, 0), cm_fired);
+    try testing.expect(!cm.activated);
 }
