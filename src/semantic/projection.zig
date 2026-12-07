@@ -365,8 +365,8 @@ const Signal = @import("../reactivity/reactivity.zig").Signal;
 const Cap = core.Cap;
 
 test "semanticView: redaction-default + opt-in tombstone + per-action attenuation" {
-    const ADMIN: Cap = 1;
-    const SECRET: Cap = 2;
+    const ADMIN: Cap = @fromBackingInt(@intCast(1));
+    const SECRET: Cap = @fromBackingInt(@intCast(2));
     var save = TextBlock.init("Save");
     save.control.role = .button;
     save.control.actions = &.{.{ .verb = .invoke }}; // public action
@@ -398,7 +398,7 @@ test "semanticView: redaction-default + opt-in tombstone + per-action attenuatio
 }
 
 test "semanticView: a redacted (non-tombstoned) node is omitted with its whole subtree" {
-    const SECRET: Cap = 9;
+    const SECRET: Cap = @fromBackingInt(@intCast(9));
     var inner = TextBlock.init("x");
     inner.control.name = "inner-secret";
     var hidden = StackPanel.init(&.{&inner.control});
@@ -447,7 +447,7 @@ const PtrRecorder = struct {
 };
 
 test "resolveProjected: READ and INVOKE address the IDENTICAL node set (one walk, one predicate)" {
-    const SECRET: Cap = 5;
+    const SECRET: Cap = @fromBackingInt(@intCast(5));
     var run = TextBlock.init("Run");
     run.control.role = .button;
     var sec = TextBlock.init("k");
@@ -482,7 +482,7 @@ test "resolveProjected: READ and INVOKE address the IDENTICAL node set (one walk
 }
 
 test "resolveById: the id resolves under the SAME redaction predicate as the projection" {
-    const SECRET: Cap = 5;
+    const SECRET: Cap = @fromBackingInt(@intCast(5));
     var run = TextBlock.init("Run");
     run.control.role = .button;
     run.control.id = "run";
@@ -506,7 +506,7 @@ test "resolveById: the id resolves under the SAME redaction predicate as the pro
 }
 
 test "resolveById: a tombstoned redacted node's id is NOT addressable (existence-disclosure only)" {
-    const SECRET: Cap = 8;
+    const SECRET: Cap = @fromBackingInt(@intCast(8));
     var pw = TextBlock.init("k");
     pw.control.role = .field;
     pw.control.name = "password";
@@ -534,7 +534,7 @@ test "resolveProjected: same-name nodes are DISAMBIGUATED by ordinal (the name-w
 }
 
 test "resolveProjected: a tombstoned redacted node consumes an ordinal but offers no actions" {
-    const SECRET: Cap = 8;
+    const SECRET: Cap = @fromBackingInt(@intCast(8));
     var pw = TextBlock.init("k");
     pw.control.role = .field;
     pw.control.name = "password";
@@ -555,7 +555,7 @@ fn testInvokeHandler(_: *Control, _: ?*anyopaque) void {
 }
 
 test "invokeAction: held cap invokes the handler, unheld is Denied, unknown verb errors" {
-    const ADMIN: Cap = 1;
+    const ADMIN: Cap = @fromBackingInt(@intCast(1));
     var btn = TextBlock.init("Delete");
     btn.control.role = .button;
     btn.control.actions = &.{.{ .verb = .invoke, .cap = ADMIN, .handler = testInvokeHandler }};
@@ -588,7 +588,7 @@ test "invokeAction: a disabled control refuses every verb and its handler never 
 }
 
 test "every sink receives verbs attenuated once: a verb the viewer's caps do not hold reaches none of them" {
-    const ADMIN: Cap = 4;
+    const ADMIN: Cap = @fromBackingInt(@intCast(4));
     var btn = Button.init("Delete", &.{ .{ .verb = .invoke, .cap = ADMIN }, .{ .verb = .focus } });
     btn.control.id = "del";
     var text = SemanticText{};
@@ -613,7 +613,7 @@ test "every sink receives verbs attenuated once: a verb the viewer's caps do not
 }
 
 test "invokeAction enforces the cap the projection hides: a guessed hidden verb is still Denied" {
-    const ADMIN: Cap = 7;
+    const ADMIN: Cap = @fromBackingInt(@intCast(7));
     var btn = TextBlock.init("Delete");
     btn.control.role = .button;
     btn.control.actions = &.{.{ .verb = .invoke, .cap = ADMIN, .handler = testInvokeHandler }};
@@ -685,8 +685,8 @@ fn forestAction(_: ?*anyopaque) void {
     forest_fired += 1;
 }
 
-const PASTE_CAP: Cap = 5;
-const OWNER_CAP: Cap = 9;
+const PASTE_CAP: Cap = @fromBackingInt(@intCast(5));
+const OWNER_CAP: Cap = @fromBackingInt(@intCast(9));
 
 /// A base tree whose FocusRing lights "Go", and a ContextMenu (Cut / Copy / — / Paste, Paste cap-gated)
 /// that opens over it. Built IN PLACE (`var f: Forest = undefined; f.init();`): the ring, the panel and
@@ -1025,7 +1025,7 @@ test "semanticView: a Tooltip's emitted name is `vtable.semanticName`'s LIVE `.t
 }
 
 test "resolveByKey: an address resolves under the caps that show the node, and never otherwise" {
-    const SECRET: Cap = 3;
+    const SECRET: Cap = @fromBackingInt(@intCast(3));
     var shown = TextBlock.init("x");
     shown.control.role = .button;
     var hidden = TextBlock.init("x");

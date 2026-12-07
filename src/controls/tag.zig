@@ -437,16 +437,16 @@ fn countClose(_: *Control, _: ?*anyopaque) void {
 
 test "Tag: a closable tag lists invoke in the projection and invokeAction closes it; a label tag lists none" {
     close_hits = 0;
-    var t = Tag.initClosable("x", .{ .verb = .invoke, .cap = 5, .handler = countClose });
+    var t = Tag.initClosable("x", .{ .verb = .invoke, .cap = @fromBackingInt(@intCast(5)), .handler = countClose });
     var v = @import("../semantic/text_sink.zig").SemanticText{};
     // never arranged: the action is derived, nothing to wire
-    @import("../semantic/projection.zig").semanticView(&t.control, .{ .caps = .{ .held = &.{5} }, .host_focused = true, .overlay = null }, &v);
+    @import("../semantic/projection.zig").semanticView(&t.control, .{ .caps = .{ .held = &.{@fromBackingInt(@intCast(5))} }, .host_focused = true, .overlay = null }, &v);
     try testing.expect(std.mem.find(u8, v.slice(), "button \"x\" {invoke}") != null);
     var v2 = @import("../semantic/text_sink.zig").SemanticText{};
     @import("../semantic/projection.zig").semanticView(&t.control, .{ .host_focused = true, .overlay = null }, &v2);
     try testing.expect(std.mem.find(u8, v2.slice(), "{invoke}") == null); // cap 5 not held
     try testing.expectError(error.Denied, invokeAction(&t.control, .invoke, .{}));
-    try invokeAction(&t.control, .invoke, .{ .held = &.{5} });
+    try invokeAction(&t.control, .invoke, .{ .held = &.{@fromBackingInt(@intCast(5))} });
     try testing.expectEqual(@as(u32, 1), close_hits);
 
     var plain = Tag.init("p");
@@ -457,20 +457,20 @@ test "Tag: a closable tag lists invoke in the projection and invokeAction closes
 
 test "Tag: Enter without the close cap is not consumed and does not close; with it, it closes" {
     close_hits = 0;
-    var t = Tag.initClosable("x", .{ .verb = .invoke, .cap = 5, .handler = countClose });
+    var t = Tag.initClosable("x", .{ .verb = .invoke, .cap = @fromBackingInt(@intCast(5)), .handler = countClose });
     try testing.expect(!t.control.keystroke(Keystroke.key(.enter)));
     try testing.expectEqual(@as(u32, 0), close_hits);
-    t.invoke_caps = .{ .held = &.{5} };
+    t.invoke_caps = .{ .held = &.{@fromBackingInt(@intCast(5))} };
     try testing.expect(t.control.keystroke(Keystroke.key(.enter)));
     try testing.expectEqual(@as(u32, 1), close_hits);
 }
 
 test "Tag: the close action is derived at the live address: a moved tag invokes through the NEW tag, never the old copy" {
     close_hits = 0;
-    var a = Tag.initClosable("x", .{ .verb = .invoke, .cap = 5, .handler = countClose });
+    var a = Tag.initClosable("x", .{ .verb = .invoke, .cap = @fromBackingInt(@intCast(5)), .handler = countClose });
     var b = a; // moved with no walk in between
-    a.kind = .{ .closable = .{ .verb = .invoke, .cap = 5, .handler = null } }; // the old copy is changed / gone
-    try invokeAction(&b.control, .invoke, .{ .held = &.{5} });
+    a.kind = .{ .closable = .{ .verb = .invoke, .cap = @fromBackingInt(@intCast(5)), .handler = null } }; // the old copy is changed / gone
+    try invokeAction(&b.control, .invoke, .{ .held = &.{@fromBackingInt(@intCast(5))} });
     try testing.expectEqual(@as(u32, 1), close_hits);
     try testing.expect(b.control.actionList().ptr == @as([*]const Action, @ptrCast(&b.kind.closable)));
 }
@@ -478,7 +478,7 @@ test "Tag: the close action is derived at the live address: a moved tag invokes 
 test "Tag: precedence: an app-installed `control.actions` replaces the derived close action (key and projection agree)" {
     close_hits = 0;
     var t = Tag.initClosable("x", .{ .verb = .invoke, .handler = countClose });
-    t.control.actions = &.{.{ .verb = .invoke, .cap = 9, .handler = null }}; // the host's own table
+    t.control.actions = &.{.{ .verb = .invoke, .cap = @fromBackingInt(@intCast(9)), .handler = null }}; // the host's own table
     try testing.expectError(error.Denied, invokeAction(&t.control, .invoke, .{}));
     try testing.expect(!t.control.keystroke(Keystroke.key(.enter))); // denied by the host's cap
     try testing.expectEqual(@as(u32, 0), close_hits); // the derived close never ran

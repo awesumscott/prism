@@ -163,9 +163,9 @@ fn buildCellButtons(
         cells[at] = .{
             .label = try cabi.copyToArena(tree, try cabi.sliceOf(d.label_ptr, d.label_len)),
             .handler = cabi.cellButtonTrampoline,
-            .cap = d.cap,
+            .cap = cabi.capOf(d.cap),
             .ctx = ctx,
-            .invoke_caps = .{ .held = try a.dupe(u16, try cabi.sliceOfU16(d.invoke_caps_ptr, d.invoke_caps_len)) },
+            .invoke_caps = .{ .held = cabi.capsOf(try a.dupe(u16, try cabi.sliceOfU16(d.invoke_caps_ptr, d.invoke_caps_len))) },
         };
     }
     // Every slot is now written exactly once: `descs.len` distinct in-range (row, col) pairs, each

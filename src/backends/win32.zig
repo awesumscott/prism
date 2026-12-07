@@ -7430,7 +7430,7 @@ const v_cm_items = [_]prism.ContextMenuItem{
     .{ .menu_item = .{ .label = "Copy", .action = vCopy } },
     .{ .menu_item = .{ .separator = true } },
     .{ .menu_item = .{ .label = "More" }, .sub_items = &v_cm_sub },
-    .{ .menu_item = .{ .label = "Paste", .action = vPaste }, .cap = 5 },
+    .{ .menu_item = .{ .label = "Paste", .action = vPaste }, .cap = @fromBackingInt(@intCast(5)) },
 };
 
 /// One WM_INITMENUPOPUP / WM_MENUSELECT as the OWNER window saw it, with the model's state read right after the product handled it.
@@ -9501,7 +9501,7 @@ test "NumericUpDown: a number typed into the buddy EDIT reaches the model and su
 }
 
 test "NumericUpDown with its set_value cap unheld: typing and an arrow step leave the model, and the EDIT shows the model's number (b9 K2)" {
-    const ADMIN: prism.Cap = 7;
+    const ADMIN: prism.Cap = @fromBackingInt(@intCast(7));
     var nud = try prism.NumericUpDown.init(.{ .min = 0, .max = 100, .step = 5, .value = 10 });
     nud.control.actions = &.{.{ .verb = .set_value, .cap = ADMIN }};
     var w = try Window.open("verify nud caps", 400, 300);
@@ -9528,7 +9528,7 @@ test "NumericUpDown with its set_value cap unheld: typing and an arrow step leav
 }
 
 test "Slider with its set_value cap unheld: a native thumb move leaves the model and the thumb snaps back (b9 K2)" {
-    const ADMIN: prism.Cap = 7;
+    const ADMIN: prism.Cap = @fromBackingInt(@intCast(7));
     var sl = try prism.Slider.init(.{ .min = 0, .max = 10, .step = 1, .value = 2 });
     sl.control.actions = &.{.{ .verb = .set_value, .cap = ADMIN }};
     var w = try Window.open("verify slider caps", 400, 300);
@@ -9557,7 +9557,7 @@ fn vTbHit(_: *prism.Control, _: ?*anyopaque) void {
 }
 
 test "toolbar: a click on a cap-gated button presents its own invoke_caps and fires; one without the cap does not (01M970B8V item 7)" {
-    const ADMIN: prism.Cap = 7;
+    const ADMIN: prism.Cap = @fromBackingInt(@intCast(7));
     const held = [_]prism.Cap{ADMIN};
     var gated = prism.Button.init("Gated", &.{.{ .verb = .invoke, .cap = ADMIN, .handler = vTbHit }});
     gated.invoke_caps = .{ .held = &held };

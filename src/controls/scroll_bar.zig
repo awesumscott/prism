@@ -812,7 +812,7 @@ test "ScrollBar pointer: the arrows step, a press on the track takes the thumb b
 }
 
 test "ScrollBar pointer: horizontal follows x; with its set_value cap unheld nothing moves" {
-    const ADMIN: core.Cap = 3;
+    const ADMIN: core.Cap = @fromBackingInt(@intCast(3));
     var sb = ScrollBar.init(.horizontal);
     sb.thumb_ratio = 0.5;
     sb.control.actions = &.{.{ .verb = .set_value, .cap = ADMIN }};

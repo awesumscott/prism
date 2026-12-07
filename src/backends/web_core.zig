@@ -1153,7 +1153,7 @@ fn actHandler(_: *prism.Control, _: ?*anyopaque) void {
     act_runs += 1;
 }
 
-const act_cap: prism.Cap = 7;
+const act_cap: prism.Cap = @fromBackingInt(@intCast(7));
 
 test "act: a held cap runs the handler once; an unheld one, a stale generation and an unknown key run nothing" {
     var btn = prism.Button.init("go", &.{.{ .verb = .invoke, .cap = act_cap, .handler = actHandler }});
@@ -1372,7 +1372,7 @@ test "act: focus moves the ring to a member and refuses a non-member; with the m
 }
 
 test "mirror: a node behind an unheld observe_cap contributes no byte of its name; the holder reads it" {
-    const secret: prism.Cap = 9;
+    const secret: prism.Cap = @fromBackingInt(@intCast(9));
     var open_label = prism.TextBlock.init("visible-name");
     var hidden = prism.TextBlock.init("x");
     hidden.control.name = "classified-name";

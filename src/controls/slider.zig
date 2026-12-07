@@ -633,7 +633,7 @@ test "Slider pointer: a press at 75% of the track sets about 0.75, a drag follow
 }
 
 test "Slider pointer: with its set_value cap unheld a press changes nothing; held, it does" {
-    const ADMIN: core.Cap = 7;
+    const ADMIN: core.Cap = @fromBackingInt(@intCast(7));
     var sl = try Slider.init(.{ .min = 0, .max = 1, .step = 0.1, .value = 0.5 });
     sl.control.actions = &.{.{ .verb = .set_value, .cap = ADMIN }};
     _ = sl.control.measure(.{ .w = 22, .h = 1 }, core.layout.cell);
@@ -724,7 +724,7 @@ test "Slider: a bar under three columns draws only inside its rect and measures 
 }
 
 test "Slider keys: with the set_value cap unheld Right/Home/End are consumed but change nothing; held in invoke_caps they move it" {
-    const ADMIN: core.Cap = 7;
+    const ADMIN: core.Cap = @fromBackingInt(@intCast(7));
     var sl = try Slider.init(.{ .min = 0, .max = 10, .step = 1, .value = 5 });
     sl.control.actions = &.{.{ .verb = .set_value, .cap = ADMIN }};
     try testing.expect(sl.control.keystroke(Keystroke.key(.arrow_right))); // consumed (focus stays), value unchanged

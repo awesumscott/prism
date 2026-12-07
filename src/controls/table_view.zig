@@ -2074,7 +2074,7 @@ test "TableView control column: a cap-gated cell action is DENIED without the ca
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const ADMIN: core.Cap = 7;
+    const ADMIN: core.Cap = @fromBackingInt(@intCast(7));
     var fired: usize = 999;
     var ctxs = [_]RowCtx{.{ .row = 0, .fired = &fired }};
     const btns = [_]CellButton{.{ .label = "Kill", .handler = rowCtxHandler, .cap = ADMIN, .ctx = &ctxs[0] }};

@@ -594,7 +594,7 @@ const TextBlock = @import("text_block.zig").TextBlock;
 const StackPanel = @import("panels/panels.zig").StackPanel;
 const Calendar = @import("calendar.zig").Calendar;
 
-const SECRET: Cap = 1;
+const SECRET: Cap = @fromBackingInt(@intCast(1));
 
 /// A small fixture mirroring the compositor's representative tree (a StackPanel parent of a PUBLIC "Run"
 /// button + a SECRET-gated "API key" field), serialized through the REAL producer sink so the consumer

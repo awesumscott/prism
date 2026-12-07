@@ -8,8 +8,8 @@
 const std = @import("std");
 const prism = @import("prism");
 
-pub const ADMIN: prism.Cap = 1; // a held cap that gates Delete
-pub const SECRET: prism.Cap = 2; // a held cap that gates the API-key field
+pub const ADMIN: prism.Cap = @fromBackingInt(@intCast(1)); // a held cap that gates Delete
+pub const SECRET: prism.Cap = @fromBackingInt(@intCast(2)); // a held cap that gates the API-key field
 
 // The whole app's mutable state + controls live in one heap struct so the tree's node addresses are
 // stable (controls point at each other) and outlive the builder frame. A real app would split a VM out;

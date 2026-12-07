@@ -557,7 +557,7 @@ test "mirror: every wire kind code round-trips and is unique" {
 }
 
 test "mirror: a node carries its key, kind, verbs under caps, name and value; hover changes no byte" {
-    var btn = controls.Button.init("Go", &.{ .{ .verb = .invoke }, .{ .verb = .toggle, .cap = 7 } });
+    var btn = controls.Button.init("Go", &.{ .{ .verb = .invoke }, .{ .verb = .toggle, .cap = @fromBackingInt(@intCast(7)) } });
     var kids = [_]*Control{&btn.control};
     var root = controls.StackPanel.init(&kids);
     var m = SemanticMirror.init(testing.allocator);

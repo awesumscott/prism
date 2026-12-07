@@ -280,7 +280,7 @@ test "pointerDown: a click on a DISABLED control runs no handler (and does not f
 }
 
 test "pointerDown: routes the click through invokeAction (held cap fires, unheld is denied)" {
-    const ADMIN: Cap = 1;
+    const ADMIN: Cap = @fromBackingInt(@intCast(1));
     var btn = Button.init("Go", &.{.{ .verb = .invoke, .cap = ADMIN, .handler = hitInvokeHandler }});
     var root = StackPanel.init(&.{&btn.control});
     _ = root.control.measure(.{ .w = 12, .h = 3 }, core.layout.cell);
@@ -348,7 +348,7 @@ test "pointerDown: a hit with NO .invoke falls back to the nearest activate_at a
 }
 
 test "pointerDown: a DENIED .invoke does NOT fall through to activate_at (cap enforcement, no bypass)" {
-    const ADMIN: Cap = 1;
+    const ADMIN: Cap = @fromBackingInt(@intCast(1));
     // A button with a cap-gated .invoke AND an activate_at: a click with no caps must DENY the invoke and
     // NOT silently re-route to activate_at (a cap denial that fell through would be an enforcement hole).
     var btn = Button.init("Go", &.{.{ .verb = .invoke, .cap = ADMIN, .handler = hitInvokeHandler }});

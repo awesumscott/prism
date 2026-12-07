@@ -696,7 +696,7 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
                 // An untyped struct literal, not a named `cabi.CapSet{...}` -- lets Zig's result-type
                 // inference resolve it against whatever the real ctor's own CapSet-shaped param type is
                 // (this generator never needs to name it), same as the frozen template.
-                try w(alloc, &ctor_call, ".{{ .held = {s}_copy }}", .{a.name});
+                try w(alloc, &ctor_call, ".{{ .held = cabi.capsOf({s}_copy) }}", .{a.name});
             },
             .signal => try w(alloc, &ctor_call, "&{s}_sn.body.{s}", .{ a.name, bindKindTag(a.signal_kind.?) }),
             else => try w(alloc, &ctor_call, "{s}", .{a.name}),
@@ -1024,13 +1024,13 @@ pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
         \\    // lowered in Debug to a whole-union (31 KB) stack copy just to read a tag byte. The kind
         \\    // guard above keeps its place: it owns the ERROR CODE and must run before the allocation.
         \\    switch (node.body) {
-        \\        .button => |*p| p.invoke_caps = .{ .held = held },
-        \\        .checkbox => |*p| p.invoke_caps = .{ .held = held },
-        \\        .radiobutton => |*p| p.invoke_caps = .{ .held = held },
-        \\        .tag => |*p| p.invoke_caps = .{ .held = held },
-        \\        .contextmenu => |*p| p.invoke_caps = .{ .held = held },
-        \\        .slider => |*p| p.invoke_caps = .{ .held = held },
-        \\        .numericupdown => |*p| p.invoke_caps = .{ .held = held },
+        \\        .button => |*p| p.invoke_caps = .{ .held = cabi.capsOf(held) },
+        \\        .checkbox => |*p| p.invoke_caps = .{ .held = cabi.capsOf(held) },
+        \\        .radiobutton => |*p| p.invoke_caps = .{ .held = cabi.capsOf(held) },
+        \\        .tag => |*p| p.invoke_caps = .{ .held = cabi.capsOf(held) },
+        \\        .contextmenu => |*p| p.invoke_caps = .{ .held = cabi.capsOf(held) },
+        \\        .slider => |*p| p.invoke_caps = .{ .held = cabi.capsOf(held) },
+        \\        .numericupdown => |*p| p.invoke_caps = .{ .held = cabi.capsOf(held) },
         \\        else => unreachable,
         \\    }
         \\    return cabi.PRISM_OK;
@@ -3195,7 +3195,7 @@ test "emitZigCtor: mechanical .caps arena-dupes into an untyped CapSet literal (
     // The NULL-with-count guard is `sliceOfU16`'s own error, mapped through `statusOf`, in PASS 0.
     try std.testing.expect(std.mem.find(u8, out, "_ = cabi.sliceOfU16(caps_ptr, caps_n) catch |e| { tree.last_error = cabi.statusOf(e); return null; };") != null);
     try std.testing.expect(std.mem.find(u8, out, "cabi.sliceOfU16(caps_ptr, caps_n)") != null);
-    try std.testing.expect(std.mem.find(u8, out, ".{ .held = caps_copy }") != null);
+    try std.testing.expect(std.mem.find(u8, out, ".{ .held = cabi.capsOf(caps_copy) }") != null);
 }
 
 test "emitZigCtor: mechanical .signal validates before construction, subscribes after, and rolls back on OOM" {
