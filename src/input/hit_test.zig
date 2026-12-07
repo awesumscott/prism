@@ -30,12 +30,6 @@ const invokeAction = @import("../semantic/semantic.zig").invokeAction;
 
 const Rect = core.Rect;
 
-/// `Rect.contains` over signed coordinates: a point shifted into a child's space by a scroll offset may be
-/// negative, and then covers nothing.
-fn covers(r: Rect, px: i32, py: i32) bool {
-    return px >= r.x and px < @as(i32, r.x) + r.w and py >= r.y and py < @as(i32, r.y) + r.h;
-}
-
 const Pt = struct { x: i32, y: i32 };
 
 /// The child space of `c` for a point in `c`'s own space: the point less `c`'s `content_view` offset, or
@@ -44,7 +38,7 @@ const Pt = struct { x: i32, y: i32 };
 fn intoChildren(c: *const Control, px: i32, py: i32) ?Pt {
     const f = c.vtable.content_view orelse return .{ .x = px, .y = py };
     const cv = f(c);
-    if (!covers(cv.clip, px, py)) return null;
+    if (!cv.clip.containsSigned(px, py)) return null;
     return .{ .x = px - cv.dx, .y = py - cv.dy };
 }
 
@@ -66,7 +60,7 @@ pub fn hitTestAt(root: *Control, x: i32, y: i32) ?*Control {
 }
 
 fn hitInner(root: *Control, x: i32, y: i32) ?*Control {
-    if (!covers(root.rect, x, y)) return null;
+    if (!root.rect.containsSigned(x, y)) return null;
     // The point is inside root. Find the LAST child (paint order) that covers it and recurse; that child's
     // subtree wins over earlier siblings (it painted over them) and over root itself (it painted over it).
     const p = intoChildren(root, x, y) orelse return root;
@@ -75,7 +69,7 @@ fn hitInner(root: *Control, x: i32, y: i32) ?*Control {
     while (i > 0) {
         i -= 1;
         const child = kids[i];
-        if (covers(child.rect, p.x, p.y)) {
+        if (child.rect.containsSigned(p.x, p.y)) {
             // The last covering child claims the point. Its own walk is authoritative — even if it bottoms
             // out at itself (point in its rect, none of its children) we do NOT retreat to an earlier
             // sibling, because this child painted opaquely over that region.
@@ -136,8 +130,8 @@ const Carry = struct { c: ?*Control = null, x: u16 = 0, y: u16 = 0 };
 /// wins recursion as `hitTest` (kept in ONE walk so hover and click can never disagree about what's under
 /// the point). `carry` is the best `activate_at` bearer seen so far on this path (the deeper one wins).
 fn hitPathInner(root: *Control, x: i32, y: i32, carry: Carry) ?Hit {
-    if (!covers(root.rect, x, y)) return null;
-    // `covers` against a u16-origin rect keeps x,y inside u16 here.
+    if (!root.rect.containsSigned(x, y)) return null;
+    // `containsSigned` against a u16-origin rect keeps x,y inside u16 here.
     const here: Carry = if (root.vtable.activate_at != null) .{ .c = root, .x = @intCast(x), .y = @intCast(y) } else carry;
     const p = intoChildren(root, x, y) orelse return mkHit(root, here);
     const kids = root.vtable.children(root);
@@ -145,7 +139,7 @@ fn hitPathInner(root: *Control, x: i32, y: i32, carry: Carry) ?Hit {
     while (i > 0) {
         i -= 1;
         const child = kids[i];
-        if (covers(child.rect, p.x, p.y)) {
+        if (child.rect.containsSigned(p.x, p.y)) {
             // The last covering child claims the point (it painted over earlier siblings + the parent).
             return hitPathInner(child, p.x, p.y, here) orelse mkHit(child, here);
         }

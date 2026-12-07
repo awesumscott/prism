@@ -323,13 +323,7 @@ pub const OverlayLayer = struct {
     /// hit-tests the main tree (or, for a modal popup, treats null as an outside-click → dismiss). Requires
     /// a completed render pass (entries are arranged in `render`).
     pub fn hitTest(self: *const OverlayLayer, x: u16, y: u16) ?*Control {
-        var i: usize = self.count;
-        while (i > 0) {
-            i -= 1;
-            const e = self.entries[i];
-            if (e.rect.contains(x, y)) return hit_test.hitTest(e.control, x, y) orelse e.control;
-        }
-        return null;
+        return self.hitTestAt(x, y);
     }
 
     /// `hitTest` at a signed point.
@@ -338,8 +332,7 @@ pub const OverlayLayer = struct {
         while (i > 0) {
             i -= 1;
             const e = self.entries[i];
-            const r = e.rect;
-            if (x >= r.x and x < @as(i32, r.x) + r.w and y >= r.y and y < @as(i32, r.y) + r.h)
+            if (e.rect.containsSigned(x, y))
                 return hit_test.hitTestAt(e.control, x, y) orelse e.control;
         }
         return null;
@@ -354,7 +347,7 @@ pub const OverlayLayer = struct {
     /// when the point misses every overlay. (A modal host should NOT use this — it wants to catch the miss
     /// as an outside-click dismiss; it calls `hitTest` and handles null itself.)
     pub fn hitTestCombined(self: *const OverlayLayer, mainRoot: *Control, x: u16, y: u16) ?*Control {
-        return self.hitTest(x, y) orelse hit_test.hitTest(mainRoot, x, y);
+        return self.hitTestAtCombined(mainRoot, x, y);
     }
 
     /// Route a click: the topmost entry covering `(x, y)` takes it through `hit_test.pointerDown` — the

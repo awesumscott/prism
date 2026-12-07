@@ -16,6 +16,13 @@ pub const Rect = struct {
         return px >= self.x and px < self.x +| self.w and
             py >= self.y and py < self.y +| self.h;
     }
+
+    /// `contains` at a signed point (a pointer outside the surface, or a point shifted by a scroll offset):
+    /// a negative or past-the-edge coordinate is covered by nothing.
+    pub fn containsSigned(self: Rect, px: i32, py: i32) bool {
+        return px >= self.x and px < @as(i32, self.x) + self.w and
+            py >= self.y and py < @as(i32, self.y) + self.h;
+    }
 };
 
 /// Per-side margin in **abstract layout units** — the same units as `Grid.Track.fixed` and
