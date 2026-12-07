@@ -9260,6 +9260,29 @@ fn vLimitMeasure(_: *prism.Control, _: prism.Size, _: prism.LayoutContext) prism
 }
 const v_limit_vtable = prism.Control.VTable{ .measure = vLimitMeasure, .arrange = vProbeArrange, .render = vProbeRender, .children = vProbeChildren, .native = .{ .widget = vLimitWidget } };
 
+var v_kind_label: bool = false;
+fn vKindWidget(_: *const prism.Control) prism.NativeWidget {
+    return if (v_kind_label) .{ .payload = .{ .label = .{} } } else .{ .payload = .{ .textarea = .{ .text_room = 8 } } };
+}
+const v_kind_vtable = prism.Control.VTable{ .measure = vLimitMeasure, .arrange = vProbeArrange, .render = vProbeRender, .children = vProbeChildren, .native = .{ .widget = vKindWidget } };
+
+test "sync: an entry whose descriptor changed kind since realize is skipped, not read through the wrong union arm (b15 L2)" {
+    var c = prism.Control{ .vtable = &v_kind_vtable };
+    var w = try Window.open("verify sync kind", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    v_kind_label = false;
+    try w.present(&c);
+    try testing.expect(vEntryHwnd(&w, &c) != null);
+    v_kind_label = true; // the realized TEXTAREA entry now describes a label
+    c.needs_render = true;
+    w.sync(); // without the guard its textarea arm reads `payload.textarea` of a label: a panic
+    try testing.expect(!c.needs_render); // skipped, and the flag cleared so it is not retried every tick
+    v_kind_label = false;
+}
+
 test "textarea EDIT: read_only follows the model after present, and the descriptor's text_room limits what the user can type (01M972P6N follow-up, b8 T2/T3)" {
     var ta = prism.TextArea.init();
     var w = try Window.open("verify textarea state", 400, 300);
