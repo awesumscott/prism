@@ -15,13 +15,11 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Split out of 28-key-residue item 5 (2026-12-06) so the rest of 28 and everything after it need not wait for wgz.
 - [ ] `01M970B8T` (seq 32) Text controls: caret inside a cluster, Console on the shared edit core, Repl popup seam, native_edit doc
   Stem: 08-text-controls
-- [c] `01M970B8V` (seq 33) Win32 realize/widgets/theme: explicit realize errors, table-full before CreateWindow, entry ownership union, scroll math helper, NUD edit text, toolbar caps, themed disabled ink, fromControl casts
-  Stem: 12b-win32-realize
 - [ ] `01M970B8X` (seq 34) Slider/NumericUpDown keyboard goes through RangeValue.stepKey and honours the set_value cap
   Stem: 02b-range-keys
 - [ ] `01M970B8Y` (seq 35) Unicode tables are generated from the UCD (all GCB/InCB/ExtPic tables, zero-width Cf set, emoji widths) and checked against GraphemeBreakTest
   Stem: 23-unicode
-- [ ] `01M970B8Z` (seq 36) Windows tooling: bounded message formatting, MSVCRT argument quoting, job-contained launches shared by conpty-run and win32-drive, honest capture paths and timeouts
+- [c] `01M970B8Z` (seq 36) Windows tooling: bounded message formatting, MSVCRT argument quoting, job-contained launches shared by conpty-run and win32-drive, honest capture paths and timeouts
   Stem: 25-tools
 - [ ] `01M970B90` (seq 37) Semantic faces of controls: Breadcrumb and closable Tag actions, names that follow their fields, TreeView expanded state, RemotePane paint parity
   Stem: 10b-semantic-controls
@@ -81,7 +79,7 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Stem: 18g-bound-migrate
 - [ ] `01M970B9Y` (seq 65) Cleanup: dead code, stale comments and misleading names from all 24 review reports
   Stem: 19-cleanup
-- [ ] `01M972P6N` (seq 73) The textarea model speaks LF: win32 converts at the EDIT push and readback (either form accepted), and a textarea's text is its semantic value
+- [c] `01M972P6N` (seq 73) The textarea model speaks LF: win32 converts at the EDIT push and readback (either form accepted), and a textarea's text is its semantic value
   Stem: 08c-textarea-lf
 - [ ] `01M972P6R` (seq 74) TextArea is the multi-line editor: one contiguous buffer (TextAreaTyped(cap)), selection and clipboard, a caret-following viewport, byte-capacity log append; C ABI/C# surface follows (major 5)
   Stem: 08d-textarea-editor
