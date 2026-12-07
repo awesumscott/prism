@@ -55,6 +55,26 @@ pub fn clipsSiblings(kind: WidgetKind) bool {
     };
 }
 
+/// Does a ToolBar child get a button of its own? It needs a native descriptor AND a label (`ToolBar.widget` gives a blank one to
+/// a child without a descriptor, and `populateToolbar` skips blanks). `Window.realize` records one table entry per such child,
+/// so the command ids line up with the buttons the OS holds; this is the one predicate both use.
+pub fn toolbarButton(child: *const Control, label: []const u8) bool {
+    return child.vtable.widget != null and label.len != 0;
+}
+
+/// The widget-table entries `Window.realize` records for a control of `kind`: one, plus one per button of a ToolBar. Checked against
+/// the free table BEFORE the first `CreateWindowExW`, so a refused control creates no window (a window made but not recorded is
+/// visible, never moved or hidden, and its command id is reused by the next widget). `children` and `labels` are the ToolBar's
+/// (ignored for every other kind).
+pub fn slotsNeeded(kind: WidgetKind, children: []const *Control, labels: []const []const u8) usize {
+    if (kind != .toolbar) return 1;
+    var n: usize = 1;
+    for (children, 0..) |child, ci| {
+        if (toolbarButton(child, if (ci < labels.len) labels[ci] else "")) n += 1;
+    }
+    return n;
+}
+
 /// `LVS_EX_FULLROWSELECT` (commctrl.h): a click on ANY column of a report-mode row selects it.
 pub const LVS_EX_FULLROWSELECT: u32 = 0x0000_0020;
 /// `LVS_EX_DOUBLEBUFFER` (commctrl.h): paint off-screen, against flicker on refresh.
@@ -253,4 +273,17 @@ test "realize walk: a SplitView is a native container, so both panes (native lea
     n = 0;
     countWidgets(&outer.control, &got, &n);
     try testing.expectEqual(@as(usize, 3), n);
+}
+
+test "slotsNeeded: one entry per control, a ToolBar adds one per labelled button with a descriptor" {
+    var open = prism.Button.init("Open", &.{});
+    var save = prism.Button.init("Save", &.{});
+    var plain = prism.TextBlock.init("x"); // has a descriptor
+    const kids = [_]*Control{ &open.control, &save.control, &plain.control };
+    try std.testing.expectEqual(@as(usize, 1), slotsNeeded(.button, &kids, &.{ "Open", "Save", "x" }));
+    try std.testing.expectEqual(@as(usize, 1), slotsNeeded(.rebar, &kids, &.{ "a", "b", "c" }));
+    try std.testing.expectEqual(@as(usize, 4), slotsNeeded(.toolbar, &kids, &.{ "Open", "Save", "x" }));
+    // a blank label is no button; a label list shorter than the children leaves the rest blank
+    try std.testing.expectEqual(@as(usize, 2), slotsNeeded(.toolbar, &kids, &.{ "Open", "" }));
+    try std.testing.expectEqual(@as(usize, 1), slotsNeeded(.toolbar, &.{}, &.{}));
 }

@@ -30,6 +30,7 @@ const win32_statusbar = @import("win32_statusbar.zig");
 // owner-draw island layout math, typed per space (same extraction reason).
 const coords = @import("win32_coords.zig");
 const tab_page = @import("win32_tabpage.zig");
+const win32_scroll = @import("win32_scroll.zig"); // scroll-code step arithmetic + the follow-tail bottom test: the platform-free half
 const wide_mod = @import("win32_wide.zig");
 const clip = @import("win32_clipboard.zig"); // CF_UNICODETEXT sizing + the call/ownership sequence: the platform-free half
 const ctxreq = @import("win32_context.zig"); // WM_CONTEXTMENU: origin, surface, ListView row and anchor: the platform-free half
@@ -339,6 +340,10 @@ const WS_EX_NOACTIVATE: DWORD = 0x08000000; // the window never takes foreground
 // WM_USER+n.
 const WM_APP: UINT = 0x8000;
 const WM_PRISM_OPEN_OS_MENU: UINT = WM_APP + 1;
+/// A press landed inside a popup shell: light-dismiss every OTHER non-activating surface, later (wParam = the shell's HWND, spared).
+/// Posted, never run inline: closing a shell below the pressed one re-realizes the later shells, destroying the very island or
+/// native child whose message is still being handled.
+const WM_PRISM_DISMISS_OTHERS: UINT = WM_APP + 2;
 
 // ── Popup-family (ContextMenu / Popup / CompletionPopup) messages + flags (winuser.h) — transcribed
 // verbatim from wine's include/winuser.h + winuser.rh. ─────────────────────────────────────────────────
@@ -446,15 +451,15 @@ const SBS_HORZ: DWORD = 0x0000; // horizontal standalone scrollbar (winuser.h)
 const SBS_VERT: DWORD = 0x0001; // vertical standalone scrollbar (winuser.h)
 // Scroll codes carried in WM_HSCROLL/WM_VSCROLL LOWORD(wParam) for a scrollbar control (NOT the
 // same as a trackbar, which sends only SB_THUMBPOSITION via WM_HSCROLL):
-const SB_LINEUP: u16 = 0; // one line/step toward the minimum (winuser.h)
-const SB_LINEDOWN: u16 = 1; // one line/step toward the maximum (winuser.h)
-const SB_PAGEUP: u16 = 2; // one page toward the minimum (winuser.h SB_PAGEUP)
-const SB_PAGEDOWN: u16 = 3; // one page toward the maximum (winuser.h SB_PAGEDOWN)
-const SB_THUMBPOSITION: u16 = 4; // thumb released at the HIWORD position (absolute, winuser.h)
-const SB_THUMBTRACK: u16 = 5; // thumb is being dragged; HIWORD = current track position (winuser.h)
-const SB_TOP: u16 = 6; // scroll to minimum (keyboard Home, winuser.h)
-const SB_BOTTOM: u16 = 7; // scroll to maximum (keyboard End, winuser.h)
-const SB_ENDSCROLL: u16 = 8; // scroll complete (thumb released; winuser.h)
+const SB_LINEUP = win32_scroll.SB_LINEUP; // one line/step toward the minimum (winuser.h)
+const SB_LINEDOWN = win32_scroll.SB_LINEDOWN; // one line/step toward the maximum (winuser.h)
+const SB_PAGEUP = win32_scroll.SB_PAGEUP; // one page toward the minimum (winuser.h SB_PAGEUP)
+const SB_PAGEDOWN = win32_scroll.SB_PAGEDOWN; // one page toward the maximum (winuser.h SB_PAGEDOWN)
+const SB_THUMBPOSITION = win32_scroll.SB_THUMBPOSITION; // thumb released (position: nTrackPos, winuser.h)
+const SB_THUMBTRACK = win32_scroll.SB_THUMBTRACK; // thumb is being dragged (position: nTrackPos, winuser.h)
+const SB_TOP = win32_scroll.SB_TOP; // scroll to minimum (keyboard Home, winuser.h)
+const SB_BOTTOM = win32_scroll.SB_BOTTOM; // scroll to maximum (keyboard End, winuser.h)
+const SB_ENDSCROLL = win32_scroll.SB_ENDSCROLL; // scroll complete (thumb released; winuser.h)
 // SIF_* flags for the SCROLLINFO.fMask field (winuser.h):
 const SIF_RANGE: UINT = 0x0001; // nMin and nMax are valid
 const SIF_PAGE: UINT = 0x0002; // nPage is valid
@@ -1067,6 +1072,10 @@ fn makeLong(low: i32, high: i32) LPARAM {
     return @as(LPARAM, @intCast(lo | (hi << 16)));
 }
 
+/// Where an entry's heap data (owner-draw, scroll-host, sash and LISTBOX-hook records) comes from and goes back to. The page allocator;
+/// a test swaps in the leak-checking one to see that every teardown path frees what its realize allocated.
+var entry_heap: std.mem.Allocator = std.heap.page_allocator;
+
 // A realized widget: the control it came from, its child HWND, and its kind (for resize + WM_COMMAND). `owner_draw` marks a composite painted via the
 // DIB-blit fallback (no native widget): `kind` is a `.label` placeholder, it reflows by MoveWindow + InvalidateRect, routes no WM_COMMAND, and `od_data` is its
 // heap `OwnerDrawData` (freed on teardown). For `.numericupdown`, `hwnd` is the buddy EDIT and `buddy_hwnd` the updown spinner (positioned by UDM_SETBUDDY).
@@ -1078,9 +1087,40 @@ const WidgetEntry = struct {
         if (self.buddy_hwnd) |b| _ = ShowWindow(b, cmd);
     }
 
+    /// Who destroys the entry's HWND, and what heap hangs off it. `destroyEntry` and `deinit` read this and nothing else.
+    const Role = union(enum) {
+        /// The entry created `hwnd` (and its `buddy_hwnd`) and destroys it.
+        owns_hwnd,
+        /// `hwnd` is a descendant of an entry destroyed earlier in the table (a rebar's or a scroll host's child): already dead.
+        parent_reaps,
+        /// A ToolBar button: `hwnd` is the bar's, owned by the bar entry at this index.
+        shares_hwnd_with: usize,
+        /// A SplitView's divider window and its heap data. The data outlives the window's `DestroyWindow` (WM_CAPTURECHANGED reads it
+        /// while the window dies); the window itself is reaped by its host when `scroll_child`/`rebar_child`.
+        sash: *SashData,
+    };
+
+    /// Free the heap this entry owns (owner-draw, scroll-host, LISTBOX-hook and sash data), once, after its window is gone.
+    /// `destroyEntry` and `Window.deinit` both call it, so no teardown path frees a different subset.
+    fn freeHeap(self: WidgetEntry) void {
+        const gpa = entry_heap;
+        if (self.od_data) |d| gpa.destroy(d);
+        if (self.sh_data) |d| gpa.destroy(d);
+        if (self.lb_hook) |h| gpa.destroy(h);
+        switch (self.role) {
+            .sash => |d| gpa.destroy(d),
+            .owns_hwnd, .parent_reaps, .shares_hwnd_with => {},
+        }
+    }
+
+    fn isSash(self: WidgetEntry) bool {
+        return self.role == .sash;
+    }
+
     control: *prism.Control,
     hwnd: HWND,
     kind: prism.WidgetKind,
+    role: Role = .owns_hwnd,
     owner_draw: bool = false,
     od_data: ?*OwnerDrawData = null,
     buddy_hwnd: HWND = null, // companion HWND for multi-HWND controls (.numericupdown updown spinner)
@@ -1104,26 +1144,24 @@ const WidgetEntry = struct {
     tab_owner: ?usize = null,
     /// True when this widget entry's HWND is a child of a rebar container HWND (not the top-level window).
     /// Rebar child toolbars are positioned by the rebar itself (band geometry); `relayout` skips their
-    /// MoveWindow call to avoid clobbering the rebar's internal band layout.
+    /// MoveWindow call to avoid clobbering the rebar's internal band layout. (Who destroys it is `role`.)
     rebar_child: bool = false,
     /// For a themed `.table` (SysListView32): the HWND of its embedded SysHeader32 column-header band
     /// (fetched via LVM_GETHEADER at realize). `null` for every other kind. The NM_CUSTOMDRAW handler
     /// matches a header notification's `hwndFrom` against this so the header paints in the theme too.
     header_hwnd: HWND = null,
-    /// Heap `ScrollHostData` for a `.scrollviewer` entry's GWLP_USERDATA (freed on teardown, mirroring
+    /// Heap `ScrollHostData` for a `.scrollviewer` entry's GWLP_USERDATA (freed by `freeHeap`, mirroring
     /// `od_data`). `null` for every other kind.
     sh_data: ?*ScrollHostData = null,
-    /// A SplitView's divider: this entry's HWND is the `PrismSash` strip window, NOT the control's own (`control` is the
-    /// SplitView, whose `rect` is the whole split; the window lives at `Sash.rect`). `kind` is a `.label` placeholder; it
-    /// routes no WM_COMMAND and has no sync push. `sash_data` is its heap `SashData` (freed on teardown) and `sash_applied`
-    /// the strip the window was last put at, so `sync` relays out when the model's ratio moved it.
-    sash: bool = false,
-    sash_data: ?*SashData = null,
+    /// A SplitView's divider (`role == .sash`): this entry's HWND is the `PrismSash` strip window, NOT the control's own (`control`
+    /// is the SplitView, whose `rect` is the whole split; the window lives at `Sash.rect`). `kind` is a `.label` placeholder; it
+    /// routes no WM_COMMAND and has no sync push. `sash_applied` is the strip the window was last put at, so `sync` relays out
+    /// when the model's ratio moved it.
     sash_applied: prism.Rect = .{},
     /// True when this widget entry's HWND is a child of a `.scrollviewer` scroll host (not the top-level
     /// window) — the ScrollViewer analog of `rebar_child`. Its OWN scroll-host entry destroys first (a
     /// lower `n_widgets` index, cascade-destroying every child HWND), so `destroyEntry` skips a SECOND
-    /// `DestroyWindow` on these (already-dead) handles and only frees their own heap data, if any.
+    /// `DestroyWindow` on these (already-dead) handles (`role` says so) and only frees their own heap data.
     scroll_child: bool = false,
     /// For a `.listbox` / `.combo`: what the native rows were last filled from (`win32_list.Seen`); `sync` refills when the model's
     /// `items_gen`/slice moved on.
@@ -1176,6 +1214,8 @@ pub const WinMeasureCtx = struct {
     font: HFONT = null,
     line_h: u16 = FALLBACK_CHAR_H,
     char_w: u16 = FALLBACK_CHAR_W,
+    /// Copied into `LayoutContext.generation`; bumped whenever this struct is re-primed in place (`Window.reprimeMeasure`).
+    generation: u32 = 0,
     // NOTE: `font` is always the STOCK DEFAULT_GUI_FONT, which the system owns — it must never be
     // DeleteObject'd, and there is nothing here to release. See `primeMeasureFont` for why no
     // per-DPI font is created.
@@ -1326,6 +1366,7 @@ fn layoutPx(mc: *const WinMeasureCtx, pm: *const prism.PixelMetrics) prism.Layou
         .pixel = pm, // native projection → per-control bevel/pad chrome in measure, SCALED to this window's DPI
         .sash_px = sash_plan.sashPx(pm.bevel_width), // a SplitView divider is a grab strip window, wider than a one-cell bar
         .statusbar_is_chrome = true, // CCS_BOTTOM status bars dock OUTSIDE the laid-out area: the in-tree slot collapses and layoutTree() shrinks the client rect by the LIVE bar height
+        .generation = mc.generation, // a re-primed font/DPI in place is a new generation, so the measure memo refreshes
     };
 }
 
@@ -1420,6 +1461,8 @@ fn nearestPalette(r: u8, g: u8, b: u8) prism.Color {
 // Re-exported here so callers importing `prism_win32` see the same public API unchanged.
 pub const ThemedButtonColors = win32_theme.ThemedButtonColors;
 pub const colorToGdiRgb = win32_theme.colorToGdiRgb;
+pub const ColorRole = win32_theme.ColorRole;
+pub const disabledInk = win32_theme.disabledInk;
 pub const themedButtonColors = win32_theme.themedButtonColors;
 
 /// Paint a themed owner-draw button into `hdc` using the resolved `ThemedButtonColors`. Called from
@@ -1899,6 +1942,13 @@ fn popupShellProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callcon
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
+        WM_PARENTNOTIFY => {
+            // A press on a native child of this shell is inside this surface: the other non-activating surfaces close, this one does not.
+            if (@as(u16, @truncate(wparam)) == ptr.WM_LBUTTONDOWN) if (popupShellDataFrom(hwnd)) |d| {
+                _ = PostMessageW(d.win.hwnd, WM_PRISM_DISMISS_OTHERS, @intFromPtr(hwnd), 0);
+            };
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        },
         WM_COMMAND, WM_NOTIFY, WM_HSCROLL, WM_VSCROLL, WM_DRAWITEM => {
             const d = popupShellDataFrom(hwnd) orelse return DefWindowProcW(hwnd, msg, wparam, lparam);
             // The completion shell's one native child is the LISTBOX the backend made: its double-click is a pointer choice.
@@ -2067,8 +2117,7 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
                 if (nm.code == UDN_DELTAPOS) {
                     // Fires BEFORE the position changes (lParam -> NMUPDOWN); hwndFrom is the updown spinner (no control id), looked
                     // up via buddy_hwnd. iDelta (+1/-1) is scaled by the control's range_step and applied through setValue.
-                    w.onNudDelta(nm.hwndFrom, lparam);
-                    return 0; // return 0 to allow the position change (non-zero would reject it)
+                    return @intFromBool(w.onNudDelta(nm.hwndFrom, lparam)); // non-zero rejects the OS's own +-1 step: the model is the value
                 }
                 if (nm.code == TVN_SELCHANGEDW) {
                     w.onTreeSelChange(lparam);
@@ -2227,7 +2276,13 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             if (windowFromHwnd(hwnd)) |w| w.runPendingOsMenu();
             return 0;
         },
+        WM_PRISM_DISMISS_OTHERS => {
+            if (windowFromHwnd(hwnd)) |w| w.onOutsideClickExcept(@ptrFromInt(wparam));
+            return 0;
+        },
         WM_PARENTNOTIFY => {
+            // The OS tells a child's immediate parent only, and a scroll host forwards it without a DefWindowProc, so this runs once per
+            // press (measured: "WM_PARENTNOTIFY: the OS tells a child's parent only…").
             // A mouse press landed on a CHILD of this window (a native widget, an island, a scroll host's child: a host hands it up):
             // the child took the click, so the bare-client `WM_LBUTTONDOWN` below never saw it. It is the same light-dismiss (§3a item 4).
             if (windowFromHwnd(hwnd)) |w| if (@as(u16, @truncate(wparam)) == ptr.WM_LBUTTONDOWN) w.onOutsideClick();
@@ -2594,21 +2649,12 @@ fn scrollHostProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callcon
             const sv: *prism.ScrollViewer = @fieldParentPtr("control", d.control);
             const bar: i32 = if (msg == WM_HSCROLL) SB_HORZ else SB_VERT;
             const code: u16 = @truncate(wparam);
-            const hi: i32 = @intCast(@as(i16, @truncate(@as(isize, @bitCast(wparam >> 16)))));
-            var si = SCROLLINFO{ .fMask = SIF_ALL };
+            // The drag position is `nTrackPos` (32-bit), not the message's 16-bit HIWORD, which read negative past 32767 px.
+            var si = SCROLLINFO{ .fMask = SIF_ALL | SIF_TRACKPOS };
             if (GetScrollInfo(hwnd, bar, &si) == 0) return DefWindowProcW(hwnd, msg, wparam, lparam);
-            const travel_max: i32 = @max(0, si.nMax - @as(i32, @intCast(si.nPage)) + 1);
-            const new_pos: i32 = switch (code) {
-                SB_LINEUP => si.nPos - 1,
-                SB_LINEDOWN => si.nPos + 1,
-                SB_PAGEUP => si.nPos - @as(i32, @intCast(si.nPage)),
-                SB_PAGEDOWN => si.nPos + @as(i32, @intCast(si.nPage)),
-                SB_TOP => 0,
-                SB_BOTTOM => travel_max,
-                SB_THUMBTRACK, SB_THUMBPOSITION => hi,
-                else => si.nPos, // SB_ENDSCROLL / unknown code → no change
-            };
-            const clamped: u16 = @intCast(@max(0, @min(new_pos, travel_max)));
+            const line: i32 = d.window.measure_ctx.line_h; // a line of text per SB_LINE*, not one pixel
+            const new_pos = win32_scroll.scrollStep(code, si.nTrackPos, .{ .pos = si.nPos, .page = si.nPage, .max = si.nMax }, line);
+            const clamped: u16 = @intCast(@min(new_pos, std.math.maxInt(u16)));
             const new_x: u16 = if (bar == SB_HORZ) clamped else sv.scroll_x;
             const new_y: u16 = if (bar == SB_VERT) clamped else sv.scroll_y;
             sv.setScroll(new_x, new_y); // reactive: clamps + invalidates, the same path a Signal write uses
@@ -3068,35 +3114,29 @@ fn populateToolbar(hwnd: HWND, labels: []const []const u8, base_id: i32) usize {
     return n;
 }
 
-/// Insert each toolbar child into the rebar as a REBARBANDINFOW band. `toolbars` is the array of already-realized child ToolBar
-/// HWNDs (one per band) and `captions` are the band label strings. Each band embeds its toolbar as `hwndChild`; the rebar auto-sizes
-/// it. Best-effort per band. `RB_INSERTBAND_W` must be the W message id (see its definition), or captions render as mojibake.
-fn populateRebar(hwnd: HWND, toolbars: []const HWND, captions: []const []const u8) void {
-    const dpi = dpiForWindow(hwnd);
-    const n = @min(toolbars.len, captions.len);
+/// Insert one realized child ToolBar `toolbar` into `rebar` as a REBARBANDINFOW band captioned `caption` (the band label; empty = none). The band
+/// embeds the toolbar as `hwndChild`; the rebar auto-sizes it. Best-effort. `RB_INSERTBAND_W` must be the W message id (see its definition),
+/// or captions render as mojibake.
+fn insertRebarBand(rebar: HWND, toolbar: HWND, caption: []const u8, dpi: u16) void {
     var lbl_buf: [128]u16 = undefined;
-    for (0..n) |i| {
-        const tb_hwnd = toolbars[i];
-        if (tb_hwnd == null) continue;
-        var band = REBARBANDINFOW{
-            .fMask = RBIM_STYLE | RBIM_CHILD | RBIM_CHILDSIZE | RBIM_SIZE,
-            .fStyle = RBBS_CHILDEDGE | RBBS_GRIPPERALWAYS,
-            .hwndChild = tb_hwnd,
-            .cxMinChild = 0, // let the toolbar set its own minimum
-            .cyMinChild = 24, // a default px height, not measured from the toolbar HWND
-            .cx = @intCast(scaleRefPx(200, dpi)), // initial ideal width in px at the reference dpi (user-resizable by the gripper)
-        };
-        // Set band caption if the label is non-empty.
-        if (captions[i].len > 0) {
-            if (toWideMut(&lbl_buf, captions[i])) |wide| {
-                band.fMask |= RBIM_TEXT;
-                band.lpText = wide;
-                band.cch = @intCast(std.mem.len(wide));
-            } else |_| {}
-        }
-        // Append (wParam = 0xFFFFFFFF = append at end).
-        _ = SendMessageW(hwnd, RB_INSERTBAND_W, 0xFFFFFFFF, @bitCast(@intFromPtr(&band)));
+    var band = REBARBANDINFOW{
+        .fMask = RBIM_STYLE | RBIM_CHILD | RBIM_CHILDSIZE | RBIM_SIZE,
+        .fStyle = RBBS_CHILDEDGE | RBBS_GRIPPERALWAYS,
+        .hwndChild = toolbar,
+        .cxMinChild = 0, // let the toolbar set its own minimum
+        .cyMinChild = @intCast(scaleRefPx(24, dpi)), // a default height at the reference dpi, not measured from the toolbar HWND
+        .cx = @intCast(scaleRefPx(200, dpi)), // initial ideal width in px at the reference dpi (user-resizable by the gripper)
+    };
+    // Set band caption if the label is non-empty.
+    if (caption.len > 0) {
+        if (toWideMut(&lbl_buf, caption)) |wide| {
+            band.fMask |= RBIM_TEXT;
+            band.lpText = wide;
+            band.cch = @intCast(std.mem.len(wide));
+        } else |_| {}
     }
+    // Append (wParam = 0xFFFFFFFF = append at end).
+    _ = SendMessageW(rebar, RB_INSERTBAND_W, 0xFFFFFFFF, @bitCast(@intFromPtr(&band)));
 }
 
 /// The EDIT's live text as UTF-8, sized from `GetWindowTextLengthW` (a stack buffer when it fits, an allocation when not; the
@@ -3218,11 +3258,11 @@ fn mappedClass(kind: prism.WidgetKind) struct { [*:0]const u16, DWORD } {
     };
 }
 
-/// Layout probe (off by default): a host app sets this (e.g. a `--layout-debug` flag) to dump the
+/// Layout probe (off by default), driven only by `PRISM_WIN32_DEBUG_LAYOUT=1` (`refreshDebugLayoutFlag`): dumps the
 /// arranged rect tree to stderr on every present/relayout — the measured answer to "which rect is
 /// wrong" when native geometry misbehaves on a machine you can't attach to (console-subsystem exes
-/// show stderr in the launching terminal).
-pub var debug_layout: bool = false;
+/// show stderr in the launching terminal). No host writes it: the variable is the one switch.
+var debug_layout: bool = false;
 
 /// Turn the layout dump on from the environment (`PRISM_WIN32_DEBUG_LAYOUT=1`): a diagnostic nothing can switch on does not
 /// exist (Enix's debugging.md §Diagnostic integrity: every diagnostic must be ABLE to fire). Read once per `present`; a
@@ -3327,8 +3367,6 @@ pub const Window = struct {
     /// ≥ 0, each WidgetEntry created by `realize` is tagged with this value so `onTabSelChange` can
     /// show/hide page groups instead of destroying + recreating the whole widget set.
     realize_tab_page: i16 = -1,
-    /// The widget-list index of the TabControl whose page `realize_tab_page` is (see `realizeTabPages`).
-    realize_tab_owner: usize = 0,
     /// Per-window GDI font metrics — primed once in `present` from DEFAULT_GUI_FONT and stored here
     /// so `layoutTree` can build a `LayoutContext` with `text_ctx = &self.measure_ctx` (no globals).
     /// Each `Window` instance carries its own metrics, enabling independent multi-window measurement.
@@ -3442,6 +3480,7 @@ pub const Window = struct {
         // virtualization is a property of the CALLING THREAD too, so an unaware thread's `GetClientRect` on an aware window returns virtualized
         // coordinates (measured at 216 dpi: 1080x576 read as 467x220, collapsing the last three controls). Thread-scoped: prism must not re-scale a host's windows.
         const prev_dpi_ctx = enterPerMonitorV2();
+        errdefer restoreDpiContext(prev_dpi_ctx); // a failed `open` must not leave the host thread in PMv2
         const hwnd = CreateWindowExW(
             0,
             class_name,
@@ -3547,11 +3586,17 @@ pub const Window = struct {
     /// client area, then walk it: each control that maps to a native widget (`vtable.widget`) becomes a
     /// child HWND at its arranged rect; LAYOUT-ONLY controls (panels, decorators) make no HWND — they
     /// only position their children. Records the control→HWND map so resize can reflow and WM_COMMAND can
-    /// route. Call once; resizing thereafter is handled by `relayout`.
-    pub fn present(self: *Window, root: *prism.Control) !void {
+    /// route. Resizing thereafter is handled by `relayout`; presenting again replaces the realization (below).
+    ///
+    /// A second `present` first tears the first realization down (every entry's window and heap), then realizes the new tree: a host that
+    /// re-presents after swapping its model is a legitimate use, and building a second child set on top of the first would leave the
+    /// old one visible, with its command ids shadowed. Errors: `error.OutOfMemory`, and `error.WidgetTableFull` when the tree needs more
+    /// than `MAX_WIDGETS` entries (the table is checked before each window is created, so the window that did not fit does not exist
+    /// and the ones before it are recorded and torn down by `deinit`).
+    pub fn present(self: *Window, root: *prism.Control) RealizeError!void {
+        self.teardownRealization();
         self.root = root;
         self.pointer = .{ .synth_context = false }; // a replaced tree's controls are not ours to deliver a leave into
-        self.n_widgets = 0;
         self.prev_radio = false;
         _ = SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, @bitCast(@intFromPtr(self)));
         // Prime this window's GDI font metrics and store them in `self.measure_ctx`. The pixel
@@ -3560,10 +3605,10 @@ pub const Window = struct {
         refreshDebugLayoutFlag();
         self.dpi = dpiForWindow(self.hwnd);
         self.pixel_metrics = win32_pixel_metrics.scaledFor(self.dpi);
-        self.measure_ctx = primeMeasureFont(self.hwnd);
+        self.reprimeMeasure();
         self.pixel_metrics.tab_display_inset = tabDisplayInset(self.hwnd, self.hinst, self.measure_ctx.font); // after the font: the strip height is the font's
         self.layoutTree();
-        try self.realize(root);
+        try self.realize(self.hwnd, root);
         // First-present correction for the status-bar chrome: the pre-realize layoutTree had no bar HWND to measure
         // (statusBarChromeH() == 0), so the tree was one bar-height too tall. Now that the OS sized the bar, re-lay once
         // (only when a bar exists; nothing painted between realize and this).
@@ -3571,6 +3616,15 @@ pub const Window = struct {
         // The realize pass paints the initial state; clear render-dirty so the first `sync()` tick is a
         // no-op (every control starts `needs_render = true`).
         for (self.widgets[0..self.n_widgets]) |e| e.control.needs_render = false;
+        self.rerealizeShells(.restore); // an open shell's content belonged to the torn-down realization
+    }
+
+    /// Prime this window's GDI font metrics anew. The measure memo compares the whole `LayoutContext`, and the font behind `text_ctx`
+    /// changed in place, so the `generation` is bumped: without it every cached size would be served for the old font and DPI.
+    fn reprimeMeasure(self: *Window) void {
+        const generation = self.measure_ctx.generation +% 1;
+        self.measure_ctx = primeMeasureFont(self.hwnd);
+        self.measure_ctx.generation = generation;
     }
 
     fn layoutTree(self: *Window) void {
@@ -3609,7 +3663,39 @@ pub const Window = struct {
         return 0;
     }
 
-    fn realize(self: *Window, c: *prism.Control) !void {
+    /// What a realize can refuse: allocation, or a full widget table. Invalid UTF-8 in a control's text is NOT an error (it becomes an
+    /// empty caption, `Wide.initOrEmpty`), and a failed `CreateWindowExW` leaves the control without a window, as before.
+    const RealizeError = error{ OutOfMemory, WidgetTableFull };
+
+    /// Room for `n` more entries in the widget table, or `error.WidgetTableFull`. Asked BEFORE the first `CreateWindowExW` of a control:
+    /// a window created and then not recorded is visible, never moved or hidden, and its command id is reused by the next widget.
+    fn reserve(self: *const Window, n: usize) error{WidgetTableFull}!void {
+        if (self.widgets.len - self.n_widgets < n) return error.WidgetTableFull;
+    }
+
+    /// Append an entry (a prior `reserve` made room).
+    fn record(self: *Window, e: WidgetEntry) void {
+        self.widgets[self.n_widgets] = e;
+        self.n_widgets += 1;
+    }
+
+    /// Mark the entries from `from` as living under a host window that destroys them (`rebar_child`/`scroll_child` say which host,
+    /// for placement and sync; `role` says nobody here destroys them).
+    fn tagHosted(self: *Window, from: usize, comptime host: enum { rebar, scroll }) void {
+        for (self.widgets[from..self.n_widgets]) |*we| {
+            switch (host) {
+                .rebar => we.rebar_child = true,
+                .scroll => we.scroll_child = true,
+            }
+            switch (we.role) {
+                .owns_hwnd, .shares_hwnd_with => we.role = .parent_reaps,
+                .parent_reaps, .sash => {},
+            }
+        }
+    }
+
+    /// Project `c` and its subtree into native children of `parent` (the top-level window, a popup shell, a rebar or a scroll host).
+    fn realize(self: *Window, parent: HWND, c: *prism.Control) RealizeError!void {
         // A control whose rect its sibling widgets overlay (`realize_plan.clipsSiblings`: a tab's pages, a group's children),
         // sunk below them once they exist. See `sinkBelowSiblings`.
         var sink_after: HWND = null;
@@ -3630,6 +3716,8 @@ pub const Window = struct {
             // The scroll host is an APP-registered class (like PrismOwnerDraw) — lazily register it before
             // the shared CreateWindowExW below, mirroring `realizeOwnerDraw`'s `ensureOwnerDrawClass` call.
             if (spec.kind == .scrollviewer) ensureScrollHostClass(self.hinst);
+            // Table room first, so a refused control creates no window at all (a ToolBar needs one entry per button).
+            try self.reserve(realize_plan.slotsNeeded(spec.kind, if (spec.kind == .toolbar) c.vtable.children(c) else &.{}, spec.items));
             var buf: [512]u16 = undefined;
             const id = self.n_widgets + 1; // control id = widget index + 1 (WM_COMMAND LOWORD)
             // WS_GROUP marks the FIRST control of an auto-radio exclusion run: it goes on the first radio of a run and on the first NON-radio after
@@ -3664,8 +3752,9 @@ pub const Window = struct {
             } else if (self.prev_radio) {
                 style |= WS_GROUP; // first control after a radio run closes the group
             }
-            // A control's text has no natural length limit (a wrapped label, a log): whole, on the heap past the stack buffer.
-            const text_w = try wide_mod.Wide.init(&buf, spec.editText(), std.heap.page_allocator);
+            // A control's text has no natural length limit (a wrapped label, a log): whole, on the heap past the stack buffer. Invalid
+            // UTF-8 is an empty caption, like every row-indexed site: the control is still realized.
+            const text_w = try wide_mod.Wide.initOrEmpty(&buf, spec.editText(), std.heap.page_allocator);
             defer text_w.deinit(std.heap.page_allocator);
             const child = CreateWindowExW(
                 0,
@@ -3676,7 +3765,7 @@ pub const Window = struct {
                 @intCast(r.y),
                 @intCast(r.w),
                 @intCast(r.h),
-                self.hwnd,
+                parent,
                 @ptrFromInt(id), // hMenu doubles as the child's control id
                 self.hinst,
                 null,
@@ -3787,7 +3876,7 @@ pub const Window = struct {
                         0,
                         0,
                         0, // size/position auto-set by UDM_SETBUDDY
-                        self.hwnd,
+                        parent,
                         null, // no control id — identified by hwndFrom in WM_NOTIFY
                         self.hinst,
                         null,
@@ -3796,37 +3885,27 @@ pub const Window = struct {
                         _ = SendMessageW(spinner, UDM_SETRANGE32, @bitCast(@as(isize, @intCast(nud_range_lo))), @intCast(nud_range_hi));
                         _ = SendMessageW(spinner, UDM_SETBUDDY, @intFromPtr(child), 0);
                         _ = SendMessageW(spinner, UDM_SETPOS32, 0, @intCast(nud_pos));
-                        if (self.n_widgets < self.widgets.len) {
-                            self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = spec.kind, .buddy_hwnd = spinner, .tab_page = self.realize_tab_page };
-                            self.n_widgets += 1;
-                        } else {
-                            _ = DestroyWindow(spinner); // widget table full: drop the spinner, keep the EDIT
-                        }
+                        self.record(.{ .control = c, .hwnd = child, .kind = spec.kind, .buddy_hwnd = spinner, .tab_page = self.realize_tab_page });
                     } else {
                         // Spinner creation failed: record a plain EDIT entry (the value text still shows).
-                        if (self.n_widgets < self.widgets.len) {
-                            self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = spec.kind, .tab_page = self.realize_tab_page };
-                            self.n_widgets += 1;
-                        }
+                        self.record(.{ .control = c, .hwnd = child, .kind = spec.kind, .tab_page = self.realize_tab_page });
                     }
                     self.prev_radio = false;
                 } else if (spec.kind == .toolbar) {
                     // A ToolBar: record the toolbar HWND as a single WidgetEntry (for MoveWindow on resize),
                     // then populate the button strip and record one entry PER CHILD so WM_COMMAND(id) routes
                     // to the right prism child. Children are NOT separately realized (we stop the recursion).
-                    if (self.n_widgets < self.widgets.len) {
-                        // The toolbar ROOT entry carries the themed-customdraw flag (its HWND is what
-                        // NM_CUSTOMDRAW reports as hwndFrom; `widgetByHwnd` returns this first-pushed entry).
-                        self.widgets[self.n_widgets] = .{
-                            .control = c,
-                            .hwnd = child,
-                            .kind = .toolbar,
-                            .themed_customdraw = is_themed_customdraw,
-                            .theme_ptr = if (is_themed_customdraw) spec.theme else null,
-                            .tab_page = self.realize_tab_page,
-                        };
-                        self.n_widgets += 1;
-                    }
+                    const bar_idx = self.n_widgets;
+                    // The toolbar ROOT entry carries the themed-customdraw flag (its HWND is what
+                    // NM_CUSTOMDRAW reports as hwndFrom; `widgetByHwnd` returns this first-pushed entry).
+                    self.record(.{
+                        .control = c,
+                        .hwnd = child,
+                        .kind = .toolbar,
+                        .themed_customdraw = is_themed_customdraw,
+                        .theme_ptr = if (is_themed_customdraw) spec.theme else null,
+                        .tab_page = self.realize_tab_page,
+                    });
                     // Button ids begin AFTER the toolbar entry itself. The first child button gets id
                     // `self.n_widgets + 1` (next available slot id). `populateToolbar` fills the HWND.
                     const tb_base_id: i32 = @intCast(self.n_widgets + 1);
@@ -3836,60 +3915,38 @@ pub const Window = struct {
                     // onCommand(id) finds the right child through the normal id→widget[id-1] lookup).
                     var ci: usize = 0;
                     for (tb_children) |tb_child| {
-                        if (self.n_widgets >= self.widgets.len) break;
                         // Skip children that have no widget descriptor (composites, blank-label items) — the
-                        // populateToolbar also skipped them, so their slot in spec.items is an empty string.
-                        const has_widget = tb_child.vtable.widget != null;
+                        // populateToolbar also skipped them, so their slot in spec.items is an empty string. The
+                        // capacity for every button was reserved above (`slotsNeeded` uses this same predicate).
                         const label = if (ci < spec.items.len) spec.items[ci] else "";
-                        if (!has_widget or label.len == 0) {
-                            ci += 1;
-                            continue;
-                        }
-                        self.widgets[self.n_widgets] = .{ .control = tb_child, .hwnd = child, .kind = .toolbar, .tab_page = self.realize_tab_page };
-                        self.n_widgets += 1;
                         ci += 1;
+                        if (!realize_plan.toolbarButton(tb_child, label)) continue;
+                        self.record(.{ .control = tb_child, .hwnd = child, .kind = .toolbar, .role = .{ .shares_hwnd_with = bar_idx }, .tab_page = self.realize_tab_page });
                     }
                     self.prev_radio = false;
                     // Do NOT recurse: the ToolBar's children are encoded as TBBUTTON entries in the native
                     // HWND; separate HWND realize of them would create duplicate ghost controls.
                     return;
                 } else if (spec.kind == .rebar) {
-                    // A Rebar container: record the rebar HWND (for MoveWindow), realize each child ToolBar as its own HWND (own
-                    // WM_COMMAND routing), then insert each as a REBARBANDINFO band. The toolbars must be VISIBLE children of the
-                    // rebar, so `self.hwnd` is swapped to the rebar HWND for the children's realize (every create parents to it).
-                    if (self.n_widgets < self.widgets.len) {
-                        self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = .rebar, .tab_page = self.realize_tab_page };
-                        self.n_widgets += 1;
-                    }
-                    // Realize each child (typically ToolBars) with the rebar as their parent window.
-                    const saved_parent = self.hwnd;
-                    self.hwnd = child; // realize children as rebar sub-windows
+                    // A Rebar container: record the rebar HWND (for MoveWindow), realize each child as a child of THE REBAR (every create
+                    // parents to it, so the toolbars are visible band contents), and insert each realized ToolBar as a band captioned by
+                    // ITS OWN child index (a non-toolbar child, or a toolbar that failed to realize, makes no band and so shifts nothing).
+                    self.record(.{ .control = c, .hwnd = child, .kind = .rebar, .tab_page = self.realize_tab_page });
                     const n_before = self.n_widgets;
-                    for (c.vtable.children(c)) |rb_child| {
-                        self.realize(rb_child) catch {};
+                    // The rebar's own destroy reaps these; `relayout` skips their MoveWindow (the rebar manages band geometry). Runs on
+                    // the error path too, so a partial realize never leaves an entry that would destroy a dead handle.
+                    errdefer self.tagHosted(n_before, .rebar);
+                    const dpi = dpiForWindow(child);
+                    for (c.vtable.children(c), 0..) |rb_child, ci| {
+                        const first = self.n_widgets;
+                        try self.realize(child, rb_child);
+                        // The first entry this child recorded that IS a ToolBar's own (not one of its buttons, which share its HWND).
+                        const bar_hwnd: HWND = for (self.widgets[first..self.n_widgets]) |we| {
+                            if (we.kind == .toolbar and we.role == .owns_hwnd) break we.hwnd;
+                        } else continue;
+                        insertRebarBand(child, bar_hwnd, if (ci < spec.items.len) spec.items[ci] else "", dpi);
                     }
-                    self.hwnd = saved_parent; // restore the top-level window as parent
-                    // Tag all entries added while we were parenting to the rebar as rebar children so
-                    // `relayout` skips their MoveWindow (the rebar manages band geometry internally).
-                    for (self.widgets[n_before..self.n_widgets]) |*we| {
-                        we.rebar_child = true;
-                    }
-                    // Collect the toolbar HWNDs realized as rebar children and insert them as bands.
-                    // We also build a parallel captions array from spec.items.
-                    var tb_hwnds: [8]HWND = @splat(null);
-                    var n_bands: usize = 0;
-                    for (self.widgets[n_before..self.n_widgets]) |we| {
-                        // The rebar bar-entry itself has kind .rebar — skip toolbar button sub-entries
-                        // by checking if the kind is .toolbar and the control IS the ToolBar root.
-                        if (we.kind != .toolbar) continue;
-                        const is_bar_entry = if (we.control.vtable.widget) |wfn| wfn(we.control).kind == .toolbar else false;
-                        if (!is_bar_entry) continue;
-                        if (n_bands < tb_hwnds.len) {
-                            tb_hwnds[n_bands] = we.hwnd;
-                            n_bands += 1;
-                        }
-                    }
-                    populateRebar(child, tb_hwnds[0..n_bands], spec.items);
+                    self.tagHosted(n_before, .rebar);
                     self.prev_radio = false;
                     return; // children already realized above; skip the standard recursion
                 } else if (spec.kind == .scrollviewer) {
@@ -3901,27 +3958,20 @@ pub const Window = struct {
                     const vinfo = scrollHostRangeInfo(list_scroll.hostContent(shape, spec.content_h, r.h), r.h, list_scroll.hostOffset(shape, spec.scroll_y));
                     _ = SetScrollInfo(child, SB_HORZ, &hinfo, 1);
                     _ = SetScrollInfo(child, SB_VERT, &vinfo, 1);
-                    const sh_data = std.heap.page_allocator.create(ScrollHostData) catch null;
-                    if (sh_data) |d| {
-                        d.* = .{ .control = c, .window = self };
-                        _ = SetWindowLongPtrW(child, GWLP_USERDATA, @bitCast(@intFromPtr(d)));
-                    }
-                    if (self.n_widgets < self.widgets.len) {
-                        self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = .scrollviewer, .sh_data = sh_data, .tab_page = self.realize_tab_page };
-                        self.n_widgets += 1;
-                    }
-                    const saved_parent = self.hwnd;
-                    self.hwnd = child; // realize the single child as a scroll-host sub-window
+                    const sh_data = entry_heap.create(ScrollHostData) catch {
+                        _ = DestroyWindow(child); // no data, no host: nothing was recorded
+                        return error.OutOfMemory;
+                    };
+                    sh_data.* = .{ .control = c, .window = self };
+                    _ = SetWindowLongPtrW(child, GWLP_USERDATA, @bitCast(@intFromPtr(sh_data)));
+                    self.record(.{ .control = c, .hwnd = child, .kind = .scrollviewer, .sh_data = sh_data, .tab_page = self.realize_tab_page });
                     const n_before = self.n_widgets;
+                    // The host's own destroy (a lower index) cascades its native children: `destroyEntry` must not destroy them again.
+                    errdefer self.tagHosted(n_before, .scroll);
                     for (c.vtable.children(c)) |sv_child| {
-                        self.realize(sv_child) catch {};
+                        try self.realize(child, sv_child); // the single child, as a scroll-host sub-window
                     }
-                    self.hwnd = saved_parent; // restore the top-level window as parent
-                    // Tag every entry just realized under the host so `destroyEntry` skips a second
-                    // DestroyWindow on them (the host's own destroy cascades its native children first).
-                    for (self.widgets[n_before..self.n_widgets]) |*we| {
-                        we.scroll_child = true;
-                    }
+                    self.tagHosted(n_before, .scroll);
                     // Honor a nonzero INITIAL scroll offset (rare, but correctness-complete): children were
                     // just created at their UNSCROLLED local position.
                     // A self-scrolling host's LISTBOX was created at the model's full-height rect: size it to the viewport now.
@@ -3931,8 +3981,8 @@ pub const Window = struct {
                     self.prev_radio = false;
                     return; // children already realized above; skip the standard trailing recursion
                 } else {
-                    if (self.n_widgets < self.widgets.len) {
-                        self.widgets[self.n_widgets] = .{
+                    {
+                        self.record(.{
                             .control = c,
                             .hwnd = child,
                             .kind = spec.kind,
@@ -3948,8 +3998,7 @@ pub const Window = struct {
                                 .table => if (tree_plan.selectionAfterRebuild(spec.selected, spec.table_rows.len)) |sel_row| @as(isize, @intCast(sel_row)) else -1,
                                 else => list_plan.selectionToPush(if (spec.has_selection) spec.selected else null, spec.items.len),
                             },
-                        };
-                        self.n_widgets += 1;
+                        });
                     }
                     if (spec.kind == .listbox) self.hookListPaging(child);
                     self.prev_radio = (spec.kind == .radio); // track for the next widget's WS_GROUP decision
@@ -3958,7 +4007,7 @@ pub const Window = struct {
                     // non-selected pages are hidden. `onTabSelChange` then shows/hides instead of rebuilding.
                     if (realize_plan.clipsSiblings(spec.kind)) sink_after = child;
                     if (spec.kind == .tab) {
-                        self.realizeTabPages(c);
+                        try self.realizeTabPages(parent, c);
                         sinkBelowSiblings(child);
                         return; // skip the standard children() recursion — realizeTabPages handled it
                     }
@@ -3967,18 +4016,18 @@ pub const Window = struct {
         } else if (c.vtable.sash) |sashFn| {
             // A split container (SplitView): its divider is one small window of its own, and BOTH panes realize as themselves in the
             // trailing recursion below (an island would rasterize a native pane into a bitmap).
-            self.realizeSash(c, sashFn(c));
+            try self.realizeSash(parent, c, sashFn(c));
         } else if (c.vtable.owner_draw) {
             // A COMPOSITE control with no native widget: owner-draw it (its cell render rasterized to pixels
             // into a PrismOwnerDraw child). The whole subtree is painted by that child, so we do NOT recurse
             // into its children (they're the composite's own internal cell structure, not native widgets).
-            try self.realizeOwnerDraw(c);
+            try self.realizeOwnerDraw(parent, c);
             return;
         }
         // The semantic children of a descriptor-populated control (a table's RowItem/CellField, a tree's TreeItem/LabelField, a list's rows)
         // are NOT widgets — the OS control is filled from the descriptor, and a stale `widgets[]` entry on an arena-freed cell crashed `sync`.
         // `win32_realize.zig` decides per kind (only a group descends here).
-        for (realize_plan.childrenToRealize(c)) |child| try self.realize(child);
+        for (realize_plan.childrenToRealize(c)) |child| try self.realize(parent, child);
         if (sink_after != null) sinkBelowSiblings(sink_after);
     }
 
@@ -3998,11 +4047,11 @@ pub const Window = struct {
     /// `realize_tab_page = i`). After this, `onTabSelChange` shows/hides page widget groups instead of destroy+recreate.
     ///
     /// The body rect derives from the TabControl's arranged `c.rect` with `arrangeFn`'s geometry (`strip_h` rows for the
-    /// tab bar, `frame_pad` + `page_pad` inset, via `win32_tabpage.pageRect`), without touching `selected`. `tc.strip_h` and
+    /// tab bar, `frame_pad` + `page_pad` inset, via `TabControl.pageRect`), without touching `selected`. `tc.strip_h` and
     /// `tc.frame_pad` are the real control's `TCM_ADJUSTRECT` display-rect inset, probed per present and DPI change
     /// (`tabDisplayInset` -> `PixelMetrics.tab_display_inset`, read by tab_control.zig's `measureFn`); only if that probe failed
     /// are they prism's estimate (`line_height + control_pad`, a 3 px frame). `page_pad` is the theme's breathing room inside.
-    fn realizeTabPages(self: *Window, c: *prism.Control) void {
+    fn realizeTabPages(self: *Window, parent: HWND, c: *prism.Control) RealizeError!void {
         const tc: *prism.TabControl = @fieldParentPtr("control", c);
         const n = tc.pages.len;
         if (n == 0) return;
@@ -4010,16 +4059,12 @@ pub const Window = struct {
         // spec.selected (filled by widgetFn which calls the internal selectedIndex including sig path).
         const sel = if (c.vtable.widget) |wfn| wfn(c).selected else 0;
         const r = c.rect;
-        const page_rect = tab_page.pageRect(r, tc.strip_h, tc.frame_pad, tc.page_pad);
+        const page_rect = tc.pageRect(r);
         const page_avail = prism.Size{ .w = page_rect.w, .h = page_rect.h };
         const lx = layoutPx(&self.measure_ctx, &self.pixel_metrics);
         // A nested TabControl re-enters here from inside an outer page: keep the outer's tagging context and restore it after.
         const saved_page = self.realize_tab_page;
-        const saved_owner = self.realize_tab_owner;
-        defer {
-            self.realize_tab_page = saved_page;
-            self.realize_tab_owner = saved_owner;
-        }
+        defer self.realize_tab_page = saved_page;
         const tab_idx = self.n_widgets - 1; // `realize` recorded this TabControl's own entry just before calling here
         // Realize every page, tagging entries with their page index and this TabControl as owner.
         for (tc.pages, 0..) |page, i| {
@@ -4030,9 +4075,8 @@ pub const Window = struct {
                 pg.arrange(page_rect);
             }
             self.realize_tab_page = @intCast(i);
-            self.realize_tab_owner = tab_idx;
             const n_before = self.n_widgets;
-            self.realize(pg) catch {}; // errors (e.g. InvalidUtf8 in label text) silently skipped — consistent with the normal realize path
+            try self.realize(parent, pg);
             // The entries the page's own widgets recorded carry this page; a nested TabControl already tagged its pages' entries.
             for (self.widgets[n_before..self.n_widgets]) |*e| {
                 if (e.tab_owner == null) {
@@ -4048,8 +4092,10 @@ pub const Window = struct {
     }
 
     /// Create the sash window for a split container at its strip (a child of `self.hwnd`: the top-level window, or the scroll host whose
-    /// subtree this is) and record it as an entry. On any failure there is no strip and the split simply cannot be dragged.
-    fn realizeSash(self: *Window, c: *prism.Control, sash: prism.Sash) void {
+    /// subtree this is) and record it as an entry. A failed `CreateWindowExW` leaves no strip (the split simply cannot be dragged); a full widget table or
+    /// an allocation failure is returned.
+    fn realizeSash(self: *Window, parent: HWND, c: *prism.Control, sash: prism.Sash) RealizeError!void {
+        try self.reserve(1);
         ensureSashClass(self.hinst);
         const r = sash.rect;
         const child = CreateWindowExW(
@@ -4061,31 +4107,25 @@ pub const Window = struct {
             @intCast(r.y),
             @intCast(r.w),
             @intCast(r.h),
-            self.hwnd,
+            parent,
             null,
             self.hinst,
             null,
         );
         if (child == null) return;
-        const data = std.heap.page_allocator.create(SashData) catch {
+        const data = entry_heap.create(SashData) catch {
             _ = DestroyWindow(child);
-            return;
+            return error.OutOfMemory;
         };
         data.* = .{ .control = c, .window = self };
         _ = SetWindowLongPtrW(child, GWLP_USERDATA, @bitCast(@intFromPtr(data)));
-        if (self.n_widgets < self.widgets.len) {
-            self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = .label, .sash = true, .sash_data = data, .sash_applied = r, .tab_page = self.realize_tab_page };
-            self.n_widgets += 1;
-        } else {
-            std.heap.page_allocator.destroy(data);
-            _ = DestroyWindow(child);
-        }
+        self.record(.{ .control = c, .hwnd = child, .kind = .label, .role = .{ .sash = data }, .sash_applied = r, .tab_page = self.realize_tab_page });
     }
 
     /// The strip a realized widget entry's HWND occupies in its parent's space: the sash strip for a split's sash window, else the
     /// control's own rect.
     fn entryRect(e: WidgetEntry) prism.Rect {
-        if (e.sash) if (e.control.vtable.sash) |sf| return sf(e.control).rect;
+        if (e.isSash()) if (e.control.vtable.sash) |sf| return sf(e.control).rect;
         return e.control.rect;
     }
 
@@ -4093,7 +4133,7 @@ pub const Window = struct {
     /// the strip, re-lay-out, which moves every pane and the strip itself (the same path a window resize takes).
     fn settleSashes(self: *Window) void {
         for (self.widgets[0..self.n_widgets]) |e| {
-            if (e.sash and sash_plan.needsMove(e.sash_applied, entryRect(e))) {
+            if (e.isSash() and sash_plan.needsMove(e.sash_applied, entryRect(e))) {
                 self.relayout();
                 return;
             }
@@ -4102,8 +4142,10 @@ pub const Window = struct {
 
     /// Create a `PrismOwnerDraw` child for a composite control at its arranged rect, store its `*Control` in
     /// a heap `OwnerDrawData` (recorded for teardown), and record it as an owner-draw widget entry (so resize
-    /// reflows + repaints it). The child paints on WM_PAINT. On any failure it's skipped (no native window).
-    fn realizeOwnerDraw(self: *Window, c: *prism.Control) !void {
+    /// reflows + repaints it). The child paints on WM_PAINT. A failed `CreateWindowExW` skips it (no native window); a full widget table or an
+    /// allocation failure is returned, with the window destroyed again.
+    fn realizeOwnerDraw(self: *Window, parent: HWND, c: *prism.Control) RealizeError!void {
+        try self.reserve(1);
         ensureOwnerDrawClass(self.hinst);
         const r = coords.hostSlot(c).raw;
         const child = CreateWindowExW(
@@ -4115,26 +4157,20 @@ pub const Window = struct {
             @intCast(r.y),
             @intCast(r.w),
             @intCast(r.h),
-            self.hwnd,
+            parent,
             null, // no control id — owner-draw children don't route WM_COMMAND
             self.hinst,
             null,
         );
         if (child == null) return;
-        const data = std.heap.page_allocator.create(OwnerDrawData) catch {
+        const data = entry_heap.create(OwnerDrawData) catch {
             _ = DestroyWindow(child);
-            return;
+            return error.OutOfMemory;
         };
         data.* = .{ .control = c, .window = self };
         _ = SetWindowLongPtrW(child, GWLP_USERDATA, @bitCast(@intFromPtr(data)));
-        if (self.n_widgets < self.widgets.len) {
-            self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = .label, .owner_draw = true, .od_data = data, .tab_page = self.realize_tab_page };
-            self.n_widgets += 1;
-            coords.settleIsland(c, odFontFor(self.dpi)); // the host pass that sized this slot laid the subtree out in pixels
-        } else {
-            std.heap.page_allocator.destroy(data);
-            _ = DestroyWindow(child);
-        }
+        self.record(.{ .control = c, .hwnd = child, .kind = .label, .owner_draw = true, .od_data = data, .tab_page = self.realize_tab_page });
+        coords.settleIsland(c, odFontFor(self.dpi)); // the host pass that sized this slot laid the subtree out in pixels
     }
 
     /// Re-prime everything that is a function of DPI, then rebuild. Called from WM_DPICHANGED.
@@ -4149,7 +4185,7 @@ pub const Window = struct {
         if (new_dpi == self.dpi and self.measure_ctx.font != null) return; // nothing actually changed
         self.dpi = new_dpi;
         self.pixel_metrics = win32_pixel_metrics.scaledFor(new_dpi);
-        self.measure_ctx = primeMeasureFont(self.hwnd);
+        self.reprimeMeasure(); // bumps `LayoutContext.generation`: the relayout below must re-measure, not read the old DPI's memo
         self.pixel_metrics.tab_display_inset = tabDisplayInset(self.hwnd, self.hinst, self.measure_ctx.font); // after the font: the strip height is the font's
         if (self.measure_ctx.font) |font| {
             for (self.widgets[0..self.n_widgets]) |e| {
@@ -4190,7 +4226,7 @@ pub const Window = struct {
             // Rebar child toolbars: the rebar manages its band geometry internally — skip MoveWindow for
             // any entry flagged as a rebar child (the rebar HWND entry is NOT flagged, so it gets moved).
             if (e.rebar_child) continue;
-            if (e.sash) continue; // the strip is placed below, once every pane has moved
+            if (e.isSash()) continue; // the strip is placed below, once every pane has moved
             const r = e.control.rect;
             // A scroll host's children are placed by `repositionScrollChildren` (scroll offset, self-scrolling viewport fill), driven
             // from the host's own entry above them; a flat MoveWindow to the model rect here would undo that. Only the move is
@@ -4222,7 +4258,7 @@ pub const Window = struct {
         // Each split's sash window follows its strip. Under a scroll host the host's own reposition (above, via `entryRect`) already
         // placed it with the scroll offset, so only the bookkeeping applies.
         for (self.widgets[lo..hi]) |*e| {
-            if (!e.sash) continue;
+            if (!e.isSash()) continue;
             const r = entryRect(e.*);
             if (!e.scroll_child) _ = MoveWindow(e.hwnd, @intCast(r.x), @intCast(r.y), @intCast(r.w), @intCast(r.h), 1);
             e.sash_applied = r;
@@ -4293,7 +4329,7 @@ pub const Window = struct {
         if (self.n_widgets == 0) return;
         const e = &self.widgets[self.n_widgets - 1];
         if (e.hwnd != hwnd) return;
-        const hook = std.heap.page_allocator.create(ListHook) catch return;
+        const hook = entry_heap.create(ListHook) catch return;
         hook.* = .{ .orig = GetWindowLongPtrW(hwnd, GWLP_WNDPROC), .window = self };
         _ = SetWindowLongPtrW(hwnd, GWLP_USERDATA, @bitCast(@intFromPtr(hook)));
         _ = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, @bitCast(@intFromPtr(&listHookProc)));
@@ -4346,7 +4382,7 @@ pub const Window = struct {
         }
         self.settleSashes(); // a model-driven ratio (an app's `setRatio`, a Signal) moves the strip: lay out before the pushes below
         for (self.widgets[0..self.n_widgets]) |*e| {
-            if (e.sash) continue; // the strip carries no model state of its own; `settleSashes` above is its whole sync
+            if (e.isSash()) continue; // the strip carries no model state of its own; `settleSashes` above is its whole sync
             // An owner-draw composite re-rasterizes on a model change ANYWHERE in its subtree: a `.visual` invalidate marks only the
             // touched node, and a composite's dirty node is usually a CHILD (a Repl keystroke dirties its Console, never the root),
             // so gating on the root's flag missed keystrokes. Its WM_PAINT re-renders the whole Surface; flags clear here.
@@ -4387,11 +4423,11 @@ pub const Window = struct {
                 .textarea => {
                     // Same push as `.edit` (`spec.text` is CRLF-joined by `TextArea.widgetFn`) but through the LARGE module scratch: a chat-log
                     // TextArea is thousands of bytes, and a 512-unit stack buffer makes toWide FAIL so the push would vanish. Read the scroll
-                    // state BEFORE the push resets it: at-bottom iff nPos + nPage >= nMax (inclusive); a scrollbar-less log reads pinned.
+                    // state BEFORE the push resets it: at-bottom iff nPos + nPage > nMax (`nMax` is inclusive); a scrollbar-less log reads pinned.
                     const push = editNeedsPush(e.hwnd, spec.text); // the user's typing is already in the EDIT: a push resets its caret
                     var si = SCROLLINFO{ .fMask = SIF_ALL };
                     const was_at_bottom = if (spec.follow_tail and GetScrollInfo(e.hwnd, SB_VERT, &si) != 0)
-                        si.nPos + @as(i32, @intCast(si.nPage)) >= si.nMax
+                        win32_scroll.atBottom(si.nPos, si.nPage, si.nMax)
                     else
                         true;
                     if (!push) {} else if (wide_mod.Wide.init(&textarea_wide_buf, spec.text, std.heap.page_allocator)) |w| {
@@ -4467,7 +4503,17 @@ pub const Window = struct {
                     // Push the new value to the updown spinner via UDM_SETPOS32. UDS_SETBUDDYINT will
                     // auto-format the integer into the buddy EDIT, so the visible text stays in sync.
                     const nud_pos: i32 = udPos(spec.value);
-                    if (e.buddy_hwnd) |sp| _ = SendMessageW(sp, UDM_SETPOS32, 0, @intCast(nud_pos));
+                    // Not while the EDIT already shows the model's number (the user's typing): setting its text again moves the caret.
+                    var wbuf: [64]u16 = undefined;
+                    var ubuf: [192]u8 = undefined;
+                    const typed = readEditText(e.hwnd, &wbuf, &ubuf);
+                    defer if (typed) |t| t.deinit(std.heap.page_allocator);
+                    const push = if (typed) |t| edit_plan.nudNeedsPush(t.s, spec.value) else true;
+                    if (push) if (e.buddy_hwnd) |sp| {
+                        g_edit_echo.enter(); // UDS_SETBUDDYINT writes the buddy's text, which sends EN_CHANGE synchronously: ours, not the user's
+                        defer g_edit_echo.leave();
+                        _ = SendMessageW(sp, UDM_SETPOS32, 0, @intCast(nud_pos));
+                    };
                 },
                 // Toolbar buttons are OS-drawn and enabled/disabled by the OS, and the HWND entry and each button-child entry share one
                 // HWND: only the dirty flag needs clearing, there is no push for static buttons.
@@ -4797,10 +4843,13 @@ pub const Window = struct {
         if (grid.w == 0 or grid.h == 0) return false;
         trackLeave(hwnd, &d.track, in);
         // A press on a MAIN-window island is a press outside every overlay surface (§3a item 4), as on the bare client in `onPointer`.
-        // An island inside a popup shell is INSIDE a surface: dismissing there would release the shell's content (this island's
-        // HWND and `d`) before the press is routed into it.
+        // An island inside a popup shell is INSIDE that surface: dismissing now would release the shell's content (this island's HWND and
+        // `d`) before the press is routed into it. It still dismisses every OTHER non-activating surface, but posted (`WM_PRISM_DISMISS_OTHERS`).
         switch (in) {
-            .down => |s| if (s.button == .primary and GetAncestor(hwnd, GA_ROOT) == self.hwnd) self.onOutsideClick(),
+            .down => |s| if (s.button == .primary) {
+                const root = GetAncestor(hwnd, GA_ROOT);
+                if (root == self.hwnd) self.onOutsideClick() else _ = PostMessageW(self.hwnd, WM_PRISM_DISMISS_OTHERS, @intFromPtr(root), 0);
+            },
             else => {},
         }
         const res = coords.routeIsland(d.control, grid, font, &d.router, self.focus_ring, in);
@@ -4927,13 +4976,13 @@ pub const Window = struct {
                     }
                 }
             },
-            // numericupdown: the buddy EDIT may send EN_CHANGE on every keystroke. The authoritative path
-            // is UDN_DELTAPOS (WM_NOTIFY) which we handle in wndProc; ignore EN_CHANGE here to avoid
-            // double-driving the model (the sync tick pushes the canonical value back via UDM_SETPOS32).
-            .numericupdown => {},
+            // numericupdown: the arrows drive the model through UDN_DELTAPOS (WM_NOTIFY, `onNudDelta`); a number TYPED into the buddy EDIT
+            // arrives as EN_CHANGE and goes the same way (`onNudChange`).
+            .numericupdown => if (notify == EN_CHANGE) self.onNudChange(e),
             // A toolbar button click: the WidgetEntry's `control` is the prism child the button maps to (set per-button in realize);
             // the toolbar HWND's own first entry has `control` = the ToolBar itself, which has no .invoke action to fire.
-            .toolbar => prism.invokeAction(e.control, .invoke, .{}) catch {},
+            // The child's OWN `invoke_caps`, as a click on any other Button presents them: a bare `.{}` made a cap-gated toolbar button inert.
+            .toolbar => prism.invokeAction(e.control, .invoke, activation.activationCaps(e.control)) catch {},
             // label/edit/progress/group aren't verb-activated leaves; slider+scrollbar are WM_HSCROLL/WM_VSCROLL (not WM_COMMAND); tab is
             // WM_NOTIFY; statusbar is display-only; tree/table selection is OS-driven via WM_NOTIFY (TVN_*/LVN_*), handled in wndProc.
             // A TextInput's EDIT: EN_CHANGE is the user's typing coming back (or the echo of our own push, `g_edit_echo`).
@@ -4959,6 +5008,22 @@ pub const Window = struct {
         const text = readEditText(e.hwnd, &wbuf, &ubuf) orelse return;
         defer text.deinit(std.heap.page_allocator);
         if (edit_plan.applyEnChange(g_edit_echo.active(), e.control, text.s)) self.sync();
+    }
+
+    /// EN_CHANGE on a NumericUpDown's buddy EDIT: a number typed in range goes through the control's own `setValue` (clamping, the
+    /// bound Signal and `on_change` as an arrow step would), then syncs. Text that is not such a number is the user mid-typing and is
+    /// left alone, as is our own push (`g_edit_echo`). Without this the typed text never reached the model and the next sync
+    /// overwrote it.
+    fn onNudChange(self: *Window, e: WidgetEntry) void {
+        if (g_edit_echo.active()) return;
+        const nud: *prism.NumericUpDown = @fieldParentPtr("control", e.control);
+        var wbuf: [64]u16 = undefined;
+        var ubuf: [192]u8 = undefined;
+        const text = readEditText(e.hwnd, &wbuf, &ubuf) orelse return;
+        defer text.deinit(std.heap.page_allocator);
+        const v = edit_plan.nudValueFromText(text.s, nud.min(), nud.max()) orelse return;
+        nud.setValue(v);
+        self.sync();
     }
 
     /// The tab strip fired TCN_SELCHANGE (the user clicked a tab). Find the TabControl that owns this HWND,
@@ -5038,55 +5103,30 @@ pub const Window = struct {
     /// new position from the scroll code + HIWORD, normalize to [0,1], and drive the bound ScrollBar value
     /// through `setValue` (fires `on_change`, writes the Signal if bound — the same reactive path).
     ///
-    /// Scroll codes: SB_THUMBTRACK (live drag) → HIWORD(wParam) is the drag position (direct);
-    ///               SB_THUMBPOSITION (drag released) → HIWORD(wParam) is the final position;
-    ///               SB_LINEUP/SB_LINEDOWN → step by one scroll-unit (small delta);
+    /// Scroll codes: SB_THUMBTRACK / SB_THUMBPOSITION → the drag position, read as `nTrackPos` (32-bit; the wParam HIWORD is 16);
+    ///               SB_LINEUP/SB_LINEDOWN → one `ScrollBar.step` of the travel;
     ///               SB_PAGEUP/SB_PAGEDOWN → step by nPage (one thumb's worth);
     ///               SB_TOP/SB_BOTTOM → jump to min/max;
     ///               SB_ENDSCROLL → no-op (drag complete, already at the right pos).
+    /// `win32_scroll.scrollStep` is the arithmetic, shared with the scroll host's bars.
     fn onScrollBarScroll(self: *Window, from: HWND, wparam: WPARAM) void {
         const e = self.widgetByHwnd(from) orelse return;
         if (e.kind != .scrollbar) return;
         const sb: *prism.ScrollBar = @fieldParentPtr("control", e.control);
 
         const code: u16 = @truncate(wparam);
-        const hi: i32 = @intCast(@as(i16, @truncate(@as(isize, @bitCast(wparam >> 16)))));
-
-        // For thumb-track/thumb-position the HIWORD is the absolute drag position — use it directly
-        // (a GetScrollInfo call is also correct here but the HIWORD is the authoritative live value).
-        // For all other codes we query the current nPos + nPage from GetScrollInfo to compute the new pos.
-        if (code == SB_THUMBTRACK or code == SB_THUMBPOSITION) {
-            // hi is the track position; read nPage to normalize over the right travel.
-            var si = SCROLLINFO{ .fMask = SIF_PAGE };
-            _ = GetScrollInfo(from, SB_CTL, &si);
-            const norm = scrollbarNormalize(hi, si.nPage);
-            sb.setValue(norm);
-            return;
-        }
         if (code == SB_ENDSCROLL) return; // drag finished, position already committed
-
-        // For the discrete codes (line/page/top/bottom): read the current pos + page from GetScrollInfo,
-        // compute the step, then update. SetScrollInfo in `sync()` will push the new nPos on the next tick.
-        var si = SCROLLINFO{ .fMask = SIF_ALL };
+        var si = SCROLLINFO{ .fMask = SIF_ALL | SIF_TRACKPOS };
         if (GetScrollInfo(from, SB_CTL, &si) == 0) return;
-        const page_i: i32 = @intCast(si.nPage);
-        const new_pos: i32 = switch (code) {
-            SB_LINEUP => si.nPos - 1,
-            SB_LINEDOWN => si.nPos + 1,
-            SB_PAGEUP => si.nPos - page_i,
-            SB_PAGEDOWN => si.nPos + page_i,
-            SB_TOP => 0,
-            SB_BOTTOM => SCROLLBAR_MAX,
-            else => si.nPos, // unknown code → no change
-        };
-        // Clamp to [0, SCROLLBAR_MAX − nPage + 1] (the effective travel).
-        const travel = SCROLLBAR_MAX - page_i + 1;
-        const clamped = @max(0, @min(new_pos, travel));
-        const norm = scrollbarNormalize(clamped, si.nPage);
-        sb.setValue(norm);
+        const info: win32_scroll.Info = .{ .pos = si.nPos, .page = si.nPage, .max = si.nMax };
+        const travel = win32_scroll.travelMax(info);
+        const line: i32 = @max(1, @as(i32, @intFromFloat(@round(sb.step * @as(f32, @floatFromInt(travel))))));
+        const new_pos = win32_scroll.scrollStep(code, si.nTrackPos, info, line);
+        sb.setValue(scrollbarNormalize(new_pos, si.nPage));
+        if (code == SB_THUMBTRACK or code == SB_THUMBPOSITION) return; // the thumb is already where the user holds it
         // Push the new position back to the native scrollbar immediately so the thumb moves without
         // waiting for the next sync tick (the sync timer runs at 50 ms; the drag feels sluggish otherwise).
-        var push = SCROLLINFO{ .fMask = SIF_POS, .nPos = clamped };
+        var push = SCROLLINFO{ .fMask = SIF_POS, .nPos = new_pos };
         _ = SetScrollInfo(from, SB_CTL, &push, 1);
     }
 
@@ -5198,13 +5238,17 @@ pub const Window = struct {
     /// buddy_hwnd is `spinner`, then adjust the prism value by `iDelta * range_step`. The updown's native
     /// position is ALSO stepped by the OS (return 0 = allow it) so UDS_SETBUDDYINT writes the new integer
     /// into the EDIT; the sync tick then re-pushes via UDM_SETPOS32 to keep the native + model in sync.
-    fn onNudDelta(self: *Window, spinner: HWND, lp: LPARAM) void {
-        const e = self.widgetByBuddyHwnd(spinner) orelse return;
-        if (e.kind != .numericupdown) return;
+    /// Returns whether the step was ours: the caller VETOES the OS's own step then (the model, which clamps and scales by `range_step`,
+    /// is the value; the OS stepping the spinner by 1 would write a number into the buddy EDIT that `onNudChange` would hear as typed).
+    fn onNudDelta(self: *Window, spinner: HWND, lp: LPARAM) bool {
+        const e = self.widgetByBuddyHwnd(spinner) orelse return false;
+        if (e.kind != .numericupdown) return false;
         const nm: *const NMUPDOWN = @ptrFromInt(@as(usize, @bitCast(lp)));
         const nud: *prism.NumericUpDown = @fieldParentPtr("control", e.control);
         // iDelta is positive for ↑ (increment) and negative for ↓ (decrement).
         nud.adjust(nm.iDelta); // adjust clamps to [min, max] and fires on_change + invalidates
+        self.sync(); // pushes the new number into the EDIT (guarded) now, in place of the OS step this vetoes
+        return true;
     }
 
     /// TVN_SELCHANGEDW: the user selected a different node in a SysTreeView32. Read the row index
@@ -5256,44 +5300,32 @@ pub const Window = struct {
         tv.setRowCursor(.at(row)); // iItem indexes the display-ordered table_rows
     }
 
-    /// Destroy a realized widget entry's HWND and free its owner-draw heap data (if any). Used by teardown +
-    /// rebuild so an owner-draw composite's `OwnerDrawData` never leaks across a tab swap / window close.
+    /// Destroy a realized widget entry's HWND (when it owns one) and free its heap data. Used by teardown + rebuild so an
+    /// owner-draw composite's `OwnerDrawData` or a scroll host's `ScrollHostData` never leaks across a tab swap / window close.
+    /// `role` decides the window: a ToolBar button shares its bar's, a rebar's or scroll host's child is reaped with its parent.
+    /// The heap goes AFTER the window, whose last messages (a sash's WM_CAPTURECHANGED, an island's) still read it.
     fn destroyEntry(e: WidgetEntry) void {
-        // A sash window's `SashData` outlives its DestroyWindow (WM_CAPTURECHANGED reads it while the window dies), so free it last.
-        defer if (e.sash_data) |d| std.heap.page_allocator.destroy(d);
-        // For a `.numericupdown`, `buddy_hwnd` is the updown spinner; destroy it first so it's
-        // unlinked before the buddy EDIT goes away (avoids a stale-buddy notification on teardown).
-        if (e.buddy_hwnd) |bh| _ = DestroyWindow(bh);
-        // Toolbar per-button entries share the toolbar HWND with the bar entry. Only the bar entry
-        // (whose control IS the ToolBar, identified by widget().kind == .toolbar) destroys the HWND;
-        // per-button entries skip DestroyWindow to avoid double-destroying the same handle.
-        if (e.kind == .toolbar) {
-            const is_bar_entry = if (e.control.vtable.widget) |wfn| wfn(e.control).kind == .toolbar else false;
-            if (!is_bar_entry) {
-                // per-button sub-entry: HWND is the toolbar, already handled by the bar entry
-                if (e.od_data) |d| std.heap.page_allocator.destroy(d);
-                return;
-            }
+        defer e.freeHeap();
+        switch (e.role) {
+            .owns_hwnd => {
+                // For a `.numericupdown`, `buddy_hwnd` is the updown spinner; destroy it first so it's unlinked before the buddy EDIT
+                // goes away (avoids a stale-buddy notification on teardown).
+                if (e.buddy_hwnd) |bh| _ = DestroyWindow(bh);
+                _ = DestroyWindow(e.hwnd);
+            },
+            .parent_reaps, .shares_hwnd_with => {},
+            .sash => if (!e.scroll_child and !e.rebar_child) {
+                _ = DestroyWindow(e.hwnd);
+            },
         }
-        // Rebar child entries (toolbars parented to a rebar HWND, flagged `rebar_child`): the rebar's
-        // own DestroyWindow will reap all its children. Skip individual DestroyWindow for these to
-        // avoid destroying already-gone HWNDs; just free any heap data.
-        if (e.rebar_child) {
-            if (e.od_data) |d| std.heap.page_allocator.destroy(d);
-            return;
-        }
-        // Scroll-host children (flagged `scroll_child`): the host's own entry destroys first (a lower
-        // `n_widgets` index — see `realize`'s `.scrollviewer` branch), which cascades its native children.
-        // Skip a second DestroyWindow on these (already-dead) handles; just free any heap data.
-        if (e.scroll_child) {
-            if (e.od_data) |d| std.heap.page_allocator.destroy(d);
-            if (e.lb_hook) |h| std.heap.page_allocator.destroy(h);
-            return;
-        }
-        _ = DestroyWindow(e.hwnd);
-        if (e.lb_hook) |h| std.heap.page_allocator.destroy(h);
-        if (e.od_data) |d| std.heap.page_allocator.destroy(d);
-        if (e.sh_data) |d| std.heap.page_allocator.destroy(d);
+    }
+
+    /// Everything `present`/`rebuildBody` discard: destroy every entry's window and heap and forget the shells' content ranges
+    /// (their entries are in the table too; a shell's HWND stays for reuse).
+    fn teardownRealization(self: *Window) void {
+        for (self.widgets[0..self.n_widgets]) |e| destroyEntry(e);
+        self.n_widgets = 0;
+        self.rerealizeShells(.forget);
     }
 
     /// Tear down the realized child HWNDs and re-realize the current tree — used when the live subtree
@@ -5304,11 +5336,10 @@ pub const Window = struct {
         // Suppress painting across the whole destroy→recreate so the window flips ONCE instead of flickering
         // through every intermediate state (the destroyed-then-recreated child set).
         _ = SendMessageW(self.hwnd, WM_SETREDRAW, 0, 0);
-        for (self.widgets[0..self.n_widgets]) |e| destroyEntry(e);
-        self.n_widgets = 0;
-        self.rerealizeShells(.forget);
+        self.teardownRealization();
         self.layoutTree(); // the selected page changed ⇒ re-measure/arrange before re-realizing
-        self.realize(root) catch {};
+        // No error channel here (a tab switch, a sync): a refused or failed control leaves the walk partial, as `present` would report it.
+        self.realize(self.hwnd, root) catch {};
         self.rerealizeShells(.restore);
         for (self.widgets[0..self.n_widgets]) |e| e.control.needs_render = false;
         // Re-enable drawing and force ONE full repaint INCLUDING children — RDW_ALLCHILDREN makes the
@@ -5720,11 +5751,10 @@ pub const Window = struct {
                 _ = c.measure(client, layoutPx(&self.measure_ctx, &self.pixel_metrics));
                 c.arrange(.{ .x = 0, .y = 0, .w = client.w, .h = client.h }); // shell-local
                 if (data.content_last == data.content_first) {
-                    const saved_hwnd = self.hwnd;
-                    self.hwnd = hwnd;
-                    defer self.hwnd = saved_hwnd;
                     const first = self.n_widgets;
-                    self.realize(if (data.popup) |pp| pp.child else c) catch {};
+                    // No error channel on the reposition path: a full table or an allocation failure leaves this shell's content partial, and
+                    // the range recorded below is what was realized (the next reconcile releases it whole).
+                    self.realize(hwnd, if (data.popup) |pp| pp.child else c) catch {};
                     data.content_first = first;
                     data.content_last = self.n_widgets;
                 } else self.placeEntries(data.content_first, data.content_last);
@@ -5991,6 +6021,11 @@ pub const Window = struct {
     /// CELLS while this point is host PIXELS, the confusion `win32_coords.zig` exists to make
     /// unrepresentable (§3a item 6).
     fn onOutsideClick(self: *Window) void {
+        self.onOutsideClickExcept(null);
+    }
+
+    /// `onOutsideClick`, sparing the surface whose shell is `inside` (the one the press landed in; null = a press outside them all).
+    fn onOutsideClickExcept(self: *Window, inside: HWND) void {
         const layer = self.overlay orelse return;
         if (layer.isEmpty()) return;
         // Collect first, then close: `closeEntryFromView` reconciles, which compacts `surfaces` underneath
@@ -5999,7 +6034,9 @@ pub const Window = struct {
         var n: usize = 0;
         for (self.surfaces[0..self.n_surfaces]) |s| {
             if (s.realization == .os_menu) continue; // the OS menu owns its own dismiss
-            const activating = if (self.popupShellEntryIdx(s.control)) |idx| self.popup_shells[idx].data.activating else false;
+            const shell_idx = self.popupShellEntryIdx(s.control);
+            if (inside != null and shell_idx != null and self.popup_shells[shell_idx.?].hwnd == inside) continue; // the press is inside it
+            const activating = if (shell_idx) |idx| self.popup_shells[idx].data.activating else false;
             if (activating) continue; // its own WA_INACTIVE handles it
             if (n >= doomed.len) break;
             doomed[n] = s.control;
@@ -6130,19 +6167,16 @@ pub const Window = struct {
             if (IsWindow(self.hwnd) != 0 and SetMenu(self.hwnd, null) != 0) _ = DestroyMenu(m);
             self.hmenu = null;
         }
-        // Free owner-draw, scroll-host, sash and LISTBOX-hook heap data (the parent window's destruction reaps the child HWNDs).
-        for (self.widgets[0..self.n_widgets]) |e| {
-            if (e.od_data) |d| std.heap.page_allocator.destroy(d);
-            if (e.sh_data) |d| std.heap.page_allocator.destroy(d);
-            if (e.sash_data) |d| std.heap.page_allocator.destroy(d);
-            if (e.lb_hook) |h| std.heap.page_allocator.destroy(h);
-        }
-        self.n_widgets = 0;
+        // A shell is an OWNED top-level window, not a child, so it does not die with the main window: destroy it first, so the windows
+        // of its content go while their heap data (below) is still alive for their last messages.
         for (self.popup_shells[0..self.n_popup_shells]) |e| {
             _ = DestroyWindow(e.hwnd);
             std.heap.page_allocator.destroy(e.data);
         }
         self.n_popup_shells = 0;
+        // Free every entry's heap through the same `freeHeap` a rebuild uses (the parent window's destruction reaped the child HWNDs).
+        for (self.widgets[0..self.n_widgets]) |e| e.freeHeap();
+        self.n_widgets = 0;
         if (self.tooltip_hwnd) |h| {
             _ = DestroyWindow(h);
             self.tooltip_hwnd = null;
@@ -7576,7 +7610,11 @@ test "OS menu: a legacy-children leaf fires through the no-submenu-hook fallback
     defer _ = DestroyMenu(hmenu);
     try appendContextMenuItems(&session, hmenu, cm.items, null, cm.invoke_caps);
     try testing.expect(vClobberStack() == 0xA5); // the wrapped-children array lived in that dead frame
-    const w: *Window = undefined; // the fallback never touches the window
+    var w = try Window.open("verify legacy leaf", 300, 200); // a real window: a later read of `self` in the fallback must not be UB
+    defer {
+        w.close();
+        w.deinit();
+    }
     w.fireOsMenuChoice(&session, 0);
     try testing.expectEqual(@as(u32, 1), v_sub_calls);
 }
@@ -8164,7 +8202,7 @@ fn vSysCursor(id: usize) HCURSOR {
 }
 
 fn vSash(w: *Window) HWND {
-    for (w.widgets[0..w.n_widgets]) |e| if (e.sash) return e.hwnd;
+    for (w.widgets[0..w.n_widgets]) |e| if (e.isSash()) return e.hwnd;
     return null;
 }
 
@@ -8516,7 +8554,7 @@ test "controls in a ScrollViewer: a tree, a list view, a slider, a spinner and a
     // The host's own scrollbars still scroll it: a sent WM_VSCROLL moves the offset and the children with it.
     const y_before = vWindowLeftTop(tb).y;
     _ = SendMessageW(host, WM_VSCROLL, SB_LINEDOWN, 0);
-    try testing.expect(sv.scroll_y > 0);
+    try testing.expectEqual(w.measure_ctx.line_h, sv.scroll_y); // a line of text, not one pixel (01M970B8V item 4)
     try testing.expect(vWindowLeftTop(tb).y < y_before);
 }
 
@@ -8681,6 +8719,7 @@ fn vSaveClipboard(alloc: std.mem.Allocator, owner: HWND) !?[]VClipFormat {
         };
         defer _ = GlobalUnlock(h);
         const copy = try alloc.alloc(u8, size);
+        errdefer alloc.free(copy); // not yet in `out`, so the list's errdefer above would miss it if the append fails
         @memcpy(copy, @as([*]const u8, @ptrCast(mem))[0..size]);
         try out.append(alloc, .{ .fmt = fmt, .bytes = copy });
     }
@@ -9142,7 +9181,7 @@ test "light dismiss: a press on an island inside a non-activating flyout reaches
     defer f.destroy();
     var card = prism.Card.init("c", &f.btn.control);
     var pop = prism.Popup.init(&card.control); // Popup(Card(Button)): the Card is an island, so the shell is non-activating
-    _ = try layer.push(&pop.control, .{ .x = 10, .y = 10, .w = 200, .h = 80 }, null);
+    _ = try layer.push(&pop.control, .{ .x = 10, .y = 10, .w = 240, .h = 200 }, null); // room for the Button under the Card's border and title
     w.sync();
     var isl: ?WidgetEntry = null;
     for (w.widgets[0..w.n_widgets]) |e| if (e.owner_draw and e.control == &card.control) {
@@ -9150,8 +9189,372 @@ test "light dismiss: a press on an island inside a non-activating flyout reaches
     };
     try testing.expect(isl != null);
     v_fly_clicks = 0;
-    _ = SendMessageW(isl.?.hwnd, ptr.WM_LBUTTONDOWN, 1, verifyLParam(3, 3));
-    _ = SendMessageW(isl.?.hwnd, ptr.WM_LBUTTONUP, 0, verifyLParam(3, 3));
+    // The press lands on the Button's own cell, not the Card's border: a click lost to the border would leave the popup open too.
+    const at = vIslandPointFor(&w, isl.?, &f.btn.control) orelse return error.ButtonNotReachable;
+    _ = SendMessageW(isl.?.hwnd, ptr.WM_MOUSEMOVE, 0, verifyLParam(at.x, at.y));
+    _ = SendMessageW(isl.?.hwnd, ptr.WM_LBUTTONDOWN, 1, verifyLParam(at.x, at.y));
+    _ = SendMessageW(isl.?.hwnd, ptr.WM_LBUTTONUP, 0, verifyLParam(at.x, at.y));
+    try testing.expectEqual(@as(u32, 1), v_fly_clicks); // the Button fired
     try testing.expect(layer.contains(&pop.control)); // the press was inside the surface: no light dismiss
     try testing.expect(w.n_widgets > 1);
+}
+
+var pn_top_count: u32 = 0;
+fn pnTopProc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) callconv(.winapi) LRESULT {
+    if (msg == WM_PARENTNOTIFY) pn_top_count += 1;
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+/// A pass-through container as `scrollHostProc` is: it hands a parent notice to its own parent and never calls DefWindowProc for it.
+fn pnForwardProc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) callconv(.winapi) LRESULT {
+    if (notify_fwd.forwardsToParent(msg, lp)) return SendMessageW(GetParent(hwnd), msg, wp, lp);
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+test "WM_PARENTNOTIFY: the OS tells a child's parent only, so a forwarding host delivers it to the top level once (01M970B8V, review F3 does not reproduce)" {
+    // Measured on Windows: a notice from a grandchild reaches the top level exactly once through a forwarding container, and not at
+    // all through one that swallows it. So the host's forward is what gets a descendant's press to the light dismiss, and
+    // it does not double up with a delivery of the OS's own.
+    const top_cls = std.unicode.utf8ToUtf16LeStringLiteral("PrismPNTop");
+    const mid_cls = std.unicode.utf8ToUtf16LeStringLiteral("PrismPNForward");
+    _ = RegisterClassExW(&WNDCLASSEXW{ .cbSize = @sizeOf(WNDCLASSEXW), .lpfnWndProc = pnTopProc, .hInstance = GetModuleHandleW(null), .lpszClassName = top_cls });
+    _ = RegisterClassExW(&WNDCLASSEXW{ .cbSize = @sizeOf(WNDCLASSEXW), .lpfnWndProc = pnForwardProc, .hInstance = GetModuleHandleW(null), .lpszClassName = mid_cls });
+    const top = CreateWindowExW(0, top_cls, null, WS_POPUP_VERIFY, 0, 0, 200, 200, null, null, GetModuleHandleW(null), null);
+    defer _ = DestroyWindow(top);
+    const mid = CreateWindowExW(0, mid_cls, null, WS_CHILD | WS_VISIBLE, 0, 0, 100, 100, top, null, GetModuleHandleW(null), null);
+    pn_top_count = 0;
+    _ = CreateWindowExW(0, cls_static, null, WS_CHILD | WS_VISIBLE, 0, 0, 10, 10, mid, null, GetModuleHandleW(null), null);
+    try testing.expectEqual(@as(u32, 1), pn_top_count);
+}
+
+/// An island pixel inside `target`'s cell, found by asking the island itself which control each cell lands on (so the click does not
+/// depend on how a layout pass left the descendant's rect), or null when no cell of the island reaches it.
+fn vIslandPointFor(w: *Window, isl: WidgetEntry, target: *const prism.Control) ?struct { x: i32, y: i32 } {
+    const font = odFontFor(w.dpi);
+    const grid = coords.islandGrid(islandClientSize(isl.hwnd), font);
+    var y: u16 = 0;
+    while (y < grid.h) : (y += 1) {
+        var x: u16 = 0;
+        while (x < grid.w) : (x += 1) {
+            if (coords.islandTarget(isl.control, grid, .{ .x = x, .y = y }) == target)
+                return .{ .x = @as(i32, x) * font.cellW() + 1, .y = @as(i32, y) * font.cellH() + 1 };
+        }
+    }
+    return null;
+}
+
+// ── 01M970B8V: realize errors, table-full, entry ownership, NumericUpDown text, toolbar caps, rebar pairing, DPI ─────────────────────
+
+fn vChildCount(parent: HWND) usize {
+    var n: usize = 0;
+    var h = GetWindow(parent, GW_CHILD);
+    while (h != null) : (h = GetWindow(h, GW_HWNDNEXT)) n += 1;
+    return n;
+}
+
+test "realize: a full widget table refuses before any window is created, and a ToolBar needs a slot per button (01M970B8V item 2)" {
+    var label = prism.TextBlock.init("x");
+    var w = try Window.open("verify table full", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&label.control);
+    const base = w.n_widgets;
+    const kids = vChildCount(w.hwnd);
+    defer w.n_widgets = base; // the fakery below ends before `deinit` walks the table
+    w.n_widgets = w.widgets.len;
+    var extra = prism.TextBlock.init("y");
+    try testing.expectError(error.WidgetTableFull, w.realize(w.hwnd, &extra.control));
+    try testing.expectEqual(kids, vChildCount(w.hwnd)); // refused BEFORE CreateWindowExW: no window made and then lost
+    // A ToolBar of two buttons needs three slots; two free is not enough, and nothing of it exists.
+    var b1 = prism.Button.init("One", &.{});
+    var b2 = prism.Button.init("Two", &.{});
+    var tb_kids = [_]*prism.Control{ &b1.control, &b2.control };
+    var tb = prism.ToolBar.init(&tb_kids);
+    w.n_widgets = w.widgets.len - 2;
+    try testing.expectError(error.WidgetTableFull, w.realize(w.hwnd, &tb.control));
+    try testing.expectEqual(kids, vChildCount(w.hwnd));
+    w.n_widgets = w.widgets.len - 3;
+    try w.realize(w.hwnd, &tb.control);
+    try testing.expectEqual(w.widgets.len, w.n_widgets);
+    try testing.expectEqual(kids + 1, vChildCount(w.hwnd));
+}
+
+test "realize: invalid UTF-8 in a control's text is an empty caption, not an error that abandons the walk (01M970B8V item 1)" {
+    var a = prism.TextBlock.init("a\xff");
+    var b = prism.TextBlock.init("after");
+    var kids = [_]*prism.Control{ &a.control, &b.control };
+    var stack = prism.StackPanel.init(&kids);
+    var w = try Window.open("verify bad text", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&stack.control);
+    try testing.expect(vEntryHwnd(&w, &a.control) != null);
+    try testing.expect(vEntryHwnd(&w, &b.control) != null); // the walk went on past the bad label
+}
+
+test "realize: an allocation failure under a tab page or a scroll host reaches present instead of vanishing (01M970B8V item 1)" {
+    var failing = std.testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+    entry_heap = failing.allocator();
+    defer entry_heap = std.heap.page_allocator;
+    var inner = prism.TextBlock.init("in a host");
+    var sv = prism.ScrollViewer.init(testing.allocator, &inner.control);
+    var w = try Window.open("verify realize oom", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    // Directly: the scroll host's own record cannot be allocated, so no host window outlives the failed realize.
+    try testing.expectError(error.OutOfMemory, w.present(&sv.control));
+    try testing.expectEqual(@as(usize, 0), vChildCount(w.hwnd));
+    // Under a tab page: the page's realize used to swallow it (`catch {}`) and present succeeded with half a page.
+    failing.fail_index = failing.alloc_index;
+    var pages = [_]prism.TabPage{.{ .title = "One", .content = &sv.control }};
+    var tc = prism.TabControl.init(&pages);
+    try testing.expectError(error.OutOfMemory, w.present(&tc.control));
+}
+
+test "present: a second present tears the first realization down instead of stacking a second child set on it (01M970B8V item 1)" {
+    entry_heap = testing.allocator;
+    defer entry_heap = std.heap.page_allocator;
+    var inner = prism.TextBlock.init("scrolled");
+    var sv = prism.ScrollViewer.init(testing.allocator, &inner.control);
+    var label = prism.TextBlock.init("top");
+    var kids = [_]*prism.Control{ &label.control, &sv.control };
+    var stack = prism.StackPanel.init(&kids);
+    var w = try Window.open("verify re-present", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&stack.control);
+    const n1 = w.n_widgets;
+    const kids1 = vChildCount(w.hwnd);
+    const first_label = vEntryHwnd(&w, &label.control);
+    try w.present(&stack.control);
+    try testing.expectEqual(n1, w.n_widgets);
+    try testing.expectEqual(kids1, vChildCount(w.hwnd)); // not doubled
+    try testing.expect(IsWindow(first_label) == 0); // the old windows are gone, not shadowed
+    try testing.expect(vCtlId(&w, &label.control) != null);
+}
+
+test "entries: a nested ScrollViewer's heap is freed by a rebuild and by deinit alike, and its host window with it (01M970B8V item 3)" {
+    entry_heap = testing.allocator; // the leak checker reports any record a teardown path did not free
+    defer entry_heap = std.heap.page_allocator;
+    var leaf = prism.TextBlock.init("nested");
+    var inner = prism.ScrollViewer.init(testing.allocator, &leaf.control);
+    var kids = [_]*prism.Control{&inner.control};
+    var stack = prism.StackPanel.init(&kids);
+    var outer = prism.ScrollViewer.init(testing.allocator, &stack.control);
+    var w = try Window.open("verify nested hosts", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&outer.control);
+    var hosts: usize = 0;
+    for (w.widgets[0..w.n_widgets]) |e| {
+        if (e.sh_data != null) hosts += 1;
+    }
+    try testing.expectEqual(@as(usize, 2), hosts);
+    w.teardownRealization(); // the rebuild path: destroyEntry on every entry
+    try testing.expectEqual(@as(usize, 0), w.n_widgets);
+    try testing.expectEqual(@as(usize, 0), vChildCount(w.hwnd));
+    try w.present(&outer.control); // and the path `deinit` takes frees the same subset (checked by the leak detector at test end)
+}
+
+test "NumericUpDown: a number typed into the buddy EDIT reaches the model and survives the next sync; an arrow step lands in the EDIT (01M970B8V item 6)" {
+    var nud = try prism.NumericUpDown.init(.{ .min = 0, .max = 100, .step = 5, .value = 10 });
+    var w = try Window.open("verify nud typing", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&nud.control);
+    const ed = vEntryHwnd(&w, &nud.control);
+    try testing.expect(ed != null);
+    var text: [16]u16 = undefined;
+    _ = SetWindowTextW(ed, std.unicode.utf8ToUtf16LeStringLiteral("42")); // what typing "42" leaves: EN_CHANGE reaches the parent
+    try testing.expectEqual(@as(f32, 42), nud.currentValue());
+    w.sync();
+    var n: usize = @intCast(GetWindowTextW(ed, &text, text.len));
+    try testing.expectEqualSlices(u16, &.{ '4', '2' }, text[0..n]); // the sync did not overwrite what the user typed
+    // Text that is not an in-range number is the user mid-typing: the model keeps its value.
+    _ = SetWindowTextW(ed, std.unicode.utf8ToUtf16LeStringLiteral("4x"));
+    _ = SetWindowTextW(ed, std.unicode.utf8ToUtf16LeStringLiteral("500"));
+    try testing.expectEqual(@as(f32, 42), nud.currentValue());
+    // An arrow key steps the MODEL by `step` (the OS's own +1 is vetoed) and the EDIT shows it.
+    _ = SetWindowTextW(ed, std.unicode.utf8ToUtf16LeStringLiteral("42"));
+    _ = SendMessageW(ed, WM_KEYDOWN, VK_UP, 1);
+    try testing.expectEqual(@as(f32, 47), nud.currentValue());
+    n = @intCast(GetWindowTextW(ed, &text, text.len));
+    try testing.expectEqualSlices(u16, &.{ '4', '7' }, text[0..n]);
+}
+
+var v_tb_hits: u32 = 0;
+fn vTbHit(_: *prism.Control, _: ?*anyopaque) void {
+    v_tb_hits += 1;
+}
+
+test "toolbar: a click on a cap-gated button presents its own invoke_caps and fires; one without the cap does not (01M970B8V item 7)" {
+    const ADMIN: prism.Cap = 7;
+    const held = [_]prism.Cap{ADMIN};
+    var gated = prism.Button.init("Gated", &.{.{ .verb = .invoke, .cap = ADMIN, .handler = vTbHit }});
+    gated.invoke_caps = .{ .held = &held };
+    var denied = prism.Button.init("Denied", &.{.{ .verb = .invoke, .cap = ADMIN, .handler = vTbHit }});
+    var kids = [_]*prism.Control{ &gated.control, &denied.control };
+    var tb = prism.ToolBar.init(&kids);
+    var w = try Window.open("verify toolbar caps", 500, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&tb.control);
+    v_tb_hits = 0;
+    w.onCommand(vCtlId(&w, &gated.control).?, 0);
+    try testing.expectEqual(@as(u32, 1), v_tb_hits);
+    w.onCommand(vCtlId(&w, &denied.control).?, 0); // the cap is not held: still Denied, the gate is intact
+    try testing.expectEqual(@as(u32, 1), v_tb_hits);
+}
+
+test "rebar: a band is captioned by its own child's index when an earlier child is not a toolbar (01M970B8V item 12)" {
+    var lead = prism.TextBlock.init("Lead"); // realized in the rebar as a STATIC: no band, but the caption list has its slot
+    var go = prism.Button.init("Go", &.{});
+    var tb_kids = [_]*prism.Control{&go.control};
+    var tb = prism.ToolBar.init(&tb_kids);
+    var rb_kids = [_]*prism.Control{ &lead.control, &tb.control };
+    var rb = prism.Rebar.init(&rb_kids);
+    var w = try Window.open("verify rebar pairing", 500, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&rb.control);
+    const rebar = vWidget(&w, .rebar);
+    try testing.expect(rebar != null);
+    const RB_GETBANDCOUNT: UINT = WM_USER + 12;
+    const RB_GETBANDINFO_W: UINT = WM_USER + 28;
+    try testing.expectEqual(@as(LRESULT, 1), SendMessageW(rebar, RB_GETBANDCOUNT, 0, 0));
+    var buf: [32]u16 = @splat(0);
+    var info = REBARBANDINFOW{ .fMask = RBIM_TEXT, .lpText = @ptrCast(&buf), .cch = buf.len };
+    _ = SendMessageW(rebar, RB_GETBANDINFO_W, 0, @bitCast(@intFromPtr(&info)));
+    try testing.expectEqual(@as(u16, 0), buf[0]); // the ToolBar's own (empty) caption, not the TextBlock's "Lead"
+}
+
+test "reprimeForDpi: a DPI change bumps the layout generation and the next layout carries it (01M970B8V)" {
+    var label = prism.TextBlock.init("x");
+    var w = try Window.open("verify dpi generation", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&label.control);
+    const before = w.measure_ctx.generation;
+    try testing.expectEqual(before, layoutPx(&w.measure_ctx, &w.pixel_metrics).generation);
+    w.dpi = if (w.dpi == 144) 96 else 144; // the window "moved" from another DPI: the real one now differs from the one on record
+    w.reprimeForDpi();
+    try testing.expect(w.measure_ctx.generation != before);
+    try testing.expectEqual(w.measure_ctx.generation, layoutPx(&w.measure_ctx, &w.pixel_metrics).generation);
+}
+
+test "open: a failed open hands the thread its DPI awareness context back (01M970B8V item 10)" {
+    resolveDpiApi();
+    const set = pSetThreadDpiAwarenessContext orelse return error.SkipZigTest;
+    const DPI_UNAWARE: DpiAwarenessContext = @ptrFromInt(@as(usize, @bitCast(@as(isize, -1))));
+    const orig = set(DPI_UNAWARE);
+    defer _ = set(orig);
+    const unaware_handle = set(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); // returns the context it replaced: the unaware one
+    _ = set(DPI_UNAWARE);
+    try testing.expectError(error.InvalidUtf8, Window.open("bad\xfftitle", 300, 200));
+    const now = set(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); // the thread's context right after the failed open
+    try testing.expect(now == unaware_handle);
+}
+
+test "light dismiss: a press inside one non-activating shell closes the other non-activating surfaces, posted, and spares its own (01M970B8V, b6 W1)" {
+    var main_label = prism.TextBlock.init("main");
+    var layer = prism.OverlayLayer{};
+    var w = try Window.open("verify dismiss others", 600, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&main_label.control);
+    w.setOverlay(&layer);
+    const f = try VFlyout.create("Go");
+    defer f.destroy();
+    var card = prism.Card.init("c", &f.btn.control);
+    var pop = prism.Popup.init(&card.control); // an island: its shell is non-activating
+    var tip = prism.Tooltip.init("tip"); // a non-activating surface that no activation message can close behind the test's back
+    _ = try layer.push(&tip.control, .{ .x = 300, .y = 10, .w = 60, .h = 20 }, null);
+    _ = try layer.push(&pop.control, .{ .x = 10, .y = 10, .w = 240, .h = 200 }, null);
+    w.sync();
+    var isl: ?WidgetEntry = null;
+    for (w.widgets[0..w.n_widgets]) |e| if (e.owner_draw and e.control == &card.control) {
+        isl = e;
+    };
+    try testing.expect(isl != null);
+    try testing.expect(layer.contains(&tip.control) and layer.contains(&pop.control));
+    _ = SendMessageW(isl.?.hwnd, ptr.WM_LBUTTONDOWN, 1, verifyLParam(3, 3));
+    try testing.expect(layer.contains(&tip.control)); // posted, not run under the island's own message
+    var queued: MSG = undefined;
+    try testing.expect(PeekMessageW(&queued, w.hwnd, WM_PRISM_DISMISS_OTHERS, WM_PRISM_DISMISS_OTHERS, 0) != 0);
+    try testing.expect(@as(HWND, @ptrFromInt(queued.wParam)) == w.shellHwndFor(&pop.control)); // sparing the pressed shell
+    vPump(50);
+    try testing.expect(!layer.contains(&tip.control)); // the other surface closed
+    try testing.expect(layer.contains(&pop.control)); // the shell that was pressed did not
+}
+
+fn vProbeArrange(c: *prism.Control, r: prism.Rect) void {
+    c.rect = r;
+}
+fn vProbeRender(_: *const prism.Control, _: *prism.Surface) void {}
+fn vProbeChildren(_: *const prism.Control) []const *prism.Control {
+    return &.{};
+}
+
+var v_close_win: ?*Window = null;
+var v_close_target: ?*prism.Control = null;
+var v_close_fired = false;
+fn vCloseMeasure(c: *prism.Control, avail: prism.Size, _: prism.LayoutContext) prism.Size {
+    _ = c;
+    if (!v_close_fired) {
+        v_close_fired = true;
+        v_close_win.?.closeEntryFromView(v_close_target.?); // a model close made from INSIDE the reconcile pass that is realizing this
+    }
+    return .{ .w = avail.w, .h = 1 };
+}
+const v_close_vtable = prism.Control.VTable{ .measure = vCloseMeasure, .arrange = vProbeArrange, .render = vProbeRender, .children = vProbeChildren };
+
+test "reconcile: a close made from inside a pass ends its surface and loses nothing, whatever the foreground (01M970B8HX item 6, b5 F2)" {
+    var main_label = prism.TextBlock.init("main");
+    var layer = prism.OverlayLayer{};
+    var w = try Window.open("verify reconcile inner close", 500, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&main_label.control);
+    w.setOverlay(&layer);
+    var la = prism.TextBlock.init("alpha");
+    var pa = prism.Popup.init(&la.control);
+    var trigger = prism.Control{ .vtable = &v_close_vtable };
+    var pb = prism.Popup.init(&trigger);
+    _ = try layer.push(&pa.control, .{ .x = 10, .y = 10, .w = 140, .h = 40 }, null);
+    w.sync();
+    try testing.expect(w.surfaceIdx(&pa.control) != null);
+    v_close_win = &w;
+    v_close_target = &pa.control;
+    v_close_fired = false;
+    // Showing B's shell measures its content, which closes A from inside the pass: `layer.remove` plus a nested reconcile request.
+    _ = try layer.push(&pb.control, .{ .x = 200, .y = 10, .w = 140, .h = 40 }, null);
+    w.sync();
+    try testing.expect(v_close_fired);
+    try testing.expect(!layer.contains(&pa.control));
+    try testing.expect(w.surfaceIdx(&pa.control) == null); // A's surface was ended by the re-run pass, not left behind
+    try testing.expect(w.surfaceIdx(&pb.control) != null); // and B's was still opened
+    // The close made inside the pass did not consume the layer's change (that is only for a close outside one): the next sync checks again.
+    try testing.expect(layer.changedSince(&w.overlay_seen));
+    try testing.expectEqual(layer.count, w.n_surfaces);
 }

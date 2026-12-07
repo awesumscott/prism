@@ -46,14 +46,11 @@ pub const Realization = enum {
     subsumed,
 };
 
-/// The concrete `*ContextMenu` behind `c`, or null when `c` is not one. The `.statusbar` kind's
-/// `@fieldParentPtr` cast-back is the established precedent (win32.zig): the generic widget descriptor
-/// does not carry a menu's `items`/`parent_menu`, so a consumer that needs them reads the concrete
-/// struct, and the descriptor's KIND is what makes that cast sound.
+/// The concrete `*ContextMenu` behind `c`, or null when `c` is not one. The generic widget descriptor does not carry a
+/// menu's `items`/`parent_menu`, so a consumer that needs them reads the concrete struct, through `ContextMenu.fromControl`
+/// (a vtable check: any control, a host's included, can report `.context_menu`, and a cast keyed on that kind is UB for it).
 pub fn contextMenuOf(c: *Control) ?*ContextMenu {
-    const widgetFn = c.vtable.widget orelse return null;
-    if (widgetFn(c).kind != .context_menu) return null;
-    return @fieldParentPtr("control", c);
+    return ContextMenu.fromControl(c);
 }
 
 /// Is `cm` a cascade child of a menu THIS layer already holds — i.e. does some ancestor along its

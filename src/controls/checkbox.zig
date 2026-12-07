@@ -68,6 +68,14 @@ pub const Checkbox = struct {
         return .{ .kind = .checkbox, .text = self.label, .checked = self._checked };
     }
 
+    /// Recover the `*Checkbox` from its embedded control ONLY if `c` is genuinely one (its vtable matches). A host control
+    /// that reports the same `WidgetKind` through its own descriptor returns null, so a native-widget consumer never
+    /// `@fieldParentPtr`s into a struct that is not a Checkbox.
+    pub fn fromControl(c: *Control) ?*Checkbox {
+        if (c.vtable != &vtable) return null;
+        return @fieldParentPtr("control", c);
+    }
+
     pub fn init(label: []const u8, checked: bool) Checkbox {
         return .{
             .control = .{

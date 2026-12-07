@@ -86,7 +86,7 @@ pub const TabControl = struct {
     /// Breathing room between the native frame and the page content, on all four sides of the page. The
     /// theme's `PixelMetrics.tab_page_pad` under the same `unit_h > 1` gate as `frame_pad`, else 0, so the
     /// cell projection (and Enix's native-look one) loses nothing per side. Resolved in measure; read by
-    /// `arrangeFn`, `paintFn` (via `pageRect`) and win32's `realizeTabPages` (`win32_tabpage.pageRect`).
+    /// `arrangeFn`, `paintFn` (via `pageRect`) and win32's `realizeTabPages`.
     page_pad: u16 = 0,
     /// Scratch the descriptor's `items` slice points at — the page titles, repacked from `pages` on each
     /// `widget()` read (the descriptor needs a contiguous `[]const []const u8`; `pages` is a `[]const Page`,
@@ -325,7 +325,6 @@ pub const TabControl = struct {
     /// `frame_pad` band along the control's true bottom/right edge is left for that external chrome and
     /// is not drawn here in the pixel projection either.
     pub fn pageRect(self: *const TabControl, outer: Rect) Rect {
-        // Mirrored by `win32_tabpage.pageRect` (realizeTabPages); the agreement test lives there.
         const side = self.frame_pad +| self.page_pad;
         const reserve_w = side +| side;
         const reserve_h = self.strip_h +| self.page_pad +| side;
@@ -1141,4 +1140,25 @@ test "TabControl: takes Keystrokes; a text scalar in the old sentinel block is n
     try testing.expect(!tc.control.keystroke(Keystroke.char(0xF004)));
     try testing.expect(!tc.control.keystroke(Keystroke.char(0xF005)));
     try testing.expectEqual(@as(usize, 0), tc.selectedIndex());
+}
+
+test "TabControl.pageRect: the page is inset from the frame and the strip, symmetrically, and collapses without wrapping" {
+    var tc = TabControl.init(&.{});
+    tc.strip_h = 24;
+    tc.frame_pad = 3;
+    tc.page_pad = 4;
+    const r = tc.pageRect(.{ .x = 10, .y = 20, .w = 200, .h = 100 });
+    try testing.expectEqual(@as(u16, 17), r.x); // 10 + 3 + 4
+    try testing.expectEqual(@as(u16, 48), r.y); // 20 + 24 + 4
+    try testing.expectEqual(@as(u16, 186), r.w); // 200 - 2 * 7
+    try testing.expectEqual(@as(u16, 65), r.h); // 100 - (24 + 4) - 7
+    try testing.expectEqual(r.x - 10, (10 + 200) - (r.x + r.w)); // right gap equals the left gap
+    try testing.expectEqual(r.x - 10, (20 + 100) - (r.y + r.h)); // and the bottom's
+    const tiny = tc.pageRect(.{ .x = 0, .y = 0, .w = 5, .h = 5 });
+    try testing.expectEqual(@as(u16, 0), tiny.w);
+    try testing.expectEqual(@as(u16, 0), tiny.h);
+    tc.strip_h = 1;
+    tc.frame_pad = 0;
+    tc.page_pad = 0;
+    try testing.expectEqual(core.Rect{ .x = 2, .y = 2, .w = 30, .h = 9 }, tc.pageRect(.{ .x = 2, .y = 1, .w = 30, .h = 10 }));
 }

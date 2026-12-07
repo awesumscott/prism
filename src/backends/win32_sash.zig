@@ -58,7 +58,7 @@ pub fn keyFor(vk: usize) ?prism.Keystroke {
 /// self-rendered sash's grip (`SplitView.paintFn`), so the same `divider` reads the same in both pixel projections.
 /// `bevel_width` is the window's DPI-scaled stroke.
 pub fn sashPx(bevel_width: u16) u16 {
-    return @max(@as(u16, 4), bevel_width *| 2);
+    return prism.layout.sashGripPx(bevel_width);
 }
 
 /// Does the sash window need to move: has the model's strip left where the window was last put? The sync tick asks
