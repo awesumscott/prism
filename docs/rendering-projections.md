@@ -67,7 +67,7 @@ identical across OSes. Cost is threefold: (a) a font stack — two coexisting pa
 (the 8×16 `BitmapFont`, legible in beveled rows) and, opt-in per surface, a **proportional TTF path** — a
 runtime TrueType rasterizer + glyph-atlas seam (`render/ttf.zig` + `render/glyph_atlas.zig`,
 `atlasLayoutContext`/`drawTextAtlas`) fed by an embedded `prism.ttf` (`render/font.zig`) and threaded into
-the present path via the optional `PixelSurface.atlas` (null → bitmap; set → proportional, kerned, variable
+the present path through `FontMetrics.face` (`.bitmap` → fixed cell; `.atlas` → proportional, kerned, variable
 advance). Antialiased-blend niceties + shaping (eventually bidi) are the remaining convergence tail (see the
 font note below); (b) `Surface`/`Cell` is a
 character grid — there is no pixel target type, and the render vtable is `render(*const Control, *Surface)`
@@ -329,6 +329,11 @@ calls it. The browser host is that session behind a dozen wasm exports.**
    `frame(now)` runs the app's tick, checks the quit flag, runs the gate, paints and composites the
    overlay, and returns `idle`, `painted` or `quit`. It takes an allocator for its two buffers, so an
    allocator-free program hands it a fixed buffer.
+   The text face is a `FontMetrics` whose `face` is `.bitmap` or `.atlas`; `setMetrics` only names a pending face,
+   and `resize` commits it after its allocations (buffer and grid) have succeeded, so a resize that runs out of
+   memory leaves the face, the grid and the pointer as they were. A committed resize (or look switch) bumps
+   `LayoutContext.generation`, so cached measures re-measure against the new face. An atlas session keeps its
+   configured bitmap face for the cell grid (`cellSize`, the cell look, paint-less controls).
    A painted frame rewrites only its *damage* (item 2a), and `damage()` says which rect.
    The session carries both looks of the dual-mode arc: native paint arranged in pixels with the cell
    grid blank, or the cell render arranged in cells and flushed whole through the `CellAdapter`,
@@ -710,7 +715,7 @@ different rectangles and conflating them breaks the clip-nesting invariant above
 whose height is not a whole multiple of `line_height` covers a partial final cell row: that row must be
 consulted (its top rows are genuinely inside the region) but painted only as far as the region reaches.
 Painting the cell in full writes up to `cell − 1` pixels outside the node — over whatever the paint order
-put there, with no clip to stop it, because `glyphDraw` writes straight into the pixel buffer and is bounded
+put there, with no clip to stop it, because the glyph blit writes straight into the pixel buffer and is bounded
 by the SURFACE, not by the node. The same applies at the top/left edge, where `floor` can start a cell above
 the region; there the glyph belongs to a cell whose origin is outside the region, so only its in-region
 background may be painted, never the glyph. Metal-found on the 1000HA 2026-08-25 (01M0WYPJQ): progman's
@@ -741,7 +746,7 @@ is orthogonal. Per-surface, never global (multi-window mixed-mode must work — 
 measure-pivot is built (per-projection metrics threaded, not global); `render/pixel_surface.zig` +
 `CellAdapter` give the pixel target + the cell fallback; `Theme.bevel(elevation)` returns pixel lit/shadow
 edges. Text renders through the fixed bitmap font by default, with the proportional TTF/atlas path
-available opt-in per surface (embedded `prism.ttf` + `PixelSurface.atlas` → `drawTextAtlas` — see the font
+available opt-in per surface (embedded `prism.ttf` + an atlas-faced `FontMetrics` → `drawTextAtlas` — see the font
 note). The arc was *wiring + per-control paint bodies + a theme metrics extension*, not a new rendering
 stack.
 
@@ -844,9 +849,9 @@ The native projection carries **two font paths**, chosen per surface: a **fixed 
 replacement: the bitmap path is allocation-free and freestanding-trivial (it stays first-class for a bare
 console), while the proportional path is what reaches the true USER32/AppKit *look*. The seam that keeps
 them from forking control code: a control's paint body only ever calls the generic `PixelSurface.drawTextPixel`
-(via `PixelPainter.drawText`); that one function branches on the surface's optional `atlas` — `null` → the
-fixed-cell `FontMetrics.glyphDraw` bitmap path (byte-identical to before), set → the proportional
-`drawTextAtlas` (variable advance + baked kern + AA coverage). So proportional is a per-surface toggle, not a
+(via `PixelPainter.drawText`); that one function switches on `FontMetrics.face` — `.bitmap` → the
+fixed-cell blit (byte-identical to before), `.atlas` → the proportional `drawTextAtlas` (variable advance +
+baked kern + AA coverage). So proportional is a per-surface toggle, not a
 control rewrite, and multi-window mixed-mode stays possible (per-surface, never global — the purity rule).
 
 The measure side matches via `atlasLayoutContext(atlas, …)` (the atlas's advances + line-height), so a tree
@@ -854,7 +859,22 @@ arranged for a proportional surface and one drawn on it agree. The atlas is **co
 self-contained** — it retains no `TtfFont` — so kerning is baked at build time into a codepoint-pair table
 (`GlyphAtlas.kern_pairs`), not looked up live; a font with no `kern` table bakes zero pairs and the path
 collapses to pure proportional advance. The default asset is the embedded `prism.ttf` (`render/font.zig`),
-with `AtlasCache` memoizing one baked atlas per pixel size (LRU-bounded).
+with `AtlasCache` memoizing one baked atlas per pixel size (LRU-bounded; each atlas is its own allocation, so a
+returned pointer stays valid until that size is evicted).
+
+An atlas is placed on the **baseline**, not at the line-box top: `GlyphAtlas.ascent`/`descent`/`line_gap` come
+from the font's `hhea`, `line_height` is their sum, and a glyph's ink starts `ascent - bearing_y` rows below the
+line top (`bearing_y` is signed), so descenders and an underscore hang below the baseline row. A glyph's coverage
+is **blended** over the pixel under it (zero coverage writes nothing), and a run's background, when it has one,
+is cleared once over the run's advance extent before the first glyph; a transparent run
+(`drawTextPixel(..., bg = null)`, what Button's gradient label and Checkbox's hovered mark use) leaves the
+pixels around the ink alone. `fromTtf` skips a glyph the rasterizer refuses (`Truncated`/`Malformed`/`OutOfRange`:
+it draws as `.notdef`) rather than failing the atlas, and refuses with `error.SizeUnsupported` a glyph or sheet the
+`u16` entry/sheet fields cannot hold.
+
+**An atlas face has no cell glyphs.** `CellAdapter` accepts only a bitmap face, so an atlas surface keeps a second,
+bitmap face for the cell grid (`PixelSurface.cell_metrics`, the session's configured `metrics`): the cell look and
+every paint-less control rasterize through it while native text goes through the atlas.
 
 *Remaining tail:* the Enix-side adoption that *selects* the proportional backend per surface/theme
 (prismdemo/compositor) is separate tracker work; richer AA compositing, complex-script shaping, and bidi are

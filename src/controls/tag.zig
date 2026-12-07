@@ -166,7 +166,7 @@ pub const Tag = struct {
         painter.bevelFrame(r, lit_c, dark_c, m.bevel_width);
 
         const pad = @as(u32, m.bevel_width) + @as(u32, m.control_pad);
-        const cw = @as(u32, painter.ps.metrics.font.cell_w);
+        const cw = @as(u32, painter.ps.metrics.cellW());
 
         // 2) The `×` close affordance at the right (closable only), composed from two crossing diagonals.
         //    Reserve its cell first so the label doesn't overrun it.

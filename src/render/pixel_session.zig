@@ -40,10 +40,11 @@ pub const PixelSession = struct {
         /// has a lifetime. Null leaves `ptheme.palette` as given.
         palette: ?[8]u32 = null,
         policy: ps_mod.BackendPolicy = .{},
-        /// The face measure and paint share. Ignored when `atlas` is set.
+        /// The face measure and paint share. With `atlas` set it is the BITMAP face of the cell grid (the cell
+        /// look and any paint-less control draw through it; an atlas has no cell glyphs), not the text face.
         metrics: ps_mod.FontMetrics = ps_mod.font8x16_metrics,
-        /// Proportional text through a baked atlas (native look only; the cell grid still tiles by the
-        /// atlas's space advance). It must outlive the session.
+        /// Proportional text through a baked atlas: the native look's text face (measure and paint). The cell
+        /// grid keeps tiling and drawing with `metrics`' bitmap face. It must outlive the session.
         atlas: ?*const ps_mod.GlyphAtlas = null,
         /// Dots per inch the box model is scaled for; 0 = the reference 96.
         dpi: u16 = 0,
@@ -78,7 +79,12 @@ pub const PixelSession = struct {
     theme: core.Theme,
     ptheme: ps_mod.PixelTheme,
     palette: [8]u32 = @splat(0),
+    /// The text face: what measure and paint share. An atlas session's is the atlas; the cell grid then uses
+    /// `gridMetrics`.
     metrics: ps_mod.FontMetrics,
+    /// A face `setMetrics` named, committed by the next `resize` that succeeds (so a resize that fails leaves the
+    /// metrics and the grid both as they were).
+    pending_metrics: ?ps_mod.FontMetrics = null,
     atlas_ctx: ps_mod.AtlasContext = undefined,
     policy: ps_mod.BackendPolicy,
     look: ps_mod.Backend,
@@ -132,25 +138,30 @@ pub const PixelSession = struct {
     }
 
     /// Set the surface size (pixels) and the DPI the box model is scaled for (0 = reference). Allocates
-    /// the new buffer and grid before releasing the old, so an OOM leaves the session as it was. A resize
-    /// is a relayout: the pointer is released (hover, press and capture end with the synthetic edges the
-    /// pairing owes) and the next `frame` paints in full.
+    /// the new buffer and grid before touching anything, so an OOM leaves the session as it was: the
+    /// pointer is not released, a face `setMetrics` named stays pending, and the old grid and metrics stand.
+    /// Once the allocations hold, the pointer is released (a resize is a relayout: hover, press and capture
+    /// end with the synthetic edges the pairing owes), the pending face is committed, the layout context's
+    /// `generation` moves so cached sizes re-measure, and the next `frame` paints in full.
     pub fn resize(self: *PixelSession, w: u16, h: u16, dpi: u16) !void {
-        self.router.release(self.scene());
+        const face = self.pending_metrics orelse self.metrics;
         const npix = @as(usize, w) * @as(usize, h);
         const fresh = try self.alloc.alloc(u32, npix);
         errdefer self.alloc.free(fresh);
         @memset(fresh, 0);
-        // The grid tiles the surface at the present face's cell size; `CellAdapter.init` sizes it.
+        // The grid tiles the surface at the face's cell size; `CellAdapter.init` sizes it.
         var probe = ps_mod.PixelSurface{
             .pixels = fresh,
             .width = w,
             .height = h,
             .pitch = w,
             .theme = &self.ptheme,
-            .metrics = self.metrics,
+            .metrics = face,
+            .cell_metrics = gridOf(face, self.cfg.metrics),
         };
         const adapter = try ps_mod.CellAdapter.init(self.alloc, &probe);
+        // Nothing below can fail: commit.
+        self.router.release(self.scene());
         @memset(adapter.surface.cells, .{});
         if (self.buf.len > 0) self.alloc.free(self.buf);
         if (self.cells) |*c| c.deinit(self.alloc);
@@ -159,6 +170,8 @@ pub const PixelSession = struct {
         self.w = w;
         self.h = h;
         self.cfg.dpi = dpi;
+        self.metrics = face;
+        self.pending_metrics = null;
         self.applyLook();
     }
 
@@ -199,10 +212,27 @@ pub const PixelSession = struct {
     }
 
     /// Replace the face measure and paint share (a host that learns its device pixel ratio after `init`
-    /// picks the bitmap face's integer scale). Takes effect at the next `resize`, which re-derives the
-    /// layout context and the grid from it. Ignored when the session was built with an atlas.
+    /// picks the bitmap face's integer scale). Stored as pending: it takes effect when the next `resize`
+    /// succeeds, which re-derives the layout context and the grid from it. Ignored when the session was
+    /// built with an atlas.
     pub fn setMetrics(self: *PixelSession, metrics: ps_mod.FontMetrics) void {
-        if (self.cfg.atlas == null) self.metrics = metrics;
+        if (self.cfg.atlas == null) self.pending_metrics = metrics;
+    }
+
+    /// The bitmap face the cell grid tiles and draws with: the text face itself when it is a bitmap, else
+    /// the configured `metrics` (an atlas session keeps a bitmap face for the grid).
+    fn gridMetrics(self: *const PixelSession) ps_mod.FontMetrics {
+        return gridOf(self.metrics, self.cfg.metrics);
+    }
+
+    fn gridOf(m: ps_mod.FontMetrics, cfg_metrics: ps_mod.FontMetrics) ps_mod.FontMetrics {
+        return switch (m.face) {
+            .bitmap => m,
+            .atlas => switch (cfg_metrics.face) {
+                .bitmap => cfg_metrics,
+                .atlas => ps_mod.font8x16_metrics,
+            },
+        };
     }
 
     /// Switch the backend policy at runtime: a re-arrange in the new look, repainted whole.
@@ -460,8 +490,8 @@ pub const PixelSession = struct {
         r.y = self.toUnit(w.y, .y);
         if (self.look == .cell and w.unit == .pixel) {
             const c = self.cellSize();
-            r.dx = @intCast(@divTrunc(@as(i64, w.dx) * 120, c.w));
-            r.dy = @intCast(@divTrunc(@as(i64, w.dy) * 120, c.h));
+            r.dx = std.math.lossyCast(i32, @divTrunc(@as(i64, w.dx) * 120, c.w));
+            r.dy = std.math.lossyCast(i32, @divTrunc(@as(i64, w.dy) * 120, c.h));
             r.unit = .line;
         }
         return .{ .wheel = r };
@@ -470,7 +500,8 @@ pub const PixelSession = struct {
     /// The cell size the grid tiles the surface at, in pixels: what a host multiplies a cell rect by to
     /// get surface pixels in the cell look.
     pub fn cellSize(self: *const PixelSession) struct { w: u32, h: u32 } {
-        return .{ .w = @max(self.metrics.font.cell_w, 1), .h = @max(self.metrics.line_height, 1) };
+        const g = self.gridMetrics();
+        return .{ .w = g.cellW(), .h = @max(g.line_height, 1) };
     }
 
     /// Re-derive everything that depends on the look: the DPI-scaled box metrics, the layout context, the
@@ -482,17 +513,17 @@ pub const PixelSession = struct {
                 self.theme.pixel = pm.scaledFor(self.cfg.dpi);
         }
         self.look = self.policy.resolve(&self.theme);
+        const generation = self.gate.sched.ctx.generation;
         switch (self.look) {
             .cell => self.gate.sched.ctx = core.layout.cell,
             .native => {
-                self.gate.sched.ctx = if (self.cfg.atlas) |a| blk: {
-                    var c = ps_mod.atlasLayoutContext(a, &self.atlas_ctx);
-                    c.pixel = &self.theme.pixel.?;
-                    break :blk c;
-                } else ps_mod.layoutContextNative(self.metrics, &self.theme.pixel.?);
+                self.gate.sched.ctx = ps_mod.layoutContextNative(self.metrics, &self.theme.pixel.?);
                 core.setNativePaintAll(self.root);
             },
         }
+        // The metrics behind the context changed in place (a face, a DPI): a new generation re-measures
+        // every node instead of serving the memo.
+        self.gate.sched.ctx.generation = generation +% 1;
         self.force = true;
     }
 
@@ -522,7 +553,7 @@ pub const PixelSession = struct {
             .pitch = self.w,
             .theme = &self.ptheme,
             .metrics = self.metrics,
-            .atlas = self.cfg.atlas,
+            .cell_metrics = self.gridMetrics(),
             .backend_policy = self.policy,
             .host_focused = self.host_focused,
         };
@@ -721,7 +752,7 @@ test "PixelSession: in the cell look a click at a button's cell centre invokes i
     try testing.expectEqual(ps_mod.Backend.cell, sess.look);
     try sess.resize(160, 96, 0);
     _ = sess.frame(core.Instant.fromMicros(0));
-    const cw: u32 = sess.metrics.font.cell_w;
+    const cw: u32 = sess.metrics.cellW();
     const ch: u32 = sess.metrics.line_height;
     const r = b.control.rect; // cells
     try testing.expect(r.w > 0 and r.h > 0 and r.y > 0);
@@ -2009,4 +2040,137 @@ test "resizeScaled: the scale sets the dpi and the bitmap face's integer scale; 
     try testing.expectEqual(@as(u16, 192), sess.cfg.dpi);
     try sess.resizeScaled(32, 32, std.math.maxInt(u32), true);
     try testing.expectEqual(ps_mod.max_font_scale * h1, sess.metrics.line_height);
+}
+
+// ── 01M970B8K: the face union in a session ──────────────────────────────────────────────────────────
+
+const ga_mod = @import("glyph_atlas.zig");
+
+/// Pixels of `s` that differ from `other`.
+fn diffCount(a: []const u32, b: []const u32) usize {
+    var n: usize = 0;
+    for (a, b) |x, y| {
+        if (x != y) n += 1;
+    }
+    return n;
+}
+
+test "atlas session, cell look: the grid draws through the bitmap face, so a text change shows (not a stale frame)" {
+    // An atlas session's cell look used to draw nothing (the atlas face's glyph draw was a no-op), leaving
+    // whatever the buffer held. The grid keeps a BITMAP face for exactly this.
+    var tb = TextBlock.init("AAAA");
+    const sess = try PixelSession.init(testing.allocator, &tb.control, .{ .atlas = &ga_mod.test_atlas, .policy = .{ .override = .cell } });
+    defer sess.deinit();
+    try sess.resize(64, 32, 0);
+    _ = sess.frame(core.Instant.fromMicros(0));
+    try testing.expect(inked(sess, 0, 0, 64, 32)); // glyphs are drawn at all
+    const first = try testing.allocator.dupe(u32, sess.pixels());
+    defer testing.allocator.free(first);
+
+    tb.text = "BBBB";
+    tb.control.invalidate(.measure);
+    _ = sess.frame(core.Instant.fromMicros(1));
+    try testing.expect(diffCount(first, sess.pixels()) > 0); // the new text's glyph pixels replaced the old
+    // The cell size is the bitmap grid's (8x16), not the atlas's space advance.
+    try testing.expectEqual(@as(u32, 8), sess.cellSize().w);
+    try testing.expectEqual(@as(u32, 16), sess.cellSize().h);
+}
+
+test "resize: a failing allocation leaves the metrics, the grid and the pointer as they were, and the pending face stays pending" {
+    var tb = TextBlock.init("x");
+    const sess = try PixelSession.init(testing.allocator, &tb.control, .{});
+    defer sess.deinit();
+    try sess.resize(64, 32, 0);
+    const old_h = sess.metrics.line_height;
+    const old_cells = sess.cells.?;
+    const old_buf = sess.buf;
+    sess.setMetrics(ps_mod.scaledBitmapMetrics(ps_mod.font8x16_metrics, 2));
+    try testing.expectEqual(old_h, sess.metrics.line_height); // stored, not applied
+
+    // Fail every allocation `resize` could make, in turn: whichever fails, nothing moved.
+    var fail_at: usize = 0;
+    while (fail_at < 4) : (fail_at += 1) {
+        var failing = std.testing.FailingAllocator.init(testing.allocator, .{ .fail_index = fail_at });
+        const real = sess.alloc;
+        sess.alloc = failing.allocator();
+        const r = sess.resize(128, 64, 0);
+        sess.alloc = real;
+        if (r) |_| {
+            // The allocator had room for this many: stop sweeping; the resize succeeded, so the face committed.
+            try testing.expectEqual(old_h * 2, sess.metrics.line_height);
+            return;
+        } else |err| {
+            try testing.expectEqual(error.OutOfMemory, err);
+            try testing.expectEqual(old_h, sess.metrics.line_height);
+            try testing.expectEqual(@as(u16, 64), sess.w);
+            try testing.expectEqual(old_cells.w, sess.cells.?.w);
+            try testing.expectEqual(old_cells.h, sess.cells.?.h);
+            try testing.expectEqual(old_buf.ptr, sess.buf.ptr);
+            try testing.expect(sess.pending_metrics != null);
+        }
+    }
+    return error.TestUnexpectedResult; // the sweep must reach a success: a resize makes at most 3 allocations
+}
+
+test "resize: a pending face commits once, and the layout context's generation moves with it" {
+    var tb = TextBlock.init("x");
+    const sess = try PixelSession.init(testing.allocator, &tb.control, .{});
+    defer sess.deinit();
+    try sess.resize(64, 32, 0);
+    const g0 = sess.gate.sched.ctx.generation;
+    const h0 = sess.metrics.line_height;
+    sess.setMetrics(ps_mod.scaledBitmapMetrics(ps_mod.font8x16_metrics, 2));
+    try testing.expectEqual(g0, sess.gate.sched.ctx.generation); // not yet
+    try sess.resize(64, 32, 0);
+    try testing.expectEqual(h0 * 2, sess.metrics.line_height);
+    try testing.expect(sess.pending_metrics == null);
+    try testing.expect(sess.gate.sched.ctx.generation != g0); // cached sizes re-measure
+    try testing.expectEqual(h0 * 2, sess.gate.sched.ctx.line_height); // the context carries the new face
+}
+
+test "resizeScaled: a failing resize leaves the old face on the old grid (the face is not committed first)" {
+    var tb = TextBlock.init("x");
+    const sess = try PixelSession.init(testing.allocator, &tb.control, .{});
+    defer sess.deinit();
+    try sess.resize(64, 32, 0);
+    const h1 = sess.metrics.line_height;
+    var failing = std.testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+    const real = sess.alloc;
+    sess.alloc = failing.allocator();
+    try testing.expectError(error.OutOfMemory, sess.resizeScaled(64, 32, 2000, true));
+    sess.alloc = real;
+    try testing.expectEqual(h1, sess.metrics.line_height);
+    try testing.expectEqual(h1, sess.cellSize().h);
+}
+
+test "pointer wheel: a pixel delta whose line conversion overflows i32 saturates instead of trapping" {
+    var tb = TextBlock.init("x");
+    const sess = try PixelSession.init(testing.allocator, &tb.control, .{ .policy = .{ .override = .cell } });
+    defer sess.deinit();
+    try sess.resize(64, 32, 0);
+    _ = sess.pointer(.{ .wheel = .{ .x = 1, .y = 1, .dx = std.math.maxInt(i32), .dy = std.math.minInt(i32), .unit = .pixel } });
+}
+
+test "CellAdapter: an atlas face with a zero space advance still tiles the grid (no divide by zero)" {
+    const e = [_]ga_mod.GlyphEntry{};
+    const zero_space = ga_mod.GlyphAtlas.init(&e, &.{}, .{
+        .sheet = &.{0},
+        .sheet_w = 1,
+        .sheet_h = 1,
+        .fallback = ga_mod.test_atlas.fallback,
+        .ascent = 4,
+        .space_advance = 0,
+    });
+    var tb = TextBlock.init("x");
+    const sess = try PixelSession.init(testing.allocator, &tb.control, .{ .atlas = &zero_space });
+    defer sess.deinit();
+    try sess.resize(64, 32, 0);
+    try testing.expect(sess.cellSize().w >= 1);
+    // And a hand-built bitmap face with an empty source box clamps instead of dividing by zero.
+    var s = try ps_mod.PixelSurface.init(testing.allocator, 16, 16);
+    defer s.deinit(testing.allocator);
+    s.metrics = .{ .textWidthFn = ps_mod.font8x8_metrics.textWidthFn, .line_height = 0, .face = .{ .bitmap = .{ .src_w = 0, .src_h = 0, .glyph = ps_mod.font8x8.glyph } } };
+    var ad = try ps_mod.CellAdapter.init(testing.allocator, &s);
+    defer ad.deinit(testing.allocator);
+    ad.flush();
 }

@@ -935,7 +935,7 @@ pub const TableView = struct {
         // only when the table was never measured in the pixel look.
         const measured = self.nat_row_h > 0;
         const lh = @as(u32, painter.ps.metrics.line_height);
-        const cw: u32 = if (measured) self.nat_cw else @as(u32, painter.ps.metrics.font.cell_w);
+        const cw: u32 = if (measured) self.nat_cw else @as(u32, painter.ps.metrics.cellW());
         const pad: u32 = if (measured) self.nat_pad else @as(u32, m.bevel_width) + @as(u32, m.control_pad);
         // Bevel-INCLUSIVE row height: a beveled cell button (or a highlight band) needs more than the bare
         // glyph line, or it's a sliver and adjacent rows overlap (the metal bug). Matches the native measure

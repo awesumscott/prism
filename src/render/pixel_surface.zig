@@ -7,10 +7,10 @@
 //! Format: linear 32-bit `0x00RRGGBB`, pitch pixels per row (stride ≥ width). Same format as
 //! `Framebuffer` in `framebuffer.zig` so the two can share palettes and DIB contracts.
 //!
-//! **Font-metrics hook.** `FontMetrics` is the seam for a TTF/atlas rasterizer. The default
-//! (`font8x8_metrics`) wraps the existing `BitmapFont` for measurement + glyph draw. A TTF-atlas
-//! backend replaces `FontMetrics.textWidth`/`glyphDraw` here without touching control code. Use
-//! `glyph_atlas.atlasMetrics(ctx)` to build a `FontMetrics` from a `GlyphAtlas`.
+//! **Font-metrics hook.** `FontMetrics` is the seam for a TTF/atlas rasterizer: its `face` is a union,
+//! `.bitmap` (a fixed-cell `BitmapFont`, the default `font8x8_metrics`) or `.atlas` (a baked `GlyphAtlas`,
+//! proportional and kerned). `drawTextPixel` switches on the tag, so no control code changes. Use
+//! `glyph_atlas.atlasMetrics(ctx)` to build an atlas-faced `FontMetrics`.
 //!
 //! **Atlas integration.** `atlasLayoutContext(atlas, ctx)` builds a `core.LayoutContext` whose
 //! `textWidth` uses the atlas's proportional advances and `line_height` comes from the atlas —
@@ -26,7 +26,8 @@
 //! **Render adapter.** The existing control `render` vtable takes a `*Surface` (the cell
 //! surface). To drive controls into a `PixelSurface`, use `CellAdapter`: it wraps a cell
 //! `Surface` that controls write into normally, then `flush()` rasterizes each cell into the
-//! pixel buffer via the `FontMetrics.glyphDraw` hook. This keeps all control render bodies
+//! pixel buffer through the bitmap face (`PixelSurface.cellMetrics`; an atlas face has no cell glyphs, so
+//! an atlas surface keeps a bitmap face for its grid). This keeps all control render bodies
 //! untouched (surface.zig's promise: "the same controls render into a pixel Surface instead").
 //!
 //! A richer per-control native-draw path (proportional text, stroked frames) is the deep
@@ -273,13 +274,21 @@ comptime {
 
 // ── FontMetrics ─────────────────────────────────────────────────────────────────────────────────
 
-/// The font-metrics seam. Today the default wraps `BitmapFont` (fixed 8×8 cells). A TTF atlas
-/// replaces `textWidth`, `line_height`, and `glyphDraw` here without touching control code.
-/// (Follow-on: `TODO.md` "Fonts / atlas".)
+/// What a `FontMetrics` draws glyphs with.
+pub const Face = union(enum) {
+    /// A fixed-cell bitmap font: every codepoint advances `cellW()` pixels. The only face the cell grid
+    /// (`CellAdapter`) can draw.
+    bitmap: BitmapFont,
+    /// A baked proportional atlas (`drawTextPixelAtlas`). It must outlive the metrics.
+    atlas: *const GlyphAtlas,
+};
+
+/// The font-metrics seam: how wide text is, how tall a line is, and which face draws it. A `.bitmap` face is
+/// built by `bitmapMetrics`; an `.atlas` face by `glyph_atlas.atlasMetrics`.
 pub const FontMetrics = struct {
-    /// Width of `str` in pixels (for the pixel `LayoutContext`). The default sums glyph advances
-    /// at the bitmap font's fixed cell width; a TTF atlas does shaped advance widths.
-    /// The first argument is the opaque `text_ctx` from `LayoutContext` (null for stateless impls).
+    /// Width of `str` in pixels (for the pixel `LayoutContext`). A bitmap face sums its fixed cell width; an
+    /// atlas face does kerned per-glyph advances. The first argument is the opaque `text_ctx`
+    /// (null for stateless impls).
     textWidthFn: *const fn (ctx: ?*const anyopaque, str: []const u8) u16,
     /// The opaque context `textWidthFn` receives (null for stateless impls; the atlas face carries its
     /// `AtlasContext` here). Always measure through `textWidth`, which supplies it, so no call site can
@@ -287,29 +296,31 @@ pub const FontMetrics = struct {
     text_ctx: ?*const anyopaque = null,
     /// Height of one text line in pixels.
     line_height: u16,
-    /// Draw one Unicode codepoint's glyph at pixel `(dx, dy)` into `pixels` (stride `pitch`).
-    /// Clips to `clip_w × clip_h` pixels from the draw origin (the control's cell boundary).
-    /// The default blits from the `BitmapFont` glyph table.
-    glyphDraw: *const fn (
-        pixels: []u32,
-        pitch: u32,
-        dx: u32,
-        dy: u32,
-        clip_w: u32,
-        clip_h: u32,
-        cp: u21,
-        fg: Rgba,
-        bg: Rgba,
-        font: BitmapFont,
-    ) void,
-    /// The backing `BitmapFont` (used by the default `glyphDraw`; a TTF metrics impl ignores it).
-    font: BitmapFont,
+    /// What draws the glyphs.
+    face: Face,
 
     /// Width of `str` in pixels, measured with this face's own context. The only way to measure through a
     /// `FontMetrics`: the raw `textWidthFn` takes an opaque context an atlas face dereferences, so a caller
     /// cannot supply the wrong one.
     pub fn textWidth(self: FontMetrics, str: []const u8) u16 {
         return self.textWidthFn(self.text_ctx, str);
+    }
+
+    /// The bitmap font, or null for an atlas face.
+    pub fn bitmapFont(self: FontMetrics) ?BitmapFont {
+        return switch (self.face) {
+            .bitmap => |f| f,
+            .atlas => null,
+        };
+    }
+
+    /// The width of one text cell in pixels, at least 1: a bitmap face's cell width, an atlas face's space
+    /// advance (the unit a control uses for a column-like gap). Never 0, so it is safe to divide by.
+    pub fn cellW(self: FontMetrics) u16 {
+        return switch (self.face) {
+            .bitmap => |f| @max(1, f.cellW()),
+            .atlas => |a| @max(1, a.space_advance),
+        };
     }
 };
 
@@ -331,9 +342,10 @@ fn fixedTextWidth(comptime cell_w: u16) *const fn (?*const anyopaque, []const u8
     }.f;
 }
 
-const bitmapTextWidth = fixedTextWidth(font8x8.cell_w);
-
-fn bitmapGlyphDraw(
+/// Draw one codepoint of a bitmap face at pixel `(dx, dy)` into `pixels` (stride `pitch`), clipped to
+/// `clip_w × clip_h` from the draw origin (the cell boundary). `bg` null paints only the lit pixels and
+/// leaves the rest as they are.
+pub fn bitmapGlyphDraw(
     pixels: []u32,
     pitch: u32,
     dx: u32,
@@ -342,36 +354,36 @@ fn bitmapGlyphDraw(
     clip_h: u32,
     cp: u21,
     fg: Rgba,
-    bg: Rgba,
+    bg: ?Rgba,
     font: BitmapFont,
 ) void {
     // The blit inner loop itself lives on `framebuffer.zig` (shared with `present`'s cell→framebuffer
     // path — reuse-sweep 2026-08-11, Enix's prism-core-render.md finding 1); `clip_w`/`clip_h` here are
     // already the caller's own clip rect (not derived from a fixed surface bound the way `present`'s
     // `fb.width -| base_x` is), so they pass straight through as `max_w`/`max_h`.
-    fb.blitBitmapGlyph(pixels, pitch, dx, dy, clip_w, clip_h, font.glyph(cp), font.cell_w, font.cell_h, fg, bg, font.scale);
+    fb.blitBitmapGlyph(pixels, pitch, dx, dy, clip_w, clip_h, font.glyph(cp), font.cellW(), font.cellH(), fg, bg, font.scale);
+}
+
+/// The `FontMetrics` of a bitmap font: the line height and the fixed advance both follow the font's cell, so
+/// they cannot drift from it. `f` is comptime because `textWidth` monomorphizes on the cell width.
+pub fn bitmapMetrics(comptime f: BitmapFont) FontMetrics {
+    comptime if (!f.valid()) @compileError("bitmapMetrics: the font's source box must be 1..8 wide, 1..16 tall, scale >= 1");
+    return .{
+        .textWidthFn = fixedTextWidth(f.cellW()),
+        .line_height = f.cellH(),
+        .face = .{ .bitmap = f },
+    };
 }
 
 /// Default font metrics wrapping `font8x8` (the 8×8 bitmap font from `framebuffer.zig`).
 /// Cell width = 8 px; line height = 8 px. Identical to the cell→framebuffer present path's
 /// glyph rendering — same visual result, different entry point.
-pub const font8x8_metrics = FontMetrics{
-    .textWidthFn = bitmapTextWidth,
-    .line_height = 8, // font8x8.cell_h = 8
-    .glyphDraw = bitmapGlyphDraw,
-    .font = font8x8,
-};
+pub const font8x8_metrics = bitmapMetrics(font8x8);
 
 /// Font metrics wrapping `font8x16` (the larger 8×16 bitmap font from `framebuffer.zig`) — the
 /// legibility upgrade: same 8-px advance, DOUBLE the line height (16 px). A selectable drop-in for
-/// `font8x8_metrics` at any `PixelSurface`/`LayoutContext` seam; `glyphDraw` is the same
-/// `bitmapGlyphDraw` (it reads `cell_w`/`cell_h` from the passed font, so it rasterizes all 16 rows).
-pub const font8x16_metrics = FontMetrics{
-    .textWidthFn = fixedTextWidth(font8x16.cell_w),
-    .line_height = 16, // font8x16.cell_h = 16
-    .glyphDraw = bitmapGlyphDraw,
-    .font = font8x16,
-};
+/// `font8x8_metrics` at any `PixelSurface`/`LayoutContext` seam.
+pub const font8x16_metrics = bitmapMetrics(font8x16);
 
 /// The largest integer replication `scaledBitmapMetrics` will instantiate. Each factor monomorphizes
 /// its own `textWidth` (below), so the set is closed at comptime; 4x of the 8x16 face is a 32x64 cell,
@@ -386,31 +398,22 @@ pub const max_font_scale: u8 = 4;
 ///
 /// `k <= 1` returns `base` untouched; above `max_font_scale` it clamps. `base` is COMPTIME because
 /// `textWidth` must report the SCALED advance and `fixedTextWidth` monomorphizes on the cell width —
-/// so the scaled instantiation is selected from a comptime table keyed by `base.font.cell_w * k`
-/// rather than smuggling a runtime width through `LayoutContext.text_ctx`.
+/// so the scaled instantiation is selected from a comptime table rather than smuggling a runtime width
+/// through `LayoutContext.text_ctx`. The scale COMPOSES with the base's own (`BitmapFont.scaled`).
 ///
-/// Only meaningful for a FIXED-CELL bitmap metrics value (`font8x8_metrics` / `font8x16_metrics`); an
-/// atlas metrics value (`glyph_atlas.atlasMetrics`) has per-glyph advances and is rejected at compile
-/// time by the assert below rather than silently measured as if it were fixed-cell.
+/// `base` must carry a bitmap face (`font8x8_metrics` / `font8x16_metrics`); an atlas face has per-glyph
+/// advances and is a compile error here rather than silently measured as if it were fixed-cell.
 pub fn scaledBitmapMetrics(comptime base: FontMetrics, k: u8) FontMetrics {
-    comptime {
-        if (base.font.cell_w == 0 or base.font.cell_h == 0) @compileError(
-            "scaledBitmapMetrics: base is not a fixed-cell bitmap FontMetrics (zero cell size — an atlas sentinel?)",
-        );
-        if (base.line_height != base.font.cell_h) @compileError(
-            "scaledBitmapMetrics: base.line_height must be the font's cell height for the scaled line height to follow",
-        );
-    }
+    const base_font = comptime switch (base.face) {
+        .bitmap => |f| f,
+        .atlas => @compileError("scaledBitmapMetrics: base is not a bitmap FontMetrics (an atlas face has no fixed cell)"),
+    };
     if (k <= 1) return base;
     const kk = @min(k, max_font_scale);
     var out = base;
     inline for (2..max_font_scale + 1) |n_usize| {
         const n: u8 = @intCast(n_usize);
-        if (kk == n) {
-            out.font = base.font.scaled(n);
-            out.line_height = @as(u16, base.line_height) * @as(u16, n);
-            out.textWidthFn = fixedTextWidth(@as(u16, base.font.cell_w) * @as(u16, n));
-        }
+        if (kk == n) out = bitmapMetrics(base_font.scaled(n));
     }
     return out;
 }
@@ -523,17 +526,16 @@ pub const PixelSurface = struct {
     pitch: u32,
     /// The pixel theme governing this surface.
     theme: *const PixelTheme = &default_pixel_theme,
-    /// The font metrics in use for `drawTextPixel` and the `CellAdapter`.
+    /// The face `drawTextPixel` draws text with and every control measures through. A `.bitmap` face is the
+    /// fixed-cell monospace path (cell/terminal and the bitmap pixel path stay first-class); an `.atlas` face
+    /// makes `drawTextPixel` render variable-advance, kerned, antialiased text (the native-widget proportional
+    /// path, rendering-projections.md §2 "the TTF convergence"). The tree must be arranged on a layout context
+    /// built from the SAME metrics so measure and draw agree on advances.
     metrics: FontMetrics = font8x8_metrics,
-    /// Optional proportional glyph atlas. When set, `drawTextPixel` renders variable-advance, kerned,
-    /// antialiased text via `drawTextAtlas` (the native-widget proportional path, rendering-projections.md
-    /// §2 "the TTF convergence") INSTEAD of the fixed-cell `metrics.glyphDraw` bitmap path. NULL (the
-    /// default) keeps the monospace bitmap present path byte-identical — cell/terminal and the bitmap
-    /// pixel path stay first-class; proportional is opt-in per surface. The caller MUST have arranged the
-    /// tree on the matching `atlasLayoutContext(atlas, …)` so measure and draw agree on advances. The
-    /// `CellAdapter` cell→pixel transcription path is unaffected (it drives `metrics.glyphDraw` directly,
-    /// never `drawTextPixel`), so a cell-fallback subtree still rasterizes through the bitmap font.
-    atlas: ?*const GlyphAtlas = null,
+    /// The bitmap face the cell grid is tiled and drawn with when `metrics` is an atlas (an atlas has no cell
+    /// glyphs): a paint-less control, or a cell-look surface, still rasterizes through `CellAdapter`. Ignored
+    /// when `metrics` is itself a bitmap face. Must carry a bitmap face.
+    cell_metrics: FontMetrics = font8x8_metrics,
     /// The per-surface render-backend policy (arc S7): theme-default + a program-override (`override`).
     /// `.{}` (the default) follows the theme default — native on a pixel theme, cell otherwise. A program
     /// sets `.backend_policy = .{ .override = .cell }` (or `.native`) to force a backend; `paintSurface`
@@ -550,7 +552,7 @@ pub const PixelSurface = struct {
     /// the sub-cell remainder is applied by the ScrollViewer's blit read-offset. Default 0 = no translation
     /// (byte-identical to every existing surface — the translate is a wrapping-subtract of 0 and the fold
     /// range spans the whole buffer). A fixed-cell glyph whose TOP straddles the band edge (`y < origin_y`)
-    /// is skipped whole (the bitmap `glyphDraw` can't start mid-glyph); the ScrollViewer's cell-aligned
+    /// is skipped whole (the bitmap glyph blit can't start mid-glyph); the ScrollViewer's cell-aligned
     /// origin makes this a no-op for line-based content — fills/shapes/blits fold per-pixel regardless.
     origin_y: u32 = 0,
     /// Set by a clipped paint (`paintSurfaceClipped`) that met a draw it cannot cut to the clip: text from
@@ -572,6 +574,21 @@ pub const PixelSurface = struct {
 
     pub fn deinit(self: *PixelSurface, alloc: std.mem.Allocator) void {
         alloc.free(self.pixels);
+    }
+
+    /// The metrics of the bitmap face the cell grid uses: `metrics` itself for a bitmap surface, `cell_metrics`
+    /// for an atlas surface.
+    pub fn cellMetrics(self: *const PixelSurface) FontMetrics {
+        return switch (self.metrics.face) {
+            .bitmap => self.metrics,
+            .atlas => self.cell_metrics,
+        };
+    }
+
+    /// The bitmap font the `CellAdapter` tiles with (`cellMetrics`'s face). A `cell_metrics` that wrongly
+    /// carries an atlas face falls back to `font8x8` rather than drawing nothing.
+    pub fn cellFont(self: *const PixelSurface) BitmapFont {
+        return self.cellMetrics().bitmapFont() orelse font8x8;
     }
 
     /// Write one pixel at `(x, y)`. No-op if out of bounds (the universal clip floor). Respects
@@ -658,12 +675,14 @@ pub const PixelSurface = struct {
     }
 
     /// Draw a UTF-8 string at pixel position `(x, y)`, right-clipped at `clip_x1`, bottom-clipped
-    /// at `clip_y1`. When `self.atlas` is set this delegates to the proportional `drawTextAtlas`
-    /// (variable-advance, kerned, antialiased); otherwise it uses the fixed-cell `self.metrics`
-    /// (the `FontMetrics` seam) where each codepoint occupies `metrics.font.cell_w` pixels. Clips
-    /// mid-glyph at the clip boundary. This is the single seam every control paint body reaches text
-    /// through (`PixelPainter.drawText` → here), so installing an atlas flips the whole surface to
-    /// proportional text without touching any control code.
+    /// at `clip_y1`, through `self.metrics.face`: a `.bitmap` face puts each codepoint in a `cellW()`-wide
+    /// block; an `.atlas` face delegates to the proportional `drawTextAtlas` (variable-advance, kerned,
+    /// antialiased). Clips mid-glyph at the clip boundary. This is the single seam every control paint body
+    /// reaches text through (`PixelPainter.drawText` → here), so the face flips the whole surface between
+    /// monospace and proportional text without touching any control code.
+    ///
+    /// `bg` non-null fills the glyph blocks (or the run's advance extent, for an atlas) with that colour; null
+    /// draws only the ink over whatever is there (text over a gradient or a hover face).
     pub fn drawTextPixel(
         self: *PixelSurface,
         x: u32,
@@ -672,21 +691,21 @@ pub const PixelSurface = struct {
         clip_y1: u32,
         str: []const u8,
         fg: Rgba,
-        bg: Rgba,
+        bg: ?Rgba,
     ) void {
-        if (self.atlas) |atl| {
-            self.drawTextAtlas(atl, x, y, clip_x1, clip_y1, str, fg, bg);
-            return;
-        }
+        const font = switch (self.metrics.face) {
+            .atlas => |atl| return self.drawTextAtlas(atl, x, y, clip_x1, clip_y1, str, fg, bg),
+            .bitmap => |f| f,
+        };
         // origin_y fold: a glyph whose TOP straddles the band edge (y < origin_y) can't be started
-        // mid-row by the fixed-cell glyphDraw, so it is skipped whole (see the field doc); the caller's
+        // mid-row by the fixed-cell glyph blit, so it is skipped whole (see the field doc); the caller's
         // cell-aligned origin makes this a no-op for line-based content. Bottom straddle is clipped via
         // avail_h. `ty` is the buffer row the line's top folds to.
         if (y < self.origin_y) return;
         const ty = y - self.origin_y;
         if (ty >= self.height) return;
-        const cw = @as(u32, self.metrics.font.cell_w);
-        const ch = @as(u32, self.metrics.line_height);
+        const cw = @as(u32, font.cellW());
+        const ch = @as(u32, font.cellH());
         // clip_y1 is an ABSOLUTE bottom edge; `clip_y1 - y` is a height delta (origin-invariant), capped
         // by the remaining band rows below `ty`.
         const avail_h = if (clip_y1 > y)
@@ -702,18 +721,7 @@ pub const PixelSurface = struct {
             const end = @min(i + seq_len, str.len);
             const cp = fb.decodeSeq(str[i..end]) orelse '?';
             const avail_w = @min(clip_x1 - cx, self.width - cx);
-            self.metrics.glyphDraw(
-                self.pixels,
-                self.pitch,
-                cx,
-                ty,
-                avail_w,
-                @min(ch, avail_h),
-                cp,
-                fg,
-                bg,
-                self.metrics.font,
-            );
+            bitmapGlyphDraw(self.pixels, self.pitch, cx, ty, avail_w, @min(ch, avail_h), cp, fg, bg, font);
             cx +|= cw;
             i += seq_len;
         }
@@ -728,10 +736,17 @@ pub const PixelSurface = struct {
     /// edges clip as in `drawTextPixel`: `clip`'s far edges. A proportional atlas cannot be cut this way:
     /// the run is skipped and `clip_unsafe` is set. Needs `origin_y == 0` and a block within
     /// `lead_scratch_px`, else the same.
-    pub fn drawTextPixelLead(self: *PixelSurface, x: u32, y: u32, clip: PixelRect, str: []const u8, fg: Rgba, bg: Rgba) void {
-        const cw = @as(u32, self.metrics.font.cell_w);
-        const ch = @as(u32, self.metrics.line_height);
-        if (self.atlas != null or self.origin_y != 0 or cw * ch > lead_scratch_px) {
+    pub fn drawTextPixelLead(self: *PixelSurface, x: u32, y: u32, clip: PixelRect, str: []const u8, fg: Rgba, bg: ?Rgba) void {
+        const font = switch (self.metrics.face) {
+            .bitmap => |f| f,
+            .atlas => {
+                self.clip_unsafe = true;
+                return;
+            },
+        };
+        const cw = @as(u32, font.cellW());
+        const ch = @as(u32, font.cellH());
+        if (self.origin_y != 0 or cw * ch > lead_scratch_px) {
             self.clip_unsafe = true;
             return;
         }
@@ -756,7 +771,20 @@ pub const PixelSurface = struct {
             const vx1 = cx + bw;
             const vy1 = y + bh;
             if (vx0 >= vx1 or vy0 >= vy1) continue;
-            self.metrics.glyphDraw(&scratch, bw, 0, 0, bw, bh, cp, fg, bg, self.metrics.font);
+            // The block is composed in the scratch, then the visible part copied out. A transparent run
+            // (`bg` null) starts from what the surface already holds there, so the copy leaves the pixels
+            // the glyph does not light as they were; an opaque one starts from `bg`. Either way every
+            // scratch pixel the copy reads has been written first.
+            if (bg) |b| {
+                @memset(scratch[0 .. bw * bh], b);
+            } else {
+                var py = vy0;
+                while (py < vy1) : (py += 1) {
+                    const dst = scratch[(py - y) * bw + (vx0 - cx) ..][0 .. vx1 - vx0];
+                    @memcpy(dst, self.pixels[py * self.pitch + vx0 ..][0..dst.len]);
+                }
+            }
+            bitmapGlyphDraw(&scratch, bw, 0, 0, bw, bh, cp, fg, bg, font);
             var py = vy0;
             while (py < vy1) : (py += 1) {
                 const src = scratch[(py - y) * bw + (vx0 - cx) ..][0 .. vx1 - vx0];
@@ -780,16 +808,19 @@ pub const PixelSurface = struct {
         clip_y1: u32,
         str: []const u8,
         fg: Rgba,
-        bg: Rgba,
+        bg: ?Rgba,
     ) void {
         // origin_y fold (see `drawTextPixel`): skip a line whose top straddles the band edge; fold `y`
-        // and the absolute bottom clip `clip_y1` into buffer rows. `drawGlyph` carries its own
-        // `< pixels.len` guards, so the folded-and-clamped `cy1` fully bounds the write.
+        // and the absolute bottom clip `clip_y1` into buffer rows. A clip that ends at or above the line's
+        // top draws nothing (a wrapping subtract would turn it into a huge bottom edge).
+        // `drawGlyph` carries its own `< pixels.len` guards, so the folded-and-clamped `cy1` fully bounds
+        // the write.
         if (y < self.origin_y) return;
         const ty = y - self.origin_y;
         if (ty >= self.height) return;
+        if (clip_y1 <= y) return;
         const cx1 = @min(clip_x1, self.width);
-        const cy1 = @min(clip_y1 -% self.origin_y, self.height);
+        const cy1 = @min(clip_y1 - self.origin_y, self.height);
         ga.drawTextPixelAtlas(self.pixels, self.pitch, atlas, x, ty, cx1, cy1, str, fg, bg);
     }
 };
@@ -882,8 +913,10 @@ pub const PixelPainter = struct {
         }
     }
 
-    /// Draw a UTF-8 string at `(x, y)`, right/bottom-clipped to the painter's clip rect (and surface).
-    pub fn drawText(self: *PixelPainter, x: u32, y: u32, str: []const u8, fg: Rgba, bg: Rgba) void {
+    /// Draw a UTF-8 string at `(x, y)`, right/bottom-clipped to the painter's clip rect (and surface). `bg`
+    /// null is the transparent path: only the ink is drawn, over whatever the surface holds (a gradient face,
+    /// a hover fill); non-null paints each glyph block (an atlas run's advance extent) in `bg` first.
+    pub fn drawText(self: *PixelPainter, x: u32, y: u32, str: []const u8, fg: Rgba, bg: ?Rgba) void {
         const clip_x1 = self.clip.x +| self.clip.w;
         const clip_y1 = self.clip.y +| self.clip.h;
         if (x < self.text_clip.x or y < self.text_clip.y) return;
@@ -1285,7 +1318,7 @@ pub const PixelPainter = struct {
         y: u32,
         str: []const u8,
         fg: Rgba,
-        bg: Rgba,
+        bg: ?Rgba,
     ) void {
         if (x < self.text_clip.x or y < self.text_clip.y) return;
         if (x < self.clip.x or y < self.clip.y) {
@@ -1680,7 +1713,8 @@ pub fn paintSurfaceClipped(
 /// `flush()` to rasterize each cell into the pixel buffer.
 ///
 /// Coordinates: cell `(cx, cy)` maps to pixel `(cx * cell_w, cy * cell_h)` where `cell_w` and
-/// `cell_h` come from `ps.metrics.font`. The cell `Surface` is sized to tile the pixel surface
+/// `cell_h` come from the surface's bitmap face (`PixelSurface.cellFont`: `metrics` when it is a bitmap, else
+/// `cell_metrics`; an atlas face has no cell glyphs). The cell `Surface` is sized to tile the pixel surface
 /// (ceiling division so a partial last row/col still has a cell slot).
 ///
 /// This is the zero-change-to-controls approach: no new render vtable, no second render body
@@ -1706,8 +1740,10 @@ pub const CellAdapter = struct {
     /// cell-stride offsets would alias). Use `drawTextPixel`/`fillRect`/`blit` directly if you
     /// need pixel-coordinate drawing today.
     pub fn init(alloc: std.mem.Allocator, ps: *PixelSurface) !CellAdapter {
-        const cw = @as(u32, ps.metrics.font.cell_w);
-        const ch = @as(u32, ps.metrics.line_height);
+        const font = ps.cellFont();
+        // A zero-size cell cannot tile (a division by it); clamp so the grid stays well formed.
+        const cw = @max(@as(u32, font.cellW()), 1);
+        const ch = @max(@as(u32, font.cellH()), 1);
         // Ceiling division: a partial last cell still needs a cell slot.
         const cols: u16 = @intCast(@min(@divCeil(ps.width, cw), std.math.maxInt(u16)));
         const rows: u16 = @intCast(@min(@divCeil(ps.height, ch), std.math.maxInt(u16)));
@@ -1722,8 +1758,8 @@ pub const CellAdapter = struct {
     /// Flush the cell buffer to the pixel surface. Call AFTER `control.render(&adapter.surface)`.
     ///
     /// Cell `(cx, cy)` maps to pixel origin `(cx * cell_w, cy * cell_h)` where `cell_w` and
-    /// `cell_h` come from `ps.metrics.font`. `glyphDraw` rasterizes the glyph into a
-    /// `cell_w × cell_h` pixel block from that origin, painting both lit and background pixels.
+    /// `cell_h` come from the bitmap face (`PixelSurface.cellFont`). The glyph blit rasterizes the glyph into
+    /// a `cell_w × cell_h` pixel block from that origin, painting both lit and background pixels.
     pub fn flush(self: *CellAdapter) void {
         // The whole-surface flush is `flushRegion` over the surface's full pixel extent. Keeping it a
         // thin wrapper means the recursive mixed-subtree dispatch (`paintNode`) and the flat fallback
@@ -1740,14 +1776,15 @@ pub const CellAdapter = struct {
     ///
     /// Cell granularity: a cell whose `cell_w × cell_h` block overlaps `region` at all is emitted whole
     /// (the adapter is a cell grid — it cannot paint a partial glyph). `region` is therefore snapped
-    /// OUTWARD to cell boundaries. `glyphDraw` clips each block to the surface, never `region`, so a
+    /// OUTWARD to cell boundaries. The glyph blit clips each block to the surface, never `region`, so a
     /// glyph at the edge still draws fully — acceptable because arrange places a control's cells inside
     /// its own rect, and abutting siblings tile the same grid (no overlap to corrupt).
     pub fn flushRegion(self: *CellAdapter, region: PixelRect) void {
         const ps = self.ps;
-        const cw = @as(u32, ps.metrics.font.cell_w);
-        const ch_px = @as(u32, ps.metrics.line_height);
-        if (region.w == 0 or region.h == 0 or cw == 0 or ch_px == 0) return;
+        const font = ps.cellFont();
+        const cw = @max(@as(u32, font.cellW()), 1);
+        const ch_px = @max(@as(u32, font.cellH()), 1);
+        if (region.w == 0 or region.h == 0) return;
         // Snap the pixel region to the covering cell range (outward): first cell = floor(start/size),
         // last cell = ceil(end/size). Half-open in cells.
         const rx1 = region.x +| region.w;
@@ -1801,7 +1838,7 @@ pub const CellAdapter = struct {
                 const clip_h = cell_y1 -| py;
                 if (cell.cont) {
                     // Wide-glyph continuation cell: the glyph was drawn by the primary (left) cell's
-                    // glyphDraw call (which draws exactly cell_w pixels wide). Paint background here so
+                    // glyph blit (which draws exactly cell_w pixels wide). Paint background here so
                     // no prior-frame bytes leak through — mirrors framebuffer.present's all-zero-row path
                     // for cont cells. fillRect folds `origin_y` + clips to the surface (absolute `py`).
                     ps.fillRect(.{ .x = px, .y = py, .w = clip_w, .h = clip_h }, bg);
@@ -1818,21 +1855,10 @@ pub const CellAdapter = struct {
                     break :blk fb.decodeSeq(seq) orelse '?';
                 };
                 const avail_w = @min(clip_w, ps.width - px);
-                // glyphDraw writes directly to ps.pixels (bypassing put), so hand it the ALREADY-folded
+                // The blit writes directly to ps.pixels (bypassing put), so hand it the ALREADY-folded
                 // band row `ty` and the band-relative height budget.
                 const avail_h = @min(clip_h, ps.height - ty);
-                ps.metrics.glyphDraw(
-                    ps.pixels,
-                    ps.pitch,
-                    px,
-                    ty,
-                    avail_w,
-                    avail_h,
-                    cp,
-                    fg,
-                    bg,
-                    ps.metrics.font,
-                );
+                bitmapGlyphDraw(ps.pixels, ps.pitch, px, ty, avail_w, avail_h, cp, fg, bg, font);
             }
         }
     }
@@ -1906,7 +1932,7 @@ test "PixelSurface.origin_y: drawTextPixel folds a line to the band; a straddlin
     defer ps.deinit(testing.allocator); // font8x8 metrics ⇒ line_height 8
     ps.origin_y = 8; // band covers absolute rows [8, 24) → buffer [0, 16)
     // A line whose TOP is above the band (absolute row 4 < origin 8) is skipped whole (the fixed-cell
-    // glyphDraw can't start mid-glyph) — the buffer stays untouched (and no OOB write occurs).
+    // the bitmap blit can't start mid-glyph) — the buffer stays untouched (and no OOB write occurs).
     ps.drawTextPixel(0, 4, 16, 24, "A", 0xFFFFFF, 0x111111);
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
     // A line AT the band origin folds to buffer row 0 — its glyph cell rasterizes there (bg fills the cell).
@@ -2420,8 +2446,8 @@ test "font8x16_metrics: a selectable larger FontMetrics (8-px advance, 16-px lin
     // Same width seam (8 px/glyph) but DOUBLE the line height — the legibility upgrade. textWidth
     // counts codepoints × 8; line_height is 16; the backing font is the 8×16 BitmapFont.
     try testing.expectEqual(@as(u16, 16), font8x16_metrics.line_height);
-    try testing.expectEqual(@as(u8, 16), font8x16_metrics.font.cell_h);
-    try testing.expectEqual(@as(u8, 8), font8x16_metrics.font.cell_w);
+    try testing.expectEqual(@as(u16, 16), font8x16_metrics.face.bitmap.cellH());
+    try testing.expectEqual(@as(u16, 8), font8x16_metrics.face.bitmap.cellW());
     // "hello" → 5 × 8 = 40 px wide (advance matches font8x8; only height grew).
     try testing.expectEqual(@as(u16, 40), font8x16_metrics.textWidth("hello"));
     // Multibyte codepoints still count as one cell each (a box glyph is 3 UTF-8 bytes).
@@ -2488,9 +2514,9 @@ test "scaledBitmapMetrics: every metric scales together -- cell, line height AND
     // are asserted, and against the 1x values (the negative half) rather than against literals alone.
     const one = font8x16_metrics;
     const two = scaledBitmapMetrics(font8x16_metrics, 2);
-    try testing.expectEqual(@as(u8, 16), two.font.cell_w); // 8 -> 16
-    try testing.expectEqual(@as(u8, 32), two.font.cell_h); // 16 -> 32
-    try testing.expectEqual(@as(u8, 2), two.font.scale); // the blit replicates
+    try testing.expectEqual(@as(u16, 16), two.face.bitmap.cellW()); // 8 -> 16
+    try testing.expectEqual(@as(u16, 32), two.face.bitmap.cellH()); // 16 -> 32
+    try testing.expectEqual(@as(u8, 2), two.face.bitmap.scale); // the blit replicates
     try testing.expectEqual(@as(u16, 32), two.line_height);
     try testing.expectEqual(@as(u16, 2) * one.textWidth("hello"), two.textWidth("hello"));
     try testing.expectEqual(@as(u16, 80), two.textWidth("hello")); // 5 glyphs x 16 px
@@ -2499,16 +2525,16 @@ test "scaledBitmapMetrics: every metric scales together -- cell, line height AND
     // (`fn` pointers compare by identity, which is exactly the "same instantiation" claim here.)
     const same = scaledBitmapMetrics(font8x16_metrics, 1);
     try testing.expectEqual(one.line_height, same.line_height);
-    try testing.expectEqual(one.font.cell_w, same.font.cell_w);
+    try testing.expectEqual(one.face.bitmap.cellW(), same.face.bitmap.cellW());
     try testing.expect(one.textWidthFn == same.textWidthFn);
     try testing.expect(one.textWidthFn != two.textWidthFn); // a DIFFERENT monomorphization, not a shared one
-    try testing.expectEqual(one.font.cell_h, scaledBitmapMetrics(font8x16_metrics, 0).font.cell_h);
+    try testing.expectEqual(one.face.bitmap.cellH(), scaledBitmapMetrics(font8x16_metrics, 0).face.bitmap.cellH());
 
     // Above the closed set it CLAMPS rather than falling through the table and returning a 1x value
     // with a scaled cell (the shape a plain `if` chain gets wrong): 255 must land exactly on max.
     const big = scaledBitmapMetrics(font8x16_metrics, 255);
     const top = scaledBitmapMetrics(font8x16_metrics, max_font_scale);
-    try testing.expectEqual(top.font.cell_w, big.font.cell_w);
+    try testing.expectEqual(top.face.bitmap.cellW(), big.face.bitmap.cellW());
     try testing.expectEqual(top.line_height, big.line_height);
     try testing.expect(top.textWidthFn == big.textWidthFn);
     try testing.expectEqual(@as(u16, 16 * max_font_scale), top.line_height);
@@ -2516,7 +2542,12 @@ test "scaledBitmapMetrics: every metric scales together -- cell, line height AND
     // The 8x8 face scales on the same rule (the helper is not hardwired to one base).
     const small2 = scaledBitmapMetrics(font8x8_metrics, 2);
     try testing.expectEqual(@as(u16, 16), small2.line_height);
-    try testing.expectEqual(@as(u8, 16), small2.font.cell_w);
+    try testing.expectEqual(@as(u16, 16), small2.face.bitmap.cellW());
+    // line height and advance FOLLOW the font's cell: a metrics value cannot disagree with its own face.
+    inline for (.{ font8x8_metrics, font8x16_metrics, small2, top }) |m| {
+        try testing.expectEqual(m.face.bitmap.cellH(), m.line_height);
+        try testing.expectEqual(m.face.bitmap.cellW(), m.textWidth("a"));
+    }
 }
 
 test "scaledBitmapMetrics: a scaled face really draws a taller glyph than the 1x face" {
@@ -2533,12 +2564,12 @@ test "scaledBitmapMetrics: a scaled face really draws a taller glyph than the 1x
 
     // Row 20 is inside the 2x cell (0..32) and past the 1x cell (0..16).
     @memset(ps.pixels, bg);
-    one.glyphDraw(ps.pixels, 32, 0, 0, 32, 64, '█', fg, bg, one.font);
+    bitmapGlyphDraw(ps.pixels, 32, 0, 0, 32, 64, '█', fg, bg, one.face.bitmap);
     try testing.expectEqual(fg, ps.get(0, 8)); // 1x DOES ink its own rows
     try testing.expectEqual(bg, ps.get(0, 20)); // …and cannot reach row 20
 
     @memset(ps.pixels, bg);
-    two.glyphDraw(ps.pixels, 32, 0, 0, 32, 64, '█', fg, bg, two.font);
+    bitmapGlyphDraw(ps.pixels, 32, 0, 0, 32, 64, '█', fg, bg, two.face.bitmap);
     try testing.expectEqual(fg, ps.get(0, 20)); // the 2x face does
     try testing.expectEqual(fg, ps.get(12, 20)); // …and is twice as wide, too
 }
@@ -3246,8 +3277,8 @@ test "PixelSurface.drawTextAtlas: draws into surface using atlas proportional ad
     try testing.expectEqual(@as(Rgba, 0x000000), ps.get(3, 2));
 }
 
-test "PixelSurface.atlas: drawTextPixel routes through the atlas when installed (present-path wiring)" {
-    // The present-path wiring: with `ps.atlas` set, the generic drawTextPixel (which every control
+test "PixelSurface.metrics: an atlas face routes drawTextPixel through the atlas (present-path wiring)" {
+    // The present-path wiring: with an atlas face on `ps.metrics`, the generic drawTextPixel (which every control
     // paint body reaches via PixelPainter.drawText) must produce the SAME pixels as an explicit
     // drawTextAtlas — i.e. proportional, atlas-driven text — without any control code change.
     const W = 13;
@@ -3258,7 +3289,8 @@ test "PixelSurface.atlas: drawTextPixel routes through the atlas when installed 
     defer via.deinit(testing.allocator);
 
     ref.drawTextAtlas(&ga.test_atlas, 0, 0, W, H, "iW", 0xFFFFFF, 0x000000);
-    via.atlas = &ga.test_atlas; // install the atlas → drawTextPixel now delegates
+    var actx = AtlasContext{ .atlas = &ga.test_atlas };
+    via.metrics = atlasMetrics(&actx); // an atlas face → drawTextPixel now delegates
     via.drawTextPixel(0, 0, W, H, "iW", 0xFFFFFF, 0x000000);
 
     try testing.expectEqualSlices(u32, ref.pixels, via.pixels);
@@ -3267,9 +3299,9 @@ test "PixelSurface.atlas: drawTextPixel routes through the atlas when installed 
     try testing.expectEqual(@as(Rgba, 0xFFFFFF), via.get(4, 2));
 }
 
-test "PixelSurface.atlas: null atlas keeps the bitmap monospace path — the two paths diverge (coexistence)" {
-    // Coexistence proof: the SAME drawTextPixel call renders differently with vs without an atlas —
-    // the monospace bitmap path (null atlas, the default) is preserved, the proportional path is opt-in.
+test "PixelSurface.metrics: a bitmap face keeps the monospace path — the two faces diverge (coexistence)" {
+    // Coexistence proof: the SAME drawTextPixel call renders differently under the two faces —
+    // the monospace bitmap path (the default) is preserved, the proportional path is opt-in.
     const W = 20;
     const H = 8;
     var mono = try PixelSurface.init(testing.allocator, W, H);
@@ -3277,10 +3309,11 @@ test "PixelSurface.atlas: null atlas keeps the bitmap monospace path — the two
     var prop = try PixelSurface.init(testing.allocator, W, H);
     defer prop.deinit(testing.allocator);
 
-    try testing.expect(mono.atlas == null); // default is the bitmap path
+    try testing.expect(mono.metrics.face == .bitmap); // default is the bitmap path
     mono.drawTextPixel(0, 0, W, H, "iW", 0xFFFFFF, 0x000000); // fixed 8-px cells → 'W' at col 8
 
-    prop.atlas = &ga.test_atlas;
+    var pctx = AtlasContext{ .atlas = &ga.test_atlas };
+    prop.metrics = atlasMetrics(&pctx);
     prop.drawTextPixel(0, 0, W, H, "iW", 0xFFFFFF, 0x000000); // proportional → 'W' at col 4
 
     // The buffers must differ: monospace vs proportional place 'W' at different columns.
@@ -4277,4 +4310,106 @@ test "drawTextProportional: an atlas run that starts before a damage cut is skip
     p2.drawTextProportional(&ga.test_atlas, 0, 0, "iW", 0xFFFFFF, 0x000000);
     try testing.expect(!ps2.clip_unsafe);
     try testing.expectEqual(@as(Rgba, 0xFFFFFF), ps2.get(2, 2));
+}
+
+// ── 01M970B8K: the face union, the transparent text path, the clip fixes ────────────────────────────
+
+test "FontMetrics.cellW: a bitmap face's cell width, an atlas face's space advance, never 0" {
+    try testing.expectEqual(@as(u16, 8), font8x8_metrics.cellW());
+    try testing.expectEqual(@as(u16, 16), scaledBitmapMetrics(font8x16_metrics, 2).cellW());
+    var actx = AtlasContext{ .atlas = &ga.test_atlas };
+    try testing.expectEqual(@as(u16, 4), atlasMetrics(&actx).cellW()); // test_atlas.space_advance
+    try testing.expect(font8x8_metrics.bitmapFont() != null);
+    try testing.expect(atlasMetrics(&actx).bitmapFont() == null);
+}
+
+test "an atlas surface keeps a bitmap face for the cell grid: CellAdapter tiles and draws with it" {
+    var ps = try PixelSurface.init(testing.allocator, 32, 32);
+    defer ps.deinit(testing.allocator);
+    var actx = AtlasContext{ .atlas = &ga.test_atlas };
+    ps.metrics = atlasMetrics(&actx);
+    ps.cell_metrics = font8x8_metrics;
+    try testing.expectEqual(@as(u16, 8), ps.cellFont().cellW());
+    var adapter = try CellAdapter.init(testing.allocator, &ps);
+    defer adapter.deinit(testing.allocator);
+    try testing.expectEqual(@as(u16, 4), adapter.surface.w); // 32 / 8, not 32 / the atlas's space advance
+    adapter.surface.putCluster(0, 0, "█", 1, .white, .black);
+    adapter.flush();
+    try testing.expectEqual(default_palette[7], ps.get(3, 3)); // the full block is drawn: no stale frame
+}
+
+test "drawTextPixel: a null bg draws only the ink and leaves every other pixel of the block as it was" {
+    var ps = try PixelSurface.init(testing.allocator, 8, 8);
+    defer ps.deinit(testing.allocator);
+    @memset(ps.pixels, 0x445566);
+    ps.drawTextPixel(0, 0, 8, 8, "|", 0xFFFFFF, null);
+    var lit: usize = 0;
+    var kept: usize = 0;
+    for (ps.pixels) |p| {
+        if (p == 0xFFFFFF) lit += 1 else if (p == 0x445566) kept += 1;
+    }
+    try testing.expect(lit > 0);
+    try testing.expectEqual(@as(usize, 64), lit + kept); // nothing painted with any other colour
+    // The same run with a bg paints the whole block.
+    ps.drawTextPixel(0, 0, 8, 8, "|", 0xFFFFFF, 0x000000);
+    for (ps.pixels) |p| try testing.expect(p == 0xFFFFFF or p == 0x000000);
+}
+
+test "drawTextAtlas: a clip that ends above the line draws nothing (no wrapped subtraction through origin_y)" {
+    // Band [140, 156); the line is at y = 148 and the clip's bottom edge is y = 116 (above the line). The
+    // folded bottom edge `116 - 140` used to wrap to a huge value, so the run drew outside its clip.
+    var ps = try PixelSurface.init(testing.allocator, 16, 16);
+    defer ps.deinit(testing.allocator);
+    ps.origin_y = 140;
+    @memset(ps.pixels, 0x7A7A7A);
+    ps.drawTextAtlas(&ga.test_atlas, 0, 148, 16, 116, "iW", 0xFFFFFF, 0x112233);
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0x7A7A7A), p);
+    // The same through the painter's proportional text.
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 140, .w = 16, .h = 0 });
+    painter.drawTextProportional(&ga.test_atlas, 0, 148, "iW", 0xFFFFFF, 0x112233);
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0x7A7A7A), p);
+    // A clip that does reach the line still draws.
+    ps.drawTextAtlas(&ga.test_atlas, 0, 148, 16, 156, "iW", 0xFFFFFF, 0x112233);
+    try testing.expect(ps.pixels[8 * 16 + 4] != 0x7A7A7A);
+}
+
+test "drawTextPixelLead: an atlas face cannot be cut mid-glyph, so nothing is copied and the surface is flagged" {
+    var ps = try PixelSurface.init(testing.allocator, 16, 16);
+    defer ps.deinit(testing.allocator);
+    var actx = AtlasContext{ .atlas = &ga.test_atlas };
+    ps.metrics = atlasMetrics(&actx);
+    @memset(ps.pixels, 0x7A7A7A);
+    ps.drawTextPixelLead(0, 0, .{ .x = 2, .y = 0, .w = 16, .h = 16 }, "iW", 0xFFFFFF, 0x000000);
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0x7A7A7A), p); // no uninitialised scratch copied in
+    try testing.expect(ps.clip_unsafe);
+    // A bitmap face cuts: the block straddling the clip's left edge shows only its visible part, in bg + ink.
+    var bm = try PixelSurface.init(testing.allocator, 16, 16);
+    defer bm.deinit(testing.allocator);
+    @memset(bm.pixels, 0x7A7A7A);
+    bm.drawTextPixelLead(0, 0, .{ .x = 4, .y = 0, .w = 16, .h = 16 }, "█", 0xFFFFFF, 0x000000);
+    try testing.expectEqual(@as(Rgba, 0x7A7A7A), bm.get(3, 0)); // left of the clip: untouched
+    try testing.expectEqual(@as(Rgba, 0xFFFFFF), bm.get(4, 0));
+}
+
+test "paintNode: a paint-less control on an ATLAS surface still shows its text (cell fallback through the bitmap face)" {
+    core.glyphs.force(.unicode);
+    defer core.glyphs.mode = .auto;
+    var ps = try PixelSurface.init(testing.allocator, 24, 24);
+    defer ps.deinit(testing.allocator);
+    ps.theme = &default_pixel_theme;
+    var actx = AtlasContext{ .atlas = &ga.test_atlas };
+    ps.metrics = atlasMetrics(&actx); // the text face is the atlas; the grid keeps `cell_metrics` (font8x8)
+    var adapter = try CellAdapter.init(testing.allocator, &ps);
+    defer adapter.deinit(testing.allocator);
+
+    var leaf = CellLeafStub.init(1, 1, "h");
+    leaf.control.rect = .{ .x = 8, .y = 8, .w = 8, .h = 8 };
+    leaf.control.render(&adapter.surface);
+    paintControl(&leaf.control, &ps, core.default_theme, &adapter);
+
+    // 'h' row 0 = 0xE0: cols 0..2 lit at px 8..10, y = 8 (the atlas face's glyph draw drew nothing here).
+    const fg = default_pixel_theme.fg;
+    try testing.expectEqual(fg, ps.get(8, 8));
+    try testing.expectEqual(fg, ps.get(10, 8));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(11, 8));
 }

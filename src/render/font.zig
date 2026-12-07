@@ -4,7 +4,7 @@
 //! convergence"): the `ttf` parser and `glyph_atlas` baker were host-tested against synthetic
 //! fixtures with **no font on disk**; this module supplies the real asset (`prism.ttf`, embedded via
 //! `@embedFile`) and the runtime entry points that turn it into a per-codepoint atlas the pixel
-//! present path draws through (`PixelSurface.atlas` → `drawTextAtlas`).
+//! present path draws through (an atlas-faced `PixelSurface.metrics` → `drawTextAtlas`).
 //!
 //! The embedded font is **Lato Regular** (SIL Open Font License 1.1 — see `prism.ttf.LICENSE.txt`),
 //! a proportional, kerned sanserif covering ASCII + Latin-1 + part of Latin-Extended-A. Proportional
@@ -12,7 +12,8 @@
 //! the variable-advance + kern path end-to-end, not just uniform monospace advances.
 //!
 //! `AtlasCache` memoizes one `OwnedAtlas` per pixel size (a UI at 12/16/20px builds each once), with a
-//! bounded capacity + LRU eviction. Keyed by `px_size` because a `GlyphAtlas` is baked at one size;
+//! bounded capacity + LRU eviction. Each atlas lives in its own heap allocation, so the pointer `get`
+//! returns stays valid until THAT size is evicted (a later miss never moves it). Keyed by `px_size` because a `GlyphAtlas` is baked at one size;
 //! the per-codepoint mapping is internal to each atlas (`GlyphAtlas.lookup`, a binary search).
 
 const std = @import("std");
@@ -38,14 +39,15 @@ pub fn embeddedFont() ttf.Error!ttf.TtfFont {
 /// codepoint set (ASCII + Latin-1 + Latin-Extended-A; glyphs the font lacks are skipped and fall back
 /// at draw time). The returned `OwnedAtlas` owns its sheet/entries/kern-pairs — the caller must
 /// `deinit` it. Prefer `AtlasCache` when more than one size (or repeated builds) are in play.
-pub fn defaultAtlas(alloc: std.mem.Allocator, px_size: f32) (ttf.Error || std.mem.Allocator.Error)!ga.OwnedAtlas {
+pub fn defaultAtlas(alloc: std.mem.Allocator, px_size: f32) ga.BuildError!ga.OwnedAtlas {
     const font = try embeddedFont();
     return ga.fromTtf(alloc, font, px_size, null);
 }
 
 /// A size-keyed cache of `OwnedAtlas` built from a single `TtfFont` (the embedded font by default).
 /// `get(px_size)` returns a cached atlas on a hit, or builds + inserts one on a miss; when the cache is
-/// full a miss evicts the least-recently-used atlas first. Keyed by the rounded integer pixel size —
+/// full a miss evicts the least-recently-used atlas first. A returned pointer is valid until that size is
+/// evicted or the cache is deinited: inserting or evicting OTHER sizes never invalidates it. Keyed by the rounded integer pixel size —
 /// the granularity a UI actually renders at. Single-threaded (the pixel present path is); a
 /// multi-window renderer holds one cache per surface stack, not a shared global.
 pub const AtlasCache = struct {
@@ -61,7 +63,8 @@ pub const AtlasCache = struct {
     /// The source font every atlas is baked from. Defaults to the embedded font; `initWithFont`
     /// injects another (e.g. a test fixture). The bytes it views must outlive the cache.
     font: ttf.TtfFont,
-    entries: std.ArrayList(Entry) = .empty,
+    /// One heap allocation per entry: the list of pointers may reallocate or reorder, the entries never move.
+    entries: std.ArrayList(*Entry) = .empty,
     /// Max resident atlases; a miss past this evicts the LRU. Must be ≥ 1.
     capacity: usize,
     clock: u64 = 0,
@@ -81,7 +84,10 @@ pub const AtlasCache = struct {
     }
 
     pub fn deinit(self: *AtlasCache) void {
-        for (self.entries.items) |*e| e.atlas.deinit();
+        for (self.entries.items) |e| {
+            e.atlas.deinit();
+            self.alloc.destroy(e);
+        }
         self.entries.deinit(self.alloc);
         self.* = undefined;
     }
@@ -93,10 +99,10 @@ pub const AtlasCache = struct {
     /// Get the atlas for `px_size` (rounded to an integer key). Returns a stable pointer to the cached
     /// `GlyphAtlas` — valid until the entry is evicted or the cache is deinited. A hit updates the
     /// entry's LRU stamp; a miss builds it (evicting the LRU first if the cache is full).
-    pub fn get(self: *AtlasCache, px_size: f32) (ttf.Error || std.mem.Allocator.Error)!*const ga.GlyphAtlas {
+    pub fn get(self: *AtlasCache, px_size: f32) ga.BuildError!*const ga.GlyphAtlas {
         const key = keyFor(px_size);
         self.clock += 1;
-        for (self.entries.items) |*e| {
+        for (self.entries.items) |e| {
             if (e.size_key == key) {
                 e.last_used = self.clock;
                 self.hits += 1;
@@ -107,9 +113,14 @@ pub const AtlasCache = struct {
         self.misses += 1;
         var owned = try ga.fromTtf(self.alloc, self.font, @floatFromInt(key), null);
         errdefer owned.deinit();
+        const entry = try self.alloc.create(Entry);
+        errdefer self.alloc.destroy(entry);
+        entry.* = .{ .size_key = key, .atlas = owned, .last_used = self.clock };
+        // Reserve the slot before evicting, so a failed insert never costs a resident atlas.
+        try self.entries.ensureUnusedCapacity(self.alloc, 1);
         if (self.entries.items.len >= self.capacity) self.evictLru();
-        try self.entries.append(self.alloc, .{ .size_key = key, .atlas = owned, .last_used = self.clock });
-        return &self.entries.items[self.entries.items.len - 1].atlas.atlas;
+        self.entries.appendAssumeCapacity(entry);
+        return &entry.atlas.atlas;
     }
 
     /// Evict the least-recently-used entry (the smallest `last_used`). Caller ensures non-empty.
@@ -118,8 +129,9 @@ pub const AtlasCache = struct {
         for (self.entries.items, 0..) |e, i| {
             if (e.last_used < self.entries.items[lru_idx].last_used) lru_idx = i;
         }
-        self.entries.items[lru_idx].atlas.deinit();
-        _ = self.entries.swapRemove(lru_idx);
+        const victim = self.entries.swapRemove(lru_idx);
+        victim.atlas.deinit();
+        self.alloc.destroy(victim);
         self.evictions += 1;
     }
 
@@ -329,4 +341,117 @@ test "AtlasCache: capacity floored at 1; a single slot evicts on every distinct 
     try std.testing.expectEqual(@as(u64, 1), cache.evictions);
     try std.testing.expect(cache.contains(18));
     try std.testing.expect(!cache.contains(14));
+}
+
+// ── 01M970B8K: Lato through the atlas path ──────────────────────────────────────────────────────────
+
+/// Draw `str` with `atlas` at (2, 2) into a fresh `w × h` buffer, bg black, fg white; the caller frees.
+fn drawRun(alloc: std.mem.Allocator, atlas: *const ga.GlyphAtlas, w: u32, h: u32, str: []const u8) ![]u32 {
+    const px = try alloc.alloc(u32, w * h);
+    @memset(px, 0);
+    ga.drawTextPixelAtlas(px, w, atlas, 2, 2, w, h, str, 0xFFFFFF, 0x000000);
+    return px;
+}
+
+test "descenders (real font): g j p q y and _ hang below the baseline, within the line box" {
+    const alloc = std.testing.allocator;
+    var owned = try defaultAtlas(alloc, 16);
+    defer owned.deinit();
+    const atlas = &owned.atlas;
+    const w: u32 = 90;
+    const h: u32 = @as(u32, atlas.line_height) + 6;
+    const baseline: u32 = 2 + atlas.ascent; // the first row below the baseline
+    const bottom: u32 = 2 + atlas.line_height;
+    try std.testing.expect(atlas.descent > 0);
+
+    const px = try drawRun(alloc, atlas, w, h, "gjpqy");
+    defer alloc.free(px);
+    var below: usize = 0;
+    var past_box: usize = 0;
+    for (0..h) |row| {
+        for (0..w) |col| {
+            if (px[row * w + col] == 0) continue;
+            if (row >= baseline) below += 1;
+            if (row >= bottom) past_box += 1;
+        }
+    }
+    try std.testing.expect(below > 0); // the tails exist
+    try std.testing.expectEqual(@as(usize, 0), past_box); // and fit the line box
+
+    // The underscore lies below the baseline: none of its ink is above it.
+    try std.testing.expect(atlas.lookup('_').bearing_y <= 0);
+    const us = try drawRun(alloc, atlas, w, h, "_");
+    defer alloc.free(us);
+    var inked: usize = 0;
+    for (0..h) |row| {
+        for (0..w) |col| {
+            if (us[row * w + col] == 0) continue;
+            inked += 1;
+            try std.testing.expect(row >= baseline);
+        }
+    }
+    try std.testing.expect(inked > 0);
+
+    // A cap sits on the baseline instead: its ink is above it.
+    const cap = try drawRun(alloc, atlas, w, h, "H");
+    defer alloc.free(cap);
+    var above: usize = 0;
+    for (0..baseline) |row| {
+        for (0..w) |col| {
+            if (cap[row * w + col] != 0) above += 1;
+        }
+    }
+    try std.testing.expect(above > 0);
+}
+
+test "AV (real font, negative kern): drawing V does not erase the ink of A" {
+    const alloc = std.testing.allocator;
+    var owned = try defaultAtlas(alloc, 24);
+    defer owned.deinit();
+    const atlas = &owned.atlas;
+    try std.testing.expect(atlas.kernAdjust('A', 'V') < 0);
+    const w: u32 = 60;
+    const h: u32 = @as(u32, atlas.line_height) + 4;
+    const a_only = try drawRun(alloc, atlas, w, h, "A");
+    defer alloc.free(a_only);
+    const av = try drawRun(alloc, atlas, w, h, "AV");
+    defer alloc.free(av);
+    var lit: usize = 0;
+    var erased: usize = 0;
+    for (a_only, av) |a, both| {
+        if (a == 0) continue;
+        lit += 1;
+        if (both == 0) erased += 1;
+    }
+    try std.testing.expect(lit > 0);
+    try std.testing.expectEqual(@as(usize, 0), erased);
+}
+
+test "fromTtf at 2000 px: SizeUnsupported once the sheet outgrows u16, never a panic" {
+    const alloc = std.testing.allocator;
+    const font = try embeddedFont();
+    // One glyph per row at 2000 px stacks ~1.5k rows each, so the sheet passes 65 535 within ~45 glyphs.
+    try std.testing.expectError(error.SizeUnsupported, ga.fromTtfOpts(alloc, font, 2000, null, .{ .max_sheet_w = 1 }));
+}
+
+test "AtlasCache: a returned pointer survives later misses (each atlas is its own allocation)" {
+    const alloc = std.testing.allocator;
+    var cache = try AtlasCache.init(alloc, 8);
+    defer cache.deinit();
+    const a12 = try cache.get(12);
+    var ref = try defaultAtlas(alloc, 12); // what a 12 px atlas reads as
+    defer ref.deinit();
+    // Enough misses to grow and move the entry list several times over.
+    for ([_]f32{ 13, 14, 15, 16, 17, 18 }) |px| _ = try cache.get(px);
+    try std.testing.expectEqual(a12, try cache.get(12)); // same pointer
+    try std.testing.expectEqual(ref.atlas.line_height, a12.line_height);
+    try std.testing.expectEqual(ref.atlas.lookup('W').advance, a12.lookup('W').advance);
+    try std.testing.expectEqual(ref.atlas.sheet_w, a12.sheet_w);
+    // Eviction of OTHER sizes leaves it alone too (capacity 8: touch 12 each round so it stays MRU).
+    for ([_]f32{ 20, 21, 22, 23, 24 }) |px| {
+        _ = try cache.get(12);
+        _ = try cache.get(px);
+    }
+    try std.testing.expect(cache.evictions > 0);
+    try std.testing.expectEqual(ref.atlas.lookup('W').advance, a12.lookup('W').advance);
 }
