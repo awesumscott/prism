@@ -1177,3 +1177,7 @@
 {"op":"appendBody","id":"01M970B9KXC12VD041G537GVZB","text":"Superseded (2026-12-07): the non-ASCII EDIT limit/refusal note above was done by the review-batch-9 TextArea fix (9536bb8: text_room, limit = current units + 2*room, refusal restores text and caret). Drop that item.","ts":1796638635897}
 {"op":"appendBody","id":"01M970B9N1AF2B71P803114SE5","text":"Note (2026-12-07): the review-batch-9 W1 (id arena) and W3 (FLAG_TRUNCATED docs) items above are being done by a fix lane (b9wire); skip them here if already in.","ts":1796638649739}
 {"op":"setState","id":"01M970B92W801J0XV0M99TCYMC","state":"leased","holder":"lane-14b","ts":1796639061003}
+{"op":"setState","id":"01M970B91EGQCA1TB46TQ5GMCN","state":"done","ts":1796640217853}
+{"op":"setState","id":"01M970B92W801J0XV0M99TCYMC","state":"done","ts":1796640356930}
+{"op":"setState","id":"01M970B949NVRVK99MJ8DCJFJH","state":"leased","holder":"lane-13b","ts":1796640375658}
+{"op":"setState","id":"01M970B95F39WQEAEPKF44KWGK","state":"leased","holder":"lane-20a","ts":1796640376154}
