@@ -205,13 +205,17 @@ in both directions.**
    WM_CHAR for owner-draw content to the entry's `on_keystroke`; an OS menu owns the keyboard for its modal
    lifetime, topmost by construction.
 4. **Dismissal runs through the model, both ways.** A model close ends the surface (`EndMenu` for an open OS
-   menu; the shell hides, kept for reuse). A view-originated close — a menu cancel or choice, a shell losing
+   menu; the shell hides and keeps its HWND for reuse, but its realized content is released and realized again on reopen, so no
+   native entry outlives the controls its entry named; a reused shell is re-measured and re-arranged at its new size). A view-originated close — a menu cancel or choice, a shell losing
    activation, Escape in an activating shell — is a `layer.remove(entry)`; the view never hides a surface
    whose entry stays in the layer. A menu choice first runs the chosen row's action through the existing
    fail-closed recheck of its attenuated cap. A backend never re-implements a control's model step: a
    backend-side accept that fires `on_accept` itself, or a dismiss that hides the control without leaving
    the layer, is exactly how model and view drift. A bare `remove` is a whole close only because open-state
-   is overlay membership for every consumer (Invariants; 01M28TBWV).
+   is overlay membership for every consumer (Invariants; 01M28TBWV). A non-activating surface's light dismiss is a primary press anywhere in the owner window: its bare client, an island, a native child
+   (`WM_PARENTNOTIFY`, which a scroll host hands up). A native control inside a Popup reaches the model through the same WndProc
+   as the main tree's (`WM_COMMAND`/`WM_NOTIFY`/scroll/`WM_DRAWITEM` forwarded); only the completion shell's LISTBOX double-click is the
+   shell's own. A close made while the reconcile is running (a synchronous `WA_INACTIVE`) makes it run another pass.
 5. **Modal entry is posted, never nested.** `TrackPopupMenuEx` runs its own message loop. The reconcile marks
    the entry projected and posts itself a message, so the menu opens from the top of the loop — never inside
    the handler or C callback whose mutation asked for it — and a timer `sync` re-entered during the menu's

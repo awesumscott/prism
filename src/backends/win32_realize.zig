@@ -74,8 +74,11 @@ pub fn listViewExStyles(kind: WidgetKind) u32 {
     };
 }
 
-/// The children `Window.realize` recurses into for `c` after handling `c` itself.
+/// The children `Window.realize` recurses into for `c` after handling `c` itself. None for an owner-draw island (a composite
+/// with no native widget and no sash): its subtree is the composite's own cell structure, painted into ONE child window
+/// (`realizeOwnerDraw`), so nothing under it is ever a native widget. The focus walk and the tests share this answer.
 pub fn childrenToRealize(c: *Control) []const *Control {
+    if (c.vtable.widget == null and c.vtable.sash == null and c.vtable.owner_draw) return &.{};
     if (c.vtable.widget) |widgetFn| {
         if (!descendsIntoChildren(widgetFn(c).kind)) return &.{};
     }
@@ -109,6 +112,20 @@ test "listViewExStyles: only a table gets full-row select + double buffer" {
         const k: WidgetKind = @fromBackingInt(@intCast(v));
         if (k != .table) try testing.expectEqual(@as(u32, 0), listViewExStyles(k));
     }
+}
+
+test "childrenToRealize: an owner-draw island realizes no children, a native container still does" {
+    var btn = prism.Button.init("Go", &.{.{ .verb = .invoke }});
+    var card = prism.Card.init("t", &btn.control);
+    try testing.expect(coordsIsland(&card.control));
+    try testing.expectEqual(@as(usize, 0), childrenToRealize(&card.control).len);
+    var kids = [_]*Control{&btn.control};
+    var stack = prism.StackPanel.init(&kids);
+    try testing.expectEqual(@as(usize, 1), childrenToRealize(&stack.control).len);
+}
+
+fn coordsIsland(c: *const Control) bool {
+    return c.vtable.widget == null and c.vtable.owner_draw;
 }
 
 test "descendsIntoChildren: only a group walks its children in the trailing recursion" {

@@ -21,6 +21,7 @@
 
 const std = @import("std");
 const prism = @import("prism");
+const realize_plan = @import("win32_realize.zig");
 
 const Control = prism.Control;
 const OverlayLayer = prism.OverlayLayer;
@@ -149,15 +150,23 @@ fn isNativeFocusTarget(kind: prism.WidgetKind) bool {
     };
 }
 
-/// Does `c`'s subtree contain a control that will realize as a native focus target?
+/// Does the surface hosting `c` realize a control that will be a native focus target? The walk is `Window.realize`'s own:
+/// `realize_plan.childrenToRealize` (an owner-draw island's subtree is painted into one window and never realizes a
+/// child, so `Popup(Card(Button))` hosts nothing to focus). `c` is the entry's control; a `Popup` entry realizes its
+/// wrapped child (`showEntryShell`), so that one root descends through `children()`.
 pub fn hostsNativeFocusTarget(c: *const Control) bool {
-    if (c.vtable.widget) |widgetFn| {
-        // `widget` takes a mutable pointer (a descriptor may be derived from live state); the walk is
-        // read-only in intent, so cast back here rather than making every caller hold a `*Control`.
-        const mutable: *Control = @constCast(c);
-        if (isNativeFocusTarget(widgetFn(mutable).kind)) return true;
+    // `widget` takes a mutable pointer (a descriptor may be derived from live state); the walk is
+    // read-only in intent, so cast back here rather than making every caller hold a `*Control`.
+    const mutable: *Control = @constCast(c);
+    if (mutable.vtable.widget) |widgetFn| {
+        const kind = widgetFn(mutable).kind;
+        if (isNativeFocusTarget(kind)) return true;
+        if (kind == .flyout_popup) {
+            for (mutable.vtable.children(mutable)) |k| if (hostsNativeFocusTarget(k)) return true;
+            return false;
+        }
     }
-    for (c.vtable.children(c)) |k| if (hostsNativeFocusTarget(k)) return true;
+    for (realize_plan.childrenToRealize(mutable)) |k| if (hostsNativeFocusTarget(k)) return true;
     return false;
 }
 
@@ -340,6 +349,20 @@ test "surfaceActivates: only a shell holding native focus targets takes activati
     // keys back from the OS) would be a hardcoded `true` here. That is what this row is red against.
     try testing.expect(!surfaceActivates(&layer, &cp.control));
     try testing.expect(!surfaceActivates(&layer, &tip.control));
+}
+
+test "surfaceActivates: Popup(Card(Button)) does not activate, the Card is an island that realizes no Button (01M970B8HX item 7)" {
+    var btn = prism.Button.init("Go", &.{.{ .verb = .invoke }});
+    var card = prism.Card.init("c", &btn.control);
+    var flyout = prism.Popup.init(&card.control);
+    var layer = OverlayLayer{};
+    _ = try layer.push(&flyout.control, .{ .x = 0, .y = 0, .w = 8, .h = 3 }, null);
+    try testing.expect(!surfaceActivates(&layer, &flyout.control));
+    // A Button directly under a GroupBox (a native container) still activates it.
+    var gb = prism.GroupBox.init("g", &btn.control);
+    var flyout2 = prism.Popup.init(&gb.control);
+    _ = try layer.push(&flyout2.control, .{ .x = 0, .y = 0, .w = 8, .h = 3 }, null);
+    try testing.expect(surfaceActivates(&layer, &flyout2.control));
 }
 
 test "hostsNativeFocusTarget: finds a focusable leaf at depth, and reports none for a pure-text subtree" {
