@@ -167,9 +167,10 @@ export fn prism_web_key(key_ordinal: u32, action: u32, mods: u32) u32 {
     return @bitCast(a.key(key_ordinal, action, mods));
 }
 
-export fn prism_web_translated(scalar: u32) u32 {
+/// `wire` is `Keystroke.toWire`: a text scalar (bit 31 clear), or `0x80000000 | mods << 8 | key ordinal`.
+export fn prism_web_translated(wire: u32) u32 {
     const a = instance() orelse return 0;
-    return @backingInt(a.translated(scalar));
+    return @backingInt(a.translated(wire));
 }
 
 /// The address of the 4 KiB staging buffer `prism_web_text` reads.
