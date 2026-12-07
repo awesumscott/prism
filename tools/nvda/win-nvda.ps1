@@ -3,6 +3,7 @@
 #   win-nvda.ps1 nvda <work dir>                 start the portable NVDA (config <root>\cfg, the plugin in its scratchpad); prints its PID
 #   win-nvda.ps1 edge <profile dir> <url>        start headed Edge on a throwaway profile; prints the browser process's PID
 #   win-nvda.ps1 kill <profile dir>              end what this check started: our NVDA by image path, our Edge by profile in its command line
+#   win-nvda.ps1 dialogs                         closes any dialog (#32770) owned by our NVDA and prints `dialog <hwnd> of nvda pid <pid>` per dialog (the check fails on any)
 #   win-nvda.ps1 running                         prints the PIDs of any NVDA already running (the check refuses to share the machine with one)
 param([string]$Action, [string]$A, [string]$B)
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path

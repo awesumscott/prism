@@ -15,53 +15,12 @@
 //! crashed runner leaves nothing behind.
 
 const std = @import("std");
-const Allocator = std.mem.Allocator;
+const proc = @import("win32_proc.zig");
 
-const HANDLE = *anyopaque;
+const HANDLE = proc.HANDLE;
 const BOOL = i32;
 const COORD = extern struct { X: i16, Y: i16 };
-const STARTUPINFOW = extern struct {
-    cb: u32 = @sizeOf(STARTUPINFOW),
-    lpReserved: ?[*:0]u16 = null,
-    lpDesktop: ?[*:0]u16 = null,
-    lpTitle: ?[*:0]u16 = null,
-    dwX: u32 = 0,
-    dwY: u32 = 0,
-    dwXSize: u32 = 0,
-    dwYSize: u32 = 0,
-    dwXCountChars: u32 = 0,
-    dwYCountChars: u32 = 0,
-    dwFillAttribute: u32 = 0,
-    dwFlags: u32 = 0,
-    wShowWindow: u16 = 0,
-    cbReserved2: u16 = 0,
-    lpReserved2: ?*u8 = null,
-    hStdInput: ?HANDLE = null,
-    hStdOutput: ?HANDLE = null,
-    hStdError: ?HANDLE = null,
-};
-const STARTUPINFOEXW = extern struct { StartupInfo: STARTUPINFOW = .{ .cb = @sizeOf(STARTUPINFOEXW) }, lpAttributeList: ?*anyopaque = null };
-const PROCESS_INFORMATION = extern struct { hProcess: ?HANDLE = null, hThread: ?HANDLE = null, dwProcessId: u32 = 0, dwThreadId: u32 = 0 };
-const JOBOBJECT_EXTENDED_LIMIT_INFORMATION = extern struct {
-    per_process_user_time: i64 = 0,
-    per_job_user_time: i64 = 0,
-    limit_flags: u32 = 0,
-    min_working_set: usize = 0,
-    max_working_set: usize = 0,
-    active_process_limit: u32 = 0,
-    affinity: usize = 0,
-    priority_class: u32 = 0,
-    scheduling_class: u32 = 0,
-    io_counters: [6]u64 = @splat(0),
-    process_memory_limit: usize = 0,
-    job_memory_limit: usize = 0,
-    peak_process_memory: usize = 0,
-    peak_job_memory: usize = 0,
-};
-
 const PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE: usize = 0x00020016;
-const EXTENDED_STARTUPINFO_PRESENT: u32 = 0x00080000;
-const CREATE_SUSPENDED: u32 = 0x00000004;
 const WAIT_OBJECT_0: u32 = 0;
 const STILL_ACTIVE: u32 = 259;
 
@@ -70,15 +29,10 @@ extern "kernel32" fn CreatePseudoConsole(COORD, HANDLE, HANDLE, u32, *?HANDLE) c
 extern "kernel32" fn ClosePseudoConsole(HANDLE) callconv(.winapi) void;
 extern "kernel32" fn InitializeProcThreadAttributeList(?*anyopaque, u32, u32, *usize) callconv(.winapi) BOOL;
 extern "kernel32" fn UpdateProcThreadAttribute(*anyopaque, u32, usize, *anyopaque, usize, ?*anyopaque, ?*usize) callconv(.winapi) BOOL;
-extern "kernel32" fn CreateProcessW(?[*:0]const u16, ?[*:0]u16, ?*anyopaque, ?*anyopaque, BOOL, u32, ?*anyopaque, ?[*:0]const u16, *STARTUPINFOEXW, *PROCESS_INFORMATION) callconv(.winapi) BOOL;
 extern "kernel32" fn TerminateProcess(HANDLE, u32) callconv(.winapi) BOOL;
-extern "kernel32" fn ResumeThread(HANDLE) callconv(.winapi) u32;
 extern "kernel32" fn WaitForSingleObject(HANDLE, u32) callconv(.winapi) u32;
 extern "kernel32" fn GetExitCodeProcess(HANDLE, *u32) callconv(.winapi) BOOL;
 extern "kernel32" fn CloseHandle(HANDLE) callconv(.winapi) BOOL;
-extern "kernel32" fn CreateJobObjectW(?*anyopaque, ?[*:0]const u16) callconv(.winapi) ?HANDLE;
-extern "kernel32" fn SetInformationJobObject(HANDLE, i32, *anyopaque, u32) callconv(.winapi) BOOL;
-extern "kernel32" fn AssignProcessToJobObject(HANDLE, HANDLE) callconv(.winapi) BOOL;
 extern "kernel32" fn PeekNamedPipe(HANDLE, ?*anyopaque, u32, ?*u32, ?*u32, ?*u32) callconv(.winapi) BOOL;
 extern "kernel32" fn ReadFile(HANDLE, [*]u8, u32, *u32, ?*anyopaque) callconv(.winapi) BOOL;
 extern "kernel32" fn WriteFile(HANDLE, [*]const u8, u32, ?*u32, ?*anyopaque) callconv(.winapi) BOOL;
@@ -95,7 +49,7 @@ var my_stdout: ?HANDLE = null;
 
 fn say(comptime fmt: []const u8, args: anytype) void {
     var buf: [1024]u8 = undefined;
-    const s = std.mem.print(&buf, fmt, args) catch buf[0..];
+    const s = proc.boundedPrint(&buf, fmt, args);
     if (my_stdout) |h| _ = WriteFile(h, s.ptr, @intCast(s.len), null, null);
 }
 
@@ -123,16 +77,6 @@ fn drain(pipe: HANDLE, file: HANDLE) usize {
     }
 }
 
-fn quoteArg(alloc: Allocator, list: *std.ArrayList(u8), a: []const u8) !void {
-    if (a.len != 0 and std.mem.indexOfAny(u8, a, " \t\"") == null) return list.appendSlice(alloc, a);
-    try list.append(alloc, '"');
-    for (a) |c| {
-        if (c == '"') try list.append(alloc, '\\');
-        try list.append(alloc, c);
-    }
-    try list.append(alloc, '"');
-}
-
 pub fn main(init: std.process.Init) !void {
     const alloc = init.arena.allocator();
     my_stdout = GetStdHandle(@bitCast(@as(i32, -11)));
@@ -150,7 +94,7 @@ pub fn main(init: std.process.Init) !void {
         if (std.mem.eql(u8, a, "--")) {
             while (it.next()) |c| {
                 if (cmd.items.len != 0) try cmd.append(alloc, ' ');
-                try quoteArg(alloc, &cmd, c);
+                try proc.quoteArg(alloc, &cmd, c);
             }
             break;
         }
@@ -181,8 +125,8 @@ pub fn main(init: std.process.Init) !void {
     }
 
     const out_w = try std.unicode.utf8ToUtf16LeAllocZ(alloc, out_path.?);
-    const file = CreateFileW(out_w.ptr, 0x40000000, 1, null, 2, 0x80, null) orelse die("cannot create {s}", .{out_path.?}); // GENERIC_WRITE, share read, CREATE_ALWAYS
-    if (@intFromPtr(file) == std.math.maxInt(usize)) die("cannot create {s}", .{out_path.?});
+    // GENERIC_WRITE, share read, CREATE_ALWAYS
+    const file = proc.validHandle(CreateFileW(out_w.ptr, 0x40000000, 1, null, 2, 0x80, null)) orelse die("cannot create {s}", .{out_path.?});
 
     var in_read: ?HANDLE = null;
     var in_write: ?HANDLE = null;
@@ -204,29 +148,25 @@ pub fn main(init: std.process.Init) !void {
 
     // the child must get the pseudo console, not our own redirected std handles (interop hands us pipes)
     for ([_]i32{ -10, -11, -12 }) |s| _ = SetStdHandle(@bitCast(s), null);
-    var si = STARTUPINFOEXW{ .lpAttributeList = attr_list };
-    var pi = PROCESS_INFORMATION{};
+    var si = proc.STARTUPINFOEXW{ .StartupInfo = proc.startupInfo(), .lpAttributeList = attr_list };
+    si.StartupInfo.cb = @sizeOf(proc.STARTUPINFOEXW);
     const cmd_w = try std.unicode.utf8ToUtf16LeAllocZ(alloc, cmd.items);
     // kill-on-close job: the child and anything it starts die with the runner, however the runner ends. The child is
-    // created suspended and joins the job before its first instruction, so nothing it starts can escape the job.
-    const job = CreateJobObjectW(null, null) orelse die("CreateJobObjectW failed", .{});
-    var info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION{ .limit_flags = 0x2000 }; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-    if (SetInformationJobObject(job, 9, &info, @sizeOf(@TypeOf(info))) == 0) die("SetInformationJobObject failed", .{}); // JobObjectExtendedLimitInformation
-    if (CreateProcessW(null, cmd_w.ptr, null, null, 0, EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED, null, null, &si, &pi) == 0) die("CreateProcessW failed for '{s}'", .{cmd.items});
-    const proc = pi.hProcess.?;
-    if (AssignProcessToJobObject(job, proc) == 0) {
-        _ = TerminateProcess(proc, 125);
-        die("AssignProcessToJobObject failed", .{});
-    }
-    _ = ResumeThread(pi.hThread.?);
-    _ = CloseHandle(pi.hThread.?);
+    // created suspended and joins the job before its first instruction (terminated if it cannot), so nothing it starts
+    // can escape the job.
+    const job = proc.createKillOnCloseJob() catch die("the kill-on-close job could not be created", .{});
+    const launched = proc.launchInJob(job, cmd_w, null, &si.StartupInfo, .{ .extended_startupinfo_present = true }) catch |e| switch (e) {
+        error.CreateProcessFailed => die("CreateProcessW failed for '{s}'", .{cmd.items}),
+        error.AssignFailed => die("AssignProcessToJobObject failed", .{}),
+    };
+    const proc_h = launched.process;
 
     const start = GetTickCount64();
     var next_chunk: usize = 0;
     var next_at: u64 = start + in_delay;
     var timed_out = false;
     var bytes: usize = 0;
-    while (WaitForSingleObject(proc, 20) != WAIT_OBJECT_0) {
+    while (WaitForSingleObject(proc_h, 20) != WAIT_OBJECT_0) {
         bytes += drain(out_read.?, file);
         const now = GetTickCount64();
         if (next_chunk < chunks.items.len and now >= next_at) {
@@ -236,13 +176,13 @@ pub fn main(init: std.process.Init) !void {
         }
         if (now - start > timeout_ms) {
             timed_out = true;
-            _ = TerminateProcess(proc, 124);
+            _ = TerminateProcess(proc_h, 124);
             break;
         }
     }
-    _ = WaitForSingleObject(proc, 5000);
+    _ = WaitForSingleObject(proc_h, 5000);
     var code: u32 = STILL_ACTIVE;
-    _ = GetExitCodeProcess(proc, &code);
+    _ = GetExitCodeProcess(proc_h, &code);
 
     // The host flushes its last frame when the console closes. Before Windows 11 24H2, ClosePseudoConsole waits for the
     // host to exit, and the host can be blocked writing into a full output pipe: close it on its own thread and keep

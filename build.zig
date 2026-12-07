@@ -599,6 +599,13 @@ pub fn build(b: *std.Build) !void {
     const win32_verify_install = b.addInstallArtifact(win32_verify_test, .{
         .dest_dir = .{ .override = .{ .custom = "win32-verify" } },
     });
+    // win32_proc (tracker 01M970B8Z): what win32-drive and conpty-run share for starting a child. Its pure halves (MSVCRT
+    // argument quoting, the bounded print) are host-tested here; the Windows calls cross-compile with the two tools.
+    const win32_proc_test = b.addTest(.{
+        .root_module = b.createModule(.{ .root_source_file = b.path("tools/win32_proc.zig"), .target = target, .optimize = optimize }),
+        .filters = test_filters,
+    });
+    test_step.dependOn(testRun(b, win32_proc_test, test_rerun));
     // ── win32-drive (tracker 01M8XMDMH): the out-of-process half of the real-Windows checklist ───────────
     // A Windows exe, fixed to x86_64-windows-gnu, that starts the gallery exes (and trk-gui --mode native), drives them
     // with SendMessage/PostMessage, reads the gallery's event log back, and saves a PrintWindow PNG per page.

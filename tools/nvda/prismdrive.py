@@ -126,9 +126,13 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
                     elif line.startswith("sync "):
                         _append("events.txt", line)
                     elif line.strip():
+                        n = self.n + 1  # the number _run will take
                         done = threading.Event()
                         queueHandler.queueFunction(queueHandler.eventQueue, self._run, line, done)
-                        done.wait(60)
+                        if not done.wait(60):
+                            # the command never finished: say so, and stop, so a later `sync` cannot report a state it never reached
+                            _append("events.txt", "err %d timeout" % n)
+                            return
             except FileNotFoundError:
                 pass
             except Exception:
