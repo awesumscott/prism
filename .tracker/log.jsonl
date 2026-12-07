@@ -1087,3 +1087,6 @@
 {"op":"setState","id":"01M970B8B8209GTNKF2B1PZMJ0","state":"done","ts":1796618927398}
 {"op":"appendBody","id":"01M970B8B8209GTNKF2B1PZMJ0","text":"Landed on review 2026-12-07 (180627c). ABI: rides major 5 (orchestrator: major 5 is this arc's unreleased bump, so its tightened statuses — out-of-range index, set_state bits, bevel_depth — are part of the same break; c-abi.md's major-5 notes should list them, check in 17a).","ts":1796618927451}
 {"op":"setState","id":"01M970B8C1Z5HENPW6SXK7RBFM","state":"leased","holder":"lane-03","ts":1796618931250}
+{"op":"setState","id":"01M970B8AFQJGD9AA13410RF01","state":"done","ts":1796619598019}
+{"op":"setState","id":"01M970B8C1Z5HENPW6SXK7RBFM","state":"done","ts":1796619598053}
+{"op":"setState","id":"01M970B8CVXSG5Z8D4CZE9ED0S","state":"leased","holder":"lane-03b","ts":1796619616960}
