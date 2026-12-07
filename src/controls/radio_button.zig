@@ -161,8 +161,9 @@ pub const RadioButton = struct {
         const prefix_w: u16 = ctx.textWidth("( ) ");
         // Native button controls add internal padding around the label beyond its raw text extent, so the
         // exact text width truncates the last glyph. Add ~one char-cell of slack in a pixel projection
-        // (unit_w > 1); zero in the cell render (unit_w == 1) so cell layout is unchanged.
-        const native_pad: u16 = if (ctx.unit_w > 1) ctx.unit_w else 0;
+        // (`ctx.pixel != null`; the software pixel context leaves `unit_w` at 1, so it is floored at one
+        // space's width); zero in the cell render so cell layout is unchanged.
+        const native_pad: u16 = if (ctx.pixel != null) @max(ctx.unit_w, ctx.textWidth(" ")) else 0;
         const w: u16 = @min(prefix_w +| ctx.textWidth(self.label) +| native_pad, avail.w);
         // Native: height = max(checkbox_box_px, line_height + 2×control_pad) so the round indicator
         // disc and the label text both fit vertically. Cell: line_height unchanged.
@@ -668,4 +669,19 @@ test "RadioButton: wires on_keystroke; Enter and Space activate, other keys do n
     try testing.expect(!rb.control.keystroke(Keystroke.char(0xF003)));
     try testing.expect(!rb.control.keystroke(Keystroke.key(.arrow_down)));
     try testing.expectEqual(@as(usize, 0), group.get());
+}
+
+test "RadioButton: a software pixel context (unit_w == 1) still pads the label by one cell (01M970B8R)" {
+    const m = core.PixelMetrics{};
+    const ctx = core.LayoutContext{ .textWidthFn = struct {
+        fn tw(_: ?*const anyopaque, s: []const u8) u16 {
+            return @intCast(s.len * 8);
+        }
+    }.tw, .line_height = 8, .unit_w = 1, .unit_h = 1, .pixel = &m };
+    var group = Signal(usize).init(0);
+    var ra = RadioButton.init("Abc", 0, &group);
+    const d = ra.control.measure(.{ .w = 200, .h = 100 }, ctx);
+    try testing.expectEqual(ctx.textWidth("( ) ") + ctx.textWidth("Abc") + ctx.textWidth(" "), d.w);
+    var cell_ra = RadioButton.init("Abc", 0, &group);
+    try testing.expectEqual(@as(u16, 7), cell_ra.control.measure(.{ .w = 200, .h = 100 }, core.layout.cell).w);
 }

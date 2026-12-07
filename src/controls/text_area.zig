@@ -629,9 +629,11 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
                 const lw = ctx.textWidth(self.lineSlice(r));
                 if (lw > max_w) max_w = lw;
             }
-            const w: u16 = @min(@max(max_w +| 1, 2), avail.w);
-            // Height: one cell row per line
-            const h: u16 = @min(@as(u16, @intCast(self.num_lines)) *| ctx.line_height, avail.h);
+            // Width: the widest line + the caret column, plus the field inset each side under pixel (paintFn
+            // starts the text `bevel + pad` in).
+            const w: u16 = @min(@max(max_w +| 1, 2) +| 2 *| ctx.fieldInset(), avail.w);
+            // Height: one row per line, plus the field inset above and below under pixel (`nativeLinesH`).
+            const h: u16 = @min(ctx.nativeLinesH(@intCast(@min(self.num_lines, std.math.maxInt(u16))), avail.h), avail.h);
             return .{ .w = w, .h = h };
         }
 
@@ -1394,4 +1396,23 @@ test "TextArea: a Private Use scalar is text" {
     try testing.expect(ta.control.on_keystroke != null);
     try testing.expect(ta.control.keystroke(Keystroke.char(0xF004)));
     try testing.expectEqualStrings("\u{F004}", ta.lineSlice(0));
+}
+
+test "TextArea native: the measured height is nativeLinesH, so all 3 lines paint inside the rect (01M970B8R)" {
+    var ta = TextArea.init();
+    try ta.setText("one\ntwo\nthree");
+    ta.control.native_paint = true;
+    const pm = core.PixelMetrics{};
+    const ctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
+    const d = ta.control.measure(.{ .w = 200, .h = 200 }, ctx);
+    try testing.expectEqual(ctx.nativeLinesH(3, 200), d.h);
+    try testing.expect(d.w >= ctx.textWidth("three") + 2 * ctx.fieldInset());
+    ta.control.arrange(.{ .x = 0, .y = 0, .w = d.w, .h = d.h });
+    var ps = try PixelSurface.init(testing.allocator, 200, 100);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 200, .h = 100 });
+    ta.control.paint(&painter, ta.control.rect, &native_test_theme);
+    try testing.expectEqual(@as(usize, 3), ta.last_view_rows); // every line fits the inner field
+    // The cell look keeps one row per line.
+    try testing.expectEqual(@as(u16, 3), ta.control.measure(.{ .w = 40, .h = 40 }, core.layout.cell).h);
 }
