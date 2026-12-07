@@ -74,7 +74,7 @@ pub const ReconNode = struct {
     // instead of a stored slice. `typedValue()` below reconstructs the union fresh on every call.
     typed_tag: TypedTag = .none,
     typed_year: u16 = 0,
-    typed_month: u8 = 0,
+    typed_month: std.time.epoch.Month = .jan,
     typed_day: u8 = 0,
     typed_index: u32 = 0,
     typed_count: u32 = 0,
@@ -1224,7 +1224,7 @@ test "reconstruct: a producer's typed semantic VALUE survives the cross-process 
     switch (out[0].typedValue()) {
         .date => |d| {
             try testing.expectEqual(@as(u16, 2026), d.year);
-            try testing.expectEqual(@as(u8, 9), d.month);
+            try testing.expectEqual(std.time.epoch.Month.sep, d.month);
             try testing.expectEqual(@as(u8, 11), d.day);
         },
         else => return error.WrongTypedVariant,

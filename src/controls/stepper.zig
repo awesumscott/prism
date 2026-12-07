@@ -1,8 +1,10 @@
 //! `Stepper` — a horizontal Wizard step indicator: `① ─ ② ─ ③` (ascii7: `(1)-(2)-(3)`).
 //!
-//! **Step states**: steps before `current` = done (accent color); the current step = highlighted
-//! (accent, bracketed); steps after current = pending (fg, dimmer). Each step renders as a circled
-//! digit in unicode (①–⑨, then `(N)` fallback for N > 9 or ascii7 tier).
+//! **Step states**: steps before `current` = done (accent color, no brackets); the current step =
+//! bracketed and accent (`[2]` in ascii7/cp437, `[②]` in unicode); steps after current = pending (fg,
+//! dimmer). Done and pending steps render as a circled digit in unicode (①–⑨, then `(N)` fallback for
+//! N > 9 or ascii7 tier). The native rail marks done steps as filled accent boxes and the current step
+//! as an accent ring over the panel colour, so it never reads as completed.
 //!
 //! **Value model**: holds a `current: usize` index into `[0, step_count)`. Two modes — either a direct
 //! `setCurrent` or a bound `*Signal(usize)`. Both clamp to `[0, step_count - 1]`.
@@ -64,9 +66,26 @@ fn stepGlyph(n: usize, buf: []u8) []const u8 {
     return std.mem.print(buf, "({d})", .{one_based}) catch "(??)";
 }
 
+fn satU32(n: usize) u32 {
+    return @intCast(@min(n, std.math.maxInt(u32)));
+}
+
+/// What step `n` draws as when `cur` is the current step: the current one is bracketed (`[2]` / `[②]`),
+/// every other step is its glyph. The one source for the render and the measure, so they cannot disagree.
+fn stepText(n: usize, cur: usize, buf: []u8) []const u8 {
+    if (n != cur) return stepGlyph(n, buf);
+    var g: [16]u8 = undefined;
+    const inner: []const u8 = if (glyphs.current() == .unicode and n + 1 <= 9)
+        circled_digits[n]
+    else
+        std.mem.print(&g, "{d}", .{n + 1}) catch "?";
+    return std.mem.print(buf, "[{s}]", .{inner}) catch "[?]";
+}
+
 pub const Stepper = struct {
     control: Control,
-    /// Total number of steps (>= 1; normalised to 1 if 0).
+    /// Total number of steps, always >= 1. Read freely; written only by `init` and `setStepCount`, which
+    /// keep `current` inside it.
     step_count: usize,
     /// Current step index (0-based, clamped to [0, step_count - 1]).
     current: usize = 0,
@@ -127,6 +146,22 @@ pub const Stepper = struct {
         }
     }
 
+    /// Change the number of steps (0 counts as 1), clamping the current step into the new range and
+    /// invalidating the layout. A clamped current step fires `on_change` like any other step change.
+    pub fn setStepCount(self: *Stepper, n: usize) void {
+        const count = @max(n, 1);
+        if (count == self.step_count) return;
+        const old = self.currentStep();
+        self.step_count = count;
+        self.control.invalidate(.measure);
+        const now = self.currentStep();
+        if (now != old) {
+            self.current = now;
+            if (self.step_sig) |sg| sg.set(now);
+            if (self.on_change) |h| h(&self.control, now, self.control.ctx);
+        }
+    }
+
     /// Bind to a `Signal(usize)`. Reads through the signal; `sig.set(s)` drives the stepper.
     pub fn bindStep(self: *Stepper, sig: *Signal(usize)) error{TooManySubscribers}!void {
         try bindOptional(usize, &self.step_sig, &self.control, sig, .visual);
@@ -139,10 +174,11 @@ pub const Stepper = struct {
 
     // ── step glyph width in cells ───────────────────────────────────────────────────────────────
 
-    fn stepWidth(n: usize, ctx: core.LayoutContext) u16 {
-        // unicode circled digit = 1 cell wide; ascii7 "(N)" = 3 chars for single-digit, etc.
-        var buf: [16]u8 = undefined;
-        return ctx.textWidth(stepGlyph(n, &buf));
+    fn stepWidth(n: usize, cur: usize, ctx: core.LayoutContext) u16 {
+        // unicode circled digit = 1 cell wide; ascii7 "(N)" = 3 chars for single-digit, etc.; the current
+        // step adds its brackets (and loses the parentheses in ascii7).
+        var buf: [32]u8 = undefined;
+        return ctx.textWidth(stepText(n, cur, &buf));
     }
 
     fn connectorWidth(ctx: core.LayoutContext) u16 {
@@ -154,8 +190,9 @@ pub const Stepper = struct {
         if (n == 0) return 0;
         var w: u16 = 0;
         const conn_w = connectorWidth(ctx);
+        const cur = self.currentStep();
         for (0..n) |i| {
-            w +|= stepWidth(i, ctx);
+            w +|= stepWidth(i, cur, ctx);
             if (i + 1 < n) {
                 // " connector " — space on each side
                 w +|= 1 +| conn_w +| 1;
@@ -183,12 +220,12 @@ pub const Stepper = struct {
         const conn = connector();
 
         var x = r.x;
-        var glyph_buf: [16]u8 = undefined;
+        var glyph_buf: [32]u8 = undefined;
         for (0..self.step_count) |i| {
             if (x >= end) break;
             // Determine color: done or current = accent; pending = fg
             const col: Color = if (i <= cur) accent else base_fg;
-            const glyph = stepGlyph(i, &glyph_buf);
+            const glyph = stepText(i, cur, &glyph_buf);
             x = render.drawText(s, x, r.y, end, glyph, col);
             if (i + 1 < self.step_count) {
                 // Connector: color is accent if both endpoints are done-or-current (i <= cur),
@@ -219,13 +256,13 @@ pub const Stepper = struct {
         const border_rgba = painter.resolveColor(theme.color(.border), false);
         const cur = self.currentStep();
 
-        const n: u32 = @intCast(self.step_count);
+        const n: u32 = @intCast(@min(self.step_count, std.math.maxInt(u32)));
         const marker: u32 = @min(@as(u32, painter.ps.metrics.line_height), r.h -| 2);
         const cy = r.y +| r.h / 2;
         const my = cy -| marker / 2;
         // Evenly distribute marker centers across the inner width.
         const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
-        const span = r.w -| 2 *| pad;
+        const span = r.w -| 2 *| pad -| marker; // the last marker ends at the inner edge, not past it
         const step_pitch: u32 = if (n > 1) span / (n - 1) else 0;
 
         // Connectors first (so markers sit on top).
@@ -244,8 +281,12 @@ pub const Stepper = struct {
         while (i < n) : (i += 1) {
             const mx = r.x +| pad +| i *| step_pitch;
             const box = PixelRect{ .x = mx, .y = my, .w = marker, .h = marker };
-            if (i <= cur) {
+            if (i < cur) {
                 painter.fillRect(box, accent_rgba);
+            } else if (i == cur) {
+                // The current step is a ring, not a filled (completed) box.
+                painter.fillRect(box, bg_rgba);
+                painter.bevelFrame(box, accent_rgba, accent_rgba, @max(1, marker / 4));
             } else {
                 painter.fillRect(box, bg_rgba);
                 painter.bevelFrame(box, border_rgba, border_rgba, 1);
@@ -259,7 +300,7 @@ pub const Stepper = struct {
     /// today (the ruling's "and its label if the model has one" — it doesn't).
     fn semanticValueFn(c: *const Control) core.SemanticValue {
         const self: *const Stepper = @fieldParentPtr("control", c);
-        return .{ .index = .{ .index = @intCast(self.currentStep()), .count = @intCast(self.step_count) } };
+        return .{ .index = .{ .index = satU32(self.currentStep()), .count = satU32(self.step_count) } };
     }
 
     fn onKeystroke(c: *Control, ks: Keystroke) bool {
@@ -455,8 +496,9 @@ test "Stepper: render — done steps in accent, pending in fg, connector follows
     // Connector at 4: done side → accent
     try testing.expectEqualStrings("-", s.at(4, 0).glyph());
     try testing.expectEqual(core.Color.yellow, s.at(4, 0).fg);
-    // Step 2 "(2)" at 6-8: current → accent
-    try testing.expectEqualStrings("(", s.at(6, 0).glyph());
+    // Step 2 "[2]" at 6-8: current → accent, bracketed (not the done steps' "(N)")
+    try testing.expectEqualStrings("[", s.at(6, 0).glyph());
+    try testing.expectEqualStrings("2", s.at(7, 0).glyph());
     try testing.expectEqual(core.Color.yellow, s.at(6, 0).fg);
     // Connector at 10: between current (1) and pending (2) → fg
     try testing.expectEqualStrings("-", s.at(10, 0).glyph());
@@ -477,8 +519,8 @@ test "Stepper: single step renders without connector" {
     var s = try Surface.init(testing.allocator, 40, 5);
     defer s.deinit(testing.allocator);
     st.control.render(&s);
-    // Just "(1)" at accent
-    try testing.expectEqualStrings("(", s.at(0, 0).glyph());
+    // Just the current step, "[1]", at accent
+    try testing.expectEqualStrings("[", s.at(0, 0).glyph());
     try testing.expectEqual(core.Color.yellow, s.at(0, 0).fg);
 }
 
@@ -574,4 +616,88 @@ test "Stepper: semantic face — set_value action advances one step" {
     st.setCurrent(3);
     st.control.actions[0].handler.?(&st.control, null);
     try testing.expectEqual(@as(usize, 3), st.currentStep());
+}
+
+test "Stepper: the current step is bracketed, so it reads differently from a done one (cell render)" {
+    const saved = glyphs.mode;
+    glyphs.force(.ascii7);
+    defer glyphs.mode = saved;
+
+    var st = Stepper.init(3, 1);
+    _ = st.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell);
+    st.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 1 });
+    var s = try Surface.init(testing.allocator, 40, 1);
+    defer s.deinit(testing.allocator);
+    st.control.render(&s);
+    var out: [64]u8 = undefined;
+    var n: usize = 0;
+    for (0..17) |x| {
+        const g = s.at(@intCast(x), 0).glyph();
+        @memcpy(out[n..][0..g.len], g);
+        n += g.len;
+    }
+    try testing.expectEqualStrings("(1) - [2] - (3)", std.mem.trimEnd(u8, out[0..n], " "));
+    // A two-digit current step still measures what it draws.
+    var big = Stepper.init(12, 10);
+    const d = big.control.measure(.{ .w = 200, .h = 1 }, core.layout.cell);
+    big.control.arrange(.{ .x = 0, .y = 0, .w = d.w, .h = 1 });
+    var s2 = try Surface.init(testing.allocator, d.w, 1);
+    defer s2.deinit(testing.allocator);
+    big.control.render(&s2);
+    try testing.expectEqualStrings("]", s2.at(d.w - 8, 0).glyph()); // "[11] - (12)": the bracket closes before the last step
+}
+
+test "Stepper native paint: the current step is a ring (centre not filled), done filled, last marker not clipped" {
+    var st = Stepper.init(3, 1);
+    st.control.native_paint = true;
+    st.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 24 };
+    var ps = try PixelSurface.init(testing.allocator, 200, 24);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 200, .h = 24 });
+    st.control.paint(&painter, st.control.rect, &native_test_theme);
+    const accent = rgbaOf(.yellow, true);
+    const bg = rgbaOf(.black, true);
+    const marker: u32 = 8; // the 8x8 test font's line height
+    const pm = core.PixelMetrics{};
+    const inset: u32 = @as(u32, pm.bevel_width) + pm.control_pad;
+    const pitch = (200 - 2 * inset - marker) / 2;
+    const cy: u32 = 12;
+    // Done marker 0: filled at its centre.
+    try testing.expectEqual(accent, ps.get(inset + marker / 2, cy));
+    // Current marker 1: accent ring at its edge, panel colour at its centre.
+    try testing.expectEqual(accent, ps.get(inset + pitch, cy));
+    try testing.expectEqual(bg, ps.get(inset + pitch + marker / 2, cy));
+    // Pending marker 2 sits whole inside the rect: its right edge is the inner edge, not clipped.
+    const last_x = inset + 2 * pitch;
+    try testing.expect(last_x + marker <= 200 - inset);
+    try testing.expectEqual(@as(u32, 200 - inset), last_x + marker);
+    // ... and it is really painted there: its outline (border token) reaches its last column.
+    try testing.expectEqual(rgbaOf(.blue, false), ps.get(last_x + marker - 1, cy));
+}
+
+test "Stepper: setStepCount normalises to >= 1, clamps current and fires on_change once" {
+    var fired: u32 = 0;
+    var st = Stepper.init(10, 8);
+    st.on_change = struct {
+        fn f(_: *Control, _: usize, ctx: ?*anyopaque) void {
+            const p: *u32 = @ptrCast(@alignCast(ctx.?));
+            p.* += 1;
+        }
+    }.f;
+    st.control.ctx = &fired;
+    st.control.needs_measure = false;
+    st.setStepCount(5);
+    try testing.expectEqual(@as(usize, 4), st.currentStep());
+    try testing.expectEqual(@as(u32, 1), fired);
+    try testing.expect(st.control.needs_measure);
+    st.setStepCount(0);
+    try testing.expectEqual(@as(usize, 1), st.step_count);
+    try testing.expectEqual(@as(usize, 0), st.currentStep());
+}
+
+test "Stepper: a step count past u32 saturates in the semantic value (no @intCast panic)" {
+    var st = Stepper.init(std.math.maxInt(usize), 5);
+    const v = st.control.vtable.semanticValue.?(&st.control);
+    try testing.expectEqual(@as(u32, std.math.maxInt(u32)), v.index.count);
+    try testing.expectEqual(@as(u32, 5), v.index.index);
 }

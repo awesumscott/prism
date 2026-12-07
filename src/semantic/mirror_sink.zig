@@ -272,7 +272,7 @@ pub const SemanticMirror = struct {
             .none => {},
             .date => |d| {
                 self.p16(d.year);
-                self.p8(d.month);
+                self.p8(@backingInt(d.month));
                 self.p8(d.day);
             },
             .index => |ix| {

@@ -9,6 +9,10 @@
 //! (rendered in their own color as the swatch). Arrow keys (Left/Right) move the selection. Enter
 //! does NOT consume (the parent acts on the selection).
 //!
+//! The selection is a palette index (`index`, written only by `setIndex`); `selected()` derives the colour.
+//! Every route (arrows, Home/End, `setSelected`) goes through it, so each real change invalidates and fires
+//! `on_change` once. `setSelected` with a colour the palette lacks (`.default`) does nothing.
+//!
 //! Design call: only the 8 named non-default colors are shown (`black`…`white`). `Color.default` is
 //! not a selectable swatch — the picker is for explicit color choice. The palette could grow; the
 //! layout is factored for that (SWATCH_COUNT drives the width).
@@ -32,6 +36,7 @@ const Theme = core.Theme;
 
 /// The palette — the 8 named ANSI terminal colors, in order. `Color.default` is excluded.
 pub const PALETTE = [_]Color{ .black, .red, .green, .yellow, .blue, .magenta, .cyan, .white };
+pub const Index = std.math.IntFittingRange(0, PALETTE.len - 1);
 pub const SWATCH_COUNT: u16 = @intCast(PALETTE.len);
 /// Each swatch is 3 columns: 2-char abbreviation + 1 space (last swatch has no trailing space but
 /// we still allocate it so the width formula is uniform).
@@ -46,8 +51,8 @@ const ABBREV = [_][]const u8{ "Bk", "Rd", "Gn", "Yw", "Bl", "Mg", "Cy", "Wh" };
 
 pub const ColorPicker = struct {
     control: Control,
-    /// Currently selected color (must be one of the PALETTE entries).
-    selected: Color = .white,
+    /// Index of the selected swatch in PALETTE. Private: written only by `setIndex`; read the colour with `selected()`.
+    index: Index = PALETTE.len - 1,
     /// Per-instance foreground for the marker/bracket. `.default` ⇒ theme fg.
     fg: Color = .default,
     /// Optional on_change callback. Fires when selection changes.
@@ -63,54 +68,53 @@ pub const ColorPicker = struct {
         .owner_draw = true,
     };
 
-    pub fn init(selected: Color) ColorPicker {
+    pub fn init(initial: Color) ColorPicker {
         return .{
             .control = .{
                 .vtable = &vtable,
                 .role = .group,
                 .on_keystroke = onKeystroke,
             },
-            .selected = normalizePaletteColor(selected),
+            .index = paletteIndexOf(initial) orelse 0, // a colour outside the palette starts on the first entry
         };
     }
 
-    /// Ensure the color is in PALETTE. Falls back to the first palette entry if not.
-    fn normalizePaletteColor(c: Color) Color {
-        for (PALETTE) |p| if (p == c) return c;
-        return PALETTE[0];
+    /// The palette slot of `c`, null for a colour the palette does not hold (`.default`).
+    fn paletteIndexOf(c: Color) ?Index {
+        for (PALETTE, 0..) |p, i| if (p == c) return @intCast(i);
+        return null;
     }
 
-    /// Index of `selected` in PALETTE (0-based). Always valid after normalization.
+    /// The selected colour, derived from the stored index.
+    pub fn selected(self: *const ColorPicker) Color {
+        return PALETTE[self.index];
+    }
+
     fn selectedIndex(self: *const ColorPicker) usize {
-        for (PALETTE, 0..) |p, i| if (p == self.selected) return i;
-        return 0;
+        return self.index;
+    }
+
+    /// The one writer of the selection: invalidates and fires `on_change` on a real change.
+    fn setIndex(self: *ColorPicker, i: Index) void {
+        if (i == self.index) return;
+        self.index = i;
+        self.control.invalidate(.visual);
+        if (self.on_change) |f| f(&self.control, self.selected(), self.control.ctx);
     }
 
     /// Move selection by `delta` (-1 or +1) within the palette (clamps at ends, no wrap).
     pub fn adjustSelection(self: *ColorPicker, delta: i8) void {
-        const idx = self.selectedIndex();
-        const new_idx: usize = blk: {
-            if (delta < 0) {
-                if (idx == 0) break :blk 0;
-                break :blk idx - 1;
-            } else {
-                if (idx + 1 >= PALETTE.len) break :blk PALETTE.len - 1;
-                break :blk idx + 1;
-            }
-        };
-        if (new_idx == idx) return;
-        self.selected = PALETTE[new_idx];
-        self.control.invalidate(.visual);
-        if (self.on_change) |f| f(&self.control, self.selected, self.control.ctx);
+        const idx = self.index;
+        if (delta < 0) {
+            if (idx > 0) self.setIndex(idx - 1);
+        } else if (@as(usize, idx) + 1 < PALETTE.len) {
+            self.setIndex(idx + 1);
+        }
     }
 
-    /// Directly set the selected color. No-op if not in PALETTE.
+    /// Directly set the selected color. A real no-op for a colour not in PALETTE (`.default` included).
     pub fn setSelected(self: *ColorPicker, c: Color) void {
-        const normalized = normalizePaletteColor(c);
-        if (normalized == self.selected) return;
-        self.selected = normalized;
-        self.control.invalidate(.visual);
-        if (self.on_change) |f| f(&self.control, self.selected, self.control.ctx);
+        if (paletteIndexOf(c)) |i| self.setIndex(i);
     }
 
     // ── vtable ────────────────────────────────────────────────────────────────────────────────────
@@ -150,17 +154,17 @@ pub const ColorPicker = struct {
         // Row 0: bracket markers — "[" before selected, "]" after; "  " for others
         if (r.h >= 1) {
             for (PALETTE, 0..) |_, i| {
-                const sx: u16 = r.x +| (@as(u16, @intCast(i)) * SWATCH_W);
-                if (sx + 2 > end_x) break;
+                const sx: u16 = r.x +| (@as(u16, @intCast(i)) *| SWATCH_W);
+                if (sx +| 2 > end_x) break;
                 const marker_col = if (c.focused and s.host_focused) accent else base;
                 if (i == sel_idx) {
-                    _ = render.drawText(s, sx, r.y, sx + 2, "[]", marker_col);
+                    _ = render.drawText(s, sx, r.y, sx +| 2, "[]", marker_col);
                 } else {
-                    _ = render.drawText(s, sx, r.y, sx + 2, "  ", base);
+                    _ = render.drawText(s, sx, r.y, sx +| 2, "  ", base);
                 }
                 // trailing space of the swatch slot
-                if (i + 1 < PALETTE.len and sx + 3 <= end_x) {
-                    _ = render.drawText(s, sx + 2, r.y, sx + 3, " ", base);
+                if (i + 1 < PALETTE.len and sx +| 3 <= end_x) {
+                    _ = render.drawText(s, sx +| 2, r.y, sx +| 3, " ", base);
                 }
             }
         }
@@ -168,12 +172,12 @@ pub const ColorPicker = struct {
         // Row 1: color abbreviations rendered in their own color (the "swatch")
         if (r.h >= 2) {
             for (PALETTE, 0..) |col, i| {
-                const sx: u16 = r.x +| (@as(u16, @intCast(i)) * SWATCH_W);
-                if (sx + 2 > end_x) break;
+                const sx: u16 = r.x +| (@as(u16, @intCast(i)) *| SWATCH_W);
+                if (sx +| 2 > end_x) break;
                 const text_col = if (col == .black) border else col; // black-on-black invisible; use border
-                _ = render.drawText(s, sx, r.y + 1, sx + 2, ABBREV[i], text_col);
-                if (i + 1 < PALETTE.len and sx + 3 <= end_x) {
-                    _ = render.drawText(s, sx + 2, r.y + 1, sx + 3, " ", base);
+                _ = render.drawText(s, sx, r.y +| 1, sx +| 2, ABBREV[i], text_col);
+                if (i + 1 < PALETTE.len and sx +| 3 <= end_x) {
+                    _ = render.drawText(s, sx +| 2, r.y +| 1, sx +| 3, " ", base);
                 }
             }
         }
@@ -231,13 +235,11 @@ pub const ColorPicker = struct {
                     return true;
                 }, // Left/Up → prev
                 .home => {
-                    self.selected = PALETTE[0];
-                    self.control.invalidate(.visual);
+                    self.setIndex(0);
                     return true;
                 }, // Home
                 .end => {
-                    self.selected = PALETTE[PALETTE.len - 1];
-                    self.control.invalidate(.visual);
+                    self.setIndex(PALETTE.len - 1);
                     return true;
                 }, // End
                 else => return false,
@@ -251,7 +253,7 @@ const testing = std.testing;
 
 test "ColorPicker: init normalizes to a palette entry; default.white is valid" {
     const cp = ColorPicker.init(.white);
-    try testing.expectEqual(Color.white, cp.selected);
+    try testing.expectEqual(Color.white, cp.selected());
     try testing.expectEqual(core.Role.group, cp.control.role);
     try testing.expect(cp.control.on_keystroke != null);
     try testing.expect(cp.control.vtable.widget == null);
@@ -259,7 +261,7 @@ test "ColorPicker: init normalizes to a palette entry; default.white is valid" {
 
 test "ColorPicker: init normalizes Color.default to black (first palette entry)" {
     const cp = ColorPicker.init(.default);
-    try testing.expectEqual(Color.black, cp.selected);
+    try testing.expectEqual(Color.black, cp.selected());
 }
 
 test "ColorPicker: measure returns COLOR_PICKER_W x COLOR_PICKER_H when avail is large" {
@@ -280,15 +282,38 @@ test "ColorPicker: adjustSelection moves through palette; clamps at ends (no wra
     var cp = ColorPicker.init(.black); // index 0
     try testing.expectEqual(@as(usize, 0), cp.selectedIndex());
     cp.adjustSelection(1); // → red (index 1)
-    try testing.expectEqual(Color.red, cp.selected);
+    try testing.expectEqual(Color.red, cp.selected());
     cp.adjustSelection(-1); // → black (index 0)
-    try testing.expectEqual(Color.black, cp.selected);
+    try testing.expectEqual(Color.black, cp.selected());
     cp.adjustSelection(-1); // already at 0 — no-op
-    try testing.expectEqual(Color.black, cp.selected);
+    try testing.expectEqual(Color.black, cp.selected());
     // Jump to white (last)
-    cp.selected = Color.white;
+    cp.setIndex(PALETTE.len - 1);
     cp.adjustSelection(1); // already last — no-op
-    try testing.expectEqual(Color.white, cp.selected);
+    try testing.expectEqual(Color.white, cp.selected());
+}
+
+test "ColorPicker: Home/End fire on_change; setSelected(.default) and out-of-palette are real no-ops" {
+    var count: u32 = 0;
+    var cp = ColorPicker.init(.green);
+    cp.on_change = struct {
+        fn f(_: *Control, _: Color, ctx: ?*anyopaque) void {
+            const c: *u32 = @ptrCast(@alignCast(ctx.?));
+            c.* += 1;
+        }
+    }.f;
+    cp.control.ctx = &count;
+    try testing.expect(cp.control.keystroke(Keystroke.key(.home)));
+    try testing.expectEqual(Color.black, cp.selected());
+    try testing.expectEqual(@as(u32, 1), count);
+    try testing.expect(cp.control.keystroke(Keystroke.key(.end)));
+    try testing.expectEqual(Color.white, cp.selected());
+    try testing.expectEqual(@as(u32, 2), count);
+    cp.control.needs_render = false;
+    cp.setSelected(.default); // not a swatch: nothing changes, nothing fires
+    try testing.expectEqual(Color.white, cp.selected());
+    try testing.expectEqual(@as(u32, 2), count);
+    try testing.expect(!cp.control.needs_render);
 }
 
 test "ColorPicker: setSelected changes color; same color is no-op (callback not fired)" {
@@ -302,7 +327,7 @@ test "ColorPicker: setSelected changes color; same color is no-op (callback not 
     }.f;
     cp.control.ctx = &count;
     cp.setSelected(.green);
-    try testing.expectEqual(Color.green, cp.selected);
+    try testing.expectEqual(Color.green, cp.selected());
     try testing.expectEqual(@as(u32, 1), count);
     cp.setSelected(.green); // same → no callback
     try testing.expectEqual(@as(u32, 1), count);
@@ -311,13 +336,13 @@ test "ColorPicker: setSelected changes color; same color is no-op (callback not 
 test "ColorPicker: Right/Left/Home/End keys navigate; unknown keys not consumed" {
     var cp = ColorPicker.init(.black);
     try testing.expect(cp.control.keystroke(Keystroke.key(.arrow_right))); // Right → red
-    try testing.expectEqual(Color.red, cp.selected);
+    try testing.expectEqual(Color.red, cp.selected());
     try testing.expect(cp.control.keystroke(Keystroke.key(.arrow_left))); // Left → black
-    try testing.expectEqual(Color.black, cp.selected);
+    try testing.expectEqual(Color.black, cp.selected());
     try testing.expect(cp.control.keystroke(Keystroke.key(.end))); // End → white
-    try testing.expectEqual(Color.white, cp.selected);
+    try testing.expectEqual(Color.white, cp.selected());
     try testing.expect(cp.control.keystroke(Keystroke.key(.home))); // Home → black
-    try testing.expectEqual(Color.black, cp.selected);
+    try testing.expectEqual(Color.black, cp.selected());
     try testing.expect(!cp.control.keystroke(Keystroke.char('x')));
 }
 
@@ -467,9 +492,9 @@ test "ColorPicker native paint: the CELL render is UNCHANGED by the paint slot (
 test "ColorPicker: private-use text is not a key; a modified arrow steps as the plain arrow" {
     var cp = ColorPicker.init(.black);
     try testing.expect(!cp.control.keystroke(Keystroke.char(0xF005)));
-    try testing.expectEqual(Color.black, cp.selected);
+    try testing.expectEqual(Color.black, cp.selected());
     try testing.expect(cp.control.keystroke(Keystroke.with(.arrow_right, .{ .ctrl = true })));
-    try testing.expectEqual(Color.red, cp.selected);
+    try testing.expectEqual(Color.red, cp.selected());
 }
 
 test "ColorPicker native: measure under the native context sizes the chips it paints (01M970B8H)" {

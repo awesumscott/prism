@@ -3,7 +3,8 @@
 //! **Value model**: holds a `current: usize` zero-based page index into `[0, page_count)`. Two reactivity
 //! modes — either a bound `*Signal(usize)` (call `bindPage`) or direct `setPage`. Both paths clamp to
 //! `[0, page_count - 1]` and invalidate visually. The selected page renders between `[` and `]` in the
-//! theme accent; all others render in `fg`. The prev (`‹`/`<`) and next (`›`/`>`) arrows sit at the far
+//! theme accent; all others render in `fg`. With many pages the strip is windowed: `< 1 … 49 [50] 51 … 100 >`
+//! (first, last, current and its neighbours; an ellipsis for a hidden run), so it stays short and the next arrow always draws. The prev (`‹`/`<`) and next (`›`/`>`) arrows sit at the far
 //! left and right; they are dim when at the boundary.
 //!
 //! **Keys**: Left / Right move one page; digit keys `1`–`9` jump to that page number
@@ -34,7 +35,8 @@ const glyphs = core.glyphs;
 
 pub const Pagination = struct {
     control: Control,
-    /// Total number of pages (> 0). Always kept >= 1 internally.
+    /// Total number of pages, always >= 1. Read freely; written only by `init` and `setPageCount`, which
+    /// keep `current` inside it.
     page_count: usize,
     /// Current page index (0-based, clamped to [0, page_count-1]).
     current: usize = 0,
@@ -112,6 +114,22 @@ pub const Pagination = struct {
         }
     }
 
+    /// Change the number of pages (0 counts as 1), clamping the current page into the new range and
+    /// invalidating the layout. A clamped current page fires `on_change` like any other page change.
+    pub fn setPageCount(self: *Pagination, n: usize) void {
+        const count = @max(n, 1);
+        if (count == self.page_count) return;
+        const old = self.currentPage();
+        self.page_count = count;
+        self.control.invalidate(.measure);
+        const now = self.currentPage();
+        if (now != old) {
+            self.current = now;
+            if (self.page_sig) |sg| sg.set(now);
+            if (self.on_change) |h| h(&self.control, now, self.control.ctx);
+        }
+    }
+
     /// Bind to a `Signal(usize)`. Reads through the signal; `sig.set(p)` drives the pagination.
     pub fn bindPage(self: *Pagination, sig: *Signal(usize)) error{TooManySubscribers}!void {
         try bindOptional(usize, &self.page_sig, &self.control, sig, .visual);
@@ -123,45 +141,83 @@ pub const Pagination = struct {
         unbindOptional(usize, &self.page_sig, &self.current, &self.control);
     }
 
-    // ── measure: "< p1 p2 [p3] p4 p5 >" (each page number + brackets for current) ─────────────
-    // Width = 1 (prev) + 1 (space) + per-page slots + 1 (space) + 1 (next)
-    // Per-page slot: "[N]" for current (3+digits), "N" for others (digits) + 1 space separator.
-    // Decision: a simple fixed-width model — each page uses max(digits(page_count)) columns, current
-    // gets +2 for the brackets. This keeps the strip stable-width as the user pages through.
+    // ── the strip: "< 1 … 49 [50] 51 … 100 >" ──────────────────────────────────────────────────
+    // The strip shows the first and last page and the current page with one neighbour each side. A
+    // run of hidden pages is an ellipsis, or the page itself when only one is hidden. The window is at
+    // most `MAX_ITEMS` long however many pages there are, so measuring it is O(1).
 
-    fn pageNumWidth(page_count: usize, ctx: core.LayoutContext) u16 {
-        // How many columns a page NUMBER occupies (the widest page number in the range).
-        // page numbers are 1-based display: "1" through page_count.
-        var n = page_count;
-        var digits: u16 = 0;
-        while (n > 0) : (n /= 10) digits += 1;
-        if (digits == 0) digits = 1;
-        // In cell context, textWidth of a digit is 1. Use ctx for correctness.
-        var buf: [20]u8 = undefined;
-        const s = std.mem.print(&buf, "{d}", .{page_count}) catch "9";
-        return ctx.textWidth(s);
+    const Item = union(enum) { page: usize, gap };
+    const MAX_ITEMS = 9; // 5 pages (first, cur-1, cur, cur+1, last) + 4 gaps
+
+    fn window(cur: usize, n: usize, out: *[MAX_ITEMS]Item) []const Item {
+        const cand = [_]usize{ 0, cur -| 1, cur, @min(cur +| 1, n - 1), n - 1 };
+        var len: usize = 0;
+        var prev: ?usize = null;
+        for (cand) |p| {
+            if (prev) |q| {
+                if (p == q) continue;
+                const hidden = p - q - 1;
+                if (hidden == 1) {
+                    out[len] = .{ .page = q + 1 };
+                    len += 1;
+                } else if (hidden > 1) {
+                    out[len] = .gap;
+                    len += 1;
+                }
+            }
+            out[len] = .{ .page = p };
+            len += 1;
+            prev = p;
+        }
+        return out[0..len];
     }
 
+    fn gapGlyph() []const u8 {
+        return switch (glyphs.current()) {
+            .ascii7, .cp437 => "..",
+            .unicode => "\xe2\x80\xa6", // U+2026 …
+        };
+    }
+
+    /// The text of `item` (a 1-based page number, or the ellipsis), in `buf`.
+    fn itemText(item: Item, buf: *[24]u8) []const u8 {
+        return switch (item) {
+            .page => |p| std.mem.print(buf, "{d}", .{p + 1}) catch "?",
+            .gap => gapGlyph(),
+        };
+    }
+
+    /// Width of `item` as the cell strip draws it: its text, plus the brackets when it is the current page.
+    fn itemWidth(item: Item, cur: usize, ctx: core.LayoutContext) u16 {
+        var buf: [24]u8 = undefined;
+        const w = ctx.textWidth(itemText(item, &buf));
+        return switch (item) {
+            .page => |p| if (p == cur) w +| ctx.textWidth("[") +| ctx.textWidth("]") else w,
+            .gap => w,
+        };
+    }
+
+    /// The whole strip's width: both arrows, the window's items and the spaces between them, and the
+    /// field inset on each side in a pixel context.
     fn stripWidth(self: *const Pagination, ctx: core.LayoutContext) u16 {
-        const n = self.page_count;
-        const pnw = pageNumWidth(n, ctx); // width of widest page number
         const cur = self.currentPage();
-        // sum: prev(1) + space(1) + for each page: number_w + (2 if current else 0) + sep(1) - trailing sep
-        var w: u16 = 2; // "< " prefix
-        for (0..n) |i| {
-            w +|= pnw;
-            if (i == cur) w +|= 2; // brackets "[" + "]"
-            if (i + 1 < n) w +|= 1; // space separator between pages
+        var items: [MAX_ITEMS]Item = undefined;
+        const win = window(cur, self.page_count, &items);
+        const sp = ctx.textWidth(" ");
+        var w: u16 = 2 *| ctx.fieldInset();
+        w +|= ctx.textWidth(prevGlyph()) +| sp;
+        for (win, 0..) |it, i| {
+            w +|= itemWidth(it, cur, ctx);
+            if (i + 1 < win.len) w +|= sp;
         }
-        w +|= 2; // " >" suffix
-        return w;
+        return w +| sp +| ctx.textWidth(nextGlyph());
     }
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *Pagination = @fieldParentPtr("control", c);
         if (avail.h == 0 or avail.w == 0) return .{ .w = 0, .h = 0 };
         const w = @min(self.stripWidth(ctx), avail.w);
-        return .{ .w = w, .h = @min(ctx.line_height, avail.h) };
+        return .{ .w = w, .h = @min(ctx.nativeControlH(avail.h), avail.h) };
     }
 
     fn renderFn(c: *const Control, s: *Surface) void {
@@ -180,21 +236,23 @@ pub const Pagination = struct {
         x = render.drawText(s, x, r.y, end, prevGlyph(), prev_col);
         x = render.drawText(s, x, r.y, end, " ", base_fg);
 
-        // Page numbers
-        var buf: [32]u8 = undefined;
-        for (0..self.page_count) |i| {
-            if (x >= end) break;
-            const label = std.mem.print(&buf, "{d}", .{i + 1}) catch "?";
-            if (i == cur) {
+        // The window's items, each only if it still leaves room for " >": the next arrow always draws.
+        var items: [MAX_ITEMS]Item = undefined;
+        const win = window(cur, self.page_count, &items);
+        const arrow_w = core.layout.cell.textWidth(" ") +| core.layout.cell.textWidth(nextGlyph());
+        var buf: [24]u8 = undefined;
+        for (win, 0..) |it, i| {
+            const wi = itemWidth(it, cur, core.layout.cell);
+            if (x +| wi +| arrow_w > end) break;
+            const label = itemText(it, &buf);
+            if (it == .page and it.page == cur) {
                 x = render.drawText(s, x, r.y, end, "[", accent);
                 x = render.drawText(s, x, r.y, end, label, accent);
                 x = render.drawText(s, x, r.y, end, "]", accent);
             } else {
                 x = render.drawText(s, x, r.y, end, label, base_fg);
             }
-            if (i + 1 < self.page_count) {
-                x = render.drawText(s, x, r.y, end, " ", base_fg);
-            }
+            if (i + 1 < win.len) x = render.drawText(s, x, r.y, end, " ", base_fg);
         }
 
         // Next arrow: dim if at last page
@@ -234,12 +292,15 @@ pub const Pagination = struct {
         painter.drawText(x, ty, "<", if (cur == 0) base_rgba else accent_rgba, bg_rgba);
         x +|= 2 *| adv;
 
-        var buf: [32]u8 = undefined;
-        for (0..self.page_count) |i| {
-            if (x +| 3 *| adv > r.x +| r.w) break;
-            const label = std.mem.print(&buf, "{d}", .{i + 1}) catch "?";
+        var items: [MAX_ITEMS]Item = undefined;
+        const win = window(cur, self.page_count, &items);
+        const right = r.x +| r.w -| pad -| adv; // the next arrow's cell
+        var buf: [24]u8 = undefined;
+        for (win) |it| {
+            const label = itemText(it, &buf);
             const lw = @as(u32, painter.ps.metrics.textWidth(label));
-            if (i == cur) {
+            if (x +| lw +| adv > right) break; // keep the next arrow's room
+            if (it == .page and it.page == cur) {
                 // Raised accent button under the current page.
                 const btn = PixelRect{ .x = x -| 1, .y = r.y +| @as(u32, m.bevel_width), .w = lw +| 2, .h = r.h -| 2 *| @as(u32, m.bevel_width) };
                 painter.fillRect(btn, painter.resolveColor(accent_cell, true));
@@ -252,7 +313,7 @@ pub const Pagination = struct {
         }
 
         // Next arrow (">") at the right edge: accent when more pages remain.
-        const nx = r.x +| r.w -| pad -| adv;
+        const nx = right;
         painter.drawText(nx, ty, ">", if (cur + 1 >= self.page_count) base_rgba else accent_rgba, bg_rgba);
     }
 
@@ -566,4 +627,87 @@ test "Pagination: digits are text" {
     try testing.expectEqual(@as(usize, 2), pg.currentPage());
     try testing.expect(!pg.control.keystroke(Keystroke.key(.digit3)));
     try testing.expectEqual(@as(usize, 2), pg.currentPage());
+}
+
+fn rowText(s: *const Surface, w: u16, out: []u8) []const u8 {
+    var n: usize = 0;
+    var x: u16 = 0;
+    while (x < w) : (x += 1) {
+        const g = s.at(x, 0).glyph();
+        @memcpy(out[n..][0..g.len], g);
+        n += g.len;
+    }
+    return out[0..n];
+}
+
+test "Pagination: 100 pages at page 50 in 40 columns shows the windowed strip with [50] and the next arrow" {
+    const saved = glyphs.mode;
+    glyphs.force(.ascii7);
+    defer glyphs.mode = saved;
+
+    var pg = Pagination.init(100, 49);
+    const d = pg.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell);
+    try testing.expectEqual(@as(u16, 26), d.w); // "< 1 .. 49 [50] 51 .. 100 >", not 100 numbers
+    pg.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 1 });
+    var s = try Surface.init(testing.allocator, 40, 1);
+    defer s.deinit(testing.allocator);
+    pg.control.render(&s);
+    var out: [64]u8 = undefined;
+    try testing.expectEqualStrings("< 1 .. 49 [50] 51 .. 100 >", std.mem.trimEnd(u8, rowText(&s, 40, &out), " "));
+}
+
+test "Pagination: a narrow strip still draws the next arrow; measure is O(1) in the page count" {
+    const saved = glyphs.mode;
+    glyphs.force(.ascii7);
+    defer glyphs.mode = saved;
+
+    var pg = Pagination.init(100, 49);
+    pg.control.arrange(.{ .x = 0, .y = 0, .w = 14, .h = 1 });
+    var s = try Surface.init(testing.allocator, 14, 1);
+    defer s.deinit(testing.allocator);
+    pg.control.render(&s);
+    var out: [64]u8 = undefined;
+    const text = std.mem.trimEnd(u8, rowText(&s, 14, &out), " ");
+    try testing.expect(std.mem.endsWith(u8, text, ">"));
+    // A page count no loop could walk measures at once.
+    var huge = Pagination.init(std.math.maxInt(u32), 1);
+    const d = huge.control.measure(.{ .w = 200, .h = 1 }, core.layout.cell);
+    try testing.expect(d.w > 0 and d.w < 40);
+}
+
+test "Pagination: the strip's width follows the window's actual numbers, not the widest" {
+    const saved = glyphs.mode;
+    glyphs.force(.ascii7);
+    defer glyphs.mode = saved;
+
+    var pg = Pagination.init(3, 0);
+    var many = Pagination.init(3, 0);
+    many.setPageCount(300);
+    const a = pg.control.measure(.{ .w = 80, .h = 1 }, core.layout.cell).w;
+    pg.setPageCount(7); // 1 and 2 shown, four hidden, 7 shown
+    const b = pg.control.measure(.{ .w = 80, .h = 1 }, core.layout.cell).w;
+    try testing.expectEqual(@as(u16, 11), a); // "< [1] 2 3 >"
+    try testing.expectEqual(@as(u16, 14), b); // "< [1] 2 .. 7 >"
+    // 300 pages at page 1: "< [1] 2 .. 300 >": the 300 costs three columns, the others one.
+    try testing.expectEqual(@as(u16, 16), many.control.measure(.{ .w = 80, .h = 1 }, core.layout.cell).w);
+}
+
+test "Pagination: setPageCount normalises to >= 1, clamps current and fires on_change once" {
+    var fired: u32 = 0;
+    var pg = Pagination.init(10, 8);
+    pg.on_change = struct {
+        fn f(_: *Control, _: usize, ctx: ?*anyopaque) void {
+            const p: *u32 = @ptrCast(@alignCast(ctx.?));
+            p.* += 1;
+        }
+    }.f;
+    pg.control.ctx = &fired;
+    pg.control.needs_measure = false;
+    pg.setPageCount(5);
+    try testing.expectEqual(@as(usize, 4), pg.currentPage());
+    try testing.expectEqual(@as(u32, 1), fired);
+    try testing.expect(pg.control.needs_measure);
+    pg.setPageCount(0);
+    try testing.expectEqual(@as(usize, 1), pg.page_count);
+    try testing.expectEqual(@as(usize, 0), pg.currentPage());
 }

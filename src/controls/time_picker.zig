@@ -1,9 +1,12 @@
 //! `TimePicker` — 24-hour hour:minute selection via two spinner fields.
 //!
 //! Renders as `HH:MM ^v` (ascii7) / `HH:MM ▲▼` (unicode): the formatted time followed by up/down
-//! glyphs from the active (focused) field. Tab moves between the two internal fields (hour, minute).
-//! Up/Down (or Right/Left for a spinner) increment/decrement the active field with wraparound:
-//! hour wraps 23→0 / 0→23, minute wraps 59→0 / 0→59.
+//! glyphs from the active (focused) field. The picker is one focus stop with `wants_tab`: Tab moves hour to
+//! minute, and on minute it is declined so the ring moves on; Shift+Tab is always the ring's. Focus arriving
+//! (`on_focus`) resets the active field to hour, so every visit starts there. `hour`/`minute` change only
+//! through `setHour`/`setMinute`, which clamp to 0..23 / 0..59 as `init` does.
+//! Up/Down (or Right/Left for a spinner) increment/decrement the active field with wraparound
+//! (`adjustActive`): hour wraps 23→0 / 0→23, minute wraps 59→0 / 0→59.
 //!
 //! Optional `Signal(u8)` bindings for hour and minute follow the NumericUpDown pattern.
 //!
@@ -36,9 +39,10 @@ const Field = enum { hour, minute };
 
 pub const TimePicker = struct {
     control: Control,
-    hour: u8 = 0, // 0–23
-    minute: u8 = 0, // 0–59
-    /// Which field is currently active for key input.
+    /// 0–23 / 0–59; written only through `setHour`/`setMinute` (and `init`), which clamp.
+    hour: u5 = 0,
+    minute: u6 = 0,
+    /// Which field is currently active for key input. Reset to `.hour` whenever focus arrives.
     active: Field = .hour,
     /// Optional bound signals.
     hour_sig: ?*Signal(u8) = null,
@@ -64,9 +68,11 @@ pub const TimePicker = struct {
                 .vtable = &vtable,
                 .role = .field,
                 .on_keystroke = onKeystroke,
+                .on_focus = onFocus,
+                .wants_tab = true,
             },
-            .hour = @min(hour, 23),
-            .minute = @min(minute, 59),
+            .hour = @intCast(@min(hour, 23)),
+            .minute = @intCast(@min(minute, 59)),
         };
     }
 
@@ -74,12 +80,12 @@ pub const TimePicker = struct {
 
     pub fn bindHour(self: *TimePicker, sig: *Signal(u8)) error{TooManySubscribers}!void {
         try bindOptional(u8, &self.hour_sig, &self.control, sig, .visual);
-        self.hour = @min(sig.get(), 23);
+        self.hour = @intCast(@min(sig.get(), 23));
     }
 
     pub fn bindMinute(self: *TimePicker, sig: *Signal(u8)) error{TooManySubscribers}!void {
         try bindOptional(u8, &self.minute_sig, &self.control, sig, .visual);
-        self.minute = @min(sig.get(), 59);
+        self.minute = @intCast(@min(sig.get(), 59));
     }
 
     /// BUG-4 (01M1TAHM6C): `unbindOptional` unsubscribes `&self.control` unconditionally — sound for a
@@ -115,11 +121,11 @@ pub const TimePicker = struct {
 
     // ── mutations ─────────────────────────────────────────────────────────────────────────────────
 
-    /// Set hour (clamps to 0–23, wraps if `wrap` is true). Fires signal + callback.
+    /// Set hour (clamps to 0–23, as `init` does). Fires signal + callback.
     pub fn setHour(self: *TimePicker, h: u8) void {
-        const clamped: u8 = h % 24;
+        const clamped: u8 = @min(h, 23);
         const old = self.currentHour();
-        self.hour = clamped;
+        self.hour = @intCast(clamped);
         if (self.hour_sig) |s| s.set(clamped);
         if (clamped != old) {
             self.control.invalidate(.visual);
@@ -127,11 +133,11 @@ pub const TimePicker = struct {
         }
     }
 
-    /// Set minute (clamps to 0–59). Fires signal + callback.
+    /// Set minute (clamps to 0–59, as `init` does). Fires signal + callback.
     pub fn setMinute(self: *TimePicker, m: u8) void {
-        const clamped: u8 = m % 60;
+        const clamped: u8 = @min(m, 59);
         const old = self.currentMinute();
-        self.minute = clamped;
+        self.minute = @intCast(clamped);
         if (self.minute_sig) |s| s.set(clamped);
         if (clamped != old) {
             self.control.invalidate(.visual);
@@ -272,13 +278,22 @@ pub const TimePicker = struct {
         painter.drawText(tx +| 3 *| adv, ty, time_str[3..5], painter.resolveColor(m_col, false), bg_rgba);
     }
 
+    /// Focus arrives on the hour field, so a refocus never resumes on a stale minute.
+    fn onFocus(c: *Control, gained: bool) void {
+        const self: *TimePicker = @fieldParentPtr("control", c);
+        if (gained and self.active != .hour) {
+            self.active = .hour;
+            c.invalidate(.visual);
+        }
+    }
+
     fn onKeystroke(c: *Control, ks: Keystroke) bool {
         const self: *TimePicker = @fieldParentPtr("control", c);
         switch (ks) {
             .text => return false,
             .chord => |ch| switch (ch.key) {
-                .tab => { // Tab: cycle hour → minute → (let FocusRing handle it on second Tab)
-                    if (ch.mods.shift) return false; // Shift+Tab is the ring's
+                .tab => { // Tab: hour → minute; on minute declined, so the ring moves on
+                    if (ch.mods.shift) return false; // Shift+Tab is always the ring's (design rule 4)
                     if (self.active == .hour) {
                         self.active = .minute;
                         self.control.invalidate(.visual);
@@ -333,18 +348,17 @@ test "TimePicker: init clamps hour/minute to valid range" {
     try testing.expectEqual(@as(u8, 59), tp.currentMinute()); // clamped to 59
 }
 
-test "TimePicker: setHour/setMinute wrap via modulo" {
+test "TimePicker: setHour/setMinute clamp, agreeing with init" {
     var tp = TimePicker.init(0, 0);
-    // setHour wraps: %24
-    tp.setHour(24); // 24 % 24 = 0
-    try testing.expectEqual(@as(u8, 0), tp.currentHour());
-    tp.setHour(25); // 25 % 24 = 1
-    try testing.expectEqual(@as(u8, 1), tp.currentHour());
-    // setMinute wraps: %60
-    tp.setMinute(60); // 60 % 60 = 0
-    try testing.expectEqual(@as(u8, 0), tp.currentMinute());
-    tp.setMinute(61);
-    try testing.expectEqual(@as(u8, 1), tp.currentMinute());
+    tp.setHour(24);
+    try testing.expectEqual(@as(u8, 23), tp.currentHour());
+    tp.setHour(255);
+    try testing.expectEqual(@as(u8, 23), tp.currentHour());
+    tp.setMinute(60);
+    try testing.expectEqual(@as(u8, 59), tp.currentMinute());
+    const t2 = TimePicker.init(24, 60);
+    try testing.expectEqual(tp.currentHour(), t2.currentHour());
+    try testing.expectEqual(tp.currentMinute(), t2.currentMinute());
 }
 
 test "TimePicker: adjustActive wraps at both ends (hour field)" {
@@ -592,4 +606,34 @@ test "TimePicker native: measure under the native context sizes the field it pai
     const cd = tp.control.measure(.{ .w = 40, .h = 5 }, core.layout.cell);
     try testing.expectEqual(TIME_PICKER_W, cd.w);
     try testing.expectEqual(@as(u16, 1), cd.h);
+}
+
+const FocusRing = @import("../input/focus.zig").FocusRing;
+const TextBlock = @import("controls.zig").TextBlock;
+
+test "TimePicker via FocusRing: Tab reaches minute, Tab on minute leaves, Shift+Tab leaves from either, refocus starts on hour" {
+    var tp = TimePicker.init(1, 2);
+    var other = TextBlock.init("o");
+    const items = [_]*Control{ &tp.control, &other.control };
+    var ring = FocusRing.init(&items);
+    try testing.expectEqual(Field.hour, tp.active);
+    try testing.expect(ring.handleKey(Keystroke.key(.tab)));
+    try testing.expectEqual(Field.minute, tp.active); // Tab reached the minute field
+    try testing.expect(tp.control.focused);
+    try testing.expect(ring.handleKey(Keystroke.key(.tab)));
+    try testing.expect(!tp.control.focused and other.control.focused); // Tab on minute left
+    try testing.expect(ring.handleKey(Keystroke.key(.tab))); // wraps back
+    try testing.expect(tp.control.focused);
+    try testing.expectEqual(Field.hour, tp.active); // refocus starts on hour
+    // Shift+Tab leaves from hour ...
+    try testing.expect(ring.handleKey(Keystroke.with(.tab, .{ .shift = true })));
+    try testing.expect(!tp.control.focused);
+    ring.move(1);
+    // ... and from minute, after which the next arrival is on hour again.
+    try testing.expect(ring.handleKey(Keystroke.key(.tab)));
+    try testing.expectEqual(Field.minute, tp.active);
+    try testing.expect(ring.handleKey(Keystroke.with(.tab, .{ .shift = true })));
+    try testing.expect(!tp.control.focused);
+    try testing.expect(ring.focus(&tp.control));
+    try testing.expectEqual(Field.hour, tp.active);
 }

@@ -1533,9 +1533,8 @@ pub export fn prism_statusbar_new_widths(
     return commitNode(tree, node);
 }
 
-/// PropertyGrid's `selected` — a plain `?usize` FIELD (no `setSelected` method exists), so this writes
-/// it directly rather than routing through the mechanical `Setter` vocabulary (no `SetterKind` fits an
-/// optional-clearing set anyway). `has_value = 0` clears the selection (`selected = null`).
+/// PropertyGrid's `selected` — `PropertyGrid.setSelected`, hand-written rather than routed through the
+/// mechanical `Setter` vocabulary (no `SetterKind` fits an optional-clearing set). `has_value = 0` clears the selection (`selected = null`).
 pub export fn prism_propertygrid_set_selected(c: ?*PrismControl, has_value: u8, idx: u32) callconv(.c) i32 {
     const node = nodeOf(c) orelse return PRISM_ERR_NULL;
     if (node.kind != .propertygrid) return PRISM_ERR_KIND;
@@ -1545,9 +1544,7 @@ pub export fn prism_propertygrid_set_selected(c: ?*PrismControl, has_value: u8, 
     // breadcrumb's PRISM_ERR_ARG rather than a THIRD undocumented "index" behavior beside their ERR_ARG
     // and List's clamp.
     const pg = node.bodyOf(.propertygrid) orelse return PRISM_ERR_KIND;
-    if (has_value != 0 and idx >= pg.rows.len) return PRISM_ERR_ARG;
-    pg.selected = if (has_value != 0) @as(usize, idx) else null;
-    node.control().invalidate(.visual);
+    pg.setSelected(if (has_value != 0) @as(usize, idx) else null) catch return PRISM_ERR_ARG;
     return PRISM_OK;
 }
 /// PropertyGrid's `on_commit(row, new_value)` — the payload doesn't fit any existing `CbKind`; wired via

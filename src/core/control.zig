@@ -294,7 +294,7 @@ pub const SemanticValue = union(enum) {
     /// format the control never uses, for no benefit (the wire consumer wants the same fields a human
     /// date picker would render). `day == 0` is Calendar's own "no selection" sentinel — a control with
     /// nothing selected returns `.none` instead, so a wire consumer never has to know that convention.
-    date: struct { year: u16, month: u8, day: u8 },
+    date: struct { year: u16, month: std.time.epoch.Month, day: u8 },
     /// A 0-based index into an ordered sequence (Stepper's current step) plus the sequence length and
     /// an optional per-item label IF the control's model carries one (empty = none — Stepper's model is
     /// index-only today; a future control with labelled items populates it without a new variant).
@@ -320,7 +320,7 @@ pub fn formatTyped(sink: anytype, typed: SemanticValue, style: TypedStyle) void 
             sink.put(style.lead);
             sink.put(decimalPadded(&n, d.year, 4));
             sink.put("-");
-            sink.put(decimalPadded(&n, d.month, 2));
+            sink.put(decimalPadded(&n, @backingInt(d.month), 2));
             sink.put("-");
             sink.put(decimalPadded(&n, d.day, 2));
         },
@@ -484,6 +484,10 @@ pub const Control = struct {
     /// whenever it is focused, and returns false to let focus move on when it has nothing to do with it.
     /// Default false: Tab is the ring's for every other control.
     wants_tab: bool = false,
+    /// Keyboard focus moved onto (`gained`) or off this control: called by `FocusRing` on the actual
+    /// transition, after `focused` is written. A control with focus-relative state (a TimePicker's active
+    /// field) resets it here. null = no interest.
+    on_focus: ?*const fn (*Control, gained: bool) void = null,
     /// Optional model-text injection hook (the native-backend readback seam, 01KZYVNDZ): a backend
     /// that lets the OS own live text (win32's real EDIT — a one-way model→HWND push otherwise)
     /// writes the authoritative native text back into the model through this before synthesizing

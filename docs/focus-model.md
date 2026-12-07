@@ -32,6 +32,10 @@ is wrong for the same reason and by the same bit.
 - `Control.focused` keeps its tree-local meaning, unchanged and window-independent. Every existing
   writer (`FocusRing`, `TableView`'s row/column cursor, `Repl`/`SplitView`-style ad-hoc focus) stays
   correct as written. No control opts in to anything.
+- `Control.on_focus(gained)` is the one optional notification: `FocusRing` calls it on a real change of
+  `focused` (init, `move`, `focus`, `unlight`, `relight`), after the flag is written. A control with
+  focus-relative state uses it (a TimePicker starts each visit on its hour field; a PropertyGrid commits an
+  edit in progress when focus leaves). A writer outside the ring does not call it.
 - The window-level factor **enters the library as an application-set value, never as an import.**
   prism has no window manager and must never acquire one; the embedding application is the only
   thing that knows, and it says so at each consumption point.

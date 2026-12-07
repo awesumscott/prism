@@ -311,7 +311,7 @@ pub const SemanticWire = struct {
                 .date => |d| {
                     w.put(&.{@backingInt(ValueTag.date)});
                     putInt(&w, u16, d.year);
-                    w.put(&.{ d.month, d.day });
+                    w.put(&.{ @backingInt(d.month), d.day });
                 },
                 .index => |ix| {
                     w.put(&.{@backingInt(ValueTag.index)});
@@ -562,7 +562,7 @@ pub const Reader = struct {
             .date => blk: {
                 if (p + 4 > self.buf.len) return null;
                 const year = std.mem.readInt(u16, self.buf[p..][0..2], .little);
-                const month = self.buf[p + 2];
+                const month = std.enums.fromInt(std.time.epoch.Month, self.buf[p + 2]) orelse return null; // month 0 or > 12 ⇒ fail-closed
                 const day = self.buf[p + 3];
                 p += 4;
                 break :blk .{ .date = .{ .year = year, .month = month, .day = day } };
@@ -1034,7 +1034,7 @@ test "SemanticWire: Calendar's typed value (a date) round-trips through serializ
     cal.setDay(11);
     var sink = SemanticWire{};
     semanticView(&cal.control, .{ .host_focused = true, .overlay = null }, &sink);
-    try testing.expectEqual(SemanticValue{ .date = .{ .year = 2026, .month = 9, .day = 11 } }, sink.events[0].typed);
+    try testing.expectEqual(SemanticValue{ .date = .{ .year = 2026, .month = .sep, .day = 11 } }, sink.events[0].typed);
 
     var buf: [128]u8 = undefined;
     const n = sink.serialize(&buf);
@@ -1044,7 +1044,7 @@ test "SemanticWire: Calendar's typed value (a date) round-trips through serializ
     switch (e.typed) {
         .date => |d| {
             try testing.expectEqual(@as(u16, 2026), d.year);
-            try testing.expectEqual(@as(u8, 9), d.month);
+            try testing.expectEqual(std.time.epoch.Month.sep, d.month);
             try testing.expectEqual(@as(u8, 11), d.day);
         },
         else => return error.WrongTypedVariant,
