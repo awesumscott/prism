@@ -27,6 +27,7 @@ const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const TextInputTyped = @import("text_input.zig").TextInputTyped;
 const Control = core.Control;
+const Keystroke = core.Keystroke;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
@@ -72,7 +73,7 @@ pub const PropertyGrid = struct {
             .control = .{
                 .vtable = &vtable,
                 .role = .group,
-                .on_key = onKey,
+                .on_keystroke = onKeystroke,
             },
             .rows = rows,
         };
@@ -114,43 +115,39 @@ pub const PropertyGrid = struct {
 
     // ── key handler ─────────────────────────────────────────────────────────────────────────────────
 
-    fn onKey(c: *Control, key: u21) bool {
+    fn onKeystroke(c: *Control, ks: Keystroke) bool {
         const self: *PropertyGrid = @fieldParentPtr("control", c);
         if (self.editing) {
             // Route keys to the inline TextInput first.
-            switch (key) {
-                '\r', '\n' => {
+            if (ks == .chord) switch (ks.chord.key) {
+                .enter => {
                     self.commitEdit();
                     return true;
                 },
-                0x1B => {
+                .escape => {
                     self.cancelEdit();
                     return true;
-                }, // Escape
-                '\t' => return false, // let FocusRing act on Tab
-                else => {
-                    // All other keys go to the text input (including Backspace, arrows, etc.)
-                    const consumed = self.edit_field.control.on_key.?(&self.edit_field.control, key);
-                    if (consumed) self.control.invalidate(.visual);
-                    // A caret at the field's edge keeps Left/Right, as every text field does (the arrow rule's
-                    // `accepts_text` clause, which reads the grid and not its inline field): focus must not
-                    // leave mid-edit on the arrow that walks the value.
-                    if (key == core.KeySentinel.left or key == core.KeySentinel.right) return true;
-                    return consumed;
                 },
-            }
+                .tab => return false, // let FocusRing act on Tab
+                else => {},
+            };
+            // All other keys go to the text input (including Backspace, arrows, etc.)
+            const consumed = self.edit_field.control.keystroke(ks);
+            if (consumed) self.control.invalidate(.visual);
+            // A caret at the field's edge keeps Left/Right, as every text field does (the arrow rule's
+            // `accepts_text` clause, which reads the grid and not its inline field): focus must not
+            // leave mid-edit on the arrow that walks the value.
+            if (ks == .chord and (ks.chord.key == .arrow_left or ks.chord.key == .arrow_right)) return true;
+            return consumed;
         } else {
             // Not editing: Enter on a selected row starts edit.
-            switch (key) {
-                '\r', '\n' => {
-                    if (self.selected != null) {
-                        self.beginEdit();
-                        return true;
-                    }
-                    return false;
-                },
-                else => return false,
+            if (ks == .chord and ks.chord.key == .enter) {
+                if (self.selected != null) {
+                    self.beginEdit();
+                    return true;
+                }
             }
+            return false;
         }
     }
 
@@ -378,10 +375,10 @@ test "PropertyGrid: zero rows renders nothing (no panic)" {
     pg.control.render(&s); // must not panic
 }
 
-test "PropertyGrid: has on_key (now interactive)" {
+test "PropertyGrid: has on_keystroke (now interactive)" {
     const pg = PropertyGrid.init(&.{});
     try testing.expectEqual(@as(usize, 0), pg.control.vtable.children(&pg.control).len);
-    try testing.expect(pg.control.on_key != null); // interactive since editing landed
+    try testing.expect(pg.control.takesKeys()); // interactive since editing landed
 }
 
 // ── inline editing ────────────────────────────────────────────────────────────────────────────────
@@ -393,7 +390,7 @@ test "PropertyGrid: Enter with selection enters edit mode seeded with current va
     var pg = PropertyGrid.init(&rows);
     pg.selected = 0;
     // Press Enter to enter edit mode.
-    try testing.expect(pg.control.on_key.?(&pg.control, '\r'));
+    try testing.expect(pg.control.keystroke(Keystroke.key(.enter)));
     try testing.expect(pg.editing);
     // Edit field should be seeded with the current value.
     try testing.expectEqualStrings("100", pg.edit_field.slice());
@@ -405,7 +402,7 @@ test "PropertyGrid: Enter with no selection is a no-op" {
     };
     var pg = PropertyGrid.init(&rows);
     pg.selected = null;
-    try testing.expect(!pg.control.on_key.?(&pg.control, '\r'));
+    try testing.expect(!pg.control.keystroke(Keystroke.key(.enter)));
     try testing.expect(!pg.editing);
 }
 
@@ -440,21 +437,21 @@ test "PropertyGrid: editing — keys routed to TextInput, Enter commits via on_c
     pg.on_commit = pgCommitCapture;
 
     // Enter edit mode.
-    _ = pg.control.on_key.?(&pg.control, '\r');
+    _ = pg.control.keystroke(Keystroke.key(.enter));
     try testing.expect(pg.editing);
     try testing.expectEqualStrings("100", pg.edit_field.slice());
 
     // Overwrite value: Backspace three times then type "200".
-    _ = pg.control.on_key.?(&pg.control, '\x08'); // delete '0'
-    _ = pg.control.on_key.?(&pg.control, '\x08'); // delete '0'
-    _ = pg.control.on_key.?(&pg.control, '\x08'); // delete '1'
-    _ = pg.control.on_key.?(&pg.control, '2');
-    _ = pg.control.on_key.?(&pg.control, '0');
-    _ = pg.control.on_key.?(&pg.control, '0');
+    _ = pg.control.keystroke(Keystroke.key(.backspace)); // delete '0'
+    _ = pg.control.keystroke(Keystroke.key(.backspace)); // delete '0'
+    _ = pg.control.keystroke(Keystroke.key(.backspace)); // delete '1'
+    _ = pg.control.keystroke(Keystroke.char('2'));
+    _ = pg.control.keystroke(Keystroke.char('0'));
+    _ = pg.control.keystroke(Keystroke.char('0'));
     try testing.expectEqualStrings("200", pg.edit_field.slice());
 
     // Commit with Enter.
-    _ = pg.control.on_key.?(&pg.control, '\r');
+    _ = pg.control.keystroke(Keystroke.key(.enter));
     try testing.expect(!pg.editing);
     try testing.expectEqual(@as(u32, 1), pg_commit_count);
     try testing.expectEqual(@as(usize, 0), pg_commit_row);
@@ -472,12 +469,12 @@ test "PropertyGrid: editing — Escape cancels without commit" {
     pg.on_commit = pgCommitCapture;
 
     // Enter edit mode.
-    _ = pg.control.on_key.?(&pg.control, '\r');
+    _ = pg.control.keystroke(Keystroke.key(.enter));
     try testing.expect(pg.editing);
     // Type something then cancel.
-    _ = pg.control.on_key.?(&pg.control, 'X');
+    _ = pg.control.keystroke(Keystroke.char('X'));
     // Escape cancels without committing.
-    try testing.expect(pg.control.on_key.?(&pg.control, 0x1B));
+    try testing.expect(pg.control.keystroke(Keystroke.key(.escape)));
     try testing.expect(!pg.editing);
     try testing.expectEqual(@as(u32, 0), pg_commit_count);
 }
@@ -497,13 +494,13 @@ test "PropertyGrid: editing — renders TextInput content in value column" {
     pg.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
 
     // Enter edit mode and type new content.
-    _ = pg.control.on_key.?(&pg.control, '\r');
-    _ = pg.control.on_key.?(&pg.control, '\x08'); // 'd'
-    _ = pg.control.on_key.?(&pg.control, '\x08'); // 'l'
-    _ = pg.control.on_key.?(&pg.control, '\x08'); // 'o'
-    _ = pg.control.on_key.?(&pg.control, 'N');
-    _ = pg.control.on_key.?(&pg.control, 'E');
-    _ = pg.control.on_key.?(&pg.control, 'W');
+    _ = pg.control.keystroke(Keystroke.key(.enter));
+    _ = pg.control.keystroke(Keystroke.key(.backspace)); // 'd'
+    _ = pg.control.keystroke(Keystroke.key(.backspace)); // 'l'
+    _ = pg.control.keystroke(Keystroke.key(.backspace)); // 'o'
+    _ = pg.control.keystroke(Keystroke.char('N'));
+    _ = pg.control.keystroke(Keystroke.char('E'));
+    _ = pg.control.keystroke(Keystroke.char('W'));
 
     var s = try Surface.init(testing.allocator, 20, 5);
     defer s.deinit(testing.allocator);
@@ -623,4 +620,19 @@ test "PropertyGrid native paint: the CELL render is UNCHANGED by the paint slot 
     try testing.expectEqualStrings("A", s.at(0, 0).glyph()); // name column unchanged
     try testing.expectEqual(core.Color.green, s.at(0, 0).fg); // border token (green)
     try testing.expectEqualStrings("X", s.at(4, 0).glyph()); // value column unchanged
+}
+
+test "PropertyGrid: editing: a Private Use scalar reaches the value" {
+    pg_commit_count = 0;
+    pg_commit_val_len = 0;
+    const rows = [_]PropertyRow{.{ .name = "Icon", .value = "x" }};
+    var pg = PropertyGrid.init(&rows);
+    try testing.expect(pg.control.on_keystroke != null);
+    pg.selected = 0;
+    pg.on_commit = pgCommitCapture;
+    _ = pg.control.keystroke(Keystroke.key(.enter));
+    try testing.expect(pg.control.keystroke(Keystroke.char(0xF003)));
+    _ = pg.control.keystroke(Keystroke.key(.enter));
+    try testing.expectEqual(@as(u32, 1), pg_commit_count);
+    try testing.expectEqualStrings("x\u{F003}", pgLastCommitVal());
 }

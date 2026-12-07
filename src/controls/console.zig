@@ -22,7 +22,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
-const KS = core.KeySentinel;
+const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const unicode = @import("../text/unicode.zig");
 const pointer = @import("../input/pointer.zig");
@@ -122,7 +122,7 @@ pub fn ConsoleTyped(
                 .control = .{
                     .vtable = &vtable,
                     .role = .region,
-                    .on_key = onKey,
+                    .on_keystroke = onKeystroke,
                     .on_wheel = onWheel,
                     .accepts_text = true,
                 },
@@ -340,67 +340,67 @@ pub fn ConsoleTyped(
 
         // ── vtable ───────────────────────────────────────────────────────────────────────────────────
 
-        fn onKey(c: *Control, key: u21) bool {
+        fn onKeystroke(c: *Control, ks: Keystroke) bool {
             const self: *Self = @fieldParentPtr("control", c);
-            return switch (key) {
-                KS.up => blk: {
-                    self.scrollUp(1);
-                    break :blk true;
-                }, // Up
-                KS.down => blk: {
-                    self.scrollDown(1);
-                    break :blk true;
-                }, // Down
-                KS.pgup => blk: {
-                    self.scrollUp(10);
-                    break :blk true;
-                }, // PageUp
-                KS.pgdn => blk: {
-                    self.scrollDown(10);
-                    break :blk true;
-                }, // PageDown
-                '\x08', '\x7F' => blk: {
-                    self.inputDeleteLeft();
-                    break :blk true;
-                }, // Backspace
-                '\r', '\n' => blk: {
-                    self.inputSubmit();
-                    break :blk true;
-                }, // Enter
-                KS.left => blk: { // Left
-                    if (self.input_caret > 0) {
-                        self.input_caret = prevScalar(&self.input, self.input_caret);
-                        self.control.invalidate(.visual);
-                    }
-                    break :blk true;
-                },
-                KS.right => blk: { // Right
-                    if (self.input_caret < self.input_len) {
-                        self.input_caret = nextScalar(&self.input, self.input_caret, self.input_len);
-                        self.control.invalidate(.visual);
-                    }
-                    break :blk true;
-                },
-                KS.home => blk: { // Home
-                    self.input_caret = 0;
-                    self.control.invalidate(.visual);
-                    break :blk true;
-                },
-                KS.end => blk: { // End
-                    self.input_caret = self.input_len;
-                    self.control.invalidate(.visual);
-                    break :blk true;
-                },
-                '\t', 0x1B => false, // Tab/Escape: pass to FocusRing
-                else => blk: {
-                    if (key < 0x20) break :blk false;
-                    if (key >= 0x80 and key < 0xA0) break :blk false;
-                    if (key > 0x10FFFF) break :blk false;
-                    if (core.isKeySentinel(key)) break :blk false; // a command code, not text
+            return switch (ks) {
+                .text => |cp| blk: {
+                    if (!core.isTextScalar(cp)) break :blk false;
                     var enc: [4]u8 = undefined;
-                    const n = std.unicode.utf8Encode(@intCast(key), &enc) catch break :blk false;
+                    const n = std.unicode.utf8Encode(cp, &enc) catch break :blk false;
                     self.inputInsert(enc[0..n]);
                     break :blk true;
+                },
+                .chord => |ch| switch (ch.key) {
+                    .arrow_up => blk: {
+                        self.scrollUp(1);
+                        break :blk true;
+                    },
+                    .arrow_down => blk: {
+                        self.scrollDown(1);
+                        break :blk true;
+                    },
+                    .page_up => blk: {
+                        self.scrollUp(10);
+                        break :blk true;
+                    },
+                    .page_down => blk: {
+                        self.scrollDown(10);
+                        break :blk true;
+                    },
+                    .backspace => blk: {
+                        self.inputDeleteLeft();
+                        break :blk true;
+                    },
+                    .enter => blk: {
+                        self.inputSubmit();
+                        break :blk true;
+                    },
+                    .arrow_left => blk: {
+                        if (self.input_caret > 0) {
+                            self.input_caret = prevScalar(&self.input, self.input_caret);
+                            self.control.invalidate(.visual);
+                        }
+                        break :blk true;
+                    },
+                    .arrow_right => blk: {
+                        if (self.input_caret < self.input_len) {
+                            self.input_caret = nextScalar(&self.input, self.input_caret, self.input_len);
+                            self.control.invalidate(.visual);
+                        }
+                        break :blk true;
+                    },
+                    .home => blk: {
+                        self.input_caret = 0;
+                        self.control.invalidate(.visual);
+                        break :blk true;
+                    },
+                    .end => blk: {
+                        self.input_caret = self.input_len;
+                        self.control.invalidate(.visual);
+                        break :blk true;
+                    },
+                    .tab, .escape => false, // pass to FocusRing
+                    else => false,
                 },
             };
         }
@@ -558,7 +558,7 @@ test "Console: accepts_text comes with text_caret, on the bottom input row after
     try Control.expectTextCaret(&c.control);
     try testing.expect(c.control.accepts_text);
     c.prompt = "> ";
-    for ("hi") |ch| _ = c.control.on_key.?(&c.control, ch);
+    for ("hi") |ch| _ = c.control.keystroke(Keystroke.char(ch));
     c.control.rect = .{ .x = 2, .y = 1, .w = 20, .h = 6 };
     c.control.last_ctx = core.layout.cell;
     const r = c.control.vtable.text_caret.?(&c.control);
@@ -678,10 +678,10 @@ test "Console: input submit → callback receives line, input cleared" {
     var c = Console.init();
     c.control.ctx = &ctx_val;
     c.on_submit = onSubmit;
-    _ = c.control.on_key.?(&c.control, 'h');
-    _ = c.control.on_key.?(&c.control, 'i');
+    _ = c.control.keystroke(Keystroke.char('h'));
+    _ = c.control.keystroke(Keystroke.char('i'));
     try testing.expectEqualStrings("hi", c.inputSlice());
-    _ = c.control.on_key.?(&c.control, '\r');
+    _ = c.control.keystroke(Keystroke.key(.enter));
     try testing.expectEqualStrings("hi", ctx_val.buf[0..ctx_val.len]);
     try testing.expectEqualStrings("", c.inputSlice());
     try testing.expectEqual(@as(usize, 0), c.input_caret);
@@ -689,31 +689,31 @@ test "Console: input submit → callback receives line, input cleared" {
 
 test "Console: Backspace deletes one scalar left in input" {
     var c = Console.init();
-    _ = c.control.on_key.?(&c.control, 'A');
-    _ = c.control.on_key.?(&c.control, 'B');
-    _ = c.control.on_key.?(&c.control, '\x08');
+    _ = c.control.keystroke(Keystroke.char('A'));
+    _ = c.control.keystroke(Keystroke.char('B'));
+    _ = c.control.keystroke(Keystroke.key(.backspace));
     try testing.expectEqualStrings("A", c.inputSlice());
     try testing.expectEqual(@as(usize, 1), c.input_caret);
 }
 
 test "Console: input Left/Right/Home/End navigate caret" {
     var c = Console.init();
-    _ = c.control.on_key.?(&c.control, 'X');
-    _ = c.control.on_key.?(&c.control, 'Y');
-    _ = c.control.on_key.?(&c.control, KS.left); // Left → 1
+    _ = c.control.keystroke(Keystroke.char('X'));
+    _ = c.control.keystroke(Keystroke.char('Y'));
+    _ = c.control.keystroke(Keystroke.key(.arrow_left)); // Left → 1
     try testing.expectEqual(@as(usize, 1), c.input_caret);
-    _ = c.control.on_key.?(&c.control, KS.right); // Right → 2
+    _ = c.control.keystroke(Keystroke.key(.arrow_right)); // Right → 2
     try testing.expectEqual(@as(usize, 2), c.input_caret);
-    _ = c.control.on_key.?(&c.control, KS.home); // Home → 0
+    _ = c.control.keystroke(Keystroke.key(.home)); // Home → 0
     try testing.expectEqual(@as(usize, 0), c.input_caret);
-    _ = c.control.on_key.?(&c.control, KS.end); // End → 2
+    _ = c.control.keystroke(Keystroke.key(.end)); // End → 2
     try testing.expectEqual(@as(usize, 2), c.input_caret);
 }
 
 test "Console: Tab and Escape not consumed" {
     var c = Console.init();
-    try testing.expect(!c.control.on_key.?(&c.control, '\t'));
-    try testing.expect(!c.control.on_key.?(&c.control, 0x1B));
+    try testing.expect(!c.control.keystroke(Keystroke.key(.tab)));
+    try testing.expect(!c.control.keystroke(Keystroke.key(.escape)));
 }
 
 test "Console: auto-follow — new output stays at bottom" {
@@ -744,10 +744,10 @@ test "Console: scroll_held — manual scroll up prevents auto-follow" {
 test "Console: Up/Down arrow keys scroll the viewport" {
     var c = ConsoleTyped(8, 32, 32).init();
     for (0..5) |_| c.appendLine("line");
-    _ = c.control.on_key.?(&c.control, KS.up); // Up
-    _ = c.control.on_key.?(&c.control, KS.up); // Up
+    _ = c.control.keystroke(Keystroke.key(.arrow_up)); // Up
+    _ = c.control.keystroke(Keystroke.key(.arrow_up)); // Up
     try testing.expectEqual(@as(usize, 2), c.scroll_up);
-    _ = c.control.on_key.?(&c.control, KS.down); // Down
+    _ = c.control.keystroke(Keystroke.key(.arrow_down)); // Down
     try testing.expectEqual(@as(usize, 1), c.scroll_up);
 }
 
@@ -769,9 +769,9 @@ test "Console: render — scrollback above, input row at bottom" {
     var c = ConsoleTyped(8, 32, 32).init();
     c.prompt = "$ ";
     c.appendLine("output");
-    _ = c.control.on_key.?(&c.control, 'c');
-    _ = c.control.on_key.?(&c.control, 'm');
-    _ = c.control.on_key.?(&c.control, 'd');
+    _ = c.control.keystroke(Keystroke.char('c'));
+    _ = c.control.keystroke(Keystroke.char('m'));
+    _ = c.control.keystroke(Keystroke.char('d'));
 
     _ = c.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     c.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
@@ -802,7 +802,7 @@ test "Console: render — w=0 or h=0 is a no-op" {
 test "Console: role = .region, focusable, no native widget" {
     const c = Console.init();
     try testing.expectEqual(core.Role.region, c.control.role);
-    try testing.expect(c.control.on_key != null);
+    try testing.expect(c.control.takesKeys());
     try testing.expect(c.control.vtable.widget == null);
 }
 
@@ -819,8 +819,8 @@ test "Console: caret advances by display width for wide (double-width) chars" {
 
     var c = ConsoleTyped(4, 32, 32).init();
     c.prompt = "> "; // prompt width = 2
-    // Insert U+4E2D via on_key (codepoint 0x4E2D).
-    _ = c.control.on_key.?(&c.control, 0x4E2D);
+    // Insert U+4E2D via keystroke (codepoint 0x4E2D).
+    _ = c.control.keystroke(Keystroke.char(0x4E2D));
     // input_caret = 3 bytes, displayWidth("中"[0..3]) = 2.
     try testing.expectEqual(@as(usize, 3), c.input_caret); // byte offset is 3
     try testing.expectEqual(@as(u16, 2), unicode.displayWidth(c.input[0..c.input_caret])); // display width is 2
@@ -846,8 +846,8 @@ test "Console: caret advances correctly for ASCII chars (byte == display width)"
 
     var c = ConsoleTyped(4, 32, 32).init();
     c.prompt = "$ "; // prompt width = 2
-    _ = c.control.on_key.?(&c.control, 'A');
-    _ = c.control.on_key.?(&c.control, 'B');
+    _ = c.control.keystroke(Keystroke.char('A'));
+    _ = c.control.keystroke(Keystroke.char('B'));
     // Caret byte offset = 2, display width = 2 — same result, both paths agree.
     try testing.expectEqual(@as(usize, 2), c.input_caret);
     try testing.expectEqual(@as(u16, 2), unicode.displayWidth(c.input[0..c.input_caret]));
@@ -890,7 +890,7 @@ test "Console native paint: a sunken frame + a scrollback text pixel + the input
     var c = ConsoleTyped(16, 32, 32).init();
     c.prompt = "> ";
     c.appendLine("hello");
-    _ = c.control.on_key.?(&c.control, 'x'); // input buffer "x", caret at 1
+    _ = c.control.keystroke(Keystroke.char('x')); // input buffer "x", caret at 1
     c.control.native_paint = true;
     c.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 48 };
     c.control.focused = true;
@@ -973,9 +973,9 @@ test "Console native paint: the CELL render is UNCHANGED (dual-mode invariant)" 
     var c = ConsoleTyped(16, 32, 32).init(); // native_paint = false (default)
     c.prompt = "$ ";
     c.appendLine("output");
-    _ = c.control.on_key.?(&c.control, 'c');
-    _ = c.control.on_key.?(&c.control, 'm');
-    _ = c.control.on_key.?(&c.control, 'd');
+    _ = c.control.keystroke(Keystroke.char('c'));
+    _ = c.control.keystroke(Keystroke.char('m'));
+    _ = c.control.keystroke(Keystroke.char('d'));
     _ = c.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     c.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
     var s = try Surface.init(testing.allocator, 20, 5);
@@ -1052,12 +1052,19 @@ test "Console wheel: scrolls the scrollback by lines (up holds it), down returns
 test "Console: '!' and '\"' are typed text, real PgUp/PgDn page the scrollback" {
     var c = Console.init();
     for (0..40) |_| c.appendLine("line");
-    try testing.expect(c.control.on_key.?(&c.control, '!'));
-    try testing.expect(c.control.on_key.?(&c.control, '"'));
+    try testing.expect(c.control.keystroke(Keystroke.char('!')));
+    try testing.expect(c.control.keystroke(Keystroke.char('"')));
     try testing.expectEqualStrings("!\"", c.inputSlice());
     try testing.expectEqual(@as(usize, 0), c.scroll_up);
-    try testing.expect(c.control.on_key.?(&c.control, KS.pgup));
+    try testing.expect(c.control.keystroke(Keystroke.key(.page_up)));
     try testing.expectEqual(@as(usize, 10), c.scroll_up);
-    try testing.expect(c.control.on_key.?(&c.control, KS.pgdn));
+    try testing.expect(c.control.keystroke(Keystroke.key(.page_down)));
     try testing.expectEqual(@as(usize, 0), c.scroll_up);
+}
+
+test "Console: a Private Use scalar is text" {
+    var c = Console.init();
+    try testing.expect(c.control.on_keystroke != null);
+    try testing.expect(c.control.keystroke(Keystroke.char(0xF004)));
+    try testing.expectEqualStrings("\u{F004}", c.inputSlice());
 }

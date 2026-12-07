@@ -33,7 +33,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
-const KS = core.KeySentinel;
+const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const console_mod = @import("console.zig");
 const completion_popup_mod = @import("completion_popup.zig");
@@ -165,7 +165,7 @@ pub fn ReplTyped(
                 .control = .{
                     .vtable = &vtable,
                     .role = .region,
-                    .on_key = onKey,
+                    .on_keystroke = onKeystroke,
                     .accepts_text = true,
                     // Tab is completion's key: offered to the Repl before the ring cycles focus, and
                     // declined (focus moves on) when neither seam has anything to do (01M28T85G RISK 14).
@@ -363,99 +363,99 @@ pub fn ReplTyped(
 
         // ── vtable ───────────────────────────────────────────────────────────────────────────────────
 
-        fn onKey(c: *Control, key: u21) bool {
+        fn onKeystroke(c: *Control, ks: Keystroke) bool {
             const self: *Self = @fieldParentPtr("control", c);
 
             // ── popup seam: route keys to the popup while it is open ─────────────────────────────
             if (self.isPopupOpen()) {
                 const p = self.popup.?;
-                switch (key) {
-                    0x1B => { // Esc: dismiss without accepting
-                        self.closePopup();
-                        return true; // consumed
-                    },
-                    else => {
-                        // Route to the popup; if it accepts, the on_accept callback already applied the
-                        // completion and closed the popup.
-                        _ = p.onKey(key);
-                        self.control.invalidate(.visual);
-                        return true; // all keys consumed while popup is open
-                    },
+                if (ks == .chord and ks.chord.key == .escape) { // Esc: dismiss without accepting
+                    self.closePopup();
+                    return true; // consumed
                 }
+                // Route to the popup; if it accepts, the on_accept callback already applied the
+                // completion and closed the popup.
+                _ = p.onKeystroke(ks);
+                self.control.invalidate(.visual);
+                return true; // all keys consumed while popup is open
             }
 
             // Intercept Up/Down for history navigation (before Console sees them as scroll).
-            switch (key) {
-                KS.up => { // Up — older history
-                    self.histNavigate(1);
-                    return true;
-                },
-                KS.down => { // Down — newer history (or back to live)
-                    self.histNavigate(-1);
-                    return true;
-                },
-                '\t' => { // Tab — completion (popup seam takes priority over suffix seam)
-                    // ── popup seam ────────────────────────────────────────────────────────────────
-                    if (self.on_candidates) |candidates_fn| {
-                        if (self.popup != null and self.popup_layer != null) {
-                            const candidates_opt = candidates_fn(&self.control, self.console.inputSlice(), self.control.ctx);
-                            // The hook is caller code and may have re-entered and unwired the seam (c-abi.md
-                            // §4a lets a callback re-enter its own tree): re-read the seam AFTER it, never
-                            // trust the check made before the call (01M28T85G BUG 4).
-                            const p = self.popup orelse return true;
-                            const layer = self.popup_layer orelse return true;
-                            if (candidates_opt) |candidates| {
-                                // Refuse (never silently truncate the semantic face) a candidate list
-                                // longer than CompletionPopup's own bounded a11y projection can hold:
-                                // c-abi.md's Invariants ("never a silent clamp") + §9b (ContextMenu's own
-                                // C-ABI construction path refusing an over-long item list) generalize to
-                                // this seam. The whole list is discarded -- exactly as if `on_candidates`
-                                // had returned nothing -- rather than shown with a silently face-truncated
-                                // a11y projection while the visual popup scrolls through all of it
-                                // (completion_popup.zig's `semFaceFits` doc).
-                                if (candidates.len > 0 and CompletionPopup.semFaceFits(candidates)) {
-                                    // Update the candidates slice and show the popup.
-                                    p.candidates = candidates;
-                                    p.ctx = self;
-                                    p.on_accept = popupOnAccept;
-                                    p.show(); // resets selected + accepted
-                                    _ = layer.push(&p.control, popupRect(self.control.rect, candidates, p.max_visible, layer.bounds), &self.control) catch {};
+            switch (ks) {
+                .text => {},
+                .chord => |ch| switch (ch.key) {
+                    .arrow_up => { // older history
+                        self.histNavigate(1);
+                        return true;
+                    },
+                    .arrow_down => { // newer history (or back to live)
+                        self.histNavigate(-1);
+                        return true;
+                    },
+                    .tab => { // completion (popup seam takes priority over suffix seam); Shift+Tab is not completion
+                        if (ch.mods.shift) return false;
+                        // ── popup seam ────────────────────────────────────────────────────────────────
+                        if (self.on_candidates) |candidates_fn| {
+                            if (self.popup != null and self.popup_layer != null) {
+                                const candidates_opt = candidates_fn(&self.control, self.console.inputSlice(), self.control.ctx);
+                                // The hook is caller code and may have re-entered and unwired the seam (c-abi.md
+                                // §4a lets a callback re-enter its own tree): re-read the seam AFTER it, never
+                                // trust the check made before the call (01M28T85G BUG 4).
+                                const p = self.popup orelse return true;
+                                const layer = self.popup_layer orelse return true;
+                                if (candidates_opt) |candidates| {
+                                    // Refuse (never silently truncate the semantic face) a candidate list
+                                    // longer than CompletionPopup's own bounded a11y projection can hold:
+                                    // c-abi.md's Invariants ("never a silent clamp") + §9b (ContextMenu's own
+                                    // C-ABI construction path refusing an over-long item list) generalize to
+                                    // this seam. The whole list is discarded -- exactly as if `on_candidates`
+                                    // had returned nothing -- rather than shown with a silently face-truncated
+                                    // a11y projection while the visual popup scrolls through all of it
+                                    // (completion_popup.zig's `semFaceFits` doc).
+                                    if (candidates.len > 0 and CompletionPopup.semFaceFits(candidates)) {
+                                        // Update the candidates slice and show the popup.
+                                        p.candidates = candidates;
+                                        p.ctx = self;
+                                        p.on_accept = popupOnAccept;
+                                        p.show(); // resets selected + accepted
+                                        _ = layer.push(&p.control, popupRect(self.control.rect, candidates, p.max_visible, layer.bounds), &self.control) catch {};
+                                        self.control.invalidate(.visual);
+                                        return true; // consumed
+                                    }
+                                }
+                                return true; // Tab consumed by the popup seam even with no candidates (or an over-long list refused)
+                            }
+                        }
+                        // ── suffix seam ───────────────────────────────────────────────────────────────
+                        if (self.on_complete) |complete| {
+                            if (complete(&self.control, self.console.inputSlice(), self.control.ctx)) |suffix| {
+                                if (suffix.len > 0) {
+                                    // Append the suffix to the console's input.
+                                    var remaining = suffix;
+                                    while (remaining.len > 0) {
+                                        const avail = input_cap -| self.console.input_len;
+                                        if (avail == 0) break;
+                                        const chunk = @min(remaining.len, avail);
+                                        // Insert at end (after current caret — move caret to end first).
+                                        self.console.input_caret = self.console.input_len;
+                                        const n = @min(chunk, avail);
+                                        @memcpy(self.console.input[self.console.input_len..][0..n], remaining[0..n]);
+                                        self.console.input_len += n;
+                                        self.console.input_caret += n;
+                                        remaining = remaining[chunk..];
+                                    }
                                     self.control.invalidate(.visual);
-                                    return true; // consumed
+                                    return true; // consumed — do not forward Tab to FocusRing
                                 }
                             }
-                            return true; // Tab consumed by the popup seam even with no candidates (or an over-long list refused)
                         }
-                    }
-                    // ── suffix seam ───────────────────────────────────────────────────────────────
-                    if (self.on_complete) |complete| {
-                        if (complete(&self.control, self.console.inputSlice(), self.control.ctx)) |suffix| {
-                            if (suffix.len > 0) {
-                                // Append the suffix to the console's input.
-                                var remaining = suffix;
-                                while (remaining.len > 0) {
-                                    const avail = input_cap -| self.console.input_len;
-                                    if (avail == 0) break;
-                                    const chunk = @min(remaining.len, avail);
-                                    // Insert at end (after current caret — move caret to end first).
-                                    self.console.input_caret = self.console.input_len;
-                                    const n = @min(chunk, avail);
-                                    @memcpy(self.console.input[self.console.input_len..][0..n], remaining[0..n]);
-                                    self.console.input_len += n;
-                                    self.console.input_caret += n;
-                                    remaining = remaining[chunk..];
-                                }
-                                self.control.invalidate(.visual);
-                                return true; // consumed — do not forward Tab to FocusRing
-                            }
-                        }
-                    }
-                    return false; // no completion → forward to FocusRing
+                        return false; // no completion → forward to FocusRing
+                    },
+                    else => {},
                 },
-                else => {},
             }
             // All other keys: delegate to the Console's handler.
-            return self.console.control.on_key.?(&self.console.control, key);
+            return self.console.control.keystroke(ks);
         }
 
         fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
@@ -463,7 +463,7 @@ pub fn ReplTyped(
             // Wire the embedded Console's `.parent` to the LIVE `c` (01KZZ6HWJ): `childrenFn` returns
             // `&.{}` (the Console is "not a separate tree node"), so the generic child-wiring loop in
             // `Control.measure`/`arrange` (`for (children(self)) |k| k.parent = self`) never reaches it —
-            // a `.visual` invalidate fired on `console.control` directly (Console's own `onKey` handlers
+            // a `.visual` invalidate fired on `console.control` directly (Console's own `onKeystroke` handlers
             // for typing/backspace/caret-move, which do NOT also invalidate the outer Repl control) would
             // otherwise never bubble to `self.control.needs_render`, leaving win32.zig's owner-draw
             // `subtreeNeedsRender` walk blind to it (it can only descend via `children()`). Wiring it HERE
@@ -530,7 +530,7 @@ test "Repl: accepts_text comes with text_caret, the embedded Console's" {
     try Control.expectTextCaret(&r.control);
     try testing.expect(r.control.accepts_text);
     r.console.prompt = "% ";
-    _ = r.control.on_key.?(&r.control, 'x');
+    _ = r.control.keystroke(Keystroke.char('x'));
     _ = r.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     r.control.arrange(.{ .x = 1, .y = 0, .w = 20, .h = 5 });
     const c = r.control.vtable.text_caret.?(&r.control);
@@ -555,9 +555,9 @@ test "Repl: submit echoes '<prompt><cmd>' and pushes history" {
     var r = TestRepl.init();
     r.console.prompt = "% ";
     // Type "ls" and press Enter
-    _ = r.control.on_key.?(&r.control, 'l');
-    _ = r.control.on_key.?(&r.control, 's');
-    _ = r.control.on_key.?(&r.control, '\r');
+    _ = r.control.keystroke(Keystroke.char('l'));
+    _ = r.control.keystroke(Keystroke.char('s'));
+    _ = r.control.keystroke(Keystroke.key(.enter));
     // History has "ls"
     try testing.expectEqual(@as(usize, 1), r.histCount());
     try testing.expectEqualStrings("ls", r.histSlice(0));
@@ -590,8 +590,8 @@ test "Repl: on_eval result is appended to scrollback" {
     var r = TestRepl.init();
     r.control.ctx = &ctx_val;
     r.on_eval = evalFn;
-    _ = r.control.on_key.?(&r.control, 'x');
-    _ = r.control.on_key.?(&r.control, '\r');
+    _ = r.control.keystroke(Keystroke.char('x'));
+    _ = r.control.keystroke(Keystroke.key(.enter));
     try testing.expect(ctx_val.called);
     // "42" should be in the scrollback
     var found = false;
@@ -607,30 +607,30 @@ test "Repl: on_eval result is appended to scrollback" {
 test "Repl: history Up recalls previous commands" {
     var r = TestRepl.init();
     // Submit "aaa" then "bbb"
-    inline for ("aaa") |ch| _ = r.control.on_key.?(&r.control, ch);
-    _ = r.control.on_key.?(&r.control, '\r');
-    inline for ("bbb") |ch| _ = r.control.on_key.?(&r.control, ch);
-    _ = r.control.on_key.?(&r.control, '\r');
+    inline for ("aaa") |ch| _ = r.control.keystroke(Keystroke.char(ch));
+    _ = r.control.keystroke(Keystroke.key(.enter));
+    inline for ("bbb") |ch| _ = r.control.keystroke(Keystroke.char(ch));
+    _ = r.control.keystroke(Keystroke.key(.enter));
     try testing.expectEqual(@as(usize, 2), r.histCount());
     // Up once → newest = "bbb"
-    _ = r.control.on_key.?(&r.control, KS.up);
+    _ = r.control.keystroke(Keystroke.key(.arrow_up));
     try testing.expectEqualStrings("bbb", r.console.inputSlice());
     // Up again → older = "aaa"
-    _ = r.control.on_key.?(&r.control, KS.up);
+    _ = r.control.keystroke(Keystroke.key(.arrow_up));
     try testing.expectEqualStrings("aaa", r.console.inputSlice());
 }
 
 test "Repl: history Down returns to live buffer" {
     var r = TestRepl.init();
-    inline for ("cmd") |ch| _ = r.control.on_key.?(&r.control, ch);
-    _ = r.control.on_key.?(&r.control, '\r');
+    inline for ("cmd") |ch| _ = r.control.keystroke(Keystroke.char(ch));
+    _ = r.control.keystroke(Keystroke.key(.enter));
     // Type new input
-    inline for ("new") |ch| _ = r.control.on_key.?(&r.control, ch);
+    inline for ("new") |ch| _ = r.control.keystroke(Keystroke.char(ch));
     // Up → recall "cmd" (live "new" is saved)
-    _ = r.control.on_key.?(&r.control, KS.up);
+    _ = r.control.keystroke(Keystroke.key(.arrow_up));
     try testing.expectEqualStrings("cmd", r.console.inputSlice());
     // Down → restore "new"
-    _ = r.control.on_key.?(&r.control, KS.down);
+    _ = r.control.keystroke(Keystroke.key(.arrow_down));
     try testing.expectEqualStrings("new", r.console.inputSlice());
 }
 
@@ -638,8 +638,8 @@ test "Repl: history ring wraps — oldest overwritten" {
     // hist_cap = 3 for this test
     var r = ReplTyped(8, 32, 32, 3, 32).init();
     inline for (.{ "a", "b", "c", "d" }) |cmd| {
-        for (cmd) |ch| _ = r.control.on_key.?(&r.control, ch);
-        _ = r.control.on_key.?(&r.control, '\r');
+        for (cmd) |ch| _ = r.control.keystroke(Keystroke.char(ch));
+        _ = r.control.keystroke(Keystroke.key(.enter));
     }
     try testing.expectEqual(@as(usize, 3), r.histCount());
     try testing.expectEqualStrings("b", r.histSlice(0)); // oldest surviving
@@ -655,22 +655,22 @@ test "Repl: Tab completion appends suffix" {
     }.f;
     var r = TestRepl.init();
     r.on_complete = completeFn;
-    _ = r.control.on_key.?(&r.control, 'h');
-    _ = r.control.on_key.?(&r.control, 'e');
+    _ = r.control.keystroke(Keystroke.char('h'));
+    _ = r.control.keystroke(Keystroke.char('e'));
     // Tab → should complete to "hello"
-    _ = r.control.on_key.?(&r.control, '\t');
+    _ = r.control.keystroke(Keystroke.key(.tab));
     try testing.expectEqualStrings("hello", r.console.inputSlice());
 }
 
 test "Repl: Tab with no completion returns false (forward to FocusRing)" {
     var r = TestRepl.init();
     // No on_complete set → Tab is not consumed
-    try testing.expect(!r.control.on_key.?(&r.control, '\t'));
+    try testing.expect(!r.control.keystroke(Keystroke.key(.tab)));
 }
 
 test "Repl: Escape not consumed (passes to FocusRing)" {
     var r = TestRepl.init();
-    try testing.expect(!r.control.on_key.?(&r.control, 0x1B));
+    try testing.expect(!r.control.keystroke(Keystroke.key(.escape)));
 }
 
 test "Repl: render delegates to Console (ascii7 mode)" {
@@ -681,7 +681,7 @@ test "Repl: render delegates to Console (ascii7 mode)" {
     var r = TestRepl.init();
     r.console.prompt = "> ";
     r.appendLine("output");
-    _ = r.control.on_key.?(&r.control, 'x');
+    _ = r.control.keystroke(Keystroke.char('x'));
 
     _ = r.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     r.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
@@ -704,7 +704,7 @@ test "Repl: a `.visual` invalidate fired directly on the embedded Console bubble
     // control), so this simulates what a live Signal bound directly to the embedded child would do —
     // the exact "background Signal update" shape the tracker task names. `measure` must run first to
     // wire `console.control.parent` (see measureFn); a keystroke-driven mutation (below) also proves
-    // the same bubbling for Console's own `onKey` handlers, which do NOT separately invalidate `self.control`.
+    // the same bubbling for Console's own `onKeystroke` handlers, which do NOT separately invalidate `self.control`.
     var r = TestRepl.init();
     _ = r.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell); // wires console.control.parent
     r.control.needs_render = false;
@@ -716,8 +716,8 @@ test "Repl: a `.visual` invalidate fired directly on the embedded Console bubble
 }
 
 test "Repl: typing a character (no Enter) marks the outer control dirty" {
-    // Console's `inputInsert` (driven by Repl's onKey delegation for an ordinary printable key) invalidates
-    // ONLY `console.control` — Repl's onKey delegates directly with no wrapping `self.control.invalidate`.
+    // Console's `inputInsert` (driven by Repl's onKeystroke delegation for an ordinary printable key) invalidates
+    // ONLY `console.control` — Repl's onKeystroke delegates directly with no wrapping `self.control.invalidate`.
     // Before the parent-spine fix this left the outer Repl's `needs_render` false until Enter (or another
     // Repl-wrapped mutation) happened to dirty the root — the "typed input invisible until Enter" shape.
     var r = TestRepl.init();
@@ -725,7 +725,7 @@ test "Repl: typing a character (no Enter) marks the outer control dirty" {
     r.control.needs_render = false;
     r.console.control.needs_render = false;
 
-    _ = r.control.on_key.?(&r.control, 'x'); // ordinary char, not Up/Down/Tab
+    _ = r.control.keystroke(Keystroke.char('x')); // ordinary char, not Up/Down/Tab
     try testing.expect(r.console.control.needs_render);
     try testing.expect(r.control.needs_render); // now visible to win32.zig's subtreeNeedsRender(root)
 }
@@ -733,21 +733,21 @@ test "Repl: typing a character (no Enter) marks the outer control dirty" {
 test "Repl: role = .region, focusable, no native widget" {
     const r = TestRepl.init();
     try testing.expectEqual(core.Role.region, r.control.role);
-    try testing.expect(r.control.on_key != null);
+    try testing.expect(r.control.takesKeys());
     try testing.expect(r.control.vtable.widget == null);
 }
 
 test "Repl: empty command not pushed to history" {
     var r = TestRepl.init();
-    _ = r.control.on_key.?(&r.control, '\r'); // Enter with empty input
+    _ = r.control.keystroke(Keystroke.key(.enter)); // Enter with empty input
     try testing.expectEqual(@as(usize, 0), r.histCount());
 }
 
 test "Repl: Backspace in input works through delegation" {
     var r = TestRepl.init();
-    _ = r.control.on_key.?(&r.control, 'A');
-    _ = r.control.on_key.?(&r.control, 'B');
-    _ = r.control.on_key.?(&r.control, '\x08');
+    _ = r.control.keystroke(Keystroke.char('A'));
+    _ = r.control.keystroke(Keystroke.char('B'));
+    _ = r.control.keystroke(Keystroke.key(.backspace));
     try testing.expectEqualStrings("A", r.console.inputSlice());
 }
 
@@ -772,7 +772,7 @@ fn noCandidatesFn(_: *Control, prefix: []const u8, _: ?*anyopaque) ?[]const []co
 
 test "Repl popup seam: applyCompletion replaces the input buffer" {
     var r = TestRepl.init();
-    inline for ("he") |ch| _ = r.control.on_key.?(&r.control, ch);
+    inline for ("he") |ch| _ = r.control.keystroke(Keystroke.char(ch));
     try testing.expectEqualStrings("he", r.console.inputSlice());
     r.applyCompletion("hello");
     try testing.expectEqualStrings("hello", r.console.inputSlice());
@@ -804,7 +804,7 @@ test "Repl popup seam: Tab opens popup when all seam fields are wired" {
     r.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 8 });
 
     // Tab should open the popup and push it into the layer.
-    const consumed = r.control.on_key.?(&r.control, '\t');
+    const consumed = r.control.keystroke(Keystroke.key(.tab));
     try testing.expect(consumed); // Tab consumed by popup seam
     try testing.expect(r.isPopupOpen()); // popup is now open
     try testing.expectEqual(@as(usize, 1), layer.count); // pushed onto the layer
@@ -820,7 +820,7 @@ test "Repl popup seam: Tab with no candidates does not open popup" {
     r.on_candidates = noCandidatesFn; // returns null
 
     _ = r.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 8 });
-    _ = r.control.on_key.?(&r.control, '\t'); // Tab: candidates = null → no show
+    _ = r.control.keystroke(Keystroke.key(.tab)); // Tab: candidates = null → no show
     try testing.expect(!r.isPopupOpen());
     try testing.expectEqual(@as(usize, 0), layer.count);
 }
@@ -847,7 +847,7 @@ test "Repl popup seam: an over-long candidate list is refused whole -- never a s
     _ = r.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 8 });
     // Tab: an over-long list is discarded whole (never-clamp-silently), exactly as if `on_candidates`
     // had returned null — the popup never opens, and `popup.candidates` is untouched (still empty).
-    _ = r.control.on_key.?(&r.control, '\t');
+    _ = r.control.keystroke(Keystroke.key(.tab));
     try testing.expect(!r.isPopupOpen());
     try testing.expectEqual(@as(usize, 0), layer.count);
     try testing.expectEqual(@as(usize, 0), popup.candidates.len);
@@ -856,7 +856,7 @@ test "Repl popup seam: an over-long candidate list is refused whole -- never a s
 test "Repl popup seam: keys routed to popup while open; Enter accepts + replaces input" {
     var r = TestRepl.init();
     // Pre-fill input with "al" so the prefix makes semantic sense.
-    inline for ("al") |ch| _ = r.control.on_key.?(&r.control, ch);
+    inline for ("al") |ch| _ = r.control.keystroke(Keystroke.char(ch));
 
     var popup = CompletionPopup.init(&popup_test_candidates);
     var layer = OverlayLayer{};
@@ -868,16 +868,16 @@ test "Repl popup seam: keys routed to popup while open; Enter accepts + replaces
     r.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 8 });
 
     // Open the popup via Tab.
-    _ = r.control.on_key.?(&r.control, '\t');
+    _ = r.control.keystroke(Keystroke.key(.tab));
     try testing.expect(r.isPopupOpen());
     try testing.expectEqual(@as(usize, 0), popup.selected); // "alpha" is first
 
     // Down-arrow: move to "beta" (index 1).
-    _ = r.control.on_key.?(&r.control, KS.down);
+    _ = r.control.keystroke(Keystroke.key(.arrow_down));
     try testing.expectEqual(@as(usize, 1), popup.selected);
 
     // Enter: accept "beta" — input becomes "beta", popup closes, removed from layer.
-    _ = r.control.on_key.?(&r.control, '\r');
+    _ = r.control.keystroke(Keystroke.key(.enter));
     try testing.expect(!r.isPopupOpen());
     try testing.expectEqual(@as(usize, 0), layer.count); // removed from overlay
     try testing.expectEqualStrings("beta", r.console.inputSlice());
@@ -885,7 +885,7 @@ test "Repl popup seam: keys routed to popup while open; Enter accepts + replaces
 
 test "Repl popup seam: Esc closes popup without changing input" {
     var r = TestRepl.init();
-    inline for ("ga") |ch| _ = r.control.on_key.?(&r.control, ch);
+    inline for ("ga") |ch| _ = r.control.keystroke(Keystroke.char(ch));
 
     var popup = CompletionPopup.init(&popup_test_candidates);
     var layer = OverlayLayer{};
@@ -896,10 +896,10 @@ test "Repl popup seam: Esc closes popup without changing input" {
     _ = r.control.measure(.{ .w = 40, .h = 8 }, core.layout.cell);
     r.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 8 });
 
-    _ = r.control.on_key.?(&r.control, '\t'); // open
+    _ = r.control.keystroke(Keystroke.key(.tab)); // open
     try testing.expect(r.isPopupOpen());
 
-    _ = r.control.on_key.?(&r.control, 0x1B); // Esc: dismiss without accepting
+    _ = r.control.keystroke(Keystroke.key(.escape)); // Esc: dismiss without accepting
     try testing.expect(!r.isPopupOpen());
     try testing.expectEqual(@as(usize, 0), layer.count);
     try testing.expectEqualStrings("ga", r.console.inputSlice()); // input unchanged
@@ -915,8 +915,8 @@ test "Repl popup seam: suffix seam still works when popup fields are not wired" 
     var r = TestRepl.init();
     r.on_complete = completeFn;
     // popup/popup_layer/on_candidates are null → suffix seam fires
-    inline for ("wo") |ch| _ = r.control.on_key.?(&r.control, ch);
-    _ = r.control.on_key.?(&r.control, '\t');
+    inline for ("wo") |ch| _ = r.control.keystroke(Keystroke.char(ch));
+    _ = r.control.keystroke(Keystroke.key(.tab));
     try testing.expectEqualStrings("world", r.console.inputSlice());
 }
 
@@ -931,7 +931,7 @@ test "Repl popup seam: closePopup dismisses an open popup" {
     _ = r.control.measure(.{ .w = 40, .h = 8 }, core.layout.cell);
     r.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 8 });
 
-    _ = r.control.on_key.?(&r.control, '\t'); // open
+    _ = r.control.keystroke(Keystroke.key(.tab)); // open
     try testing.expect(r.isPopupOpen());
 
     r.closePopup(); // explicit close (e.g. outside-click handler)
@@ -962,7 +962,7 @@ test "Repl popup seam: popup seam takes priority over suffix seam on Tab" {
     _ = r.control.measure(.{ .w = 40, .h = 8 }, core.layout.cell);
     r.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 8 });
 
-    _ = r.control.on_key.?(&r.control, '\t');
+    _ = r.control.keystroke(Keystroke.key(.tab));
     // Popup opened (popup seam won).
     try testing.expect(r.isPopupOpen());
     // The input was NOT changed by the suffix seam.
@@ -988,7 +988,7 @@ test "Repl popup seam: an on_candidates hook that unwires the seam re-entrantly 
     r.on_candidates = unwiringCandidatesFn;
     _ = r.control.measure(.{ .w = 40, .h = 8 }, core.layout.cell);
     r.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 8 });
-    try testing.expect(r.control.on_key.?(&r.control, '\t')); // consumed; the unwired seam shows nothing
+    try testing.expect(r.control.keystroke(Keystroke.key(.tab))); // consumed; the unwired seam shows nothing
     try testing.expectEqual(@as(usize, 0), layer.count);
     try testing.expect(!r.isPopupOpen());
 }
@@ -1001,8 +1001,8 @@ test "Repl: out_sig fires on submit with the submitted command" {
     r.bindOutput(&sig);
 
     // Type "hello" and press Enter
-    inline for ("hello") |ch| _ = r.control.on_key.?(&r.control, ch);
-    _ = r.control.on_key.?(&r.control, '\r');
+    inline for ("hello") |ch| _ = r.control.keystroke(Keystroke.char(ch));
+    _ = r.control.keystroke(Keystroke.key(.enter));
 
     try testing.expectEqualStrings("hello", sig.get());
 }
@@ -1012,19 +1012,19 @@ test "Repl: out_sig updates to each successive command" {
     var r = TestRepl.init();
     r.bindOutput(&sig);
 
-    inline for ("first") |ch| _ = r.control.on_key.?(&r.control, ch);
-    _ = r.control.on_key.?(&r.control, '\r');
+    inline for ("first") |ch| _ = r.control.keystroke(Keystroke.char(ch));
+    _ = r.control.keystroke(Keystroke.key(.enter));
     try testing.expectEqualStrings("first", sig.get());
 
-    inline for ("second") |ch| _ = r.control.on_key.?(&r.control, ch);
-    _ = r.control.on_key.?(&r.control, '\r');
+    inline for ("second") |ch| _ = r.control.keystroke(Keystroke.char(ch));
+    _ = r.control.keystroke(Keystroke.key(.enter));
     try testing.expectEqualStrings("second", sig.get());
 }
 
 test "Repl: out_sig not set — no crash on submit" {
     var r = TestRepl.init(); // out_sig = null
-    inline for ("cmd") |ch| _ = r.control.on_key.?(&r.control, ch);
-    _ = r.control.on_key.?(&r.control, '\r'); // must not panic
+    inline for ("cmd") |ch| _ = r.control.keystroke(Keystroke.char(ch));
+    _ = r.control.keystroke(Keystroke.key(.enter)); // must not panic
     try testing.expectEqual(@as(usize, 1), r.histCount());
 }
 
@@ -1034,7 +1034,7 @@ test "Repl: out_sig carries empty string on empty-command submit (not pushed to 
     var sig = Signal([]const u8).init("sentinel");
     var r = TestRepl.init();
     r.bindOutput(&sig);
-    _ = r.control.on_key.?(&r.control, '\r'); // Enter with empty input
+    _ = r.control.keystroke(Keystroke.key(.enter)); // Enter with empty input
     // Signal unchanged — no notification for empty submit.
     try testing.expectEqualStrings("sentinel", sig.get());
 }
@@ -1045,8 +1045,8 @@ test "Repl: out_sig clamped to hist_line_cap on overflow" {
     var r = ReplTyped(4, 16, 16, 2, 4).init(); // hist_line_cap = 4
     r.bindOutput(&sig);
     // Type 7 chars ("abcdefg") but only 4 fit in hist_line_cap.
-    inline for ("abcdefg") |ch| _ = r.control.on_key.?(&r.control, ch);
-    _ = r.control.on_key.?(&r.control, '\r');
+    inline for ("abcdefg") |ch| _ = r.control.keystroke(Keystroke.char(ch));
+    _ = r.control.keystroke(Keystroke.key(.enter));
     // Signal carries the first 4 bytes (clamped).
     try testing.expectEqualStrings("abcd", sig.get());
 }
@@ -1077,7 +1077,7 @@ fn rgbaOf(c: Color, is_bg: bool) Rgba {
 test "Repl native paint: a sunken frame + the input line is legible in native mode" {
     var r = TestRepl.init();
     r.appendLine("previous output");
-    inline for ("ls") |ch| _ = r.control.on_key.?(&r.control, ch); // input buffer "ls"
+    inline for ("ls") |ch| _ = r.control.keystroke(Keystroke.char(ch)); // input buffer "ls"
     r.control.native_paint = true;
     r.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 48 };
     r.control.focused = true;
@@ -1145,7 +1145,7 @@ test "Repl native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
     var r = TestRepl.init(); // native_paint = false (default)
     r.console.prompt = "> ";
     r.appendLine("output");
-    _ = r.control.on_key.?(&r.control, 'x');
+    _ = r.control.keystroke(Keystroke.char('x'));
     _ = r.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     r.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
     var s = try Surface.init(testing.allocator, 20, 5);
@@ -1190,4 +1190,21 @@ test "Repl native scroll: the painted scrollback window follows the Console's sc
             try testing.expectEqual(ref.get(x, y), ps.get(x, y));
         }
     }
+}
+
+test "Repl: Shift+Tab is not completion" {
+    const completeFn = struct {
+        fn f(_: *Control, prefix: []const u8, _: ?*anyopaque) ?[]const u8 {
+            if (std.mem.startsWith(u8, "hello", prefix)) return "hello"[prefix.len..];
+            return null;
+        }
+    }.f;
+    var r = TestRepl.init();
+    try testing.expect(r.control.on_keystroke != null);
+    r.on_complete = completeFn;
+    _ = r.control.keystroke(Keystroke.char('h'));
+    try testing.expect(!r.control.keystroke(Keystroke.with(.tab, .{ .shift = true })));
+    try testing.expectEqualStrings("h", r.console.inputSlice());
+    try testing.expect(r.control.keystroke(Keystroke.key(.tab)));
+    try testing.expectEqualStrings("hello", r.console.inputSlice());
 }

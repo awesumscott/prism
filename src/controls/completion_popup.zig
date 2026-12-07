@@ -13,7 +13,7 @@
 //!     the selected candidate string and sets `accepted = true` — the host then removes the popup.
 //!   * Escape: the host pops on its own Escape handling; `accepted` stays false.
 //!   * Outside-click: the host's light-dismiss logic (null `OverlayLayer.hitTest`) removes the popup.
-//!   * Key-transparent: no generic `on_key` — the control that opened it (the Repl) drives it through
+//!   * Key-transparent: no generic `on_keystroke` — the control that opened it (the Repl) drives it through
 //!     its own API while it floats (rendering-projections.md §3a).
 //!
 //! ── on_accept callback ──────────────────────────────────────────────────────────────────────────────
@@ -57,7 +57,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
-const KS = core.KeySentinel;
+const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
@@ -213,21 +213,28 @@ pub const CompletionPopup = struct {
     ///   Escape    — returns false; the host pops on its own Escape handling.
     /// Returns true if a key was consumed and resulted in an accept (host should remove from overlay).
     /// Returns false for navigation (cursor moved, no dismiss) or unrecognised keys.
-    pub fn onKey(self: *CompletionPopup, key: u21) bool {
-        switch (key) {
-            KS.up => {
-                self.move(-1);
-                return false;
-            }, // Up
-            KS.down => {
-                self.move(1);
-                return false;
-            }, // Down
-            '\r', '\n', ' ' => {
+    pub fn onKeystroke(self: *CompletionPopup, ks: Keystroke) bool {
+        switch (ks) {
+            .chord => |ch| switch (ch.key) {
+                .arrow_up => {
+                    self.move(-1);
+                    return false;
+                },
+                .arrow_down => {
+                    self.move(1);
+                    return false;
+                },
+                .enter => {
+                    self.accept();
+                    return self.accepted;
+                },
+                else => return false,
+            },
+            .text => |cp| {
+                if (cp != ' ') return false;
                 self.accept();
                 return self.accepted;
             },
-            else => return false,
         }
     }
 
@@ -472,18 +479,18 @@ test "CompletionPopup: accept fires on_accept with the selected candidate and la
     try testing.expectEqualStrings("beta", cp_last_chosen);
 }
 
-test "CompletionPopup: onKey Up/Down navigate, Enter accepts" {
+test "CompletionPopup: onKeystroke Up/Down navigate, Enter accepts" {
     var cp = CompletionPopup.init(&sample_candidates);
     cp.on_accept = cpOnAccept;
     cp.show();
     cp_accept_count = 0;
 
-    try testing.expect(!cp.onKey(KS.down)); // Down → selected 1, no accept
+    try testing.expect(!cp.onKeystroke(Keystroke.key(.arrow_down))); // Down → selected 1, no accept
     try testing.expectEqual(@as(usize, 1), cp.selected);
-    try testing.expect(!cp.onKey(KS.up)); // Up → selected 0
+    try testing.expect(!cp.onKeystroke(Keystroke.key(.arrow_up))); // Up → selected 0
     try testing.expectEqual(@as(usize, 0), cp.selected);
-    try testing.expect(!cp.onKey(KS.down)); // Down → 1
-    try testing.expect(cp.onKey('\r')); // Enter → accept "beta", returns true
+    try testing.expect(!cp.onKeystroke(Keystroke.key(.arrow_down))); // Down → 1
+    try testing.expect(cp.onKeystroke(Keystroke.key(.enter))); // Enter → accept "beta", returns true
     try testing.expect(cp.accepted);
     try testing.expectEqual(@as(u32, 1), cp_accept_count);
     try testing.expectEqualStrings("beta", cp_last_chosen);
@@ -492,7 +499,7 @@ test "CompletionPopup: onKey Up/Down navigate, Enter accepts" {
 test "CompletionPopup: Escape returns false (host-driven dismiss)" {
     var cp = CompletionPopup.init(&sample_candidates);
     cp.show();
-    try testing.expect(!cp.onKey(27)); // Escape → false, popup stays until host pops
+    try testing.expect(!cp.onKeystroke(Keystroke.key(.escape))); // Escape → false, popup stays until host pops
     try testing.expect(!cp.accepted);
 }
 
@@ -568,7 +575,7 @@ test "CompletionPopup: empty candidate list — zero-size, accept is a no-op" {
     try testing.expectEqual(@as(u16, 2), r.h);
 }
 
-test "CompletionPopup: in-overlay dismiss — onKey Enter returns true, host removes it" {
+test "CompletionPopup: in-overlay dismiss — onKeystroke Enter returns true, host removes it" {
     var cp = CompletionPopup.init(&sample_candidates);
     cp.on_accept = cpOnAccept;
     cp.show();
@@ -583,7 +590,7 @@ test "CompletionPopup: in-overlay dismiss — onKey Enter returns true, host rem
 
     cp_accept_count = 0;
     // Enter on "alpha" (selected = 0)
-    const fired = cp.onKey('\r');
+    const fired = cp.onKeystroke(Keystroke.key(.enter));
     try testing.expect(fired); // returns true → host should remove
     try testing.expect(cp.accepted);
     try testing.expectEqualStrings("alpha", cp_last_chosen);
@@ -920,4 +927,11 @@ test "CompletionPopup a11y: a candidate list past MAX_SEM_ITEMS is bounded -- th
     // (repl.zig's Tab handling) must refuse it whole rather than accept a silently-truncated face.
     try testing.expect(!CompletionPopup.semFaceFits(&buf));
     try testing.expect(CompletionPopup.semFaceFits(&sample_candidates));
+}
+
+test "CompletionPopup: Space accepts, other text does not" {
+    var cp = CompletionPopup.init(&.{ "a", "b" });
+    try testing.expect(!cp.onKeystroke(Keystroke.char('x')));
+    try testing.expect(!cp.accepted);
+    try testing.expect(cp.onKeystroke(Keystroke.char(' ')));
 }

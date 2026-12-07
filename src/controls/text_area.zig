@@ -27,7 +27,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
-const KS = core.KeySentinel;
+const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
@@ -226,7 +226,7 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
         }
 
         /// Page the log viewport up one viewport-stride (the host routes PgUp here — a log is
-        /// read-only and outside the focus ring, so the key arrives via the host, never on_key).
+        /// read-only and outside the focus ring, so the key arrives via the host, never on_keystroke).
         /// Clamped so the window never pages above the first line. Software faces only (see
         /// `anchor_seq`); the win32 native EDIT is EM_SCROLLed by the backend instead.
         pub fn pageUp(self: *Self) void {
@@ -309,7 +309,7 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
                 .control = .{
                     .vtable = &vtable,
                     .role = .field,
-                    .on_key = onKey,
+                    .on_keystroke = onKeystroke,
                     .on_wheel = onWheel,
                     .accepts_text = true,
                     .native_edit = nativeEditHook,
@@ -547,41 +547,41 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
 
         // ── vtable ────────────────────────────────────────────────────────────────────────────────────
 
-        fn onKey(c: *Control, key: u21) bool {
+        fn onKeystroke(c: *Control, ks: Keystroke) bool {
             const self: *Self = @fieldParentPtr("control", c);
-            return switch (key) {
-                '\x08', '\x7F' => blk: { // Backspace (^H) and DEL
-                    self.deleteLeft();
-                    break :blk true;
-                },
-                '\r', '\n' => blk: { // Enter: split line
-                    self.splitLine();
-                    break :blk true;
-                },
-                KS.up => self.caretUp(), // Up arrow
-                KS.down => self.caretDown(), // Down arrow
-                KS.left => self.caretLeft(), // Left arrow
-                KS.right => self.caretRight(), // Right arrow
-                KS.home => blk: { // Home
-                    self.caret_col = 0;
-                    self.control.invalidate(.visual);
-                    break :blk true;
-                },
-                KS.end => blk: { // End
-                    self.caret_col = self.line_len[self.caret_row];
-                    self.control.invalidate(.visual);
-                    break :blk true;
-                },
-                '\t', 0x1B => false, // Tab/Escape: pass through to FocusRing
-                else => blk: {
-                    if (key < 0x20) break :blk false;
-                    if (key >= 0x80 and key < 0xA0) break :blk false;
-                    if (key > 0x10FFFF) break :blk false;
-                    if (core.isKeySentinel(key)) break :blk false; // a command code, not text
+            return switch (ks) {
+                .text => |cp| blk: {
+                    if (!core.isTextScalar(cp)) break :blk false;
                     var enc: [4]u8 = undefined;
-                    const n = std.unicode.utf8Encode(@intCast(key), &enc) catch break :blk false;
+                    const n = std.unicode.utf8Encode(cp, &enc) catch break :blk false;
                     self.lineInsert(enc[0..n]);
                     break :blk true;
+                },
+                .chord => |ch| switch (ch.key) {
+                    .backspace => blk: {
+                        self.deleteLeft();
+                        break :blk true;
+                    },
+                    .enter => blk: { // split line
+                        self.splitLine();
+                        break :blk true;
+                    },
+                    .arrow_up => self.caretUp(),
+                    .arrow_down => self.caretDown(),
+                    .arrow_left => self.caretLeft(),
+                    .arrow_right => self.caretRight(),
+                    .home => blk: {
+                        self.caret_col = 0;
+                        self.control.invalidate(.visual);
+                        break :blk true;
+                    },
+                    .end => blk: {
+                        self.caret_col = self.line_len[self.caret_row];
+                        self.control.invalidate(.visual);
+                        break :blk true;
+                    },
+                    .tab, .escape => false, // pass through to FocusRing
+                    else => false,
                 },
             };
         }
@@ -895,19 +895,19 @@ test "TextArea: init has one empty line, caret at (0,0)" {
 
 test "TextArea: printable char inserts into first line" {
     var ta = TextArea.init();
-    _ = ta.control.on_key.?(&ta.control, 'A');
-    _ = ta.control.on_key.?(&ta.control, 'B');
-    _ = ta.control.on_key.?(&ta.control, 'C');
+    _ = ta.control.keystroke(Keystroke.char('A'));
+    _ = ta.control.keystroke(Keystroke.char('B'));
+    _ = ta.control.keystroke(Keystroke.char('C'));
     try testing.expectEqualStrings("ABC", ta.lineSlice(0));
     try testing.expectEqual(@as(usize, 3), ta.caret_col);
 }
 
 test "TextArea: Enter splits the line at caret" {
     var ta = TextArea.init();
-    _ = ta.control.on_key.?(&ta.control, 'A');
-    _ = ta.control.on_key.?(&ta.control, 'B');
-    _ = ta.control.on_key.?(&ta.control, KS.left); // Left: caret_col = 1
-    _ = ta.control.on_key.?(&ta.control, '\r'); // split: line 0 = "A", line 1 = "B"
+    _ = ta.control.keystroke(Keystroke.char('A'));
+    _ = ta.control.keystroke(Keystroke.char('B'));
+    _ = ta.control.keystroke(Keystroke.key(.arrow_left)); // Left: caret_col = 1
+    _ = ta.control.keystroke(Keystroke.key(.enter)); // split: line 0 = "A", line 1 = "B"
     try testing.expectEqual(@as(usize, 2), ta.num_lines);
     try testing.expectEqualStrings("A", ta.lineSlice(0));
     try testing.expectEqualStrings("B", ta.lineSlice(1));
@@ -917,10 +917,10 @@ test "TextArea: Enter splits the line at caret" {
 
 test "TextArea: Backspace joins lines at col 0" {
     var ta = TextArea.init();
-    _ = ta.control.on_key.?(&ta.control, 'A');
-    _ = ta.control.on_key.?(&ta.control, '\r'); // split → 2 lines
+    _ = ta.control.keystroke(Keystroke.char('A'));
+    _ = ta.control.keystroke(Keystroke.key(.enter)); // split → 2 lines
     try testing.expectEqual(@as(usize, 2), ta.num_lines);
-    _ = ta.control.on_key.?(&ta.control, '\x08'); // Backspace at row 1 col 0 → join
+    _ = ta.control.keystroke(Keystroke.key(.backspace)); // Backspace at row 1 col 0 → join
     try testing.expectEqual(@as(usize, 1), ta.num_lines);
     try testing.expectEqualStrings("A", ta.lineSlice(0));
     try testing.expectEqual(@as(usize, 0), ta.caret_row);
@@ -929,71 +929,71 @@ test "TextArea: Backspace joins lines at col 0" {
 
 test "TextArea: Backspace deletes char within a line" {
     var ta = TextArea.init();
-    _ = ta.control.on_key.?(&ta.control, 'A');
-    _ = ta.control.on_key.?(&ta.control, 'B');
-    _ = ta.control.on_key.?(&ta.control, '\x08');
+    _ = ta.control.keystroke(Keystroke.char('A'));
+    _ = ta.control.keystroke(Keystroke.char('B'));
+    _ = ta.control.keystroke(Keystroke.key(.backspace));
     try testing.expectEqualStrings("A", ta.lineSlice(0));
     try testing.expectEqual(@as(usize, 1), ta.caret_col);
 }
 
 test "TextArea: Left/Right navigate within a line" {
     var ta = TextArea.init();
-    _ = ta.control.on_key.?(&ta.control, 'X');
-    _ = ta.control.on_key.?(&ta.control, 'Y');
-    try testing.expect(ta.control.on_key.?(&ta.control, KS.left)); // Left → col 1
+    _ = ta.control.keystroke(Keystroke.char('X'));
+    _ = ta.control.keystroke(Keystroke.char('Y'));
+    try testing.expect(ta.control.keystroke(Keystroke.key(.arrow_left))); // Left → col 1
     try testing.expectEqual(@as(usize, 1), ta.caret_col);
-    try testing.expect(ta.control.on_key.?(&ta.control, KS.right)); // Right → col 2
+    try testing.expect(ta.control.keystroke(Keystroke.key(.arrow_right))); // Right → col 2
     try testing.expectEqual(@as(usize, 2), ta.caret_col);
 }
 
 test "TextArea: Left at document start returns false (not consumed)" {
     var ta = TextArea.init();
-    try testing.expect(!ta.control.on_key.?(&ta.control, KS.left));
+    try testing.expect(!ta.control.keystroke(Keystroke.key(.arrow_left)));
 }
 
 test "TextArea: Right at document end returns false (not consumed)" {
     var ta = TextArea.init();
-    _ = ta.control.on_key.?(&ta.control, 'Z');
-    try testing.expect(!ta.control.on_key.?(&ta.control, KS.right));
+    _ = ta.control.keystroke(Keystroke.char('Z'));
+    try testing.expect(!ta.control.keystroke(Keystroke.key(.arrow_right)));
 }
 
 test "TextArea: Up/Down navigate rows with column clamping" {
     var ta = TextArea.init();
-    _ = ta.control.on_key.?(&ta.control, 'A');
-    _ = ta.control.on_key.?(&ta.control, 'B');
-    _ = ta.control.on_key.?(&ta.control, 'C');
-    _ = ta.control.on_key.?(&ta.control, '\r'); // line 0: "ABC", line 1: ""
+    _ = ta.control.keystroke(Keystroke.char('A'));
+    _ = ta.control.keystroke(Keystroke.char('B'));
+    _ = ta.control.keystroke(Keystroke.char('C'));
+    _ = ta.control.keystroke(Keystroke.key(.enter)); // line 0: "ABC", line 1: ""
     // caret is at row 1, col 0; go up
-    try testing.expect(ta.control.on_key.?(&ta.control, KS.up)); // Up → row 0
+    try testing.expect(ta.control.keystroke(Keystroke.key(.arrow_up))); // Up → row 0
     try testing.expectEqual(@as(usize, 0), ta.caret_row);
     try testing.expectEqual(@as(usize, 0), ta.caret_col); // desired 0, valid in "ABC"
     // Move to End of line 0 then Down
-    _ = ta.control.on_key.?(&ta.control, KS.end); // End → col 3
-    try testing.expect(ta.control.on_key.?(&ta.control, KS.down)); // Down → row 1
+    _ = ta.control.keystroke(Keystroke.key(.end)); // End → col 3
+    try testing.expect(ta.control.keystroke(Keystroke.key(.arrow_down))); // Down → row 1
     try testing.expectEqual(@as(usize, 1), ta.caret_row);
     try testing.expectEqual(@as(usize, 0), ta.caret_col); // line 1 empty, clamped to 0
 }
 
 test "TextArea: Up at top returns false, Down at bottom returns false" {
     var ta = TextArea.init();
-    try testing.expect(!ta.control.on_key.?(&ta.control, KS.up)); // Up at row 0
-    try testing.expect(!ta.control.on_key.?(&ta.control, KS.down)); // Down (1 line)
+    try testing.expect(!ta.control.keystroke(Keystroke.key(.arrow_up))); // Up at row 0
+    try testing.expect(!ta.control.keystroke(Keystroke.key(.arrow_down))); // Down (1 line)
 }
 
 test "TextArea: Home/End jump to line bounds" {
     var ta = TextArea.init();
-    _ = ta.control.on_key.?(&ta.control, 'A');
-    _ = ta.control.on_key.?(&ta.control, 'B');
-    _ = ta.control.on_key.?(&ta.control, KS.home); // Home → col 0
+    _ = ta.control.keystroke(Keystroke.char('A'));
+    _ = ta.control.keystroke(Keystroke.char('B'));
+    _ = ta.control.keystroke(Keystroke.key(.home)); // Home → col 0
     try testing.expectEqual(@as(usize, 0), ta.caret_col);
-    _ = ta.control.on_key.?(&ta.control, KS.end); // End → col 2
+    _ = ta.control.keystroke(Keystroke.key(.end)); // End → col 2
     try testing.expectEqual(@as(usize, 2), ta.caret_col);
 }
 
 test "TextArea: Tab and Escape are not consumed" {
     var ta = TextArea.init();
-    try testing.expect(!ta.control.on_key.?(&ta.control, '\t'));
-    try testing.expect(!ta.control.on_key.?(&ta.control, 0x1B));
+    try testing.expect(!ta.control.keystroke(Keystroke.key(.tab)));
+    try testing.expect(!ta.control.keystroke(Keystroke.key(.escape)));
 }
 
 test "TextArea: on_change fires on insert, delete, and split" {
@@ -1008,20 +1008,20 @@ test "TextArea: on_change fires on insert, delete, and split" {
     var ta = TextArea.init();
     ta.control.ctx = &change_count;
     ta.on_change = onChange;
-    _ = ta.control.on_key.?(&ta.control, 'X');
+    _ = ta.control.keystroke(Keystroke.char('X'));
     try testing.expectEqual(@as(u32, 1), change_count);
-    _ = ta.control.on_key.?(&ta.control, '\r');
+    _ = ta.control.keystroke(Keystroke.key(.enter));
     try testing.expectEqual(@as(u32, 2), change_count);
-    _ = ta.control.on_key.?(&ta.control, '\x08');
+    _ = ta.control.keystroke(Keystroke.key(.backspace));
     try testing.expectEqual(@as(u32, 3), change_count);
 }
 
 test "TextArea: measures height = num_lines, width = widest line + 1 caret" {
     var ta = TextArea.init();
-    _ = ta.control.on_key.?(&ta.control, 'A');
-    _ = ta.control.on_key.?(&ta.control, 'B');
-    _ = ta.control.on_key.?(&ta.control, '\r');
-    _ = ta.control.on_key.?(&ta.control, 'C');
+    _ = ta.control.keystroke(Keystroke.char('A'));
+    _ = ta.control.keystroke(Keystroke.char('B'));
+    _ = ta.control.keystroke(Keystroke.key(.enter));
+    _ = ta.control.keystroke(Keystroke.char('C'));
     // 2 lines: "AB" (len 2), "C" (len 1)
     const d = ta.control.measure(.{ .w = 40, .h = 20 }, core.layout.cell);
     try testing.expectEqual(@as(u16, 2), d.h);
@@ -1034,10 +1034,10 @@ test "TextArea: renders all lines; caret on active row when focused" {
     defer core.glyphs.mode = saved;
 
     var ta = TextArea.init();
-    _ = ta.control.on_key.?(&ta.control, 'H');
-    _ = ta.control.on_key.?(&ta.control, 'i');
-    _ = ta.control.on_key.?(&ta.control, '\r');
-    _ = ta.control.on_key.?(&ta.control, 'J');
+    _ = ta.control.keystroke(Keystroke.char('H'));
+    _ = ta.control.keystroke(Keystroke.char('i'));
+    _ = ta.control.keystroke(Keystroke.key(.enter));
+    _ = ta.control.keystroke(Keystroke.char('J'));
     // Two lines: "Hi" (row 0), "J" (row 1); caret at row 1, col 1
     _ = ta.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     ta.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
@@ -1056,7 +1056,7 @@ test "TextArea: renders all lines; caret on active row when focused" {
 test "TextArea: role = .field, focusable, maps to WidgetKind.textarea (win32 P3)" {
     const ta = TextArea.init();
     try testing.expectEqual(core.Role.field, ta.control.role);
-    try testing.expect(ta.control.on_key != null);
+    try testing.expect(ta.control.takesKeys());
     try testing.expect(ta.control.vtable.widget != null);
 }
 
@@ -1064,24 +1064,24 @@ test "TextArea: role = .field, focusable, maps to WidgetKind.textarea (win32 P3)
 
 test "TextArea: maps to WidgetKind.textarea" {
     var ta = TextArea.init();
-    _ = ta.control.on_key.?(&ta.control, 'X');
+    _ = ta.control.keystroke(Keystroke.char('X'));
     const wgt = ta.control.vtable.widget.?(&ta.control);
     try testing.expectEqual(core.WidgetKind.textarea, wgt.kind);
 }
 
 test "TextArea: widget() CRLF-joins active lines (the win32 multiline EDIT convention)" {
     var ta = TextArea.init();
-    _ = ta.control.on_key.?(&ta.control, 'A');
-    _ = ta.control.on_key.?(&ta.control, 'B');
-    _ = ta.control.on_key.?(&ta.control, '\r'); // split: line 0 = "AB", line 1 = ""
-    _ = ta.control.on_key.?(&ta.control, 'C');
+    _ = ta.control.keystroke(Keystroke.char('A'));
+    _ = ta.control.keystroke(Keystroke.char('B'));
+    _ = ta.control.keystroke(Keystroke.key(.enter)); // split: line 0 = "AB", line 1 = ""
+    _ = ta.control.keystroke(Keystroke.char('C'));
     const wgt = ta.control.vtable.widget.?(&ta.control);
     try testing.expectEqualStrings("AB\r\nC", wgt.text);
 }
 
 test "TextArea: widget() on a single-line buffer carries just that line (no trailing CRLF)" {
     var ta = TextArea.init();
-    _ = ta.control.on_key.?(&ta.control, 'Z');
+    _ = ta.control.keystroke(Keystroke.char('Z'));
     const wgt = ta.control.vtable.widget.?(&ta.control);
     try testing.expectEqualStrings("Z", wgt.text);
 }
@@ -1092,10 +1092,10 @@ test "TextArea: out_sig fires on single-line insert with current content" {
     var sig = Signal([]const u8).init("");
     var ta = TextArea.init();
     ta.bindOutput(&sig);
-    _ = ta.control.on_key.?(&ta.control, 'A');
-    _ = ta.control.on_key.?(&ta.control, 'B');
+    _ = ta.control.keystroke(Keystroke.char('A'));
+    _ = ta.control.keystroke(Keystroke.char('B'));
     try testing.expectEqualStrings("AB", sig.get());
-    _ = ta.control.on_key.?(&ta.control, '\x08'); // Backspace: "A"
+    _ = ta.control.keystroke(Keystroke.key(.backspace)); // Backspace: "A"
     try testing.expectEqualStrings("A", sig.get());
 }
 
@@ -1103,11 +1103,11 @@ test "TextArea: out_sig carries multi-line content joined by newline" {
     var sig = Signal([]const u8).init("");
     var ta = TextArea.init();
     ta.bindOutput(&sig);
-    _ = ta.control.on_key.?(&ta.control, 'X');
-    _ = ta.control.on_key.?(&ta.control, '\r'); // split: line 0 = "X", line 1 = ""
+    _ = ta.control.keystroke(Keystroke.char('X'));
+    _ = ta.control.keystroke(Keystroke.key(.enter)); // split: line 0 = "X", line 1 = ""
     // After the split, signal should be "X\n" (two lines: "X" + "").
     try testing.expectEqualStrings("X\n", sig.get());
-    _ = ta.control.on_key.?(&ta.control, 'Y'); // line 1 = "Y" → signal = "X\nY"
+    _ = ta.control.keystroke(Keystroke.char('Y')); // line 1 = "Y" → signal = "X\nY"
     try testing.expectEqualStrings("X\nY", sig.get());
 }
 
@@ -1117,7 +1117,7 @@ test "TextArea: BUG-5 -- an external signal write is reconciled even when the sh
     // value, which an external writer (prism_signal_str_set) may have moved elsewhere entirely (sig_len/
     // sig_buf are never touched by anything outside TextArea itself). notifyChange is private, so this
     // reaches it directly (same file) to engineer the exact "same length, same bytes as last push"
-    // collision without depending on which onKey path produces it.
+    // collision without depending on which onKeystroke path produces it.
     // Revert-check: with only the length/chunk compare, the second push below is skipped and
     // `sig.get()` stays "zzz" forever.
     var sig = Signal([]const u8).init("");
@@ -1141,7 +1141,7 @@ test "TextArea: BUG-5 -- an external signal write is reconciled even when the sh
 
 test "TextArea: out_sig not set → no crash on edit" {
     var ta = TextArea.init(); // out_sig = null
-    _ = ta.control.on_key.?(&ta.control, 'Z'); // must not panic
+    _ = ta.control.keystroke(Keystroke.char('Z')); // must not panic
     try testing.expectEqualStrings("Z", ta.lineSlice(0));
 }
 
@@ -1188,7 +1188,7 @@ test "TextArea native paint: a SUNKEN frame — shadow top/left, lit bottom/righ
     var ps = try PixelSurface.init(testing.allocator, 64, 48);
     defer ps.deinit(testing.allocator);
     var ta = TextArea.init();
-    _ = ta.control.on_key.?(&ta.control, 'A');
+    _ = ta.control.keystroke(Keystroke.char('A'));
     ta.control.native_paint = true;
     ta.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 48 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 48 });
@@ -1264,8 +1264,8 @@ test "TextArea native paint: the CELL render is UNCHANGED (dual-mode invariant)"
     core.glyphs.force(.ascii7);
     defer core.glyphs.mode = saved;
     var ta = TextArea.init(); // native_paint = false (default)
-    _ = ta.control.on_key.?(&ta.control, 'H');
-    _ = ta.control.on_key.?(&ta.control, 'i');
+    _ = ta.control.keystroke(Keystroke.char('H'));
+    _ = ta.control.keystroke(Keystroke.char('i'));
     _ = ta.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     ta.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
     var s = try Surface.init(testing.allocator, 20, 5);
@@ -1309,4 +1309,11 @@ test "TextArea wheel: a log pages by lines through the anchor, re-pins at the ta
     // The editor face has no viewport scrolling.
     ta.follow_tail = false;
     try testing.expect(!wheel(&ta.control, .{ .dy = 360 }));
+}
+
+test "TextArea: a Private Use scalar is text" {
+    var ta = TextArea.init();
+    try testing.expect(ta.control.on_keystroke != null);
+    try testing.expect(ta.control.keystroke(Keystroke.char(0xF004)));
+    try testing.expectEqualStrings("\u{F004}", ta.lineSlice(0));
 }

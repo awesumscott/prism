@@ -10,15 +10,13 @@
 //! `Signal([]const u8)` write-through is supported via `bindOutput`: every edit calls `sig.set(text)`,
 //! so any control bound to that signal auto-invalidates. Both hooks may coexist.
 //!
-//! **Semantic face**: `role = .field`, focusable (`on_key` set), renders text + a visible "|" caret when
+//! **Semantic face**: `role = .field`, focusable (`on_keystroke` set), renders text + a visible "|" caret when
 //! focused. Consumes `s.theme` for colors (fg unfocused / accent focused). Maps to `WidgetKind.edit`.
 //!
-//! **Key bindings**: printable Unicode scalars insert at caret (UTF-8 encoded); Backspace (^H / 0x7F)
-//! deletes one scalar left; virtual Left (0xF004) / Right (0xF005) move caret; Home (0xF006) / End
-//! (0xF007) jump to bounds. Shift+Left (0xF008) / Shift+Right (0xF009) / Shift+Home (0xF00A) /
-//! Shift+End (0xF00B) extend the selection. Ctrl-X (0x18) cuts, Ctrl-C (0x03) copies, Ctrl-V (0x16)
-//! pastes from the in-toolkit clipboard slot. Enter, Tab, Escape are NOT consumed so a FocusRing can
-//! act on them.
+//! **Key bindings**: printable Unicode scalars insert at caret (UTF-8 encoded); Backspace
+//! deletes one scalar left; Left / Right move caret; Home / End jump to bounds. The same keys with
+//! Shift extend the selection. Ctrl+X cuts, Ctrl+C copies, Ctrl+V pastes (exactly Ctrl) from the in-toolkit clipboard slot.
+//! Enter, Tab, Escape are NOT consumed so a FocusRing can act on them.
 //!
 //! **Selection model**: `sel_anchor` is set to the caret byte position when a shift-navigation key is
 //! pressed; subsequent shift-navigation extends from the anchor. Plain navigation collapses the selection.
@@ -43,7 +41,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
-const KS = core.KeySentinel;
+const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
@@ -104,7 +102,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
         out_prev: [cap]u8 = undefined,
         out_prev_len: usize = 0,
         /// Multi-line mode. When false (default), Enter passes through; the control is a single visual
-        /// row. When true, Enter inserts `\n`; Up/Down (0xF002/0xF003) navigate across lines; the
+        /// row. When true, Enter inserts `\n`; Up/Down navigate across lines; the
         /// render lays out one cell row per text line; selection naturally spans lines (same byte model).
         /// Home/End in multiline mode move to the current line's start/end (not the buffer's bounds).
         multiline: bool = false,
@@ -184,7 +182,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
                 .control = .{
                     .vtable = &vtable,
                     .role = .field,
-                    .on_key = onKey,
+                    .on_keystroke = onKeystroke,
                     .accepts_text = true,
                     .set_text = setTextHook,
                     .native_edit = nativeEditHook,
@@ -205,7 +203,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
         }
 
         /// `Control.set_text` adapter — the native-backend readback seam (a win32 EDIT owns its
-        /// live text; the pump injects it here before synthesizing Enter through `onKey`).
+        /// live text; the pump injects it here before synthesizing Enter through `onKeystroke`).
         fn setTextHook(c: *Control, txt: []const u8) void {
             const self: *Self = @fieldParentPtr("control", c);
             self.setText(txt);
@@ -505,87 +503,76 @@ pub fn TextInputTyped(comptime cap: usize) type {
 
         // ── vtable implementations ──────────────────────────────────────────────────────────────────
 
-        fn onKey(c: *Control, key: u21) bool {
+        fn onKeystroke(c: *Control, ks: Keystroke) bool {
             const self: *Self = @fieldParentPtr("control", c);
-            return switch (key) {
-                '\x08', '\x7F' => blk: { // Backspace (^H) and DEL
-                    self.deleteLeft();
-                    break :blk true;
-                },
-                // ── plain navigation (collapses selection) ──────────────────────────────────────────
-                KS.left => self.caretLeft(), // Left arrow
-                KS.right => self.caretRight(), // Right arrow
-                KS.home => blk: { // Home: start of buffer in single-line; start of current line in multi-line
-                    self.caret = if (self.multiline) self.lineStart(self.caret) else 0;
-                    self.collapseSel();
-                    self.control.invalidate(.visual);
-                    break :blk true;
-                },
-                KS.end => blk: { // End: end of buffer in single-line; end of current line in multi-line
-                    self.caret = if (self.multiline) self.lineEnd(self.caret) else self.len;
-                    self.collapseSel();
-                    self.control.invalidate(.visual);
-                    break :blk true;
-                },
-                // ── shift-navigation (extends selection) ───────────────────────────────────────────
-                KS.shift_left => self.selLeft(), // Shift-Left
-                KS.shift_right => self.selRight(), // Shift-Right
-                KS.shift_home => blk: { // Shift-Home: to line-start in multiline; buffer-start in single-line
-                    self.startOrExtendSel();
-                    self.caret = if (self.multiline) self.lineStart(self.caret) else 0;
-                    self.control.invalidate(.visual);
-                    break :blk true;
-                },
-                KS.shift_end => blk: { // Shift-End: to line-end in multiline; buffer-end in single-line
-                    self.startOrExtendSel();
-                    self.caret = if (self.multiline) self.lineEnd(self.caret) else self.len;
-                    self.control.invalidate(.visual);
-                    break :blk true;
-                },
-                // ── multi-line navigation (only consumed when multiline = true) ─────────────────────
-                KS.up => blk: { // Up arrow
-                    if (!self.multiline) break :blk false;
-                    break :blk self.caretUp();
-                },
-                KS.down => blk: { // Down arrow
-                    if (!self.multiline) break :blk false;
-                    break :blk self.caretDown();
-                },
-                // ── clipboard ──────────────────────────────────────────────────────────────────────
-                0x18 => blk: { // Ctrl-X — cut
-                    self.clipboardCut();
-                    break :blk true;
-                },
-                0x03 => blk: { // Ctrl-C — copy (terminal backend intercepts this; reachable in tests + native backends)
-                    self.clipboardCopy();
-                    break :blk true;
-                },
-                0x16 => blk: { // Ctrl-V — paste
-                    self.clipboardPaste();
-                    break :blk true;
-                },
-                '\r', '\n' => blk: { // Enter: submit (single-line + on_submit) / pass through / insert '\n' (multiline)
-                    if (self.multiline) {
-                        self.replaceSelection("\n");
-                        break :blk true;
-                    }
-                    if (self.on_submit) |h| {
-                        h(&self.control, self.slice(), self.control.ctx);
-                        break :blk true; // consumed — the prompt-line contract (01KZYVNDZ)
-                    }
-                    break :blk false; // no hook: pass through to the host (historical behavior)
-                },
-                '\t', 0x1B => false, // Tab/Escape: always pass through to caller
-                else => blk: {
-                    // Reject control characters (< 0x20 excluding handled ones above, and C1 0x80-0x9F)
-                    if (key < 0x20) break :blk false;
-                    if (key >= 0x80 and key < 0xA0) break :blk false;
-                    if (key > 0x10FFFF) break :blk false;
-                    if (core.isKeySentinel(key)) break :blk false; // a command code, not text
+            return switch (ks) {
+                .text => |cp| blk: {
+                    if (!core.isTextScalar(cp)) break :blk false;
                     var enc: [4]u8 = undefined;
-                    const n = std.unicode.utf8Encode(@intCast(key), &enc) catch break :blk false;
+                    const n = std.unicode.utf8Encode(cp, &enc) catch break :blk false;
                     self.replaceSelection(enc[0..n]);
                     break :blk true;
+                },
+                .chord => |ch| switch (ch.key) {
+                    .backspace => blk: {
+                        self.deleteLeft();
+                        break :blk true;
+                    },
+                    // ── navigation: Shift extends the selection, otherwise it collapses ────────────────
+                    .arrow_left => if (ch.mods.shift) self.selLeft() else self.caretLeft(),
+                    .arrow_right => if (ch.mods.shift) self.selRight() else self.caretRight(),
+                    .home => blk: { // start of buffer in single-line; start of current line in multi-line
+                        if (ch.mods.shift) self.startOrExtendSel();
+                        self.caret = if (self.multiline) self.lineStart(self.caret) else 0;
+                        if (!ch.mods.shift) self.collapseSel();
+                        self.control.invalidate(.visual);
+                        break :blk true;
+                    },
+                    .end => blk: { // end of buffer in single-line; end of current line in multi-line
+                        if (ch.mods.shift) self.startOrExtendSel();
+                        self.caret = if (self.multiline) self.lineEnd(self.caret) else self.len;
+                        if (!ch.mods.shift) self.collapseSel();
+                        self.control.invalidate(.visual);
+                        break :blk true;
+                    },
+                    // ── multi-line navigation (only consumed when multiline = true) ─────────────────────
+                    .arrow_up => blk: {
+                        if (!self.multiline) break :blk false;
+                        break :blk self.caretUp();
+                    },
+                    .arrow_down => blk: {
+                        if (!self.multiline) break :blk false;
+                        break :blk self.caretDown();
+                    },
+                    // ── clipboard (exactly Ctrl) ───────────────────────────────────────────────────────
+                    .x => blk: { // cut
+                        if (!ch.mods.eql(.{ .ctrl = true })) break :blk false;
+                        self.clipboardCut();
+                        break :blk true;
+                    },
+                    .c => blk: { // copy (terminal backend intercepts this; reachable in tests + native backends)
+                        if (!ch.mods.eql(.{ .ctrl = true })) break :blk false;
+                        self.clipboardCopy();
+                        break :blk true;
+                    },
+                    .v => blk: { // paste
+                        if (!ch.mods.eql(.{ .ctrl = true })) break :blk false;
+                        self.clipboardPaste();
+                        break :blk true;
+                    },
+                    .enter => blk: { // Enter: submit (single-line + on_submit) / pass through / insert '\n' (multiline)
+                        if (self.multiline) {
+                            self.replaceSelection("\n");
+                            break :blk true;
+                        }
+                        if (self.on_submit) |h| {
+                            h(&self.control, self.slice(), self.control.ctx);
+                            break :blk true; // consumed — the prompt-line contract (01KZYVNDZ)
+                        }
+                        break :blk false; // no hook: pass through to the host (historical behavior)
+                    },
+                    .tab, .escape => false, // Tab/Escape: always pass through to caller
+                    else => false,
                 },
             };
         }
@@ -921,76 +908,76 @@ test "TextInput mask: the semantic widget projection is masked (no secret in a p
 test "TextInput mask: editing semantics unchanged (insert/backspace/caret operate on the real buffer)" {
     var ti = TextInput.init();
     ti.mask = true;
-    _ = ti.control.on_key.?(&ti.control, 'a');
-    _ = ti.control.on_key.?(&ti.control, 'b');
-    _ = ti.control.on_key.?(&ti.control, ' '); // spaces are legal in a WPA2 passphrase
-    _ = ti.control.on_key.?(&ti.control, 'c');
-    _ = ti.control.on_key.?(&ti.control, '\x08'); // backspace
+    _ = ti.control.keystroke(Keystroke.char('a'));
+    _ = ti.control.keystroke(Keystroke.char('b'));
+    _ = ti.control.keystroke(Keystroke.char(' ')); // spaces are legal in a WPA2 passphrase
+    _ = ti.control.keystroke(Keystroke.char('c'));
+    _ = ti.control.keystroke(Keystroke.key(.backspace)); // backspace
     try testing.expectEqualStrings("ab ", ti.slice());
     try testing.expectEqual(@as(usize, 3), ti.caret);
 }
 
 test "TextInput: inserts printable chars at caret, caret advances" {
     var ti = TextInput.init();
-    _ = ti.control.on_key.?(&ti.control, 'H');
-    _ = ti.control.on_key.?(&ti.control, 'i');
+    _ = ti.control.keystroke(Keystroke.char('H'));
+    _ = ti.control.keystroke(Keystroke.char('i'));
     try testing.expectEqualStrings("Hi", ti.slice());
     try testing.expectEqual(@as(usize, 2), ti.caret);
 }
 
 test "TextInput: Backspace deletes the char left of caret" {
     var ti = TextInput.init();
-    _ = ti.control.on_key.?(&ti.control, 'A');
-    _ = ti.control.on_key.?(&ti.control, 'B');
-    _ = ti.control.on_key.?(&ti.control, 'C');
-    _ = ti.control.on_key.?(&ti.control, '\x08');
+    _ = ti.control.keystroke(Keystroke.char('A'));
+    _ = ti.control.keystroke(Keystroke.char('B'));
+    _ = ti.control.keystroke(Keystroke.char('C'));
+    _ = ti.control.keystroke(Keystroke.key(.backspace));
     try testing.expectEqualStrings("AB", ti.slice());
     try testing.expectEqual(@as(usize, 2), ti.caret);
 }
 
 test "TextInput: Left/Right move caret; Home/End jump to bounds" {
     var ti = TextInput.init();
-    _ = ti.control.on_key.?(&ti.control, 'A');
-    _ = ti.control.on_key.?(&ti.control, 'B');
-    _ = ti.control.on_key.?(&ti.control, 'C');
+    _ = ti.control.keystroke(Keystroke.char('A'));
+    _ = ti.control.keystroke(Keystroke.char('B'));
+    _ = ti.control.keystroke(Keystroke.char('C'));
     // caret == 3
-    try testing.expect(ti.control.on_key.?(&ti.control, KS.left)); // Left: consumed, caret=2
+    try testing.expect(ti.control.keystroke(Keystroke.key(.arrow_left))); // Left: consumed, caret=2
     try testing.expectEqual(@as(usize, 2), ti.caret);
-    try testing.expect(ti.control.on_key.?(&ti.control, KS.right)); // Right: consumed, caret=3
+    try testing.expect(ti.control.keystroke(Keystroke.key(.arrow_right))); // Right: consumed, caret=3
     try testing.expectEqual(@as(usize, 3), ti.caret);
-    _ = ti.control.on_key.?(&ti.control, KS.home); // Home → caret=0
+    _ = ti.control.keystroke(Keystroke.key(.home)); // Home → caret=0
     try testing.expectEqual(@as(usize, 0), ti.caret);
-    _ = ti.control.on_key.?(&ti.control, KS.end); // End → caret=len
+    _ = ti.control.keystroke(Keystroke.key(.end)); // End → caret=len
     try testing.expectEqual(@as(usize, 3), ti.caret);
 }
 
 test "TextInput: Left at start returns false (not consumed)" {
     var ti = TextInput.init();
     // caret=0, no selection → Left not consumed
-    try testing.expect(!ti.control.on_key.?(&ti.control, KS.left));
+    try testing.expect(!ti.control.keystroke(Keystroke.key(.arrow_left)));
 }
 
 test "TextInput: Right at end returns false (not consumed)" {
     var ti = TextInput.init();
-    _ = ti.control.on_key.?(&ti.control, 'A');
+    _ = ti.control.keystroke(Keystroke.char('A'));
     // caret=1=len, no selection → Right not consumed
-    try testing.expect(!ti.control.on_key.?(&ti.control, KS.right));
+    try testing.expect(!ti.control.keystroke(Keystroke.key(.arrow_right)));
 }
 
 test "TextInput: insert in the middle (non-end caret)" {
     var ti = TextInput.init();
-    _ = ti.control.on_key.?(&ti.control, 'A');
-    _ = ti.control.on_key.?(&ti.control, 'C');
-    _ = ti.control.on_key.?(&ti.control, KS.left); // Left → caret=1
-    _ = ti.control.on_key.?(&ti.control, 'B'); // insert 'B' at 1
+    _ = ti.control.keystroke(Keystroke.char('A'));
+    _ = ti.control.keystroke(Keystroke.char('C'));
+    _ = ti.control.keystroke(Keystroke.key(.arrow_left)); // Left → caret=1
+    _ = ti.control.keystroke(Keystroke.char('B')); // insert 'B' at 1
     try testing.expectEqualStrings("ABC", ti.slice());
     try testing.expectEqual(@as(usize, 2), ti.caret);
 }
 
 test "TextInput: Enter and Tab are not consumed" {
     var ti = TextInput.init();
-    try testing.expect(!ti.control.on_key.?(&ti.control, '\r'));
-    try testing.expect(!ti.control.on_key.?(&ti.control, '\t'));
+    try testing.expect(!ti.control.keystroke(Keystroke.key(.enter)));
+    try testing.expect(!ti.control.keystroke(Keystroke.key(.tab)));
 }
 
 var test_submit_buf: [256]u8 = undefined;
@@ -1004,18 +991,18 @@ fn testOnSubmit(_: *Control, txt: []const u8, _: ?*anyopaque) void {
 
 test "TextInput: on_submit consumes Enter in single-line mode and carries the text; unset passes through" {
     var ti = TextInput.init();
-    inline for ("hey") |ch| _ = ti.control.on_key.?(&ti.control, ch);
+    inline for ("hey") |ch| _ = ti.control.keystroke(Keystroke.char(ch));
     // Unset: Enter passes through (the historical single-line behavior — a FocusRing/host acts on it).
-    try testing.expect(!ti.control.on_key.?(&ti.control, '\r'));
+    try testing.expect(!ti.control.keystroke(Keystroke.key(.enter)));
     // Set: Enter fires the hook with the current text and is CONSUMED (the prompt-line contract).
     test_submit_count = 0;
     ti.on_submit = testOnSubmit;
-    try testing.expect(ti.control.on_key.?(&ti.control, '\r'));
+    try testing.expect(ti.control.keystroke(Keystroke.key(.enter)));
     try testing.expectEqual(@as(u32, 1), test_submit_count);
     try testing.expectEqualStrings("hey", test_submit_buf[0..test_submit_len]);
     // Multiline mode is untouched by the hook: Enter still inserts '\n', never submits.
     ti.multiline = true;
-    try testing.expect(ti.control.on_key.?(&ti.control, '\r'));
+    try testing.expect(ti.control.keystroke(Keystroke.key(.enter)));
     try testing.expectEqual(@as(u32, 1), test_submit_count);
 }
 
@@ -1041,10 +1028,10 @@ test "TextInput: on_change fires on insert and delete, carries current text" {
     test_change_count = 0;
     var ti = TextInput.init();
     ti.on_change = testOnChange;
-    _ = ti.control.on_key.?(&ti.control, 'X');
+    _ = ti.control.keystroke(Keystroke.char('X'));
     try testing.expectEqual(@as(u32, 1), test_change_count);
     try testing.expectEqualStrings("X", lastChangeText());
-    _ = ti.control.on_key.?(&ti.control, '\x08');
+    _ = ti.control.keystroke(Keystroke.key(.backspace));
     try testing.expectEqual(@as(u32, 2), test_change_count);
     try testing.expectEqualStrings("", lastChangeText());
 }
@@ -1053,9 +1040,9 @@ test "TextInput: out_sig write-through fires on edit" {
     var sig = Signal([]const u8).init("");
     var ti = TextInput.init();
     ti.bindOutput(&sig);
-    _ = ti.control.on_key.?(&ti.control, 'Z');
+    _ = ti.control.keystroke(Keystroke.char('Z'));
     try testing.expectEqualStrings("Z", sig.get());
-    _ = ti.control.on_key.?(&ti.control, '\x08');
+    _ = ti.control.keystroke(Keystroke.key(.backspace));
     try testing.expectEqualStrings("", sig.get());
 }
 
@@ -1067,11 +1054,11 @@ test "TextInput: out_sig notifies on a SAME-LENGTH edit that changes content" {
     var sig = Signal([]const u8).init("");
     var ti = TextInput.init();
     ti.bindOutput(&sig);
-    _ = ti.control.on_key.?(&ti.control, 'a');
-    _ = ti.control.on_key.?(&ti.control, 'b');
+    _ = ti.control.keystroke(Keystroke.char('a'));
+    _ = ti.control.keystroke(Keystroke.char('b'));
     try testing.expectEqualStrings("ab", sig.get());
-    _ = ti.control.on_key.?(&ti.control, KS.shift_left); // Shift-Left: select "b"
-    _ = ti.control.on_key.?(&ti.control, 'c'); // replaces selection with 'c' -- "ab" -> "ac"
+    _ = ti.control.keystroke(Keystroke.with(.arrow_left, .{ .shift = true })); // Shift-Left: select "b"
+    _ = ti.control.keystroke(Keystroke.char('c')); // replaces selection with 'c' -- "ab" -> "ac"
     try testing.expectEqualStrings("ac", ti.slice());
     try testing.expectEqualStrings("ac", sig.get());
 }
@@ -1086,20 +1073,20 @@ test "TextInput: BUG-5 -- an external signal write behind setText's back is stil
     var sig = Signal([]const u8).init("");
     var ti = TextInput.init();
     ti.bindOutput(&sig);
-    _ = ti.control.on_key.?(&ti.control, 'a');
-    _ = ti.control.on_key.?(&ti.control, 'b');
+    _ = ti.control.keystroke(Keystroke.char('a'));
+    _ = ti.control.keystroke(Keystroke.char('b'));
     try testing.expectEqualStrings("ab", sig.get());
     sig.value = "zzz"; // external writer moves the signal without going through TextInput at all
     ti.setText("abc"); // silent load -- does not touch out_prev/notify
-    _ = ti.control.on_key.?(&ti.control, '\x08'); // Backspace: "abc" -> "ab"
+    _ = ti.control.keystroke(Keystroke.key(.backspace)); // Backspace: "abc" -> "ab"
     try testing.expectEqualStrings("ab", ti.slice());
     try testing.expectEqualStrings("ab", sig.get()); // the signal MUST catch up, not stay "zzz"
 }
 
 test "TextInput: renders text, caret visible when focused" {
     var ti = TextInput.init();
-    _ = ti.control.on_key.?(&ti.control, 'A');
-    _ = ti.control.on_key.?(&ti.control, 'B');
+    _ = ti.control.keystroke(Keystroke.char('A'));
+    _ = ti.control.keystroke(Keystroke.char('B'));
     _ = ti.control.measure(.{ .w = 20, .h = 1 }, core.layout.cell);
     ti.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 1 });
     var s = try Surface.init(testing.allocator, 20, 1);
@@ -1128,15 +1115,15 @@ test "TextInput: measures width = content + 1 caret, minimum 2" {
     var ti = TextInput.init(); // empty
     const d = ti.control.measure(.{ .w = 20, .h = 1 }, core.layout.cell);
     try testing.expectEqual(@as(u16, 2), d.w); // min 2 (caret room)
-    _ = ti.control.on_key.?(&ti.control, 'A');
-    _ = ti.control.on_key.?(&ti.control, 'B');
+    _ = ti.control.keystroke(Keystroke.char('A'));
+    _ = ti.control.keystroke(Keystroke.char('B'));
     const d2 = ti.control.measure(.{ .w = 20, .h = 1 }, core.layout.cell);
     try testing.expectEqual(@as(u16, 3), d2.w); // "AB" (2) + 1 caret = 3
 }
 
 test "TextInput: theme drives colors — focused ⇒ accent, unfocused ⇒ fg" {
     var ti = TextInput.init();
-    _ = ti.control.on_key.?(&ti.control, 'A');
+    _ = ti.control.keystroke(Keystroke.char('A'));
     _ = ti.control.measure(.{ .w = 20, .h = 1 }, core.layout.cell);
     ti.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 1 });
     var s = try Surface.init(testing.allocator, 20, 1);
@@ -1155,8 +1142,8 @@ test "TextInput: caret renders at mid-text position (not always at end)" {
     // "ABC", caret at 1 (after A, before B): focused render → A | B C
     var ti = TextInput.init();
     ti.setText("ABC");
-    _ = ti.control.on_key.?(&ti.control, KS.home); // Home → caret=0
-    _ = ti.control.on_key.?(&ti.control, KS.right); // Right → caret=1
+    _ = ti.control.keystroke(Keystroke.key(.home)); // Home → caret=0
+    _ = ti.control.keystroke(Keystroke.key(.arrow_right)); // Right → caret=1
     try testing.expectEqual(@as(usize, 1), ti.caret);
     ti.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 1 });
     var s = try Surface.init(testing.allocator, 10, 1);
@@ -1173,7 +1160,7 @@ test "TextInput: caret renders at mid-text position (not always at end)" {
 test "TextInput: caret at start (position 0) renders | before all text" {
     var ti = TextInput.init();
     ti.setText("XY");
-    _ = ti.control.on_key.?(&ti.control, KS.home); // Home → caret=0
+    _ = ti.control.keystroke(Keystroke.key(.home)); // Home → caret=0
     ti.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 1 });
     var s = try Surface.init(testing.allocator, 10, 1);
     defer s.deinit(testing.allocator);
@@ -1216,8 +1203,8 @@ test "TextInput: selRange null when anchor == caret (zero-width)" {
 test "TextInput: Shift-Right extends selection forward" {
     var ti = TextInput.init();
     ti.setText("ABCD");
-    _ = ti.control.on_key.?(&ti.control, KS.home); // Home → caret=0
-    _ = ti.control.on_key.?(&ti.control, KS.shift_right); // Shift-Right: anchor=0, caret=1
+    _ = ti.control.keystroke(Keystroke.key(.home)); // Home → caret=0
+    _ = ti.control.keystroke(Keystroke.with(.arrow_right, .{ .shift = true })); // Shift-Right: anchor=0, caret=1
     try testing.expectEqual(@as(usize, 0), ti.sel_anchor.?);
     try testing.expectEqual(@as(usize, 1), ti.caret);
     const rng = ti.selRange().?;
@@ -1229,8 +1216,8 @@ test "TextInput: Shift-Left extends selection backward" {
     var ti = TextInput.init();
     ti.setText("ABC");
     // caret at end (3), shift-left twice → select BC (1..3)
-    _ = ti.control.on_key.?(&ti.control, KS.shift_left); // Shift-Left: anchor=3, caret=2
-    _ = ti.control.on_key.?(&ti.control, KS.shift_left); // Shift-Left: caret=1
+    _ = ti.control.keystroke(Keystroke.with(.arrow_left, .{ .shift = true })); // Shift-Left: anchor=3, caret=2
+    _ = ti.control.keystroke(Keystroke.with(.arrow_left, .{ .shift = true })); // Shift-Left: caret=1
     try testing.expectEqual(@as(usize, 3), ti.sel_anchor.?);
     try testing.expectEqual(@as(usize, 1), ti.caret);
     const rng = ti.selRange().?;
@@ -1242,7 +1229,7 @@ test "TextInput: Shift-Home selects from caret to start" {
     var ti = TextInput.init();
     ti.setText("HELLO");
     // caret=5 (end), shift-home → select all (0..5)
-    _ = ti.control.on_key.?(&ti.control, KS.shift_home); // Shift-Home
+    _ = ti.control.keystroke(Keystroke.with(.home, .{ .shift = true })); // Shift-Home
     try testing.expectEqual(@as(usize, 5), ti.sel_anchor.?);
     try testing.expectEqual(@as(usize, 0), ti.caret);
     const rng = ti.selRange().?;
@@ -1253,8 +1240,8 @@ test "TextInput: Shift-Home selects from caret to start" {
 test "TextInput: Shift-End selects from caret to end" {
     var ti = TextInput.init();
     ti.setText("HELLO");
-    _ = ti.control.on_key.?(&ti.control, KS.home); // Home → caret=0
-    _ = ti.control.on_key.?(&ti.control, KS.shift_end); // Shift-End: anchor=0, caret=5
+    _ = ti.control.keystroke(Keystroke.key(.home)); // Home → caret=0
+    _ = ti.control.keystroke(Keystroke.with(.end, .{ .shift = true })); // Shift-End: anchor=0, caret=5
     try testing.expectEqual(@as(usize, 0), ti.sel_anchor.?);
     try testing.expectEqual(@as(usize, 5), ti.caret);
     const rng = ti.selRange().?;
@@ -1265,10 +1252,10 @@ test "TextInput: Shift-End selects from caret to end" {
 test "TextInput: plain Left collapses selection to left end" {
     var ti = TextInput.init();
     ti.setText("ABC");
-    _ = ti.control.on_key.?(&ti.control, KS.home); // Home → caret=0
-    _ = ti.control.on_key.?(&ti.control, KS.shift_right); // Shift-Right: sel 0..1
-    _ = ti.control.on_key.?(&ti.control, KS.shift_right); // Shift-Right: sel 0..2
-    _ = ti.control.on_key.?(&ti.control, KS.left); // Left → collapse to lo=0
+    _ = ti.control.keystroke(Keystroke.key(.home)); // Home → caret=0
+    _ = ti.control.keystroke(Keystroke.with(.arrow_right, .{ .shift = true })); // Shift-Right: sel 0..1
+    _ = ti.control.keystroke(Keystroke.with(.arrow_right, .{ .shift = true })); // Shift-Right: sel 0..2
+    _ = ti.control.keystroke(Keystroke.key(.arrow_left)); // Left → collapse to lo=0
     try testing.expect(ti.sel_anchor == null);
     try testing.expectEqual(@as(usize, 0), ti.caret);
 }
@@ -1276,9 +1263,9 @@ test "TextInput: plain Left collapses selection to left end" {
 test "TextInput: plain Right collapses selection to right end" {
     var ti = TextInput.init();
     ti.setText("ABC");
-    _ = ti.control.on_key.?(&ti.control, KS.home); // Home → caret=0
-    _ = ti.control.on_key.?(&ti.control, KS.shift_right); // Shift-Right: sel 0..1
-    _ = ti.control.on_key.?(&ti.control, KS.right); // Right → collapse to hi=1
+    _ = ti.control.keystroke(Keystroke.key(.home)); // Home → caret=0
+    _ = ti.control.keystroke(Keystroke.with(.arrow_right, .{ .shift = true })); // Shift-Right: sel 0..1
+    _ = ti.control.keystroke(Keystroke.key(.arrow_right)); // Right → collapse to hi=1
     try testing.expect(ti.sel_anchor == null);
     try testing.expectEqual(@as(usize, 1), ti.caret);
 }
@@ -1286,8 +1273,8 @@ test "TextInput: plain Right collapses selection to right end" {
 test "TextInput: plain Home collapses selection, caret to 0" {
     var ti = TextInput.init();
     ti.setText("ABC");
-    _ = ti.control.on_key.?(&ti.control, KS.shift_right); // Shift-Right from end → sel 2..3
-    _ = ti.control.on_key.?(&ti.control, KS.home); // Home → collapse, caret=0
+    _ = ti.control.keystroke(Keystroke.with(.arrow_right, .{ .shift = true })); // Shift-Right from end → sel 2..3
+    _ = ti.control.keystroke(Keystroke.key(.home)); // Home → collapse, caret=0
     try testing.expect(ti.sel_anchor == null);
     try testing.expectEqual(@as(usize, 0), ti.caret);
 }
@@ -1295,9 +1282,9 @@ test "TextInput: plain Home collapses selection, caret to 0" {
 test "TextInput: plain End collapses selection, caret to len" {
     var ti = TextInput.init();
     ti.setText("ABC");
-    _ = ti.control.on_key.?(&ti.control, KS.home); // Home
-    _ = ti.control.on_key.?(&ti.control, KS.shift_right); // Shift-Right: sel 0..1
-    _ = ti.control.on_key.?(&ti.control, KS.end); // End → collapse, caret=3
+    _ = ti.control.keystroke(Keystroke.key(.home)); // Home
+    _ = ti.control.keystroke(Keystroke.with(.arrow_right, .{ .shift = true })); // Shift-Right: sel 0..1
+    _ = ti.control.keystroke(Keystroke.key(.end)); // End → collapse, caret=3
     try testing.expect(ti.sel_anchor == null);
     try testing.expectEqual(@as(usize, 3), ti.caret);
 }
@@ -1305,10 +1292,10 @@ test "TextInput: plain End collapses selection, caret to len" {
 test "TextInput: typing replaces selection" {
     var ti = TextInput.init();
     ti.setText("ABCDE");
-    _ = ti.control.on_key.?(&ti.control, KS.home); // Home → caret=0
-    _ = ti.control.on_key.?(&ti.control, KS.shift_right); // Shift-Right: sel 0..1
-    _ = ti.control.on_key.?(&ti.control, KS.shift_right); // Shift-Right: sel 0..2
-    _ = ti.control.on_key.?(&ti.control, 'X'); // replace AB with X
+    _ = ti.control.keystroke(Keystroke.key(.home)); // Home → caret=0
+    _ = ti.control.keystroke(Keystroke.with(.arrow_right, .{ .shift = true })); // Shift-Right: sel 0..1
+    _ = ti.control.keystroke(Keystroke.with(.arrow_right, .{ .shift = true })); // Shift-Right: sel 0..2
+    _ = ti.control.keystroke(Keystroke.char('X')); // replace AB with X
     try testing.expectEqualStrings("XCDE", ti.slice());
     try testing.expectEqual(@as(usize, 1), ti.caret);
     try testing.expect(ti.sel_anchor == null);
@@ -1317,11 +1304,11 @@ test "TextInput: typing replaces selection" {
 test "TextInput: Backspace with selection deletes selection" {
     var ti = TextInput.init();
     ti.setText("12345");
-    _ = ti.control.on_key.?(&ti.control, KS.home); // Home
-    _ = ti.control.on_key.?(&ti.control, KS.shift_right); // Shift-Right ×3 → sel 0..3 (123)
-    _ = ti.control.on_key.?(&ti.control, KS.shift_right);
-    _ = ti.control.on_key.?(&ti.control, KS.shift_right);
-    _ = ti.control.on_key.?(&ti.control, '\x08'); // Backspace → delete selection
+    _ = ti.control.keystroke(Keystroke.key(.home)); // Home
+    _ = ti.control.keystroke(Keystroke.with(.arrow_right, .{ .shift = true })); // Shift-Right ×3 → sel 0..3 (123)
+    _ = ti.control.keystroke(Keystroke.with(.arrow_right, .{ .shift = true }));
+    _ = ti.control.keystroke(Keystroke.with(.arrow_right, .{ .shift = true }));
+    _ = ti.control.keystroke(Keystroke.key(.backspace)); // Backspace → delete selection
     try testing.expectEqualStrings("45", ti.slice());
     try testing.expectEqual(@as(usize, 0), ti.caret);
     try testing.expect(ti.sel_anchor == null);
@@ -1330,8 +1317,8 @@ test "TextInput: Backspace with selection deletes selection" {
 test "TextInput: Shift-Left at caret=0 is consumed (sets anchor) but caret stays 0" {
     var ti = TextInput.init();
     ti.setText("AB");
-    _ = ti.control.on_key.?(&ti.control, KS.home); // Home → caret=0
-    const consumed = ti.control.on_key.?(&ti.control, KS.shift_left); // Shift-Left at start
+    _ = ti.control.keystroke(Keystroke.key(.home)); // Home → caret=0
+    const consumed = ti.control.keystroke(Keystroke.with(.arrow_left, .{ .shift = true })); // Shift-Left at start
     try testing.expect(consumed); // key consumed (anchor was set)
     try testing.expectEqual(@as(usize, 0), ti.caret);
     try testing.expect(ti.selRange() == null); // anchor==caret → zero-width → no range
@@ -1341,7 +1328,7 @@ test "TextInput: Shift-Right at caret=len is consumed (sets anchor) but caret st
     var ti = TextInput.init();
     ti.setText("AB");
     // caret=2=len
-    const consumed = ti.control.on_key.?(&ti.control, KS.shift_right); // Shift-Right at end
+    const consumed = ti.control.keystroke(Keystroke.with(.arrow_right, .{ .shift = true })); // Shift-Right at end
     try testing.expect(consumed);
     try testing.expectEqual(@as(usize, 2), ti.caret);
     try testing.expect(ti.selRange() == null); // anchor==caret → zero-width
@@ -1358,9 +1345,9 @@ test "TextInput: selected cells have inverted colors (accent bg, bg-color fg)" {
     ti.control.focused = true;
 
     // Position caret at 1, then Shift-Right → select B (bytes 1..2)
-    _ = ti.control.on_key.?(&ti.control, KS.home); // Home → 0
-    _ = ti.control.on_key.?(&ti.control, KS.right); // Right → caret=1
-    _ = ti.control.on_key.?(&ti.control, KS.shift_right); // Shift-Right: anchor=1, caret=2 (B selected)
+    _ = ti.control.keystroke(Keystroke.key(.home)); // Home → 0
+    _ = ti.control.keystroke(Keystroke.key(.arrow_right)); // Right → caret=1
+    _ = ti.control.keystroke(Keystroke.with(.arrow_right, .{ .shift = true })); // Shift-Right: anchor=1, caret=2 (B selected)
     try testing.expectEqual(@as(usize, 1), ti.selRange().?.lo);
     try testing.expectEqual(@as(usize, 2), ti.selRange().?.hi);
 
@@ -1389,8 +1376,8 @@ test "TextInput: no caret shown when selection is active" {
     defer s.deinit(testing.allocator);
     ti.control.focused = true;
     // Select all (0..2)
-    _ = ti.control.on_key.?(&ti.control, KS.home); // Home
-    _ = ti.control.on_key.?(&ti.control, KS.shift_end); // Shift-End → sel 0..2
+    _ = ti.control.keystroke(Keystroke.key(.home)); // Home
+    _ = ti.control.keystroke(Keystroke.with(.end, .{ .shift = true })); // Shift-End → sel 0..2
     @memset(s.cells, .{});
     ti.control.render(&s);
     // Verify no "|" appears anywhere in the 10-col surface
@@ -1408,17 +1395,17 @@ test "TextInput: Ctrl-C copies selection; Ctrl-V pastes" {
     TextInput.clipboard_len = 0;
     var ti = TextInput.init();
     ti.setText("HELLO");
-    _ = ti.control.on_key.?(&ti.control, KS.home); // Home → 0
-    _ = ti.control.on_key.?(&ti.control, KS.shift_right); // Shift-Right ×2 → sel 0..2 (HE)
-    _ = ti.control.on_key.?(&ti.control, KS.shift_right);
-    _ = ti.control.on_key.?(&ti.control, 0x03); // Ctrl-C: copy "HE"
+    _ = ti.control.keystroke(Keystroke.key(.home)); // Home → 0
+    _ = ti.control.keystroke(Keystroke.with(.arrow_right, .{ .shift = true })); // Shift-Right ×2 → sel 0..2 (HE)
+    _ = ti.control.keystroke(Keystroke.with(.arrow_right, .{ .shift = true }));
+    _ = ti.control.keystroke(Keystroke.with(.c, .{ .ctrl = true })); // Ctrl-C: copy "HE"
 
     try testing.expectEqual(@as(usize, 2), TextInput.clipboard_len);
     try testing.expectEqualStrings("HE", TextInput.clipboard_buf[0..TextInput.clipboard_len]);
 
     // Move to end, paste
-    _ = ti.control.on_key.?(&ti.control, KS.end); // End → caret=5, sel cleared
-    _ = ti.control.on_key.?(&ti.control, 0x16); // Ctrl-V: paste "HE"
+    _ = ti.control.keystroke(Keystroke.key(.end)); // End → caret=5, sel cleared
+    _ = ti.control.keystroke(Keystroke.with(.v, .{ .ctrl = true })); // Ctrl-V: paste "HE"
     try testing.expectEqualStrings("HELLOHE", ti.slice());
     try testing.expectEqual(@as(usize, 7), ti.caret);
 }
@@ -1427,11 +1414,11 @@ test "TextInput: Ctrl-X cuts selection to clipboard" {
     TextInput.clipboard_len = 0;
     var ti = TextInput.init();
     ti.setText("ABCDE");
-    _ = ti.control.on_key.?(&ti.control, KS.home); // Home
-    _ = ti.control.on_key.?(&ti.control, KS.shift_right); // Shift-Right ×3 → sel 0..3 (ABC)
-    _ = ti.control.on_key.?(&ti.control, KS.shift_right);
-    _ = ti.control.on_key.?(&ti.control, KS.shift_right);
-    _ = ti.control.on_key.?(&ti.control, 0x18); // Ctrl-X: cut
+    _ = ti.control.keystroke(Keystroke.key(.home)); // Home
+    _ = ti.control.keystroke(Keystroke.with(.arrow_right, .{ .shift = true })); // Shift-Right ×3 → sel 0..3 (ABC)
+    _ = ti.control.keystroke(Keystroke.with(.arrow_right, .{ .shift = true }));
+    _ = ti.control.keystroke(Keystroke.with(.arrow_right, .{ .shift = true }));
+    _ = ti.control.keystroke(Keystroke.with(.x, .{ .ctrl = true })); // Ctrl-X: cut
 
     try testing.expectEqualStrings("ABC", TextInput.clipboard_buf[0..TextInput.clipboard_len]);
     try testing.expectEqualStrings("DE", ti.slice());
@@ -1444,18 +1431,18 @@ test "TextInput: Ctrl-V with selection replaces selection with clipboard" {
     var ti = TextInput.init();
     ti.setText("ZZZ");
     // Copy ZZ (0..2)
-    _ = ti.control.on_key.?(&ti.control, KS.home); // Home
-    _ = ti.control.on_key.?(&ti.control, KS.shift_right); // Shift-Right ×2
-    _ = ti.control.on_key.?(&ti.control, KS.shift_right);
-    _ = ti.control.on_key.?(&ti.control, 0x03); // Ctrl-C: clipboard = "ZZ"
+    _ = ti.control.keystroke(Keystroke.key(.home)); // Home
+    _ = ti.control.keystroke(Keystroke.with(.arrow_right, .{ .shift = true })); // Shift-Right ×2
+    _ = ti.control.keystroke(Keystroke.with(.arrow_right, .{ .shift = true }));
+    _ = ti.control.keystroke(Keystroke.with(.c, .{ .ctrl = true })); // Ctrl-C: clipboard = "ZZ"
 
     // In a fresh input, select the middle char and paste
     var ti2 = TextInput.init();
     ti2.setText("ABC");
-    _ = ti2.control.on_key.?(&ti2.control, KS.home); // Home → caret=0
-    _ = ti2.control.on_key.?(&ti2.control, KS.right); // Right → caret=1
-    _ = ti2.control.on_key.?(&ti2.control, KS.shift_right); // Shift-Right: sel 1..2 (B)
-    _ = ti2.control.on_key.?(&ti2.control, 0x16); // Ctrl-V: replace B with "ZZ"
+    _ = ti2.control.keystroke(Keystroke.key(.home)); // Home → caret=0
+    _ = ti2.control.keystroke(Keystroke.key(.arrow_right)); // Right → caret=1
+    _ = ti2.control.keystroke(Keystroke.with(.arrow_right, .{ .shift = true })); // Shift-Right: sel 1..2 (B)
+    _ = ti2.control.keystroke(Keystroke.with(.v, .{ .ctrl = true })); // Ctrl-V: replace B with "ZZ"
     try testing.expectEqualStrings("AZZC", ti2.slice());
     try testing.expectEqual(@as(usize, 3), ti2.caret);
 }
@@ -1464,7 +1451,7 @@ test "TextInput: Ctrl-V no-op when clipboard is empty" {
     TextInput.clipboard_len = 0;
     var ti = TextInput.init();
     ti.setText("AB");
-    _ = ti.control.on_key.?(&ti.control, 0x16); // Ctrl-V with empty clipboard
+    _ = ti.control.keystroke(Keystroke.with(.v, .{ .ctrl = true })); // Ctrl-V with empty clipboard
     try testing.expectEqualStrings("AB", ti.slice());
     try testing.expectEqual(@as(usize, 2), ti.caret);
 }
@@ -1473,7 +1460,7 @@ test "TextInput: Ctrl-C no-op when no selection (clipboard unchanged)" {
     TextInput.clipboard_len = 0;
     var ti = TextInput.init();
     ti.setText("AB");
-    _ = ti.control.on_key.?(&ti.control, 0x03); // Ctrl-C with no selection
+    _ = ti.control.keystroke(Keystroke.with(.c, .{ .ctrl = true })); // Ctrl-C with no selection
     try testing.expectEqual(@as(usize, 0), TextInput.clipboard_len);
 }
 
@@ -1481,7 +1468,7 @@ test "TextInput: Ctrl-X no-op when no selection (text unchanged)" {
     TextInput.clipboard_len = 0;
     var ti = TextInput.init();
     ti.setText("AB");
-    _ = ti.control.on_key.?(&ti.control, 0x18); // Ctrl-X with no selection
+    _ = ti.control.keystroke(Keystroke.with(.x, .{ .ctrl = true })); // Ctrl-X with no selection
     try testing.expectEqualStrings("AB", ti.slice());
     try testing.expectEqual(@as(usize, 0), TextInput.clipboard_len);
 }
@@ -1493,7 +1480,7 @@ test "TextInput multiline: Enter inserts newline; single-line Enter passes throu
     {
         var ti = TextInput.init();
         ti.setText("AB");
-        const consumed = ti.control.on_key.?(&ti.control, '\r');
+        const consumed = ti.control.keystroke(Keystroke.key(.enter));
         try testing.expect(!consumed);
         try testing.expectEqualStrings("AB", ti.slice()); // unchanged
     }
@@ -1502,7 +1489,7 @@ test "TextInput multiline: Enter inserts newline; single-line Enter passes throu
         var ti = TextInput.init();
         ti.multiline = true;
         ti.setText("AB");
-        const consumed = ti.control.on_key.?(&ti.control, '\r');
+        const consumed = ti.control.keystroke(Keystroke.key(.enter));
         try testing.expect(consumed);
         try testing.expectEqualStrings("AB\n", ti.slice());
         try testing.expectEqual(@as(usize, 3), ti.caret);
@@ -1513,10 +1500,10 @@ test "TextInput multiline: newline at mid-text splits content across lines" {
     var ti = TextInput.init();
     ti.multiline = true;
     // Type "AB", move home, then enter → newline at start, creating two lines
-    _ = ti.control.on_key.?(&ti.control, 'A');
-    _ = ti.control.on_key.?(&ti.control, 'B');
-    _ = ti.control.on_key.?(&ti.control, KS.home); // Home (line-start in multiline) → caret=0
-    _ = ti.control.on_key.?(&ti.control, '\n'); // insert '\n' at 0
+    _ = ti.control.keystroke(Keystroke.char('A'));
+    _ = ti.control.keystroke(Keystroke.char('B'));
+    _ = ti.control.keystroke(Keystroke.key(.home)); // Home (line-start in multiline) → caret=0
+    _ = ti.control.keystroke(Keystroke.key(.enter)); // insert '\n' at 0
     try testing.expectEqualStrings("\nAB", ti.slice()); // line 0 = "", line 1 = "AB"
     try testing.expectEqual(@as(usize, 1), ti.caret);
 }
@@ -1531,23 +1518,23 @@ test "TextInput multiline: Up/Down caret navigation across lines" {
     try testing.expectEqual(@as(usize, 15), ti.caret);
 
     // Up from "End" → should land on "World" at col=3 (min(3, 5))
-    _ = ti.control.on_key.?(&ti.control, KS.up); // Up
+    _ = ti.control.keystroke(Keystroke.key(.arrow_up)); // Up
     try testing.expectEqual(@as(usize, 6 + 3), ti.caret); // "Worl" → offset 9 from start
 
     // Up again from "World" (col was 3, now we're at 9 = "Worl|d") → land on "Hello" at col=3
-    _ = ti.control.on_key.?(&ti.control, KS.up); // Up
+    _ = ti.control.keystroke(Keystroke.key(.arrow_up)); // Up
     try testing.expectEqual(@as(usize, 3), ti.caret); // "Hel|lo" col=3
 
     // Down from "Hello" col=3 → "World" col=3 → byte 6+3=9
-    _ = ti.control.on_key.?(&ti.control, KS.down); // Down
+    _ = ti.control.keystroke(Keystroke.key(.arrow_down)); // Down
     try testing.expectEqual(@as(usize, 9), ti.caret);
 
     // Down from "World" col=3 → "End" col=min(3,3)=3 → byte 12+3=15
-    _ = ti.control.on_key.?(&ti.control, KS.down); // Down
+    _ = ti.control.keystroke(Keystroke.key(.arrow_down)); // Down
     try testing.expectEqual(@as(usize, 15), ti.caret);
 
     // Down from last line → NOT consumed, caret unchanged
-    const consumed = ti.control.on_key.?(&ti.control, KS.down);
+    const consumed = ti.control.keystroke(Keystroke.key(.arrow_down));
     try testing.expect(!consumed);
     try testing.expectEqual(@as(usize, 15), ti.caret);
 }
@@ -1562,11 +1549,11 @@ test "TextInput multiline: Up caret clamps column to shorter prev line" {
     try testing.expectEqual(@as(usize, 13), ti.caret);
 
     // Up: col=10 in "LongerLine"; "Hi" has len=2 → clamp to 2
-    _ = ti.control.on_key.?(&ti.control, KS.up); // Up
+    _ = ti.control.keystroke(Keystroke.key(.arrow_up)); // Up
     try testing.expectEqual(@as(usize, 2), ti.caret); // end of "Hi"
 
     // Up from line 0 → NOT consumed, caret unchanged
-    const consumed = ti.control.on_key.?(&ti.control, KS.up);
+    const consumed = ti.control.keystroke(Keystroke.key(.arrow_up));
     try testing.expect(!consumed);
     try testing.expectEqual(@as(usize, 2), ti.caret);
 }
@@ -1578,9 +1565,9 @@ test "TextInput multiline: Home/End are line-scoped in multiline mode" {
     ti.multiline = true;
     ti.setText("AB\nCD");
     // caret at end (5)
-    _ = ti.control.on_key.?(&ti.control, KS.home); // Home → line start of "CD" = 3
+    _ = ti.control.keystroke(Keystroke.key(.home)); // Home → line start of "CD" = 3
     try testing.expectEqual(@as(usize, 3), ti.caret);
-    _ = ti.control.on_key.?(&ti.control, KS.end); // End → line end of "CD" = 5
+    _ = ti.control.keystroke(Keystroke.key(.end)); // End → line end of "CD" = 5
     try testing.expectEqual(@as(usize, 5), ti.caret);
 }
 
@@ -1590,7 +1577,7 @@ test "TextInput multiline: selection spanning lines via Shift-Home/End still wor
     ti.multiline = true;
     ti.setText("AB\nCD");
     // caret at end (5); Shift-Home → anchor=5, caret=3 (line start)
-    _ = ti.control.on_key.?(&ti.control, KS.shift_home); // Shift-Home
+    _ = ti.control.keystroke(Keystroke.with(.home, .{ .shift = true })); // Shift-Home
     try testing.expectEqual(@as(usize, 3), ti.caret);
     try testing.expectEqual(@as(usize, 5), ti.sel_anchor.?);
     const rng = ti.selRange().?;
@@ -1647,11 +1634,11 @@ test "TextInput multiline: caret bounds — empty last line after trailing newli
     var ti = TextInput.init();
     ti.multiline = true;
     ti.setText("AB\n");
-    _ = ti.control.on_key.?(&ti.control, KS.home); // Home (line-start of line 1, the empty one) → 3
+    _ = ti.control.keystroke(Keystroke.key(.home)); // Home (line-start of line 1, the empty one) → 3
     try testing.expectEqual(@as(usize, 3), ti.caret); // already at 3 (setText → caret=end=3)
-    _ = ti.control.on_key.?(&ti.control, KS.up); // Up → land on "AB" at col min(0, 2) = 0
+    _ = ti.control.keystroke(Keystroke.key(.arrow_up)); // Up → land on "AB" at col min(0, 2) = 0
     try testing.expectEqual(@as(usize, 0), ti.caret);
-    _ = ti.control.on_key.?(&ti.control, KS.down); // Down → back to empty line, caret = 3
+    _ = ti.control.keystroke(Keystroke.key(.arrow_down)); // Down → back to empty line, caret = 3
     try testing.expectEqual(@as(usize, 3), ti.caret);
 }
 
@@ -1787,7 +1774,7 @@ test "TextInput native paint: caret x tracks cursor index (not always end-of-tex
     ti.control.paint(&p1, ti.control.rect, &native_test_theme);
 
     // Paint with caret at 0 (Home): layout is | A B — '|' occupies the first cell at x=6.
-    _ = ti.control.on_key.?(&ti.control, KS.home); // Home → caret=0
+    _ = ti.control.keystroke(Keystroke.key(.home)); // Home → caret=0
     try testing.expectEqual(@as(usize, 0), ti.caret);
     var p2 = PixelPainter.init(&ps_home, .{ .x = 0, .y = 0, .w = 80, .h = 24 });
     ti.control.paint(&p2, ti.control.rect, &native_test_theme);
@@ -1811,9 +1798,9 @@ test "TextInput native paint: selection range is highlighted with accent fill" {
     ti.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 24 };
 
     // Select B (bytes 1..2): Home → Right → Shift-Right.
-    _ = ti.control.on_key.?(&ti.control, KS.home); // Home → caret=0
-    _ = ti.control.on_key.?(&ti.control, KS.right); // Right → caret=1
-    _ = ti.control.on_key.?(&ti.control, KS.shift_right); // Shift-Right: anchor=1, caret=2 (B selected)
+    _ = ti.control.keystroke(Keystroke.key(.home)); // Home → caret=0
+    _ = ti.control.keystroke(Keystroke.key(.arrow_right)); // Right → caret=1
+    _ = ti.control.keystroke(Keystroke.with(.arrow_right, .{ .shift = true })); // Shift-Right: anchor=1, caret=2 (B selected)
     try testing.expectEqual(@as(usize, 1), ti.selRange().?.lo);
     try testing.expectEqual(@as(usize, 2), ti.selRange().?.hi);
 
@@ -1831,4 +1818,49 @@ test "TextInput native paint: selection range is highlighted with accent fill" {
 
     // Without the selection fix, 'B' at x=14 would be drawn on bg_rgba (black), so ps.get(14, 8)
     // would be 0x000000. The expectEqual above confirms selection IS being painted.
+}
+
+test "TextInput: a Private Use scalar is text" {
+    inline for (.{ 0xF004, 0xF00E, 0xE0A0 }) |cp| {
+        var ti = TextInput.init();
+        ti.setText("ab");
+        try testing.expect(ti.control.keystroke(Keystroke.char(cp)));
+        var want: [8]u8 = undefined;
+        @memcpy(want[0..2], "ab");
+        const n = try std.unicode.utf8Encode(cp, want[2..]);
+        try testing.expectEqualStrings(want[0 .. 2 + n], ti.slice());
+        try testing.expectEqual(@as(usize, 2 + n), ti.caret);
+    }
+    try testing.expect(TextInput.init().control.takesKeys());
+    try testing.expect(TextInput.init().control.on_keystroke != null);
+}
+
+test "TextInput: Ctrl with a letter is only the clipboard chords" {
+    var ti = TextInput.init();
+    ti.on_submit = testOnSubmit;
+    ti.setText("abc");
+    test_submit_count = 0;
+    try testing.expect(!ti.control.keystroke(Keystroke.with(.m, .{ .ctrl = true })));
+    try testing.expectEqual(@as(u32, 0), test_submit_count);
+    _ = ti.control.keystroke(Keystroke.with(.h, .{ .ctrl = true }));
+    try testing.expectEqualStrings("abc", ti.slice());
+    try testing.expect(!ti.control.keystroke(Keystroke.with(.c, .{ .ctrl = true, .shift = true })));
+}
+
+test "TextInput: Shift is read on the key, not a separate code" {
+    var ti = TextInput.init();
+    ti.setText("abc");
+    _ = ti.control.keystroke(Keystroke.with(.arrow_left, .{ .shift = true }));
+    try testing.expectEqual(@as(usize, 2), ti.caret);
+    try testing.expectEqual(@as(usize, 2), ti.selRange().?.lo);
+    try testing.expectEqual(@as(usize, 3), ti.selRange().?.hi);
+    _ = ti.control.keystroke(Keystroke.key(.arrow_left));
+    try testing.expectEqual(@as(usize, 2), ti.caret);
+    try testing.expect(ti.selRange() == null);
+    _ = ti.control.keystroke(Keystroke.with(.home, .{ .shift = true }));
+    try testing.expectEqual(@as(usize, 0), ti.selRange().?.lo);
+    try testing.expectEqual(@as(usize, 2), ti.selRange().?.hi);
+    _ = ti.control.keystroke(Keystroke.key(.end));
+    _ = ti.control.keystroke(Keystroke.with(.arrow_left, .{ .ctrl = true }));
+    try testing.expectEqual(@as(usize, 2), ti.caret);
 }
