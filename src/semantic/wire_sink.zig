@@ -117,6 +117,10 @@ pub const SemanticWire = struct {
     events: [MAX_EVENTS]Event = undefined,
     n: usize = 0,
     names: FixedBuf(NAME_CAP) = .{},
+    /// Automation ids live in their OWN arena, sized for `MAX_EVENTS` ids of the longest legal length, so
+    /// no number of long names/values can starve a later node's id (an id that cannot be stored withholds
+    /// the node's verbs). An id is at most `ID_MAX` bytes and an event at most one, so it always fits.
+    ids: FixedBuf(MAX_EVENTS * ID_MAX) = .{},
     // Per-event verb storage (flat, indexed by event): a small fixed scratch so `Event.verbs` points
     // into stable backing for the sink's lifetime (the projection's `actions` slice is transient).
     verb_buf: [MAX_EVENTS][MAX_VERBS]Verb = undefined,
@@ -141,19 +145,18 @@ pub const SemanticWire = struct {
         const stored = self.names.push(name);
         if (stored.len != name.len) self.overflowed = true; // the arena clamped
 
-        // The id: validated, then copied into the same arena (same lifetime rules as the name) — but only
-        // if the WHOLE id fits. A clipped id ("deleteall" -> "del") could collide with a sibling's, and an
-        // emptied one leaves an actable node unaddressable, so one that does not fit is dropped like an
-        // oversize one: flagged, and (below) its verbs withheld.
+        // The id: validated, then copied into its own arena (never the name arena — see `ids`), whole or
+        // not at all: a clipped id ("deleteall" -> "del") could collide with a sibling's. An oversize id is
+        // dropped and flagged, and (below) its node's verbs withheld.
         var stored_id: []const u8 = "";
         if (id.len > ID_MAX) {
             self.bad_id = true; // oversize ⇒ dropped whole + flagged
         } else if (id.len > 0) {
-            if (id.len <= NAME_CAP - self.names.len) {
-                stored_id = self.names.push(id);
-            } else {
+            stored_id = self.ids.push(id);
+            if (stored_id.len != id.len) { // unreachable by the arena's sizing; fail closed if it ever is
+                stored_id = "";
                 self.bad_id = true;
-                self.overflowed = true; // the arena has no room for it
+                self.overflowed = true;
             }
         }
         const id_ok = stored_id.len > 0;
@@ -240,8 +243,10 @@ pub const SemanticWire = struct {
         return self.events[0..self.n];
     }
 
-    /// Wire header flag bits (the stream's first byte). `truncated` surfaces a producer-side clamp (an
-    /// event/name/verb didn't fit a `FixedBuf` bound) ACROSS the wire — without it, a clamp is silent to a
+    /// Wire header flag bits (the stream's first byte). `truncated` has TWO meanings, both "the stream does not
+    /// carry everything the tree had": events were dropped (a PREFIX of the projection), or a name/value/label
+    /// was cut (arena full, or longer than the wire's one-byte length, 255) while the node itself is present.
+    /// It surfaces a producer-side clamp ACROSS the wire — without it, a clamp is silent to a
     /// reader paging the bytes, so it can't tell a short tree from a truncated one (the A4 surfacing gap).
     pub const FLAG_TRUNCATED: u8 = 1 << 0;
     /// An authoring defect was refused at emit: an action-bearing node lacked a usable automation id (its
@@ -897,33 +902,29 @@ test "SemanticWire id gate: an actable node without an id is never advertised as
     try testing.expect(!Reader.init(ok_buf[0..ok_n]).bad_id);
 }
 
-test "SemanticWire id gate: an id the name arena has no room for is dropped whole, never clipped — verbs withheld, bad_id and overflowed set" {
-    // A name that leaves 3 bytes of arena: "deleteall" would have been stored as "del" (a prefix that can
-    // collide with a sibling's id) while the verbs were still disclosed.
-    var name: [NAME_CAP - 3]u8 = @splat('n');
-    var btn = TextBlock.init("x");
-    btn.control.role = .button;
-    btn.control.name = &name;
-    btn.control.id = "deleteall";
-    btn.control.actions = &.{.{ .verb = .invoke }};
+test "SemanticWire id gate: long names and values never starve a later node's id (ids have their own arena)" {
+    // Four TextAreas each carrying a 255-byte value (and a long name) fill the 1 KB name arena; the Button
+    // after them still keeps its id and verbs. Values/names may be cut and flagged; the id may not be lost.
+    var val: [255]u8 = @splat('v');
+    var name: [200]u8 = @splat('n');
     var sink = SemanticWire{};
-    semanticView(&btn.control, .{ .host_focused = true, .overlay = null }, &sink);
-    const e = sink.slice()[0];
-    try testing.expectEqual(name.len, e.name.len); // the name fit whole
-    try testing.expectEqualStrings("", e.id); // not "del"
-    try testing.expectEqual(@as(usize, 0), e.verbs.len); // an unaddressable node is never advertised as actable
-    try testing.expect(sink.bad_id);
-    try testing.expect(sink.overflowed);
-    try testing.expect(sink.names.len <= NAME_CAP);
-
-    // An id that fits keeps its verbs: the room check is exact, not conservative.
-    var fits: [NAME_CAP - 9]u8 = @splat('n');
-    btn.control.name = &fits;
-    var ok = SemanticWire{};
-    semanticView(&btn.control, .{ .host_focused = true, .overlay = null }, &ok);
-    try testing.expectEqualStrings("deleteall", ok.slice()[0].id);
-    try testing.expectEqual(@as(usize, 1), ok.slice()[0].verbs.len);
-    try testing.expect(!ok.bad_id and !ok.overflowed);
+    for (0..4) |_| {
+        sink.open(.field, &name, "", .{}, .empty, false, &val, .none);
+        sink.close(.field);
+    }
+    sink.open(.button, "Delete", "deleteall", .{}, VerbSet.initOne(.invoke), true, "", .none);
+    sink.close(.button);
+    var found = false;
+    for (sink.slice()) |e| {
+        if (e.kind == .open and e.role == .button) {
+            found = true;
+            try testing.expectEqualStrings("deleteall", e.id);
+            try testing.expectEqual(@as(usize, 1), e.verbs.len);
+        }
+    }
+    try testing.expect(found);
+    try testing.expect(!sink.bad_id);
+    try testing.expect(sink.overflowed); // the names/values did overflow the name arena, and said so
 }
 
 test "Reader: a state byte with a bit the layout lacks (0xE0) is a malformed record, not a truncated state" {

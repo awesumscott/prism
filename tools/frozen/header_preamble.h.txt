@@ -197,7 +197,7 @@ enum prism_color_token { PRISM_TOK_BG = 0, PRISM_TOK_FG = 1, PRISM_TOK_ACCENT = 
 #define PRISM_ID_MAX 16              /* automation id bytes (core.ID_MAX) */
 #define PRISM_SEMANTIC_MAX_EVENTS 64 /* wire_sink.zig MAX_EVENTS; beyond it the stream is flagged truncated */
 /* Byte 0 of a serialized semantic stream is a flags byte (wire_sink.zig FLAG_*). */
-#define PRISM_SEM_FLAG_TRUNCATED 0x01u
+#define PRISM_SEM_FLAG_TRUNCATED 0x01u   /* the stream lacks something the tree had: events past MAX_EVENTS were dropped, OR a name/value/label was cut (arena full, or over 255 bytes) */
 #define PRISM_SEM_FLAG_BAD_ID    0x02u   /* an action-bearing node had no/over-long id; its verbs were withheld */
 
 /* ── opaque handles ─────────────────────────────────────────────────────────────────────────────── */

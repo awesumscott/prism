@@ -225,7 +225,7 @@ public enum ControlState : byte
 public enum SemanticFlags : byte
 {
     None = 0,
-    Truncated = 0x01, // more than PRISM_SEMANTIC_MAX_EVENTS events; the stream was cut short
+    Truncated = 0x01, // the stream lacks something the tree had: events past PRISM_SEMANTIC_MAX_EVENTS were dropped, or a name/value/label was cut
     BadId = 0x02,     // an action-bearing node had no/over-long automation id; its verbs were withheld
 }
 
