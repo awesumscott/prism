@@ -79,8 +79,8 @@ pub const UniformGrid = struct {
         const gap_row = self.spacing_row *| ctx.unit_h;
         const total_gap_col: u16 = if (g.cols > 1) gap_col *| (g.cols - 1) else 0;
         const total_gap_row: u16 = if (g.rows > 1) gap_row *| (g.rows - 1) else 0;
-        const cell_w: u16 = if (avail.w > total_gap_col) (avail.w - total_gap_col) / g.cols else 0;
-        const cell_h: u16 = if (avail.h > total_gap_row) (avail.h - total_gap_row) / g.rows else 0;
+        const cell_w: u16 = (avail.w -| total_gap_col) / g.cols;
+        const cell_h: u16 = (avail.h -| total_gap_row) / g.rows;
         // Measure each child at the cell it would get from `avail` (minus its margin) and take the largest
         // outer desired size per axis: that is the cell size this panel asks for (WPF's UniformGrid), so the
         // panel reports what its children need, not the space it was offered.
@@ -110,8 +110,8 @@ pub const UniformGrid = struct {
         const gap_row: u16 = self.spacing_row *| self.unit_h;
         const total_gap_col: u16 = if (g.cols > 1) gap_col *| (g.cols - 1) else 0;
         const total_gap_row: u16 = if (g.rows > 1) gap_row *| (g.rows - 1) else 0;
-        const cell_w: u16 = if (final.w > total_gap_col) (final.w - total_gap_col) / g.cols else 0;
-        const cell_h: u16 = if (final.h > total_gap_row) (final.h - total_gap_row) / g.rows else 0;
+        const cell_w: u16 = (final.w -| total_gap_col) / g.cols;
+        const cell_h: u16 = (final.h -| total_gap_row) / g.rows;
         for (self.children, 0..) |child, i| {
             const row: u32 = @intCast(i / g.cols);
             const col: u16 = @intCast(i % g.cols);

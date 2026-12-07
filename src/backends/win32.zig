@@ -1545,7 +1545,10 @@ fn popupShellProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callcon
         w32.WM_ACTIVATE => {
             const state: u16 = @truncate(wparam & 0xFFFF);
             if (state == w32.WA_INACTIVE) {
-                if (userData(PopupShellData, hwnd)) |d| viewCloseShell(d);
+                if (userData(PopupShellData, hwnd)) |d| {
+                    d.chars = .{}; // half a surrogate pair never joins a unit typed after the shell is shown again
+                    viewCloseShell(d);
+                }
             }
             return 0;
         },
@@ -5094,6 +5097,7 @@ pub const Window = struct {
             .completion_shell, .shell => {
                 if (self.popupShellEntryIdx(s.control)) |idx| {
                     _ = ShowWindow(self.popup_shells[idx].hwnd, w32.SW_HIDE);
+                    self.popup_shells[idx].data.chars = .{}; // a kept shell's dangling high half dies with the hide
                     self.releaseShellContent(self.popup_shells[idx].data); // the HWND is kept for reuse; the content is not
                 }
             },
@@ -7278,6 +7282,41 @@ test "popup shells: the 17th distinct shell evicts a hidden one and a full regis
     std.heap.page_allocator.destroy(data);
 }
 
+var v_chars_got: u32 = 0;
+fn vCharsKey(_: *prism.Control, _: prism.Keystroke) bool {
+    v_chars_got += 1;
+    return true;
+}
+
+test "popup shell: a dangling high surrogate dies when the shell loses activation or is hidden, so a later low half joins nothing (b14 L4)" {
+    var w = try Window.open("verify shell chars", 400, 300);
+    defer w.deinit();
+    defer w.close();
+    var tb = prism.TextBlock.init("shell");
+    tb.control.on_keystroke = vCharsKey;
+    const place = Window.EntryPlacement{ .origin = .{ .x = 10, .y = 10 }, .size = .{ .w = 40, .h = 30 }, .host = w.hwnd };
+    const data = try std.heap.page_allocator.create(PopupShellData);
+    data.* = .{ .win = &w, .control = &tb.control, .kind = .popup, .activating = true };
+    const hwnd = try w.createPopupShell(place, data);
+    try w.recordShell(&tb.control, hwnd, data);
+    v_chars_got = 0;
+    // The control: a pair typed in one go is ONE keystroke.
+    _ = SendMessageW(hwnd, w32.WM_CHAR, 0xD83D, 1);
+    _ = SendMessageW(hwnd, w32.WM_CHAR, 0xDE00, 1);
+    try testing.expectEqual(@as(u32, 1), v_chars_got);
+    // Focus lost between the halves: the low half is a lone half, no keystroke.
+    v_chars_got = 0;
+    _ = SendMessageW(hwnd, w32.WM_CHAR, 0xD83D, 1);
+    _ = SendMessageW(hwnd, w32.WM_ACTIVATE, w32.WA_INACTIVE, 0);
+    _ = SendMessageW(hwnd, w32.WM_CHAR, 0xDE00, 1);
+    try testing.expectEqual(@as(u32, 0), v_chars_got);
+    // Hidden by the host (the entry left the layer) between the halves: the same.
+    _ = SendMessageW(hwnd, w32.WM_CHAR, 0xD83D, 1);
+    w.endSurface(.{ .control = &tb.control, .realization = .shell });
+    _ = SendMessageW(hwnd, w32.WM_CHAR, 0xDE00, 1);
+    try testing.expectEqual(@as(u32, 0), v_chars_got);
+}
+
 test "OS menu: a cap-denied row is drawn grayed and Enter on it chooses nothing (01M8QEP4K item 4)" {
     var fx: VMenuFx = undefined;
     try vMenuSetup(&fx, "verify menu grayed");
@@ -9259,6 +9298,29 @@ fn vLimitMeasure(_: *prism.Control, _: prism.Size, _: prism.LayoutContext) prism
     return .{ .w = 20, .h = 4 };
 }
 const v_limit_vtable = prism.Control.VTable{ .measure = vLimitMeasure, .arrange = vProbeArrange, .render = vProbeRender, .children = vProbeChildren, .native = .{ .widget = vLimitWidget } };
+
+var v_kind_label: bool = false;
+fn vKindWidget(_: *const prism.Control) prism.NativeWidget {
+    return if (v_kind_label) .{ .payload = .{ .label = .{} } } else .{ .payload = .{ .textarea = .{ .text_room = 8 } } };
+}
+const v_kind_vtable = prism.Control.VTable{ .measure = vLimitMeasure, .arrange = vProbeArrange, .render = vProbeRender, .children = vProbeChildren, .native = .{ .widget = vKindWidget } };
+
+test "sync: an entry whose descriptor changed kind since realize is skipped, not read through the wrong union arm (b15 L2)" {
+    var c = prism.Control{ .vtable = &v_kind_vtable };
+    var w = try Window.open("verify sync kind", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    v_kind_label = false;
+    try w.present(&c);
+    try testing.expect(vEntryHwnd(&w, &c) != null);
+    v_kind_label = true; // the realized TEXTAREA entry now describes a label
+    c.needs_render = true;
+    w.sync(); // without the guard its textarea arm reads `payload.textarea` of a label: a panic
+    try testing.expect(!c.needs_render); // skipped, and the flag cleared so it is not retried every tick
+    v_kind_label = false;
+}
 
 test "textarea EDIT: read_only follows the model after present, and the descriptor's text_room limits what the user can type (01M972P6N follow-up, b8 T2/T3)" {
     var ta = prism.TextArea.init();

@@ -337,13 +337,3 @@ test "navKeystroke: arrows, Home, End and Delete carry the live modifiers; other
     try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.key(.delete)), navKeystroke(w32.VK_DELETE, .{}));
     try testing.expectEqual(@as(?prism.Keystroke, null), navKeystroke(w32.VK_RETURN, .{}));
 }
-
-test "Utf16Assembler (wgz's) folds a pair to one scalar; a lone low half yields null and a dangling high half is voided" {
-    var a: input.Utf16Assembler = .{};
-    try testing.expectEqual(@as(?u21, null), a.push(0xD83D));
-    try testing.expectEqual(@as(?u21, 0x1F600), a.push(0xDE00));
-    try testing.expectEqual(@as(?u21, null), a.push(0xDE00)); // lone low
-    try testing.expectEqual(@as(?u21, null), a.push(0xD83D));
-    try testing.expectEqual(@as(?u21, 'x'), a.push('x')); // the dangling high is dropped
-    try testing.expectEqual(@as(?u21, null), a.push(0xDE00)); // and does not pair with a later low half
-}

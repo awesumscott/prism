@@ -186,10 +186,8 @@ const DISPLAY_BUF = 256;
 /// UTF-8 boundary) and stripped from there, so an over-long label still never shows a raw `&` marker.
 fn displayLabel(buf: *[DISPLAY_BUF]u8, label: []const u8) []const u8 {
     if (menu.parseMnemonic(buf, label)) |m| return m.text else |_| {}
-    var cut: usize = DISPLAY_BUF;
-    while (cut > 0 and (label[cut] & 0xC0) == 0x80) cut -= 1;
-    // Stripping only ever shortens, so `label[0..cut]` (cut <= DISPLAY_BUF) always fits.
-    return (menu.parseMnemonic(buf, label[0..cut]) catch unreachable).text;
+    // Stripping only ever shortens, so the cut label (<= DISPLAY_BUF bytes) always fits.
+    return (menu.parseMnemonic(buf, unicode.cutScalar(label, DISPLAY_BUF)) catch unreachable).text;
 }
 
 pub const ContextMenu = struct {

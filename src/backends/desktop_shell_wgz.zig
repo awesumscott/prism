@@ -57,8 +57,6 @@ pub const Window = struct {
     /// The top-level window and the child window the surface lives on: Win32 `HWND`s, or X window ids.
     host_window: usize,
     child_window: usize,
-    /// wgz's child window, for a test that drives its IME.
-    child: ChildPtr,
     app: *core.DesktopApp,
     stats: *const Stats,
 };
@@ -411,7 +409,7 @@ const Shell = struct {
             .userdata = self,
             .input = &child.input,
         });
-        if (self.opts.on_open) |f| f(self.opts.on_open_ctx, .{ .host_window = self.hostId(), .child_window = self.childId(), .child = self.child, .app = self.app, .stats = &self.stats });
+        if (self.opts.on_open) |f| f(self.opts.on_open_ctx, .{ .host_window = self.hostId(), .child_window = self.childId(), .app = self.app, .stats = &self.stats });
 
         try self.loop.run();
         self.loop.deinit();

@@ -324,6 +324,7 @@ pub fn TextAreaTyped(comptime cap: usize) type {
             saved.caret -|= k;
             if (saved.anchor) |a| saved.anchor = a -| k;
             const head = @min(n, k - p);
+            const v0 = self.view_off;
             var changed = false;
             if (k > p + head) {
                 if (self.change(p + head, k, "") == .changed) changed = true;
@@ -341,6 +342,9 @@ pub fn TextAreaTyped(comptime cap: usize) type {
             if (n > head) {
                 if (self.change(self.ed.len, self.ed.len, self.buf[0 .. n - head]) == .changed) changed = true;
             }
+            // The reversals above write `buf` behind `shiftView`'s back: put the view where `appendBytes`'s
+            // `change(0, k, "")` would (on the same logical line; a view inside the evicted head goes to 0).
+            self.view_off = self.rowStart(@min(if (v0 >= k) v0 - k else 0, self.ed.len));
             self.restoreCaret(was_end, saved);
             if (changed) self.notify(.changed);
         }
@@ -1329,6 +1333,16 @@ test "setText notifies once, puts the caret at the end and the view on the caret
     try testing.expectEqual(@as(usize, 2), ta.ed.caret);
     try testing.expectEqual(@as(usize, 0), ta.view_off);
     try testing.expect(ta.view == .caret);
+}
+
+test "appendLine of a line from the evicted head keeps a hand-scrolled view on its logical line" {
+    var ta = TextAreaTyped(16).init();
+    try ta.setText("aaaaaa\nb\nc\nd");
+    ta.view = .free;
+    ta.view_off = 9; // the "c" line
+    ta.appendLine(ta.slice()[2..6]); // "aaaa", from inside the evicted "aaaaaa\n"
+    try testing.expectEqualStrings("b\nc\nd\naaaa", ta.slice());
+    try testing.expectEqual(@as(usize, 2), ta.view_off); // "c", not "d"
 }
 
 test "appendLine fills, grows and evicts the oldest whole lines by bytes" {

@@ -172,6 +172,16 @@ test "putCluster: (a) a narrow cluster over a wide head blanks the orphaned cont
     try expectBlank(s.at(2, 0)); // no stranded `cont`
 }
 
+test "putCluster: a stray continuation beside a narrow glyph is overwritten without erasing the glyph (guard: only a width-2 head to the left is blanked)" {
+    var s = try Surface.init(testing.allocator, 4, 1);
+    defer s.deinit(testing.allocator);
+    s.putCluster(0, 0, "x", 1, .green, .default);
+    s.set(1, 0, .{ .bytes = @splat(0), .len = 0, .width = 0, .cont = true, .fg = .red, .bg = .default }); // a stray cont
+    s.putCluster(1, 0, "y", 1, .green, .default);
+    try testing.expectEqualStrings("x", s.at(0, 0).glyph());
+    try testing.expectEqualStrings("y", s.at(1, 0).glyph());
+}
+
 test "putCluster: (b) a cluster over a continuation blanks the head that claimed width 2" {
     var s = try Surface.init(testing.allocator, 4, 1);
     defer s.deinit(testing.allocator);
