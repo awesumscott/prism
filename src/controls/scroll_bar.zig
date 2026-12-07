@@ -132,7 +132,7 @@ pub const ScrollBar = struct {
 
     /// Drop the signal binding. Falls back to `self.value`.
     pub fn unbind(self: *ScrollBar) void {
-        unbindOptional(f32, &self.value_sig, &self.control);
+        unbindOptional(f32, &self.value_sig, &self.value, &self.control);
     }
 
     fn onKeystroke(c: *Control, ks: Keystroke) bool {

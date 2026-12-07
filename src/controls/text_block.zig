@@ -50,7 +50,9 @@ pub const TextBlock = struct {
     /// Drop the binding (unsubscribe from the bound signal) — call on View teardown before the control's
     /// memory goes away, so the signal never invalidates a dangling control.
     pub fn unbind(self: *TextBlock) void {
-        unbindOptional([]const u8, &self.text_sig, &self.control);
+        // null: no copy-back. `text` is a borrowed slice; the signal's slice lives in storage its owner may free
+        // right after this unbind (the C ABI's `str_buf`), so adopting it would leave `text` dangling.
+        unbindOptional([]const u8, &self.text_sig, null, &self.control);
     }
     /// Turn word wrap on or off; the height changes, so this invalidates measure.
     pub fn setWrap(self: *TextBlock, on: bool) void {

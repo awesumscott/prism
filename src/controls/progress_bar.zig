@@ -101,7 +101,7 @@ pub const ProgressBar = struct {
 
     /// Drop the signal binding (e.g. on View teardown). Falls back to `self.value`.
     pub fn unbind(self: *ProgressBar) void {
-        unbindOptional(f32, &self.value_sig, &self.control);
+        unbindOptional(f32, &self.value_sig, &self.value, &self.control);
     }
 
     /// Advance the indeterminate marquee band by one cell and invalidate visually. Safe to call

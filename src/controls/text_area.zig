@@ -574,8 +574,7 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
                 // value, which an external writer (prism_signal_str_set) may have re-pointed elsewhere
                 // entirely since. OR the real signal compare back in, mirroring TextInput's fix.
                 if (changed or !std.mem.eql(u8, sig.get(), self.sig_buf[0..pos])) {
-                    sig.value = self.sig_buf[0..pos];
-                    sig.list.notify();
+                    sig.replace(self.sig_buf[0..pos]);
                 }
             }
         }

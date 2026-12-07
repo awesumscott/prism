@@ -119,7 +119,7 @@ pub const ComboBox = struct {
 
     /// Drop the signal binding. Falls back to `self.index`.
     pub fn unbind(self: *ComboBox) void {
-        unbindOptional(usize, &self.index_sig, &self.control);
+        unbindOptional(usize, &self.index_sig, &self.index, &self.control);
     }
 
     fn onKeystroke(c: *Control, ks: Keystroke) bool {

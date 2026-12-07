@@ -46,11 +46,90 @@ pub fn Signal(comptime T: type) type {
         /// NOT invalidate — the fine-grained "one field → one node" property). A slice value is compared by
         /// content and held by reference: the caller's buffer must outlive it and must NOT be rewritten in
         /// place for the next `set` (the stored slice would then equal the new one, no subscriber would be
-        /// told, and the control would keep showing the old text); alternate two buffers, or `set` a copy.
+        /// told, and the control would keep showing the old text); alternate two buffers, `set` a copy, or
+        /// let the signal do the in-place write itself with `setOwned`.
         pub fn set(self: *Self, v: T) void {
             if (contentEql(T, self.value, v)) return;
             self.value = v;
             self.list.notify();
+        }
+
+        /// Assign and notify unconditionally, with no compare. For a caller that has already proved the
+        /// value changed (or whose storage the compare in `set` would read after an overwrite): the
+        /// caller, not the signal, vouches for the change. Everything else uses `set`.
+        pub fn replace(self: *Self, v: T) void {
+            self.value = v;
+            self.list.notify();
+        }
+
+        /// Slice signals only: the in-place write of `new_bytes` into the caller-owned `buf` (valid prefix
+        /// `buf[0..len.*]`), the one place that does it right. `new_bytes` is compared with BOTH the bytes
+        /// currently in `buf` and `self.get()` BEFORE anything is overwritten (writing into `buf` first
+        /// would make a same-length rewrite read equal to itself and never notify); on a real change it
+        /// copies into `buf` (clamped to `buf.len`), sets `len.*`, points the value at `buf[0..n]`, and
+        /// notifies. An identical write is silent. `new_bytes` may alias `buf`.
+        pub fn setOwned(self: *Self, buf: []u8, len: *usize, new_bytes: []const u8) void {
+            // Slice signals only; a runtime panic (not a compile error) so an instantiation whose decls
+            // are merely referenced (the wasm32 check) still compiles.
+            if (comptime T != []const u8) @panic("Signal.setOwned: a []const u8 signal only");
+            const n = @min(new_bytes.len, buf.len);
+            const nb = new_bytes[0..n];
+            const same_buf = std.mem.eql(u8, buf[0..@min(len.*, buf.len)], nb);
+            if (same_buf and std.mem.eql(u8, self.value, nb)) return;
+            @memmove(buf[0..n], nb);
+            len.* = n;
+            self.replace(buf[0..n]);
+        }
+    };
+}
+
+/// A control's value-or-signal field pair: `local` is the control's own value, `sig` the optional bound
+/// source that wins while set. Owns the read-through (`get`), the write-through (`set`), and the
+/// bind/unbind discipline once, so a control no longer open-codes `if (self.x_sig) |s| s.get() else self.x`.
+pub fn Bound(comptime T: type) type {
+    return struct {
+        const Self = @This();
+
+        local: T,
+        sig: ?*Signal(T) = null,
+
+        pub fn init(v: T) Self {
+            return .{ .local = v };
+        }
+
+        /// The effective value: the bound signal's when bound, else `local`; passed through `clampFn`
+        /// (clamp-at-read) when one is given, so an out-of-range external write never reaches a reader.
+        pub fn get(self: *const Self, comptime clampFn: ?*const fn (T) T) T {
+            const raw = if (self.sig) |s| s.get() else self.local;
+            return if (clampFn) |f| f(raw) else raw;
+        }
+
+        /// Write `local` and, when bound, the signal (which notifies its subscribers on a real change).
+        pub fn set(self: *Self, v: T) void {
+            self.local = v;
+            if (self.sig) |s| s.set(v);
+        }
+
+        /// Point at `sig` and subscribe `c` at `level`; a prior binding is dropped only on success.
+        pub fn bind(self: *Self, c: *Control, sig: *Signal(T), level: Invalidation) SubscribeError!void {
+            return bindOptional(T, &self.sig, c, sig, level);
+        }
+
+        /// Drop the binding, first copying the signal's current value into `local` so the control keeps
+        /// showing what it showed (not a stale mirror from before an external write).
+        pub fn unbind(self: *Self, c: *Control) void {
+            unbindOptional(T, &self.sig, &self.local, c);
+        }
+
+        /// `unbind` for a control that holds several `Bound`s which may share one signal (TimePicker's
+        /// hour/minute): `c`'s one subscriber entry is dropped only when no `sibling` is still bound to
+        /// the same signal.
+        pub fn unbindShared(self: *Self, c: *Control, siblings: []const *const Self) void {
+            const s = self.sig orelse return;
+            self.local = s.get();
+            self.sig = null;
+            for (siblings) |sib| if (sib.sig == s) return;
+            s.unsubscribe(c);
         }
     };
 }
@@ -81,10 +160,14 @@ pub fn bindOptional(comptime T: type, sig_field: *?*Signal(T), c: *Control, sig:
 }
 
 /// Shared body for a control's `unbindX(self)`: drop the binding held in an optional `?*Signal(T)`
-/// FIELD (passed by pointer) if one is set, unsubscribing `c` and nulling the field so the control
-/// falls back to its own local value. See `bindOptional` above for the extraction note.
-pub fn unbindOptional(comptime T: type, sig_field: *?*Signal(T), c: *Control) void {
+/// FIELD (passed by pointer) if one is set, unsubscribing `c`, copying the signal's current value into
+/// the control's `local` field (so the control keeps showing it, not a stale mirror from before an
+/// external write), and nulling the field. `local` may be a wider type the value coerces into (e.g. a
+/// `?usize` selection for a `usize` signal). Pass `null` to skip the copy-back where the value borrows the
+/// signal's own storage (TextBlock's text slice would dangle once the signal's owner frees it). See `bindOptional` above for the extraction note.
+pub fn unbindOptional(comptime T: type, sig_field: *?*Signal(T), local: anytype, c: *Control) void {
     if (sig_field.*) |s| {
+        if (comptime @TypeOf(local) != @TypeOf(null)) local.* = s.get();
         s.unsubscribe(c);
         sig_field.* = null;
     }
@@ -196,10 +279,91 @@ test "unbindOptional: unsubscribes and nulls the field; a no-op on an already-nu
     var c = Control{ .vtable = &StubForBind.vt };
     var sig = Signal(u32).init(1);
     var field: ?*Signal(u32) = null;
+    var local: u32 = 0;
     try bindOptional(u32, &field, &c, &sig, .visual);
-    unbindOptional(u32, &field, &c);
+    unbindOptional(u32, &field, &local, &c);
     try testing.expectEqual(@as(usize, 0), sig.list.n_subs);
     try testing.expect(field == null);
-    unbindOptional(u32, &field, &c); // already null ⇒ no crash, no-op
+    unbindOptional(u32, &field, &local, &c); // already null ⇒ no crash, no-op
     try testing.expect(field == null);
+}
+
+test "unbindOptional: copies the signal's current value into the local field before nulling" {
+    var c = Control{ .vtable = &StubForBind.vt };
+    var sig = Signal(u32).init(1);
+    var field: ?*Signal(u32) = null;
+    var local: u32 = 1;
+    try bindOptional(u32, &field, &c, &sig, .visual);
+    sig.set(7); // external write; the control's own mirror is still 1
+    unbindOptional(u32, &field, &local, &c);
+    try testing.expectEqual(@as(u32, 7), local);
+}
+
+test "Signal.setOwned: a same-length different write notifies; an identical write does not" {
+    var c = Control{ .vtable = &StubForBind.vt };
+    var sig = Signal([]const u8).init("");
+    try sig.subscribe(&c, .visual);
+    var buf: [16]u8 = undefined;
+    var len: usize = 0;
+    c.needs_render = false;
+    sig.setOwned(&buf, &len, "ls");
+    try testing.expect(c.needs_render);
+    try testing.expectEqualStrings("ls", sig.get());
+    c.needs_render = false;
+    sig.setOwned(&buf, &len, "cd"); // same length, signal value aliases buf
+    try testing.expect(c.needs_render);
+    try testing.expectEqualStrings("cd", sig.get());
+    c.needs_render = false;
+    sig.setOwned(&buf, &len, "cd"); // identical
+    try testing.expect(!c.needs_render);
+    sig.setOwned(&buf, &len, "a-much-longer-line-than-the-buffer"); // clamped to buf.len
+    try testing.expectEqual(@as(usize, 16), sig.get().len);
+}
+
+test "Signal.replace: assigns and notifies without comparing" {
+    var c = Control{ .vtable = &StubForBind.vt };
+    var sig = Signal(u32).init(3);
+    try sig.subscribe(&c, .visual);
+    c.needs_render = false;
+    sig.replace(3);
+    try testing.expect(c.needs_render);
+}
+
+fn clampTo10(v: u32) u32 {
+    return @min(v, 10);
+}
+
+test "Bound: get reads through the signal (clamped on request); set writes both; unbind keeps the value" {
+    var c = Control{ .vtable = &StubForBind.vt };
+    var sig = Signal(u32).init(50);
+    var b = Bound(u32).init(1);
+    try testing.expectEqual(@as(u32, 1), b.get(null));
+    try b.bind(&c, &sig, .visual);
+    try testing.expectEqual(@as(u32, 50), b.get(null));
+    try testing.expectEqual(@as(u32, 10), b.get(&clampTo10));
+    c.needs_render = false;
+    b.set(4);
+    try testing.expect(c.needs_render);
+    try testing.expectEqual(@as(u32, 4), sig.get());
+    sig.set(9);
+    b.unbind(&c);
+    try testing.expectEqual(@as(u32, 9), b.local);
+    try testing.expectEqual(@as(usize, 0), sig.list.n_subs);
+}
+
+test "Bound.unbindShared: two Bounds on one control and one signal; unbinding one keeps the other subscribed" {
+    var c = Control{ .vtable = &StubForBind.vt };
+    var sig = Signal(u32).init(0);
+    var hour = Bound(u32).init(0);
+    var minute = Bound(u32).init(0);
+    try hour.bind(&c, &sig, .visual);
+    try minute.bind(&c, &sig, .visual);
+    try testing.expectEqual(@as(usize, 1), sig.list.n_subs); // one entry keyed by the control
+    hour.unbindShared(&c, &.{&minute});
+    try testing.expectEqual(@as(usize, 1), sig.list.n_subs);
+    c.needs_render = false;
+    sig.set(5);
+    try testing.expect(c.needs_render); // minute still invalidates
+    minute.unbindShared(&c, &.{&hour});
+    try testing.expectEqual(@as(usize, 0), sig.list.n_subs);
 }

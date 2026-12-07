@@ -485,6 +485,13 @@ pub const Control = struct {
         /// `widget`/`.edit`: Calendar and Stepper have NO native-widget mapping at all, so this is the
         /// only channel their current value reaches the semantic wire through.
         semanticValue: ?*const fn (*const Control) SemanticValue = null,
+        /// The control's semantic `checked` state, derived live at every projection walk instead of read from the
+        /// stored `sem_state.checked` — the same "no stored copy to go stale" shape as `semanticValue`. A
+        /// RadioButton's checked is a function of its group signal (`group.get() == index`), so a sibling's
+        /// `select` or an app `group.set` is visible to the very next projection with no per-sibling re-sync
+        /// and no render pass in between; a Checkbox answers from its own state. `null` (default) ⇒ the
+        /// plain `sem_state.checked` (Button's armed/pressed affordance, Accordion's expanded flag).
+        semChecked: ?*const fn (*const Control) bool = null,
         /// The control's semantic `name`, read live at every projection walk instead of the plain `name`
         /// field — the SAME "no stored copy to go stale" shape `semanticValue` uses, for a control whose
         /// displayed identity derives from ANOTHER field a host mutates directly with no setter (Tooltip's

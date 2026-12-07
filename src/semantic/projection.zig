@@ -177,7 +177,7 @@ pub fn semanticView(node: *const Control, view: ViewCtx, sink: anytype) void {
                 // the gate — computed here, never stored
                 .focused = n.focused and self.key_target and self.view.host_focused,
                 .disabled = n.sem_state.disabled,
-                .checked = n.sem_state.checked,
+                .checked = if (n.vtable.semChecked) |sc| sc(n) else n.sem_state.checked,
                 .selected = n.sem_state.selected,
                 .hovered = n.sem_state.hovered,
             };

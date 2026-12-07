@@ -124,7 +124,7 @@ pub const TabControl = struct {
     /// mirror. Mirrors `ComboBox.unbind` / `Calendar.unbindDay`. Safe to call even if `bindSelected` was
     /// never invoked.
     pub fn unbindSelected(self: *TabControl) void {
-        unbindOptional(usize, &self.selected_sig, &self.control);
+        unbindOptional(usize, &self.selected_sig, &self.selected, &self.control);
     }
 
     fn widgetFn(c: *const Control) core.NativeWidget {
@@ -646,6 +646,23 @@ test "TabControl: a bound Signal drives the selection (reactive)" {
     // …and writing the signal directly drives the selection too
     sig.set(0);
     try testing.expectEqual(&a.control, tc.control.vtable.children(&tc.control)[2]);
+}
+
+test "TabControl: unbindSelected after an external sig.set keeps the signal's value, not the stale mirror" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var c = TextBlock.init("c");
+    var tc = TabControl.init(&.{
+        .{ .title = "A", .content = &a.control },
+        .{ .title = "B", .content = &b.control },
+        .{ .title = "C", .content = &c.control },
+    });
+    var sig = Signal(usize).init(0);
+    try tc.bindSelected(&sig);
+    sig.set(2); // external write; tc.selected is still the stale 0
+    tc.unbindSelected();
+    try testing.expectEqual(@as(usize, 2), tc.selected);
+    try testing.expectEqual(@as(usize, 2), tc.selectedIndex());
 }
 
 test "TabControl: unbindSelected stops signal invalidation (teardown safety — no dangling subscriber)" {

@@ -159,7 +159,7 @@ pub const NumericUpDown = struct {
 
     /// Drop the signal binding. Falls back to `self.value`.
     pub fn unbind(self: *NumericUpDown) void {
-        unbindOptional(f32, &self.value_sig, &self.control);
+        unbindOptional(f32, &self.value_sig, &self.value, &self.control);
     }
 
     /// Format the current value into `buf`. Returns the written slice.
