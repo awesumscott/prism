@@ -3671,7 +3671,7 @@ pub const Window = struct {
         if (n == 0) return;
         // Read the selected index via the public widget descriptor — the selected index is in
         // spec.selected (filled by widgetFn which calls the internal selectedIndex including sig path).
-        const sel = if (c.nativeWidget()) |w| w.payload.tab.selected orelse 0 else 0;
+        const sel = if (c.nativeWidget()) |w| (if (w.payload == .tab) w.payload.tab.selected orelse 0 else 0) else 0;
         const r = c.rect;
         const page_rect = tc.pageRect(r);
         const page_avail = prism.Size{ .w = page_rect.w, .h = page_rect.h };
@@ -3881,7 +3881,9 @@ pub const Window = struct {
 
     /// Push a `.scrollviewer` entry's model state natively: both axes' range/page/pos, then its children's positions.
     fn pushScrollHost(self: *Window, e: *const WidgetEntry) void {
-        const sv = (e.control.nativeWidget() orelse return).payload.scrollviewer;
+        const widget = e.control.nativeWidget() orelse return;
+        if (widget.payload != .scrollviewer) return;
+        const sv = widget.payload.scrollviewer;
         const vp = e.control.rect;
         const shape = list_scroll.shapeOf(e.control);
         const hinfo = scrollHostRangeInfo(list_scroll.hostContent(shape, sv.content_w, vp.w), vp.w, list_scroll.hostOffset(shape, sv.scroll_x));
@@ -4008,6 +4010,12 @@ pub const Window = struct {
             }
             if (!e.control.needs_render) continue;
             const spec = e.control.nativeWidget() orelse continue;
+            if (!realize_plan.syncReadsPayloadOf(e.kind, spec)) {
+                // The descriptor's kind changed since realize: its arm would read the wrong payload. Skip, say so once per change.
+                std.log.warn("win32 sync: a {s} entry's control now describes a {s}; not pushed", .{ @tagName(e.kind), @tagName(spec.kind()) });
+                e.control.needs_render = false;
+                continue;
+            }
             switch (e.kind) {
                 .label, .button, .edit, .group => {
                     // `group` caption + the text leaves: SetWindowTextW (a groupbox's title IS its window text).
@@ -5684,7 +5692,7 @@ pub const Window = struct {
         for (self.widgets[0..self.n_widgets]) |e| {
             if (e.kind == .textarea) {
                 if (e.control.nativeWidget()) |w| {
-                    if (w.payload.textarea.follow_tail) return e.hwnd;
+                    if (w.payload == .textarea and w.payload.textarea.follow_tail) return e.hwnd;
                 }
             }
         }

@@ -18,6 +18,18 @@ const prism = @import("prism");
 const Control = prism.Control;
 const WidgetKind = prism.WidgetKind;
 
+/// Whether `Window.sync` may push `spec` into an entry realized as `kind`. The sync arms read payload fields by the REALIZE-TIME kind
+/// (`spec.payload.slider`, `.scrollbar`, ...), and a control's descriptor can change kind after it was realized; reading the wrong union
+/// arm is a panic, so a mismatch is skipped (and logged by the caller). The kinds whose arm reads no payload at all pass whatever the
+/// descriptor now is. No `else`: a new `WidgetKind` forces the decision.
+pub fn syncReadsPayloadOf(kind: WidgetKind, spec: prism.NativeWidget) bool {
+    return switch (kind) {
+        // No payload read in `sync` (the text arms read `text`/`isPassword()`, which every arm answers).
+        .tab, .toolbar, .rebar, .context_menu, .flyout_popup, .tooltip, .button, .group, .edit => true,
+        .label, .checkbox, .progress, .radio, .combo, .slider, .listbox, .statusbar, .tree, .table, .scrollbar, .numericupdown, .scrollviewer, .textarea, .completion_list => spec.kind() == kind,
+    };
+}
+
 /// Whether the trailing `children()` recursion in `Window.realize` applies to a mapped control of this
 /// kind. The switch has NO `else`: a new `WidgetKind` is a compile error here, forcing the decision.
 pub fn descendsIntoChildren(kind: WidgetKind) bool {
@@ -282,4 +294,15 @@ test "slotsNeeded: one entry per control, a ToolBar adds one per labelled button
     // a blank label is no button; a label list shorter than the children leaves the rest blank
     try std.testing.expectEqual(@as(usize, 2), slotsNeeded(.toolbar, &kids, &.{ "Open", "" }));
     try std.testing.expectEqual(@as(usize, 1), slotsNeeded(.toolbar, &.{}, &.{}));
+}
+
+test "syncReadsPayloadOf: an entry realized as one kind refuses a descriptor of another that its arm would read" {
+    const slider: prism.NativeWidget = .{ .payload = .{ .slider = .{} } };
+    const label: prism.NativeWidget = .{ .payload = .{ .label = .{} } };
+    try std.testing.expect(syncReadsPayloadOf(.slider, slider));
+    try std.testing.expect(!syncReadsPayloadOf(.slider, label));
+    try std.testing.expect(!syncReadsPayloadOf(.scrollbar, slider));
+    try std.testing.expect(!syncReadsPayloadOf(.checkbox, label));
+    // A toolbar's shared-HWND button entries carry the toolbar kind and read no payload.
+    try std.testing.expect(syncReadsPayloadOf(.toolbar, label));
 }
