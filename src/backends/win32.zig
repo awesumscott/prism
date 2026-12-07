@@ -483,6 +483,8 @@ const SCROLLINFO = extern struct {
 extern "user32" fn SetScrollInfo(HWND, i32, *const SCROLLINFO, BOOL) callconv(.winapi) i32;
 extern "user32" fn GetScrollInfo(HWND, i32, *SCROLLINFO) callconv(.winapi) BOOL;
 extern "user32" fn GetParent(HWND) callconv(.winapi) HWND;
+extern "user32" fn GetAncestor(HWND, UINT) callconv(.winapi) HWND;
+const GA_ROOT: UINT = 2;
 const SB_CTL: i32 = 2; // the nBar arg to SetScrollInfo/GetScrollInfo for a standalone scrollbar control
 const SB_HORZ: i32 = 0; // the nBar arg for a WINDOW'S OWN frame horizontal scrollbar (WS_HSCROLL; winuser.h)
 const SB_VERT: i32 = 1; // the nBar arg for a WINDOW'S OWN frame vertical scrollbar (WS_VSCROLL; winuser.h)
@@ -4794,9 +4796,11 @@ pub const Window = struct {
         const grid = coords.islandGrid(islandClientSize(hwnd), font);
         if (grid.w == 0 or grid.h == 0) return false;
         trackLeave(hwnd, &d.track, in);
-        // A press on an island is a press outside every overlay surface (§3a item 4), as on the bare client in `onPointer`.
+        // A press on a MAIN-window island is a press outside every overlay surface (§3a item 4), as on the bare client in `onPointer`.
+        // An island inside a popup shell is INSIDE a surface: dismissing there would release the shell's content (this island's
+        // HWND and `d`) before the press is routed into it.
         switch (in) {
-            .down => |s| if (s.button == .primary) self.onOutsideClick(),
+            .down => |s| if (s.button == .primary and GetAncestor(hwnd, GA_ROOT) == self.hwnd) self.onOutsideClick(),
             else => {},
         }
         const res = coords.routeIsland(d.control, grid, font, &d.router, self.focus_ring, in);
@@ -9122,4 +9126,32 @@ test "setMenu: a rebuild destroys the old bar, a failed one keeps the old bar an
     try testing.expect(w.hmenu == second and GetMenu(w.hwnd) == second and IsMenu(second) != 0);
     try testing.expectEqual(@as(usize, 1), w.n_menu_cmds);
     try testing.expect(w.haccel != null);
+}
+
+test "light dismiss: a press on an island inside a non-activating flyout reaches its Button and does not release the shell under it (01M970B8HX fix)" {
+    var main_label = prism.TextBlock.init("main");
+    var layer = prism.OverlayLayer{};
+    var w = try Window.open("verify flyout island press", 500, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&main_label.control);
+    w.setOverlay(&layer);
+    const f = try VFlyout.create("Go");
+    defer f.destroy();
+    var card = prism.Card.init("c", &f.btn.control);
+    var pop = prism.Popup.init(&card.control); // Popup(Card(Button)): the Card is an island, so the shell is non-activating
+    _ = try layer.push(&pop.control, .{ .x = 10, .y = 10, .w = 200, .h = 80 }, null);
+    w.sync();
+    var isl: ?WidgetEntry = null;
+    for (w.widgets[0..w.n_widgets]) |e| if (e.owner_draw and e.control == &card.control) {
+        isl = e;
+    };
+    try testing.expect(isl != null);
+    v_fly_clicks = 0;
+    _ = SendMessageW(isl.?.hwnd, ptr.WM_LBUTTONDOWN, 1, verifyLParam(3, 3));
+    _ = SendMessageW(isl.?.hwnd, ptr.WM_LBUTTONUP, 0, verifyLParam(3, 3));
+    try testing.expect(layer.contains(&pop.control)); // the press was inside the surface: no light dismiss
+    try testing.expect(w.n_widgets > 1);
 }
