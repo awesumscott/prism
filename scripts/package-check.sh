@@ -5,7 +5,7 @@
 # `src/backends/run_app.zig` for a freestanding target in a module of the consumer's own with `prism` as its one import
 # (Enix's shape, the entry's `runRoot`/`runApp` analyzed); and (3) configures the whole checkout unpacked where no sibling ../wgz exists, the
 # shape of a standalone clone; and (4) builds the consumer's hosted exe for x86_64-windows-gnu with an empty package directory, where the win32
-# backend takes wgz's `wgz_input` through an `input_only` dependency: wgz is fetched by URL and nothing GPU-related is. Exit 0 when all four pass. The package lands in the global cache under its own content hash, so the
+# backend takes wgz's `wgz_input` through an `input_only` dependency: wgz is fetched by URL and nothing GPU-related is. and (3b) that a native and freestanding consumer on an empty global cache fetches no wgz. Exit 0 when all pass. The package lands in the global cache under its own content hash, so the
 # fetch touches nothing another checkout uses.
 set -u
 ZIG=${ZIG:-zig}
@@ -103,6 +103,20 @@ fi
 rc=$?
 cat "$WORK/build.log"
 [ "$rc" -eq 0 ] || exit "$rc"
+
+# (3b) Non-Windows consumers fetch no wgz (Enix's rule): the same consumer, hosted and freestanding, on an empty global cache. prism's own
+# `zig build test` roots, which need wgz_input, must not exist when prism is a dependency.
+rm -rf "$WORK/consumer/zig-pkg"
+if ! ZIG_GLOBAL_CACHE_DIR="$WORK/global-cache-native" "$ZIG" build -p "$WORK/native" >"$WORK/native.log" 2>&1; then
+    echo "package-check: the fetched prism does not build natively on an empty cache:"
+    cat "$WORK/native.log"
+    exit 1
+fi
+if ls "$WORK/consumer/zig-pkg" "$WORK/global-cache-native/p" 2>/dev/null | grep -q '^wgz-'; then
+    echo "package-check: a non-Windows consumer fetched wgz (the host-test roots that need it must be root-build only):"
+    ls "$WORK/consumer/zig-pkg" "$WORK/global-cache-native/p"
+    exit 1
+fi
 
 # (4) The Windows target: the one build that needs wgz without asking for the desktop host. It runs on a global cache of its
 # own, empty: Zig 0.17 unpacks into the consumer's zig-pkg every package whose archive the global cache already holds, so only

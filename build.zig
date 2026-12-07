@@ -471,13 +471,16 @@ pub fn build(b: *std.Build) !void {
         .{ .file = "win32_pointer", .prism = true }, // mouse message to PointerInput, leave tracker, capture (01M8QSBE6)
     };
     for (win32_host_roots) |r| {
+        // A test root that needs wgz exists only in prism's own (root) build: as a dependency `b.pkg_hash` is not empty, and Enix
+        // consumes prism without wgz, so a lazy `wgz` request from here would make every consumer fetch it (scripts/package-check.sh).
+        if (r.wgz_input and b.pkg_hash.len != 0) continue;
         const m = b.createModule(.{
             .root_source_file = b.path(b.fmt("src/backends/{s}.zig", .{r.file})),
             .target = target,
             .optimize = optimize,
             .imports = if (r.prism) &.{.{ .name = "prism", .module = prism }} else &.{},
         });
-        // wgz's input package is pure (no dependencies, any target), so its `input_only` instance serves a host test too.
+        // wgz's input package is pure (no dependencies, any target), so its `input_only` instance serves a host test of the root build.
         if (r.wgz_input) {
             if (wgzDep(b, target, optimize, null)) |d| m.addImport("wgz_input", d.module("wgz_input"));
         }
