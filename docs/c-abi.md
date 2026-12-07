@@ -1119,7 +1119,7 @@ left the control PRISM_OK but subscribed to nothing (BUG-C; fixed: only unsubscr
 differs from the new one). A ctor with more than one child-bearing arg validated-and-mutated each arg IN
 TURN, so a later arg's bad handle left an earlier arg's children stuck `parented = true` forever, with no
 per-control free to undo it (BUG-E; fixed: `emitZigCtor` now runs a validate-only PASS 0 over every
-child-bearing arg — `cabi.checkChild`/`checkChildrenAll` — before any of them commits). Grid's
+child-bearing arg — `cabi.checkChild`/`checkChildSeen` — before any of them commits). Grid's
 `prism_grid_new` never checked `placement_n == children_n` (a `for` over unequal multi-object slices
 panics at the next layout — BUG-A; fixed via a general `CtorArg.parallel_to` field any future parallel-
 array pair can use) nor rejected more than `MAX_GRID_TRACKS` (16) columns/rows (OOB writes into Grid's

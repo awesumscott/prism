@@ -64,9 +64,6 @@ pub fn charWidth(cp: u21) u2 {
     return 1;
 }
 
-fn isZeroWidth(cp: u21) bool {
-    return cp != 0 and (cp < 0x20 or (cp >= 0x7f and cp < 0xa0) or inRanges(cp, &ud.zero));
-}
 fn isRegionalIndicator(cp: u21) bool {
     return cp >= RI_LO and cp <= RI_HI;
 }

@@ -161,7 +161,7 @@ per-instance hooks on `Control`.**
 8. **Crossing each host.**
    - *`PixelSession`* `[built]` (01M8QSBE0). `pointer` takes `PointerInput` in signed surface pixels and divides into cells in the
      cell look (floor, so a negative pixel is a negative cell). `click` stays for a host whose toolkit made
-     the gesture; `pointerSample` feeds a button-mask sample through `PointerRouter.sample`. `cancel` and `release` leave the
+     the gesture. `cancel` and `release` leave the
      router's last sampled mask alone, so a button still held in the next sample is not a new press: only a mask that goes
      up and then down makes a `down`.
      The router clamps every position and wheel delta to the 24-bit `coord_limit` itself (`at`, `onWheelRoute`, `sample`);

@@ -1297,13 +1297,6 @@ const enum_defs = [_]EnumDef{
     .{ .c_name = "prism_color_token", .prefix = "PRISM_TOK_", .T = prism.ColorToken },
 };
 
-fn enumDefNamed(comptime c_name: []const u8) EnumDef {
-    inline for (enum_defs) |e| {
-        if (comptime std.mem.eql(u8, e.c_name, c_name)) return e;
-    }
-    @compileError("no enum_defs entry named " ++ c_name);
-}
-
 /// `field` with `strip` removed from its front (the field must start with it).
 fn stripped(comptime field: []const u8, comptime strip: []const u8) []const u8 {
     if (strip.len == 0) return field;
@@ -2522,14 +2515,6 @@ fn writeCsControlFiles(alloc: std.mem.Allocator) ![]ControlFile {
 // assertion below it.
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════
 
-fn setterArgTy(k: spec.SetterKind) []const u8 {
-    return switch (k) {
-        .f32 => "f32",
-        .u32_as_usize => "u32",
-        .u8, .flag => "u8",
-        .child_opt => "?*cabi.PrismControl",
-    };
-}
 /// Placeholder value for the WRONG-KIND check only — every setter/bind/callback shim checks
 /// `node.kind` before it does anything else with this argument, so its actual value never matters.
 fn setterPlaceholder(k: spec.SetterKind) []const u8 {

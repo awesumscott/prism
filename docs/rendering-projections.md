@@ -345,7 +345,7 @@ calls it. The browser host is that session behind a dozen wasm exports.**
    calls: the pixel buffer and cell grid, the `FrameGate` on the matching `LayoutContext`, theme, font
    and box metrics, the pointer router (hover, press, capture; item 6), the key-edge table (item 4), and whether the
    host holds focus (`PixelSurface.host_focused`). Its verbs are `resize`, `frame`, `pixels`, `damage`,
-   `pointer`, `pointerSample`, `click`, `keyEdge`, `key`, `hostFocus` and `releaseInput` (`text` lives on `WebApp`); every coordinate it takes is a surface pixel.
+   `pointer`, `click`, `keyEdge`, `key`, `hostFocus` and `releaseInput` (`text` lives on `WebApp`); every coordinate it takes is a surface pixel.
    `frame(now)` runs the app's tick, checks the quit flag, runs the gate, paints and composites the
    overlay, and returns `idle`, `painted` or `quit`. It takes an allocator for its two buffers, so an
    allocator-free program hands it a fixed buffer.
@@ -467,7 +467,7 @@ calls it. The browser host is that session behind a dozen wasm exports.**
    every consumed `down` an `up`, synthesized (`synthetic`) on `hostFocus(false)`, `resize`, `setPolicy`,
    `replaceRoot`, `deinit` and `releaseInput()`; a relayout does not end capture, and a frame whose gate
    ran a layout pass re-resolves the hover at the last position. A host whose own toolkit already made the
-   gesture calls `click` directly; a host that delivers button-mask samples calls `pointerSample`.
+   gesture calls `click` directly.
 
 7. **`Image` shows pixels.** An `Image` holds an optional borrowed source: `0x00RRGGBB` words, the
    surface's own format, so no conversion is needed. `bindPixels(comptime w, comptime h, *const [w * h]u32)`
@@ -516,12 +516,13 @@ calls it. The browser host is that session behind a dozen wasm exports.**
      present all of it. A resize clears the canvas, and the first frame after it is a whole-surface damage.
      Whole-frame present was the first cut, on the reasoning that it fits 16.6 ms; the measurement above
      (paint dominates, conversion is 20-28%) overturned it. The page re-derives its view whenever
-     `memory.buffer` changes identity, because growing wasm memory detaches every view. The ABI version is 7
+     `memory.buffer` changes identity, because growing wasm memory detaches every view. The ABI version is 8
      (2 added `_damage`, which a page that presents the damage rect needs; 3 the pointer stream below; 4
      the three mirror exports, which a page that mounts the mirror needs; 5 the clipboard import; 6 the
      `context` pointer kind and the translated Menu-key request, "Context requests" below; 7 `_translated` takes a
      keystroke in wire form, `Keystroke.toWire`: a text scalar, or `0x80000000 | mods << 8 | key ordinal`, so the
-     `0xF0xx` and C0 command codes are gone and a page built for 6 is refused).
+     `0xF0xx` and C0 command codes are gone and a page built for 6 is refused; 8 the composition: preedit and
+     take_composition_cancel).
    - *Fonts are prism's.* The bitmap face at an integer scale, or an atlas baked from the embedded face
      or the program's own TTF. Never browser text: measure and draw must read the same metrics, and the
      buffer is the one thing presented. A script the surface's face lacks does not render, so a program

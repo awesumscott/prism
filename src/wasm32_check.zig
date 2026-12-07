@@ -45,6 +45,7 @@ comptime {
         prism.Computed(u32),
         prism.TwoWay(u32),
         prism.FixedBuf(8),
+        prism.Bound(u32),
         prism.TextInputTyped(16),
         prism.TextAreaTyped(64),
         prism.ConsoleTyped(8, 32, 16),

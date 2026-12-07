@@ -515,14 +515,6 @@ pub fn checkChild(tree: *Tree, child_h: ?*PrismControl) !void {
     const child = nodeOf(child_h) orelse return error.Null;
     if (child.tree != tree or child.parented) return error.Arg;
 }
-/// `checkChild`, applied to every handle in `children`. Does NOT catch a duplicate handle within
-/// `children` itself (BUG-2, 01M1TAHM6C corrected this doc's former claim that it did — see
-/// `checkChildSeen` below, which is what actually threads a cross-call "seen" set through PASS 0 now).
-/// `parentChildren` below still does its OWN authoritative duplicate check at commit time (defense in
-/// depth for any direct caller that doesn't route through PASS 0's `checkChildSeen`).
-pub fn checkChildrenAll(tree: *Tree, children: []const ?*PrismControl) !void {
-    for (children) |ch| try checkChild(tree, ch);
-}
 /// BUG-2 (01M1TAHM6C): `emitZigCtor`'s PASS 0 (BUG-E's own validate-before-any-commit pass) used to
 /// validate each child-bearing ctor arg's handles INDEPENDENTLY — sound for a NULL/wrong-tree/already-
 /// parented handle, but blind to the SAME handle appearing twice, whether within one `items_struct`

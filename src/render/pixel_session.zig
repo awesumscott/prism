@@ -545,12 +545,6 @@ pub const PixelSession = struct {
         self.cfg.caps = caps;
     }
 
-    /// A button-mask sample (`PointerRouter.sample`) in signed surface pixels, for a host that delivers
-    /// samples rather than edges.
-    pub fn pointerSample(self: *PixelSession, x: i32, y: i32, buttons: pointer_mod.Buttons, mods: key_mod.Mods) PointerResult {
-        return self.router.sample(self.scene(), self.toUnit(x, .x), self.toUnit(y, .y), buttons, mods);
-    }
-
     /// The immediate cap-checked click at a surface pixel: the overlay stack top-down, then the root,
     /// the hit's `.invoke` run under `caps`. Returns the control hit, or null when the point missed.
     /// This is what the gesture in `pointer` runs on `up`; a host whose own toolkit already made the
