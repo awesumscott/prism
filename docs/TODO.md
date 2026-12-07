@@ -157,6 +157,8 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Stem: 08p-c-preedit-web
 - [ ] `01M972P74` (seq 79) Inline IME composition 4/4: C ABI pixel seam gets prism_tree_preedit and prism_tree_text_anchor (additive), with C# wrappers
   Stem: 08p-d-preedit-cabi
+- [ ] <a id="01M976163ZXMAZVSJ3N8Y9NZBH"></a>`01M976163` Desktop host: default to wgz's Zig port (-Dgpu-impl=port); wgpu-native stays as a gated opt-in
+  Owner ruling 2026-12-06: the desktop host defaults to wgz's Zig port (`-Dgpu-impl=port`) instead of wgpu-native. More port backends (D3D12,…
 
 ## Arc: prism hosts, input and the browser host (moved from Enix arc 01KVKHBYS, Display / WM / prism)  (01M8QEP46)
 
@@ -170,7 +172,7 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
 ## prism: the desktop window host — DesktopApp core behind a Shell, Mode.window on hosted targets, and a wgz shell (Windows first; Linux/macOS when wgz has those windows)  (01M8QSBE9)
 Design: desktop-host.md. Why: a prism program that shows a framebuffer (the FPGA emulator front end) has no desktop host; `.window` on a…
 
-*(no open members under this arc)*
+- [ ] [`01M976163`](#01M976163ZXMAZVSJ3N8Y9NZBH) Desktop host: default to wgz's Zig port (-Dgpu-impl=port); wgpu-native stays as a gated opt-in
 
 ## prism: upgrade the Zig pin from 0.16 to 0.17.1, so prism can depend on wgz (and share the ecosystem's toolchain)  (01M8R43NS)
 Why: ruled 2026-12-01 (01M8QSBZJ) that prism's desktop window host is a wgz shell, and wgz pins Zig 0.17.0 (`minimum_zig_version`), so…
