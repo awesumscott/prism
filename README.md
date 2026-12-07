@@ -84,8 +84,7 @@ for `wasm32-freestanding` (`zig build check-wasm32`). `zig build -Dtarget=wasm32
 (future) or the VGA text-mode core (`render/vga_text.zig`, host-tested).
 
 *Desktop window.* `.window` on a hosted OS is a real pixel window when the build asks for it: `zig build -Ddesktop=wgz`
-(Windows, and Linux on X11; needs the sibling `../wgz` checkout, which a build without the option never resolves; `-Dgpu-impl` is passed
-through to wgz; on Linux the window needs `DISPLAY`, `libxcb.so.1` and a Vulkan driver, and no `DISPLAY` is `error.NoWindowSystem`, `PRISM_ERR_UNSUPPORTED` in the C ABI). `runApp` and `prism_tree_run` then open the window for `Mode.window` when `Options.window_sink` is null (the
+(Windows, and Linux on X11; needs the sibling `../wgz` checkout, which a build without the option never resolves; `-Dgpu-impl` is `port` (wgz's Zig webgpu.h, Vulkan-only) unless `-Dgpu-impl=wgpu_native` is named, for machines with no Vulkan driver; on Linux the window needs `DISPLAY`, `libxcb.so.1` and a Vulkan driver, and no `DISPLAY` is `error.NoWindowSystem`, `PRISM_ERR_UNSUPPORTED` in the C ABI). `runApp` and `prism_tree_run` then open the window for `Mode.window` when `Options.window_sink` is null (the
 default), on the thread that called them, with every callback on that thread. A named sink (`.summary`, `.ppm`, `.pixel`) is
 still render-to-buffer, and a build without the option prints the summary as before (`prism_tree_run` answers
 `PRISM_ERR_UNSUPPORTED`). Try it: `zig build run-web_demo -Ddesktop=wgz -- --mode window`; `sh scripts/desktop-drive.sh` drives it

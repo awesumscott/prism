@@ -41,9 +41,12 @@ const Desktop = enum { none, wgz };
 const GpuImpl = enum { wgpu_native, port };
 
 /// `run_app.zig`'s `prism_build_options`: every module rooted there carries it.
-fn desktopOptions(b: *std.Build, desktop_wgz: bool) *std.Build.Module {
+/// `gpu_impl` is what the `wgz_shim` dependency is built with; `gpu_impl_explicit` is whether `-Dgpu-impl` named it.
+fn desktopOptions(b: *std.Build, desktop_wgz: bool, gpu_impl: GpuImpl, gpu_impl_explicit: bool) *std.Build.Module {
     const o = b.addOptions();
     o.addOption(bool, "desktop_wgz", desktop_wgz);
+    o.addOption(GpuImpl, "gpu_impl", gpu_impl);
+    o.addOption(bool, "gpu_impl_explicit", gpu_impl_explicit);
     return o.createModule();
 }
 
@@ -130,8 +133,11 @@ pub fn build(b: *std.Build) !void {
     // imports `prism_desktop` only under the option, and `run_app.zig` gates its `@import` on the same
     // `prism_build_options`, so no default module gains a dependency.
     const desktop = b.option(Desktop, "desktop", "Interactive window host for Mode.window on hosted targets: none (default) or wgz (needs the sibling ../wgz checkout)") orelse .none;
-    const gpu_impl = b.option(GpuImpl, "gpu-impl", "With -Ddesktop=wgz: wgz's webgpu.h implementation, passed through unchanged (wgz's default is wgpu_native)");
+    const gpu_impl_opt = b.option(GpuImpl, "gpu-impl", "With -Ddesktop=wgz: wgz's webgpu.h implementation: port (default, Vulkan) or wgpu_native (D3D12/Vulkan/GL, for machines without a Vulkan driver)");
+    // Always passed to the wgz_shim dependency, so prism's choice does not follow wgz's own default.
+    const gpu_impl: GpuImpl = gpu_impl_opt orelse .port;
     const desktop_wgz = desktop == .wgz and !is_wasm;
+    const build_options = desktopOptions(b, desktop_wgz, gpu_impl, gpu_impl_opt != null);
     const prism_desktop = b.addModule("prism_desktop", .{
         .root_source_file = b.path("src/backends/desktop_core.zig"),
         .target = target,
@@ -143,10 +149,7 @@ pub fn build(b: *std.Build) !void {
     var desktop_wgz_root: ?*std.Build.Module = null;
     if (desktop_wgz) {
         // `deps/wgz` is the shim package that names ../wgz (see build.zig.zon) and hands its module back as `wgz`.
-        const wgz_dep = if (gpu_impl) |impl|
-            b.lazyDependency("wgz_shim", .{ .target = target, .optimize = optimize, .@"gpu-impl" = impl })
-        else
-            b.lazyDependency("wgz_shim", .{ .target = target, .optimize = optimize });
+        const wgz_dep = b.lazyDependency("wgz_shim", .{ .target = target, .optimize = optimize, .@"gpu-impl" = gpu_impl });
         if (wgz_dep) |d| {
             prism_desktop.addImport("wgz", d.module("wgz"));
             desktop_wgz_root = d.module("wgz");
@@ -160,12 +163,12 @@ pub fn build(b: *std.Build) !void {
                     .{ .name = "prism", .module = prism },
                     .{ .name = "prism_desktop", .module = prism_desktop },
                     .{ .name = "wgz", .module = d.module("wgz") },
+                    .{ .name = "prism_build_options", .module = build_options },
                 },
             });
             desktop_shell_mod = desktopShellModule(b, target, optimize, prism, prism_desktop, desktop_wgz_mod.?, d.module("wgz"));
         }
     }
-    const build_options = desktopOptions(b, desktop_wgz);
     const app_imports_all = std.mem.concat(b.allocator, std.Build.Module.Import, &.{
         app_imports,
         &.{.{ .name = "prism_build_options", .module = build_options }},
@@ -772,10 +775,7 @@ pub fn build(b: *std.Build) !void {
     // The same exe built and not run, so the gate's desktop leg compiles it (nothing else in the build references it).
     const desktop_verify_build_step = b.step("desktop-verify-build", "Cross-build the desktop-verify exe without running it (needs -Ddesktop=wgz)");
     if (desktop_wgz) {
-        const v_wgz_dep = if (gpu_impl) |impl|
-            b.lazyDependency("wgz_shim", .{ .target = win32_verify_target, .optimize = optimize, .@"gpu-impl" = impl })
-        else
-            b.lazyDependency("wgz_shim", .{ .target = win32_verify_target, .optimize = optimize });
+        const v_wgz_dep = b.lazyDependency("wgz_shim", .{ .target = win32_verify_target, .optimize = optimize, .@"gpu-impl" = gpu_impl });
         if (v_wgz_dep) |d| {
             const v_core = b.createModule(.{
                 .root_source_file = b.path("src/backends/desktop_core.zig"),
@@ -793,6 +793,7 @@ pub fn build(b: *std.Build) !void {
                     .{ .name = "prism", .module = win32_verify_prism },
                     .{ .name = "prism_desktop", .module = v_core },
                     .{ .name = "wgz", .module = v_wgz },
+                    .{ .name = "prism_build_options", .module = build_options },
                 },
             });
             const v_shell = desktopShellModule(b, win32_verify_target, optimize, win32_verify_prism, v_core, v_adapt, v_wgz);
@@ -925,7 +926,7 @@ pub fn build(b: *std.Build) !void {
             .root_source_file = b.path("src/backends/run_app.zig"),
             .target = wtarget,
             .optimize = optimize,
-            .imports = &.{ .{ .name = "prism", .module = w_prism }, .{ .name = "prism_web", .module = w_web }, .{ .name = "prism_build_options", .module = desktopOptions(b, false) } },
+            .imports = &.{ .{ .name = "prism", .module = w_prism }, .{ .name = "prism_web", .module = w_web }, .{ .name = "prism_build_options", .module = desktopOptions(b, false, .port, false) } },
         });
         const w_demo = b.createModule(.{
             .root_source_file = b.path("examples/web_demo.zig"),
@@ -989,7 +990,7 @@ pub fn build(b: *std.Build) !void {
                     .root_source_file = b.path("src/backends/run_app.zig"),
                     .target = wtarget,
                     .optimize = bo,
-                    .imports = &.{ .{ .name = "prism", .module = bp }, .{ .name = "prism_web", .module = bw }, .{ .name = "prism_build_options", .module = desktopOptions(b, false) } },
+                    .imports = &.{ .{ .name = "prism", .module = bp }, .{ .name = "prism_web", .module = bw }, .{ .name = "prism_build_options", .module = desktopOptions(b, false, .port, false) } },
                 });
                 const bm = b.createModule(.{
                     .root_source_file = b.path("examples/web_bench.zig"),

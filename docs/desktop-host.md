@@ -34,8 +34,9 @@ no desktop one. On a hosted OS `Mode.window` rasterizes once and prints a summar
 - wgz's `Key` uses the same DOM `code` names as prism's, in a different order and with more keys; each
   enum's ordinals are frozen by its own web shim. Its `KeyEvent` names the physical key and, since wgz 2007b42, the
   character it types (`char`); `text` arrives only while text input is on, which also attaches the IME.
-- wgz's default WebGPU implementation is a pinned wgpu-native static library (libc, and a 13.6 MB Debug
-  exe for the probe above). Its Zig port (`-Dgpu-impl=port`) is Vulkan-only and mid-build.
+- wgz offers two WebGPU implementations: a pinned wgpu-native static library (libc; `web_demo` for Windows at
+  `-Doptimize=ReleaseSmall` is 11.2 MB) and its Zig port (complete Vulkan backend: textures, copies, surfaces; 0.92 MB for
+  the same exe). prism builds the port by default; D3D12 and Metal backends for the port are coming in wgz.
 - prism has no dependency and no C. The library and `prism_web` link nothing; only `prism_c` needs libc.
   Enix and trk-gui fetch prism by URL, where a sibling checkout does not exist, and Enix roots its own module at
   `run_app.zig` with `prism` as its only import. A lazy path dependency whose directory is missing is not an error
@@ -135,10 +136,15 @@ called `runApp`.**
     prism's own Win32 scancode decoder and web shim stay, serving the native-widget backend and a canvas host
     that needs no WebGPU.
 
-11. **The GPU implementation is wgz's choice, passed through.** The dependency is built with wgz's default,
-    wgpu-native: the only implementation with D3D12 and the one wgz's Windows tests run. prism forwards
-    `-Dgpu-impl` unchanged. The present of item 5 uses only a texture write and a texture copy, so it needs no
-    shader path from the port when the port has a Windows surface.
+11. **The port by default.** `-Dgpu-impl` defaults to `port`, wgz's Zig implementation of webgpu.h, and prism always
+    passes the resolved value to the dependency (it does not inherit wgz's default). The present of item 5 is a
+    `writeTexture` of the damage rect and a `copyTextureToTexture` into the surface texture, with no pipeline and no
+    shader, so the port's textures, copies and surfaces are all it needs. The port is Vulkan-only today: a machine
+    with no Vulkan driver (Windows on ARM, many VMs or remote sessions) gets `error.GraphicsUnavailable`, and builds
+    with `-Dgpu-impl=wgpu_native` (D3D12, Vulkan, GL). The gate's desktop leg runs host tests, the Windows
+    cross-build and desktop-verify-x11 on the port, and tests and cross-builds the wgpu_native opt-in so it cannot
+    rot (`desktop_wgz.zig` asserts the unset option resolves to `port`). Sizes, `web_demo` for x86_64-windows-gnu at
+    `-Doptimize=ReleaseSmall`: port 961,536 bytes, wgpu_native 11,217,408 bytes.
 
 12. **The clipboard stays `.unsupported`** in this host, as `rendering-projections.md` "Host services" lists
     it. wgz rules host-shell services out of its scope, and prism's Win32 clipboard code belongs to the native
@@ -275,10 +281,11 @@ platform or setting here with no prism change beyond the build's target check.
   the table is below the fold); the picture changed between captures 400 ms apart (19200 pixels); a posted click on
   the TextInput and two posted `WM_CHAR`s ("hi") changed its row (368 pixels); a posted click on Pause made two captures
   500 ms apart identical (0 pixels), where without the click they differed by 19200; a posted `WM_CLOSE` to the host
-  window ended the process with exit code 0. Sabotages, each reverted: no Pause click (the identical-captures check
+  window ended the process with exit code 0 (wgpu_native, the default then). Sabotages, each reverted: no Pause click (the identical-captures check
   failed, 19200 pixels differ), no `WM_CHAR`s (the typed-row check failed, 0 pixels), no `WM_CLOSE` (still running after
   10 s). Not covered by it: key edges and the IME (desktop-verify's), scroll, a second monitor, the hands-on list.
-- *`web_demo --mode window` on Linux X11, under Xvfb.* **Run 2026-12-04 (WSL2, Xvfb 1024x768x24 with no window manager, lavapipe, no `-Dgpu-impl`).** `prism-web_demo --mode window`, built with `-Ddesktop=wgz`, opened a 480x192 window (60x24 cells at scale 1) named "prism" at the root's origin; a root capture (`xwd`) showed 14723 distinct colours in it, and a second capture a second later differed in 14720 pixels (the plasma picture runs); a `WM_DELETE_WINDOW` client message to it ended the process with exit code 0. By hand, not a script: there is no Linux counterpart of `desktop-drive.sh`'s clicks, typed characters and captures, which `desktop-verify-x11` covers on its own tree. No sabotage was run for this by-hand check.
+  **Run 2026-12-06 on the same machine, on the port (`-Dgpu-impl=port`, now the default): `win32-drive: 17 passed, 0 failed, 0 skipped`** (the color, animation, typed-row, Pause and close checks above all PASS). `zig build desktop-verify -Ddesktop=wgz` on the port FAILS at step `stress` on this machine (steps settle..click ok; "0 stale against a whole repaint, 41 captures differed from pixels() (0 persistent)", worst 1387 px at (528,214), the same on two runs); the same command with `-Dgpu-impl=wgpu_native` PASSes ("100 changes: 0 stale, 0 captures differed"). Open as a wgz item: the port's Windows present can be captured stale by `PrintWindow` for a frame.
+- *`web_demo --mode window` on Linux X11, under Xvfb.* **Run 2026-12-04 (WSL2, Xvfb 1024x768x24 with no window manager, lavapipe, wgz's then-default wgpu_native; no `-Dgpu-impl`).** `prism-web_demo --mode window`, built with `-Ddesktop=wgz`, opened a 480x192 window (60x24 cells at scale 1) named "prism" at the root's origin; a root capture (`xwd`) showed 14723 distinct colours in it, and a second capture a second later differed in 14720 pixels (the plasma picture runs); a `WM_DELETE_WINDOW` client message to it ended the process with exit code 0. By hand, not a script: there is no Linux counterpart of `desktop-drive.sh`'s clicks, typed characters and captures, which `desktop-verify-x11` covers on its own tree. No sabotage was run for this by-hand check.
 - *Hands-on, each recorded seen or not seen.* **Recorded 2026-12-04/05 by a person, `web_demo --mode window`:** Windows 11 at 225%, Intel Arc: seen, held keys across alt-tab return to none; a Slider dragged outside the window keeps following; a wheel notch is 3 rows; a drag-resize keeps animating. Not seen: a touchpad scroll (not tried), a second monitor and a CJK IME (neither present). The check found a half-drawn status digit, a `web_demo` bug (a bound slice rewritten in place, e6ae826), fixed and confirmed by the same person. Linux X11 under WSLg (Weston's window manager): seen, decorations, the close button, Alt+F4, a drag-resize that keeps animating, a Slider outside the window, 3 rows a notch; the window is small, because WSLg publishes no `Xft.dpi` (scale 1 on a 225% screen). Not seen: keys and a dead or compose key (WSLg's X server stopped answering mid-check: a new `xclock` was disconnected at once; to redo after a `wsl --shutdown`). Still for a person (01M8QSBEB): A CJK IME: the candidate window sits at the caret, only the
   commit inserts, and whether the preedit string is visible anywhere. A second monitor at another scale. Held
   keys across alt-tab return to none. A Slider dragged outside the window keeps following. A touchpad scroll
