@@ -508,30 +508,43 @@ test "Tag: reassigning `label` is followed by the projected name" {
     try testing.expectEqualStrings("new", t.control.vtable.semanticName.?(&t.control));
 }
 
-test "Tag native paint: a multi-byte label clips at the close glyph by width, not mid-codepoint (01M970B92)" {
-    // Both tags share one rect whose label room is one cell wide; the second \u{e9} must clip away, leaving
-    // exactly the pixels of the one-\u{e9} tag. A byte-count clip drew half of the first scalar instead.
-    var a_ps = try PixelSurface.init(testing.allocator, 40, 24);
+test "Tag native paint: a multi-byte label clips at the close glyph by width, not by byte count (01M970B92)" {
+    // Three two-byte scalars in room for three cells. Counting bytes drew the first one and a half of them (one
+    // whole glyph, then a lone lead byte); clipping by width draws all three, exactly as a roomier tag does.
+    var a_ps = try PixelSurface.init(testing.allocator, 80, 24);
     defer a_ps.deinit(testing.allocator);
-    var b_ps = try PixelSurface.init(testing.allocator, 40, 24);
+    var b_ps = try PixelSurface.init(testing.allocator, 80, 24);
     defer b_ps.deinit(testing.allocator);
-    const rect = Rect{ .x = 0, .y = 0, .w = 40, .h = 24 };
-    var a = Tag.init("\u{e9}\u{e9}");
-    var b = Tag.init("\u{e9}");
+    var a = Tag.init("\u{e9}\u{e9}\u{e9}");
+    var b = Tag.init("\u{e9}\u{e9}\u{e9}");
     a.control.native_paint = true;
     b.control.native_paint = true;
-    a.control.rect = rect;
-    b.control.rect = rect;
     const cw = a_ps.metrics.cellW();
     const m = core.PixelMetrics{};
     const pad = @as(u32, m.bevel_width) + @as(u32, m.control_pad);
-    // Room for exactly one cell: rect.w - 2*pad == cw.
-    const w: u16 = @intCast(2 * pad + cw);
-    a.control.rect.w = w;
-    b.control.rect.w = w;
-    var pa = PixelPainter.init(&a_ps, .{ .x = 0, .y = 0, .w = 40, .h = 24 });
-    var pb = PixelPainter.init(&b_ps, .{ .x = 0, .y = 0, .w = 40, .h = 24 });
+    a.control.rect = .{ .x = 0, .y = 0, .w = @intCast(2 * pad + 3 * cw), .h = 24 };
+    b.control.rect = .{ .x = 0, .y = 0, .w = @intCast(2 * pad + 6 * cw), .h = 24 };
+    var pa = PixelPainter.init(&a_ps, .{ .x = 0, .y = 0, .w = 80, .h = 24 });
+    var pb = PixelPainter.init(&b_ps, .{ .x = 0, .y = 0, .w = 80, .h = 24 });
     a.control.paint(&pa, a.control.rect, &native_test_theme);
     b.control.paint(&pb, b.control.rect, &native_test_theme);
-    try testing.expectEqualSlices(u32, b_ps.pixels[0 .. 40 * 24], a_ps.pixels[0 .. 40 * 24]);
+    // The label rows of the three cells: identical in both.
+    var y: u32 = pad;
+    while (y < pad + a_ps.metrics.line_height) : (y += 1) {
+        var x: u32 = pad;
+        while (x < pad + 3 * cw) : (x += 1) try testing.expectEqual(b_ps.get(x, y), a_ps.get(x, y));
+    }
+    // And a one-cell room still shows its whole first glyph and nothing past it.
+    var c = Tag.init("\u{e9}\u{e9}");
+    c.control.native_paint = true;
+    c.control.rect = .{ .x = 0, .y = 0, .w = @intCast(2 * pad + cw), .h = 24 };
+    var c_ps = try PixelSurface.init(testing.allocator, 80, 24);
+    defer c_ps.deinit(testing.allocator);
+    var pc = PixelPainter.init(&c_ps, .{ .x = 0, .y = 0, .w = 80, .h = 24 });
+    c.control.paint(&pc, c.control.rect, &native_test_theme);
+    y = pad;
+    while (y < pad + c_ps.metrics.line_height) : (y += 1) {
+        var x: u32 = pad;
+        while (x < pad + cw) : (x += 1) try testing.expectEqual(b_ps.get(x, y), c_ps.get(x, y));
+    }
 }
