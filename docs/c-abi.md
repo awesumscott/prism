@@ -337,12 +337,12 @@ Two integration points, not a bolt-on: the headless seam (§9) composites the ov
 contract only re-renders when the root is visual-dirty, so an overlay change that doesn't otherwise
 dirty the root forces a `Scheduler.invalidateAll` rather than adding a second, separate repaint path
 (§9b, "The overlay's changes"). `prism_tree_key` (§9) applies the ONE key rule every projection shares
-(`rendering-projections.md` §3a): the topmost entry with a wired `on_key` owns the keyboard,
-exclusively — consumed or not, no key reaches the tree behind it. A key-transparent entry (no `on_key`)
+(`rendering-projections.md` §3a): the topmost entry that takes keys (a wired `on_keystroke`) owns the keyboard,
+exclusively — consumed or not, no key reaches the tree behind it. A key-transparent entry (no `on_keystroke`)
 passes keys through to the owner beneath it, so only a layer with no owner at all leaves the key to the
 FocusRing. `OverlayLayer.routeKey` is that rule (`keyOwner` names the owner), and
 both terminal loops apply it through `prism.routeLoopKey`, so a headless host and a real run agree key
-for key. A ContextMenu is a key owner (its generic `on_key`, §9b); the Repl's CompletionPopup is
+for key. A ContextMenu is a key owner (its generic `on_keystroke`, §9b); the Repl's CompletionPopup is
 key-transparent, driven through the focused Repl (`rendering-projections.md` §3a, point 3).
 
 `PrismControl*` handles returned by `_top`/`_hit_test` are recovered from the raw `*prism.Control` the
@@ -449,14 +449,14 @@ The exports, all against `tree.overlay`:
   highlight-relative, like `activate`.
 
 **The keyboard.** While a menu is the topmost entry it owns the keyboard (§9a's rule) in
-`prism_tree_key` and `prism_tree_run` alike, through the core ContextMenu's own `on_key`: Up/Down move the
+`prism_tree_key` and `prism_tree_run` alike, through the core ContextMenu's own `on_keystroke`: Up/Down move the
 highlight; Enter/Space fire a leaf (then the whole cascade closes) or enter a branch; Right enters a
 branch; Left closes a cascade child; Escape closes the menu level it is pressed in. Entering a branch runs
 the same open as `prism_contextmenu_open_submenu`. The caps the keyboard presents — for a leaf and for a
 branch's gate — are `prism_control_set_invoke_caps` on the root (PUBLIC until granted, as for a Button);
 a cascade child copies its parent's into its own storage at every open, so a later re-grant never leaves
 a child reading freed memory. The run loop has no other key path to a menu — `prism_tree_run` offers the
-host no key hook — so without the menu's own `on_key` it is display-only there, and an Escape meant for it
+host no key hook — so without the menu's own `on_keystroke` it is display-only there, and an Escape meant for it
 falls through to the loop's quit path.
 - `prism_contextmenu_close_submenu(c)` — close the cascade opened FROM `c`: its open child and everything
   that child opened; `PRISM_OK` when nothing is open. Closing the key-owning (topmost) menu is plain
@@ -697,7 +697,7 @@ and `OverlayLayer` likewise has `pointerDown`, `routeKey` and now `pointerMove` 
 apart also keeps "the export that can run a caller's handler" at exactly ONE export.
 
 **The KEYS precedent argues the same way, read carefully.** Keys have one export because a key has one
-routing (the topmost entry with an `on_key`, then the `FocusRing`) and one outcome (consumed or not).
+routing (the topmost entry that takes keys, then the `FocusRing`) and one outcome (consumed or not).
 The pointer has two routings that differ at their core — where the target comes from — which is why the
 count differs.
 
@@ -1152,7 +1152,7 @@ a bound C callback. The session's focus ring is the tree's own, so an edge goes 
 `prism_tree_set_focus` focused, the one `prism_tree_key` would reach.
 
 **The header cannot drift from the library.** `enum prism_key` (constants `PRISM_KEYCODE_*`, distinct from
-the translated `PRISM_KEY_*` codes), `enum prism_key_action` and `PRISM_MOD_*` are generated from
+`PRISM_CHORD`'s keycode as well, §9j), `enum prism_key_action` and `PRISM_MOD_*` are generated from
 `prism.Key`, `KeyAction` and `Mods` by `tools/gen-cabi.zig`; the C# `PrismKey`, `PrismKeyAction` and
 `PrismMods` are generated from the same declarations (`Generated/Controls/PrismKey.cs`). `key`, `action`
 and `mods` cross as `uint8_t` and are check-converted (§5): an unknown tag or an unknown mod bit is
@@ -1213,8 +1213,8 @@ Two existing inputs became valid at this minor with no symbol of their own:
   one `context` at the release point. A host that forwards only the buttons sends no kind 5 and gets the request
   from the router. The native Win32 window and the browser host turn synthesis off (their platform reports it);
   the terminal loop and the desktop host leave it on, and a C host chooses (below).
-- Key `0xF00E` through `prism_tree_key` (the translated Menu key and Shift+F10). The ring and the
-  focused control's `on_key` see it first; declined, it is a keyboard request (`prism.keyboardContextRequest`)
+- The context-request chord through `prism_tree_key` (the Menu key, `PRISM_CHORD(PRISM_KEYCODE_CONTEXT_MENU, 0)`, or Shift+F10; §9j). The ring and the
+  focused control's `on_keystroke` see it first; declined, it is a keyboard request (`prism.keyboardContextRequest`)
   from the focused control outward, `hit` null, at the focused control's shown bottom-left, so a table's hook gets
   the cursor row's data row and a point just under that row.
 
@@ -1225,7 +1225,7 @@ gesture is one request. It is a tree setting, held across every later `prism_tre
 first, so a host sets it once. `PRISM_ERR_NULL` for a NULL tree. C#: `PrismTree.SetContextSynthesis(bool)`.
 
 `PRISM_ABI_MINOR` 8 → 9, a behavior change with no new symbol (the 5 → 6 precedent; 01M8Y1HC6): `prism_tree_key` routes
-an arrow through `FocusRing.handleArrow`. The focused control's `on_key` is offered it and its answer is the claim; a
+an arrow through `FocusRing.handleArrow`. The focused control's `on_keystroke` is offered it and its answer is the claim; a
 declined arrow is kept by a text control (Left/Right, and Up/Down when multi-line), else it moves focus (Up/Left back,
 Down/Right forward), and `*consumed` is 1 for all three, 0 only on an empty ring. It used to answer 0 for an arrow
 nobody took and never moved focus. `prism_tree_run`'s `PrismRunOptions.raw_arrows` is passed to the loop's
@@ -1253,6 +1253,31 @@ for native), times the window's scale; `title` is the window title; the run ends
 answers `PRISM_ERR_UNSUPPORTED` for the mode, as before, and so does one built with it for a target that has no wgz
 window. This is the mode where prism owns the window and the loop (§9c's first two modes); a host that owns its window
 uses the pixel seam. `PrismRunOptions` is unchanged.
+
+### 9j. Keystrokes are typed (major 5, 01M970B84)
+
+`PRISM_ABI_MAJOR` 4 → 5, minor 0. `key` in `prism_tree_key`, `prism_repl_key`, `prism_treeview_key` and
+`prism_tableview_key` stays a `uint32_t` and is now the wire form of `prism.Keystroke` (keystrokes 1/11): bit 31
+clear is a text scalar, bit 31 set is a chord (bits 0..7 an `enum prism_key` ordinal, bits 8..11 `PRISM_MOD_*`, bits
+12..30 zero). Before it the integer was the `u21` stream, in which commands were C0 codes and Private Use
+sentinels, so text with the value U+F004 moved a caret. Now text is never a command: a scalar is inserted or
+matched as a character whatever its value, and a command is a chord.
+
+**Why a major.** No signature changed, but the meaning of every command value did: an old caller's `0x0D` (Enter)
+is a control scalar and `PRISM_ERR_ARG`, its `0xF002` (Up) is the text U+F002. That is the major-2 precedent
+("the break is SEMANTIC"), and it is why an old caller fails visibly (`PRISM_ERR_ARG` for a C0 code) or inserts
+text (a Private Use code) and never runs a silent command. The header, the library, the generated files and
+the C# `AbiMajor` move in one commit (§11a).
+
+**The header.** `PRISM_KEY_*` is gone. `PRISM_KEYSTROKE_CHORD` and `PRISM_CHORD(keycode, mods)` build a chord
+over the generated `PRISM_KEYCODE_*` and `PRISM_MOD_*` (§9e), so the header carries no hand-written key table.
+Shift-Tab is `PRISM_CHORD(PRISM_KEYCODE_TAB, PRISM_MOD_SHIFT)`; Space is the text `0x20`;
+`PRISM_KEYCODE_NUMPAD_ENTER` means Enter; a modifier or lock key, an unknown ordinal or a reserved bit is
+`PRISM_ERR_ARG`.
+
+**C#.** `PrismTree.SendKey(uint)` and the three control `SendKey`s keep their signatures. The static `Key`
+constants are chords over `PrismKey`/`PrismMods`, `Key.Chord(key, mods)` builds any other, and a character is
+still passed as itself. `NativeMethods.AbiMajor` is 5.
 
 ## Rejected
 
@@ -1300,6 +1325,10 @@ uses the pixel seam. `PrismRunOptions` is unchanged.
 - **A per-control push export** (`prism_repl_add_candidate(repl, …)` during the callback). The same
   mechanics as the sink, but the callback's write authority is the whole Repl, and every later list
   callback needs its own export plus its own "collecting" state; the sink is that, defined once (§4a).
+- **Two exports, `prism_tree_text` and a typed `prism_tree_key(key, mods)`** (§9j). Doubles the three per-control
+  key exports as well, and the browser ABI needs the integer form regardless.
+- **An additive minor with new key exports beside the old.** Leaves the sentinel path alive in the library and
+  two key encodings in the header; the house stance on shims (the second ContextMenu constructor, below).
 - **A caller-supplied CompletionPopup** (`prism_repl_set_popup(repl, popup)` + `set_popup_layer`). Mirrors
   the Zig caller-owned field and needs no accessor; but the Repl rewrites the popup's `candidates`, `ctx`
   and `on_accept`, so the popup's own C registration silently dies, and parenting it into the layout,
@@ -1339,6 +1368,6 @@ uses the pixel seam. `PrismRunOptions` is unchanged.
 - Every overlay entry's open-state is its membership in `tree.overlay` — the cascade's and the Repl
   popup's alike — never a flag cached beside the layer; each consumer of the layer reads its changes
   through its own generation, never a bit another consumer can clear.
-- One key rule in every projection: the topmost overlay entry with an `on_key` takes every key; else the
+- One key rule in every projection: the topmost overlay entry that takes keys takes every key; else the
   FocusRing.
 - `prism_tree_semantic`'s stream names its own layout (byte 1); a reader rejects a layout it doesn't know.

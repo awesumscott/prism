@@ -995,7 +995,7 @@ calling the program, which opens a menu by pushing it.**
    `x`, `y` go to `prism_contextmenu_open` as they are. `PRISM_POINTER_KIND_CONTEXT` is generated for a host that
    forwards its toolkit's context event; a host that forwards the button sends nothing more, and one that
    forwards both turns synthesis off with `prism_tree_set_context_synthesis(t, 0)` (minor 8). `prism_tree_key`
-   carries `0xF00E`. Minor 7, additive. C#: `TableView.Context`
+   carries the Menu-key chord (`PRISM_CHORD(PRISM_KEYCODE_CONTEXT_MENU, 0)` since major 5, c-abi.md §9j; it was `0xF00E`). Minor 7, additive. C#: `TableView.Context`
    (`row` an `int?`), beside `ContextMenu.Open(x, y)`.
 
 8. **With the clipboard.** "Copy ID" is a menu row whose action calls `prism.clipboard.setText` with the row the
@@ -1037,7 +1037,7 @@ calling the program, which opens a menu by pushing it.**
   hit; a release elsewhere, a `missed` up, a consumed down and a held capture make none; with synthesis off the
   buttons make none and a `context` input makes one; the first hook to answer true stops the walk, and the ring's
   focus is on the nearest member. Sabotage: synthesize on the down (the release-elsewhere case fails).
-- Keys: `0xF00E` to a focused control with the hook is a keyboard request at the bottom-left of its shown rect,
+- Keys: the Menu-key chord (`Keystroke.key(.context_menu)`; `0xF00E` before keystrokes 6/11) to a focused control with the hook is a keyboard request at the bottom-left of its shown rect,
   inside a scrolled ScrollViewer too; with an overlay key owner none is made; a focused TextInput declines it and
   an ancestor's hook gets it. `CSI 29 ~` and `CSI 21 ; 2 ~` decode to it and `CSI 21 ~` (plain F10) does not.
 - TableView, cell and pixel looks: a right-click on display row 2 under a descending sort moves the cursor to 2

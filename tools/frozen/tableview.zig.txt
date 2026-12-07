@@ -207,13 +207,14 @@ pub export fn prism_tableview_click_header(c: ?*cabi.PrismControl, col_index: u3
     b.clickHeader(@intCast(col_index));
     return cabi.PRISM_OK;
 }
-/// Route one key through the control's own `on_key` (Up/Down move the row cursor, Left/Right move the
+/// Route one key through the control's own `on_keystroke` (Up/Down move the row cursor, Left/Right move the
 /// column cursor, Enter activates a control-column cell / 's' sorts on the cursor column).
+/// `key` is a keystroke in wire form (c-abi.md §9j); a value it refuses is PRISM_ERR_ARG.
 pub export fn prism_tableview_key(c: ?*cabi.PrismControl, key: u32, out_consumed: ?*u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     _ = node.bodyOf(.tableview) orelse return cabi.PRISM_ERR_KIND; // guard only: this fn touches the node, not the body
-    const k = std.math.cast(u21, key) orelse return cabi.PRISM_ERR_ARG;
-    const consumed = node.control().on_key.?(node.control(), k);
+    const ks = prism.Keystroke.fromWire(key) orelse return cabi.PRISM_ERR_ARG;
+    const consumed = node.control().keystroke(ks);
     if (out_consumed) |o| o.* = @intFromBool(consumed);
     return cabi.PRISM_OK;
 }

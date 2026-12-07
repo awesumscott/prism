@@ -48,14 +48,14 @@ public class TreeViewContextTests
         ushort kx = 0, ky = 0;
         Action<TreeView, int?, ushort, ushort> handler = (_, r, x, y) => { row = r; kx = x; ky = y; };
         view.Context += handler;
-        Assert.True(tree.SendKey(0xF00E));
+        Assert.True(tree.SendKey(Key.ContextMenu));
         Assert.Equal(1, row);
         Assert.Equal((ushort)2, kx); // "a1" is one indent in
         Assert.Equal((ushort)2, ky); // shown at y 1: bottom-left (2, 2)
 
         view.Context -= handler;
         row = -1;
-        Assert.False(tree.SendKey(0xF00E)); // no hook: not taken
+        Assert.False(tree.SendKey(Key.ContextMenu)); // no hook: not taken
         Assert.Equal(-1, row);
     }
 }

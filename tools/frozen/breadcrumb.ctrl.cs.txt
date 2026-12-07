@@ -9,7 +9,7 @@ namespace Prism.Controls;
 public readonly record struct Segment(string Label, ushort Cap = 0);
 
 // HAND ADAPTER (class C, 01M1SZMYSK) from src/cabi/spec.zig's FROZEN breadcrumb entry — Breadcrumb has
-// no on_key/on_pointer/widget of its own; navigation is host-driven via Activate.
+// no on_keystroke/on_pointer/widget of its own; navigation is host-driven via Activate.
 public sealed class Breadcrumb : Control, IIndexInvoked
 {
     private Action<Breadcrumb, uint>? _invoked;

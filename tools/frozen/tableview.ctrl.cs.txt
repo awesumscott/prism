@@ -152,6 +152,7 @@ public sealed class TableView : Control, ICellInvoked, IRowContext
         PrismException.ThrowIfError(NativeMethods.prism_tableview_click_header(Handle, colIndex));
     }
 
+    /// <summary>Route one keystroke (<see cref="Key"/> constants or a character) through the control's own on_keystroke. Returns whether it was consumed.</summary>
     public unsafe bool SendKey(uint key)
     {
         Tree.CheckThread();

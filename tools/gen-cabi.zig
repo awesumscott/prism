@@ -1117,8 +1117,8 @@ fn frozenHeaderBlock(name: []const u8) []const u8 {
     unreachable;
 }
 
-/// `PRISM_KEYCODE_FOO` for `Key.foo`: upper-cased, the physical-key names (`prism_tree_key_edge`) kept
-/// distinct from the translated-key `PRISM_KEY_*` codes above.
+/// `PRISM_KEYCODE_FOO` for `Key.foo`: upper-cased. The names are the `key` of `prism_tree_key_edge` and the
+/// `keycode` of `PRISM_CHORD` (the keystroke wire form of `prism_tree_key`).
 fn upperSnake(alloc: std.mem.Allocator, name: []const u8) ![]u8 {
     return std.ascii.allocUpperString(alloc, name);
 }
@@ -1128,7 +1128,7 @@ fn upperSnake(alloc: std.mem.Allocator, name: []const u8) ![]u8 {
 fn emitHeaderKeys(alloc: std.mem.Allocator, buf: *Buf) !void {
     try raw(alloc, buf,
         \\/* ── physical keys (c-abi.md §9e, ABI minor 3) -- GENERATED from prism.Key; ordinals are append-only ─── */
-        \\/* prism_tree_key_edge's `key`. Names the key by its US-layout legend (the W3C UI Events `code` set), never
+        \\/* prism_tree_key_edge's `key`, and the `keycode` of PRISM_CHORD (a keystroke, prism_tree_key). Names the key by its US-layout legend (the W3C UI Events `code` set), never
         \\ * the character it types. An ordinal outside this set is PRISM_ERR_ARG. */
         \\enum prism_key {
         \\

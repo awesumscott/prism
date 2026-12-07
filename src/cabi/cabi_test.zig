@@ -33,6 +33,12 @@ const cabi = @import("cabi.zig");
 const prism_app = @import("prism_app");
 const generated = @import("generated.zig");
 
+const Keystroke = prism.Keystroke;
+/// A keystroke in the wire form the C ABI takes.
+fn kw(ks: Keystroke) u32 {
+    return ks.toWire();
+}
+
 const PrismControl = cabi.PrismControl;
 const PrismTree = cabi.PrismTree;
 const PrismSignal = cabi.PrismSignal;
@@ -229,13 +235,13 @@ test "cabi: invoke_caps lets Enter fire a cap-gated action; without it Enter is 
 
     g_invoke_hits = 0;
     var consumed: u8 = 0;
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, '\r', &consumed)); // no invoke_caps yet ⇒ Denied, swallowed
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.enter)), &consumed)); // no invoke_caps yet ⇒ Denied, swallowed
     try testing.expectEqual(@as(u8, 1), consumed); // Button.onKey consumes Enter regardless of the cap outcome
     try testing.expectEqual(@as(u32, 0), g_invoke_hits);
 
     var caps = [_]u16{5};
     try testing.expectEqual(PRISM_OK, generated.prism_control_set_invoke_caps(btn, &caps, 1));
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, '\r', &consumed));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.enter)), &consumed));
     try testing.expectEqual(@as(u32, 1), g_invoke_hits);
 }
 
@@ -332,9 +338,9 @@ test "cabi: tree_key Tab cycles focus; Enter invokes the focused button" {
 
     g_enter_hits = 0;
     var consumed: u8 = 0;
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, '\t', &consumed));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.tab)), &consumed));
     try testing.expectEqual(@as(u8, 1), consumed);
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, '\r', &consumed));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.enter)), &consumed));
     try testing.expectEqual(@as(u8, 1), consumed);
     try testing.expectEqual(@as(u32, 1), g_enter_hits);
 }
@@ -348,7 +354,7 @@ test "cabi: set_focus called again unlights the previous ring (exactly one contr
     var items = [_]?*PrismControl{ b1, b2 };
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 2));
     var consumed: u8 = 0;
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, '\t', &consumed)); // focus moves to b2
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.tab)), &consumed)); // focus moves to b2
 
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 2)); // re-set ⇒ unlights b2, focuses b1
 
@@ -616,7 +622,7 @@ test "cabi: BUG-2/5 -- set_focus refuses PRISM_ERR_STATE while the tree is (simu
     // The ring `prism_tree_key` drives IS `tree.ring` -- move it with Tab and read the change back
     // through the SAME field a real `prism_tree_run` call would share (`&tree.ring`), not a copy.
     var consumed: u8 = 0;
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, '\t', &consumed));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.tab)), &consumed));
     try testing.expect(consumed == 1);
     try testing.expect(tree.ring.items.ptr == tree.focus_items.ptr); // one ring, one backing array
 
@@ -712,7 +718,7 @@ test "cabi: NIT -- tree_key Tab on an empty focus ring reports consumed=0" {
     defer tree.deinit();
     const t = asTreePtr(&tree);
     var consumed: u8 = 1; // pre-set nonzero so a bug that leaves it untouched can't false-pass
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, '\t', &consumed));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.tab)), &consumed));
     try testing.expectEqual(@as(u8, 0), consumed);
 }
 
@@ -720,7 +726,6 @@ test "cabi: prism_tree_key routes an arrow through the control first, then the r
     var tree = newTestTree();
     defer tree.deinit();
     const t = asTreePtr(&tree);
-    const KS = prism.KeySentinel;
     const a = generated.prism_button_new(t, "A", 1).?;
     const ptrs = [_]?[*]const u8{ "r0", "r1" };
     const lens = [_]usize{ 2, 2 };
@@ -737,35 +742,35 @@ test "cabi: prism_tree_key routes an arrow through the control first, then the r
 
     // A Button declines every arrow: Down moves focus to the List, and says so.
     try testing.expect(ca.focused);
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, KS.down, &consumed));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.arrow_down)), &consumed));
     try testing.expectEqual(@as(u8, 1), consumed);
     try testing.expect(cl.focused and !ca.focused);
     // The List keeps Down (cursor 0 -> 1), and at its last row keeps it still: focus stays.
     consumed = 0;
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, KS.down, &consumed));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.arrow_down)), &consumed));
     try testing.expectEqual(@as(u8, 1), consumed);
     try testing.expect(cl.focused);
     consumed = 0;
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, KS.down, &consumed));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.arrow_down)), &consumed));
     try testing.expectEqual(@as(u8, 1), consumed);
     try testing.expect(cl.focused); // the edge keeps the arrow
     // The List declines Right, so the ring moves forward to B; Up from B walks back to the List.
     consumed = 0;
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, KS.right, &consumed));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.arrow_right)), &consumed));
     try testing.expectEqual(@as(u8, 1), consumed);
     try testing.expect(cb.focused);
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, KS.up, &consumed));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.arrow_up)), &consumed));
     try testing.expect(cl.focused);
     // A single-line TextInput keeps Left at the caret's edge (focus stays) and declines Up (the ring moves).
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, KS.right, &consumed)); // List -> B
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, KS.right, &consumed)); // B -> field
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.arrow_right)), &consumed)); // List -> B
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.arrow_right)), &consumed)); // B -> field
     try testing.expect(cf.focused);
     consumed = 0;
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, KS.left, &consumed));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.arrow_left)), &consumed));
     try testing.expectEqual(@as(u8, 1), consumed);
     try testing.expect(cf.focused);
     consumed = 0;
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, KS.up, &consumed));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.arrow_up)), &consumed));
     try testing.expectEqual(@as(u8, 1), consumed);
     try testing.expect(cb.focused);
 }
@@ -775,7 +780,7 @@ test "cabi: prism_tree_key answers 0 for an arrow on an empty ring (nothing to m
     defer tree.deinit();
     const t = asTreePtr(&tree);
     var consumed: u8 = 1;
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, prism.KeySentinel.down, &consumed));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.arrow_down)), &consumed));
     try testing.expectEqual(@as(u8, 0), consumed);
 }
 
@@ -1163,7 +1168,7 @@ test "cabi: typing through prism_tree_key inserts at caret; Enter fires the subm
 
     g_ti_submit_hits = 0;
     try testing.expectEqual(PRISM_OK, generated.prism_textinput_on_submit(ti, onTiSubmit));
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, '\r', &consumed));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.enter)), &consumed));
     try testing.expectEqual(@as(u8, 1), consumed);
     try testing.expectEqual(@as(u32, 1), g_ti_submit_hits);
     try testing.expectEqualStrings("ab", g_ti_submit_buf[0..g_ti_submit_len]);
@@ -1233,7 +1238,7 @@ test "BUG-5: cabi textinput -- an external prism_signal_str_set write is reconci
 
     try testing.expectEqual(PRISM_OK, cabi.prism_signal_str_set(sig, "zzz", 3)); // external writer
     try testing.expectEqual(PRISM_OK, generated.prism_textinput_set_text(ti, "abc", 3)); // silent load
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, '\x08', &consumed)); // Backspace: "abc" -> "ab"
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.backspace)), &consumed)); // Backspace: "abc" -> "ab"
 
     try testing.expectEqual(PRISM_OK, cabi.prism_signal_str_get(sig, &out_ptr, &out_len));
     try testing.expectEqualStrings("ab", out_ptr.?[0..out_len]); // must catch up, not stay "zzz"
@@ -1403,7 +1408,7 @@ test "cabi: console set_prompt + on_submit fires with the typed input line, then
     var consumed: u8 = 0;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, 'h', &consumed));
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, 'i', &consumed));
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, '\r', &consumed));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.enter)), &consumed));
     try testing.expectEqual(@as(u32, 1), g_console_submit_hits);
     try testing.expectEqualStrings("hi", g_console_submit_buf[0..g_console_submit_len]);
 }
@@ -1456,7 +1461,7 @@ test "cabi: repl append/appendline + line_count/set_prompt; bind_output/hist_cou
     var consumed: u8 = 0;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, 'h', &consumed));
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, 'i', &consumed));
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, '\r', &consumed));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.enter)), &consumed));
 
     var out_ptr: ?[*]const u8 = null;
     var out_len: usize = 0;
@@ -1585,7 +1590,7 @@ test "cabi: prism_tag_new_closable -- Enter (keyboard) fires the close callback"
     var items = [_]?*PrismControl{tag};
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 1));
     var consumed: u8 = 0;
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, '\r', &consumed));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.enter)), &consumed));
     try testing.expectEqual(@as(u8, 1), consumed);
     try testing.expectEqual(@as(u32, 1), g_tag_close_hits);
 }
@@ -1626,7 +1631,7 @@ test "BUG-3: prism_control_set_invoke_caps now accepts .tag -- WITHOUT the grant
     var items = [_]?*PrismControl{tag};
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 1));
     var consumed: u8 = 0;
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, '\r', &consumed));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.enter)), &consumed));
     try testing.expectEqual(@as(u8, 1), consumed); // Tag.onKey still consumes Enter regardless of outcome
     try testing.expectEqual(@as(u32, 0), g_tag_close_hits); // DENIED -- no invoke_caps granted
 }
@@ -1642,7 +1647,7 @@ test "BUG-3: granting the cap via prism_control_set_invoke_caps makes keyboard E
     var items = [_]?*PrismControl{tag};
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 1));
     var consumed: u8 = 0;
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, '\r', &consumed));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.enter)), &consumed));
     try testing.expectEqual(@as(u8, 1), consumed);
     try testing.expectEqual(@as(u32, 1), g_tag_close_hits); // now GRANTED -- Enter closes
 }
@@ -1704,7 +1709,7 @@ test "cabi: re-registering a stricter cap on a closable Tag denies BOTH the keyb
     var items = [_]?*PrismControl{tag};
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 1));
     var consumed: u8 = 0;
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, '\r', &consumed)); // keyboard path, no caps presented
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.enter)), &consumed)); // keyboard path, no caps presented
     try testing.expectEqual(@as(u8, 1), consumed); // Tag.onKey consumes Enter regardless of the cap outcome
     try testing.expectEqual(@as(u32, 0), g_tag_close_hits); // DENIED — the stricter cap is not held
 
@@ -2188,7 +2193,7 @@ test "TreeView: built from a flattened pre-order+depth desc renders the expected
     try testing.expect(std.mem.find(u8, row1[0..r1len], "a") != null);
 }
 
-test "TreeView: prism_treeview_key drives real expand/collapse + cursor nav through the control's own on_key" {
+test "TreeView: prism_treeview_key drives real expand/collapse + cursor nav through the control's own on_keystroke" {
     var tree = newTestTree();
     defer tree.deinit();
     const t = asTreePtr(&tree);
@@ -2201,7 +2206,7 @@ test "TreeView: prism_treeview_key drives real expand/collapse + cursor nav thro
     try testing.expectEqual(PRISM_OK, generated.prism_treeview_row_count(h, &count));
     try testing.expectEqual(@as(u32, 1), count); // collapsed: only "one"
     var consumed: u8 = 0;
-    try testing.expectEqual(PRISM_OK, generated.prism_treeview_key(h, 0xF005, &consumed)); // Right: expand
+    try testing.expectEqual(PRISM_OK, generated.prism_treeview_key(h, kw(Keystroke.key(.arrow_right)), &consumed)); // Right: expand
     try testing.expectEqual(@as(u8, 1), consumed);
     try testing.expectEqual(PRISM_OK, generated.prism_treeview_row_count(h, &count));
     try testing.expectEqual(@as(u32, 2), count); // "one" + "kid"
@@ -2310,7 +2315,7 @@ test "TableView: ctor from a flat cell array, row cursor, header-click sort, key
     try testing.expectEqual(PRISM_OK, generated.prism_tableview_click_header(h, 0)); // sort by Name asc
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 30, 10));
     var consumed: u8 = 0;
-    try testing.expectEqual(PRISM_OK, generated.prism_tableview_key(h, 0xF003, &consumed)); // Down
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_key(h, kw(Keystroke.key(.arrow_down)), &consumed)); // Down
 }
 
 test "TableView: cells_n must equal rows_n * cols_n" {
@@ -2465,12 +2470,12 @@ test "TableView cell buttons: Enter on the cell cursor fires the cell the cursor
     try testing.expectEqual(PRISM_OK, generated.prism_tableview_on_cell_invoke(h, CellFire.cb));
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 30, 10));
     var consumed: u8 = 0;
-    try testing.expectEqual(PRISM_OK, generated.prism_tableview_key(h, 0xF005, &consumed)); // Right → col 1
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_key(h, kw(Keystroke.key(.arrow_right)), &consumed)); // Right → col 1
 
     // UNSORTED: display 1 == data 1.
     CellFire.reset();
     try testing.expectEqual(PRISM_OK, generated.prism_tableview_set_row_cursor(h, 1));
-    try testing.expectEqual(PRISM_OK, generated.prism_tableview_key(h, '\r', &consumed));
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_key(h, kw(Keystroke.key(.enter)), &consumed));
     try testing.expectEqual(@as(usize, 1), CellFire.n);
     try testing.expectEqual(@as(u32, 1), CellFire.last_row);
 
@@ -2480,7 +2485,7 @@ test "TableView cell buttons: Enter on the cell cursor fires the cell the cursor
     CellFire.reset();
     try testing.expectEqual(PRISM_OK, generated.prism_tableview_click_header(h, 0));
     try testing.expectEqual(PRISM_OK, generated.prism_tableview_set_row_cursor(h, 1));
-    try testing.expectEqual(PRISM_OK, generated.prism_tableview_key(h, '\r', &consumed));
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_key(h, kw(Keystroke.key(.enter)), &consumed));
     try testing.expectEqual(@as(usize, 1), CellFire.n);
     try testing.expectEqual(@as(u32, 2), CellFire.last_row);
     try testing.expectEqual(@as(u32, 1), CellFire.last_col);
@@ -2516,15 +2521,15 @@ test "TableView cell buttons: a cap-gated cell is DENIED without the cap and fir
     // which is the negative's paired positive: this assertion pair fails an implementation that ignores
     // per-cell invoke_caps in EITHER direction.
     var consumed: u8 = 0;
-    try testing.expectEqual(PRISM_OK, generated.prism_tableview_key(h, 0xF005, &consumed)); // Right → col 1
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_key(h, kw(Keystroke.key(.arrow_right)), &consumed)); // Right → col 1
     CellFire.reset();
     try testing.expectEqual(PRISM_OK, generated.prism_tableview_set_row_cursor(h, 1));
-    try testing.expectEqual(PRISM_OK, generated.prism_tableview_key(h, '\r', &consumed));
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_key(h, kw(Keystroke.key(.enter)), &consumed));
     try testing.expectEqual(@as(usize, 1), CellFire.n);
     try testing.expectEqual(@as(u32, 1), CellFire.last_row);
     CellFire.reset();
     try testing.expectEqual(PRISM_OK, generated.prism_tableview_set_row_cursor(h, 0));
-    try testing.expectEqual(PRISM_OK, generated.prism_tableview_key(h, '\r', &consumed));
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_key(h, kw(Keystroke.key(.enter)), &consumed));
     try testing.expectEqual(@as(usize, 1), CellFire.n);
     try testing.expectEqual(@as(u32, 0), CellFire.last_row);
 }
@@ -2553,7 +2558,7 @@ test "TableView cell buttons: a callback that MUTATES the model leaves the table
     try testing.expectEqual(PRISM_OK, generated.prism_tableview_on_cell_invoke(h, Mutating.cb));
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 30, 10));
     var consumed: u8 = 0;
-    try testing.expectEqual(PRISM_OK, generated.prism_tableview_key(h, 0xF005, &consumed)); // Right → the
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_key(h, kw(Keystroke.key(.arrow_right)), &consumed)); // Right → the
     // control column, so the cell-focus invariant below has a cell to name at all.
 
     tvPress(h, tvColX(1), 2, .{});
@@ -3134,30 +3139,30 @@ test "ContextMenu owns the keyboard as the top overlay entry: Down/Right/Enter/E
         }
     }.press;
     // Down moves the MENU's highlight; the base button behind it sees nothing.
-    try testing.expectEqual(@as(u8, 1), try key(t, 0xF003));
+    try testing.expectEqual(@as(u8, 1), try key(t, kw(Keystroke.key(.arrow_down))));
     var hi: u32 = 0;
     try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_highlight(root, &hi));
     try testing.expectEqual(@as(u32, 1), hi);
     // Right on the cap-7 branch without the cap: nothing opens (still consumed — the menu owns the key).
-    try testing.expectEqual(@as(u8, 1), try key(t, 0xF005));
+    try testing.expectEqual(@as(u8, 1), try key(t, kw(Keystroke.key(.arrow_right))));
     try testing.expectEqual(@as(usize, 1), tree.overlay.count);
     // Grant the keyboard cap 7, then Right opens the branch's child and it becomes the key owner.
     const held = [_]u16{7};
     try testing.expectEqual(PRISM_OK, generated.prism_control_set_invoke_caps(root, &held, held.len));
-    try testing.expectEqual(@as(u8, 1), try key(t, 0xF005));
+    try testing.expectEqual(@as(u8, 1), try key(t, kw(Keystroke.key(.arrow_right))));
     try testing.expectEqual(@as(usize, 2), tree.overlay.count);
     // Escape closes ONLY the child (the root is the top again) — and does not reach the base button.
     g_invoke_hits = 0;
-    try testing.expectEqual(@as(u8, 1), try key(t, 0x1B));
+    try testing.expectEqual(@as(u8, 1), try key(t, kw(Keystroke.key(.escape))));
     try testing.expectEqual(@as(usize, 1), tree.overlay.count);
     // Re-enter and fire the deep leaf with Enter: on_invoke reports its flat index and the WHOLE cascade closes.
-    try testing.expectEqual(@as(u8, 1), try key(t, 0xF005));
-    try testing.expectEqual(@as(u8, 1), try key(t, '\r'));
+    try testing.expectEqual(@as(u8, 1), try key(t, kw(Keystroke.key(.arrow_right))));
+    try testing.expectEqual(@as(u8, 1), try key(t, kw(Keystroke.key(.enter))));
     try testing.expectEqual(@as(u32, 2), fired);
     try testing.expectEqual(@as(usize, 0), tree.overlay.count);
     try testing.expectEqual(@as(u32, 0), g_invoke_hits); // nothing leaked to the base button
     // With the menu gone, Enter reaches the focused base button again.
-    consumed = try key(t, '\r');
+    consumed = try key(t, kw(Keystroke.key(.enter)));
     try testing.expectEqual(@as(u32, 1), g_invoke_hits);
 }
 
@@ -3193,7 +3198,7 @@ test "Repl: a FOCUSED Repl gets Tab through prism_tree_key, and a bottom-row Rep
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &focus_items, 1));
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 30, 8)); // the Repl fills the surface
     var consumed: u8 = 0;
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, '\t', &consumed));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.tab)), &consumed));
     try testing.expectEqual(@as(u8, 1), consumed);
     const repl_node = cabi.nodeOf(h).?;
     try testing.expect(repl_node.body.repl.isPopupOpen()); // Tab reached the Repl (was: eaten by the ring)
@@ -3216,7 +3221,7 @@ test "Repl popup: unwiring the seam while the popup is open is a COMPLETE close 
     const repl_node = cabi.nodeOf(h).?;
     try testing.expectEqual(PRISM_OK, generated.prism_repl_on_candidates(h, oneCandidateCb));
     var consumed: u8 = 0;
-    try testing.expectEqual(PRISM_OK, generated.prism_repl_key(h, '\t', &consumed));
+    try testing.expectEqual(PRISM_OK, generated.prism_repl_key(h, kw(Keystroke.key(.tab)), &consumed));
     try testing.expect(repl_node.body.repl.isPopupOpen());
 
     try testing.expectEqual(PRISM_OK, generated.prism_repl_on_candidates(h, null)); // unwire while open
@@ -3234,7 +3239,7 @@ test "Repl popup: a generic prism_tree_overlay_pop is a complete close -- the ne
     const repl_node = cabi.nodeOf(h).?;
     try testing.expectEqual(PRISM_OK, generated.prism_repl_on_candidates(h, oneCandidateCb));
     var consumed: u8 = 0;
-    try testing.expectEqual(PRISM_OK, generated.prism_repl_key(h, '\t', &consumed));
+    try testing.expectEqual(PRISM_OK, generated.prism_repl_key(h, kw(Keystroke.key(.tab)), &consumed));
     try testing.expect(repl_node.body.repl.isPopupOpen());
 
     // The negative: a host's generic pop (its own Escape policy) closes the popup completely.
@@ -3244,9 +3249,9 @@ test "Repl popup: a generic prism_tree_overlay_pop is a complete close -- the ne
     try testing.expectEqualStrings("a", repl_node.body.repl.console.inputSlice());
 
     // The positive: the Repl's own Escape path still closes it, and leaves the input untouched.
-    try testing.expectEqual(PRISM_OK, generated.prism_repl_key(h, '\t', &consumed));
+    try testing.expectEqual(PRISM_OK, generated.prism_repl_key(h, kw(Keystroke.key(.tab)), &consumed));
     try testing.expect(repl_node.body.repl.isPopupOpen());
-    try testing.expectEqual(PRISM_OK, generated.prism_repl_key(h, 0x1B, &consumed));
+    try testing.expectEqual(PRISM_OK, generated.prism_repl_key(h, kw(Keystroke.key(.escape)), &consumed));
     try testing.expectEqual(@as(u8, 1), consumed);
     var empty: u8 = 0;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_overlay_is_empty(t, &empty));
@@ -3274,6 +3279,9 @@ test "cabi: include/prism_c.h's PRISM_ABI_MAJOR/MINOR agree with prism_abi_versi
     try testing.expectEqual(cabi.PRISM_ABI_MAJOR, try headerDefine(header, "PRISM_ABI_MAJOR"));
     try testing.expectEqual(cabi.PRISM_ABI_MINOR, try headerDefine(header, "PRISM_ABI_MINOR"));
     try testing.expectEqual(cabi.PRISM_SEM_WIRE_VERSION, try headerDefine(header, "PRISM_SEM_WIRE_VERSION"));
+    // 01M970B84: the keystroke wire form replaced the translated-key table (c-abi.md §9j).
+    try testing.expect(std.mem.indexOf(u8, header, "#define PRISM_CHORD(") != null);
+    try testing.expect(std.mem.indexOf(u8, header, "PRISM_KEY_UP") == null);
 }
 
 test "cabi: include/prism_c.h ends with its extern \"C\" and include-guard close, so every declaration is inside both" {
@@ -3352,7 +3360,7 @@ test "Repl.on_candidates: unwiring the seam from INSIDE its own callback is PRIS
     };
     try testing.expectEqual(PRISM_OK, generated.prism_repl_on_candidates(h, Impl.cb));
     var consumed: u8 = 0;
-    try testing.expectEqual(PRISM_OK, generated.prism_repl_key(h, '\t', &consumed));
+    try testing.expectEqual(PRISM_OK, generated.prism_repl_key(h, kw(Keystroke.key(.tab)), &consumed));
     try testing.expectEqual(PRISM_ERR_STATE, State.unwire_status); // the seam cannot be torn down mid-call
     try testing.expect(cabi.nodeOf(h).?.body.repl.isPopupOpen()); // …so this Tab's result still shows
 }
@@ -3437,7 +3445,7 @@ test "Repl.on_candidates: candidates cross via the sink, a nested call while ope
 
     // Drive Tab through the real Repl input path (candidates seam fires, popup opens).
     const repl_node = cabi.nodeOf(h).?;
-    _ = repl_node.control().on_key.?(repl_node.control(), '\t');
+    _ = repl_node.control().keystroke(Keystroke.key(.tab));
     try testing.expect(repl_node.body.repl.isPopupOpen());
     // The candidates the popup borrows ARE the sink's committed storage -- content round-trips correctly.
     const popup = repl_node.body.repl.popup.?;
@@ -3463,14 +3471,14 @@ test "Repl.on_candidates: prism_repl_key drives Tab directly, bypassing prism_tr
     try testing.expectEqual(PRISM_OK, generated.prism_repl_on_candidates(h, Impl.cb));
 
     // Through the GENERIC prism_tree_key seam, Tab is consumed by the (empty) FocusRing's own cycling
-    // rule and NEVER reaches Repl's on_key at all -- the popup never opens this way.
+    // rule and NEVER reaches Repl's on_keystroke at all -- the popup never opens this way.
     var consumed: u8 = 0;
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, '\t', &consumed));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.tab)), &consumed));
     const repl_node = cabi.nodeOf(h).?;
     try testing.expect(!repl_node.body.repl.isPopupOpen());
 
-    // prism_repl_key drives the control's own on_key directly -- the popup opens.
-    try testing.expectEqual(PRISM_OK, generated.prism_repl_key(h, '\t', &consumed));
+    // prism_repl_key drives the control's own on_keystroke directly -- the popup opens.
+    try testing.expectEqual(PRISM_OK, generated.prism_repl_key(h, kw(Keystroke.key(.tab)), &consumed));
     try testing.expectEqual(@as(u8, 1), consumed);
     try testing.expect(repl_node.body.repl.isPopupOpen());
 }
@@ -3503,12 +3511,12 @@ test "Repl.on_complete: the suffix seam reuses prism_eval_fn's out-buffer conven
     try testing.expectEqual(PRISM_OK, generated.prism_repl_on_complete(h, CompleteImpl.cb));
 
     const repl_node = cabi.nodeOf(h).?;
-    _ = repl_node.control().on_key.?(repl_node.control(), 'h');
-    _ = repl_node.control().on_key.?(repl_node.control(), 'e');
-    _ = repl_node.control().on_key.?(repl_node.control(), '\t'); // no popup seam wired -> suffix seam fires
+    _ = repl_node.control().keystroke(Keystroke.char('h'));
+    _ = repl_node.control().keystroke(Keystroke.char('e'));
+    _ = repl_node.control().keystroke(Keystroke.key(.tab)); // no popup seam wired -> suffix seam fires
     try testing.expectEqualStrings("hello", repl_node.body.repl.console.inputSlice());
 
-    _ = repl_node.control().on_key.?(repl_node.control(), '\r'); // submit -> on_eval (a SEPARATE hook)
+    _ = repl_node.control().keystroke(Keystroke.key(.enter)); // submit -> on_eval (a SEPARATE hook)
     var count: u32 = 0;
     try testing.expectEqual(PRISM_OK, generated.prism_repl_line_count(h, &count));
     try testing.expect(count >= 1);
@@ -3606,8 +3614,8 @@ test "PropertyGrid.set_selected + on_commit fires with (row, new_value)" {
     try testing.expectEqual(PRISM_OK, cabi.prism_control_set_user(h, &ctx));
     // Drive the real editing flow: Enter begins edit, keys overwrite the value, Enter commits.
     const pg_node = cabi.nodeOf(h).?;
-    _ = pg_node.control().on_key.?(pg_node.control(), '\r');
-    _ = pg_node.control().on_key.?(pg_node.control(), '\r'); // no keys changed => same text, still commits
+    _ = pg_node.control().keystroke(Keystroke.key(.enter));
+    _ = pg_node.control().keystroke(Keystroke.key(.enter)); // no keys changed => same text, still commits
     try testing.expectEqual(@as(u32, 0), got_row);
     try testing.expectEqualStrings("100", got_buf[0..got_len]);
 }
@@ -3630,8 +3638,8 @@ test "Repl.on_eval — the out-buffer convention round-trips a real result" {
     };
     try testing.expectEqual(PRISM_OK, generated.prism_repl_on_eval(h, Impl.cb));
     const repl_node = cabi.nodeOf(h).?;
-    _ = repl_node.control().on_key.?(repl_node.control(), 'x');
-    _ = repl_node.control().on_key.?(repl_node.control(), '\r'); // submit -> invokes on_eval -> appends "42"
+    _ = repl_node.control().keystroke(Keystroke.char('x'));
+    _ = repl_node.control().keystroke(Keystroke.key(.enter)); // submit -> invokes on_eval -> appends "42"
     var count: u32 = 0;
     try testing.expectEqual(PRISM_OK, generated.prism_repl_line_count(h, &count));
     try testing.expect(count >= 1);
@@ -3729,7 +3737,7 @@ fn overlayCountingCb(_: ?*PrismControl, _: ?*anyopaque) callconv(.c) void {
     g_overlay_hits += 1;
 }
 
-test "OverlayLayer: prism_tree_key routes to the topmost overlay's on_key BEFORE the FocusRing; popping restores FocusRing routing" {
+test "OverlayLayer: prism_tree_key routes to the topmost overlay's on_keystroke BEFORE the FocusRing; popping restores FocusRing routing" {
     var tree = newTestTree();
     defer tree.deinit();
     const t = asTreePtr(&tree);
@@ -3751,14 +3759,14 @@ test "OverlayLayer: prism_tree_key routes to the topmost overlay's on_key BEFORE
     g_invoke_hits = 0;
     g_overlay_hits = 0;
     var consumed: u8 = 0;
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, '\r', &consumed));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.enter)), &consumed));
     try testing.expectEqual(@as(u8, 1), consumed);
     try testing.expectEqual(@as(u32, 1), g_overlay_hits); // the OVERLAY button fired ...
     try testing.expectEqual(@as(u32, 0), g_invoke_hits); // ... not the base one behind it
 
     // Pop the overlay — Enter now reaches the base (FocusRing) button again.
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_overlay_pop(t));
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, '\r', &consumed));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.enter)), &consumed));
     try testing.expectEqual(@as(u32, 1), g_invoke_hits);
     try testing.expectEqual(@as(u32, 1), g_overlay_hits); // unchanged
 }
@@ -5397,7 +5405,7 @@ test "prism_tree_set_context_synthesis(0): a host sending kind 5 and the seconda
     try testing.expectEqual(@as(usize, 1), RowCtx.n);
 }
 
-test "TableView context, key 0xF00E through prism_tree_key: the cursor's data row at its shown bottom-left" {
+test "TableView context, the Menu-key chord through prism_tree_key: the cursor's data row at its shown bottom-left" {
     var tree = newTestTree();
     defer tree.deinit();
     const t = asTreePtr(&tree);
@@ -5413,7 +5421,7 @@ test "TableView context, key 0xF00E through prism_tree_key: the cursor's data ro
 
     var consumed: u8 = 0;
     RowCtx.reset();
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, 0xF00E, &consumed));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.context_menu)), &consumed));
     try testing.expectEqual(@as(u8, 1), consumed);
     try testing.expectEqual(@as(usize, 1), RowCtx.n);
     try testing.expectEqual(@as(u32, 2), RowCtx.last_row);
@@ -5423,7 +5431,7 @@ test "TableView context, key 0xF00E through prism_tree_key: the cursor's data ro
     // No hook: the key is not taken.
     try testing.expectEqual(PRISM_OK, generated.prism_tableview_on_context(h, null));
     RowCtx.reset();
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, 0xF00E, &consumed));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.context_menu)), &consumed));
     try testing.expectEqual(@as(u8, 0), consumed);
     try testing.expectEqual(@as(usize, 0), RowCtx.n);
 }
@@ -5436,7 +5444,7 @@ test "prism_tableview_on_context: NULL handle, wrong kind, and the constants" {
     const other = generated.prism_textblock_new(t, "x", 1).?;
     try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_tableview_on_context(other, RowCtx.cb));
     try testing.expectEqual(@as(u32, 0xFFFF_FFFF), cabi.PRISM_ROW_NONE);
-    try testing.expect(cabi.PRISM_ABI_MINOR >= 7); // the hook arrived at minor 7
+    try testing.expect(cabi.PRISM_ABI_MAJOR > 4 or cabi.PRISM_ABI_MINOR >= 7); // the hook arrived at minor 7
 }
 
 // ── TreeView context request (01M93RDVZ, ABI minor 11) ────────────────────────────────────────────────────
@@ -5492,7 +5500,7 @@ test "TreeView context, pointer kind 5: the VISIBLE row under the point, the cur
     try testing.expectEqual(@as(usize, 0), RowCtx.n);
 }
 
-test "TreeView context, key 0xF00E through prism_tree_key: the cursor's visible row at its shown bottom-left" {
+test "TreeView context, the Menu-key chord through prism_tree_key: the cursor's visible row at its shown bottom-left" {
     var tree = newTestTree();
     defer tree.deinit();
     const t = asTreePtr(&tree);
@@ -5505,7 +5513,7 @@ test "TreeView context, key 0xF00E through prism_tree_key: the cursor's visible 
 
     var consumed: u8 = 0;
     RowCtx.reset();
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, 0xF00E, &consumed));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.context_menu)), &consumed));
     try testing.expectEqual(@as(u8, 1), consumed);
     try testing.expectEqual(@as(usize, 1), RowCtx.n);
     try testing.expectEqual(@as(u32, 1), RowCtx.last_row);
@@ -5515,7 +5523,7 @@ test "TreeView context, key 0xF00E through prism_tree_key: the cursor's visible 
     // No hook: the key is not taken.
     try testing.expectEqual(PRISM_OK, generated.prism_treeview_on_context(h, null));
     RowCtx.reset();
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, 0xF00E, &consumed));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.context_menu)), &consumed));
     try testing.expectEqual(@as(u8, 0), consumed);
     try testing.expectEqual(@as(usize, 0), RowCtx.n);
 }
@@ -5527,5 +5535,138 @@ test "prism_treeview_on_context: NULL handle, wrong kind, and the minor" {
     try testing.expectEqual(cabi.PRISM_ERR_NULL, generated.prism_treeview_on_context(null, RowCtx.cb));
     const other = generated.prism_textblock_new(t, "x", 1).?;
     try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_treeview_on_context(other, RowCtx.cb));
-    try testing.expect(cabi.PRISM_ABI_MINOR >= 11); // the hook arrived at minor 11
+    try testing.expect(cabi.PRISM_ABI_MAJOR > 4 or cabi.PRISM_ABI_MINOR >= 11); // the hook arrived at minor 11
+}
+
+// ── keystroke wire form (01M970B84, c-abi.md §9j) ────────────────────────────────────────────────
+
+fn twoButtonRing(t: ?*PrismTree) ![2]*prism.Control {
+    const b1 = generated.prism_button_new(t, "A", 1).?;
+    const b2 = generated.prism_button_new(t, "B", 1).?;
+    var items = [_]?*PrismControl{ b1, b2 };
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 2));
+    return .{ cabi.nodeOf(b1).?.control(), cabi.nodeOf(b2).?.control() };
+}
+
+/// A TextInput bound to a signal, focused; returns the signal.
+fn focusedField(t: ?*PrismTree) !?*PrismSignal {
+    const ti = generated.prism_textinput_new(t).?;
+    const sig = cabi.prism_signal_str_new(t, "", 0).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_textinput_bind_output(ti, sig));
+    var items = [_]?*PrismControl{ti};
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 1));
+    return sig;
+}
+
+fn sigText(sig: ?*PrismSignal, buf: []u8) ![]const u8 {
+    var out_ptr: ?[*]const u8 = null;
+    var out_len: usize = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_signal_str_get(sig, &out_ptr, &out_len));
+    @memcpy(buf[0..out_len], out_ptr.?[0..out_len]);
+    return buf[0..out_len];
+}
+
+test "prism_tree_key: text is never a command" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const btns = try twoButtonRing(t);
+    var c: u8 = 7;
+    try testing.expect(tree.ring.focused().? == btns[0]);
+    // The text U+F003 was Down; it is text now, and a Button does not take text.
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, 0xF003, &c));
+    try testing.expectEqual(@as(u8, 0), c);
+    try testing.expect(tree.ring.focused().? == btns[0]);
+
+    // U+F004 was Left (caret left); typing after it must still append at the end.
+    var tree2 = newTestTree();
+    defer tree2.deinit();
+    const t2 = asTreePtr(&tree2);
+    const sig = try focusedField(t2);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t2, 'a', &c));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t2, 'b', &c));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t2, 0xF004, &c));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t2, 'x', &c));
+    var buf: [32]u8 = undefined;
+    const got = try sigText(sig, &buf);
+    try testing.expect(std.mem.startsWith(u8, got, "ab") and std.mem.endsWith(u8, got, "x"));
+}
+
+test "prism_tree_key: refused wire values" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const btns = try twoButtonRing(t);
+    var c: u8 = 0;
+    const bad = [_]u32{ 0x0D, 0x09, 0x19, 0x1B, 0x7F, 0xD800, 0x110000, 0x8000_1000, 0x8000_00FF, kw(Keystroke{ .chord = .{ .key = .shift_left } }) };
+    for (bad) |w| {
+        try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_key(t, w, &c));
+        try testing.expect(tree.ring.focused().? == btns[0]);
+    }
+    // The text input is unchanged by a refused value.
+    var tree2 = newTestTree();
+    defer tree2.deinit();
+    const t2 = asTreePtr(&tree2);
+    const sig = try focusedField(t2);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t2, 'a', &c));
+    for (bad) |w| try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_key(t2, w, &c));
+    var buf: [32]u8 = undefined;
+    try testing.expectEqualStrings("a", try sigText(sig, &buf));
+
+    // The same four against the three per-control exports.
+    const four = [_]u32{ 0x0D, 0x8000_00FF, 0xD800, 0x8000_1000 };
+    const repl = generated.prism_repl_new(t).?;
+    const nodes = [_]generated.PrismTreeNodeDesc{.{ .label_ptr = "a", .label_len = 1, .depth = 0, .expanded = 0 }};
+    const tv = generated.prism_treeview_new(t, &nodes, nodes.len).?;
+    const tb = (try tvNew(t, &.{})).?;
+    for (four) |w| {
+        try testing.expectEqual(PRISM_ERR_ARG, generated.prism_repl_key(repl, w, &c));
+        try testing.expectEqual(PRISM_ERR_ARG, generated.prism_treeview_key(tv, w, &c));
+        try testing.expectEqual(PRISM_ERR_ARG, generated.prism_tableview_key(tb, w, &c));
+    }
+}
+
+test "prism_tree_key: chords written as the header spells them" {
+    comptime {
+        std.debug.assert(@backingInt(prism.Key.tab) == 49);
+        std.debug.assert(@backingInt(prism.Key.f10) == 61);
+        std.debug.assert(@backingInt(prism.Key.numpad_enter) == 98);
+    }
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const b1 = generated.prism_button_new(t, "A", 1).?;
+    const b2 = generated.prism_button_new(t, "B", 1).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_button_on_click(b2, onEnterCb));
+    var items = [_]?*PrismControl{ b1, b2 };
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 2));
+    const c1 = cabi.nodeOf(b1).?.control();
+    const c2 = cabi.nodeOf(b2).?.control();
+    var c: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, 0x8000_0000 | 49, &c)); // Tab
+    try testing.expectEqual(@as(u8, 1), c);
+    try testing.expect(tree.ring.focused().? == c2);
+    g_enter_hits = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, 0x8000_0000 | 98, &c)); // numpad Enter
+    try testing.expectEqual(@as(u32, 1), g_enter_hits);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, 0x8000_0100 | 49, &c)); // Shift+Tab
+    try testing.expect(tree.ring.focused().? == c1);
+
+    // Shift+F10: a keyboard context request on a TableView with the hook.
+    var tree2 = newTestTree();
+    defer tree2.deinit();
+    const t3 = asTreePtr(&tree2);
+    const h = (try tvNew(t3, &.{})).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_on_context(h, RowCtx.cb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t3, h, 30, 10));
+    var one = [_]?*PrismControl{h};
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t3, &one, 1));
+    RowCtx.reset();
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t3, 0x8000_0100 | 61, &c));
+    try testing.expectEqual(@as(u8, 1), c);
+    try testing.expectEqual(@as(usize, 1), RowCtx.n);
+    // Plain F10 is not a context request.
+    RowCtx.reset();
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t3, 0x8000_0000 | 61, &c));
+    try testing.expectEqual(@as(usize, 0), RowCtx.n);
 }

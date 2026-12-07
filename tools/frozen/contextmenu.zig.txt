@@ -24,7 +24,7 @@
 // (BUG 7). `cm_is_cascade_child` marks every Node this file allocates so `prism_contextmenu_open`/
 // `_on_invoke` can refuse one (PRISM_ERR_STATE): only a Node returned from `prism_contextmenu_new` is a root.
 //
-// KEYBOARD: every menu Node carries the core ContextMenu's generic `on_key`, so while it is the topmost
+// KEYBOARD: every menu Node carries the core ContextMenu's generic `on_keystroke`, so while it is the topmost
 // overlay entry it owns the keyboard in `prism_tree_key` AND `prism_tree_run` alike (01M28T85G RISK 9):
 // its `layer` is `tree.overlay`, its `submenu` hook is `keyboardOpenSubmenu` (the SAME open logic the
 // export runs), and its `invoke_caps` (`prism_control_set_invoke_caps` on the root) are copied into each

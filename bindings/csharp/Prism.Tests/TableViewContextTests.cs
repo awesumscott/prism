@@ -77,13 +77,13 @@ public class TableViewContextTests
         ushort ky = 0;
         Action<TableView, int?, ushort, ushort> handler = (_, r, _, y) => { row = r; ky = y; };
         table.Context += handler;
-        Assert.True(tree.SendKey(0xF00E));
+        Assert.True(tree.SendKey(Key.ContextMenu));
         Assert.Equal(1, row);
         Assert.Equal((ushort)3, ky); // header y 0, row 1 at y 2: bottom-left (0, 3)
 
         table.Context -= handler;
         row = -1;
-        Assert.False(tree.SendKey(0xF00E)); // no hook: not taken
+        Assert.False(tree.SendKey(Key.ContextMenu)); // no hook: not taken
         Assert.Equal(-1, row);
     }
 }

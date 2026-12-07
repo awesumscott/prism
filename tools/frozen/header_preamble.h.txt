@@ -176,18 +176,19 @@ enum prism_color_token { PRISM_TOK_BG = 0, PRISM_TOK_FG = 1, PRISM_TOK_ACCENT = 
 #define PRISM_STATE_CHECKED  0x02u
 #define PRISM_STATE_SELECTED 0x04u
 #define PRISM_STATE_HOVERED  0x08u
-/* Key codes for prism_tree_key: a Unicode scalar (<= 0x1FFFFF), or one of prism's routing sentinels
- * (backends/enix_term.zig `Key`). Tab = 0x09, Shift-Tab = 0x19, Enter = 0x0D, Space = 0x20, Esc = 0x1B. */
-#define PRISM_KEY_TAB     0x09u
-#define PRISM_KEY_BACKTAB 0x19u
-#define PRISM_KEY_ENTER   0x0Du
-#define PRISM_KEY_ESC     0x1Bu
-#define PRISM_KEY_UP      0xF002u
-#define PRISM_KEY_DOWN    0xF003u
-#define PRISM_KEY_LEFT    0xF004u
-#define PRISM_KEY_RIGHT   0xF005u
-#define PRISM_KEY_PGUP    0xF00Cu
-#define PRISM_KEY_PGDN    0xF00Du
+/* A keystroke: `key` in prism_tree_key and prism_{repl,treeview,tableview}_key. One uint32_t, either
+ *   TEXT  -- bit 31 clear: one Unicode scalar value, inserted or matched as a character. Never a command,
+ *            whatever its value (Private Use included). A C0/C1 control (U+0000..001F, U+007F..009F), a
+ *            surrogate or a value above U+10FFFF is PRISM_ERR_ARG. Space is text: 0x20.
+ *   CHORD -- PRISM_CHORD(keycode, mods): a named key (Enter, Tab, an arrow, F5 ...) or a character key held
+ *            with Ctrl/Alt/Meta. `keycode` is an enum prism_key value (PRISM_KEYCODE_*), `mods` a PRISM_MOD_*
+ *            set (0 for none). PRISM_KEYCODE_NUMPAD_ENTER is accepted and means Enter. An unknown keycode,
+ *            a modifier or lock key (PRISM_KEYCODE_SHIFT_LEFT .. PRISM_KEYCODE_CAPS_LOCK), or any of bits
+ *            12..30 set is PRISM_ERR_ARG.
+ * Shift-Tab is PRISM_CHORD(PRISM_KEYCODE_TAB, PRISM_MOD_SHIFT). The context request is
+ * PRISM_CHORD(PRISM_KEYCODE_CONTEXT_MENU, 0) or PRISM_CHORD(PRISM_KEYCODE_F10, PRISM_MOD_SHIFT). */
+#define PRISM_KEYSTROKE_CHORD 0x80000000u
+#define PRISM_CHORD(keycode, mods) (PRISM_KEYSTROKE_CHORD | ((uint32_t)(mods) << 8) | (uint32_t)(keycode))
 
 #define PRISM_CAP_PUBLIC 0u          /* core.PUBLIC — no cap required */
 #define PRISM_MAX_ACTIONS 4          /* per-control action slots (c-abi.md §4), built-ins included */
@@ -271,7 +272,11 @@ int32_t prism_strsink_push(PrismStrSink* s, const uint8_t* ptr, size_t len);
 /* (major << 16) | minor. Major bumps on an incompatible change to this header; minor on an additive one.
  * The C# side refuses a different major and probes optional symbols for a newer minor. */
 uint32_t prism_abi_version(void);
-#define PRISM_ABI_MAJOR 4u  /* 01M28J533: prism_tableview_new gains a `buttons` parameter -- the control
+#define PRISM_ABI_MAJOR 5u  /* 01M970B84: `key` in prism_tree_key and the three per-control _key exports is a
+                                keystroke in wire form (c-abi.md §9j); the C0 and U+F0xx command codes are gone.
+                                The break is semantic: the signatures stand, and an old caller's 0x0D is now
+                                PRISM_ERR_ARG and its 0xF002 is text. Minor resets to 0.
+                                (previous: major 4, 01M28J533: prism_tableview_new gains a `buttons` parameter -- the control
                                 column cell buttons (PrismCellButtonDesc[], c-abi.md §4b). A cell button
                                 is CONSTRUCTION data (prism.Column.buttons is consumed by TableView.init's
                                 own row build), so no additive setter could carry it, and the ctor's ARITY
@@ -290,7 +295,7 @@ uint32_t prism_abi_version(void);
                                 depth) -- and TreeView's depth parse tightened to the strict §3a rule (a
                                 behavior change a caller could observe): one bump, both changes (01M28J4MT,
                                 01M28K41M). */
-#define PRISM_ABI_MINOR 11u /* major 4: (11, this bump, 01M93SW0QV) the clipboard call that says what its OK was --
+#define PRISM_ABI_MINOR 0u  /* major 5: (0, 01M970B84) the keystroke wire form (above). Previous, major 4: (11, 01M93SW0QV) the clipboard call that says what its OK was --
                                 prism_clipboard_set_text_ex(text, len, out_sent): out_sent 1 = the host sent a request
                                 nothing can confirm (a terminal's OSC 52, the browser), 0 = a native clipboard confirmed
                                 it (c-abi.md §9g). One new symbol, nothing existing touched; prism_clipboard_set_text
