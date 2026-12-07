@@ -8,6 +8,7 @@
 
 const std = @import("std");
 const prism = @import("prism");
+const ReadOutcome = prism.enix_term.ReadOutcome;
 const windows = std.os.windows;
 const HANDLE = windows.HANDLE;
 const DWORD = windows.DWORD;
@@ -27,7 +28,17 @@ const ENABLE_EXTENDED_FLAGS: DWORD = 0x0080; // required for the quick-edit bit 
 const ENABLE_PROCESSED_OUTPUT: DWORD = 0x0001;
 const ENABLE_VIRTUAL_TERMINAL_PROCESSING: DWORD = 0x0004;
 const WAIT_OBJECT_0: DWORD = 0x0;
+const WAIT_TIMEOUT: DWORD = 0x102;
 const CP_UTF8: c_uint = 65001;
+
+/// The input mode bits raw mode clears: line buffering, echo, Ctrl-C processing, mouse records (until `setMouse`).
+const raw_clear: DWORD = ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT | ENABLE_MOUSE_INPUT;
+
+/// The raw input mode from the console's original one: `raw_clear` off and window-resize records on (we read records,
+/// not a VT byte stream, so keys are translated here).
+fn rawInputMode(orig: DWORD) DWORD {
+    return (orig & ~raw_clear) | ENABLE_WINDOW_INPUT;
+}
 
 const KEY_EVENT: u16 = 0x0001;
 const MOUSE_EVENT: u16 = 0x0002;
@@ -99,17 +110,20 @@ pub const Terminal = struct {
     /// Console mouse records are translated into SGR reports (`prism.enix_term.winMouseReport`) while on.
     mouse: bool = false,
     mouse_state: prism.enix_term.WinMouseState = .{},
+    /// A high surrogate waiting for the record that carries its low half.
+    char_state: prism.enix_term.WinCharState = .{},
 
-    pub fn init() !Terminal {
+    /// The platform-independent set `run_app.RunError` carries (only `NotATerminal` is raised here).
+    pub const InitError = error{ NotATerminal, TerminalSetupFailed };
+
+    pub fn init() InitError!Terminal {
         const in = GetStdHandle(STD_INPUT_HANDLE);
         const out = GetStdHandle(STD_OUTPUT_HANDLE);
         var orig_in: DWORD = 0;
         var orig_out: DWORD = 0;
         if (GetConsoleMode(in, &orig_in) == 0 or GetConsoleMode(out, &orig_out) == 0) return error.NotATerminal;
-        // raw input: no line/echo/Ctrl-C processing, no mouse records until `setMouse`; DO get window-resize records. We read
-        // records (not a VT byte stream), so we translate keys ourselves below.
-        const clear = ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT | ENABLE_MOUSE_INPUT;
-        _ = SetConsoleMode(in, (orig_in & ~clear) | ENABLE_WINDOW_INPUT);
+        // raw input: no line/echo/Ctrl-C processing, no mouse records until `setMouse`; DO get window-resize records.
+        _ = SetConsoleMode(in, rawInputMode(orig_in));
         // output: enable VT processing so the same ANSI escapes the compositor emits render.
         _ = SetConsoleMode(out, orig_out | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
         _ = SetConsoleOutputCP(CP_UTF8);
@@ -130,7 +144,7 @@ pub const Terminal = struct {
         const next = if (on)
             (mode | ENABLE_MOUSE_INPUT | ENABLE_EXTENDED_FLAGS) & ~ENABLE_QUICK_EDIT_MODE
         else
-            self.orig_in & ~(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT | ENABLE_MOUSE_INPUT) | ENABLE_WINDOW_INPUT;
+            rawInputMode(self.orig_in);
         _ = SetConsoleMode(self.in, next);
         self.mouse = on;
         self.mouse_state = .{};
@@ -163,19 +177,24 @@ pub const Terminal = struct {
         _ = self;
     }
 
-    /// One input byte if available within the tick window, else null. Reads console *records*: a resize
-    /// record refreshes the size (so the loop reflows) and yields null; a key-down becomes its byte (or,
-    /// for arrows, an `ESC [ X` sequence queued for the next reads); everything else (key-up, focus, …)
-    /// is consumed and ignored — so we never block on a non-character event.
-    pub fn readByte(self: *Terminal) ?u8 {
+    /// One input byte if available within the tick window, `.idle` otherwise, `.quit` when the wait or the read fails (the console
+    /// is gone). Reads console *records*: a resize record refreshes the size (so the loop reflows) and is idle; a key-down becomes its
+    /// bytes (a character as UTF-8, a named key as the `ESC [ X` sequence a terminal sends; all but the first queued for the next
+    /// reads); everything else (key-up, focus, ...) is consumed and ignored, so we never block on a non-character event.
+    pub fn readByte(self: *Terminal) ReadOutcome {
         if (self.pend_pos < self.pend_len) {
             defer self.pend_pos += 1;
-            return self.pending[self.pend_pos];
+            return .{ .byte = self.pending[self.pend_pos] };
         }
-        if (WaitForSingleObject(self.in, 100) != WAIT_OBJECT_0) return null;
+        switch (WaitForSingleObject(self.in, 100)) {
+            WAIT_OBJECT_0 => {},
+            WAIT_TIMEOUT => return .idle,
+            else => return .quit, // WAIT_FAILED / WAIT_ABANDONED: the handle is no longer a console input
+        }
         var rec: INPUT_RECORD = undefined;
         var n: DWORD = 0;
-        if (ReadConsoleInputW(self.in, &rec, 1, &n) == 0 or n == 0) return null;
+        if (ReadConsoleInputW(self.in, &rec, 1, &n) == 0) return .quit;
+        if (n == 0) return .idle;
         switch (rec.EventType) {
             WINDOW_BUFFER_SIZE_EVENT => {
                 const sz = rec.Event.size.dwSize; // the new size is carried IN the record (authoritative)
@@ -183,32 +202,22 @@ pub const Terminal = struct {
                     self.w = @intCast(sz.X);
                     self.h = @intCast(sz.Y);
                 }
-                return null;
+                return .idle;
             },
             KEY_EVENT => {
                 const ke = rec.Event.key;
-                if (ke.bKeyDown == 0) return null; // ignore key-up
-                if (prism.enix_term.winContextKeySeq(ke.wVirtualKeyCode, ke.dwControlKeyState)) |seq| {
-                    @memcpy(self.pending[0 .. seq.len - 1], seq[1..]); // the first byte (ESC) is returned now
-                    self.pend_len = @intCast(seq.len - 1);
-                    self.pend_pos = 0;
-                    return seq[0];
-                }
-                // Arrows, PgUp/PgDn, Home/End, Insert/Delete, F1..F12 (modified or not), and Alt+character:
-                // the VT bytes a POSIX terminal sends, so the shared `Decoder` yields the same events.
+                if (ke.bKeyDown == 0) return .idle; // ignore key-up
+                if (prism.enix_term.winContextKeySeq(ke.wVirtualKeyCode, ke.dwControlKeyState)) |seq| return self.queue(seq);
+                // Arrows, PgUp/PgDn, Home/End, Insert/Delete, F1..F12 (modified or not), Shift+Tab, Alt+character and
+                // plain characters: the VT bytes a POSIX terminal sends, so the shared `Decoder` yields the same events.
+                const scalar = prism.enix_term.winChar(&self.char_state, ke.uChar) orelse return .idle; // half a surrogate pair
                 var kseq: [prism.enix_term.win_key_seq_max]u8 = undefined;
-                const seq = prism.enix_term.winKeySeq(ke.wVirtualKeyCode, ke.dwControlKeyState, ke.uChar, &kseq);
-                if (seq.len != 0) { // the first byte (ESC) is returned now, the rest queued
-                    @memcpy(self.pending[0 .. seq.len - 1], seq[1..]);
-                    self.pend_len = @intCast(seq.len - 1);
-                    self.pend_pos = 0;
-                    return seq[0];
-                }
-                if (ke.uChar != 0 and ke.uChar < 0x80) return @intCast(ke.uChar); // ASCII (incl. \r \t Esc ^C)
-                return null;
+                const seq = prism.enix_term.winKeySeq(ke.wVirtualKeyCode, ke.dwControlKeyState, scalar, &kseq);
+                if (seq.len != 0) return self.queue(seq);
+                return .idle;
             },
             MOUSE_EVENT => {
-                if (!self.mouse) return null;
+                if (!self.mouse) return .idle;
                 const me = rec.Event.mouse;
                 var info: CONSOLE_SCREEN_BUFFER_INFO = undefined;
                 var ox: i32 = 0;
@@ -225,14 +234,20 @@ pub const Terminal = struct {
                     .flags = me.dwEventFlags,
                     .ctrl = me.dwControlKeyState,
                 }, &out);
-                if (rep.len == 0) return null;
-                @memcpy(self.pending[0..rep.len], rep);
-                self.pend_len = @intCast(rep.len);
-                self.pend_pos = 1;
-                return self.pending[0];
+                if (rep.len == 0) return .idle;
+                return self.queue(rep);
             },
-            else => return null, // focus / menu
+            else => return .idle, // focus / menu
         }
+    }
+
+    /// Return `bytes[0]` now and queue the rest for the next reads (`bytes` fits `pending`: `winKeySeq` and
+    /// `winMouseReport` outputs are bounded by `win_mouse_report_max`).
+    fn queue(self: *Terminal, bytes: []const u8) ReadOutcome {
+        @memcpy(self.pending[0 .. bytes.len - 1], bytes[1..]);
+        self.pend_len = @intCast(bytes.len - 1);
+        self.pend_pos = 0;
+        return .{ .byte = bytes[0] };
     }
 
     pub fn present(self: *Terminal, bytes: []const u8) void {

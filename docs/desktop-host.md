@@ -178,6 +178,10 @@ platform or setting here with no prism change beyond the build's target check.
       `CreateFailed` and the window works on. The shell does not run on a window it cannot present to: that, no Vulkan
       loader or driver, and an adapter with no surface format are `error.GraphicsUnavailable`, with one warning in the log naming
       what is needed. No crash and no hang (the window thread leaves through the handoff as for any failed session).
+    - *Errors.* `desktop_shell_wgz.run` returns `Error || error{ InvalidUtf8, OutOfMemory }`, never a wgz error: every wgz
+      failure is mapped at the boundary, on both platforms (no instance, adapter, device or surface is `GraphicsUnavailable`,
+      logged once; a window thread that could not start is `WindowFailed`; a loop or device error, `FrameFailed`). `run_app.RunError`
+      is the superset the C ABI switches over exhaustively (`cabi.runStatusOf`).
     - *Text.* `KeyEvent.char` and `text` come from the server's keymap and the locale's Compose file (wgz X5, 99bf246), so
       dead keys and Compose sequences commit once as `text` while a text control is focused; `ChildWindow.setTextInput`
       takes the caret rect and ignores it. There is no IME yet (wgz X6): `preedit` stays absent, so composition has no home on

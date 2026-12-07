@@ -10,13 +10,16 @@
 //! supplied by the consumer through an `Io` vtable (write bytes / read one byte). On Enix prismtui wires
 //! `Io.write`→`u.write(1,…)` and `Io.readByte`→a 1-byte `u.read(0,…)`; a host test wires them to
 //! in-memory buffers. The diff loop and the arrow-key escape decoder — the whole reusable core — live
-//! here; only the two function pointers cross the platform boundary, exactly the seam `enix.zig` left a
-//! marker for. (tracker 01KVKHSVP)
+//! here, with the one input pump (`pumpInput`: byte source -> `Decoder` -> `routeLoopKey` / `PointerRouter`) that
+//! the hosted `terminal.zig` loop and `run_app.zig`'s Enix loop both call, so the two cannot drift, and the Windows
+//! console's key and mouse records as the VT bytes the `Decoder` reads (`winKeySeq`, `winMouseReport`). Only the
+//! injected functions cross the platform boundary, exactly the seam `enix.zig` left a marker for. (tracker 01KVKHSVP)
 
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
 const pointer = @import("../input/pointer.zig");
 const key_mod = @import("../input/key.zig");
+const input = @import("../input/input.zig");
 
 const Control = core.Control;
 const Surface = core.Surface;
@@ -34,19 +37,58 @@ pub fn winContextKeySeq(vk: u16, ctrl_state: u32) ?[]const u8 {
     return null;
 }
 
-/// The most bytes `winKeySeq` writes: `ESC [ 2 4 ; 1 6 ~` is 8; an Alt chord is 2.
-pub const win_key_seq_max = 12;
+/// The longest `winKeySeq` format, each at its largest parameter: `ESC [ 2 4 ; 1 6 ~`, `ESC [ 1 ; 1 6 A`, the CSI-u forms
+/// `ESC [ 1 1 1 ; 1 6 u`, and `ESC` + one UTF-8 scalar (5).
+pub const win_key_seq_max = blk: {
+    var m: usize = 5;
+    for ([_][]const u8{
+        std.fmt.comptimePrint("\x1b[{d};{d}~", .{ 24, 16 }),
+        std.fmt.comptimePrint("\x1b[1;{d}{c}", .{ 16, 'A' }),
+        std.fmt.comptimePrint("\x1b[{d};{d}u", .{ 111, 16 }),
+        std.fmt.comptimePrint("\x1b[{d};{d}u", .{ 91, 16 }),
+    }) |f| m = @max(m, f.len);
+    break :blk m;
+};
+
+/// Surrogate pairing across console records: a `KEY_EVENT_RECORD`'s `uChar` is one UTF-16 unit, so a scalar
+/// above U+FFFF (an emoji, a supplementary CJK) arrives as two records.
+pub const WinCharState = struct { high: u16 = 0 };
+
+/// One `uChar` unit to the scalar it completes: itself for a BMP character, the pair's scalar on the low surrogate,
+/// 0 for no character (`uChar` 0 is a key with no text), null while a high surrogate waits for its low half and
+/// for an unpaired surrogate (dropped).
+pub fn winChar(st: *WinCharState, unit: u16) ?u21 {
+    if (unit == 0) return 0;
+    if (unit >= 0xD800 and unit <= 0xDBFF) {
+        st.high = unit;
+        return null;
+    }
+    const high = st.high;
+    st.high = 0;
+    if (unit >= 0xDC00 and unit <= 0xDFFF) {
+        if (high == 0) return null;
+        return 0x10000 + ((@as(u21, high) - 0xD800) << 10) + (unit - 0xDC00);
+    }
+    return unit;
+}
+
+/// `scalar` as UTF-8 in `out` (empty for a surrogate or a value past U+10FFFF).
+fn encodeUtf8(out: []u8, scalar: u21) []const u8 {
+    const n = std.unicode.utf8Encode(scalar, out) catch return out[0..0];
+    return out[0..n];
+}
 
 /// One console `KEY_EVENT_RECORD` key-down as the bytes a POSIX terminal sends for the same chord, so the
 /// Windows console feeds the same `Decoder` and an app sees the same `Keystroke` on both: arrows, Home/End,
 /// Insert/Delete, PgUp/PgDn and F1..F12 with any of Shift/Alt/Ctrl as the xterm `ESC [ 1 ; m X` /
 /// `ESC [ n ; m ~` forms; unmodified, `ESC [ <final>` for an arrow, Home, End and F1..F4 and `ESC [ n ~`
-/// for Insert, Delete, PgUp, PgDn and F5..F12; `ESC` + the character for a key typed with Alt held (`uchar` is the record's `uChar`, ASCII
-/// only). Empty for a key with no translation (the caller then reads `uChar` as before). AltGr (reported
+/// for Insert, Delete, PgUp, PgDn and F5..F12; Shift+Tab as `ESC [ Z`; `ESC` + the character for a key typed with Alt held. `uchar` is
+/// the scalar the record's `uChar` completes (`winChar`); a key that types text is that text, UTF-8 encoded (an `é`, a CJK
+/// character, an AltGr `€`). Empty for a key with no text and no sequence. AltGr (reported
 /// as Right-Alt + Left-Ctrl, or Left-Ctrl + Left-Alt) is neither Alt nor Ctrl: it types the character.
 /// Alt+[ and Alt+Shift+O go as CSI-u (`ESC [ 91 ; 3 u`, `ESC [ 111 ; 4 u`), not as the `ESC [` / `ESC O` openers. Shift+F10 and the Menu key stay
 /// `winContextKeySeq`'s, which the caller tries first. Pure, so the mapping is host-tested.
-pub fn winKeySeq(vk: u16, ctrl_state: u32, uchar: u16, out: *[win_key_seq_max]u8) []const u8 {
+pub fn winKeySeq(vk: u16, ctrl_state: u32, uchar: u21, out: *[win_key_seq_max]u8) []const u8 {
     const right_alt: u32 = 0x1;
     const left_alt: u32 = 0x2;
     const right_ctrl: u32 = 0x4;
@@ -84,25 +126,28 @@ pub fn winKeySeq(vk: u16, ctrl_state: u32, uchar: u16, out: *[win_key_seq_max]u8
         0x7A => .{ .tilde = 23 },
         0x7B => .{ .tilde = 24 }, // VK_F12
         else => {
+            // Shift+Tab is the terminal's back-tab (CBT, `ESC [ Z`): the console's uChar is the same Tab byte as an unshifted Tab.
+            if (vk == 0x09 and shift and !alt and !ctrl) return std.mem.print(out, "\x1b[Z", .{}) catch out[0..0];
+            // A C1 control (U+0080..U+009F) is no text.
+            const text = uchar >= 0x20 and uchar != 0x7f and !(uchar >= 0x80 and uchar < 0xA0);
             // Ctrl and Alt both held (either side) with a printable uChar is a layout character typed
             // (AltGr as Left-Ctrl + Left-Alt, or Right-Alt + Left-Ctrl): the character itself. A real
             // Ctrl+Alt chord reports a C0 code or 0.
             const ctrl_any = ctrl_state & (left_ctrl | right_ctrl) != 0;
             const alt_any = ctrl_state & (left_alt | right_alt) != 0;
-            if (ctrl_any and alt_any and uchar >= 0x20 and uchar < 0x80) {
-                out[0] = @intCast(uchar);
-                return out[0..1];
-            }
+            if (ctrl_any and alt_any and text) return encodeUtf8(out, uchar);
             // Alt+[ and Alt+Shift+O would be `ESC [` / `ESC O`, the CSI/SS3 openers. The console knows
             // the key, so send the CSI-u form (`CSI codepoint ; mods u`) the decoder reads as the chord.
             if (alt and !ctrl and uchar == '[') return std.mem.print(out, "\x1b[91;{d}u", .{param}) catch out[0..0];
             if (alt and !ctrl and uchar == 'O') return std.mem.print(out, "\x1b[111;{d}u", .{param}) catch out[0..0];
-            // Not a sequence key: Alt + a typed character is ESC + that byte.
-            if (alt and uchar != 0 and uchar < 0x80) {
+            // Not a sequence key: Alt + a typed character is ESC + that character. The decoder reads a
+            // non-ASCII one as the text, as a terminal that sends ESC for Alt delivers it.
+            if (alt and uchar != 0 and (uchar < 0x80 or text)) {
                 out[0] = 0x1b;
-                out[1] = @intCast(uchar);
-                return out[0..2];
+                return out[0 .. 1 + encodeUtf8(out[1..], uchar).len];
             }
+            // A plain typed key (ASCII, C0 such as Enter, Tab, Escape and Ctrl+letter, or any other text).
+            if (uchar != 0 and (uchar < 0x80 or text)) return encodeUtf8(out, uchar);
             return out[0..0];
         },
     };
@@ -200,6 +245,8 @@ pub const Decoder = struct {
     /// The open sequence was `ESC O` (SS3), not `ESC [`: a lone parameter there is the modifier
     /// (`ESC O 5 C`), where after `ESC [` it is the key number (`ESC [ 5 ~`).
     ss3: bool = false,
+    /// The open sequence has seen an intermediate byte (0x20..0x2f): swallowed at its final.
+    csi_inter: bool = false,
 
     pub const Result = union(enum) {
         /// A decoded key: text, or a chord (`prism.Key` and `prism.Mods`, the vocabulary a pixel host's
@@ -228,16 +275,7 @@ pub const Decoder = struct {
                 if (b < 0x80) return .{ .keystroke = key_mod.Keystroke.char(b) };
                 // A UTF-8 lead opens a pending scalar; a stray continuation or an invalid lead
                 // (C0, C1, F5..FF) is one U+FFFD.
-                const lead: struct { need: u8, bits: u8, min: u21 } = switch (b) {
-                    0xC2...0xDF => .{ .need = 1, .bits = b & 0x1f, .min = 0x80 },
-                    0xE0...0xEF => .{ .need = 2, .bits = b & 0x0f, .min = 0x800 },
-                    0xF0...0xF4 => .{ .need = 3, .bits = b & 0x07, .min = 0x10000 },
-                    else => return .{ .keystroke = key_mod.Keystroke.char(replacement) },
-                };
-                self.state = .utf8;
-                self.utf8_need = lead.need;
-                self.utf8_acc = lead.bits;
-                self.utf8_min = lead.min;
+                if (!self.openUtf8(b)) return .{ .keystroke = key_mod.Keystroke.char(replacement) };
                 return .pending;
             },
             .utf8 => {
@@ -261,6 +299,7 @@ pub const Decoder = struct {
                     self.state = .csi;
                     self.csi_param = 0;
                     self.csi_first = null;
+                    self.csi_inter = false;
                     self.ss3 = b == 'O';
                     self.mouse_ok = self.mouse and b == '[';
                     return .pending;
@@ -268,16 +307,32 @@ pub const Decoder = struct {
                 // ESC followed by an ASCII byte is that byte with Alt held (`altChord`). `ESC [` and `ESC O`
                 // stay the CSI/SS3 openers, so those two chords arrive as CSI-u instead (`csiFinal`'s 'u'). ESC followed by ESC is different: the second one OPENS the next sequence (an
                 // Escape press, then a mouse report or an arrow), so it is kept via `redo` and fed fresh,
-                // or the sequence's tail would arrive as printable keys. Any other byte (a UTF-8 lead) is
+                // or the sequence's tail would arrive as printable keys. ESC followed by a UTF-8 lead is the
+                // character typed with a meta-sending terminal: the scalar completes as text (a `Chord` names a
+                // `Key`, and a non-ASCII character has none), with no Escape and no U+FFFD. Any other byte is
                 // a lone Escape and the byte is discarded. A lone ESC with nothing after it is still
                 // Escape: it waits here until `flush` (input idle) resolves it, as before.
                 self.state = .ground;
+                if (self.openUtf8(b)) return .pending;
                 if (altChord(b)) |c| return .{ .keystroke = .{ .chord = c } };
                 if (b == 0x1b) self.redo = b;
                 return .{ .keystroke = key_mod.Keystroke.key(.escape) };
             },
             .mouse => return self.feedMouse(b),
             .csi => {
+                // A control byte (an ESC opening the next sequence) cuts the open one off, as in a mouse
+                // report: drop it, and hand the byte back to be fed fresh, not read as this one's final.
+                if (b < 0x20) {
+                    self.state = .ground;
+                    self.redo = b;
+                    return .pending;
+                }
+                // An intermediate (0x20..0x2f) makes it a form we do not model: it runs on to its final, swallowed.
+                if (b <= 0x2f) {
+                    self.mouse_ok = false;
+                    self.csi_inter = true;
+                    return .pending;
+                }
                 // Accumulate CSI parameter bytes (digits; ';'/'<'/etc. invalidate) until the final
                 // byte (0x40..0x7e).
                 if (b >= 0x30 and b <= 0x3f) {
@@ -304,8 +359,25 @@ pub const Decoder = struct {
         }
     }
 
+    /// Open a UTF-8 sequence on lead byte `b` (state `.utf8`); false, state untouched, when `b` is no lead
+    /// (a continuation, C0/C1 overlong leads, F5..FF).
+    fn openUtf8(self: *Decoder, b: u8) bool {
+        const lead: struct { need: u8, bits: u8, min: u21 } = switch (b) {
+            0xC2...0xDF => .{ .need = 1, .bits = b & 0x1f, .min = 0x80 },
+            0xE0...0xEF => .{ .need = 2, .bits = b & 0x0f, .min = 0x800 },
+            0xF0...0xF4 => .{ .need = 3, .bits = b & 0x07, .min = 0x10000 },
+            else => return false,
+        };
+        self.state = .utf8;
+        self.utf8_need = lead.need;
+        self.utf8_acc = lead.bits;
+        self.utf8_min = lead.min;
+        return true;
+    }
+
     /// The result of a finished CSI/SS3 sequence ending in `b`.
     fn csiFinal(self: *const Decoder, b: u8) Result {
+        if (self.csi_inter) return .pending;
         // The xterm modifier parameter: `1 ; m` after CSI, and either that or a lone `m` after SS3.
         const mods: key_mod.Mods = if (self.csi_first != null or self.ss3) modsOf(self.csi_param orelse 0) else .{};
         const modified = @as(u8, @bitCast(mods)) != 0;
@@ -591,13 +663,134 @@ pub fn winMouseReport(st: *WinMouseState, m: WinMouse, out: *[win_mouse_report_m
     return out[0..0];
 }
 
-/// The most bytes `winMouseReport` writes for one record: up to three press and three release reports.
-pub const win_mouse_report_max = 96;
+/// The most bytes `winMouseReport` writes for one record. A record changes at most the three buttons, each
+/// reporting once (a press or a release, never both), so at most three reports, each at its longest
+/// (`ESC [ < 95 ; 65536 ; 65536 M`).
+pub const win_mouse_report_max = 3 * std.fmt.comptimePrint("\x1b[<{d};{d};{d}M", .{ 95, 65536, 65536 }).len;
+
+comptime {
+    // `term_windows.zig`'s one pending queue holds both: a key sequence minus the byte returned at once, or a mouse report.
+    std.debug.assert(win_mouse_report_max >= win_key_seq_max - 1);
+}
 
 fn appendWinReport(out: *[win_mouse_report_max]u8, len: *usize, code: u32, col: i32, row: i32, final: u8) []const u8 {
     const w = std.mem.print(out[len.*..], "\x1b[<{d};{d};{d}{c}", .{ code, col, row, final }) catch return out[0..len.*];
     len.* += w.len;
     return out[0..len.*];
+}
+
+/// The input half of a terminal loop's state: ONE decoder for the whole run, so a report split across two reads
+/// continues instead of its tail being typed as text, and the byte that broke a sequence.
+pub const InputState = struct {
+    dec: Decoder = .{},
+    redo: ?u8 = null,
+    /// The pairing table the modified-key edges route through (`KeyEdges.tap`; empty between keys).
+    edges: input.KeyEdges = .{},
+};
+
+/// What `pumpInput` needs from the loop.
+pub const InputHost = struct {
+    /// Raw bytes that quit the loop at the top level (never inside a sequence).
+    quit_keys: []const u8 = &.{},
+    overlay: ?*render.OverlayLayer = null,
+    hook: ?render.HostKeyHook = null,
+    edge_hook: ?input.HostEdgeHook = null,
+    ring: *input.FocusRing,
+    router: *input.PointerRouter,
+    root: *Control,
+    caps: core.CapSet = .{},
+    raw_arrows: bool = false,
+};
+
+/// How many consecutive idle reads `pumpInput` waits out inside a UTF-8 sequence before flushing it to U+FFFD
+/// (a lone Escape still flushes on the first idle read). One policy for every terminal host.
+pub const utf8_idle_flush: u32 = 8;
+
+pub const PumpResult = enum {
+    /// Input was taken (or a sequence is still open): run the next loop iteration.
+    more,
+    /// The first read of the iteration was idle: nothing arrived.
+    idle,
+    /// The loop must end: a quit key, an Escape nobody claimed, or the source's EOF/error.
+    quit,
+};
+
+/// Take input for one loop iteration: one top-level byte, then whatever its sequence needs (a key, a pointer
+/// report, an arrow). Every decoded key goes through `routeLoopKey`, every pointer report to the
+/// `PointerRouter`. The ONE input pump of every terminal host (the hosted loop and the Enix loop both call it, so
+/// they cannot drift). `src` is any pointer to a value with `readByte() ReadOutcome`: the real terminal, an
+/// `Io`, or a script.
+///
+/// A sequence the poll window cuts off (a CSI or report still open) stays open in `st.dec` and the next byte
+/// continues it; an idle first read while one is open abandons it, so a stray prefix cannot swallow a later
+/// key. A cut-off lone Escape resolves at once (Escape), a cut-off UTF-8 scalar after `utf8_idle_flush` idle
+/// reads (U+FFFD). `.quit` from the source ends the loop whatever the decoder holds.
+pub fn pumpInput(src: anytype, st: *InputState, h: InputHost) PumpResult {
+    const dec = &st.dec;
+    const first: ReadOutcome = if (st.redo) |r| .{ .byte = r } else src.readByte();
+    const k = switch (first) {
+        .quit => return .quit,
+        .idle => {
+            // An idle poll: a sequence left open by an earlier read is not coming back.
+            if (dec.inSequence()) dec.* = .{ .mouse = dec.mouse };
+            return .idle;
+        },
+        .byte => |b| b,
+    };
+    st.redo = null;
+    // Quit keys are raw bytes at the top level only, never inside a sequence.
+    if (dec.state == .ground and std.mem.findScalar(u8, h.quit_keys, k) != null) return .quit;
+    var utf8_idles: u32 = 0;
+    var res = dec.feed(k);
+    while (true) {
+        switch (res) {
+            .keystroke => |ks| {
+                st.redo = dec.takeRedo();
+                return routeKey(st, h, ks);
+            },
+            .pointer => |p| {
+                _ = h.router.input(.{ .root = h.root, .overlay = h.overlay, .ring = h.ring, .caps = h.caps }, p);
+                st.redo = dec.takeRedo();
+                return .more;
+            },
+            .pending => {
+                if (!dec.inSequence() and dec.state == .ground) { // an unmodeled final, or a cut-off report
+                    st.redo = dec.takeRedo();
+                    return .more;
+                }
+                switch (src.readByte()) {
+                    .quit => return .quit,
+                    .idle => {
+                        // A UTF-8 lead guarantees continuations, so an idle read inside one is only a slow link:
+                        // keep waiting, but a truncated sequence followed by silence must not hold the loop forever.
+                        if (dec.state == .utf8) {
+                            utf8_idles += 1;
+                            if (utf8_idles < utf8_idle_flush) continue;
+                        }
+                        // The poll window passed mid-sequence: a lone ESC, or a truncated UTF-8 scalar, resolves;
+                        // a CSI or report stays open for the next read.
+                        if (dec.flush()) |ks| return routeKey(st, h, ks);
+                        return .more;
+                    },
+                    .byte => |b| {
+                        utf8_idles = 0;
+                        res = dec.feed(b);
+                    },
+                }
+            },
+        }
+    }
+}
+
+/// One decoded key: a chord with a modifier is offered as a `KeyEdge` first (the app's `on_key_edge`, then the focused
+/// control's), then every key goes through the one shared rule (overlay key owner, app hook, ring). An Escape nobody
+/// claims quits.
+fn routeKey(st: *InputState, h: InputHost, ks: key_mod.Keystroke) PumpResult {
+    if (ks == .chord and !ks.chord.mods.isNone() and st.edges.tap(h.overlay, h.edge_hook, h.ring, ks.chord.key, ks.chord.mods)) return .more;
+    return switch (render.routeLoopKey(h.overlay, h.hook, h.ring, ks, h.raw_arrows)) {
+        .handled => .more,
+        .quit => .quit,
+    };
 }
 
 /// U+FFFD, what a malformed UTF-8 sequence decodes to.
@@ -658,6 +851,7 @@ pub fn presentDiff(io: Io, front: *Surface, back: *Surface, force_full: *bool) v
 const std = @import("std");
 const testing = std.testing;
 const Ks = key_mod.Keystroke;
+const ctl = @import("../controls/controls.zig");
 
 test "Decoder: printable bytes pass through; arrows decode from ESC [ <final>" {
     var d = Decoder{};
@@ -922,12 +1116,45 @@ test "Decoder: ESC ESC yields Escape and keeps the second ESC to open the next s
     try testing.expectEqual(@as(?u8, null), d.takeRedo());
     const r = feedAll(&d, "[<32;5;1M");
     try testing.expect(r == .pointer);
-    // An Alt-combo consumes its second byte (no redo); a byte with no chord (a UTF-8 lead) is an Escape
-    // that drops it.
+    // An Alt-combo consumes its second byte (no redo); a byte that is neither an Alt key nor a UTF-8 lead is an
+    // Escape that drops it.
     try testing.expectEqual(key_mod.Key.x, feedAll(&d, "\x1bx").keystroke.chord.key);
     try testing.expectEqual(@as(?u8, null), d.takeRedo());
-    try testing.expectEqual(Ks.key(.escape), feedAll(&d, "\x1b\xc3").keystroke);
+    try testing.expectEqual(Ks.key(.escape), feedAll(&d, "\x1b\x80").keystroke);
     try testing.expectEqual(@as(?u8, null), d.takeRedo());
+}
+
+test "Decoder: ESC + a UTF-8 scalar is that text: no Escape, no U+FFFD (a meta-sending terminal's non-ASCII key)" {
+    var d = Decoder{};
+    try testing.expectEqual(Ks.char(0xF6), feedAll(&d, "\x1b\xc3\xb6").keystroke); // ESC ö
+    try testing.expectEqual(@as(?u8, null), d.takeRedo());
+    try testing.expectEqual(Ks.char(0x20AC), feedAll(&d, "\x1b\xe2\x82\xac").keystroke); // ESC €
+    try testing.expectEqual(Ks.char(0x1F600), feedAll(&d, "\x1b\xf0\x9f\x98\x80").keystroke); // ESC 4-byte
+    // A sequence cut off after ESC + lead resolves to U+FFFD on flush; the decoder is whole again.
+    _ = d.feed(0x1b);
+    _ = d.feed(0xc3);
+    try testing.expectEqual(Ks.char(replacement), d.flush().?);
+    try testing.expectEqual(Ks.char('a'), d.feed('a').keystroke);
+    // The ESC then ESC redo and the Alt-key arms are unchanged.
+    try testing.expectEqual(key_mod.Key.x, feedAll(&d, "\x1bx").keystroke.chord.key);
+}
+
+test "Decoder: a control byte or an intermediate inside a CSI is not its final byte (01M970B91)" {
+    var d = Decoder{ .mouse = true };
+    // ESC cuts an open CSI off and opens the next sequence: the up arrow arrives whole, nothing is typed.
+    try testing.expect(feedAll(&d, "\x1b[1;\x1b") == .pending);
+    try testing.expectEqual(@as(?u8, 0x1b), d.takeRedo());
+    try testing.expect(!d.inSequence());
+    try testing.expectEqual(Ks.key(.arrow_up), feedAll(&d, "\x1b[A").keystroke); // the redone ESC, then the next sequence
+    // A CR inside is handed back too (and is Enter).
+    try testing.expect(feedAll(&d, "\x1b[2\r") == .pending);
+    try testing.expectEqual(@as(?u8, '\r'), d.takeRedo());
+    try testing.expect(!d.inSequence());
+    // An intermediate makes the sequence one we do not model: swallowed to its final, never read as that key.
+    try testing.expect(feedAll(&d, "\x1b[1 A") == .pending); // DECSCUSR-shaped, final 'A'
+    try testing.expectEqual(Ks.char('x'), d.feed('x').keystroke);
+    try testing.expect(feedAll(&d, "\x1b[0 q") == .pending);
+    try testing.expectEqual(Ks.key(.arrow_down), feedAll(&d, "\x1b[B").keystroke);
 }
 
 test "winMouseReport: press, drag, release, wheel and modifiers become the SGR reports the decoder reads; buttonless motion is none" {
@@ -1107,13 +1334,14 @@ test "winKeySeq: console key records become the VT bytes the decoder reads as th
     try testing.expectEqualStrings("\x1b[15;7~", winKeySeq(0x74, LCTRL | LALT, 0, &buf));
     try testing.expectEqualStrings("\x1b[1;5H", winKeySeq(0x24, LCTRL, 0, &buf));
     try testing.expectEqualStrings("\x1b[1;5P", winKeySeq(0x70, LCTRL, 0, &buf));
-    // Unmodified: every sequence key as its plain sequence; a plain letter is none (the caller reads uChar).
+    // Unmodified: every sequence key as its plain sequence; a plain letter is itself.
     try testing.expectEqualStrings("\x1b[A", winKeySeq(0x26, 0, 0, &buf));
     try testing.expectEqualStrings("\x1b[5~", winKeySeq(0x21, 0, 0, &buf));
     try testing.expectEqualStrings("\x1b[6~", winKeySeq(0x22, 0, 0, &buf));
     try testing.expectEqualStrings("\x1b[H", winKeySeq(0x24, 0, 0, &buf));
     try testing.expectEqualStrings("\x1b[3~", winKeySeq(0x2E, 0, 0, &buf));
-    try testing.expectEqual(@as(usize, 0), winKeySeq(0x41, 0, 'a', &buf).len); // a plain letter: the caller reads uChar
+    try testing.expectEqualStrings("a", winKeySeq(0x41, 0, 'a', &buf));
+    try testing.expectEqual(@as(usize, 0), winKeySeq(0x10, SHIFT, 0, &buf).len); // a bare modifier key: nothing
     // Alt + a character is ESC + the byte; AltGr (Right-Alt + Left-Ctrl) is not Alt.
     try testing.expectEqualStrings("\x1bx", winKeySeq(0x58, LALT, 'x', &buf));
     try testing.expectEqualStrings("\x1b\x03", winKeySeq(0x43, LALT | LCTRL, 3, &buf));
@@ -1160,6 +1388,58 @@ test "winKeySeq: console key records become the VT bytes the decoder reads as th
             try testing.expectEqual(M{ .shift = bits & 1 != 0, .alt = bits & 2 != 0, .ctrl = bits & 4 != 0 }, c.mods);
         }
     }
+}
+
+test "winKeySeq: Shift+Tab is the back-tab sequence; text is UTF-8, surrogate pairs join across records (01M970B91)" {
+    var buf: [win_key_seq_max]u8 = undefined;
+    const SHIFT: u32 = 0x10;
+    const LALT: u32 = 0x2;
+    const RALT: u32 = 0x1;
+    const LCTRL: u32 = 0x8;
+    // Shift+Tab decodes to {tab, shift}; plain Tab is the Tab byte; Ctrl/Alt+Tab are not the back-tab.
+    var d = Decoder{};
+    try testing.expectEqualStrings("\x1b[Z", winKeySeq(0x09, SHIFT, '\t', &buf));
+    try testing.expectEqual(Ks.with(.tab, .{ .shift = true }), feedAll(&d, winKeySeq(0x09, SHIFT, '\t', &buf)).keystroke);
+    try testing.expectEqualStrings("\t", winKeySeq(0x09, 0, '\t', &buf));
+    try testing.expect(winKeySeq(0x09, SHIFT | LALT, '\t', &buf).len != 3);
+    // Non-ASCII text: é, CJK, an AltGr euro (Right-Alt + Left-Ctrl), an Alt-typed é.
+    try testing.expectEqualStrings("\xc3\xa9", winKeySeq(0x45, 0, 0xE9, &buf));
+    try testing.expectEqualStrings("\xe4\xb8\xad", winKeySeq(0xE7, 0, 0x4E2D, &buf)); // an IME's VK_PACKET
+    try testing.expectEqualStrings("\xe2\x82\xac", winKeySeq(0x45, RALT | LCTRL, 0x20AC, &buf));
+    try testing.expectEqual(Ks.char(0xE9), feedAll(&d, winKeySeq(0x45, 0, 0xE9, &buf)).keystroke);
+    try testing.expectEqual(Ks.char(0x20AC), feedAll(&d, winKeySeq(0x45, RALT | LCTRL, 0x20AC, &buf)).keystroke);
+    try testing.expectEqualStrings("\x1b\xc3\xa9", winKeySeq(0x45, LALT, 0xE9, &buf));
+    try testing.expectEqual(@as(usize, 0), winKeySeq(0x45, 0, 0x85, &buf).len); // a C1 code is no text
+    // A surrogate pair is two records: the high half holds, the low half completes the scalar (U+1F600).
+    var cs = WinCharState{};
+    try testing.expectEqual(@as(?u21, null), winChar(&cs, 0xD83D));
+    const smile = winChar(&cs, 0xDE00).?;
+    try testing.expectEqual(@as(u21, 0x1F600), smile);
+    try testing.expectEqualStrings("\xf0\x9f\x98\x80", winKeySeq(0xE7, 0, smile, &buf));
+    try testing.expectEqual(Ks.char(0x1F600), feedAll(&d, winKeySeq(0xE7, 0, smile, &buf)).keystroke);
+    // An unpaired low surrogate, a high surrogate broken by text, and a no-text record never produce a scalar.
+    try testing.expectEqual(@as(?u21, null), winChar(&cs, 0xDE00));
+    try testing.expectEqual(@as(?u21, null), winChar(&cs, 0xD83D));
+    try testing.expectEqual(@as(?u21, 'a'), winChar(&cs, 'a'));
+    try testing.expectEqual(@as(?u21, null), winChar(&cs, 0xDE00)); // the held half was dropped by 'a'
+    try testing.expectEqual(@as(?u21, 0), winChar(&cs, 0));
+    try testing.expectEqual(@as(usize, 0), winKeySeq(0xE7, 0, 0xD800, &buf).len); // a surrogate never encodes
+}
+
+test "win_key_seq_max holds every format winKeySeq writes at its largest parameter" {
+    var buf: [win_key_seq_max]u8 = undefined;
+    const ALL: u32 = 0x10 | 0x2 | 0x8; // Shift + Alt + Ctrl
+    try testing.expectEqualStrings("\x1b[24;6~", winKeySeq(0x7B, 0x10 | 0x8, 0, &buf));
+    try testing.expectEqualStrings("\x1b[1;7A", winKeySeq(0x26, 0x2 | 0x8, 0, &buf));
+    try testing.expectEqualStrings("\x1b[111;4u", winKeySeq(0x4F, 0x2 | 0x10, 'O', &buf));
+    try testing.expectEqualStrings("\x1b\xf0\x9f\x98\x80", winKeySeq(0xE7, 0x2, 0x1F600, &buf));
+    _ = ALL;
+    try testing.expect(win_key_seq_max >= "\x1b[24;16~".len and win_key_seq_max >= 5);
+    // A mouse record of three changed buttons fits `win_mouse_report_max`.
+    var st = WinMouseState{ .held = 0b111 };
+    var mb: [win_mouse_report_max]u8 = undefined;
+    const rep = winMouseReport(&st, .{ .x = 65535, .y = 65535, .buttons = 0, .flags = 0, .ctrl = 0x1c }, &mb);
+    try testing.expectEqual(@as(usize, 3), std.mem.count(u8, rep, "\x1b[<"));
 }
 
 test "Decoder: unmodified named keys" {
@@ -1216,4 +1496,306 @@ test "winKeySeq + Decoder round trip: unmodified sequence keys" {
         var d = Decoder{};
         try testing.expectEqual(Ks.key(c.key), feedAll(&d, winKeySeq(c.vk, 0, 0, &buf)).keystroke);
     }
+}
+
+// ── pumpInput over a scripted terminal ──────────────────────────────────────────────────────────────
+
+/// A terminal whose reads are `plan` in order (a null entry is an idle poll), then idle forever.
+const ScriptTerm = struct {
+    plan: []const ?u8,
+    idx: usize = 0,
+    pub fn readByte(self: *ScriptTerm) ReadOutcome {
+        if (self.idx >= self.plan.len) return .idle;
+        self.idx += 1;
+        return if (self.plan[self.idx - 1]) |b| .{ .byte = b } else .idle;
+    }
+};
+
+var keys_claimed: u32 = 0;
+fn claimKey(_: *Control, _: Ks) bool {
+    keys_claimed += 1;
+    return true;
+}
+var clicks_seen: u32 = 0;
+fn countClick(_: *Control, _: ?*anyopaque) void {
+    clicks_seen += 1;
+}
+
+const PumpFixture = struct {
+    btn: ctl.Button,
+    kids: [1]*Control = undefined,
+    panel: ctl.StackPanel = undefined,
+    ring: input.FocusRing = undefined,
+    router: input.PointerRouter = .{ .buttonless_motion = false },
+    st: InputState = .{ .dec = .{ .mouse = true } },
+
+    fn init(self: *PumpFixture) void {
+        self.btn = ctl.Button.init("Go", &.{.{ .verb = .invoke, .handler = countClick }});
+        self.btn.control.on_keystroke = claimKey;
+        self.kids = .{&self.btn.control};
+        self.panel = ctl.StackPanel.init(&self.kids);
+        _ = self.panel.control.measure(.{ .w = 12, .h = 2 }, layout.cell);
+        self.panel.control.arrange(.{ .x = 0, .y = 0, .w = 12, .h = 2 });
+        self.ring = input.FocusRing.init(&self.kids);
+        self.router = .{ .buttonless_motion = false };
+        self.st = .{ .dec = .{ .mouse = true } };
+        keys_claimed = 0;
+        clicks_seen = 0;
+    }
+    fn host(self: *PumpFixture) InputHost {
+        return .{ .quit_keys = &.{ 'q', 3 }, .overlay = null, .hook = null, .ring = &self.ring, .router = &self.router, .root = &self.panel.control, .caps = .{} };
+    }
+    /// Run the script to its end (every byte, then one idle poll).
+    fn run(self: *PumpFixture, plan: []const ?u8) void {
+        var t = ScriptTerm{ .plan = plan };
+        while (t.idx < plan.len) _ = pumpInput(&t, &self.st, self.host());
+    }
+};
+
+fn bytesPlan(comptime s: []const u8) [s.len]?u8 {
+    var out: [s.len]?u8 = undefined;
+    for (s, 0..) |c, i| out[i] = c;
+    return out;
+}
+
+test "pumpInput: an Escape directly before a report routes the Escape and decodes the report, typing nothing" {
+    var f: PumpFixture = undefined;
+    f.init();
+    const plan = bytesPlan("\x1b\x1b[<0;2;1M\x1b[<0;2;1m");
+    f.run(&plan);
+    try testing.expectEqual(@as(u32, 1), keys_claimed); // the Escape alone, claimed by the focused control
+    try testing.expectEqual(@as(u32, 1), clicks_seen); // and the click after it still happened
+    try testing.expect(!f.btn.control.sem_state.hovered); // a terminal sends no leave: the router did
+}
+
+test "pumpInput: a report split across two reads continues, and is not typed as text" {
+    var f: PumpFixture = undefined;
+    f.init();
+    const plan = [_]?u8{ 0x1b, '[', '<', '0', ';', '2', ';', null, '1', 'M' } ++ bytesPlan("\x1b[<0;2;1m");
+    f.run(&plan);
+    try testing.expectEqual(@as(u32, 0), keys_claimed);
+    try testing.expectEqual(@as(u32, 1), clicks_seen);
+}
+
+test "pumpInput: a sequence left open is abandoned by a whole idle poll, so a later key is not swallowed" {
+    var f: PumpFixture = undefined;
+    f.init();
+    const plan = [_]?u8{ 0x1b, '[', '<', '0', null, null, 'a' };
+    f.run(&plan);
+    try testing.expectEqual(@as(u32, 1), keys_claimed); // the 'a'
+}
+
+test "pumpInput: a lone Escape quits unclaimed, quit keys quit at the top level only, an Alt-combo is no Escape" {
+    var f: PumpFixture = undefined;
+    f.init();
+    f.btn.control.on_keystroke = null;
+    var t = ScriptTerm{ .plan = &.{ 0x1b, null } };
+    try testing.expectEqual(.quit, pumpInput(&t, &f.st, f.host()));
+    f.init();
+    var t2 = ScriptTerm{ .plan = &.{'q'} };
+    try testing.expectEqual(.quit, pumpInput(&t2, &f.st, f.host()));
+    // A 'q' that ends a CSI is its final byte, not a quit key.
+    var t3 = ScriptTerm{ .plan = &.{ 0x1b, '[', '1', 'q' } };
+    try testing.expectEqual(.more, pumpInput(&t3, &f.st, f.host()));
+    // Alt-x: a chord no edge hook takes is routed as the same chord (to the focused control), and is no Escape.
+    var t4 = ScriptTerm{ .plan = &.{ 0x1b, 'x' } };
+    try testing.expectEqual(.more, pumpInput(&t4, &f.st, f.host()));
+    try testing.expectEqual(@as(u32, 1), keys_claimed);
+}
+
+var edge_log: [8]key_mod.KeyEdge = undefined;
+var edge_n: usize = 0;
+var edge_take: bool = true;
+fn takeEdge(_: ?*anyopaque, e: key_mod.KeyEdge) bool {
+    if (edge_n < edge_log.len) edge_log[edge_n] = e;
+    edge_n += 1;
+    return edge_take;
+}
+
+test "pumpInput: a modified key reaches the edge hook as a down and a synthetic up; an app tells Ctrl+Right from Right (01M93SW0Q)" {
+    var f: PumpFixture = undefined;
+    f.init();
+    f.btn.control.on_keystroke = null;
+    edge_n = 0;
+    edge_take = true;
+    var h = f.host();
+    h.edge_hook = .{ .f = takeEdge };
+    // Ctrl+Right (CSI), Alt+x (ESC x), Ctrl+Right (SS3), then a plain Right.
+    const plan = bytesPlan("\x1b[1;5C\x1bx\x1bO5C\x1b[C");
+    var t = ScriptTerm{ .plan = &plan };
+    while (t.idx < plan.len) _ = pumpInput(&t, &f.st, h);
+    try testing.expectEqual(@as(usize, 6), edge_n); // three chords, a down and an up each; the plain Right is no edge
+    try testing.expectEqual(key_mod.Key.arrow_right, edge_log[0].key);
+    try testing.expectEqual(key_mod.KeyAction.down, edge_log[0].action);
+    try testing.expect(edge_log[0].mods.ctrl and !edge_log[0].mods.shift and !edge_log[0].mods.alt);
+    try testing.expect(edge_log[1].action == .up and edge_log[1].synthetic);
+    try testing.expectEqual(key_mod.Key.x, edge_log[2].key);
+    try testing.expect(edge_log[2].mods.alt and !edge_log[2].mods.ctrl);
+    try testing.expect(edge_log[4].mods.ctrl and edge_log[4].key == .arrow_right);
+    try testing.expectEqual(@as(usize, 0), f.st.edges.heldCount()); // nothing stays recorded
+}
+
+test "pumpInput: a chord no hook takes is routed as itself: Ctrl+Down moves focus like Down, Alt+x a Button declines (01M93SW0Q)" {
+    var a = ctl.Button.init("A", &.{});
+    var b = ctl.Button.init("B", &.{});
+    const kids = [_]*Control{ &a.control, &b.control };
+    var panel = ctl.StackPanel.init(&kids);
+    var ring = input.FocusRing.init(&kids);
+    var router: input.PointerRouter = .{ .buttonless_motion = false };
+    var st: InputState = .{ .dec = .{} };
+    edge_n = 0;
+    edge_take = false;
+    const h: InputHost = .{ .quit_keys = &.{}, .overlay = null, .hook = null, .edge_hook = .{ .f = takeEdge }, .ring = &ring, .router = &router, .root = &panel.control, .caps = .{} };
+    const plan = bytesPlan("\x1b[1;5B\x1bx");
+    var t = ScriptTerm{ .plan = &plan };
+    _ = pumpInput(&t, &st, h); // Ctrl+Down, declined: moves focus exactly as Down does
+    try testing.expectEqual(@as(usize, 1), ring.idx);
+    _ = pumpInput(&t, &st, h); // Alt+x, declined by the Button: nothing moves
+    try testing.expectEqual(@as(usize, 1), ring.idx);
+    try testing.expectEqual(@as(usize, 2), edge_n); // each offered once (a declined down has no up)
+}
+
+test "pumpInput: raw_arrows keeps a declined arrow from moving focus; without it the arrow moves the ring (01M8Y1HC6)" {
+    var a = ctl.Button.init("A", &.{});
+    var b = ctl.Button.init("B", &.{});
+    const kids = [_]*Control{ &a.control, &b.control };
+    var panel = ctl.StackPanel.init(&kids);
+    var ring = input.FocusRing.init(&kids);
+    var router: input.PointerRouter = .{ .buttonless_motion = false };
+    var st: InputState = .{ .dec = .{} };
+    var h: InputHost = .{ .quit_keys = &.{}, .overlay = null, .hook = null, .ring = &ring, .router = &router, .root = &panel.control, .caps = .{} };
+    const plan = bytesPlan("\x1b[B\x1b[B");
+    var t = ScriptTerm{ .plan = &plan };
+    h.raw_arrows = true;
+    _ = pumpInput(&t, &st, h); // Down, declined by the Button, never moves focus
+    try testing.expectEqual(@as(usize, 0), ring.idx);
+    h.raw_arrows = false;
+    _ = pumpInput(&t, &st, h);
+    try testing.expectEqual(@as(usize, 1), ring.idx);
+}
+
+test "pumpInput: ESC [ B on a focused List selects the next row and leaves focus on the List (01M8Y1HC4)" {
+    const rows = [_][]const u8{ "a", "b", "c" };
+    var fba_buf: [4096]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&fba_buf);
+    var b1 = ctl.Button.init("1", &.{});
+    var list = try ctl.List.init(fba.allocator(), &rows);
+    var b2 = ctl.Button.init("2", &.{});
+    const kids = [_]*Control{ &b1.control, &list.control, &b2.control };
+    var panel = ctl.StackPanel.init(&kids);
+    var ring = input.FocusRing.init(&kids);
+    var router: input.PointerRouter = .{ .buttonless_motion = false };
+    var st: InputState = .{ .dec = .{} };
+    const h: InputHost = .{ .quit_keys = &.{}, .overlay = null, .hook = null, .ring = &ring, .router = &router, .root = &panel.control, .caps = .{} };
+    const down = bytesPlan("\x1b[B");
+    // Paired positive: the same bytes on a Button move the ring, so "focus stayed" is over a ring that can move.
+    _ = ring.focus(&b1.control);
+    var t0 = ScriptTerm{ .plan = &down };
+    _ = pumpInput(&t0, &st, h);
+    try testing.expect(ring.focused().? == &list.control);
+    // On the List they select the next row and focus stays.
+    list.setSelected(0, false);
+    var t = ScriptTerm{ .plan = &down };
+    _ = pumpInput(&t, &st, h);
+    try testing.expectEqual(@as(?usize, 1), list.selectedIndex());
+    try testing.expect(ring.focused().? == &list.control);
+}
+
+test "pumpInput: Shift-Tab (ESC [ Z) moves focus back through the ring (01M8SVY7H)" {
+    var a = ctl.Button.init("A", &.{});
+    var b = ctl.Button.init("B", &.{});
+    var c = ctl.Button.init("C", &.{});
+    const kids = [_]*Control{ &a.control, &b.control, &c.control };
+    var panel = ctl.StackPanel.init(&kids);
+    var ring = input.FocusRing.init(&kids);
+    var router: input.PointerRouter = .{ .buttonless_motion = false };
+    var st: InputState = .{ .dec = .{} };
+    const h: InputHost = .{ .quit_keys = &.{}, .overlay = null, .hook = null, .ring = &ring, .router = &router, .root = &panel.control, .caps = .{} };
+    const plan = bytesPlan("\t\x1b[Z\x1b[Z");
+    var t = ScriptTerm{ .plan = &plan };
+    _ = pumpInput(&t, &st, h); // Tab
+    try testing.expectEqual(@as(usize, 1), ring.idx);
+    _ = pumpInput(&t, &st, h); // Shift-Tab
+    try testing.expectEqual(@as(usize, 0), ring.idx);
+    _ = pumpInput(&t, &st, h); // Shift-Tab wraps
+    try testing.expectEqual(@as(usize, 2), ring.idx);
+}
+
+var got_ks: [8]Ks = undefined;
+var got_n: usize = 0;
+fn recordKs(_: *Control, ks: Ks) bool {
+    if (got_n < got_ks.len) got_ks[got_n] = ks;
+    got_n += 1;
+    return true;
+}
+fn recordHook(_: ?*anyopaque, ks: Ks) bool {
+    return recordKs(undefined, ks);
+}
+
+test "pumpInput: pasted PUA text reaches a text control as text" {
+    var a = ctl.Button.init("A", &.{});
+    var b = ctl.Button.init("B", &.{});
+    a.control.on_keystroke = recordKs;
+    const kids = [_]*Control{ &a.control, &b.control };
+    var panel = ctl.StackPanel.init(&kids);
+    var ring = input.FocusRing.init(&kids);
+    var router: input.PointerRouter = .{ .buttonless_motion = false };
+    var st: InputState = .{ .dec = .{} };
+    const h: InputHost = .{ .quit_keys = &.{}, .overlay = null, .hook = null, .ring = &ring, .router = &router, .root = &panel.control, .caps = .{} };
+    const plan = [_]?u8{ 0xEF, 0x80, 0x83 }; // U+F003
+    got_n = 0;
+    var t = ScriptTerm{ .plan = &plan };
+    _ = pumpInput(&t, &st, h);
+    try testing.expectEqual(@as(usize, 1), got_n);
+    try testing.expectEqual(Ks.char(0xF003), got_ks[0]);
+    try testing.expectEqual(@as(usize, 0), ring.idx);
+    // Two Buttons: the text is declined and focus does not move (U+F003 used to be Down).
+    var c = ctl.Button.init("C", &.{});
+    var d = ctl.Button.init("D", &.{});
+    const kids2 = [_]*Control{ &c.control, &d.control };
+    var ring2 = input.FocusRing.init(&kids2);
+    const h2: InputHost = .{ .quit_keys = &.{}, .overlay = null, .hook = null, .ring = &ring2, .router = &router, .root = &panel.control, .caps = .{} };
+    var t2 = ScriptTerm{ .plan = &plan };
+    _ = pumpInput(&t2, &st, h2);
+    try testing.expectEqual(@as(usize, 0), ring2.idx);
+}
+
+test "pumpInput: Shift+Right reaches on_keystroke with Shift" {
+    var f: PumpFixture = undefined;
+    f.init();
+    got_n = 0;
+    var h = f.host();
+    h.hook = .{ .f = recordHook };
+    const plan = bytesPlan("\x1b[1;2C");
+    var t = ScriptTerm{ .plan = &plan };
+    _ = pumpInput(&t, &f.st, h);
+    try testing.expectEqual(@as(usize, 1), got_n);
+    try testing.expectEqual(Ks.with(.arrow_right, .{ .shift = true }), got_ks[0]);
+}
+
+test "pumpInput: a modified chord is an edge first" {
+    var f: PumpFixture = undefined;
+    f.init();
+    got_n = 0;
+    edge_n = 0;
+    edge_take = true;
+    var h = f.host();
+    h.hook = .{ .f = recordHook };
+    h.edge_hook = .{ .f = takeEdge };
+    const plan = [_]?u8{0x03}; // Ctrl+C
+    var t = ScriptTerm{ .plan = &plan };
+    var h_noquit = h;
+    h_noquit.quit_keys = &.{};
+    _ = pumpInput(&t, &f.st, h_noquit);
+    try testing.expectEqual(@as(usize, 2), edge_n);
+    try testing.expectEqual(key_mod.Key.c, edge_log[0].key);
+    try testing.expect(edge_log[0].mods.ctrl and edge_log[0].action == .down);
+    try testing.expect(edge_log[1].action == .up);
+    try testing.expectEqual(@as(usize, 0), got_n);
+    // No edge consumer: the same chord reaches the hook.
+    h_noquit.edge_hook = null;
+    var t2 = ScriptTerm{ .plan = &plan };
+    _ = pumpInput(&t2, &f.st, h_noquit);
+    try testing.expectEqual(@as(usize, 1), got_n);
+    try testing.expectEqual(Ks.with(.c, .{ .ctrl = true }), got_ks[0]);
 }

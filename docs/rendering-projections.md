@@ -1107,7 +1107,7 @@ Deviations from the plan below. `terminal.RunOptions.raw_arrows` and its pass-th
 step 5 (709070a), not step 4: `prism_tree_run` needed it, and step 4 added only the scripted `ESC [ B` test (the
 `pumpInput` raw_arrows test is step 5's). No test starts `prism_tree_run`'s loop (it needs a terminal); each link of
 its wiring is a function a test reads instead: `cabi.runOptionsOf` (`tree.raw_arrows` into `run_app.Options`),
-`run_app.terminalOptions` (into `terminal.RunOptions`) and `terminal.inputHost` (into `pumpInput`), each red when it
+`run_app.terminalOptions` (into `terminal.RunOptions`) and `terminal.inputHost` (into `enix_term.pumpInput`), each red when it
 passes `false` (review of 709070a). The `grep` proof reads: `arrows_to_control` survives in `CHANGELOG.md` history and in the
 Problem paragraph below, which describes the code before this change.
 
@@ -1184,7 +1184,7 @@ Down and Right forward). The pixel hosts' option becomes the rule and is deleted
 
 5. **Each host.**
    - *Terminal loops* (`terminal.zig`, `run_app.zig`): the rule, by `routeLoopKey`. `terminal.RunOptions` gains
-     `raw_arrows`, the twin of `run_app`'s `enix_raw_arrows`, and passes it through.
+     `raw_arrows` (the one option `run_app.Options.raw_arrows` forwards on both arms), and passes it through.
    - *Browser and desktop hosts*: unchanged in behavior; they stop setting the option. The mirror's range
      input still sends one translated arrow, and a vertical ScrollBar still declines Left and Right.
    - *C ABI*: `prism_tree_key` calls `handleArrow` for an arrow, so a headless host, an embedding host and a real

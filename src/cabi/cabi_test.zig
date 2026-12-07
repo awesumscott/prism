@@ -683,6 +683,14 @@ test "cabi: BUG-3 -- an unbind issued AFTER layout also repaints, falling back t
     try testing.expect(!rowsContain(t, 1, "boundtext"));
 }
 
+test "cabi: runStatusOf (an exhaustive switch over RunError, checked at compile time); unsupported and no window are UNSUPPORTED, the rest IO (01M970B91)" {
+    try testing.expectEqual(cabi.PRISM_ERR_UNSUPPORTED, cabi.runStatusOf(error.Unsupported));
+    try testing.expectEqual(cabi.PRISM_ERR_UNSUPPORTED, cabi.runStatusOf(error.NoWindowSystem));
+    try testing.expectEqual(cabi.PRISM_ERR_IO, cabi.runStatusOf(error.GraphicsUnavailable));
+    try testing.expectEqual(cabi.PRISM_ERR_IO, cabi.runStatusOf(error.Overflow));
+    try testing.expectEqual(cabi.PRISM_ERR_IO, cabi.runStatusOf(error.NotATerminal));
+}
+
 test "cabi: BUG-4 + struct_size positive pair -- native mode on non-Windows is PRISM_ERR_UNSUPPORTED, never ERR_IO or ERR_ARG" {
     if (@import("builtin").target.os.tag == .windows) return; // this assertion is host-OS-specific
     var tree = newTestTree();

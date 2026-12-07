@@ -2353,6 +2353,35 @@ pub fn runOptionsOf(tree: *Tree, mode: prism_app.Mode, opts: *const PrismRunOpti
 }
 
 // ── the run loop ────────────────────────────────────────────────────────────────────────────────────
+/// `prism_tree_run`'s status for a run error. Exhaustive over `RunError`, so a new error is a compile error here until
+/// someone decides its status (BUG-4, cabi review 01M1SQ5S3P: every failure used to collapse to `PRISM_ERR_IO`). A mode
+/// with no projection on this target, or a window with no window system behind it, is `PRISM_ERR_UNSUPPORTED`; the rest are
+/// `PRISM_ERR_IO` (a real terminal/window failure).
+pub fn runStatusOf(err: prism_app.RunError) i32 {
+    return switch (err) {
+        error.Unsupported, error.NoWindowSystem => PRISM_ERR_UNSUPPORTED,
+        error.MissingEnixTerminal,
+        error.EnixTerminalGeometryMismatch,
+        error.EnixTerminalIdleExhausted,
+        error.AlreadyRunning,
+        error.ArgsUnreadable,
+        error.MissingModeValue,
+        error.UnknownMode,
+        error.Overflow,
+        error.WindowFailed,
+        error.GraphicsUnavailable,
+        error.UnsupportedSurfaceFormat,
+        error.FrameFailed,
+        error.InvalidUtf8,
+        error.NativeWindowFailed,
+        error.NotATerminal,
+        error.TerminalSetupFailed,
+        error.BuildFailed,
+        error.OutOfMemory,
+        => PRISM_ERR_IO,
+    };
+}
+
 pub export fn prism_tree_run(t: ?*PrismTree, root: ?*PrismControl, opts_ptr: ?*const PrismRunOptions) callconv(.c) i32 {
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
     const node = nodeOf(root) orelse return PRISM_ERR_NULL;
@@ -2388,19 +2417,7 @@ pub export fn prism_tree_run(t: ?*PrismTree, root: ?*PrismControl, opts_ptr: ?*c
     tree.running = true;
     defer tree.running = false;
 
-    prism_app.runRoot(tree.galloc, node.control(), runOptionsOf(tree, mode, opts, title, quit_keys)) catch |err| {
-        // BUG-4 (cabi review 01M1SQ5S3P): every backend error used to collapse to PRISM_ERR_IO. A
-        // recognized-but-unavailable mode (native on non-Windows) is PRISM_ERR_UNSUPPORTED, not an I/O
-        // failure. `runRoot`'s error set is INFERRED and target-dependent (e.g. `error.Unsupported` is
-        // reachable only on a non-Windows build's `runNative` stub — a Windows build's inferred set
-        // doesn't contain it at all, and vice versa for the freestanding-only errors), so a `switch`
-        // naming it directly fails to compile on whichever target doesn't reach that arm. `@errorName`
-        // is a runtime string compare over ANY error value, sidestepping the whole static-membership
-        // question. Anything else (a real terminal/window I/O failure) stays PRISM_ERR_IO.
-        // `NoWindowSystem`: the desktop host is built in but this target has no wgz window (desktop-host.md).
-        if (std.mem.eql(u8, @errorName(err), "Unsupported") or std.mem.eql(u8, @errorName(err), "NoWindowSystem")) return PRISM_ERR_UNSUPPORTED;
-        return PRISM_ERR_IO;
-    };
+    prism_app.runRoot(tree.galloc, node.control(), runOptionsOf(tree, mode, opts, title, quit_keys)) catch |err| return runStatusOf(err);
     return PRISM_OK;
 }
 pub export fn prism_tree_request_quit(t: ?*PrismTree) callconv(.c) i32 {
