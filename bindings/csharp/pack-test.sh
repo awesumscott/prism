@@ -2,7 +2,7 @@
 # Verifies the NuGet package by INSPECTING and then CONSUMING it — never by asserting that a file exists.
 #
 #   1. ./pack.sh builds both natives and packs.
-#   2. The nupkg's entry list must contain exactly the paths NativeMethods.ProbePaths walks:
+#   2. The nupkg's entry list must contain (at least) the paths NativeMethods.ProbePaths walks:
 #      runtimes/linux-x64/native/libprism_c.so and runtimes/win-x64/native/prism_c.dll, plus
 #      lib/<tfm>/Prism.dll. Read out of the zip's central directory, so a file packed to the wrong
 #      folder fails here rather than at a consumer's first P/Invoke.

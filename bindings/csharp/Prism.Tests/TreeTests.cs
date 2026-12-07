@@ -5,10 +5,9 @@ using Prism.Signals;
 
 namespace Prism.Tests;
 
-/// <summary>These xunit facts exercise the object model end to end. Every one of them is expected to
-/// FAIL AT RUNTIME with a DllNotFoundException-shaped error until the sibling Zig lane's libprism_c.so
-/// is built and PRISM_C_LIB (or a copy beside the test assembly) makes it loadable — see
-/// bindings/csharp/test.sh. What must be green without the native lib is `dotnet build`.</summary>
+/// <summary>These xunit facts exercise the object model end to end against the native library: they need
+/// libprism_c.so (or the platform's equivalent), found through PRISM_C_LIB or a copy beside the test
+/// assembly — see bindings/csharp/test.sh, which builds it first.</summary>
 public class TreeTests
 {
     private static (PrismTree tree, StringSignal status, TextBlock statusBlock, Button save, Button delete, Checkbox wrap) BuildBasicTree()

@@ -14,7 +14,7 @@ public sealed class RunOptions
     public ushort Width { get; init; }
     public ushort Height { get; init; }
 
-    /// <summary>Native mode window title. Ignored in Terminal mode.</summary>
+    /// <summary>Window title (Native and Window modes). Ignored in Terminal mode.</summary>
     public string Title { get; init; } = string.Empty;
 
     /// <summary>Terminal: an arrow never moves focus: it goes to the focused control's on_keystroke and a decline is dropped.</summary>

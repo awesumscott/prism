@@ -81,8 +81,8 @@ public sealed class PrismTree : IDisposable
         if (_disposed) throw new ObjectDisposedException(nameof(PrismTree));
     }
 
-    /// <summary>Registers a GCHandle (a control's or signal's self-pin) to be freed when this tree is
-    /// disposed. Every Control and every *Signal calls this once, at construction.</summary>
+    /// <summary>Registers a GCHandle (a control's self-pin) to be freed when this tree is disposed. Every
+    /// Control calls this once, at construction; signals hold no GCHandle.</summary>
     internal void TrackHandle(GCHandle handle) => _ownedHandles.Add(handle);
 
     // The live Image pixel pins (BindPixels): Dispose unpins whatever is still held, so a host that never

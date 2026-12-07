@@ -137,7 +137,13 @@ internal sealed class HostForm : Form
 
     internal void Wheel(int x, int y, int delta)
     {
-        if (_tree.PointerWheel(x, y, 0, -delta, PrismWheelUnit.Line, ModsNow())) _surface.Invalidate();
+        // WinForms reports 120 per notch; the ABI counts lines in 120ths, and a notch scrolls MouseWheelScrollLines lines
+        // (3 by default: 360 per notch). A setting of 0 scrolls nothing; a negative one is WHEEL_PAGESCROLL, a page per notch.
+        int lines = SystemInformation.MouseWheelScrollLines;
+        if (lines == 0) return;
+        bool page = lines < 0;
+        int dy = page ? -delta : -delta * lines;
+        if (_tree.PointerWheel(x, y, 0, dy, page ? PrismWheelUnit.Page : PrismWheelUnit.Line, ModsNow())) _surface.Invalidate();
     }
 
     internal void Context(int x, int y) => Pointer(PrismPointerKind.Context, x, y, MouseButtons.Right);
@@ -256,8 +262,8 @@ internal sealed class Surface : Panel
 
     protected override void WndProc(ref Message m)
     {
-        // WM_CONTEXTMENU: lParam is the SCREEN point, or -1 for the keyboard (Menu key, Shift+F10), which reaches prism
-        // as a key instead and is left to the default here.
+        // WM_CONTEXTMENU: lParam is the SCREEN point, or -1 for the keyboard (Menu key, Shift+F10). This sample forwards no
+        // keyboard to prism (a host that does sends the context request as a key), so the -1 case is left to the default.
         if (m.Msg == WM_CONTEXTMENU && (long)m.LParam != -1)
         {
             var p = PointToClient(new Point((short)((long)m.LParam & 0xFFFF), (short)(((long)m.LParam >> 16) & 0xFFFF)));

@@ -71,8 +71,6 @@ EOF
 if [ -n "$(${PS} "${HELPER}" running | tr -d '\r')" ]; then
   echo "an NVDA is already running; quit it first (the check starts its own portable one)"; exit 2
 fi
-[ -d "/mnt/c/Program Files/Mozilla Firefox" ] || [ -d "/mnt/c/Program Files (x86)/Mozilla Firefox" ] \
-  || echo "note: Firefox is not installed on Windows; the NVDA with Firefox row is not checked"
 
 echo "== zig build web =="
 (cd "${PRISM_DIR}" && zig build web)
