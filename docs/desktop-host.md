@@ -65,7 +65,13 @@ called `runApp`.**
    Windows target, where the win32 backend imports `wgz_input`. A Linux, wasm or freestanding build resolves no
    wgz, so no existing module gains a dependency and a fetched prism has no path that leaves it. Each
    configuration takes `wgz` and `wgz_input` from one wgz instance (two would put wgz's input.zig in two
-   modules). `zig build --fork=../wgz ...` substitutes a live checkout for the pin (Zig 0.17); the gate passes
+   modules). A consumer that uses wgz itself (its own windows, input, GPU) declares a `wgz` dependency at prism's pin and passes
+   wgz's `depArgs` (`b.dependency("wgz", wgz_build.depArgs(b, target, optimize))`, `wgz_build = @import("wgz")`): the target,
+   the mode and every wgz option, which is the arguments prism passes too (prism declares no `-Dgpu-impl` of its own; wgz's
+   `options` declares it and the rest on prism's builder, and the defaults are wgz's), so both resolve one instance. Hand-built
+   arguments are a second instance and fail with `file exists in modules 'wgz' and 'wgz0'` (`scripts/package-check.sh` leg 5).
+   A wgz option the consumer sets on its own command line reaches prism only if the consumer forwards it to its prism dependency.
+   `zig build --fork=../wgz ...` substitutes a live checkout for the pin (Zig 0.17); the gate passes
    it to every build that resolves wgz when `../wgz` exists. `run_app.zig` reads the option on a hosted OS
    only, so a module rooted there with `prism` alone (Enix's) still compiles. `prism_tree_run`
    reaches the window through the same mode when `libprism_c` is built with the option.
@@ -141,8 +147,8 @@ called `runApp`.**
     key map by tag name; its scancode table is deleted, 01M978DQN). prism's web shim stays, serving a canvas host
     that needs no WebGPU.
 
-11. **The port by default.** `-Dgpu-impl` defaults to `port`, wgz's Zig implementation of webgpu.h, and prism always
-    passes the resolved value to the dependency (it does not inherit wgz's default). The present of item 5 is a
+11. **The port by default.** `-Dgpu-impl` is wgz's option (declared on prism's builder by wgz's `options`) and defaults, in wgz, to `port` on
+    Windows and Linux, its Zig implementation of webgpu.h; prism passes it on with wgz's `depArgs`. The present of item 5 is a
     `writeTexture` of the damage rect and a `copyTextureToTexture` into the surface texture, with no pipeline and no
     shader, so the port's textures, copies and surfaces are all it needs. The port is Vulkan-only today: a machine
     with no Vulkan driver (Windows on ARM, many VMs or remote sessions) gets `error.GraphicsUnavailable`, and builds

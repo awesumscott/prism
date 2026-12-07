@@ -6,7 +6,7 @@
 # (Enix's shape, the entry's `runRoot`/`runApp` analyzed); and (3) configures the whole checkout unpacked where no sibling ../wgz exists, the
 # shape of a standalone clone; and (4) builds the consumer's hosted exe for x86_64-windows-gnu with an empty package directory, where the win32
 # backend takes wgz's `wgz_input` through an `input_only` dependency: wgz is fetched by URL and nothing GPU-related is. and (3b) that a native and freestanding consumer on an empty global cache fetches no wgz. Exit 0 when all pass. The package lands in the global cache under its own content hash, so the
-# fetch touches nothing another checkout uses.
+# fetch touches nothing another checkout uses. (5) An A2-shaped consumer: prism (.desktop = .wgz) and wgz itself at prism's pin, sharing one wgz instance through wgz's `depArgs`.
 set -u
 ZIG=${ZIG:-zig}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -137,6 +137,73 @@ fi
 if ls "$WORK/consumer/zig-pkg" | grep -Evq '^(prism|wgz)-'; then
     echo "package-check: the Windows build fetched a package besides prism and wgz (the GPU dependencies are not for an input-only wgz):"
     ls "$WORK/consumer/zig-pkg"
+    exit 1
+fi
+
+# (5) A consumer that uses wgz itself (A2's shape): prism with .desktop = .wgz AND a wgz dependency at prism's pin, whose
+# build passes wgz's `depArgs` as wgz documents, so both resolve one wgz instance (hand-built arguments are a second instance
+# of the same files: "file exists in modules 'wgz' and 'wgz0'"). prism_app and wgz's `wgz` module in one exe, native.
+mkdir -p "$WORK/consumer2" || exit 2
+cd "$WORK/consumer2" || exit 2
+WGZ_URL=$(sed -n 's/^ *\.url = "\(git+https:[^"]*wgz[^"]*\)".*/\1/p' "$ROOT/build.zig.zon")
+WGZ_HASH=$(sed -n 's/^ *\.hash = "\(wgz-[^"]*\)".*/\1/p' "$ROOT/build.zig.zon")
+if [ -z "$WGZ_URL" ] || [ -z "$WGZ_HASH" ]; then
+    echo "package-check: no wgz url/hash found in build.zig.zon"
+    exit 1
+fi
+cat >build.zig.zon <<EOF2
+.{
+    .name = .prism_package_check_wgz,
+    .version = "0.0.0",
+    .fingerprint = 0x344f817b6aedd089,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .wgz = .{ .url = "$WGZ_URL", .hash = "$WGZ_HASH" },
+    },
+    .paths = .{""},
+}
+EOF2
+cat >build.zig <<'EOF2'
+const std = @import("std");
+const wgz_build = @import("wgz");
+
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
+    const optimize = b.standardOptimizeOption(.{});
+    const prism = b.dependency("prism", .{ .target = target, .optimize = optimize, .desktop = .wgz });
+    const wgz = b.dependency("wgz", wgz_build.depArgs(b, target, optimize));
+    const exe = b.addExecutable(.{ .name = "uses_wgz", .root_module = b.createModule(.{
+        .root_source_file = b.path("uses_wgz.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "prism_app", .module = prism.module("prism_app") },
+            .{ .name = "wgz", .module = wgz.module("wgz") },
+        },
+    }) });
+    b.getInstallStep().dependOn(&exe.step);
+}
+EOF2
+cat >uses_wgz.zig <<'EOF2'
+const std = @import("std");
+const app = @import("prism_app");
+const wgz = @import("wgz");
+pub fn main() void {
+    std.mem.doNotOptimizeAway(&app);
+    std.mem.doNotOptimizeAway(&wgz);
+}
+comptime {
+    _ = app;
+    _ = wgz;
+}
+EOF2
+if ! "$ZIG" fetch --save=prism "file://$WORK/prism.tar.gz" >"$WORK/fetch2.log" 2>&1; then
+    cat "$WORK/fetch2.log"
+    exit 1
+fi
+if ! ZIG_GLOBAL_CACHE_DIR="$WORK/global-cache" "$ZIG" build -p "$WORK/uses-wgz" >"$WORK/uses-wgz.log" 2>&1; then
+    echo "package-check: a consumer that uses wgz itself (prism's pin, wgz's depArgs) does not build:"
+    cat "$WORK/uses-wgz.log"
     exit 1
 fi
 exit 0
