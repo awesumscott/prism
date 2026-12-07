@@ -911,7 +911,7 @@ const cls_updown: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("msctl
 
 // ── TOOLBAR (ToolbarWindow32) styles, messages + TBBUTTON struct (commctrl.h). ─────────────────────
 
-// Buttons are added in bulk via TB_ADDBUTTONS; TB_BUTTONSTRUCTSIZE MUST be sent first (it tells comctl32 the TBBUTTON size).
+// Buttons are added in bulk via TB_ADDBUTTONSW; TB_BUTTONSTRUCTSIZE MUST be sent first (it tells comctl32 the TBBUTTON size).
 // We MoveWindow to the prism-arranged rect instead of TB_AUTOSIZE. Constants and layout are header-checked, and a real
 // toolbar add/read-back is verified by the "TBBUTTON + TB_BUTTONSTRUCTSIZE…" test below.
 const BTNS_BUTTON: DWORD = 0x0000; // a standard push button (TBSTYLE_BUTTON)
@@ -920,15 +920,15 @@ const TBSTATE_ENABLED: u8 = 0x04; // the button is enabled (responds to clicks)
 // TB_* are WM_USER + n (commctrl.h). TB_BUTTONSTRUCTSIZE is `WM_USER+30`; `WM_USER+52` is not that message, and sending it
 // leaves comctl32 on a default size assumption that corrupts or drops every button added after it. Runtime-confirmed by
 // the "TBBUTTON: real toolbar add/read-back" test below.
-const TB_BUTTONSTRUCTSIZE: UINT = WM_USER + 30; // 0x041E — MUST send before TB_ADDBUTTONS
-const TB_ADDBUTTONS: UINT = WM_USER + 20; // 0x0414 — add nCount TBBUTTON entries
+const TB_BUTTONSTRUCTSIZE: UINT = WM_USER + 30; // 0x041E — MUST send before TB_ADDBUTTONSW
+const TB_ADDBUTTONSW: UINT = WM_USER + 68; // 0x0444 — add nCount TBBUTTON entries (W: iString is UTF-16; WM_USER+20 is the ANSI TB_ADDBUTTONSA)
 const TB_AUTOSIZE: UINT = WM_USER + 33; // 0x0421 — resize toolbar to content
 // TBSTYLE_* window styles for the ToolbarWindow32 (commctrl.h):
 const TBSTYLE_FLAT: DWORD = 0x0800; // flat buttons (no 3D border; modern look)
 const TBSTYLE_LIST: DWORD = 0x1000; // text beside the button bitmap (no bitmap here, just text)
 const CCS_NODIVIDER: DWORD = 0x0040; // suppress the top divider line (cleaner embedded toolbar)
-// TBBUTTON — the per-button descriptor sent to TB_ADDBUTTONS (commctrl.h tagTBBUTTON). Layout header-checked and verified by
-// a real TB_ADDBUTTONS/TB_GETBUTTON round trip. On x64 it is 32 bytes (iBitmap:4 idCommand:4 state:1 style:1 reserved[6]
+// TBBUTTON — the per-button descriptor sent to TB_ADDBUTTONSW (commctrl.h tagTBBUTTON). Layout header-checked and verified by
+// a real TB_ADDBUTTONSW/TB_GETBUTTON round trip. On x64 it is 32 bytes (iBitmap:4 idCommand:4 state:1 style:1 reserved[6]
 // dwData:8 iString:8); on x86 it is 20 (reserved is [2]). The cross-build targets x86_64-windows-gnu.
 const TBBUTTON = extern struct {
     iBitmap: i32 = 0, // bitmap index (I_IMAGENONE = -2 for text-only; 0 also works with no imagelist)
@@ -1092,10 +1092,13 @@ const WidgetEntry = struct {
     /// Lifetime: the theme pointed to must outlive the window (same contract as NativeWidget.theme).
     theme_ptr: ?*const prism.Theme = null,
     /// Tab-page index for the per-page HWND show/hide cache. −1 = not a tab-page widget;
-    /// ≥ 0 = the page index this widget belongs to (set by `realizeTabPages`). On tab switch,
-    /// `onTabSelChange` hides all entries whose `tab_page` differs from the new index and shows those
+    /// ≥ 0 = the page index this widget belongs to (set by `realizeTabPages`; the owning TabControl is `tab_owner`). On tab switch,
+    /// `onTabSelChange` hides that TabControl's entries whose `tab_page` differs from the new index and shows those
     /// that match — no destroy+recreate churn.
     tab_page: i16 = -1,
+    /// The widget-list index of the TabControl whose page `tab_page` is (so two TabControls, or a nested one, never touch each
+    /// other's pages). null when `tab_page` is -1.
+    tab_owner: ?usize = null,
     /// True when this widget entry's HWND is a child of a rebar container HWND (not the top-level window).
     /// Rebar child toolbars are positioned by the rebar itself (band geometry); `relayout` skips their
     /// MoveWindow call to avoid clobbering the rebar's internal band layout.
@@ -1599,7 +1602,8 @@ const MAX_CM_ITEMS = 128; // a ContextMenu cascade's flat native command-id spac
 // TrackPopupMenu returns one flat id regardless of submenu nesting, same as the menu bar's `menu_cmds`).
 const MAX_CM_POPUPS = 64; // cascade popup HMENUs in one tracked menu (one per branch row, all depths)
 
-/// `id_map` entry: the original `Item` (for its label/action) paired with its EFFECTIVE cap — the result
+/// `id_map` entry: the item's action and ctx BY VALUE (the legacy-children path wraps its items in a stack array that is gone
+/// by the time a row is chosen, so an `Item` pointer would dangle) paired with its EFFECTIVE cap — the result
 /// of walking `attenuateChildCap` down every enclosing cap-carrying `sub_items` branch from the root to
 /// this item (see `appendContextMenuItems`) — and WHERE it sits: the level HMENU that holds it and its
 /// row index within that level's `items`. The reconcile maps a chosen command id back through those two
@@ -1607,7 +1611,8 @@ const MAX_CM_POPUPS = 64; // cascade popup HMENUs in one tracked menu (one per b
 /// re-implements a control's model step"); the effective cap is the fail-closed recheck that survives
 /// even when no model level was folded back.
 const IdEntry = struct {
-    item: *const prism.ContextMenuItem,
+    action: ?*const fn (ctx: ?*anyopaque) void,
+    ctx: ?*anyopaque,
     cap: prism.Cap,
     owner: HMENU,
     row: usize,
@@ -1681,7 +1686,7 @@ const OsMenuSession = struct {
 /// A branch's own popup header is grayed too (parity with `openSubmenu`'s `caps.has(it.cap)` entry gate), so an
 /// unauthorized branch's children are not reachable in the native tree.
 ///
-/// `session.id_map[id-1]` records the leaf's `Item` pointer, its EFFECTIVE cap and its SITE (level HMENU
+/// `session.id_map[id-1]` records the leaf's action and ctx (by value), its EFFECTIVE cap and its SITE (level HMENU
 /// + row index) so the reconcile can map the chosen command id back to the model level and run
 /// `ContextMenu.activate` there, re-checking the SAME attenuated cap (fail-closed, mirroring `activate`).
 /// `session.popups` records each branch's popup HMENU against the row it hangs from, which is what
@@ -1743,7 +1748,7 @@ fn appendContextMenuItems(
         } else {
             if (@as(usize, session.next_id) - 1 >= session.id_map.len) return error.MenuFull;
             const id = session.next_id;
-            session.id_map[id - 1] = .{ .item = it, .cap = effective_cap, .owner = hmenu, .row = row };
+            session.id_map[id - 1] = .{ .action = it.menu_item.action, .ctx = it.menu_item.ctx, .cap = effective_cap, .owner = hmenu, .row = row };
             session.next_id += 1;
             const flags: UINT = MF_STRING | (if (caps.has(effective_cap)) 0 else MF_GRAYED);
             _ = AppendMenuW(hmenu, flags, id, label);
@@ -1783,7 +1788,7 @@ const PopupShellData = struct {
 /// its shell HWND, and the heap `PopupShellData` GWLP_USERDATA points at (kept here too so `deinit`/the
 /// message-loop filters don't need a GWLP_USERDATA round-trip for every lookup).
 const PopupShellEntry = struct { control: *prism.Control, hwnd: HWND, data: *PopupShellData };
-const MAX_POPUP_SHELLS = 16; // generous cap on concurrently-open Popup/CompletionPopup instances
+const MAX_POPUP_SHELLS = 16; // registry slots: a closed shell is hidden and kept, so this caps the shells alive at once (open + hidden); a full registry evicts a hidden one
 
 /// One surface this window currently holds for one overlay entry (§3a Invariants: "each surface is
 /// exactly one entry ... and no surface outlives its entry"). The reconcile diffs the held set against
@@ -2240,25 +2245,30 @@ fn toWideMut(buf: []u16, s: []const u8) ![*:0]u16 {
     return (try wide_mod.toWide(buf, s)).ptr;
 }
 
+const udPos = coords.updownPos;
+
+/// `toWideMut` for a row-indexed site (list row, tab, tree item, table cell, toolbar button): invalid UTF-8
+/// becomes an empty caption, never a skipped item (a skip shifts every later native item off its model index).
+fn toWideOrEmptyMut(buf: []u16, s: []const u8) [*:0]u16 {
+    return wide_mod.toWideOrEmpty(buf, s).ptr;
+}
+
 /// Append each string in `items` to a list-bearing control via `add_msg` (CB_ADDSTRING for a combo,
-/// LB_ADDSTRING for a listbox). A string that fails UTF-16 conversion is skipped (best-effort).
+/// LB_ADDSTRING for a listbox). A string that fails UTF-16 conversion is added as an empty row (keeps indices).
 fn populateStrings(hwnd: HWND, add_msg: UINT, items: []const []const u8) void {
     var buf: [512]u16 = undefined;
     for (items) |item| {
-        if (toWide(&buf, item)) |wide| {
-            _ = SendMessageW(hwnd, add_msg, 0, @bitCast(@intFromPtr(wide)));
-        } else |_| {}
+        const wide = toWideOrEmptyMut(&buf, item);
+        _ = SendMessageW(hwnd, add_msg, 0, @bitCast(@intFromPtr(wide)));
     }
 }
 
-/// Insert one tab (a TCITEMW with TCIF_TEXT) per title into a SysTabControl32. Best-effort per title.
+/// Insert one tab (a TCITEMW with TCIF_TEXT) per title into a SysTabControl32 (an invalid-UTF-8 title is an empty tab).
 fn insertTabs(hwnd: HWND, titles: []const []const u8) void {
     var buf: [512]u16 = undefined;
     for (titles, 0..) |title, i| {
-        if (toWideMut(&buf, title)) |wide| {
-            var item = TCITEMW{ .mask = TCIF_TEXT, .pszText = wide };
-            _ = SendMessageW(hwnd, TCM_INSERTITEMW, i, @bitCast(@intFromPtr(&item)));
-        } else |_| {}
+        var item = TCITEMW{ .mask = TCIF_TEXT, .pszText = toWideOrEmptyMut(&buf, title) };
+        _ = SendMessageW(hwnd, TCM_INSERTITEMW, i, @bitCast(@intFromPtr(&item)));
     }
 }
 
@@ -2763,18 +2773,18 @@ fn utf16EqlZ(a: ?[*:0]const u16, b: ?[*:0]const u16) bool {
 
 /// Build a native SysTreeView32 forest from a `.tree` descriptor's flattened depth-tagged nodes. Walks the
 /// pre-order list maintaining a parent stack indexed by depth: a node at depth d is inserted under the last
-/// node seen at depth d-1 (TVI_ROOT for d=0). Best-effort per node (a UTF-16/insert failure skips it).
+/// node seen at depth d-1 (TVI_ROOT for d=0). An invalid-UTF-8 label is an empty caption (a skip would shift later rows).
 ///
 /// The visible-row index (0-based pre-order position) is stored in TVITEMW.lParam so that
 /// TVN_SELCHANGEDW can recover the prism row index directly from `itemNew.lParam` without a
 /// separate HTREEITEM→index table. This requires adding TVIF_LPARAM to the mask.
 fn populateTree(hwnd: HWND, nodes: []const prism.TreeNodeDesc, selected: usize) void {
-    var parents: [TREE_MAX_DEPTH]HTREEITEM = undefined;
-    parents[0] = TVI_ROOT;
+    var parents: [TREE_MAX_DEPTH]HTREEITEM = @splat(TVI_ROOT); // a skipped depth level parents under the root, never an undefined handle
     var buf: [512]u16 = undefined;
+    var deepest: usize = 0; // the deepest level a parent exists for: a node cannot sit more than one below it
     for (nodes, 0..) |node, row_idx| {
-        const d = @min(node.depth, TREE_MAX_DEPTH - 1);
-        const wide = toWideMut(&buf, node.label) catch continue;
+        const d = @min(node.depth, deepest, TREE_MAX_DEPTH - 1);
+        const wide = toWideOrEmptyMut(&buf, node.label);
         var item = TVINSERTSTRUCTW{
             .hParent = parents[d],
             .hInsertAfter = TVI_LAST,
@@ -2787,6 +2797,7 @@ fn populateTree(hwnd: HWND, nodes: []const prism.TreeNodeDesc, selected: usize) 
         };
         const h: HTREEITEM = @ptrFromInt(@as(usize, @bitCast(SendMessageW(hwnd, TVM_INSERTITEMW, 0, @bitCast(@intFromPtr(&item))))));
         // record this node as the parent for the next-deeper level (if any child follows in pre-order)
+        deepest = @min(d + 1, TREE_MAX_DEPTH - 1);
         if (d + 1 < TREE_MAX_DEPTH) parents[d + 1] = h;
     }
     openAndSelect(hwnd, nodes, selected);
@@ -2827,7 +2838,7 @@ fn populateTable(hwnd: HWND, cols: []const prism.ColumnDesc, rows: []const []con
     const dpi = dpiForWindow(hwnd);
     var buf: [512]u16 = undefined;
     for (cols, 0..) |col, ci| {
-        const wide = toWideMut(&buf, col.title) catch continue;
+        const wide = toWideOrEmptyMut(&buf, col.title);
         var lvc = LVCOLUMNW{
             .mask = LVCF_FMT | LVCF_WIDTH | LVCF_TEXT | LVCF_SUBITEM,
             .fmt = 0, // LVCFMT_LEFT
@@ -2840,13 +2851,13 @@ fn populateTable(hwnd: HWND, cols: []const prism.ColumnDesc, rows: []const []con
     for (rows, 0..) |row, ri| {
         // subitem 0 — insert the row with its first cell
         const first: []const u8 = if (row.len != 0) row[0] else "";
-        const wide0 = toWideMut(&buf, first) catch continue;
+        const wide0 = toWideOrEmptyMut(&buf, first);
         var lvi = LVITEMW{ .mask = LVIF_TEXT, .iItem = @intCast(ri), .iSubItem = 0, .pszText = wide0 };
         _ = SendMessageW(hwnd, LVM_INSERTITEMW, 0, @bitCast(@intFromPtr(&lvi)));
         // subitems 1..n — set each remaining column's cell text
         var ci: usize = 1;
         while (ci < cols.len and ci < row.len) : (ci += 1) {
-            const wide = toWideMut(&buf, row[ci]) catch continue;
+            const wide = toWideOrEmptyMut(&buf, row[ci]);
             var sub = LVITEMW{ .mask = LVIF_TEXT, .iItem = @intCast(ri), .iSubItem = @intCast(ci), .pszText = wide };
             _ = SendMessageW(hwnd, LVM_SETITEMTEXTW, ri, @bitCast(@intFromPtr(&sub)));
         }
@@ -2914,14 +2925,17 @@ fn syncTree(hwnd: HWND, nodes: []const prism.TreeNodeDesc, selected: usize, push
     }
     // Structural match? Count + every depth must agree (depth clamped the same way `populateTree` clamps).
     if (n != nodes.len) return rebuildTracked(hwnd, nodes, selected, pushed);
+    var deepest: usize = 0; // the same clamp `populateTree` applies
     for (nodes, 0..) |node, i| {
-        if (depths[i] != @min(node.depth, TREE_MAX_DEPTH - 1)) return rebuildTracked(hwnd, nodes, selected, pushed);
+        const d = @min(node.depth, deepest, TREE_MAX_DEPTH - 1);
+        if (depths[i] != d) return rebuildTracked(hwnd, nodes, selected, pushed);
+        deepest = @min(d + 1, TREE_MAX_DEPTH - 1);
     }
     // Same shape: update only the labels that changed, preserving selection + expansion.
     var buf: [512]u16 = undefined;
     var read: [512]u16 = undefined;
     for (nodes, 0..) |node, i| {
-        const wide = toWideMut(&buf, node.label) catch continue;
+        const wide = toWideOrEmptyMut(&buf, node.label);
         var get = TVITEMW{ .mask = TVIF_TEXT | TVIF_HANDLE, .hItem = items[i], .pszText = @ptrCast(&read), .cchTextMax = read.len };
         _ = SendMessageW(hwnd, TVM_GETITEMW, 0, @bitCast(@intFromPtr(&get)));
         if (utf16EqlZ(get.pszText, wide)) continue; // unchanged ⇒ no redraw
@@ -2966,7 +2980,7 @@ fn syncTable(hwnd: HWND, cols: []const prism.ColumnDesc, rows: []const []const [
         var ci: usize = 0;
         while (ci < cols.len) : (ci += 1) {
             const cell: []const u8 = if (ci < row.len) row[ci] else "";
-            const wide = toWideMut(&buf, cell) catch continue;
+            const wide = toWideOrEmptyMut(&buf, cell);
             var get = LVITEMW{ .iSubItem = @intCast(ci), .pszText = @ptrCast(&read), .cchTextMax = read.len };
             _ = SendMessageW(hwnd, LVM_GETITEMTEXTW, ri, @bitCast(@intFromPtr(&get)));
             if (utf16EqlZ(get.pszText, wide)) continue;
@@ -2979,12 +2993,12 @@ fn syncTable(hwnd: HWND, cols: []const prism.ColumnDesc, rows: []const []const [
     while (ri < new_count) : (ri += 1) {
         const row = rows[ri];
         const first: []const u8 = if (row.len != 0) row[0] else "";
-        const wide0 = toWideMut(&buf, first) catch continue;
+        const wide0 = toWideOrEmptyMut(&buf, first);
         var lvi = LVITEMW{ .mask = LVIF_TEXT, .iItem = @intCast(ri), .iSubItem = 0, .pszText = wide0 };
         _ = SendMessageW(hwnd, LVM_INSERTITEMW, 0, @bitCast(@intFromPtr(&lvi)));
         var ci: usize = 1;
         while (ci < cols.len and ci < row.len) : (ci += 1) {
-            const wide = toWideMut(&buf, row[ci]) catch continue;
+            const wide = toWideOrEmptyMut(&buf, row[ci]);
             var sub = LVITEMW{ .mask = LVIF_TEXT, .iItem = @intCast(ri), .iSubItem = @intCast(ci), .pszText = wide };
             _ = SendMessageW(hwnd, LVM_SETITEMTEXTW, ri, @bitCast(@intFromPtr(&sub)));
         }
@@ -3008,21 +3022,21 @@ fn syncTable(hwnd: HWND, cols: []const prism.ColumnDesc, rows: []const []const [
 /// Populate a ToolbarWindow32 with text-only push buttons from a slice of labels (one per child).
 /// Each non-empty label becomes a TBBUTTON with `idCommand = base_id + i` so WM_COMMAND routes
 /// clicks back to the right prism child. Empty labels are skipped (composites / no widget mapping).
-/// TB_BUTTONSTRUCTSIZE MUST precede TB_ADDBUTTONS (gives comctl32 the struct size). Best-effort:
-/// overlong labels are truncated to 255 UTF-16 code units; UTF-8 decode failures skip the button.
+/// TB_BUTTONSTRUCTSIZE MUST precede TB_ADDBUTTONSW (gives comctl32 the struct size). Best-effort:
+/// overlong labels are truncated to 255 UTF-16 code units; invalid UTF-8 gives an empty caption.
 /// Returns the count of buttons actually added (≤ labels.len, capped at MAX_TB_REALIZE_BUTTONS).
 fn populateToolbar(hwnd: HWND, labels: []const []const u8, base_id: i32) usize {
-    // TB_BUTTONSTRUCTSIZE tells comctl32 the size of TBBUTTON (required before TB_ADDBUTTONS).
+    // TB_BUTTONSTRUCTSIZE tells comctl32 the size of TBBUTTON (required before TB_ADDBUTTONSW).
     _ = SendMessageW(hwnd, TB_BUTTONSTRUCTSIZE, @sizeOf(TBBUTTON), 0);
     var btns: [MAX_TB_REALIZE_BUTTONS]TBBUTTON = undefined;
     var n: usize = 0;
     // For text-only buttons we set iString to the literal UTF-16 pointer (TB_ADDSTRING alternative).
-    // Use a static buffer per button; TB_ADDBUTTONS reads the pointers synchronously (safe on-stack).
+    // Use a static buffer per button; TB_ADDBUTTONSW reads the pointers synchronously (safe on-stack).
     var label_bufs: [MAX_TB_REALIZE_BUTTONS][256]u16 = undefined;
     const cap = @min(labels.len, MAX_TB_REALIZE_BUTTONS);
     for (labels[0..cap]) |label| {
         if (label.len == 0) continue; // skip blanks (composite children with no widget text)
-        _ = wide_mod.toWide(&label_bufs[n], label) catch continue; // truncated to fit, NUL-terminated
+        _ = wide_mod.toWideOrEmpty(&label_bufs[n], label); // truncated to fit, NUL-terminated; invalid UTF-8 => empty caption
         btns[n] = TBBUTTON{
             .idCommand = base_id + @as(i32, @intCast(n)),
             .iString = @bitCast(@intFromPtr(&label_bufs[n])), // cast *u16 → isize for iString
@@ -3030,7 +3044,7 @@ fn populateToolbar(hwnd: HWND, labels: []const []const u8, base_id: i32) usize {
         n += 1;
     }
     if (n == 0) return 0;
-    _ = SendMessageW(hwnd, TB_ADDBUTTONS, n, @bitCast(@intFromPtr(&btns)));
+    _ = SendMessageW(hwnd, TB_ADDBUTTONSW, n, @bitCast(@intFromPtr(&btns)));
     return n;
 }
 
@@ -3166,7 +3180,7 @@ fn mappedClass(kind: prism.WidgetKind) struct { [*:0]const u16, DWORD } {
         // creates the updown SEPARATELY and calls UDM_SETBUDDY to link + auto-position them.
         .numericupdown => .{ cls_edit, WS_CHILD | WS_VISIBLE | WS_BORDER | ES_LEFT },
         // A toolbar button strip: ToolbarWindow32, flat + text-only (TBSTYLE_FLAT | TBSTYLE_LIST).
-        // CCS_NODIVIDER suppresses the top divider. Buttons added after create via TB_ADDBUTTONS.
+        // CCS_NODIVIDER suppresses the top divider. Buttons added after create via TB_ADDBUTTONSW.
         // The children are NOT separately realized; realize returns early after populating the HWND.
         .toolbar => .{ cls_toolbar, WS_CHILD | WS_VISIBLE | TBSTYLE_FLAT | TBSTYLE_LIST | CCS_NODIVIDER },
         // A rebar container band: ReBarWindow32 hosting child ToolBars as bands.
@@ -3224,6 +3238,8 @@ pub const Window = struct {
     /// ≥ 0, each WidgetEntry created by `realize` is tagged with this value so `onTabSelChange` can
     /// show/hide page groups instead of destroying + recreating the whole widget set.
     realize_tab_page: i16 = -1,
+    /// The widget-list index of the TabControl whose page `realize_tab_page` is (see `realizeTabPages`).
+    realize_tab_owner: usize = 0,
     /// Per-window GDI font metrics — primed once in `present` from DEFAULT_GUI_FONT and stored here
     /// so `layoutTree` can build a `LayoutContext` with `text_ctx = &self.measure_ctx` (no globals).
     /// Each `Window` instance carries its own metrics, enabling independent multi-window measurement.
@@ -3527,7 +3543,7 @@ pub const Window = struct {
         // The native status bar is WINDOW CHROME (CCS_BOTTOM docks at the true client bottom and ignores any layout rect): its
         // in-tree slot measures 0 (`statusbar_is_chrome`) and the tree is laid out in client-minus-bar, so no dead band sits
         // above the bar. The LIVE HWND height is authoritative (DPI-correct); before realize it subtracts 0 and `present` re-lays.
-        h -= self.statusBarChromeH();
+        h = win32_statusbar.clientBelowBar(h, self.statusBarChromeH());
         _ = root.measure(.{ .w = w, .h = h }, layoutPx(&self.measure_ctx, &self.pixel_metrics));
         root.arrange(.{ .x = 0, .y = 0, .w = w, .h = h });
         // The pass above laid every realized island's subtree out in host pixels too; put each back in
@@ -3717,9 +3733,9 @@ pub const Window = struct {
                 // the buddy EDIT via UDM_SETBUDDY (auto-positions the spinner, resizes both), and record
                 // both HWNDs in one WidgetEntry. All other kinds use the standard single-HWND push below.
                 if (spec.kind == .numericupdown) {
-                    const nud_range_lo: i32 = @intFromFloat(@round(spec.range_min));
-                    const nud_range_hi: i32 = @intFromFloat(@round(spec.range_max));
-                    const nud_pos: i32 = @intFromFloat(@round(spec.value));
+                    const nud_range_lo: i32 = udPos(spec.range_min);
+                    const nud_range_hi: i32 = udPos(spec.range_max);
+                    const nud_pos: i32 = udPos(spec.value);
                     // The spinner has no control id (hMenu = null); WM_NOTIFY/UDN_DELTAPOS carries hwndFrom, resolved via
                     // widgetByBuddyHwnd. UDS_SETBUDDYINT formats the integer into the buddy EDIT on each step; UDS_ARROWKEYS
                     // makes Up/Down drive the value; UDS_ALIGNRIGHT places the spinner on the right.
@@ -3958,7 +3974,15 @@ pub const Window = struct {
         const page_rect = tab_page.pageRect(r, tc.strip_h, tc.frame_pad, tc.page_pad);
         const page_avail = prism.Size{ .w = page_rect.w, .h = page_rect.h };
         const lx = layoutPx(&self.measure_ctx, &self.pixel_metrics);
-        // Realize every page, tagging entries with their page index.
+        // A nested TabControl re-enters here from inside an outer page: keep the outer's tagging context and restore it after.
+        const saved_page = self.realize_tab_page;
+        const saved_owner = self.realize_tab_owner;
+        defer {
+            self.realize_tab_page = saved_page;
+            self.realize_tab_owner = saved_owner;
+        }
+        const tab_idx = self.n_widgets - 1; // `realize` recorded this TabControl's own entry just before calling here
+        // Realize every page, tagging entries with their page index and this TabControl as owner.
         for (tc.pages, 0..) |page, i| {
             const pg = page.content;
             if (i != sel) {
@@ -3967,14 +3991,21 @@ pub const Window = struct {
                 pg.arrange(page_rect);
             }
             self.realize_tab_page = @intCast(i);
+            self.realize_tab_owner = tab_idx;
             const n_before = self.n_widgets;
             self.realize(pg) catch {}; // errors (e.g. InvalidUtf8 in label text) silently skipped — consistent with the normal realize path
+            // The entries the page's own widgets recorded carry this page; a nested TabControl already tagged its pages' entries.
+            for (self.widgets[n_before..self.n_widgets]) |*e| {
+                if (e.tab_owner == null) {
+                    e.tab_owner = tab_idx;
+                    e.tab_page = @intCast(i);
+                }
+            }
             // Hide every HWND created for non-selected pages (the selected page's HWNDs stay visible).
             if (i != sel) {
                 for (self.widgets[n_before..self.n_widgets]) |e| e.showWindows(SW_HIDE);
             }
         }
-        self.realize_tab_page = -1;
     }
 
     /// Create the sash window for a split container at its strip (a child of `self.hwnd`: the top-level window, or the scroll host whose
@@ -4389,7 +4420,7 @@ pub const Window = struct {
                 .numericupdown => {
                     // Push the new value to the updown spinner via UDM_SETPOS32. UDS_SETBUDDYINT will
                     // auto-format the integer into the buddy EDIT, so the visible text stays in sync.
-                    const nud_pos: i32 = @intFromFloat(@round(spec.value));
+                    const nud_pos: i32 = udPos(spec.value);
                     if (e.buddy_hwnd) |sp| _ = SendMessageW(sp, UDM_SETPOS32, 0, @intCast(nud_pos));
                 },
                 // Toolbar buttons are OS-drawn and enabled/disabled by the OS, and the HWND entry and each button-child entry share one
@@ -4882,37 +4913,51 @@ pub const Window = struct {
     /// correct page realizes + the bound Signal updates. Re-realizes the body so the new page's subtree
     /// becomes the live child HWNDs (the previous page's widgets are destroyed first).
     fn onTabSelChange(self: *Window, from: HWND) void {
-        const e = self.widgetByHwnd(from) orelse return;
+        const idx = for (self.widgets[0..self.n_widgets], 0..) |we, i| {
+            if (we.hwnd == from) break i;
+        } else return;
+        const e = self.widgets[idx];
         if (e.kind != .tab) return;
         const sel = SendMessageW(from, TCM_GETCURSEL, 0, 0);
         if (sel < 0) return;
         const new_page: i16 = @intCast(sel);
         const tc: *prism.TabControl = @fieldParentPtr("control", e.control);
         tc.selectTab(@intCast(sel)); // reactive: the bound Signal updates, the page subtree re-lays-out
-        // Use the per-page HWND show/hide cache when warm: any widget with `tab_page >= 0` (set by realizeTabPages) means page
+        // Use the per-page HWND show/hide cache when warm: this TabControl owns tagged page widgets (set by realizeTabPages), so page
         // groups are shown/hidden instead of destroying + recreating the whole set.
         var has_cache = false;
         for (self.widgets[0..self.n_widgets]) |we| {
-            if (we.tab_page >= 0) {
+            if (we.tab_owner == idx) {
                 has_cache = true;
                 break;
             }
         }
         if (has_cache) {
-            // Show/hide pass: hide all entries NOT on new_page, show all on new_page.
+            // Decide per entry (`tab_page_plan.applySelection`): only this TabControl's pages change, and a nested TabControl's pages
+            // hide with the outer page and come back only on the nested tab's own selected page.
+            var tags: [MAX_WIDGETS]tab_page.Tag = undefined;
+            var selected: [MAX_WIDGETS]i16 = undefined;
+            var vis: [MAX_WIDGETS]?bool = undefined;
+            const n = self.n_widgets;
+            for (self.widgets[0..n], 0..) |we, i| {
+                tags[i] = .{ .owner = we.tab_owner, .page = we.tab_page };
+                const cur = if (we.kind == .tab) SendMessageW(we.hwnd, TCM_GETCURSEL, 0, 0) else -1;
+                selected[i] = if (cur >= 0 and cur <= std.math.maxInt(i16)) @intCast(cur) else -1;
+            }
+            tab_page.applySelection(tags[0..n], selected[0..n], idx, new_page, vis[0..n]);
             // Suppress painting across the whole show/hide batch so the window updates atomically.
             // Two phases: hide the old page and let the tab body repaint where it stood BEFORE the new page is shown. A group box
             // paints only its frame and caption and the parent's clip excludes its rect, so whatever sat under it when it appeared
             // (the old page's list rows) would stay on screen inside it.
             _ = SendMessageW(self.hwnd, WM_SETREDRAW, 0, 0);
-            for (self.widgets[0..self.n_widgets]) |we| {
-                if (we.tab_page >= 0 and we.tab_page != new_page) we.showWindows(SW_HIDE);
+            for (self.widgets[0..n], vis[0..n]) |we, v| {
+                if (v == false) we.showWindows(SW_HIDE);
             }
             _ = SendMessageW(self.hwnd, WM_SETREDRAW, 1, 0);
             _ = RedrawWindow(self.hwnd, null, null, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
             _ = SendMessageW(self.hwnd, WM_SETREDRAW, 0, 0);
-            for (self.widgets[0..self.n_widgets]) |we| {
-                if (we.tab_page == new_page) we.showWindows(SW_SHOW);
+            for (self.widgets[0..n], vis[0..n]) |we, v| {
+                if (v == true) we.showWindows(SW_SHOW);
             }
             _ = SendMessageW(self.hwnd, WM_SETREDRAW, 1, 0);
             _ = RedrawWindow(self.hwnd, null, null, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW);
@@ -5453,7 +5498,7 @@ pub const Window = struct {
         }
         if (entry.cap == prism.CTX_CAP_UNREACHABLE) return; // fail-closed (mirrors ContextMenu.activate)
         if (!session.root.invoke_caps.has(entry.cap)) return; // the EFFECTIVE cap, not the declared one
-        if (entry.item.menu_item.action) |act| act(entry.item.menu_item.ctx);
+        if (entry.action) |act| act(entry.ctx);
     }
 
     /// `WM_MENUSELECT` while a tracked menu is up: the OS moved its highlight. Fold it back into the
@@ -5608,12 +5653,18 @@ pub const Window = struct {
         return hwnd;
     }
 
-    /// Register a freshly-created shell, or tear it down if the registry is full.
+    /// Register a freshly-created shell. The caller keeps ownership of `hwnd` and `data` on failure (its `errdefer`s destroy them),
+    /// so this frees nothing it did not itself evict. A full registry first evicts a HIDDEN shell (one whose entry already left the
+    /// layer, `endSurface`); with every slot showing there is nothing safe to give up and the open fails.
     fn recordShell(self: *Window, control: *prism.Control, hwnd: HWND, data: *PopupShellData) !void {
         if (self.n_popup_shells >= self.popup_shells.len) {
-            _ = DestroyWindow(hwnd);
-            std.heap.page_allocator.destroy(data);
-            return error.PopupShellFull;
+            const victim = for (self.popup_shells[0..self.n_popup_shells], 0..) |e, i| {
+                if (IsWindowVisible(e.hwnd) == 0) break i;
+            } else return error.PopupShellFull;
+            _ = DestroyWindow(self.popup_shells[victim].hwnd);
+            std.heap.page_allocator.destroy(self.popup_shells[victim].data);
+            std.mem.copyForwards(PopupShellEntry, self.popup_shells[victim .. self.n_popup_shells - 1], self.popup_shells[victim + 1 .. self.n_popup_shells]);
+            self.n_popup_shells -= 1;
         }
         self.popup_shells[self.n_popup_shells] = .{ .control = control, .hwnd = hwnd, .data = data };
         self.n_popup_shells += 1;
@@ -5656,7 +5707,10 @@ pub const Window = struct {
             .activating = overlay_plan.surfaceActivates(layer, entry.control),
         };
         const hwnd = try self.createPopupShell(self.placeEntry(entry), data);
-        try self.recordShell(entry.control, hwnd, data);
+        self.recordShell(entry.control, hwnd, data) catch |err| {
+            _ = DestroyWindow(hwnd); // the registry took neither: the shell and (errdefer above) its data are ours to free
+            return err;
+        };
 
         const client = shellClientSize(hwnd);
         _ = entry.control.measure(client, layoutPx(&self.measure_ctx, &self.pixel_metrics));
@@ -5682,7 +5736,10 @@ pub const Window = struct {
         errdefer std.heap.page_allocator.destroy(data);
         data.* = .{ .win = self, .control = &cp.control, .kind = .completion, .completion = cp, .activating = false };
         const hwnd = try self.createPopupShell(self.placeEntry(entry), data);
-        try self.recordShell(&cp.control, hwnd, data);
+        self.recordShell(&cp.control, hwnd, data) catch |err| {
+            _ = DestroyWindow(hwnd);
+            return err;
+        };
 
         const client = shellClientSize(hwnd);
         const listbox = CreateWindowExW(
@@ -6299,7 +6356,7 @@ test "TBBUTTON + TB_BUTTONSTRUCTSIZE: real toolbar add and read-back" {
         .{ .idCommand = 100 },
         .{ .idCommand = 101 },
     };
-    _ = SendMessageW(toolbar, TB_ADDBUTTONS, btns.len, @bitCast(@intFromPtr(&btns)));
+    _ = SendMessageW(toolbar, TB_ADDBUTTONSW, btns.len, @bitCast(@intFromPtr(&btns)));
     const TB_BUTTONCOUNT: UINT = WM_USER + 24; // 0x0418 (probe-only; verified against commctrl.h)
     const TB_GETBUTTON: UINT = WM_USER + 23; // 0x0417
     try testing.expectEqual(@as(LRESULT, 2), SendMessageW(toolbar, TB_BUTTONCOUNT, 0, 0));
@@ -6307,6 +6364,22 @@ test "TBBUTTON + TB_BUTTONSTRUCTSIZE: real toolbar add and read-back" {
     const got = SendMessageW(toolbar, TB_GETBUTTON, 1, @bitCast(@intFromPtr(&readback)));
     try testing.expect(got != 0); // without TB_BUTTONSTRUCTSIZE, comctl32 uses a stale struct size and the read-back fails or returns garbage
     try testing.expectEqual(@as(i32, 101), readback.idCommand);
+}
+
+test "TB_ADDBUTTONSW: a populated toolbar's button text reads back as UTF-16 (01M970B8G item 3)" {
+    const parent = verifyMakeParent();
+    try testing.expect(parent != null);
+    defer _ = DestroyWindow(parent);
+    const toolbar = verifyChild(parent, cls_toolbar, TBSTYLE_FLAT | TBSTYLE_LIST, 1, 200, 30);
+    try testing.expect(toolbar != null);
+    try testing.expectEqual(@as(usize, 2), populateToolbar(toolbar, &.{ "Open", "\xff" }, 100));
+    const TB_GETBUTTONTEXTW: UINT = WM_USER + 75; // commctrl.h
+    var text: [16]u16 = undefined;
+    const len = SendMessageW(toolbar, TB_GETBUTTONTEXTW, 100, @bitCast(@intFromPtr(&text)));
+    try testing.expectEqual(@as(LRESULT, 4), len);
+    try testing.expectEqualSlices(u16, &.{ 'O', 'p', 'e', 'n' }, text[0..4]);
+    // The invalid label keeps its slot as an empty caption (a skip would put the next button at the wrong command id).
+    try testing.expectEqual(@as(LRESULT, 0), SendMessageW(toolbar, TB_GETBUTTONTEXTW, 101, @bitCast(@intFromPtr(&text))));
 }
 
 test "REBARBANDINFOW + RB_INSERTBAND_W: real rebar band insert and read-back" {
@@ -6401,6 +6474,90 @@ test "z-order: a realized tab sits BELOW its page widgets, so its WS_CLIPSIBLING
 
 fn verifyStyleVisible(h: HWND) bool {
     return (@as(u64, @bitCast(GetWindowLongPtrW(h, GWL_STYLE))) & WS_VISIBLE) != 0;
+}
+
+fn verifyLabelHwnd(w: *Window, c: *prism.Control) HWND {
+    for (w.widgets[0..w.n_widgets]) |e| if (e.control == c) return e.hwnd;
+    return null;
+}
+
+test "tab pages: two TabControls switch independently, and a nested TabControl's pages follow its ancestor (01M970B8G item 2)" {
+    var a0 = prism.TextBlock.init("a0");
+    var a1 = prism.TextBlock.init("a1");
+    var b0 = prism.TextBlock.init("b0");
+    var b1 = prism.TextBlock.init("b1");
+    const pages_a = [_]prism.TabPage{ .{ .title = "A0", .content = &a0.control }, .{ .title = "A1", .content = &a1.control } };
+    const pages_b = [_]prism.TabPage{ .{ .title = "B0", .content = &b0.control }, .{ .title = "B1", .content = &b1.control } };
+    var tca = prism.TabControl.init(&pages_a);
+    var tcb = prism.TabControl.init(&pages_b);
+    var kids = [_]*prism.Control{ &tca.control, &tcb.control };
+    var stack = prism.StackPanel.init(&kids);
+    var w = try Window.open("verify two tabs", 500, 500);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&stack.control);
+    const tab_a = verifyLabelHwnd(&w, &tca.control);
+    const tab_b = verifyLabelHwnd(&w, &tcb.control);
+    const ha0 = verifyLabelHwnd(&w, &a0.control);
+    const ha1 = verifyLabelHwnd(&w, &a1.control);
+    const hb0 = verifyLabelHwnd(&w, &b0.control);
+    const hb1 = verifyLabelHwnd(&w, &b1.control);
+    try testing.expect(tab_a != null and tab_b != null and ha0 != null and ha1 != null and hb0 != null and hb1 != null);
+    try testing.expect(verifyStyleVisible(ha0) and !verifyStyleVisible(ha1) and verifyStyleVisible(hb0) and !verifyStyleVisible(hb1));
+    // Switching A to its second page must not hide B's selected page (page index 0 on B would have been hidden by A's switch).
+    _ = SendMessageW(tab_a, TCM_SETCURSEL, 1, 0);
+    w.onTabSelChange(tab_a);
+    try testing.expect(!verifyStyleVisible(ha0) and verifyStyleVisible(ha1));
+    try testing.expect(verifyStyleVisible(hb0) and !verifyStyleVisible(hb1));
+    _ = SendMessageW(tab_b, TCM_SETCURSEL, 1, 0);
+    w.onTabSelChange(tab_b);
+    try testing.expect(!verifyStyleVisible(ha0) and verifyStyleVisible(ha1)); // B's switch leaves A's pages alone
+    try testing.expect(!verifyStyleVisible(hb0) and verifyStyleVisible(hb1));
+}
+
+test "tab pages: a nested TabControl hides with its outer page, shows its own selected page, and tags later outer widgets with the right page (01M970B8G item 2)" {
+    var n0 = prism.TextBlock.init("n0");
+    var n1 = prism.TextBlock.init("n1");
+    var o0 = prism.TextBlock.init("o0");
+    var o2 = prism.TextBlock.init("o2");
+    const inner_pages = [_]prism.TabPage{ .{ .title = "N0", .content = &n0.control }, .{ .title = "N1", .content = &n1.control } };
+    var inner = prism.TabControl.init(&inner_pages);
+    const outer_pages = [_]prism.TabPage{
+        .{ .title = "O0", .content = &o0.control },
+        .{ .title = "O1", .content = &inner.control },
+        .{ .title = "O2", .content = &o2.control },
+    };
+    var outer = prism.TabControl.init(&outer_pages);
+    var w = try Window.open("verify nested tabs", 500, 500);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&outer.control);
+    const tab_o = verifyLabelHwnd(&w, &outer.control);
+    const tab_i = verifyLabelHwnd(&w, &inner.control);
+    const hn0 = verifyLabelHwnd(&w, &n0.control);
+    const hn1 = verifyLabelHwnd(&w, &n1.control);
+    const ho0 = verifyLabelHwnd(&w, &o0.control);
+    const ho2 = verifyLabelHwnd(&w, &o2.control);
+    try testing.expect(tab_o != null and tab_i != null and hn0 != null and hn1 != null and ho0 != null and ho2 != null);
+    // The widget after the nested tab belongs to the outer's page 2, not to whatever the nested realize left behind (-1).
+    for (w.widgets[0..w.n_widgets]) |e| if (e.hwnd == ho2) try testing.expectEqual(@as(i16, 2), e.tab_page);
+    try testing.expect(verifyStyleVisible(ho0) and !verifyStyleVisible(tab_i) and !verifyStyleVisible(ho2));
+    _ = SendMessageW(tab_o, TCM_SETCURSEL, 1, 0);
+    w.onTabSelChange(tab_o);
+    try testing.expect(!verifyStyleVisible(ho0) and verifyStyleVisible(tab_i) and verifyStyleVisible(hn0) and !verifyStyleVisible(hn1));
+    _ = SendMessageW(tab_i, TCM_SETCURSEL, 1, 0);
+    w.onTabSelChange(tab_i);
+    try testing.expect(!verifyStyleVisible(hn0) and verifyStyleVisible(hn1));
+    _ = SendMessageW(tab_o, TCM_SETCURSEL, 2, 0);
+    w.onTabSelChange(tab_o);
+    try testing.expect(verifyStyleVisible(ho2) and !verifyStyleVisible(tab_i) and !verifyStyleVisible(hn1));
+    _ = SendMessageW(tab_o, TCM_SETCURSEL, 1, 0);
+    w.onTabSelChange(tab_o);
+    try testing.expect(verifyStyleVisible(hn1) and !verifyStyleVisible(hn0)); // the nested tab's own selection survives
 }
 
 test "tab pages: a NumericUpDown's spinner follows its buddy EDIT's page, hidden and shown with it (win32 gallery fault 2, 01M8XW22X)" {
@@ -6904,6 +7061,7 @@ extern "user32" fn PeekMessageW(*MSG, HWND, UINT, UINT, UINT) callconv(.winapi) 
 extern "user32" fn GetClassNameW(HWND, [*]u16, i32) callconv(.winapi) i32;
 extern "user32" fn EnumThreadWindows(DWORD, *const fn (HWND, LPARAM) callconv(.winapi) BOOL, LPARAM) callconv(.winapi) BOOL;
 extern "user32" fn IsWindowVisible(HWND) callconv(.winapi) BOOL;
+extern "user32" fn IsWindow(HWND) callconv(.winapi) BOOL;
 extern "user32" fn GetActiveWindow() callconv(.winapi) HWND;
 extern "user32" fn GetCursor() callconv(.winapi) HCURSOR;
 extern "kernel32" fn Sleep(DWORD) callconv(.winapi) void;
@@ -7248,6 +7406,60 @@ test "OS menu: a chosen row fires its action exactly once through the model (01M
     try testing.expectEqual(@as(u32, 0), v_cut_calls + v_paste_calls + v_sub_calls);
     try testing.expectEqual(@as(usize, 0), fx.layer.count); // the choice closed the level
     try testing.expectEqual(@as(u32, 1), fx.init_popups);
+}
+
+/// Overwrite the stack below the caller with a recognisable pattern (a stand-in for the frames a real modal loop would run).
+noinline fn vClobberStack() u8 {
+    var junk: [8192]u8 = undefined;
+    @memset(&junk, 0xA5);
+    std.mem.doNotOptimizeAway(&junk);
+    return junk[junk.len / 2];
+}
+
+test "OS menu: a legacy-children leaf fires through the no-submenu-hook fallback after the build frame is gone (01M970B8G item 1)" {
+    v_sub_calls = 0;
+    const kids = [_]prism.menu.MenuItem{.{ .label = "Child", .action = vSub }};
+    const items = [_]prism.ContextMenuItem{.{ .menu_item = .{ .label = "More", .children = &kids } }};
+    var cm = prism.ContextMenu.init(&items);
+    var session = OsMenuSession{ .root = &cm };
+    const hmenu = CreatePopupMenu() orelse return error.SkipZigTest;
+    defer _ = DestroyMenu(hmenu);
+    try appendContextMenuItems(&session, hmenu, cm.items, null, cm.invoke_caps);
+    try testing.expect(vClobberStack() == 0xA5); // the wrapped-children array lived in that dead frame
+    const w: *Window = undefined; // the fallback never touches the window
+    w.fireOsMenuChoice(&session, 0);
+    try testing.expectEqual(@as(u32, 1), v_sub_calls);
+}
+
+test "popup shells: the 17th distinct shell evicts a hidden one and a full registry of visible shells fails without a double free (01M970B8G item 5)" {
+    var w = try Window.open("verify shell registry", 400, 300);
+    defer w.deinit();
+    defer w.close();
+    var tbs: [MAX_POPUP_SHELLS + 2]prism.TextBlock = undefined;
+    for (&tbs) |*t| t.* = prism.TextBlock.init("shell");
+    const place = Window.EntryPlacement{ .origin = .{ .x = 10, .y = 10 }, .size = .{ .w = 40, .h = 30 }, .host = w.hwnd };
+    // 17 distinct controls, each shown, recorded and then closed (hidden, kept): the registry never grows past its cap.
+    for (&tbs, 0..) |*t, i| {
+        if (i == MAX_POPUP_SHELLS + 1) break;
+        const data = try std.heap.page_allocator.create(PopupShellData);
+        data.* = .{ .win = &w, .control = &t.control, .kind = .popup };
+        const hwnd = try w.createPopupShell(place, data);
+        try w.recordShell(&t.control, hwnd, data);
+        _ = ShowWindow(hwnd, SW_HIDE);
+    }
+    try testing.expectEqual(@as(usize, MAX_POPUP_SHELLS), w.n_popup_shells);
+    try testing.expect(w.popupShellEntryIdx(&tbs[0].control) == null); // the oldest hidden shell was evicted
+    try testing.expect(w.popupShellEntryIdx(&tbs[MAX_POPUP_SHELLS].control) != null);
+    // Every slot visible: nothing is safe to evict, the open fails and the caller (not recordShell) frees what it made.
+    for (w.popup_shells[0..w.n_popup_shells]) |e| _ = ShowWindow(e.hwnd, SW_SHOWNA);
+    const last = &tbs[MAX_POPUP_SHELLS + 1];
+    const data = try std.heap.page_allocator.create(PopupShellData);
+    data.* = .{ .win = &w, .control = &last.control, .kind = .popup };
+    const hwnd = try w.createPopupShell(place, data);
+    try testing.expectError(error.PopupShellFull, w.recordShell(&last.control, hwnd, data));
+    try testing.expect(IsWindow(hwnd) != 0); // recordShell destroyed nothing it did not own
+    _ = DestroyWindow(hwnd);
+    std.heap.page_allocator.destroy(data);
 }
 
 test "OS menu: a cap-denied row is drawn grayed and Enter on it chooses nothing (01M8QEP4K item 4)" {

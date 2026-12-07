@@ -40,6 +40,12 @@ pub fn partChrome(b: Borders, control_pad: u16) u16 {
     return 2 *| (b.horz +| control_pad) +| b.gap;
 }
 
+/// The client height left for the tree once the status bar's `bar_h` is taken off `client_h`. Saturating: a
+/// minimized or tiny client is shorter than the bar, and a plain `-` would underflow the u16.
+pub fn clientBelowBar(client_h: u16, bar_h: u16) u16 {
+    return client_h -| bar_h;
+}
+
 /// The tooltip text for a part: the full pane text when it is truncated, else empty (clears any earlier tip).
 pub fn tipFor(truncated: bool, text: []const u8) []const u8 {
     return if (truncated) text else "";
@@ -65,4 +71,9 @@ test "partChrome: both sides' border + padding plus the part gap" {
 test "tipFor: text only for a truncated part, empty (clearing) otherwise" {
     try testing.expectEqualStrings("a long message", tipFor(true, "a long message"));
     try testing.expectEqualStrings("", tipFor(false, "short"));
+}
+
+test "clientBelowBar: saturates at zero on a client shorter than the bar" {
+    try testing.expectEqual(@as(u16, 0), clientBelowBar(0, 22));
+    try testing.expectEqual(@as(u16, 10), clientBelowBar(32, 22));
 }

@@ -86,7 +86,7 @@ pub const NumericUpDown = struct {
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const NumericUpDown = @fieldParentPtr("control", c);
         // `value` is the raw (non-normalized) current value — win32 realize reads it via
-        // @intFromFloat(@round(spec.value)). `range_min`/`range_max` are the integer range bounds fed to
+        // `toI32Saturating(spec.value)`. `range_min`/`range_max` are the integer range bounds fed to
         // UDM_SETRANGE32. `range_step` is informational (onNudDelta drives via NumericUpDown.adjust(iDelta)).
         return .{
             .kind = .numericupdown,

@@ -45,7 +45,67 @@ pub fn insetFromAdjusted(left: i32, top: i32, right: i32, bottom: i32) ?prism.Ta
     return .{ .left = @intCast(left), .top = @intCast(top), .right = @intCast(r), .bottom = @intCast(b) };
 }
 
+/// Which tab page a realized widget belongs to: the entry index of the TabControl that owns it and the page's
+/// index. `owner == null` is a widget outside every tab page. A nested TabControl's own entry is tagged as a
+/// widget of the OUTER page; its pages' widgets are tagged with it as owner.
+pub const Tag = struct { owner: ?usize = null, page: i16 = -1 };
+
+/// What a tab switch does to each entry (`tags` is the window's widget list, in creation order, so an owner's
+/// index is always below its widgets'): `true` = show, `false` = hide, `null` = untouched. Entries owned by
+/// `tab` follow `page == new_page`. A nested tab's page widgets follow their ancestor: hidden with it, and shown
+/// again only when they are on that nested tab's own selected page (`selected[i]`, the page of tab entry `i`).
+/// Entries of any other TabControl are never touched, so two tabs switch independently.
+pub fn applySelection(tags: []const Tag, selected: []const i16, tab: usize, new_page: i16, out: []?bool) void {
+    std.debug.assert(tags.len == selected.len and tags.len == out.len);
+    for (tags, 0..) |t, i| {
+        out[i] = null;
+        const o = t.owner orelse continue;
+        if (o == tab) {
+            out[i] = (t.page == new_page);
+        } else if (o < i) {
+            if (out[o]) |ancestor_shown| out[i] = ancestor_shown and t.page == selected[o];
+        }
+    }
+}
+
 const testing = std.testing;
+
+test "applySelection: two TabControls switch independently" {
+    // 0: tab A, 1: A page0 widget, 2: A page1 widget, 3: tab B, 4: B page0 widget, 5: B page1 widget
+    const tags = [_]Tag{ .{}, .{ .owner = 0, .page = 0 }, .{ .owner = 0, .page = 1 }, .{}, .{ .owner = 3, .page = 0 }, .{ .owner = 3, .page = 1 } };
+    const sel = [_]i16{ 0, -1, -1, 0, -1, -1 };
+    var out: [6]?bool = undefined;
+    applySelection(&tags, &sel, 0, 1, &out);
+    try testing.expectEqual(@as(?bool, false), out[1]);
+    try testing.expectEqual(@as(?bool, true), out[2]);
+    try testing.expectEqual(@as(?bool, null), out[4]); // B's pages are not A's to hide
+    try testing.expectEqual(@as(?bool, null), out[5]);
+    try testing.expectEqual(@as(?bool, null), out[0]);
+}
+
+test "applySelection: a nested tab's pages hide with the outer page and show only on their own selected page" {
+    // 0: outer tab, 1: outer p0 widget, 2: nested tab (outer p1), 3: nested p0 widget, 4: nested p1 widget, 5: outer p1 widget
+    const tags = [_]Tag{ .{}, .{ .owner = 0, .page = 0 }, .{ .owner = 0, .page = 1 }, .{ .owner = 2, .page = 0 }, .{ .owner = 2, .page = 1 }, .{ .owner = 0, .page = 1 } };
+    const sel = [_]i16{ 0, -1, 1, -1, -1, -1 }; // the nested tab shows its page 1
+    var out: [6]?bool = undefined;
+    applySelection(&tags, &sel, 0, 1, &out); // outer -> page 1
+    try testing.expectEqual(@as(?bool, false), out[1]);
+    try testing.expectEqual(@as(?bool, true), out[2]);
+    try testing.expectEqual(@as(?bool, false), out[3]); // nested page 0: not the nested tab's selection
+    try testing.expectEqual(@as(?bool, true), out[4]);
+    try testing.expectEqual(@as(?bool, true), out[5]);
+    applySelection(&tags, &sel, 0, 0, &out); // outer -> page 0: the nested tab's pages all hide with it
+    try testing.expectEqual(@as(?bool, true), out[1]);
+    try testing.expectEqual(@as(?bool, false), out[2]);
+    try testing.expectEqual(@as(?bool, false), out[3]);
+    try testing.expectEqual(@as(?bool, false), out[4]);
+    // switching the NESTED tab touches only its own pages
+    applySelection(&tags, &sel, 2, 0, &out);
+    try testing.expectEqual(@as(?bool, null), out[1]);
+    try testing.expectEqual(@as(?bool, true), out[3]);
+    try testing.expectEqual(@as(?bool, false), out[4]);
+    try testing.expectEqual(@as(?bool, null), out[5]);
+}
 
 test "insetFromAdjusted: a real reply becomes the four insets; an untouched or nonsense rect is null" {
     // v5 SysTabControl32, 96 dpi, DEFAULT_GUI_FONT, measured on Windows 2026-12-03.

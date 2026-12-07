@@ -143,6 +143,7 @@ pub const ProgressBar = controls.ProgressBar;
 pub const RadioButton = controls.RadioButton;
 pub const ComboBox = controls.ComboBox;
 pub const Slider = controls.Slider;
+pub const toI32Saturating = controls.toI32Saturating;
 pub const ScrollBar = controls.ScrollBar;
 pub const ScrollBarOrientation = controls.ScrollBarOrientation; // vertical / horizontal axis enum
 pub const StackPanel = controls.StackPanel;

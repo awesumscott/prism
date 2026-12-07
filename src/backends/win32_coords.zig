@@ -604,3 +604,18 @@ test "hostRoute: with nothing held an up in a slot is declined; a down in a slot
     const r = hostRoute(&f.root.control, .{ .up = .{ .x = br.x + 1, .y = br.y + 1 } }, false, true).route;
     try testing.expect(!r.up.missed);
 }
+
+/// A NumericUpDown float (range bound or value) as the updown's `i32` position: NaN is 0, out-of-range saturates. The range
+/// bounds need it as much as the value: a valid range wider than `i32` (max = 1e20) must not trap `@intFromFloat`.
+pub fn updownPos(v: f32) i32 {
+    return prism.toI32Saturating(v);
+}
+
+test "updownPos: a NumericUpDown whose range is wider than i32 saturates its bounds and value instead of trapping" {
+    var nud = try prism.NumericUpDown.init(.{ .min = -1e20, .max = 1e20, .step = 1, .value = 1e20 });
+    const spec = nud.control.vtable.widget.?(&nud.control);
+    try std.testing.expectEqual(@as(i32, std.math.minInt(i32)), updownPos(spec.range_min));
+    try std.testing.expectEqual(@as(i32, std.math.maxInt(i32)), updownPos(spec.range_max));
+    try std.testing.expectEqual(@as(i32, std.math.maxInt(i32)), updownPos(spec.value));
+    try std.testing.expectEqual(@as(i32, 0), updownPos(std.math.nan(f32)));
+}

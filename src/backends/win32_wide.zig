@@ -49,6 +49,15 @@ pub fn toWide(buf: []u16, s: []const u8) Error![:0]u16 {
     return buf[0..n :0];
 }
 
+/// `toWide`, but invalid UTF-8 yields the empty caption instead of an error. For row-indexed sites (list rows, tabs,
+/// tree items, toolbar buttons): skipping a bad label would shift every later native item off its model index.
+pub fn toWideOrEmpty(buf: []u16, s: []const u8) [:0]u16 {
+    return toWide(buf, s) catch {
+        buf[0] = 0;
+        return buf[0..0 :0];
+    };
+}
+
 /// The whole of `s` as UTF-16: in `stack` when it fits, else in an allocation `deinit` frees.
 pub const Wide = struct {
     z: [:0]u16,
@@ -100,6 +109,13 @@ test "invalid UTF-8 is an error, including a sequence cut off at the end" {
     try testing.expectError(error.InvalidUtf8, utf16Len("\xc3\x28")); // bad continuation
     try testing.expectError(error.InvalidUtf8, utf16Len("\xed\xa0\x80")); // surrogate half
     try testing.expectError(error.InvalidUtf8, utf16Len("\xf4\x90\x80\x80")); // above U+10FFFF
+}
+
+test "toWideOrEmpty: invalid UTF-8 is an empty caption, valid text round-trips" {
+    var buf: [8]u16 = undefined;
+    try testing.expectEqual(@as(usize, 0), toWideOrEmpty(&buf, "\xff").len);
+    try testing.expectEqual(@as(u16, 0), buf[0]);
+    try testing.expectEqualSlices(u16, &.{ 'o', 'k' }, toWideOrEmpty(&buf, "ok"));
 }
 
 test "Wide: fits on the stack, else allocates the whole text (no truncation)" {
