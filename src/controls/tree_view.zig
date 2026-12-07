@@ -123,10 +123,10 @@ pub const TreeView = struct {
         return .{ .kind = .tree, .tree_nodes = self.node_descs, .selected = self.cursor, .theme = self.theme };
     }
 
-    /// Build a TreeView over `roots`. Allocates the visible-row index + the per-row listitem controls
-    /// on an internal `scratch` arena seeded from `alloc` (see the module doc's DATA OWNERSHIP note,
-    /// R2). `roots` and every node's `children` slice must outlive the control. Fallible (it allocates),
-    /// like `List.init`.
+    /// Build a TreeView over `roots`. Allocates the visible-row index on an internal `scratch` arena seeded
+    /// from `alloc` and the per-row listitem controls in a pointer-stable pool on `alloc` (see the module
+    /// doc's DATA OWNERSHIP note). `roots` and every node's `children` slice must outlive the control.
+    /// Fallible (it allocates), like `List.init`; a failure frees whatever was allocated so far.
     pub fn init(alloc: std.mem.Allocator, roots: []TreeNode) !TreeView {
         var self = TreeView{
             .control = .{ .vtable = &vtable, .role = .list, .on_keystroke = onKeystroke, .on_wheel = onWheel, .on_context_request = onContextRequest },
@@ -137,6 +137,7 @@ pub const TreeView = struct {
             .kids = &.{},
             .node_descs = &.{},
         };
+        errdefer self.deinit();
         try self.flatten();
         return self;
     }
@@ -1985,4 +1986,17 @@ test "TreeView native: paint and arrange read the row pitch layout measured, not
     try testing.expectEqual(@as(u16, 6 + 12), band.y);
     try testing.expectEqual(accent, ps.get(8, band.y)); // the highlight starts where the row was arranged
     try testing.expect(ps.get(8, band.y - 1) != accent);
+}
+
+test "TreeView.init: a failure at any allocation frees what was allocated so far" {
+    var kids = [_]TreeNode{ .{ .label = "a" }, .{ .label = "b" } };
+    var roots = [_]TreeNode{ .{ .label = "one", .children = &kids, .expanded = true }, .{ .label = "two" } };
+    var i: usize = 0;
+    while (i < 8) : (i += 1) {
+        var fa = std.testing.FailingAllocator.init(testing.allocator, .{ .fail_index = i });
+        if (TreeView.init(fa.allocator(), &roots)) |tv_ok| {
+            var tv = tv_ok;
+            tv.deinit();
+        } else |err| try testing.expectEqual(error.OutOfMemory, err);
+    }
 }
