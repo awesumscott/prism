@@ -190,6 +190,25 @@ const Handoff = struct {
     }
 };
 
+/// `rect` clipped to a `w` by `h` surface: the part to upload, and the word range of the surface it spans (from its first
+/// pixel to its last, `len` words, so the rows in between are carried whole). Null when nothing is left.
+const Clip = struct { x: u16, y: u16, w: u16, h: u16, start: usize, len: usize };
+fn clipUpload(rect: PixelRect, w: u16, h: u16) ?Clip {
+    const x = @min(rect.x, w);
+    const y = @min(rect.y, h);
+    const rw = @min(rect.w, w - x);
+    const rh = @min(rect.h, h - y);
+    if (rw == 0 or rh == 0) return null;
+    return .{ .x = x, .y = y, .w = rw, .h = rh, .start = @as(usize, y) * w + x, .len = (@as(usize, rh) - 1) * w + rw };
+}
+
+/// The words as the texture wants them: as they are for bgra, else converted into `scratch` (at least `words.len` long).
+fn stage(layout: Layout, words: []const u32, scratch: []u32) []const u32 {
+    if (layout == .bgra) return words;
+    toRgba(scratch[0..words.len], words);
+    return scratch[0..words.len];
+}
+
 const Shell = struct {
     alloc: std.mem.Allocator,
     opts: Options,
@@ -500,21 +519,17 @@ const Shell = struct {
             self.stats.textures += 1;
             rect = .{ .w = w, .h = h };
         }
-        const x = @min(rect.x, w);
-        const y = @min(rect.y, h);
-        const rw = @min(rect.w, w - x);
-        const rh = @min(rect.h, h - y);
-        if (rw == 0 or rh == 0) return;
-        const start = @as(usize, y) * w + x;
-        const words = pixels[start..][0 .. (@as(usize, rh) - 1) * w + rw];
-        const data: []const u32 = if (self.layout == .bgra) words else blk: {
-            if (self.scratch.len < words.len) {
-                if (self.scratch.len > 0) self.alloc.free(self.scratch);
-                self.scratch = try self.alloc.alloc(u32, words.len);
-            }
-            toRgba(self.scratch[0..words.len], words);
-            break :blk self.scratch[0..words.len];
-        };
+        const c = clipUpload(rect, w, h) orelse return;
+        const words = pixels[c.start..][0..c.len];
+        if (self.layout == .rgba and self.scratch.len < words.len) {
+            if (self.scratch.len > 0) self.alloc.free(self.scratch);
+            self.scratch = try self.alloc.alloc(u32, words.len);
+        }
+        const data = stage(self.layout, words, self.scratch);
+        const x = c.x;
+        const y = c.y;
+        const rw = c.w;
+        const rh = c.h;
         self.queue.writeTexture(
             .{ .texture = self.tex.?, .origin = .{ .x = x, .y = y } },
             std.mem.sliceAsBytes(data),
@@ -543,6 +558,36 @@ test "toRgba swaps red and blue, keeps green, makes the word opaque" {
     try std.testing.expectEqualSlices(u32, &.{ 0xFF332211, 0xFF0000FF, 0xFFFF0000, 0xFF000000 }, &dst);
     // As bytes: R, G, B, A.
     try std.testing.expectEqualSlices(u8, &.{ 0x11, 0x22, 0x33, 0xFF }, std.mem.sliceAsBytes(dst[0..1]));
+}
+
+test "clipUpload: the rect is clipped to the surface and spans whole rows between its first and last pixel" {
+    const c = clipUpload(.{ .x = 2, .y = 1, .w = 3, .h = 2 }, 10, 4).?;
+    try std.testing.expectEqual(@as(u16, 2), c.x);
+    try std.testing.expectEqual(@as(u16, 1), c.y);
+    try std.testing.expectEqual(@as(u16, 3), c.w);
+    try std.testing.expectEqual(@as(u16, 2), c.h);
+    try std.testing.expectEqual(@as(usize, 12), c.start);
+    try std.testing.expectEqual(@as(usize, 13), c.len); // one full row of 10, then 3
+    // Overhanging the right and bottom edges: clipped to what is there.
+    const o = clipUpload(.{ .x = 8, .y = 3, .w = 5, .h = 5 }, 10, 4).?;
+    try std.testing.expectEqual(@as(u16, 2), o.w);
+    try std.testing.expectEqual(@as(u16, 1), o.h);
+    try std.testing.expectEqual(@as(usize, 38), o.start);
+    try std.testing.expectEqual(@as(usize, 2), o.len); // ends exactly at the last pixel
+    // Nothing left: past the edge, or empty.
+    try std.testing.expect(clipUpload(.{ .x = 10, .y = 0, .w = 3, .h = 3 }, 10, 4) == null);
+    try std.testing.expect(clipUpload(.{ .x = 0, .y = 4, .w = 3, .h = 3 }, 10, 4) == null);
+    try std.testing.expect(clipUpload(.{ .x = 0, .y = 0, .w = 0, .h = 3 }, 10, 4) == null);
+    // The whole surface.
+    const all = clipUpload(.{ .w = 10, .h = 4 }, 10, 4).?;
+    try std.testing.expectEqual(@as(usize, 40), all.len);
+}
+
+test "stage: bgra words pass through, rgba words are converted into the scratch" {
+    const words = [_]u32{ 0x00112233, 0x00FF0000 };
+    var scratch: [4]u32 = undefined;
+    try std.testing.expectEqualSlices(u32, &words, stage(.bgra, &words, &scratch));
+    try std.testing.expectEqualSlices(u32, &.{ 0xFF332211, 0xFF0000FF }, stage(.rgba, &words, &scratch));
 }
 
 test "layoutOf: the byte order of the formats the present copies" {

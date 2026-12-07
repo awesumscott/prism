@@ -2,8 +2,8 @@
 //! `runApp`, presented whichever way `--mode` picks — the founding thesis as a runtime flag:
 //!
 //!   zig build run-runapp_demo -- --mode terminal   # cell render → ANSI over the TTY (needs a real TTY)
-//!   zig build run-runapp_demo -- --mode window      # cell render → pixels (host: render-to-buffer)
-//!   zig build run-runapp_demo -- --mode window=ppm  # …dump the pixels as a PPM image (see below)
+//!   zig build run-runapp_demo -- --mode window      # cell render → pixels; a desktop-host build opens the window
+//!   zig build run-runapp_demo -- --mode window --ppm 2> out.ppm  # …dump the pixels as a PPM image, no window
 //!   zig build run-runapp_demo -- --mode semantic    # the cap-gated agent tree, to stdout
 //!   zig build run-runapp_demo -- --mode native      # OS-drawn widgets (Windows targets only)
 //!
@@ -19,9 +19,10 @@ const tree = @import("app_tree.zig");
 // Zig passes args/environ to `main` (capability-style) — take `Init.Minimal` and hand `init.args` to
 // `runApp`, which owns the `--mode` parse.
 pub fn main(init: std.process.Init.Minimal) !void {
-    // A `--ppm` convenience flag flips the host window sink to a PPM dump (so `--mode window` is visibly
-    // observable from a shell, not just a one-line summary).
-    var window_sink: app_module.WindowSink = .summary;
+    // No named sink: `--mode window` opens the desktop window when this build has the host (and prints the summary
+    // when it has none). `--ppm` names the PPM dump, which renders to a buffer and opens nothing, so the mode is
+    // observable from a shell.
+    var window_sink: ?app_module.WindowSink = null;
     {
         var it = try init.args.iterateAllocator(std.heap.page_allocator);
         defer it.deinit();

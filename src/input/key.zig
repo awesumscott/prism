@@ -223,7 +223,7 @@ pub const Keystroke = union(enum) {
     pub fn isContextRequest(self: Keystroke) bool {
         return switch (self) {
             .text => false,
-            .chord => |c| c.key == .context_menu or (c.key == .f10 and c.mods.shift and !c.mods.ctrl and !c.mods.alt),
+            .chord => |c| c.key == .context_menu or (c.key == .f10 and c.mods.shift and !c.mods.ctrl and !c.mods.alt and !c.mods.meta),
         };
     }
     /// The one integer form across the C and web ABIs: bit 31 clear is a text scalar; bit 31 set is a chord,
@@ -279,6 +279,15 @@ test "fromKey" {
     try t.expectEqual(Key.enter, ne.chord.key);
     try t.expect(ne.chord.mods.eql(.{ .ctrl = true }));
     try t.expectEqual(Key.arrow_up, Keystroke.fromKey(.arrow_up, .{}).?.chord.key);
+}
+
+test "isContextRequest: Shift+F10 alone, never with Ctrl, Alt or Meta" {
+    const t = std.testing;
+    try t.expect(Keystroke.with(.f10, .{ .shift = true }).isContextRequest());
+    try t.expect(Keystroke.key(.context_menu).isContextRequest());
+    for ([_]Mods{ .{ .shift = true, .ctrl = true }, .{ .shift = true, .alt = true }, .{ .shift = true, .meta = true } }) |m| {
+        try t.expect(!Keystroke.with(.f10, m).isContextRequest());
+    }
 }
 
 test "fromC0" {
