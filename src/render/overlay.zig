@@ -353,14 +353,20 @@ pub const OverlayLayer = struct {
     /// Route a click: the topmost entry covering `(x, y)` takes it through `hit_test.pointerDown` — the
     /// SAME route the main tree uses (a cap-checked `.invoke`, else the nearest `activate_at` ancestor,
     /// so a TreeView in a flyout selects the clicked row). Returns the hit control (whatever the outcome;
-    /// the entry root when the point lands on the entry but on none of its nodes), or null if the point
+    /// the entry root, invoked like a hit, when the point lands on the entry but on none of its nodes), or null if the point
     /// missed every overlay (the host decides: fall to the main tree, or dismiss a modal).
     pub fn pointerDown(self: *const OverlayLayer, x: u16, y: u16, caps: CapSet) ?*Control {
         var i: usize = self.count;
         while (i > 0) {
             i -= 1;
             const e = self.entries[i];
-            if (e.rect.contains(x, y)) return hit_test.pointerDown(e.control, x, y, caps) orelse e.control;
+            if (!e.rect.contains(x, y)) continue;
+            // An entry not yet arranged to its rect (a click before the first composite) has no node under the
+            // point: the click still lands on the entry, so it invokes the entry's own control.
+            return hit_test.pointerDown(e.control, x, y, caps) orelse {
+                @import("../semantic/semantic.zig").invokeAction(e.control, .invoke, caps) catch {};
+                return e.control;
+            };
         }
         return null;
     }
@@ -583,6 +589,16 @@ test "OverlayLayer.pointerDown: routes a click through the cap-checked invoke" {
     try testing.expectEqual(@as(u32, 1), overlay_invoke_count);
     // A miss routes nothing.
     try testing.expectEqual(@as(?*Control, null), layer.pointerDown(11, 3, .{ .held = &.{ADMIN} }));
+}
+
+test "OverlayLayer.pointerDown: a click on an entry not yet arranged still invokes the entry (01M98VCD2 item 17)" {
+    var btn = Button.init("Go", &.{.{ .verb = .invoke, .handler = overlayInvokeHandler }});
+    var layer = OverlayLayer{};
+    _ = try layer.push(&btn.control, .{ .x = 1, .y = 1, .w = 8, .h = 1 }, null);
+    // no render: the button's own rect is still empty, so no node lies under (1, 1)
+    overlay_invoke_count = 0;
+    try testing.expectEqual(&btn.control, layer.pointerDown(1, 1, .{}).?);
+    try testing.expectEqual(@as(u32, 1), overlay_invoke_count);
 }
 
 test "OverlayLayer.pointerDown: a TreeView in a flyout takes row clicks (the activate_at fallback)" {
