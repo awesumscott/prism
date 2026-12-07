@@ -50,7 +50,7 @@ pub const TimePicker = struct {
     hour_sig: ?*Signal(u8) = null,
     minute_sig: ?*Signal(u8) = null,
     /// Per-instance foreground override.
-    fg: Color = .default,
+    fg: ?Color = null,
     /// Optional on_change: fires when either field changes.
     on_change: ?*const fn (*Control, hour: u8, minute: u8, ctx: ?*anyopaque) void = null,
 
@@ -188,12 +188,12 @@ pub const TimePicker = struct {
         if (r.w == 0 or r.h == 0) return;
         const end_x = r.x +| r.w;
 
-        const base: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
+        const base: Color = s.theme.contentInk(self.fg, false);
         const accent = s.theme.color(.accent);
         const border = s.theme.color(.border);
 
         // "HH" — accent if hour is active+focused
-        const focused = c.focused and s.host_focused;
+        const focused = c.focusLit(s.host_focused);
         const h_col: Color = if (focused and self.active == .hour) accent else base;
         const m_col: Color = if (focused and self.active == .minute) accent else base;
 
@@ -227,7 +227,7 @@ pub const TimePicker = struct {
         const r = pc.r;
 
         // 1) Sunken recessed field.
-        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+        const bg_rgba = painter.fill(theme, .bg);
         painter.fillRect(r, bg_rgba);
         const bevel = painter.bevelPairPx(theme, .raised);
         const lit_c = bevel.light;
@@ -245,7 +245,7 @@ pub const TimePicker = struct {
             const aff_h = r.h -| 2 *| @as(u32, m.bevel_width);
             const up = PixelRect{ .x = aff_x, .y = aff_y, .w = aff_w, .h = aff_h / 2 };
             const dn = PixelRect{ .x = aff_x, .y = aff_y +| aff_h / 2, .w = aff_w, .h = aff_h -| aff_h / 2 };
-            const fg_rgba = painter.resolveColor(theme.color(.fg), false);
+            const fg_rgba = painter.ink(theme, .fg);
             painter.fillRect(up, bg_rgba);
             painter.bevelFrame(up, lit_c, dark_c, m.bevel_width);
             drawChevron(painter, up, fg_rgba, true);
@@ -255,12 +255,12 @@ pub const TimePicker = struct {
         }
 
         // 3) The formatted time text, active sub-field accent-inked when focused.
-        const base: Color = if (self.fg == .default) theme.color(.fg) else self.fg;
+        const base: Color = theme.contentInk(self.fg, false);
         const accent = theme.color(.accent);
-        const focused = c.focused and painter.ps.host_focused;
+        const focused = c.focusLit(painter.ps.host_focused);
         const h_col: Color = if (focused and self.active == .hour) accent else base;
         const m_col: Color = if (focused and self.active == .minute) accent else base;
-        const border_rgba = painter.resolveColor(theme.color(.border), false);
+        const border_rgba = painter.ink(theme, .border);
         var buf: [5]u8 = undefined;
         const time_str = std.mem.print(&buf, "{d:0>2}:{d:0>2}", .{ self.currentHour(), self.currentMinute() }) catch "??:??";
         const tx = r.x +| pad;

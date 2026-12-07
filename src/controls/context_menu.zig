@@ -917,7 +917,7 @@ pub const ContextMenu = struct {
         const r = pc.r;
 
         // 1) Panel face fill + a raised bevel frame (the popup pops UP off the surface).
-        const bg = painter.resolveColor(theme.color(.bg), true);
+        const bg = painter.fill(theme, .bg);
         painter.fillRect(r, bg);
         const bevel = painter.bevelPairPx(theme, .raised);
         const lit = bevel.light;
@@ -926,9 +926,9 @@ pub const ContextMenu = struct {
 
         // 2) Rows: one pixel-line-height apart, inset by the bevel + pad. A separator is an etched 1px rule;
         //    the highlighted row gets an accent fill with bg-inked text; others ink fg over bg.
-        const fg = painter.resolveColor(theme.color(.fg), false);
-        const accent = painter.resolveColor(theme.color(.accent), true);
-        const sel_text = painter.resolveColor(theme.color(.bg), false);
+        const fg = painter.ink(theme, .fg);
+        const accent = painter.fill(theme, .accent);
+        const sel_text = painter.ink(theme, .bg);
         const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
         const lh = @as(u32, painter.ps.metrics.line_height);
         const x0 = r.x +| pad;

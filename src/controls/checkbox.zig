@@ -37,7 +37,7 @@ pub const Checkbox = struct {
     /// `null` ⇒ follow the library-wide glyph policy (`prism.glyphs`) — Unicode by default, ASCII when
     /// forced or when the backend detected a non-UTF-8 terminal. Set it to override one checkbox.
     marks: ?Marks = null,
-    fg: Color = .default,
+    fg: ?Color = null,
     /// Bevel affordance for the mark-box (the `[ ]`/`[x]` frame). On the CELL/ASCII projection a bevel is
     /// drawn in ONE uniform color (`theme.bevelCell`) regardless of `.raised`/`.recessed` — a two-tone
     /// `[`/`]` reads as a bug (the light/dark edge shading is a pixel-projection affordance). `.flat`
@@ -137,8 +137,7 @@ pub const Checkbox = struct {
         const end = r.x +| r.w;
         // Theme-resolved: focus → accent, otherwise the theme's fg (an explicit per-instance `fg`
         // override, ≠ .default, still wins).
-        const base: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
-        const col: Color = if (c.focused and s.host_focused) s.theme.color(.accent) else base;
+        const col: Color = s.theme.contentInk(self.fg, c.focusLit(s.host_focused));
         const m = self.currentMarks();
         const box = if (self._checked) m.on else m.off;
 
@@ -179,7 +178,7 @@ pub const Checkbox = struct {
         const m = pc.m;
         const r = pc.r;
 
-        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+        const bg_rgba = painter.fill(theme, .bg);
 
         // 1) The indicator box — a sunken `checkbox_box_px` square, vertically centered at the left.
         const box: u32 = @min(@as(u32, m.checkbox_box_px), r.h);
@@ -193,7 +192,7 @@ pub const Checkbox = struct {
         painter.sunkenFrame(box_rect, light, dark, m.bevel_width);
 
         // 2) The check glyph — a `✓` (proportional/cell) inside the box when checked, in the fg/accent.
-        const mark_color: Color = if (c.focused and painter.ps.host_focused) theme.color(.accent) else if (self.fg == .default) theme.color(.fg) else self.fg;
+        const mark_color: Color = theme.contentInk(self.fg, c.focusLit(painter.ps.host_focused));
         const mark_rgba = painter.resolveColor(mark_color, false);
         if (self._checked) {
             const inset = @as(u32, m.bevel_width) +| 1;
@@ -208,8 +207,8 @@ pub const Checkbox = struct {
         painter.drawText(label_x, label_y, self.label, mark_rgba, bg_rgba);
 
         // 4) Focus ring around the whole control when focused.
-        if (c.focused and painter.ps.host_focused) {
-            const ring = painter.resolveColor(theme.color(.accent), false);
+        if (c.focusLit(painter.ps.host_focused)) {
+            const ring = painter.ink(theme, .accent);
             painter.focusRing(r, ring, m.focus_ring_inset);
         }
     }

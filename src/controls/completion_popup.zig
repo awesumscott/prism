@@ -350,7 +350,7 @@ pub const CompletionPopup = struct {
         const r = pc.r;
 
         // 1) The SUNKEN panel: a recessed field fill + sunken frame (the popup border).
-        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+        const bg_rgba = painter.fill(theme, .bg);
         painter.fillRect(r, bg_rgba);
         const bevel = painter.bevelPairPx(theme, .raised);
         const lit_c = bevel.light;
@@ -359,9 +359,9 @@ pub const CompletionPopup = struct {
 
         // 2) Visible candidate rows, one line-height apart, inset by the bevel + pad. The selected row
         //    gets an accent fill with bg-inked text; others ink fg over bg.
-        const fg_rgba = painter.resolveColor(theme.color(.fg), false);
-        const accent_rgba = painter.resolveColor(theme.color(.accent), true);
-        const sel_text_rgba = painter.resolveColor(theme.color(.bg), false);
+        const fg_rgba = painter.ink(theme, .fg);
+        const accent_rgba = painter.fill(theme, .accent);
+        const sel_text_rgba = painter.ink(theme, .bg);
         const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
         const lh = @as(u32, painter.ps.metrics.line_height);
         const x0 = r.x +| pad;

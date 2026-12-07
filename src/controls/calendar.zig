@@ -102,8 +102,8 @@ pub const Calendar = struct {
     selected_day: ?u5 = 1,
     /// Optional bound signal. When set, `currentDay()` reads through it; `setDay()` writes it.
     day_sig: ?*Signal(u8) = null,
-    /// Per-instance foreground override. `.default` ⇒ theme fg.
-    fg: Color = .default,
+    /// Per-instance foreground override. null ⇒ theme fg.
+    fg: ?Color = null,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -210,7 +210,7 @@ pub const Calendar = struct {
         if (r.w == 0 or r.h == 0) return;
         const end_x = r.x +| r.w;
 
-        const base: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
+        const base: Color = s.theme.contentInk(self.fg, false);
         const accent = s.theme.color(.accent);
         const border = s.theme.color(.border);
 
@@ -256,7 +256,7 @@ pub const Calendar = struct {
         const r = pc.r;
 
         // 1) Recessed field + the sunken frame (the calendar reads as an input-field-like grid).
-        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+        const bg_rgba = painter.fill(theme, .bg);
         painter.fillRect(r, bg_rgba);
         const bevel = painter.bevelPairPx(theme, .raised);
         const lit_c = bevel.light;
@@ -271,7 +271,7 @@ pub const Calendar = struct {
         if (col_w == 0) return;
 
         // 2) Header row — the weekday labels in the border token.
-        const border_rgba = painter.resolveColor(theme.color(.border), false);
+        const border_rgba = painter.ink(theme, .border);
         const labels = [_][]const u8{ "Su", "Mo", "Tu", "We", "Th", "Fr", "Sa" };
         const y0 = r.y +| pad;
         for (labels, 0..) |lbl, ci| {
@@ -279,10 +279,10 @@ pub const Calendar = struct {
         }
 
         // 3) Day cells, one grid row below the header. The selected day inks an accent-filled highlight.
-        const base: Color = if (self.fg == .default) theme.color(.fg) else self.fg;
+        const base: Color = theme.contentInk(self.fg, false);
         const base_rgba = painter.resolveColor(base, false);
-        const accent_rgba = painter.resolveColor(theme.color(.accent), true);
-        const sel_text = painter.resolveColor(theme.color(.bg), false);
+        const accent_rgba = painter.fill(theme, .accent);
+        const sel_text = painter.ink(theme, .bg);
         const first_dow = weekdayOfFirst(self.year, self.month);
         const days = daysIn(self.year, self.month);
         const sel = self.currentDay();

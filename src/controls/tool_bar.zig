@@ -139,8 +139,8 @@ pub const ToolBar = struct {
         const r = pc.r;
 
         // 1) Face gradient: the lit bevel highlight at the top fading toward the bg — the raised-band sheen.
-        const lit = painter.resolveColor(theme.color(.bevel_light), false);
-        const bg = painter.resolveColor(theme.color(.bg), true);
+        const lit = painter.ink(theme, .bevel_light);
+        const bg = painter.fill(theme, .bg);
         painter.gradientFill(r, lit, bg, .vertical);
 
         // 2) The raised bevel frame: lit on top/left, shadow on bottom/right, at the theme's bevel width.

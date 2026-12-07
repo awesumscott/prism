@@ -50,8 +50,8 @@ pub const NumericUpDown = struct {
     /// The bounded value (min, max, step, current value or bound signal). Reached through the accessors
     /// below; `min`/`max`/`value` are no longer public fields.
     range: RangeValue,
-    /// Per-instance foreground override. `.default` ⇒ `s.theme.color(.fg)`.
-    fg: Color = .default,
+    /// Per-instance foreground override. null ⇒ `s.theme.color(.fg)`.
+    fg: ?Color = null,
     /// Optional callback fired on value change. Receives `(*Control, new_value, ctx)`.
     on_change: ?*const fn (*Control, value: f32, ctx: ?*anyopaque) void = null,
     /// Number of decimal places shown (0 = whole numbers; clamped to 0..6 when formatted).
@@ -215,8 +215,7 @@ pub const NumericUpDown = struct {
         const r = c.rect;
         if (r.w == 0 or r.h == 0) return;
         const end = r.x +| r.w;
-        const base: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
-        const val_col: Color = if (c.focused and s.host_focused) s.theme.color(.accent) else base;
+        const val_col: Color = s.theme.contentInk(self.fg, c.focusLit(s.host_focused));
         const spin_col = s.theme.color(.border);
 
         var buf: [64]u8 = undefined;
@@ -244,7 +243,7 @@ pub const NumericUpDown = struct {
         const bevel = painter.bevelPairPx(theme, .raised);
         const lit_c = bevel.light;
         const dark_c = bevel.dark; // calculated shadow
-        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+        const bg_rgba = painter.fill(theme, .bg);
 
         // Spin-button column: a square-ish strip on the right, width = its (spinner) area. Cap so the
         // value field always keeps room; default to the line height so the two stacked buttons stay
@@ -260,8 +259,7 @@ pub const NumericUpDown = struct {
             painter.sunkenFrame(field, lit_c, dark_c, m.bevel_width);
 
             // The formatted value text, inset by the bevel + pad. fg unfocused, accent focused.
-            const base: Color = if (self.fg == .default) theme.color(.fg) else self.fg;
-            const val_color: Color = if (c.focused and painter.ps.host_focused) theme.color(.accent) else base;
+            const val_color: Color = theme.contentInk(self.fg, c.focusLit(painter.ps.host_focused));
             const val_rgba = painter.resolveColor(val_color, false);
             const pad = @as(u32, m.bevel_width) + @as(u32, m.control_pad);
             var buf: [64]u8 = undefined;
@@ -275,8 +273,8 @@ pub const NumericUpDown = struct {
         const dn_h = r.h -| up_h;
         const up_btn = PixelRect{ .x = spin_x, .y = r.y, .w = spin_w, .h = up_h };
         const dn_btn = PixelRect{ .x = spin_x, .y = r.y +| up_h, .w = spin_w, .h = dn_h };
-        const spin_face = painter.resolveColor(theme.color(.border), true);
-        const arrow_rgba = painter.resolveColor(theme.color(.fg), false);
+        const spin_face = painter.fill(theme, .border);
+        const arrow_rgba = painter.ink(theme, .fg);
         if (up_btn.w != 0 and up_btn.h != 0) {
             painter.fillRect(up_btn, spin_face);
             painter.bevelFrame(up_btn, lit_c, dark_c, m.bevel_width);

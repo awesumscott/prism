@@ -100,8 +100,8 @@ pub fn ConsoleTyped(
         /// The IME composition in progress (`VTable.text_preedit`): drawn on the input row at the caret, never in the input.
         preedit: edit.Preedit = .{},
 
-        fg: Color = .default, // output text; `.default` → theme `.fg`
-        prompt_fg: Color = .default, // prompt string; `.default` → theme `.accent`
+        fg: ?Color = null, // output text; null → theme `.fg`
+        prompt_fg: ?Color = null, // prompt string; null → theme `.accent`
 
         const vtable = Control.VTable{
             .measure = measureFn,
@@ -435,8 +435,8 @@ pub fn ConsoleTyped(
             const r = c.rect;
             if (r.w == 0 or r.h == 0) return;
 
-            const base_col: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
-            const prm_col: Color = if (self.prompt_fg == .default) s.theme.color(.accent) else self.prompt_fg;
+            const base_col: Color = s.theme.contentInk(self.fg, false);
+            const prm_col: Color = self.prompt_fg orelse s.theme.color(.accent);
             const end_x = r.x +| r.w;
 
             // The input row occupies the bottom-most cell row.
@@ -459,13 +459,13 @@ pub fn ConsoleTyped(
 
             // ── input row ───────────────────────────────────────────────────────────────────────────
             const x_after_prompt = render.drawText(s, r.x, input_y, end_x, self.prompt, prm_col);
-            if (self.preedit.active() and c.focused and s.host_focused) {
+            if (self.preedit.active() and c.focusLit(s.host_focused)) {
                 text_row.renderRow(s, x_after_prompt, input_y, end_x, base_col, self.inputSlice(), 0, self.deco());
                 return;
             }
             _ = render.drawText(s, x_after_prompt, input_y, end_x, self.inputSlice(), base_col);
 
-            if (c.focused and s.host_focused) {
+            if (c.focusLit(s.host_focused)) {
                 // Compute the caret's render column: prompt width + display width of text before caret.
                 // `ed.caret` is a byte offset always at a UTF-8 boundary; displayWidth walks
                 // grapheme clusters so double-width characters advance the column by 2.
@@ -500,9 +500,9 @@ pub fn ConsoleTyped(
             if (lh == 0 or inner.h < lh) return; // no room for even the input row
 
             const bg_rgba = painter.fill(theme, .bg);
-            const base_col: Color = if (self.fg == .default) theme.color(.fg) else self.fg;
+            const base_col: Color = theme.contentInk(self.fg, false);
             const base_rgba = painter.resolveColor(base_col, false);
-            const prm_col: Color = if (self.prompt_fg == .default) theme.color(.accent) else self.prompt_fg;
+            const prm_col: Color = self.prompt_fg orelse theme.color(.accent);
             const prm_rgba = painter.resolveColor(prm_col, false);
             const accent_rgba = painter.ink(theme, .accent);
 
@@ -531,13 +531,13 @@ pub fn ConsoleTyped(
             painter.drawText(x0, input_ty, self.prompt, prm_rgba, bg_rgba);
             const prompt_w = @as(u32, painter.ps.metrics.textWidth(self.prompt));
             const after_prompt_x = x0 +| prompt_w;
-            if (self.preedit.active() and c.focused and painter.ps.host_focused) {
+            if (self.preedit.active() and c.focusLit(painter.ps.host_focused)) {
                 const ink = text_row.Ink{ .text = base_rgba, .bg = bg_rgba, .sel_fg = bg_rgba, .sel_bg = accent_rgba, .caret = accent_rgba };
                 text_row.paintRow(painter, after_prompt_x, input_ty, self.inputSlice(), 0, self.deco(), ink);
                 return;
             }
             painter.drawText(after_prompt_x, input_ty, self.inputSlice(), base_rgba, bg_rgba);
-            if (c.focused and painter.ps.host_focused) {
+            if (c.focusLit(painter.ps.host_focused)) {
                 // Caret pixel offset = advance of the text before the caret (byte offset at a UTF-8
                 // boundary). Uses the font's monospace advance — the native analogue of the cell path's
                 // display-column caret; the bitmap font advances one cell_w per codepoint.

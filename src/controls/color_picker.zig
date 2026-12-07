@@ -88,8 +88,8 @@ pub const ColorPicker = struct {
     control: Control,
     /// Index of the selected swatch in PALETTE. Private: written only by `setIndex`; read the colour with `selected()`.
     index: Index = PALETTE.len - 1,
-    /// Per-instance foreground for the marker/bracket. `.default` ⇒ theme fg.
-    fg: Color = .default,
+    /// Per-instance foreground for the marker/bracket. null ⇒ theme fg.
+    fg: ?Color = null,
     /// Optional on_change callback. Fires when selection changes.
     on_change: ?*const fn (*Control, Color, ctx: ?*anyopaque) void = null,
 
@@ -184,14 +184,14 @@ pub const ColorPicker = struct {
         const sel_idx = self.selectedIndex();
         const accent = s.theme.color(.accent);
         const border = s.theme.color(.border);
-        const base: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
+        const base: Color = s.theme.contentInk(self.fg, false);
 
         // Row 0: bracket markers — "[" before selected, "]" after; "  " for others
         if (r.h >= 1) {
             for (PALETTE, 0..) |_, i| {
                 const sx: u16 = r.x +| (@as(u16, @intCast(i)) *| SWATCH_W);
                 if (sx +| 2 > end_x) break;
-                const marker_col = if (c.focused and s.host_focused) accent else base;
+                const marker_col = if (c.focusLit(s.host_focused)) accent else base;
                 if (i == sel_idx) {
                     _ = render.drawText(s, sx, r.y, sx +| 2, "[]", marker_col);
                 } else {
@@ -233,7 +233,7 @@ pub const ColorPicker = struct {
         const bevel = painter.bevelPairPx(theme, .raised);
         const lit_c = bevel.light;
         const dark_c = bevel.dark; // calculated shadow
-        const accent = painter.resolveColor(theme.color(.accent), false);
+        const accent = painter.ink(theme, .accent);
 
         const gap: u32 = @as(u32, m.control_gap);
         const n: u32 = PALETTE.len;

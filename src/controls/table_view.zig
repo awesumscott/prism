@@ -844,7 +844,7 @@ pub const TableView = struct {
         // The grid's focus cue: a FOCUSED table fills the cursor row with the accent (bg ink over it); an
         // unfocused one keeps the selection visible as accent ink only (01M8Y11TZ). The conjunction, not the
         // raw bit, so a backgrounded window drops the cue (focus-model.md).
-        const has_focus = c.focused and s.host_focused;
+        const has_focus = c.focusLit(s.host_focused);
         const end = r.x +| r.w;
         const bottom = r.y +| r.h;
         // header row (accent) — always rendered regardless of scroll position.
@@ -919,7 +919,7 @@ pub const TableView = struct {
         const sel_text = painter.ink(theme, .bg);
         // Focused: the cursor row is an accent-filled band. Unfocused: the selection stays visible as accent
         // ink over the plain bg, no fill (01M8Y11TZ).
-        const has_focus = c.focused and painter.ps.host_focused;
+        const has_focus = c.focusLit(painter.ps.host_focused);
         const divider = painter.ink(theme, .border);
 
         // The geometry layout captured (`measureFn`), so a painted cell sits where its button was arranged: with an

@@ -475,7 +475,7 @@ pub const List = struct {
                 child.render(s);
                 const r = child.rect;
                 const accent = s.theme.color(.accent);
-                const has_focus = c.focused and s.host_focused;
+                const has_focus = c.focusLit(s.host_focused);
                 const fg = if (has_focus) s.theme.color(.bg) else accent;
                 var col: u16 = r.x;
                 while (col < r.x +| r.w) : (col += 1) {
@@ -524,7 +524,7 @@ pub const List = struct {
         const inner_right = inner.x +| inner.w;
         const inner_bottom = inner.y +| inner.h;
         const sel_idx = self.selectedIndex();
-        const has_focus = c.focused and painter.ps.host_focused;
+        const has_focus = c.focusLit(painter.ps.host_focused);
         const accent_ink = painter.ink(theme, .accent);
 
         // VIRTUALIZED: the visible window starts at `win.top` (cursor-follow keeps the selection inside

@@ -145,7 +145,7 @@ pub const Tooltip = struct {
         const r = pc.r;
 
         // Opaque field + raised bevel frame.
-        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+        const bg_rgba = painter.fill(theme, .bg);
         painter.fillRect(r, bg_rgba);
         const bevel = painter.bevelPairPx(theme, .raised);
         const lit_c = bevel.light;
@@ -154,7 +154,7 @@ pub const Tooltip = struct {
 
         // The advisory text, inset by the bevel + pad, inked fg over the field bg.
         const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
-        const fg_rgba = painter.resolveColor(theme.color(.fg), false);
+        const fg_rgba = painter.ink(theme, .fg);
         painter.drawText(r.x +| pad, r.y +| pad, self.text, fg_rgba, bg_rgba);
     }
 };

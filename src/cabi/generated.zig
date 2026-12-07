@@ -424,7 +424,7 @@ pub export fn prism_textblock_set_fg(c: ?*cabi.PrismControl, color: u8) callconv
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.textblock) orelse return cabi.PRISM_ERR_KIND;
     const col = std.enums.fromInt(prism.Color, color) orelse return cabi.PRISM_ERR_ARG;
-    b.fg = col;
+    b.fg = if (col == .default) null else col; // wire byte 0 (`default`) is the unset override
     node.control().invalidate(.visual);
     return cabi.PRISM_OK;
 }
@@ -1866,8 +1866,8 @@ pub export fn prism_richtext_new(t: ?*cabi.PrismTree, runs_ptr: ?[*]const PrismR
                     tree.last_error = cabi.PRISM_ERR_OOM;
                     return null;
                 },
-                .fg = std.enums.fromInt(prism.Color, _d.fg) orelse unreachable,
-                .bg = std.enums.fromInt(prism.Color, _d.bg) orelse unreachable,
+                .fg = if (_d.fg == 0) null else std.enums.fromInt(prism.Color, _d.fg) orelse unreachable,
+                .bg = if (_d.bg == 0) null else std.enums.fromInt(prism.Color, _d.bg) orelse unreachable,
             };
         }
     }
@@ -2163,7 +2163,7 @@ pub export fn prism_textinput_set_fg(c: ?*cabi.PrismControl, color: u8) callconv
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.textinput) orelse return cabi.PRISM_ERR_KIND;
     const col = std.enums.fromInt(prism.Color, color) orelse return cabi.PRISM_ERR_ARG;
-    b.fg = col;
+    b.fg = if (col == .default) null else col; // wire byte 0 (`default`) is the unset override
     node.control().invalidate(.visual);
     return cabi.PRISM_OK;
 }
@@ -2560,7 +2560,7 @@ pub export fn prism_radiobutton_set_fg(c: ?*cabi.PrismControl, color: u8) callco
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.radiobutton) orelse return cabi.PRISM_ERR_KIND;
     const col = std.enums.fromInt(prism.Color, color) orelse return cabi.PRISM_ERR_ARG;
-    b.fg = col;
+    b.fg = if (col == .default) null else col; // wire byte 0 (`default`) is the unset override
     node.control().invalidate(.visual);
     return cabi.PRISM_OK;
 }

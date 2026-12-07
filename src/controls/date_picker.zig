@@ -48,8 +48,8 @@ pub const DatePicker = struct {
     control: Control,
     /// The embedded calendar. Owned by the DatePicker; positioned below the header row.
     calendar: Calendar,
-    /// Per-instance foreground override. `.default` ⇒ theme fg.
-    fg: Color = .default,
+    /// Per-instance foreground override. null ⇒ theme fg.
+    fg: ?Color = null,
     /// Mutable slot for the children() return slice — points to `self.calendar.control`.
     _cal_child: *Control = undefined,
     /// The header field's height as measured (`nativeControlH`): where the calendar starts. Written by measure.
@@ -156,12 +156,12 @@ pub const DatePicker = struct {
         const r = c.rect;
         if (r.w == 0 or r.h == 0) return;
         const end_x = r.x +| r.w;
-        const base: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
+        const base: Color = s.theme.contentInk(self.fg, false);
         const accent = s.theme.color(.accent);
         const border = s.theme.color(.border);
 
         // Header row: "YYYY-MM-DD" in accent if focused, fg otherwise
-        const hdr_col: Color = if (c.focused and s.host_focused) accent else base;
+        const hdr_col: Color = if (c.focusLit(s.host_focused)) accent else base;
         var buf: [10]u8 = undefined;
         const date_str = std.mem.print(&buf, "{d:0>4}-{d:0>2}-{d:0>2}", .{
             self.calendar.year,
@@ -203,7 +203,7 @@ pub const DatePicker = struct {
         const field = PixelRect{ .x = r.x, .y = r.y, .w = r.w, .h = field_h };
 
         // 1) Sunken recessed field.
-        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+        const bg_rgba = painter.fill(theme, .bg);
         painter.fillRect(field, bg_rgba);
         const bevel = painter.bevelPairPx(theme, .raised);
         const lit_c = bevel.light;
@@ -218,12 +218,11 @@ pub const DatePicker = struct {
             const aff = PixelRect{ .x = r.x +| r.w -| aff_w -| @as(u32, m.bevel_width), .y = r.y +| @as(u32, m.bevel_width), .w = aff_w, .h = field_h -| 2 *| @as(u32, m.bevel_width) };
             painter.fillRect(aff, bg_rgba);
             painter.bevelFrame(aff, lit_c, dark_c, m.bevel_width);
-            drawDownArrow(painter, aff, painter.resolveColor(theme.color(.fg), false));
+            drawDownArrow(painter, aff, painter.ink(theme, .fg));
         }
 
         // 3) The formatted date text, inked fg (accent when focused), inset by the bevel + pad.
-        const base: Color = if (self.fg == .default) theme.color(.fg) else self.fg;
-        const txt_col: Color = if (c.focused and painter.ps.host_focused) theme.color(.accent) else base;
+        const txt_col: Color = theme.contentInk(self.fg, c.focusLit(painter.ps.host_focused));
         const txt_rgba = painter.resolveColor(txt_col, false);
         var buf: [10]u8 = undefined;
         const date_str = std.mem.print(&buf, "{d:0>4}-{d:0>2}-{d:0>2}", .{

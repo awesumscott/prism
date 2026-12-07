@@ -25,8 +25,8 @@ pub const Badge = struct {
     control: Control,
     /// The short text shown inside the badge (e.g. "3", "NEW", "!").
     text: []const u8,
-    /// Per-instance color. `.default` ⇒ use the theme's `accent` token (the badge identity).
-    fg: Color = .default,
+    /// Per-instance color. null ⇒ use the theme's `accent` token (the badge identity).
+    fill: ?Color = null,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -73,7 +73,7 @@ pub const Badge = struct {
         if (r.w == 0 or r.h == 0) return;
         const end = r.x +| r.w;
         // Badge color: per-instance override wins, else the theme accent (the call-out identity).
-        const col: Color = if (self.fg != .default) self.fg else s.theme.color(.accent);
+        const col: Color = self.fill orelse s.theme.color(.accent);
         const br = self.brackets();
         var x = render.drawText(s, r.x, r.y, end, br.lead, col);
         x = render.drawText(s, x, r.y, end, self.text, col);
@@ -92,9 +92,9 @@ pub const Badge = struct {
         const r = pc.r;
 
         // The pill fill: the per-instance override wins, else the theme accent (the call-out identity).
-        const fill_color: Color = if (self.fg != .default) self.fg else theme.color(.accent);
+        const fill_color: Color = self.fill orelse theme.color(.accent);
         const fill_rgba = painter.resolveColor(fill_color, true);
-        const text_rgba = painter.resolveColor(theme.color(.bg), false);
+        const text_rgba = painter.ink(theme, .bg);
         const bevel = painter.bevelPairPx(theme, .raised);
         const lit_c = bevel.light;
         const dark_c = bevel.dark; // calculated shadow
@@ -151,7 +151,7 @@ test "Badge: render inks accent color by default" {
 
 test "Badge: explicit fg override wins over accent" {
     var b = Badge.init("!");
-    b.fg = .red;
+    b.fill = .red;
     _ = b.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     b.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 1 });
     var s = try Surface.init(testing.allocator, 20, 1);
@@ -214,7 +214,7 @@ test "Badge native paint: an explicit fg override fills the pill with that color
     var ps = try PixelSurface.init(testing.allocator, 48, 24);
     defer ps.deinit(testing.allocator);
     var b = Badge.init("!");
-    b.fg = .red; // override the accent fill
+    b.fill = .red; // override the accent fill
     b.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 48, .h = 24 });
     b.control.paint(&painter, b.control.rect, &native_test_theme);

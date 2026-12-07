@@ -283,7 +283,7 @@ pub const PropertyGrid = struct {
         const r = pc.r;
 
         // 1) Sunken recessed field.
-        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+        const bg_rgba = painter.fill(theme, .bg);
         painter.fillRect(r, bg_rgba);
         const bevel = painter.bevelPairPx(theme, .raised);
         const lit_c = bevel.light;
@@ -295,11 +295,11 @@ pub const PropertyGrid = struct {
         const x0 = r.x +| pad;
         const inner_right = r.x +| r.w -| pad;
         const inner_bottom = r.y +| r.h -| pad;
-        const name_rgba = painter.resolveColor(theme.color(.border), false);
-        const val_rgba = painter.resolveColor(theme.color(.fg), false);
-        const border_rgba = painter.resolveColor(theme.color(.border), false);
-        const accent_rgba = painter.resolveColor(theme.color(.accent), true);
-        const sel_text = painter.resolveColor(theme.color(.bg), false);
+        const name_rgba = painter.ink(theme, .border);
+        const val_rgba = painter.ink(theme, .fg);
+        const border_rgba = painter.ink(theme, .border);
+        const accent_rgba = painter.fill(theme, .accent);
+        const sel_text = painter.ink(theme, .bg);
 
         // The value column starts at name_width worth of glyph advances from x0.
         const adv = @as(u32, painter.ps.metrics.textWidth("0"));

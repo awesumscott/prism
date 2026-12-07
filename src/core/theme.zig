@@ -311,6 +311,12 @@ pub const Theme = struct {
     /// invariant: the CELL token fields above are UNCHANGED by the presence or absence of `pixel`.
     pixel: ?PixelMetrics = null,
 
+    /// The ink a control's content (label / value text) is drawn in: the accent when focus-lit, else the
+    /// per-instance `override` (null = unset), else the theme foreground. The one focus-lit/content-ink rule.
+    pub fn contentInk(self: *const Theme, override: ?Color, lit: bool) Color {
+        return if (lit) self.accent else override orelse self.fg;
+    }
+
     /// Resolve a semantic color token to a concrete `Color`. Controls call this during render so the
     /// mapping stays in one place (a token gains a fallback here, not at every call site).
     pub fn color(self: *const Theme, token: ColorToken) Color {
@@ -461,6 +467,14 @@ test "default theme: the ruled black/green hacker identity resolves expected tok
     try testing.expectEqual(Color.red, default.color(.danger));
     try testing.expectEqual(Color.green, default.color(.border)); // visible green frames
     try testing.expectEqual(@as(u16, 0), default.density.pad); // minimal density
+}
+
+test "Theme.contentInk: focus-lit wins (accent), then the override, then the theme foreground" {
+    const t = default;
+    try testing.expectEqual(t.accent, t.contentInk(null, true));
+    try testing.expectEqual(t.accent, t.contentInk(.red, true));
+    try testing.expectEqual(Color.red, t.contentInk(.red, false));
+    try testing.expectEqual(t.fg, t.contentInk(null, false));
 }
 
 test "Theme: a custom theme resolves its own tokens (the seam is data, not policy)" {

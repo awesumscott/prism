@@ -28,8 +28,8 @@ pub const Avatar = struct {
     control: Control,
     /// The initials to display (1–2 chars; longer strings are silently clipped to 2).
     initials: []const u8,
-    /// Per-instance background/fill color. `.default` ⇒ theme `accent`.
-    fg: Color = .default,
+    /// Per-instance background/fill color. null ⇒ theme `accent`.
+    fill: ?Color = null,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -76,7 +76,7 @@ pub const Avatar = struct {
         const end = r.x +| r.w;
 
         // Fill color: caller override or the theme's accent (the "colored chip" identity).
-        const fill: Color = if (self.fg != .default) self.fg else s.theme.color(.accent);
+        const fill: Color = self.fill orelse s.theme.color(.accent);
         // Inverted: text inks the surface background color so it reads as "light text on dark chip".
         const text_col: Color = s.theme.color(.bg);
 
@@ -102,9 +102,9 @@ pub const Avatar = struct {
         const r = pc.r;
 
         // The face fill: the per-instance override wins, else the theme accent (the "colored chip" identity).
-        const fill_color: Color = if (self.fg != .default) self.fg else theme.color(.accent);
+        const fill_color: Color = self.fill orelse theme.color(.accent);
         const fill_rgba = painter.resolveColor(fill_color, true);
-        const text_rgba = painter.resolveColor(theme.color(.bg), false); // inverted: initials in bg color
+        const text_rgba = painter.ink(theme, .bg); // inverted: initials in bg color
         _ = m; // bevel metrics unused — disc has no bevel frame
 
         // 1) The filled disc face — a true circle inscribed in the control rect, via fillCircle.
@@ -113,7 +113,7 @@ pub const Avatar = struct {
         // fillCircle spans cx-radius..cx+radius inclusive (2r+1 px), so (side-1)/2 keeps the disc in the rect.
         const radius = (@min(r.w, r.h) -| 1) / 2;
         // First flood the bounding square with bg so corners outside the disc are cleared.
-        painter.fillRect(r, painter.resolveColor(theme.color(.bg), true));
+        painter.fillRect(r, painter.fill(theme, .bg));
         painter.fillCircle(cx, cy, radius, fill_rgba);
 
         // 2) The initials, centered within the disc, in the bg color.
@@ -211,7 +211,7 @@ test "Avatar: explicit fg override replaces accent for brackets" {
     defer restore.restore();
 
     var a = Avatar.init("SC");
-    a.fg = .cyan; // explicit fill override
+    a.fill = .cyan; // explicit fill override
     _ = a.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     a.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 1 });
     var s = try Surface.init(testing.allocator, 20, 1);

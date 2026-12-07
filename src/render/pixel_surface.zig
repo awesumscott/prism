@@ -952,10 +952,10 @@ pub const PixelPainter = struct {
     /// plain `border` token on both edges (no affordance).
     pub fn bevelPairPx(self: *const PixelPainter, theme: *const core.Theme, e: core.Elevation) BevelPair {
         if (e == .flat) {
-            const b = self.resolveColor(theme.color(.border), false);
+            const b = self.ink(theme, .border);
             return .{ .light = b, .dark = b };
         }
-        const lit = self.resolveColor(theme.color(.bevel_light), false);
+        const lit = self.ink(theme, .bevel_light);
         const shadow = shade(lit, bevel_shadow_pct);
         return switch (e) {
             .raised => .{ .light = lit, .dark = shadow },
@@ -2615,7 +2615,7 @@ const PaintStub = struct {
         self.painted = true;
         const painter = PixelPainter.from(painter_op);
         // Fill the arranged rect with the theme's accent color (resolved to pixels via the surface theme).
-        const accent_px = painter.resolveColor(theme.color(.accent), false);
+        const accent_px = painter.ink(theme, .accent);
         painter.fillRect(.{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h }, accent_px);
     }
 };
@@ -2991,7 +2991,7 @@ test "bevelPairPx: lit from bevel_light, shadow is the calculated darken; recess
         .bevel_light = .white,
         .bevel_dark = .black,
     };
-    const lit = painter.resolveColor(t.color(.bevel_light), false);
+    const lit = painter.ink(&t, .bevel_light);
     const shadow = shade(lit, bevel_shadow_pct);
     const raised = painter.bevelPairPx(&t, .raised);
     try testing.expectEqual(lit, raised.light); // lit edge = the bevel_light token
@@ -3001,7 +3001,7 @@ test "bevelPairPx: lit from bevel_light, shadow is the calculated darken; recess
     try testing.expectEqual(shadow, recessed.light); // swapped for the concave look
     try testing.expectEqual(lit, recessed.dark);
     const flat = painter.bevelPairPx(&t, .flat);
-    const border = painter.resolveColor(t.color(.border), false);
+    const border = painter.ink(&t, .border);
     try testing.expectEqual(border, flat.light);
     try testing.expectEqual(border, flat.dark);
 }
@@ -3365,7 +3365,7 @@ const FrameStub = struct {
         const self: *FrameStub = @constCast(@fieldParentPtr("control", c));
         self.painted = true;
         const painter = PixelPainter.from(painter_op);
-        const ink = painter.resolveColor(theme.color(.accent), false);
+        const ink = painter.ink(theme, .accent);
         const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
         // 1px ring: top/left/right/bottom edges only (interior left for the child to show through).
         painter.fillRect(.{ .x = r.x, .y = r.y, .w = r.w, .h = 1 }, ink);
@@ -3402,7 +3402,7 @@ const FillStub = struct {
         const self: *FillStub = @constCast(@fieldParentPtr("control", c));
         self.painted = true;
         const painter = PixelPainter.from(painter_op);
-        const ink = painter.resolveColor(theme.color(.danger), false);
+        const ink = painter.ink(theme, .danger);
         painter.fillRect(.{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h }, ink);
     }
 };

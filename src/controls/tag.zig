@@ -40,8 +40,8 @@ pub const Tag = struct {
     control: Control,
     /// The label text of the tag chip.
     label: []const u8,
-    /// Per-instance color. `.default` ⇒ theme tokens (border/fg/danger).
-    fg: Color = .default,
+    /// Per-instance color. null ⇒ theme tokens (border/fg/danger).
+    fg: ?Color = null,
     /// Chosen at init: a plain label, or closable with the close `Action` (its `cap` gates it, its `handler` closes).
     kind: Kind = .label,
     /// The cap set the keyboard path invokes the close action with. PUBLIC by default.
@@ -125,15 +125,14 @@ pub const Tag = struct {
         if (r.w == 0 or r.h == 0) return;
         const end = r.x +| r.w;
 
-        const focused = c.focused and s.host_focused;
+        const focused = c.focusLit(s.host_focused);
         // Color resolution:
         //   - Focused: everything inks accent.
         //   - Unfocused, explicit fg: use the override.
         //   - Unfocused, default: chrome = border, label = fg, close = danger.
-        const explicit = self.fg != .default;
-        const chrome: Color = if (focused) s.theme.color(.accent) else if (explicit) self.fg else s.theme.color(.border);
-        const label_col: Color = if (focused) s.theme.color(.accent) else if (explicit) self.fg else s.theme.color(.fg);
-        const close_col: Color = if (focused) s.theme.color(.accent) else if (explicit) self.fg else s.theme.color(.danger);
+        const chrome: Color = if (focused) s.theme.color(.accent) else self.fg orelse s.theme.color(.border);
+        const label_col: Color = if (focused) s.theme.color(.accent) else self.fg orelse s.theme.color(.fg);
+        const close_col: Color = if (focused) s.theme.color(.accent) else self.fg orelse s.theme.color(.danger);
 
         var x = render.drawText(s, r.x, r.y, end, "[ ", chrome);
         x = render.drawText(s, x, r.y, end, self.label, label_col);
@@ -167,9 +166,9 @@ pub const Tag = struct {
         const lit_c = bevel.light;
         const dark_c = bevel.dark; // calculated shadow
         // The chip face: accent when focused (or default), else the per-instance fg override.
-        const face_color: Color = if (c.focused and painter.ps.host_focused) theme.color(.accent) else if (self.fg != .default) self.fg else theme.color(.accent);
+        const face_color: Color = if (c.focusLit(painter.ps.host_focused)) theme.color(.accent) else self.fg orelse theme.color(.accent);
         const face_rgba = painter.resolveColor(face_color, true);
-        const label_rgba = painter.resolveColor(theme.color(.bg), false);
+        const label_rgba = painter.ink(theme, .bg);
 
         // 1) The RAISED accent-filled chip face.
         painter.fillRect(r, face_rgba);
@@ -185,7 +184,7 @@ pub const Tag = struct {
             if (x_side >= 3) {
                 const xb = r.x +| r.w -| pad -| x_side;
                 const yb = r.y +| (r.h -| x_side) / 2;
-                const close_rgba = painter.resolveColor(theme.color(.danger), false);
+                const close_rgba = painter.ink(theme, .danger);
                 drawCross(painter, xb, yb, x_side, close_rgba);
                 label_right = xb;
             }

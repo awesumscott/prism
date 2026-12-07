@@ -179,7 +179,7 @@ pub const Popup = struct {
         const r = pc.r;
 
         // Opaque field (so the popup occludes the tree beneath it) + the raised bevel frame.
-        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+        const bg_rgba = painter.fill(theme, .bg);
         painter.fillRect(r, bg_rgba);
         const bevel = painter.bevelPairPx(theme, .raised);
         const lit_c = bevel.light;

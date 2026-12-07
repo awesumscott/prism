@@ -123,6 +123,9 @@ pub const DescField = struct {
     name: []const u8,
     kind: DescFieldKind,
     enum_name: ?[]const u8 = null,
+    /// `u8_enum` only: the wire ordinal 0 (`default`) maps to `null` in a `?Enum` target field (an unset
+    /// colour override); every other ordinal converts as usual.
+    zero_is_null: bool = false,
     /// A C caller's contract for this field, emitted as a trailing comment on the header's typedef
     /// member (the header is the C caller's reference; the Zig/C# mirrors are consumed by generated
     /// code). One line, no comment delimiters.
@@ -544,8 +547,8 @@ pub const specs = [_]ControlSpec{
     .{ .name = "richtext", .Type = prism.RichText, .kind_tag = 40, .ctor = &.{
         .{ .name = "runs", .kind = .items_struct, .desc_name = "RichTextRun", .target_ty = "prism.RichTextRun", .desc_fields = &.{
             .{ .name = "text", .kind = .str },
-            .{ .name = "fg", .kind = .u8_enum, .enum_name = "prism.Color" },
-            .{ .name = "bg", .kind = .u8_enum, .enum_name = "prism.Color" },
+            .{ .name = "fg", .kind = .u8_enum, .enum_name = "prism.Color", .zero_is_null = true },
+            .{ .name = "bg", .kind = .u8_enum, .enum_name = "prism.Color", .zero_is_null = true },
         } },
     }, .setters = &.{
         .{ .suffix = "wrap", .method = "setWrap", .kind = .flag },

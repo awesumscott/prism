@@ -35,8 +35,8 @@ pub const Image = struct {
     desired_h: u16 = 0,
     /// Alt text / description. The semantic projection reads it live (`vtable.semanticName`); `control.name` keeps the construction-time copy.
     alt: []const u8 = "",
-    /// Per-instance foreground override for the interior marker. `.default` ⇒ theme fg.
-    fg: Color = .default,
+    /// Per-instance foreground override for the interior marker. null ⇒ theme fg.
+    fg: ?Color = null,
     /// Borrowed pixel source; null ⇒ the placeholder. Set only by `bindPixels`/`bindPixelSlice` (which
     /// check the extent against the buffer) and cleared by `clearPixels`; read it with `hasSource`.
     src: ?Source = null,
@@ -197,7 +197,7 @@ pub const Image = struct {
         if (r.w == 0 or r.h == 0) return;
 
         const border_col = s.theme.color(.border);
-        const inner_col: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
+        const inner_col: Color = s.theme.contentInk(self.fg, false);
         const tier = glyphs.current();
 
         // ── Draw the border box ───────────────────────────────────────────────────────────────────
@@ -314,7 +314,7 @@ pub const Image = struct {
         if (lh == 0 or inner.h < lh) return;
 
         // Resolve foreground: respects per-instance override (mirrors renderFn's inner_col logic).
-        const fg = painter.resolveColor(self.fg, false);
+        const fg = painter.resolveColor(theme.contentInk(self.fg, false), false);
 
         // Centre the content band vertically in the inner area (mirrors renderFn's mid_y).
         const mid_y = inner.y +| pixel_surface.centerOffset(inner.h, lh);

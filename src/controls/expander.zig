@@ -30,8 +30,8 @@ pub const Expander = struct {
     content: *Control,
     /// Whether the content is currently visible (expanded).
     expanded: bool = false,
-    /// Per-instance foreground for the header text. `.default` ⇒ theme fg/accent.
-    fg: Color = .default,
+    /// Per-instance foreground for the header text. null ⇒ theme fg/accent.
+    fg: ?Color = null,
     /// Cached child list: `&.{content}` when expanded, `&.{}` when collapsed.
     _expanded_children: [1]*Control = undefined,
     /// The header height measure resolved (`nativeControlH`); arrange and paint read it, so the header is the
@@ -120,8 +120,7 @@ pub const Expander = struct {
         const end = r.x +| r.w;
 
         // Header row
-        const base: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
-        const hdr_col: Color = if (c.focused and s.host_focused) s.theme.color(.accent) else base;
+        const hdr_col: Color = s.theme.contentInk(self.fg, c.focusLit(s.host_focused));
 
         // Arrow glyph from the tier table (▸/▾ unicode, ►/▼ cp437, > / v ascii7).
         const arrow = glyphs.set(if (self.expanded) .disclosure_open else .disclosure_closed);
@@ -170,11 +169,10 @@ pub const Expander = struct {
         const bevel = painter.bevelPairPx(theme, .raised);
         const lit_c = bevel.light;
         const dark_c = bevel.dark; // calculated shadow
-        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
-        const base: Color = if (self.fg == .default) theme.color(.fg) else self.fg;
-        const hdr_color: Color = if (c.focused and painter.ps.host_focused) theme.color(.accent) else base;
+        const bg_rgba = painter.fill(theme, .bg);
+        const hdr_color: Color = theme.contentInk(self.fg, c.focusLit(painter.ps.host_focused));
         const hdr_rgba = painter.resolveColor(hdr_color, false);
-        const marker_rgba = painter.resolveColor(theme.color(.border), false);
+        const marker_rgba = painter.ink(theme, .border);
 
         const lh = @as(u32, painter.ps.metrics.line_height);
         const pad = @as(u32, m.bevel_width) + @as(u32, m.control_pad);

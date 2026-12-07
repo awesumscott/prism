@@ -411,9 +411,9 @@ pub const TabControl = struct {
         const bv = painter.bevelPairPx(theme, .raised); // lit from bevel_light, shadow calculated
         const edge_tl = bv.light;
         const edge_br = bv.dark;
-        const face = painter.resolveColor(theme.color(.bg), true);
-        const fg = painter.resolveColor(theme.color(.fg), false);
-        const accent = painter.resolveColor(theme.color(.accent), false);
+        const face = painter.fill(theme, .bg);
+        const fg = painter.ink(theme, .fg);
+        const accent = painter.ink(theme, .accent);
 
         // Strip height + the page-panel rect are read from the single `pageRect` source (self.strip_h,
         // set at measure) rather than re-derived here — this used to independently recompute strip_h from

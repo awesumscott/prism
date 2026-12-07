@@ -48,8 +48,8 @@ pub const RadioButton = struct {
     index: usize,
     /// Shared signal holding the currently selected index. All radios in a group share one signal.
     group: *Signal(usize),
-    /// Per-instance foreground override. `.default` ⇒ `s.theme.color(.fg)`.
-    fg: Color = .default,
+    /// Per-instance foreground override. null ⇒ `s.theme.color(.fg)`.
+    fg: ?Color = null,
     /// Optional caps required for the keyboard-driven selection (PUBLIC = 0 by default).
     invoke_caps: CapSet = .{},
     /// Callback fired when THIS radio becomes selected. Receives the selected index.
@@ -174,8 +174,7 @@ pub const RadioButton = struct {
         const self: *const RadioButton = @fieldParentPtr("control", c);
         const r = c.rect;
         const end = r.x +| r.w;
-        const base: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
-        const col: Color = if (c.focused and s.host_focused) s.theme.color(.accent) else base;
+        const col: Color = s.theme.contentInk(self.fg, c.focusLit(s.host_focused));
         var x = render.drawText(s, r.x, r.y, end, glyphs.set(if (self.isChecked()) .radio_on else .radio_off), col);
         x = render.drawText(s, x, r.y, end, " ", col);
         _ = render.drawText(s, x, r.y, end, self.label, col);
@@ -191,7 +190,7 @@ pub const RadioButton = struct {
         const m = pc.m;
         const r = pc.r;
 
-        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+        const bg_rgba = painter.fill(theme, .bg);
 
         // 1) The round indicator — a disc: bg fill + sunken ring stroke, centered vertically at the left.
         //    Radius = half of the checkbox_box_px metric (so diameter ≈ the cell checkbox box size).
@@ -205,7 +204,7 @@ pub const RadioButton = struct {
         const dark = painter.bevelPairPx(theme, .raised).dark; // calculated sunken-ring shadow (was bevel_dark)
         painter.strokeCircle(cx, cy, r_outer, dark);
 
-        const mark_color: Color = if (c.focused and painter.ps.host_focused) theme.color(.accent) else if (self.fg == .default) theme.color(.fg) else self.fg;
+        const mark_color: Color = theme.contentInk(self.fg, c.focusLit(painter.ps.host_focused));
         const mark_rgba = painter.resolveColor(mark_color, false);
 
         // 2) The center DOT when selected — a small filled disc at the indicator centre (the "•" cue).
@@ -221,8 +220,8 @@ pub const RadioButton = struct {
         painter.drawText(label_x, label_y, self.label, mark_rgba, bg_rgba);
 
         // 4) Focus ring around the whole control.
-        if (c.focused and painter.ps.host_focused) {
-            const ring = painter.resolveColor(theme.color(.accent), false);
+        if (c.focusLit(painter.ps.host_focused)) {
+            const ring = painter.ink(theme, .accent);
             painter.focusRing(r, ring, m.focus_ring_inset);
         }
     }

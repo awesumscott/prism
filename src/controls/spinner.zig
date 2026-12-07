@@ -33,8 +33,8 @@ pub const Spinner = struct {
     frame: usize = 0,
     /// Optional label shown to the right of the glyph.
     label: []const u8 = "",
-    /// Per-instance foreground; `.default` ⇒ `s.theme.color(.fg)`.
-    fg: Color = .default,
+    /// Per-instance foreground; null ⇒ `s.theme.color(.fg)`.
+    fg: ?Color = null,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -101,7 +101,7 @@ pub const Spinner = struct {
         const r = c.rect;
         if (r.w == 0 or r.h == 0) return;
         const end = r.x +| r.w;
-        const col: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
+        const col: Color = s.theme.contentInk(self.fg, false);
         const glyph_str = currentGlyph(self.frame);
         var x = render.drawText(s, r.x, r.y, end, glyph_str, col);
         if (self.label.len > 0 and x < end) {
@@ -139,14 +139,14 @@ pub const Spinner = struct {
         const mark: u32 = @max(cell / 4, 2);
         const mx: u32 = @intCast(@max(0, @as(i32, @intCast(cx)) + dx - @as(i32, @intCast(mark / 2))));
         const my: u32 = @intCast(@max(0, @as(i32, @intCast(cy)) + dy - @as(i32, @intCast(mark / 2))));
-        const accent = painter.resolveColor(theme.color(.accent), false);
+        const accent = painter.ink(theme, .accent);
         painter.fillRect(.{ .x = mx, .y = my, .w = mark, .h = mark }, accent);
 
         // Optional label, to the right of the glyph cell, inked fg over bg.
         if (self.label.len > 0) {
-            const col: Color = if (self.fg == .default) theme.color(.fg) else self.fg;
+            const col: Color = theme.contentInk(self.fg, false);
             const fg_rgba = painter.resolveColor(col, false);
-            const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+            const bg_rgba = painter.fill(theme, .bg);
             const gcw = glyphCellW(painter.ps.metrics.textWidth(currentGlyph(self.frame)), painter.ps.metrics.line_height);
             const lx = r.x +| @as(u32, gcw) +| @as(u32, m.control_pad);
             painter.drawText(lx, r.y, self.label, fg_rgba, bg_rgba);

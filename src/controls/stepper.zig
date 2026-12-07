@@ -91,8 +91,8 @@ pub const Stepper = struct {
     current: usize = 0,
     /// Optional bound signal.
     step_sig: ?*Signal(usize) = null,
-    /// Per-instance foreground override. `.default` ⇒ theme `fg`.
-    fg: Color = .default,
+    /// Per-instance foreground override. null ⇒ theme `fg`.
+    fg: ?Color = null,
     /// Optional callback on step change.
     on_change: ?*const fn (*Control, step: usize, ctx: ?*anyopaque) void = null,
 
@@ -216,7 +216,7 @@ pub const Stepper = struct {
         const r = c.rect;
         if (r.w == 0 or r.h == 0 or self.step_count == 0) return;
 
-        const base_fg: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
+        const base_fg: Color = s.theme.contentInk(self.fg, false);
         const accent = s.theme.color(.accent);
         const end = r.x +| r.w;
         const cur = self.currentStep();
@@ -252,11 +252,11 @@ pub const Stepper = struct {
         const r = pc.r;
         if (self.step_count == 0) return;
 
-        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+        const bg_rgba = painter.fill(theme, .bg);
         painter.fillRect(r, bg_rgba);
 
-        const accent_rgba = painter.resolveColor(theme.color(.accent), true);
-        const border_rgba = painter.resolveColor(theme.color(.border), false);
+        const accent_rgba = painter.fill(theme, .accent);
+        const border_rgba = painter.ink(theme, .border);
         const cur = self.currentStep();
 
         const total: u32 = @intCast(@min(self.step_count, std.math.maxInt(u32)));

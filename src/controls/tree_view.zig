@@ -621,7 +621,7 @@ pub const TreeView = struct {
         const border = s.theme.color(.border);
         // Focused: the cursor row is an accent-filled band; unfocused: accent ink only, so the selection
         // stays visible but a focused tree reads differently (01M8Y11TZ).
-        const has_focus = c.focused and s.host_focused;
+        const has_focus = c.focusLit(s.host_focused);
         const end = r.x +| r.w;
         const bottom = r.y +| r.h;
         // Virtualization: exactly the window `[win.top, win.top + viewport)`, clamped to the rows (a
@@ -667,7 +667,7 @@ pub const TreeView = struct {
         const r = pc.r;
 
         // 1) Recessed field fill + the sunken frame (the SysTreeView32 border).
-        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+        const bg_rgba = painter.fill(theme, .bg);
         painter.fillRect(r, bg_rgba);
         const bevel = painter.bevelPairPx(theme, .raised);
         const light = bevel.light;
@@ -678,12 +678,12 @@ pub const TreeView = struct {
         // 2) Rows, one pixel line-height apart, inset by the bevel + pad. Each row is virtualized from
         //    `scroll_top` (the cell render's window), depth-indented, with an indent-guide line per level,
         //    a raised +/- marker on branches, and an accent selection-highlight on the cursor row.
-        const fg_rgba = painter.resolveColor(theme.color(.fg), false);
-        const accent_fill = painter.resolveColor(theme.color(.accent), true);
-        const sel_text_rgba = painter.resolveColor(theme.color(.bg), false);
-        const border_rgba = painter.resolveColor(theme.color(.border), false);
-        const accent_ink = painter.resolveColor(theme.color(.accent), false);
-        const has_focus = c.focused and painter.ps.host_focused;
+        const fg_rgba = painter.ink(theme, .fg);
+        const accent_fill = painter.fill(theme, .accent);
+        const sel_text_rgba = painter.ink(theme, .bg);
+        const border_rgba = painter.ink(theme, .border);
+        const accent_ink = painter.ink(theme, .accent);
+        const has_focus = c.focusLit(painter.ps.host_focused);
         // The geometry layout captured (`measureFn`), so a hit lands on the band painted here; the painter's own
         // metrics only when the tree was never measured in the pixel look (an atlas layout context's line height
         // is not the painter font's).

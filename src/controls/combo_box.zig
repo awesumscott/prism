@@ -43,8 +43,8 @@ pub const ComboBox = struct {
     index: usize = 0,
     /// Optional bound signal. When set, `selectedIndex()` reads through it.
     index_sig: ?*Signal(usize) = null,
-    /// Per-instance foreground override. `.default` ⇒ `s.theme.color(.fg)`.
-    fg: Color = .default,
+    /// Per-instance foreground override. null ⇒ `s.theme.color(.fg)`.
+    fg: ?Color = null,
     /// Optional callback fired on selection change. Receives `(*Control, new_index, ctx)`.
     on_change: ?*const fn (*Control, index: usize, ctx: ?*anyopaque) void = null,
 
@@ -180,8 +180,7 @@ pub const ComboBox = struct {
         const self: *const ComboBox = @fieldParentPtr("control", c);
         const r = c.rect;
         const end = r.x +| r.w;
-        const base: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
-        const col: Color = if (c.focused and s.host_focused) s.theme.color(.accent) else base;
+        const col: Color = s.theme.contentInk(self.fg, c.focusLit(s.host_focused));
         // Draw selected item text, then a space, then the "▼" dropdown marker.
         const text = self.selectedText();
         var x = render.drawText(s, r.x, r.y, end, text, col);
@@ -207,10 +206,10 @@ pub const ComboBox = struct {
         const bevel = painter.bevelPairPx(theme, .raised);
         const light = bevel.light;
         const dark = bevel.dark; // calculated shadow
-        const field_bg = painter.resolveColor(theme.color(.bg), true);
-        const ink: Color = if (self.fg == .default) theme.color(.fg) else self.fg; // the per-instance override, as renderFn
+        const field_bg = painter.fill(theme, .bg);
+        const ink: Color = theme.contentInk(self.fg, false); // the per-instance override, as renderFn
         const fg_rgba = painter.resolveColor(ink, false);
-        const btn_face = painter.resolveColor(theme.color(.bg), true);
+        const btn_face = painter.fill(theme, .bg);
         const arrow_rgba = fg_rgba;
 
         // The drop-down button span at the right end (a square button on the field height).
@@ -251,8 +250,8 @@ pub const ComboBox = struct {
         );
 
         // 4) Focus ring around the whole control when focused.
-        if (c.focused and painter.ps.host_focused) {
-            const ring = painter.resolveColor(theme.color(.accent), false);
+        if (c.focusLit(painter.ps.host_focused)) {
+            const ring = painter.ink(theme, .accent);
             painter.focusRing(r, ring, m.focus_ring_inset);
         }
     }

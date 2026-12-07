@@ -223,7 +223,7 @@ all. It answers the question at the two points the question is asked.
   published snapshot after the publishing application stops publishing is the embedding platform's
   problem, and the platform must state its own bound (Enix does, in `semantic-ui.md`).
 - **The visual half is per-ink-site — the ruling's one SURVIVING soft edge.** A control that inks a
-  focus cue must read the conjunction (`c.focused and s.host_focused`); the semantic half needs no such
+  focus cue must read the conjunction (`c.focusLit(s.host_focused)`); the semantic half needs no such
   discipline (the walk adapter is the one mandatory chokepoint every sink rides). 2026-08-13 closed the
   *stored-bit* half of this hole — `sem_state` (the type `Control` actually stores) has no `focused`
   field, so a paint site can no longer read a WIRE-shaped raw bit by habit — but `Control.focused`

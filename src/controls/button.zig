@@ -23,7 +23,7 @@ const CapSet = core.CapSet;
 pub const Button = struct {
     control: Control,
     label: []const u8,
-    fg: Color = .default,
+    fg: ?Color = null,
     invoke_caps: CapSet = .{}, // caps the button presents when the user activates it (PUBLIC by default)
     /// Bevel affordance (Enix's theming.md elevation). A one-row button has no box frame, so the bevel rides the
     /// bracket chrome: the leading `[ ` inks in the lit token, the trailing ` ]` in the shadowed one —
@@ -84,17 +84,17 @@ pub const Button = struct {
         const r = c.rect;
         const end = r.x +| r.w;
         // Theme-resolved: focus cue → the theme's accent (diff-visible); otherwise the theme's fg —
-        // unless this button carries an explicit per-instance `fg` override (≠ .default).
-        const base: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
+        // unless this button carries an explicit per-instance `fg` override (set).
+        const base: Color = s.theme.contentInk(self.fg, false);
         // Precedence: focus (accent) wins, then pointer-hover (the theme's hover token), then base
         // fg/override. `hovered` is set on `sem_state` by whoever owns the pointer (compositor/native).
-        const col: Color = if (c.focused and s.host_focused) s.theme.color(.accent) else if (c.sem_state.hovered) s.theme.color(.hover) else base;
+        const col: Color = if (c.focusLit(s.host_focused)) s.theme.color(.accent) else if (c.sem_state.hovered) s.theme.color(.hover) else base;
         // The bracket chrome carries the bevel (a one-row button has no box frame). On the cell/ASCII
         // projection both brackets ink in ONE uniform color (`theme.bevelCell`) — a left/right bracket in
         // different colours only reads as a bug, and the old `trail = bevel_dark` vanished on a black bg.
         // An explicit `fg` override forces both to it (the escape hatch). The label always inks `col`
         // (fg/accent) — content, not a bevel edge. (Elevation light/dark is reserved for a pixel renderer.)
-        const edge: Color = if (self.fg != .default) self.fg else s.theme.bevelCell();
+        const edge: Color = self.fg orelse s.theme.bevelCell();
         const lead = edge;
         const trail = edge;
         var x = render.drawText(s, r.x, r.y, end, "[ ", lead);
@@ -157,12 +157,7 @@ pub const Button = struct {
         //    matching the cell render's precedence). Text via the painter's font metrics: a
         //    self-contained path needing no caller-owned atlas. (Swapping in `drawTextProportional` for the
         //    proportional look is a later refinement once a Button carries/derives an atlas — see S8/adoption.)
-        const label_color: Color = if (c.focused and painter.ps.host_focused)
-            theme.color(.accent)
-        else if (self.fg != .default)
-            self.fg
-        else
-            theme.color(.fg);
+        const label_color: Color = theme.contentInk(self.fg, c.focusLit(painter.ps.host_focused));
         const label_rgba = painter.resolveColor(label_color, false);
         const ch = @as(u32, painter.ps.metrics.line_height);
         const text_w = @as(u32, painter.ps.metrics.textWidth(self.label));
@@ -181,7 +176,7 @@ pub const Button = struct {
 
         // 4) Focus ring — the keyboard-focus affordance, inset by the theme's focus_ring metrics, drawn LAST
         //    so it sits above the face + label. Only when focused.
-        if (c.focused and painter.ps.host_focused) {
+        if (c.focusLit(painter.ps.host_focused)) {
             const ring = painter.ink(theme, .accent);
             painter.focusRing(r, ring, m.focus_ring_inset);
         }
@@ -294,7 +289,7 @@ test "Button: cell bevel is uniform — both brackets ink bevel_light (the ']'-i
 
 test "Button: an explicit per-instance fg overrides the theme (escape hatch)" {
     var b = Button.init("Go", &.{});
-    b.fg = .red; // explicit override (≠ .default) wins over the theme's fg
+    b.fg = .red; // explicit override (set) wins over the theme's fg
     var s = try Surface.init(testing.allocator, 6, 1);
     defer s.deinit(testing.allocator);
     renderButton(&b, &s);

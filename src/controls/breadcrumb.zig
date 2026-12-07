@@ -48,8 +48,8 @@ pub const Breadcrumb = struct {
     control: Control,
     /// The trail segments, ordered left-to-right; the last is the active/current location.
     segments: []const Segment,
-    /// Foreground override for non-active segments. `.default` ⇒ theme `fg`.
-    fg: Color = .default,
+    /// Foreground override for non-active segments. null ⇒ theme `fg`.
+    fg: ?Color = null,
     /// Called after a segment's own handler when a segment is navigated (stub invoke or `activate`), with the
     /// breadcrumb's control, the segment's index and `on_navigate_ctx`.
     on_navigate: ?*const fn (c: *Control, index: usize, ctx: ?*anyopaque) void = null,
@@ -150,7 +150,7 @@ pub const Breadcrumb = struct {
         const r = c.rect;
         if (r.w == 0 or r.h == 0 or self.segments.len == 0) return;
 
-        const base_fg: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
+        const base_fg: Color = s.theme.contentInk(self.fg, false);
         const accent = s.theme.color(.accent);
         const end = r.x +| r.w;
         const sep_str = sep();
@@ -203,13 +203,13 @@ pub const Breadcrumb = struct {
         const r = pc.r;
         if (self.segments.len == 0) return;
 
-        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+        const bg_rgba = painter.fill(theme, .bg);
         painter.fillRect(r, bg_rgba);
 
-        const base: Color = if (self.fg == .default) theme.color(.fg) else self.fg;
+        const base: Color = theme.contentInk(self.fg, false);
         const base_rgba = painter.resolveColor(base, false);
-        const accent_rgba = painter.resolveColor(theme.color(.accent), false);
-        const border_rgba = painter.resolveColor(theme.color(.border), false);
+        const accent_rgba = painter.ink(theme, .accent);
+        const border_rgba = painter.ink(theme, .border);
         const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
         const right = r.x +| r.w -| pad;
         const ty = r.y +| pad;

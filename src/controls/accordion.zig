@@ -256,7 +256,7 @@ pub const Accordion = struct {
         if (r.w == 0 or r.h == 0) return;
         const end = r.x +| r.w;
         const base: Color = s.theme.color(.fg);
-        const col: Color = if (c.focused and s.host_focused) s.theme.color(.accent) else base;
+        const col: Color = if (c.focusLit(s.host_focused)) s.theme.color(.accent) else base;
         const arrow = glyphs.set(if (sec.expanded) .disclosure_open else .disclosure_closed);
         var x = render.drawText(s, r.x, r.y, end, arrow, col);
         x = render.drawText(s, x, r.y, end, " ", col);
@@ -280,7 +280,7 @@ pub const Accordion = struct {
         if (r.w == 0 or r.h == 0) return;
 
         // Raised header strip.
-        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+        const bg_rgba = painter.fill(theme, .bg);
         painter.fillRect(r, bg_rgba);
         const bevel = painter.bevelPairPx(theme, .raised);
         const lit_c = bevel.light;
@@ -294,7 +294,7 @@ pub const Accordion = struct {
         const mk: u32 = @min(lh, r.h -| 2);
         const mk_x = r.x +| pad;
         const mk_y = r.y +| r.h / 2 -| mk / 2;
-        const marker_rgba = painter.resolveColor(theme.color(.fg), false);
+        const marker_rgba = painter.ink(theme, .fg);
         const bar: u32 = @max(mk / 4, 1);
         // horizontal bar (present for both + and -)
         painter.fillRect(.{ .x = mk_x, .y = mk_y +| mk / 2 -| bar / 2, .w = mk, .h = bar }, marker_rgba);
@@ -304,7 +304,7 @@ pub const Accordion = struct {
         }
 
         // Title text, inked fg (accent when focused), to the right of the marker.
-        const col: Color = if (c.focused and painter.ps.host_focused) theme.color(.accent) else theme.color(.fg);
+        const col: Color = if (c.focusLit(painter.ps.host_focused)) theme.color(.accent) else theme.color(.fg);
         const col_rgba = painter.resolveColor(col, false);
         painter.drawText(mk_x +| mk +| @as(u32, m.control_pad), r.y +| pad, sec.title, col_rgba, bg_rgba);
     }

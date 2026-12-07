@@ -661,6 +661,12 @@ pub const Control = struct {
         content_view: ?*const fn (*const Control) ContentView = null,
     };
 
+    /// The focus-model.md conjunction: this control is the tree's focus target AND its window is the focus
+    /// owner. The one place a paint/render site computes "focus-lit"; never read `focused` alone for ink.
+    pub fn focusLit(self: *const Control, host_focused: bool) bool {
+        return self.focused and host_focused;
+    }
+
     /// True for a control whose `on_keystroke` inserts scalars into a text buffer: exactly the controls whose
     /// VTable supplies `text_caret`. A pixel host routes platform text input (IME commits, the OS keyboard)
     /// to the focused control only when this holds; the arrow rule keeps Left/Right in such a control.

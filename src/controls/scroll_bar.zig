@@ -357,7 +357,7 @@ pub const ScrollBar = struct {
         const m = pc.m;
         const r = pc.r;
 
-        const track_rgba = painter.resolveColor(theme.color(.border), true);
+        const track_rgba = painter.fill(theme, .border);
         const bevel = painter.bevelPairPx(theme, .raised);
         const light = bevel.light;
         const dark = bevel.dark; // calculated shadow
@@ -389,7 +389,7 @@ pub const ScrollBar = struct {
         const g = self.trackGeomFor(btn);
         if (g.track > 0) {
             const off = self.thumbStart(g);
-            const face = painter.resolveColor(theme.color(.bg), true);
+            const face = painter.fill(theme, .bg);
             const thumb_rect = if (is_vert) PixelRect{
                 .x = r.x,
                 .y = r.y +| btn +| off,

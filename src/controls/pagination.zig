@@ -42,8 +42,8 @@ pub const Pagination = struct {
     current: usize = 0,
     /// Optional bound signal. When set, `currentPage()` reads through it.
     page_sig: ?*Signal(usize) = null,
-    /// Per-instance foreground override. `.default` ⇒ `s.theme.color(.fg)`.
-    fg: Color = .default,
+    /// Per-instance foreground override. null ⇒ `s.theme.color(.fg)`.
+    fg: ?Color = null,
     /// Optional callback fired when the page changes. Receives `(*Control, new_page, ctx)`.
     on_change: ?*const fn (*Control, page: usize, ctx: ?*anyopaque) void = null,
 
@@ -216,7 +216,7 @@ pub const Pagination = struct {
         const r = c.rect;
         if (r.w == 0 or r.h == 0) return;
 
-        const base_fg: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
+        const base_fg: Color = s.theme.contentInk(self.fg, false);
         const accent = s.theme.color(.accent);
         const end = r.x +| r.w;
         const cur = self.currentPage();
@@ -263,12 +263,12 @@ pub const Pagination = struct {
         const r = pc.r;
 
         // Flat panel band.
-        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+        const bg_rgba = painter.fill(theme, .bg);
         painter.fillRect(r, bg_rgba);
 
         const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
         const adv = @as(u32, painter.ps.metrics.textWidth("0"));
-        const base: Color = if (self.fg == .default) theme.color(.fg) else self.fg;
+        const base: Color = theme.contentInk(self.fg, false);
         const base_rgba = painter.resolveColor(base, false);
         const accent_cell: Color = theme.color(.accent);
         const accent_rgba = painter.resolveColor(accent_cell, false);
@@ -296,7 +296,7 @@ pub const Pagination = struct {
                 const btn = PixelRect{ .x = x -| 1, .y = r.y +| @as(u32, m.bevel_width), .w = lw +| 2, .h = r.h -| 2 *| @as(u32, m.bevel_width) };
                 painter.fillRect(btn, painter.resolveColor(accent_cell, true));
                 painter.bevelFrame(btn, lit_c, dark_c, m.bevel_width);
-                painter.drawText(x, ty, label, painter.resolveColor(theme.color(.bg), false), painter.resolveColor(accent_cell, true));
+                painter.drawText(x, ty, label, painter.ink(theme, .bg), painter.resolveColor(accent_cell, true));
             } else {
                 painter.drawText(x, ty, label, base_rgba, bg_rgba);
             }

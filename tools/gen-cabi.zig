@@ -724,7 +724,10 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
                 for (a.desc_fields) |f| {
                     switch (f.kind) {
                         .str => try w(alloc, buf, "                .{s} = cabi.copyToArena(tree, cabi.sliceOf(_d.{s}_ptr, _d.{s}_len) catch unreachable) catch {{ tree.last_error = cabi.PRISM_ERR_OOM; return null; }},\n", .{ f.name, f.name, f.name }),
-                        .u8_enum => try w(alloc, buf, "                .{s} = std.enums.fromInt({s}, _d.{s}) orelse unreachable,\n", .{ f.name, f.enum_name.?, f.name }),
+                        .u8_enum => if (f.zero_is_null)
+                            try w(alloc, buf, "                .{s} = if (_d.{s} == 0) null else std.enums.fromInt({s}, _d.{s}) orelse unreachable,\n", .{ f.name, f.name, f.enum_name.?, f.name })
+                        else
+                            try w(alloc, buf, "                .{s} = std.enums.fromInt({s}, _d.{s}) orelse unreachable,\n", .{ f.name, f.enum_name.?, f.name }),
                         // Placeholder: PASS 0 validated the handle; it is parented (and written) below, after
                         // every allocation of the whole ctor.
                         .child => {

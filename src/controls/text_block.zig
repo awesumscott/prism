@@ -25,7 +25,7 @@ pub const TextBlock = struct {
     control: Control,
     text: []const u8,
     text_sig: ?*Signal([]const u8) = null, // bound source (explicit-deps); read through when set
-    fg: Color = .default,
+    fg: ?Color = null,
     /// Word-wrap to the arranged width (off: one row, clipped). Set before layout, or via `setWrap`.
     wrap: bool = false,
 
@@ -82,7 +82,7 @@ pub const TextBlock = struct {
         const self: *const TextBlock = @fieldParentPtr("control", c);
         const r = c.rect;
         // Body text inks in the theme's fg unless this block sets an explicit per-instance `fg`.
-        const col: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
+        const col: Color = s.theme.contentInk(self.fg, false);
         if (!self.wrap) {
             _ = render.drawText(s, r.x, r.y, r.x +| r.w, currentText(self), col);
             return;
@@ -122,9 +122,9 @@ pub const TextBlock = struct {
         // (metal-found on the wifiui panel: a typed SSID's underscores read back as spaces) — and
         // x+pad clipped the label's last columns. Ink at the rect origin; center vertically when the
         // parent arranged us taller than one line (a chrome-tall row) so the baseline sits naturally.
-        const text_color: Color = if (self.fg == .default) theme.color(.fg) else self.fg;
+        const text_color: Color = theme.contentInk(self.fg, false);
         const text_rgba = painter.resolveColor(text_color, false);
-        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+        const bg_rgba = painter.fill(theme, .bg);
         _ = m;
         const lh = @as(u32, painter.ps.metrics.line_height);
         const str = currentText(self);

@@ -32,8 +32,8 @@ pub const Card = struct {
     child: *Control,
     /// Optional title shown in the first interior row (empty string = no title row).
     title: []const u8 = "",
-    /// Per-instance border/title color. `.default` ⇒ use the theme's border/fg tokens.
-    fg: Color = .default,
+    /// Per-instance border/title color. null ⇒ use the theme's border/fg tokens.
+    fg: ?Color = null,
     /// Bevel affordance. Default `.raised` — cards are designed to "pop" from the background.
     elevation: core.Elevation = .raised,
     // Frame inset in layout units, resolved in measure, reused in arrange.
@@ -118,12 +118,11 @@ pub const Card = struct {
         // inks in ONE uniform color — the `border` token (the `.flat` identity). A top/left-lit vs
         // bottom/right-shadowed box reads as a bug in ASCII and the shadow edge vanished on a black bg.
         // Elevation light/dark is reserved for a future pixel-native renderer.
-        const explicit = self.fg != .default;
-        const edge: Color = if (explicit) self.fg else s.theme.color(.border);
+        const edge: Color = self.fg orelse s.theme.color(.border);
         const lit = edge;
         const shadow = edge;
-        const title_col: Color = if (explicit) self.fg else s.theme.color(.fg);
-        const border_col: Color = if (explicit) self.fg else s.theme.color(.border);
+        const title_col: Color = s.theme.contentInk(self.fg, false);
+        const border_col: Color = edge;
 
         // Top edge: corners + horizontal line
         _ = render.drawText(s, r.x, r.y, r.x + 1, g.tl, lit);
@@ -185,13 +184,13 @@ pub const Card = struct {
         const r = pc.r;
 
         // 1) Fill the panel face with the theme bg (the raised surface the children sit on).
-        const face = painter.resolveColor(theme.color(.bg), true);
+        const face = painter.fill(theme, .bg);
         painter.fillRect(r, face);
 
         // 2) The frame. An explicit fg override forces a single-color frame; otherwise the theme resolves
         //    lit/shadow for the card's elevation (default `.raised` ⇒ convex; `.flat` ⇒ the plain border).
-        if (self.fg != .default) {
-            const edge = painter.resolveColor(self.fg, false);
+        if (self.fg) |fg| {
+            const edge = painter.resolveColor(fg, false);
             painter.bevelFrame(r, edge, edge, m.bevel_width);
         } else {
             const bv = painter.bevelPairPx(theme, self.elevation); // lit from bevel_light, shadow calculated
@@ -200,7 +199,7 @@ pub const Card = struct {
 
         // 3) The optional title, inked just inside the top-left of the face (in fg, or the override).
         if (self.title.len != 0) {
-            const title_col = if (self.fg != .default) self.fg else theme.color(.fg);
+            const title_col = theme.contentInk(self.fg, false);
             const title_rgba = painter.resolveColor(title_col, false);
             const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
             painter.drawText(r.x +| pad, r.y +| pad, self.title, title_rgba, face);

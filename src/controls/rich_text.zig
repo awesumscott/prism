@@ -35,8 +35,8 @@ const Theme = core.Theme;
 /// accepted and contribute no columns.
 pub const Run = struct {
     text: []const u8,
-    fg: Color = .default,
-    bg: Color = .default,
+    fg: ?Color = null,
+    bg: ?Color = null,
 };
 
 pub const RichText = struct {
@@ -166,7 +166,7 @@ pub const RichText = struct {
         var it = text.GraphemeIterator.init(bytes);
         while (it.next()) |cl| {
             if (x + cl.width > end) break;
-            s.putCluster(x, y, cl.bytes, cl.width, run.fg, run.bg);
+            s.putCluster(x, y, cl.bytes, cl.width, run.fg orelse .default, run.bg orelse .default);
             x +|= cl.width;
         }
         return x;
@@ -229,8 +229,8 @@ pub const RichText = struct {
                     return true;
                 }
                 pub fn piece(k: *@This(), run: Run, bytes: []const u8, adv: u32) void {
-                    const fg = k.painter.resolveColor(if (run.fg == .default) k.theme.color(.fg) else run.fg, false);
-                    const bg = k.painter.resolveColor(if (run.bg == .default) k.theme.color(.bg) else run.bg, true);
+                    const fg = k.painter.resolveColor(k.theme.contentInk(run.fg, false), false);
+                    const bg = k.painter.resolveColor(run.bg orelse k.theme.color(.bg), true);
                     k.painter.drawText(k.x +| adv, k.y, bytes, fg, bg);
                 }
             }{ .rt = self, .painter = painter, .theme = theme, .metrics = metrics, .x = r.x, .y = if (r.h > block) r.y +| (r.h - block) / 2 else r.y, .bottom = r.y +| r.h, .lh = lh };
@@ -244,8 +244,8 @@ pub const RichText = struct {
         for (self.runs) |run| {
             if (x >= right) break;
             if (run.text.len == 0) continue; // empty run: no columns (matches the cell render)
-            const fg = painter.resolveColor(if (run.fg == .default) theme.color(.fg) else run.fg, false);
-            const bg = painter.resolveColor(if (run.bg == .default) theme.color(.bg) else run.bg, true);
+            const fg = painter.resolveColor(theme.contentInk(run.fg, false), false);
+            const bg = painter.resolveColor(run.bg orelse theme.color(.bg), true);
             painter.drawText(x, ty, run.text, fg, bg);
             x +|= @as(u32, painter.ps.metrics.textWidth(run.text));
         }

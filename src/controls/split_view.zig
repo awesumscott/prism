@@ -370,7 +370,7 @@ pub const SplitView = struct {
         const bv = painter.bevelPairPx(theme, .raised); // lit from bevel_light, shadow calculated
         const edge_tl = bv.light;
         const edge_br = bv.dark;
-        const face = painter.resolveColor(theme.color(.border), false);
+        const face = painter.ink(theme, .border);
         if (self.divider == 0) return; // adjacent panes (gapless tiler): no sash to paint
 
         // Exactly the sash the layout reserved and the pointer hits: the paint, the gap and the hit zone agree.

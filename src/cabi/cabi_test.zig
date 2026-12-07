@@ -917,6 +917,23 @@ test "cabi: prism_control_rect reports the laid-out rect" {
     try testing.expectEqual(@as(u16, 1), h);
 }
 
+test "cabi: wire colour byte 0 (default) is the unset override (null); a RichText run's 0 likewise" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const tb = generated.prism_textblock_new(t, "x", 1).?;
+    const body = cabi.nodeOf(tb).?.bodyOf(.textblock).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_textblock_set_fg(tb, @backingInt(prism.Color.red)));
+    try testing.expectEqual(@as(?prism.Color, .red), body.fg);
+    try testing.expectEqual(PRISM_OK, generated.prism_textblock_set_fg(tb, 0));
+    try testing.expectEqual(@as(?prism.Color, null), body.fg);
+    const runs = [_]generated.PrismRichTextRun{.{ .text_ptr = "a", .text_len = 1, .fg = 0, .bg = @backingInt(prism.Color.blue) }};
+    const rt = generated.prism_richtext_new(t, &runs, runs.len).?;
+    const rbody = cabi.nodeOf(rt).?.bodyOf(.richtext).?;
+    try testing.expectEqual(@as(?prism.Color, null), rbody.runs[0].fg);
+    try testing.expectEqual(@as(?prism.Color, .blue), rbody.runs[0].bg);
+}
+
 test "cabi: prism_textblock_set_fg / prism_border_set_fg accept a valid Color, reject a garbage one" {
     var tree = ts.tree();
     defer tree.deinit();

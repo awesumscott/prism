@@ -43,8 +43,8 @@ pub const Slider = struct {
     /// The bounded value (min, max, step, current value or bound signal). Reached through the accessors
     /// below; `min`/`max`/`value` are no longer public fields.
     range: RangeValue,
-    /// Per-instance foreground override. `.default` ⇒ `s.theme.color(.fg)`.
-    fg: Color = .default,
+    /// Per-instance foreground override. null ⇒ `s.theme.color(.fg)`.
+    fg: ?Color = null,
     /// Optional callback fired on value change. Receives `(*Control, new_value, ctx)`.
     on_change: ?*const fn (*Control, value: f32, ctx: ?*anyopaque) void = null,
     /// A pointer drag of the thumb is in progress.
@@ -253,7 +253,7 @@ pub const Slider = struct {
 
         const accent = s.theme.color(.accent);
         const border = s.theme.color(.border);
-        const bracket_col: Color = if (c.focused and s.host_focused) accent else border;
+        const bracket_col: Color = if (c.focusLit(s.host_focused)) accent else border;
 
         if (r.w < 3) {
             _ = render.drawText(s, r.x, r.y, r.x +| r.w, "|", accent);
@@ -289,9 +289,9 @@ pub const Slider = struct {
         const bevel = painter.bevelPairPx(theme, .raised);
         const light = bevel.light;
         const dark = bevel.dark; // calculated shadow
-        const track_rgba = painter.resolveColor(theme.color(.border), true);
-        const accent_rgba = painter.resolveColor(theme.color(.accent), true);
-        const face_rgba = painter.resolveColor(theme.color(.bg), true);
+        const track_rgba = painter.fill(theme, .border);
+        const accent_rgba = painter.fill(theme, .accent);
+        const face_rgba = painter.fill(theme, .bg);
 
         // 1) The groove: a recessed horizontal track centered vertically, spanning the full width.
         //    Height = a band thick enough to leave an interior past the bevel walls (so the accent fill
@@ -324,8 +324,8 @@ pub const Slider = struct {
         painter.bevelFrame(thumb, light, dark, bw);
 
         // 5) Focus ring around the whole control when focused.
-        if (c.focused and painter.ps.host_focused) {
-            const ring = painter.resolveColor(theme.color(.accent), false);
+        if (c.focusLit(painter.ps.host_focused)) {
+            const ring = painter.ink(theme, .accent);
             painter.focusRing(r, ring, m.focus_ring_inset);
         }
     }
