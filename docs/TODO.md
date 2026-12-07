@@ -15,11 +15,9 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Split out of 28-key-residue item 5 (2026-12-06) so the rest of 28 and everything after it need not wait for wgz.
 - [ ] `01M970B9D` (seq 49) Win32 key paths: one UTF-16 fold, one arrow-VK map, routeKey reuses afterKey, routeShellKey repaints the island
   Stem: 12d-win32-keys
-- [c] `01M970B9H` (seq 53) accepts_text is derived from text_caret on the VTable, not a per-instance flag checked by test discipline
-  Stem: 24c-accepts-text
-- [ ] `01M970B9J` (seq 54) C ABI shape: Node.kind derived from the body, per-kind extras union, generated deinit, trampoline/frozen/signal dedup, SetterKind.u8, shared test support, generated unbind tests
+- [c] `01M970B9J` (seq 54) C ABI shape: Node.kind derived from the body, per-kind extras union, generated deinit, trampoline/frozen/signal dedup, SetterKind.u8, shared test support, generated unbind tests
   Stem: 01b-cabi-shape
-- [ ] `01M970B9K` (seq 55) Win32 tidy: one constants home, userData/class-registration/lParam helpers, lossyCast, EchoGuard/Narrow/Wide homes, optional selection state, derived caps and codes
+- [c] `01M970B9K` (seq 55) Win32 tidy: one constants home, userData/class-registration/lParam helpers, lossyCast, EchoGuard/Narrow/Wide homes, optional selection state, derived caps and codes
   Stem: 12c-win32-tidy
 - [ ] `01M970B9N` (seq 56) Derive the ABI mirrors: header constants/enums/capacities, Theme/Font/RunMode tags, mods/buttons masks, C# enums, prism_web.js tables, frozen Key/pointer ordinals
   Stem: 17a-derive-abi
