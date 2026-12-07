@@ -277,6 +277,7 @@ uint32_t prism_abi_version(void);
                                 keystroke in wire form (c-abi.md §9j); the C0 and U+F0xx command codes are gone.
                                 The break is semantic: the signatures stand, and an old caller's 0x0D is now
                                 PRISM_ERR_ARG and its 0xF002 is text. Minor resets to 0.
+                                Also removed in major 5: prism_textinput_set_multiline (TextInput is single-line; use a TextArea).
                                 (previous: major 4, 01M28J533: prism_tableview_new gains a `buttons` parameter -- the control
                                 column cell buttons (PrismCellButtonDesc[], c-abi.md §4b). A cell button
                                 is CONSTRUCTION data (prism.Column.buttons is consumed by TableView.init's
@@ -686,9 +687,8 @@ int32_t       prism_textinput_get_text(PrismControl* c, const uint8_t** out_ptr,
 int32_t       prism_textinput_bind_output(PrismControl* c, PrismSignal* str_sig);   /* OUTBOUND: the control WRITES this signal on every edit */
 int32_t       prism_textinput_unbind_output(PrismControl* c);
 int32_t       prism_textinput_on_change(PrismControl* c, prism_str_fn fn);   /* fires on every edit, carrying the current text */
-int32_t       prism_textinput_on_submit(PrismControl* c, prism_str_fn fn);  /* single-line mode: Enter fires this and is consumed; unset, Enter passes through */
+int32_t       prism_textinput_on_submit(PrismControl* c, prism_str_fn fn);  /* Enter fires this and is consumed; unset, Enter passes through */
 int32_t       prism_textinput_set_mask(PrismControl* c, uint8_t mask);      /* 1 = passphrase mode (every face shows one '*' per grapheme cluster) */
-int32_t       prism_textinput_set_multiline(PrismControl* c, uint8_t multiline);
 int32_t       prism_textinput_set_fg(PrismControl* c, uint8_t color);
 
 /* ── TextArea (class B hand adapter, 01M1ST0DP) — TextAreaTyped(16, 128) ──────────────────────────── */

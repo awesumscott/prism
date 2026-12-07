@@ -1,35 +1,38 @@
 //! `TextInput` — a single-line editable text field (the WPF TextBox / win32 EDIT / GTK Entry equivalent).
+//! Multi-line text is `TextArea`.
 //!
 //! **Buffer model**: owns a fixed-capacity inline byte buffer (`buf: [cap]u8` where `cap` is the comptime
 //! parameter, default 256 via the `TextInput` alias). No heap allocation — the control is self-contained
 //! and stack-placeable. A caller that needs a different capacity uses `TextInputTyped(N)` directly.
-//! The buffer stores raw UTF-8; edits maintain byte alignment at the caret.
+//! The buffer stores raw UTF-8; `ed` (`text/edit.zig`) holds the length, caret and selection anchor, and every
+//! edit goes through the edit core, which refuses what does not fit and reports what changed.
 //!
 //! **Reactivity**: `on_change` callback (the same model as `Checkbox`). `TextInput` is an *output* source
 //! (user types → data flows out), so a pull-side inbound `Signal` would be backwards. An outbound
-//! `Signal([]const u8)` write-through is supported via `bindOutput`: every edit calls `sig.set(text)`,
-//! so any control bound to that signal auto-invalidates. Both hooks may coexist.
+//! `Signal([]const u8)` write-through is supported via `bindOutput`: a change publishes the live buffer slice
+//! with `Signal.replace`, before `on_change` runs, so any control bound to that signal auto-invalidates. Both
+//! hooks may coexist.
 //!
 //! **Semantic face**: `role = .field`, focusable (`on_keystroke` set), renders text + a visible "|" caret when
 //! focused. Consumes `s.theme` for colors (fg unfocused / accent focused). Maps to `WidgetKind.edit`.
 //!
-//! **Key bindings**: printable Unicode scalars insert at caret (UTF-8 encoded); Backspace
-//! deletes one scalar left; Left / Right move caret; Home / End jump to bounds. The same keys with
-//! Shift extend the selection. Ctrl+X cuts, Ctrl+C copies, Ctrl+V pastes (exactly Ctrl) from the in-toolkit clipboard slot.
-//! Enter, Tab, Escape are NOT consumed so a FocusRing can act on them.
+//! **Key bindings**: printable Unicode scalars insert at caret (UTF-8 encoded); Backspace and Delete
+//! delete one scalar left / right; Left / Right move caret; Home / End jump to bounds. The same keys with
+//! Shift extend the selection. Ctrl+A selects all. Ctrl+X cuts, Ctrl+C copies, Ctrl+V pastes (exactly Ctrl).
+//! Enter fires `on_submit` when set. Up, Down, Tab, Escape are NOT consumed so a FocusRing can act on them.
 //!
-//! **Selection model**: `sel_anchor` is set to the caret byte position when a shift-navigation key is
+//! **Selection model**: `ed.anchor` is set to the caret byte position when a shift-navigation key is
 //! pressed; subsequent shift-navigation extends from the anchor. Plain navigation collapses the selection.
 //! Selection is rendered with swapped fg/bg (inverse highlight) on the selected cells. Typing or
 //! Backspace with an active selection replaces / deletes the selected range.
 //!
-//! **Clipboard**: a static per-type buffer (`clipboard_buf` / `clipboard_len`). Shared across all
-//! instances of the same `TextInputTyped(N)` in the process — a single in-toolkit slot, no OS clipboard
-//! integration at this layer. Cut / Copy write to it; Paste reads from it. The OS clipboard is a separate,
-//! host-level service an app calls (`prism.clipboard.setText`, `core/clipboard.zig`); this slot does not use it.
+//! **Clipboard**: the in-toolkit slot is `core.clipboard`'s (`copy` / `pasteText`), shared by every text
+//! control, so text copied in one field pastes into any other; `copy` also offers the text to the host's
+//! clipboard when one is installed. Cut deletes only when the copy took. A masked field copies nothing, and cut
+//! only deletes.
 //!
 //! **Caret render**: mid-text caret is rendered by walking grapheme clusters to find the caret column,
-//! emitting "|" there, and rendering the remainder of the text shifted right by one column.
+//! emitting "|" there, and rendering the remainder of the text shifted right by one column (`text_row.zig`).
 //!
 //! **Mask mode** (`mask = true`): a secret field (a passphrase). Every display face shows one `*` per
 //! grapheme cluster instead of the real glyphs — the cell render, the pixel paint, AND the semantic
@@ -47,7 +50,8 @@ const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const text_mod = @import("../text/text.zig");
-const unicode = @import("../text/unicode.zig");
+const edit = text_mod.edit;
+const text_row = @import("text_row.zig");
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 const Control = core.Control;
 const Size = core.Size;
@@ -63,76 +67,41 @@ pub fn TextInputTyped(comptime cap: usize) type {
         const Self = @This();
 
         control: Control,
-        /// Inline byte buffer. Always valid UTF-8 at character boundaries.
+        /// Inline byte buffer; the text is `buf[0..ed.len]`. Always valid UTF-8 at character boundaries.
         buf: [cap]u8 = undefined,
-        /// Number of valid bytes currently in `buf`.
-        len: usize = 0,
-        /// Caret byte position (0 ≤ caret ≤ len). Always at a UTF-8 sequence boundary.
-        caret: usize = 0,
-        /// Selection anchor byte position. Non-null while a selection is active.
-        /// The selected range is `[min(sel_anchor, caret), max(sel_anchor, caret))`.
-        /// Null means no selection.
-        sel_anchor: ?usize = null,
+        /// Length, caret and selection anchor over `buf` (`text/edit.zig`).
+        ed: edit.State = .{},
         /// Per-instance foreground override; `.default` ⇒ use `s.theme.color(.fg)`.
         fg: Color = .default,
-        /// Optional callback fired on every edit. Receives the current text slice.
+        /// Optional callback fired on every change. Receives the current text slice.
         on_change: ?*const fn (*Control, text: []const u8, ctx: ?*anyopaque) void = null,
-        /// Optional submit hook (the prompt-line contract, 01KZYVNDZ): in SINGLE-LINE mode Enter
-        /// fires this with the current text and is CONSUMED (without it Enter passes through to the
-        /// host, the historical behavior — unchanged when unset, and unchanged in multiline mode,
-        /// where Enter keeps inserting '\n'). The handler typically acts on the text then calls
-        /// `setText("")` to clear the prompt. The win32 native face honors the same hook: the
-        /// message pump intercepts VK_RETURN on a focused `.edit` HWND, reads the native text back
-        /// into the model (`Control.set_text`), and fires this — see `pumpUntilClosed`.
+        /// Optional submit hook (the prompt-line contract, 01KZYVNDZ): Enter fires this with the current
+        /// text and is CONSUMED (without it Enter passes through to the host, the historical behavior).
+        /// The handler typically acts on the text then calls `setText("")` to clear the prompt. The win32
+        /// native face honors the same hook: the message pump intercepts VK_RETURN on a focused `.edit`
+        /// HWND, reads the native text back into the model (`Control.set_text`), and fires this — see
+        /// `pumpUntilClosed`.
         on_submit: ?*const fn (*Control, text: []const u8, ctx: ?*anyopaque) void = null,
-        /// Optional outbound signal. Every edit calls `out_sig.set(current_text)`.
+        /// Optional outbound signal: a change publishes `slice()` to it with `Signal.replace`, before `on_change`.
+        /// The edit core reports a change before it writes, so no shadow copy of the old text is kept.
         out_sig: ?*Signal([]const u8) = null,
-        /// The content last delivered to `out_sig` (01M1T5HZV item 1, BUG mirroring cabi.zig's BUG-1):
-        /// `self.buf` is mutated IN PLACE by the editing primitives (insertAt/deleteLeft/…) BEFORE
-        /// `notifyChange` ever runs, so by the time `notifyChange` calls `out_sig.set(self.slice())`,
-        /// `sig.value` (once it aliases `self.buf`, which it does from the first successful set on)
-        /// would have `Signal.set`'s own `contentEql` compare `self.buf` against itself -- a
-        /// same-length edit that changes CONTENT (e.g. replacing a one-char selection with a
-        /// different char) always reads as "unchanged" and never notifies. Unlike TextArea's `sig_buf`
-        /// (built from a SEPARATE source, `self.lines[]`, so the old bytes are still readable just
-        /// ahead of the overwrite), TextInput's edit primitives destroy the old content before
-        /// `notifyChange` gets a look -- so instead this is a dedicated shadow copy, populated ONLY by
-        /// this write-through path, that the edit primitives never touch; the comparison against it is
-        /// sound regardless of what `out_sig.value` aliases.
-        out_prev: [cap]u8 = undefined,
-        out_prev_len: usize = 0,
-        /// Multi-line mode. When false (default), Enter passes through; the control is a single visual
-        /// row. When true, Enter inserts `\n`; Up/Down navigate across lines; the
-        /// render lays out one cell row per text line; selection naturally spans lines (same byte model).
-        /// Home/End in multiline mode move to the current line's start/end (not the buffer's bounds).
-        multiline: bool = false,
         /// Mask mode: display one `*` per grapheme cluster on every face (cell render, pixel paint,
         /// semantic projection). The buffer keeps the real text; `slice()` is the trusted read. Change it at
         /// runtime with `setMask`, which marks the control so the native EDIT's ES_PASSWORD follows on the next sync.
         mask: bool = false,
 
-        /// In-toolkit clipboard: a static slot shared across all `TextInputTyped(cap)` instances.
-        /// Cut/copy write here; paste reads from here. No heap, no OS clipboard at this layer.
-        /// The OS clipboard is the host service `prism.clipboard.setText`; this slot is the in-toolkit primitive.
-        var clipboard_buf: [cap]u8 = undefined;
-        var clipboard_len: usize = 0;
-
         /// The comptime star pool mask mode slices its display text from (a cluster is ≥ 1 byte, so
         /// cluster-count ≤ cap and any masked view fits). Immutable — no per-instance mask buffer.
         const STARS: [cap]u8 = @splat('*');
 
-        /// Grapheme-cluster count of `txt` — the masked display width (one `*` per cluster).
-        fn clusterCount(txt: []const u8) usize {
-            var it = text_mod.GraphemeIterator.init(txt);
-            var n: usize = 0;
-            while (it.next()) |_| n += 1;
-            return n;
+        /// The DISPLAY text for `txt`: the real slice, or (mask mode) one `*` per cluster out of the
+        /// comptime star pool. The semantic projection and the unfocused cell draw route through this.
+        fn displayOf(self: *const Self, txt: []const u8) []const u8 {
+            return if (self.mask) STARS[0..text_row.clusterCount(txt)] else txt;
         }
 
-        /// The DISPLAY text for `txt`: the real slice, or (mask mode) one `*` per cluster out of the
-        /// comptime star pool. Every render/projection face routes through this.
-        fn displayOf(self: *const Self, txt: []const u8) []const u8 {
-            return if (self.mask) STARS[0..clusterCount(txt)] else txt;
+        fn deco(self: *const Self) text_row.Deco {
+            return .{ .caret = self.ed.caret, .sel = self.selRange(), .mask = self.mask };
         }
 
         const vtable = Control.VTable{
@@ -143,26 +112,16 @@ pub fn TextInputTyped(comptime cap: usize) type {
             .widget = widgetFn,
             .paint = paintFn,
             .text_caret = caretFn,
-            .text_multiline = multilineFn,
         };
 
-        fn multilineFn(c: *const Control) bool {
-            const self: *const Self = @fieldParentPtr("control", @constCast(c));
-            return self.multiline;
-        }
-
-        /// The caret's rect in the unit last measured in: the first line's width before the caret
-        /// (the same grapheme walk both faces paint), inset by the frame in the native look.
+        /// The caret's rect in the unit last measured in: the width before the caret (the same grapheme walk
+        /// both faces paint), inset by the frame in the native look.
         fn caretFn(c: *const Control) Rect {
             const self: *const Self = @fieldParentPtr("control", c);
             const ctx = c.last_ctx orelse return .{};
             const pad: u16 = if (ctx.pixel) |m| m.bevel_width +| m.control_pad else 0;
-            const buf = self.slice();
-            var line_end: usize = 0;
-            while (line_end < buf.len and buf[line_end] != '\n') line_end += 1;
-            const before = self.displayOf(buf[0..@min(self.caret, line_end)]);
             return .{
-                .x = c.rect.x +| pad +| ctx.textWidth(before),
+                .x = c.rect.x +| pad +| text_row.caretAdvance(ctx, self.slice(), 0, self.deco()),
                 .y = c.rect.y +| pad,
                 .w = ctx.textWidth("|"),
                 .h = ctx.line_height,
@@ -198,7 +157,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
             const self: *Self = @fieldParentPtr("control", c);
             if (std.mem.eql(u8, self.slice(), txt)) return false;
             self.setText(txt);
-            self.notifyChange();
+            self.notifyChange(.changed);
             return true;
         }
 
@@ -211,10 +170,9 @@ pub fn TextInputTyped(comptime cap: usize) type {
 
         /// Current text content as a const slice into the inline buffer.
         pub fn slice(self: anytype) []const u8 {
-            return self.buf[0..self.len];
+            return edit.text(&self.buf, self.ed);
         }
 
-        /// Replace the whole text (silent load — no callbacks fired). Clamps to `cap`. Caret → end.
         /// Turn mask mode on or off. The display width changes (one `*` per cluster vs the real text), so this
         /// re-measures; it also dirties the control, which is what makes a native sync re-style its EDIT.
         pub fn setMask(self: *Self, on: bool) void {
@@ -223,281 +181,42 @@ pub fn TextInputTyped(comptime cap: usize) type {
             self.control.invalidate(.measure);
         }
 
+        /// Replace the whole text, cut at a scalar boundary if longer than `cap`; silent: no callbacks. Caret to the end.
         pub fn setText(self: *Self, txt: []const u8) void {
-            self.len = @min(txt.len, cap);
-            @memcpy(self.buf[0..self.len], txt[0..self.len]);
-            self.caret = self.len;
-            self.sel_anchor = null;
-            // .measure, not just .visual (01M1T5HZV item 2): measureFn derives its Size from the
-            // CONTENT -- width from content width in either mode, height from LINE COUNT in multiline
-            // mode -- so a set_text that changes width (either mode) or line count (multiline) left the
-            // control at its stale measured size until some unrelated invalidation happened to touch
-            // .measure. `.measure` cascades to `.arrange`/`.visual` too (Control.invalidate), so this
-            // is strictly more correct than the `.visual`-only call it replaces, not just an addition.
+            _ = edit.load(&self.buf, &self.ed, txt);
+            // .measure, not just .visual: measureFn derives its Size from the content width, and `.measure`
+            // cascades to `.arrange`/`.visual` too (Control.invalidate).
             self.control.invalidate(.measure);
         }
 
-        /// Wire an outbound signal: future edits call `sig.set(current_text)`. Seeds `out_prev` from
-        /// the signal's CURRENT value so the very first post-bind edit compares against the true prior
-        /// content (see `out_prev`'s doc comment) rather than an empty shadow.
+        /// Wire an outbound signal: later changes publish the text to it.
         pub fn bindOutput(self: *Self, sig: *Signal([]const u8)) void {
             self.out_sig = sig;
-            const cur = sig.get();
-            self.out_prev_len = @min(cur.len, cap);
-            @memcpy(self.out_prev[0..self.out_prev_len], cur[0..self.out_prev_len]);
         }
 
-        // ── selection helpers ───────────────────────────────────────────────────────────────────────
-
-        /// Returns the normalized [lo, hi) byte range of the active selection, or null if none.
-        /// A zero-width selection (anchor == caret) returns null.
-        pub fn selRange(self: *const Self) ?struct { lo: usize, hi: usize } {
-            const anchor = self.sel_anchor orelse return null;
-            if (anchor == self.caret) return null;
-            const lo = @min(anchor, self.caret);
-            const hi = @max(anchor, self.caret);
-            return .{ .lo = lo, .hi = hi };
+        /// The normalized [lo, hi) byte range of the active selection, or null if none (a zero-width
+        /// selection is none).
+        pub fn selRange(self: *const Self) ?edit.Range {
+            return edit.selection(self.ed);
         }
 
-        /// Set the selection anchor to the current caret if not already in shift-select mode.
-        fn startOrExtendSel(self: *Self) void {
-            if (self.sel_anchor == null) self.sel_anchor = self.caret;
-        }
-
-        /// Collapse the selection: clear the anchor, leave caret where it is.
-        fn collapseSel(self: *Self) void {
-            self.sel_anchor = null;
-        }
-
-        // ── editing primitives ──────────────────────────────────────────────────────────────────────
-
-        /// Insert UTF-8 encoded bytes at the caret. Clamps silently when the buffer is full.
-        fn insertAt(self: *Self, encoded: []const u8) void {
-            if (self.len + encoded.len > cap) return;
-            if (self.caret < self.len) {
-                const tail = self.len - self.caret;
-                @memmove(self.buf[self.caret + encoded.len ..][0..tail], self.buf[self.caret..][0..tail]);
-            }
-            @memcpy(self.buf[self.caret..][0..encoded.len], encoded);
-            self.len += encoded.len;
-            self.caret += encoded.len;
-            self.notifyChange();
-        }
-
-        /// Delete the active selection range and move caret to the left end. No-op if no selection.
-        /// Does NOT call notifyChange — callers handle that themselves.
-        fn deleteSelection(self: *Self) void {
-            const rng = self.selRange() orelse return;
-            const tail = self.len - rng.hi;
-            if (tail > 0)
-                @memmove(self.buf[rng.lo..][0..tail], self.buf[rng.hi..][0..tail]);
-            self.len -= (rng.hi - rng.lo);
-            self.caret = rng.lo;
-            self.sel_anchor = null;
-        }
-
-        /// Replace the active selection (if any) with `encoded`, or insert at caret if none.
-        fn replaceSelection(self: *Self, encoded: []const u8) void {
-            if (self.selRange() != null) self.deleteSelection();
-            self.insertAt(encoded); // insertAt calls notifyChange
-        }
-
-        /// Delete one UTF-8 scalar immediately left of the caret (Backspace), or delete the
-        /// selection if one is active.
-        fn deleteLeft(self: *Self) void {
-            if (self.selRange() != null) {
-                self.deleteSelection();
-                self.notifyChange();
-                return;
-            }
-            if (self.caret == 0) return;
-            const pos = unicode.prevScalar(&self.buf, self.caret);
-            const seq_len = self.caret - pos;
-            const tail = self.len - self.caret;
-            if (tail > 0)
-                @memmove(self.buf[pos..][0..tail], self.buf[self.caret..][0..tail]);
-            self.len -= seq_len;
-            self.caret = pos;
-            self.notifyChange();
-        }
-
-        /// Move caret one scalar left. Collapses any active selection to its left end.
-        /// Returns false if at start with no selection (key not consumed).
-        fn caretLeft(self: *Self) bool {
-            if (self.selRange()) |rng| {
-                self.caret = rng.lo;
-                self.sel_anchor = null;
-                self.control.invalidate(.visual);
-                return true;
-            }
-            if (self.caret == 0) return false;
-            self.caret = unicode.prevScalar(&self.buf, self.caret);
-            self.control.invalidate(.visual);
-            return true;
-        }
-
-        /// Move caret one scalar right. Collapses any active selection to its right end.
-        /// Returns false if at end with no selection (key not consumed).
-        fn caretRight(self: *Self) bool {
-            if (self.selRange()) |rng| {
-                self.caret = rng.hi;
-                self.sel_anchor = null;
-                self.control.invalidate(.visual);
-                return true;
-            }
-            if (self.caret >= self.len) return false;
-            self.caret = unicode.nextScalar(&self.buf, self.caret, self.len);
-            self.control.invalidate(.visual);
-            return true;
-        }
-
-        /// Extend selection one scalar left (Shift-Left). Always consumed.
-        fn selLeft(self: *Self) bool {
-            self.startOrExtendSel();
-            if (self.caret == 0) {
-                self.control.invalidate(.visual);
-                return true;
-            }
-            self.caret = unicode.prevScalar(&self.buf, self.caret);
-            self.control.invalidate(.visual);
-            return true;
-        }
-
-        /// Extend selection one scalar right (Shift-Right). Always consumed.
-        fn selRight(self: *Self) bool {
-            self.startOrExtendSel();
-            if (self.caret >= self.len) {
-                self.control.invalidate(.visual);
-                return true;
-            }
-            self.caret = unicode.nextScalar(&self.buf, self.caret, self.len);
-            self.control.invalidate(.visual);
-            return true;
-        }
-
-        // ── multi-line navigation ───────────────────────────────────────────────────────────────────
-
-        /// Return the byte offset of the first byte of the line that contains `pos`.
-        /// A line starts at byte 0 or at the byte after a `\n`.
-        fn lineStart(self: *const Self, pos: usize) usize {
-            if (pos == 0) return 0;
-            var p = pos;
-            // Walk backward past non-newline bytes (i.e., past the current line's content)
-            // but stop at p=0 or when we find a '\n' (that '\n' belongs to the previous line).
-            while (p > 0) {
-                p -= 1;
-                if (self.buf[p] == '\n') return p + 1;
-            }
-            return 0;
-        }
-
-        /// Return the byte offset of the `\n` terminator of the line containing `pos` (or `self.len`
-        /// if the line has no terminator, i.e. it is the last line).
-        fn lineEnd(self: *const Self, pos: usize) usize {
-            var p = pos;
-            while (p < self.len and self.buf[p] != '\n') p += 1;
-            return p;
-        }
-
-        /// The visual column (byte offset from the line start) of `caret`.
-        fn caretCol(self: *const Self) usize {
-            return self.caret - self.lineStart(self.caret);
-        }
-
-        /// Move caret Up one line, preserving the visual column as closely as possible (byte clamped).
-        /// Returns false if already on the first line (not consumed).
-        fn caretUp(self: *Self) bool {
-            const ls = self.lineStart(self.caret);
-            if (ls == 0) return false; // already on line 0
-            // `ls - 1` is the '\n' that ends the previous line.
-            const prev_ls = self.lineStart(ls - 1);
-            const prev_le = ls - 1; // the '\n' IS the end of the prev line
-            const col = self.caret - ls; // desired col in previous line
-            // Clamp to the previous line's length
-            const prev_len = prev_le - prev_ls;
-            const new_col = @min(col, prev_len);
-            // Walk forward in the previous line to find a valid UTF-8 boundary ≤ new_col
-            self.caret = self.clampToUtf8Boundary(prev_ls, prev_le, prev_ls + new_col);
-            self.collapseSel();
-            self.control.invalidate(.visual);
-            return true;
-        }
-
-        /// Move caret Down one line, preserving the visual column as closely as possible.
-        /// Returns false if already on the last line (not consumed).
-        fn caretDown(self: *Self) bool {
-            const le = self.lineEnd(self.caret);
-            if (le >= self.len) return false; // no '\n' after current position → last line
-            const next_ls = le + 1; // first byte of the next line
-            const next_le = self.lineEnd(next_ls);
-            const col = self.caret - self.lineStart(self.caret); // desired col
-            const next_len = next_le - next_ls;
-            const new_col = @min(col, next_len);
-            self.caret = self.clampToUtf8Boundary(next_ls, next_le, next_ls + new_col);
-            self.collapseSel();
-            self.control.invalidate(.visual);
-            return true;
-        }
-
-        /// Clamp `desired` to a valid UTF-8 sequence start in `buf[ls..le]`, returning a byte offset
-        /// in [ls, le]. Walks forward from `ls` to find the largest valid start ≤ desired.
-        fn clampToUtf8Boundary(self: *const Self, ls: usize, le: usize, desired: usize) usize {
-            if (desired >= le) return le;
-            var pos = ls;
-            while (pos < desired) {
-                const next = unicode.nextScalar(&self.buf, pos, le);
-                if (next > desired) break;
-                pos = next;
-            }
-            return pos;
-        }
-
-        // ── clipboard operations ────────────────────────────────────────────────────────────────────
-
-        /// Copy the active selection into the clipboard slot. No-op if no selection.
-        fn clipboardCopy(self: *const Self) void {
-            const rng = self.selRange() orelse return;
-            const n = @min(rng.hi - rng.lo, cap);
-            @memcpy(clipboard_buf[0..n], self.buf[rng.lo..][0..n]);
-            clipboard_len = n;
-        }
-
-        /// Cut: copy selection to clipboard, then delete it. No-op if no selection.
-        fn clipboardCut(self: *Self) void {
-            self.clipboardCopy();
-            if (self.selRange() != null) {
-                self.deleteSelection();
-                self.notifyChange();
-            }
-        }
-
-        /// Paste: replace selection (if any) with clipboard content, or insert at caret.
-        /// No-op if clipboard is empty.
-        fn clipboardPaste(self: *Self) void {
-            if (clipboard_len == 0) return;
-            self.replaceSelection(clipboard_buf[0..clipboard_len]);
-        }
-
-        fn notifyChange(self: *Self) void {
+        /// What an edit did. `.rejected`: nothing happened. Otherwise the signal is written (when the edit
+        /// changed the text, or the signal no longer reads this buffer: an outside writer moved it) and then
+        /// `on_change` runs, so a handler that reads the signal never sees the old length over new bytes.
+        fn notifyChange(self: *Self, o: edit.Outcome) void {
+            if (o == .rejected) return;
             self.control.invalidate(.visual);
             const txt = self.slice();
-            if (self.on_change) |h| h(&self.control, txt, self.control.ctx);
-            if (self.out_sig) |s| {
-                // Compare against the shadow `out_prev` (see its doc comment), NOT `s.set(txt)`'s own
-                // `contentEql` -- `s.value` may alias `self.buf`, which is already mutated by the time
-                // we get here, so that compare would be comparing the new content against itself.
-                const same = self.out_prev_len == txt.len and std.mem.eql(u8, self.out_prev[0..self.out_prev_len], txt);
-                // BUG-5 (01M1TAHM6C): `same` only proves the text is unchanged from what THIS control
-                // last PUSHED -- it says nothing about the signal's CURRENT value, which an external
-                // writer (prism_signal_str_set) or a silent `setText` (never touches out_prev/sig_len by
-                // design) may have moved out from under the shadow. OR the real signal compare back in:
-                // even a "same as last push" edit must still push if the signal has since diverged.
-                if (!same or !std.mem.eql(u8, s.get(), txt)) {
-                    @memcpy(self.out_prev[0..txt.len], txt);
-                    self.out_prev_len = txt.len;
-                    s.replace(txt);
-                }
+            if (self.out_sig) |sig| {
+                const cur = sig.get();
+                if (o == .changed or cur.ptr != txt.ptr or cur.len != txt.len) sig.replace(txt);
             }
+            if (self.on_change) |h| h(&self.control, txt, self.control.ctx);
+        }
+
+        /// Move the caret; true (and a repaint) when it or the anchor changed.
+        fn moveTo(self: *Self, pos: usize, extend: bool) void {
+            if (edit.moveTo(&self.ed, pos, extend)) self.control.invalidate(.visual);
         }
 
         // ── vtable implementations ──────────────────────────────────────────────────────────────────
@@ -508,69 +227,85 @@ pub fn TextInputTyped(comptime cap: usize) type {
                 .text => |cp| blk: {
                     if (!core.isTextScalar(cp)) break :blk false;
                     var enc: [4]u8 = undefined;
-                    const n = std.unicode.utf8Encode(cp, &enc) catch break :blk false;
-                    self.replaceSelection(enc[0..n]);
+                    const bytes = edit.encode(cp, &enc);
+                    if (bytes.len == 0) break :blk false;
+                    self.notifyChange(edit.insert(&self.buf, &self.ed, bytes));
                     break :blk true;
                 },
                 .chord => |ch| switch (ch.key) {
                     .backspace => blk: {
-                        self.deleteLeft();
+                        self.notifyChange(edit.deleteLeft(&self.buf, &self.ed));
+                        break :blk true;
+                    },
+                    .delete => blk: {
+                        self.notifyChange(edit.deleteRight(&self.buf, &self.ed));
                         break :blk true;
                     },
                     // ── navigation: Shift extends the selection, otherwise it collapses ────────────────
-                    .arrow_left => if (ch.mods.shift) self.selLeft() else self.caretLeft(),
-                    .arrow_right => if (ch.mods.shift) self.selRight() else self.caretRight(),
-                    .home => blk: { // start of buffer in single-line; start of current line in multi-line
-                        if (ch.mods.shift) self.startOrExtendSel();
-                        self.caret = if (self.multiline) self.lineStart(self.caret) else 0;
-                        if (!ch.mods.shift) self.collapseSel();
-                        self.control.invalidate(.visual);
+                    .arrow_left => blk: {
+                        if (ch.mods.shift) {
+                            self.moveTo(edit.left(&self.buf, self.ed), true);
+                        } else if (edit.selection(self.ed)) |r| {
+                            self.moveTo(r.lo, false);
+                        } else if (self.ed.caret == 0) {
+                            break :blk false;
+                        } else self.moveTo(edit.left(&self.buf, self.ed), false);
                         break :blk true;
                     },
-                    .end => blk: { // end of buffer in single-line; end of current line in multi-line
-                        if (ch.mods.shift) self.startOrExtendSel();
-                        self.caret = if (self.multiline) self.lineEnd(self.caret) else self.len;
-                        if (!ch.mods.shift) self.collapseSel();
-                        self.control.invalidate(.visual);
+                    .arrow_right => blk: {
+                        if (ch.mods.shift) {
+                            self.moveTo(edit.right(&self.buf, self.ed), true);
+                        } else if (edit.selection(self.ed)) |r| {
+                            self.moveTo(r.hi, false);
+                        } else if (self.ed.caret >= self.ed.len) {
+                            break :blk false;
+                        } else self.moveTo(edit.right(&self.buf, self.ed), false);
                         break :blk true;
                     },
-                    // ── multi-line navigation (only consumed when multiline = true) ─────────────────────
-                    .arrow_up => blk: {
-                        if (!self.multiline) break :blk false;
-                        break :blk self.caretUp();
+                    .home => blk: {
+                        self.moveTo(0, ch.mods.shift);
+                        break :blk true;
                     },
-                    .arrow_down => blk: {
-                        if (!self.multiline) break :blk false;
-                        break :blk self.caretDown();
+                    .end => blk: {
+                        self.moveTo(self.ed.len, ch.mods.shift);
+                        break :blk true;
                     },
-                    // ── clipboard (exactly Ctrl) ───────────────────────────────────────────────────────
-                    .x => blk: { // cut
+                    // ── select all, clipboard (exactly Ctrl) ────────────────────────────────────────────
+                    .a => blk: {
                         if (!ch.mods.eql(.{ .ctrl = true })) break :blk false;
-                        self.clipboardCut();
+                        self.moveTo(0, false);
+                        self.moveTo(self.ed.len, true);
                         break :blk true;
                     },
                     .c => blk: { // copy (terminal backend intercepts this; reachable in tests + native backends)
                         if (!ch.mods.eql(.{ .ctrl = true })) break :blk false;
-                        self.clipboardCopy();
+                        if (!self.mask) if (self.selRange()) |r| {
+                            _ = core.clipboard.copy(self.buf[r.lo..r.hi]);
+                        };
+                        break :blk true;
+                    },
+                    .x => blk: { // cut: a masked field only deletes; otherwise delete when the copy took
+                        if (!ch.mods.eql(.{ .ctrl = true })) break :blk false;
+                        if (self.selRange()) |r| {
+                            if (self.mask or core.clipboard.copy(self.buf[r.lo..r.hi]))
+                                self.notifyChange(edit.deleteLeft(&self.buf, &self.ed));
+                        }
                         break :blk true;
                     },
                     .v => blk: { // paste
                         if (!ch.mods.eql(.{ .ctrl = true })) break :blk false;
-                        self.clipboardPaste();
+                        const clip = core.clipboard.pasteText();
+                        if (clip.len > 0) self.notifyChange(edit.insert(&self.buf, &self.ed, clip));
                         break :blk true;
                     },
-                    .enter => blk: { // Enter: submit (single-line + on_submit) / pass through / insert '\n' (multiline)
-                        if (self.multiline) {
-                            self.replaceSelection("\n");
-                            break :blk true;
-                        }
+                    .enter => blk: { // submit when `on_submit` is set; otherwise pass through to the host
                         if (self.on_submit) |h| {
                             h(&self.control, self.slice(), self.control.ctx);
                             break :blk true; // consumed — the prompt-line contract (01KZYVNDZ)
                         }
-                        break :blk false; // no hook: pass through to the host (historical behavior)
+                        break :blk false;
                     },
-                    .tab, .escape => false, // Tab/Escape: always pass through to caller
+                    // Up, Down, Tab, Escape: always pass through to the caller.
                     else => false,
                 },
             };
@@ -579,25 +314,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
         fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
             const self: *Self = @fieldParentPtr("control", c);
             if (avail.h == 0) return .{ .w = 0, .h = 0 };
-            if (self.multiline) {
-                // Width = widest line + 1 (caret); minimum 2. Height = line_count * line_height.
-                const txt = self.slice();
-                var max_line_w: u16 = 0;
-                var line_count: u16 = 1; // at least one line even for empty text
-                var line_start_b: usize = 0;
-                for (0..txt.len + 1) |i| {
-                    if (i == txt.len or txt[i] == '\n') {
-                        const lw = ctx.textWidth(self.displayOf(txt[line_start_b..i]));
-                        if (lw > max_line_w) max_line_w = lw;
-                        if (i < txt.len) line_count +|= 1;
-                        line_start_b = i + 1;
-                    }
-                }
-                const w: u16 = @min(@max(max_line_w +| 1, 2), avail.w);
-                const h: u16 = @min(line_count *| ctx.line_height, avail.h);
-                return .{ .w = w, .h = h };
-            }
-            // Single-line: width = content width + 1 (caret); minimum 2 so an empty field is visible.
+            // Width = content width + 1 (caret); minimum 2 so an empty field is visible.
             const content_w = ctx.textWidth(self.displayOf(self.slice()));
             const w: u16 = @min(@max(content_w +| 1, 2), avail.w);
             // Native: add bevel + control_pad so the sunken frame doesn't eat into the text area.
@@ -605,16 +322,8 @@ pub fn TextInputTyped(comptime cap: usize) type {
             return .{ .w = w, .h = ctx.nativeControlH(avail.h) };
         }
 
-        /// Render the text + caret + selection highlight into the surface.
-        ///
-        /// When unfocused: render all text in the base fg color, no caret.
-        ///
-        /// When focused with an active selection: walk clusters, render pre-selection and
-        /// post-selection in the normal color, and selected cells with inverted colors
-        /// (fg = theme.bg, bg = theme.accent). No "|" caret while a selection is active.
-        ///
-        /// When focused without a selection: walk clusters up to the caret position, inject "|"
-        /// there, then continue rendering the rest. This places the caret mid-text correctly.
+        /// Render the text + caret + selection highlight into the surface. Unfocused: the text in the base fg
+        /// color, no caret. Focused: `text_row.renderRow` (a `|` caret mid-text, or inverted selected cells).
         fn renderFn(c: *const Control, s: *Surface) void {
             const self: *const Self = @fieldParentPtr("control", c);
             const r = c.rect;
@@ -624,110 +333,12 @@ pub fn TextInputTyped(comptime cap: usize) type {
             const focused = c.focused and s.host_focused;
             const col: Color = if (focused) s.theme.color(.accent) else base;
 
-            if (self.multiline) {
-                self.renderMultiLine(c, s, r, end, col);
-                return;
-            }
-
             if (!focused) {
-                // Unfocused: single-pass, no caret. Mask mode draws the star view, never the secret.
+                // Mask mode draws the star view, never the secret.
                 _ = render.drawText(s, r.x, r.y, end, self.displayOf(self.slice()), col);
                 return;
             }
-
-            // Focused — walk grapheme clusters to place caret mid-text or render selection.
-            self.renderSingleRow(s, r.x, r.y, end, col);
-        }
-
-        /// Render one text row (a line in multiline; the whole buffer in single-line focused mode).
-        /// `byte_start`/`byte_end` delimit the slice into `buf` for this row (excluding the '\n').
-        /// `row_byte_offset` is the byte offset of `byte_start` from the buffer start, used to
-        /// compare against `caret` and `sel_anchor` for per-row caret/selection placement.
-        /// Only called when `c.focused = true`.
-        fn renderRow(
-            self: *const Self,
-            s: *Surface,
-            x0: u16,
-            y: u16,
-            end: u16,
-            col: Color,
-            byte_start: usize,
-            byte_end: usize,
-        ) void {
-            const accent = s.theme.color(.accent);
-            const bg_col = s.theme.color(.bg);
-            const sel_rng = self.selRange();
-            const line_slice = self.buf[byte_start..byte_end];
-            var it = text_mod.GraphemeIterator.init(line_slice);
-            var rel_pos: usize = 0; // byte offset within `line_slice`
-            var x: u16 = x0;
-            var caret_drawn = false;
-
-            while (it.next()) |cl| {
-                const abs_pos = byte_start + rel_pos;
-                // Inject caret BEFORE this cluster if needed (no selection).
-                if (sel_rng == null and !caret_drawn and abs_pos == self.caret) {
-                    if (x < end) {
-                        s.putCluster(x, y, "|", 1, accent, .default);
-                        x +|= 1;
-                        caret_drawn = true;
-                    }
-                }
-                // Mask mode: every cluster displays as one width-1 `*` (caret/selection walk unchanged —
-                // they key on BYTE positions; only the drawn glyph and its column width differ).
-                const disp_bytes: []const u8 = if (self.mask) "*" else cl.bytes;
-                const disp_width: u8 = if (self.mask) 1 else cl.width;
-                if (x + disp_width > end) break;
-                if (sel_rng) |rng| {
-                    const in_sel = (abs_pos >= rng.lo and abs_pos < rng.hi);
-                    if (in_sel) {
-                        s.putCluster(x, y, disp_bytes, disp_width, bg_col, accent);
-                    } else {
-                        s.putCluster(x, y, disp_bytes, disp_width, col, .default);
-                    }
-                } else {
-                    s.putCluster(x, y, disp_bytes, disp_width, col, .default);
-                }
-                x +|= disp_width;
-                rel_pos += cl.bytes.len;
-            }
-
-            // Caret at end-of-line — only when caret is exactly at byte_end (end of this line,
-            // before the '\n' or EOF) and it has not been drawn yet.
-            if (sel_rng == null and !caret_drawn and self.caret == byte_end and x < end) {
-                s.putCluster(x, y, "|", 1, accent, .default);
-            }
-        }
-
-        /// Single-row focused render (single-line mode). Delegates to `renderRow` for the whole buffer.
-        fn renderSingleRow(self: *const Self, s: *Surface, x0: u16, y: u16, end: u16, col: Color) void {
-            self.renderRow(s, x0, y, end, col, 0, self.len);
-        }
-
-        /// Multi-line render: split on '\n', render each line on a separate cell row.
-        /// Unfocused: use `drawText` per row (no caret).
-        /// Focused: delegate to `renderRow` per line so the caret + selection land on the right row.
-        /// Each line occupies exactly 1 cell row (the layout system has already sized us via measureFn
-        /// using `ctx.line_height`; for cell surfaces `line_height = 1`, so we step y by 1 per line).
-        fn renderMultiLine(self: *const Self, c: *const Control, s: *Surface, r: Rect, end: u16, col: Color) void {
-            const txt = self.slice();
-            var line_start_b: usize = 0;
-            var row: u16 = r.y;
-            const row_max = r.y +| r.h;
-
-            var i: usize = 0;
-            while (i <= txt.len and row < row_max) : (i += 1) {
-                const at_end = (i == txt.len);
-                if (at_end or txt[i] == '\n') {
-                    if (c.focused and s.host_focused) {
-                        self.renderRow(s, r.x, row, end, col, line_start_b, i);
-                    } else {
-                        _ = render.drawText(s, r.x, row, end, self.displayOf(txt[line_start_b..i]), col);
-                    }
-                    row +|= 1; // each text line = 1 cell row (line_height=1 in cell surface)
-                    line_start_b = i + 1;
-                }
-            }
+            text_row.renderRow(s, r.x, r.y, end, col, self.slice(), 0, self.deco());
         }
 
         /// Pixel-paint vtable body (rendering Projection 2 — the native USER32 EDIT). DEFINING feature: a
@@ -757,68 +368,20 @@ pub fn TextInputTyped(comptime cap: usize) type {
             painter.sunkenFrame(r, light, dark, m.bevel_width);
 
             // 3) Text + caret/selection, inset by the bevel + control pad. fg unfocused, accent focused.
-            //    Single visual row (first line) — the native multiline EDIT layout is a follow-on.
             //    Mask mode paints the star view (the native face must not leak the secret).
             const base: Color = if (self.fg == .default) theme.color(.fg) else self.fg;
             const focused = c.focused and painter.ps.host_focused;
             const text_color: Color = if (focused) theme.color(.accent) else base;
             const text_rgba = painter.resolveColor(text_color, false);
             const pad = @as(u32, m.bevel_width) + @as(u32, m.control_pad);
-            const tx = r.x +| pad;
-            const ty = r.y +| pad;
-            // First line only (up to a '\n' or end of buffer).
-            const buf = self.slice();
-            var line_end: usize = 0;
-            while (line_end < buf.len and buf[line_end] != '\n') line_end += 1;
-
-            if (!focused) {
-                // Unfocused: plain text draw, no caret or selection.
-                painter.drawText(tx, ty, self.displayOf(buf[0..line_end]), text_rgba, bg_rgba);
-            } else if (self.selRange()) |rng| {
-                // Focused + active selection: pre-selection text, accent-filled selected region with
-                // inverted text, post-selection text. No `|` caret while selection is active — mirrors
-                // the cell render's renderRow logic.
-                const sel_lo = @min(rng.lo, line_end);
-                const sel_hi = @min(rng.hi, line_end);
-                const lh = @as(u32, painter.ps.metrics.line_height);
-
-                const pre_disp = self.displayOf(buf[0..sel_lo]);
-                const pre_w = @as(u32, painter.ps.metrics.textWidth(pre_disp));
-                if (pre_disp.len > 0) painter.drawText(tx, ty, pre_disp, text_rgba, bg_rgba);
-
-                const sel_disp = self.displayOf(buf[sel_lo..sel_hi]);
-                const sel_w = @as(u32, painter.ps.metrics.textWidth(sel_disp));
-                if (sel_disp.len > 0) {
-                    // Fill the selection region first so line_height gaps (atlas fonts) are covered.
-                    const accent_fill = painter.resolveColor(theme.color(.accent), true);
-                    const sel_fg = painter.resolveColor(theme.color(.bg), false);
-                    painter.fillRect(.{ .x = tx +| pre_w, .y = ty, .w = sel_w, .h = lh }, accent_fill);
-                    painter.drawText(tx +| pre_w, ty, sel_disp, sel_fg, accent_fill);
-                }
-
-                const post_disp = self.displayOf(buf[sel_hi..line_end]);
-                if (post_disp.len > 0)
-                    painter.drawText(tx +| pre_w +| sel_w, ty, post_disp, text_rgba, bg_rgba);
-            } else {
-                // Focused + no selection: pre-caret text, `|` caret at the cursor byte position,
-                // post-caret text shifted right. The caret x is derived from the display-width of
-                // the text BEFORE the caret — mirrors how the cell path walks grapheme clusters.
-                // `caret_in_line` clamps to line_end so a multiline caret on a later line appears
-                // after the first-line text (no mid-text caret on a line the caret isn't on).
-                const caret_in_line = @min(self.caret, line_end);
-
-                const pre_disp = self.displayOf(buf[0..caret_in_line]);
-                const pre_w = @as(u32, painter.ps.metrics.textWidth(pre_disp));
-                if (pre_disp.len > 0) painter.drawText(tx, ty, pre_disp, text_rgba, bg_rgba);
-
-                painter.drawText(tx +| pre_w, ty, "|", text_rgba, bg_rgba);
-
-                const post_disp = self.displayOf(buf[caret_in_line..line_end]);
-                if (post_disp.len > 0) {
-                    const caret_w = @as(u32, painter.ps.metrics.textWidth("|"));
-                    painter.drawText(tx +| pre_w +| caret_w, ty, post_disp, text_rgba, bg_rgba);
-                }
-            }
+            const ink = text_row.Ink{
+                .text = text_rgba,
+                .bg = bg_rgba,
+                .sel_fg = painter.resolveColor(theme.color(.bg), false),
+                .sel_bg = painter.resolveColor(theme.color(.accent), true),
+                .caret = text_rgba,
+            };
+            text_row.paintRow(painter, r.x +| pad, r.y +| pad, self.slice(), 0, if (focused) self.deco() else .{ .mask = self.mask }, ink);
 
             // 4) Focus ring — keyboard-focus affordance, inset by the theme's focus_ring metrics.
             if (focused) {
@@ -913,7 +476,7 @@ test "TextInput mask: editing semantics unchanged (insert/backspace/caret operat
     _ = ti.control.keystroke(Keystroke.char('c'));
     _ = ti.control.keystroke(Keystroke.key(.backspace)); // backspace
     try testing.expectEqualStrings("ab ", ti.slice());
-    try testing.expectEqual(@as(usize, 3), ti.caret);
+    try testing.expectEqual(@as(usize, 3), ti.ed.caret);
 }
 
 test "TextInput: inserts printable chars at caret, caret advances" {
@@ -921,7 +484,7 @@ test "TextInput: inserts printable chars at caret, caret advances" {
     _ = ti.control.keystroke(Keystroke.char('H'));
     _ = ti.control.keystroke(Keystroke.char('i'));
     try testing.expectEqualStrings("Hi", ti.slice());
-    try testing.expectEqual(@as(usize, 2), ti.caret);
+    try testing.expectEqual(@as(usize, 2), ti.ed.caret);
 }
 
 test "TextInput: Backspace deletes the char left of caret" {
@@ -931,7 +494,7 @@ test "TextInput: Backspace deletes the char left of caret" {
     _ = ti.control.keystroke(Keystroke.char('C'));
     _ = ti.control.keystroke(Keystroke.key(.backspace));
     try testing.expectEqualStrings("AB", ti.slice());
-    try testing.expectEqual(@as(usize, 2), ti.caret);
+    try testing.expectEqual(@as(usize, 2), ti.ed.caret);
 }
 
 test "TextInput: Left/Right move caret; Home/End jump to bounds" {
@@ -941,13 +504,13 @@ test "TextInput: Left/Right move caret; Home/End jump to bounds" {
     _ = ti.control.keystroke(Keystroke.char('C'));
     // caret == 3
     try testing.expect(ti.control.keystroke(Keystroke.key(.arrow_left))); // Left: consumed, caret=2
-    try testing.expectEqual(@as(usize, 2), ti.caret);
+    try testing.expectEqual(@as(usize, 2), ti.ed.caret);
     try testing.expect(ti.control.keystroke(Keystroke.key(.arrow_right))); // Right: consumed, caret=3
-    try testing.expectEqual(@as(usize, 3), ti.caret);
+    try testing.expectEqual(@as(usize, 3), ti.ed.caret);
     _ = ti.control.keystroke(Keystroke.key(.home)); // Home → caret=0
-    try testing.expectEqual(@as(usize, 0), ti.caret);
+    try testing.expectEqual(@as(usize, 0), ti.ed.caret);
     _ = ti.control.keystroke(Keystroke.key(.end)); // End → caret=len
-    try testing.expectEqual(@as(usize, 3), ti.caret);
+    try testing.expectEqual(@as(usize, 3), ti.ed.caret);
 }
 
 test "TextInput: Left at start returns false (not consumed)" {
@@ -970,7 +533,7 @@ test "TextInput: insert in the middle (non-end caret)" {
     _ = ti.control.keystroke(Keystroke.key(.arrow_left)); // Left → caret=1
     _ = ti.control.keystroke(Keystroke.char('B')); // insert 'B' at 1
     try testing.expectEqualStrings("ABC", ti.slice());
-    try testing.expectEqual(@as(usize, 2), ti.caret);
+    try testing.expectEqual(@as(usize, 2), ti.ed.caret);
 }
 
 test "TextInput: Enter and Tab are not consumed" {
@@ -999,10 +562,8 @@ test "TextInput: on_submit consumes Enter in single-line mode and carries the te
     try testing.expect(ti.control.keystroke(Keystroke.key(.enter)));
     try testing.expectEqual(@as(u32, 1), test_submit_count);
     try testing.expectEqualStrings("hey", test_submit_buf[0..test_submit_len]);
-    // Multiline mode is untouched by the hook: Enter still inserts '\n', never submits.
-    ti.multiline = true;
-    try testing.expect(ti.control.keystroke(Keystroke.key(.enter)));
-    try testing.expectEqual(@as(u32, 1), test_submit_count);
+    // Enter never inserts.
+    try testing.expectEqualStrings("hey", ti.slice());
 }
 
 test "TextInput: Control.set_text injects text through the native-readback seam" {
@@ -1107,7 +668,7 @@ test "TextInput: setText replaces content, caret moves to end" {
     var ti = TextInput.init();
     ti.setText("hello");
     try testing.expectEqualStrings("hello", ti.slice());
-    try testing.expectEqual(@as(usize, 5), ti.caret);
+    try testing.expectEqual(@as(usize, 5), ti.ed.caret);
 }
 
 test "TextInput: measures width = content + 1 caret, minimum 2" {
@@ -1143,7 +704,7 @@ test "TextInput: caret renders at mid-text position (not always at end)" {
     ti.setText("ABC");
     _ = ti.control.keystroke(Keystroke.key(.home)); // Home → caret=0
     _ = ti.control.keystroke(Keystroke.key(.arrow_right)); // Right → caret=1
-    try testing.expectEqual(@as(usize, 1), ti.caret);
+    try testing.expectEqual(@as(usize, 1), ti.ed.caret);
     ti.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 1 });
     var s = try Surface.init(testing.allocator, 10, 1);
     defer s.deinit(testing.allocator);
@@ -1195,7 +756,7 @@ test "TextInput: selRange null when no anchor" {
 test "TextInput: selRange null when anchor == caret (zero-width)" {
     var ti = TextInput.init();
     ti.setText("AB");
-    ti.sel_anchor = ti.caret; // both = 2
+    ti.ed.anchor = ti.ed.caret; // both = 2
     try testing.expect(ti.selRange() == null);
 }
 
@@ -1204,8 +765,8 @@ test "TextInput: Shift-Right extends selection forward" {
     ti.setText("ABCD");
     _ = ti.control.keystroke(Keystroke.key(.home)); // Home → caret=0
     _ = ti.control.keystroke(Keystroke.with(.arrow_right, .{ .shift = true })); // Shift-Right: anchor=0, caret=1
-    try testing.expectEqual(@as(usize, 0), ti.sel_anchor.?);
-    try testing.expectEqual(@as(usize, 1), ti.caret);
+    try testing.expectEqual(@as(usize, 0), ti.ed.anchor.?);
+    try testing.expectEqual(@as(usize, 1), ti.ed.caret);
     const rng = ti.selRange().?;
     try testing.expectEqual(@as(usize, 0), rng.lo);
     try testing.expectEqual(@as(usize, 1), rng.hi);
@@ -1217,8 +778,8 @@ test "TextInput: Shift-Left extends selection backward" {
     // caret at end (3), shift-left twice → select BC (1..3)
     _ = ti.control.keystroke(Keystroke.with(.arrow_left, .{ .shift = true })); // Shift-Left: anchor=3, caret=2
     _ = ti.control.keystroke(Keystroke.with(.arrow_left, .{ .shift = true })); // Shift-Left: caret=1
-    try testing.expectEqual(@as(usize, 3), ti.sel_anchor.?);
-    try testing.expectEqual(@as(usize, 1), ti.caret);
+    try testing.expectEqual(@as(usize, 3), ti.ed.anchor.?);
+    try testing.expectEqual(@as(usize, 1), ti.ed.caret);
     const rng = ti.selRange().?;
     try testing.expectEqual(@as(usize, 1), rng.lo);
     try testing.expectEqual(@as(usize, 3), rng.hi);
@@ -1229,8 +790,8 @@ test "TextInput: Shift-Home selects from caret to start" {
     ti.setText("HELLO");
     // caret=5 (end), shift-home → select all (0..5)
     _ = ti.control.keystroke(Keystroke.with(.home, .{ .shift = true })); // Shift-Home
-    try testing.expectEqual(@as(usize, 5), ti.sel_anchor.?);
-    try testing.expectEqual(@as(usize, 0), ti.caret);
+    try testing.expectEqual(@as(usize, 5), ti.ed.anchor.?);
+    try testing.expectEqual(@as(usize, 0), ti.ed.caret);
     const rng = ti.selRange().?;
     try testing.expectEqual(@as(usize, 0), rng.lo);
     try testing.expectEqual(@as(usize, 5), rng.hi);
@@ -1241,8 +802,8 @@ test "TextInput: Shift-End selects from caret to end" {
     ti.setText("HELLO");
     _ = ti.control.keystroke(Keystroke.key(.home)); // Home → caret=0
     _ = ti.control.keystroke(Keystroke.with(.end, .{ .shift = true })); // Shift-End: anchor=0, caret=5
-    try testing.expectEqual(@as(usize, 0), ti.sel_anchor.?);
-    try testing.expectEqual(@as(usize, 5), ti.caret);
+    try testing.expectEqual(@as(usize, 0), ti.ed.anchor.?);
+    try testing.expectEqual(@as(usize, 5), ti.ed.caret);
     const rng = ti.selRange().?;
     try testing.expectEqual(@as(usize, 0), rng.lo);
     try testing.expectEqual(@as(usize, 5), rng.hi);
@@ -1255,8 +816,8 @@ test "TextInput: plain Left collapses selection to left end" {
     _ = ti.control.keystroke(Keystroke.with(.arrow_right, .{ .shift = true })); // Shift-Right: sel 0..1
     _ = ti.control.keystroke(Keystroke.with(.arrow_right, .{ .shift = true })); // Shift-Right: sel 0..2
     _ = ti.control.keystroke(Keystroke.key(.arrow_left)); // Left → collapse to lo=0
-    try testing.expect(ti.sel_anchor == null);
-    try testing.expectEqual(@as(usize, 0), ti.caret);
+    try testing.expect(ti.ed.anchor == null);
+    try testing.expectEqual(@as(usize, 0), ti.ed.caret);
 }
 
 test "TextInput: plain Right collapses selection to right end" {
@@ -1265,8 +826,8 @@ test "TextInput: plain Right collapses selection to right end" {
     _ = ti.control.keystroke(Keystroke.key(.home)); // Home → caret=0
     _ = ti.control.keystroke(Keystroke.with(.arrow_right, .{ .shift = true })); // Shift-Right: sel 0..1
     _ = ti.control.keystroke(Keystroke.key(.arrow_right)); // Right → collapse to hi=1
-    try testing.expect(ti.sel_anchor == null);
-    try testing.expectEqual(@as(usize, 1), ti.caret);
+    try testing.expect(ti.ed.anchor == null);
+    try testing.expectEqual(@as(usize, 1), ti.ed.caret);
 }
 
 test "TextInput: plain Home collapses selection, caret to 0" {
@@ -1274,8 +835,8 @@ test "TextInput: plain Home collapses selection, caret to 0" {
     ti.setText("ABC");
     _ = ti.control.keystroke(Keystroke.with(.arrow_right, .{ .shift = true })); // Shift-Right from end → sel 2..3
     _ = ti.control.keystroke(Keystroke.key(.home)); // Home → collapse, caret=0
-    try testing.expect(ti.sel_anchor == null);
-    try testing.expectEqual(@as(usize, 0), ti.caret);
+    try testing.expect(ti.ed.anchor == null);
+    try testing.expectEqual(@as(usize, 0), ti.ed.caret);
 }
 
 test "TextInput: plain End collapses selection, caret to len" {
@@ -1284,8 +845,8 @@ test "TextInput: plain End collapses selection, caret to len" {
     _ = ti.control.keystroke(Keystroke.key(.home)); // Home
     _ = ti.control.keystroke(Keystroke.with(.arrow_right, .{ .shift = true })); // Shift-Right: sel 0..1
     _ = ti.control.keystroke(Keystroke.key(.end)); // End → collapse, caret=3
-    try testing.expect(ti.sel_anchor == null);
-    try testing.expectEqual(@as(usize, 3), ti.caret);
+    try testing.expect(ti.ed.anchor == null);
+    try testing.expectEqual(@as(usize, 3), ti.ed.caret);
 }
 
 test "TextInput: typing replaces selection" {
@@ -1296,8 +857,8 @@ test "TextInput: typing replaces selection" {
     _ = ti.control.keystroke(Keystroke.with(.arrow_right, .{ .shift = true })); // Shift-Right: sel 0..2
     _ = ti.control.keystroke(Keystroke.char('X')); // replace AB with X
     try testing.expectEqualStrings("XCDE", ti.slice());
-    try testing.expectEqual(@as(usize, 1), ti.caret);
-    try testing.expect(ti.sel_anchor == null);
+    try testing.expectEqual(@as(usize, 1), ti.ed.caret);
+    try testing.expect(ti.ed.anchor == null);
 }
 
 test "TextInput: Backspace with selection deletes selection" {
@@ -1309,8 +870,8 @@ test "TextInput: Backspace with selection deletes selection" {
     _ = ti.control.keystroke(Keystroke.with(.arrow_right, .{ .shift = true }));
     _ = ti.control.keystroke(Keystroke.key(.backspace)); // Backspace → delete selection
     try testing.expectEqualStrings("45", ti.slice());
-    try testing.expectEqual(@as(usize, 0), ti.caret);
-    try testing.expect(ti.sel_anchor == null);
+    try testing.expectEqual(@as(usize, 0), ti.ed.caret);
+    try testing.expect(ti.ed.anchor == null);
 }
 
 test "TextInput: Shift-Left at caret=0 is consumed (sets anchor) but caret stays 0" {
@@ -1319,7 +880,7 @@ test "TextInput: Shift-Left at caret=0 is consumed (sets anchor) but caret stays
     _ = ti.control.keystroke(Keystroke.key(.home)); // Home → caret=0
     const consumed = ti.control.keystroke(Keystroke.with(.arrow_left, .{ .shift = true })); // Shift-Left at start
     try testing.expect(consumed); // key consumed (anchor was set)
-    try testing.expectEqual(@as(usize, 0), ti.caret);
+    try testing.expectEqual(@as(usize, 0), ti.ed.caret);
     try testing.expect(ti.selRange() == null); // anchor==caret → zero-width → no range
 }
 
@@ -1329,7 +890,7 @@ test "TextInput: Shift-Right at caret=len is consumed (sets anchor) but caret st
     // caret=2=len
     const consumed = ti.control.keystroke(Keystroke.with(.arrow_right, .{ .shift = true })); // Shift-Right at end
     try testing.expect(consumed);
-    try testing.expectEqual(@as(usize, 2), ti.caret);
+    try testing.expectEqual(@as(usize, 2), ti.ed.caret);
     try testing.expect(ti.selRange() == null); // anchor==caret → zero-width
 }
 
@@ -1391,7 +952,7 @@ test "TextInput: no caret shown when selection is active" {
 // ── clipboard tests ──────────────────────────────────────────────────────────────────────────────
 
 test "TextInput: Ctrl-C copies selection; Ctrl-V pastes" {
-    TextInput.clipboard_len = 0;
+    core.clipboard.clearSlot();
     var ti = TextInput.init();
     ti.setText("HELLO");
     _ = ti.control.keystroke(Keystroke.key(.home)); // Home → 0
@@ -1399,18 +960,18 @@ test "TextInput: Ctrl-C copies selection; Ctrl-V pastes" {
     _ = ti.control.keystroke(Keystroke.with(.arrow_right, .{ .shift = true }));
     _ = ti.control.keystroke(Keystroke.with(.c, .{ .ctrl = true })); // Ctrl-C: copy "HE"
 
-    try testing.expectEqual(@as(usize, 2), TextInput.clipboard_len);
-    try testing.expectEqualStrings("HE", TextInput.clipboard_buf[0..TextInput.clipboard_len]);
+    try testing.expectEqual(@as(usize, 2), core.clipboard.pasteText().len);
+    try testing.expectEqualStrings("HE", core.clipboard.pasteText());
 
     // Move to end, paste
     _ = ti.control.keystroke(Keystroke.key(.end)); // End → caret=5, sel cleared
     _ = ti.control.keystroke(Keystroke.with(.v, .{ .ctrl = true })); // Ctrl-V: paste "HE"
     try testing.expectEqualStrings("HELLOHE", ti.slice());
-    try testing.expectEqual(@as(usize, 7), ti.caret);
+    try testing.expectEqual(@as(usize, 7), ti.ed.caret);
 }
 
 test "TextInput: Ctrl-X cuts selection to clipboard" {
-    TextInput.clipboard_len = 0;
+    core.clipboard.clearSlot();
     var ti = TextInput.init();
     ti.setText("ABCDE");
     _ = ti.control.keystroke(Keystroke.key(.home)); // Home
@@ -1419,14 +980,14 @@ test "TextInput: Ctrl-X cuts selection to clipboard" {
     _ = ti.control.keystroke(Keystroke.with(.arrow_right, .{ .shift = true }));
     _ = ti.control.keystroke(Keystroke.with(.x, .{ .ctrl = true })); // Ctrl-X: cut
 
-    try testing.expectEqualStrings("ABC", TextInput.clipboard_buf[0..TextInput.clipboard_len]);
+    try testing.expectEqualStrings("ABC", core.clipboard.pasteText());
     try testing.expectEqualStrings("DE", ti.slice());
-    try testing.expectEqual(@as(usize, 0), ti.caret);
-    try testing.expect(ti.sel_anchor == null);
+    try testing.expectEqual(@as(usize, 0), ti.ed.caret);
+    try testing.expect(ti.ed.anchor == null);
 }
 
 test "TextInput: Ctrl-V with selection replaces selection with clipboard" {
-    TextInput.clipboard_len = 0;
+    core.clipboard.clearSlot();
     var ti = TextInput.init();
     ti.setText("ZZZ");
     // Copy ZZ (0..2)
@@ -1443,202 +1004,33 @@ test "TextInput: Ctrl-V with selection replaces selection with clipboard" {
     _ = ti2.control.keystroke(Keystroke.with(.arrow_right, .{ .shift = true })); // Shift-Right: sel 1..2 (B)
     _ = ti2.control.keystroke(Keystroke.with(.v, .{ .ctrl = true })); // Ctrl-V: replace B with "ZZ"
     try testing.expectEqualStrings("AZZC", ti2.slice());
-    try testing.expectEqual(@as(usize, 3), ti2.caret);
+    try testing.expectEqual(@as(usize, 3), ti2.ed.caret);
 }
 
 test "TextInput: Ctrl-V no-op when clipboard is empty" {
-    TextInput.clipboard_len = 0;
+    core.clipboard.clearSlot();
     var ti = TextInput.init();
     ti.setText("AB");
     _ = ti.control.keystroke(Keystroke.with(.v, .{ .ctrl = true })); // Ctrl-V with empty clipboard
     try testing.expectEqualStrings("AB", ti.slice());
-    try testing.expectEqual(@as(usize, 2), ti.caret);
+    try testing.expectEqual(@as(usize, 2), ti.ed.caret);
 }
 
 test "TextInput: Ctrl-C no-op when no selection (clipboard unchanged)" {
-    TextInput.clipboard_len = 0;
+    core.clipboard.clearSlot();
     var ti = TextInput.init();
     ti.setText("AB");
     _ = ti.control.keystroke(Keystroke.with(.c, .{ .ctrl = true })); // Ctrl-C with no selection
-    try testing.expectEqual(@as(usize, 0), TextInput.clipboard_len);
+    try testing.expectEqual(@as(usize, 0), core.clipboard.pasteText().len);
 }
 
 test "TextInput: Ctrl-X no-op when no selection (text unchanged)" {
-    TextInput.clipboard_len = 0;
+    core.clipboard.clearSlot();
     var ti = TextInput.init();
     ti.setText("AB");
     _ = ti.control.keystroke(Keystroke.with(.x, .{ .ctrl = true })); // Ctrl-X with no selection
     try testing.expectEqualStrings("AB", ti.slice());
-    try testing.expectEqual(@as(usize, 0), TextInput.clipboard_len);
-}
-
-// ── multi-line tests ─────────────────────────────────────────────────────────────────────────────
-
-test "TextInput multiline: Enter inserts newline; single-line Enter passes through" {
-    // Single-line (default): Enter is NOT consumed.
-    {
-        var ti = TextInput.init();
-        ti.setText("AB");
-        const consumed = ti.control.keystroke(Keystroke.key(.enter));
-        try testing.expect(!consumed);
-        try testing.expectEqualStrings("AB", ti.slice()); // unchanged
-    }
-    // Multiline: Enter is consumed and inserts '\n'.
-    {
-        var ti = TextInput.init();
-        ti.multiline = true;
-        ti.setText("AB");
-        const consumed = ti.control.keystroke(Keystroke.key(.enter));
-        try testing.expect(consumed);
-        try testing.expectEqualStrings("AB\n", ti.slice());
-        try testing.expectEqual(@as(usize, 3), ti.caret);
-    }
-}
-
-test "TextInput multiline: newline at mid-text splits content across lines" {
-    var ti = TextInput.init();
-    ti.multiline = true;
-    // Type "AB", move home, then enter → newline at start, creating two lines
-    _ = ti.control.keystroke(Keystroke.char('A'));
-    _ = ti.control.keystroke(Keystroke.char('B'));
-    _ = ti.control.keystroke(Keystroke.key(.home)); // Home (line-start in multiline) → caret=0
-    _ = ti.control.keystroke(Keystroke.key(.enter)); // insert '\n' at 0
-    try testing.expectEqualStrings("\nAB", ti.slice()); // line 0 = "", line 1 = "AB"
-    try testing.expectEqual(@as(usize, 1), ti.caret);
-}
-
-test "TextInput multiline: Up/Down caret navigation across lines" {
-    // Buffer: "Hello\nWorld\nEnd"
-    // Lines:  0="Hello" (0..5), 1="World" (6..11), 2="End" (12..15)
-    var ti = TextInput.init();
-    ti.multiline = true;
-    ti.setText("Hello\nWorld\nEnd");
-    // Start at end of buffer (caret=15)
-    try testing.expectEqual(@as(usize, 15), ti.caret);
-
-    // Up from "End" → should land on "World" at col=3 (min(3, 5))
-    _ = ti.control.keystroke(Keystroke.key(.arrow_up)); // Up
-    try testing.expectEqual(@as(usize, 6 + 3), ti.caret); // "Worl" → offset 9 from start
-
-    // Up again from "World" (col was 3, now we're at 9 = "Worl|d") → land on "Hello" at col=3
-    _ = ti.control.keystroke(Keystroke.key(.arrow_up)); // Up
-    try testing.expectEqual(@as(usize, 3), ti.caret); // "Hel|lo" col=3
-
-    // Down from "Hello" col=3 → "World" col=3 → byte 6+3=9
-    _ = ti.control.keystroke(Keystroke.key(.arrow_down)); // Down
-    try testing.expectEqual(@as(usize, 9), ti.caret);
-
-    // Down from "World" col=3 → "End" col=min(3,3)=3 → byte 12+3=15
-    _ = ti.control.keystroke(Keystroke.key(.arrow_down)); // Down
-    try testing.expectEqual(@as(usize, 15), ti.caret);
-
-    // Down from last line → NOT consumed, caret unchanged
-    const consumed = ti.control.keystroke(Keystroke.key(.arrow_down));
-    try testing.expect(!consumed);
-    try testing.expectEqual(@as(usize, 15), ti.caret);
-}
-
-test "TextInput multiline: Up caret clamps column to shorter prev line" {
-    // Buffer: "Hi\nLongerLine"
-    // Lines:  0="Hi" (0..2), 1="LongerLine" (3..13)
-    var ti = TextInput.init();
-    ti.multiline = true;
-    ti.setText("Hi\nLongerLine");
-    // caret at end of "LongerLine" = 13
-    try testing.expectEqual(@as(usize, 13), ti.caret);
-
-    // Up: col=10 in "LongerLine"; "Hi" has len=2 → clamp to 2
-    _ = ti.control.keystroke(Keystroke.key(.arrow_up)); // Up
-    try testing.expectEqual(@as(usize, 2), ti.caret); // end of "Hi"
-
-    // Up from line 0 → NOT consumed, caret unchanged
-    const consumed = ti.control.keystroke(Keystroke.key(.arrow_up));
-    try testing.expect(!consumed);
-    try testing.expectEqual(@as(usize, 2), ti.caret);
-}
-
-test "TextInput multiline: Home/End are line-scoped in multiline mode" {
-    // Buffer: "AB\nCD"
-    // Line 0 = "AB" (bytes 0..2), '\n' at 2, line 1 = "CD" (bytes 3..5)
-    var ti = TextInput.init();
-    ti.multiline = true;
-    ti.setText("AB\nCD");
-    // caret at end (5)
-    _ = ti.control.keystroke(Keystroke.key(.home)); // Home → line start of "CD" = 3
-    try testing.expectEqual(@as(usize, 3), ti.caret);
-    _ = ti.control.keystroke(Keystroke.key(.end)); // End → line end of "CD" = 5
-    try testing.expectEqual(@as(usize, 5), ti.caret);
-}
-
-test "TextInput multiline: selection spanning lines via Shift-Home/End still works" {
-    // Selection is flat byte-range; spanning a '\n' is legal (the '\n' is in the selected range).
-    var ti = TextInput.init();
-    ti.multiline = true;
-    ti.setText("AB\nCD");
-    // caret at end (5); Shift-Home → anchor=5, caret=3 (line start)
-    _ = ti.control.keystroke(Keystroke.with(.home, .{ .shift = true })); // Shift-Home
-    try testing.expectEqual(@as(usize, 3), ti.caret);
-    try testing.expectEqual(@as(usize, 5), ti.sel_anchor.?);
-    const rng = ti.selRange().?;
-    try testing.expectEqual(@as(usize, 3), rng.lo);
-    try testing.expectEqual(@as(usize, 5), rng.hi);
-}
-
-test "TextInput multiline: measure returns height = line_count * line_height" {
-    // With line_count = 3 and cell line_height = 1, measure should return h = 3.
-    const ctx = core.layout.cell; // line_height = 1, textWidth = unicode display width
-    var ti = TextInput.init();
-    ti.multiline = true;
-    ti.setText("A\nB\nC"); // 3 lines
-    const sz = ti.control.vtable.measure(&ti.control, .{ .w = 80, .h = 40 }, ctx);
-    try testing.expectEqual(@as(u16, 3), sz.h);
-    try testing.expectEqual(@as(u16, 2), sz.w); // widest line = "A" or "B" or "C" = 1; +1 caret = 2
-}
-
-test "TextInput multiline: render lays out N lines — each line appears on its own surface row" {
-    // A 40×5 surface; fill a 3-line multiline control and check that each line's chars land on
-    // the expected row (y=0, y=1, y=2).
-    var arena = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena.deinit();
-    var s = try core.Surface.init(testing.allocator, 40, 5);
-    defer s.deinit(testing.allocator);
-
-    var ti = TextInput.init();
-    ti.multiline = true;
-    ti.setText("Foo\nBar\nBaz");
-    ti.control.rect = .{ .x = 0, .y = 0, .w = 40, .h = 5 };
-    ti.control.focused = false; // unfocused: no caret, simplest render path
-    ti.control.vtable.render(&ti.control, &s);
-
-    // Row 0 should have 'F', 'o', 'o' at x=0,1,2
-    try testing.expectEqualStrings("F", s.at(0, 0).glyph());
-    try testing.expectEqualStrings("o", s.at(1, 0).glyph());
-    try testing.expectEqualStrings("o", s.at(2, 0).glyph());
-    // Row 1 should have 'B', 'a', 'r'
-    try testing.expectEqualStrings("B", s.at(0, 1).glyph());
-    try testing.expectEqualStrings("a", s.at(1, 1).glyph());
-    try testing.expectEqualStrings("r", s.at(2, 1).glyph());
-    // Row 2 should have 'B', 'a', 'z'
-    try testing.expectEqualStrings("B", s.at(0, 2).glyph());
-    try testing.expectEqualStrings("a", s.at(1, 2).glyph());
-    try testing.expectEqualStrings("z", s.at(2, 2).glyph());
-    // Row 3 should be blank (no 4th line)
-    try testing.expectEqualStrings(" ", s.at(0, 3).glyph());
-}
-
-test "TextInput multiline: caret bounds — empty last line after trailing newline" {
-    // "AB\n" has two lines: line 0="AB", line 1="" (empty after trailing '\n').
-    // Down from line 0 should land at the empty line (caret = 3 = len).
-    // Up from empty line should return to line 0 at col 0 (empty line → col=0 clamps to 0).
-    var ti = TextInput.init();
-    ti.multiline = true;
-    ti.setText("AB\n");
-    _ = ti.control.keystroke(Keystroke.key(.home)); // Home (line-start of line 1, the empty one) → 3
-    try testing.expectEqual(@as(usize, 3), ti.caret); // already at 3 (setText → caret=end=3)
-    _ = ti.control.keystroke(Keystroke.key(.arrow_up)); // Up → land on "AB" at col min(0, 2) = 0
-    try testing.expectEqual(@as(usize, 0), ti.caret);
-    _ = ti.control.keystroke(Keystroke.key(.arrow_down)); // Down → back to empty line, caret = 3
-    try testing.expectEqual(@as(usize, 3), ti.caret);
+    try testing.expectEqual(@as(usize, 0), core.clipboard.pasteText().len);
 }
 
 // ── S5: native pixel paint — TextBox (the USER32 EDIT: sunken frame + text + caret) ────────────────
@@ -1774,7 +1166,7 @@ test "TextInput native paint: caret x tracks cursor index (not always end-of-tex
 
     // Paint with caret at 0 (Home): layout is | A B — '|' occupies the first cell at x=6.
     _ = ti.control.keystroke(Keystroke.key(.home)); // Home → caret=0
-    try testing.expectEqual(@as(usize, 0), ti.caret);
+    try testing.expectEqual(@as(usize, 0), ti.ed.caret);
     var p2 = PixelPainter.init(&ps_home, .{ .x = 0, .y = 0, .w = 80, .h = 24 });
     ti.control.paint(&p2, ti.control.rect, &native_test_theme);
 
@@ -1828,7 +1220,7 @@ test "TextInput: a Private Use scalar is text" {
         @memcpy(want[0..2], "ab");
         const n = try std.unicode.utf8Encode(cp, want[2..]);
         try testing.expectEqualStrings(want[0 .. 2 + n], ti.slice());
-        try testing.expectEqual(@as(usize, 2 + n), ti.caret);
+        try testing.expectEqual(@as(usize, 2 + n), ti.ed.caret);
     }
     try testing.expect(TextInput.init().control.takesKeys());
     try testing.expect(TextInput.init().control.on_keystroke != null);
@@ -1850,16 +1242,171 @@ test "TextInput: Shift is read on the key, not a separate code" {
     var ti = TextInput.init();
     ti.setText("abc");
     _ = ti.control.keystroke(Keystroke.with(.arrow_left, .{ .shift = true }));
-    try testing.expectEqual(@as(usize, 2), ti.caret);
+    try testing.expectEqual(@as(usize, 2), ti.ed.caret);
     try testing.expectEqual(@as(usize, 2), ti.selRange().?.lo);
     try testing.expectEqual(@as(usize, 3), ti.selRange().?.hi);
     _ = ti.control.keystroke(Keystroke.key(.arrow_left));
-    try testing.expectEqual(@as(usize, 2), ti.caret);
+    try testing.expectEqual(@as(usize, 2), ti.ed.caret);
     try testing.expect(ti.selRange() == null);
     _ = ti.control.keystroke(Keystroke.with(.home, .{ .shift = true }));
     try testing.expectEqual(@as(usize, 0), ti.selRange().?.lo);
     try testing.expectEqual(@as(usize, 2), ti.selRange().?.hi);
     _ = ti.control.keystroke(Keystroke.key(.end));
     _ = ti.control.keystroke(Keystroke.with(.arrow_left, .{ .ctrl = true }));
-    try testing.expectEqual(@as(usize, 2), ti.caret);
+    try testing.expectEqual(@as(usize, 2), ti.ed.caret);
+}
+
+// ── single-line editor on the shared edit core ───────────────────────────────────────────────────
+
+fn typeText(ti: anytype, txt: []const u8) void {
+    var it = std.unicode.Utf8View.initUnchecked(txt).iterator();
+    while (it.nextCodepoint()) |cp| _ = ti.control.keystroke(Keystroke.char(cp));
+}
+
+fn selectBytes(ti: anytype, lo: usize, hi: usize) void {
+    _ = edit.moveTo(&ti.ed, lo, false);
+    _ = edit.moveTo(&ti.ed, hi, true);
+}
+
+test "TextInput: replacing a selection in a full field changes nothing" {
+    var ti = TextInputTyped(4).init();
+    test_change_count = 0;
+    ti.on_change = testOnChange;
+    ti.setText("abcd");
+    selectBytes(&ti, 1, 2);
+    try testing.expect(ti.control.keystroke(Keystroke.char(0x20AC)));
+    try testing.expectEqualStrings("abcd", ti.slice());
+    try testing.expectEqual(edit.Range{ .lo = 1, .hi = 2 }, ti.selRange().?);
+    try testing.expectEqual(@as(u32, 0), test_change_count);
+}
+
+test "TextInput: out_sig notifies a same-length replacement, not an identical one" {
+    var sig = Signal([]const u8).init("");
+    var probe = TextInput.init();
+    try sig.subscribe(&probe.control, .visual);
+    var ti = TextInput.init();
+    ti.bindOutput(&sig);
+    typeText(&ti, "ab");
+    selectBytes(&ti, 1, 2);
+    probe.control.needs_render = false;
+    _ = ti.control.keystroke(Keystroke.char('c'));
+    try testing.expect(probe.control.needs_render); // exactly the one write
+    try testing.expectEqualStrings("ac", sig.get());
+    selectBytes(&ti, 1, 2);
+    core.clipboard.clearSlot();
+    _ = ti.control.keystroke(Keystroke.with(.c, .{ .ctrl = true }));
+    probe.control.needs_render = false;
+    _ = ti.control.keystroke(Keystroke.with(.v, .{ .ctrl = true })); // pastes "c" over "c"
+    try testing.expect(!probe.control.needs_render);
+    try testing.expectEqualStrings("ac", sig.get());
+}
+
+var test_seen_sig: [16]u8 = undefined;
+var test_seen_len: usize = 0;
+fn seeSignal(c: *Control, _: []const u8, _: ?*anyopaque) void {
+    const sig: *Signal([]const u8) = @ptrCast(@alignCast(c.ctx.?));
+    test_seen_len = sig.get().len;
+    @memcpy(test_seen_sig[0..test_seen_len], sig.get());
+}
+
+test "TextInput: out_sig is current when on_change runs" {
+    var sig = Signal([]const u8).init("");
+    var ti = TextInput.init();
+    ti.bindOutput(&sig);
+    ti.control.ctx = &sig;
+    ti.on_change = seeSignal;
+    test_seen_len = 0;
+    _ = ti.control.keystroke(Keystroke.char('x'));
+    try testing.expectEqualStrings("x", test_seen_sig[0..test_seen_len]);
+}
+
+test "TextInput: out_sig reconciles an external write even for an unchanged edit" {
+    var sig = Signal([]const u8).init("");
+    var ti = TextInput.init();
+    ti.bindOutput(&sig);
+    typeText(&ti, "abc");
+    sig.set("zzz"); // an outside writer
+    _ = ti.control.keystroke(Keystroke.with(.a, .{ .ctrl = true }));
+    typeText(&ti, "abc"); // select-all, retype the same text char by char; the first key is .changed
+    try testing.expectEqualStrings("abc", sig.get());
+    // The same-text replace itself (.unchanged) must still repair the signal.
+    sig.set("zzz");
+    _ = ti.control.keystroke(Keystroke.with(.a, .{ .ctrl = true }));
+    core.clipboard.clearSlot();
+    _ = ti.control.keystroke(Keystroke.with(.c, .{ .ctrl = true }));
+    _ = ti.control.keystroke(Keystroke.with(.v, .{ .ctrl = true })); // select-all, paste the same text
+    try testing.expectEqualStrings("abc", ti.slice());
+    try testing.expectEqualStrings("abc", sig.get());
+}
+
+test "TextInput: Delete removes the scalar to the right" {
+    var ti = TextInput.init();
+    ti.setText("a€b");
+    _ = ti.control.keystroke(Keystroke.key(.home));
+    try testing.expect(ti.control.keystroke(Keystroke.key(.delete)));
+    try testing.expectEqualStrings("€b", ti.slice());
+    _ = ti.control.keystroke(Keystroke.key(.delete));
+    try testing.expectEqualStrings("b", ti.slice());
+    try testing.expectEqual(@as(usize, 0), ti.ed.caret);
+    _ = ti.control.keystroke(Keystroke.key(.end));
+    try testing.expect(ti.control.keystroke(Keystroke.key(.delete))); // at the end: consumed, nothing to do
+    try testing.expectEqualStrings("b", ti.slice());
+}
+
+test "TextInput: Ctrl+A selects everything" {
+    var ti = TextInput.init();
+    ti.setText("hello");
+    _ = ti.control.keystroke(Keystroke.key(.home));
+    try testing.expect(ti.control.keystroke(Keystroke.with(.a, .{ .ctrl = true })));
+    try testing.expectEqual(edit.Range{ .lo = 0, .hi = 5 }, ti.selRange().?);
+    try testing.expect(!ti.control.keystroke(Keystroke.with(.a, .{ .ctrl = true, .shift = true })));
+}
+
+test "TextInput: Up and Down are declined" {
+    var ti = TextInput.init();
+    ti.setText("hello");
+    try testing.expect(!ti.control.keystroke(Keystroke.key(.arrow_up)));
+    try testing.expect(!ti.control.keystroke(Keystroke.key(.arrow_down)));
+    try testing.expectEqual(@as(usize, 5), ti.ed.caret);
+}
+
+test "TextInput: Enter never inserts" {
+    var ti = TextInput.init();
+    ti.setText("ab");
+    try testing.expect(!ti.control.keystroke(Keystroke.key(.enter)));
+    try testing.expectEqualStrings("ab", ti.slice());
+}
+
+test "TextInput: a masked field copies nothing and cut only deletes" {
+    var ti = TextInput.init();
+    ti.mask = true;
+    ti.setText("secret");
+    _ = core.clipboard.copy("old");
+    _ = ti.control.keystroke(Keystroke.with(.home, .{ .shift = true }));
+    _ = ti.control.keystroke(Keystroke.with(.c, .{ .ctrl = true }));
+    try testing.expectEqualStrings("old", core.clipboard.pasteText());
+    _ = ti.control.keystroke(Keystroke.with(.x, .{ .ctrl = true }));
+    try testing.expectEqualStrings("", ti.slice());
+    try testing.expectEqualStrings("old", core.clipboard.pasteText());
+}
+
+test "TextInput: copy in one field pastes in another type's field" {
+    core.clipboard.clearSlot();
+    var a = TextInputTyped(16).init();
+    a.setText("shared");
+    _ = a.control.keystroke(Keystroke.with(.a, .{ .ctrl = true }));
+    _ = a.control.keystroke(Keystroke.with(.c, .{ .ctrl = true }));
+    var b = TextInputTyped(64).init();
+    _ = b.control.keystroke(Keystroke.with(.v, .{ .ctrl = true }));
+    try testing.expectEqualStrings("shared", b.slice());
+}
+
+test "TextInput: setText cuts at a scalar boundary" {
+    var ti = TextInput.init();
+    var src: [257]u8 = undefined;
+    @memset(src[0..255], 'a');
+    @memcpy(src[255..], "é");
+    ti.setText(&src);
+    try testing.expectEqual(@as(usize, 255), ti.slice().len);
+    try testing.expectEqual(@as(usize, 255), ti.ed.caret);
 }

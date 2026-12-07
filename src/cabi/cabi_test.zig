@@ -1105,40 +1105,8 @@ test "cabi: textinput get_text/set_text round trip; over-capacity write is PRISM
     try testing.expectEqual(PRISM_ERR_ARG, generated.prism_textinput_set_text(ti, &big, 300));
 }
 
-test "cabi: multiline textinput set_text with MORE lines re-measures (rect height grows, all rows render)" {
-    // `TextInput.setText` used to invalidate `.visual` only, but multiline `measureFn` derives height
-    // from the LINE COUNT -- so a set_text with more lines after layout left the control at its OLD
-    // (smaller) measured rect until some unrelated invalidation happened to touch `.measure`.
-    // `prism_tree_frame` (unlike `prism_tree_layout`) only re-measures IFF measure-dirty, so it's the
-    // one call that can actually observe the bug: revert the `.measure` invalidate back to `.visual`
-    // and `h` below stays 1, not 3. Wrapped in a vertical StackPanel (generous avail height, 10) so the
-    // ARRANGED rect actually tracks the child's MEASURED extent (`child.desired.h`) -- as the ROOT, a
-    // control is simply arranged to fill the whole requested area regardless of its measured size, so
-    // that shape can't observe this bug at all.
-    var tree = newTestTree();
-    defer tree.deinit();
-    const t = asTreePtr(&tree);
-    const ti = generated.prism_textinput_new(t).?;
-    try testing.expectEqual(PRISM_OK, generated.prism_textinput_set_multiline(ti, 1));
-    try testing.expectEqual(PRISM_OK, generated.prism_textinput_set_text(ti, "one", 3));
-    const kids = [_]?*PrismControl{ti};
-    const panel = generated.prism_stackpanel_new(t, 0, &kids, 1).?; // 0 = vertical
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, panel, 20, 10)); // avail h=10, plenty of room
-    var x: u16 = 0;
-    var y: u16 = 0;
-    var w: u16 = 0;
-    var h: u16 = 0;
-    try testing.expectEqual(PRISM_OK, cabi.prism_control_rect(ti, &x, &y, &w, &h));
-    try testing.expectEqual(@as(u16, 1), h); // one line ⇒ height 1
-
-    try testing.expectEqual(PRISM_OK, generated.prism_textinput_set_text(ti, "one\ntwo\nthree", 13));
-    var painted: u8 = 0;
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame(t, &painted)); // NOT prism_tree_layout — must re-measure on its own
-    try testing.expectEqual(PRISM_OK, cabi.prism_control_rect(ti, &x, &y, &w, &h));
-    try testing.expectEqual(@as(u16, 3), h); // rect grew to 3 lines
-    try testing.expect(rowsContain(t, 10, "one"));
-    try testing.expect(rowsContain(t, 10, "two"));
-    try testing.expect(rowsContain(t, 10, "three"));
+test "cabi: prism_textinput_set_multiline is not exported" {
+    try testing.expect(!@hasDecl(generated, "prism_textinput_set_multiline"));
 }
 
 test "cabi: textinput wrong-kind handle returns PRISM_ERR_KIND on every typed export" {
@@ -1153,7 +1121,6 @@ test "cabi: textinput wrong-kind handle returns PRISM_ERR_KIND on every typed ex
     try testing.expectEqual(PRISM_ERR_KIND, generated.prism_textinput_on_change(other, null));
     try testing.expectEqual(PRISM_ERR_KIND, generated.prism_textinput_on_submit(other, null));
     try testing.expectEqual(PRISM_ERR_KIND, generated.prism_textinput_set_mask(other, 1));
-    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_textinput_set_multiline(other, 1));
     try testing.expectEqual(PRISM_ERR_KIND, generated.prism_textinput_set_fg(other, 0));
 }
 

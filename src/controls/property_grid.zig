@@ -264,7 +264,7 @@ pub const PropertyGrid = struct {
                     // Inline edit: the buffer with the caret where the field's caret is (the rest of the
                     // text shifts right by one column, as TextInput's own render does).
                     const text = self.state.editing.slice();
-                    const caret = @min(self.state.editing.caret, text.len);
+                    const caret = @min(self.state.editing.ed.caret, text.len);
                     var ex = render.drawText(s, name_end_x, y, end, text[0..caret], accent);
                     ex = render.drawText(s, ex, y, end, "|", accent);
                     _ = render.drawText(s, ex, y, end, text[caret..], accent);
@@ -322,7 +322,7 @@ pub const PropertyGrid = struct {
                     if (self.state == .editing) {
                         // The edit buffer, with a 1px caret bar at the field's caret.
                         const text = self.state.editing.slice();
-                        const caret = @min(self.state.editing.caret, text.len);
+                        const caret = @min(self.state.editing.ed.caret, text.len);
                         const vx = div_x +| 2;
                         painter.drawText(vx, ry, text[0..caret], sel_text, accent_rgba);
                         const cx = vx +| @as(u32, painter.ps.metrics.textWidth(text[0..caret]));

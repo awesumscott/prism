@@ -2232,13 +2232,6 @@ pub export fn prism_textinput_set_mask(c: ?*cabi.PrismControl, v: u8) callconv(.
     node.control().invalidate(.visual);
     return cabi.PRISM_OK;
 }
-pub export fn prism_textinput_set_multiline(c: ?*cabi.PrismControl, v: u8) callconv(.c) i32 {
-    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    const b = node.bodyOf(.textinput) orelse return cabi.PRISM_ERR_KIND;
-    b.multiline = v != 0;
-    node.control().invalidate(.measure);
-    return cabi.PRISM_OK;
-}
 pub export fn prism_textinput_set_fg(c: ?*cabi.PrismControl, color: u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.textinput) orelse return cabi.PRISM_ERR_KIND;

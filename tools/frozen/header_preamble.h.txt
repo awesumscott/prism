@@ -277,6 +277,7 @@ uint32_t prism_abi_version(void);
                                 keystroke in wire form (c-abi.md §9j); the C0 and U+F0xx command codes are gone.
                                 The break is semantic: the signatures stand, and an old caller's 0x0D is now
                                 PRISM_ERR_ARG and its 0xF002 is text. Minor resets to 0.
+                                Also removed in major 5: prism_textinput_set_multiline (TextInput is single-line; use a TextArea).
                                 (previous: major 4, 01M28J533: prism_tableview_new gains a `buttons` parameter -- the control
                                 column cell buttons (PrismCellButtonDesc[], c-abi.md §4b). A cell button
                                 is CONSTRUCTION data (prism.Column.buttons is consumed by TableView.init's

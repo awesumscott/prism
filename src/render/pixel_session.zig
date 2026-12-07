@@ -1070,9 +1070,9 @@ test "text_caret: caret at 1 and at 3 differ by exactly two glyph advances, in b
         try sess.resize(320, 96, 0);
         _ = sess.frame(core.Instant.fromMicros(0));
         const caret = row.ti.control.vtable.text_caret.?;
-        row.ti.caret = 1;
+        row.ti.ed.caret = 1;
         const x1 = caret(&row.ti.control).x;
-        row.ti.caret = 3;
+        row.ti.ed.caret = 3;
         const x3 = caret(&row.ti.control).x;
         const advance: u16 = switch (look) {
             .native => @intCast(sess.metrics.textWidth("a")),
@@ -1696,8 +1696,8 @@ test "atlas face: every control that measures text at paint time paints without 
     var tp = controls.TimePicker.init(10, 30);
     var ti = controls.TextInput.init();
     ti.setText("abc");
-    ti.sel_anchor = 0;
-    ti.caret = 2;
+    ti.ed.anchor = 0;
+    ti.ed.caret = 2;
     var bc = controls.Breadcrumb.init(&.{ .{ .label = "a" }, .{ .label = "b" } });
     var rt = controls.RichText.init(&.{.{ .text = "run" }});
     var tc = controls.TabControl.init(&.{ .{ .title = "One", .content = &btn.control }, .{ .title = "Two", .content = &av.control } });
@@ -1976,19 +1976,10 @@ test "key: Up/Down stay in a multi-line text field at its first/last line and st
     _ = sess.key(Keystroke.key(.arrow_up));
     try testing.expect(row.ring.focused().? == &row.a.control);
 
-    // Multi-line: the same Up/Down at the first/last line stay in the field (focus does not move).
-    row.a.multiline = true;
-    row.a.setText("one");
-    _ = row.ring.focus(&row.a.control);
-    try testing.expectEqual(overlay_mod.LoopKey.handled, sess.key(Keystroke.key(.arrow_down)));
-    try testing.expect(row.ring.focused().? == &row.a.control);
-    try testing.expectEqual(overlay_mod.LoopKey.handled, sess.key(Keystroke.key(.arrow_up)));
-    try testing.expect(row.ring.focused().? == &row.a.control);
-
     // A multi-line TextArea likewise.
     var ta = controls.TextArea.init();
     try testing.expect(ta.control.vtable.text_multiline.?(&ta.control));
-    try testing.expect(!row.b.control.vtable.text_multiline.?(&row.b.control));
+    try testing.expect(row.b.control.vtable.text_multiline == null);
 }
 
 test "text: commits to a focused TextInput one scalar at a time; invalid, control and unfocused input insert nothing" {
@@ -2022,10 +2013,10 @@ test "committed PUA text is not a command" {
     defer sess.deinit();
     try sess.resize(160, 120, 0);
     ti.setText("ab");
-    try testing.expectEqual(@as(usize, 2), ti.caret);
+    try testing.expectEqual(@as(usize, 2), ti.ed.caret);
     _ = sess.text("\u{F004}");
     try testing.expectEqualStrings("ab\u{F004}", ti.slice());
-    try testing.expectEqual(@as(usize, 5), ti.caret);
+    try testing.expectEqual(@as(usize, 5), ti.ed.caret);
 }
 
 test "resizeScaled: the scale sets the dpi and the bitmap face's integer scale; 0 is the reference; huge saturates" {

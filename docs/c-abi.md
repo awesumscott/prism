@@ -1243,7 +1243,7 @@ first, so a host sets it once. `PRISM_ERR_NULL` for a NULL tree. C#: `PrismTree.
 
 `PRISM_ABI_MINOR` 8 → 9, a behavior change with no new symbol (the 5 → 6 precedent; 01M8Y1HC6): `prism_tree_key` routes
 an arrow through `FocusRing.handleArrow`. The focused control's `on_keystroke` is offered it and its answer is the claim; a
-declined arrow is kept by a text control (Left/Right, and Up/Down when multi-line), else it moves focus (Up/Left back,
+declined arrow is kept by a text control (Left/Right, and Up/Down for a TextArea), else it moves focus (Up/Left back,
 Down/Right forward), and `*consumed` is 1 for all three, 0 only on an empty ring. It used to answer 0 for an arrow
 nobody took and never moved focus. `prism_tree_run`'s `PrismRunOptions.raw_arrows` is passed to the loop's
 `raw_arrows` ("an arrow never moves focus"); the hook that offered the arrow to the control is gone, so it is offered once,
@@ -1295,6 +1295,10 @@ Shift-Tab is `PRISM_CHORD(PRISM_KEYCODE_TAB, PRISM_MOD_SHIFT)`; Space is the tex
 **C#.** `PrismTree.SendKey(uint)` and the three control `SendKey`s keep their signatures. The static `Key`
 constants are chords over `PrismKey`/`PrismMods`, `Key.Chord(key, mods)` builds any other, and a character is
 still passed as itself. `NativeMethods.AbiMajor` is 5.
+
+**Also removed in major 5 (01M972P6H).** `prism_textinput_set_multiline` and C# `TextInput.Multiline`: a TextInput is
+single-line. A caller that set it creates a `TextArea` instead (`prism_textarea_new`; the Delete key, Ctrl+A and the
+shared clipboard slot are the TextInput's too). No version number moves for it: it rides major 5.
 
 ## Rejected
 

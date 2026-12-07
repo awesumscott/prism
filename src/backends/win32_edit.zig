@@ -103,8 +103,8 @@ test "EN_CHANGE with new text loads the control and fires on_change once" {
     try testing.expectEqualStrings("olde", ti.slice());
     try testing.expectEqual(@as(usize, 1), n.calls);
     try testing.expectEqualStrings("olde", n.last[0..n.last_len]);
-    try testing.expectEqual(@as(usize, 4), ti.caret); // caret and selection stay valid for the new text
-    try testing.expect(ti.sel_anchor == null);
+    try testing.expectEqual(@as(usize, 4), ti.ed.caret); // caret and selection stay valid for the new text
+    try testing.expect(ti.ed.anchor == null);
 }
 
 test "an EN_CHANGE raised by our own push (echo guard up) never reaches the model" {

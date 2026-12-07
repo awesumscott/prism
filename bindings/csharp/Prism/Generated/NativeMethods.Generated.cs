@@ -329,9 +329,6 @@ internal static unsafe partial class NativeMethods
     public static partial int prism_textinput_set_mask(nint c, byte mask);
 
     [LibraryImport(LibraryName)]
-    public static partial int prism_textinput_set_multiline(nint c, byte multiline);
-
-    [LibraryImport(LibraryName)]
     public static partial int prism_textinput_set_fg(nint c, byte color);
 
     [LibraryImport(LibraryName)]

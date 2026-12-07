@@ -513,7 +513,7 @@ calls it. The browser host is that session behind a dozen wasm exports.**
      chords map to the in-toolkit slot, as on every host; the OS clipboard is a host service (`prism.clipboard`, below). An arrow key is offered to the focused control
      first (a Slider steps, a TextInput moves its caret) and moves the ring only when the control declines
      it (`FocusRing.handleArrow`, the one rule every host that routes translated keys shares); a text control that
-     declines Left or Right is at its edge, and the arrow stays in the field (Up and Down too for a multi-line one, `VTable.text_multiline`; a single-line field lets them move focus). Shift-Tab is the Tab chord with Shift. The canvas holds DOM focus whenever the focused
+     declines Left or Right is at its edge, and the arrow stays in the field (Up and Down too for a multi-line one, a TextArea, which alone answers `VTable.text_multiline`; a TextInput lets them move focus). Shift-Tab is the Tab chord with Shift. The canvas holds DOM focus whenever the focused
      control takes no text, so a touch device raises its keyboard only for a text control. With the
      accessibility mirror on, DOM focus sits on the mirror element of the focused control instead and the
      canvas is `aria-hidden`.
@@ -1160,8 +1160,8 @@ Down and Right forward). The pixel hosts' option becomes the rule and is deleted
    | ComboBox | Up, Down while it has items | Left, Right |
    | ScrollBar, SplitView | its own axis | the other axis |
    | ScrollViewer | an axis its content overflows (changed, below) | an axis with nothing to scroll |
-   | TextInput (single line) | Left, Right, at the caret's edges too | Up, Down |
-   | TextInput (multi-line), TextArea, Repl, Console | all four | |
+   | TextInput (Left, Right only) | Left, Right, at the caret's edges too | Up, Down |
+   | TextArea, Repl, Console | all four | |
    | Button, Checkbox, RadioButton, Expander, Tag, Accordion header | | all four |
 
    Two handlers change; every other row is what the handlers return today.
@@ -1214,8 +1214,8 @@ and keeps them; it should decline what it does not use. A `raw_arrows` program (
   false at its last row reddens the second.
 - The same for a TableView (rows: Up, Down, Left, Right all stay; no rows: each moves the ring) and a TreeView.
   Sabotage: the `rows.len == 0` decline returning true.
-- A single-line TextInput between two Buttons: Left at caret 0 and Right at the end stay; Up moves the ring; a
-  multi-line one keeps Up at its first line. This is today's `pixel_session.zig` and `web_core.zig` pair, moved
+- A TextInput between two Buttons: Left at caret 0 and Right at the end stay; Up moves the ring; a
+  TextArea keeps Up at its first line. This is today's `pixel_session.zig` and `web_core.zig` pair, moved
   to the rule and also run through `routeLoopKey` with no session. Sabotage: delete the `accepts_text` clause.
 - `routeLoopKey` with a ContextMenu owning the keys over a focused List: Down moves the menu's row, the List's
   selection and the ring are unchanged, including for an arrow the menu declines. Sabotage: the arrow arm moved

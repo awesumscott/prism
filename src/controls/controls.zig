@@ -169,6 +169,7 @@ test {
     _ = @import("tag.zig");
     _ = @import("avatar.zig");
     _ = @import("text_area.zig");
+    _ = @import("text_row.zig");
     _ = @import("property_grid.zig");
     _ = @import("spinner.zig");
     _ = @import("calendar.zig");

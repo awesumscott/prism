@@ -59,11 +59,6 @@ public sealed class TextInput : Control, IStrChanged, IStrSubmit
         set { Tree.CheckThread(); PrismException.ThrowIfError(NativeMethods.prism_textinput_set_mask(Handle, (byte)(value ? 1 : 0))); }
     }
 
-    public bool Multiline
-    {
-        set { Tree.CheckThread(); PrismException.ThrowIfError(NativeMethods.prism_textinput_set_multiline(Handle, (byte)(value ? 1 : 0))); }
-    }
-
     public Color Foreground
     {
         set { Tree.CheckThread(); PrismException.ThrowIfError(NativeMethods.prism_textinput_set_fg(Handle, (byte)value)); }
@@ -95,7 +90,7 @@ public sealed class TextInput : Control, IStrChanged, IStrSubmit
         remove => _changed -= value;
     }
 
-    /// <summary>Single-line mode: Enter fires this (consuming the key) and carries the typed text;
+    /// <summary>Enter fires this (consuming the key) and carries the typed text;
     /// unset, Enter passes through to the host.</summary>
     public event Action<TextInput, string>? Submitted
     {

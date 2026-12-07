@@ -688,7 +688,7 @@ pub const ChecksView = struct {
     fn toggleMask(self: *ChecksView) void {
         self.mask_on = !self.mask_on;
         self.mask_in.setMask(self.mask_on);
-        self.logf("mask: now {s} (text length {d})", .{ if (self.mask_on) "ON" else "off", self.mask_in.len });
+        self.logf("mask: now {s} (text length {d})", .{ if (self.mask_on) "ON" else "off", self.mask_in.ed.len });
     }
     fn clearMask(self: *ChecksView) void {
         self.mask_in.setText("");
