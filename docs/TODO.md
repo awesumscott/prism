@@ -15,11 +15,9 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Split out of 28-key-residue item 5 (2026-12-06) so the rest of 28 and everything after it need not wait for wgz.
 - [c] `01M970B8Q` (seq 29) Pickers and indexed controls: TimePicker field cycling, typed month/day/hour, ColorPicker on_change, Pagination windowing, Stepper current step, PropertyGrid editor
   Stem: 14-pickers
-- [c] `01M970B8R` (seq 30) Pixel-measure rule (part 2): avatar, spinner, separator, vertical progress, combo box, multiline text, popup inset, completion popup, radio pad, ScrollViewer gutter/page/drag/wheel
-  Stem: 05b-pixel-measure-b
 - [ ] `01M970B8T` (seq 32) Text controls: caret inside a cluster, Console on the shared edit core, Repl popup seam, native_edit doc
   Stem: 08-text-controls
-- [ ] `01M970B8V` (seq 33) Win32 realize/widgets/theme: explicit realize errors, table-full before CreateWindow, entry ownership union, scroll math helper, NUD edit text, toolbar caps, themed disabled ink, fromControl casts
+- [c] `01M970B8V` (seq 33) Win32 realize/widgets/theme: explicit realize errors, table-full before CreateWindow, entry ownership union, scroll math helper, NUD edit text, toolbar caps, themed disabled ink, fromControl casts
   Stem: 12b-win32-realize
 - [ ] `01M970B8X` (seq 34) Slider/NumericUpDown keyboard goes through RangeValue.stepKey and honours the set_value cap
   Stem: 02b-range-keys
