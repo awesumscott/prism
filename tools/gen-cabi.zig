@@ -1313,7 +1313,6 @@ fn csIdent(name: []const u8) []const u8 {
     return name;
 }
 
-
 fn emitNativeMethodsDecl(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
     if (s.frozen) {
         try raw(alloc, buf, frozenNativeMethodsBlock(s.name));
@@ -1974,7 +1973,6 @@ fn emitCsCallback(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, cb: 
         \\
     , .{ class_name, params, event_name, s.name, cb.suffix, cbTrampolineExpr(cb.kind), cbIface(cb.kind), cbRaiseParams(cb.kind), cbInvokeArgs(cb.kind) });
 }
-
 
 fn writeCsControlFile(alloc: std.mem.Allocator, s: spec.ControlSpec) ![]u8 {
     var buf = Buf.empty;
