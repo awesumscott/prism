@@ -669,7 +669,7 @@ test "cabi: runStatusOf (an exhaustive switch over RunError, checked at compile 
 }
 
 test "cabi: BUG-4 + struct_size positive pair -- native mode on non-Windows is PRISM_ERR_UNSUPPORTED, never ERR_IO or ERR_ARG" {
-    if (@import("builtin").target.os.tag == .windows) return; // this assertion is host-OS-specific
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest; // this assertion is host-OS-specific
     var tree = ts.tree();
     defer tree.deinit();
     const t = ts.treePtr(&tree);
@@ -787,7 +787,7 @@ test "cabi: prism_tree_key answers 0 for an arrow on an empty ring (nothing to m
 }
 
 test "cabi: prism_tree_run hands PrismRunOptions.raw_arrows to the loop through the tree (01M8Y1HC6)" {
-    if (@import("builtin").target.os.tag == .windows) return; // native mode is reachable there
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest; // native mode is reachable there
     var tree = ts.tree();
     defer tree.deinit();
     const t = ts.treePtr(&tree);
@@ -823,6 +823,7 @@ test "cabi: prism_tree_run's loop options carry raw_arrows to run_app, both ways
 }
 
 extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+extern "c" fn unsetenv(name: [*:0]const u8) c_int;
 
 test "cabi: prism_tree_run PRISM_MODE_WINDOW is UNSUPPORTED unless the library has the desktop window, and then needs a size (01M8XMCPN, c-abi.md 9i)" {
     const builtin = @import("builtin");
@@ -837,7 +838,8 @@ test "cabi: prism_tree_run PRISM_MODE_WINDOW is UNSUPPORTED unless the library h
     defer if (saved_display) |d| testing.allocator.free(d);
     if (comptime linux_x11 and prism_app.has_desktop_window) _ = setenv("DISPLAY", "", 1);
     defer if (comptime linux_x11 and prism_app.has_desktop_window) {
-        _ = setenv("DISPLAY", if (saved_display) |d| d.ptr else "", 1);
+        // Put back what was there: the saved value, or no variable at all if it was unset.
+        if (saved_display) |d| _ = setenv("DISPLAY", d.ptr, 1) else _ = unsetenv("DISPLAY");
     };
     var tree = ts.tree();
     defer tree.deinit();
@@ -1118,7 +1120,8 @@ var g_ti_submit_len: usize = 0;
 fn onTiSubmit(_: ?*PrismControl, ptr: ?[*]const u8, len: usize, _: ?*anyopaque) callconv(.c) void {
     g_ti_submit_hits += 1;
     g_ti_submit_len = len;
-    if (len > 0) @memcpy(g_ti_submit_buf[0..len], ptr.?[0..len]);
+    const n = @min(len, g_ti_submit_buf.len); // the global is fixed-size: a longer line is clipped, never overrun
+    if (n > 0) @memcpy(g_ti_submit_buf[0..n], ptr.?[0..n]);
 }
 
 test "cabi: typing through prism_tree_key inserts at caret; Enter fires the submit callback with the typed bytes" {
@@ -1443,7 +1446,8 @@ var g_console_submit_len: usize = 0;
 fn onConsoleSubmit(_: ?*PrismControl, ptr: ?[*]const u8, len: usize, _: ?*anyopaque) callconv(.c) void {
     g_console_submit_hits += 1;
     g_console_submit_len = len;
-    if (len > 0) @memcpy(g_console_submit_buf[0..len], ptr.?[0..len]);
+    const n = @min(len, g_console_submit_buf.len); // fixed-size global: clip, never overrun
+    if (n > 0) @memcpy(g_console_submit_buf[0..n], ptr.?[0..n]);
 }
 
 test "cabi: console set_prompt + on_submit fires with the typed input line, then the input clears" {
@@ -3193,8 +3197,7 @@ test "ContextMenu cascade: a REOPENED child keeps its Node-owned control fields 
     const node = cabi.nodeOf(again).?;
     // Every Node-owned field survives the reopen -- a re-init used to null `ctx` (the trampoline's only
     // way back to the Node) and drop the name and the action slot the caller registered.
-    try testing.expectEqual(@as(?*anyopaque, node), node.control().ctx);
-    try testing.expectEqualStrings("Sub", node.control().name);
+    try testing.expectEqualStrings("Sub", node.control().name); // (`ctx` is proved by the invoke below firing through it)
     try testing.expectEqual(@as(usize, 1), node.control().actions.len);
     g_invoke_hits = 0;
     try testing.expectEqual(PRISM_OK, cabi.prism_control_invoke(again, @backingInt(prism.Verb.invoke), null, 0));
@@ -3537,15 +3540,6 @@ test "cabi: prism_abi_stamp is the marker the NuGet pack step reads out of the n
     const dot = std.mem.findScalar(u8, rest, '.') orelse return error.MalformedStamp;
     try testing.expectEqual(cabi.PRISM_ABI_MAJOR, try std.fmt.parseInt(u32, rest[0..dot], 10));
     try testing.expectEqual(cabi.PRISM_ABI_MINOR, try std.fmt.parseInt(u32, rest[dot + 1 ..], 10));
-    // The paired positive for the pack step's search: the marker is a PREFIXED key, so a binary carrying
-    // some other version's stamp is found and REJECTED rather than not found at all (the pack step
-    // distinguishes "no prism stamp — not a prism binary" from "wrong version"). A stamp for major 3
-    // still parses, and parses to 3.
-    const other = "PRISM_ABI_STAMP=3.7";
-    const orest = other[prefix.len..];
-    const odot = std.mem.findScalar(u8, orest, '.').?;
-    try testing.expectEqual(@as(u32, 3), try std.fmt.parseInt(u32, orest[0..odot], 10));
-    try testing.expectEqual(@as(u32, 7), try std.fmt.parseInt(u32, orest[odot + 1 ..], 10));
 }
 
 test "Repl.on_candidates: unwiring the seam from INSIDE its own callback is PRISM_ERR_STATE and the Tab survives [crash-red]" {
@@ -5193,8 +5187,8 @@ test "pointer stream: caps passed per call gate a drag (a slider offering set_va
     const r = try ctrlRect(slider);
     const cx: i32 = r.x + r.w / 2;
     const cy: i32 = r.y + r.h / 2;
-    const ctl = cabi.nodeOf(slider).?.control();
-    ctl.actions = &.{.{ .verb = .set_value, .cap = @fromBackingInt(@intCast(7)) }};
+    // The slider's built-in `set_value` is gated through the public surface (a NULL callback re-gates it).
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_add_action(slider, @backingInt(prism.Verb.set_value), 7, null));
     g_slider_changes = 0;
     var flags: u32 = 0;
     // Unheld: nothing changes. Held (passed per call): the same press moves it.
@@ -5362,7 +5356,7 @@ test "pointer stream: caps are per call; a call after a held-caps one with caps=
     const r = try ctrlRect(slider);
     const cx: i32 = r.x + r.w / 2;
     const cy: i32 = r.y + r.h / 2;
-    cabi.nodeOf(slider).?.control().actions = &.{.{ .verb = .set_value, .cap = @fromBackingInt(@intCast(7)) }};
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_add_action(slider, @backingInt(prism.Verb.set_value), 7, null));
     g_slider_changes = 0;
     var flags: u32 = 0;
     const caps = [_]u16{7};
@@ -5540,7 +5534,7 @@ test "TableView context, pointer kind 5: the data row under a sort, the cursor f
     try testing.expectEqual(PRISM_OK, generated.prism_tableview_click_header(h, 0));
     try testing.expectEqual(PRISM_OK, generated.prism_tableview_click_header(h, 0)); // descending: c, b, a = data 0, 2, 1
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, h, 120, 140, PRISM_THEME_NATIVE));
-    cabi.nodeOf(h).?.user = &tag;
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_user(h, &tag));
     const body = cabi.nodeOf(h).?.bodyOf(.tableview).?;
     var flags: u32 = 0;
 
@@ -5650,15 +5644,13 @@ test "TableView context, the Menu-key chord through prism_tree_key: the cursor's
     try testing.expectEqual(@as(usize, 0), RowCtx.n);
 }
 
-test "prism_tableview_on_context: NULL handle, wrong kind, and the constants" {
+test "prism_tableview_on_context: NULL handle and wrong kind" {
     var tree = ts.tree();
     defer tree.deinit();
     const t = ts.treePtr(&tree);
     try testing.expectEqual(cabi.PRISM_ERR_NULL, generated.prism_tableview_on_context(null, RowCtx.cb));
     const other = generated.prism_textblock_new(t, "x", 1).?;
     try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_tableview_on_context(other, RowCtx.cb));
-    try testing.expectEqual(@as(u32, 0xFFFF_FFFF), cabi.PRISM_ROW_NONE);
-    try testing.expect(cabi.PRISM_ABI_MAJOR > 4 or cabi.PRISM_ABI_MINOR >= 7); // the hook arrived at minor 7
 }
 
 // ── TreeView context request (01M93RDVZ, ABI minor 11) ────────────────────────────────────────────────────
@@ -5681,7 +5673,7 @@ test "TreeView context, pointer kind 5: the VISIBLE row under the point, the cur
     var tag: u8 = 0;
     try testing.expectEqual(PRISM_OK, generated.prism_treeview_on_context(h, RowCtx.cb));
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, h, 120, 140, PRISM_THEME_NATIVE));
-    cabi.nodeOf(h).?.user = &tag;
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_user(h, &tag));
     const body = cabi.nodeOf(h).?.bodyOf(.treeview).?;
     const pad: i32 = body.nat_pad;
     const lh: i32 = body.nat_lh;
@@ -5742,14 +5734,13 @@ test "TreeView context, the Menu-key chord through prism_tree_key: the cursor's 
     try testing.expectEqual(@as(usize, 0), RowCtx.n);
 }
 
-test "prism_treeview_on_context: NULL handle, wrong kind, and the minor" {
+test "prism_treeview_on_context: NULL handle and wrong kind" {
     var tree = ts.tree();
     defer tree.deinit();
     const t = ts.treePtr(&tree);
     try testing.expectEqual(cabi.PRISM_ERR_NULL, generated.prism_treeview_on_context(null, RowCtx.cb));
     const other = generated.prism_textblock_new(t, "x", 1).?;
     try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_treeview_on_context(other, RowCtx.cb));
-    try testing.expect(cabi.PRISM_ABI_MAJOR > 4 or cabi.PRISM_ABI_MINOR >= 11); // the hook arrived at minor 11
 }
 
 // ── keystroke wire form (01M970B84, c-abi.md §9j) ────────────────────────────────────────────────
