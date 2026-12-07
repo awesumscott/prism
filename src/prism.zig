@@ -31,6 +31,7 @@ const core = @import("core/core.zig");
 pub const Size = core.Size;
 pub const Rect = core.Rect;
 // ── layout polish (spacing / margins / alignment) — added slice 6 ─────────────────────────────────
+pub const PreeditCursor = core.PreeditCursor; // a byte range into an IME composition
 pub const Thickness = core.Thickness; // per-side margin in abstract layout units
 pub const Alignment = core.Alignment; // cross-axis alignment enum for StackPanel children
 pub const Color = core.Color;

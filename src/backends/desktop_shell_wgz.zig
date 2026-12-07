@@ -57,6 +57,8 @@ pub const Window = struct {
     /// The top-level window and the child window the surface lives on: Win32 `HWND`s, or X window ids.
     host_window: usize,
     child_window: usize,
+    /// wgz's child window, for a test that drives its IME.
+    child: ChildPtr,
     app: *core.DesktopApp,
     stats: *const Stats,
 };
@@ -295,9 +297,9 @@ const Shell = struct {
         };
         defer host.destroy();
         const child: *w.ChildWindow = if (comptime is_windows)
-            w.ChildWindow.create(self.alloc, host.hwnd, .{ .width = self.opts.width, .height = self.opts.height, .keyboard = true }) catch return error.WindowFailed
+            w.ChildWindow.create(self.alloc, host.hwnd, .{ .width = self.opts.width, .height = self.opts.height, .keyboard = true, .preedit = true }) catch return error.WindowFailed
         else
-            w.ChildWindow.create(self.alloc, .{ .host = host }, .{ .width = self.opts.width, .height = self.opts.height, .keyboard = true }) catch |e| return linuxWindowError(e);
+            w.ChildWindow.create(self.alloc, .{ .host = host }, .{ .width = self.opts.width, .height = self.opts.height, .keyboard = true, .preedit = true }) catch |e| return linuxWindowError(e);
         defer child.destroy();
         host.attach(child);
         child.setMetricsHook(onMetrics, self);
@@ -410,7 +412,7 @@ const Shell = struct {
             .userdata = self,
             .input = &child.input,
         });
-        if (self.opts.on_open) |f| f(self.opts.on_open_ctx, .{ .host_window = self.hostId(), .child_window = self.childId(), .app = self.app, .stats = &self.stats });
+        if (self.opts.on_open) |f| f(self.opts.on_open_ctx, .{ .host_window = self.hostId(), .child_window = self.childId(), .child = self.child, .app = self.app, .stats = &self.stats });
 
         self.loop.run() catch |e| return e;
         self.loop.deinit();
@@ -457,7 +459,7 @@ const Shell = struct {
             .pointer => |p| if (adapt.pointer(&self.primary, p, self.metrics)) |e| self.app.event(e) catch |e2| self.fail(e2),
             .focus => |f| self.app.event(.{ .focus = f }) catch |e| self.fail(e),
             .close_request => self.app.event(.close) catch |e| self.fail(e),
-            .preedit => {}, // composition stays in the platform's own window
+            .preedit => |p| self.app.event(adapt.preedit(&p)) catch |e| self.fail(e),
         };
         if (self.window_gone.load(.acquire)) self.app.event(.close) catch |e| self.fail(e);
         if (drainLoopEvents(&self.loop, logLoopError)) self.frame_failed = true;
@@ -467,7 +469,10 @@ const Shell = struct {
         }
         if (self.metrics.refresh_ns != 0) t.poll_ns = self.metrics.refresh_ns;
         const now = prism.Instant.fromMicros(@intCast(@divTrunc(sync.nowNs(), 1000)));
-        return switch (self.app.frame(now)) {
+        const framed = self.app.frame(now);
+        // A focus move committed the composition into its old field: the IME discards what it still holds.
+        if (self.app.session.takeCompositionCancel()) self.child.cancelComposition();
+        return switch (framed) {
             .quit => {
                 self.loop.requestStop();
                 return .idle;
