@@ -378,9 +378,10 @@ calls it. The browser host is that session behind a dozen wasm exports.**
    US-layout legend at its position (the W3C `code` set, which is the USB HID keyboard page respelled).
    A `KeyEdge` is `{ key, action: down | repeat | up, mods, synthetic }`. A control takes edges through
    `on_key_edge`; a host hook may take them first. Routing mirrors `routeLoopKey`: while an overlay
-   entry owns the keyboard no edge is delivered; otherwise the host hook, then the focused control. Tab and
-   Shift-Tab reach the focused control only when it `wants_tab` (the gate `FocusRing.handleKey` applies to the
-   translated Tab), so an edge consumer that takes every key cannot trap keyboard focus.
+   entry owns the keyboard no edge is delivered; otherwise the host hook, then the focused control. Tab
+   reaches the focused control only when it `wants_tab`, and Shift-Tab never (the gate `FocusRing.handleKey`
+   applies to the translated Tab: Shift-Tab is always the ring's), so an edge consumer that takes every key
+   cannot trap keyboard focus.
    - *Pairing.* The session records which recipient consumed each `down`. That recipient receives
      exactly one `up` for it: on release, or synthesized (`synthetic`) when the host loses focus, the
      page hides, the root or ring is replaced, or the same key goes down again unreleased. Focus moving
@@ -389,8 +390,9 @@ calls it. The browser host is that session behind a dozen wasm exports.**
    - *One event, one channel.* A consumed `down` or `repeat` produces no translated key. An unconsumed
      one is translated by the host into a `Keystroke` (text, or a chord for every command) and routed by
      `routeLoopKey`. An `up` never translates.
-   - *Text is never a command.* A `.text` scalar of any value (Private Use included) reaches only the
-     focused control; routing reads chords only (Tab, arrows, Escape, the context request).
+   - *Text is never a command.* A `.text` scalar of any value (Private Use included) is never read as a
+     command: `routeLoopKey` offers it to the overlay key owner (a ContextMenu takes Space) and the host hook
+     first, then to the focused control; routing itself reads chords only (Tab, arrows, Escape, the context request).
    - A terminal has no key release. `Decoder` yields a `Keystroke`: UTF-8 scalars as text; every other key as a chord
      (`Key`, `Mods`): a C0 byte (`Keystroke.fromC0`: `0x03` is Ctrl+C, `0x19` Ctrl+Y, `0x09` Tab), `ESC` + a byte
      (Alt + that key, an upper-case letter or shifted symbol adding Shift), and every CSI/SS3 key with the xterm

@@ -898,6 +898,10 @@ test "HostKeyHook.offer" {
     try testing.expectEqualDeep(ks, hook_typed.?);
 }
 
+test "OverlayLayer.routeKey's keystroke parameter is typed" {
+    try testing.expect(@typeInfo(@TypeOf(OverlayLayer.routeKey)).@"fn".param_types[1].? == Keystroke);
+}
+
 test "routeLoopKey's keystroke parameter is typed" {
     try testing.expect(@typeInfo(@TypeOf(routeLoopKey)).@"fn".param_types[3].? == Keystroke);
 }

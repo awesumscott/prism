@@ -181,13 +181,16 @@ const key_map = std.enums.EnumArray(Key, KeyMap).init(.{
     .context_menu = .{},
 });
 
-/// The letter key a Ctrl chord names: the layout's character when it is an ASCII letter (Dvorak Ctrl+C is C, AZERTY
-/// Ctrl+A is the key that types A), else the physical key (no character, or a non-Latin layout).
-fn ctrlLetter(key: Key, char: u21) Key {
+/// The letter key a Ctrl chord names, or null when the press names none. The layout's character decides whenever it
+/// is an ASCII letter, on whatever physical key (Dvorak Ctrl+S is on the `;` key, AZERTY Ctrl+M on a punctuation key);
+/// a printable ASCII character that is not a letter names no letter chord (Dvorak Ctrl+' sits on the physical Q key);
+/// with no usable character (none, a control code, a non-Latin layout) the physical key counts when it is a letter.
+fn ctrlLetter(key: Key, char: u21) ?Key {
     comptime std.debug.assert(@backingInt(Key.z) - @backingInt(Key.a) == 25);
     const lower = char | 0x20;
-    if (char > 0x7F or lower < 'a' or lower > 'z') return key;
-    return @fromBackingInt(@intCast(@backingInt(Key.a) + @as(u8, @intCast(lower - 'a'))));
+    if (char <= 0x7F and lower >= 'a' and lower <= 'z') return @fromBackingInt(@intCast(@backingInt(Key.a) + @as(u8, @intCast(lower - 'a'))));
+    if (char >= 0x20 and char <= 0x7E) return null;
+    return if (@backingInt(key) <= @backingInt(Key.z)) key else null;
 }
 
 /// The `Keystroke` for one unconsumed key `down` or `repeat`, or null when it has none. A key without a legend
@@ -201,7 +204,9 @@ fn ctrlLetter(key: Key, char: u21) Key {
 pub fn translate(key: Key, mods: Mods, char: u21, text_focused: bool) ?Keystroke {
     const m = key_map.get(key);
     if (m.plain == 0) return Keystroke.fromKey(key, mods);
-    if (mods.eql(.{ .ctrl = true }) and @backingInt(key) <= @backingInt(Key.z)) return Keystroke.with(ctrlLetter(key, char), mods);
+    if (mods.eql(.{ .ctrl = true })) {
+        if (ctrlLetter(key, char)) |letter| return Keystroke.with(letter, mods);
+    }
     if (text_focused) return null;
     if (mods.meta or (mods.ctrl and !mods.alt)) return null;
     if (prism.isTextScalar(char)) return .{ .text = char };
@@ -561,8 +566,10 @@ test "Ctrl+M does not activate a focused Button; Ctrl+I/J do not either" {
     _ = fx.ring.focus(&fx.btn.control);
     _ = fx.app.frame(Fixture.at(0));
     try press(fx.app, .m, .{ .ctrl = true }, 0);
+    try press(fx.app, .i, .{ .ctrl = true }, 0);
     try press(fx.app, .j, .{ .ctrl = true }, 0);
     try testing.expectEqual(@as(u32, 0), invokes);
+    try testing.expect(fx.ring.focused().? == &fx.btn.control); // Ctrl+I is not Tab either
     try press(fx.app, .enter, .{}, 0);
     try testing.expectEqual(@as(u32, 1), invokes);
 }
@@ -717,6 +724,60 @@ test "translate: named keys are chords, characters follow the reported one then 
     // A reported control character is not text; a Private Use character is.
     try testing.expectEqual(@as(?Keystroke, Keystroke.char('a')), translate(.a, none, 0x0D, false));
     try testing.expectEqual(@as(?Keystroke, Keystroke.char(0xF004)), translate(.a, none, 0xF004, false));
+}
+
+fn modsOf(letters: []const u8) Mods {
+    var m = Mods{};
+    for (letters) |ch| switch (ch) {
+        's' => m.shift = true,
+        'c' => m.ctrl = true,
+        'a' => m.alt = true,
+        'm' => m.meta = true,
+        else => unreachable,
+    };
+    return m;
+}
+
+// The table the page's `translateKey` runs too (tools/web-harness.mjs): the two translators cannot drift apart.
+test "translate: every case of the shared key table (key_cases.json, also run through the page's translateKey)" {
+    const Case = struct {
+        name: []const u8,
+        host: struct { key: []const u8, mods: []const u8, char: u21, text_focused: bool },
+        expect: ?struct { text: ?u21 = null, chord: ?[]const u8 = null, dom: ?[]const u8 = null, mods: []const u8 = "", context: ?bool = null },
+    };
+    const parsed = try std.json.parseFromSlice(struct { cases: []const Case }, testing.allocator, @embedFile("key_cases.json"), .{ .ignore_unknown_fields = true });
+    defer parsed.deinit();
+    try testing.expect(parsed.value.cases.len > 20);
+    for (parsed.value.cases) |c| {
+        errdefer std.debug.print("key_cases.json: case \"{s}\"\n", .{c.name});
+        const key = std.meta.stringToEnum(Key, c.host.key) orelse return error.UnknownKeyName;
+        const got = translate(key, modsOf(c.host.mods), c.host.char, c.host.text_focused);
+        const e = c.expect orelse {
+            try testing.expectEqual(@as(?Keystroke, null), got);
+            continue;
+        };
+        if (e.text) |cp| try testing.expectEqual(@as(?Keystroke, Keystroke.char(cp)), got);
+        if (e.chord) |name| {
+            const ck = std.meta.stringToEnum(Key, name) orelse return error.UnknownKeyName;
+            try testing.expectEqual(@as(?Keystroke, Keystroke.with(ck, modsOf(e.mods))), got);
+        }
+        if (e.context) |want| try testing.expectEqual(want, got != null and got.?.isContextRequest());
+    }
+}
+
+test "translate: a Ctrl chord's letter is the layout's character, whatever the physical key" {
+    const ctrl = Mods{ .ctrl = true };
+    // Dvorak: S, Z, W and V sit on the physical ; / , and . keys; AZERTY's M on ;.
+    try testing.expectEqual(@as(?Keystroke, Keystroke.with(.s, ctrl)), translate(.semicolon, ctrl, 's', false));
+    try testing.expectEqual(@as(?Keystroke, Keystroke.with(.z, ctrl)), translate(.slash, ctrl, 'z', false));
+    try testing.expectEqual(@as(?Keystroke, Keystroke.with(.w, ctrl)), translate(.comma, ctrl, 'w', false));
+    try testing.expectEqual(@as(?Keystroke, Keystroke.with(.v, ctrl)), translate(.period, ctrl, 'v', true));
+    try testing.expectEqual(@as(?Keystroke, Keystroke.with(.m, ctrl)), translate(.semicolon, ctrl, 'M', false));
+    // Dvorak's physical Q key types ': a punctuation chord is no letter chord, not Ctrl+Q.
+    try testing.expectEqual(@as(?Keystroke, null), translate(.q, ctrl, '\'', false));
+    // No usable character (a control code) or a non-Latin one: the physical letter key.
+    try testing.expectEqual(@as(?Keystroke, Keystroke.with(.q, ctrl)), translate(.q, ctrl, 0x11, false));
+    try testing.expectEqual(@as(?Keystroke, null), translate(.semicolon, ctrl, 0, false));
 }
 
 test "translate: a Private Use character the platform reports is text" {

@@ -100,10 +100,11 @@ called `runApp`.**
 6. **Keys.** A wgz `KeyEvent` maps to a prism `Key` by name at comptime (item 10) and enters as an edge
    through `keyEdge`. An unconsumed `down` or `repeat` becomes a `Keystroke`: a key without a legend is a chord with its
    modifiers (Enter, Tab, Escape, Backspace, the arrows, Home/End, PgUp/PgDn, Insert, Delete, F1..F12, the Menu
-   key), Ctrl with a letter is that chord (the letter the layout types when it is an ASCII one, so Dvorak Ctrl+C is C and AZERTY Ctrl+A is the key that types A; the physical key when the shell reported no character or a non-Latin one), anything else is text from the character the shell reported for that press. While a text control is focused
+   key), Ctrl with a letter is that chord (the letter the layout types when it is an ASCII one, whatever the physical key: Dvorak Ctrl+S is the `;` key, AZERTY Ctrl+A the key that types A; a printable non-letter character such as Dvorak's `'` names no letter chord; the physical key when the shell reported no usable character or a non-Latin one), anything else is text from the character the shell reported for that press. While a text control is focused
    the core turns the shell's text input on with the caret rect, converted from surface pixels, and does not
    translate printable keys, so text enters once, as committed scalars through `PixelSession.text` (hoisted
-   from `WebApp.text`). Composition stays in the platform's own window. An Escape nothing claims does nothing:
+   from `WebApp.text`). `translate` and the web page's `translateKey` share one case table, `src/backends/key_cases.json`
+   (a host test runs it through `translate`, the web harness through `translateKey`), so the two cannot drift apart. Composition stays in the platform's own window. An Escape nothing claims does nothing:
    a window is closed by its close request, which sets the quit flag. `Options.quit_keys` is the terminal's.
 
 7. **Scale.** The session works in device pixels. wgz's `Metrics` carries the client size in physical pixels

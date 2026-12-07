@@ -55,6 +55,17 @@ pub const FocusRing = struct {
         if (items.len > 0) setFocus(items[0], true);
         return .{ .items = items };
     }
+    /// Re-point the ring at `items`, item 0 focused: the current target (which may be a member of the new
+    /// list or not) loses the cue, item 0 gains it, so exactly one control is lit. `init` over controls a
+    /// previous ring lit would leave the old cue standing; a host that rebuilds its ring calls this on the
+    /// ring it already has.
+    pub fn replace(self: *FocusRing, items: []const *Control) void {
+        const old = self.focused();
+        self.* = .{ .items = items };
+        if (items.len > 0) {
+            if (old) |o| transfer(o, items[0]) else setFocus(items[0], true);
+        } else if (old) |o| setFocus(o, false);
+    }
     pub fn focused(self: *const FocusRing) ?*Control {
         return if (self.items.len == 0) null else self.items[self.idx];
     }
@@ -208,6 +219,43 @@ test "FocusRing: a focused control that wants_tab gets Tab first; declining it l
     tab_takes = false;
     try testing.expect(ring.handleKey(Keystroke.key(.tab))); // opted in but declined: focus moves on
     try testing.expect(b.control.focused);
+}
+
+test "FocusRing.replace: the old target is unlit and item 0 lit, over reused or new controls, exactly one lit" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var c = TextBlock.init("c");
+    const first = [_]*Control{ &a.control, &b.control };
+    var ring = FocusRing.init(&first);
+    ring.move(1); // b is the target
+    try testing.expect(b.control.focused);
+    // A ring over reused controls: b (the target) is not in the list, a is.
+    const second = [_]*Control{ &c.control, &a.control };
+    ring.replace(&second);
+    try testing.expect(c.control.focused);
+    try testing.expect(!a.control.focused);
+    try testing.expect(!b.control.focused); // the stale cue is gone
+    // The same controls again: the target is item 0 again, one lit.
+    ring.move(1);
+    try testing.expect(a.control.focused and !c.control.focused);
+    ring.replace(&second);
+    try testing.expect(c.control.focused and !a.control.focused);
+    // An empty ring clears the cue.
+    ring.replace(&.{});
+    try testing.expect(!c.control.focused);
+    try testing.expect(ring.focused() == null);
+}
+
+test "FocusRing: Shift+Tab is the ring's even for a wants_tab control that takes every Tab" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    tab_takes = true;
+    a.control.on_keystroke = tabHandler;
+    a.control.wants_tab = true;
+    const items = [_]*Control{ &a.control, &b.control };
+    var ring = FocusRing.init(&items);
+    try testing.expect(ring.handleKey(Keystroke.with(.tab, .{ .shift = true })));
+    try testing.expect(b.control.focused and !a.control.focused);
 }
 
 test "FocusRing: unlight clears the cue; relight re-asserts it after an external re-init" {

@@ -505,6 +505,21 @@ for (const tag of TAGS) {
     assert.equal(h.app.translated(0x41), TRANSLATED.HANDLED);
   });
 
+  await T("translated: every case of the shared key table (src/backends/key_cases.json, also run through the host's translate)", async () => {
+    const h = await boot(tag);
+    const table = JSON.parse(await readFile(path.join(here, "..", "src", "backends", "key_cases.json"), "utf8"));
+    assert.ok(table.cases.length > 20);
+    const modsOf = (letters) => [...letters].reduce((m, ch) => m | { s: MODS.SHIFT, c: MODS.CTRL, a: MODS.ALT, m: MODS.META }[ch], 0);
+    for (const c of table.cases) {
+      const wire = translateKey(c.page, h.keys);
+      const e = c.expect;
+      if (e === null) assert.equal(wire, 0, c.name);
+      else if ("text" in e) assert.equal(wire, e.text, c.name);
+      else if ("chord" in e) assert.equal(wire, chordWire(h.keys.get(e.dom), modsOf(e.mods)), c.name);
+      else assert.equal(wire === chordWire(h.keys.get("ContextMenu"), 0), e.context, c.name);
+    }
+  });
+
   await T("translated: a pasted Nerd Font glyph is one text scalar", async () => {
     const h = await boot(tag);
     h.app.resize(320, 240, 1000);

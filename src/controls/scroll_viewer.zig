@@ -404,10 +404,12 @@ pub const ScrollViewer = struct {
         return true;
     }
 
-    /// PageUp / PageDown: one viewport less a row of overlap.
+    /// PageUp / PageDown: one viewport less a line (`line_h`, the wheel's page too) of overlap, at least 1.
+    /// Declined with no vertical range, like the arrows, so an enclosing scroller or the host sees the key.
     fn keyPage(self: *ScrollViewer, dir: i32) bool {
         const vp = self.viewport();
-        const page: u16 = if (vp.h > 1) vp.h - 1 else 1;
+        if (self.child_h <= vp.h) return false;
+        const page: u16 = @max(vp.h -| self.line_h, 1);
         self.scrollBy(0, dir * @as(i32, page));
         return true;
     }
@@ -1676,6 +1678,29 @@ test "ScrollViewer: '\"' is declined, real PgDn/PgUp page" {
     try testing.expect(sv.scroll_y > 0);
     try testing.expect(sv.control.keystroke(Keystroke.key(.page_up)));
     try testing.expectEqual(@as(u16, 0), sv.scroll_y);
+}
+
+test "ScrollViewer: PgDn/PgUp page by the viewport less a line, in pixels too; declined with no vertical range" {
+    var b0 = BandStub.init(.red);
+    var b1 = BandStub.init(.green);
+    var b2 = BandStub.init(.blue);
+    var b3 = BandStub.init(.cyan);
+    var kids = [_]*Control{ &b0.control, &b1.control, &b2.control, &b3.control };
+    var sp = StackPanel.init(&kids);
+    var sv = ScrollViewer.init(testing.allocator, &sp.control);
+    defer sv.deinit();
+    // A 24x16 viewport over a 32px child (font8x8 line height 8): one page is 16 - 8 = 8px, not 15.
+    const pctx = pixel_surface.layoutContext(pixel_surface.font8x8_metrics);
+    _ = sv.control.measure(.{ .w = 24, .h = 16 }, pctx);
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 24, .h = 16 });
+    try testing.expect(sv.control.keystroke(Keystroke.key(.page_down)));
+    try testing.expectEqual(@as(u16, 8), sv.scroll_y);
+    try testing.expect(sv.control.keystroke(Keystroke.key(.page_up)));
+    try testing.expectEqual(@as(u16, 0), sv.scroll_y);
+    // No vertical range (the viewport shows the whole child): the key is declined.
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 24, .h = 32 });
+    try testing.expect(!sv.control.keystroke(Keystroke.key(.page_down)));
+    try testing.expect(!sv.control.keystroke(Keystroke.key(.page_up)));
 }
 
 test "ScrollViewer: takes Keystrokes; a text scalar in the old sentinel block scrolls nothing" {

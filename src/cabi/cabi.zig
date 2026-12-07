@@ -1654,10 +1654,9 @@ pub export fn prism_tree_set_focus(t: ?*PrismTree, controls: ?[*]const ?*PrismCo
         }
         items[i] = node.control();
     }
-    tree.ring.unlight(); // clear the OLD focus cue — FocusRing.init below never does this itself
+    tree.ring.replace(items); // unlights the old target, lights item 0
     if (tree.focus_items.len > 0) tree.galloc.free(@constCast(tree.focus_items));
     tree.focus_items = items;
-    tree.ring = prism.FocusRing.init(items);
     return PRISM_OK;
 }
 pub export fn prism_tree_key(t: ?*PrismTree, key: u32, out_consumed: ?*u8) callconv(.c) i32 {

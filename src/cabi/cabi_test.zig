@@ -373,7 +373,7 @@ test "cabi: set_focus called again unlights the previous ring (exactly one contr
     var consumed: u8 = 0;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.tab)), &consumed)); // focus moves to b2
 
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 2)); // re-set ⇒ unlights b2, focuses b1
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 2)); // re-set ⇒ FocusRing.replace unlights b2, focuses b1
 
     const kids = [_]?*PrismControl{ b1, b2 };
     const panel = generated.prism_stackpanel_new(t, 0, &kids, 2).?;

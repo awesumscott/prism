@@ -979,6 +979,10 @@ test "key edges: Tab and Shift-Tab reach only a control that wants_tab, so an ed
     a.ctl().wants_tab = true;
     try testing.expect(sess.keyEdge(kev(.tab, .down)));
     try testing.expectEqual(@as(u32, 2), a.downs);
+    // ... but never Shift+Tab: it is always the ring's, on the edge channel as on the translated one.
+    try testing.expect(!sess.keyEdge(.{ .key = .tab, .action = .down, .mods = .{ .shift = true } }));
+    try testing.expectEqual(@as(u32, 2), a.downs);
+    try testing.expectEqual(@as(usize, 1), sess.keys.heldCount()); // only the earlier Tab is held
 }
 
 var host_ups: u32 = 0;
@@ -1204,7 +1208,11 @@ test "textAnchor: moves with the scroll, and is null once the focused TextInput 
     try testing.expect(sess.textAnchor() == null);
 }
 
-test "routeLoopKey: a scalar above U+00FF reaches a focused TextInput; an unmodeled sentinel is declined" {
+test "PixelSession.key's keystroke parameter is typed" {
+    try testing.expect(@typeInfo(@TypeOf(PixelSession.key)).@"fn".param_types[1].? == key_mod.Keystroke);
+}
+
+test "routeLoopKey: a scalar above U+00FF reaches a focused TextInput; PageUp (a chord the TextInput leaves) is handled" {
     var ti = controls.TextInput.init();
     const items = [_]*Control{&ti.control};
     var ring = FocusRing.init(&items);

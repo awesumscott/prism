@@ -1188,6 +1188,7 @@ test "Repl native scroll: the painted scrollback window follows the Console's sc
     }
 }
 
+// Guards the `mods.shift` check in the Tab arm: without it Shift+Tab completes like Tab.
 test "Repl: Shift+Tab is not completion" {
     const completeFn = struct {
         fn f(_: *Control, prefix: []const u8, _: ?*anyopaque) ?[]const u8 {

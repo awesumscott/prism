@@ -33,7 +33,7 @@ is wrong for the same reason and by the same bit.
   writer (`FocusRing`, `TableView`'s row/column cursor, `Repl`/`SplitView`-style ad-hoc focus) stays
   correct as written. No control opts in to anything.
 - `Control.on_focus(gained)` is the one optional notification: `FocusRing` calls it on a real change of
-  `focused` (init, `move`, `focus`, `unlight`, `relight`), after the flag is written. A control with
+  `focused` (init, `replace`, `move`, `focus`, `unlight`, `relight`), after the flag is written. A control with
   focus-relative state uses it (a TimePicker starts each visit on its hour field; a PropertyGrid commits an
   edit in progress when focus leaves). A writer outside the ring does not call it.
 - The window-level factor **enters the library as an application-set value, never as an import.**
@@ -190,6 +190,8 @@ themselves, so it recomputes at that edge too. The one-writer invariant survives
 is still the only place the bit is set, just called from a second edge.) The antipattern this section
 rejects is a mask racing an INDEPENDENT recompute; here the competing recompute was deleted, not
 out-raced.)
+
+`FocusRing.replace(items)` re-points an existing ring at a new list in one step: the current target loses the cue and item 0 gains it, so reused controls never end with two lit (`init` alone lights item 0 and clears nothing; the C ABI's `prism_tree_set_focus` uses `replace`). Shift+Tab is always the ring's, on both key channels: the translated `FocusRing.handleKey` never offers it to a `wants_tab` control, and the edge path no longer does either (Tab itself is offered to a `wants_tab` control on both).
 
 `unlight`/`relight` are not deleted — they keep their original, still-correct purpose (clearing and
 re-asserting the cue across a rebuild that re-initialises controls). What ends is their use as a
