@@ -15,9 +15,7 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Split out of 28-key-residue item 5 (2026-12-06) so the rest of 28 and everything after it need not wait for wgz.
 - [c] `01M970B8A` (seq 14) C# runtime: QuitKeys empty set, held-button mask survives a throwing handler, PixelBuffer lifetime checked, signals check thread, loader failures surface correctly
   Stem: 16-csharp
-- [c] `01M970B8B` (seq 15) C ABI input hardening: sliceOf returns an error, every NULL/OOM/out-of-range path returns a status
-  Stem: 01-cabi-input
-- [ ] `01M970B8C` (seq 16) SubscriberList overflow is an explicit error, propagated through bindOptional and every bindX
+- [c] `01M970B8C` (seq 16) SubscriberList overflow is an explicit error, propagated through bindOptional and every bindX
   Stem: 03-subscribe-error
 - [ ] `01M970B8CV` (seq 17) Signal owns the in-place slice write, Bound(T) owns value-or-signal, derived checked state for RadioButton/Checkbox, TwoWay/Computed fixes
   Stem: 03b-signal-writes
