@@ -183,7 +183,6 @@ pub const SplitView = struct {
             .move => {
                 if (!self.drag_active) return false;
                 const g = self.geometry(ext);
-                if (ext <= g.divider) return false;
                 const at: i32 = if (self.orientation == .horizontal) ev.x else ev.y;
                 if (self.noRoom(g)) return true; // the drag is still ours, but it cannot move anything
                 self.setRatio(dragRatio(at, self._grab, ext, g.divider));
@@ -1327,6 +1326,19 @@ test "SplitView: a pointer drag on a too-short split leaves the stored ratio bit
         pMove(&sv, x, 1);
         try expectRatioBits(0.72, &sv);
     }
+    pUp(&sv);
+}
+
+test "SplitView: a move during a drag is consumed even when the divider fills the extent (01M98VCD2)" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var sv = SplitView.init(&a.control, &b.control);
+    sv.divider = 10;
+    sv.ratio = 0.72;
+    laidOut(&sv, 10, 3, core.layout.cell);
+    try testing.expect(pDown(&sv, 0, 1));
+    try testing.expect(pEvent(&sv, .move, 5, 1));
+    try expectRatioBits(0.72, &sv);
     pUp(&sv);
 }
 
