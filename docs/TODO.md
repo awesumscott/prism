@@ -13,8 +13,6 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Depend on wgz by URL, one instance per build, and wire `wgz_input` for every Windows build (wgz decision 2026-12-06, after wgz 01M9746J7).
 - [ ] `01M978DQN` Win32 backend decodes scancodes through wgz_input; prism's scancode table deleted
   Split out of 28-key-residue item 5 (2026-12-06) so the rest of 28 and everything after it need not wait for wgz.
-- [c] `01M970B94` (seq 40) Desktop key mapping uses the layout's character; desktop_verify test hygiene; live_gallery/runapp_demo run on the real loops
-  Stem: 13b-desktop-examples
 - [c] `01M970B96` (seq 42) Pixel buffer construction invariants: Framebuffer/PixelSurface wrap checks geometry, CellAdapter owns its scroll origin, theme FontRef removed, bevel_depth an enum
   Stem: 20b-pixel-construction
 - [ ] `01M970B97` (seq 43) Pointer router owns coordinate clamping; held button survives cancel; one focus-up walk and one hit per down
