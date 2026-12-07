@@ -136,6 +136,12 @@ pub const Calendar = struct {
         return @min(raw, daysInMonth(self.year, self.month));
     }
 
+    /// The stored day, unclamped (the bound signal's when bound): what month navigation compares to the
+    /// new month's length so it can write the clamped day back.
+    pub fn rawDay(self: *const Calendar) u8 {
+        return if (self.day_sig) |s| s.get() else self.selected_day;
+    }
+
     /// Set the selected day. Clamps to valid range [0, daysInMonth]. Fires signal if bound.
     pub fn setDay(self: *Calendar, d: u8) void {
         const max = daysInMonth(self.year, self.month);

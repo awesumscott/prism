@@ -115,7 +115,7 @@ pub const ScrollBar = struct {
 
     /// Set the scroll position directly (no signal). Clamps to [0, 1]. Fires `on_change` on change.
     pub fn setValue(self: *ScrollBar, v: f32) void {
-        const clamped = std.math.clamp(v, 0.0, 1.0);
+        const clamped = if (std.math.isNan(v)) 0 else std.math.clamp(v, 0.0, 1.0); // NaN reads as the low end, like clampedValue
         const old = self.clampedValue();
         self.value = clamped;
         if (self.value_sig) |s| s.set(clamped);
@@ -434,6 +434,13 @@ test "ScrollBar: maps to WidgetKind.scrollbar; NativeWidget carries value, thumb
     var sbh = ScrollBar.init(.horizontal);
     const wgth = sbh.control.vtable.widget.?(&sbh.control);
     try testing.expect(wgth.horizontal); // horizontal → horizontal = true
+}
+
+test "ScrollBar: setValue(NaN) goes to the low end, not 1.0" {
+    var sb = ScrollBar.init(.vertical);
+    sb.setValue(0.5);
+    sb.setValue(std.math.nan(f32));
+    try testing.expectEqual(@as(f32, 0.0), sb.clampedValue());
 }
 
 test "ScrollBar: setValue clamps to [0, 1]" {

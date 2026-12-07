@@ -644,5 +644,5 @@ test "NumericUpDown: decimals shows exactly that many places" {
     var nud = try NumericUpDown.init(.{ .min = 0, .max = 10, .value = 3.5, .decimals = 1 });
     try testing.expectEqualStrings("3.5", formatNumber(nud.currentValue(), nud.decimals, &buf));
     // 1e20 formats without an integer cast
-    try testing.expect(formatNumber(1e20, 0, &buf).len > 0);
+    try testing.expectEqualStrings("100000000000000000000", formatNumber(1e20, 0, &buf));
 }

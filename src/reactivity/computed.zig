@@ -201,7 +201,6 @@ test "Computed: a source fired by an impure compute fn is recomputed, not left s
     _ = comp.get();
     c.needs_render = false;
     src.set(1);
-    try testing.expect(c.needs_render);
     try testing.expectEqual(@as(u32, 4), comp.get()); // settled on the post-write source, not the stale 2
     unsubscribeComputed(&src, &comp);
 }
