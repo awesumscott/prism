@@ -6505,3 +6505,45 @@ test "TimePicker set_hour and set_minute each change only their own half of the 
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame(t, &painted));
     try testing.expect(try ts.rowsContain(t, 3, "17:45")); // and the hour
 }
+
+// ── every callback trampoline brackets `in_callback` through `fire` (01M970B9J) ────────────────────
+
+var g_fire_status: [3]i32 = .{ PRISM_OK, PRISM_OK, PRISM_OK };
+var g_fire_tree: ?*PrismTree = null;
+fn fireBoolCb(_: ?*PrismControl, _: u8, _: ?*anyopaque) callconv(.c) void {
+    g_fire_status[0] = cabi.prism_tree_destroy(g_fire_tree);
+}
+fn fireStrCb(_: ?*PrismControl, _: ?[*]const u8, _: usize, _: ?*anyopaque) callconv(.c) void {
+    g_fire_status[1] = cabi.prism_tree_destroy(g_fire_tree);
+}
+fn fireF32Cb(_: ?*PrismControl, _: f32, _: ?*anyopaque) callconv(.c) void {
+    g_fire_status[2] = cabi.prism_tree_destroy(g_fire_tree);
+}
+
+test "a bool, str or f32 callback cannot destroy its own tree: fire holds the in_callback bracket" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    g_fire_tree = t;
+    g_fire_status = .{ PRISM_OK, PRISM_OK, PRISM_OK };
+
+    const cb = generated.prism_checkbox_new(t, "c", 1, 0).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_checkbox_on_change(cb, fireBoolCb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_invoke(cb, @backingInt(prism.Verb.toggle), null, 0));
+    try testing.expectEqual(PRISM_ERR_STATE, g_fire_status[0]);
+
+    const ti = generated.prism_textinput_new(t).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_textinput_on_change(ti, fireStrCb));
+    try testing.expectEqual(PRISM_OK, generated.prism_textinput_set_text(ti, "x", 1));
+    var items = [_]?*PrismControl{ti};
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 1));
+    var consumed: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.char('y')), &consumed));
+    try testing.expectEqual(PRISM_ERR_STATE, g_fire_status[1]);
+
+    const sl = generated.prism_slider_new(t, 0, 100, 1, 0).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_slider_on_change(sl, fireF32Cb));
+    try testing.expectEqual(PRISM_OK, generated.prism_slider_set_value(sl, 5));
+    try testing.expectEqual(PRISM_ERR_STATE, g_fire_status[2]);
+    g_fire_tree = null;
+}
