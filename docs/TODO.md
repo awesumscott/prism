@@ -13,10 +13,10 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Depend on wgz by URL, one instance per build, and wire `wgz_input` for every Windows build (wgz decision 2026-12-06, after wgz 01M9746J7).
 - [ ] `01M978DQN` Win32 backend decodes scancodes through wgz_input; prism's scancode table deleted
   Split out of 28-key-residue item 5 (2026-12-06) so the rest of 28 and everything after it need not wait for wgz.
+- [c] `01M98FX6G` VTable.children takes *Control: the walk-time derivation in ContextMenu, CompletionPopup and TabControl stops writing through @constCast
+  From 18g (2026-12-07). ContextMenu, CompletionPopup and TabControl derive their semantic stub children at walk time from public fields…
 - [ ] `01M970B9D` (seq 49) Win32 key paths: one UTF-16 fold, one arrow-VK map, routeKey reuses afterKey, routeShellKey repaints the island
   Stem: 12d-win32-keys
-- [c] `01M970B9X` (seq 64) Migrate value-or-signal pairs to Bound(T), ClampedIndex for Pagination/Stepper, one field leaf, no @constCast in childrenFn
-  Stem: 18g-bound-migrate
 - [ ] `01M970B9Y` (seq 65) Cleanup: dead code, stale comments and misleading names from all 24 review reports
   Stem: 19-cleanup
 
