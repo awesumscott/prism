@@ -29,7 +29,14 @@ pub const TextBlock = struct {
     /// Word-wrap to the arranged width (off: one row, clipped). Set before layout, or via `setWrap`.
     wrap: bool = false,
 
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn, .paint = paintFn };
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn, .paint = paintFn, .semanticName = semanticNameFn };
+
+    /// The semantic name: the author's own `name` when one is set, else the text shown (the bound signal's
+    /// current value, read fresh) — a TextBlock is a label named by its text, never a nameless node.
+    fn semanticNameFn(c: *const Control) []const u8 {
+        const self: *const TextBlock = @fieldParentPtr("control", c);
+        return if (c.name.len > 0) c.name else self.currentText();
+    }
 
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const TextBlock = @fieldParentPtr("control", c);
@@ -37,7 +44,7 @@ pub const TextBlock = struct {
     }
 
     pub fn init(str: []const u8) TextBlock {
-        return .{ .control = .{ .vtable = &vtable }, .text = str };
+        return .{ .control = .{ .vtable = &vtable, .role = .label }, .text = str };
     }
     /// Bind the text to a signal: register the dependency (text width affects layout ⇒ `.measure`)
     /// and read through it from then on. A `sig.set("...")` invalidates this control's measure.
@@ -161,6 +168,26 @@ pub const TextBlock = struct {
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
+const semantic = @import("../semantic/semantic.zig");
+
+test "TextBlock: projects as a label named by its text, with no hand-set role or name" {
+    var tb = TextBlock.init("Disk full");
+    var v = semantic.SemanticText{};
+    semantic.semanticView(&tb.control, .{ .host_focused = true, .overlay = null }, &v);
+    try testing.expectEqualStrings("label \"Disk full\"\n", v.slice());
+
+    // Bound to a signal, the name follows it with no render pass in between; an author's own name wins.
+    var sig = Signal([]const u8).init("one");
+    try tb.bindText(&sig);
+    sig.set("two");
+    var v2 = semantic.SemanticText{};
+    semantic.semanticView(&tb.control, .{ .host_focused = true, .overlay = null }, &v2);
+    try testing.expectEqualStrings("label \"two\"\n", v2.slice());
+    tb.control.name = "status";
+    var v3 = semantic.SemanticText{};
+    semantic.semanticView(&tb.control, .{ .host_focused = true, .overlay = null }, &v3);
+    try testing.expectEqualStrings("label \"status\"\n", v3.slice());
+}
 
 test "TextBlock: measures its text width, clipped to available; one row" {
     var t = TextBlock.init("hello");

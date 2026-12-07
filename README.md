@@ -139,7 +139,7 @@ idle frame entirely (no relayout, no paint, no present); the `-Dlive` loop and a
 
 **5d — invocable cap-checked actions.** `invokeAction(node, verb, caps)` drives the UI by verb: the cap
 that the semantic projection uses to *hide* an action is re-checked on invoke, so a guessed hidden verb
-is still `Denied`. Handlers write `Signal`s, so a verb produces a reactive update.
+is still `Denied`; a disabled node refuses every verb (`Disabled`) and an action with no handler says so (`NoHandler`). Handlers write `Signal`s, so a verb produces a reactive update.
 
 ## Slice 6+ — the control surface, theming, and Enix adoption (done)
 

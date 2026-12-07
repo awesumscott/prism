@@ -61,12 +61,14 @@ pub fn main() !void {
     std.debug.print("\nsemantic view — untrusted agent (caps: none):\n", .{});
     var agent = prism.SemanticText{};
     prism.semanticView(&a.grid.control, .{ .host_focused = true, .overlay = null }, &agent);
-    std.debug.print("{s}", .{agent.slice()});
+    var agent_out: [prism.SemanticText.REPORT_CAP]u8 = undefined;
+    std.debug.print("{s}", .{agent.report(&agent_out)});
 
     std.debug.print("\nsemantic view — the user (caps: admin + secret):\n", .{});
     var owner = prism.SemanticText{};
     prism.semanticView(&a.grid.control, .{ .caps = .{ .held = &.{ app_tree.ADMIN, app_tree.SECRET } }, .host_focused = true, .overlay = null }, &owner);
-    std.debug.print("{s}", .{owner.slice()});
+    var owner_out: [prism.SemanticText.REPORT_CAP]u8 = undefined;
+    std.debug.print("{s}", .{owner.report(&owner_out)});
 
     // ── projection 2b: an agent DRIVES the tree by verb, cap-checked ─────────────────────────────────
     std.debug.print("\nagent drives the UI by verb (caps: none):\n", .{});

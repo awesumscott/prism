@@ -27,40 +27,17 @@ const std = @import("std");
 const core = @import("../core/core.zig");
 const Role = core.Role;
 const State = core.State;
-const Action = core.Action;
-const CapSet = core.CapSet;
+const VerbSet = core.VerbSet;
+const FixedBuf = core.FixedBuf;
+const SliceBuf = core.SliceBuf;
 const Verb = core.Verb;
 const Cap = core.Cap;
 const SemanticValue = core.SemanticValue;
 
 /// Maximum entries in the flat transcript (nodes the viewer may observe + tombstones).
 pub const MAX_ENTRIES = 64;
-/// Max attenuated verbs per entry. MUST be ≥ the `Verb` enum's cardinality: a node can legitimately
-/// offer every verb (each gated by a cap the viewer holds), and the A11y transcript is a DISCOVERY
-/// surface — clamping below cardinality silently under-reports verbs the invoke path still enforces.
-/// The comptime assert below makes that under-report unrepresentable (mirrors `wire_sink.zig` A4).
-pub const MAX_ENTRY_VERBS = @typeInfo(Verb).@"enum".field_names.len;
-comptime {
-    if (MAX_ENTRY_VERBS < @typeInfo(Verb).@"enum".field_names.len)
-        @compileError("MAX_ENTRY_VERBS must be >= the Verb enum cardinality so A11yReader can surface every verb a node offers");
-}
 /// Maximum total name bytes (sum across all entries; fixed-budget arena).
 pub const NAME_ARENA_CAP = 1024;
-
-/// A name arena backed by a fixed buffer — the same FixedBuf discipline the rest of prism uses.
-const NameArena = struct {
-    buf: [NAME_ARENA_CAP]u8 = undefined,
-    len: usize = 0,
-
-    /// Append `s` and return a slice into the arena. Clamps silently if full.
-    fn push(self: *NameArena, s: []const u8) []const u8 {
-        const start = self.len;
-        const cap = @min(s.len, NAME_ARENA_CAP - self.len);
-        @memcpy(self.buf[start .. start + cap], s[0..cap]);
-        self.len += cap;
-        return self.buf[start .. start + cap];
-    }
-};
 
 /// One AT-style transcript entry (one observable node in reading order).
 pub const Entry = struct {
@@ -68,6 +45,9 @@ pub const Entry = struct {
     role: Role,
     /// The node's name. Empty for sealed (tombstoned) entries — the name is hidden, not the node.
     name: []const u8,
+    /// The node's live editable value (a TextInput's typed text), "" if it has none. Copied into the reader's
+    /// own arena, like the name. A masked field's value is its stars, never the secret.
+    value: []const u8 = "",
     /// Observed state (focused, checked, …).
     state: State,
     /// Cap-attenuated verbs this viewer may invoke on the node.
@@ -94,9 +74,10 @@ pub const Entry = struct {
 pub const A11yReader = struct {
     entries: [MAX_ENTRIES]Entry = undefined,
     n: usize = 0,
-    names: NameArena = .{},
+    names: FixedBuf(NAME_ARENA_CAP) = .{},
     /// Per-entry verb storage. `Entry.verbs` slices into this (stable for the reader's lifetime).
-    verb_buf: [MAX_ENTRIES][MAX_ENTRY_VERBS]Verb = undefined,
+    verb_buf: [MAX_ENTRIES][@typeInfo(Verb).@"enum".field_names.len]Verb = undefined,
+    /// Something did not fit: an entry past `MAX_ENTRIES`, or a name/value/label that the arena stored short.
     overflowed: bool = false,
     /// The layer the next entry belongs to (0 = the base tree; bumped by each `layer` event).
     cur_layer: u8 = 0,
@@ -113,34 +94,32 @@ pub const A11yReader = struct {
     /// Sink: an observable node. Records a flat entry (role + name + state + attenuated verbs).
     /// Depth/nesting is intentionally discarded — the AT transcript is document-order, not a tree.
     /// The automation `id` is discarded too: the transcript reads content, it doesn't address it.
-    pub fn open(self: *A11yReader, role: Role, name: []const u8, _: []const u8, state: State, actions: []const Action, caps: CapSet, _: []const u8, typed: SemanticValue) void {
+    pub fn open(self: *A11yReader, role: Role, name: []const u8, _: []const u8, state: State, verbs: VerbSet, _: bool, value: []const u8, typed: SemanticValue) void {
         if (self.n >= MAX_ENTRIES) {
             self.overflowed = true;
             return;
         }
-        const stored_name = self.names.push(name);
-        // Cap-attenuate verbs: a viewer never sees a verb whose cap it doesn't hold.
+        const stored_name = self.store(name);
+        const stored_value = self.store(value);
+        // The projection already attenuated `verbs`: a viewer never sees a verb whose cap it doesn't hold.
         var vbuf = &self.verb_buf[self.n];
         var vn: usize = 0;
-        for (actions) |a| {
-            if (!caps.has(a.cap)) continue;
-            if (vn >= MAX_ENTRY_VERBS) {
-                self.overflowed = true;
-                break;
-            }
-            vbuf[vn] = a.verb;
+        var it = verbs.iterator();
+        while (it.next()) |v| {
+            vbuf[vn] = v;
             vn += 1;
         }
         // The typed value's text/label is a slice of the projected tree's memory, transient like `name`:
         // copy it into the same arena so the transcript never borrows control memory (01M28T85G RISK 15).
         const stored_typed: SemanticValue = switch (typed) {
             .none, .date => typed,
-            .index => |ix| .{ .index = .{ .index = ix.index, .count = ix.count, .label = self.names.push(ix.label) } },
-            .text => |t| .{ .text = self.names.push(t) },
+            .index => |ix| .{ .index = .{ .index = ix.index, .count = ix.count, .label = self.store(ix.label) } },
+            .text => |t| .{ .text = self.store(t) },
         };
         self.entries[self.n] = .{
             .role = role,
             .name = stored_name,
+            .value = stored_value,
             .state = state,
             .verbs = vbuf[0..vn],
             .sealed = false,
@@ -148,6 +127,18 @@ pub const A11yReader = struct {
             .layer = self.cur_layer,
         };
         self.n += 1;
+    }
+
+    /// Copy `s` into the arena; a copy that came out short raises `overflowed` (never a silent clamp).
+    fn store(self: *A11yReader, s: []const u8) []const u8 {
+        const stored = self.names.push(s);
+        if (stored.len != s.len) self.overflowed = true;
+        return stored;
+    }
+
+    /// Every byte the reader has stored (names, values, labels) — what a redaction check searches.
+    pub fn nameBytes(self: *const A11yReader) []const u8 {
+        return self.names.slice();
     }
 
     /// Sink: a tombstoned (sealed) node. The node is unobservable but existence-disclosed. The AT
@@ -180,82 +171,49 @@ pub const A11yReader = struct {
         return self.entries[0..self.n];
     }
 
+    /// A narration: the text written, and whether `buf` ran out (the text is then a clean prefix).
+    pub const Narration = struct { text: []const u8, truncated: bool };
+
     /// Format the transcript as a human-readable AT narration into `buf` (allocator-free).
-    /// Format per entry: "<role> <name> [state…] [verbs…]" (sealed: "sealed <role>").
-    /// Returns the slice of `buf` that was written.
-    pub fn narrate(self: *const A11yReader, buf: []u8) []const u8 {
-        var pos: usize = 0;
-        const put = struct {
-            fn s(b: []u8, at: *usize, txt: []const u8) void {
-                const space = if (at.* < b.len) b.len - at.* else 0;
-                const cap = @min(txt.len, space);
-                @memcpy(b[at.* .. at.* + cap], txt[0..cap]);
-                at.* += cap;
-            }
-        }.s;
+    /// Format per entry: "<role> <name> [= value] [state…] [verbs…]" (sealed: "sealed <role>").
+    pub fn narrate(self: *const A11yReader, buf: []u8) Narration {
+        var out = SliceBuf.init(buf);
         var at_layer: u8 = 0;
         for (self.entries[0..self.n]) |e| {
             if (e.layer != at_layer) { // a floating layer begins: announce it before its first node
                 at_layer = e.layer;
-                put(buf, &pos, if (e.layer == self.key_layer) "popup, keyboard\n" else "popup\n");
+                out.put(if (e.layer == self.key_layer) "popup, keyboard\n" else "popup\n");
             }
             if (e.sealed) {
-                put(buf, &pos, "sealed ");
-                put(buf, &pos, @tagName(e.role));
-                put(buf, &pos, "\n");
+                out.put("sealed ");
+                out.put(@tagName(e.role));
+                out.put("\n");
                 continue;
             }
-            put(buf, &pos, @tagName(e.role));
+            out.put(@tagName(e.role));
             if (e.name.len > 0) {
-                put(buf, &pos, " \"");
-                put(buf, &pos, e.name);
-                put(buf, &pos, "\"");
+                out.put(" \"");
+                out.put(e.name);
+                out.put("\"");
             }
-            if (e.state.focused) put(buf, &pos, " focused");
-            if (e.state.checked) put(buf, &pos, " checked");
-            if (e.state.disabled) put(buf, &pos, " disabled");
-            // Piece by piece, numbers through the infallible `decimalPadded` — never an intermediate
-            // fixed buffer whose format error is swallowed (that narrated every date as a placeholder,
-            // 01M28T85G BUG 2). The index is widened before the +1 so maxInt(u32) cannot overflow.
-            switch (e.typed) {
-                .none => {},
-                .date => |d| {
-                    var n: [core.DEC_MAX]u8 = undefined;
-                    put(buf, &pos, " value ");
-                    put(buf, &pos, core.decimalPadded(&n, d.year, 4));
-                    put(buf, &pos, "-");
-                    put(buf, &pos, core.decimalPadded(&n, d.month, 2));
-                    put(buf, &pos, "-");
-                    put(buf, &pos, core.decimalPadded(&n, d.day, 2));
-                },
-                .index => |ix| {
-                    var n: [core.DEC_MAX]u8 = undefined;
-                    put(buf, &pos, " value ");
-                    put(buf, &pos, core.decimalPadded(&n, @as(u64, ix.index) + 1, 0));
-                    put(buf, &pos, " of ");
-                    put(buf, &pos, core.decimalPadded(&n, ix.count, 0));
-                    if (ix.label.len > 0) {
-                        put(buf, &pos, " \"");
-                        put(buf, &pos, ix.label);
-                        put(buf, &pos, "\"");
-                    }
-                },
-                .text => |t| {
-                    if (t.len > 0) {
-                        put(buf, &pos, " value \"");
-                        put(buf, &pos, t);
-                        put(buf, &pos, "\"");
-                    }
-                },
+            if (e.value.len > 0 and !std.mem.eql(u8, e.value, e.name)) {
+                out.put(" = \"");
+                out.put(e.value);
+                out.put("\"");
             }
+            if (e.state.focused) out.put(" focused");
+            if (e.state.checked) out.put(" checked");
+            if (e.state.selected) out.put(" selected");
+            if (e.state.disabled) out.put(" disabled");
+            core.formatTyped(&out, e.typed, .{ .lead = " value ", .of = " of " });
             for (e.verbs) |v| {
-                put(buf, &pos, " [");
-                put(buf, &pos, @tagName(v));
-                put(buf, &pos, "]");
+                out.put(" [");
+                out.put(@tagName(v));
+                out.put("]");
             }
-            put(buf, &pos, "\n");
+            out.put("\n");
         }
-        return buf[0..@min(pos, buf.len)];
+        return .{ .text = out.slice(), .truncated = out.truncated };
     }
 };
 
@@ -268,6 +226,7 @@ const Button = controls.Button;
 const Checkbox = controls.Checkbox;
 const StackPanel = controls.StackPanel;
 const Control = core.Control;
+const Action = core.Action;
 
 test "A11yReader: reading-order transcript matches expected roles and names" {
     // Build a small tree: group > [label "title", button "Save" (public invoke), toggle "wrap text"]
@@ -364,7 +323,7 @@ test "A11yReader LOAD-BEARING: redacted subtree name NEVER enters the transcript
     // 2. Check the raw name ARENA bytes — the secret name bytes must not exist there at all.
     //    This is the structural guarantee: the arena only receives what `open()` was called with,
     //    and `open()` is only called for observable nodes. The name was never handed over.
-    const arena_bytes = capless.names.buf[0..capless.names.len];
+    const arena_bytes = capless.nameBytes();
     try testing.expect(std.mem.find(u8, arena_bytes, "API key") == null);
 
     // 3. Verify the public sibling IS present (the transcript isn't vacuously empty).
@@ -387,7 +346,7 @@ test "A11yReader LOAD-BEARING: redacted subtree name NEVER enters the transcript
         if (std.mem.eql(u8, e.name, "API key")) found_key = true;
     }
     try testing.expect(found_key); // "API key" is reachable from the tree; the redaction is active
-    const holder_arena = holder.names.buf[0..holder.names.len];
+    const holder_arena = holder.nameBytes();
     try testing.expect(std.mem.find(u8, holder_arena, "API key") != null);
 }
 
@@ -408,7 +367,7 @@ test "A11yReader: tombstoned (sealed) node appears as a sealed entry with empty 
     try testing.expect(entries[0].sealed);
     try testing.expectEqualSlices(u8, "", entries[0].name); // sealed ⇒ name hidden
     // Confirm "password" is not in the name arena either (structural, not filtered).
-    const arena = reader.names.buf[0..reader.names.len];
+    const arena = reader.nameBytes();
     try testing.expect(std.mem.find(u8, arena, "password") == null);
 }
 
@@ -465,7 +424,7 @@ test "A11yReader: narrate() produces human-readable AT output, sealed nodes show
     semanticView(&panel.control, .{ .host_focused = true, .overlay = null }, &reader);
 
     var buf: [1024]u8 = undefined;
-    const narration = reader.narrate(&buf);
+    const narration = reader.narrate(&buf).text;
 
     try testing.expect(std.mem.find(u8, narration, "label \"Status\"") != null);
     try testing.expect(std.mem.find(u8, narration, "button \"Submit\"") != null);
@@ -491,7 +450,7 @@ test "typed narration: a Calendar's date and a Stepper's step reach BOTH sinks i
     var reader = A11yReader{};
     semanticView(&panel.control, .{ .host_focused = true, .overlay = null }, &reader);
     var buf: [1024]u8 = undefined;
-    const narration = reader.narrate(&buf);
+    const narration = reader.narrate(&buf).text;
     try testing.expect(std.mem.find(u8, narration, " value 2026-09-11") != null);
     try testing.expect(std.mem.find(u8, narration, " value 4 of 5") != null); // 0-based index 3 ⇒ "4 of 5"
     try testing.expect(std.mem.find(u8, narration, "<date>") == null);
@@ -526,7 +485,7 @@ test "typed narration: a long index label, an index at maxInt(u32) and free text
     // not change what it narrates (it used to store the borrowed slice as-is).
     @memset(&label_src, 'Z');
     var buf: [1024]u8 = undefined;
-    const narration = reader.narrate(&buf);
+    const narration = reader.narrate(&buf).text;
     try testing.expect(std.mem.find(u8, narration, " value 4294967296 of 4294967295") != null);
     try testing.expect(std.mem.find(u8, narration, "the forty-eight byte step label nobody clamps!!!") != null);
     try testing.expect(std.mem.find(u8, outline.slice(), " @4294967296/4294967295 \"the forty-eight byte step label nobody clamps!!!\"") != null);
@@ -534,15 +493,13 @@ test "typed narration: a long index label, an index at maxInt(u32) and free text
     typed_fixture = .{ .text = "free text" };
     var r2 = A11yReader{};
     semanticView(&tb.control, .{ .host_focused = true, .overlay = null }, &r2);
-    try testing.expect(std.mem.find(u8, r2.narrate(&buf), " value \"free text\"") != null);
+    try testing.expect(std.mem.find(u8, r2.narrate(&buf).text, " value \"free text\"") != null);
     typed_fixture = .none;
 }
 
-test "A11yReader A4: MAX_ENTRY_VERBS covers the full Verb cardinality (no verb under-reported)" {
-    // The comptime invariant guarantees the build fails if MAX_ENTRY_VERBS < cardinality; this pins
-    // the RUNTIME consequence: a node offering every verb (each cap-held) discloses all of them in
+test "A11yReader A4: a node offering every verb discloses them all in the transcript" {
+    // A node offering every verb (each cap-held) discloses all of them in
     // the transcript — the AT reader never silently under-reports a verb the invoke path enforces.
-    comptime try testing.expect(MAX_ENTRY_VERBS >= @typeInfo(Verb).@"enum".field_names.len);
 
     const ALLCAP: Cap = 1;
     const all_acts = [_]Action{
@@ -562,4 +519,56 @@ test "A11yReader A4: MAX_ENTRY_VERBS covers the full Verb cardinality (no verb u
     const entries = reader.slice();
     try testing.expectEqual(@as(usize, 1), entries.len);
     try testing.expectEqual(@typeInfo(Verb).@"enum".field_names.len, entries[0].verbs.len); // ALL verbs disclosed
+}
+
+test "A11yReader: a name the arena cannot hold whole raises overflowed (and is stored on a scalar boundary), a whole one does not" {
+    var big: [NAME_ARENA_CAP + 7]u8 = @splat('x');
+    var tb = TextBlock.init("x");
+    tb.control.name = &big;
+    var reader = A11yReader{};
+    semanticView(&tb.control, .{ .host_focused = true, .overlay = null }, &reader);
+    try testing.expect(reader.overflowed);
+    try testing.expectEqual(@as(usize, NAME_ARENA_CAP), reader.nameBytes().len);
+
+    // Free text past the arena fills the arena's tail: its stored copy is short, and that is reported too.
+    var fit = A11yReader{};
+    semanticView(&TextBlock.init("fits").control, .{ .host_focused = true, .overlay = null }, &fit);
+    try testing.expect(!fit.overflowed);
+    var wide: [NAME_ARENA_CAP]u8 = undefined;
+    for (0..wide.len / 3) |i| @memcpy(wide[i * 3 ..][0..3], "\u{20AC}");
+    var tb2 = TextBlock.init("x");
+    tb2.control.name = wide[0 .. wide.len / 3 * 3]; // 1023 bytes: 1 byte of room left
+    var r2 = A11yReader{};
+    semanticView(&tb2.control, .{ .host_focused = true, .overlay = null }, &r2);
+    try testing.expect(!r2.overflowed);
+    typed_fixture = .{ .text = "\u{20AC}" }; // 3 bytes into 1 byte of room: nothing fits, never a split scalar
+    var vt = tb2.control.vtable.*;
+    vt.semanticValue = fixtureSemanticValue;
+    tb2.control.vtable = &vt;
+    var r3 = A11yReader{};
+    semanticView(&tb2.control, .{ .host_focused = true, .overlay = null }, &r3);
+    typed_fixture = .none;
+    try testing.expect(r3.overflowed);
+    try testing.expect(std.unicode.utf8ValidateSlice(r3.nameBytes()));
+}
+
+test "A11yReader: narrate carries a field's live value and a selected row, and reports a buffer that ran out" {
+    var ti = controls.TextInput.init();
+    ti.control.name = "Name";
+    ti.setText("alice");
+    var row = TextBlock.init("Row two");
+    row.control.sem_state.selected = true;
+    var panel = StackPanel.init(&.{ &ti.control, &row.control });
+    var reader = A11yReader{};
+    semanticView(&panel.control, .{ .host_focused = true, .overlay = null }, &reader);
+    var buf: [1024]u8 = undefined;
+    const n = reader.narrate(&buf);
+    try testing.expect(!n.truncated);
+    try testing.expect(std.mem.find(u8, n.text, "\"Name\" = \"alice\"") != null);
+    try testing.expect(std.mem.find(u8, n.text, "label \"Row two\" selected") != null);
+
+    var small: [12]u8 = undefined;
+    const cut = reader.narrate(&small);
+    try testing.expect(cut.truncated);
+    try testing.expect(cut.text.len <= small.len);
 }

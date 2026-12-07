@@ -182,6 +182,7 @@ pub fn pointerDown(root: *Control, x: u16, y: u16, caps: CapSet) ?*Control {
             _ = h.vtable.activate_at.?(h, hit.handler_x, hit.handler_y, caps);
         },
         error.Denied => {}, // a cap denial no-ops — it must NOT fall through to activate_at (enforcement)
+        error.Disabled, error.NoHandler => {}, // a disabled control, or an invoke nothing is wired to: a click does nothing
     };
     return hit.target;
 }
@@ -260,6 +261,22 @@ test "hitTest: overlapping siblings — the LAST in paint order wins" {
 var hit_invoke_count: u32 = 0;
 fn hitInvokeHandler(_: *Control, _: ?*anyopaque) void {
     hit_invoke_count += 1;
+}
+
+var disabled_hits: u32 = 0;
+fn disabledHit(_: *Control, _: ?*anyopaque) void {
+    disabled_hits += 1;
+}
+
+test "pointerDown: a click on a DISABLED control runs no handler (and does not fall through to activate_at)" {
+    var btn = Button.init("go", &.{.{ .verb = .invoke, .handler = disabledHit }});
+    btn.control.rect = .{ .x = 0, .y = 0, .w = 4, .h = 1 };
+    disabled_hits = 0;
+    _ = pointerDown(&btn.control, 1, 0, .{});
+    try testing.expectEqual(@as(u32, 1), disabled_hits); // enabled: the click invokes
+    btn.control.sem_state.disabled = true;
+    _ = pointerDown(&btn.control, 1, 0, .{});
+    try testing.expectEqual(@as(u32, 1), disabled_hits); // disabled: nothing runs
 }
 
 test "pointerDown: routes the click through invokeAction (held cap fires, unheld is denied)" {

@@ -268,13 +268,14 @@ pub const CompletionPopup = struct {
     /// every row), matching `ContextMenu`'s stubs.
     fn deriveSemFace(self: *CompletionPopup) void {
         self.sem_n = 0;
-        self.sem_names.len = 0;
+        self.sem_names = .{};
         for (self.candidates, 0..) |cand, i| {
             if (self.sem_n >= MAX_SEM_ITEMS) break;
+            // A candidate whose whole name the arena cannot hold ends the face: a cut or empty stub would
+            // announce a row the user never saw (a candidate is its name).
+            if (cand.len > SEM_NAMES_CAP - self.sem_names.len) break;
             const n = self.sem_n;
-            const start = self.sem_names.len;
-            self.sem_names.put(cand);
-            const name_slice = self.sem_names.slice()[start..self.sem_names.len];
+            const name_slice = self.sem_names.push(cand);
             self.sem_nodes[n] = Control{
                 .vtable = &stub_vtable,
                 .role = .listitem,
@@ -927,6 +928,19 @@ test "CompletionPopup a11y: a candidate list past MAX_SEM_ITEMS is bounded -- th
     // (repl.zig's Tab handling) must refuse it whole rather than accept a silently-truncated face.
     try testing.expect(!CompletionPopup.semFaceFits(&buf));
     try testing.expect(CompletionPopup.semFaceFits(&sample_candidates));
+}
+
+test "CompletionPopup a11y: a candidate whose name overflows the arena gets no stub (never a cut or empty one)" {
+    const big: [SEM_NAMES_CAP - 10]u8 = @splat('a');
+    const wide: [40]u8 = @splat('b');
+    var cp = CompletionPopup.init(&.{ &big, &wide, "tiny" });
+    const kids = cp.control.vtable.children(&cp.control);
+    // `big` fits; `wide` does not (10 bytes of room) and ends the face; `tiny` is not announced past a gap.
+    try testing.expectEqual(@as(usize, 1), kids.len);
+    try testing.expectEqual(big.len, kids[0].name.len);
+    for (kids) |k| try testing.expect(k.name.len > 0);
+    // The visual candidate list is whole.
+    try testing.expectEqual(@as(usize, 3), cp.candidates.len);
 }
 
 test "CompletionPopup: Space accepts, other text does not" {
