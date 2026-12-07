@@ -1118,3 +1118,8 @@
 {"op":"appendBody","id":"01M970B8QHKX10Y5C7GRKYHAZ7","text":"## From review batch 5 (2026-12-07; scratchpad arc/review-b5.md)\n- F12: DatePicker paints its header height from the painter's font, not the stored `_header_h` (date_picker.zig ~197); the docs say it paints from the stored height. Paint from `_header_h`; test in a pixel context where they differ.","ts":1796625505392}
 {"op":"setState","id":"01M970B8JRSNR5BRX1SA0FRA0G","state":"done","ts":1796625656935}
 {"op":"setState","id":"01M972P6FH4Z9DWC0PNRY69AHK","state":"leased","holder":"lane-08a","ts":1796626012924}
+{"op":"appendBody","id":"01M972P6HJ4S56WSGXAZF7258J","text":"Note from 08a (2026-12-07): edit.replace documents that `bytes` may alias `buf` only if it does not overlap the moved tail (it @memmoves the tail first). Either make replace overlap-safe (detect overlap and stage the bytes) or assert the precondition; any caller that pastes or reinserts from its own buffer must respect it. Pick overlap-safe; test it.","ts":1796626298710}
+{"op":"setState","id":"01M970B8KQQFTF5WB84M1845J0","state":"done","ts":1796626344770}
+{"op":"setState","id":"01M972P6FH4Z9DWC0PNRY69AHK","state":"done","ts":1796626488095}
+{"op":"setState","id":"01M970B8MNFN5BRZR50TAYS7VS","state":"leased","holder":"lane-10","ts":1796626492625}
+{"op":"setState","id":"01M970B8NM6QQ8DYT2AESJJCD7","state":"leased","holder":"lane-16a","ts":1796626492661}

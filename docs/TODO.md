@@ -13,11 +13,9 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Depend on wgz by URL, one instance per build, and wire `wgz_input` for every Windows build (wgz decision 2026-12-06, after wgz 01M9746J7).
 - [ ] `01M978DQN` Win32 backend decodes scancodes through wgz_input; prism's scancode table deleted
   Split out of 28-key-residue item 5 (2026-12-06) so the rest of 28 and everything after it need not wait for wgz.
-- [c] `01M970B8K` (seq 25) Pixel text: FontMetrics face union (no no-op glyph draw), atlas baseline/descenders, glyphs blend instead of erasing, clip fixes, pending metrics, BitmapFont box invariant, stable AtlasCache
-  Stem: 09b-atlas
-- [ ] `01M970B8M` (seq 26) Semantic projection: TextBlock/RichText names, disabled refuses invoke, verbs attenuated once (EnumSet), wire id never clipped, truncation flagged, TabControl stubs act
+- [c] `01M970B8M` (seq 26) Semantic projection: TextBlock/RichText names, disabled refuses invoke, verbs attenuated once (EnumSet), wire id never clipped, truncation flagged, TabControl stubs act
   Stem: 10-semantic
-- [ ] `01M970B8N` (seq 27) C# generated and frozen wrappers: setters rethrow parked exceptions, minor-version gate, Repl.OnCandidates unwiring, Clicked/Context registration failures, TableView row validation
+- [c] `01M970B8N` (seq 27) C# generated and frozen wrappers: setters rethrow parked exceptions, minor-version gate, Repl.OnCandidates unwiring, Clicked/Context registration failures, TableView row validation
   Stem: 16a-csharp-gen
 - [ ] `01M970B8P` (seq 28) Row keyboard: one stepRow with Home/End/PgUp/PgDn, List reads its selection through one source, shared context-request pair
   Stem: 06b-row-keys
@@ -95,8 +93,6 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Stem: 18g-bound-migrate
 - [ ] `01M970B9Y` (seq 65) Cleanup: dead code, stale comments and misleading names from all 24 review reports
   Stem: 19-cleanup
-- [c] `01M972P6F` (seq 71) text/edit.zig: one editing core (buffer + caret + selection) and one in-toolkit clipboard slot, for TextInput, TextArea and Console
-  Stem: 08a-edit-core
 - [ ] `01M972P6H` (seq 72) TextInput is single-line only, on the shared edit core: multiline mode and prism_textinput_set_multiline removed (C ABI major 5), Delete and Ctrl+A, one row renderer
   Stem: 08b-textinput-single-line
 - [ ] `01M972P6N` (seq 73) The textarea model speaks LF: win32 converts at the EDIT push and readback (either form accepted), and a textarea's text is its semantic value
