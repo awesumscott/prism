@@ -248,7 +248,7 @@ fn projectedChecked(c: *Control) bool {
     var buf: [256]u8 = undefined;
     const n = wire.serialize(&buf);
     var rd = semantic.SemWireReader.init(buf[0..n]);
-    return rd.next().?.state.checked;
+    return rd.next().?.state.tree.checked;
 }
 
 test "RadioButton: the projection derives checked from the group, with no render pass" {

@@ -452,10 +452,10 @@ test "cabi: prism_control_set_state sets sem_state bits, reflected in the semant
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_semantic(t, tb, null, 0, &buf, buf.len, &out_len));
     var rd = prism.SemWireReader.init(buf[0..out_len]);
     const e = rd.next().?;
-    try testing.expect(e.state.checked);
-    try testing.expect(e.state.selected);
-    try testing.expect(!e.state.hovered);
-    try testing.expect(!e.state.disabled);
+    try testing.expect(e.state.tree.checked);
+    try testing.expect(e.state.tree.selected);
+    try testing.expect(!e.state.tree.hovered);
+    try testing.expect(!e.state.tree.disabled);
 }
 
 var g_change_hits: u32 = 0;
@@ -4383,7 +4383,7 @@ fn pxHovered(t: ?*PrismTree, c: ?*PrismControl) !bool {
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_semantic(t, c, null, 0, &buf, buf.len, &out_len));
     var rd = prism.SemWireReader.init(buf[0..out_len]);
     const e = rd.next() orelse return error.EmptyProjection;
-    return e.state.hovered;
+    return e.state.tree.hovered;
 }
 
 test "pointer move: the TRANSITION contract — onto A, within A, onto B, off the tree" {

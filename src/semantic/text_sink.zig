@@ -42,8 +42,8 @@ pub const SemanticText = struct {
         // the `.edit`-widget `value` above.
         core.formatTyped(&self.buf, typed, .{ .lead = " @", .of = "/" });
         if (state.focused) self.buf.put(" *focused");
-        if (state.checked) self.buf.put(" *checked");
-        if (state.expanded) |e| self.buf.put(if (e) " *expanded" else " *collapsed");
+        if (state.tree.checked) self.buf.put(" *checked");
+        if (state.tree.expanded) |e| self.buf.put(if (e) " *expanded" else " *collapsed");
         var it = verbs.iterator();
         while (it.next()) |v| {
             self.buf.put(" {");

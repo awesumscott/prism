@@ -247,10 +247,10 @@ pub const SemanticMirror = struct {
         // reads it, so a hover must not change a byte of the stream.
         var st: u8 = 0;
         if (state.focused) st |= state_focused;
-        if (state.disabled) st |= state_disabled;
-        if (state.checked) st |= state_checked;
-        if (state.selected) st |= state_selected;
-        if (state.expanded) |e| st |= state_expandable | (if (e) state_expanded else 0);
+        if (state.tree.disabled) st |= state_disabled;
+        if (state.tree.checked) st |= state_checked;
+        if (state.tree.selected) st |= state_selected;
+        if (state.tree.expanded) |e| st |= state_expandable | (if (e) state_expanded else 0);
         self.p8(st);
         var fl: u8 = 0;
         for (self.ring) |m| if (m == n) {
@@ -486,10 +486,12 @@ pub const Reader = struct {
                     .kind = if (kind_b == no_kind) null else kindFromCode(kind_b),
                     .state = .{
                         .focused = st & state_focused != 0,
-                        .disabled = st & state_disabled != 0,
-                        .checked = st & state_checked != 0,
-                        .selected = st & state_selected != 0,
-                        .expanded = if (st & state_expandable != 0) st & state_expanded != 0 else null,
+                        .tree = .{
+                            .disabled = st & state_disabled != 0,
+                            .checked = st & state_checked != 0,
+                            .selected = st & state_selected != 0,
+                            .expanded = if (st & state_expandable != 0) st & state_expanded != 0 else null,
+                        },
                     },
                     .ring = fl & flag_ring != 0,
                     .accepts_text = fl & flag_text != 0,

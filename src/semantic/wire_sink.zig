@@ -80,19 +80,24 @@ pub fn verbFromId(id: u8) ?Verb {
     return std.enums.fromInt(Verb, id);
 }
 
+comptime {
+    // `stateByte`/`stateFromByte` name each `TreeState` flag: a flag added there has no wire bit until they say so.
+    if (@typeInfo(core.TreeState).@"struct".field_names.len != 5) @compileError("TreeState gained or lost a flag: extend stateByte/stateFromByte (and bump the wire/mirror versions)");
+}
+
 /// Pack the `State` flags into a single wire byte (bits 0-4 the five bool flags, bit 5 `expanded` is known, bit 6 its value; the wire carries a
 /// full byte so the layout stays fixed even if a bit is added). `stateFromByte` is the inverse, and refuses
 /// a byte with a bit this layout does not define (no honest producer writes one).
 pub fn stateByte(s: State) u8 {
-    var b = @as(u8, @intFromBool(s.focused)) | @as(u8, @intFromBool(s.disabled)) << 1 | @as(u8, @intFromBool(s.checked)) << 2 |
-        @as(u8, @intFromBool(s.selected)) << 3 | @as(u8, @intFromBool(s.hovered)) << 4;
-    if (s.expanded) |e| b |= 0x20 | @as(u8, @intFromBool(e)) << 6; // bit 5: a disclosure; bit 6: its value
+    var b = @as(u8, @intFromBool(s.focused)) | @as(u8, @intFromBool(s.tree.disabled)) << 1 | @as(u8, @intFromBool(s.tree.checked)) << 2 |
+        @as(u8, @intFromBool(s.tree.selected)) << 3 | @as(u8, @intFromBool(s.tree.hovered)) << 4;
+    if (s.tree.expanded) |e| b |= 0x20 | @as(u8, @intFromBool(e)) << 6; // bit 5: a disclosure; bit 6: its value
     return b;
 }
 pub fn stateFromByte(b: u8) ?State {
     if (b >> 7 != 0) return null;
     if (b & 0x40 != 0 and b & 0x20 == 0) return null; // a value with no disclosure flag
-    return .{ .focused = b & 1 != 0, .disabled = b & 2 != 0, .checked = b & 4 != 0, .selected = b & 8 != 0, .hovered = b & 16 != 0, .expanded = if (b & 0x20 != 0) b & 0x40 != 0 else null };
+    return .{ .focused = b & 1 != 0, .tree = .{ .disabled = b & 2 != 0, .checked = b & 4 != 0, .selected = b & 8 != 0, .hovered = b & 16 != 0, .expanded = if (b & 0x20 != 0) b & 0x40 != 0 else null } };
 }
 
 /// The structured-wire sink. Buffers typed events (the `open`/`tomb`/`close` calls the projection
@@ -932,7 +937,7 @@ test "SemanticWire id gate: long names and values never starve a later node's id
 
 test "Reader: a state byte with a bit the layout lacks (0xE0) is a malformed record, not a truncated state" {
     var w = SemanticWire{};
-    w.open(.button, "b", "", .{ .selected = true }, .empty, false, "", .none);
+    w.open(.button, "b", "", .{ .tree = .{ .selected = true } }, .empty, false, "", .none);
     w.close(.button);
     var buf: [64]u8 = undefined;
     const n = w.serialize(&buf);
@@ -945,11 +950,11 @@ test "Reader: a state byte with a bit the layout lacks (0xE0) is a malformed rec
     try testing.expect(stateFromByte(0xE0) == null);
     try testing.expect(stateFromByte(0x40) == null); // an expanded value with no disclosure flag
     for ([_]?bool{ null, false, true }) |x| {
-        const st = State{ .selected = true, .expanded = x };
-        try testing.expectEqual(x, stateFromByte(stateByte(st)).?.expanded);
+        const st = State{ .tree = .{ .selected = true, .expanded = x } };
+        try testing.expectEqual(x, stateFromByte(stateByte(st)).?.tree.expanded);
     }
     try testing.expectEqual(@as(u8, 0), stateByte(.{})); // not a disclosure: byte unchanged from version 2
-    try testing.expect(stateFromByte(stateByte(.{ .focused = true, .hovered = true })) != null);
+    try testing.expect(stateFromByte(stateByte(.{ .focused = true, .tree = .{ .hovered = true } })) != null);
 }
 
 test "SemanticWire id gate: an oversize id is dropped whole (never truncated) and flagged" {
@@ -1371,7 +1376,7 @@ test "SemanticWire: a layer record round-trips serialize → Reader and is sized
     w.open(.list, "menu", "", .{}, .empty, false, "", .none);
     w.close(.list);
     w.layer(true);
-    w.open(.menuitem, "Cut", "", .{ .selected = true, .focused = true }, .empty, false, "", .none);
+    w.open(.menuitem, "Cut", "", .{ .tree = .{ .selected = true }, .focused = true }, .empty, false, "", .none);
     w.close(.menuitem);
     var buf: [128]u8 = undefined;
     const n = w.serialize(&buf);
@@ -1385,7 +1390,7 @@ test "SemanticWire: a layer record round-trips serialize → Reader and is sized
     try testing.expect(l.keys);
     const cut = rd.next().?;
     try testing.expectEqualStrings("Cut", cut.name);
-    try testing.expect(cut.state.selected and cut.state.focused);
+    try testing.expect(cut.state.tree.selected and cut.state.focused);
     _ = rd.next();
     try testing.expect(rd.next() == null);
     try testing.expectEqual(n, rd.pos);
@@ -1438,5 +1443,5 @@ test "SemanticWire: a disclosure's expanded state survives serialize and Reader"
     const n = sink.serialize(&buf);
     var rd = Reader.init(buf[0..n]);
     const e = rd.next().?;
-    try testing.expectEqual(@as(?bool, true), e.state.expanded);
+    try testing.expectEqual(@as(?bool, true), e.state.tree.expanded);
 }

@@ -206,10 +206,10 @@ pub const A11yReader = struct {
                 out.put("\"");
             }
             if (e.state.focused) out.put(" focused");
-            if (e.state.checked) out.put(" checked");
-            if (e.state.expanded) |x| out.put(if (x) " expanded" else " collapsed");
-            if (e.state.selected) out.put(" selected");
-            if (e.state.disabled) out.put(" disabled");
+            if (e.state.tree.checked) out.put(" checked");
+            if (e.state.tree.expanded) |x| out.put(if (x) " expanded" else " collapsed");
+            if (e.state.tree.selected) out.put(" selected");
+            if (e.state.tree.disabled) out.put(" disabled");
             core.formatTyped(&out, e.typed, .{ .lead = " value ", .of = " of " });
             for (e.verbs) |v| {
                 out.put(" [");
@@ -399,7 +399,7 @@ test "A11yReader: state fields (focused, checked, disabled) are preserved in the
             found_btn = true;
         }
         if (e.role == .toggle and std.mem.eql(u8, e.name, "bold")) {
-            try testing.expect(e.state.checked);
+            try testing.expect(e.state.tree.checked);
             found_cb = true;
         }
     }
@@ -603,7 +603,7 @@ test "A11yReader: a disclosure's expanded state is kept in the entry and narrate
     tb.control.sem_state.expanded = false;
     var reader = A11yReader{};
     semanticView(&tb.control, .{ .host_focused = true, .overlay = null }, &reader);
-    try testing.expectEqual(@as(?bool, false), reader.slice()[0].state.expanded);
+    try testing.expectEqual(@as(?bool, false), reader.slice()[0].state.tree.expanded);
     var buf: [256]u8 = undefined;
     try testing.expect(std.mem.find(u8, reader.narrate(&buf).text, " collapsed") != null);
     tb.control.sem_state.expanded = true;

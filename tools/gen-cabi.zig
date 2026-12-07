@@ -2583,7 +2583,7 @@ fn emitKindTest(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void 
 /// proves subscribe+invalidate but not that the NEW value rendered, so each gets two failable checks:
 /// the surface's accent cells moved (`accentMask` — the render proof; the model reads below would pass
 /// on a stale render, 01M28T85G RISK 13), then the model read back through `prism_tree_semantic`:
-/// - `.selected_row` — exactly one direct semantic child carries `state.selected`, and it is the
+/// - `.selected_row` — exactly one direct semantic child carries `state.tree.selected`, and it is the
 ///   changed index (`selectedRow` in the emitted preamble). Catches a stale selection left marked
 ///   (01M28KC9J: `list.zig` gained a render-time `sem_state.selected` sync to make this real).
 /// - `.typed_value` — the control's own typed `core.SemanticValue` (01M28M28Q, Scott 2026-09-11: the
@@ -2792,7 +2792,7 @@ pub fn writeGeneratedTestZig(alloc: std.mem.Allocator) ![]u8 {
         \\const prism = @import("prism");
         \\const ts = @import("test_support.zig");
         \\
-        \\/// The index, among `ctrl`'s DIRECT semantic children, of the one child whose `state.selected` is
+        \\/// The index, among `ctrl`'s DIRECT semantic children, of the one child whose `state.tree.selected` is
         \\/// set (null when none is) -- the rendered-value check for a control whose selection only
         \\/// recolors (spec.zig's `Observe.selected_row`). More than one marked child is a stale selection
         \\/// left behind, and fails.
@@ -2809,7 +2809,7 @@ pub fn writeGeneratedTestZig(alloc: std.mem.Allocator) ![]u8 {
         \\            .open => {
         \\                depth += 1;
         \\                if (depth == 2) {
-        \\                    if (e.state.selected) {
+        \\                    if (e.state.tree.selected) {
         \\                        try testing.expectEqual(@as(?usize, null), found);
         \\                        found = row;
         \\                    }

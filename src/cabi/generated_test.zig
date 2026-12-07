@@ -12,7 +12,7 @@ const generated = @import("generated.zig");
 const prism = @import("prism");
 const ts = @import("test_support.zig");
 
-/// The index, among `ctrl`'s DIRECT semantic children, of the one child whose `state.selected` is
+/// The index, among `ctrl`'s DIRECT semantic children, of the one child whose `state.tree.selected` is
 /// set (null when none is) -- the rendered-value check for a control whose selection only
 /// recolors (spec.zig's `Observe.selected_row`). More than one marked child is a stale selection
 /// left behind, and fails.
@@ -29,7 +29,7 @@ fn selectedRow(t: ?*cabi.PrismTree, ctrl: ?*cabi.PrismControl) !?usize {
             .open => {
                 depth += 1;
                 if (depth == 2) {
-                    if (e.state.selected) {
+                    if (e.state.tree.selected) {
                         try testing.expectEqual(@as(?usize, null), found);
                         found = row;
                     }

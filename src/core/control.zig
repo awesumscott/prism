@@ -68,35 +68,19 @@ pub const TreeState = struct {
 /// (`Control.focused and host_focused`); it is computed by the projection adapter / the visual ink site
 /// and is never itself stored on a `Control` — see `TreeState` above. Kept as its own type (rather than
 /// re-adding `focused` to `TreeState`) so the wire byte layout and every existing sink
-/// (`SemanticText`/`A11yReader`/`SemanticWire`) stay signature- and layout-UNCHANGED by this split —
-/// only the STORED tree-local input left the type `Control` keeps.
+/// (`SemanticText`/`A11yReader`/`SemanticWire`) stay layout-UNCHANGED by this split — only the STORED tree-local
+/// input left the type `Control` keeps. It EMBEDS the stored `TreeState` (`tree`) whole, so a flag added there
+/// reaches every sink without a second list to keep in step; `wire_sink.zig` guards the one place that encodes
+/// them by name.
 pub const State = struct {
     focused: bool = false,
-    disabled: bool = false,
-    checked: bool = false,
-    selected: bool = false,
-    hovered: bool = false, // pointer is over the control (set by whoever owns the pointer: compositor /
-    // native backend / a mouse-event router); the cell render inks the theme's `hover` token for it.
-    /// `null` = not a disclosure; see `TreeState.expanded`. Carried by the mirror stream, NOT by `SemanticWire`'s
-    /// state byte (that byte stays the five bool flags; a wire reader sees `null`).
-    expanded: ?bool = null,
+    /// The control's stored tree-local flags, as projected.
+    tree: TreeState = .{},
 
-    /// The projected state of a node: its stored `TreeState` copied WHOLE, field by field, plus the
-    /// computed `focused`. A flag added to `TreeState` that `State` lacks stops the build here (and at the
-    /// layout assert below), so the projection cannot silently drop it.
     pub fn of(tree: TreeState, focused: bool) State {
-        var s: State = .{ .focused = focused };
-        inline for (@typeInfo(TreeState).@"struct".field_names) |f| @field(s, f) = @field(tree, f);
-        return s;
+        return .{ .focused = focused, .tree = tree };
     }
 };
-comptime {
-    // The wire byte (`wire_sink.stateByte`) is `focused` then `TreeState`'s bool flags in declaration order.
-    const ts = @typeInfo(TreeState).@"struct".field_names;
-    const st = @typeInfo(State).@"struct".field_names;
-    if (st.len != ts.len + 1 or !std.mem.eql(u8, st[0], "focused")) @compileError("State must be `focused` plus every TreeState flag");
-    for (ts, st[1..]) |a, b| if (!std.mem.eql(u8, a, b)) @compileError("State's flags must follow TreeState's order: the wire byte depends on it");
-}
 // Append-only — ordinals are wire-stable (the WIN_SEM_INVOKE `SemVerb` mirror in wire/display.zig matches
 // declaration order, and `MAX_VERBS` derives from this cardinality). `text` is the keystroke-AFFORDANCE verb
 // (Enix's semantic-embed.md B′): a node that accepts free-form text entry carries a `.text` Action whose `cap` gates

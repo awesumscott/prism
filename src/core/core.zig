@@ -50,6 +50,7 @@ pub const PreeditCursor = control.PreeditCursor;
 pub const Chord = @import("../input/key.zig").Chord;
 pub const isTextScalar = @import("../input/key.zig").isTextScalar;
 pub const State = control.State;
+pub const TreeState = control.TreeState;
 pub const Verb = control.Verb;
 pub const VerbSet = control.VerbSet;
 pub const Cap = control.Cap;
