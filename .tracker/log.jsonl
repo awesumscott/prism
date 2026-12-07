@@ -1286,3 +1286,4 @@
 {"op":"setPriority","id":"01M98XMBREK7TTTPTME4CDZ9KR","priority":90,"ts":1796669583119}
 {"op":"in","task":"01M98XMBREK7TTTPTME4CDZ9KR","arc":"01M970B7X5D798QGGH1WD45G5K","seq":0,"ts":1796669583119}
 {"op":"setState","id":"01M98XMBREK7TTTPTME4CDZ9KR","state":"leased","holder":"lane-fixA+fixB","ts":1796669583147}
+{"op":"setState","id":"01M98VCD281VD39JZNTEBFDYVN","state":"done","ts":1796669588860}
