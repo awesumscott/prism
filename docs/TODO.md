@@ -9,6 +9,8 @@
 ## prism whole-tree refactor (2026-12-06 review): typed Keystroke, input hardening, layout/lifetime fixes, derive/dedup/cleanup  (01M970B7X)
 Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools/, scripts/, build.zig, examples/, probes/ and the…
 
+- [ ] `01M97822S` Depend on wgz by URL (lazy, one instance per build); wgz_input via input_only for Windows builds; live sibling via --fork
+  Depend on wgz by URL, one instance per build, and wire `wgz_input` for every Windows build (wgz decision 2026-12-06, after wgz 01M9746J7).
 - [ ] `01M970B7Y` (seq 1) keystrokes 1/11: Keystroke type, wire form, legacy adapter, and typed routing in FocusRing / overlay / PixelSession
   Stem: 00a-keystroke-core
 - [ ] `01M970B7Z` (seq 2) ttf.zig parses untrusted bytes safely: bounded table slices, contour checks, composite work budget, size caps
