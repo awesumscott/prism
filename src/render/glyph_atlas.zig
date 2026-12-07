@@ -344,8 +344,8 @@ pub const OwnedAtlas = struct {
 pub const BuildError = ttf.Error || std.mem.Allocator.Error || error{SizeUnsupported};
 
 /// The default maximum width of one atlas row used by `fromTtf`. Glyphs that would push a row past
-/// this wrap to a new row. 4096 px fits ASCII + Latin-Extended at any reasonable size without
-/// splitting (≈ 320 glyphs × ≤12 px wide = ~3840 px).
+/// this wrap to a new row. One row holds all of `default_codepoints` while the glyphs average up to
+/// `default_max_sheet_w / default_codepoints.len` px wide (about 12); a larger size wraps onto more rows.
 pub const default_max_sheet_w: u32 = 4096;
 
 /// `fromTtf` knobs.

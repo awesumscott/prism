@@ -728,7 +728,7 @@ fn decodeSimpleGlyph(a: std.mem.Allocator, g: []const u8, num_contours: u16, wal
         var pts: std.ArrayList(PointF) = .empty;
         // Map a contour-local index to FONT-UNIT, y-UP space (raw coords as f32). The scale + y-flip +
         // composite transform are applied later by the caller.
-        const toPx = struct {
+        const toUnits = struct {
             fn f(xi: i32, yi: i32) PointF {
                 return .{ .x = @floatFromInt(xi), .y = @floatFromInt(yi) };
             }
@@ -744,13 +744,13 @@ fn decodeSimpleGlyph(a: std.mem.Allocator, g: []const u8, num_contours: u16, wal
         // Find a starting on-curve point (or synthesize one from the first off-curve midpoint rule).
         var cur: PointF = undefined;
         if (onCurve(flags[start])) {
-            cur = toPx(xs[start], ys[start]);
+            cur = toUnits(xs[start], ys[start]);
         } else if (onCurve(flags[start + cnt - 1])) {
-            cur = toPx(xs[start + cnt - 1], ys[start + cnt - 1]);
+            cur = toUnits(xs[start + cnt - 1], ys[start + cnt - 1]);
         } else {
             // both ends off-curve → start at their midpoint
-            const p0 = toPx(xs[start], ys[start]);
-            const pn = toPx(xs[start + cnt - 1], ys[start + cnt - 1]);
+            const p0 = toUnits(xs[start], ys[start]);
+            const pn = toUnits(xs[start + cnt - 1], ys[start + cnt - 1]);
             cur = .{ .x = (p0.x + pn.x) / 2, .y = (p0.y + pn.y) / 2 };
         }
         try pts.append(a, cur);
@@ -760,8 +760,8 @@ fn decodeSimpleGlyph(a: std.mem.Allocator, g: []const u8, num_contours: u16, wal
             const idx1 = start + (k + 1) % cnt;
             const on0 = onCurve(flags[idx0]);
             const on1 = onCurve(flags[idx1]);
-            const pt0 = toPx(xs[idx0], ys[idx0]);
-            const pt1 = toPx(xs[idx1], ys[idx1]);
+            const pt0 = toUnits(xs[idx0], ys[idx0]);
+            const pt1 = toUnits(xs[idx1], ys[idx1]);
             if (on1) {
                 // line/curve ends on an on-curve point
                 if (on0) {

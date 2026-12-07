@@ -1,7 +1,6 @@
 //! Focus + routed input — an explicit tab-order ring (the app declares the order, matching prism's
 //! explicit-deps grain). The ring owns the `focused` semantic state (so the visual + the projection
-//! agree) and routes a keypress to the focused control's `on_keystroke` handler. Grows here: mouse
-//! hit-testing, keyboard maps, gestures.
+//! agree) and routes a keypress to the focused control's `on_keystroke` handler.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
@@ -99,7 +98,7 @@ pub const FocusRing = struct {
         if (self.focused()) |f| setFocus(f, false);
     }
     /// Re-assert the focus cue on the current item — the step AFTER an external control re-init
-    /// cleared `sem_state.focused` (a rebuild re-initializes controls with default state; the ring's
+    /// cleared `focused` (a rebuild re-initializes controls with default state; the ring's
     /// index survives, the flag does not).
     pub fn relight(self: *const FocusRing) void {
         if (self.focused()) |f| setFocus(f, true);
@@ -266,7 +265,7 @@ test "FocusRing: unlight clears the cue; relight re-asserts it after an external
     try testing.expect(a.control.focused);
     ring.unlight(); // before a rebuild replaces the controls
     try testing.expect(!a.control.focused);
-    a.control.sem_state = .{}; // an external rebuild re-inits the control (default state)
+    a.control.focused = false; // an external rebuild re-inits the control (default state)
     ring.relight(); // after the rebuild: the ring's index survives, the flag is re-asserted
     try testing.expect(a.control.focused);
     try testing.expect(!b.control.focused);

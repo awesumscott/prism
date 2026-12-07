@@ -318,7 +318,7 @@ fn testOnPointer(_: *Control, x: u16, y: u16, _: CapSet) bool {
 test "pointerDown: a hit with NO .invoke falls back to the nearest activate_at ancestor (the click=key wire)" {
     // A group that sets activate_at, with a plain (no-action, no-activate_at) label child. A click on the
     // child hit-tests onto the LABEL (deepest), but the fallback routes to the activate_at-bearing GROUP —
-    // captured during the SAME descent (Control has no parent pointer to walk up).
+    // captured during the SAME descent as the hit (see `Hit`'s doc for why not a walk up `parent`).
     var lbl = TextBlock.init("row");
     var root = StackPanel.init(&.{&lbl.control});
     root.control.vtable = blk: {

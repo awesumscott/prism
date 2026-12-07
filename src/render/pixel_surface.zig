@@ -20,8 +20,9 @@
 //!
 //! **`LayoutContext` factory.** `layoutContext(metrics)` returns a `core.LayoutContext` whose
 //! `textWidth` and `line_height` are pixel-based. Pass this into `control.measure()` to get
-//! pixel-unit desired sizes; `Rect` coordinates from `arrange()` are then pixel coordinates, and
-//! controls render into the `CellAdapter`-backed cell surface.
+//! pixel-unit desired sizes; `Rect` coordinates from `arrange()` are then pixel coordinates, the unit a control's
+//! `paint` body draws in (`paintControl*`). A control's CELL `render` writes cell coordinates instead, so it needs the
+//! cell context: see `CellAdapter`'s coordinate contract.
 //!
 //! **Render adapter.** The existing control `render` vtable takes a `*Surface` (the cell
 //! surface). To drive controls into a `PixelSurface`, use `CellAdapter`: it wraps a cell
@@ -30,8 +31,8 @@
 //! an atlas surface keeps a bitmap face for its grid). This keeps all control render bodies
 //! untouched (surface.zig's promise: "the same controls render into a pixel Surface instead").
 //!
-//! A richer per-control native-draw path (proportional text, stroked frames) is the deep
-//! follow-on — rendering-projections.md §2 "Self-rendered pixel".
+//! A control with an optional `paint` body draws natively instead (stroked frames, proportional text) through
+//! `PixelPainter` — `paintControl` / `paintControlPolicy`, rendering-projections.md §2 "Self-rendered pixel".
 //!
 //! See `rendering-projections.md` + Enix's `theming.md` for the design context.
 
@@ -455,9 +456,8 @@ pub fn atlasLayoutContext(atlas: *const GlyphAtlas, ctx: *const AtlasContext) co
 
 // ── PixelRect ───────────────────────────────────────────────────────────────────────────────────
 
-/// A pixel-coordinate rectangle (half-open: `[x, x+w) × [y, y+h)`). Uses `u32` coordinates
-/// to cover full framebuffer extents without u16 overflow (a 1920×1080 surface requires u32
-/// for per-axis extent; u16 saturates at 65535 px which a 4K display exceeds per axis).
+/// A pixel-coordinate rectangle (half-open: `[x, x+w) × [y, y+h)`). Uses `u32` coordinates so `x + w`, scrolled
+/// offsets and the 8× glyph scale never wrap (a 4K surface is 3840 px wide, which fits `u16`; its sums need not).
 pub const PixelRect = struct {
     x: u32 = 0,
     y: u32 = 0,
@@ -581,24 +581,6 @@ pub const PixelSurface = struct {
         const ty = y -% self.origin_y;
         if (x >= self.width or ty >= self.height) return 0;
         return self.pixels[ty * self.pitch + x];
-    }
-
-    /// Count the pixels where `self` and `other` differ, split by whether the row lies in `[y0, y1)` — the
-    /// focus-cue proofs' "differs on the cursor row and ONLY there" measure. Compares the overlapping extent.
-    pub fn bandDiff(self: *const PixelSurface, other: *const PixelSurface, y0: u32, y1: u32) struct { inside: usize, outside: usize } {
-        var inside: usize = 0;
-        var outside: usize = 0;
-        const w = @min(self.width, other.width);
-        const h = @min(self.height, other.height);
-        var y: u32 = 0;
-        while (y < h) : (y += 1) {
-            var x: u32 = 0;
-            while (x < w) : (x += 1) {
-                if (self.get(x, y) == other.get(x, y)) continue;
-                if (y >= y0 and y < y1) inside += 1 else outside += 1;
-            }
-        }
-        return .{ .inside = inside, .outside = outside };
     }
 
     /// Fill the rectangle `r` (pixel coords, half-open) with `color`. Clips to surface bounds.
@@ -1583,7 +1565,7 @@ pub const BackendPolicy = struct {
 /// native-widget arc"): if `root` implements the optional `paint` vtable it is drawn as a native widget
 /// (via `PixelPainter`, clipped to its arranged pixel `rect`); otherwise it falls back to the existing
 /// `CellAdapter` cell→pixel rasterization (`adapter` must already hold `root`'s rendered cells — the
-/// caller renders the cell tree into `adapter.surface` first; see the fallback overload below).
+/// caller renders the cell tree into `adapter.surface` first).
 ///
 /// This is the PURE SEAM (arc S1): it dispatches ONLY on `root.hasPaint()`, with no backend policy — a
 /// control that carries a `paint` body is always painted. For the S7 LAYERED selection (theme-default +
@@ -1790,8 +1772,8 @@ pub fn paintSurfaceClipped(
 ///
 /// This is the zero-change-to-controls approach: no new render vtable, no second render body
 /// per control. Cost: a cell→pixel transcription per glyph at `flush()` — fine for a fixed
-/// bitmap font. Proportional text with advance widths requires per-control render bodies
-/// (rendering-projections.md §2 "Self-rendered pixel", the deep follow-on).
+/// bitmap font. Proportional text with advance widths requires a control's own `paint` body
+/// (rendering-projections.md §2 "Self-rendered pixel").
 pub const CellAdapter = struct {
     ps: *PixelSurface,
     surface: core.Surface,
@@ -4686,6 +4668,24 @@ pub const testing = struct {
     /// The `0x00RRGGBB` word the default palette gives `c` as a foreground (`is_bg` false) or background.
     pub fn rgbaOf(c: core.Color, is_bg: bool) Rgba {
         return default_palette[paletteIndex(c, is_bg)];
+    }
+
+    /// Count the pixels where `a` and `b` differ, split by whether the row lies in `[y0, y1)` — the
+    /// focus-cue proofs' "differs on the cursor row and ONLY there" measure. Compares the overlapping extent.
+    pub fn bandDiff(a: *const PixelSurface, b: *const PixelSurface, y0: u32, y1: u32) struct { inside: usize, outside: usize } {
+        var inside: usize = 0;
+        var outside: usize = 0;
+        const w = @min(a.width, b.width);
+        const h = @min(a.height, b.height);
+        var y: u32 = 0;
+        while (y < h) : (y += 1) {
+            var x: u32 = 0;
+            while (x < w) : (x += 1) {
+                if (a.get(x, y) == b.get(x, y)) continue;
+                if (y >= y0 and y < y1) inside += 1 else outside += 1;
+            }
+        }
+        return .{ .inside = inside, .outside = outside };
     }
 
     const default_metrics = core.PixelMetrics{};

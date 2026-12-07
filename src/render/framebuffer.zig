@@ -165,8 +165,9 @@ pub fn blitBitmapGlyph(
         const py = dy + gy;
         // DESTINATION pixel → SOURCE glyph bit. At scale 1 these divisions are identities, so the
         // unscaled path is bit-for-bit what it was. The source box is always ≤8 bits by ≤16 rows
-        // however large the destination cell is, which is what keeps `7 - sx` in range — widening
-        // `cell_w` alone (without this mapping) would shift by a negative amount past 8 px.
+        // however large the destination cell is, which keeps `7 - sx` in range for a cell that is `k` times its
+        // source (widening `cell_w` alone, without this mapping, would shift by a negative amount past 8 px); the
+        // `sx <= 7` guard below paints background for a destination cell wider than 8 source columns.
         const sy = gy / k;
         // A source row past the 16-row table paints background, so a block is always painted whole.
         const row: u8 = if (sy < rows.len) rows[@intCast(sy)] else 0;
@@ -317,7 +318,7 @@ fn glyph8x8(cp: u21) [16]u8 {
     if (cp >= 0x20 and cp <= 0x7E) return pad(ascii8x8[cp - 0x20]);
     // NUL / control bytes paint blank; any other (non-ASCII, non-box) glyph gets a tofu box so a
     // not-yet-fonted codepoint is visibly distinct rather than silently invisible.
-    if (cp == 0 or cp < 0x20 or cp == 0x7f) return pad(.{ 0, 0, 0, 0, 0, 0, 0, 0 });
+    if (cp < 0x20 or cp == 0x7f) return pad(.{ 0, 0, 0, 0, 0, 0, 0, 0 });
     return pad(.{ 0xFF, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0xFF }); // tofu for not-yet-fonted glyphs
 }
 
@@ -458,7 +459,7 @@ fn glyph8x16(cp: u21) [16]u8 {
     if (cp >= 0x20 and cp <= 0x7E) return ascii8x16[cp - 0x20];
     // NUL / control bytes paint blank; anything else gets a (taller) tofu box so a not-yet-fonted
     // codepoint is visibly distinct rather than silently invisible.
-    if (cp == 0 or cp < 0x20 or cp == 0x7f) return @splat(0);
+    if (cp < 0x20 or cp == 0x7f) return @splat(0);
     return .{ 0, 0xFF, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0xFF, 0, 0 }; // tofu
 }
 

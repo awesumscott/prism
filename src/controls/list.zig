@@ -938,7 +938,7 @@ test "List native paint: focus cue — focused vs unfocused differ on the select
     const pad: u32 = 2 + 4;
     const lh: u32 = 8;
     const y0 = pad + lh; // row 1
-    const d = on.bandDiff(&off, y0, y0 + lh);
+    const d = pxt.bandDiff(&on, &off, y0, y0 + lh);
     try testing.expect(d.inside > 0);
     try testing.expectEqual(@as(usize, 0), d.outside);
     try testing.expectEqual(pxt.rgbaOf(.yellow, true), on.get(100, y0 + 1)); // focused: accent fill past the text
@@ -1330,7 +1330,7 @@ test "List focus cue reads the conjunction: focused in a backgrounded window (ho
     defer bg.deinit(testing.allocator);
     var off = try focusPaint(&b2, false, true);
     defer off.deinit(testing.allocator);
-    const d = bg.bandDiff(&off, 0, 64);
+    const d = pxt.bandDiff(&bg, &off, 0, 64);
     try testing.expectEqual(@as(usize, 0), d.inside + d.outside);
     // Cell look.
     var buf: [4096]u8 = undefined;

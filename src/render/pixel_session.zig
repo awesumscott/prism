@@ -212,7 +212,7 @@ pub const PixelSession = struct {
     /// string is dropped whole. Control characters are not text and are skipped, as is everything when the
     /// focused control takes none. Returns the scalars delivered.
     pub fn text(self: *PixelSession, utf8: []const u8) u32 {
-        if (!std.unicode.utf8ValidateSlice(utf8)) return 0;
+        const view = std.unicode.Utf8View.init(utf8) catch return 0; // validates: the one check
         self.dropPreedit(.commit); // a commit ends the composition
         if (self.committed_len > 0) {
             const was = self.preedit_text[0..self.committed_len];
@@ -221,7 +221,7 @@ pub const PixelSession = struct {
         }
         if (!self.textFocused()) return 0;
         var n: u32 = 0;
-        var it = (std.unicode.Utf8View.init(utf8) catch return 0).iterator();
+        var it = view.iterator();
         while (it.nextCodepoint()) |cp| {
             const ks = key_mod.Keystroke.fromScalar(cp) orelse continue;
             _ = self.key(ks);
@@ -1808,7 +1808,7 @@ test "atlas face: every control that measures text at paint time paints without 
 
 // ── the pointer stream: capture, pairing, the wheel (pointer-model.md items 2-6) ──────────────────
 
-const Recorder = pointer_mod.Recorder;
+const Recorder = @import("../input/pointer_testing.zig").Recorder;
 
 /// A recording control and a Button in one panel, in the native look at 200 x 120.
 const PtrRig = struct {

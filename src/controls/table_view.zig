@@ -1787,7 +1787,7 @@ test "TableView native paint: focus cue — focused vs unfocused differ on the c
     const pad: u32 = 2 + 4;
     const row_h: u32 = 8 + 2 * pad;
     const y0 = pad + 2 * row_h; // header row, data row 0, then the cursor row (data row 1)
-    const d = on.bandDiff(&off, y0, y0 + row_h);
+    const d = pxt.bandDiff(&on, &off, y0, y0 + row_h);
     try testing.expect(d.inside > 0); // the cue differs on the cursor row…
     try testing.expectEqual(@as(usize, 0), d.outside); // …and nowhere else
     // Focused: accent FILL on the cursor row. Unfocused: no fill, but the selection still reads as accent INK.
@@ -2635,7 +2635,7 @@ test "TableView focus cue reads the conjunction: focused in a backgrounded windo
     defer bg.deinit(testing.allocator);
     var off = try focusPaint(arena.allocator(), false, true);
     defer off.deinit(testing.allocator);
-    const d = bg.bandDiff(&off, 0, 120);
+    const d = pxt.bandDiff(&bg, &off, 0, 120);
     try testing.expectEqual(@as(usize, 0), d.inside + d.outside);
     // Cell look.
     const cols = [_]Column{ .{ .title = "Name", .width = 6 }, .{ .title = "Size", .width = 5 } };
