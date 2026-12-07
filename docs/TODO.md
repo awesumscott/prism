@@ -13,17 +13,11 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Depend on wgz by URL, one instance per build, and wire `wgz_input` for every Windows build (wgz decision 2026-12-06, after wgz 01M9746J7).
 - [ ] `01M978DQN` Win32 backend decodes scancodes through wgz_input; prism's scancode table deleted
   Split out of 28-key-residue item 5 (2026-12-06) so the rest of 28 and everything after it need not wait for wgz.
-- [c] `01M970B7Y` (seq 1) keystrokes 1/11: Keystroke type, wire form, legacy adapter, and typed routing in FocusRing / overlay / PixelSession
-  Stem: 00a-keystroke-core
-- [c] `01M970B7Z` (seq 2) ttf.zig parses untrusted bytes safely: bounded table slices, contour checks, composite work budget, size caps
-  Stem: 09a-ttf
 - [ ] `01M970B7ZX` (seq 3) Gate reaches what it claims: Enix entry compiled, win32 test binaries/tools cross-compiled, every test file reached, examples built and run, C# leg, honest web-check and doc-cite-check
   Stem: 15-gate
-- [ ] `01M970B80` (seq 4) keystrokes 2/11: the terminal decoder yields Keystrokes (every named key, with modifiers); both terminal loops, winKeySeq and the message box route them
-  Stem: 00b-keystroke-terminal
-- [ ] `01M970B81` (seq 5) keystrokes 3/11: desktop_core.translate returns a Keystroke; PUA characters are text; Ctrl+letter stops aliasing Tab/Enter/Backspace/Shift-Tab
+- [c] `01M970B81` (seq 5) keystrokes 3/11: desktop_core.translate returns a Keystroke; PUA characters are text; Ctrl+letter stops aliasing Tab/Enter/Backspace/Shift-Tab
   Stem: 00c-keystroke-desktop
-- [ ] `01M970B82` (seq 6) keystrokes 4/11: the browser host's `translated` takes the Keystroke wire form; the page builds chords from the module's key map (web ABI 7)
+- [c] `01M970B82` (seq 6) keystrokes 4/11: the browser host's `translated` takes the Keystroke wire form; the page builds chords from the module's key map (web ABI 7)
   Stem: 00d-keystroke-web
 - [ ] `01M970B83` (seq 7) keystrokes 5/11: the win32 native backend produces Keystrokes (WM_CHAR, arrow keys, the sash, a list's Ctrl+C, the EDIT's Enter)
   Stem: 00e-keystroke-win32
@@ -177,8 +171,6 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
 Design: desktop-host.md. Why: a prism program that shows a framebuffer (the FPGA emulator front end) has no desktop host; `.window` on a…
 
 - [ ] [`01M976163`](#01M976163ZXMAZVSJ3N8Y9NZBH) Desktop host: default to wgz's Zig port (-Dgpu-impl=port); wgpu-native stays as a gated opt-in
-- [ ] `01M9777KE` desktop_wgz: follow wgz's Key.intl_ro — empty no_wgz_source (the gate's desktop leg goes red the moment wgz lands it)
-  wgz 01M970BY31 appends `intl_ro` to wgz's input.Key (wgz's input design doc). prism builds against the live sibling ../wgz, so as soon as…
 
 ## prism: upgrade the Zig pin from 0.16 to 0.17.1, so prism can depend on wgz (and share the ecosystem's toolchain)  (01M8R43NS)
 Why: ruled 2026-12-01 (01M8QSBZJ) that prism's desktop window host is a wgz shell, and wgz pins Zig 0.17.0 (`minimum_zig_version`), so…
