@@ -237,7 +237,7 @@ fn inputHost(opts: RunOptions, ring: *prism.FocusRing, router: *prism.PointerRou
     return .{
         .quit_keys = opts.quit_keys,
         .overlay = opts.overlay,
-        .hook = if (opts.on_key) |f| .{ .f = f, .ctx = opts.key_ctx } else null,
+        .hook = if (opts.on_key) |f| .{ .legacy = f, .ctx = opts.key_ctx } else null,
         .edge_hook = if (opts.on_key_edge) |f| .{ .f = f, .ctx = opts.key_edge_ctx } else null,
         .ring = ring,
         .router = router,

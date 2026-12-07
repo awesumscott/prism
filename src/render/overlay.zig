@@ -37,6 +37,7 @@ const core = @import("../core/core.zig");
 const hit_test = @import("../input/hit_test.zig");
 const pixel_surface = @import("pixel_surface.zig");
 const FocusRing = @import("../input/focus.zig").FocusRing;
+const Keystroke = @import("../input/key.zig").Keystroke;
 const Control = core.Control;
 const Surface = core.Surface;
 const Rect = core.Rect;
@@ -134,8 +135,8 @@ pub const OverlayLayer = struct {
         return true;
     }
 
-    /// The KEY OWNER: the stack index of the topmost entry with a wired `on_key`, or null when no entry
-    /// has one. Entries above it are key-transparent (no `on_key` — a Tooltip, a CompletionPopup its
+    /// The KEY OWNER: the stack index of the topmost entry with a `takesKeys()`, or null when no entry
+    /// has one. Entries above it are key-transparent (no key handler — a Tooltip, a CompletionPopup its
     /// opener drives): keys pass through them to it, never around it to the tree. THE one definition both
     /// consumers of the fact read — `routeKey` (where keys go) and the semantic walk (where `focused` may
     /// be claimed, focus-model.md "The forest") — so the projected focus can never disagree with routing.
@@ -143,22 +144,22 @@ pub const OverlayLayer = struct {
         var i: usize = self.count;
         while (i > 0) {
             i -= 1;
-            if (self.entries[i].control.on_key != null) return i;
+            if (self.entries[i].control.takesKeys()) return i;
         }
         return null;
     }
 
     /// THE key-routing rule every projection shares (`prism_tree_key`, both terminal loops; the native
     /// reconcile realizes the same rule — rendering-projections.md §3a): the key owner (`keyOwner`, the
-    /// topmost entry with a wired `on_key`) owns the keyboard, exclusively — whether or not it consumes
+    /// topmost entry with a `takesKeys()`) owns the keyboard, exclusively — whether or not it consumes
     /// this key, nothing behind it sees the key (an open popup never leaks keys to the tree beneath, and
     /// so never lets Escape reach the loop's quit path: 01M28T85G RISK 9). A key-transparent entry pushed
     /// ABOVE the owner (a tooltip over an open menu) does not hand the keys back to the tree. Returns the
     /// owner's verdict, or null when no entry owns keys, in which case the caller routes the key normally.
-    pub fn routeKey(self: *OverlayLayer, key: u21) ?bool {
+    pub fn routeKey(self: *OverlayLayer, key: anytype) ?bool {
         const i = self.keyOwner() orelse return null;
         const c = self.entries[i].control;
-        return c.on_key.?(c, key);
+        return c.keystroke(Keystroke.from(key));
     }
 
     /// Remove a specific entry by its `control` pointer (close a particular popup regardless of stack
@@ -225,7 +226,7 @@ pub const OverlayLayer = struct {
     }
 
     /// The topmost entry's control, or null — the visually-topmost popup. (Which entry owns the keyboard
-    /// is `keyOwner`: the top entry only when it wires `on_key`.)
+    /// is `keyOwner`: the top entry only when it `takesKeys()`.)
     pub fn top(self: *const OverlayLayer) ?*Control {
         if (self.count == 0) return null;
         return self.entries[self.count - 1].control;
@@ -357,45 +358,49 @@ pub const OverlayLayer = struct {
 /// What a run loop does with one decoded key.
 pub const LoopKey = enum { handled, quit };
 
-/// An app's own key hook, offered a key after the overlay's key owner and before the focus ring (the
+/// An app's own key hook, offered a keystroke after the overlay's key owner and before the focus ring (the
 /// terminal loop's `RunOptions.on_key`). True = consumed.
 pub const HostKeyHook = struct {
-    f: *const fn (ctx: ?*anyopaque, key: u21) bool,
+    f: ?*const fn (ctx: ?*anyopaque, ks: Keystroke) bool = null,
+    /// LEGACY (deleted by keystrokes 11/11): the u21 hook, offered `ks.toLegacy()`.
+    legacy: ?*const fn (ctx: ?*anyopaque, key: u21) bool = null,
     ctx: ?*anyopaque = null,
+
+    pub fn offer(self: HostKeyHook, ks: Keystroke) bool {
+        if (self.f) |f| return f(self.ctx, ks);
+        if (self.legacy) |l| return l(self.ctx, ks.toLegacy() orelse return false);
+        return false;
+    }
 };
 
-/// Route one DECODED key the way every cell run loop does (the hosted `terminal.zig` loop and the
+/// Route one DECODED keystroke the way every cell run loop does (the hosted `terminal.zig` loop and the
 /// freestanding `run_app.zig` loop call this, so they cannot drift from each other or from
-/// `prism_tree_key`):
+/// `prism_tree_key`). `key` is a `Keystroke` (or a legacy integer code until the u21 path is deleted):
 ///   1. the overlay's key owner, exclusively (`OverlayLayer.routeKey`) — with a menu open, no key reaches
 ///      the app or the ring behind it, and Escape can never reach the quit path (01M28T85G RISK 9);
 ///   2. the app's hook (`host`);
-///   3. Escape → the focus ring; unconsumed ⇒ `.quit` (a control with its own use for Escape — a Repl
-///      closing its completion popup — keeps the loop alive, RISK-2/01M0VHVAX);
-///   4. an arrow → `FocusRing.handleArrow` (the focused control's `on_key` first; a text field keeps its
+///   3. the chord Escape → the focus ring; unconsumed ⇒ `.quit` (a control with its own use for Escape — a
+///      Repl closing its completion popup — keeps the loop alive, RISK-2/01M0VHVAX);
+///   4. an arrow chord → `FocusRing.handleArrow` (the focused control first; a text field keeps its
 ///      caret arrows; an arrow nobody keeps moves focus), or (`raw_arrows`) `handleKey` alone: the
-///      focused control's `on_key`, and a declined arrow moves nothing;
-///   5. `KeySentinel.context` → the ring like any key; declined, a keyboard `ContextRequest` at the bottom-left of
-///      the focused control's shown rect (the cell below its first column), offered from the focused control
-///      outward through `parent` to the first `on_context_request` that answers true;
-///   6. any other key → the ring (Tab cycles focus, the rest reach the focused control); no router
-///      filters by code point, so the focused control drops what it does not take (an unmodeled
-///      sentinel such as PgUp/PgDn, a scalar it cannot hold).
-pub fn routeLoopKey(overlay: ?*OverlayLayer, host: ?HostKeyHook, ring: *FocusRing, key: u21, raw_arrows: bool) LoopKey {
-    if (overlay) |layer| if (layer.routeKey(key) != null) return .handled;
-    if (host) |hk| if (hk.f(hk.ctx, key)) return .handled;
-    const K = LoopKeys;
-    switch (key) {
-        K.esc => return if (ring.handleKey(key)) .handled else .quit,
-        K.up, K.down, K.left, K.right => {
-            if (raw_arrows) _ = ring.handleKey(key) else _ = ring.handleArrow(key);
-        },
-        core.KeySentinel.context => {
-            if (!ring.handleKey(key)) _ = keyboardContextRequest(ring);
-        },
-        // Every other key, whatever its value: a scalar above U+00FF (CJK, the euro sign) must reach a
-        // focused text control, and a command sentinel a control does not model is declined by it.
-        else => _ = ring.handleKey(key),
+///      focused control, and a declined arrow moves nothing;
+///   5. a context request (`Keystroke.isContextRequest`: the Menu key, Shift+F10) → the ring like any key;
+///      declined, a keyboard `ContextRequest` at the bottom-left of the focused control's shown rect (the
+///      cell below its first column), offered from the focused control outward through `parent` to the
+///      first `on_context_request` that answers true;
+///   6. any other keystroke → the ring (Tab cycles focus, the rest reach the focused control). Routing
+///      reads chords only: text, whatever its value, reaches only step 6 and the focused control.
+pub fn routeLoopKey(overlay: ?*OverlayLayer, host: ?HostKeyHook, ring: *FocusRing, key: anytype, raw_arrows: bool) LoopKey {
+    const ks = Keystroke.from(key);
+    if (overlay) |layer| if (layer.routeKey(ks) != null) return .handled;
+    if (host) |hk| if (hk.offer(ks)) return .handled;
+    if (ks == .chord and ks.chord.key == .escape) return if (ring.handleKey(ks)) .handled else .quit;
+    if (ks.isArrow()) {
+        if (raw_arrows) _ = ring.handleKey(ks) else _ = ring.handleArrow(ks);
+    } else if (ks.isContextRequest()) {
+        if (!ring.handleKey(ks)) _ = keyboardContextRequest(ring);
+    } else {
+        _ = ring.handleKey(ks);
     }
     return .handled;
 }
@@ -421,6 +426,7 @@ pub fn keyboardContextRequest(ring: *FocusRing) bool {
     return false;
 }
 
+/// LEGACY (deleted by keystrokes 11/11).
 /// The decoder's key codes (`enix_term.Key` lives in the backend layer; mirrored here so the core stays
 /// backend-free — run_app.zig's tests pin the two equal).
 pub const LoopKeys = struct {
@@ -656,30 +662,30 @@ test "OverlayLayer: an entry's OWN invalidation is a layer change every consumer
 }
 
 var route_hits: u32 = 0;
-fn routeDecline(_: *Control, _: u21) bool {
+fn routeDecline(_: *Control, _: Keystroke) bool {
     route_hits += 1;
     return false;
 }
 
 test "OverlayLayer.routeKey: the top entry with on_key owns the key EXCLUSIVELY; a key-transparent top or an empty layer routes normally" {
     var layer = OverlayLayer{};
-    try testing.expectEqual(@as(?bool, null), layer.routeKey(0x1B)); // empty ⇒ caller routes
+    try testing.expectEqual(@as(?bool, null), layer.routeKey(Keystroke.key(.escape))); // empty ⇒ caller routes
     var plain = TextBlock.init("p");
     _ = try layer.push(&plain.control, .{ .x = 0, .y = 0, .w = 1, .h = 1 }, null);
-    try testing.expectEqual(@as(?bool, null), layer.routeKey(0x1B)); // key-transparent top ⇒ caller routes
+    try testing.expectEqual(@as(?bool, null), layer.routeKey(Keystroke.key(.escape))); // key-transparent top ⇒ caller routes
     var owner = TextBlock.init("o");
-    owner.control.on_key = routeDecline;
+    owner.control.on_keystroke = routeDecline;
     _ = try layer.push(&owner.control, .{ .x = 0, .y = 0, .w = 1, .h = 1 }, null);
     route_hits = 0;
     // The owner declines Escape — still the owner's verdict (false), NOT null: the caller must not fall
     // through to its focus ring or its quit path.
-    try testing.expectEqual(@as(?bool, false), layer.routeKey(0x1B));
+    try testing.expectEqual(@as(?bool, false), layer.routeKey(Keystroke.key(.escape)));
     try testing.expectEqual(@as(u32, 1), route_hits);
 }
 
 test "OverlayLayer.keyOwner: a key-transparent entry pushed OVER the owner does not hand the keys back to the tree" {
     var owner = TextBlock.init("menu");
-    owner.control.on_key = routeDecline;
+    owner.control.on_keystroke = routeDecline;
     var tip = TextBlock.init("tip"); // no on_key: key-transparent
     var layer = OverlayLayer{};
     try testing.expectEqual(@as(?usize, null), layer.keyOwner());
@@ -687,29 +693,29 @@ test "OverlayLayer.keyOwner: a key-transparent entry pushed OVER the owner does 
     _ = try layer.push(&tip.control, .{ .x = 0, .y = 0, .w = 1, .h = 1 }, null);
     try testing.expectEqual(@as(?usize, 0), layer.keyOwner()); // not the top — the topmost WITH on_key
     route_hits = 0;
-    try testing.expectEqual(@as(?bool, false), layer.routeKey(0x1B)); // the owner's verdict, never null
+    try testing.expectEqual(@as(?bool, false), layer.routeKey(Keystroke.key(.escape))); // the owner's verdict, never null
     try testing.expectEqual(@as(u32, 1), route_hits);
     _ = layer.remove(&owner.control);
     try testing.expectEqual(@as(?usize, null), layer.keyOwner()); // only a transparent entry left
-    try testing.expectEqual(@as(?bool, null), layer.routeKey(0x1B));
+    try testing.expectEqual(@as(?bool, null), layer.routeKey(Keystroke.key(.escape)));
 }
 
 test "routeLoopKey: a key the overlay's owner DECLINES is still handled -- never the app hook, the ring, or the quit path" {
     var base = TextBlock.init("base");
-    base.control.on_key = routeDecline; // would count a hit if a key leaked to the ring
+    base.control.on_keystroke = routeDecline; // would count a hit if a key leaked to the ring
     const items = [_]*Control{&base.control};
     var ring = FocusRing.init(&items);
     var owner = TextBlock.init("menu");
-    owner.control.on_key = routeDecline;
+    owner.control.on_keystroke = routeDecline;
     var layer = OverlayLayer{};
     _ = try layer.push(&owner.control, .{ .x = 0, .y = 0, .w = 1, .h = 1 }, null);
     route_hits = 0;
-    try testing.expectEqual(LoopKey.handled, routeLoopKey(&layer, null, &ring, LoopKeys.esc, false)); // not .quit
+    try testing.expectEqual(LoopKey.handled, routeLoopKey(&layer, null, &ring, Keystroke.key(.escape), false)); // not .quit
     try testing.expectEqual(@as(u32, 1), route_hits); // the owner saw it; the focused base control did not
     // With the layer empty, the same unclaimed Escape IS the quit.
     _ = layer.pop();
     route_hits = 0;
-    try testing.expectEqual(LoopKey.quit, routeLoopKey(&layer, null, &ring, LoopKeys.esc, false));
+    try testing.expectEqual(LoopKey.quit, routeLoopKey(&layer, null, &ring, Keystroke.key(.escape), false));
     try testing.expectEqual(@as(u32, 1), route_hits); // offered to the ring's focused control first
 }
 
@@ -731,17 +737,17 @@ test "routeLoopKey: a ContextMenu owning the keys over a focused List -- Down mo
     const sel_before = list.selected;
     // ContextMenu's handler moves its row and returns false for Down: the arrow still reaches nothing
     // behind the menu (not the List, not the ring).
-    try testing.expectEqual(LoopKey.handled, routeLoopKey(&layer, null, &ring, LoopKeys.down, false));
+    try testing.expectEqual(LoopKey.handled, routeLoopKey(&layer, null, &ring, Keystroke.key(.arrow_down), false));
     try testing.expectEqual(@as(usize, 1), cm.highlight);
     try testing.expectEqual(sel_before, list.selected);
     try testing.expect(list.control.focused);
     // Left is an arrow the menu has no use for at all: nothing behind it moves either.
-    try testing.expectEqual(LoopKey.handled, routeLoopKey(&layer, null, &ring, LoopKeys.left, false));
+    try testing.expectEqual(LoopKey.handled, routeLoopKey(&layer, null, &ring, Keystroke.key(.arrow_left), false));
     try testing.expectEqual(@as(usize, 1), cm.highlight);
     try testing.expectEqual(sel_before, list.selected);
     // Menu closed: the same Down now reaches the List.
     cm.close();
-    try testing.expectEqual(LoopKey.handled, routeLoopKey(&layer, null, &ring, LoopKeys.down, false));
+    try testing.expectEqual(LoopKey.handled, routeLoopKey(&layer, null, &ring, Keystroke.key(.arrow_down), false));
     try testing.expect(list.selected != sel_before);
     try testing.expectEqual(@as(usize, 1), cm.highlight);
 }
@@ -809,4 +815,60 @@ test "OverlayLayer: zero-size entry renders nothing and contains nothing" {
     // The "ghost" text never reached the surface — (0,0) is still the fresh blank space, not 'g'.
     try testing.expectEqualStrings(" ", s.at(0, 0).glyph()); // default blank, not the entry's glyph
     try testing.expectEqual(@as(?*Control, null), layer.hitTest(0, 0)); // half-open: empty rect claims nothing
+}
+
+var ctx_reqs: u32 = 0;
+fn ctxCount(_: *Control, _: core.ContextRequest) bool {
+    ctx_reqs += 1;
+    return true;
+}
+var last_ks: ?Keystroke = null;
+fn recordKs(_: *Control, ks: Keystroke) bool {
+    last_ks = ks;
+    return false;
+}
+
+test "routeLoopKey reads chords only" {
+    var tb = TextBlock.init("row");
+    tb.control.rect = .{ .x = 0, .y = 0, .w = 4, .h = 1 };
+    tb.control.on_context_request = ctxCount;
+    tb.control.on_keystroke = recordKs;
+    const items = [_]*Control{&tb.control};
+    var ring = FocusRing.init(&items);
+    ctx_reqs = 0;
+    _ = routeLoopKey(null, null, &ring, Keystroke.key(.context_menu), false);
+    try testing.expectEqual(@as(u32, 1), ctx_reqs);
+    _ = routeLoopKey(null, null, &ring, Keystroke.with(.f10, .{ .shift = true }), false);
+    try testing.expectEqual(@as(u32, 2), ctx_reqs);
+    last_ks = null;
+    _ = routeLoopKey(null, null, &ring, Keystroke.char(0xF00E), false);
+    try testing.expectEqual(@as(u32, 2), ctx_reqs);
+    try testing.expectEqual(@as(u21, 0xF00E), last_ks.?.text);
+    _ = routeLoopKey(null, null, &ring, Keystroke.key(.f10), false);
+    try testing.expectEqual(@as(u32, 2), ctx_reqs);
+}
+
+var hook_legacy: ?u21 = null;
+var hook_typed: ?Keystroke = null;
+fn legacyHook(_: ?*anyopaque, k: u21) bool {
+    hook_legacy = k;
+    return true;
+}
+fn typedHook(_: ?*anyopaque, ks: Keystroke) bool {
+    hook_typed = ks;
+    return true;
+}
+
+test "HostKeyHook.offer" {
+    hook_legacy = null;
+    const lh = HostKeyHook{ .legacy = legacyHook };
+    try testing.expect(lh.offer(Keystroke.key(.arrow_up)));
+    try testing.expectEqual(@as(?u21, 0xF002), hook_legacy);
+    hook_legacy = null;
+    try testing.expect(!lh.offer(Keystroke.char(0xF002)));
+    try testing.expectEqual(@as(?u21, null), hook_legacy);
+    const th = HostKeyHook{ .f = typedHook };
+    const ks = Keystroke.with(.c, .{ .ctrl = true });
+    try testing.expect(th.offer(ks));
+    try testing.expectEqualDeep(ks, hook_typed.?);
 }
