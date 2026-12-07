@@ -2658,7 +2658,7 @@ test "TableView cell buttons: a cap-gated cell is DENIED without the cap and fir
 
     // The same press presenting ADMIN fires it (the paired positive — otherwise "never fires" passes).
     CellFire.reset();
-    tvPress(h, tvColX(1), 2, .{ .held = &admin_caps });
+    tvPress(h, tvColX(1), 2, .{ .held = cabi.capsOf(&admin_caps) });
     try testing.expectEqual(@as(usize, 1), CellFire.n);
     try testing.expectEqual(@as(u32, 1), CellFire.last_row);
 
@@ -5185,7 +5185,7 @@ test "pointer stream: caps passed per call gate a drag (a slider offering set_va
     const cx: i32 = r.x + r.w / 2;
     const cy: i32 = r.y + r.h / 2;
     const ctl = cabi.nodeOf(slider).?.control();
-    ctl.actions = &.{.{ .verb = .set_value, .cap = 7 }};
+    ctl.actions = &.{.{ .verb = .set_value, .cap = @fromBackingInt(@intCast(7)) }};
     g_slider_changes = 0;
     var flags: u32 = 0;
     // Unheld: nothing changes. Held (passed per call): the same press moves it.
@@ -5353,7 +5353,7 @@ test "pointer stream: caps are per call; a call after a held-caps one with caps=
     const r = try ctrlRect(slider);
     const cx: i32 = r.x + r.w / 2;
     const cy: i32 = r.y + r.h / 2;
-    cabi.nodeOf(slider).?.control().actions = &.{.{ .verb = .set_value, .cap = 7 }};
+    cabi.nodeOf(slider).?.control().actions = &.{.{ .verb = .set_value, .cap = @fromBackingInt(@intCast(7)) }};
     g_slider_changes = 0;
     var flags: u32 = 0;
     const caps = [_]u16{7};

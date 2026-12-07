@@ -60,7 +60,7 @@ const cm_items = [_]prism.ContextMenuItem{
     .{ .menu_item = .{ .label = "C&opy", .action = cmCopy } },
     .{ .menu_item = .{ .separator = true } },
     .{ .menu_item = .{ .label = "&More" }, .sub_items = &cm_sub }, // a cascade: subsumed into ONE OS menu
-    .{ .menu_item = .{ .label = "&Paste", .action = cmPaste }, .cap = 5 }, // cap-gated (never held here → grayed)
+    .{ .menu_item = .{ .label = "&Paste", .action = cmPaste }, .cap = @fromBackingInt(@intCast(5)) }, // cap-gated (never held here → grayed)
 };
 
 const candidates = [_][]const u8{ "alpha", "beta", "gamma", "delta", "epsilon" };

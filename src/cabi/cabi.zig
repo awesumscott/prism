@@ -470,8 +470,19 @@ pub fn replaceBuf(comptime T: type, alloc: std.mem.Allocator, buf: *std.ArrayLis
     buf.* = new_buf;
     old_buf.deinit(alloc);
 }
+/// The C ABI carries a cap as a bare `uint16_t`; the library's `Cap` is a distinct `enum(u16)` of the same
+/// layout. These are the only conversions (the boundary rule): raw -> `Cap`, and raw slice -> `[]const Cap`.
+pub inline fn capOf(raw: u16) prism.Cap {
+    return @fromBackingInt(@intCast(raw));
+}
+pub inline fn capsOf(raw: []const u16) []const prism.Cap {
+    return @ptrCast(raw);
+}
+pub inline fn capsToRaw(caps: []const prism.Cap) []const u16 {
+    return @ptrCast(caps);
+}
 pub fn capSetOf(caps: ?[*]const u16, n: usize) error{Null}!prism.CapSet {
-    return .{ .held = try sliceOfU16(caps, n) };
+    return .{ .held = capsOf(try sliceOfU16(caps, n)) };
 }
 
 /// Arena-copy a `(const uint8_t* const* ptrs, const size_t* lens, size_t n)` triple into a tree-owned
@@ -636,12 +647,12 @@ pub fn addAction(node: *generated.Node, verb: u8, cap: u16, fn_: ?PrismActionFn)
                 // library's handler kept (a host has no handler of its own to give, so `fn_` must be null).
                 // Any other built-in verb is not re-registrable.
                 if (v != .set_value or (node.kind != .slider and node.kind != .numericupdown) or fn_ != null) return PRISM_ERR_ARG;
-                node.actions[i].cap = cap;
+                node.actions[i].cap = capOf(cap);
                 node.control().actions = node.actions[0..node.n_actions];
                 return PRISM_OK;
             }
             node.cbs[i] = fn_;
-            node.actions[i] = .{ .verb = v, .cap = cap, .handler = if (fn_ != null) trampolines[i] else null };
+            node.actions[i] = .{ .verb = v, .cap = capOf(cap), .handler = if (fn_ != null) trampolines[i] else null };
             node.control().actions = node.actions[0..node.n_actions];
             return PRISM_OK;
         }
@@ -650,7 +661,7 @@ pub fn addAction(node: *generated.Node, verb: u8, cap: u16, fn_: ?PrismActionFn)
     const slot = node.n_actions;
     node.n_actions += 1;
     node.cbs[slot] = fn_;
-    node.actions[slot] = .{ .verb = v, .cap = cap, .handler = if (fn_ != null) trampolines[slot] else null };
+    node.actions[slot] = .{ .verb = v, .cap = capOf(cap), .handler = if (fn_ != null) trampolines[slot] else null };
     node.control().actions = node.actions[0..node.n_actions];
     return PRISM_OK;
 }
@@ -1185,7 +1196,7 @@ pub export fn prism_control_set_state(c: ?*PrismControl, state_bits: u8) callcon
 pub export fn prism_control_set_observe_cap(c: ?*PrismControl, cap: u16, tombstone: u8) callconv(.c) i32 {
     const node = nodeOf(c) orelse return PRISM_ERR_NULL;
     const ctrl = node.control();
-    ctrl.observe_cap = cap;
+    ctrl.observe_cap = capOf(cap);
     ctrl.tombstone = tombstone != 0;
     return PRISM_OK;
 }
@@ -1425,7 +1436,7 @@ pub export fn prism_tag_new_closable(t: ?*PrismTree, ptr: ?[*]const u8, len: usi
         tree.last_error = PRISM_ERR_OOM;
         return null;
     };
-    node.* = .{ .kind = .tag, .tree = tree, .body = .{ .tag = prism.Tag.initClosable(label, .{ .verb = .invoke, .cap = cap, .handler = if (fn_ != null) trampolines[0] else null }) } };
+    node.* = .{ .kind = .tag, .tree = tree, .body = .{ .tag = prism.Tag.initClosable(label, .{ .verb = .invoke, .cap = capOf(cap), .handler = if (fn_ != null) trampolines[0] else null }) } };
     node.control().ctx = node;
     // `Tag.initClosable` seeds no built-in ACTIONS of its own (`.actions = &.{}`, tag.zig) -- unlike
     // Checkbox's `.toggle` -- so this is a harmless no-op here (builtin_count/n_actions stay 0) rather

@@ -53,8 +53,8 @@ pub fn activationCaps(c: *Control) CapSet {
 // ── tests ─────────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
 
-const ADMIN: prism.Cap = 1;
-const OTHER: prism.Cap = 2;
+const ADMIN: prism.Cap = @fromBackingInt(@intCast(1));
+const OTHER: prism.Cap = @fromBackingInt(@intCast(2));
 
 test "activationCaps: each control presents its OWN invoke_caps, not an empty set" {
     // The POSITIVE half. This is the assertion the bug would have failed: before the fix `onCommand`

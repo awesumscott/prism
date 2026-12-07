@@ -20,7 +20,7 @@ const Control = prism.Control;
 const Track = prism.Track;
 
 /// The cap the gated menu row demands; the checkbox grants/revokes it by swapping `menu.invoke_caps`.
-pub const GATED_CAP: prism.Cap = 7;
+pub const GATED_CAP: prism.Cap = @fromBackingInt(@intCast(7));
 const cap_held = [_]prism.Cap{GATED_CAP};
 
 /// Per-row fire counters (checklist 4: a chosen row fires ONCE). Index = `Row`.

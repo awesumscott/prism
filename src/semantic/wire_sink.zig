@@ -644,7 +644,7 @@ fn buildFixture(save: *TextBlock, secret: *TextBlock, kids: *[2]*Control, form: 
 }
 
 test "SemanticWire: an owner/full-cap projection emits the button + its invoke verb structurally" {
-    const SECRET: Cap = 7;
+    const SECRET: Cap = @fromBackingInt(@intCast(7));
     var save: TextBlock = undefined;
     var secret: TextBlock = undefined;
     var kids: [2]*Control = undefined;
@@ -670,7 +670,7 @@ test "SemanticWire: an owner/full-cap projection emits the button + its invoke v
 }
 
 test "SemanticWire: redaction BEFORE serialize — a PUBLIC-only viewer's bytes never carry the secret name" {
-    const SECRET: Cap = 7;
+    const SECRET: Cap = @fromBackingInt(@intCast(7));
     var save: TextBlock = undefined;
     var secret: TextBlock = undefined;
     var kids: [2]*Control = undefined;
@@ -702,7 +702,7 @@ test "SemanticWire: redaction BEFORE serialize — a PUBLIC-only viewer's bytes 
 }
 
 test "SemanticWire: an attenuated verb is omitted from the wire (a hidden action can't be replayed)" {
-    const ADMIN: Cap = 9;
+    const ADMIN: Cap = @fromBackingInt(@intCast(9));
     var btn = TextBlock.init("Delete");
     btn.control.role = .button;
     btn.control.name = "Delete";
@@ -725,7 +725,7 @@ test "SemanticWire: an attenuated verb is omitted from the wire (a hidden action
 }
 
 test "SemanticWire: a tombstoned redacted node emits a sealed marker (role only, no name)" {
-    const SECRET: Cap = 3;
+    const SECRET: Cap = @fromBackingInt(@intCast(3));
     var pw = TextBlock.init("k");
     pw.control.role = .field;
     pw.control.name = "password";
@@ -747,7 +747,7 @@ test "SemanticWire A4: a node offering every verb discloses them all on the wire
     // A node offering EVERY verb (each cap-held) discloses all of them on the wire —
     // discovery never under-reports a verb the invoke path would still enforce.
 
-    const ALLCAP: Cap = 1;
+    const ALLCAP: Cap = @fromBackingInt(@intCast(1));
     var btn = TextBlock.init("All");
     btn.control.role = .button;
     btn.control.name = "All";
@@ -839,7 +839,7 @@ test "SemanticWire A4: name in (255, NAME_CAP) range — serialize clamp surface
 }
 
 test "SemanticWire: serialize → Reader round-trips the typed event stream" {
-    const SECRET: Cap = 7;
+    const SECRET: Cap = @fromBackingInt(@intCast(7));
     var save: TextBlock = undefined;
     var secret: TextBlock = undefined;
     var kids: [2]*Control = undefined;
@@ -1175,7 +1175,7 @@ const LEAF_OPEN_LEN = 15; // kind,role,state,name_len,"Run",id_len,"run",value_l
 const LEAF_CLOSE_LEN = 8; // kind,role,state,name_len,id_len,value_len,verb_count,value_tag
 
 test "streamWellFormed: every stream an honest producer emits is accepted" {
-    const SECRET: Cap = 7;
+    const SECRET: Cap = @fromBackingInt(@intCast(7));
     var save: TextBlock = undefined;
     var secret: TextBlock = undefined;
     var kids: [2]*Control = undefined;

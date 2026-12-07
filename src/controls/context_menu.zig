@@ -1002,7 +1002,7 @@ fn sampleItems() [4]Item {
         .{ .menu_item = .{ .label = "&Cut", .action = cmAction } },
         .{ .menu_item = .{ .label = "C&opy", .action = cmAction } },
         .{ .menu_item = .{ .separator = true } },
-        .{ .menu_item = .{ .label = "&Paste", .action = cmAction }, .cap = 5 }, // cap-gated
+        .{ .menu_item = .{ .label = "&Paste", .action = cmAction }, .cap = @fromBackingInt(@intCast(5)) }, // cap-gated
     };
 }
 
@@ -1053,7 +1053,7 @@ test "ContextMenu: activate fires the highlighted leaf's action and is cap-check
     try testing.expect(!cm2.activate(.{})); // cap 5 not held ⇒ denied, fires nothing
     try testing.expectEqual(@as(u32, 0), cm_fired);
     try testing.expect(!cm2.activated);
-    try testing.expect(cm2.activate(.{ .held = &.{5} })); // holding cap 5 ⇒ fires
+    try testing.expect(cm2.activate(.{ .held = &.{@fromBackingInt(@intCast(5))} })); // holding cap 5 ⇒ fires
     try testing.expectEqual(@as(u32, 1), cm_fired);
 }
 
@@ -1062,7 +1062,7 @@ test "ContextMenu: activating a separator-highlighted row fires nothing" {
     var cm = ContextMenu.init(&items);
     cm.highlight = 2; // the separator
     cm_fired = 0;
-    try testing.expect(!cm.activate(.{ .held = &.{5} }));
+    try testing.expect(!cm.activate(.{ .held = &.{@fromBackingInt(@intCast(5))} }));
     try testing.expectEqual(@as(u32, 0), cm_fired);
 }
 
@@ -1153,7 +1153,7 @@ test "ContextMenu a11y: leaf items carry invoke verb gated by their cap" {
     // "Paste" (cap 5) → 1 action, verb=invoke, cap=5
     try testing.expectEqual(@as(usize, 1), kids[2].actions.len);
     try testing.expectEqual(core.Verb.invoke, kids[2].actions[0].verb);
-    try testing.expectEqual(@as(core.Cap, 5), kids[2].actions[0].cap);
+    try testing.expectEqual(@as(core.Cap, @fromBackingInt(@intCast(5))), kids[2].actions[0].cap);
 }
 
 test "ContextMenu a11y: branch item carries scroll verb (submenu-open), no-action item has no actions" {
@@ -1179,7 +1179,7 @@ test "ContextMenu a11y: semantic projection emits one menuitem per non-separator
     const items = sampleItems();
     var cm = ContextMenu.init(&items);
     var v = semantic.SemanticText{};
-    semantic.semanticView(&cm.control, .{ .caps = .{ .held = &.{5} }, .host_focused = true, .overlay = null }, &v);
+    semantic.semanticView(&cm.control, .{ .caps = .{ .held = &.{@fromBackingInt(@intCast(5))} }, .host_focused = true, .overlay = null }, &v);
     const out = v.slice();
     // The list root appears first, then 3 menuitem children indented.
     try testing.expect(std.mem.find(u8, out, "list") != null);
@@ -1313,7 +1313,7 @@ const sub_children_global = [_]menu.MenuItem{
 const branch_items_global = [_]Item{
     .{ .menu_item = .{ .label = "&Edit", .children = &sub_children_global } }, // branch, PUBLIC
     .{ .menu_item = .{ .label = "&View", .action = cmAction } }, // leaf, PUBLIC
-    .{ .menu_item = .{ .label = "&Format", .children = &sub_children_global }, .cap = 7 }, // branch, cap=7
+    .{ .menu_item = .{ .label = "&Format", .children = &sub_children_global }, .cap = @fromBackingInt(@intCast(7)) }, // branch, cap=7
 };
 const sub_children_global_items = [_]Item{
     .{ .menu_item = sub_children_global[0] },
@@ -1378,7 +1378,7 @@ test "ContextMenu submenu: cap-denied branch stays closed" {
     try testing.expectEqual(@as(usize, 1), layer.count); // only the parent
 
     // With cap 7: succeeds.
-    try testing.expect(cm.openSubmenu(&child_cm, &child_buf, &layer, parent_rect, bounds, .{ .held = &.{7} }));
+    try testing.expect(cm.openSubmenu(&child_cm, &child_buf, &layer, parent_rect, bounds, .{ .held = &.{@fromBackingInt(@intCast(7))} }));
     try testing.expectEqual(@as(usize, 2), layer.count);
 }
 
@@ -1694,29 +1694,29 @@ test "ContextMenu native paint: the CELL render is UNCHANGED by the paint slot (
 //   "Public"  cap=PUBLIC   → PUBLIC ⊆ all → honored (PUBLIC)
 //   "Forged"  cap=9        → ⊄ parent(7) → REJECTED → null (never invocable)
 const att_sub_items = [_]Item{
-    .{ .menu_item = .{ .label = "InScope", .action = subAction }, .cap = 7 },
+    .{ .menu_item = .{ .label = "InScope", .action = subAction }, .cap = @fromBackingInt(@intCast(7)) },
     .{ .menu_item = .{ .label = "Public", .action = subAction }, .cap = core.PUBLIC },
-    .{ .menu_item = .{ .label = "Forged", .action = subAction }, .cap = 9 },
+    .{ .menu_item = .{ .label = "Forged", .action = subAction }, .cap = @fromBackingInt(@intCast(9)) },
 };
 const att_branch_items = [_]Item{
-    .{ .menu_item = .{ .label = "&Tools" }, .cap = 7, .sub_items = &att_sub_items }, // branch via sub_items
+    .{ .menu_item = .{ .label = "&Tools" }, .cap = @fromBackingInt(@intCast(7)), .sub_items = &att_sub_items }, // branch via sub_items
 };
 
 test "ContextMenu attenuation: capSubset + attenuateChildCap honor PUBLIC/self, reject over-broad" {
     // capSubset: the opaque single-token lattice — PUBLIC is bottom, a cap ⊆ itself, others incomparable.
-    try testing.expect(capSubset(core.PUBLIC, 7)); // PUBLIC ⊆ anything
-    try testing.expect(capSubset(7, 7)); // reflexive
-    try testing.expect(!capSubset(9, 7)); // distinct non-public ⇒ incomparable ⇒ over-broad
+    try testing.expect(capSubset(core.PUBLIC, @fromBackingInt(@intCast(7)))); // PUBLIC ⊆ anything
+    try testing.expect(capSubset(@fromBackingInt(@intCast(7)), @fromBackingInt(@intCast(7)))); // reflexive
+    try testing.expect(!capSubset(@fromBackingInt(@intCast(9)), @fromBackingInt(@intCast(7)))); // distinct non-public ⇒ incomparable ⇒ over-broad
     try testing.expect(capSubset(core.PUBLIC, core.PUBLIC));
     // attenuateChildCap: honored ⇒ child's cap unchanged; over-broad ⇒ null.
-    try testing.expectEqual(@as(?Cap, 7), attenuateChildCap(7, 7));
-    try testing.expectEqual(@as(?Cap, core.PUBLIC), attenuateChildCap(7, core.PUBLIC));
-    try testing.expectEqual(@as(?Cap, null), attenuateChildCap(7, 9));
+    try testing.expectEqual(@as(?Cap, @fromBackingInt(@intCast(7))), attenuateChildCap(@fromBackingInt(@intCast(7)), @fromBackingInt(@intCast(7))));
+    try testing.expectEqual(@as(?Cap, core.PUBLIC), attenuateChildCap(@fromBackingInt(@intCast(7)), core.PUBLIC));
+    try testing.expectEqual(@as(?Cap, null), attenuateChildCap(@fromBackingInt(@intCast(7)), @fromBackingInt(@intCast(9))));
     try testing.expectEqual(@as(?Cap, null), attenuateChildCap(null, core.PUBLIC)); // a never-invocable parent delegates nothing
-    try testing.expectEqual(@as(?Cap, null), attenuateChildCap(7, null));
+    try testing.expectEqual(@as(?Cap, null), attenuateChildCap(@fromBackingInt(@intCast(7)), null));
     // A PUBLIC parent can delegate ONLY PUBLIC (it holds no real authority to grant).
     try testing.expectEqual(@as(?Cap, core.PUBLIC), attenuateChildCap(core.PUBLIC, core.PUBLIC));
-    try testing.expectEqual(@as(?Cap, null), attenuateChildCap(core.PUBLIC, 7));
+    try testing.expectEqual(@as(?Cap, null), attenuateChildCap(core.PUBLIC, @fromBackingInt(@intCast(7))));
 }
 
 test "ContextMenu attenuation: sub_items child caps are attenuated against the branch cap on open" {
@@ -1731,10 +1731,10 @@ test "ContextMenu attenuation: sub_items child caps are attenuated against the b
 
     // The branch cap (7) gates the open.
     try testing.expect(!cm.openSubmenu(&child_cm, &child_buf, &layer, parent_rect, bounds, .{}));
-    try testing.expect(cm.openSubmenu(&child_cm, &child_buf, &layer, parent_rect, bounds, .{ .held = &.{7} }));
+    try testing.expect(cm.openSubmenu(&child_cm, &child_buf, &layer, parent_rect, bounds, .{ .held = &.{@fromBackingInt(@intCast(7))} }));
     try testing.expectEqual(@as(usize, 3), child_cm.items.len);
     // InScope(7) honored, Public(0) honored, Forged(9) → null.
-    try testing.expectEqual(@as(?Cap, 7), child_cm.items[0].cap);
+    try testing.expectEqual(@as(?Cap, @fromBackingInt(@intCast(7))), child_cm.items[0].cap);
     try testing.expectEqual(@as(?Cap, core.PUBLIC), child_cm.items[1].cap);
     try testing.expectEqual(@as(?Cap, null), child_cm.items[2].cap);
 }
@@ -1747,19 +1747,19 @@ test "ContextMenu attenuation: a forged (over-broad) child cannot be invoked eve
     _ = try layer.push(&cm.control, parent_rect, null);
     var child_cm: ContextMenu = undefined;
     var child_buf: [MAX_SUB_ITEMS]Item = undefined;
-    try testing.expect(cm.openSubmenu(&child_cm, &child_buf, &layer, parent_rect, bounds, .{ .held = &.{7} }));
+    try testing.expect(cm.openSubmenu(&child_cm, &child_buf, &layer, parent_rect, bounds, .{ .held = &.{@fromBackingInt(@intCast(7))} }));
 
     sub_fired = 0;
     child_cm.highlight = 2; // "Forged" → attenuated to a null cap
     // Holding its ORIGINAL declared cap (9) must NOT fire it — the membrane rewrote the effective cap.
-    try testing.expect(!child_cm.activate(.{ .held = &.{9} }));
+    try testing.expect(!child_cm.activate(.{ .held = &.{@fromBackingInt(@intCast(9))} }));
     // No cap at all can fire it: the row has none (null), not a reserved value a CapSet could hold.
-    try testing.expect(!child_cm.activate(.{ .held = &.{ 7, 9, core.PUBLIC, std.math.maxInt(Cap) } }));
+    try testing.expect(!child_cm.activate(.{ .held = &.{ @fromBackingInt(@intCast(7)), @fromBackingInt(@intCast(9)), core.PUBLIC, @fromBackingInt(@intCast(std.math.maxInt(u16))) } }));
     try testing.expectEqual(@as(u32, 0), sub_fired);
 
     // The honored in-scope child (cap 7) DOES fire when its cap is held.
     child_cm.highlight = 0; // "InScope"
-    try testing.expect(child_cm.activate(.{ .held = &.{7} }));
+    try testing.expect(child_cm.activate(.{ .held = &.{@fromBackingInt(@intCast(7))} }));
     try testing.expectEqual(@as(u32, 1), sub_fired);
 
     // The PUBLIC child fires with no caps held at all.
@@ -1773,7 +1773,7 @@ test "ContextMenu attenuation: empty sub_items is NOT a branch (no submenu opens
     const bounds = Size{ .w = 60, .h = 20 };
     // sub_items explicitly empty AND no neutral children ⇒ a plain (cap-gated) leaf/no-op, not a branch.
     const items = [_]Item{
-        .{ .menu_item = .{ .label = "Empty" }, .cap = 3, .sub_items = &.{} },
+        .{ .menu_item = .{ .label = "Empty" }, .cap = @fromBackingInt(@intCast(3)), .sub_items = &.{} },
     };
     try testing.expect(!items[0].isBranch());
     var cm = ContextMenu.init(&items);
@@ -1783,7 +1783,7 @@ test "ContextMenu attenuation: empty sub_items is NOT a branch (no submenu opens
     var child_cm: ContextMenu = undefined;
     var child_buf: [MAX_SUB_ITEMS]Item = undefined;
     // Not a branch ⇒ openSubmenu refuses even with the cap held; nothing is pushed.
-    try testing.expect(!cm.openSubmenu(&child_cm, &child_buf, &layer, parent_rect, bounds, .{ .held = &.{3} }));
+    try testing.expect(!cm.openSubmenu(&child_cm, &child_buf, &layer, parent_rect, bounds, .{ .held = &.{@fromBackingInt(@intCast(3))} }));
     try testing.expectEqual(@as(usize, 1), layer.count);
 }
 
@@ -1795,26 +1795,26 @@ test "ContextMenu attenuation: openSubmenu writes attenuated COPIES into the cal
     _ = try layer.push(&cm.control, parent_rect, null);
     var child_cm: ContextMenu = undefined;
     var child_buf: [MAX_SUB_ITEMS]Item = undefined;
-    try testing.expect(cm.openSubmenu(&child_cm, &child_buf, &layer, parent_rect, bounds, .{ .held = &.{7} }));
+    try testing.expect(cm.openSubmenu(&child_cm, &child_buf, &layer, parent_rect, bounds, .{ .held = &.{@fromBackingInt(@intCast(7))} }));
     // The child's items alias the caller's scratch buffer (the attenuated copies live there) —
     // NOT the source att_sub_items. So child storage + the buffer must outlive the open submenu.
     try testing.expect(child_cm.items.ptr == @as([*]const Item, &child_buf));
     // The source declarations are UNMUTATED (attenuation never writes back into sub_items).
-    try testing.expectEqual(@as(Cap, 9), att_sub_items[2].cap); // "Forged" still carries its declared 9
+    try testing.expectEqual(@as(Cap, @fromBackingInt(@intCast(9))), att_sub_items[2].cap); // "Forged" still carries its declared 9
 }
 
 // ── deep nesting: the membrane composes down the tree (red-team deep-nesting) ────────────────────────
 // Shared grandchildren: one PUBLIC, one cap=7.
 const gc_items = [_]Item{
     .{ .menu_item = .{ .label = "GcPublic", .action = subAction }, .cap = core.PUBLIC },
-    .{ .menu_item = .{ .label = "GcCap7", .action = subAction }, .cap = 7 },
+    .{ .menu_item = .{ .label = "GcCap7", .action = subAction }, .cap = @fromBackingInt(@intCast(7)) },
 };
 // Path A — authority PRESERVED: GP(7) → Mid(7, honored) → grandchildren attenuated vs 7.
 const mid_items_keep = [_]Item{
-    .{ .menu_item = .{ .label = "MidCap7" }, .cap = 7, .sub_items = &gc_items },
+    .{ .menu_item = .{ .label = "MidCap7" }, .cap = @fromBackingInt(@intCast(7)), .sub_items = &gc_items },
 };
 const gp_items_keep = [_]Item{
-    .{ .menu_item = .{ .label = "&GPK" }, .cap = 7, .sub_items = &mid_items_keep },
+    .{ .menu_item = .{ .label = "&GPK" }, .cap = @fromBackingInt(@intCast(7)), .sub_items = &mid_items_keep },
 };
 // Path B — authority NARROWED at the intermediate: GP(7) → Mid(PUBLIC, honored→PUBLIC) → grandchildren
 // attenuated vs PUBLIC, so a cap=7 grandchild is now over-broad (the narrowing composed downward).
@@ -1822,7 +1822,7 @@ const mid_items_narrow = [_]Item{
     .{ .menu_item = .{ .label = "MidPublic" }, .cap = core.PUBLIC, .sub_items = &gc_items },
 };
 const gp_items_narrow = [_]Item{
-    .{ .menu_item = .{ .label = "&GPN" }, .cap = 7, .sub_items = &mid_items_narrow },
+    .{ .menu_item = .{ .label = "&GPN" }, .cap = @fromBackingInt(@intCast(7)), .sub_items = &mid_items_narrow },
 };
 
 test "ContextMenu attenuation: deep nesting preserves authority when each level matches the parent cap" {
@@ -1835,18 +1835,18 @@ test "ContextMenu attenuation: deep nesting preserves authority when each level 
     // Level 2: Mid declared cap=7 ⊆ GP(7) → honored as 7.
     var mid: ContextMenu = undefined;
     var mid_buf: [MAX_SUB_ITEMS]Item = undefined;
-    try testing.expect(gp.openSubmenu(&mid, &mid_buf, &layer, gp_rect, bounds, .{ .held = &.{7} }));
-    try testing.expectEqual(@as(Cap, 7), mid.items[0].cap);
+    try testing.expect(gp.openSubmenu(&mid, &mid_buf, &layer, gp_rect, bounds, .{ .held = &.{@fromBackingInt(@intCast(7))} }));
+    try testing.expectEqual(@as(Cap, @fromBackingInt(@intCast(7))), mid.items[0].cap);
     try testing.expect(mid.items[0].isBranch());
 
     // Level 3: opening Mid (effective cap 7) attenuates grandchildren vs 7.
     const mid_rect = ContextMenu.subRectFor(mid.items, gp_rect, 0, bounds);
     var leaf: ContextMenu = undefined;
     var leaf_buf: [MAX_SUB_ITEMS]Item = undefined;
-    try testing.expect(mid.openSubmenu(&leaf, &leaf_buf, &layer, mid_rect, bounds, .{ .held = &.{7} }));
+    try testing.expect(mid.openSubmenu(&leaf, &leaf_buf, &layer, mid_rect, bounds, .{ .held = &.{@fromBackingInt(@intCast(7))} }));
     try testing.expectEqual(@as(usize, 2), leaf.items.len);
     try testing.expectEqual(@as(?Cap, core.PUBLIC), leaf.items[0].cap); // GcPublic honored
-    try testing.expectEqual(@as(Cap, 7), leaf.items[1].cap); // GcCap7 honored (7 ⊆ 7)
+    try testing.expectEqual(@as(Cap, @fromBackingInt(@intCast(7))), leaf.items[1].cap); // GcCap7 honored (7 ⊆ 7)
 }
 
 test "ContextMenu attenuation: narrowing an intermediate restricts the whole subtree below it" {
@@ -1859,7 +1859,7 @@ test "ContextMenu attenuation: narrowing an intermediate restricts the whole sub
     // Level 2: Mid declared PUBLIC ⊆ GP(7) → honored as PUBLIC (the intermediate narrowed itself).
     var mid: ContextMenu = undefined;
     var mid_buf: [MAX_SUB_ITEMS]Item = undefined;
-    try testing.expect(gp.openSubmenu(&mid, &mid_buf, &layer, gp_rect, bounds, .{ .held = &.{7} }));
+    try testing.expect(gp.openSubmenu(&mid, &mid_buf, &layer, gp_rect, bounds, .{ .held = &.{@fromBackingInt(@intCast(7))} }));
     try testing.expectEqual(@as(?Cap, core.PUBLIC), mid.items[0].cap);
 
     // Level 3: Mid's effective cap is PUBLIC, so it can open with NO cap and can delegate ONLY PUBLIC.
@@ -1939,7 +1939,7 @@ test "ContextMenu pointer: a cap-denied leaf fires nothing and the menu stays op
     _ = pressAt(&router, scene, r.x + 2, r.y + 4); // "Paste", cap 5, menu holds none
     try testing.expectEqual(@as(u32, 0), cm_fired);
     try testing.expectEqual(@as(usize, 1), layer.count);
-    cm.invoke_caps = .{ .held = &.{5} };
+    cm.invoke_caps = .{ .held = &.{@fromBackingInt(@intCast(5))} };
     _ = pressAt(&router, scene, r.x + 2, r.y + 3); // separator
     _ = pressAt(&router, scene, r.x, r.y + 2); // left border
     try testing.expectEqual(@as(u32, 0), cm_fired);
@@ -2185,7 +2185,7 @@ test "ContextMenu a11y: an agent's scroll on a branch row opens its submenu (the
     var cm = ContextMenu.init(&branch_items_global); // Edit (branch), View (leaf), Format (branch, cap 7)
     var cascade = ContextMenu.Cascade(2){};
     cm.submenu = cascade.hook();
-    cm.invoke_caps = .{ .held = &.{7} };
+    cm.invoke_caps = .{ .held = &.{@fromBackingInt(@intCast(7))} };
     var layer = OverlayLayer{};
     layer.bounds = bounds;
     try cm.open(&layer, null, 2, 2);
@@ -2197,17 +2197,17 @@ test "ContextMenu a11y: an agent's scroll on a branch row opens its submenu (the
     try testing.expect(layer.contains(&cascade.children[0].control));
     // The cap gates the verb, as everywhere: Format needs 7.
     try testing.expectError(error.Denied, semantic.invokeAction(kids[2], .scroll, .{}));
-    try semantic.invokeAction(kids[2], .scroll, .{ .held = &.{7} });
+    try semantic.invokeAction(kids[2], .scroll, .{ .held = &.{@fromBackingInt(@intCast(7))} });
     try testing.expectEqual(@as(usize, 2), cm.highlight); // the verb moved the cursor to that row
     try testing.expectEqual(@as(usize, 2), layer.count); // one open child per level: Format replaced Edit
 }
 
 test "ContextMenu a11y: an attenuated (null cap) row is shown but projects no verb" {
     const sub = [_]Item{
-        .{ .menu_item = .{ .label = "Ok", .action = subAction }, .cap = 7 },
-        .{ .menu_item = .{ .label = "Forged", .action = subAction }, .cap = 9 },
+        .{ .menu_item = .{ .label = "Ok", .action = subAction }, .cap = @fromBackingInt(@intCast(7)) },
+        .{ .menu_item = .{ .label = "Forged", .action = subAction }, .cap = @fromBackingInt(@intCast(9)) },
     };
-    const top = [_]Item{.{ .menu_item = .{ .label = "&Tools" }, .cap = 7, .sub_items = &sub }};
+    const top = [_]Item{.{ .menu_item = .{ .label = "&Tools" }, .cap = @fromBackingInt(@intCast(7)), .sub_items = &sub }};
     const bounds = Size{ .w = 60, .h = 20 };
     var cm = ContextMenu.init(&top);
     var layer = OverlayLayer{};
@@ -2215,7 +2215,7 @@ test "ContextMenu a11y: an attenuated (null cap) row is shown but projects no ve
     _ = try layer.push(&cm.control, pr, null);
     var child: ContextMenu = undefined;
     var buf: [MAX_SUB_ITEMS]Item = undefined;
-    try testing.expect(cm.openSubmenu(&child, &buf, &layer, pr, bounds, .{ .held = &.{7} }));
+    try testing.expect(cm.openSubmenu(&child, &buf, &layer, pr, bounds, .{ .held = &.{@fromBackingInt(@intCast(7))} }));
     const kids = child.control.vtable.children(&child.control);
     try testing.expectEqual(@as(usize, 2), kids.len); // still listed
     try testing.expectEqual(@as(usize, 1), kids[0].actions.len);

@@ -331,13 +331,13 @@ pub export fn prism_control_set_invoke_caps(c: ?*cabi.PrismControl, caps: ?[*]co
     // lowered in Debug to a whole-union (31 KB) stack copy just to read a tag byte. The kind
     // guard above keeps its place: it owns the ERROR CODE and must run before the allocation.
     switch (node.body) {
-        .button => |*p| p.invoke_caps = .{ .held = held },
-        .checkbox => |*p| p.invoke_caps = .{ .held = held },
-        .radiobutton => |*p| p.invoke_caps = .{ .held = held },
-        .tag => |*p| p.invoke_caps = .{ .held = held },
-        .contextmenu => |*p| p.invoke_caps = .{ .held = held },
-        .slider => |*p| p.invoke_caps = .{ .held = held },
-        .numericupdown => |*p| p.invoke_caps = .{ .held = held },
+        .button => |*p| p.invoke_caps = .{ .held = cabi.capsOf(held) },
+        .checkbox => |*p| p.invoke_caps = .{ .held = cabi.capsOf(held) },
+        .radiobutton => |*p| p.invoke_caps = .{ .held = cabi.capsOf(held) },
+        .tag => |*p| p.invoke_caps = .{ .held = cabi.capsOf(held) },
+        .contextmenu => |*p| p.invoke_caps = .{ .held = cabi.capsOf(held) },
+        .slider => |*p| p.invoke_caps = .{ .held = cabi.capsOf(held) },
+        .numericupdown => |*p| p.invoke_caps = .{ .held = cabi.capsOf(held) },
         else => unreachable,
     }
     return cabi.PRISM_OK;
@@ -2674,7 +2674,7 @@ pub export fn prism_remotepane_new(t: ?*cabi.PrismTree, handle: u32, caps: ?[*]c
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     };
-    node.* = .{ .kind = .remotepane, .tree = tree, .body = .{ .remotepane = prism.RemotePane.init(handle, .{ .held = caps_copy }) } };
+    node.* = .{ .kind = .remotepane, .tree = tree, .body = .{ .remotepane = prism.RemotePane.init(handle, .{ .held = cabi.capsOf(caps_copy) }) } };
     return cabi.commitNode(tree, node);
 }
 pub export fn prism_remotepane_set_projection(c: ?*cabi.PrismControl, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
@@ -3216,9 +3216,9 @@ fn buildCellButtons(
         cells[at] = .{
             .label = try cabi.copyToArena(tree, try cabi.sliceOf(d.label_ptr, d.label_len)),
             .handler = cabi.cellButtonTrampoline,
-            .cap = d.cap,
+            .cap = cabi.capOf(d.cap),
             .ctx = ctx,
-            .invoke_caps = .{ .held = try a.dupe(u16, try cabi.sliceOfU16(d.invoke_caps_ptr, d.invoke_caps_len)) },
+            .invoke_caps = .{ .held = cabi.capsOf(try a.dupe(u16, try cabi.sliceOfU16(d.invoke_caps_ptr, d.invoke_caps_len))) },
         };
     }
     // Every slot is now written exactly once: `descs.len` distinct in-range (row, col) pairs, each
@@ -3308,7 +3308,7 @@ pub export fn prism_breadcrumb_new(t: ?*cabi.PrismTree, segments: ?[*]const Pris
             tree.last_error = cabi.PRISM_ERR_OOM;
             return null;
         };
-        segs[i] = .{ .label = label, .action = .{ .verb = .invoke, .cap = d.cap } };
+        segs[i] = .{ .label = label, .action = .{ .verb = .invoke, .cap = cabi.capOf(d.cap) } };
     }
     const node = tree.arena.allocator().create(Node) catch {
         tree.last_error = cabi.PRISM_ERR_OOM;
@@ -3411,7 +3411,7 @@ fn buildMenuLevel(
         // the NEXT row's own already-valid depth value (like treeview.zig.txt's buildForest does) instead
         // of computing one avoids the overflow entirely.
         const is_branch = start.* < descs.len and descs[start.*].depth > depth;
-        const own_cap: ?prism.Cap = if (attenuate) prism.ctxAttenuateChildCap(parent_cap, d.cap) else d.cap;
+        const own_cap: ?prism.Cap = if (attenuate) prism.ctxAttenuateChildCap(parent_cap, cabi.capOf(d.cap)) else cabi.capOf(d.cap);
         if (d.is_separator != 0) {
             if (is_branch) return error.Arg; // a separator can't be a branch (§9b)
             try list.append(a, .{ .menu_item = .{ .label = "", .separator = true } });
@@ -3618,8 +3618,8 @@ fn openSubmenuOf(node: *Node, caps: prism.CapSet) OpenSubmenuError!*Node {
     const ccm = child_node.bodyOf(.contextmenu).?; // the cascade child this file just created/adopted
     ccm.parent_menu = cm;
     cm.open_child = ccm; // so a leaf fired by a pointer press on `cm` closes this child too (01M93YAKB)
-    try cabi.replaceBuf(u16, tree.galloc, &child_node.invoke_caps_buf, cm.invoke_caps.held);
-    ccm.invoke_caps = .{ .held = child_node.invoke_caps_buf.items };
+    try cabi.replaceBuf(u16, tree.galloc, &child_node.invoke_caps_buf, cabi.capsToRaw(cm.invoke_caps.held));
+    ccm.invoke_caps = .{ .held = cabi.capsOf(child_node.invoke_caps_buf.items) };
     const child_rect = prism.ContextMenu.subRectFor(ccm.items, parent_rect, cm.highlight, bounds);
     // `OverlayLayer.push`/`remove` (above, on a branch switch) bump the layer's own generation
     // (01M28PCSY finding 5) -- no separate before/after compare needed.

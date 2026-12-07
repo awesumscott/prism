@@ -558,7 +558,7 @@ fn overlayInvokeHandler(_: *Control, _: ?*anyopaque) void {
 }
 
 test "OverlayLayer.pointerDown: routes a click through the cap-checked invoke" {
-    const ADMIN: Cap = 7;
+    const ADMIN: Cap = @fromBackingInt(@intCast(7));
     var btn = Button.init("Go", &.{.{ .verb = .invoke, .cap = ADMIN, .handler = overlayInvokeHandler }});
     var layer = OverlayLayer{};
     _ = try layer.push(&btn.control, .{ .x = 1, .y = 1, .w = 8, .h = 1 }, null);

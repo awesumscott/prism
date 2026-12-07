@@ -30,7 +30,7 @@ pub export fn prism_breadcrumb_new(t: ?*cabi.PrismTree, segments: ?[*]const Pris
             tree.last_error = cabi.PRISM_ERR_OOM;
             return null;
         };
-        segs[i] = .{ .label = label, .action = .{ .verb = .invoke, .cap = d.cap } };
+        segs[i] = .{ .label = label, .action = .{ .verb = .invoke, .cap = cabi.capOf(d.cap) } };
     }
     const node = tree.arena.allocator().create(Node) catch {
         tree.last_error = cabi.PRISM_ERR_OOM;

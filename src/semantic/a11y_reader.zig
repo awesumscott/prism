@@ -271,7 +271,7 @@ test "A11yReader: reading-order transcript matches expected roles and names" {
 }
 
 test "A11yReader: cap-attenuation — an ADMIN-gated verb is absent without the cap" {
-    const ADMIN: Cap = 3;
+    const ADMIN: Cap = @fromBackingInt(@intCast(3));
     var btn = Button.init("Delete", &.{.{ .verb = .invoke, .cap = ADMIN }});
     btn.control.name = "Delete";
 
@@ -299,7 +299,7 @@ test "A11yReader: cap-attenuation — an ADMIN-gated verb is absent without the 
 // The REVERT-PROOF at the end confirms the guard isn't vacuous: the SAME tree WITH the cap DOES
 // put the name into the transcript (proving the name was present in the source tree all along).
 test "A11yReader LOAD-BEARING: redacted subtree name NEVER enters the transcript" {
-    const SECRET: Cap = 7;
+    const SECRET: Cap = @fromBackingInt(@intCast(7));
 
     // A field that requires SECRET to observe, NOT tombstoned ⇒ silence (not even a sealed marker).
     var secret_field = TextBlock.init("k");
@@ -356,7 +356,7 @@ test "A11yReader LOAD-BEARING: redacted subtree name NEVER enters the transcript
 }
 
 test "A11yReader: tombstoned (sealed) node appears as a sealed entry with empty name" {
-    const SECRET: Cap = 5;
+    const SECRET: Cap = @fromBackingInt(@intCast(5));
     var pw = TextBlock.init("k");
     pw.control.role = .field;
     pw.control.name = "password"; // must NOT appear in the entry
@@ -408,7 +408,7 @@ test "A11yReader: state fields (focused, checked, disabled) are preserved in the
 }
 
 test "A11yReader: narrate() produces human-readable AT output, sealed nodes show as 'sealed <role>'" {
-    const SECRET: Cap = 11;
+    const SECRET: Cap = @fromBackingInt(@intCast(11));
 
     var lbl = TextBlock.init("Status");
     lbl.control.role = .label;
@@ -506,7 +506,7 @@ test "A11yReader A4: a node offering every verb discloses them all in the transc
     // A node offering every verb (each cap-held) discloses all of them in
     // the transcript — the AT reader never silently under-reports a verb the invoke path enforces.
 
-    const ALLCAP: Cap = 1;
+    const ALLCAP: Cap = @fromBackingInt(@intCast(1));
     const all_acts = [_]Action{
         .{ .verb = .invoke, .cap = ALLCAP },
         .{ .verb = .toggle, .cap = ALLCAP },

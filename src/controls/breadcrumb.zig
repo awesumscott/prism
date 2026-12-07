@@ -325,7 +325,7 @@ test "Breadcrumb: invokeAction on segment 1's stub runs segment 1's handler (and
     nav_last = 99;
     var bc = Breadcrumb.init(&.{
         .{ .label = "A", .action = .{ .verb = .invoke, .handler = segHandler } },
-        .{ .label = "B", .action = .{ .verb = .invoke, .cap = 7, .handler = segHandler } },
+        .{ .label = "B", .action = .{ .verb = .invoke, .cap = @fromBackingInt(@intCast(7)), .handler = segHandler } },
     });
     var which: usize = 1;
     bc.control.ctx = &which; // the handler reads the breadcrumb's ctx
@@ -335,7 +335,7 @@ test "Breadcrumb: invokeAction on segment 1's stub runs segment 1's handler (and
     try testing.expectEqual(core.Verb.invoke, kids[1].actions[0].verb);
     try testing.expectError(error.Denied, invokeAction(kids[1], .invoke, .{}));
     try testing.expectEqual(@as(u32, 0), nav_hits[1]);
-    try invokeAction(kids[1], .invoke, .{ .held = &.{7} });
+    try invokeAction(kids[1], .invoke, .{ .held = &.{@fromBackingInt(@intCast(7))} });
     try testing.expectEqual(@as(u32, 1), nav_hits[1]);
     try testing.expectEqual(@as(usize, 1), nav_last);
     try invokeAction(kids[0], .invoke, .{}); // PUBLIC
@@ -355,12 +355,12 @@ test "Breadcrumb: a segment with no handler still navigates through on_navigate 
 
 test "Breadcrumb: activate checks the range and the cap, then navigates" {
     nav_last = 99;
-    var bc = Breadcrumb.init(&.{ .{ .label = "A" }, .{ .label = "B", .action = .{ .verb = .invoke, .cap = 3 } } });
+    var bc = Breadcrumb.init(&.{ .{ .label = "A" }, .{ .label = "B", .action = .{ .verb = .invoke, .cap = @fromBackingInt(@intCast(3)) } } });
     bc.on_navigate = onNav;
     try testing.expectError(error.OutOfRange, bc.activate(2, .{}));
     try testing.expectError(error.Denied, bc.activate(1, .{}));
     try testing.expectEqual(@as(usize, 99), nav_last);
-    try bc.activate(1, .{ .held = &.{3} });
+    try bc.activate(1, .{ .held = &.{@fromBackingInt(@intCast(3))} });
     try testing.expectEqual(@as(usize, 1), nav_last);
 }
 
@@ -377,7 +377,7 @@ test "Breadcrumb: activate on a disabled breadcrumb is refused and navigates not
 }
 
 test "Breadcrumb: the projection lists an invoke verb per segment, attenuated by the viewer's caps" {
-    var bc = Breadcrumb.init(&.{ .{ .label = "A" }, .{ .label = "B", .action = .{ .verb = .invoke, .cap = 3 } } });
+    var bc = Breadcrumb.init(&.{ .{ .label = "A" }, .{ .label = "B", .action = .{ .verb = .invoke, .cap = @fromBackingInt(@intCast(3)) } } });
     var v = @import("../semantic/text_sink.zig").SemanticText{};
     @import("../semantic/projection.zig").semanticView(&bc.control, .{ .host_focused = true, .overlay = null }, &v);
     try testing.expect(std.mem.find(u8, v.slice(), "button \"A\" {invoke}") != null);

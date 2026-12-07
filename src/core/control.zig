@@ -391,8 +391,8 @@ pub fn formatTyped(sink: anytype, typed: SemanticValue, style: TypedStyle) void 
 
 /// A capability id. `0` = public (no cap required — structural nodes, labels). Real caps are opaque
 /// tokens a grantor hands an agent membrane; here they're small ids for the standalone lib.
-pub const Cap = u16;
-pub const PUBLIC: Cap = 0;
+pub const Cap = enum(u16) { public = 0, _ };
+pub const PUBLIC: Cap = .public;
 
 /// An action the node offers, gated by `cap`. Invoking it is how an agent/AT drives the UI by VERB
 /// (not by synthesizing keystrokes). A holder sees the action only if it holds `cap` (the projection),
@@ -1394,4 +1394,10 @@ test "incremental measure: an in-place metric change is re-measured only once th
     ctx.generation += 1;
     _ = root.control.measure(.{ .w = 10, .h = 10 }, ctx);
     try testing.expectEqual(@as(usize, 2), a.calls);
+}
+
+test "Cap is a distinct type (not a bare integer) and PUBLIC is one of it" {
+    try testing.expect(@TypeOf(PUBLIC) == Cap);
+    try testing.expect(@typeInfo(Cap) == .@"enum");
+    try testing.expectEqual(@as(u16, 0), @backingInt(PUBLIC));
 }

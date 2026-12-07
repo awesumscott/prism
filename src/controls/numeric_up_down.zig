@@ -627,7 +627,7 @@ test "NumericUpDown.fromControl: the vtable-keyed downcast finds a NumericUpDown
 }
 
 test "NumericUpDown keys: with the set_value cap unheld Right/Home/End are consumed but change nothing; held in invoke_caps they move it" {
-    const ADMIN: core.Cap = 7;
+    const ADMIN: core.Cap = @fromBackingInt(@intCast(7));
     var nud = try NumericUpDown.init(.{ .min = 0, .max = 10, .step = 1, .value = 5 });
     nud.control.actions = &.{.{ .verb = .set_value, .cap = ADMIN }};
     try testing.expect(nud.control.keystroke(Keystroke.key(.arrow_right))); // consumed (focus stays), value unchanged
