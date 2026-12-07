@@ -1260,3 +1260,7 @@
 {"op":"setState","id":"01M98FX6GTR35WR7EPMNF8Q9Y5","state":"done","ts":1796655587327}
 {"op":"appendBody","id":"01M97822SRD8PF2TA7GR21NVZT","text":"Unblocked (2026-12-07): wgz is public at https://github.com/awesumscott/wgz.git (GPL-3.0-only, same as prism). Pin commit 8f690204548a85fe741d322cf99e60debbe1f666: `zig fetch git+https://github.com/awesumscott/wgz.git#8f690204548a85fe741d322cf99e60debbe1f666` succeeds anonymously (package hash wgz-0.0.0-R_ogJXW-aQAw3V4pbCO6e_24cil52BG27ekJCQHBjSXa). Owner ruling: no full gate per task — the Verify line s gate.sh is replaced by the lane-rules targeted checks; the full gate runs at arc end.","ts":1796660655245}
 {"op":"setState","id":"01M97822SRD8PF2TA7GR21NVZT","state":"leased","holder":"lane-29","ts":1796660655272}
+{"op":"setState","id":"01M97822SRD8PF2TA7GR21NVZT","state":"done","ts":1796661901722}
+{"op":"dep","from":"01M970B9YRN0AY0KEXQD84QJJF","to":"01M978DQNY1G6BP31SA7XZGY36","ts":1796661906517}
+{"op":"dep","from":"01M970B9YRN0AY0KEXQD84QJJF","to":"01M970B9D7DM4XGETNN4K1HBTY","ts":1796661906579}
+{"op":"setState","id":"01M978DQNY1G6BP31SA7XZGY36","state":"leased","holder":"lane-28b","ts":1796661906606}
