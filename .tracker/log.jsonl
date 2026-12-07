@@ -1103,3 +1103,4 @@
 {"op":"setState","id":"01M970B8G8GT4GZDK82SWDXZRY","state":"leased","holder":"lane-11","ts":1796622234165}
 {"op":"appendBody","id":"01M970B8HXC1MX3995Q55MTKYP","text":"Note from 11 (2026-12-07): the registry now evicts a hidden shell when full and destroys its HWND, but that shell's realized child entries stay in widgets[] with dead HWNDs (as closed shells already leave them). Release them here, for both eviction and close.","ts":1796623038070}
 {"op":"setState","id":"01M970B8G8GT4GZDK82SWDXZRY","state":"done","ts":1796623257577}
+{"op":"setState","id":"01M970B8FAH4YFN60AR1Y4DX9J","state":"done","ts":1796623538348}
