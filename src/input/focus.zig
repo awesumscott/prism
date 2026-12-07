@@ -10,10 +10,31 @@ const Keystroke = @import("key.zig").Keystroke;
 
 /// Write `c.focused` and tell the control, on a real transition only.
 fn setFocus(c: *Control, on: bool) void {
-    const changed = c.focused != on;
+    const was = c.focused;
     c.focused = on;
     c.invalidate(.visual);
-    if (changed) if (c.on_focus) |f| f(c, on);
+    notifyFocus(c, was);
+}
+
+/// Tell `c` its focus changed from `was`, if it did. Called only once every flag of a transfer is written,
+/// so a handler that moves focus itself (a commit that refocuses) sees a consistent ring.
+fn notifyFocus(c: *Control, was: bool) void {
+    if (c.focused != was) if (c.on_focus) |f| f(c, c.focused);
+}
+
+/// Move the cue from `old` (null: nothing to clear) to `new`: both flags are written before either
+/// control is notified (old's loss first, then new's gain).
+fn transfer(old: ?*Control, new: *Control) void {
+    const was_old = if (old) |o| o.focused else false;
+    const was_new = new.focused;
+    if (old) |o| {
+        o.focused = false;
+        o.invalidate(.visual);
+    }
+    new.focused = true;
+    new.invalidate(.visual);
+    if (old) |o| notifyFocus(o, was_old);
+    notifyFocus(new, was_new);
 }
 
 pub const FocusRing = struct {
@@ -30,25 +51,21 @@ pub const FocusRing = struct {
     /// Move focus by `delta` (+1 next, -1 prev), wrapping; repaint the controls losing/gaining focus.
     pub fn move(self: *FocusRing, delta: isize) void {
         if (self.items.len == 0) return;
-        setFocus(self.items[self.idx], false);
+        const old = self.items[self.idx];
         const n: isize = @intCast(self.items.len);
         var ni: isize = @as(isize, @intCast(self.idx)) + delta;
         ni = @mod(ni, n);
         self.idx = @intCast(ni);
-        setFocus(self.items[self.idx], true);
+        transfer(old, self.items[self.idx]);
     }
     /// Focus `c` if it is a ring member (repainting the control losing and the one gaining the cue).
     /// False, and nothing changed, when it is not a member.
     pub fn focus(self: *FocusRing, c: *Control) bool {
         for (self.items, 0..) |it, i| {
             if (it != c) continue;
-            if (i != self.idx) {
-                if (self.idx < self.items.len) {
-                    setFocus(self.items[self.idx], false);
-                }
-                self.idx = i;
-            }
-            setFocus(c, true);
+            const old: ?*Control = if (i != self.idx and self.idx < self.items.len) self.items[self.idx] else null;
+            self.idx = i;
+            transfer(old, c);
             return true;
         }
         return false;
@@ -357,4 +374,25 @@ test "FocusRing: text is never routing" {
 test "the routing functions take a Keystroke" {
     try testing.expect(@typeInfo(@TypeOf(FocusRing.handleKey)).@"fn".param_types[1].? == Keystroke);
     try testing.expect(@typeInfo(@TypeOf(FocusRing.handleArrow)).@"fn".param_types[1].? == Keystroke);
+}
+
+var refocus_ring: ?*FocusRing = null;
+var refocus_target: ?*Control = null;
+fn refocusOnLoss(_: *Control, gained: bool) void {
+    if (!gained) _ = refocus_ring.?.focus(refocus_target.?);
+}
+
+test "FocusRing.move: a loss handler that refocuses sees both flags written and leaves exactly one control lit" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    a.control.on_focus = refocusOnLoss;
+    const items = [_]*Control{ &a.control, &b.control };
+    var ring = FocusRing.init(&items);
+    refocus_ring = &ring;
+    refocus_target = &a.control;
+    ring.move(1); // a loses, b gains; a's handler sends focus back to a
+    refocus_ring = null;
+    try testing.expect(a.control.focused);
+    try testing.expect(!b.control.focused); // not two lit
+    try testing.expect(ring.focused().? == &a.control);
 }

@@ -12,9 +12,9 @@
 //! both the cell render and the native paint draw its buffer and caret. A value longer than the 256-byte
 //! edit buffer is never edited (it would be truncated, mid-character, and committed): Enter on it does
 //! nothing and the row stays read-only. Pressing Enter again commits (fires `on_commit` with the row
-//! index and new value, then exits edit mode). Pressing Escape cancels without firing `on_commit`. Tab
-//! commits the edit and is passed through so a FocusRing can change focus; losing focus any other way
-//! (the ring moving, an arrow the field declines) commits it too. Enter with no row selected is a no-op.
+//! index and new value, then exits edit mode). Pressing Escape cancels without firing `on_commit`. Losing
+//! focus (Tab, Shift+Tab, an arrow the field declines: the ring moves, `on_focus`) commits the edit too.
+//! Enter with no row selected is a no-op.
 //!
 //! **Layout**: fixed column split: `name_width` cells for the name column (including one trailing
 //! space separator), then `value` fills the remainder. Defaults to `name_width = 12`.
@@ -169,10 +169,6 @@ pub const PropertyGrid = struct {
                     .escape => {
                         self.cancelEdit();
                         return true;
-                    },
-                    .tab => { // commit, then let the FocusRing act on Tab
-                        self.commitEdit();
-                        return false;
                     },
                     else => {},
                 };
@@ -766,14 +762,17 @@ test "PropertyGrid: a value longer than the edit buffer is not editable (no trun
     try testing.expectEqual(@as(usize, EDIT_CAP), pg2.state.editing.slice().len);
 }
 
-test "PropertyGrid: Tab and focus loss commit an edit in progress; a shrunk rows slice does not fire" {
+test "PropertyGrid: Tab (the ring moving) and focus loss commit an edit in progress; a shrunk rows slice does not fire" {
     pg_commit_count = 0;
     const rows = [_]PropertyRow{.{ .name = "W", .value = "10" }};
     var pg = PropertyGrid.init(&rows);
     pg.on_commit = pgCommitCapture;
     try pg.setSelected(0);
     pg.beginEdit();
-    try testing.expect(!pg.control.keystroke(Keystroke.key(.tab))); // declined to the ring, but committed
+    var other = @import("button.zig").Button.init("b", &.{});
+    const items = [_]*Control{ &pg.control, &other.control };
+    var ring = @import("../input/focus.zig").FocusRing.init(&items);
+    try testing.expect(ring.handleKey(Keystroke.key(.tab))); // the ring takes Tab; the focus loss commits
     try testing.expect(!pg.isEditing());
     try testing.expectEqual(@as(u32, 1), pg_commit_count);
 

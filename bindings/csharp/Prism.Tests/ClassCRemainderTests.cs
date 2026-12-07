@@ -241,6 +241,23 @@ public class ClassCRemainderTests
     }
 
     [Fact]
+    public void SetFocus_rethrows_an_exception_a_focus_loss_commit_handler_threw()
+    {
+        using var tree = new PrismTree();
+        var grid = new PropertyGrid(tree, new[] { new PropertyRow("Width", "100") });
+        grid.SetSelected(0);
+        var other = new Button(tree, "other");
+        grid.Committed += (_, _, _) => throw new InvalidOperationException("commit boom");
+        var panel = new StackPanel(tree, Orientation.Vertical, grid, other);
+        tree.Root = panel;
+        tree.Layout(20, 5);
+        tree.SetFocus(grid, other);
+        Assert.True(tree.SendKey(Key.Enter)); // begin the edit
+        // Moving focus away commits the edit inside the native call; the handler's exception must surface here.
+        Assert.Throws<InvalidOperationException>(() => tree.SetFocus(other));
+    }
+
+    [Fact]
     public void Repl_OnEval_round_trips_a_real_result_through_the_out_buffer_convention()
     {
         using var tree = new PrismTree();

@@ -186,7 +186,9 @@ public sealed class PrismTree : IDisposable
         for (int i = 0; i < controls.Length; i++) handles[i] = controls[i].Handle;
         fixed (nint* p = handles)
         {
-            PrismException.ThrowIfError(NativeMethods.prism_tree_set_focus(Handle, p, (nuint)handles.Length));
+            int status = NativeMethods.prism_tree_set_focus(Handle, p, (nuint)handles.Length);
+            RethrowIfParked(); // a focus loss can commit an edit (PropertyGrid): rethrow a parked handler exception before the status
+            PrismException.ThrowIfError(status);
         }
     }
 

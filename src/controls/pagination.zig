@@ -109,7 +109,7 @@ pub const Pagination = struct {
         self.current = clamped;
         if (self.page_sig) |s| s.set(clamped);
         if (clamped != old) {
-            self.control.invalidate(.visual);
+            self.control.invalidate(.measure); // the window moves with the page, so the strip's width does
             if (self.on_change) |h| h(&self.control, clamped, self.control.ctx);
         }
     }
@@ -132,7 +132,7 @@ pub const Pagination = struct {
 
     /// Bind to a `Signal(usize)`. Reads through the signal; `sig.set(p)` drives the pagination.
     pub fn bindPage(self: *Pagination, sig: *Signal(usize)) error{TooManySubscribers}!void {
-        try bindOptional(usize, &self.page_sig, &self.control, sig, .visual);
+        try bindOptional(usize, &self.page_sig, &self.control, sig, .measure); // the window moves with the page
         self.current = @min(sig.get(), self.page_count - 1);
     }
 
@@ -710,4 +710,36 @@ test "Pagination: setPageCount normalises to >= 1, clamps current and fires on_c
     pg.setPageCount(0);
     try testing.expectEqual(@as(usize, 1), pg.page_count);
     try testing.expectEqual(@as(usize, 0), pg.currentPage());
+}
+
+test "Pagination: a page change re-measures, so the wider strip is not clipped to the old width (review b7 P1)" {
+    const saved = glyphs.mode;
+    glyphs.force(.ascii7);
+    defer glyphs.mode = saved;
+    const StackPanel = @import("panels/stack_panel.zig").StackPanel;
+    const Scheduler = @import("../scheduling/scheduling.zig").Scheduler;
+
+    var pg = Pagination.init(100, 0);
+    var row = StackPanel.init(&.{&pg.control});
+    row.orientation = .horizontal;
+    var sched = Scheduler.init(&row.control);
+    const area = Rect{ .x = 0, .y = 0, .w = 40, .h = 1 };
+    try testing.expect(sched.frameLayout(area));
+    try testing.expectEqual(@as(u16, 16), pg.control.rect.w); // "< [1] 2 .. 100 >"
+
+    try testing.expect(pg.control.keystroke(Keystroke.key(.arrow_right))); // page 2: "< 1 [2] 3 .. 100 >"
+    try testing.expect(sched.frameLayout(area)); // no manual re-measure
+    try testing.expectEqual(@as(u16, 18), pg.control.rect.w);
+    var s = try Surface.init(testing.allocator, 40, 1);
+    defer s.deinit(testing.allocator);
+    pg.control.render(&s);
+    var out: [64]u8 = undefined;
+    try testing.expectEqualStrings("< 1 [2] 3 .. 100 >", std.mem.trimEnd(u8, rowText(&s, 40, &out), " "));
+
+    // The same through a bound signal.
+    var sig = Signal(usize).init(1);
+    try pg.bindPage(&sig);
+    sig.set(0);
+    try testing.expect(sched.frameLayout(area));
+    try testing.expectEqual(@as(u16, 16), pg.control.rect.w);
 }
