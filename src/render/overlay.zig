@@ -718,21 +718,21 @@ test "routeLoopKey: a ContextMenu owning the keys over a focused List -- Down mo
     var layer = OverlayLayer{};
     try cm.open(&layer, null, 0, 0, .{ .w = 40, .h = 10 });
     try testing.expectEqual(@as(usize, 0), cm.highlight);
-    const sel_before = list.selected;
+    const sel_before = list.selectedIndex();
     // ContextMenu's handler moves its row and returns false for Down: the arrow still reaches nothing
     // behind the menu (not the List, not the ring).
     try testing.expectEqual(LoopKey.handled, routeLoopKey(&layer, null, &ring, Keystroke.key(.arrow_down), false));
     try testing.expectEqual(@as(usize, 1), cm.highlight);
-    try testing.expectEqual(sel_before, list.selected);
+    try testing.expectEqual(sel_before, list.selectedIndex());
     try testing.expect(list.control.focused);
     // Left is an arrow the menu has no use for at all: nothing behind it moves either.
     try testing.expectEqual(LoopKey.handled, routeLoopKey(&layer, null, &ring, Keystroke.key(.arrow_left), false));
     try testing.expectEqual(@as(usize, 1), cm.highlight);
-    try testing.expectEqual(sel_before, list.selected);
+    try testing.expectEqual(sel_before, list.selectedIndex());
     // Menu closed: the same Down now reaches the List.
     cm.close();
     try testing.expectEqual(LoopKey.handled, routeLoopKey(&layer, null, &ring, Keystroke.key(.arrow_down), false));
-    try testing.expect(list.selected != sel_before);
+    try testing.expect(list.selectedIndex() != sel_before);
     try testing.expectEqual(@as(usize, 1), cm.highlight);
 }
 

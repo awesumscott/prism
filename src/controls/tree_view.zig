@@ -354,36 +354,24 @@ pub const TreeView = struct {
     fn onKeystroke(c: *Control, ks: Keystroke) bool {
         const self: *TreeView = @fieldParentPtr("control", c);
         if (self.rows.len == 0) return false;
+        if (scroll_cursor.stepRow(ks, self.cursor, self.rows.len, self.viewportRows())) |to| {
+            if (to != self.cursor) self.moveCursor(to);
+            return true;
+        }
         switch (ks) {
             .text => |cp| switch (cp) {
-                'k' => return self.keyUp(),
-                'j' => return self.keyDown(),
                 'l' => return self.keyRight(),
                 'h' => return self.keyLeft(),
                 ' ' => return self.keyToggle(),
                 else => return false,
             },
             .chord => |ch| switch (ch.key) {
-                .arrow_up => return self.keyUp(),
-                .arrow_down => return self.keyDown(),
                 .arrow_right => return self.keyRight(),
                 .arrow_left => return self.keyLeft(),
                 .enter => return self.keyToggle(),
                 else => return false,
             },
         }
-    }
-
-    /// Up / 'k' — previous visible row (clamped, no wrap).
-    fn keyUp(self: *TreeView) bool {
-        if (self.cursor > 0) self.moveCursor(self.cursor - 1);
-        return true;
-    }
-
-    /// Down / 'j' — next visible row.
-    fn keyDown(self: *TreeView) bool {
-        if (self.cursor + 1 < self.rows.len) self.moveCursor(self.cursor + 1);
-        return true;
     }
 
     /// Right / 'l' — expand a collapsed branch; if already expanded, step into the first child.
@@ -471,25 +459,19 @@ pub const TreeView = struct {
     fn onContextRequest(c: *Control, req: core.ContextRequest) bool {
         const self: *TreeView = @fieldParentPtr("control", c);
         if (self.on_context == null) return false;
-        const sat = std.math.maxInt(u16);
         if (req.source == .keyboard) {
             if (self.rows.len == 0) return self.requestContext(null, req.x, req.y);
             self.scrollToCursor();
-            const shown = core.shownRect(&self.control) orelse return self.requestContext(self.cursor, req.x, req.y);
-            const k: i32 = @intCast(self.cursor -| self.win.top);
-            var ax: i32 = undefined;
-            var ay: i32 = undefined;
-            if (self.nat_lh > 0) {
-                ax = @as(i32, shown.x) + self.nat_pad;
-                ay = @as(i32, shown.y) + self.nat_pad + (k + 1) * self.nat_lh;
-            } else if (core.shownRect(&self.pool.at(self.cursor).control)) |r| {
-                ax = r.x;
-                ay = @as(i32, r.y) + r.h;
-            } else {
-                ax = req.x;
-                ay = req.y;
-            }
-            return self.requestContext(self.cursor, @intCast(std.math.clamp(ax, 0, sat)), @intCast(std.math.clamp(ay, 0, sat)));
+            const row_shown: ?core.Rect = if (self.nat_lh > 0) blk: {
+                // Native: the row is painted, not arranged; its band follows from the pitch inside the frame.
+                const shown = core.shownRect(&self.control) orelse break :blk null;
+                const k: i32 = @intCast(self.cursor -| self.win.top);
+                const y0 = @as(i32, shown.y) + self.nat_pad + k * self.nat_lh;
+                if (y0 < 0 or y0 > std.math.maxInt(u16)) break :blk null;
+                break :blk .{ .x = shown.x +| self.nat_pad, .y = @intCast(y0), .w = shown.w, .h = self.nat_lh };
+            } else core.shownRect(&self.pool.at(self.cursor).control);
+            const at = scroll_cursor.contextAnchor(row_shown, req);
+            return self.requestContext(self.cursor, at.x, at.y);
         }
         const shown = core.shownRect(&self.control) orelse return self.requestContext(null, req.x, req.y);
         const off: i32 = @as(i32, req.y) - shown.y;
@@ -1999,4 +1981,22 @@ test "TreeView.init: a failure at any allocation frees what was allocated so far
             tv.deinit();
         } else |err| try testing.expectEqual(error.OutOfMemory, err);
     }
+}
+
+test "TreeView: Home/End/PgUp/PgDn move the cursor over the visible rows" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var roots = [_]TreeNode{ .{ .label = "a" }, .{ .label = "b" }, .{ .label = "c" }, .{ .label = "d" }, .{ .label = "e" }, .{ .label = "f" } };
+    var tv = try TreeView.init(arena.allocator(), &roots);
+    defer tv.deinit();
+    _ = tv.control.measure(.{ .w = 8, .h = 3 }, core.layout.cell);
+    tv.control.arrange(.{ .x = 0, .y = 0, .w = 8, .h = 3 });
+    try testing.expect(tv.control.keystroke(Keystroke.key(.end)));
+    try testing.expectEqual(@as(usize, 5), tv.cursor);
+    try testing.expect(tv.control.keystroke(Keystroke.key(.page_up)));
+    try testing.expectEqual(@as(usize, 3), tv.cursor); // 3 rows shown: a page is 2
+    try testing.expect(tv.control.keystroke(Keystroke.key(.home)));
+    try testing.expectEqual(@as(usize, 0), tv.cursor);
+    try testing.expect(tv.control.keystroke(Keystroke.key(.page_down)));
+    try testing.expectEqual(@as(usize, 2), tv.cursor);
 }

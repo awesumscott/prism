@@ -18,7 +18,9 @@ const std = @import("std");
 const pointer = @import("../input/pointer.zig");
 const WheelAccum = pointer.WheelAccum;
 const WheelEvent = pointer.WheelEvent;
-const Rect = @import("../core/core.zig").Rect;
+const core = @import("../core/core.zig");
+const Rect = core.Rect;
+const Keystroke = core.Keystroke;
 
 /// Shift `scroll_top` so `cursor` stays within a `viewport`-row-tall visible window: scrolls down
 /// (forward) the minimum amount if the cursor fell below the window, up (back) if it fell above.
@@ -27,6 +29,58 @@ const Rect = @import("../core/core.zig").Rect;
 pub fn followCursor(scroll_top: *usize, cursor: usize, viewport: usize) void {
     if (cursor >= scroll_top.* + viewport) scroll_top.* = cursor - viewport + 1;
     if (cursor < scroll_top.*) scroll_top.* = cursor;
+}
+
+/// The row-cursor keys every list-shaped control shares: Up/Down and `k`/`j` (one row), Home/End (first/last),
+/// PgUp/PgDn (`pageRows(viewport)` rows). Returns where `ks` puts the cursor (clamped, no wrap; it may equal
+/// `cursor` at an edge, which the key still consumes), or null when `ks` is not a row key or there are no rows.
+/// With no cursor (`null`), a forward key (Down, PgDn, Home) lands on the first row and a backward one (Up,
+/// PgUp, End) on the last. Modifiers are not consulted (Shift+Down steps as Down does).
+pub fn stepRow(ks: Keystroke, cursor: ?usize, len: usize, viewport: usize) ?usize {
+    if (len == 0) return null;
+    const Step = enum { up, down, home, end, pgup, pgdn };
+    const step: Step = switch (ks) {
+        .text => |cp| switch (cp) {
+            'k' => .up,
+            'j' => .down,
+            else => return null,
+        },
+        .chord => |ch| switch (ch.key) {
+            .arrow_up => .up,
+            .arrow_down => .down,
+            .home => .home,
+            .end => .end,
+            .page_up => .pgup,
+            .page_down => .pgdn,
+            else => return null,
+        },
+    };
+    const last = len - 1;
+    const cur = cursor orelse return switch (step) {
+        .down, .home, .pgdn => 0,
+        .up, .end, .pgup => last,
+    };
+    const page = pageRows(viewport);
+    return switch (step) {
+        .up => cur -| 1,
+        .down => @min(cur +| 1, last),
+        .home => 0,
+        .end => last,
+        .pgup => cur -| page,
+        .pgdn => @min(cur +| page, last),
+    };
+}
+
+/// Where a keyboard context request anchors: the bottom-left of the cursor row's shown rect, saturated to
+/// the u16 point an overlay push takes. With no shown rect (the row is clipped away) the request's own
+/// point stands.
+pub fn contextAnchor(row_shown: ?Rect, req: core.ContextRequest) struct { x: u16, y: u16 } {
+    const r = row_shown orelse return .{ .x = req.x, .y = req.y };
+    const sat = std.math.maxInt(u16);
+    return .{
+        .x = @intCast(@min(@as(i32, r.x), sat)),
+        .y = @intCast(@min(@as(i32, r.y) + r.h, sat)),
+    };
 }
 
 /// What `followCursor` last saw: the cursor and the viewport height. A control re-follows its cursor in
@@ -160,6 +214,45 @@ pub fn rowAt(rect: Rect, y: u16, lead: usize, pitch: usize, win: *const RowWindo
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
+
+test "stepRow: Up/Down/j/k clamp, Home/End jump, PgUp/PgDn move a viewport less a row; empty and non-row keys are null" {
+    const down = Keystroke.key(.arrow_down);
+    const up = Keystroke.key(.arrow_up);
+    try testing.expectEqual(@as(?usize, 3), stepRow(down, 2, 10, 4));
+    try testing.expectEqual(@as(?usize, 9), stepRow(down, 9, 10, 4)); // consumed at the edge
+    try testing.expectEqual(@as(?usize, 0), stepRow(up, 0, 10, 4));
+    try testing.expectEqual(@as(?usize, 4), stepRow(Keystroke.char('j'), 3, 10, 4));
+    try testing.expectEqual(@as(?usize, 2), stepRow(Keystroke.char('k'), 3, 10, 4));
+    try testing.expectEqual(@as(?usize, 0), stepRow(Keystroke.key(.home), 7, 10, 4));
+    try testing.expectEqual(@as(?usize, 9), stepRow(Keystroke.key(.end), 2, 10, 4));
+    try testing.expectEqual(@as(?usize, 5), stepRow(Keystroke.key(.page_down), 2, 10, 4)); // 4 - 1 rows
+    try testing.expectEqual(@as(?usize, 9), stepRow(Keystroke.key(.page_down), 8, 10, 4));
+    try testing.expectEqual(@as(?usize, 2), stepRow(Keystroke.key(.page_up), 5, 10, 4));
+    try testing.expectEqual(@as(?usize, 0), stepRow(Keystroke.key(.page_up), 1, 10, 4));
+    try testing.expectEqual(@as(?usize, 1), stepRow(Keystroke.key(.page_down), 0, 10, 1)); // a one-row viewport still moves
+    // No cursor: forward keys land on the first row, backward keys on the last.
+    try testing.expectEqual(@as(?usize, 0), stepRow(down, null, 10, 4));
+    try testing.expectEqual(@as(?usize, 0), stepRow(Keystroke.key(.page_down), null, 10, 4));
+    try testing.expectEqual(@as(?usize, 9), stepRow(up, null, 10, 4));
+    try testing.expectEqual(@as(?usize, 9), stepRow(Keystroke.key(.end), null, 10, 4));
+    // Empty list and keys that are not row keys.
+    try testing.expectEqual(@as(?usize, null), stepRow(down, null, 0, 4));
+    try testing.expectEqual(@as(?usize, null), stepRow(Keystroke.key(.end), 0, 0, 4));
+    try testing.expectEqual(@as(?usize, null), stepRow(Keystroke.key(.enter), 2, 10, 4));
+    try testing.expectEqual(@as(?usize, null), stepRow(Keystroke.char('x'), 2, 10, 4));
+}
+
+test "contextAnchor: the bottom-left of the shown rect, the request's point when nothing shows" {
+    const req = core.ContextRequest{ .x = 7, .y = 8, .source = .keyboard };
+    const a = contextAnchor(.{ .x = 3, .y = 4, .w = 5, .h = 2 }, req);
+    try testing.expectEqual(@as(u16, 3), a.x);
+    try testing.expectEqual(@as(u16, 6), a.y);
+    const b = contextAnchor(null, req);
+    try testing.expectEqual(@as(u16, 7), b.x);
+    try testing.expectEqual(@as(u16, 8), b.y);
+    const c = contextAnchor(.{ .x = 0, .y = 65535, .w = 1, .h = 3 }, req);
+    try testing.expectEqual(@as(u16, 65535), c.y);
+}
 
 test "followCursor: cursor inside the window ⇒ no change" {
     var top: usize = 2;

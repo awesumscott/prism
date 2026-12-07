@@ -652,7 +652,7 @@ pub const specs = [_]ControlSpec{
     .{ .name = "list", .Type = prism.List, .kind_tag = 52, .frozen = true, .ctor = &.{
         .{ .name = "items", .kind = .items_str },
     }, .binds = &.{
-        .{ .suffix = "selected", .field = "selected_sig", .kind = .u32, .level = .visual },
+        .{ .suffix = "selected", .field = "sel", .kind = .u32, .level = .visual },
     }, .observe = .selected_row },
     // TableView: cells cross as ONE flat row-major `items_str` (`cells_n == rows_n * cols_n`, checked by
     // the template), and `rows_n` is a bare `size_t` — the frozen-only `ArgKind.usize`. `buttons` is the

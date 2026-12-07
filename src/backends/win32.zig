@@ -7973,7 +7973,7 @@ test "item refill: List/ComboBox setItems refills the native LISTBOX/COMBOBOX, a
     _ = SendMessageW(lb, ptr.WM_LBUTTONUP, 0, lp);
     try testing.expectEqual(@as(u32, 1), v_confirm_calls);
     try testing.expectEqual(@as(usize, 2), v_confirm_index);
-    try testing.expectEqual(@as(?usize, 2), list.selected);
+    try testing.expectEqual(@as(?usize, 2), list.selectedIndex());
     try testing.expect(vWideEql(vListText(lb, LB_GETTEXT, v_confirm_index, &buf), "gamma"));
 }
 
@@ -8011,7 +8011,7 @@ test "LISTBOX paging: a lone List in a ScrollViewer scrolls itself natively, and
         _ = SendMessageW(lb, WM_KEYDOWN, VK_NEXT, 1);
         const cur = SendMessageW(lb, LB_GETCURSEL, 0, 0);
         try testing.expect(cur > 1 and cur <= visible); // one native page, not the whole list
-        try testing.expectEqual(@as(?usize, @intCast(cur)), list.selected); // the model heard it through the host's forwarding
+        try testing.expectEqual(@as(?usize, @intCast(cur)), list.selectedIndex()); // the model heard it through the host's forwarding
         _ = SendMessageW(lb, WM_KEYDOWN, VK_NEXT, 1); // the second page scrolls the LISTBOX itself
         try testing.expect(SendMessageW(lb, LB_GETCURSEL, 0, 0) > visible);
         try testing.expect(SendMessageW(lb, LB_GETTOPINDEX, 0, 0) > 0);
@@ -8044,7 +8044,7 @@ test "LISTBOX paging: a lone List in a ScrollViewer scrolls itself natively, and
         // A page of the viewport, never the native page of a 100-row-tall LISTBOX (which lands on the last row).
         try testing.expect(cur >= 1);
         try testing.expect(cur <= @divFloor(hc.bottom, item_h));
-        try testing.expectEqual(@as(?usize, @intCast(cur)), list.selected);
+        try testing.expectEqual(@as(?usize, @intCast(cur)), list.selectedIndex());
         // Paging on again keeps moving forward by a page, and the host follows the selection.
         _ = SendMessageW(lb, WM_KEYDOWN, VK_NEXT, 1);
         const cur2 = SendMessageW(lb, LB_GETCURSEL, 0, 0);
@@ -8097,7 +8097,7 @@ test "app-driven selection: moving a table, list and tree cursor from code selec
         try w.present(&list.control);
         const lb = vWidget(&w, .listbox);
         try testing.expect(lb != null);
-        try testing.expectEqual(@as(?usize, null), list.selected);
+        try testing.expectEqual(@as(?usize, null), list.selectedIndex());
         try testing.expectEqual(@as(LRESULT, -1), SendMessageW(lb, LB_GETCURSEL, 0, 0));
         w.sync();
         try testing.expectEqual(@as(LRESULT, -1), SendMessageW(lb, LB_GETCURSEL, 0, 0)); // a sync does not invent one

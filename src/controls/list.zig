@@ -4,8 +4,9 @@
 //! arena the owning View holds + frees on rebuild) and `init` is fallible. v1 rows are plain text; a
 //! generic `List(comptime T)` with a per-item row factory is the documented generalization.
 //!
-//! **Selection model**: `selected` is the highlighted index (`null` = nothing selected). Up/Down arrow
-//! keys move the selection (clamped; does not wrap). Enter confirms (fires `on_confirm` if set). A click selects
+//! **Selection model**: `sel` is the one source of the highlighted index (`selectedIndex()` reads it; `null` =
+//! nothing selected): a local index, or a bound `Signal(usize)` whose value `>= items.len` reads as none.
+//! Up/Down (`k`/`j`), Home/End and PgUp/PgDn (`scroll_cursor.stepRow`) move the selection (clamped; does not wrap). Enter confirms (fires `on_confirm` if set). A click selects
 //! the row under it in every look, and a click on the already-selected row confirms (the second click of a LISTBOX). The
 //! selected row is rendered with the `accent` foreground and with `sem_state.selected` set on its row
 //! control (so the semantic projection can report it). A `Signal(usize)` can be bound via `bindSelected`
@@ -35,6 +36,8 @@ const Color = core.Color;
 const Theme = core.Theme;
 
 pub const List = struct {
+    pub const Selection = union(enum) { local: ?usize, bound: *Signal(usize) };
+
     control: Control,
     rows: []TextBlock, // one per item, allocated (stable addresses for the kid pointers)
     kids: []*Control, // parallel pointers into `rows`, for the tree walk / layout
@@ -46,11 +49,15 @@ pub const List = struct {
     sem_sel: ?usize = null,
     sem_full: bool = true,
     alloc: std.mem.Allocator, // captured by init so `setItems` reallocates from the same (arena) allocator
-    /// The currently highlighted row index, or `null` if nothing is selected.
-    selected: ?usize = null,
-    /// Optional bound signal. When set, `selectedIndex()` reads through it; external `sig.set` moves
-    /// the selection. Local selection changes write back through the signal too (two-way).
-    selected_sig: ?*Signal(usize) = null,
+    /// The selection's ONE source: a local index (`null` = nothing selected) or a bound `Signal(usize)`
+    /// (external `sig.set` moves the selection; keys and clicks write back through it). A bound value
+    /// `>= items.len` reads as none. `selectedIndex()` is the only reader.
+    sel: Selection = .{ .local = null },
+    /// Optional context-request hook (a right-click or the Menu key on the list), the TableView's `on_context`
+    /// shape: a pointer request selects the row under it, the keyboard asks about the selected row anchored at
+    /// the bottom-left of its shown rect. `row` is null for the blank area (or an empty list). Returning from
+    /// it consumes the request; unset, the request continues outward.
+    on_context: ?*const fn (*Control, row: ?usize, x: u16, y: u16, ctx: ?*anyopaque) void = null,
     /// Optional callback fired when the user confirms a selection (Enter key or click).
     /// Receives `(*Control, confirmed_index, ctx)`.
     on_confirm: ?*const fn (*Control, index: usize, ctx: ?*anyopaque) void = null,
@@ -93,7 +100,7 @@ pub const List = struct {
     pub fn init(alloc: std.mem.Allocator, items: []const []const u8) !List {
         const built = try makeRows(alloc, items);
         return .{
-            .control = .{ .vtable = &vtable, .role = .list, .on_keystroke = onKeystroke, .on_invalidate = onInvalidate, .on_wheel = onWheel },
+            .control = .{ .vtable = &vtable, .role = .list, .on_keystroke = onKeystroke, .on_invalidate = onInvalidate, .on_wheel = onWheel, .on_context_request = onContextRequest },
             .rows = built.rows,
             .kids = built.kids,
             .items = items,
@@ -131,7 +138,12 @@ pub const List = struct {
         self.win.follow = .{}; // the next arrange re-follows the (clamped) selection
         self.win.forget(); // the fresh rows are unarranged
         self.sem_full = true;
-        if (self.selected) |s| self.selected = if (items.len == 0) null else @min(s, items.len - 1);
+        switch (self.sel) { // a bound signal is the app's: a value past the new end just reads as none
+            .local => |l| if (l) |s| {
+                self.sel = .{ .local = if (items.len == 0) null else @min(s, items.len - 1) };
+            },
+            .bound => {},
+        }
         if (items.len == 0) {
             self.win.top = 0;
         } else if (self.win.top >= items.len) {
@@ -142,12 +154,11 @@ pub const List = struct {
 
     /// The effective selected index (reads through the bound signal if one is set).
     pub fn selectedIndex(self: *const List) ?usize {
-        if (self.selected_sig) |s| {
-            const v = s.get();
+        return switch (self.sel) {
+            .local => |l| l,
             // A signal value past the current items length is treated as "nothing selected" gracefully.
-            return if (self.items.len == 0 or v >= self.items.len) null else v;
-        }
-        return self.selected;
+            .bound => |s| if (s.get() >= self.items.len) null else s.get(),
+        };
     }
 
     /// Set the selected index. Clamps to valid range (no-op on empty list). Propagates through the
@@ -155,9 +166,11 @@ pub const List = struct {
     pub fn setSelected(self: *List, idx: usize, confirm: bool) void {
         if (self.items.len == 0) return;
         const clamped = @min(idx, self.items.len - 1);
-        const old = self.selected;
-        self.selected = clamped;
-        if (self.selected_sig) |s| s.set(clamped);
+        const old = self.selectedIndex();
+        switch (self.sel) {
+            .local => self.sel = .{ .local = clamped },
+            .bound => |s| s.set(clamped),
+        }
         self.scrollToSelected(); // native: keep the new selection inside the visible row window
         // Cell-mode cursor-follow: notify the enclosing ScrollViewer (if wired) so the viewport
         // scrolls to keep the selection visible. Rows are arranged at y=0,1,… inside the SV's
@@ -178,12 +191,12 @@ pub const List = struct {
 
     /// Bind to a `Signal(usize)`. External `sig.set(n)` drives the List selection.
     pub fn bindSelected(self: *List, sig: *Signal(usize)) error{TooManySubscribers}!void {
-        try bindOptional(usize, &self.selected_sig, &self.control, sig, .visual);
-        // Sync local state from the signal's current value.
-        if (self.items.len > 0) {
-            const v = sig.get();
-            self.selected = if (v < self.items.len) v else null;
-        }
+        var cur: ?*Signal(usize) = switch (self.sel) {
+            .bound => |b| b,
+            .local => null,
+        };
+        try bindOptional(usize, &cur, &self.control, sig, .visual);
+        self.sel = .{ .bound = sig };
         // Invalidate so `onInvalidate` (below) syncs `sem_state.selected` on the rows RIGHT NOW — a
         // semantic read immediately after bind, with no frame in between, must see the bound value
         // (01M28PCSY finding 1), not wait for the next render.
@@ -192,41 +205,30 @@ pub const List = struct {
 
     /// Drop the signal binding.
     pub fn unbindSelected(self: *List) void {
-        unbindOptional(usize, &self.selected_sig, &self.selected, &self.control);
+        var cur: ?*Signal(usize) = switch (self.sel) {
+            .bound => |b| b,
+            .local => return,
+        };
+        const was = self.selectedIndex(); // keep showing what the signal showed
+        unbindOptional(usize, &cur, null, &self.control);
+        self.sel = .{ .local = was };
     }
 
     fn onKeystroke(c: *Control, ks: Keystroke) bool {
         const self: *List = @fieldParentPtr("control", c);
         if (self.items.len == 0) return false;
-        switch (ks) {
-            .text => |cp| switch (cp) {
-                'k' => return self.stepUp(),
-                'j' => return self.stepDown(),
-                else => return false,
-            },
-            .chord => |ch| switch (ch.key) {
-                .arrow_up => return self.stepUp(),
-                .arrow_down => return self.stepDown(),
-                .enter => { // confirm current selection
-                    if (self.selected) |idx| self.setSelected(idx, true);
-                    return true;
-                },
-                else => return false,
-            },
+        if (scroll_cursor.stepRow(ks, self.selectedIndex(), self.items.len, self.viewportRows())) |to| {
+            if (to != self.selectedIndex()) self.setSelected(to, false);
+            return true;
         }
-    }
-
-    fn stepUp(self: *List) bool {
-        const cur = self.selected orelse self.items.len; // if none, Up selects last
-        if (cur > 0) self.setSelected(cur - 1, false);
-        return true;
-    }
-
-    fn stepDown(self: *List) bool {
-        const cur = self.selected orelse std.math.maxInt(usize);
-        const next = if (cur == std.math.maxInt(usize)) 0 else cur + 1;
-        if (next < self.items.len) self.setSelected(next, false);
-        return true;
+        switch (ks) {
+            .chord => |ch| if (ch.key == .enter) { // confirm current selection
+                if (self.selectedIndex()) |idx| self.setSelected(idx, true);
+                return true;
+            },
+            .text => {},
+        }
+        return false;
     }
 
     /// Native projection: a scrollable single-select row list. The cell render stays a stack of text rows
@@ -348,11 +350,56 @@ pub const List = struct {
     /// it (`on_confirm`), as a second click does in a LISTBOX. A click that lands on no row is not taken.
     fn onPointer(c: *Control, _: u16, y: u16, _: core.CapSet) bool {
         const self: *List = @fieldParentPtr("control", c);
-        const lead: usize = if (self.nat_lh != 0) self.nat_pad else 0;
-        const pitch: usize = if (self.nat_lh != 0) self.nat_lh else 1;
-        const row = scroll_cursor.rowAt(self.control.rect, y, lead, pitch, &self.win, self.viewportRows(), self.rows.len) orelse return false;
+        const row = scroll_cursor.rowAt(self.control.rect, y, self.rowLead(), self.rowPitch(), &self.win, self.viewportRows(), self.rows.len) orelse return false;
         self.setSelected(row, self.selectedIndex() == row);
         return true;
+    }
+
+    /// Row geometry shared by the click and the context request: rows begin `lead` units in and are `pitch` apart.
+    fn rowLead(self: *const List) usize {
+        return if (self.nat_lh != 0) self.nat_pad else 0;
+    }
+
+    fn rowPitch(self: *const List) usize {
+        return if (self.nat_lh != 0) self.nat_lh else 1;
+    }
+
+    /// The ONE model step of a context request, for every projection: a right-clicked row is selected, then the
+    /// hook gets it. `row` null leaves the selection alone and reports a null row. False, with nothing done, when
+    /// no hook is set, so the request continues outward.
+    pub fn requestContext(self: *List, row: ?usize, x: u16, y: u16) bool {
+        const hook = self.on_context orelse return false;
+        var shown: ?usize = null;
+        if (row) |r| if (r < self.rows.len) {
+            if (self.selectedIndex() != r) self.setSelected(r, false);
+            shown = r;
+        };
+        hook(&self.control, shown, x, y, self.control.ctx);
+        return true;
+    }
+
+    /// `Control.on_context_request`: a pointer request resolves the row at the point (the frame and the blank
+    /// area below the rows are a null row); the keyboard asks about the selected row, scrolled into view,
+    /// anchored at the bottom-left of its shown rect.
+    fn onContextRequest(c: *Control, req: core.ContextRequest) bool {
+        const self: *List = @fieldParentPtr("control", c);
+        if (self.on_context == null) return false;
+        if (req.source == .keyboard) {
+            const sel = self.selectedIndex() orelse return self.requestContext(null, req.x, req.y);
+            self.scrollToSelected();
+            const a = scroll_cursor.contextAnchor(self.rowShownRect(sel), req);
+            return self.requestContext(sel, a.x, a.y);
+        }
+        const shown = core.shownRect(&self.control) orelse return self.requestContext(null, req.x, req.y);
+        if (req.y < shown.y) return self.requestContext(null, req.x, req.y);
+        const row = scroll_cursor.rowAtOffset(req.y - shown.y, self.rowLead(), self.rowPitch(), self.win.top, self.viewportRows(), self.rows.len);
+        return self.requestContext(row, req.x, req.y);
+    }
+
+    /// Where row `i` is shown: its arranged rect (both looks arrange the window's rows at real rects).
+    fn rowShownRect(self: *const List, i: usize) ?Rect {
+        if (i >= self.rows.len) return null;
+        return core.shownRect(&self.rows[i].control);
     }
 
     /// Write `sem_state.selected` on every row from `selectedIndex()` — the ONE place this happens,
@@ -1382,14 +1429,14 @@ test "List: letters are text, arrows are chords" {
     var list = try List.init(fba.allocator(), &items);
     list.setSelected(0, false);
     try testing.expect(list.control.keystroke(Keystroke.char('j')));
-    try testing.expectEqual(@as(?usize, 1), list.selected);
+    try testing.expectEqual(@as(?usize, 1), list.selectedIndex());
     try testing.expect(list.control.keystroke(Keystroke.key(.arrow_down)));
-    try testing.expectEqual(@as(?usize, 2), list.selected);
+    try testing.expectEqual(@as(?usize, 2), list.selectedIndex());
     try testing.expect(!list.control.keystroke(Keystroke.with(.j, .{ .ctrl = true })));
     try testing.expect(!list.control.keystroke(Keystroke.char(0xF003)));
-    try testing.expectEqual(@as(?usize, 2), list.selected);
+    try testing.expectEqual(@as(?usize, 2), list.selectedIndex());
     try testing.expect(list.control.keystroke(Keystroke.with(.arrow_down, .{ .shift = true })));
-    try testing.expectEqual(@as(?usize, 3), list.selected);
+    try testing.expectEqual(@as(?usize, 3), list.selectedIndex());
 }
 
 // ── 01M970B8E: cell window, click selection, selection sync, measured pitch ──────────────────────
@@ -1497,4 +1544,111 @@ test "List native: paint and arrange read the row pitch layout measured, not the
     const accent = rgbaOf(.yellow, true);
     try testing.expectEqual(accent, ps.get(8, band.y));
     try testing.expect(ps.get(8, band.y - 1) != accent);
+}
+
+// ── 01M970B8P: one stepRow, one selection source, a context request ────────────────────────────────
+
+var conf_idx: ?usize = null;
+fn recConfirm(_: *Control, idx: usize, _: ?*anyopaque) void {
+    conf_idx = idx;
+}
+
+test "List: a signal-bound selection is the one source (Enter confirms it, Down steps from it)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var list = try List.init(arena.allocator(), &.{ "a", "b", "c", "d", "e" });
+    var sig = Signal(usize).init(0);
+    try list.bindSelected(&sig);
+    list.on_confirm = recConfirm;
+    sig.set(2); // the app moves the selection, not the list
+    conf_idx = null;
+    try testing.expect(list.control.keystroke(Keystroke.key(.enter)));
+    try testing.expectEqual(@as(?usize, 2), conf_idx);
+    try testing.expect(list.control.keystroke(Keystroke.key(.arrow_down)));
+    try testing.expectEqual(@as(?usize, 3), list.selectedIndex());
+    try testing.expectEqual(@as(usize, 3), sig.get());
+}
+
+test "List: a shrink leaves ONE answer: a bound value past the new end reads as none, and unbinding keeps it" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var list = try List.init(arena.allocator(), &.{ "a", "b", "c", "d", "e" });
+    var sig = Signal(usize).init(4);
+    try list.bindSelected(&sig);
+    try list.setItems(&.{ "a", "b", "c" });
+    try testing.expectEqual(@as(?usize, null), list.selectedIndex());
+    conf_idx = null;
+    list.on_confirm = recConfirm;
+    _ = list.control.keystroke(Keystroke.key(.enter)); // nothing selected: nothing to confirm
+    try testing.expectEqual(@as(?usize, null), conf_idx);
+    list.unbindSelected();
+    try testing.expectEqual(@as(?usize, null), list.selectedIndex());
+    try testing.expectEqual(@as(usize, 0), sig.list.n_subs);
+}
+
+test "List: Home/End/PgUp/PgDn move the selection (a page is the viewport less a row)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var list = try List.init(arena.allocator(), &.{ "a", "b", "c", "d", "e", "f", "g", "h", "i", "j" });
+    list.setSelected(5, false);
+    try testing.expect(list.control.keystroke(Keystroke.key(.home)));
+    try testing.expectEqual(@as(?usize, 0), list.selectedIndex());
+    try testing.expect(list.control.keystroke(Keystroke.key(.end)));
+    try testing.expectEqual(@as(?usize, 9), list.selectedIndex());
+    _ = list.control.measure(.{ .w = 4, .h = 4 }, core.layout.cell);
+    list.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 4 });
+    try testing.expect(list.control.keystroke(Keystroke.key(.page_up)));
+    try testing.expectEqual(@as(?usize, 0), list.selectedIndex()); // cell mode: the viewport is every row
+}
+
+test "List: a native window pages by the viewport less a row" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var list = try List.init(arena.allocator(), &.{ "a", "b", "c", "d", "e", "f", "g", "h", "i", "j" });
+    list.nat_lh = 10;
+    list.nat_pad = 2;
+    list.control.rect = .{ .x = 0, .y = 0, .w = 50, .h = 44 }; // (44 - 4) / 10 = 4 rows
+    list.setSelected(0, false);
+    try testing.expect(list.control.keystroke(Keystroke.key(.page_down)));
+    try testing.expectEqual(@as(?usize, 3), list.selectedIndex());
+    try testing.expect(list.control.keystroke(Keystroke.key(.page_down)));
+    try testing.expectEqual(@as(?usize, 6), list.selectedIndex());
+    try testing.expect(list.control.keystroke(Keystroke.key(.page_up)));
+    try testing.expectEqual(@as(?usize, 3), list.selectedIndex());
+}
+
+var lctx_calls: u32 = 0;
+var lctx_row: ?usize = null;
+var lctx_x: u16 = 0;
+var lctx_y: u16 = 0;
+fn lctxRecord(_: *Control, row: ?usize, x: u16, y: u16, _: ?*anyopaque) void {
+    lctx_calls += 1;
+    lctx_row = row;
+    lctx_x = x;
+    lctx_y = y;
+}
+
+test "List context request: the Menu key reports the selected row at its shown bottom-left; a click selects the row under it; blank is null; no hook declines" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var list = try List.init(arena.allocator(), &.{ "a", "b", "c" });
+    _ = list.control.measure(.{ .w = 6, .h = 6 }, core.layout.cell);
+    list.control.arrange(.{ .x = 1, .y = 1, .w = 6, .h = 6 }); // rows at y 1, 2, 3
+    const req = list.control.on_context_request.?;
+    try testing.expect(!req(&list.control, .{ .x = 0, .y = 0, .source = .keyboard })); // no hook
+    lctx_calls = 0;
+    list.on_context = lctxRecord;
+    list.setSelected(1, false);
+    try testing.expect(req(&list.control, .{ .x = 0, .y = 0, .source = .keyboard }));
+    try testing.expectEqual(@as(u32, 1), lctx_calls);
+    try testing.expectEqual(@as(?usize, 1), lctx_row);
+    try testing.expectEqual(@as(u16, 1), lctx_x);
+    try testing.expectEqual(@as(u16, 3), lctx_y); // row 1 shows at y 2, its bottom edge is 3
+    try testing.expect(req(&list.control, .{ .x = 2, .y = 3, .source = .pointer }));
+    try testing.expectEqual(@as(?usize, 2), lctx_row);
+    try testing.expectEqual(@as(?usize, 2), list.selectedIndex()); // the right-clicked row is selected
+    try testing.expectEqual(@as(u16, 3), lctx_y);
+    try testing.expect(req(&list.control, .{ .x = 2, .y = 6, .source = .pointer })); // below the rows
+    try testing.expectEqual(@as(?usize, null), lctx_row);
+    try testing.expectEqual(@as(?usize, 2), list.selectedIndex());
 }

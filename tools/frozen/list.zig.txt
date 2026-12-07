@@ -26,13 +26,13 @@ pub export fn prism_list_new(t: ?*cabi.PrismTree, items_ptrs: ?[*]const ?[*]cons
 }
 
 /// Set (or clear, `has_value = 0`) the selected index; `confirm != 0` also fires `on_confirm`. R5 (cabi
-/// review 01M1SQ5S3P): refuses while `selected_sig` is bound, matching every mechanical guarded setter.
+/// review 01M1SQ5S3P): refuses while `sel` is `.bound`, matching every mechanical guarded setter.
 pub export fn prism_list_set_selected(c: ?*cabi.PrismControl, has_value: u8, idx: u32, confirm: u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.list) orelse return cabi.PRISM_ERR_KIND;
-    if (b.selected_sig != null) return cabi.PRISM_ERR_STATE;
+    if (b.sel == .bound) return cabi.PRISM_ERR_STATE;
     if (has_value == 0) {
-        b.selected = null;
+        b.sel = .{ .local = null };
         node.control().invalidate(.visual);
         return cabi.PRISM_OK;
     }
@@ -54,16 +54,13 @@ pub export fn prism_list_bind_selected(c: ?*cabi.PrismControl, sig_h: ?*cabi.Pri
     const ctrl = &lst.control;
     if (!sn.body.u32.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
     // BUG-C (01M1T2JKAH): trySubscribe is idempotent -- re-binding the SAME signal must not unsubscribe it.
-    if (lst.selected_sig) |old| {
-        if (old != &sn.body.u32) old.unsubscribe(ctrl);
+    switch (lst.sel) {
+        .bound => |old| if (old != &sn.body.u32) old.unsubscribe(ctrl),
+        .local => {},
     }
-    lst.selected_sig = &sn.body.u32;
-    // Sync local state from the signal's current value (mirrors `List.bindSelected`'s own logic, via
-    // `trySubscribe` rather than the error-returning `bindOptional`/`subscribe`, which this status-code layer does not use).
-    if (lst.items.len > 0) {
-        const v = sn.body.u32.get();
-        lst.selected = if (v < lst.items.len) v else null;
-    }
+    // The signal is now the one source (`List.bindSelected`'s own logic, via `trySubscribe` rather than the
+    // error-returning `bindOptional`/`subscribe`, which this status-code layer does not use).
+    lst.sel = .{ .bound = &sn.body.u32 };
     ctrl.invalidate(.visual);
     return cabi.PRISM_OK;
 }

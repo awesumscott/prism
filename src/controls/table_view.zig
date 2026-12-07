@@ -567,11 +567,8 @@ pub const TableView = struct {
             if (self.rows.len == 0) return self.requestContext(null, req.x, req.y);
             self.scrollToCursor();
             const ri = self.sortedRow(self.row_cursor);
-            if (core.shownRect(&self.items[ri.index()].control)) |r| {
-                const sat = std.math.maxInt(u16);
-                return self.requestContext(self.row_cursor, @intCast(@min(@as(i32, r.x), sat)), @intCast(@min(@as(i32, r.y) + r.h, sat)));
-            }
-            return self.requestContext(self.row_cursor, req.x, req.y);
+            const at = scroll_cursor.contextAnchor(core.shownRect(&self.items[ri.index()].control), req);
+            return self.requestContext(self.row_cursor, at.x, at.y);
         }
         var n: ?*Control = req.hit;
         while (n) |k| : (n = k.parent) {
@@ -637,10 +634,13 @@ pub const TableView = struct {
     fn onKeystroke(c: *Control, ks: Keystroke) bool {
         const self: *TableView = @fieldParentPtr("control", c);
         if (self.rows.len == 0) return false;
+        const at = self.row_cursor.index();
+        if (scroll_cursor.stepRow(ks, at, self.rows.len, self.dataViewportRows())) |to| {
+            if (to != at) self.moveRow(.at(to));
+            return true;
+        }
         switch (ks) {
             .text => |cp| switch (cp) {
-                'k' => return self.cursorUp(),
-                'j' => return self.cursorDown(),
                 'h' => return self.cursorLeft(),
                 'l' => return self.cursorRight(),
                 's' => { // Sort — toggle sort on the active column cursor
@@ -650,8 +650,6 @@ pub const TableView = struct {
                 else => return false,
             },
             .chord => |ch| switch (ch.key) {
-                .arrow_up => return self.cursorUp(),
-                .arrow_down => return self.cursorDown(),
                 .arrow_left => return self.cursorLeft(),
                 .arrow_right => return self.cursorRight(),
                 .enter => { // Enter — activate the focused cell's action (only a CONTROL/button cell has one)
@@ -666,20 +664,6 @@ pub const TableView = struct {
                 else => return false,
             },
         }
-    }
-
-    /// Previous row.
-    fn cursorUp(self: *TableView) bool {
-        const d = self.row_cursor.index();
-        if (d > 0) self.moveRow(.at(d - 1));
-        return true;
-    }
-
-    /// Next row.
-    fn cursorDown(self: *TableView) bool {
-        const d = self.row_cursor.index();
-        if (d + 1 < self.rows.len) self.moveRow(.at(d + 1));
-        return true;
     }
 
     /// Previous column.
@@ -2940,4 +2924,27 @@ test "TableView native: paint places each cell at the column advance layout meas
         }
     }
     try testing.expectEqual(@as(?u32, cell.rect.x), left);
+}
+
+test "TableView: Home/End/PgUp/PgDn move the row cursor (a page is the viewport less a row)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var rb: [20][1][]const u8 = undefined;
+    var ptrs: [20][]const []const u8 = undefined;
+    var labels: [20][4]u8 = undefined;
+    const tbl = try scrollTable(arena.allocator(), &rb, &ptrs, &labels);
+    _ = tbl.control.measure(.{ .w = 10, .h = 6 }, core.layout.cell);
+    tbl.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 6 }); // header + 5 data rows
+    try testing.expect(tbl.control.keystroke(Keystroke.key(.end)));
+    try testing.expectEqual(DisplayRow.at(19), tbl.row_cursor);
+    try testing.expect(tbl.control.keystroke(Keystroke.key(.page_up)));
+    try testing.expectEqual(DisplayRow.at(15), tbl.row_cursor);
+    try testing.expect(tbl.control.keystroke(Keystroke.key(.home)));
+    try testing.expectEqual(DisplayRow.at(0), tbl.row_cursor);
+    try testing.expect(tbl.control.keystroke(Keystroke.key(.page_down)));
+    try testing.expectEqual(DisplayRow.at(4), tbl.row_cursor);
+    try testing.expectEqual(@as(usize, 0), tbl.win.top); // row 4 is the fifth shown row
+    try testing.expect(tbl.control.keystroke(Keystroke.key(.page_down)));
+    try testing.expectEqual(DisplayRow.at(8), tbl.row_cursor);
+    try testing.expect(tbl.win.top > 0); // the cursor was followed
 }
