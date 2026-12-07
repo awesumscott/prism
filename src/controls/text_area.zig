@@ -141,6 +141,9 @@ pub fn TextAreaTyped(comptime cap: usize) type {
                 .text = self.slice(),
                 .follow_tail = self.follow_tail,
                 .read_only = self.read_only,
+                // The EDIT counts UTF-16 units, the buffer UTF-8 bytes: `cap` units refuses typing at the
+                // capacity for ASCII text; wider text can still exceed it and is refused by the model.
+                .max_text = cap,
             };
         }
 
