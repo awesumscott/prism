@@ -206,7 +206,7 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
                 force_full = false;
             }
             // Chunked: a frame bigger than one AnsiBuf is presented whole, so the swap below is honest.
-            prism.diffPresent(&front, &back, &term, Terminal.present);
+            prism.diffPresent(&front, &back, &term, Terminal.present) catch unreachable; // front/back are allocated and resized together
 
             const tmp = front; // swap (the just-presented frame becomes the new baseline)
             front = back;
@@ -349,7 +349,7 @@ pub fn messageBoxModal(term: *Terminal, req: prism.message_box.Request) std.mem.
         @memset(surf.cells, .{});
         _ = mb.renderModal(&surf, req, focused);
 
-        prism.diffPresent(&prev, &surf, term, Terminal.present);
+        prism.diffPresent(&prev, &surf, term, Terminal.present) catch unreachable; // both surfaces share term.w x term.h
 
         // swap so next diff is against the frame we just presented
         const tmp = surf;

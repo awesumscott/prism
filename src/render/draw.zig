@@ -7,11 +7,12 @@ const Surface = core.Surface;
 const Color = core.Color;
 
 /// Lay `str`'s grapheme clusters into row `y` starting at `x0`, clipped at column `end` (never
-/// half-drawing a wide glyph). Returns the next free column.
+/// half-drawing a wide glyph; width-0 clusters such as control characters are skipped). Returns the next free column.
 pub fn drawText(s: *Surface, x0: u16, y: u16, end: u16, str: []const u8, fg: Color) u16 {
     var it = text.GraphemeIterator.init(str);
     var x = x0;
     while (it.next()) |cl| {
+        if (cl.width == 0) continue; // \n, \t, ESC, C1: nothing to lay out, and a write would hit the clip edge
         if (x + cl.width > end) break;
         s.putCluster(x, y, cl.bytes, cl.width, fg, .default);
         x +|= cl.width;
@@ -30,4 +31,21 @@ pub fn tintSpan(s: *Surface, x0: u16, x1: u16, y: u16, fg: Color, bg: Color) voi
         c.bg = bg;
         s.set(x, y, c);
     }
+}
+
+test "drawText: a trailing newline in an exactly filling span leaves the cell at the clip edge untouched" {
+    const testing = @import("std").testing;
+    var s = try Surface.init(testing.allocator, 8, 1);
+    defer s.deinit(testing.allocator);
+    s.putCluster(6, 0, "|", 1, .white, .default); // the border at column 6
+    const next = drawText(&s, 0, 0, 6, "Saved.\n", .green);
+    try testing.expectEqual(@as(u16, 6), next);
+    try testing.expectEqualStrings("|", s.at(6, 0).glyph());
+    try testing.expectEqual(Color.white, s.at(6, 0).fg);
+    var t = try Surface.init(testing.allocator, 4, 1);
+    defer t.deinit(testing.allocator);
+    _ = drawText(&t, 0, 0, 4, "a\tb\x1bc", .green);
+    try testing.expectEqualStrings("a", t.at(0, 0).glyph());
+    try testing.expectEqualStrings("b", t.at(1, 0).glyph());
+    try testing.expectEqualStrings("c", t.at(2, 0).glyph());
 }

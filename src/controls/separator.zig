@@ -161,9 +161,8 @@ test "Separator: not focusable (on_keystroke is null), no native widget" {
 }
 
 test "Separator(horizontal): renders a line glyph in border color across its width" {
-    const saved = glyphs.mode;
-    glyphs.force(.unicode);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.unicode);
+    defer restore.restore();
 
     var sep = Separator.init();
     _ = sep.control.measure(.{ .w = 5, .h = 1 }, core.layout.cell);
@@ -181,9 +180,8 @@ test "Separator(horizontal): renders a line glyph in border color across its wid
 }
 
 test "Separator(vertical): renders a vertical glyph down its column" {
-    const saved = glyphs.mode;
-    glyphs.force(.unicode);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.unicode);
+    defer restore.restore();
 
     var sep = Separator.initOriented(.vertical);
     _ = sep.control.measure(.{ .w = 1, .h = 4 }, core.layout.cell);
@@ -200,9 +198,8 @@ test "Separator(vertical): renders a vertical glyph down its column" {
 }
 
 test "Separator(ascii7 tier): uses '-' and '|' rather than box-drawing glyphs" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var sep_h = Separator.init();
     _ = sep_h.control.measure(.{ .w = 3, .h = 1 }, core.layout.cell);
@@ -283,9 +280,8 @@ test "Separator native paint: a cell-only theme (pixel == null) does NOT engage 
 }
 
 test "Separator native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
-    const saved = glyphs.mode;
-    glyphs.force(.unicode);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.unicode);
+    defer restore.restore();
     var sep = Separator.init();
     _ = sep.control.measure(.{ .w = 5, .h = 1 }, core.layout.cell);
     sep.control.arrange(.{ .x = 0, .y = 0, .w = 5, .h = 1 });

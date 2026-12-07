@@ -287,9 +287,8 @@ test "Expander: collapsed content is NOT arranged or rendered" {
 }
 
 test "Expander: header renders arrow + title into surface" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var content = TextBlock.init("body");
     var exp = Expander.init("Hi", &content.control);
@@ -305,9 +304,8 @@ test "Expander: header renders arrow + title into surface" {
 }
 
 test "Expander: expanded — content renders in the rows below the header" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var content = TextBlock.init("body");
     var exp = Expander.init("Hi", &content.control);
@@ -419,9 +417,8 @@ test "Expander native paint: a cell-only theme (pixel == null) does NOT engage (
 }
 
 test "Expander native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var content = TextBlock.init("body");
     var exp = Expander.init("Hi", &content.control);

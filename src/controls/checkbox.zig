@@ -294,19 +294,19 @@ test "Checkbox: set() only fires/invalidates on an actual change" {
 }
 
 test "Checkbox: follows the glyph tier — only .unicode gets the ballot box" {
-    defer core.glyphs.mode = .auto;
     var cb = Checkbox.init("Wrap", true);
     _ = cb.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell);
     cb.control.arrange(.{ .x = 0, .y = 0, .w = 12, .h = 1 });
     var s = try Surface.init(testing.allocator, 12, 1);
     defer s.deinit(testing.allocator);
-    core.glyphs.force(.unicode);
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
     cb.control.render(&s);
     try testing.expect(std.mem.eql(u8, s.at(0, 0).glyph(), "☑"));
-    core.glyphs.force(.cp437); // CP437 has no ballot box ⇒ ASCII [x]
+    _ = core.glyphs.force(.cp437); // CP437 has no ballot box ⇒ ASCII [x]
     cb.control.render(&s);
     try testing.expect(std.mem.eql(u8, s.at(0, 0).glyph(), "["));
-    core.glyphs.force(.ascii7);
+    _ = core.glyphs.force(.ascii7);
     cb.control.render(&s);
     try testing.expect(std.mem.eql(u8, s.at(0, 0).glyph(), "["));
 }
@@ -333,8 +333,8 @@ test "Checkbox: cell bevel is uniform — both ASCII brackets ink bevelCell, ele
     // The cell/ASCII projection inks BOTH brackets in one color (theme.bevelCell = bevel_light): a
     // two-tone '['/']' reads as a bug, and the old shadow bracket (bevel_dark=black) vanished on the
     // black bg. Default theme: bevel_light=white. .recessed and .raised give IDENTICAL colors now.
-    core.glyphs.force(.ascii7); // ensure ASCII marks are used
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.ascii7); // ensure ASCII marks are used
+    defer restore.restore();
     var cb = Checkbox.init("On", false);
     cb.elevation = .recessed;
     _ = cb.control.measure(.{ .w = 10, .h = 1 }, core.layout.cell);
@@ -354,8 +354,8 @@ test "Checkbox: cell bevel is uniform — both ASCII brackets ink bevelCell, ele
 }
 
 test "Checkbox: .flat bevel keeps single-color brackets (no bevel, backward-compatible)" {
-    core.glyphs.force(.ascii7);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.ascii7);
+    defer restore.restore();
     var cb = Checkbox.init("On", false);
     // elevation = .flat (default): no bevel applied
     _ = cb.control.measure(.{ .w = 10, .h = 1 }, core.layout.cell);
@@ -371,8 +371,8 @@ test "Checkbox: .flat bevel keeps single-color brackets (no bevel, backward-comp
 
 test "Checkbox: bevel is no-op on Unicode marks (no brackets to split)" {
     // Unicode marks (☐/☑) don't have `[`/`]` brackets; elevation should not crash or corrupt.
-    core.glyphs.force(.unicode);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
     var cb = Checkbox.init("On", false);
     cb.elevation = .recessed; // recessed on Unicode: no-op (no brackets detected)
     _ = cb.control.measure(.{ .w = 10, .h = 1 }, core.layout.cell);
@@ -386,8 +386,8 @@ test "Checkbox: bevel is no-op on Unicode marks (no brackets to split)" {
 
 test "Checkbox: bevel theme tokens come from the surface theme (theme drives bevel)" {
     // Swap to a custom theme with distinct bevel tokens; the bevel must use those.
-    core.glyphs.force(.ascii7);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.ascii7);
+    defer restore.restore();
     var cb = Checkbox.init("Ok", false);
     cb.elevation = .raised;
     _ = cb.control.measure(.{ .w = 10, .h = 1 }, core.layout.cell);
@@ -511,8 +511,8 @@ test "Checkbox native paint: a cell-only theme (pixel == null) does NOT engage (
 }
 
 test "Checkbox native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
-    core.glyphs.force(.ascii7);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.ascii7);
+    defer restore.restore();
     var cb = Checkbox.init("Wrap", false);
     cb.marks = Checkbox.ascii;
     _ = cb.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell);
@@ -685,8 +685,8 @@ test "Checkbox native paint: the check mark is ink over the hovered box face, no
 }
 
 test "Checkbox: a custom [*] mark bevels with its own inner glyph, not a literal x (01M970B92)" {
-    core.glyphs.force(.ascii7);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.ascii7);
+    defer restore.restore();
     var cb = Checkbox.init("On", true);
     cb.marks = .{ .off = "[ ] ", .on = "[*] " };
     cb.elevation = .raised;

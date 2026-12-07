@@ -1092,9 +1092,8 @@ test "ContextMenu: rectFor sizes to the widest label + border, anchored + clampe
 }
 
 test "ContextMenu: renders a bordered list, the highlighted row in accent (ascii7)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     const items = sampleItems();
     var cm = ContextMenu.init(&items);
@@ -1579,9 +1578,8 @@ test "ContextMenu submenu: subRectFor anchors child to the right of parent" {
 }
 
 test "ContextMenu submenu: branch indicator renders `>` in ascii7 mode" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var cm = ContextMenu.init(&branch_items_global);
     const bounds = Size{ .w = 60, .h = 20 };
@@ -1672,9 +1670,8 @@ test "ContextMenu native paint: a cell-only theme (pixel == null) does NOT engag
 }
 
 test "ContextMenu native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
     const items = sampleItems();
     var cm = ContextMenu.init(&items);
     var layer = OverlayLayer{};

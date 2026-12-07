@@ -509,9 +509,8 @@ const TextBlock = controls_barrel.TextBlock;
 const OverlayLayer = @import("../render/overlay.zig").OverlayLayer;
 
 test "ModalState + OverlayLayer: modal renders OVER the main tree and overlay stack each frame" {
-    const saved = core.glyphs.mode;
-    core.glyphs.force(.ascii7);
-    defer core.glyphs.mode = saved;
+    const restore = core.glyphs.force(.ascii7);
+    defer restore.restore();
 
     // Main tree: a label in the top-left corner.
     var main = TextBlock.init("BACKGROUND");

@@ -1351,9 +1351,8 @@ test "TableView: 's' key sorts on the col_cursor column" {
 }
 
 test "TableView: sort indicator renders in the active header (ascii7 tier)" {
-    const saved = core.glyphs.mode;
-    core.glyphs.force(.ascii7);
-    defer core.glyphs.mode = saved;
+    const restore = core.glyphs.force(.ascii7);
+    defer restore.restore();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -1451,7 +1450,7 @@ test "TableView cell projection: the focused selected row presents its accent FI
     var blank = try Surface.init(testing.allocator, back.w, back.h);
     defer blank.deinit(testing.allocator);
     var out = render.AnsiBuf{};
-    try testing.expect(render.diffToAnsi(&blank, &back, &out));
+    try testing.expect(try render.diffToAnsi(&blank, &back, &out));
     const theme = back.theme;
     const ink = theme.color(.bg);
     const fill = theme.color(.accent);

@@ -440,9 +440,8 @@ test "Pagination: setPage writes signal when bound" {
 }
 
 test "Pagination: measure returns non-zero for 3-page strip" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var pg = Pagination.init(3, 1);
     const d = pg.control.measure(.{ .w = 40, .h = 5 }, core.layout.cell);
@@ -452,9 +451,8 @@ test "Pagination: measure returns non-zero for 3-page strip" {
 }
 
 test "Pagination: measure clamps to avail.w" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var pg = Pagination.init(10, 0);
     const d = pg.control.measure(.{ .w = 5, .h = 5 }, core.layout.cell);
@@ -480,9 +478,8 @@ test "Pagination: role = .group, focusable, no native widget" {
 }
 
 test "Pagination: render — current page bracketed in accent (ascii7)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     // 3 pages, current=1 (page 2). Expected: "< 1 [2] 3 >"
     // positions: <(0) sp(1) 1(2) sp(3) [(4) 2(5) ](6) sp(7) 3(8) sp(9) >(10)
@@ -505,9 +502,8 @@ test "Pagination: render — current page bracketed in accent (ascii7)" {
 }
 
 test "Pagination: render — prev arrow accent when not at first; next dim at last" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     // 3 pages at last page (2): prev = accent, next = fg
     var pg = Pagination.init(3, 2);
@@ -604,9 +600,8 @@ test "Pagination native paint: a cell-only theme does NOT engage (no crash; surf
 }
 
 test "Pagination native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var pg = Pagination.init(3, 1);
     _ = pg.control.measure(.{ .w = 40, .h = 5 }, core.layout.cell);
@@ -639,9 +634,8 @@ fn rowText(s: *const Surface, w: u16, out: []u8) []const u8 {
 }
 
 test "Pagination: 100 pages at page 50 in 40 columns shows the windowed strip with [50] and the next arrow" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var pg = Pagination.init(100, 49);
     const d = pg.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell);
@@ -655,9 +649,8 @@ test "Pagination: 100 pages at page 50 in 40 columns shows the windowed strip wi
 }
 
 test "Pagination: a narrow strip still draws the next arrow; measure is O(1) in the page count" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var pg = Pagination.init(100, 49);
     pg.control.arrange(.{ .x = 0, .y = 0, .w = 14, .h = 1 });
@@ -674,9 +667,8 @@ test "Pagination: a narrow strip still draws the next arrow; measure is O(1) in 
 }
 
 test "Pagination: the strip's width follows the window's actual numbers, not the widest" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var pg = Pagination.init(3, 0);
     var many = Pagination.init(3, 0);
@@ -711,9 +703,8 @@ test "Pagination: setPageCount normalises to >= 1, clamps current and fires on_c
 }
 
 test "Pagination: a page change re-measures, so the wider strip is not clipped to the old width (review b7 P1)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
     const StackPanel = @import("panels/stack_panel.zig").StackPanel;
     const Scheduler = @import("../scheduling/scheduling.zig").Scheduler;
 

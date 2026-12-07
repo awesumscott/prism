@@ -108,7 +108,7 @@ Composition stays explicit: a nested View receives a **sub-VM** (`childView.init
 `CapSet`, a non-global theme — must be threaded down the VM tree field by field, *unless* it's already a
 library policy seam. And the seams only partly cover it:
 
-- `prism.glyphs.mode` is a **process global** — there is NO per-View/per-subtree glyph override today
+- the glyph tier (`prism.glyphs.force`, a process global behind a private `mode`) is a **process global** — there is NO per-View/per-subtree glyph override today
   (forcing ASCII applies library-wide). `LayoutContext` is threaded through `measure` but set once on the
   `Scheduler`, so a View reads ambient metrics but cannot *override* them for its subtree. So "ride the
   seams" gives Views read-only access to root-chosen ambient state, not per-View authority.

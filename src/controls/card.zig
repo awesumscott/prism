@@ -255,9 +255,8 @@ test "Card: arrange places child at y=1 when no title" {
 }
 
 test "Card: render draws corners and title in ascii7" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var tb = TextBlock.init("body");
     var card = Card.init("Hi", &tb.control);
@@ -374,8 +373,8 @@ test "Card native paint: a cell-only theme does NOT engage (no crash; surface st
 }
 
 test "Card native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
-    glyphs.force(.unicode);
-    defer glyphs.mode = .auto;
+    const restore = glyphs.force(.unicode);
+    defer restore.restore();
     var tb = TextBlock.init("body");
     var card = Card.init("Hdr", &tb.control);
     const d = card.control.measure(.{ .w = 30, .h = 8 }, core.layout.cell);

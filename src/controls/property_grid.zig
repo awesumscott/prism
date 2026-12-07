@@ -366,9 +366,8 @@ test "PropertyGrid: measures height = row count, width = name_width + widest val
 }
 
 test "PropertyGrid: renders name in border color, value in fg color (ascii7)" {
-    const saved = core.glyphs.mode;
-    core.glyphs.force(.ascii7);
-    defer core.glyphs.mode = saved;
+    const restore = core.glyphs.force(.ascii7);
+    defer restore.restore();
 
     const rows = [_]PropertyRow{
         .{ .name = "AB", .value = "XY" },
@@ -391,9 +390,8 @@ test "PropertyGrid: renders name in border color, value in fg color (ascii7)" {
 }
 
 test "PropertyGrid: selected row uses accent color" {
-    const saved = core.glyphs.mode;
-    core.glyphs.force(.ascii7);
-    defer core.glyphs.mode = saved;
+    const restore = core.glyphs.force(.ascii7);
+    defer restore.restore();
 
     const rows = [_]PropertyRow{
         .{ .name = "X", .value = "1" },
@@ -414,9 +412,8 @@ test "PropertyGrid: selected row uses accent color" {
 }
 
 test "PropertyGrid: two-column layout with glyphs.force(.ascii7)" {
-    const saved = core.glyphs.mode;
-    core.glyphs.force(.ascii7);
-    defer core.glyphs.mode = saved;
+    const restore = core.glyphs.force(.ascii7);
+    defer restore.restore();
 
     const rows = [_]PropertyRow{
         .{ .name = "Size", .value = "42" },
@@ -552,9 +549,8 @@ test "PropertyGrid: editing — Escape cancels without commit" {
 }
 
 test "PropertyGrid: editing — renders TextInput content in value column" {
-    const saved = core.glyphs.mode;
-    core.glyphs.force(.ascii7);
-    defer core.glyphs.mode = saved;
+    const restore = core.glyphs.force(.ascii7);
+    defer restore.restore();
 
     const rows = [_]PropertyRow{
         .{ .name = "X", .value = "old" },
@@ -675,9 +671,8 @@ test "PropertyGrid native paint: a cell-only theme does NOT engage (no crash; su
 }
 
 test "PropertyGrid native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
-    const saved = core.glyphs.mode;
-    core.glyphs.force(.ascii7);
-    defer core.glyphs.mode = saved;
+    const restore = core.glyphs.force(.ascii7);
+    defer restore.restore();
 
     const rows = [_]PropertyRow{.{ .name = "AB", .value = "XY" }};
     var pg = PropertyGrid.init(&rows);
@@ -787,9 +782,8 @@ test "PropertyGrid: Tab (the ring moving) and focus loss commit an edit in progr
 }
 
 test "PropertyGrid: cell render draws the caret at the field's caret, not after the whole text" {
-    const saved = core.glyphs.mode;
-    core.glyphs.force(.ascii7);
-    defer core.glyphs.mode = saved;
+    const restore = core.glyphs.force(.ascii7);
+    defer restore.restore();
 
     const rows = [_]PropertyRow{.{ .name = "X", .value = "abc" }};
     var pg = PropertyGrid.init(&rows);

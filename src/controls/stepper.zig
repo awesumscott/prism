@@ -448,9 +448,8 @@ test "Stepper: setCurrent writes signal when bound" {
 }
 
 test "Stepper: measure returns non-zero for 3-step indicator (ascii7)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     // ascii7: "(1)-(2)-(3)" = 3 + 1+1+1 + 3 + 1+1+1 + 3 = 15
     var st = Stepper.init(3, 0);
@@ -460,9 +459,8 @@ test "Stepper: measure returns non-zero for 3-step indicator (ascii7)" {
 }
 
 test "Stepper: measure clamps to avail.w" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var st = Stepper.init(5, 0);
     const d = st.control.measure(.{ .w = 5, .h = 5 }, core.layout.cell);
@@ -488,9 +486,8 @@ test "Stepper: role = .group, focusable, no native widget" {
 }
 
 test "Stepper: render — done steps in accent, pending in fg, connector follows (ascii7)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     // 3 steps, current=1 (step 2 highlighted): "(1)-(2)-(3)"
     // Positions: (1)=0-2, ' '=3, -=4, ' '=5, (2)=6-8, ' '=9, -=10, ' '=11, (3)=12-14
@@ -520,9 +517,8 @@ test "Stepper: render — done steps in accent, pending in fg, connector follows
 }
 
 test "Stepper: single step renders without connector" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var st = Stepper.init(1, 0);
     _ = st.control.measure(.{ .w = 40, .h = 5 }, core.layout.cell);
@@ -601,9 +597,8 @@ test "Stepper native paint: a cell-only theme does NOT engage (no crash; surface
 }
 
 test "Stepper native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var st = Stepper.init(3, 1);
     _ = st.control.measure(.{ .w = 40, .h = 5 }, core.layout.cell);
@@ -628,9 +623,8 @@ test "Stepper: semantic face — set_value action advances one step" {
 }
 
 test "Stepper: the current step is bracketed, so it reads differently from a done one (cell render)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var st = Stepper.init(3, 1);
     _ = st.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell);

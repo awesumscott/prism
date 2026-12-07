@@ -414,9 +414,8 @@ test "NumericUpDown: role = .field, focusable, native widget maps to .numericupd
 }
 
 test "NumericUpDown: renders value text + spinner glyphs (ascii7)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var nud = try NumericUpDown.init(.{ .min = 0, .max = 100, .step = 1, .value = 42 });
     _ = nud.control.measure(.{ .w = 20, .h = 1 }, core.layout.cell);
@@ -544,9 +543,8 @@ test "NumericUpDown native paint: a cell-only theme (pixel == null) does NOT eng
 }
 
 test "NumericUpDown native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var nud = try NumericUpDown.init(.{ .min = 0, .max = 100, .step = 1, .value = 42 });
     _ = nud.control.measure(.{ .w = 20, .h = 1 }, core.layout.cell);
@@ -579,9 +577,8 @@ test "NumericUpDown: init refuses an inverted or non-finite range" {
 }
 
 test "NumericUpDown: a bound signal at NaN / -0.2 / 1e20 renders clamped text, no panic (cell and native paint)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
     const cases = [_]struct { v: f32, want: []const u8 }{
         .{ .v = std.math.nan(f32), .want = "0" },
         .{ .v = -0.2, .want = "0" },

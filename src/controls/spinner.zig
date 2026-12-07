@@ -188,9 +188,8 @@ test "Spinner: init — frame 0, role = .region, no widget, not focusable" {
 }
 
 test "Spinner: tick cycles through ascii7 frames (4-frame wrap)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var sp = Spinner.init();
     try testing.expectEqual(@as(usize, 0), sp.frame);
@@ -205,9 +204,8 @@ test "Spinner: tick cycles through ascii7 frames (4-frame wrap)" {
 }
 
 test "Spinner: tick cycles through braille frames (10-frame wrap)" {
-    const saved = glyphs.mode;
-    glyphs.force(.unicode);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.unicode);
+    defer restore.restore();
 
     var sp = Spinner.init();
     for (0..10) |_| sp.tick();
@@ -215,9 +213,8 @@ test "Spinner: tick cycles through braille frames (10-frame wrap)" {
 }
 
 test "Spinner: renders ascii7 glyph '|' at frame 0" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var sp = Spinner.init();
     _ = sp.control.measure(.{ .w = 10, .h = 1 }, core.layout.cell);
@@ -229,9 +226,8 @@ test "Spinner: renders ascii7 glyph '|' at frame 0" {
 }
 
 test "Spinner: renders ascii7 glyph '/' at frame 1" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var sp = Spinner.init();
     sp.tick(); // frame → 1
@@ -244,9 +240,8 @@ test "Spinner: renders ascii7 glyph '/' at frame 1" {
 }
 
 test "Spinner: label rendered after glyph with separator space" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var sp = Spinner.init();
     sp.label = "Loading";
@@ -262,9 +257,8 @@ test "Spinner: label rendered after glyph with separator space" {
 }
 
 test "Spinner: measures width = 1 (no label), 1 + 1 + label_len (with label)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var sp = Spinner.init();
     const d1 = sp.control.measure(.{ .w = 20, .h = 1 }, core.layout.cell);
@@ -356,9 +350,8 @@ test "Spinner native paint: a cell-only theme does NOT engage (no crash; surface
 }
 
 test "Spinner native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var sp = Spinner.init();
     _ = sp.control.measure(.{ .w = 10, .h = 1 }, core.layout.cell);
@@ -395,9 +388,8 @@ test "Spinner native: the measured width covers the glyph cell, pad and label, s
 }
 
 test "Spinner: pixel clock position is monotonic over the whole cycle (01M970B92)" {
-    const saved = glyphs.mode;
-    glyphs.force(.unicode);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.unicode);
+    defer restore.restore();
     var prev: usize = 0;
     var f: usize = 0;
     while (f < Spinner.frameCount()) : (f += 1) {

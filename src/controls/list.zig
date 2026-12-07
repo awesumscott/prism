@@ -1029,7 +1029,7 @@ test "List cell projection: the focused selected row presents its accent FILL as
     var blank = try Surface.init(testing.allocator, back.w, back.h);
     defer blank.deinit(testing.allocator);
     var out = render.AnsiBuf{};
-    try testing.expect(render.diffToAnsi(&blank, &back, &out));
+    try testing.expect(try render.diffToAnsi(&blank, &back, &out));
     const theme = back.theme;
     const ink = theme.color(.bg);
     const fill = theme.color(.accent);

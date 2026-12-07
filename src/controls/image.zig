@@ -379,9 +379,8 @@ test "Image: role = .region, not focusable, no native widget" {
 }
 
 test "Image: renders border corners into surface" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7); // deterministic
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7); // deterministic
+    defer restore.restore();
 
     var img = Image.initSized("test", 6, 4);
     _ = img.control.measure(.{ .w = 20, .h = 10 }, core.layout.cell);
@@ -405,9 +404,8 @@ test "Image: renders border corners into surface" {
 }
 
 test "Image: renders placeholder at the requested size (box spans w×h)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var img = Image.initSized("pic", 8, 5);
     _ = img.control.measure(.{ .w = 20, .h = 10 }, core.layout.cell);
@@ -509,9 +507,8 @@ test "Image native paint: a cell-only theme (pixel == null) does NOT engage (no 
 test "Image native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
     // Cell renderFn is the only active path here.
     // Verifies the paint vtable does NOT disturb the cell projection when not engaged.
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var img = Image.initSized("test", 6, 4);
     _ = img.control.measure(.{ .w = 20, .h = 10 }, core.layout.cell);

@@ -801,9 +801,8 @@ test "Console: scroll clamps — cannot scroll past lineCount-1" {
 }
 
 test "Console: render — scrollback above, input row at bottom" {
-    const saved = core.glyphs.mode;
-    core.glyphs.force(.ascii7);
-    defer core.glyphs.mode = saved;
+    const restore = core.glyphs.force(.ascii7);
+    defer restore.restore();
 
     var c = ConsoleTyped(8, 32, 32).init();
     c.prompt = "$ ";
@@ -852,9 +851,8 @@ test "Console: caret advances by display width for wide (double-width) chars" {
     // Byte offset after inserting it = 3; display column = 2.
     // With unicode correction: caret_x = prompt_width + 2.
     // Without it: caret_x = prompt_width + 3 (wrong).
-    const saved = core.glyphs.mode;
-    core.glyphs.force(.ascii7);
-    defer core.glyphs.mode = saved;
+    const restore = core.glyphs.force(.ascii7);
+    defer restore.restore();
 
     var c = ConsoleTyped(4, 32, 32).init();
     c.prompt = "> "; // prompt width = 2
@@ -879,9 +877,8 @@ test "Console: caret advances by display width for wide (double-width) chars" {
 
 test "Console: caret advances correctly for ASCII chars (byte == display width)" {
     // ASCII chars: 1 byte = 1 display column.  The fix must not regress these.
-    const saved = core.glyphs.mode;
-    core.glyphs.force(.ascii7);
-    defer core.glyphs.mode = saved;
+    const restore = core.glyphs.force(.ascii7);
+    defer restore.restore();
 
     var c = ConsoleTyped(4, 32, 32).init();
     c.prompt = "$ "; // prompt width = 2
@@ -1003,9 +1000,8 @@ test "Console native paint: a cell-only theme (pixel == null) does NOT engage (n
 }
 
 test "Console native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
-    const saved = core.glyphs.mode;
-    core.glyphs.force(.ascii7);
-    defer core.glyphs.mode = saved;
+    const restore = core.glyphs.force(.ascii7);
+    defer restore.restore();
 
     var c = ConsoleTyped(16, 32, 32).init();
     c.prompt = "$ ";

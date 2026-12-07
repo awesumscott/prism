@@ -59,13 +59,10 @@ const std = @import("std");
 const testing = std.testing;
 
 test "box: picks the ascii7 form when the tier is forced ascii7, unicode otherwise" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
     try testing.expectEqualStrings("+", box("┌", "+"));
-    glyphs.mode = saved;
-    glyphs.force(.unicode);
-    defer glyphs.mode = saved;
+    _ = glyphs.force(.unicode);
     try testing.expectEqualStrings("┌", box("┌", "+"));
 }
 
@@ -77,9 +74,8 @@ test "drawBox: a too-small rect (w<2 or h<2) is a no-op" {
 }
 
 test "drawBox: paints all four corners, the frame, and blanks the interior (ascii7)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var s = try Surface.init(testing.allocator, 4, 4);
     defer s.deinit(testing.allocator);

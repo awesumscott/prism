@@ -668,9 +668,8 @@ test "Repl: Escape not consumed (passes to FocusRing)" {
 }
 
 test "Repl: render delegates to Console (ascii7 mode)" {
-    const saved = core.glyphs.mode;
-    core.glyphs.force(.ascii7);
-    defer core.glyphs.mode = saved;
+    const restore = core.glyphs.force(.ascii7);
+    defer restore.restore();
 
     var r = TestRepl.init();
     r.console.prompt = "> ";
@@ -1135,9 +1134,8 @@ test "Repl native paint: a cell-only theme (pixel == null) does NOT engage (no c
 }
 
 test "Repl native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
-    const saved = core.glyphs.mode;
-    core.glyphs.force(.ascii7);
-    defer core.glyphs.mode = saved;
+    const restore = core.glyphs.force(.ascii7);
+    defer restore.restore();
 
     var r = TestRepl.init();
     r.console.prompt = "> ";
