@@ -79,7 +79,7 @@ pub const PRISM_ABI_MINOR: u32 = 0; // major 5, minor 0 (01M970B84), see above.
 // Also at minor 11 (01M93RDVZ): `prism_treeview_on_context(c, fn)`, the TreeView twin of `prism_tableview_on_context`,
 // the same `prism_row_context_fn` with `row` the VISIBLE row (the index `prism_treeview_set_cursor` takes) or `PRISM_ROW_NONE`.
 // (previous: major 4, minor 10 (01M8XMCPN): a BEHAVIOR change, no new symbol -- `prism_tree_run` with
-// `PRISM_MODE_WINDOW` opens the desktop window in a library built with `-Ddesktop=wgz` (docs/desktop-host.md; c-abi.md §9i);
+// `PRISM_MODE_WINDOW` opens the desktop window in a library built with `-Ddesktop=wgz` (desktop-host.md; c-abi.md §9i);
 // every other build still answers PRISM_ERR_UNSUPPORTED for it.
 // (previous: major 4, minor 9 (01M8Y1HC6): a BEHAVIOR change, no new symbol -- `prism_tree_key` routes an
 // arrow through `FocusRing.handleArrow` (the control's `on_keystroke` is the claim, a text caret keeps its edge, else the
