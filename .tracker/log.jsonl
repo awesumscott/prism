@@ -1073,3 +1073,6 @@
 {"op":"setState","id":"01M976163ZXMAZVSJ3N8Y9NZBH","state":"leased","holder":"lane-gpuport","ts":1796616766062}
 {"op":"setState","id":"01M970B88S8K38ZGPGXD677MRN","state":"done","ts":1796617248791}
 {"op":"setState","id":"01M970B8B8209GTNKF2B1PZMJ0","state":"leased","holder":"lane-01","ts":1796617255439}
+{"op":"appendBody","id":"01M976163ZXMAZVSJ3N8Y9NZBH","text":"Landed on review 2026-12-07 (679f529). Known: desktop-verify on Windows fails its stress step on the port (transient stale PrintWindow captures, 41/100; wgpu_native 0/100) — wgz 01M97BZD6. desktop-drive 17/17 passes on the port.","ts":1796617522027}
+{"op":"setState","id":"01M976163ZXMAZVSJ3N8Y9NZBH","state":"done","ts":1796617522060}
+{"op":"setState","id":"01M970B7ZXSD3VNQAA176QVG5V","state":"leased","holder":"lane-15","ts":1796617522085}
