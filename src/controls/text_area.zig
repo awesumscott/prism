@@ -298,7 +298,7 @@ pub fn TextAreaTyped(comptime cap: usize) type {
             const p = at - base;
             const k = self.evictBytes(line.len);
             if (p >= k) return self.appendBytes("", .{ .off = p - k, .n = line.len });
-            @call(.never_inline, appendStaged, .{ self, p, @min(line.len, k - p), line.len });
+            self.appendRotated(p, k, line.len);
         }
 
         /// How many bytes of the oldest lines `appendLine` of an `n`-byte line drops.
@@ -312,13 +312,48 @@ pub fn TextAreaTyped(comptime cap: usize) type {
             return k;
         }
 
-        /// `appendLine` for a line that starts inside the bytes about to be evicted: its first `lost` bytes are
-        /// staged on the stack (at most `cap`; this is why it is never inlined into `appendLine`), the rest slides
-        /// to the front and is read from there.
-        fn appendStaged(self: *Self, p: usize, lost: usize, n: usize) void {
-            var tmp: [cap]u8 = undefined;
-            @memcpy(tmp[0..lost], self.buf[p..][0..lost]);
-            self.appendBytes(tmp[0..lost], if (lost < n) .{ .off = 0, .n = n - lost } else null);
+        /// `appendLine` for the `n`-byte line at `buf[p..]` that starts inside the `k` bytes about to be evicted
+        /// (`p < k`): it needs no staging buffer, so the stack cost is constant however large `cap` is. The line is
+        /// `head ++ rest`: `head` is its part inside the evicted bytes, `rest` its part that survives (a prefix of
+        /// the surviving text). With `T = P ++ head ++ M ++ S` (the text before `p`, the line's head, the evicted
+        /// bytes after it, the survivors) the result is `S ++ "\n" ++ head ++ rest`: `M` is dropped, `head ++ S`
+        /// is rotated to `S ++ head` in place (three reversals), `P` is dropped, and the rest is `S`'s prefix.
+        fn appendRotated(self: *Self, p: usize, k: usize, n: usize) void {
+            const was_end = self.ed.caret == self.ed.len and self.ed.anchor == null;
+            var saved = self.ed;
+            saved.caret -|= k;
+            if (saved.anchor) |a| saved.anchor = a -| k;
+            const head = @min(n, k - p);
+            var changed = false;
+            if (k > p + head) {
+                if (self.change(p + head, k, "") == .changed) changed = true;
+            }
+            const end = self.ed.len;
+            const mid = p + head;
+            std.mem.reverse(u8, self.buf[p..mid]);
+            std.mem.reverse(u8, self.buf[mid..end]);
+            std.mem.reverse(u8, self.buf[p..end]); // `S ++ head` now sits at `p`
+            if (p > 0 and self.change(0, p, "") == .changed) changed = true;
+            const surv = end - mid;
+            if (surv > 0) {
+                if (self.change(surv, surv, "\n") == .changed) changed = true;
+            }
+            if (n > head) {
+                if (self.change(self.ed.len, self.ed.len, self.buf[0 .. n - head]) == .changed) changed = true;
+            }
+            self.restoreCaret(was_end, saved);
+            if (changed) self.notify(.changed);
+        }
+
+        /// After an append: the caret follows the end when it sat there, else it stays on its text (`saved`).
+        fn restoreCaret(self: *Self, was_end: bool, saved: edit.State) void {
+            if (was_end) {
+                self.ed.caret = self.ed.len;
+                self.ed.anchor = null;
+            } else {
+                self.ed.caret = @min(saved.caret, self.ed.len);
+                self.ed.anchor = if (saved.anchor) |a| @min(a, self.ed.len) else null;
+            }
         }
 
         /// Append `head` and then the `rest` bytes of `buf` (a line that survived the eviction, read after it).
@@ -342,13 +377,7 @@ pub fn TextAreaTyped(comptime cap: usize) type {
             if (rest) |r| {
                 if (self.change(self.ed.len, self.ed.len, self.buf[r.off..][0..r.n]) == .changed) changed = true;
             }
-            if (was_end) {
-                self.ed.caret = self.ed.len;
-                self.ed.anchor = null;
-            } else {
-                self.ed.caret = @min(saved.caret, self.ed.len);
-                self.ed.anchor = if (saved.anchor) |a| @min(a, self.ed.len) else null;
-            }
+            self.restoreCaret(was_end, saved);
             if (changed) self.notify(.changed);
         }
 
@@ -2119,6 +2148,76 @@ test "a large capacity: appendLine of its own tail works (b9 S3)" {
     const t = ta.slice();
     try testing.expectEqual(@as(u8, '\n'), t[t.len - 1001]);
     try testing.expectEqual(@as(u8, '\n'), t[t.len - 2002]);
+}
+
+/// What `appendLine(line)` leaves in a `cap`-byte log holding `text`, by the plain rule: evict whole oldest lines
+/// until the line fits, then `\n` (unless nothing is left) and the line.
+fn appendModel(out: []u8, cap: usize, text: []const u8, line: []const u8) []const u8 {
+    var k: usize = 0;
+    while (text.len - k > 0 and text.len - k + 1 + line.len > cap) {
+        const e = edit.lineEnd(text, k);
+        k = if (e < text.len) e + 1 else text.len;
+    }
+    var n: usize = 0;
+    @memcpy(out[n..][0 .. text.len - k], text[k..]);
+    n += text.len - k;
+    if (n > 0) {
+        out[n] = '\n';
+        n += 1;
+    }
+    @memcpy(out[n..][0..line.len], line);
+    return out[0 .. n + line.len];
+}
+
+test "appendLine of any slice of its own text matches the plain rule (01M98VCD2)" {
+    const texts = [_][]const u8{ "aaaa\nbbbb\ncccc", "aaaaaaaaaaaaaaa", "ab\ncd\nef\ngh\nij", "a\nb\nc\nd\ne\nf\ng\nh", "abcdefghijklmnop", "xy\n\n\nzz" };
+    for (texts) |text| {
+        for (0..text.len) |p| {
+            for (1..text.len - p + 1) |n| {
+                var ta = TextAreaTyped(16).init();
+                try ta.setText(text);
+                var want_buf: [64]u8 = undefined;
+                const want = appendModel(&want_buf, 16, text, text[p..][0..n]);
+                var keep: [64]u8 = undefined;
+                @memcpy(keep[0..want.len], want);
+                ta.appendLine(ta.slice()[p..][0..n]);
+                testing.expectEqualStrings(keep[0..want.len], ta.slice()) catch |e| {
+                    std.debug.print("text \"{s}\" p={d} n={d}\n", .{ text, p, n });
+                    return e;
+                };
+            }
+        }
+    }
+}
+
+test "a capacity too large for the stack: appendLine of its own head works (01M98VCD2)" {
+    const cap = 1024 * 1024; // a staging buffer of `cap` bytes would overflow the 128 KiB stack it runs on below
+    const Big = TextAreaTyped(cap);
+    var ta: *Big = try testing.allocator.create(Big);
+    defer testing.allocator.destroy(ta);
+    ta.initInPlace();
+    var line: [1000]u8 = @splat('x');
+    for (0..cap / 1001) |i| {
+        line[0] = 'a' + @as(u8, @intCast(i % 26));
+        ta.appendLine(&line);
+    }
+    const before = try testing.allocator.dupe(u8, ta.slice());
+    defer testing.allocator.free(before);
+    const Run = struct {
+        fn run(t: *Big) void {
+            t.appendLine(t.slice()[500..1500]); // starts in the evicted oldest line, ends in a surviving one
+        }
+    };
+    const th = try std.Thread.spawn(.{ .stack_size = 128 * 1024 }, Run.run, .{ta});
+    th.join();
+    const t = ta.slice();
+    var k: usize = 0; // the bytes evicted: whole oldest lines, until the 1000-byte line fits
+    while (before.len - k + 1 + 1000 > cap) k += 1001;
+    try testing.expect(k > 500); // the line's head (bytes 500..) was inside them, its tail survives
+    try testing.expectEqual(before.len - k + 1 + 1000, t.len);
+    try testing.expectEqualSlices(u8, before[k..], t[0 .. before.len - k]); // the survivors, slid down
+    try testing.expectEqual(@as(u8, '\n'), t[before.len - k]);
+    try testing.expectEqualSlices(u8, before[500..1500], t[t.len - 1000 ..]); // the line, intact
 }
 
 test "a carriage return counts the same rows in measure and in the drawn rows (b9 S4)" {
