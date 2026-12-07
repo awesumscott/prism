@@ -13,13 +13,11 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Depend on wgz by URL, one instance per build, and wire `wgz_input` for every Windows build (wgz decision 2026-12-06, after wgz 01M9746J7).
 - [ ] `01M978DQN` Win32 backend decodes scancodes through wgz_input; prism's scancode table deleted
   Split out of 28-key-residue item 5 (2026-12-06) so the rest of 28 and everything after it need not wait for wgz.
-- [ ] `01M970B98` (seq 44) Cell surface correctness: CP437 covers the tier glyphs, wide-glyph halves repaired, clusters truncated on scalar boundaries, zero-width clusters never written past the clip, compositor masks control bytes, glyph mode is not a pub var
+- [c] `01M970B98` (seq 44) Cell surface correctness: CP437 covers the tier glyphs, wide-glyph halves repaired, clusters truncated on scalar boundaries, zero-width clusters never written past the clip, compositor masks control bytes, glyph mode is not a pub var
   Stem: 22-cell-surface
-- [c] `01M970B99` (seq 45) Overlay and menus: push is idempotent, open reads the layer's bounds, overlay clicks use the main click route, submenu flips, cascades re-check their parent, legacy children get ids, attenuated rows are ?Cap
-  Stem: 26-overlay-menus
 - [ ] `01M970B9A` (seq 46) Controls pick glyphs their tier can show: one glyph-set table; ProgressBar/RadioButton honour ascii7; Accordion/Expander/Tag/Spinner/NumericUpDown pick CP437-encodable glyphs
   Stem: 22b-tier-glyphs
-- [ ] `01M970B9B` (seq 47) Key follow-ups the keystroke migration does not cover: one translate table for host and page, FocusRing.replace, one Shift+Tab gate, ScrollViewer page keys, win32 scancodes from wgz
+- [c] `01M970B9B` (seq 47) Key follow-ups the keystroke migration does not cover: one translate table for host and page, FocusRing.replace, one Shift+Tab gate, ScrollViewer page keys, win32 scancodes from wgz
   Stem: 28-key-residue
 - [ ] `01M970B9C` (seq 48) Examples: opaque Instant arithmetic, errdefer/defer on fallible init, no assert on runtime results, shared dump/paint helpers, small copy-paste slips
   Stem: 27-examples
