@@ -1739,6 +1739,34 @@ test "01M970B8X: prism_control_set_invoke_caps accepts a slider and a numericupd
     try testing.expectEqual(PRISM_OK, generated.prism_control_set_invoke_caps(nud, &caps, 1));
 }
 
+test "b9 K1: add_action(slider / numericupdown, SET_VALUE, cap) gates the built-in verb; the keys then refuse without the cap held and move the value with it" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const verb: u8 = @backingInt(prism.Verb.set_value);
+    const sl = generated.prism_slider_new(t, 0, 10, 1, 5).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_add_action(sl, verb, 7, null));
+    const sc = cabi.nodeOf(sl).?.control();
+    try testing.expect(sc.keystroke(prism.Keystroke.key(.arrow_right))); // consumed
+    try testing.expectEqual(@as(f32, 5), cabi.nodeOf(sl).?.body.slider.currentValue());
+    const caps = [_]u16{7};
+    try testing.expectEqual(PRISM_OK, generated.prism_control_set_invoke_caps(sl, &caps, 1));
+    try testing.expect(sc.keystroke(prism.Keystroke.key(.arrow_right)));
+    try testing.expectEqual(@as(f32, 6), cabi.nodeOf(sl).?.body.slider.currentValue());
+    try testing.expectEqual(cabi.PRISM_ERR_DENIED, cabi.prism_control_invoke(sl, verb, null, 0));
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_invoke(sl, verb, &caps, 1));
+    const nud = generated.prism_numericupdown_new(t, 0, 10, 1, 5).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_add_action(nud, verb, 7, null));
+    const nc = cabi.nodeOf(nud).?.control();
+    try testing.expect(nc.keystroke(prism.Keystroke.key(.end)));
+    try testing.expectEqual(@as(f32, 5), cabi.nodeOf(nud).?.body.numericupdown.currentValue());
+    try testing.expectEqual(PRISM_OK, generated.prism_control_set_invoke_caps(nud, &caps, 1));
+    try testing.expect(nc.keystroke(prism.Keystroke.key(.end)));
+    try testing.expectEqual(@as(f32, 10), cabi.nodeOf(nud).?.body.numericupdown.currentValue());
+    // A callback cannot replace the library's handler, and another built-in verb stays refused.
+    try testing.expectEqual(cabi.PRISM_ERR_ARG, cabi.prism_control_add_action(sl, verb, 7, onTagClose));
+}
+
 test "BUG-4: TimePicker -- unbinding ONE field of a signal shared by both fields leaves the OTHER field's binding alive" {
     // hour_sig and minute_sig subscribe the SAME *Control (subscribe is keyed by control pointer, not
     // by field) -- binding one signal to BOTH fields leaves exactly ONE subscriber-list entry.

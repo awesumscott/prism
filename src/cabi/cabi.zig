@@ -622,13 +622,21 @@ pub fn seedBuiltins(node: *generated.Node) void {
 /// and every control's `on_click`-shaped convenience). `fn_ == null` is legal — a cap-gated,
 /// discoverable action with no handler (`prism_control_invoke` answers `PRISM_OK` for it once the cap is
 /// presented: there is nothing to run). Re-registering an existing CALLER slot replaces it; re-registering a BUILT-IN slot's verb
-/// is `PRISM_ERR_ARG`; a brand new verb consumes a fresh slot, `PRISM_ERR_FULL` past `PRISM_MAX_ACTIONS`.
+/// is `PRISM_ERR_ARG` (except a Slider's / NumericUpDown's `set_value` with a NULL callback, which sets its cap); a brand new verb consumes a fresh slot, `PRISM_ERR_FULL` past `PRISM_MAX_ACTIONS`.
 pub fn addAction(node: *generated.Node, verb: u8, cap: u16, fn_: ?PrismActionFn) i32 {
     const v = checkedEnum(prism.Verb, verb) orelse return PRISM_ERR_ARG;
     var i: usize = 0;
     while (i < node.n_actions) : (i += 1) {
         if (node.actions[i].verb == v) {
-            if (i < node.builtin_count) return PRISM_ERR_ARG; // re-registering a built-in verb
+            if (i < node.builtin_count) {
+                // A Slider's / NumericUpDown's built-in `set_value` may be GATED: its cap is replaced and the
+                // library's handler kept (a host has no handler of its own to give, so `fn_` must be null).
+                // Any other built-in verb is not re-registrable.
+                if (v != .set_value or (node.kind != .slider and node.kind != .numericupdown) or fn_ != null) return PRISM_ERR_ARG;
+                node.actions[i].cap = cap;
+                node.control().actions = node.actions[0..node.n_actions];
+                return PRISM_OK;
+            }
             node.cbs[i] = fn_;
             node.actions[i] = .{ .verb = v, .cap = cap, .handler = if (fn_ != null) trampolines[i] else null };
             node.control().actions = node.actions[0..node.n_actions];

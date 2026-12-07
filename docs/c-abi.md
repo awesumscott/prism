@@ -1384,6 +1384,7 @@ for any of it.
   export checks the signal's tree against the control's and is `PRISM_ERR_ARG` on a mismatch — a
   cross-tree bind is checked and rejected, never silent UB (the managed C# side checks it too, as an
   `ArgumentException`, before the native call).
+- `prism_control_add_action(slider | numericupdown, PRISM_VERB_SET_VALUE, cap, NULL)` sets the cap that gates the control's built-in `set_value` (keys, native input, `prism_control_invoke`); a non-NULL callback or any other built-in verb stays `PRISM_ERR_ARG` (b9 K1).
 - `prism_control_set_invoke_caps` is `PRISM_ERR_KIND` on any control kind without a settable,
   control-level `invoke_caps` field (Button/Checkbox/RadioButton/Tag/ContextMenu/Slider/NumericUpDown carry one; Tag added
   01M1TAHM6C, BUG-3; ContextMenu's keyboard 01M28T85G; the keyboard's `set_value` for Slider/NumericUpDown, 01M970B8X); TableView carries `invoke_caps` too, but PER CELL,

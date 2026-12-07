@@ -642,13 +642,13 @@ test "NumericUpDown.fromControl: the vtable-keyed downcast finds a NumericUpDown
     try std.testing.expect(NumericUpDown.fromControl(&tb.control) == null);
 }
 
-test "NumericUpDown keys: with the set_value cap unheld Right/Home/End change nothing; held in invoke_caps they move it" {
+test "NumericUpDown keys: with the set_value cap unheld Right/Home/End are consumed but change nothing; held in invoke_caps they move it" {
     const ADMIN: core.Cap = 7;
     var nud = try NumericUpDown.init(.{ .min = 0, .max = 10, .step = 1, .value = 5 });
     nud.control.actions = &.{.{ .verb = .set_value, .cap = ADMIN }};
-    try testing.expect(!nud.control.keystroke(Keystroke.key(.arrow_right)));
-    try testing.expect(!nud.control.keystroke(Keystroke.key(.home)));
-    try testing.expect(!nud.control.keystroke(Keystroke.key(.end)));
+    try testing.expect(nud.control.keystroke(Keystroke.key(.arrow_right))); // consumed (focus stays), value unchanged
+    try testing.expect(nud.control.keystroke(Keystroke.key(.home))); // consumed (focus stays), value unchanged
+    try testing.expect(nud.control.keystroke(Keystroke.key(.end))); // consumed (focus stays), value unchanged
     try testing.expectEqual(@as(f32, 5), nud.currentValue());
     const held = [_]core.Cap{ADMIN};
     nud.invoke_caps = .{ .held = &held };

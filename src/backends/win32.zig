@@ -5065,6 +5065,14 @@ pub const Window = struct {
     fn onNudChange(self: *Window, e: WidgetEntry) void {
         if (g_edit_echo.active()) return;
         const nud = prism.NumericUpDown.fromControl(e.control) orelse return;
+        if (!nud.control.verbHeld(.set_value, nud.invoke_caps)) { // typing sets the value: gated like a key
+            if (e.buddy_hwnd) |sp| { // put the model's number back (sync is dirty-gated; nothing changed in the model)
+                g_edit_echo.enter();
+                defer g_edit_echo.leave();
+                _ = SendMessageW(sp, UDM_SETPOS32, 0, @intCast(udPos(nud.currentValue())));
+            }
+            return;
+        }
         var wbuf: [64]u16 = undefined;
         var ubuf: [192]u8 = undefined;
         const text = readEditText(e.hwnd, &wbuf, &ubuf) orelse return;
@@ -5142,6 +5150,10 @@ pub const Window = struct {
         if (e.kind != .slider) return;
         // Guard the cast on the real vtable (belt and suspenders: a `.scrollbar` kind routes elsewhere).
         const sl = prism.Slider.fromControl(e.control) orelse return;
+        if (!sl.control.verbHeld(.set_value, sl.invoke_caps)) { // a native drag sets the value: gated like a key
+            _ = SendMessageW(from, TBM_SETPOS, 1, trackbarPos(sl.normalizedValue())); // restore the thumb (sync is dirty-gated)
+            return;
+        }
         const pos = SendMessageW(from, TBM_GETPOS, 0, 0); // 0..TRACKBAR_MAX
         const norm: f32 = @as(f32, @floatFromInt(@max(0, @min(pos, TRACKBAR_MAX)))) / @as(f32, @floatFromInt(TRACKBAR_MAX));
         sl.setValue(sl.min() + norm * (sl.max() - sl.min())); // de-normalize onto the slider's range, then drive
@@ -5294,7 +5306,8 @@ pub const Window = struct {
         const nm: *const NMUPDOWN = @ptrFromInt(@as(usize, @bitCast(lp)));
         const nud = prism.NumericUpDown.fromControl(e.control) orelse return false;
         // iDelta is positive for ↑ (increment) and negative for ↓ (decrement).
-        nud.adjust(nm.iDelta); // adjust clamps to [min, max] and fires on_change + invalidates
+        if (nud.control.verbHeld(.set_value, nud.invoke_caps)) nud.adjust(nm.iDelta); // a denied step is vetoed (below), not applied
+        // `adjust` clamps to [min, max], fires on_change and invalidates
         self.sync(); // pushes the new number into the EDIT (guarded) now, in place of the OS step this vetoes
         return true;
     }
@@ -9441,6 +9454,57 @@ test "NumericUpDown: a number typed into the buddy EDIT reaches the model and su
     try testing.expectEqual(@as(f32, 47), nud.currentValue());
     n = @intCast(GetWindowTextW(ed, &text, text.len));
     try testing.expectEqualSlices(u16, &.{ '4', '7' }, text[0..n]);
+}
+
+test "NumericUpDown with its set_value cap unheld: typing and an arrow step leave the model, and the EDIT shows the model's number (b9 K2)" {
+    const ADMIN: prism.Cap = 7;
+    var nud = try prism.NumericUpDown.init(.{ .min = 0, .max = 100, .step = 5, .value = 10 });
+    nud.control.actions = &.{.{ .verb = .set_value, .cap = ADMIN }};
+    var w = try Window.open("verify nud caps", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&nud.control);
+    const ed = vEntryHwnd(&w, &nud.control);
+    try testing.expect(ed != null);
+    var text: [16]u16 = undefined;
+    _ = SetWindowTextW(ed, std.unicode.utf8ToUtf16LeStringLiteral("42"));
+    try testing.expectEqual(@as(f32, 10), nud.currentValue());
+    var n: usize = @intCast(GetWindowTextW(ed, &text, text.len));
+    try testing.expectEqualSlices(u16, &.{ '1', '0' }, text[0..n]); // the refused number is put back
+    _ = SendMessageW(ed, WM_KEYDOWN, VK_UP, 1);
+    try testing.expectEqual(@as(f32, 10), nud.currentValue());
+    n = @intCast(GetWindowTextW(ed, &text, text.len));
+    try testing.expectEqualSlices(u16, &.{ '1', '0' }, text[0..n]);
+    const held = [_]prism.Cap{ADMIN};
+    nud.invoke_caps = .{ .held = &held };
+    _ = SendMessageW(ed, WM_KEYDOWN, VK_UP, 1);
+    try testing.expectEqual(@as(f32, 15), nud.currentValue());
+}
+
+test "Slider with its set_value cap unheld: a native thumb move leaves the model and the thumb snaps back (b9 K2)" {
+    const ADMIN: prism.Cap = 7;
+    var sl = try prism.Slider.init(.{ .min = 0, .max = 10, .step = 1, .value = 2 });
+    sl.control.actions = &.{.{ .verb = .set_value, .cap = ADMIN }};
+    var w = try Window.open("verify slider caps", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&sl.control);
+    const tb = vEntryHwnd(&w, &sl.control);
+    try testing.expect(tb != null);
+    const before = SendMessageW(tb, TBM_GETPOS, 0, 0);
+    _ = SendMessageW(tb, TBM_SETPOS, 1, trackbarPos(0.9));
+    w.onSliderScroll(tb);
+    try testing.expectEqual(@as(f32, 2), sl.currentValue());
+    try testing.expectEqual(before, SendMessageW(tb, TBM_GETPOS, 0, 0));
+    const held = [_]prism.Cap{ADMIN};
+    sl.invoke_caps = .{ .held = &held };
+    _ = SendMessageW(tb, TBM_SETPOS, 1, trackbarPos(0.9));
+    w.onSliderScroll(tb);
+    try testing.expectApproxEqAbs(@as(f32, 9), sl.currentValue(), 0.1);
 }
 
 var v_tb_hits: u32 = 0;

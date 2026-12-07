@@ -88,8 +88,9 @@ pub const RangeValue = struct {
     /// The shared keyboard arm table of Slider and NumericUpDown: Left/Down = -step, Right/Up = +step,
     /// Home = min, End = max, PgUp/PgDn = +-10 steps (any modifiers). Setting the value is what
     /// `set_value` does, so a control that offers it needs its cap held in `caps` (`Control.verbHeld`,
-    /// the same gate as a pointer press); without it nothing changes and the key is not consumed.
-    /// Text and every other chord are not consumed.
+    /// the same gate as a pointer press); without it nothing changes, and the key is still consumed (as a
+    /// denied Button press is), so a denied arrow does not move focus. Text and every other chord are not
+    /// consumed.
     pub fn stepKey(self: *RangeValue, c: *Control, on_change: OnChange, caps: core.CapSet, ks: Keystroke) bool {
         const key = switch (ks) {
             .text => return false,
@@ -99,7 +100,7 @@ pub const RangeValue = struct {
             .arrow_left, .arrow_down, .arrow_right, .arrow_up, .home, .end, .page_up, .page_down => {},
             else => return false,
         }
-        if (!c.verbHeld(.set_value, caps)) return false;
+        if (!c.verbHeld(.set_value, caps)) return true; // offered, cap denied: swallowed, no change
         switch (key) {
             .arrow_left, .arrow_down => self.adjust(c, on_change, -self.step),
             .arrow_right, .arrow_up => self.adjust(c, on_change, self.step),

@@ -412,7 +412,7 @@ int32_t prism_control_set_observe_cap(PrismControl* c, uint16_t cap, uint8_t tom
 /* Register an action: verb tag + gating cap + the C callback (receives control + user). `fn` MAY be NULL:
  * a cap-gated, discoverable action with no handler (the app_tree "Delete" shape). Up to PRISM_MAX_ACTIONS
  * per control INCLUDING the control's built-ins (a Checkbox is born with .toggle); PRISM_ERR_FULL beyond.
- * Re-registering a verb the caller added replaces it; re-registering a BUILT-IN verb is PRISM_ERR_ARG. */
+ * Re-registering a verb the caller added replaces it; re-registering a BUILT-IN verb is PRISM_ERR_ARG, except a Slider's or NumericUpDown's set_value with a NULL fn, which sets the cap that gates its keys. */
 int32_t prism_control_add_action(PrismControl* c, uint8_t verb, uint16_t cap, prism_action_fn fn);
 /* The cap-set the control itself presents when the USER activates it (Enter/Space/click) — Button/
  * Checkbox/RadioButton `invoke_caps`. Empty by default, so a cap-gated action can only fire from the
