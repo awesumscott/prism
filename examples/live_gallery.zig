@@ -307,6 +307,14 @@ const GalleryView = struct {
 // MessageBox without the caller needing to restructure the whole loop. The approach: override the
 // `run`-equivalent for this example, which is a copy of `terminal.run` with one extra branch.
 
+/// One byte inside a key's sequence, null when none came.
+fn readByte(term: *terminal.Terminal) ?u8 {
+    return switch (term.readByte()) {
+        .byte => |b| b,
+        .idle, .quit => null,
+    };
+}
+
 pub fn main() !void {
     const alloc = std.heap.page_allocator;
 
@@ -356,7 +364,12 @@ pub fn main() !void {
             back = tmp;
         }
 
-        if (term.readByte()) |k| {
+        const next: ?u8 = switch (term.readByte()) {
+            .byte => |b| b,
+            .idle => null,
+            .quit => break, // the input ended
+        };
+        if (next) |k| {
             if (k == 'q' or k == 3) break; // q / Ctrl-C
             if (k == 'm') {
                 // Pop a MessageBox via the terminal modal loop.
@@ -374,10 +387,10 @@ pub fn main() !void {
                 continue;
             }
             if (k == 27) {
-                const k2 = term.readByte() orelse break;
+                const k2 = readByte(&term) orelse break;
                 if (k2 == '[' or k2 == 'O') {
-                    var fin = term.readByte() orelse 0;
-                    while (fin >= 0x30 and fin <= 0x3F) fin = term.readByte() orelse 0;
+                    var fin = readByte(&term) orelse 0;
+                    while (fin >= 0x30 and fin <= 0x3F) fin = readByte(&term) orelse 0;
                     switch (fin) {
                         'A', 'D' => ring.move(-1),
                         'B', 'C' => ring.move(1),

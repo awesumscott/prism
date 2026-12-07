@@ -231,8 +231,8 @@ per-instance hooks on `Control`.**
      `PointerRouter` over the tree, overlay and ring, and `release`s it on a resize. A terminal reports no
      motion without a button and never a leave, so the router runs with `buttonless_motion = false`: it drops
      the hover itself after a wheel and after the last button's release, and a control does not keep its
-     hover look after a click. The hosted loop keeps ONE decoder across reads (`pumpInput`, host-tested over
-     a scripted terminal), like the Enix arm: a report split across the 100 ms read window mid-sequence
+     hover look after a click. Both terminal loops (hosted and Enix) call the one `enix_term.pumpInput` (host-tested over
+     scripted sources), which keeps ONE decoder across reads: a report split across the 100 ms read window mid-sequence
      continues with the next byte instead of its tail being typed, and a whole idle poll abandons an open
      sequence so a stray prefix cannot swallow a later key.
      ([xterm control sequences](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html))

@@ -100,11 +100,11 @@ pub const Mode = enum {
 
 /// What the host `window` mode does with the pixels it rasterizes. On a real OS there's no compositor to
 /// hand them to, so the present is *render-to-buffer*: the cell Surface becomes a `Framebuffer` and we
-/// either keep it in-process (the test path) or dump it as a PPM to stdout (so the mode is observable
+/// either keep it in-process (the test path) or dump it as a PPM to stderr (so the mode is observable
 /// from a shell). On Enix this is where the M1 windowed-pixel present hooks in.
 pub const WindowSink = enum {
     summary, // a one-line summary of the rasterized buffer's extent
-    ppm, // a PPM image dump to stdout (redirectable)
+    ppm, // a PPM image dump to stderr (`2> out.ppm`)
     pixel, // M1-A: rasterize through the prism PixelSurface backend (truecolor, theme-resolved) — the
     // Enix windowed-PIXEL present path, host-exercised. The convergence point for the TTF atlas +
     // the TitleBar chrome (rendering-projections.md §2). Emits the same one-line summary as `summary`.
@@ -161,7 +161,7 @@ pub const Options = struct {
     caps: prism.CapSet = .{},
     /// What `window` mode does on a hosted OS. Null (default): open the interactive window when the build has
     /// the desktop host (`-Ddesktop=wgz`, desktop-host.md), else `.summary`. A named sink is always
-    /// render-to-buffer (a one-line summary, a PPM image to stdout), so a test or a dump is unchanged.
+    /// render-to-buffer (a one-line summary, a PPM image; both on stderr, as `std.debug.print` writes), so a test or a dump is unchanged.
     window_sink: ?WindowSink = null,
     /// Window title for `native` mode. Ignored on wasm: the page owns `document.title`.
     title: []const u8 = "prism",
@@ -176,8 +176,8 @@ pub const Options = struct {
     /// frame, before the quit check and the dirty gate, with the page's frame timestamp as `tick.now`.
     on_tick: ?*const fn (ctx: ?*anyopaque, tick: prism.Tick) void = null,
     tick_ctx: ?*anyopaque = null,
-    /// Host-first key hook for `terminal` mode, forwarded verbatim to `terminal.RunOptions.on_keystroke`/
-    /// `key_ctx`. `null` (default) = unchanged historical routing. Ignored by every other mode.
+    /// Host-first key hook for `terminal` mode, both arms (hosted and Enix), forwarded to the shared input pump
+    /// (`terminal.RunOptions.on_keystroke`/`key_ctx`). `null` (default) = unchanged historical routing. Ignored by every other mode.
     on_keystroke: ?*const fn (ctx: ?*anyopaque, ks: prism.Keystroke) bool = null,
     key_ctx: ?*anyopaque = null,
     /// Host-first physical key-edge hook for the pixel hosts: `PixelSession.Config.on_key_edge` /
@@ -189,7 +189,7 @@ pub const Options = struct {
     on_key_edge: ?*const fn (ctx: ?*anyopaque, edge: prism.KeyEdge) bool = null,
     key_edge_ctx: ?*anyopaque = null,
     /// Caller-owned "please end the loop" flag (the C ABI's `prism_tree_request_quit` — c-abi.md
-    /// §10a): forwarded to `terminal.RunOptions.quit_requested` for `.terminal` mode; `.native` mode
+    /// §10a): checked at the top of every `.terminal` iteration, hosted and Enix alike (after `on_tick`); `.native` mode
     /// wraps `on_tick` to poll it and close the window when set. `null` (default) = no external quit
     /// path, unchanged behavior. On wasm the pointer outlives `runApp`: static or heap, not `main`'s stack.
     quit_requested: ?*const bool = null,
@@ -197,23 +197,19 @@ pub const Options = struct {
     /// when `mode == .terminal` resolves on a freestanding target — `runApp` returns
     /// `error.MissingEnixTerminal` otherwise. Ignored on every hosted target.
     enix_terminal: ?EnixTerminal = null,
-    /// Freestanding-Enix `.terminal` mode only: `false` (default): an arrow is offered to the focused
+    /// `.terminal` mode, both arms: `false` (default): an arrow is offered to the focused
     /// control's `on_keystroke` first and moves the `FocusRing` only on a decline (`FocusRing.handleArrow`).
     /// `true`: an arrow never moves focus; it goes to the focused control's `on_keystroke` like any other key
     /// and a decline is dropped (Tab/Shift-Tab still cycle focus), for a program whose one control owns
-    /// the arrows (prismsh-TUI's Repl history recall, 01M0TMZ71). Ignored on every hosted target and
-    /// outside `.terminal` mode; the hosted twin is `raw_arrows`.
-    enix_raw_arrows: bool = false,
-    /// Hosted `.terminal` mode only: `terminal.RunOptions.raw_arrows` (an arrow never moves focus), the
-    /// hosted twin of `enix_raw_arrows`; the C ABI's `PrismRunOptions.raw_arrows` rides it.
+    /// the arrows (prismsh-TUI's Repl history recall, 01M0TMZ71). Ignored outside `.terminal` mode; the C ABI's
+    /// `PrismRunOptions.raw_arrows` rides it.
     raw_arrows: bool = false,
-    /// Extra raw bytes that quit the loop, forwarded to the HOSTED `.terminal` arm's
-    /// `terminal.RunOptions.quit_keys` (`prism_terminal.runOpts`). A lone Escape quits on BOTH arms
+    /// Extra raw bytes that quit the loop, forwarded to the shared input pump of both `.terminal` arms
+    /// (hosted: `terminal.RunOptions.quit_keys`). A lone Escape quits on BOTH arms
     /// UNLESS the focused control (or `on_keystroke`) claims it — never unconditionally (01M0VHVAX: this
-    /// used to say "ALWAYS quits", which RISK-2's fix (below, `enixRouteKey`) falsified on the
-    /// freestanding side alone; `terminal.zig`'s hosted `runOpts` now offers a lone Escape to
-    /// `opts.on_keystroke` then the `FocusRing` FIRST too, the same shape, so the two arms genuinely agree
-    /// again — see terminal.zig's own `runOpts` doc). This field is only the ADDITIONAL-keys set for
+    /// used to say "ALWAYS quits", which RISK-2's fix (`routeLoopKey`) falsified on the
+    /// freestanding side alone; both arms now run `enix_term.pumpInput`, which offers a lone Escape to
+    /// `opts.on_keystroke` then the `FocusRing` FIRST, the same code, so the two arms agree by construction). This field is only the ADDITIONAL-keys set for
     /// an UNCONSUMED key; the decoder's no-continuation Escape resolution itself is not gated by it on
     /// either arm.
     ///
@@ -225,31 +221,12 @@ pub const Options = struct {
     /// input line must be able to TYPE the letter `q`, 01M0TMZ71) would work on Enix and silently break
     /// the instant it was built for a hosted target through this SAME entry point. A caller that wants
     /// the old `q`/Ctrl-C convenience (a demo with no text input) opts in explicitly:
-    /// `.quit_keys = &.{ 'q', 3 }`. Freestanding never consults this field — its Escape-only route is
-    /// already the value this default encodes, so nothing there needs to change to "agree".
+    /// `.quit_keys = &.{ 'q', 3 }`.
     ///
-    /// NIT-6 (01M0VHVAX): note this default is STRICTER than `terminal.zig`'s own documented app-level
-    /// convention ("narrows this to Ctrl-C alone" for a text-input app) — going through `runApp`, byte 3
-    /// (Ctrl-C) is dead by default too, not just `q`. DECIDED (not Scott's call — a mechanical parity
-    /// question, Enix's CLAUDE.md "Interactive... don't block on a decidable call"): keep it Escape-only, do
-    /// NOT special-case Ctrl-C back in. Re-adding it here would silently diverge from freestanding AGAIN
-    /// (freestanding literally cannot consult this field — "Freestanding never consults this field"
-    /// above — so a hosted-only Ctrl-C default reopens the exact silent-divergence bug this field exists
-    /// to close). Ctrl-C is one opt-in away (`.quit_keys = &.{3}`) for any app that wants it back.
+    /// Ctrl-C (byte 3) is dead by default too, not just `q`: stricter than `terminal.zig`'s own app-level convention, on purpose,
+    /// so a hosted build and an Enix build of one program agree (NIT-6, 01M0VHVAX). It is one opt-in away
+    /// (`.quit_keys = &.{3}`).
     quit_keys: []const u8 = &.{},
-    /// TEST-ONLY escape hatch (01M0TM9H8's per-test guard): a bound on consecutive `.idle` outcomes
-    /// from `EnixTerminal.io.readByte` at the freestanding `.terminal` arm's OUTER loop before
-    /// `runEnixTerminal` gives up and returns `error.EnixTerminalIdleExhausted` instead of looping
-    /// forever. `null` (default) = unbounded — the correct PRODUCTION behavior: a live terminal
-    /// legitimately idles at the prompt waiting on the next keystroke, and that must never auto-quit.
-    /// A host test whose `Io` can idle without ever producing a `.byte`/`.quit` (a bug in the test's
-    /// own fixture, or a real regression in the loop) should set this to a small bound so it fails
-    /// LOUD in well under a second instead of pinning a CPU core for the run's whole timeout window —
-    /// the 2026-08-25 incident this guards against: three `zig build test` attempts sat a hung test
-    /// binary at 100% CPU for 45-50 minutes each before anyone read `ps` instead of assuming cache
-    /// contention. Independent of (belt-and-suspenders to) the `.quit`-on-exhaustion fix a well-formed
-    /// `FakeIo` fixture should make anyway — this bound exists for the NEXT test that doesn't.
-    max_idle_reads: ?u32 = null,
     /// Opt-in mouse for the `.terminal` mode, hosted and Enix alike: the loop turns on button-event
     /// reporting in SGR encoding (DECSET 1002 and 1006), decodes the reports into a `PointerRouter` over
     /// the tree (press, drag, release, one line per wheel detent) and turns reporting off on every exit.
@@ -279,6 +256,51 @@ pub const EnixTerminal = struct {
     force_full: *bool,
 };
 
+/// Every error `runApp` / `runRoot` can return, on every target. A call site names it instead of inheriting an
+/// inferred, target-dependent set, and the C ABI switches over it exhaustively.
+pub const RunError = error{
+    /// The mode has no projection on this target (`.native` off Windows, a hosted-only mode on Enix or wasm).
+    Unsupported,
+    /// `.window` with the desktop host built in, on a target with no window (or no display to open one on).
+    NoWindowSystem,
+    /// Enix `.terminal` mode without `Options.enix_terminal`.
+    MissingEnixTerminal,
+    /// `width`/`height` disagree with the `EnixTerminal` surfaces.
+    EnixTerminalGeometryMismatch,
+    /// The Enix loop's test seam: `Io` idled past its bound.
+    EnixTerminalIdleExhausted,
+    /// The browser host already holds a session.
+    AlreadyRunning,
+    /// The process arguments could not be read (`--mode` parsing).
+    ArgsUnreadable,
+    /// `--mode` was the last argument.
+    MissingModeValue,
+    /// `--mode` named no mode.
+    UnknownMode,
+    /// A pixel extent does not fit `usize`.
+    Overflow,
+    /// The desktop window or its GPU surface could not be made (`desktop_shell_wgz.Error`).
+    WindowFailed,
+    GraphicsUnavailable,
+    UnsupportedSurfaceFormat,
+    FrameFailed,
+    /// The window title is not valid UTF-8.
+    InvalidUtf8,
+    /// `.native` could not make or realize its window or widgets.
+    NativeWindowFailed,
+    /// `.terminal`: standard input is not a terminal (or not a console).
+    NotATerminal,
+    /// `.terminal`: the terminal refused raw mode.
+    TerminalSetupFailed,
+    /// `runApp`'s `buildTree` returned an error other than out of memory; the error itself is the builder's to log.
+    BuildFailed,
+} || std.mem.Allocator.Error;
+
+/// `runApp`'s builder is the app's own function over `anyerror`: out of memory stays, anything else is `BuildFailed`.
+fn mapBuildError(e: anyerror) RunError {
+    return if (e == error.OutOfMemory) error.OutOfMemory else error.BuildFailed;
+}
+
 /// Build the platform-free `*Control` tree (the WHOLE program — VM/Signals/handlers/semantic face) and
 /// drive it through the chosen projection. The author writes the tree once; `runApp` picks the backend.
 ///
@@ -286,7 +308,7 @@ pub const EnixTerminal = struct {
 /// (typically a struct it allocates + wires in place); `runApp` does not free it (the program exits when
 /// the loop ends). The signature is generic so the caller can pass any builder
 /// (`fn(Allocator) anyerror!*Control`).
-pub fn runApp(buildTree: *const fn (std.mem.Allocator) anyerror!*prism.Control, opts: Options) !void {
+pub fn runApp(buildTree: *const fn (std.mem.Allocator) anyerror!*prism.Control, opts: Options) RunError!void {
     // `std.heap.page_allocator` does not exist on a freestanding target (no OS to back it — Zig demands
     // `std.options.page_size_max` there, which this repo never sets; referencing it, not just calling
     // it, is enough to fail the build). Every freestanding consumer builds its tree from static storage
@@ -298,7 +320,7 @@ pub fn runApp(buildTree: *const fn (std.mem.Allocator) anyerror!*prism.Control, 
         .{ .ptr = undefined, .vtable = undefined }
     else
         std.heap.page_allocator;
-    const root = try buildTree(alloc);
+    const root = buildTree(alloc) catch |e| return mapBuildError(e);
     try runRoot(alloc, root, opts);
 }
 
@@ -331,7 +353,7 @@ fn terminalOptions(opts: Options) terminal.RunOptions {
 /// signature fix instead. `alloc` is used only by the hosted `else` arm's `modeFromArgs` (when
 /// `opts.args` is set) and `runWindow`'s render-to-buffer path; freestanding never references it (same
 /// as `runApp` never did).
-pub fn runRoot(alloc: std.mem.Allocator, root: *prism.Control, opts: Options) !void {
+pub fn runRoot(alloc: std.mem.Allocator, root: *prism.Control, opts: Options) RunError!void {
     // Comptime-split the whole dispatch, not just the `.terminal` arm: on freestanding, `modeFromArgs`
     // (std.process.Args iteration → std.Io internals) and the hosted projections (`runWindow`/`runNative`/
     // `runSemantic` — std.debug/std allocation underneath) must never be ANALYZED, not merely never run —
@@ -366,7 +388,7 @@ pub fn runRoot(alloc: std.mem.Allocator, root: *prism.Control, opts: Options) !v
 
 /// The wasm arm: register the one session with the page's host. `.window` builds a `PixelSession` over the
 /// tree and returns; the page drives it. A second call in one instance is `error.AlreadyRunning`.
-fn runWeb(alloc: std.mem.Allocator, root: *prism.Control, opts: Options) !void {
+fn runWeb(alloc: std.mem.Allocator, root: *prism.Control, opts: Options) RunError!void {
     // wasm32-wasi has an argv; wasm32-freestanding has none. Gated at comptime so the freestanding build
     // never analyzes the args iterator.
     const mode = if (builtin.target.os.tag == .wasi)
@@ -402,15 +424,32 @@ fn runWeb(alloc: std.mem.Allocator, root: *prism.Control, opts: Options) !void {
 }
 
 /// The freestanding-Enix arm of `.terminal` mode — see `Options.enix_terminal`. Drives
-/// `prism.enix_term.presentDiff` (gated on a `prism.Scheduler`'s dirty check — RISK-1) in a loop
-/// matching `prismtui.zig`'s old hand-rolled `runInPlace`: keys decoded by the shared `enix_term.Decoder`
-/// route through `prism.routeLoopKey` (an arrow by `FocusRing.handleArrow`), and an UNCONSUMED Escape returns
-/// control to the caller (this dispatcher owns no ulib/syscall knowledge, so restoring the tty +
-/// exiting is the app's job, same as it always was). Quit is Escape-ONLY (not also `q`, as prismtui's
-/// original hand-rolled loop had it) — a text-input consumer (prismsh-TUI, 01M0TMZ71) needs the letter
-/// 'q' to reach its focused control as ordinary text, and this dispatcher's route is shared by every
-/// `.terminal`-mode app, so the demo-only shortcut had to go rather than fork the loop per-app.
-fn runEnixTerminal(root: *prism.Control, opts: Options) !void {
+/// `prism.enix_term.presentDiff` (gated on a `prism.FrameGate`'s dirty check) in a loop and takes its input through
+/// `enix_term.pumpInput`, the SAME pump the hosted `terminal.zig` loop calls, so the arms cannot drift: keys decoded by the shared
+/// `Decoder` route through `prism.routeLoopKey` (an overlay's key owner, then `on_keystroke`, then the
+/// ring; an arrow by `FocusRing.handleArrow`), and an UNCONSUMED Escape returns control to the caller (this
+/// dispatcher owns no ulib/syscall knowledge, so restoring the tty + exiting is the app's job). Quit is Escape-ONLY unless
+/// `quit_keys` adds bytes (default none): a text-input consumer (prismsh-TUI, 01M0TMZ71) needs the letter 'q' to reach its
+/// focused control as ordinary text. `ring`, `on_keystroke` and `quit_requested` apply here as they do on the hosted arm.
+fn runEnixTerminal(root: *prism.Control, opts: Options) RunError!void {
+    return runEnixTerminalImpl(root, opts, null);
+}
+
+/// An `Io`'s `readByte`, as the source `pumpInput` reads.
+const EnixSource = struct {
+    io: prism.enix_term.Io,
+    pub fn readByte(self: *const EnixSource) prism.enix_term.ReadOutcome {
+        return self.io.readByte(self.io.ctx);
+    }
+};
+
+/// `runEnixTerminal` with a test seam: `max_idle_reads` bounds consecutive idle iterations (the first read of an iteration
+/// idle) and then returns `error.EnixTerminalIdleExhausted`. `null` is the production behavior: a live terminal
+/// legitimately idles at the prompt waiting on the next keystroke, and that must never auto-quit. A host test whose `Io`
+/// can idle without ever producing a byte or `.quit` sets a small bound so it fails LOUD in well under a second instead
+/// of pinning a core (the 2026-08-25 incident: three `zig build test` runs sat a hung test binary at 100% CPU for 45-50
+/// minutes each).
+fn runEnixTerminalImpl(root: *prism.Control, opts: Options, max_idle_reads: ?u32) RunError!void {
     const et_opts = opts.enix_terminal orelse return error.MissingEnixTerminal;
     // The Surfaces are the geometry source of truth here (see `Options.width` doc) — layout runs off
     // `back.w`/`back.h`, never `opts.width`/`opts.height`. A caller that sets those fields to something
@@ -422,18 +461,34 @@ fn runEnixTerminal(root: *prism.Control, opts: Options) !void {
     if (et_opts.back.w != opts.width or et_opts.back.h != opts.height or
         et_opts.front.w != opts.width or et_opts.front.h != opts.height) return error.EnixTerminalGeometryMismatch;
     const et = prism.enix_term;
+    // The first frame paints in full whatever the caller left in the flag.
+    et_opts.force_full.* = true;
     const focus = if (opts.focus_from) |f| f(root) else opts.focus_items;
-    var ring = prism.FocusRing.init(focus);
-    var dec = et.Decoder{ .mouse = opts.mouse };
-    var edges = prism.KeyEdges{};
-    const edge_hook: ?prism.HostEdgeHook = if (opts.on_key_edge) |f| .{ .f = f, .ctx = opts.key_edge_ctx } else null;
+    var local_ring: prism.FocusRing = undefined;
+    const ring: *prism.FocusRing = if (opts.ring) |r| r else blk: {
+        local_ring = prism.FocusRing.init(focus);
+        break :blk &local_ring;
+    };
+    var st = et.InputState{ .dec = .{ .mouse = opts.mouse } };
     var router = prism.PointerRouter{ .buttonless_motion = false }; // a terminal reports no motion without a button
+    const host = et.InputHost{
+        .quit_keys = opts.quit_keys,
+        .overlay = opts.overlay,
+        .hook = if (opts.on_keystroke) |f| .{ .f = f, .ctx = opts.key_ctx } else null,
+        .edge_hook = if (opts.on_key_edge) |f| .{ .f = f, .ctx = opts.key_edge_ctx } else null,
+        .ring = ring,
+        .router = &router,
+        .root = root,
+        .caps = opts.caps,
+        .raw_arrows = opts.raw_arrows,
+    };
+    const source = EnixSource{ .io = et_opts.io };
     if (opts.mouse) et_opts.io.write(et_opts.io.ctx, et.mouse_on);
     defer if (opts.mouse) et_opts.io.write(et_opts.io.ctx, et.mouse_off);
     // RISK-1: a dirty-flag scheduler gates the expensive measure/arrange/render pass — an idle prompt
     // (nothing invalidated since the last frame) skips it entirely instead of redoing it at whatever
     // rate the outer loop turns. `et_opts.force_full` (caller-owned, see `EnixTerminal.force_full`'s
-    // doc) is the override: set true initially (by the caller) and again by BUG-3's repaint seam, it
+    // doc) is the override: set true on entry and again by BUG-3's repaint seam, it
     // forces a full paint EVEN WHEN the scheduler is otherwise idle — which means it must also force the
     // scheduler to actually render `back` first (see the `gate.begin` force in the loop below,
     // review batch 2 / 01M0VHVAT): `presentDiff` assumes `back` already holds a freshly rendered frame,
@@ -444,6 +499,9 @@ fn runEnixTerminal(root: *prism.Control, opts: Options) !void {
 
     while (true) {
         if (opts.on_tick) |tick| tick(opts.tick_ctx, .{ .now = et_opts.io.now(et_opts.io.ctx) });
+        // The caller's quit flag is checked AFTER the tick, as on the hosted arm: a tick that itself asks to quit ends the
+        // loop on this iteration.
+        if (opts.quit_requested) |qr| if (qr.*) return;
         // RISK-1 (review batch 2, 01M0VHVAT): `presentDiff` requires `back` to already hold a fully
         // rendered frame (enix_term.zig's own doc on `presentDiff`) — but the gate only
         // memsets+renders `back` when the tree is DIRTY; on an idle frame it returns false and leaves
@@ -452,9 +510,7 @@ fn runEnixTerminal(root: *prism.Control, opts: Options) !void {
         // a stale `back`: clear the screen, blank `front`, diff blank-front against stale-back, swap —
         // the terminal goes blank (or shows two-frames-ago content) instead of repainting. Force the
         // scheduler dirty FIRST whenever a full present is coming, so `back` is always freshly rendered
-        // before `presentDiff` reads it. On the already-dirty path this is a no-op-ish extra dirty-flag
-        // walk (the tree's already flagged); the cost lands only on the force_full-while-idle case this
-        // fix targets.
+        // before `presentDiff` reads it.
         // The gate (`prism.FrameGate`) is the frame half every loop shares: it publishes the surface size
         // as the overlay's bounds, folds an overlay change (01M28K3PP: an entry is not one of `root`'s
         // children, so it does not dirty the tree — this loop reads the layer's generation with its OWN
@@ -471,104 +527,26 @@ fn runEnixTerminal(root: *prism.Control, opts: Options) !void {
         }
         if (dirty or et_opts.force_full.*) et.presentDiff(et_opts.io, et_opts.front, et_opts.back, et_opts.force_full);
 
-        // A byte that broke a UTF-8 sequence is re-read from the decoder before any new input.
-        const next: prism.enix_term.ReadOutcome = if (dec.takeRedo()) |r| .{ .byte = r } else et_opts.io.readByte(et_opts.io.ctx);
-        switch (next) {
-            // RISK-5: a hard I/O stop (EOF/unrecoverable error) quits UNCONDITIONALLY — bypassing the
-            // FocusRing entirely, unlike a genuine Escape KEY (below): a broken file descriptor is not
-            // a keypress any control gets a vote on. This is also 01M0TM9H8's hang fix: a `FakeIo` whose
-            // scripted input runs dry reports `.quit` (not `.idle` forever), so an exhausted test
-            // fixture terminates the loop instead of spinning `orelse continue` with no yield.
+        // RISK-5: `.quit` from the source (EOF/unrecoverable error) ends the loop UNCONDITIONALLY — bypassing the
+        // FocusRing entirely, unlike a genuine Escape KEY: a broken file descriptor is not a keypress any control gets a
+        // vote on. It is also 01M0TM9H8's hang fix: a `FakeIo` whose scripted input runs dry reports `.quit` (not
+        // `.idle` forever), so an exhausted test fixture terminates the loop.
+        switch (et.pumpInput(&source, &st, host)) {
             .quit => return,
             .idle => {
                 idle_reads += 1;
-                if (opts.max_idle_reads) |max| if (idle_reads >= max) return error.EnixTerminalIdleExhausted;
-                continue;
+                if (max_idle_reads) |max| if (idle_reads >= max) return error.EnixTerminalIdleExhausted;
             },
-            .byte => |raw| {
-                idle_reads = 0;
-                switch (dec.feed(raw)) {
-                    .keystroke => |ks| if (!enixRouteKey(&edges, edge_hook, &ring, ks, opts.enix_raw_arrows, opts.overlay)) return,
-                    .pointer => |p| _ = router.input(.{ .root = root, .overlay = opts.overlay, .ring = &ring, .caps = opts.caps }, p),
-                    .pending => {
-                        // Mid-escape: pull the continuation bytes until the decoder yields a key (or
-                        // resolves a lone Escape on idle) — same read-ahead shape `prismtui.runInPlace`
-                        // used.
-                        var utf8_idles: u32 = 0;
-                        while (true) {
-                            switch (et_opts.io.readByte(et_opts.io.ctx)) {
-                                .quit => return, // hard stop mid-escape: unconditional, same as above
-                                .idle => {
-                                    // A UTF-8 lead guarantees continuations, so an idle read inside one is only a
-                                    // slow link: keep waiting, but a truncated sequence followed by silence must
-                                    // not hold the loop forever, so `utf8_idle_flush` idle reads flush it.
-                                    if (dec.state == .utf8) {
-                                        utf8_idles += 1;
-                                        if (utf8_idles < utf8_idle_flush) continue;
-                                    }
-                                    if (dec.flush()) |ks| if (!enixRouteKey(&edges, edge_hook, &ring, ks, opts.enix_raw_arrows, opts.overlay)) return;
-                                    break;
-                                },
-                                .byte => |b| {
-                                    switch (dec.feed(b)) {
-                                        .keystroke => |ks| {
-                                            if (!enixRouteKey(&edges, edge_hook, &ring, ks, opts.enix_raw_arrows, opts.overlay)) return;
-                                            break;
-                                        },
-                                        .pointer => |p| {
-                                            _ = router.input(.{ .root = root, .overlay = opts.overlay, .ring = &ring, .caps = opts.caps }, p);
-                                            break;
-                                        },
-                                        .pending => if (dec.redo != null) break,
-                                    }
-                                },
-                            }
-                        }
-                    },
-                }
-            },
+            .more => idle_reads = 0,
         }
     }
-}
-
-/// How many consecutive idle reads `runEnixTerminal` waits out inside a UTF-8 sequence before flushing it
-/// to U+FFFD (a lone Escape still flushes on the first idle read).
-const utf8_idle_flush: u32 = 8;
-
-/// Route one decoded keystroke through `prism.routeLoopKey` — the ONE rule the hosted `terminal.zig` loop,
-/// this loop and `prism_tree_key` share, so the arms cannot drift: an open overlay's key owner first
-/// and exclusively, then (no app hook on this arm) an arrow by `FocusRing.handleArrow` (the focused control
-/// first, the ring on a decline) and everything else (printables, Tab, Enter/Space) to the `FocusRing`. Returns `false` on an Escape nobody claimed, telling
-/// `runEnixTerminal` to return (the caller quits) — Escape-only (see the module doc comment above
-/// `runEnixTerminal`): 'q' now routes to the focused control like any other printable.
-///
-/// `raw_arrows` (see `Options.enix_raw_arrows`): when true, an arrow goes to the focused control's `on_keystroke`
-/// like any other key and a decline is dropped: an arrow never moves focus.
-///
-/// RISK-2: Escape is offered to the FocusRing/focused-control FIRST — never quits unconditionally. A
-/// control can have its own reason to consume Escape (e.g. `prism.Repl.onKeystroke` dismissing an open
-/// completion popup without accepting it, repl.zig:353) and that consumption must win: an app wiring
-/// the popup seam would otherwise be killed by this dispatcher's default route instead of getting its
-/// popup closed. `ring.handleKey` already returns `false` when nothing consumes the key (repl.zig's own
-/// "Escape not consumed (passes to FocusRing)" test pins this absent a popup), so the quit path is
-/// unchanged for every app that doesn't wire a popup — only a control that actively claims Escape now
-/// gets to.
-///
-/// `overlay` (01M28K3PP, 01M28T85G RISK 9): when set and its topmost entry wires `on_keystroke` (a ContextMenu
-/// does), that entry takes EVERY key exclusively — consumed or not, nothing behind it sees the key, so an
-/// open menu's Escape closes the menu instead of reaching the quit path.
-fn enixRouteKey(edges: *prism.KeyEdges, hook: ?prism.HostEdgeHook, ring: *prism.FocusRing, ks: prism.Keystroke, raw_arrows: bool, overlay: ?*prism.OverlayLayer) bool {
-    // A chord with a modifier is offered as a `KeyEdge` first (the app's `on_key_edge`, then the focused
-    // control's; `KeyEdges.tap`), then routed as the same chord.
-    if (ks == .chord and !ks.chord.mods.isNone() and edges.tap(overlay, hook, ring, ks.chord.key, ks.chord.mods)) return true;
-    return prism.routeLoopKey(overlay, null, ring, ks, raw_arrows) == .handled;
 }
 
 /// Parse `--mode <x>` / `--mode=<x>` from the process args, ignoring everything else. Returns null when no
 /// `--mode` is present (⇒ the caller's default applies). No args library: a hand walk so the dispatcher
 /// stays dependency-light and the same shape can later run on a thin Enix arg vector.
-fn modeFromArgs(alloc: std.mem.Allocator, args: std.process.Args) !?Mode {
-    var it = try args.iterateAllocator(alloc);
+fn modeFromArgs(alloc: std.mem.Allocator, args: std.process.Args) RunError!?Mode {
+    var it = args.iterateAllocator(alloc) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else error.ArgsUnreadable;
     defer it.deinit();
     _ = it.next(); // argv[0]
     while (it.next()) |arg| {
@@ -585,7 +563,7 @@ fn modeFromArgs(alloc: std.mem.Allocator, args: std.process.Args) !?Mode {
 
 /// `window` mode on the host: rasterize the cell render into an in-memory pixel `Framebuffer` (the EXACT
 /// path the Enix M1 windowed present uses), then emit it. No compositor on a host OS ⇒ render-to-buffer.
-fn runWindow(alloc: std.mem.Allocator, root: *prism.Control, opts: Options) !void {
+fn runWindow(alloc: std.mem.Allocator, root: *prism.Control, opts: Options) RunError!void {
     const sink = opts.window_sink orelse {
         if (desktop_wgz) return runDesktop(alloc, root, opts);
         return renderWindowSink(alloc, root, opts, .summary);
@@ -594,7 +572,7 @@ fn runWindow(alloc: std.mem.Allocator, root: *prism.Control, opts: Options) !voi
 }
 
 /// The desktop arm of `.window`: a window over wgz, the session on this thread (desktop-host.md).
-fn runDesktop(alloc: std.mem.Allocator, root: *prism.Control, opts: Options) !void {
+fn runDesktop(alloc: std.mem.Allocator, root: *prism.Control, opts: Options) RunError!void {
     var local_ring: prism.FocusRing = undefined;
     var ring = opts.ring;
     if (ring == null) {
@@ -639,7 +617,7 @@ fn pixelSessionConfig(opts: Options, ring: ?*prism.FocusRing) prism.PixelSession
     return sc;
 }
 
-fn renderWindowSink(alloc: std.mem.Allocator, root: *prism.Control, opts: Options, sink: WindowSink) !void {
+fn renderWindowSink(alloc: std.mem.Allocator, root: *prism.Control, opts: Options, sink: WindowSink) RunError!void {
     // The PIXEL sink (M1-A): rasterize through the prism PixelSurface backend — the same present path the
     // Enix `window` arm drives (Control tree → cell render → CellAdapter → truecolor pixel buffer,
     // theme-resolved). On Enix the resulting pixel buffer is handed to the compositor window backing;
@@ -689,19 +667,26 @@ pub const RenderedFramebuffer = struct {
     }
 };
 
-pub fn renderToFramebuffer(alloc: std.mem.Allocator, root: *prism.Control, w: u16, h: u16) !RenderedFramebuffer {
+pub fn renderToFramebuffer(alloc: std.mem.Allocator, root: *prism.Control, w: u16, h: u16) error{ Overflow, OutOfMemory }!RenderedFramebuffer {
+    const font = prism.framebuffer.font8x8;
+    const px_w: u32 = @as(u32, w) * font.cellW();
+    const px_h: u32 = @as(u32, h) * font.cellH();
+    const npix = try pixelCount(px_w, px_h);
     var surf = try prism.Surface.init(alloc, w, h);
     defer surf.deinit(alloc);
     var sched = prism.Scheduler.init(root);
     _ = sched.frame(&surf, .{ .x = 0, .y = 0, .w = w, .h = h }); // first frame: tree starts dirty ⇒ paints
 
-    const font = prism.framebuffer.font8x8;
-    const px_w: u32 = @as(u32, w) * font.cellW();
-    const px_h: u32 = @as(u32, h) * font.cellH();
-    const pixels = try alloc.alloc(u32, px_w * px_h);
+    const pixels = try alloc.alloc(u32, npix);
     var rf = RenderedFramebuffer{ .pixels = pixels, .width = px_w, .height = px_h };
     prism.framebuffer.present(&surf, rf.framebuffer(), font, &prism.framebuffer.default_palette);
     return rf;
+}
+
+/// `px_w * px_h` pixels, or `error.Overflow` when the count does not fit a `u32` (the pixel buffers' own index width: an
+/// 8192x8192-cell render is 65536 x 65536 pixels, 2^32 of them). Checked before anything is allocated, on every target.
+fn pixelCount(px_w: u32, px_h: u32) error{Overflow}!usize {
+    return try std.math.mul(u32, px_w, px_h);
 }
 
 /// The M1-A windowed-PIXEL render-to-buffer: lay the tree out on a cell `Surface`, render it, then
@@ -719,19 +704,20 @@ pub const RenderedPixelSurface = struct {
     }
 };
 
-pub fn renderToPixelSurface(alloc: std.mem.Allocator, root: *prism.Control, w: u16, h: u16) !RenderedPixelSurface {
+pub fn renderToPixelSurface(alloc: std.mem.Allocator, root: *prism.Control, w: u16, h: u16) error{ Overflow, OutOfMemory }!RenderedPixelSurface {
+    // The pixel surface tiles the cell grid at the font's cell size (8×8): w*8 × h*8 pixels.
+    const psx = prism.pixel_surface;
+    const font = psx.font8x8;
+    const px_w: u32 = @as(u32, w) * font.cellW();
+    const px_h: u32 = @as(u32, h) * font.cellH();
+    const npix = try pixelCount(px_w, px_h);
     // Lay out + render on a cell Surface (cell coordinates — the CellAdapter's coordinate contract).
     var surf = try prism.Surface.init(alloc, w, h);
     defer surf.deinit(alloc);
     var sched = prism.Scheduler.init(root);
     _ = sched.frame(&surf, .{ .x = 0, .y = 0, .w = w, .h = h }); // first frame: tree starts dirty ⇒ paints
 
-    // The pixel surface tiles the cell grid at the font's cell size (8×8): w*8 × h*8 pixels.
-    const psx = prism.pixel_surface;
-    const font = psx.font8x8;
-    const px_w: u32 = @as(u32, w) * font.cellW();
-    const px_h: u32 = @as(u32, h) * font.cellH();
-    const pixels = try alloc.alloc(u32, px_w * px_h);
+    const pixels = try alloc.alloc(u32, npix);
     @memset(pixels, 0);
     var ps = psx.PixelSurface{
         .pixels = pixels,
@@ -764,7 +750,7 @@ fn writePpm(fb: prism.framebuffer.Framebuffer) void {
 /// (the OS widget set doesn't exist), so the demo still cross-compiles everywhere. The focus order and
 /// `on_tick` hook wire through exactly as in `terminal` mode: keys route via the same `FocusRing`
 /// (typed input reaches cell-composite controls), the tick fires from the sync timer.
-fn runNative(root: *prism.Control, opts: Options) !void {
+fn runNative(root: *prism.Control, opts: Options) RunError!void {
     if (builtin.target.os.tag != .windows) {
         // BUG-4 (cabi review 01M1SQ5S3P): this used to `std.debug.print` before returning — a stray
         // stderr write on a LIBRARY path (any `prism_c` caller on a non-Windows host hitting `native`
@@ -772,8 +758,9 @@ fn runNative(root: *prism.Control, opts: Options) !void {
         // an embedding host doesn't want unsolicited output for a condition its own status check names.
         return error.Unsupported;
     }
-    var w = try win32.Window.open(opts.title, @as(i32, opts.width) * 8, @as(i32, opts.height) * 16);
-    try w.present(root);
+    var w = win32.Window.open(opts.title, @as(i32, opts.width) * 8, @as(i32, opts.height) * 16) catch |e| return nativeError(e);
+    errdefer w.deinit(); // a failed present must not leak the window
+    w.present(root) catch |e| return nativeError(e);
     // 01M28MT3F / rendering-projections.md §3a item 1: the layer drives, the view follows. `.native`
     // takes `Options.overlay` exactly as the terminal arms do — the window reconciles its native surface
     // set against it in `sync`, gated on the layer's change generation. A push opens a surface, a
@@ -819,10 +806,15 @@ fn runNative(root: *prism.Control, opts: Options) !void {
     w.deinit();
 }
 
-/// `semantic` mode: render the cap-gated agent projection of the tree to stdout. The agent face is the
+/// A native-window failure as a `RunError`: out of memory stays, the rest is `NativeWindowFailed`.
+fn nativeError(e: anyerror) RunError {
+    return if (e == error.OutOfMemory) error.OutOfMemory else error.NativeWindowFailed;
+}
+
+/// `semantic` mode: render the cap-gated agent projection of the tree to stderr (`std.debug.print`). The agent face is the
 /// same tree, read by verb under a cap-set — no scraping. Rides alongside any render mode in a real app
 /// (over a channel); offered standalone here for a headless agent harness.
-fn runSemantic(root: *prism.Control, opts: Options) !void {
+fn runSemantic(root: *prism.Control, opts: Options) RunError!void {
     var sink = prism.SemanticText{};
     // A standalone headless run has no window manager — it IS the focus owner (focus-model.md
     // "A tree with no window is host_focused = true"). The same layer the render modes composite floats
@@ -906,6 +898,15 @@ test "renderToFramebuffer: cell render rasterizes into a non-blank pixel buffer"
     try testing.expect(any_fg);
 }
 
+test "renderToFramebuffer / renderToPixelSurface: a pixel count past u32 is error.Overflow, before anything is allocated (8192x8192 from the C ABI)" {
+    const root = try buildSmallTree(testing.allocator);
+    defer destroySmallTree(testing.allocator, root);
+    // testing.allocator would report a leak if either call allocated before failing.
+    try testing.expectError(error.Overflow, renderToFramebuffer(testing.allocator, root, 8192, 8192));
+    try testing.expectError(error.Overflow, renderToPixelSurface(testing.allocator, root, 8192, 8192));
+    try testing.expectEqual(@as(usize, 65536 * 32767), try pixelCount(65536, 32767)); // the largest square-ish count that fits
+}
+
 test "renderToPixelSurface: cell render rasterizes into a truecolor pixel buffer (M1-A)" {
     const root = try buildSmallTree(testing.allocator);
     defer destroySmallTree(testing.allocator, root);
@@ -978,6 +979,13 @@ var route_key_hits: u32 = 0;
 // a stale build; it was never re-run after RISK-2 landed, per 01M0TM9H8's "gate could not complete"
 // note). Declining Escape here models an ordinary control that doesn't special-case it (the popup-
 // dismiss case that SHOULD consume Escape is pinned separately, in the dedicated RISK-2 test below).
+/// The routing rule the shared pump applies to a decoded key, for the table tests below (a chord with a modifier is also
+/// offered as a `KeyEdge` first). True = the loop keeps running.
+fn enixRouteKey(edges: *prism.KeyEdges, hook: ?prism.HostEdgeHook, ring: *prism.FocusRing, ks: prism.Keystroke, raw_arrows: bool, overlay: ?*prism.OverlayLayer) bool {
+    if (ks == .chord and !ks.chord.mods.isNone() and edges.tap(overlay, hook, ring, ks.chord.key, ks.chord.mods)) return true;
+    return prism.routeLoopKey(overlay, null, ring, ks, raw_arrows) == .handled;
+}
+
 fn routeKeyHandler(_: *prism.Control, ks: prism.Keystroke) bool {
     route_key_hits += 1;
     return !(ks == .chord and ks.chord.key == .escape);
@@ -1295,7 +1303,7 @@ test "runEnixTerminal (fake Io, raw_arrows=true): the same arrow byte sequence r
     defer back.deinit(testing.allocator);
 
     // Identical script to the raw_arrows=false test above ('a', then Up delivered byte-by-byte, then a
-    // trailing lone ESC) — only `enix_raw_arrows` differs, isolating that one variable.
+    // trailing lone ESC) — only `raw_arrows` differs, isolating that one variable.
     var io_state = FakeIo{ .script = &.{ 'a', 0x1b, '[', 'A', 0x1b } };
     var force_full: bool = true;
     iter_count = 0;
@@ -1306,7 +1314,7 @@ test "runEnixTerminal (fake Io, raw_arrows=true): the same arrow byte sequence r
         .height = h,
         .focus_items = &kids,
         .on_tick = countIter,
-        .enix_raw_arrows = true,
+        .raw_arrows = true,
         .enix_terminal = .{
             .io = .{ .ctx = &io_state, .write = FakeIo.write, .readByte = FakeIo.readByte, .now = zeroNow },
             .front = &front,
@@ -1547,7 +1555,7 @@ test "runEnixTerminal: an Io that idles forever fails LOUD via error.EnixTermina
     // `.byte`/`.quit` (a bug in a future fixture, or a real loop regression) used to spin the outer
     // loop's `orelse continue` forever with zero pacing — a host CPU core pinned at 100% until the
     // harness's OWN timeout finally killed it, tens of minutes later, misread as cache contention
-    // (2026-08-25). `max_idle_reads` converts that into an immediate, named test FAILURE.
+    // (2026-08-25). ``runEnixTerminalImpl`'s bound converts that into an immediate, named test FAILURE.
     var a = prism.TextBlock.init("a");
     const root = &a.control;
 
@@ -1559,17 +1567,16 @@ test "runEnixTerminal: an Io that idles forever fails LOUD via error.EnixTermina
     defer back.deinit(testing.allocator);
 
     var force_full: bool = true;
-    const result = runEnixTerminal(root, .{
+    const result = runEnixTerminalImpl(root, .{
         .width = w,
         .height = h,
-        .max_idle_reads = 8, // small: this test must be FAST, not merely bounded
         .enix_terminal = .{
             .io = .{ .ctx = null, .write = AlwaysIdleIo.write, .readByte = AlwaysIdleIo.readByte, .now = zeroNow },
             .front = &front,
             .back = &back,
             .force_full = &force_full,
         },
-    });
+    }, 8); // small: this test must be FAST, not merely bounded
     try testing.expectError(error.EnixTerminalIdleExhausted, result);
 }
 
@@ -2133,10 +2140,10 @@ test "runEnixTerminal: a UTF-8 sequence split across an idle read assembles; a t
     try testing.expectEqualStrings("\u{FFFD}x", v.slice());
     // Truncated, then silence: the wait is bounded, so the sequence flushes to U+FFFD.
     var w = prism.TextInput.init();
-    var plan: [utf8_idle_flush + 2]prism.enix_term.ReadOutcome = undefined;
+    var plan: [prism.enix_term.utf8_idle_flush + 2]prism.enix_term.ReadOutcome = undefined;
     plan[0] = .{ .byte = 0xC3 };
-    for (plan[1 .. 1 + utf8_idle_flush]) |*o| o.* = .idle;
-    plan[1 + utf8_idle_flush] = .quit;
+    for (plan[1 .. 1 + prism.enix_term.utf8_idle_flush]) |*o| o.* = .idle;
+    plan[1 + prism.enix_term.utf8_idle_flush] = .quit;
     try typeIntoEnixPlan(&plan, &w);
     try testing.expectEqualStrings("\u{FFFD}", w.slice());
 }
@@ -2477,4 +2484,195 @@ test "runEnixTerminal (mouse): an Escape directly before a mouse report types no
 test "terminalOptions: the hosted terminal arm forwards raw_arrows, both ways (01M8Y1HC6)" {
     try testing.expect(terminalOptions(.{ .raw_arrows = true }).raw_arrows);
     try testing.expect(!terminalOptions(.{ .raw_arrows = false }).raw_arrows);
+}
+
+// ── the Enix arm honours the shared options and runs the shared pump (01M970B91) ─────────────────────
+
+var hook_log: [16]prism.Keystroke = undefined;
+var hook_n: usize = 0;
+fn logHook(_: ?*anyopaque, ks: prism.Keystroke) bool {
+    if (hook_n < hook_log.len) hook_log[hook_n] = ks;
+    hook_n += 1;
+    return true;
+}
+
+/// A hosted-shaped source (what `terminal.Terminal.readByte` is to the pump) over a plan of outcomes; `.quit` at its end.
+const PlanSource = struct {
+    plan: []const prism.enix_term.ReadOutcome,
+    idx: usize = 0,
+    pub fn readByte(self: *PlanSource) prism.enix_term.ReadOutcome {
+        if (self.idx >= self.plan.len) return .quit;
+        defer self.idx += 1;
+        return self.plan[self.idx];
+    }
+};
+
+fn bytesOutcomes(comptime s: []const u8) [s.len]prism.enix_term.ReadOutcome {
+    var out: [s.len]prism.enix_term.ReadOutcome = undefined;
+    for (s, 0..) |c, i| out[i] = .{ .byte = c };
+    return out;
+}
+
+/// ESC + a UTF-8 scalar, then a half CSI left open across two idle polls, then 'a', then Shift-Tab: what both arms must route identically.
+const parity_plan = bytesOutcomes("\x1b\xc3\xb6") ++ bytesOutcomes("\x1b[") ++ [_]prism.enix_term.ReadOutcome{ .idle, .idle } ++ bytesOutcomes("a\x1b[Z");
+
+fn expectParityKeys(got: []const prism.Keystroke) !void {
+    try testing.expectEqual(@as(usize, 3), got.len);
+    try testing.expectEqual(prism.Keystroke.char(0xF6), got[0]); // ESC + C3 B6: the text, no Escape, no U+FFFD
+    try testing.expectEqual(prism.Keystroke.char('a'), got[1]); // the abandoned CSI did not swallow it
+    try testing.expectEqual(prism.Keystroke.with(.tab, .{ .shift = true }), got[2]);
+}
+
+test "parity: one byte script routes the same keys through the pump from a hosted-shaped source and through the Enix arm" {
+    var tb = prism.TextBlock.init("x");
+    // The hosted shape: `pumpInput` over a terminal-like source, as terminal.zig's loop calls it.
+    {
+        const items = [_]*prism.Control{&tb.control};
+        var ring = prism.FocusRing.init(&items);
+        var router = prism.PointerRouter{ .buttonless_motion = false };
+        var st = prism.enix_term.InputState{};
+        var src = PlanSource{ .plan = &parity_plan };
+        hook_n = 0;
+        const host = prism.enix_term.InputHost{ .hook = .{ .f = logHook }, .ring = &ring, .router = &router, .root = &tb.control };
+        while (prism.enix_term.pumpInput(&src, &st, host) != .quit) {}
+        try expectParityKeys(hook_log[0..hook_n]);
+    }
+    // The Enix shape: `runEnixTerminal` over an `Io`.
+    {
+        var front = try prism.Surface.init(testing.allocator, 10, 3);
+        defer front.deinit(testing.allocator);
+        var back = try prism.Surface.init(testing.allocator, 10, 3);
+        defer back.deinit(testing.allocator);
+        var plan = parity_plan ++ [_]prism.enix_term.ReadOutcome{.quit};
+        var io_state = ScriptedIo{ .plan = &plan };
+        var force_full = true;
+        hook_n = 0;
+        try runEnixTerminal(&tb.control, .{
+            .width = 10,
+            .height = 3,
+            .on_keystroke = logHook,
+            .enix_terminal = .{
+                .io = .{ .ctx = &io_state, .write = ScriptedIo.write, .readByte = ScriptedIo.readByte, .now = zeroNow },
+                .front = &front,
+                .back = &back,
+                .force_full = &force_full,
+            },
+        });
+        try expectParityKeys(hook_log[0..hook_n]);
+    }
+}
+
+var tick_quit_flag: bool = false;
+fn tickSetsQuit(_: ?*anyopaque, _: prism.Tick) void {
+    tick_quit_flag = true;
+}
+
+test "runEnixTerminal: quit_requested set from on_tick ends the loop on that iteration, before any read" {
+    var tb = prism.TextBlock.init("x");
+    var front = try prism.Surface.init(testing.allocator, 10, 3);
+    defer front.deinit(testing.allocator);
+    var back = try prism.Surface.init(testing.allocator, 10, 3);
+    defer back.deinit(testing.allocator);
+    var io_state = ScriptedIo{ .plan = &.{} }; // any read panics: the loop must end first
+    var force_full = true;
+    tick_quit_flag = false;
+    try runEnixTerminalImpl(&tb.control, .{
+        .width = 10,
+        .height = 3,
+        .on_tick = tickSetsQuit,
+        .quit_requested = &tick_quit_flag,
+        .enix_terminal = .{
+            .io = .{ .ctx = &io_state, .write = ScriptedIo.write, .readByte = ScriptedIo.readByte, .now = zeroNow },
+            .front = &front,
+            .back = &back,
+            .force_full = &force_full,
+        },
+    }, 4);
+    try testing.expectEqual(@as(usize, 0), io_state.idx);
+}
+
+test "runEnixTerminal: the caller's ring is the loop's ring, and force_full is set on entry whatever the caller left" {
+    var a = prism.Button.init("A", &.{});
+    var b = prism.Button.init("B", &.{});
+    var kids = [_]*prism.Control{ &a.control, &b.control };
+    var panel = prism.StackPanel.init(&kids);
+    var ring = prism.FocusRing.init(&kids);
+    var front = try prism.Surface.init(testing.allocator, 10, 3);
+    defer front.deinit(testing.allocator);
+    var back = try prism.Surface.init(testing.allocator, 10, 3);
+    defer back.deinit(testing.allocator);
+    var io_state = FakeIo{ .script = "\t" }; // Tab, then the script ends (.quit)
+    var force_full = false; // the caller forgot to arm it
+    try runEnixTerminal(&panel.control, .{
+        .width = 10,
+        .height = 3,
+        .ring = &ring, // no focus_items: only the shared ring can move
+        .enix_terminal = .{
+            .io = .{ .ctx = &io_state, .write = FakeIo.write, .readByte = FakeIo.readByte, .now = zeroNow },
+            .front = &front,
+            .back = &back,
+            .force_full = &force_full,
+        },
+    });
+    try testing.expectEqual(@as(usize, 1), ring.idx); // Tab moved the caller's ring
+    try testing.expect(std.mem.indexOf(u8, io_state.sink(), "\x1b[2J") != null); // the first frame cleared and painted in full
+}
+
+test "runEnixTerminal: raw_arrows = true routes an arrow to the focused control and never moves focus; false moves the ring on a decline" {
+    for ([_]bool{ true, false }) |raw| {
+        var a = prism.Button.init("A", &.{});
+        var b = prism.Button.init("B", &.{});
+        a.control.on_keystroke = declineKeyHandler;
+        var kids = [_]*prism.Control{ &a.control, &b.control };
+        var panel = prism.StackPanel.init(&kids);
+        var front = try prism.Surface.init(testing.allocator, 10, 3);
+        defer front.deinit(testing.allocator);
+        var back = try prism.Surface.init(testing.allocator, 10, 3);
+        defer back.deinit(testing.allocator);
+        var io_state = FakeIo{ .script = "\x1b[B" };
+        var force_full = true;
+        route_key_hits = 0;
+        var ring = prism.FocusRing.init(&kids);
+        try runEnixTerminal(&panel.control, .{
+            .width = 10,
+            .height = 3,
+            .ring = &ring,
+            .raw_arrows = raw,
+            .enix_terminal = .{
+                .io = .{ .ctx = &io_state, .write = FakeIo.write, .readByte = FakeIo.readByte, .now = zeroNow },
+                .front = &front,
+                .back = &back,
+                .force_full = &force_full,
+            },
+        });
+        try testing.expectEqual(@as(u32, 1), route_key_hits); // the control saw the arrow either way
+        try testing.expectEqual(@as(usize, if (raw) 0 else 1), ring.idx);
+    }
+}
+
+test "runEnixTerminal: a half-open CSI is abandoned by an idle poll, so a later key is not swallowed (Enix arm item 6)" {
+    var a = prism.Button.init("A", &.{});
+    a.control.on_keystroke = routeKeyHandler;
+    var kids = [_]*prism.Control{&a.control};
+    var panel = prism.StackPanel.init(&kids);
+    var front = try prism.Surface.init(testing.allocator, 10, 3);
+    defer front.deinit(testing.allocator);
+    var back = try prism.Surface.init(testing.allocator, 10, 3);
+    defer back.deinit(testing.allocator);
+    var plan = bytesOutcomes("\x1b[<0") ++ [_]prism.enix_term.ReadOutcome{ .idle, .idle } ++ bytesOutcomes("a") ++ [_]prism.enix_term.ReadOutcome{.quit};
+    var io_state = ScriptedIo{ .plan = &plan };
+    var force_full = true;
+    route_key_hits = 0;
+    try runEnixTerminal(&panel.control, .{
+        .width = 10,
+        .height = 3,
+        .focus_items = &kids,
+        .enix_terminal = .{
+            .io = .{ .ctx = &io_state, .write = ScriptedIo.write, .readByte = ScriptedIo.readByte, .now = zeroNow },
+            .front = &front,
+            .back = &back,
+            .force_full = &force_full,
+        },
+    });
+    try testing.expectEqual(@as(u32, 1), route_key_hits); // the 'a'
 }

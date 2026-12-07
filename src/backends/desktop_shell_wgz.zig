@@ -84,6 +84,24 @@ pub const Error = error{
     FrameFailed,
 };
 
+/// What `run` can return: every wgz error is mapped to one of these at the boundary (adapter, device and surface
+/// failures are `GraphicsUnavailable`), on both platforms.
+pub const RunError = Error || error{ InvalidUtf8, OutOfMemory };
+
+/// `e` if it is one of `RunError`, else `fallback`.
+fn mapError(e: anyerror, fallback: RunError) RunError {
+    return switch (e) {
+        error.NoWindowSystem => error.NoWindowSystem,
+        error.WindowFailed => error.WindowFailed,
+        error.GraphicsUnavailable => error.GraphicsUnavailable,
+        error.UnsupportedSurfaceFormat => error.UnsupportedSurfaceFormat,
+        error.FrameFailed => error.FrameFailed,
+        error.InvalidUtf8 => error.InvalidUtf8,
+        error.OutOfMemory => error.OutOfMemory,
+        else => fallback,
+    };
+}
+
 /// How the surface's words differ from the session's.
 const Layout = enum { bgra, rgba };
 
@@ -102,7 +120,7 @@ fn toRgba(dst: []u32, src: []const u32) void {
 
 /// Opens a window for `root`'s session and runs it on the calling thread until the window is closed or the
 /// program quits. `alloc` is used from both threads and must be thread safe.
-pub fn run(alloc: std.mem.Allocator, root: *prism.Control, cfg: core.Config, opts: Options) !void {
+pub fn run(alloc: std.mem.Allocator, root: *prism.Control, cfg: core.Config, opts: Options) RunError!void {
     if (comptime !supported) return error.NoWindowSystem;
     var shell: Shell = .{ .alloc = alloc, .opts = opts, .root = root, .cfg = cfg };
     return shell.runAll();
@@ -209,12 +227,12 @@ const Shell = struct {
     /// The loop's frame and the session's size disagreed (a resize between the two): ask for another frame.
     skewed: bool = false,
 
-    fn runAll(self: *Shell) !void {
-        const wt = try std.Thread.spawn(.{}, windowMain, .{self});
-        const result = self.sessionMain();
+    fn runAll(self: *Shell) RunError!void {
+        const wt = std.Thread.spawn(.{}, windowMain, .{self}) catch return error.WindowFailed;
+        const result: RunError!void = self.sessionMain() catch |e| mapError(e, error.FrameFailed);
         self.handoff.release(self, wakeWindow);
         wt.join();
-        if (self.window_err) |e| return e;
+        if (self.window_err) |e| return mapError(e, error.WindowFailed);
         return result;
     }
 
@@ -324,9 +342,12 @@ const Shell = struct {
     }
 
     /// Linux: a missing `libxcb.so.1`, Vulkan loader or driver is not a crash; it is `GraphicsUnavailable`, said once in the log.
-    fn graphicsFailed(what: []const u8, e: anyerror) anyerror {
-        if (comptime !is_linux) return e;
-        std.log.warn("desktop shell: no GPU surface ({s}: {s}); needs libxcb.so.1, the Vulkan loader and a Vulkan driver (lavapipe works headless)", .{ what, @errorName(e) });
+    fn graphicsFailed(what: []const u8, e: anyerror) error{GraphicsUnavailable} {
+        if (comptime is_linux) {
+            std.log.warn("desktop shell: no GPU surface ({s}: {s}); needs libxcb.so.1, the Vulkan loader and a Vulkan driver (lavapipe works headless)", .{ what, @errorName(e) });
+        } else {
+            std.log.warn("desktop shell: no GPU surface ({s}: {s})", .{ what, @errorName(e) });
+        }
         return error.GraphicsUnavailable;
     }
 
@@ -342,7 +363,7 @@ const Shell = struct {
         defer surf.deinit();
         const adapter = instance.requestAdapter(.{ .backend_type = gpu.default_backend }) catch |e| return graphicsFailed("adapter", e);
         defer adapter.deinit();
-        const device = try adapter.requestDevice(instance, .{ .on_error = fl.FrameLoop.gpuErrorCallback, .on_error_ctx = &self.loop });
+        const device = adapter.requestDevice(instance, .{ .on_error = fl.FrameLoop.gpuErrorCallback, .on_error_ctx = &self.loop }) catch |e| return graphicsFailed("device", e);
         defer device.deinit();
         // No format at all is a surface the adapter cannot present to: with no Vulkan driver that is what wgpu reports.
         self.format = surf.preferredFormat(adapter) orelse return if (comptime is_linux) graphicsFailed("surface formats", error.NoSurfaceFormat) else error.UnsupportedSurfaceFormat;
