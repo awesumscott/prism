@@ -1264,3 +1264,6 @@
 {"op":"dep","from":"01M970B9YRN0AY0KEXQD84QJJF","to":"01M978DQNY1G6BP31SA7XZGY36","ts":1796661906517}
 {"op":"dep","from":"01M970B9YRN0AY0KEXQD84QJJF","to":"01M970B9D7DM4XGETNN4K1HBTY","ts":1796661906579}
 {"op":"setState","id":"01M978DQNY1G6BP31SA7XZGY36","state":"leased","holder":"lane-28b","ts":1796661906606}
+{"op":"appendBody","id":"01M970B9YRN0AY0KEXQD84QJJF","text":"Note from 28b (2026-12-07): win32_keys.zig and desktop_wgz.zig each hold a comptime wgz Key -> prism.Key map by tag name; make it one (a small module both import, e.g. a wgz_key_map.zig taking the wgz_input module). Also: wgz returns unidentified for the fake Shift (E0 2A/E0 36) itself, so win32_keys no longer calls isFakeShift; keep the test asserting it decodes to null.","ts":1796662167075}
+{"op":"setState","id":"01M978DQNY1G6BP31SA7XZGY36","state":"done","ts":1796662645831}
+{"op":"setState","id":"01M970B9D7DM4XGETNN4K1HBTY","state":"leased","holder":"lane-12d","ts":1796662645898}

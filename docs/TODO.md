@@ -9,9 +9,7 @@
 ## prism whole-tree refactor (2026-12-06 review): typed Keystroke, input hardening, layout/lifetime fixes, derive/dedup/cleanup  (01M970B7X)
 Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools/, scripts/, build.zig, examples/, probes/ and the…
 
-- [c] `01M978DQN` Win32 backend decodes scancodes through wgz_input; prism's scancode table deleted
-  Split out of 28-key-residue item 5 (2026-12-06) so the rest of 28 and everything after it need not wait for wgz.
-- [ ] `01M970B9D` (seq 49) Win32 key paths: one UTF-16 fold, one arrow-VK map, routeKey reuses afterKey, routeShellKey repaints the island
+- [c] `01M970B9D` (seq 49) Win32 key paths: one UTF-16 fold, one arrow-VK map, routeKey reuses afterKey, routeShellKey repaints the island
   Stem: 12d-win32-keys
 - [ ] `01M970B9Y` (seq 65) Cleanup: dead code, stale comments and misleading names from all 24 review reports
   Stem: 19-cleanup
