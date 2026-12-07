@@ -29,7 +29,7 @@ public sealed class StringSignal
             byte* ptr;
             nuint len;
             PrismException.ThrowIfError(NativeMethods.prism_signal_str_get(Handle, &ptr, &len));
-            return len == 0 ? string.Empty : Encoding.UTF8.GetString(ptr, (int)len);
+            return Trampolines.Utf8(ptr, len);
         }
         set
         {

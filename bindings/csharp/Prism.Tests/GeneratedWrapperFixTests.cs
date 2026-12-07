@@ -162,6 +162,92 @@ public class GeneratedWrapperFixTests
         Assert.Equal(new[] { true, true, false }, hookCalls);
     }
 
+    // ---- 7. calls that fire callbacks rethrow what the callback parked (review batch 6, C1) -------------
+
+    private static readonly InvalidOperationException Boom = new("boom");
+
+    [Fact]
+    public void Breadcrumb_Activate_throws_what_its_Invoked_handler_threw()
+    {
+        using var tree = new PrismTree();
+        var crumbs = new Breadcrumb(tree, new[] { new Segment("Home") });
+        crumbs.Invoked += (_, _) => throw Boom;
+        Assert.Same(Boom, Assert.Throws<InvalidOperationException>(() => crumbs.Activate(0)));
+    }
+
+    [Fact]
+    public void ContextMenu_Activate_throws_what_its_Invoked_handler_threw()
+    {
+        using var tree = new PrismTree();
+        var menu = new ContextMenu(tree, new[] { new MenuItem("Open") });
+        menu.Invoked += (_, _) => throw Boom;
+        Assert.Same(Boom, Assert.Throws<InvalidOperationException>(() => menu.Activate()));
+    }
+
+    [Fact]
+    public void TableView_SendKey_throws_what_its_CellInvoked_handler_threw()
+    {
+        using var tree = new PrismTree();
+        var table = new TableView(tree, new[] { new Column("Name", 8), new Column("Act", 6) },
+            new[] { new[] { "a", "" } }, new[] { new CellButton(0, 1, "Go") });
+        tree.Root = table;
+        tree.Layout(30, 10);
+        tree.Frame();
+        table.CellInvoked += (_, _, _) => throw Boom;
+        Assert.True(table.SendKey(Key.Right)); // into the control column
+        Assert.Same(Boom, Assert.Throws<InvalidOperationException>(() => table.SendKey(Key.Enter)));
+        tree.Frame();
+    }
+
+    [Fact]
+    public void Repl_SendKey_throws_what_its_OnEval_handler_threw()
+    {
+        using var tree = new PrismTree();
+        var repl = new Repl(tree);
+        repl.OnEval = _ => throw Boom;
+        tree.Root = repl;
+        tree.Layout(20, 5);
+        tree.SetFocus(repl);
+        repl.SendKey('x');
+        Assert.Same(Boom, Assert.Throws<InvalidOperationException>(() => repl.SendKey(Key.Enter)));
+        tree.Frame();
+    }
+
+    // ---- 8. the real Context registration (not the probe) ------------------------------------------------
+
+    [Fact]
+    public void TreeView_and_TableView_Context_registers_the_native_hook_and_fires_on_the_Menu_key()
+    {
+        using var tree = new PrismTree();
+        var tv = new TreeView(tree, new[] { new TreeNode("one") });
+        tree.Root = tv;
+        tree.Layout(20, 5);
+        tree.SetFocus(tv);
+        var tvCalls = 0;
+        Action<TreeView, int?, ushort, ushort> tvHandler = (_, _, _, _) => tvCalls++;
+        Assert.False(tree.SendKey(Key.ContextMenu)); // no handler: the request is not taken
+        tv.Context += tvHandler;
+        Assert.True(tree.SendKey(Key.ContextMenu));
+        Assert.Equal(1, tvCalls);
+        tv.Context -= tvHandler; // last handler removed: the native hook goes
+        Assert.False(tree.SendKey(Key.ContextMenu));
+        Assert.Equal(1, tvCalls);
+
+        var table = new TableView(tree, new[] { new Column("Name", 8) }, new[] { new[] { "a" } });
+        tree.Root = table;
+        tree.Layout(20, 5);
+        tree.SetFocus(table);
+        var tableCalls = 0;
+        Action<TableView, int?, ushort, ushort> tableHandler = (_, _, _, _) => tableCalls++;
+        Assert.False(tree.SendKey(Key.ContextMenu));
+        table.Context += tableHandler;
+        Assert.True(tree.SendKey(Key.ContextMenu));
+        Assert.Equal(1, tableCalls);
+        table.Context -= tableHandler;
+        Assert.False(tree.SendKey(Key.ContextMenu));
+        Assert.Equal(1, tableCalls);
+    }
+
     // ---- 6. TableView row validation ---------------------------------------------------------------------
 
     [Fact]

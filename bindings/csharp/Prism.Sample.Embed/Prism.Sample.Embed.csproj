@@ -20,4 +20,8 @@
     <ProjectReference Include="../Prism/Prism.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Include="../Shared/LockApp.cs" />
+  </ItemGroup>
+
 </Project>

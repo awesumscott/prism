@@ -75,6 +75,16 @@ public class TreeTests
     }
 
     [Fact]
+    public void StringSignal_Value_round_trips_empty_and_multibyte_text()
+    {
+        using var tree = new PrismTree();
+        var sig = new StringSignal(tree, "h\u00e9llo \u4e16");
+        Assert.Equal("h\u00e9llo \u4e16", sig.Value);
+        sig.Value = "";
+        Assert.Equal("", sig.Value);
+    }
+
+    [Fact]
     public void Bind_only_accepts_a_StringSignal()
     {
         // A compile-time guarantee, not a runtime one: TextBlock.BindText's only overload takes a

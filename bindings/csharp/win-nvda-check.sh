@@ -129,18 +129,7 @@ esac
 # ---- the server, as win-uia-check.sh's ----------------------------------------------------------------------------
 PORT="${PRISM_NVDA_PORT:-18767}"
 SERVER_LOG="$(mktemp)"
-node -e '
-const fs = require("node:fs"), http = require("node:http"), path = require("node:path");
-const ROOT = process.argv[1];
-const types = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm" };
-http.createServer((req, res) => {
-  const p = decodeURIComponent(new URL(req.url, "http://x").pathname);
-  const file = path.join(ROOT, p);
-  if (!/^\/(src|examples|zig-out)\//.test(p) || p.includes("..") || !fs.existsSync(file) || !fs.statSync(file).isFile()) { res.writeHead(404).end(); return; }
-  res.writeHead(200, { "content-type": types[path.extname(file)] || "application/octet-stream", "cache-control": "no-store" });
-  res.end(fs.readFileSync(file));
-}).listen(Number(process.argv[2]), "127.0.0.1", () => console.log("listening"));
-' "${PRISM_DIR}" "${PORT}" >"${SERVER_LOG}" 2>&1 &
+node "${PRISM_DIR}/scripts/serve-repo.cjs" 127.0.0.1 "${PORT}" >"${SERVER_LOG}" 2>&1 &
 SERVER_PID=$!
 for _ in $(seq 50); do grep -q listening "${SERVER_LOG}" && break; sleep 0.1; done
 grep -q listening "${SERVER_LOG}" || { cat "${SERVER_LOG}"; echo "server did not start"; exit 2; }

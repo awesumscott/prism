@@ -37,7 +37,6 @@
 // matching check groups.
 // Exit 0: every check of every browser that ran passed (at least one ran; a SKIP is not a run); 1: a check failed; 2: cannot run, or no check ran.
 const fs = require('node:fs');
-const http = require('node:http');
 const path = require('node:path');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -55,19 +54,6 @@ function loadPlaywright() {
 	console.log('FAIL web-check: playwright-core not found. Tried: ' + tries.join(', '));
 	console.log('  set PRISM_PLAYWRIGHT=<playwright-core dir>, or `npm ci` in <wgz>/tools/browser-smoke (WGZ=<wgz checkout>)');
 	process.exit(2);
-}
-
-function serve() {
-	const types = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' };
-	const server = http.createServer((req, res) => {
-		const p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
-		const file = path.join(ROOT, p);
-		const ok = /^\/(src|examples|zig-out)\//.test(p) && !p.includes('..');
-		if (!ok || !fs.existsSync(file) || !fs.statSync(file).isFile()) { res.writeHead(404).end(); return; }
-		res.writeHead(200, { 'content-type': types[path.extname(file)] || 'application/octet-stream' });
-		res.end(fs.readFileSync(file));
-	});
-	return new Promise((r) => server.listen(0, '127.0.0.1', () => r(server)));
 }
 
 // ---- reading the demo back -----------------------------------------------------------------------------------------
@@ -549,7 +535,7 @@ async function runBrowser(pw, name, base, only) {
 	const names = args.filter((a) => ['chromium', 'firefox', 'webkit'].includes(a));
 	const only = process.env.WEB_CHECK_GROUP ? new RegExp(process.env.WEB_CHECK_GROUP) : null;
 	const pw = loadPlaywright();
-	const server = await serve();
+	const server = await require('./serve-repo.cjs').serve('127.0.0.1', 0);
 	const base = 'http://127.0.0.1:' + server.address().port;
 	let failed = 0, ranAny = 0, ran = 0, skipped = 0;
 	try {

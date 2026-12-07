@@ -156,7 +156,7 @@ internal sealed class HostForm : Form
         string? why;
         try { why = await SelfTest(); code = why is null ? 0 : 1; }
         catch (Exception e) { why = e.ToString(); code = 1; }
-        var locked = Locked();
+        var locked = Prism.Shared.LockApp.Locked();
         if (why is null) System.Console.WriteLine("PASS self-test" + (locked ? " (the session reports LockApp in the foreground, and it still held)" : ""));
         else if (locked && _blackShot && !why.Contains(";"))
         {
@@ -232,18 +232,6 @@ internal sealed class HostForm : Form
     [DllImport("user32.dll")] private static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
     [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
-    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
-    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
-
-    // A locked workstation shows LockApp in the foreground (as in Prism.UiaCheck).
-    private static bool Locked()
-    {
-        var fg = GetForegroundWindow();
-        if (fg == IntPtr.Zero) return false;
-        GetWindowThreadProcessId(fg, out var pid);
-        try { return Process.GetProcessById((int)pid).ProcessName.Equals("LockApp", StringComparison.OrdinalIgnoreCase); }
-        catch (ArgumentException) { return false; }
-    }
 }
 
 /// <summary>The panel the tree is blitted into. Painting is the whole of OnPaint (no background erase).</summary>

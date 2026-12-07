@@ -10,6 +10,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PRISM_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+# dotnet and the per-tree zig cache: see env.sh.
+. "${SCRIPT_DIR}/env.sh"
 PUBLISH_DIR="${PRISM_DIR}/zig-out/embed-check"
 EXE_NAME="prism-sample-embed.exe"
 
@@ -20,7 +22,7 @@ echo "== cross-building prism_c.dll (x86_64-windows-gnu, safe) =="
 (cd "${PRISM_DIR}" && zig build cabi -Dtarget=x86_64-windows-gnu -Doptimize=safe)
 
 echo "== publishing Prism.Sample.Embed win-x64 to ${PUBLISH_DIR} =="
-~/.dotnet/dotnet publish "${SCRIPT_DIR}/Prism.Sample.Embed" -c Release -r win-x64 --no-self-contained -o "${PUBLISH_DIR}"
+"${DOTNET}" publish "${SCRIPT_DIR}/Prism.Sample.Embed" -c Release -r win-x64 --no-self-contained -o "${PUBLISH_DIR}"
 cp "${PRISM_DIR}/zig-out/bin/prism_c.dll" "${PUBLISH_DIR}/prism_c.dll"
 
 echo "== running ${EXE_NAME} --self-test =="

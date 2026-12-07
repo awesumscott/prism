@@ -16,13 +16,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PRISM_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 OUT_DIR="${1:-${PRISM_DIR}/zig-out-pack/nupkg}"
 
-# One local cache PER TREE, derived by the Enix repo's scripts/cache-dir.sh — test.sh's comment
-# (01M1BH1CE). A standalone prism checkout falls back to its in-tree .zig-cache.
-CACHE_DIR_SH="${PRISM_DIR}/../../scripts/cache-dir.sh"
-if [ -f "${CACHE_DIR_SH}" ]; then
-  ZIG_LOCAL_CACHE_DIR="$(sh "${CACHE_DIR_SH}" "${PRISM_DIR}")"
-  export ZIG_LOCAL_CACHE_DIR
-fi
+# dotnet and the per-tree zig cache: see env.sh.
+. "${SCRIPT_DIR}/env.sh"
 
 # `safe` (-Doptimize=safe) for both, and a per-RID --prefix kept OUT of the plain zig-out/ the dev loop (test.sh)
 # owns: a package must never be able to ship the Debug .so a test run happened to leave there.
@@ -35,7 +30,7 @@ echo "== cross-building win-x64 prism_c.dll (x86_64-windows-gnu, safe) =="
 
 echo "== dotnet pack -> ${OUT_DIR} =="
 rm -rf "${OUT_DIR}"
-~/.dotnet/dotnet pack "${SCRIPT_DIR}/Prism/Prism.csproj" -c Release -o "${OUT_DIR}"
+"${DOTNET}" pack "${SCRIPT_DIR}/Prism/Prism.csproj" -c Release -o "${OUT_DIR}"
 
 echo "== packed =="
 ls -1 "${OUT_DIR}"

@@ -244,7 +244,7 @@ public readonly record struct SemanticResult(SemanticFlags Flags, byte[] Bytes)
 /// (e.g. PRISM_ERR_FULL from AddAction beyond MaxActions, or a signal beyond MaxSubs binds).</summary>
 public static class Limits
 {
-    public const int MaxActions = 4;        // PRISM_MAX_ACTIONS — per-control action slots, built-ins included
+    public const int MaxActions = Native.NativeMethods.MaxActions;  // PRISM_MAX_ACTIONS — per-control action slots, built-ins included
     public const int MaxSubs = 16;           // PRISM_MAX_SUBS — binds per signal
     public const int IdMax = 16;             // PRISM_ID_MAX — automation id bytes
     public const int SemanticMaxEvents = 64; // PRISM_SEMANTIC_MAX_EVENTS

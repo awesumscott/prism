@@ -88,22 +88,6 @@ static class UiaCheck
     static bool[] Selected(List<AutomationElement> rows) =>
         rows.Select(r => ((SelectionItemPattern)r.GetCurrentPattern(SelectionItemPattern.Pattern)).Current.IsSelected).ToArray();
 
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    static extern IntPtr GetForegroundWindow();
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
-
-    // A locked workstation shows LockApp in the foreground. Edge's page is then hidden, and Chromium builds no
-    // accessibility tree for a hidden page: the document is empty and no control can be found.
-    static bool Locked()
-    {
-        var fg = GetForegroundWindow();
-        if (fg == IntPtr.Zero) return false;
-        GetWindowThreadProcessId(fg, out var pid);
-        try { return Process.GetProcessById((int)pid).ProcessName.Equals("LockApp", StringComparison.OrdinalIgnoreCase); }
-        catch (ArgumentException) { return false; }
-    }
-
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
     struct JobLimits // JOBOBJECT_EXTENDED_LIMIT_INFORMATION (x64)
     {
@@ -140,7 +124,7 @@ static class UiaCheck
 
     static int Main(string[] args)
     {
-        if (Locked()) { Console.WriteLine("CANNOT RUN: the Windows session is locked (LockApp is in the foreground); Edge hides the page and exposes no web tree"); return 2; }
+        if (Prism.Shared.LockApp.Locked()) { Console.WriteLine("CANNOT RUN: the Windows session is locked (LockApp is in the foreground); Edge hides the page and exposes no web tree"); return 2; }
         var url = args.Length > 0 ? args[0] : null;
         var dump = args.Contains("--dump");
         if (url is null) { Console.WriteLine("usage: prism-uia-check.exe <url> [--dump] [--probe]"); return 2; }
