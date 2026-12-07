@@ -463,7 +463,7 @@ pub fn build(b: *std.Build) !void {
         .{ .file = "win32_edit", .prism = true }, // EDIT typing readback: echo vs user edit, UTF-16 sizing (01M8SF096)
         .{ .file = "win32_list", .prism = false }, // LISTBOX/COMBOBOX refill and selection (01M8SSJT9)
         .{ .file = "win32_notify", .prism = false }, // which child notifications a ScrollViewer host forwards (01M8WBF7Z)
-        .{ .file = "win32_sash", .prism = true }, // the SplitView sash: point, cursor, arrow keys, grab, move test (01M8W93NCZ)
+        .{ .file = "win32_sash", .prism = true, .wgz_input = true }, // the SplitView sash: point, cursor, arrow keys, grab, move test (01M8W93NCZ)
         .{ .file = "win32_scroll", .prism = false }, // scroll-code step arithmetic and the follow-tail bottom test (01M970B8V)
         .{ .file = "win32_activation", .prism = true }, // what caps a control presents on user activation (01M2EZYZ1S)
         .{ .file = "win32_keys", .prism = true, .wgz_input = true }, // WM_KEYDOWN/WM_KEYUP: wgz's scancode decode to Key, consumed edges (01M8QEP4D, 01M978DQN)
