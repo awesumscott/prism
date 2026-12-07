@@ -15,9 +15,7 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Split out of 28-key-residue item 5 (2026-12-06) so the rest of 28 and everything after it need not wait for wgz.
 - [c] `01M970B94` (seq 40) Desktop key mapping uses the layout's character; desktop_verify test hygiene; live_gallery/runapp_demo run on the real loops
   Stem: 13b-desktop-examples
-- [c] `01M970B95` (seq 41) Delete Control.native_paint and setNativePaintAll: a paint-capable node always paints on a native surface
-  Stem: 20a-native-paint
-- [ ] `01M970B96` (seq 42) Pixel buffer construction invariants: Framebuffer/PixelSurface wrap checks geometry, CellAdapter owns its scroll origin, theme FontRef removed, bevel_depth an enum
+- [c] `01M970B96` (seq 42) Pixel buffer construction invariants: Framebuffer/PixelSurface wrap checks geometry, CellAdapter owns its scroll origin, theme FontRef removed, bevel_depth an enum
   Stem: 20b-pixel-construction
 - [ ] `01M970B97` (seq 43) Pointer router owns coordinate clamping; held button survives cancel; one focus-up walk and one hit per down
   Stem: 21-pointer
