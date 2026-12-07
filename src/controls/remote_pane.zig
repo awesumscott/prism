@@ -1060,14 +1060,7 @@ test "RemotePane: paintFn rasterizes the projection to pixels in native mode (S1
 
     // Set up a PixelSurface and zero it (so non-zero pixels prove paint wrote something).
     var pixels: [PX_W * PX_H]u32 = @splat(0);
-    var ps = psx.PixelSurface{
-        .pixels = &pixels,
-        .width = PX_W,
-        .height = PX_H,
-        .pitch = PX_W,
-        .theme = &psx.default_pixel_theme,
-        .metrics = psx.font8x8_metrics,
-    };
+    var ps = try psx.PixelSurface.wrap(&pixels, PX_W, PX_H, PX_W, .{ .theme = &psx.default_pixel_theme, .metrics = psx.font8x8_metrics });
     var painter = psx.PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
 
     // Invoke paintFn via the vtable (pixel-capable theme → engages).
@@ -1088,14 +1081,7 @@ test "RemotePane: paintFn is a no-op in cell mode (cell-only theme → no pixel 
     pane.control.arrange(.{ .x = 0, .y = 0, .w = 160, .h = 64 });
 
     var pixels: [160 * 64]u32 = @splat(0);
-    var ps = psx.PixelSurface{
-        .pixels = &pixels,
-        .width = 160,
-        .height = 64,
-        .pitch = 160,
-        .theme = &psx.default_pixel_theme,
-        .metrics = psx.font8x8_metrics,
-    };
+    var ps = try psx.PixelSurface.wrap(&pixels, 160, 64, 160, .{ .theme = &psx.default_pixel_theme, .metrics = psx.font8x8_metrics });
     var painter = psx.PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 64 });
 
     // cell-only theme → paintEngages() false → no-op (beginPaint returns null).
@@ -1139,14 +1125,7 @@ test "RemotePane: paintFn renders a tombstone as non-blank pixels in native mode
     pane.control.arrange(.{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
 
     var pixels: [PX_W * PX_H]u32 = @splat(0);
-    var ps = psx.PixelSurface{
-        .pixels = &pixels,
-        .width = PX_W,
-        .height = PX_H,
-        .pitch = PX_W,
-        .theme = &psx.default_pixel_theme,
-        .metrics = psx.font8x8_metrics,
-    };
+    var ps = try psx.PixelSurface.wrap(&pixels, PX_W, PX_H, PX_W, .{ .theme = &psx.default_pixel_theme, .metrics = psx.font8x8_metrics });
     var painter = psx.PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
     pane.control.paint(&painter, pane.control.rect, &paint_test_theme);
 
@@ -1172,7 +1151,7 @@ test "RemotePane: paintFn draws a focused row's accent cue and its `= value` (pa
     const PX_H: u32 = 16;
     pane.control.arrange(.{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
     var pixels: [PX_W * PX_H]u32 = @splat(0);
-    var ps = psx.PixelSurface{ .pixels = &pixels, .width = PX_W, .height = PX_H, .pitch = PX_W, .theme = &psx.default_pixel_theme, .metrics = psx.font8x8_metrics };
+    var ps = try psx.PixelSurface.wrap(&pixels, PX_W, PX_H, PX_W, .{ .theme = &psx.default_pixel_theme, .metrics = psx.font8x8_metrics });
     var painter = psx.PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
     pane.control.paint(&painter, pane.control.rect, &paint_test_theme);
     const accent = painter.resolveColor(.yellow, false);
@@ -1255,14 +1234,7 @@ test "RemotePane: paintFn cap-gate — owner view has MORE pixel content than pu
     pane_pub.setProjection(buf_pub[0..n_pub]);
     pane_pub.control.arrange(.{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
     var pixels_pub: [PX_W * PX_H]u32 = @splat(0);
-    var ps_pub = psx.PixelSurface{
-        .pixels = &pixels_pub,
-        .width = PX_W,
-        .height = PX_H,
-        .pitch = PX_W,
-        .theme = &psx.default_pixel_theme,
-        .metrics = psx.font8x8_metrics,
-    };
+    var ps_pub = try psx.PixelSurface.wrap(&pixels_pub, PX_W, PX_H, PX_W, .{ .theme = &psx.default_pixel_theme, .metrics = psx.font8x8_metrics });
     var painter_pub = psx.PixelPainter.init(&ps_pub, .{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
     pane_pub.control.paint(&painter_pub, pane_pub.control.rect, &paint_test_theme);
 
@@ -1273,14 +1245,7 @@ test "RemotePane: paintFn cap-gate — owner view has MORE pixel content than pu
     pane_own.setProjection(buf_own[0..n_own]);
     pane_own.control.arrange(.{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
     var pixels_own: [PX_W * PX_H]u32 = @splat(0);
-    var ps_own = psx.PixelSurface{
-        .pixels = &pixels_own,
-        .width = PX_W,
-        .height = PX_H,
-        .pitch = PX_W,
-        .theme = &psx.default_pixel_theme,
-        .metrics = psx.font8x8_metrics,
-    };
+    var ps_own = try psx.PixelSurface.wrap(&pixels_own, PX_W, PX_H, PX_W, .{ .theme = &psx.default_pixel_theme, .metrics = psx.font8x8_metrics });
     var painter_own = psx.PixelPainter.init(&ps_own, .{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
     pane_own.control.paint(&painter_own, pane_own.control.rect, &paint_test_theme);
 

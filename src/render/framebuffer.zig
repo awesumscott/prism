@@ -16,7 +16,25 @@ pub const Framebuffer = struct {
     width: u32,
     height: u32,
     pitch: u32,
+
+    pub const InitError = error{ BufferTooSmall, BadPitch };
+
+    /// Wrap `pixels` as a `width`×`height` framebuffer, checking the geometry once: `pitch >= width` and
+    /// `pixels.len >= pitch·(height−1) + width` (the last row needs only `width` pixels). Every
+    /// construction should go through this so a mismatched mapping cannot index out of bounds.
+    pub fn init(pixels: []u32, width: u32, height: u32, pitch: u32) InitError!Framebuffer {
+        if (pitch < width) return error.BadPitch;
+        if (!bufferFits(pixels.len, width, height, pitch)) return error.BufferTooSmall;
+        return .{ .pixels = pixels, .width = width, .height = height, .pitch = pitch };
+    }
 };
+
+/// True when a buffer of `len` pixels holds `height` rows of `width` at stride `pitch`.
+pub fn bufferFits(len: usize, width: u32, height: u32, pitch: u32) bool {
+    if (width == 0 or height == 0) return true;
+    const need = @as(u64, pitch) * (height - 1) + width;
+    return len >= need;
+}
 
 /// A fixed-cell bitmap font. `glyph(cp)` returns up to 16 row bitmaps (bit 7 = leftmost pixel); the
 /// first `src_h` are used, the first `src_w` bits of each. The source box is at most `max_src_w` by
@@ -499,7 +517,7 @@ pub fn cellGridFor(w_px: u32, h_px: u32, font: BitmapFont) struct { cols: u16, r
 pub fn rasterizeToDib(surface: *const Surface, pixels: []u32, w_px: u32, h_px: u32, font: BitmapFont, palette: *const [8]u32) usize {
     const n = @as(usize, w_px) * @as(usize, h_px);
     if (pixels.len < n or n == 0) return 0;
-    const fb = Framebuffer{ .pixels = pixels[0..n], .width = w_px, .height = h_px, .pitch = w_px };
+    const fb = Framebuffer.init(pixels[0..n], w_px, h_px, w_px) catch return 0;
     present(surface, fb, font, palette);
     return n;
 }
@@ -541,7 +559,7 @@ test "present at scale 2: each source glyph pixel becomes a 2x2 block, and a 16p
 
     const two = font8x8.scaled(2);
     var pixels: [16 * 16]u32 = @splat(0);
-    const fb = Framebuffer{ .pixels = &pixels, .width = 16, .height = 16, .pitch = 16 };
+    const fb = try Framebuffer.init(&pixels, 16, 16, 16);
     present(&s, fb, two, &default_palette);
 
     const red = default_palette[paletteIndex(.red, false)];
@@ -575,8 +593,8 @@ test "present at scale 2: a glyph with INTERIOR structure replicates horizontall
     const two = font8x8.scaled(2);
     var p1: [8 * 8]u32 = @splat(0);
     var p2: [16 * 16]u32 = @splat(0);
-    present(&s, Framebuffer{ .pixels = &p1, .width = 8, .height = 8, .pitch = 8 }, one, &default_palette);
-    present(&s, Framebuffer{ .pixels = &p2, .width = 16, .height = 16, .pitch = 16 }, two, &default_palette);
+    present(&s, try Framebuffer.init(&p1, 8, 8, 8), one, &default_palette);
+    present(&s, try Framebuffer.init(&p2, 16, 16, 16), two, &default_palette);
 
     // Every destination pixel must equal its source pixel at (x/2, y/2) — the definition of the mapping,
     // checked against the UNSCALED render rather than against hand-copied constants.
@@ -604,7 +622,7 @@ test "present: blits a cell's glyph into the framebuffer with fg/bg colours" {
     s.putCluster(0, 0, "─", 1, .red, .default); // a horizontal line, red on default(black); cell 1 = blank
 
     var pixels: [16 * 8]u32 = @splat(0); // 2 cells × 8px wide, 8px tall
-    const fb = Framebuffer{ .pixels = &pixels, .width = 16, .height = 8, .pitch = 16 };
+    const fb = try Framebuffer.init(&pixels, 16, 8, 16);
     present(&s, fb, font8x8, &default_palette);
 
     const red = default_palette[paletteIndex(.red, false)];
@@ -768,7 +786,7 @@ test "font8x16: present blits a glyph at the 16-tall cell pitch" {
     s.putCluster(0, 0, "─", 1, .red, .default);
 
     var pixels: [8 * 16]u32 = @splat(0);
-    const fb = Framebuffer{ .pixels = &pixels, .width = 8, .height = 16, .pitch = 8 };
+    const fb = try Framebuffer.init(&pixels, 8, 16, 8);
     present(&s, fb, font8x16, &default_palette);
 
     const red = default_palette[paletteIndex(.red, false)];
@@ -783,4 +801,27 @@ test "font8x16: present blits a glyph at the 16-tall cell pitch" {
     try testing.expectEqual(@as(u16, 1), g.rows);
     // a 17-px-tall rect still fits only 1 FULL row (floor — the 1px overhang is a bg strip)
     try testing.expectEqual(@as(u16, 1), cellGridFor(8, 17, font8x16).rows);
+}
+
+test "Framebuffer.init: a pitch under the width is BadPitch, a short buffer is BufferTooSmall, a tight last row fits" {
+    var buf: [2 * 10 + 6]u32 = @splat(0);
+    try testing.expectError(error.BadPitch, Framebuffer.init(&buf, 8, 3, 7));
+    try testing.expectError(error.BufferTooSmall, Framebuffer.init(buf[0..25], 6, 3, 10)); // needs 10*2+6 = 26
+    const fb = try Framebuffer.init(&buf, 6, 3, 10); // exactly 26: the last row needs only `width`
+    try testing.expectEqual(@as(u32, 10), fb.pitch);
+    _ = try Framebuffer.init(buf[0..0], 0, 0, 0); // an empty framebuffer is valid
+}
+
+test "present: a framebuffer smaller than the surface clips, never writes out of bounds" {
+    var s = try Surface.init(testing.allocator, 4, 4); // 32x32 px at 8x8
+    defer s.deinit(testing.allocator);
+    for (0..4) |y| for (0..4) |x| s.putCluster(@intCast(x), @intCast(y), "#", 1, .white, .red);
+    // 12x10 px inside a larger backing buffer (pitch 16) with guard pixels past the visible rect.
+    var buf: [16 * 12]u32 = @splat(0xDEAD);
+    const fb = try Framebuffer.init(&buf, 12, 10, 16);
+    present(&s, fb, font8x8, &default_palette);
+    for (0..12) |y| for (0..16) |x| {
+        const inside = x < 12 and y < 10;
+        if (inside) try testing.expect(buf[y * 16 + x] != 0xDEAD) else try testing.expectEqual(@as(u32, 0xDEAD), buf[y * 16 + x]);
+    };
 }

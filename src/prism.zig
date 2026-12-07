@@ -65,7 +65,8 @@ pub const clipboard = core.clipboard; // the host's OS clipboard service: `prism
 pub const glyphs = core.glyphs; // library-wide glyph-tier policy (e.g. prism.glyphs.force(.ascii7))
 pub const layout = core.layout; // per-projection layout metrics (prism.layout.cell is the default)
 pub const LayoutContext = core.LayoutContext;
-pub const PixelMetrics = core.PixelMetrics; // native-widget pixel dimensions (bevel, pad, font ref)
+pub const PixelMetrics = core.PixelMetrics; // native-widget pixel dimensions (bevel, pad, focus ring)
+pub const BevelDepth = core.BevelDepth; // PixelMetrics.bevel_depth: .solid | .gradient
 pub const TabDisplayInset = core.TabDisplayInset; // a native tab control's measured display-rect inset (PixelMetrics.tab_display_inset)
 
 // ── theming (APPEND-ONLY block; the orchestrator may union-merge this file) ──────────────────────

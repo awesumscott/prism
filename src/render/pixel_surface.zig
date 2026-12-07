@@ -571,6 +571,23 @@ pub const PixelSurface = struct {
         return .{ .pixels = pixels, .width = width, .height = height, .pitch = width };
     }
 
+    pub const WrapError = fb.Framebuffer.InitError;
+
+    pub const WrapOptions = struct {
+        theme: *const PixelTheme = &default_pixel_theme,
+        metrics: FontMetrics = font8x8_metrics,
+        cell_metrics: FontMetrics = font8x8_metrics,
+    };
+
+    /// Wrap a caller-owned pixel buffer (`pitch` pixels per row). Checks the geometry once, with the same
+    /// rule as `Framebuffer.init` (`pitch >= width`, `pixels.len >= pitch·(height−1) + width`), so a
+    /// mismatched buffer is an error here instead of an out-of-bounds index in every primitive. Every
+    /// construction of a surface over foreign memory should go through this.
+    pub fn wrap(pixels: []u32, width: u32, height: u32, pitch: u32, opts: WrapOptions) WrapError!PixelSurface {
+        const f = try fb.Framebuffer.init(pixels, width, height, pitch);
+        return .{ .pixels = f.pixels, .width = f.width, .height = f.height, .pitch = f.pitch, .theme = opts.theme, .metrics = opts.metrics, .cell_metrics = opts.cell_metrics };
+    }
+
     pub fn deinit(self: *PixelSurface, alloc: std.mem.Allocator) void {
         alloc.free(self.pixels);
     }
@@ -1756,6 +1773,17 @@ pub const CellAdapter = struct {
         const rows: u16 = @intCast(@min(@divCeil(ps.height, ch), std.math.maxInt(u16)));
         const s = try core.Surface.init(alloc, cols, rows);
         return .{ .ps = ps, .surface = s };
+    }
+
+    /// Set the vertical scroll origin of BOTH the pixel buffer (`ps.origin_y`) and the cell grid
+    /// (`surface.origin_y`, in rows) so they cannot disagree. The grid is indivisible, so `px` is snapped
+    /// DOWN to a multiple of the cell height; the origin actually set is returned.
+    pub fn setOriginY(self: *CellAdapter, px: u32) u32 {
+        const ch: u32 = @max(@as(u32, self.ps.cellFont().cellH()), 1);
+        const rows: u32 = @min(px / ch, std.math.maxInt(u16));
+        self.surface.origin_y = @intCast(rows);
+        self.ps.origin_y = rows * ch;
+        return self.ps.origin_y;
     }
 
     pub fn deinit(self: *CellAdapter, alloc: std.mem.Allocator) void {
@@ -3658,6 +3686,75 @@ test "paintNode (d): the fully-cell tree is BYTE-IDENTICAL to the legacy flat fl
     try testing.expectEqualSlices(u32, ps_ref.pixels, ps_rec.pixels);
 }
 
+test "paintNode (d, recursion): a cell root over a native sibling flushes ONCE; its cell child does not re-flush over the native ink" {
+    // `paintControl`'s paintless-root fast path never reaches `paintNode`; `paintControlPolicy` under a
+    // native theme does. The root is paintless (flushes its whole region first); a native FillStub child
+    // then paints over it; a SECOND paintless child overlapping the fill must be skipped
+    // (`ancestor_flushed`), else its own region flush would clobber the native ink.
+    core.glyphs.force(.unicode);
+    defer core.glyphs.mode = .auto;
+    var ps = try PixelSurface.init(testing.allocator, 24, 16);
+    defer ps.deinit(testing.allocator);
+    ps.theme = &default_pixel_theme;
+    var adapter = try CellAdapter.init(testing.allocator, &ps);
+    defer adapter.deinit(testing.allocator);
+
+    var fill = FillStub.init();
+    fill.control.rect = .{ .x = 8, .y = 0, .w = 8, .h = 8 };
+    var cell_kid = CellLeafStub.init(0, 0, "h");
+    cell_kid.control.rect = .{ .x = 0, .y = 0, .w = 24, .h = 16 }; // covers the fill
+    var kids = [_]*core.Control{ &fill.control, &cell_kid.control };
+
+    const PaintlessRoot = struct {
+        control: core.Control,
+        kids: []const *core.Control,
+        const vt = core.Control.VTable{ .measure = m, .arrange = a, .render = r, .children = ch };
+        fn m(_: *core.Control, avail: core.Size, _: core.LayoutContext) core.Size {
+            return avail;
+        }
+        fn a(_: *core.Control, _: core.Rect) void {}
+        fn r(_: *const core.Control, _: *core.Surface) void {}
+        fn ch(c: *const core.Control) []const *core.Control {
+            const self: *const @This() = @fieldParentPtr("control", c);
+            return self.kids;
+        }
+    };
+    var root = PaintlessRoot{ .control = .{ .vtable = &PaintlessRoot.vt }, .kids = &kids };
+    root.control.rect = .{ .x = 0, .y = 0, .w = 24, .h = 16 };
+
+    cell_kid.control.render(&adapter.surface);
+    paintControlPolicy(&root.control, &ps, &s7_native_theme, &adapter, .{});
+
+    try testing.expect(fill.painted);
+    const danger = default_pixel_theme.color(.danger);
+    try testing.expectEqual(danger, ps.get(8, 0)); // the native fill survived the cell sibling
+    try testing.expectEqual(danger, ps.get(15, 7));
+}
+
+test "CellAdapter.setOriginY: snaps down to a whole cell row and sets both origins together" {
+    var ps = try PixelSurface.init(testing.allocator, 16, 16);
+    defer ps.deinit(testing.allocator);
+    var adapter = try CellAdapter.init(testing.allocator, &ps);
+    defer adapter.deinit(testing.allocator);
+    try testing.expectEqual(@as(u32, 8), adapter.setOriginY(13)); // font8x8: cell_h 8
+    try testing.expectEqual(@as(u32, 8), ps.origin_y);
+    try testing.expectEqual(@as(u16, 1), adapter.surface.origin_y);
+    try testing.expectEqual(@as(u32, 0), adapter.setOriginY(7));
+    try testing.expectEqual(@as(u32, 0), ps.origin_y);
+    try testing.expectEqual(@as(u16, 0), adapter.surface.origin_y);
+    try testing.expectEqual(@as(u32, 16), adapter.setOriginY(16));
+    try testing.expectEqual(@as(u16, 2), adapter.surface.origin_y);
+}
+
+test "PixelSurface.wrap: pitch below width and a short buffer are errors; a tight last row is fine" {
+    var buf: [34]u32 = @splat(0);
+    try testing.expectError(error.BadPitch, PixelSurface.wrap(&buf, 10, 3, 9, .{}));
+    try testing.expectError(error.BufferTooSmall, PixelSurface.wrap(buf[0..33], 10, 3, 12, .{})); // needs 12*2+10 = 34
+    const ps = try PixelSurface.wrap(&buf, 10, 3, 12, .{}); // 12*2+10 = 34 fits
+    try testing.expectEqual(@as(u32, 12), ps.pitch);
+    try testing.expectEqual(@as(usize, 34), @as(usize, ps.pitch) * (ps.height - 1) + ps.width);
+}
+
 // ── S10 geometric primitive tests (task 01KW1FGEK) ───────────────────────────────────────────────
 
 test "fillTriangle: axis-aligned right triangle fills the right pixels" {
@@ -3732,14 +3829,17 @@ test "fillTriangle: degenerate — all three vertices on the same row draws a ho
     try testing.expectEqual(@as(Rgba, 0), ps.get(3, 4));
 }
 
-test "fillTriangle: zero-area triangle (two vertices identical) — no OOB, no crash" {
+test "fillTriangle: zero-area triangle (two vertices identical) draws exactly its one edge" {
     var ps = try PixelSurface.init(testing.allocator, 4, 4);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 4, .h = 4 });
     // Two vertices identical — degenerates to a line or point.
     painter.fillTriangle(1, 1, 1, 1, 3, 3, 0x111111);
-    // Must not panic. At minimum the segment from (1,1) to (3,3) may be drawn; we just check no OOB.
-    // Verify the surface has valid data (no write outside 4×4 — detected by Zig's safe builds).
+    // The degenerate triangle collapses to its one real edge: the diagonal (1,1)-(3,3), nothing else.
+    for (0..4) |y| for (0..4) |x| {
+        const want: Rgba = if (x == y and x >= 1) 0x111111 else 0;
+        try testing.expectEqual(want, ps.get(@intCast(x), @intCast(y)));
+    };
 }
 
 // ── strokeLine tests ─────────────────────────────────────────────────────────────────────────────

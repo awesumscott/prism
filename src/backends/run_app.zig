@@ -660,7 +660,8 @@ pub const RenderedFramebuffer = struct {
     height: u32,
 
     pub fn framebuffer(self: *RenderedFramebuffer) prism.framebuffer.Framebuffer {
-        return .{ .pixels = self.pixels, .width = self.width, .height = self.height, .pitch = self.width };
+        // Built by `renderToFramebuffer` as exactly width*height pixels: the geometry check cannot fail.
+        return prism.framebuffer.Framebuffer.init(self.pixels, self.width, self.height, self.width) catch unreachable;
     }
     pub fn deinit(self: *RenderedFramebuffer, alloc: std.mem.Allocator) void {
         alloc.free(self.pixels);
@@ -719,14 +720,8 @@ pub fn renderToPixelSurface(alloc: std.mem.Allocator, root: *prism.Control, w: u
 
     const pixels = try alloc.alloc(u32, npix);
     @memset(pixels, 0);
-    var ps = psx.PixelSurface{
-        .pixels = pixels,
-        .width = px_w,
-        .height = px_h,
-        .pitch = px_w,
-        .theme = &psx.default_pixel_theme,
-        .metrics = psx.font8x8_metrics,
-    };
+    // `pixels` was just allocated as exactly px_w*px_h with pitch px_w: the geometry check cannot fail.
+    var ps = psx.PixelSurface.wrap(pixels, px_w, px_h, px_w, .{ .theme = &psx.default_pixel_theme, .metrics = psx.font8x8_metrics }) catch unreachable;
     // Wrap the already-rendered cell surface as a CellAdapter (the cell grid tiles `ps` exactly), then
     // flush: each cell → a truecolor glyph block in the pixel buffer, color-resolved through the theme.
     var adapter = psx.CellAdapter{ .ps = &ps, .surface = surf };
@@ -1906,7 +1901,7 @@ test "cell+fb integration: Card renders consistently across projections — dime
     defer testing.allocator.free(pixels);
     @memset(pixels, 0);
 
-    const fb = prism.framebuffer.Framebuffer{ .pixels = pixels, .width = px_w, .height = px_h, .pitch = px_w };
+    const fb = try prism.framebuffer.Framebuffer.init(pixels, px_w, px_h, px_w);
     prism.framebuffer.present(&surf, fb, font, &prism.framebuffer.default_palette);
 
     // The pixel dimensions must match the cell dimensions × the font cell size.
@@ -1957,7 +1952,7 @@ test "cell+fb integration: Card without title — body placed at y=1 in both pro
     const pixels = try testing.allocator.alloc(u32, px_w * px_h);
     defer testing.allocator.free(pixels);
     @memset(pixels, 0);
-    const fb = prism.framebuffer.Framebuffer{ .pixels = pixels, .width = px_w, .height = px_h, .pitch = px_w };
+    const fb = try prism.framebuffer.Framebuffer.init(pixels, px_w, px_h, px_w);
     prism.framebuffer.present(&surf, fb, font, &prism.framebuffer.default_palette);
 
     // The body text glyph "b" is in cell (1,1) → pixel rows 8..16, cols 8..16. The "b" glyph has
