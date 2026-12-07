@@ -9,9 +9,7 @@
 ## prism whole-tree refactor (2026-12-06 review): typed Keystroke, input hardening, layout/lifetime fixes, derive/dedup/cleanup  (01M970B7X)
 Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools/, scripts/, build.zig, examples/, probes/ and the…
 
-- [c] `01M98QBSE` Consumers that use wgz themselves take prism's wgz instance: re-export wgz and wgz_input modules
-  Found 2026-12-07 by a scratch consumer of review (scratchpad/consumer/b): an app shaped like A2 or guitar-tutor depends on prism with…
-- [ ] `01M970B9Y` (seq 65) Cleanup: dead code, stale comments and misleading names from all 24 review reports
+- [c] `01M970B9Y` (seq 65) Cleanup: dead code, stale comments and misleading names from all 24 review reports
   Stem: 19-cleanup
 
 ## Arc: prism hosts, input and the browser host (moved from Enix arc 01KVKHBYS, Display / WM / prism)  (01M8QEP46)
