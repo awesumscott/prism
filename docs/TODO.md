@@ -4,17 +4,11 @@
 > mutate via `trk add`/`dep`/`in`/`edit`/`state` and regenerate.
 > Brief form: a title and a one-line summary per arc and task; read a body with `trk show <id>`.
 
-> Arc-less drift: 1 remaining task(s) belong to no arc (`trk list --no-arc`).
+> Arc-less drift: 2 remaining task(s) belong to no arc (`trk list --no-arc`).
 
 ## prism whole-tree refactor (2026-12-06 review): typed Keystroke, input hardening, layout/lifetime fixes, derive/dedup/cleanup  (01M970B7X)
 Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools/, scripts/, build.zig, examples/, probes/ and the…
 
-- [?] `01M970BM5` Repl out_sig: should submitting the same command twice ("ls", "ls") notify the bound signal again?
-  03b follows Signal semantics (equal content does not notify). A repeat-notify needs an event channel (on_submit) rather than a value signal.
-- [?] `01M970BM7` TextInput multiline mode: keep two multi-line editors (TextInput with selection/clipboard, TextArea with log/scroll) or retire TextInput's multiline?
-  Share 15 D5. 08 only extracts shared editing helpers; neither path is built until ruled.
-- [?] `01M970BM8` Desktop shell on Linux: display IME preedit now that wgz has X6 IME (plus RANDR refresh and 0x0 on unmap)?
-  17b only corrects desktop-host.md items 12-13 to describe today's behaviour.
 - [ ] `01M970B7Y` (seq 1) keystrokes 1/11: Keystroke type, wire form, legacy adapter, and typed routing in FocusRing / overlay / PixelSession
   Stem: 00a-keystroke-core
 - [ ] `01M970B7Z` (seq 2) ttf.zig parses untrusted bytes safely: bounded table slices, contour checks, composite work budget, size caps
@@ -77,7 +71,7 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Stem: 05b-pixel-measure-b
 - [ ] `01M970B8S` (seq 31) C# and script dedup: trampoline helpers, one repo server, one cache-dir block, one LockApp probe, MaxActions alias
   Stem: 16b-csharp-tidy
-- [ ] `01M970B8T` (seq 32) Text controls: TextArea caret column, full-buffer selection replace, UTF-8-safe truncation, masked clipboard, shared editing helpers
+- [ ] `01M970B8T` (seq 32) Text controls: caret inside a cluster, Console on the shared edit core, Repl popup seam, native_edit doc
   Stem: 08-text-controls
 - [ ] `01M970B8V` (seq 33) Win32 realize/widgets/theme: explicit realize errors, table-full before CreateWindow, entry ownership union, scroll math helper, NUD edit text, toolbar caps, themed disabled ink, fromControl casts
   Stem: 12b-win32-realize
@@ -145,6 +139,24 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Stem: 18g-bound-migrate
 - [ ] `01M970B9Y` (seq 65) Cleanup: dead code, stale comments and misleading names from all 24 review reports
   Stem: 19-cleanup
+- [ ] `01M972P6F` (seq 71) text/edit.zig: one editing core (buffer + caret + selection) and one in-toolkit clipboard slot, for TextInput, TextArea and Console
+  Stem: 08a-edit-core
+- [ ] `01M972P6H` (seq 72) TextInput is single-line only, on the shared edit core: multiline mode and prism_textinput_set_multiline removed (C ABI major 5), Delete and Ctrl+A, one row renderer
+  Stem: 08b-textinput-single-line
+- [ ] `01M972P6N` (seq 73) The textarea model speaks LF: win32 converts at the EDIT push and readback (either form accepted), and a textarea's text is its semantic value
+  Stem: 08c-textarea-lf
+- [ ] `01M972P6R` (seq 74) TextArea is the multi-line editor: one contiguous buffer (TextAreaTyped(cap)), selection and clipboard, a caret-following viewport, byte-capacity log append; C ABI/C# surface follows (major 5)
+  Stem: 08d-textarea-editor
+- [ ] `01M972P6V` (seq 75) TextArea soft-wraps long lines on the cell and pixel faces (the native EDIT already does): rows come from text.wrap, Up/Down and Home/End move by visual row
+  Stem: 08e-textarea-wrap
+- [ ] `01M972P6X` (seq 76) Inline IME composition 1/4: Preedit state, VTable.text_preedit, TextInput and TextArea draw the composition at the caret, PixelSession.preedit carries and clears it
+  Stem: 08p-a-preedit-controls
+- [ ] `01M972P70` (seq 77) Inline IME composition 2/4: the wgz desktop shell requests preedit and forwards it; desktop-verify drives it with wgz's fake IME
+  Stem: 08p-b-preedit-desktop
+- [ ] `01M972P72` (seq 78) Inline IME composition 3/4: the web host forwards compositionupdate as preedit (prism_web_preedit); the canvas draws it
+  Stem: 08p-c-preedit-web
+- [ ] `01M972P74` (seq 79) Inline IME composition 4/4: C ABI pixel seam gets prism_tree_preedit and prism_tree_text_anchor (additive), with C# wrappers
+  Stem: 08p-d-preedit-cabi
 
 ## Arc: prism hosts, input and the browser host (moved from Enix arc 01KVKHBYS, Display / WM / prism)  (01M8QEP46)
 
@@ -200,4 +212,6 @@ ARC. The OS-hosted native-widget projection (USER32 + comctl32) — prism's Cont
 
 - [ ] `01M93YM1Z` Flaky `zig build test`: an occasional bare "failed command" line with no failing test, which clears on rerun #prism #build
   Three separate Sonnet lanes reported this on 2026-12-05: lane B (f3f3faa/59c90ee), lane C (636f69d) and lane D (41ce92c). Each time, the…
+- [ ] `01M970S55` Native TextArea push (SetWindowTextW) resets scroll to the top unless follow_tail re-pins at bottom; a same-text-control refresh or a paged-up log jumps to line 0 #prism #bug
+  Found by trk's whole-tree review on 2026-12-06, at prism 1e36177, in `src/backends/win32.zig`, the `.textarea` arm of the widget push…
 
