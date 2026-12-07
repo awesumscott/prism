@@ -2402,7 +2402,7 @@ pub export fn prism_console_on_submit(c: ?*cabi.PrismControl, fn_: ?cabi.PrismSt
 // The popup-completion seam (01M28J4W2, c-abi.md §9b) is now REPL-OWNED, not caller-supplied (Rejected:
 // "a caller-supplied CompletionPopup" -- the Repl rewrites the popup's candidates/ctx/on_accept every Tab,
 // so a caller's own registration on it would silently die). `prism_repl_on_candidates` allocates the
-// `CompletionPopup` Node ONCE (on the first registration) and wires `repl.popup`/`repl.popup_layer` to it
+// `CompletionPopup` Node ONCE (on the first registration) and wires `repl.popup` to it
 // + `&tree.overlay` directly (the OverlayLayer C surface, 01M1TT62Z, that this seam was blocked on). The
 // candidates themselves cross through the §4a `PrismStrSink` convention (`cabi.onCandidatesTrampoline`) --
 // `CompletionPopup.candidates` borrows the sink's committed storage, which the core Repl only re-fires
@@ -2526,14 +2526,12 @@ pub export fn prism_repl_on_candidates(c: ?*cabi.PrismControl, fn_: ?cabi.PrismS
         }
         node.strlist_cb = fn_;
         b.on_candidates = cabi.onCandidatesTrampoline;
-        b.popup = &node.popup_node.?.body.completionpopup;
-        b.popup_layer = &tree.overlay;
+        b.popup = .{ .popup = &node.popup_node.?.body.completionpopup, .layer = &tree.overlay };
     } else {
         b.closePopup(); // removal from the overlay = the whole close (see the doc above)
         node.strlist_cb = null;
         b.on_candidates = null;
         b.popup = null;
-        b.popup_layer = null;
     }
     return cabi.PRISM_OK;
 }

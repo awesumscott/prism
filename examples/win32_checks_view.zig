@@ -378,8 +378,7 @@ pub const ChecksView = struct {
         self.repl.appendLine("type 'a' or 'b' then press Tab: the completion popup must sit on the caret row");
         self.repl.control.ctx = self;
         self.repl.on_eval = onReplEval;
-        self.repl.popup = &self.completion;
-        self.repl.popup_layer = &self.layer;
+        self.repl.popup = .{ .popup = &self.completion, .layer = &self.layer };
         self.repl.on_candidates = onReplCandidates;
 
         try self.menus.build(.{

@@ -22,7 +22,7 @@
 //! same line (`shiftView`), so a paged-up log reader does not move under arrivals and clamps to the oldest line when
 //! theirs is evicted. A row is a screen line: a line wider than the field soft-wraps (`text/wrap.zig`, at the inner width less the caret
 //! glyph), on every face, so there is no horizontal scroll and the caret never leaves the visible area. Up/Down/Home/End
-//! work by row; a caret at a soft break is drawn at the start of the next row.
+//! work by row; a caret at a soft break is drawn at the start of the next row, except after End on a row that ends in a hard mid-word break (no whitespace), which keeps it at that row's end (`end_affinity`).
 //!
 //! **Log stance**: `appendLine` adds a line at the end; the caret follows only when it sat at the end with no
 //! selection, and the view mode is untouched. `follow_tail` also makes the native EDIT scroll to the end after each
@@ -82,6 +82,10 @@ pub fn TextAreaTyped(comptime cap: usize) type {
         view: View = .caret,
         /// The column Up/Down/PageUp/PageDown aim for, in the unit last measured in; set by the first of a run.
         goal_x: ?u16 = null,
+        /// Row affinity at a hard soft break (a row that ends where the next begins, no whitespace between): when it
+        /// equals the caret, the caret sits at the END of the row before that offset, not the start of the next. Set
+        /// by End; any other caret move or edit clears it.
+        end_affinity: ?usize = null,
         /// Viewport height in rows as last seen by a software pass: what a page means. 0 until the first pass.
         last_view_rows: usize = 0,
         /// The wheel's remainder, in 120ths of a line.
@@ -116,7 +120,7 @@ pub fn TextAreaTyped(comptime cap: usize) type {
             const lh: u16 = @max(1, ctx.line_height);
             const rows: usize = @max(1, (c.rect.h -| pad -| pad) / lh);
             const top = self.resolveTop(rows);
-            const crow = self.rowAt(self.ed.caret);
+            const crow = self.caretRow();
             const cr = crow.start;
             var idx: usize = 0;
             var row = top;
@@ -194,6 +198,7 @@ pub fn TextAreaTyped(comptime cap: usize) type {
             if (o == .changed) {
                 self.shiftView(lo, hi, bytes.len);
                 self.goal_x = null;
+                self.end_affinity = null;
             }
             return o;
         }
@@ -349,6 +354,23 @@ pub fn TextAreaTyped(comptime cap: usize) type {
             return f.best orelse .{ .start = ls, .end = ls, .next = null };
         }
 
+        /// The row the caret is drawn on and the row keys act from: the row its offset starts, or, when `end_affinity`
+        /// holds, the row that ends there.
+        fn caretRow(self: *const Self) Row {
+            if (self.end_affinity == self.ed.caret and self.ed.caret > 0) return self.rowAt(self.ed.caret - 1);
+            return self.rowAt(self.ed.caret);
+        }
+
+        /// The caret as drawn on `row`, honouring `end_affinity` (null: not on this row).
+        fn caretOn(self: *const Self, row: Row) ?usize {
+            const c = self.ed.caret;
+            if (self.end_affinity == c) {
+                if (row.next == c) return c;
+                if (row.start == c) return null;
+            }
+            return rowCaret(row, c);
+        }
+
         /// The start of the row `off` is in.
         fn rowStart(self: *const Self, off: usize) usize {
             return self.rowAt(off).start;
@@ -470,7 +492,7 @@ pub fn TextAreaTyped(comptime cap: usize) type {
 
         /// The width of the caret's row before the caret.
         fn caretX(self: *const Self) u16 {
-            const row = self.rowAt(self.ed.caret);
+            const row = self.caretRow();
             return self.measurer().textWidth(self.slice()[row.start..@min(self.ed.caret, row.end)]);
         }
 
@@ -494,6 +516,7 @@ pub fn TextAreaTyped(comptime cap: usize) type {
         fn moveCaret(self: *Self, pos: usize, extend: bool) void {
             const was = self.view;
             self.goal_x = null;
+            self.end_affinity = null;
             self.view = .caret;
             if (edit.moveTo(&self.ed, pos, extend) or was != .caret) self.control.invalidate(.visual);
         }
@@ -502,7 +525,7 @@ pub fn TextAreaTyped(comptime cap: usize) type {
         /// there is no such row and the move is one row; a page move clamps to the first or last row.
         fn vertical(self: *Self, delta: isize, extend: bool) bool {
             const goal = self.goal_x orelse self.caretX();
-            const from = self.rowStart(self.ed.caret);
+            const from = self.caretRow().start;
             const n: usize = @abs(delta);
             const one = n == 1;
             const target: usize = if (delta < 0) blk: {
@@ -516,6 +539,7 @@ pub fn TextAreaTyped(comptime cap: usize) type {
             };
             const was = self.view;
             self.view = .caret;
+            self.end_affinity = null;
             const moved = edit.moveTo(&self.ed, self.offsetAtX(target, goal), extend);
             self.goal_x = goal;
             if (moved or was != .caret) self.control.invalidate(.visual);
@@ -607,11 +631,18 @@ pub fn TextAreaTyped(comptime cap: usize) type {
                             return true;
                         },
                         .home => {
-                            self.moveCaret(if (ch.mods.ctrl) 0 else self.rowStart(self.ed.caret), shift);
+                            self.moveCaret(if (ch.mods.ctrl) 0 else self.caretRow().start, shift);
                             return true;
                         },
                         .end => {
-                            self.moveCaret(if (ch.mods.ctrl) self.ed.len else self.rowEnd(self.rowStart(self.ed.caret)), shift);
+                            const row = self.caretRow();
+                            const to = if (ch.mods.ctrl) self.ed.len else row.end;
+                            self.moveCaret(to, shift);
+                            // A hard break puts `to` at the next row's start: keep the caret on this row.
+                            if (!ch.mods.ctrl and row.next == to and to < self.ed.len) {
+                                self.end_affinity = to;
+                                self.control.invalidate(.visual);
+                            }
                             return true;
                         },
                         .a => {
@@ -689,7 +720,7 @@ pub fn TextAreaTyped(comptime cap: usize) type {
                 const rw = self.rowAt(row);
                 const bytes = t[rw.start..rw.end];
                 if (focused) {
-                    text_row.renderRow(s, r.x, y, end, col, bytes, rw.start, .{ .caret = if (sel == null) rowCaret(rw, self.ed.caret) else null, .sel = sel });
+                    text_row.renderRow(s, r.x, y, end, col, bytes, rw.start, .{ .caret = if (sel == null) self.caretOn(rw) else null, .sel = sel });
                 } else {
                     _ = render.drawText(s, r.x, y, end, bytes, col);
                 }
@@ -743,7 +774,7 @@ pub fn TextAreaTyped(comptime cap: usize) type {
                 const ty = r.y +| pad +| @as(u32, @intCast(i)) *| lh;
                 if (ty +| lh > inner_bottom) break; // past the inner field
                 const rw = self.rowAt(row);
-                const deco: text_row.Deco = if (focused) .{ .caret = if (sel == null) rowCaret(rw, self.ed.caret) else null, .sel = sel } else .{};
+                const deco: text_row.Deco = if (focused) .{ .caret = if (sel == null) self.caretOn(rw) else null, .sel = sel } else .{};
                 text_row.paintRow(painter, x0, ty, t[rw.start..rw.end], rw.start, deco, ink);
                 row = rw.next orelse break;
             }
@@ -1738,6 +1769,34 @@ test "a caret at a soft break is drawn at the start of the next row, once" {
     try testing.expectEqualStrings("aaaa", rowStr(&s, 0, 6, &b));
     try testing.expectEqualStrings("|bbbb", rowStr(&s, 1, 6, &b));
     try testing.expectEqualStrings("cccc", rowStr(&s, 2, 6, &b));
+}
+
+test "End on a hard-broken row keeps the caret on that row" {
+    const saved = core.glyphs.mode;
+    core.glyphs.force(.ascii7);
+    defer core.glyphs.mode = saved;
+    var ta = TextAreaTyped(128).init();
+    try wrapped(128, &ta, "abcdefghij", 6, 4); // wide field 6 wraps at 5 cells: "abcde" / "fghij"
+    ta.control.focused = true;
+    ta.ed.caret = 2;
+    var s = try Surface.init(testing.allocator, 6, 4);
+    defer s.deinit(testing.allocator);
+    var b: [32]u8 = undefined;
+    _ = ta.control.keystroke(key(.end));
+    try testing.expectEqual(@as(usize, 5), ta.ed.caret);
+    ta.control.render(&s);
+    try testing.expectEqualStrings("abcde|", rowStr(&s, 0, 6, &b));
+    try testing.expectEqualStrings("fghij", rowStr(&s, 1, 6, &b));
+    try testing.expectEqual(@as(u16, 0), ta.control.vtable.text_caret.?(&ta.control).y);
+    // Down goes to the next row; Home from the end of row 0 goes to row 0's start.
+    _ = ta.control.keystroke(key(.home));
+    try testing.expectEqual(@as(usize, 0), ta.ed.caret);
+    // A plain move to the same offset has no affinity: the caret is at the start of the next row.
+    ta.ed.caret = 5;
+    @memset(s.cells, .{});
+    ta.control.render(&s);
+    try testing.expectEqualStrings("abcde", rowStr(&s, 0, 6, &b));
+    try testing.expectEqualStrings("|fghij", rowStr(&s, 1, 6, &b));
 }
 
 test "the viewport counts visual rows" {
