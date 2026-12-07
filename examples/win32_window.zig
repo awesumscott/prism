@@ -27,11 +27,6 @@ fn doRetitle(ctx: ?*anyopaque, msg: []const u8) void {
 
 // ── menu callbacks (ctx = *win32.Window) ─────────────────────────────────────────────────────────
 
-fn onMenuOpen(ctx: ?*anyopaque) void {
-    const win: *win32.Window = @ptrCast(@alignCast(ctx.?));
-    _ = win;
-    // announce via the VM if desired; for now, a no-op menu leaf that compiles cleanly
-}
 fn onMenuExit(ctx: ?*anyopaque) void {
     const win: *win32.Window = @ptrCast(@alignCast(ctx.?));
     const r = win32.messageBox(win, .{ .title = "Quit", .text = "Close the window?", .buttons = .yes_no, .icon = .warning });
@@ -64,8 +59,6 @@ pub fn main() !void {
     // 5. Build and attach the menu bar (the View's content is pure data; the menu is a host concern
     //    since it pops native MessageBoxes and owns the window handle).
     const file_items = [_]prism.menu.MenuItem{
-        .{ .label = "&Open", .action = onMenuOpen, .ctx = &w },
-        .{ .separator = true },
         .{ .label = "E&xit", .action = onMenuExit, .ctx = &w },
     };
     const help_items = [_]prism.menu.MenuItem{

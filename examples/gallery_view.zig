@@ -54,11 +54,6 @@ pub const GalleryVM = struct {
     combo_label_buf: [2][32]u8 = undefined,
     combo_label_bi: u1 = 0,
 
-    // combo selection index — carried over from `live_gallery.zig`'s pre-hoist copy; this View's own
-    // ComboBox never binds it (unused by `cell_gallery.zig`/`fb_gallery.zig`), kept only so hoisting
-    // the VM doesn't change `live_gallery.zig`'s field shape.
-    combo_sig: prism.Signal(usize),
-
     // text-input echo — the View's TextInput row (`Options.text_input`) publishes here; without that row nothing
     // writes it.
     text_echo_sig: prism.Signal([]const u8),
@@ -78,7 +73,6 @@ pub const GalleryVM = struct {
             .radio_sig = prism.Signal(usize).init(0),
             .radio_label_sig = prism.Signal([]const u8).init("align: Left"),
             .combo_label_sig = prism.Signal([]const u8).init("fruit: Apples"),
-            .combo_sig = prism.Signal(usize).init(0),
             .text_echo_sig = prism.Signal([]const u8).init(""),
         };
     }
@@ -267,7 +261,7 @@ pub const GalleryView = struct {
         self.heading.fg = .green;
         self.sub = prism.TextBlock.init(opts.sub);
         self.sub.fg = .cyan;
-        self.sep0 = prism.Separator.initOriented(.horizontal);
+        self.sep0 = prism.Separator.init(.horizontal);
 
         // labels
         self.lbl_btns = prism.TextBlock.init("Buttons");
@@ -305,7 +299,6 @@ pub const GalleryView = struct {
 
         // slider + progress share one signal
         self.slider = try prism.Slider.init(.{ .min = 0, .max = 1, .step = 0.05, .value = 0.4, .name = "Volume" });
-        self.slider.control.ctx = self;
         self.progress = prism.ProgressBar.init("Loading");
 
         // radio group

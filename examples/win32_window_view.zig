@@ -4,24 +4,19 @@
 //! methods + a retitle-callback the host wires) and a `WindowView` (the control subtree that binds to
 //! it). It imports ONLY `prism` — no win32 — so it builds + host-tests anywhere.
 //!
-//! ## The host-Window-into-VM problem (and the chosen resolution)
+//! ## The host Window and the VM
 //!
-//! The original `win32_window.zig` uses `ctx = &w` (the host `win32.Window`) on every interactive
-//! control so that `announce(ctx, msg)` can call `win.setTitle(msg)` — the window handle lives in the
-//! handlers, not in any per-View state. A View's ctx contract (`control.ctx = self`, the View) conflicts
-//! with that: the View's handlers receive `ctx = self` (the View), not the host Window.
-//!
-//! Resolution: the Window handle is threaded into the VM as an **opaque retitle-callback** pair:
+//! A View's handlers get `ctx = self` (the View), not the host `win32.Window`, so the window handle cannot
+//! ride on the controls. It is threaded into the VM as an **opaque retitle-callback** pair instead:
 //!
 //!   vm.retitle_fn: ?*const fn (?*anyopaque, []const u8) void = null
 //!   vm.retitle_ctx: ?*anyopaque = null
 //!
 //! The host wires these after `try view.init(&vm, alloc)` (one line: `vm.retitle_fn = myFn;
-//! vm.retitle_ctx = &w`). `vm.announce` then updates the status signal AND calls the callback if set.
-//! The VM stays typed and the View stays projection-agnostic — no win32 type leaks into this file.
-//!
-//! This is the "handle into the VM" shape from views.md's prop-drilling model: the host passes the
-//! window-specific authority (the retitle side-effect) down as a callback, not as an ambient global.
+//! vm.retitle_ctx = &w`). `vm.announce` then updates the status signal AND calls the callback if set. The VM
+//! stays typed and the View stays projection-agnostic — no win32 type leaks into this file — and the
+//! window-specific authority (the retitle side-effect) is passed down as a callback, not an ambient global
+//! (views.md's prop-drilling model).
 //!
 //! ## Third-cell dynamic controls (TreeView + TableView)
 //!
@@ -318,8 +313,6 @@ test "WindowView: root() exposes a renderable subtree; a button command reaches 
     try testing.expect(view.root() == &view.dock.control);
 
     // Invoking the Top button's action reaches the VM through control.ctx — the load-bearing binding.
-    const before = vm.status.get();
-    _ = before;
     try prism.invokeAction(&view.b_top.control, .invoke, .{ .held = &.{} });
     try testing.expectEqualStrings("clicked: Top", vm.status.get());
     // ctx wiring (View → VM): the control's ctx is the View.

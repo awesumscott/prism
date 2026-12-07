@@ -77,7 +77,7 @@ if head -c "${enter:-0}" "$vt" | grep -aq "status: idle" && head -c "${enter:-0}
 else
     bad "printed rows missing from the stream"
 fi
-grep -aq "PRISM_ERR_IO\|ERR_IO" "$vt" "$OUT/output.log" && bad "PRISM_ERR_IO seen" || ok "no PRISM_ERR_IO"
+grep -aq "ERR_IO" "$vt" "$OUT/output.log" && bad "PRISM_ERR_IO seen" || ok "no PRISM_ERR_IO"
 
 echo "== run 2: input through term_windows.zig =="
 # one key as a win32-input-mode press and release, in hex: w32key VK SCAN CHAR CTRLSTATE

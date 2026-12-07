@@ -267,7 +267,7 @@ pub const ChecksView = struct {
     fn rule(self: *ChecksView) *Control {
         const s = &self.sep[self.n_sep];
         self.n_sep += 1;
-        s.* = prism.Separator.init();
+        s.* = prism.Separator.init(.horizontal);
         return &s.control;
     }
 
