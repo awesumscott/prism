@@ -344,13 +344,21 @@ pub const PixelSession = struct {
         // The caret is where it is SHOWN: a TextInput inside a scrolled viewer is not at its arranged rect,
         // and one scrolled out of view has no anchor.
         const r = core.shownRectOf(f, own) orelse return null;
-        return switch (self.look) {
-            .native => .{ .x = r.x, .y = r.y, .w = r.w, .h = r.h },
-            .cell => blk: {
-                const c = self.cellSize();
-                break :blk .{ .x = @as(u32, r.x) * c.w, .y = @as(u32, r.y) * c.h, .w = @as(u32, r.w) * c.w, .h = @as(u32, r.h) * c.h };
-            },
-        };
+        return self.surfaceRect(r);
+    }
+
+    /// What one layout unit is in surface pixels: 1 in the native look, the cell size in the cell look.
+    pub fn surfaceScale(self: *const PixelSession) struct { w: u32, h: u32 } {
+        if (self.look == .native) return .{ .w = 1, .h = 1 };
+        const c = self.cellSize();
+        return .{ .w = c.w, .h = c.h };
+    }
+
+    /// `r` (a control's rect, in layout units) in surface pixels: as it is in the native look, multiplied out
+    /// by the cell size in the cell look.
+    pub fn surfaceRect(self: *const PixelSession, r: core.Rect) ps_mod.PixelRect {
+        const c = self.surfaceScale();
+        return .{ .x = @as(u32, r.x) * c.w, .y = @as(u32, r.y) * c.h, .w = @as(u32, r.w) * c.w, .h = @as(u32, r.h) * c.h };
     }
 
     pub fn hostFocus(self: *PixelSession, focused: bool) void {

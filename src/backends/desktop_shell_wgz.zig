@@ -115,11 +115,6 @@ fn layoutOf(f: gpu.TextureFormat) ?Layout {
     };
 }
 
-/// The session's `0x00RRGGBB` words for an `rgba8` surface: bytes R, G, B, opaque. `dst` is `src` row by row.
-fn toRgba(dst: []u32, src: []const u32) void {
-    for (dst, src) |*d, s| d.* = 0xFF00_0000 | ((s & 0xFF) << 16) | (s & 0xFF00) | ((s >> 16) & 0xFF);
-}
-
 /// Opens a window for `root`'s session and runs it on the calling thread until the window is closed or the
 /// program quits. `alloc` is used from both threads and must be thread safe.
 pub fn run(alloc: std.mem.Allocator, root: *prism.Control, cfg: core.Config, opts: Options) RunError!void {
@@ -207,7 +202,7 @@ fn clipUpload(rect: PixelRect, w: u16, h: u16) ?Clip {
 /// The words as the texture wants them: as they are for bgra, else converted into `scratch` (at least `words.len` long).
 fn stage(layout: Layout, words: []const u32, scratch: []u32) []const u32 {
     if (layout == .bgra) return words;
-    toRgba(scratch[0..words.len], words);
+    prism.pixel_surface.toRgbaWords(scratch[0..words.len], words);
     return scratch[0..words.len];
 }
 
@@ -555,15 +550,6 @@ const Shell = struct {
         self.child.setTextInput(caret != null, r);
     }
 };
-
-test "toRgba swaps red and blue, keeps green, makes the word opaque" {
-    const src = [_]u32{ 0x00112233, 0x00FF0000, 0x000000FF, 0 };
-    var dst: [4]u32 = undefined;
-    toRgba(&dst, &src);
-    try std.testing.expectEqualSlices(u32, &.{ 0xFF332211, 0xFF0000FF, 0xFFFF0000, 0xFF000000 }, &dst);
-    // As bytes: R, G, B, A.
-    try std.testing.expectEqualSlices(u8, &.{ 0x11, 0x22, 0x33, 0xFF }, std.mem.sliceAsBytes(dst[0..1]));
-}
 
 test "clipUpload: the rect is clipped to the surface and spans whole rows between its first and last pixel" {
     const c = clipUpload(.{ .x = 2, .y = 1, .w = 3, .h = 2 }, 10, 4).?;

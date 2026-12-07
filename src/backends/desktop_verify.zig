@@ -203,10 +203,8 @@ const Driver = struct {
     fn center(self: *Driver, c: *const prism.Control) struct { x: i32, y: i32 } {
         const r = c.rect;
         const sess = self.win.?.app.session;
-        const cell = sess.cellSize();
-        const sx: i32 = if (sess.look == .cell) @intCast(cell.w) else 1;
-        const sy: i32 = if (sess.look == .cell) @intCast(cell.h) else 1;
-        return .{ .x = (@as(i32, r.x) + r.w / 2) * sx, .y = (@as(i32, r.y) + r.h / 2) * sy };
+        const scale = sess.surfaceScale();
+        return .{ .x = (@as(i32, r.x) + r.w / 2) * @as(i32, @intCast(scale.w)), .y = (@as(i32, r.y) + r.h / 2) * @as(i32, @intCast(scale.h)) };
     }
 
     /// One step, from the session's tick. `app` frames run after this returns, in the same tick.
@@ -219,10 +217,7 @@ const Driver = struct {
             for (&img_px, 0..) |*px, i| px.* = @as(u32, @truncate(i)) *% 0x010203 +% self.in_step *% 0x070707;
             self.img.control.invalidate(.visual);
             const sess = app.session;
-            const cs = sess.cellSize();
-            const cell = sess.look == .cell;
-            const r = self.img.control.rect;
-            self.skip = if (cell) .{ .x = r.x * cs.w, .y = r.y * cs.h, .w = @as(u32, r.w) * cs.w, .h = @as(u32, r.h) * cs.h } else .{ .x = r.x, .y = r.y, .w = r.w, .h = r.h };
+            self.skip = sess.surfaceRect(self.img.control.rect);
         }
         switch (self.step) {
             .settle => {

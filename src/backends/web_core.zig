@@ -128,7 +128,7 @@ pub const WebApp = struct {
     alloc: std.mem.Allocator,
     session: *PixelSession,
     /// The present buffer: RGBA8888, opaque alpha, `w * 4` bytes per row.
-    rgba: []u8 = &.{},
+    rgba: []align(4) u8 = &.{},
     w: u16 = 0,
     h: u16 = 0,
     scale_bitmap: bool,
@@ -208,7 +208,7 @@ pub const WebApp = struct {
         if (!self.enter("resize")) return error.Reentered;
         defer self.leave();
         const bytes = @as(usize, w) * @as(usize, h) * 4;
-        const fresh = try self.alloc.alloc(u8, bytes);
+        const fresh = try self.alloc.alignedAlloc(u8, .@"4", bytes);
         errdefer self.alloc.free(fresh);
         @memset(fresh, 0);
         try self.session.resizeScaled(w, h, dpr_milli, self.scale_bitmap);
@@ -249,14 +249,11 @@ pub const WebApp = struct {
         const stride: usize = self.w;
         var y: usize = d.y;
         while (y < d.y + d.h) : (y += 1) {
-            const row = y * stride;
-            for (src[row + d.x ..][0..d.w], row + d.x..) |px, i| {
-                const o = self.rgba[i * 4 ..][0..4];
-                o[0] = @truncate(px >> 16);
-                o[1] = @truncate(px >> 8);
-                o[2] = @truncate(px);
-                o[3] = 0xFF;
-            }
+            const at = y * stride + d.x;
+            // `rgba` is word aligned and `at * 4` a whole number of words; wasm is little endian, so the
+            // words' bytes are R, G, B, A.
+            const dst: []u32 = @ptrCast(@alignCast(self.rgba[at * 4 ..][0 .. @as(usize, d.w) * 4]));
+            ps.toRgbaWords(dst, src[at..][0..d.w]);
         }
     }
 
@@ -385,18 +382,8 @@ pub const WebApp = struct {
         const ring = self.session.cfg.ring orelse return .{};
         const f = ring.focused() orelse return .{};
         const r = prism.shownRect(f) orelse return .{}; // scrolled out of view: nothing to aim at
-        return switch (self.session.look) {
-            .native => .{ .x = r.x, .y = r.y, .w = r.w, .h = r.h },
-            .cell => blk: {
-                const c = self.session.cellSize();
-                break :blk .{
-                    .x = clamp16(@as(u32, r.x) * c.w),
-                    .y = clamp16(@as(u32, r.y) * c.h),
-                    .w = clamp16(@as(u32, r.w) * c.w),
-                    .h = clamp16(@as(u32, r.h) * c.h),
-                };
-            },
-        };
+        const p = self.session.surfaceRect(r);
+        return .{ .x = clamp16(p.x), .y = clamp16(p.y), .w = clamp16(p.w), .h = clamp16(p.h) };
     }
 
     pub fn focus(self: *WebApp, focused: bool) void {
@@ -435,17 +422,9 @@ pub const WebApp = struct {
     fn syncMirror(self: *WebApp) bool {
         const m = &self.mirror_sink;
         m.ring = if (self.session.cfg.ring) |r| r.items else &.{};
-        switch (self.session.look) {
-            .native => {
-                m.cell_w = 1;
-                m.cell_h = 1;
-            },
-            .cell => {
-                const c = self.session.cellSize();
-                m.cell_w = c.w;
-                m.cell_h = c.h;
-            },
-        }
+        const scale = self.session.surfaceScale();
+        m.cell_w = scale.w;
+        m.cell_h = scale.h;
         const building = m.begin();
         prism.semanticView(self.session.root, .{
             .caps = self.session.cfg.caps,

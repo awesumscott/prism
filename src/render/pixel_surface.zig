@@ -1523,6 +1523,22 @@ pub fn lerpRgba(c0: Rgba, c1: Rgba, i: u32, span: u32) Rgba {
     return ga.mixRgba(c0, c1, @min(i, denom), denom);
 }
 
+/// The session's `0x00RRGGBB` words as the bytes R, G, B, opaque-alpha of an `rgba8` surface (read as
+/// little-endian words: `0xFFBBGGRR`). `dst` is `src` word for word; both host backends upload through it.
+pub fn toRgbaWords(dst: []u32, src: []const u32) void {
+    for (dst, src) |*d, s| d.* = 0xFF00_0000 | ((s & 0xFF) << 16) | (s & 0xFF00) | ((s >> 16) & 0xFF);
+}
+
+test "toRgbaWords swaps red and blue, keeps green, makes the word opaque" {
+    const src = [_]u32{ 0x00112233, 0x00FF0000, 0x000000FF, 0 };
+    var dst: [4]u32 = undefined;
+    toRgbaWords(&dst, &src);
+    try testing.expectEqualSlices(u32, &.{ 0xFF332211, 0xFF0000FF, 0xFFFF0000, 0xFF000000 }, &dst);
+    // On a little-endian host the bytes are R, G, B, A.
+    if (@import("builtin").cpu.arch.endian() == .little)
+        try testing.expectEqualSlices(u8, &.{ 0x11, 0x22, 0x33, 0xFF }, std.mem.sliceAsBytes(dst[0..1]));
+}
+
 // ── Backend selection — theme-default + program-override, per-surface (arc S7) ─────────────────────
 
 /// The two render backends a `PixelSurface` can drive a control through (rendering-projections.md §"The

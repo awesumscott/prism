@@ -458,10 +458,8 @@ const Fixture = struct {
     /// The middle of a control in surface pixels.
     fn centerOf(self: *Fixture, c: *const prism.Control) struct { x: i32, y: i32 } {
         const r = c.rect;
-        const cell = self.app.session.cellSize();
-        const sx: i32 = if (self.app.session.look == .cell) @intCast(cell.w) else 1;
-        const sy: i32 = if (self.app.session.look == .cell) @intCast(cell.h) else 1;
-        return .{ .x = (@as(i32, r.x) + r.w / 2) * sx, .y = (@as(i32, r.y) + r.h / 2) * sy };
+        const scale = self.app.session.surfaceScale();
+        return .{ .x = (@as(i32, r.x) + r.w / 2) * @as(i32, @intCast(scale.w)), .y = (@as(i32, r.y) + r.h / 2) * @as(i32, @intCast(scale.h)) };
     }
 };
 
