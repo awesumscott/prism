@@ -86,7 +86,7 @@ public class RuntimeHardeningTests
     // ---- one gesture, one pointer path -------------------------------------------------------------------
 
     [Fact]
-    public void Mixing_PointerEvent_with_PointerDown_or_PointerMove_inside_one_gesture_throws()
+    public void A_legacy_PointerDown_or_PointerMove_while_a_stream_button_is_held_throws_but_a_click_does_not_poison_the_stream()
     {
         var (tree, slider) = BuildSlider();
         using (tree)
@@ -100,10 +100,10 @@ public class RuntimeHardeningTests
             tree.PointerEvent(PrismPointerKind.Up, cx, cy);
             tree.PointerMove((ushort)cx, (ushort)cy); // the gesture ended: the old pair is usable again
 
+            // PointerDown is a complete click with no end event: the stream after it is not a mix.
             tree.PointerDown((ushort)cx, (ushort)cy);
-            Assert.Throws<InvalidOperationException>(() => tree.PointerEvent(PrismPointerKind.Move, cx, cy));
-            tree.ReleaseInput();
-            tree.PointerEvent(PrismPointerKind.Move, cx, cy); // released: the stream is usable again
+            tree.PointerEvent(PrismPointerKind.Move, cx, cy);
+            tree.PointerEvent(PrismPointerKind.Up, cx, cy);
         }
     }
 

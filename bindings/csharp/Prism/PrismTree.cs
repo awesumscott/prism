@@ -308,7 +308,6 @@ public sealed class PrismTree : IDisposable
     {
         CheckThread();
         ThrowIfStreamGesture(nameof(PointerDown));
-        _legacyPress = true;
         nint hit;
         int status;
         fixed (ushort* capsPtr = caps)
@@ -398,7 +397,6 @@ public sealed class PrismTree : IDisposable
         PrismMods mods = PrismMods.None, params ushort[] caps)
     {
         CheckThread();
-        ThrowIfLegacyGesture(kind);
         // `buttons` null: the mask AFTER this event, tracked here from the stream itself (a down adds its
         // button, an up removes it, a cancel clears) so a plain Down / Move / Up sequence reads as one held
         // button and not as a missed up on the first move. An explicit mask is the host's word and also
@@ -419,7 +417,6 @@ public sealed class PrismTree : IDisposable
         if (status >= 0)
         {
             _heldButtons = mask;
-            if (kind == PrismPointerKind.Down) _legacyPress = false; // a stream gesture begins
         }
 
         RethrowIfParked(); // a handler the event reaches may run a managed callback
@@ -430,11 +427,8 @@ public sealed class PrismTree : IDisposable
     private PrismButtons _heldButtons;
 
     // c-abi.md §9d: PointerDown/PointerMove (no buttons) and PointerEvent (the stream) are never mixed
-    // within one gesture -- the native side refuses it, and tracking the held mask on both paths would only
-    // hide the host's bug. A stream gesture is the span where a button is held; a legacy gesture starts at a
-    // PointerDown and ends when the stream begins a new Down or input is released.
-    private bool _legacyPress;
-
+    // within one gesture. A stream gesture is the span where a button is held; the legacy pair has no end
+    // event (PointerDown is a whole click), so only the legacy calls are refused during a stream gesture.
     internal PrismButtons HeldButtons => _heldButtons;
 
     private void ThrowIfStreamGesture(string method)
@@ -446,19 +440,9 @@ public sealed class PrismTree : IDisposable
         }
     }
 
-    private void ThrowIfLegacyGesture(PrismPointerKind kind)
-    {
-        if (_legacyPress && kind != PrismPointerKind.Down && kind != PrismPointerKind.Context)
-        {
-            throw new InvalidOperationException(
-                "PointerEvent was called within a gesture PointerDown began; use the PointerEvent stream or PointerDown/PointerMove within one gesture, not both (c-abi.md §9d).");
-        }
-    }
-
     private void EndPointerGestures()
     {
         _heldButtons = PrismButtons.None;
-        _legacyPress = false;
     }
 
     private PrismButtons HeldAfter(PrismPointerKind kind, PrismPointerButton button)
