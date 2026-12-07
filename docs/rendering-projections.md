@@ -512,11 +512,16 @@ calls it. The browser host is that session behind a dozen wasm exports.**
    - *Keys.* With the canvas focused, each `keydown`/`keyup` is an edge by `code`; an unconsumed press
      translates from the event's `key` to a keystroke: a named key (Enter, Tab, Backspace, Escape, an arrow, Home,
      End, a Page key, the Menu key) as a chord with the event's modifiers, built from the module's key map
-     (`translateKey(ev, app.keyMap())`), a character as text, Ctrl or Cmd with a letter as that letter's Ctrl chord. With a text control focused, DOM focus sits on the host's input
+     (`translateKey(ev, app.keyMap())`), a character as text (Ctrl+Alt with a printable key, which is AltGr on Windows browsers, too; Alt with an ASCII letter is a chord the host declines, so no text, while macOS Option's composed character stays text), Ctrl or Cmd with a letter as that letter's Ctrl chord. With a text control focused, DOM focus sits on the host's input
      element (one transparent `<textarea>`, one line, placed at `_text_anchor`'s caret rect each frame),
      command keys still translate, and printable keys are not translated, so text enters once: it arrives
      through the element's `input` events and, for a composition, as the one string `compositionend`
-     commits. Between `compositionstart` and `compositionend` the page forwards nothing, keys included.
+     commits. The element stays the IME's input element and its anchor; the composition text it holds is
+     forwarded on each `compositionupdate` (`prism_web_preedit`: the UTF-8 string and the caret's byte offset) and drawn
+     on the canvas by the focused control; `compositionend` clears it, then commits. Keys are not forwarded
+     between `compositionstart` and `compositionend`. After each frame the page asks `prism_web_take_composition_cancel`:
+     an internal focus move committed the composition, so the page ends the browser's with `blur()` / `focus()`
+     and swallows that `compositionend`.
      A consumed or translated key has its default prevented; any other keeps the browser's. The clipboard
      chords map to the in-toolkit slot, as on every host; the OS clipboard is a host service (`prism.clipboard`, below). An arrow key is offered to the focused control
      first (a Slider steps, a TextInput moves its caret) and moves the ring only when the control declines

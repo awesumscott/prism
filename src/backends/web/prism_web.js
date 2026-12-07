@@ -5,7 +5,7 @@
 // ABI (src/backends/web.zig): scalars, plus descriptors of u32s in module memory valid until the next
 // export. Every view over module memory is re-derived on use, because growing memory detaches them all.
 
-export const ABI_VERSION = 7;
+export const ABI_VERSION = 8;
 
 /** What the `clipboard` import answers the module. */
 export const CLIPBOARD = Object.freeze({ UNSUPPORTED: 0, OK: 1, FAILED: 2 });
@@ -172,6 +172,34 @@ class PrismApp {
     }
     flush();
     return delivered;
+  }
+
+  /**
+   * The IME composition in progress, drawn by the focused text control at its caret and never in its text; "" clears it.
+   * `cursor` is a UTF-16 offset into `str` (the caret inside the composition), or null for none. A composition longer
+   * than the staging buffer is cut at a code point. Returns whether a control took it.
+   */
+  preedit(str, cursor = null) {
+    let bytes = 0;
+    let kept = "";
+    let at = null; // the UTF-16 length of `kept` at the cursor
+    for (const ch of str) {
+      const n = this.encoder.encode(ch).length;
+      if (bytes + n > TEXT_CAP) break;
+      if (cursor !== null && at === null && kept.length >= cursor) at = bytes;
+      kept += ch;
+      bytes += n;
+    }
+    if (cursor !== null && at === null) at = bytes; // the cursor is at (or past) the end
+    const enc = this.encoder.encode(kept);
+    new Uint8Array(this.memory.buffer, this.x.prism_web_text_buf(), enc.length).set(enc);
+    const c = cursor === null ? 0xFFFFFFFF : at;
+    return this.x.prism_web_preedit(enc.length, c, c) !== 0;
+  }
+
+  /** Whether an internal focus move committed the composition since the last call: the page then ends the browser's. */
+  takeCompositionCancel() {
+    return this.x.prism_web_take_composition_cancel() !== 0;
   }
 
   /** Whether the host (the canvas) holds the keyboard focus. */
@@ -399,6 +427,11 @@ export function translateKey(ev, keyMap) {
   if (isContextKey(ev)) return chord("ContextMenu", 0);
   if (NAMED.includes(key)) return chord(key, mods);
   if (Array.from(key).length !== 1) return 0;
+  // Alt+letter is a chord the host declines (design rule 2), not the letter as text; macOS Option's composed
+  // character is not an ASCII letter, so it stays text.
+  if (ev.altKey && !ev.ctrlKey && !ev.metaKey && /^[A-Za-z]$/.test(key)) return 0;
+  // AltGr reads as Ctrl+Alt on Windows browsers: the character is text, as on the host.
+  if (ev.ctrlKey && ev.altKey && !ev.metaKey) return key.codePointAt(0);
   if (ev.ctrlKey || ev.metaKey) {
     // Ctrl/Cmd + a letter is that letter with Ctrl (the clipboard chords); any other chord is the browser's.
     const lower = key.toLowerCase();
@@ -833,8 +866,8 @@ export function createMirror(env) {
  * frame. While the module reports `text_focus` it holds DOM focus (the canvas holds it otherwise, so a
  * touch device raises its keyboard only for a text control). Printable keys keep their default so the
  * element produces the text; its `input` events and a finished composition's committed string go to the
- * module through `text`. Between `compositionstart` and `compositionend` nothing is forwarded, keys
- * included: the IME owns them. Command keys still go as translated keys with their default prevented.
+ * module through `text`. Between `compositionstart` and `compositionend` the composition is forwarded as
+ * preedit and drawn by the module; keys are not forwarded: the IME owns them. Command keys still go as translated keys with their default prevented.
  *
  * The accessibility mirror (`a11y`, on unless `"off"`; `{ label }` names its container, `{ labels: { scrollArea } }` the fallback name of an unnamed ScrollViewer (English default)): a positioned
  * container beside the canvas of keyed elements that mirror the semantic tree (accessibility-web.md).
@@ -1006,6 +1039,7 @@ export function mount(canvas, app, { onlog = null, a11y = {} } = {}) {
   const ours = (t) => t === canvas || t === ta || (mirror !== null && !!t && mirror.has(t));
   let textFocus = false; // the last frame's `text_focus`
   let composing = false;
+  let swallowCompositionEnd = false; // an internal focus move ended the browser's composition: its `compositionend` text is already in
   let justCommitted = null; // a composition's string, until the end of its task: Safari's trailing `input` repeats it
   let moving = false; // a focus hand-off between the canvas and the element is not the host losing the keyboard
   let placed = "";
@@ -1119,9 +1153,20 @@ export function mount(canvas, app, { onlog = null, a11y = {} } = {}) {
   const commit = (s) => {
     if (typeof s === "string" && s !== "") app.text(s);
   };
-  listen(ta, "compositionstart", () => { composing = true; });
+  listen(ta, "compositionstart", () => { composing = true; app.preedit("", null); });
+  listen(ta, "compositionupdate", (e) => {
+    const s = typeof e.data === "string" ? e.data : "";
+    const sel = ta.selectionStart - taBase.length;
+    app.preedit(s, sel >= 0 && sel <= s.length ? sel : null);
+  });
   listen(ta, "compositionend", (e) => {
     composing = false;
+    if (swallowCompositionEnd) { // prism already inserted the text when focus moved inside it
+      swallowCompositionEnd = false;
+      ta.value = taBase;
+      return;
+    }
+    app.preedit("", null);
     const s = typeof e.data === "string" ? e.data : ta.value.startsWith(taBase) ? ta.value.slice(taBase.length) : ta.value;
     ta.value = taBase;
     if (!s) return;
@@ -1153,6 +1198,17 @@ export function mount(canvas, app, { onlog = null, a11y = {} } = {}) {
     listen(el, "focus", onFocus);
     listen(el, "blur", onBlur);
   }
+  listen(ta, "blur", () => { if (composing) app.preedit("", null); });
+  // The module committed the composition into its old owner (an internal focus move): end the browser's.
+  const cancelComposition = () => {
+    if (!app.takeCompositionCancel() || !composing) return;
+    composing = false;
+    swallowCompositionEnd = true;
+    setTimeout(() => { swallowCompositionEnd = false; }, 0); // a browser that sent no compositionend
+    moving = true; // the element leaving and regaining focus is not the host losing the keyboard
+    try { ta.blur(); ta.focus({ preventScroll: true }); } finally { moving = false; }
+    ta.value = taBase;
+  };
   if (mirror) {
     // DOM focus on any mirror element is the host holding the keyboard; one the page did not move there is
     // an assistive technology's, and the ring follows it. Focus moved by a sync or a hand-off is neither.
@@ -1174,6 +1230,7 @@ export function mount(canvas, app, { onlog = null, a11y = {} } = {}) {
     const flags = pumpFrame(app, ctx, now);
     if (mirror) mirror.frame(flags);
     syncText(flags);
+    cancelComposition();
     if (flags & FRAME.QUIT) finish();
     else raf = requestAnimationFrame(loop);
   };

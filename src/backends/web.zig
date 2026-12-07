@@ -5,7 +5,8 @@
 //! The ABI is scalars. A result bigger than a scalar is a small descriptor in this module's linear memory:
 //! the export returns its address, and the descriptor is valid until the next export. The page reads it
 //! as `u32`s: `pixels` -> `{ ptr, w, h }`, `text_anchor`, `focus_rect` and `damage` -> `{ x, y, w, h }`, `key_code`, `semantic`
-//! and `mirror` -> `{ ptr, len }`. The page re-derives every view whenever `memory.buffer` changes identity.
+//! and `mirror` -> `{ ptr, len }`. Text in: `text_buf` + `text` (a commit), `text_buf` + `preedit` (the composition in
+//! progress), and `take_composition_cancel` (an internal focus move committed it). The page re-derives every view whenever `memory.buffer` changes identity.
 //!
 //! Entry: the program's ordinary `main` calls `runApp`, which builds the tree and registers the session
 //! here (`register`) and returns; `main` returning is not exit. The page calls std's start export
@@ -182,6 +183,19 @@ export fn prism_web_text_buf() u32 {
 export fn prism_web_text(len: u32) u32 {
     const a = instance() orelse return 0;
     return a.text(len);
+}
+
+/// The IME composition in progress: `len` bytes staged in the `prism_web_text_buf` buffer, drawn at the focused
+/// text control's caret. `cursor_start` 0xFFFFFFFF is no cursor. Returns 1 when a control took it.
+export fn prism_web_preedit(len: u32, cursor_start: u32, cursor_end: u32) u32 {
+    const a = instance() orelse return 0;
+    return a.preedit(len, cursor_start, cursor_end);
+}
+
+/// 1 once after an internal focus move committed a composition: the page ends the browser's composition.
+export fn prism_web_take_composition_cancel() u32 {
+    const a = instance() orelse return 0;
+    return a.takeCompositionCancel();
 }
 
 /// -> `{ x, y, w, h }` in surface pixels: the focused text control's caret rect, zero-sized when the
