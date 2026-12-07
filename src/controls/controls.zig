@@ -15,6 +15,7 @@ pub const ProgressBar = @import("progress_bar.zig").ProgressBar;
 pub const RadioButton = @import("radio_button.zig").RadioButton;
 pub const ComboBox = @import("combo_box.zig").ComboBox;
 pub const Slider = @import("slider.zig").Slider;
+pub const RangeValue = @import("range_value.zig").RangeValue; // the bounded-value model Slider/NumericUpDown/ProgressBar share
 pub const ScrollBar = @import("scroll_bar.zig").ScrollBar;
 pub const ScrollBarOrientation = @import("scroll_bar.zig").Orientation;
 // container controls (compose children): a titled frame, a tabbed page container, a scrolling viewport

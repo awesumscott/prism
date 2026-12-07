@@ -8,7 +8,10 @@
 //! are not consumed here (the DatePicker may act on them). An optional `*Signal(u8)` binding keeps
 //! `selected_day` in sync with external state.
 //!
-//! **Date math is PURE** — never reads a clock. Year/month/selected_day are all caller inputs.
+//! **Date math is PURE** — never reads a clock. Year/month/selected_day are all caller inputs. Dates are
+//! PROLEPTIC GREGORIAN (the leap rule applies to every year, 1..9999); `init` refuses a month outside
+//! 1..12 or a year outside 1..9999 with `error.InvalidDate`, and `daysInMonth` takes its lengths from
+//! `std.time.epoch`. A bound day signal is clamped to the month's length at read (`currentDay`).
 //! The weekday algorithm is Sakamoto's method, unit-tested against known dates below.
 //!
 //! **Semantic face**: `role = .group`, focusable.
@@ -37,28 +40,41 @@ pub const CAL_MIN_W: u16 = 20;
 /// Fixed allocated rows: 1 header + 6 week rows = 7. We expose 8 so a parent can leave a gap.
 pub const CAL_ROWS: u16 = 8;
 
+/// What a date constructor refuses: a month outside 1..12, a year outside 1..9999 (the proleptic
+/// Gregorian calendar: the leap rule is applied to every year, however early), or a day outside
+/// 1..`daysInMonth`. Maps to PRISM_ERR_ARG at the C ABI.
+pub const DateError = error{InvalidDate};
+
+/// Whether `year`/`month` name a month the grid can show (month 1..12, year 1..9999, proleptic Gregorian).
+pub fn validMonth(year: u16, month: u8) bool {
+    return year >= 1 and year <= 9999 and month >= 1 and month <= 12;
+}
+
+/// `month` as std's month enum. A month outside 1..12 is a caller bug (the constructors refuse it); it
+/// is asserted here rather than silently given a length.
+fn monthOf(month: u8) std.time.epoch.Month {
+    std.debug.assert(month >= 1 and month <= 12);
+    return @fromBackingInt(@intCast(@as(u4, @intCast(month))));
+}
+
 /// Weekday of the 1st of year/month (0 = Sunday … 6 = Saturday).
-/// Sakamoto's method — valid for all Gregorian dates (year ≥ 1583).
+/// Sakamoto's method — valid for all Gregorian dates (year ≥ 1583; proleptic before). `month` is 1..12.
 pub fn weekdayOf1st(year: u16, month: u8) u8 {
+    std.debug.assert(month >= 1 and month <= 12);
     const t = [_]u8{ 0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4 };
     var y: u32 = year;
-    if (month < 3) y -= 1;
+    if (month < 3) y -|= 1;
     const w = (y + y / 4 - y / 100 + y / 400 + t[month - 1] + 1) % 7;
     return @intCast(w);
 }
 
-/// Number of days in the given month (handles leap years).
+/// Number of days in the given month (handles leap years). `month` is 1..12.
 pub fn daysInMonth(year: u16, month: u8) u8 {
-    return switch (month) {
-        1, 3, 5, 7, 8, 10, 12 => 31,
-        4, 6, 9, 11 => 30,
-        2 => if (isLeap(year)) 29 else 28,
-        else => 30,
-    };
+    return std.time.epoch.getDaysInMonth(year, monthOf(month));
 }
 
 fn isLeap(year: u16) bool {
-    return (year % 4 == 0 and year % 100 != 0) or (year % 400 == 0);
+    return std.time.epoch.isLeapYear(year);
 }
 
 pub const Calendar = struct {
@@ -85,7 +101,10 @@ pub const Calendar = struct {
         .semanticValue = semanticValueFn,
     };
 
-    pub fn init(year: u16, month: u8) Calendar {
+    /// A grid for `year`/`month` with day 1 selected. `error.InvalidDate` for a month outside 1..12 or a
+    /// year outside 1..9999.
+    pub fn init(year: u16, month: u8) DateError!Calendar {
+        if (!validMonth(year, month)) return error.InvalidDate;
         return .{
             .control = .{
                 .vtable = &vtable,
@@ -109,9 +128,12 @@ pub const Calendar = struct {
         unbindOptional(u8, &self.day_sig, &self.selected_day, &self.control);
     }
 
-    /// Current effective selected day (reads through signal if bound).
+    /// Current effective selected day (reads through signal if bound), clamped to the month's length so
+    /// a day signal written past it (250, say) never reaches the grid, the keys or the semantic value.
+    /// 0 = no selection.
     pub fn currentDay(self: *const Calendar) u8 {
-        return if (self.day_sig) |s| s.get() else self.selected_day;
+        const raw = if (self.day_sig) |s| s.get() else self.selected_day;
+        return @min(raw, daysInMonth(self.year, self.month));
     }
 
     /// Set the selected day. Clamps to valid range [0, daysInMonth]. Fires signal if bound.
@@ -336,7 +358,7 @@ test "Calendar: isLeap" {
 }
 
 test "Calendar: init defaults" {
-    const cal = Calendar.init(2025, 6);
+    const cal = try Calendar.init(2025, 6);
     try testing.expectEqual(@as(u16, 2025), cal.year);
     try testing.expectEqual(@as(u8, 6), cal.month);
     try testing.expectEqual(@as(u8, 1), cal.selected_day);
@@ -346,7 +368,7 @@ test "Calendar: init defaults" {
 }
 
 test "Calendar: measure clamps to avail; zero avail → zero size" {
-    var cal = Calendar.init(2025, 6);
+    var cal = try Calendar.init(2025, 6);
     const d = cal.control.measure(.{ .w = 80, .h = 40 }, core.layout.cell);
     try testing.expectEqual(CAL_MIN_W, d.w);
     try testing.expectEqual(CAL_ROWS, d.h);
@@ -356,7 +378,7 @@ test "Calendar: measure clamps to avail; zero avail → zero size" {
 }
 
 test "Calendar: setDay clamps to daysInMonth; 0 is a valid no-selection value" {
-    var cal = Calendar.init(2025, 2); // February 2025 = 28 days
+    var cal = try Calendar.init(2025, 2); // February 2025 = 28 days
     cal.setDay(99);
     try testing.expectEqual(@as(u8, 28), cal.currentDay());
     cal.setDay(0);
@@ -366,7 +388,7 @@ test "Calendar: setDay clamps to daysInMonth; 0 is a valid no-selection value" {
 }
 
 test "Calendar: arrow keys move selection; the month edge keeps the arrow (no wrap)" {
-    var cal = Calendar.init(2026, 1); // January 2026 = 31 days
+    var cal = try Calendar.init(2026, 1); // January 2026 = 31 days
     cal.setDay(5);
     try testing.expect(cal.control.keystroke(Keystroke.key(.arrow_right))); // Right → 6
     try testing.expectEqual(@as(u8, 6), cal.currentDay());
@@ -393,7 +415,7 @@ test "Calendar: arrow keys move selection; the month edge keeps the arrow (no wr
 
 test "Calendar: with no selection (day 0) every arrow selects the month's first day, never a dead key" {
     for ([_]Keystroke{ Keystroke.key(.arrow_left), Keystroke.key(.arrow_right), Keystroke.key(.arrow_up), Keystroke.key(.arrow_down) }) |k| {
-        var cal = Calendar.init(2026, 1);
+        var cal = try Calendar.init(2026, 1);
         cal.setDay(0);
         try testing.expect(cal.control.keystroke(k));
         try testing.expectEqual(@as(u8, 1), cal.currentDay());
@@ -402,7 +424,7 @@ test "Calendar: with no selection (day 0) every arrow selects the month's first 
 
 test "Calendar: signal binding drives selectedDay + invalidates; unbind stops it" {
     var sig = Signal(u8).init(10);
-    var cal = Calendar.init(2025, 6);
+    var cal = try Calendar.init(2025, 6);
     try cal.bindDay(&sig);
     cal.control.needs_render = false;
     sig.set(15);
@@ -415,7 +437,7 @@ test "Calendar: signal binding drives selectedDay + invalidates; unbind stops it
 }
 
 test "Calendar: semanticValue publishes the current day, and setDay/signal-set is visible with NO render pass in between" {
-    var cal = Calendar.init(2025, 6);
+    var cal = try Calendar.init(2025, 6);
     cal.setDay(3);
     // Direct vtable call — no measure/arrange/render anywhere in this test — the change-notification
     // requirement: the property reads through to the CURRENT value, not a copy synced at render.
@@ -431,7 +453,7 @@ test "Calendar: semanticValue publishes the current day, and setDay/signal-set i
 
     // The same holds through a bound signal (the DatePicker/data-bound path, not just a direct setDay).
     var sig = Signal(u8).init(1);
-    var bound = Calendar.init(2025, 6);
+    var bound = try Calendar.init(2025, 6);
     try bound.bindDay(&sig);
     sig.set(9);
     try testing.expectEqual(
@@ -445,7 +467,7 @@ test "Calendar: semanticValue publishes the current day, and setDay/signal-set i
 }
 
 test "Calendar: header row renders 'Su' at x=0 (ascii7 — glyphs don't affect ASCII text)" {
-    var cal = Calendar.init(2025, 6);
+    var cal = try Calendar.init(2025, 6);
     _ = cal.control.measure(.{ .w = 24, .h = 8 }, core.layout.cell);
     cal.control.arrange(.{ .x = 0, .y = 0, .w = 24, .h = 8 });
     var s = try Surface.init(testing.allocator, 24, 8);
@@ -461,7 +483,7 @@ test "Calendar: header row renders 'Su' at x=0 (ascii7 — glyphs don't affect A
 
 test "Calendar: June 2025 (first_dow=0 Sunday) places ' 1' at col 0 x=0 row 1" {
     // weekdayOf1st(2025, 6) = 0 → day 1 in the Sunday column at x=0
-    var cal = Calendar.init(2025, 6);
+    var cal = try Calendar.init(2025, 6);
     cal.setDay(0); // no accent highlight
     _ = cal.control.measure(.{ .w = 24, .h = 8 }, core.layout.cell);
     cal.control.arrange(.{ .x = 0, .y = 0, .w = 24, .h = 8 });
@@ -478,7 +500,7 @@ test "Calendar: June 2025 (first_dow=0 Sunday) places ' 1' at col 0 x=0 row 1" {
 
 test "Calendar: Jan 2026 (first_dow=4 Thursday) places ' 1' at col 4 x=12 row 1" {
     // weekdayOf1st(2026, 1) = 4 → day 1 in Thursday column; col 4 offset = 4*3 = 12
-    var cal = Calendar.init(2026, 1);
+    var cal = try Calendar.init(2026, 1);
     cal.setDay(0);
     _ = cal.control.measure(.{ .w = 24, .h = 8 }, core.layout.cell);
     cal.control.arrange(.{ .x = 0, .y = 0, .w = 24, .h = 8 });
@@ -494,7 +516,7 @@ test "Calendar: Jan 2026 (first_dow=4 Thursday) places ' 1' at col 4 x=12 row 1"
 }
 
 test "Calendar: selected day renders in accent color" {
-    var cal = Calendar.init(2025, 6); // June 2025, first_dow=0
+    var cal = try Calendar.init(2025, 6); // June 2025, first_dow=0
     cal.setDay(1); // select day 1
     _ = cal.control.measure(.{ .w = 24, .h = 8 }, core.layout.cell);
     cal.control.arrange(.{ .x = 0, .y = 0, .w = 24, .h = 8 });
@@ -528,7 +550,7 @@ fn rgbaOf(col: Color, is_bg: bool) Rgba {
 }
 
 test "Calendar native paint: a sunken frame + an accent-filled selected-day highlight (defining features)" {
-    var cal = Calendar.init(2025, 6); // June 2025, first_dow = 0 (Sunday)
+    var cal = try Calendar.init(2025, 6); // June 2025, first_dow = 0 (Sunday)
     cal.setDay(1); // select day 1
     cal.control.native_paint = true;
     cal.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 120 };
@@ -557,7 +579,7 @@ test "Calendar native paint: a sunken frame + an accent-filled selected-day high
 }
 
 test "Calendar native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
-    var cal = Calendar.init(2025, 6);
+    var cal = try Calendar.init(2025, 6);
     cal.control.native_paint = true;
     cal.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 120 };
     const cell_only = core.Theme{
@@ -579,7 +601,7 @@ test "Calendar native paint: a cell-only theme does NOT engage (no crash; surfac
 }
 
 test "Calendar native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
-    var cal = Calendar.init(2025, 6); // native_paint = false (default)
+    var cal = try Calendar.init(2025, 6); // native_paint = false (default)
     cal.setDay(1);
     _ = cal.control.measure(.{ .w = 24, .h = 8 }, core.layout.cell);
     cal.control.arrange(.{ .x = 0, .y = 0, .w = 24, .h = 8 });
@@ -591,10 +613,44 @@ test "Calendar native paint: the CELL render is UNCHANGED by the paint slot (dua
 }
 
 test "Calendar: private-use text is not a key; a modified arrow steps as the plain arrow" {
-    var cal = Calendar.init(2026, 1);
+    var cal = try Calendar.init(2026, 1);
     cal.setDay(5);
     try testing.expect(!cal.control.keystroke(Keystroke.char(0xF005)));
     try testing.expectEqual(@as(u8, 5), cal.currentDay());
     try testing.expect(cal.control.keystroke(Keystroke.with(.arrow_right, .{ .ctrl = true })));
     try testing.expectEqual(@as(u8, 6), cal.currentDay());
+}
+
+test "Calendar: init refuses a month outside 1..12 and a year outside 1..9999" {
+    try testing.expectError(error.InvalidDate, Calendar.init(2026, 0));
+    try testing.expectError(error.InvalidDate, Calendar.init(2026, 13));
+    try testing.expectError(error.InvalidDate, Calendar.init(0, 1));
+    try testing.expectError(error.InvalidDate, Calendar.init(10000, 1));
+    try testing.expectError(error.InvalidDate, Calendar.init(40000, 1));
+    _ = try Calendar.init(1, 1);
+    _ = try Calendar.init(9999, 12);
+}
+
+test "Calendar: a bound day signal past the month's length reads as its last day; Down does not panic" {
+    var cal = try Calendar.init(2026, 1); // 31 days
+    var sig = Signal(u8).init(250);
+    try cal.bindDay(&sig);
+    try testing.expectEqual(@as(u8, 31), cal.currentDay());
+    try testing.expect(cal.control.keystroke(Keystroke.key(.arrow_down))); // 31 + 7 would overflow u8 at 250
+    try testing.expectEqual(@as(u8, 31), cal.currentDay());
+    const sv = cal.control.vtable.semanticValue.?(&cal.control);
+    try testing.expectEqual(@as(u8, 31), sv.date.day);
+    // a render with the wild value stays in the grid
+    cal.control.rect = .{ .x = 0, .y = 0, .w = 20, .h = 8 };
+    var s = try Surface.init(testing.allocator, 20, 8);
+    defer s.deinit(testing.allocator);
+    cal.control.render(&s);
+}
+
+test "Calendar: daysInMonth takes its lengths from std (28/29/30/31) and refuses nothing it accepts" {
+    for (1..13) |m| {
+        try testing.expectEqual(@as(u8, std.time.epoch.getDaysInMonth(2024, @fromBackingInt(@intCast(m)))), daysInMonth(2024, @intCast(m)));
+    }
+    try testing.expectEqual(@as(u8, 29), daysInMonth(2024, 2));
+    try testing.expectEqual(@as(u8, 28), daysInMonth(2100, 2));
 }

@@ -1370,6 +1370,14 @@ still passed as itself. `NativeMethods.AbiMajor` is 5.
   and `_click_header`, `prism_pagination_set_page`, `prism_stepper_set_current` (index at or past the count) and
   `prism_timepicker_set_hour`/`_set_minute` (past 23/59) and their constructors (01M970B8B): each answers
   `PRISM_ERR_ARG` and leaves the control as it was.
+- A constructor whose Zig `init` can refuse its arguments (the generator derives it from the `init`'s error-union
+  return type, no spec flag) answers NULL with `prism_tree_last_error` = `PRISM_ERR_ARG` and constructs nothing
+  (`cabi.statusOf` maps `InvalidRange`/`InvalidDate`): `prism_slider_new` and `prism_numericupdown_new` with `min > max`
+  or a NaN/infinite `min`, `max` or `step` (a NaN `value` is not an error: it clamps to `min`);
+  `prism_calendar_new` with a month outside 1..12 or a year outside 1..9999; `prism_datepicker_new` with those or a
+  day outside 1..days-in-month (day 0, "no selection", is no longer a constructor argument; the dates are proleptic
+  Gregorian). `_set_value` and a bound signal clamp at read, so a signal written NaN or `1e20` from outside never
+  reaches a cast or a painter (01M970B8D).
 - `prism_control_set_state` takes `DISABLED|CHECKED|SELECTED`; any other bit is `PRISM_ERR_ARG`. `HOVERED` is a known
   bit but is not settable: the pointer router owns it, so the call ignores that bit and keeps the control's current
   hover.

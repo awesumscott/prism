@@ -1217,7 +1217,7 @@ test "reconstruct: a producer's typed semantic VALUE survives the cross-process 
     // A real Calendar (not a synthetic fixture) is the producer here — the consumer never saw the
     // source Control, only the cap-attenuated wire bytes, exactly the "tree-into-app" property this
     // module's doc comment names.
-    var cal = Calendar.init(2026, 9);
+    var cal = try Calendar.init(2026, 9);
     cal.setDay(11);
     var sink = SemanticWire{};
     semanticView(&cal.control, .{ .host_focused = true, .overlay = null }, &sink);

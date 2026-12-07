@@ -109,7 +109,7 @@ const Driver = struct {
     /// The area the stress comparison leaves out: the Image, once it animates (the step's second half).
     skip: core.PixelRect = .{},
     status: prism.TextBlock = prism.TextBlock.init(""),
-    slider: prism.Slider = prism.Slider.initNamed("level", 0, 100, 5, 0),
+    slider: prism.Slider = prism.Slider.init(.{ .min = 0, .max = 100, .step = 5, .value = 0, .name = "level" }) catch unreachable,
     items: [4]*prism.Control = undefined,
     ring: prism.FocusRing = undefined,
     kids: [5]*prism.Control = undefined,

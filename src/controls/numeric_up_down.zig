@@ -1,9 +1,12 @@
 //! `NumericUpDown` — a bound integer or f32 value with min/max/step (WinForms NumericUpDown /
 //! msctls_updown32 / GtkSpinButton / NSStepperCell+NSTextField).
 //!
-//! **Value model**: holds `value: f32` in `[min, max]`. Optionally bind a `Signal(f32)` via
-//! `bindValue` (reads through the signal; `sig.set()` drives the control). An `on_change`
-//! callback fires on every value change. Both may coexist (same model as Slider).
+//! **Value model**: a `RangeValue` (`range_value.zig`, the model Slider shares) over `[min, max]`.
+//! `init(.{ .min, .max, .step, .value, .decimals, .name })` is `error.InvalidRange` unless `min <= max`
+//! with finite `min`/`max`/`step`. Optionally bind a `Signal(f32)` via `bindValue` (reads through the
+//! signal, clamped; `sig.set()` drives the control). An `on_change` callback fires on every change made
+//! through `setValue`/`adjust`/a key (not on an external `sig.set`). `decimals` (0..6) is the number of
+//! places shown. Measuring takes the width of the range's ends, not of the current value.
 //!
 //! **Keys**: Up / Right increase by `step`; Down / Left
 //! decrease. Home → min, End → max. Tab/Escape NOT consumed (FocusRing acts on them).
@@ -22,8 +25,7 @@ const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
-const bindOptional = @import("../reactivity/reactivity.zig").bindOptional;
-const unbindOptional = @import("../reactivity/reactivity.zig").unbindOptional;
+const RangeValue = @import("range_value.zig").RangeValue;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -32,20 +34,26 @@ const Color = core.Color;
 const Theme = core.Theme;
 const glyphs = core.glyphs;
 
+/// Most decimal places `decimals` shows.
+pub const max_decimals: u8 = 6;
+
+/// `v` as text with `decimals` places (clamped to `0..max_decimals`; 0 prints a whole number), written
+/// into `buf`. Empty when `buf` is too small. No integer cast, so any finite or infinite `f32` formats.
+pub fn formatNumber(v: f32, decimals: u8, buf: []u8) []const u8 {
+    const prec: usize = @min(decimals, max_decimals);
+    return std.mem.print(buf, "{d:.[1]}", .{ v, prec }) catch buf[0..0];
+}
+
 pub const NumericUpDown = struct {
     control: Control,
-    min: f32 = 0.0,
-    max: f32 = 100.0,
-    step: f32 = 1.0,
-    /// Current value; always clamped to [min, max]. Reads through `value_sig` when bound.
-    value: f32 = 0.0,
-    /// Optional bound signal. When set, `currentValue()` reads through it; `setValue` also writes it.
-    value_sig: ?*Signal(f32) = null,
+    /// The bounded value (min, max, step, current value or bound signal). Reached through the accessors
+    /// below; `min`/`max`/`value` are no longer public fields.
+    range: RangeValue,
     /// Per-instance foreground override. `.default` ⇒ `s.theme.color(.fg)`.
     fg: Color = .default,
     /// Optional callback fired on value change. Receives `(*Control, new_value, ctx)`.
     on_change: ?*const fn (*Control, value: f32, ctx: ?*anyopaque) void = null,
-    /// Number of decimal places shown (0 = integer display; 2 = two decimal places).
+    /// Number of decimal places shown (0 = whole numbers; clamped to 0..6 when formatted).
     decimals: u8 = 0,
 
     /// Public `set_value` action wired to the adjust-up path (a coarse agent-facing action — an agent
@@ -83,94 +91,91 @@ pub const NumericUpDown = struct {
         return .{
             .kind = .numericupdown,
             .value = self.currentValue(),
-            .range_min = self.min,
-            .range_max = self.max,
-            .range_step = self.step,
+            .range_min = self.range.min,
+            .range_max = self.range.max,
+            .range_step = self.range.step,
             .range_value = self.currentValue(),
         };
     }
 
-    pub fn init(min: f32, max: f32, step: f32, value: f32) NumericUpDown {
+    pub const Options = struct {
+        min: f32 = 0.0,
+        max: f32 = 100.0,
+        step: f32 = 1.0,
+        value: f32 = 0.0,
+        decimals: u8 = 0,
+        /// The semantic projection's name for the control ("" = unnamed).
+        name: []const u8 = "",
+    };
+
+    /// A spinner over `[min, max]`; `value` is clamped into it. `error.InvalidRange` when the range is
+    /// not `min <= max` with finite `min`/`max`/`step`.
+    pub fn init(opts: Options) error{InvalidRange}!NumericUpDown {
         return .{
             .control = .{
                 .vtable = &vtable,
                 .role = .field,
+                .name = opts.name,
                 .actions = &actions,
                 .on_keystroke = onKeystroke,
             },
-            .min = min,
-            .max = max,
-            .step = step,
-            .value = std.math.clamp(value, min, max),
+            .range = try RangeValue.init(opts.min, opts.max, opts.step, opts.value),
+            .decimals = opts.decimals,
         };
     }
 
-    pub fn initNamed(name: []const u8, min: f32, max: f32, step: f32, value: f32) NumericUpDown {
-        return .{
-            .control = .{
-                .vtable = &vtable,
-                .role = .field,
-                .name = name,
-                .actions = &actions,
-                .on_keystroke = onKeystroke,
-            },
-            .min = min,
-            .max = max,
-            .step = step,
-            .value = std.math.clamp(value, min, max),
-        };
+    /// `init` with positional numbers (the C ABI's constructor shape, no name).
+    pub fn initRange(lo: f32, hi: f32, st: f32, value: f32) error{InvalidRange}!NumericUpDown {
+        return init(.{ .min = lo, .max = hi, .step = st, .value = value });
     }
 
-    /// Current effective value: reads through the bound signal if one is set.
+    pub fn min(self: *const NumericUpDown) f32 {
+        return self.range.min;
+    }
+
+    pub fn max(self: *const NumericUpDown) f32 {
+        return self.range.max;
+    }
+
+    pub fn step(self: *const NumericUpDown) f32 {
+        return self.range.step;
+    }
+
+    /// Replace the range (validated like `init`); the value is clamped into it. The width the control
+    /// asks for follows the range, so it re-measures.
+    pub fn setRange(self: *NumericUpDown, new_min: f32, new_max: f32) error{InvalidRange}!void {
+        try self.range.setRange(new_min, new_max);
+        self.control.invalidate(.measure);
+    }
+
+    /// Current effective value in `[min, max]`: reads through the bound signal if one is set.
     pub fn currentValue(self: *const NumericUpDown) f32 {
-        return if (self.value_sig) |s| s.get() else self.value;
+        return self.range.get();
     }
 
     /// Normalized value in [0, 1] for the semantic face.
     pub fn normalizedValue(self: *const NumericUpDown) f32 {
-        const range = self.max - self.min;
-        if (range <= 0) return 0;
-        return std.math.clamp((self.currentValue() - self.min) / range, 0.0, 1.0);
+        return self.range.normalized();
     }
 
-    /// Set value directly. Clamps to [min, max]. Fires callback + writes signal if changed.
+    /// Set value directly. Clamps to [min, max] (NaN becomes min). Fires callback + writes signal if changed.
     pub fn setValue(self: *NumericUpDown, v: f32) void {
-        const clamped = std.math.clamp(v, self.min, self.max);
-        const old = self.currentValue();
-        self.value = clamped;
-        if (self.value_sig) |s| s.set(clamped);
-        if (clamped != old) {
-            self.control.invalidate(.visual);
-            if (self.on_change) |h| h(&self.control, clamped, self.control.ctx);
-        }
+        self.range.setNotify(&self.control, self.on_change, v);
     }
 
     /// Adjust by one step in the given direction (+1 = up, -1 = down). Clamps at bounds.
     pub fn adjust(self: *NumericUpDown, direction: i32) void {
-        const delta: f32 = self.step * @as(f32, @floatFromInt(direction));
-        self.setValue(self.currentValue() + delta);
+        self.range.adjust(&self.control, self.on_change, self.range.step * @as(f32, @floatFromInt(direction)));
     }
 
     /// Bind to a `Signal(f32)`. Reads through it; `sig.set(v)` drives the control.
     pub fn bindValue(self: *NumericUpDown, sig: *Signal(f32)) error{TooManySubscribers}!void {
-        try bindOptional(f32, &self.value_sig, &self.control, sig, .visual);
-        self.value = std.math.clamp(sig.get(), self.min, self.max);
+        try self.range.bind(&self.control, sig);
     }
 
-    /// Drop the signal binding. Falls back to `self.value`.
+    /// Drop the signal binding. Falls back to the signal's last value (clamped).
     pub fn unbind(self: *NumericUpDown) void {
-        unbindOptional(f32, &self.value_sig, &self.value, &self.control);
-    }
-
-    /// Format the current value into `buf`. Returns the written slice.
-    fn formatValue(self: *const NumericUpDown, buf: []u8) []const u8 {
-        const v = self.currentValue();
-        if (self.decimals == 0) {
-            const iv: i64 = @intFromFloat(@round(v));
-            return std.mem.print(buf, "{d}", .{iv}) catch buf[0..0];
-        } else {
-            return std.mem.print(buf, "{d:.2}", .{v}) catch buf[0..0];
-        }
+        self.range.unbind(&self.control);
     }
 
     // ── vtable implementations ─────────────────────────────────────────────────────────────────────
@@ -189,11 +194,11 @@ pub const NumericUpDown = struct {
                     break :blk true;
                 },
                 .home => blk: { // Home: jump to min
-                    self.setValue(self.min);
+                    self.setValue(self.range.min);
                     break :blk true;
                 },
                 .end => blk: { // End: jump to max
-                    self.setValue(self.max);
+                    self.setValue(self.range.max);
                     break :blk true;
                 },
                 .tab, .escape => false, // Tab / Escape: pass through
@@ -204,18 +209,10 @@ pub const NumericUpDown = struct {
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *NumericUpDown = @fieldParentPtr("control", c);
-        // Estimate digit width by formatting max and min, take the wider.
-        var buf: [32]u8 = undefined;
-        const fmt_max = blk: {
-            var tmp = self.*;
-            tmp.value = self.max;
-            break :blk ctx.textWidth(tmp.formatValue(&buf));
-        };
-        const fmt_min = blk: {
-            var tmp = self.*;
-            tmp.value = self.min;
-            break :blk ctx.textWidth(tmp.formatValue(&buf));
-        };
+        // The widest the value can print: the range's own ends, not whatever it is now.
+        var buf: [64]u8 = undefined;
+        const fmt_max = ctx.textWidth(formatNumber(self.range.max, self.decimals, &buf));
+        const fmt_min = ctx.textWidth(formatNumber(self.range.min, self.decimals, &buf));
         const val_w: u16 = @max(fmt_max, fmt_min);
         // + space + up-glyph + down-glyph: measure through ctx so pixel projections scale correctly.
         // Use the ascii7 forms ("^" and "v") — single-column in cell, but ctx.textWidth scales to pixels.
@@ -236,8 +233,8 @@ pub const NumericUpDown = struct {
         const val_col: Color = if (c.focused and s.host_focused) s.theme.color(.accent) else base;
         const spin_col = s.theme.color(.border);
 
-        var buf: [32]u8 = undefined;
-        const val_str = self.formatValue(&buf);
+        var buf: [64]u8 = undefined;
+        const val_str = formatNumber(self.currentValue(), self.decimals, &buf);
         var x = render.drawText(s, r.x, r.y, end, val_str, val_col);
         if (x >= end) return;
         x = render.drawText(s, x, r.y, end, " ", val_col);
@@ -290,8 +287,8 @@ pub const NumericUpDown = struct {
             const val_color: Color = if (c.focused and painter.ps.host_focused) theme.color(.accent) else base;
             const val_rgba = painter.resolveColor(val_color, false);
             const pad = @as(u32, m.bevel_width) + @as(u32, m.control_pad);
-            var buf: [32]u8 = undefined;
-            const val_str = self.formatValue(&buf);
+            var buf: [64]u8 = undefined;
+            const val_str = formatNumber(self.currentValue(), self.decimals, &buf);
             painter.drawText(field.x +| pad, field.y +| pad, val_str, val_rgba, bg_rgba);
         }
 
@@ -337,16 +334,16 @@ pub const NumericUpDown = struct {
 const testing = std.testing;
 
 test "NumericUpDown: init clamps value to [min, max]" {
-    var nud_hi = NumericUpDown.init(0, 10, 1, 15); // 15 > max 10
+    var nud_hi = try NumericUpDown.init(.{ .min = 0, .max = 10, .step = 1, .value = 15 }); // 15 > max 10
     try testing.expectApproxEqAbs(@as(f32, 10), nud_hi.currentValue(), 1e-5);
-    var nud_lo = NumericUpDown.init(5, 20, 1, 0); // 0 < min 5
+    var nud_lo = try NumericUpDown.init(.{ .min = 5, .max = 20, .step = 1, .value = 0 }); // 0 < min 5
     try testing.expectApproxEqAbs(@as(f32, 5), nud_lo.currentValue(), 1e-5);
 }
 
 test "NumericUpDown: setValue clamps + fires on_change; same value is a no-op" {
     const Ctx = struct { last: f32, count: u32 };
     var ctx_data = Ctx{ .last = -1, .count = 0 };
-    var nud = NumericUpDown.init(0, 10, 1, 5);
+    var nud = try NumericUpDown.init(.{ .min = 0, .max = 10, .step = 1, .value = 5 });
     nud.on_change = struct {
         fn f(_: *Control, v: f32, ctx: ?*anyopaque) void {
             const c: *Ctx = @ptrCast(@alignCast(ctx.?));
@@ -369,7 +366,7 @@ test "NumericUpDown: setValue clamps + fires on_change; same value is a no-op" {
 }
 
 test "NumericUpDown: adjust changes value by step, clamps at bounds" {
-    var nud = NumericUpDown.init(0, 10, 2, 5);
+    var nud = try NumericUpDown.init(.{ .min = 0, .max = 10, .step = 2, .value = 5 });
     nud.adjust(1);
     try testing.expectApproxEqAbs(@as(f32, 7), nud.currentValue(), 1e-5);
     nud.adjust(-1);
@@ -381,7 +378,7 @@ test "NumericUpDown: adjust changes value by step, clamps at bounds" {
 }
 
 test "NumericUpDown: Up/Down/Left/Right keys adjust; Home→min, End→max; Tab/Escape pass through" {
-    var nud = NumericUpDown.init(0, 10, 1, 5);
+    var nud = try NumericUpDown.init(.{ .min = 0, .max = 10, .step = 1, .value = 5 });
     try testing.expect(nud.control.keystroke(Keystroke.key(.arrow_up))); // Up
     try testing.expectApproxEqAbs(@as(f32, 6), nud.currentValue(), 1e-5);
     try testing.expect(nud.control.keystroke(Keystroke.key(.arrow_down))); // Down
@@ -400,7 +397,7 @@ test "NumericUpDown: Up/Down/Left/Right keys adjust; Home→min, End→max; Tab/
 
 test "NumericUpDown: signal binding — sig.set drives value + invalidates; unbind stops it" {
     var sig = Signal(f32).init(3);
-    var nud = NumericUpDown.init(0, 10, 1, 0);
+    var nud = try NumericUpDown.init(.{ .min = 0, .max = 10, .step = 1, .value = 0 });
     try nud.bindValue(&sig);
     nud.control.needs_render = false;
     sig.set(7);
@@ -414,7 +411,7 @@ test "NumericUpDown: signal binding — sig.set drives value + invalidates; unbi
 }
 
 test "NumericUpDown: role = .field, focusable, native widget maps to .numericupdown" {
-    const nud = NumericUpDown.init(0, 10, 1, 5);
+    const nud = try NumericUpDown.init(.{ .min = 0, .max = 10, .step = 1, .value = 5 });
     try testing.expectEqual(core.Role.field, nud.control.role);
     try testing.expect(nud.control.on_keystroke != null);
     try testing.expect(nud.control.vtable.widget != null);
@@ -433,7 +430,7 @@ test "NumericUpDown: renders value text + spinner glyphs (ascii7)" {
     glyphs.force(.ascii7);
     defer glyphs.mode = saved;
 
-    var nud = NumericUpDown.init(0, 100, 1, 42);
+    var nud = try NumericUpDown.init(.{ .min = 0, .max = 100, .step = 1, .value = 42 });
     _ = nud.control.measure(.{ .w = 20, .h = 1 }, core.layout.cell);
     nud.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 1 });
     var s = try Surface.init(testing.allocator, 20, 1);
@@ -447,20 +444,20 @@ test "NumericUpDown: renders value text + spinner glyphs (ascii7)" {
 }
 
 test "NumericUpDown: role = .field, set_value action present" {
-    const nud = NumericUpDown.init(0, 10, 1, 5);
+    const nud = try NumericUpDown.init(.{ .min = 0, .max = 10, .step = 1, .value = 5 });
     try testing.expectEqual(core.Role.field, nud.control.role);
     try testing.expectEqual(@as(usize, 1), nud.control.actions.len);
     try testing.expectEqual(core.Verb.set_value, nud.control.actions[0].verb);
 }
 
 test "NumericUpDown: set_value action handler steps value up by one step" {
-    var nud = NumericUpDown.init(0, 10, 1, 5);
+    var nud = try NumericUpDown.init(.{ .min = 0, .max = 10, .step = 1, .value = 5 });
     nud.control.actions[0].handler.?(&nud.control, null);
     try testing.expectApproxEqAbs(@as(f32, 6), nud.currentValue(), 1e-5);
 }
 
 test "NumericUpDown: measureFn height == nativeControlH (native ctx adds bevel+pad; cell unchanged)" {
-    var nud = NumericUpDown.init(0, 9, 1, 5);
+    var nud = try NumericUpDown.init(.{ .min = 0, .max = 9, .step = 1, .value = 5 });
     // Cell: nativeControlH(1) = line_height = 1 (unchanged).
     const cell_sz = nud.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell);
     try testing.expectEqual(@as(u16, 1), cell_sz.h);
@@ -478,7 +475,7 @@ test "NumericUpDown: measureFn height == nativeControlH (native ctx adds bevel+p
 }
 
 test "NumericUpDown: measureFn suffix width uses ctx.textWidth (revert-proof: scaled ctx gives wider measure)" {
-    var nud = NumericUpDown.init(0, 9, 1, 5);
+    var nud = try NumericUpDown.init(.{ .min = 0, .max = 9, .step = 1, .value = 5 });
     // cell ctx: "5" = 1, " ^v" = 3 → total = 4
     const d_cell = nud.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell);
     try testing.expectEqual(@as(u16, 4), d_cell.w);
@@ -520,7 +517,7 @@ fn rgbaOf(c: Color, is_bg: bool) Rgba {
 test "NumericUpDown native paint: a SUNKEN value field + RAISED spin buttons (defining look)" {
     var ps = try PixelSurface.init(testing.allocator, 96, 24);
     defer ps.deinit(testing.allocator);
-    var nud = NumericUpDown.init(0, 100, 1, 42);
+    var nud = try NumericUpDown.init(.{ .min = 0, .max = 100, .step = 1, .value = 42 });
     nud.control.native_paint = true;
     nud.control.rect = .{ .x = 0, .y = 0, .w = 96, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 96, .h = 24 });
@@ -541,7 +538,7 @@ test "NumericUpDown native paint: a SUNKEN value field + RAISED spin buttons (de
 test "NumericUpDown native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
     var ps = try PixelSurface.init(testing.allocator, 96, 24);
     defer ps.deinit(testing.allocator);
-    var nud = NumericUpDown.init(0, 100, 1, 42);
+    var nud = try NumericUpDown.init(.{ .min = 0, .max = 100, .step = 1, .value = 42 });
     nud.control.native_paint = true; // opted in...
     nud.control.rect = .{ .x = 0, .y = 0, .w = 96, .h = 24 };
     const cell_only = core.Theme{
@@ -565,7 +562,7 @@ test "NumericUpDown native paint: the CELL render is UNCHANGED (dual-mode invari
     glyphs.force(.ascii7);
     defer glyphs.mode = saved;
 
-    var nud = NumericUpDown.init(0, 100, 1, 42); // native_paint = false (default)
+    var nud = try NumericUpDown.init(.{ .min = 0, .max = 100, .step = 1, .value = 42 }); // native_paint = false (default)
     _ = nud.control.measure(.{ .w = 20, .h = 1 }, core.layout.cell);
     nud.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 1 });
     var s = try Surface.init(testing.allocator, 20, 1);
@@ -578,9 +575,74 @@ test "NumericUpDown native paint: the CELL render is UNCHANGED (dual-mode invari
 }
 
 test "NumericUpDown: private-use text is not a key; a modified arrow steps as the plain arrow" {
-    var nud = NumericUpDown.init(0, 10, 1, 5);
+    var nud = try NumericUpDown.init(.{ .min = 0, .max = 10, .step = 1, .value = 5 });
     try testing.expect(!nud.control.keystroke(Keystroke.char(0xF005)));
     try testing.expectApproxEqAbs(@as(f32, 5), nud.currentValue(), 1e-5);
     try testing.expect(nud.control.keystroke(Keystroke.with(.arrow_right, .{ .ctrl = true })));
     try testing.expectApproxEqAbs(@as(f32, 6), nud.currentValue(), 1e-5);
+}
+
+test "NumericUpDown: init refuses an inverted or non-finite range" {
+    try testing.expectError(error.InvalidRange, NumericUpDown.init(.{ .min = 10, .max = 0 }));
+    try testing.expectError(error.InvalidRange, NumericUpDown.init(.{ .min = std.math.nan(f32) }));
+    try testing.expectError(error.InvalidRange, NumericUpDown.init(.{ .max = std.math.inf(f32) }));
+    var nud = try NumericUpDown.init(.{ .min = 0, .max = 10 });
+    try testing.expectError(error.InvalidRange, nud.setRange(5, 1));
+    try nud.setRange(0, 4);
+    try testing.expectEqual(@as(f32, 4), nud.max());
+}
+
+test "NumericUpDown: a bound signal at NaN / -0.2 / 1e20 renders clamped text, no panic (cell and native paint)" {
+    const saved = glyphs.mode;
+    glyphs.force(.ascii7);
+    defer glyphs.mode = saved;
+    const cases = [_]struct { v: f32, want: []const u8 }{
+        .{ .v = std.math.nan(f32), .want = "0" },
+        .{ .v = -0.2, .want = "0" },
+        .{ .v = 1e20, .want = "100" },
+        .{ .v = std.math.inf(f32), .want = "100" },
+    };
+    for (cases) |cs| {
+        var sig = Signal(f32).init(cs.v);
+        var nud = try NumericUpDown.init(.{ .min = 0, .max = 100 });
+        try nud.bindValue(&sig);
+        _ = nud.control.measure(.{ .w = 20, .h = 1 }, core.layout.cell);
+        nud.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 1 });
+        var s = try Surface.init(testing.allocator, 20, 1);
+        defer s.deinit(testing.allocator);
+        nud.control.render(&s);
+        try testing.expectEqualStrings(cs.want[0..1], s.at(0, 0).glyph());
+        const wgt = nud.control.vtable.widget.?(&nud.control);
+        try testing.expect(wgt.range_value >= 0 and wgt.range_value <= 100); // what win32 will cast
+        // native paint
+        var ps = try PixelSurface.init(testing.allocator, 96, 24);
+        defer ps.deinit(testing.allocator);
+        nud.control.native_paint = true;
+        nud.control.rect = .{ .x = 0, .y = 0, .w = 96, .h = 24 };
+        var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 96, .h = 24 });
+        nud.control.paint(&painter, nud.control.rect, &native_test_theme);
+    }
+}
+
+test "NumericUpDown: measure is the width of the range's widest end, not of the current value" {
+    var sig = Signal(f32).init(5);
+    var nud = try NumericUpDown.init(.{ .min = 0, .max = 100 });
+    try nud.bindValue(&sig);
+    // "100" (3) + " ^v" (3): the room the value will need at max, though it reads 5 now.
+    const d = nud.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell);
+    try testing.expectEqual(@as(u16, 6), d.w);
+    var nud_neg = try NumericUpDown.init(.{ .min = -50, .max = 9 });
+    try testing.expectEqual(@as(u16, 3 + 3), nud_neg.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell).w); // "-50"
+}
+
+test "NumericUpDown: decimals shows exactly that many places" {
+    var buf: [64]u8 = undefined;
+    try testing.expectEqualStrings("3.5", formatNumber(3.5, 1, &buf));
+    try testing.expectEqualStrings("3.50", formatNumber(3.5, 2, &buf));
+    try testing.expectEqualStrings("4", formatNumber(3.6, 0, &buf));
+    try testing.expectEqualStrings("0.123457", formatNumber(0.1234567, 9, &buf)); // clamped to 6 places
+    var nud = try NumericUpDown.init(.{ .min = 0, .max = 10, .value = 3.5, .decimals = 1 });
+    try testing.expectEqualStrings("3.5", formatNumber(nud.currentValue(), nud.decimals, &buf));
+    // 1e20 formats without an integer cast
+    try testing.expect(formatNumber(1e20, 0, &buf).len > 0);
 }

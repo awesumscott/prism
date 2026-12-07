@@ -281,7 +281,7 @@ pub const GalleryScene = struct {
         self.p0_rb = prism.RadioButton.init("cell", 1, &self.p0_radio_group);
         self.p0_field = prism.TextInput.init();
         self.p0_bar = prism.ProgressBar.init("progress");
-        self.p0_bar.value = 0.6;
+        self.p0_bar.setValue(0.6);
         self.p0_sep = prism.Separator.init();
         self.p0_lbl = prism.TextBlock.init("TextBlock: static label (display only)");
         self.p0_kids = .{
@@ -310,8 +310,8 @@ pub const GalleryScene = struct {
 
         // ── Page 2: Values ─────────────────────────────────────────────────────────────────────────
         self.p2_hdr = prism.TextBlock.init("[ Value controls — arrows adjust ]");
-        self.p2_slider = prism.Slider.initNamed("volume", 0.0, 1.0, 0.1, 0.5);
-        self.p2_nud = prism.NumericUpDown.initNamed("count", 0.0, 10.0, 1.0, 3.0);
+        self.p2_slider = try prism.Slider.init(.{ .min = 0.0, .max = 1.0, .step = 0.1, .value = 0.5, .name = "volume" });
+        self.p2_nud = try prism.NumericUpDown.init(.{ .min = 0.0, .max = 10.0, .step = 1.0, .value = 3.0, .name = "count" });
         self.p2_stepper = prism.Stepper.init(5, 1);
         self.p2_color = prism.ColorPicker.init(.green);
         self.p2_tpick = prism.TimePicker.init(14, 30);
@@ -326,8 +326,8 @@ pub const GalleryScene = struct {
 
         // ── Page 3: Date & Nav ─────────────────────────────────────────────────────────────────────
         self.p3_hdr = prism.TextBlock.init("[ Date & Navigation controls ]");
-        self.p3_dpick = prism.DatePicker.init(2026, 7, 1);
-        self.p3_cal = prism.Calendar.init(2026, 7);
+        self.p3_dpick = try prism.DatePicker.init(2026, 7, 1);
+        self.p3_cal = try prism.Calendar.init(2026, 7);
         self.p3_pager = prism.Pagination.init(10, 0);
         self.p3_crumb = prism.Breadcrumb.init(&crumb_segs_data);
         self.p3_kids = .{

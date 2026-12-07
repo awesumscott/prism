@@ -466,10 +466,10 @@ pub const ChecksView = struct {
         };
         self.sv13_tv = try prism.TreeView.init(alloc, &self.sv13_tv_roots);
         self.sv13_tbl = try prism.TableView.init(alloc, &table_cols, try rows(alloc, 6, "sv"));
-        self.sv13_slider = prism.Slider.init(0, 100, 5, 30);
+        self.sv13_slider = try prism.Slider.init(.{ .min = 0, .max = 100, .step = 5, .value = 30 });
         self.sv13_slider.on_change = onSlider;
         self.sv13_slider.control.ctx = self;
-        self.sv13_nud = prism.NumericUpDown.init(0, 50, 1, 10);
+        self.sv13_nud = try prism.NumericUpDown.init(.{ .min = 0, .max = 50, .step = 1, .value = 10 });
         self.sv13_nud.on_change = onNud;
         self.sv13_nud.control.ctx = self;
         self.sv13_btn = prism.Button.init("themed owner-draw button", actFor(themedClick));

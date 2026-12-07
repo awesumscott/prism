@@ -177,7 +177,7 @@ fn buildTree(alloc: std.mem.Allocator) anyerror!*prism.Control {
         .held_text = prism.TextBlock.init(""),
         .held_sig = prism.Signal([]const u8).init(""),
         .pic = prism.Image.init("a frame-rate picture"),
-        .slider = prism.Slider.initNamed("level", 0, 100, 5, 0),
+        .slider = try prism.Slider.init(.{ .min = 0, .max = 100, .step = 5, .value = 0, .name = "level" }),
     };
     a.input.control.name = "your name";
     a.slider.on_change = onSlide;

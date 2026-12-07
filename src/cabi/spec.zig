@@ -334,19 +334,19 @@ pub const specs = [_]ControlSpec{
     .{ .name = "progressbar", .Type = prism.ProgressBar, .kind_tag = 7, .ctor = &.{
         .{ .name = "name", .kind = .str },
     }, .setters = &.{
-        .{ .suffix = "value", .method = "setValue", .kind = .f32, .guard_bind_field = "value_sig" },
+        .{ .suffix = "value", .method = "setValue", .kind = .f32, .guard_bind_field = "range.b.sig" },
     }, .binds = &.{
-        .{ .suffix = "value", .field = "value_sig", .kind = .f32, .level = .visual },
+        .{ .suffix = "value", .field = "range.b.sig", .kind = .f32, .level = .visual },
     } },
-    .{ .name = "slider", .Type = prism.Slider, .kind_tag = 8, .ctor = &.{
+    .{ .name = "slider", .Type = prism.Slider, .kind_tag = 8, .ctor_fn = "initRange", .ctor = &.{
         .{ .name = "min", .kind = .f32 },
         .{ .name = "max", .kind = .f32 },
         .{ .name = "step", .kind = .f32 },
         .{ .name = "value", .kind = .f32 },
     }, .setters = &.{
-        .{ .suffix = "value", .method = "setValue", .kind = .f32, .guard_bind_field = "value_sig" },
+        .{ .suffix = "value", .method = "setValue", .kind = .f32, .guard_bind_field = "range.b.sig" },
     }, .binds = &.{
-        .{ .suffix = "value", .field = "value_sig", .kind = .f32, .level = .visual },
+        .{ .suffix = "value", .field = "range.b.sig", .kind = .f32, .level = .visual },
     }, .callbacks = &.{
         .{ .suffix = "change", .field = "on_change", .kind = .f32 },
     } },
@@ -419,15 +419,15 @@ pub const specs = [_]ControlSpec{
     .{ .name = "tooltip", .Type = prism.Tooltip, .kind_tag = 20, .ctor = &.{
         .{ .name = "text", .kind = .str },
     } },
-    .{ .name = "numericupdown", .Type = prism.NumericUpDown, .kind_tag = 21, .ctor = &.{
+    .{ .name = "numericupdown", .Type = prism.NumericUpDown, .kind_tag = 21, .ctor_fn = "initRange", .ctor = &.{
         .{ .name = "min", .kind = .f32 },
         .{ .name = "max", .kind = .f32 },
         .{ .name = "step", .kind = .f32 },
         .{ .name = "value", .kind = .f32 },
     }, .setters = &.{
-        .{ .suffix = "value", .method = "setValue", .kind = .f32, .guard_bind_field = "value_sig" },
+        .{ .suffix = "value", .method = "setValue", .kind = .f32, .guard_bind_field = "range.b.sig" },
     }, .binds = &.{
-        .{ .suffix = "value", .field = "value_sig", .kind = .f32, .level = .visual },
+        .{ .suffix = "value", .field = "range.b.sig", .kind = .f32, .level = .visual },
     }, .callbacks = &.{
         .{ .suffix = "change", .field = "on_change", .kind = .f32 },
     } },

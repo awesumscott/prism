@@ -163,7 +163,7 @@ pub const WindowView = struct {
         self.combo = prism.ComboBox.initNamed("Color", &combo_items);
         self.combo.on_change = onCombo;
         self.combo.control.ctx = self;
-        self.slider = prism.Slider.initNamed("Level", 0, 1, 0.1, 0.5);
+        self.slider = try prism.Slider.init(.{ .min = 0, .max = 1, .step = 0.1, .value = 0.5, .name = "Level" });
         self.slider.on_change = onSlider;
         self.slider.control.ctx = self;
         self.radio_a = prism.RadioButton.init("Option A", 0, &vm.radio_group);

@@ -267,7 +267,7 @@ pub const GalleryView = struct {
         self.cb_flag.control.ctx = self;
 
         // slider + progress share one signal
-        self.slider = prism.Slider.initNamed("Volume", 0, 1, 0.05, 0.4);
+        self.slider = try prism.Slider.init(.{ .min = 0, .max = 1, .step = 0.05, .value = 0.4, .name = "Volume" });
         try self.slider.bindValue(&vm.slider_val);
         self.slider.control.ctx = self;
         self.progress = prism.ProgressBar.init("Loading");

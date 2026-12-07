@@ -429,9 +429,9 @@ pub const ScrollViewer = struct {
     }
 
     fn applyDelta(v: u16, d: i32) u16 {
-        const nv = @as(i32, v) + d;
-        if (nv < 0) return 0;
-        return @intCast(nv);
+        // A wheel can deliver any i32 (`prism_tree_pointer_wheel`), so the sum is clamped to u16 range
+        // before the cast, not only below.
+        return @intCast(std.math.clamp(@as(i64, v) + d, 0, std.math.maxInt(u16)));
     }
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
@@ -1423,6 +1423,21 @@ fn wheelOf(c: *Control, dy: i32, unit: pointer.WheelUnit) bool {
 
 fn ptr(c: *Control, phase: pointer.Phase, x: i32, y: i32) bool {
     return c.on_pointer_event.?(c, .{ .phase = phase, .x = x, .y = y }, .{});
+}
+
+test "ScrollViewer wheel: a pixel wheel past the bottom of a 65535-row child clamps to the end, no overflow" {
+    var t = TextBlock.init("x");
+    var sv = ScrollViewer.init(testing.allocator, &t.control);
+    defer sv.deinit();
+    sv.child_h = std.math.maxInt(u16);
+    sv.control.rect = .{ .x = 0, .y = 0, .w = 10, .h = 5 };
+    sv.setScroll(0, std.math.maxInt(u16)); // clamped to the bottom
+    const bottom = sv.scroll_y;
+    try testing.expectEqual(@as(u16, std.math.maxInt(u16) - 5), bottom);
+    _ = wheelOf(&sv.control, 2000, .pixel); // scroll_y + 2000 > 65535: a plain `@intCast` panics here
+    try testing.expectEqual(bottom, sv.scroll_y);
+    _ = wheelOf(&sv.control, std.math.maxInt(i32), .pixel);
+    try testing.expectEqual(bottom, sv.scroll_y);
 }
 
 test "ScrollViewer wheel: one notch scrolls 3 lines in the cell look and in the native look; at the limit it declines" {

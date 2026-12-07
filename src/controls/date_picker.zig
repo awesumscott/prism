@@ -5,6 +5,9 @@
 //! or expand toggle; the layout is permanently open. An `expanded` flag at a higher level can
 //! gate the whole control's visibility (future overlay concern).
 //!
+//! `init(year, month, day)` is `error.InvalidDate` unless the date exists (proleptic Gregorian, year 1..9999,
+//! day 1..days in the month).
+//!
 //! Navigation: Left/Right/Up/Down keys delegate to the embedded Calendar. `[` / `]` advance
 //! month −1 / +1, rolling the year. The selected day is clamped to the new month's length.
 //!
@@ -28,6 +31,8 @@ const Calendar = @import("calendar.zig").Calendar;
 const CAL_MIN_W = @import("calendar.zig").CAL_MIN_W;
 const CAL_ROWS = @import("calendar.zig").CAL_ROWS;
 const daysInMonth = @import("calendar.zig").daysInMonth;
+const validMonth = @import("calendar.zig").validMonth;
+const DateError = @import("calendar.zig").DateError;
 
 /// Total height: 1 header row + calendar rows.
 pub const DATE_PICKER_H: u16 = 1 + CAL_ROWS;
@@ -65,14 +70,17 @@ pub const DatePicker = struct {
         return self.calendar.control.vtable.semanticValue.?(&self.calendar.control);
     }
 
-    pub fn init(year: u16, month: u8, day: u8) DatePicker {
+    /// A picker on `year`/`month` with `day` selected. `error.InvalidDate` unless the month is 1..12, the
+    /// year 1..9999 (proleptic Gregorian) and the day 1..`daysInMonth(year, month)`.
+    pub fn init(year: u16, month: u8, day: u8) DateError!DatePicker {
+        if (!validMonth(year, month) or day < 1 or day > daysInMonth(year, month)) return error.InvalidDate;
         var dp = DatePicker{
             .control = .{
                 .vtable = &vtable,
                 .role = .field,
                 .on_keystroke = onKeystroke,
             },
-            .calendar = Calendar.init(year, month),
+            .calendar = try Calendar.init(year, month),
             ._cal_child = undefined, // will be set on first children() call
         };
         dp.calendar.setDay(day);
@@ -93,16 +101,10 @@ pub const DatePicker = struct {
 
     /// Navigate to a different month (+1 or -1). Rolls the year. Clamps day to new month length.
     pub fn advanceMonth(self: *DatePicker, delta: i8) void {
-        var m: i16 = @as(i16, self.calendar.month) + delta;
-        var y: i16 = @as(i16, @intCast(self.calendar.year));
-        if (m < 1) {
-            m += 12;
-            y -= 1;
-        }
-        if (m > 12) {
-            m -= 12;
-            y += 1;
-        }
+        // Months since year 0, in i32 (a year near the u16 limit must not overflow the sum).
+        const total: i32 = @as(i32, self.calendar.year) * 12 + (@as(i32, self.calendar.month) - 1) + delta;
+        const y: i32 = @divFloor(total, 12);
+        const m: i32 = @mod(total, 12) + 1;
         if (y < 1 or y > 9999) return;
         self.calendar.year = @intCast(y);
         self.calendar.month = @intCast(m);
@@ -259,7 +261,7 @@ fn drawDownArrow(painter: *PixelPainter, box: PixelRect, color: pixel_surface.Rg
 const testing = std.testing;
 
 test "DatePicker: init sets year/month/day" {
-    const dp = DatePicker.init(2025, 6, 15);
+    const dp = try DatePicker.init(2025, 6, 15);
     try testing.expectEqual(@as(u16, 2025), dp.getYear());
     try testing.expectEqual(@as(u8, 6), dp.getMonth());
     try testing.expectEqual(@as(u8, 15), dp.getDay());
@@ -269,21 +271,21 @@ test "DatePicker: init sets year/month/day" {
 }
 
 test "DatePicker: measure returns CAL_MIN_W x DATE_PICKER_H when avail is large" {
-    var dp = DatePicker.init(2025, 6, 1);
+    var dp = try DatePicker.init(2025, 6, 1);
     const d = dp.control.measure(.{ .w = 80, .h = 40 }, core.layout.cell);
     try testing.expectEqual(CAL_MIN_W, d.w);
     try testing.expectEqual(DATE_PICKER_H, d.h);
 }
 
 test "DatePicker: measure returns zero for zero avail" {
-    var dp = DatePicker.init(2025, 1, 1);
+    var dp = try DatePicker.init(2025, 1, 1);
     const d = dp.control.measure(.{ .w = 0, .h = 0 }, core.layout.cell);
     try testing.expectEqual(@as(u16, 0), d.w);
     try testing.expectEqual(@as(u16, 0), d.h);
 }
 
 test "DatePicker: advanceMonth increments month, rolls year" {
-    var dp = DatePicker.init(2025, 12, 15);
+    var dp = try DatePicker.init(2025, 12, 15);
     dp.advanceMonth(1); // December → January next year
     try testing.expectEqual(@as(u16, 2026), dp.getYear());
     try testing.expectEqual(@as(u8, 1), dp.getMonth());
@@ -295,14 +297,14 @@ test "DatePicker: advanceMonth increments month, rolls year" {
 }
 
 test "DatePicker: advanceMonth clamps day to new month length" {
-    var dp = DatePicker.init(2025, 1, 31);
+    var dp = try DatePicker.init(2025, 1, 31);
     dp.advanceMonth(1); // January (31) → February (28 in 2025)
     try testing.expectEqual(@as(u8, 2), dp.getMonth());
     try testing.expectEqual(@as(u8, 28), dp.getDay()); // clamped
 }
 
 test "DatePicker: bracket keys navigate months; arrow keys delegate to calendar" {
-    var dp = DatePicker.init(2025, 6, 10);
+    var dp = try DatePicker.init(2025, 6, 10);
     try testing.expect(dp.control.keystroke(Keystroke.char(']'))); // next month
     try testing.expectEqual(@as(u8, 7), dp.getMonth());
     try testing.expect(dp.control.keystroke(Keystroke.char('['))); // prev month
@@ -320,7 +322,7 @@ test "DatePicker: bracket keys navigate months; arrow keys delegate to calendar"
 }
 
 test "DatePicker: header row renders YYYY-MM-DD" {
-    var dp = DatePicker.init(2025, 6, 15);
+    var dp = try DatePicker.init(2025, 6, 15);
     _ = dp.control.measure(.{ .w = 24, .h = DATE_PICKER_H }, core.layout.cell);
     dp.control.arrange(.{ .x = 0, .y = 0, .w = 24, .h = DATE_PICKER_H });
     var s = try Surface.init(testing.allocator, 24, DATE_PICKER_H);
@@ -340,7 +342,7 @@ test "DatePicker: header row renders YYYY-MM-DD" {
 }
 
 test "DatePicker: calendar header 'Su' renders at row 1" {
-    var dp = DatePicker.init(2025, 6, 1);
+    var dp = try DatePicker.init(2025, 6, 1);
     _ = dp.control.measure(.{ .w = 24, .h = DATE_PICKER_H }, core.layout.cell);
     dp.control.arrange(.{ .x = 0, .y = 0, .w = 24, .h = DATE_PICKER_H });
     var s = try Surface.init(testing.allocator, 24, DATE_PICKER_H);
@@ -352,7 +354,7 @@ test "DatePicker: calendar header 'Su' renders at row 1" {
 }
 
 test "DatePicker: children() returns the embedded calendar control" {
-    var dp = DatePicker.init(2025, 6, 1);
+    var dp = try DatePicker.init(2025, 6, 1);
     const ch = dp.control.vtable.children(&dp.control);
     try testing.expectEqual(@as(usize, 1), ch.len);
     try testing.expectEqual(&dp.calendar.control, ch[0]);
@@ -360,7 +362,7 @@ test "DatePicker: children() returns the embedded calendar control" {
 
 test "DatePicker: its OWN node carries the typed date, live, over the wire" {
     const semantic = @import("../semantic/semantic.zig");
-    var dp = DatePicker.init(2026, 9, 11);
+    var dp = try DatePicker.init(2026, 9, 11);
     var wire = semantic.SemanticWire{};
     semantic.semanticView(&dp.control, .{ .host_focused = true, .overlay = null }, &wire);
     var buf: [256]u8 = undefined;
@@ -398,7 +400,7 @@ fn rgbaOf(col: Color, is_bg: bool) Rgba {
 }
 
 test "DatePicker native paint: a sunken field + the formatted date inked (the defining feature)" {
-    var dp = DatePicker.init(2025, 6, 15);
+    var dp = try DatePicker.init(2025, 6, 15);
     dp.control.native_paint = true;
     dp.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 24 };
     var ps = try PixelSurface.init(testing.allocator, 160, 24);
@@ -426,7 +428,7 @@ test "DatePicker native paint: a sunken field + the formatted date inked (the de
 }
 
 test "DatePicker native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
-    var dp = DatePicker.init(2025, 6, 15);
+    var dp = try DatePicker.init(2025, 6, 15);
     dp.control.native_paint = true;
     dp.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 24 };
     const cell_only = core.Theme{
@@ -448,7 +450,7 @@ test "DatePicker native paint: a cell-only theme does NOT engage (no crash; surf
 }
 
 test "DatePicker native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
-    var dp = DatePicker.init(2025, 6, 15); // native_paint = false (default)
+    var dp = try DatePicker.init(2025, 6, 15); // native_paint = false (default)
     _ = dp.control.measure(.{ .w = 24, .h = DATE_PICKER_H }, core.layout.cell);
     dp.control.arrange(.{ .x = 0, .y = 0, .w = 24, .h = DATE_PICKER_H });
     var s = try Surface.init(testing.allocator, 24, DATE_PICKER_H);
@@ -456,4 +458,30 @@ test "DatePicker native paint: the CELL render is UNCHANGED by the paint slot (d
     dp.control.render(&s);
     try testing.expectEqualStrings("2", s.at(0, 0).glyph()); // "2025-..." header unchanged
     try testing.expectEqualStrings("-", s.at(4, 0).glyph());
+}
+
+test "DatePicker: init refuses an impossible date" {
+    try testing.expectError(error.InvalidDate, DatePicker.init(2026, 0, 1));
+    try testing.expectError(error.InvalidDate, DatePicker.init(2026, 13, 1));
+    try testing.expectError(error.InvalidDate, DatePicker.init(0, 1, 1));
+    try testing.expectError(error.InvalidDate, DatePicker.init(40000, 1, 1));
+    try testing.expectError(error.InvalidDate, DatePicker.init(2026, 2, 29)); // not a leap year
+    try testing.expectError(error.InvalidDate, DatePicker.init(2026, 4, 31));
+    try testing.expectError(error.InvalidDate, DatePicker.init(2026, 6, 0));
+    _ = try DatePicker.init(2024, 2, 29);
+}
+
+test "DatePicker: advanceMonth across both year limits holds still, and a large step does not overflow" {
+    var lo = try DatePicker.init(1, 1, 1);
+    lo.advanceMonth(-1);
+    try testing.expectEqual(@as(u16, 1), lo.getYear());
+    try testing.expectEqual(@as(u8, 1), lo.getMonth());
+    var hi = try DatePicker.init(9999, 12, 31);
+    hi.advanceMonth(1);
+    try testing.expectEqual(@as(u16, 9999), hi.getYear());
+    try testing.expectEqual(@as(u8, 12), hi.getMonth());
+    var dp = try DatePicker.init(2026, 1, 31);
+    dp.advanceMonth(127); // 127 months on: 2036-08
+    try testing.expectEqual(@as(u16, 2036), dp.getYear());
+    try testing.expectEqual(@as(u8, 8), dp.getMonth());
 }

@@ -577,9 +577,9 @@ test "mirror: a scroll bar carries its axis, so a page can send the arrow that m
 }
 
 test "mirror: a ranged node carries its units, a fraction its normalized value, and the header says 3" {
-    var sl = controls.Slider.init(0, 10, 1, 5);
+    var sl = try controls.Slider.init(.{ .min = 0, .max = 10, .step = 1, .value = 5 });
     var sb = controls.ScrollBar.initNamed("v", .vertical);
-    var nud = controls.NumericUpDown.init(-4, 20, 2, 6);
+    var nud = try controls.NumericUpDown.init(.{ .min = -4, .max = 20, .step = 2, .value = 6 });
     var kids = [_]*Control{ &sl.control, &sb.control, &nud.control };
     var root = controls.StackPanel.init(&kids);
     var m = SemanticMirror.init(testing.allocator);

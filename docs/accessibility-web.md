@@ -235,7 +235,7 @@ version 2 reads nothing from a version 3 stream, and the reverse. The module ABI
   with `aria-valuetext="low"`, one without the attribute, a `div role=slider` with it): UIA `Value` reads "low",
   "3" and "low", `RangeValue` 3 each. Sabotage: drop the attribute from the fixture. Run against Firefox too when it
   is installed, reported and not required (not installed on the Windows side; not run). Built: 9 ok, 0 failed.
-- Host: a `Slider.init(0, 10, 1, 5)` opens with `num_kind` 2, `num` 5, 0, 10, 1; a scroll bar with `num_kind` 1
+- Host: a `Slider.init(.{ .min = 0, .max = 10, .step = 1, .value = 5 })` opens with `num_kind` 2, `num` 5, 0, 10, 1; a scroll bar with `num_kind` 1
   and zeros; the header says 3. Built. Sabotage: emit the normalized value.
 - Harness, the mapping as a pure function: 0..100 step 5 at 64.93506 gives value and text "64.95" on step "0.05";
   at 99.99 gives "99.95"; a step of 0 gives a thousandth of the range; 0..1 step 0.05 at 0.4 gives "0.4".

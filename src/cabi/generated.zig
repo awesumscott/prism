@@ -636,7 +636,7 @@ pub export fn prism_progressbar_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len:
 pub export fn prism_progressbar_set_value(c: ?*cabi.PrismControl, v: f32) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.progressbar) orelse return cabi.PRISM_ERR_KIND;
-    if (b.value_sig != null) return cabi.PRISM_ERR_STATE;
+    if (b.range.b.sig != null) return cabi.PRISM_ERR_STATE;
     b.setValue(v);
     return cabi.PRISM_OK;
 }
@@ -656,10 +656,10 @@ pub export fn prism_progressbar_bind_value(c: ?*cabi.PrismControl, sig_h: ?*cabi
     // BUG-C (01M1T2JKAH): trySubscribe is IDEMPOTENT (true, no new entry, when already
     // subscribed) -- re-binding the SAME signal must not unsubscribe it (old == new here), or
     // the control ends up PRISM_OK with a dead binding (subscribed to nothing).
-    if (ctrl_holder.value_sig) |old| {
+    if (ctrl_holder.range.b.sig) |old| {
         if (old != &sn.body.f32) old.unsubscribe(ctrl);
     }
-    ctrl_holder.value_sig = &sn.body.f32;
+    ctrl_holder.range.b.sig = &sn.body.f32;
     ctrl.invalidate(.visual);
     return cabi.PRISM_OK;
 }
@@ -682,13 +682,17 @@ pub export fn prism_slider_new(t: ?*cabi.PrismTree, min: f32, max: f32, step: f3
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     };
-    node.* = .{ .kind = .slider, .tree = tree, .body = .{ .slider = prism.Slider.init(min, max, step, value) } };
+    const _body = prism.Slider.initRange(min, max, step, value) catch |e| {
+        tree.last_error = cabi.statusOf(e);
+        return null;
+    };
+    node.* = .{ .kind = .slider, .tree = tree, .body = .{ .slider = _body } };
     return cabi.commitNode(tree, node);
 }
 pub export fn prism_slider_set_value(c: ?*cabi.PrismControl, v: f32) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.slider) orelse return cabi.PRISM_ERR_KIND;
-    if (b.value_sig != null) return cabi.PRISM_ERR_STATE;
+    if (b.range.b.sig != null) return cabi.PRISM_ERR_STATE;
     b.setValue(v);
     return cabi.PRISM_OK;
 }
@@ -708,10 +712,10 @@ pub export fn prism_slider_bind_value(c: ?*cabi.PrismControl, sig_h: ?*cabi.Pris
     // BUG-C (01M1T2JKAH): trySubscribe is IDEMPOTENT (true, no new entry, when already
     // subscribed) -- re-binding the SAME signal must not unsubscribe it (old == new here), or
     // the control ends up PRISM_OK with a dead binding (subscribed to nothing).
-    if (ctrl_holder.value_sig) |old| {
+    if (ctrl_holder.range.b.sig) |old| {
         if (old != &sn.body.f32) old.unsubscribe(ctrl);
     }
-    ctrl_holder.value_sig = &sn.body.f32;
+    ctrl_holder.range.b.sig = &sn.body.f32;
     ctrl.invalidate(.visual);
     return cabi.PRISM_OK;
 }
@@ -868,7 +872,11 @@ pub export fn prism_calendar_new(t: ?*cabi.PrismTree, year: u16, month: u8) call
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     };
-    node.* = .{ .kind = .calendar, .tree = tree, .body = .{ .calendar = prism.Calendar.init(year, month) } };
+    const _body = prism.Calendar.init(year, month) catch |e| {
+        tree.last_error = cabi.statusOf(e);
+        return null;
+    };
+    node.* = .{ .kind = .calendar, .tree = tree, .body = .{ .calendar = _body } };
     return cabi.commitNode(tree, node);
 }
 pub export fn prism_calendar_bind_day(c: ?*cabi.PrismControl, sig_h: ?*cabi.PrismSignal) callconv(.c) i32 {
@@ -1154,13 +1162,17 @@ pub export fn prism_numericupdown_new(t: ?*cabi.PrismTree, min: f32, max: f32, s
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     };
-    node.* = .{ .kind = .numericupdown, .tree = tree, .body = .{ .numericupdown = prism.NumericUpDown.init(min, max, step, value) } };
+    const _body = prism.NumericUpDown.initRange(min, max, step, value) catch |e| {
+        tree.last_error = cabi.statusOf(e);
+        return null;
+    };
+    node.* = .{ .kind = .numericupdown, .tree = tree, .body = .{ .numericupdown = _body } };
     return cabi.commitNode(tree, node);
 }
 pub export fn prism_numericupdown_set_value(c: ?*cabi.PrismControl, v: f32) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.numericupdown) orelse return cabi.PRISM_ERR_KIND;
-    if (b.value_sig != null) return cabi.PRISM_ERR_STATE;
+    if (b.range.b.sig != null) return cabi.PRISM_ERR_STATE;
     b.setValue(v);
     return cabi.PRISM_OK;
 }
@@ -1180,10 +1192,10 @@ pub export fn prism_numericupdown_bind_value(c: ?*cabi.PrismControl, sig_h: ?*ca
     // BUG-C (01M1T2JKAH): trySubscribe is IDEMPOTENT (true, no new entry, when already
     // subscribed) -- re-binding the SAME signal must not unsubscribe it (old == new here), or
     // the control ends up PRISM_OK with a dead binding (subscribed to nothing).
-    if (ctrl_holder.value_sig) |old| {
+    if (ctrl_holder.range.b.sig) |old| {
         if (old != &sn.body.f32) old.unsubscribe(ctrl);
     }
-    ctrl_holder.value_sig = &sn.body.f32;
+    ctrl_holder.range.b.sig = &sn.body.f32;
     ctrl.invalidate(.visual);
     return cabi.PRISM_OK;
 }
@@ -1277,7 +1289,11 @@ pub export fn prism_datepicker_new(t: ?*cabi.PrismTree, year: u16, month: u8, da
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     };
-    node.* = .{ .kind = .datepicker, .tree = tree, .body = .{ .datepicker = prism.DatePicker.init(year, month, day) } };
+    const _body = prism.DatePicker.init(year, month, day) catch |e| {
+        tree.last_error = cabi.statusOf(e);
+        return null;
+    };
+    node.* = .{ .kind = .datepicker, .tree = tree, .body = .{ .datepicker = _body } };
     return cabi.commitNode(tree, node);
 }
 

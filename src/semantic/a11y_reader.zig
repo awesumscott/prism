@@ -483,7 +483,7 @@ const Stepper = controls.Stepper;
 const SemanticText = @import("text_sink.zig").SemanticText;
 
 test "typed narration: a Calendar's date and a Stepper's step reach BOTH sinks in full" {
-    var cal = Calendar.init(2026, 9);
+    var cal = try Calendar.init(2026, 9);
     cal.setDay(11);
     var step = Stepper.init(5, 3);
     var panel = StackPanel.init(&.{ &cal.control, &step.control });

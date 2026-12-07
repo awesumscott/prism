@@ -8,8 +8,10 @@
 //! `thumb_ratio = viewport_size / content_size`.
 //!
 //! **Reactivity**: bind a `Signal(f32)` via `bindValue`; the signal drives the thumb position and
-//! a signal `set` invalidates the control visually. `setValue` is the direct-write path; both clamp
-//! to [0, 1] and fire `on_change`.
+//! a signal `set` invalidates the control visually. `setValue` is the direct-write path and fires
+//! `on_change`; an external `sig.set` does NOT fire it. Everything reads the position through
+//! `clampedValue()` ([0, 1], NaN reads as 0 — the `0/0` of a `offset / max_offset` wiring with nothing
+//! to scroll), and renders, paints and hit-tests through `trackGeomFor`/`thumbStart` alone.
 //!
 //! **Keys** (vertical): Up / PageUp → toward 0; Down / PageDown
 //! → toward 1. PageUp/PageDown step by `thumb_ratio` (one viewport). Home → 0;
@@ -51,7 +53,7 @@ pub const ScrollBar = struct {
     orientation: Orientation = .vertical,
     /// Scroll position in [0, 1]. 0 = top/left of content, 1 = bottom/right.
     value: f32 = 0.0,
-    /// Optional bound signal. When set, `currentValue()` reads through it.
+    /// Optional bound signal. When set, `clampedValue()` reads through it.
     value_sig: ?*Signal(f32) = null,
     /// Viewport/content ratio in [0, 1]. Controls thumb length. 1.0 = thumb fills the whole track.
     thumb_ratio: f32 = 0.25,
@@ -76,7 +78,7 @@ pub const ScrollBar = struct {
         const self: *const ScrollBar = @fieldParentPtr("control", c);
         return .{
             .kind = .scrollbar,
-            .value = self.currentValue(),
+            .value = self.clampedValue(),
             .thumb_ratio = self.thumb_ratio,
             .horizontal = (self.orientation == .horizontal),
         };
@@ -98,9 +100,12 @@ pub const ScrollBar = struct {
         };
     }
 
-    /// Current effective value — reads through the bound signal when one is set.
-    pub fn currentValue(self: *const ScrollBar) f32 {
-        return if (self.value_sig) |s| s.get() else self.value;
+    /// The scroll position, the one way anything reads it: through the bound signal when one is set,
+    /// clamped to [0, 1] (NaN reads as 0 — the 0/0 of a `value = offset / max_offset` wiring when there
+    /// is nothing to scroll). Painting, hit-testing, keys and the semantic face all use this.
+    pub fn clampedValue(self: *const ScrollBar) f32 {
+        const raw = if (self.value_sig) |s| s.get() else self.value;
+        return if (std.math.isNan(raw)) 0 else std.math.clamp(raw, 0.0, 1.0);
     }
 
     /// Clamped thumb ratio in [0, 1].
@@ -111,7 +116,7 @@ pub const ScrollBar = struct {
     /// Set the scroll position directly (no signal). Clamps to [0, 1]. Fires `on_change` on change.
     pub fn setValue(self: *ScrollBar, v: f32) void {
         const clamped = std.math.clamp(v, 0.0, 1.0);
-        const old = self.currentValue();
+        const old = self.clampedValue();
         self.value = clamped;
         if (self.value_sig) |s| s.set(clamped);
         if (clamped != old) {
@@ -122,7 +127,7 @@ pub const ScrollBar = struct {
 
     /// Adjust by a fraction of the [0,1] range (clamped at bounds).
     pub fn adjust(self: *ScrollBar, fraction: f32) void {
-        self.setValue(self.currentValue() + fraction);
+        self.setValue(self.clampedValue() + fraction);
     }
 
     /// Bind a `Signal(f32)`. Reads through the signal; external `sig.set(v)` drives the bar.
@@ -193,27 +198,34 @@ pub const ScrollBar = struct {
 
     /// The bar's proportions along its axis, in the unit it was arranged in: an arrow zone `arrow` long at
     /// each end (one cell, or the pixel look's `scrollbar_thick`, halved on a short bar), the track
-    /// between them, the thumb on it and the room it travels. The same split `renderFn` and `paintFn` draw.
+    /// between them, the thumb on it and the room it travels. The one split `renderFn`, `paintFn` and
+    /// the pointer handler all use.
     const Track = struct { along: u32, arrow: u32, track: u32, thumb: u32, travel: u32 };
 
-    fn trackGeom(self: *const ScrollBar) Track {
+    /// The geometry for a bar whose arrow zones are `arrow` long: every length is clamped to the bar,
+    /// so the thumb never leaves the track whatever the ratio.
+    fn trackGeomFor(self: *const ScrollBar, arrow: u32) Track {
         const r = self.control.rect;
         const along: u32 = if (self.orientation == .vertical) r.h else r.w;
-        var arrow: u32 = 1;
-        if (self.control.last_ctx) |lc| if (lc.pixel) |m| {
-            arrow = @min(@as(u32, m.scrollbar_thick), along / 2);
-        };
-        const track: u32 = along -| 2 *| arrow;
+        const a = @min(arrow, along / 2);
+        const track: u32 = along -| 2 *| a;
         var thumb: u32 = 0;
         if (track > 0) {
             thumb = @intFromFloat(@max(1.0, @round(self.thumbRatio() * @as(f32, @floatFromInt(track)))));
             thumb = @min(thumb, track);
         }
-        return .{ .along = along, .arrow = arrow, .track = track, .thumb = thumb, .travel = track - thumb };
+        return .{ .along = along, .arrow = a, .track = track, .thumb = thumb, .travel = track - thumb };
     }
 
+    /// The geometry in the look the bar was last laid out in (cell: one-cell arrows; pixel: `scrollbar_thick`).
+    fn trackGeom(self: *const ScrollBar) Track {
+        if (self.control.last_ctx) |lc| if (lc.pixel) |m| return self.trackGeomFor(m.scrollbar_thick);
+        return self.trackGeomFor(1);
+    }
+
+    /// Where the thumb starts within the track, for the clamped value.
     fn thumbStart(self: *const ScrollBar, g: Track) u32 {
-        return @intFromFloat(@round(std.math.clamp(self.currentValue(), 0.0, 1.0) * @as(f32, @floatFromInt(g.travel))));
+        return @intFromFloat(@round(self.clampedValue() * @as(f32, @floatFromInt(g.travel))));
     }
 
     /// Put the thumb's start at `start` within the track (clamped to its travel).
@@ -308,17 +320,13 @@ pub const ScrollBar = struct {
         if (r.h >= 2)
             _ = render.drawText(s, r.x, r.y + r.h - 1, r.x + 1, dn_g, fg_col);
 
-        if (r.h >= 3) {
-            const track_h: u16 = r.h - 2;
-            const thumb_h = thumbLen(self.thumbRatio(), track_h);
-            const travel = track_h - thumb_h;
-            const start: u16 = @intFromFloat(@round(self.currentValue() * @as(f32, @floatFromInt(travel))));
-            var row: u16 = 0;
-            while (row < track_h) : (row += 1) {
-                const y = r.y + 1 + row;
-                const is_t = row >= start and row < start + thumb_h;
-                _ = render.drawText(s, r.x, y, r.x + 1, if (is_t) thumb_g else " ", if (is_t) accent else track_col);
-            }
+        const g = self.trackGeomFor(1); // cell look: one-cell arrows
+        const start = self.thumbStart(g);
+        var row: u32 = 0;
+        while (row < g.track) : (row += 1) {
+            const y: u16 = r.y + 1 + @as(u16, @intCast(row));
+            const is_t = row >= start and row < start + g.thumb;
+            _ = render.drawText(s, r.x, y, r.x + 1, if (is_t) thumb_g else " ", if (is_t) accent else track_col);
         }
     }
 
@@ -333,25 +341,14 @@ pub const ScrollBar = struct {
         if (r.w >= 2)
             _ = render.drawText(s, r.x + r.w - 1, r.y, r.x + r.w, rt_g, fg_col);
 
-        if (r.w >= 3) {
-            const track_w: u16 = r.w - 2;
-            const thumb_w = thumbLen(self.thumbRatio(), track_w);
-            const travel = track_w - thumb_w;
-            const start: u16 = @intFromFloat(@round(self.currentValue() * @as(f32, @floatFromInt(travel))));
-            var col: u16 = 0;
-            while (col < track_w) : (col += 1) {
-                const x = r.x + 1 + col;
-                const is_t = col >= start and col < start + thumb_w;
-                _ = render.drawText(s, x, r.y, x + 1, if (is_t) thumb_g else track_g, if (is_t) accent else track_col);
-            }
+        const g = self.trackGeomFor(1);
+        const start = self.thumbStart(g);
+        var col: u32 = 0;
+        while (col < g.track) : (col += 1) {
+            const x: u16 = r.x + 1 + @as(u16, @intCast(col));
+            const is_t = col >= start and col < start + g.thumb;
+            _ = render.drawText(s, x, r.y, x + 1, if (is_t) thumb_g else track_g, if (is_t) accent else track_col);
         }
-    }
-
-    /// Thumb length in track cells: round(ratio * track_len), minimum 1, at most track_len.
-    fn thumbLen(ratio: f32, track_len: u16) u16 {
-        if (track_len == 0) return 0;
-        const raw: u16 = @intFromFloat(@max(1.0, @round(ratio * @as(f32, @floatFromInt(track_len)))));
-        return @min(raw, track_len);
     }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native USER32 SCROLLBAR). DEFINING feature: a
@@ -394,24 +391,19 @@ pub const ScrollBar = struct {
         }
 
         // 3) The RAISED proportional thumb in the track between the arrow buttons.
-        const track_len: u32 = along -| (2 *| btn);
-        if (track_len > 0) {
-            const ratio = std.math.clamp(self.thumbRatio(), 0.0, 1.0);
-            var thumb_len: u32 = @intFromFloat(@round(ratio * @as(f32, @floatFromInt(track_len))));
-            if (thumb_len < 1) thumb_len = 1;
-            if (thumb_len > track_len) thumb_len = track_len;
-            const travel: u32 = track_len - thumb_len;
-            const off: u32 = @intFromFloat(@round(std.math.clamp(self.currentValue(), 0.0, 1.0) * @as(f32, @floatFromInt(travel))));
+        const g = self.trackGeomFor(btn);
+        if (g.track > 0) {
+            const off = self.thumbStart(g);
             const face = painter.resolveColor(theme.color(.bg), true);
             const thumb_rect = if (is_vert) PixelRect{
                 .x = r.x,
                 .y = r.y +| btn +| off,
                 .w = r.w,
-                .h = thumb_len,
+                .h = g.thumb,
             } else PixelRect{
                 .x = r.x +| btn +| off,
                 .y = r.y,
-                .w = thumb_len,
+                .w = g.thumb,
                 .h = r.h,
             };
             painter.fillRect(thumb_rect, face);
@@ -447,40 +439,104 @@ test "ScrollBar: maps to WidgetKind.scrollbar; NativeWidget carries value, thumb
 test "ScrollBar: setValue clamps to [0, 1]" {
     var sb = ScrollBar.init(.vertical);
     sb.setValue(2.0);
-    try testing.expectApproxEqAbs(@as(f32, 1.0), sb.currentValue(), 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 1.0), sb.clampedValue(), 1e-5);
     sb.setValue(-0.5);
-    try testing.expectApproxEqAbs(@as(f32, 0.0), sb.currentValue(), 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 0.0), sb.clampedValue(), 1e-5);
 }
 
 test "ScrollBar: adjust moves value and clamps at bounds" {
     var sb = ScrollBar.init(.vertical);
     sb.adjust(0.3);
-    try testing.expectApproxEqAbs(@as(f32, 0.3), sb.currentValue(), 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 0.3), sb.clampedValue(), 1e-5);
     sb.adjust(-1.0);
-    try testing.expectApproxEqAbs(@as(f32, 0.0), sb.currentValue(), 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 0.0), sb.clampedValue(), 1e-5);
     sb.adjust(5.0);
-    try testing.expectApproxEqAbs(@as(f32, 1.0), sb.currentValue(), 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 1.0), sb.clampedValue(), 1e-5);
 }
 
 test "ScrollBar: thumb size proportional to thumb_ratio (vertical)" {
-    // track_h=8 (10-cell bar: arrow + 8 track cells + arrow), ratio=0.25 → thumb_h=2
-    const track_h: u16 = 8;
-    const thumb_h = ScrollBar.thumbLen(0.25, track_h);
-    try testing.expectEqual(@as(u16, 2), thumb_h);
+    // 10 rows: arrow + 8 track cells + arrow, ratio=0.25 → thumb 2
+    var sb = ScrollBar.init(.vertical);
+    sb.thumb_ratio = 0.25;
+    sb.control.rect = .{ .x = 0, .y = 0, .w = 1, .h = 10 };
+    const g = sb.trackGeom();
+    try testing.expectEqual(@as(u32, 8), g.track);
+    try testing.expectEqual(@as(u32, 2), g.thumb);
 }
 
 test "ScrollBar: thumb position at value=0 is start; value=1 is end (vertical)" {
-    // track=8, ratio=0.5 → thumb_h=4, travel=4
-    const track_h: u16 = 8;
-    const thumb_h = ScrollBar.thumbLen(0.5, track_h);
-    const travel: u16 = track_h - thumb_h;
-    const start0: u16 = @intFromFloat(@round(0.0 * @as(f32, @floatFromInt(travel))));
-    const start1: u16 = @intFromFloat(@round(1.0 * @as(f32, @floatFromInt(travel))));
-    try testing.expectEqual(@as(u16, 0), start0);
-    try testing.expectEqual(travel, start1);
+    // track=8, ratio=0.5 → thumb 4, travel 4
+    var sb = ScrollBar.init(.vertical);
+    sb.thumb_ratio = 0.5;
+    sb.control.rect = .{ .x = 0, .y = 0, .w = 1, .h = 10 };
+    const g = sb.trackGeom();
+    try testing.expectEqual(@as(u32, 4), g.travel);
+    sb.value = 0;
+    try testing.expectEqual(@as(u32, 0), sb.thumbStart(g));
+    sb.value = 1;
+    try testing.expectEqual(g.travel, sb.thumbStart(g));
     // thumb cannot extend past end of track
-    try testing.expect(start1 + thumb_h <= track_h);
+    try testing.expect(sb.thumbStart(g) + g.thumb <= g.track);
 }
+
+test "ScrollBar: a bound signal at NaN, -0.2 or 1e20 reads clamped and every look draws the thumb at the clamped end" {
+    const inf = std.math.inf(f32);
+    const cases = [_]struct { v: f32, want: f32 }{
+        .{ .v = std.math.nan(f32), .want = 0 },
+        .{ .v = -0.2, .want = 0 },
+        .{ .v = 1e20, .want = 1 },
+        .{ .v = inf, .want = 1 },
+        .{ .v = -inf, .want = 0 },
+    };
+    for ([_]Orientation{ .vertical, .horizontal }) |o| {
+        for (cases) |cs| {
+            var sig = Signal(f32).init(cs.v);
+            var sb = ScrollBar.init(o);
+            sb.thumb_ratio = 0.25;
+            try sb.bindValue(&sig);
+            try testing.expectEqual(cs.want, sb.clampedValue());
+            const dims: Rect = if (o == .vertical) .{ .x = 0, .y = 0, .w = 1, .h = 10 } else .{ .x = 0, .y = 0, .w = 10, .h = 1 };
+            sb.control.rect = dims;
+            var surf = try Surface.init(testing.allocator, 10, 10);
+            defer surf.deinit(testing.allocator);
+            sb.control.render(&surf); // no panic
+            const g = sb.trackGeom();
+            try testing.expectEqual(if (cs.want == 0) @as(u32, 0) else g.travel, sb.thumbStart(g));
+            // the pixel paint reads the same geometry
+            var ps = try pixel_surface.PixelSurface.init(testing.allocator, 40, 40);
+            defer ps.deinit(testing.allocator);
+            var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 40, .h = 40 });
+            sb.control.native_paint = true;
+            sb.control.rect = .{ .x = 0, .y = 0, .w = if (o == .vertical) 16 else 40, .h = if (o == .vertical) 40 else 16 };
+            sb.control.paint(&painter, sb.control.rect, &pixel_test_theme);
+        }
+    }
+}
+
+test "ScrollBar: a track too short for arrows, or a degenerate rect, never panics" {
+    var sb = ScrollBar.init(.vertical);
+    sb.value = std.math.nan(f32);
+    for ([_]u16{ 0, 1, 2, 3 }) |h| {
+        sb.control.rect = .{ .x = 0, .y = 0, .w = 1, .h = h };
+        var surf = try Surface.init(testing.allocator, 1, 4);
+        defer surf.deinit(testing.allocator);
+        sb.control.render(&surf);
+        const g = sb.trackGeom();
+        try testing.expect(g.arrow * 2 + g.track <= g.along);
+    }
+}
+
+const pixel_test_theme = core.Theme{
+    .bg = .black,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .blue,
+    .bevel_light = .cyan,
+    .bevel_dark = .red,
+    .pixel = .{},
+};
 
 test "ScrollBar: signal binding drives value and invalidates" {
     var sig = Signal(f32).init(0);
@@ -489,7 +545,7 @@ test "ScrollBar: signal binding drives value and invalidates" {
     sb.control.needs_render = false;
     sig.set(0.7);
     try testing.expect(sb.control.needs_render);
-    try testing.expectApproxEqAbs(@as(f32, 0.7), sb.currentValue(), 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 0.7), sb.clampedValue(), 1e-5);
 }
 
 test "ScrollBar: unbind stops signal invalidation" {
@@ -528,27 +584,27 @@ test "ScrollBar: horizontal — Right/Left keys adjust" {
     var sb = ScrollBar.init(.horizontal);
     sb.step = 0.1;
     _ = sb.control.keystroke(Keystroke.key(.arrow_right)); // Right → forward
-    try testing.expectApproxEqAbs(@as(f32, 0.1), sb.currentValue(), 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 0.1), sb.clampedValue(), 1e-5);
     _ = sb.control.keystroke(Keystroke.key(.arrow_left)); // Left → backward
-    try testing.expectApproxEqAbs(@as(f32, 0.0), sb.currentValue(), 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 0.0), sb.clampedValue(), 1e-5);
 }
 
 test "ScrollBar: vertical — Down/Up keys adjust" {
     var sb = ScrollBar.init(.vertical);
     sb.step = 0.1;
     try testing.expect(sb.control.keystroke(Keystroke.key(.arrow_down)));
-    try testing.expectApproxEqAbs(@as(f32, 0.1), sb.currentValue(), 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 0.1), sb.clampedValue(), 1e-5);
     try testing.expect(sb.control.keystroke(Keystroke.key(.arrow_up)));
-    try testing.expectApproxEqAbs(@as(f32, 0.0), sb.currentValue(), 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 0.0), sb.clampedValue(), 1e-5);
 }
 
 test "ScrollBar: Home/End jump to 0/1" {
     var sb = ScrollBar.init(.vertical);
     sb.setValue(0.5);
     _ = sb.control.keystroke(Keystroke.key(.home)); // Home
-    try testing.expectApproxEqAbs(@as(f32, 0.0), sb.currentValue(), 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 0.0), sb.clampedValue(), 1e-5);
     _ = sb.control.keystroke(Keystroke.key(.end)); // End
-    try testing.expectApproxEqAbs(@as(f32, 1.0), sb.currentValue(), 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 1.0), sb.clampedValue(), 1e-5);
 }
 
 test "ScrollBar: PageUp/PageDown adjust by thumb_ratio" {
@@ -556,13 +612,13 @@ test "ScrollBar: PageUp/PageDown adjust by thumb_ratio" {
     sb.thumb_ratio = 0.25;
     sb.setValue(0.5);
     try testing.expect(sb.control.keystroke(Keystroke.key(.page_down)));
-    try testing.expectApproxEqAbs(@as(f32, 0.75), sb.currentValue(), 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 0.75), sb.clampedValue(), 1e-5);
     try testing.expect(sb.control.keystroke(Keystroke.key(.page_up)));
-    try testing.expectApproxEqAbs(@as(f32, 0.5), sb.currentValue(), 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), sb.clampedValue(), 1e-5);
     // The old codes were '!' and '"': printable keys must not move the bar.
     try testing.expect(!sb.control.keystroke(Keystroke.char('"')));
     try testing.expect(!sb.control.keystroke(Keystroke.char('!')));
-    try testing.expectApproxEqAbs(@as(f32, 0.5), sb.currentValue(), 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), sb.clampedValue(), 1e-5);
 }
 
 test "ScrollBar: Tab and Escape not consumed" {
@@ -616,12 +672,15 @@ test "ScrollBar: horizontal measureFn height == nativeControlH (native ctx adds 
 }
 
 test "ScrollBar: thumb never exceeds track bounds (value=1, large ratio)" {
-    // thumb_ratio=0.9, track_h=10 → thumb_h=9, travel=1; at value=1 start=1, end=10 ≤ track_h
-    const track_h: u16 = 10;
-    const thumb_h = ScrollBar.thumbLen(0.9, track_h);
-    const travel: u16 = track_h - thumb_h;
-    const start: u16 = @intFromFloat(@round(1.0 * @as(f32, @floatFromInt(travel))));
-    try testing.expect(start + thumb_h <= track_h);
+    // thumb_ratio=0.9, track 10 → thumb 9, travel 1; at value=1 start=1, end=10 ≤ track
+    var sb = ScrollBar.init(.vertical);
+    sb.thumb_ratio = 0.9;
+    sb.value = 1;
+    sb.control.rect = .{ .x = 0, .y = 0, .w = 1, .h = 12 };
+    const g = sb.trackGeom();
+    try testing.expectEqual(@as(u32, 10), g.track);
+    try testing.expectEqual(@as(u32, 9), g.thumb);
+    try testing.expect(sb.thumbStart(g) + g.thumb <= g.track);
 }
 
 // ── S5: native pixel paint — ScrollBar (USER32 SCROLLBAR: arrows + track + raised thumb) ────────────
@@ -721,25 +780,25 @@ test "ScrollBar pointer: the arrows step, a press on the track takes the thumb b
     _ = sb.control.measure(.{ .w = 1, .h = 12 }, core.layout.cell);
     sb.control.arrange(.{ .x = 0, .y = 0, .w = 1, .h = 12 }); // arrows at 0 and 11, track 10, thumb 3, travel 7
     try testing.expect(sbPtr(&sb, .down, 0, 11, .{}));
-    try testing.expectApproxEqAbs(@as(f32, 0.05), sb.currentValue(), 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 0.05), sb.clampedValue(), 1e-5);
     _ = sbPtr(&sb, .up, 0, 11, .{});
     try testing.expect(sbPtr(&sb, .down, 0, 0, .{}));
-    try testing.expectEqual(@as(f32, 0), sb.currentValue());
+    try testing.expectEqual(@as(f32, 0), sb.clampedValue());
     _ = sbPtr(&sb, .up, 0, 0, .{});
     // Press the track below the thumb (y = 9): grab its middle, start = 9 - 1 - 1 = 7 of travel 7.
     try testing.expect(sbPtr(&sb, .down, 0, 9, .{}));
-    try testing.expectEqual(@as(f32, 1), sb.currentValue());
+    try testing.expectEqual(@as(f32, 1), sb.clampedValue());
     try testing.expect(sbPtr(&sb, .move, 3, 4, .{})); // start = 4 - 1 - 1 = 2 of 7
-    try testing.expectApproxEqAbs(@as(f32, 2.0 / 7.0), sb.currentValue(), 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 2.0 / 7.0), sb.clampedValue(), 1e-5);
     try testing.expect(sbPtr(&sb, .move, 0, -30, .{}));
-    try testing.expectEqual(@as(f32, 0), sb.currentValue());
+    try testing.expectEqual(@as(f32, 0), sb.clampedValue());
     _ = sbPtr(&sb, .up, 0, -30, .{});
     try testing.expect(!sbPtr(&sb, .move, 0, 8, .{}));
     // A press on the thumb grabs it where it was pressed: thumb at the top (y 1..3), press y = 3 (offset 2).
     try testing.expect(sbPtr(&sb, .down, 0, 3, .{}));
-    try testing.expectEqual(@as(f32, 0), sb.currentValue());
+    try testing.expectEqual(@as(f32, 0), sb.clampedValue());
     _ = sbPtr(&sb, .move, 0, 6, .{}); // start = 6 - 1 - 2 = 3 of 7
-    try testing.expectApproxEqAbs(@as(f32, 3.0 / 7.0), sb.currentValue(), 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 3.0 / 7.0), sb.clampedValue(), 1e-5);
     _ = sbPtr(&sb, .up, 0, 6, .{});
 }
 
@@ -751,15 +810,15 @@ test "ScrollBar pointer: horizontal follows x; with its set_value cap unheld not
     _ = sb.control.measure(.{ .w = 12, .h = 1 }, core.layout.cell);
     sb.control.arrange(.{ .x = 0, .y = 0, .w = 12, .h = 1 }); // track 10, thumb 5, travel 5
     try testing.expect(!sbPtr(&sb, .down, 8, 0, .{}));
-    try testing.expectEqual(@as(f32, 0), sb.currentValue());
+    try testing.expectEqual(@as(f32, 0), sb.clampedValue());
     const held = [_]core.Cap{ADMIN};
     const caps = core.CapSet{ .held = &held };
     try testing.expect(sbPtr(&sb, .down, 8, 0, caps)); // middle of a 5-wide thumb: start = 8 - 1 - 2 = 5
-    try testing.expectEqual(@as(f32, 1), sb.currentValue());
+    try testing.expectEqual(@as(f32, 1), sb.clampedValue());
     _ = sbPtr(&sb, .move, 4, 0, caps); // start = 4 - 1 - 2 = 1 of 5
-    try testing.expectApproxEqAbs(@as(f32, 0.2), sb.currentValue(), 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 0.2), sb.clampedValue(), 1e-5);
     _ = sbPtr(&sb, .move, 9, 0, .{}); // the cap lost mid-drag: no change
-    try testing.expectApproxEqAbs(@as(f32, 0.2), sb.currentValue(), 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 0.2), sb.clampedValue(), 1e-5);
 }
 
 test "ScrollBar: takes Keystrokes; a text scalar in the old sentinel block moves nothing" {
@@ -767,5 +826,5 @@ test "ScrollBar: takes Keystrokes; a text scalar in the old sentinel block moves
     try testing.expect(sb.control.on_keystroke != null);
     try testing.expect(!sb.control.keystroke(Keystroke.char(0xF004)));
     try testing.expect(!sb.control.keystroke(Keystroke.char(0xF003)));
-    try testing.expectApproxEqAbs(@as(f32, 0.0), sb.currentValue(), 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 0.0), sb.clampedValue(), 1e-5);
 }

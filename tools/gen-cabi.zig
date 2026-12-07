@@ -29,6 +29,28 @@ const specs = spec.specs;
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════
 // ── comptime validation — a spec naming a field/fn the control lacks is a COMPILE ERROR here ─────────
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════
+/// Whether `path` (`"field"` or a dotted `"range.b.sig"`) names a field of `T`, walking nested struct
+/// fields: a control whose bind point lives inside an embedded model (`Slider.range.b.sig`) names it by
+/// path, and a typo in the path is a compile error here rather than in generated.zig.
+fn hasFieldPath(comptime T: type, comptime path: []const u8) bool {
+    comptime var cur = T;
+    comptime var it = std.mem.splitScalar(u8, path, '.');
+    inline while (comptime it.next()) |part| {
+        if (@typeInfo(cur) != .@"struct" or !@hasField(cur, part)) return false;
+        cur = @FieldType(cur, part);
+    }
+    return true;
+}
+
+/// Whether the ctor `s.ctor_fn` returns an error union (derived from the function's own type; no spec
+/// flag). Its error is mapped through `cabi.statusOf` and the ctor returns NULL (PRISM_ERR_ARG for a
+/// rejected argument), so an invalid range or date never constructs.
+fn ctorFallible(comptime s: spec.ControlSpec) bool {
+    if (!@hasDecl(s.Type, s.ctor_fn)) return false;
+    const rt = @typeInfo(@TypeOf(@field(s.Type, s.ctor_fn))).@"fn".return_type orelse return false;
+    return @typeInfo(rt) == .error_union;
+}
+
 comptime {
     for (specs) |s| {
         if (!@hasField(s.Type, "control")) @compileError(s.name ++ ": Type has no `control` field");
@@ -81,9 +103,12 @@ comptime {
         }
         for (s.setters) |st| {
             if (!@hasDecl(s.Type, st.method)) @compileError(s.name ++ ": Type has no `" ++ st.method ++ "` decl (setter)");
+            if (st.guard_bind_field) |f| {
+                if (!hasFieldPath(s.Type, f)) @compileError(s.name ++ ": Type has no `" ++ f ++ "` field (setter guard)");
+            }
         }
         for (s.binds) |b| {
-            if (!@hasField(s.Type, b.field)) @compileError(s.name ++ ": Type has no `" ++ b.field ++ "` field (bind)");
+            if (!hasFieldPath(s.Type, b.field)) @compileError(s.name ++ ": Type has no `" ++ b.field ++ "` field (bind)");
         }
         // A control with >1 bind, OR exactly 1 bind but no GENERIC `unbind()` decl, needs its OWN entry
         // in `emitZigBind`'s hardcoded unbind-dispatch name list (calendar/timepicker/tabcontrol) — this
@@ -695,7 +720,18 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
     // COMMIT: the infallible-on-arguments steps (PASS 0 proved them), children last.
     try raw(alloc, buf, parent.items);
 
-    try w(alloc, buf, "    node.* = .{{ .kind = .{s}, .tree = tree, .body = .{{ .{s} = prism.{s}.{s}({s}) }} }};\n", .{ s.name, s.name, @typeName(s.Type)[std.mem.findLast(u8, @typeName(s.Type), ".").? + 1 ..], s.ctor_fn, ctor_call.items });
+    const type_name = @typeName(s.Type)[std.mem.findLast(u8, @typeName(s.Type), ".").? + 1 ..];
+    if (comptime ctorFallible(s)) {
+        // An error-union `init` (an invalid range or date): the error becomes the status and the ctor
+        // returns NULL. It runs after the children are parented (they are named in its call), so a
+        // fallible ctor with children would strand them: that needs its init moved ahead of the commit,
+        // which no control needs yet.
+        if (parent.items.len != 0) std.debug.panic("emitZigCtor: '{s}' has an error-union ctor and children/child args -- order its init before the parent commit first", .{s.name});
+        try w(alloc, buf, "    const _body = prism.{s}.{s}({s}) catch |e| {{ tree.last_error = cabi.statusOf(e); return null; }};\n", .{ type_name, s.ctor_fn, ctor_call.items });
+        try w(alloc, buf, "    node.* = .{{ .kind = .{s}, .tree = tree, .body = .{{ .{s} = _body }} }};\n", .{ s.name, s.name });
+    } else {
+        try w(alloc, buf, "    node.* = .{{ .kind = .{s}, .tree = tree, .body = .{{ .{s} = prism.{s}.{s}({s}) }} }};\n", .{ s.name, s.name, type_name, s.ctor_fn, ctor_call.items });
+    }
     var has_signal_arg = false;
     for (s.ctor) |a| {
         if (a.kind == .signal) has_signal_arg = true;
@@ -3107,6 +3143,27 @@ const testing_only_synth = struct {
         .ctor = &plain_ctor,
     };
 };
+
+test "emitZigCtor: an error-union init maps its error through statusOf and returns NULL; an infallible one does not" {
+    const alloc = std.testing.allocator;
+    const Fallible = struct {
+        pub fn init(n: usize) error{Bad}!@This() {
+            _ = n;
+            return .{};
+        }
+    };
+    const ctor: [1]spec.CtorArg = .{.{ .name = "n", .kind = .usize }};
+    const fallible_spec = spec.ControlSpec{ .name = "synthfallible", .Type = Fallible, .kind_tag = 253, .frozen = false, .ctor = &ctor };
+    var buf = Buf.empty;
+    defer buf.deinit(alloc);
+    try emitZigCtor(alloc, &buf, fallible_spec);
+    try std.testing.expect(std.mem.find(u8, buf.items, "const _body = prism.Fallible.init(n) catch |e| { tree.last_error = cabi.statusOf(e); return null; };") != null);
+    try std.testing.expect(std.mem.find(u8, buf.items, ".body = .{ .synthfallible = _body }") != null);
+    var plain = Buf.empty;
+    defer plain.deinit(alloc);
+    try emitZigCtor(alloc, &plain, testing_only_synth.no_signal_spec);
+    try std.testing.expect(std.mem.find(u8, plain.items, "_body") == null);
+}
 
 test "emitZigCtor: mechanical .usize passes through as a bare size_t/usize param" {
     const alloc = std.testing.allocator;

@@ -1310,7 +1310,7 @@ test "mirror: off runs no projection walk and answers nothing; turning it on ann
 }
 
 test "translated: an arrow steps the focused Slider; one a Button declines still moves focus" {
-    var sl = prism.Slider.initNamed("level", 0, 100, 5, 0);
+    var sl = try prism.Slider.init(.{ .min = 0, .max = 100, .step = 5, .value = 0, .name = "level" });
     var btn = prism.Button.init("go", &.{});
     var items = [_]*prism.Control{ &sl.control, &btn.control };
     var root = prism.StackPanel.init(&items);
@@ -1320,12 +1320,12 @@ test "translated: an arrow steps the focused Slider; one a Button declines still
     try app.resize(160, 120, 1000);
     _ = app.frame(0);
     try testing.expectEqual(Translated.handled, app.translated(prism.Keystroke.key(.arrow_right).toWire())); // Right
-    try testing.expectEqual(@as(f32, 5), sl.value);
+    try testing.expectEqual(@as(f32, 5), sl.currentValue());
     try testing.expect(ring.focused().? == &sl.control);
     _ = ring.focus(&btn.control);
     try testing.expectEqual(Translated.handled, app.translated(prism.Keystroke.key(.arrow_right).toWire()));
     try testing.expect(ring.focused().? == &sl.control); // the Button declined: focus moved on (wrapped)
-    try testing.expectEqual(@as(f32, 5), sl.value);
+    try testing.expectEqual(@as(f32, 5), sl.currentValue());
 }
 
 test "clipboardResult: the page's 0 is unsupported, 1 sent, and anything else (2, a stray value) failed" {

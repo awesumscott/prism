@@ -1012,7 +1012,7 @@ test "streamIdsUnique: duplicate open-event ids reject the stream; distinct ids 
 // ── typed semantic VALUE (01M28M28Q): Calendar/Stepper publish a typed property, wire round-trip ────
 
 test "SemanticWire: Calendar's typed value (a date) round-trips through serialize→Reader" {
-    var cal = Calendar.init(2026, 9);
+    var cal = try Calendar.init(2026, 9);
     cal.setDay(11);
     var sink = SemanticWire{};
     semanticView(&cal.control, .{ .host_focused = true, .overlay = null }, &sink);
@@ -1071,7 +1071,7 @@ test "SemanticWire: the typed value is read LIVE — a signal set is visible wit
     // unlike List's `sem_state.selected`, which needed an explicit render-time sync because it IS a
     // stored, potentially-stale copy. This test never calls measure/arrange/render on either control.
     var day_sig = Signal(u8).init(5);
-    var cal = Calendar.init(2026, 9);
+    var cal = try Calendar.init(2026, 9);
     try cal.bindDay(&day_sig);
     day_sig.set(20); // change site: a signal write, not a render
     var csink = SemanticWire{};
@@ -1158,7 +1158,7 @@ test "streamWellFormed: every stream an honest producer emits is accepted" {
     var tomb_sink = SemanticWire{};
     semanticView(&pw.control, .{ .host_focused = true, .overlay = null }, &tomb_sink);
     try testing.expect(streamWellFormed(buf[0..tomb_sink.serialize(&buf)]));
-    var cal = Calendar.init(2026, 9);
+    var cal = try Calendar.init(2026, 9);
     cal.setDay(11);
     var cal_sink = SemanticWire{};
     semanticView(&cal.control, .{ .host_focused = true, .overlay = null }, &cal_sink);

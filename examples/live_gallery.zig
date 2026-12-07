@@ -174,7 +174,7 @@ const GalleryView = struct {
         self.cb_flag.control.ctx = self;
 
         // slider — bound to the shared slider_val signal, which also drives the progress bar
-        self.slider = prism.Slider.init(0.0, 1.0, 0.05, 0.3);
+        self.slider = try prism.Slider.init(.{ .min = 0.0, .max = 1.0, .step = 0.05, .value = 0.3 });
         self.slider.on_change = onSlider;
         self.slider.control.ctx = self;
         try self.slider.bindValue(&vm.slider_val);

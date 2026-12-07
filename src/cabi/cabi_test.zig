@@ -4880,6 +4880,37 @@ fn sliderRig(tree: *cabi.Tree) !SliderRig {
     return .{ .t = t, .slider = slider, .label = label, .r = try ctrlRect(slider) };
 }
 
+test "range and date constructors: an invalid range or date is NULL with PRISM_ERR_ARG, a valid one clears the error" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const nan = std.math.nan(f32);
+    const inf = std.math.inf(f32);
+    try testing.expect(generated.prism_slider_new(t, 10, 0, 1, 5) == null); // min > max
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+    try testing.expect(generated.prism_slider_new(t, 0, 1, 1, 0.5) != null);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_last_error(t));
+    try testing.expect(generated.prism_slider_new(t, nan, 1, 1, 0) == null);
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+    try testing.expect(generated.prism_slider_new(t, 0, inf, 1, 0) == null);
+    try testing.expect(generated.prism_numericupdown_new(t, nan, 10, 1, 0) == null);
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+    try testing.expect(generated.prism_numericupdown_new(t, 5, 1, 1, 0) == null);
+    try testing.expect(generated.prism_numericupdown_new(t, 0, 10, nan, 0) == null);
+    try testing.expect(generated.prism_numericupdown_new(t, 0, 10, 1, nan) != null); // a NaN value clamps, it is not a bad range
+    try testing.expect(generated.prism_calendar_new(t, 2026, 0) == null);
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+    try testing.expect(generated.prism_calendar_new(t, 2026, 13) == null);
+    try testing.expect(generated.prism_calendar_new(t, 0, 1) == null);
+    try testing.expect(generated.prism_calendar_new(t, 2026, 12) != null);
+    try testing.expect(generated.prism_datepicker_new(t, 40000, 1, 1) == null);
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+    try testing.expect(generated.prism_datepicker_new(t, 10000, 1, 1) == null);
+    try testing.expect(generated.prism_datepicker_new(t, 2026, 2, 29) == null); // 2026 is no leap year
+    try testing.expect(generated.prism_datepicker_new(t, 2026, 6, 0) == null);
+    try testing.expect(generated.prism_datepicker_new(t, 2024, 2, 29) != null);
+}
+
 fn pev(t: ?*PrismTree, kind: u8, x: i32, y: i32, buttons: u8, flags: *u32) i32 {
     return cabi.prism_tree_pointer_event(t, kind, x, y, BTN_PRIMARY, buttons, 0, null, 0, flags, null);
 }

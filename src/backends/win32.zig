@@ -4933,7 +4933,7 @@ pub const Window = struct {
         const sl = prism.Slider.fromControl(e.control) orelse return;
         const pos = SendMessageW(from, TBM_GETPOS, 0, 0); // 0..TRACKBAR_MAX
         const norm: f32 = @as(f32, @floatFromInt(@max(0, @min(pos, TRACKBAR_MAX)))) / @as(f32, @floatFromInt(TRACKBAR_MAX));
-        sl.setValue(sl.min + norm * (sl.max - sl.min)); // de-normalize onto the slider's range, then drive
+        sl.setValue(sl.min() + norm * (sl.max() - sl.min())); // de-normalize onto the slider's range, then drive
     }
 
     /// A standalone scrollbar thumb moved (WM_HSCROLL or WM_VSCROLL from a `.scrollbar` kind). Read the
@@ -6405,7 +6405,7 @@ fn verifyStyleVisible(h: HWND) bool {
 
 test "tab pages: a NumericUpDown's spinner follows its buddy EDIT's page, hidden and shown with it (win32 gallery fault 2, 01M8XW22X)" {
     var tb = prism.TextBlock.init("page one");
-    var nud = prism.NumericUpDown.init(0, 10, 1, 3);
+    var nud = try prism.NumericUpDown.init(.{ .min = 0, .max = 10, .step = 1, .value = 3 });
     const pages = [_]prism.TabPage{ .{ .title = "One", .content = &tb.control }, .{ .title = "Two", .content = &nud.control } };
     var tc = prism.TabControl.init(&pages);
     var w = try Window.open("verify nud page", 400, 300);
@@ -8089,8 +8089,8 @@ test "controls in a ScrollViewer: a tree, a list view, a slider, a spinner and a
     tree.theme = &prism.theme.default;
     var table = try prism.TableView.init(arena.allocator(), &v_tbl_cols, &v_tbl_rows); // 40 rows: taller than the viewport, so the host scrolls
     table.theme = &prism.theme.default;
-    var slider = prism.Slider.init(0, 10, 1, 2);
-    var nud = prism.NumericUpDown.init(0, 100, 5, 10);
+    var slider = try prism.Slider.init(.{ .min = 0, .max = 10, .step = 1, .value = 2 });
+    var nud = try prism.NumericUpDown.init(.{ .min = 0, .max = 100, .step = 5, .value = 10 });
     var btn = prism.Button.init("Press", &.{.{ .verb = .invoke, .handler = vBtnClicked }});
     btn.theme = &prism.theme.default;
     var kids = [_]*prism.Control{ &tree.control, &table.control, &slider.control, &nud.control, &btn.control };
@@ -8129,9 +8129,9 @@ test "controls in a ScrollViewer: a tree, a list view, a slider, a spinner and a
     try testing.expectEqual(@as(usize, 2), table.row_cursor.index());
 
     // Slider: the trackbar's WM_HSCROLL goes to the host and is handed up.
-    const before_v = slider.value;
+    const before_v = slider.currentValue();
     _ = SendMessageW(tb, WM_KEYDOWN, VK_RIGHT, 1);
-    try testing.expect(slider.value > before_v);
+    try testing.expect(slider.currentValue() > before_v);
 
     // Button: its click reaches the invoke handler.
     v_btn_clicks = 0;
@@ -8141,9 +8141,9 @@ test "controls in a ScrollViewer: a tree, a list view, a slider, a spinner and a
 
     // NumericUpDown: Up in the buddy EDIT steps the spinner (UDS_ARROWKEYS); its UDN_DELTAPOS goes through the host.
     try testing.expect(ud != null);
-    const before_n = nud.value;
+    const before_n = nud.currentValue();
     _ = SendMessageW(ud, WM_KEYDOWN, VK_UP, 1);
-    try testing.expect(nud.value > before_n);
+    try testing.expect(nud.currentValue() > before_n);
 
     // The themed paint rides the same forwarding: a forced paint reaches the top level as WM_DRAWITEM (the owner-draw button) and
     // as NM_CUSTOMDRAW (the themed tree, list view and its header).
