@@ -65,16 +65,25 @@ already-built root. The alternative — smuggling a prebuilt root through `build
 
 ### 2. Handles are C-layer node records, not raw `*Control`
 
-Every control the C layer creates lives in a **`Node`** record: `{ kind: Kind, user: ?*anyopaque,
-actions: [MAX_ACTIONS]Action, cbs: [MAX_ACTIONS]?ActionFn, body: union(Kind) { … } }`. The public
+Every control the C layer creates lives in a **`Node`** record: `{ user: ?*anyopaque,
+actions: [MAX_ACTIONS]Action, cbs: [MAX_ACTIONS]?ActionFn, extra: Extra, body: union(Kind) { … } }`. The public
 `PrismControl*` is a pointer to the `Node`. Every typed export (`prism_textblock_set_text`) opens with
 `node.bodyOf(.textblock) orelse return PRISM_ERR_KIND`, which returns the body AS that kind or null;
 the untyped tree exports reach the embedded `Control` through the union. This turns the worst
 foreign-caller failure — a wrong-typed handle — from silent UB into a status code, at the cost of one
 tag compare per call. Raw `*Control` never crosses the boundary.
 
+A node's **kind is derived, never stored**: `node.kind()` is `std.meta.activeTag(node.body)`, so there is no
+second record of it to drift from the body (a `Node` has no `kind` field). State that only some kinds carry lives
+in `node.extra` (`cabi.Extra`, a tagged union: `.repl` holds the eval out-buffer, the §4a candidates sink and the
+owned popup; `.contextmenu` the cascade children and the cascade-child flag; `.repl_popup` marks a Repl's
+popup; `.none` for the rest), so no other kind pays for it and no trampoline unwraps an optional. `Node.deinit`
+is generated from the table: it frees the node's general-allocator buffers and its `extra`, and calls every body
+`deinit()` that takes only `self` (ScrollViewer, TreeView, TableView), so `Tree.deinit` keeps no hand list.
+Every callback trampoline fires through one `cabi.fire`, which owns the `in_callback` bracket.
+
 `bodyOf` makes the kind check AND the narrowing **one act**, which is not a stylistic preference: the
-earlier form tested the PARALLEL `kind` field and then read `node.body.<k>`, and that guard proves
+earlier form tested a PARALLEL `kind` field (now derived from `body`, above) and then read `node.body.<k>`, and that guard proves
 nothing to the compiler about the union's active tag. Every such read is an unproven tagged-union field
 access, which a Debug build lowers to a safety check that copies the WHOLE union to read one tag byte —
 N accesses, N copies, scaling with the largest control in the union rather than with the one in hand
@@ -1094,6 +1103,17 @@ fixed `col_px`/`row_px` — BUG-B; fixed, `PRISM_MAX_GRID_TRACKS` now in the hea
 an empty string" — fixed to match the doc (BUG-D). Also fixed alongside these: `parentChildren` now
 rejects the SAME handle appearing twice in one children array (would otherwise double-arrange).
 
+Later shape work (01M970B9J). The table now also carries what had been hand lists in the generator:
+`Bind.unbind_method` (the control's own detach method, checked with `@hasDecl`; default `unbind`), `ControlSpec.cs_class`
+(a frozen control typed at a generic instantiation names its C# class), and the frozen template files are embedded by
+the table's own names. A `u8_enum` callback's enum type is read off the field's function type (`cabi.CallbackEnum`),
+so the table does not name it. `parallel_to` requires a fallible ctor (the control's `init` is what enforces the count
+match, and nothing else would). A refusable ctor (an error-union `init`: Grid) builds its arrays in a scratch arena,
+validates, and only then copies them into the tree arena, so a refusal leaves the arena untouched. `signal.tryBindOptional`
+is the one inbound rebind (subscribe the new signal first; the same signal re-bound stays subscribed), `cabi.bindOutbound` the
+one outbound bind, `cabi.routeOwnKey` the one `prism_<ctrl>_key`. Every checked enum conversion is `std.enums.fromInt`.
+The tests share `src/cabi/test_support.zig` (`tree`, `rows`, `rowsContain`, `strArray`), which `generated_test.zig` imports.
+
 **01M1TT636 (ruled 2026-09-11) closed the (NULL, 0) rule's one remaining gap**: `prism_textblock_get_text`
 was the sole exception the preamble carved out by name (its frozen slice-1 body predates the rule) —
 applied now, so the rule is uniform across every OUT string in the ABI with no per-binding special case.
@@ -1192,7 +1212,8 @@ BindPixels(uint[], w, h)` pins the array and returns a `PinnedPixels` whose `Dis
 existing touched. `on` is a `uint8_t` (0 = one clipped row, the default; nonzero = word-wrap to the arranged
 width); both go through the control's `setWrap`, so a change invalidates measure and the next layout sees the
 new height. RichText's is a mechanical entry (a new `SetterKind.flag`, which the generated round trip checks as
-painted-only because a layout flag changes no glyph on its own); TextBlock's is hand-written in its frozen
+painted-only because a layout flag changes no glyph on its own; the `.u8` kind, TimePicker's hour and minute, is
+checked by a rendered snapshot diff); TextBlock's is hand-written in its frozen
 template. C#: write-only `TextBlock.Wrap` / `RichText.Wrap` (`bool`). Pinned by `cabi_test.zig` (rows rendered
 before, with and after wrap) and `Prism.Tests/WrapTests.cs`.
 
