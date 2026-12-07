@@ -4,28 +4,161 @@
 > mutate via `trk add`/`dep`/`in`/`edit`/`state` and regenerate.
 > Brief form: a title and a one-line summary per arc and task; read a body with `trk show <id>`.
 
-> Arc-less drift: 0 remaining task(s) belong to no arc (`trk list --no-arc`).
+> Arc-less drift: 1 remaining task(s) belong to no arc (`trk list --no-arc`).
+
+## prism whole-tree refactor (2026-12-06 review): typed Keystroke, input hardening, layout/lifetime fixes, derive/dedup/cleanup  (01M970B7X)
+Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools/, scripts/, build.zig, examples/, probes/ and the…
+
+- [?] `01M970BM5` Repl out_sig: should submitting the same command twice ("ls", "ls") notify the bound signal again?
+  03b follows Signal semantics (equal content does not notify). A repeat-notify needs an event channel (on_submit) rather than a value signal.
+- [?] `01M970BM7` TextInput multiline mode: keep two multi-line editors (TextInput with selection/clipboard, TextArea with log/scroll) or retire TextInput's multiline?
+  Share 15 D5. 08 only extracts shared editing helpers; neither path is built until ruled.
+- [?] `01M970BM8` Desktop shell on Linux: display IME preedit now that wgz has X6 IME (plus RANDR refresh and 0x0 on unmap)?
+  17b only corrects desktop-host.md items 12-13 to describe today's behaviour.
+- [ ] `01M970B7Y` (seq 1) keystrokes 1/11: Keystroke type, wire form, legacy adapter, and typed routing in FocusRing / overlay / PixelSession
+  Stem: 00a-keystroke-core
+- [ ] `01M970B7Z` (seq 2) ttf.zig parses untrusted bytes safely: bounded table slices, contour checks, composite work budget, size caps
+  Stem: 09a-ttf
+- [ ] `01M970B7ZX` (seq 3) Gate reaches what it claims: Enix entry compiled, win32 test binaries/tools cross-compiled, every test file reached, examples built and run, C# leg, honest web-check and doc-cite-check
+  Stem: 15-gate
+- [ ] `01M970B80` (seq 4) keystrokes 2/11: the terminal decoder yields Keystrokes (every named key, with modifiers); both terminal loops, winKeySeq and the message box route them
+  Stem: 00b-keystroke-terminal
+- [ ] `01M970B81` (seq 5) keystrokes 3/11: desktop_core.translate returns a Keystroke; PUA characters are text; Ctrl+letter stops aliasing Tab/Enter/Backspace/Shift-Tab
+  Stem: 00c-keystroke-desktop
+- [ ] `01M970B82` (seq 6) keystrokes 4/11: the browser host's `translated` takes the Keystroke wire form; the page builds chords from the module's key map (web ABI 7)
+  Stem: 00d-keystroke-web
+- [ ] `01M970B83` (seq 7) keystrokes 5/11: the win32 native backend produces Keystrokes (WM_CHAR, arrow keys, the sash, a list's Ctrl+C, the EDIT's Enter)
+  Stem: 00e-keystroke-win32
+- [ ] `01M970B84` (seq 8) keystrokes 6/11: C ABI major 5: `uint32_t key` is the Keystroke wire form (text scalar or PRISM_CHORD); PRISM_KEY_* removed; C# Key constants redefined
+  Stem: 00f-keystroke-cabi
+- [ ] `01M970B85` (seq 9) keystrokes 7/11: Button, Checkbox, RadioButton, Expander, Accordion and Tag take Keystrokes; the display controls assert takesKeys()
+  Stem: 00g-keystroke-controls-activators
+- [ ] `01M970B86` (seq 10) keystrokes 8/11: TextInput, TextArea, Console, Repl, CompletionPopup and PropertyGrid take Keystrokes; Private Use text is inserted
+  Stem: 00h-keystroke-controls-text
+- [ ] `01M970B87` (seq 11) keystrokes 9/11: List, TableView, TreeView, TabControl, ComboBox, ContextMenu, ScrollViewer, ScrollBar and SplitView take Keystrokes
+  Stem: 00i-keystroke-controls-rows
+- [ ] `01M970B88` (seq 12) keystrokes 10/11: Slider, NumericUpDown, Stepper, Pagination, Calendar, DatePicker, TimePicker and ColorPicker take Keystrokes; RemotePane.wantsInvokeOnKey takes one
+  Stem: 00j-keystroke-controls-ranges
+- [ ] `01M970B88S` (seq 13) keystrokes 11/11: delete the u21 key path: Control.on_key, KeySentinel, enix_term.Key, LoopKeys, the legacy adapter and hooks; routing takes Keystroke only
+  Stem: 00z-keystroke-delete-u21
+- [ ] `01M970B8A` (seq 14) C# runtime: QuitKeys empty set, held-button mask survives a throwing handler, PixelBuffer lifetime checked, signals check thread, loader failures surface correctly
+  Stem: 16-csharp
+- [ ] `01M970B8B` (seq 15) C ABI input hardening: sliceOf returns an error, every NULL/OOM/out-of-range path returns a status
+  Stem: 01-cabi-input
+- [ ] `01M970B8C` (seq 16) SubscriberList overflow is an explicit error, propagated through bindOptional and every bindX
+  Stem: 03-subscribe-error
+- [ ] `01M970B8CV` (seq 17) Signal owns the in-place slice write, Bound(T) owns value-or-signal, derived checked state for RadioButton/Checkbox, TwoWay/Computed fixes
+  Stem: 03b-signal-writes
+- [ ] `01M970B8D` (seq 18) RangeValue model for Slider/NumericUpDown/ProgressBar/ScrollBar with clamp-at-read and NaN handling; range and date validation at construction
+  Stem: 02-range-value
+- [ ] `01M970B8E` (seq 19) Row controls: TreeView items in stable storage, TableView re-places rows after a sort, List/TableView click selection, shared RowWindow
+  Stem: 06-rows
+- [ ] `01M970B8F` (seq 20) Panels: rebar/grid arrange bugs, overflow children zero-arranged, TileBox measure and overflow, UniformGrid measure, Grid.init validation, ToolBar composes StackPanel
+  Stem: 04-panels
+- [ ] `01M970B8G` (seq 21) Win32 high bugs: TB_ADDBUTTONSW, status-bar underflow, per-TabControl page cache, popup shell double free, submenu stack array, invalid-UTF-8 index drift, NUD float casts
+  Stem: 11-win32-a
+- [ ] `01M970B8H` (seq 22) Pixel-measure rule (part 1): one ctx-aware sizing rule in LayoutContext; pickers, Accordion/Expander headers, SplitView sash, ScrollBar, Image measure what they paint
+  Stem: 05-pixel-measure
+- [ ] `01M970B8HX` (seq 23) Win32 overlay shells and menus: closed shells release their widgets, reused shells re-layout, OS-menu failure closes through the model, light dismiss everywhere, shell children reach the model
+  Stem: 12a-win32-shells
+- [ ] `01M970B8J` (seq 24) Console/Repl: empty line after wrap, scroll anchor, shared LineRing, UTF-8-safe clamps, history reset
+  Stem: 07-console-repl
+- [ ] `01M970B8K` (seq 25) Pixel text: FontMetrics face union (no no-op glyph draw), atlas baseline/descenders, glyphs blend instead of erasing, clip fixes, pending metrics, BitmapFont box invariant, stable AtlasCache
+  Stem: 09b-atlas
+- [ ] `01M970B8M` (seq 26) Semantic projection: TextBlock/RichText names, disabled refuses invoke, verbs attenuated once (EnumSet), wire id never clipped, truncation flagged, TabControl stubs act
+  Stem: 10-semantic
+- [ ] `01M970B8N` (seq 27) C# generated and frozen wrappers: setters rethrow parked exceptions, minor-version gate, Repl.OnCandidates unwiring, Clicked/Context registration failures, TableView row validation
+  Stem: 16a-csharp-gen
+- [ ] `01M970B8P` (seq 28) Row keyboard: one stepRow with Home/End/PgUp/PgDn, List reads its selection through one source, shared context-request pair
+  Stem: 06b-row-keys
+- [ ] `01M970B8Q` (seq 29) Pickers and indexed controls: TimePicker field cycling, typed month/day/hour, ColorPicker on_change, Pagination windowing, Stepper current step, PropertyGrid editor
+  Stem: 14-pickers
+- [ ] `01M970B8R` (seq 30) Pixel-measure rule (part 2): avatar, spinner, separator, vertical progress, combo box, multiline text, popup inset, completion popup, radio pad, ScrollViewer gutter/page/drag/wheel
+  Stem: 05b-pixel-measure-b
+- [ ] `01M970B8S` (seq 31) C# and script dedup: trampoline helpers, one repo server, one cache-dir block, one LockApp probe, MaxActions alias
+  Stem: 16b-csharp-tidy
+- [ ] `01M970B8T` (seq 32) Text controls: TextArea caret column, full-buffer selection replace, UTF-8-safe truncation, masked clipboard, shared editing helpers
+  Stem: 08-text-controls
+- [ ] `01M970B8V` (seq 33) Win32 realize/widgets/theme: explicit realize errors, table-full before CreateWindow, entry ownership union, scroll math helper, NUD edit text, toolbar caps, themed disabled ink, fromControl casts
+  Stem: 12b-win32-realize
+- [ ] `01M970B8X` (seq 34) Slider/NumericUpDown keyboard goes through RangeValue.stepKey and honours the set_value cap
+  Stem: 02b-range-keys
+- [ ] `01M970B8Y` (seq 35) Unicode tables are generated from the UCD (all GCB/InCB/ExtPic tables, zero-width Cf set, emoji widths) and checked against GraphemeBreakTest
+  Stem: 23-unicode
+- [ ] `01M970B8Z` (seq 36) Windows tooling: bounded message formatting, MSVCRT argument quoting, job-contained launches shared by conpty-run and win32-drive, honest capture paths and timeouts
+  Stem: 25-tools
+- [ ] `01M970B90` (seq 37) Semantic faces of controls: Breadcrumb and closable Tag actions, names that follow their fields, TreeView expanded state, RemotePane paint parity
+  Stem: 10b-semantic-controls
+- [ ] `01M970B91` (seq 38) Terminal hosts: one platform-free input pump, Windows console Shift-Tab and non-ASCII, ESC+UTF-8, EOF/error is quit, resize without double free, Enix arm honours Options, explicit RunError
+  Stem: 13-terminal
+- [ ] `01M970B92` (seq 39) Assorted control fixes: Avatar/Spinner/Checkbox/Tag/Breadcrumb/ComboBox/ToolBar/StatusBar/MessageBox/menu mnemonics/WindowLeaf/TabControl/FrameClock/Accordion
+  Stem: 14b-misc-controls
+- [ ] `01M970B94` (seq 40) Desktop key mapping uses the layout's character; desktop_verify test hygiene; live_gallery/runapp_demo run on the real loops
+  Stem: 13b-desktop-examples
+- [ ] `01M970B95` (seq 41) Delete Control.native_paint and setNativePaintAll: a paint-capable node always paints on a native surface
+  Stem: 20a-native-paint
+- [ ] `01M970B96` (seq 42) Pixel buffer construction invariants: Framebuffer/PixelSurface wrap checks geometry, CellAdapter owns its scroll origin, theme FontRef removed, bevel_depth an enum
+  Stem: 20b-pixel-construction
+- [ ] `01M970B97` (seq 43) Pointer router owns coordinate clamping; held button survives cancel; one focus-up walk and one hit per down
+  Stem: 21-pointer
+- [ ] `01M970B98` (seq 44) Cell surface correctness: CP437 covers the tier glyphs, wide-glyph halves repaired, clusters truncated on scalar boundaries, zero-width clusters never written past the clip, compositor masks control bytes, glyph mode is not a pub var
+  Stem: 22-cell-surface
+- [ ] `01M970B99` (seq 45) Overlay and menus: push is idempotent, open reads the layer's bounds, overlay clicks use the main click route, submenu flips, cascades re-check their parent, legacy children get ids, attenuated rows are ?Cap
+  Stem: 26-overlay-menus
+- [ ] `01M970B9A` (seq 46) Controls pick glyphs their tier can show: one glyph-set table; ProgressBar/RadioButton honour ascii7; Accordion/Expander/Tag/Spinner/NumericUpDown pick CP437-encodable glyphs
+  Stem: 22b-tier-glyphs
+- [ ] `01M970B9B` (seq 47) Key follow-ups the keystroke migration does not cover: one translate table for host and page, FocusRing.replace, one Shift+Tab gate, ScrollViewer page keys, win32 scancodes from wgz
+  Stem: 28-key-residue
+- [ ] `01M970B9C` (seq 48) Examples: opaque Instant arithmetic, errdefer/defer on fallible init, no assert on runtime results, shared dump/paint helpers, small copy-paste slips
+  Stem: 27-examples
+- [ ] `01M970B9D` (seq 49) Win32 key paths: one UTF-16 fold, one arrow-VK map, routeKey reuses afterKey, routeShellKey repaints the island
+  Stem: 12d-win32-keys
+- [ ] `01M970B9E` (seq 50) Derive render/theme tables and fix contract-doc drift: one ANSI palette index, CELL_RESERVE, default_pixel_theme guard, theme tables, osc52 cap, rendering-projections/desktop-host/README facts
+  Stem: 17b-derive-render
+- [ ] `01M970B9F` (seq 51) NativeWidget becomes a union keyed by WidgetKind; VTable.widget and owner_draw become one tagged `native` field
+  Stem: 24a-native-union
+- [ ] `01M970B9G` (seq 52) Capabilities are a distinct type: Cap = enum(u16) { public = 0, _ }
+  Stem: 24b-cap-type
+- [ ] `01M970B9H` (seq 53) accepts_text is derived from text_caret on the VTable, not a per-instance flag checked by test discipline
+  Stem: 24c-accepts-text
+- [ ] `01M970B9J` (seq 54) C ABI shape: Node.kind derived from the body, per-kind extras union, generated deinit, trampoline/frozen/signal dedup, SetterKind.u8, shared test support, generated unbind tests
+  Stem: 01b-cabi-shape
+- [ ] `01M970B9K` (seq 55) Win32 tidy: one constants home, userData/class-registration/lParam helpers, lossyCast, EchoGuard/Narrow/Wide homes, optional selection state, derived caps and codes
+  Stem: 12c-win32-tidy
+- [ ] `01M970B9N` (seq 56) Derive the ABI mirrors: header constants/enums/capacities, Theme/Font/RunMode tags, mods/buttons masks, C# enums, prism_web.js tables, frozen Key/pointer ordinals
+  Stem: 17a-derive-abi
+- [ ] `01M970B9P` (seq 57) Derive control-level duplicates: shared semantic-item caps, RemotePane MAX_NODES, ConsoleConfig, one Orientation, ColorPicker palette table, picker widths from their strings
+  Stem: 17c-derive-controls
+- [ ] `01M970B9Q` (seq 58) Dedup no-op vtable pieces: one semantic stub vtable, noopMeasure/noopRender, leaf arrange/children through core.noop*
+  Stem: 18a-stub-vtables
+- [ ] `01M970B9R` (seq 59) Dedup control identity and activation: one generic core.downcast for fromControl, one isActivate key test
+  Stem: 18b-downcast-activate
+- [ ] `01M970B9S` (seq 60) Dedup content colour: painter.ink/fill instead of resolveColor(theme.color()), one focus-lit rule, `?Color` overrides
+  Stem: 18c-ink
+- [ ] `01M970B9T` (seq 61) Dedup pixel chrome: sunkenField/raisedPanel/rowText/fieldInset/RowCue, arrowIn, one spin and one drop affordance, indicatorLayout, centerOffset, overlay placement, disclosure header
+  Stem: 18d-chrome-helpers
+- [ ] `01M970B9V` (seq 62) Dedup text/render primitives: one lossy codepoint iterator, one blend, clamp = intersectRect, one glyph-dump rule, covers, drawText with bg, cell frame drawing, pixel conversion, surfaceRect
+  Stem: 18e-text-render
+- [ ] `01M970B9W` (seq 63) One shared pixel test-fixture module instead of 44 copies
+  Stem: 18f-test-fixtures
+- [ ] `01M970B9X` (seq 64) Migrate value-or-signal pairs to Bound(T), ClampedIndex for Pagination/Stepper, one field leaf, no @constCast in childrenFn
+  Stem: 18g-bound-migrate
+- [ ] `01M970B9Y` (seq 65) Cleanup: dead code, stale comments and misleading names from all 24 review reports
+  Stem: 19-cleanup
 
 ## Arc: prism hosts, input and the browser host (moved from Enix arc 01KVKHBYS, Display / WM / prism)  (01M8QEP46)
 
 - [ ] `01M8QEP4E` prism web host: real-browser validation — a headless-browser screenshot check script, plus the hands-on list no harness reaches (IME, HiDPI, touch, focus leaving the canvas) #prism #wasm #scott-testing
   The annex gate has no display: the Node harness (01M8NKG9Y, 01M8NKGS6) proves the wasm ABI and the page library against stubs, and nothing…
 - [ ] `01M8QSBEB` prism desktop host: hands-on validation — IME, HiDPI, Wayland decorations, capture outside the window; macOS on a Mac #prism #scott-testing
-  The hands-on list in desktop-host.md "What each tier can prove", each item recorded seen / not seen. Includes whether a preedit string is…
+  Hands-on checks of prism's desktop window (docs/desktop-host.md, "What each tier can prove" > Hands-on). Record each one as seen or not…
 - [ ] `01M8QSBED` prism web host: screen-reader validation of the accessibility mirror (NVDA, VoiceOver, TalkBack) — the hands-on list no harness reaches #prism #wasm #semantic #scott-testing
   The hands-on list at the end of accessibility-web.md, each item recorded seen / not seen (fits beside 01M8QEP4E). Two items decide a named…
-- [s] `01M8XMDMM` screen-reader automation 2/3: Windows UI Automation client invokes the mirror's Pause button in headed Edge (C# console, dotnet publish -r win-x64 from WSL, run via interop) #prism #wasm #semantic #csharp
-  Opens Edge headed on the demo page, finds the mirror's Pause button by name, calls Invoke, and the page reports whether pause toggled: the…
-- [ ] `01M8XMDMMP` screen-reader automation 3/3: NVDA portable with speech logged to file, driven by keys, with Edge and Firefox #prism #wasm #semantic
-  NVDA is not installed; use a portable copy with speech logging. Produces the accessibility-web doc's promotion evidence for NVDA. From…
 
 ## prism: the desktop window host — DesktopApp core behind a Shell, Mode.window on hosted targets, and a wgz shell (Windows first; Linux/macOS when wgz has those windows)  (01M8QSBE9)
 Design: desktop-host.md. Why: a prism program that shows a framebuffer (the FPGA emulator front end) has no desktop host; `.window` on a…
 
-- [~] `01M8XMCPMV` (seq 5) desktop host 5/6: the wgz shell (window thread, wgz loop on the caller's thread, tick mapping, copy-only present, setTextInput) + zig build desktop-verify #prism
-  WAITS ON wgz 01M8XMC4V (FrameLoop on the caller's thread); wgz 01M8XMC4W3 (close request) for the clean close. Held 'blocked' until those…
-- [ ] `01M8XMCPN` (seq 6) desktop host 6/6: entry (Options.window_sink, .window arm of runApp and prism_tree_run, web_demo --mode window, README, CHANGELOG) #prism
-  Options.window_sink optional; the .window arm of runApp and prism_tree_run; web_demo --mode window; README, CHANGELOG. The doc promotes…
+*(no open members under this arc)*
 
 ## prism: upgrade the Zig pin from 0.16 to 0.17.1, so prism can depend on wgz (and share the ecosystem's toolchain)  (01M8R43NS)
 Why: ruled 2026-12-01 (01M8QSBZJ) that prism's desktop window host is a wgz shell, and wgz pins Zig 0.17.0 (`minimum_zig_version`), so…
@@ -40,12 +173,7 @@ Split out of 01M8X8EN5 (OS clipboard, e198b3f), whose last wanted item was a rig
 ## Slider value text in the web mirror: native range in the control's own units + aria-valuetext (designed 0f7997c)  (01M8XV7SS)
 Found by 01M8XMDMK (7ff027a): mirror writes aria-valuetext="80%" on the native range; both engines report e.g. "802". Confirmed on a…
 
-- [ ] `01M8XZMZH` (seq 1) slider text 1/8: engine probe page (examples/web/range-probe.html) + Prism.UiaCheck --probe asserting UIA Value/RangeValue on a native range with and without aria-valuetext and a div role=slider #prism #wasm #semantic #csharp
-  Needs an UNLOCKED Windows desktop to run (orchestrator-run). Records the measured engine result in the doc; if UIA Value reads the number…
-- [ ] `01M8XZMZPY` (seq 7) slider text 7/8: Prism.UiaCheck main run in own units (RangeValue 0..100 equals status; Value as text; SetValue ends exact) #prism #csharp
-  Needs an UNLOCKED Windows desktop. Design: docs/accessibility-web.md 'Slider value text' (0f7997c); the step's proof and sabotage are in…
-- [ ] `01M8XZMZQ` (seq 8) slider text 8/8: docs (section to built, stream description, role mapping, proofs, CHANGELOG) #prism
-  Design: docs/accessibility-web.md 'Slider value text' (0f7997c); the step's proof and sabotage are in that section's build list.
+*(no open members under this arc)*
 
 ## Arrow keys go to the focused control first, then the ring, in every host that routes translated keys (designed fe08a85)  (01M8Y11V0)
 Found by review 5. Reviewer recommends a per-control claim on arrow keys (like wants_tab) set by TableView, List and Tree, rather than…
@@ -67,8 +195,9 @@ ARC. The OS-hosted native-widget projection (USER32 + comctl32) — prism's Cont
   01KW1811F is BUILT and verified complete on main (host units + x86_64-windows-gnu cross-build both green, re-run 2026-07-29). What has…
 - [ ] `01M8XMES1` At the Zig 0.18 upgrade: port manifest embedding from the removed b.addWin32ResourceFile to codeberg.org/ziglang/rc (saved patch in the body) #zig-0.18 #win32 #build
   Ruled in 01M8X9JZW (2026-12-03): keep addWin32ResourceFile through 0.17 and port at the 0.18 upgrade (removed there). Measured on 0.17.1…
-- [ ] `01M8XYSE6` win32 no-manifest gallery: one segfault inside COMCTL32 from pumpUntilClosed when win32-drive was slowed; also the item-17 dropdown PrintWindow is intermittently one flat colour (mostly no-manifest; pre-existing at HEAD 3/3 once) #prism #win32
-  Found by 01M8XW22X (9368735). Reproduce with scripts/win32-drive.sh repeated (and slowed), get the faulting address/module offset (a…
-- [ ] `01M8Y4A1D` win32 owner-draw islands never set Surface.host_focused: island focus cues (now incl. List/TableView/TreeView) show in an inactive window or while a native child holds the keyboard #prism #win32
-  Review 6 finding (pre-existing; widened by 8bff48a). paintOwnerDraw (src/backends/win32.zig ~2700) builds a Surface whose host_focused…
+
+## Arc-less
+
+- [ ] `01M93YM1Z` Flaky `zig build test`: an occasional bare "failed command" line with no failing test, which clears on rerun #prism #build
+  Three separate Sonnet lanes reported this on 2026-12-05: lane B (f3f3faa/59c90ee), lane C (636f69d) and lane D (41ce92c). Each time, the…
 
