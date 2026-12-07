@@ -94,7 +94,7 @@ called `runApp`.**
    surface texture (`Options.usage` with `copy_dst`). A swapchain's buffers are not each other's history, so
    the copy is whole while the upload is the damage; an owed frame needs no repaint because the texture is
    always complete. No pipeline and no shader. A surface whose preferred format is `rgba8_unorm` (or its sRGB
-   twin) takes a texture in that format and the shell's own swizzled copy of the damage rows (`toRgba`, into a
+   twin) takes a texture in that format and the shell's own swizzled copy of the damage rows (`pixel_surface.toRgbaWords`, into a
    scratch buffer); any other format is `error.UnsupportedSurfaceFormat`.
 
 6. **Keys.** A wgz `KeyEvent` maps to a prism `Key` by name at comptime (item 10) and enters as an edge

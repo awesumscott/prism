@@ -335,7 +335,7 @@ cheap in managed code and free in the native layer).
 
 `prism_tree_layout(tree, root, w, h)` measures + arranges the root into a tree-owned cell `Surface`
 of that size and renders it; `prism_tree_row_text(tree, y, buf, cap, &len)` reads a row back as
-UTF-8 (continuation cells skipped, as `Surface.dumpPlain` does); `prism_tree_key(tree, key)` routes
+UTF-8 (continuation cells skipped, a lone control byte, C1 included, shown as `?`: `Surface.rowGlyphs`, the rule `Surface.dumpPlain` shares); `prism_tree_key(tree, key)` routes
 a key through a `FocusRing` over `prism_tree_set_focus(tree, controls, n)` (an arrow by `handleArrow`, as a real
 run does: the focused control first, then the ring; ABI 4.9);
 `prism_control_invoke(control, verb, caps, n)` drives a verb the way an agent would. It answers `PRISM_ERR_DENIED` (cap not held), `PRISM_ERR_NOT_FOUND` (no such verb) and `PRISM_ERR_STATE` (the control is disabled: a disabled control refuses every verb, and so does a click or Enter on it). A verb registered with a NULL callback is a discoverable, cap-gated action with nothing to run: presenting the cap is `PRISM_OK`. Together they let
