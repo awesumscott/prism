@@ -515,7 +515,10 @@ for (const tag of TAGS) {
       const e = c.expect;
       if (e === null) assert.equal(wire, 0, c.name);
       else if ("text" in e) assert.equal(wire, e.text, c.name);
-      else if ("chord" in e) assert.equal(wire, chordWire(h.keys.get(e.dom), modsOf(e.mods)), c.name);
+      else if ("chord" in e) {
+        assert.ok(h.keys.has(e.dom), `${c.name}: dom ${e.dom} is no key code the module knows`);
+        assert.equal(wire, chordWire(h.keys.get(e.dom), modsOf(e.mods)), c.name);
+      }
       else assert.equal(wire === chordWire(h.keys.get("ContextMenu"), 0), e.context, c.name);
     }
   });

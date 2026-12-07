@@ -1,5 +1,5 @@
 {
- "about": "One table for both key translators: the desktop host's `translate` (src/backends/desktop_core.zig) and the page's `translateKey` (src/backends/web/prism_web.js). Each case gives the press as the page sees it (`page`, a keydown-shaped event) and as the host sees it (`host`: the physical key's name, modifiers as letters s/c/a/m = shift/ctrl/alt/meta, the layout character, whether a text control is focused), and the keystroke both must produce (`expect`): null (none), {text}, {chord, dom, mods} (`chord` the Key name, `dom` its page key code) or {context} (whether it is the context request).",
+ "about": "One table for both key translators: the desktop host's `translate` (src/backends/desktop_core.zig) and the page's `translateKey` (src/backends/web/prism_web.js). Each case gives the press as the page sees it (`page`, a keydown-shaped event) and as the host sees it (`host`: the physical key's name, modifiers as letters s/c/a/m = shift/ctrl/alt/meta, the layout character, whether a text control is focused), and the keystroke both must produce (`expect`): null (none), {text}, {chord, dom, mods} (`chord` the Key name, `dom` its page key code, which the runner checks is that key's code) or {context} (whether it is the context request). A case may add `host_declines` (a reason): the page produces `expect`, the host deliberately none.",
  "cases": [
   {
    "name": "Enter",
@@ -581,6 +581,61 @@
    },
    "expect": {
     "text": 64
+   }
+  },
+  {
+   "name": "Ctrl+c on a Cyrillic layout (the key types \u0441) is Ctrl+C, by the physical key",
+   "page": {
+    "key": "\u0441",
+    "code": "KeyC",
+    "ctrlKey": true
+   },
+   "host": {
+    "key": "c",
+    "mods": "c",
+    "char": 1089,
+    "text_focused": false
+   },
+   "expect": {
+    "chord": "c",
+    "dom": "KeyC",
+    "mods": "c"
+   }
+  },
+  {
+   "name": "Ctrl+Shift+c on a Cyrillic layout is the browser's, like the Latin one",
+   "page": {
+    "key": "\u0421",
+    "code": "KeyC",
+    "ctrlKey": true,
+    "shiftKey": true
+   },
+   "host": {
+    "key": "c",
+    "mods": "cs",
+    "char": 1057,
+    "text_focused": false
+   },
+   "expect": null
+  },
+  {
+   "name": "Cmd+c is the clipboard chord on the page; the host's Meta is the OS's key",
+   "page": {
+    "key": "c",
+    "code": "KeyC",
+    "metaKey": true
+   },
+   "host": {
+    "key": "c",
+    "mods": "m",
+    "char": 99,
+    "text_focused": false
+   },
+   "host_declines": "Meta is the Windows or Super key on the platforms the host runs on, which the system keeps; the page's Cmd is the Mac clipboard modifier, so it reads as Ctrl",
+   "expect": {
+    "chord": "c",
+    "dom": "KeyC",
+    "mods": "c"
    }
   }
  ]

@@ -855,9 +855,12 @@ fn modsOf(letters: []const u8) Mods {
 
 // The table the page's `translateKey` runs too (tools/web-harness.mjs): the two translators cannot drift apart.
 test "translate: every case of the shared key table (key_cases.json, also run through the page's translateKey)" {
+    const web_core = @import("web_core.zig"); // only for the page's key codes
     const Case = struct {
         name: []const u8,
         host: struct { key: []const u8, mods: []const u8, char: u21, text_focused: bool },
+        /// A reason the host deliberately produces nothing where the page produces `expect`.
+        host_declines: ?[]const u8 = null,
         expect: ?struct { text: ?u21 = null, chord: ?[]const u8 = null, dom: ?[]const u8 = null, mods: []const u8 = "", context: ?bool = null },
     };
     const parsed = try std.json.parseFromSlice(struct { cases: []const Case }, testing.allocator, @embedFile("key_cases.json"), .{ .ignore_unknown_fields = true });
@@ -871,6 +874,16 @@ test "translate: every case of the shared key table (key_cases.json, also run th
             try testing.expectEqual(@as(?Keystroke, null), got);
             continue;
         };
+        // A non-null expectation names text, a chord or a context answer: an empty one would assert nothing.
+        if (e.text == null and e.chord == null and e.context == null) return error.EmptyExpectation;
+        if (e.chord) |name| { // the page's code for the chord is the one its module's table names for that key
+            const ck = std.meta.stringToEnum(Key, name) orelse return error.UnknownKeyName;
+            try testing.expectEqualStrings(web_core.keyCode(@backingInt(ck)), e.dom orelse return error.ChordWithoutDom);
+        }
+        if (c.host_declines != null) {
+            try testing.expectEqual(@as(?Keystroke, null), got);
+            continue;
+        }
         if (e.text) |cp| try testing.expectEqual(@as(?Keystroke, Keystroke.char(cp)), got);
         if (e.chord) |name| {
             const ck = std.meta.stringToEnum(Key, name) orelse return error.UnknownKeyName;

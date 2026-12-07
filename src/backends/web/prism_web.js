@@ -437,8 +437,14 @@ export function translateKey(ev, keyMap) {
   if (ev.altKey && !ev.ctrlKey && !ev.metaKey && /^[A-Za-z]$/.test(key)) return 0;
   // AltGr reads as Ctrl+Alt on Windows browsers: the character is text, as on the host.
   if (ev.ctrlKey && ev.altKey && !ev.metaKey) return key.codePointAt(0);
+  // Ctrl alone on a layout whose key types a non-ASCII character (a Cyrillic or Greek layout): the physical letter key, as the
+  // host does, so the clipboard chords work there. A printable ASCII character that is no letter (Dvorak's `'`) names none.
+  if (ev.ctrlKey && !ev.altKey && !ev.shiftKey && !ev.metaKey && key.codePointAt(0) > 0x7f && /^Key[A-Z]$/.test(ev.code || "")) {
+    return chord(ev.code, MODS.CTRL);
+  }
   if (ev.ctrlKey || ev.metaKey) {
-    // Ctrl/Cmd + a letter is that letter with Ctrl (the clipboard chords); any other chord is the browser's.
+    // Ctrl/Cmd + a letter is that letter with Ctrl (the clipboard chords; Cmd is the Mac modifier, the host's Meta is not that
+    // and declines); any other chord is the browser's.
     const lower = key.toLowerCase();
     if (!ev.altKey && !ev.shiftKey && lower >= "a" && lower <= "z") return chord("Key" + key.toUpperCase(), MODS.CTRL);
     return 0;
