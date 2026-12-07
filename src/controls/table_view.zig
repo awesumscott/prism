@@ -253,28 +253,39 @@ pub const TableView = struct {
         self.scratch.deinit();
     }
 
-    /// Free the sort scratch and drop the permutation it backed (display order becomes data order). Safe to call
-    /// twice. `setRows` calls it; call it yourself before resetting an arena behind `alloc`.
+    /// Drop the sort and free the scratch behind it: display order becomes data order, the header shows no
+    /// sort, the rows are re-placed and the table is invalidated. For a caller whose `alloc` is NOT an arena it
+    /// will reset (a general-purpose allocator): call it before `setRows`, or the sort's pages leak, as
+    /// everything `buildRows` allocates does. Never call it after the arena behind `alloc` was reset: the
+    /// scratch's bookkeeping lives in that arena. Safe to call twice.
     pub fn releaseScratch(self: *TableView) void {
-        self.win.forget();
+        self.clearWindow(); // empties the rects the current permutation placed
         self.scratch.deinit();
         self.scratch = std.heap.ArenaAllocator.init(self.alloc);
         self.perm = null;
         self.perm_rows = null;
+        self.sort_col = null;
+        if (self.control.rect.h != 0) self.layoutRows(self.control.rect);
+        self.refreshItemState();
+        self.control.invalidate(.measure);
     }
 
     /// Replace the data rows AND the column schema IN PLACE (a control column carries per-row button
     /// slices, so the schema changes with the row count), preserving the row/column cursors (clamped)
     /// and the control's handler wiring — the retained-View rebuild path: reset the owning arena FIRST,
     /// then call this (it reallocates from the allocator `init` captured; the old rows' memory is the
-    /// caller's arena to reclaim). Sort state resets — a permutation over the old rows is meaningless — and
-    /// the old sort scratch is freed here (`releaseScratch`), so a general-purpose `alloc` does not leak one
-    /// per call. With a resettable arena behind `alloc`, call `releaseScratch` BEFORE the reset: the scratch's
-    /// pages live in that arena, and freeing them after it was reset would walk dead memory.
+    /// caller's arena to reclaim). Sort state resets — a permutation over the old rows is meaningless.
+    ///
+    /// `setRows` never frees the OLD sort scratch: its pages and bookkeeping live in the arena the caller
+    /// has just reset, so touching them (a `deinit`, a `free`) would read or roll back dead memory. The
+    /// scratch is abandoned to that reset, and a fresh one starts. A caller with a general-purpose `alloc`
+    /// (no arena to reset) calls `releaseScratch` before `setRows` instead.
     /// Cell augmentation (semantic renames etc.) must be re-applied by the caller — the cells are fresh.
     pub fn setRows(self: *TableView, columns: []const Column, rows: []const []const []const u8) !void {
         const built = try buildRows(self.alloc, columns, rows);
-        self.releaseScratch();
+        self.scratch = std.heap.ArenaAllocator.init(self.alloc); // abandon the old one (see above)
+        self.perm = null;
+        self.perm_rows = null;
         self.columns = columns;
         self.rows = rows;
         self.items = built.items;
@@ -2433,9 +2444,7 @@ test "TableView: setRows replaces rows+schema in place, preserving cursors (clam
     tv.setRowCursor(.at(2));
     tv.col_cursor = 1;
     tv.clickHeader(0); // activate a sort — setRows must retire it (the permutation indexes old rows)
-    // The retained-View rebuild: release the sort scratch, reset the arena, then setRows — cursors clamp,
-    // wiring survives.
-    tv.releaseScratch();
+    // The retained-View rebuild: reset the arena (sort active), then setRows — cursors clamp, wiring survives.
     fba.reset();
     const rows2 = [_][]const []const u8{ &.{ "x", "9" }, &.{ "y", "8" } };
     const tv_alias = &tv; // exercise via the captured control pointer shape a chrome would hold
@@ -2836,20 +2845,47 @@ test "TableView: a sort that cannot allocate falls back to data order and clears
     try testing.expect(tbl.perm != null);
 }
 
-test "TableView: setRows frees the previous sort scratch (a non-arena allocator does not leak one per call)" {
+test "TableView: setRows after a reset with a sort active touches no dead memory and leaks nothing" {
+    // The documented order: reset the owning arena first, then setRows. `.free_all` returns the pages to
+    // the testing allocator, so a `deinit`/`free` of the old sort scratch would read freed memory.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var tbl = try TableView.init(arena.allocator(), &click_cols, &click_rows);
+    tbl.clickHeader(0);
+    try testing.expect(tbl.perm != null);
+    _ = arena.reset(.free_all);
+    try tbl.setRows(&click_cols, &click_rows);
+    try testing.expect(tbl.perm == null);
+    try testing.expectEqual(@as(?usize, null), tbl.sort_col);
+    tbl.clickHeader(1); // a fresh scratch works
+    try testing.expect(tbl.perm != null);
+    tbl.deinit();
+}
+
+test "TableView: releaseScratch drops the whole sort (indicator, rects, perm), frees its pages and invalidates" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     var fa = std.testing.FailingAllocator.init(arena.allocator(), .{});
-    var tbl = try TableView.init(fa.allocator(), &click_cols, &click_rows);
+    const btns = [_]CellButton{ .{ .label = "X" }, .{ .label = "X" }, .{ .label = "X" }, .{ .label = "X" } };
+    const cols = [_]Column{ .{ .title = "Name", .width = 6 }, .{ .title = "Act", .width = 6, .buttons = &btns } };
+    var tbl = try TableView.init(fa.allocator(), &cols, &click_rows);
     defer tbl.deinit();
-    tbl.clickHeader(0);
-    try testing.expect(tbl.perm != null);
+    _ = tbl.control.measure(.{ .w = 20, .h = 3 }, core.layout.cell);
+    tbl.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 3 }); // header + two data rows
+    tbl.clickHeader(0); // display: a (data 1), b (data 2), ...
+    try testing.expectEqual(@as(u16, 1), tbl.cellButton(.at(1), 1).?.rect.y);
+    try testing.expectEqual(@as(u16, 2), tbl.cellButton(.at(2), 1).?.rect.y);
+    tbl.control.needs_measure = false;
     const before = fa.freed_bytes;
-    try tbl.setRows(&click_cols, &click_rows);
-    try testing.expect(fa.freed_bytes > before); // the old scratch's pages went back
+    tbl.releaseScratch();
+    try testing.expect(fa.freed_bytes > before); // the sort's pages went back
+    try testing.expectEqual(@as(?usize, null), tbl.sort_col); // no header claiming an unapplied sort
     try testing.expect(tbl.perm == null);
-    tbl.clickHeader(1); // and a fresh scratch works
-    try testing.expect(tbl.perm != null);
+    try testing.expect(tbl.control.needs_measure);
+    // Data order is placed again: rows 0 and 1 are shown, and row 2 (which the sort had placed) has no rect.
+    try testing.expectEqual(@as(u16, 1), tbl.cellButton(.at(0), 1).?.rect.y);
+    try testing.expectEqual(@as(u16, 2), tbl.cellButton(.at(1), 1).?.rect.y);
+    try testing.expectEqual(@as(u16, 0), tbl.cellButton(.at(2), 1).?.rect.h);
 }
 
 test "TableView: a cursor move rewrites the rows it touches, not every row x column" {

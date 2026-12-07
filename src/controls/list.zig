@@ -273,7 +273,7 @@ pub const List = struct {
         return scroll_cursor.nativeRowsFit(self.control.rect.h, self.nat_pad, self.nat_lh);
     }
 
-    /// NATIVE only: shift `scroll_top` so the selected row stays within the visible window (cursor-follow,
+    /// NATIVE only: shift `win.top` so the selected row stays within the visible window (cursor-follow,
     /// mirroring `TableView.scrollToCursor`). No-op in CELL mode (the render paints every row) or before the
     /// first layout (rect.h == 0). Driven off `selectedIndex()` so a signal-driven selection follows too.
     fn scrollToSelected(self: *List) void {
@@ -284,7 +284,7 @@ pub const List = struct {
     }
 
     /// The arrange pass's follow: only when the selection or the viewport changed since the last one (the
-    /// first layout, a resize, a selection a bound signal moved). A wheel moves `scroll_top` without the
+    /// first layout, a resize, a selection a bound signal moved). A wheel moves `win.top` without the
     /// selection, and the layout that follows must leave it there.
     fn followIfChanged(self: *List) void {
         if (self.nat_lh == 0 or self.control.rect.h == 0) return;
@@ -390,8 +390,8 @@ pub const List = struct {
     }
 
     /// Where the rows are shown. Cell look: where they were arranged. Native look: `paintFn` draws row `i`
-    /// at `inner.y + (i - scroll_top) * lh` inside the frame, and the visible window's rows are arranged at
-    /// `rect.y + (i - scroll_top) * lh` (see `layoutRows`), so the offset is just the frame inset; the
+    /// at `inner.y + (i - win.top) * lh` inside the frame, and the visible window's rows are arranged at
+    /// `rect.y + (i - win.top) * lh` (see `layoutRows`), so the offset is just the frame inset; the
     /// clip is the field's whole rows, so the frame and the slack under the last row hit the List itself.
     fn contentViewFn(c: *const Control) core.ContentView {
         const self: *const List = @fieldParentPtr("control", c);
@@ -480,8 +480,8 @@ pub const List = struct {
         const has_focus = c.focused and painter.ps.host_focused;
         const accent_ink = painter.ink(theme, .accent);
 
-        // VIRTUALIZED: the visible window starts at `scroll_top` (cursor-follow keeps the selection inside
-        // it — synced in arrange / setSelected). Display row `i` paints at `inner.y + (i - scroll_top)×lh`.
+        // VIRTUALIZED: the visible window starts at `win.top` (cursor-follow keeps the selection inside
+        // it — synced in arrange / setSelected). Display row `i` paints at `inner.y + (i - win.top)×lh`.
         var i: usize = self.win.top;
         while (i < self.rows.len) : (i += 1) {
             const rel: u32 = @intCast(i - self.win.top);
@@ -1036,7 +1036,7 @@ test "List native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
     try testing.expectEqual(s.theme.color(.fg), s.at(0, 0).fg); // unselected row fg
 }
 
-// ── 01KW9AVCY: native scrolling / virtualization — paintFn honors scroll_top + cursor-follow ──────────
+// ── 01KW9AVCY: native scrolling / virtualization — paintFn honors win.top + cursor-follow ──────────
 
 const native_pm = core.PixelMetrics{}; // defaults: bevel_width=2, control_pad=4 → pad=6; font8x8 line_height=8
 
@@ -1066,7 +1066,7 @@ test "List native virt: cursor-follow scrolls the window; the selected row paint
     _ = list.control.measure(.{ .w = 200, .h = 40 }, nativeCtx()); // 3 rows visible
     list.control.arrange(.{ .x = 0, .y = 0, .w = 200, .h = 40 });
     try testing.expectEqual(@as(usize, 3), list.viewportRows());
-    // Select the LAST item: scroll_top must follow so it stays visible (the bug = it didn't, last was clipped).
+    // Select the LAST item: win.top must follow so it stays visible (the bug = it didn't, last was clipped).
     list.setSelected(9, false);
     try testing.expectEqual(@as(usize, 7), list.win.top); // window [7,8,9] keeps row 9 at the bottom
     // Paint: the selected row's accent highlight lands inside the field (it scrolled into view).
@@ -1090,7 +1090,7 @@ test "List native virt: cursor-follow scrolls the window; the selected row paint
     try testing.expect(found); // the selected row is rendered within the viewport — reachable, not clipped off
 }
 
-test "List native virt: a list shorter than the viewport never scrolls (scroll_top stays 0)" {
+test "List native virt: a list shorter than the viewport never scrolls (win.top stays 0)" {
     var buf: [4096]u8 = undefined;
     var fba = std.heap.FixedBufferAllocator.init(&buf);
     const items = [_][]const u8{ "x", "y" };
@@ -1101,7 +1101,7 @@ test "List native virt: a list shorter than the viewport never scrolls (scroll_t
     try testing.expectEqual(@as(usize, 0), list.win.top);
 }
 
-test "List native virt: an empty list does not scroll or panic (scroll_top stays 0)" {
+test "List native virt: an empty list does not scroll or panic (win.top stays 0)" {
     var fba = std.heap.FixedBufferAllocator.init(&[_]u8{});
     var list = try List.init(fba.allocator(), &.{});
     list.nat_lh = 8; // pretend native; no rows, no selection
@@ -1179,9 +1179,9 @@ test "List.follow_sv: wired with key navigation — arrows scroll the viewport" 
 
 test "List native nav: arrow-up at list bottom moves selection within viewport before scrolling" {
     // 10-item list, 3-row native viewport (pad=6, lh=8, rect.h=40 → inner_h=28 → vis=3).
-    // Navigate DOWN to the last item (index 9) via key presses so scroll_top=7, viewport=[7,8,9].
+    // Navigate DOWN to the last item (index 9) via key presses so win.top=7, viewport=[7,8,9].
     // Windows-style rule: pressing UP moves the SELECTION within the visible rows first;
-    // the viewport (scroll_top) only advances ONCE the selection would leave the top of the window.
+    // the viewport (win.top) only advances ONCE the selection would leave the top of the window.
     var buf: [8192]u8 = undefined;
     var fba = std.heap.FixedBufferAllocator.init(&buf);
     const items = [_][]const u8{ "i0", "i1", "i2", "i3", "i4", "i5", "i6", "i7", "i8", "i9" };
@@ -1193,15 +1193,15 @@ test "List native nav: arrow-up at list bottom moves selection within viewport b
     for (0..10) |_| _ = list.control.keystroke(Keystroke.key(.arrow_down));
     try testing.expectEqual(@as(?usize, 9), list.selectedIndex());
     try testing.expectEqual(@as(usize, 7), list.win.top); // viewport [7,8,9]
-    // UP press 1: selection moves 9→8, stays within viewport — scroll_top must NOT change.
+    // UP press 1: selection moves 9→8, stays within viewport — win.top must NOT change.
     _ = list.control.keystroke(Keystroke.key(.arrow_up));
     try testing.expectEqual(@as(?usize, 8), list.selectedIndex());
     try testing.expectEqual(@as(usize, 7), list.win.top); // still [7,8,9]
-    // UP press 2: selection moves 8→7 (viewport top) — scroll_top must still NOT change.
+    // UP press 2: selection moves 8→7 (viewport top) — win.top must still NOT change.
     _ = list.control.keystroke(Keystroke.key(.arrow_up));
     try testing.expectEqual(@as(?usize, 7), list.selectedIndex());
     try testing.expectEqual(@as(usize, 7), list.win.top); // still [7,8,9], sel at top
-    // UP press 3: selection moves 7→6 (leaves the viewport top) — scroll_top advances by 1.
+    // UP press 3: selection moves 7→6 (leaves the viewport top) — win.top advances by 1.
     _ = list.control.keystroke(Keystroke.key(.arrow_up));
     try testing.expectEqual(@as(?usize, 6), list.selectedIndex());
     try testing.expectEqual(@as(usize, 6), list.win.top); // now [6,7,8]
@@ -1244,7 +1244,7 @@ test "List.follow_sv: arrow-up at list bottom moves selection within viewport be
 
 // ── the wheel (pointer-model.md item 7) ─────────────────────────────────────────────────────────
 
-test "List native wheel: scroll_top moves by rows, never the selection, and a layout pass leaves a wheeled view where it is" {
+test "List native wheel: win.top moves by rows, never the selection, and a layout pass leaves a wheeled view where it is" {
     var buf: [8192]u8 = undefined;
     var fba = std.heap.FixedBufferAllocator.init(&buf);
     const items = [_][]const u8{ "i0", "i1", "i2", "i3", "i4", "i5", "i6", "i7", "i8", "i9" };
