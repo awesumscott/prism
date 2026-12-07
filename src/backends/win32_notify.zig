@@ -32,11 +32,12 @@ const WM_NOTIFYFORMAT: u32 = 0x0055;
 const WM_COMMAND: u32 = 0x0111;
 const WM_HSCROLL: u32 = 0x0114;
 const WM_VSCROLL: u32 = 0x0115;
+const WM_PARENTNOTIFY: u32 = 0x0210; // a mouse press on a descendant: the top level's light dismiss needs it (01M970B8HX item 4)
 
 /// True when `msg` (with `lparam`) is a child-to-parent notification a pass-through container must forward to its parent.
 pub fn forwardsToParent(msg: u32, lparam: isize) bool {
     return switch (msg) {
-        WM_COMMAND, WM_NOTIFY, WM_NOTIFYFORMAT, WM_DRAWITEM, WM_MEASUREITEM, WM_DELETEITEM, WM_COMPAREITEM, WM_VKEYTOITEM, WM_CHARTOITEM => true,
+        WM_PARENTNOTIFY, WM_COMMAND, WM_NOTIFY, WM_NOTIFYFORMAT, WM_DRAWITEM, WM_MEASUREITEM, WM_DELETEITEM, WM_COMPAREITEM, WM_VKEYTOITEM, WM_CHARTOITEM => true,
         WM_CTLCOLORMSGBOX...WM_CTLCOLORSTATIC => true,
         WM_HSCROLL, WM_VSCROLL => lparam != 0, // lParam == 0: the container's own frame scrollbar
         else => false,
@@ -46,6 +47,10 @@ pub fn forwardsToParent(msg: u32, lparam: isize) bool {
 test "the child-to-parent family is forwarded" {
     for ([_]u32{ WM_COMMAND, WM_NOTIFY, WM_DRAWITEM, WM_MEASUREITEM, WM_NOTIFYFORMAT, WM_CTLCOLOREDIT, WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_CTLCOLORLISTBOX, WM_CTLCOLORSCROLLBAR }) |m|
         try std.testing.expect(forwardsToParent(m, 0x1234));
+}
+
+test "a descendant's mouse-press notice is handed up so the top level can light-dismiss (01M970B8HX item 4)" {
+    try std.testing.expect(forwardsToParent(WM_PARENTNOTIFY, 0x1234));
 }
 
 test "WM_HSCROLL / WM_VSCROLL forward only from a child control, never the container's own frame bar" {

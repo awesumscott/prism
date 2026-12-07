@@ -466,6 +466,7 @@ const SIF_ALL: UINT = SIF_RANGE | SIF_PAGE | SIF_POS; // set all three at once
 const SCROLLBAR_MAX: i32 = 1000;
 // The nMin/nMax we pass: 0 and SCROLLBAR_MAX. The OS sizes the thumb as nPage/(nMax−nMin+1), so
 // the effective travel is [0, SCROLLBAR_MAX − nPage]; we adjust nPos to stay in that range.
+const WM_PARENTNOTIFY: UINT = 0x0210; // a child was created/destroyed or took a mouse press (LOWORD(wParam) = the event)
 const WM_VSCROLL: UINT = 0x0115; // vertical scroll — a vertical scrollbar thumb moved (winuser.h)
 // SetScrollInfo: set the scrollbar's range/page/position from a SCROLLINFO. Returns the final pos.
 // fRedraw (last arg) = 1 → repaint the control immediately.
@@ -1782,6 +1783,12 @@ const PopupShellData = struct {
     /// half parks here until its partner folds both into one u21 — the same fold `Window.onChar` does for
     /// the top-level window, kept per shell so two surfaces cannot interleave into each other's pair.
     pending_high_surrogate: u16 = 0,
+    /// The `[first, last)` range of `Window.widgets` this shell's realized content holds (a `.popup` shell only; empty = none).
+    /// A closed shell releases it (`releaseShellContent`) and a reopen realizes afresh: a hidden shell keeps its HWND, never
+    /// entries whose controls its host may free. Ranges sit above the main tree's and in realize order, so releasing one
+    /// re-realizes the shells above it (control ids and tab owners are widget indices).
+    content_first: usize = 0,
+    content_last: usize = 0,
 };
 
 /// One open shell: the prism control it belongs to (the lookup key — `Popup.control`/`CompletionPopup.control`),
@@ -1890,12 +1897,17 @@ fn popupShellProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callcon
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
-        WM_COMMAND => {
-            const notify: u16 = @truncate((wparam >> 16) & 0xFFFF);
-            if (notify == LBN_DBLCLK) {
-                if (popupShellDataFrom(hwnd)) |d| acceptCompletionChoice(d);
+        WM_COMMAND, WM_NOTIFY, WM_HSCROLL, WM_VSCROLL, WM_DRAWITEM => {
+            const d = popupShellDataFrom(hwnd) orelse return DefWindowProcW(hwnd, msg, wparam, lparam);
+            // The completion shell's one native child is the LISTBOX the backend made: its double-click is a pointer choice.
+            if (msg == WM_COMMAND and d.kind == .completion) {
+                const notify: u16 = @truncate((wparam >> 16) & 0xFFFF);
+                if (notify == LBN_DBLCLK) acceptCompletionChoice(d);
+                return 0;
             }
-            return 0;
+            // Every other notification from a native control inside a Popup is the main tree's own: the window's WndProc answers
+            // it by control id / child HWND (`widgets` holds the shell's entries too), exactly as for a ScrollViewer host's children.
+            return wndProc(d.win.hwnd, msg, wparam, lparam);
         },
         else => return DefWindowProcW(hwnd, msg, wparam, lparam),
     }
@@ -2212,6 +2224,12 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             // or C callback whose mutation asked for it.
             if (windowFromHwnd(hwnd)) |w| w.runPendingOsMenu();
             return 0;
+        },
+        WM_PARENTNOTIFY => {
+            // A mouse press landed on a CHILD of this window (a native widget, an island, a scroll host's child: a host hands it up):
+            // the child took the click, so the bare-client `WM_LBUTTONDOWN` below never saw it. It is the same light-dismiss (§3a item 4).
+            if (windowFromHwnd(hwnd)) |w| if (@as(u16, @truncate(wparam)) == ptr.WM_LBUTTONDOWN) w.onOutsideClick();
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
         ptr.WM_MOUSEMOVE, ptr.WM_LBUTTONDOWN, ptr.WM_LBUTTONUP, ptr.WM_RBUTTONDOWN, ptr.WM_RBUTTONUP, ptr.WM_MBUTTONDOWN, ptr.WM_MBUTTONUP, ptr.WM_MOUSEWHEEL, ptr.WM_MOUSEHWHEEL, ptr.WM_MOUSELEAVE, ptr.WM_CAPTURECHANGED => {
             // The pointer on the parent's client area (not swallowed by a child HWND) goes through the window's `PointerRouter` in the
@@ -3227,6 +3245,75 @@ fn dumpRects(c: *prism.Control, depth: usize) void {
     for (c.vtable.children(c)) |k| dumpRects(k, depth + 1);
 }
 
+/// The tables a menu bar build fills (`Window.setMenu` builds into one and commits it on success).
+const MenuBuild = struct {
+    n_cmds: usize = 0,
+    cmds: [MAX_MENU_COMMANDS]MenuCommand = undefined,
+    n_opens: usize = 0,
+    opens: [MAX_MENU_OPENS]MenuOpenHook = undefined,
+    n_accels: usize = 0,
+    accels: [MAX_ACCELS]ACCEL = undefined,
+
+    /// Record an Alt-mnemonic accelerator (`&Open` ⇒ Alt-O) for a leaf command id, if the label has a
+    /// mnemonic and the table isn't full + the VK is representable. Best-effort (overflow / non-letter
+    /// mnemonics are silently skipped — the menu still navigates natively).
+    fn recordAccel(self: *MenuBuild, label: []const u8, cmd_id: u16) void {
+        if (self.n_accels >= MAX_ACCELS) return;
+        const m = menu_mod.mnemonicOf(label) orelse return; // ASCII-lowercased mnemonic char, or none
+        // The VK code for a letter/digit is its ASCII UPPERCASE form (VK_A == 'A' == 0x41, VK_0 == '0').
+        const vk: u16 = std.ascii.toUpper(m);
+        self.accels[self.n_accels] = .{ .fVirt = FVIRTKEY | FALT, .key = vk, .cmd = cmd_id };
+        self.n_accels += 1;
+    }
+};
+
+/// Append the neutral `items` into the win32 `hmenu` (preorder): a separator → MF_SEPARATOR; a branch →
+/// a CreatePopupMenu recursed into, then MF_POPUP|MF_STRING; a leaf → MF_STRING with a fresh command id.
+/// USER32 parses the raw `&`-bearing label natively (so Alt-mnemonics work), so we pass `label` straight
+/// through. The neutral `parseMnemonic` stays available for backends that draw their own menus. A popup that is not
+/// yet appended to `hmenu` when something fails is destroyed here; one that is appended dies with its menu.
+fn appendMenuItems(b: *MenuBuild, hmenu: HMENU, items: []const menu_mod.MenuItem) !void {
+    var buf: [256]u16 = undefined;
+    for (items) |it| {
+        if (it.isSeparator()) {
+            _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, null);
+            continue;
+        }
+        const label = toWide(&buf, it.label) catch continue; // a bad label ⇒ skip this item
+        if (it.isBranch()) {
+            const popup = CreatePopupMenu() orelse return error.CreateMenuFailed;
+            errdefer _ = DestroyMenu(popup);
+            try appendMenuItems(b, popup, it.children); // recurse: nested submenus supported
+            if (AppendMenuW(hmenu, MF_POPUP | MF_STRING, @intFromPtr(popup), label) == 0) return error.CreateMenuFailed;
+            // Record the branch's on_open hook so WM_INITMENUPOPUP can fire it.
+            if (it.on_open) |cb| {
+                if (b.n_opens < MAX_MENU_OPENS) {
+                    b.opens[b.n_opens] = .{
+                        .popup = popup,
+                        .on_open = cb,
+                        .ctx = it.on_open_ctx orelse it.ctx,
+                    };
+                    b.n_opens += 1;
+                }
+            }
+        } else {
+            // a leaf: assign a command id (MENU_ID_BASE + table index); record its action for routing
+            if (b.n_cmds >= MAX_MENU_COMMANDS) return error.MenuFull;
+            const id: UINT_PTR = MENU_ID_BASE + b.n_cmds;
+            if (it.action) |act| {
+                b.cmds[b.n_cmds] = .{ .action = act, .ctx = it.ctx };
+            } else {
+                b.cmds[b.n_cmds] = .{ .action = noopMenuAction, .ctx = null };
+            }
+            b.n_cmds += 1;
+            // Record an Alt-mnemonic accelerator for an action-bearing leaf (Alt-O fires `&Open`'s
+            // command directly, even from a focused child). Action-less leaves get no accelerator.
+            if (it.action != null) b.recordAccel(it.label, @intCast(id));
+            _ = AppendMenuW(hmenu, MF_STRING, id, label);
+        }
+    }
+}
+
 pub const Window = struct {
     hwnd: HWND,
     hinst: HINSTANCE,
@@ -3327,6 +3414,8 @@ pub const Window = struct {
     /// Re-entrancy guard: the reconcile runs from `sync`, which the OS menu's own modal loop re-enters
     /// through the sync timer. One reconcile at a time.
     reconciling: bool = false,
+    /// Set by a reconcile requested while one is running (`reconcileOverlay`); the running one loops on it.
+    reconcile_again: bool = false,
 
     /// Open a top-level window with the native title bar. `title` is the caption text; `width`/`height`
     /// are the outer window size in pixels. Shows the window; call `pumpUntilClosed` to run it.
@@ -3400,23 +3489,28 @@ pub const Window = struct {
     /// entries; each branch becomes a popup submenu, each leaf a command). Attaches it via `SetMenu`. Leaf
     /// command ids are namespaced at MENU_ID_BASE+ (above the widget id range) and routed by `onMenuCommand`
     /// on WM_COMMAND. A leaf with no `action` is still shown but does nothing (id reserved, action null →
-    /// not recorded, so it's inert). Call after `open`, once: a rebuild must `DestroyMenu` the old bar first. Returns
-    /// `error.MenuFull` if the model exceeds MAX_MENU_COMMANDS.
+    /// not recorded, so it's inert). May be called again to rebuild: the new bar and its tables are built aside and committed
+    /// only once `SetMenu` took the bar, then the old bar is destroyed (this window owns `hmenu`; the caller never destroys
+    /// it), so a failed rebuild leaves the previous menu working and leaks nothing. Returns `error.MenuFull` if the model
+    /// exceeds MAX_MENU_COMMANDS.
     pub fn setMenu(self: *Window, items: []const menu_mod.MenuItem) !void {
-        self.n_menu_cmds = 0;
-        self.n_accels = 0;
-        self.n_menu_opens = 0;
-        if (self.haccel) |h| {
-            _ = DestroyAcceleratorTable(h); // rebuild: drop the prior table
-            self.haccel = null;
-        }
+        var build = MenuBuild{};
         const bar = CreateMenu() orelse return error.CreateMenuFailed;
-        try self.appendItems(bar, items);
-        if (SetMenu(self.hwnd, bar) == 0) {
-            _ = DestroyMenu(bar);
-            return error.SetMenuFailed;
-        }
+        errdefer _ = DestroyMenu(bar); // destroys every popup already appended to it
+        try appendMenuItems(&build, bar, items);
+        if (SetMenu(self.hwnd, bar) == 0) return error.SetMenuFailed;
+        // Committed: the old bar is no longer attached, so it (and its popups) go now; the tables and accelerators swap in.
+        const old = self.hmenu;
         self.hmenu = bar;
+        if (old) |m| _ = DestroyMenu(m);
+        self.n_menu_cmds = build.n_cmds;
+        self.menu_cmds = build.cmds;
+        self.n_menu_opens = build.n_opens;
+        self.menu_opens = build.opens;
+        self.n_accels = build.n_accels;
+        self.accels = build.accels;
+        if (self.haccel) |h| _ = DestroyAcceleratorTable(h);
+        self.haccel = null;
         self.buildAccelTable(); // make Alt-<letter> for each command mnemonic fire its WM_COMMAND
     }
 
@@ -3425,63 +3519,6 @@ pub const Window = struct {
     fn buildAccelTable(self: *Window) void {
         if (self.n_accels == 0) return;
         self.haccel = CreateAcceleratorTableW(self.accels[0..self.n_accels].ptr, @intCast(self.n_accels));
-    }
-
-    /// Record an Alt-mnemonic accelerator (`&Open` ⇒ Alt-O) for a leaf command id, if the label has a
-    /// mnemonic and the table isn't full + the VK is representable. Best-effort (overflow / non-letter
-    /// mnemonics are silently skipped — the menu still navigates natively).
-    fn recordAccel(self: *Window, label: []const u8, cmd_id: u16) void {
-        if (self.n_accels >= MAX_ACCELS) return;
-        const m = menu_mod.mnemonicOf(label) orelse return; // ASCII-lowercased mnemonic char, or none
-        // The VK code for a letter/digit is its ASCII UPPERCASE form (VK_A == 'A' == 0x41, VK_0 == '0').
-        const vk: u16 = std.ascii.toUpper(m);
-        self.accels[self.n_accels] = .{ .fVirt = FVIRTKEY | FALT, .key = vk, .cmd = cmd_id };
-        self.n_accels += 1;
-    }
-
-    /// Append the neutral `items` into the win32 `hmenu` (preorder): a separator → MF_SEPARATOR; a branch →
-    /// a CreatePopupMenu recursed into, then MF_POPUP|MF_STRING; a leaf → MF_STRING with a fresh command id.
-    /// USER32 parses the raw `&`-bearing label natively (so Alt-mnemonics work), so we pass `label` straight
-    /// through. The neutral `parseMnemonic` stays available for backends that draw their own menus.
-    fn appendItems(self: *Window, hmenu: HMENU, items: []const menu_mod.MenuItem) !void {
-        var buf: [256]u16 = undefined;
-        for (items) |it| {
-            if (it.isSeparator()) {
-                _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, null);
-                continue;
-            }
-            const label = toWide(&buf, it.label) catch continue; // a bad label ⇒ skip this item
-            if (it.isBranch()) {
-                const popup = CreatePopupMenu() orelse return error.CreateMenuFailed;
-                try self.appendItems(popup, it.children); // recurse: nested submenus supported
-                _ = AppendMenuW(hmenu, MF_POPUP | MF_STRING, @intFromPtr(popup), label);
-                // Record the branch's on_open hook so WM_INITMENUPOPUP can fire it.
-                if (it.on_open) |cb| {
-                    if (self.n_menu_opens < MAX_MENU_OPENS) {
-                        self.menu_opens[self.n_menu_opens] = .{
-                            .popup = popup,
-                            .on_open = cb,
-                            .ctx = it.on_open_ctx orelse it.ctx,
-                        };
-                        self.n_menu_opens += 1;
-                    }
-                }
-            } else {
-                // a leaf: assign a command id (MENU_ID_BASE + table index); record its action for routing
-                if (self.n_menu_cmds >= MAX_MENU_COMMANDS) return error.MenuFull;
-                const id: UINT_PTR = MENU_ID_BASE + self.n_menu_cmds;
-                if (it.action) |act| {
-                    self.menu_cmds[self.n_menu_cmds] = .{ .action = act, .ctx = it.ctx };
-                } else {
-                    self.menu_cmds[self.n_menu_cmds] = .{ .action = noopMenuAction, .ctx = null };
-                }
-                self.n_menu_cmds += 1;
-                // Record an Alt-mnemonic accelerator for an action-bearing leaf (Alt-O fires `&Open`'s
-                // command directly, even from a focused child). Action-less leaves get no accelerator.
-                if (it.action != null) self.recordAccel(it.label, @intCast(id));
-                _ = AppendMenuW(hmenu, MF_STRING, id, label);
-            }
-        }
     }
 
     /// A menu command id (≥ MENU_ID_BASE) fired: run its recorded action. Out-of-range ⇒ ignored.
@@ -4126,7 +4163,14 @@ pub const Window = struct {
     fn relayout(self: *Window) void {
         if (self.root == null) return;
         self.layoutTree();
-        for (self.widgets[0..self.n_widgets]) |e| {
+        self.placeEntries(0, self.n_widgets);
+    }
+
+    /// Move the native windows of `widgets[lo..hi]` to their controls' arranged rects (`relayout`'s move half, which a popup shell's
+    /// re-layout shares for its own range): status bars re-dock, a scroll host refreshes its range and children, a split's sash
+    /// follows its strip.
+    fn placeEntries(self: *Window, lo: usize, hi: usize) void {
+        for (self.widgets[lo..hi]) |e| {
             if (e.kind == .statusbar) {
                 _ = SendMessageW(e.hwnd, WM_SIZE, 0, 0); // let the auto-docked bar re-stretch to the new width
                 const sb: *const prism.StatusBar = @fieldParentPtr("control", e.control);
@@ -4175,7 +4219,7 @@ pub const Window = struct {
         }
         // Each split's sash window follows its strip. Under a scroll host the host's own reposition (above, via `entryRect`) already
         // placed it with the scroll offset, so only the bookkeeping applies.
-        for (self.widgets[0..self.n_widgets]) |*e| {
+        for (self.widgets[lo..hi]) |*e| {
             if (!e.sash) continue;
             const r = entryRect(e.*);
             if (!e.scroll_child) _ = MoveWindow(e.hwnd, @intCast(r.x), @intCast(r.y), @intCast(r.w), @intCast(r.h), 1);
@@ -4750,6 +4794,11 @@ pub const Window = struct {
         const grid = coords.islandGrid(islandClientSize(hwnd), font);
         if (grid.w == 0 or grid.h == 0) return false;
         trackLeave(hwnd, &d.track, in);
+        // A press on an island is a press outside every overlay surface (§3a item 4), as on the bare client in `onPointer`.
+        switch (in) {
+            .down => |s| if (s.button == .primary) self.onOutsideClick(),
+            else => {},
+        }
         const res = coords.routeIsland(d.control, grid, font, &d.router, self.focus_ring, in);
         settleCapture(hwnd, res.captured or d.router.buttons.any());
         const wheel = in == .wheel;
@@ -5253,8 +5302,10 @@ pub const Window = struct {
         _ = SendMessageW(self.hwnd, WM_SETREDRAW, 0, 0);
         for (self.widgets[0..self.n_widgets]) |e| destroyEntry(e);
         self.n_widgets = 0;
+        self.rerealizeShells(.forget);
         self.layoutTree(); // the selected page changed ⇒ re-measure/arrange before re-realizing
         self.realize(root) catch {};
+        self.rerealizeShells(.restore);
         for (self.widgets[0..self.n_widgets]) |e| e.control.needs_render = false;
         // Re-enable drawing and force ONE full repaint INCLUDING children — RDW_ALLCHILDREN makes the
         // freshly-created widgets (esp. a COMBOBOX, which otherwise stays blank until interacted with) paint.
@@ -5312,10 +5363,22 @@ pub const Window = struct {
     /// the layer must never outlive it (§3a Invariants).
     fn reconcileOverlay(self: *Window) void {
         const layer = self.overlay orelse return;
-        if (self.reconciling) return; // the OS menu's modal loop re-enters `sync` through the timer
+        if (self.reconciling) {
+            self.reconcile_again = true; // a close made from inside this pass (below) or the OS menu's loop: run once more, don't drop it
+            return;
+        }
         self.reconciling = true;
         defer self.reconciling = false;
+        // A close the pass itself provokes (showing one activating shell deactivates another, whose WA_INACTIVE is delivered
+        // synchronously) removes an entry mid-iteration: loop until a whole pass runs with none.
+        while (true) {
+            self.reconcile_again = false;
+            self.reconcilePass(layer);
+            if (!self.reconcile_again) break;
+        }
+    }
 
+    fn reconcilePass(self: *Window, layer: *prism.OverlayLayer) void {
         // 1. Close every surface the layer no longer wants (gone, or now subsumed).
         var i: usize = 0;
         while (i < self.n_surfaces) {
@@ -5354,7 +5417,10 @@ pub const Window = struct {
             },
             .tooltip => self.hideTooltipSurface(),
             .completion_shell, .shell => {
-                if (self.popupShellEntryIdx(s.control)) |idx| _ = ShowWindow(self.popup_shells[idx].hwnd, SW_HIDE);
+                if (self.popupShellEntryIdx(s.control)) |idx| {
+                    _ = ShowWindow(self.popup_shells[idx].hwnd, SW_HIDE);
+                    self.releaseShellContent(self.popup_shells[idx].data); // the HWND is kept for reuse; the content is not
+                }
             },
             .subsumed => {},
         }
@@ -5425,7 +5491,9 @@ pub const Window = struct {
     fn closeEntryFromView(self: *Window, control: *prism.Control) void {
         const layer = self.overlay orelse return;
         _ = layer.remove(control);
-        _ = layer.changedSince(&self.overlay_seen); // this window IS the change's origin; don't re-see it
+        // This window IS the change's origin, so don't re-see it, unless a reconcile is running: it is mid-iteration over the
+        // very entries this removed from, and `reconcileOverlay` asks it for another pass.
+        if (!self.reconciling) _ = layer.changedSince(&self.overlay_seen);
         self.reconcileOverlay();
     }
 
@@ -5449,12 +5517,19 @@ pub const Window = struct {
         self.pending_os_menu = null;
         const layer = self.overlay orelse return;
         if (!layer.contains(control)) return; // closed again before the post was delivered
+        // Whatever happens from here (a build failure included), the OS menu is gone or never was: a VIEW close, so it runs the
+        // control's own model step and then leaves the layer. An early return that skipped it would leave an invisible `.os_menu`
+        // surface owning the keyboard (`routeKey` hands the topmost entry with a keystroke handler every key).
+        var session: OsMenuSession = undefined;
+        var tracked = false;
+        defer self.closeOsMenuView(layer, control, if (tracked) &session else null);
         const cm = overlay_plan.contextMenuOf(control) orelse return;
         const entry = self.entryFor(control) orelse return;
 
         const hmenu = CreatePopupMenu() orelse return;
         defer _ = DestroyMenu(hmenu);
-        var session = OsMenuSession{ .root = cm };
+        session = OsMenuSession{ .root = cm };
+        tracked = true;
         session.recordLevel(hmenu, cm);
         appendContextMenuItems(&session, hmenu, cm.items, null, cm.invoke_caps) catch return;
 
@@ -5463,14 +5538,15 @@ pub const Window = struct {
         const flags: UINT = TPM_RETURNCMD | TPM_RIGHTBUTTON;
         const chosen = TrackPopupMenuEx(hmenu, flags, pt.x, pt.y, self.hwnd, null);
         self.menu_session = null;
-
-        // Whatever happened, the OS menu is gone: this is a VIEW close, so it runs the control's own
-        // model step and then leaves the layer — never a hidden window with an entry still open.
         if (chosen > 0) self.fireOsMenuChoice(&session, @intCast(chosen - 1));
-        cm.closeCascade(); // the fired leaf's close, and the cancel's: every level leaves the layer
-        // `closeCascade` walks UP from `cm`: a cancel with a cascade the OS had opened leaves that child level in the layer, and
-        // with its parent gone the next reconcile would project it as a menu of its own. Close every level the session tracked.
-        for (session.levels[0..session.n_levels]) |l| l.cm.close();
+    }
+
+    /// The close `runPendingOsMenu` ends in on every path: the control's own close (the fired leaf's, the cancel's), every level
+    /// the session tracked (`closeCascade` walks UP from `cm`, so a cancel with a cascade the OS had opened would leave that child
+    /// level in the layer, and with its parent gone the next reconcile would project it as a menu of its own), then the entry itself.
+    fn closeOsMenuView(self: *Window, layer: *prism.OverlayLayer, control: *prism.Control, session: ?*OsMenuSession) void {
+        if (overlay_plan.contextMenuOf(control)) |cm| cm.closeCascade();
+        if (session) |ss| for (ss.levels[0..ss.n_levels]) |l| l.cm.close();
         _ = layer.remove(control); // a cascade root whose `layer` was never recorded still closes
         _ = layer.changedSince(&self.overlay_seen);
         if (self.surfaceIdx(control)) |idx| self.dropSurfaceAt(idx);
@@ -5620,7 +5696,77 @@ pub const Window = struct {
         const e = self.popup_shells[idx];
         const p = self.placeEntry(entry);
         _ = SetWindowPos(e.hwnd, HWND_TOP, p.origin.x, p.origin.y, @intCast(p.size.w), @intCast(p.size.h), 0);
+        // The shell's client size just changed with its outer size: its content is measured and arranged against the NEW client
+        // (a reopened shell has none yet and realizes it), and a completion LISTBOX takes the new size.
+        self.fitShell(e.data, e.hwnd);
         _ = ShowWindow(e.hwnd, if (e.data.activating) SW_SHOW else SW_SHOWNA);
+    }
+
+    /// Bring a shell's content to its current client size: a `.popup` shell with no content realizes it; one with content is
+    /// re-measured, re-arranged and its windows moved; a completion shell resizes its LISTBOX.
+    fn fitShell(self: *Window, data: *PopupShellData, hwnd: HWND) void {
+        switch (data.kind) {
+            .completion => if (data.listbox_hwnd) |lb| {
+                const client = shellClientSize(hwnd);
+                _ = SetWindowPos(lb, null, 0, 0, @intCast(client.w), @intCast(client.h), SWP_NOZORDER | SWP_NOACTIVATE);
+            },
+            .popup => {
+                const c = data.control;
+                const client = shellClientSize(hwnd);
+                _ = c.measure(client, layoutPx(&self.measure_ctx, &self.pixel_metrics));
+                c.arrange(.{ .x = 0, .y = 0, .w = client.w, .h = client.h }); // shell-local
+                if (data.content_last == data.content_first) {
+                    const saved_hwnd = self.hwnd;
+                    self.hwnd = hwnd;
+                    defer self.hwnd = saved_hwnd;
+                    const first = self.n_widgets;
+                    self.realize(if (data.popup) |pp| pp.child else c) catch {};
+                    data.content_first = first;
+                    data.content_last = self.n_widgets;
+                } else self.placeEntries(data.content_first, data.content_last);
+            },
+        }
+    }
+
+    /// Destroy a closed shell's realized widget entries (`[content_first, content_last)`) and compact `widgets`; the shell's HWND
+    /// stays for reuse. Control ids and `tab_owner` are widget indices, so the shells realized after this one (ranges above it)
+    /// cannot just shift down: their content is released with it and realized again at its new place.
+    fn releaseShellContent(self: *Window, data: *PopupShellData) void {
+        if (data.content_last == data.content_first) return;
+        const cut = data.content_first;
+        var later: [MAX_POPUP_SHELLS]*PopupShellData = undefined;
+        var n_later: usize = 0;
+        for (self.popup_shells[0..self.n_popup_shells]) |e| {
+            const d = e.data;
+            if (d == data or d.content_last == d.content_first or d.content_first < data.content_last) continue;
+            var k = n_later; // keep `later` in widget order
+            while (k > 0 and later[k - 1].content_first > d.content_first) : (k -= 1) later[k] = later[k - 1];
+            later[k] = d;
+            n_later += 1;
+        }
+        for (self.widgets[cut..self.n_widgets]) |e| destroyEntry(e);
+        self.n_widgets = cut;
+        data.content_first = 0;
+        data.content_last = 0;
+        for (later[0..n_later]) |d| {
+            d.content_first = 0;
+            d.content_last = 0;
+            if (self.popupShellEntryIdx(d.control)) |i| self.fitShell(d, self.popup_shells[i].hwnd);
+        }
+    }
+
+    /// The main tree's entries were just discarded (`rebuildBody` destroyed every one, shells' content included): forget the shell
+    /// ranges, then realize again the content of every shell still open.
+    fn rerealizeShells(self: *Window, comptime phase: enum { forget, restore }) void {
+        for (self.popup_shells[0..self.n_popup_shells]) |e| {
+            switch (phase) {
+                .forget => {
+                    e.data.content_first = 0;
+                    e.data.content_last = 0;
+                },
+                .restore => if (self.surfaceIdx(e.control) != null) self.fitShell(e.data, e.hwnd),
+            }
+        }
     }
 
     /// Create a fresh owned `WS_POPUP` shell at `p`, tagged with `data` for the shell's own WndProc.
@@ -5661,6 +5807,7 @@ pub const Window = struct {
             const victim = for (self.popup_shells[0..self.n_popup_shells], 0..) |e, i| {
                 if (IsWindowVisible(e.hwnd) == 0) break i;
             } else return error.PopupShellFull;
+            self.releaseShellContent(self.popup_shells[victim].data); // a hidden shell's content is already released: this is the backstop
             _ = DestroyWindow(self.popup_shells[victim].hwnd);
             std.heap.page_allocator.destroy(self.popup_shells[victim].data);
             std.mem.copyForwards(PopupShellEntry, self.popup_shells[victim .. self.n_popup_shells - 1], self.popup_shells[victim + 1 .. self.n_popup_shells]);
@@ -5712,13 +5859,7 @@ pub const Window = struct {
             return err;
         };
 
-        const client = shellClientSize(hwnd);
-        _ = entry.control.measure(client, layoutPx(&self.measure_ctx, &self.pixel_metrics));
-        entry.control.arrange(.{ .x = 0, .y = 0, .w = client.w, .h = client.h }); // shell-local
-        const saved_hwnd = self.hwnd;
-        self.hwnd = hwnd;
-        self.realize(if (popup) |p| p.child else entry.control) catch {};
-        self.hwnd = saved_hwnd;
+        self.fitShell(data, hwnd);
     }
 
     /// Realize a `.completion_list` entry: the SAME shell kind, hosting a native LISTBOX populated from
@@ -5786,7 +5927,7 @@ pub const Window = struct {
             0,
             win32_tooltip.TOOLTIPS_CLASSW,
             std.unicode.utf8ToUtf16LeStringLiteral(""),
-            WS_POPUP | win32_tooltip.TTS_ALWAYSTIP,
+            WS_POPUP | win32_tooltip.TTS_ALWAYSTIP | win32_tooltip.TTS_NOPREFIX, // NOPREFIX: "Save & Exit" keeps its `&`, a tab is not truncated at
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -5812,8 +5953,11 @@ pub const Window = struct {
         const tip: *const prism.Tooltip = @fieldParentPtr("control", @as(*const prism.Control, entry.control));
         const hwnd = try self.ensureTooltipCreated();
         var buf: [512]u16 = undefined;
-        const wide = try toWide(&buf, tip.text);
-        var ti = win32_tooltip.trackToolInfo(self.hwnd, TOOLTIP_TOOL_ID, wide);
+        // The tip is not truncated: text past the stack buffer goes to the heap (a truncating `toWide` would fail on, and so
+        // never show, a tip over 511 UTF-16 units, and retry on every generation).
+        const wide = try wide_mod.Wide.init(&buf, tip.text, std.heap.page_allocator);
+        defer wide.deinit(std.heap.page_allocator);
+        var ti = win32_tooltip.trackToolInfo(self.hwnd, TOOLTIP_TOOL_ID, wide.z.ptr);
         _ = SendMessageW(hwnd, win32_tooltip.TTM_UPDATETIPTEXTW, 0, @bitCast(@intFromPtr(&ti)));
         const pt = self.entryScreenOrigin(entry);
         _ = SendMessageW(hwnd, win32_tooltip.TTM_TRACKPOSITION, 0, makeLong(pt.x, pt.y));
@@ -5977,7 +6121,9 @@ pub const Window = struct {
             self.haccel = null;
         }
         if (self.hmenu) |m| {
-            _ = DestroyMenu(m);
+            // A live window still owns its attached bar: detach it so DestroyMenu is ours to do. A destroyed window took the bar with it
+            // (a handle a second DestroyMenu would hit again).
+            if (IsWindow(self.hwnd) != 0 and SetMenu(self.hwnd, null) != 0) _ = DestroyMenu(m);
             self.hmenu = null;
         }
         // Free owner-draw, scroll-host, sash and LISTBOX-hook heap data (the parent window's destruction reaps the child HWNDs).
@@ -8609,4 +8755,371 @@ test "clipboard: prism.clipboard.setText puts CF_UNICODETEXT on the OS clipboard
     const again = (try vClipboardText(alloc, w.hwnd)) orelse return error.NoClipboardText;
     defer alloc.free(again);
     try testing.expectEqualStrings(got, again);
+}
+
+// ── overlay shells, menus, light dismiss (01M970B8HX): in-process checks, messages sent from the test thread ──
+
+extern "user32" fn IsMenu(HMENU) callconv(.winapi) BOOL;
+extern "user32" fn GetMenu(HWND) callconv(.winapi) HMENU;
+
+var v_fly_clicks: u32 = 0;
+fn vFlyClicked(_: *prism.Control, _: ?*anyopaque) void {
+    v_fly_clicks += 1;
+}
+
+/// A Popup holding one Button, on the heap so a test can free it the way a host does when it closes the popup.
+const VFlyout = struct {
+    btn: prism.Button,
+    pop: prism.Popup,
+
+    fn create(label: []const u8) !*VFlyout {
+        const f = try testing.allocator.create(VFlyout);
+        f.btn = prism.Button.init(label, &.{.{ .verb = .invoke, .handler = vFlyClicked }});
+        f.pop = prism.Popup.init(&f.btn.control);
+        return f;
+    }
+    fn destroy(f: *VFlyout) void {
+        testing.allocator.destroy(f);
+    }
+};
+
+/// The id its shell sees for `c`'s realized entry: widget index + 1, or null when it has no entry.
+fn vCtlId(w: *Window, c: *const prism.Control) ?u16 {
+    for (w.widgets[0..w.n_widgets], 0..) |e, i| if (e.control == c) return @intCast(i + 1);
+    return null;
+}
+
+fn vEntryHwnd(w: *Window, c: *const prism.Control) HWND {
+    for (w.widgets[0..w.n_widgets]) |e| if (e.control == c) return e.hwnd;
+    return null;
+}
+
+test "popup shells: a closed Popup releases its widgets, so a freed Popup is never read by the next sync, and a flyout Button reaches the model (01M970B8HX items 1 and 5)" {
+    var main_label = prism.TextBlock.init("main");
+    var layer = prism.OverlayLayer{};
+    var w = try Window.open("verify shell release", 500, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&main_label.control);
+    w.setOverlay(&layer);
+    const main_n = w.n_widgets;
+    const a = try VFlyout.create("A");
+    _ = try layer.push(&a.pop.control, .{ .x = 10, .y = 10, .w = 140, .h = 60 }, null);
+    w.sync();
+    vPump(50);
+    try testing.expectEqual(main_n + 1, w.n_widgets);
+    const shell = w.shellHwndFor(&a.pop.control);
+    try testing.expect(GetParent(vEntryHwnd(&w, &a.btn.control)) == shell);
+
+    // Item 5: a Button inside a flyout reaches the model through the shell's WM_COMMAND (it used to answer only LBN_DBLCLK).
+    v_fly_clicks = 0;
+    _ = SendMessageW(shell, WM_COMMAND, vCtlId(&w, &a.btn.control).?, @bitCast(@intFromPtr(vEntryHwnd(&w, &a.btn.control))));
+    try testing.expectEqual(@as(u32, 1), v_fly_clicks);
+
+    // Close it and free the host's controls: the shell keeps its HWND but none of the entries, so the next sync reads no freed control.
+    try testing.expect(layer.remove(&a.pop.control));
+    w.sync();
+    try testing.expectEqual(main_n, w.n_widgets);
+    try testing.expect(w.shellHwndFor(&a.pop.control) != null);
+    try testing.expect(IsWindowVisible(shell) == 0);
+    a.destroy();
+    w.sync();
+    vPump(20);
+
+    // A reopen realizes afresh.
+    const c = try VFlyout.create("C");
+    defer c.destroy();
+    _ = try layer.push(&c.pop.control, .{ .x = 10, .y = 10, .w = 140, .h = 60 }, null);
+    w.sync();
+    try testing.expectEqual(main_n + 1, w.n_widgets);
+    _ = layer.remove(&c.pop.control);
+    w.sync();
+    try testing.expectEqual(main_n, w.n_widgets);
+}
+
+test "popup shells: closing the lower of two open shells re-realizes the upper at the freed slot, ids matching (01M970B8HX item 1)" {
+    var main_label = prism.TextBlock.init("main");
+    var layer = prism.OverlayLayer{};
+    var w = try Window.open("verify shell reflow", 500, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&main_label.control);
+    w.setOverlay(&layer);
+    const main_n = w.n_widgets;
+    // Labels hold no focus target, so both shells are non-activating and stay open together.
+    var la = prism.TextBlock.init("alpha");
+    var lb = prism.TextBlock.init("beta");
+    var pa = prism.Popup.init(&la.control);
+    var pb = prism.Popup.init(&lb.control);
+    _ = try layer.push(&pa.control, .{ .x = 10, .y = 10, .w = 140, .h = 40 }, null);
+    _ = try layer.push(&pb.control, .{ .x = 200, .y = 10, .w = 140, .h = 40 }, null);
+    w.sync();
+    try testing.expectEqual(main_n + 2, w.n_widgets);
+    try testing.expect(w.widgets[main_n + 1].control == &lb.control);
+    try testing.expect(layer.remove(&pa.control));
+    w.sync();
+    try testing.expectEqual(main_n + 1, w.n_widgets);
+    try testing.expect(w.widgets[main_n].control == &lb.control);
+    try testing.expect(GetParent(w.widgets[main_n].hwnd) == w.shellHwndFor(&pb.control));
+    try testing.expect(IsWindowVisible(w.widgets[main_n].hwnd) != 0);
+    try testing.expectEqual(@as(usize, 1), w.n_surfaces);
+}
+
+test "reconcile: an activating shell shown while another is open closes the other through the model, and its surface is ended (01M970B8HX item 6)" {
+    var main_label = prism.TextBlock.init("main");
+    var layer = prism.OverlayLayer{};
+    var w = try Window.open("verify reconcile rerun", 500, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&main_label.control);
+    w.setOverlay(&layer);
+    const a = try VFlyout.create("A");
+    defer a.destroy();
+    const b = try VFlyout.create("B");
+    defer b.destroy();
+    _ = try layer.push(&a.pop.control, .{ .x = 10, .y = 10, .w = 140, .h = 60 }, null);
+    w.sync();
+    _ = try layer.push(&b.pop.control, .{ .x = 200, .y = 10, .w = 140, .h = 60 }, null);
+    w.sync(); // showing B's shell activates it, and A's WA_INACTIVE arrives inside this reconcile
+    vPump(50);
+    w.sync();
+    // Whatever the OS did with activation, the layer and the surfaces agree: a closed entry holds no visible shell.
+    for ([_]*prism.Popup{ &a.pop, &b.pop }) |p| {
+        const open = layer.contains(&p.control);
+        try testing.expectEqual(open, w.surfaceIdx(&p.control) != null);
+        try testing.expectEqual(open, IsWindowVisible(w.shellHwndFor(&p.control)) != 0);
+    }
+    try testing.expectEqual(layer.count, w.n_surfaces);
+}
+
+test "popup shells: a flyout List's double-click reaches the model and leaves the popup open (01M970B8HX item 5)" {
+    var main_label = prism.TextBlock.init("main");
+    var layer = prism.OverlayLayer{};
+    var w = try Window.open("verify shell list", 500, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&main_label.control);
+    w.setOverlay(&layer);
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var list = try prism.List.init(arena.allocator(), &v_candidates);
+    var pop = prism.Popup.init(&list.control);
+    _ = try layer.push(&pop.control, .{ .x = 10, .y = 10, .w = 160, .h = 120 }, null);
+    w.sync();
+    const lb = vEntryHwnd(&w, &list.control);
+    try testing.expect(lb != null);
+    const shell = w.shellHwndFor(&pop.control);
+    _ = SendMessageW(shell, WM_COMMAND, (@as(usize, LBN_DBLCLK) << 16) | vCtlId(&w, &list.control).?, @bitCast(@intFromPtr(lb)));
+    try testing.expect(layer.contains(&pop.control)); // a double-click is the List's, not a close of the flyout
+}
+
+test "popup shells: a reused shell is re-measured and re-arranged at its new size, and a completion LISTBOX is resized (01M970B8HX item 2)" {
+    var main_label = prism.TextBlock.init("main");
+    var layer = prism.OverlayLayer{};
+    var w = try Window.open("verify shell relayout", 600, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&main_label.control);
+    w.setOverlay(&layer);
+    const f = try VFlyout.create("Go");
+    defer f.destroy();
+    _ = try layer.push(&f.pop.control, .{ .x = 10, .y = 10, .w = 140, .h = 60 }, null);
+    w.sync();
+    const btn = vEntryHwnd(&w, &f.btn.control);
+    var r0: RECT = undefined;
+    _ = GetWindowRect(btn, &r0);
+    layer.entries[0].rect.w = 300;
+    layer.entries[0].rect.h = 120;
+    layer.gen +%= 1;
+    w.sync();
+    var r1: RECT = undefined;
+    _ = GetWindowRect(btn, &r1);
+    try testing.expect(r1.right - r1.left > r0.right - r0.left);
+    try testing.expect(r1.bottom - r1.top > r0.bottom - r0.top);
+    try testing.expectEqual(@as(i32, 160), (r1.right - r1.left) - (r0.right - r0.left)); // the shell's width grew by 160: so did its child
+
+    var cp = prism.CompletionPopup.init(&v_candidates);
+    cp.show();
+    _ = try layer.push(&cp.control, .{ .x = 300, .y = 200, .w = 80, .h = 60 }, null);
+    w.sync();
+    const cshell = w.shellHwndFor(&cp.control);
+    const lb = w.popup_shells[w.popupShellEntryIdx(&cp.control).?].data.listbox_hwnd;
+    try testing.expect(lb != null);
+    var lr0: RECT = undefined;
+    _ = GetClientRect(lb, &lr0);
+    layer.entries[layer.count - 1].rect.w = 200;
+    layer.entries[layer.count - 1].rect.h = 90;
+    layer.gen +%= 1;
+    w.sync();
+    const cc = Window.shellClientSize(cshell);
+    var lr: RECT = undefined;
+    _ = GetClientRect(lb, &lr);
+    try testing.expectEqual(@as(i32, @intCast(cc.w)), lr.right); // the list fills the new client width
+    try testing.expect(lr.bottom > lr0.bottom and lr.bottom <= @as(i32, @intCast(cc.h))); // and grew to the rows that fit
+}
+
+test "OS menu: a menu whose build fails closes through the model and leaves no invisible surface (01M970B8HX item 3)" {
+    var main_label = prism.TextBlock.init("main");
+    var layer = prism.OverlayLayer{};
+    var w = try Window.open("verify os menu fail", 500, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&main_label.control);
+    w.setOverlay(&layer);
+    var items: [MAX_CM_ITEMS + 2]prism.ContextMenuItem = undefined;
+    for (&items) |*it| it.* = .{ .menu_item = .{ .label = "row" } };
+    var cm = prism.ContextMenu.init(&items); // more rows than the flat command-id space holds: the build fails (MenuFull)
+    _ = try layer.push(&cm.control, .{ .x = 10, .y = 10, .w = 80, .h = 100 }, null);
+    w.sync(); // posts the open
+    vPump(200);
+    try testing.expectEqual(@as(usize, 0), layer.count); // the entry left the layer
+    try testing.expectEqual(@as(usize, 0), w.n_surfaces); // and no surface outlives it, holding the keyboard
+    try testing.expect(w.pending_os_menu == null);
+}
+
+test "light dismiss: a press on a native child, an island or a scroll host's child closes a non-activating surface (01M970B8HX item 4)" {
+    var label = prism.TextBlock.init("main");
+    var card = prism.Card.init("island", &label.control);
+    var tb = prism.TextBlock.init("under a host");
+    var sv = prism.ScrollViewer.init(testing.allocator, &tb.control);
+    var kids = [_]*prism.Control{ &card.control, &sv.control };
+    var stack = prism.StackPanel.init(&kids);
+    var layer = prism.OverlayLayer{};
+    var tip = prism.Tooltip.init("tip");
+    var w = try Window.open("verify light dismiss", 500, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&stack.control);
+    w.setOverlay(&layer);
+    const isl = vOwnerDraw(&w) orelse return error.NoIsland;
+    const host = vWidget(&w, .scrollviewer);
+    try testing.expect(host != null);
+
+    // A press on the island's own window.
+    _ = try layer.push(&tip.control, .{ .x = 50, .y = 50, .w = 60, .h = 20 }, null);
+    w.sync();
+    try testing.expectEqual(@as(usize, 1), layer.count);
+    _ = SendMessageW(isl.hwnd, ptr.WM_LBUTTONDOWN, 1, verifyLParam(3, 3));
+    try testing.expectEqual(@as(usize, 0), layer.count);
+
+    // A press on a native child of the top level: the OS reports it to the parent as WM_PARENTNOTIFY.
+    _ = try layer.push(&tip.control, .{ .x = 50, .y = 50, .w = 60, .h = 20 }, null);
+    w.sync();
+    _ = SendMessageW(w.hwnd, WM_PARENTNOTIFY, ptr.WM_LBUTTONDOWN, 0);
+    try testing.expectEqual(@as(usize, 0), layer.count);
+
+    // The same notice from a child of a scroll host reaches the top level through the host, which is a pass-through container.
+    _ = try layer.push(&tip.control, .{ .x = 50, .y = 50, .w = 60, .h = 20 }, null);
+    w.sync();
+    _ = SendMessageW(host, WM_PARENTNOTIFY, ptr.WM_LBUTTONDOWN, 0);
+    try testing.expectEqual(@as(usize, 0), layer.count);
+
+    // Anything but a primary press is not a dismiss.
+    _ = try layer.push(&tip.control, .{ .x = 50, .y = 50, .w = 60, .h = 20 }, null);
+    w.sync();
+    _ = SendMessageW(w.hwnd, WM_PARENTNOTIFY, ptr.WM_RBUTTONDOWN, 0);
+    try testing.expectEqual(@as(usize, 1), layer.count);
+}
+
+test "tooltip: a tip over 511 UTF-16 units shows in full (01M970B8HX item 8)" {
+    var main_label = prism.TextBlock.init("main");
+    var layer = prism.OverlayLayer{};
+    var w = try Window.open("verify long tip", 500, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&main_label.control);
+    w.setOverlay(&layer);
+    const long: [700]u8 = @splat('x');
+    var tip = prism.Tooltip.init(&long);
+    _ = try layer.push(&tip.control, .{ .x = 20, .y = 20, .w = 100, .h = 20 }, null);
+    try w.showTooltipSurface(layer.entries[0]); // an error here is the tip never showing, retried every generation
+    try testing.expect(w.tooltip_shown);
+    var buf: [1100]u16 = undefined;
+    var ti = win32_tooltip.trackToolInfo(w.hwnd, Window.TOOLTIP_TOOL_ID, @ptrCast(&buf));
+    buf[0] = 0;
+    _ = SendMessageW(w.tooltip_hwnd, TTM_GETTEXTW_, 0, @bitCast(@intFromPtr(&ti)));
+    var n: usize = 0;
+    while (n < buf.len and buf[n] != 0) n += 1;
+    try testing.expect(n >= 700);
+}
+
+const TTM_GETTEXTW_: UINT = 0x0400 + 56;
+
+test "tooltip: the control is created TTS_NOPREFIX, so an '&' is text, not a mnemonic (01M970B8HX item 9)" {
+    var main_label = prism.TextBlock.init("main");
+    var layer = prism.OverlayLayer{};
+    var w = try Window.open("verify tip prefix", 500, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&main_label.control);
+    w.setOverlay(&layer);
+    var amps8 = prism.Tooltip.init("&&&&&&&&");
+    var amps16 = prism.Tooltip.init("&&&&&&&&&&&&&&&&");
+    const e8 = prism.OverlayEntry{ .control = &amps8.control, .rect = .{ .x = 20, .y = 20, .w = 100, .h = 20 }, .anchor = null };
+    const e16 = prism.OverlayEntry{ .control = &amps16.control, .rect = .{ .x = 20, .y = 20, .w = 100, .h = 20 }, .anchor = null };
+    try w.showTooltipSurface(e8);
+    const bubble8 = vBubbleWidth(&w);
+    try w.showTooltipSurface(e16);
+    const bubble16 = vBubbleWidth(&w);
+    // Prefix processing would fold 16 ampersands to 8 and the two bubbles would match.
+    try testing.expect(bubble16 > bubble8);
+    try testing.expect((w.tooltip_hwnd != null) and (vStyleOf(w.tooltip_hwnd) & win32_tooltip.TTS_NOPREFIX != 0));
+}
+
+fn vBubbleWidth(w: *Window) i32 {
+    var empty = [_]u16{0};
+    var ti = win32_tooltip.trackToolInfo(w.hwnd, Window.TOOLTIP_TOOL_ID, @ptrCast(&empty));
+    const r = SendMessageW(w.tooltip_hwnd, win32_tooltip.TTM_GETBUBBLESIZE, 0, @bitCast(@intFromPtr(&ti)));
+    return @intCast(r & 0xFFFF);
+}
+
+fn vMenuNoop(_: ?*anyopaque) void {}
+
+test "setMenu: a rebuild destroys the old bar, a failed one keeps the old bar and its tables and leaks nothing (01M970B8HX item 10)" {
+    var w = try Window.open("verify setmenu", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    const leaves = [_]menu_mod.MenuItem{ .{ .label = "&Open", .action = vMenuNoop }, .{ .label = "&Save", .action = vMenuNoop } };
+    const bar1 = [_]menu_mod.MenuItem{.{ .label = "&File", .children = &leaves }};
+    try w.setMenu(&bar1);
+    const first = w.hmenu;
+    try testing.expect(first != null and GetMenu(w.hwnd) == first);
+    try testing.expectEqual(@as(usize, 2), w.n_menu_cmds);
+
+    // A rebuild: the new bar attaches and the old one is destroyed, not leaked.
+    const bar2 = [_]menu_mod.MenuItem{.{ .label = "&Edit", .children = leaves[0..1] }};
+    try w.setMenu(&bar2);
+    const second = w.hmenu;
+    try testing.expect(second != first and GetMenu(w.hwnd) == second);
+    try testing.expect(IsMenu(first) == 0);
+    try testing.expectEqual(@as(usize, 1), w.n_menu_cmds);
+
+    // A build that fails (more leaves than the command table holds): the previous bar and tables are still the live ones.
+    var many: [MAX_MENU_COMMANDS + 1]menu_mod.MenuItem = undefined;
+    for (&many) |*m| m.* = .{ .label = "x", .action = vMenuNoop };
+    const bar3 = [_]menu_mod.MenuItem{.{ .label = "&Big", .children = &many }};
+    try testing.expectError(error.MenuFull, w.setMenu(&bar3));
+    try testing.expect(w.hmenu == second and GetMenu(w.hwnd) == second and IsMenu(second) != 0);
+    try testing.expectEqual(@as(usize, 1), w.n_menu_cmds);
+    try testing.expect(w.haccel != null);
 }

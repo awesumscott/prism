@@ -59,6 +59,7 @@ pub const TTM_ACTIVATE: u32 = WM_USER + 1; // 0x0401 — wParam: BOOL, enable/di
 pub const TTM_TRACKACTIVATE: u32 = WM_USER + 17; // 0x0411 — wParam: BOOL show/hide, lParam: *TOOLINFOW
 pub const TTM_TRACKPOSITION: u32 = WM_USER + 18; // 0x0412 — lParam: MAKELONG(x, y), SCREEN coords
 pub const TTM_SETMAXTIPWIDTH: u32 = WM_USER + 24; // 0x0418 — lParam: i32 max width in px (-1 = no wrap)
+pub const TTM_GETBUBBLESIZE: u32 = WM_USER + 30; // 0x041E — lParam: *TOOLINFOW; returns MAKELONG(width, height) of the tip's bubble
 pub const TTM_ADDTOOLW: u32 = WM_USER + 50; // 0x0432 — lParam: *TOOLINFOW
 pub const TTM_DELTOOLW: u32 = WM_USER + 51; // 0x0433 — lParam: *TOOLINFOW (matching hwnd/uId)
 pub const TTM_UPDATETIPTEXTW: u32 = WM_USER + 57; // 0x0439 — lParam: *TOOLINFOW (text + matching id/hwnd)

@@ -32,7 +32,7 @@
 //! `self.hwnd` to a different parent for the duration of a sub-realize" trick the rebar's band children
 //! already use). Dismiss is the neutral outside-click contract above, routed through the layer: focus
 //! loss (`WM_ACTIVATE(WA_INACTIVE)`) for a shell that took activation, an outside click on the main
-//! window for one that did not, and either way the ENTRY leaves the layer rather than the window being
+//! window (its client, an island or a native child) for one that did not, and either way the ENTRY leaves the layer rather than the window being
 //! hidden behind a still-open model (rendering-projections.md §3a item 4). `CompletionPopup` shares the
 //! same shell.
 
