@@ -15,7 +15,7 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Split out of 28-key-residue item 5 (2026-12-06) so the rest of 28 and everything after it need not wait for wgz.
 - [ ] `01M970B9D` (seq 49) Win32 key paths: one UTF-16 fold, one arrow-VK map, routeKey reuses afterKey, routeShellKey repaints the island
   Stem: 12d-win32-keys
-- [ ] `01M970B9E` (seq 50) Derive render/theme tables and fix contract-doc drift: one ANSI palette index, CELL_RESERVE, default_pixel_theme guard, theme tables, osc52 cap, rendering-projections/desktop-host/README facts
+- [c] `01M970B9E` (seq 50) Derive render/theme tables and fix contract-doc drift: one ANSI palette index, CELL_RESERVE, default_pixel_theme guard, theme tables, osc52 cap, rendering-projections/desktop-host/README facts
   Stem: 17b-derive-render
 - [ ] `01M970B9F` (seq 51) NativeWidget becomes a union keyed by WidgetKind; VTable.widget and owner_draw become one tagged `native` field
   Stem: 24a-native-union
