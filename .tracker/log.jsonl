@@ -1214,3 +1214,8 @@
 {"op":"appendBody","id":"01M970B9YRN0AY0KEXQD84QJJF","text":"Note from 08p-c (2026-12-07): the web page now declines Alt+ASCII-letter (no Ctrl/Meta) as text, but desktop_core.translate still turns a non-text-focused Alt+letter with a reported char into text. Make the host match the page (Alt+letter is a chord), add the non-text-focused Alt rows to src/backends/key_cases.json so both run it. Also: a real browser's blur()/compositionend ordering for the swallow path is untested (fake DOM) — add it to the web hands-on checklist (01M8QEP4E).","ts":1796645893931}
 {"op":"setState","id":"01M972P726HNWPRTH8ZRFND1EM","state":"done","ts":1796645999899}
 {"op":"setState","id":"01M970B9E87Q7ZXSM9RKKZG65M","state":"leased","holder":"lane-17b","ts":1796646021414}
+{"op":"setState","id":"01M972P747T2A2VB1YKY94JJG7","state":"done","ts":1796646359258}
+{"op":"undep","from":"01M970B9FERKCQV7VYCM8W1Z87","to":"01M970B9D7DM4XGETNN4K1HBTY","ts":1796646369345}
+{"op":"dep","from":"01M970B9D7DM4XGETNN4K1HBTY","to":"01M970B9FERKCQV7VYCM8W1Z87","ts":1796646369376}
+{"op":"appendBody","id":"01M970B9D7DM4XGETNN4K1HBTY","text":"Ordering note (2026-12-07): 12d now runs AFTER 24a-native-union (it waits on the wgz URL wiring, which is blocked on an owner decision); 24a no longer waits for 12d. Rebase your edits onto the NativeWidget union.","ts":1796646369404}
+{"op":"setState","id":"01M970B9FERKCQV7VYCM8W1Z87","state":"leased","holder":"lane-24a","ts":1796646377038}
