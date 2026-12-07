@@ -671,6 +671,7 @@ comment would only describe — a ref struct cannot be stored in a field, captur
 a generic argument, so a frame cannot outlive the window in which it is valid. `Data`/`Stride` feed
 `WriteableBitmap.WritePixels` and `Bitmap.LockBits` directly; `0x00RRGGBB` is byte-compatible with
 `Bgr32`/`Format32bppRgb`/`Bgra8888` on a little-endian host, so the common case needs no conversion.
+The ref struct cannot see the tree reallocate, so it also carries the tree and a pixel-layout generation: `LayoutPixels` and `Dispose` bump it, and `AsSpan`/`Row`/`Data` on an older buffer throw `InvalidOperationException` (take `Pixels()` again).
 
 **What no test on this box can reach: the blit itself.** The annex gate is headless (`zig build test` +
 the Windows cross-build, and xunit with no display), so the seam is verified up to and including the
@@ -824,7 +825,7 @@ than splitting the stream into six exports. The enums are generated from `prism.
 `MouseButton`, `WheelUnit`, `MouseButtons` and `PointerFlags` (`tools/gen-cabi.zig`), and the C#
 `PrismPointerKind`, `PrismPointerButton`, `PrismWheelUnit`, `PrismButtons` and `PrismPointerFlags` from the
 same declarations; `PrismTree.PointerEvent` returns a `PointerResult` (flags and hit), `PointerWheel` a
-bool, `ReleaseInput` nothing. Its `buttons` mask may be left out: the wrapper then tracks the held mask from the stream (a Down adds its button, an Up removes it, a Cancel, `ReleaseInput` and a blur clear it), so a Down, Move, Up sequence in default arguments is one drag and not a missed up on the first move. No window is opened here, so a real host's mouse messages are reasoned, not
+bool, `ReleaseInput` nothing. Its `buttons` mask may be left out: the wrapper then tracks the held mask from the stream (a Down adds its button, an Up removes it, a Cancel, `ReleaseInput` and a blur clear it), so a Down, Move, Up sequence in default arguments is one drag and not a missed up on the first move. The mask is updated before a parked handler exception is rethrown, so a throwing handler leaves it current. Mixing `PointerEvent` with `PointerDown`/`PointerMove` inside one gesture throws `InvalidOperationException` rather than tracking both. No window is opened here, so a real host's mouse messages are reasoned, not
 observed; delivery, capture, the missed up, the wheel and every rejection are asserted in `cabi_test.zig`
 and `PixelSeamTests.cs`.
 

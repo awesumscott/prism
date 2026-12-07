@@ -22,7 +22,7 @@ echo "== publishing Prism.UiaCheck win-x64 (framework-dependent) to ${PUBLISH_DI
 ~/.dotnet/dotnet publish "${SCRIPT_DIR}/Prism.UiaCheck" -c Release -r win-x64 --no-self-contained -o "${PUBLISH_DIR}"
 
 # A node server of the repository, as scripts/web-check.cjs serves it but bound beyond loopback and on a fixed
-# port: Windows reaches a WSL listener through localhost forwarding (the default of WSL2).
+# port: Windows reaches a WSL listener through localhost forwarding (the default of WSL2), so the server binds loopback only, not every interface (verified: curl.exe from Windows reached a 127.0.0.1 listener).
 PORT="${PRISM_UIA_PORT:-18765}"
 SERVER_LOG="$(mktemp)"
 node -e '
@@ -36,7 +36,7 @@ http.createServer((req, res) => {
   if (!/^\/(src|examples|zig-out)\//.test(p) || p.includes("..") || !fs.existsSync(file) || !fs.statSync(file).isFile()) { res.writeHead(404).end(); return; }
   res.writeHead(200, { "content-type": types[path.extname(file)] || "application/octet-stream", "cache-control": "no-store" });
   res.end(fs.readFileSync(file));
-}).listen(Number(process.argv[2]), "0.0.0.0", () => console.log("listening"));
+}).listen(Number(process.argv[2]), "127.0.0.1", () => console.log("listening"));
 ' "${PRISM_DIR}" "${PORT}" >"${SERVER_LOG}" 2>&1 &
 SERVER_PID=$!
 trap 'kill ${SERVER_PID} 2>/dev/null || true; cat "${SERVER_LOG}"; rm -f "${SERVER_LOG}"' EXIT

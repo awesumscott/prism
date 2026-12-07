@@ -37,6 +37,7 @@ public sealed class PrismTree : IDisposable
 
     public PrismTree()
     {
+        NativeMethods.EnsureLoaded(); // a missing library or ABI major mismatch throws as itself, not a TypeInitializationException
         _creatingThreadId = Environment.CurrentManagedThreadId;
         Handle = NativeMethods.prism_tree_new();
         if (Handle == 0)
@@ -70,6 +71,10 @@ public sealed class PrismTree : IDisposable
     }
 
     internal bool IsDisposed => _disposed;
+
+    /// <summary>Bumped by every LayoutPixels (which may reallocate the surface) and by Dispose; a <see
+    /// cref="PixelBuffer"/> is valid only while this equals the value it was taken at.</summary>
+    internal int PixelGeneration { get; private set; }
 
     internal void ThrowIfDisposed()
     {
@@ -212,6 +217,7 @@ public sealed class PrismTree : IDisposable
     {
         CheckThread();
         if (Root is null) throw new InvalidOperationException("PrismTree.Root must be set before LayoutPixels.");
+        PixelGeneration++;
         PrismException.ThrowIfError(NativeMethods.prism_tree_layout_px(Handle, Root.Handle, width, height, (byte)theme));
     }
 
@@ -228,6 +234,7 @@ public sealed class PrismTree : IDisposable
         if (options.Colors is { } c && c.Length != 8)
             throw new ArgumentException("PixelOptions.Colors must have exactly 8 entries (one per role).", nameof(options));
 
+        PixelGeneration++;
         var o = default(PrismPixelOptions);
         o.StructSize = (uint)sizeof(PrismPixelOptions);
         o.Theme = (byte)options.Theme;
@@ -287,7 +294,7 @@ public sealed class PrismTree : IDisposable
         uint* data;
         uint w, h, pitch;
         PrismException.ThrowIfError(NativeMethods.prism_tree_pixels(Handle, &data, &w, &h, &pitch));
-        return new PixelBuffer((nint)data, (int)w, (int)h, (int)pitch);
+        return new PixelBuffer(this, PixelGeneration, (nint)data, (int)w, (int)h, (int)pitch);
     }
 
     /// <summary>Route a pointer-down at (x, y) — PIXEL coordinates in the same space <see
@@ -300,6 +307,8 @@ public sealed class PrismTree : IDisposable
     public unsafe Control? PointerDown(ushort x, ushort y, params ushort[] caps)
     {
         CheckThread();
+        ThrowIfStreamGesture(nameof(PointerDown));
+        _legacyPress = true;
         nint hit;
         int status;
         fixed (ushort* capsPtr = caps)
@@ -328,6 +337,7 @@ public sealed class PrismTree : IDisposable
     public unsafe Control? PointerMove(ushort x, ushort y, out bool changed)
     {
         CheckThread();
+        ThrowIfStreamGesture(nameof(PointerMove));
         nint hit;
         byte ch;
         int status = NativeMethods.prism_tree_pointer_move(Handle, x, y, &hit, &ch);
@@ -365,9 +375,9 @@ public sealed class PrismTree : IDisposable
     {
         CheckThread();
         int status = NativeMethods.prism_tree_host_focus(Handle, (byte)(focused ? 1 : 0));
+        if (status >= 0 && !focused) EndPointerGestures(); // native released them; track that even if a handler threw
         RethrowIfParked();
         PrismException.ThrowIfError(status);
-        if (!focused) _heldButtons = PrismButtons.None;
     }
 
     /// <summary>Route one event of the host's pointer DEVICE (c-abi.md §9d) — the stream form, for a host
@@ -388,6 +398,7 @@ public sealed class PrismTree : IDisposable
         PrismMods mods = PrismMods.None, params ushort[] caps)
     {
         CheckThread();
+        ThrowIfLegacyGesture(kind);
         // `buttons` null: the mask AFTER this event, tracked here from the stream itself (a down adds its
         // button, an up removes it, a cancel clears) so a plain Down / Move / Up sequence reads as one held
         // button and not as a missed up on the first move. An explicit mask is the host's word and also
@@ -402,13 +413,53 @@ public sealed class PrismTree : IDisposable
                 (byte)mods, capsPtr, (nuint)caps.Length, &flags, &hit);
         }
 
+        // The event was routed (status >= 0), so the native held mask is now `mask` even if a handler it
+        // reached threw: track that BEFORE rethrowing, or a throwing Up leaves the mask stale and the next
+        // Down ORs onto a button native no longer holds.
+        if (status >= 0)
+        {
+            _heldButtons = mask;
+            if (kind == PrismPointerKind.Down) _legacyPress = false; // a stream gesture begins
+        }
+
         RethrowIfParked(); // a handler the event reaches may run a managed callback
         PrismException.ThrowIfError(status);
-        _heldButtons = mask;
         return new PointerResult((PrismPointerFlags)flags, ControlFromHandle(hit));
     }
 
     private PrismButtons _heldButtons;
+
+    // c-abi.md §9d: PointerDown/PointerMove (no buttons) and PointerEvent (the stream) are never mixed
+    // within one gesture -- the native side refuses it, and tracking the held mask on both paths would only
+    // hide the host's bug. A stream gesture is the span where a button is held; a legacy gesture starts at a
+    // PointerDown and ends when the stream begins a new Down or input is released.
+    private bool _legacyPress;
+
+    internal PrismButtons HeldButtons => _heldButtons;
+
+    private void ThrowIfStreamGesture(string method)
+    {
+        if (_heldButtons != PrismButtons.None)
+        {
+            throw new InvalidOperationException(
+                $"{method} was called while a PointerEvent gesture holds a button; use the PointerEvent stream or PointerDown/PointerMove within one gesture, not both (c-abi.md §9d).");
+        }
+    }
+
+    private void ThrowIfLegacyGesture(PrismPointerKind kind)
+    {
+        if (_legacyPress && kind != PrismPointerKind.Down && kind != PrismPointerKind.Context)
+        {
+            throw new InvalidOperationException(
+                "PointerEvent was called within a gesture PointerDown began; use the PointerEvent stream or PointerDown/PointerMove within one gesture, not both (c-abi.md §9d).");
+        }
+    }
+
+    private void EndPointerGestures()
+    {
+        _heldButtons = PrismButtons.None;
+        _legacyPress = false;
+    }
 
     private PrismButtons HeldAfter(PrismPointerKind kind, PrismPointerButton button)
     {
@@ -453,9 +504,9 @@ public sealed class PrismTree : IDisposable
     {
         CheckThread();
         int status = NativeMethods.prism_tree_release_input(Handle);
+        if (status >= 0) EndPointerGestures(); // native released them; track that even if a handler threw
         RethrowIfParked();
         PrismException.ThrowIfError(status);
-        _heldButtons = PrismButtons.None;
     }
 
     /// <summary>Whether a secondary press released over what it hit makes the context request (c-abi.md §9h, ABI
@@ -581,6 +632,7 @@ public sealed class PrismTree : IDisposable
         OnTick = options.OnTick;
         var titleBytes = Encoding.UTF8.GetBytes(options.Title ?? string.Empty);
         var quitKeys = options.QuitKeys; // null => native default (Ctrl-C); non-null (even empty) overrides it
+        Span<byte> stackByte = stackalloc byte[1]; // the non-null pointer an empty QuitKeys needs (RunOptions.ToNative)
 
         int status;
         Running = true;
@@ -589,18 +641,7 @@ public sealed class PrismTree : IDisposable
             fixed (byte* titlePtr = titleBytes)
             fixed (byte* quitKeysPtr = quitKeys)
             {
-                var opts = default(PrismRunOptions);
-                opts.StructSize = (uint)sizeof(PrismRunOptions);
-                opts.Mode = (byte)options.Mode;
-                opts.Width = options.Width;
-                opts.Height = options.Height;
-                opts.RawArrows = (byte)(options.RawArrows ? 1 : 0);
-                opts.QuitKeysPtr = quitKeysPtr;
-                opts.QuitKeysLen = (nuint)(quitKeys?.Length ?? 0);
-                opts.TitlePtr = titlePtr;
-                opts.TitleLen = (nuint)titleBytes.Length;
-                opts.OnTick = options.OnTick is null ? null : Trampolines.TickFn;
-                opts.TickUser = GCHandle.ToIntPtr(_selfHandle);
+                var opts = options.ToNative(stackByte, titlePtr, titleBytes.Length, quitKeysPtr, GCHandle.ToIntPtr(_selfHandle));
                 status = NativeMethods.prism_tree_run(Handle, Root.Handle, &opts);
             }
         }
@@ -670,6 +711,7 @@ public sealed class PrismTree : IDisposable
         }
 
         _disposed = true;
+        PixelGeneration++;
         foreach (var pin in _pins.ToArray()) pin.Release(unbind: false); // native memory is gone: just unpin
         _pins.Clear();
         foreach (var handle in _ownedHandles)

@@ -139,7 +139,7 @@ http.createServer((req, res) => {
   if (!/^\/(src|examples|zig-out)\//.test(p) || p.includes("..") || !fs.existsSync(file) || !fs.statSync(file).isFile()) { res.writeHead(404).end(); return; }
   res.writeHead(200, { "content-type": types[path.extname(file)] || "application/octet-stream", "cache-control": "no-store" });
   res.end(fs.readFileSync(file));
-}).listen(Number(process.argv[2]), "0.0.0.0", () => console.log("listening"));
+}).listen(Number(process.argv[2]), "127.0.0.1", () => console.log("listening"));
 ' "${PRISM_DIR}" "${PORT}" >"${SERVER_LOG}" 2>&1 &
 SERVER_PID=$!
 for _ in $(seq 50); do grep -q listening "${SERVER_LOG}" && break; sleep 0.1; done

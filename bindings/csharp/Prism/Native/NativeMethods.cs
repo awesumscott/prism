@@ -29,23 +29,50 @@ internal static unsafe partial class NativeMethods
     /// prism_abi_version() packs (major &lt;&lt; 16) | minor; only major is gated (c-abi.md §10a).</summary>
     public const uint AbiMajor = 5u;
 
+    private static uint _abiMinor;
+
     /// <summary>The native library's reported minor version, read once at first use. This binding does
     /// not currently probe any optional newer-minor symbol, so it is exposed for callers/diagnostics
     /// only.</summary>
-    public static uint AbiMinor { get; private set; }
-
-    static NativeMethods()
+    public static uint AbiMinor
     {
-        NativeLibrary.SetDllImportResolver(typeof(NativeMethods).Assembly, ResolveLibrary);
+        get
+        {
+            EnsureLoaded();
+            return _abiMinor;
+        }
+    }
 
-        uint raw = prism_abi_version();
+    // The load and the major check run here, not in a static constructor: a throwing static constructor
+    // surfaces as TypeInitializationException on first use and again on every later one. A Lazy caches the
+    // exception and rethrows the SAME unwrapped PrismAbiException / DllNotFoundException, which is what a
+    // caller catches.
+    private static readonly Lazy<bool> Loaded = new(() =>
+    {
+        CheckAbi(prism_abi_version());
+        return true;
+    });
+
+    /// <summary>Gates on the major of a packed prism_abi_version() value and records its minor.</summary>
+    internal static void CheckAbi(uint raw)
+    {
         uint major = raw >> 16;
         uint minor = raw & 0xFFFFu;
-        AbiMinor = minor;
+        _abiMinor = minor;
         if (major != AbiMajor)
         {
             throw new PrismAbiException(major, minor, AbiMajor);
         }
+    }
+
+    /// <summary>Loads the native library and checks its ABI major, once. Throws <see
+    /// cref="PrismAbiException"/> or <see cref="DllNotFoundException"/> as themselves, and again on every
+    /// call after the first failure. <see cref="PrismTree"/>'s constructor calls it first.</summary>
+    internal static void EnsureLoaded() => _ = Loaded.Value;
+
+    static NativeMethods()
+    {
+        NativeLibrary.SetDllImportResolver(typeof(NativeMethods).Assembly, ResolveLibrary);
     }
 
     /// <summary>The native library's file name on this OS — the name the Zig build installs, and the
@@ -112,6 +139,30 @@ internal static unsafe partial class NativeMethods
         }
     }
 
+    /// <summary>PRISM_C_LIB's value, loaded: 0 when it is unset or empty, the handle when it loads. A value
+    /// that is set but names a missing file, or one that does not load, throws <see
+    /// cref="DllNotFoundException"/> naming the path, rather than falling through to the probe paths and
+    /// loading some other (stale) library the caller did not ask for.</summary>
+    internal static nint LoadFromEnvPath(string? envPath)
+    {
+        if (string.IsNullOrEmpty(envPath))
+        {
+            return 0;
+        }
+
+        if (!File.Exists(envPath))
+        {
+            throw new DllNotFoundException($"PRISM_C_LIB is set to '{envPath}', which does not exist.");
+        }
+
+        if (!NativeLibrary.TryLoad(envPath, out var handle))
+        {
+            throw new DllNotFoundException($"PRISM_C_LIB is set to '{envPath}', which exists but did not load as a native library.");
+        }
+
+        return handle;
+    }
+
     /// <summary>Load order: PRISM_C_LIB (a full path) if set, else each of <see cref="ProbePaths"/> under
     /// this assembly's directory, else default OS probing (returning IntPtr.Zero falls through to the
     /// runtime's normal resolution, which is what resolves a package reference through deps.json).</summary>
@@ -122,8 +173,8 @@ internal static unsafe partial class NativeMethods
             return 0;
         }
 
-        var envPath = Environment.GetEnvironmentVariable("PRISM_C_LIB");
-        if (!string.IsNullOrEmpty(envPath) && File.Exists(envPath) && NativeLibrary.TryLoad(envPath, out var fromEnv))
+        var fromEnv = LoadFromEnvPath(Environment.GetEnvironmentVariable("PRISM_C_LIB"));
+        if (fromEnv != 0)
         {
             return fromEnv;
         }

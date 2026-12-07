@@ -50,7 +50,9 @@ for p in required + libs:
 PY
 
 echo "== restoring + running Prism.PackConsumer against ${NUPKG} =="
-rm -rf "${FEED_DIR}"
+# The consumer's nuget.config points globalPackagesFolder at .packages beside it; emptied here so the restore
+# extracts THIS nupkg (a same-version leftover would otherwise be consumed in its place).
+rm -rf "${FEED_DIR}" "${SCRIPT_DIR}/Prism.PackConsumer/.packages"
 mkdir -p "${FEED_DIR}"
 cp "${NUPKG}" "${FEED_DIR}/"
 # The package version IS the ABI version (Prism.csproj derives it from include/prism_c.h), so pin the
