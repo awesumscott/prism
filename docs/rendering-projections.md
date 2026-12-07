@@ -421,9 +421,15 @@ calls it. The browser host is that session behind a dozen wasm exports.**
 5. **Text is the platform's, committed as scalars.** A control that takes text says so
    (`Control.accepts_text`), and reports where its caret is (`VTable.text_caret`, in the active unit).
    While such a control is focused the host routes platform text input to it as scalars through
-   `session.text`; composition in progress stays in the platform's own input element, placed at the
-   caret rect, and only the committed string enters the tree. Outside text focus the host translates
-   key presses itself.
+   `session.text`; only the committed string enters the tree. The composition in progress (the preedit) is
+   handed to the session by `session.preedit(utf8, cursor)` and drawn by the focused control itself, an
+   underlined span at its caret (`VTable.text_preedit`; a masked field stars it, a read-only TextArea takes none),
+   and is never in the control's text, `on_change` or `out_sig`. The platform's input element still sits at the
+   anchor, `session.textAnchor`, which is the preedit cursor's rect while a composition is drawn, so the candidate
+   window opens beside it. A commit (`text`), a key or an empty preedit ends the drawing; a focus move inside the
+   tree commits the composition into the control that had it and sets a flag the host reads with
+   `takeCompositionCancel` to tell the IME to discard its copy; a host focus loss clears the drawing only (the
+   platform's commit has already arrived). Outside text focus the host translates key presses itself.
 
 6. **Pointer: a router the session composes; the click is its fallback gesture.** `pointer` takes a
    `PointerInput` (`move`, `down`, `up`, `wheel`, `context`, `leave`, `cancel`) in signed surface pixels, floor-divided

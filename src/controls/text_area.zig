@@ -24,6 +24,12 @@
 //! glyph), on every face, so there is no horizontal scroll and the caret never leaves the visible area. Up/Down/Home/End
 //! work by row; a caret at a soft break is drawn at the start of the next row, except after End on a row that ends in a hard mid-word break (no whitespace), which keeps it at that row's end (`end_affinity`).
 //!
+//! **IME composition**: `VTable.text_preedit` hands the editor the composition in progress (a `read_only` one takes none). It
+//! is wrapped with its line at the caret and drawn underlined on every row it spans, never in the buffer. While it is
+//! active the rows are keyed by display offset (`key`/`unkey`), so a composition that wraps gives each of its rows its
+//! own key. A key, `setText` or a native read-back ends it. The last row of a line draws no trailing spaces past the
+//! wrap width, so the caret after them stays inside the field.
+//!
 //! **Log stance**: `appendLine` adds a line at the end; the caret follows only when it sat at the end with no
 //! selection, and the view mode is untouched. `follow_tail` also makes the native EDIT scroll to the end after each
 //! push; `read_only` makes it read-only.
@@ -92,6 +98,9 @@ pub fn TextAreaTyped(comptime cap: usize) type {
         last_view_rows: usize = 0,
         /// The wheel's remainder, in 120ths of a line.
         wheel_acc: pointer.WheelAccum = .{},
+        /// The IME composition in progress (`VTable.text_preedit`): drawn at the caret, never in the buffer. A
+        /// `read_only` field never stores one.
+        preedit: edit.Preedit = .{},
         /// Optional callback fired on every change, with the live text.
         on_change: ?*const fn (*Control, text: []const u8, ctx: ?*anyopaque) void = null,
         /// Optional outbound signal: a change publishes `slice()` to it with `Signal.replace`, before `on_change`.
@@ -104,6 +113,7 @@ pub fn TextAreaTyped(comptime cap: usize) type {
             .children = core.noopChildren,
             .paint = paintFn,
             .text_caret = caretFn,
+            .text_preedit = preeditFn,
             .text_multiline = multilineFn,
             .widget = widgetFn, // WidgetKind.textarea (see the file-header doc comment)
             .owner_draw = true,
@@ -131,8 +141,12 @@ pub fn TextAreaTyped(comptime cap: usize) type {
                 idx += 1;
             }
             const vis: u16 = @intCast(@min(idx, std.math.maxInt(u16)));
+            const x: u16 = if (self.preedit.active())
+                text_row.caretAdvance(ctx, self.slice()[crow.bs..crow.be], crow.bs, self.rowDeco(crow, null))
+            else
+                ctx.textWidth(self.slice()[crow.bs..@min(self.ed.caret, self.shownEnd(crow))]);
             return .{
-                .x = c.rect.x +| pad +| ctx.textWidth(self.slice()[cr..@min(self.ed.caret, crow.end)]),
+                .x = c.rect.x +| pad +| x,
                 .y = c.rect.y +| pad +| vis *| lh,
                 .w = ctx.textWidth("|"),
                 .h = ctx.line_height,
@@ -150,6 +164,27 @@ pub fn TextAreaTyped(comptime cap: usize) type {
                 // The EDIT counts UTF-16 units (a newline is two), the buffer UTF-8 bytes: state what is left.
                 .text_room = cap - self.ed.len,
             };
+        }
+
+        // ── the IME composition ─────────────────────────────────────────────────────────────────────
+
+        /// `VTable.text_preedit`: a non-empty composition over a selection first deletes the selection (one change).
+        /// The rows re-measure: the composition shifts the rows after it.
+        fn preeditFn(c: *Control, txt: []const u8, cursor: ?core.PreeditCursor) void {
+            const self: *Self = @fieldParentPtr("control", c);
+            if (self.read_only) return;
+            if (txt.len > 0) if (edit.selection(self.ed)) |r| {
+                _ = self.apply(r.lo, r.hi, "");
+            };
+            self.preedit.set(txt, cursor);
+            self.control.invalidate(.measure);
+        }
+
+        /// End an active composition (a key, `setText` or a native read-back replaces what it was anchored to).
+        fn dropPreedit(self: *Self) void {
+            if (!self.preedit.active()) return;
+            self.preedit.clear();
+            self.control.invalidate(.measure);
         }
 
         // ── accessors ───────────────────────────────────────────────────────────────────────────────
@@ -238,6 +273,7 @@ pub fn TextAreaTyped(comptime cap: usize) type {
         /// caret. `error.TooLong` (and nothing changes) when `txt` is longer than `cap`.
         pub fn setText(self: *Self, txt: []const u8) error{TooLong}!void {
             if (txt.len > cap) return error.TooLong;
+            self.dropPreedit();
             const o = self.change(0, self.ed.len, txt);
             self.view = .caret;
             self.view_off = 0;
@@ -317,7 +353,33 @@ pub fn TextAreaTyped(comptime cap: usize) type {
 
         /// One screen line: buffer offsets of its first byte, the exclusive end of what it draws (trailing
         /// whitespace at a soft break is trimmed; the last row of a logical line is not), and the start of the following row (null at the document's end).
-        const Row = struct { start: usize, end: usize, next: ?usize };
+        ///
+        /// While a preedit is active the rows are the DISPLAY rows: `start`, `end` and `next` are display keys (below),
+        /// `bs`/`be` the buffer bytes the row draws (equal to `start`/`end` otherwise), and `pre` the piece of the
+        /// composition the row shows: the slice `[from, to)` of it, drawn `at` bytes into the row's buffer bytes.
+        const Row = struct {
+            start: usize,
+            end: usize,
+            next: ?usize,
+            bs: usize,
+            be: usize,
+            pre: ?Pre = null,
+        };
+        const Pre = struct { at: usize, from: usize, to: usize };
+
+        /// Row keys. With no composition a key is a buffer offset. With one, the composition sits at the caret `k`
+        /// and a key is the DISPLAY offset: `b` up to `k`, `b + len` after it (so every row, including each one the
+        /// composition spans, has its own key). `key`/`unkey` convert; inside the composition `unkey` is `k`.
+        fn key(self: *const Self, b: usize) usize {
+            if (!self.preedit.active() or b <= self.ed.caret) return b;
+            return b + self.preedit.len;
+        }
+
+        fn unkey(self: *const Self, k: usize) usize {
+            if (!self.preedit.active() or k <= self.ed.caret) return k;
+            const end = self.ed.caret + self.preedit.len;
+            return if (k < end) self.ed.caret else k - self.preedit.len;
+        }
 
         /// The wrap width in the unit last measured in: the inner width less the caret glyph, at least 1. 0 means
         /// "not laid out" (no layout context yet, or an empty rect): nothing wraps.
@@ -335,15 +397,44 @@ pub fn TextAreaTyped(comptime cap: usize) type {
         fn rowsOfLine(self: *const Self, line_start: usize, w: u16, m: anytype, sink: anytype) void {
             const t = self.slice();
             const le = edit.lineEnd(t, line_start);
-            const after: ?usize = if (le < t.len) le + 1 else null;
+            const k = self.ed.caret;
+            const pre = self.preedit.slice();
+            // The composition is in this line when the caret is.
+            const here = pre.len > 0 and line_start <= k and k <= le;
+            const kr = if (here) k - line_start else 0; // the caret within the line
+            const base_key = self.key(line_start);
+            const pre_len_here: usize = if (here) pre.len else 0;
+            const after: ?usize = if (le < t.len) self.key(le + 1) else null;
             const Adapter = struct {
+                self: *const Self,
+                ls: usize,
+                kr: usize,
+                plen: usize,
+                here: bool,
                 base: usize,
                 out: @TypeOf(sink),
                 pending: ?wrap.Line = null,
                 stopped: bool = false,
+                /// A display offset in the line as a buffer offset.
+                fn buf(a: *const @This(), d: usize) usize {
+                    if (!a.here or d <= a.kr) return a.ls + d;
+                    if (d < a.kr + a.plen) return a.ls + a.kr;
+                    return a.ls + d - a.plen;
+                }
+                /// The row for `p` ending (display) at `de` and (buffer) at `be`.
+                fn mk(a: *const @This(), p: wrap.Line, de: usize, be: usize, next: ?usize) Row {
+                    const bs = a.buf(p.start);
+                    var r = Row{ .start = a.base + p.start, .end = a.base + de, .next = next, .bs = bs, .be = be };
+                    if (a.here) {
+                        const lo = @max(p.start, a.kr);
+                        const hi = @min(de, a.kr + a.plen);
+                        if (lo < hi) r.pre = .{ .at = a.self.ed.caret - bs, .from = lo - a.kr, .to = hi - a.kr };
+                    }
+                    return r;
+                }
                 pub fn line(a: *@This(), l: wrap.Line) bool {
                     if (a.pending) |p| {
-                        if (!a.out.row(.{ .start = a.base + p.start, .end = a.base + p.end, .next = a.base + l.start })) {
+                        if (!a.out.row(a.mk(p, p.end, a.buf(p.end), a.base + l.start))) {
                             a.stopped = true;
                             return false;
                         }
@@ -352,12 +443,16 @@ pub fn TextAreaTyped(comptime cap: usize) type {
                     return true;
                 }
             };
-            var ad = Adapter{ .base = line_start, .out = sink };
-            wrap.forEachLine(&[_][]const u8{t[line_start..le]}, w, m, &ad);
+            var ad = Adapter{ .self = self, .ls = line_start, .kr = kr, .plen = pre.len, .here = here, .base = base_key, .out = sink };
+            if (here) {
+                wrap.forEachLine(&[_][]const u8{ t[line_start..k], pre, t[k..le] }, w, m, &ad);
+            } else {
+                wrap.forEachLine(&[_][]const u8{t[line_start..le]}, w, m, &ad);
+            }
             if (!ad.stopped) {
                 // The last row runs to the real line end: `wrap` trims whitespace at the end of its text, but only a soft
                 // break trims; trailing spaces on a logical line are text the caret can sit after.
-                if (ad.pending) |p| _ = sink.row(.{ .start = line_start + p.start, .end = le, .next = after });
+                if (ad.pending) |p| _ = sink.row(ad.mk(p, le - line_start + pre_len_here, le, after));
             }
         }
 
@@ -373,15 +468,17 @@ pub fn TextAreaTyped(comptime cap: usize) type {
                 }
             };
             const t = self.slice();
-            const ls = edit.lineStart(t, @min(off, t.len));
+            const ls = edit.lineStart(t, @min(self.unkey(off), t.len));
             var f = Find{ .off = off };
             self.rowsOfLine(ls, self.wrapW(), self.measurer(), &f);
-            return f.best orelse .{ .start = ls, .end = ls, .next = null };
+            return f.best orelse .{ .start = self.key(ls), .end = self.key(ls), .next = null, .bs = ls, .be = ls };
         }
 
         /// The row the caret is drawn on and the row keys act from: the row its offset starts, or, when `end_affinity`
         /// holds, the row that ends there.
         fn caretRow(self: *const Self) Row {
+            // A composition: the row its cursor is on (the last row starting at or before the cursor's display offset).
+            if (self.preedit.active()) return self.rowAt(self.ed.caret + self.preedit.cur.start);
             if (self.affinity() == self.ed.caret and self.ed.caret > 0) return self.rowAt(self.ed.caret - 1);
             return self.rowAt(self.ed.caret);
         }
@@ -395,6 +492,7 @@ pub fn TextAreaTyped(comptime cap: usize) type {
         /// The caret as drawn on `row`, honouring `end_affinity` (null: not on this row).
         fn caretOn(self: *const Self, row: Row) ?usize {
             const c = self.ed.caret;
+            if (self.preedit.active()) return null; // the composition carries the caret (`rowDeco`)
             if (self.affinity() == c) {
                 if (row.next == c) return c;
                 if (row.start == c) return null;
@@ -424,6 +522,42 @@ pub fn TextAreaTyped(comptime cap: usize) type {
             return @min(c, row.end);
         }
 
+        /// Where the text of `row` stops being shown: its end, less trailing whitespace the field has no room for.
+        /// The last row of a line keeps its trailing spaces (the caret can sit after them) but the wrap width is
+        /// all there is to draw in, so a caret after them is drawn at the last column that fits, not past the field.
+        fn shownEnd(self: *const Self, row: Row) usize {
+            const w = self.wrapW();
+            if (w == 0) return row.be;
+            const t = self.slice();
+            const m = self.measurer();
+            var e = row.be;
+            while (e > row.bs and t[e - 1] == ' ' and m.textWidth(t[row.bs..e]) > w) e -= 1;
+            return e;
+        }
+
+        /// The decoration `row` is drawn with: the composition's piece on a row that shows it (its cursor translated
+        /// into the piece), else the caret/selection as usual. While a composition is active no other row has a caret.
+        fn rowDeco(self: *const Self, row: Row, sel: ?edit.Range) text_row.Deco {
+            if (self.preedit.active()) {
+                const p = row.pre orelse return .{};
+                const cur = self.preedit.cur;
+                const all = self.preedit.slice();
+                var d = text_row.Deco{ .caret = row.bs + p.at, .preedit = all[p.from..p.to] };
+                if (cur.start == cur.end) {
+                    // A caret belongs to the row it is in; at a row boundary, to the next row (the last keeps its end).
+                    if (cur.start >= p.from and (cur.start < p.to or (cur.start == p.to and p.to == all.len)))
+                        d.pre_cur = .{ .start = @intCast(cur.start - p.from), .end = @intCast(cur.start - p.from) };
+                } else {
+                    const lo = @max(cur.start, p.from);
+                    const hi = @min(cur.end, p.to);
+                    if (lo < hi) d.pre_cur = .{ .start = @intCast(lo - p.from), .end = @intCast(hi - p.from) };
+                }
+                return d;
+            }
+            const caret = if (sel == null) self.caretOn(row) else null;
+            return .{ .caret = if (caret) |c| @min(c, self.shownEnd(row)) else null, .sel = sel };
+        }
+
         /// The start of the row `n` rows above the one `off` is in (the first row at most): within the logical line
         /// while a row precedes, else the last row of the line above (the row containing the `\n` before it).
         fn rowsBack(self: *const Self, off: usize, n: usize) usize {
@@ -448,9 +582,9 @@ pub fn TextAreaTyped(comptime cap: usize) type {
         /// just far enough to show the caret's row.
         fn resolveTop(self: *const Self, rows_in: usize) usize {
             const rows = @max(rows_in, 1);
-            const len = self.ed.len;
+            const len = self.key(self.ed.len);
             const tail = self.rowsBack(self.rowStart(len), rows - 1);
-            const v = @min(self.rowStart(@min(self.view_off, len)), tail);
+            const v = @min(self.rowStart(@min(self.key(self.view_off), len)), tail);
             return switch (self.view) {
                 .tail => tail,
                 .free => v,
@@ -476,14 +610,14 @@ pub fn TextAreaTyped(comptime cap: usize) type {
             const rows = self.last_view_rows;
             if (rows == 0) return false;
             const top = self.resolveTop(rows);
-            const tail_top = self.rowsBack(self.rowStart(self.ed.len), rows - 1);
+            const tail_top = self.rowsBack(self.rowStart(self.key(self.ed.len)), rows - 1);
             var target = if (delta < 0)
                 self.rowsBack(top, @as(usize, @intCast(-@as(i64, delta))))
             else
                 self.rowsFwd(top, @intCast(delta)) orelse tail_top;
             if (target > tail_top) target = tail_top;
             if (target == top) return false;
-            self.view_off = target;
+            self.view_off = self.unkey(target);
             self.view = if (self.follow_tail and target == tail_top) .tail else .free;
             self.control.invalidate(.visual);
             return true;
@@ -524,7 +658,7 @@ pub fn TextAreaTyped(comptime cap: usize) type {
         /// The width of the caret's row before the caret.
         fn caretX(self: *const Self) u16 {
             const row = self.caretRow();
-            return self.measurer().textWidth(self.slice()[row.start..@min(self.ed.caret, row.end)]);
+            return self.measurer().textWidth(self.slice()[row.bs..@min(self.ed.caret, row.be)]);
         }
 
         /// The cluster boundary in the row at `row` with the largest prefix width `<= x`.
@@ -608,6 +742,7 @@ pub fn TextAreaTyped(comptime cap: usize) type {
 
         fn onKeystroke(c: *Control, ks: Keystroke) bool {
             const self: *Self = @fieldParentPtr("control", c);
+            self.dropPreedit();
             switch (ks) {
                 .text => |cp| {
                     if (self.read_only or !core.isTextScalar(cp)) return false;
@@ -723,9 +858,23 @@ pub fn TextAreaTyped(comptime cap: usize) type {
         fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
             const self: *const Self = @fieldParentPtr("control", c);
             if (avail.h == 0 or avail.w == 0) return .{ .w = 0, .h = 0 };
+            const t = self.slice();
+            const pre = self.preedit.slice();
+            const k = self.ed.caret;
+            // The logical lines as `(start, end)` in the buffer; the caret's carries the composition in place.
             var max_w: u16 = 0;
-            var it = std.mem.splitScalar(u8, self.slice(), '\n');
-            while (it.next()) |line| max_w = @max(max_w, ctx.textWidth(line));
+            var at: usize = 0;
+            while (true) {
+                const le = edit.lineEnd(t, at);
+                const line = t[at..le];
+                const w = if (pre.len > 0 and at <= k and k <= le)
+                    ctx.textWidth(t[at..k]) +| ctx.textWidth(pre) +| ctx.textWidth(t[k..le])
+                else
+                    ctx.textWidth(line);
+                max_w = @max(max_w, w);
+                if (le >= t.len) break;
+                at = le + 1;
+            }
             // Width: the widest line + the caret glyph, plus the field inset each side under pixel (paintFn
             // starts the text `bevel + pad` in).
             const w: u16 = @min(@max(max_w +| ctx.textWidth("|"), 2) +| 2 *| ctx.fieldInset(), avail.w);
@@ -735,8 +884,17 @@ pub fn TextAreaTyped(comptime cap: usize) type {
             // text is one cluster, so wrapping the whole slice would count differently from what is drawn.
             const ww: u16 = @max(1, w -| 2 *| ctx.fieldInset() -| caret_w);
             var rows: u16 = 0;
-            var lines = std.mem.splitScalar(u8, self.slice(), '\n');
-            while (lines.next()) |line| rows +|= wrap.extent(&[_][]const u8{line}, ww, ctx).lines;
+            at = 0;
+            while (true) {
+                const le = edit.lineEnd(t, at);
+                if (pre.len > 0 and at <= k and k <= le) {
+                    rows +|= wrap.extent(&[_][]const u8{ t[at..k], pre, t[k..le] }, ww, ctx).lines;
+                } else {
+                    rows +|= wrap.extent(&[_][]const u8{t[at..le]}, ww, ctx).lines;
+                }
+                if (le >= t.len) break;
+                at = le + 1;
+            }
             const h: u16 = @min(ctx.nativeLinesH(rows, avail.h), avail.h);
             return .{ .w = w, .h = h };
         }
@@ -753,7 +911,7 @@ pub fn TextAreaTyped(comptime cap: usize) type {
             const col: Color = if (focused) s.theme.color(.accent) else base;
             const rows: usize = r.h;
             const top = self.resolveTop(rows);
-            self.view_off = top;
+            self.view_off = self.unkey(top);
             self.last_view_rows = rows;
             const sel = self.selRange();
             const t = self.slice();
@@ -762,9 +920,9 @@ pub fn TextAreaTyped(comptime cap: usize) type {
             while (i < rows) : (i += 1) {
                 const y = r.y +| @as(u16, @intCast(i));
                 const rw = self.rowAt(row);
-                const bytes = t[rw.start..rw.end];
+                const bytes = t[rw.bs..self.shownEnd(rw)];
                 if (focused) {
-                    text_row.renderRow(s, r.x, y, end, col, bytes, rw.start, .{ .caret = if (sel == null) self.caretOn(rw) else null, .sel = sel });
+                    text_row.renderRow(s, r.x, y, end, col, bytes, rw.bs, self.rowDeco(rw, sel));
                 } else {
                     _ = render.drawText(s, r.x, y, end, bytes, col);
                 }
@@ -808,7 +966,7 @@ pub fn TextAreaTyped(comptime cap: usize) type {
             const inner_h = (r.h -| pad -| pad);
             const rows: usize = @max(1, inner_h / lh);
             const top = self.resolveTop(rows);
-            self.view_off = top;
+            self.view_off = self.unkey(top);
             self.last_view_rows = rows;
             const sel = self.selRange();
             const t = self.slice();
@@ -818,8 +976,8 @@ pub fn TextAreaTyped(comptime cap: usize) type {
                 const ty = r.y +| pad +| @as(u32, @intCast(i)) *| lh;
                 if (ty +| lh > inner_bottom) break; // past the inner field
                 const rw = self.rowAt(row);
-                const deco: text_row.Deco = if (focused) .{ .caret = if (sel == null) self.caretOn(rw) else null, .sel = sel } else .{};
-                text_row.paintRow(painter, x0, ty, t[rw.start..rw.end], rw.start, deco, ink);
+                const deco: text_row.Deco = if (focused) self.rowDeco(rw, sel) else .{};
+                text_row.paintRow(painter, x0, ty, t[rw.bs..self.shownEnd(rw)], rw.bs, deco, ink);
                 row = rw.next orelse break;
             }
 
@@ -868,6 +1026,7 @@ pub fn TextAreaTyped(comptime cap: usize) type {
         fn nativeEditHook(c: *Control, txt: []const u8) bool {
             const self: *Self = @fieldParentPtr("control", c);
             if (std.mem.eql(u8, self.slice(), txt)) return false;
+            self.dropPreedit();
             _ = self.apply(0, self.ed.len, unicode.cutScalar(txt, cap));
             return true;
         }
@@ -2023,4 +2182,93 @@ test "an end-of-row affinity does not survive a width change (b9 E2)" {
     try testing.expectEqual(@as(?usize, 5), ta.affinity());
     ta.control.rect.w = 8;
     try testing.expectEqual(@as(?usize, null), ta.affinity());
+}
+
+// ── IME composition (01M972P6X) ─────────────────────────────────────────────────────────────────
+
+fn caretAt(ta: anytype, off: usize) void {
+    _ = edit.moveTo(&ta.ed, off, false);
+    ta.control.focused = true;
+}
+
+/// Underline flags of row `y`, one char per column: `_` underlined, `.` not.
+fn ulRow(s: *const Surface, y: u16, w: u16, buf: []u8) []const u8 {
+    for (0..w) |x| buf[x] = if (s.at(@intCast(x), y).underline) '_' else '.';
+    return buf[0..w];
+}
+
+test "a preedit wraps with its line and the rows after it shift" {
+    var ta = TextAreaTyped(128).init();
+    try wrapped(128, &ta, "aaaa bbbb", 6, 4);
+    caretAt(&ta, 4);
+    try testing.expect(ta.control.setPreedit(" xxxx", null));
+    var s = try Surface.init(testing.allocator, 6, 4);
+    defer s.deinit(testing.allocator);
+    ta.control.render(&s);
+    var b: [32]u8 = undefined;
+    try testing.expectEqualStrings("aaaa", rowStr(&s, 0, 6, &b));
+    try testing.expectEqualStrings("xxxx|", rowStr(&s, 1, 6, &b));
+    try testing.expectEqualStrings("bbbb", rowStr(&s, 2, 6, &b));
+    var u: [8]u8 = undefined;
+    try testing.expectEqualStrings("......", ulRow(&s, 0, 6, &u));
+    try testing.expectEqualStrings("____..", ulRow(&s, 1, 6, &u));
+    try testing.expectEqualStrings("......", ulRow(&s, 2, 6, &u));
+    try testing.expectEqualStrings("aaaa bbbb", ta.slice());
+    // The caret rect follows the cursor: row 1, after "xxxx".
+    const cr = ta.control.vtable.text_caret.?(&ta.control);
+    try testing.expectEqual(@as(u16, 1), cr.y);
+    try testing.expectEqual(@as(u16, 4), cr.x);
+}
+
+test "a preedit wider than the row is drawn on each row it spans" {
+    var ta = TextAreaTyped(128).init();
+    try wrapped(128, &ta, "aaaa bbbb", 6, 4);
+    caretAt(&ta, 4);
+    _ = ta.control.setPreedit("xxxx", .{ .start = 4, .end = 4 });
+    var s = try Surface.init(testing.allocator, 6, 4);
+    defer s.deinit(testing.allocator);
+    ta.control.render(&s);
+    var b: [32]u8 = undefined;
+    try testing.expectEqualStrings("aaaax", rowStr(&s, 0, 6, &b));
+    try testing.expectEqualStrings("xxx|", rowStr(&s, 1, 6, &b));
+    try testing.expectEqualStrings("bbbb", rowStr(&s, 2, 6, &b));
+    var u: [8]u8 = undefined;
+    try testing.expectEqualStrings("...._.", ulRow(&s, 0, 6, &u));
+    try testing.expectEqualStrings("___...", ulRow(&s, 1, 6, &u));
+    try testing.expectEqualStrings("......", ulRow(&s, 2, 6, &u));
+    try testing.expectEqualStrings("aaaa bbbb", ta.slice());
+}
+
+test "a preedit over a selection deletes the selection first; a key clears it" {
+    var ta = TextAreaTyped(128).init();
+    try wrapped(128, &ta, "ab", 8, 2);
+    caretAt(&ta, 1);
+    _ = edit.moveTo(&ta.ed, 2, true);
+    _ = ta.control.setPreedit("x", null);
+    try testing.expectEqualStrings("a", ta.slice());
+    try testing.expect(ta.preedit.active());
+    _ = ta.control.keystroke(key(.arrow_left));
+    try testing.expect(!ta.preedit.active());
+}
+
+test "read_only ignores a preedit" {
+    var ta = TextAreaTyped(128).init();
+    try wrapped(128, &ta, "ab", 8, 2);
+    ta.read_only = true;
+    caretAt(&ta, 1);
+    try testing.expect(ta.control.setPreedit("x", null));
+    try testing.expect(!ta.preedit.active());
+}
+
+test "the caret after trailing spaces stays inside the field" {
+    var ta = TextAreaTyped(128).init();
+    try wrapped(128, &ta, "abcde ", 6, 2); // wrap width 5: the space does not fit beside the caret glyph
+    caretAt(&ta, 6);
+    var s = try Surface.init(testing.allocator, 6, 2);
+    defer s.deinit(testing.allocator);
+    ta.control.render(&s);
+    var b: [32]u8 = undefined;
+    try testing.expectEqualStrings("abcde|", rowStr(&s, 0, 6, &b));
+    const cr = ta.control.vtable.text_caret.?(&ta.control);
+    try testing.expect(cr.x + cr.w <= 6);
 }

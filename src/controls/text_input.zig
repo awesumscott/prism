@@ -31,6 +31,11 @@
 //! clipboard when one is installed. Cut deletes only when the copy took. A masked field copies nothing, and cut
 //! only deletes.
 //!
+//! **IME composition**: `VTable.text_preedit` hands the field the composition in progress; it is drawn underlined at the
+//! caret (`text_row`), measured, and anchors `text_caret` at its cursor, but is never in `slice()`, `widget()`, `on_change`
+//! or `out_sig`. A non-empty composition over a selection deletes the selection first. A key, `setText` or a native
+//! read-back ends it.
+//!
 //! **Caret render**: mid-text caret is rendered by walking grapheme clusters to find the caret column,
 //! emitting "|" there, and rendering the remainder of the text shifted right by one column (`text_row.zig`).
 //!
@@ -89,6 +94,8 @@ pub fn TextInputTyped(comptime cap: usize) type {
         /// semantic projection). The buffer keeps the real text; `slice()` is the trusted read. Change it at
         /// runtime with `setMask`, which marks the control so the native EDIT's ES_PASSWORD follows on the next sync.
         mask: bool = false,
+        /// The IME composition in progress (`VTable.text_preedit`): drawn at the caret, never in the buffer.
+        preedit: edit.Preedit = .{},
 
         /// The comptime star pool mask mode slices its display text from (a cluster is ≥ 1 byte, so
         /// cluster-count ≤ cap and any masked view fits). Immutable — no per-instance mask buffer.
@@ -101,7 +108,28 @@ pub fn TextInputTyped(comptime cap: usize) type {
         }
 
         fn deco(self: *const Self) text_row.Deco {
-            return .{ .caret = self.ed.caret, .sel = self.selRange(), .mask = self.mask };
+            return .{
+                .caret = self.ed.caret,
+                .sel = self.selRange(),
+                .mask = self.mask,
+                .preedit = self.preedit.slice(),
+                .pre_cur = if (self.preedit.active()) self.preedit.cur else null,
+            };
+        }
+
+        /// `VTable.text_preedit`: a non-empty composition over a selection first deletes the selection (one change).
+        fn preeditFn(c: *Control, txt: []const u8, cursor: ?core.PreeditCursor) void {
+            const self: *Self = @fieldParentPtr("control", c);
+            if (txt.len > 0) if (edit.selection(self.ed) != null) self.notifyChange(edit.deleteLeft(&self.buf, &self.ed));
+            self.preedit.set(txt, cursor);
+            self.control.invalidate(.measure);
+        }
+
+        /// End an active composition (a key, `setText` or a native read-back replaces what it was anchored to).
+        fn dropPreedit(self: *Self) void {
+            if (!self.preedit.active()) return;
+            self.preedit.clear();
+            self.control.invalidate(.measure);
         }
 
         const vtable = Control.VTable{
@@ -112,6 +140,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
             .widget = widgetFn,
             .paint = paintFn,
             .text_caret = caretFn,
+            .text_preedit = preeditFn,
         };
 
         /// The caret's rect in the unit last measured in: the width before the caret (the same grapheme walk
@@ -126,6 +155,13 @@ pub fn TextInputTyped(comptime cap: usize) type {
                 .w = ctx.textWidth("|"),
                 .h = ctx.line_height,
             };
+        }
+
+        /// The display width of the composition (stars when masked).
+        fn preeditWidth(self: *const Self, ctx: core.LayoutContext) u16 {
+            if (!self.preedit.active()) return 0;
+            const p = self.preedit.slice();
+            return if (self.mask) ctx.textWidth(STARS[0..@min(text_row.clusterCount(p), STARS.len)]) else ctx.textWidth(p);
         }
 
         fn widgetFn(c: *const Control) core.NativeWidget {
@@ -155,6 +191,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
         /// mask), so it reads back like any field. Returns false when nothing was taken (unchanged).
         fn nativeEditHook(c: *Control, txt: []const u8) bool {
             const self: *Self = @fieldParentPtr("control", c);
+            self.dropPreedit();
             if (std.mem.eql(u8, self.slice(), txt)) return false;
             self.setText(txt);
             self.notifyChange(.changed);
@@ -183,6 +220,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
 
         /// Replace the whole text, cut at a scalar boundary if longer than `cap`; silent: no callbacks. Caret to the end.
         pub fn setText(self: *Self, txt: []const u8) void {
+            self.dropPreedit();
             _ = edit.load(&self.buf, &self.ed, txt);
             // .measure, not just .visual: measureFn derives its Size from the content width, and `.measure`
             // cascades to `.arrange`/`.visual` too (Control.invalidate).
@@ -223,6 +261,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
 
         fn onKeystroke(c: *Control, ks: Keystroke) bool {
             const self: *Self = @fieldParentPtr("control", c);
+            self.dropPreedit();
             return switch (ks) {
                 .text => |cp| blk: {
                     if (!core.isTextScalar(cp)) break :blk false;
@@ -315,7 +354,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
             const self: *Self = @fieldParentPtr("control", c);
             if (avail.h == 0) return .{ .w = 0, .h = 0 };
             // Width = content width + 1 (caret); minimum 2 so an empty field is visible.
-            const content_w = ctx.textWidth(self.displayOf(self.slice()));
+            const content_w = ctx.textWidth(self.displayOf(self.slice())) +| self.preeditWidth(ctx);
             const w: u16 = @min(@max(content_w +| 1, 2), avail.w);
             // Native: add bevel + control_pad so the sunken frame doesn't eat into the text area.
             // Cell: line_height unchanged.
@@ -1404,4 +1443,136 @@ test "TextInput: setText cuts at a scalar boundary" {
     ti.setText(&src);
     try testing.expectEqual(@as(usize, 255), ti.slice().len);
     try testing.expectEqual(@as(usize, 255), ti.ed.caret);
+}
+
+// ── IME composition (01M972P6X) ──────────────────────────────────────────────────────────────────
+
+var pre_changes: u32 = 0;
+fn countPre(_: *Control, _: []const u8, _: ?*anyopaque) void {
+    pre_changes += 1;
+}
+
+fn preField(txt: []const u8, caret: usize, w: u16) TextInput {
+    var ti = TextInput.init();
+    ti.setText(txt);
+    _ = edit.moveTo(&ti.ed, caret, false);
+    ti.control.focused = true;
+    ti.control.last_ctx = core.layout.cell;
+    ti.control.rect = .{ .x = 0, .y = 0, .w = w, .h = 1 };
+    return ti;
+}
+
+fn cellsOf(ti: *const TextInput, w: u16) !Surface {
+    var s = try Surface.init(testing.allocator, w, 1);
+    ti.control.render(&s);
+    return s;
+}
+
+test "the preedit is drawn at the caret, underlined, and is not in the text" {
+    pre_changes = 0;
+    var sig = Signal([]const u8).init("zz"); // a write-through would replace this with "ab"
+    var ti = preField("ab", 1, 12);
+    ti.on_change = countPre;
+    ti.bindOutput(&sig);
+    try testing.expect(ti.control.setPreedit("にほ", .{ .start = 6, .end = 6 }));
+    var s = try cellsOf(&ti, 12);
+    defer s.deinit(testing.allocator);
+    try testing.expectEqualStrings("a", s.at(0, 0).glyph());
+    try testing.expectEqualStrings("に", s.at(1, 0).glyph());
+    try testing.expectEqualStrings("ほ", s.at(3, 0).glyph());
+    try testing.expectEqualStrings("|", s.at(5, 0).glyph());
+    try testing.expectEqualStrings("b", s.at(6, 0).glyph());
+    for ([_]u16{ 1, 2, 3, 4 }) |x| try testing.expect(s.at(x, 0).underline);
+    for ([_]u16{ 0, 5, 6 }) |x| try testing.expect(!s.at(x, 0).underline);
+    try testing.expectEqualStrings("ab", ti.slice());
+    try testing.expectEqualStrings("ab", ti.control.vtable.widget.?(&ti.control).text);
+    try testing.expectEqual(@as(u32, 0), pre_changes);
+    try testing.expectEqualStrings("zz", sig.get());
+}
+
+test "the caret rect follows the preedit cursor" {
+    var ti = preField("ab", 1, 12);
+    _ = ti.control.setPreedit("にほ", .{ .start = 3, .end = 3 });
+    const m = core.layout.cell;
+    try testing.expectEqual(m.textWidth("a") + m.textWidth("に"), ti.control.vtable.text_caret.?(&ti.control).x);
+    _ = ti.control.setPreedit("にほ", .{ .start = 0, .end = 0 });
+    try testing.expectEqual(m.textWidth("a"), ti.control.vtable.text_caret.?(&ti.control).x);
+}
+
+test "a clause range is drawn inverted and there is no | caret" {
+    var ti = preField("ab", 1, 12);
+    _ = ti.control.setPreedit("にほ", .{ .start = 0, .end = 3 });
+    var s = try cellsOf(&ti, 12);
+    defer s.deinit(testing.allocator);
+    const accent = s.theme.color(.accent);
+    try testing.expectEqual(accent, s.at(1, 0).bg); // に: the clause
+    try testing.expect(s.at(3, 0).bg != accent); // ほ: not
+    try testing.expect(s.at(1, 0).underline and s.at(3, 0).underline);
+    for (0..12) |x| try testing.expect(!std.mem.eql(u8, "|", s.at(@intCast(x), 0).glyph()));
+}
+
+test "a preedit over a selection deletes the selection first, once" {
+    pre_changes = 0;
+    var ti = preField("ab", 1, 12);
+    ti.on_change = countPre;
+    _ = edit.moveTo(&ti.ed, 2, true); // selects "b"
+    _ = ti.control.setPreedit("x", null);
+    try testing.expectEqualStrings("a", ti.slice());
+    try testing.expectEqual(@as(u32, 1), pre_changes);
+    _ = ti.control.setPreedit("xy", null); // no selection left: no second change
+    try testing.expectEqual(@as(u32, 1), pre_changes);
+}
+
+test "a key, setText, and an empty preedit each clear it" {
+    var ti = preField("ab", 1, 12);
+    _ = ti.control.setPreedit("に", null);
+    try testing.expect(ti.preedit.active());
+    _ = ti.control.keystroke(Keystroke.key(.arrow_left));
+    try testing.expect(!ti.preedit.active());
+    _ = ti.control.setPreedit("に", null);
+    ti.setText("zz");
+    try testing.expect(!ti.preedit.active());
+    _ = ti.control.setPreedit("に", null);
+    _ = ti.control.setPreedit("", null);
+    try testing.expect(!ti.preedit.active());
+    _ = ti.control.setPreedit("に", null);
+    try testing.expect(ti.control.native_edit.?(&ti.control, "zz") == false);
+    try testing.expect(!ti.preedit.active());
+}
+
+test "a masked field stars the preedit" {
+    var ti = preField("ab", 1, 12);
+    ti.mask = true;
+    _ = ti.control.setPreedit("にほ", .{ .start = 6, .end = 6 });
+    var s = try cellsOf(&ti, 12);
+    defer s.deinit(testing.allocator);
+    try testing.expectEqualStrings("*", s.at(0, 0).glyph());
+    try testing.expectEqualStrings("*", s.at(1, 0).glyph());
+    try testing.expectEqualStrings("*", s.at(2, 0).glyph());
+    try testing.expectEqualStrings("|", s.at(3, 0).glyph());
+    try testing.expectEqualStrings("*", s.at(4, 0).glyph());
+    try testing.expect(s.at(1, 0).underline and s.at(2, 0).underline and !s.at(0, 0).underline);
+}
+
+test "TextInput native paint: the preedit's underline covers exactly its advance, in the text colour" {
+    var ps = try PixelSurface.init(testing.allocator, 120, 24);
+    defer ps.deinit(testing.allocator);
+    var ti = TextInput.init();
+    ti.setText("ab");
+    _ = edit.moveTo(&ti.ed, 1, false);
+    ti.control.focused = true;
+    ti.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
+    _ = ti.control.setPreedit("xyz", null);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 24 });
+    ti.control.paint(&painter, ti.control.rect, &native_test_theme);
+    const m = ps.metrics;
+    const pad: u32 = 6; // bevel + control_pad of the default pixel metrics, as the tests above probe
+    const y = pad + @as(u32, m.line_height) - 1;
+    const x0 = pad + m.textWidth("a");
+    const w = m.textWidth("xyz");
+    const ink = rgbaOf(.yellow);
+    try testing.expect(ps.get(x0 - 1, y) != ink);
+    var x = x0;
+    while (x < x0 + w) : (x += 1) try testing.expectEqual(ink, ps.get(x, y));
+    try testing.expect(ps.get(x0 + w, y) != ink);
 }
