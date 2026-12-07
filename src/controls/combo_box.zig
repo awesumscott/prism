@@ -21,6 +21,7 @@ const core = @import("../core/core.zig");
 const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
@@ -374,24 +375,6 @@ test "ComboBox: renders selected item + dropdown marker" {
 
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .blue,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-
-fn rgbaOf(c: Color, is_bg: bool) Rgba {
-    return palette[paletteIndex(c, is_bg)];
-}
 
 test "ComboBox native paint: a sunken edit field + a raised drop-down arrow button" {
     var ps = try PixelSurface.init(testing.allocator, 120, 24);
@@ -399,9 +382,9 @@ test "ComboBox native paint: a sunken edit field + a raised drop-down arrow butt
     var cb = ComboBox.initNamed("Fruit", &test_items);
     cb.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 24 });
-    cb.control.paint(&painter, cb.control.rect, &native_test_theme);
+    cb.control.paint(&painter, cb.control.rect, &pxt.native_theme);
 
-    const lit = rgbaOf(.cyan, false); // bevel_light token
+    const lit = pxt.rgbaOf(.cyan, false); // bevel_light token
     const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct); // calculated shadow
 
     // The edit field is SUNKEN: its top-left band reads the shadow (calculated) on a sunken frame.
@@ -414,7 +397,7 @@ test "ComboBox native paint: a sunken edit field + a raised drop-down arrow butt
     try testing.expectEqual(lit, ps.get(btn_x, 0)); // raised button lit top-left edge
 
     // The downward wedge marker (fg = green) is inked somewhere in the button interior.
-    const arrow = rgbaOf(.green, false);
+    const arrow = pxt.rgbaOf(.green, false);
     var found_arrow = false;
     var y: u32 = 2;
     while (y < 22 and !found_arrow) : (y += 1) {
@@ -434,19 +417,9 @@ test "ComboBox native paint: a cell-only theme (pixel == null) does NOT engage (
     defer ps.deinit(testing.allocator);
     var cb = ComboBox.initNamed("Fruit", &test_items);
     cb.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .green,
-        .bevel_light = .white,
-        .bevel_dark = .black,
-    };
-    try testing.expect(!cb.control.paintEngages(&cell_only));
+    try testing.expect(!cb.control.paintEngages(&pxt.cell_only_theme));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 24 });
-    cb.control.paint(&painter, cb.control.rect, &cell_only);
+    cb.control.paint(&painter, cb.control.rect, &pxt.cell_only_theme);
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
@@ -509,9 +482,9 @@ test "ComboBox native paint: the per-instance fg inks the text and the arrow, as
     cb.fg = .magenta;
     cb.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 24 });
-    cb.control.paint(&painter, cb.control.rect, &native_test_theme);
-    const mag = rgbaOf(.magenta, false);
-    const theme_fg = rgbaOf(.green, false);
+    cb.control.paint(&painter, cb.control.rect, &pxt.native_theme);
+    const mag = pxt.rgbaOf(.magenta, false);
+    const theme_fg = pxt.rgbaOf(.green, false);
     var n_mag: usize = 0;
     var n_theme: usize = 0;
     var y: u32 = 2;

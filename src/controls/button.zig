@@ -7,6 +7,7 @@ const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const invokeAction = @import("../semantic/semantic.zig").invokeAction;
@@ -351,24 +352,14 @@ test "Button: cell measure height = 1 (line_height, unchanged by pixel field)" {
 
 test "Button: native measure height = line_height + 2×(bevel_width + control_pad) (the sliver fix)" {
     // Default PixelMetrics: bevel_width=2, control_pad=4 → 8 + 2×6 = 20 px.
-    const m = core.PixelMetrics{};
-    const ctx = core.LayoutContext{ .textWidthFn = struct {
-        fn tw(_: ?*const anyopaque, s: []const u8) u16 {
-            return @intCast(s.len);
-        }
-    }.tw, .line_height = 8, .unit_w = 1, .unit_h = 1, .pixel = &m };
+    const ctx = pxt.nativeCtx(8);
     var b = Button.init("Go", &.{});
     const d = b.control.measure(.{ .w = 100, .h = 100 }, ctx);
     try testing.expectEqual(@as(u16, 20), d.h); // 8 + 2*(2+4) = 20 px
 }
 
 test "Button: native measure with avail_h=0 returns zero height (zero-height contract)" {
-    const m = core.PixelMetrics{};
-    const ctx = core.LayoutContext{ .textWidthFn = struct {
-        fn tw(_: ?*const anyopaque, s: []const u8) u16 {
-            return @intCast(s.len);
-        }
-    }.tw, .line_height = 8, .unit_w = 1, .unit_h = 1, .pixel = &m };
+    const ctx = pxt.nativeCtx(8);
     var b = Button.init("Go", &.{});
     const d = b.control.measure(.{ .w = 100, .h = 0 }, ctx);
     try testing.expectEqual(@as(u16, 0), d.h);
@@ -382,33 +373,15 @@ test "Button: native measure with avail_h=0 returns zero height (zero-height con
 
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
 
 // A prism Theme with DISTINCT bevel/accent/fg cell colors so each pixel edge is identifiable, plus a
 // non-null `PixelMetrics` (pixel mode enabled). resolveColor maps these through the fixed default_palette.
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .green,
-    .bevel_light = .cyan, // raised top/left edge
-    .bevel_dark = .red, // raised bottom/right edge
-    .pixel = .{}, // pixel metrics at defaults → native paint is theme-eligible
-};
-
-fn rgbaOf(c: Color) Rgba {
-    return palette[paletteIndex(c, false)];
-}
-
 // Drive a Button's native `paint` into a fresh PixelSurface. Arranges the button at `(0,0,w,h)` in
 // PIXEL coordinates (the pixel backend's arrange unit) and dispatches paintFn directly.
 fn paintNative(b: *Button, ps: *PixelSurface, w: u16, h: u16) void {
     b.control.rect = .{ .x = 0, .y = 0, .w = w, .h = h };
     var painter = PixelPainter.init(ps, .{ .x = 0, .y = 0, .w = w, .h = h });
-    b.control.paint(&painter, b.control.rect, &native_test_theme);
+    b.control.paint(&painter, b.control.rect, &pxt.native_theme);
 }
 
 test "Button native paint: a raised bevel — lit top/left edge, shadow bottom/right edge, label inked" {
@@ -417,7 +390,7 @@ test "Button native paint: a raised bevel — lit top/left edge, shadow bottom/r
     var b = Button.init("Go", &.{});
     paintNative(&b, &ps, 48, 24);
 
-    const lit = rgbaOf(.cyan); // bevel_light (raised top/left)
+    const lit = pxt.rgbaOf(.cyan, false); // bevel_light (raised top/left)
     const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct); // calculated darken (raised bottom/right)
     // Top-left corner pixel is on BOTH the top band and the left band → lit.
     try testing.expectEqual(lit, ps.get(0, 0));
@@ -428,7 +401,7 @@ test "Button native paint: a raised bevel — lit top/left edge, shadow bottom/r
     try testing.expectEqual(shadow, ps.get(40, 23)); // bottom edge
     try testing.expectEqual(shadow, ps.get(47, 18)); // right edge
     // The label is inked SOMEWHERE in the interior (unfocused ⇒ theme fg = green). Scan the central band.
-    const label = rgbaOf(.green);
+    const label = pxt.rgbaOf(.green, false);
     var found_label = false;
     var y: u32 = 8;
     while (y < 16 and !found_label) : (y += 1) {
@@ -451,7 +424,7 @@ test "Button native paint: focused draws a focus ring in the accent color" {
     paintNative(&b, &ps, 48, 24);
 
     // The focus ring inks the accent (yellow) at focus_ring_inset (=1) inside the rect, every other pixel.
-    const accent = rgbaOf(.yellow);
+    const accent = pxt.rgbaOf(.yellow, false);
     var found_ring = false;
     // Inset = 1 ⇒ the ring's top edge runs along y=1, x in [1, 46]. Scan that row for an accent pixel.
     var x: u32 = 1;
@@ -506,7 +479,7 @@ test "Button native paint: pressed draws a SUNKEN bevel — shadow top/left, lit
     b.control.sem_state.checked = true; // the "pressed/armed" affordance
     paintNative(&b, &ps, 48, 24);
 
-    const lit = rgbaOf(.cyan); // bevel_light
+    const lit = pxt.rgbaOf(.cyan, false); // bevel_light
     const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct); // calculated darken
     // SUNKEN inverts the raised case: top/left now reads the SHADOW, bottom/right the LIT edge.
     try testing.expectEqual(shadow, ps.get(0, 0)); // was lit when raised
@@ -523,20 +496,9 @@ test "Button native paint: a cell-only theme (pixel == null) does NOT engage nat
     defer ps.deinit(testing.allocator);
     var b = Button.init("Go", &.{});
     b.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 24 };
-    const cell_only_theme = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .green,
-        .bevel_light = .white,
-        .bevel_dark = .black,
-        // .pixel left null ⇒ cell-only.
-    };
-    try testing.expect(!b.control.paintEngages(&cell_only_theme)); // ...but the theme vetoes native paint
+    try testing.expect(!b.control.paintEngages(&pxt.cell_only_theme)); // ...but the theme vetoes native paint
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 48, .h = 24 });
-    b.control.paint(&painter, b.control.rect, &cell_only_theme); // must not crash
+    b.control.paint(&painter, b.control.rect, &pxt.cell_only_theme); // must not crash
     // Nothing was drawn natively — the surface is still all-zero (the fallback path owns the real pixels).
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
@@ -571,7 +533,7 @@ fn paintHoverFixture(b: *Button, theme: *const Theme) !PixelSurface {
 }
 
 fn hoverTheme(mix: u8) core.Theme {
-    var t = native_test_theme;
+    var t = pxt.native_theme;
     t.pixel = .{ .hover_mix = mix };
     return t;
 }
@@ -593,9 +555,9 @@ test "Button hover face: hovered differs inside the rect, the lit stop is mixed 
 
     try testing.expect(!std.mem.eql(u32, ps_plain.pixels, ps_hov.pixels));
     // The probe is a bare face pixel (inside the 2 px bevel, left of the label), row 2 of a 24-row ramp.
-    const bg = rgbaOf(.black);
-    const light = rgbaOf(.cyan); // bevel_light
-    const mixed = pixel_surface.lerpRgba(light, rgbaOf(.red), 64, 256);
+    const bg = pxt.rgbaOf(.black, false);
+    const light = pxt.rgbaOf(.cyan, false); // bevel_light
+    const mixed = pixel_surface.lerpRgba(light, pxt.rgbaOf(.red, false), 64, 256);
     try testing.expect(mixed != light);
     try testing.expectEqual(pixel_surface.lerpRgba(mixed, bg, 2, hover_h), ps_hov.get(4, 2));
     try testing.expectEqual(pixel_surface.lerpRgba(light, bg, 2, hover_h), ps_plain.get(4, 2));
@@ -659,7 +621,7 @@ test "Button hover face: focused + hovered keeps the focus ring AND the tinted f
     defer a.deinit(testing.allocator);
     var b = try paintHoverFixture(&both, &th);
     defer b.deinit(testing.allocator);
-    const accent = rgbaOf(.yellow);
+    const accent = pxt.rgbaOf(.yellow, false);
     var ring = false;
     var x: u32 = 1;
     while (x <= 46) : (x += 1) {
@@ -668,8 +630,8 @@ test "Button hover face: focused + hovered keeps the focus ring AND the tinted f
     }
     try testing.expect(ring);
     try testing.expect(a.get(4, 3) != b.get(4, 3)); // face tinted
-    const mixed = pixel_surface.lerpRgba(rgbaOf(.cyan), rgbaOf(.red), 64, 256);
-    try testing.expectEqual(pixel_surface.lerpRgba(mixed, rgbaOf(.black), 3, hover_h), b.get(4, 3));
+    const mixed = pixel_surface.lerpRgba(pxt.rgbaOf(.cyan, false), pxt.rgbaOf(.red, false), 64, 256);
+    try testing.expectEqual(pixel_surface.lerpRgba(mixed, pxt.rgbaOf(.black, false), 3, hover_h), b.get(4, 3));
 }
 
 test "Button: wires on_keystroke; Enter and Space activate, other keys do not" {
@@ -691,9 +653,9 @@ test "Button native paint: the label is ink over the gradient face, with no flat
     defer ps.deinit(testing.allocator);
     var b = Button.init("Go", &.{});
     paintNative(&b, &ps, 48, 24);
-    const light = rgbaOf(.cyan);
-    const bg = rgbaOf(.black);
-    const label = rgbaOf(.green);
+    const light = pxt.rgbaOf(.cyan, false);
+    const bg = pxt.rgbaOf(.black, false);
+    const label = pxt.rgbaOf(.green, false);
     // Inside the 2 px bevel every pixel is the face's gradient colour at its row or the label's ink: a glyph
     // block drawn with a flat bg would leave unlit pixels at `bg` instead of the gradient.
     var ink: usize = 0;

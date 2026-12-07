@@ -22,6 +22,7 @@ const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const invokeAction = @import("../semantic/semantic.zig").invokeAction;
@@ -302,24 +303,6 @@ test "Tag: children returns empty slice" {
 
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .blue,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-
-fn rgbaOf(c: Color, is_bg: bool) Rgba {
-    return palette[paletteIndex(c, is_bg)];
-}
 
 test "Tag native paint: a raised accent-filled chip face (defining look)" {
     var ps = try PixelSurface.init(testing.allocator, 96, 24);
@@ -327,14 +310,14 @@ test "Tag native paint: a raised accent-filled chip face (defining look)" {
     var t = Tag.init("zig");
     t.control.rect = .{ .x = 0, .y = 0, .w = 96, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 96, .h = 24 });
-    t.control.paint(&painter, t.control.rect, &native_test_theme);
+    t.control.paint(&painter, t.control.rect, &pxt.native_theme);
 
     // The chip face is filled with the accent (yellow). Sample well inside (past the bevel bands), in a
     // region clear of the label glyphs (lower band of the face).
-    const accent_bg = rgbaOf(.yellow, true);
+    const accent_bg = pxt.rgbaOf(.yellow, true);
     try testing.expectEqual(accent_bg, ps.get(60, 20)); // interior accent fill
     // Raised bevel: top-left reads the lit edge, bottom-right the shadow.
-    const lit = rgbaOf(.cyan, false);
+    const lit = pxt.rgbaOf(.cyan, false);
     const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct); // calculated shadow
     try testing.expectEqual(lit, ps.get(0, 0)); // raised top-left → lit
     try testing.expectEqual(shadow, ps.get(95, 23)); // raised bottom-right → shadow
@@ -346,10 +329,10 @@ test "Tag native paint: a closable tag inks an × (danger) at the right end" {
     var t = Tag.initClosable("zig", .{ .verb = .invoke });
     t.control.rect = .{ .x = 0, .y = 0, .w = 96, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 96, .h = 24 });
-    t.control.paint(&painter, t.control.rect, &native_test_theme);
+    t.control.paint(&painter, t.control.rect, &pxt.native_theme);
 
     // The close × inks danger (red). Scan the right portion of the face for a danger pixel.
-    const danger = rgbaOf(.red, false);
+    const danger = pxt.rgbaOf(.red, false);
     var found = false;
     var y: u32 = 4;
     while (y < 20 and !found) : (y += 1) {
@@ -369,19 +352,9 @@ test "Tag native paint: a cell-only theme (pixel == null) does NOT engage (no cr
     defer ps.deinit(testing.allocator);
     var t = Tag.init("zig");
     t.control.rect = .{ .x = 0, .y = 0, .w = 96, .h = 24 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .blue,
-        .bevel_light = .white,
-        .bevel_dark = .black,
-    };
-    try testing.expect(!t.control.paintEngages(&cell_only));
+    try testing.expect(!t.control.paintEngages(&pxt.cell_only_theme));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 96, .h = 24 });
-    t.control.paint(&painter, t.control.rect, &cell_only);
+    t.control.paint(&painter, t.control.rect, &pxt.cell_only_theme);
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
@@ -497,8 +470,8 @@ test "Tag native paint: a multi-byte label clips at the close glyph by width, no
     b.control.rect = .{ .x = 0, .y = 0, .w = @intCast(2 * pad + 6 * cw), .h = 24 };
     var pa = PixelPainter.init(&a_ps, .{ .x = 0, .y = 0, .w = 80, .h = 24 });
     var pb = PixelPainter.init(&b_ps, .{ .x = 0, .y = 0, .w = 80, .h = 24 });
-    a.control.paint(&pa, a.control.rect, &native_test_theme);
-    b.control.paint(&pb, b.control.rect, &native_test_theme);
+    a.control.paint(&pa, a.control.rect, &pxt.native_theme);
+    b.control.paint(&pb, b.control.rect, &pxt.native_theme);
     // The label rows of the three cells: identical in both.
     var y: u32 = pad;
     while (y < pad + a_ps.metrics.line_height) : (y += 1) {
@@ -511,7 +484,7 @@ test "Tag native paint: a multi-byte label clips at the close glyph by width, no
     var c_ps = try PixelSurface.init(testing.allocator, 80, 24);
     defer c_ps.deinit(testing.allocator);
     var pc = PixelPainter.init(&c_ps, .{ .x = 0, .y = 0, .w = 80, .h = 24 });
-    c.control.paint(&pc, c.control.rect, &native_test_theme);
+    c.control.paint(&pc, c.control.rect, &pxt.native_theme);
     y = pad;
     while (y < pad + c_ps.metrics.line_height) : (y += 1) {
         var x: u32 = pad;

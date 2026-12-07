@@ -10,6 +10,7 @@ const wrap = @import("../text/text.zig").wrap;
 const rich_text = @import("rich_text.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
@@ -216,24 +217,6 @@ test "Invalidation: visual is paint-only; arrange cascades to render but not mea
 
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .green,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-
-fn rgbaOf(c: Color) Rgba {
-    return palette[paletteIndex(c, false)];
-}
 
 test "TextBlock native paint: draws the label text, no frame chrome" {
     var ps = try PixelSurface.init(testing.allocator, 64, 16);
@@ -241,10 +224,10 @@ test "TextBlock native paint: draws the label text, no frame chrome" {
     var t = TextBlock.init("Hi");
     t.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 16 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 16 });
-    t.control.paint(&painter, t.control.rect, &native_test_theme);
+    t.control.paint(&painter, t.control.rect, &pxt.native_theme);
 
     // The label inks the theme fg (green) somewhere in the interior (a STATIC has no frame edges).
-    const fg = rgbaOf(.green);
+    const fg = pxt.rgbaOf(.green, false);
     var found = false;
     var y: u32 = 0;
     outer: while (y < 16) : (y += 1) {
@@ -258,8 +241,8 @@ test "TextBlock native paint: draws the label text, no frame chrome" {
     }
     try testing.expect(found);
     // No bevel: the corner pixels are NOT inked with a bevel edge color (cyan/red) — a label is frameless.
-    try testing.expect(ps.get(0, 0) != rgbaOf(.cyan));
-    try testing.expect(ps.get(63, 15) != rgbaOf(.red));
+    try testing.expect(ps.get(0, 0) != pxt.rgbaOf(.cyan, false));
+    try testing.expect(ps.get(63, 15) != pxt.rgbaOf(.red, false));
 }
 
 test "TextBlock native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
@@ -267,19 +250,9 @@ test "TextBlock native paint: a cell-only theme (pixel == null) does NOT engage 
     defer ps.deinit(testing.allocator);
     var t = TextBlock.init("Hi");
     t.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 16 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .green,
-        .bevel_light = .white,
-        .bevel_dark = .black,
-    };
-    try testing.expect(!t.control.paintEngages(&cell_only));
+    try testing.expect(!t.control.paintEngages(&pxt.cell_only_theme));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 16 });
-    t.control.paint(&painter, t.control.rect, &cell_only); // must not crash
+    t.control.paint(&painter, t.control.rect, &pxt.cell_only_theme); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p); // nothing drawn natively
 }
 
@@ -360,8 +333,8 @@ test "TextBlock wrap native paint: each wrapped line inks its own text row" {
     const w: u16 = cw * 5;
     t.control.rect = .{ .x = 0, .y = 0, .w = w, .h = lh * 2 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 48 });
-    t.control.paint(&painter, t.control.rect, &native_test_theme);
-    const fg = rgbaOf(.green);
+    t.control.paint(&painter, t.control.rect, &pxt.native_theme);
+    const fg = pxt.rgbaOf(.green, false);
     const rowInked = struct {
         fn f(p: *const PixelSurface, y0: u32, y1: u32, x0: u32, x1: u32, ink: Rgba) bool {
             var y = y0;

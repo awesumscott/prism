@@ -21,6 +21,7 @@ const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
@@ -464,23 +465,6 @@ test "Breadcrumb: semantic face — single segment name is that segment" {
 // ── native pixel paint — the trail strip + accent last segment (rendering Projection 2) ─────────────
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .blue,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-fn rgbaOf(col: Color, is_bg: bool) Rgba {
-    return palette[paletteIndex(col, is_bg)];
-}
 
 test "Breadcrumb native paint: the trail strip inks the last segment in accent (the defining feature)" {
     var bc = Breadcrumb.init(&.{ .{ .label = "Home" }, .{ .label = "Widget" } });
@@ -488,9 +472,9 @@ test "Breadcrumb native paint: the trail strip inks the last segment in accent (
     var ps = try PixelSurface.init(testing.allocator, 200, 20);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 200, .h = 20 });
-    bc.control.paint(&painter, bc.control.rect, &native_test_theme);
+    bc.control.paint(&painter, bc.control.rect, &pxt.nativeWithBorder(.blue));
     // The last segment inks accent (yellow) somewhere on the strip.
-    const accent = rgbaOf(.yellow, false);
+    const accent = pxt.rgbaOf(.yellow, false);
     var found_accent = false;
     var y: u32 = 0;
     while (y < 20 and !found_accent) : (y += 1) {
@@ -504,7 +488,7 @@ test "Breadcrumb native paint: the trail strip inks the last segment in accent (
     }
     try testing.expect(found_accent);
     // Earlier segments ink fg (green).
-    const fg = rgbaOf(.green, false);
+    const fg = pxt.rgbaOf(.green, false);
     var found_fg = false;
     y = 0;
     while (y < 20 and !found_fg) : (y += 1) {
@@ -522,21 +506,11 @@ test "Breadcrumb native paint: the trail strip inks the last segment in accent (
 test "Breadcrumb native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
     var bc = Breadcrumb.init(&.{ .{ .label = "A" }, .{ .label = "B" } });
     bc.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 20 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .green,
-        .bevel_light = .white,
-        .bevel_dark = .black, // .pixel = null
-    };
-    try testing.expect(!bc.control.paintEngages(&cell_only));
+    try testing.expect(!bc.control.paintEngages(&pxt.cell_only_theme));
     var ps = try PixelSurface.init(testing.allocator, 200, 20);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 200, .h = 20 });
-    bc.control.paint(&painter, bc.control.rect, &cell_only); // must not crash
+    bc.control.paint(&painter, bc.control.rect, &pxt.cell_only_theme); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
@@ -562,23 +536,23 @@ test "Breadcrumb native paint: the separator is sep(), not a hard-coded '>' (01M
     var ps = try PixelSurface.init(testing.allocator, 80, 20);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 80, .h = 20 });
-    bc.control.paint(&painter, bc.control.rect, &native_test_theme);
+    bc.control.paint(&painter, bc.control.rect, &pxt.nativeWithBorder(.blue));
 
     // The reference: the same trail laid out by hand with sep().
     var rs = try PixelSurface.init(testing.allocator, 80, 20);
     defer rs.deinit(testing.allocator);
     var rp = PixelPainter.init(&rs, .{ .x = 0, .y = 0, .w = 80, .h = 20 });
-    const bg = rgbaOf(.black, true);
+    const bg = pxt.rgbaOf(.black, true);
     rp.fillRect(.{ .x = 0, .y = 0, .w = 80, .h = 20 }, bg);
     const m = core.PixelMetrics{};
     const pad = @as(u32, m.fieldInset());
     var x = pad;
-    rp.drawText(x, pad, "A", rgbaOf(.green, false), bg);
+    rp.drawText(x, pad, "A", pxt.rgbaOf(.green, false), bg);
     x += rs.metrics.textWidth("A");
     for ([_][]const u8{ " ", Breadcrumb.sep(), " " }) |piece| {
-        rp.drawText(x, pad, piece, rgbaOf(.blue, false), bg);
+        rp.drawText(x, pad, piece, pxt.rgbaOf(.blue, false), bg);
         x += rs.metrics.textWidth(piece);
     }
-    rp.drawText(x, pad, "B", rgbaOf(.yellow, false), bg);
+    rp.drawText(x, pad, "B", pxt.rgbaOf(.yellow, false), bg);
     try testing.expectEqualSlices(u32, rs.pixels[0 .. 80 * 20], ps.pixels[0 .. 80 * 20]);
 }

@@ -20,6 +20,7 @@ const core = @import("../core/core.zig");
 const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
@@ -528,23 +529,6 @@ test "Pagination: semantic face — set_value action steps to next page" {
 // ── native pixel paint — the page strip + raised current-page button (rendering Projection 2) ───────
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .blue,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-fn rgbaOf(col: Color, is_bg: bool) Rgba {
-    return palette[paletteIndex(col, is_bg)];
-}
 
 test "Pagination native paint: a panel band + a raised accent button under the current page (defining)" {
     var pg = Pagination.init(5, 2); // current = page 2 (0-based)
@@ -552,9 +536,9 @@ test "Pagination native paint: a panel band + a raised accent button under the c
     var ps = try PixelSurface.init(testing.allocator, 200, 20);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 200, .h = 20 });
-    pg.control.paint(&painter, pg.control.rect, &native_test_theme);
+    pg.control.paint(&painter, pg.control.rect, &pxt.native_theme);
     // The current-page button fills accent (yellow as bg) somewhere on the strip.
-    const accent_bg = rgbaOf(.yellow, true);
+    const accent_bg = pxt.rgbaOf(.yellow, true);
     var found = false;
     var y: u32 = 0;
     while (y < 20 and !found) : (y += 1) {
@@ -572,21 +556,11 @@ test "Pagination native paint: a panel band + a raised accent button under the c
 test "Pagination native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
     var pg = Pagination.init(5, 0);
     pg.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 20 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .green,
-        .bevel_light = .white,
-        .bevel_dark = .black, // .pixel = null
-    };
-    try testing.expect(!pg.control.paintEngages(&cell_only));
+    try testing.expect(!pg.control.paintEngages(&pxt.cell_only_theme));
     var ps = try PixelSurface.init(testing.allocator, 200, 20);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 200, .h = 20 });
-    pg.control.paint(&painter, pg.control.rect, &cell_only); // must not crash
+    pg.control.paint(&painter, pg.control.rect, &pxt.cell_only_theme); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 

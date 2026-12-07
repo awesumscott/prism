@@ -24,6 +24,7 @@ const core = @import("../core/core.zig");
 const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
@@ -577,23 +578,6 @@ test "Calendar: selected day renders in accent color" {
 // ── native pixel paint — the sunken month grid + header + selected-day highlight (Projection 2) ─────
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .blue,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-fn rgbaOf(col: Color, is_bg: bool) Rgba {
-    return palette[paletteIndex(col, is_bg)];
-}
 
 test "Calendar native paint: a sunken frame + an accent-filled selected-day highlight (defining features)" {
     var cal = try Calendar.init(2025, 6); // June 2025, first_dow = 0 (Sunday)
@@ -602,13 +586,13 @@ test "Calendar native paint: a sunken frame + an accent-filled selected-day high
     var ps = try PixelSurface.init(testing.allocator, 160, 120);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 120 });
-    cal.control.paint(&painter, cal.control.rect, &native_test_theme);
+    cal.control.paint(&painter, cal.control.rect, &pxt.native_theme);
     // Sunken frame: top-left band reads bevel_dark (shadow); bottom-right reads bevel_light (lit).
-    const lit = rgbaOf(.cyan, false); // bevel_light
+    const lit = pxt.rgbaOf(.cyan, false); // bevel_light
     try testing.expectEqual(pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct), ps.get(0, 0)); // sunken top-left = calculated shadow
     try testing.expectEqual(lit, ps.get(159, 119)); // sunken bottom-right = lit
     // The selected-day highlight inks accent (yellow) somewhere in the day-grid region.
-    const accent = rgbaOf(.yellow, true);
+    const accent = pxt.rgbaOf(.yellow, true);
     var found = false;
     var y: u32 = 0;
     while (y < 120 and !found) : (y += 1) {
@@ -626,21 +610,11 @@ test "Calendar native paint: a sunken frame + an accent-filled selected-day high
 test "Calendar native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
     var cal = try Calendar.init(2025, 6);
     cal.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 120 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .green,
-        .bevel_light = .white,
-        .bevel_dark = .black, // .pixel = null
-    };
-    try testing.expect(!cal.control.paintEngages(&cell_only));
+    try testing.expect(!cal.control.paintEngages(&pxt.cell_only_theme));
     var ps = try PixelSurface.init(testing.allocator, 160, 120);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 120 });
-    cal.control.paint(&painter, cal.control.rect, &cell_only); // must not crash
+    cal.control.paint(&painter, cal.control.rect, &pxt.cell_only_theme); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
@@ -712,10 +686,10 @@ test "Calendar native: measure under the native context holds the 8 line grid it
     var ps = try PixelSurface.init(testing.allocator, d.w, d.h);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = d.w, .h = d.h });
-    cal.control.paint(&painter, cal.control.rect, &native_test_theme);
+    cal.control.paint(&painter, cal.control.rect, &pxt.native_theme);
     // June 2025 starts on a Sunday: day 30 is on grid row 5 (header row 0), and the selected highlight, painted
     // only when the grid row fits inside the field, is there.
-    const accent = rgbaOf(.yellow, true);
+    const accent = pxt.rgbaOf(.yellow, true);
     var found = false;
     for (ps.pixels) |p| {
         if (p == accent) found = true;

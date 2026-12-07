@@ -11,6 +11,7 @@ const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
@@ -177,24 +178,6 @@ test "Badge: children returns empty slice" {
 
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .blue,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-
-fn rgbaOf(c: Color, is_bg: bool) Rgba {
-    return palette[paletteIndex(c, is_bg)];
-}
 
 test "Badge native paint: a filled accent pill (defining look)" {
     var ps = try PixelSurface.init(testing.allocator, 48, 24);
@@ -202,10 +185,10 @@ test "Badge native paint: a filled accent pill (defining look)" {
     var b = Badge.init("3");
     b.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 48, .h = 24 });
-    b.control.paint(&painter, b.control.rect, &native_test_theme);
+    b.control.paint(&painter, b.control.rect, &pxt.native_theme);
 
     // The pill is filled with the accent (yellow). Sample the interior (past the bevel, clear of the text).
-    const accent_bg = rgbaOf(.yellow, true);
+    const accent_bg = pxt.rgbaOf(.yellow, true);
     try testing.expectEqual(accent_bg, ps.get(30, 20)); // interior accent fill
     try testing.expectEqual(accent_bg, ps.get(40, 12)); // another interior sample
 }
@@ -217,8 +200,8 @@ test "Badge native paint: an explicit fg override fills the pill with that color
     b.fill = .red; // override the accent fill
     b.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 48, .h = 24 });
-    b.control.paint(&painter, b.control.rect, &native_test_theme);
-    try testing.expectEqual(rgbaOf(.red, true), ps.get(30, 20)); // pill filled with the override
+    b.control.paint(&painter, b.control.rect, &pxt.native_theme);
+    try testing.expectEqual(pxt.rgbaOf(.red, true), ps.get(30, 20)); // pill filled with the override
 }
 
 test "Badge native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
@@ -226,19 +209,9 @@ test "Badge native paint: a cell-only theme (pixel == null) does NOT engage (no 
     defer ps.deinit(testing.allocator);
     var b = Badge.init("3");
     b.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 24 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .blue,
-        .bevel_light = .white,
-        .bevel_dark = .black,
-    };
-    try testing.expect(!b.control.paintEngages(&cell_only));
+    try testing.expect(!b.control.paintEngages(&pxt.cell_only_theme));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 48, .h = 24 });
-    b.control.paint(&painter, b.control.rect, &cell_only);
+    b.control.paint(&painter, b.control.rect, &pxt.cell_only_theme);
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 

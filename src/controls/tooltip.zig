@@ -27,6 +27,7 @@ const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const unicode = @import("../text/unicode.zig");
@@ -34,7 +35,6 @@ const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
-const Color = core.Color;
 const Theme = core.Theme;
 const glyphs = core.glyphs;
 const box_chrome = @import("box_chrome.zig");
@@ -233,23 +233,6 @@ test "Tooltip: maps to WidgetKind.tooltip (native TTF_TRACK mapping)" {
 // ── native pixel paint — the raised info panel + advisory text (rendering Projection 2) ─────────────
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .green,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-fn rgbaOf(col: Color, is_bg: bool) Rgba {
-    return palette[paletteIndex(col, is_bg)];
-}
 
 test "Tooltip native paint: a raised bevel frame + the advisory text inked fg (the defining feature)" {
     var tip = Tooltip.init("Hi");
@@ -257,14 +240,14 @@ test "Tooltip native paint: a raised bevel frame + the advisory text inked fg (t
     var ps = try PixelSurface.init(testing.allocator, 64, 24);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 24 });
-    tip.control.paint(&painter, tip.control.rect, &native_test_theme);
+    tip.control.paint(&painter, tip.control.rect, &pxt.native_theme);
     // Raised bevel: lit top/left, shadow bottom/right.
-    const lit = rgbaOf(.cyan, false);
+    const lit = pxt.rgbaOf(.cyan, false);
     const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct);
     try testing.expectEqual(lit, ps.get(0, 0)); // lit top-left
     try testing.expectEqual(shadow, ps.get(63, 23)); // shadow bottom-right (calculated)
     // The advisory text inks fg (green) somewhere in the interior.
-    const fg = rgbaOf(.green, false);
+    const fg = pxt.rgbaOf(.green, false);
     var found = false;
     var y: u32 = 4;
     while (y < 20 and !found) : (y += 1) {
@@ -282,21 +265,11 @@ test "Tooltip native paint: a raised bevel frame + the advisory text inked fg (t
 test "Tooltip native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
     var tip = Tooltip.init("Hi");
     tip.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 24 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .green,
-        .bevel_light = .white,
-        .bevel_dark = .black, // .pixel = null
-    };
-    try testing.expect(!tip.control.paintEngages(&cell_only));
+    try testing.expect(!tip.control.paintEngages(&pxt.cell_only_theme));
     var ps = try PixelSurface.init(testing.allocator, 64, 24);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 24 });
-    tip.control.paint(&painter, tip.control.rect, &cell_only); // must not crash
+    tip.control.paint(&painter, tip.control.rect, &pxt.cell_only_theme); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 

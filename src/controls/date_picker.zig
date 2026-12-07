@@ -23,6 +23,7 @@ const core = @import("../core/core.zig");
 const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
@@ -374,23 +375,7 @@ test "DatePicker: its OWN node carries the typed date, live, over the wire" {
 // ── native pixel paint — the sunken date field + drop affordance (rendering Projection 2) ───────────
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
 const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .blue,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-fn rgbaOf(col: Color, is_bg: bool) Rgba {
-    return palette[paletteIndex(col, is_bg)];
-}
 
 test "DatePicker native paint: a sunken field + the formatted date inked (the defining feature)" {
     var dp = try DatePicker.init(2025, 6, 15);
@@ -398,13 +383,13 @@ test "DatePicker native paint: a sunken field + the formatted date inked (the de
     var ps = try PixelSurface.init(testing.allocator, 160, 24);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 24 });
-    dp.control.paint(&painter, dp.control.rect, &native_test_theme);
+    dp.control.paint(&painter, dp.control.rect, &pxt.native_theme);
     // Sunken field: top-left band reads the calculated shadow (a darken of bevel_light).
-    const lit = rgbaOf(.cyan, false); // bevel_light token
+    const lit = pxt.rgbaOf(.cyan, false); // bevel_light token
     const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct); // calculated shadow
     try testing.expectEqual(shadow, ps.get(0, 0));
     // The date text inks fg (green) somewhere on the field line.
-    const fg = rgbaOf(.green, false);
+    const fg = pxt.rgbaOf(.green, false);
     var found = false;
     var y: u32 = 0;
     while (y < 16 and !found) : (y += 1) {
@@ -422,21 +407,11 @@ test "DatePicker native paint: a sunken field + the formatted date inked (the de
 test "DatePicker native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
     var dp = try DatePicker.init(2025, 6, 15);
     dp.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 24 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .green,
-        .bevel_light = .white,
-        .bevel_dark = .black, // .pixel = null
-    };
-    try testing.expect(!dp.control.paintEngages(&cell_only));
+    try testing.expect(!dp.control.paintEngages(&pxt.cell_only_theme));
     var ps = try PixelSurface.init(testing.allocator, 160, 24);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 24 });
-    dp.control.paint(&painter, dp.control.rect, &cell_only); // must not crash
+    dp.control.paint(&painter, dp.control.rect, &pxt.cell_only_theme); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
@@ -491,10 +466,10 @@ test "DatePicker native: the calendar starts below a native-control-high header 
     var ps = try PixelSurface.init(testing.allocator, d.w, d.h);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = d.w, .h = d.h });
-    dp.control.paint(&painter, dp.control.rect, &native_test_theme);
+    dp.control.paint(&painter, dp.control.rect, &pxt.native_theme);
     // (The field ends where ComboBox's drop button begins, so the bottom-right corner is the field's.)
     const field = PixelPainter.dropSplit(.{ .x = 0, .y = 0, .w = d.w, .h = hdr }, pm).field;
-    try testing.expectEqual(rgbaOf(.cyan, false), ps.get(field.w - 1, hdr - 1));
+    try testing.expectEqual(pxt.rgbaOf(.cyan, false), ps.get(field.w - 1, hdr - 1));
     // Cells unchanged.
     dp.control.invalidate(.measure);
     const cd = dp.control.measure(.{ .w = 80, .h = 40 }, core.layout.cell);

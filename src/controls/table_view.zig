@@ -40,6 +40,7 @@ const core = @import("../core/core.zig");
 const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Button = @import("button.zig").Button;
@@ -1743,24 +1744,6 @@ test "TableView: .field child carries empty text for missing cells (ragged rows)
 
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .blue,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-
-fn rgbaOf(c: Color, is_bg: bool) Rgba {
-    return palette[paletteIndex(c, is_bg)];
-}
 
 test "TableView native paint: a sunken grid frame + raised header + an accent selection highlight" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -1776,15 +1759,15 @@ test "TableView native paint: a sunken grid frame + raised header + an accent se
     var ps = try PixelSurface.init(testing.allocator, 160, 96);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 96 });
-    tbl.control.paint(&painter, tbl.control.rect, &native_test_theme);
+    tbl.control.paint(&painter, tbl.control.rect, &pxt.native_theme);
 
     // The SUNKEN grid frame: top-left band reads the calculated shadow (shade of the lit edge).
-    const lit = rgbaOf(.cyan, false);
+    const lit = pxt.rgbaOf(.cyan, false);
     const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct);
     try testing.expectEqual(shadow, ps.get(0, 0)); // sunken grid top-left → shadow (calculated)
     // The selection highlight inks the accent (yellow) as a row fill. The selected row (cursor at 1) sits
     // below the header row inside the inner inset. Rows are bevel-inclusive (row_h) tall now. Scan its band.
-    const accent = rgbaOf(.yellow, true);
+    const accent = pxt.rgbaOf(.yellow, true);
     const pad: u32 = 2 + 4; // bevel_width + control_pad
     const lh: u32 = 8; // font8x8 line height
     const row_h: u32 = lh + 2 * pad; // bevel-inclusive row height (= nativeControlH)
@@ -1811,7 +1794,7 @@ fn focusPaint(a: std.mem.Allocator, focused: bool, host_focused: bool) !PixelSur
     var ps = try PixelSurface.init(testing.allocator, 160, 120);
     ps.host_focused = host_focused;
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 120 });
-    tbl.control.paint(&painter, tbl.control.rect, &native_test_theme);
+    tbl.control.paint(&painter, tbl.control.rect, &pxt.native_theme);
     return ps;
 }
 
@@ -1839,9 +1822,9 @@ test "TableView native paint: focus cue — focused vs unfocused differ on the c
     try testing.expectEqual(@as(usize, 0), d.outside); // …and nowhere else
     // Focused: accent FILL on the cursor row. Unfocused: no fill, but the selection still reads as accent INK.
     const probe_y = y0 + 1; // a blank stretch of the band, right of the last column's text
-    try testing.expectEqual(rgbaOf(.yellow, true), on.get(140, probe_y));
-    try testing.expectEqual(rgbaOf(.black, true), off.get(140, probe_y));
-    try testing.expect(bandHas(&off, y0, y0 + row_h, rgbaOf(.yellow, false))); // the cursor row's text still inks accent
+    try testing.expectEqual(pxt.rgbaOf(.yellow, true), on.get(140, probe_y));
+    try testing.expectEqual(pxt.rgbaOf(.black, true), off.get(140, probe_y));
+    try testing.expect(bandHas(&off, y0, y0 + row_h, pxt.rgbaOf(.yellow, false))); // the cursor row's text still inks accent
 }
 
 test "TableView native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
@@ -1851,21 +1834,11 @@ test "TableView native paint: a cell-only theme (pixel == null) does NOT engage 
     const rows = [_][]const []const u8{&.{ "x", "y" }};
     var tbl = try TableView.init(a, &sample_cols, &rows);
     tbl.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 64 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .blue,
-        .bevel_light = .white,
-        .bevel_dark = .black,
-    };
-    try testing.expect(!tbl.control.paintEngages(&cell_only));
+    try testing.expect(!tbl.control.paintEngages(&pxt.cell_only_theme));
     var ps = try PixelSurface.init(testing.allocator, 160, 64);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 64 });
-    tbl.control.paint(&painter, tbl.control.rect, &cell_only);
+    tbl.control.paint(&painter, tbl.control.rect, &pxt.cell_only_theme);
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
@@ -2213,12 +2186,12 @@ test "TableView control column native paint: the embedded Button paints a bevele
     var ps = try PixelSurface.init(testing.allocator, 200, 96);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 200, .h = 96 });
-    tbl.control.paint(&painter, tbl.control.rect, &native_test_theme);
+    tbl.control.paint(&painter, tbl.control.rect, &pxt.native_theme);
 
     // Button cell (col 1, data row 0): x0 = pad(6) + colStart(1)=7 × cell_w(8) = 62; its top edge is at
     // hdr_y + row_h = pad + row_h (one bevel-inclusive row below the header). Button.paintFn lays the RAISED
     // bevel_light (cyan) along its top edge. Scan that band for a cyan pixel.
-    const lit = rgbaOf(.cyan, false);
+    const lit = pxt.rgbaOf(.cyan, false);
     const pad: u32 = 2 + 4;
     const cw: u32 = 8;
     const lh: u32 = 8;
@@ -2326,7 +2299,7 @@ test "TableView native paint: the focused cell (row+col cursor) gets sem_state.f
     var ps = try PixelSurface.init(testing.allocator, 200, 96);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 200, .h = 96 });
-    tbl.control.paint(&painter, tbl.control.rect, &native_test_theme);
+    tbl.control.paint(&painter, tbl.control.rect, &pxt.native_theme);
 
     try testing.expect(tbl.cellButton(.at(1), 1).?.focused); // the cursor cell is inked focused in native
     try testing.expect(!tbl.cellButton(.at(0), 1).?.focused); // a non-cursor cell is not
@@ -2378,8 +2351,8 @@ test "TableView native virt: cursor-follow scrolls the window; the cursor row pa
     var ps = try PixelSurface.init(testing.allocator, 400, 100);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 400, .h = 100 });
-    tbl.control.paint(&painter, tbl.control.rect, &native_test_theme);
-    const accent = rgbaOf(.yellow, true);
+    tbl.control.paint(&painter, tbl.control.rect, &pxt.native_theme);
+    const accent = pxt.rgbaOf(.yellow, true);
     const pad: u32 = 2 + 4;
     const row_h: u32 = 8 + 2 * pad; // 20
     const rel: u32 = 9 - 7; // cursor row's display position in the window
@@ -2904,9 +2877,9 @@ test "TableView native: paint places each cell at the column advance layout meas
     var ps = try PixelSurface.init(testing.allocator, 200, 96);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 200, .h = 96 });
-    tbl.control.paint(&painter, tbl.control.rect, &native_test_theme);
+    tbl.control.paint(&painter, tbl.control.rect, &pxt.native_theme);
     // The embedded button's raised bevel runs along its top edge, from the arranged rect's x.
-    const lit = rgbaOf(.cyan, false);
+    const lit = pxt.rgbaOf(.cyan, false);
     var left: ?u32 = null;
     var x: u32 = 2 * tbl.nat_pad + 20; // right of the text column's contents
     while (x < 200) : (x += 1) {

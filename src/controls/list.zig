@@ -19,6 +19,7 @@ const core = @import("../core/core.zig");
 const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
@@ -877,24 +878,6 @@ test "List: widget descriptor reports NO selection (not row 0) when the model se
 
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .green,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-
-fn rgbaOf(c: Color, is_bg: bool) Rgba {
-    return palette[paletteIndex(c, is_bg)];
-}
 
 test "List native paint: a sunken frame + an accent-filled selection-highlight row" {
     var buf: [4096]u8 = undefined;
@@ -908,15 +891,15 @@ test "List native paint: a sunken frame + an accent-filled selection-highlight r
     var ps = try PixelSurface.init(testing.allocator, 120, 64);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 64 });
-    list.control.paint(&painter, list.control.rect, &native_test_theme);
+    list.control.paint(&painter, list.control.rect, &pxt.native_theme);
 
     // Sunken frame: top-left band reads the calculated shadow (a fixed darken of the lit edge).
-    const lit = rgbaOf(.cyan, false); // bevel_light (the LIT edge)
+    const lit = pxt.rgbaOf(.cyan, false); // bevel_light (the LIT edge)
     const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct);
     try testing.expectEqual(shadow, ps.get(0, 0)); // shadow top-left (sunken)
     // The selection highlight inks the accent (yellow) as a row fill. The highlight starts at the inner
     // inset; row 1 sits one line height below row 0. Scan for an accent pixel in the highlight band.
-    const accent = rgbaOf(.yellow, true);
+    const accent = pxt.rgbaOf(.yellow, true);
     const pad: u32 = 2 + 4; // bevel_width + control_pad
     const lh: u32 = 8; // font8x8 line height
     const row1_y = pad + lh;
@@ -941,7 +924,7 @@ fn focusPaint(buf: []u8, focused: bool, host_focused: bool) !PixelSurface {
     var ps = try PixelSurface.init(testing.allocator, 120, 64);
     ps.host_focused = host_focused;
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 64 });
-    list.control.paint(&painter, list.control.rect, &native_test_theme);
+    list.control.paint(&painter, list.control.rect, &pxt.native_theme);
     return ps;
 }
 
@@ -958,14 +941,14 @@ test "List native paint: focus cue — focused vs unfocused differ on the select
     const d = on.bandDiff(&off, y0, y0 + lh);
     try testing.expect(d.inside > 0);
     try testing.expectEqual(@as(usize, 0), d.outside);
-    try testing.expectEqual(rgbaOf(.yellow, true), on.get(100, y0 + 1)); // focused: accent fill past the text
-    try testing.expectEqual(rgbaOf(.black, true), off.get(100, y0 + 1)); // unfocused: no fill
+    try testing.expectEqual(pxt.rgbaOf(.yellow, true), on.get(100, y0 + 1)); // focused: accent fill past the text
+    try testing.expectEqual(pxt.rgbaOf(.black, true), off.get(100, y0 + 1)); // unfocused: no fill
     var found_ink = false; // …but the selection still inks accent
     var x: u32 = pad;
     while (x < 110) : (x += 1) {
         var y = y0;
         while (y < y0 + lh) : (y += 1) {
-            if (off.get(x, y) == rgbaOf(.yellow, false)) found_ink = true;
+            if (off.get(x, y) == pxt.rgbaOf(.yellow, false)) found_ink = true;
         }
     }
     try testing.expect(found_ink);
@@ -1036,21 +1019,11 @@ test "List native paint: a cell-only theme (pixel == null) does NOT engage (no c
     const items = [_][]const u8{ "A", "B" };
     var list = try List.init(fba.allocator(), &items);
     list.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 64 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .green,
-        .bevel_light = .white,
-        .bevel_dark = .black,
-    };
-    try testing.expect(!list.control.paintEngages(&cell_only));
+    try testing.expect(!list.control.paintEngages(&pxt.cell_only_theme));
     var ps = try PixelSurface.init(testing.allocator, 120, 64);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 64 });
-    list.control.paint(&painter, list.control.rect, &cell_only);
+    list.control.paint(&painter, list.control.rect, &pxt.cell_only_theme);
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
@@ -1105,8 +1078,8 @@ test "List native virt: cursor-follow scrolls the window; the selected row paint
     var ps = try PixelSurface.init(testing.allocator, 200, 40);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 200, .h = 40 });
-    list.control.paint(&painter, list.control.rect, &native_test_theme);
-    const accent = rgbaOf(.yellow, true);
+    list.control.paint(&painter, list.control.rect, &pxt.native_theme);
+    const accent = pxt.rgbaOf(.yellow, true);
     const pad: u32 = 6;
     const lh: u32 = 8;
     const rel: u32 = 9 - 7;
@@ -1521,10 +1494,10 @@ test "List native: paint and arrange read the row pitch layout measured, not the
     defer ps.deinit(testing.allocator);
     ps.host_focused = true;
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 96 });
-    list.control.paint(&painter, list.control.rect, &native_test_theme);
+    list.control.paint(&painter, list.control.rect, &pxt.native_theme);
     const band = core.shownRect(list.kids[1]).?; // arranged one 12px pitch down, inside the frame
     try testing.expectEqual(@as(u16, 6 + 12), band.y);
-    const accent = rgbaOf(.yellow, true);
+    const accent = pxt.rgbaOf(.yellow, true);
     try testing.expectEqual(accent, ps.get(8, band.y));
     try testing.expect(ps.get(8, band.y - 1) != accent);
 }

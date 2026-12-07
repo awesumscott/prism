@@ -33,6 +33,7 @@ const core = @import("../core/core.zig");
 const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const scroll_cursor = @import("scroll_cursor.zig");
@@ -1411,24 +1412,6 @@ test "TreeView: .field children survive expand/collapse (re-flatten re-seats poi
 
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .blue,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-
-fn rgbaOf(c: Color, is_bg: bool) Rgba {
-    return palette[paletteIndex(c, is_bg)];
-}
 
 test "TreeView native paint: a sunken frame + a branch marker + the cursor selection highlight" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -1443,14 +1426,14 @@ test "TreeView native paint: a sunken frame + a branch marker + the cursor selec
     var ps = try PixelSurface.init(testing.allocator, 160, 96);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 96 });
-    tv.control.paint(&painter, tv.control.rect, &native_test_theme);
+    tv.control.paint(&painter, tv.control.rect, &pxt.native_theme);
 
     // Sunken frame: top-left band reads the calculated shadow (a darken of the lit edge) on a sunken control.
-    const lit = rgbaOf(.cyan, false); // bevel_light (the LIT edge)
+    const lit = pxt.rgbaOf(.cyan, false); // bevel_light (the LIT edge)
     const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct);
     try testing.expectEqual(shadow, ps.get(0, 0));
     // Cursor row 0 ("src") is highlighted: scan the first row band for an accent-fill pixel.
-    const accent = rgbaOf(.yellow, true);
+    const accent = pxt.rgbaOf(.yellow, true);
     const pad: u32 = 2 + 4; // bevel_width + control_pad
     const lh: u32 = 8; // font8x8 line height
     var found_hl = false;
@@ -1478,7 +1461,7 @@ fn focusPaint(a: std.mem.Allocator, focused: bool, host_focused: bool) !PixelSur
     var ps = try PixelSurface.init(testing.allocator, 160, 96);
     ps.host_focused = host_focused;
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 96 });
-    tv.control.paint(&painter, tv.control.rect, &native_test_theme);
+    tv.control.paint(&painter, tv.control.rect, &pxt.native_theme);
     return ps;
 }
 
@@ -1495,14 +1478,14 @@ test "TreeView native paint: focus cue — focused vs unfocused differ on the cu
     const d = on.bandDiff(&off, y0, y0 + lh);
     try testing.expect(d.inside > 0);
     try testing.expectEqual(@as(usize, 0), d.outside);
-    try testing.expectEqual(rgbaOf(.yellow, true), on.get(140, y0 + 1)); // focused: accent fill past the text
-    try testing.expectEqual(rgbaOf(.black, true), off.get(140, y0 + 1)); // unfocused: no fill
+    try testing.expectEqual(pxt.rgbaOf(.yellow, true), on.get(140, y0 + 1)); // focused: accent fill past the text
+    try testing.expectEqual(pxt.rgbaOf(.black, true), off.get(140, y0 + 1)); // unfocused: no fill
     var found_ink = false; // …but the cursor row still inks accent
     var x: u32 = pad;
     while (x < 150) : (x += 1) {
         var y = y0;
         while (y < y0 + lh) : (y += 1) {
-            if (off.get(x, y) == rgbaOf(.yellow, false)) found_ink = true;
+            if (off.get(x, y) == pxt.rgbaOf(.yellow, false)) found_ink = true;
         }
     }
     try testing.expect(found_ink);
@@ -1544,21 +1527,11 @@ test "TreeView native paint: a cell-only theme (pixel == null) does NOT engage (
     var roots = [_]TreeNode{ .{ .label = "x" }, .{ .label = "y" } };
     var tv = try TreeView.init(a, &roots);
     tv.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 96 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .green,
-        .bevel_light = .white,
-        .bevel_dark = .black,
-    };
-    try testing.expect(!tv.control.paintEngages(&cell_only));
+    try testing.expect(!tv.control.paintEngages(&pxt.cell_only_theme));
     var ps = try PixelSurface.init(testing.allocator, 160, 96);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 96 });
-    tv.control.paint(&painter, tv.control.rect, &cell_only); // must not crash
+    tv.control.paint(&painter, tv.control.rect, &pxt.cell_only_theme); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
@@ -1892,8 +1865,8 @@ test "TreeView native: a row's shown rect is the band paintFn draws, indented pe
     defer ps.deinit(testing.allocator);
     ps.host_focused = true;
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 96 });
-    tv.control.paint(&painter, tv.control.rect, &native_test_theme);
-    const accent = rgbaOf(.yellow, true);
+    tv.control.paint(&painter, tv.control.rect, &pxt.native_theme);
+    const accent = pxt.rgbaOf(.yellow, true);
     const band = core.shownRect(&tv.item(2).control).?;
     const x: u32 = pad + 2; // inside the band's fill, left of any text
     try testing.expectEqual(accent, ps.get(x, band.y));
@@ -1984,9 +1957,9 @@ test "TreeView native: paint and arrange read the row pitch layout measured, not
     defer ps.deinit(testing.allocator);
     ps.host_focused = true;
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 96 });
-    tv.control.paint(&painter, tv.control.rect, &native_test_theme);
+    tv.control.paint(&painter, tv.control.rect, &pxt.native_theme);
     const band = core.shownRect(&tv.item(1).control).?;
-    const accent = rgbaOf(.yellow, true);
+    const accent = pxt.rgbaOf(.yellow, true);
     try testing.expectEqual(@as(u16, 6 + 12), band.y);
     try testing.expectEqual(accent, ps.get(8, band.y)); // the highlight starts where the row was arranged
     try testing.expect(ps.get(8, band.y - 1) != accent);

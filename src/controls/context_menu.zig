@@ -83,6 +83,7 @@ const sem_items = @import("sem_items.zig");
 const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const menu = @import("menu.zig");
@@ -1570,23 +1571,7 @@ test "ContextMenu submenu: branch indicator renders `>` in ascii7 mode" {
 // ── native pixel paint — the raised popup panel + selection highlight (rendering Projection 2) ──────
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
 const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .blue,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-fn rgbaOf(c: Color, is_bg: bool) Rgba {
-    return palette[paletteIndex(c, is_bg)];
-}
 
 test "ContextMenu native paint: a RAISED panel + an accent-filled selection-highlight row" {
     const items = sampleItems(); // highlight starts on row 0 ("Cut")
@@ -1595,15 +1580,15 @@ test "ContextMenu native paint: a RAISED panel + an accent-filled selection-high
     var ps = try PixelSurface.init(testing.allocator, 120, 80);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 80 });
-    cm.control.paint(&painter, cm.control.rect, &native_test_theme);
+    cm.control.paint(&painter, cm.control.rect, &pxt.native_theme);
 
-    const lit = rgbaOf(.cyan, false); // bevel_light (raised top/left)
+    const lit = pxt.rgbaOf(.cyan, false); // bevel_light (raised top/left)
     const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct); // calculated shadow (raised bottom/right)
     // Raised panel: top-left lit, bottom-right shadow.
     try testing.expectEqual(lit, ps.get(0, 0));
     try testing.expectEqual(shadow, ps.get(119, 79));
     // The highlighted row 0 carries an accent fill. Scan the first row's inner band for an accent pixel.
-    const accent = rgbaOf(.yellow, true);
+    const accent = pxt.rgbaOf(.yellow, true);
     const pad: u32 = 2 + 4; // bevel_width + control_pad
     var found = false;
     var x: u32 = pad;
@@ -1620,21 +1605,11 @@ test "ContextMenu native paint: a cell-only theme (pixel == null) does NOT engag
     const items = sampleItems();
     var cm = ContextMenu.init(&items);
     cm.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 80 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .blue,
-        .bevel_light = .white,
-        .bevel_dark = .black,
-    };
-    try testing.expect(!cm.control.paintEngages(&cell_only));
+    try testing.expect(!cm.control.paintEngages(&pxt.cell_only_theme));
     var ps = try PixelSurface.init(testing.allocator, 120, 80);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 80 });
-    cm.control.paint(&painter, cm.control.rect, &cell_only); // must not crash
+    cm.control.paint(&painter, cm.control.rect, &pxt.cell_only_theme); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
@@ -2226,7 +2201,7 @@ fn inkedRightHalf(items: []const Item) !usize {
     var cm = ContextMenu.init(items);
     cm.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 48 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 48 });
-    cm.control.paint(&painter, cm.control.rect, &native_test_theme);
+    cm.control.paint(&painter, cm.control.rect, &pxt.native_theme);
     const fg = pixel_surface.default_palette[pixel_surface.paletteIndex(.green, false)];
     var n: usize = 0;
     var y: u32 = 0;

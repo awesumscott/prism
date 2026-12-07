@@ -20,6 +20,7 @@ const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const text = @import("../text/text.zig"); // for displayWidth — narrow-strip guard in renderFn
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
@@ -796,33 +797,17 @@ test "TabControl a11y: semantic projection emits tab titles + page content (reve
 // ── S6: native pixel paint — the raised tab strip + page panel frame (rendering Projection 2) ──────
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
 
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .green,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-fn rgbaOf(col: Color) Rgba {
-    return palette[paletteIndex(col, false)];
-}
 /// Drives the REAL measure→arrange→paint pipeline (rather than poking `tc.control.rect` directly) so
 /// `self.strip_h`/`self.frame_pad` are populated the way production code populates them — required now
 /// that `paintFn` reads the STORED `self.strip_h` instead of re-deriving it from painter metrics.
 fn paintTabNative(tc: *TabControl, ps: *PixelSurface, w: u16, h: u16) void {
-    const pm = native_test_theme.pixel.?;
+    const pm = pxt.native_theme.pixel.?;
     const nctx = pixel_surface.layoutContextNative(ps.metrics, &pm);
     _ = tc.control.measure(.{ .w = w, .h = h }, nctx);
     tc.control.arrange(.{ .x = 0, .y = 0, .w = w, .h = h });
     var painter = PixelPainter.init(ps, .{ .x = 0, .y = 0, .w = w, .h = h });
-    tc.control.paint(&painter, tc.control.rect, &native_test_theme);
+    tc.control.paint(&painter, tc.control.rect, &pxt.native_theme);
 }
 
 test "TabControl native paint: a raised tab STRIP + page panel frame are drawn (the defining feature)" {
@@ -836,9 +821,9 @@ test "TabControl native paint: a raised tab STRIP + page panel frame are drawn (
     defer ps.deinit(testing.allocator);
     paintTabNative(&tc, &ps, 96, 64);
     // The first tab's top-left edge inks the lit bevel (cyan) — a raised tab.
-    try testing.expectEqual(rgbaOf(.cyan), ps.get(0, 0));
+    try testing.expectEqual(pxt.rgbaOf(.cyan, false), ps.get(0, 0));
     // The selected tab (index 0) inks its label in the accent (yellow) somewhere in the strip row.
-    const accent = rgbaOf(.yellow);
+    const accent = pxt.rgbaOf(.yellow, false);
     var found_accent = false;
     var y: u32 = 0;
     while (y < ps.metrics.line_height +| 4 and !found_accent) : (y += 1) {
@@ -854,7 +839,7 @@ test "TabControl native paint: a raised tab STRIP + page panel frame are drawn (
     // The page panel below the strip carries a bevel frame: its left edge inks the lit bevel. Sample well
     // below the strip baseline so the selected tab's merge-overlap (which laps the frame's top) is clear.
     const strip_h: u32 = @as(u32, ps.metrics.line_height) + 4; // control_pad default = 4
-    try testing.expectEqual(rgbaOf(.cyan), ps.get(0, strip_h + 8)); // page frame left edge = lit bevel
+    try testing.expectEqual(pxt.rgbaOf(.cyan, false), ps.get(0, strip_h + 8)); // page frame left edge = lit bevel
 }
 
 test "TabControl native paint: the painted page panel matches arrangeFn's page rect for a NON-TRIVIAL frame_pad" {
@@ -868,7 +853,7 @@ test "TabControl native paint: the painted page panel matches arrangeFn's page r
         .{ .title = "One", .content = &a.control },
         .{ .title = "Two", .content = &b.control },
     });
-    const pm = native_test_theme.pixel.?; // control_pad=4, bevel_width=2
+    const pm = pxt.native_theme.pixel.?; // control_pad=4, bevel_width=2
     var nctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
     nctx.unit_h = 2; // measureFn: ctx.unit_h > 1 ⇒ frame_pad = 3 (non-trivial)
     var ps = try PixelSurface.init(testing.allocator, 50, 50);
@@ -883,7 +868,7 @@ test "TabControl native paint: the painted page panel matches arrangeFn's page r
     try testing.expectEqual(@as(u16, 16), a.control.rect.y);
     try testing.expectEqual(@as(u16, 27), a.control.rect.h);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 50, .h = 50 });
-    tc.control.paint(&painter, tc.control.rect, &native_test_theme);
+    tc.control.paint(&painter, tc.control.rect, &pxt.native_theme);
     // Positive: the page panel's own bottom bevel edge inks at row 42 — the arranged rect's LAST row
     // (16 + 27 - 1) — proving paintFn's panel really does stop exactly where arrange's content rect
     // stops (paired with the negative check below, not a negative-only assertion).
@@ -904,19 +889,9 @@ test "TabControl native paint: a cell-only theme does NOT engage (no crash; surf
     var ps = try PixelSurface.init(testing.allocator, 96, 64);
     defer ps.deinit(testing.allocator);
     tc.control.rect = .{ .x = 0, .y = 0, .w = 96, .h = 64 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .green,
-        .bevel_light = .white,
-        .bevel_dark = .black, // .pixel = null
-    };
-    try testing.expect(!tc.control.paintEngages(&cell_only));
+    try testing.expect(!tc.control.paintEngages(&pxt.cell_only_theme));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 96, .h = 64 });
-    tc.control.paint(&painter, tc.control.rect, &cell_only); // must not crash
+    tc.control.paint(&painter, tc.control.rect, &pxt.cell_only_theme); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
@@ -956,7 +931,7 @@ test "TabControl native paint: narrow-strip priority pass renders selected tab a
     paintTabNative(&tc, &ps, 60, 64);
     // Accent (yellow) MUST appear in the strip band: the selected "Processes" tab rendered at x=0.
     // With font8x8: text_w("Processes")=72, inset=(88-72)/2=8, text starts at x=8, y=control_pad/2=2.
-    const accent = rgbaOf(.yellow);
+    const accent = pxt.rgbaOf(.yellow, false);
     const line_h = ps.metrics.line_height; // 8 for font8x8
     var found_accent = false;
     var y: u32 = 0;
@@ -972,7 +947,7 @@ test "TabControl native paint: narrow-strip priority pass renders selected tab a
     }
     try testing.expect(found_accent);
     // fg (green) must NOT appear in the strip band: "Programs" (unselected) was NOT rendered.
-    const fg_color = rgbaOf(.green);
+    const fg_color = pxt.rgbaOf(.green, false);
     var found_fg = false;
     y = 0;
     while (y <= @as(u32, line_h) +| 4) : (y += 1) {
@@ -1040,7 +1015,7 @@ test "TabControl: tabAt reaches the bottom control_pad band under a pixel contex
         .{ .title = "One", .content = &a.control },
         .{ .title = "Two", .content = &b.control },
     });
-    const pm = native_test_theme.pixel.?; // control_pad = 4
+    const pm = pxt.native_theme.pixel.?; // control_pad = 4
     const nctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm); // line_height = 8
     _ = tc.control.measure(.{ .w = 60, .h = 64 }, nctx);
     tc.control.arrange(.{ .x = 0, .y = 0, .w = 60, .h = 64 });
@@ -1057,7 +1032,7 @@ test "TabControl: tabAt reaches the bottom control_pad band under a pixel contex
 test "TabControl: a host-measured display inset (TCM_ADJUSTRECT) replaces the strip and frame estimates" {
     var a = TextBlock.init("a");
     var tc = TabControl.init(&.{.{ .title = "One", .content = &a.control }});
-    var pm = native_test_theme.pixel.?; // control_pad 4, tab_page_pad 4
+    var pm = pxt.native_theme.pixel.?; // control_pad 4, tab_page_pad 4
     // What a v5 SysTabControl32 reported at 96 dpi on Windows (2026-12-03): 4 px frame, 22 px down to the display rect,
     // where the estimate is line_height(8) + control_pad(4) = 12 and a 3 px frame.
     pm.tab_display_inset = .{ .left = 4, .top = 22, .right = 4, .bottom = 4 };

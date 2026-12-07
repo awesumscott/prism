@@ -32,6 +32,7 @@ const LineRing = @import("line_ring.zig").LineRing;
 const scroll_cursor = @import("scroll_cursor.zig");
 const pointer = @import("../input/pointer.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
@@ -944,24 +945,6 @@ test "Console: caret advances correctly for ASCII chars (byte == display width)"
 
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .green,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-
-fn rgbaOf(c: Color, is_bg: bool) Rgba {
-    return palette[paletteIndex(c, is_bg)];
-}
 
 test "Console native paint: a sunken frame + a scrollback text pixel + the input caret" {
     var c = ConsoleTyped(16, 32, 32).init();
@@ -974,15 +957,15 @@ test "Console native paint: a sunken frame + a scrollback text pixel + the input
     var ps = try PixelSurface.init(testing.allocator, 120, 48);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 48 });
-    c.control.paint(&painter, c.control.rect, &native_test_theme);
+    c.control.paint(&painter, c.control.rect, &pxt.native_theme);
 
     // Sunken frame: top-left reads the calculated shadow (a fixed darken of the lit edge).
-    const lit = rgbaOf(.cyan, false); // bevel_light (the LIT edge)
+    const lit = pxt.rgbaOf(.cyan, false); // bevel_light (the LIT edge)
     const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct);
     try testing.expectEqual(shadow, ps.get(0, 0)); // shadow top-left (sunken)
 
     // A scrollback glyph inks fg (green) somewhere in the top row band (inset by bevel+pad = 6, lh = 8).
-    const fg = rgbaOf(.green, false);
+    const fg = pxt.rgbaOf(.green, false);
     const pad: u32 = 6;
     const lh: u32 = 8;
     var found_text = false;
@@ -1000,7 +983,7 @@ test "Console native paint: a sunken frame + a scrollback text pixel + the input
     try testing.expect(found_text); // the scrollback line "hello" is drawn
 
     // The input caret (accent) is present in the bottom input row band.
-    const accent = rgbaOf(.yellow, false);
+    const accent = pxt.rgbaOf(.yellow, false);
     const total_rows: u32 = (48 - 2 * pad) / lh; // = 4
     const input_ty = pad + (total_rows - 1) * lh; // bottom row band
     var found_caret = false;
@@ -1022,21 +1005,11 @@ test "Console native paint: a cell-only theme (pixel == null) does NOT engage (n
     var c = ConsoleTyped(16, 32, 32).init();
     c.appendLine("data");
     c.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 48 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .green,
-        .bevel_light = .white,
-        .bevel_dark = .black,
-    };
-    try testing.expect(!c.control.paintEngages(&cell_only));
+    try testing.expect(!c.control.paintEngages(&pxt.cell_only_theme));
     var ps = try PixelSurface.init(testing.allocator, 120, 48);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 48 });
-    c.control.paint(&painter, c.control.rect, &cell_only);
+    c.control.paint(&painter, c.control.rect, &pxt.cell_only_theme);
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
@@ -1081,15 +1054,15 @@ test "Console native scroll: the painted top scrollback row follows scroll_up (m
     var ps = try PixelSurface.init(testing.allocator, W, H);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = W, .h = H });
-    c.control.paint(&painter, c.control.rect, &native_test_theme);
+    c.control.paint(&painter, c.control.rect, &pxt.native_theme);
 
     // Reference: draw ONLY the expected top line at the inner origin (pad, pad) into a fresh surface.
     var ref = try PixelSurface.init(testing.allocator, W, H);
     defer ref.deinit(testing.allocator);
     const pad: u32 = 6;
     const lh: u32 = 8;
-    const fg = rgbaOf(.green, false);
-    const bg = rgbaOf(.black, true); // 0x000000
+    const fg = pxt.rgbaOf(.green, false);
+    const bg = pxt.rgbaOf(.black, true); // 0x000000
     ref.drawTextPixel(pad, pad, W, H, c.lineSlice(5).?, fg, bg);
     try testing.expectEqualStrings("line5", c.lineSlice(5).?); // sanity: the offset we expect
 

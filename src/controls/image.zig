@@ -16,6 +16,7 @@ const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
@@ -422,30 +423,6 @@ test "Image: renders placeholder at the requested size (box spans w×h)" {
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
 
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .green,
-    .bevel_light = .white,
-    .bevel_dark = .black,
-    .pixel = .{}, // non-null ⇒ pixel-capable ⇒ paintEngages() is true
-};
-
-const cell_only_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .green,
-    .bevel_light = .white,
-    .bevel_dark = .black,
-    // pixel = null (default) ⇒ cell-only ⇒ paintEngages() is always false
-};
-
 /// True iff at least one pixel in `pixels` is non-zero (any glyph or frame was drawn).
 fn hasNonZeroPixel(pixels: []const Rgba) bool {
     for (pixels) |p| if (p != 0) return true;
@@ -464,7 +441,7 @@ test "Image native paint: paintFn writes pixels (etched frame + marker visible i
     var pixels: [PX_W * PX_H]Rgba = @splat(0);
     var ps = try PixelSurface.wrap(&pixels, PX_W, PX_H, PX_W, .{ .theme = &pixel_surface.default_pixel_theme, .metrics = pixel_surface.font8x8_metrics });
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
-    img.control.paint(&painter, img.control.rect, &native_test_theme);
+    img.control.paint(&painter, img.control.rect, &pxt.native_theme);
 
     // paintFn must have written pixels (the etched frame hits bevel_light = white = non-zero).
     try testing.expect(hasNonZeroPixel(&pixels));
@@ -480,7 +457,7 @@ test "Image native paint: no-alt marker path writes pixels (centered marker in e
     var pixels: [PX_W * PX_H]Rgba = @splat(0);
     var ps = try PixelSurface.wrap(&pixels, PX_W, PX_H, PX_W, .{ .theme = &pixel_surface.default_pixel_theme, .metrics = pixel_surface.font8x8_metrics });
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
-    img.control.paint(&painter, img.control.rect, &native_test_theme);
+    img.control.paint(&painter, img.control.rect, &pxt.native_theme);
 
     try testing.expect(hasNonZeroPixel(&pixels));
 }
@@ -492,12 +469,12 @@ test "Image native paint: a cell-only theme (pixel == null) does NOT engage (no 
     var img = Image.init("x");
     img.control.rect = .{ .x = 0, .y = 0, .w = @intCast(PX_W), .h = @intCast(PX_H) };
 
-    try testing.expect(!img.control.paintEngages(&cell_only_theme)); // guard: confirms no-engage
+    try testing.expect(!img.control.paintEngages(&pxt.cell_only_theme)); // guard: confirms no-engage
 
     var pixels: [PX_W * PX_H]Rgba = @splat(0);
     var ps = try PixelSurface.wrap(&pixels, PX_W, PX_H, PX_W, .{ .theme = &pixel_surface.default_pixel_theme, .metrics = pixel_surface.font8x8_metrics });
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
-    img.control.paint(&painter, img.control.rect, &cell_only_theme);
+    img.control.paint(&painter, img.control.rect, &pxt.cell_only_theme);
 
     // No pixels written (cell theme: paintFn bailed out immediately).
     try testing.expect(!hasNonZeroPixel(&pixels));
@@ -547,7 +524,7 @@ fn testSurface(pixels: []Rgba, w: u32, h: u32) PixelSurface {
 
 fn paintImage(img: *Image, ps: *PixelSurface, clip: PixelRect) void {
     var painter = PixelPainter.init(ps, clip);
-    img.control.paint(&painter, img.control.rect, &native_test_theme);
+    img.control.paint(&painter, img.control.rect, &pxt.native_theme);
 }
 
 test "Image pixels: a source paints differently from none, and its centre is the source color exactly" {

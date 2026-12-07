@@ -29,6 +29,7 @@ const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const TextInputTyped = @import("text_input.zig").TextInputTyped;
@@ -583,23 +584,6 @@ test "PropertyGrid: editing — renders TextInput content in value column" {
 // ── native pixel paint — the sunken two-column grid + divider + selection highlight (Projection 2) ──
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .blue,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-fn rgbaOf(col: Color, is_bg: bool) Rgba {
-    return palette[paletteIndex(col, is_bg)];
-}
 
 test "PropertyGrid native paint: a sunken frame + a column divider + an accent selection highlight" {
     const rows = [_]PropertyRow{
@@ -613,13 +597,13 @@ test "PropertyGrid native paint: a sunken frame + a column divider + an accent s
     var ps = try PixelSurface.init(testing.allocator, 200, 48);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 200, .h = 48 });
-    pg.control.paint(&painter, pg.control.rect, &native_test_theme);
+    pg.control.paint(&painter, pg.control.rect, &pxt.nativeWithBorder(.blue));
     // Sunken frame: top-left band reads the calculated shadow (a darken of the lit edge).
-    const lit = rgbaOf(.cyan, false); // bevel_light (the LIT edge)
+    const lit = pxt.rgbaOf(.cyan, false); // bevel_light (the LIT edge)
     const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct);
     try testing.expectEqual(shadow, ps.get(0, 0));
     // The vertical column divider inks the border token (blue) somewhere on a mid column.
-    const border = rgbaOf(.blue, false);
+    const border = pxt.rgbaOf(.blue, false);
     var found_div = false;
     var y: u32 = 8;
     while (y < 40 and !found_div) : (y += 1) {
@@ -633,7 +617,7 @@ test "PropertyGrid native paint: a sunken frame + a column divider + an accent s
     }
     try testing.expect(found_div);
     // The selected-row highlight inks accent (yellow) somewhere.
-    const accent = rgbaOf(.yellow, true);
+    const accent = pxt.rgbaOf(.yellow, true);
     var found_sel = false;
     y = 0;
     while (y < 48 and !found_sel) : (y += 1) {
@@ -652,21 +636,11 @@ test "PropertyGrid native paint: a cell-only theme does NOT engage (no crash; su
     const rows = [_]PropertyRow{.{ .name = "A", .value = "1" }};
     var pg = PropertyGrid.init(&rows);
     pg.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 48 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .green,
-        .bevel_light = .white,
-        .bevel_dark = .black, // .pixel = null
-    };
-    try testing.expect(!pg.control.paintEngages(&cell_only));
+    try testing.expect(!pg.control.paintEngages(&pxt.cell_only_theme));
     var ps = try PixelSurface.init(testing.allocator, 200, 48);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 200, .h = 48 });
-    pg.control.paint(&painter, pg.control.rect, &cell_only); // must not crash
+    pg.control.paint(&painter, pg.control.rect, &pxt.cell_only_theme); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
@@ -811,16 +785,16 @@ test "PropertyGrid native paint: an edit in progress paints the buffer, not the 
     var before = try PixelSurface.init(testing.allocator, 160, 24);
     defer before.deinit(testing.allocator);
     var p1 = PixelPainter.init(&before, .{ .x = 0, .y = 0, .w = 160, .h = 24 });
-    pg.control.paint(&p1, pg.control.rect, &native_test_theme);
+    pg.control.paint(&p1, pg.control.rect, &pxt.nativeWithBorder(.blue));
     pg.beginEdit();
     _ = pg.control.keystroke(Keystroke.char('Z'));
     var after = try PixelSurface.init(testing.allocator, 160, 24);
     defer after.deinit(testing.allocator);
     var p2 = PixelPainter.init(&after, .{ .x = 0, .y = 0, .w = 160, .h = 24 });
-    pg.control.paint(&p2, pg.control.rect, &native_test_theme);
+    pg.control.paint(&p2, pg.control.rect, &pxt.nativeWithBorder(.blue));
     try testing.expect(!std.mem.eql(Rgba, before.pixels, after.pixels));
     // The caret bar (bg-coloured, 1px wide, a full line tall) exists in the edit paint only.
-    const sel_text = rgbaOf(.black, false);
+    const sel_text = pxt.rgbaOf(.black, false);
     var bars: u32 = 0;
     var x: u32 = 0;
     while (x < 160) : (x += 1) {

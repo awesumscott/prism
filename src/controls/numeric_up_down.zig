@@ -23,6 +23,7 @@ const core = @import("../core/core.zig");
 const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
@@ -424,24 +425,6 @@ test "NumericUpDown: measureFn suffix width uses ctx.textWidth (revert-proof: sc
 
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .blue,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-
-fn rgbaOf(c: Color, is_bg: bool) Rgba {
-    return palette[paletteIndex(c, is_bg)];
-}
 
 test "NumericUpDown native paint: a SUNKEN value field + RAISED spin buttons (defining look)" {
     var ps = try PixelSurface.init(testing.allocator, 96, 24);
@@ -449,11 +432,11 @@ test "NumericUpDown native paint: a SUNKEN value field + RAISED spin buttons (de
     var nud = try NumericUpDown.init(.{ .min = 0, .max = 100, .step = 1, .value = 42 });
     nud.control.rect = .{ .x = 0, .y = 0, .w = 96, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 96, .h = 24 });
-    nud.control.paint(&painter, nud.control.rect, &native_test_theme);
+    nud.control.paint(&painter, nud.control.rect, &pxt.native_theme);
 
     // The value field is SUNKEN: top-left reads the bevel_dark (shadow), bottom-left the bevel_light.
     // (Sample EDGE pixels, not interior — a frame leaves a face only well inside; the corners are unambiguous.)
-    const lit = rgbaOf(.cyan, false); // bevel_light
+    const lit = pxt.rgbaOf(.cyan, false); // bevel_light
     const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct); // calculated shadow
     try testing.expectEqual(shadow, ps.get(0, 0)); // sunken field top-left → shadow
     try testing.expectEqual(lit, ps.get(0, 23)); // sunken field bottom-left → lit
@@ -468,19 +451,9 @@ test "NumericUpDown native paint: a cell-only theme (pixel == null) does NOT eng
     defer ps.deinit(testing.allocator);
     var nud = try NumericUpDown.init(.{ .min = 0, .max = 100, .step = 1, .value = 42 });
     nud.control.rect = .{ .x = 0, .y = 0, .w = 96, .h = 24 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .blue,
-        .bevel_light = .white,
-        .bevel_dark = .black,
-    };
-    try testing.expect(!nud.control.paintEngages(&cell_only)); // ...but the theme vetoes native paint
+    try testing.expect(!nud.control.paintEngages(&pxt.cell_only_theme)); // ...but the theme vetoes native paint
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 96, .h = 24 });
-    nud.control.paint(&painter, nud.control.rect, &cell_only); // must not crash
+    nud.control.paint(&painter, nud.control.rect, &pxt.cell_only_theme); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
@@ -544,7 +517,7 @@ test "NumericUpDown: a bound signal at NaN / -0.2 / 1e20 renders clamped text, n
         defer ps.deinit(testing.allocator);
         nud.control.rect = .{ .x = 0, .y = 0, .w = 96, .h = 24 };
         var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 96, .h = 24 });
-        nud.control.paint(&painter, nud.control.rect, &native_test_theme);
+        nud.control.paint(&painter, nud.control.rect, &pxt.native_theme);
     }
 }
 

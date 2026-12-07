@@ -14,13 +14,13 @@ const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
-const Color = core.Color;
 const Theme = core.Theme;
 
 pub const StatusBar = struct {
@@ -471,23 +471,6 @@ test "StatusBar: empty pane set is a zero-content strip (no crash, no children)"
 // ── native pixel paint — the sunken status band + etched pane dividers (rendering Projection 2) ─────
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .blue,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-fn rgbaOf(c: Color, is_bg: bool) Rgba {
-    return palette[paletteIndex(c, is_bg)];
-}
 
 test "StatusBar native paint: a SUNKEN band — shadow top/left, lit bottom/right edge; pane text inked" {
     const panes = [_][]const u8{ "Ready", "Ln 1" };
@@ -496,9 +479,9 @@ test "StatusBar native paint: a SUNKEN band — shadow top/left, lit bottom/righ
     var ps = try PixelSurface.init(testing.allocator, 120, 24);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 24 });
-    sb.control.paint(&painter, sb.control.rect, &native_test_theme);
+    sb.control.paint(&painter, sb.control.rect, &pxt.native_theme);
 
-    const lit = rgbaOf(.cyan, false); // bevel_light
+    const lit = pxt.rgbaOf(.cyan, false); // bevel_light
     const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct); // calculated shadow
     // SUNKEN: top/left reads the shadow, bottom/right the lit edge.
     try testing.expectEqual(shadow, ps.get(0, 0)); // top-left → shadow
@@ -506,7 +489,7 @@ test "StatusBar native paint: a SUNKEN band — shadow top/left, lit bottom/righ
     try testing.expectEqual(lit, ps.get(119, 23)); // bottom-right → lit
     try testing.expectEqual(lit, ps.get(60, 23)); // bottom edge → lit
     // The pane text is inked somewhere in the band (fg = green). Scan the first pane's text band.
-    const fg = rgbaOf(.green, false);
+    const fg = pxt.rgbaOf(.green, false);
     var found = false;
     var y: u32 = 0;
     while (y < 24 and !found) : (y += 1) {
@@ -525,21 +508,11 @@ test "StatusBar native paint: a cell-only theme (pixel == null) does NOT engage 
     const panes = [_][]const u8{ "A", "B" };
     var sb = StatusBar.init(&panes);
     sb.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .blue,
-        .bevel_light = .white,
-        .bevel_dark = .black,
-    };
-    try testing.expect(!sb.control.paintEngages(&cell_only));
+    try testing.expect(!sb.control.paintEngages(&pxt.cell_only_theme));
     var ps = try PixelSurface.init(testing.allocator, 120, 24);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 24 });
-    sb.control.paint(&painter, sb.control.rect, &cell_only); // must not crash
+    sb.control.paint(&painter, sb.control.rect, &pxt.cell_only_theme); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
@@ -564,8 +537,8 @@ test "StatusBar native paint: a long pane text is clipped to its own pane (01M97
     var ps = try PixelSurface.init(testing.allocator, 160, 24);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 24 });
-    sb.control.paint(&painter, sb.control.rect, &native_test_theme);
-    const fg = rgbaOf(.green, false);
+    sb.control.paint(&painter, sb.control.rect, &pxt.native_theme);
+    const fg = pxt.rgbaOf(.green, false);
     var inside: usize = 0;
     var past: usize = 0; // fg ink beyond the first pane's right edge (30) and its divider
     var y: u32 = 0;

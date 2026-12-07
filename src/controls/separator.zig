@@ -11,6 +11,7 @@ const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
@@ -220,24 +221,6 @@ test "Separator(ascii7 tier): uses '-' and '|' rather than box-drawing glyphs" {
 // ── native pixel paint — the etched engraved rule (rendering Projection 2) ──────────────────────────
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-const Color = core.Color;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .blue,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-fn rgbaOf(c: Color, is_bg: bool) Rgba {
-    return palette[paletteIndex(c, is_bg)];
-}
 
 test "Separator native paint: a horizontal etched rule — a dark groove wall traced by a lit one" {
     var sep = Separator.init(); // horizontal
@@ -245,9 +228,9 @@ test "Separator native paint: a horizontal etched rule — a dark groove wall tr
     var ps = try PixelSurface.init(testing.allocator, 32, 8);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 32, .h = 8 });
-    sep.control.paint(&painter, sep.control.rect, &native_test_theme);
+    sep.control.paint(&painter, sep.control.rect, &pxt.native_theme);
 
-    const lit = rgbaOf(.cyan, false); // bevel_light (the lit groove wall)
+    const lit = pxt.rgbaOf(.cyan, false); // bevel_light (the lit groove wall)
     const dark = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct); // calculated shadow groove wall
     // The 2px groove is centered: dark line, lit line directly below it.
     const cy: u32 = (8 - 2) / 2; // = 3
@@ -260,21 +243,11 @@ test "Separator native paint: a horizontal etched rule — a dark groove wall tr
 test "Separator native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
     var sep = Separator.init();
     sep.control.rect = .{ .x = 0, .y = 0, .w = 32, .h = 8 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .blue,
-        .bevel_light = .white,
-        .bevel_dark = .black,
-    };
-    try testing.expect(!sep.control.paintEngages(&cell_only));
+    try testing.expect(!sep.control.paintEngages(&pxt.cell_only_theme));
     var ps = try PixelSurface.init(testing.allocator, 32, 8);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 32, .h = 8 });
-    sep.control.paint(&painter, sep.control.rect, &cell_only); // must not crash
+    sep.control.paint(&painter, sep.control.rect, &pxt.cell_only_theme); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
@@ -301,7 +274,7 @@ test "Separator native (vertical): measures the 2 px groove wide, and both groov
     var ps = try PixelSurface.init(testing.allocator, 12, 20);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 12, .h = 20 });
-    sep.control.paint(&painter, sep.control.rect, &native_test_theme);
+    sep.control.paint(&painter, sep.control.rect, &pxt.native_theme);
     var y: u16 = 0;
     while (y < 20) : (y += 1) {
         var x: u16 = 0;

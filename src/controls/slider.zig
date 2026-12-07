@@ -26,6 +26,7 @@ const core = @import("../core/core.zig");
 const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
@@ -524,24 +525,6 @@ test "Slider: measureFn height == nativeControlH (native ctx adds bevel+pad; cel
 
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .blue,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-
-fn rgbaOf(c: Color, is_bg: bool) Rgba {
-    return palette[paletteIndex(c, is_bg)];
-}
 
 test "Slider native paint: a raised thumb box + an accent-filled groove portion" {
     var ps = try PixelSurface.init(testing.allocator, 120, 24);
@@ -549,11 +532,11 @@ test "Slider native paint: a raised thumb box + an accent-filled groove portion"
     var sl = try Slider.init(.{ .min = 0, .max = 10, .step = 1, .value = 5 }); // mid value → thumb near center, ~half the groove accent-filled
     sl.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 24 });
-    sl.control.paint(&painter, sl.control.rect, &native_test_theme);
+    sl.control.paint(&painter, sl.control.rect, &pxt.native_theme);
 
     // The groove is centered vertically. At the left end (x=2, inside the sunken frame) the accent fill
     // (yellow) inks the "value so far" portion — value=5/10 means the left half is accent.
-    const accent = rgbaOf(.yellow, true);
+    const accent = pxt.rgbaOf(.yellow, true);
     const groove_y: u32 = 24 / 2; // groove centered; sample its center band
     var found_accent = false;
     var x: u32 = 3;
@@ -566,7 +549,7 @@ test "Slider native paint: a raised thumb box + an accent-filled groove portion"
     try testing.expect(found_accent); // the accent fill is present left of the thumb
 
     // The thumb is a RAISED box: somewhere around mid-width its top-left edge inks bevel_light (cyan).
-    const lit = rgbaOf(.cyan, false);
+    const lit = pxt.rgbaOf(.cyan, false);
     var found_thumb = false;
     var tx: u32 = 0;
     while (tx < 120) : (tx += 1) {
@@ -583,19 +566,9 @@ test "Slider native paint: a cell-only theme (pixel == null) does NOT engage (no
     defer ps.deinit(testing.allocator);
     var sl = try Slider.init(.{ .min = 0, .max = 10, .step = 1, .value = 5 });
     sl.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .green,
-        .bevel_light = .white,
-        .bevel_dark = .black,
-    };
-    try testing.expect(!sl.control.paintEngages(&cell_only));
+    try testing.expect(!sl.control.paintEngages(&pxt.cell_only_theme));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 24 });
-    sl.control.paint(&painter, sl.control.rect, &cell_only);
+    sl.control.paint(&painter, sl.control.rect, &pxt.cell_only_theme);
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 

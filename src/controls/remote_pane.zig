@@ -26,6 +26,7 @@ const semantic = @import("../semantic/semantic.zig");
 const draw = @import("../render/draw.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const unicode = @import("../text/unicode.zig");
 
 const Control = core.Control;
@@ -1026,17 +1027,6 @@ const paint_test_theme = core.Theme{
     .pixel = .{}, // non-null ⇒ pixel-capable ⇒ paintEngages() is true
 };
 /// A cell-only theme (same tokens, pixel=null): `paintEngages` returns false → paintFn is a no-op.
-const cell_only_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .green,
-    .bevel_light = .white,
-    .bevel_dark = .black,
-};
-
 /// Check that AT LEAST one pixel in `pixels` is non-zero (non-background — a glyph was drawn).
 fn hasNonZeroPixel(pixels: []const u32) bool {
     for (pixels) |p| if (p != 0) return true;
@@ -1085,7 +1075,7 @@ test "RemotePane: paintFn is a no-op in cell mode (cell-only theme → no pixel 
     var painter = psx.PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 64 });
 
     // cell-only theme → paintEngages() false → no-op (beginPaint returns null).
-    pane.control.paint(&painter, pane.control.rect, &cell_only_theme);
+    pane.control.paint(&painter, pane.control.rect, &pxt.cell_only_theme);
 
     // No pixels should have been written (cell theme: paintFn bailed out immediately).
     try testing.expect(!hasNonZeroPixel(&pixels));

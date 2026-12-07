@@ -47,6 +47,7 @@ const Keystroke = core.Keystroke;
 const Key = @import("../input/key.zig").Key;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 const unicode = @import("../text/unicode.zig");
@@ -1741,24 +1742,6 @@ test "the cell face ignores nothing: an unfocused area draws its text without a 
 
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .green,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-
-fn rgbaOf(c: Color) Rgba {
-    return palette[paletteIndex(c, false)];
-}
 
 test "native paint: a SUNKEN frame, shadow top/left and lit bottom/right" {
     var ps = try PixelSurface.init(testing.allocator, 64, 48);
@@ -1767,9 +1750,9 @@ test "native paint: a SUNKEN frame, shadow top/left and lit bottom/right" {
     typeStr(&ta, "A");
     ta.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 48 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 48 });
-    ta.control.paint(&painter, ta.control.rect, &native_test_theme);
+    ta.control.paint(&painter, ta.control.rect, &pxt.native_theme);
 
-    const light = rgbaOf(.cyan);
+    const light = pxt.rgbaOf(.cyan, false);
     const shadow = pixel_surface.shade(light, pixel_surface.bevel_shadow_pct);
     try testing.expectEqual(shadow, ps.get(0, 0));
     try testing.expectEqual(light, ps.get(63, 47));
@@ -1785,13 +1768,13 @@ test "native paint: the tail window engages when the caret is at the end of line
     defer ps_top.deinit(testing.allocator);
     var p1 = PixelPainter.init(&ps_top, .{ .x = 0, .y = 0, .w = 64, .h = 48 });
     _ = ta.control.keystroke(ctrl(.home));
-    ta.control.paint(&p1, ta.control.rect, &native_test_theme);
+    ta.control.paint(&p1, ta.control.rect, &pxt.native_theme);
 
     var ps_tail = try PixelSurface.init(testing.allocator, 64, 48);
     defer ps_tail.deinit(testing.allocator);
     var p2 = PixelPainter.init(&ps_tail, .{ .x = 0, .y = 0, .w = 64, .h = 48 });
     _ = ta.control.keystroke(ctrl(.end));
-    ta.control.paint(&p2, ta.control.rect, &native_test_theme);
+    ta.control.paint(&p2, ta.control.rect, &pxt.native_theme);
 
     var differs = false;
     for (ps_top.pixels, ps_tail.pixels) |a, b| {
@@ -1805,19 +1788,9 @@ test "native paint: a cell-only theme (pixel == null) does not engage, no crash"
     defer ps.deinit(testing.allocator);
     var ta = TextArea.init();
     ta.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 48 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .green,
-        .bevel_light = .white,
-        .bevel_dark = .black,
-    };
-    try testing.expect(!ta.control.paintEngages(&cell_only));
+    try testing.expect(!ta.control.paintEngages(&pxt.cell_only_theme));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 48 });
-    ta.control.paint(&painter, ta.control.rect, &cell_only);
+    ta.control.paint(&painter, ta.control.rect, &pxt.cell_only_theme);
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
@@ -1847,7 +1820,7 @@ test "native: the measured height is nativeLinesH, so all 3 lines paint inside t
     var ps = try PixelSurface.init(testing.allocator, 200, 100);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 200, .h = 100 });
-    ta.control.paint(&painter, ta.control.rect, &native_test_theme);
+    ta.control.paint(&painter, ta.control.rect, &pxt.native_theme);
     try testing.expectEqual(@as(usize, 3), ta.last_view_rows); // every line fits the inner field
     try testing.expectEqual(@as(usize, 0), ta.view_off);
     try testing.expectEqual(@as(u16, 3), ta.control.measure(.{ .w = 40, .h = 40 }, core.layout.cell).h);
@@ -1901,8 +1874,8 @@ test "the pixel face wraps at the same breaks" {
     var ps = try PixelSurface.init(testing.allocator, 100, 100);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 100, .h = 100 });
-    ta.control.paint(&painter, ta.control.rect, &native_test_theme);
-    const bg = rgbaOf(.black);
+    ta.control.paint(&painter, ta.control.rect, &pxt.native_theme);
+    const bg = pxt.rgbaOf(.black, false);
     const pad = ctx.fieldInset();
     var inked: usize = 0;
     for (0..3) |i| {

@@ -21,6 +21,7 @@ const core = @import("../core/core.zig");
 const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
@@ -534,23 +535,6 @@ test "Stepper: single step renders without connector" {
 // ── native pixel paint — the step-marker rail + connectors (rendering Projection 2) ─────────────────
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .blue,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-fn rgbaOf(col: Color, is_bg: bool) Rgba {
-    return palette[paletteIndex(col, is_bg)];
-}
 
 test "Stepper native paint: accent step markers + a complete connector before the current step (defining)" {
     var st = Stepper.init(3, 1); // current = step 1 (0-based); steps 0,1 done/current
@@ -558,9 +542,9 @@ test "Stepper native paint: accent step markers + a complete connector before th
     var ps = try PixelSurface.init(testing.allocator, 200, 24);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 200, .h = 24 });
-    st.control.paint(&painter, st.control.rect, &native_test_theme);
+    st.control.paint(&painter, st.control.rect, &pxt.nativeWithBorder(.blue));
     // The done/current step markers fill accent (yellow as bg) somewhere on the rail.
-    const accent = rgbaOf(.yellow, true);
+    const accent = pxt.rgbaOf(.yellow, true);
     var found = false;
     var y: u32 = 0;
     while (y < 24 and !found) : (y += 1) {
@@ -578,21 +562,11 @@ test "Stepper native paint: accent step markers + a complete connector before th
 test "Stepper native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
     var st = Stepper.init(3, 1);
     st.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 24 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .green,
-        .bevel_light = .white,
-        .bevel_dark = .black, // .pixel = null
-    };
-    try testing.expect(!st.control.paintEngages(&cell_only));
+    try testing.expect(!st.control.paintEngages(&pxt.cell_only_theme));
     var ps = try PixelSurface.init(testing.allocator, 200, 24);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 200, .h = 24 });
-    st.control.paint(&painter, st.control.rect, &cell_only); // must not crash
+    st.control.paint(&painter, st.control.rect, &pxt.cell_only_theme); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
@@ -656,9 +630,9 @@ test "Stepper native paint: the current step is a ring (centre not filled), done
     var ps = try PixelSurface.init(testing.allocator, 200, 24);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 200, .h = 24 });
-    st.control.paint(&painter, st.control.rect, &native_test_theme);
-    const accent = rgbaOf(.yellow, true);
-    const bg = rgbaOf(.black, true);
+    st.control.paint(&painter, st.control.rect, &pxt.nativeWithBorder(.blue));
+    const accent = pxt.rgbaOf(.yellow, true);
+    const bg = pxt.rgbaOf(.black, true);
     const marker: u32 = 8; // the 8x8 test font's line height
     const pm = core.PixelMetrics{};
     const inset: u32 = @as(u32, pm.bevel_width) + pm.control_pad;
@@ -674,7 +648,7 @@ test "Stepper native paint: the current step is a ring (centre not filled), done
     try testing.expect(last_x + marker <= 200 - inset);
     try testing.expectEqual(@as(u32, 200 - inset), last_x + marker);
     // ... and it is really painted there: its outline (border token) reaches its last column.
-    try testing.expectEqual(rgbaOf(.blue, false), ps.get(last_x + marker - 1, cy));
+    try testing.expectEqual(pxt.rgbaOf(.blue, false), ps.get(last_x + marker - 1, cy));
 }
 
 test "Stepper: setStepCount normalises to >= 1, clamps current and fires on_change once" {
@@ -717,9 +691,9 @@ test "Stepper: a billion steps measure, render and paint in bounded time and kee
     var ps = try PixelSurface.init(testing.allocator, 200, 24);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 200, .h = 24 });
-    st.control.paint(&painter, st.control.rect, &native_test_theme);
+    st.control.paint(&painter, st.control.rect, &pxt.nativeWithBorder(.blue));
     // The current step is a ring (accent border, bg centre) somewhere in the middle of the window.
-    const accent = rgbaOf(.yellow, true);
+    const accent = pxt.rgbaOf(.yellow, true);
     var found = false;
     var x: u32 = 0;
     while (x < 200) : (x += 1) {

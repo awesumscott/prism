@@ -13,6 +13,7 @@ const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
 const disclosure = @import("disclosure.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
@@ -512,23 +513,6 @@ test "Accordion: sectionToggleHandler expands section via invokeAction" {
 // ── native pixel paint — raised header strips + etched body frames (rendering Projection 2) ─────────
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .blue,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-fn rgbaOf(col: Color, is_bg: bool) Rgba {
-    return palette[paletteIndex(col, is_bg)];
-}
 
 test "Accordion native paint: a header strip draws a raised bevel + the title (the defining feature)" {
     var c1 = TextBlock.init("body");
@@ -539,13 +523,13 @@ test "Accordion native paint: a header strip draws a raised bevel + the title (t
     var ps = try PixelSurface.init(testing.allocator, 160, 20);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 20 });
-    hdr.paint(&painter, hdr.rect, &native_test_theme);
+    hdr.paint(&painter, hdr.rect, &pxt.native_theme);
     // Raised bevel: lit top/left, shadow bottom/right.
-    const lit = rgbaOf(.cyan, false); // bevel_light
+    const lit = pxt.rgbaOf(.cyan, false); // bevel_light
     try testing.expectEqual(lit, ps.get(0, 0)); // lit top-left
     try testing.expectEqual(pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct), ps.get(159, 19)); // shadow bottom-right (calculated)
     // The title inks fg (green) somewhere in the strip.
-    const fg = rgbaOf(.green, false);
+    const fg = pxt.rgbaOf(.green, false);
     var found = false;
     var y: u32 = 0;
     while (y < 20 and !found) : (y += 1) {
@@ -574,9 +558,9 @@ test "Accordion native paint: an expanded section gets an etched body frame (the
     var ps = try PixelSurface.init(testing.allocator, 160, 80);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 80 });
-    acc.control.paint(&painter, acc.control.rect, &native_test_theme);
+    acc.control.paint(&painter, acc.control.rect, &pxt.native_theme);
     // The etched body frame sits below the header (y >= 20): outer line dark (calculated shadow) top/left.
-    const lit = rgbaOf(.cyan, false); // bevel_light
+    const lit = pxt.rgbaOf(.cyan, false); // bevel_light
     try testing.expectEqual(pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct), ps.get(0, 20)); // etched outer top-left wall = calculated shadow
 }
 
@@ -588,22 +572,12 @@ test "Accordion native paint: a cell-only theme does NOT engage (no crash; surfa
     acc.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 80 };
     secs[0].header_ctrl.rect = .{ .x = 0, .y = 0, .w = 160, .h = 20 };
     secs[0].content.rect = .{ .x = 0, .y = 20, .w = 160, .h = 40 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .green,
-        .bevel_light = .white,
-        .bevel_dark = .black, // .pixel = null
-    };
-    try testing.expect(!acc.control.paintEngages(&cell_only));
+    try testing.expect(!acc.control.paintEngages(&pxt.cell_only_theme));
     var ps = try PixelSurface.init(testing.allocator, 160, 80);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 80 });
-    acc.control.paint(&painter, acc.control.rect, &cell_only); // must not crash
-    secs[0].header_ctrl.paint(&painter, secs[0].header_ctrl.rect, &cell_only); // header too
+    acc.control.paint(&painter, acc.control.rect, &pxt.cell_only_theme); // must not crash
+    secs[0].header_ctrl.paint(&painter, secs[0].header_ctrl.rect, &pxt.cell_only_theme); // header too
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 

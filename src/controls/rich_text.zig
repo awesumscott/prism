@@ -22,6 +22,7 @@ const text = @import("../text/text.zig");
 const wrap = text.wrap;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const Control = core.Control;
 const Size = core.Size;
@@ -466,24 +467,6 @@ test "RichText: three runs render in correct column order" {
 
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .green,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-
-fn rgbaOf(c: Color) Rgba {
-    return palette[paletteIndex(c, false)];
-}
 
 test "RichText native paint: each run inks its own fg color, laid inline" {
     // Two runs, distinct fg colors, advanced by the 8px fixed-cell metrics — run 0 ("A") at x∈[0,8),
@@ -497,10 +480,10 @@ test "RichText native paint: each run inks its own fg color, laid inline" {
     var rt = RichText.init(&runs);
     rt.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 8 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 8 });
-    rt.control.paint(&painter, rt.control.rect, &native_test_theme);
+    rt.control.paint(&painter, rt.control.rect, &pxt.native_theme);
 
-    const red = rgbaOf(.red);
-    const cyan = rgbaOf(.cyan);
+    const red = pxt.rgbaOf(.red, false);
+    const cyan = pxt.rgbaOf(.cyan, false);
     const found = struct {
         fn f(surf: *PixelSurface, x0: u32, x1: u32, col: Rgba) bool {
             var y: u32 = 0;
@@ -523,19 +506,9 @@ test "RichText native paint: a cell-only theme (pixel == null) does NOT engage (
     const runs = [_]Run{.{ .text = "Hi", .fg = .green }};
     var rt = RichText.init(&runs);
     rt.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 8 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .green,
-        .bevel_light = .white,
-        .bevel_dark = .black,
-    };
-    try testing.expect(!rt.control.paintEngages(&cell_only));
+    try testing.expect(!rt.control.paintEngages(&pxt.cell_only_theme));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 8 });
-    rt.control.paint(&painter, rt.control.rect, &cell_only); // must not crash
+    rt.control.paint(&painter, rt.control.rect, &pxt.cell_only_theme); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p); // nothing drawn natively
 }
 

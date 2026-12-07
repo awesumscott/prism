@@ -24,6 +24,7 @@ const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
@@ -33,7 +34,6 @@ const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const glyphs = core.glyphs;
-const Color = core.Color;
 const Theme = core.Theme;
 
 /// Stacking axis for the progress bar. `.horizontal` (default) fills left-to-right; `.vertical`
@@ -476,24 +476,6 @@ test "ProgressBar(vertical): indeterminate tick wraps (vertical)" {
 
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .blue,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-
-fn rgbaOf(c: Color, is_bg: bool) Rgba {
-    return palette[paletteIndex(c, is_bg)];
-}
 
 test "ProgressBar native paint: a sunken trough with an accent fill at 50% (horizontal)" {
     var ps = try PixelSurface.init(testing.allocator, 100, 24);
@@ -502,9 +484,9 @@ test "ProgressBar native paint: a sunken trough with an accent fill at 50% (hori
     pb.setValue(0.5);
     pb.control.rect = .{ .x = 0, .y = 0, .w = 100, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 100, .h = 24 });
-    pb.control.paint(&painter, pb.control.rect, &native_test_theme);
+    pb.control.paint(&painter, pb.control.rect, &pxt.native_theme);
 
-    const accent = rgbaOf(.yellow, true);
+    const accent = pxt.rgbaOf(.yellow, true);
     const cy: u32 = 12; // vertical center, inside the inner trough
     // The left ~half (inside the bevel inset) inks accent; the right half stays the trough bg.
     try testing.expectEqual(accent, ps.get(10, cy)); // left region → accent fill
@@ -518,7 +500,7 @@ test "ProgressBar native paint: a sunken trough with an accent fill at 50% (hori
     }
     try testing.expect(!right_has_accent); // right region is NOT accent-filled (it's the trough)
     // Sunken frame: top-left band reads the calculated shadow (a darken of the lit edge) on a sunken control.
-    const lit = rgbaOf(.cyan, false); // bevel_light (the LIT edge)
+    const lit = pxt.rgbaOf(.cyan, false); // bevel_light (the LIT edge)
     const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct);
     try testing.expectEqual(shadow, ps.get(0, 0));
 }
@@ -529,19 +511,9 @@ test "ProgressBar native paint: a cell-only theme (pixel == null) does NOT engag
     var pb = ProgressBar.init("x");
     pb.setValue(0.5);
     pb.control.rect = .{ .x = 0, .y = 0, .w = 100, .h = 24 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .green,
-        .bevel_light = .white,
-        .bevel_dark = .black,
-    };
-    try testing.expect(!pb.control.paintEngages(&cell_only));
+    try testing.expect(!pb.control.paintEngages(&pxt.cell_only_theme));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 100, .h = 24 });
-    pb.control.paint(&painter, pb.control.rect, &cell_only);
+    pb.control.paint(&painter, pb.control.rect, &pxt.cell_only_theme);
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
@@ -581,10 +553,10 @@ test "ProgressBar native paint: a wide bar draws BOTH the left and the right sun
     var ps = try PixelSurface.init(testing.allocator, 220, 40); // taller than the bar to catch a leaking edge
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 220, .h = 40 });
-    pb.control.paint(&painter, pb.control.rect, &native_test_theme);
+    pb.control.paint(&painter, pb.control.rect, &pxt.native_theme);
 
     // sunkenFrame inks the top+left edge in the calculated shadow (a darken of the lit edge) and the bottom+right in bevel_light (cyan).
-    const lit = rgbaOf(.cyan, false); // bevel_light (the LIT edge)
+    const lit = pxt.rgbaOf(.cyan, false); // bevel_light (the LIT edge)
     const left_edge = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct);
     const right_edge = lit;
     try testing.expectEqual(left_edge, ps.get(0, 10)); // LEFT edge present at mid-height (was "missing")
@@ -619,7 +591,7 @@ test "ProgressBar: a bound signal at NaN / -0.2 / 1e20 reads clamped; cell and n
             defer ps.deinit(testing.allocator);
             pb.control.rect = .{ .x = 0, .y = 0, .w = if (o == .horizontal) 60 else 16, .h = if (o == .horizontal) 16 else 60 };
             var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 60, .h = 60 });
-            pb.control.paint(&painter, pb.control.rect, &native_test_theme);
+            pb.control.paint(&painter, pb.control.rect, &pxt.native_theme);
         }
     }
 }
@@ -640,9 +612,9 @@ test "ProgressBar: the cell band and the pixel band cover the same span at one m
     defer ps.deinit(testing.allocator);
     pb.control.rect = .{ .x = 0, .y = 0, .w = 24, .h = 12 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 24, .h = 12 });
-    pb.control.paint(&painter, pb.control.rect, &native_test_theme);
-    const accent = rgbaOf(.yellow, true);
-    const bw: u32 = native_test_theme.pixel.?.bevel_width;
+    pb.control.paint(&painter, pb.control.rect, &pxt.native_theme);
+    const accent = pxt.rgbaOf(.yellow, true);
+    const bw: u32 = pxt.native_theme.pixel.?.bevel_width;
     for (cell_on, 0..) |on, i| {
         const px = ps.get(@intCast(bw + i), 6);
         try testing.expectEqual(on, px == accent);
@@ -671,8 +643,8 @@ test "ProgressBar native (vertical): measures scrollbar-thick wide and its accen
     var ps = try PixelSurface.init(testing.allocator, 50, 40);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 50, .h = 40 });
-    pb.control.paint(&painter, pb.control.rect, &native_test_theme);
-    const accent = rgbaOf(native_test_theme.accent, true);
+    pb.control.paint(&painter, pb.control.rect, &pxt.native_theme);
+    const accent = pxt.rgbaOf(pxt.native_theme.accent, true);
     var fill: usize = 0;
     for (ps.pixels) |p| {
         if (p == accent) fill += 1;

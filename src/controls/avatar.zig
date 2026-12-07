@@ -14,6 +14,7 @@ const core = @import("../core/core.zig");
 const text = @import("../text/text.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
@@ -160,10 +161,10 @@ test "Avatar native: measure is textWidth + 2*fieldInset wide and nativeControlH
     var ps = try PixelSurface.init(testing.allocator, 80, 60);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 80, .h = 60 });
-    var th = native_test_theme;
+    var th = pxt.native_theme;
     th.bg = .white; // a non-zero ink, so an unpainted (0) pixel is distinguishable
     a.control.paint(&painter, a.control.rect, &th);
-    const ink = rgbaOf(.white, false);
+    const ink = pxt.rgbaOf(.white, false);
     var inside: usize = 0;
     var outside: usize = 0;
     var y: u16 = 0;
@@ -240,24 +241,6 @@ test "Avatar: children returns empty slice" {
 
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .blue,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-
-fn rgbaOf(c: Color, is_bg: bool) Rgba {
-    return palette[paletteIndex(c, is_bg)];
-}
 
 test "Avatar native paint: a filled accent disc face + the initials inked (defining look)" {
     var ps = try PixelSurface.init(testing.allocator, 48, 48);
@@ -265,16 +248,16 @@ test "Avatar native paint: a filled accent disc face + the initials inked (defin
     var a = Avatar.init("JD");
     a.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 48 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 48, .h = 48 });
-    a.control.paint(&painter, a.control.rect, &native_test_theme);
+    a.control.paint(&painter, a.control.rect, &pxt.native_theme);
 
     // The disc face is filled with the accent (yellow). Sample inside the disc, below the initials band
     // (y=35 is past the [16,32) glyph band): (10,35) is ~18px from the centre (24,24), inside radius 24.
-    const accent_bg = rgbaOf(.yellow, true);
+    const accent_bg = pxt.rgbaOf(.yellow, true);
     try testing.expectEqual(accent_bg, ps.get(10, 35)); // interior disc fill
     // The disc is round: a far corner pixel is OUTSIDE the disc → bg, not accent.
-    try testing.expectEqual(rgbaOf(.black, true), ps.get(1, 1)); // corner outside the disc → bg
+    try testing.expectEqual(pxt.rgbaOf(.black, true), ps.get(1, 1)); // corner outside the disc → bg
     // The initials ink the bg color (inverted). Scan the central band for a bg-colored ink pixel.
-    const initials_ink = rgbaOf(.black, false);
+    const initials_ink = pxt.rgbaOf(.black, false);
     var found = false;
     var y: u32 = 16;
     while (y < 32 and !found) : (y += 1) {
@@ -294,19 +277,9 @@ test "Avatar native paint: a cell-only theme (pixel == null) does NOT engage (no
     defer ps.deinit(testing.allocator);
     var a = Avatar.init("JD");
     a.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 48 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .blue,
-        .bevel_light = .white,
-        .bevel_dark = .black,
-    };
-    try testing.expect(!a.control.paintEngages(&cell_only));
+    try testing.expect(!a.control.paintEngages(&pxt.cell_only_theme));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 48, .h = 48 });
-    a.control.paint(&painter, a.control.rect, &cell_only);
+    a.control.paint(&painter, a.control.rect, &pxt.cell_only_theme);
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 

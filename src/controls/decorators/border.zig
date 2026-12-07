@@ -6,6 +6,7 @@ const std = @import("std");
 const core = @import("../../core/core.zig");
 const render = @import("../../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
@@ -314,28 +315,12 @@ test "Border: .ascii7 falls back to + - | (single) and + = | (double)" {
 // ── S6: native pixel paint — the etched/beveled frame (rendering Projection 2) ─────────────────────
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
 
 // A pixel-capable theme with DISTINCT bevel tokens so each pixel edge is identifiable.
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .green,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{}, // pixel metrics at defaults ⇒ native paint is theme-eligible
-};
-fn rgbaOf(col: Color) Rgba {
-    return palette[paletteIndex(col, false)];
-}
 fn paintBorderNative(bd: *Border, ps: *PixelSurface, w: u16, h: u16) void {
     bd.control.rect = .{ .x = 0, .y = 0, .w = w, .h = h };
     var painter = PixelPainter.init(ps, .{ .x = 0, .y = 0, .w = w, .h = h });
-    bd.control.paint(&painter, bd.control.rect, &native_test_theme);
+    bd.control.paint(&painter, bd.control.rect, &pxt.native_theme);
 }
 
 test "Border native paint: .flat draws an ETCHED groove (dark outer top/left, lit inner) — the defining feature" {
@@ -344,7 +329,7 @@ test "Border native paint: .flat draws an ETCHED groove (dark outer top/left, li
     defer ps.deinit(testing.allocator);
     var bd = Border.init(&t.control); // elevation = .flat (default)
     paintBorderNative(&bd, &ps, 32, 24);
-    const lit = rgbaOf(.cyan); // bevel_light
+    const lit = pxt.rgbaOf(.cyan, false); // bevel_light
     const dark = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct); // calculated shadow (was bevel_dark)
     // etchedFrame: outer 1px line is recessed (dark top/left, lit bottom/right); inner 1px line inverts.
     try testing.expectEqual(dark, ps.get(0, 0)); // outer top-left = dark (the engraved groove's outer wall)
@@ -359,8 +344,8 @@ test "Border native paint: .raised draws a convex bevel — lit top/left, shadow
     var bd = Border.init(&t.control);
     bd.elevation = .raised;
     paintBorderNative(&bd, &ps, 32, 24);
-    try testing.expectEqual(rgbaOf(.cyan), ps.get(0, 0)); // top/left lit (bevel_light)
-    try testing.expectEqual(pixel_surface.shade(rgbaOf(.cyan), pixel_surface.bevel_shadow_pct), ps.get(31, 23)); // bottom/right calculated shadow
+    try testing.expectEqual(pxt.rgbaOf(.cyan, false), ps.get(0, 0)); // top/left lit (bevel_light)
+    try testing.expectEqual(pixel_surface.shade(pxt.rgbaOf(.cyan, false), pixel_surface.bevel_shadow_pct), ps.get(31, 23)); // bottom/right calculated shadow
 }
 
 test "Border native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
@@ -369,19 +354,9 @@ test "Border native paint: a cell-only theme does NOT engage (no crash; surface 
     defer ps.deinit(testing.allocator);
     var bd = Border.init(&t.control);
     bd.control.rect = .{ .x = 0, .y = 0, .w = 32, .h = 24 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .green,
-        .bevel_light = .white,
-        .bevel_dark = .black, // .pixel = null
-    };
-    try testing.expect(!bd.control.paintEngages(&cell_only));
+    try testing.expect(!bd.control.paintEngages(&pxt.cell_only_theme));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 32, .h = 24 });
-    bd.control.paint(&painter, bd.control.rect, &cell_only); // must not crash
+    bd.control.paint(&painter, bd.control.rect, &pxt.cell_only_theme); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 

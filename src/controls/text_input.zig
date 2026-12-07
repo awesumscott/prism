@@ -52,6 +52,7 @@ const core = @import("../core/core.zig");
 const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const text_mod = @import("../text/text.zig");
@@ -1067,25 +1068,8 @@ test "TextInput: Ctrl-X no-op when no selection (text unchanged)" {
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
 const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
 
 // Distinct bevel/accent/fg colors so each pixel edge is identifiable; pixel metrics enabled.
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .green,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-
-fn rgbaOf(c: Color) Rgba {
-    return palette[paletteIndex(c, false)];
-}
-
 test "TextInput native paint: a SUNKEN frame — shadow top/left, lit bottom/right (recessed)" {
     var ps = try PixelSurface.init(testing.allocator, 64, 24);
     defer ps.deinit(testing.allocator);
@@ -1093,10 +1077,10 @@ test "TextInput native paint: a SUNKEN frame — shadow top/left, lit bottom/rig
     ti.setText("Hi");
     ti.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 24 });
-    ti.control.paint(&painter, ti.control.rect, &native_test_theme);
+    ti.control.paint(&painter, ti.control.rect, &pxt.native_theme);
 
     // SUNKEN: top/left reads the calculated shadow (a darken of the lit edge), bottom/right the lit edge — the inverse of a raised button.
-    const light = rgbaOf(.cyan); // bevel_light (the LIT edge)
+    const light = pxt.rgbaOf(.cyan, false); // bevel_light (the LIT edge)
     const shadow = pixel_surface.shade(light, pixel_surface.bevel_shadow_pct);
     try testing.expectEqual(shadow, ps.get(0, 0)); // top-left → shadow (sunken)
     try testing.expectEqual(shadow, ps.get(0, 5)); // left edge → shadow
@@ -1112,10 +1096,10 @@ test "TextInput native paint: focused draws a focus ring + caret in the accent c
     ti.control.focused = true;
     ti.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 24 });
-    ti.control.paint(&painter, ti.control.rect, &native_test_theme);
+    ti.control.paint(&painter, ti.control.rect, &pxt.native_theme);
 
     // The focus ring inks the accent (yellow) at focus_ring_inset (=1). Scan the inset top row.
-    const accent = rgbaOf(.yellow);
+    const accent = pxt.rgbaOf(.yellow, false);
     var found = false;
     var x: u32 = 1;
     while (x <= 62) : (x += 1) {
@@ -1133,19 +1117,9 @@ test "TextInput native paint: a cell-only theme (pixel == null) does NOT engage 
     var ti = TextInput.init();
     ti.setText("Hi");
     ti.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 24 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .green,
-        .bevel_light = .white,
-        .bevel_dark = .black,
-    };
-    try testing.expect(!ti.control.paintEngages(&cell_only));
+    try testing.expect(!ti.control.paintEngages(&pxt.cell_only_theme));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 24 });
-    ti.control.paint(&painter, ti.control.rect, &cell_only); // must not crash
+    ti.control.paint(&painter, ti.control.rect, &pxt.cell_only_theme); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
@@ -1187,18 +1161,18 @@ test "TextInput native paint: caret x tracks cursor index (not always end-of-tex
 
     // Paint with caret at end (2): layout is A B | — 'A' occupies the first cell at x=6.
     var p1 = PixelPainter.init(&ps_end, .{ .x = 0, .y = 0, .w = 80, .h = 24 });
-    ti.control.paint(&p1, ti.control.rect, &native_test_theme);
+    ti.control.paint(&p1, ti.control.rect, &pxt.native_theme);
 
     // Paint with caret at 0 (Home): layout is | A B — '|' occupies the first cell at x=6.
     _ = ti.control.keystroke(Keystroke.key(.home)); // Home → caret=0
     try testing.expectEqual(@as(usize, 0), ti.ed.caret);
     var p2 = PixelPainter.init(&ps_home, .{ .x = 0, .y = 0, .w = 80, .h = 24 });
-    ti.control.paint(&p2, ti.control.rect, &native_test_theme);
+    ti.control.paint(&p2, ti.control.rect, &pxt.native_theme);
 
     // Pixel (tx, ty+2) = (6, 8): col 0 of the first 8-px glyph cell, row 2.
     //   Caret at end: 'A' is at x=6 → 'A' col-0 IS lit → accent (yellow).
     //   Caret at home: '|' is at x=6 → '|' col-0 NOT lit → bg (black).
-    const accent_rgba: Rgba = rgbaOf(.yellow);
+    const accent_rgba: Rgba = pxt.rgbaOf(.yellow, false);
     const bg_rgba: Rgba = 0x000000;
     try testing.expectEqual(accent_rgba, ps_end.get(6, 8)); // 'A' at x=6, col 0 row 2 lit
     try testing.expectEqual(bg_rgba, ps_home.get(6, 8)); // '|' at x=6, col 0 row 2 NOT lit
@@ -1220,13 +1194,13 @@ test "TextInput native paint: selection range is highlighted with accent fill" {
     try testing.expectEqual(@as(usize, 2), ti.selRange().?.hi);
 
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 80, .h = 24 });
-    ti.control.paint(&painter, ti.control.rect, &native_test_theme);
+    ti.control.paint(&painter, ti.control.rect, &pxt.native_theme);
 
     // 'A' at x=6 (pre-sel, normal text): 'A' col 0 row 2 IS lit → accent (yellow). ✓
     // 'B' at x=14 (selected): painted with sel_fg=black on accent_fill=yellow.
     //   'B' col 0 row 2 NOT lit → background = accent_fill (yellow). ✓
     // 'C' at x=22 (post-sel, normal text): 'C' glyph row 2 = 0xC0 → col 0 IS lit → accent. ✓
-    const accent: Rgba = rgbaOf(.yellow); // = 0xAA5500 both as ink and as fill in default palette
+    const accent: Rgba = pxt.rgbaOf(.yellow, false); // = 0xAA5500 both as ink and as fill in default palette
     try testing.expectEqual(accent, ps.get(6, 8)); // 'A' col 0 row 2 lit (pre-sel, accent ink)
     try testing.expectEqual(accent, ps.get(14, 8)); // 'B' col 0 row 2 NOT lit → accent_fill bg
     try testing.expectEqual(accent, ps.get(22, 8)); // 'C' col 0 row 2 lit (post-sel, accent ink)
@@ -1554,13 +1528,13 @@ test "TextInput native paint: the preedit's underline covers exactly its advance
     ti.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
     _ = ti.control.setPreedit("xyz", null);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 24 });
-    ti.control.paint(&painter, ti.control.rect, &native_test_theme);
+    ti.control.paint(&painter, ti.control.rect, &pxt.native_theme);
     const m = ps.metrics;
     const pad: u32 = 6; // bevel + control_pad of the default pixel metrics, as the tests above probe
     const y = pad + @as(u32, m.line_height) - 1;
     const x0 = pad + m.textWidth("a");
     const w = m.textWidth("xyz");
-    const ink = rgbaOf(.yellow);
+    const ink = pxt.rgbaOf(.yellow, false);
     try testing.expect(ps.get(x0 - 1, y) != ink);
     var x = x0;
     while (x < x0 + w) : (x += 1) try testing.expectEqual(ink, ps.get(x, y));

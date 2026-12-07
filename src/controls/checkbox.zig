@@ -9,6 +9,7 @@ const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const invokeAction = @import("../semantic/semantic.zig").invokeAction;
@@ -401,29 +402,11 @@ test "Checkbox: bevel theme tokens come from the surface theme (theme drives bev
 
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .green,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-
-fn rgbaOf(c: Color) Rgba {
-    return palette[paletteIndex(c, false)];
-}
 
 fn paintCb(cb: *Checkbox, ps: *PixelSurface, w: u16, h: u16) void {
     cb.control.rect = .{ .x = 0, .y = 0, .w = w, .h = h };
     var painter = PixelPainter.init(ps, .{ .x = 0, .y = 0, .w = w, .h = h });
-    cb.control.paint(&painter, cb.control.rect, &native_test_theme);
+    cb.control.paint(&painter, cb.control.rect, &pxt.native_theme);
 }
 
 test "Checkbox native paint: sunken indicator box (shadow top/left), check glyph when checked" {
@@ -432,7 +415,7 @@ test "Checkbox native paint: sunken indicator box (shadow top/left), check glyph
     var cb_off = Checkbox.init("On", false);
     paintCb(&cb_off, &ps_off, 80, 16);
     // The box is sunken: its top-left band reads the bevel_dark (shadow). box_y centers a 13px box in 16px.
-    const lit = rgbaOf(.cyan); // bevel_light
+    const lit = pxt.rgbaOf(.cyan, false); // bevel_light
     const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct); // calculated shadow
     const box_y: u32 = (16 - 13) / 2;
     try testing.expectEqual(shadow, ps_off.get(0, box_y)); // box top-left → shadow (sunken)
@@ -442,7 +425,7 @@ test "Checkbox native paint: sunken indicator box (shadow top/left), check glyph
     defer ps_on.deinit(testing.allocator);
     var cb_on = Checkbox.init("On", true);
     paintCb(&cb_on, &ps_on, 80, 16);
-    const fg = rgbaOf(.green);
+    const fg = pxt.rgbaOf(.green, false);
     var found_on = false;
     var found_off = false;
     var y: u32 = box_y;
@@ -463,7 +446,7 @@ test "Checkbox native paint: focused draws a focus ring in the accent color" {
     var cb = Checkbox.init("On", false);
     cb.control.focused = true;
     paintCb(&cb, &ps, 80, 16);
-    const accent = rgbaOf(.yellow);
+    const accent = pxt.rgbaOf(.yellow, false);
     var found = false;
     var x: u32 = 1;
     while (x <= 78) : (x += 1) {
@@ -480,19 +463,9 @@ test "Checkbox native paint: a cell-only theme (pixel == null) does NOT engage (
     defer ps.deinit(testing.allocator);
     var cb = Checkbox.init("On", true);
     cb.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 16 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .green,
-        .bevel_light = .white,
-        .bevel_dark = .black,
-    };
-    try testing.expect(!cb.control.paintEngages(&cell_only));
+    try testing.expect(!cb.control.paintEngages(&pxt.cell_only_theme));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 80, .h = 16 });
-    cb.control.paint(&painter, cb.control.rect, &cell_only);
+    cb.control.paint(&painter, cb.control.rect, &pxt.cell_only_theme);
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
@@ -520,24 +493,14 @@ test "Checkbox: cell measure height = 1 (line_height, unchanged — revert-proof
 
 test "Checkbox: native measure height = max(checkbox_box_px, line_height + 2×control_pad)" {
     // Default PixelMetrics: checkbox_box_px=13, control_pad=4, line_height=8 → max(13, 16) = 16.
-    const m = core.PixelMetrics{};
-    const ctx = core.LayoutContext{ .textWidthFn = struct {
-        fn tw(_: ?*const anyopaque, s: []const u8) u16 {
-            return @intCast(s.len);
-        }
-    }.tw, .line_height = 8, .unit_w = 1, .unit_h = 1, .pixel = &m };
+    const ctx = pxt.nativeCtx(8);
     var cb = Checkbox.init("Opt", false);
     const d = cb.control.measure(.{ .w = 100, .h = 100 }, ctx);
     try testing.expectEqual(@as(u16, 16), d.h); // max(13, 8+8) = 16
 }
 
 test "Checkbox: native measure avail_h=0 returns zero height" {
-    const m = core.PixelMetrics{};
-    const ctx = core.LayoutContext{ .textWidthFn = struct {
-        fn tw(_: ?*const anyopaque, s: []const u8) u16 {
-            return @intCast(s.len);
-        }
-    }.tw, .line_height = 8, .unit_w = 1, .unit_h = 1, .pixel = &m };
+    const ctx = pxt.nativeCtx(8);
     var cb = Checkbox.init("Opt", false);
     const d = cb.control.measure(.{ .w = 100, .h = 0 }, ctx);
     try testing.expectEqual(@as(u16, 0), d.h);
@@ -546,7 +509,7 @@ test "Checkbox: native measure avail_h=0 returns zero height" {
 // ── hover face (01M8QEP4J): the indicator box fill mixes toward the theme's `hover` role ──────────
 
 fn hoverCbTheme(mix: u8) core.Theme {
-    var t = native_test_theme;
+    var t = pxt.native_theme;
     t.hover = .red; // distinct from bg, so the mix is not a no-op
     t.pixel = .{ .hover_mix = mix };
     return t;
@@ -572,8 +535,8 @@ test "Checkbox hover face: the indicator box fill is mixed toward `hover`; the r
     var b = try paintCbHover(&hov, &th);
     defer b.deinit(testing.allocator);
 
-    const bg = rgbaOf(.black);
-    const mixed = pixel_surface.lerpRgba(bg, rgbaOf(.red), 64, 256);
+    const bg = pxt.rgbaOf(.black, false);
+    const mixed = pixel_surface.lerpRgba(bg, pxt.rgbaOf(.red, false), 64, 256);
     try testing.expect(mixed != bg);
     try testing.expectEqual(bg, a.get(8, 6)); // interior of the box (bevel 2 px, glyph absent: unchecked)
     try testing.expectEqual(mixed, b.get(8, 6));
@@ -619,7 +582,7 @@ test "Checkbox hover face: hover_mix 0 and disabled paint their un-hovered pixel
     defer e.deinit(testing.allocator);
     var f = try paintCbHover(&foc_hov, &th);
     defer f.deinit(testing.allocator);
-    const accent = rgbaOf(.yellow);
+    const accent = pxt.rgbaOf(.yellow, false);
     var ring = false;
     var x: u32 = 1;
     while (x <= 78) : (x += 1) {
@@ -651,8 +614,8 @@ test "Checkbox native paint: the check mark is ink over the hovered box face, no
     cb.control.sem_state.hovered = true;
     var ps = try paintCbHover(&cb, &th);
     defer ps.deinit(testing.allocator);
-    const mixed = pixel_surface.lerpRgba(rgbaOf(.black), rgbaOf(.red), 64, 256); // the hovered face
-    const mark = rgbaOf(.green);
+    const mixed = pixel_surface.lerpRgba(pxt.rgbaOf(.black, false), pxt.rgbaOf(.red, false), 64, 256); // the hovered face
+    const mark = pxt.rgbaOf(.green, false);
     var ink: usize = 0;
     // The box interior (13 px box at y = 1, a 2 px bevel): the face colour or the mark, nothing else.
     var y: u32 = 3;

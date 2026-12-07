@@ -13,6 +13,7 @@ const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
@@ -250,20 +251,6 @@ const Rgba = pixel_surface.Rgba;
 const palette = pixel_surface.default_palette;
 const paletteIndex = pixel_surface.paletteIndex;
 
-const native_test_theme = core.Theme{
-    .bg = .blue,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .green,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-fn rgbaOf(col: Color) Rgba {
-    return palette[paletteIndex(col, false)];
-}
 fn rgbaBgOf(col: Color) Rgba {
     return palette[paletteIndex(col, true)];
 }
@@ -273,6 +260,13 @@ fn paintCardNative(card: *Card, ps: *PixelSurface, w: u16, h: u16) void {
     card.control.paint(&painter, card.control.rect, &native_test_theme);
 }
 
+/// The shared native theme on a blue field, so the panel face is distinguishable from the black surround.
+const native_test_theme = blk: {
+    var t = pxt.native_theme;
+    t.bg = .blue;
+    break :blk t;
+};
+
 test "Card native paint: a filled raised PANEL surface — bg face + raised bevel frame (the defining feature)" {
     var tb = TextBlock.init("x");
     var card = Card.init("", &tb.control); // elevation = .raised (default)
@@ -280,8 +274,8 @@ test "Card native paint: a filled raised PANEL surface — bg face + raised beve
     defer ps.deinit(testing.allocator);
     paintCardNative(&card, &ps, 48, 32);
     // Raised bevel: top/left lit (cyan), bottom/right shadow (calculated darken of the lit edge).
-    try testing.expectEqual(rgbaOf(.cyan), ps.get(0, 0));
-    try testing.expectEqual(pixel_surface.shade(rgbaOf(.cyan), pixel_surface.bevel_shadow_pct), ps.get(47, 31));
+    try testing.expectEqual(pxt.rgbaOf(.cyan, false), ps.get(0, 0));
+    try testing.expectEqual(pixel_surface.shade(pxt.rgbaOf(.cyan, false), pixel_surface.bevel_shadow_pct), ps.get(47, 31));
     // The interior face is filled with the theme bg (blue) — a plain filled surface.
     try testing.expectEqual(rgbaBgOf(.blue), ps.get(24, 16));
 }
@@ -292,7 +286,7 @@ test "Card native paint: the optional title is inked over the face" {
     var ps = try PixelSurface.init(testing.allocator, 64, 32);
     defer ps.deinit(testing.allocator);
     paintCardNative(&card, &ps, 64, 32);
-    const title = rgbaOf(.green); // fg
+    const title = pxt.rgbaOf(.green, false); // fg
     var found = false;
     var y: u32 = 0;
     while (y < 20 and !found) : (y += 1) {
@@ -313,19 +307,9 @@ test "Card native paint: a cell-only theme does NOT engage (no crash; surface st
     var ps = try PixelSurface.init(testing.allocator, 48, 32);
     defer ps.deinit(testing.allocator);
     card.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 32 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .green,
-        .bevel_light = .white,
-        .bevel_dark = .black, // .pixel = null
-    };
-    try testing.expect(!card.control.paintEngages(&cell_only));
+    try testing.expect(!card.control.paintEngages(&pxt.cell_only_theme));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 48, .h = 32 });
-    card.control.paint(&painter, card.control.rect, &cell_only); // must not crash
+    card.control.paint(&painter, card.control.rect, &pxt.cell_only_theme); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 

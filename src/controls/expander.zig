@@ -11,6 +11,7 @@ const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
@@ -304,30 +305,12 @@ test "Expander: role = .group, focusable, no native widget" {
 
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .blue,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-
-fn rgbaOf(c: Color, is_bg: bool) Rgba {
-    return palette[paletteIndex(c, is_bg)];
-}
 
 // Count border-token (marker) pixels across the header's left region (where the marker box lives). The `+`
 // (collapsed) has both a horizontal and a vertical bar; the `-` (expanded) has only the horizontal — so
 // collapsed inks strictly more marker pixels. Scan the whole header-height left strip to be position-robust.
 fn countMarkerPixels(ps: *const PixelSurface) u32 {
-    const marker = rgbaOf(.blue, false); // border token
+    const marker = pxt.rgbaOf(.blue, false); // border token
     var n: u32 = 0;
     var y: u32 = 0;
     while (y < 12) : (y += 1) {
@@ -347,7 +330,7 @@ test "Expander native paint: the disclosure marker reads `+` collapsed and `-` e
     var exp_c = Expander.init("Section", &content_c.control);
     exp_c.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 12 };
     var p_c = PixelPainter.init(&ps_c, .{ .x = 0, .y = 0, .w = 80, .h = 12 });
-    exp_c.control.paint(&p_c, exp_c.control.rect, &native_test_theme);
+    exp_c.control.paint(&p_c, exp_c.control.rect, &pxt.nativeWithBorder(.blue));
     const collapsed_marker = countMarkerPixels(&ps_c);
 
     // Expanded: marker is a `-` (horizontal bar only) → strictly fewer marker pixels.
@@ -358,7 +341,7 @@ test "Expander native paint: the disclosure marker reads `+` collapsed and `-` e
     exp_e.toggle(); // expand
     exp_e.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 12 };
     var p_e = PixelPainter.init(&ps_e, .{ .x = 0, .y = 0, .w = 80, .h = 12 });
-    exp_e.control.paint(&p_e, exp_e.control.rect, &native_test_theme);
+    exp_e.control.paint(&p_e, exp_e.control.rect, &pxt.nativeWithBorder(.blue));
     const expanded_marker = countMarkerPixels(&ps_e);
 
     try testing.expect(collapsed_marker > 0); // a marker is drawn
@@ -371,19 +354,9 @@ test "Expander native paint: a cell-only theme (pixel == null) does NOT engage (
     var content = TextBlock.init("body");
     var exp = Expander.init("Section", &content.control);
     exp.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 12 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .blue,
-        .bevel_light = .white,
-        .bevel_dark = .black,
-    };
-    try testing.expect(!exp.control.paintEngages(&cell_only));
+    try testing.expect(!exp.control.paintEngages(&pxt.cell_only_theme));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 80, .h = 12 });
-    exp.control.paint(&painter, exp.control.rect, &cell_only);
+    exp.control.paint(&painter, exp.control.rect, &pxt.cell_only_theme);
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 

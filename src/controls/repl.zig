@@ -43,13 +43,13 @@ pub const PopupSeam = struct { popup: *CompletionPopup, layer: *OverlayLayer };
 
 const completion_popup_mod = @import("completion_popup.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
-const Color = core.Color;
 const Theme = core.Theme;
 const OverlayLayer = render.OverlayLayer;
 const CompletionPopup = completion_popup_mod.CompletionPopup;
@@ -1060,24 +1060,7 @@ test "Repl: out_sig clamped to hist_line_cap on overflow" {
 
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
 const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .green,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-
-fn rgbaOf(c: Color, is_bg: bool) Rgba {
-    return palette[paletteIndex(c, is_bg)];
-}
 
 test "Repl native paint: a sunken frame + the input line is legible in native mode" {
     var r = TestRepl.init();
@@ -1089,16 +1072,16 @@ test "Repl native paint: a sunken frame + the input line is legible in native mo
     var ps = try PixelSurface.init(testing.allocator, 120, 48);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 48 });
-    r.control.paint(&painter, r.control.rect, &native_test_theme);
+    r.control.paint(&painter, r.control.rect, &pxt.native_theme);
 
     // Sunken frame shadow top-left (Console drew it — Repl delegated).
-    const lit = rgbaOf(.cyan, false);
+    const lit = pxt.rgbaOf(.cyan, false);
     const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct);
     try testing.expectEqual(shadow, ps.get(0, 0));
 
     // The input buffer text ("ls", fg green) is visible in the bottom input-row band — the whole point:
     // a text-heavy shell is no longer a blank hole in native mode.
-    const fg = rgbaOf(.green, false);
+    const fg = pxt.rgbaOf(.green, false);
     const pad: u32 = 6;
     const lh: u32 = 8;
     const total_rows: u32 = (48 - 2 * pad) / lh; // = 4
@@ -1122,21 +1105,11 @@ test "Repl native paint: a cell-only theme (pixel == null) does NOT engage (no c
     var r = TestRepl.init();
     r.appendLine("data");
     r.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 48 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .green,
-        .bevel_light = .white,
-        .bevel_dark = .black,
-    };
-    try testing.expect(!r.control.paintEngages(&cell_only));
+    try testing.expect(!r.control.paintEngages(&pxt.cell_only_theme));
     var ps = try PixelSurface.init(testing.allocator, 120, 48);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 48 });
-    r.control.paint(&painter, r.control.rect, &cell_only);
+    r.control.paint(&painter, r.control.rect, &pxt.cell_only_theme);
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
@@ -1175,13 +1148,13 @@ test "Repl native scroll: the painted scrollback window follows the Console's sc
     var ps = try PixelSurface.init(testing.allocator, W, H);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = W, .h = H });
-    r.control.paint(&painter, r.control.rect, &native_test_theme);
+    r.control.paint(&painter, r.control.rect, &pxt.native_theme);
 
     var ref = try PixelSurface.init(testing.allocator, W, H);
     defer ref.deinit(testing.allocator);
     const pad: u32 = 6;
     const lh: u32 = 8;
-    ref.drawTextPixel(pad, pad, W, H, r.console.lineSlice(5).?, rgbaOf(.green, false), rgbaOf(.black, true));
+    ref.drawTextPixel(pad, pad, W, H, r.console.lineSlice(5).?, pxt.rgbaOf(.green, false), pxt.rgbaOf(.black, true));
     try testing.expectEqualStrings("line5", r.console.lineSlice(5).?);
 
     var y: u32 = pad;

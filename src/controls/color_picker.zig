@@ -24,6 +24,7 @@ const core = @import("../core/core.zig");
 const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
@@ -445,22 +446,6 @@ test "ColorPicker: on_change fires on navigation" {
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
 const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .blue,
-    .bevel_light = .cyan,
-    .bevel_dark = .magenta,
-    .pixel = .{},
-};
-fn rgbaOf(col: Color, is_bg: bool) Rgba {
-    return palette[paletteIndex(col, is_bg)];
-}
 
 test "ColorPicker native paint: filled swatches + an accent focus ring on the selected one (defining)" {
     var cp = ColorPicker.init(.red); // index 1
@@ -468,13 +453,13 @@ test "ColorPicker native paint: filled swatches + an accent focus ring on the se
     var ps = try PixelSurface.init(testing.allocator, 160, 32);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 32 });
-    cp.control.paint(&painter, cp.control.rect, &native_test_theme);
+    cp.control.paint(&painter, cp.control.rect, &pxt.native_theme);
     // 8 swatches, pitch = 20. Swatch 1 (red) spans x in [20, 36); its fill survives the 1px bevel.
     // Sample well inside its interior (avoiding the bevel edges + focus ring).
-    try testing.expectEqual(rgbaOf(.red, true), ps.get(28, 16)); // red swatch fill
-    try testing.expectEqual(rgbaOf(.green, true), ps.get(48, 16)); // swatch 2 (green) fill
+    try testing.expectEqual(pxt.rgbaOf(.red, true), ps.get(28, 16)); // red swatch fill
+    try testing.expectEqual(pxt.rgbaOf(.green, true), ps.get(48, 16)); // swatch 2 (green) fill
     // The accent (yellow) focus ring is present somewhere over the selected (red) swatch region.
-    const accent = rgbaOf(.yellow, false);
+    const accent = pxt.rgbaOf(.yellow, false);
     var found = false;
     var x: u32 = 20;
     while (x < 36) : (x += 1) {
@@ -493,21 +478,11 @@ test "ColorPicker native paint: filled swatches + an accent focus ring on the se
 test "ColorPicker native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
     var cp = ColorPicker.init(.red);
     cp.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 32 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .green,
-        .bevel_light = .white,
-        .bevel_dark = .black, // .pixel = null
-    };
-    try testing.expect(!cp.control.paintEngages(&cell_only));
+    try testing.expect(!cp.control.paintEngages(&pxt.cell_only_theme));
     var ps = try PixelSurface.init(testing.allocator, 160, 32);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 32 });
-    cp.control.paint(&painter, cp.control.rect, &cell_only); // must not crash
+    cp.control.paint(&painter, cp.control.rect, &pxt.cell_only_theme); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
@@ -542,11 +517,11 @@ test "ColorPicker native: measure under the native context sizes the chips it pa
     var ps = try PixelSurface.init(testing.allocator, d.w, d.h);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = d.w, .h = d.h });
-    cp.control.paint(&painter, cp.control.rect, &native_test_theme);
+    cp.control.paint(&painter, cp.control.rect, &pxt.native_theme);
     // The last chip's fill (white) reaches the last painted column: the row is not cut short of the rect.
     const pitch = d.w / SWATCH_COUNT;
     const last_x = (SWATCH_COUNT - 1) * pitch + (pitch - pm.control_gap) / 2;
-    try testing.expectEqual(rgbaOf(.white, true), ps.get(last_x, d.h / 2));
+    try testing.expectEqual(pxt.rgbaOf(.white, true), ps.get(last_x, d.h / 2));
     // Cells unchanged.
     cp.control.invalidate(.measure);
     const cd = cp.control.measure(.{ .w = 80, .h = 20 }, core.layout.cell);

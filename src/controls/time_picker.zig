@@ -18,6 +18,7 @@ const core = @import("../core/core.zig");
 const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
@@ -446,23 +447,6 @@ test "TimePicker: role = .field, focusable, no native widget" {
 // ── native pixel paint — the sunken time field + spin affordance (rendering Projection 2) ───────────
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .blue,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-fn rgbaOf(col: Color, is_bg: bool) Rgba {
-    return palette[paletteIndex(col, is_bg)];
-}
 
 test "TimePicker native paint: a sunken field + the formatted time inked (the defining feature)" {
     var tp = TimePicker.init(14, 5);
@@ -470,13 +454,13 @@ test "TimePicker native paint: a sunken field + the formatted time inked (the de
     var ps = try PixelSurface.init(testing.allocator, 120, 24);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 24 });
-    tp.control.paint(&painter, tp.control.rect, &native_test_theme);
+    tp.control.paint(&painter, tp.control.rect, &pxt.native_theme);
     // Sunken field: top-left band reads the calculated shadow (a darken of bevel_light).
-    const lit = rgbaOf(.cyan, false); // bevel_light token
+    const lit = pxt.rgbaOf(.cyan, false); // bevel_light token
     const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct); // calculated shadow
     try testing.expectEqual(shadow, ps.get(0, 0));
     // The time text inks fg (green) somewhere on the field.
-    const fg = rgbaOf(.green, false);
+    const fg = pxt.rgbaOf(.green, false);
     var found = false;
     var y: u32 = 0;
     while (y < 16 and !found) : (y += 1) {
@@ -494,21 +478,11 @@ test "TimePicker native paint: a sunken field + the formatted time inked (the de
 test "TimePicker native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
     var tp = TimePicker.init(14, 5);
     tp.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .green,
-        .bevel_light = .white,
-        .bevel_dark = .black, // .pixel = null
-    };
-    try testing.expect(!tp.control.paintEngages(&cell_only));
+    try testing.expect(!tp.control.paintEngages(&pxt.cell_only_theme));
     var ps = try PixelSurface.init(testing.allocator, 120, 24);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 24 });
-    tp.control.paint(&painter, tp.control.rect, &cell_only); // must not crash
+    tp.control.paint(&painter, tp.control.rect, &pxt.cell_only_theme); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
@@ -546,10 +520,10 @@ test "TimePicker native: measure under the native context sizes the field it pai
     var ps = try PixelSurface.init(testing.allocator, d.w, d.h);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = d.w, .h = d.h });
-    tp.control.paint(&painter, tp.control.rect, &native_test_theme);
+    tp.control.paint(&painter, tp.control.rect, &pxt.native_theme);
     // The sunken field ends where NumericUpDown's spin column begins: its lit bottom-right corner is there.
     const field = painter.spinSplit(.{ .x = 0, .y = 0, .w = d.w, .h = d.h }).field;
-    try testing.expectEqual(rgbaOf(.cyan, false), ps.get(field.w - 1, d.h - 1));
+    try testing.expectEqual(pxt.rgbaOf(.cyan, false), ps.get(field.w - 1, d.h - 1));
     // The text sits inside the field: the glyph rows fit between the insets.
     try testing.expect(d.h >= pixel_surface.font8x8_metrics.line_height + 2 * ctx.fieldInset());
     // The cell look is unchanged: 8 x 1.

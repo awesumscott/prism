@@ -62,6 +62,7 @@ const sem_items = @import("sem_items.zig");
 const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const unicode = @import("../text/unicode.zig");
@@ -756,24 +757,6 @@ test "CompletionPopup: scroll — render shows the scrolled slice, selected in a
 
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .blue,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-
-fn rgbaOf(c: Color, is_bg: bool) Rgba {
-    return palette[paletteIndex(c, is_bg)];
-}
 
 test "CompletionPopup native paint: a sunken panel + an accent-filled selection-highlight row" {
     var cp = CompletionPopup.init(&sample_candidates);
@@ -784,13 +767,13 @@ test "CompletionPopup native paint: a sunken panel + an accent-filled selection-
     var ps = try PixelSurface.init(testing.allocator, 120, 64);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 64 });
-    cp.control.paint(&painter, cp.control.rect, &native_test_theme);
+    cp.control.paint(&painter, cp.control.rect, &pxt.native_theme);
 
     // Sunken frame: top-left band reads the calculated shadow.
-    const lit = rgbaOf(.cyan, false); // bevel_light
+    const lit = pxt.rgbaOf(.cyan, false); // bevel_light
     try testing.expectEqual(pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct), ps.get(0, 0));
     // The selection highlight inks accent (yellow). Row 1 sits one line height below row 0.
-    const accent = rgbaOf(.yellow, true);
+    const accent = pxt.rgbaOf(.yellow, true);
     const pad: u32 = 2 + 4; // bevel_width + control_pad
     const lh: u32 = 8; // font8x8 line height
     const row1_y = pad + lh;
@@ -809,21 +792,11 @@ test "CompletionPopup native paint: a cell-only theme (pixel == null) does NOT e
     var cp = CompletionPopup.init(&sample_candidates);
     cp.show();
     cp.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 64 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .green,
-        .bevel_light = .white,
-        .bevel_dark = .black,
-    };
-    try testing.expect(!cp.control.paintEngages(&cell_only));
+    try testing.expect(!cp.control.paintEngages(&pxt.cell_only_theme));
     var ps = try PixelSurface.init(testing.allocator, 120, 64);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 64 });
-    cp.control.paint(&painter, cp.control.rect, &cell_only);
+    cp.control.paint(&painter, cp.control.rect, &pxt.cell_only_theme);
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 

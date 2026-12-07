@@ -31,6 +31,7 @@ const core = @import("../core/core.zig");
 const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
@@ -696,24 +697,6 @@ test "ScrollBar: thumb never exceeds track bounds (value=1, large ratio)" {
 
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .blue,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-
-fn rgbaOf(c: Color, is_bg: bool) Rgba {
-    return palette[paletteIndex(c, is_bg)];
-}
 
 test "ScrollBar native paint: a raised thumb sits in the track between raised arrow buttons" {
     var ps = try PixelSurface.init(testing.allocator, 16, 120);
@@ -723,15 +706,15 @@ test "ScrollBar native paint: a raised thumb sits in the track between raised ar
     sb.thumb_ratio = 0.3;
     sb.control.rect = .{ .x = 0, .y = 0, .w = 16, .h = 120 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 16, .h = 120 });
-    sb.control.paint(&painter, sb.control.rect, &native_test_theme);
+    sb.control.paint(&painter, sb.control.rect, &pxt.nativeWithBorder(.blue));
 
     // The thumb has a RAISED bevel: its top-left edge inks bevel_light (cyan). The thumb starts just
     // below the top arrow button (btn = scrollbar_thick = 16) at value 0. Scan its top-left edge pixel.
-    const lit = rgbaOf(.cyan, false);
+    const lit = pxt.rgbaOf(.cyan, false);
     const btn: u32 = 16; // scrollbar_thick
     try testing.expectEqual(lit, ps.get(0, btn)); // thumb top edge (raised) just below the top arrow
     // The track color (border = blue) shows somewhere below the thumb (the recessed gutter).
-    const track = rgbaOf(.blue, true);
+    const track = pxt.rgbaOf(.blue, true);
     var found_track = false;
     var y: u32 = btn;
     while (y < 120 - btn) : (y += 1) {
@@ -748,19 +731,9 @@ test "ScrollBar native paint: a cell-only theme (pixel == null) does NOT engage 
     defer ps.deinit(testing.allocator);
     var sb = ScrollBar.init(.vertical);
     sb.control.rect = .{ .x = 0, .y = 0, .w = 16, .h = 120 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .green,
-        .bevel_light = .white,
-        .bevel_dark = .black,
-    };
-    try testing.expect(!sb.control.paintEngages(&cell_only));
+    try testing.expect(!sb.control.paintEngages(&pxt.cell_only_theme));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 16, .h = 120 });
-    sb.control.paint(&painter, sb.control.rect, &cell_only);
+    sb.control.paint(&painter, sb.control.rect, &pxt.cell_only_theme);
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 

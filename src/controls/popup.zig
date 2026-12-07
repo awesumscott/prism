@@ -40,13 +40,13 @@ const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
-const Color = core.Color;
 const Theme = core.Theme;
 const glyphs = core.glyphs;
 const box_chrome = @import("box_chrome.zig");
@@ -252,23 +252,6 @@ test "Popup: maps to WidgetKind.flyout_popup (native owned-window mapping)" {
 // ── native pixel paint — the raised floating panel (rendering Projection 2) ─────────────────────────
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .green,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-fn rgbaOf(col: Color, is_bg: bool) Rgba {
-    return palette[paletteIndex(col, is_bg)];
-}
 
 test "Popup native paint: a raised bevel frame over an opaque field (the defining feature)" {
     var body = TextBlock.init("x");
@@ -277,9 +260,9 @@ test "Popup native paint: a raised bevel frame over an opaque field (the definin
     var ps = try PixelSurface.init(testing.allocator, 64, 40);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 40 });
-    pop.control.paint(&painter, pop.control.rect, &native_test_theme);
+    pop.control.paint(&painter, pop.control.rect, &pxt.native_theme);
     // Raised bevel: lit (bevel_light) top/left edge, shadow (calculated) bottom/right edge.
-    const lit = rgbaOf(.cyan, false); // bevel_light
+    const lit = pxt.rgbaOf(.cyan, false); // bevel_light
     const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct); // calculated shadow
     try testing.expectEqual(lit, ps.get(0, 0)); // lit top-left
     try testing.expectEqual(lit, ps.get(0, 5)); // lit left edge
@@ -291,21 +274,11 @@ test "Popup native paint: a cell-only theme does NOT engage (no crash; surface s
     var body = TextBlock.init("x");
     var pop = Popup.init(&body.control);
     pop.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 40 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .green,
-        .bevel_light = .white,
-        .bevel_dark = .black, // .pixel = null
-    };
-    try testing.expect(!pop.control.paintEngages(&cell_only));
+    try testing.expect(!pop.control.paintEngages(&pxt.cell_only_theme));
     var ps = try PixelSurface.init(testing.allocator, 64, 40);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 40 });
-    pop.control.paint(&painter, pop.control.rect, &cell_only); // must not crash
+    pop.control.paint(&painter, pop.control.rect, &pxt.cell_only_theme); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 

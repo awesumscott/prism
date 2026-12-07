@@ -38,13 +38,13 @@ const Keystroke = core.Keystroke;
 const pointer = @import("../input/pointer.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
-const Color = core.Color;
 const Theme = core.Theme;
 const glyphs = core.glyphs;
 
@@ -882,29 +882,13 @@ test "SplitView(vertical): both children at correct y positions with correct hei
 // ── S6: native pixel paint — the beveled divider sash (rendering Projection 2) ──────────────────────
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
 
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .magenta,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-fn rgbaOf(col: Color) Rgba {
-    return palette[paletteIndex(col, false)];
-}
 fn paintSplitNative(sv: *SplitView, ps: *PixelSurface, w: u16, h: u16) void {
     const pm = core.PixelMetrics{};
     _ = sv.control.measure(.{ .w = w, .h = h }, pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm));
     sv.control.rect = .{ .x = 0, .y = 0, .w = w, .h = h };
     var painter = PixelPainter.init(ps, .{ .x = 0, .y = 0, .w = w, .h = h });
-    sv.control.paint(&painter, sv.control.rect, &native_test_theme);
+    sv.control.paint(&painter, sv.control.rect, &pxt.nativeWithBorder(.magenta));
 }
 
 test "SplitView native paint(horizontal): a beveled SASH is drawn at the divider (the defining feature)" {
@@ -919,8 +903,8 @@ test "SplitView native paint(horizontal): a beveled SASH is drawn at the divider
     const div_x: u32 = 18;
     const grip: u32 = 4; // @max(bevel_width*2, 4) at default bevel_width=2
     // The sash is a raised bevel grip: lit (cyan) on its left edge, shadow (red) on its right edge.
-    try testing.expectEqual(rgbaOf(.cyan), ps.get(div_x, 12)); // sash left edge = lit bevel
-    try testing.expectEqual(pixel_surface.shade(rgbaOf(.cyan), pixel_surface.bevel_shadow_pct), ps.get(div_x + grip - 1, 12)); // sash right edge = calculated shadow
+    try testing.expectEqual(pxt.rgbaOf(.cyan, false), ps.get(div_x, 12)); // sash left edge = lit bevel
+    try testing.expectEqual(pixel_surface.shade(pxt.rgbaOf(.cyan, false), pixel_surface.bevel_shadow_pct), ps.get(div_x + grip - 1, 12)); // sash right edge = calculated shadow
     // Off the sash (well to the left) nothing is painted ⇒ zero.
     try testing.expectEqual(@as(Rgba, 0), ps.get(2, 12));
 }
@@ -936,8 +920,8 @@ test "SplitView native paint(vertical): a horizontal sash row is drawn at the di
     paintSplitNative(&sv, &ps, 24, 40);
     const div_y: u32 = 18; // pool 36, first = 18
     const grip: u32 = 4;
-    try testing.expectEqual(rgbaOf(.cyan), ps.get(12, div_y)); // sash top edge = lit bevel
-    try testing.expectEqual(pixel_surface.shade(rgbaOf(.cyan), pixel_surface.bevel_shadow_pct), ps.get(12, div_y + grip - 1)); // sash bottom edge = calculated shadow
+    try testing.expectEqual(pxt.rgbaOf(.cyan, false), ps.get(12, div_y)); // sash top edge = lit bevel
+    try testing.expectEqual(pixel_surface.shade(pxt.rgbaOf(.cyan, false), pixel_surface.bevel_shadow_pct), ps.get(12, div_y + grip - 1)); // sash bottom edge = calculated shadow
     try testing.expectEqual(@as(Rgba, 0), ps.get(12, 2)); // off the sash ⇒ unpainted
 }
 
@@ -948,19 +932,9 @@ test "SplitView native paint: a cell-only theme does NOT engage (no crash; surfa
     var ps = try PixelSurface.init(testing.allocator, 40, 24);
     defer ps.deinit(testing.allocator);
     sv.control.rect = .{ .x = 0, .y = 0, .w = 40, .h = 24 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .magenta,
-        .bevel_light = .white,
-        .bevel_dark = .black, // .pixel = null
-    };
-    try testing.expect(!sv.control.paintEngages(&cell_only));
+    try testing.expect(!sv.control.paintEngages(&pxt.cellOnlyWithBorder(.magenta)));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 40, .h = 24 });
-    sv.control.paint(&painter, sv.control.rect, &cell_only); // must not crash
+    sv.control.paint(&painter, sv.control.rect, &pxt.cellOnlyWithBorder(.magenta)); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
@@ -1452,9 +1426,9 @@ test "SplitView native: the gap, the hit zone and the painted grip are all sash_
     var ps = try PixelSurface.init(testing.allocator, 100, 40);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 100, .h = 40 });
-    sv.control.paint(&painter, sv.control.rect, &native_test_theme);
-    try testing.expectEqual(rgbaOf(.cyan), ps.get(sash.x, 20));
-    try testing.expectEqual(pixel_surface.shade(rgbaOf(.cyan), pixel_surface.bevel_shadow_pct), ps.get(sash.x + sash.w - 1, 20));
+    sv.control.paint(&painter, sv.control.rect, &pxt.nativeWithBorder(.magenta));
+    try testing.expectEqual(pxt.rgbaOf(.cyan, false), ps.get(sash.x, 20));
+    try testing.expectEqual(pixel_surface.shade(pxt.rgbaOf(.cyan, false), pixel_surface.bevel_shadow_pct), ps.get(sash.x + sash.w - 1, 20));
     try testing.expectEqual(@as(Rgba, 0), ps.get(sash.x + sash.w, 20));
 }
 

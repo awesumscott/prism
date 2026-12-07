@@ -27,6 +27,7 @@ const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
@@ -419,24 +420,6 @@ test "RadioButton: measures 4 + label width" {
 
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .green,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-
-fn rgbaOf(c: Color) Rgba {
-    return palette[paletteIndex(c, false)];
-}
 
 test "RadioButton native paint: a center dot appears when selected, absent when not" {
     var group = Signal(usize).init(0); // index 0 selected
@@ -448,15 +431,15 @@ test "RadioButton native paint: a center dot appears when selected, absent when 
     var ps_a = try PixelSurface.init(testing.allocator, 80, 16);
     defer ps_a.deinit(testing.allocator);
     var pa = PixelPainter.init(&ps_a, .{ .x = 0, .y = 0, .w = 80, .h = 16 });
-    ra.control.paint(&pa, ra.control.rect, &native_test_theme);
+    ra.control.paint(&pa, ra.control.rect, &pxt.native_theme);
 
     var ps_b = try PixelSurface.init(testing.allocator, 80, 16);
     defer ps_b.deinit(testing.allocator);
     var pb = PixelPainter.init(&ps_b, .{ .x = 0, .y = 0, .w = 80, .h = 16 });
-    rb.control.paint(&pb, rb.control.rect, &native_test_theme);
+    rb.control.paint(&pb, rb.control.rect, &pxt.native_theme);
 
     // The center dot inks the theme fg (green) at the box center for the SELECTED radio only.
-    const fg = rgbaOf(.green);
+    const fg = pxt.rgbaOf(.green, false);
     const box: u32 = 13;
     const box_y: u32 = (16 - box) / 2;
     const cx = box / 2;
@@ -473,8 +456,8 @@ test "RadioButton native paint: focused draws a focus ring in the accent color" 
     var ps = try PixelSurface.init(testing.allocator, 80, 16);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 80, .h = 16 });
-    ra.control.paint(&painter, ra.control.rect, &native_test_theme);
-    const accent = rgbaOf(.yellow);
+    ra.control.paint(&painter, ra.control.rect, &pxt.native_theme);
+    const accent = pxt.rgbaOf(.yellow, false);
     var found = false;
     var x: u32 = 1;
     while (x <= 78) : (x += 1) {
@@ -490,21 +473,11 @@ test "RadioButton native paint: a cell-only theme (pixel == null) does NOT engag
     var group = Signal(usize).init(0);
     var ra = RadioButton.init("A", 0, &group);
     ra.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 16 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .green,
-        .bevel_light = .white,
-        .bevel_dark = .black,
-    };
-    try testing.expect(!ra.control.paintEngages(&cell_only));
+    try testing.expect(!ra.control.paintEngages(&pxt.cell_only_theme));
     var ps = try PixelSurface.init(testing.allocator, 80, 16);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 80, .h = 16 });
-    ra.control.paint(&painter, ra.control.rect, &cell_only);
+    ra.control.paint(&painter, ra.control.rect, &pxt.cell_only_theme);
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
@@ -531,12 +504,7 @@ test "RadioButton: cell measure height = 1 (line_height, unchanged — revert-pr
 
 test "RadioButton: native measure height = max(checkbox_box_px, line_height + 2×control_pad)" {
     // Default PixelMetrics: checkbox_box_px=13, control_pad=4, line_height=8 → max(13, 16) = 16.
-    const m = core.PixelMetrics{};
-    const ctx = core.LayoutContext{ .textWidthFn = struct {
-        fn tw(_: ?*const anyopaque, s: []const u8) u16 {
-            return @intCast(s.len);
-        }
-    }.tw, .line_height = 8, .unit_w = 1, .unit_h = 1, .pixel = &m };
+    const ctx = pxt.nativeCtx(8);
     var group = Signal(usize).init(0);
     var ra = RadioButton.init("A", 0, &group);
     const d = ra.control.measure(.{ .w = 100, .h = 100 }, ctx);
@@ -544,12 +512,7 @@ test "RadioButton: native measure height = max(checkbox_box_px, line_height + 2�
 }
 
 test "RadioButton: native measure avail_h=0 returns zero height" {
-    const m = core.PixelMetrics{};
-    const ctx = core.LayoutContext{ .textWidthFn = struct {
-        fn tw(_: ?*const anyopaque, s: []const u8) u16 {
-            return @intCast(s.len);
-        }
-    }.tw, .line_height = 8, .unit_w = 1, .unit_h = 1, .pixel = &m };
+    const ctx = pxt.nativeCtx(8);
     var group = Signal(usize).init(0);
     var ra = RadioButton.init("A", 0, &group);
     const d = ra.control.measure(.{ .w = 100, .h = 0 }, ctx);
@@ -559,7 +522,7 @@ test "RadioButton: native measure avail_h=0 returns zero height" {
 // ── hover face (01M8QEP4J): the indicator disc fill mixes toward the theme's `hover` role ─────────
 
 fn hoverRbTheme(mix: u8) core.Theme {
-    var t = native_test_theme;
+    var t = pxt.native_theme;
     t.hover = .red; // distinct from bg, so the mix is not a no-op
     t.pixel = .{ .hover_mix = mix };
     return t;
@@ -585,8 +548,8 @@ test "RadioButton hover face: the disc fill is mixed toward `hover`; label and o
     var b = try paintRbHover(&hov, &th);
     defer b.deinit(testing.allocator);
 
-    const bg = rgbaOf(.black);
-    const mixed = pixel_surface.lerpRgba(bg, rgbaOf(.red), 64, 256);
+    const bg = pxt.rgbaOf(.black, false);
+    const mixed = pixel_surface.lerpRgba(bg, pxt.rgbaOf(.red, false), 64, 256);
     try testing.expect(mixed != bg);
     try testing.expectEqual(bg, a.get(6, 7)); // disc centre (box 13 at y 1: centre (6, 7))
     try testing.expectEqual(mixed, b.get(6, 7));
@@ -632,7 +595,7 @@ test "RadioButton hover face: hover_mix 0 and disabled paint their un-hovered pi
     defer e.deinit(testing.allocator);
     var f = try paintRbHover(&foc_hov, &th);
     defer f.deinit(testing.allocator);
-    const accent = rgbaOf(.yellow);
+    const accent = pxt.rgbaOf(.yellow, false);
     var ring = false;
     var x: u32 = 1;
     while (x <= 78) : (x += 1) {

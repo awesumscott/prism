@@ -60,6 +60,7 @@ const core = @import("../core/core.zig");
 const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 const pointer = @import("../input/pointer.zig");
 const Control = core.Control;
@@ -1083,17 +1084,6 @@ const Rgba = pixel_surface.Rgba;
 
 /// A pixel-capable theme (pixel != null ⇒ `paintEngages` true). Cell tokens
 /// match `theme.default` (black/green identity); `.accent` = yellow (the scrollbar thumb ink).
-const sv_native_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .green,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
 /// A cell-only theme (pixel == null): `paintEngages` returns false → paintFn is a no-op.
 const sv_cell_theme = core.Theme{
     .bg = .black,
@@ -1165,7 +1155,7 @@ test "ScrollViewer native paint: vertical scroll blits the correct child band; s
 
     // scroll_y = 0: band0 (red) at rows 0..7, band1 (green) at rows 8..15.
     sv.control.render(&adapter.surface);
-    pixel_surface.paintSurface(&sv.control, &ps, &sv_native_theme, &adapter);
+    pixel_surface.paintSurface(&sv.control, &ps, &pxt.native_theme, &adapter);
     try testing.expectEqual(dpt.resolveCell(.red, false), ps.get(0, 0));
     try testing.expectEqual(dpt.resolveCell(.green, false), ps.get(0, 8));
 
@@ -1173,7 +1163,7 @@ test "ScrollViewer native paint: vertical scroll blits the correct child band; s
     sv.scroll_y = 8;
     @memset(ps.pixels, 0);
     sv.control.render(&adapter.surface);
-    pixel_surface.paintSurface(&sv.control, &ps, &sv_native_theme, &adapter);
+    pixel_surface.paintSurface(&sv.control, &ps, &pxt.native_theme, &adapter);
     try testing.expectEqual(dpt.resolveCell(.green, false), ps.get(0, 0));
     try testing.expectEqual(dpt.resolveCell(.blue, false), ps.get(0, 8));
 }
@@ -1205,7 +1195,7 @@ test "ScrollViewer native paint: SUB-CELL scroll shifts content by the exact pix
     // so content translates by EXACTLY 4px: the red→green boundary (content row 8) lands at viewport row 8−4=4.
     sv.scroll_y = 4;
     sv.control.render(&adapter.surface);
-    pixel_surface.paintSurface(&sv.control, &ps, &sv_native_theme, &adapter);
+    pixel_surface.paintSurface(&sv.control, &ps, &pxt.native_theme, &adapter);
     try testing.expectEqual(dpt.resolveCell(.red, false), ps.get(0, 3)); // still red just above the boundary
     try testing.expectEqual(dpt.resolveCell(.green, false), ps.get(0, 4)); // green begins at viewport row 4
 }
@@ -1233,7 +1223,7 @@ test "ScrollViewer native paint: content outside the viewport is clipped (pixel 
     var adapter = try CellAdapter.init(testing.allocator, &ps);
     defer adapter.deinit(testing.allocator);
     sv.control.render(&adapter.surface);
-    pixel_surface.paintSurface(&sv.control, &ps, &sv_native_theme, &adapter);
+    pixel_surface.paintSurface(&sv.control, &ps, &pxt.native_theme, &adapter);
 
     // The top of the viewport (y=4) shows band0 (red) — the composite landed at the arranged origin.
     try testing.expectEqual(dpt.resolveCell(.red, false), ps.get(0, 4));
@@ -1305,14 +1295,14 @@ test "ScrollViewer native paint: pixel scrollbar thumb renders and moves down wh
 
     // scroll_y = 0 → thumb sits at the top of the track.
     sv.control.render(&adapter.surface);
-    pixel_surface.paintSurface(&sv.control, &ps, &sv_native_theme, &adapter);
+    pixel_surface.paintSurface(&sv.control, &ps, &pxt.native_theme, &adapter);
     const top0 = firstAccentRow(&ps, gx, accent) orelse return error.NoThumbAtTop;
 
     // scroll to the bottom (max = child_h - vp_h = 40) → thumb slides DOWN the track.
     sv.scroll_y = 40;
     @memset(ps.pixels, 0);
     sv.control.render(&adapter.surface);
-    pixel_surface.paintSurface(&sv.control, &ps, &sv_native_theme, &adapter);
+    pixel_surface.paintSurface(&sv.control, &ps, &pxt.native_theme, &adapter);
     const top1 = firstAccentRow(&ps, gx, accent) orelse return error.NoThumbAtBottom;
 
     try testing.expect(top1 > top0); // the thumb moved down when scrolled
@@ -1362,7 +1352,7 @@ test "ScrollViewer paintFn: PixelSurface scratch OOM (scroll_viewer.zig:428) inc
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 16, .h = 8 });
 
     try testing.expectEqual(@as(u64, 0), sv.child_composite_oom);
-    sv.control.paint(&painter, sv.control.rect, &sv_native_theme);
+    sv.control.paint(&painter, sv.control.rect, &pxt.native_theme);
     try testing.expectEqual(@as(u64, 1), sv.child_composite_oom); // the miss is now LOUD
 }
 
@@ -1384,7 +1374,7 @@ test "ScrollViewer paintFn: CellAdapter scratch OOM (scroll_viewer.zig:436) incr
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 16, .h = 8 });
 
     try testing.expectEqual(@as(u64, 0), sv.child_composite_oom);
-    sv.control.paint(&painter, sv.control.rect, &sv_native_theme);
+    sv.control.paint(&painter, sv.control.rect, &pxt.native_theme);
     try testing.expectEqual(@as(u64, 1), sv.child_composite_oom); // the SECOND site is loud too
 }
 
@@ -1403,7 +1393,7 @@ test "ScrollViewer paintFn: a HEALTHY allocator never increments child_composite
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 16, .h = 8 });
 
-    sv.control.paint(&painter, sv.control.rect, &sv_native_theme);
+    sv.control.paint(&painter, sv.control.rect, &pxt.native_theme);
     try testing.expectEqual(@as(u64, 0), sv.child_composite_oom);
 }
 
@@ -1565,11 +1555,11 @@ test "ScrollViewer native paint: a wheeled viewer paints differently from an unw
     defer adapter.deinit(testing.allocator);
 
     sv.control.render(&adapter.surface);
-    pixel_surface.paintSurface(&sv.control, &before, &sv_native_theme, &adapter);
-    pixel_surface.paintSurface(&sv.control, &again, &sv_native_theme, &adapter);
+    pixel_surface.paintSurface(&sv.control, &before, &pxt.native_theme, &adapter);
+    pixel_surface.paintSurface(&sv.control, &again, &pxt.native_theme, &adapter);
     try testing.expect(wheelOf(&sv.control, 120, .line)); // one line = 8 px
     sv.control.render(&adapter.surface);
-    pixel_surface.paintSurface(&sv.control, &after, &sv_native_theme, &adapter);
+    pixel_surface.paintSurface(&sv.control, &after, &pxt.native_theme, &adapter);
     try testing.expect(std.mem.eql(Rgba, before.pixels, again.pixels)); // painting is deterministic
     try testing.expect(!std.mem.eql(Rgba, before.pixels, after.pixels)); // and the wheel moved it
 }
@@ -1723,7 +1713,7 @@ test "ScrollViewer native paint: an ATLAS line straddling the band's top edge is
     defer adapter.deinit(testing.allocator);
     sv.scroll_y = 20;
     sv.control.render(&adapter.surface);
-    pixel_surface.paintSurface(&sv.control, &ps, &sv_native_theme, &adapter);
+    pixel_surface.paintSurface(&sv.control, &ps, &pxt.native_theme, &adapter);
 
     // The first viewport rows are the tail of line 1: ink, the same colour as the rows of line 2 below them.
     const ink = ps.get(0, 8);

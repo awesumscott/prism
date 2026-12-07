@@ -1533,10 +1533,10 @@ test "toRgbaWords swaps red and blue, keeps green, makes the word opaque" {
     const src = [_]u32{ 0x00112233, 0x00FF0000, 0x000000FF, 0 };
     var dst: [4]u32 = undefined;
     toRgbaWords(&dst, &src);
-    try testing.expectEqualSlices(u32, &.{ 0xFF332211, 0xFF0000FF, 0xFFFF0000, 0xFF000000 }, &dst);
+    try std.testing.expectEqualSlices(u32, &.{ 0xFF332211, 0xFF0000FF, 0xFFFF0000, 0xFF000000 }, &dst);
     // On a little-endian host the bytes are R, G, B, A.
     if (@import("builtin").cpu.arch.endian() == .little)
-        try testing.expectEqualSlices(u8, &.{ 0x11, 0x22, 0x33, 0xFF }, std.mem.sliceAsBytes(dst[0..1]));
+        try std.testing.expectEqualSlices(u8, &.{ 0x11, 0x22, 0x33, 0xFF }, std.mem.sliceAsBytes(dst[0..1]));
 }
 
 // ── Backend selection — theme-default + program-override, per-surface (arc S7) ─────────────────────
@@ -1944,7 +1944,6 @@ pub const CellAdapter = struct {
 };
 
 // ── tests ────────────────────────────────────────────────────────────────────────────────────────
-const testing = std.testing;
 const theme_presets = @import("../core/theme.zig");
 
 test "pixelThemeFrom: a NON-default theme resolves to ITS palette, not the default's" {
@@ -1955,11 +1954,11 @@ test "pixelThemeFrom: a NON-default theme resolves to ITS palette, not the defau
     // field / black ink resolve to the palette's white and black. NEGATIVE (the paired half that makes
     // the positive mean something): they DIFFER from default's, so a stubbed-out derivation fails here.
     const light = pixelThemeFrom(&theme_presets.light);
-    try testing.expectEqual(@as(Rgba, 0xAAAAAA), light.bg); // .white → palette index 7
-    try testing.expectEqual(@as(Rgba, 0x000000), light.fg); // .black → palette index 0
-    try testing.expectEqual(@as(Rgba, 0x0000AA), light.accent); // .blue  → palette index 4
-    try testing.expect(light.bg != default_pixel_theme.bg); // …and it is NOT the default's black field
-    try testing.expect(light.fg != default_pixel_theme.fg);
+    try std.testing.expectEqual(@as(Rgba, 0xAAAAAA), light.bg); // .white → palette index 7
+    try std.testing.expectEqual(@as(Rgba, 0x000000), light.fg); // .black → palette index 0
+    try std.testing.expectEqual(@as(Rgba, 0x0000AA), light.accent); // .blue  → palette index 4
+    try std.testing.expect(light.bg != default_pixel_theme.bg); // …and it is NOT the default's black field
+    try std.testing.expect(light.fg != default_pixel_theme.fg);
 
     // `bg` is the one field resolved with `is_bg = true`: a theme naming `.default` as its background
     // takes the BACKGROUND half of the `.default` split (index 0, black), while a `.default` foreground
@@ -1969,66 +1968,66 @@ test "pixelThemeFrom: a NON-default theme resolves to ITS palette, not the defau
     both_default.bg = .default;
     both_default.fg = .default;
     const bd = pixelThemeFrom(&both_default);
-    try testing.expectEqual(@as(Rgba, 0x000000), bd.bg);
-    try testing.expectEqual(@as(Rgba, 0xAAAAAA), bd.fg);
-    try testing.expect(bd.bg != bd.fg);
+    try std.testing.expectEqual(@as(Rgba, 0x000000), bd.bg);
+    try std.testing.expectEqual(@as(Rgba, 0xAAAAAA), bd.fg);
+    try std.testing.expect(bd.bg != bd.fg);
 }
 
 // ── origin_y — the pixel scroll-origin primitive (rendering-projections.md) ─────────────────────────
 
 test "PixelSurface.origin_y: put/get fold absolute rows into the band; out-of-band clipped" {
-    var ps = try PixelSurface.init(testing.allocator, 4, 4); // band buffer = 4 rows
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 4, 4); // band buffer = 4 rows
+    defer ps.deinit(std.testing.allocator);
     ps.origin_y = 10; // band covers absolute rows [10, 14)
     ps.put(1, 10, 0xAA); // absolute row 10 → buffer row 0
     ps.put(2, 13, 0xBB); // absolute row 13 → buffer row 3
     ps.put(3, 9, 0xCC); // above the band → clipped (no-op)
     ps.put(3, 14, 0xDD); // below the band → clipped (no-op)
     // get applies the SAME fold.
-    try testing.expectEqual(@as(Rgba, 0xAA), ps.get(1, 10));
-    try testing.expectEqual(@as(Rgba, 0xBB), ps.get(2, 13));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(3, 9)); // never written (clipped)
-    try testing.expectEqual(@as(Rgba, 0), ps.get(3, 14));
+    try std.testing.expectEqual(@as(Rgba, 0xAA), ps.get(1, 10));
+    try std.testing.expectEqual(@as(Rgba, 0xBB), ps.get(2, 13));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(3, 9)); // never written (clipped)
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(3, 14));
     // Raw buffer: the folded rows landed at buffer rows 0 and 3.
-    try testing.expectEqual(@as(Rgba, 0xAA), ps.pixels[0 * ps.pitch + 1]);
-    try testing.expectEqual(@as(Rgba, 0xBB), ps.pixels[3 * ps.pitch + 2]);
+    try std.testing.expectEqual(@as(Rgba, 0xAA), ps.pixels[0 * ps.pitch + 1]);
+    try std.testing.expectEqual(@as(Rgba, 0xBB), ps.pixels[3 * ps.pitch + 2]);
 }
 
 test "PixelSurface.origin_y: fillRect folds and per-pixel-clips a rect straddling the band top" {
-    var ps = try PixelSurface.init(testing.allocator, 4, 4);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 4, 4);
+    defer ps.deinit(std.testing.allocator);
     ps.origin_y = 8; // band = absolute rows [8, 12)
     // A rect over absolute rows 6..9 straddles the band top: only rows 8,9 are visible → buffer rows 0,1.
     ps.fillRect(.{ .x = 0, .y = 6, .w = 4, .h = 4 }, 0x77);
-    try testing.expectEqual(@as(Rgba, 0x77), ps.pixels[0 * ps.pitch + 0]); // abs row 8 → buffer 0
-    try testing.expectEqual(@as(Rgba, 0x77), ps.pixels[1 * ps.pitch + 0]); // abs row 9 → buffer 1
-    try testing.expectEqual(@as(Rgba, 0), ps.pixels[2 * ps.pitch + 0]); // abs row 10 not in the rect
+    try std.testing.expectEqual(@as(Rgba, 0x77), ps.pixels[0 * ps.pitch + 0]); // abs row 8 → buffer 0
+    try std.testing.expectEqual(@as(Rgba, 0x77), ps.pixels[1 * ps.pitch + 0]); // abs row 9 → buffer 1
+    try std.testing.expectEqual(@as(Rgba, 0), ps.pixels[2 * ps.pitch + 0]); // abs row 10 not in the rect
     // Absolute rows 6,7 (above the band) were dropped with NO OOB write — the buffer above stayed intact.
 }
 
 test "PixelSurface.origin_y: drawTextPixel folds a line to the band; a straddling-top line is skipped" {
-    var ps = try PixelSurface.init(testing.allocator, 16, 16);
-    defer ps.deinit(testing.allocator); // font8x8 metrics ⇒ line_height 8
+    var ps = try PixelSurface.init(std.testing.allocator, 16, 16);
+    defer ps.deinit(std.testing.allocator); // font8x8 metrics ⇒ line_height 8
     ps.origin_y = 8; // band covers absolute rows [8, 24) → buffer [0, 16)
     // A line whose TOP is above the band (absolute row 4 < origin 8) is skipped whole (the fixed-cell
     // the bitmap blit can't start mid-glyph) — the buffer stays untouched (and no OOB write occurs).
     ps.drawTextPixel(0, 4, 16, 24, "A", 0xFFFFFF, 0x111111);
-    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+    for (ps.pixels) |p| try std.testing.expectEqual(@as(Rgba, 0), p);
     // A line AT the band origin folds to buffer row 0 — its glyph cell rasterizes there (bg fills the cell).
     ps.drawTextPixel(0, 8, 16, 24, "A", 0xFFFFFF, 0x111111);
     var any: bool = false;
     for (0..8) |col| {
         if (ps.pixels[0 * ps.pitch + col] != 0) any = true;
     }
-    try testing.expect(any); // the 'A' cell landed at the band top (folded from absolute row 8)
+    try std.testing.expect(any); // the 'A' cell landed at the band top (folded from absolute row 8)
 }
 
 test "PixelSurface.origin_y: CellAdapter.flushRegion folds cell rows into the band" {
-    var ps = try PixelSurface.init(testing.allocator, 16, 16); // band buffer 16 tall (2 cell rows)
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 16, 16); // band buffer 16 tall (2 cell rows)
+    defer ps.deinit(std.testing.allocator);
     ps.origin_y = 8; // absolute pixel origin (cell row 1, cell_h = 8)
-    var adapter = try CellAdapter.init(testing.allocator, &ps);
-    defer adapter.deinit(testing.allocator);
+    var adapter = try CellAdapter.init(std.testing.allocator, &ps);
+    defer adapter.deinit(std.testing.allocator);
     adapter.surface.origin_y = 1; // cell-row origin (== ps.origin_y / cell_h) — the two folds must agree
     // Store an 'A' at ABSOLUTE cell (0,1); the cell surface folds it to band cell row 0.
     adapter.surface.putCluster(0, 1, "A", 1, .white, .black);
@@ -2039,63 +2038,63 @@ test "PixelSurface.origin_y: CellAdapter.flushRegion folds cell rows into the ba
     for (0..8) |row| for (0..8) |col| {
         if (ps.pixels[row * ps.pitch + col] == ink) any = true;
     };
-    try testing.expect(any);
+    try std.testing.expect(any);
     // The band's SECOND cell (buffer rows [8,16), absolute cell row 2) is untouched — nothing was stored there.
     for (8..16) |row| for (0..8) |col| {
-        try testing.expectEqual(@as(Rgba, 0), ps.pixels[row * ps.pitch + col]);
+        try std.testing.expectEqual(@as(Rgba, 0), ps.pixels[row * ps.pitch + col]);
     };
 }
 
 test "fillRect: fills the rect, clips to surface bounds, no OOB write" {
-    var ps = try PixelSurface.init(testing.allocator, 8, 8);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 8, 8);
+    defer ps.deinit(std.testing.allocator);
 
     // Fill a 4×2 rect at (2, 3) with red
     ps.fillRect(.{ .x = 2, .y = 3, .w = 4, .h = 2 }, 0xFF0000);
     // Inside the rect
-    try testing.expectEqual(@as(Rgba, 0xFF0000), ps.get(2, 3));
-    try testing.expectEqual(@as(Rgba, 0xFF0000), ps.get(5, 3)); // x=5: last column (2+4-1=5)
-    try testing.expectEqual(@as(Rgba, 0xFF0000), ps.get(2, 4));
-    try testing.expectEqual(@as(Rgba, 0xFF0000), ps.get(5, 4));
+    try std.testing.expectEqual(@as(Rgba, 0xFF0000), ps.get(2, 3));
+    try std.testing.expectEqual(@as(Rgba, 0xFF0000), ps.get(5, 3)); // x=5: last column (2+4-1=5)
+    try std.testing.expectEqual(@as(Rgba, 0xFF0000), ps.get(2, 4));
+    try std.testing.expectEqual(@as(Rgba, 0xFF0000), ps.get(5, 4));
     // Outside: above the rect
-    try testing.expectEqual(@as(Rgba, 0), ps.get(2, 2));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(2, 2));
     // Outside: one column past the right edge
-    try testing.expectEqual(@as(Rgba, 0), ps.get(6, 3));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(6, 3));
     // Outside: below the rect
-    try testing.expectEqual(@as(Rgba, 0), ps.get(2, 5));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(2, 5));
 }
 
 test "fillRect: clips when the rect extends past the surface edge" {
-    var ps = try PixelSurface.init(testing.allocator, 4, 4);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 4, 4);
+    defer ps.deinit(std.testing.allocator);
 
     // Rect wider/taller than the surface — must clip, not write past bounds
     ps.fillRect(.{ .x = 2, .y = 2, .w = 10, .h = 10 }, 0x00FF00);
-    try testing.expectEqual(@as(Rgba, 0x00FF00), ps.get(2, 2));
-    try testing.expectEqual(@as(Rgba, 0x00FF00), ps.get(3, 3)); // last valid pixel
-    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 0)); // outside the rect, untouched
+    try std.testing.expectEqual(@as(Rgba, 0x00FF00), ps.get(2, 2));
+    try std.testing.expectEqual(@as(Rgba, 0x00FF00), ps.get(3, 3)); // last valid pixel
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(0, 0)); // outside the rect, untouched
 }
 
 test "fillRect: a zero-extent rect writes nothing" {
-    var ps = try PixelSurface.init(testing.allocator, 4, 4);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 4, 4);
+    defer ps.deinit(std.testing.allocator);
     ps.fillRect(.{ .x = 1, .y = 1, .w = 0, .h = 2 }, 0xFF0000);
     ps.fillRect(.{ .x = 1, .y = 1, .w = 2, .h = 0 }, 0xFF0000);
-    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+    for (ps.pixels) |p| try std.testing.expectEqual(@as(Rgba, 0), p);
 }
 
 test "fillRect: saturating bounds — a rect at u32 max doesn't wrap" {
-    var ps = try PixelSurface.init(testing.allocator, 4, 4);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 4, 4);
+    defer ps.deinit(std.testing.allocator);
     // x=3, w=maxInt(u32) — x+w saturates, clamped to surface width (4), so only col 3 written
     ps.fillRect(.{ .x = 3, .y = 0, .w = std.math.maxInt(u32), .h = 1 }, 0x0000FF);
-    try testing.expectEqual(@as(Rgba, 0x0000FF), ps.get(3, 0));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 0)); // untouched
+    try std.testing.expectEqual(@as(Rgba, 0x0000FF), ps.get(3, 0));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(0, 0)); // untouched
 }
 
 test "blit: copies a source buffer into the destination, clipped correctly" {
-    var ps = try PixelSurface.init(testing.allocator, 8, 4);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 8, 4);
+    defer ps.deinit(std.testing.allocator);
 
     // 3×2 source (pitch=3)
     const src = [_]u32{
@@ -2104,53 +2103,53 @@ test "blit: copies a source buffer into the destination, clipped correctly" {
     };
     ps.blit(2, 1, &src, 3, 2, 3);
 
-    try testing.expectEqual(@as(Rgba, 0xAA0000), ps.get(2, 1));
-    try testing.expectEqual(@as(Rgba, 0xAA0000), ps.get(4, 1)); // x=2+2
-    try testing.expectEqual(@as(Rgba, 0xBB0000), ps.get(2, 2));
+    try std.testing.expectEqual(@as(Rgba, 0xAA0000), ps.get(2, 1));
+    try std.testing.expectEqual(@as(Rgba, 0xAA0000), ps.get(4, 1)); // x=2+2
+    try std.testing.expectEqual(@as(Rgba, 0xBB0000), ps.get(2, 2));
     // Untouched: row 0 and column 5+
-    try testing.expectEqual(@as(Rgba, 0), ps.get(2, 0));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(5, 1));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(2, 0));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(5, 1));
 }
 
 test "blit: clips when source would extend past destination edge" {
-    var ps = try PixelSurface.init(testing.allocator, 4, 4);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 4, 4);
+    defer ps.deinit(std.testing.allocator);
 
     // 6×1 source at (2, 0) — only first 2 columns fit (surface width 4 - dx 2 = 2)
     const src = [_]u32{ 0x111111, 0x222222, 0x333333, 0x444444, 0x555555, 0x666666 };
     ps.blit(2, 0, &src, 6, 1, 6);
-    try testing.expectEqual(@as(Rgba, 0x111111), ps.get(2, 0));
-    try testing.expectEqual(@as(Rgba, 0x222222), ps.get(3, 0));
+    try std.testing.expectEqual(@as(Rgba, 0x111111), ps.get(2, 0));
+    try std.testing.expectEqual(@as(Rgba, 0x222222), ps.get(3, 0));
     // Columns 0..1 untouched
-    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 0));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(1, 0));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(0, 0));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(1, 0));
 }
 
 test "blit: out-of-bounds origin is a no-op" {
-    var ps = try PixelSurface.init(testing.allocator, 4, 4);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 4, 4);
+    defer ps.deinit(std.testing.allocator);
     const src: [4]u32 = @splat(0xDEADBEEF);
     ps.blit(4, 0, &src, 1, 1, 1); // dx == width → skip
     ps.blit(0, 4, &src, 1, 1, 1); // dy == height → skip
-    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+    for (ps.pixels) |p| try std.testing.expectEqual(@as(Rgba, 0), p);
 }
 
 test "put/get: single pixel write + read, out-of-bounds is a no-op" {
-    var ps = try PixelSurface.init(testing.allocator, 2, 2);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 2, 2);
+    defer ps.deinit(std.testing.allocator);
     ps.put(1, 1, 0xCAFEBA);
-    try testing.expectEqual(@as(Rgba, 0xCAFEBA), ps.get(1, 1));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 0)); // untouched
+    try std.testing.expectEqual(@as(Rgba, 0xCAFEBA), ps.get(1, 1));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(0, 0)); // untouched
     // OOB writes must not crash
     ps.put(2, 0, 0xDEAD);
     ps.put(0, 2, 0xDEAD);
-    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 0)); // still untouched
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(0, 0)); // still untouched
 }
 
 test "drawTextPixel: paints glyphs at the expected pixel columns" {
     // 24×8 surface fits 3 glyphs of font8x8 (8px × 3 = 24)
-    var ps = try PixelSurface.init(testing.allocator, 24, 8);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 24, 8);
+    defer ps.deinit(std.testing.allocator);
 
     const green: Rgba = 0x00AA00;
     const black: Rgba = 0x000000;
@@ -2160,71 +2159,71 @@ test "drawTextPixel: paints glyphs at the expected pixel columns" {
     // 'A' (0x41) row 0 = 0x30 (MSB-first): bit 2 and bit 3 from the left are set → cols 2 and 3
     // (bit 7 = col 0, bit 6 = col 1, bit 5 = col 2, bit 4 = col 3)
     // 0x30 = 0b00110000: bit 5 (col 2) and bit 4 (col 3) set → pixel cols 2 and 3 are green
-    try testing.expectEqual(green, ps.get(2, 0)); // 'A' col 2 (bit 5 of 0x30)
-    try testing.expectEqual(green, ps.get(3, 0)); // 'A' col 3 (bit 4 of 0x30)
-    try testing.expectEqual(black, ps.get(0, 0)); // 'A' col 0 = background (bit 7 unset)
+    try std.testing.expectEqual(green, ps.get(2, 0)); // 'A' col 2 (bit 5 of 0x30)
+    try std.testing.expectEqual(green, ps.get(3, 0)); // 'A' col 3 (bit 4 of 0x30)
+    try std.testing.expectEqual(black, ps.get(0, 0)); // 'A' col 0 = background (bit 7 unset)
     // 'B' starts at pixel col 8 — its row 0 = 0xFC = 0b11111100: cols 0..5 lit
-    try testing.expectEqual(green, ps.get(8, 0)); // 'B' col 0 = lit (bit 7 set in 0xFC)
+    try std.testing.expectEqual(green, ps.get(8, 0)); // 'B' col 0 = lit (bit 7 set in 0xFC)
 }
 
 test "drawTextPixel / drawTextPixelLead / flush: an invalid sequence draws as '?', not as its decoded value" {
     // "\xc1\x81" is an overlong 'A': a lax decoder draws 'A'; the strict one draws '?'.
     const bad = "\xc1\x81";
-    var want = try PixelSurface.init(testing.allocator, 8, 8);
-    defer want.deinit(testing.allocator);
-    var got = try PixelSurface.init(testing.allocator, 8, 8);
-    defer got.deinit(testing.allocator);
-    var a_ref = try PixelSurface.init(testing.allocator, 8, 8);
-    defer a_ref.deinit(testing.allocator);
+    var want = try PixelSurface.init(std.testing.allocator, 8, 8);
+    defer want.deinit(std.testing.allocator);
+    var got = try PixelSurface.init(std.testing.allocator, 8, 8);
+    defer got.deinit(std.testing.allocator);
+    var a_ref = try PixelSurface.init(std.testing.allocator, 8, 8);
+    defer a_ref.deinit(std.testing.allocator);
     a_ref.drawTextPixel(0, 0, 8, 8, "A", 0xFFFFFF, 0x000000);
     want.drawTextPixel(0, 0, 8, 8, "?", 0xFFFFFF, 0x000000);
-    try testing.expect(!std.mem.eql(Rgba, want.pixels, a_ref.pixels));
+    try std.testing.expect(!std.mem.eql(Rgba, want.pixels, a_ref.pixels));
 
     got.drawTextPixel(0, 0, 8, 8, bad, 0xFFFFFF, 0x000000);
-    try testing.expectEqualSlices(Rgba, want.pixels, got.pixels);
+    try std.testing.expectEqualSlices(Rgba, want.pixels, got.pixels);
 
     @memset(got.pixels, 0);
     got.drawTextPixelLead(0, 0, .{ .x = 0, .y = 0, .w = 8, .h = 8 }, bad, 0xFFFFFF, 0x000000);
-    try testing.expectEqualSlices(Rgba, want.pixels, got.pixels);
+    try std.testing.expectEqualSlices(Rgba, want.pixels, got.pixels);
 
     // The cell-flush path decodes the cluster's first code point too.
     @memset(got.pixels, 0);
     got.theme = &default_pixel_theme;
-    var adapter = try CellAdapter.init(testing.allocator, &got);
-    defer adapter.deinit(testing.allocator);
+    var adapter = try CellAdapter.init(std.testing.allocator, &got);
+    defer adapter.deinit(std.testing.allocator);
     adapter.surface.putCluster(0, 0, bad, 1, .default, .default);
     adapter.flush();
-    var ref2 = try PixelSurface.init(testing.allocator, 8, 8);
-    defer ref2.deinit(testing.allocator);
+    var ref2 = try PixelSurface.init(std.testing.allocator, 8, 8);
+    defer ref2.deinit(std.testing.allocator);
     ref2.theme = &default_pixel_theme;
-    var adapter2 = try CellAdapter.init(testing.allocator, &ref2);
-    defer adapter2.deinit(testing.allocator);
+    var adapter2 = try CellAdapter.init(std.testing.allocator, &ref2);
+    defer adapter2.deinit(std.testing.allocator);
     adapter2.surface.putCluster(0, 0, "?", 1, .default, .default);
     adapter2.flush();
-    try testing.expectEqualSlices(Rgba, ref2.pixels, got.pixels);
+    try std.testing.expectEqualSlices(Rgba, ref2.pixels, got.pixels);
 }
 
 test "drawTextPixel: clips at clip_x1" {
     // Surface 8×8; draw '─' (row 3 = 0xFF) with clip_x1=4 → only cols 0..3 written
-    var ps = try PixelSurface.init(testing.allocator, 8, 8);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 8, 8);
+    defer ps.deinit(std.testing.allocator);
     ps.drawTextPixel(0, 0, 4, 8, "─", 0xFFFFFF, 0x000000);
     // Columns 0..3 on row 3 should be white (the '─' mid-line)
-    try testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(0, 3));
-    try testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(3, 3));
+    try std.testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(0, 3));
+    try std.testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(3, 3));
     // Columns 4..7 must be 0 (unwritten — past the clip, the surface was zeroed at init)
-    try testing.expectEqual(@as(Rgba, 0), ps.get(4, 3));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(7, 3));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(4, 3));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(7, 3));
 }
 
 test "CellAdapter: flush rasterizes a cell surface into the pixel buffer" {
     // 16×8 pixel surface = 2×1 cell grid at 8×8
-    var ps = try PixelSurface.init(testing.allocator, 16, 8);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 16, 8);
+    defer ps.deinit(std.testing.allocator);
     ps.theme = &default_pixel_theme;
 
-    var adapter = try CellAdapter.init(testing.allocator, &ps);
-    defer adapter.deinit(testing.allocator);
+    var adapter = try CellAdapter.init(std.testing.allocator, &ps);
+    defer adapter.deinit(std.testing.allocator);
 
     // Render a red '─' into cell (0, 0); blank space in cell (1, 0)
     adapter.surface.putCluster(0, 0, "─", 1, .red, .default);
@@ -2234,16 +2233,16 @@ test "CellAdapter: flush rasterizes a cell surface into the pixel buffer" {
     const red = default_palette[paletteIndex(.red, false)]; // 0xAA0000
     var x: u32 = 0;
     while (x < 8) : (x += 1) {
-        try testing.expectEqual(red, ps.get(x, 3)); // cell 0, row 3
+        try std.testing.expectEqual(red, ps.get(x, 3)); // cell 0, row 3
     }
     // '─' row 0 = 0x00 → background (black) on row 0
     x = 0;
     while (x < 8) : (x += 1) {
-        try testing.expectEqual(@as(Rgba, 0x000000), ps.get(x, 0));
+        try std.testing.expectEqual(@as(Rgba, 0x000000), ps.get(x, 0));
     }
     // Cell 1 (x=8..15): blank ' ' → all background (black)
-    try testing.expectEqual(@as(Rgba, 0x000000), ps.get(8, 0));
-    try testing.expectEqual(@as(Rgba, 0x000000), ps.get(15, 7));
+    try std.testing.expectEqual(@as(Rgba, 0x000000), ps.get(8, 0));
+    try std.testing.expectEqual(@as(Rgba, 0x000000), ps.get(15, 7));
 }
 
 test "CellAdapter.flushRegion: a NON-cell-aligned region never writes outside itself" {
@@ -2255,12 +2254,12 @@ test "CellAdapter.flushRegion: a NON-cell-aligned region never writes outside it
     // "lab. switch". The paint order made the fill child land last, so the bar always lost.
     //
     // The contract: the cell snap chooses cells, `region` bounds the PIXELS.
-    var ps = try PixelSurface.init(testing.allocator, 16, 32); // 2x4 cells at 8x8
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 16, 32); // 2x4 cells at 8x8
+    defer ps.deinit(std.testing.allocator);
     ps.theme = &default_pixel_theme;
 
-    var adapter = try CellAdapter.init(testing.allocator, &ps);
-    defer adapter.deinit(testing.allocator);
+    var adapter = try CellAdapter.init(std.testing.allocator, &ps);
+    defer adapter.deinit(std.testing.allocator);
 
     // Every cell carries a FULL-BLOCK glyph, so any cell that paints writes non-background pixels --
     // a blank cell surface would make this pass vacuously (rule 5: the probe must be able to fail).
@@ -2282,14 +2281,14 @@ test "CellAdapter.flushRegion: a NON-cell-aligned region never writes outside it
     adapter.flushRegion(.{ .x = 0, .y = 0, .w = 16, .h = 20 });
 
     // Rows 0..19 belong to the region and may be painted.
-    try testing.expect(ps.get(0, 19) != sentinel); // the partial cell row DID paint its in-region part
+    try std.testing.expect(ps.get(0, 19) != sentinel); // the partial cell row DID paint its in-region part
 
     // Rows 20..31 are OUTSIDE the region: the sentinel must survive untouched. Before the fix, cell row 2
     // painted rows 16..23 in full and clobbered 20..23.
     var y: u32 = 20;
     while (y < 32) : (y += 1) {
         x = 0;
-        while (x < 16) : (x += 1) try testing.expectEqual(sentinel, ps.get(x, y));
+        while (x < 16) : (x += 1) try std.testing.expectEqual(sentinel, ps.get(x, y));
     }
 }
 
@@ -2297,12 +2296,12 @@ test "CellAdapter.flushRegion: a region starting mid-cell never writes ABOVE its
     // The same outward snap applies at the TOP edge (cy_lo = floor), so a region whose origin is not
     // cell-aligned could repaint rows above itself. Paired with the test above so neither edge is
     // covered only in one direction.
-    var ps = try PixelSurface.init(testing.allocator, 16, 32);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 16, 32);
+    defer ps.deinit(std.testing.allocator);
     ps.theme = &default_pixel_theme;
 
-    var adapter = try CellAdapter.init(testing.allocator, &ps);
-    defer adapter.deinit(testing.allocator);
+    var adapter = try CellAdapter.init(std.testing.allocator, &ps);
+    defer adapter.deinit(std.testing.allocator);
     var cy: u16 = 0;
     while (cy < adapter.surface.h) : (cy += 1) {
         var cx: u16 = 0;
@@ -2321,7 +2320,7 @@ test "CellAdapter.flushRegion: a region starting mid-cell never writes ABOVE its
     var y: u32 = 0;
     while (y < 12) : (y += 1) {
         x = 0;
-        while (x < 16) : (x += 1) try testing.expectEqual(sentinel, ps.get(x, y));
+        while (x < 16) : (x += 1) try std.testing.expectEqual(sentinel, ps.get(x, y));
     }
 }
 
@@ -2337,17 +2336,17 @@ test "CellAdapter + Border + TextBlock: pixel render of a framed label (cell lay
 
     // Cell LayoutContext: "hi" = 2 cols, border = 1 cell inset each side ⇒ 4 wide × 3 tall cells
     const desired = bd.control.measure(.{ .w = 40, .h = 20 }, core.layout.cell);
-    try testing.expectEqual(@as(u16, 4), desired.w); // 2 text + 2 border
-    try testing.expectEqual(@as(u16, 3), desired.h); // 1 text + 2 border
+    try std.testing.expectEqual(@as(u16, 4), desired.w); // 2 text + 2 border
+    try std.testing.expectEqual(@as(u16, 3), desired.h); // 1 text + 2 border
     bd.control.arrange(.{ .x = 0, .y = 0, .w = desired.w, .h = desired.h });
 
     // Pixel surface: 4 cells × 8px = 32px wide, 3 cells × 8px = 24px tall
-    var ps = try PixelSurface.init(testing.allocator, 32, 24);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 32, 24);
+    defer ps.deinit(std.testing.allocator);
     ps.theme = &default_pixel_theme;
 
-    var adapter = try CellAdapter.init(testing.allocator, &ps);
-    defer adapter.deinit(testing.allocator);
+    var adapter = try CellAdapter.init(std.testing.allocator, &ps);
+    defer adapter.deinit(std.testing.allocator);
 
     bd.control.render(&adapter.surface);
     adapter.flush();
@@ -2356,21 +2355,21 @@ test "CellAdapter + Border + TextBlock: pixel render of a framed label (cell lay
     // '┌' glyph: rows 0–2 = 0x00; row 3 = 0x1F = 0b00011111 → cols 3..7 lit (green border).
     const green = default_pixel_theme.border; // 0x00AA00
     // pixel (3, 3): glyph col 3 (bit 4 of 0x1F set) at pixel row 3 of cell (0,0)
-    try testing.expectEqual(green, ps.get(3, 3)); // '┌' join pixel
+    try std.testing.expectEqual(green, ps.get(3, 3)); // '┌' join pixel
 
     // '┌' row 0 = 0x00 → all background (black) at pixel row 0 of the cell
     const black: Rgba = 0x000000;
-    try testing.expectEqual(black, ps.get(0, 0));
-    try testing.expectEqual(black, ps.get(7, 0));
+    try std.testing.expectEqual(black, ps.get(0, 0));
+    try std.testing.expectEqual(black, ps.get(7, 0));
 
     // Text 'h' is at cell (1, 1) → pixel origin (8, 8).
     // 'h' row 0 = 0xE0 = 0b11100000: cols 0, 1, 2 lit (bits 7,6,5 set) → pixels (8,8),(9,8),(10,8) = fg.
     const fg_color = default_pixel_theme.fg; // 0x00AA00 (green — theme fg resolves via resolveCell(.green, false))
-    try testing.expectEqual(fg_color, ps.get(8, 8)); // 'h' col 0 of row 0 = lit
-    try testing.expectEqual(fg_color, ps.get(9, 8)); // 'h' col 1 of row 0 = lit
-    try testing.expectEqual(fg_color, ps.get(10, 8)); // 'h' col 2 of row 0 = lit
+    try std.testing.expectEqual(fg_color, ps.get(8, 8)); // 'h' col 0 of row 0 = lit
+    try std.testing.expectEqual(fg_color, ps.get(9, 8)); // 'h' col 1 of row 0 = lit
+    try std.testing.expectEqual(fg_color, ps.get(10, 8)); // 'h' col 2 of row 0 = lit
     // 'h' col 3 of row 0: 0xE0 = 0b11100000, bit 4 (col 3 from MSB) = 0 → background
-    try testing.expectEqual(black, ps.get(11, 8)); // 'h' col 3 of row 0 = background
+    try std.testing.expectEqual(black, ps.get(11, 8)); // 'h' col 3 of row 0 = background
 }
 
 test "CellAdapter present path: a StackPanel scene (the prismdemo -w tree) rasterizes to pixels" {
@@ -2397,23 +2396,23 @@ test "CellAdapter present path: a StackPanel scene (the prismdemo -w tree) raste
     // Pixel surface tiles the cell grid at 8px/cell.
     const pw: u32 = @as(u32, desired.w) * 8;
     const ph: u32 = @as(u32, desired.h) * 8;
-    var ps = try PixelSurface.init(testing.allocator, pw, ph);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, pw, ph);
+    defer ps.deinit(std.testing.allocator);
     ps.theme = &default_pixel_theme;
 
-    var adapter = try CellAdapter.init(testing.allocator, &ps);
-    defer adapter.deinit(testing.allocator);
+    var adapter = try CellAdapter.init(std.testing.allocator, &ps);
+    defer adapter.deinit(std.testing.allocator);
     frame.control.render(&adapter.surface);
     adapter.flush();
 
     // Border top-left '┌' at cell (0,0): row 3 = 0x1F → cols 3..7 lit (border green). Pixel (3,3) lit.
     const green = default_pixel_theme.border; // 0x00AA00
-    try testing.expectEqual(green, ps.get(3, 3));
+    try std.testing.expectEqual(green, ps.get(3, 3));
     // Cell (0,0) row 0 is all background (the '┌' glyph's top rows are blank).
-    try testing.expectEqual(@as(Rgba, 0x000000), ps.get(0, 0));
+    try std.testing.expectEqual(@as(Rgba, 0x000000), ps.get(0, 0));
     // The interior (below the top border, inside the frame) has at least one lit label pixel — the
     // StackPanel's first child "hi" rendered at cell (1,1) → pixel origin (8,8); 'h' row 0 = 0xE0, col 0 lit.
-    try testing.expectEqual(default_pixel_theme.fg, ps.get(8, 8));
+    try std.testing.expectEqual(default_pixel_theme.fg, ps.get(8, 8));
 }
 
 test "CellAdapter: wide-glyph continuation cell gets background fill, not stale prior-frame bytes" {
@@ -2421,12 +2420,12 @@ test "CellAdapter: wide-glyph continuation cell gets background fill, not stale 
     // frame stale bytes. A width-2 cluster at (0,0) sets cont=true at (1,0); flush must paint the cont
     // cell's pixel block (cols 8..15) with bg, not the poison. Regresses the flushRegion cont-skip bug
     // (seam audit 2026-07-02): the old `if (cell.cont) continue` left stale 8px blocks on the pixel path.
-    var ps = try PixelSurface.init(testing.allocator, 16, 8);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 16, 8);
+    defer ps.deinit(std.testing.allocator);
     ps.theme = &default_pixel_theme;
 
-    var adapter = try CellAdapter.init(testing.allocator, &ps);
-    defer adapter.deinit(testing.allocator);
+    var adapter = try CellAdapter.init(std.testing.allocator, &ps);
+    defer adapter.deinit(std.testing.allocator);
 
     // Pre-poison: any prior-frame leftover (0xDEADBEEF). flush() must overwrite this.
     @memset(ps.pixels, 0xDEADBEEF);
@@ -2441,7 +2440,7 @@ test "CellAdapter: wide-glyph continuation cell gets background fill, not stale 
     while (y < 8) : (y += 1) {
         var x: u32 = 8;
         while (x < 16) : (x += 1) {
-            try testing.expectEqual(bg, ps.get(x, y));
+            try std.testing.expectEqual(bg, ps.get(x, y));
         }
     }
 }
@@ -2451,8 +2450,8 @@ test "layoutContext: pixel metrics produce pixel-coordinate desired sizes" {
     var tb = ctrls.TextBlock.init("hello");
     const pctx = layoutContext(font8x8_metrics);
     const d = tb.control.measure(.{ .w = 200, .h = 200 }, pctx);
-    try testing.expectEqual(@as(u16, 40), d.w); // 5 chars × 8px
-    try testing.expectEqual(@as(u16, 8), d.h); // 1 × 8px line_height
+    try std.testing.expectEqual(@as(u16, 40), d.w); // 5 chars × 8px
+    try std.testing.expectEqual(@as(u16, 8), d.h); // 1 × 8px line_height
 }
 
 test "layoutContextNative: carries PixelMetrics — Button.measureFn returns chrome-inclusive height" {
@@ -2463,7 +2462,7 @@ test "layoutContextNative: carries PixelMetrics — Button.measureFn returns chr
     const pctx = layoutContextNative(font8x8_metrics, &m);
     var btn = ctrls.Button.init("OK", &.{});
     const d = btn.control.measure(.{ .w = 200, .h = 200 }, pctx);
-    try testing.expectEqual(@as(u16, 20), d.h); // 8 + 2*(2+4) = 20 — NOT a sliver
+    try std.testing.expectEqual(@as(u16, 20), d.h); // 8 + 2*(2+4) = 20 — NOT a sliver
 }
 
 test "layoutContextNative: pixel=null path (layoutContext) still gives line_height only" {
@@ -2472,19 +2471,19 @@ test "layoutContextNative: pixel=null path (layoutContext) still gives line_heig
     const pctx = layoutContext(font8x8_metrics); // pixel=null
     var btn = ctrls.Button.init("OK", &.{});
     const d = btn.control.measure(.{ .w = 200, .h = 200 }, pctx);
-    try testing.expectEqual(@as(u16, 8), d.h); // just the font line height, no chrome budget
+    try std.testing.expectEqual(@as(u16, 8), d.h); // just the font line height, no chrome budget
 }
 
 test "PixelTheme: resolveCell maps ANSI colors to palette Rgba values" {
     const pt = default_pixel_theme;
     // .red → ANSI palette index 1 = 0xAA0000
-    try testing.expectEqual(@as(Rgba, 0xAA0000), pt.resolveCell(.red, false));
+    try std.testing.expectEqual(@as(Rgba, 0xAA0000), pt.resolveCell(.red, false));
     // .default foreground → theme.fg (green = 0x00AA00)
-    try testing.expectEqual(pt.fg, pt.resolveCell(.default, false));
+    try std.testing.expectEqual(pt.fg, pt.resolveCell(.default, false));
     // .default background → theme.bg (black = 0x000000)
-    try testing.expectEqual(pt.bg, pt.resolveCell(.default, true));
+    try std.testing.expectEqual(pt.bg, pt.resolveCell(.default, true));
     // .blue → ANSI palette index 4 = 0x0000AA
-    try testing.expectEqual(@as(Rgba, 0x0000AA), pt.resolveCell(.blue, false));
+    try std.testing.expectEqual(@as(Rgba, 0x0000AA), pt.resolveCell(.blue, false));
 }
 
 test "PixelTheme.palette: a per-theme palette overrides the dim-ANSI default for named colors" {
@@ -2504,33 +2503,33 @@ test "PixelTheme.palette: a per-theme palette overrides the dim-ANSI default for
     var pt = default_pixel_theme;
     pt.palette = &enix;
     // Named colors now route through the Enix palette (NOT 0xAA0000 / 0x00AA00).
-    try testing.expectEqual(@as(Rgba, 0x00FF50), pt.resolveCell(.green, false)); // focus/title ink
-    try testing.expectEqual(@as(Rgba, 0x00FF50), pt.resolveCell(.green, true)); // focused-tab fill
-    try testing.expectEqual(@as(Rgba, 0x600000), pt.resolveCell(.red, true)); // close-button fill
-    try testing.expectEqual(@as(Rgba, 0xFF7878), pt.resolveCell(.white, false)); // [X] glyph ink
+    try std.testing.expectEqual(@as(Rgba, 0x00FF50), pt.resolveCell(.green, false)); // focus/title ink
+    try std.testing.expectEqual(@as(Rgba, 0x00FF50), pt.resolveCell(.green, true)); // focused-tab fill
+    try std.testing.expectEqual(@as(Rgba, 0x600000), pt.resolveCell(.red, true)); // close-button fill
+    try std.testing.expectEqual(@as(Rgba, 0xFF7878), pt.resolveCell(.white, false)); // [X] glyph ink
     // `.default` still uses the bg/fg fields (palette is ONLY for the named colors).
-    try testing.expectEqual(pt.bg, pt.resolveCell(.default, true));
+    try std.testing.expectEqual(pt.bg, pt.resolveCell(.default, true));
     // Revert-proof: with no palette, the same theme falls back to the dim-ANSI default.
     pt.palette = null;
-    try testing.expectEqual(@as(Rgba, 0x00AA00), pt.resolveCell(.green, false));
+    try std.testing.expectEqual(@as(Rgba, 0x00AA00), pt.resolveCell(.green, false));
 }
 
 test "rgba: builds a packed pixel from channels" {
-    try testing.expectEqual(@as(Rgba, 0xFF8000), rgba(0xFF, 0x80, 0x00));
-    try testing.expectEqual(@as(Rgba, 0x000000), rgba(0, 0, 0));
-    try testing.expectEqual(@as(Rgba, 0xFFFFFF), rgba(0xFF, 0xFF, 0xFF));
+    try std.testing.expectEqual(@as(Rgba, 0xFF8000), rgba(0xFF, 0x80, 0x00));
+    try std.testing.expectEqual(@as(Rgba, 0x000000), rgba(0, 0, 0));
+    try std.testing.expectEqual(@as(Rgba, 0xFFFFFF), rgba(0xFF, 0xFF, 0xFF));
 }
 
 test "font8x16_metrics: a selectable larger FontMetrics (8-px advance, 16-px line)" {
     // Same width seam (8 px/glyph) but DOUBLE the line height — the legibility upgrade. textWidth
     // counts codepoints × 8; line_height is 16; the backing font is the 8×16 BitmapFont.
-    try testing.expectEqual(@as(u16, 16), font8x16_metrics.line_height);
-    try testing.expectEqual(@as(u16, 16), font8x16_metrics.face.bitmap.cellH());
-    try testing.expectEqual(@as(u16, 8), font8x16_metrics.face.bitmap.cellW());
+    try std.testing.expectEqual(@as(u16, 16), font8x16_metrics.line_height);
+    try std.testing.expectEqual(@as(u16, 16), font8x16_metrics.face.bitmap.cellH());
+    try std.testing.expectEqual(@as(u16, 8), font8x16_metrics.face.bitmap.cellW());
     // "hello" → 5 × 8 = 40 px wide (advance matches font8x8; only height grew).
-    try testing.expectEqual(@as(u16, 40), font8x16_metrics.textWidth("hello"));
+    try std.testing.expectEqual(@as(u16, 40), font8x16_metrics.textWidth("hello"));
     // Multibyte codepoints still count as one cell each (a box glyph is 3 UTF-8 bytes).
-    try testing.expectEqual(@as(u16, 8), font8x16_metrics.textWidth("─"));
+    try std.testing.expectEqual(@as(u16, 8), font8x16_metrics.textWidth("─"));
 }
 
 test "font8x16_metrics: layoutContext yields a 16-px line height" {
@@ -2538,16 +2537,16 @@ test "font8x16_metrics: layoutContext yields a 16-px line height" {
     var tb = ctrls.TextBlock.init("hi");
     const pctx = layoutContext(font8x16_metrics);
     const d = tb.control.measure(.{ .w = 200, .h = 200 }, pctx);
-    try testing.expectEqual(@as(u16, 16), d.w); // 2 chars × 8 px
-    try testing.expectEqual(@as(u16, 16), d.h); // 1 line × 16-px line_height
+    try std.testing.expectEqual(@as(u16, 16), d.w); // 2 chars × 8 px
+    try std.testing.expectEqual(@as(u16, 16), d.h); // 1 line × 16-px line_height
 }
 
 test "font8x16_metrics: PixelSurface draws the taller glyph pattern" {
     // Select the larger metrics on the surface and draw '─'. The mid row (7) of the 16-tall cell is
     // lit across all 8 columns; the same glyph under font8x8 lights row 3 of an 8-tall cell — so this
     // both proves selection works AND that the pattern is the LARGER one.
-    var ps = try PixelSurface.init(testing.allocator, 8, 16);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 8, 16);
+    defer ps.deinit(std.testing.allocator);
     ps.metrics = font8x16_metrics;
 
     const white: Rgba = 0xFFFFFF;
@@ -2556,35 +2555,35 @@ test "font8x16_metrics: PixelSurface draws the taller glyph pattern" {
 
     // Mid row (7) lit across all columns; the 8×8 font's row 3 is NOT specially lit here.
     var x: u32 = 0;
-    while (x < 8) : (x += 1) try testing.expectEqual(white, ps.get(x, 7));
-    try testing.expectEqual(black, ps.get(0, 0)); // top row background
-    try testing.expectEqual(black, ps.get(0, 15)); // bottom row background
+    while (x < 8) : (x += 1) try std.testing.expectEqual(white, ps.get(x, 7));
+    try std.testing.expectEqual(black, ps.get(0, 0)); // top row background
+    try std.testing.expectEqual(black, ps.get(0, 15)); // bottom row background
 }
 
 test "font8x16_metrics: CellAdapter tiles cells at the 16-tall pitch" {
     // A 16×32 px surface = 2×2 cell grid at 8×16. Render a glyph into cell (1,1) → pixel origin (8,16),
     // confirming the adapter uses the metrics' 16-px cell height (not 8).
-    var ps = try PixelSurface.init(testing.allocator, 16, 32);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 16, 32);
+    defer ps.deinit(std.testing.allocator);
     ps.metrics = font8x16_metrics;
     ps.theme = &default_pixel_theme;
 
-    var adapter = try CellAdapter.init(testing.allocator, &ps);
-    defer adapter.deinit(testing.allocator);
+    var adapter = try CellAdapter.init(std.testing.allocator, &ps);
+    defer adapter.deinit(std.testing.allocator);
     // 16/8 = 2 cols, 32/16 = 2 rows
-    try testing.expectEqual(@as(u16, 2), adapter.surface.w);
-    try testing.expectEqual(@as(u16, 2), adapter.surface.h);
+    try std.testing.expectEqual(@as(u16, 2), adapter.surface.w);
+    try std.testing.expectEqual(@as(u16, 2), adapter.surface.h);
 
     adapter.surface.putCluster(1, 1, "█", 1, .red, .default); // full block in the bottom-right cell
     adapter.flush();
 
     const red = default_palette[paletteIndex(.red, false)];
     // Cell (1,1) origin = (8,16); the full block fills it — check a pixel well inside it.
-    try testing.expectEqual(red, ps.get(12, 24));
-    try testing.expectEqual(red, ps.get(8, 16)); // top-left of that cell
-    try testing.expectEqual(red, ps.get(15, 31)); // bottom-right corner of the surface
+    try std.testing.expectEqual(red, ps.get(12, 24));
+    try std.testing.expectEqual(red, ps.get(8, 16)); // top-left of that cell
+    try std.testing.expectEqual(red, ps.get(15, 31)); // bottom-right corner of the surface
     // Cell (0,0) is blank → background.
-    try testing.expectEqual(@as(Rgba, 0x000000), ps.get(0, 0));
+    try std.testing.expectEqual(@as(Rgba, 0x000000), ps.get(0, 0));
 }
 
 test "scaledBitmapMetrics: every metric scales together -- cell, line height AND the measured advance" {
@@ -2593,47 +2592,47 @@ test "scaledBitmapMetrics: every metric scales together -- cell, line height AND
     // are asserted, and against the 1x values (the negative half) rather than against literals alone.
     const one = font8x16_metrics;
     const two = scaledBitmapMetrics(font8x16_metrics, 2);
-    try testing.expectEqual(@as(u16, 16), two.face.bitmap.cellW()); // 8 -> 16
-    try testing.expectEqual(@as(u16, 32), two.face.bitmap.cellH()); // 16 -> 32
-    try testing.expectEqual(@as(u8, 2), two.face.bitmap.scale); // the blit replicates
-    try testing.expectEqual(@as(u16, 32), two.line_height);
-    try testing.expectEqual(@as(u16, 2) * one.textWidth("hello"), two.textWidth("hello"));
-    try testing.expectEqual(@as(u16, 80), two.textWidth("hello")); // 5 glyphs x 16 px
+    try std.testing.expectEqual(@as(u16, 16), two.face.bitmap.cellW()); // 8 -> 16
+    try std.testing.expectEqual(@as(u16, 32), two.face.bitmap.cellH()); // 16 -> 32
+    try std.testing.expectEqual(@as(u8, 2), two.face.bitmap.scale); // the blit replicates
+    try std.testing.expectEqual(@as(u16, 32), two.line_height);
+    try std.testing.expectEqual(@as(u16, 2) * one.textWidth("hello"), two.textWidth("hello"));
+    try std.testing.expectEqual(@as(u16, 80), two.textWidth("hello")); // 5 glyphs x 16 px
 
     // …and the 1x half: a scale of 0 or 1 is the base value UNCHANGED, not a silently different one.
     // (`fn` pointers compare by identity, which is exactly the "same instantiation" claim here.)
     const same = scaledBitmapMetrics(font8x16_metrics, 1);
-    try testing.expectEqual(one.line_height, same.line_height);
-    try testing.expectEqual(one.face.bitmap.cellW(), same.face.bitmap.cellW());
-    try testing.expect(one.textWidthFn == same.textWidthFn);
-    try testing.expect(one.textWidthFn != two.textWidthFn); // a DIFFERENT monomorphization, not a shared one
-    try testing.expectEqual(one.face.bitmap.cellH(), scaledBitmapMetrics(font8x16_metrics, 0).face.bitmap.cellH());
+    try std.testing.expectEqual(one.line_height, same.line_height);
+    try std.testing.expectEqual(one.face.bitmap.cellW(), same.face.bitmap.cellW());
+    try std.testing.expect(one.textWidthFn == same.textWidthFn);
+    try std.testing.expect(one.textWidthFn != two.textWidthFn); // a DIFFERENT monomorphization, not a shared one
+    try std.testing.expectEqual(one.face.bitmap.cellH(), scaledBitmapMetrics(font8x16_metrics, 0).face.bitmap.cellH());
 
     // Above the closed set it CLAMPS rather than falling through the table and returning a 1x value
     // with a scaled cell (the shape a plain `if` chain gets wrong): 255 must land exactly on max.
     const big = scaledBitmapMetrics(font8x16_metrics, 255);
     const top = scaledBitmapMetrics(font8x16_metrics, max_font_scale);
-    try testing.expectEqual(top.face.bitmap.cellW(), big.face.bitmap.cellW());
-    try testing.expectEqual(top.line_height, big.line_height);
-    try testing.expect(top.textWidthFn == big.textWidthFn);
-    try testing.expectEqual(@as(u16, 16 * max_font_scale), top.line_height);
+    try std.testing.expectEqual(top.face.bitmap.cellW(), big.face.bitmap.cellW());
+    try std.testing.expectEqual(top.line_height, big.line_height);
+    try std.testing.expect(top.textWidthFn == big.textWidthFn);
+    try std.testing.expectEqual(@as(u16, 16 * max_font_scale), top.line_height);
 
     // The 8x8 face scales on the same rule (the helper is not hardwired to one base).
     const small2 = scaledBitmapMetrics(font8x8_metrics, 2);
-    try testing.expectEqual(@as(u16, 16), small2.line_height);
-    try testing.expectEqual(@as(u16, 16), small2.face.bitmap.cellW());
+    try std.testing.expectEqual(@as(u16, 16), small2.line_height);
+    try std.testing.expectEqual(@as(u16, 16), small2.face.bitmap.cellW());
     // line height and advance FOLLOW the font's cell: a metrics value cannot disagree with its own face.
     inline for (.{ font8x8_metrics, font8x16_metrics, small2, top }) |m| {
-        try testing.expectEqual(m.face.bitmap.cellH(), m.line_height);
-        try testing.expectEqual(m.face.bitmap.cellW(), m.textWidth("a"));
+        try std.testing.expectEqual(m.face.bitmap.cellH(), m.line_height);
+        try std.testing.expectEqual(m.face.bitmap.cellW(), m.textWidth("a"));
     }
 }
 
 test "scaledBitmapMetrics: a scaled face really draws a taller glyph than the 1x face" {
     // The metric numbers above are a claim about MEASUREMENT; this is the claim about INK. Same glyph,
     // same origin, two faces: the 2x face must put ink on a row the 1x face never reaches.
-    var ps = try PixelSurface.init(testing.allocator, 32, 64);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 32, 64);
+    defer ps.deinit(std.testing.allocator);
     ps.theme = &default_pixel_theme;
 
     const fg: Rgba = 0x00AA00;
@@ -2644,13 +2643,13 @@ test "scaledBitmapMetrics: a scaled face really draws a taller glyph than the 1x
     // Row 20 is inside the 2x cell (0..32) and past the 1x cell (0..16).
     @memset(ps.pixels, bg);
     bitmapGlyphDraw(ps.pixels, 32, 0, 0, 32, 64, '█', fg, bg, one.face.bitmap);
-    try testing.expectEqual(fg, ps.get(0, 8)); // 1x DOES ink its own rows
-    try testing.expectEqual(bg, ps.get(0, 20)); // …and cannot reach row 20
+    try std.testing.expectEqual(fg, ps.get(0, 8)); // 1x DOES ink its own rows
+    try std.testing.expectEqual(bg, ps.get(0, 20)); // …and cannot reach row 20
 
     @memset(ps.pixels, bg);
     bitmapGlyphDraw(ps.pixels, 32, 0, 0, 32, 64, '█', fg, bg, two.face.bitmap);
-    try testing.expectEqual(fg, ps.get(0, 20)); // the 2x face does
-    try testing.expectEqual(fg, ps.get(12, 20)); // …and is twice as wide, too
+    try std.testing.expectEqual(fg, ps.get(0, 20)); // the 2x face does
+    try std.testing.expectEqual(fg, ps.get(12, 20)); // …and is twice as wide, too
 }
 
 // ── PixelPainter + paintControl dispatch (arc S1: the seam + paint-if-present-else-CellAdapter) ───
@@ -2701,12 +2700,12 @@ const PaintStub = struct {
 };
 
 test "paintControl: a control WITH paint() is dispatched to paint (not the CellAdapter fallback)" {
-    var ps = try PixelSurface.init(testing.allocator, 16, 16);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 16, 16);
+    defer ps.deinit(std.testing.allocator);
     ps.theme = &default_pixel_theme;
 
-    var adapter = try CellAdapter.init(testing.allocator, &ps);
-    defer adapter.deinit(testing.allocator);
+    var adapter = try CellAdapter.init(std.testing.allocator, &ps);
+    defer adapter.deinit(std.testing.allocator);
 
     var stub = PaintStub.init();
     stub.control.arrange(.{ .x = 2, .y = 3, .w = 10, .h = 8 }); // arranged PIXEL rect
@@ -2714,18 +2713,18 @@ test "paintControl: a control WITH paint() is dispatched to paint (not the CellA
     paintControl(&stub.control, &ps, core.default_theme, &adapter);
 
     // paint() ran; the CELL render body was NOT reached via this path.
-    try testing.expect(stub.painted);
-    try testing.expect(!stub.rendered_cells);
+    try std.testing.expect(stub.painted);
+    try std.testing.expect(!stub.rendered_cells);
 
     // The painter filled the arranged rect with accent. default_pixel_theme.accent = 0xAA5500.
     const accent = default_pixel_theme.color(.accent);
-    try testing.expectEqual(accent, ps.get(2, 3)); // top-left of the rect
-    try testing.expectEqual(accent, ps.get(11, 10)); // bottom-right (2+10-1, 3+8-1)
+    try std.testing.expectEqual(accent, ps.get(2, 3)); // top-left of the rect
+    try std.testing.expectEqual(accent, ps.get(11, 10)); // bottom-right (2+10-1, 3+8-1)
     // Outside the rect: untouched (zeroed at init).
-    try testing.expectEqual(@as(Rgba, 0), ps.get(1, 3)); // one col left
-    try testing.expectEqual(@as(Rgba, 0), ps.get(12, 3)); // one col right
-    try testing.expectEqual(@as(Rgba, 0), ps.get(2, 2)); // one row above
-    try testing.expectEqual(@as(Rgba, 0), ps.get(2, 11)); // one row below
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(1, 3)); // one col left
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(12, 3)); // one col right
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(2, 2)); // one row above
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(2, 11)); // one row below
 }
 
 /// A paintless control: renders an 'h' cell, implements NO `paint` vtable. Used to exercise the
@@ -2761,16 +2760,16 @@ test "paintControl: a control WITHOUT paint() falls back through CellAdapter" {
     const restore = core.glyphs.force(.unicode);
     defer restore.restore();
 
-    var ps = try PixelSurface.init(testing.allocator, 16, 8); // 2×1 cell grid at 8×8
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 16, 8); // 2×1 cell grid at 8×8
+    defer ps.deinit(std.testing.allocator);
     ps.theme = &default_pixel_theme;
 
-    var adapter = try CellAdapter.init(testing.allocator, &ps);
-    defer adapter.deinit(testing.allocator);
+    var adapter = try CellAdapter.init(std.testing.allocator, &ps);
+    defer adapter.deinit(std.testing.allocator);
 
     var tb = NoPaintStub.init();
     // Confirm it does NOT implement paint (the property the fallback hinges on).
-    try testing.expect(!tb.control.hasPaint());
+    try std.testing.expect(!tb.control.hasPaint());
 
     // The caller renders the cell tree into the adapter; the dispatcher (fallback branch) flushes it.
     const d = tb.control.measure(.{ .w = 2, .h = 1 }, core.layout.cell);
@@ -2781,28 +2780,28 @@ test "paintControl: a control WITHOUT paint() falls back through CellAdapter" {
 
     // 'h' (0x68) row 0 = 0xE0 → cols 0,1,2 lit at pixel row 0. Proves the CellAdapter rasterized.
     const fg = default_pixel_theme.fg;
-    try testing.expectEqual(fg, ps.get(0, 0));
-    try testing.expectEqual(fg, ps.get(1, 0));
-    try testing.expectEqual(fg, ps.get(2, 0));
-    try testing.expectEqual(@as(Rgba, 0x000000), ps.get(3, 0)); // 'h' col 3 background
+    try std.testing.expectEqual(fg, ps.get(0, 0));
+    try std.testing.expectEqual(fg, ps.get(1, 0));
+    try std.testing.expectEqual(fg, ps.get(2, 0));
+    try std.testing.expectEqual(@as(Rgba, 0x000000), ps.get(3, 0)); // 'h' col 3 background
 }
 
 test "paint seam: the CELL backend is unaffected — a control with paint() still renders cells normally" {
     // HARD CONSTRAINT: cell/terminal stays first-class. A control carrying the optional `paint` vtable
     // must render IDENTICAL cells through the existing cell `render` path (paint is a SECOND body, never
     // a replacement). Render PaintStub into a plain cell Surface and assert its sentinel cell landed.
-    var s = try core.Surface.init(testing.allocator, 4, 2);
-    defer s.deinit(testing.allocator);
+    var s = try core.Surface.init(std.testing.allocator, 4, 2);
+    defer s.deinit(std.testing.allocator);
 
     var stub = PaintStub.init();
     stub.control.render(&s);
 
     // The cell render body ran and wrote its sentinel 'X' at (0,0) — the cell path is intact.
-    try testing.expect(stub.rendered_cells);
-    try testing.expectEqualStrings("X", s.at(0, 0).glyph());
-    try testing.expectEqual(core.Color.red, s.at(0, 0).fg);
+    try std.testing.expect(stub.rendered_cells);
+    try std.testing.expectEqualStrings("X", s.at(0, 0).glyph());
+    try std.testing.expectEqual(core.Color.red, s.at(0, 0).fg);
     // And `hasPaint` is true (the dual-mode control really does carry both bodies).
-    try testing.expect(stub.control.hasPaint());
+    try std.testing.expect(stub.control.hasPaint());
 }
 
 // ── S7 backend selection: theme-default + program-override, per-surface ───────────────────────────
@@ -2837,30 +2836,30 @@ const s7_cell_theme = core.Theme{
 test "BackendPolicy.resolve: theme-default — pixel theme → native, cell theme → cell" {
     // No override: a pixel-capable theme defaults to native; a cell theme is always cell.
     const p = BackendPolicy{};
-    try testing.expectEqual(Backend.native, p.resolve(&s7_native_theme));
-    try testing.expectEqual(Backend.cell, p.resolve(&s7_cell_theme));
+    try std.testing.expectEqual(Backend.native, p.resolve(&s7_native_theme));
+    try std.testing.expectEqual(Backend.cell, p.resolve(&s7_cell_theme));
 }
 
 test "BackendPolicy.resolve: program-override — force-cell on a native theme yields cell" {
     // A program forces the terminal look on a pixel theme.
     const p = BackendPolicy{ .override = .cell };
-    try testing.expectEqual(Backend.cell, p.resolve(&s7_native_theme));
+    try std.testing.expectEqual(Backend.cell, p.resolve(&s7_native_theme));
 }
 
 test "BackendPolicy.resolve: force-native on a cell theme STILL resolves cell (the veto)" {
     // The cell-theme veto: no pixel metrics to paint with ⇒ force-native can't conjure them ⇒ cell.
     const p = BackendPolicy{ .override = .native };
-    try testing.expectEqual(Backend.cell, p.resolve(&s7_cell_theme));
+    try std.testing.expectEqual(Backend.cell, p.resolve(&s7_cell_theme));
     // And force-native on a pixel theme of course resolves native.
-    try testing.expectEqual(Backend.native, p.resolve(&s7_native_theme));
+    try std.testing.expectEqual(Backend.native, p.resolve(&s7_native_theme));
 }
 
 test "paintControlPolicy: theme-default native engages native paint (paint body ran, not the adapter)" {
-    var ps = try PixelSurface.init(testing.allocator, 16, 16);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 16, 16);
+    defer ps.deinit(std.testing.allocator);
     ps.theme = &default_pixel_theme;
-    var adapter = try CellAdapter.init(testing.allocator, &ps);
-    defer adapter.deinit(testing.allocator);
+    var adapter = try CellAdapter.init(std.testing.allocator, &ps);
+    defer adapter.deinit(std.testing.allocator);
 
     var stub = PaintStub.init();
     stub.control.arrange(.{ .x = 2, .y = 3, .w = 10, .h = 8 });
@@ -2868,21 +2867,21 @@ test "paintControlPolicy: theme-default native engages native paint (paint body 
     // Native theme + default policy (no override) ⇒ resolve native ⇒ paint() runs (PaintStub fills accent).
     paintControlPolicy(&stub.control, &ps, &s7_native_theme, &adapter, .{});
 
-    try testing.expect(stub.painted);
-    try testing.expect(!stub.rendered_cells); // the cell path was NOT reached via the dispatch
+    try std.testing.expect(stub.painted);
+    try std.testing.expect(!stub.rendered_cells); // the cell path was NOT reached via the dispatch
     const accent = default_pixel_theme.color(.accent);
-    try testing.expectEqual(accent, ps.get(2, 3)); // the paint body filled the rect
+    try std.testing.expectEqual(accent, ps.get(2, 3)); // the paint body filled the rect
 }
 
 test "paintControlPolicy: force-cell override yields cell even on a native theme + paint-capable control" {
     // The program forces .cell on a pixel theme; a paint-capable control must NOT paint — its cells flush.
     const restore = core.glyphs.force(.unicode);
     defer restore.restore();
-    var ps = try PixelSurface.init(testing.allocator, 16, 8); // 2×1 cell grid at 8×8
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 16, 8); // 2×1 cell grid at 8×8
+    defer ps.deinit(std.testing.allocator);
     ps.theme = &default_pixel_theme;
-    var adapter = try CellAdapter.init(testing.allocator, &ps);
-    defer adapter.deinit(testing.allocator);
+    var adapter = try CellAdapter.init(std.testing.allocator, &ps);
+    defer adapter.deinit(std.testing.allocator);
 
     // PaintStub's cell render writes 'X' (red) at (0,0); render it into the adapter first (caller contract).
     var stub = PaintStub.init();
@@ -2892,10 +2891,10 @@ test "paintControlPolicy: force-cell override yields cell even on a native theme
     paintControlPolicy(&stub.control, &ps, &s7_native_theme, &adapter, .{ .override = .cell });
 
     // The dispatch chose cell: the adapter flushed the 'X' cell; paint() never ran.
-    try testing.expect(!stub.painted);
+    try std.testing.expect(!stub.painted);
     // 'X' (0x58) row 0 = 0x7C = 0b01111100: cols 1..5 lit. Red ANSI = 0xAA0000. Proves the cell flush landed.
     const red = default_palette[paletteIndex(.red, false)];
-    try testing.expectEqual(red, ps.get(1, 0)); // 'X' col 1 lit
+    try std.testing.expectEqual(red, ps.get(1, 0)); // 'X' col 1 lit
 }
 
 test "paintControlPolicy: force-native + cell theme can't paint (no theme.pixel) → cell fallback, no crash" {
@@ -2903,11 +2902,11 @@ test "paintControlPolicy: force-native + cell theme can't paint (no theme.pixel)
     // .cell, so the adapter flushes the control's cells — clean fallback, never a paint into a null-pixel theme.
     const restore = core.glyphs.force(.unicode);
     defer restore.restore();
-    var ps = try PixelSurface.init(testing.allocator, 16, 8);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 16, 8);
+    defer ps.deinit(std.testing.allocator);
     ps.theme = &default_pixel_theme;
-    var adapter = try CellAdapter.init(testing.allocator, &ps);
-    defer adapter.deinit(testing.allocator);
+    var adapter = try CellAdapter.init(std.testing.allocator, &ps);
+    defer adapter.deinit(std.testing.allocator);
 
     var stub = PaintStub.init();
     stub.control.arrange(.{ .x = 0, .y = 0, .w = 2, .h = 1 });
@@ -2915,9 +2914,9 @@ test "paintControlPolicy: force-native + cell theme can't paint (no theme.pixel)
 
     paintControlPolicy(&stub.control, &ps, &s7_cell_theme, &adapter, .{ .override = .native });
 
-    try testing.expect(!stub.painted); // the cell-theme veto blocked native dispatch
+    try std.testing.expect(!stub.painted); // the cell-theme veto blocked native dispatch
     const red = default_palette[paletteIndex(.red, false)];
-    try testing.expectEqual(red, ps.get(1, 0)); // the cells flushed (clean fallback)
+    try std.testing.expectEqual(red, ps.get(1, 0)); // the cells flushed (clean fallback)
 }
 
 test "paintControlPolicy: a paintless control always flushes the adapter (any policy)" {
@@ -2925,11 +2924,11 @@ test "paintControlPolicy: a paintless control always flushes the adapter (any po
     // is false). Proves the dispatch never tries to paint a control that can't.
     const restore = core.glyphs.force(.unicode);
     defer restore.restore();
-    var ps = try PixelSurface.init(testing.allocator, 16, 8);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 16, 8);
+    defer ps.deinit(std.testing.allocator);
     ps.theme = &default_pixel_theme;
-    var adapter = try CellAdapter.init(testing.allocator, &ps);
-    defer adapter.deinit(testing.allocator);
+    var adapter = try CellAdapter.init(std.testing.allocator, &ps);
+    defer adapter.deinit(std.testing.allocator);
 
     var tb = NoPaintStub.init(); // 'h' cell, no paint vtable
     tb.control.arrange(.{ .x = 0, .y = 0, .w = 2, .h = 1 });
@@ -2939,16 +2938,16 @@ test "paintControlPolicy: a paintless control always flushes the adapter (any po
 
     // 'h' (0x68) row 0 = 0xE0 → cols 0,1,2 lit. Proves the adapter flushed.
     const fg = default_pixel_theme.fg;
-    try testing.expectEqual(fg, ps.get(0, 0));
+    try std.testing.expectEqual(fg, ps.get(0, 0));
 }
 
 test "paintSurface: drives the surface's own backend_policy field" {
     // The ergonomic entry point: a program sets `ps.backend_policy` once; paintSurface resolves it.
-    var ps = try PixelSurface.init(testing.allocator, 16, 16);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 16, 16);
+    defer ps.deinit(std.testing.allocator);
     ps.theme = &default_pixel_theme;
-    var adapter = try CellAdapter.init(testing.allocator, &ps);
-    defer adapter.deinit(testing.allocator);
+    var adapter = try CellAdapter.init(std.testing.allocator, &ps);
+    defer adapter.deinit(std.testing.allocator);
 
     var stub = PaintStub.init();
     stub.control.arrange(.{ .x = 0, .y = 0, .w = 8, .h = 8 });
@@ -2956,7 +2955,7 @@ test "paintSurface: drives the surface's own backend_policy field" {
     // Default field (.{}) on a native theme ⇒ native ⇒ paint runs.
     ps.backend_policy = .{};
     paintSurface(&stub.control, &ps, &s7_native_theme, &adapter);
-    try testing.expect(stub.painted);
+    try std.testing.expect(stub.painted);
 }
 
 test "S7 dual-mode invariant: a force-cell surface produces IDENTICAL pixels to a cell theme (real Button)" {
@@ -2970,94 +2969,94 @@ test "S7 dual-mode invariant: a force-cell surface produces IDENTICAL pixels to 
     // ── A) native theme, FORCE-CELL override ──
     var a = ctrls.Button.init("Go", &.{});
     a.control.arrange(.{ .x = 0, .y = 0, .w = 6, .h = 1 }); // "[ Go ]" = 6 cols
-    var ps_a = try PixelSurface.init(testing.allocator, 48, 8); // 6×1 cells at 8px
-    defer ps_a.deinit(testing.allocator);
+    var ps_a = try PixelSurface.init(std.testing.allocator, 48, 8); // 6×1 cells at 8px
+    defer ps_a.deinit(std.testing.allocator);
     ps_a.theme = &default_pixel_theme;
-    var adapter_a = try CellAdapter.init(testing.allocator, &ps_a);
-    defer adapter_a.deinit(testing.allocator);
+    var adapter_a = try CellAdapter.init(std.testing.allocator, &ps_a);
+    defer adapter_a.deinit(std.testing.allocator);
     a.control.render(&adapter_a.surface);
     paintControlPolicy(&a.control, &ps_a, &s7_native_theme, &adapter_a, .{ .override = .cell });
 
     // ── B) cell theme, default policy (no override) ──
     var b = ctrls.Button.init("Go", &.{});
     b.control.arrange(.{ .x = 0, .y = 0, .w = 6, .h = 1 });
-    var ps_b = try PixelSurface.init(testing.allocator, 48, 8);
-    defer ps_b.deinit(testing.allocator);
+    var ps_b = try PixelSurface.init(std.testing.allocator, 48, 8);
+    defer ps_b.deinit(std.testing.allocator);
     ps_b.theme = &default_pixel_theme;
-    var adapter_b = try CellAdapter.init(testing.allocator, &ps_b);
-    defer adapter_b.deinit(testing.allocator);
+    var adapter_b = try CellAdapter.init(std.testing.allocator, &ps_b);
+    defer adapter_b.deinit(std.testing.allocator);
     b.control.render(&adapter_b.surface);
     paintControlPolicy(&b.control, &ps_b, &s7_cell_theme, &adapter_b, .{});
 
     // Pixel-for-pixel identical — the force-cell native surface == the cell-theme surface.
-    try testing.expectEqualSlices(u32, ps_b.pixels, ps_a.pixels);
+    try std.testing.expectEqualSlices(u32, ps_b.pixels, ps_a.pixels);
 
     // And both equal the pure CellAdapter rasterization (no native paint slipped in anywhere).
     var c = ctrls.Button.init("Go", &.{}); // a plain cell button
     c.control.arrange(.{ .x = 0, .y = 0, .w = 6, .h = 1 });
-    var ps_c = try PixelSurface.init(testing.allocator, 48, 8);
-    defer ps_c.deinit(testing.allocator);
+    var ps_c = try PixelSurface.init(std.testing.allocator, 48, 8);
+    defer ps_c.deinit(std.testing.allocator);
     ps_c.theme = &default_pixel_theme;
-    var adapter_c = try CellAdapter.init(testing.allocator, &ps_c);
-    defer adapter_c.deinit(testing.allocator);
+    var adapter_c = try CellAdapter.init(std.testing.allocator, &ps_c);
+    defer adapter_c.deinit(std.testing.allocator);
     c.control.render(&adapter_c.surface);
     adapter_c.flush();
-    try testing.expectEqualSlices(u32, ps_c.pixels, ps_a.pixels);
+    try std.testing.expectEqualSlices(u32, ps_c.pixels, ps_a.pixels);
 }
 
 test "PixelPainter: draws are clipped to the control's arranged rect" {
-    var ps = try PixelSurface.init(testing.allocator, 16, 16);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 16, 16);
+    defer ps.deinit(std.testing.allocator);
     ps.theme = &default_pixel_theme;
 
     var painter = PixelPainter.init(&ps, .{ .x = 4, .y = 4, .w = 4, .h = 4 });
     // A fill larger than the clip rect must be clamped to [4,8)×[4,8).
     painter.fillRect(.{ .x = 0, .y = 0, .w = 16, .h = 16 }, 0x00FF00);
-    try testing.expectEqual(@as(Rgba, 0x00FF00), ps.get(4, 4)); // inside clip
-    try testing.expectEqual(@as(Rgba, 0x00FF00), ps.get(7, 7)); // last clipped pixel
-    try testing.expectEqual(@as(Rgba, 0), ps.get(3, 4)); // outside clip (left)
-    try testing.expectEqual(@as(Rgba, 0), ps.get(8, 4)); // outside clip (right)
-    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 0)); // far outside
+    try std.testing.expectEqual(@as(Rgba, 0x00FF00), ps.get(4, 4)); // inside clip
+    try std.testing.expectEqual(@as(Rgba, 0x00FF00), ps.get(7, 7)); // last clipped pixel
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(3, 4)); // outside clip (left)
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(8, 4)); // outside clip (right)
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(0, 0)); // far outside
     // put() outside the clip is a no-op.
     painter.put(0, 0, 0xFF0000);
-    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 0));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(0, 0));
 }
 
 // ── S2 native-draw primitive tests ────────────────────────────────────────────────────────────────
 
 test "lerpRgba: endpoints exact, midpoint interpolates per channel" {
     // i=0 → c0; i=span-1 → c1 (exact); a span<=1 returns c0.
-    try testing.expectEqual(@as(Rgba, 0x000000), lerpRgba(0x000000, 0xFFFFFF, 0, 4));
-    try testing.expectEqual(@as(Rgba, 0xFFFFFF), lerpRgba(0x000000, 0xFFFFFF, 3, 4)); // last step lands on c1
-    try testing.expectEqual(@as(Rgba, 0x102030), lerpRgba(0x102030, 0x405060, 0, 1)); // span<=1 → c0
+    try std.testing.expectEqual(@as(Rgba, 0x000000), lerpRgba(0x000000, 0xFFFFFF, 0, 4));
+    try std.testing.expectEqual(@as(Rgba, 0xFFFFFF), lerpRgba(0x000000, 0xFFFFFF, 3, 4)); // last step lands on c1
+    try std.testing.expectEqual(@as(Rgba, 0x102030), lerpRgba(0x102030, 0x405060, 0, 1)); // span<=1 → c0
     // Midpoint of black→white over span 3 (denom 2): i=1 → 0xFF*1/2 = 0x7F each channel.
-    try testing.expectEqual(@as(Rgba, 0x7F7F7F), lerpRgba(0x000000, 0xFFFFFF, 1, 3));
+    try std.testing.expectEqual(@as(Rgba, 0x7F7F7F), lerpRgba(0x000000, 0xFFFFFF, 1, 3));
     // Descending channel (c0 brighter than c1) keeps sign — red 0xFF, i=1/denom=2 → 0xFF-127 = 0x80.
-    try testing.expectEqual(@as(Rgba, 0x800000), lerpRgba(0xFF0000, 0x000000, 1, 3));
+    try std.testing.expectEqual(@as(Rgba, 0x800000), lerpRgba(0xFF0000, 0x000000, 1, 3));
 }
 
 test "shade: darken scales each channel toward black; lighten toward white; identity at 0" {
     // Darken by 45% (the bevel shadow factor): each channel × 55/100.
-    try testing.expectEqual(@as(Rgba, 0x005D00), shade(0x00AA00, -45)); // 0xAA=170 → 170*55/100 = 93 = 0x5D
-    try testing.expectEqual(@as(Rgba, 0x5D5D5D), shade(0xAAAAAA, -45)); // classic white-ish lit → gray shadow
+    try std.testing.expectEqual(@as(Rgba, 0x005D00), shade(0x00AA00, -45)); // 0xAA=170 → 170*55/100 = 93 = 0x5D
+    try std.testing.expectEqual(@as(Rgba, 0x5D5D5D), shade(0xAAAAAA, -45)); // classic white-ish lit → gray shadow
     // Identity.
-    try testing.expectEqual(@as(Rgba, 0x123456), shade(0x123456, 0));
+    try std.testing.expectEqual(@as(Rgba, 0x123456), shade(0x123456, 0));
     // Lighten by 50% toward white: v + (255-v)*50/100.
-    try testing.expectEqual(@as(Rgba, 0x7F7F7F), shade(0x000000, 50)); // 0 + 255*50/100 = 127 = 0x7F
+    try std.testing.expectEqual(@as(Rgba, 0x7F7F7F), shade(0x000000, 50)); // 0 + 255*50/100 = 127 = 0x7F
     // Edge cases: black darkens to black; white stays white when lightened.
-    try testing.expectEqual(@as(Rgba, 0x000000), shade(0x000000, -45));
-    try testing.expectEqual(@as(Rgba, 0xFFFFFF), shade(0xFFFFFF, 50));
+    try std.testing.expectEqual(@as(Rgba, 0x000000), shade(0x000000, -45));
+    try std.testing.expectEqual(@as(Rgba, 0xFFFFFF), shade(0xFFFFFF, 50));
     // White darkened: 0xFF=255 → 255*55/100 = 140 = 0x8C.
-    try testing.expectEqual(@as(Rgba, 0x8C8C8C), shade(0xFFFFFF, -45));
+    try std.testing.expectEqual(@as(Rgba, 0x8C8C8C), shade(0xFFFFFF, -45));
     // The alpha (high) byte is preserved.
-    try testing.expectEqual(@as(Rgba, 0xFF000000), shade(0xFF000000, -45) & 0xFF000000);
+    try std.testing.expectEqual(@as(Rgba, 0xFF000000), shade(0xFF000000, -45) & 0xFF000000);
     // Clamp: out-of-range pct saturates (treated as ±100).
-    try testing.expectEqual(@as(Rgba, 0x000000), shade(0xAAAAAA, -200)); // -100 ⇒ full black
+    try std.testing.expectEqual(@as(Rgba, 0x000000), shade(0xAAAAAA, -200)); // -100 ⇒ full black
 }
 
 test "bevelPairPx: lit from bevel_light, shadow is the calculated darken; recessed swaps; flat = border" {
-    var ps = try PixelSurface.init(testing.allocator, 4, 4);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 4, 4);
+    defer ps.deinit(std.testing.allocator);
     // default_pixel_theme: bevel_light = 0xAAAAAA, border = 0x00AA00 (green).
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 4, .h = 4 });
     // cell tokens: bevel_light=.white → resolveCell → 0xAAAAAA, border=.green → 0x00AA00.
@@ -3074,228 +3073,228 @@ test "bevelPairPx: lit from bevel_light, shadow is the calculated darken; recess
     const lit = painter.ink(&t, .bevel_light);
     const shadow = shade(lit, bevel_shadow_pct);
     const raised = painter.bevelPairPx(&t, .raised);
-    try testing.expectEqual(lit, raised.light); // lit edge = the bevel_light token
-    try testing.expectEqual(shadow, raised.dark); // shadow = calculated darken (NOT the bevel_dark token)
-    try testing.expect(raised.light != raised.dark); // visibly distinct on any bg
+    try std.testing.expectEqual(lit, raised.light); // lit edge = the bevel_light token
+    try std.testing.expectEqual(shadow, raised.dark); // shadow = calculated darken (NOT the bevel_dark token)
+    try std.testing.expect(raised.light != raised.dark); // visibly distinct on any bg
     const recessed = painter.bevelPairPx(&t, .recessed);
-    try testing.expectEqual(shadow, recessed.light); // swapped for the concave look
-    try testing.expectEqual(lit, recessed.dark);
+    try std.testing.expectEqual(shadow, recessed.light); // swapped for the concave look
+    try std.testing.expectEqual(lit, recessed.dark);
     const flat = painter.bevelPairPx(&t, .flat);
     const border = painter.ink(&t, .border);
-    try testing.expectEqual(border, flat.light);
-    try testing.expectEqual(border, flat.dark);
+    try std.testing.expectEqual(border, flat.light);
+    try std.testing.expectEqual(border, flat.dark);
 }
 
 test "bevelFrame: raised — light top/left, dark bottom/right edges (1px)" {
-    var ps = try PixelSurface.init(testing.allocator, 8, 8);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 8, 8);
+    defer ps.deinit(std.testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 1, .y = 1, .w = 6, .h = 6 });
     const light: Rgba = 0xCCCCCC;
     const dark: Rgba = 0x222222;
     painter.bevelFrame(.{ .x = 1, .y = 1, .w = 6, .h = 6 }, light, dark, 1);
     // Top edge (y=1) and left edge (x=1) = light.
-    try testing.expectEqual(light, ps.get(1, 1)); // top-left corner
-    try testing.expectEqual(light, ps.get(4, 1)); // top edge interior
-    try testing.expectEqual(light, ps.get(1, 4)); // left edge interior
+    try std.testing.expectEqual(light, ps.get(1, 1)); // top-left corner
+    try std.testing.expectEqual(light, ps.get(4, 1)); // top edge interior
+    try std.testing.expectEqual(light, ps.get(1, 4)); // left edge interior
     // Bottom edge (y=6) and right edge (x=6) = dark.
-    try testing.expectEqual(dark, ps.get(4, 6)); // bottom edge interior
-    try testing.expectEqual(dark, ps.get(6, 4)); // right edge interior
-    try testing.expectEqual(dark, ps.get(6, 6)); // bottom-right corner (br wins overlap)
+    try std.testing.expectEqual(dark, ps.get(4, 6)); // bottom edge interior
+    try std.testing.expectEqual(dark, ps.get(6, 4)); // right edge interior
+    try std.testing.expectEqual(dark, ps.get(6, 6)); // bottom-right corner (br wins overlap)
     // Interior untouched (zeroed at init).
-    try testing.expectEqual(@as(Rgba, 0), ps.get(3, 3));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(3, 3));
 }
 
 test "sunkenFrame: recessed — dark top/left, light bottom/right (inverse of raised)" {
-    var ps = try PixelSurface.init(testing.allocator, 8, 8);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 8, 8);
+    defer ps.deinit(std.testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 8, .h = 8 });
     const light: Rgba = 0xCCCCCC;
     const dark: Rgba = 0x222222;
     painter.sunkenFrame(.{ .x = 0, .y = 0, .w = 8, .h = 8 }, light, dark, 1);
     // Top/left = dark (the recess shadow); bottom/right = light.
-    try testing.expectEqual(dark, ps.get(3, 0)); // top edge
-    try testing.expectEqual(dark, ps.get(0, 3)); // left edge
-    try testing.expectEqual(light, ps.get(3, 7)); // bottom edge
-    try testing.expectEqual(light, ps.get(7, 3)); // right edge
+    try std.testing.expectEqual(dark, ps.get(3, 0)); // top edge
+    try std.testing.expectEqual(dark, ps.get(0, 3)); // left edge
+    try std.testing.expectEqual(light, ps.get(3, 7)); // bottom edge
+    try std.testing.expectEqual(light, ps.get(7, 3)); // right edge
 }
 
 test "bevelFrame: edges clip to the painter rect (never escapes arranged bounds)" {
-    var ps = try PixelSurface.init(testing.allocator, 8, 8);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 8, 8);
+    defer ps.deinit(std.testing.allocator);
     // Clip rect is the inner 4×4 at (2,2). A frame whose OWN rect is the same 4×4: its top/left edges sit
     // at the clip origin and its bottom/right edges at the clip's far edge — fully inside, nothing escapes.
     var painter = PixelPainter.init(&ps, .{ .x = 2, .y = 2, .w = 4, .h = 4 });
     painter.bevelFrame(.{ .x = 2, .y = 2, .w = 4, .h = 4 }, 0xCCCCCC, 0x222222, 1);
     // Light top/left at the clip origin.
-    try testing.expectEqual(@as(Rgba, 0xCCCCCC), ps.get(2, 2));
+    try std.testing.expectEqual(@as(Rgba, 0xCCCCCC), ps.get(2, 2));
     // Dark bottom/right at the clip's far edge (2+4-1 = 5).
-    try testing.expectEqual(@as(Rgba, 0x222222), ps.get(5, 5));
+    try std.testing.expectEqual(@as(Rgba, 0x222222), ps.get(5, 5));
     // Nothing outside the clip (e.g. (0,0), (1,1), (6,6), (7,7)) is written — the S1 containment contract.
-    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 0));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(1, 1));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(6, 6));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(7, 7));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(0, 0));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(1, 1));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(6, 6));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(7, 7));
 }
 
 test "bevelFrame: a frame larger than the clip is clamped to the clip (no OOB)" {
-    var ps = try PixelSurface.init(testing.allocator, 8, 8);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 8, 8);
+    defer ps.deinit(std.testing.allocator);
     // The frame's OWN rect spans the full surface but the painter clip is the inner 4×4: the frame's own
     // edges (rows/cols 0 and 7) lie OUTSIDE the clip, so the clip stays empty — the containment floor.
     var painter = PixelPainter.init(&ps, .{ .x = 2, .y = 2, .w = 4, .h = 4 });
     painter.bevelFrame(.{ .x = 0, .y = 0, .w = 8, .h = 8 }, 0xCCCCCC, 0x222222, 1);
-    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p); // nothing of the frame intersects the clip
+    for (ps.pixels) |p| try std.testing.expectEqual(@as(Rgba, 0), p); // nothing of the frame intersects the clip
 }
 
 test "bevelFrame: thicker edge bands (thickness=2)" {
-    var ps = try PixelSurface.init(testing.allocator, 8, 8);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 8, 8);
+    defer ps.deinit(std.testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 8, .h = 8 });
     const light: Rgba = 0xCCCCCC;
     const dark: Rgba = 0x222222;
     painter.bevelFrame(.{ .x = 0, .y = 0, .w = 8, .h = 8 }, light, dark, 2);
     // Top 2 rows light at the left-ish; both rows of the top band.
-    try testing.expectEqual(light, ps.get(3, 0));
-    try testing.expectEqual(light, ps.get(3, 1)); // second row of the band
-    try testing.expectEqual(@as(Rgba, 0), ps.get(3, 2)); // below the 2px band, interior
+    try std.testing.expectEqual(light, ps.get(3, 0));
+    try std.testing.expectEqual(light, ps.get(3, 1)); // second row of the band
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(3, 2)); // below the 2px band, interior
     // Bottom 2 rows dark.
-    try testing.expectEqual(dark, ps.get(3, 7));
-    try testing.expectEqual(dark, ps.get(3, 6));
+    try std.testing.expectEqual(dark, ps.get(3, 7));
+    try std.testing.expectEqual(dark, ps.get(3, 6));
 }
 
 test "bevelFrame: narrow rect — shadow does not overwrite lit edge (w < 2×thickness)" {
     // At w=3, thickness=2: without the fix the right-shadow band (width 2) starts at x=1,
     // overwriting the lit left-band at x=1 and leaving only x=0 lit. With the fix the shadow
     // is clamped to width 1 at x=2, so x=0..1 remain lit.
-    var ps = try PixelSurface.init(testing.allocator, 10, 10);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 10, 10);
+    defer ps.deinit(std.testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 10, .h = 10 });
     const light: Rgba = 0xCCCCCC;
     const dark: Rgba = 0x111111;
     painter.bevelFrame(.{ .x = 0, .y = 0, .w = 3, .h = 8 }, light, dark, 2);
-    try testing.expectEqual(light, ps.get(0, 0)); // top-left corner: lit
-    try testing.expectEqual(light, ps.get(1, 0)); // x=1, y=0: lit (left-band width=2; shadow must not reach here)
-    try testing.expectEqual(dark, ps.get(2, 0)); // x=2, y=0: shadow right-edge (clamped 1px at x=2)
+    try std.testing.expectEqual(light, ps.get(0, 0)); // top-left corner: lit
+    try std.testing.expectEqual(light, ps.get(1, 0)); // x=1, y=0: lit (left-band width=2; shadow must not reach here)
+    try std.testing.expectEqual(dark, ps.get(2, 0)); // x=2, y=0: shadow right-edge (clamped 1px at x=2)
 }
 
 test "etchedFrame: outer recessed + inner raised → engraved groove" {
-    var ps = try PixelSurface.init(testing.allocator, 8, 8);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 8, 8);
+    defer ps.deinit(std.testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 8, .h = 8 });
     const light: Rgba = 0xCCCCCC;
     const dark: Rgba = 0x222222;
     painter.etchedFrame(.{ .x = 0, .y = 0, .w = 8, .h = 8 }, light, dark);
     // Outer top/left = dark (recessed); outer bottom/right = light.
-    try testing.expectEqual(dark, ps.get(4, 0)); // outer top
-    try testing.expectEqual(dark, ps.get(0, 4)); // outer left
-    try testing.expectEqual(light, ps.get(4, 7)); // outer bottom
-    try testing.expectEqual(light, ps.get(7, 4)); // outer right
+    try std.testing.expectEqual(dark, ps.get(4, 0)); // outer top
+    try std.testing.expectEqual(dark, ps.get(0, 4)); // outer left
+    try std.testing.expectEqual(light, ps.get(4, 7)); // outer bottom
+    try std.testing.expectEqual(light, ps.get(7, 4)); // outer right
     // Inner line (inset 1) is inverted: top/left = light, bottom/right = dark.
-    try testing.expectEqual(light, ps.get(4, 1)); // inner top
-    try testing.expectEqual(light, ps.get(1, 4)); // inner left
-    try testing.expectEqual(dark, ps.get(4, 6)); // inner bottom
-    try testing.expectEqual(dark, ps.get(6, 4)); // inner right
+    try std.testing.expectEqual(light, ps.get(4, 1)); // inner top
+    try std.testing.expectEqual(light, ps.get(1, 4)); // inner left
+    try std.testing.expectEqual(dark, ps.get(4, 6)); // inner bottom
+    try std.testing.expectEqual(dark, ps.get(6, 4)); // inner right
 }
 
 test "gradientFill: vertical ramp — endpoints land on first/last row" {
-    var ps = try PixelSurface.init(testing.allocator, 4, 4);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 4, 4);
+    defer ps.deinit(std.testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 4, .h = 4 });
     painter.gradientFill(.{ .x = 0, .y = 0, .w = 4, .h = 4 }, 0x000000, 0xFFFFFF, .vertical);
     // Row 0 = c0 (black), row 3 (last) = c1 (white), full width.
-    try testing.expectEqual(@as(Rgba, 0x000000), ps.get(0, 0));
-    try testing.expectEqual(@as(Rgba, 0x000000), ps.get(3, 0));
-    try testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(0, 3));
-    try testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(3, 3));
+    try std.testing.expectEqual(@as(Rgba, 0x000000), ps.get(0, 0));
+    try std.testing.expectEqual(@as(Rgba, 0x000000), ps.get(3, 0));
+    try std.testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(0, 3));
+    try std.testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(3, 3));
     // A middle row is strictly between (monotone ramp).
     const mid = ps.get(0, 1);
-    try testing.expect(mid > 0x000000 and mid < 0xFFFFFF);
+    try std.testing.expect(mid > 0x000000 and mid < 0xFFFFFF);
     // Within a row the colour is constant (vertical gradient).
-    try testing.expectEqual(ps.get(0, 1), ps.get(3, 1));
+    try std.testing.expectEqual(ps.get(0, 1), ps.get(3, 1));
 }
 
 test "gradientFill: horizontal ramp — endpoints land on first/last column" {
-    var ps = try PixelSurface.init(testing.allocator, 4, 4);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 4, 4);
+    defer ps.deinit(std.testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 4, .h = 4 });
     painter.gradientFill(.{ .x = 0, .y = 0, .w = 4, .h = 4 }, 0x000000, 0xFFFFFF, .horizontal);
-    try testing.expectEqual(@as(Rgba, 0x000000), ps.get(0, 0)); // col 0 = c0
-    try testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(3, 0)); // col 3 = c1
+    try std.testing.expectEqual(@as(Rgba, 0x000000), ps.get(0, 0)); // col 0 = c0
+    try std.testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(3, 0)); // col 3 = c1
     // Within a column the colour is constant (horizontal gradient).
-    try testing.expectEqual(ps.get(1, 0), ps.get(1, 3));
+    try std.testing.expectEqual(ps.get(1, 0), ps.get(1, 3));
 }
 
 test "gradientFill: clips to the painter rect" {
-    var ps = try PixelSurface.init(testing.allocator, 8, 8);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 8, 8);
+    defer ps.deinit(std.testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 2, .y = 2, .w = 4, .h = 4 });
     painter.gradientFill(.{ .x = 2, .y = 2, .w = 4, .h = 4 }, 0x000000, 0xFFFFFF, .vertical);
     // Outside the clip untouched.
-    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 0));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(6, 6));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(0, 0));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(6, 6));
     // First row of the gradient = c0 at the clip origin.
-    try testing.expectEqual(@as(Rgba, 0x000000), ps.get(2, 2));
-    try testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(2, 5)); // last row of the 4-tall ramp
+    try std.testing.expectEqual(@as(Rgba, 0x000000), ps.get(2, 2));
+    try std.testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(2, 5)); // last row of the 4-tall ramp
 }
 
 test "focusRing: dotted inset rectangle (every other pixel)" {
-    var ps = try PixelSurface.init(testing.allocator, 10, 10);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 10, 10);
+    defer ps.deinit(std.testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 10, .h = 10 });
     const ink: Rgba = 0x00FF00;
     // Inset 1 → ring rect is [1,9)×[1,9), i.e. x0=1,y0=1,x1=8,y1=8.
     painter.focusRing(.{ .x = 0, .y = 0, .w = 10, .h = 10 }, ink, 1);
     // The inset moved the ring off the rect edge: the outer edge (row 0 / col 0) is untouched.
-    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 0));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(0, 0));
     // Top-left dot of the ring at (1,1) is inked.
-    try testing.expectEqual(ink, ps.get(1, 1));
+    try std.testing.expectEqual(ink, ps.get(1, 1));
     // Dotted: (2,1) is the gap (every OTHER column), (3,1) inked.
-    try testing.expectEqual(@as(Rgba, 0), ps.get(2, 1));
-    try testing.expectEqual(ink, ps.get(3, 1));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(2, 1));
+    try std.testing.expectEqual(ink, ps.get(3, 1));
     // Far edges: x1=8, y1=8 inked at the corner.
-    try testing.expectEqual(ink, ps.get(8, 1)); // top edge reaches the far column
-    try testing.expectEqual(ink, ps.get(1, 8)); // left edge reaches the far row
+    try std.testing.expectEqual(ink, ps.get(8, 1)); // top edge reaches the far column
+    try std.testing.expectEqual(ink, ps.get(1, 8)); // left edge reaches the far row
 }
 
 test "focusRing: collapsed inner rect draws nothing" {
-    var ps = try PixelSurface.init(testing.allocator, 6, 6);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 6, 6);
+    defer ps.deinit(std.testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 6, .h = 6 });
     // Inset 3 on a 6-wide rect: 6 <= 2*3 → nothing drawn.
     painter.focusRing(.{ .x = 0, .y = 0, .w = 6, .h = 6 }, 0x00FF00, 3);
-    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+    for (ps.pixels) |p| try std.testing.expectEqual(@as(Rgba, 0), p);
 }
 
 test "drawTextProportional: draws atlas text clipped to the painter rect" {
     // 13×8 surface; clip rect is the full surface. Same atlas geometry as the drawTextAtlas test.
-    var ps = try PixelSurface.init(testing.allocator, 13, 8);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 13, 8);
+    defer ps.deinit(std.testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 13, .h = 8 });
     painter.drawTextProportional(&ga.test_atlas, 0, 0, "iW", 0xFFFFFF, 0x000000);
     // 'i' ink at (2,2), 'W' first-row ink at (4,2) — proportional advance ('W' at pen_x=4, not 8).
-    try testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(2, 2));
-    try testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(4, 2));
+    try std.testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(2, 2));
+    try std.testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(4, 2));
 }
 
 test "drawTextProportional: clipped to a narrow painter rect (proportional advance honoured)" {
     // A clip rect narrower than the full string: the 'W' (pen_x=4) is past clip_x1=3 → not drawn.
-    var ps = try PixelSurface.init(testing.allocator, 13, 8);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 13, 8);
+    defer ps.deinit(std.testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 3, .h = 8 });
     painter.drawTextProportional(&ga.test_atlas, 0, 0, "iW", 0xFFFFFF, 0x000000);
     // 'i' ink at (2,2) is inside the clip → drawn.
-    try testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(2, 2));
+    try std.testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(2, 2));
     // 'W' ink at (4,2) is past clip_x1=3 → NOT drawn.
-    try testing.expectEqual(@as(Rgba, 0x000000), ps.get(4, 2));
+    try std.testing.expectEqual(@as(Rgba, 0x000000), ps.get(4, 2));
 }
 
 test "drawTextProportional: a draw origin left/above the clip is a no-op" {
-    var ps = try PixelSurface.init(testing.allocator, 13, 8);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 13, 8);
+    defer ps.deinit(std.testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 5, .y = 0, .w = 8, .h = 8 });
     // Origin x=0 is left of clip.x=5 → nothing drawn.
     painter.drawTextProportional(&ga.test_atlas, 0, 0, "iW", 0xFFFFFF, 0x000000);
-    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+    for (ps.pixels) |p| try std.testing.expectEqual(@as(Rgba, 0), p);
 }
 
 // ── Atlas integration tests ──────────────────────────────────────────────────────────────────────
@@ -3306,13 +3305,13 @@ test "atlasLayoutContext: textWidth uses atlas advances, line_height from atlas"
     var ctx = AtlasContext{ .atlas = &ga.test_atlas };
     const lctx = atlasLayoutContext(&ga.test_atlas, &ctx);
     // "iW" = 4 + 9 = 13 px (atlas advances) — narrower than 2 × 8 = 16 px fixed-cell.
-    try testing.expectEqual(@as(u16, 13), lctx.textWidth("iW"));
-    try testing.expectEqual(@as(u16, 0), lctx.textWidth(""));
+    try std.testing.expectEqual(@as(u16, 13), lctx.textWidth("iW"));
+    try std.testing.expectEqual(@as(u16, 0), lctx.textWidth(""));
     // line_height comes from test_atlas.line_height = 8.
-    try testing.expectEqual(@as(u16, 8), lctx.line_height);
+    try std.testing.expectEqual(@as(u16, 8), lctx.line_height);
     // unit_w / unit_h must be 1 (pixel LayoutContext).
-    try testing.expectEqual(@as(u16, 1), lctx.unit_w);
-    try testing.expectEqual(@as(u16, 1), lctx.unit_h);
+    try std.testing.expectEqual(@as(u16, 1), lctx.unit_w);
+    try std.testing.expectEqual(@as(u16, 1), lctx.unit_h);
 }
 
 test "atlasLayoutContext: measures proportionally narrower than font8x8_metrics" {
@@ -3328,9 +3327,9 @@ test "atlasLayoutContext: measures proportionally narrower than font8x8_metrics"
     const d_atlas = tb.control.measure(.{ .w = 200, .h = 200 }, atlas_ctx);
     const d_fixed = tb.control.measure(.{ .w = 200, .h = 200 }, fixed_ctx);
     // "iW": atlas = 13px, fixed-cell = 16px. Atlas desired_w < fixed desired_w.
-    try testing.expect(d_atlas.w < d_fixed.w);
-    try testing.expectEqual(@as(u16, 13), d_atlas.w);
-    try testing.expectEqual(@as(u16, 16), d_fixed.w);
+    try std.testing.expect(d_atlas.w < d_fixed.w);
+    try std.testing.expectEqual(@as(u16, 13), d_atlas.w);
+    try std.testing.expectEqual(@as(u16, 16), d_fixed.w);
 }
 
 test "PixelSurface.drawTextAtlas: draws into surface using atlas proportional advances" {
@@ -3341,17 +3340,17 @@ test "PixelSurface.drawTextAtlas: draws into surface using atlas proportional ad
     // of 'W' (u_start=6, gx=0 in sheet → sheet col 6, row 0 = 255) lands at px=4, py=2.
     const W = 13;
     const H = 8;
-    var ps = try PixelSurface.init(testing.allocator, W, H);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, W, H);
+    defer ps.deinit(std.testing.allocator);
 
     ps.drawTextAtlas(&ga.test_atlas, 0, 0, W, H, "iW", 0xFFFFFF, 0x000000);
 
     // 'i' ink at (col=2, row=2) must be fg=white.
-    try testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(2, 2));
+    try std.testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(2, 2));
     // 'W' first-row ink at (col=4, row=2) must be fg=white.
-    try testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(4, 2));
+    try std.testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(4, 2));
     // Col=3 (gap between 'i' and 'W' backgrounds) must be bg=black.
-    try testing.expectEqual(@as(Rgba, 0x000000), ps.get(3, 2));
+    try std.testing.expectEqual(@as(Rgba, 0x000000), ps.get(3, 2));
 }
 
 test "PixelSurface.metrics: an atlas face routes drawTextPixel through the atlas (present-path wiring)" {
@@ -3360,20 +3359,20 @@ test "PixelSurface.metrics: an atlas face routes drawTextPixel through the atlas
     // drawTextAtlas — i.e. proportional, atlas-driven text — without any control code change.
     const W = 13;
     const H = 8;
-    var ref = try PixelSurface.init(testing.allocator, W, H);
-    defer ref.deinit(testing.allocator);
-    var via = try PixelSurface.init(testing.allocator, W, H);
-    defer via.deinit(testing.allocator);
+    var ref = try PixelSurface.init(std.testing.allocator, W, H);
+    defer ref.deinit(std.testing.allocator);
+    var via = try PixelSurface.init(std.testing.allocator, W, H);
+    defer via.deinit(std.testing.allocator);
 
     ref.drawTextAtlas(&ga.test_atlas, 0, 0, W, H, "iW", 0xFFFFFF, 0x000000);
     var actx = AtlasContext{ .atlas = &ga.test_atlas };
     via.metrics = atlasMetrics(&actx); // an atlas face → drawTextPixel now delegates
     via.drawTextPixel(0, 0, W, H, "iW", 0xFFFFFF, 0x000000);
 
-    try testing.expectEqualSlices(u32, ref.pixels, via.pixels);
+    try std.testing.expectEqualSlices(u32, ref.pixels, via.pixels);
     // And the atlas path is genuinely proportional: 'W' begins at pen col 4 (the advance of 'i'=4),
     // NOT at the fixed 8-px bitmap cell — so col 4 row 2 is inked, distinguishing it from the bitmap path.
-    try testing.expectEqual(@as(Rgba, 0xFFFFFF), via.get(4, 2));
+    try std.testing.expectEqual(@as(Rgba, 0xFFFFFF), via.get(4, 2));
 }
 
 test "PixelSurface.metrics: a bitmap face keeps the monospace path — the two faces diverge (coexistence)" {
@@ -3381,12 +3380,12 @@ test "PixelSurface.metrics: a bitmap face keeps the monospace path — the two f
     // the monospace bitmap path (the default) is preserved, the proportional path is opt-in.
     const W = 20;
     const H = 8;
-    var mono = try PixelSurface.init(testing.allocator, W, H);
-    defer mono.deinit(testing.allocator);
-    var prop = try PixelSurface.init(testing.allocator, W, H);
-    defer prop.deinit(testing.allocator);
+    var mono = try PixelSurface.init(std.testing.allocator, W, H);
+    defer mono.deinit(std.testing.allocator);
+    var prop = try PixelSurface.init(std.testing.allocator, W, H);
+    defer prop.deinit(std.testing.allocator);
 
-    try testing.expect(mono.metrics.face == .bitmap); // default is the bitmap path
+    try std.testing.expect(mono.metrics.face == .bitmap); // default is the bitmap path
     mono.drawTextPixel(0, 0, W, H, "iW", 0xFFFFFF, 0x000000); // fixed 8-px cells → 'W' at col 8
 
     var pctx = AtlasContext{ .atlas = &ga.test_atlas };
@@ -3394,13 +3393,13 @@ test "PixelSurface.metrics: a bitmap face keeps the monospace path — the two f
     prop.drawTextPixel(0, 0, W, H, "iW", 0xFFFFFF, 0x000000); // proportional → 'W' at col 4
 
     // The buffers must differ: monospace vs proportional place 'W' at different columns.
-    try testing.expect(!std.mem.eql(u32, mono.pixels, prop.pixels));
+    try std.testing.expect(!std.mem.eql(u32, mono.pixels, prop.pixels));
 }
 
 test "PixelSurface.drawTextAtlas: clips at surface boundary and clip args" {
     // Surface 6×8. drawTextAtlas with clip_x1=6, clip_y1=8 → surface bounds = effective clip.
-    var ps = try PixelSurface.init(testing.allocator, 6, 8);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 6, 8);
+    defer ps.deinit(std.testing.allocator);
     // No panic, no OOB write.
     ps.drawTextAtlas(&ga.test_atlas, 0, 0, 6, 8, "iWAi", 0xFFFFFF, 0x000000);
     // clip_x1 > surface width is clamped to surface width — no OOB.
@@ -3523,11 +3522,11 @@ test "paintNode (a): native frame containing a CELL leaf — frame native AND th
     // at (0,0) 24×24 px (3×3 cells at 8px); the cell leaf 'h' lands at cell (1,1) = pixel (8,8), inside.
     const restore = core.glyphs.force(.unicode);
     defer restore.restore();
-    var ps = try PixelSurface.init(testing.allocator, 24, 24);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 24, 24);
+    defer ps.deinit(std.testing.allocator);
     ps.theme = &default_pixel_theme;
-    var adapter = try CellAdapter.init(testing.allocator, &ps);
-    defer adapter.deinit(testing.allocator);
+    var adapter = try CellAdapter.init(std.testing.allocator, &ps);
+    defer adapter.deinit(std.testing.allocator);
 
     var leaf = CellLeafStub.init(1, 1, "h"); // cell (1,1) = the frame interior
     leaf.control.rect = .{ .x = 8, .y = 8, .w = 8, .h = 8 };
@@ -3540,27 +3539,27 @@ test "paintNode (a): native frame containing a CELL leaf — frame native AND th
 
     paintControl(&frame.control, &ps, core.default_theme, &adapter);
 
-    try testing.expect(frame.painted); // the frame painted natively
+    try std.testing.expect(frame.painted); // the frame painted natively
     const accent = default_pixel_theme.color(.accent);
     // Frame ring present (native): top-left corner + a top-edge pixel.
-    try testing.expectEqual(accent, ps.get(0, 0));
-    try testing.expectEqual(accent, ps.get(12, 0));
-    try testing.expectEqual(accent, ps.get(23, 23)); // bottom-right corner
+    try std.testing.expectEqual(accent, ps.get(0, 0));
+    try std.testing.expectEqual(accent, ps.get(12, 0));
+    try std.testing.expectEqual(accent, ps.get(23, 23)); // bottom-right corner
     // Interior just inside the ring is NOT inked by the frame (left for the child).
-    try testing.expectEqual(@as(Rgba, 0), ps.get(4, 4));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(4, 4));
     // The CELL leaf 'h' rasterized at cell (1,1): 'h' (0x68) row 0 = 0xE0 → cols 0,1,2 lit at px (8,9,10), y=8.
     const fg = default_pixel_theme.fg;
-    try testing.expectEqual(fg, ps.get(8, 8));
-    try testing.expectEqual(fg, ps.get(9, 8));
-    try testing.expectEqual(fg, ps.get(10, 8));
+    try std.testing.expectEqual(fg, ps.get(8, 8));
+    try std.testing.expectEqual(fg, ps.get(9, 8));
+    try std.testing.expectEqual(fg, ps.get(10, 8));
 }
 
 test "paintNode (b): native frame with a NATIVE child — both native, child clipped inside the parent" {
-    var ps = try PixelSurface.init(testing.allocator, 24, 24);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 24, 24);
+    defer ps.deinit(std.testing.allocator);
     ps.theme = &default_pixel_theme;
-    var adapter = try CellAdapter.init(testing.allocator, &ps);
-    defer adapter.deinit(testing.allocator);
+    var adapter = try CellAdapter.init(std.testing.allocator, &ps);
+    defer adapter.deinit(std.testing.allocator);
 
     var child = FillStub.init();
     child.control.rect = .{ .x = 8, .y = 8, .w = 8, .h = 8 }; // interior block
@@ -3570,24 +3569,24 @@ test "paintNode (b): native frame with a NATIVE child — both native, child cli
 
     paintControl(&frame.control, &ps, core.default_theme, &adapter);
 
-    try testing.expect(frame.painted);
-    try testing.expect(child.painted); // the native child painted directly to pixels
+    try std.testing.expect(frame.painted);
+    try std.testing.expect(child.painted); // the native child painted directly to pixels
     const accent = default_pixel_theme.color(.accent);
     const danger = default_pixel_theme.color(.danger);
-    try testing.expectEqual(accent, ps.get(0, 0)); // frame ring
-    try testing.expectEqual(danger, ps.get(8, 8)); // child fill (its own rect)
-    try testing.expectEqual(danger, ps.get(15, 15)); // child fill far corner (8+8-1)
-    try testing.expectEqual(@as(Rgba, 0), ps.get(16, 16)); // outside the child, interior untouched
+    try std.testing.expectEqual(accent, ps.get(0, 0)); // frame ring
+    try std.testing.expectEqual(danger, ps.get(8, 8)); // child fill (its own rect)
+    try std.testing.expectEqual(danger, ps.get(15, 15)); // child fill far corner (8+8-1)
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(16, 16)); // outside the child, interior untouched
 }
 
 test "paintNode (b'): a NATIVE child arranged OUTSIDE its parent is clipped to the parent's rect" {
     // Clip nesting: the child's rect pokes past the parent; the dispatcher clips it to parent∩child so it
     // can never paint outside the parent. Parent (0,0,16,16); child arranged (8,8,16,16) → only (8..15) shows.
-    var ps = try PixelSurface.init(testing.allocator, 32, 32);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 32, 32);
+    defer ps.deinit(std.testing.allocator);
     ps.theme = &default_pixel_theme;
-    var adapter = try CellAdapter.init(testing.allocator, &ps);
-    defer adapter.deinit(testing.allocator);
+    var adapter = try CellAdapter.init(std.testing.allocator, &ps);
+    defer adapter.deinit(std.testing.allocator);
 
     var child = FillStub.init();
     child.control.rect = .{ .x = 8, .y = 8, .w = 16, .h = 16 }; // extends to (24,24), past the parent
@@ -3598,9 +3597,9 @@ test "paintNode (b'): a NATIVE child arranged OUTSIDE its parent is clipped to t
     paintControl(&frame.control, &ps, core.default_theme, &adapter);
 
     const danger = default_pixel_theme.color(.danger);
-    try testing.expectEqual(danger, ps.get(15, 15)); // inside the parent → painted
-    try testing.expectEqual(@as(Rgba, 0), ps.get(16, 16)); // past the parent's edge → CLIPPED, untouched
-    try testing.expectEqual(@as(Rgba, 0), ps.get(23, 23)); // child's nominal far corner → clipped away
+    try std.testing.expectEqual(danger, ps.get(15, 15)); // inside the parent → painted
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(16, 16)); // past the parent's edge → CLIPPED, untouched
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(23, 23)); // child's nominal far corner → clipped away
 }
 
 test "paintNode (c): 3-deep mix native>cell>native composites correctly" {
@@ -3608,11 +3607,11 @@ test "paintNode (c): 3-deep mix native>cell>native composites correctly" {
     // native grandchild must STILL paint natively over the flushed cells (the ancestor_flushed handoff).
     const restore = core.glyphs.force(.unicode);
     defer restore.restore();
-    var ps = try PixelSurface.init(testing.allocator, 32, 32);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 32, 32);
+    defer ps.deinit(std.testing.allocator);
     ps.theme = &default_pixel_theme;
-    var adapter = try CellAdapter.init(testing.allocator, &ps);
-    defer adapter.deinit(testing.allocator);
+    var adapter = try CellAdapter.init(std.testing.allocator, &ps);
+    defer adapter.deinit(std.testing.allocator);
 
     // Grandchild: a native fill at cell (2,2) = pixel (16,16), 8×8.
     var gchild = FillStub.init();
@@ -3658,18 +3657,18 @@ test "paintNode (c): 3-deep mix native>cell>native composites correctly" {
 
     paintControl(&frame.control, &ps, core.default_theme, &adapter);
 
-    try testing.expect(frame.painted);
-    try testing.expect(gchild.painted);
+    try std.testing.expect(frame.painted);
+    try std.testing.expect(gchild.painted);
     const accent = default_pixel_theme.color(.accent);
     const danger = default_pixel_theme.color(.danger);
     const fg = default_pixel_theme.fg;
-    try testing.expectEqual(accent, ps.get(0, 0)); // outer native frame ring
+    try std.testing.expectEqual(accent, ps.get(0, 0)); // outer native frame ring
     // Middle cell node rasterized its 'h' at cell (1,1) = pixel (8,8): cols 0,1,2 lit.
-    try testing.expectEqual(fg, ps.get(8, 8));
-    try testing.expectEqual(fg, ps.get(10, 8));
+    try std.testing.expectEqual(fg, ps.get(8, 8));
+    try std.testing.expectEqual(fg, ps.get(10, 8));
     // Native grandchild painted OVER the flushed cells at (16,16): danger fill present.
-    try testing.expectEqual(danger, ps.get(16, 16));
-    try testing.expectEqual(danger, ps.get(23, 23));
+    try std.testing.expectEqual(danger, ps.get(16, 16));
+    try std.testing.expectEqual(danger, ps.get(23, 23));
 }
 
 test "paintNode (d): the fully-cell tree is BYTE-IDENTICAL to the legacy flat flush (dual-mode invariant)" {
@@ -3680,21 +3679,21 @@ test "paintNode (d): the fully-cell tree is BYTE-IDENTICAL to the legacy flat fl
     defer restore.restore();
 
     // Reference: direct whole-surface flush.
-    var ps_ref = try PixelSurface.init(testing.allocator, 24, 16);
-    defer ps_ref.deinit(testing.allocator);
+    var ps_ref = try PixelSurface.init(std.testing.allocator, 24, 16);
+    defer ps_ref.deinit(std.testing.allocator);
     ps_ref.theme = &default_pixel_theme;
-    var adapter_ref = try CellAdapter.init(testing.allocator, &ps_ref);
-    defer adapter_ref.deinit(testing.allocator);
+    var adapter_ref = try CellAdapter.init(std.testing.allocator, &ps_ref);
+    defer adapter_ref.deinit(std.testing.allocator);
     adapter_ref.surface.putCluster(0, 0, "h", 1, .default, .default);
     adapter_ref.surface.putCluster(1, 1, "i", 1, .default, .default);
     adapter_ref.flush();
 
     // Recursion: a paintless cell container holding two paintless cell leaves, dispatched via paintControl.
-    var ps_rec = try PixelSurface.init(testing.allocator, 24, 16);
-    defer ps_rec.deinit(testing.allocator);
+    var ps_rec = try PixelSurface.init(std.testing.allocator, 24, 16);
+    defer ps_rec.deinit(std.testing.allocator);
     ps_rec.theme = &default_pixel_theme;
-    var adapter_rec = try CellAdapter.init(testing.allocator, &ps_rec);
-    defer adapter_rec.deinit(testing.allocator);
+    var adapter_rec = try CellAdapter.init(std.testing.allocator, &ps_rec);
+    defer adapter_rec.deinit(std.testing.allocator);
 
     var l0 = CellLeafStub.init(0, 0, "h");
     l0.control.rect = .{ .x = 0, .y = 0, .w = 8, .h = 8 };
@@ -3727,7 +3726,7 @@ test "paintNode (d): the fully-cell tree is BYTE-IDENTICAL to the legacy flat fl
     paintControl(&proot.control, &ps_rec, core.default_theme, &adapter_rec);
 
     // Byte-identical buffers.
-    try testing.expectEqualSlices(u32, ps_ref.pixels, ps_rec.pixels);
+    try std.testing.expectEqualSlices(u32, ps_ref.pixels, ps_rec.pixels);
 }
 
 test "paintNode (d, recursion): a cell root over a native sibling flushes ONCE; its cell child does not re-flush over the native ink" {
@@ -3737,11 +3736,11 @@ test "paintNode (d, recursion): a cell root over a native sibling flushes ONCE; 
     // (`ancestor_flushed`), else its own region flush would clobber the native ink.
     const restore = core.glyphs.force(.unicode);
     defer restore.restore();
-    var ps = try PixelSurface.init(testing.allocator, 24, 16);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 24, 16);
+    defer ps.deinit(std.testing.allocator);
     ps.theme = &default_pixel_theme;
-    var adapter = try CellAdapter.init(testing.allocator, &ps);
-    defer adapter.deinit(testing.allocator);
+    var adapter = try CellAdapter.init(std.testing.allocator, &ps);
+    defer adapter.deinit(std.testing.allocator);
 
     var fill = FillStub.init();
     fill.control.rect = .{ .x = 8, .y = 0, .w = 8, .h = 8 };
@@ -3769,316 +3768,316 @@ test "paintNode (d, recursion): a cell root over a native sibling flushes ONCE; 
     cell_kid.control.render(&adapter.surface);
     paintControlPolicy(&root.control, &ps, &s7_native_theme, &adapter, .{});
 
-    try testing.expect(fill.painted);
+    try std.testing.expect(fill.painted);
     const danger = default_pixel_theme.color(.danger);
-    try testing.expectEqual(danger, ps.get(8, 0)); // the native fill survived the cell sibling
-    try testing.expectEqual(danger, ps.get(15, 7));
+    try std.testing.expectEqual(danger, ps.get(8, 0)); // the native fill survived the cell sibling
+    try std.testing.expectEqual(danger, ps.get(15, 7));
 }
 
 test "CellAdapter.setOriginY: snaps down to a whole cell row and sets both origins together" {
-    var ps = try PixelSurface.init(testing.allocator, 16, 16);
-    defer ps.deinit(testing.allocator);
-    var adapter = try CellAdapter.init(testing.allocator, &ps);
-    defer adapter.deinit(testing.allocator);
-    try testing.expectEqual(@as(u32, 8), adapter.setOriginY(13)); // font8x8: cell_h 8
-    try testing.expectEqual(@as(u32, 8), ps.origin_y);
-    try testing.expectEqual(@as(u16, 1), adapter.surface.origin_y);
-    try testing.expectEqual(@as(u32, 0), adapter.setOriginY(7));
-    try testing.expectEqual(@as(u32, 0), ps.origin_y);
-    try testing.expectEqual(@as(u16, 0), adapter.surface.origin_y);
-    try testing.expectEqual(@as(u32, 16), adapter.setOriginY(16));
-    try testing.expectEqual(@as(u16, 2), adapter.surface.origin_y);
+    var ps = try PixelSurface.init(std.testing.allocator, 16, 16);
+    defer ps.deinit(std.testing.allocator);
+    var adapter = try CellAdapter.init(std.testing.allocator, &ps);
+    defer adapter.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(u32, 8), adapter.setOriginY(13)); // font8x8: cell_h 8
+    try std.testing.expectEqual(@as(u32, 8), ps.origin_y);
+    try std.testing.expectEqual(@as(u16, 1), adapter.surface.origin_y);
+    try std.testing.expectEqual(@as(u32, 0), adapter.setOriginY(7));
+    try std.testing.expectEqual(@as(u32, 0), ps.origin_y);
+    try std.testing.expectEqual(@as(u16, 0), adapter.surface.origin_y);
+    try std.testing.expectEqual(@as(u32, 16), adapter.setOriginY(16));
+    try std.testing.expectEqual(@as(u16, 2), adapter.surface.origin_y);
 }
 
 test "PixelSurface.wrap: pitch below width and a short buffer are errors; a tight last row is fine" {
     var buf: [34]u32 = @splat(0);
-    try testing.expectError(error.BadPitch, PixelSurface.wrap(&buf, 10, 3, 9, .{}));
-    try testing.expectError(error.BufferTooSmall, PixelSurface.wrap(buf[0..33], 10, 3, 12, .{})); // needs 12*2+10 = 34
+    try std.testing.expectError(error.BadPitch, PixelSurface.wrap(&buf, 10, 3, 9, .{}));
+    try std.testing.expectError(error.BufferTooSmall, PixelSurface.wrap(buf[0..33], 10, 3, 12, .{})); // needs 12*2+10 = 34
     const ps = try PixelSurface.wrap(&buf, 10, 3, 12, .{}); // 12*2+10 = 34 fits
-    try testing.expectEqual(@as(u32, 12), ps.pitch);
-    try testing.expectEqual(@as(usize, 34), @as(usize, ps.pitch) * (ps.height - 1) + ps.width);
+    try std.testing.expectEqual(@as(u32, 12), ps.pitch);
+    try std.testing.expectEqual(@as(usize, 34), @as(usize, ps.pitch) * (ps.height - 1) + ps.width);
 }
 
 // ── S10 geometric primitive tests (task 01KW1FGEK) ───────────────────────────────────────────────
 
 test "fillTriangle: axis-aligned right triangle fills the right pixels" {
     // Vertices: (0,0), (4,0), (0,4) — a lower-left right triangle on a 6×6 surface.
-    var ps = try PixelSurface.init(testing.allocator, 6, 6);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 6, 6);
+    defer ps.deinit(std.testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 6, .h = 6 });
     const col: Rgba = 0xFF0000;
     painter.fillTriangle(0, 0, 4, 0, 0, 4, col);
     // The diagonal goes from (4,0) to (0,4): at row y, the rightmost x is 4-y.
     // Row 0: x=[0..4] all filled.
-    try testing.expectEqual(col, ps.get(0, 0));
-    try testing.expectEqual(col, ps.get(4, 0));
+    try std.testing.expectEqual(col, ps.get(0, 0));
+    try std.testing.expectEqual(col, ps.get(4, 0));
     // Row 2: x=[0..2] filled, x=3 outside.
-    try testing.expectEqual(col, ps.get(0, 2));
-    try testing.expectEqual(col, ps.get(2, 2));
+    try std.testing.expectEqual(col, ps.get(0, 2));
+    try std.testing.expectEqual(col, ps.get(2, 2));
     // Row 4: x=[0..0] only (the tip).
-    try testing.expectEqual(col, ps.get(0, 4));
+    try std.testing.expectEqual(col, ps.get(0, 4));
     // Outside the triangle: (5,0) untouched.
-    try testing.expectEqual(@as(Rgba, 0), ps.get(5, 0));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(5, 0));
     // Row 5: completely outside.
-    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 5));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(0, 5));
 }
 
 test "fillTriangle: upward-pointing equilateral-ish triangle (▲ shape)" {
     // Vertices: (4,0) top, (0,4) bottom-left, (8,4) bottom-right — approximates ▲ on a 10×6 surface.
-    var ps = try PixelSurface.init(testing.allocator, 10, 6);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 10, 6);
+    defer ps.deinit(std.testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 10, .h = 6 });
     const col: Rgba = 0x00FF00;
     painter.fillTriangle(4, 0, 0, 4, 8, 4, col);
     // Apex (4,0) must be filled.
-    try testing.expectEqual(col, ps.get(4, 0));
+    try std.testing.expectEqual(col, ps.get(4, 0));
     // Base row y=4: x=[0..8] filled (the full base).
-    try testing.expectEqual(col, ps.get(0, 4));
-    try testing.expectEqual(col, ps.get(8, 4));
+    try std.testing.expectEqual(col, ps.get(0, 4));
+    try std.testing.expectEqual(col, ps.get(8, 4));
     // Centre of triangle — should be inside.
-    try testing.expectEqual(col, ps.get(4, 2));
+    try std.testing.expectEqual(col, ps.get(4, 2));
     // Outside the bounding box: (9,4) and (4,5) untouched.
-    try testing.expectEqual(@as(Rgba, 0), ps.get(9, 4));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(4, 5));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(9, 4));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(4, 5));
 }
 
 test "fillTriangle: clips to the painter rect (S1 containment)" {
     // Triangle spans the full 8×8 surface but the painter clip is [2,6)×[2,6).
-    var ps = try PixelSurface.init(testing.allocator, 8, 8);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 8, 8);
+    defer ps.deinit(std.testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 2, .y = 2, .w = 4, .h = 4 });
     painter.fillTriangle(0, 0, 7, 0, 0, 7, 0xFFFFFF);
     // Nothing outside the clip should be written.
-    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 0));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(1, 1));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(6, 6));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(7, 7));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(0, 0));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(1, 1));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(6, 6));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(7, 7));
     // At least the clip origin (2,2) may be filled if it's inside the triangle.
     // (0,0)-(7,0)-(0,7) diagonal: at (2,2), is it inside? Yes: 2+2=4 < 7. Row 2, x≤5.
-    try testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(2, 2));
+    try std.testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(2, 2));
 }
 
 test "fillTriangle: degenerate — all three vertices on the same row draws a horizontal segment" {
-    var ps = try PixelSurface.init(testing.allocator, 8, 8);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 8, 8);
+    defer ps.deinit(std.testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 8, .h = 8 });
     // All on row 3: segment from x=1 to x=5.
     painter.fillTriangle(1, 3, 5, 3, 3, 3, 0xAAAAAA);
-    try testing.expectEqual(@as(Rgba, 0xAAAAAA), ps.get(1, 3));
-    try testing.expectEqual(@as(Rgba, 0xAAAAAA), ps.get(5, 3));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 3));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(6, 3));
+    try std.testing.expectEqual(@as(Rgba, 0xAAAAAA), ps.get(1, 3));
+    try std.testing.expectEqual(@as(Rgba, 0xAAAAAA), ps.get(5, 3));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(0, 3));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(6, 3));
     // No other rows written.
-    try testing.expectEqual(@as(Rgba, 0), ps.get(3, 2));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(3, 4));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(3, 2));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(3, 4));
 }
 
 test "fillTriangle: zero-area triangle (two vertices identical) draws exactly its one edge" {
-    var ps = try PixelSurface.init(testing.allocator, 4, 4);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 4, 4);
+    defer ps.deinit(std.testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 4, .h = 4 });
     // Two vertices identical — degenerates to a line or point.
     painter.fillTriangle(1, 1, 1, 1, 3, 3, 0x111111);
     // The degenerate triangle collapses to its one real edge: the diagonal (1,1)-(3,3), nothing else.
     for (0..4) |y| for (0..4) |x| {
         const want: Rgba = if (x == y and x >= 1) 0x111111 else 0;
-        try testing.expectEqual(want, ps.get(@intCast(x), @intCast(y)));
+        try std.testing.expectEqual(want, ps.get(@intCast(x), @intCast(y)));
     };
 }
 
 // ── strokeLine tests ─────────────────────────────────────────────────────────────────────────────
 
 test "strokeLine: horizontal line — all pixels on that row filled" {
-    var ps = try PixelSurface.init(testing.allocator, 8, 4);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 8, 4);
+    defer ps.deinit(std.testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 8, .h = 4 });
     painter.strokeLine(1, 2, 6, 2, 0x0000FF, 1);
     // All columns 1..6 on row 2 must be written.
     var x: u32 = 1;
-    while (x <= 6) : (x += 1) try testing.expectEqual(@as(Rgba, 0x0000FF), ps.get(x, 2));
+    while (x <= 6) : (x += 1) try std.testing.expectEqual(@as(Rgba, 0x0000FF), ps.get(x, 2));
     // Columns 0 and 7 untouched.
-    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 2));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(7, 2));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(0, 2));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(7, 2));
     // Other rows untouched.
-    try testing.expectEqual(@as(Rgba, 0), ps.get(3, 1));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(3, 3));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(3, 1));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(3, 3));
 }
 
 test "strokeLine: vertical line — all pixels on that column filled" {
-    var ps = try PixelSurface.init(testing.allocator, 4, 8);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 4, 8);
+    defer ps.deinit(std.testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 4, .h = 8 });
     painter.strokeLine(2, 1, 2, 6, 0xFF0000, 1);
     var y: u32 = 1;
-    while (y <= 6) : (y += 1) try testing.expectEqual(@as(Rgba, 0xFF0000), ps.get(2, y));
+    while (y <= 6) : (y += 1) try std.testing.expectEqual(@as(Rgba, 0xFF0000), ps.get(2, y));
     // Row 0 and 7 untouched.
-    try testing.expectEqual(@as(Rgba, 0), ps.get(2, 0));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(2, 7));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(2, 0));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(2, 7));
     // Other columns untouched.
-    try testing.expectEqual(@as(Rgba, 0), ps.get(1, 3));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(3, 3));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(1, 3));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(3, 3));
 }
 
 test "strokeLine: shallow diagonal (dx > dy) — endpoints hit" {
-    var ps = try PixelSurface.init(testing.allocator, 10, 5);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 10, 5);
+    defer ps.deinit(std.testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 10, .h = 5 });
     painter.strokeLine(0, 0, 8, 2, 0x00FFFF, 1);
     // Endpoints must be written.
-    try testing.expectEqual(@as(Rgba, 0x00FFFF), ps.get(0, 0));
-    try testing.expectEqual(@as(Rgba, 0x00FFFF), ps.get(8, 2));
+    try std.testing.expectEqual(@as(Rgba, 0x00FFFF), ps.get(0, 0));
+    try std.testing.expectEqual(@as(Rgba, 0x00FFFF), ps.get(8, 2));
 }
 
 test "strokeLine: steep diagonal (dy > dx) — endpoints hit" {
-    var ps = try PixelSurface.init(testing.allocator, 5, 10);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 5, 10);
+    defer ps.deinit(std.testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 5, .h = 10 });
     painter.strokeLine(1, 0, 3, 8, 0xFF00FF, 1);
     // Endpoints hit.
-    try testing.expectEqual(@as(Rgba, 0xFF00FF), ps.get(1, 0));
-    try testing.expectEqual(@as(Rgba, 0xFF00FF), ps.get(3, 8));
+    try std.testing.expectEqual(@as(Rgba, 0xFF00FF), ps.get(1, 0));
+    try std.testing.expectEqual(@as(Rgba, 0xFF00FF), ps.get(3, 8));
 }
 
 test "strokeLine: zero-length line (x0==x1, y0==y1) draws a single pixel" {
-    var ps = try PixelSurface.init(testing.allocator, 4, 4);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 4, 4);
+    defer ps.deinit(std.testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 4, .h = 4 });
     painter.strokeLine(2, 2, 2, 2, 0xFFFFFF, 1);
-    try testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(2, 2));
+    try std.testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(2, 2));
     // Neighbours untouched.
-    try testing.expectEqual(@as(Rgba, 0), ps.get(1, 2));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(3, 2));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(1, 2));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(3, 2));
 }
 
 test "strokeLine: clips to the painter rect (S1 containment)" {
     // A horizontal line from (0,0) to (7,0) on a surface where the clip starts at x=3.
-    var ps = try PixelSurface.init(testing.allocator, 8, 4);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 8, 4);
+    defer ps.deinit(std.testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 3, .y = 0, .w = 5, .h = 4 });
     painter.strokeLine(0, 0, 7, 0, 0xABCDEF, 1);
     // Columns 0..2 are outside the clip — must be untouched.
-    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 0));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(2, 0));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(0, 0));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(2, 0));
     // Columns 3..7 are inside the clip — written (the line runs through them).
-    try testing.expectEqual(@as(Rgba, 0xABCDEF), ps.get(3, 0));
-    try testing.expectEqual(@as(Rgba, 0xABCDEF), ps.get(7, 0));
+    try std.testing.expectEqual(@as(Rgba, 0xABCDEF), ps.get(3, 0));
+    try std.testing.expectEqual(@as(Rgba, 0xABCDEF), ps.get(7, 0));
 }
 
 test "strokeLine: thickness=2 paints a wider band" {
-    var ps = try PixelSurface.init(testing.allocator, 10, 6);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 10, 6);
+    defer ps.deinit(std.testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 10, .h = 6 });
     // Horizontal line at y=3, thickness=2 → rows 2 and 3 painted.
     painter.strokeLine(0, 3, 9, 3, 0x888888, 2);
-    try testing.expectEqual(@as(Rgba, 0x888888), ps.get(5, 2));
-    try testing.expectEqual(@as(Rgba, 0x888888), ps.get(5, 3));
+    try std.testing.expectEqual(@as(Rgba, 0x888888), ps.get(5, 2));
+    try std.testing.expectEqual(@as(Rgba, 0x888888), ps.get(5, 3));
     // Row above and below the band untouched.
-    try testing.expectEqual(@as(Rgba, 0), ps.get(5, 1));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(5, 4));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(5, 1));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(5, 4));
 }
 
 // ── fillCircle / strokeCircle tests ─────────────────────────────────────────────────────────────
 
 test "fillCircle: r=0 draws a single pixel at the centre" {
-    var ps = try PixelSurface.init(testing.allocator, 4, 4);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 4, 4);
+    defer ps.deinit(std.testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 4, .h = 4 });
     painter.fillCircle(2, 2, 0, 0xFFFFFF);
-    try testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(2, 2));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(1, 2));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(3, 2));
+    try std.testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(2, 2));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(1, 2));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(3, 2));
 }
 
 test "fillCircle: r=2 fills inside the circle, leaves outside empty" {
     // 7×7 surface, circle at (3,3) r=2.
-    var ps = try PixelSurface.init(testing.allocator, 7, 7);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 7, 7);
+    defer ps.deinit(std.testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 7, .h = 7 });
     painter.fillCircle(3, 3, 2, 0x00FF00);
     // Centre must be filled.
-    try testing.expectEqual(@as(Rgba, 0x00FF00), ps.get(3, 3));
+    try std.testing.expectEqual(@as(Rgba, 0x00FF00), ps.get(3, 3));
     // Edge of circle: (3, 1) and (3, 5) are on the boundary (dy=2, dx=0 → inside r²=4+0=4, just on it).
-    try testing.expectEqual(@as(Rgba, 0x00FF00), ps.get(3, 1));
-    try testing.expectEqual(@as(Rgba, 0x00FF00), ps.get(3, 5));
+    try std.testing.expectEqual(@as(Rgba, 0x00FF00), ps.get(3, 1));
+    try std.testing.expectEqual(@as(Rgba, 0x00FF00), ps.get(3, 5));
     // Left/right extremes: (1,3) and (5,3).
-    try testing.expectEqual(@as(Rgba, 0x00FF00), ps.get(1, 3));
-    try testing.expectEqual(@as(Rgba, 0x00FF00), ps.get(5, 3));
+    try std.testing.expectEqual(@as(Rgba, 0x00FF00), ps.get(1, 3));
+    try std.testing.expectEqual(@as(Rgba, 0x00FF00), ps.get(5, 3));
     // Outside: corner (0,0) and beyond.
-    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 0));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(6, 6));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(0, 0));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(6, 6));
 }
 
 test "fillCircle: clips to the painter rect (S1 containment)" {
     // Circle at (4,4) r=3 on a 10×10 surface, but painter clip is [0,4)×[0,4).
-    var ps = try PixelSurface.init(testing.allocator, 10, 10);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 10, 10);
+    defer ps.deinit(std.testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 4, .h = 4 });
     painter.fillCircle(4, 4, 3, 0xFF0000);
     // Nothing outside the [0,4)×[0,4) clip must be written.
-    try testing.expectEqual(@as(Rgba, 0), ps.get(4, 4));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(9, 9));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 4));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(4, 0));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(4, 4));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(9, 9));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(0, 4));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(4, 0));
 }
 
 test "fillCircle: r=3 full disc — spot-checks inside vs just outside" {
     // 9×9 surface, circle at (4,4) r=3: all pixels with dist²<=9 filled, dist²>9 empty.
-    var ps = try PixelSurface.init(testing.allocator, 9, 9);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 9, 9);
+    defer ps.deinit(std.testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 9, .h = 9 });
     painter.fillCircle(4, 4, 3, 0x0000FF);
     // Spot-check: (4,4) centre — inside.
-    try testing.expectEqual(@as(Rgba, 0x0000FF), ps.get(4, 4));
+    try std.testing.expectEqual(@as(Rgba, 0x0000FF), ps.get(4, 4));
     // (4,1): dy=3, dx=0 → dist²=9 — on boundary, filled.
-    try testing.expectEqual(@as(Rgba, 0x0000FF), ps.get(4, 1));
+    try std.testing.expectEqual(@as(Rgba, 0x0000FF), ps.get(4, 1));
     // (2,2): dx=2,dy=2 → dist²=8 ≤ 9 — inside.
-    try testing.expectEqual(@as(Rgba, 0x0000FF), ps.get(2, 2));
+    try std.testing.expectEqual(@as(Rgba, 0x0000FF), ps.get(2, 2));
     // (1,4): dx=3, dy=0 — on boundary, filled.
-    try testing.expectEqual(@as(Rgba, 0x0000FF), ps.get(1, 4));
+    try std.testing.expectEqual(@as(Rgba, 0x0000FF), ps.get(1, 4));
     // (0,0): dist²=32 — outside.
-    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 0));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(0, 0));
     // (8,8): outside.
-    try testing.expectEqual(@as(Rgba, 0), ps.get(8, 8));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(8, 8));
 }
 
 test "strokeCircle: r=3 outlines the circle perimeter, centre empty" {
-    var ps = try PixelSurface.init(testing.allocator, 9, 9);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 9, 9);
+    defer ps.deinit(std.testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 9, .h = 9 });
     painter.strokeCircle(4, 4, 3, 0xFFFF00);
     // The top/bottom/left/right cardinal points are on the perimeter.
-    try testing.expectEqual(@as(Rgba, 0xFFFF00), ps.get(4, 1)); // top
-    try testing.expectEqual(@as(Rgba, 0xFFFF00), ps.get(4, 7)); // bottom
-    try testing.expectEqual(@as(Rgba, 0xFFFF00), ps.get(1, 4)); // left
-    try testing.expectEqual(@as(Rgba, 0xFFFF00), ps.get(7, 4)); // right
+    try std.testing.expectEqual(@as(Rgba, 0xFFFF00), ps.get(4, 1)); // top
+    try std.testing.expectEqual(@as(Rgba, 0xFFFF00), ps.get(4, 7)); // bottom
+    try std.testing.expectEqual(@as(Rgba, 0xFFFF00), ps.get(1, 4)); // left
+    try std.testing.expectEqual(@as(Rgba, 0xFFFF00), ps.get(7, 4)); // right
     // Centre is NOT filled by stroke.
-    try testing.expectEqual(@as(Rgba, 0), ps.get(4, 4));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(4, 4));
     // Well outside.
-    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 0));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(8, 8));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(0, 0));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(8, 8));
 }
 
 test "strokeCircle: r=0 draws a single pixel" {
-    var ps = try PixelSurface.init(testing.allocator, 4, 4);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 4, 4);
+    defer ps.deinit(std.testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 4, .h = 4 });
     painter.strokeCircle(2, 2, 0, 0xFFFFFF);
-    try testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(2, 2));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(1, 2));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(3, 2));
+    try std.testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(2, 2));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(1, 2));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(3, 2));
 }
 
 test "strokeCircle: clips to the painter rect (S1 containment)" {
-    var ps = try PixelSurface.init(testing.allocator, 10, 10);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 10, 10);
+    defer ps.deinit(std.testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 3, .y = 3, .w = 4, .h = 4 });
     // Circle at (5,5) r=4 — extends to x=1,9 and y=1,9, but clip is [3,7)×[3,7).
     painter.strokeCircle(5, 5, 4, 0xAA00AA);
     // Outside the clip must be untouched.
-    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 5));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(9, 5));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(5, 0));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(5, 9));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(0, 5));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(9, 5));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(5, 0));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(5, 9));
 }
 
 // ── S10: the dual-mode showcase end-to-end (the arrange-on-pixel reconciliation) ───────────────────
@@ -4114,14 +4113,14 @@ test "S10 showcase NATIVE: real Border⊃StackPanel⊃[Button,Checkbox] arranged
     const desired = frame.control.measure(.{ .w = 400, .h = 200 }, pctx);
     frame.control.arrange(.{ .x = 0, .y = 0, .w = desired.w, .h = desired.h });
     // Pixel rects (not cells): the frame spans `desired` PIXELS, the child is inset 8px.
-    try testing.expect(desired.w >= 16 and desired.h >= 16); // at least frame + content in pixels
-    try testing.expectEqual(@as(i32, 8), btn.control.rect.x); // first child inset one cell = 8 px
+    try std.testing.expect(desired.w >= 16 and desired.h >= 16); // at least frame + content in pixels
+    try std.testing.expectEqual(@as(i32, 8), btn.control.rect.x); // first child inset one cell = 8 px
 
-    var ps = try PixelSurface.init(testing.allocator, @intCast(desired.w), @intCast(desired.h));
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, @intCast(desired.w), @intCast(desired.h));
+    defer ps.deinit(std.testing.allocator);
     ps.theme = &default_pixel_theme;
-    var adapter = try CellAdapter.init(testing.allocator, &ps);
-    defer adapter.deinit(testing.allocator);
+    var adapter = try CellAdapter.init(std.testing.allocator, &ps);
+    defer adapter.deinit(std.testing.allocator);
 
     // The caller contract: render the WHOLE cell tree into the adapter up front (the StackPanel's blank
     // fill lands here; the native leaves' stray cell renders are overpainted by their native paint).
@@ -4135,20 +4134,20 @@ test "S10 showcase NATIVE: real Border⊃StackPanel⊃[Button,Checkbox] arranged
     // 1px line is recessed (bevel_dark top/left, bevel_light bottom/right), the INNER 1px wall inverted.
     // So the inner top-left wall pixel (1,1) is the raised lit token (bevel_light = white) — a STROKED
     // edge from the native paint body, NOT a rasterized box-drawing glyph (the dual-mode discriminator).
-    try testing.expect(frame.control.paintEngages(&s7_native_theme));
+    try std.testing.expect(frame.control.paintEngages(&s7_native_theme));
     const bevel_light = default_pixel_theme.resolveCell(.white, false);
     const bevel_dark = default_pixel_theme.resolveCell(.black, false);
-    try testing.expectEqual(bevel_light, ps.get(1, 1)); // inner raised groove wall (lit), native stroke
-    try testing.expectEqual(bevel_light, ps.get(@intCast(desired.w - 1), 0)); // outer recessed light edge (br side, top-right)
+    try std.testing.expectEqual(bevel_light, ps.get(1, 1)); // inner raised groove wall (lit), native stroke
+    try std.testing.expectEqual(bevel_light, ps.get(@intCast(desired.w - 1), 0)); // outer recessed light edge (br side, top-right)
     _ = bevel_dark;
 
     // The Button painted natively: its bevel frame lights the top edge with bevel_light (white). The
     // button sits at the StackPanel's first row inside the frame — its arranged pixel rect top-left.
     // Its native paint engaged (pixel theme) — proven by a lit bevel edge at its rect origin.
-    try testing.expect(btn.control.paintEngages(&s7_native_theme));
+    try std.testing.expect(btn.control.paintEngages(&s7_native_theme));
     const bx: u32 = @intCast(btn.control.rect.x);
     const by: u32 = @intCast(btn.control.rect.y);
-    try testing.expectEqual(bevel_light, ps.get(bx, by)); // the button's lit top-left bevel pixel
+    try std.testing.expectEqual(bevel_light, ps.get(bx, by)); // the button's lit top-left bevel pixel
 }
 
 test "TextBlock native paint agrees with measure: '_' (bottom-row ink) survives an exactly-line_height-tall label" {
@@ -4161,22 +4160,22 @@ test "TextBlock native paint agrees with measure: '_' (bottom-row ink) survives 
     var tb = ctrls.TextBlock.init("_");
     const pctx = layoutContext(font8x8_metrics);
     const d = tb.control.measure(.{ .w = 80, .h = 8 }, pctx);
-    try testing.expectEqual(@as(u16, 8), d.w); // one glyph: 8 px — the exact-fit arrange below is the trap
+    try std.testing.expectEqual(@as(u16, 8), d.w); // one glyph: 8 px — the exact-fit arrange below is the trap
     tb.control.arrange(.{ .x = 0, .y = 0, .w = d.w, .h = 8 });
 
-    var ps = try PixelSurface.init(testing.allocator, 8, 8);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 8, 8);
+    defer ps.deinit(std.testing.allocator);
     ps.theme = &default_pixel_theme;
-    var adapter = try CellAdapter.init(testing.allocator, &ps);
-    defer adapter.deinit(testing.allocator);
+    var adapter = try CellAdapter.init(std.testing.allocator, &ps);
+    defer adapter.deinit(std.testing.allocator);
     tb.control.render(&adapter.surface);
     paintSurface(&tb.control, &ps, &s7_native_theme, &adapter);
 
     // font8x8 '_' = 0xFF on glyph row 7 (its ONLY ink). With origin-anchored paint the whole row lands
     // inside the 8px clip; under the old +pad offset it fell past the rect and read as a space.
     const fg = default_pixel_theme.resolveCell(s7_native_theme.color(.fg), false);
-    try testing.expectEqual(fg, ps.get(0, 7)); // leftmost column too — no x-pad clipping the glyph
-    try testing.expectEqual(fg, ps.get(7, 7)); // rightmost column of the full-width underscore row
+    try std.testing.expectEqual(fg, ps.get(0, 7)); // leftmost column too — no x-pad clipping the glyph
+    try std.testing.expectEqual(fg, ps.get(7, 7)); // rightmost column of the full-width underscore row
 }
 
 test "a paint-capable node mounted after the first frame paints on a native surface with no per-node setup" {
@@ -4190,20 +4189,20 @@ test "a paint-capable node mounted after the first frame paints on a native surf
     var frame = deco.Border.init(&panel.control);
 
     // Nothing was ever walked or flagged: every node engages on a pixel theme, none on a cell theme.
-    try testing.expect(frame.control.paintEngages(&s7_native_theme));
-    try testing.expect(btn.control.paintEngages(&s7_native_theme));
-    try testing.expect(chk.control.paintEngages(&s7_native_theme));
-    try testing.expect(!btn.control.paintEngages(&s7_cell_theme));
+    try std.testing.expect(frame.control.paintEngages(&s7_native_theme));
+    try std.testing.expect(btn.control.paintEngages(&s7_native_theme));
+    try std.testing.expect(chk.control.paintEngages(&s7_native_theme));
+    try std.testing.expect(!btn.control.paintEngages(&s7_cell_theme));
 
     // A late-mounted control really paints: arrange it and paint straight through the native dispatcher.
     btn.control.arrange(.{ .x = 0, .y = 0, .w = 48, .h = 16 });
-    var ps = try PixelSurface.init(testing.allocator, 48, 16);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 48, 16);
+    defer ps.deinit(std.testing.allocator);
     ps.theme = &default_pixel_theme;
-    var adapter = try CellAdapter.init(testing.allocator, &ps);
-    defer adapter.deinit(testing.allocator);
+    var adapter = try CellAdapter.init(std.testing.allocator, &ps);
+    defer adapter.deinit(std.testing.allocator);
     paintControlPolicy(&btn.control, &ps, &s7_native_theme, &adapter, .{});
-    try testing.expectEqual(default_pixel_theme.resolveCell(.white, false), ps.get(0, 0)); // the button's lit bevel corner: not a blank hole
+    try std.testing.expectEqual(default_pixel_theme.resolveCell(.white, false), ps.get(0, 0)); // the button's lit bevel corner: not a blank hole
 }
 
 test "S10 showcase CELL: the SAME tree on a cell theme is PIXEL-IDENTICAL to the legacy CellAdapter flush" {
@@ -4251,27 +4250,27 @@ test "S10 showcase CELL: the SAME tree on a cell theme is PIXEL-IDENTICAL to the
         var frame = deco.Border.init(&panel.control);
         const desired = frame.control.measure(.{ .w = 40, .h = 20 }, core.layout.cell);
         frame.control.arrange(.{ .x = 0, .y = 0, .w = desired.w, .h = desired.h });
-        var ps = try PixelSurface.init(testing.allocator, @as(u32, desired.w) * 8, @as(u32, desired.h) * 8);
+        var ps = try PixelSurface.init(std.testing.allocator, @as(u32, desired.w) * 8, @as(u32, desired.h) * 8);
         ps.theme = &default_pixel_theme;
-        var adapter = try CellAdapter.init(testing.allocator, &ps);
+        var adapter = try CellAdapter.init(std.testing.allocator, &ps);
         frame.control.render(&adapter.surface);
         adapter.flush();
-        const out = try testing.allocator.dupe(u32, ps.pixels);
-        ps.deinit(testing.allocator);
-        adapter.deinit(testing.allocator);
+        const out = try std.testing.allocator.dupe(u32, ps.pixels);
+        ps.deinit(std.testing.allocator);
+        adapter.deinit(std.testing.allocator);
         break :blk out;
     };
-    defer testing.allocator.free(ref);
+    defer std.testing.allocator.free(ref);
 
     // B) force-cell override on the NATIVE theme — must equal the reference (the force-cell toggle leg).
-    const force_cell = try buildAndFlush(testing.allocator, true, true);
-    defer testing.allocator.free(force_cell);
-    try testing.expectEqualSlices(u32, ref, force_cell);
+    const force_cell = try buildAndFlush(std.testing.allocator, true, true);
+    defer std.testing.allocator.free(force_cell);
+    try std.testing.expectEqualSlices(u32, ref, force_cell);
 
     // C) the cell theme (no override) — must ALSO equal the reference (the cell-theme toggle leg).
-    const cell_theme = try buildAndFlush(testing.allocator, false, false);
-    defer testing.allocator.free(cell_theme);
-    try testing.expectEqualSlices(u32, ref, cell_theme);
+    const cell_theme = try buildAndFlush(std.testing.allocator, false, false);
+    defer std.testing.allocator.free(cell_theme);
+    try std.testing.expectEqualSlices(u32, ref, cell_theme);
 }
 
 // ── paints_subtree: the content-owning paint LEAF (the doubled-list fix, 01KW96 BUG #1) ──────────────
@@ -4341,14 +4340,14 @@ test "paintControl: a paints_subtree container is a paint LEAF — its child's p
         .bevel_dark = .black,
         .pixel = .{},
     };
-    var ps = try PixelSurface.init(testing.allocator, 20, 20);
-    defer ps.deinit(testing.allocator);
-    var adapter = try CellAdapter.init(testing.allocator, &ps);
-    defer adapter.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 20, 20);
+    defer ps.deinit(std.testing.allocator);
+    var adapter = try CellAdapter.init(std.testing.allocator, &ps);
+    defer adapter.deinit(std.testing.allocator);
 
     paintControl(&container, &ps, &theme, &adapter);
-    try testing.expectEqual(@as(u32, 1), subtree_counters.container_paints); // the container painted its subtree
-    try testing.expectEqual(@as(u32, 0), subtree_counters.child_paints); // …and the walk did NOT recurse into it
+    try std.testing.expectEqual(@as(u32, 1), subtree_counters.container_paints); // the container painted its subtree
+    try std.testing.expectEqual(@as(u32, 0), subtree_counters.child_paints); // …and the walk did NOT recurse into it
 
     // Control case: clearing paints_subtree (a normal native container) DOES recurse into the child.
     subtree_counters.reset();
@@ -4356,8 +4355,8 @@ test "paintControl: a paints_subtree container is a paint LEAF — its child's p
     plain_vt.paints_subtree = false;
     container.vtable = &plain_vt;
     paintControl(&container, &ps, &theme, &adapter);
-    try testing.expectEqual(@as(u32, 1), subtree_counters.container_paints);
-    try testing.expectEqual(@as(u32, 1), subtree_counters.child_paints); // recursion reaches the child
+    try std.testing.expectEqual(@as(u32, 1), subtree_counters.container_paints);
+    try std.testing.expectEqual(@as(u32, 1), subtree_counters.child_paints); // recursion reaches the child
 }
 
 test "PixelPainter.blitScaled: nearest blocks, cropped by dst, and a scrolled band shows the right source rows" {
@@ -4376,17 +4375,17 @@ test "PixelPainter.blitScaled: nearest blocks, cropped by dst, and a scrolled ba
     // Image at absolute (0, 8), scale 2: rows 8-9 src row 0, rows 10-11 src row 0 (band rows 0-1)...
     p.blitScaled(.{ .x = 0, .y = 8, .w = 4, .h = 4 }, &src, 2, 2, 2);
     // Absolute rows 10 and 11 are the scaled image's rows 2 and 3 = source row 1.
-    try testing.expectEqual(@as(Rgba, 3), ps.get(0, 10));
-    try testing.expectEqual(@as(Rgba, 3), ps.get(1, 11));
-    try testing.expectEqual(@as(Rgba, 4), ps.get(2, 10));
-    try testing.expectEqual(@as(Rgba, 4), ps.get(3, 11));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 12)); // dst.h cropped the image at row 11
+    try std.testing.expectEqual(@as(Rgba, 3), ps.get(0, 10));
+    try std.testing.expectEqual(@as(Rgba, 3), ps.get(1, 11));
+    try std.testing.expectEqual(@as(Rgba, 4), ps.get(2, 10));
+    try std.testing.expectEqual(@as(Rgba, 4), ps.get(3, 11));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(0, 12)); // dst.h cropped the image at row 11
 }
 
 test "drawText: a run starting before a damage cut still shows inside it, glyph for glyph, and nothing outside" {
     const str = "HELLO wide";
-    var full = try PixelSurface.init(testing.allocator, 96, 40);
-    defer full.deinit(testing.allocator);
+    var full = try PixelSurface.init(std.testing.allocator, 96, 40);
+    defer full.deinit(std.testing.allocator);
     var whole = PixelPainter.init(&full, .{ .x = 0, .y = 0, .w = 96, .h = 40 });
     whole.drawText(3, 5, str, 0xFFFFFF, 0x102030);
 
@@ -4397,13 +4396,13 @@ test "drawText: a run starting before a damage cut still shows inside it, glyph 
         .{ .x = 14, .y = 0, .w = 30, .h = 40 },
     };
     for (cuts) |cut| {
-        var part = try PixelSurface.init(testing.allocator, 96, 40);
-        defer part.deinit(testing.allocator);
+        var part = try PixelSurface.init(std.testing.allocator, 96, 40);
+        defer part.deinit(std.testing.allocator);
         @memset(part.pixels, 0x00A5A5A5);
         // The node's own clip is the whole surface; the damage cut is `cut`.
         var painter = PixelPainter.initCut(&part, cut, .{ .x = 0, .y = 0, .w = 96, .h = 40 });
         painter.drawText(3, 5, str, 0xFFFFFF, 0x102030);
-        try testing.expect(!part.clip_unsafe);
+        try std.testing.expect(!part.clip_unsafe);
         var y: u32 = 0;
         while (y < 40) : (y += 1) {
             var x: u32 = 0;
@@ -4412,70 +4411,70 @@ test "drawText: a run starting before a damage cut still shows inside it, glyph 
                 if (cut.contains(x, y)) {
                     // Inside the cut: the same pixel the whole draw wrote (the clear is the caller's, so
                     // only pixels the run covers are compared).
-                    if (full.get(x, y) != 0) try testing.expectEqual(full.get(x, y), got);
-                } else try testing.expectEqual(@as(Rgba, 0x00A5A5A5), got);
+                    if (full.get(x, y) != 0) try std.testing.expectEqual(full.get(x, y), got);
+                } else try std.testing.expectEqual(@as(Rgba, 0x00A5A5A5), got);
             }
         }
     }
 }
 
 test "drawText: a run the cut starts before is drawn; a run that starts before the node's own clip still is not" {
-    var ps = try PixelSurface.init(testing.allocator, 64, 32);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 64, 32);
+    defer ps.deinit(std.testing.allocator);
     // The node's clip starts at x=20: an origin at x=4 was scrolled away and draws nothing at all.
     var painter = PixelPainter.initCut(&ps, .{ .x = 24, .y = 0, .w = 40, .h = 32 }, .{ .x = 20, .y = 0, .w = 44, .h = 32 });
     painter.drawText(4, 0, "WWWWWWWW", 0xFFFFFF, 0x000000);
-    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+    for (ps.pixels) |p| try std.testing.expectEqual(@as(Rgba, 0), p);
     // An origin inside the node's clip but left of the cut draws its visible part.
     painter.drawText(20, 0, "WWWWWWWW", 0xFFFFFF, 0x000000);
-    try testing.expect(ps.get(24, 0) != 0 or ps.get(25, 1) != 0 or ps.get(30, 3) != 0);
+    try std.testing.expect(ps.get(24, 0) != 0 or ps.get(25, 1) != 0 or ps.get(30, 3) != 0);
 }
 
 test "drawTextProportional: an atlas run that starts before a damage cut is skipped and flags the surface unsafe" {
-    var ps = try PixelSurface.init(testing.allocator, 13, 8);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 13, 8);
+    defer ps.deinit(std.testing.allocator);
     var painter = PixelPainter.initCut(&ps, .{ .x = 3, .y = 0, .w = 10, .h = 8 }, .{ .x = 0, .y = 0, .w = 13, .h = 8 });
     painter.drawTextProportional(&ga.test_atlas, 0, 0, "iW", 0xFFFFFF, 0x000000);
-    try testing.expect(ps.clip_unsafe);
-    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+    try std.testing.expect(ps.clip_unsafe);
+    for (ps.pixels) |p| try std.testing.expectEqual(@as(Rgba, 0), p);
     // A run wholly inside the cut draws and leaves the flag alone.
-    var ps2 = try PixelSurface.init(testing.allocator, 13, 8);
-    defer ps2.deinit(testing.allocator);
+    var ps2 = try PixelSurface.init(std.testing.allocator, 13, 8);
+    defer ps2.deinit(std.testing.allocator);
     var p2 = PixelPainter.initCut(&ps2, .{ .x = 0, .y = 0, .w = 13, .h = 8 }, .{ .x = 0, .y = 0, .w = 13, .h = 8 });
     p2.drawTextProportional(&ga.test_atlas, 0, 0, "iW", 0xFFFFFF, 0x000000);
-    try testing.expect(!ps2.clip_unsafe);
-    try testing.expectEqual(@as(Rgba, 0xFFFFFF), ps2.get(2, 2));
+    try std.testing.expect(!ps2.clip_unsafe);
+    try std.testing.expectEqual(@as(Rgba, 0xFFFFFF), ps2.get(2, 2));
 }
 
 // ── 01M970B8K: the face union, the transparent text path, the clip fixes ────────────────────────────
 
 test "FontMetrics.cellW: a bitmap face's cell width, an atlas face's space advance, never 0" {
-    try testing.expectEqual(@as(u16, 8), font8x8_metrics.cellW());
-    try testing.expectEqual(@as(u16, 16), scaledBitmapMetrics(font8x16_metrics, 2).cellW());
+    try std.testing.expectEqual(@as(u16, 8), font8x8_metrics.cellW());
+    try std.testing.expectEqual(@as(u16, 16), scaledBitmapMetrics(font8x16_metrics, 2).cellW());
     var actx = AtlasContext{ .atlas = &ga.test_atlas };
-    try testing.expectEqual(@as(u16, 4), atlasMetrics(&actx).cellW()); // test_atlas.space_advance
-    try testing.expect(font8x8_metrics.bitmapFont() != null);
-    try testing.expect(atlasMetrics(&actx).bitmapFont() == null);
+    try std.testing.expectEqual(@as(u16, 4), atlasMetrics(&actx).cellW()); // test_atlas.space_advance
+    try std.testing.expect(font8x8_metrics.bitmapFont() != null);
+    try std.testing.expect(atlasMetrics(&actx).bitmapFont() == null);
 }
 
 test "an atlas surface keeps a bitmap face for the cell grid: CellAdapter tiles and draws with it" {
-    var ps = try PixelSurface.init(testing.allocator, 32, 32);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 32, 32);
+    defer ps.deinit(std.testing.allocator);
     var actx = AtlasContext{ .atlas = &ga.test_atlas };
     ps.metrics = atlasMetrics(&actx);
     ps.cell_metrics = font8x8_metrics;
-    try testing.expectEqual(@as(u16, 8), ps.cellFont().cellW());
-    var adapter = try CellAdapter.init(testing.allocator, &ps);
-    defer adapter.deinit(testing.allocator);
-    try testing.expectEqual(@as(u16, 4), adapter.surface.w); // 32 / 8, not 32 / the atlas's space advance
+    try std.testing.expectEqual(@as(u16, 8), ps.cellFont().cellW());
+    var adapter = try CellAdapter.init(std.testing.allocator, &ps);
+    defer adapter.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(u16, 4), adapter.surface.w); // 32 / 8, not 32 / the atlas's space advance
     adapter.surface.putCluster(0, 0, "█", 1, .white, .black);
     adapter.flush();
-    try testing.expectEqual(default_palette[7], ps.get(3, 3)); // the full block is drawn: no stale frame
+    try std.testing.expectEqual(default_palette[7], ps.get(3, 3)); // the full block is drawn: no stale frame
 }
 
 test "drawTextPixel: a null bg draws only the ink and leaves every other pixel of the block as it was" {
-    var ps = try PixelSurface.init(testing.allocator, 8, 8);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 8, 8);
+    defer ps.deinit(std.testing.allocator);
     @memset(ps.pixels, 0x445566);
     ps.drawTextPixel(0, 0, 8, 8, "|", 0xFFFFFF, null);
     var lit: usize = 0;
@@ -4483,59 +4482,59 @@ test "drawTextPixel: a null bg draws only the ink and leaves every other pixel o
     for (ps.pixels) |p| {
         if (p == 0xFFFFFF) lit += 1 else if (p == 0x445566) kept += 1;
     }
-    try testing.expect(lit > 0);
-    try testing.expectEqual(@as(usize, 64), lit + kept); // nothing painted with any other colour
+    try std.testing.expect(lit > 0);
+    try std.testing.expectEqual(@as(usize, 64), lit + kept); // nothing painted with any other colour
     // The same run with a bg paints the whole block.
     ps.drawTextPixel(0, 0, 8, 8, "|", 0xFFFFFF, 0x000000);
-    for (ps.pixels) |p| try testing.expect(p == 0xFFFFFF or p == 0x000000);
+    for (ps.pixels) |p| try std.testing.expect(p == 0xFFFFFF or p == 0x000000);
 }
 
 test "drawTextAtlas: a clip that ends above the line draws nothing (no wrapped subtraction through origin_y)" {
     // Band [140, 156); the line is at y = 148 and the clip's bottom edge is y = 116 (above the line). The
     // folded bottom edge `116 - 140` used to wrap to a huge value, so the run drew outside its clip.
-    var ps = try PixelSurface.init(testing.allocator, 16, 16);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 16, 16);
+    defer ps.deinit(std.testing.allocator);
     ps.origin_y = 140;
     @memset(ps.pixels, 0x7A7A7A);
     ps.drawTextAtlas(&ga.test_atlas, 0, 148, 16, 116, "iW", 0xFFFFFF, 0x112233);
-    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0x7A7A7A), p);
+    for (ps.pixels) |p| try std.testing.expectEqual(@as(Rgba, 0x7A7A7A), p);
     // The same through the painter's proportional text.
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 140, .w = 16, .h = 0 });
     painter.drawTextProportional(&ga.test_atlas, 0, 148, "iW", 0xFFFFFF, 0x112233);
-    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0x7A7A7A), p);
+    for (ps.pixels) |p| try std.testing.expectEqual(@as(Rgba, 0x7A7A7A), p);
     // A clip that does reach the line still draws.
     ps.drawTextAtlas(&ga.test_atlas, 0, 148, 16, 156, "iW", 0xFFFFFF, 0x112233);
-    try testing.expect(ps.pixels[8 * 16 + 4] != 0x7A7A7A);
+    try std.testing.expect(ps.pixels[8 * 16 + 4] != 0x7A7A7A);
 }
 
 test "drawTextPixelLead: an atlas face cannot be cut mid-glyph, so nothing is copied and the surface is flagged" {
-    var ps = try PixelSurface.init(testing.allocator, 16, 16);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 16, 16);
+    defer ps.deinit(std.testing.allocator);
     var actx = AtlasContext{ .atlas = &ga.test_atlas };
     ps.metrics = atlasMetrics(&actx);
     @memset(ps.pixels, 0x7A7A7A);
     ps.drawTextPixelLead(0, 0, .{ .x = 2, .y = 0, .w = 16, .h = 16 }, "iW", 0xFFFFFF, 0x000000);
-    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0x7A7A7A), p); // no uninitialised scratch copied in
-    try testing.expect(ps.clip_unsafe);
+    for (ps.pixels) |p| try std.testing.expectEqual(@as(Rgba, 0x7A7A7A), p); // no uninitialised scratch copied in
+    try std.testing.expect(ps.clip_unsafe);
     // A bitmap face cuts: the block straddling the clip's left edge shows only its visible part, in bg + ink.
-    var bm = try PixelSurface.init(testing.allocator, 16, 16);
-    defer bm.deinit(testing.allocator);
+    var bm = try PixelSurface.init(std.testing.allocator, 16, 16);
+    defer bm.deinit(std.testing.allocator);
     @memset(bm.pixels, 0x7A7A7A);
     bm.drawTextPixelLead(0, 0, .{ .x = 4, .y = 0, .w = 16, .h = 16 }, "█", 0xFFFFFF, 0x000000);
-    try testing.expectEqual(@as(Rgba, 0x7A7A7A), bm.get(3, 0)); // left of the clip: untouched
-    try testing.expectEqual(@as(Rgba, 0xFFFFFF), bm.get(4, 0));
+    try std.testing.expectEqual(@as(Rgba, 0x7A7A7A), bm.get(3, 0)); // left of the clip: untouched
+    try std.testing.expectEqual(@as(Rgba, 0xFFFFFF), bm.get(4, 0));
 }
 
 test "paintNode: a paint-less control on an ATLAS surface still shows its text (cell fallback through the bitmap face)" {
     const restore = core.glyphs.force(.unicode);
     defer restore.restore();
-    var ps = try PixelSurface.init(testing.allocator, 24, 24);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 24, 24);
+    defer ps.deinit(std.testing.allocator);
     ps.theme = &default_pixel_theme;
     var actx = AtlasContext{ .atlas = &ga.test_atlas };
     ps.metrics = atlasMetrics(&actx); // the text face is the atlas; the grid keeps `cell_metrics` (font8x8)
-    var adapter = try CellAdapter.init(testing.allocator, &ps);
-    defer adapter.deinit(testing.allocator);
+    var adapter = try CellAdapter.init(std.testing.allocator, &ps);
+    defer adapter.deinit(std.testing.allocator);
 
     var leaf = CellLeafStub.init(1, 1, "h");
     leaf.control.rect = .{ .x = 8, .y = 8, .w = 8, .h = 8 };
@@ -4544,98 +4543,160 @@ test "paintNode: a paint-less control on an ATLAS surface still shows its text (
 
     // 'h' row 0 = 0xE0: cols 0..2 lit at px 8..10, y = 8 (the atlas face's glyph draw drew nothing here).
     const fg = default_pixel_theme.fg;
-    try testing.expectEqual(fg, ps.get(8, 8));
-    try testing.expectEqual(fg, ps.get(10, 8));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(11, 8));
+    try std.testing.expectEqual(fg, ps.get(8, 8));
+    try std.testing.expectEqual(fg, ps.get(10, 8));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(11, 8));
 }
 
 test "drawTextAtlas: a line whose top is above the band's origin is drawn cut at the origin (a scrolled atlas line is not skipped)" {
-    var ps = try PixelSurface.init(testing.allocator, 8, 20);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 8, 20);
+    defer ps.deinit(std.testing.allocator);
     ps.origin_y = 16; // the band shows absolute rows [16, 36)
     // test_atlas: line 8, ascent 8; 'i' is 5 rows with bearing_y 6, so its ink is abs rows y+2 .. y+6.
     // The line at y = 13 has its ink at 15..19: rows 16..19 are in the band, buffer rows 0..3.
     ps.drawTextAtlas(&ga.test_atlas, 0, 13, 8, 36, "i", 0xFFFFFF, null);
-    try testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(2, 16));
-    try testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(2, 19));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(2, 20)); // the ink ends at abs row 19
+    try std.testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(2, 16));
+    try std.testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(2, 19));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(2, 20)); // the ink ends at abs row 19
     // A line wholly above the band, and a clip that ends above the band, draw nothing.
     @memset(ps.pixels, 0);
     ps.drawTextAtlas(&ga.test_atlas, 0, 4, 8, 36, "i", 0xFFFFFF, 0x112233);
     ps.drawTextAtlas(&ga.test_atlas, 0, 13, 8, 15, "i", 0xFFFFFF, 0x112233);
-    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+    for (ps.pixels) |p| try std.testing.expectEqual(@as(Rgba, 0), p);
     // With a bg, the straddler's visible rows are cleared too (rows 16..20 of the 13..21 line).
     ps.drawTextAtlas(&ga.test_atlas, 0, 13, 8, 36, "i", 0xFFFFFF, 0x112233);
-    try testing.expectEqual(@as(Rgba, 0x112233), ps.get(0, 16));
-    try testing.expectEqual(@as(Rgba, 0x112233), ps.get(0, 20));
-    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 21)); // past the line box
+    try std.testing.expectEqual(@as(Rgba, 0x112233), ps.get(0, 16));
+    try std.testing.expectEqual(@as(Rgba, 0x112233), ps.get(0, 20));
+    try std.testing.expectEqual(@as(Rgba, 0), ps.get(0, 21)); // past the line box
 }
 
 test "chrome helpers: sunkenField / raisedPanel return the bevel+pad content rect and paint the frame (01M970B9T)" {
-    var ps = try PixelSurface.init(testing.allocator, 40, 30);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 40, 30);
+    defer ps.deinit(std.testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 40, .h = 30 });
     const t = core.Theme{ .bg = .black, .fg = .green, .accent = .yellow, .danger = .red, .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black };
     const m = core.PixelMetrics{};
     const pad = @as(u32, m.fieldInset());
-    try testing.expectEqual(@as(u16, 6), m.fieldInset()); // bevel 2 + pad 4
+    try std.testing.expectEqual(@as(u16, 6), m.fieldInset()); // bevel 2 + pad 4
     const lit = painter.bevelPairPx(&t, .raised).light;
     const dark = painter.bevelPairPx(&t, .raised).dark;
     const r = PixelRect{ .x = 3, .y = 4, .w = 30, .h = 20 };
 
     const s = painter.sunkenField(r, &t, m);
-    try testing.expectEqual(PixelRect{ .x = 3 + pad, .y = 4 + pad, .w = 30 - 2 * pad, .h = 20 - 2 * pad }, s);
-    try testing.expectEqual(dark, ps.get(3, 4)); // sunken: shadow top-left
-    try testing.expectEqual(lit, ps.get(32, 23)); // lit bottom-right
+    try std.testing.expectEqual(PixelRect{ .x = 3 + pad, .y = 4 + pad, .w = 30 - 2 * pad, .h = 20 - 2 * pad }, s);
+    try std.testing.expectEqual(dark, ps.get(3, 4)); // sunken: shadow top-left
+    try std.testing.expectEqual(lit, ps.get(32, 23)); // lit bottom-right
 
     const p = painter.raisedPanel(r, &t, m);
-    try testing.expectEqual(s, p);
-    try testing.expectEqual(lit, ps.get(3, 4)); // raised: lit top-left
-    try testing.expectEqual(dark, ps.get(32, 23));
+    try std.testing.expectEqual(s, p);
+    try std.testing.expectEqual(lit, ps.get(3, 4)); // raised: lit top-left
+    try std.testing.expectEqual(dark, ps.get(32, 23));
 
     // A rect smaller than twice the inset collapses to zero, never wraps.
     const tiny = painter.sunkenField(.{ .x = 0, .y = 0, .w = 5, .h = 5 }, &t, m);
-    try testing.expectEqual(@as(u32, 0), tiny.w);
-    try testing.expectEqual(@as(u32, 0), tiny.h);
+    try std.testing.expectEqual(@as(u32, 0), tiny.w);
+    try std.testing.expectEqual(@as(u32, 0), tiny.h);
 }
 
 test "chrome helpers: arrowIn centres an up/down triangle; a box too small draws nothing (01M970B9T)" {
-    var ps = try PixelSurface.init(testing.allocator, 16, 16);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 16, 16);
+    defer ps.deinit(std.testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 16, .h = 16 });
     const white: Rgba = 0xFFFFFFFF;
     // 12x12 box: n = max(12/3, 2) = 4 tall, centred: top = (12-4)/2 = 4.
     painter.arrowIn(.{ .x = 0, .y = 0, .w = 12, .h = 12 }, .up, white);
-    try testing.expectEqual(white, ps.get(6, 4)); // the apex pixel, top-centre
-    try testing.expect(ps.get(6, 0) != white and ps.get(0, 6) != white); // nothing outside the glyph
-    try testing.expectEqual(white, ps.get(3, 8)); // ▲'s base is its bottom row...
-    try testing.expect(ps.get(3, 4) != white); // ...and its top row is just the apex
+    try std.testing.expectEqual(white, ps.get(6, 4)); // the apex pixel, top-centre
+    try std.testing.expect(ps.get(6, 0) != white and ps.get(0, 6) != white); // nothing outside the glyph
+    try std.testing.expectEqual(white, ps.get(3, 8)); // ▲'s base is its bottom row...
+    try std.testing.expect(ps.get(3, 4) != white); // ...and its top row is just the apex
     painter.fillRect(.{ .x = 0, .y = 0, .w = 16, .h = 16 }, 0);
     painter.arrowIn(.{ .x = 0, .y = 0, .w = 12, .h = 12 }, .down, white);
-    try testing.expectEqual(white, ps.get(3, 4)); // ▼'s base is its top row
-    try testing.expect(ps.get(3, 8) != white);
-    var ps2 = try PixelSurface.init(testing.allocator, 16, 16);
-    defer ps2.deinit(testing.allocator);
+    try std.testing.expectEqual(white, ps.get(3, 4)); // ▼'s base is its top row
+    try std.testing.expect(ps.get(3, 8) != white);
+    var ps2 = try PixelSurface.init(std.testing.allocator, 16, 16);
+    defer ps2.deinit(std.testing.allocator);
     var p2 = PixelPainter.init(&ps2, .{ .x = 0, .y = 0, .w = 16, .h = 16 });
     p2.arrowIn(.{ .x = 0, .y = 0, .w = 2, .h = 12 }, .down, white); // under 3px wide
     p2.arrowIn(.{ .x = 0, .y = 0, .w = 12, .h = 2 }, .down, white); // no room for the 2px glyph
-    for (0..16) |y| for (0..16) |x| try testing.expect(ps2.get(@intCast(x), @intCast(y)) != white);
+    for (0..16) |y| for (0..16) |x| try std.testing.expect(ps2.get(@intCast(x), @intCast(y)) != white);
 }
 
 test "chrome helpers: rowText inks by cue (plain fg, selected accent, selected_focused bg over accent fill) (01M970B9T)" {
-    var ps = try PixelSurface.init(testing.allocator, 24, 12);
-    defer ps.deinit(testing.allocator);
+    var ps = try PixelSurface.init(std.testing.allocator, 24, 12);
+    defer ps.deinit(std.testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 24, .h = 12 });
     const t = core.Theme{ .bg = .black, .fg = .green, .accent = .yellow, .danger = .red, .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black };
     const band = PixelRect{ .x = 0, .y = 0, .w = 24, .h = 8 };
     painter.rowBand(&t, band, .selected);
-    try testing.expect(ps.get(23, 7) != painter.fill(&t, .accent)); // only selected_focused fills
+    try std.testing.expect(ps.get(23, 7) != painter.fill(&t, .accent)); // only selected_focused fills
     painter.rowBand(&t, band, .selected_focused);
-    try testing.expectEqual(painter.fill(&t, .accent), ps.get(23, 7));
+    try std.testing.expectEqual(painter.fill(&t, .accent), ps.get(23, 7));
     painter.rowText(&t, 0, 0, "I", .selected_focused);
     var found_bg_ink = false;
     for (0..8) |y| for (0..8) |x| {
         if (ps.get(@intCast(x), @intCast(y)) == painter.ink(&t, .bg)) found_bg_ink = true;
     };
-    try testing.expect(found_bg_ink);
+    try std.testing.expect(found_bg_ink);
 }
+
+/// Shared fixtures for the pixel-paint tests every control carries: one native-capable theme, one
+/// cell-only theme, the palette lookup, and a native-shaped `LayoutContext` stub. Reference only from
+/// `test` blocks (these decls are lazy and never compiled into a non-test build).
+pub const testing = struct {
+    /// A pixel-capable theme (`pixel` non-null, so `paintEngages` is true) with distinct, easy-to-sample
+    /// bg / fg / accent / danger / hover / border and bevel pair (cyan light, red dark).
+    pub const native_theme = core.Theme{
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .green,
+        .bevel_light = .cyan,
+        .bevel_dark = .red,
+        .pixel = .{},
+    };
+
+    /// The same colours with `pixel = null`: cell-only, so `paintEngages` is always false.
+    pub const cell_only_theme = core.Theme{
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .green,
+        .bevel_light = .white,
+        .bevel_dark = .black,
+    };
+
+    /// `native_theme` with `border` overridden (for tests that sample the border colour).
+    pub fn nativeWithBorder(border: core.Color) core.Theme {
+        var t = native_theme;
+        t.border = border;
+        return t;
+    }
+
+    /// `cell_only_theme` with `border` overridden.
+    pub fn cellOnlyWithBorder(border: core.Color) core.Theme {
+        var t = cell_only_theme;
+        t.border = border;
+        return t;
+    }
+
+    /// The `0x00RRGGBB` word the default palette gives `c` as a foreground (`is_bg` false) or background.
+    pub fn rgbaOf(c: core.Color, is_bg: bool) Rgba {
+        return default_palette[paletteIndex(c, is_bg)];
+    }
+
+    const default_metrics = core.PixelMetrics{};
+
+    fn byteWidth(_: ?*const anyopaque, s: []const u8) u16 {
+        return @intCast(s.len);
+    }
+
+    /// A native-shaped measure context: 1 px per byte of text, 1x1 layout units, default `PixelMetrics`,
+    /// and the given `line_height`.
+    pub fn nativeCtx(line_h: u16) core.LayoutContext {
+        return .{ .textWidthFn = byteWidth, .line_height = line_h, .unit_w = 1, .unit_h = 1, .pixel = &default_metrics };
+    }
+};

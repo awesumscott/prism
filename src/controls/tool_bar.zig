@@ -17,13 +17,13 @@ const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
-const Color = core.Color;
 const Theme = core.Theme;
 const StackPanel = @import("panels/stack_panel.zig").StackPanel;
 
@@ -255,23 +255,6 @@ test "ToolBar: background fill uses bevel_light color; last row uses border colo
 // ── native pixel paint — the raised toolbar band (rendering Projection 2) ───────────────────────────
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .blue,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-fn rgbaOf(col: Color, is_bg: bool) Rgba {
-    return palette[paletteIndex(col, is_bg)];
-}
 
 test "ToolBar native paint: a RAISED band — lit top/left edge, shadow bottom/right edge" {
     var tb = ToolBar.init(&.{});
@@ -279,9 +262,9 @@ test "ToolBar native paint: a RAISED band — lit top/left edge, shadow bottom/r
     var ps = try PixelSurface.init(testing.allocator, 64, 24);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 24 });
-    tb.control.paint(&painter, tb.control.rect, &native_test_theme);
+    tb.control.paint(&painter, tb.control.rect, &pxt.native_theme);
 
-    const lit = rgbaOf(.cyan, false); // bevel_light (raised top/left)
+    const lit = pxt.rgbaOf(.cyan, false); // bevel_light (raised top/left)
     const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct); // calculated darken (raised bottom/right)
     // Top-left corner sits on both the top and left bevel bands → lit.
     try testing.expectEqual(lit, ps.get(0, 0));
@@ -296,21 +279,11 @@ test "ToolBar native paint: a RAISED band — lit top/left edge, shadow bottom/r
 test "ToolBar native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
     var tb = ToolBar.init(&.{});
     tb.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 24 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .blue,
-        .bevel_light = .white,
-        .bevel_dark = .black,
-    };
-    try testing.expect(!tb.control.paintEngages(&cell_only));
+    try testing.expect(!tb.control.paintEngages(&pxt.cell_only_theme));
     var ps = try PixelSurface.init(testing.allocator, 64, 24);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 24 });
-    tb.control.paint(&painter, tb.control.rect, &cell_only); // must not crash
+    tb.control.paint(&painter, tb.control.rect, &pxt.cell_only_theme); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 

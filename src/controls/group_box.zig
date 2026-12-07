@@ -12,6 +12,7 @@ const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
@@ -267,27 +268,11 @@ test "GroupBox: cell frame is uniform `border` token even when raised; title sta
 // ── S6: native pixel paint — the etched frame + notched title (rendering Projection 2) ─────────────
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
 
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .green,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-fn rgbaOf(col: Color) Rgba {
-    return palette[paletteIndex(col, false)];
-}
 fn paintGroupNative(gb: *GroupBox, ps: *PixelSurface, w: u16, h: u16) void {
     gb.control.rect = .{ .x = 0, .y = 0, .w = w, .h = h };
     var painter = PixelPainter.init(ps, .{ .x = 0, .y = 0, .w = w, .h = h });
-    gb.control.paint(&painter, gb.control.rect, &native_test_theme);
+    gb.control.paint(&painter, gb.control.rect, &pxt.native_theme);
 }
 
 test "GroupBox native paint: an ETCHED groove frame is drawn (the defining feature) + the title is inked" {
@@ -296,7 +281,7 @@ test "GroupBox native paint: an ETCHED groove frame is drawn (the defining featu
     var ps = try PixelSurface.init(testing.allocator, 64, 40);
     defer ps.deinit(testing.allocator);
     paintGroupNative(&gb, &ps, 64, 40);
-    const lit = rgbaOf(.cyan); // bevel_light
+    const lit = pxt.rgbaOf(.cyan, false); // bevel_light
     const dark = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct); // calculated shadow (was bevel_dark)
     // The groove rides notch_y = line_h/2 down. etchedFrame: outer line dark top/left, inner inverts to lit.
     const notch_y: u32 = @as(u32, ps.metrics.line_height) / 2;
@@ -304,7 +289,7 @@ test "GroupBox native paint: an ETCHED groove frame is drawn (the defining featu
     try testing.expectEqual(lit, ps.get(1, notch_y + 1)); // inner groove wall (lit)
     try testing.expectEqual(lit, ps.get(63, 39)); // outer bottom-right = lit
     // The title is inked somewhere along the top row (fg = green), notched over the groove.
-    const title = rgbaOf(.green);
+    const title = pxt.rgbaOf(.green, false);
     var found = false;
     var x: u32 = 0;
     while (x < 64 and !found) : (x += 1) {
@@ -325,19 +310,9 @@ test "GroupBox native paint: a cell-only theme does NOT engage (no crash; surfac
     var ps = try PixelSurface.init(testing.allocator, 64, 40);
     defer ps.deinit(testing.allocator);
     gb.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 40 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .green,
-        .bevel_light = .white,
-        .bevel_dark = .black, // .pixel = null
-    };
-    try testing.expect(!gb.control.paintEngages(&cell_only));
+    try testing.expect(!gb.control.paintEngages(&pxt.cell_only_theme));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 40 });
-    gb.control.paint(&painter, gb.control.rect, &cell_only); // must not crash
+    gb.control.paint(&painter, gb.control.rect, &pxt.cell_only_theme); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
