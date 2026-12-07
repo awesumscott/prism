@@ -6,8 +6,8 @@
 //! the window (never `SendInput`, never a screen read: a process started through interop gets no foreground), and the window
 //! read back with `PrintWindow`.
 //!
-//! Linux (`zig build desktop-verify-x11 -Ddesktop=wgz`): a native test exe that starts an Xvfb of its own (`-displayfd`, abstract
-//! socket only), points `DISPLAY` at it and the Vulkan loader at lavapipe (so no GPU or desktop is needed), and drives the
+//! Linux (`zig build desktop-verify-x11 -Ddesktop=wgz`): a native test exe that starts an Xvfb of its own (a free display number it
+//! picks, unix socket not listened on), points `DISPLAY` at it and the Vulkan loader at lavapipe (so no GPU or desktop is needed), and drives the
 //! window from a second X connection through XTEST (key and pointer events the server makes itself, so they take the whole
 //! input path: XKB for keys and characters, XInput 2 for the pointer), `SetInputFocus` (Xvfb has no window manager), and a
 //! `WM_DELETE_WINDOW` client message for the close; the window is read back with `GetImage`. The connection is wgz's own wire

@@ -146,7 +146,6 @@ pub fn build(b: *std.Build) !void {
         const wgz_dep = wgzFullDep(b, target, optimize);
         if (wgz_dep) |d| {
             if (is_windows) prism_win32.addImport("wgz_input", d.module("wgz_input"));
-            prism_desktop.addImport("wgz", d.module("wgz"));
             desktop_wgz_root = d.module("wgz");
             // The adapters from wgz's events to the core's `ShellEvent`s (`desktop_wgz.zig`), tested here and later
             // imported by the shell; pure functions, so it is a test target before it is anything else.
@@ -312,7 +311,7 @@ pub fn build(b: *std.Build) !void {
         // guard the body, not `continue`, which would be comptime control flow in an inline for).
         // Terminal-runtime examples (`terminal`, and `app` via prism_app) do not build for wasm.
         const wasm_skip = is_wasm and (ex.terminal or ex.app);
-        if ((!ex.win32 or target.result.os.tag == .windows) and !wasm_skip) {
+        if ((!ex.win32 or is_windows) and !wasm_skip) {
             var imports: []const std.Build.Module.Import = &.{.{ .name = "prism", .module = prism }};
             if (ex.terminal) imports = &.{
                 .{ .name = "prism", .module = prism },
@@ -341,12 +340,12 @@ pub fn build(b: *std.Build) !void {
             const exe = b.addExecutable(.{ .name = b.fmt("prism-{s}", .{ex.name}), .root_module = mod });
             // Win32 GUI exes: suppress the console window by default (WINDOWS subsystem).
             // -Dwin32console=true restores CONSOLE so stdout/debug output flows in the terminal.
-            if (ex.win32 and target.result.os.tag == .windows) {
+            if (ex.win32 and is_windows) {
                 exe.subsystem = if (win32console) .console else .windows;
             }
             // Embed the comctl32-v6 manifest so the native controls use the modern themed implementations
             // (floating combo dropdown — no overlap with siblings). Windows targets that link USER32 only.
-            if (target.result.os.tag == .windows and (ex.win32 or ex.app)) {
+            if (is_windows and (ex.win32 or ex.app)) {
                 addManifest(b, mod);
             }
             b.installArtifact(exe);

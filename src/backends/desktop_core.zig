@@ -36,8 +36,6 @@ pub const ShellEvent = union(enum) {
     /// The window can be seen. False (minimized, hidden) means the app's tick still runs, but nothing is painted or
     /// presented until it can.
     visible: bool,
-    /// The surface was lost or reconfigured: the next frame presents the whole buffer without a repaint.
-    expose,
     /// The user asked to close the window: the next frame answers `quit`.
     close,
 };
@@ -201,8 +199,9 @@ fn ctrlLetter(key: Key, char: u21) ?Key {
 /// `enter`; a modifier or lock key is null). Ctrl alone with a letter is that chord, never a control code.
 /// Anything else is text: the platform's `char` when it reported a text scalar, else the key's US legend; but
 /// not while a text control is focused (`text_focused`), where text enters once, as committed text, and not
-/// under Ctrl, Alt or Meta, which make a chord rather than text (AltGr reads as Ctrl+Alt and keeps the
-/// character the platform reported).
+/// under Ctrl or Meta, which make a chord rather than text (AltGr reads as Ctrl+Alt and keeps the
+/// character the platform reported). Alt with an ASCII letter is a chord too, one this host declines, as the
+/// page does (`translateKey`); any other Alt character (macOS Option's composed one) is text.
 pub fn translate(key: Key, mods: Mods, char: u21, text_focused: bool) ?Keystroke {
     const m = key_map.get(key);
     if (m.plain == 0) return Keystroke.fromKey(key, mods);
@@ -211,6 +210,7 @@ pub fn translate(key: Key, mods: Mods, char: u21, text_focused: bool) ?Keystroke
     }
     if (text_focused) return null;
     if (mods.meta or (mods.ctrl and !mods.alt)) return null;
+    if (mods.alt and !mods.ctrl and char <= 0x7F and std.ascii.isAlphabetic(@intCast(char))) return null;
     if (prism.isTextScalar(char)) return .{ .text = char };
     if (mods.ctrl or mods.alt) return null;
     const legend = if (mods.shift) m.shifted else m.plain;
@@ -286,7 +286,6 @@ pub const DesktopApp = struct {
                 }
                 self.visible = v;
             },
-            .expose => self.owed = true,
             .close => self.closing = true,
         }
     }
@@ -308,7 +307,7 @@ pub const DesktopApp = struct {
     }
 
     /// One frame at the shell's monotonic `now`: the session's frame (tick, quit check, gate, paint), then the
-    /// present: the damage rect of a painted frame, the whole surface when one is owed (an expose, or the window
+    /// present: the damage rect of a painted frame, the whole surface when one is owed (the window
     /// shown again), nothing for an idle one, and while hidden only the app's tick and quit check.
     pub fn frame(self: *DesktopApp, now: prism.Instant) Frame {
         if (self.closing) return .quit;
@@ -487,20 +486,13 @@ test "present: the first frame shows the whole surface, an idle one nothing, an 
     try testing.expectEqual(fx.app.session.damage(), d);
 }
 
-test "present: an expose owes the whole surface with no repaint; hidden has no frames and showing owes it" {
+test "present: hidden has no frames and showing owes the whole surface, with no repaint" {
     var fx: Fixture = undefined;
     try fx.setup(.{ .on_tick = onTick });
     defer fx.deinit();
     _ = fx.app.frame(Fixture.at(0));
     const before = fx.app.session.damage();
     const n = fx.rec.n_present;
-    try fx.app.event(.expose);
-    try testing.expectEqual(Frame.painted, fx.app.frame(Fixture.at(1)));
-    try testing.expectEqual(n + 1, fx.rec.n_present);
-    try testing.expectEqual(PixelRect{ .w = 160, .h = 120 }, fx.rec.last());
-    try testing.expectEqual(before, fx.app.session.damage()); // the session painted nothing
-    try testing.expectEqual(Frame.idle, fx.app.frame(Fixture.at(2))); // owed once
-    try testing.expectEqual(n + 1, fx.rec.n_present);
     // Hidden: the tick runs, nothing is painted or presented, even with a repaint due; a close still quits.
     try fx.app.event(.{ .visible = false });
     const t = ticks;
@@ -508,7 +500,7 @@ test "present: an expose owes the whole surface with no repaint; hidden has no f
     try testing.expectEqual(Frame.idle, fx.app.frame(Fixture.at(3)));
     try testing.expectEqual(t + 1, ticks);
     try testing.expectEqual(before, fx.app.session.damage()); // nothing painted
-    try testing.expectEqual(n + 1, fx.rec.n_present);
+    try testing.expectEqual(n, fx.rec.n_present);
     try fx.app.event(.{ .visible = true });
     try testing.expectEqual(Frame.painted, fx.app.frame(Fixture.at(4)));
     try testing.expectEqual(PixelRect{ .w = 160, .h = 120 }, fx.rec.last());

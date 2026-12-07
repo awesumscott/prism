@@ -4,16 +4,16 @@
 //! stop-gap of scrolling a whole frame per key: each frame renders into a `back` surface, diffs it
 //! against the presented `front`, and writes ONLY the changed-cell escapes — minimal blit.
 //!
-//! PLATFORM-FREE BY INJECTION. This file imports only prism's INTERNAL barrels (core/render) — no
+//! PLATFORM-FREE BY INJECTION. This file imports only prism's INTERNAL modules (core, render, input) — no
 //! `ulib`, no `std.posix`, and NOT `@import("prism")` (so it can be re-exported THROUGH the prism
 //! barrel without a self-import cycle, and is host-tested by the barrel's own test root). All I/O is
 //! supplied by the consumer through an `Io` vtable (write bytes / read one byte). On Enix prismtui wires
 //! `Io.write`→`u.write(1,…)` and `Io.readByte`→a 1-byte `u.read(0,…)`; a host test wires them to
-//! in-memory buffers. The diff loop and the arrow-key escape decoder — the whole reusable core — live
+//! in-memory buffers. The diff loop and the VT input decoder — the whole reusable core — live
 //! here, with the one input pump (`pumpInput`: byte source -> `Decoder` -> `routeLoopKey` / `PointerRouter`) that
 //! the hosted `terminal.zig` loop and `run_app.zig`'s Enix loop both call, so the two cannot drift, and the Windows
 //! console's key and mouse records as the VT bytes the `Decoder` reads (`winKeySeq`, `winMouseReport`). Only the
-//! injected functions cross the platform boundary, exactly the seam `enix.zig` left a marker for. (tracker 01KVKHSVP)
+//! injected functions cross the platform boundary. (tracker 01KVKHSVP)
 
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
@@ -198,11 +198,12 @@ pub const ReadOutcome = union(enum) {
     quit,
 };
 
-/// The arrow-key escape decoder — the platform-free heart of input handling, host-tested below. A VT
-/// arrow arrives as `ESC [ <final>` (or `ESC O <final>`); a lone `ESC` is Escape. Because the injected
+/// The VT input decoder — the platform-free heart of input handling, host-tested below. An arrow
+/// arrives as `ESC [ <final>` (or `ESC O <final>`); a lone `ESC` is Escape. Because the injected
 /// `readByte` is non-blocking, the decoder is FED one byte at a time and carries its own state across
 /// calls (it cannot read-ahead like the blocking POSIX backend does). It returns:
 ///   - `.keystroke` when a complete key (text, or a named key as a chord) is decoded;
+///   - `.pointer` when a complete SGR mouse report is decoded (only with `mouse` set);
 ///   - `.pending` when mid-sequence (the byte was consumed, more needed);
 /// A lone ESC only resolves to Escape on the NEXT non-continuation byte (or an explicit `flush`), since
 /// we can't tell "ESC then nothing" from "ESC then [" without the following byte — the standard VT
@@ -796,25 +797,28 @@ fn routeKey(st: *InputState, h: InputHost, ks: key_mod.Keystroke) PumpResult {
 /// U+FFFD, what a malformed UTF-8 sequence decodes to.
 pub const replacement: u21 = 0xFFFD;
 
+/// `front` and `back` differ in size: the diff compares cell for cell, so the host must size them together.
+pub const PresentError = error{DimensionMismatch};
+
 /// One in-place present: render `root` into `back`, diff against `front`, write the minimal delta
 /// through `io`, then swap `front`/`back` (the just-presented frame becomes the next baseline). On the
 /// FIRST present (`force_full`), clear the screen and diff against a blanked `front` so everything
 /// repaints. The caller owns the two same-sized surfaces (Enix prism apps use static buffers, no
-/// allocator). Returns nothing — the surfaces are swapped in place via the in/out pointers.
+/// allocator). The surfaces are swapped in place via the in/out pointers; `error.DimensionMismatch` if they differ in size.
 ///
 /// Unconditional: measures/arranges/renders `back` from scratch every call, regardless of whether
 /// anything actually changed (RISK-1, 01M0VHVAT — this is the expensive half `runEnixTerminal` now
 /// SKIPS on an idle frame by gating on a `prism.Scheduler` instead and calling `presentDiff` alone).
 /// Kept as-is for any direct caller (this file's own tests) that wants the simple, always-repaint
 /// shape with no dirty-tracking of its own.
-pub fn present(io: Io, root: *Control, front: *Surface, back: *Surface, force_full: *bool) void {
+pub fn present(io: Io, root: *Control, front: *Surface, back: *Surface, force_full: *bool) PresentError!void {
     const w = back.w;
     const h = back.h;
     _ = root.measure(.{ .w = w, .h = h }, layout.cell);
     root.arrange(.{ .x = 0, .y = 0, .w = w, .h = h });
     @memset(back.cells, .{});
     root.render(back);
-    presentDiff(io, front, back, force_full);
+    try presentDiff(io, front, back, force_full);
 }
 
 /// The diff+write+swap HALF of `present`, split out (RISK-1, 01M0VHVAT) so a caller holding its own
@@ -822,7 +826,7 @@ pub fn present(io: Io, root: *Control, front: *Surface, back: *Surface, force_fu
 /// dirty state and still call this unconditionally every frame — cheap even when nothing changed,
 /// since `diffToAnsi` emits no bytes for an unchanged `back` vs. `front`. Assumes `back` already
 /// holds a fully laid-out + rendered frame (the caller's own responsibility, unlike `present` above).
-pub fn presentDiff(io: Io, front: *Surface, back: *Surface, force_full: *bool) void {
+pub fn presentDiff(io: Io, front: *Surface, back: *Surface, force_full: *bool) PresentError!void {
     if (force_full.*) {
         io.write(io.ctx, "\x1b[2J"); // clear the whole screen
         @memset(front.cells, .{}); // diff against blank ⇒ every cell repaints
@@ -836,7 +840,7 @@ pub fn presentDiff(io: Io, front: *Surface, back: *Surface, force_full: *bool) v
             self.io.write(self.io.ctx, bytes);
         }
     };
-    render.diffPresent(front, back, Sink{ .io = io }, Sink.write) catch unreachable; // the host sizes front and back together
+    try render.diffPresent(front, back, Sink{ .io = io }, Sink.write);
 
     // Swap the cell backing so `front` now holds what we just presented (the next diff's baseline).
     const tmp = front.cells;
@@ -987,7 +991,7 @@ test "present: first frame clears + emits the full delta; second frame emits onl
     const root = &tb.control;
 
     var force_full = true;
-    present(io, root, &front, &back, &force_full);
+    try present(io, root, &front, &back, &force_full);
     // The first present must clear the screen and then emit the changed cells.
     try testing.expect(std.mem.find(u8, cap.slice(), "\x1b[2J") != null);
     try testing.expect(std.mem.find(u8, cap.slice(), "h") != null);
@@ -997,7 +1001,7 @@ test "present: first frame clears + emits the full delta; second frame emits onl
     // A second present with the SAME tree: identical frame ⇒ no clear, an empty delta (diff finds
     // nothing). Proves the in-place loop is a true diff, not a re-blit.
     cap.len = 0;
-    present(io, root, &front, &back, &force_full);
+    try present(io, root, &front, &back, &force_full);
     try testing.expect(std.mem.find(u8, cap.slice(), "\x1b[2J") == null);
     try testing.expectEqual(@as(usize, 0), cap.slice().len);
 }

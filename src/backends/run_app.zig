@@ -525,7 +525,7 @@ fn runEnixTerminalImpl(root: *prism.Control, opts: Options, max_idle_reads: ?u32
             // actually just (re)rendered; an idle frame's `back` already carries last frame's composite.
             if (opts.overlay) |layer| layer.render(et_opts.back, gate.sched.ctx);
         }
-        if (dirty or et_opts.force_full.*) et.presentDiff(et_opts.io, et_opts.front, et_opts.back, et_opts.force_full);
+        if (dirty or et_opts.force_full.*) et.presentDiff(et_opts.io, et_opts.front, et_opts.back, et_opts.force_full) catch return error.EnixTerminalGeometryMismatch;
 
         // RISK-5: `.quit` from the source (EOF/unrecoverable error) ends the loop UNCONDITIONALLY — bypassing the
         // FocusRing entirely, unlike a genuine Escape KEY: a broken file descriptor is not a keypress any control gets a
@@ -1494,9 +1494,8 @@ test "runEnixTerminal: a force_full re-arm on an otherwise-idle turn still repai
     // tree otherwise clean (BUG-3's repaint seam firing with nothing else invalidated that turn) used to
     // fall straight through to `presentDiff` with a STALE `back` (whatever the previous swap left in
     // it): clear the screen, blank `front`, diff blank-front against stale-back, swap — a blank repaint
-    // instead of the real content. The fix (`if (et_opts.force_full.*) sched.invalidateAll();` before
-    // `sched.frame`, run_app.zig) forces the scheduler dirty FIRST whenever a full present is coming, so
-    // `back` is always freshly rendered before `presentDiff` reads it.
+    // instead of the real content. The fix (`gate.begin(area, force_full)`, run_app.zig) forces the gate dirty
+    // FIRST whenever a full present is coming, so `back` is always freshly rendered before `presentDiff` reads it.
     var a = prism.TextBlock.init("a");
     var b = prism.TextBlock.init("b");
     var kids = [_]*prism.Control{ &a.control, &b.control };
@@ -1596,8 +1595,8 @@ test "runEnixTerminal composites a pushed overlay over the base render, not just
     var layer = prism.OverlayLayer{};
     _ = try layer.push(&ovr.control, .{ .x = 0, .y = 1, .w = 4, .h = 1 }, null);
 
-    // A lone Escape byte with nothing after it: the script is exhausted, so the inner loop's
-    // continuation read reports `.quit` and the function returns right there — but not before the
+    // A lone Escape byte with nothing after it: the script is exhausted, so `pumpInput`'s continuation
+    // read (the Escape-vs-sequence disambiguation) reports `.quit` and the loop ends right there — but not before the
     // FIRST frame (render + composite + present) already ran, top of loop, ahead of the read at all.
     var io_state = FakeIo{ .script = &.{0x1b} };
     var force_full: bool = true;

@@ -522,6 +522,35 @@
    "expect": null
   },
   {
+   "name": "Alt+a is a chord the host declines, not text (no text field focused)",
+   "page": {
+    "key": "a",
+    "altKey": true
+   },
+   "host": {
+    "key": "a",
+    "mods": "a",
+    "char": 97,
+    "text_focused": false
+   },
+   "expect": null
+  },
+  {
+   "name": "Alt+Shift+a is declined too (no text field focused)",
+   "page": {
+    "key": "A",
+    "altKey": true,
+    "shiftKey": true
+   },
+   "host": {
+    "key": "a",
+    "mods": "as",
+    "char": 65,
+    "text_focused": false
+   },
+   "expect": null
+  },
+  {
    "name": "macOS Option+a types its composed character",
    "page": {
     "key": "å",

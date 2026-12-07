@@ -3,8 +3,7 @@
 //! `readByte`/`present` + `w`/`h`). `run` is the platform-agnostic frame loop: it owns the terminal in
 //! raw mode and drives any control tree, so an app only builds the tree + focus order (see
 //! `examples/dashboard.zig`). Kept OUT of the `prism` barrel so the library stays platform-free + host-
-//! tested; an app imports this module separately. (Enix is NOT here — it's a display-server/VGA backend,
-//! see `enix.zig`.)
+//! tested; an app imports this module separately. (Enix is NOT here: its console driver is `enix_term.zig`.)
 
 const std = @import("std");
 const builtin = @import("builtin");

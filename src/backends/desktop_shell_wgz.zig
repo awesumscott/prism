@@ -409,7 +409,7 @@ const Shell = struct {
         });
         if (self.opts.on_open) |f| f(self.opts.on_open_ctx, .{ .host_window = self.hostId(), .child_window = self.childId(), .child = self.child, .app = self.app, .stats = &self.stats });
 
-        self.loop.run() catch |e| return e;
+        try self.loop.run();
         self.loop.deinit();
         if (drainLoopEvents(&self.loop, logLoopError)) self.frame_failed = true;
         if (self.err) |e| return e;
