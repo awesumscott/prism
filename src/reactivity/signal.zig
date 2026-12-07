@@ -68,17 +68,20 @@ pub fn Signal(comptime T: type) type {
         /// would make a same-length rewrite read equal to itself and never notify); on a real change it
         /// copies into `buf` (clamped to `buf.len`), sets `len.*`, points the value at `buf[0..n]`, and
         /// notifies. An identical write is silent. `new_bytes` may alias `buf`.
-        pub fn setOwned(self: *Self, buf: []u8, len: *usize, new_bytes: []const u8) void {
-            // Slice signals only; a runtime panic (not a compile error) so an instantiation whose decls
-            // are merely referenced (the wasm32 check) still compiles.
-            if (comptime T != []const u8) @panic("Signal.setOwned: a []const u8 signal only");
+        /// Declared only for a `[]const u8` signal: on any other `T` this is `void`, so calling it is a compile
+        /// error while a mere reference (the wasm32 check's `refAll`) still compiles.
+        pub const setOwned = if (T == []const u8) setOwnedImpl else {};
+
+        fn setOwnedImpl(self: *Self, buf: []u8, len: *usize, new_bytes: []const u8) void {
             const n = @min(new_bytes.len, buf.len);
             const nb = new_bytes[0..n];
+            const same_value = std.mem.eql(u8, self.value, nb);
             const same_buf = std.mem.eql(u8, buf[0..@min(len.*, buf.len)], nb);
-            if (same_buf and std.mem.eql(u8, self.value, nb)) return;
+            if (same_buf and same_value) return;
             @memmove(buf[0..n], nb);
             len.* = n;
-            self.replace(buf[0..n]);
+            // The value's content is unchanged (only its storage moved): re-point it silently.
+            if (same_value) self.value = buf[0..n] else self.replace(buf[0..n]);
         }
     };
 }
@@ -297,6 +300,19 @@ test "unbindOptional: copies the signal's current value into the local field bef
     sig.set(7); // external write; the control's own mirror is still 1
     unbindOptional(u32, &field, &local, &c);
     try testing.expectEqual(@as(u32, 7), local);
+}
+
+test "Signal.setOwned: a value already equal to the write notifies nothing, even when buf differs" {
+    var c = Control{ .vtable = &StubForBind.vt };
+    var sig = Signal([]const u8).init("cd");
+    try sig.subscribe(&c, .visual);
+    var buf: [8]u8 = undefined;
+    var len: usize = 0;
+    c.needs_render = false;
+    sig.setOwned(&buf, &len, "cd");
+    try testing.expect(!c.needs_render);
+    try testing.expectEqualStrings("cd", sig.get());
+    try testing.expectEqualStrings("cd", buf[0..len]); // buf and len follow, silently
 }
 
 test "Signal.setOwned: a same-length different write notifies; an identical write does not" {

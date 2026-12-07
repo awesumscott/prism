@@ -28,6 +28,7 @@ const Surface = core.Surface;
 const Color = core.Color;
 const Theme = core.Theme;
 const Calendar = @import("calendar.zig").Calendar;
+const Signal = @import("../reactivity/reactivity.zig").Signal;
 const CAL_MIN_W = @import("calendar.zig").CAL_MIN_W;
 const CAL_ROWS = @import("calendar.zig").CAL_ROWS;
 const daysInMonth = @import("calendar.zig").daysInMonth;
@@ -110,7 +111,7 @@ pub const DatePicker = struct {
         self.calendar.month = @intCast(m);
         // Clamp day to new month's length
         const max = daysInMonth(self.calendar.year, self.calendar.month);
-        if (self.calendar.currentDay() > max) self.calendar.setDay(max);
+        if (self.calendar.rawDay() > max) self.calendar.setDay(max); // raw, not the read-clamped day: write it back
         self.control.invalidate(.measure);
     }
 
@@ -301,6 +302,20 @@ test "DatePicker: advanceMonth clamps day to new month length" {
     dp.advanceMonth(1); // January (31) → February (28 in 2025)
     try testing.expectEqual(@as(u8, 2), dp.getMonth());
     try testing.expectEqual(@as(u8, 28), dp.getDay()); // clamped
+}
+
+test "DatePicker: Jan 31 -> Feb -> Mar stays 28, and a bound day signal is written back" {
+    var dp = try DatePicker.init(2025, 1, 31);
+    dp.advanceMonth(1);
+    dp.advanceMonth(1);
+    try testing.expectEqual(@as(u8, 3), dp.getMonth());
+    try testing.expectEqual(@as(u8, 28), dp.getDay()); // not 31 again
+
+    var sig = Signal(u8).init(31);
+    var dp2 = try DatePicker.init(2025, 1, 1);
+    try dp2.calendar.bindDay(&sig);
+    dp2.advanceMonth(1);
+    try testing.expectEqual(@as(u8, 28), sig.get()); // the app's signal sees a real date
 }
 
 test "DatePicker: bracket keys navigate months; arrow keys delegate to calendar" {
