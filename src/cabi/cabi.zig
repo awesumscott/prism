@@ -1638,6 +1638,16 @@ pub export fn prism_tree_key(t: ?*PrismTree, key: u32, out_consumed: ?*u8) callc
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
     const out = out_consumed orelse return PRISM_ERR_NULL;
     const ks = prism.Keystroke.fromWire(key) orelse return PRISM_ERR_ARG;
+    // Committed text on the pixel seam ends the host's composition and is swallowed when it repeats what a focus move
+    // already committed (`PixelSession.beginCommit`, the same step `PixelSession.text` takes); a swallowed scalar is consumed.
+    if (tree.px) |sess| if (ks == .text) {
+        var buf: [4]u8 = undefined;
+        const n = std.unicode.utf8Encode(ks.text, &buf) catch return PRISM_ERR_ARG;
+        if (!sess.beginCommit(buf[0..n])) {
+            out.* = 1;
+            return PRISM_OK;
+        }
+    };
     // The overlay's topmost entry with a wired `on_keystroke` owns the keyboard, exclusively (`OverlayLayer.
     // routeKey` — the SAME rule both terminal loops apply via `prism.routeLoopKey`, so a headless host
     // and a real run agree key for key; rendering-projections.md §3a): an open ContextMenu takes every

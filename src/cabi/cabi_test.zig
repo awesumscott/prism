@@ -6451,6 +6451,62 @@ test "prism_tree_take_composition_cancel: preedit, internal focus move, layout -
     try testing.expectEqual(@as(u8, 0), cabi.prism_tree_take_composition_cancel(null));
 }
 
+/// A pixel tree of two TextInputs (the first focused, holding "ab").
+fn twoFieldFixture(tree: *cabi.Tree) !struct { t: ?*PrismTree, a: ?*PrismControl, b: ?*PrismControl } {
+    const t = ts.treePtr(tree);
+    const a = generated.prism_textinput_new(t).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_textinput_set_text(a, "ab", 2));
+    const b = generated.prism_textinput_new(t).?;
+    const kids = [_]?*PrismControl{ a, b };
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 2).?;
+    var items = [_]?*PrismControl{ a, b };
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 2));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, panel, 240, 120, PRISM_THEME_NATIVE));
+    try pxFrame(t);
+    return .{ .t = t, .a = a, .b = b };
+}
+
+fn textOf(c: ?*PrismControl) ![]const u8 {
+    var p: ?[*]const u8 = null;
+    var n: usize = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_textinput_get_text(c, &p, &n));
+    return if (p) |q| q[0..n] else "";
+}
+
+test "prism_tree_key: a text key on the pixel seam ends the composition (b12 L1)" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const f = try twoFieldFixture(&tree);
+    const ni = "\xE3\x81\xAB";
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_preedit(f.t, ni.ptr, ni.len, cabi.PRISM_PREEDIT_NO_CURSOR, 0, null));
+    try testing.expect(tree.px.?.preedit_owner != null);
+    var consumed: u8 = 0;
+    // The host commits without clearing the preedit first.
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(f.t, kw(Keystroke.char(0x306B)), &consumed));
+    try testing.expect(tree.px.?.preedit_owner == null);
+    try testing.expectEqualStrings("ab\xE3\x81\xAB", try textOf(f.a));
+}
+
+test "prism_tree_key: a host's scalar-by-scalar commit of what a focus move committed does not land in the new field (b12 L1, L3)" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const f = try twoFieldFixture(&tree);
+    const nihon = "\xE3\x81\xAB\xE3\x81\xBB";
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_preedit(f.t, nihon.ptr, nihon.len, cabi.PRISM_PREEDIT_NO_CURSOR, 0, null));
+    var consumed: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(f.t, kw(Keystroke.key(.tab)), &consumed)); // the field loses focus mid-composition
+    try pxFrame(f.t); // the frame commits the composition into it
+    try testing.expectEqualStrings("ab\xE3\x81\xAB\xE3\x81\xBB", try textOf(f.a)); // committed into it by prism
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(f.t, kw(Keystroke.char(0x306B)), &consumed));
+    try testing.expectEqual(@as(u8, 1), consumed);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(f.t, kw(Keystroke.char(0x307B)), &consumed));
+    try testing.expectEqual(@as(u8, 1), consumed);
+    try testing.expectEqualStrings("", try textOf(f.b));
+    // Typing after the swallowed commit is real.
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(f.t, kw(Keystroke.char('x')), &consumed));
+    try testing.expectEqualStrings("x", try textOf(f.b));
+}
+
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════
 // ── 01M970B9J: typed hooks and setters read back, not just registered ────────────────────────────
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════

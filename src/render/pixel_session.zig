@@ -104,8 +104,11 @@ pub const PixelSession = struct {
     preedit_text: [edit_mod.max_preedit]u8 = undefined,
     preedit_len: u16 = 0,
     /// Bytes of `preedit_text` an internal focus move just committed into the old owner: the platform's own commit of
-    /// the same text, if it arrives before the host takes the cancel, is swallowed (it would land in the new field).
+    /// the same text, if it arrives before the host takes the cancel, is swallowed (it would land in the new field). A
+    /// commit that is a prefix of what is left is swallowed too (an IME may commit piecewise); `committed_off` is how
+    /// much of it has been.
     committed_len: u16 = 0,
+    committed_off: u16 = 0,
     /// An internal focus move committed the composition into its owner: the host tells the IME to discard
     /// what it still holds (`takeCompositionCancel`), or it would commit the same text into the new field.
     composition_cancel_pending: bool = false,
@@ -213,12 +216,7 @@ pub const PixelSession = struct {
     /// focused control takes none. Returns the scalars delivered.
     pub fn text(self: *PixelSession, utf8: []const u8) u32 {
         const view = std.unicode.Utf8View.init(utf8) catch return 0; // validates: the one check
-        self.dropPreedit(.commit); // a commit ends the composition
-        if (self.committed_len > 0) {
-            const was = self.preedit_text[0..self.committed_len];
-            self.committed_len = 0;
-            if (std.mem.eql(u8, utf8, was)) return 0;
-        }
+        if (!self.beginCommit(utf8)) return 0;
         if (!self.textFocused()) return 0;
         var n: u32 = 0;
         var it = view.iterator();
@@ -230,6 +228,28 @@ pub const PixelSession = struct {
         return n;
     }
 
+    /// What a platform commit of `utf8` (valid) does before it is delivered: it ends the composition, and it is swallowed
+    /// (false) when it repeats the start of what an internal focus move already committed into the old field, whole or
+    /// piece by piece. The C ABI's `prism_tree_key` calls this for each text key, so a host feeding scalars gets the
+    /// same composition end and swallow as `text`.
+    pub fn beginCommit(self: *PixelSession, utf8: []const u8) bool {
+        self.dropPreedit(.commit); // a commit ends the composition
+        if (self.committed_len == 0) return true;
+        const rest = self.preedit_text[self.committed_off..self.committed_len];
+        if (utf8.len > 0 and std.mem.startsWith(u8, rest, utf8)) {
+            self.committed_off += @intCast(utf8.len);
+            if (self.committed_off == self.committed_len) self.clearCommitted();
+            return false;
+        }
+        self.clearCommitted();
+        return true;
+    }
+
+    fn clearCommitted(self: *PixelSession) void {
+        self.committed_len = 0;
+        self.committed_off = 0;
+    }
+
     /// The IME composition in progress, drawn by the focused text control at its caret and never part of its text;
     /// empty `utf8` clears it. `cursor` is a byte range into `utf8`. Invalid UTF-8 counts as empty. False when no
     /// control is focused or the focused control draws no composition.
@@ -237,7 +257,7 @@ pub const PixelSession = struct {
         const txt = if (std.unicode.utf8ValidateSlice(utf8)) utf8 else "";
         const f = (self.cfg.ring orelse return false).focused() orelse return false;
         if (!f.acceptsText() or f.vtable.text_preedit == null) return false;
-        self.committed_len = 0;
+        self.clearCommitted();
         // A composition in another control (focus moved since) ends first.
         if (self.preedit_owner != null and self.preedit_owner.? != f) self.dropPreedit(.commit_if_moved);
         _ = f.setPreedit(txt, cursor);
@@ -257,7 +277,7 @@ pub const PixelSession = struct {
     /// flag. The host then tells the IME to discard the composition it still holds.
     pub fn takeCompositionCancel(self: *PixelSession) bool {
         const was = self.composition_cancel_pending;
-        self.committed_len = 0;
+        self.clearCommitted();
         self.composition_cancel_pending = false;
         return was;
     }
@@ -295,6 +315,7 @@ pub const PixelSession = struct {
                 }
                 self.composition_cancel_pending = true;
                 self.committed_len = n;
+                self.committed_off = 0;
             }
             return;
         }
@@ -2441,4 +2462,31 @@ test "a platform commit of the text a focus move just committed is not typed int
     try testing.expect(f.sess.takeCompositionCancel());
     try testing.expectEqual(@as(u32, 1), f.sess.text("に")); // later typing is real
     try testing.expectEqualStrings("に", f.b.slice());
+}
+
+test "a piecewise platform commit of the text a focus move committed is swallowed up to its length (b12 L3)" {
+    var f: TwoFields = undefined;
+    try f.init();
+    defer f.deinit();
+    try testing.expect(f.sess.preedit("にほん", null));
+    _ = f.ring.focus(&f.b.control);
+    try testing.expectEqual(@as(u32, 0), f.sess.text("に")); // the IME commits it a scalar at a time
+    try testing.expectEqual(@as(u32, 0), f.sess.text("ほ"));
+    try testing.expectEqual(@as(u32, 0), f.sess.text("ん"));
+    try testing.expectEqualStrings("にほん", f.a.slice());
+    try testing.expectEqualStrings("", f.b.slice());
+    try testing.expectEqual(@as(u32, 1), f.sess.text("に")); // past its length, typing is real
+    try testing.expectEqualStrings("に", f.b.slice());
+}
+
+test "a commit that is not the start of what a focus move committed ends the swallow (b12 L3)" {
+    var f: TwoFields = undefined;
+    try f.init();
+    defer f.deinit();
+    try testing.expect(f.sess.preedit("にほん", null));
+    _ = f.ring.focus(&f.b.control);
+    try testing.expectEqual(@as(u32, 0), f.sess.text("に"));
+    try testing.expectEqual(@as(u32, 1), f.sess.text("x")); // not the next piece: typed
+    try testing.expectEqual(@as(u32, 1), f.sess.text("ほ")); // and the swallow is over
+    try testing.expectEqualStrings("xほ", f.b.slice());
 }

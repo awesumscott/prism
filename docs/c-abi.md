@@ -1372,7 +1372,7 @@ A host that presents prism's pixels in its own window owns the platform IME. Thr
 - `prism_tree_text_anchor(t, &x, &y, &w, &h, &active)`: the focused text control's caret rect in surface pixels (after the preedit), `active` 0 and zeros when none. Every out-pointer is optional.
 - `prism_tree_take_composition_cancel(t)`: 1 once after prism committed the composition itself on an internal focus move (the preedit's text was inserted into its old owner), then 0. The host tells its IME to discard what it still holds (`ImmNotifyIME(CPS_CANCEL)`).
 
-Call order: `prism_tree_text_anchor` after each frame, moving the IME window; `prism_tree_preedit` on every composition change; an empty preedit when the composition ends or is cancelled, before committing the text through `prism_tree_key`; `prism_tree_take_composition_cancel` after each frame. A host that does nothing keeps today's behaviour (the platform's own composition window). C#: `SetPreedit(text, cursor)` (cursor a UTF-16 index), `TryGetTextAnchor`, `TakeCompositionCancel`.
+Call order: `prism_tree_text_anchor` after each frame, moving the IME window; `prism_tree_preedit` on every composition change; an empty preedit when the composition ends or is cancelled (a text key through `prism_tree_key` ends it too, as `PixelSession.text` does, and a scalar that repeats the start of what an internal focus move already committed into the old field is swallowed and answers consumed, so a host may commit scalar by scalar); `prism_tree_take_composition_cancel` after each frame. A host that does nothing keeps today's behaviour (the platform's own composition window). C#: `SetPreedit(text, cursor)` (cursor a UTF-16 index), `TryGetTextAnchor`, `TakeCompositionCancel`.
 
 ## Rejected
 
