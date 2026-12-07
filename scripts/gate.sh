@@ -162,12 +162,12 @@ if [ -d "$ROOT/../wgz" ]; then
     "$ZIG" build $FORK -Dtarget=x86_64-windows-gnu -Ddesktop=wgz -Dgpu-impl=wgpu_native -p "$LOGDIR/desktop-win-wn" >"$LOGDIR/desktop-cross-wn.log" 2>&1 &&
         "$ZIG" build $FORK desktop-verify-build -Ddesktop=wgz -Dgpu-impl=wgpu_native -p "$LOGDIR/desktop-win-wn" >>"$LOGDIR/desktop-cross-wn.log" 2>&1
     nxrc=$?
-    if [ "$nrc" -ne 0 ] || [ "$nxrc" -ne 0 ] || [ -z "$ncount" ] || [ "$npassed" != "$ntotal" ]; then
+    if [ "$nrc" -ne 0 ] || [ "$nxrc" -ne 0 ] || [ -z "$ncount" ] || [ "$npassed" != "$ntotal" ] || [ "$npassed" -le 0 ]; then
         echo "gate desktop wgpu_native: test exit $nrc, count ${ncount:-none}, windows cross-build exit $nxrc"
         cat "$LOGDIR/desktop-wn.log" "$LOGDIR/desktop-cross-wn.log"
     fi
     if [ "$rc" -eq 0 ] && [ "$xrc" -eq 0 ] && [ "$vrc" -eq 0 ] && [ -n "$count" ] && [ "$passed" = "$total" ] && [ "$passed" -gt 0 ] &&
-        [ "$nrc" -eq 0 ] && [ "$nxrc" -eq 0 ] && [ -n "$ncount" ] && [ "$npassed" = "$ntotal" ]; then
+        [ "$nrc" -eq 0 ] && [ "$nxrc" -eq 0 ] && [ -n "$ncount" ] && [ "$npassed" = "$ntotal" ] && [ "$npassed" -gt 0 ]; then
         echo "PASS gate desktop: $count (zig build test -Ddesktop=wgz on the port, the wgz adapters and shell included; x86_64-windows-gnu cross-build with the host clean; the Linux shell run under Xvfb unless a SKIP line says otherwise; the wgpu_native opt-in also tested ($ncount) and cross-built)"
         pass=$((pass + 1))
     else

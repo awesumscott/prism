@@ -88,7 +88,7 @@ DOM focus follows it.**
    current one is refused and the page re-syncs. Otherwise the key resolves through `resolveByKey` and the
    verb runs through `invokeAction` under the session's human-input caps, the same enforcement a pointer
    click gets. A disabled node refuses every verb (the stream's `disabled` bit is the same fact `invokeAction`
-   honours), and so does an action nothing is wired to; both answer `refused`, never `done`. A mirror rebuild
+   honours), and so does an action nothing is wired to; both answer `refused`, never `done`. (The C ABI's `prism_control_invoke` answers `PRISM_OK` for an action with a NULL callback: c-abi.md §9.) A mirror rebuild
    that ran out of memory leaves the old generation in place but retires it, so an act on it answers stale. Input that may have run a handler retires the generation: a successful `act` (other than
    `focus`), a consumed pointer press, release or drag, a consumed wheel, a consumed key edge, a handled
    translated key, committed text and a blur (`focus(false)`, which runs the synthetic ups and the leave) each mark the stream retired and repaint, so `act` answers stale
@@ -215,7 +215,7 @@ A scroll bar has no units of its own: it is 0..100 with the text "n%".
 bar); 2 ranged, `num` in the control's units (Slider, NumericUpDown). Three `f32` follow `num` in every `open`:
 `min`, `max`, `step`, zero unless ranged. `NativeWidget` carries them in the `slider` and `numericupdown` payloads (`range_min`, `range_max`,
 `range_step`, formerly `nud_*`; the Slider and NumericUpDown fill them) with `range_value`, the value
-in those units; `value` stays normalized for a Slider, which the Win32 trackbar and agents read. Version 4 added state bits 4 and 5 (`expanded` is known; its value) so a TreeView branch row carries `State.expanded` (`?bool`, `null` = not a disclosure; it was `checked`); `SemanticWire`'s state byte does not carry it. A page built for
+in those units; `value` stays normalized for a Slider, which the Win32 trackbar and agents read. Version 4 added state bits 4 and 5 (`expanded` is known; its value) so a TreeView branch row carries `State.expanded` (`?bool`, `null` = not a disclosure; it was `checked`); `SemanticWire`'s state byte carries it too since wire v3 (bits 5 and 6). A page built for
 version 3 reads nothing from a version 4 stream, and the reverse. The module ABI does not change.
 
 *The page* (`rangeAttrs`). Numbers from the stream are `f32`; each is written as a seven-digit decimal.

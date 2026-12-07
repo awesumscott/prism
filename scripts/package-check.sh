@@ -13,6 +13,8 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$ROOT/.zig-cache" && WORK=$(mktemp -d "$ROOT/.zig-cache/package-check.XXXXXX") || exit 2 # not /tmp: the consumer compiles (README)
 trap 'rm -rf "$WORK"' EXIT
 
+# The pack uses GNU tar only. A bsdtar variant (macOS / Windows tar: `--null -T -` and `--transform` differ) was considered and
+# dropped unreproduced: bsdtar is not installed on the hosts this runs on, so no claim is made that the script runs under it.
 (cd "$ROOT" && git ls-files -z --cached --others --exclude-standard) |
     tar -C "$ROOT" --null -T - --ignore-failed-read --transform 's,^,prism/,' -czf "$WORK/prism.tar.gz" || exit 2
 

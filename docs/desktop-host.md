@@ -36,7 +36,7 @@ no desktop one. On a hosted OS `Mode.window` rasterizes once and prints a summar
   character it types (`char`); `text` arrives only while text input is on, which also attaches the IME.
 - wgz offers two WebGPU implementations: a pinned wgpu-native static library (libc; `web_demo` for Windows at
   `-Doptimize=ReleaseSmall` is 11.2 MB) and its Zig port (complete Vulkan backend: textures, copies, surfaces; 0.92 MB for
-  the same exe). prism builds the port by default; D3D12 and Metal backends for the port are coming in wgz.
+  the same exe; MB is 10^6 bytes throughout this page). prism builds the port by default; D3D12 and Metal backends for the port are coming in wgz.
 - prism's library has no dependency and no C. The library and `prism_web` link nothing; only `prism_c` needs libc.
   Enix and trk-gui fetch prism by URL, where a sibling checkout does not exist, and Enix roots its own module at
   `run_app.zig` with `prism` as its only import; its freestanding build resolves no wgz. The one dependency is the
@@ -220,7 +220,7 @@ platform or setting here with no prism change beyond the build's target check.
   which an emulator shows, and prism would re-derive wgz's reconfigure and owed-frame handling.
 - **One shared key vocabulary.** Item 10.
 - **Write the whole buffer into each acquired surface texture.** No second texture; but the upload is whole
-  every frame (8 MB at 1920x1080) where the damage is usually one control.
+  every frame (8.3 MB at 1920x1080, 4 bytes a pixel) where the damage is usually one control.
 - **A textured triangle through a render pipeline.** It scales and converts for free; nothing here scales, the
   bytes already match, and it adds a WGSL shader and wgz's shader build step to a present that needs neither.
 - **Text input always on, so `text` is the translated stream.** It would give layout-mapped characters with no
