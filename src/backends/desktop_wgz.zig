@@ -343,7 +343,7 @@ test "metrics: size in physical pixels, scale in thousandths" {
     try testing.expectEqual(@as(u16, 65535), metrics(.{ .width = 100_000, .height = 0 }).resize.w);
 }
 
-test "the build resolves -Dgpu-impl to the port unless it was named" {
+test "the build resolves -Dgpu-impl to the port on Linux and Windows unless it was named" {
     const o = @import("prism_build_options");
     try std.testing.expect(o.desktop_wgz);
     if (!o.gpu_impl_explicit) try std.testing.expectEqualStrings("port", o.gpu_impl);
