@@ -107,6 +107,7 @@ pub const TableView = struct {
     columns: []const Column,
     rows: []const []const []const u8, // row × cell text (caller-owned)
     alloc: std.mem.Allocator,
+    scratch: std.heap.ArenaAllocator,
     items: []RowItem, // one `.listitem` child per data row
     kids: []*Control, // pointers into `items`
     col_descs: []core.ColumnDesc, // the native `.table` descriptor's column schema (parallel to `columns`)
@@ -123,7 +124,7 @@ pub const TableView = struct {
     sort_col: ?usize = null,
     sort_asc: bool = true,
     /// Row-index permutation for the active sort. perm[display_i] = data_row_i. null = identity order.
-    /// Allocated from `alloc`; leaks into the arena like the other allocations (by design).
+    /// Allocated from `scratch`, which `rebuildPerm` resets, so a header click retains at most ONE sort's worth.
     perm: ?[]DataRow = null,
     /// `rows` reordered into DISPLAY order (`perm_rows[display_i] = rows[perm[display_i]]`), rebuilt
     /// alongside `perm` by `rebuildPerm` — this is what `widgetFn` hands the native `.table` descriptor
@@ -131,8 +132,11 @@ pub const TableView = struct {
     /// path used to hand over `rows` unpermuted while `selected`/`row_cursor` stayed a display index, so
     /// under an active sort the native widget disagreed with the cell renderer about both order and which
     /// row `selected` named). `null` iff `perm` is null (identity order; `widgetFn` then hands `rows`
-    /// directly — no wasted copy). Allocated from `alloc`; leaks into the arena like `perm`.
+    /// directly — no wasted copy). Allocated from `scratch` like `perm`.
     perm_rows: ?[]const []const []const u8 = null,
+    /// The sort permutation's own arena (seeded from `alloc`, the `TreeView.scratch` shape): `rebuildPerm` resets
+    /// it before every sort, so clicking a header N times retains one `perm` + `perm_rows`, not N. Freed by
+    /// `deinit`. A caller that resets the arena behind `alloc` and then calls `setRows` gets a fresh one.
     /// Optional prism `Theme` override for the native owner-draw path (mirrors `Button.theme`). When
     /// non-null, the win32 backend themes the SysListView32 rows via NM_CUSTOMDRAW (item text/bg colors
     /// from this theme's tokens) instead of the OS system colors. `null` ⇒ OS visual style (the default).
@@ -193,6 +197,7 @@ pub const TableView = struct {
             .columns = columns,
             .rows = rows,
             .alloc = alloc,
+            .scratch = std.heap.ArenaAllocator.init(alloc),
             .items = built.items,
             .kids = built.kids,
             .col_descs = built.col_descs,
@@ -241,6 +246,12 @@ pub const TableView = struct {
         return .{ .items = items, .kids = kids, .col_descs = col_descs };
     }
 
+    /// Frees `scratch`'s retained backing (the sort permutation). The cabi binding calls it from
+    /// `Tree.deinit`, beside `TreeView.deinit`.
+    pub fn deinit(self: *TableView) void {
+        self.scratch.deinit();
+    }
+
     /// Replace the data rows AND the column schema IN PLACE (a control column carries per-row button
     /// slices, so the schema changes with the row count), preserving the row/column cursors (clamped)
     /// and the control's handler wiring — the retained-View rebuild path: reset the owning arena FIRST,
@@ -256,6 +267,9 @@ pub const TableView = struct {
         self.col_descs = built.col_descs;
         self.win_lo = 0; // the fresh rows are unarranged
         self.win_hi = 0;
+        // The caller reset the arena `scratch` was seeded from (this method's contract), so its retained pages
+        // are gone: start a fresh scratch rather than reset the dangling one.
+        self.scratch = std.heap.ArenaAllocator.init(self.alloc);
         self.perm = null;
         self.perm_rows = null;
         self.sort_col = null;
@@ -326,8 +340,11 @@ pub const TableView = struct {
             self.perm_rows = null;
             return;
         };
-        // Allocate (arena-backed; leaks intentionally, like items/kids).
-        const p = self.alloc.alloc(DataRow, n) catch {
+        // The previous sort's storage is dead (`clearWindow` above dropped the mapping): reclaim it.
+        _ = self.scratch.reset(.retain_capacity);
+        self.perm = null;
+        self.perm_rows = null;
+        const p = self.scratch.allocator().alloc(DataRow, n) catch {
             self.perm = null;
             self.perm_rows = null;
             return;
@@ -348,7 +365,7 @@ pub const TableView = struct {
         };
         const ctx = SortCtx{ .asc = self.sort_asc, .col = sc, .rows = self.rows };
         std.sort.block(DataRow, p, ctx, SortCtx.lt);
-        const pr = self.alloc.alloc([]const []const u8, n) catch {
+        const pr = self.scratch.allocator().alloc([]const []const u8, n) catch {
             self.perm = null;
             self.perm_rows = null;
             return;

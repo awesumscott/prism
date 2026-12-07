@@ -13,14 +13,23 @@ pub export fn prism_breadcrumb_new(t: ?*cabi.PrismTree, segments: ?[*]const Pris
         tree.last_error = cabi.PRISM_ERR_NULL;
         return null;
     }
+    // PASS 0: every label's NULL-with-count guard runs before anything is allocated (01M970B8B).
+    var i: usize = 0;
+    while (i < segments_n) : (i += 1) {
+        const d = segments.?[i];
+        _ = cabi.sliceOf(d.label_ptr, d.label_len) catch |e| {
+            tree.last_error = cabi.statusOf(e);
+            return null;
+        };
+    }
     const segs = tree.arena.allocator().alloc(prism.BreadcrumbSegment, segments_n) catch {
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     };
-    var i: usize = 0;
+    i = 0;
     while (i < segments_n) : (i += 1) {
         const d = segments.?[i];
-        const label = cabi.copyToArena(tree, cabi.sliceOf(d.label_ptr, d.label_len)) catch {
+        const label = cabi.copyToArena(tree, cabi.sliceOf(d.label_ptr, d.label_len) catch unreachable) catch {
             tree.last_error = cabi.PRISM_ERR_OOM;
             return null;
         };
@@ -31,14 +40,7 @@ pub export fn prism_breadcrumb_new(t: ?*cabi.PrismTree, segments: ?[*]const Pris
         return null;
     };
     node.* = .{ .kind = .breadcrumb, .tree = tree, .body = .{ .breadcrumb = prism.Breadcrumb.init(segs) } };
-    cabi.seedBuiltins(node);
-    node.control().ctx = node;
-    tree.node_list.append(tree.galloc, node) catch {
-        tree.last_error = cabi.PRISM_ERR_OOM;
-        return null;
-    };
-    tree.last_error = cabi.PRISM_OK;
-    return @ptrCast(node);
+    return cabi.commitNode(tree, node);
 }
 
 pub export fn prism_breadcrumb_on_invoke(c: ?*cabi.PrismControl, fn_: ?cabi.PrismIndexFn) callconv(.c) i32 {
@@ -55,8 +57,7 @@ pub export fn prism_breadcrumb_activate(c: ?*cabi.PrismControl, index: u32, caps
     const b = node.bodyOf(.breadcrumb) orelse return cabi.PRISM_ERR_KIND;
     const bc = b;
     if (index >= bc.segments.len) return cabi.PRISM_ERR_ARG;
-    if (n > 0 and caps == null) return cabi.PRISM_ERR_NULL;
-    const capset = cabi.capSetOf(caps, n);
+    const capset = cabi.capSetOf(caps, n) catch |e| return cabi.statusOf(e);
     if (!capset.has(bc.segments[index].action.cap)) return cabi.PRISM_ERR_DENIED;
     if (node.idx_cb) |cb| {
         node.tree.in_callback += 1;

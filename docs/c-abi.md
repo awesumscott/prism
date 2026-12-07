@@ -294,6 +294,14 @@ instead of freeing the tree under the loop. Every Zig error is caught at the bou
 child already parented, an over-`ID_MAX` id) is checked; one it cannot (a pointer that was never a
 handle) is documented UB, as in any C API.
 
+**NULL with a count is NULL, everywhere (01M970B8B).** Every `(ptr, len)` pair, every array and every descriptor string field
+(`label_ptr`/`label_len` of an accordion section, breadcrumb segment, tree node, table column, menu row) with `ptr == NULL`
+and `len > 0` is `PRISM_ERR_NULL`, never treated as empty and never an abort: the C layer reads each pair through one
+function, `cabi.sliceOf`, that returns an error, so no export can forget the guard. A descriptor's strings are checked
+before any child is parented, so a refused constructor leaves every handle it was given adoptable; `copyStrArray`'s
+per-ELEMENT rule (a NULL `ptrs[i]` is an empty string) is the one documented exception. A constructor that runs out of
+memory is `PRISM_ERR_OOM` (not `PRISM_ERR_ARG`) and likewise parents nothing.
+
 ### 8. Threading: one thread, the one that entered `run`
 
 No locks. Verified against the backends: the terminal loop polls `readByte` synchronously, and the win32
@@ -642,7 +650,7 @@ Item 5's contract is unchanged: a callback may call almost anything on its tree,
 
 **One more refusal: `prism_tree_layout_px(_opts)` from a handler a pixel-seam route is running.** Every export that
 routes into handlers (`prism_tree_pointer`, `_pointer_event`, `_pointer_wheel`, `_key_edge`, `_host_focus`,
-`_release_input`) holds the `PixelSession` it routes into for the whole call, and a relayout replaces and frees that
+`_release_input`, and `_pointer_move`, which reaches a Slider's `on_change` while a drag is captured) holds the `PixelSession` it routes into for the whole call, and a relayout replaces and frees that
 session, so the export would go on writing the router's capture, the key-edge pairing and the hover into freed
 memory. The tree counts those calls (`px_route`) and the relayout answers `PRISM_ERR_STATE`, the same shape as
 `destroy`'s refusal and for the same reason: it is refused rather than deferred because a deferred free would leave
@@ -1357,7 +1365,14 @@ still passed as itself. `NativeMethods.AbiMajor` is 5.
   so it stays `PRISM_ERR_KIND` there and each cell declares its own in `PrismCellButtonDesc` (§4b). An
   out-of-range item index is `PRISM_ERR_ARG` uniformly across every export that takes one (N3,
   01M1TAHM6C) — never a silent clamp or no-op, even where the underlying native-Zig control itself
-  clamps for a same-process caller.
+  clamps for a same-process caller. That includes `prism_treeview_set_cursor`, `prism_tableview_set_row_cursor`
+  and `_click_header`, `prism_pagination_set_page`, `prism_stepper_set_current` (index at or past the count) and
+  `prism_timepicker_set_hour`/`_set_minute` (past 23/59) and their constructors (01M970B8B): each answers
+  `PRISM_ERR_ARG` and leaves the control as it was.
+- `prism_control_set_state` takes `DISABLED|CHECKED|SELECTED`; any other bit is `PRISM_ERR_ARG`. `HOVERED` is a known
+  bit but is not settable: the pointer router owns it, so the call ignores that bit and keeps the control's current
+  hover.
+- `PrismPixelOptions.bevel_depth` is a mode (0 or 1); a larger value is `PRISM_ERR_ARG`.
 - A recursive descriptor is a §3a array, accepted or rejected whole by the one depth rule; a row's
   pre-order index is its identity in every per-item callback.
 - A `PrismStrSink` is writable only inside the callback that received it; an uncommitted or failed sink is

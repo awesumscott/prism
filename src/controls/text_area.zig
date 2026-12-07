@@ -202,6 +202,41 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
             self.notifyChange();
         }
 
+        /// Why `setText` refused: a line longer than `line_cap`, or more lines than `max_lines`.
+        pub const SetTextError = error{ TooLong, TooManyLines };
+
+        /// Replace the WHOLE document with `text` (`\n`-separated), as one atomic edit: the text is validated
+        /// first (a rejected set leaves the control untouched), then every state field returns to its
+        /// fresh-construction value and the lines are written straight into their rows -- never through
+        /// `appendLine`, whose "fill the fresh empty line first" rule would swallow a leading empty line
+        /// (`"\nb"` read back as `"b"`) and drift `next_seq`. The caret lands at the end of the last line;
+        /// `next_seq` ends at the line count, so `oldestSeq` is 0 again. Notifies ONCE (invalidate + on_change +
+        /// out_sig), not once per line.
+        pub fn setText(self: *Self, text: []const u8) SetTextError!void {
+            var n: usize = 0;
+            var it = std.mem.splitScalar(u8, text, '\n');
+            while (it.next()) |line| {
+                if (line.len > line_cap) return error.TooLong;
+                n += 1;
+            }
+            if (n > max_lines) return error.TooManyLines;
+            var row: usize = 0;
+            it = std.mem.splitScalar(u8, text, '\n');
+            while (it.next()) |line| : (row += 1) {
+                @memcpy(self.lines[row][0..line.len], line);
+                self.line_len[row] = line.len;
+            }
+            self.num_lines = n;
+            self.caret_row = n - 1;
+            self.caret_col = self.line_len[n - 1];
+            self.next_seq = n;
+            self.anchor_seq = null;
+            self.last_view_rows = 0;
+            self.wheel_acc = .{};
+            self.sig_len = 0;
+            self.notifyChange();
+        }
+
         /// The seq of the oldest line still held. `next_seq` counts every line ever appended and
         /// eviction only ever drops from the FRONT, so the live window is always the last
         /// `num_lines` sequence numbers.
@@ -726,6 +761,50 @@ test "TextArea: appendLine fills the fresh line, grows, then drops the oldest at
     // truncation at line_cap, not overflow
     ta.appendLine("0123456789");
     try testing.expectEqualStrings("01234567", ta.lineSlice(2));
+}
+
+var set_text_changes: u32 = 0;
+fn countSetTextChange(_: *Control, _: ?*anyopaque) void {
+    set_text_changes += 1;
+}
+
+test "TextArea: setText keeps leading empty lines, resets the sequence, and notifies once" {
+    var ta = TextAreaTyped(4, 8).init();
+    ta.on_change = countSetTextChange;
+    ta.appendLine("old");
+    ta.appendLine("older");
+    ta.wheel_acc.rem = 3;
+    ta.last_view_rows = 2;
+    ta.anchor_seq = 1;
+    set_text_changes = 0;
+    try ta.setText("\nb");
+    try testing.expectEqual(@as(u32, 1), set_text_changes); // one notify, not one per line
+    try testing.expectEqual(@as(usize, 2), ta.num_lines);
+    try testing.expectEqualStrings("", ta.lineSlice(0)); // the leading empty line survives
+    try testing.expectEqualStrings("b", ta.lineSlice(1));
+    try testing.expectEqual(@as(u64, 0), ta.oldestSeq());
+    try testing.expectEqual(@as(?u64, null), ta.anchor_seq);
+    try testing.expectEqual(@as(usize, 0), ta.last_view_rows);
+    try testing.expectEqual(@as(usize, 1), ta.caret_row);
+    try testing.expectEqual(@as(usize, 1), ta.caret_col);
+
+    try ta.setText("\n");
+    try testing.expectEqual(@as(usize, 2), ta.num_lines);
+    try testing.expectEqual(@as(u64, 0), ta.oldestSeq());
+    try ta.setText("\n\nx");
+    try testing.expectEqual(@as(usize, 3), ta.num_lines);
+    try testing.expectEqualStrings("x", ta.lineSlice(2));
+    try testing.expectEqual(@as(u64, 0), ta.oldestSeq());
+}
+
+test "TextArea: setText refuses an over-long line or too many lines and leaves the document alone" {
+    var ta = TextAreaTyped(2, 4).init();
+    try ta.setText("ab\ncd");
+    try testing.expectError(error.TooLong, ta.setText("abcde"));
+    try testing.expectError(error.TooManyLines, ta.setText("a\nb\nc"));
+    try testing.expectEqual(@as(usize, 2), ta.num_lines);
+    try testing.expectEqualStrings("ab", ta.lineSlice(0));
+    try testing.expectEqualStrings("cd", ta.lineSlice(1));
 }
 
 test "TextArea: follow_tail windows the cell render onto the LAST rows that fit" {

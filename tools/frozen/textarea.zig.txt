@@ -6,48 +6,15 @@ pub export fn prism_textarea_new(t: ?*cabi.PrismTree) callconv(.c) ?*cabi.PrismC
         return null;
     };
     node.* = .{ .kind = .textarea, .tree = tree, .body = .{ .textarea = prism.TextArea.init() } };
-    cabi.seedBuiltins(node);
-    node.control().ctx = node;
-    tree.node_list.append(tree.galloc, node) catch {
-        tree.last_error = cabi.PRISM_ERR_OOM;
-        return null;
-    };
-    tree.last_error = cabi.PRISM_OK;
-    return @ptrCast(node);
+    return cabi.commitNode(tree, node);
 }
 pub export fn prism_textarea_set_text(c: ?*cabi.PrismControl, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.textarea) orelse return cabi.PRISM_ERR_KIND;
-    if (len > 0 and ptr == null) return cabi.PRISM_ERR_NULL;
-    const text = cabi.sliceOf(ptr, len);
-    var ta = b;
-    const line_cap = ta.lines[0].len;
-    const max_lines = ta.lines.len;
-    // Validate the WHOLE split fits before mutating anything -- a rejected set must leave the control
-    // untouched, not partially replaced (TextArea has no atomic "replace all" of its own: `appendLine`,
-    // the only PUBLIC entry point that can rebuild the document, mutates as it goes).
-    {
-        var n: usize = 0;
-        var it = std.mem.splitScalar(u8, text, '\n');
-        while (it.next()) |line| {
-            if (line.len > line_cap) return cabi.PRISM_ERR_ARG;
-            n += 1;
-        }
-        if (n > max_lines) return cabi.PRISM_ERR_ARG;
-    }
-    // Reset to the fresh-construction state, then replay through the PUBLIC `appendLine` -- `notifyChange`/
-    // `splitLine`/etc. are file-private `fn`s in text_area.zig, invisible here; `appendLine` already does
-    // exactly the right thing (fill the first empty line, then grow) and fires the SAME change plumbing
-    // (invalidate + on_change + out_sig) a real edit would. Struct fields carry no cross-file visibility
-    // in Zig (only `fn`/`pub fn` do), so writing them directly here is not a boundary violation.
-    ta.num_lines = 1;
-    ta.line_len[0] = 0;
-    ta.caret_row = 0;
-    ta.caret_col = 0;
-    ta.next_seq = 0;
-    ta.anchor_seq = null;
-    var it2 = std.mem.splitScalar(u8, text, '\n');
-    while (it2.next()) |line| ta.appendLine(line);
+    const text = cabi.sliceOf(ptr, len) catch |e| return cabi.statusOf(e);
+    // One atomic `TextArea.setText`: validates the whole split first (a rejected set leaves the control
+    // untouched), resets every state field, writes the rows directly and notifies once.
+    b.setText(text) catch return cabi.PRISM_ERR_ARG;
     return cabi.PRISM_OK;
 }
 pub export fn prism_textarea_get_text(c: ?*cabi.PrismControl, out_ptr: ?*?[*]const u8, out_len: ?*usize) callconv(.c) i32 {

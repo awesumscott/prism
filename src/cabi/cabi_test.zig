@@ -451,7 +451,7 @@ test "cabi: prism_control_set_state sets sem_state bits, reflected in the semant
     defer tree.deinit();
     const t = asTreePtr(&tree);
     const tb = generated.prism_textblock_new(t, "note", 4).?;
-    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_state(tb, 0x02 | 0x08)); // CHECKED | HOVERED
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_state(tb, 0x02 | 0x04)); // CHECKED | SELECTED
 
     var buf: [128]u8 = undefined;
     var out_len: usize = 0;
@@ -459,8 +459,8 @@ test "cabi: prism_control_set_state sets sem_state bits, reflected in the semant
     var rd = prism.SemWireReader.init(buf[0..out_len]);
     const e = rd.next().?;
     try testing.expect(e.state.checked);
-    try testing.expect(e.state.hovered);
-    try testing.expect(!e.state.selected);
+    try testing.expect(e.state.selected);
+    try testing.expect(!e.state.hovered);
     try testing.expect(!e.state.disabled);
 }
 
@@ -5669,4 +5669,437 @@ test "prism_tree_key: chords written as the header spells them" {
     RowCtx.reset();
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t3, 0x8000_0000 | 61, &c));
     try testing.expectEqual(@as(usize, 0), RowCtx.n);
+}
+
+// ── C ABI input hardening (01M970B8B) ──────────────────────────────────────────────────────────────
+// Every NULL / OOM / out-of-range path answers with a status, and a refused constructor strands no child.
+
+/// `child` is still adoptable: owned by `tree` and not parented.
+fn expectAdoptable(tree: *cabi.Tree, child: ?*PrismControl) !void {
+    try cabi.checkChild(tree, child);
+}
+
+test "cabi: statusOf maps Null, OutOfMemory and everything else" {
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.statusOf(error.Null));
+    try testing.expectEqual(cabi.PRISM_ERR_OOM, cabi.statusOf(error.OutOfMemory));
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.statusOf(error.Arg));
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.statusOf(error.TooLong));
+}
+
+test "cabi: sliceOf is an error on (NULL, n > 0) and the empty slice on len 0" {
+    try testing.expectError(error.Null, cabi.sliceOf(null, 3));
+    try testing.expectError(error.Null, cabi.sliceOfU16(null, 1));
+    try testing.expectError(error.Null, cabi.sliceOfControls(null, 1));
+    try testing.expectError(error.Null, cabi.capSetOf(null, 2));
+    try testing.expectEqual(@as(usize, 0), (try cabi.sliceOf(null, 0)).len);
+    try testing.expectEqualStrings("ab", try cabi.sliceOf("abc", 2));
+}
+
+test "cabi: a .children ctor given (NULL, n > 0) is PRISM_ERR_NULL, not an abort" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    try testing.expect(generated.prism_canvas_new(t, null, 3) == null);
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+    try testing.expect(generated.prism_stackpanel_new(t, 0, null, 3) == null);
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+}
+
+test "cabi: frozen descriptor ctors reject a NULL string with a count and parent nothing" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const c0 = generated.prism_textblock_new(t, "a", 1).?;
+    const c1 = generated.prism_textblock_new(t, "b", 1).?;
+
+    // accordion: the SECOND section's title is bad; the first section's content must not be left parented.
+    const secs = [_]generated.PrismSectionDesc{
+        .{ .title_ptr = "One", .title_len = 3, .content = c0 },
+        .{ .title_ptr = null, .title_len = 5, .content = c1 },
+    };
+    try testing.expect(generated.prism_accordion_new(t, &secs, secs.len, 0) == null);
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+    try expectAdoptable(&tree, c0);
+    try expectAdoptable(&tree, c1);
+
+    const segs = [_]generated.PrismSegmentDesc{.{ .label_ptr = null, .label_len = 5, .cap = 0 }};
+    try testing.expect(generated.prism_breadcrumb_new(t, &segs, segs.len) == null);
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+
+    const nodes = [_]generated.PrismTreeNodeDesc{
+        .{ .label_ptr = "ok", .label_len = 2, .depth = 0, .expanded = 0 },
+        .{ .label_ptr = null, .label_len = 5, .depth = 0, .expanded = 0 },
+    };
+    try testing.expect(generated.prism_treeview_new(t, &nodes, nodes.len) == null);
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+
+    const cols = [_]generated.PrismTableColumnDesc{.{ .title_ptr = null, .title_len = 5, .width = 4 }};
+    try testing.expect(generated.prism_tableview_new(t, &cols, cols.len, null, null, 0, 0, null, 0) == null);
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+
+    const items = [_]generated.PrismMenuItemDesc{
+        .{ .label_ptr = null, .label_len = 5, .cap = 0, .is_separator = 0, .depth = 0, .id_ptr = "x", .id_len = 1 },
+    };
+    try testing.expect(generated.prism_contextmenu_new(t, &items, items.len) == null);
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+    const items_id = [_]generated.PrismMenuItemDesc{
+        .{ .label_ptr = "Open", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0, .id_ptr = null, .id_len = 3 },
+    };
+    try testing.expect(generated.prism_contextmenu_new(t, &items_id, items_id.len) == null);
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+}
+
+test "cabi: prism_tree_layout whose new surface fails to allocate keeps the old surface usable" {
+    var failing = std.testing.FailingAllocator.init(testing.allocator, .{});
+    var tree = cabi.Tree.initWith(failing.allocator());
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const tb = generated.prism_textblock_new(t, "hello", 5).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, tb, 20, 4));
+    // The very next allocation (the resized surface) fails.
+    failing.fail_index = failing.alloc_index;
+    try testing.expectEqual(cabi.PRISM_ERR_OOM, cabi.prism_tree_layout(t, tb, 30, 6));
+    failing.fail_index = std.math.maxInt(usize);
+    // The old surface is intact: frame and row_text read it, and destroy frees it exactly once.
+    var painted: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expect(rowsContain(t, 4, "hello"));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, tb, 30, 6));
+}
+
+/// Run `ctor` with the Nth allocation failing, for N = 0, 1, ... until it succeeds. Every refusal must be PRISM_ERR_OOM
+/// and leave every child adoptable; the sweep ends at the first success.
+fn sweepCtorOom(comptime ctor: fn (?*PrismTree, []const ?*PrismControl) ?*PrismControl) !void {
+    var k: usize = 0;
+    while (k < 64) : (k += 1) {
+        var failing = std.testing.FailingAllocator.init(testing.allocator, .{});
+        var tree = cabi.Tree.initWith(failing.allocator());
+        defer tree.deinit();
+        const t = asTreePtr(&tree);
+        const a = generated.prism_textblock_new(t, "a", 1).?;
+        const b = generated.prism_textblock_new(t, "b", 1).?;
+        const kids = [_]?*PrismControl{ a, b };
+        failing.fail_index = failing.alloc_index + k;
+        const got = ctor(t, &kids);
+        failing.fail_index = std.math.maxInt(usize);
+        if (got != null) return;
+        try testing.expectEqual(cabi.PRISM_ERR_OOM, cabi.prism_tree_last_error(t));
+        try expectAdoptable(&tree, a);
+        try expectAdoptable(&tree, b);
+    }
+    return error.NeverSucceeded;
+}
+fn canvasCtor(t: ?*PrismTree, kids: []const ?*PrismControl) ?*PrismControl {
+    return generated.prism_canvas_new(t, kids.ptr, kids.len);
+}
+fn stackCtor(t: ?*PrismTree, kids: []const ?*PrismControl) ?*PrismControl {
+    return generated.prism_stackpanel_new(t, 0, kids.ptr, kids.len);
+}
+fn borderCtor(t: ?*PrismTree, kids: []const ?*PrismControl) ?*PrismControl {
+    return generated.prism_border_new(t, kids[0]);
+}
+fn scrollCtor(t: ?*PrismTree, kids: []const ?*PrismControl) ?*PrismControl {
+    return cabi_scroll(t, kids[0]);
+}
+const cabi_scroll = generated.prism_scrollviewer_new;
+fn accordionCtor(t: ?*PrismTree, kids: []const ?*PrismControl) ?*PrismControl {
+    const secs = [_]generated.PrismSectionDesc{
+        .{ .title_ptr = "One", .title_len = 3, .content = kids[0] },
+        .{ .title_ptr = "Two", .title_len = 3, .content = kids[1] },
+    };
+    return generated.prism_accordion_new(t, &secs, secs.len, 0);
+}
+
+test "cabi: a ctor that runs out of memory reports PRISM_ERR_OOM and strands no child (mechanical and frozen)" {
+    try sweepCtorOom(canvasCtor);
+    try sweepCtorOom(stackCtor);
+    try sweepCtorOom(borderCtor);
+    try sweepCtorOom(scrollCtor);
+    try sweepCtorOom(accordionCtor);
+}
+
+test "cabi: parentChildren reports OutOfMemory, never Arg, and parents nothing" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const a = generated.prism_textblock_new(t, "a", 1).?;
+    const b = generated.prism_textblock_new(t, "b", 1).?;
+    var failing = std.testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+    const saved = tree.arena;
+    tree.arena = std.heap.ArenaAllocator.init(failing.allocator());
+    const kids = [_]?*PrismControl{ a, b };
+    const r = cabi.parentChildren(&tree, &kids);
+    tree.arena.deinit();
+    tree.arena = saved;
+    try testing.expectError(error.OutOfMemory, r);
+    try expectAdoptable(&tree, a);
+    try expectAdoptable(&tree, b);
+}
+
+test "cabi: prism_textarea_set_text keeps leading empty lines and resets the line sequence" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const ta = generated.prism_textarea_new(t).?;
+    const b = cabi.nodeOf(ta).?.bodyOf(.textarea).?;
+    const cases = [_][]const u8{ "\nb", "\n", "\n\nx", "a\n\nb\n", "", "one" };
+    for (cases) |text| {
+        try testing.expectEqual(PRISM_OK, generated.prism_textarea_set_text(ta, text.ptr, text.len));
+        var out_ptr: ?[*]const u8 = null;
+        var out_len: usize = 0;
+        try testing.expectEqual(PRISM_OK, generated.prism_textarea_get_text(ta, &out_ptr, &out_len));
+        try testing.expectEqualStrings(text, if (out_ptr) |p| p[0..out_len] else "");
+        // The oldest live line is always seq 0 after a whole-document set: nothing drifts.
+        try testing.expectEqual(@as(u64, 0), b.next_seq - b.num_lines);
+    }
+    // A rejected set leaves the document untouched.
+    const keep = "keep";
+    try testing.expectEqual(PRISM_OK, generated.prism_textarea_set_text(ta, keep.ptr, keep.len));
+    var many: [40]u8 = undefined;
+    @memset(&many, '\n'); // 41 lines > 16
+    try testing.expectEqual(PRISM_ERR_ARG, generated.prism_textarea_set_text(ta, &many, many.len));
+    var out_ptr: ?[*]const u8 = null;
+    var out_len: usize = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_textarea_get_text(ta, &out_ptr, &out_len));
+    try testing.expectEqualStrings("keep", out_ptr.?[0..out_len]);
+    try testing.expectEqual(PRISM_ERR_NULL, generated.prism_textarea_set_text(ta, null, 3));
+}
+
+test "cabi: a TableView header click retains one sort permutation, not one per click" {
+    var failing = std.testing.FailingAllocator.init(testing.allocator, .{});
+    var tree = cabi.Tree.initWith(failing.allocator());
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const rows = 1000;
+    var cells: [rows][4]u8 = undefined;
+    var ptrs: [rows]?[*]const u8 = undefined;
+    var lens: [rows]usize = undefined;
+    for (&cells, 0..) |*c, i| {
+        _ = std.fmt.bufPrint(c, "{d:0>4}", .{(i * 7919) % rows}) catch unreachable;
+        ptrs[i] = c;
+        lens[i] = 4;
+    }
+    const cols = [_]generated.PrismTableColumnDesc{.{ .title_ptr = "N", .title_len = 1, .width = 6 }};
+    const h = generated.prism_tableview_new(t, &cols, cols.len, &ptrs, &lens, rows, rows, null, 0).?;
+    // Two clicks reach the steady state (asc then desc); the next 98 must not grow the allocator's footprint.
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_click_header(h, 0));
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_click_header(h, 0));
+    const steady = failing.allocated_bytes;
+    var i: usize = 0;
+    while (i < 98) : (i += 1) try testing.expectEqual(PRISM_OK, generated.prism_tableview_click_header(h, 0));
+    // One perm + perm_rows is 24 KB here; 98 leaked ones would be over 2 MB.
+    try testing.expect(failing.allocated_bytes - steady <= rows * @sizeOf(usize) + rows * @sizeOf([]const []const u8));
+}
+
+test "cabi: prism_tableview_new rejects a rows_n * cols_n that overflows usize" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const cols = [_]generated.PrismTableColumnDesc{
+        .{ .title_ptr = "A", .title_len = 1, .width = 4 },
+        .{ .title_ptr = "B", .title_len = 1, .width = 4 },
+    };
+    const huge: usize = std.math.maxInt(usize) / 2 + 1;
+    try testing.expect(generated.prism_tableview_new(t, &cols, cols.len, null, null, 0, huge, null, 0) == null);
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+}
+
+test "cabi: an out-of-range index is PRISM_ERR_ARG and changes nothing (treeview, tableview, pagination, stepper, timepicker)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+
+    const nodes = [_]generated.PrismTreeNodeDesc{
+        .{ .label_ptr = "a", .label_len = 1, .depth = 0, .expanded = 0 },
+        .{ .label_ptr = "b", .label_len = 1, .depth = 0, .expanded = 0 },
+    };
+    const tv = generated.prism_treeview_new(t, &nodes, nodes.len).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_treeview_set_cursor(tv, 1));
+    try testing.expectEqual(PRISM_ERR_ARG, generated.prism_treeview_set_cursor(tv, 2));
+    try testing.expectEqual(PRISM_ERR_ARG, generated.prism_treeview_set_cursor(tv, 99));
+    try testing.expectEqual(@as(usize, 1), cabi.nodeOf(tv).?.bodyOf(.treeview).?.cursor);
+
+    const tb = (try tvNew(t, &.{})).?;
+    const tbl = cabi.nodeOf(tb).?.bodyOf(.tableview).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_set_row_cursor(tb, 2));
+    try testing.expectEqual(PRISM_ERR_ARG, generated.prism_tableview_set_row_cursor(tb, 3));
+    try testing.expectEqual(@as(usize, 2), tbl.row_cursor.index());
+    try testing.expectEqual(PRISM_ERR_ARG, generated.prism_tableview_click_header(tb, 2));
+    try testing.expectEqual(@as(?usize, null), tbl.sort_col);
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_click_header(tb, 1));
+    try testing.expectEqual(@as(?usize, 1), tbl.sort_col);
+
+    const pg = generated.prism_pagination_new(t, 5, 1).?;
+    const pgb = cabi.nodeOf(pg).?.bodyOf(.pagination).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_pagination_set_page(pg, 4));
+    try testing.expectEqual(PRISM_ERR_ARG, generated.prism_pagination_set_page(pg, 5));
+    try testing.expectEqual(PRISM_ERR_ARG, generated.prism_pagination_set_page(pg, 99));
+    try testing.expectEqual(@as(usize, 4), pgb.current);
+    try testing.expect(generated.prism_pagination_new(t, 5, 5) == null);
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+
+    const st = generated.prism_stepper_new(t, 4, 0).?;
+    const stb = cabi.nodeOf(st).?.bodyOf(.stepper).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_stepper_set_current(st, 3));
+    try testing.expectEqual(PRISM_ERR_ARG, generated.prism_stepper_set_current(st, 4));
+    try testing.expectEqual(PRISM_ERR_ARG, generated.prism_stepper_set_current(st, 99));
+    try testing.expectEqual(@as(usize, 3), stb.current);
+    try testing.expect(generated.prism_stepper_new(t, 4, 9) == null);
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+
+    const tp = generated.prism_timepicker_new(t, 9, 30).?;
+    const tpb = cabi.nodeOf(tp).?.bodyOf(.timepicker).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_timepicker_set_hour(tp, 23));
+    try testing.expectEqual(PRISM_ERR_ARG, generated.prism_timepicker_set_hour(tp, 24));
+    try testing.expectEqual(PRISM_OK, generated.prism_timepicker_set_minute(tp, 59));
+    try testing.expectEqual(PRISM_ERR_ARG, generated.prism_timepicker_set_minute(tp, 60));
+    try testing.expectEqual(@as(u8, 23), tpb.hour);
+    try testing.expectEqual(@as(u8, 59), tpb.minute);
+    try testing.expect(generated.prism_timepicker_new(t, 24, 0) == null);
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+    try testing.expect(generated.prism_timepicker_new(t, 0, 60) == null);
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+}
+
+var g_nested_status: i32 = 0;
+var g_nested_tree: ?*PrismTree = null;
+var g_nested_root: ?*PrismControl = null;
+fn nestedLayoutCb(_: ?*PrismControl, _: f32, _: ?*anyopaque) callconv(.c) void {
+    g_nested_status = cabi.prism_tree_layout_px(g_nested_tree, g_nested_root, 240, 120, PRISM_THEME_NATIVE);
+}
+
+test "cabi: prism_tree_pointer_move during a slider drag is bracketed: a nested layout_px is PRISM_ERR_STATE" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const f = try sliderRig(&tree);
+    try testing.expectEqual(PRISM_OK, generated.prism_slider_on_change(f.slider, nestedLayoutCb));
+    // The panel is the slider's parent: take it from the rig's layout call by laying out the same root again later.
+    const cx: i32 = f.r.x + f.r.w / 2;
+    const cy: i32 = f.r.y + f.r.h / 2;
+    var flags: u32 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_event(f.t, PK_DOWN, cx, cy, BTN_PRIMARY, MASK_PRIMARY, 0, null, 0, &flags, null));
+    // Root of the session's tree: the panel (the control that has no parent in this rig).
+    var root: ?*PrismControl = null;
+    for (tree.node_list.items) |n| {
+        if (n.kind == .stackpanel) root = @ptrCast(n);
+    }
+    g_nested_tree = f.t;
+    g_nested_root = root;
+    g_nested_status = PRISM_OK;
+    var hit: ?*PrismControl = null;
+    var changed: u8 = 0;
+    // Drag the still-held slider with the router's own move export.
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_move(f.t, @intCast(cx + 3), @intCast(cy), &hit, &changed));
+    try testing.expectEqual(PRISM_ERR_STATE, g_nested_status);
+}
+
+test "cabi: prism_control_set_state rejects unknown bits and never writes hovered" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const f = try sliderRig(&tree);
+    const cx: i32 = f.r.x + f.r.w / 2;
+    const cy: i32 = f.r.y + f.r.h / 2;
+    var hit: ?*PrismControl = null;
+    var changed: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_move(f.t, @intCast(cx), @intCast(cy), &hit, &changed));
+    const ctrl = cabi.nodeOf(f.slider).?.control();
+    try testing.expect(ctrl.sem_state.hovered);
+
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_control_set_state(f.slider, 0x10));
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_control_set_state(f.slider, 0xF0 | 0x01));
+    try testing.expect(!ctrl.sem_state.disabled);
+
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_state(f.slider, 0x01)); // DISABLED, HOVERED bit clear
+    try testing.expect(ctrl.sem_state.disabled);
+    try testing.expect(ctrl.sem_state.hovered); // the router's flag survives
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_state(f.slider, 0x08)); // HOVERED is ignored, not applied
+    try testing.expect(!ctrl.sem_state.disabled);
+    try testing.expect(ctrl.sem_state.hovered);
+}
+
+test "cabi: prism_tree_layout_px rejects a bevel_depth past 1" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const tb = generated.prism_textblock_new(t, "x", 1).?;
+    var o = pxOpts(PRISM_THEME_NATIVE);
+    o.bevel_depth = 1;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px_opts(t, tb, 120, 40, &o));
+    o.bevel_depth = 2;
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_layout_px_opts(t, tb, 120, 40, &o));
+    o.bevel_depth = 255;
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_layout_px_opts(t, tb, 120, 40, &o));
+}
+
+test "cabi: moveDelta reduces a delta below the item count so ContextMenu.move cannot overflow isize" {
+    try testing.expectEqual(@as(isize, 0), cabi.moveDelta(5, 0));
+    try testing.expectEqual(@as(isize, 1), cabi.moveDelta(1, 3));
+    try testing.expectEqual(@as(isize, -1), cabi.moveDelta(-1, 3));
+    const big = [_]i32{ std.math.maxInt(i32), std.math.minInt(i32) };
+    for (big) |d| {
+        for ([_]usize{ 1, 2, 3, 7, 100 }) |n| {
+            const r = cabi.moveDelta(d, n);
+            try testing.expect(r > -@as(isize, @intCast(n)) and r < @as(isize, @intCast(n)));
+            // Same landing row as the raw delta, computed wide.
+            try testing.expectEqual(@mod(@as(i64, 1) + d, @as(i64, @intCast(n))), @mod(@as(i64, 1) + r, @as(i64, @intCast(n))));
+        }
+    }
+}
+
+test "cabi: prism_contextmenu_move with an extreme delta lands on the same row as the wide arithmetic" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const items = [_]generated.PrismMenuItemDesc{
+        .{ .label_ptr = "a", .label_len = 1, .cap = 0, .is_separator = 0, .depth = 0, .id_ptr = "a", .id_len = 1 },
+        .{ .label_ptr = "b", .label_len = 1, .cap = 0, .is_separator = 0, .depth = 0, .id_ptr = "b", .id_len = 1 },
+        .{ .label_ptr = "c", .label_len = 1, .cap = 0, .is_separator = 0, .depth = 0, .id_ptr = "c", .id_len = 1 },
+    };
+    const m = generated.prism_contextmenu_new(t, &items, items.len).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_move(m, std.math.maxInt(i32)));
+    var h: u32 = 99;
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_highlight(m, &h));
+    try testing.expectEqual(@as(u32, @intCast(@mod(@as(i64, std.math.maxInt(i32)), 3))), h);
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_move(m, std.math.minInt(i32)));
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_highlight(m, &h));
+    try testing.expectEqual(@as(u32, @intCast(@mod(@as(i64, std.math.maxInt(i32)) + std.math.minInt(i32), 3))), h);
+}
+
+fn noopAction(_: ?*PrismControl, _: ?*anyopaque) callconv(.c) void {}
+
+test "cabi: control surface error paths: action table full, bad verb, bad role, long id, bad selection index" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const tb = generated.prism_textblock_new(t, "x", 1).?;
+
+    // Fill the action table with distinct verbs, then one more is FULL.
+    const verbs = @typeInfo(prism.Verb).@"enum".field_names.len;
+    try testing.expect(verbs > cabi.PRISM_MAX_ACTIONS);
+    var v: u8 = 0;
+    while (v < cabi.PRISM_MAX_ACTIONS) : (v += 1) {
+        try testing.expectEqual(PRISM_OK, cabi.prism_control_add_action(tb, v, 0, noopAction));
+    }
+    try testing.expectEqual(PRISM_ERR_FULL, cabi.prism_control_add_action(tb, v, 0, noopAction));
+
+    // A verb outside the enum is ARG, to add and to invoke.
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_control_add_action(tb, 200, 0, noopAction));
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_control_invoke(tb, 200, null, 0));
+
+    // A role outside the enum is ARG.
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_control_set_role(tb, 200));
+
+    // An id past ID_MAX is ARG and the id is unchanged.
+    var long: [prism.ID_MAX + 1]u8 = undefined;
+    @memset(&long, 'a');
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_id(tb, "ok", 2));
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_control_set_id(tb, &long, long.len));
+    try testing.expectEqualStrings("ok", cabi.nodeOf(tb).?.control().id);
+
+    // PropertyGrid's selection index must name a row.
+    const rows = [_]generated.PrismPropertyRow{.{ .name_ptr = "n", .name_len = 1, .value_ptr = "v", .value_len = 1 }};
+    const pg = generated.prism_propertygrid_new(t, &rows, rows.len).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_propertygrid_set_selected(pg, 1, 0));
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_propertygrid_set_selected(pg, 1, 1));
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_propertygrid_set_selected(pg, 1, 99));
 }
