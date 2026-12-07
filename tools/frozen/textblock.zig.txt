@@ -87,7 +87,7 @@ pub export fn prism_textblock_unbind_text(c: ?*cabi.PrismControl) callconv(.c) i
 pub export fn prism_textblock_set_fg(c: ?*cabi.PrismControl, color: u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.textblock) orelse return cabi.PRISM_ERR_KIND;
-    const col = cabi.checkedEnum(prism.Color, color) orelse return cabi.PRISM_ERR_ARG;
+    const col = std.enums.fromInt(prism.Color, color) orelse return cabi.PRISM_ERR_ARG;
     b.fg = col;
     node.control().invalidate(.visual);
     return cabi.PRISM_OK;

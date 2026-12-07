@@ -433,7 +433,7 @@ pub export fn prism_textblock_unbind_text(c: ?*cabi.PrismControl) callconv(.c) i
 pub export fn prism_textblock_set_fg(c: ?*cabi.PrismControl, color: u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.textblock) orelse return cabi.PRISM_ERR_KIND;
-    const col = cabi.checkedEnum(prism.Color, color) orelse return cabi.PRISM_ERR_ARG;
+    const col = std.enums.fromInt(prism.Color, color) orelse return cabi.PRISM_ERR_ARG;
     b.fg = col;
     node.control().invalidate(.visual);
     return cabi.PRISM_OK;
@@ -520,7 +520,7 @@ pub export fn prism_checkbox_on_change(c: ?*cabi.PrismControl, fn_: ?cabi.PrismB
 
 pub export fn prism_stackpanel_new(t: ?*cabi.PrismTree, orientation: u8, children: ?[*]const ?*cabi.PrismControl, n: usize) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
-    const orient = cabi.checkedEnum(prism.Orientation, orientation) orelse {
+    const orient = std.enums.fromInt(prism.Orientation, orientation) orelse {
         tree.last_error = cabi.PRISM_ERR_ARG;
         return null;
     };
@@ -570,7 +570,7 @@ pub export fn prism_border_new(t: ?*cabi.PrismTree, child_h: ?*cabi.PrismControl
 pub export fn prism_border_set_fg(c: ?*cabi.PrismControl, color: u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.border) orelse return cabi.PRISM_ERR_KIND;
-    const col = cabi.checkedEnum(prism.Color, color) orelse return cabi.PRISM_ERR_ARG;
+    const col = std.enums.fromInt(prism.Color, color) orelse return cabi.PRISM_ERR_ARG;
     b.fg = col;
     node.control().invalidate(.visual);
     return cabi.PRISM_OK;
@@ -740,7 +740,7 @@ pub export fn prism_slider_on_change(c: ?*cabi.PrismControl, fn_: ?cabi.PrismF32
 // ── scrollbar ──
 pub export fn prism_scrollbar_new(t: ?*cabi.PrismTree, orientation: u8) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
-    const orientation_v = cabi.checkedEnum(prism.ScrollBarOrientation, orientation) orelse {
+    const orientation_v = std.enums.fromInt(prism.ScrollBarOrientation, orientation) orelse {
         tree.last_error = cabi.PRISM_ERR_ARG;
         return null;
     };
@@ -1092,7 +1092,7 @@ pub export fn prism_tag_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usize) 
 // ── separator ──
 pub export fn prism_separator_new(t: ?*cabi.PrismTree, orientation: u8) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
-    const orientation_v = cabi.checkedEnum(prism.Orientation, orientation) orelse {
+    const orientation_v = std.enums.fromInt(prism.Orientation, orientation) orelse {
         tree.last_error = cabi.PRISM_ERR_ARG;
         return null;
     };
@@ -1555,7 +1555,7 @@ pub export fn prism_toolbar_new(t: ?*cabi.PrismTree, children: ?[*]const ?*cabi.
 // ── tilebox ──
 pub export fn prism_tilebox_new(t: ?*cabi.PrismTree, orientation: u8) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
-    const orientation_v = cabi.checkedEnum(prism.TileOrientation, orientation) orelse {
+    const orientation_v = std.enums.fromInt(prism.TileOrientation, orientation) orelse {
         tree.last_error = cabi.PRISM_ERR_ARG;
         return null;
     };
@@ -1703,7 +1703,7 @@ pub export fn prism_timepicker_on_change(c: ?*cabi.PrismControl, fn_: ?cabi.Pris
 // ── colorpicker ──
 pub export fn prism_colorpicker_new(t: ?*cabi.PrismTree, selected: u8) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
-    const selected_v = cabi.checkedEnum(prism.Color, selected) orelse {
+    const selected_v = std.enums.fromInt(prism.Color, selected) orelse {
         tree.last_error = cabi.PRISM_ERR_ARG;
         return null;
     };
@@ -1722,7 +1722,7 @@ pub export fn prism_colorpicker_on_change(c: ?*cabi.PrismControl, fn_: ?cabi.Pri
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.colorpicker) orelse return cabi.PRISM_ERR_KIND;
     node.u8enum_cb = fn_;
-    b.on_change = if (fn_ != null) cabi.onU8EnumChangeTrampoline else null;
+    b.on_change = if (fn_ != null) cabi.onU8EnumChangeTrampoline(cabi.CallbackEnum(prism.ColorPicker, "on_change")) else null;
     return cabi.PRISM_OK;
 }
 
@@ -1915,11 +1915,11 @@ pub export fn prism_richtext_new(t: ?*cabi.PrismTree, runs_ptr: ?[*]const PrismR
                 tree.last_error = cabi.statusOf(e);
                 return null;
             };
-            _ = cabi.checkedEnum(prism.Color, _d0.fg) orelse {
+            _ = std.enums.fromInt(prism.Color, _d0.fg) orelse {
                 tree.last_error = cabi.PRISM_ERR_ARG;
                 return null;
             };
-            _ = cabi.checkedEnum(prism.Color, _d0.bg) orelse {
+            _ = std.enums.fromInt(prism.Color, _d0.bg) orelse {
                 tree.last_error = cabi.PRISM_ERR_ARG;
                 return null;
             };
@@ -1946,8 +1946,8 @@ pub export fn prism_richtext_new(t: ?*cabi.PrismTree, runs_ptr: ?[*]const PrismR
                     tree.last_error = cabi.PRISM_ERR_OOM;
                     return null;
                 },
-                .fg = cabi.checkedEnum(prism.Color, _d.fg) orelse unreachable,
-                .bg = cabi.checkedEnum(prism.Color, _d.bg) orelse unreachable,
+                .fg = std.enums.fromInt(prism.Color, _d.fg) orelse unreachable,
+                .bg = std.enums.fromInt(prism.Color, _d.bg) orelse unreachable,
             };
         }
     }
@@ -2238,7 +2238,7 @@ pub export fn prism_textinput_set_mask(c: ?*cabi.PrismControl, v: u8) callconv(.
 pub export fn prism_textinput_set_fg(c: ?*cabi.PrismControl, color: u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.textinput) orelse return cabi.PRISM_ERR_KIND;
-    const col = cabi.checkedEnum(prism.Color, color) orelse return cabi.PRISM_ERR_ARG;
+    const col = std.enums.fromInt(prism.Color, color) orelse return cabi.PRISM_ERR_ARG;
     b.fg = col;
     node.control().invalidate(.visual);
     return cabi.PRISM_OK;
@@ -2648,7 +2648,7 @@ pub export fn prism_radiobutton_on_change(c: ?*cabi.PrismControl, fn_: ?cabi.Pri
 pub export fn prism_radiobutton_set_fg(c: ?*cabi.PrismControl, color: u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.radiobutton) orelse return cabi.PRISM_ERR_KIND;
-    const col = cabi.checkedEnum(prism.Color, color) orelse return cabi.PRISM_ERR_ARG;
+    const col = std.enums.fromInt(prism.Color, color) orelse return cabi.PRISM_ERR_ARG;
     b.fg = col;
     node.control().invalidate(.visual);
     return cabi.PRISM_OK;

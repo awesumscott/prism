@@ -42,6 +42,11 @@ fn hasFieldPath(comptime T: type, comptime path: []const u8) bool {
     return true;
 }
 
+/// `T`'s bare type name (`prism.Button` -> `Button`): the text after the last `.` of its `@typeName`.
+fn typeNameOf(comptime T: type) []const u8 {
+    return @typeName(T)[std.mem.findLast(u8, @typeName(T), ".").? + 1 ..];
+}
+
 /// Whether `T` declares a `deinit` taking only `self`: the bodies `Node.deinit` calls (a `deinit` that takes an
 /// allocator is the caller's to run, so it is not matched).
 fn hasSelfOnlyDeinit(comptime T: type) bool {
@@ -116,28 +121,10 @@ comptime {
         }
         for (s.binds) |b| {
             if (!hasFieldPath(s.Type, b.field)) @compileError(s.name ++ ": Type has no `" ++ b.field ++ "` field (bind)");
-        }
-        // A control with >1 bind, OR exactly 1 bind but no GENERIC `unbind()` decl, needs its OWN entry
-        // in `emitZigBind`'s hardcoded unbind-dispatch name list (calendar/timepicker/tabcontrol) — this
-        // assert can't check the list's CONTENTS (it's a runtime `std.mem.eql` chain in the emitter, not
-        // data this file can see), only that a control matching either shape is one of the three known
-        // names, so a FUTURE multi-bind (or no-generic-unbind) control that forgets to update that list
-        // fails HERE, at generate time, instead of emitting a call to a method that doesn't exist.
-        // `s.frozen` is its OWN escape: `emitZigBind` is never invoked for a frozen entry at all (its
-        // body is the stored template, spliced in before the setters/binds/callbacks loops even run —
-        // see `writeGeneratedZig`), so a frozen control's `binds` metadata (01M1TT63E: populated only far
-        // enough to drive the mechanical ctor/bind TESTS) can name whatever real unbind method the
-        // control actually has without needing a dispatch-list entry nothing will ever reach.
-        const known_multi_unbind = std.mem.eql(u8, s.name, "calendar") or std.mem.eql(u8, s.name, "timepicker") or std.mem.eql(u8, s.name, "tabcontrol");
-        if (s.binds.len > 1 and !known_multi_unbind and !s.frozen) {
-            @compileError(s.name ++ ": >1 bind but not in emitZigBind's hardcoded unbind-dispatch list (01M1T2JKAH)");
-        }
-        if (s.binds.len == 1 and !@hasDecl(s.Type, "unbind") and !known_multi_unbind and !s.frozen) {
-            @compileError(s.name ++ ": 1 bind but Type has no generic `unbind()` decl, and isn't in emitZigBind's hardcoded dispatch list (01M1T2JKAH)");
+            if (!@hasDecl(s.Type, b.unbind_method)) @compileError(s.name ++ ": Type has no `" ++ b.unbind_method ++ "` decl (bind unbind_method)");
         }
         for (s.callbacks) |cb| {
             if (!@hasField(s.Type, cb.field)) @compileError(s.name ++ ": Type has no `" ++ cb.field ++ "` field (callback)");
-            if (cb.kind == .u8_enum and cb.enum_name == null) @compileError(s.name ++ ": a u8_enum callback needs enum_name");
         }
         // R4 (01M1TAHM6C): `writeCsControlFile` types its `_changed` event field and `EnsureRegistered`
         // straight from `s.callbacks[0]` -- a spec entry with a SECOND callback would silently emit
@@ -258,7 +245,7 @@ fn trampolineFor(k: spec.CbKind) []const u8 {
         .u32 => "cabi.onU32ChangeTrampoline",
         .f32 => "cabi.onF32ChangeTrampoline",
         .u8_u8 => "cabi.onU8U8ChangeTrampoline",
-        .u8_enum => "cabi.onU8EnumChangeTrampoline",
+        .u8_enum => unreachable, // generic over the field's enum type: see `emitZigCallback`
     };
 }
 fn cbField(k: spec.CbKind) []const u8 {
@@ -321,7 +308,18 @@ fn descCsFieldType(k: spec.DescFieldKind) []const u8 {
 /// `checkTemplatesDeclareNoDescs` now refuses that at generate time, and the comptime block above
 /// refuses one name carrying two field lists).
 const DescRef = struct { name: []const u8, fields: []const spec.DescField, is_track: bool };
-const MAX_DESCS = 16;
+/// An upper bound on the distinct mirrors, counted from the table itself: every descriptor-array ctor arg is at
+/// most one mirror, so `collectDescs` can never run past it.
+const MAX_DESCS = blk: {
+    @setEvalBranchQuota(100_000);
+    var n: usize = 0;
+    for (specs) |s| {
+        for (s.ctor) |a| {
+            if (a.kind == .items_struct or a.kind == .items_track) n += 1;
+        }
+    }
+    break :blk @max(n, 1);
+};
 
 fn collectDescs(out: *[MAX_DESCS]DescRef) usize {
     var n: usize = 0;
@@ -532,7 +530,7 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
                     try raw(alloc, buf, "    _ = cabi.sliceOf(ptr, len) catch |e| { tree.last_error = cabi.statusOf(e); return null; };\n");
                 }
             },
-            .u8_enum => try w(alloc, buf, "    const {s}_v = cabi.checkedEnum({s}, {s}) orelse {{ tree.last_error = cabi.PRISM_ERR_ARG; return null; }};\n", .{ a.name, a.enum_name.?, a.name }),
+            .u8_enum => try w(alloc, buf, "    const {s}_v = std.enums.fromInt({s}, {s}) orelse {{ tree.last_error = cabi.PRISM_ERR_ARG; return null; }};\n", .{ a.name, a.enum_name.?, a.name }),
             .u8, .u16, .u32, .u32_as_usize => {
                 if (a.max) |m| try w(alloc, buf, "    if ({s} > {d}) {{ tree.last_error = cabi.PRISM_ERR_ARG; return null; }}\n", .{ a.name, m });
                 if (a.below) |other| try w(alloc, buf, "    if (@as(usize, {s}) >= @max(@as(usize, {s}), 1)) {{ tree.last_error = cabi.PRISM_ERR_ARG; return null; }}\n", .{ a.name, other });
@@ -555,7 +553,7 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
                     for (a.desc_fields) |f| {
                         switch (f.kind) {
                             .str => try w(alloc, buf, "            _ = cabi.sliceOf(_d0.{s}_ptr, _d0.{s}_len) catch |e| {{ tree.last_error = cabi.statusOf(e); return null; }};\n", .{ f.name, f.name }),
-                            .u8_enum => try w(alloc, buf, "            _ = cabi.checkedEnum({s}, _d0.{s}) orelse {{ tree.last_error = cabi.PRISM_ERR_ARG; return null; }};\n", .{ f.enum_name.?, f.name }),
+                            .u8_enum => try w(alloc, buf, "            _ = std.enums.fromInt({s}, _d0.{s}) orelse {{ tree.last_error = cabi.PRISM_ERR_ARG; return null; }};\n", .{ f.enum_name.?, f.name }),
                             .child => try w(alloc, buf, "            cabi.checkChildSeen(tree, &_seen0, _d0.{s}) catch |e| {{ tree.last_error = cabi.statusOf(e); return null; }};\n", .{f.name}),
                             else => {},
                         }
@@ -655,7 +653,7 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
                 for (a.desc_fields) |f| {
                     switch (f.kind) {
                         .str => try w(alloc, buf, "                .{s} = cabi.copyToArena(tree, cabi.sliceOf(_d.{s}_ptr, _d.{s}_len) catch unreachable) catch {{ tree.last_error = cabi.PRISM_ERR_OOM; return null; }},\n", .{ f.name, f.name, f.name }),
-                        .u8_enum => try w(alloc, buf, "                .{s} = cabi.checkedEnum({s}, _d.{s}) orelse unreachable,\n", .{ f.name, f.enum_name.?, f.name }),
+                        .u8_enum => try w(alloc, buf, "                .{s} = std.enums.fromInt({s}, _d.{s}) orelse unreachable,\n", .{ f.name, f.enum_name.?, f.name }),
                         // Placeholder: PASS 0 validated the handle; it is parented (and written) below, after
                         // every allocation of the whole ctor.
                         .child => {
@@ -712,7 +710,7 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
     // COMMIT: the infallible-on-arguments steps (PASS 0 proved them), children last. An error-union `init` (an
     // invalid range or date, Grid's track cap) runs first: its error becomes the status and the ctor returns NULL
     // with nothing committed (see `early` above).
-    const type_name = @typeName(s.Type)[std.mem.findLast(u8, @typeName(s.Type), ".").? + 1 ..];
+    const type_name = typeNameOf(s.Type);
     if (early) {
         try w(alloc, buf, "    const _body = prism.{s}.{s}({s}) catch |e| {{ tree.last_error = cabi.statusOf(e); return null; }};\n", .{ type_name, s.ctor_fn, ctor_call.items });
         try raw(alloc, buf, reserve_node);
@@ -761,7 +759,7 @@ fn emitZigSetter(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, st: s
     const arg_ty = switch (st.kind) {
         .f32 => "f32",
         .u32_as_usize => "u32",
-        .color, .flag => "u8",
+        .u8, .flag => "u8",
         .child_opt => "?*cabi.PrismControl",
     };
     try w(alloc, buf, "pub export fn prism_{s}_set_{s}(c: ?*cabi.PrismControl, v: {s}) callconv(.c) i32 {{\n", .{ s.name, st.suffix, arg_ty });
@@ -772,7 +770,7 @@ fn emitZigSetter(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, st: s
     if (st.max) |m| try w(alloc, buf, "    if (v > {d}) return cabi.PRISM_ERR_ARG;\n", .{m});
     if (st.below_field) |f| try w(alloc, buf, "    if (v >= b.{s}) return cabi.PRISM_ERR_ARG;\n", .{f});
     switch (st.kind) {
-        .f32, .color => try w(alloc, buf, "    b.{s}(v);\n", .{st.method}),
+        .f32, .u8 => try w(alloc, buf, "    b.{s}(v);\n", .{st.method}),
         .flag => try w(alloc, buf, "    b.{s}(v != 0);\n", .{st.method}),
         .u32_as_usize => try w(alloc, buf, "    b.{s}(@as(usize, v));\n", .{st.method}),
         .child_opt => {
@@ -830,27 +828,17 @@ fn emitZigBind(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, b: spec
         \\    const b = node.bodyOf(.{s}) orelse return cabi.PRISM_ERR_KIND;
         \\
     , .{s.name});
-    // A control with MORE THAN ONE bind (Calendar's day; TimePicker's hour+minute) has no single generic
-    // `unbind()` — each bind gets its own suffix-named unbind method. TabControl has exactly one bind but
-    // ALSO no generic `unbind()` (confirmed from source: only `bindSelected`/`unbindSelected` exist —
-    // 01M1ST0DX). Every other (single-bind, generic-`unbind`) control matches the default branch below.
-    if (std.mem.eql(u8, s.name, "calendar")) {
-        try raw(alloc, buf, "    b.unbindDay();\n");
-    } else if (std.mem.eql(u8, s.name, "timepicker")) {
-        if (std.mem.eql(u8, b.suffix, "hour")) {
-            try raw(alloc, buf, "    b.unbindHour();\n");
-        } else {
-            try raw(alloc, buf, "    b.unbindMinute();\n");
-        }
-    } else if (std.mem.eql(u8, s.name, "tabcontrol")) {
-        try raw(alloc, buf, "    b.unbindSelected();\n");
-    } else {
-        try w(alloc, buf, "    b.unbind();\n", .{});
-    }
+    try w(alloc, buf, "    b.{s}();\n", .{b.unbind_method});
     try w(alloc, buf, "    node.control().invalidate(.{s});\n    return cabi.PRISM_OK;\n}}\n", .{invalidationTag(b.level)});
 }
 
 fn emitZigCallback(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, cb: spec.Callback) !void {
+    // A `u8_enum` hook's enum type is read off the field's own function type, never named in the table.
+    const tramp = if (cb.kind == .u8_enum)
+        try std.fmt.allocPrint(alloc, "cabi.onU8EnumChangeTrampoline(cabi.CallbackEnum(prism.{s}, \"{s}\"))", .{ typeNameOf(s.Type), cb.field })
+    else
+        trampolineFor(cb.kind);
+    defer if (cb.kind == .u8_enum) alloc.free(tramp);
     try w(alloc, buf, "pub export fn prism_{s}_on_{s}(c: ?*cabi.PrismControl, fn_: ?{s}) callconv(.c) i32 {{\n", .{ s.name, cb.suffix, cbTypedef(cb.kind) });
     try w(alloc, buf,
         \\    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
@@ -860,7 +848,7 @@ fn emitZigCallback(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, cb:
         \\    return cabi.PRISM_OK;
         \\}}
         \\
-    , .{ s.name, cbField(cb.kind), cb.field, trampolineFor(cb.kind) });
+    , .{ s.name, cbField(cb.kind), cb.field, tramp });
 }
 
 pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
@@ -933,7 +921,7 @@ pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
         \\    body: union(Kind) {
         \\
     );
-    inline for (specs) |s| try w(alloc, &buf, "        {s}: prism.{s},\n", .{ s.name, @typeName(s.Type)[std.mem.findLast(u8, @typeName(s.Type), ".").? + 1 ..] });
+    inline for (specs) |s| try w(alloc, &buf, "        {s}: prism.{s},\n", .{ s.name, typeNameOf(s.Type) });
     try raw(alloc, &buf,
         \\    },
         \\
@@ -1133,7 +1121,7 @@ fn emitHeaderProto(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !vo
         const c_ty = switch (st.kind) {
             .f32 => "float",
             .u32_as_usize => "uint32_t",
-            .color, .flag => "uint8_t",
+            .u8, .flag => "uint8_t",
             .child_opt => "PrismControl*",
         };
         try w(alloc, buf, "int32_t prism_{s}_set_{s}(PrismControl* c, {s} v);\n", .{ s.name, st.suffix, c_ty });
@@ -1345,7 +1333,7 @@ fn emitNativeMethodsDecl(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpe
         const cs_ty = switch (st.kind) {
             .f32 => "float",
             .u32_as_usize => "uint",
-            .color, .flag => "byte",
+            .u8, .flag => "byte",
             .child_opt => "nint",
         };
         try w(alloc, buf, "    [LibraryImport(LibraryName)]\n    public static partial int prism_{s}_set_{s}(nint c, {s} v);\n\n", .{ s.name, st.suffix, cs_ty });
@@ -1489,7 +1477,7 @@ fn csCamelFromSnake(alloc: std.mem.Allocator, s: []const u8) ![]u8 {
     return p;
 }
 
-/// `CtorArg.enum_name`/`Callback.enum_name` ("prism.X") -> the C# enum TYPE that already exists in
+/// `CtorArg.enum_name` ("prism.X") -> the C# enum TYPE that already exists in
 /// Enums.cs. Almost always a bare suffix strip; ScrollBar's own `prism.ScrollBarOrientation` is the one
 /// exception — its tag set (Horizontal/Vertical) is identical to `prism.Orientation`'s, so Enums.cs never
 /// grew a second C# type for it (no ScrollBarOrientation type exists there) — the wrapper reuses the
@@ -1857,11 +1845,11 @@ fn emitCsSetter(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, st: sp
             try emitCsSetterCall(alloc, buf, s, "            ", try alloc.print("NativeMethods.prism_{s}_set_{s}(Handle, value ? (byte)1 : (byte)0)", .{ s.name, st.suffix }));
             try raw(alloc, buf, "        }\n    }\n\n");
         },
-        .f32, .u32_as_usize, .color => {
+        .f32, .u32_as_usize, .u8 => {
             const ty: []const u8 = switch (st.kind) {
                 .f32 => "float",
                 .u32_as_usize => "uint",
-                .color => "byte",
+                .u8 => "byte",
                 .child_opt, .flag => unreachable,
             };
             try w(alloc, buf, "    public {s} {s}\n    {{\n        set\n        {{\n            Tree.CheckThread();\n", .{ ty, pascal });
@@ -2236,7 +2224,7 @@ fn setterArgTy(k: spec.SetterKind) []const u8 {
     return switch (k) {
         .f32 => "f32",
         .u32_as_usize => "u32",
-        .color, .flag => "u8",
+        .u8, .flag => "u8",
         .child_opt => "?*cabi.PrismControl",
     };
 }
@@ -2244,7 +2232,7 @@ fn setterArgTy(k: spec.SetterKind) []const u8 {
 /// `node.kind` before it does anything else with this argument, so its actual value never matters.
 fn setterPlaceholder(k: spec.SetterKind) []const u8 {
     return switch (k) {
-        .f32, .u32_as_usize, .color, .flag => "0",
+        .f32, .u32_as_usize, .u8, .flag => "0",
         .child_opt => "null",
     };
 }
@@ -2254,11 +2242,10 @@ fn setterChangedLiteral(s: spec.ControlSpec, k: spec.SetterKind) []const u8 {
     return switch (k) {
         .f32 => f32ChangedLiteral(s),
         .u32_as_usize => "3",
-        .color => "0", // TimePicker's setHour/setMinute use .color (01M1T2JKAH NIT: this comment was
-        // stale) — a raw uint8_t write with no glyph-observable round trip; its own round-trip test
-        // (emitSetterRoundTrip) degrades to the painted-only assertion, and its callback test still
-        // fires for real (emitCallbackTest's `compatible` switch maps
-        // `.u8_u8` callbacks to a `.color` setter)
+        // A raw uint8_t write: 0 differs from the ctor sequence's 1, so TimePicker's setHour/setMinute change the
+        // rendered digits (the round-trip test asserts a snapshot diff), and a `.u8_u8` callback fires for real
+        // (emitCallbackTest's `compatible` switch maps it to a `.u8` setter).
+        .u8 => "0",
         .flag => "1",
         .child_opt => unreachable, // child_opt supplies its OWN handle variable — see emitSetterRoundTrip
     };
@@ -2720,8 +2707,8 @@ fn emitSetterRoundTrip(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec,
         try raw(alloc, buf, "    _ = blen; // color-only change -- row_text can't see it; the semantic read-back below is the rendered-value check\n");
         if (st.kind != .u32_as_usize) std.debug.panic("emitSetterRoundTrip: '{s}' observes a non-glyph value through a non-u32 setter -- extend emitRenderedValueCheck", .{s.name});
         try emitRenderedValueCheck(alloc, buf, s, setterChangedLiteral(s, st.kind));
-    } else if (st.kind == .color or st.kind == .flag) {
-        try raw(alloc, buf, "    _ = blen; // raw-u8 .color / .flag setter -- no glyph-observable round trip; painted=1 above is the assertion\n");
+    } else if (st.kind == .flag) {
+        try raw(alloc, buf, "    _ = blen; // a layout flag has no glyph-observable round trip; painted=1 above is the assertion\n");
     } else {
         try w(alloc, buf, "    var after: [512]u8 = undefined;\n    const alen = snapshotRows(t, {d}, &after);\n    try testing.expect(!std.mem.eql(u8, before[0..blen], after[0..alen]));\n", .{TEST_LAYOUT_H});
     }
@@ -2797,7 +2784,7 @@ fn emitCallbackTest(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, cb
         const compatible = switch (cb.kind) {
             .f32 => st.kind == .f32,
             .u32 => st.kind == .u32_as_usize,
-            .u8_u8 => st.kind == .color, // TimePicker: set_hour/set_minute ride the raw-u8 `.color` setter kind
+            .u8_u8 => st.kind == .u8, // TimePicker: set_hour/set_minute ride the raw-u8 setter kind
             .bool_u8, .u8_enum => false,
         };
         if (compatible) {

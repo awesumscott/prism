@@ -185,7 +185,7 @@ pub const PrismF32Fn = *const fn (?*PrismControl, f32, ?*anyopaque) callconv(.c)
 pub const PrismU8U8Fn = *const fn (?*PrismControl, u8, u8, ?*anyopaque) callconv(.c) void;
 /// New in ABI minor 2: the on_change shape for an enum-valued control (ColorPicker's `Color`) — the tag
 /// crosses as `uint8_t` like every enum off the boundary (c-abi.md §5), but UNLIKE an incoming ctor arg
-/// this direction needs no `checkedEnum` check: the value is a real Zig enum already (produced
+/// this direction needs no `std.enums.fromInt` check: the value is a real Zig enum already (produced
 /// internally by the control), so the trampoline just `@backingInt`s it.
 pub const PrismU8EnumFn = *const fn (?*PrismControl, u8, ?*anyopaque) callconv(.c) void;
 /// New in ABI minor 3 (01M1ST0DP): the on_change/on_submit shape for a str-VALUED hook (TextInput's
@@ -257,17 +257,11 @@ comptime {
 }
 
 // ── verb/role/color/orientation/run-mode tag validation ────────────────────────────────────────────
-// A garbage tag off the boundary is a status code, never `@fromBackingInt` (c-abi.md §5; the
-// `wire_sink.zig` `checkedEnum` pattern). `prism.Verb`/`prism.Role`/`prism.Color`/`prism.Orientation`
-// already carry the SAME ordinals the header hand-declares, so one generic checked-conversion serves
-// every enum here — INCLUDING each new control's own `Orientation`-shaped enum (`generated.zig`'s
-// per-control ctors call this with their own type).
-pub fn checkedEnum(comptime E: type, v: anytype) ?E {
-    inline for (@typeInfo(E).@"enum".field_values) |fvalue| {
-        if (fvalue == v) return @fromBackingInt(@intCast(v));
-    }
-    return null;
-}
+// A garbage tag off the boundary is a status code, never `@fromBackingInt` (c-abi.md §5): every checked
+// conversion is `std.enums.fromInt(E, tag) orelse <PRISM_ERR_ARG>`. `prism.Verb`/`prism.Role`/`prism.Color`/
+// `prism.Orientation` already carry the SAME ordinals the header hand-declares, so it serves every enum here —
+// INCLUDING each new control's own `Orientation`-shaped enum (`generated.zig`'s per-control ctors call it with
+// their own type).
 
 /// The full `prism_run_mode` tag set (prism_c.h) — used ONLY to tell a garbage tag (`PRISM_ERR_ARG`)
 /// from a recognized-but-unsupported one (`PRISM_ERR_UNSUPPORTED`: WINDOW/SEMANTIC, slice-1 out of
@@ -638,7 +632,7 @@ pub fn seedBuiltins(node: *generated.Node) void {
 /// presented: there is nothing to run). Re-registering an existing CALLER slot replaces it; re-registering a BUILT-IN slot's verb
 /// is `PRISM_ERR_ARG` (except a Slider's / NumericUpDown's `set_value` with a NULL callback, which sets its cap); a brand new verb consumes a fresh slot, `PRISM_ERR_FULL` past `PRISM_MAX_ACTIONS`.
 pub fn addAction(node: *generated.Node, verb: u8, cap: u16, fn_: ?PrismActionFn) i32 {
-    const v = checkedEnum(prism.Verb, verb) orelse return PRISM_ERR_ARG;
+    const v = std.enums.fromInt(prism.Verb, verb) orelse return PRISM_ERR_ARG;
     var i: usize = 0;
     while (i < node.n_actions) : (i += 1) {
         if (node.actions[i].verb == v) {
@@ -726,12 +720,20 @@ pub fn onU8U8ChangeTrampoline(_: *prism.Control, a: u8, b: u8, ctx: ?*anyopaque)
     const node: *generated.Node = @ptrCast(@alignCast(ctx.?));
     _ = fire(node, "u8u8_cb", .{ a, b });
 }
-/// The enum-valued on_change trampoline (ColorPicker's `Color`) — new in ABI minor 2. Hardcoded to
-/// `prism.Color`, its only current consumer (same one-trampoline-per-Zig-type convention every other
-/// `CbKind` trampoline here already follows).
-pub fn onU8EnumChangeTrampoline(_: *prism.Control, value: prism.Color, ctx: ?*anyopaque) void {
-    const node: *generated.Node = @ptrCast(@alignCast(ctx.?));
-    _ = fire(node, "u8enum_cb", .{@backingInt(value)});
+/// The enum-valued callback type of `T.<field>`: the second parameter of its `fn(*Control, E, ctx)` hook, so
+/// the table needs no enum name beside the field (01M970B9J).
+pub fn CallbackEnum(comptime T: type, comptime field: []const u8) type {
+    const F = @typeInfo(@FieldType(T, field)).optional.child;
+    return @typeInfo(@typeInfo(F).pointer.child).@"fn".param_types[1].?;
+}
+/// The enum-valued on_change trampoline (ColorPicker's `Color`) for enum type `E` (`CallbackEnum`) — new in ABI minor 2.
+pub fn onU8EnumChangeTrampoline(comptime E: type) *const fn (*prism.Control, E, ?*anyopaque) void {
+    return struct {
+        fn call(_: *prism.Control, value: E, ctx: ?*anyopaque) void {
+            const node: *generated.Node = @ptrCast(@alignCast(ctx.?));
+            _ = fire(node, "u8enum_cb", .{@backingInt(value)});
+        }
+    }.call;
 }
 
 /// The str-valued trampoline for a control's PRIMARY str hook (TextInput's on_change, the only current
@@ -1142,7 +1144,7 @@ pub export fn prism_control_get_user(c: ?*PrismControl, out_user: ?*?*anyopaque)
 }
 pub export fn prism_control_set_role(c: ?*PrismControl, role: u8) callconv(.c) i32 {
     const node = nodeOf(c) orelse return PRISM_ERR_NULL;
-    const r = checkedEnum(prism.Role, role) orelse return PRISM_ERR_ARG;
+    const r = std.enums.fromInt(prism.Role, role) orelse return PRISM_ERR_ARG;
     node.control().role = r;
     return PRISM_OK;
 }
@@ -1189,7 +1191,7 @@ pub export fn prism_control_add_action(c: ?*PrismControl, verb: u8, cap: u16, fn
 }
 pub export fn prism_control_invoke(c: ?*PrismControl, verb: u8, caps: ?[*]const u16, n: usize) callconv(.c) i32 {
     const node = nodeOf(c) orelse return PRISM_ERR_NULL;
-    const v = checkedEnum(prism.Verb, verb) orelse return PRISM_ERR_ARG;
+    const v = std.enums.fromInt(prism.Verb, verb) orelse return PRISM_ERR_ARG;
     if (n > 0 and caps == null) return PRISM_ERR_NULL;
     prism.invokeAction(node.control(), v, capSetOf(caps, n) catch |e| return statusOf(e)) catch |err| return switch (err) {
         error.Denied => PRISM_ERR_DENIED,
@@ -1245,31 +1247,37 @@ pub export fn prism_strsink_push(s: ?*PrismStrSink, ptr: ?[*]const u8, len: usiz
 }
 
 // ── signals (str / u8 / u32(usize) / f32 — census 2026-09-05, c-abi.md §6) ─────────────────────────
+/// The one signal constructor: allocate the record in the tree arena, register it in `signal_list` (so
+/// `Tree.deinit` frees its buffers), and return its handle. `last_error` is set either way.
+fn newSignal(tree: *Tree, body: @FieldType(SignalNode, "body")) ?*PrismSignal {
+    const node = tree.arena.allocator().create(SignalNode) catch {
+        tree.last_error = PRISM_ERR_OOM;
+        return null;
+    };
+    node.* = .{ .kind = std.meta.activeTag(body), .tree = tree, .body = body };
+    tree.signal_list.append(tree.galloc, node) catch {
+        tree.last_error = PRISM_ERR_OOM;
+        return null;
+    };
+    tree.last_error = PRISM_OK;
+    return @ptrCast(node);
+}
 pub export fn prism_signal_str_new(t: ?*PrismTree, ptr: ?[*]const u8, len: usize) callconv(.c) ?*PrismSignal {
     const tree = treeOf(t) orelse return null;
     const bytes = sliceOf(ptr, len) catch |e| {
         tree.last_error = statusOf(e);
         return null;
     };
-    const node = tree.arena.allocator().create(SignalNode) catch {
-        tree.last_error = PRISM_ERR_OOM;
-        return null;
-    };
-    node.* = .{ .kind = .str, .tree = tree, .body = undefined };
+    const handle = newSignal(tree, .{ .str = prism.Signal([]const u8).init(&.{}) }) orelse return null;
+    // Registered before its buffer exists, so a failed copy leaves a record `Tree.deinit` frees and no C caller
+    // ever sees (the handle is not returned).
+    const node = signalOf(handle).?;
     node.str_buf.appendSlice(tree.galloc, bytes) catch {
         tree.last_error = PRISM_ERR_OOM;
         return null;
     };
     node.body = .{ .str = prism.Signal([]const u8).init(node.str_buf.items) };
-    tree.signal_list.append(tree.galloc, node) catch {
-        // R6 (cabi review 01M1SQ5S3P): this SignalNode never reaches `signal_list`, so
-        // `Tree.deinit` will never iterate it to free `str_buf` — release it here instead of leaking.
-        node.str_buf.deinit(tree.galloc);
-        tree.last_error = PRISM_ERR_OOM;
-        return null;
-    };
-    tree.last_error = PRISM_OK;
-    return @ptrCast(node);
+    return handle;
 }
 pub export fn prism_signal_str_set(s: ?*PrismSignal, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
     const node = signalOf(s) orelse return PRISM_ERR_NULL;
@@ -1311,17 +1319,7 @@ pub export fn prism_signal_str_get(s: ?*PrismSignal, out_ptr: ?*?[*]const u8, ou
 }
 pub export fn prism_signal_u8_new(t: ?*PrismTree, v: u8) callconv(.c) ?*PrismSignal {
     const tree = treeOf(t) orelse return null;
-    const node = tree.arena.allocator().create(SignalNode) catch {
-        tree.last_error = PRISM_ERR_OOM;
-        return null;
-    };
-    node.* = .{ .kind = .u8, .tree = tree, .body = .{ .u8 = prism.Signal(u8).init(v) } };
-    tree.signal_list.append(tree.galloc, node) catch {
-        tree.last_error = PRISM_ERR_OOM;
-        return null;
-    };
-    tree.last_error = PRISM_OK;
-    return @ptrCast(node);
+    return newSignal(tree, .{ .u8 = prism.Signal(u8).init(v) });
 }
 pub export fn prism_signal_u8_set(s: ?*PrismSignal, v: u8) callconv(.c) i32 {
     const node = signalOf(s) orelse return PRISM_ERR_NULL;
@@ -1338,17 +1336,7 @@ pub export fn prism_signal_u8_get(s: ?*PrismSignal, out_v: ?*u8) callconv(.c) i3
 }
 pub export fn prism_signal_u32_new(t: ?*PrismTree, v: u32) callconv(.c) ?*PrismSignal {
     const tree = treeOf(t) orelse return null;
-    const node = tree.arena.allocator().create(SignalNode) catch {
-        tree.last_error = PRISM_ERR_OOM;
-        return null;
-    };
-    node.* = .{ .kind = .u32, .tree = tree, .body = .{ .u32 = prism.Signal(usize).init(@as(usize, v)) } };
-    tree.signal_list.append(tree.galloc, node) catch {
-        tree.last_error = PRISM_ERR_OOM;
-        return null;
-    };
-    tree.last_error = PRISM_OK;
-    return @ptrCast(node);
+    return newSignal(tree, .{ .u32 = prism.Signal(usize).init(@as(usize, v)) });
 }
 pub export fn prism_signal_u32_set(s: ?*PrismSignal, v: u32) callconv(.c) i32 {
     const node = signalOf(s) orelse return PRISM_ERR_NULL;
@@ -1368,17 +1356,7 @@ pub export fn prism_signal_u32_get(s: ?*PrismSignal, out_v: ?*u32) callconv(.c) 
 }
 pub export fn prism_signal_f32_new(t: ?*PrismTree, v: f32) callconv(.c) ?*PrismSignal {
     const tree = treeOf(t) orelse return null;
-    const node = tree.arena.allocator().create(SignalNode) catch {
-        tree.last_error = PRISM_ERR_OOM;
-        return null;
-    };
-    node.* = .{ .kind = .f32, .tree = tree, .body = .{ .f32 = prism.Signal(f32).init(v) } };
-    tree.signal_list.append(tree.galloc, node) catch {
-        tree.last_error = PRISM_ERR_OOM;
-        return null;
-    };
-    tree.last_error = PRISM_OK;
-    return @ptrCast(node);
+    return newSignal(tree, .{ .f32 = prism.Signal(f32).init(v) });
 }
 pub export fn prism_signal_f32_set(s: ?*PrismSignal, v: f32) callconv(.c) i32 {
     const node = signalOf(s) orelse return PRISM_ERR_NULL;
@@ -1727,10 +1705,10 @@ const PixelTags = struct { tag: ThemeTag, face: FontTag };
 fn validatePixelOptions(o: *const PrismPixelOptions) ?PixelTags {
     if (o.struct_size != @sizeOf(PrismPixelOptions)) return null;
     if (o.flags & ~PIXEL_OPT_KNOWN != 0) return null;
-    const tag = checkedEnum(ThemeTag, o.theme) orelse return null;
-    const face = checkedEnum(FontTag, o.font) orelse return null;
+    const tag = std.enums.fromInt(ThemeTag, o.theme) orelse return null;
+    const face = std.enums.fromInt(FontTag, o.font) orelse return null;
     if (o.font_scale > prism.pixel_surface.max_font_scale) return null;
-    _ = checkedEnum(prism.BevelDepth, o.bevel_depth) orelse return null; // a MODE (0 = solid, 1 = gradient), not a length
+    _ = std.enums.fromInt(prism.BevelDepth, o.bevel_depth) orelse return null; // a MODE (0 = solid, 1 = gradient), not a length
     return .{ .tag = tag, .face = face };
 }
 
@@ -1778,7 +1756,7 @@ fn pixelConfigOf(tree: *Tree, o: *const PrismPixelOptions, v: PixelTags) prism.P
             .control_pad = o.control_pad,
             .control_gap = o.control_gap,
             .bevel_width = o.bevel_width,
-            .bevel_depth = checkedEnum(prism.BevelDepth, o.bevel_depth).?, // validated by `validatePixelOptions`
+            .bevel_depth = std.enums.fromInt(prism.BevelDepth, o.bevel_depth).?, // validated by `validatePixelOptions`
             .border_radius = o.border_radius,
             .focus_ring_inset = o.focus_ring_inset,
             .focus_ring_width = o.focus_ring_width,
@@ -2025,8 +2003,8 @@ pub export fn prism_tree_key_edge(
 ) callconv(.c) i32 {
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
     const out = out_consumed orelse return PRISM_ERR_NULL;
-    const k = checkedEnum(prism.Key, key) orelse return PRISM_ERR_ARG;
-    const a = checkedEnum(prism.KeyAction, action) orelse return PRISM_ERR_ARG;
+    const k = std.enums.fromInt(prism.Key, key) orelse return PRISM_ERR_ARG;
+    const a = std.enums.fromInt(prism.KeyAction, action) orelse return PRISM_ERR_ARG;
     if (mods & ~PRISM_MOD_KNOWN != 0) return PRISM_ERR_ARG;
     const sess = tree.px orelse return PRISM_ERR_STATE;
     tree.px_route += 1;
@@ -2166,8 +2144,8 @@ pub export fn prism_tree_pointer_event(
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
     const flags = out_flags orelse return PRISM_ERR_NULL;
     if (n > 0 and caps == null) return PRISM_ERR_NULL;
-    const k = checkedEnum(prism.PointerKind, kind) orelse return PRISM_ERR_ARG;
-    const b = checkedEnum(prism.MouseButton, button) orelse return PRISM_ERR_ARG;
+    const k = std.enums.fromInt(prism.PointerKind, kind) orelse return PRISM_ERR_ARG;
+    const b = std.enums.fromInt(prism.MouseButton, button) orelse return PRISM_ERR_ARG;
     if (buttons & ~PRISM_BUTTONS_KNOWN != 0 or mods & ~PRISM_MOD_KNOWN != 0) return PRISM_ERR_ARG;
     const sess = tree.px orelse return PRISM_ERR_STATE;
     tree.px_route += 1;
@@ -2203,7 +2181,7 @@ pub export fn prism_tree_pointer_wheel(
 ) callconv(.c) i32 {
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
     const out = out_consumed orelse return PRISM_ERR_NULL;
-    const u = checkedEnum(prism.WheelUnit, unit) orelse return PRISM_ERR_ARG;
+    const u = std.enums.fromInt(prism.WheelUnit, unit) orelse return PRISM_ERR_ARG;
     if (mods & ~PRISM_MOD_KNOWN != 0) return PRISM_ERR_ARG;
     const sess = tree.px orelse return PRISM_ERR_STATE;
     tree.px_route += 1;
@@ -2451,7 +2429,7 @@ pub export fn prism_tree_run(t: ?*PrismTree, root: ?*PrismControl, opts_ptr: ?*c
     if (tree.running or tree.in_callback > 0) return PRISM_ERR_STATE;
     if (opts.struct_size != @sizeOf(PrismRunOptions)) return PRISM_ERR_ARG;
 
-    const tag = checkedEnum(RunModeTag, opts.mode) orelse return PRISM_ERR_ARG;
+    const tag = std.enums.fromInt(RunModeTag, opts.mode) orelse return PRISM_ERR_ARG;
     const mode: prism_app.Mode = switch (tag) {
         .terminal => .terminal,
         .native => .native,

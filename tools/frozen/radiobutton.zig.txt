@@ -65,7 +65,7 @@ pub export fn prism_radiobutton_on_change(c: ?*cabi.PrismControl, fn_: ?cabi.Pri
 pub export fn prism_radiobutton_set_fg(c: ?*cabi.PrismControl, color: u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.radiobutton) orelse return cabi.PRISM_ERR_KIND;
-    const col = cabi.checkedEnum(prism.Color, color) orelse return cabi.PRISM_ERR_ARG;
+    const col = std.enums.fromInt(prism.Color, color) orelse return cabi.PRISM_ERR_ARG;
     b.fg = col;
     node.control().invalidate(.visual);
     return cabi.PRISM_OK;

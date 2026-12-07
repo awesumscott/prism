@@ -57,7 +57,7 @@ const prism = @import("prism");
 /// `usize` (a prism index type) but the C ABI narrows it to `uint32_t` — same convention as the
 /// `prism_signal_u32_*` fix (cabi.zig: "u32 carries prism's usize indices"). `u8_enum`: a control's own
 /// `Orientation`-shaped enum, cast through `CtorArg.enum_name` (every such enum's ordinals already
-/// match the header's `prism_orientation`/etc. tags — `checkedEnum` validates the tag, `enum_name` says
+/// match the header's `prism_orientation`/etc. tags — `std.enums.fromInt` validates the tag, `enum_name` says
 /// which enum, by source text, to validate/cast into). `child`/`child_opt`/`children`: `PrismControl*` handle(s), parented via
 /// `cabi.parentOneChild`/`parentChildren`.
 ///
@@ -194,6 +194,11 @@ pub const Bind = struct {
     field: []const u8,
     kind: BindKind,
     level: InvalidationLevel,
+    /// The control's own method that detaches this bind (`prism_<ctrl>_unbind_<suffix>` calls it with no
+    /// argument). A control with one bind and a generic `unbind()` takes the default; a control with several
+    /// binds (Calendar's day, TimePicker's hour+minute) or a differently named one (TabControl's
+    /// `unbindSelected`) names it. The generator checks it with `@hasDecl`.
+    unbind_method: []const u8 = "unbind",
 };
 
 /// `u8_u8`: two `uint8_t` values (e.g. `TimePicker.on_change(hour, minute)`) — wire typedef
@@ -208,27 +213,18 @@ pub const Callback = struct {
     /// The control's own callback FIELD (e.g. `"on_change"`).
     field: []const u8,
     kind: CbKind,
-    /// Required (and ONLY meaningful) when `kind == .u8_enum` — the source text naming the control's
-    /// own enum type (see `CtorArg.enum_name`'s doc; same convention). Not consumed by the generator
-    /// itself (the `u8_enum` trampoline is hardcoded to `prism.Color`, its only current consumer,
-    /// exactly like every other `CbKind`'s trampoline is hardcoded to one Zig type) — recorded here
-    /// purely so a future second `u8_enum` consumer with a DIFFERENT enum is caught at review, not
-    /// silently miscompiled.
-    enum_name: ?[]const u8 = null,
 };
 
-/// Kinds usable on a `Setter`. `color` is misleadingly named (a slice-1 holdover for a raw `uint8_t`
-/// setter) — the census that landed it found no consumer, so it went unused until this wave: it fits
-/// any setter method taking a plain `u8` (checked/count/index-shaped, not enum-shaped), which is
-/// exactly `TimePicker.setHour`/`setMinute`'s shape. It is NOT a checked-enum setter — a control whose
-/// setter takes an actual enum (e.g. `ColorPicker.setSelected(Color)`) does not fit any kind here and
-/// is left out (no `SetterKind.u8_enum` exists; adding one is a vocabulary widening out of scope for
-/// this table's generator task).
+/// Kinds usable on a `Setter`. `u8`: any setter method taking a plain `u8` (checked/count/index-shaped), which is
+/// exactly `TimePicker.setHour`/`setMinute`'s shape; the generated round-trip test asserts a rendered snapshot
+/// diff. It is NOT a checked-enum setter — a control whose setter takes an actual enum (e.g.
+/// `ColorPicker.setSelected(Color)`) does not fit any kind here and is left out (no `SetterKind.u8_enum` exists;
+/// adding one is a vocabulary widening out of scope for this table's generator task).
 ///
 /// `flag`: a bool crossing as `uint8_t` (0 = false, nonzero = true), `v != 0` into the method; C# surfaces
 /// it as a `bool` property. A layout flag (word wrap) has no glyph-observable round trip on its own, so
-/// the generated round-trip test degrades to the painted-only assertion, like `color`.
-pub const SetterKind = enum { f32, u32_as_usize, color, flag, child_opt };
+/// the generated round-trip test degrades to the painted-only assertion.
+pub const SetterKind = enum { f32, u32_as_usize, u8, flag, child_opt };
 pub const Setter = struct {
     /// `prism_<ctrl>_set_<suffix>`.
     suffix: []const u8,
@@ -374,7 +370,7 @@ pub const specs = [_]ControlSpec{
         .{ .name = "year", .kind = .u16 },
         .{ .name = "month", .kind = .u8 },
     }, .binds = &.{
-        .{ .suffix = "day", .field = "day_sig", .kind = .u8, .level = .visual },
+        .{ .suffix = "day", .field = "day_sig", .kind = .u8, .level = .visual, .unbind_method = "unbindDay" },
     }, .observe = .typed_value },
     .{ .name = "groupbox", .Type = prism.GroupBox, .kind_tag = 12, .ctor = &.{
         .{ .name = "title", .kind = .str },
@@ -493,11 +489,11 @@ pub const specs = [_]ControlSpec{
         .{ .name = "hour", .kind = .u8, .max = 23 },
         .{ .name = "minute", .kind = .u8, .max = 59 },
     }, .setters = &.{
-        .{ .suffix = "hour", .method = "setHour", .kind = .color, .guard_bind_field = "hour_sig", .max = 23 },
-        .{ .suffix = "minute", .method = "setMinute", .kind = .color, .guard_bind_field = "minute_sig", .max = 59 },
+        .{ .suffix = "hour", .method = "setHour", .kind = .u8, .guard_bind_field = "hour_sig", .max = 23 },
+        .{ .suffix = "minute", .method = "setMinute", .kind = .u8, .guard_bind_field = "minute_sig", .max = 59 },
     }, .binds = &.{
-        .{ .suffix = "hour", .field = "hour_sig", .kind = .u8, .level = .visual },
-        .{ .suffix = "minute", .field = "minute_sig", .kind = .u8, .level = .visual },
+        .{ .suffix = "hour", .field = "hour_sig", .kind = .u8, .level = .visual, .unbind_method = "unbindHour" },
+        .{ .suffix = "minute", .field = "minute_sig", .kind = .u8, .level = .visual, .unbind_method = "unbindMinute" },
     }, .callbacks = &.{
         .{ .suffix = "change", .field = "on_change", .kind = .u8_u8 },
     } },
@@ -506,7 +502,7 @@ pub const specs = [_]ControlSpec{
     .{ .name = "colorpicker", .Type = prism.ColorPicker, .kind_tag = 35, .ctor = &.{
         .{ .name = "selected", .kind = .u8_enum, .enum_name = "prism.Color" },
     }, .callbacks = &.{
-        .{ .suffix = "change", .field = "on_change", .kind = .u8_enum, .enum_name = "prism.Color" },
+        .{ .suffix = "change", .field = "on_change", .kind = .u8_enum },
     } },
 
     // ── class-C: descriptor arrays (01M1ST0DX) — confirmed against source; see c-abi.md §12's
@@ -565,7 +561,7 @@ pub const specs = [_]ControlSpec{
     }, .setters = &.{
         .{ .suffix = "selected", .method = "selectTab", .kind = .u32_as_usize, .guard_bind_field = "selected_sig" },
     }, .binds = &.{
-        .{ .suffix = "selected", .field = "selected_sig", .kind = .u32, .level = .measure },
+        .{ .suffix = "selected", .field = "selected_sig", .kind = .u32, .level = .measure, .unbind_method = "unbindSelected" },
     } },
     // Grid — the highest-value class-C item (c-abi.md §12): `Track` (a tagged union) needs `items_track`
     // (see `ArgKind`'s doc); `placement` (`GridPos{row,col}`, a plain struct — no real "conversion",
@@ -652,7 +648,7 @@ pub const specs = [_]ControlSpec{
     .{ .name = "list", .Type = prism.List, .kind_tag = 52, .frozen = true, .ctor = &.{
         .{ .name = "items", .kind = .items_str },
     }, .binds = &.{
-        .{ .suffix = "selected", .field = "sel", .kind = .u32, .level = .visual },
+        .{ .suffix = "selected", .field = "sel", .kind = .u32, .level = .visual, .unbind_method = "unbindSelected" },
     }, .observe = .selected_row },
     // TableView: cells cross as ONE flat row-major `items_str` (`cells_n == rows_n * cols_n`, checked by
     // the template), and `rows_n` is a bare `size_t` — the frozen-only `ArgKind.usize`. `buttons` is the
