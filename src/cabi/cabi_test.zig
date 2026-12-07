@@ -1695,7 +1695,7 @@ test "BUG-3: prism_control_set_invoke_caps now accepts .tag -- WITHOUT the grant
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 1));
     var consumed: u8 = 0;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.enter)), &consumed));
-    try testing.expectEqual(@as(u8, 1), consumed); // Tag.onKeystroke still consumes Enter regardless of outcome
+    try testing.expectEqual(@as(u8, 0), consumed); // a denied close is not consumed
     try testing.expectEqual(@as(u32, 0), g_tag_close_hits); // DENIED -- no invoke_caps granted
 }
 
@@ -1768,7 +1768,7 @@ test "cabi: re-registering a stricter cap on a closable Tag denies BOTH the keyb
     // Construct PUBLIC (cap=0), so Enter fires with no invoke_caps set (matching the existing
     // "Enter fires the close callback" test above) -- then register a STRICTER cap through
     // prism_control_add_action, mirroring the agent's own re-registration path. Before the
-    // syncTagCloseAction fix, `Tag.onKeystroke` kept checking the TAG'S OWN close_action.cap, frozen at
+    // sync fix, `Tag.onKeystroke` kept checking the TAG'S OWN close action's cap, frozen at
     // the ORIGINAL (PUBLIC) value -- so the keyboard path would still ALLOW even though the agent
     // path (which reads node.actions[0].cap, correctly updated by addAction) now DENIES: an
     // authority-gate divergence. Revert-proof: without the fix, the keyboard assertion below fails
@@ -1784,7 +1784,7 @@ test "cabi: re-registering a stricter cap on a closable Tag denies BOTH the keyb
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 1));
     var consumed: u8 = 0;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.enter)), &consumed)); // keyboard path, no caps presented
-    try testing.expectEqual(@as(u8, 1), consumed); // Tag.onKeystroke consumes Enter regardless of the cap outcome
+    try testing.expectEqual(@as(u8, 0), consumed); // a denied close is not consumed (Tag.onKeystroke goes through invokeAction)
     try testing.expectEqual(@as(u32, 0), g_tag_close_hits); // DENIED — the stricter cap is not held
 
     try testing.expectEqual(PRISM_ERR_DENIED, cabi.prism_control_invoke(tag, @backingInt(prism.Verb.invoke), null, 0)); // invoke path, no caps

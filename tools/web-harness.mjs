@@ -1201,7 +1201,7 @@ function diffRig(labels) {
   const mirror = createMirror({ canvas, app, label: "t", labels, listen: (el, t, fn) => el.addEventListener(t, fn), keyMap, isMoving: () => false, handOff: (el) => el.focus() });
   let gen = 0;
   const node = (key, role, name, children = [], extra = {}) => ({
-    key, tomb: false, layer: false, role, kind: null, state: { focused: false, disabled: false, checked: false, selected: false },
+    key, tomb: false, layer: false, role, kind: null, state: { focused: false, disabled: false, checked: false, selected: false, expanded: null },
     ring: false, text: false, verbs: 0, num: null, rect: { x: 0, y: 0, w: 0, h: 0 }, name, value: "", typed: null, children, ...extra,
   });
   return {
@@ -1372,6 +1372,18 @@ await test("mirror diff: a slider, a scroll bar and a spin button write their ra
     assert.deepEqual([slider.attrs.min, slider.attrs.max, slider.attrs.step, slider.value, slider.attrs["aria-valuetext"]], ["0", "100", "0.05", "64.95", "64.95"]);
     assert.deepEqual([bar.attrs.min, bar.attrs.max, bar.attrs.step, bar.value, bar.attrs["aria-valuetext"]], ["0", "100", "1", "25", "25%"]);
     assert.deepEqual([spin.attrs["aria-valuenow"], spin.attrs["aria-valuemin"], spin.attrs["aria-valuemax"]], ["3", "0", "10"]);
+  } finally { r.restore(); }
+});
+
+await test("mirror diff: a disclosure's expanded state is aria-expanded; a node that is not one writes none", async () => {
+  const r = diffRig();
+  try {
+    const row = (key, expanded) => r.node(key, "listitem", `n${key}`, [], { state: { focused: false, disabled: false, checked: false, selected: false, expanded } });
+    r.show([r.node(1, "list", "t", [row(2, true), row(3, false), row(4, null)], { kind: "tree" })]);
+    const [open, shut, leaf] = r.mirror.root.children[0].children;
+    assert.equal(open.attrs["aria-expanded"], "true");
+    assert.equal(shut.attrs["aria-expanded"], "false");
+    assert.equal(leaf.attrs["aria-expanded"], undefined, "a leaf is not a disclosure");
   } finally { r.restore(); }
 });
 

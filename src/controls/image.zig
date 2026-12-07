@@ -33,7 +33,7 @@ pub const Image = struct {
     /// Desired height of the placeholder box in text rows (each `line_height` high: a cell, or a pixel line). 0 ⇒ 8
     /// rows. Over a bound pixel source it is pixels.
     desired_h: u16 = 0,
-    /// Alt text / description (also mirrored to `control.name` for the semantic projection).
+    /// Alt text / description. The semantic projection reads it live (`vtable.semanticName`); `control.name` keeps the construction-time copy.
     alt: []const u8 = "",
     /// Per-instance foreground override for the interior marker. `.default` ⇒ theme fg.
     fg: Color = .default,
@@ -57,7 +57,14 @@ pub const Image = struct {
         .paint = paintFn,
         // widget = null — no native widget (cell placeholder; pixel backend maps this later)
         .owner_draw = true,
+        .semanticName = semanticNameFn,
     };
+
+    /// The projected name is the live `alt`: assigning the public field is reflected on the next walk.
+    fn semanticNameFn(c: *const Control) []const u8 {
+        const self: *const Image = @fieldParentPtr("control", c);
+        return self.alt;
+    }
 
     pub fn init(alt: []const u8) Image {
         return .{
@@ -353,10 +360,15 @@ test "Image: avail h=0 → zero height" {
     try testing.expectEqual(@as(u16, 0), d.h);
 }
 
-test "Image: alt text mirrored to control.name for semantic projection" {
-    const img = Image.init("a cat");
-    try testing.expectEqualStrings("a cat", img.control.name);
+test "Image: alt text is the projected name, and reassigning `alt` is followed" {
+    var img = Image.init("a cat");
     try testing.expectEqualStrings("a cat", img.alt);
+    try testing.expectEqualStrings("a cat", img.control.vtable.semanticName.?(&img.control));
+    img.alt = "a dog";
+    try testing.expectEqualStrings("a dog", img.control.vtable.semanticName.?(&img.control));
+    var v = @import("../semantic/text_sink.zig").SemanticText{};
+    @import("../semantic/projection.zig").semanticView(&img.control, .{ .host_focused = true, .overlay = null }, &v);
+    try testing.expect(std.mem.find(u8, v.slice(), "\"a dog\"") != null);
 }
 
 test "Image: role = .region, not focusable, no native widget" {

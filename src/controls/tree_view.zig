@@ -268,12 +268,12 @@ pub const TreeView = struct {
         self.sem_cursor = self.cursor;
     }
 
-    /// One row's semantic state: `selected` follows the cursor, `checked` carries expanded.
+    /// One row's semantic state: `selected` follows the cursor, `expanded` is the branch's state (null on a leaf: not a disclosure).
     fn syncItem(self: *TreeView, k: usize) void {
         if (k >= self.rows.len) return;
         const it = self.pool.at(k);
         it.control.sem_state.selected = (k == self.cursor);
-        it.control.sem_state.checked = it.node.expanded and it.node.isBranch();
+        it.control.sem_state.expanded = if (it.node.isBranch()) it.node.expanded else null;
     }
 
     /// Keep the cursor and the window inside a (possibly shrunk) row set: the window never starts past
@@ -1096,7 +1096,7 @@ test "TreeView: arrow Up/Down move the selection cursor; the selected row inks t
     try testing.expectEqual(core.Color.green, s.at(1, 0).fg); // "one" not selected → fg
 }
 
-test "TreeView: the selected listitem carries `selected` state; an expanded branch carries `checked`" {
+test "TreeView: the selected listitem carries `selected`; a branch row carries `expanded`, a leaf none, and `checked` is never used" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1104,11 +1104,45 @@ test "TreeView: the selected listitem carries `selected` state; an expanded bran
     var roots = [_]TreeNode{ .{ .label = "src", .children = &src_kids, .expanded = true }, .{ .label = "docs" } };
     var tv = try TreeView.init(a, &roots);
     const kids = tv.control.vtable.children(&tv.control);
-    // cursor at row 0 ("src"): its listitem is selected, AND it's an expanded branch ⇒ checked
     try testing.expect(kids[0].sem_state.selected);
-    try testing.expect(kids[0].sem_state.checked); // expanded branch
+    try testing.expectEqual(@as(?bool, true), kids[0].sem_state.expanded); // expanded branch
+    try testing.expect(!kids[0].sem_state.checked);
     try testing.expect(!kids[1].sem_state.selected); // child "a" not selected
-    try testing.expect(!kids[1].sem_state.checked); // leaf ⇒ not "expanded"
+    try testing.expectEqual(@as(?bool, null), kids[1].sem_state.expanded); // leaf: not a disclosure
+}
+
+test "TreeView: the mirror stream carries a branch's expanded state through an expand and a collapse" {
+    const mirror_sink = @import("../semantic/mirror_sink.zig");
+    const projection = @import("../semantic/projection.zig");
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var src_kids = [_]TreeNode{.{ .label = "a" }};
+    var roots = [_]TreeNode{.{ .label = "src", .children = &src_kids }};
+    var tv = try TreeView.init(a, &roots);
+    tv.control.rect = .{ .x = 0, .y = 0, .w = 20, .h = 5 };
+    var m = mirror_sink.SemanticMirror.init(testing.allocator);
+    defer m.deinit();
+    const want = [_]?bool{ false, true, false };
+    for (want, 0..) |w, step| {
+        if (step == 1) tv.setExpanded(&roots[0], true);
+        if (step == 2) tv.setExpanded(&roots[0], false);
+        const bld = m.begin();
+        projection.semanticView(&tv.control, .{ .host_focused = true, .overlay = null }, &m);
+        try testing.expect(m.finish(bld, 1) != null);
+        var rd = mirror_sink.Reader.init(m.slice()).?;
+        var seen: ?bool = null;
+        var found = false;
+        while (rd.next()) |e| switch (e) {
+            .open => |o| if (o.role == .listitem and !found) {
+                seen = o.state.expanded;
+                found = true;
+            },
+            else => {},
+        };
+        try testing.expect(found);
+        try testing.expectEqual(w, seen);
+    }
 }
 
 test "TreeView: Enter/Space toggle the branch under the cursor" {

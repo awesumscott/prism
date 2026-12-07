@@ -51,12 +51,15 @@ pub const Role = enum { group, region, label, button, field, toggle, list, listi
 /// re-open the write-back race the ruling closes. The tree-local INPUT lives on `Control.focused`
 /// (below); the PROJECTED `State.focused` (the conjunction with `host_focused`) is synthesized fresh at
 /// the two consumption points (the projection walk adapter, the visual ink site) and never stored.
-pub const TreeState = packed struct {
+pub const TreeState = struct {
     disabled: bool = false,
     checked: bool = false,
     selected: bool = false,
     hovered: bool = false, // pointer is over the control (set by whoever owns the pointer: compositor /
     // native backend / a mouse-event router); the cell render inks the theme's `hover` token for it.
+    /// A disclosure's state: `null` = not a disclosure (the default), `true` = expanded, `false` = collapsed
+    /// (TreeView's branch rows). Its own flag, so `checked` keeps meaning "a toggle that is on".
+    expanded: ?bool = null,
 };
 /// The PROJECTED/EMITTED semantic state — what a sink receives and what crosses the wire
 /// (`wire_sink.zig`'s `stateByte`/`Event.state`). `focused` here is the CONJUNCTION
@@ -65,13 +68,16 @@ pub const TreeState = packed struct {
 /// re-adding `focused` to `TreeState`) so the wire byte layout and every existing sink
 /// (`SemanticText`/`A11yReader`/`SemanticWire`) stay signature- and layout-UNCHANGED by this split —
 /// only the STORED tree-local input left the type `Control` keeps.
-pub const State = packed struct {
+pub const State = struct {
     focused: bool = false,
     disabled: bool = false,
     checked: bool = false,
     selected: bool = false,
     hovered: bool = false, // pointer is over the control (set by whoever owns the pointer: compositor /
     // native backend / a mouse-event router); the cell render inks the theme's `hover` token for it.
+    /// `null` = not a disclosure; see `TreeState.expanded`. Carried by the mirror stream, NOT by `SemanticWire`'s
+    /// state byte (that byte stays the five bool flags; a wire reader sees `null`).
+    expanded: ?bool = null,
 
     /// The projected state of a node: its stored `TreeState` copied WHOLE, field by field, plus the
     /// computed `focused`. A flag added to `TreeState` that `State` lacks stops the build here (and at the
@@ -83,7 +89,7 @@ pub const State = packed struct {
     }
 };
 comptime {
-    // The wire byte (`wire_sink.stateByte`) is `focused` then `TreeState`'s bits in declaration order.
+    // The wire byte (`wire_sink.stateByte`) is `focused` then `TreeState`'s bool flags in declaration order.
     const ts = @typeInfo(TreeState).@"struct".field_names;
     const st = @typeInfo(State).@"struct".field_names;
     if (st.len != ts.len + 1 or !std.mem.eql(u8, st[0], "focused")) @compileError("State must be `focused` plus every TreeState flag");

@@ -5,9 +5,12 @@
 //! also `fg` (dim navigation chrome). Each segment may carry an optional `.invoke` action gated by a cap
 //! (`PUBLIC` = 0 means no gate — navigating is almost always public).
 //!
-//! **Semantic face**: `role = .group`; all segments are inline text (no child `Control` allocation needed).
-//! An agent wishing to navigate to a segment can invoke the action carried in `Segment.action.handler`
-//! via the semantic invocation path (the control holds its own action slice).
+//! **Semantic face**: `role = .group`, named by the live last segment (`vtable.semanticName`, so reassigning
+//! `segments` is followed). Each segment (the first `MAX_SEGMENT_STUBS`) is a `.button` stub child, the
+//! TabControl pattern, offering an `invoke` verb under the segment's cap: `invokeAction(stub, .invoke, caps)`
+//! navigates. `activate(index, caps)` is the same act by index (what the C ABI calls). Navigating runs the
+//! segment's own `action.handler` (if set; it receives the breadcrumb's control) and then `on_navigate`
+//! (if set; it receives the index). The stubs draw nothing and take no layout.
 //!
 //! **Layout**: single-row horizontal composite. `measure` sums the rendered widths: segment text + "sep "
 //! between each pair, clamped to `avail.w`. `children()` is always empty — no sub-tree management.
@@ -27,14 +30,19 @@ const Surface = core.Surface;
 const Color = core.Color;
 const Theme = core.Theme;
 const glyphs = core.glyphs;
+const Action = core.Action;
 
 /// A single step in the breadcrumb trail.
 pub const Segment = struct {
     /// Display label for this segment.
     label: []const u8,
-    /// Optional navigate action. Set `handler` to wire navigation; `cap = PUBLIC` by default.
+    /// The navigate action's gate and handler. `cap = PUBLIC` by default; `handler`, when set, runs on navigation
+    /// with the breadcrumb's `Control`. `verb` is always `.invoke` (the stubs offer that whatever is written here).
     action: core.Action = .{ .verb = .invoke, .cap = core.PUBLIC },
 };
+
+/// Segments past this many have no semantic stub (an agent can still `activate` them by index).
+pub const MAX_SEGMENT_STUBS = 16;
 
 pub const Breadcrumb = struct {
     control: Control,
@@ -42,6 +50,16 @@ pub const Breadcrumb = struct {
     segments: []const Segment,
     /// Foreground override for non-active segments. `.default` ⇒ theme `fg`.
     fg: Color = .default,
+    /// Called after a segment's own handler when a segment is navigated (stub invoke or `activate`), with the
+    /// breadcrumb's control, the segment's index and `on_navigate_ctx`.
+    on_navigate: ?*const fn (c: *Control, index: usize, ctx: ?*anyopaque) void = null,
+    on_navigate_ctx: ?*anyopaque = null,
+    /// Backing for the segment stubs: rebuilt by `childrenFn` at the address it is walked at.
+    sem_stubs: [MAX_SEGMENT_STUBS]Control = undefined,
+    sem_actions: [MAX_SEGMENT_STUBS][1]Action = undefined,
+    sem_kids: [MAX_SEGMENT_STUBS]*Control = undefined,
+
+    pub const ActivateError = error{ OutOfRange, Denied };
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -51,7 +69,45 @@ pub const Breadcrumb = struct {
         .paint = paintFn,
         // widget = null — cell-composite only
         .owner_draw = true,
+        .semanticName = semanticNameFn,
     };
+
+    const stub_vtable = Control.VTable{
+        .measure = stubMeasure,
+        .arrange = stubArrange,
+        .render = stubRender,
+        .children = core.noopChildren,
+    };
+    fn stubMeasure(_: *Control, _: Size, _: core.LayoutContext) Size {
+        return .{};
+    }
+    fn stubArrange(_: *Control, _: Rect) void {}
+    fn stubRender(_: *const Control, _: *Surface) void {}
+
+    /// Navigate to segment `index` if `caps` holds its cap: the segment's handler, then `on_navigate`.
+    pub fn activate(self: *Breadcrumb, index: usize, caps: core.CapSet) ActivateError!void {
+        if (index >= self.segments.len) return error.OutOfRange;
+        if (!caps.has(self.segments[index].action.cap)) return error.Denied;
+        self.fire(index);
+    }
+
+    fn fire(self: *Breadcrumb, index: usize) void {
+        if (self.segments[index].action.handler) |h| h(&self.control, self.control.ctx);
+        if (self.on_navigate) |f| f(&self.control, index, self.on_navigate_ctx);
+    }
+
+    /// The stubs' shared handler: `ctx` is the owning breadcrumb, the index is the stub's offset in `sem_stubs`.
+    fn stubInvoke(node: *Control, ctx: ?*anyopaque) void {
+        const self: *Breadcrumb = @ptrCast(@alignCast(ctx orelse return));
+        const index = (@intFromPtr(node) - @intFromPtr(&self.sem_stubs)) / @sizeOf(Control);
+        if (index < self.segments.len) self.fire(index);
+    }
+
+    /// The projected name is the live last segment, so assigning `segments` after init is followed.
+    fn semanticNameFn(c: *const Control) []const u8 {
+        const self: *const Breadcrumb = @fieldParentPtr("control", c);
+        return if (self.segments.len > 0) self.segments[self.segments.len - 1].label else "";
+    }
 
     pub fn init(segments: []const Segment) Breadcrumb {
         return .{
@@ -134,9 +190,26 @@ pub const Breadcrumb = struct {
     }
 
     fn childrenFn(c: *const Control) []const *Control {
-        _ = c;
-        // No child Controls — segments are inline text, not composited sub-trees.
-        return &.{};
+        const self: *Breadcrumb = @constCast(@fieldParentPtr("control", c));
+        const n = @min(self.segments.len, MAX_SEGMENT_STUBS);
+        // The segments are inline text; only their semantic stubs are children (zero rect, born clean, as
+        // TabControl's). Rebuilt at the walked address, so a moved Breadcrumb's self-pointers stay valid.
+        for (self.segments[0..n], 0..) |seg, i| {
+            self.sem_actions[i] = .{.{ .verb = .invoke, .cap = seg.action.cap, .handler = stubInvoke }};
+            self.sem_stubs[i] = Control{
+                .vtable = &stub_vtable,
+                .role = .button,
+                .name = seg.label,
+                .sem_state = .{ .selected = (i + 1 == self.segments.len), .disabled = c.sem_state.disabled },
+                .actions = &self.sem_actions[i],
+                .ctx = self,
+                .needs_measure = false,
+                .needs_arrange = false,
+                .needs_render = false,
+            };
+            self.sem_kids[i] = &self.sem_stubs[i];
+        }
+        return self.sem_kids[0..n];
     }
 
     /// Pixel-paint vtable body (Projection 2) — the trail is inline text, so the honest native projection is
@@ -227,9 +300,89 @@ test "Breadcrumb: avail.h == 0 returns zero size" {
     try testing.expectEqual(@as(u16, 0), d.h);
 }
 
-test "Breadcrumb: children() always empty (inline text, no child controls)" {
+test "Breadcrumb: children() are one zero-size button stub per segment, nothing arranged or painted" {
     var bc = Breadcrumb.init(&.{ .{ .label = "A" }, .{ .label = "B" } });
-    try testing.expectEqual(@as(usize, 0), bc.control.vtable.children(&bc.control).len);
+    const kids = bc.control.vtable.children(&bc.control);
+    try testing.expectEqual(@as(usize, 2), kids.len);
+    try testing.expectEqual(core.Role.button, kids[0].role);
+    try testing.expectEqualStrings("A", kids[0].name);
+    try testing.expect(!kids[0].sem_state.selected);
+    try testing.expect(kids[1].sem_state.selected); // the current location
+    try testing.expectEqual(@as(u16, 0), kids[0].rect.w);
+    try testing.expectEqual(@as(usize, 0), bc.control.actions.len);
+}
+
+var nav_hits: [3]u32 = .{ 0, 0, 0 };
+var nav_last: usize = 99;
+fn segHandler(_: *Control, ctx: ?*anyopaque) void {
+    const i: *const usize = @ptrCast(@alignCast(ctx.?));
+    nav_hits[i.*] += 1;
+}
+fn onNav(_: *Control, index: usize, _: ?*anyopaque) void {
+    nav_last = index;
+}
+
+test "Breadcrumb: invokeAction on segment 1's stub runs segment 1's handler (and on_navigate); no cap is Denied" {
+    const invokeAction = @import("../semantic/semantic.zig").invokeAction;
+    nav_hits = .{ 0, 0, 0 };
+    nav_last = 99;
+    var bc = Breadcrumb.init(&.{
+        .{ .label = "A", .action = .{ .verb = .invoke, .handler = segHandler } },
+        .{ .label = "B", .action = .{ .verb = .invoke, .cap = 7, .handler = segHandler } },
+    });
+    var which: usize = 1;
+    bc.control.ctx = &which; // the handler reads the breadcrumb's ctx
+    bc.on_navigate = onNav;
+    const kids = bc.control.vtable.children(&bc.control);
+    try testing.expectEqual(@as(usize, 1), kids[1].actions.len);
+    try testing.expectEqual(core.Verb.invoke, kids[1].actions[0].verb);
+    try testing.expectError(error.Denied, invokeAction(kids[1], .invoke, .{}));
+    try testing.expectEqual(@as(u32, 0), nav_hits[1]);
+    try invokeAction(kids[1], .invoke, .{ .held = &.{7} });
+    try testing.expectEqual(@as(u32, 1), nav_hits[1]);
+    try testing.expectEqual(@as(usize, 1), nav_last);
+    try invokeAction(kids[0], .invoke, .{}); // PUBLIC
+    try testing.expectEqual(@as(u32, 2), nav_hits[1]); // segment 0's handler ran too (it counts into ctx's slot, 1)
+    try testing.expectEqual(@as(usize, 0), nav_last);
+}
+
+test "Breadcrumb: a segment with no handler still navigates through on_navigate (the stub is never NoHandler)" {
+    const invokeAction = @import("../semantic/semantic.zig").invokeAction;
+    nav_last = 99;
+    var bc = Breadcrumb.init(&.{ .{ .label = "A" }, .{ .label = "B" } });
+    bc.on_navigate = onNav;
+    const kids = bc.control.vtable.children(&bc.control);
+    try invokeAction(kids[0], .invoke, .{});
+    try testing.expectEqual(@as(usize, 0), nav_last);
+}
+
+test "Breadcrumb: activate checks the range and the cap, then navigates" {
+    nav_last = 99;
+    var bc = Breadcrumb.init(&.{ .{ .label = "A" }, .{ .label = "B", .action = .{ .verb = .invoke, .cap = 3 } } });
+    bc.on_navigate = onNav;
+    try testing.expectError(error.OutOfRange, bc.activate(2, .{}));
+    try testing.expectError(error.Denied, bc.activate(1, .{}));
+    try testing.expectEqual(@as(usize, 99), nav_last);
+    try bc.activate(1, .{ .held = &.{3} });
+    try testing.expectEqual(@as(usize, 1), nav_last);
+}
+
+test "Breadcrumb: the projection lists an invoke verb per segment, attenuated by the viewer's caps" {
+    var bc = Breadcrumb.init(&.{ .{ .label = "A" }, .{ .label = "B", .action = .{ .verb = .invoke, .cap = 3 } } });
+    var v = @import("../semantic/text_sink.zig").SemanticText{};
+    @import("../semantic/projection.zig").semanticView(&bc.control, .{ .host_focused = true, .overlay = null }, &v);
+    try testing.expect(std.mem.find(u8, v.slice(), "button \"A\" {invoke}") != null);
+    try testing.expect(std.mem.find(u8, v.slice(), "button \"B\"") != null);
+    try testing.expect(std.mem.find(u8, v.slice(), "\"B\" {invoke}") == null); // cap 3 not held: attenuated away
+}
+
+test "Breadcrumb: reassigning `segments` is followed by the projected name" {
+    var bc = Breadcrumb.init(&.{.{ .label = "Home" }});
+    try testing.expectEqualStrings("Home", bc.control.vtable.semanticName.?(&bc.control));
+    bc.segments = &.{ .{ .label = "Home" }, .{ .label = "Docs" } };
+    try testing.expectEqualStrings("Docs", bc.control.vtable.semanticName.?(&bc.control));
+    bc.segments = &.{};
+    try testing.expectEqualStrings("", bc.control.vtable.semanticName.?(&bc.control));
 }
 
 test "Breadcrumb: role = .group, no on_keystroke, no native widget" {

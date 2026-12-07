@@ -1046,7 +1046,7 @@ pre-order, depth-tagged `PrismTreeNodeDesc` array (the same shape the native `.t
 uses), rebuilt into the real recursive tree by a depth-stack parse — `has_children` is never sent, it's
 implicit in the depth sequence. Breadcrumb/ContextMenu need a per-item fn-pointer+cap descriptor, landed
 as the new `prism_index_fn` (c-abi.md §4) — Breadcrumb has no on_keystroke/on_pointer/widget of its own, so the
-host drives activation directly (`prism_breadcrumb_activate`, cap-checked, fires `on_invoke`); ContextMenu
+host drives activation (`prism_breadcrumb_activate`: `Breadcrumb.activate`, cap-checked, the same path its semantic invoke stubs take; it fires `on_invoke` through the control's `on_navigate`); ContextMenu
 needs a real per-item ctx-only action (`menu.MenuItem.action` has no `*Control` param at all), so each
 item gets its own small arena-allocated `{node, index}` record (`cabi.IdxCtx`) and a dedicated trampoline.
 TableView's columns/rows land (a flat row-major cell array, `items_n = rows_n * cols_n`); its

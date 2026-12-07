@@ -818,7 +818,8 @@ int32_t       prism_tableview_click_header(PrismControl* c, uint32_t col_index);
  * cursor, Enter activates a control-column cell, 's' sorts on the cursor column. */
 int32_t       prism_tableview_key(PrismControl* c, uint32_t key, uint8_t* out_consumed);
 /* ── Breadcrumb (class C hand adapter, 01M1SZMYSK) — no on_keystroke/on_pointer of its own; the host drives
- *    activation directly via prism_breadcrumb_activate (cap-checked), which fires on_invoke ─────────── */
+ *    activation via prism_breadcrumb_activate (cap-checked: the control's own activate, the path its semantic
+ *    invoke stubs take), which fires on_invoke ─────────── */
 PrismControl* prism_breadcrumb_new(PrismTree* t, const PrismSegmentDesc* segments, size_t segments_n);
 int32_t       prism_breadcrumb_on_invoke(PrismControl* c, prism_index_fn fn);
 int32_t       prism_breadcrumb_activate(PrismControl* c, uint32_t index, const uint16_t* caps, size_t n);
