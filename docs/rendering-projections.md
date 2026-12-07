@@ -771,6 +771,16 @@ cell-coord click back into the active unit (`×cell_w` in native, identity in ce
 byte-identical to the legacy `CellAdapter` flush. Host-pinned by the S10 byte-identity tests in
 `src/render/pixel_surface.zig`.
 
+**The sizing rule.** A control measures in the units it is arranged in, so the arranged rect is the painted rect in
+every projection. Every literal size comes from a `LayoutContext` helper: `nativeControlH` / `nativeLinesH(n)` (n lines
+plus the bevel and padding, under `pixel`), `fieldInset` (the per-side bevel + padding), `scrollbarThick`,
+`indicatorW(glyph)` (a drawn glyph's width) and `textWidth`; a bare number in a `measure` is a cell count. A composite
+whose header is measured stores the resolved height (`Accordion`, `Expander`, `DatePicker`) and arranges and paints from
+it. The measure memo compares the whole context, and `LayoutContext.generation` is the part a host owns: a host that
+changes a metric behind the same pointer (a DPI change rewriting `PixelMetrics`, a font swap) bumps `generation`, or the
+memo serves the old sizes. `layoutContextNative` sets `sash_px` to `SplitView.gripPx(bevel_width)` so a SplitView's gap,
+hit zone and painted grip are one strip.
+
 The slice ladder lives in the tracker (the native-widget render arc); this section is the *why*.
 
 ### The native-paint mechanisms — why each has the shape it does
