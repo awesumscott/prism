@@ -1110,3 +1110,5 @@
 {"op":"appendBody","id":"01M970B8KQQFTF5WB84M1845J0","text":"Note from 05 (2026-12-07): `LayoutContext.generation` exists now; any PixelSession metric change (setMetrics/resizeScaled/font swap) must bump it so measure memos refresh; test it.","ts":1796624586987}
 {"op":"setState","id":"01M970B8H2D7ZX55V6D8TV7P8F","state":"done","ts":1796624760955}
 {"op":"setState","id":"01M970B8KQQFTF5WB84M1845J0","state":"leased","holder":"lane-09b","ts":1796624761005}
+{"op":"setState","id":"01M970B8HXC1MX3995Q55MTKYP","state":"done","ts":1796625023231}
+{"op":"setState","id":"01M970B8JRSNR5BRX1SA0FRA0G","state":"leased","holder":"lane-07","ts":1796625040519}
