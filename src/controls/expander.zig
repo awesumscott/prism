@@ -14,6 +14,7 @@ const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
+const Keystroke = core.Keystroke;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
@@ -49,7 +50,7 @@ pub const Expander = struct {
             .control = .{
                 .vtable = &vtable,
                 .role = .group,
-                .on_key = onKey,
+                .on_keystroke = onKeystroke,
             },
             .title = title,
             .content = content,
@@ -147,9 +148,17 @@ pub const Expander = struct {
         return self_mut._expanded_children[0..1];
     }
 
-    fn onKey(c: *Control, key: u21) bool {
+    /// Enter or Space.
+    fn isActivate(ks: Keystroke) bool {
+        return switch (ks) {
+            .text => |cp| cp == ' ',
+            .chord => |ch| ch.key == .enter,
+        };
+    }
+
+    fn onKeystroke(c: *Control, ks: Keystroke) bool {
         const self: *Expander = @fieldParentPtr("control", c);
-        if (key == '\r' or key == '\n' or key == ' ') {
+        if (isActivate(ks)) {
             self.toggle();
             return true;
         }
@@ -256,11 +265,11 @@ test "Expander: Enter/Space toggle; other keys not consumed" {
     var content = TextBlock.init("x");
     var exp = Expander.init("T", &content.control);
     try testing.expect(!exp.expanded);
-    try testing.expect(exp.control.on_key.?(&exp.control, '\r')); // Enter → expand
+    try testing.expect(exp.control.keystroke(Keystroke.key(.enter))); // Enter → expand
     try testing.expect(exp.expanded);
-    try testing.expect(exp.control.on_key.?(&exp.control, ' ')); // Space → collapse
+    try testing.expect(exp.control.keystroke(Keystroke.char(' '))); // Space → collapse
     try testing.expect(!exp.expanded);
-    try testing.expect(!exp.control.on_key.?(&exp.control, 'x')); // 'x' not consumed
+    try testing.expect(!exp.control.keystroke(Keystroke.char('x'))); // 'x' not consumed
 }
 
 test "Expander: collapsed content is NOT arranged or rendered" {
@@ -313,7 +322,7 @@ test "Expander: role = .group, focusable, no native widget" {
     var content = TextBlock.init("x");
     const exp = Expander.init("T", &content.control);
     try testing.expectEqual(core.Role.group, exp.control.role);
-    try testing.expect(exp.control.on_key != null);
+    try testing.expect(exp.control.takesKeys());
     try testing.expect(exp.control.vtable.widget == null);
 }
 
@@ -421,4 +430,20 @@ test "Expander native paint: the CELL render is UNCHANGED (dual-mode invariant)"
     exp.control.render(&s);
     try testing.expectEqualStrings(">", s.at(0, 0).glyph()); // collapsed arrow unperturbed
     try testing.expectEqualStrings("H", s.at(2, 0).glyph()); // title unperturbed
+}
+
+test "Expander: wires on_keystroke; Enter and Space activate, other keys do not" {
+    var content = TextBlock.init("x");
+    var exp = Expander.init("T", &content.control);
+    try testing.expect(exp.control.on_keystroke != null);
+    try testing.expect(exp.control.keystroke(Keystroke.key(.enter)));
+    try testing.expect(exp.expanded);
+    try testing.expect(exp.control.keystroke(Keystroke.char(' ')));
+    try testing.expect(!exp.expanded);
+    try testing.expect(exp.control.keystroke(Keystroke.with(.enter, .{ .alt = true })));
+    try testing.expect(exp.expanded);
+    try testing.expect(!exp.control.keystroke(Keystroke.with(.m, .{ .ctrl = true })));
+    try testing.expect(!exp.control.keystroke(Keystroke.char(0xF003)));
+    try testing.expect(!exp.control.keystroke(Keystroke.key(.arrow_down)));
+    try testing.expect(exp.expanded);
 }

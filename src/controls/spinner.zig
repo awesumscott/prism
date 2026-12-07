@@ -11,7 +11,7 @@
 //! **Optional label**: when `label` is non-empty it is rendered to the right of the glyph with a
 //! separating space.
 //!
-//! **Semantic face**: `role = .region`. Not interactive (`on_key` null). `widget = null`.
+//! **Semantic face**: `role = .region`. Not interactive (`on_keystroke` null). `widget = null`.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
@@ -68,7 +68,7 @@ pub const Spinner = struct {
             .control = .{
                 .vtable = &vtable,
                 .role = .region,
-                // on_key null: purely a display indicator
+                // on_keystroke null: purely a display indicator
             },
         };
     }
@@ -169,7 +169,7 @@ test "Spinner: init — frame 0, role = .region, no widget, not focusable" {
     try testing.expectEqual(@as(usize, 0), sp.frame);
     try testing.expectEqual(core.Role.region, sp.control.role);
     try testing.expect(sp.control.vtable.widget == null);
-    try testing.expect(sp.control.on_key == null);
+    try testing.expect(!sp.control.takesKeys());
 }
 
 test "Spinner: tick cycles through ascii7 frames (4-frame wrap)" {

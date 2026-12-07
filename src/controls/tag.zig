@@ -19,6 +19,7 @@ const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const invokeAction = @import("../semantic/semantic.zig").invokeAction;
 const Control = core.Control;
+const Keystroke = core.Keystroke;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
@@ -65,7 +66,7 @@ pub const Tag = struct {
                 .role = .button,
                 .name = label,
                 .actions = &.{},
-                .on_key = onKey,
+                .on_keystroke = onKeystroke,
             },
             .label = label,
             .close_action = close_action,
@@ -118,9 +119,17 @@ pub const Tag = struct {
         _ = render.drawText(s, x, r.y, end, " ]", chrome);
     }
 
-    fn onKey(c: *Control, key: u21) bool {
+    /// Enter or Space.
+    fn isActivate(ks: Keystroke) bool {
+        return switch (ks) {
+            .text => |cp| cp == ' ',
+            .chord => |ch| ch.key == .enter,
+        };
+    }
+
+    fn onKeystroke(c: *Control, ks: Keystroke) bool {
         const self: *Tag = @fieldParentPtr("control", c);
-        if ((key == '\r' or key == '\n' or key == ' ') and self.close_action != null) {
+        if (isActivate(ks) and self.close_action != null) {
             // Invoke the close action via the semantic path (cap-checked).
             const act = self.close_action.?;
             if (act.handler) |h| {
@@ -195,17 +204,17 @@ pub const Tag = struct {
 // ── tests ──────────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
 
-test "Tag: non-closable — role = .label, no on_key" {
+test "Tag: non-closable — role = .label, no on_keystroke" {
     const t = Tag.init("zig");
     try testing.expectEqual(core.Role.label, t.control.role);
-    try testing.expect(t.control.on_key == null);
+    try testing.expect(!t.control.takesKeys());
     try testing.expect(t.control.vtable.widget == null);
 }
 
-test "Tag: closable — role = .button, has on_key" {
+test "Tag: closable — role = .button, has on_keystroke" {
     const t = Tag.initClosable("zig", .{ .verb = .invoke });
     try testing.expectEqual(core.Role.button, t.control.role);
-    try testing.expect(t.control.on_key != null);
+    try testing.expect(t.control.takesKeys());
 }
 
 test "Tag: measure — non-closable width = 2 + label + 2" {
@@ -275,7 +284,7 @@ test "Tag: closable — Enter invokes the close handler" {
     }.h;
     var t = Tag.initClosable("x", .{ .verb = .invoke, .handler = handler });
     t.control.ctx = &closed;
-    try testing.expect(t.control.on_key.?(&t.control, '\r'));
+    try testing.expect(t.control.keystroke(Keystroke.key(.enter)));
     try testing.expect(closed);
 }
 
@@ -389,4 +398,25 @@ test "Tag native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
     try testing.expectEqualStrings("[", s.at(0, 0).glyph()); // chrome unperturbed
     try testing.expectEqualStrings("g", s.at(2, 0).glyph()); // label unperturbed
     try testing.expectEqual(core.Color.green, s.at(0, 0).fg); // border token (default theme)
+}
+
+test "Tag: wires on_keystroke; Enter and Space activate, other keys do not" {
+    var closed: u32 = 0;
+    const handler = struct {
+        fn h(_: *Control, ctx: ?*anyopaque) void {
+            const n: *u32 = @ptrCast(@alignCast(ctx.?));
+            n.* += 1;
+        }
+    }.h;
+    var t = Tag.initClosable("x", .{ .verb = .invoke, .handler = handler });
+    t.control.ctx = &closed;
+    try testing.expect(t.control.on_keystroke != null);
+    try testing.expect(t.control.keystroke(Keystroke.key(.enter)));
+    try testing.expect(t.control.keystroke(Keystroke.char(' ')));
+    try testing.expect(t.control.keystroke(Keystroke.with(.enter, .{ .alt = true })));
+    try testing.expectEqual(@as(u32, 3), closed);
+    try testing.expect(!t.control.keystroke(Keystroke.with(.m, .{ .ctrl = true })));
+    try testing.expect(!t.control.keystroke(Keystroke.char(0xF003)));
+    try testing.expect(!t.control.keystroke(Keystroke.key(.arrow_down)));
+    try testing.expectEqual(@as(u32, 3), closed);
 }

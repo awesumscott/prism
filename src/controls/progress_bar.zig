@@ -77,7 +77,7 @@ pub const ProgressBar = struct {
                 .vtable = &vtable,
                 .role = .region,
                 .name = name,
-                // Not focusable (display-only): on_key stays null, observe_cap stays PUBLIC.
+                // Not focusable (display-only): on_keystroke stays null, observe_cap stays PUBLIC.
             },
         };
     }
@@ -413,9 +413,9 @@ test "ProgressBar: fill width rounds correctly for non-round values" {
     try testing.expectEqualStrings("\xe2\x96\x91", s.at(3, 0).glyph()); // cell 3: track
 }
 
-test "ProgressBar: not focusable (on_key is null)" {
+test "ProgressBar: not focusable (on_keystroke is null)" {
     const pb = ProgressBar.init("x");
-    try testing.expect(pb.control.on_key == null);
+    try testing.expect(!pb.control.takesKeys());
 }
 
 test "ProgressBar: role is .region" {
