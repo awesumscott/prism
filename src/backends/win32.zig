@@ -7829,8 +7829,7 @@ test "island-anchored popup: a Repl's completion popup lands at its island's ori
     var stack = prism.StackPanel.init(&kids);
     var layer = prism.OverlayLayer{};
     var cp = prism.CompletionPopup.init(&v_candidates);
-    repl.popup = &cp;
-    repl.popup_layer = &layer;
+    repl.popup = .{ .popup = &cp, .layer = &layer };
     repl.on_candidates = vReplCandidates;
     var w = try Window.open("verify island popup", 500, 400);
     defer {
