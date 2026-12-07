@@ -15,9 +15,7 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Split out of 28-key-residue item 5 (2026-12-06) so the rest of 28 and everything after it need not wait for wgz.
 - [ ] `01M970B9D` (seq 49) Win32 key paths: one UTF-16 fold, one arrow-VK map, routeKey reuses afterKey, routeShellKey repaints the island
   Stem: 12d-win32-keys
-- [c] `01M970B9N` (seq 56) Derive the ABI mirrors: header constants/enums/capacities, Theme/Font/RunMode tags, mods/buttons masks, C# enums, prism_web.js tables, frozen Key/pointer ordinals
-  Stem: 17a-derive-abi
-- [ ] `01M970B9Q` (seq 58) Dedup no-op vtable pieces: one semantic stub vtable, noopMeasure/noopRender, leaf arrange/children through core.noop*
+- [c] `01M970B9Q` (seq 58) Dedup no-op vtable pieces: one semantic stub vtable, noopMeasure/noopRender, leaf arrange/children through core.noop*
   Stem: 18a-stub-vtables
 - [ ] `01M970B9R` (seq 59) Dedup control identity and activation: one generic core.downcast for fromControl, one isActivate key test
   Stem: 18b-downcast-activate
