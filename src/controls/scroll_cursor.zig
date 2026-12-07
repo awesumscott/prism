@@ -18,6 +18,7 @@ const std = @import("std");
 const pointer = @import("../input/pointer.zig");
 const WheelAccum = pointer.WheelAccum;
 const WheelEvent = pointer.WheelEvent;
+const Rect = @import("../core/core.zig").Rect;
 
 /// Shift `scroll_top` so `cursor` stays within a `viewport`-row-tall visible window: scrolls down
 /// (forward) the minimum amount if the cursor fell below the window, up (back) if it fell above.
@@ -50,17 +51,23 @@ pub const Follow = struct {
     }
 };
 
-/// A wheel over a row window: move `top` by the whole rows `ev.dy` comes to (a line is one row, a page the
-/// viewport less a row, a pixel `px_per_row` of them), clamped to `[0, total - viewport]`. True when `top`
+/// The rows a wheel page moves over a `viewport`-row window: the viewport less a row, at least one.
+pub fn pageRows(viewport: usize) usize {
+    return @max(viewport, 2) - 1;
+}
+
+/// A wheel over a row window: move `top` by the whole rows `ev.dy` comes to (a line is one row, a page
+/// `page_rows` of them (`pageRows(viewport)` for the usual viewport less a row; a console that keeps context
+/// lines passes its own), a pixel `px_per_row` of them), clamped to `[0, total - viewport]`. True when `top`
 /// moved; at either limit it is false (and the remainder dropped) so the wheel passes outward. A delta that
 /// only adds to a partial row still counts as taken (true) when the window can move that way, so it does not
 /// leak out to an enclosing scroller; a horizontal-only delta is not ours. Never touches a selection.
-pub fn wheelRows(top: *usize, accum: *WheelAccum, ev: WheelEvent, total: usize, viewport: usize, px_per_row: i32) bool {
+pub fn wheelRows(top: *usize, accum: *WheelAccum, ev: WheelEvent, total: usize, viewport: usize, page_rows: usize, px_per_row: i32) bool {
     if (ev.dy == 0) return false;
     const max_top = total -| viewport;
     const rows = accum.take(ev.dy, ev.unit, .{
         .per_line = 1,
-        .per_page = @intCast(@max(viewport, 2) - 1),
+        .per_page = @intCast(@min(page_rows, std.math.maxInt(i32))),
         .px_per_unit = px_per_row,
     });
     if (rows == 0) {
@@ -77,6 +84,78 @@ pub fn wheelRows(top: *usize, accum: *WheelAccum, ev: WheelEvent, total: usize, 
     }
     top.* = next;
     return true;
+}
+
+/// The row-window state every virtualized list-shaped control keeps: the first shown row (`top`), the follow and
+/// wheel bookkeeping, and `[lo, hi)`, the rows currently arranged at a real rect (every other row's rect is
+/// empty, so a row scrolled out never wins a hit-test over the row now shown there). One struct so `List`,
+/// `TableView` and `TreeView` share the machinery instead of three copies of it.
+pub const RowWindow = struct {
+    top: usize = 0,
+    follow: Follow = .{},
+    wheel_acc: WheelAccum = .{},
+    lo: usize = 0,
+    hi: usize = 0,
+
+    /// Follow `cursor` now (a cursor move, a click) and remember what was followed.
+    pub fn followNow(self: *RowWindow, cursor: usize, viewport: usize) void {
+        self.follow.apply(&self.top, cursor, viewport);
+    }
+
+    /// Follow only when the cursor or the viewport changed since the last follow (an arrange pass).
+    pub fn followIfChanged(self: *RowWindow, cursor: usize, viewport: usize) void {
+        self.follow.applyIfChanged(&self.top, cursor, viewport);
+    }
+
+    /// The wheel: scroll `top` by whole rows (page = `pageRows(viewport)`); see `wheelRows`.
+    pub fn wheel(self: *RowWindow, ev: WheelEvent, total: usize, viewport: usize, px_per_row: i32) bool {
+        return wheelRows(&self.top, &self.wheel_acc, ev, total, viewport, pageRows(viewport), px_per_row);
+    }
+
+    /// Record the window now arranged as `[lo, hi)`, first calling `emptyFn(ctx, i)` for every row of the OLD
+    /// window outside it (the caller gives those an empty rect). Only the old window is walked, so a scroll
+    /// is O(window).
+    pub fn relayout(self: *RowWindow, lo: usize, hi: usize, ctx: anytype, comptime emptyFn: fn (@TypeOf(ctx), usize) void) void {
+        var i = self.lo;
+        while (i < self.hi) : (i += 1) {
+            if (i < lo or i >= hi) emptyFn(ctx, i);
+        }
+        self.lo = lo;
+        self.hi = hi;
+    }
+
+    /// Forget the arranged window (fresh rows, unarranged): the next layout starts from scratch.
+    pub fn forget(self: *RowWindow) void {
+        self.lo = 0;
+        self.hi = 0;
+    }
+};
+
+/// Whole rows of `pitch` that fit in a native field of height `rect_h` inset by `pad` on both sides; at least 1.
+pub fn nativeRowsFit(rect_h: u32, pad: u32, pitch: u32) usize {
+    if (pitch == 0) return 1;
+    const pad2: u32 = 2 *| pad;
+    const inner: u32 = if (rect_h > pad2) rect_h - pad2 else 0;
+    const fit = inner / pitch;
+    return if (fit == 0) 1 else @intCast(fit);
+}
+
+/// The row under a point `rel` layout units below the control's top edge: rows begin `lead` units in (a frame
+/// inset, a header band) and are `pitch` apart, the window shows `viewport` of them from `top`, and `total`
+/// rows exist. Null in the lead, past the viewport, past the last row, or with no rows.
+pub fn rowAtOffset(rel: usize, lead: usize, pitch: usize, top: usize, viewport: usize, total: usize) ?usize {
+    if (total == 0 or pitch == 0 or rel < lead) return null;
+    const slot = (rel - lead) / pitch;
+    if (slot >= viewport) return null;
+    const row = top +| slot;
+    return if (row < total) row else null;
+}
+
+/// `rowAtOffset` for a click: `y` is in the control's own (arranged-rect) space, as `activate_at` hands it.
+/// Null above the rect or before layout (`rect.h == 0`).
+pub fn rowAt(rect: Rect, y: u16, lead: usize, pitch: usize, win: *const RowWindow, viewport: usize, total: usize) ?usize {
+    if (rect.h == 0 or y < rect.y) return null;
+    return rowAtOffset(y - rect.y, lead, pitch, win.top, viewport, total);
 }
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
@@ -109,16 +188,67 @@ test "followCursor: cursor exactly at the last visible row is not disturbed" {
 test "wheelRows: a partial row is taken (it does not leak to an enclosing scroller); at a limit it passes out; a dx-only delta is not ours" {
     var top: usize = 0;
     var acc = WheelAccum{};
-    try testing.expect(wheelRows(&top, &acc, .{ .dy = 40 }, 20, 5, 1)); // a third of a row: taken
+    try testing.expect(wheelRows(&top, &acc, .{ .dy = 40 }, 20, 5, pageRows(5), 1)); // a third of a row: taken
     try testing.expectEqual(@as(usize, 0), top);
-    try testing.expect(wheelRows(&top, &acc, .{ .dy = 40 }, 20, 5, 1));
-    try testing.expect(wheelRows(&top, &acc, .{ .dy = 40 }, 20, 5, 1)); // the third completes the row
+    try testing.expect(wheelRows(&top, &acc, .{ .dy = 40 }, 20, 5, pageRows(5), 1));
+    try testing.expect(wheelRows(&top, &acc, .{ .dy = 40 }, 20, 5, pageRows(5), 1)); // the third completes the row
     try testing.expectEqual(@as(usize, 1), top);
     top = 0;
     acc = .{};
-    try testing.expect(!wheelRows(&top, &acc, .{ .dy = -40 }, 20, 5, 1)); // a fraction upward at the top: out
+    try testing.expect(!wheelRows(&top, &acc, .{ .dy = -40 }, 20, 5, pageRows(5), 1)); // a fraction upward at the top: out
     try testing.expectEqual(@as(i32, 0), acc.rem);
     top = 15;
-    try testing.expect(!wheelRows(&top, &acc, .{ .dy = 40 }, 20, 5, 1)); // at the bottom: out
-    try testing.expect(!wheelRows(&top, &acc, .{ .dx = 120 }, 20, 5, 1)); // horizontal only
+    try testing.expect(!wheelRows(&top, &acc, .{ .dy = 40 }, 20, 5, pageRows(5), 1)); // at the bottom: out
+    try testing.expect(!wheelRows(&top, &acc, .{ .dx = 120 }, 20, 5, pageRows(5), 1)); // horizontal only
+}
+
+test "wheelRows: the page size is the caller's (a console keeping context lines passes rows - 2)" {
+    var top: usize = 0;
+    var acc = WheelAccum{};
+    try testing.expect(wheelRows(&top, &acc, .{ .dy = 120, .unit = .page }, 100, 10, 8, 1));
+    try testing.expectEqual(@as(usize, 8), top);
+    top = 0;
+    acc = .{};
+    try testing.expect(wheelRows(&top, &acc, .{ .dy = 120, .unit = .page }, 100, 10, pageRows(10), 1));
+    try testing.expectEqual(@as(usize, 9), top);
+}
+
+test "RowWindow.relayout: only the old window's rows outside the new one are emptied" {
+    const Log = struct {
+        emptied: [8]bool = std.mem.zeroes([8]bool),
+        fn empty(self: *@This(), i: usize) void {
+            self.emptied[i] = true;
+        }
+    };
+    var log = Log{};
+    var win = RowWindow{};
+    win.relayout(2, 5, &log, Log.empty); // first layout: nothing to empty
+    try testing.expect(!std.mem.containsAtLeast(bool, &log.emptied, 1, &.{true}));
+    win.relayout(4, 7, &log, Log.empty); // 2, 3 left; 4 stays
+    try testing.expectEqualSlices(bool, &.{ false, false, true, true, false, false, false, false }, &log.emptied);
+    try testing.expectEqual(@as(usize, 4), win.lo);
+    try testing.expectEqual(@as(usize, 7), win.hi);
+    win.forget();
+    log = .{};
+    win.relayout(0, 1, &log, Log.empty); // forgotten: no old rows to empty
+    try testing.expect(!log.emptied[4]);
+}
+
+test "nativeRowsFit: inner height over the pitch, at least one" {
+    try testing.expectEqual(@as(usize, 3), nativeRowsFit(40, 6, 8)); // (40 - 12) / 8
+    try testing.expectEqual(@as(usize, 1), nativeRowsFit(10, 6, 8)); // nothing fits: still one
+    try testing.expectEqual(@as(usize, 1), nativeRowsFit(0, 6, 8));
+}
+
+test "rowAt: the lead, the window offset and the end of the rows are honoured" {
+    const rect = Rect{ .x = 0, .y = 4, .w = 10, .h = 20 };
+    var win = RowWindow{ .top = 3 };
+    try testing.expectEqual(@as(?usize, 3), rowAt(rect, 4 + 6, 6, 8, &win, 2, 10)); // first slot after a 6px frame
+    try testing.expectEqual(@as(?usize, 4), rowAt(rect, 4 + 6 + 8, 6, 8, &win, 2, 10));
+    try testing.expectEqual(@as(?usize, null), rowAt(rect, 4 + 5, 6, 8, &win, 2, 10)); // in the frame
+    try testing.expectEqual(@as(?usize, null), rowAt(rect, 4 + 6 + 16, 6, 8, &win, 2, 10)); // past the viewport
+    try testing.expectEqual(@as(?usize, null), rowAt(rect, 3, 6, 8, &win, 2, 10)); // above the rect
+    win.top = 9;
+    try testing.expectEqual(@as(?usize, null), rowAt(rect, 4 + 6 + 8, 6, 8, &win, 2, 10)); // past the last row
+    try testing.expectEqual(@as(?usize, null), rowAt(.{}, 0, 0, 1, &win, 2, 10)); // not laid out
 }
