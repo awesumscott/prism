@@ -1174,3 +1174,4 @@
 {"op":"appendBody","id":"01M970B9YRN0AY0KEXQD84QJJF","text":"## From review batch 9 (2026-12-07)\n- U1: unicode zero set (Default_Ignorable) makes U+115F HANGUL CHOSEONG FILLER width 0, so a syllable starting with it measures 0 instead of 2: exclude U+115F (EAW W) from the zero set in tools/gen-unicode.py and regenerate; keep U+1160 at 0; document the U+3164/U+FFA0 choice in the unicode.zig header.","ts":1796637536127}
 {"op":"setState","id":"01M970B908AJCWY08KB35ZNN8P","state":"done","ts":1796637546251}
 {"op":"setState","id":"01M970B91EGQCA1TB46TQ5GMCN","state":"leased","holder":"lane-13","ts":1796638069456}
+{"op":"appendBody","id":"01M970B9KXC12VD041G537GVZB","text":"Superseded (2026-12-07): the non-ASCII EDIT limit/refusal note above was done by the review-batch-9 TextArea fix (9536bb8: text_room, limit = current units + 2*room, refusal restores text and caret). Drop that item.","ts":1796638635897}
