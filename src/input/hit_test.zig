@@ -487,7 +487,7 @@ test "hitTest: a scrolled native List answers the row shown under the point; its
     list.control.arrange(.{ .x = 0, .y = 0, .w = 200, .h = 40 });
     list.setSelected(9, false); // scroll_top follows: rows 7, 8, 9 are shown
     list.control.arrange(.{ .x = 0, .y = 0, .w = 200, .h = 40 });
-    try testing.expectEqual(@as(usize, 7), list.scroll_top);
+    try testing.expectEqual(@as(usize, 7), list.win.top);
     // Row 9 is painted at inner.y + 2 * 8 = 22; row 7 at 6.
     try testing.expectEqual(@as(?*Control, list.kids[9]), hitTest(&list.control, 10, 24));
     try testing.expectEqual(@as(?*Control, list.kids[7]), hitTest(&list.control, 10, 6));

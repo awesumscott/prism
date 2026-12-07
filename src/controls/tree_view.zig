@@ -16,11 +16,16 @@
 //!
 //! DATA OWNERSHIP — the `[]TreeNode` tree is CALLER-SUPPLIED and caller-owned (slice- or arena-backed),
 //! and must outlive the control. `expanded` is mutated IN PLACE on the caller's nodes (so the caller can
-//! seed an initial expansion + read it back). The control's OWN flat visible-row index + per-row
-//! `.listitem` child controls live on an internal `scratch` arena (seeded from the caller-supplied
-//! `alloc`, R2 01M1TAHM6C) that `flatten()` resets on every call — an expand/collapse toggle re-flattens
-//! on every keypress, and a caller-owned arena has no way to reclaim the PRIOR generation, so `scratch`
-//! bounds retained memory to one generation instead of accumulating one per keystroke forever. Call
+//! seed an initial expansion + read it back). The control's OWN flat visible-row index (`rows`, `kids`, the
+//! native descriptors) lives on an internal `scratch` arena (seeded from the caller-supplied `alloc`, R2
+//! 01M1TAHM6C) that `flatten()` resets on every call — an expand/collapse toggle re-flattens on every
+//! keypress, and a caller-owned arena has no way to reclaim the PRIOR generation, so `scratch` bounds
+//! retained memory to one generation instead of accumulating one per keystroke forever.
+//!
+//! The per-row `.listitem` controls do NOT live on `scratch`: they sit in a pointer-stable pool on `alloc`,
+//! grown as needed and re-initialised in place by `flatten`. A pointer into the tree that outlives a rebuild
+//! (the `PointerRouter`'s hover, a capture, the focus) therefore stays valid memory by construction: it names
+//! the item now at that index, and an item past the live row count keeps an empty rect (01M970B8E). Call
 //! `deinit()` when the control itself goes away (mirrors `ScrollViewer.deinit`).
 
 const std = @import("std");
@@ -69,18 +74,19 @@ pub const TreeView = struct {
     /// doesn't repeatedly malloc/free either. Freed for real by `deinit()`.
     scratch: std.heap.ArenaAllocator,
     rows: []Row, // flattened visible rows (depth-first; collapsed subtrees pruned)
-    items: []TreeItem, // one `.listitem` child Control per visible row (parallel to `rows`)
-    kids: []*Control, // pointers into `items`, for the tree walk / semantic projection
+    /// The `.listitem` controls, pointer-stable across `flatten` (see the module doc); item `k` belongs to
+    /// `rows[k]`, and items past `rows.len` are valid but unused (empty rect).
+    pool: ItemPool = .{},
+    kids: []*Control, // pointers into the pool's first `rows.len` items, for the tree walk / semantic projection
     node_descs: []core.TreeNodeDesc, // the native `.tree` descriptor's flattened forest (parallel to `rows`)
     /// Selection cursor: an index into `rows` (the visible-row order). Clamped to `rows.len - 1`.
     cursor: usize = 0,
-    /// First visible row index (the scroll offset, in rows). Kept in sync with `cursor` so the cursor
-    /// is always within the rendered viewport window. 0 = scrolled to top.
-    scroll_top: usize = 0,
-    /// The rows `[win_lo, win_hi)` currently arranged at a real rect (see `layoutRows`); every other row's rect
-    /// is empty, so a row scrolled out never wins a hit-test over the row now shown there.
-    win_lo: usize = 0,
-    win_hi: usize = 0,
+    /// The row window: `win.top` is the first visible row (kept in sync with `cursor` so the cursor is always
+    /// within the viewport), `[win.lo, win.hi)` the rows arranged at a real rect (every other row's rect is
+    /// empty, so a row scrolled out never wins a hit-test over the row now shown there).
+    win: scroll_cursor.RowWindow = .{},
+    /// The row whose `selected` state is set (so a cursor move rewrites two rows, not all of them).
+    sem_cursor: usize = 0,
     /// Indentation per depth level, in the layout unit (cells). The marker + a space precede the label.
     indent: u16 = 2,
     /// NATIVE pixel geometry captured by `measureFn` (mirrors `List.nat_lh` / `List.nat_pad`).
@@ -89,11 +95,6 @@ pub const TreeView = struct {
     /// the frame inset (bevel_width + control_pad) used to offset into the row region.
     nat_lh: u16 = 0,
     nat_pad: u16 = 0,
-    /// The cursor and viewport the follow last ran for: an arrange pass re-follows only when either
-    /// changed, so a wheeled view is not snapped back to the cursor by the next layout.
-    follow: scroll_cursor.Follow = .{},
-    /// The wheel's remainder, in 120ths of a row.
-    wheel_acc: pointer.WheelAccum = .{},
     /// Optional prism `Theme` override for the native owner-draw path (mirrors `Button.theme`). When
     /// non-null, the win32 backend themes the SysTreeView32 rows via NM_CUSTOMDRAW (item text/bg colors
     /// from this theme's tokens) instead of the OS system colors. `null` ⇒ OS visual style (the default).
@@ -133,7 +134,6 @@ pub const TreeView = struct {
             .alloc = alloc,
             .scratch = std.heap.ArenaAllocator.init(alloc),
             .rows = &.{},
-            .items = &.{},
             .kids = &.{},
             .node_descs = &.{},
         };
@@ -143,10 +143,15 @@ pub const TreeView = struct {
 
     /// Frees `scratch`'s retained backing (R2, 01M1TAHM6C) — the caller (or, in the cabi binding,
     /// `Tree.deinit`'s per-node sweep, mirroring `ScrollViewer.deinit`'s existing arm) calls this once
-    /// when the TreeView itself goes away. A no-op on `rows`/`items`/etc. themselves: they're all
-    /// `scratch`-backed, so this one call reclaims everything `flatten()` ever allocated.
+    /// when the TreeView itself goes away. A no-op on
     pub fn deinit(self: *TreeView) void {
         self.scratch.deinit();
+        self.pool.deinit(self.alloc);
+    }
+
+    /// The `.listitem` control of visible row `k` (valid for `k < rowCount()`).
+    pub fn item(self: *const TreeView, k: usize) *TreeItem {
+        return self.pool.at(k);
     }
 
     /// Re-flatten the visible rows after the caller mutated the tree's shape (added/removed nodes, or
@@ -175,20 +180,19 @@ pub const TreeView = struct {
     }
 
     fn flatten(self: *TreeView) !void {
-        // R2: reset BEFORE allocating the new generation -- `rows`/`items`/`kids`/`node_descs` below are
-        // about to be repointed anyway, so the old generation has no reader left once this returns. The
-        // reset makes a PARTIAL failure below dangerous in a way the old unbounded-`alloc` code never
-        // was: `self.rows` etc. still point at memory this very call just freed, so any failure path
-        // MUST clear them to empty (never leave a stale pointer) rather than returning with the fields
-        // untouched the way the pre-fix "keep the stale rows" contract did.
+        // R2: reset BEFORE allocating the new generation -- `rows`/`kids`/`node_descs` below are about to be
+        // repointed anyway, so the old generation has no reader left once this returns. The reset makes a
+        // PARTIAL failure below dangerous in a way the old unbounded-`alloc` code never was: `self.rows` etc.
+        // still point at memory this very call just freed, so any failure path MUST clear them to empty
+        // (never leave a stale pointer) rather than returning with the fields untouched.
         _ = self.scratch.reset(.retain_capacity);
         const a = self.scratch.allocator();
         const n = countVisible(self.roots);
-        const rows = a.alloc(Row, n) catch |err| {
+        self.pool.ensure(self.alloc, n) catch |err| {
             self.clearFlattened();
             return err;
         };
-        const items = a.alloc(TreeItem, n) catch |err| {
+        const rows = a.alloc(Row, n) catch |err| {
             self.clearFlattened();
             return err;
         };
@@ -203,30 +207,39 @@ pub const TreeView = struct {
         var i: usize = 0;
         appendVisible(self.roots, 0, rows, &i);
         for (rows, 0..) |row, k| {
-            items[k] = TreeItem.init(row.node);
-            kids[k] = &items[k].control;
+            // Re-initialise IN PLACE: the address is the row's identity to anything that kept a pointer to it.
+            // What the pointer layer owns (the hover flag, the parent link) is carried over.
+            const it = self.pool.at(k);
+            const hovered = it.control.sem_state.hovered;
+            const parent = it.control.parent;
+            it.* = TreeItem.init(row.node);
+            it.control.sem_state.hovered = hovered;
+            it.control.parent = parent;
+            kids[k] = &it.control;
             descs[k] = .{ .label = row.node.label, .depth = row.depth, .has_children = row.node.isBranch() };
         }
+        // The items the new rows no longer reach keep their memory but not a rect.
+        var d = n;
+        while (d < self.win.hi and d < self.pool.cap) : (d += 1) self.pool.at(d).control.arrange(.{});
         self.rows = rows;
-        self.items = items;
         self.kids = kids;
         self.node_descs = descs;
-        self.win_lo = 0; // the fresh rows are unarranged
-        self.win_hi = 0;
+        self.win.forget(); // the fresh rows are unarranged
         self.refreshItemState();
     }
 
     /// Reset every flattened-row field to empty (R2) — the safe recovery on a `flatten()` failure now
     /// that `scratch` has already been reset: `self.rows` etc. would otherwise still point at memory
-    /// this very call just freed. `clampCursor` (called by every `flatten` caller) already treats an
-    /// empty `rows` as valid.
+    /// this very call just freed. The cursor and window are clamped to the empty row set here (not left to
+    /// the caller), so a render after the failed rebuild slices nothing.
     fn clearFlattened(self: *TreeView) void {
+        var d: usize = 0;
+        while (d < self.win.hi and d < self.pool.cap) : (d += 1) self.pool.at(d).control.arrange(.{});
         self.rows = &.{};
-        self.items = &.{};
         self.kids = &.{};
         self.node_descs = &.{};
-        self.win_lo = 0;
-        self.win_hi = 0;
+        self.win.forget();
+        self.clampCursor();
     }
 
     /// Count the visible (= reachable without crossing a collapsed node) nodes in the forest.
@@ -250,12 +263,16 @@ pub const TreeView = struct {
 
     /// Sync each listitem's `selected`/`expanded` semantic state to the current cursor + node state.
     fn refreshItemState(self: *TreeView) void {
-        for (self.items, 0..) |*it, k| {
-            it.control.sem_state = .{
-                .selected = (k == self.cursor),
-                .checked = it.node.expanded and it.node.isBranch(), // `checked` carries expanded in the State face
-            };
-        }
+        for (0..self.rows.len) |k| self.syncItem(k);
+        self.sem_cursor = self.cursor;
+    }
+
+    /// One row's semantic state: `selected` follows the cursor, `checked` carries expanded.
+    fn syncItem(self: *TreeView, k: usize) void {
+        if (k >= self.rows.len) return;
+        const it = self.pool.at(k);
+        it.control.sem_state.selected = (k == self.cursor);
+        it.control.sem_state.checked = it.node.expanded and it.node.isBranch();
     }
 
     /// Keep the cursor and the window inside a (possibly shrunk) row set: the window never starts past
@@ -264,16 +281,16 @@ pub const TreeView = struct {
     /// off screen. A window the rows still fill, and a wheeled view over unchanged rows, are left alone.
     fn clampCursor(self: *TreeView) void {
         const was_cursor = self.cursor;
-        const was_top = self.scroll_top;
+        const was_top = self.win.top;
         if (self.rows.len == 0) {
             self.cursor = 0;
-            self.scroll_top = 0;
+            self.win.top = 0;
         } else {
             self.cursor = @min(self.cursor, self.rows.len - 1);
             const last_top = if (self.control.rect.h == 0) self.rows.len - 1 else self.rows.len -| self.viewportRows();
-            self.scroll_top = @min(self.scroll_top, last_top);
+            self.win.top = @min(self.win.top, last_top);
         }
-        if (self.cursor != was_cursor or self.scroll_top != was_top) self.follow = .{};
+        if (self.cursor != was_cursor or self.win.top != was_top) self.win.follow = .{};
     }
 
     /// Adjust `scroll_top` so that `cursor` is within the viewport. Uses `viewportRows()` which
@@ -282,7 +299,7 @@ pub const TreeView = struct {
     /// the scroll adjustment to the next arrange pass — avoids premature update before first layout.
     fn scrollToCursor(self: *TreeView) void {
         if (self.control.rect.h == 0) return; // not yet laid out — defer to arrangeFn
-        self.follow.apply(&self.scroll_top, self.cursor, self.viewportRows());
+        self.win.followNow(self.cursor, self.viewportRows());
         self.layoutRows(self.control.rect);
     }
 
@@ -290,7 +307,7 @@ pub const TreeView = struct {
     /// moves `scroll_top` without the cursor, and the layout that follows must leave it there.
     fn followIfChanged(self: *TreeView) void {
         if (self.control.rect.h == 0) return;
-        self.follow.applyIfChanged(&self.scroll_top, self.cursor, self.viewportRows());
+        self.win.followIfChanged(self.cursor, self.viewportRows());
     }
 
     /// The wheel scrolls the rows in both looks, never the cursor.
@@ -298,7 +315,7 @@ pub const TreeView = struct {
         const self: *TreeView = @fieldParentPtr("control", c);
         if (self.control.rect.h == 0) return false;
         const px: i32 = if (self.nat_lh > 0) self.nat_lh else 1;
-        if (!scroll_cursor.wheelRows(&self.scroll_top, &self.wheel_acc, ev, self.rows.len, self.viewportRows(), px)) return false;
+        if (!self.win.wheel(ev, self.rows.len, self.viewportRows(), px)) return false;
         self.layoutRows(self.control.rect);
         self.control.invalidate(.visual);
         return true;
@@ -413,9 +430,7 @@ pub const TreeView = struct {
         _ = x;
         _ = caps; // TreeView activation is PUBLIC; no cap-gated action to deny (contract-explicit).
         const self: *TreeView = @fieldParentPtr("control", c);
-        const r = self.control.rect;
-        if (y < r.y) return false; // above the first visible row
-        const row = self.rowAtOffset(y - r.y) orelse return false;
+        const row = scroll_cursor.rowAt(self.control.rect, y, self.nat_pad, self.rowPitch(), &self.win, self.viewportRows(), self.rows.len) orelse return false;
         self.moveCursor(row); // a click selects the clicked row (mirrors Up/Down)
         const node = self.rows[row].node;
         if (node.isBranch()) self.setExpanded(node, !node.expanded); // …and toggles it (mirrors Enter)
@@ -426,15 +441,12 @@ pub const TreeView = struct {
     /// last row, or before layout. In NATIVE mode rows begin `nat_pad` pixels in and are `nat_lh` apart; in CELL
     /// mode `nat_pad == 0` and the unit is 1, so the same arithmetic is the identity.
     fn rowAtOffset(self: *const TreeView, rel_raw: usize) ?usize {
-        if (self.rows.len == 0 or self.control.rect.h == 0) return null;
-        const pad_off: usize = self.nat_pad;
-        if (rel_raw < pad_off) return null; // in the top frame, above the first row
-        const unit: usize = if (self.nat_lh > 0) self.nat_lh else 1;
-        const rel: usize = (rel_raw - pad_off) / unit; // the row index within the current viewport window
-        if (rel >= self.viewportRows()) return null; // below the viewport's last visible row (or in the bottom frame)
-        const row = self.scroll_top + rel;
-        if (row >= self.rows.len) return null; // past the last row (viewport taller than the forest)
-        return row;
+        if (self.control.rect.h == 0) return null;
+        return scroll_cursor.rowAtOffset(rel_raw, self.nat_pad, self.rowPitch(), self.win.top, self.viewportRows(), self.rows.len);
+    }
+
+    fn rowPitch(self: *const TreeView) usize {
+        return if (self.nat_lh > 0) self.nat_lh else 1;
     }
 
     /// The ONE model step of a context request, for every projection: a right-clicked row is selected (the cursor
@@ -463,13 +475,13 @@ pub const TreeView = struct {
             if (self.rows.len == 0) return self.requestContext(null, req.x, req.y);
             self.scrollToCursor();
             const shown = core.shownRect(&self.control) orelse return self.requestContext(self.cursor, req.x, req.y);
-            const k: i32 = @intCast(self.cursor -| self.scroll_top);
+            const k: i32 = @intCast(self.cursor -| self.win.top);
             var ax: i32 = undefined;
             var ay: i32 = undefined;
             if (self.nat_lh > 0) {
                 ax = @as(i32, shown.x) + self.nat_pad;
                 ay = @as(i32, shown.y) + self.nat_pad + (k + 1) * self.nat_lh;
-            } else if (core.shownRect(&self.items[self.cursor].control)) |r| {
+            } else if (core.shownRect(&self.pool.at(self.cursor).control)) |r| {
                 ax = r.x;
                 ay = @as(i32, r.y) + r.h;
             } else {
@@ -485,9 +497,13 @@ pub const TreeView = struct {
     }
 
     fn moveCursor(self: *TreeView, to: usize) void {
+        const was = self.sem_cursor;
         self.cursor = to;
         self.scrollToCursor();
-        self.refreshItemState();
+        // Only the row that lost the cursor and the row that gained it change.
+        self.syncItem(was);
+        self.syncItem(to);
+        self.sem_cursor = to;
         self.control.invalidate(.visual); // selection move is paint-only (layout unchanged)
     }
 
@@ -533,11 +549,13 @@ pub const TreeView = struct {
     /// (`nat_lh == 0`) rect.h IS the row count — return it directly. Mirrors `List.viewportRows`.
     fn viewportRows(self: *const TreeView) usize {
         if (self.nat_lh == 0) return @as(usize, self.control.rect.h);
-        const pad2: u32 = 2 *| @as(u32, self.nat_pad);
-        const h: u32 = self.control.rect.h;
-        const inner_h: u32 = if (h > pad2) h - pad2 else 0;
-        const fit = inner_h / @as(u32, self.nat_lh);
-        return if (fit == 0) 1 else @intCast(fit);
+        return scroll_cursor.nativeRowsFit(self.control.rect.h, self.nat_pad, self.nat_lh);
+    }
+
+    /// The native indent step per depth level, in pixels: the cell `indent` scaled by half the row pitch (a
+    /// readable native step), at least one row pitch. Layout and paint both take it from the captured pitch.
+    fn indentPx(self: *const TreeView, lh: u32) u32 {
+        return @max(@as(u32, self.indent) *| (lh / 2), lh);
     }
 
     fn arrangeFn(c: *Control, final: Rect) void {
@@ -546,30 +564,52 @@ pub const TreeView = struct {
         self.layoutRows(final);
     }
 
-    /// Each listitem occupies one row of the view, indented by its depth; only the window from `scroll_top`
+    /// Each listitem occupies one row of the view, indented by its depth; only the window from `win.top`
     /// down is arranged (virtualization) and every row that left the window gets an EMPTY rect, so a row
     /// scrolled out never keeps a stale rect that wins hit-test over the row now shown there. Re-run on every
-    /// arrange and whenever `scroll_top` moves between arranges (wheel, cursor-follow).
+    /// arrange and whenever `win.top` moves between arranges (wheel, cursor-follow). CELL: one cell row each,
+    /// indented `indent` cells per depth. NATIVE: where `paintFn` draws it, `nat_lh` tall at
+    /// `final.y + nat_pad + (k - lo) * nat_lh`, `indentPx` per depth in from the frame (so `shownRect` and the
+    /// semantic mirror publish the painted band, not a strip).
     fn layoutRows(self: *TreeView, final: Rect) void {
-        var y = final.y;
-        const bottom = final.y +| final.h;
-        const lo = @min(self.scroll_top, self.rows.len);
-        var k = lo;
-        while (k < self.rows.len) : (k += 1) {
-            if (y >= bottom) break;
-            const row = self.rows[k];
-            const x = final.x +| (self.indent *| row.depth);
-            const iw = if (final.w > (self.indent *| row.depth)) final.w - (self.indent *| row.depth) else 0;
-            self.items[k].control.arrange(.{ .x = x, .y = y, .w = iw, .h = 1 });
-            y +|= 1;
+        const lo = @min(self.win.top, self.rows.len);
+        var hi = lo;
+        if (self.nat_lh > 0) {
+            const lh: u32 = self.nat_lh;
+            const indent_px = self.indentPx(lh);
+            const pad: u32 = self.nat_pad;
+            const limit = @min(self.rows.len, lo +| self.viewportRows());
+            while (hi < limit) : (hi += 1) {
+                const row = self.rows[hi];
+                const dx: u32 = pad +| indent_px *| row.depth;
+                const y: u32 = @as(u32, final.y) +| pad +| @as(u32, @intCast(hi - lo)) *| lh;
+                self.pool.at(hi).control.arrange(.{
+                    .x = @intCast(@min(@as(u32, final.x) +| dx, std.math.maxInt(u16))),
+                    .y = @intCast(@min(y, std.math.maxInt(u16))),
+                    .w = @intCast(@min(@as(u32, final.w) -| dx -| pad, std.math.maxInt(u16))),
+                    .h = self.nat_lh,
+                });
+            }
+        } else {
+            var y = final.y;
+            const bottom = final.y +| final.h;
+            while (hi < self.rows.len) : (hi += 1) {
+                if (y >= bottom) break;
+                const row = self.rows[hi];
+                const x = final.x +| (self.indent *| row.depth);
+                const iw = if (final.w > (self.indent *| row.depth)) final.w - (self.indent *| row.depth) else 0;
+                self.pool.at(hi).control.arrange(.{ .x = x, .y = y, .w = iw, .h = 1 });
+                y +|= 1;
+            }
         }
-        const hi = k;
-        var d = self.win_lo;
-        while (d < self.win_hi and d < self.items.len) : (d += 1) {
-            if (d < lo or d >= hi) self.items[d].control.arrange(.{ .x = final.x, .y = final.y, .w = 0, .h = 0 });
-        }
-        self.win_lo = lo;
-        self.win_hi = hi;
+        const Empty = struct {
+            tv: *TreeView,
+            at: Rect,
+            fn empty(e: @This(), i: usize) void {
+                if (i < e.tv.pool.cap) e.tv.pool.at(i).control.arrange(.{ .x = e.at.x, .y = e.at.y, .w = 0, .h = 0 });
+            }
+        };
+        self.win.relayout(lo, hi, Empty{ .tv = self, .at = final }, Empty.empty);
     }
 
     fn markerGlyph(branch: bool, expanded: bool) []const u8 {
@@ -579,12 +619,6 @@ pub const TreeView = struct {
             .cp437, .unicode => if (expanded) "\u{25BE}" else "\u{25B8}", // ▾ / ▸
         };
     }
-
-    /// Extra rows rendered on each side of the strict viewport boundary. The Surface.set() clips
-    /// any write outside [0, surface.w/h) silently, so overscan draws are harmlessly discarded.
-    /// The benefit: a few rows above scroll_top are attempted (they hit the surface OOB guard) so
-    /// the caller gets consistent behaviour even when scroll_top is slightly off from the rect seam.
-    const OVERSCAN: usize = 2;
 
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const TreeView = @fieldParentPtr("control", c);
@@ -599,19 +633,15 @@ pub const TreeView = struct {
         const has_focus = c.focused and s.host_focused;
         const end = r.x +| r.w;
         const bottom = r.y +| r.h;
-        // Virtualization: start OVERSCAN rows before scroll_top (clamped to 0) so we don't miss
-        // any row that partially intersects the top edge. Stop OVERSCAN rows past the bottom — the
-        // `y >= bottom` break handles the natural stop.
-        const start = if (self.scroll_top > OVERSCAN) self.scroll_top - OVERSCAN else 0;
-        // The stop index: scroll_top + viewport_rows + OVERSCAN (clamped to rows.len)
+        // Virtualization: exactly the window `[win.top, win.top + viewport)`, clamped to the rows (a
+        // rebuild can leave `win.top` past a shrunk row set, which slices nothing, never `rows[start..stop]`
+        // with start > stop).
         const vh = @as(usize, r.h);
-        const stop = @min(self.scroll_top +| vh +| OVERSCAN, self.rows.len);
+        const start = @min(self.win.top, self.rows.len);
+        const stop = @min(start +| vh, self.rows.len);
         for (self.rows[start..stop], start..) |row, k| {
-            // row k maps to screen y = r.y + (k - scroll_top); saturation keeps u16 safe.
-            // Rows where k < scroll_top produce y < r.y → the drawText x/y are still u16 so we
-            // need signed math. Guard: skip rows above the viewport.
-            if (k < self.scroll_top) continue;
-            const rel = k - self.scroll_top; // k >= scroll_top here
+            // row k maps to screen y = r.y + (k - win.top); saturation keeps u16 safe.
+            const rel = k - start;
             if (rel >= vh) break; // past the bottom — stop
             const y = r.y +| @as(u16, @intCast(@min(rel, std.math.maxInt(u16))));
             if (y >= bottom) break;
@@ -663,21 +693,24 @@ pub const TreeView = struct {
         const border_rgba = painter.resolveColor(theme.color(.border), false);
         const accent_ink = painter.resolveColor(theme.color(.accent), false);
         const has_focus = c.focused and painter.ps.host_focused;
-        const pad = @as(u32, bw) + @as(u32, m.control_pad);
-        const lh = @as(u32, painter.ps.metrics.line_height);
+        // The geometry layout captured (`measureFn`), so a hit lands on the band painted here; the painter's own
+        // metrics only when the tree was never measured in the pixel look (an atlas layout context's line height
+        // is not the painter font's).
+        const pad = if (self.nat_lh > 0) @as(u32, self.nat_pad) else @as(u32, bw) + @as(u32, m.control_pad);
+        const lh = if (self.nat_lh > 0) @as(u32, self.nat_lh) else @as(u32, painter.ps.metrics.line_height);
         const x0 = r.x +| pad;
         const inner_right = r.x +| r.w -| pad;
         const inner_bottom = r.y +| r.h -| pad;
         // Indent step in pixels: the cell `indent` scaled by the font advance (≈ line_height/2 per level
         // gives a readable native step; use the font's space advance so it tracks the metric).
-        const indent_px: u32 = @max(@as(u32, self.indent) *| (lh / 2), lh);
+        const indent_px: u32 = self.indentPx(lh);
         const marker: u32 = @max(lh / 2, 6); // the +/- marker box is ~half a line tall, ≥6px to read
 
-        const start = self.scroll_top;
+        const start = @min(self.win.top, self.rows.len);
+        const stop = @min(self.rows.len, start +| scroll_cursor.nativeRowsFit(r.h, pad, lh));
         var i: usize = start;
-        var row_idx: u32 = 0;
-        while (i < self.rows.len) : (i += 1) {
-            const ty = r.y +| pad +| row_idx *| lh;
+        while (i < stop) : (i += 1) {
+            const ty = r.y +| pad +| @as(u32, @intCast(i - start)) *| lh;
             if (ty +| lh > inner_bottom) break; // past the inner field
             const row = self.rows[i];
             const depth = @as(u32, row.depth);
@@ -727,8 +760,38 @@ pub const TreeView = struct {
                 const row_bg = if (filled) accent_fill else bg_rgba;
                 painter.drawText(label_x, ty, row.node.label, text_color, row_bg);
             }
-            row_idx += 1;
         }
+    }
+};
+
+/// The tree's `TreeItem`s, in fixed-size chunks that are never moved or freed until `deinit`: growing the pool
+/// adds a chunk, so every item address stays valid across `flatten` (and across growth). Item `k` lives in
+/// chunk `k / chunk_len`.
+const ItemPool = struct {
+    const chunk_len = 64;
+    chunks: std.ArrayList(*[chunk_len]TreeItem) = .empty,
+    /// Items the chunks hold (valid memory); `ensure` raises it.
+    cap: usize = 0,
+
+    fn at(self: *const ItemPool, k: usize) *TreeItem {
+        return &self.chunks.items[k / chunk_len][k % chunk_len];
+    }
+
+    /// Make items `[0, n)` valid memory, zero-initialised as an empty row (`flatten` re-initialises them).
+    fn ensure(self: *ItemPool, alloc: std.mem.Allocator, n: usize) !void {
+        while (self.cap < n) {
+            try self.chunks.ensureUnusedCapacity(alloc, 1);
+            const chunk = try alloc.create([chunk_len]TreeItem);
+            for (chunk) |*it| it.* = TreeItem.empty;
+            self.chunks.appendAssumeCapacity(chunk);
+            self.cap += chunk_len;
+        }
+    }
+
+    fn deinit(self: *ItemPool, alloc: std.mem.Allocator) void {
+        for (self.chunks.items) |chunk| alloc.destroy(chunk);
+        self.chunks.deinit(alloc);
+        self.* = .{};
     }
 };
 
@@ -752,6 +815,13 @@ pub const TreeItem = struct {
     field_kid: [1]*Control = undefined,
 
     const vtable = Control.VTable{ .measure = measureFn, .arrange = core.noopArrange, .render = renderFn, .children = childrenFn };
+
+    /// A pooled item no row has claimed yet: a valid control with an empty rect and no node name.
+    const empty = TreeItem{
+        .control = .{ .vtable = &vtable, .role = .listitem },
+        .node = undefined,
+        .label_field = LabelField.init(""),
+    };
 
     fn init(node: *TreeNode) TreeItem {
         return .{
@@ -942,13 +1012,13 @@ test "TreeView: a rebuild that shrinks the rows after a wheel leaves the cursor 
     _ = tv.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     tv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
     try testing.expect(tv.control.on_wheel.?(&tv.control, .{ .dy = 12000 }));
-    try testing.expectEqual(@as(usize, 15), tv.scroll_top);
+    try testing.expectEqual(@as(usize, 15), tv.win.top);
     tv.roots = roots[0..8];
     try tv.rebuild();
-    try testing.expectEqual(@as(usize, 3), tv.scroll_top); // rows less the viewport, not rows - 1 = 7
+    try testing.expectEqual(@as(usize, 3), tv.win.top); // rows less the viewport, not rows - 1 = 7
     tv.control.needs_arrange = true;
     tv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
-    try testing.expect(tv.cursor >= tv.scroll_top and tv.cursor < tv.scroll_top + 5); // the cursor is shown
+    try testing.expect(tv.cursor >= tv.win.top and tv.cursor < tv.win.top + 5); // the cursor is shown
 }
 
 // ── native pointer activation — 01KWJ743 ────────────────────────────────────────────────────────
@@ -1131,7 +1201,7 @@ test "TreeView virt: only the visible window of rows is rendered for a large dat
     tv.control.render(&s);
     // Rows 0–4 are visible; scroll_top = 0; rows 5–19 are NOT rendered.
     try testing.expectEqual(@as(usize, 20), tv.rows.len);
-    try testing.expectEqual(@as(usize, 0), tv.scroll_top);
+    try testing.expectEqual(@as(usize, 0), tv.win.top);
     // row 0 "r00": label starts at col 2 (blank marker + space for leaf), y = 0
     try testing.expectEqualStrings("r", s.at(2, 0).glyph());
     try testing.expectEqualStrings("0", s.at(3, 0).glyph());
@@ -1161,25 +1231,25 @@ test "TreeView virt: scrolling shifts the rendered window correctly" {
     for (0..7) |_| _ = tv.control.keystroke(Keystroke.key(.arrow_down));
     try testing.expectEqual(@as(usize, 7), tv.cursor);
     // scroll_top must have advanced so cursor (7) is within [scroll_top, scroll_top+5).
-    try testing.expect(tv.scroll_top <= tv.cursor);
-    try testing.expect(tv.cursor < tv.scroll_top + 5);
+    try testing.expect(tv.win.top <= tv.cursor);
+    try testing.expect(tv.cursor < tv.win.top + 5);
     // Re-render and verify: the cursor row is at screen y = cursor - scroll_top.
     var s = try Surface.init(testing.allocator, 20, 5);
     defer s.deinit(testing.allocator);
     tv.control.render(&s);
-    const cursor_y = tv.cursor - tv.scroll_top;
+    const cursor_y = tv.cursor - tv.win.top;
     // The cursor row "r07" should appear at cursor_y and be inked with the accent color.
     try testing.expectEqualStrings("r", s.at(2, @intCast(cursor_y)).glyph());
     try testing.expectEqual(core.Color.yellow, s.at(2, @intCast(cursor_y)).fg); // accent
     // The top of the surface shows the row at scroll_top, not row 0.
     // If scroll_top > 0, the first rendered row's label must NOT be "r00".
-    if (tv.scroll_top > 0) {
+    if (tv.win.top > 0) {
         // row 0's label "r00" is above the viewport; it should not appear at y=0.
         // Check: the glyph at (3, 0) (second char of a label at col 2) must not be "0" for "r00"
         // — it could still be "0" coincidentally for other rows (r01, r02…r09, r10…) so we check
         // the full label by checking the next char at col 4:
         // "r00" → s.at(4,0) = '0'; but r03 → '3', r07 → '7' etc. Just verify scroll_top > 0.
-        try testing.expect(tv.scroll_top > 0);
+        try testing.expect(tv.win.top > 0);
     }
 }
 
@@ -1195,7 +1265,7 @@ test "TreeView virt: edge case — dataset smaller than the viewport" {
     var s = try Surface.init(testing.allocator, 20, 10);
     defer s.deinit(testing.allocator);
     tv.control.render(&s);
-    try testing.expectEqual(@as(usize, 0), tv.scroll_top); // no scroll needed
+    try testing.expectEqual(@as(usize, 0), tv.win.top); // no scroll needed
     try testing.expectEqualStrings("a", s.at(2, 0).glyph()); // row 0 "a"
     try testing.expectEqualStrings("b", s.at(2, 1).glyph()); // row 1 "b"
     try testing.expectEqualStrings("c", s.at(2, 2).glyph()); // row 2 "c"
@@ -1218,11 +1288,11 @@ test "TreeView virt: edge case — cursor at the top, scroll_top = 0" {
     tv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 4 });
     // Cursor at 0 (default) — scroll_top must be 0.
     try testing.expectEqual(@as(usize, 0), tv.cursor);
-    try testing.expectEqual(@as(usize, 0), tv.scroll_top);
+    try testing.expectEqual(@as(usize, 0), tv.win.top);
     // Press Up at the top: clamped, scroll_top stays 0.
     _ = tv.control.keystroke(Keystroke.key(.arrow_up));
     try testing.expectEqual(@as(usize, 0), tv.cursor);
-    try testing.expectEqual(@as(usize, 0), tv.scroll_top);
+    try testing.expectEqual(@as(usize, 0), tv.win.top);
 }
 
 test "TreeView virt: edge case — cursor scrolled to the bottom" {
@@ -1243,11 +1313,11 @@ test "TreeView virt: edge case — cursor scrolled to the bottom" {
     for (0..9) |_| _ = tv.control.keystroke(Keystroke.key(.arrow_down));
     try testing.expectEqual(@as(usize, 9), tv.cursor);
     // scroll_top = 9 - 4 + 1 = 6 (last 4 rows: 6,7,8,9 are visible)
-    try testing.expectEqual(@as(usize, 6), tv.scroll_top);
+    try testing.expectEqual(@as(usize, 6), tv.win.top);
     // Press Down at the last row: clamped, scroll_top unchanged.
     _ = tv.control.keystroke(Keystroke.key(.arrow_down));
     try testing.expectEqual(@as(usize, 9), tv.cursor);
-    try testing.expectEqual(@as(usize, 6), tv.scroll_top);
+    try testing.expectEqual(@as(usize, 6), tv.win.top);
     // Render: the cursor row "r09" must appear at y = cursor - scroll_top = 9 - 6 = 3.
     var s = try Surface.init(testing.allocator, 20, 4);
     defer s.deinit(testing.allocator);
@@ -1512,16 +1582,16 @@ test "TreeView wheel: scrolls the rows and never the cursor; a layout pass keeps
     tv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
     const wheel = tv.control.on_wheel.?;
     try testing.expect(wheel(&tv.control, .{ .dy = 360 }));
-    try testing.expectEqual(@as(usize, 3), tv.scroll_top);
+    try testing.expectEqual(@as(usize, 3), tv.win.top);
     try testing.expectEqual(@as(usize, 0), tv.cursor);
     tv.control.needs_arrange = true;
     tv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
-    try testing.expectEqual(@as(usize, 3), tv.scroll_top); // not snapped back to the cursor
+    try testing.expectEqual(@as(usize, 3), tv.win.top); // not snapped back to the cursor
     try testing.expect(wheel(&tv.control, .{ .dy = 12000 }));
-    try testing.expectEqual(@as(usize, 15), tv.scroll_top);
+    try testing.expectEqual(@as(usize, 15), tv.win.top);
     try testing.expect(!wheel(&tv.control, .{ .dy = 120 }));
     _ = tv.control.keystroke(Keystroke.key(.arrow_down)); // Down: the cursor moves to row 1 and the view follows it
-    try testing.expectEqual(@as(usize, 1), tv.scroll_top);
+    try testing.expectEqual(@as(usize, 1), tv.win.top);
 }
 
 test "TreeView: a wheel down then up leaves no stale rect on a row scrolled out" {
@@ -1540,11 +1610,11 @@ test "TreeView: a wheel down then up leaves no stale rect on a row scrolled out"
     tv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
     try testing.expect(tv.control.on_wheel.?(&tv.control, .{ .dy = -360 }));
     // Re-windowed by the wheel itself: y=3 is row 3 (scroll_top 0), never row 6.
-    try testing.expectEqual(@as(?*Control, &tv.items[3].control), hit.hitTest(&tv.control, 1, 3));
+    try testing.expectEqual(@as(?*Control, &tv.item(3).control), hit.hitTest(&tv.control, 1, 3));
     tv.control.needs_arrange = true;
     tv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
-    try testing.expectEqual(@as(?*Control, &tv.items[3].control), hit.hitTest(&tv.control, 1, 3));
-    try testing.expectEqual(@as(u16, 0), tv.items[6].control.rect.w);
+    try testing.expectEqual(@as(?*Control, &tv.item(3).control), hit.hitTest(&tv.control, 1, 3));
+    try testing.expectEqual(@as(u16, 0), tv.item(6).control.rect.w);
 }
 
 var lazy_fills: u32 = 0;
@@ -1717,9 +1787,9 @@ test "TreeView context request: a Menu key on a wheeled-away cursor scrolls it i
     tv.control.arrange(.{ .x = 0, .y = 0, .w = 8, .h = 3 });
     tv.on_context = tctxRecord;
     try testing.expect(tv.control.on_wheel.?(&tv.control, .{ .dy = 360 }));
-    try testing.expect(tv.scroll_top > 0); // cursor 0 is off screen
+    try testing.expect(tv.win.top > 0); // cursor 0 is off screen
     try testing.expect(tv.control.on_context_request.?(&tv.control, .{ .x = 0, .y = 0, .source = .keyboard }));
-    try testing.expectEqual(@as(usize, 0), tv.scroll_top);
+    try testing.expectEqual(@as(usize, 0), tv.win.top);
     try testing.expectEqual(@as(u16, 1), tctx_y); // row 0 shows at y 0, its bottom edge is 1
 }
 
@@ -1739,4 +1809,180 @@ test "TreeView: Ctrl+M is not Enter" {
     var tv = try TreeView.init(arena.allocator(), &roots);
     try testing.expect(!tv.control.keystroke(Keystroke.with(.m, .{ .ctrl = true })));
     try testing.expect(!roots[0].expanded);
+}
+
+const ga = @import("../render/glyph_atlas.zig");
+
+// ── 01M970B8E: stable items, native row placement, OOM rebuild ───────────────────────────────────
+
+test "TreeView: a branch click rebuilds the rows under a still pointer and the router's hover stays a live item" {
+    var roots_kids = [_]TreeNode{ .{ .label = "a" }, .{ .label = "b" } };
+    var roots = [_]TreeNode{ .{ .label = "one", .children = &roots_kids }, .{ .label = "two" } };
+    var tv = try TreeView.init(testing.allocator, &roots);
+    defer tv.deinit();
+    _ = tv.control.measure(.{ .w = 20, .h = 10 }, core.layout.cell);
+    tv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 10 });
+    var r = pointer.PointerRouter{};
+    const sc = pointer.Scene{ .root = &tv.control };
+    _ = r.input(sc, .{ .move = .{ .x = 3, .y = 0 } });
+    const held = r.hover.?; // the router now holds row 0's item
+    try testing.expectEqual(&tv.item(0).control, held);
+    try testing.expect(held.sem_state.hovered);
+
+    // Click the branch: it expands and `flatten` rebuilds every row while the router still holds `held`.
+    _ = r.input(sc, .{ .down = .{ .x = 3, .y = 0 } });
+    _ = r.input(sc, .{ .up = .{ .x = 3, .y = 0 } });
+    try testing.expectEqual(@as(usize, 4), tv.rowCount());
+    try testing.expect(roots[0].expanded);
+    // The held pointer is the item now at row 0 (same address, still "one"), not freed or repurposed memory.
+    try testing.expectEqual(held, &tv.item(0).control);
+    try testing.expectEqualStrings("one", tv.item(0).node.label);
+
+    // Moving the pointer on retargets through that held item: it is un-hovered, the new row hovered.
+    _ = r.input(sc, .{ .move = .{ .x = 3, .y = 2 } });
+    try testing.expect(!held.sem_state.hovered);
+    try testing.expectEqual(&tv.item(2).control, r.hover.?);
+    try testing.expect(tv.item(2).control.sem_state.hovered);
+    try testing.expectEqualStrings("b", tv.item(2).node.label);
+}
+
+test "TreeView: a collapse leaves the items past the live rows valid memory with an empty rect" {
+    var kids = [_]TreeNode{ .{ .label = "a" }, .{ .label = "b" }, .{ .label = "c" } };
+    var roots = [_]TreeNode{.{ .label = "one", .children = &kids, .expanded = true }};
+    var tv = try TreeView.init(testing.allocator, &roots);
+    defer tv.deinit();
+    _ = tv.control.measure(.{ .w = 20, .h = 10 }, core.layout.cell);
+    tv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 10 });
+    const last = tv.item(3);
+    try testing.expect(last.control.rect.w > 0);
+    tv.setExpanded(&roots[0], false);
+    try testing.expectEqual(@as(usize, 1), tv.rowCount());
+    try testing.expectEqual(@as(u16, 0), last.control.rect.w); // still addressable, covers nothing
+    try testing.expectEqual(@as(u16, 0), last.control.rect.h);
+}
+
+test "TreeView native: a row's shown rect is the band paintFn draws, indented per depth" {
+    var kids = [_]TreeNode{ .{ .label = "a" }, .{ .label = "b" } };
+    var roots = [_]TreeNode{ .{ .label = "one", .children = &kids, .expanded = true }, .{ .label = "two" } };
+    var tv = try TreeView.init(testing.allocator, &roots);
+    defer tv.deinit();
+    tv.control.native_paint = true;
+    tv.control.focused = true;
+    _ = tv.control.measure(.{ .w = 160, .h = 96 }, nativeCtxPtr());
+    tv.control.arrange(.{ .x = 0, .y = 0, .w = 160, .h = 96 });
+    const pad: u16 = 6; // bevel_width 2 + control_pad 4
+    const lh: u16 = 8;
+    // The rects: nat_lh tall at pad + k*lh, depth-1 rows pushed in by one indent step.
+    const r0 = core.shownRect(&tv.item(0).control).?;
+    const r1 = core.shownRect(&tv.item(1).control).?;
+    try testing.expectEqual(core.Rect{ .x = pad, .y = pad, .w = 160 - 2 * pad, .h = lh }, r0);
+    try testing.expectEqual(pad + lh, r1.y);
+    try testing.expectEqual(lh, r1.h);
+    try testing.expect(r1.x > r0.x);
+
+    // The painted band: the focused cursor row fills accent over [pad, inner_right) at the same y.
+    tv.setCursor(2); // "b"
+    var ps = try PixelSurface.init(testing.allocator, 160, 96);
+    defer ps.deinit(testing.allocator);
+    ps.host_focused = true;
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 96 });
+    tv.control.paint(&painter, tv.control.rect, &native_test_theme);
+    const accent = rgbaOf(.yellow, true);
+    const band = core.shownRect(&tv.item(2).control).?;
+    const x: u32 = pad + 2; // inside the band's fill, left of any text
+    try testing.expectEqual(accent, ps.get(x, band.y));
+    try testing.expectEqual(accent, ps.get(x, band.y + band.h - 1));
+    try testing.expect(ps.get(x, band.y - 1) != accent);
+    try testing.expect(ps.get(x, band.y + band.h) != accent);
+}
+
+test "TreeView native: a wheeled window arranges rows from the top of the field and empties the rest" {
+    var roots: [12]TreeNode = undefined;
+    for (&roots) |*n| n.* = .{ .label = "r" };
+    var tv = try TreeView.init(testing.allocator, &roots);
+    defer tv.deinit();
+    _ = tv.control.measure(.{ .w = 100, .h = 60 }, nativeCtxPtr());
+    tv.control.arrange(.{ .x = 0, .y = 0, .w = 100, .h = 60 }); // (60 - 12) / 8 = 6 rows
+    try testing.expect(tv.control.on_wheel.?(&tv.control, .{ .dy = 480 })); // 4 rows
+    try testing.expectEqual(@as(usize, 4), tv.win.top);
+    try testing.expectEqual(@as(u16, 6), tv.item(4).control.rect.y); // the top row sits at the field's top
+    try testing.expectEqual(@as(u16, 6 + 5 * 8), tv.item(9).control.rect.y);
+    try testing.expectEqual(@as(u16, 0), tv.item(3).control.rect.h); // scrolled out
+    try testing.expectEqual(@as(u16, 0), tv.item(10).control.rect.h); // past the window
+}
+
+test "TreeView: a rebuild that fails to allocate leaves an empty, clamped tree that renders without a panic" {
+    var roots: [20]TreeNode = undefined;
+    for (&roots) |*n| n.* = .{ .label = "r" };
+    var fa = std.testing.FailingAllocator.init(testing.allocator, .{});
+    var tv = try TreeView.init(fa.allocator(), &roots);
+    defer tv.deinit();
+    _ = tv.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
+    tv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
+    try testing.expect(tv.control.on_wheel.?(&tv.control, .{ .dy = 12000 }));
+    tv.setCursor(17);
+    try testing.expect(tv.win.top > 0 and tv.cursor == 17);
+    // A forest far past the pool's capacity: the pool cannot grow, the rebuild fails.
+    var big: [200]TreeNode = undefined;
+    for (&big) |*n| n.* = .{ .label = "x" };
+    tv.roots = &big;
+    fa.fail_index = fa.alloc_index;
+    try testing.expectError(error.OutOfMemory, tv.rebuild());
+    try testing.expectEqual(@as(usize, 0), tv.rowCount());
+    try testing.expectEqual(@as(usize, 0), tv.win.top);
+    try testing.expectEqual(@as(usize, 0), tv.cursor);
+    var s = try Surface.init(testing.allocator, 20, 5);
+    defer s.deinit(testing.allocator);
+    tv.control.render(&s); // `rows[start..stop]` over an empty row set
+}
+
+test "TreeView render: a window left past a shrunk row set draws nothing and does not slice backwards" {
+    var roots = [_]TreeNode{ .{ .label = "a" }, .{ .label = "b" } };
+    var tv = try TreeView.init(testing.allocator, &roots);
+    defer tv.deinit();
+    _ = tv.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
+    tv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
+    tv.win.top = 9; // stale: past the two rows
+    var s = try Surface.init(testing.allocator, 20, 5);
+    defer s.deinit(testing.allocator);
+    tv.control.render(&s);
+}
+
+test "TreeView: a cursor move rewrites the two rows it touches, not every row" {
+    var roots: [6]TreeNode = undefined;
+    for (&roots) |*n| n.* = .{ .label = "r" };
+    var tv = try TreeView.init(testing.allocator, &roots);
+    defer tv.deinit();
+    tv.item(4).control.sem_state.selected = true; // a mark no cursor move may touch
+    tv.setCursor(1);
+    try testing.expect(!tv.item(0).control.sem_state.selected);
+    try testing.expect(tv.item(1).control.sem_state.selected);
+    try testing.expect(tv.item(4).control.sem_state.selected);
+}
+
+test "TreeView native: paint and arrange read the row pitch layout measured, not the painter's font" {
+    var at = ga.test_atlas;
+    at.line_height = 12; // an atlas taller than the painter's 8px font
+    var actx = pixel_surface.AtlasContext{ .atlas = &at };
+    var lctx = pixel_surface.atlasLayoutContext(&at, &actx);
+    lctx.pixel = &native_pm_ptr;
+    var roots = [_]TreeNode{ .{ .label = "one" }, .{ .label = "two" } };
+    var tv = try TreeView.init(testing.allocator, &roots);
+    defer tv.deinit();
+    tv.control.native_paint = true;
+    tv.control.focused = true;
+    _ = tv.control.measure(.{ .w = 160, .h = 96 }, lctx);
+    tv.control.arrange(.{ .x = 0, .y = 0, .w = 160, .h = 96 });
+    try testing.expectEqual(@as(u16, 12), tv.nat_lh);
+    tv.setCursor(1);
+    var ps = try PixelSurface.init(testing.allocator, 160, 96);
+    defer ps.deinit(testing.allocator);
+    ps.host_focused = true;
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 96 });
+    tv.control.paint(&painter, tv.control.rect, &native_test_theme);
+    const band = core.shownRect(&tv.item(1).control).?;
+    const accent = rgbaOf(.yellow, true);
+    try testing.expectEqual(@as(u16, 6 + 12), band.y);
+    try testing.expectEqual(accent, ps.get(8, band.y)); // the highlight starts where the row was arranged
+    try testing.expect(ps.get(8, band.y - 1) != accent);
 }

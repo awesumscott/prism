@@ -12,7 +12,7 @@ its own press/release pairing (`click_gesture.zig`, Enix repository) beside `Pix
 
 **Forces.**
 - A control's arranged `rect` is not always where it is shown. `ScrollViewer` arranges its child at (0, 0)
-  and applies the scroll at blit time; the native `List` paints row `i` at `inner.y + (i - scroll_top) * lh`.
+  and applies the scroll at blit time; the native `List` paints row `i` at `inner.y + (i - win.top) * lh`.
   `hit_test.hitTest` compares arranged rects, so inside either it resolves the wrong control: a viewer at
   y = 5 scrolled by 3 answers row 5 for the point where row 3 is shown (reproduced 2026-11-30 with a
   20-row StackPanel). Hover and click are wrong there today; `PixelSession.textAnchor` and `focusRect` read
@@ -47,13 +47,18 @@ per-instance hooks on `Control`.**
    translated by (`dx`, `dy`) and cut to `clip`. `ScrollViewer` returns its rect origin minus the scroll and
    its viewport less the gutter; the native `List` returns its row offset and inner field, as does any
    other control that paints arranged children displaced. The native `List` arranges only the rows of its
-   visible window, `nat_lh` apart from the window's first row (re-arranged when `scroll_top` moves: a layout
+   visible window, `nat_lh` apart from the window's first row (re-arranged when `win.top` moves: a layout
    pass, a wheel, cursor-follow), and gives every other row an empty rect, so a row index of any size stays in
-   the u16 pixel range (arranging all rows from row 0 saturated at about row 8191 at an 8-pixel line);
-   in the cell look it returns the identity. `TableView` and
-   `TreeView` arrange their visible rows where they are shown (from `scroll_top`), so they set no
-   `content_view`; a `TreeView` inside a scrolled `ScrollViewer` maps its click row from the point in its own
-   space, which `hit_test.Hit` carries to `activate_at` (`handler_x`, `handler_y`: the point after every
+   the u16 pixel range (arranging all rows from row 0 saturated at about row 8191 at an 8-pixel line); the
+   cell look arranges the rows that fit from the first and empties the rest, so a `List` shrunk below its
+   rows leaves none below it. The window state (`top`, follow, wheel remainder, the arranged `[lo, hi)`) is
+   one `scroll_cursor.RowWindow` shared by `List`, `TableView` and `TreeView`. `TableView` and `TreeView`
+   arrange their visible rows where they are shown, in both looks (`TreeView`'s native rows sit at
+   `rect.y + pad + k * nat_lh`, `nat_lh` tall, indented per depth, so `shownRect` and the semantic mirror
+   publish the painted band), so they set no `content_view`; a `TableView` re-places its rows when a sort
+   reorders them (arrange is memoized, so nothing else would). Paint reads the pitch and column advance that
+   `measure` captured, so a click lands on the band that was painted even under an atlas layout context. A `TreeView` inside a scrolled `ScrollViewer` maps its click row from the
+   point in its own space, which `hit_test.Hit` carries to `activate_at` (`handler_x`, `handler_y`: the point after every
    enclosing `content_view` shift, not the surface point). Two readers:
    - `hitTest` and `hitTestPath` subtract the offset as they descend into such a control, and a point
      outside `clip` hits the container itself.
@@ -72,7 +77,7 @@ per-instance hooks on `Control`.**
      content, positive `dx` right. `line` and `page` are in 120ths; `pixel` is surface pixels. A host passes
      its platform's unit through and applies its lines-per-detent setting (3 when it has none), so one wheel
      notch is `dy = 360, unit = line`. `WheelAccum` converts a delta to a consumer's whole units (rows,
-     cells, pixels) and keeps the remainder. A row-window consumer (`scroll_cursor.wheelRows`) takes a delta
+     cells, pixels) and keeps the remainder. A row-window consumer (`scroll_cursor.wheelRows`, given its page size explicitly; `RowWindow.wheel` passes the viewport less a row) takes a delta
      that only adds to a partial row (true, nothing moved yet) unless the window is already at that limit, so
      a touchpad's small pixel deltas do not leak to an enclosing scroller one fraction at a time.
    - `Control.on_pointer_event: ?*const fn (*Control, PointerEvent, CapSet) bool` and
@@ -117,7 +122,10 @@ per-instance hooks on `Control`.**
    end capture (a SplitView drag relays out on every move); local coordinates are recomputed from
    `shownRect` at each delivery. A program that rebuilds controls in place calls `releaseInput()` first,
    which releases held keys and the pointer into the old controls; this is the generation rule Enix's
-   gesture learned, applied at the one place the program knows a rebuild is coming.
+   gesture learned, applied at the one place the program knows a rebuild is coming. A control that rebuilds
+   its own children in place (a `TreeView` re-flattening on an expand) does not wait for that call: its items
+   sit in pointer-stable storage and are re-initialised at their address, so the router's hover, a capture or
+   the focus still name valid memory, the item now at that row (01M970B8E).
 
 6. **Caps** `[built]` (01M8QSBE0). A hook that does what a verb on the control's face does checks that verb's cap against the
    `CapSet` it is handed and declines when unheld (a Slider drag is `set_value`). View state (a scroll
@@ -129,7 +137,11 @@ per-instance hooks on `Control`.**
      viewport less one line per page; the gutter becomes draggable through `on_pointer_event` in both looks
      (a press on the thumb grabs it where it was pressed, one on the track takes it by its middle, the end
      arrows step a line).
-   - `List`, `TableView`, `TreeView`: `on_wheel` moves `scroll_top` by rows and never the selection.
+   - `List`, `TableView`, `TreeView`: `activate_at` maps the click to a row (`scroll_cursor.rowAt`, one rule for all
+     three: rows start `lead` in from the top edge, `pitch` apart, from `win.top`) and selects it in the cell and
+     pixel looks alike; a `List` click on the already-selected row fires `on_confirm` (the second click of a
+     Win32 LISTBOX); a `TableView` click on the header band sorts by the column under it.
+   - `List`, `TableView`, `TreeView`: `on_wheel` moves `win.top` by rows and never the selection.
      `TableView` and `TreeView` own a row window in the cell look too and wheel in both looks. Cursor-follow
      runs when the selection or the viewport changed (`scroll_cursor.Follow`: the move itself, the first
      layout, a resize, a bound signal), not on every arrange, which would snap a wheeled view back. In the
