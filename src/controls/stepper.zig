@@ -128,8 +128,8 @@ pub const Stepper = struct {
     }
 
     /// Bind to a `Signal(usize)`. Reads through the signal; `sig.set(s)` drives the stepper.
-    pub fn bindStep(self: *Stepper, sig: *Signal(usize)) void {
-        bindOptional(usize, &self.step_sig, &self.control, sig, .visual);
+    pub fn bindStep(self: *Stepper, sig: *Signal(usize)) error{TooManySubscribers}!void {
+        try bindOptional(usize, &self.step_sig, &self.control, sig, .visual);
         self.current = @min(sig.get(), self.step_count - 1);
     }
 
@@ -345,7 +345,7 @@ test "Stepper: Tab/Escape not consumed" {
 test "Stepper: signal binding — sig.set drives step, invalidates control" {
     var sig = Signal(usize).init(0);
     var st = Stepper.init(4, 0);
-    st.bindStep(&sig);
+    try st.bindStep(&sig);
     st.control.needs_render = false;
     sig.set(2);
     try testing.expect(st.control.needs_render);
@@ -369,7 +369,7 @@ test "Stepper: semanticValue publishes the current step, and setCurrent/signal-s
     // The same holds through a bound signal.
     var sig = Signal(usize).init(0);
     var bound = Stepper.init(4, 0);
-    bound.bindStep(&sig);
+    try bound.bindStep(&sig);
     sig.set(2);
     try testing.expectEqualDeep(
         core.SemanticValue{ .index = .{ .index = 2, .count = 4, .label = "" } },
@@ -380,7 +380,7 @@ test "Stepper: semanticValue publishes the current step, and setCurrent/signal-s
 test "Stepper: unbind stops signal invalidation" {
     var sig = Signal(usize).init(0);
     var st = Stepper.init(4, 0);
-    st.bindStep(&sig);
+    try st.bindStep(&sig);
     st.unbind();
     st.control.needs_render = false;
     sig.set(3);
@@ -390,7 +390,7 @@ test "Stepper: unbind stops signal invalidation" {
 test "Stepper: setCurrent writes signal when bound" {
     var sig = Signal(usize).init(0);
     var st = Stepper.init(4, 0);
-    st.bindStep(&sig);
+    try st.bindStep(&sig);
     st.setCurrent(3);
     try testing.expectEqual(@as(usize, 3), sig.get());
 }

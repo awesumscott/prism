@@ -100,8 +100,8 @@ pub const Calendar = struct {
 
     // ── Signal binding ────────────────────────────────────────────────────────────────────────────
 
-    pub fn bindDay(self: *Calendar, sig: *Signal(u8)) void {
-        bindOptional(u8, &self.day_sig, &self.control, sig, .visual);
+    pub fn bindDay(self: *Calendar, sig: *Signal(u8)) error{TooManySubscribers}!void {
+        try bindOptional(u8, &self.day_sig, &self.control, sig, .visual);
         self.selected_day = sig.get();
     }
 
@@ -403,7 +403,7 @@ test "Calendar: with no selection (day 0) every arrow selects the month's first 
 test "Calendar: signal binding drives selectedDay + invalidates; unbind stops it" {
     var sig = Signal(u8).init(10);
     var cal = Calendar.init(2025, 6);
-    cal.bindDay(&sig);
+    try cal.bindDay(&sig);
     cal.control.needs_render = false;
     sig.set(15);
     try testing.expect(cal.control.needs_render);
@@ -432,7 +432,7 @@ test "Calendar: semanticValue publishes the current day, and setDay/signal-set i
     // The same holds through a bound signal (the DatePicker/data-bound path, not just a direct setDay).
     var sig = Signal(u8).init(1);
     var bound = Calendar.init(2025, 6);
-    bound.bindDay(&sig);
+    try bound.bindDay(&sig);
     sig.set(9);
     try testing.expectEqual(
         core.SemanticValue{ .date = .{ .year = 2025, .month = 6, .day = 9 } },

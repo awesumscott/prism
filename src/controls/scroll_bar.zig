@@ -126,8 +126,8 @@ pub const ScrollBar = struct {
     }
 
     /// Bind a `Signal(f32)`. Reads through the signal; external `sig.set(v)` drives the bar.
-    pub fn bindValue(self: *ScrollBar, sig: *Signal(f32)) void {
-        bindOptional(f32, &self.value_sig, &self.control, sig, .visual);
+    pub fn bindValue(self: *ScrollBar, sig: *Signal(f32)) error{TooManySubscribers}!void {
+        try bindOptional(f32, &self.value_sig, &self.control, sig, .visual);
     }
 
     /// Drop the signal binding. Falls back to `self.value`.
@@ -485,7 +485,7 @@ test "ScrollBar: thumb position at value=0 is start; value=1 is end (vertical)" 
 test "ScrollBar: signal binding drives value and invalidates" {
     var sig = Signal(f32).init(0);
     var sb = ScrollBar.init(.vertical);
-    sb.bindValue(&sig);
+    try sb.bindValue(&sig);
     sb.control.needs_render = false;
     sig.set(0.7);
     try testing.expect(sb.control.needs_render);
@@ -495,7 +495,7 @@ test "ScrollBar: signal binding drives value and invalidates" {
 test "ScrollBar: unbind stops signal invalidation" {
     var sig = Signal(f32).init(0);
     var sb = ScrollBar.init(.vertical);
-    sb.bindValue(&sig);
+    try sb.bindValue(&sig);
     sb.unbind();
     sb.control.needs_render = false;
     sig.set(0.5);

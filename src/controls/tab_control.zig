@@ -113,8 +113,8 @@ pub const TabControl = struct {
     /// (a tab change re-lays-out the page). Unsubscribes any PRIOR bound signal first (mirrors
     /// `ComboBox.bindIndex` / `Calendar.bindDay`) so re-binding to a new signal can never leave a stale
     /// subscription on the old one.
-    pub fn bindSelected(self: *TabControl, sig: *Signal(usize)) void {
-        bindOptional(usize, &self.selected_sig, &self.control, sig, .measure);
+    pub fn bindSelected(self: *TabControl, sig: *Signal(usize)) error{TooManySubscribers}!void {
+        try bindOptional(usize, &self.selected_sig, &self.control, sig, .measure);
         self.selected = self.clampIndex(sig.get());
     }
 
@@ -636,7 +636,7 @@ test "TabControl: a bound Signal drives the selection (reactive)" {
         .{ .title = "B", .content = &b.control },
     });
     var sig = Signal(usize).init(0);
-    tc.bindSelected(&sig);
+    try tc.bindSelected(&sig);
     // children() = [tabA_stub, tabB_stub, page_content]; page is at index 2.
     try testing.expectEqual(&a.control, tc.control.vtable.children(&tc.control)[2]);
     // switching via the key writes the signal…
@@ -656,7 +656,7 @@ test "TabControl: unbindSelected stops signal invalidation (teardown safety — 
         .{ .title = "B", .content = &b.control },
     });
     var sig = Signal(usize).init(0);
-    tc.bindSelected(&sig);
+    try tc.bindSelected(&sig);
 
     tc.unbindSelected();
     tc.control.needs_measure = false;
@@ -678,8 +678,8 @@ test "TabControl: bindSelected re-binding unsubscribes the PRIOR signal (no stal
     });
     var sig1 = Signal(usize).init(0);
     var sig2 = Signal(usize).init(0);
-    tc.bindSelected(&sig1);
-    tc.bindSelected(&sig2); // re-bind to a different signal
+    try tc.bindSelected(&sig1);
+    try tc.bindSelected(&sig2); // re-bind to a different signal
 
     tc.control.needs_measure = false;
     sig1.set(1); // the OLD signal — must no longer reach the control

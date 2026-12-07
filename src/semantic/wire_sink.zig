@@ -1072,7 +1072,7 @@ test "SemanticWire: the typed value is read LIVE — a signal set is visible wit
     // stored, potentially-stale copy. This test never calls measure/arrange/render on either control.
     var day_sig = Signal(u8).init(5);
     var cal = Calendar.init(2026, 9);
-    cal.bindDay(&day_sig);
+    try cal.bindDay(&day_sig);
     day_sig.set(20); // change site: a signal write, not a render
     var csink = SemanticWire{};
     semanticView(&cal.control, .{ .host_focused = true, .overlay = null }, &csink);
@@ -1083,7 +1083,7 @@ test "SemanticWire: the typed value is read LIVE — a signal set is visible wit
 
     var step_sig = Signal(usize).init(0);
     var st = Stepper.init(5, 0);
-    st.bindStep(&step_sig);
+    try st.bindStep(&step_sig);
     step_sig.set(4); // change site: a signal write, not a render
     var ssink = SemanticWire{};
     semanticView(&st.control, .{ .host_focused = true, .overlay = null }, &ssink);

@@ -199,7 +199,7 @@ fn buildTree(alloc: std.mem.Allocator) anyerror!*prism.Control {
     a.btn.control.ctx = a;
     a.pause_btn.control.ctx = a;
     a.held_text.control.role = .label;
-    a.held_text.bindText(&a.held_sig);
+    try a.held_text.bindText(&a.held_sig);
     showHeld(a);
     paint(a, prism.Instant.fromMicros(0));
     a.pic.bindPixels(img_w, img_h, &a.pixels);

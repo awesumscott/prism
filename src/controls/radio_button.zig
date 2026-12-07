@@ -96,8 +96,8 @@ pub const RadioButton = struct {
     /// Call this AFTER the `RadioButton` variable is pinned (stored in its final location),
     /// i.e. after `var ra = RadioButton.init(...)` — not inside a chain. Idempotent (the
     /// underlying `SubscriberList.subscribe` de-dupes), so a repeat `bindGroup()` call is safe.
-    pub fn bindGroup(self: *RadioButton) void {
-        self.group.subscribe(&self.control, .visual);
+    pub fn bindGroup(self: *RadioButton) error{TooManySubscribers}!void {
+        return self.group.subscribe(&self.control, .visual);
     }
 
     /// Unsubscribe this radio from the group signal (teardown). Call before the `RadioButton` — or
@@ -332,8 +332,8 @@ test "RadioButton: selection invalidates siblings (signal subscription via bindG
     var ra = RadioButton.init("Alpha", 0, &group);
     var rb = RadioButton.init("Beta", 1, &group);
     // Pin the variables first, then subscribe so the signal holds the final address.
-    ra.bindGroup();
-    rb.bindGroup();
+    try ra.bindGroup();
+    try rb.bindGroup();
     ra.control.needs_render = false;
     rb.control.needs_render = false;
 
@@ -347,8 +347,8 @@ test "RadioButton: unbindGroup stops signal invalidation (teardown safety — no
     var group = Signal(usize).init(0);
     var ra = RadioButton.init("Alpha", 0, &group);
     var rb = RadioButton.init("Beta", 1, &group);
-    ra.bindGroup();
-    rb.bindGroup();
+    try ra.bindGroup();
+    try rb.bindGroup();
 
     // Tear down ra only (simulates ra being destroyed/its storage reused).
     ra.unbindGroup();

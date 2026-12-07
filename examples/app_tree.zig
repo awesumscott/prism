@@ -51,7 +51,7 @@ pub const App = struct {
         field.control.name = text;
     }
 
-    fn wire(self: *App) void {
+    fn wire(self: *App) !void {
         self.status = prism.Signal([]const u8).init("status: idle");
 
         self.title = prism.TextBlock.init("the enix annex · prism — one tree, many projections");
@@ -59,7 +59,7 @@ pub const App = struct {
 
         self.mkLabel(&self.l_status, "status");
         self.v_status = prism.TextBlock.init("");
-        self.v_status.bindText(&self.status);
+        try self.v_status.bindText(&self.status);
         self.v_status.fg = .cyan;
 
         self.mkLabel(&self.l_uni, "unicode");
@@ -122,7 +122,7 @@ const place = [_]prism.GridPos{
 /// `app(root).focus_items` for its focus order.
 pub fn buildTree(alloc: std.mem.Allocator) anyerror!*prism.Control {
     const a = try alloc.create(App);
-    a.wire();
+    try a.wire();
     return &a.border.control;
 }
 

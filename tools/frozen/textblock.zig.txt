@@ -70,7 +70,7 @@ pub export fn prism_textblock_bind_text(c: ?*cabi.PrismControl, str_sig: ?*cabi.
     }
     tb.text_sig = &sn.body.str;
     // BUG-3 (cabi review 01M1SQ5S3P): the C ABI's bind bypasses the control's own `bindX` (which would
-    // call `bindOptional` → `subscribe`, an ASSERT-based path this layer can't use — c-abi.md §6), so it
+    // call `bindOptional` → `subscribe`, an error-returning path this status-code layer does not use — c-abi.md §6), so it
     // must invalidate by hand at the SAME level a real `bindX` would. Without this, a bind issued AFTER
     // the first `prism_tree_layout` rendered stale text until an unrelated change happened to mark the
     // tree dirty (Scheduler short-circuits a clean tree).

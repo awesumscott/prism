@@ -51,10 +51,10 @@ pub const CounterView = struct {
     inc:   prism.Button,
     panel: prism.StackPanel,
 
-    pub fn init(self: *CounterView, vm: *CounterVM) void { // run ONCE, in place — never moved after
+    pub fn init(self: *CounterView, vm: *CounterVM) !void { // run ONCE, in place — never moved after
         self.vm = vm;
         self.value = prism.TextBlock.init("");
-        self.value.bindText(&vm.text);          // typed binding to the VM's signal
+        try self.value.bindText(&vm.text);          // typed binding to the VM's signal
         self.inc = prism.Button.init("+", &.{.{ .verb = .invoke, .handler = onInc }}); // comptime-const slice
         self.inc.control.ctx = self;            // hand the control its owner (the View) — set at wire time
         self.panel = prism.StackPanel.init(&.{ &self.inc.control, &self.value.control }); // built last
@@ -135,7 +135,7 @@ This is where the primitives bite, and the first draft overclaimed.
 
 - **Teardown via unsubscribe (built).** `Signal.unsubscribe(control)` swap-removes a control's
   subscriptions, and `TextBlock.unbind` drops a binding; `subscribe` is now idempotent (no double-entry
-  on re-wire) and a genuine overflow past `MAX_SUBS` is asserted, not silently dropped. So a View can be
+  on re-wire) and a genuine overflow past `MAX_SUBS` returns `error.TooManySubscribers` (from `Signal.subscribe`, `bindOptional` and every `bindX`), never silently dropped. So a View can be
   torn down cleanly: unbind its controls before its memory goes away, and the VM's signals no longer
   hold dangling `*Control`. **Invariant still recommended:** the VM outlives the View (the View stores
   `*VM`); with explicit `unbind`, a View *can* now die before its VM.

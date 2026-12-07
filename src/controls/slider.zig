@@ -156,8 +156,8 @@ pub const Slider = struct {
     }
 
     /// Bind to a `Signal(f32)`. Reads through the signal from now on; `sig.set(v)` drives the slider.
-    pub fn bindValue(self: *Slider, sig: *Signal(f32)) void {
-        bindOptional(f32, &self.value_sig, &self.control, sig, .visual);
+    pub fn bindValue(self: *Slider, sig: *Signal(f32)) error{TooManySubscribers}!void {
+        try bindOptional(f32, &self.value_sig, &self.control, sig, .visual);
     }
 
     /// Drop the signal binding. Falls back to `self.value`.
@@ -426,7 +426,7 @@ test "Slider: thumbCol proportional to track width" {
 test "Slider: signal binding — sig.set drives value, invalidates control" {
     var sig = Signal(f32).init(0);
     var sl = Slider.init(0, 10, 1, 0);
-    sl.bindValue(&sig);
+    try sl.bindValue(&sig);
     sl.control.needs_render = false;
     sig.set(7);
     try testing.expect(sl.control.needs_render);
@@ -436,7 +436,7 @@ test "Slider: signal binding — sig.set drives value, invalidates control" {
 test "Slider: unbind stops signal invalidation" {
     var sig = Signal(f32).init(0);
     var sl = Slider.init(0, 10, 1, 0);
-    sl.bindValue(&sig);
+    try sl.bindValue(&sig);
     sl.unbind();
     sl.control.needs_render = false;
     sig.set(5);

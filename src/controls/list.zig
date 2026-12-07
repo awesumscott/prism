@@ -179,8 +179,8 @@ pub const List = struct {
     }
 
     /// Bind to a `Signal(usize)`. External `sig.set(n)` drives the List selection.
-    pub fn bindSelected(self: *List, sig: *Signal(usize)) void {
-        bindOptional(usize, &self.selected_sig, &self.control, sig, .visual);
+    pub fn bindSelected(self: *List, sig: *Signal(usize)) error{TooManySubscribers}!void {
+        try bindOptional(usize, &self.selected_sig, &self.control, sig, .visual);
         // Sync local state from the signal's current value.
         if (self.items.len > 0) {
             const v = sig.get();
@@ -698,7 +698,7 @@ test "List: signal-driven selection also syncs sem_state.selected on render" {
     const items = [_][]const u8{ "A", "B", "C" };
     var list = try List.init(fba.allocator(), &items);
     var sig = Signal(usize).init(0);
-    list.bindSelected(&sig);
+    try list.bindSelected(&sig);
     _ = list.control.measure(.{ .w = 10, .h = 10 }, core.layout.cell);
     list.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 10 });
     var s = try Surface.init(testing.allocator, 10, 10);
@@ -730,7 +730,7 @@ test "List: bindSelected syncs sem_state.selected from the bound signal's CURREN
     const items = [_][]const u8{ "A", "B", "C" };
     var list = try List.init(fba.allocator(), &items);
     var sig = Signal(usize).init(2); // pre-set BEFORE binding
-    list.bindSelected(&sig); // NO measure/arrange/render call before the check below
+    try list.bindSelected(&sig); // NO measure/arrange/render call before the check below
     try testing.expect(!list.kids[0].sem_state.selected);
     try testing.expect(!list.kids[1].sem_state.selected);
     try testing.expect(list.kids[2].sem_state.selected); // stale (false) before the fix
@@ -742,7 +742,7 @@ test "List: an external sig.set() (never touching setSelected) syncs sem_state.s
     const items = [_][]const u8{ "A", "B", "C" };
     var list = try List.init(fba.allocator(), &items);
     var sig = Signal(usize).init(0);
-    list.bindSelected(&sig);
+    try list.bindSelected(&sig);
     // Drives List.control.invalidate(.visual) through the bindOptional subscription alone -- the path a
     // per-site call in List's own methods can't reach; onInvalidate is what picks it up. NO measure/
     // arrange/render call before the check below (the exact bug: a bind that subscribed + invalidated
@@ -772,7 +772,7 @@ test "List: signal binding — sig.set drives selection; local changes propagate
     const items = [_][]const u8{ "A", "B", "C" };
     var list = try List.init(fba.allocator(), &items);
     var sig = Signal(usize).init(0);
-    list.bindSelected(&sig);
+    try list.bindSelected(&sig);
     // Signal-driven: external set → list sees it
     list.control.needs_render = false;
     sig.set(2);
@@ -789,7 +789,7 @@ test "List: signal past list end is treated as no selection (graceful clamp)" {
     const items = [_][]const u8{ "A", "B" };
     var list = try List.init(fba.allocator(), &items);
     var sig = Signal(usize).init(99); // way past the end
-    list.bindSelected(&sig);
+    try list.bindSelected(&sig);
     try testing.expectEqual(@as(?usize, null), list.selectedIndex());
 }
 

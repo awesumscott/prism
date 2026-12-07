@@ -152,8 +152,8 @@ pub const NumericUpDown = struct {
     }
 
     /// Bind to a `Signal(f32)`. Reads through it; `sig.set(v)` drives the control.
-    pub fn bindValue(self: *NumericUpDown, sig: *Signal(f32)) void {
-        bindOptional(f32, &self.value_sig, &self.control, sig, .visual);
+    pub fn bindValue(self: *NumericUpDown, sig: *Signal(f32)) error{TooManySubscribers}!void {
+        try bindOptional(f32, &self.value_sig, &self.control, sig, .visual);
         self.value = std.math.clamp(sig.get(), self.min, self.max);
     }
 
@@ -401,7 +401,7 @@ test "NumericUpDown: Up/Down/Left/Right keys adjust; Home→min, End→max; Tab/
 test "NumericUpDown: signal binding — sig.set drives value + invalidates; unbind stops it" {
     var sig = Signal(f32).init(3);
     var nud = NumericUpDown.init(0, 10, 1, 0);
-    nud.bindValue(&sig);
+    try nud.bindValue(&sig);
     nud.control.needs_render = false;
     sig.set(7);
     try testing.expect(nud.control.needs_render);

@@ -72,13 +72,13 @@ pub const TimePicker = struct {
 
     // ── Signal binding ────────────────────────────────────────────────────────────────────────────
 
-    pub fn bindHour(self: *TimePicker, sig: *Signal(u8)) void {
-        bindOptional(u8, &self.hour_sig, &self.control, sig, .visual);
+    pub fn bindHour(self: *TimePicker, sig: *Signal(u8)) error{TooManySubscribers}!void {
+        try bindOptional(u8, &self.hour_sig, &self.control, sig, .visual);
         self.hour = @min(sig.get(), 23);
     }
 
-    pub fn bindMinute(self: *TimePicker, sig: *Signal(u8)) void {
-        bindOptional(u8, &self.minute_sig, &self.control, sig, .visual);
+    pub fn bindMinute(self: *TimePicker, sig: *Signal(u8)) error{TooManySubscribers}!void {
+        try bindOptional(u8, &self.minute_sig, &self.control, sig, .visual);
         self.minute = @min(sig.get(), 59);
     }
 
@@ -410,7 +410,7 @@ test "TimePicker: on_change fires on hour + minute change, not on same value" {
 test "TimePicker: signal binding — hour sig drives control + invalidates; unbind stops it" {
     var sig = Signal(u8).init(10);
     var tp = TimePicker.init(0, 0);
-    tp.bindHour(&sig);
+    try tp.bindHour(&sig);
     tp.control.needs_render = false;
     sig.set(18);
     try testing.expect(tp.control.needs_render);
@@ -428,8 +428,8 @@ test "TimePicker: BUG-4 — unbinding one field of a shared signal leaves the OT
     // second `sig.set` below leaves `needs_render` false.
     var sig = Signal(u8).init(10);
     var tp = TimePicker.init(0, 0);
-    tp.bindHour(&sig);
-    tp.bindMinute(&sig);
+    try tp.bindHour(&sig);
+    try tp.bindMinute(&sig);
     tp.unbindHour();
     try testing.expect(tp.hour_sig == null);
     try testing.expect(tp.minute_sig != null);

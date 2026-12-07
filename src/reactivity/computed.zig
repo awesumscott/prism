@@ -20,7 +20,7 @@
 //!   `on_invalidate`, which recomputes + fans out to Computed's own subscribers.
 //! • MAX_SOURCES = 8: a derived signal over more than 8 sources is a smell (split into
 //!   intermediaries).  Asserted, not silently truncated.
-//! • MAX_SUBS = 16: mirrors Signal — UI signals have a handful of bindings.
+//! • Subscriber capacity is `subscriber_list.MAX_SUBS` (shared with Signal); the next `subscribe` returns `error.TooManySubscribers`.
 //! • No allocator: all storage is inline in the struct (fixed arrays), matching Signal.
 
 const std = @import("std");
@@ -43,7 +43,6 @@ pub const MAX_SOURCES = 8;
 pub fn Computed(comptime T: type) type {
     return struct {
         const Self = @This();
-        const MAX_SUBS = 16;
 
         // ── state ────────────────────────────────────────────────────────────────────────────────
         cached: T,
@@ -51,7 +50,7 @@ pub fn Computed(comptime T: type) type {
         computing: bool = false, // re-entrancy guard (source changes while computing)
 
         // ── subscribers (Controls that bind to this Computed, same as Signal) ────────────────────
-        list: SubscriberList(MAX_SUBS) = .{},
+        list: SubscriberList(sub_list.MAX_SUBS) = .{},
 
         // ── source binding ───────────────────────────────────────────────────────────────────────
         // Sources are stored as type-erased pointers to avoid a comptime tuple of varying Signal
@@ -116,8 +115,8 @@ pub fn Computed(comptime T: type) type {
 
         /// Subscribe a Control to this Computed.  When the derived value changes (a source fired),
         /// `c` is invalidated at `level`.  Idempotent (same pair → no duplicate).
-        pub fn subscribe(self: *Self, c: *Control, level: Invalidation) void {
-            self.list.subscribe(c, level);
+        pub fn subscribe(self: *Self, c: *Control, level: Invalidation) sub_list.SubscribeError!void {
+            return self.list.subscribe(c, level);
         }
 
         /// Drop all subscriptions for `c` (swap-remove).  Call on View teardown.
@@ -163,8 +162,8 @@ pub fn Computed(comptime T: type) type {
 ///   subscribeComputed(&my_sig, &my_computed);
 ///   unsubscribeComputed(&my_sig, &my_computed);
 ///
-pub fn subscribeComputed(sig: anytype, comp: anytype) void {
-    sig.subscribe(&comp._stub, .visual);
+pub fn subscribeComputed(sig: anytype, comp: anytype) sub_list.SubscribeError!void {
+    return sig.subscribe(&comp._stub, .visual);
 }
 pub fn unsubscribeComputed(sig: anytype, comp: anytype) void {
     sig.unsubscribe(&comp._stub);
@@ -202,7 +201,7 @@ test "Computed: derives value from a single source; recomputes on change" {
     }.f;
 
     var comp = Computed(u32).init(0, compute, &ctx);
-    subscribeComputed(&src, &comp);
+    try subscribeComputed(&src, &comp);
 
     // First get recomputes (dirty on init).
     try testing.expectEqual(@as(u32, 20), comp.get());
@@ -233,7 +232,7 @@ test "Computed: memoisation — no recompute when source value is unchanged" {
     }.f;
 
     var comp = Computed(u32).init(0, compute, &ctx);
-    subscribeComputed(&src, &comp);
+    try subscribeComputed(&src, &comp);
 
     _ = comp.get(); // recomputes once (dirty on init)
     const after_first = recompute_count;
@@ -265,8 +264,8 @@ test "Computed: multi-source derive" {
     }.f;
 
     var comp = Computed(u32).init(0, compute, &ctx);
-    subscribeComputed(&a, &comp);
-    subscribeComputed(&b, &comp);
+    try subscribeComputed(&a, &comp);
+    try subscribeComputed(&b, &comp);
 
     try testing.expectEqual(@as(u32, 7), comp.get()); // 3+4
 
@@ -293,10 +292,10 @@ test "Computed: Control subscriber is invalidated when value changes; silent whe
     }.f;
 
     var comp = Computed(u32).init(0, compute, &ctx);
-    subscribeComputed(&src, &comp);
+    try subscribeComputed(&src, &comp);
 
     var c = TestStub.ctrl();
-    comp.subscribe(&c, .visual);
+    try comp.subscribe(&c, .visual);
 
     c.needs_render = false;
 
@@ -325,10 +324,10 @@ test "Computed: teardown — unsubscribe from source stops invalidation" {
     }.f;
 
     var comp = Computed(u32).init(0, compute, &ctx);
-    subscribeComputed(&src, &comp);
+    try subscribeComputed(&src, &comp);
 
     var c = TestStub.ctrl();
-    comp.subscribe(&c, .visual);
+    try comp.subscribe(&c, .visual);
 
     // Wire + verify it works.
     src.set(5);
@@ -357,10 +356,10 @@ test "Computed: unrelated source change does not invalidate subscriber" {
     }.f;
 
     var comp = Computed(u32).init(0, compute, &ctx);
-    subscribeComputed(&used, &comp); // only subscribed to `used`, not `unrelated`
+    try subscribeComputed(&used, &comp); // only subscribed to `used`, not `unrelated`
 
     var c = TestStub.ctrl();
-    comp.subscribe(&c, .visual);
+    try comp.subscribe(&c, .visual);
 
     c.needs_render = false;
     _ = comp.get(); // prime the cache: 10

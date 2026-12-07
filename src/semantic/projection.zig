@@ -576,7 +576,7 @@ fn flipSignalHandler(_: *Control, _: ?*anyopaque) void {
 test "invokeAction handler can write a Signal, invalidating the bound view (verb → reactive update)" {
     var sig = Signal([]const u8).init("before");
     var bound = TextBlock.init("");
-    bound.bindText(&sig); // subscribes at .measure
+    try bound.bindText(&sig); // subscribes at .measure
     invoke_sig = &sig; // share the signal via a file-scope pointer (no closures)
     var btn = TextBlock.init("Go");
     btn.control.role = .button;

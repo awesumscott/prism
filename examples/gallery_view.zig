@@ -244,13 +244,13 @@ pub const GalleryView = struct {
 
         // bound display values
         self.v_count = prism.TextBlock.init("");
-        self.v_count.bindText(&vm.count_sig);
+        try self.v_count.bindText(&vm.count_sig);
         self.v_count.fg = .yellow;
         self.v_radio = prism.TextBlock.init("");
-        self.v_radio.bindText(&vm.radio_label_sig);
+        try self.v_radio.bindText(&vm.radio_label_sig);
         self.v_radio.fg = .yellow;
         self.v_combo = prism.TextBlock.init("");
-        self.v_combo.bindText(&vm.combo_label_sig);
+        try self.v_combo.bindText(&vm.combo_label_sig);
         self.v_combo.fg = .yellow;
 
         // buttons — opaque-ctx command handlers
@@ -268,10 +268,10 @@ pub const GalleryView = struct {
 
         // slider + progress share one signal
         self.slider = prism.Slider.initNamed("Volume", 0, 1, 0.05, 0.4);
-        self.slider.bindValue(&vm.slider_val);
+        try self.slider.bindValue(&vm.slider_val);
         self.slider.control.ctx = self;
         self.progress = prism.ProgressBar.init("Loading");
-        self.progress.bindValue(&vm.slider_val);
+        try self.progress.bindValue(&vm.slider_val);
 
         // radio group
         self.rb0 = prism.RadioButton.init("Left", 0, &vm.radio_sig);
@@ -283,9 +283,9 @@ pub const GalleryView = struct {
         self.rb0.control.ctx = self;
         self.rb1.control.ctx = self;
         self.rb2.control.ctx = self;
-        self.rb0.bindGroup();
-        self.rb1.bindGroup();
-        self.rb2.bindGroup();
+        try self.rb0.bindGroup();
+        try self.rb1.bindGroup();
+        try self.rb2.bindGroup();
 
         // combo
         self.combo = prism.ComboBox.initNamed("Fruit", &combo_items);

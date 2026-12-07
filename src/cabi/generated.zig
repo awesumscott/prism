@@ -413,7 +413,7 @@ pub export fn prism_textblock_bind_text(c: ?*cabi.PrismControl, str_sig: ?*cabi.
     }
     tb.text_sig = &sn.body.str;
     // BUG-3 (cabi review 01M1SQ5S3P): the C ABI's bind bypasses the control's own `bindX` (which would
-    // call `bindOptional` → `subscribe`, an ASSERT-based path this layer can't use — c-abi.md §6), so it
+    // call `bindOptional` → `subscribe`, an error-returning path this status-code layer does not use — c-abi.md §6), so it
     // must invalidate by hand at the SAME level a real `bindX` would. Without this, a bind issued AFTER
     // the first `prism_tree_layout` rendered stale text until an unrelated change happened to mark the
     // tree dirty (Scheduler short-circuits a clean tree).
@@ -2638,10 +2638,10 @@ pub export fn prism_radiobutton_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len:
     // pointer so the accesses below cost nothing (01M2F31M8 -- an unproven `node.body.radiobutton` is a
     // whole-union stack copy per access in Debug).
     const b = node.bodyOf(.radiobutton).?;
-    // Manual subscribe, NOT `RadioButton.bindGroup()` -- bindGroup calls the ASSERT-based
+    // Manual subscribe, NOT `RadioButton.bindGroup()` -- bindGroup calls the error-returning
     // `Signal.subscribe` (spec.zig's Bind doc / c-abi.md §6: the C ABI must use the bool-returning
-    // `trySubscribe`, never the assert-based path a real `bindX` calls, so a full signal is a status
-    // code here, never a panic).
+    // `trySubscribe`, never the error-union path a real `bindX` calls, so a full signal is a status
+    // code here, never a Zig error escaping the ABI).
     if (!sn.body.u32.trySubscribe(&b.control, .visual)) {
         tree.last_error = cabi.PRISM_ERR_FULL;
         return null;
@@ -3045,7 +3045,7 @@ pub export fn prism_list_bind_selected(c: ?*cabi.PrismControl, sig_h: ?*cabi.Pri
     }
     lst.selected_sig = &sn.body.u32;
     // Sync local state from the signal's current value (mirrors `List.bindSelected`'s own logic, via
-    // `trySubscribe` rather than the assert-based `bindOptional`/`subscribe` c-abi.md §6 forbids here).
+    // `trySubscribe` rather than the error-returning `bindOptional`/`subscribe`, which this status-code layer does not use).
     if (lst.items.len > 0) {
         const v = sn.body.u32.get();
         lst.selected = if (v < lst.items.len) v else null;

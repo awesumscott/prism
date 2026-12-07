@@ -118,7 +118,7 @@ const GalleryView = struct {
     // focus order: all interactive controls left-to-right, top-to-bottom
     focus_items: [9]*prism.Control,
 
-    fn init(self: *GalleryView, vm: *GalleryVM) void {
+    fn init(self: *GalleryView, vm: *GalleryVM) !void {
         self.vm = vm;
 
         // labels
@@ -141,23 +141,23 @@ const GalleryView = struct {
 
         // display values (bound to VM signals)
         self.v_count = prism.TextBlock.init("");
-        self.v_count.bindText(&vm.count_sig);
+        try self.v_count.bindText(&vm.count_sig);
         self.v_count.fg = .yellow;
 
         self.v_flag = prism.TextBlock.init("");
-        self.v_flag.bindText(&vm.flag_sig);
+        try self.v_flag.bindText(&vm.flag_sig);
         self.v_flag.fg = .yellow;
 
         self.v_radio_label = prism.TextBlock.init("");
-        self.v_radio_label.bindText(&vm.radio_label_sig);
+        try self.v_radio_label.bindText(&vm.radio_label_sig);
         self.v_radio_label.fg = .yellow;
 
         self.v_text_echo = prism.TextBlock.init("");
-        self.v_text_echo.bindText(&vm.text_echo_sig);
+        try self.v_text_echo.bindText(&vm.text_echo_sig);
         self.v_text_echo.fg = .yellow;
 
         self.v_combo_label = prism.TextBlock.init("");
-        self.v_combo_label.bindText(&vm.combo_label_sig);
+        try self.v_combo_label.bindText(&vm.combo_label_sig);
         self.v_combo_label.fg = .yellow;
 
         // buttons
@@ -177,11 +177,11 @@ const GalleryView = struct {
         self.slider = prism.Slider.init(0.0, 1.0, 0.05, 0.3);
         self.slider.on_change = onSlider;
         self.slider.control.ctx = self;
-        self.slider.bindValue(&vm.slider_val);
+        try self.slider.bindValue(&vm.slider_val);
 
         // progress bar — bound to the same signal as the slider
         self.progress = prism.ProgressBar.init("Progress");
-        self.progress.bindValue(&vm.slider_val);
+        try self.progress.bindValue(&vm.slider_val);
 
         // radio buttons — shared group signal
         self.rb0 = prism.RadioButton.init("Left", 0, &vm.radio_sig);
@@ -194,9 +194,9 @@ const GalleryView = struct {
         self.rb1.control.ctx = self;
         self.rb2.control.ctx = self;
         // subscribe after the variables are pinned so the signal holds the final addresses
-        self.rb0.bindGroup();
-        self.rb1.bindGroup();
-        self.rb2.bindGroup();
+        try self.rb0.bindGroup();
+        try self.rb1.bindGroup();
+        try self.rb2.bindGroup();
 
         // text input
         self.text_input = prism.TextInput.init();
@@ -312,7 +312,7 @@ pub fn main() !void {
 
     var vm = GalleryVM.initSeeded(0.3);
     var gv: GalleryView = undefined;
-    gv.init(&vm);
+    try gv.init(&vm);
 
     // Use terminal.run directly — the 'm' intercept is handled inside GalleryView by wiring the
     // btn_reset slot as a placeholder; instead we do a thin wrapper loop here.

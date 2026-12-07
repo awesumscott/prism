@@ -140,12 +140,12 @@ const Driver = struct {
     s_worst: u32 = 0,
     log_buf: [256]u8 = undefined,
 
-    fn setup(self: *Driver) void {
+    fn setup(self: *Driver) !void {
         self.items = .{ &self.ti.control, &self.btn.control, &self.img.control, &self.slider.control };
         self.ring = prism.FocusRing.init(&self.items);
         self.kids = .{ &self.ti.control, &self.btn.control, &self.img.control, &self.status.control, &self.slider.control };
         held_sig = prism.Signal([]const u8).init("");
-        self.status.bindText(&held_sig);
+        try self.status.bindText(&held_sig);
         self.slider.on_change = onSlide;
         showHeld();
         self.stack = prism.StackPanel.init(&self.kids);
@@ -863,7 +863,7 @@ test "the wgz shell: a window that cannot be made is an error, not a crash" {
 test "the wgz shell: input, present by damage, capture equals pixels(), close, one thread" {
     main_tid = std.Thread.getCurrentId();
     driver = .{};
-    driver.setup();
+    try driver.setup();
     try Plat.begin();
     defer Plat.end();
     try shell.run(std.testing.allocator, &driver.stack.control, .{ .session = .{ .ring = &driver.ring, .on_tick = onSessionTick } }, .{

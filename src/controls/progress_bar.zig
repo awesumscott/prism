@@ -95,8 +95,8 @@ pub const ProgressBar = struct {
     }
 
     /// Bind to a `Signal(f32)`. Reads through the signal from now on; a `sig.set(v)` triggers a repaint.
-    pub fn bindValue(self: *ProgressBar, sig: *Signal(f32)) void {
-        bindOptional(f32, &self.value_sig, &self.control, sig, .visual);
+    pub fn bindValue(self: *ProgressBar, sig: *Signal(f32)) error{TooManySubscribers}!void {
+        try bindOptional(f32, &self.value_sig, &self.control, sig, .visual);
     }
 
     /// Drop the signal binding (e.g. on View teardown). Falls back to `self.value`.
@@ -344,17 +344,31 @@ test "ProgressBar: setValue clamps to [0, 1]" {
 test "ProgressBar: signal binding — sig.set invalidates, currentValue reads through" {
     var sig = Signal(f32).init(0.0);
     var pb = ProgressBar.init("x");
-    pb.bindValue(&sig);
+    try pb.bindValue(&sig);
     pb.control.needs_render = false;
     sig.set(0.75);
     try testing.expect(pb.control.needs_render); // signal invalidated the control
     try testing.expectApproxEqAbs(@as(f32, 0.75), pb.currentValue(), 1e-6);
 }
 
+test "ProgressBar: the bind past MAX_SUBS is error.TooManySubscribers; the first MAX still notify" {
+    const MAX = @import("../reactivity/subscriber_list.zig").MAX_SUBS;
+    var sig = Signal(f32).init(0.0);
+    var bars: [MAX + 1]ProgressBar = undefined;
+    for (&bars) |*b| b.* = ProgressBar.init("x");
+    for (bars[0..MAX]) |*b| try b.bindValue(&sig);
+    try testing.expectError(error.TooManySubscribers, bars[MAX].bindValue(&sig));
+    try testing.expect(bars[MAX].value_sig == null); // the refused bind left no half-bound state
+    for (&bars) |*b| b.control.needs_render = false;
+    sig.set(0.5);
+    for (bars[0..MAX]) |b| try testing.expect(b.control.needs_render);
+    try testing.expect(!bars[MAX].control.needs_render);
+}
+
 test "ProgressBar: unbind stops signal invalidation" {
     var sig = Signal(f32).init(0.0);
     var pb = ProgressBar.init("x");
-    pb.bindValue(&sig);
+    try pb.bindValue(&sig);
     pb.unbind();
     pb.control.needs_render = false;
     sig.set(0.5);
