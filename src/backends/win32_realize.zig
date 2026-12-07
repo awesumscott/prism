@@ -2,12 +2,12 @@
 //!
 //! `Window.realize` walks the control tree creating one OS control per mapped widget. Whether the walk
 //! then DESCENDS into a mapped control's semantic children is a per-kind fact, and getting it wrong is
-//! not cosmetic: a `.table`'s `children()` are `RowItem`s whose `CellField`s advertise `.edit`, a
-//! `.tree`'s are `TreeItem`s whose `LabelField`s advertise `.label`. Those children are the SEMANTIC
+//! not cosmetic: a `.table`'s `children()` are `RowItem`s whose `FieldLeaf`s advertise `.edit`, a
+//! `.tree`'s are `TreeItem`s whose `FieldLeaf`s advertise `.label`. Those children are the SEMANTIC
 //! face (a11y / agent value channel — `semantic/projection.zig` reads an `.edit` widget's text), whose
 //! data the OS control is populated from the descriptor instead. Descending into them created one
 //! hidden HWND per cell plus a `widgets[]` entry pointing into arena memory that `TableView.setRows`
-//! frees, so the next `Window.sync` dereferenced freed `CellField`s (01M8SGNB1).
+//! frees, so the next `Window.sync` dereferenced freed `FieldLeaf`s (01M8SGNB1).
 //!
 //! No extern, no `@compileError` guard: `zig build test` runs this on any host, like win32_overlay.zig.
 
@@ -172,7 +172,7 @@ test "realize walk: a TableView of N rows x M columns realizes ONE widget, not N
     try testing.expectEqual(&tbl.control, got[0]);
 }
 
-test "realize walk: after setRows the walk names only the table, never a freed CellField" {
+test "realize walk: after setRows the walk names only the table, never a freed FieldLeaf" {
     var arena1 = std.heap.ArenaAllocator.init(testing.allocator);
     const cols = [_]prism.Column{ .{ .title = "Name", .width = 8 }, .{ .title = "Size", .width = 6 } };
     const rows1 = [_][]const []const u8{ &.{ "a", "1" }, &.{ "b", "2" } };
@@ -199,7 +199,7 @@ test "realize walk: after setRows the walk names only the table, never a freed C
     try testing.expectEqual(@as(usize, 1), n2);
 }
 
-test "realize walk: a TreeView and a List realize only themselves (no per-node LabelField / row widgets)" {
+test "realize walk: a TreeView and a List realize only themselves (no per-node FieldLeaf / row widgets)" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();

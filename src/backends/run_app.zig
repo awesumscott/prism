@@ -2041,7 +2041,7 @@ fn recordSince(_: ?*anyopaque, tk: prism.Tick) void {
     tick_prev = tk.now;
     if (tick_count == 2) {
         if (tick_text) |t| {
-            t.text = "changed";
+            t.text.local = "changed";
             t.control.invalidate(.visual);
         }
     }

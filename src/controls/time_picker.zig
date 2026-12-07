@@ -22,8 +22,7 @@ const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
-const bindOptional = @import("../reactivity/reactivity.zig").bindOptional;
-const unbindOptional = @import("../reactivity/reactivity.zig").unbindOptional;
+const Bound = @import("../reactivity/reactivity.zig").Bound;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -42,14 +41,12 @@ const Field = enum { hour, minute };
 
 pub const TimePicker = struct {
     control: Control,
-    /// 0–23 / 0–59; written only through `setHour`/`setMinute` (and `init`), which clamp.
-    hour: u5 = 0,
-    minute: u6 = 0,
+    /// 0–23 / 0–59, the control's own (`.local`) or read through a bound `Signal(u8)` (`.sig`); written
+    /// only through `setHour`/`setMinute` (and `init`), which clamp; read through `currentHour`/`currentMinute`.
+    hour: Bound(u8) = Bound(u8).init(0),
+    minute: Bound(u8) = Bound(u8).init(0),
     /// Which field is currently active for key input. Reset to `.hour` whenever focus arrives.
     active: Field = .hour,
-    /// Optional bound signals.
-    hour_sig: ?*Signal(u8) = null,
-    minute_sig: ?*Signal(u8) = null,
     /// Per-instance foreground override.
     fg: ?Color = null,
     /// Optional on_change: fires when either field changes.
@@ -74,52 +71,50 @@ pub const TimePicker = struct {
                 .on_focus = onFocus,
                 .wants_tab = true,
             },
-            .hour = @intCast(@min(hour, 23)),
-            .minute = @intCast(@min(minute, 59)),
+            .hour = Bound(u8).init(@min(hour, 23)),
+            .minute = Bound(u8).init(@min(minute, 59)),
         };
     }
 
     // ── Signal binding ────────────────────────────────────────────────────────────────────────────
 
+    fn clampHour(h: u8) u8 {
+        return @min(h, 23);
+    }
+    fn clampMinute(m: u8) u8 {
+        return @min(m, 59);
+    }
+
     pub fn bindHour(self: *TimePicker, sig: *Signal(u8)) error{TooManySubscribers}!void {
-        try bindOptional(u8, &self.hour_sig, &self.control, sig, .visual);
-        self.hour = @intCast(@min(sig.get(), 23));
+        try self.hour.bind(&self.control, sig, .visual);
+        self.hour.local = clampHour(sig.get());
     }
 
     pub fn bindMinute(self: *TimePicker, sig: *Signal(u8)) error{TooManySubscribers}!void {
-        try bindOptional(u8, &self.minute_sig, &self.control, sig, .visual);
-        self.minute = @intCast(@min(sig.get(), 59));
+        try self.minute.bind(&self.control, sig, .visual);
+        self.minute.local = clampMinute(sig.get());
     }
 
-    /// BUG-4 (01M1TAHM6C): `unbindOptional` unsubscribes `&self.control` unconditionally — sound for a
-    /// control with ONE bind field, but TimePicker has two (`hour_sig`/`minute_sig`) that can point at
-    /// the SAME `Signal(u8)` (bound explicitly, or coincidentally). `subscribe` keys its subscriber list
-    /// by `*Control`, not by field, so binding one signal to both fields leaves exactly ONE subscriber-
-    /// list entry for `&self.control` — calling the shared `unbindOptional` on either field then drops
-    /// that ONE entry outright, silently killing the OTHER still-bound field's invalidation even though
-    /// its `_sig` pointer is still set. Fix: only unsubscribe when the SIBLING field isn't ALSO pointing
-    /// at this exact signal; otherwise just null this field's own pointer and leave the shared
-    /// subscription alone for the sibling.
+    /// BUG-4 (01M1TAHM6C): hour and minute may be bound to the SAME `Signal(u8)`, and `subscribe` keys its
+    /// list by `*Control`, so the two share ONE subscriber entry. `Bound.unbindShared` drops that entry only
+    /// when the sibling field is not still bound to the signal; otherwise unbinding one field would silently
+    /// kill the other's invalidation.
     pub fn unbindHour(self: *TimePicker) void {
-        if (self.hour_sig) |s| {
-            if (self.minute_sig == null or self.minute_sig.? != s) s.unsubscribe(&self.control);
-            self.hour_sig = null;
-        }
+        self.hour.unbindShared(&self.control, &.{&self.minute});
+        self.hour.local = clampHour(self.hour.local);
     }
 
     pub fn unbindMinute(self: *TimePicker) void {
-        if (self.minute_sig) |s| {
-            if (self.hour_sig == null or self.hour_sig.? != s) s.unsubscribe(&self.control);
-            self.minute_sig = null;
-        }
+        self.minute.unbindShared(&self.control, &.{&self.hour});
+        self.minute.local = clampMinute(self.minute.local);
     }
 
     pub fn currentHour(self: *const TimePicker) u8 {
-        return if (self.hour_sig) |s| @min(s.get(), 23) else self.hour;
+        return self.hour.get(clampHour);
     }
 
     pub fn currentMinute(self: *const TimePicker) u8 {
-        return if (self.minute_sig) |s| @min(s.get(), 59) else self.minute;
+        return self.minute.get(clampMinute);
     }
 
     // ── mutations ─────────────────────────────────────────────────────────────────────────────────
@@ -128,8 +123,7 @@ pub const TimePicker = struct {
     pub fn setHour(self: *TimePicker, h: u8) void {
         const clamped: u8 = @min(h, 23);
         const old = self.currentHour();
-        self.hour = @intCast(clamped);
-        if (self.hour_sig) |s| s.set(clamped);
+        self.hour.set(clamped);
         if (clamped != old) {
             self.control.invalidate(.visual);
             if (self.on_change) |f| f(&self.control, clamped, self.currentMinute(), self.control.ctx);
@@ -140,8 +134,7 @@ pub const TimePicker = struct {
     pub fn setMinute(self: *TimePicker, m: u8) void {
         const clamped: u8 = @min(m, 59);
         const old = self.currentMinute();
-        self.minute = @intCast(clamped);
-        if (self.minute_sig) |s| s.set(clamped);
+        self.minute.set(clamped);
         if (clamped != old) {
             self.control.invalidate(.visual);
             if (self.on_change) |f| f(&self.control, self.currentHour(), clamped, self.control.ctx);
@@ -408,8 +401,8 @@ test "TimePicker: BUG-4 — unbinding one field of a shared signal leaves the OT
     try tp.bindHour(&sig);
     try tp.bindMinute(&sig);
     tp.unbindHour();
-    try testing.expect(tp.hour_sig == null);
-    try testing.expect(tp.minute_sig != null);
+    try testing.expect(tp.hour.sig == null);
+    try testing.expect(tp.minute.sig != null);
     tp.control.needs_render = false;
     sig.set(30); // change the shared signal
     try testing.expect(tp.control.needs_render); // minute is STILL subscribed

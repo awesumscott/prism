@@ -25,8 +25,7 @@ const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
-const bindOptional = @import("../reactivity/reactivity.zig").bindOptional;
-const unbindOptional = @import("../reactivity/reactivity.zig").unbindOptional;
+const Bound = @import("../reactivity/reactivity.zig").Bound;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -40,10 +39,9 @@ pub const ComboBox = struct {
     items: []const []const u8,
     /// Bumped by every mutator of `items` (`setItems`); the native backend compares it to refill its COMBOBOX.
     items_gen: u64 = 0,
-    /// Local selected index. Used when no signal is bound.
-    index: usize = 0,
-    /// Optional bound signal. When set, `selectedIndex()` reads through it.
-    index_sig: ?*Signal(usize) = null,
+    /// Selected index: the control's own (`index.local`) or read through a bound `Signal(usize)`
+    /// (`index.sig`). Read it with `selectedIndex()`, which clamps it into `items`.
+    index: Bound(usize) = Bound(usize).init(0),
     /// Per-instance foreground override. null ⇒ `s.theme.color(.fg)`.
     fg: ?Color = null,
     /// Optional callback fired on selection change. Receives `(*Control, new_index, ctx)`.
@@ -83,7 +81,7 @@ pub const ComboBox = struct {
     /// crashed `selectedText`'s `self.items[...]` (found via the C ABI's generated bind-then-set
     /// mechanical test, 01M1ST0DX).
     pub fn selectedIndex(self: *const ComboBox) usize {
-        const raw = if (self.index_sig) |s| s.get() else self.index;
+        const raw = self.index.get(null);
         return if (self.items.len == 0) 0 else @min(raw, self.items.len - 1);
     }
 
@@ -112,8 +110,7 @@ pub const ComboBox = struct {
 
     /// Store the (already clamped) index and, when it differs from `old`, repaint and fire `on_change`.
     fn commitIndex(self: *ComboBox, clamped: usize, old: usize) void {
-        self.index = clamped;
-        if (self.index_sig) |s| s.set(clamped);
+        self.index.set(clamped);
         if (clamped != old) {
             self.control.invalidate(.visual);
             if (self.on_change) |h| h(&self.control, clamped, self.control.ctx);
@@ -122,12 +119,12 @@ pub const ComboBox = struct {
 
     /// Bind to a `Signal(usize)`. Reads through the signal from now on; `sig.set(n)` drives the combo.
     pub fn bindIndex(self: *ComboBox, sig: *Signal(usize)) error{TooManySubscribers}!void {
-        try bindOptional(usize, &self.index_sig, &self.control, sig, .visual);
+        try self.index.bind(&self.control, sig, .visual);
     }
 
-    /// Drop the signal binding. Falls back to `self.index`.
-    pub fn unbind(self: *ComboBox) void {
-        unbindOptional(usize, &self.index_sig, &self.index, &self.control);
+    /// Drop the signal binding. Falls back to `self.index.local`.
+    pub fn unbindIndex(self: *ComboBox) void {
+        self.index.unbind(&self.control);
     }
 
     fn onKeystroke(c: *Control, ks: Keystroke) bool {
@@ -342,7 +339,7 @@ test "ComboBox: unbind stops signal invalidation" {
     var sig = Signal(usize).init(0);
     var cb = ComboBox.initNamed("Fruit", &test_items);
     try cb.bindIndex(&sig);
-    cb.unbind();
+    cb.unbindIndex();
     cb.control.needs_render = false;
     sig.set(1);
     try testing.expect(!cb.control.needs_render);
@@ -470,7 +467,7 @@ test "ComboBox: setItems stores the clamped index and fires on_change once when 
     const fewer = [_][]const u8{ "Fig", "Kiwi" };
     cb.setItems(&fewer);
     try testing.expectEqual(@as(u32, 1), set_items_hits);
-    try testing.expectEqual(@as(usize, 1), cb.index); // the stored index is clamped, not just the read
+    try testing.expectEqual(@as(usize, 1), cb.index.local); // the stored index is clamped, not just the read
     cb.setItems(&fewer); // nothing moved: no second callback
     try testing.expectEqual(@as(u32, 1), set_items_hits);
 }

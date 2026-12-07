@@ -6,7 +6,7 @@
 //! N > 9 or ascii7 tier). The native rail marks done steps as filled accent boxes and the current step
 //! as an accent ring over the panel colour, so it never reads as completed.
 //!
-//! **Value model**: holds a `current: usize` index into `[0, step_count)`. Two modes — either a direct
+//! **Value model**: holds a zero-based index into `[0, step_count)` (a `ClampedIndex`, shared with Pagination). Two modes — either a direct
 //! `setCurrent` or a bound `*Signal(usize)`. Both clamp to `[0, step_count - 1]`.
 //!
 //! **Keys**: Left moves back one step; Right advances one step (clamped, no wrap).
@@ -25,8 +25,7 @@ const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
-const bindOptional = @import("../reactivity/reactivity.zig").bindOptional;
-const unbindOptional = @import("../reactivity/reactivity.zig").unbindOptional;
+const ClampedIndex = @import("clamped_index.zig").ClampedIndex;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -85,13 +84,9 @@ fn stepText(n: usize, cur: usize, buf: []u8) []const u8 {
 
 pub const Stepper = struct {
     control: Control,
-    /// Total number of steps, always >= 1. Read freely; written only by `init` and `setStepCount`, which
-    /// keep `current` inside it.
-    step_count: usize,
-    /// Current step index (0-based, clamped to [0, step_count - 1]).
-    current: usize = 0,
-    /// Optional bound signal.
-    step_sig: ?*Signal(usize) = null,
+    /// The step index (0-based, clamped to `[0, idx.count - 1]`) and the step count (always >= 1; written
+    /// only by `init` and `setStepCount`), local or read through a bound signal (`bindStep`).
+    idx: ClampedIndex,
     /// Per-instance foreground override. null ⇒ theme `fg`.
     fg: ?Color = null,
     /// Optional callback on step change.
@@ -102,8 +97,7 @@ pub const Stepper = struct {
 
     fn nextStepHandler(c: *Control, _: ?*anyopaque) void {
         const self: *Stepper = @fieldParentPtr("control", c);
-        const cur = self.currentStep();
-        if (cur + 1 < self.step_count) self.setCurrent(cur + 1);
+        self.idx.next(&self.control, .visual, self.on_change);
     }
 
     const vtable = Control.VTable{
@@ -118,7 +112,6 @@ pub const Stepper = struct {
     };
 
     pub fn init(step_count: usize, current: usize) Stepper {
-        const n = if (step_count == 0) 1 else step_count;
         return .{
             .control = .{
                 .vtable = &vtable,
@@ -126,51 +119,31 @@ pub const Stepper = struct {
                 .actions = &actions,
                 .on_keystroke = onKeystroke,
             },
-            .step_count = n,
-            .current = @min(current, n - 1),
+            .idx = ClampedIndex.init(step_count, current),
         };
     }
 
     pub fn currentStep(self: *const Stepper) usize {
-        const raw = if (self.step_sig) |s| s.get() else self.current;
-        return @min(raw, self.step_count - 1);
+        return self.idx.get();
     }
 
     pub fn setCurrent(self: *Stepper, s: usize) void {
-        const clamped = @min(s, self.step_count - 1);
-        const old = self.currentStep();
-        self.current = clamped;
-        if (self.step_sig) |sig| sig.set(clamped);
-        if (clamped != old) {
-            self.control.invalidate(.visual);
-            if (self.on_change) |h| h(&self.control, clamped, self.control.ctx);
-        }
+        self.idx.setNotify(&self.control, .visual, self.on_change, s);
     }
 
     /// Change the number of steps (0 counts as 1), clamping the current step into the new range and
     /// invalidating the layout. A clamped current step fires `on_change` like any other step change.
     pub fn setStepCount(self: *Stepper, n: usize) void {
-        const count = @max(n, 1);
-        if (count == self.step_count) return;
-        const old = self.currentStep();
-        self.step_count = count;
-        self.control.invalidate(.measure);
-        const now = self.currentStep();
-        if (now != old) {
-            self.current = now;
-            if (self.step_sig) |sg| sg.set(now);
-            if (self.on_change) |h| h(&self.control, now, self.control.ctx);
-        }
+        self.idx.setCount(&self.control, self.on_change, n);
     }
 
     /// Bind to a `Signal(usize)`. Reads through the signal; `sig.set(s)` drives the stepper.
     pub fn bindStep(self: *Stepper, sig: *Signal(usize)) error{TooManySubscribers}!void {
-        try bindOptional(usize, &self.step_sig, &self.control, sig, .visual);
-        self.current = @min(sig.get(), self.step_count - 1);
+        try self.idx.bind(&self.control, sig, .visual);
     }
 
-    pub fn unbind(self: *Stepper) void {
-        unbindOptional(usize, &self.step_sig, &self.current, &self.control);
+    pub fn unbindStep(self: *Stepper) void {
+        self.idx.unbind(&self.control);
     }
 
     // ── step glyph width in cells ───────────────────────────────────────────────────────────────
@@ -187,7 +160,7 @@ pub const Stepper = struct {
     }
 
     fn stripWidth(self: *const Stepper, ctx: core.LayoutContext) u16 {
-        const n = self.step_count;
+        const n = self.idx.count;
         if (n == 0) return 0;
         var w: u16 = 0;
         const conn_w = connectorWidth(ctx);
@@ -215,7 +188,7 @@ pub const Stepper = struct {
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const Stepper = @fieldParentPtr("control", c);
         const r = c.rect;
-        if (r.w == 0 or r.h == 0 or self.step_count == 0) return;
+        if (r.w == 0 or r.h == 0 or self.idx.count == 0) return;
 
         const base_fg: Color = s.theme.contentInk(self.fg, false);
         const accent = s.theme.color(.accent);
@@ -225,13 +198,13 @@ pub const Stepper = struct {
 
         var x = r.x;
         var glyph_buf: [32]u8 = undefined;
-        for (0..self.step_count) |i| {
+        for (0..self.idx.count) |i| {
             if (x >= end) break;
             // Determine color: done or current = accent; pending = fg
             const col: Color = if (i <= cur) accent else base_fg;
             const glyph = stepText(i, cur, &glyph_buf);
             x = render.drawText(s, x, r.y, end, glyph, col);
-            if (i + 1 < self.step_count) {
+            if (i + 1 < self.idx.count) {
                 // Connector: color is accent if both endpoints are done-or-current (i <= cur),
                 // meaning the connector between step i and i+1 is "complete" when cur > i.
                 const conn_col: Color = if (i < cur) accent else base_fg;
@@ -251,7 +224,7 @@ pub const Stepper = struct {
         const painter = pc.painter;
         const m = pc.m;
         const r = pc.r;
-        if (self.step_count == 0) return;
+        if (self.idx.count == 0) return;
 
         const bg_rgba = painter.fill(theme, .bg);
         painter.fillRect(r, bg_rgba);
@@ -260,7 +233,7 @@ pub const Stepper = struct {
         const border_rgba = painter.ink(theme, .border);
         const cur = self.currentStep();
 
-        const total: u32 = @intCast(@min(self.step_count, std.math.maxInt(u32)));
+        const total: u32 = @intCast(@min(self.idx.count, std.math.maxInt(u32)));
         const marker: u32 = @min(@as(u32, painter.ps.metrics.line_height), r.h -| 2);
         const cy = r.y +| r.h / 2;
         const my = cy -| marker / 2;
@@ -312,7 +285,7 @@ pub const Stepper = struct {
     /// today (the ruling's "and its label if the model has one" — it doesn't).
     fn semanticValueFn(c: *const Control) core.SemanticValue {
         const self: *const Stepper = @fieldParentPtr("control", c);
-        return .{ .index = .{ .index = satU32(self.currentStep()), .count = satU32(self.step_count) } };
+        return .{ .index = .{ .index = satU32(self.currentStep()), .count = satU32(self.idx.count) } };
     }
 
     fn onKeystroke(c: *Control, ks: Keystroke) bool {
@@ -321,13 +294,11 @@ pub const Stepper = struct {
             .text => return false,
             .chord => |ch| switch (ch.key) {
                 .arrow_left => { // Left — previous step
-                    const cur = self.currentStep();
-                    if (cur > 0) self.setCurrent(cur - 1);
+                    self.idx.prev(&self.control, .visual, self.on_change);
                     return true;
                 },
                 .arrow_right => { // Right — next step
-                    const cur = self.currentStep();
-                    if (cur + 1 < self.step_count) self.setCurrent(cur + 1);
+                    self.idx.next(&self.control, .visual, self.on_change);
                     return true;
                 },
                 .tab, .escape => return false,
@@ -347,7 +318,7 @@ test "Stepper: init clamps current to step_count-1" {
 
 test "Stepper: step_count=0 normalised to 1" {
     const st = Stepper.init(0, 0);
-    try testing.expectEqual(@as(usize, 1), st.step_count);
+    try testing.expectEqual(@as(usize, 1), st.idx.count);
 }
 
 test "Stepper: setCurrent clamps, fires callback on change only" {
@@ -434,7 +405,7 @@ test "Stepper: unbind stops signal invalidation" {
     var sig = Signal(usize).init(0);
     var st = Stepper.init(4, 0);
     try st.bindStep(&sig);
-    st.unbind();
+    st.unbindStep();
     st.control.needs_render = false;
     sig.set(3);
     try testing.expect(!st.control.needs_render);
@@ -667,7 +638,7 @@ test "Stepper: setStepCount normalises to >= 1, clamps current and fires on_chan
     try testing.expectEqual(@as(u32, 1), fired);
     try testing.expect(st.control.needs_measure);
     st.setStepCount(0);
-    try testing.expectEqual(@as(usize, 1), st.step_count);
+    try testing.expectEqual(@as(usize, 1), st.idx.count);
     try testing.expectEqual(@as(usize, 0), st.currentStep());
 }
 

@@ -124,6 +124,13 @@ pub fn Bound(comptime T: type) type {
             unbindOptional(T, &self.sig, &self.local, c);
         }
 
+        /// Drop the binding WITHOUT copying the signal's value into `local`: for a `T` that borrows the
+        /// signal's own storage (a `[]const u8` slice), which its owner may free right after this call,
+        /// so adopting it would leave `local` dangling. `local` keeps the value it had before the bind.
+        pub fn detach(self: *Self, c: *Control) void {
+            unbindOptional(T, &self.sig, null, c);
+        }
+
         /// `unbind` for a control that holds several `Bound`s which may share one signal (TimePicker's
         /// hour/minute): `c`'s one subscriber entry is dropped only when no `sibling` is still bound to
         /// the same signal.
@@ -373,6 +380,18 @@ test "Bound: get reads through the signal (clamped on request); set writes both;
     sig.set(9);
     b.unbind(&c);
     try testing.expectEqual(@as(u32, 9), b.local);
+    try testing.expectEqual(@as(usize, 0), sig.list.n_subs);
+}
+
+test "Bound.detach: unsubscribes and nulls the signal but leaves `local` as it was" {
+    var c = Control{ .vtable = &nop_vtable };
+    var sig = Signal(u32).init(5);
+    var b = Bound(u32).init(1);
+    try b.bind(&c, &sig, .visual);
+    sig.set(9);
+    b.detach(&c);
+    try testing.expectEqual(@as(u32, 1), b.local);
+    try testing.expect(b.sig == null);
     try testing.expectEqual(@as(usize, 0), sig.list.n_subs);
 }
 

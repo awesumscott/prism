@@ -448,11 +448,11 @@ pub const GalleryView = struct {
     /// Tear down: drop every bound control's subscription so the VM's signals never invalidate a freed
     /// control after the View goes away, then free the tree's row arena (views.md "View.deinit").
     pub fn deinit(self: *GalleryView) void {
-        self.v_count.unbind();
-        self.v_radio.unbind();
-        self.v_combo.unbind();
+        self.v_count.unbindText();
+        self.v_radio.unbindText();
+        self.v_combo.unbindText();
         if (self.with_text) {
-            self.v_text_echo.unbind();
+            self.v_text_echo.unbindText();
             self.text_input.out_sig = null;
         }
         self.slider.unbind();

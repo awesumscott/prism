@@ -1,6 +1,6 @@
 //! `Pagination` — a horizontal page strip: `‹ 1 2 [3] 4 5 ›` (ascii7: `< 1 2 [3] 4 5 >`).
 //!
-//! **Value model**: holds a `current: usize` zero-based page index into `[0, page_count)`. Two reactivity
+//! **Value model**: holds a zero-based page index into `[0, page_count)` (a `ClampedIndex`, shared with Stepper). Two reactivity
 //! modes — either a bound `*Signal(usize)` (call `bindPage`) or direct `setPage`. Both paths clamp to
 //! `[0, page_count - 1]` and invalidate visually. The selected page renders between `[` and `]` in the
 //! theme accent; all others render in `fg`. With many pages the strip is windowed: `< 1 … 49 [50] 51 … 100 >`
@@ -24,8 +24,7 @@ const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
-const bindOptional = @import("../reactivity/reactivity.zig").bindOptional;
-const unbindOptional = @import("../reactivity/reactivity.zig").unbindOptional;
+const ClampedIndex = @import("clamped_index.zig").ClampedIndex;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -36,13 +35,9 @@ const glyphs = core.glyphs;
 
 pub const Pagination = struct {
     control: Control,
-    /// Total number of pages, always >= 1. Read freely; written only by `init` and `setPageCount`, which
-    /// keep `current` inside it.
-    page_count: usize,
-    /// Current page index (0-based, clamped to [0, page_count-1]).
-    current: usize = 0,
-    /// Optional bound signal. When set, `currentPage()` reads through it.
-    page_sig: ?*Signal(usize) = null,
+    /// The page index (0-based, clamped to `[0, idx.count - 1]`) and the page count (always >= 1; written
+    /// only by `init` and `setPageCount`), local or read through a bound signal (`bindPage`).
+    idx: ClampedIndex,
     /// Per-instance foreground override. null ⇒ `s.theme.color(.fg)`.
     fg: ?Color = null,
     /// Optional callback fired when the page changes. Receives `(*Control, new_page, ctx)`.
@@ -53,8 +48,7 @@ pub const Pagination = struct {
 
     fn nextPageHandler(c: *Control, _: ?*anyopaque) void {
         const self: *Pagination = @fieldParentPtr("control", c);
-        const cur = self.currentPage();
-        if (cur + 1 < self.page_count) self.setPage(cur + 1);
+        self.idx.next(&self.control, .measure, self.on_change);
     }
 
     const vtable = Control.VTable{
@@ -69,7 +63,6 @@ pub const Pagination = struct {
 
     /// Initialise with a total page count and starting page (0-based, clamped).
     pub fn init(page_count: usize, current: usize) Pagination {
-        const n = if (page_count == 0) 1 else page_count;
         return .{
             .control = .{
                 .vtable = &vtable,
@@ -77,8 +70,7 @@ pub const Pagination = struct {
                 .actions = &actions,
                 .on_keystroke = onKeystroke,
             },
-            .page_count = n,
-            .current = @min(current, n - 1),
+            .idx = ClampedIndex.init(page_count, current),
         };
     }
 
@@ -94,46 +86,28 @@ pub const Pagination = struct {
     // ── page-index logic ────────────────────────────────────────────────────────────────────────
 
     pub fn currentPage(self: *const Pagination) usize {
-        const raw = if (self.page_sig) |s| s.get() else self.current;
-        return @min(raw, self.page_count - 1);
+        return self.idx.get();
     }
 
     pub fn setPage(self: *Pagination, p: usize) void {
-        const clamped = @min(p, self.page_count - 1);
-        const old = self.currentPage();
-        self.current = clamped;
-        if (self.page_sig) |s| s.set(clamped);
-        if (clamped != old) {
-            self.control.invalidate(.measure); // the window moves with the page, so the strip's width does
-            if (self.on_change) |h| h(&self.control, clamped, self.control.ctx);
-        }
+        // The window moves with the page, so the strip's width does.
+        self.idx.setNotify(&self.control, .measure, self.on_change, p);
     }
 
     /// Change the number of pages (0 counts as 1), clamping the current page into the new range and
     /// invalidating the layout. A clamped current page fires `on_change` like any other page change.
     pub fn setPageCount(self: *Pagination, n: usize) void {
-        const count = @max(n, 1);
-        if (count == self.page_count) return;
-        const old = self.currentPage();
-        self.page_count = count;
-        self.control.invalidate(.measure);
-        const now = self.currentPage();
-        if (now != old) {
-            self.current = now;
-            if (self.page_sig) |sg| sg.set(now);
-            if (self.on_change) |h| h(&self.control, now, self.control.ctx);
-        }
+        self.idx.setCount(&self.control, self.on_change, n);
     }
 
     /// Bind to a `Signal(usize)`. Reads through the signal; `sig.set(p)` drives the pagination.
     pub fn bindPage(self: *Pagination, sig: *Signal(usize)) error{TooManySubscribers}!void {
-        try bindOptional(usize, &self.page_sig, &self.control, sig, .measure); // the window moves with the page
-        self.current = @min(sig.get(), self.page_count - 1);
+        try self.idx.bind(&self.control, sig, .measure); // the window moves with the page
     }
 
     /// Drop the signal binding.
-    pub fn unbind(self: *Pagination) void {
-        unbindOptional(usize, &self.page_sig, &self.current, &self.control);
+    pub fn unbindPage(self: *Pagination) void {
+        self.idx.unbind(&self.control);
     }
 
     // ── the strip: "< 1 … 49 [50] 51 … 100 >" ──────────────────────────────────────────────────
@@ -194,7 +168,7 @@ pub const Pagination = struct {
     fn stripWidth(self: *const Pagination, ctx: core.LayoutContext) u16 {
         const cur = self.currentPage();
         var items: [MAX_ITEMS]Item = undefined;
-        const win = window(cur, self.page_count, &items);
+        const win = window(cur, self.idx.count, &items);
         const sp = ctx.textWidth(" ");
         var w: u16 = 2 *| ctx.fieldInset();
         w +|= ctx.textWidth(prevGlyph()) +| sp;
@@ -230,7 +204,7 @@ pub const Pagination = struct {
 
         // The window's items, each only if it still leaves room for " >": the next arrow always draws.
         var items: [MAX_ITEMS]Item = undefined;
-        const win = window(cur, self.page_count, &items);
+        const win = window(cur, self.idx.count, &items);
         const arrow_w = core.layout.cell.textWidth(" ") +| core.layout.cell.textWidth(nextGlyph());
         var buf: [24]u8 = undefined;
         for (win, 0..) |it, i| {
@@ -249,7 +223,7 @@ pub const Pagination = struct {
 
         // Next arrow: dim if at last page
         x = render.drawText(s, x, r.y, end, " ", base_fg);
-        const next_col: Color = if (cur + 1 >= self.page_count) base_fg else accent;
+        const next_col: Color = if (cur + 1 >= self.idx.count) base_fg else accent;
         _ = render.drawText(s, x, r.y, end, nextGlyph(), next_col);
     }
 
@@ -285,7 +259,7 @@ pub const Pagination = struct {
         x +|= 2 *| adv;
 
         var items: [MAX_ITEMS]Item = undefined;
-        const win = window(cur, self.page_count, &items);
+        const win = window(cur, self.idx.count, &items);
         const right = r.x +| r.w -| pad -| adv; // the next arrow's cell
         var buf: [24]u8 = undefined;
         for (win) |it| {
@@ -306,7 +280,7 @@ pub const Pagination = struct {
 
         // Next arrow (">") at the right edge: accent when more pages remain.
         const nx = right;
-        painter.drawText(nx, ty, ">", if (cur + 1 >= self.page_count) base_rgba else accent_rgba, bg_rgba);
+        painter.drawText(nx, ty, ">", if (cur + 1 >= self.idx.count) base_rgba else accent_rgba, bg_rgba);
     }
 
     fn onKeystroke(c: *Control, ks: Keystroke) bool {
@@ -314,13 +288,11 @@ pub const Pagination = struct {
         switch (ks) {
             .chord => |ch| switch (ch.key) {
                 .arrow_left => { // Left arrow — previous page
-                    const cur = self.currentPage();
-                    if (cur > 0) self.setPage(cur - 1);
+                    self.idx.prev(&self.control, .measure, self.on_change);
                     return true;
                 },
                 .arrow_right => { // Right arrow — next page
-                    const cur = self.currentPage();
-                    if (cur + 1 < self.page_count) self.setPage(cur + 1);
+                    self.idx.next(&self.control, .measure, self.on_change);
                     return true;
                 },
                 .tab, .escape => return false, // Tab / Escape: pass through
@@ -347,7 +319,7 @@ test "Pagination: init clamps current to page_count-1" {
 
 test "Pagination: page_count=0 normalised to 1" {
     const pg = Pagination.init(0, 0);
-    try testing.expectEqual(@as(usize, 1), pg.page_count);
+    try testing.expectEqual(@as(usize, 1), pg.idx.count);
 }
 
 test "Pagination: setPage clamps and does not fire on same value" {
@@ -417,7 +389,7 @@ test "Pagination: unbind stops signal invalidation" {
     var sig = Signal(usize).init(0);
     var pg = Pagination.init(5, 0);
     try pg.bindPage(&sig);
-    pg.unbind();
+    pg.unbindPage();
     pg.control.needs_render = false;
     sig.set(4);
     try testing.expect(!pg.control.needs_render);
@@ -663,7 +635,7 @@ test "Pagination: setPageCount normalises to >= 1, clamps current and fires on_c
     try testing.expectEqual(@as(u32, 1), fired);
     try testing.expect(pg.control.needs_measure);
     pg.setPageCount(0);
-    try testing.expectEqual(@as(usize, 1), pg.page_count);
+    try testing.expectEqual(@as(usize, 1), pg.idx.count);
     try testing.expectEqual(@as(usize, 0), pg.currentPage());
 }
 

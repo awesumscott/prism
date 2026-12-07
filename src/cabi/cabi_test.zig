@@ -6164,7 +6164,7 @@ test "cabi: an out-of-range index is PRISM_ERR_ARG and changes nothing (treeview
     try testing.expectEqual(PRISM_OK, generated.prism_pagination_set_page(pg, 4));
     try testing.expectEqual(PRISM_ERR_ARG, generated.prism_pagination_set_page(pg, 5));
     try testing.expectEqual(PRISM_ERR_ARG, generated.prism_pagination_set_page(pg, 99));
-    try testing.expectEqual(@as(usize, 4), pgb.current);
+    try testing.expectEqual(@as(usize, 4), pgb.idx.b.local);
     try testing.expect(generated.prism_pagination_new(t, 5, 5) == null);
     try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
 
@@ -6173,7 +6173,7 @@ test "cabi: an out-of-range index is PRISM_ERR_ARG and changes nothing (treeview
     try testing.expectEqual(PRISM_OK, generated.prism_stepper_set_current(st, 3));
     try testing.expectEqual(PRISM_ERR_ARG, generated.prism_stepper_set_current(st, 4));
     try testing.expectEqual(PRISM_ERR_ARG, generated.prism_stepper_set_current(st, 99));
-    try testing.expectEqual(@as(usize, 3), stb.current);
+    try testing.expectEqual(@as(usize, 3), stb.idx.b.local);
     try testing.expect(generated.prism_stepper_new(t, 4, 9) == null);
     try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
 

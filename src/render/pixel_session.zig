@@ -1451,7 +1451,7 @@ fn apply(r: *Rig, step: Step, n: u32) void {
         .focus_btn2 => _ = r.ring.focus(&r.btn2.control),
         .blur_host => r.sess.hostFocus(n % 2 == 0),
         .label_longer => {
-            r.tb.text = if (n % 2 == 0) "label" else "a much longer label than before";
+            r.tb.text.local = if (n % 2 == 0) "label" else "a much longer label than before";
             r.tb.control.invalidate(.measure);
         },
         .popup_open => _ = r.layer.push(&r.pop.control, .{ .x = r.img.control.rect.x + 20, .y = r.img.control.rect.y + 10, .w = 64, .h = 32 }, null) catch unreachable,
@@ -1772,7 +1772,7 @@ test "damage: scrolling and a repaint of a control inside a scroll viewer match 
         t += 1;
         inline for (.{ &a, &b }) |r| {
             // Same width, different ink: a visual change that needs no relayout.
-            r.labels[5].text = if (sy % 2 == 0) "even row of text" else "EVEN ROW OF TEXT";
+            r.labels[5].text.local = if (sy % 2 == 0) "even row of text" else "EVEN ROW OF TEXT";
             r.labels[5].control.invalidate(.visual);
         }
         _ = a.sess.frame(core.Instant.fromMicros(t));
@@ -2158,7 +2158,7 @@ test "atlas session, cell look: the grid draws through the bitmap face, so a tex
     const first = try testing.allocator.dupe(u32, sess.pixels());
     defer testing.allocator.free(first);
 
-    tb.text = "BBBB";
+    tb.text.local = "BBBB";
     tb.control.invalidate(.measure);
     _ = sess.frame(core.Instant.fromMicros(1));
     try testing.expect(diffCount(first, sess.pixels()) > 0); // the new text's glyph pixels replaced the old

@@ -14,8 +14,7 @@ const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
-const bindOptional = @import("../reactivity/reactivity.zig").bindOptional;
-const unbindOptional = @import("../reactivity/reactivity.zig").unbindOptional;
+const Bound = @import("../reactivity/reactivity.zig").Bound;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -25,8 +24,9 @@ const Theme = core.Theme;
 
 pub const TextBlock = struct {
     control: Control,
-    text: []const u8,
-    text_sig: ?*Signal([]const u8) = null, // bound source (explicit-deps); read through when set
+    /// The text shown: the control's own (`text.local`, a borrowed slice) or read through a bound
+    /// `Signal` (`text.sig`, explicit-deps). Read it with `currentText`.
+    text: Bound([]const u8),
     fg: ?Color = null,
     /// Word-wrap to the arranged width (off: one row, clipped). Set before layout, or via `setWrap`.
     wrap: bool = false,
@@ -46,22 +46,20 @@ pub const TextBlock = struct {
     }
 
     pub fn init(str: []const u8) TextBlock {
-        return .{ .control = .{ .vtable = &vtable, .role = .label }, .text = str };
+        return .{ .control = .{ .vtable = &vtable, .role = .label }, .text = Bound([]const u8).init(str) };
     }
     /// Bind the text to a signal: register the dependency (text width affects layout ⇒ `.measure`)
     /// and read through it from then on. A `sig.set("...")` invalidates this control's measure.
     pub fn bindText(self: *TextBlock, sig: *Signal([]const u8)) error{TooManySubscribers}!void {
-        // `bindOptional` unsubscribes any PRIOR binding first (this used to skip that step — a
-        // second `bindText` call on an already-bound TextBlock would leave the old signal's
-        // subscriber list holding a stale entry; fixed as part of the 2026-08-11 convergence).
-        try bindOptional([]const u8, &self.text_sig, &self.control, sig, .measure);
+        // `Bound.bind` unsubscribes any PRIOR binding first, so a second `bindText` leaves no stale entry.
+        try self.text.bind(&self.control, sig, .measure);
     }
     /// Drop the binding (unsubscribe from the bound signal) — call on View teardown before the control's
     /// memory goes away, so the signal never invalidates a dangling control.
-    pub fn unbind(self: *TextBlock) void {
-        // null: no copy-back. `text` is a borrowed slice; the signal's slice lives in storage its owner may free
+    pub fn unbindText(self: *TextBlock) void {
+        // `detach`: no copy-back. `text` is a borrowed slice; the signal's slice lives in storage its owner may free
         // right after this unbind (the C ABI's `str_buf`), so adopting it would leave `text` dangling.
-        unbindOptional([]const u8, &self.text_sig, null, &self.control);
+        self.text.detach(&self.control);
     }
     /// Turn word wrap on or off; the height changes, so this invalidates measure.
     pub fn setWrap(self: *TextBlock, on: bool) void {
@@ -70,7 +68,7 @@ pub const TextBlock = struct {
         self.control.invalidate(.measure);
     }
     fn currentText(self: anytype) []const u8 {
-        return if (self.text_sig) |s| s.get() else self.text;
+        return self.text.get(null);
     }
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
@@ -195,10 +193,20 @@ test "TextBlock: unbind stops the signal from invalidating the control (View tea
     var sig = Signal([]const u8).init("a");
     var t = TextBlock.init("");
     try t.bindText(&sig);
-    t.unbind();
+    t.unbindText();
     t.control.needs_measure = false;
     sig.set("b"); // no longer subscribed ⇒ no invalidation
     try testing.expect(!t.control.needs_measure);
+}
+
+test "TextBlock: unbind keeps the text it had before the bind (the signal's slice may be freed right after)" {
+    var sig = Signal([]const u8).init("from the signal");
+    var t = TextBlock.init("own");
+    try t.bindText(&sig);
+    try testing.expectEqualStrings("from the signal", t.currentText());
+    t.unbindText();
+    try testing.expectEqualStrings("own", t.text.local);
+    try testing.expectEqualStrings("own", t.currentText());
 }
 
 test "Invalidation: visual is paint-only; arrange cascades to render but not measure" {

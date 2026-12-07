@@ -24,8 +24,7 @@ const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
-const bindOptional = @import("../reactivity/reactivity.zig").bindOptional;
-const unbindOptional = @import("../reactivity/reactivity.zig").unbindOptional;
+const Bound = @import("../reactivity/reactivity.zig").Bound;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -53,11 +52,9 @@ fn tabStubSelect(node: *Control, ctx: ?*anyopaque) void {
 pub const TabControl = struct {
     control: Control,
     pages: []const Page,
-    /// Internal selected index (the source of truth). Clamped to `pages.len - 1`. A caller may instead
-    /// bind a `*Signal(usize)` via `bindSelected` for the reactive path; when bound, the signal is the
-    /// truth and `selected` mirrors it.
-    selected: usize = 0,
-    selected_sig: ?*Signal(usize) = null,
+    /// The selected index (clamped to `pages.len - 1` on read): the control's own (`selected.local`) or,
+    /// when a `*Signal(usize)` is bound via `bindSelected` for the reactive path, the signal's (`selected.sig`).
+    selected: Bound(usize) = Bound(usize).init(0),
     /// Height of the tab strip in lines (cell ⇒ 1). Resolved in measure from the layout context; read by
     /// `arrangeFn` AND `paintFn` (both via `pageRect` below) — never re-derived independently, so the two
     /// cannot disagree on where the strip ends.
@@ -106,8 +103,8 @@ pub const TabControl = struct {
     /// `ComboBox.bindIndex` / `Calendar.bindDay`) so re-binding to a new signal can never leave a stale
     /// subscription on the old one.
     pub fn bindSelected(self: *TabControl, sig: *Signal(usize)) error{TooManySubscribers}!void {
-        try bindOptional(usize, &self.selected_sig, &self.control, sig, .measure);
-        self.selected = self.clampIndex(sig.get());
+        try self.selected.bind(&self.control, sig, .measure);
+        self.selected.local = self.clampIndex(sig.get());
     }
 
     /// Drop the signal binding (teardown). Call before the `TabControl` — or the bound `Signal` itself —
@@ -116,7 +113,7 @@ pub const TabControl = struct {
     /// mirror. Mirrors `ComboBox.unbind` / `Calendar.unbindDay`. Safe to call even if `bindSelected` was
     /// never invoked.
     pub fn unbindSelected(self: *TabControl) void {
-        unbindOptional(usize, &self.selected_sig, &self.selected, &self.control);
+        self.selected.unbind(&self.control);
     }
 
     fn widgetFn(c: *const Control) core.NativeWidget {
@@ -137,8 +134,7 @@ pub const TabControl = struct {
     }
 
     fn selectedIndex(self: *const TabControl) usize {
-        const raw = if (self.selected_sig) |s| s.get() else self.selected;
-        return self.clampIndex(raw);
+        return self.clampIndex(self.selected.get(null));
     }
 
     fn selectedPage(self: *const TabControl) ?*Control {
@@ -148,10 +144,8 @@ pub const TabControl = struct {
 
     fn setSelected(self: *TabControl, i: usize) void {
         const clamped = self.clampIndex(i);
-        self.selected = clamped;
-        if (self.selected_sig) |s| {
-            s.set(clamped); // reactive: writing the signal invalidates the bound subscribers
-        } else {
+        self.selected.set(clamped);
+        if (self.selected.sig == null) { // bound: writing the signal invalidates the subscribers
             self.control.invalidate(.measure); // a tab change re-lays-out the new page
         }
     }
@@ -649,7 +643,7 @@ test "TabControl: unbindSelected after an external sig.set keeps the signal's va
     try tc.bindSelected(&sig);
     sig.set(2); // external write; tc.selected is still the stale 0
     tc.unbindSelected();
-    try testing.expectEqual(@as(usize, 2), tc.selected);
+    try testing.expectEqual(@as(usize, 2), tc.selected.local);
     try testing.expectEqual(@as(usize, 2), tc.selectedIndex());
 }
 

@@ -43,6 +43,7 @@ const pixel_surface = render.pixel_surface;
 const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
+const FieldLeaf = @import("field_leaf.zig").FieldLeaf;
 const Button = @import("button.zig").Button;
 const scroll_cursor = @import("scroll_cursor.zig");
 const pointer = @import("../input/pointer.zig");
@@ -225,8 +226,8 @@ pub const TableView = struct {
         const kids = try alloc.alloc(*Control, rows.len);
         for (rows, 0..) |row, i| {
             const name: []const u8 = if (row.len != 0) row[0] else "";
-            // Allocate `ncols` CellField controls for the per-cell .field semantic face (text columns).
-            const cell_fields = try alloc.alloc(CellField, ncols);
+            // Allocate `ncols` FieldLeaf controls for the per-cell .field semantic face (text columns).
+            const cell_fields = try alloc.alloc(FieldLeaf, ncols);
             const field_kids = try alloc.alloc(*Control, ncols);
             for (columns, 0..) |col, ci| {
                 // A CONTROL column with a cell for this row → an embedded interactive `Button` instead of
@@ -245,7 +246,7 @@ pub const TableView = struct {
                     }
                 }
                 const cell_text: []const u8 = if (ci < row.len) row[ci] else "";
-                cell_fields[ci] = CellField.init(col.title, cell_text);
+                cell_fields[ci] = FieldLeaf.init(col.title, cell_text, .edit);
                 field_kids[ci] = &cell_fields[ci].control;
             }
             items[i] = RowItem.init(name, field_kids);
@@ -1000,7 +1001,7 @@ pub const TableView = struct {
 /// for the semantic projection; the TableView paints the row, so this control renders nothing.
 ///
 /// SEMANTIC FACE (`.field` projection): exposes one `.field` child per column via `fields` — a slice of
-/// `*Control` pointing into arena-allocated `CellField` items built in `TableView.init`. Each `CellField`
+/// `*Control` pointing into arena-allocated `FieldLeaf` items built in `TableView.init`. Each `FieldLeaf` (kind `.edit`)
 /// carries `role = .field, name = column.title` and `widget().text = cell_text`, so an a11y/agent consumer
 /// reading the semantic tree sees per-cell labelled fields, not just a named row blob.
 pub const RowItem = struct {
@@ -1024,37 +1025,6 @@ pub const RowItem = struct {
         const self: *const RowItem = @fieldParentPtr("control", c);
         return self.fields;
     }
-};
-
-/// An arena-allocated `.field` Control for one table cell in the semantic face.
-/// `name = column.title` (the field label); `widget().text = cell_text` (the field value).
-/// Paints nothing; measure returns zero; no children. Allocated by `TableView.init`.
-pub const CellField = struct {
-    control: Control,
-    text: []const u8,
-
-    const vtable = Control.VTable{
-        .measure = measureFn,
-        .arrange = core.noopArrange,
-        .render = renderFn,
-        .children = core.noopChildren,
-        .native = .{ .widget = widgetFn },
-    };
-
-    fn init(col_title: []const u8, cell_text: []const u8) CellField {
-        return .{
-            .control = .{ .vtable = &vtable, .role = .field, .name = col_title },
-            .text = cell_text,
-        };
-    }
-    fn widgetFn(c: *const Control) core.NativeWidget {
-        const self: *const CellField = @fieldParentPtr("control", c);
-        return .{ .text = self.text, .payload = .{ .edit = .{} } };
-    }
-    fn measureFn(_: *Control, _: Size, _: core.LayoutContext) Size {
-        return .{};
-    }
-    fn renderFn(_: *const Control, _: *Surface) void {}
 };
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────

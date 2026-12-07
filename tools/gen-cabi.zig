@@ -160,6 +160,9 @@ comptime {
             if (st.guard_bind_field) |f| {
                 if (!hasFieldPath(s.Type, f)) @compileError(s.name ++ ": Type has no `" ++ f ++ "` field (setter guard)");
             }
+            if (st.below_field) |f| {
+                if (!hasFieldPath(s.Type, f)) @compileError(s.name ++ ": Type has no `" ++ f ++ "` field (setter below_field)");
+            }
         }
         for (s.binds) |b| {
             if (!hasFieldPath(s.Type, b.field)) @compileError(s.name ++ ": Type has no `" ++ b.field ++ "` field (bind)");

@@ -1129,7 +1129,7 @@ an empty string" — fixed to match the doc (BUG-D). Also fixed alongside these:
 rejects the SAME handle appearing twice in one children array (would otherwise double-arrange).
 
 Later shape work (01M970B9J). The table now also carries what had been hand lists in the generator:
-`Bind.unbind_method` (the control's own detach method, checked with `@hasDecl`; default `unbind`), `ControlSpec.cs_class`
+`Bind.unbind_method` (the control's own detach method, checked with `@hasDecl`; default `unbind`; the per-field controls name `unbind<Field>`, and a bind/guard/`below_field` path may be dotted, `idx.b.sig`), `ControlSpec.cs_class`
 (a frozen control typed at a generic instantiation names its C# class), and the frozen template files are embedded by
 the table's own names. A `u8_enum` callback's enum type is read off the field's function type (`cabi.CallbackEnum`),
 so the table does not name it. `parallel_to` requires a fallible ctor (the control's `init` is what enforces the count

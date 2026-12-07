@@ -48,7 +48,7 @@
 //! The name arena + stub Controls are fixed at `MAX_SEM_ITEMS` (64) and re-derived at the menu's CURRENT
 //! address on every `children()` call, never baked in at construction — so a menu is an ordinary movable
 //! value (`init` by value, a copy into an arena slot, a struct field) with no fix-up step for a caller to
-//! forget (01M28T85G BUG 6; TabControl/DatePicker's children() already derive the same way). Items beyond
+//! forget (01M28T85G BUG 6; TabControl's children() already derives the same way). Items beyond
 //! `MAX_SEM_ITEMS`, or labels past the name arena, are dropped from the semantic face (the visual render
 //! is unaffected); `semFaceFits` is the check a boundary that never clamps silently runs first (the C ABI).
 //! Separators are excluded from the semantic tree (they are presentation-only, not interactive).
@@ -880,7 +880,7 @@ pub const ContextMenu = struct {
     fn childrenFn(c: *const Control) []const *Control {
         // The semantic stubs (separators excluded) — the item-level nodes the a11y projection walks:
         // role=.menuitem, name=display label, actions cap-gated. Derived HERE, at the address being
-        // walked, on every call (`deriveSemFace`'s doc) — the TabControl/DatePicker children() shape,
+        // walked, on every call (`deriveSemFace`'s doc) — the TabControl children() shape,
         // const-cast and single-threaded-walk safe. The visual render never reads them.
         const self: *ContextMenu = @constCast(@as(*const ContextMenu, @fieldParentPtr("control", c)));
         self.deriveSemFace();

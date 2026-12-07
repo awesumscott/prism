@@ -38,6 +38,7 @@ const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const scroll_cursor = @import("scroll_cursor.zig");
 const pointer = @import("../input/pointer.zig");
+const FieldLeaf = @import("field_leaf.zig").FieldLeaf;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -223,6 +224,7 @@ pub const TreeView = struct {
             const hovered = it.control.sem_state.hovered;
             const parent = it.control.parent;
             it.* = TreeItem.init(row.node);
+            it.pin();
             it.control.sem_state.hovered = hovered;
             it.control.parent = parent;
             kids[k] = &it.control;
@@ -753,7 +755,10 @@ const ItemPool = struct {
         while (self.cap < n) {
             try self.chunks.ensureUnusedCapacity(alloc, 1);
             const chunk = try alloc.create([chunk_len]TreeItem);
-            for (chunk) |*it| it.* = TreeItem.empty;
+            for (chunk) |*it| {
+                it.* = TreeItem.empty;
+                it.pin();
+            }
             self.chunks.appendAssumeCapacity(chunk);
             self.cap += chunk_len;
         }
@@ -770,19 +775,17 @@ const ItemPool = struct {
 /// projection (the cell render is the TreeView's own; this control paints nothing). Mirrors how `List`
 /// gives each row a child Control; here the child is state-only (no own glyphs).
 ///
-/// SEMANTIC FACE (`.field` projection): exposes one inline `LabelField` child with `role = .field` and
+/// SEMANTIC FACE (`.field` projection): exposes one inline `FieldLeaf` child with `role = .field` and
 /// `name = "label"`, whose `widget().text` is the node's label. An a11y/agent consumer reading the tree
 /// sees each visible row as a `.listitem` whose child is a labelled `.field` — so a consumer knows what
 /// the cell *is* (a `label` field) not just the row blob. `field_kid` points into the item itself, so it
-/// is derived at the walked address on every `children()` call — an item is an ordinary movable value,
-/// never a construct-then-fix-up pair (01M28T85G BUG 6 audit; ContextMenu/TabControl derive the same way).
+/// is set by `pin` once the item sits at its pool address (the pool never moves an item); `childrenFn` only reads it.
 pub const TreeItem = struct {
     control: Control,
     node: *TreeNode,
     /// Inline `.field` control projecting this node's label. Stored inline (no allocation).
-    label_field: LabelField,
-    /// Single-element slice backing the `childrenFn` return — points into `label_field`, re-derived
-    /// by every `childrenFn` call.
+    label_field: FieldLeaf,
+    /// Single-element slice backing the `childrenFn` return — points into `label_field`; set by `pin`.
     field_kid: [1]*Control = undefined,
 
     const vtable = Control.VTable{ .measure = measureFn, .arrange = core.noopArrange, .render = renderFn, .children = childrenFn };
@@ -791,14 +794,14 @@ pub const TreeItem = struct {
     const empty = TreeItem{
         .control = .{ .vtable = &vtable, .role = .listitem },
         .node = undefined,
-        .label_field = LabelField.init(""),
+        .label_field = FieldLeaf.init("label", "", .label),
     };
 
     fn init(node: *TreeNode) TreeItem {
         return .{
             .control = .{ .vtable = &vtable, .role = .listitem, .name = node.label },
             .node = node,
-            .label_field = LabelField.init(node.label),
+            .label_field = FieldLeaf.init("label", node.label, .label),
         };
     }
 
@@ -806,42 +809,15 @@ pub const TreeItem = struct {
         return .{ .w = 0, .h = 1 };
     }
     fn renderFn(_: *const Control, _: *Surface) void {} // the TreeView paints the row; the item is state-only
-    fn childrenFn(c: *const Control) []const *Control {
-        const self: *TreeItem = @constCast(@as(*const TreeItem, @fieldParentPtr("control", c)));
+    /// Point `field_kid` at this item's own label field. The item must sit at its final address (the
+    /// pool's, which never moves) before this runs; `childrenFn` only reads it.
+    fn pin(self: *TreeItem) void {
         self.field_kid[0] = &self.label_field.control;
+    }
+    fn childrenFn(c: *const Control) []const *Control {
+        const self: *const TreeItem = @fieldParentPtr("control", c);
         return &self.field_kid;
     }
-};
-
-/// An inline `.field` Control that projects a tree node's label for the semantic face.
-/// `name = "label"` (the field's role label); `widget().text` = the node's label text.
-/// Paints nothing; measure returns zero; no children. Stored inline inside `TreeItem` (no allocation).
-pub const LabelField = struct {
-    control: Control,
-    text: []const u8,
-
-    const vtable = Control.VTable{
-        .measure = measureFn,
-        .arrange = core.noopArrange,
-        .render = renderFn,
-        .children = core.noopChildren,
-        .native = .{ .widget = widgetFn },
-    };
-
-    fn init(label: []const u8) LabelField {
-        return .{
-            .control = .{ .vtable = &vtable, .role = .field, .name = "label" },
-            .text = label,
-        };
-    }
-    fn widgetFn(c: *const Control) core.NativeWidget {
-        const self: *const LabelField = @fieldParentPtr("control", c);
-        return .{ .text = self.text, .payload = .{ .label = .{} } };
-    }
-    fn measureFn(_: *Control, _: Size, _: core.LayoutContext) Size {
-        return .{};
-    }
-    fn renderFn(_: *const Control, _: *Surface) void {}
 };
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
@@ -1342,7 +1318,7 @@ test "TreeView virt: edge case — cursor scrolled to the bottom" {
 
 test "TreeView: each visible listitem exposes one .field child with name='label' and the node text" {
     // A TreeView with two visible roots. Each TreeItem (listitem) should have exactly one child:
-    // a LabelField with role=.field, name="label", and widget().text = the node's label.
+    // a FieldLeaf with role=.field, name="label", and widget().text = the node's label.
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();

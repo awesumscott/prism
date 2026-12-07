@@ -372,11 +372,11 @@ pub export fn prism_textblock_set_text(c: ?*cabi.PrismControl, ptr: ?[*]const u8
     // R5 (cabi review 01M1SQ5S3P): a bound TextBlock's displayed text is the SIGNAL's value
     // (get_text reads through it) — a raw set_text here would silently write somewhere nobody reads,
     // which is worse than an error. Unbind first, or set through the signal.
-    if (b.text_sig != null) return cabi.PRISM_ERR_STATE;
+    if (b.text.sig != null) return cabi.PRISM_ERR_STATE;
     if (len > 0 and ptr == null) return cabi.PRISM_ERR_NULL;
     cabi.replaceBuf(u8, node.tree.galloc, &node.str_buf, cabi.sliceOf(ptr, len) catch |e| return cabi.statusOf(e)) catch return cabi.PRISM_ERR_OOM;
     var tb = b;
-    tb.text = node.str_buf.items;
+    tb.text.local = node.str_buf.items;
     tb.control.invalidate(.measure);
     return cabi.PRISM_OK;
 }
@@ -386,7 +386,7 @@ pub export fn prism_textblock_get_text(c: ?*cabi.PrismControl, out_ptr: ?*?[*]co
     const op = out_ptr orelse return cabi.PRISM_ERR_NULL;
     const ol = out_len orelse return cabi.PRISM_ERR_NULL;
     const tb = b;
-    const txt: []const u8 = if (tb.text_sig) |sg| sg.get() else tb.text;
+    const txt: []const u8 = tb.text.get(null);
     // 01M1TT636 (ABI minor 6): apply the uniform (NULL, 0) empty-OUT-string rule here too -- textblock
     // was the sole historical exception (header_preamble.h.txt used to carve it out explicitly), left
     // over from slice 1 predating the rule. An exception every binding must special-case is worse than a
@@ -404,7 +404,7 @@ pub export fn prism_textblock_bind_text(c: ?*cabi.PrismControl, str_sig: ?*cabi.
     if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG; // BUG-1 (01M1TAHM6C)
     // The new signal is subscribed first (`PRISM_ERR_FULL` at PRISM_MAX_SUBS leaves the old binding untouched,
     // c-abi.md §6) and re-binding the SAME signal must not unsubscribe it (BUG-C, 01M1T2JKAH): `tryBindOptional`.
-    prism.tryBindOptional([]const u8, &b.text_sig, &b.control, &sn.body.str, .measure) catch return cabi.PRISM_ERR_FULL;
+    prism.tryBindOptional([]const u8, &b.text.sig, &b.control, &sn.body.str, .measure) catch return cabi.PRISM_ERR_FULL;
     // BUG-3 (cabi review 01M1SQ5S3P): the C ABI's bind bypasses the control's own `bindX` (which would
     // call `bindOptional` → `subscribe`, an error-returning path this status-code layer does not use — c-abi.md §6), so it
     // must invalidate by hand at the SAME level a real `bindX` would. Without this, a bind issued AFTER
@@ -416,7 +416,7 @@ pub export fn prism_textblock_bind_text(c: ?*cabi.PrismControl, str_sig: ?*cabi.
 pub export fn prism_textblock_unbind_text(c: ?*cabi.PrismControl) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.textblock) orelse return cabi.PRISM_ERR_KIND;
-    b.unbind();
+    b.unbindText();
     node.control().invalidate(.measure); // BUG-3 — see bind_text's comment
     return cabi.PRISM_OK;
 }
@@ -790,8 +790,8 @@ pub export fn prism_stepper_new(t: ?*cabi.PrismTree, step_count: u32, current: u
 pub export fn prism_stepper_set_current(c: ?*cabi.PrismControl, v: u32) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.stepper) orelse return cabi.PRISM_ERR_KIND;
-    if (b.step_sig != null) return cabi.PRISM_ERR_STATE;
-    if (v >= b.step_count) return cabi.PRISM_ERR_ARG;
+    if (b.idx.b.sig != null) return cabi.PRISM_ERR_STATE;
+    if (v >= b.idx.count) return cabi.PRISM_ERR_ARG;
     b.setCurrent(@as(usize, v));
     return cabi.PRISM_OK;
 }
@@ -807,14 +807,14 @@ pub export fn prism_stepper_bind_step(c: ?*cabi.PrismControl, sig_h: ?*cabi.Pris
     if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG;
     // BUG-C (01M1T2JKAH): the new signal is subscribed first (`PRISM_ERR_FULL` leaves the old binding
     // intact) and re-binding the SAME signal must not unsubscribe it: both are `tryBindOptional`'s contract.
-    prism.tryBindOptional(@TypeOf(sn.body.u32.value), &b.step_sig, &b.control, &sn.body.u32, .visual) catch return cabi.PRISM_ERR_FULL;
+    prism.tryBindOptional(@TypeOf(sn.body.u32.value), &b.idx.b.sig, &b.control, &sn.body.u32, .visual) catch return cabi.PRISM_ERR_FULL;
     b.control.invalidate(.visual);
     return cabi.PRISM_OK;
 }
 pub export fn prism_stepper_unbind_step(c: ?*cabi.PrismControl) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.stepper) orelse return cabi.PRISM_ERR_KIND;
-    b.unbind();
+    b.unbindStep();
     node.control().invalidate(.visual);
     return cabi.PRISM_OK;
 }
@@ -856,7 +856,7 @@ pub export fn prism_calendar_bind_day(c: ?*cabi.PrismControl, sig_h: ?*cabi.Pris
     if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG;
     // BUG-C (01M1T2JKAH): the new signal is subscribed first (`PRISM_ERR_FULL` leaves the old binding
     // intact) and re-binding the SAME signal must not unsubscribe it: both are `tryBindOptional`'s contract.
-    prism.tryBindOptional(@TypeOf(sn.body.u8.value), &b.day_sig, &b.control, &sn.body.u8, .visual) catch return cabi.PRISM_ERR_FULL;
+    prism.tryBindOptional(@TypeOf(sn.body.u8.value), &b.day.sig, &b.control, &sn.body.u8, .visual) catch return cabi.PRISM_ERR_FULL;
     b.control.invalidate(.visual);
     return cabi.PRISM_OK;
 }
@@ -1186,8 +1186,8 @@ pub export fn prism_pagination_new(t: ?*cabi.PrismTree, page_count: u32, current
 pub export fn prism_pagination_set_page(c: ?*cabi.PrismControl, v: u32) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.pagination) orelse return cabi.PRISM_ERR_KIND;
-    if (b.page_sig != null) return cabi.PRISM_ERR_STATE;
-    if (v >= b.page_count) return cabi.PRISM_ERR_ARG;
+    if (b.idx.b.sig != null) return cabi.PRISM_ERR_STATE;
+    if (v >= b.idx.count) return cabi.PRISM_ERR_ARG;
     b.setPage(@as(usize, v));
     return cabi.PRISM_OK;
 }
@@ -1203,14 +1203,14 @@ pub export fn prism_pagination_bind_page(c: ?*cabi.PrismControl, sig_h: ?*cabi.P
     if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG;
     // BUG-C (01M1T2JKAH): the new signal is subscribed first (`PRISM_ERR_FULL` leaves the old binding
     // intact) and re-binding the SAME signal must not unsubscribe it: both are `tryBindOptional`'s contract.
-    prism.tryBindOptional(@TypeOf(sn.body.u32.value), &b.page_sig, &b.control, &sn.body.u32, .visual) catch return cabi.PRISM_ERR_FULL;
+    prism.tryBindOptional(@TypeOf(sn.body.u32.value), &b.idx.b.sig, &b.control, &sn.body.u32, .visual) catch return cabi.PRISM_ERR_FULL;
     b.control.invalidate(.visual);
     return cabi.PRISM_OK;
 }
 pub export fn prism_pagination_unbind_page(c: ?*cabi.PrismControl) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.pagination) orelse return cabi.PRISM_ERR_KIND;
-    b.unbind();
+    b.unbindPage();
     node.control().invalidate(.visual);
     return cabi.PRISM_OK;
 }
@@ -1560,7 +1560,7 @@ pub export fn prism_timepicker_new(t: ?*cabi.PrismTree, hour: u8, minute: u8) ca
 pub export fn prism_timepicker_set_hour(c: ?*cabi.PrismControl, v: u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.timepicker) orelse return cabi.PRISM_ERR_KIND;
-    if (b.hour_sig != null) return cabi.PRISM_ERR_STATE;
+    if (b.hour.sig != null) return cabi.PRISM_ERR_STATE;
     if (v > 23) return cabi.PRISM_ERR_ARG;
     b.setHour(v);
     return cabi.PRISM_OK;
@@ -1568,7 +1568,7 @@ pub export fn prism_timepicker_set_hour(c: ?*cabi.PrismControl, v: u8) callconv(
 pub export fn prism_timepicker_set_minute(c: ?*cabi.PrismControl, v: u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.timepicker) orelse return cabi.PRISM_ERR_KIND;
-    if (b.minute_sig != null) return cabi.PRISM_ERR_STATE;
+    if (b.minute.sig != null) return cabi.PRISM_ERR_STATE;
     if (v > 59) return cabi.PRISM_ERR_ARG;
     b.setMinute(v);
     return cabi.PRISM_OK;
@@ -1585,7 +1585,7 @@ pub export fn prism_timepicker_bind_hour(c: ?*cabi.PrismControl, sig_h: ?*cabi.P
     if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG;
     // BUG-C (01M1T2JKAH): the new signal is subscribed first (`PRISM_ERR_FULL` leaves the old binding
     // intact) and re-binding the SAME signal must not unsubscribe it: both are `tryBindOptional`'s contract.
-    prism.tryBindOptional(@TypeOf(sn.body.u8.value), &b.hour_sig, &b.control, &sn.body.u8, .visual) catch return cabi.PRISM_ERR_FULL;
+    prism.tryBindOptional(@TypeOf(sn.body.u8.value), &b.hour.sig, &b.control, &sn.body.u8, .visual) catch return cabi.PRISM_ERR_FULL;
     b.control.invalidate(.visual);
     return cabi.PRISM_OK;
 }
@@ -1608,7 +1608,7 @@ pub export fn prism_timepicker_bind_minute(c: ?*cabi.PrismControl, sig_h: ?*cabi
     if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG;
     // BUG-C (01M1T2JKAH): the new signal is subscribed first (`PRISM_ERR_FULL` leaves the old binding
     // intact) and re-binding the SAME signal must not unsubscribe it: both are `tryBindOptional`'s contract.
-    prism.tryBindOptional(@TypeOf(sn.body.u8.value), &b.minute_sig, &b.control, &sn.body.u8, .visual) catch return cabi.PRISM_ERR_FULL;
+    prism.tryBindOptional(@TypeOf(sn.body.u8.value), &b.minute.sig, &b.control, &sn.body.u8, .visual) catch return cabi.PRISM_ERR_FULL;
     b.control.invalidate(.visual);
     return cabi.PRISM_OK;
 }
@@ -1686,7 +1686,7 @@ pub export fn prism_combobox_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: us
 pub export fn prism_combobox_set_index(c: ?*cabi.PrismControl, v: u32) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.combobox) orelse return cabi.PRISM_ERR_KIND;
-    if (b.index_sig != null) return cabi.PRISM_ERR_STATE;
+    if (b.index.sig != null) return cabi.PRISM_ERR_STATE;
     b.setIndex(@as(usize, v));
     return cabi.PRISM_OK;
 }
@@ -1702,14 +1702,14 @@ pub export fn prism_combobox_bind_index(c: ?*cabi.PrismControl, sig_h: ?*cabi.Pr
     if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG;
     // BUG-C (01M1T2JKAH): the new signal is subscribed first (`PRISM_ERR_FULL` leaves the old binding
     // intact) and re-binding the SAME signal must not unsubscribe it: both are `tryBindOptional`'s contract.
-    prism.tryBindOptional(@TypeOf(sn.body.u32.value), &b.index_sig, &b.control, &sn.body.u32, .visual) catch return cabi.PRISM_ERR_FULL;
+    prism.tryBindOptional(@TypeOf(sn.body.u32.value), &b.index.sig, &b.control, &sn.body.u32, .visual) catch return cabi.PRISM_ERR_FULL;
     b.control.invalidate(.visual);
     return cabi.PRISM_OK;
 }
 pub export fn prism_combobox_unbind_index(c: ?*cabi.PrismControl) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.combobox) orelse return cabi.PRISM_ERR_KIND;
-    b.unbind();
+    b.unbindIndex();
     node.control().invalidate(.visual);
     return cabi.PRISM_OK;
 }
@@ -1942,7 +1942,7 @@ pub export fn prism_tabcontrol_new(t: ?*cabi.PrismTree, pages_ptr: ?[*]const Pri
 pub export fn prism_tabcontrol_set_selected(c: ?*cabi.PrismControl, v: u32) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.tabcontrol) orelse return cabi.PRISM_ERR_KIND;
-    if (b.selected_sig != null) return cabi.PRISM_ERR_STATE;
+    if (b.selected.sig != null) return cabi.PRISM_ERR_STATE;
     b.selectTab(@as(usize, v));
     return cabi.PRISM_OK;
 }
@@ -1958,7 +1958,7 @@ pub export fn prism_tabcontrol_bind_selected(c: ?*cabi.PrismControl, sig_h: ?*ca
     if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG;
     // BUG-C (01M1T2JKAH): the new signal is subscribed first (`PRISM_ERR_FULL` leaves the old binding
     // intact) and re-binding the SAME signal must not unsubscribe it: both are `tryBindOptional`'s contract.
-    prism.tryBindOptional(@TypeOf(sn.body.u32.value), &b.selected_sig, &b.control, &sn.body.u32, .measure) catch return cabi.PRISM_ERR_FULL;
+    prism.tryBindOptional(@TypeOf(sn.body.u32.value), &b.selected.sig, &b.control, &sn.body.u32, .measure) catch return cabi.PRISM_ERR_FULL;
     b.control.invalidate(.measure);
     return cabi.PRISM_OK;
 }

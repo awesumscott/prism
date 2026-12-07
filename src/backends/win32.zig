@@ -3706,7 +3706,7 @@ pub const Window = struct {
             try self.realizeOwnerDraw(parent, c);
             return;
         }
-        // The semantic children of a descriptor-populated control (a table's RowItem/CellField, a tree's TreeItem/LabelField, a list's rows)
+        // The semantic children of a descriptor-populated control (a table's RowItem/FieldLeaf, a tree's TreeItem/FieldLeaf, a list's rows)
         // are NOT widgets — the OS control is filled from the descriptor, and a stale `widgets[]` entry on an arena-freed cell crashed `sync`.
         // `win32_realize.zig` decides per kind (only a group descends here).
         for (realize_plan.childrenToRealize(c)) |child| try self.realize(parent, child);

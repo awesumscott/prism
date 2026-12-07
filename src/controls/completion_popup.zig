@@ -279,7 +279,7 @@ pub const CompletionPopup = struct {
     fn childrenFn(c: *const Control) []const *Control {
         // The semantic stubs — the candidate-level nodes the a11y projection walks: role=.listitem,
         // name=candidate text, `selected` on the cursor row. Derived HERE, at the address being walked,
-        // on every call (`deriveSemFace`'s doc) — the ContextMenu/TabControl/DatePicker `children()`
+        // on every call (`deriveSemFace`'s doc) — the ContextMenu/TabControl `children()`
         // shape, const-cast and single-threaded-walk safe. The visual render never reads them.
         const self: *CompletionPopup = @constCast(@as(*const CompletionPopup, @fieldParentPtr("control", c)));
         self.deriveSemFace();

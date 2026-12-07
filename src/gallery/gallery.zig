@@ -665,7 +665,7 @@ test "GalleryScene: page navigation wraps + drives the TabControl selection" {
     var scene: GalleryScene = undefined;
     try scene.init(arena.allocator());
     try testing.expectEqual(@as(usize, 1), scene.nextPage());
-    try testing.expectEqual(@as(usize, 1), scene.tab_ctl.selected);
+    try testing.expectEqual(@as(usize, 1), scene.tab_ctl.selected.local);
     try testing.expectEqual(@as(usize, 0), scene.prevPage());
     try testing.expectEqual(@as(usize, NUM_PAGES - 1), scene.prevPage()); // wraps below 0
     scene.selectPage(4);

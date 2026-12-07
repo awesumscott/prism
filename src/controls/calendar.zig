@@ -1,13 +1,13 @@
 //! `Calendar` — a month grid showing one calendar month.
 //!
 //! Given `year` / `month` fields, renders a 7-column grid (`Su Mo Tu We Th Fr Sa` header row +
-//! day-number rows). The `selected_day` (1-based, null = none; `currentDay()`, `setDay`, the bound signal and
-//! the semantic value state none as 0) is highlighted with the theme accent
+//! day-number rows). The selected day (`day`, a `Bound(u8)`, 1-based, 0 = none; `currentDay()`, `setDay`, the bound signal and
+//! the semantic value) is highlighted with the theme accent
 //! color. `month` is std's `Month`. Arrow keys move the selection: Left/Right = ±1 day, Up/Down = ±1 week; with no selection any
 //! arrow selects day 1. Wrapping across month boundaries is intentionally NOT done (the owning DatePicker
 //! navigates months). Enter/Space
 //! are not consumed here (the DatePicker may act on them). An optional `*Signal(u8)` binding keeps
-//! `selected_day` in sync with external state.
+//! the selected day in sync with external state.
 //!
 //! **Date math is PURE** — never reads a clock. Year/month/selected_day are all caller inputs. Dates are
 //! PROLEPTIC GREGORIAN (the leap rule applies to every year, 1..9999); `init` refuses a month outside
@@ -28,8 +28,7 @@ const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
-const bindOptional = @import("../reactivity/reactivity.zig").bindOptional;
-const unbindOptional = @import("../reactivity/reactivity.zig").unbindOptional;
+const Bound = @import("../reactivity/reactivity.zig").Bound;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -98,11 +97,10 @@ pub const Calendar = struct {
     control: Control,
     year: u16 = 2025,
     month: Month = .jan,
-    /// Selected day (1-based); null = no selection. The 0 of `day_sig` and of the semantic edge is read at
-    /// those edges only (`rawDay`, `semanticValueFn`); write it with `setDay`.
-    selected_day: ?u5 = 1,
-    /// Optional bound signal. When set, `currentDay()` reads through it; `setDay()` writes it.
-    day_sig: ?*Signal(u8) = null,
+    /// Selected day (1-based; 0 = no selection, the way a bound signal and the semantic edge state it):
+    /// the control's own (`day.local`) or read through a bound `Signal(u8)` (`day.sig`). Read it with
+    /// `currentDay()`; write it with `setDay`.
+    day: Bound(u8) = Bound(u8).init(1),
     /// Per-instance foreground override. null ⇒ theme fg.
     fg: ?Color = null,
 
@@ -131,25 +129,19 @@ pub const Calendar = struct {
             },
             .year = year,
             .month = monthOf(month),
-            .selected_day = 1,
         };
     }
 
     // ── Signal binding ────────────────────────────────────────────────────────────────────────────
 
     pub fn bindDay(self: *Calendar, sig: *Signal(u8)) error{TooManySubscribers}!void {
-        try bindOptional(u8, &self.day_sig, &self.control, sig, .visual);
-        self.selected_day = fieldDay(sig.get());
+        try self.day.bind(&self.control, sig, .visual);
+        self.day.local = @min(sig.get(), 31);
     }
 
     pub fn unbindDay(self: *Calendar) void {
-        if (self.day_sig) |sg| self.selected_day = fieldDay(sg.get());
-        unbindOptional(u8, &self.day_sig, null, &self.control);
-    }
-
-    /// A day as the signal / C ABI states it (0 = none) to the stored form.
-    fn fieldDay(d: u8) ?u5 {
-        return if (d == 0) null else @intCast(@min(d, 31));
+        self.day.unbind(&self.control);
+        self.day.local = @min(self.day.local, 31);
     }
 
     /// Current effective selected day (reads through signal if bound), clamped to the month's length so
@@ -162,7 +154,7 @@ pub const Calendar = struct {
     /// The stored day, unclamped (the bound signal's when bound): what month navigation compares to the
     /// new month's length so it can write the clamped day back.
     pub fn rawDay(self: *const Calendar) u8 {
-        return if (self.day_sig) |s| s.get() else self.selected_day orelse 0;
+        return self.day.get(null);
     }
 
     /// Show `year`/`month`, keeping the selected day inside it: a day past the new month's length is
@@ -181,8 +173,7 @@ pub const Calendar = struct {
     pub fn setDay(self: *Calendar, d: u8) void {
         const max = daysIn(self.year, self.month);
         const clamped: u8 = if (d == 0) 0 else @min(d, max);
-        self.selected_day = fieldDay(clamped);
-        if (self.day_sig) |s| s.set(clamped);
+        self.day.set(clamped);
         self.control.invalidate(.visual);
     }
 
@@ -408,7 +399,7 @@ test "Calendar: init defaults" {
     const cal = try Calendar.init(2025, 6);
     try testing.expectEqual(@as(u16, 2025), cal.year);
     try testing.expectEqual(Month.jun, cal.month);
-    try testing.expectEqual(@as(?u5, 1), cal.selected_day);
+    try testing.expectEqual(@as(u8, 1), cal.day.local);
     try testing.expectEqual(core.Role.group, cal.control.role);
     try testing.expect(cal.control.on_keystroke != null);
     try testing.expect(cal.control.nativeWidget() == null);

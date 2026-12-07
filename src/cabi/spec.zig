@@ -311,7 +311,7 @@ pub const specs = [_]ControlSpec{
             // mechanical Bind contract exactly (trySubscribe, the idempotent-rebind fix, invalidate at the
             // same level a real bindX would) — populated so the generic bind-repaint + cross-tree-signal
             // tests exercise the real hand-written export, not just the ctor.
-            .{ .suffix = "text", .field = "text_sig", .kind = .str, .level = .measure },
+            .{ .suffix = "text", .field = "text.sig", .kind = .str, .level = .measure, .unbind_method = "unbindText" },
         },
     },
     .{ .name = "button", .Type = prism.Button, .kind_tag = 1, .frozen = true, .ctor = &.{
@@ -366,9 +366,9 @@ pub const specs = [_]ControlSpec{
         .{ .name = "step_count", .kind = .u32_as_usize },
         .{ .name = "current", .kind = .u32_as_usize, .below = "step_count" },
     }, .setters = &.{
-        .{ .suffix = "current", .method = "setCurrent", .kind = .u32_as_usize, .guard_bind_field = "step_sig", .below_field = "step_count" },
+        .{ .suffix = "current", .method = "setCurrent", .kind = .u32_as_usize, .guard_bind_field = "idx.b.sig", .below_field = "idx.count" },
     }, .binds = &.{
-        .{ .suffix = "step", .field = "step_sig", .kind = .u32, .level = .visual },
+        .{ .suffix = "step", .field = "idx.b.sig", .kind = .u32, .level = .visual, .unbind_method = "unbindStep" },
     }, .callbacks = &.{
         .{ .suffix = "change", .field = "on_change", .kind = .u32 },
     }, .observe = .typed_value },
@@ -376,7 +376,7 @@ pub const specs = [_]ControlSpec{
         .{ .name = "year", .kind = .u16 },
         .{ .name = "month", .kind = .u8 },
     }, .binds = &.{
-        .{ .suffix = "day", .field = "day_sig", .kind = .u8, .level = .visual, .unbind_method = "unbindDay" },
+        .{ .suffix = "day", .field = "day.sig", .kind = .u8, .level = .visual, .unbind_method = "unbindDay" },
     }, .observe = .typed_value },
     .{ .name = "groupbox", .Type = prism.GroupBox, .kind_tag = 12, .ctor = &.{
         .{ .name = "title", .kind = .str },
@@ -438,14 +438,14 @@ pub const specs = [_]ControlSpec{
         .{ .name = "page_count", .kind = .u32_as_usize },
         .{ .name = "current", .kind = .u32_as_usize, .below = "page_count" },
     }, .setters = &.{
-        .{ .suffix = "page", .method = "setPage", .kind = .u32_as_usize, .guard_bind_field = "page_sig", .below_field = "page_count" },
+        .{ .suffix = "page", .method = "setPage", .kind = .u32_as_usize, .guard_bind_field = "idx.b.sig", .below_field = "idx.count" },
     }, .binds = &.{
-        .{ .suffix = "page", .field = "page_sig", .kind = .u32, .level = .visual },
+        .{ .suffix = "page", .field = "idx.b.sig", .kind = .u32, .level = .visual, .unbind_method = "unbindPage" },
     }, .callbacks = &.{
         .{ .suffix = "change", .field = "on_change", .kind = .u32 },
     } },
     // DatePicker: ctor only — like Calendar/WindowLeaf. Its `day` is bindable on the EMBEDDED
-    // `Calendar` (`dp.calendar.day_sig`), not a field of `DatePicker` itself, so the generator (which
+    // `Calendar` (`dp.calendar.day.sig`), not a field of `DatePicker` itself, so the generator (which
     // only sees `Type`'s OWN fields/decls via `@hasField`/`@hasDecl`) cannot bind or set it without a
     // hand adapter reaching through the composite — out of scope for the mechanical table.
     .{ .name = "datepicker", .Type = prism.DatePicker, .kind_tag = 23, .ctor = &.{
@@ -495,11 +495,11 @@ pub const specs = [_]ControlSpec{
         .{ .name = "hour", .kind = .u8, .max = 23 },
         .{ .name = "minute", .kind = .u8, .max = 59 },
     }, .setters = &.{
-        .{ .suffix = "hour", .method = "setHour", .kind = .u8, .guard_bind_field = "hour_sig", .max = 23 },
-        .{ .suffix = "minute", .method = "setMinute", .kind = .u8, .guard_bind_field = "minute_sig", .max = 59 },
+        .{ .suffix = "hour", .method = "setHour", .kind = .u8, .guard_bind_field = "hour.sig", .max = 23 },
+        .{ .suffix = "minute", .method = "setMinute", .kind = .u8, .guard_bind_field = "minute.sig", .max = 59 },
     }, .binds = &.{
-        .{ .suffix = "hour", .field = "hour_sig", .kind = .u8, .level = .visual, .unbind_method = "unbindHour" },
-        .{ .suffix = "minute", .field = "minute_sig", .kind = .u8, .level = .visual, .unbind_method = "unbindMinute" },
+        .{ .suffix = "hour", .field = "hour.sig", .kind = .u8, .level = .visual, .unbind_method = "unbindHour" },
+        .{ .suffix = "minute", .field = "minute.sig", .kind = .u8, .level = .visual, .unbind_method = "unbindMinute" },
     }, .callbacks = &.{
         .{ .suffix = "change", .field = "on_change", .kind = .u8_u8 },
     } },
@@ -517,9 +517,9 @@ pub const specs = [_]ControlSpec{
         .{ .name = "name", .kind = .str },
         .{ .name = "items", .kind = .items_str },
     }, .setters = &.{
-        .{ .suffix = "index", .method = "setIndex", .kind = .u32_as_usize, .guard_bind_field = "index_sig" },
+        .{ .suffix = "index", .method = "setIndex", .kind = .u32_as_usize, .guard_bind_field = "index.sig" },
     }, .binds = &.{
-        .{ .suffix = "index", .field = "index_sig", .kind = .u32, .level = .visual },
+        .{ .suffix = "index", .field = "index.sig", .kind = .u32, .level = .visual, .unbind_method = "unbindIndex" },
     }, .callbacks = &.{
         .{ .suffix = "change", .field = "on_change", .kind = .u32 },
     } },
@@ -565,9 +565,9 @@ pub const specs = [_]ControlSpec{
             .{ .name = "content", .kind = .child },
         } },
     }, .setters = &.{
-        .{ .suffix = "selected", .method = "selectTab", .kind = .u32_as_usize, .guard_bind_field = "selected_sig" },
+        .{ .suffix = "selected", .method = "selectTab", .kind = .u32_as_usize, .guard_bind_field = "selected.sig" },
     }, .binds = &.{
-        .{ .suffix = "selected", .field = "selected_sig", .kind = .u32, .level = .measure, .unbind_method = "unbindSelected" },
+        .{ .suffix = "selected", .field = "selected.sig", .kind = .u32, .level = .measure, .unbind_method = "unbindSelected" },
     } },
     // Grid — the highest-value class-C item (c-abi.md §12): `Track` (a tagged union) needs `items_track`
     // (see `ArgKind`'s doc); `placement` (`GridPos{row,col}`, a plain struct — no real "conversion",
