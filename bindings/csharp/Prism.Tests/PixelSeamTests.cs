@@ -436,6 +436,40 @@ public class PixelSeamTests
         }
     }
 
+    // ── IME composition on the pixel seam (c-abi.md §9j, ABI 5.1) ────────────────────────────────────
+
+    [Fact]
+    public void SetPreedit_then_Text_unchanged()
+    {
+        using var tree = new PrismTree();
+        var ti = new TextInput(tree);
+        tree.Root = ti;
+        tree.LayoutPixels(240, 40, PrismTheme.Native);
+        tree.SetFocus(ti);
+        tree.SendKey('a');
+        tree.SendKey('b');
+        Assert.True(tree.SetPreedit("\u306B", 1));
+        Assert.Equal("ab", ti.Text);
+        Assert.True(tree.SetPreedit(""));
+        Assert.Equal("ab", ti.Text);
+        Assert.False(tree.TakeCompositionCancel());
+    }
+
+    [Fact]
+    public void TryGetTextAnchor_false_without_text_focus()
+    {
+        var (tree, alpha, _) = BuildPixelTree();
+        using (tree)
+        {
+            Assert.Equal(PrismStatus.State, Assert.Throws<PrismException>(() => tree.TryGetTextAnchor(out _, out _, out _, out _)).Status);
+            tree.LayoutPixels(240, 120, PrismTheme.Native);
+            tree.SetFocus(alpha);
+            Assert.False(tree.TryGetTextAnchor(out int x, out int y, out int w, out int h));
+            Assert.Equal((0, 0, 0, 0), (x, y, w, h));
+            Assert.False(tree.SetPreedit("x"));
+        }
+    }
+
     // ── the pointer stream (c-abi.md §9d) ────────────────────────────────────────────────────────────
 
     private static (PrismTree tree, Slider slider, List<float> values) BuildSliderTree()

@@ -300,7 +300,9 @@ uint32_t prism_abi_version(void);
                                 depth) -- and TreeView's depth parse tightened to the strict §3a rule (a
                                 behavior change a caller could observe): one bump, both changes (01M28J4MT,
                                 01M28K41M). */
-#define PRISM_ABI_MINOR 0u  /* major 5: (0, 01M970B84) the keystroke wire form (above). Previous, major 4: (11, 01M93SW0QV) the clipboard call that says what its OK was --
+#define PRISM_ABI_MINOR 1u  /* major 5: (1, 01M972P74) prism_tree_preedit, prism_tree_text_anchor, prism_tree_take_composition_cancel
+                                (the pixel seam's IME composition, c-abi.md §9j); additive, an ABI-5.0 caller links and runs
+                                unchanged. (0, 01M970B84) the keystroke wire form (above). Previous, major 4: (11, 01M93SW0QV) the clipboard call that says what its OK was --
                                 prism_clipboard_set_text_ex(text, len, out_sent): out_sent 1 = the host sent a request
                                 nothing can confirm (a terminal's OSC 52, the browser), 0 = a native clipboard confirmed
                                 it (c-abi.md §9g). One new symbol, nothing existing touched; prism_clipboard_set_text

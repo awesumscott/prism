@@ -300,7 +300,9 @@ uint32_t prism_abi_version(void);
                                 depth) -- and TreeView's depth parse tightened to the strict §3a rule (a
                                 behavior change a caller could observe): one bump, both changes (01M28J4MT,
                                 01M28K41M). */
-#define PRISM_ABI_MINOR 0u  /* major 5: (0, 01M970B84) the keystroke wire form (above). Previous, major 4: (11, 01M93SW0QV) the clipboard call that says what its OK was --
+#define PRISM_ABI_MINOR 1u  /* major 5: (1, 01M972P74) prism_tree_preedit, prism_tree_text_anchor, prism_tree_take_composition_cancel
+                                (the pixel seam's IME composition, c-abi.md §9j); additive, an ABI-5.0 caller links and runs
+                                unchanged. (0, 01M970B84) the keystroke wire form (above). Previous, major 4: (11, 01M93SW0QV) the clipboard call that says what its OK was --
                                 prism_clipboard_set_text_ex(text, len, out_sent): out_sent 1 = the host sent a request
                                 nothing can confirm (a terminal's OSC 52, the browser), 0 = a native clipboard confirmed
                                 it (c-abi.md §9g). One new symbol, nothing existing touched; prism_clipboard_set_text
@@ -1157,6 +1159,27 @@ int32_t prism_tree_key_edge(PrismTree* t, uint8_t key, uint8_t action, uint8_t m
  * synthetic up to each consumer) and the pointer: a host that lost focus never sees the matching ups.
  * PRISM_ERR_STATE before prism_tree_layout_px. */
 int32_t prism_tree_host_focus(PrismTree* t, uint8_t focused);
+/* ── the pixel seam's IME composition (c-abi.md §9j, 01M972P74) ─────────────────────────────────── *
+ * Additive at PRISM_ABI_MINOR 1 (major 5): an ABI-5.0 caller links and runs against this library unchanged. A host
+ * that does nothing keeps the platform's own composition window. */
+/* PRISM_PREEDIT_NO_CURSOR: prism_tree_preedit's cursor_start for "no cursor" (the cursor sits at the composition's end). */
+#define PRISM_PREEDIT_NO_CURSOR 0xFFFFFFFFu
+/* Hand the focused text control the composition (preedit) the host's IME has in progress: UTF-8, `len` bytes. It is
+ * DRAWN by the focused text control at its caret, underlined, and is never in any text getter (prism_textinput_get_text
+ * and friends). cursor_start/cursor_end are a byte range into the text (a caret when equal, else the clause being
+ * converted); PRISM_PREEDIT_NO_CURSOR in cursor_start means none, start > end is PRISM_ERR_ARG. len = 0 clears it;
+ * invalid UTF-8 also clears it (not an error). A NULL ptr with len > 0 is PRISM_ERR_NULL. *out_taken (may be NULL) = 1
+ * iff a focused control drew it. The host sends an EMPTY preedit when its composition ends or is cancelled, BEFORE it
+ * commits the text through prism_tree_key. PRISM_ERR_STATE before prism_tree_layout_px. */
+int32_t prism_tree_preedit(PrismTree* t, const uint8_t* ptr, size_t len, uint32_t cursor_start, uint32_t cursor_end, uint8_t* out_taken);
+/* The focused text control's caret rect in surface pixels (where the composition's cursor is, after the preedit). Call
+ * it after each frame while a text control is focused and place the IME window there. *out_active = 1 with the rect
+ * when a text control is focused, else 0 and the rect zeroed. Every out-pointer may be NULL.
+ * PRISM_ERR_STATE before prism_tree_layout_px. */
+int32_t prism_tree_text_anchor(PrismTree* t, int32_t* out_x, int32_t* out_y, uint32_t* out_w, uint32_t* out_h, uint8_t* out_active);
+/* 1 once after prism committed a composition itself on an internal focus move (the host's IME still holds it), then 0:
+ * tell the IME to discard it (ImmNotifyIME(CPS_CANCEL), or the platform's equivalent). 0 for a NULL tree. */
+uint8_t prism_tree_take_composition_cancel(PrismTree* t);
 /* Show a host-owned w x h pixel buffer in an Image: `pixels` points at `len` uint32_t, row-major
  * 0x00RRGGBB. The buffer is BORROWED, not copied: it must stay valid and unmoved until the next
  * prism_image_set_pixels / prism_image_clear_pixels on this image or prism_tree_destroy. Calling this

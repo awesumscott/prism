@@ -1312,6 +1312,16 @@ are gone (TextArea was the only user). C#: `TextArea : IStrChanged` with `event 
 `AppendLine(string)`; the `Text` setter throws `PRISM_ERR_ARG` for text over 4096 UTF-8 bytes. No version number moves
 for any of it.
 
+### 9j-i. Composition (preedit) on the pixel seam (major 5, minor 1, 01M972P74)
+
+A host that presents prism's pixels in its own window owns the platform IME. Three additive exports (`PRISM_ABI_MINOR` 0 → 1) let it place the candidate window and hand prism the composition to draw:
+
+- `prism_tree_preedit(t, ptr, len, cursor_start, cursor_end, out_taken)`: the composition in progress, drawn underlined by the focused text control at its caret and never in any text getter. `cursor_start`/`cursor_end` are a byte range into the text (`PRISM_PREEDIT_NO_CURSOR` in `cursor_start`: none; start > end is `PRISM_ERR_ARG`; each end clamps to `u16`). `len == 0` clears; invalid UTF-8 also clears. `*out_taken` is 1 iff a focused control drew it. A NULL `ptr` with `len > 0` is `PRISM_ERR_NULL`; a tree with no pixel session is `PRISM_ERR_STATE`.
+- `prism_tree_text_anchor(t, &x, &y, &w, &h, &active)`: the focused text control's caret rect in surface pixels (after the preedit), `active` 0 and zeros when none. Every out-pointer is optional.
+- `prism_tree_take_composition_cancel(t)`: 1 once after prism committed the composition itself on an internal focus move (the preedit's text was inserted into its old owner), then 0. The host tells its IME to discard what it still holds (`ImmNotifyIME(CPS_CANCEL)`).
+
+Call order: `prism_tree_text_anchor` after each frame, moving the IME window; `prism_tree_preedit` on every composition change; an empty preedit when the composition ends or is cancelled, before committing the text through `prism_tree_key`; `prism_tree_take_composition_cancel` after each frame. A host that does nothing keeps today's behaviour (the platform's own composition window). C#: `SetPreedit(text, cursor)` (cursor a UTF-16 index), `TryGetTextAnchor`, `TakeCompositionCancel`.
+
 ## Rejected
 
 - **Expose raw `*Control` as the handle.** Cheaper by one tag compare; makes every wrong-typed call
