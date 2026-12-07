@@ -280,6 +280,9 @@ pub const ControlSpec = struct {
     /// generator alone defines for frozen and mechanical entries alike (a template consumes its
     /// `Prism<desc_name>`, never declares it — one definition, from this table).
     frozen: bool = false,
+    /// The C# wrapper class (and file) name when it is not the bare name of `Type`: a frozen entry typed at a generic
+    /// instantiation (TextInput/TextArea/Console/Repl, `@typeName` = `ConsoleTyped(...)`) names its alias here.
+    cs_class: ?[]const u8 = null,
     /// The Zig-side constructor to call — `Type.init(...)` unless overridden (`Separator.initOriented`).
     ctor_fn: []const u8 = "init",
     ctor: []const CtorArg,
@@ -586,10 +589,10 @@ pub const specs = [_]ControlSpec{
     // ACCURATE, not a placeholder: all four real ctors (`.init()`) are genuinely zero-arg — the frozen
     // template supplies the real body; this entry exists only to register the Kind + Node.body arm and
     // pass the generator's `@hasDecl(Type, "init")` comptime check.
-    .{ .name = "textinput", .Type = prism.TextInput, .kind_tag = 43, .frozen = true, .ctor = &.{} },
-    .{ .name = "textarea", .Type = prism.TextArea, .kind_tag = 44, .frozen = true, .ctor = &.{} },
-    .{ .name = "console", .Type = prism.Console, .kind_tag = 45, .frozen = true, .ctor = &.{} },
-    .{ .name = "repl", .Type = prism.Repl, .kind_tag = 46, .frozen = true, .ctor = &.{} },
+    .{ .name = "textinput", .Type = prism.TextInput, .cs_class = "TextInput", .kind_tag = 43, .frozen = true, .ctor = &.{} },
+    .{ .name = "textarea", .Type = prism.TextArea, .cs_class = "TextArea", .kind_tag = 44, .frozen = true, .ctor = &.{} },
+    .{ .name = "console", .Type = prism.Console, .cs_class = "Console", .kind_tag = 45, .frozen = true, .ctor = &.{} },
+    .{ .name = "repl", .Type = prism.Repl, .cs_class = "Repl", .kind_tag = 46, .frozen = true, .ctor = &.{} },
 
     // ── class D (hand adapters, 01M1ST0E4) — a ctor-arg shape with no mechanical rendering: a
     // *Signal(usize) bound at construction (RadioButton — the template trySubscribes it), a CapSet held

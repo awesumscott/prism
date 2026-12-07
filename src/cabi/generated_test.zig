@@ -112,6 +112,7 @@ test "generated: textblock's typed exports return PRISM_ERR_KIND on a wrong-kind
     const t = treePtr(&tree);
     const other = generated.prism_avatar_new(t, "Z", 1).?;
     try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_textblock_bind_text(other, null));
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_textblock_unbind_text(other));
 }
 
 test "generated: prism_textblock_bind_text then a signal set repaints" {
@@ -143,6 +144,27 @@ test "generated: prism_textblock_bind_text rejects a cross-tree signal" {
     const other_t = treePtr(&other_tree);
     const sig = cabi.prism_signal_str_new(other_t, "a", 1).?;
     try testing.expectEqual(cabi.PRISM_ERR_ARG, generated.prism_textblock_bind_text(ctrl, sig));
+}
+
+test "generated: prism_textblock_unbind_text detaches the signal (a later set paints nothing)" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_textblock_new(t, "x", 1).?;
+    const sig = cabi.prism_signal_str_new(t, "a", 1).?;
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_textblock_bind_text(ctrl, sig));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_textblock_unbind_text(ctrl));
+    var painted: u8 = 0;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted)); // the unbind's own repaint
+    var before: [512]u8 = undefined;
+    const blen = snapshotRows(t, 12, &before);
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_signal_str_set(sig, "bb", 2));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 0), painted);
+    var after: [512]u8 = undefined;
+    const alen = snapshotRows(t, 12, &after);
+    try testing.expect(std.mem.eql(u8, before[0..blen], after[0..alen]));
 }
 
 test "generated: prism_button_new returns non-NULL" {
@@ -249,6 +271,7 @@ test "generated: progressbar's typed exports return PRISM_ERR_KIND on a wrong-ki
     const other = generated.prism_avatar_new(t, "Z", 1).?;
     try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_progressbar_set_value(other, 0));
     try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_progressbar_bind_value(other, null));
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_progressbar_unbind_value(other));
 }
 
 test "generated: prism_progressbar_set_value round trip (rendered output changes)" {
@@ -299,6 +322,27 @@ test "generated: prism_progressbar_bind_value rejects a cross-tree signal" {
     try testing.expectEqual(cabi.PRISM_ERR_ARG, generated.prism_progressbar_bind_value(ctrl, sig));
 }
 
+test "generated: prism_progressbar_unbind_value detaches the signal (a later set paints nothing)" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_progressbar_new(t, "x", 1).?;
+    const sig = cabi.prism_signal_f32_new(t, 0.1).?;
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_progressbar_bind_value(ctrl, sig));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_progressbar_unbind_value(ctrl));
+    var painted: u8 = 0;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted)); // the unbind's own repaint
+    var before: [512]u8 = undefined;
+    const blen = snapshotRows(t, 12, &before);
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_signal_f32_set(sig, 0.9));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 0), painted);
+    var after: [512]u8 = undefined;
+    const alen = snapshotRows(t, 12, &after);
+    try testing.expect(std.mem.eql(u8, before[0..blen], after[0..alen]));
+}
+
 test "generated: prism_slider_new returns non-NULL" {
     var tree = newTree();
     defer tree.deinit();
@@ -314,6 +358,7 @@ test "generated: slider's typed exports return PRISM_ERR_KIND on a wrong-kind ha
     const other = generated.prism_avatar_new(t, "Z", 1).?;
     try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_slider_set_value(other, 0));
     try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_slider_bind_value(other, null));
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_slider_unbind_value(other));
     try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_slider_on_change(other, null));
 }
 
@@ -365,6 +410,27 @@ test "generated: prism_slider_bind_value rejects a cross-tree signal" {
     try testing.expectEqual(cabi.PRISM_ERR_ARG, generated.prism_slider_bind_value(ctrl, sig));
 }
 
+test "generated: prism_slider_unbind_value detaches the signal (a later set paints nothing)" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_slider_new(t, 0, 1, 0.1, 0.5).?;
+    const sig = cabi.prism_signal_f32_new(t, 0.1).?;
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_slider_bind_value(ctrl, sig));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_slider_unbind_value(ctrl));
+    var painted: u8 = 0;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted)); // the unbind's own repaint
+    var before: [512]u8 = undefined;
+    const blen = snapshotRows(t, 12, &before);
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_signal_f32_set(sig, 0.9));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 0), painted);
+    var after: [512]u8 = undefined;
+    const alen = snapshotRows(t, 12, &after);
+    try testing.expect(std.mem.eql(u8, before[0..blen], after[0..alen]));
+}
+
 test "generated: prism_slider_on_change registers cleanly" {
     var tree = newTree();
     defer tree.deinit();
@@ -398,6 +464,7 @@ test "generated: scrollbar's typed exports return PRISM_ERR_KIND on a wrong-kind
     const other = generated.prism_avatar_new(t, "Z", 1).?;
     try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_scrollbar_set_value(other, 0));
     try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_scrollbar_bind_value(other, null));
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_scrollbar_unbind_value(other));
     try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_scrollbar_on_change(other, null));
 }
 
@@ -449,6 +516,27 @@ test "generated: prism_scrollbar_bind_value rejects a cross-tree signal" {
     try testing.expectEqual(cabi.PRISM_ERR_ARG, generated.prism_scrollbar_bind_value(ctrl, sig));
 }
 
+test "generated: prism_scrollbar_unbind_value detaches the signal (a later set paints nothing)" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_scrollbar_new(t, 0).?;
+    const sig = cabi.prism_signal_f32_new(t, 0.1).?;
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_scrollbar_bind_value(ctrl, sig));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_scrollbar_unbind_value(ctrl));
+    var painted: u8 = 0;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted)); // the unbind's own repaint
+    var before: [512]u8 = undefined;
+    const blen = snapshotRows(t, 12, &before);
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_signal_f32_set(sig, 0.9));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 0), painted);
+    var after: [512]u8 = undefined;
+    const alen = snapshotRows(t, 12, &after);
+    try testing.expect(std.mem.eql(u8, before[0..blen], after[0..alen]));
+}
+
 test "generated: prism_scrollbar_on_change registers cleanly" {
     var tree = newTree();
     defer tree.deinit();
@@ -482,6 +570,7 @@ test "generated: stepper's typed exports return PRISM_ERR_KIND on a wrong-kind h
     const other = generated.prism_avatar_new(t, "Z", 1).?;
     try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_stepper_set_current(other, 0));
     try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_stepper_bind_step(other, null));
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_stepper_unbind_step(other));
     try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_stepper_on_change(other, null));
 }
 
@@ -563,6 +652,27 @@ test "generated: prism_stepper_bind_step rejects a cross-tree signal" {
     try testing.expectEqual(cabi.PRISM_ERR_ARG, generated.prism_stepper_bind_step(ctrl, sig));
 }
 
+test "generated: prism_stepper_unbind_step detaches the signal (a later set paints nothing)" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_stepper_new(t, 5, 1).?;
+    const sig = cabi.prism_signal_u32_new(t, 1).?;
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_stepper_bind_step(ctrl, sig));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_stepper_unbind_step(ctrl));
+    var painted: u8 = 0;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted)); // the unbind's own repaint
+    var before: [512]u8 = undefined;
+    const blen = snapshotRows(t, 12, &before);
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_signal_u32_set(sig, 3));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 0), painted);
+    var after: [512]u8 = undefined;
+    const alen = snapshotRows(t, 12, &after);
+    try testing.expect(std.mem.eql(u8, before[0..blen], after[0..alen]));
+}
+
 test "generated: prism_stepper_on_change registers cleanly" {
     var tree = newTree();
     defer tree.deinit();
@@ -595,6 +705,7 @@ test "generated: calendar's typed exports return PRISM_ERR_KIND on a wrong-kind 
     const t = treePtr(&tree);
     const other = generated.prism_avatar_new(t, "Z", 1).?;
     try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_calendar_bind_day(other, null));
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_calendar_unbind_day(other));
 }
 
 test "generated: prism_calendar_bind_day then a signal set repaints" {
@@ -641,6 +752,27 @@ test "generated: prism_calendar_bind_day rejects a cross-tree signal" {
     const other_t = treePtr(&other_tree);
     const sig = cabi.prism_signal_u8_new(other_t, 5).?;
     try testing.expectEqual(cabi.PRISM_ERR_ARG, generated.prism_calendar_bind_day(ctrl, sig));
+}
+
+test "generated: prism_calendar_unbind_day detaches the signal (a later set paints nothing)" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_calendar_new(t, 2024, 1).?;
+    const sig = cabi.prism_signal_u8_new(t, 5).?;
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_calendar_bind_day(ctrl, sig));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_calendar_unbind_day(ctrl));
+    var painted: u8 = 0;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted)); // the unbind's own repaint
+    var before: [512]u8 = undefined;
+    const blen = snapshotRows(t, 12, &before);
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_signal_u8_set(sig, 20));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 0), painted);
+    var after: [512]u8 = undefined;
+    const alen = snapshotRows(t, 12, &after);
+    try testing.expect(std.mem.eql(u8, before[0..blen], after[0..alen]));
 }
 
 test "generated: prism_groupbox_new returns non-NULL" {
@@ -828,6 +960,7 @@ test "generated: numericupdown's typed exports return PRISM_ERR_KIND on a wrong-
     const other = generated.prism_avatar_new(t, "Z", 1).?;
     try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_numericupdown_set_value(other, 0));
     try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_numericupdown_bind_value(other, null));
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_numericupdown_unbind_value(other));
     try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_numericupdown_on_change(other, null));
 }
 
@@ -879,6 +1012,27 @@ test "generated: prism_numericupdown_bind_value rejects a cross-tree signal" {
     try testing.expectEqual(cabi.PRISM_ERR_ARG, generated.prism_numericupdown_bind_value(ctrl, sig));
 }
 
+test "generated: prism_numericupdown_unbind_value detaches the signal (a later set paints nothing)" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_numericupdown_new(t, 0, 1, 0.1, 0.5).?;
+    const sig = cabi.prism_signal_f32_new(t, 0.1).?;
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_numericupdown_bind_value(ctrl, sig));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_numericupdown_unbind_value(ctrl));
+    var painted: u8 = 0;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted)); // the unbind's own repaint
+    var before: [512]u8 = undefined;
+    const blen = snapshotRows(t, 12, &before);
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_signal_f32_set(sig, 0.9));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 0), painted);
+    var after: [512]u8 = undefined;
+    const alen = snapshotRows(t, 12, &after);
+    try testing.expect(std.mem.eql(u8, before[0..blen], after[0..alen]));
+}
+
 test "generated: prism_numericupdown_on_change registers cleanly" {
     var tree = newTree();
     defer tree.deinit();
@@ -912,6 +1066,7 @@ test "generated: pagination's typed exports return PRISM_ERR_KIND on a wrong-kin
     const other = generated.prism_avatar_new(t, "Z", 1).?;
     try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_pagination_set_page(other, 0));
     try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_pagination_bind_page(other, null));
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_pagination_unbind_page(other));
     try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_pagination_on_change(other, null));
 }
 
@@ -961,6 +1116,27 @@ test "generated: prism_pagination_bind_page rejects a cross-tree signal" {
     const other_t = treePtr(&other_tree);
     const sig = cabi.prism_signal_u32_new(other_t, 1).?;
     try testing.expectEqual(cabi.PRISM_ERR_ARG, generated.prism_pagination_bind_page(ctrl, sig));
+}
+
+test "generated: prism_pagination_unbind_page detaches the signal (a later set paints nothing)" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_pagination_new(t, 5, 1).?;
+    const sig = cabi.prism_signal_u32_new(t, 1).?;
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_pagination_bind_page(ctrl, sig));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_pagination_unbind_page(ctrl));
+    var painted: u8 = 0;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted)); // the unbind's own repaint
+    var before: [512]u8 = undefined;
+    const blen = snapshotRows(t, 12, &before);
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_signal_u32_set(sig, 3));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 0), painted);
+    var after: [512]u8 = undefined;
+    const alen = snapshotRows(t, 12, &after);
+    try testing.expect(std.mem.eql(u8, before[0..blen], after[0..alen]));
 }
 
 test "generated: prism_pagination_on_change registers cleanly" {
@@ -1156,7 +1332,9 @@ test "generated: timepicker's typed exports return PRISM_ERR_KIND on a wrong-kin
     try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_timepicker_set_hour(other, 0));
     try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_timepicker_set_minute(other, 0));
     try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_timepicker_bind_hour(other, null));
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_timepicker_unbind_hour(other));
     try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_timepicker_bind_minute(other, null));
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_timepicker_unbind_minute(other));
     try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_timepicker_on_change(other, null));
 }
 
@@ -1225,6 +1403,27 @@ test "generated: prism_timepicker_bind_hour rejects a cross-tree signal" {
     try testing.expectEqual(cabi.PRISM_ERR_ARG, generated.prism_timepicker_bind_hour(ctrl, sig));
 }
 
+test "generated: prism_timepicker_unbind_hour detaches the signal (a later set paints nothing)" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_timepicker_new(t, 1, 1).?;
+    const sig = cabi.prism_signal_u8_new(t, 5).?;
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_timepicker_bind_hour(ctrl, sig));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_timepicker_unbind_hour(ctrl));
+    var painted: u8 = 0;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted)); // the unbind's own repaint
+    var before: [512]u8 = undefined;
+    const blen = snapshotRows(t, 12, &before);
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_signal_u8_set(sig, 20));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 0), painted);
+    var after: [512]u8 = undefined;
+    const alen = snapshotRows(t, 12, &after);
+    try testing.expect(std.mem.eql(u8, before[0..blen], after[0..alen]));
+}
+
 test "generated: prism_timepicker_bind_minute then a signal set repaints" {
     var tree = newTree();
     defer tree.deinit();
@@ -1254,6 +1453,27 @@ test "generated: prism_timepicker_bind_minute rejects a cross-tree signal" {
     const other_t = treePtr(&other_tree);
     const sig = cabi.prism_signal_u8_new(other_t, 5).?;
     try testing.expectEqual(cabi.PRISM_ERR_ARG, generated.prism_timepicker_bind_minute(ctrl, sig));
+}
+
+test "generated: prism_timepicker_unbind_minute detaches the signal (a later set paints nothing)" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_timepicker_new(t, 1, 1).?;
+    const sig = cabi.prism_signal_u8_new(t, 5).?;
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_timepicker_bind_minute(ctrl, sig));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_timepicker_unbind_minute(ctrl));
+    var painted: u8 = 0;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted)); // the unbind's own repaint
+    var before: [512]u8 = undefined;
+    const blen = snapshotRows(t, 12, &before);
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_signal_u8_set(sig, 20));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 0), painted);
+    var after: [512]u8 = undefined;
+    const alen = snapshotRows(t, 12, &after);
+    try testing.expect(std.mem.eql(u8, before[0..blen], after[0..alen]));
 }
 
 test "generated: prism_timepicker_on_change registers cleanly" {
@@ -1361,6 +1581,7 @@ test "generated: combobox's typed exports return PRISM_ERR_KIND on a wrong-kind 
     const other = generated.prism_avatar_new(t, "Z", 1).?;
     try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_combobox_set_index(other, 0));
     try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_combobox_bind_index(other, null));
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_combobox_unbind_index(other));
     try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_combobox_on_change(other, null));
 }
 
@@ -1431,6 +1652,34 @@ test "generated: prism_combobox_bind_index rejects a cross-tree signal" {
     const other_t = treePtr(&other_tree);
     const sig = cabi.prism_signal_u32_new(other_t, 1).?;
     try testing.expectEqual(cabi.PRISM_ERR_ARG, generated.prism_combobox_bind_index(ctrl, sig));
+}
+
+test "generated: prism_combobox_unbind_index detaches the signal (a later set paints nothing)" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const items_strs = [_][]const u8{ "aa", "bb", "cc", "dd" };
+    var items_ptrs: [items_strs.len]?[*]const u8 = undefined;
+    var items_lens: [items_strs.len]usize = undefined;
+    for (items_strs, 0..) |_it, _idx| {
+        items_ptrs[_idx] = _it.ptr;
+        items_lens[_idx] = _it.len;
+    }
+    const ctrl = generated.prism_combobox_new(t, "x", 1, &items_ptrs, &items_lens, items_strs.len).?;
+    const sig = cabi.prism_signal_u32_new(t, 1).?;
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_combobox_bind_index(ctrl, sig));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_combobox_unbind_index(ctrl));
+    var painted: u8 = 0;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted)); // the unbind's own repaint
+    var before: [512]u8 = undefined;
+    const blen = snapshotRows(t, 12, &before);
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_signal_u32_set(sig, 3));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 0), painted);
+    var after: [512]u8 = undefined;
+    const alen = snapshotRows(t, 12, &after);
+    try testing.expect(std.mem.eql(u8, before[0..blen], after[0..alen]));
 }
 
 test "generated: prism_combobox_on_change registers cleanly" {
@@ -1719,6 +1968,7 @@ test "generated: tabcontrol's typed exports return PRISM_ERR_KIND on a wrong-kin
     const other = generated.prism_avatar_new(t, "Z", 1).?;
     try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_tabcontrol_set_selected(other, 0));
     try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_tabcontrol_bind_selected(other, null));
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_tabcontrol_unbind_selected(other));
 }
 
 test "generated: prism_tabcontrol_set_selected round trip (rendered output changes)" {
@@ -1797,6 +2047,37 @@ test "generated: prism_tabcontrol_bind_selected rejects a cross-tree signal" {
     const other_t = treePtr(&other_tree);
     const sig = cabi.prism_signal_u32_new(other_t, 1).?;
     try testing.expectEqual(cabi.PRISM_ERR_ARG, generated.prism_tabcontrol_bind_selected(ctrl, sig));
+}
+
+test "generated: prism_tabcontrol_unbind_selected detaches the signal (a later set paints nothing)" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const pages_c0 = generated.prism_textblock_new(t, "T0", 2).?;
+    const pages_c1 = generated.prism_textblock_new(t, "T1", 2).?;
+    const pages_c2 = generated.prism_textblock_new(t, "T2", 2).?;
+    const pages_c3 = generated.prism_textblock_new(t, "T3", 2).?;
+    const pages_items = [_]generated.PrismTabPage{
+        .{ .title_ptr = "One", .title_len = 3, .content = pages_c0 },
+        .{ .title_ptr = "Two", .title_len = 3, .content = pages_c1 },
+        .{ .title_ptr = "Three", .title_len = 5, .content = pages_c2 },
+        .{ .title_ptr = "Four", .title_len = 4, .content = pages_c3 },
+    };
+    const ctrl = generated.prism_tabcontrol_new(t, &pages_items, pages_items.len).?;
+    const sig = cabi.prism_signal_u32_new(t, 1).?;
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_tabcontrol_bind_selected(ctrl, sig));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_tabcontrol_unbind_selected(ctrl));
+    var painted: u8 = 0;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted)); // the unbind's own repaint
+    var before: [512]u8 = undefined;
+    const blen = snapshotRows(t, 12, &before);
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_signal_u32_set(sig, 3));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 0), painted);
+    var after: [512]u8 = undefined;
+    const alen = snapshotRows(t, 12, &after);
+    try testing.expect(std.mem.eql(u8, before[0..blen], after[0..alen]));
 }
 
 test "generated: prism_grid_new returns non-NULL" {
@@ -2211,6 +2492,7 @@ test "generated: list's typed exports return PRISM_ERR_KIND on a wrong-kind hand
     const t = treePtr(&tree);
     const other = generated.prism_avatar_new(t, "Z", 1).?;
     try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_list_bind_selected(other, null));
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_list_unbind_selected(other));
 }
 
 test "generated: prism_list_bind_selected then a signal set repaints" {
@@ -2259,6 +2541,34 @@ test "generated: prism_list_bind_selected rejects a cross-tree signal" {
     const other_t = treePtr(&other_tree);
     const sig = cabi.prism_signal_u32_new(other_t, 1).?;
     try testing.expectEqual(cabi.PRISM_ERR_ARG, generated.prism_list_bind_selected(ctrl, sig));
+}
+
+test "generated: prism_list_unbind_selected detaches the signal (a later set paints nothing)" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const items_strs = [_][]const u8{ "aa", "bb", "cc", "dd" };
+    var items_ptrs: [items_strs.len]?[*]const u8 = undefined;
+    var items_lens: [items_strs.len]usize = undefined;
+    for (items_strs, 0..) |_it, _idx| {
+        items_ptrs[_idx] = _it.ptr;
+        items_lens[_idx] = _it.len;
+    }
+    const ctrl = generated.prism_list_new(t, &items_ptrs, &items_lens, items_strs.len).?;
+    const sig = cabi.prism_signal_u32_new(t, 1).?;
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_list_bind_selected(ctrl, sig));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_list_unbind_selected(ctrl));
+    var painted: u8 = 0;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted)); // the unbind's own repaint
+    var before: [512]u8 = undefined;
+    const blen = snapshotRows(t, 12, &before);
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_signal_u32_set(sig, 3));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 0), painted);
+    var after: [512]u8 = undefined;
+    const alen = snapshotRows(t, 12, &after);
+    try testing.expect(std.mem.eql(u8, before[0..blen], after[0..alen]));
 }
 
 test "generated: prism_tableview_new returns non-NULL" {

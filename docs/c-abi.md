@@ -977,8 +977,8 @@ marshal as distinct types of whatever layouts each happened to have.
 Every other spec entry (`frozen = false`) is genuinely mechanical: the generator derives its
 ctor/setter/bind/callback exports (Zig, header, AND the C# wrapper class) from the table alone, and a
 spec naming a field or method the control doesn't have is a **compile error in the generator itself**
-(`@hasField`/`@hasDecl` against `Type`), not a runtime surprise. Four mechanical entries
-(Tag/PropertyGrid/CompletionPopup/StatusBar) ALSO carry a hand export beside their table row (see
+(`@hasField`/`@hasDecl` against `Type`), not a runtime surprise. Five mechanical entries
+(Tag/PropertyGrid/CompletionPopup/StatusBar/Image) ALSO carry a hand export beside their table row (see
 01M1SZMYSK's paragraph below); for these the generated C# class is `partial` and a hand-written
 `bindings/csharp/Prism/Controls/<Name>.Extra.cs` (outside `Generated/`, so cabi-check never diffs it)
 supplies that hand half — symmetric with `cabi.zig`'s own "hand export beside the mechanical entry"

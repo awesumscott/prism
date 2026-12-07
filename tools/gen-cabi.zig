@@ -42,6 +42,28 @@ fn hasFieldPath(comptime T: type, comptime path: []const u8) bool {
     return true;
 }
 
+/// The stored template `frozen/<name><ext>` of the FROZEN entry `name` (a hand-adapted control's verbatim Zig
+/// body, header block, C# P/Invoke block or C# wrapper class), embedded by the table's own name: a frozen entry
+/// needs no second list to name its files.
+fn frozenFile(comptime ext: []const u8, name: []const u8) []const u8 {
+    inline for (specs) |s| {
+        if (s.frozen and std.mem.eql(u8, s.name, name)) return @embedFile("frozen/" ++ s.name ++ ext);
+    }
+    unreachable;
+}
+fn frozenZigBody(name: []const u8) []const u8 {
+    return frozenFile(".zig.txt", name);
+}
+fn frozenHeaderBlock(name: []const u8) []const u8 {
+    return frozenFile(".h.txt", name);
+}
+fn frozenNativeMethodsBlock(name: []const u8) []const u8 {
+    return frozenFile(".cs.txt", name);
+}
+fn frozenCtrlBody(name: []const u8) []const u8 {
+    return frozenFile(".ctrl.cs.txt", name);
+}
+
 /// `T`'s bare type name (`prism.Button` -> `Button`): the text after the last `.` of its `@typeName`.
 fn typeNameOf(comptime T: type) []const u8 {
     return @typeName(T)[std.mem.findLast(u8, @typeName(T), ".").? + 1 ..];
@@ -1060,29 +1082,6 @@ pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
 }
 
 /// Slice 1's frozen bodies — verbatim, never derived. See spec.zig's module doc comment.
-fn frozenZigBody(name: []const u8) []const u8 {
-    if (std.mem.eql(u8, name, "textblock")) return @embedFile("frozen/textblock.zig.txt");
-    if (std.mem.eql(u8, name, "button")) return @embedFile("frozen/button.zig.txt");
-    if (std.mem.eql(u8, name, "checkbox")) return @embedFile("frozen/checkbox.zig.txt");
-    if (std.mem.eql(u8, name, "stackpanel")) return @embedFile("frozen/stackpanel.zig.txt");
-    if (std.mem.eql(u8, name, "border")) return @embedFile("frozen/border.zig.txt");
-    // class B (01M1ST0DP) + class D (01M1ST0E4) hand adapters.
-    if (std.mem.eql(u8, name, "textinput")) return @embedFile("frozen/textinput.zig.txt");
-    if (std.mem.eql(u8, name, "textarea")) return @embedFile("frozen/textarea.zig.txt");
-    if (std.mem.eql(u8, name, "console")) return @embedFile("frozen/console.zig.txt");
-    if (std.mem.eql(u8, name, "repl")) return @embedFile("frozen/repl.zig.txt");
-    if (std.mem.eql(u8, name, "radiobutton")) return @embedFile("frozen/radiobutton.zig.txt");
-    if (std.mem.eql(u8, name, "remotepane")) return @embedFile("frozen/remotepane.zig.txt");
-    if (std.mem.eql(u8, name, "scrollviewer")) return @embedFile("frozen/scrollviewer.zig.txt");
-    // the last 6 class-C controls (01M1SZMYSK).
-    if (std.mem.eql(u8, name, "accordion")) return @embedFile("frozen/accordion.zig.txt");
-    if (std.mem.eql(u8, name, "treeview")) return @embedFile("frozen/treeview.zig.txt");
-    if (std.mem.eql(u8, name, "list")) return @embedFile("frozen/list.zig.txt");
-    if (std.mem.eql(u8, name, "tableview")) return @embedFile("frozen/tableview.zig.txt");
-    if (std.mem.eql(u8, name, "breadcrumb")) return @embedFile("frozen/breadcrumb.zig.txt");
-    if (std.mem.eql(u8, name, "contextmenu")) return @embedFile("frozen/contextmenu.zig.txt");
-    unreachable;
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════
 // ── header ─────────────────────────────────────────────────────────────────────────────────────────
@@ -1127,27 +1126,6 @@ fn emitHeaderProto(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !vo
         try w(alloc, buf, "int32_t prism_{s}_on_{s}(PrismControl* c, {s} fn);\n", .{ s.name, cb.suffix, cCbTypedef(cb.kind) });
     }
     try raw(alloc, buf, "\n");
-}
-fn frozenHeaderBlock(name: []const u8) []const u8 {
-    if (std.mem.eql(u8, name, "textblock")) return @embedFile("frozen/textblock.h.txt");
-    if (std.mem.eql(u8, name, "button")) return @embedFile("frozen/button.h.txt");
-    if (std.mem.eql(u8, name, "checkbox")) return @embedFile("frozen/checkbox.h.txt");
-    if (std.mem.eql(u8, name, "stackpanel")) return @embedFile("frozen/stackpanel.h.txt");
-    if (std.mem.eql(u8, name, "border")) return @embedFile("frozen/border.h.txt");
-    if (std.mem.eql(u8, name, "textinput")) return @embedFile("frozen/textinput.h.txt");
-    if (std.mem.eql(u8, name, "textarea")) return @embedFile("frozen/textarea.h.txt");
-    if (std.mem.eql(u8, name, "console")) return @embedFile("frozen/console.h.txt");
-    if (std.mem.eql(u8, name, "repl")) return @embedFile("frozen/repl.h.txt");
-    if (std.mem.eql(u8, name, "radiobutton")) return @embedFile("frozen/radiobutton.h.txt");
-    if (std.mem.eql(u8, name, "remotepane")) return @embedFile("frozen/remotepane.h.txt");
-    if (std.mem.eql(u8, name, "scrollviewer")) return @embedFile("frozen/scrollviewer.h.txt");
-    if (std.mem.eql(u8, name, "accordion")) return @embedFile("frozen/accordion.h.txt");
-    if (std.mem.eql(u8, name, "treeview")) return @embedFile("frozen/treeview.h.txt");
-    if (std.mem.eql(u8, name, "list")) return @embedFile("frozen/list.h.txt");
-    if (std.mem.eql(u8, name, "tableview")) return @embedFile("frozen/tableview.h.txt");
-    if (std.mem.eql(u8, name, "breadcrumb")) return @embedFile("frozen/breadcrumb.h.txt");
-    if (std.mem.eql(u8, name, "contextmenu")) return @embedFile("frozen/contextmenu.h.txt");
-    unreachable;
 }
 
 /// `PRISM_KEYCODE_FOO` for `Key.foo`: upper-cased. The names are the `key` of `prism_tree_key_edge` and the
@@ -1277,27 +1255,6 @@ fn csIdent(name: []const u8) []const u8 {
     return name;
 }
 
-fn frozenNativeMethodsBlock(name: []const u8) []const u8 {
-    if (std.mem.eql(u8, name, "textblock")) return @embedFile("frozen/textblock.cs.txt");
-    if (std.mem.eql(u8, name, "button")) return @embedFile("frozen/button.cs.txt");
-    if (std.mem.eql(u8, name, "checkbox")) return @embedFile("frozen/checkbox.cs.txt");
-    if (std.mem.eql(u8, name, "stackpanel")) return @embedFile("frozen/stackpanel.cs.txt");
-    if (std.mem.eql(u8, name, "border")) return @embedFile("frozen/border.cs.txt");
-    if (std.mem.eql(u8, name, "textinput")) return @embedFile("frozen/textinput.cs.txt");
-    if (std.mem.eql(u8, name, "textarea")) return @embedFile("frozen/textarea.cs.txt");
-    if (std.mem.eql(u8, name, "console")) return @embedFile("frozen/console.cs.txt");
-    if (std.mem.eql(u8, name, "repl")) return @embedFile("frozen/repl.cs.txt");
-    if (std.mem.eql(u8, name, "radiobutton")) return @embedFile("frozen/radiobutton.cs.txt");
-    if (std.mem.eql(u8, name, "remotepane")) return @embedFile("frozen/remotepane.cs.txt");
-    if (std.mem.eql(u8, name, "scrollviewer")) return @embedFile("frozen/scrollviewer.cs.txt");
-    if (std.mem.eql(u8, name, "accordion")) return @embedFile("frozen/accordion.cs.txt");
-    if (std.mem.eql(u8, name, "treeview")) return @embedFile("frozen/treeview.cs.txt");
-    if (std.mem.eql(u8, name, "list")) return @embedFile("frozen/list.cs.txt");
-    if (std.mem.eql(u8, name, "tableview")) return @embedFile("frozen/tableview.cs.txt");
-    if (std.mem.eql(u8, name, "breadcrumb")) return @embedFile("frozen/breadcrumb.cs.txt");
-    if (std.mem.eql(u8, name, "contextmenu")) return @embedFile("frozen/contextmenu.cs.txt");
-    unreachable;
-}
 
 fn emitNativeMethodsDecl(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
     if (s.frozen) {
@@ -1405,7 +1362,7 @@ pub fn writeNativeMethodsGenerated(alloc: std.mem.Allocator) ![]u8 {
 // artifact (a whole DIRECTORY, diffed file-by-file in `main`'s check mode below). A mechanical entry is
 // derived here from ctor/setters/binds/callbacks exactly like generated.zig/prism_c.h; a FROZEN entry
 // splices a stored verbatim template (tools/frozen/<name>.ctrl.cs.txt) exactly like its Zig/header
-// halves. Four controls (Tag/PropertyGrid/CompletionPopup/StatusBar) are mechanical in spec.zig but ALSO
+// halves. Five controls (Tag/PropertyGrid/CompletionPopup/StatusBar/Image) are mechanical in spec.zig but ALSO
 // carry a hand export beside their mechanical entry (Image.set/clearPixels, 01M8QEP4D; Tag.initClosable; PropertyGrid.selected/on_commit;
 // CompletionPopup.on_accept; StatusBar.initWidths — spec.zig's module doc comment): for these the
 // generated file is `partial` and a hand-written `bindings/csharp/Prism/Controls/<Name>.Extra.cs`
@@ -1960,27 +1917,6 @@ fn emitCsCallback(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, cb: 
     , .{ class_name, params, event_name, s.name, cb.suffix, cbTrampolineExpr(cb.kind), cbIface(cb.kind), cbRaiseParams(cb.kind), cbInvokeArgs(cb.kind) });
 }
 
-fn frozenCtrlBody(name: []const u8) []const u8 {
-    if (std.mem.eql(u8, name, "textblock")) return @embedFile("frozen/textblock.ctrl.cs.txt");
-    if (std.mem.eql(u8, name, "button")) return @embedFile("frozen/button.ctrl.cs.txt");
-    if (std.mem.eql(u8, name, "checkbox")) return @embedFile("frozen/checkbox.ctrl.cs.txt");
-    if (std.mem.eql(u8, name, "stackpanel")) return @embedFile("frozen/stackpanel.ctrl.cs.txt");
-    if (std.mem.eql(u8, name, "border")) return @embedFile("frozen/border.ctrl.cs.txt");
-    if (std.mem.eql(u8, name, "textinput")) return @embedFile("frozen/textinput.ctrl.cs.txt");
-    if (std.mem.eql(u8, name, "textarea")) return @embedFile("frozen/textarea.ctrl.cs.txt");
-    if (std.mem.eql(u8, name, "console")) return @embedFile("frozen/console.ctrl.cs.txt");
-    if (std.mem.eql(u8, name, "repl")) return @embedFile("frozen/repl.ctrl.cs.txt");
-    if (std.mem.eql(u8, name, "radiobutton")) return @embedFile("frozen/radiobutton.ctrl.cs.txt");
-    if (std.mem.eql(u8, name, "remotepane")) return @embedFile("frozen/remotepane.ctrl.cs.txt");
-    if (std.mem.eql(u8, name, "scrollviewer")) return @embedFile("frozen/scrollviewer.ctrl.cs.txt");
-    if (std.mem.eql(u8, name, "accordion")) return @embedFile("frozen/accordion.ctrl.cs.txt");
-    if (std.mem.eql(u8, name, "treeview")) return @embedFile("frozen/treeview.ctrl.cs.txt");
-    if (std.mem.eql(u8, name, "list")) return @embedFile("frozen/list.ctrl.cs.txt");
-    if (std.mem.eql(u8, name, "tableview")) return @embedFile("frozen/tableview.ctrl.cs.txt");
-    if (std.mem.eql(u8, name, "breadcrumb")) return @embedFile("frozen/breadcrumb.ctrl.cs.txt");
-    if (std.mem.eql(u8, name, "contextmenu")) return @embedFile("frozen/contextmenu.ctrl.cs.txt");
-    unreachable;
-}
 
 fn writeCsControlFile(alloc: std.mem.Allocator, s: spec.ControlSpec) ![]u8 {
     var buf = Buf.empty;
@@ -1991,7 +1927,7 @@ fn writeCsControlFile(alloc: std.mem.Allocator, s: spec.ControlSpec) ![]u8 {
         return buf.toOwnedSlice(alloc);
     }
 
-    const class_name = csClassName(s.Type);
+    const class_name = csClassOf(s);
     const hybrid = isHybridControl(s.name);
     const needs_gc = ctorNeedsGcHandles(s.ctor);
     const needs_text = ctorNeedsSystemText(s.ctor);
@@ -2065,31 +2001,11 @@ fn writeCsControlFile(alloc: std.mem.Allocator, s: spec.ControlSpec) ![]u8 {
 
 const ControlFile = struct { name: []const u8, content: []const u8 };
 
-/// FROZEN entries can't trust `csClassName(s.Type)` (`@typeName`) for a FILE name the way mechanical
-/// entries can: four of them (`textinput`/`textarea`/`console`/`repl`) are typed at their barrel-default
-/// instantiation (`s.Type` is really e.g. `ConsoleTyped(64, 256, 256)`, a generic-function-instantiated
-/// alias), so `@typeName` reveals the instantiation, not the friendly alias name the class inside the
-/// template actually uses. This mirrors `frozenCtrlBody`'s own per-name dispatch.
-fn frozenClassName(name: []const u8) []const u8 {
-    if (std.mem.eql(u8, name, "textblock")) return "TextBlock";
-    if (std.mem.eql(u8, name, "button")) return "Button";
-    if (std.mem.eql(u8, name, "checkbox")) return "Checkbox";
-    if (std.mem.eql(u8, name, "stackpanel")) return "StackPanel";
-    if (std.mem.eql(u8, name, "border")) return "Border";
-    if (std.mem.eql(u8, name, "textinput")) return "TextInput";
-    if (std.mem.eql(u8, name, "textarea")) return "TextArea";
-    if (std.mem.eql(u8, name, "console")) return "Console";
-    if (std.mem.eql(u8, name, "repl")) return "Repl";
-    if (std.mem.eql(u8, name, "radiobutton")) return "RadioButton";
-    if (std.mem.eql(u8, name, "remotepane")) return "RemotePane";
-    if (std.mem.eql(u8, name, "scrollviewer")) return "ScrollViewer";
-    if (std.mem.eql(u8, name, "accordion")) return "Accordion";
-    if (std.mem.eql(u8, name, "treeview")) return "TreeView";
-    if (std.mem.eql(u8, name, "list")) return "List";
-    if (std.mem.eql(u8, name, "tableview")) return "TableView";
-    if (std.mem.eql(u8, name, "breadcrumb")) return "Breadcrumb";
-    if (std.mem.eql(u8, name, "contextmenu")) return "ContextMenu";
-    unreachable;
+/// The C# class (and file) name for `s`: `ControlSpec.cs_class` when the entry sets it, else the bare type name.
+/// A frozen entry typed at a generic instantiation (`s.Type` is really e.g. `ConsoleTyped(64, 256, 256)`) must set
+/// it, since `@typeName` reveals the instantiation, not the friendly alias name the template's class uses.
+fn csClassOf(comptime s: spec.ControlSpec) []const u8 {
+    return s.cs_class orelse csClassName(s.Type);
 }
 
 /// `Prism.PrismKey` / `PrismKeyAction` / `PrismMods`, generated from the same `prism.Key`/`KeyAction`/
@@ -2169,7 +2085,7 @@ fn writeCsControlFiles(alloc: std.mem.Allocator) ![]ControlFile {
     var out = std.ArrayList(ControlFile).empty;
     inline for (specs) |s| {
         const content = try writeCsControlFile(alloc, s);
-        const class_name = if (s.frozen) frozenClassName(s.name) else csClassName(s.Type);
+        const class_name = csClassOf(s);
         const name = try alloc.print("{s}.cs", .{class_name});
         try out.append(alloc, .{ .name = name, .content = content });
     }
@@ -2601,6 +2517,7 @@ fn emitKindTest(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void 
     }
     for (s.binds) |b| {
         try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_{s}_bind_{s}(other, null));\n", .{ s.name, b.suffix });
+        try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_{s}_unbind_{s}(other));\n", .{ s.name, b.suffix });
     }
     for (s.callbacks) |cb| {
         try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_{s}_on_{s}(other, null));\n", .{ s.name, cb.suffix });
@@ -2748,6 +2665,22 @@ fn emitBindTest(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, b: spe
     try raw(alloc, buf, "    var other_tree = newTree();\n    defer other_tree.deinit();\n    const other_t = treePtr(&other_tree);\n");
     try w(alloc, buf, "    const sig = cabi.prism_signal_{s}_new(other_t, {s}).?;\n", .{ tag, init_lit });
     try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_ERR_ARG, generated.prism_{s}_bind_{s}(ctrl, sig));\n", .{ s.name, b.suffix });
+    try raw(alloc, buf, "}\n\n");
+
+    // The unbind half: after `bind; unbind` a signal write must reach nothing (no repaint, rows unchanged). The unbind
+    // itself invalidates (it may change what is shown), so that frame is drawn BEFORE the baseline is taken.
+    try w(alloc, buf, "test \"generated: prism_{s}_unbind_{s} detaches the signal (a later set paints nothing)\" {{\n", .{ s.name, b.suffix });
+    try raw(alloc, buf, "    var tree = newTree();\n    defer tree.deinit();\n    const t = treePtr(&tree);\n");
+    try emitCtorSetupAndCall(alloc, buf, s, "ctrl");
+    try w(alloc, buf, "    const sig = cabi.prism_signal_{s}_new(t, {s}).?;\n", .{ tag, init_lit });
+    try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, generated.prism_{s}_bind_{s}(ctrl, sig));\n", .{ s.name, b.suffix });
+    try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, {d}, {d}));\n", .{ TEST_LAYOUT_W, TEST_LAYOUT_H });
+    try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, generated.prism_{s}_unbind_{s}(ctrl));\n", .{ s.name, b.suffix });
+    try raw(alloc, buf, "    var painted: u8 = 0;\n    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted)); // the unbind's own repaint\n");
+    try w(alloc, buf, "    var before: [512]u8 = undefined;\n    const blen = snapshotRows(t, {d}, &before);\n", .{TEST_LAYOUT_H});
+    try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_signal_{s}_set(sig, {s}));\n", .{ tag, changed_lit });
+    try raw(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));\n    try testing.expectEqual(@as(u8, 0), painted);\n");
+    try w(alloc, buf, "    var after: [512]u8 = undefined;\n    const alen = snapshotRows(t, {d}, &after);\n    try testing.expect(std.mem.eql(u8, before[0..blen], after[0..alen]));\n", .{TEST_LAYOUT_H});
     try raw(alloc, buf, "}\n\n");
 }
 
