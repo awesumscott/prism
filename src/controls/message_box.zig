@@ -98,7 +98,7 @@ pub fn renderModal(s: *Surface, req: Request, focused: usize) core.Rect {
     // Width: the widest of {icon+title, body, the button row}, clamped to the surface. Height is fixed:
     // border(2) + title + blank + body + blank + button row.
     const ig = iconGlyph(req.icon);
-    const title_w: u16 = @intCast(@min(0xFFFF, ig.len + (if (ig.len > 0) @as(usize, 1) else 0) + req.title.len));
+    const title_w: u16 = unicode.displayWidth(ig) +| (if (ig.len > 0) @as(u16, 1) else 0) +| unicode.displayWidth(req.title);
     const body_w = unicode.displayWidth(req.text);
     var btn_w: u16 = 0;
     for (results, 0..) |r, i| {
@@ -111,6 +111,7 @@ pub fn renderModal(s: *Surface, req: Request, focused: usize) core.Rect {
     const x0: u16 = (s.w -| box_w) / 2;
     const y0: u16 = (s.h -| box_h) / 2;
     const frame = core.Rect{ .x = x0, .y = y0, .w = box_w, .h = box_h };
+    if (box_w < 4) return frame; // no room for the border + interior pad: draw nothing (the arithmetic below needs it)
 
     const border = s.theme.color(.border);
     const fg = s.theme.color(.fg);
@@ -604,4 +605,25 @@ test "ModalState host-loop: post-done step returns .closed (idempotent host guar
     // Extra step calls after done return .closed — safe if the host loops an extra time.
     try testing.expectEqual(Result.closed, modal.step(Keystroke.char('x')).?);
     try testing.expectEqual(Result.closed, modal.step(Keystroke.key(.enter)).?);
+}
+
+test "renderModal: a surface too small for a frame draws nothing and does not underflow (01M970B92)" {
+    for ([_]u16{ 0, 1, 3 }) |w| {
+        var s = try Surface.init(testing.allocator, w, 9);
+        defer s.deinit(testing.allocator);
+        const frame = renderModal(&s, .{ .title = "T", .text = "body", .buttons = .ok }, 0);
+        try testing.expect(frame.w < 4);
+        try testing.expect(frame.x + frame.w <= w);
+    }
+}
+
+test "renderModal: the title's width is its display width, not its byte count (01M970B92)" {
+    // "\u{4e2d}\u{6587}" is 6 bytes but 4 columns: the frame is sized from columns.
+    var s = try Surface.init(testing.allocator, 40, 9);
+    defer s.deinit(testing.allocator);
+    const frame = renderModal(&s, .{ .title = "\u{4e2d}\u{6587}", .text = "", .buttons = .ok }, 0);
+    // inner = max(title 4, body 0, "[OK]" button row) -> the button row (4 or so); a byte count (6) would exceed it.
+    const results = buttonResults(.ok);
+    const btn_w: u16 = @intCast(buttonLabel(results[0]).len + 2);
+    try testing.expectEqual(@max(@as(u16, 4), btn_w) + 4, frame.w);
 }

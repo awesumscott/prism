@@ -3731,6 +3731,7 @@ test "StatusBar.initWidths — widths are layout units; PRISM_PANE_FIT (0xFFFF) 
     const h = cabi.prism_statusbar_new_widths(t, &ptrs, &lens, panes.len, &widths, widths.len).?;
     const sb = &cabi.nodeOf(h).?.body.statusbar;
     var edges: [3]u16 = undefined;
+    _ = sb.control.measure(.{ .w = 40, .h = 1 }, prism.layout.cell); // fit widths resolve at measure
     _ = sb.paneEdges(40, &edges);
     try testing.expectEqual(@as(u16, 4), edges[0]); // "abc" fit: 3 cols + 1 gap (cell projection)
     try testing.expectEqual(@as(u16, 8), edges[1]); // units 4 (cells: unit_w 1) after the fit pane

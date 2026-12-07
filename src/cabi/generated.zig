@@ -1061,7 +1061,7 @@ pub export fn prism_windowleaf_new(t: ?*cabi.PrismTree, handle: u32, incarnation
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     };
-    node.* = .{ .kind = .windowleaf, .tree = tree, .body = .{ .windowleaf = prism.WindowLeaf.init(handle, incarnation) } };
+    node.* = .{ .kind = .windowleaf, .tree = tree, .body = .{ .windowleaf = prism.WindowLeaf.fromRaw(handle, incarnation) } };
     return cabi.commitNode(tree, node);
 }
 
@@ -2740,18 +2740,17 @@ pub export fn prism_scrollviewer_set_show_scrollbar(c: ?*cabi.PrismControl, v: u
     return cabi.PRISM_OK;
 }
 // ── Accordion (class C hand adapter, 01M1SZMYSK) — `[]Section` needs a MUTABLE, RETAINED arena copy:
-// `Accordion.init` writes `header_ctrl`/`_accordion`/`_index` INTO the slice in place, which no existing
+// `Accordion.init` writes `header_ctrl`/`_index` INTO the slice in place, which no existing
 // ArgKind produces (`items_struct` already allocates via `.alloc()`, which IS mutable — the real gap was
 // never immutability, it was Accordion's OWN back-pointer bug below). `sections`/`single_expand` (a real
 // `bool`, not a wire `u8` any ArgKind converts) have no accurate mechanical rendering, so this is a hand
 // adapter exactly like class B/D, reusing `items_struct`'s per-field conversion BY HAND (title: str,
 // content: child) since Section's shape matches PropertyRow/TabPage's exactly.
 //
-// THE BACK-POINTER (session-rag findings 20260626080253/080458): `Accordion.init` returns by value, so the
-// `sec._accordion` it stores points into its own dead frame once the value settles in `node.body.accordion`.
-// The core re-seats it on every `children()` walk (01M28T85G), which covers everything after the first
-// layout; the one re-point below covers a caller that drives a header verb (`prism_control_invoke`) or key
-// before any layout has walked the tree.
+// THE BACK-POINTER (session-rag findings 20260626080253/080458): `Accordion.init` returns by value, so it
+// leaves `sec._accordion` null; the core seats it on every `children()` walk (01M28T85G), which covers
+// everything after the first layout; the one seat below, at the node's stable address, covers a caller that
+// drives a header verb (`prism_control_invoke`) or key before any layout has walked the tree.
 //
 // `PrismSectionDesc` is generated from spec.zig's `accordion` ctor row, never declared here (01M28HAJA).
 pub export fn prism_accordion_new(t: ?*cabi.PrismTree, sections: ?[*]const PrismSectionDesc, sections_n: usize, single_expand: u8) callconv(.c) ?*cabi.PrismControl {
@@ -2814,7 +2813,11 @@ pub export fn prism_accordion_new(t: ?*cabi.PrismTree, sections: ?[*]const Prism
     while (i < sections_n) : (i += 1) {
         secs[i].content = cabi.parentOneChild(tree, sections.?[i].content) catch unreachable;
     }
-    node.* = .{ .kind = .accordion, .tree = tree, .body = .{ .accordion = prism.Accordion.init(secs, single_expand != 0) } };
+    const acc = prism.Accordion.init(secs, single_expand != 0) catch |e| {
+        tree.last_error = cabi.statusOf(e); // TooManySections: the count check above already refused it
+        return null;
+    };
+    node.* = .{ .kind = .accordion, .tree = tree, .body = .{ .accordion = acc } };
     const b = node.bodyOf(.accordion).?; // just written above; a proven pointer (01M2F31M8)
     // See this file's header comment: seat every section's `_accordion` at the REAL, stable
     // `node.body.accordion` before any verb can reach a header.

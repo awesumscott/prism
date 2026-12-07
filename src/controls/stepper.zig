@@ -197,6 +197,9 @@ pub const Stepper = struct {
                 // " connector " — space on each side
                 w +|= 1 +| conn_w +| 1;
             }
+            // Every step is at least a cell wide, so the sum saturates within u16 steps: stop there instead of
+            // walking a C ABI step count of billions (the strip is clamped to the offered width anyway).
+            if (w == std.math.maxInt(u16)) break;
         }
         return w;
     }
@@ -256,30 +259,38 @@ pub const Stepper = struct {
         const border_rgba = painter.resolveColor(theme.color(.border), false);
         const cur = self.currentStep();
 
-        const n: u32 = @intCast(@min(self.step_count, std.math.maxInt(u32)));
+        const total: u32 = @intCast(@min(self.step_count, std.math.maxInt(u32)));
         const marker: u32 = @min(@as(u32, painter.ps.metrics.line_height), r.h -| 2);
         const cy = r.y +| r.h / 2;
         const my = cy -| marker / 2;
         // Evenly distribute marker centers across the inner width.
         const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
         const span = r.w -| 2 *| pad -| marker; // the last marker ends at the inner edge, not past it
+        // Only the steps that fit are drawn: at most one marker per `marker + 1` px of the span (so a huge step
+        // count neither hangs the frame nor stacks its markers on one spot). When some do not fit, the window
+        // follows the current step (like Pagination's) and `first` is the index of its first step.
+        const fit: u32 = @max(2, span / (marker + 1) +| 1);
+        const n: u32 = @min(total, fit);
+        const first: u32 = if (total > n) @min(satU32(cur) -| n / 2, total - n) else 0;
         const step_pitch: u32 = if (n > 1) span / (n - 1) else 0;
 
         // Connectors first (so markers sit on top).
         if (n > 1) {
-            var i: u32 = 0;
-            while (i + 1 < n) : (i += 1) {
-                const cx0 = r.x +| pad +| i *| step_pitch +| marker / 2;
-                const cx1 = r.x +| pad +| (i + 1) *| step_pitch;
+            var k: u32 = 0;
+            while (k + 1 < n) : (k += 1) {
+                const i = first + k; // the step index this slot shows
+                const cx0 = r.x +| pad +| k *| step_pitch +| marker / 2;
+                const cx1 = r.x +| pad +| (k + 1) *| step_pitch;
                 const conn_complete = i < cur;
                 const conn_rgba = if (conn_complete) accent_rgba else border_rgba;
                 if (cx1 > cx0) painter.fillRect(.{ .x = cx0, .y = cy -| 1, .w = cx1 -| cx0, .h = 2 }, conn_rgba);
             }
         }
         // Markers.
-        var i: u32 = 0;
-        while (i < n) : (i += 1) {
-            const mx = r.x +| pad +| i *| step_pitch;
+        var k: u32 = 0;
+        while (k < n) : (k += 1) {
+            const i = first + k;
+            const mx = r.x +| pad +| k *| step_pitch;
             const box = PixelRect{ .x = mx, .y = my, .w = marker, .h = marker };
             if (i < cur) {
                 painter.fillRect(box, accent_rgba);
@@ -700,4 +711,29 @@ test "Stepper: a step count past u32 saturates in the semantic value (no @intCas
     const v = st.control.vtable.semanticValue.?(&st.control);
     try testing.expectEqual(@as(u32, std.math.maxInt(u32)), v.index.count);
     try testing.expectEqual(@as(u32, 5), v.index.index);
+}
+
+test "Stepper: a billion steps measure, render and paint in bounded time and keep the current step visible (01M970B92)" {
+    var st = Stepper.init(1_000_000_000, 500_000_000);
+    const d = st.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell);
+    try testing.expectEqual(@as(u16, 40), d.w); // the strip is wider than the offer: clamped to it
+    st.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 1 });
+    var s = try Surface.init(testing.allocator, 40, 1);
+    defer s.deinit(testing.allocator);
+    st.control.render(&s); // the cell loop stops at the right edge
+
+    st.control.native_paint = true;
+    st.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 24 };
+    var ps = try PixelSurface.init(testing.allocator, 200, 24);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 200, .h = 24 });
+    st.control.paint(&painter, st.control.rect, &native_test_theme);
+    // The current step is a ring (accent border, bg centre) somewhere in the middle of the window.
+    const accent = rgbaOf(.yellow, true);
+    var found = false;
+    var x: u32 = 0;
+    while (x < 200) : (x += 1) {
+        if (ps.get(x, 12) == accent) found = true;
+    }
+    try testing.expect(found);
 }

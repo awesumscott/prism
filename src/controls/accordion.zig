@@ -36,9 +36,10 @@ pub const Section = struct {
     expanded: bool = false,
     /// The header sub-control — focus and key-routing hang off this.
     header_ctrl: Control = undefined,
-    /// Back-pointer to the owning Accordion — re-seated by every `children()` walk (the Accordion is a
-    /// movable value; see `childrenFn`).
-    _accordion: *Accordion = undefined,
+    /// Back-pointer to the owning Accordion. Null until the first `children()` walk, which seats (and on every
+    /// later walk re-seats) it: the Accordion is a movable value, so no address taken in `init` would stay
+    /// valid. A header's key or verb is a no-op until then (every layout, render and semantic walk precedes one).
+    _accordion: ?*Accordion = null,
     /// Index of this section within the Accordion (set by Accordion.init).
     _index: u8 = 0,
 };
@@ -76,15 +77,16 @@ pub const Accordion = struct {
     /// Public toggle action for section headers: lets an agent expand/collapse a section by verb.
     const section_actions = [_]core.Action{.{ .verb = .toggle, .handler = sectionToggleHandler }};
 
-    /// `sections` must outlive the Accordion (caller-owned, e.g. `var secs: [N]Section = ...`).
-    pub fn init(sections: []Section, single_expand: bool) Accordion {
-        var acc: Accordion = .{
+    /// `sections` must outlive the Accordion (caller-owned, e.g. `var secs: [N]Section = ...`). More than
+    /// `MAX_SECTIONS` sections is `error.TooManySections` (the children buffer is that size).
+    pub fn init(sections: []Section, single_expand: bool) error{TooManySections}!Accordion {
+        if (sections.len > MAX_SECTIONS) return error.TooManySections;
+        const acc: Accordion = .{
             .control = .{ .vtable = &vtable, .role = .group },
             .sections = sections,
             .single_expand = single_expand,
         };
         for (sections, 0..) |*sec, i| {
-            sec._accordion = &acc;
             sec._index = @intCast(i);
             sec.header_ctrl = .{
                 .vtable = &header_vtable,
@@ -283,7 +285,7 @@ pub const Accordion = struct {
         // Gate on the pixel theme alone: the pixel dispatcher only reaches a header's `paint` when the
         // Accordion opted into native rendering, and a cell-only theme (`pixel == null`) must no-op (the
         // self-red-team crash case). We do NOT deref the section's `_accordion` back-pointer here — that
-        // pointer can dangle when an Accordion is constructed by value (init stores `&acc` to the temporary).
+        // pointer can dangle when an Accordion is constructed by value (it is null until a `children()` walk seats it).
         const m = if (theme.pixel) |px| px else return;
 
         const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
@@ -330,7 +332,8 @@ pub const Accordion = struct {
     fn headerOnKeystroke(c: *Control, ks: Keystroke) bool {
         if (isActivate(ks)) {
             const sec = sectionFromHeader(c);
-            sec._accordion.toggle(sec._index);
+            const acc = sec._accordion orelse return false; // not walked yet: no owner to toggle
+            acc.toggle(sec._index);
             return true;
         }
         return false;
@@ -345,7 +348,7 @@ pub const Accordion = struct {
 
     fn sectionToggleHandler(c: *Control, _: ?*anyopaque) void {
         const sec = sectionFromHeader(c);
-        sec._accordion.toggle(sec._index);
+        if (sec._accordion) |acc| acc.toggle(sec._index); // unwalked: nothing to toggle
     }
 };
 
@@ -360,7 +363,7 @@ test "Accordion: initial state — all collapsed, children returns only header c
         .{ .title = "Alpha", .content = &c1.control },
         .{ .title = "Beta", .content = &c2.control },
     };
-    var acc = Accordion.init(&secs, false);
+    var acc = try Accordion.init(&secs, false);
     const ch = acc.control.vtable.children(&acc.control);
     try testing.expectEqual(@as(usize, 2), ch.len);
     try testing.expect(!secs[0].expanded);
@@ -372,7 +375,7 @@ test "Accordion: toggle expands a section, children includes its content" {
     var secs = [_]Section{
         .{ .title = "S1", .content = &c1.control },
     };
-    var acc = Accordion.init(&secs, false);
+    var acc = try Accordion.init(&secs, false);
     acc.toggle(0);
     try testing.expect(secs[0].expanded);
     const ch = acc.control.vtable.children(&acc.control);
@@ -387,7 +390,7 @@ test "Accordion: single_expand — toggling one collapses others" {
         .{ .title = "S1", .content = &c1.control },
         .{ .title = "S2", .content = &c2.control },
     };
-    var acc = Accordion.init(&secs, true);
+    var acc = try Accordion.init(&secs, true);
     acc.toggle(0);
     try testing.expect(secs[0].expanded);
     acc.toggle(1);
@@ -402,7 +405,7 @@ test "Accordion: independent expand — both sections can be open simultaneously
         .{ .title = "S1", .content = &c1.control },
         .{ .title = "S2", .content = &c2.control },
     };
-    var acc = Accordion.init(&secs, false);
+    var acc = try Accordion.init(&secs, false);
     acc.toggle(0);
     acc.toggle(1);
     try testing.expect(secs[0].expanded);
@@ -416,8 +419,8 @@ test "Accordion: Enter/Space on a header toggles its section" {
     var secs = [_]Section{
         .{ .title = "S1", .content = &c1.control },
     };
-    var acc = Accordion.init(&secs, false);
-    _ = &acc; // acc is only accessed through secs[0].header_ctrl._accordion (set by init)
+    var acc = try Accordion.init(&secs, false);
+    _ = acc.control.vtable.children(&acc.control); // the walk seats the headers' back-pointer
     try testing.expect(!secs[0].expanded);
     try testing.expect(secs[0].header_ctrl.keystroke(Keystroke.key(.enter)));
     try testing.expect(secs[0].expanded);
@@ -426,14 +429,14 @@ test "Accordion: Enter/Space on a header toggles its section" {
     try testing.expect(!secs[0].header_ctrl.keystroke(Keystroke.char('x')));
 }
 
-fn buildAccordionInADeadFrame(secs: []Section) Accordion {
+fn buildAccordionInADeadFrame(secs: []Section) error{TooManySections}!Accordion {
     return Accordion.init(secs, false);
 }
 
 test "Accordion: a by-value init()'d accordion MOVED to its final home is the one a header key invalidates" {
     var c1 = TextBlock.init("body");
     var secs = [_]Section{.{ .title = "S1", .content = &c1.control }};
-    var acc = buildAccordionInADeadFrame(&secs);
+    var acc = try buildAccordionInADeadFrame(&secs);
     // Any walk re-seats the back-pointer at `acc`'s real address (it pointed into init's dead frame).
     _ = acc.control.measure(.{ .w = 20, .h = 4 }, core.layout.cell);
     acc.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 4 });
@@ -450,7 +453,7 @@ test "Accordion: measure collapses to header-only height when all collapsed" {
         .{ .title = "S1", .content = &c1.control },
         .{ .title = "S2", .content = &c1.control },
     };
-    var acc = Accordion.init(&secs, false);
+    var acc = try Accordion.init(&secs, false);
     const d = acc.control.measure(.{ .w = 40, .h = 20 }, core.layout.cell);
     try testing.expectEqual(@as(u16, 2), d.h);
 }
@@ -460,7 +463,7 @@ test "Accordion: measure grows by content height when a section is expanded" {
     var secs = [_]Section{
         .{ .title = "S1", .content = &c1.control },
     };
-    var acc = Accordion.init(&secs, false);
+    var acc = try Accordion.init(&secs, false);
     acc.toggle(0);
     const d = acc.control.measure(.{ .w = 40, .h = 20 }, core.layout.cell);
     try testing.expectEqual(@as(u16, 2), d.h); // 1 header + 1 content (TextBlock h=1)
@@ -475,7 +478,7 @@ test "Accordion: header renders arrow + title in ascii7 mode" {
     var secs = [_]Section{
         .{ .title = "Hi", .content = &c1.control },
     };
-    var acc = Accordion.init(&secs, false);
+    var acc = try Accordion.init(&secs, false);
     _ = acc.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     acc.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
     var s = try Surface.init(testing.allocator, 20, 5);
@@ -490,7 +493,7 @@ test "Accordion: header renders arrow + title in ascii7 mode" {
 test "Accordion: role = .group, widget = null" {
     var c1 = TextBlock.init("x");
     var secs = [_]Section{.{ .title = "T", .content = &c1.control }};
-    const acc = Accordion.init(&secs, false);
+    const acc = try Accordion.init(&secs, false);
     try testing.expectEqual(core.Role.group, acc.control.role);
     try testing.expect(acc.control.vtable.widget == null);
 }
@@ -498,7 +501,7 @@ test "Accordion: role = .group, widget = null" {
 test "Accordion: section header semantic face — role=region, name=title, toggle action" {
     var c1 = TextBlock.init("body");
     var secs = [_]Section{.{ .title = "Alpha", .content = &c1.control }};
-    const acc = Accordion.init(&secs, false);
+    const acc = try Accordion.init(&secs, false);
     _ = acc; // init wires the section's header_ctrl fields; accessed via secs[0]
     const hdr = &secs[0].header_ctrl;
     try testing.expectEqual(core.Role.region, hdr.role);
@@ -510,7 +513,7 @@ test "Accordion: section header semantic face — role=region, name=title, toggl
 test "Accordion: header sem_state.checked = expanded (synced at arrange)" {
     var c1 = TextBlock.init("body");
     var secs = [_]Section{.{ .title = "S1", .content = &c1.control }};
-    var acc = Accordion.init(&secs, false);
+    var acc = try Accordion.init(&secs, false);
     // Before toggle: collapsed → checked = false after arrange
     _ = acc.control.measure(.{ .w = 40, .h = 10 }, core.layout.cell);
     acc.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 10 });
@@ -525,9 +528,8 @@ test "Accordion: header sem_state.checked = expanded (synced at arrange)" {
 test "Accordion: sectionToggleHandler expands section via invokeAction" {
     var c1 = TextBlock.init("body");
     var secs = [_]Section{.{ .title = "S1", .content = &c1.control }};
-    // init wires _accordion / _index on the sections; store in a local so it isn't optimized away
-    var acc = Accordion.init(&secs, false);
-    _ = &acc;
+    var acc = try Accordion.init(&secs, false);
+    _ = acc.control.vtable.children(&acc.control); // the walk seats the headers' back-pointer
     try testing.expect(!secs[0].expanded);
     // invoke the toggle action on the header
     const hdr = &secs[0].header_ctrl;
@@ -561,7 +563,7 @@ fn rgbaOf(col: Color, is_bg: bool) Rgba {
 test "Accordion native paint: a header strip draws a raised bevel + the title (the defining feature)" {
     var c1 = TextBlock.init("body");
     var secs = [_]Section{.{ .title = "Alpha", .content = &c1.control }};
-    var acc = Accordion.init(&secs, false);
+    var acc = try Accordion.init(&secs, false);
     acc.control.native_paint = true;
     const hdr = &secs[0].header_ctrl;
     hdr.rect = .{ .x = 0, .y = 0, .w = 160, .h = 20 };
@@ -592,7 +594,7 @@ test "Accordion native paint: a header strip draws a raised bevel + the title (t
 test "Accordion native paint: an expanded section gets an etched body frame (the defining feature)" {
     var c1 = TextBlock.init("body");
     var secs = [_]Section{.{ .title = "S1", .content = &c1.control }};
-    var acc = Accordion.init(&secs, false);
+    var acc = try Accordion.init(&secs, false);
     acc.control.native_paint = true;
     acc.toggle(0); // expand
     _ = acc.control.measure(.{ .w = 160, .h = 80 }, core.layout.cell);
@@ -613,7 +615,7 @@ test "Accordion native paint: an expanded section gets an etched body frame (the
 test "Accordion native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
     var c1 = TextBlock.init("body");
     var secs = [_]Section{.{ .title = "S1", .content = &c1.control }};
-    var acc = Accordion.init(&secs, false);
+    var acc = try Accordion.init(&secs, false);
     acc.control.native_paint = true;
     acc.toggle(0);
     acc.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 80 };
@@ -645,7 +647,7 @@ test "Accordion native paint: the CELL render is UNCHANGED by the paint slot (du
 
     var c1 = TextBlock.init("body");
     var secs = [_]Section{.{ .title = "Hi", .content = &c1.control }}; // native_paint = false (default)
-    var acc = Accordion.init(&secs, false);
+    var acc = try Accordion.init(&secs, false);
     _ = acc.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     acc.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
     var s = try Surface.init(testing.allocator, 20, 5);
@@ -658,7 +660,7 @@ test "Accordion native paint: the CELL render is UNCHANGED by the paint slot (du
 test "Accordion: measureFn arrow_w uses ctx.textWidth (revert-proof: scaled ctx gives different width)" {
     var c1 = TextBlock.init("x");
     var secs = [_]Section{.{ .title = "AB", .content = &c1.control }};
-    var acc = Accordion.init(&secs, false);
+    var acc = try Accordion.init(&secs, false);
     // cell ctx: "> " = 2, "AB" = 2 → total = 4
     const d_cell = acc.control.measure(.{ .w = 40, .h = 10 }, core.layout.cell);
     try testing.expectEqual(@as(u16, 4), d_cell.w);
@@ -677,8 +679,8 @@ test "Accordion: measureFn arrow_w uses ctx.textWidth (revert-proof: scaled ctx 
 test "Accordion: wires on_keystroke; Enter and Space activate, other keys do not" {
     var c1 = TextBlock.init("body");
     var secs = [_]Section{.{ .title = "S1", .content = &c1.control }};
-    var acc = Accordion.init(&secs, false);
-    _ = &acc;
+    var acc = try Accordion.init(&secs, false);
+    _ = acc.control.vtable.children(&acc.control); // the walk seats the headers' back-pointer
     const h = &secs[0].header_ctrl;
     try testing.expect(h.on_keystroke != null);
     try testing.expect(h.keystroke(Keystroke.key(.enter)));
@@ -699,7 +701,7 @@ test "Accordion native: the content starts one measured header below, and the he
         .{ .title = "S1", .content = &c1.control },
         .{ .title = "S2", .content = &c1.control },
     };
-    var acc = Accordion.init(&secs, false);
+    var acc = try Accordion.init(&secs, false);
     acc.toggle(0);
     const pm = core.PixelMetrics{};
     const ctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
@@ -710,4 +712,28 @@ test "Accordion native: the content starts one measured header below, and the he
     try testing.expectEqual(@as(u16, 10) + hdr, c1.control.rect.y);
     try testing.expectEqual(@as(u16, 10) + hdr + c1.control.desired.h, secs[1].header_ctrl.rect.y);
     try testing.expect(hdr > 1);
+}
+
+test "Accordion: a header key or verb before any children() walk does nothing instead of chasing a dead pointer (01M970B92)" {
+    var c1 = TextBlock.init("body");
+    var secs = [_]Section{.{ .title = "S1", .content = &c1.control }};
+    var acc = try Accordion.init(&secs, false);
+    try testing.expect(secs[0]._accordion == null);
+    try testing.expect(!secs[0].header_ctrl.keystroke(Keystroke.key(.enter))); // not consumed: no owner yet
+    secs[0].header_ctrl.actions[0].handler.?(&secs[0].header_ctrl, null);
+    try testing.expect(!secs[0].expanded);
+    _ = acc.control.vtable.children(&acc.control);
+    try testing.expectEqual(&acc, secs[0]._accordion.?);
+    try testing.expect(secs[0].header_ctrl.keystroke(Keystroke.key(.enter)));
+    try testing.expect(secs[0].expanded);
+}
+
+test "Accordion: more than MAX_SECTIONS sections is error.TooManySections, not an out-of-bounds children buffer (01M970B92)" {
+    var c1 = TextBlock.init("body");
+    var secs: [MAX_SECTIONS + 1]Section = undefined;
+    for (&secs) |*sec| sec.* = .{ .title = "S", .content = &c1.control };
+    try testing.expectError(error.TooManySections, Accordion.init(&secs, false));
+    var acc = try Accordion.init(secs[0..MAX_SECTIONS], false); // exactly the cap is fine, expanded and all
+    for (acc.sections) |*sec| sec.expanded = true;
+    try testing.expectEqual(@as(usize, MAX_SECTIONS * 2), acc.control.vtable.children(&acc.control).len);
 }

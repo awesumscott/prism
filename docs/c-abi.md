@@ -1038,8 +1038,8 @@ rather than widening the mechanical vocabulary for shapes only 1-2 controls each
 Accordion's `[]Section` needs a MUTABLE, retained arena copy (`items_struct`'s own `.alloc()` already
 produces mutable memory, so the real gap was `Accordion.init` storing `sec._accordion = &acc` against
 its OWN by-value-return local — a confirmed dangling back-pointer, session-rag 20260626080253/080458 —
-worked around with a fixup that re-points every section at `node.body.accordion`'s real, stable address
-once construction settles, mirroring `TreeItem.fixup()`'s established self-referential-pointer pattern)
+(`init` now leaves it null and every `children()` walk seats it; the adapter's fixup seats it at `node.body.accordion`'s real, stable address
+once construction settles, so a verb before any layout works, mirroring `TreeItem.fixup()`'s established self-referential-pointer pattern)
 plus a real `bool` ctor arg (no `ArgKind` converts a wire `uint8_t` into one). TreeView/List/TableView all
 need an ALLOCATOR at construction (`tree.arena.allocator()`); TreeView's wire shape is the flattened
 pre-order, depth-tagged `PrismTreeNodeDesc` array (the same shape the native `.tree` projection already

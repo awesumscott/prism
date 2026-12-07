@@ -205,7 +205,6 @@ pub const Tag = struct {
         painter.bevelFrame(r, lit_c, dark_c, m.bevel_width);
 
         const pad = @as(u32, m.bevel_width) + @as(u32, m.control_pad);
-        const cw = @as(u32, painter.ps.metrics.cellW());
 
         // 2) The `×` close affordance at the right (closable only), composed from two crossing diagonals.
         //    Reserve its cell first so the label doesn't overrun it.
@@ -224,10 +223,9 @@ pub const Tag = struct {
         // 3) The label, inset by the bevel + pad, in the bg color (light text on the colored chip).
         const tx = r.x +| pad;
         const ty = r.y +| pad;
-        // Clip the label to the available width before the close glyph (whole-codepoint coarse clip).
-        const avail_px = if (label_right > tx) label_right - tx else 0;
-        const max_chars = if (cw == 0) self.label.len else @min(self.label.len, avail_px / cw);
-        painter.drawText(tx, ty, self.label[0..max_chars], label_rgba, face_rgba);
+        // Clip the label at `label_right` by display width (not bytes: a multi-byte label stays valid, a proportional
+        // atlas clips in pixels).
+        painter.drawTextTo(tx, ty, label_right, self.label, label_rgba, face_rgba);
     }
 
     /// Draw a small `×` glyph inside a `side`×`side` box at `(x0,y0)` via two `strokeLine` diagonals.
@@ -508,4 +506,32 @@ test "Tag: reassigning `label` is followed by the projected name" {
     var t = Tag.init("old");
     t.label = "new";
     try testing.expectEqualStrings("new", t.control.vtable.semanticName.?(&t.control));
+}
+
+test "Tag native paint: a multi-byte label clips at the close glyph by width, not mid-codepoint (01M970B92)" {
+    // Both tags share one rect whose label room is one cell wide; the second \u{e9} must clip away, leaving
+    // exactly the pixels of the one-\u{e9} tag. A byte-count clip drew half of the first scalar instead.
+    var a_ps = try PixelSurface.init(testing.allocator, 40, 24);
+    defer a_ps.deinit(testing.allocator);
+    var b_ps = try PixelSurface.init(testing.allocator, 40, 24);
+    defer b_ps.deinit(testing.allocator);
+    const rect = Rect{ .x = 0, .y = 0, .w = 40, .h = 24 };
+    var a = Tag.init("\u{e9}\u{e9}");
+    var b = Tag.init("\u{e9}");
+    a.control.native_paint = true;
+    b.control.native_paint = true;
+    a.control.rect = rect;
+    b.control.rect = rect;
+    const cw = a_ps.metrics.cellW();
+    const m = core.PixelMetrics{};
+    const pad = @as(u32, m.bevel_width) + @as(u32, m.control_pad);
+    // Room for exactly one cell: rect.w - 2*pad == cw.
+    const w: u16 = @intCast(2 * pad + cw);
+    a.control.rect.w = w;
+    b.control.rect.w = w;
+    var pa = PixelPainter.init(&a_ps, .{ .x = 0, .y = 0, .w = 40, .h = 24 });
+    var pb = PixelPainter.init(&b_ps, .{ .x = 0, .y = 0, .w = 40, .h = 24 });
+    a.control.paint(&pa, a.control.rect, &native_test_theme);
+    b.control.paint(&pb, b.control.rect, &native_test_theme);
+    try testing.expectEqualSlices(u32, b_ps.pixels[0 .. 40 * 24], a_ps.pixels[0 .. 40 * 24]);
 }

@@ -11,6 +11,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
+const text = @import("../text/text.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
@@ -47,13 +48,16 @@ pub const Avatar = struct {
         };
     }
 
-    /// The visible initials string: at most 2 bytes (ASCII path — initials are typically A–Z).
-    /// Design call: we take byte-level slicing and let the render clip; this is fine for ASCII
-    /// initials. Callers with multi-byte initials get clipped at the render boundary, which is
-    /// safe (drawText clips at `end`).
+    /// The visible initials: the first two grapheme clusters (a cluster is never cut mid-scalar).
     fn visibleInitials(self: *const Avatar) []const u8 {
-        if (self.initials.len <= 2) return self.initials;
-        return self.initials[0..2];
+        var it = text.GraphemeIterator.init(self.initials);
+        var end: usize = 0;
+        var n: u8 = 0;
+        while (n < 2) : (n += 1) {
+            const cl = it.next() orelse break;
+            end += cl.bytes.len;
+        }
+        return self.initials[0..end];
     }
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
@@ -77,7 +81,13 @@ pub const Avatar = struct {
         const text_col: Color = s.theme.color(.bg);
 
         var x = render.drawText(s, r.x, r.y, end, "[", fill);
-        x = render.drawText(s, x, r.y, end, self.visibleInitials(), text_col);
+        // The initials sit on the fill (bg ink over the chip colour); an unfilled cell would hide them.
+        var it = text.GraphemeIterator.init(self.visibleInitials());
+        while (it.next()) |cl| {
+            if (x + cl.width > end) break;
+            s.putCluster(x, r.y, cl.bytes, cl.width, text_col, fill);
+            x +|= cl.width;
+        }
         _ = render.drawText(s, x, r.y, end, "]", fill);
     }
 
@@ -192,6 +202,7 @@ test "Avatar: render — brackets in accent, initials in bg (inverted chip)" {
     try testing.expectEqual(core.Color.yellow, s.at(0, 0).fg); // bracket = accent
     try testing.expectEqualStrings("J", s.at(1, 0).glyph());
     try testing.expectEqual(core.Color.black, s.at(1, 0).fg); // initials = bg (inverted)
+    try testing.expectEqual(core.Color.yellow, s.at(1, 0).bg); // ...on the accent fill, so they are visible
     try testing.expectEqualStrings("D", s.at(2, 0).glyph());
     try testing.expectEqualStrings("]", s.at(3, 0).glyph());
     try testing.expectEqual(core.Color.yellow, s.at(3, 0).fg); // bracket = accent
@@ -319,4 +330,13 @@ test "Avatar native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
     try testing.expectEqual(core.Color.yellow, s.at(0, 0).fg); // bracket = accent
     try testing.expectEqualStrings("J", s.at(1, 0).glyph()); // initials unperturbed
     try testing.expectEqual(core.Color.black, s.at(1, 0).fg); // initials = bg (inverted)
+}
+
+test "Avatar: initials are the first two grapheme clusters, never half a scalar (01M970B92)" {
+    const a = Avatar.init("A\u{c9}Z");
+    const v = a.visibleInitials();
+    try testing.expectEqualStrings("A\u{c9}", v);
+    try testing.expect(std.unicode.utf8ValidateSlice(v));
+    const one = Avatar.init("\u{c9}");
+    try testing.expectEqualStrings("\u{c9}", one.visibleInitials());
 }

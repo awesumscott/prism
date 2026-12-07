@@ -923,6 +923,16 @@ pub const PixelPainter = struct {
         self.ps.drawTextPixel(x, y, clip_x1, clip_y1, str, fg, bg);
     }
 
+    /// `drawText`, additionally clipped on the right at pixel column `right` (exclusive): the run is cut at that
+    /// edge by display width (a whole glyph or a clipped one), never by byte count, so a multi-byte label or a
+    /// proportional atlas clips correctly. The painter's own clip is restored on return.
+    pub fn drawTextTo(self: *PixelPainter, x: u32, y: u32, right: u32, str: []const u8, fg: Rgba, bg: ?Rgba) void {
+        const saved = self.clip;
+        defer self.clip = saved;
+        self.clip.w = @min(saved.w, right -| saved.x);
+        self.drawText(x, y, str, fg, bg);
+    }
+
     /// Resolve a semantic cell `Color` to an `Rgba` through the surface's pixel theme.
     pub fn resolveColor(self: *const PixelPainter, c: core.Color, is_bg: bool) Rgba {
         return self.ps.theme.resolveCell(c, is_bg);
