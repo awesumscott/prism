@@ -10,7 +10,8 @@
 //! `Event`s. Each carries a typed tag (`open`/`tomb`/`close`/`layer`), the node's `role`/`state` (packed
 //! enums/bits, not their `@tagName`), a length-prefixed `name`, `id` and live `value`, a typed value, and
 //! the cap-ATTENUATED verb set (only the verbs the viewer's caps satisfy — attenuated once by the
-//! projection, handed to every sink as a `VerbSet`, written here as enum ids).
+//! projection, handed to every sink as a `VerbSet`, written here as enum ids). The verbs go out in `Verb` enum
+//! order, each once, not in the author's action order; nothing reads the first verb as the primary one.
 //! `serialize` packs the buffered events into a byte stream a transport pages; `Reader` walks that
 //! stream back into typed events. The Enix side (`wire/display.zig` `WIN_SEM_READ`) pages this byte
 //! stream one chunk per round-trip because a whole tree overflows the 56-byte IPC payload — exactly

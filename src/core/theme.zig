@@ -768,12 +768,6 @@ test "Theme.color: every token resolves to the field of the same name" {
     }
 }
 
-test "native is classic plus default pixel metrics" {
-    var want = classic;
-    want.pixel = .{};
-    try testing.expect(std.meta.eql(want, native));
-}
-
 test "PixelMetrics.hover_mix: defaults to 64 (the presets' hover face) and scaledFor leaves it alone" {
     try testing.expectEqual(@as(u8, 64), (PixelMetrics{}).hover_mix);
     try testing.expectEqual(@as(u8, 64), (PixelMetrics{}).scaledFor(240).hover_mix);

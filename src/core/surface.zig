@@ -79,7 +79,7 @@ pub const Surface = struct {
         @memset(&c.bytes, 0);
         @memcpy(c.bytes[0..c.len], g);
         const old = self.at(x, y);
-        if (old.cont and x > 0) self.blankHalf(x - 1, y); // the head to our left loses its right half
+        if (old.cont and x > 0 and self.at(x - 1, y).width == 2) self.blankHalf(x - 1, y); // the head to our left loses its right half
         if (old.width == 2 and !old.cont and wd != 2) self.blankHalf(x + 1, y); // our old `cont` is orphaned
         self.set(x, y, c); // set already applies origin_y translation + clip
         if (wd == 2) {

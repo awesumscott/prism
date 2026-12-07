@@ -6,7 +6,8 @@
 //!
 //! **Selection model**: `sel` is the one source of the highlighted index (`selectedIndex()` reads it; `null` =
 //! nothing selected): a local index, or a bound `Signal(usize)` whose value `>= items.len` reads as none.
-//! Up/Down (`k`/`j`), Home/End and PgUp/PgDn (`scroll_cursor.stepRow`) move the selection (clamped; does not wrap). Enter confirms (fires `on_confirm` if set). A click selects
+//! Up/Down (`k`/`j`), Home/End and PgUp/PgDn (`scroll_cursor.stepRow`) move the selection (clamped; does not wrap). A cell-look
+//! List outside a ScrollViewer has no scroller to page, so PgUp/PgDn do nothing there. Enter confirms (fires `on_confirm` if set). A click selects
 //! the row under it in every look, and a click on the already-selected row confirms (the second click of a LISTBOX). The
 //! selected row is rendered with the `accent` foreground and with `sem_state.selected` set on its row
 //! control (so the semantic projection can report it). A `Signal(usize)` can be bound via `bindSelected`

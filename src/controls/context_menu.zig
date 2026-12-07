@@ -438,11 +438,9 @@ pub const ContextMenu = struct {
         if (self.layer) |l| _ = l.remove(&self.control);
     }
 
-    /// Close this level and every level it cascades from — what a fired leaf does to the whole menu. The
-    /// walk down follows `open_child` only while each link still names the level it came from
-    /// (`cur.parent_menu == prev`): two roots sharing one `Cascade` reuse its child slots, so a root's
-    /// recorded child may by now belong to the OTHER root — and that submenu is not ours to close.
-    pub fn closeCascade(self: *ContextMenu) void {
+    /// Close every level that cascades from this one (not this level itself), following `open_child` only while
+    /// each link still names the level it came from (`cur.parent_menu == prev`).
+    fn closeBelow(self: *ContextMenu) void {
         var d = self.open_child;
         self.open_child = null;
         var prev: *ContextMenu = self;
@@ -454,6 +452,14 @@ pub const ContextMenu = struct {
             prev = cur;
             d = next;
         }
+    }
+
+    /// Close this level and every level it cascades from — what a fired leaf does to the whole menu. The
+    /// walk down follows `open_child` only while each link still names the level it came from
+    /// (`cur.parent_menu == prev`): two roots sharing one `Cascade` reuse its child slots, so a root's
+    /// recorded child may by now belong to the OTHER root — and that submenu is not ours to close.
+    pub fn closeCascade(self: *ContextMenu) void {
+        self.closeBelow();
         var m: ?*ContextMenu = self;
         while (m) |cur| : (m = cur.parent_menu) cur.close();
         if (self.submenu) |sm| if (sm.closed) |f| f(sm.ctx, self);
@@ -548,7 +554,10 @@ pub const ContextMenu = struct {
             }
         }
         const child_slice = child_items_buf[0..n];
-        _ = layer.remove(&child.control); // a reopen of a child that is still up: one entry, never two
+        if (layer.contains(&child.control)) { // a reopen of a child that is still up: one entry, never two,
+            child.closeBelow(); // and its own open grandchild goes with it, not orphaned under the re-inited child
+            _ = layer.remove(&child.control);
+        }
         child.initInPlace(child_slice);
         // The cascade shares one keyboard context: the child closes into the same layer, clamps against
         // the same bounds, presents the same caps and gets its own children the same way; Left/Escape in
@@ -1684,6 +1693,27 @@ test "ContextMenu attenuation: deep nesting preserves authority when each level 
     try testing.expectEqual(@as(usize, 2), leaf.items.len);
     try testing.expectEqual(@as(?Cap, core.PUBLIC), leaf.items[0].cap); // GcPublic honored
     try testing.expectEqual(@as(Cap, @fromBackingInt(@intCast(7))), leaf.items[1].cap); // GcCap7 honored (7 ⊆ 7)
+}
+
+test "ContextMenu submenu: reopening a child that has its own open grandchild closes the grandchild too (b11 A2)" {
+    const bounds = Size{ .w = 80, .h = 30 };
+    const caps7 = CapSet{ .held = &.{@fromBackingInt(@intCast(7))} };
+    var gp = ContextMenu.init(&gp_items_keep);
+    var layer = OverlayLayer{};
+    const gp_rect = ContextMenu.rectFor(&gp_items_keep, 1, 1, bounds);
+    _ = try layer.push(&gp.control, gp_rect, null);
+    var mid: ContextMenu = undefined;
+    var mid_buf: [MAX_SUB_ITEMS]Item = undefined;
+    try testing.expect(gp.openSubmenu(&mid, &mid_buf, &layer, gp_rect, bounds, caps7));
+    const mid_rect = ContextMenu.subRectFor(mid.items, gp_rect, 0, bounds);
+    var leaf: ContextMenu = undefined;
+    var leaf_buf: [MAX_SUB_ITEMS]Item = undefined;
+    try testing.expect(mid.openSubmenu(&leaf, &leaf_buf, &layer, mid_rect, bounds, caps7));
+    try testing.expectEqual(@as(usize, 3), layer.count);
+    // Reopen Mid from GP: Mid's grandchild must not stay behind, anchored to a re-inited Mid that no longer knows it.
+    try testing.expect(gp.openSubmenu(&mid, &mid_buf, &layer, gp_rect, bounds, caps7));
+    try testing.expect(!layer.contains(&leaf.control));
+    try testing.expectEqual(@as(usize, 2), layer.count);
 }
 
 test "ContextMenu attenuation: narrowing an intermediate restricts the whole subtree below it" {

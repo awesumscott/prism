@@ -358,9 +358,12 @@ test "TileBox: a peer inserted after a frame is measured by the next frame (desi
     try testing.expect(sched.frameLayout(area));
     try testing.expect(label.control.rect.h > 0);
     try testing.expect(pane.control.desired.h > 0);
-    // a moved peer is re-measured too
+    // a moved peer is re-measured too: `move` (remove + insert) marks the box for a measure pass
+    try testing.expect(!tb.control.needs_measure);
     tb.move(1, 0);
+    try testing.expect(tb.control.needs_measure);
     try testing.expect(sched.frameLayout(area));
+    try testing.expect(!tb.control.needs_measure);
     try testing.expect(label.control.rect.h > 0);
 }
 
