@@ -13,12 +13,8 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Depend on wgz by URL, one instance per build, and wire `wgz_input` for every Windows build (wgz decision 2026-12-06, after wgz 01M9746J7).
 - [ ] `01M978DQN` Win32 backend decodes scancodes through wgz_input; prism's scancode table deleted
   Split out of 28-key-residue item 5 (2026-12-06) so the rest of 28 and everything after it need not wait for wgz.
-- [c] `01M970B98` (seq 44) Cell surface correctness: CP437 covers the tier glyphs, wide-glyph halves repaired, clusters truncated on scalar boundaries, zero-width clusters never written past the clip, compositor masks control bytes, glyph mode is not a pub var
-  Stem: 22-cell-surface
-- [ ] `01M970B9A` (seq 46) Controls pick glyphs their tier can show: one glyph-set table; ProgressBar/RadioButton honour ascii7; Accordion/Expander/Tag/Spinner/NumericUpDown pick CP437-encodable glyphs
+- [c] `01M970B9A` (seq 46) Controls pick glyphs their tier can show: one glyph-set table; ProgressBar/RadioButton honour ascii7; Accordion/Expander/Tag/Spinner/NumericUpDown pick CP437-encodable glyphs
   Stem: 22b-tier-glyphs
-- [c] `01M970B9B` (seq 47) Key follow-ups the keystroke migration does not cover: one translate table for host and page, FocusRing.replace, one Shift+Tab gate, ScrollViewer page keys, win32 scancodes from wgz
-  Stem: 28-key-residue
 - [ ] `01M970B9C` (seq 48) Examples: opaque Instant arithmetic, errdefer/defer on fallible init, no assert on runtime results, shared dump/paint helpers, small copy-paste slips
   Stem: 27-examples
 - [ ] `01M970B9D` (seq 49) Win32 key paths: one UTF-16 fold, one arrow-VK map, routeKey reuses afterKey, routeShellKey repaints the island
@@ -55,7 +51,7 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Stem: 18g-bound-migrate
 - [ ] `01M970B9Y` (seq 65) Cleanup: dead code, stale comments and misleading names from all 24 review reports
   Stem: 19-cleanup
-- [ ] `01M972P6X` (seq 76) Inline IME composition 1/4: Preedit state, VTable.text_preedit, TextInput and TextArea draw the composition at the caret, PixelSession.preedit carries and clears it
+- [c] `01M972P6X` (seq 76) Inline IME composition 1/4: Preedit state, VTable.text_preedit, TextInput and TextArea draw the composition at the caret, PixelSession.preedit carries and clears it
   Stem: 08p-a-preedit-controls
 - [ ] `01M972P70` (seq 77) Inline IME composition 2/4: the wgz desktop shell requests preedit and forwards it; desktop-verify drives it with wgz's fake IME
   Stem: 08p-b-preedit-desktop
