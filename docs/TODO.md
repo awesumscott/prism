@@ -13,7 +13,7 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Depend on wgz by URL, one instance per build, and wire `wgz_input` for every Windows build (wgz decision 2026-12-06, after wgz 01M9746J7).
 - [ ] `01M978DQN` Win32 backend decodes scancodes through wgz_input; prism's scancode table deleted
   Split out of 28-key-residue item 5 (2026-12-06) so the rest of 28 and everything after it need not wait for wgz.
-- [ ] `01M970B8H` (seq 22) Pixel-measure rule (part 1): one ctx-aware sizing rule in LayoutContext; pickers, Accordion/Expander headers, SplitView sash, ScrollBar, Image measure what they paint
+- [c] `01M970B8H` (seq 22) Pixel-measure rule (part 1): one ctx-aware sizing rule in LayoutContext; pickers, Accordion/Expander headers, SplitView sash, ScrollBar, Image measure what they paint
   Stem: 05-pixel-measure
 - [c] `01M970B8HX` (seq 23) Win32 overlay shells and menus: closed shells release their widgets, reused shells re-layout, OS-menu failure closes through the model, light dismiss everywhere, shell children reach the model
   Stem: 12a-win32-shells
