@@ -9,7 +9,7 @@
 ## prism whole-tree refactor (2026-12-06 review): typed Keystroke, input hardening, layout/lifetime fixes, derive/dedup/cleanup  (01M970B7X)
 Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools/, scripts/, build.zig, examples/, probes/ and the…
 
-- [ ] `01M97822S` Depend on wgz by URL (lazy, one instance per build); wgz_input via input_only for Windows builds; live sibling via --fork
+- [c] `01M97822S` Depend on wgz by URL (lazy, one instance per build); wgz_input via input_only for Windows builds; live sibling via --fork
   Depend on wgz by URL, one instance per build, and wire `wgz_input` for every Windows build (wgz decision 2026-12-06, after wgz 01M9746J7).
 - [ ] `01M978DQN` Win32 backend decodes scancodes through wgz_input; prism's scancode table deleted
   Split out of 28-key-residue item 5 (2026-12-06) so the rest of 28 and everything after it need not wait for wgz.
