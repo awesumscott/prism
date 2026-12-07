@@ -2,7 +2,8 @@
 //! inverted cell (bg/fg swapped — the "filled circle" affordance on a cell grid). In unicode/cp437
 //! mode we wrap in `[` `]` brackets for a slight elevation cue; in ascii7 the same brackets serve.
 //!
-//! **Layout**: `[AB]` = 4 cells wide (bracket + 1–2 initials + bracket); h = 1 cell.
+//! **Layout**: cell: `[AB]` = 4 cells wide (bracket + 1–2 initials + bracket); h = 1 cell. Pixel: the
+//!   initials' text width + `2·fieldInset`, one `nativeControlH` row tall.
 //! **Colors**: the initials ink the theme `bg` color (inverted); the brackets/background cell inks
 //!   the theme `accent` — so it reads as a colored avatar chip. Caller can override via `fg`.
 //! **Semantic face**: `role = .label`. No native widget — composite cell only.

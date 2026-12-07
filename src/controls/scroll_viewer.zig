@@ -47,10 +47,11 @@
 //! translate (not row-quantized) while a very tall child no longer allocates a proportionally tall scratch.
 //! (rendering-projections.md §"The pixel scroll-origin primitive".)
 //!
-//! SCROLLBAR GUTTER — set `show_scrollbar = true` to reveal a 1-cell-wide proportional vertical gutter
+//! SCROLLBAR GUTTER — set `show_scrollbar = true` to reveal a proportional vertical gutter
 //! at the right edge of the viewer's rect. The gutter renders a thumb sized to `viewport_h / child_h`
 //! using the same glyphs as `ScrollBar` (▲/▼ arrows, █ thumb, ` ` track — or ascii7 equivalents). The
-//! child viewport is narrowed by 1 cell. The gutter takes no focus; the pointer drags it (`on_pointer_event`:
+//! child viewport is narrowed by the gutter's width (`gutterWidth`: one cell, or `scrollbar_thick` px in a
+//! pixel look). The gutter takes no focus; the pointer drags it (`on_pointer_event`:
 //! the thumb, a press on the track, the end arrows) and the wheel scrolls the content (`on_wheel`). When `child_h <= viewport_h` (no overflow),
 //! the gutter still renders but the thumb fills the full track (ratio = 1.0), signalling no scroll needed.
 
@@ -89,8 +90,8 @@ pub const ScrollViewer = struct {
     /// line height (e.g. 8/16px) in pixel/native mode. `onKeystroke` multiplies `step` by this to turn a
     /// cell-unit step into a pixel stride.
     line_h: u16 = 1,
-    /// When true, a 1-cell-wide vertical scrollbar gutter is rendered at the right edge of the viewer.
-    /// The child viewport is narrowed by 1 column to make room. The gutter takes no focus; it is dragged by the pointer.
+    /// When true, a vertical scrollbar gutter (`gutterWidth`) is rendered at the right edge of the viewer.
+    /// The child viewport is narrowed by its width to make room. The gutter takes no focus; it is dragged by the pointer.
     show_scrollbar: bool = false,
     // Reusable scratch surface for the off-screen child render.
     // Sized to (child_w × viewport_h) — a row-band covering only what will be blitted — not the full
@@ -159,11 +160,7 @@ pub const ScrollViewer = struct {
     fn contentViewFn(c: *const Control) core.ContentView {
         const self: *const ScrollViewer = @fieldParentPtr("control", c);
         const r = c.rect;
-        const gutter: u16 = if (c.last_ctx) |lc| blk: {
-            if (lc.pixel == null) break :blk self.gutterW();
-            const cw = lc.textWidth(" ");
-            break :blk if (self.show_scrollbar and r.w >= 2 *| cw) cw else 0;
-        } else self.gutterW();
+        const gutter = self.gutterWidth();
         return .{
             .dx = @as(i32, r.x) - self.scroll_x,
             .dy = @as(i32, r.y) - self.scroll_y,
@@ -180,11 +177,9 @@ pub const ScrollViewer = struct {
 
     fn gutterGeom(self: *const ScrollViewer) ?Gutter {
         const r = self.control.rect;
-        var w: u32 = self.gutterW();
+        const w: u32 = self.gutterWidth();
         var arrow: u32 = 1;
         if (self.control.last_ctx) |lc| if (lc.pixel != null) {
-            const cw = lc.textWidth(" ");
-            w = if (self.show_scrollbar and r.w >= 2 *| cw) cw else 0;
             arrow = @max(lc.line_height, 1);
         };
         if (w == 0 or r.h == 0) return null;
@@ -262,7 +257,10 @@ pub const ScrollViewer = struct {
             },
             .move => {
                 if (!self.dragging) return false;
-                const g = self.gutterGeom() orelse return false;
+                const g = self.gutterGeom() orelse {
+                    self.dragging = false; // the gutter went away mid-drag: nothing left to drag
+                    return false;
+                };
                 self.scrollToThumb(g, @as(i64, ev.y) - g.arrow - self.drag_grab);
                 return true;
             },
@@ -283,7 +281,11 @@ pub const ScrollViewer = struct {
         const lh: i32 = @max(self.line_h, 1);
         const dy = self.wheel_y.take(ev.dy, ev.unit, .{ .per_line = lh, .per_page = @max(@as(i32, vp.h) - lh, 1) });
         const dx = self.wheel_x.take(ev.dx, ev.unit, .{ .per_line = lh, .per_page = @max(@as(i32, vp.w) - lh, 1) });
-        if (dx == 0 and dy == 0) return false;
+        if (dx == 0 and dy == 0) {
+            // A fraction of a unit, kept for the next delta: taken (so a touchpad's small deltas do not leak
+            // to an enclosing scroller one fraction at a time) unless every axis it is on is at that limit.
+            return self.partialWheelTaken(ev, vp);
+        }
         const ox = self.scroll_x;
         const oy = self.scroll_y;
         self.scrollBy(dx, dy);
@@ -293,22 +295,44 @@ pub const ScrollViewer = struct {
         return false;
     }
 
+    /// The `pointer-model.md` at_limit rule for a wheel delta too small to move a whole unit: taken unless
+    /// every axis it pushes on is already at that limit (whose remainder is dropped).
+    fn partialWheelTaken(self: *ScrollViewer, ev: pointer.WheelEvent, vp: Size) bool {
+        const max_x: u16 = if (self.child_w > vp.w) self.child_w - vp.w else 0;
+        const max_y: u16 = if (self.child_h > vp.h) self.child_h - vp.h else 0;
+        var taken = false;
+        if (ev.dy != 0) {
+            const at_limit = if (ev.dy > 0) self.scroll_y >= max_y else self.scroll_y == 0;
+            if (at_limit) self.wheel_y.reset() else taken = true;
+        }
+        if (ev.dx != 0) {
+            const at_limit = if (ev.dx > 0) self.scroll_x >= max_x else self.scroll_x == 0;
+            if (at_limit) self.wheel_x.reset() else taken = true;
+        }
+        return taken;
+    }
+
     pub fn deinit(self: *ScrollViewer) void {
         if (self.scratch) |*s| s.deinit(self.alloc);
         self.scratch = null;
     }
 
-    /// The width of the scrollbar gutter: 1 when show_scrollbar is true and there's room, else 0.
-    fn gutterW(self: *const ScrollViewer) u16 {
+    /// The width of the scrollbar gutter in the unit the tree was measured in: `scrollbarThick()` of the
+    /// last measure context (one cell in the cell look, `scrollbar_thick` px in a pixel look) when
+    /// `show_scrollbar` is set and the content keeps at least as much room beside it, else 0. The ONE
+    /// place the width is decided: the viewport, `contentViewFn`, `gutterGeom` and both paints read it.
+    fn gutterWidth(self: *const ScrollViewer) u16 {
         if (!self.show_scrollbar) return 0;
-        const vp = self.control.rect;
-        return if (vp.w >= 2) 1 else 0;
+        // `scrollbarThick()` under a pixel look; a context with no `PixelMetrics` (the software pixel one)
+        // keeps a cell-wide strip, `textWidth(" ")` (1 in the cell look).
+        const t: u16 = if (self.control.last_ctx) |lc| (if (lc.pixel != null) lc.scrollbarThick() else @max(lc.textWidth(" "), 1)) else 1;
+        return if (t > 0 and self.control.rect.w >= 2 *| t) t else 0;
     }
 
     /// The child viewport width (viewer width minus the gutter, if any).
     fn childViewW(self: *const ScrollViewer) u16 {
         const vp = self.control.rect;
-        return vp.w -| self.gutterW();
+        return vp.w -| self.gutterWidth();
     }
 
     fn viewport(self: *const ScrollViewer) Size {
@@ -498,7 +522,7 @@ pub const ScrollViewer = struct {
         scratch.origin_y = 0; // reset after render (surface is reused; leave it neutral)
         // Blit the band (rows 0..vp_h of the scratch = rows scroll_y..scroll_y+vp_h of the child)
         // into the real surface at the viewer's rect, applying horizontal scroll offset.
-        const gw = self.gutterW();
+        const gw = self.gutterWidth();
         const content_w = r.w -| gw;
         var dy: u16 = 0;
         while (dy < r.h) : (dy += 1) {
@@ -581,10 +605,8 @@ pub const ScrollViewer = struct {
         const bg = painter.resolveColor(.default, true);
         painter.fillRect(r, bg);
 
-        // Pixel gutter width: one cell wide when the scrollbar is shown AND there's room for content beside
-        // it. (Computed locally in pixels — the cell-unit `gutterW` serves the cell path.)
-        const cw = @as(u32, ps.metrics.cellW());
-        const gutter_px: u32 = if (self.show_scrollbar and r.w >= 2 *| cw) cw else 0;
+        // Pixel gutter width: the same `gutterWidth()` the viewport, `contentViewFn` and `gutterGeom` read.
+        const gutter_px: u32 = self.gutterWidth();
         const content_w = r.w -| gutter_px;
         const vp_h = r.h;
 
@@ -975,7 +997,7 @@ test "ScrollViewer: show_scrollbar=false (default) — gutter not drawn, full wi
     defer sv.deinit();
     // default: show_scrollbar = false
     try testing.expect(!sv.show_scrollbar);
-    try testing.expectEqual(@as(u16, 0), sv.gutterW());
+    try testing.expectEqual(@as(u16, 0), sv.gutterWidth());
 }
 
 // ── row-band scratch test ────────────────────────────────────────────────────────────────────────
@@ -1534,20 +1556,20 @@ test "ScrollViewer gutter drag, native look: the pixel thumb follows the pointer
     sv.show_scrollbar = true;
     const pm = core.PixelMetrics{};
     const pctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
-    _ = sv.control.measure(.{ .w = 24, .h = 40 }, pctx);
-    sv.control.arrange(.{ .x = 0, .y = 0, .w = 24, .h = 40 });
+    _ = sv.control.measure(.{ .w = 48, .h = 40 }, pctx);
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 48, .h = 40 });
     try testing.expectEqual(@as(u16, 64), sv.child_h);
-    // Gutter 8 px wide at x = 16; arrow zones 8 px; track 24 px; thumb round(40/64 * 24) = 15; travel 9.
+    // Gutter scrollbar_thick (16) px wide at x = 32; arrow zones 8 px; track 24 px; thumb round(40/64 * 24) = 15; travel 9.
     try testing.expect(!ptr(&sv.control, .down, 10, 20));
-    try testing.expect(ptr(&sv.control, .down, 20, 8)); // the thumb's top row
-    try testing.expect(ptr(&sv.control, .move, 20, 8 + 9));
+    try testing.expect(ptr(&sv.control, .down, 36, 8)); // the thumb's top row
+    try testing.expect(ptr(&sv.control, .move, 36, 8 + 9));
     try testing.expectEqual(@as(u16, 24), sv.scroll_y); // the far end: child less viewport
-    try testing.expect(ptr(&sv.control, .move, 20, 8 + 4)); // 4 of 9 px of travel: round(4/9 * 24) = 11
+    try testing.expect(ptr(&sv.control, .move, 36, 8 + 4)); // 4 of 9 px of travel: round(4/9 * 24) = 11
     try testing.expectEqual(@as(u16, 11), sv.scroll_y);
     _ = ptr(&sv.control, .up, 20, 12);
     // A pointer-pressed arrow steps a text line (8 px).
     sv.setScroll(0, 0);
-    try testing.expect(ptr(&sv.control, .down, 20, 39));
+    try testing.expect(ptr(&sv.control, .down, 36, 39));
     try testing.expectEqual(@as(u16, 8), sv.scroll_y);
 }
 
@@ -1719,4 +1741,74 @@ test "ScrollViewer native paint: an ATLAS line straddling the band's top edge is
     try testing.expect(ink != 0);
     var y: u32 = 0;
     while (y < H) : (y += 1) try testing.expectEqual(ink, ps.get(0, y));
+}
+
+fn nativeSv(sv: *ScrollViewer, w: u16, h: u16) void {
+    const pm = core.PixelMetrics{};
+    const pctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
+    _ = sv.control.measure(.{ .w = w, .h = h }, pctx);
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = w, .h = h });
+}
+
+test "ScrollViewer native: the gutter is scrollbar_thick wide in every user, so a child one px wider than the shown width scrolls to its last column (01M970B8R)" {
+    var bands: [8]BandStub = undefined;
+    var kids: [8]*Control = undefined;
+    for (&bands, 0..) |*b, i| {
+        b.* = BandStub.init(.red);
+        kids[i] = &b.control;
+    }
+    var sp = StackPanel.init(&kids);
+    var sv = ScrollViewer.init(testing.allocator, &sp.control);
+    defer sv.deinit();
+    sv.show_scrollbar = true;
+    nativeSv(&sv, 48, 40);
+    const pm0 = core.PixelMetrics{};
+    const thick = pm0.scrollbar_thick;
+    try testing.expectEqual(thick, sv.gutterWidth());
+    const shown: u16 = 48 - thick;
+    try testing.expectEqual(shown, sv.viewport().w);
+    try testing.expectEqual(shown, sv.control.vtable.content_view.?(&sv.control).clip.w);
+    sv.child_w = shown + 1; // one column wider than what is shown
+    try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_right)));
+    try testing.expectEqual(@as(u16, 1), sv.scroll_x); // max_x: the last column is reachable
+    sv.setScroll(500, 0);
+    try testing.expectEqual(@as(u16, 1), sv.scroll_x);
+}
+
+test "ScrollViewer native: a wheel delta short of a whole unit is taken unless already at that limit (01M970B8R)" {
+    var bands: [8]BandStub = undefined;
+    var kids: [8]*Control = undefined;
+    for (&bands, 0..) |*b, i| {
+        b.* = BandStub.init(.red);
+        kids[i] = &b.control;
+    }
+    var sp = StackPanel.init(&kids);
+    var sv = ScrollViewer.init(testing.allocator, &sp.control);
+    defer sv.deinit();
+    nativeSv(&sv, 16, 40);
+    try testing.expect(wheelOf(&sv.control, 10, .line)); // 10/120 of a line: no whole pixel, still ours
+    try testing.expectEqual(@as(u16, 0), sv.scroll_y);
+    try testing.expect(!wheelOf(&sv.control, -10, .line)); // already at the top: handed on
+    sv.setScroll(0, 24); // the bottom (64 - 40)
+    try testing.expect(!wheelOf(&sv.control, 10, .line)); // already at the bottom
+    try testing.expect(wheelOf(&sv.control, -10, .line));
+}
+
+test "ScrollViewer native: a drag ends when the gutter goes away mid-drag (01M970B8R)" {
+    var bands: [8]BandStub = undefined;
+    var kids: [8]*Control = undefined;
+    for (&bands, 0..) |*b, i| {
+        b.* = BandStub.init(.red);
+        kids[i] = &b.control;
+    }
+    var sp = StackPanel.init(&kids);
+    var sv = ScrollViewer.init(testing.allocator, &sp.control);
+    defer sv.deinit();
+    sv.show_scrollbar = true;
+    nativeSv(&sv, 48, 40);
+    try testing.expect(ptr(&sv.control, .down, 36, 12));
+    try testing.expect(sv.dragging);
+    sv.show_scrollbar = false;
+    try testing.expect(!ptr(&sv.control, .move, 36, 20));
+    try testing.expect(!sv.dragging);
 }

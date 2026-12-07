@@ -23,8 +23,9 @@
 //! candidates (or simply replaces the control).
 //!
 //! ── sizing + scrolling ──────────────────────────────────────────────────────────────────────────────
-//! `rectFor` computes an anchored rect: width = widest candidate + 2 border cols (min 4), height = min
-//! of candidate count and `max_visible` (default 8) + 2 border rows. When candidates exceed `max_visible`
+//! `rectFor(candidates, max_visible, ctx, …)` computes an anchored rect in `ctx`'s unit: width = widest candidate +
+//! 2 borders (min 4 columns), height = min of candidate count and `max_visible` (default 8) lines + 2 borders;
+//! a border is one cell, or `fieldInset()` px in a pixel look. When candidates exceed `max_visible`
 //! a scroll window is maintained: `scroll_offset` tracks the first visible row; `move` advances the cursor
 //! and keeps it in view (mirroring the `scrollToCursor` idiom in `TableView`). Wrap-around (bottom→top or
 //! top→bottom) resets the offset to follow the cursor to whichever end it landed on.
