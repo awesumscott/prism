@@ -166,18 +166,7 @@ test "TwoWay: same-value write does not propagate (Signal.set is idempotent)" {
     var b = Signal(u32).init(5);
 
     // Subscribe a control to b to observe if it gets invalidated.
-    const Stub = struct {
-        fn measure(_: *Control, _: Size, _: LayoutContext) Size {
-            return .{};
-        }
-        fn arrange(_: *Control, _: Rect) void {}
-        fn render(_: *const Control, _: *Surface) void {}
-        fn children(_: *const Control) []const *Control {
-            return &.{};
-        }
-        const vt = Control.VTable{ .measure = measure, .arrange = arrange, .render = render, .children = children };
-    };
-    var c = Control{ .vtable = &Stub.vt };
+    var c = Control{ .vtable = &nop_vtable };
     try b.subscribe(&c, .visual);
 
     var binding = TwoWay(u32).init(&a, &b);

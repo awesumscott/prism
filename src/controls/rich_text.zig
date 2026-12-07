@@ -54,9 +54,9 @@ pub const RichText = struct {
 
     const vtable = Control.VTable{
         .measure = measureFn,
-        .arrange = arrangeFn,
+        .arrange = core.noopArrange,
         .render = renderFn,
-        .children = childrenFn,
+        .children = core.noopChildren,
         .native = .{ .widget = widgetFn },
         .paint = paintFn,
         .semanticName = semanticNameFn,
@@ -124,11 +124,6 @@ pub const RichText = struct {
         return .{ .w = w, .h = @min(ctx.line_height, avail.h) };
     }
 
-    fn arrangeFn(c: *Control, final: Rect) void {
-        _ = c;
-        _ = final; // leaf — no children to place
-    }
-
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const RichText = @fieldParentPtr("control", c);
         const r = c.rect;
@@ -175,11 +170,6 @@ pub const RichText = struct {
             x +|= cl.width;
         }
         return x;
-    }
-
-    fn childrenFn(c: *const Control) []const *Control {
-        _ = c;
-        return &.{}; // leaf — all content is inline paint
     }
 
     /// The runs' text, concatenated into `plain_buf` (cut at `PLAIN_CAP`). Valid until the next call. The

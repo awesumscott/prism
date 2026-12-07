@@ -191,20 +191,10 @@ pub fn unbindOptional(comptime T: type, sig_field: *?*Signal(T), local: anytype,
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
+const nop_vtable = @import("nop_control.zig").nop_vtable;
 
 test "tryBindOptional: first subscribes the new signal, same-signal rebind keeps it, a switch drops the old, a full list changes nothing" {
-    const Stub = struct {
-        fn measure(_: *Control, _: core.Size, _: core.LayoutContext) core.Size {
-            return .{};
-        }
-        fn arrange(_: *Control, _: core.Rect) void {}
-        fn render(_: *const Control, _: *core.Surface) void {}
-        fn children(_: *const Control) []const *Control {
-            return &.{};
-        }
-        const vt = Control.VTable{ .measure = measure, .arrange = arrange, .render = render, .children = children };
-    };
-    var c = Control{ .vtable = &Stub.vt };
+    var c = Control{ .vtable = &nop_vtable };
     var a = Signal(u32).init(0);
     var b = Signal(u32).init(0);
     var field: ?*Signal(u32) = null;
@@ -225,7 +215,7 @@ test "tryBindOptional: first subscribes the new signal, same-signal rebind keeps
     var full = Signal(u32).init(0);
     var others: [sub_list.MAX_SUBS]Control = undefined;
     for (&others) |*o| {
-        o.* = .{ .vtable = &Stub.vt };
+        o.* = .{ .vtable = &nop_vtable };
         try full.subscribe(o, .visual);
     }
     try testing.expectError(error.Full, tryBindOptional(u32, &field, &c, &full, .visual));
@@ -234,18 +224,7 @@ test "tryBindOptional: first subscribes the new signal, same-signal rebind keeps
 
 test "Signal: a real change notifies subscribers; a no-op set is silent; get returns the value" {
     // a bare control to receive invalidations (no concrete control needed to test the Signal itself)
-    const Stub = struct {
-        fn measure(_: *Control, _: core.Size, _: core.LayoutContext) core.Size {
-            return .{};
-        }
-        fn arrange(_: *Control, _: core.Rect) void {}
-        fn render(_: *const Control, _: *core.Surface) void {}
-        fn children(_: *const Control) []const *Control {
-            return &.{};
-        }
-        const vt = Control.VTable{ .measure = measure, .arrange = arrange, .render = render, .children = children };
-    };
-    var c = Control{ .vtable = &Stub.vt };
+    var c = Control{ .vtable = &nop_vtable };
     var sig = Signal(u32).init(1);
     try sig.subscribe(&c, .visual);
     c.needs_render = false;
@@ -257,18 +236,7 @@ test "Signal: a real change notifies subscribers; a no-op set is silent; get ret
 }
 
 test "Signal: subscribe is idempotent; unsubscribe stops invalidation" {
-    const Stub = struct {
-        fn measure(_: *Control, _: core.Size, _: core.LayoutContext) core.Size {
-            return .{};
-        }
-        fn arrange(_: *Control, _: core.Rect) void {}
-        fn render(_: *const Control, _: *core.Surface) void {}
-        fn children(_: *const Control) []const *Control {
-            return &.{};
-        }
-        const vt = Control.VTable{ .measure = measure, .arrange = arrange, .render = render, .children = children };
-    };
-    var c = Control{ .vtable = &Stub.vt };
+    var c = Control{ .vtable = &nop_vtable };
     var sig = Signal(u32).init(0);
     try sig.subscribe(&c, .visual);
     try sig.subscribe(&c, .visual); // idempotent ⇒ still one entry
@@ -280,20 +248,8 @@ test "Signal: subscribe is idempotent; unsubscribe stops invalidation" {
     try testing.expect(!c.needs_render);
 }
 
-const StubForBind = struct {
-    fn measure(_: *Control, _: core.Size, _: core.LayoutContext) core.Size {
-        return .{};
-    }
-    fn arrange(_: *Control, _: core.Rect) void {}
-    fn render(_: *const Control, _: *core.Surface) void {}
-    fn children(_: *const Control) []const *Control {
-        return &.{};
-    }
-    const vt = Control.VTable{ .measure = measure, .arrange = arrange, .render = render, .children = children };
-};
-
 test "bindOptional: subscribes the control and stores the signal in the field" {
-    var c = Control{ .vtable = &StubForBind.vt };
+    var c = Control{ .vtable = &nop_vtable };
     var sig = Signal(u32).init(1);
     var field: ?*Signal(u32) = null;
     try bindOptional(u32, &field, &c, &sig, .visual);
@@ -302,7 +258,7 @@ test "bindOptional: subscribes the control and stores the signal in the field" {
 }
 
 test "bindOptional: re-binding unsubscribes the OLD signal first (no stale subscriber)" {
-    var c = Control{ .vtable = &StubForBind.vt };
+    var c = Control{ .vtable = &nop_vtable };
     var sig_a = Signal(u32).init(1);
     var sig_b = Signal(u32).init(2);
     var field: ?*Signal(u32) = null;
@@ -332,7 +288,7 @@ test "bindOptional: a full new signal errors and the control's prior binding sur
 }
 
 test "unbindOptional: unsubscribes and nulls the field; a no-op on an already-null field" {
-    var c = Control{ .vtable = &StubForBind.vt };
+    var c = Control{ .vtable = &nop_vtable };
     var sig = Signal(u32).init(1);
     var field: ?*Signal(u32) = null;
     var local: u32 = 0;
@@ -345,7 +301,7 @@ test "unbindOptional: unsubscribes and nulls the field; a no-op on an already-nu
 }
 
 test "unbindOptional: copies the signal's current value into the local field before nulling" {
-    var c = Control{ .vtable = &StubForBind.vt };
+    var c = Control{ .vtable = &nop_vtable };
     var sig = Signal(u32).init(1);
     var field: ?*Signal(u32) = null;
     var local: u32 = 1;
@@ -356,7 +312,7 @@ test "unbindOptional: copies the signal's current value into the local field bef
 }
 
 test "Signal.setOwned: a value already equal to the write notifies nothing, even when buf differs" {
-    var c = Control{ .vtable = &StubForBind.vt };
+    var c = Control{ .vtable = &nop_vtable };
     var sig = Signal([]const u8).init("cd");
     try sig.subscribe(&c, .visual);
     var buf: [8]u8 = undefined;
@@ -369,7 +325,7 @@ test "Signal.setOwned: a value already equal to the write notifies nothing, even
 }
 
 test "Signal.setOwned: a same-length different write notifies; an identical write does not" {
-    var c = Control{ .vtable = &StubForBind.vt };
+    var c = Control{ .vtable = &nop_vtable };
     var sig = Signal([]const u8).init("");
     try sig.subscribe(&c, .visual);
     var buf: [16]u8 = undefined;
@@ -390,7 +346,7 @@ test "Signal.setOwned: a same-length different write notifies; an identical writ
 }
 
 test "Signal.replace: assigns and notifies without comparing" {
-    var c = Control{ .vtable = &StubForBind.vt };
+    var c = Control{ .vtable = &nop_vtable };
     var sig = Signal(u32).init(3);
     try sig.subscribe(&c, .visual);
     c.needs_render = false;
@@ -403,7 +359,7 @@ fn clampTo10(v: u32) u32 {
 }
 
 test "Bound: get reads through the signal (clamped on request); set writes both; unbind keeps the value" {
-    var c = Control{ .vtable = &StubForBind.vt };
+    var c = Control{ .vtable = &nop_vtable };
     var sig = Signal(u32).init(50);
     var b = Bound(u32).init(1);
     try testing.expectEqual(@as(u32, 1), b.get(null));
@@ -421,7 +377,7 @@ test "Bound: get reads through the signal (clamped on request); set writes both;
 }
 
 test "Bound.unbindShared: two Bounds on one control and one signal; unbinding one keeps the other subscribed" {
-    var c = Control{ .vtable = &StubForBind.vt };
+    var c = Control{ .vtable = &nop_vtable };
     var sig = Signal(u32).init(0);
     var hour = Bound(u32).init(0);
     var minute = Bound(u32).init(0);

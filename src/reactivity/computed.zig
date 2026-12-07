@@ -164,17 +164,8 @@ const testing = std.testing;
 
 // Helper: a stub Control for test assertions.
 const TestStub = struct {
-    fn measure(_: *Control, _: Size, _: LayoutContext) Size {
-        return .{};
-    }
-    fn arrange(_: *Control, _: Rect) void {}
-    fn render(_: *const Control, _: *Surface) void {}
-    fn children(_: *const Control) []const *Control {
-        return &.{};
-    }
-    const vt = Control.VTable{ .measure = measure, .arrange = arrange, .render = render, .children = children };
     fn ctrl() Control {
-        return .{ .vtable = &vt };
+        return .{ .vtable = &nop_vtable };
     }
 };
 

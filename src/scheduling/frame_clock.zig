@@ -213,17 +213,8 @@ const testing = std.testing;
 
 // A no-op stub Control for tests (no layout, no render — just needs dirty flags).
 const Stub = struct {
-    fn measure(_: *Control, _: core.Size, _: core.LayoutContext) core.Size {
-        return .{};
-    }
-    fn arrange(_: *Control, _: core.Rect) void {}
-    fn render(_: *const Control, _: *core.Surface) void {}
-    fn children(_: *const Control) []const *Control {
-        return &.{};
-    }
-    const vt = Control.VTable{ .measure = measure, .arrange = arrange, .render = render, .children = children };
     fn ctrl() Control {
-        return .{ .vtable = &vt };
+        return .{ .vtable = &core.semantic_stub_vtable };
     }
 };
 

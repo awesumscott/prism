@@ -38,22 +38,6 @@ pub const Page = struct { title: []const u8, content: *Control };
 /// extra pages still render + switch in the cell projection — only the native title cache is bounded).
 pub const MAX_TAB_TITLES = 32;
 
-/// Dummy vtable for tab-title semantic stub Controls (no layout/render; childrenFn → &.{}).
-const tab_stub_vtable = Control.VTable{
-    .measure = tabStubMeasure,
-    .arrange = tabStubArrange,
-    .render = tabStubRender,
-    .children = tabStubChildren,
-};
-fn tabStubMeasure(_: *Control, _: Size, _: core.LayoutContext) Size {
-    return .{};
-}
-fn tabStubArrange(_: *Control, _: Rect) void {}
-fn tabStubRender(_: *const Control, _: *Surface) void {}
-fn tabStubChildren(_: *const Control) []const *Control {
-    return &.{};
-}
-
 /// The scroll action offered by each tab stub: switch to that tab. The stub's `ctx` is its `*TabControl`
 /// and its index is its offset in `sem_tabs`, so one shared const serves every stub (cap = PUBLIC).
 const tab_scroll_action = [1]core.Action{.{ .verb = .scroll, .handler = tabStubSelect }};
@@ -389,7 +373,7 @@ pub const TabControl = struct {
         // made any tree holding a TabControl read as permanently dirty to the frame scheduler.
         for (self.pages[0..n], 0..) |p, i| {
             self.sem_tabs[i] = Control{
-                .vtable = &tab_stub_vtable,
+                .vtable = &core.semantic_stub_vtable,
                 .role = .button,
                 .name = p.title,
                 .sem_state = .{ .selected = (i == sel) },

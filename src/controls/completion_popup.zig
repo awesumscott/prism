@@ -88,24 +88,6 @@ pub const MAX_SEM_ITEMS = sem_items.MAX_SEM_ITEMS;
 /// Name-arena capacity (bytes of candidate text across one popup's face); `ContextMenu`'s too.
 pub const SEM_NAMES_CAP = sem_items.SEM_NAMES_CAP;
 
-/// A dummy vtable for semantic-stub Control nodes (no layout/render; children() → &.{}) — identical in
-/// shape to `context_menu.zig`'s own (each file owns its copy; these are leaf stubs the projection only
-/// calls `children` on).
-const stub_vtable = Control.VTable{
-    .measure = stubMeasure,
-    .arrange = stubArrange,
-    .render = stubRender,
-    .children = stubChildren,
-};
-fn stubMeasure(_: *Control, _: Size, _: core.LayoutContext) Size {
-    return .{};
-}
-fn stubArrange(_: *Control, _: Rect) void {}
-fn stubRender(_: *const Control, _: *Surface) void {}
-fn stubChildren(_: *const Control) []const *Control {
-    return &.{};
-}
-
 pub const CompletionPopup = struct {
     control: Control,
     /// The candidate strings. Caller-owned, must outlive the popup while it is visible.
@@ -286,7 +268,7 @@ pub const CompletionPopup = struct {
             const n = self.sem_n;
             const name_slice = self.sem_names.push(cand);
             self.sem_nodes[n] = Control{
-                .vtable = &stub_vtable,
+                .vtable = &core.semantic_stub_vtable,
                 .role = .listitem,
                 .name = name_slice,
                 .sem_state = .{ .selected = i == self.selected },

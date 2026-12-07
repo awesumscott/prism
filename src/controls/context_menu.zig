@@ -178,23 +178,6 @@ pub const MAX_SEM_ITEMS = sem_items.MAX_SEM_ITEMS;
 /// Maximum children in a submenu (branch MenuItem.children). Items beyond this are silently dropped.
 pub const MAX_SUB_ITEMS: usize = 64;
 
-/// A dummy vtable for semantic-stub Control nodes (no layout/render; children() → &.{}).
-/// These stubs are leaf nodes in the projection — the projection only calls `children` on them.
-const stub_vtable = Control.VTable{
-    .measure = stubMeasure,
-    .arrange = stubArrange,
-    .render = stubRender,
-    .children = stubChildren,
-};
-fn stubMeasure(_: *Control, _: Size, _: core.LayoutContext) Size {
-    return .{};
-}
-fn stubArrange(_: *Control, _: Rect) void {}
-fn stubRender(_: *const Control, _: *Surface) void {}
-fn stubChildren(_: *const Control) []const *Control {
-    return &.{};
-}
-
 /// Bytes of scratch `displayLabel` strips a label's mnemonic markers into.
 const DISPLAY_BUF = 256;
 
@@ -376,7 +359,7 @@ pub const ContextMenu = struct {
 
             const highlighted = item_index == self.highlight;
             self.sem_nodes[n] = Control{
-                .vtable = &stub_vtable,
+                .vtable = &core.semantic_stub_vtable,
                 .role = .menuitem,
                 .name = name_slice,
                 .id = it.id,

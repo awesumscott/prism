@@ -63,7 +63,7 @@ pub const Breadcrumb = struct {
 
     const vtable = Control.VTable{
         .measure = measureFn,
-        .arrange = arrangeFn,
+        .arrange = core.noopArrange,
         .render = renderFn,
         .children = childrenFn,
         .paint = paintFn,
@@ -71,18 +71,6 @@ pub const Breadcrumb = struct {
         .native = .owner_draw,
         .semanticName = semanticNameFn,
     };
-
-    const stub_vtable = Control.VTable{
-        .measure = stubMeasure,
-        .arrange = stubArrange,
-        .render = stubRender,
-        .children = core.noopChildren,
-    };
-    fn stubMeasure(_: *Control, _: Size, _: core.LayoutContext) Size {
-        return .{};
-    }
-    fn stubArrange(_: *Control, _: Rect) void {}
-    fn stubRender(_: *const Control, _: *Surface) void {}
 
     /// Navigate to segment `index` if `caps` holds its cap and the breadcrumb is not disabled: the segment's handler, then `on_navigate`.
     pub fn activate(self: *Breadcrumb, index: usize, caps: core.CapSet) ActivateError!void {
@@ -157,12 +145,6 @@ pub const Breadcrumb = struct {
         return .{ .w = w, .h = @min(ctx.line_height, avail.h) };
     }
 
-    fn arrangeFn(c: *Control, final: Rect) void {
-        _ = c;
-        _ = final;
-        // No child Controls to arrange; all paint is inline in renderFn.
-    }
-
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const Breadcrumb = @fieldParentPtr("control", c);
         const r = c.rect;
@@ -195,7 +177,7 @@ pub const Breadcrumb = struct {
         for (self.segments[0..n], 0..) |seg, i| {
             self.sem_actions[i] = .{.{ .verb = .invoke, .cap = seg.action.cap, .handler = stubInvoke }};
             self.sem_stubs[i] = Control{
-                .vtable = &stub_vtable,
+                .vtable = &core.semantic_stub_vtable,
                 .role = .button,
                 .name = seg.label,
                 .sem_state = .{ .selected = (i + 1 == self.segments.len), .disabled = c.sem_state.disabled },

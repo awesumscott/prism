@@ -70,7 +70,7 @@ pub const Accordion = struct {
         .measure = headerMeasureFn,
         .arrange = headerArrangeFn,
         .render = headerRenderFn,
-        .children = headerChildrenFn,
+        .children = core.noopChildren,
         .paint = headerPaintFn,
     };
 
@@ -261,11 +261,6 @@ pub const Accordion = struct {
         var x = render.drawText(s, r.x, r.y, end, arrow, col);
         x = render.drawText(s, x, r.y, end, " ", col);
         _ = render.drawText(s, x, r.y, end, sec.title, col);
-    }
-
-    fn headerChildrenFn(c: *const Control) []const *Control {
-        _ = c;
-        return &.{};
     }
 
     /// Pixel-paint vtable body for a section HEADER sub-control (Projection 2) — a RAISED strip carrying a

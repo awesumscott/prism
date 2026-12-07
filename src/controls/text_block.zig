@@ -29,7 +29,7 @@ pub const TextBlock = struct {
     /// Word-wrap to the arranged width (off: one row, clipped). Set before layout, or via `setWrap`.
     wrap: bool = false,
 
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .native = .{ .widget = widgetFn }, .paint = paintFn, .semanticName = semanticNameFn };
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = core.noopArrange, .render = renderFn, .children = core.noopChildren, .native = .{ .widget = widgetFn }, .paint = paintFn, .semanticName = semanticNameFn };
 
     /// The semantic name: the author's own `name` when one is set, else the text shown (the bound signal's
     /// current value, read fresh) — a TextBlock is a label named by its text, never a nameless node.
@@ -78,10 +78,6 @@ pub const TextBlock = struct {
         const e = wrap.extent(&[_][]const u8{currentText(self)}, avail.w, ctx);
         return .{ .w = @min(e.width, avail.w), .h = e.lines *| ctx.line_height };
     }
-    fn arrangeFn(c: *Control, final: Rect) void {
-        _ = c;
-        _ = final; // a leaf has nothing to place inside it
-    }
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const TextBlock = @fieldParentPtr("control", c);
         const r = c.rect;
@@ -106,10 +102,6 @@ pub const TextBlock = struct {
             }
         }{ .s = s, .r = r, .str = str, .col = col, .y = r.y };
         wrap.forEachLine(&[_][]const u8{str}, r.w, wrap.Columns{}, &sink);
-    }
-    fn childrenFn(c: *const Control) []const *Control {
-        _ = c;
-        return &.{}; // a leaf
     }
 
     /// Pixel-paint vtable body (rendering Projection 2). A Label is the simplest native control: its

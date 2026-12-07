@@ -886,6 +886,22 @@ pub fn noopChildren(_: *const Control) []const *Control {
     return &.{};
 }
 
+/// Shared `VTable.measure` body for a node that takes no space (a semantic stub, a hook-target Control).
+pub fn noopMeasure(_: *Control, _: Size, _: LayoutContext) Size {
+    return .{};
+}
+
+/// Shared `VTable.render` body for a node that draws nothing.
+pub fn noopRender(_: *const Control, _: *Surface) void {}
+
+/// The vtable of a semantic-stub Control (a leaf the projections only walk): no layout, no render, no children.
+pub const semantic_stub_vtable = Control.VTable{
+    .measure = noopMeasure,
+    .arrange = noopArrange,
+    .render = noopRender,
+    .children = noopChildren,
+};
+
 /// Where `r`, a rect in `c`'s own space (as `c.rect` is), is SHOWN on the surface: walk `Control.parent`,
 /// adding each ancestor's `content_view` offset and cutting to its clip. Null when nothing of `r` shows
 /// (scrolled out or clipped away). A zero-area `r` (a caret) is kept while its origin lies inside every
