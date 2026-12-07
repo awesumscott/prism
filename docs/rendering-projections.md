@@ -1098,7 +1098,7 @@ Down and Right forward). The pixel hosts' option becomes the rule and is deleted
    statement of the same fact: every one of the twenty controls that already handle arrows would be inert in the
    terminal until someone remembered the flag, which is this defect again. `wants_tab` exists for a reason arrows
    do not share: Tab is a scalar a text handler would insert, and a control that swallowed it would close the only
-   way out. The arrows are sentinels a text control declines by construction (`isKeySentinel`), and Tab and
+   way out. The arrows are chords, which a text control cannot mistake for text, and Tab and
    Shift-Tab stay the ring's, so no arrow claim can trap focus.
 
 2. **The rule** is `FocusRing.handleArrow(key) bool`, beside `handleKey`:

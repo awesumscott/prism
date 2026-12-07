@@ -1990,8 +1990,8 @@ test "committed PUA text is not a command" {
     ti.setText("ab");
     try testing.expectEqual(@as(usize, 2), ti.caret);
     _ = sess.text("\u{F004}");
-    try testing.expectEqual(@as(usize, 2), ti.caret);
-    try testing.expectEqualStrings("ab", ti.slice());
+    try testing.expectEqualStrings("ab\u{F004}", ti.slice());
+    try testing.expectEqual(@as(usize, 5), ti.caret);
 }
 
 test "resizeScaled: the scale sets the dpi and the bitmap face's integer scale; 0 is the reference; huge saturates" {
