@@ -26,6 +26,7 @@ const App = struct {
         self.vm = gallery.GalleryVM.initSeeded(0.3);
         try self.view.initWith(&self.vm, alloc, .{
             .text_input = true,
+            .compact = true, // the full View is 26 rows; a 24-row terminal clips the status bar
             .sub = "Tab/arrows: move  Enter/Space: activate  m: MessageBox  q: quit",
         });
         self.ring = prism.FocusRing.init(self.view.focus());

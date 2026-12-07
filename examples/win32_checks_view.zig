@@ -150,7 +150,8 @@ pub const ChecksView = struct {
     cap_granted: bool = false,
     menu_was_open: bool = false,
     close_armed: bool = false,
-    close_at: ?prism.Instant = null,
+    /// The tick that started the 3 s close countdown (null until the first tick after arming).
+    armed_at: ?prism.Instant = null,
     /// Closes requested from code (the EndMenu-from-outside check), whether or not a menu was up.
     code_closes: u32 = 0,
 
@@ -316,7 +317,7 @@ pub const ChecksView = struct {
         self.cap_granted = false;
         self.menu_was_open = false;
         self.close_armed = false;
-        self.close_at = null;
+        self.armed_at = null;
         self.code_closes = 0;
         self.popup_was_open = false;
         self.repl_pop_was_open = false;
@@ -622,7 +623,7 @@ pub const ChecksView = struct {
 
     fn armClose(self: *ChecksView) void {
         self.close_armed = true;
-        self.close_at = null; // set from the next tick's clock
+        self.armed_at = null; // set from the next tick's clock
         self.logf("timer armed: the menu closes from code 3 s after the next tick - open it now", .{});
     }
 
@@ -821,14 +822,14 @@ pub const ChecksView = struct {
         if (self.ticks == 1) self.logf("on_tick hook is live (the sync timer reaches the app)", .{});
 
         if (self.close_armed) {
-            if (self.close_at) |at| {
-                if (@backingInt(now) >= @backingInt(at)) {
+            if (self.armed_at) |at| {
+                if (now.since(at).us() >= 3_000_000) {
                     self.close_armed = false;
-                    self.close_at = null;
+                    self.armed_at = null;
                     self.closeMenuFromCode();
                 }
             } else {
-                self.close_at = prism.Instant.fromMicros(@backingInt(now) + 3_000_000);
+                self.armed_at = now; // the 3 s run from this tick
             }
         }
 
@@ -944,9 +945,21 @@ test "ChecksView: Open + close in 3 s opens the menu, then the tick hook closes 
     try testing.expect(std.mem.find(u8, v.lastLog(), "LEFT the layer") != null);
     // tickHook is the same path through the Window's (ctx, Tick) shape
     v.close_armed = true;
-    v.close_at = prism.Instant.fromMicros(0);
+    v.armed_at = prism.Instant.fromMicros(0);
     ChecksView.tickHook(v, .{ .now = prism.Instant.fromMicros(base + 4_000_000) });
     try testing.expectEqual(@as(u32, 2), v.code_closes);
+}
+
+test "the 3 s close countdown survives a host clock origin near the u64 limit" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const v = try newView(&arena);
+    try press(btnNamed(v, "Open + close in 3 s"));
+    const base: u64 = std.math.maxInt(u64) - 1_000_000;
+    v.onTick(prism.Instant.fromMicros(base)); // arms; must not add 3 s to the raw count
+    try testing.expect(v.layer.contains(&v.menu.control));
+    v.onTick(prism.Instant.fromMicros(base + 999_999));
+    try testing.expect(v.layer.contains(&v.menu.control));
 }
 
 test "popup: push opens it; leaving the layer is observed and logged" {

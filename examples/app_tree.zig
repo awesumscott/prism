@@ -44,6 +44,11 @@ pub const App = struct {
         self.status.set("status: saved (verb invoke)");
     }
 
+    fn onDelete(_: *prism.Control, ctx: ?*anyopaque) void {
+        const self: *App = @ptrCast(@alignCast(ctx.?));
+        self.status.set("status: deleted (verb invoke, ADMIN held)");
+    }
+
     fn mkLabel(self: *App, field: *prism.TextBlock, text: []const u8) void {
         _ = self;
         field.* = prism.TextBlock.init(text);
@@ -71,7 +76,8 @@ pub const App = struct {
         self.btn_save.control.ctx = self;
 
         self.mkLabel(&self.l_del, "delete");
-        self.btn_del = prism.Button.init("Delete", &.{.{ .verb = .invoke, .cap = ADMIN }}); // gated
+        self.btn_del = prism.Button.init("Delete", &.{.{ .verb = .invoke, .cap = ADMIN, .handler = onDelete }}); // gated
+        self.btn_del.control.ctx = self;
 
         self.mkLabel(&self.l_key, "api key");
         self.v_key = prism.TextBlock.init("sk-•••");

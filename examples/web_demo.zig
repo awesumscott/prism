@@ -19,6 +19,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const prism = @import("prism");
+const util = @import("example_util.zig");
 const app_module = @import("prism_app");
 
 const is_wasm = builtin.target.cpu.arch.isWasm();
@@ -142,17 +143,7 @@ fn onEdge(_: *prism.Control, edge: prism.KeyEdge) bool {
 
 /// A moving plasma, a function of frame time alone.
 fn paint(a: *App, now: prism.Instant) void {
-    const t: u32 = @truncate(now.since(prism.Instant.fromMicros(0)).ms() / 16);
-    var y: u32 = 0;
-    while (y < img_h) : (y += 1) {
-        var x: u32 = 0;
-        while (x < img_w) : (x += 1) {
-            const r: u32 = (x +% t) & 0xFF;
-            const g: u32 = (y +% t *% 2) & 0xFF;
-            const b: u32 = ((x ^ y) +% t *% 3) & 0xFF;
-            a.pixels[y * img_w + x] = (r << 16) | (g << 8) | b;
-        }
-    }
+    util.plasma(&a.pixels, img_w, img_h, now);
     a.pic.control.invalidate(.visual);
 }
 

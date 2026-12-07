@@ -9,9 +9,10 @@
 //! kind — a `TrackPopupMenuEx` cascade, the non-activating LISTBOX shell, the tracking tooltip, an
 //! owner-draw shell — and every close, whoever originates it, is the entry leaving the layer.
 //!
-//! This is also the compile-time exercise for the reconcile and its realization steps: nothing else in
-//! the tree drives them, and Zig's lazy per-decl analysis means an unreferenced method's body is never
-//! actually checked — so this file is load-bearing for catching a real type error, not just a demo.
+//! This is also a compile-time exercise for the reconcile and its realization steps: Zig's lazy per-decl
+//! analysis means an unreferenced method's body is never actually checked, so a driver is load-bearing for
+//! catching a real type error. `win32_gallery` (its checks pages) drives the same reconcile with menus,
+//! a flyout and the Repl's completion popup; this file adds the tooltip and the plain completion popup.
 
 const std = @import("std");
 const prism = @import("prism");
@@ -45,6 +46,9 @@ fn cmCut(_: ?*anyopaque) void {
 fn cmCopy(_: ?*anyopaque) void {
     std.debug.print("ContextMenu: Copy fired\n", .{});
 }
+fn cmPaste(_: ?*anyopaque) void {
+    std.debug.print("ContextMenu: Paste fired\n", .{});
+}
 fn cmPasteSpecial(_: ?*anyopaque) void {
     std.debug.print("ContextMenu: Paste Special fired\n", .{});
 }
@@ -56,7 +60,7 @@ const cm_items = [_]prism.ContextMenuItem{
     .{ .menu_item = .{ .label = "C&opy", .action = cmCopy } },
     .{ .menu_item = .{ .separator = true } },
     .{ .menu_item = .{ .label = "&More" }, .sub_items = &cm_sub }, // a cascade: subsumed into ONE OS menu
-    .{ .menu_item = .{ .label = "&Paste", .action = cmCut }, .cap = 5 }, // cap-gated (never held here → grayed)
+    .{ .menu_item = .{ .label = "&Paste", .action = cmPaste }, .cap = 5 }, // cap-gated (never held here → grayed)
 };
 
 const candidates = [_][]const u8{ "alpha", "beta", "gamma", "delta", "epsilon" };

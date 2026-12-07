@@ -44,11 +44,11 @@ pub fn main() !void {
     root.min_pane = 4;
 
     var w = try win32.Window.open("prism control gallery — native (win32) + Win32 checks", 1040, 880);
+    defer w.deinit();
     w.setOverlay(&view.layer); // menus / popups / the Repl completion popup are pushed here
     w.on_tick = checks.ChecksView.tickHook; // the timed menu close + transition logging ride the sync tick
     w.tick_ctx = view;
     try w.present(&root.control);
     w.startSync();
     w.pumpUntilClosed();
-    w.deinit();
 }
