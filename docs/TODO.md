@@ -13,9 +13,7 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Depend on wgz by URL, one instance per build, and wire `wgz_input` for every Windows build (wgz decision 2026-12-06, after wgz 01M9746J7).
 - [ ] `01M978DQN` Win32 backend decodes scancodes through wgz_input; prism's scancode table deleted
   Split out of 28-key-residue item 5 (2026-12-06) so the rest of 28 and everything after it need not wait for wgz.
-- [c] `01M970B9A` (seq 46) Controls pick glyphs their tier can show: one glyph-set table; ProgressBar/RadioButton honour ascii7; Accordion/Expander/Tag/Spinner/NumericUpDown pick CP437-encodable glyphs
-  Stem: 22b-tier-glyphs
-- [ ] `01M970B9C` (seq 48) Examples: opaque Instant arithmetic, errdefer/defer on fallible init, no assert on runtime results, shared dump/paint helpers, small copy-paste slips
+- [c] `01M970B9C` (seq 48) Examples: opaque Instant arithmetic, errdefer/defer on fallible init, no assert on runtime results, shared dump/paint helpers, small copy-paste slips
   Stem: 27-examples
 - [ ] `01M970B9D` (seq 49) Win32 key paths: one UTF-16 fold, one arrow-VK map, routeKey reuses afterKey, routeShellKey repaints the island
   Stem: 12d-win32-keys
