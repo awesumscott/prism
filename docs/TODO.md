@@ -4,7 +4,7 @@
 > mutate via `trk add`/`dep`/`in`/`edit`/`state` and regenerate.
 > Brief form: a title and a one-line summary per arc and task; read a body with `trk show <id>`.
 
-> Arc-less drift: 1 remaining task(s) belong to no arc (`trk list --no-arc`).
+> Arc-less drift: 2 remaining task(s) belong to no arc (`trk list --no-arc`).
 
 ## prism whole-tree refactor (2026-12-06 review): typed Keystroke, input hardening, layout/lifetime fixes, derive/dedup/cleanup  (01M970B7X)
 Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools/, scripts/, build.zig, examples/, probes/ and the…
@@ -19,8 +19,6 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Stem: 02b-range-keys
 - [ ] `01M970B8Y` (seq 35) Unicode tables are generated from the UCD (all GCB/InCB/ExtPic tables, zero-width Cf set, emoji widths) and checked against GraphemeBreakTest
   Stem: 23-unicode
-- [c] `01M970B8Z` (seq 36) Windows tooling: bounded message formatting, MSVCRT argument quoting, job-contained launches shared by conpty-run and win32-drive, honest capture paths and timeouts
-  Stem: 25-tools
 - [ ] `01M970B90` (seq 37) Semantic faces of controls: Breadcrumb and closable Tag actions, names that follow their fields, TreeView expanded state, RemotePane paint parity
   Stem: 10b-semantic-controls
 - [ ] `01M970B91` (seq 38) Terminal hosts: one platform-free input pump, Windows console Shift-Tab and non-ASCII, ESC+UTF-8, EOF/error is quit, resize without double free, Enix arm honours Options, explicit RunError
@@ -79,9 +77,7 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Stem: 18g-bound-migrate
 - [ ] `01M970B9Y` (seq 65) Cleanup: dead code, stale comments and misleading names from all 24 review reports
   Stem: 19-cleanup
-- [c] `01M972P6R` (seq 74) TextArea is the multi-line editor: one contiguous buffer (TextAreaTyped(cap)), selection and clipboard, a caret-following viewport, byte-capacity log append; C ABI/C# surface follows (major 5)
-  Stem: 08d-textarea-editor
-- [ ] `01M972P6V` (seq 75) TextArea soft-wraps long lines on the cell and pixel faces (the native EDIT already does): rows come from text.wrap, Up/Down and Home/End move by visual row
+- [c] `01M972P6V` (seq 75) TextArea soft-wraps long lines on the cell and pixel faces (the native EDIT already does): rows come from text.wrap, Up/Down and Home/End move by visual row
   Stem: 08e-textarea-wrap
 - [ ] `01M972P6X` (seq 76) Inline IME composition 1/4: Preedit state, VTable.text_preedit, TextInput and TextArea draw the composition at the caret, PixelSession.preedit carries and clears it
   Stem: 08p-a-preedit-controls
@@ -126,4 +122,6 @@ ARC. The OS-hosted native-widget projection (USER32 + comctl32) — prism's Cont
 
 - [ ] `01M970S55` Native TextArea push (SetWindowTextW) resets scroll to the top unless follow_tail re-pins at bottom; a same-text-control refresh or a paged-up log jumps to line 0 #prism #bug
   Found by trk's whole-tree review on 2026-12-06, at prism 1e36177, in `src/backends/win32.zig`, the `.textarea` arm of the widget push…
+- [ ] `01M97VFGJ` scripts/conpty-check.sh: the 'input: Copy ID did not run' check fails on Windows (pre-existing at review 57b4a65; every other check, OSC 52 included, passes) #prism #bug
+  Seen 2026-12-07 by lane 25 (task 01M970B8Z) through WSL interop on the Intel Arc Windows machine: scripts/conpty-check.sh fails one check,…
 
