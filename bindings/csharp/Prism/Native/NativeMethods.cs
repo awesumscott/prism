@@ -373,6 +373,19 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName)]
     public static partial int prism_tree_host_focus(nint t, byte focused);
 
+    /// <summary>prism_tree_preedit — the host IME's composition in progress (c-abi.md §9j, ABI 5.1). len = 0 clears;
+    /// start &gt; end is PRISM_ERR_ARG; *out_taken (may be NULL) = 1 iff a focused control drew it.</summary>
+    [LibraryImport(LibraryName)]
+    public static partial int prism_tree_preedit(nint t, byte* ptr, nuint len, uint cursorStart, uint cursorEnd, byte* outTaken);
+
+    /// <summary>prism_tree_text_anchor — the focused text control's caret rect in surface pixels (c-abi.md §9j).</summary>
+    [LibraryImport(LibraryName)]
+    public static partial int prism_tree_text_anchor(nint t, int* outX, int* outY, uint* outW, uint* outH, byte* outActive);
+
+    /// <summary>prism_tree_take_composition_cancel — 1 once after prism committed a composition on an internal focus move.</summary>
+    [LibraryImport(LibraryName)]
+    public static partial byte prism_tree_take_composition_cancel(nint t);
+
     /// <summary>prism_tree_pointer_event — one event of the pointer device (c-abi.md §9d, ABI 4.4). An unknown
     /// kind/button or unknown buttons/mods bit is PRISM_ERR_ARG and nothing is routed; *out_flags are
     /// PRISM_POINTER_* bits; out_hit may be null.</summary>

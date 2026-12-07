@@ -72,7 +72,10 @@ pub const PRISM_ABI_MAJOR: u32 = 5; // 01M970B84: `key` in `prism_tree_key` and 
 // rule ("major bumps on an incompatible change; minor on an additive one" -- prism_c.h).
 // `include/prism_c.h` states these two numbers too; cabi_test.zig fails the build when they disagree
 // (01M28T85G BUG 8 — the header once said minor 0 while this said 1).
-pub const PRISM_ABI_MINOR: u32 = 0; // major 5, minor 0 (01M970B84), see above.
+pub const PRISM_ABI_MINOR: u32 = 1; // major 5, minor 1 (01M972P74), see above.
+// major 5, minor 1 (01M972P74): additive (c-abi.md §9j) -- `prism_tree_preedit`, `prism_tree_text_anchor`,
+// `prism_tree_take_composition_cancel`: the pixel seam's IME composition. Three new symbols, nothing existing touched.
+// (previous: major 5, minor 0 (01M970B84).)
 // (previous: major 4, minor 11 (01M93SW0QV): additive (c-abi.md §9g) -- `prism_clipboard_set_text_ex(text, len, out_sent)`,
 // the clipboard call that says whether its OK was confirmed (a native clipboard) or only sent (OSC 52, the browser).
 // One new symbol, nothing existing touched: `prism_clipboard_set_text` answers PRISM_OK for both, as before.
@@ -2056,6 +2059,73 @@ pub export fn prism_tree_host_focus(t: ?*PrismTree, focused: u8) callconv(.c) i3
     defer tree.in_callback -= 1;
     sess.hostFocus(focused != 0);
     return PRISM_OK;
+}
+
+/// `prism_tree_preedit`'s `cursor_start` for "no cursor" (the composition's cursor sits at its end).
+pub const PRISM_PREEDIT_NO_CURSOR: u32 = 0xFFFF_FFFF;
+
+/// Hand the focused text control the host IME's composition in progress (c-abi.md §9j "Composition"): drawn at the
+/// caret, underlined, and never in any text getter. `len == 0` clears; invalid UTF-8 is a clear, not an error.
+/// `cursor_start`/`cursor_end` are byte offsets into the text (`PRISM_PREEDIT_NO_CURSOR` for none; start > end is
+/// `PRISM_ERR_ARG`). `*out_taken` (optional) is 1 iff a focused control drew it. `PRISM_ERR_STATE` before the first
+/// `prism_tree_layout_px`.
+pub export fn prism_tree_preedit(
+    t: ?*PrismTree,
+    ptr: ?[*]const u8,
+    len: usize,
+    cursor_start: u32,
+    cursor_end: u32,
+    out_taken: ?*u8,
+) callconv(.c) i32 {
+    const tree = treeOf(t) orelse return PRISM_ERR_NULL;
+    const sess = tree.px orelse return PRISM_ERR_STATE;
+    if (len > 0 and ptr == null) return PRISM_ERR_NULL;
+    var cursor: ?prism.PreeditCursor = null;
+    if (cursor_start != PRISM_PREEDIT_NO_CURSOR) {
+        if (cursor_start > cursor_end) return PRISM_ERR_ARG;
+        cursor = .{
+            .start = @intCast(@min(cursor_start, std.math.maxInt(u16))),
+            .end = @intCast(@min(cursor_end, std.math.maxInt(u16))),
+        };
+    }
+    tree.px_route += 1;
+    defer tree.px_route -= 1;
+    tree.in_callback += 1;
+    defer tree.in_callback -= 1;
+    const bytes: []const u8 = if (len == 0) "" else ptr.?[0..len];
+    const taken = sess.preedit(bytes, cursor);
+    if (out_taken) |o| o.* = @intFromBool(taken);
+    return PRISM_OK;
+}
+
+/// The focused text control's caret rect in surface pixels (c-abi.md §9j "Composition"), where the host places its
+/// IME window; call it after each frame. `*out_active` is 1 with the rect when a text control is focused, else 0 and
+/// the rect zeroed. Every out-pointer is optional. `PRISM_ERR_STATE` before the first `prism_tree_layout_px`.
+pub export fn prism_tree_text_anchor(
+    t: ?*PrismTree,
+    out_x: ?*i32,
+    out_y: ?*i32,
+    out_w: ?*u32,
+    out_h: ?*u32,
+    out_active: ?*u8,
+) callconv(.c) i32 {
+    const tree = treeOf(t) orelse return PRISM_ERR_NULL;
+    const sess = tree.px orelse return PRISM_ERR_STATE;
+    const r = sess.textAnchor();
+    if (out_x) |o| o.* = if (r) |a| @intCast(@min(a.x, std.math.maxInt(i32))) else 0;
+    if (out_y) |o| o.* = if (r) |a| @intCast(@min(a.y, std.math.maxInt(i32))) else 0;
+    if (out_w) |o| o.* = if (r) |a| a.w else 0;
+    if (out_h) |o| o.* = if (r) |a| a.h else 0;
+    if (out_active) |o| o.* = @intFromBool(r != null);
+    return PRISM_OK;
+}
+
+/// 1 once after prism committed a composition on an internal focus move, then 0 (c-abi.md §9j "Composition"): the
+/// host then tells its IME to discard the composition it still holds. 0 for a NULL tree or before the first layout.
+pub export fn prism_tree_take_composition_cancel(t: ?*PrismTree) callconv(.c) u8 {
+    const tree = treeOf(t) orelse return 0;
+    const sess = tree.px orelse return 0;
+    return @intFromBool(sess.takeCompositionCancel());
 }
 
 /// `prism_tree_key_edge`'s `mods` bits (`prism.Mods`' declaration order); the rest are reserved zero.

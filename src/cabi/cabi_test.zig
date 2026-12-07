@@ -6305,3 +6305,148 @@ test "cabi: control surface error paths: action table full, bad verb, bad role, 
     try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_propertygrid_set_selected(pg, 1, 1));
     try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_propertygrid_set_selected(pg, 1, 99));
 }
+
+// ── IME composition on the pixel seam (c-abi.md §9j "Composition", 01M972P74) ─────────────────────────
+
+fn pxHash(t: ?*PrismTree) !u64 {
+    const v = try pxView(t);
+    var hsh: u64 = 0xcbf29ce484222325;
+    var y: u32 = 0;
+    while (y < v.h) : (y += 1) {
+        var x: u32 = 0;
+        while (x < v.w) : (x += 1) hsh = (hsh ^ pxAt(v.pixels, v.pitch, x, y)) *% 0x100000001b3;
+    }
+    return hsh;
+}
+
+fn pxFrame(t: ?*PrismTree) !void {
+    var painted: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame_px(t, &painted));
+}
+
+/// A pixel tree: a TextInput holding "ab" (focused) above a Button.
+fn preeditFixture(tree: *cabi.Tree) !struct { t: ?*PrismTree, ti: ?*PrismControl, btn: ?*PrismControl } {
+    const t = asTreePtr(tree);
+    const ti = generated.prism_textinput_new(t).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_textinput_set_text(ti, "ab", 2));
+    const btn = generated.prism_button_new(t, "Go", 2).?;
+    const kids = [_]?*PrismControl{ ti, btn };
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 2).?;
+    var items = [_]?*PrismControl{ ti, btn };
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 2));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, panel, 240, 120, PRISM_THEME_NATIVE));
+    try pxFrame(t);
+    return .{ .t = t, .ti = ti, .btn = btn };
+}
+
+test "prism_tree_preedit draws in the focused TextInput and is absent from get_text" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const f = try preeditFixture(&tree);
+    const before = try pxHash(f.t);
+
+    var taken: u8 = 0;
+    const ni = "\xE3\x81\xAB"; // に
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_preedit(f.t, ni.ptr, ni.len, cabi.PRISM_PREEDIT_NO_CURSOR, 0, &taken));
+    try testing.expectEqual(@as(u8, 1), taken);
+    var out_ptr: ?[*]const u8 = null;
+    var out_len: usize = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_textinput_get_text(f.ti, &out_ptr, &out_len));
+    try testing.expectEqualStrings("ab", out_ptr.?[0..out_len]);
+    try pxFrame(f.t);
+    try testing.expect(try pxHash(f.t) != before);
+
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_preedit(f.t, null, 0, cabi.PRISM_PREEDIT_NO_CURSOR, 0, &taken));
+    try testing.expectEqual(@as(u8, 1), taken);
+    try pxFrame(f.t);
+    try testing.expectEqual(before, try pxHash(f.t));
+
+    // Invalid UTF-8 is a clear, not an error; out_taken is optional.
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_preedit(f.t, ni.ptr, ni.len, cabi.PRISM_PREEDIT_NO_CURSOR, 0, null));
+    const bad = "\xFF\xFE";
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_preedit(f.t, bad.ptr, bad.len, cabi.PRISM_PREEDIT_NO_CURSOR, 0, null));
+    try pxFrame(f.t);
+    try testing.expectEqual(before, try pxHash(f.t));
+}
+
+test "prism_tree_preedit: no text control focused -> taken 0; a cell-seam tree -> the pixel-only status; start > end -> ARG; NULL ptr with len -> NULL" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const f = try preeditFixture(&tree);
+    var taken: u8 = 9;
+    const ni = "\xE3\x81\xAB";
+
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_preedit(f.t, ni.ptr, ni.len, 2, 1, &taken));
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_tree_preedit(f.t, null, 3, cabi.PRISM_PREEDIT_NO_CURSOR, 0, &taken));
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_tree_preedit(null, ni.ptr, ni.len, cabi.PRISM_PREEDIT_NO_CURSOR, 0, &taken));
+    // A cursor past u16 clamps (no error).
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_preedit(f.t, ni.ptr, ni.len, 1, 0x7FFF_FFFF, &taken));
+    try testing.expectEqual(@as(u8, 1), taken);
+
+    // Focus the button: no text control, taken 0.
+    var key_consumed: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(f.t, kw(Keystroke.key(.tab)), &key_consumed));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_preedit(f.t, ni.ptr, ni.len, cabi.PRISM_PREEDIT_NO_CURSOR, 0, &taken));
+    try testing.expectEqual(@as(u8, 0), taken);
+
+    // A cell-seam tree (no layout_px) has no session.
+    var cell = newTestTree();
+    defer cell.deinit();
+    try testing.expectEqual(PRISM_ERR_STATE, cabi.prism_tree_preedit(asTreePtr(&cell), ni.ptr, ni.len, cabi.PRISM_PREEDIT_NO_CURSOR, 0, &taken));
+    var active: u8 = 0;
+    try testing.expectEqual(PRISM_ERR_STATE, cabi.prism_tree_text_anchor(asTreePtr(&cell), null, null, null, null, &active));
+}
+
+test "prism_tree_text_anchor: active inside the control while a textinput is focused, inactive on a button; the rect grows with the preedit" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const f = try preeditFixture(&tree);
+    var x: i32 = -1;
+    var y: i32 = -1;
+    var w: u32 = 77;
+    var h: u32 = 77;
+    var active: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_text_anchor(f.t, &x, &y, &w, &h, &active));
+    try testing.expectEqual(@as(u8, 1), active);
+    const r = try ctrlRect(f.ti);
+    try testing.expect(x >= r.x and x <= @as(i32, r.x) + r.w);
+    try testing.expect(y >= r.y and y < @as(i32, r.y) + r.h);
+    try testing.expect(h > 0);
+    // The caret is NOT the control's whole rect.
+    try testing.expect(w < r.w);
+
+    var taken: u8 = 0;
+    const ni = "\xE3\x81\xAB";
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_preedit(f.t, ni.ptr, ni.len, cabi.PRISM_PREEDIT_NO_CURSOR, 0, &taken));
+    try pxFrame(f.t);
+    var x2: i32 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_text_anchor(f.t, &x2, null, null, null, null));
+    try testing.expect(x2 > x);
+
+    var key_consumed: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(f.t, kw(Keystroke.key(.tab)), &key_consumed));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_text_anchor(f.t, &x, &y, &w, &h, &active));
+    try testing.expectEqual(@as(u8, 0), active);
+    try testing.expectEqual(@as(i32, 0), x);
+    try testing.expectEqual(@as(u32, 0), h);
+}
+
+test "prism_tree_take_composition_cancel: preedit, internal focus move, layout -> 1 then 0" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const f = try preeditFixture(&tree);
+    try testing.expectEqual(@as(u8, 0), cabi.prism_tree_take_composition_cancel(f.t));
+    var taken: u8 = 0;
+    const ni = "\xE3\x81\xAB";
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_preedit(f.t, ni.ptr, ni.len, cabi.PRISM_PREEDIT_NO_CURSOR, 0, &taken));
+    var key_consumed: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(f.t, kw(Keystroke.key(.tab)), &key_consumed));
+    try pxFrame(f.t);
+    try testing.expectEqual(@as(u8, 1), cabi.prism_tree_take_composition_cancel(f.t));
+    try testing.expectEqual(@as(u8, 0), cabi.prism_tree_take_composition_cancel(f.t));
+    var out_ptr: ?[*]const u8 = null;
+    var out_len: usize = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_textinput_get_text(f.ti, &out_ptr, &out_len));
+    try testing.expectEqualStrings("abに", out_ptr.?[0..out_len]);
+    try testing.expectEqual(@as(u8, 0), cabi.prism_tree_take_composition_cancel(null));
+}

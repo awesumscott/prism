@@ -381,6 +381,57 @@ public sealed class PrismTree : IDisposable
         PrismException.ThrowIfError(status);
     }
 
+    /// <summary>Hand the focused text control the host IME's composition in progress (c-abi.md §9j). It is drawn at the
+    /// caret, underlined, and is never in any text getter. An empty string clears it; send that when the composition
+    /// ends or is cancelled, before committing text through <see cref="SendKey"/>. <paramref name="cursor"/> is a UTF-16
+    /// index into <paramref name="text"/> (null: at the end). Returns true iff a focused control drew it. Throws <see
+    /// cref="PrismStatus.State"/> before the first LayoutPixels.</summary>
+    public unsafe bool SetPreedit(string text, int? cursor = null)
+    {
+        CheckThread();
+        ArgumentNullException.ThrowIfNull(text);
+        byte[] bytes = System.Text.Encoding.UTF8.GetBytes(text);
+        uint start = 0xFFFFFFFFu, end = 0xFFFFFFFFu;
+        if (cursor is int c)
+        {
+            int at = Math.Clamp(c, 0, text.Length);
+            if (at > 0 && at < text.Length && char.IsLowSurrogate(text[at])) at--; // never inside a surrogate pair
+            start = end = (uint)System.Text.Encoding.UTF8.GetByteCount(text.AsSpan(0, at));
+        }
+        byte taken;
+        int status;
+        fixed (byte* p = bytes)
+            status = NativeMethods.prism_tree_preedit(Handle, bytes.Length == 0 ? null : p, (nuint)bytes.Length, start, end, &taken);
+        PrismException.ThrowIfError(status);
+        return taken != 0;
+    }
+
+    /// <summary>The focused text control's caret rect in surface pixels (c-abi.md §9j), where the host places its IME
+    /// window; call it after each frame. False (and zeros) when no text control is focused. Throws <see
+    /// cref="PrismStatus.State"/> before the first LayoutPixels.</summary>
+    public unsafe bool TryGetTextAnchor(out int x, out int y, out int width, out int height)
+    {
+        CheckThread();
+        int ox, oy;
+        uint ow, oh;
+        byte active;
+        int status = NativeMethods.prism_tree_text_anchor(Handle, &ox, &oy, &ow, &oh, &active);
+        PrismException.ThrowIfError(status);
+        x = ox;
+        y = oy;
+        width = (int)ow;
+        height = (int)oh;
+        return active != 0;
+    }
+
+    /// <summary>True once after prism committed a composition itself on an internal focus move (c-abi.md §9j): the host
+    /// then tells its IME to discard the composition it still holds. False before the first LayoutPixels.</summary>
+    public bool TakeCompositionCancel()
+    {
+        CheckThread();
+        return NativeMethods.prism_tree_take_composition_cancel(Handle) != 0;
+    }
+
     /// <summary>Route one event of the host's pointer DEVICE (c-abi.md §9d) — the stream form, for a host
     /// that owns a mouse with buttons and a wheel and would otherwise send only a finished click
     /// (<see cref="PointerDown"/>) and a hover (<see cref="PointerMove(ushort, ushort, out bool)"/>).
