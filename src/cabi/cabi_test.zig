@@ -6069,8 +6069,8 @@ test "cabi: an out-of-range index is PRISM_ERR_ARG and changes nothing (treeview
     try testing.expectEqual(PRISM_ERR_ARG, generated.prism_timepicker_set_hour(tp, 24));
     try testing.expectEqual(PRISM_OK, generated.prism_timepicker_set_minute(tp, 59));
     try testing.expectEqual(PRISM_ERR_ARG, generated.prism_timepicker_set_minute(tp, 60));
-    try testing.expectEqual(@as(u8, 23), tpb.hour);
-    try testing.expectEqual(@as(u8, 59), tpb.minute);
+    try testing.expectEqual(@as(u8, 23), tpb.currentHour());
+    try testing.expectEqual(@as(u8, 59), tpb.currentMinute());
     try testing.expect(generated.prism_timepicker_new(t, 24, 0) == null);
     try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
     try testing.expect(generated.prism_timepicker_new(t, 0, 60) == null);

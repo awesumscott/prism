@@ -8,15 +8,20 @@ const core = @import("../core/core.zig");
 const Control = core.Control;
 const Keystroke = @import("key.zig").Keystroke;
 
+/// Write `c.focused` and tell the control, on a real transition only.
+fn setFocus(c: *Control, on: bool) void {
+    const changed = c.focused != on;
+    c.focused = on;
+    c.invalidate(.visual);
+    if (changed) if (c.on_focus) |f| f(c, on);
+}
+
 pub const FocusRing = struct {
     items: []const *Control,
     idx: usize = 0,
 
     pub fn init(items: []const *Control) FocusRing {
-        if (items.len > 0) {
-            items[0].focused = true;
-            items[0].invalidate(.visual);
-        }
+        if (items.len > 0) setFocus(items[0], true);
         return .{ .items = items };
     }
     pub fn focused(self: *const FocusRing) ?*Control {
@@ -25,14 +30,12 @@ pub const FocusRing = struct {
     /// Move focus by `delta` (+1 next, -1 prev), wrapping; repaint the controls losing/gaining focus.
     pub fn move(self: *FocusRing, delta: isize) void {
         if (self.items.len == 0) return;
-        self.items[self.idx].focused = false;
-        self.items[self.idx].invalidate(.visual);
+        setFocus(self.items[self.idx], false);
         const n: isize = @intCast(self.items.len);
         var ni: isize = @as(isize, @intCast(self.idx)) + delta;
         ni = @mod(ni, n);
         self.idx = @intCast(ni);
-        self.items[self.idx].focused = true;
-        self.items[self.idx].invalidate(.visual);
+        setFocus(self.items[self.idx], true);
     }
     /// Focus `c` if it is a ring member (repainting the control losing and the one gaining the cue).
     /// False, and nothing changed, when it is not a member.
@@ -41,13 +44,11 @@ pub const FocusRing = struct {
             if (it != c) continue;
             if (i != self.idx) {
                 if (self.idx < self.items.len) {
-                    self.items[self.idx].focused = false;
-                    self.items[self.idx].invalidate(.visual);
+                    setFocus(self.items[self.idx], false);
                 }
                 self.idx = i;
             }
-            c.focused = true;
-            c.invalidate(.visual);
+            setFocus(c, true);
             return true;
         }
         return false;
@@ -57,19 +58,13 @@ pub const FocusRing = struct {
     /// `focused` flag into the next projection/paint. (The unlight/relight pair replaces the
     /// hand-rolled ritual every host re-derived around control re-inits.)
     pub fn unlight(self: *const FocusRing) void {
-        if (self.focused()) |f| {
-            f.focused = false;
-            f.invalidate(.visual);
-        }
+        if (self.focused()) |f| setFocus(f, false);
     }
     /// Re-assert the focus cue on the current item — the step AFTER an external control re-init
     /// cleared `sem_state.focused` (a rebuild re-initializes controls with default state; the ring's
     /// index survives, the flag does not).
     pub fn relight(self: *const FocusRing) void {
-        if (self.focused()) |f| {
-            f.focused = true;
-            f.invalidate(.visual);
-        }
+        if (self.focused()) |f| setFocus(f, true);
     }
     /// Route a keystroke: Tab and
     /// Shift+Tab cycle focus; anything else goes to the focused control's handler. A focused control that
@@ -322,15 +317,15 @@ test "FocusRing.handleArrow: a PropertyGrid editing a value keeps Left/Right at 
     var btn = controls_mod.Button.init("b", &.{});
     const items = [_]*Control{ &pg.control, &btn.control };
     var ring = FocusRing.init(&items);
-    pg.selected = 0;
+    try pg.setSelected(0);
     try testing.expect(ring.handleKey(Keystroke.key(.enter))); // edit, the caret at the end of "100"
-    try testing.expect(pg.editing);
+    try testing.expect(pg.isEditing());
     try testing.expect(ring.handleArrow(Keystroke.key(.arrow_right))); // at the end: kept
     try testing.expect(ring.focused().? == &pg.control);
     for (0..3) |_| try testing.expect(ring.handleArrow(Keystroke.key(.arrow_left)));
     try testing.expect(ring.handleArrow(Keystroke.key(.arrow_left))); // at the start: kept
     try testing.expect(ring.focused().? == &pg.control);
-    try testing.expect(pg.editing);
+    try testing.expect(pg.isEditing());
     // Up and Down are a single-line field's to decline: the ring moves (the paired positive: a ring that can).
     try testing.expect(ring.handleArrow(Keystroke.key(.arrow_down)));
     try testing.expect(ring.focused().? == &btn.control);

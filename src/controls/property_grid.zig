@@ -4,11 +4,17 @@
 //! theme `border` token) and the value column on the right (theme `fg`). A `selected` row index
 //! highlights the selected row with the `accent` token.
 //!
+//! **Navigation**: Up/Down move the selected row (Down with no selection selects the first row, Up the
+//! last), Home/End jump to the first/last row; at an end the key is kept, nothing moves.
+//!
 //! **Inline editing**: Press Enter (or `\r`/`\n`) when a row is selected to enter edit mode. The
-//! value column becomes an inlay `TextInput` seeded with the current value. Keys are routed to it.
-//! Pressing Enter again commits (fires `on_commit` with the row index and new value, then exits
-//! edit mode). Pressing Escape cancels without firing `on_commit`. Tab is passed through so a
-//! FocusRing can change focus. Enter with no row selected is a no-op.
+//! value column becomes an inlay `TextInput` seeded with the current value. Keys are routed to it, and
+//! both the cell render and the native paint draw its buffer and caret. A value longer than the 256-byte
+//! edit buffer is never edited (it would be truncated, mid-character, and committed): Enter on it does
+//! nothing and the row stays read-only. Pressing Enter again commits (fires `on_commit` with the row
+//! index and new value, then exits edit mode). Pressing Escape cancels without firing `on_commit`. Tab
+//! commits the edit and is passed through so a FocusRing can change focus; losing focus any other way
+//! (the ring moving, an arrow the field declines) commits it too. Enter with no row selected is a no-op.
 //!
 //! **Layout**: fixed column split: `name_width` cells for the name column (including one trailing
 //! space separator), then `value` fills the remainder. Defaults to `name_width = 12`.
@@ -40,19 +46,24 @@ pub const PropertyRow = struct {
     value: []const u8,
 };
 
+/// The inline edit buffer's capacity in bytes; a longer value is not editable.
+pub const EDIT_CAP = 256;
+const EditField = TextInputTyped(EDIT_CAP);
+
 pub const PropertyGrid = struct {
+    pub const State = union(enum) { idle, editing: EditField };
+
     control: Control,
     /// Caller-owned slice of rows to display. May be updated between frames.
     rows: []const PropertyRow = &.{},
-    /// Optional selected-row index; `null` = no selection.
+    /// Selected-row index, `null` = no selection. Read freely; written only through `setSelected`, which
+    /// refuses an index past `rows`.
     selected: ?usize = null,
     /// Width of the name column in cell units (includes one trailing separator space). Default 12.
     name_width: u16 = 12,
-    /// True when the selected row is being edited inline.
-    editing: bool = false,
-    /// Inline text-input buffer for editing the value of the selected row.
-    /// Only active while `editing == true`; seeded from `rows[selected].value` on edit entry.
-    edit_field: TextInputTyped(256) = TextInputTyped(256).init(),
+    /// `.editing` while the selected row's value is being edited inline: the payload is the text input
+    /// buffer, seeded from `rows[selected].value` on entry and absent otherwise.
+    state: State = .idle,
     /// Optional commit callback: fired when the user presses Enter to confirm an edit.
     /// Receives the `PropertyGrid`'s control, the selected row index, the new value slice
     /// (into the inline buffer — copy it if you need it to outlive the callback), and `control.ctx`.
@@ -74,42 +85,72 @@ pub const PropertyGrid = struct {
                 .vtable = &vtable,
                 .role = .group,
                 .on_keystroke = onKeystroke,
+                .on_focus = onFocus,
             },
             .rows = rows,
         };
     }
 
-    // ── editing helpers ─────────────────────────────────────────────────────────────────────────────
+    pub fn isEditing(self: *const PropertyGrid) bool {
+        return self.state == .editing;
+    }
 
-    /// Enter inline edit mode for the currently selected row. Seeds the edit field with the row's
-    /// current value and marks the control dirty for a repaint.
-    pub fn beginEdit(self: *PropertyGrid) void {
-        const sel = self.selected orelse return;
-        if (sel >= self.rows.len) return;
-        self.edit_field = TextInputTyped(256).init();
-        self.edit_field.setText(self.rows[sel].value);
-        self.editing = true;
+    /// Select row `i` (null clears). `error.OutOfRange` for an index past `rows`, which changes nothing. A
+    /// change of row drops an edit in progress without committing it.
+    pub fn setSelected(self: *PropertyGrid, i: ?usize) error{OutOfRange}!void {
+        if (i) |idx| if (idx >= self.rows.len) return error.OutOfRange;
+        if (i != self.selected) self.state = .idle;
+        self.selected = i;
         self.control.invalidate(.visual);
     }
 
-    /// Commit the current edit: fire `on_commit` and exit edit mode.
-    pub fn commitEdit(self: *PropertyGrid) void {
-        if (!self.editing) return;
-        const sel = self.selected orelse {
-            self.editing = false;
-            return;
-        };
-        if (self.on_commit) |h| {
-            h(&self.control, sel, self.edit_field.slice(), self.control.ctx);
-        }
-        self.editing = false;
+    /// Focus leaving commits an edit in progress: the value is not left half-typed in a control nobody is
+    /// typing in.
+    fn onFocus(c: *Control, gained: bool) void {
+        if (gained) return;
+        const self: *PropertyGrid = @fieldParentPtr("control", c);
+        self.commitEdit();
+    }
+
+    // ── editing helpers ─────────────────────────────────────────────────────────────────────────────
+
+    /// Enter inline edit mode for the currently selected row. Seeds the edit field with the row's
+    /// current value and marks the control dirty for a repaint. A value longer than `EDIT_CAP` is not
+    /// editable (the buffer would truncate it, possibly mid-character, and a commit would write that
+    /// back): nothing happens and the row stays read-only.
+    pub fn beginEdit(self: *PropertyGrid) void {
+        const sel = self.selected orelse return;
+        if (sel >= self.rows.len) return;
+        const value = self.rows[sel].value;
+        if (value.len > EDIT_CAP) return;
+        var field = EditField.init();
+        field.setText(value);
+        self.state = .{ .editing = field };
         self.control.invalidate(.visual);
+    }
+
+    /// Commit the current edit: fire `on_commit` and exit edit mode. A selection that no longer names a
+    /// row (the caller shrank `rows`) ends the edit without firing.
+    pub fn commitEdit(self: *PropertyGrid) void {
+        const field = switch (self.state) {
+            .editing => |*f| f,
+            .idle => return,
+        };
+        var tmp: [EDIT_CAP]u8 = undefined;
+        const text = field.slice();
+        @memcpy(tmp[0..text.len], text);
+        const n = text.len;
+        self.state = .idle;
+        self.control.invalidate(.visual);
+        const sel = self.selected orelse return;
+        if (sel >= self.rows.len) return;
+        if (self.on_commit) |h| h(&self.control, sel, tmp[0..n], self.control.ctx);
     }
 
     /// Cancel the current edit without firing `on_commit`.
     pub fn cancelEdit(self: *PropertyGrid) void {
-        if (!self.editing) return;
-        self.editing = false;
+        if (self.state != .editing) return;
+        self.state = .idle;
         self.control.invalidate(.visual);
     }
 
@@ -117,37 +158,60 @@ pub const PropertyGrid = struct {
 
     fn onKeystroke(c: *Control, ks: Keystroke) bool {
         const self: *PropertyGrid = @fieldParentPtr("control", c);
-        if (self.editing) {
-            // Route keys to the inline TextInput first.
-            if (ks == .chord) switch (ks.chord.key) {
-                .enter => {
-                    self.commitEdit();
-                    return true;
-                },
-                .escape => {
-                    self.cancelEdit();
-                    return true;
-                },
-                .tab => return false, // let FocusRing act on Tab
-                else => {},
-            };
-            // All other keys go to the text input (including Backspace, arrows, etc.)
-            const consumed = self.edit_field.control.keystroke(ks);
-            if (consumed) self.control.invalidate(.visual);
-            // A caret at the field's edge keeps Left/Right, as every text field does (the arrow rule's
-            // `accepts_text` clause, which reads the grid and not its inline field): focus must not
-            // leave mid-edit on the arrow that walks the value.
-            if (ks == .chord and (ks.chord.key == .arrow_left or ks.chord.key == .arrow_right)) return true;
-            return consumed;
-        } else {
-            // Not editing: Enter on a selected row starts edit.
-            if (ks == .chord and ks.chord.key == .enter) {
-                if (self.selected != null) {
-                    self.beginEdit();
-                    return true;
+        switch (self.state) {
+            .editing => |*field| {
+                // Route keys to the inline TextInput first.
+                if (ks == .chord) switch (ks.chord.key) {
+                    .enter => {
+                        self.commitEdit();
+                        return true;
+                    },
+                    .escape => {
+                        self.cancelEdit();
+                        return true;
+                    },
+                    .tab => { // commit, then let the FocusRing act on Tab
+                        self.commitEdit();
+                        return false;
+                    },
+                    else => {},
+                };
+                // All other keys go to the text input (including Backspace, arrows, etc.)
+                const consumed = field.control.keystroke(ks);
+                if (consumed) self.control.invalidate(.visual);
+                // A caret at the field's edge keeps Left/Right, as every text field does (the arrow rule's
+                // `accepts_text` clause, which reads the grid and not its inline field): focus must not
+                // leave mid-edit on the arrow that walks the value.
+                if (ks == .chord and (ks.chord.key == .arrow_left or ks.chord.key == .arrow_right)) return true;
+                return consumed;
+            },
+            .idle => {
+                const ch = switch (ks) {
+                    .chord => |ch| ch,
+                    .text => return false,
+                };
+                const last = self.rows.len -| 1;
+                switch (ch.key) {
+                    .enter => { // Enter on a selected row starts edit
+                        if (self.selected == null) return false;
+                        self.beginEdit();
+                        return true;
+                    },
+                    .arrow_down, .arrow_up, .home, .end => {
+                        if (self.rows.len == 0) return false;
+                        const cur = self.selected;
+                        const next: usize = switch (ch.key) {
+                            .arrow_down => if (cur) |i| @min(i +| 1, last) else 0,
+                            .arrow_up => if (cur) |i| i -| 1 else last,
+                            .home => 0,
+                            else => last,
+                        };
+                        self.setSelected(next) catch return false;
+                        return true; // at an end: kept, nothing moves
+                    },
+                    else => return false,
                 }
-            }
-            return false;
+            },
         }
     }
 
@@ -196,15 +260,14 @@ pub const PropertyGrid = struct {
 
             // Value column: remainder of the row
             if (name_end_x < end) {
-                if (is_selected and self.editing) {
-                    // Inline edit: render the TextInput content + caret.
-                    const val_start = name_end_x;
-                    const text = self.edit_field.slice();
-                    const x_after = render.drawText(s, val_start, y, end, text, accent);
-                    // Draw the caret after the text.
-                    if (x_after < end) {
-                        _ = render.drawText(s, x_after, y, end, "|", accent);
-                    }
+                if (is_selected and self.state == .editing) {
+                    // Inline edit: the buffer with the caret where the field's caret is (the rest of the
+                    // text shifts right by one column, as TextInput's own render does).
+                    const text = self.state.editing.slice();
+                    const caret = @min(self.state.editing.caret, text.len);
+                    var ex = render.drawText(s, name_end_x, y, end, text[0..caret], accent);
+                    ex = render.drawText(s, ex, y, end, "|", accent);
+                    _ = render.drawText(s, ex, y, end, text[caret..], accent);
                 } else {
                     _ = render.drawText(s, name_end_x, y, end, row.value, row_val_col);
                 }
@@ -255,7 +318,20 @@ pub const PropertyGrid = struct {
             if (is_sel) {
                 painter.fillRect(.{ .x = x0, .y = ry, .w = inner_right -| x0, .h = lh }, accent_rgba);
                 painter.drawText(x0, ry, row.name, sel_text, accent_rgba);
-                if (div_x < inner_right) painter.drawText(div_x +| 2, ry, row.value, sel_text, accent_rgba);
+                if (div_x < inner_right) {
+                    if (self.state == .editing) {
+                        // The edit buffer, with a 1px caret bar at the field's caret.
+                        const text = self.state.editing.slice();
+                        const caret = @min(self.state.editing.caret, text.len);
+                        const vx = div_x +| 2;
+                        painter.drawText(vx, ry, text[0..caret], sel_text, accent_rgba);
+                        const cx = vx +| @as(u32, painter.ps.metrics.textWidth(text[0..caret]));
+                        painter.fillRect(.{ .x = cx, .y = ry, .w = 1, .h = lh }, sel_text);
+                        painter.drawText(cx +| 1, ry, text[caret..], sel_text, accent_rgba);
+                    } else {
+                        painter.drawText(div_x +| 2, ry, row.value, sel_text, accent_rgba);
+                    }
+                }
             } else {
                 painter.drawText(x0, ry, row.name, name_rgba, bg_rgba);
                 if (div_x < inner_right) painter.drawText(div_x +| 2, ry, row.value, val_rgba, bg_rgba);
@@ -329,7 +405,7 @@ test "PropertyGrid: selected row uses accent color" {
     };
     var pg = PropertyGrid.init(&rows);
     pg.name_width = 4;
-    pg.selected = 1; // second row selected
+    try pg.setSelected(1); // second row selected
     _ = pg.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     pg.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
     var s = try Surface.init(testing.allocator, 20, 5);
@@ -388,12 +464,12 @@ test "PropertyGrid: Enter with selection enters edit mode seeded with current va
         .{ .name = "Width", .value = "100" },
     };
     var pg = PropertyGrid.init(&rows);
-    pg.selected = 0;
+    try pg.setSelected(0);
     // Press Enter to enter edit mode.
     try testing.expect(pg.control.keystroke(Keystroke.key(.enter)));
-    try testing.expect(pg.editing);
+    try testing.expect(pg.isEditing());
     // Edit field should be seeded with the current value.
-    try testing.expectEqualStrings("100", pg.edit_field.slice());
+    try testing.expectEqualStrings("100", pg.state.editing.slice());
 }
 
 test "PropertyGrid: Enter with no selection is a no-op" {
@@ -401,9 +477,9 @@ test "PropertyGrid: Enter with no selection is a no-op" {
         .{ .name = "Width", .value = "100" },
     };
     var pg = PropertyGrid.init(&rows);
-    pg.selected = null;
+    try pg.setSelected(null);
     try testing.expect(!pg.control.keystroke(Keystroke.key(.enter)));
-    try testing.expect(!pg.editing);
+    try testing.expect(!pg.isEditing());
 }
 
 // File-scope state for on_commit capture (Zig closures can't capture locals across namespace boundaries).
@@ -433,13 +509,13 @@ test "PropertyGrid: editing — keys routed to TextInput, Enter commits via on_c
         .{ .name = "Width", .value = "100" },
     };
     var pg = PropertyGrid.init(&rows);
-    pg.selected = 0;
+    try pg.setSelected(0);
     pg.on_commit = pgCommitCapture;
 
     // Enter edit mode.
     _ = pg.control.keystroke(Keystroke.key(.enter));
-    try testing.expect(pg.editing);
-    try testing.expectEqualStrings("100", pg.edit_field.slice());
+    try testing.expect(pg.isEditing());
+    try testing.expectEqualStrings("100", pg.state.editing.slice());
 
     // Overwrite value: Backspace three times then type "200".
     _ = pg.control.keystroke(Keystroke.key(.backspace)); // delete '0'
@@ -448,11 +524,11 @@ test "PropertyGrid: editing — keys routed to TextInput, Enter commits via on_c
     _ = pg.control.keystroke(Keystroke.char('2'));
     _ = pg.control.keystroke(Keystroke.char('0'));
     _ = pg.control.keystroke(Keystroke.char('0'));
-    try testing.expectEqualStrings("200", pg.edit_field.slice());
+    try testing.expectEqualStrings("200", pg.state.editing.slice());
 
     // Commit with Enter.
     _ = pg.control.keystroke(Keystroke.key(.enter));
-    try testing.expect(!pg.editing);
+    try testing.expect(!pg.isEditing());
     try testing.expectEqual(@as(u32, 1), pg_commit_count);
     try testing.expectEqual(@as(usize, 0), pg_commit_row);
     try testing.expectEqualStrings("200", pgLastCommitVal());
@@ -465,17 +541,17 @@ test "PropertyGrid: editing — Escape cancels without commit" {
         .{ .name = "Width", .value = "100" },
     };
     var pg = PropertyGrid.init(&rows);
-    pg.selected = 0;
+    try pg.setSelected(0);
     pg.on_commit = pgCommitCapture;
 
     // Enter edit mode.
     _ = pg.control.keystroke(Keystroke.key(.enter));
-    try testing.expect(pg.editing);
+    try testing.expect(pg.isEditing());
     // Type something then cancel.
     _ = pg.control.keystroke(Keystroke.char('X'));
     // Escape cancels without committing.
     try testing.expect(pg.control.keystroke(Keystroke.key(.escape)));
-    try testing.expect(!pg.editing);
+    try testing.expect(!pg.isEditing());
     try testing.expectEqual(@as(u32, 0), pg_commit_count);
 }
 
@@ -489,7 +565,7 @@ test "PropertyGrid: editing — renders TextInput content in value column" {
     };
     var pg = PropertyGrid.init(&rows);
     pg.name_width = 4;
-    pg.selected = 0;
+    try pg.setSelected(0);
     _ = pg.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     pg.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
 
@@ -540,7 +616,7 @@ test "PropertyGrid native paint: a sunken frame + a column divider + an accent s
     };
     var pg = PropertyGrid.init(&rows);
     pg.name_width = 8;
-    pg.selected = 1; // select Beta (row 1)
+    try pg.setSelected(1); // select Beta (row 1)
     pg.control.native_paint = true;
     pg.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 48 };
     var ps = try PixelSurface.init(testing.allocator, 200, 48);
@@ -628,11 +704,142 @@ test "PropertyGrid: editing: a Private Use scalar reaches the value" {
     const rows = [_]PropertyRow{.{ .name = "Icon", .value = "x" }};
     var pg = PropertyGrid.init(&rows);
     try testing.expect(pg.control.on_keystroke != null);
-    pg.selected = 0;
+    try pg.setSelected(0);
     pg.on_commit = pgCommitCapture;
     _ = pg.control.keystroke(Keystroke.key(.enter));
     try testing.expect(pg.control.keystroke(Keystroke.char(0xF003)));
     _ = pg.control.keystroke(Keystroke.key(.enter));
     try testing.expectEqual(@as(u32, 1), pg_commit_count);
     try testing.expectEqualStrings("x\u{F003}", pgLastCommitVal());
+}
+
+// ── navigation, edit guards and the edit paint (01M970B8Q) ────────────────────────────────────────
+
+test "PropertyGrid: Down selects row 0 from none; Up selects the last; ends keep; Home/End jump" {
+    const rows = [_]PropertyRow{ .{ .name = "A", .value = "1" }, .{ .name = "B", .value = "2" }, .{ .name = "C", .value = "3" } };
+    var pg = PropertyGrid.init(&rows);
+    try testing.expect(pg.control.keystroke(Keystroke.key(.arrow_down)));
+    try testing.expectEqual(@as(?usize, 0), pg.selected);
+    try testing.expect(pg.control.keystroke(Keystroke.key(.arrow_down)));
+    try testing.expectEqual(@as(?usize, 1), pg.selected);
+    try testing.expect(pg.control.keystroke(Keystroke.key(.end)));
+    try testing.expectEqual(@as(?usize, 2), pg.selected);
+    try testing.expect(pg.control.keystroke(Keystroke.key(.arrow_down))); // at the end: kept
+    try testing.expectEqual(@as(?usize, 2), pg.selected);
+    try testing.expect(pg.control.keystroke(Keystroke.key(.home)));
+    try testing.expectEqual(@as(?usize, 0), pg.selected);
+    try testing.expect(pg.control.keystroke(Keystroke.key(.arrow_up))); // at the start: kept
+    try testing.expectEqual(@as(?usize, 0), pg.selected);
+    try pg.setSelected(null);
+    try testing.expect(pg.control.keystroke(Keystroke.key(.arrow_up)));
+    try testing.expectEqual(@as(?usize, 2), pg.selected);
+    var empty = PropertyGrid.init(&.{});
+    try testing.expect(!empty.control.keystroke(Keystroke.key(.arrow_down)));
+}
+
+test "PropertyGrid: setSelected refuses an index past the rows and changes nothing" {
+    const rows = [_]PropertyRow{.{ .name = "A", .value = "1" }};
+    var pg = PropertyGrid.init(&rows);
+    try pg.setSelected(0);
+    try testing.expectError(error.OutOfRange, pg.setSelected(1));
+    try testing.expectEqual(@as(?usize, 0), pg.selected);
+}
+
+test "PropertyGrid: a value longer than the edit buffer is not editable (no truncation, no commit)" {
+    pg_commit_count = 0;
+    const long: [300]u8 = @splat('x');
+    const rows = [_]PropertyRow{.{ .name = "Big", .value = &long }};
+    var pg = PropertyGrid.init(&rows);
+    pg.on_commit = pgCommitCapture;
+    try pg.setSelected(0);
+    _ = pg.control.keystroke(Keystroke.key(.enter));
+    try testing.expect(!pg.isEditing());
+    pg.commitEdit();
+    try testing.expectEqual(@as(u32, 0), pg_commit_count);
+    // Exactly the capacity is still editable.
+    const fits: [EDIT_CAP]u8 = @splat('y');
+    const rows2 = [_]PropertyRow{.{ .name = "Fit", .value = &fits }};
+    var pg2 = PropertyGrid.init(&rows2);
+    try pg2.setSelected(0);
+    pg2.beginEdit();
+    try testing.expect(pg2.isEditing());
+    try testing.expectEqual(@as(usize, EDIT_CAP), pg2.state.editing.slice().len);
+}
+
+test "PropertyGrid: Tab and focus loss commit an edit in progress; a shrunk rows slice does not fire" {
+    pg_commit_count = 0;
+    const rows = [_]PropertyRow{.{ .name = "W", .value = "10" }};
+    var pg = PropertyGrid.init(&rows);
+    pg.on_commit = pgCommitCapture;
+    try pg.setSelected(0);
+    pg.beginEdit();
+    try testing.expect(!pg.control.keystroke(Keystroke.key(.tab))); // declined to the ring, but committed
+    try testing.expect(!pg.isEditing());
+    try testing.expectEqual(@as(u32, 1), pg_commit_count);
+
+    pg.beginEdit();
+    pg.control.on_focus.?(&pg.control, false); // the ring moved away
+    try testing.expect(!pg.isEditing());
+    try testing.expectEqual(@as(u32, 2), pg_commit_count);
+
+    pg.beginEdit();
+    pg.rows = &.{}; // the caller shrank the rows mid-edit
+    pg.commitEdit();
+    try testing.expect(!pg.isEditing());
+    try testing.expectEqual(@as(u32, 2), pg_commit_count); // not fired for a row that is gone
+}
+
+test "PropertyGrid: cell render draws the caret at the field's caret, not after the whole text" {
+    const saved = core.glyphs.mode;
+    core.glyphs.force(.ascii7);
+    defer core.glyphs.mode = saved;
+
+    const rows = [_]PropertyRow{.{ .name = "X", .value = "abc" }};
+    var pg = PropertyGrid.init(&rows);
+    pg.name_width = 4;
+    try pg.setSelected(0);
+    _ = pg.control.measure(.{ .w = 20, .h = 3 }, core.layout.cell);
+    pg.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 3 });
+    pg.beginEdit();
+    _ = pg.control.keystroke(Keystroke.key(.arrow_left)); // caret between b and c
+    var s = try Surface.init(testing.allocator, 20, 3);
+    defer s.deinit(testing.allocator);
+    pg.control.render(&s);
+    try testing.expectEqualStrings("a", s.at(4, 0).glyph());
+    try testing.expectEqualStrings("b", s.at(5, 0).glyph());
+    try testing.expectEqualStrings("|", s.at(6, 0).glyph());
+    try testing.expectEqualStrings("c", s.at(7, 0).glyph());
+}
+
+test "PropertyGrid native paint: an edit in progress paints the buffer, not the stored value" {
+    const rows = [_]PropertyRow{.{ .name = "N", .value = "old" }};
+    var pg = PropertyGrid.init(&rows);
+    pg.name_width = 4;
+    try pg.setSelected(0);
+    pg.control.native_paint = true;
+    pg.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 24 };
+    var before = try PixelSurface.init(testing.allocator, 160, 24);
+    defer before.deinit(testing.allocator);
+    var p1 = PixelPainter.init(&before, .{ .x = 0, .y = 0, .w = 160, .h = 24 });
+    pg.control.paint(&p1, pg.control.rect, &native_test_theme);
+    pg.beginEdit();
+    _ = pg.control.keystroke(Keystroke.char('Z'));
+    var after = try PixelSurface.init(testing.allocator, 160, 24);
+    defer after.deinit(testing.allocator);
+    var p2 = PixelPainter.init(&after, .{ .x = 0, .y = 0, .w = 160, .h = 24 });
+    pg.control.paint(&p2, pg.control.rect, &native_test_theme);
+    try testing.expect(!std.mem.eql(Rgba, before.pixels, after.pixels));
+    // The caret bar (bg-coloured, 1px wide, a full line tall) exists in the edit paint only.
+    const sel_text = rgbaOf(.black, false);
+    var bars: u32 = 0;
+    var x: u32 = 0;
+    while (x < 160) : (x += 1) {
+        var col_full = true;
+        var y: u32 = 4;
+        while (y < 12) : (y += 1) {
+            if (after.get(x, y) != sel_text) col_full = false;
+        }
+        if (col_full) bars += 1;
+    }
+    try testing.expect(bars >= 1);
 }

@@ -484,6 +484,10 @@ pub const Control = struct {
     /// whenever it is focused, and returns false to let focus move on when it has nothing to do with it.
     /// Default false: Tab is the ring's for every other control.
     wants_tab: bool = false,
+    /// Keyboard focus moved onto (`gained`) or off this control: called by `FocusRing` on the actual
+    /// transition, after `focused` is written. A control with focus-relative state (a TimePicker's active
+    /// field) resets it here. null = no interest.
+    on_focus: ?*const fn (*Control, gained: bool) void = null,
     /// Optional model-text injection hook (the native-backend readback seam, 01KZYVNDZ): a backend
     /// that lets the OS own live text (win32's real EDIT — a one-way model→HWND push otherwise)
     /// writes the authoritative native text back into the model through this before synthesizing
