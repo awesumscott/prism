@@ -470,9 +470,8 @@ test "Accordion: measure grows by content height when a section is expanded" {
 }
 
 test "Accordion: header renders arrow + title in ascii7 mode" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var c1 = TextBlock.init("body");
     var secs = [_]Section{
@@ -638,9 +637,8 @@ test "Accordion native paint: a cell-only theme does NOT engage (no crash; surfa
 }
 
 test "Accordion native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var c1 = TextBlock.init("body");
     var secs = [_]Section{.{ .title = "Hi", .content = &c1.control }};

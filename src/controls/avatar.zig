@@ -186,9 +186,8 @@ test "Avatar: measure — zero height returns zero size" {
 }
 
 test "Avatar: render — brackets in accent, initials in bg (inverted chip)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var a = Avatar.init("JD");
     _ = a.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
@@ -208,9 +207,8 @@ test "Avatar: render — brackets in accent, initials in bg (inverted chip)" {
 }
 
 test "Avatar: explicit fg override replaces accent for brackets" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var a = Avatar.init("SC");
     a.fg = .cyan; // explicit fill override
@@ -313,9 +311,8 @@ test "Avatar native paint: a cell-only theme (pixel == null) does NOT engage (no
 }
 
 test "Avatar native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var a = Avatar.init("JD");
     _ = a.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);

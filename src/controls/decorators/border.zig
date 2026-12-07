@@ -175,8 +175,8 @@ fn renderBox(bd: *Border, alloc: std.mem.Allocator) !Surface {
 }
 
 test "Border: single (light) frame by default; child is inset; content drawn" {
-    core.glyphs.force(.unicode); // pin the policy for a deterministic assertion
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.unicode); // pin the policy for a deterministic assertion
+    defer restore.restore();
     var t = TextBlock.init("hi");
     var bd = Border.init(&t.control);
     const d = bd.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
@@ -194,13 +194,14 @@ test "Border: single (light) frame by default; child is inset; content drawn" {
 }
 
 test "Border: thickness >= 2 draws the double frame on .unicode and .cp437" {
-    defer core.glyphs.mode = .auto;
     var t = TextBlock.init("hi");
     var bd = Border.init(&t.control);
     bd.thickness = 2;
     // .cp437 has the double box-drawing set too (the Unicode cells are CP437-encoded at present-time)
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
     for ([_]core.glyphs.Tier{ .unicode, .cp437 }) |tier| {
-        core.glyphs.force(tier);
+        _ = core.glyphs.force(tier);
         var s = try renderBox(&bd, testing.allocator);
         defer s.deinit(testing.allocator);
         try testing.expect(std.mem.eql(u8, s.at(0, 0).glyph(), "╔"));
@@ -210,8 +211,8 @@ test "Border: thickness >= 2 draws the double frame on .unicode and .cp437" {
 }
 
 test "Border: the frame inks from the theme's border token; a swapped theme drives it" {
-    core.glyphs.force(.unicode);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
     var t = TextBlock.init("hi");
     var bd = Border.init(&t.control);
     // default theme ⇒ green border
@@ -244,8 +245,8 @@ test "Border: cell frame is uniform — all edges ink the `border` token, elevat
     // The cell/ASCII projection inks the WHOLE frame in one color (the `border` token); a top/left-lit vs
     // bottom/right-shadowed box reads as a bug and the old shadow (bottom/right) edges vanished on a black
     // bg (bevel_dark==bg). Default theme: border=green. Holds for .raised AND .recessed.
-    core.glyphs.force(.unicode);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
     var t = TextBlock.init("hi");
     var bd = Border.init(&t.control);
     bd.elevation = .raised; // elevation no longer recolors the cell frame
@@ -270,8 +271,8 @@ test "Border: cell frame is uniform — all edges ink the `border` token, elevat
 }
 
 test "Border: theme swap drives the frame — each preset inks its own `border` token, uniformly" {
-    core.glyphs.force(.unicode);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
     var t = TextBlock.init("hi");
     var bd = Border.init(&t.control);
     bd.elevation = .raised;
@@ -310,8 +311,8 @@ test "Border: theme swap drives the frame — each preset inks its own `border` 
 }
 
 test "Border: .ascii7 falls back to + - | (single) and + = | (double)" {
-    core.glyphs.force(.ascii7);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.ascii7);
+    defer restore.restore();
     var t = TextBlock.init("hi");
     var single = Border.init(&t.control); // thickness 1
     var s1 = try renderBox(&single, testing.allocator);
@@ -403,8 +404,8 @@ test "Border native paint: a cell-only theme does NOT engage (no crash; surface 
 }
 
 test "Border native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
-    core.glyphs.force(.unicode);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
     var t = TextBlock.init("hi");
     var bd = Border.init(&t.control);
     var s = try renderBox(&bd, testing.allocator); // default theme: border = green

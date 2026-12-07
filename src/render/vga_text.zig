@@ -51,8 +51,8 @@ const Border = @import("../controls/controls.zig").Border;
 const TextBlock = @import("../controls/controls.zig").TextBlock;
 
 test "presentVgaText: cells become CP437 char + VGA attribute words" {
-    core.glyphs.force(.cp437); // box-drawing available, no ballot box (a VGA-text console)
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.cp437); // box-drawing available, no ballot box (a VGA-text console)
+    defer restore.restore();
     var t = TextBlock.init("hi");
     var bd = Border.init(&t.control);
     bd.fg = .cyan;

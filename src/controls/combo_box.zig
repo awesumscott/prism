@@ -397,8 +397,8 @@ test "ComboBox: renders selected item + dropdown marker" {
     cb.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 1 });
     var s = try Surface.init(testing.allocator, 20, 1);
     defer s.deinit(testing.allocator);
-    core.glyphs.force(.ascii7); // pin ASCII for deterministic glyph
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.ascii7); // pin ASCII for deterministic glyph
+    defer restore.restore();
     cb.control.render(&s);
     try testing.expectEqualStrings("G", s.at(0, 0).glyph()); // "Go"
     try testing.expectEqualStrings("o", s.at(1, 0).glyph());
@@ -493,8 +493,8 @@ test "ComboBox native paint: the CELL render is UNCHANGED (dual-mode invariant)"
     cb.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 1 });
     var s = try Surface.init(testing.allocator, 20, 1);
     defer s.deinit(testing.allocator);
-    core.glyphs.force(.ascii7);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.ascii7);
+    defer restore.restore();
     cb.control.render(&s);
     try testing.expectEqualStrings("G", s.at(0, 0).glyph()); // selected text unchanged
     try testing.expectEqualStrings("v", s.at(3, 0).glyph()); // ASCII dropdown marker unchanged

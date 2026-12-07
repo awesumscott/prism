@@ -1525,9 +1525,8 @@ test "measures height = line count, width = widest line + 1 caret" {
 }
 
 test "cell render: all rows, and the caret on its row when focused (ab|c)" {
-    const saved = core.glyphs.mode;
-    core.glyphs.force(.ascii7);
-    defer core.glyphs.mode = saved;
+    const restore = core.glyphs.force(.ascii7);
+    defer restore.restore();
     var ta = TextArea.init();
     typeStr(&ta, "Hi");
     _ = ta.control.keystroke(key(.enter));
@@ -1568,9 +1567,8 @@ test "cell and pixel: abc with the caret before c reads ab|c, and the pixel care
 }
 
 test "the cell face ignores nothing: an unfocused area draws its text without a caret" {
-    const saved = core.glyphs.mode;
-    core.glyphs.force(.ascii7);
-    defer core.glyphs.mode = saved;
+    const restore = core.glyphs.force(.ascii7);
+    defer restore.restore();
     var ta = TextArea.init();
     typeStr(&ta, "Hi");
     _ = ta.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
@@ -1668,9 +1666,8 @@ test "native paint: a cell-only theme (pixel == null) does not engage, no crash"
 }
 
 test "native paint: the cell render is unchanged (dual-mode invariant)" {
-    const saved = core.glyphs.mode;
-    core.glyphs.force(.ascii7);
-    defer core.glyphs.mode = saved;
+    const restore = core.glyphs.force(.ascii7);
+    defer restore.restore();
     var ta = TextArea.init();
     typeStr(&ta, "Hi");
     _ = ta.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
@@ -1794,9 +1791,8 @@ test "Home and End are row bounds; Ctrl+Home/End the document's" {
 }
 
 test "a caret at a soft break is drawn at the start of the next row, once" {
-    const saved = core.glyphs.mode;
-    core.glyphs.force(.ascii7);
-    defer core.glyphs.mode = saved;
+    const restore = core.glyphs.force(.ascii7);
+    defer restore.restore();
     var ta = TextAreaTyped(128).init();
     try wrapped(128, &ta, "aaaa bbbb cccc", 6, 4);
     ta.ed.caret = 5;
@@ -1811,9 +1807,8 @@ test "a caret at a soft break is drawn at the start of the next row, once" {
 }
 
 test "End on a hard-broken row keeps the caret on that row" {
-    const saved = core.glyphs.mode;
-    core.glyphs.force(.ascii7);
-    defer core.glyphs.mode = saved;
+    const restore = core.glyphs.force(.ascii7);
+    defer restore.restore();
     var ta = TextAreaTyped(128).init();
     try wrapped(128, &ta, "abcdefghij", 6, 4); // wide field 6 wraps at 5 cells: "abcde" / "fghij"
     ta.control.focused = true;
@@ -1926,9 +1921,8 @@ test "appendLine of text that points into its own buffer survives the eviction" 
 // ── review batch 9 (b9 S1-S4, E1, E2) ───────────────────────────────────────────────────────────
 
 test "trailing spaces are text the caret can sit after (b9 S1)" {
-    const saved = core.glyphs.mode;
-    core.glyphs.force(.ascii7);
-    defer core.glyphs.mode = saved;
+    const restore = core.glyphs.force(.ascii7);
+    defer restore.restore();
     var ta = TextAreaTyped(64).init();
     try wrapped(64, &ta, "", 10, 2);
     typeStr(&ta, "abc ");

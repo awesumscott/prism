@@ -245,9 +245,8 @@ test "Tag: measure — non-closable width = 2 + label + 2" {
 }
 
 test "Tag: measure — closable adds space + close glyph width" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var t = Tag.initClosable("zig", .{ .verb = .invoke });
     const d = t.control.measure(.{ .w = 40, .h = 5 }, core.layout.cell);
@@ -256,9 +255,8 @@ test "Tag: measure — closable adds space + close glyph width" {
 }
 
 test "Tag: render — chrome uses border token, label uses fg (unfocused, default fg)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var t = Tag.init("go");
     _ = t.control.measure(.{ .w = 20, .h = 1 }, core.layout.cell);
@@ -276,9 +274,8 @@ test "Tag: render — chrome uses border token, label uses fg (unfocused, defaul
 }
 
 test "Tag: render — focused tag inks everything in accent" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var t = Tag.init("go");
     t.control.focused = true;
@@ -401,9 +398,8 @@ test "Tag native paint: a cell-only theme (pixel == null) does NOT engage (no cr
 }
 
 test "Tag native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var t = Tag.init("go");
     _ = t.control.measure(.{ .w = 20, .h = 1 }, core.layout.cell);

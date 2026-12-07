@@ -483,9 +483,8 @@ test "OverlayLayer: push past MAX_OVERLAYS is a loud error.Full" {
 }
 
 test "OverlayLayer: renders entries OVER the main tree (last-painted-wins)" {
-    const saved = core.glyphs.mode;
-    core.glyphs.force(.ascii7);
-    defer core.glyphs.mode = saved;
+    const restore = core.glyphs.force(.ascii7);
+    defer restore.restore();
 
     // Main tree: a label "MAIN" at the top-left.
     var main = TextBlock.init("MAIN");
@@ -806,9 +805,8 @@ test "the cell projections IGNORE an entry's anchor: the same rect composites id
     // space, so the field is pure metadata to them — only the native projection composes an island's
     // transform from it. A composite that translated by the anchor would make a Repl's popup land in a
     // different place here than in the headless seam; this pins that it cannot.
-    const saved = core.glyphs.mode;
-    core.glyphs.force(.ascii7);
-    defer core.glyphs.mode = saved;
+    const restore = core.glyphs.force(.ascii7);
+    defer restore.restore();
 
     var anchor_ctl = TextBlock.init("anchor");
     _ = anchor_ctl.control.measure(.{ .w = 6, .h = 1 }, core.layout.cell);

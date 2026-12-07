@@ -836,7 +836,7 @@ pub fn presentDiff(io: Io, front: *Surface, back: *Surface, force_full: *bool) v
             self.io.write(self.io.ctx, bytes);
         }
     };
-    render.diffPresent(front, back, Sink{ .io = io }, Sink.write);
+    render.diffPresent(front, back, Sink{ .io = io }, Sink.write) catch unreachable; // the host sizes front and back together
 
     // Swap the cell backing so `front` now holds what we just presented (the next diff's baseline).
     const tmp = front.cells;

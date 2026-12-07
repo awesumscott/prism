@@ -2286,8 +2286,8 @@ test "CellAdapter + Border + TextBlock: pixel render of a framed label (cell lay
     // CellAdapter uses cell coordinates; flush maps cell (cx,cy) → pixel (cx*8, cy*8).
     const ctrls = @import("../controls/controls.zig");
     const deco = @import("../controls/decorators/decorators.zig");
-    core.glyphs.force(.unicode);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
     var label = ctrls.TextBlock.init("hi");
     var bd = deco.Border.init(&label.control);
 
@@ -2337,8 +2337,8 @@ test "CellAdapter present path: a StackPanel scene (the prismdemo -w tree) raste
     // present relies on). This is the present path prismdemo `-Dpixel` drives via `presentPixel`.
     const ctrls = @import("../controls/controls.zig");
     const deco = @import("../controls/decorators/decorators.zig");
-    core.glyphs.force(.unicode);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
 
     var title = ctrls.TextBlock.init("hi");
     var chk = ctrls.Checkbox.init("ok", true);
@@ -2714,8 +2714,8 @@ const NoPaintStub = struct {
 
 test "paintControl: a control WITHOUT paint() falls back through CellAdapter" {
     // A paintless control → the dispatcher must rasterize its rendered cells via the adapter.
-    core.glyphs.force(.unicode);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
 
     var ps = try PixelSurface.init(testing.allocator, 16, 8); // 2×1 cell grid at 8×8
     defer ps.deinit(testing.allocator);
@@ -2832,8 +2832,8 @@ test "paintControlPolicy: theme-default native engages native paint (paint body 
 
 test "paintControlPolicy: force-cell override yields cell even on a native theme + paint-capable control" {
     // The program forces .cell on a pixel theme; a paint-capable control must NOT paint — its cells flush.
-    core.glyphs.force(.unicode);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
     var ps = try PixelSurface.init(testing.allocator, 16, 8); // 2×1 cell grid at 8×8
     defer ps.deinit(testing.allocator);
     ps.theme = &default_pixel_theme;
@@ -2857,8 +2857,8 @@ test "paintControlPolicy: force-cell override yields cell even on a native theme
 test "paintControlPolicy: force-native + cell theme can't paint (no theme.pixel) → cell fallback, no crash" {
     // The hardest cell-theme case: force-native, but the theme has no pixel metrics. resolve() vetoes to
     // .cell, so the adapter flushes the control's cells — clean fallback, never a paint into a null-pixel theme.
-    core.glyphs.force(.unicode);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
     var ps = try PixelSurface.init(testing.allocator, 16, 8);
     defer ps.deinit(testing.allocator);
     ps.theme = &default_pixel_theme;
@@ -2879,8 +2879,8 @@ test "paintControlPolicy: force-native + cell theme can't paint (no theme.pixel)
 test "paintControlPolicy: a paintless control always flushes the adapter (any policy)" {
     // A control with NO paint vtable: even a native theme + force-native resolves to the adapter (hasPaint
     // is false). Proves the dispatch never tries to paint a control that can't.
-    core.glyphs.force(.unicode);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
     var ps = try PixelSurface.init(testing.allocator, 16, 8);
     defer ps.deinit(testing.allocator);
     ps.theme = &default_pixel_theme;
@@ -2920,8 +2920,8 @@ test "S7 dual-mode invariant: a force-cell surface produces IDENTICAL pixels to 
     // pixel theme but a force-cell surface MUST yield the exact pixels as the same Button on a cell theme
     // (default policy). Both must equal the pure CellAdapter rasterization — no control loses its cell render.
     const ctrls = @import("../controls/controls.zig");
-    core.glyphs.force(.unicode);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
 
     // ── A) native theme, FORCE-CELL override ──
     var a = ctrls.Button.init("Go", &.{});
@@ -3477,8 +3477,8 @@ const CellLeafStub = struct {
 test "paintNode (a): native frame containing a CELL leaf — frame native AND the text rasterized inside" {
     // The headline gap: a native container that paints its frame AND descends into a cell child. Frame
     // at (0,0) 24×24 px (3×3 cells at 8px); the cell leaf 'h' lands at cell (1,1) = pixel (8,8), inside.
-    core.glyphs.force(.unicode);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
     var ps = try PixelSurface.init(testing.allocator, 24, 24);
     defer ps.deinit(testing.allocator);
     ps.theme = &default_pixel_theme;
@@ -3562,8 +3562,8 @@ test "paintNode (b'): a NATIVE child arranged OUTSIDE its parent is clipped to t
 test "paintNode (c): 3-deep mix native>cell>native composites correctly" {
     // native FRAME ⊃ cell FRAME-ish leaf ⊃ native FILL. The middle node is cell (rasterized), and the
     // native grandchild must STILL paint natively over the flushed cells (the ancestor_flushed handoff).
-    core.glyphs.force(.unicode);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
     var ps = try PixelSurface.init(testing.allocator, 32, 32);
     defer ps.deinit(testing.allocator);
     ps.theme = &default_pixel_theme;
@@ -3632,8 +3632,8 @@ test "paintNode (d): the fully-cell tree is BYTE-IDENTICAL to the legacy flat fl
     // A native-backend surface but a wholly paintless tree → every node rasterizes via the adapter. The
     // result must equal `adapter.flush()` over the whole surface (the pre-recursion behaviour). Render the
     // same cell scene twice and compare pixel buffers: recursion path vs a direct whole-surface flush.
-    core.glyphs.force(.unicode);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
 
     // Reference: direct whole-surface flush.
     var ps_ref = try PixelSurface.init(testing.allocator, 24, 16);
@@ -3691,8 +3691,8 @@ test "paintNode (d, recursion): a cell root over a native sibling flushes ONCE; 
     // native theme does. The root is paintless (flushes its whole region first); a native FillStub child
     // then paints over it; a SECOND paintless child overlapping the fill must be skipped
     // (`ancestor_flushed`), else its own region flush would clobber the native ink.
-    core.glyphs.force(.unicode);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
     var ps = try PixelSurface.init(testing.allocator, 24, 16);
     defer ps.deinit(testing.allocator);
     ps.theme = &default_pixel_theme;
@@ -4054,8 +4054,8 @@ test "strokeCircle: clips to the painter rect (S1 containment)" {
 test "S10 showcase NATIVE: real Border⊃StackPanel⊃[Button,Checkbox] arranged on the PIXEL ctx paints native widgets" {
     const ctrls = @import("../controls/controls.zig");
     const deco = @import("../controls/decorators/decorators.zig");
-    core.glyphs.force(.unicode);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
 
     // The representative tree. Every interactive leaf paints natively (the all-native contract).
     var btn = ctrls.Button.init("Run", &.{});
@@ -4167,8 +4167,8 @@ test "S10 showcase CELL: the SAME tree on a cell theme is PIXEL-IDENTICAL to the
     // yields EXACTLY the pre-existing terminal rasterization — byte-for-byte the legacy `adapter.flush()`.
     const ctrls = @import("../controls/controls.zig");
     const deco = @import("../controls/decorators/decorators.zig");
-    core.glyphs.force(.unicode);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
 
     // Build the SAME tree shape twice; arrange BOTH on the CELL context (cell mode lays out in cells).
     const buildAndFlush = struct {
@@ -4483,8 +4483,8 @@ test "drawTextPixelLead: an atlas face cannot be cut mid-glyph, so nothing is co
 }
 
 test "paintNode: a paint-less control on an ATLAS surface still shows its text (cell fallback through the bitmap face)" {
-    core.glyphs.force(.unicode);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
     var ps = try PixelSurface.init(testing.allocator, 24, 24);
     defer ps.deinit(testing.allocator);
     ps.theme = &default_pixel_theme;

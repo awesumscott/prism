@@ -634,9 +634,8 @@ test "SplitView: keyboard nudge clamps ratio at min_ratio" {
 // ── render ───────────────────────────────────────────────────────────────────────────────────────
 
 test "SplitView(horizontal, ascii7): divider column renders '|' in border color" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var a = TextBlock.init("L");
     var b = TextBlock.init("R");
@@ -661,9 +660,8 @@ test "SplitView(horizontal, ascii7): divider column renders '|' in border color"
 }
 
 test "SplitView(vertical, ascii7): divider row renders '-' in border color" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var a = TextBlock.init("T");
     var b = TextBlock.init("B");
@@ -688,9 +686,8 @@ test "SplitView(vertical, ascii7): divider row renders '-' in border color" {
 }
 
 test "SplitView(unicode): horizontal divider uses U+2502 │" {
-    const saved = glyphs.mode;
-    glyphs.force(.unicode);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.unicode);
+    defer restore.restore();
 
     var a = TextBlock.init("a");
     var b = TextBlock.init("b");
@@ -706,9 +703,8 @@ test "SplitView(unicode): horizontal divider uses U+2502 │" {
 }
 
 test "SplitView(unicode): vertical divider uses U+2500 ─" {
-    const saved = glyphs.mode;
-    glyphs.force(.unicode);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.unicode);
+    defer restore.restore();
 
     var a = TextBlock.init("a");
     var b = TextBlock.init("b");
@@ -969,8 +965,8 @@ test "SplitView native paint: a cell-only theme does NOT engage (no crash; surfa
 }
 
 test "SplitView native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
-    glyphs.force(.unicode);
-    defer glyphs.mode = .auto;
+    const restore = glyphs.force(.unicode);
+    defer restore.restore();
     var a = TextBlock.init("l");
     var b = TextBlock.init("r");
     var sv = SplitView.init(&a.control, &b.control);
@@ -1478,9 +1474,8 @@ test "SplitView.setRatio: a pool of exactly twice the pane floor still stores th
 }
 
 test "SplitView cell render: divider = 2 draws both columns, vertical both rows (01M970B8H)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
     var a = TextBlock.init("");
     var b = TextBlock.init("");
     var sv = SplitView.init(&a.control, &b.control);

@@ -189,9 +189,8 @@ test "Tooltip: rectFor anchors below the target, flips above near the bottom edg
 }
 
 test "Tooltip: renders a bordered label into the overlay (ascii7 frame + text)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var tip = Tooltip.init("Hi");
     var layer = OverlayLayer{};
@@ -315,9 +314,8 @@ test "Tooltip native paint: a cell-only theme does NOT engage (no crash; surface
 }
 
 test "Tooltip native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var tip = Tooltip.init("Hi");
     var layer = OverlayLayer{};

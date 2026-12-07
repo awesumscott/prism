@@ -32,12 +32,10 @@ const std = @import("std");
 const testing = std.testing;
 
 test "current: picks single on unicode/cp437, single_ascii on ascii7" {
-    const saved = core.glyphs.mode;
-    defer core.glyphs.mode = saved;
-
-    core.glyphs.force(.unicode);
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
     try testing.expectEqualStrings("┌", current().tl);
 
-    core.glyphs.force(.ascii7);
+    _ = core.glyphs.force(.ascii7);
     try testing.expectEqualStrings("+", current().tl);
 }

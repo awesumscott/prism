@@ -201,8 +201,8 @@ test "GroupBox: layout-only-but-themed — maps to a native group frame carrying
 }
 
 test "GroupBox: insets its single child inside the frame (one cell on every side)" {
-    core.glyphs.force(.unicode);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
     var t = TextBlock.init("hi"); // 2 wide, 1 tall
     var gb = GroupBox.init("G", &t.control);
     var s = try layoutAndRender(&gb, testing.allocator, .{ .w = 20, .h = 5 });
@@ -213,8 +213,8 @@ test "GroupBox: insets its single child inside the frame (one cell on every side
 }
 
 test "GroupBox: renders the title inset into the top edge after a lead-in glyph" {
-    core.glyphs.force(.unicode);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
     var t = TextBlock.init("body");
     var gb = GroupBox.init("Title", &t.control);
     var s = try layoutAndRender(&gb, testing.allocator, .{ .w = 30, .h = 5 });
@@ -227,8 +227,8 @@ test "GroupBox: renders the title inset into the top edge after a lead-in glyph"
 }
 
 test "GroupBox: a narrow frame still fits the title (width is max of child + title-driven)" {
-    core.glyphs.force(.unicode);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
     var t = TextBlock.init("x"); // 1 wide — narrower than the title
     var gb = GroupBox.init("WideTitle", &t.control); // 9 wide
     const d = gb.control.measure(.{ .w = 40, .h = 5 }, core.layout.cell);
@@ -237,8 +237,8 @@ test "GroupBox: a narrow frame still fits the title (width is max of child + tit
 }
 
 test "GroupBox: the frame inks from the theme's border token; title from fg" {
-    core.glyphs.force(.unicode);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
     var t = TextBlock.init("x");
     var gb = GroupBox.init("T", &t.control);
     const custom = core.Theme{
@@ -265,8 +265,8 @@ test "GroupBox: cell frame is uniform `border` token even when raised; title sta
     // Elevation light/dark is a pixel-projection affordance — it must NOT recolor the ASCII frame (a
     // two-tone box reads as a bug, and the old bottom/right shadow edges vanished on a black bg). The
     // whole frame inks the `border` token regardless of elevation. Custom theme: border≠fg to prove both.
-    core.glyphs.force(.unicode);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
     var t = TextBlock.init("x");
     var gb = GroupBox.init("T", &t.control);
     gb.elevation = .raised;
@@ -374,8 +374,8 @@ test "GroupBox native paint: a cell-only theme does NOT engage (no crash; surfac
 }
 
 test "GroupBox native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
-    core.glyphs.force(.unicode);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
     var t = TextBlock.init("body");
     var gb = GroupBox.init("Title", &t.control);
     var s = try layoutAndRender(&gb, testing.allocator, .{ .w = 30, .h = 5 });

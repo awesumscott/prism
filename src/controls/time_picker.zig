@@ -461,9 +461,8 @@ test "TimePicker: BUG-4 — unbinding one field of a shared signal leaves the OT
 }
 
 test "TimePicker: renders HH:MM ^v in ascii7" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var tp = TimePicker.init(14, 5);
     _ = tp.control.measure(.{ .w = 20, .h = 1 }, core.layout.cell);
@@ -559,9 +558,8 @@ test "TimePicker native paint: a cell-only theme does NOT engage (no crash; surf
 }
 
 test "TimePicker native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var tp = TimePicker.init(14, 5);
     _ = tp.control.measure(.{ .w = 20, .h = 1 }, core.layout.cell);

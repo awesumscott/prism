@@ -133,9 +133,8 @@ test "Badge: measure clamps to avail width" {
 }
 
 test "Badge: render inks accent color by default" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var b = Badge.init("3");
     _ = b.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
@@ -244,9 +243,8 @@ test "Badge native paint: a cell-only theme (pixel == null) does NOT engage (no 
 }
 
 test "Badge native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var b = Badge.init("3");
     _ = b.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);

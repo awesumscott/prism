@@ -630,9 +630,9 @@ for wrapping/ellipsis, explicit `inset`/`lineHeight` queries) is the tail, added
 context needs it.
 
 Why threaded, not global (the `glyphs` precedent cuts the other way): a global mutable metric (like
-`glyphs.mode`, a `pub var`) precludes **two projections / windows in one process** (multi-window, mixed
+the `glyphs` tier, a process global) precludes **two projections / windows in one process** (multi-window, mixed
 DPI), is non-re-entrant if a measure triggers a signal that triggers a measure, and makes layout tests
-non-hermetic (the `glyphs` global already forces `defer mode = .auto` in tests). Threading it means
+non-hermetic (the `glyphs` global already forces every test to `defer` the `Restore` token of `glyphs.force`). Threading it means
 **changing the `measure` vtable signature** — cheap now at 6 controls, expensive after Enix multiplies
 them, so this is the do-it-early call (`known-need-beats-speculation`). The `glyphs` tier is the
 *precedent for backend injection*, but is itself a cell-only policy that does **not** carry to pixel/native.

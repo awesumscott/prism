@@ -264,9 +264,8 @@ test "Breadcrumb: empty segments → zero size" {
 }
 
 test "Breadcrumb: single segment measures exactly its label width" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var bc = Breadcrumb.init(&.{.{ .label = "Home" }});
     const d = bc.control.measure(.{ .w = 40, .h = 10 }, core.layout.cell);
@@ -276,9 +275,8 @@ test "Breadcrumb: single segment measures exactly its label width" {
 }
 
 test "Breadcrumb: two segments measure label + sep widths" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     // ascii7 sep = ">"; "A > B" = 1 + 1 + 1 + 1 + 1 = 5
     var bc = Breadcrumb.init(&.{ .{ .label = "A" }, .{ .label = "B" } });
@@ -287,9 +285,8 @@ test "Breadcrumb: two segments measure label + sep widths" {
 }
 
 test "Breadcrumb: measure clamps to avail.w" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     // "Products > Details" = 8 + 3 + 7 = 18; clamp to 10
     var bc = Breadcrumb.init(&.{ .{ .label = "Products" }, .{ .label = "Details" } });
@@ -408,9 +405,8 @@ test "Breadcrumb: role = .group, no on_keystroke, no native widget" {
 }
 
 test "Breadcrumb: last segment renders in accent, earlier in fg (ascii7)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     // "A > B": A at x=0 (fg), sep at x=2, B at x=4 (accent)
     var bc = Breadcrumb.init(&.{ .{ .label = "A" }, .{ .label = "B" } });
@@ -428,9 +424,8 @@ test "Breadcrumb: last segment renders in accent, earlier in fg (ascii7)" {
 }
 
 test "Breadcrumb: three segments — separator between each pair, last is accent" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     // "A > B > C": A(0) sp(1) >(2) sp(3) B(4) sp(5) >(6) sp(7) C(8)
     var bc = Breadcrumb.init(&.{
@@ -454,9 +449,8 @@ test "Breadcrumb: three segments — separator between each pair, last is accent
 }
 
 test "Breadcrumb: render clips gracefully at rect boundary (narrow rect)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     // Rect width=3 is narrower than the full "A > B"; should not crash
     var bc = Breadcrumb.init(&.{ .{ .label = "A" }, .{ .label = "B" } });
@@ -568,9 +562,8 @@ test "Breadcrumb native paint: a cell-only theme does NOT engage (no crash; surf
 }
 
 test "Breadcrumb native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var bc = Breadcrumb.init(&.{ .{ .label = "A" }, .{ .label = "B" } });
     _ = bc.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
@@ -583,9 +576,8 @@ test "Breadcrumb native paint: the CELL render is UNCHANGED by the paint slot (d
 }
 
 test "Breadcrumb native paint: the separator is sep(), not a hard-coded '>' (01M970B92)" {
-    const saved = glyphs.mode;
-    glyphs.force(.unicode); // sep() is U+203A here, so a literal " > " paints differently
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.unicode); // sep() is U+203A here, so a literal " > " paints differently
+    defer restore.restore();
     var bc = Breadcrumb.init(&.{ .{ .label = "A" }, .{ .label = "B" } });
     bc.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 20 };
     var ps = try PixelSurface.init(testing.allocator, 80, 20);

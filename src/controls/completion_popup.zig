@@ -545,9 +545,8 @@ test "CompletionPopup: max_visible caps the visible rows" {
 }
 
 test "CompletionPopup: renders a bordered list with selected row in accent (ascii7)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var cp = CompletionPopup.init(&sample_candidates);
     cp.show();
@@ -754,9 +753,8 @@ test "CompletionPopup: scroll — selected candidate is always within visible sl
 }
 
 test "CompletionPopup: scroll — render shows the scrolled slice, selected in accent (ascii7)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var cp = CompletionPopup.init(&scroll_candidates);
     cp.max_visible = 4;
@@ -869,9 +867,8 @@ test "CompletionPopup native paint: a cell-only theme (pixel == null) does NOT e
 }
 
 test "CompletionPopup native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var cp = CompletionPopup.init(&sample_candidates);
     cp.show();

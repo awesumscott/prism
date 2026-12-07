@@ -222,9 +222,8 @@ test "Popup: open-state is overlay membership; children() is always the child" {
 }
 
 test "Popup: renders a bordered box with the child inside (ascii7)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var body = TextBlock.init("hi");
     var pop = Popup.init(&body.control);
@@ -324,9 +323,8 @@ test "Popup native paint: a cell-only theme does NOT engage (no crash; surface s
 }
 
 test "Popup native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var body = TextBlock.init("hi");
     var pop = Popup.init(&body.control);

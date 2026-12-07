@@ -905,8 +905,8 @@ test "renderToFramebuffer / renderToPixelSurface: a pixel count past u32 is erro
 test "renderToPixelSurface: cell render rasterizes into a truecolor pixel buffer (M1-A)" {
     const root = try buildSmallTree(testing.allocator);
     defer destroySmallTree(testing.allocator, root);
-    prism.glyphs.force(.unicode);
-    defer prism.glyphs.mode = .auto;
+    const restore = prism.glyphs.force(.unicode);
+    defer restore.restore();
     var ps = try renderToPixelSurface(testing.allocator, root, 10, 3);
     defer ps.deinit(testing.allocator);
     // 10×3 cells × 8×8 font = 80×24 px (same extent as the framebuffer path).
@@ -931,8 +931,8 @@ test "renderToPixelSurface: PixelSession's cell look is byte-identical to it for
     defer destroySmallTree(testing.allocator, a);
     const b = try buildSmallTree(testing.allocator);
     defer destroySmallTree(testing.allocator, b);
-    prism.glyphs.force(.unicode);
-    defer prism.glyphs.mode = .auto;
+    const restore = prism.glyphs.force(.unicode);
+    defer restore.restore();
     var want = try renderToPixelSurface(testing.allocator, a, 10, 3);
     defer want.deinit(testing.allocator);
     const psx = prism.pixel_surface;

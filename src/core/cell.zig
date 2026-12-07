@@ -5,7 +5,8 @@
 pub const Color = enum(u8) { default, black, red, green, yellow, blue, magenta, cyan, white };
 
 /// The longest grapheme cluster a cell stores inline (base + a few combining marks / a short ZWJ
-/// sequence). Longer clusters (e.g. a multi-person emoji) clamp — the documented v1 tail. Inline (not a
+/// sequence). Longer clusters (e.g. a multi-person emoji) clamp on a scalar boundary, dropping a trailing ZWJ, so the
+/// cell is always valid UTF-8 — the documented v1 tail. Inline (not a
 /// slice into source text) so a cell outlives the text it was rendered from — the diff compares two
 /// frames whose source buffers may already have been reused.
 pub const MAX_CLUSTER_BYTES = 16;
@@ -25,5 +26,16 @@ pub const Cell = struct {
     /// The cluster's UTF-8 bytes (the glyph). Empty for a continuation cell.
     pub fn glyph(self: *const Cell) []const u8 {
         return self.bytes[0..self.len];
+    }
+
+    /// Is this cell a lone C0 control (incl. ESC), DEL or C1 control (incl. U+009B CSI)? Such bytes must
+    /// never reach a terminal as written; `dumpPlain` and the ANSI compositor show them as '?'.
+    pub fn isControl(self: *const Cell) bool {
+        const g = self.glyph();
+        return switch (g.len) {
+            1 => g[0] < 0x20 or g[0] == 0x7f,
+            2 => g[0] == 0xC2 and g[1] >= 0x80 and g[1] <= 0x9F,
+            else => false,
+        };
     }
 };

@@ -932,9 +932,8 @@ test "ScrollViewer: show_scrollbar narrows the child viewport by 1 column" {
 }
 
 test "ScrollViewer: gutter thumb is proportional to viewport/content ratio (ascii7 tier)" {
-    const saved = core.glyphs.mode;
-    core.glyphs.force(.ascii7);
-    defer core.glyphs.mode = saved;
+    const restore = core.glyphs.force(.ascii7);
+    defer restore.restore();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -963,9 +962,8 @@ test "ScrollViewer: gutter thumb is proportional to viewport/content ratio (asci
 }
 
 test "ScrollViewer: gutter thumb moves down when scrolled to the bottom" {
-    const saved = core.glyphs.mode;
-    core.glyphs.force(.ascii7);
-    defer core.glyphs.mode = saved;
+    const restore = core.glyphs.force(.ascii7);
+    defer restore.restore();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
