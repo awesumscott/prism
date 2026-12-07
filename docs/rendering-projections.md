@@ -461,7 +461,7 @@ calls it. The browser host is that session behind a dozen wasm exports.**
      projection (`.window` on wasm, `.terminal` elsewhere). On wasm `.terminal` and `.native` are
      `error.Unsupported` and `.semantic` writes the projection through `log`.
    - *The ABI is scalars.* `prism_web_abi`, `_resize(w, h, dpr_milli)`, `_frame(now_ms) flags`,
-     `_pixels`, `_damage`, `_pointer(kind, x, y, button, buttons, mods) flags`, `_wheel(x, y, dx, dy, unit, mods) flags`, `_key(key, action, mods) flags`, `_translated(u21)`,
+     `_pixels`, `_damage`, `_pointer(kind, x, y, button, buttons, mods) flags`, `_wheel(x, y, dx, dy, unit, mods) flags`, `_key(key, action, mods) flags`, `_translated(wire)`,
      `_text_buf`/`_text(len)`, `_text_anchor`, `_focus_rect`, `_focus(bool)`, `_key_code(i)`, `_semantic`,
      `_mirror`, `_act(key, verb, generation)` and `_a11y(on)`.
      `_key_code` hands the page the DOM `code` string of each `Key` from a table that cannot compile
@@ -481,10 +481,12 @@ calls it. The browser host is that session behind a dozen wasm exports.**
      present all of it. A resize clears the canvas, and the first frame after it is a whole-surface damage.
      Whole-frame present was the first cut, on the reasoning that it fits 16.6 ms; the measurement above
      (paint dominates, conversion is 20-28%) overturned it. The page re-derives its view whenever
-     `memory.buffer` changes identity, because growing wasm memory detaches every view. The ABI version is 6
+     `memory.buffer` changes identity, because growing wasm memory detaches every view. The ABI version is 7
      (2 added `_damage`, which a page that presents the damage rect needs; 3 the pointer stream below; 4
      the three mirror exports, which a page that mounts the mirror needs; 5 the clipboard import; 6 the
-     `context` pointer kind and the translated `0xF00E`, "Context requests" below).
+     `context` pointer kind and the translated Menu-key request, "Context requests" below; 7 `_translated` takes a
+     keystroke in wire form, `Keystroke.toWire`: a text scalar, or `0x80000000 | mods << 8 | key ordinal`, so the
+     `0xF0xx` and C0 command codes are gone and a page built for 6 is refused).
    - *Fonts are prism's.* The bitmap face at an integer scale, or an atlas baked from the embedded face
      or the program's own TTF. Never browser text: measure and draw must read the same metrics, and the
      buffer is the one thing presented. A script the surface's face lacks does not render, so a program
@@ -493,7 +495,9 @@ calls it. The browser host is that session behind a dozen wasm exports.**
      pixel ratio; the ratio scales the box model (`PixelMetrics.scaledFor`) and picks the bitmap face's
      integer scale.
    - *Keys.* With the canvas focused, each `keydown`/`keyup` is an edge by `code`; an unconsumed press
-     translates from the event's `key`. With a text control focused, DOM focus sits on the host's input
+     translates from the event's `key` to a keystroke: a named key (Enter, Tab, Backspace, Escape, an arrow, Home,
+     End, a Page key, the Menu key) as a chord with the event's modifiers, built from the module's key map
+     (`translateKey(ev, app.keyMap())`), a character as text, Ctrl or Cmd with a letter as that letter's Ctrl chord. With a text control focused, DOM focus sits on the host's input
      element (one transparent `<textarea>`, one line, placed at `_text_anchor`'s caret rect each frame),
      command keys still translate, and printable keys are not translated, so text enters once: it arrives
      through the element's `input` events and, for a composition, as the one string `compositionend`
@@ -502,7 +506,7 @@ calls it. The browser host is that session behind a dozen wasm exports.**
      chords map to the in-toolkit slot, as on every host; the OS clipboard is a host service (`prism.clipboard`, below). An arrow key is offered to the focused control
      first (a Slider steps, a TextInput moves its caret) and moves the ring only when the control declines
      it (`FocusRing.handleArrow`, the one rule every host that routes translated keys shares); a text control that
-     declines Left or Right is at its edge, and the arrow stays in the field (Up and Down too for a multi-line one, `VTable.text_multiline`; a single-line field lets them move focus). Shift-Tab is the back-tab code. The canvas holds DOM focus whenever the focused
+     declines Left or Right is at its edge, and the arrow stays in the field (Up and Down too for a multi-line one, `VTable.text_multiline`; a single-line field lets them move focus). Shift-Tab is the Tab chord with Shift. The canvas holds DOM focus whenever the focused
      control takes no text, so a touch device raises its keyboard only for a text control. With the
      accessibility mirror on, DOM focus sits on the mirror element of the focused control instead and the
      canvas is `aria-hidden`.
@@ -970,7 +974,7 @@ calling the program, which opens a menu by pushing it.**
 
 6. **Browser.** `[built]` (01M8XMBKF) The page listens for `contextmenu` on the canvas, the text element and the
    mirror container. One from a pointer is `prism_web_pointer` with kind `context`; one from the keyboard is
-   `prism_web_translated(0xF00E)`, sent from the key's own `keydown` (`translateKey` maps `ContextMenu` and
+   `prism_web_translated` with the Menu-key chord, sent from the key's own `keydown` (`translateKey` maps `ContextMenu` and
    Shift+F10 to it, plain F10 stays the browser's), not from the DOM event, because a browser's keyboard
    `contextmenu` is not reliably told from a pointer's (it fires on keydown on macOS and Linux and after the
    keyup on Windows). The page therefore remembers the press: a `contextmenu` within a second of a context key's
@@ -980,7 +984,7 @@ calling the program, which opens a menu by pushing it.**
    control wants one (the translated key is prevented as every translated key is: the page cannot tell whether a
    control took it). The session's router does not synthesize (`WebApp.init` turns `synth_context` off). A
    `contextmenu` on a mirror element with no key before it (an assistive technology) is left to the browser; an
-   `act` of `focus` first is not built. Web ABI 6. Measured in `scripts/web-check.cjs` (Chromium 153, Firefox 155,
+   `act` of `focus` first is not built. Web ABI 6 (translated as the Menu-key chord since 7). Measured in `scripts/web-check.cjs` (Chromium 153, Firefox 155,
    WebKit 26.6 on Linux): Playwright's Menu key and Shift+F10 raise no `contextmenu` at all, so the keydown-versus-keyup
    order of a real keyboard's event is still unobserved; the de-duplication is proved by replaying the event in the
    keydown's and the keyup's own task.
@@ -1048,7 +1052,7 @@ calling the program, which opens a menu by pushing it.**
   `LVM_SUBITEMHITTEST` with the constants the backend declares.
 - Harness (both wasm tags; `web_demo` gains a TableView with the hook) `[built]`: a `contextmenu` over the table calls
   `prism_web_pointer` with kind 5 and its default is prevented; over the Image it is not prevented; a keyboard
-  one arrives as `0xF00E`, once, with the browser's `contextmenu` that follows it (before or after the keyup)
+  one arrives as the Menu-key chord, once, with the browser's `contextmenu` that follows it (before or after the keyup)
   making no second request; the secondary button alone makes none. Sabotage: synthesis left on, the dedupe
   dropped, the default always prevented, Shift+F10 unmapped.
 - C ABI and C#: the callback gets the data row, `PRISM_ROW_NONE` on the header, and a point

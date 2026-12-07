@@ -5,7 +5,7 @@
 // ABI (src/backends/web.zig): scalars, plus descriptors of u32s in module memory valid until the next
 // export. Every view over module memory is re-derived on use, because growing memory detaches them all.
 
-export const ABI_VERSION = 6;
+export const ABI_VERSION = 7;
 
 /** What the `clipboard` import answers the module. */
 export const CLIPBOARD = Object.freeze({ UNSUPPORTED: 0, OK: 1, FAILED: 2 });
@@ -145,9 +145,9 @@ class PrismApp {
     return this.x.prism_web_key(ordinal, action, mods);
   }
 
-  /** One translated key (a scalar, a C0 control or an 0xF0xx editing sentinel). Returns a TRANSLATED value. */
-  translated(scalar) {
-    return this.x.prism_web_translated(scalar);
+  /** One keystroke in wire form: a text scalar, or a chord from `chordWire`. Returns a TRANSLATED value. */
+  translated(wire) {
+    return this.x.prism_web_translated(wire);
   }
 
   /** Commit a string to the focused text control: UTF-8 staged in chunks cut on scalar boundaries. Returns scalars delivered. */
@@ -368,40 +368,49 @@ export function pumpFrame(app, ctx, now, ImageDataCtor = globalThis.ImageData) {
   return flags;
 }
 
-const NAMED_KEYS = {
-  Enter: 0x0d, Tab: 0x09, Backspace: 0x7f, Escape: 0x1b,
-  ArrowUp: 0xf002, ArrowDown: 0xf003, ArrowLeft: 0xf004, ArrowRight: 0xf005,
-  Home: 0xf006, End: 0xf007, PageUp: 0xf00c, PageDown: 0xf00d,
-};
-const SHIFTED_KEYS = { ArrowLeft: 0xf008, ArrowRight: 0xf009, Home: 0xf00a, End: 0xf00b };
-/** `KeySentinel.context`: "the context menu of what has focus" (the Menu key, Shift+F10). */
-export const CONTEXT_KEY = 0xf00e;
+/** Bit 31 of a keystroke's wire form: set for a chord, clear for a text scalar. */
+export const CHORD = 0x80000000;
 
-/**
- * The translated scalar for a keydown-shaped `{ key, shiftKey, ctrlKey, altKey, metaKey }`, or 0 when the
- * press has none (a lone modifier, F-keys, a chord the page leaves to the browser).
- */
-export function translateKey(ev) {
-  const key = ev.key;
-  if (typeof key !== "string" || key === "") return 0;
-  if (ev.shiftKey && key === "Tab") return 0x19; // the back-tab code `FocusRing.handleKey` takes
-  if (ev.shiftKey && SHIFTED_KEYS[key]) return SHIFTED_KEYS[key];
-  if (key === "ContextMenu" || (key === "F10" && ev.shiftKey && !ev.ctrlKey && !ev.altKey && !ev.metaKey)) return CONTEXT_KEY;
-  if (NAMED_KEYS[key] !== undefined) return NAMED_KEYS[key];
-  const cps = Array.from(key);
-  if (cps.length !== 1) return 0;
-  if (ev.ctrlKey || ev.metaKey) {
-    // Ctrl/Cmd + a letter is that letter's control code (the clipboard chords); any other chord is the browser's.
-    const lower = key.toLowerCase();
-    if (!ev.altKey && !ev.shiftKey && lower >= "a" && lower <= "z") return lower.charCodeAt(0) - 0x60;
-    return 0;
-  }
-  return cps[0].codePointAt(0);
+/** A chord in wire form: `CHORD | mods << 8 | key ordinal` (`mods` a MODS mask, `ordinal` from keyMap()). */
+export function chordWire(ordinal, mods = 0) {
+  return (CHORD | ((mods & 0x0f) << 8) | ordinal) >>> 0;
 }
 
-/** A translated scalar that is text (the input element produces it), not a command key. */
-export function isPrintable(scalar) {
-  return scalar >= 0x20 && scalar !== 0x7f && scalar < 0xf000;
+// The keys the page translates to a chord, by DOM `key` name (for these also the DOM `code` keyMap() is keyed by).
+const NAMED = ["Enter", "Tab", "Backspace", "Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown", "ContextMenu"];
+
+/** "The context menu of what has focus": the Menu key, or Shift+F10. */
+export function isContextKey(ev) {
+  return ev.key === "ContextMenu" || (ev.key === "F10" && !!ev.shiftKey && !ev.ctrlKey && !ev.altKey && !ev.metaKey);
+}
+
+/**
+ * The keystroke wire form for a keydown-shaped `{ key, shiftKey, ctrlKey, altKey, metaKey }`, or 0 when the
+ * press has none (a lone modifier, F-keys, a chord the page leaves to the browser). `keyMap` is `app.keyMap()`.
+ */
+export function translateKey(ev, keyMap) {
+  const key = ev.key;
+  if (typeof key !== "string" || key === "") return 0;
+  const mods = (ev.shiftKey ? MODS.SHIFT : 0) | (ev.ctrlKey ? MODS.CTRL : 0) | (ev.altKey ? MODS.ALT : 0) | (ev.metaKey ? MODS.META : 0);
+  const chord = (code, m) => {
+    const ordinal = keyMap.get(code);
+    return ordinal === undefined ? 0 : chordWire(ordinal, m);
+  };
+  if (isContextKey(ev)) return chord("ContextMenu", 0);
+  if (NAMED.includes(key)) return chord(key, mods);
+  if (Array.from(key).length !== 1) return 0;
+  if (ev.ctrlKey || ev.metaKey) {
+    // Ctrl/Cmd + a letter is that letter with Ctrl (the clipboard chords); any other chord is the browser's.
+    const lower = key.toLowerCase();
+    if (!ev.altKey && !ev.shiftKey && lower >= "a" && lower <= "z") return chord("Key" + key.toUpperCase(), MODS.CTRL);
+    return 0;
+  }
+  return key.codePointAt(0);
+}
+
+/** A wire value that is text (the input element produces it), not a chord. */
+export function isText(wire) {
+  return wire !== 0 && wire < CHORD;
 }
 
 // ── the accessibility mirror's page half (docs/accessibility-web.md) ─────────────────────────────────
@@ -780,8 +789,8 @@ export function createMirror(env) {
     const ordinal = keyMap.get(code);
     if (ordinal === undefined) return;
     if (app.key(ordinal, KEY_ACTION.DOWN, 0) & KEY.TRANSLATED) {
-      const scalar = translateKey({ key: code });
-      if (scalar) app.translated(scalar);
+      const wire = translateKey({ key: code }, keyMap);
+      if (wire) app.translated(wire);
     }
     app.key(ordinal, KEY_ACTION.UP, 0);
   };
@@ -1077,7 +1086,7 @@ export function mount(canvas, app, { onlog = null, a11y = {} } = {}) {
   // arrives through `input`), and a press during a composition belongs to the IME.
   const onKey = (down) => (e) => {
     if (!down && keyContext !== null && (e.code === "ContextMenu" || e.code === "F10")) setTimeout(() => { keyContext = null; }, 0);
-    if (down && translateKey(e) === CONTEXT_KEY) keyContext = performance.now();
+    if (down && isContextKey(e)) keyContext = performance.now();
     // A composition belongs to the IME, so its downs are skipped; its ups are still forwarded (they never
     // translate), else a key whose down was consumed before the composition would stay held.
     if (down && (e.isComposing || composing)) return;
@@ -1088,15 +1097,15 @@ export function mount(canvas, app, { onlog = null, a11y = {} } = {}) {
     if (flags & KEY.CONSUMED) {
       e.preventDefault();
     } else if (flags & KEY.TRANSLATED) {
-      const scalar = translateKey(e);
-      if (!scalar) return;
-      if (e.currentTarget === ta && isPrintable(scalar)) return;
+      const wire = translateKey(e, keyMap);
+      if (!wire) return;
+      if (e.currentTarget === ta && isText(wire)) return;
       e.preventDefault();
-      if (scalar === CONTEXT_KEY) {
-        if (!e.repeat) app.translated(scalar); // a held key's repeats ask for nothing
+      if (isContextKey(e)) {
+        if (!e.repeat) app.translated(wire); // a held key's repeats ask for nothing
         return;
       }
-      if (app.translated(scalar) === TRANSLATED.UNCLAIMED) release();
+      if (app.translated(wire) === TRANSLATED.UNCLAIMED) release();
     }
   };
   for (const el of [canvas, ta, ...(mirror ? [mirror.root] : [])]) {
@@ -1129,10 +1138,10 @@ export function mount(canvas, app, { onlog = null, a11y = {} } = {}) {
   // A soft keyboard may deliver Backspace and Enter only as edits to the element, not as key events.
   listen(ta, "beforeinput", (e) => {
     if (composing || e.isComposing) return;
-    const scalar = e.inputType === "deleteContentBackward" ? 0x7f : e.inputType === "insertLineBreak" ? 0x0d : 0;
-    if (!scalar) return;
+    const code = e.inputType === "deleteContentBackward" ? "Backspace" : e.inputType === "insertLineBreak" ? "Enter" : "";
+    if (!code) return;
     e.preventDefault();
-    app.translated(scalar);
+    app.translated(chordWire(keyMap.get(code)));
   });
 
   // Focus: the host holds the keyboard while the canvas or the element does. Losing it, or the tab

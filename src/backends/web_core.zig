@@ -26,7 +26,8 @@ const ps = prism.pixel_surface;
 /// 6: `pointer` takes kind 5, `context` (the page's `contextmenu` at its point; the session's router no longer
 /// makes a request from the secondary button, so the page's event is the one request), and `translated` takes
 /// `KeySentinel.context` (0xF00E, the Menu key and Shift+F10).
-pub const abi_version: u32 = 6;
+/// 7: `translated` takes a keystroke in wire form (text scalar, or `0x80000000 | mods << 8 | key ordinal`); the `0xF0xx` and C0 command codes are gone.
+pub const abi_version: u32 = 7;
 
 /// The page's `clipboard` import answer as the service's result: 0 unsupported, 1 sent (the write was issued; the page
 /// cannot report a later refusal, so it is not `.ok`), anything else failed.
@@ -70,7 +71,7 @@ pub const ActResult = enum(u32) {
 pub const KeyFlags = packed struct(u32) {
     /// A recipient took the edge: the page prevents the default and sends no translated key.
     consumed: bool = false,
-    /// A `down` or `repeat` nobody took: the page owes `translated` the key's character.
+    /// A `down` or `repeat` nobody took: the page owes `translated` the keystroke.
     translated: bool = false,
     _: u30 = 0,
 };
@@ -82,9 +83,9 @@ pub const PointerKind = prism.PointerKind;
 
 /// The magnitude page coordinates and wheel deltas are clamped to, so no sum a control forms can overflow.
 pub const coord_limit: i32 = prism.pointer_coord_limit;
-/// What `translated` did with one scalar.
+/// What `translated` did with one keystroke.
 pub const Translated = enum(u32) {
-    /// Not a Unicode scalar value.
+    /// Not a keystroke wire form (see `translated`).
     rejected = 0,
     /// Routed (a control took it, or nothing wanted it).
     handled = 1,
@@ -306,12 +307,13 @@ pub const WebApp = struct {
         return .{ .consumed = consumed, .translated = !consumed and a != .up };
     }
 
-    /// One translated key (a scalar, a C0 control or an `0xF0xx` editing sentinel) through the loop rule.
-    pub fn translated(self: *WebApp, scalar: u32) Translated {
+    /// One keystroke in wire form through the loop rule; `.rejected` for a value `fromWire` refuses (a control or
+    /// surrogate scalar, an unknown key ordinal, a modifier key, a reserved bit).
+    pub fn translated(self: *WebApp, wire: u32) Translated {
         if (!self.enter("translated")) return .rejected;
         defer self.leave();
-        if (scalar > 0x10FFFF or (scalar >= 0xD800 and scalar <= 0xDFFF)) return .rejected;
-        return switch (self.session.key(@as(u21, @intCast(scalar)))) {
+        const ks = prism.Keystroke.fromWire(wire) orelse return .rejected;
+        return switch (self.session.key(ks)) {
             .handled => blk: {
                 self.retire();
                 break :blk .handled;
@@ -1171,7 +1173,7 @@ test "act: a click or a key the module consumed retires the generation too; a ho
     _ = ring.focus(&btn.control);
     _ = a.frame(3);
     g = a.generation();
-    try testing.expectEqual(Translated.handled, a.translated('\r'));
+    try testing.expectEqual(Translated.handled, a.translated(prism.Keystroke.key(.enter).toWire()));
     try testing.expectEqual(ActResult.stale, a.act(key, inv, g));
 }
 
@@ -1186,14 +1188,13 @@ test "translated: a vertical ScrollBar takes Down and Up (what the mirror's rang
     try app.resize(160, 120, 1000);
     _ = app.frame(0);
     _ = ring.focus(&bar.control);
-    const KS = prism.KeySentinel;
-    try testing.expectEqual(Translated.handled, app.translated(KS.down));
+    try testing.expectEqual(Translated.handled, app.translated(prism.Keystroke.key(.arrow_down).toWire()));
     try testing.expect(bar.value > 0);
     try testing.expect(ring.focused().? == &bar.control);
-    try testing.expectEqual(Translated.handled, app.translated(KS.up));
+    try testing.expectEqual(Translated.handled, app.translated(prism.Keystroke.key(.arrow_up).toWire()));
     try testing.expectEqual(@as(f32, 0), bar.value);
     // The page therefore never sends Right for a vertical bar: the bar declines it and focus moves on.
-    try testing.expectEqual(Translated.handled, app.translated(KS.right));
+    try testing.expectEqual(Translated.handled, app.translated(prism.Keystroke.key(.arrow_right).toWire()));
     try testing.expect(ring.focused().? == &btn.control);
 }
 
@@ -1235,15 +1236,14 @@ test "translated: Left and Right at a text field's edge stay in the field (the a
     defer app.deinit();
     try app.resize(160, 120, 1000);
     _ = app.frame(0);
-    const KS = prism.KeySentinel;
     _ = ring.focus(&ti.control);
     // Empty: the caret is at both edges. The field declines, and the host must not move focus for it.
-    try testing.expectEqual(Translated.handled, app.translated(KS.left));
+    try testing.expectEqual(Translated.handled, app.translated(prism.Keystroke.key(.arrow_left).toWire()));
     try testing.expect(ring.focused().? == &ti.control);
-    try testing.expectEqual(Translated.handled, app.translated(KS.right));
+    try testing.expectEqual(Translated.handled, app.translated(prism.Keystroke.key(.arrow_right).toWire()));
     try testing.expect(ring.focused().? == &ti.control);
     // A single-line field has no Up or Down of its own: those still move focus.
-    try testing.expectEqual(Translated.handled, app.translated(KS.down));
+    try testing.expectEqual(Translated.handled, app.translated(prism.Keystroke.key(.arrow_down).toWire()));
     try testing.expect(ring.focused().? == &btn.control);
 }
 
@@ -1319,11 +1319,11 @@ test "translated: an arrow steps the focused Slider; one a Button declines still
     defer app.deinit();
     try app.resize(160, 120, 1000);
     _ = app.frame(0);
-    try testing.expectEqual(Translated.handled, app.translated(prism.KeySentinel.right)); // Right
+    try testing.expectEqual(Translated.handled, app.translated(prism.Keystroke.key(.arrow_right).toWire())); // Right
     try testing.expectEqual(@as(f32, 5), sl.value);
     try testing.expect(ring.focused().? == &sl.control);
     _ = ring.focus(&btn.control);
-    try testing.expectEqual(Translated.handled, app.translated(prism.KeySentinel.right));
+    try testing.expectEqual(Translated.handled, app.translated(prism.Keystroke.key(.arrow_right).toWire()));
     try testing.expect(ring.focused().? == &sl.control); // the Button declined: focus moved on (wrapped)
     try testing.expectEqual(@as(f32, 5), sl.value);
 }
@@ -1368,7 +1368,80 @@ test "pointer: the browser's session makes no request from the secondary button;
     try testing.expectEqual(@as(u16, @intCast(x)), ctx_last.x);
     try testing.expectEqual(@as(u16, @intCast(y)), ctx_last.y);
     // The Menu key (0xF00E) is a keyboard request on what has focus.
-    try testing.expectEqual(Translated.handled, a.translated(prism.KeySentinel.context));
+    try testing.expectEqual(Translated.handled, a.translated(prism.Keystroke.key(.context_menu).toWire()));
     try testing.expectEqual(@as(u32, 2), ctx_requests);
     try testing.expectEqual(prism.ContextRequest.Source.keyboard, ctx_last.source);
+}
+
+test "translated: a Private Use scalar is text, not a command" {
+    var ti = prism.TextInput.init();
+    var btn = prism.Button.init("go", &.{});
+    var items = [_]*prism.Control{ &ti.control, &btn.control };
+    var root = prism.StackPanel.init(&items);
+    var ring = prism.FocusRing.init(&items);
+    const app = try WebApp.init(testing.allocator, &root.control, .{ .session = .{ .ring = &ring } });
+    defer app.deinit();
+    try app.resize(160, 120, 1000);
+    _ = app.frame(0);
+    _ = ring.focus(&ti.control);
+    // 0xF003 was Down: focus moved to the Button. As text it stays in the field.
+    try testing.expectEqual(Translated.handled, app.translated(0xF003));
+    try testing.expect(ring.focused().? == &ti.control);
+
+    var b1 = prism.Button.init("a", &.{});
+    var b2 = prism.Button.init("b", &.{});
+    var pair = [_]*prism.Control{ &b1.control, &b2.control };
+    var root2 = prism.StackPanel.init(&pair);
+    var ring2 = prism.FocusRing.init(&pair);
+    const app2 = try WebApp.init(testing.allocator, &root2.control, .{ .session = .{ .ring = &ring2 } });
+    defer app2.deinit();
+    try app2.resize(160, 120, 1000);
+    _ = app2.frame(0);
+    _ = ring2.focus(&b1.control);
+    _ = app2.translated(0xF003);
+    try testing.expect(ring2.focused().? == &b1.control);
+}
+
+var seen_keystrokes: u32 = 0;
+
+fn countKeystroke(_: *prism.Control, _: prism.Keystroke) bool {
+    seen_keystrokes += 1;
+    return true;
+}
+
+test "translated: what fromWire refuses is rejected" {
+    var btn = prism.Button.init("go", &.{});
+    btn.control.on_keystroke = countKeystroke;
+    var items = [_]*prism.Control{&btn.control};
+    var root = prism.StackPanel.init(&items);
+    var ring = prism.FocusRing.init(&items);
+    const app = try WebApp.init(testing.allocator, &root.control, .{ .session = .{ .ring = &ring } });
+    defer app.deinit();
+    try app.resize(160, 120, 1000);
+    _ = app.frame(0);
+    _ = ring.focus(&btn.control);
+    seen_keystrokes = 0;
+    const refused = [_]u32{ 0x0D, 0x19, 0x7F, 0xD800, 0x110000, 0x8000_1000, 0x8000_00FF, prism.Keystroke.key(.shift_left).toWire() };
+    for (refused) |w| try testing.expectEqual(Translated.rejected, app.translated(w));
+    try testing.expectEqual(@as(u32, 0), seen_keystrokes);
+}
+
+test "translated: Shift+Tab and Shift+F10 arrive as chords" {
+    var b1 = prism.Button.init("a", &.{});
+    var b2 = prism.Button.init("b", &.{});
+    b1.control.on_context_request = ctxHook;
+    b2.control.on_context_request = ctxHook;
+    var items = [_]*prism.Control{ &b1.control, &b2.control };
+    var root = prism.StackPanel.init(&items);
+    var ring = prism.FocusRing.init(&items);
+    const a = try WebApp.init(testing.allocator, &root.control, .{ .session = .{ .ring = &ring } });
+    defer a.deinit();
+    try a.resize(160, 120, 1000);
+    _ = a.frame(0);
+    _ = ring.focus(&b2.control);
+    try testing.expectEqual(Translated.handled, a.translated(prism.Keystroke.with(.tab, .{ .shift = true }).toWire()));
+    try testing.expect(ring.focused().? == &b1.control);
+    ctx_requests = 0;
+    try testing.expectEqual(Translated.handled, a.translated(prism.Keystroke.with(.f10, .{ .shift = true }).toWire()));
+    try testing.expectEqual(@as(u32, 1), ctx_requests);
 }

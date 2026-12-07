@@ -11,7 +11,7 @@ import { WASI } from "node:wasi";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import {
-  instantiate, pumpFrame, translateKey, ABI_VERSION, CLIPBOARD,
+  instantiate, pumpFrame, translateKey, chordWire, isText, MODS, ABI_VERSION, CLIPBOARD,
   FRAME, KEY, POINTER, POINTER_KIND, POINTER_BUTTON, BUTTONS, WHEEL_UNIT, KEY_ACTION, TRANSLATED, mount,
   VERB, ACT, createMirror, decodeMirror, rangeAttrs,
 } from "../src/backends/web/prism_web.js";
@@ -55,7 +55,7 @@ async function boot(tag, { onlog } = {}) {
     pump: (now) => pumpFrame(app, ctx, now, RecordedImage),
     tap(code, mods = 0) { // a full press: edge down, the translated key it owes, edge up
       const down = app.key(keys.get(code), KEY_ACTION.DOWN, mods);
-      if (down & KEY.TRANSLATED) app.translated(translateKey({ key: code, shiftKey: !!(mods & 1) }));
+      if (down & KEY.TRANSLATED) app.translated(translateKey({ key: code, shiftKey: !!(mods & 1) }, keys));
       app.key(keys.get(code), KEY_ACTION.UP, mods);
     },
     tabTo(n) { for (let i = 0; i < n; i += 1) h.tap("Tab"); },
@@ -496,12 +496,30 @@ for (const tag of TAGS) {
 
   await T("translated: the page's key translation and the module's verdicts agree", async () => {
     const h = await boot(tag);
-    assert.equal(translateKey({ key: "ArrowLeft" }), 0xf004);
-    assert.equal(translateKey({ key: "ArrowLeft", shiftKey: true }), 0xf008);
-    assert.equal(translateKey({ key: "c", ctrlKey: true }), 3);
-    assert.equal(translateKey({ key: "F5" }), 0);
+    const keys = h.keys;
+    assert.equal(translateKey({ key: "ArrowLeft" }, keys), chordWire(keys.get("ArrowLeft")));
+    assert.equal(translateKey({ key: "ArrowLeft", shiftKey: true }, keys), chordWire(keys.get("ArrowLeft"), MODS.SHIFT));
+    assert.equal(translateKey({ key: "c", ctrlKey: true }, keys), chordWire(keys.get("KeyC"), MODS.CTRL));
+    assert.equal(translateKey({ key: "F5" }, keys), 0);
     assert.equal(h.app.translated(0xd800), TRANSLATED.REJECTED, "a surrogate is not a scalar");
     assert.equal(h.app.translated(0x41), TRANSLATED.HANDLED);
+  });
+
+  await T("translated: a pasted Nerd Font glyph is one text scalar", async () => {
+    const h = await boot(tag);
+    h.app.resize(320, 240, 1000);
+    h.pump(1000);
+    assert.equal(translateKey({ key: "\uf003" }, h.keys), 0xf003);
+    assert.ok(isText(0xf003));
+    const before = h.app.focusRect();
+    assert.equal(h.app.translated(0xf003), TRANSLATED.HANDLED);
+    assert.deepEqual(h.app.focusRect(), before, "the focused control is unchanged");
+  });
+
+  await T("translated: the old command codes are refused", async () => {
+    const h = await boot(tag);
+    assert.equal(h.app.translated(0x0d), TRANSLATED.REJECTED);
+    assert.equal(h.app.translated(0x19), TRANSLATED.REJECTED);
   });
 
   await T("text anchor: the caret rect of the TextInput moves right as text is committed; zero-sized for the Image", async () => {
@@ -680,7 +698,7 @@ for (const tag of TAGS) {
     assert.equal(h.held(), heldBefore, "the Image was not offered the Tab edge");
     const viewer = tabFocus(h);
     assert.ok(viewer.y > slider.y, "and on to the ScrollViewer");
-    assert.equal(translateKey({ key: "Tab", shiftKey: true }), 0x19, "Shift-Tab is the back-tab code, not Tab again");
+    assert.equal(translateKey({ key: "Tab", shiftKey: true }, h.keys), chordWire(h.keys.get("Tab"), MODS.SHIFT), "Shift-Tab is the Tab chord with Shift, not Tab again");
     h.tap("Tab", 1); // Shift-Tab
     assert.deepEqual(h.app.focusRect(), slider);
     h.tap("Tab", 1);
@@ -1099,7 +1117,7 @@ for (const tag of TAGS) {
     } finally { r.done(); }
   });
 
-  await T("contextmenu: the Menu key and Shift+F10 reach KeySentinel.context once each; the browser's contextmenu that follows (before or after the keyup) is no second request", async () => {
+  await T("contextmenu: the Menu key and Shift+F10 reach the ContextMenu chord once each; the browser's contextmenu that follows (before or after the keyup) is no second request", async () => {
     const r = await ctxRig();
     try {
       r.m.tabTo(6); // input -> Button -> Pause -> Image -> Slider -> ScrollViewer -> the table
@@ -1107,7 +1125,7 @@ for (const tag of TAGS) {
       assert.equal(r.m.app.focusRect().y, 408, "the table has focus");
       const down = r.key("keydown", { code: "ContextMenu", key: "ContextMenu" });
       assert.equal(down.defaultPrevented, true);
-      assert.deepEqual(r.translated, [0xf00e]);
+      assert.deepEqual(r.translated, [chordWire(r.m.app.keyMap().get("ContextMenu"))]);
       assert.deepEqual([counters(r.m.app).ctx, counters(r.m.app).ctxRow], [1, 0], "the cursor's record");
       // Linux and macOS fire it on keydown, Windows after the keyup: both orders are the same press.
       assert.equal(r.ctxMenu(0, 0).defaultPrevented, true, "kept from opening the browser's menu");
@@ -1429,9 +1447,9 @@ await test("mirror diff: DOM focus goes to the focused ring member over a later 
 });
 
 await test("ABI refusal: a module reporting version+1 is rejected; version itself is accepted", async () => {
-  assert.equal(ABI_VERSION, 6);
-  await assert.rejects(instantiate(stubModule(ABI_VERSION - 1)), /ABI version 5/, "a version-5 module (no context kind) is refused");
-  await assert.rejects(instantiate(stubModule(ABI_VERSION + 1)), /ABI version 7/);
+  assert.equal(ABI_VERSION, 7);
+  await assert.rejects(instantiate(stubModule(ABI_VERSION - 1)), /ABI version 6/, "a version-6 module (translated takes the old command codes) is refused");
+  await assert.rejects(instantiate(stubModule(ABI_VERSION + 1)), /ABI version 8/);
   const ok = await instantiate(stubModule(ABI_VERSION));
   assert.ok(ok, "the matching version loads");
 });
