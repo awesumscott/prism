@@ -80,17 +80,16 @@ pub fn verbFromId(id: u8) ?Verb {
     return std.enums.fromInt(Verb, id);
 }
 
-/// Pack the `State` bitfields into a single wire byte (the packed struct is <8 bits; the wire carries a
+/// Pack the `State` flags into a single wire byte (`expanded` is not carried here: the byte stays the five bool flags; the wire carries a
 /// full byte so the layout stays fixed even if a bit is added). `stateFromByte` is the inverse, and refuses
 /// a byte with a bit this layout does not define (no honest producer writes one).
 pub fn stateByte(s: State) u8 {
-    const Backing = @typeInfo(State).@"struct".backing_integer.?;
-    return @as(u8, @as(Backing, @bitCast(s)));
+    return @as(u8, @intFromBool(s.focused)) | @as(u8, @intFromBool(s.disabled)) << 1 | @as(u8, @intFromBool(s.checked)) << 2 |
+        @as(u8, @intFromBool(s.selected)) << 3 | @as(u8, @intFromBool(s.hovered)) << 4;
 }
 pub fn stateFromByte(b: u8) ?State {
-    const Backing = @typeInfo(State).@"struct".backing_integer.?;
-    if (b >> @bitSizeOf(Backing) != 0) return null;
-    return @bitCast(@as(Backing, @intCast(b)));
+    if (b >> 5 != 0) return null;
+    return .{ .focused = b & 1 != 0, .disabled = b & 2 != 0, .checked = b & 4 != 0, .selected = b & 8 != 0, .hovered = b & 16 != 0 };
 }
 
 /// The structured-wire sink. Buffers typed events (the `open`/`tomb`/`close` calls the projection

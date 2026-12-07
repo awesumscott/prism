@@ -3,9 +3,15 @@
 //! tag (e.g. a search filter chip or a selected category).
 //!
 //! **Roles**:
-//!   - Non-closable (`close_action = null`): `role = .label` — purely informational.
+//!   - Non-closable (`kind = .label`): `role = .label` — purely informational.
 //!   - Closable: `role = .button` — the close `×` is an invokable affordance (the whole tag
-//!     is the interactive element; pressing Enter/Space invokes the close action).
+//!     is the interactive element; pressing Enter/Space invokes the close action). The form is chosen at init
+//!     (`kind`) and is not reassignable.
+//! **Semantic face**: a closable tag offers one `invoke` verb (the close, under its cap) in `control.actions`;
+//!   Enter/Space goes through `invokeAction`, so the key and an agent share one cap check (a denied close is not
+//!   consumed). The one-element action slice lives in the tag (`kind.closable`) and is pointed at lazily, once the
+//!   tag has a stable address: on arrange, children, the projection's name read, or the first key. A host that
+//!   installs its own `control.actions` (the C ABI) is left alone. The name is the live `label` (`semanticName`).
 //! **Layout**: `[ ` + label (+ ` ×`) + ` ]` — width = 4 + label width (+ 2 for the close glyph).
 //! **Colors**: bracket chrome inks `border`; label inks `fg`; close glyph inks `danger`.
 //!             Focus cue: the entire tag switches to `accent`.
@@ -35,20 +41,50 @@ pub const Tag = struct {
     label: []const u8,
     /// Per-instance color. `.default` ⇒ theme tokens (border/fg/danger).
     fg: Color = .default,
-    /// If non-null, the tag is closable and this action is invoked on Enter/Space.
-    close_action: ?Action = null,
-    /// The cap set used when invoking the close action. PUBLIC by default.
+    /// Chosen at init: a plain label, or closable with the close `Action` (its `cap` gates it, its `handler` closes).
+    kind: Kind = .label,
+    /// The cap set the keyboard path invokes the close action with. PUBLIC by default.
     invoke_caps: CapSet = .{},
+    /// Where `control.actions` was last pointed (inside `kind`), to re-point it after the tag is moved.
+    _wired: ?[*]const Action = null,
+
+    pub const Kind = union(enum) { label, closable: Action };
 
     const vtable = Control.VTable{
         .measure = measureFn,
-        .arrange = core.noopArrange,
+        .arrange = arrangeFn,
         .render = renderFn,
-        .children = core.noopChildren,
+        .children = childrenFn,
         .paint = paintFn,
         // widget = null — composite cell only
         .owner_draw = true,
+        .semanticName = semanticNameFn,
     };
+
+    fn semanticNameFn(c: *const Control) []const u8 {
+        const self: *Tag = @constCast(@fieldParentPtr("control", c));
+        self.wire(); // the projection reads `actions` right after the name
+        return self.label;
+    }
+
+    fn isClosable(self: *const Tag) bool {
+        return self.kind == .closable;
+    }
+
+    /// Point `control.actions` at the close action stored in `kind`, unless something else owns the slice.
+    fn wire(self: *Tag) void {
+        switch (self.kind) {
+            .label => {},
+            .closable => |*a| {
+                const mine = self._wired;
+                if (self.control.actions.len == 0 or (mine != null and self.control.actions.ptr == mine.?)) {
+                    const one: *const [1]Action = a;
+                    self.control.actions = one;
+                    self._wired = one;
+                }
+            },
+        }
+    }
 
     /// Create a non-closable label tag.
     pub fn init(label: []const u8) Tag {
@@ -58,7 +94,7 @@ pub const Tag = struct {
         };
     }
 
-    /// Create a closable tag. The `close_action` is invoked (cap-checked) on Enter/Space.
+    /// Create a closable tag. The close action is invoked (cap-checked, through `invokeAction`) on Enter/Space.
     pub fn initClosable(label: []const u8, close_action: Action) Tag {
         return .{
             .control = .{
@@ -69,7 +105,7 @@ pub const Tag = struct {
                 .on_keystroke = onKeystroke,
             },
             .label = label,
-            .close_action = close_action,
+            .kind = .{ .closable = close_action },
         };
     }
 
@@ -81,12 +117,21 @@ pub const Tag = struct {
         };
     }
 
+    fn arrangeFn(c: *Control, _: Rect) void {
+        @as(*Tag, @fieldParentPtr("control", c)).wire();
+    }
+
+    fn childrenFn(c: *const Control) []const *Control {
+        @as(*Tag, @constCast(@fieldParentPtr("control", c))).wire();
+        return &.{};
+    }
+
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *Tag = @fieldParentPtr("control", c);
         // "[ " + label + " ]" — always 4 extra cells
         var w: u16 = ctx.textWidth("[ ") +| ctx.textWidth(self.label) +| ctx.textWidth(" ]");
         // Closable: insert " ×" before the trailing " ]"
-        if (self.close_action != null) {
+        if (self.isClosable()) {
             w +|= ctx.textWidth(" ") +| ctx.textWidth(closeGlyph());
         }
         // Native: add bevel + control_pad so the bevel frame doesn't eat into the chip face.
@@ -112,7 +157,7 @@ pub const Tag = struct {
 
         var x = render.drawText(s, r.x, r.y, end, "[ ", chrome);
         x = render.drawText(s, x, r.y, end, self.label, label_col);
-        if (self.close_action != null) {
+        if (self.isClosable()) {
             x = render.drawText(s, x, r.y, end, " ", chrome);
             x = render.drawText(s, x, r.y, end, closeGlyph(), close_col);
         }
@@ -129,17 +174,11 @@ pub const Tag = struct {
 
     fn onKeystroke(c: *Control, ks: Keystroke) bool {
         const self: *Tag = @fieldParentPtr("control", c);
-        if (isActivate(ks) and self.close_action != null) {
-            // Invoke the close action via the semantic path (cap-checked).
-            const act = self.close_action.?;
-            if (act.handler) |h| {
-                if (self.invoke_caps.has(act.cap)) {
-                    h(c, c.ctx);
-                }
-            }
-            return true;
-        }
-        return false;
+        if (!isActivate(ks) or !self.isClosable()) return false;
+        self.wire();
+        // The semantic path (cap-checked): a denied or disabled close is not consumed; an unwired one is (as before).
+        invokeAction(c, self.kind.closable.verb, self.invoke_caps) catch |e| return e == error.NoHandler;
+        return true;
     }
 
     /// Pixel-paint vtable body (rendering Projection 2 — a native chip/pill). DEFINING feature: a RAISED
@@ -171,7 +210,7 @@ pub const Tag = struct {
         // 2) The `×` close affordance at the right (closable only), composed from two crossing diagonals.
         //    Reserve its cell first so the label doesn't overrun it.
         var label_right = r.x +| r.w -| pad;
-        if (self.close_action != null) {
+        if (self.isClosable()) {
             const x_side = @min(@as(u32, painter.ps.metrics.line_height) -| 2, r.h -| 2);
             if (x_side >= 3) {
                 const xb = r.x +| r.w -| pad -| x_side;
@@ -419,4 +458,54 @@ test "Tag: wires on_keystroke; Enter and Space activate, other keys do not" {
     try testing.expect(!t.control.keystroke(Keystroke.char(0xF003)));
     try testing.expect(!t.control.keystroke(Keystroke.key(.arrow_down)));
     try testing.expectEqual(@as(u32, 3), closed);
+}
+
+var close_hits: u32 = 0;
+fn countClose(_: *Control, _: ?*anyopaque) void {
+    close_hits += 1;
+}
+
+test "Tag: a closable tag lists invoke in the projection and invokeAction closes it; a label tag lists none" {
+    close_hits = 0;
+    var t = Tag.initClosable("x", .{ .verb = .invoke, .cap = 5, .handler = countClose });
+    var v = @import("../semantic/text_sink.zig").SemanticText{};
+    // never arranged: the projection's own name read wires the actions
+    @import("../semantic/projection.zig").semanticView(&t.control, .{ .caps = .{ .held = &.{5} }, .host_focused = true, .overlay = null }, &v);
+    try testing.expect(std.mem.find(u8, v.slice(), "button \"x\" {invoke}") != null);
+    var v2 = @import("../semantic/text_sink.zig").SemanticText{};
+    @import("../semantic/projection.zig").semanticView(&t.control, .{ .host_focused = true, .overlay = null }, &v2);
+    try testing.expect(std.mem.find(u8, v2.slice(), "{invoke}") == null); // cap 5 not held
+    try testing.expectError(error.Denied, invokeAction(&t.control, .invoke, .{}));
+    try invokeAction(&t.control, .invoke, .{ .held = &.{5} });
+    try testing.expectEqual(@as(u32, 1), close_hits);
+
+    var plain = Tag.init("p");
+    var v3 = @import("../semantic/text_sink.zig").SemanticText{};
+    @import("../semantic/projection.zig").semanticView(&plain.control, .{ .host_focused = true, .overlay = null }, &v3);
+    try testing.expect(std.mem.find(u8, v3.slice(), "{") == null);
+}
+
+test "Tag: Enter without the close cap is not consumed and does not close; with it, it closes" {
+    close_hits = 0;
+    var t = Tag.initClosable("x", .{ .verb = .invoke, .cap = 5, .handler = countClose });
+    try testing.expect(!t.control.keystroke(Keystroke.key(.enter)));
+    try testing.expectEqual(@as(u32, 0), close_hits);
+    t.invoke_caps = .{ .held = &.{5} };
+    try testing.expect(t.control.keystroke(Keystroke.key(.enter)));
+    try testing.expectEqual(@as(u32, 1), close_hits);
+}
+
+test "Tag: a moved closable tag re-points its actions at the new address" {
+    close_hits = 0;
+    var a = Tag.initClosable("x", .{ .verb = .invoke, .handler = countClose });
+    _ = a.control.vtable.children(&a.control);
+    var b = a; // moved: `actions` still points into `a`
+    _ = b.control.vtable.children(&b.control);
+    try testing.expect(b.control.actions.ptr == @as([*]const Action, @ptrCast(&b.kind.closable)));
+}
+
+test "Tag: reassigning `label` is followed by the projected name" {
+    var t = Tag.init("old");
+    t.label = "new";
+    try testing.expectEqualStrings("new", t.control.vtable.semanticName.?(&t.control));
 }

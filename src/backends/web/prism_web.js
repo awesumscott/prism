@@ -261,7 +261,7 @@ class PrismApp {
   }
 }
 
-const MIRROR_VERSION = 3;
+const MIRROR_VERSION = 4;
 const ROLES = ["group", "region", "label", "button", "field", "toggle", "list", "listitem", "menuitem"];
 const KINDS = {
   1: "label", 2: "button", 3: "checkbox", 4: "edit", 5: "progress", 6: "radio", 7: "combo", 8: "slider", 9: "group",
@@ -271,7 +271,7 @@ const KINDS = {
 
 /**
  * Decode a mirror stream (src/semantic/mirror_sink.zig) into `{ generation, roots }`. A node is
- * `{ key, tomb, role, kind, state: { focused, disabled, checked, selected }, ring, text, horizontal, verbs, num,
+ * `{ key, tomb, role, kind, state: { focused, disabled, checked, selected, expanded }, ring, text, horizontal, verbs, num,
  * rect, name, value, typed, layer, children }` (plus `min`, `max`, `step`, zero unless the node is ranged); `horizontal` is a scroll bar's axis (false for a vertical bar and every other node); `key` is the control's address (opaque: matched, never used as
  * anything else), `rect` is in surface pixels (zero width or height = empty), `num` is the normalized value
  * of a scroll bar or progress bar, the value in the control's own units of a slider or numeric up-down, or null, and `layer` is true on
@@ -304,7 +304,7 @@ export function decodeMirror(bytes) {
         if (tag === 2) {
           node.role = ROLES[u8()];
           node.rect = rect();
-          Object.assign(node, { kind: null, state: { focused: false, disabled: true, checked: false, selected: false }, ring: false, text: false, horizontal: false, verbs: 0, num: null, min: 0, max: 0, step: 0, name: "", value: "", typed: null });
+          Object.assign(node, { kind: null, state: { focused: false, disabled: true, checked: false, selected: false, expanded: null }, ring: false, text: false, horizontal: false, verbs: 0, num: null, min: 0, max: 0, step: 0, name: "", value: "", typed: null });
         } else {
           node.role = ROLES[u8()];
           const kind = u8();
@@ -320,7 +320,7 @@ export function decodeMirror(bytes) {
           node.max = f32();
           node.step = f32();
           node.kind = kind === 255 ? null : (KINDS[kind] ?? "other");
-          node.state = { focused: !!(st & 1), disabled: !!(st & 2), checked: !!(st & 4), selected: !!(st & 8) };
+          node.state = { focused: !!(st & 1), disabled: !!(st & 2), checked: !!(st & 4), selected: !!(st & 8), expanded: st & 16 ? !!(st & 32) : null };
           node.ring = !!(fl & 1);
           node.text = !!(fl & 2);
           node.horizontal = !!(fl & 4);
@@ -596,6 +596,7 @@ export function createMirror(env) {
       if (n.state.disabled) want["aria-disabled"] = "true";
       if (spec.role === "checkbox" || spec.role === "radio") want["aria-checked"] = String(n.state.checked);
       if (SELECTABLE.has(spec.role)) want["aria-selected"] = String(n.state.selected);
+      if (n.state.expanded != null) want["aria-expanded"] = String(n.state.expanded);
       if (n.kind === "textarea") want["aria-multiline"] = "true";
       if (spec.role === "progressbar") {
         want["aria-valuemin"] = "0"; want["aria-valuemax"] = "100"; want["aria-valuenow"] = String(Math.round((n.num ?? 0) * 100));

@@ -21,13 +21,15 @@
 //!   layer:  u8 4, u8 keys
 //!   str:    u32 len, bytes;  typed payload: date u16 year, u8 month, u8 day | index u32 index, u32 count,
 //!           str label | text str
-//!   state bits: 0 focused, 1 disabled, 2 checked, 3 selected. flags: 0 ring member, 1 accepts text, 2 horizontal
+//!   state bits: 0 focused, 1 disabled, 2 checked, 3 selected, 4 expanded is known (a disclosure), 5 expanded. flags: 0 ring member, 1 accepts text, 2 horizontal
 //!   (a scroll bar's axis; a vertical bar and every other node leave it clear).
 //!
 //!   version 2 added flag bit 2. A reader fails closed on a version it does not know, so a page built for
 //!   version 1 reads nothing from a version 2 stream rather than a vertical bar's arrows as horizontal ones.
 //!   version 3 replaced has_num with `num_kind` (0 none; 1 a fraction, `num` in 0..1: scroll bar, progress bar; 2 ranged,
 //!   `num` in the control's units: Slider, NumericUpDown) and added `min`, `max`, `step` after `num`, zero unless ranged.
+//!   version 4 added the state bits 4 and 5: a disclosure (a TreeView branch row) carries `expanded` (bit 4 set, bit 5 the value);
+//!   a node that is not one leaves both clear.
 //!   verbs: bit i is `Verb` ordinal i (a byte: `Verb` may not outgrow 8 members without a version bump — checked
 //!   at compile time below). A rect of zero width or height is empty (clipped or unarranged).
 
@@ -41,7 +43,7 @@ const SemanticValue = core.SemanticValue;
 const WidgetKind = core.WidgetKind;
 const Verb = core.Verb;
 
-pub const version: u32 = 3;
+pub const version: u32 = 4;
 
 // The verb field is one byte, bit i = `Verb` ordinal i. A ninth verb would shift past it: widen the field
 // and bump `version` first.
@@ -86,6 +88,8 @@ pub const state_focused: u8 = 1;
 pub const state_disabled: u8 = 2;
 pub const state_checked: u8 = 4;
 pub const state_selected: u8 = 8;
+pub const state_expandable: u8 = 16;
+pub const state_expanded: u8 = 32;
 pub const flag_ring: u8 = 1;
 pub const flag_text: u8 = 2;
 pub const flag_horizontal: u8 = 4;
@@ -243,6 +247,7 @@ pub const SemanticMirror = struct {
         if (state.disabled) st |= state_disabled;
         if (state.checked) st |= state_checked;
         if (state.selected) st |= state_selected;
+        if (state.expanded) |e| st |= state_expandable | (if (e) state_expanded else 0);
         self.p8(st);
         var fl: u8 = 0;
         for (self.ring) |m| if (m == n) {
@@ -481,6 +486,7 @@ pub const Reader = struct {
                         .disabled = st & state_disabled != 0,
                         .checked = st & state_checked != 0,
                         .selected = st & state_selected != 0,
+                        .expanded = if (st & state_expandable != 0) st & state_expanded != 0 else null,
                     },
                     .ring = fl & flag_ring != 0,
                     .accepts_text = fl & flag_text != 0,
@@ -603,7 +609,7 @@ test "mirror: a ranged node carries its units, a fraction its normalized value, 
     const bld = m.begin();
     projection.semanticView(&root.control, .{ .host_focused = true, .overlay = null }, &m);
     try testing.expect(m.finish(bld, 1) != null);
-    try testing.expectEqual(@as(u32, 3), std.mem.readInt(u32, m.slice()[0..4], .little));
+    try testing.expectEqual(@as(u32, 4), std.mem.readInt(u32, m.slice()[0..4], .little));
     var rd = Reader.init(m.slice()).?;
     _ = rd.next(); // the panel
     const a = rd.next().?.open;

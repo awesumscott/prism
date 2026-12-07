@@ -52,7 +52,7 @@ DOM focus follows it.**
    (ring member, accepts text), the shown rect in surface pixels (`core.shownRect`, multiplied out in the
    cell look; empty when clipped or unarranged), the attenuated verbs as a bitset, name, live value, the
    typed value, the numeric value (normalized for a scroll bar or progress bar; in the control's units with min, max and step for a slider or numeric up-down), and a scroll bar's axis
-   (a flag; stream version 3). `tomb`, `close`
+   (a flag; stream version 3) and a disclosure's `expanded` state (stream version 4). `tomb`, `close`
    and `layer` as on the wire. It does not apply the automation-id gate: that rule protects a cross-process
    address, and the mirror's address is the key. The stream opens with its version and a generation.
 
@@ -147,7 +147,7 @@ DOM focus follows it.**
 | `menuitem` | `menuitem` under a `menu`, else `button` |
 | a `field` of kind `edit` in a `row` | `gridcell`, named by the column, its text the cell's value (a table cell is read-only; ARIA wants a cell inside a row) |
 | any other child of a `row` (a control column's `button`) | its own element inside a `gridcell` wrapper that carries the box; the element keeps its role, name, click and focus |
-| `disabled`, `checked`, `selected` | `aria-disabled`, `aria-checked`, `aria-selected` |
+| `disabled`, `checked`, `selected`, `expanded` | `aria-disabled`, `aria-checked`, `aria-selected`, `aria-expanded` (written only on a node that is a disclosure: a TreeView branch row; a leaf has none) |
 | typed value | `aria-valuetext` (a date as ISO 8601, an index as "n of m" with its label) |
 
 No ARIA equivalent, and dropped: `hovered`; the `keys` bit of a layer beyond where focus sits; a tombstone's
@@ -211,12 +211,12 @@ was measured (`Prism.UiaCheck --probe` on `examples/web/range-probe.html`, Edge 
 
 A scroll bar has no units of its own: it is 0..100 with the text "n%".
 
-*The stream, version 3* (`mirror_sink.zig`, `MIRROR_VERSION` in `prism_web.js`). `has_num` is `num_kind`: 0 none; 1 a fraction, `num` in 0..1 (scroll bar, progress
+*The stream, version 4* (`mirror_sink.zig`, `MIRROR_VERSION` in `prism_web.js`). `has_num` is `num_kind`: 0 none; 1 a fraction, `num` in 0..1 (scroll bar, progress
 bar); 2 ranged, `num` in the control's units (Slider, NumericUpDown). Three `f32` follow `num` in every `open`:
 `min`, `max`, `step`, zero unless ranged. `NativeWidget` carries them for both ranged kinds (`range_min`, `range_max`,
 `range_step`, formerly `nud_*`; the Slider and NumericUpDown fill them) with `range_value`, the value
-in those units; `value` stays normalized for a Slider, which the Win32 trackbar and agents read. A page built for
-version 2 reads nothing from a version 3 stream, and the reverse. The module ABI does not change.
+in those units; `value` stays normalized for a Slider, which the Win32 trackbar and agents read. Version 4 added state bits 4 and 5 (`expanded` is known; its value) so a TreeView branch row carries `State.expanded` (`?bool`, `null` = not a disclosure; it was `checked`); `SemanticWire`'s state byte does not carry it. A page built for
+version 3 reads nothing from a version 4 stream, and the reverse. The module ABI does not change.
 
 *The page* (`rangeAttrs`). Numbers from the stream are `f32`; each is written as a seven-digit decimal.
 - Slider: `min` and `max` are the control's. `step` is a display grid, a hundredth of the control's step (never
@@ -321,7 +321,7 @@ through `activate_at` (a TreeView row) offers no verb, so a reader operates it b
   `aria-valuetext`); the DevTools `valuetext` and the ARIA snapshot are not asserted as text, which is the instruments and
   not the engines ("Slider value text"). The table is a `grid` because ARIA 1.2 allows `aria-selected` on
   a row only inside a `grid` or `treegrid`: Chromium dropped it on a `role=table` row and now reports the selected row. The demo has no checkbox, disabled node or disclosure, so
-  `checked`, `disabled` and `expanded` are asserted absent and not yet present.
+  `checked`, `disabled` and `expanded` are asserted absent and not yet present. (`aria-expanded` is proved by the Node harness, `mirror diff: a disclosure's expanded state`.)
 - Windows UI Automation (`bindings/csharp/win-uia-check.sh`, program `Prism.UiaCheck`; orchestrator-run, needs
   Windows with Edge and an unlocked desktop, run through WSL interop): headed Edge on `web_demo`, a UIA client reads
   the tree the way a screen reader does. `InvokePattern.Invoke` on the Pause button toggles the module's pause, twice;

@@ -1,11 +1,8 @@
 // ── Breadcrumb (class C hand adapter, 01M1SZMYSK) — `Segment{label, action: core.Action}` needs a
-// per-item CAP + no ArgKind converts a wire cap into an Action's field; `Breadcrumb` also has NO
-// on_keystroke/on_pointer/widget of its own (confirmed from source: navigation is host-driven), so there is no
-// path in the control itself that ever fires a segment's `action.handler` -- it is a genuinely unused
-// field today. Rather than install a handler nothing would call through, `prism_breadcrumb_activate`
-// below IS the host-driven activation seam: it cap-checks the segment DIRECTLY and fires the control's
-// single registered `on_invoke` callback with the fired index -- the same "drive it the way an agent
-// would" shape `prism_control_invoke` gives every other control, scoped to this control's per-item shape.
+// per-item CAP + no ArgKind converts a wire cap into an Action's field. `prism_breadcrumb_activate`
+// goes through `Breadcrumb.activate` (cap check, then the segment's handler, then `on_navigate`), the same
+// path the semantic stubs' `invoke` takes; `prism_breadcrumb_on_invoke` installs `on_navigate` so the
+// registered index callback fires with the fired index (01M970B90).
 // `PrismSegmentDesc` is generated from spec.zig's `breadcrumb` ctor row, never declared here (01M28HAJA).
 pub export fn prism_breadcrumb_new(t: ?*cabi.PrismTree, segments: ?[*]const PrismSegmentDesc, segments_n: usize) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
@@ -45,24 +42,23 @@ pub export fn prism_breadcrumb_new(t: ?*cabi.PrismTree, segments: ?[*]const Pris
 
 pub export fn prism_breadcrumb_on_invoke(c: ?*cabi.PrismControl, fn_: ?cabi.PrismIndexFn) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    _ = node.bodyOf(.breadcrumb) orelse return cabi.PRISM_ERR_KIND; // guard only: this fn touches the node, not the body
+    const bc = node.bodyOf(.breadcrumb) orelse return cabi.PRISM_ERR_KIND;
     node.idx_cb = fn_;
+    bc.on_navigate = cabi.onListConfirmTrampoline; // the control-shaped (control, index, ctx) hook; it reads `idx_cb`
+    bc.on_navigate_ctx = node;
     return cabi.PRISM_OK;
 }
 
-/// Navigate to segment `index`, cap-checked against `caps` (empty/NULL = PUBLIC only). Fires the
-/// registered `on_invoke` callback with `index` on success.
+/// Navigate to segment `index`, cap-checked against `caps` (empty/NULL = PUBLIC only) by `Breadcrumb.activate`,
+/// which runs the segment's handler and fires the registered `on_invoke` callback with `index`.
 pub export fn prism_breadcrumb_activate(c: ?*cabi.PrismControl, index: u32, caps: ?[*]const u16, n: usize) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    const b = node.bodyOf(.breadcrumb) orelse return cabi.PRISM_ERR_KIND;
-    const bc = b;
+    const bc = node.bodyOf(.breadcrumb) orelse return cabi.PRISM_ERR_KIND;
     if (index >= bc.segments.len) return cabi.PRISM_ERR_ARG;
     const capset = cabi.capSetOf(caps, n) catch |e| return cabi.statusOf(e);
-    if (!capset.has(bc.segments[index].action.cap)) return cabi.PRISM_ERR_DENIED;
-    if (node.idx_cb) |cb| {
-        node.tree.in_callback += 1;
-        defer node.tree.in_callback -= 1;
-        cb(@ptrCast(node), index, node.user);
-    }
+    bc.activate(index, capset) catch |e| return switch (e) {
+        error.OutOfRange => cabi.PRISM_ERR_ARG,
+        error.Denied => cabi.PRISM_ERR_DENIED,
+    };
     return cabi.PRISM_OK;
 }
