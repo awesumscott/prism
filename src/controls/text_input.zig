@@ -393,17 +393,10 @@ pub fn TextInputTyped(comptime cap: usize) type {
             const m = pc.m;
             const r = pc.r;
 
-            // 1) Sunken field fill — a flat bg (an input field is recessed, not gradient-faced).
+            // 1+2) The recessed field: flat bg fill + SUNKEN frame; `inner` is the content rect inside the
+            //      bevel + control pad.
+            const inner = painter.sunkenField(r, theme, m);
             const bg_rgba = painter.fill(theme, .bg);
-            painter.fillRect(r, bg_rgba);
-
-            // 2) The SUNKEN frame: `sunkenFrame` places the SHADOW on top/left and the LIT edge on
-            //    bottom/right — the concave input-field look. Colors are the theme's raised tokens
-            //    (the primitive does the geometric inversion).
-            const bevel = painter.bevelPairPx(theme, .raised);
-            const light = bevel.light;
-            const dark = bevel.dark; // calculated shadow
-            painter.sunkenFrame(r, light, dark, m.bevel_width);
 
             // 3) Text + caret/selection, inset by the bevel + control pad. fg unfocused, accent focused.
             //    Mask mode paints the star view (the native face must not leak the secret).
@@ -411,7 +404,6 @@ pub fn TextInputTyped(comptime cap: usize) type {
             const focused = c.focusLit(painter.ps.host_focused);
             const text_color: Color = if (focused) theme.color(.accent) else base;
             const text_rgba = painter.resolveColor(text_color, false);
-            const pad = @as(u32, m.bevel_width) + @as(u32, m.control_pad);
             const ink = text_row.Ink{
                 .text = text_rgba,
                 .bg = bg_rgba,
@@ -419,7 +411,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
                 .sel_bg = painter.fill(theme, .accent),
                 .caret = text_rgba,
             };
-            text_row.paintRow(painter, r.x +| pad, r.y +| pad, self.slice(), 0, if (focused) self.deco() else .{ .mask = self.mask }, ink);
+            text_row.paintRow(painter, inner.x, inner.y, self.slice(), 0, if (focused) self.deco() else .{ .mask = self.mask }, ink);
 
             // 4) Focus ring — keyboard-focus affordance, inset by the theme's focus_ring metrics.
             if (focused) {

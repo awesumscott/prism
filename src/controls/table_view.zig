@@ -837,11 +837,9 @@ pub const TableView = struct {
         if (r.w == 0 or r.h == 0) return;
         const accent = s.theme.color(.accent);
         const fg = s.theme.color(.fg);
-        const bg = s.theme.color(.bg);
         // The grid's focus cue: a FOCUSED table fills the cursor row with the accent (bg ink over it); an
         // unfocused one keeps the selection visible as accent ink only (01M8Y11TZ). The conjunction, not the
         // raw bit, so a backgrounded window drops the cue (focus-model.md).
-        const has_focus = c.focusLit(s.host_focused);
         const end = r.x +| r.w;
         const bottom = r.y +| r.h;
         // header row (accent) — always rendered regardless of scroll position.
@@ -867,8 +865,8 @@ pub const TableView = struct {
             const d = DisplayRow.at(di);
             const ri = self.sortedRow(d);
             const row = self.rows[ri.index()];
-            const sel = (d == self.row_cursor);
-            const row_col: Color = if (sel) accent else fg;
+            const cue = c.rowCue(d == self.row_cursor, s.host_focused);
+            const row_col: Color = if (cue == .plain) fg else accent; // tintRow recolours the focused cell span
             for (self.columns, 0..) |col, ci| {
                 const cx = r.x +| self.colStart(ci);
                 if (cx >= end) break;
@@ -887,7 +885,7 @@ pub const TableView = struct {
                 const cend = @min(end, cx +| col.width);
                 const text: []const u8 = if (ci < row.len) row[ci] else "";
                 _ = render.drawText(s, cx, y, cend, text, row_col);
-                if (sel and has_focus) render.tintSpan(s, cx, @min(end, cx +| col.width +| self.gutter), y, bg, accent);
+                render.tintRow(s, cx, @min(end, cx +| col.width +| self.gutter), y, cue);
             }
         }
     }
@@ -909,14 +907,9 @@ pub const TableView = struct {
         const m = pc.m;
         const r = pc.r;
 
-        const bg_rgba = painter.fill(theme, .bg);
-        const fg_rgba = painter.ink(theme, .fg);
-        const accent_bg = painter.fill(theme, .accent);
         const accent_fg = painter.ink(theme, .accent);
-        const sel_text = painter.ink(theme, .bg);
         // Focused: the cursor row is an accent-filled band. Unfocused: the selection stays visible as accent
         // ink over the plain bg, no fill (01M8Y11TZ).
-        const has_focus = c.focusLit(painter.ps.host_focused);
         const divider = painter.ink(theme, .border);
 
         // The geometry layout captured (`measureFn`), so a painted cell sits where its button was arranged: with an
@@ -970,11 +963,8 @@ pub const TableView = struct {
             const d = DisplayRow.at(di);
             const ri = self.sortedRow(d);
             const row = self.rows[ri.index()];
-            const is_sel = (d == self.row_cursor);
-            if (is_sel and has_focus) {
-                const hl = PixelRect{ .x = x0, .y = ty, .w = inner_right -| x0, .h = row_h };
-                painter.fillRect(hl, accent_bg);
-            }
+            const cue = c.rowCue(d == self.row_cursor, painter.ps.host_focused);
+            painter.rowBand(theme, .{ .x = x0, .y = ty, .w = inner_right -| x0, .h = row_h }, cue);
             for (self.columns, 0..) |col, ci| {
                 const cx = x0 +| @as(u32, self.colStart(ci)) *| cw;
                 if (cx >= inner_right) break;
@@ -999,10 +989,7 @@ pub const TableView = struct {
                 // 1px divider just before this column (skip the first).
                 if (ci > 0) painter.fillRect(.{ .x = cx -| 1, .y = ty, .w = 1, .h = row_h }, divider);
                 const text: []const u8 = if (ci < row.len) row[ci] else "";
-                if (is_sel and !has_focus)
-                    painter.drawText(cx, ty +| tdy, text, accent_fg, bg_rgba)
-                else
-                    painter.rowText(cx, ty +| tdy, text, is_sel, fg_rgba, bg_rgba, sel_text, accent_bg);
+                painter.rowText(theme, cx, ty +| tdy, text, cue);
             }
         }
     }

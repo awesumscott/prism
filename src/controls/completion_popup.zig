@@ -350,21 +350,13 @@ pub const CompletionPopup = struct {
         const r = pc.r;
 
         // 1) The SUNKEN panel: a recessed field fill + sunken frame (the popup border).
-        const bg_rgba = painter.fill(theme, .bg);
-        painter.fillRect(r, bg_rgba);
-        const bevel = painter.bevelPairPx(theme, .raised);
-        const lit_c = bevel.light;
-        const dark_c = bevel.dark; // calculated shadow
-        painter.sunkenFrame(r, lit_c, dark_c, m.bevel_width);
+        const inner = painter.sunkenField(r, theme, m);
 
         // 2) Visible candidate rows, one line-height apart, inset by the bevel + pad. The selected row
         //    gets an accent fill with bg-inked text; others ink fg over bg.
-        const fg_rgba = painter.ink(theme, .fg);
-        const accent_rgba = painter.fill(theme, .accent);
-        const sel_text_rgba = painter.ink(theme, .bg);
-        const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
+        const pad = inner.x -| r.x;
         const lh = @as(u32, painter.ps.metrics.line_height);
-        const x0 = r.x +| pad;
+        const x0 = inner.x;
         const inner_right = r.x +| r.w -| pad;
         const inner_bottom = r.y +| r.h -| pad;
 
@@ -378,13 +370,9 @@ pub const CompletionPopup = struct {
             const ty = r.y +| pad +| @as(u32, @intCast(row)) *| lh;
             if (ty +| lh > inner_bottom) break; // past the inner field
             const is_sel = cand_idx == self.selected;
-            if (is_sel) {
-                const hl = PixelRect{ .x = x0, .y = ty, .w = inner_right -| x0, .h = lh };
-                painter.fillRect(hl, accent_rgba);
-                painter.drawText(x0, ty, self.candidates[cand_idx], sel_text_rgba, accent_rgba);
-            } else {
-                painter.drawText(x0, ty, self.candidates[cand_idx], fg_rgba, bg_rgba);
-            }
+            const cue: core.RowCue = if (is_sel) .selected_focused else .plain; // the popup always shows its selection filled
+            painter.rowBand(theme, .{ .x = x0, .y = ty, .w = inner_right -| x0, .h = lh }, cue);
+            painter.rowText(theme, x0, ty, self.candidates[cand_idx], cue);
         }
     }
 };

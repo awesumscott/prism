@@ -33,6 +33,12 @@ pub fn tintSpan(s: *Surface, x0: u16, x1: u16, y: u16, fg: Color, bg: Color) voi
     }
 }
 
+/// The cell look's accent band for a `.selected_focused` row (columns `[x0, x1)` of row `y`: bg ink over an
+/// accent fill); a no-op for the other cues, whose ink alone (`RowCue.ink`) carries the selection.
+pub fn tintRow(s: *Surface, x0: u16, x1: u16, y: u16, cue: core.RowCue) void {
+    if (cue == .selected_focused) tintSpan(s, x0, x1, y, s.theme.color(.bg), s.theme.color(.accent));
+}
+
 test "drawText: a trailing newline in an exactly filling span leaves the cell at the clip edge untouched" {
     const testing = @import("std").testing;
     var s = try Surface.init(testing.allocator, 8, 1);

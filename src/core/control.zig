@@ -26,6 +26,7 @@ pub const PreeditCursor = @import("../text/edit.zig").PreeditCursor;
 const pointer = @import("../input/pointer.zig");
 const LayoutContext = @import("layout.zig").LayoutContext;
 const Theme = @import("theme.zig").Theme;
+const Color = @import("cell.zig").Color;
 const DEC_MAX = @import("buf.zig").DEC_MAX;
 const decimalPadded = @import("buf.zig").decimalPadded;
 
@@ -43,6 +44,24 @@ pub const ContextRequest = struct {
 /// See `Control.VTable.content_view`. `dx`/`dy` may be negative (a scrolled child is shown above and left of
 /// where it was arranged).
 pub const ContentView = struct { dx: i32, dy: i32, clip: Rect };
+
+/// The one row-selection rule (01M8Y11TZ): a FOCUSED control fills the selected row with the accent (bg ink
+/// over it); an unfocused one keeps the selection visible as accent ink only. Both looks read it: the pixel
+/// `PixelPainter.rowText`/`rowBand` and the cell look's `ink` + `render.tintRow`.
+pub const RowCue = enum {
+    plain,
+    selected,
+    selected_focused,
+
+    /// The cell look's ink for the row's text: fg, accent, or the bg ink over the accent fill.
+    pub fn ink(self: RowCue, theme: *const Theme) Color {
+        return theme.color(switch (self) {
+            .plain => .fg,
+            .selected => .accent,
+            .selected_focused => .bg,
+        });
+    }
+};
 
 // ── the capability-shaped semantic face (data; the consuming functions live in semantic/) ────────────
 pub const Role = enum { group, region, label, button, field, toggle, list, listitem, menuitem };
@@ -665,6 +684,12 @@ pub const Control = struct {
     /// owner. The one place a paint/render site computes "focus-lit"; never read `focused` alone for ink.
     pub fn focusLit(self: *const Control, host_focused: bool) bool {
         return self.focused and host_focused;
+    }
+
+    /// How a list-like row (List / TableView / TreeView / CompletionPopup) reads: `rowCue(sel, host_focused)`.
+    pub fn rowCue(self: *const Control, selected: bool, host_focused: bool) RowCue {
+        if (!selected) return .plain;
+        return if (self.focusLit(host_focused)) .selected_focused else .selected;
     }
 
     /// True for a control whose `on_keystroke` inserts scalars into a text buffer: exactly the controls whose

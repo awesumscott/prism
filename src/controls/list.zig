@@ -474,9 +474,10 @@ pub const List = struct {
                 // still shows its selection (01M8Y11TZ).
                 child.render(s);
                 const r = child.rect;
+                const cue = c.rowCue(true, s.host_focused);
+                const fg = cue.ink(s.theme);
+                const has_focus = cue == .selected_focused;
                 const accent = s.theme.color(.accent);
-                const has_focus = c.focusLit(s.host_focused);
-                const fg = if (has_focus) s.theme.color(.bg) else accent;
                 var col: u16 = r.x;
                 while (col < r.x +| r.w) : (col += 1) {
                     var row: u16 = r.y;
@@ -513,10 +514,6 @@ pub const List = struct {
 
         // 2) Rows, one pixel-line-height apart, inset by the bevel + pad. The selected row gets an accent
         //    fill (the selection highlight) with the bg color inked over it; others ink fg over bg.
-        const bg_rgba = painter.fill(theme, .bg);
-        const fg_rgba = painter.ink(theme, .fg);
-        const accent_rgba = painter.fill(theme, .accent);
-        const sel_text_rgba = painter.ink(theme, .bg);
         // The pitch layout captured (`measureFn`), so a painted row sits where its control was arranged (an atlas
         // layout context's line height is not the painter font's); the painter's own only when never measured.
         const lh: u32 = if (self.nat_lh > 0) self.nat_lh else painter.ps.metrics.line_height;
@@ -524,8 +521,6 @@ pub const List = struct {
         const inner_right = inner.x +| inner.w;
         const inner_bottom = inner.y +| inner.h;
         const sel_idx = self.selectedIndex();
-        const has_focus = c.focusLit(painter.ps.host_focused);
-        const accent_ink = painter.ink(theme, .accent);
 
         // VIRTUALIZED: the visible window starts at `win.top` (cursor-follow keeps the selection inside
         // it — synced in arrange / setSelected). Display row `i` paints at `inner.y + (i - win.top)×lh`.
@@ -535,15 +530,10 @@ pub const List = struct {
             const ty = inner.y +| rel *| lh;
             if (ty +| lh > inner_bottom) break; // past the inner field
             const is_sel = sel_idx != null and i == sel_idx.?;
-            if (is_sel and has_focus) {
-                // Focused: accent-filled highlight row spanning the inner width. Unfocused: accent ink only.
-                const hl = PixelRect{ .x = x0, .y = ty, .w = inner_right -| x0, .h = lh };
-                painter.fillRect(hl, accent_rgba);
-            }
-            if (is_sel and !has_focus)
-                painter.drawText(x0, ty, self.items[i], accent_ink, bg_rgba)
-            else
-                painter.rowText(x0, ty, self.items[i], is_sel, fg_rgba, bg_rgba, sel_text_rgba, accent_rgba);
+            // Focused: accent-filled highlight row spanning the inner width. Unfocused: accent ink only.
+            const cue = c.rowCue(is_sel, painter.ps.host_focused);
+            painter.rowBand(theme, .{ .x = x0, .y = ty, .w = inner_right -| x0, .h = lh }, cue);
+            painter.rowText(theme, x0, ty, self.items[i], cue);
         }
     }
 };

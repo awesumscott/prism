@@ -1034,21 +1034,20 @@ pub const PixelPainter = struct {
         return .{ .x = ix, .y = iy, .w = iright -| ix, .h = ibottom -| iy };
     }
 
-    /// Draw one list/table row's text, selecting the ink + bg by `selected` — the shared tail of List's
-    /// per-row and TableView's per-cell text draw. The accent HIGHLIGHT FILL stays the caller's (List
-    /// fills per row, TableView fills the whole band once), since the two differ only there.
-    pub fn rowText(
-        self: *PixelPainter,
-        x: u32,
-        y: u32,
-        str: []const u8,
-        selected: bool,
-        normal_ink: Rgba,
-        normal_bg: Rgba,
-        sel_ink: Rgba,
-        sel_bg: Rgba,
-    ) void {
-        self.drawText(x, y, str, if (selected) sel_ink else normal_ink, if (selected) sel_bg else normal_bg);
+    /// Draw one list/table/tree/popup row's text for `cue`: fg over bg (plain), accent ink over bg (selected,
+    /// unfocused), bg ink over the accent fill (selected_focused). The accent FILL itself is `rowBand`, which the
+    /// caller paints first (List fills per row, TableView per row across the cells), so text draws over it.
+    pub fn rowText(self: *PixelPainter, theme: *const core.Theme, x: u32, y: u32, str: []const u8, cue: core.RowCue) void {
+        const bg = switch (cue) {
+            .selected_focused => self.fill(theme, .accent),
+            else => self.fill(theme, .bg),
+        };
+        self.drawText(x, y, str, self.resolveColor(cue.ink(theme), false), bg);
+    }
+
+    /// The accent fill band behind a `.selected_focused` row; a no-op for the other cues.
+    pub fn rowBand(self: *PixelPainter, theme: *const core.Theme, r: PixelRect, cue: core.RowCue) void {
+        if (cue == .selected_focused) self.fillRect(r, self.fill(theme, .accent));
     }
 
     /// Fill `r` with a linear gradient from `c0` (start edge) to `c1` (end edge). `dir` selects the axis:

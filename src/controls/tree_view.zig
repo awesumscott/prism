@@ -614,11 +614,9 @@ pub const TreeView = struct {
         if (r.w == 0 or r.h == 0) return;
         const accent = s.theme.color(.accent);
         const fg = s.theme.color(.fg);
-        const bg = s.theme.color(.bg);
         const border = s.theme.color(.border);
         // Focused: the cursor row is an accent-filled band; unfocused: accent ink only, so the selection
         // stays visible but a focused tree reads differently (01M8Y11TZ).
-        const has_focus = c.focusLit(s.host_focused);
         const end = r.x +| r.w;
         const bottom = r.y +| r.h;
         // Virtualization: exactly the window `[win.top, win.top + viewport)`, clamped to the rows (a
@@ -634,14 +632,14 @@ pub const TreeView = struct {
             const y = r.y +| @as(u16, @intCast(@min(rel, std.math.maxInt(u16))));
             if (y >= bottom) break;
             const branch = row.node.isBranch();
-            const sel = (k == self.cursor);
-            const label_col: Color = if (sel) accent else fg; // the cursor row inks the accent
+            const cue = c.rowCue(k == self.cursor, s.host_focused);
+            const label_col: Color = if (cue == .plain) fg else accent; // the cursor row inks the accent
             var x = r.x +| (self.indent *| row.depth);
             // marker (branch only) inks the border token; a leaf gets a blank lead cell
             x = render.drawText(s, x, y, end, markerGlyph(branch, row.node.expanded), border);
             x = render.drawText(s, x, y, end, " ", label_col);
             _ = render.drawText(s, x, y, end, row.node.label, label_col);
-            if (sel and has_focus) render.tintSpan(s, r.x, end, y, bg, accent);
+            render.tintRow(s, r.x, end, y, cue);
         }
     }
 
@@ -664,27 +662,16 @@ pub const TreeView = struct {
         const r = pc.r;
 
         // 1) Recessed field fill + the sunken frame (the SysTreeView32 border).
-        const bg_rgba = painter.fill(theme, .bg);
-        painter.fillRect(r, bg_rgba);
-        const bevel = painter.bevelPairPx(theme, .raised);
-        const light = bevel.light;
-        const dark = bevel.dark; // calculated shadow
-        const bw = @as(u32, m.bevel_width);
-        painter.sunkenFrame(r, light, dark, bw);
+        const field = painter.sunkenField(r, theme, m);
 
         // 2) Rows, one pixel line-height apart, inset by the bevel + pad. Each row is virtualized from
         //    `scroll_top` (the cell render's window), depth-indented, with an indent-guide line per level,
         //    a raised +/- marker on branches, and an accent selection-highlight on the cursor row.
-        const fg_rgba = painter.ink(theme, .fg);
-        const accent_fill = painter.fill(theme, .accent);
-        const sel_text_rgba = painter.ink(theme, .bg);
         const border_rgba = painter.ink(theme, .border);
-        const accent_ink = painter.ink(theme, .accent);
-        const has_focus = c.focusLit(painter.ps.host_focused);
         // The geometry layout captured (`measureFn`), so a hit lands on the band painted here; the painter's own
         // metrics only when the tree was never measured in the pixel look (an atlas layout context's line height
         // is not the painter font's).
-        const pad = if (self.nat_lh > 0) @as(u32, self.nat_pad) else @as(u32, bw) + @as(u32, m.control_pad);
+        const pad = if (self.nat_lh > 0) @as(u32, self.nat_pad) else field.x -| r.x;
         const lh = if (self.nat_lh > 0) @as(u32, self.nat_lh) else @as(u32, painter.ps.metrics.line_height);
         const x0 = r.x +| pad;
         const inner_right = r.x +| r.w -| pad;
@@ -704,13 +691,10 @@ pub const TreeView = struct {
             const depth = @as(u32, row.depth);
             const row_x = x0 +| depth *| indent_px;
 
-            const is_cursor = (i == self.cursor);
-            const filled = is_cursor and has_focus; // the fill (and its inverted ink) is the FOCUSED cue
-            if (filled) {
-                // Accent selection-highlight spanning the inner width (the cursor row).
-                const hl = PixelRect{ .x = x0, .y = ty, .w = inner_right -| x0, .h = lh };
-                painter.fillRect(hl, accent_fill);
-            }
+            const cue = c.rowCue(i == self.cursor, painter.ps.host_focused);
+            const filled = cue == .selected_focused; // the fill (and its inverted ink) is the FOCUSED cue
+            // Accent selection-highlight spanning the inner width (the cursor row).
+            painter.rowBand(theme, .{ .x = x0, .y = ty, .w = inner_right -| x0, .h = lh }, cue);
 
             // Indent-guide lines: a thin vertical rule at each ancestor indent column (the tree's
             // connecting guides). Drawn in the border token via strokeLine. Skipped on the highlighted
@@ -725,8 +709,7 @@ pub const TreeView = struct {
 
             // Branch marker: a `-` (expanded) or `+` (collapsed) drawn with strokeLine. Centered
             // vertically in the row; placed at the node's indent column.
-            const text_color = if (filled) sel_text_rgba else if (is_cursor) accent_ink else fg_rgba;
-            const marker_color = if (filled) sel_text_rgba else border_rgba;
+            const marker_color = if (filled) painter.ink(theme, .bg) else border_rgba;
             var label_x = row_x;
             if (row.node.isBranch()) {
                 const my = ty +| (lh -| marker) / 2;
@@ -745,8 +728,7 @@ pub const TreeView = struct {
 
             // The label text, clipped to the inner field width.
             if (label_x < inner_right) {
-                const row_bg = if (filled) accent_fill else bg_rgba;
-                painter.drawText(label_x, ty, row.node.label, text_color, row_bg);
+                painter.rowText(theme, label_x, ty, row.node.label, cue);
             }
         }
     }

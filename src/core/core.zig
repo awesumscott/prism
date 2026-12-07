@@ -64,6 +64,7 @@ pub const CapSet = control.CapSet;
 pub const Invalidation = control.Invalidation;
 pub const Control = control.Control;
 pub const ContentView = control.ContentView;
+pub const RowCue = control.RowCue;
 pub const ContextRequest = control.ContextRequest;
 pub const shownRect = control.shownRect;
 pub const shownRectOf = control.shownRectOf;

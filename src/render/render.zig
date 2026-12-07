@@ -4,6 +4,7 @@
 
 pub const drawText = @import("draw.zig").drawText;
 pub const tintSpan = @import("draw.zig").tintSpan;
+pub const tintRow = @import("draw.zig").tintRow;
 
 const compositor = @import("compositor.zig");
 pub const AnsiBuf = compositor.AnsiBuf;

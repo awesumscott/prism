@@ -941,13 +941,10 @@ pub fn TextAreaTyped(comptime cap: usize) type {
             const m = pc.m;
             const r = pc.r;
 
-            // 1) Sunken field fill (flat bg: recessed, not gradient-faced).
+            // 1+2) The recessed field (flat bg fill + SUNKEN frame); `field` is the content rect inside the
+            //      bevel + pad.
+            const field = painter.sunkenField(r, theme, m);
             const bg_rgba = painter.fill(theme, .bg);
-            painter.fillRect(r, bg_rgba);
-
-            // 2) The SUNKEN frame (shadow top/left, lit bottom/right).
-            const bevel = painter.bevelPairPx(theme, .raised);
-            painter.sunkenFrame(r, bevel.light, bevel.dark, m.bevel_width);
 
             // 3) The visible rows, inset by the bevel + pad. fg unfocused, accent focused.
             const base: Color = theme.contentInk(self.fg, false);
@@ -961,11 +958,11 @@ pub fn TextAreaTyped(comptime cap: usize) type {
                 .sel_bg = painter.fill(theme, .accent),
                 .caret = text_rgba,
             };
-            const pad = @as(u32, m.bevel_width) + @as(u32, m.control_pad);
+            const pad = field.x -| r.x;
             const lh = @as(u32, @max(1, painter.ps.metrics.line_height));
-            const x0 = r.x +| pad;
+            const x0 = field.x;
             const inner_bottom = r.y +| r.h -| pad;
-            const inner_h = (r.h -| pad -| pad);
+            const inner_h = field.h;
             const rows: usize = @max(1, inner_h / lh);
             const top = self.resolveTop(rows);
             self.view_off = self.unkey(top);
