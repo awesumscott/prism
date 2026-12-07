@@ -59,7 +59,8 @@
  *     uniformly (prism_console_get_line/prism_repl_get_hist, every ABI-minor-5 export, — 01M1T5HZV item
  *     5 — prism_textinput_get_text/prism_textarea_get_text, and — 01M1TT636, ABI minor 6 — the formerly-
  *     exempt prism_textblock_get_text): it matches every IN string's own `ptr == NULL` shortcut for
- *     len == 0 (sliceOf).
+ *     len == 0 (sliceOf). Conversely a NULL ptr with len > 0 — a string, an array, or a descriptor's string field — is
+ *     PRISM_ERR_NULL, never an empty value.
  */
 #ifndef PRISM_C_H
 #define PRISM_C_H
@@ -402,7 +403,7 @@ int32_t prism_control_get_user(PrismControl* c, void** out_user);
 int32_t prism_control_set_role(PrismControl* c, uint8_t role);
 int32_t prism_control_set_name(PrismControl* c, const uint8_t* ptr, size_t len);
 int32_t prism_control_set_id(PrismControl* c, const uint8_t* ptr, size_t len);
-int32_t prism_control_set_state(PrismControl* c, uint8_t state_bits);   /* PRISM_STATE_*; repaints */
+int32_t prism_control_set_state(PrismControl* c, uint8_t state_bits);   /* DISABLED|CHECKED|SELECTED, repaints; HOVERED is the pointer router's: ignored here; other bits ARG */
 int32_t prism_control_set_observe_cap(PrismControl* c, uint16_t cap, uint8_t tombstone);
 /* Register an action: verb tag + gating cap + the C callback (receives control + user). `fn` MAY be NULL:
  * a cap-gated, discoverable action with no handler (the app_tree "Delete" shape). Up to PRISM_MAX_ACTIONS

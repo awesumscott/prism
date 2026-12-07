@@ -70,7 +70,7 @@ public sealed class TreeView : Control, IRowContext
         }
     }
 
-    /// <summary>Set the selection cursor to a visible-row index. No-op if out of range.</summary>
+    /// <summary>Set the selection cursor to a visible-row index. Throws <see cref="PrismException"/> (invalid argument) if out of range.</summary>
     public void SetCursor(uint rowIndex)
     {
         Tree.CheckThread();

@@ -27,27 +27,20 @@ pub export fn prism_repl_new(t: ?*cabi.PrismTree) callconv(.c) ?*cabi.PrismContr
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     };
-    cabi.seedBuiltins(node);
-    node.control().ctx = node;
-    tree.node_list.append(tree.galloc, node) catch {
-        tree.last_error = cabi.PRISM_ERR_OOM;
-        return null;
-    };
-    tree.last_error = cabi.PRISM_OK;
-    return @ptrCast(node);
+    return cabi.commitNode(tree, node);
 }
 pub export fn prism_repl_append(c: ?*cabi.PrismControl, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.repl) orelse return cabi.PRISM_ERR_KIND;
     if (len > 0 and ptr == null) return cabi.PRISM_ERR_NULL;
-    b.append(cabi.sliceOf(ptr, len));
+    b.append(cabi.sliceOf(ptr, len) catch |e| return cabi.statusOf(e));
     return cabi.PRISM_OK;
 }
 pub export fn prism_repl_appendline(c: ?*cabi.PrismControl, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.repl) orelse return cabi.PRISM_ERR_KIND;
     if (len > 0 and ptr == null) return cabi.PRISM_ERR_NULL;
-    b.appendLine(cabi.sliceOf(ptr, len));
+    b.appendLine(cabi.sliceOf(ptr, len) catch |e| return cabi.statusOf(e));
     return cabi.PRISM_OK;
 }
 pub export fn prism_repl_line_count(c: ?*cabi.PrismControl, out_v: ?*u32) callconv(.c) i32 {
@@ -61,7 +54,7 @@ pub export fn prism_repl_set_prompt(c: ?*cabi.PrismControl, ptr: ?[*]const u8, l
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.repl) orelse return cabi.PRISM_ERR_KIND;
     if (len > 0 and ptr == null) return cabi.PRISM_ERR_NULL;
-    cabi.replaceBuf(u8, node.tree.galloc, &node.str_buf, cabi.sliceOf(ptr, len)) catch return cabi.PRISM_ERR_OOM;
+    cabi.replaceBuf(u8, node.tree.galloc, &node.str_buf, cabi.sliceOf(ptr, len) catch |e| return cabi.statusOf(e)) catch return cabi.PRISM_ERR_OOM;
     b.setPrompt(node.str_buf.items);
     node.control().invalidate(.visual);
     return cabi.PRISM_OK;

@@ -34,15 +34,28 @@ pub export fn prism_accordion_new(t: ?*cabi.PrismTree, sections: ?[*]const Prism
     defer _seen0.deinit(tree.galloc);
     var i: usize = 0;
     while (i < sections_n) : (i += 1) {
-        cabi.checkChildSeen(tree, &_seen0, sections.?[i].content) catch |err| {
-            tree.last_error = switch (err) {
-                error.Null => cabi.PRISM_ERR_NULL,
-                error.OutOfMemory => cabi.PRISM_ERR_OOM,
-                else => cabi.PRISM_ERR_ARG,
-            };
+        const d = sections.?[i];
+        // A NULL title with a count is NULL (01M970B8B), caught here with every other check, before any
+        // section's content parents.
+        _ = cabi.sliceOf(d.title_ptr, d.title_len) catch |e| {
+            tree.last_error = cabi.statusOf(e);
+            return null;
+        };
+        cabi.checkChildSeen(tree, &_seen0, d.content) catch |e| {
+            tree.last_error = cabi.statusOf(e);
             return null;
         };
     }
+    // Reserve the node and its tracking slot, and do every allocation, BEFORE the first content parents
+    // (01M970B8B): an OOM past this point would strand parented children.
+    const node = tree.arena.allocator().create(Node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    tree.node_list.ensureUnusedCapacity(tree.galloc, 1) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
     const secs = tree.arena.allocator().alloc(prism.AccordionSection, sections_n) catch {
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
@@ -50,33 +63,22 @@ pub export fn prism_accordion_new(t: ?*cabi.PrismTree, sections: ?[*]const Prism
     i = 0;
     while (i < sections_n) : (i += 1) {
         const d = sections.?[i];
-        const title = cabi.copyToArena(tree, cabi.sliceOf(d.title_ptr, d.title_len)) catch {
+        const title = cabi.copyToArena(tree, cabi.sliceOf(d.title_ptr, d.title_len) catch unreachable) catch {
             tree.last_error = cabi.PRISM_ERR_OOM;
             return null;
         };
-        const content = cabi.parentOneChild(tree, d.content) catch |err| {
-            tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
-            return null;
-        };
-        secs[i] = .{ .title = title, .content = content };
+        secs[i] = .{ .title = title, .content = undefined };
     }
-    const node = tree.arena.allocator().create(Node) catch {
-        tree.last_error = cabi.PRISM_ERR_OOM;
-        return null;
-    };
+    i = 0;
+    while (i < sections_n) : (i += 1) {
+        secs[i].content = cabi.parentOneChild(tree, sections.?[i].content) catch unreachable;
+    }
     node.* = .{ .kind = .accordion, .tree = tree, .body = .{ .accordion = prism.Accordion.init(secs, single_expand != 0) } };
     const b = node.bodyOf(.accordion).?; // just written above; a proven pointer (01M2F31M8)
     // See this file's header comment: seat every section's `_accordion` at the REAL, stable
     // `node.body.accordion` before any verb can reach a header.
     for (b.sections) |*sec| sec._accordion = b;
-    cabi.seedBuiltins(node);
-    node.control().ctx = node;
-    tree.node_list.append(tree.galloc, node) catch {
-        tree.last_error = cabi.PRISM_ERR_OOM;
-        return null;
-    };
-    tree.last_error = cabi.PRISM_OK;
-    return @ptrCast(node);
+    return cabi.commitNode(tree, node);
 }
 
 /// Toggle section `index` (expand<->collapse; `single_expand` collapses the others). Mirrors what

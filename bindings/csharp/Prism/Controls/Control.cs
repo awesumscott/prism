@@ -68,7 +68,7 @@ public abstract class Control
         PrismException.ThrowIfError(NativeMethods.prism_control_set_observe_cap(Handle, cap, (byte)(tombstone ? 1 : 0)));
     }
 
-    /// <summary>PRISM_STATE_* bits (ControlState). Repaints.</summary>
+    /// <summary>PRISM_STATE_* bits (ControlState). Repaints. <c>Hovered</c> is ignored (the pointer router owns it); any other bit throws.</summary>
     public ControlState State
     {
         set { Tree.CheckThread(); PrismException.ThrowIfError(NativeMethods.prism_control_set_state(Handle, (byte)value)); }

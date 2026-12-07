@@ -4,27 +4,25 @@ pub export fn prism_stackpanel_new(t: ?*cabi.PrismTree, orientation: u8, childre
         tree.last_error = cabi.PRISM_ERR_ARG;
         return null;
     };
-    const kids = cabi.parentChildren(tree, cabi.sliceOfControls(children, n)) catch |err| {
-        tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
-        return null;
-    } orelse {
+    // The node and its tracking slot first, then the children (01M970B8B): an OOM must not strand them parented.
+    const node = tree.arena.allocator().create(Node) catch {
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     };
-    const node = tree.arena.allocator().create(Node) catch {
+    tree.node_list.ensureUnusedCapacity(tree.galloc, 1) catch {
         tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    const kids = cabi.parentChildren(tree, cabi.sliceOfControls(children, n) catch |e| {
+        tree.last_error = cabi.statusOf(e);
+        return null;
+    }) catch |e| {
+        tree.last_error = cabi.statusOf(e);
         return null;
     };
     node.* = .{ .kind = .stackpanel, .tree = tree, .body = undefined };
     var sp = prism.StackPanel.init(kids);
     sp.orientation = orient;
     node.body = .{ .stackpanel = sp };
-    cabi.seedBuiltins(node);
-    node.control().ctx = node;
-    tree.node_list.append(tree.galloc, node) catch {
-        tree.last_error = cabi.PRISM_ERR_OOM;
-        return null;
-    };
-    tree.last_error = cabi.PRISM_OK;
-    return @ptrCast(node);
+    return cabi.commitNode(tree, node);
 }

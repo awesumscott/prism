@@ -10,8 +10,8 @@ pub export fn prism_list_new(t: ?*cabi.PrismTree, items_ptrs: ?[*]const ?[*]cons
         tree.last_error = cabi.PRISM_ERR_NULL;
         return null;
     }
-    const items = cabi.copyStrArray(tree, items_ptrs, items_lens, items_n) catch {
-        tree.last_error = cabi.PRISM_ERR_OOM;
+    const items = cabi.copyStrArray(tree, items_ptrs, items_lens, items_n) catch |e| {
+        tree.last_error = cabi.statusOf(e);
         return null;
     };
     const node = tree.arena.allocator().create(Node) catch {
@@ -22,14 +22,7 @@ pub export fn prism_list_new(t: ?*cabi.PrismTree, items_ptrs: ?[*]const ?[*]cons
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     } } };
-    cabi.seedBuiltins(node);
-    node.control().ctx = node;
-    tree.node_list.append(tree.galloc, node) catch {
-        tree.last_error = cabi.PRISM_ERR_OOM;
-        return null;
-    };
-    tree.last_error = cabi.PRISM_OK;
-    return @ptrCast(node);
+    return cabi.commitNode(tree, node);
 }
 
 /// Set (or clear, `has_value = 0`) the selected index; `confirm != 0` also fires `on_confirm`. R5 (cabi

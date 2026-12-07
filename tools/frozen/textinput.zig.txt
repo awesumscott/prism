@@ -6,14 +6,7 @@ pub export fn prism_textinput_new(t: ?*cabi.PrismTree) callconv(.c) ?*cabi.Prism
         return null;
     };
     node.* = .{ .kind = .textinput, .tree = tree, .body = .{ .textinput = prism.TextInput.init() } };
-    cabi.seedBuiltins(node);
-    node.control().ctx = node;
-    tree.node_list.append(tree.galloc, node) catch {
-        tree.last_error = cabi.PRISM_ERR_OOM;
-        return null;
-    };
-    tree.last_error = cabi.PRISM_OK;
-    return @ptrCast(node);
+    return cabi.commitNode(tree, node);
 }
 pub export fn prism_textinput_set_text(c: ?*cabi.PrismControl, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
@@ -23,7 +16,7 @@ pub export fn prism_textinput_set_text(c: ?*cabi.PrismControl, ptr: ?[*]const u8
     // boundary prefers an explicit status over a silent truncation (c-abi.md §7), so the cap is checked
     // HERE, before the real setText ever runs.
     if (len > b.buf.len) return cabi.PRISM_ERR_ARG;
-    b.setText(cabi.sliceOf(ptr, len));
+    b.setText(cabi.sliceOf(ptr, len) catch |e| return cabi.statusOf(e));
     return cabi.PRISM_OK;
 }
 pub export fn prism_textinput_get_text(c: ?*cabi.PrismControl, out_ptr: ?*?[*]const u8, out_len: ?*usize) callconv(.c) i32 {

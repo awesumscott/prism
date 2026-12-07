@@ -59,7 +59,8 @@
  *     uniformly (prism_console_get_line/prism_repl_get_hist, every ABI-minor-5 export, — 01M1T5HZV item
  *     5 — prism_textinput_get_text/prism_textarea_get_text, and — 01M1TT636, ABI minor 6 — the formerly-
  *     exempt prism_textblock_get_text): it matches every IN string's own `ptr == NULL` shortcut for
- *     len == 0 (sliceOf).
+ *     len == 0 (sliceOf). Conversely a NULL ptr with len > 0 — a string, an array, or a descriptor's string field — is
+ *     PRISM_ERR_NULL, never an empty value.
  */
 #ifndef PRISM_C_H
 #define PRISM_C_H
@@ -402,7 +403,7 @@ int32_t prism_control_get_user(PrismControl* c, void** out_user);
 int32_t prism_control_set_role(PrismControl* c, uint8_t role);
 int32_t prism_control_set_name(PrismControl* c, const uint8_t* ptr, size_t len);
 int32_t prism_control_set_id(PrismControl* c, const uint8_t* ptr, size_t len);
-int32_t prism_control_set_state(PrismControl* c, uint8_t state_bits);   /* PRISM_STATE_*; repaints */
+int32_t prism_control_set_state(PrismControl* c, uint8_t state_bits);   /* DISABLED|CHECKED|SELECTED, repaints; HOVERED is the pointer router's: ignored here; other bits ARG */
 int32_t prism_control_set_observe_cap(PrismControl* c, uint16_t cap, uint8_t tombstone);
 /* Register an action: verb tag + gating cap + the C callback (receives control + user). `fn` MAY be NULL:
  * a cap-gated, discoverable action with no handler (the app_tree "Delete" shape). Up to PRISM_MAX_ACTIONS
@@ -767,7 +768,7 @@ int32_t       prism_accordion_expanded(PrismControl* c, uint32_t index, uint8_t*
  *    shape the native `.tree` widget projection already uses) rebuilt into the real recursive TreeNode
  *    tree; `has_children` is never sent (implicit: a node is a branch iff the next row is deeper) ────── */
 PrismControl* prism_treeview_new(PrismTree* t, const PrismTreeNodeDesc* nodes, size_t nodes_n);
-int32_t       prism_treeview_set_cursor(PrismControl* c, uint32_t row_index);     /* visible-row index; no-op if out of range */
+int32_t       prism_treeview_set_cursor(PrismControl* c, uint32_t row_index);     /* visible-row index; PRISM_ERR_ARG if out of range */
 int32_t       prism_treeview_row_count(PrismControl* c, uint32_t* out_count);     /* currently-visible rows (collapsed subtrees pruned) */
 /* Route one key through the control's own on_keystroke: Up/Down move the cursor, Left/Right collapse/expand
  * (or step to parent/first child), Enter/Space toggle the branch under the cursor. */
@@ -807,8 +808,8 @@ int32_t       prism_tableview_on_cell_invoke(PrismControl* c, prism_cell_fn fn);
  * table with the DATA row (or PRISM_ROW_NONE) and a point a menu can open at. One per control; registering
  * replaces, NULL clears it (the request then continues outward and the platform keeps its default). */
 int32_t       prism_tableview_on_context(PrismControl* c, prism_row_context_fn fn);
-int32_t       prism_tableview_set_row_cursor(PrismControl* c, uint32_t row_index);   /* a DISPLAY position (sorted order), not a data row; no-op if out of range */
-int32_t       prism_tableview_click_header(PrismControl* c, uint32_t col_index);     /* toggle/activate sort on that column */
+int32_t       prism_tableview_set_row_cursor(PrismControl* c, uint32_t row_index);   /* a DISPLAY position (sorted order), not a data row; PRISM_ERR_ARG if out of range */
+int32_t       prism_tableview_click_header(PrismControl* c, uint32_t col_index);     /* toggle/activate sort on that column; PRISM_ERR_ARG if out of range */
 /* Route one key through the control's own on_keystroke: Up/Down move the row cursor, Left/Right the column
  * cursor, Enter activates a control-column cell, 's' sorts on the cursor column. */
 int32_t       prism_tableview_key(PrismControl* c, uint32_t key, uint8_t* out_consumed);

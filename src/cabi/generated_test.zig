@@ -98,6 +98,14 @@ test "generated: prism_textblock_new returns non-NULL" {
     _ = ctrl;
 }
 
+test "generated: prism_textblock_new rejects text = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    try testing.expect(generated.prism_textblock_new(t, null, 5) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+}
+
 test "generated: textblock's typed exports return PRISM_ERR_KIND on a wrong-kind handle" {
     var tree = newTree();
     defer tree.deinit();
@@ -145,6 +153,14 @@ test "generated: prism_button_new returns non-NULL" {
     _ = ctrl;
 }
 
+test "generated: prism_button_new rejects text = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    try testing.expect(generated.prism_button_new(t, null, 5) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+}
+
 test "generated: prism_checkbox_new returns non-NULL" {
     var tree = newTree();
     defer tree.deinit();
@@ -153,12 +169,28 @@ test "generated: prism_checkbox_new returns non-NULL" {
     _ = ctrl;
 }
 
+test "generated: prism_checkbox_new rejects text = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    try testing.expect(generated.prism_checkbox_new(t, null, 5, 1) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+}
+
 test "generated: prism_stackpanel_new returns non-NULL" {
     var tree = newTree();
     defer tree.deinit();
     const t = treePtr(&tree);
     const ctrl = generated.prism_stackpanel_new(t, 0, null, 0).?;
     _ = ctrl;
+}
+
+test "generated: prism_stackpanel_new rejects children = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    try testing.expect(generated.prism_stackpanel_new(t, 0, null, 5) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
 }
 
 test "generated: prism_border_new returns non-NULL" {
@@ -178,6 +210,14 @@ test "generated: prism_avatar_new returns non-NULL" {
     _ = ctrl;
 }
 
+test "generated: prism_avatar_new rejects initials = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    try testing.expect(generated.prism_avatar_new(t, null, 5) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+}
+
 test "generated: prism_spinner_new returns non-NULL" {
     var tree = newTree();
     defer tree.deinit();
@@ -192,6 +232,14 @@ test "generated: prism_progressbar_new returns non-NULL" {
     const t = treePtr(&tree);
     const ctrl = generated.prism_progressbar_new(t, "x", 1).?;
     _ = ctrl;
+}
+
+test "generated: prism_progressbar_new rejects name = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    try testing.expect(generated.prism_progressbar_new(t, null, 5) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
 }
 
 test "generated: progressbar's typed exports return PRISM_ERR_KIND on a wrong-kind handle" {
@@ -604,6 +652,16 @@ test "generated: prism_groupbox_new returns non-NULL" {
     _ = ctrl;
 }
 
+test "generated: prism_groupbox_new rejects title = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const child_h = generated.prism_textblock_new(t, "P", 1).?;
+    try testing.expect(generated.prism_groupbox_new(t, null, 5, child_h) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+    try cabi.checkChild(&tree, child_h);
+}
+
 test "generated: prism_mount_new returns non-NULL" {
     var tree = newTree();
     defer tree.deinit();
@@ -644,6 +702,14 @@ test "generated: prism_canvas_new returns non-NULL" {
     const t = treePtr(&tree);
     const ctrl = generated.prism_canvas_new(t, null, 0).?;
     _ = ctrl;
+}
+
+test "generated: prism_canvas_new rejects children = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    try testing.expect(generated.prism_canvas_new(t, null, 5) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
 }
 
 test "generated: prism_splitview_new returns non-NULL" {
@@ -699,6 +765,14 @@ test "generated: prism_tag_new returns non-NULL" {
     _ = ctrl;
 }
 
+test "generated: prism_tag_new rejects label = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    try testing.expect(generated.prism_tag_new(t, null, 5) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+}
+
 test "generated: prism_separator_new returns non-NULL" {
     var tree = newTree();
     defer tree.deinit();
@@ -715,12 +789,28 @@ test "generated: prism_badge_new returns non-NULL" {
     _ = ctrl;
 }
 
+test "generated: prism_badge_new rejects text = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    try testing.expect(generated.prism_badge_new(t, null, 5) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+}
+
 test "generated: prism_tooltip_new returns non-NULL" {
     var tree = newTree();
     defer tree.deinit();
     const t = treePtr(&tree);
     const ctrl = generated.prism_tooltip_new(t, "x", 1).?;
     _ = ctrl;
+}
+
+test "generated: prism_tooltip_new rejects text = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    try testing.expect(generated.prism_tooltip_new(t, null, 5) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
 }
 
 test "generated: prism_numericupdown_new returns non-NULL" {
@@ -908,6 +998,16 @@ test "generated: prism_card_new returns non-NULL" {
     _ = ctrl;
 }
 
+test "generated: prism_card_new rejects title = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const child_h = generated.prism_textblock_new(t, "P", 1).?;
+    try testing.expect(generated.prism_card_new(t, null, 5, child_h) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+    try cabi.checkChild(&tree, child_h);
+}
+
 test "generated: prism_expander_new returns non-NULL" {
     var tree = newTree();
     defer tree.deinit();
@@ -915,6 +1015,16 @@ test "generated: prism_expander_new returns non-NULL" {
     const content_h = generated.prism_textblock_new(t, "P", 1).?;
     const ctrl = generated.prism_expander_new(t, "x", 1, content_h).?;
     _ = ctrl;
+}
+
+test "generated: prism_expander_new rejects title = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const content_h = generated.prism_textblock_new(t, "P", 1).?;
+    try testing.expect(generated.prism_expander_new(t, null, 5, content_h) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+    try cabi.checkChild(&tree, content_h);
 }
 
 test "generated: prism_popup_new returns non-NULL" {
@@ -934,12 +1044,28 @@ test "generated: prism_dockpanel_new returns non-NULL" {
     _ = ctrl;
 }
 
+test "generated: prism_dockpanel_new rejects children = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    try testing.expect(generated.prism_dockpanel_new(t, null, 5) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+}
+
 test "generated: prism_uniformgrid_new returns non-NULL" {
     var tree = newTree();
     defer tree.deinit();
     const t = treePtr(&tree);
     const ctrl = generated.prism_uniformgrid_new(t, null, 0).?;
     _ = ctrl;
+}
+
+test "generated: prism_uniformgrid_new rejects children = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    try testing.expect(generated.prism_uniformgrid_new(t, null, 5) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
 }
 
 test "generated: prism_wrappanel_new returns non-NULL" {
@@ -950,6 +1076,14 @@ test "generated: prism_wrappanel_new returns non-NULL" {
     _ = ctrl;
 }
 
+test "generated: prism_wrappanel_new rejects children = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    try testing.expect(generated.prism_wrappanel_new(t, null, 5) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+}
+
 test "generated: prism_rebar_new returns non-NULL" {
     var tree = newTree();
     defer tree.deinit();
@@ -958,12 +1092,28 @@ test "generated: prism_rebar_new returns non-NULL" {
     _ = ctrl;
 }
 
+test "generated: prism_rebar_new rejects children = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    try testing.expect(generated.prism_rebar_new(t, null, 5) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+}
+
 test "generated: prism_toolbar_new returns non-NULL" {
     var tree = newTree();
     defer tree.deinit();
     const t = treePtr(&tree);
     const ctrl = generated.prism_toolbar_new(t, null, 0).?;
     _ = ctrl;
+}
+
+test "generated: prism_toolbar_new rejects children = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    try testing.expect(generated.prism_toolbar_new(t, null, 5) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
 }
 
 test "generated: prism_tilebox_new returns non-NULL" {
@@ -980,6 +1130,14 @@ test "generated: prism_image_new returns non-NULL" {
     const t = treePtr(&tree);
     const ctrl = generated.prism_image_new(t, "x", 1).?;
     _ = ctrl;
+}
+
+test "generated: prism_image_new rejects alt = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    try testing.expect(generated.prism_image_new(t, null, 5) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
 }
 
 test "generated: prism_timepicker_new returns non-NULL" {
@@ -1160,6 +1318,38 @@ test "generated: prism_combobox_new returns non-NULL" {
     _ = ctrl;
 }
 
+test "generated: prism_combobox_new rejects name = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const items_strs = [_][]const u8{ "aa", "bb", "cc", "dd" };
+    var items_ptrs: [items_strs.len]?[*]const u8 = undefined;
+    var items_lens: [items_strs.len]usize = undefined;
+    for (items_strs, 0..) |_it, _idx| {
+        items_ptrs[_idx] = _it.ptr;
+        items_lens[_idx] = _it.len;
+    }
+    _ = &items_strs;
+    try testing.expect(generated.prism_combobox_new(t, null, 5, &items_ptrs, &items_lens, items_strs.len) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+}
+
+test "generated: prism_combobox_new rejects items = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const items_strs = [_][]const u8{ "aa", "bb", "cc", "dd" };
+    var items_ptrs: [items_strs.len]?[*]const u8 = undefined;
+    var items_lens: [items_strs.len]usize = undefined;
+    for (items_strs, 0..) |_it, _idx| {
+        items_ptrs[_idx] = _it.ptr;
+        items_lens[_idx] = _it.len;
+    }
+    _ = &items_strs;
+    try testing.expect(generated.prism_combobox_new(t, "x", 1, null, null, 5) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+}
+
 test "generated: combobox's typed exports return PRISM_ERR_KIND on a wrong-kind handle" {
     var tree = newTree();
     defer tree.deinit();
@@ -1279,6 +1469,22 @@ test "generated: prism_completionpopup_new returns non-NULL" {
     _ = ctrl;
 }
 
+test "generated: prism_completionpopup_new rejects candidates = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const candidates_strs = [_][]const u8{ "aa", "bb", "cc", "dd" };
+    var candidates_ptrs: [candidates_strs.len]?[*]const u8 = undefined;
+    var candidates_lens: [candidates_strs.len]usize = undefined;
+    for (candidates_strs, 0..) |_it, _idx| {
+        candidates_ptrs[_idx] = _it.ptr;
+        candidates_lens[_idx] = _it.len;
+    }
+    _ = &candidates_strs;
+    try testing.expect(generated.prism_completionpopup_new(t, null, null, 5) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+}
+
 test "generated: prism_statusbar_new returns non-NULL" {
     var tree = newTree();
     defer tree.deinit();
@@ -1294,6 +1500,22 @@ test "generated: prism_statusbar_new returns non-NULL" {
     _ = ctrl;
 }
 
+test "generated: prism_statusbar_new rejects panes = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const panes_strs = [_][]const u8{ "aa", "bb", "cc", "dd" };
+    var panes_ptrs: [panes_strs.len]?[*]const u8 = undefined;
+    var panes_lens: [panes_strs.len]usize = undefined;
+    for (panes_strs, 0..) |_it, _idx| {
+        panes_ptrs[_idx] = _it.ptr;
+        panes_lens[_idx] = _it.len;
+    }
+    _ = &panes_strs;
+    try testing.expect(generated.prism_statusbar_new(t, null, null, 5) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+}
+
 test "generated: prism_propertygrid_new returns non-NULL" {
     var tree = newTree();
     defer tree.deinit();
@@ -1306,6 +1528,51 @@ test "generated: prism_propertygrid_new returns non-NULL" {
     _ = ctrl;
 }
 
+test "generated: prism_propertygrid_new rejects rows = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const rows_items = [_]generated.PrismPropertyRow{
+        .{ .name_ptr = "n0", .name_len = 2, .value_ptr = "v0", .value_len = 2 },
+        .{ .name_ptr = "n1", .name_len = 2, .value_ptr = "v1", .value_len = 2 },
+    };
+    _ = &rows_items;
+    try testing.expect(generated.prism_propertygrid_new(t, null, 5) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+}
+
+test "generated: prism_propertygrid_new rejects rows[0].name = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const rows_items = [_]generated.PrismPropertyRow{
+        .{ .name_ptr = "n0", .name_len = 2, .value_ptr = "v0", .value_len = 2 },
+        .{ .name_ptr = "n1", .name_len = 2, .value_ptr = "v1", .value_len = 2 },
+    };
+    var rows_bad = rows_items;
+    rows_bad[0].name_ptr = null;
+    rows_bad[0].name_len = 5;
+    _ = &rows_items;
+    try testing.expect(generated.prism_propertygrid_new(t, &rows_bad, rows_bad.len) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+}
+
+test "generated: prism_propertygrid_new rejects rows[0].value = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const rows_items = [_]generated.PrismPropertyRow{
+        .{ .name_ptr = "n0", .name_len = 2, .value_ptr = "v0", .value_len = 2 },
+        .{ .name_ptr = "n1", .name_len = 2, .value_ptr = "v1", .value_len = 2 },
+    };
+    var rows_bad = rows_items;
+    rows_bad[0].value_ptr = null;
+    rows_bad[0].value_len = 5;
+    _ = &rows_items;
+    try testing.expect(generated.prism_propertygrid_new(t, &rows_bad, rows_bad.len) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+}
+
 test "generated: prism_richtext_new returns non-NULL" {
     var tree = newTree();
     defer tree.deinit();
@@ -1316,6 +1583,35 @@ test "generated: prism_richtext_new returns non-NULL" {
     };
     const ctrl = generated.prism_richtext_new(t, &runs_items, runs_items.len).?;
     _ = ctrl;
+}
+
+test "generated: prism_richtext_new rejects runs = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const runs_items = [_]generated.PrismRichTextRun{
+        .{ .text_ptr = "hi", .text_len = 2, .fg = 0, .bg = 0 },
+        .{ .text_ptr = "yo", .text_len = 2, .fg = 1, .bg = 0 },
+    };
+    _ = &runs_items;
+    try testing.expect(generated.prism_richtext_new(t, null, 5) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+}
+
+test "generated: prism_richtext_new rejects runs[0].text = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const runs_items = [_]generated.PrismRichTextRun{
+        .{ .text_ptr = "hi", .text_len = 2, .fg = 0, .bg = 0 },
+        .{ .text_ptr = "yo", .text_len = 2, .fg = 1, .bg = 0 },
+    };
+    var runs_bad = runs_items;
+    runs_bad[0].text_ptr = null;
+    runs_bad[0].text_len = 5;
+    _ = &runs_items;
+    try testing.expect(generated.prism_richtext_new(t, &runs_bad, runs_bad.len) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
 }
 
 test "generated: richtext's typed exports return PRISM_ERR_KIND on a wrong-kind handle" {
@@ -1361,6 +1657,55 @@ test "generated: prism_tabcontrol_new returns non-NULL" {
     };
     const ctrl = generated.prism_tabcontrol_new(t, &pages_items, pages_items.len).?;
     _ = ctrl;
+}
+
+test "generated: prism_tabcontrol_new rejects pages = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const pages_c0 = generated.prism_textblock_new(t, "T0", 2).?;
+    const pages_c1 = generated.prism_textblock_new(t, "T1", 2).?;
+    const pages_c2 = generated.prism_textblock_new(t, "T2", 2).?;
+    const pages_c3 = generated.prism_textblock_new(t, "T3", 2).?;
+    const pages_items = [_]generated.PrismTabPage{
+        .{ .title_ptr = "One", .title_len = 3, .content = pages_c0 },
+        .{ .title_ptr = "Two", .title_len = 3, .content = pages_c1 },
+        .{ .title_ptr = "Three", .title_len = 5, .content = pages_c2 },
+        .{ .title_ptr = "Four", .title_len = 4, .content = pages_c3 },
+    };
+    _ = &pages_items;
+    try testing.expect(generated.prism_tabcontrol_new(t, null, 5) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+    try cabi.checkChild(&tree, pages_c0);
+    try cabi.checkChild(&tree, pages_c1);
+    try cabi.checkChild(&tree, pages_c2);
+    try cabi.checkChild(&tree, pages_c3);
+}
+
+test "generated: prism_tabcontrol_new rejects pages[0].title = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const pages_c0 = generated.prism_textblock_new(t, "T0", 2).?;
+    const pages_c1 = generated.prism_textblock_new(t, "T1", 2).?;
+    const pages_c2 = generated.prism_textblock_new(t, "T2", 2).?;
+    const pages_c3 = generated.prism_textblock_new(t, "T3", 2).?;
+    const pages_items = [_]generated.PrismTabPage{
+        .{ .title_ptr = "One", .title_len = 3, .content = pages_c0 },
+        .{ .title_ptr = "Two", .title_len = 3, .content = pages_c1 },
+        .{ .title_ptr = "Three", .title_len = 5, .content = pages_c2 },
+        .{ .title_ptr = "Four", .title_len = 4, .content = pages_c3 },
+    };
+    var pages_bad = pages_items;
+    pages_bad[0].title_ptr = null;
+    pages_bad[0].title_len = 5;
+    _ = &pages_items;
+    try testing.expect(generated.prism_tabcontrol_new(t, &pages_bad, pages_bad.len) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+    try cabi.checkChild(&tree, pages_c0);
+    try cabi.checkChild(&tree, pages_c1);
+    try cabi.checkChild(&tree, pages_c2);
+    try cabi.checkChild(&tree, pages_c3);
 }
 
 test "generated: tabcontrol's typed exports return PRISM_ERR_KIND on a wrong-kind handle" {
@@ -1473,6 +1818,122 @@ test "generated: prism_grid_new returns non-NULL" {
     _ = ctrl;
 }
 
+test "generated: prism_grid_new rejects cols = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const cols_items = [_]generated.PrismGridTrack{
+        .{ .kind = 0, .v = 9 },
+        .{ .kind = 2, .v = 1 },
+    };
+    const rows_items = [_]generated.PrismGridTrack{
+        .{ .kind = 0, .v = 9 },
+        .{ .kind = 2, .v = 1 },
+    };
+    const children_c0 = generated.prism_textblock_new(t, "G0", 2).?;
+    const children_c1 = generated.prism_textblock_new(t, "G1", 2).?;
+    const children_arr = [_]?*cabi.PrismControl{ children_c0, children_c1 };
+    const placement_items = [_]generated.PrismGridPos{
+        .{ .row = 0, .col = 0 },
+        .{ .row = 0, .col = 1 },
+    };
+    _ = &cols_items;
+    _ = &rows_items;
+    _ = &children_arr;
+    _ = &placement_items;
+    try testing.expect(generated.prism_grid_new(t, null, 5, &rows_items, rows_items.len, &children_arr, children_arr.len, &placement_items, placement_items.len) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+    try cabi.checkChild(&tree, children_c0);
+    try cabi.checkChild(&tree, children_c1);
+}
+
+test "generated: prism_grid_new rejects rows = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const cols_items = [_]generated.PrismGridTrack{
+        .{ .kind = 0, .v = 9 },
+        .{ .kind = 2, .v = 1 },
+    };
+    const rows_items = [_]generated.PrismGridTrack{
+        .{ .kind = 0, .v = 9 },
+        .{ .kind = 2, .v = 1 },
+    };
+    const children_c0 = generated.prism_textblock_new(t, "G0", 2).?;
+    const children_c1 = generated.prism_textblock_new(t, "G1", 2).?;
+    const children_arr = [_]?*cabi.PrismControl{ children_c0, children_c1 };
+    const placement_items = [_]generated.PrismGridPos{
+        .{ .row = 0, .col = 0 },
+        .{ .row = 0, .col = 1 },
+    };
+    _ = &cols_items;
+    _ = &rows_items;
+    _ = &children_arr;
+    _ = &placement_items;
+    try testing.expect(generated.prism_grid_new(t, &cols_items, cols_items.len, null, 5, &children_arr, children_arr.len, &placement_items, placement_items.len) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+    try cabi.checkChild(&tree, children_c0);
+    try cabi.checkChild(&tree, children_c1);
+}
+
+test "generated: prism_grid_new rejects children = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const cols_items = [_]generated.PrismGridTrack{
+        .{ .kind = 0, .v = 9 },
+        .{ .kind = 2, .v = 1 },
+    };
+    const rows_items = [_]generated.PrismGridTrack{
+        .{ .kind = 0, .v = 9 },
+        .{ .kind = 2, .v = 1 },
+    };
+    const children_c0 = generated.prism_textblock_new(t, "G0", 2).?;
+    const children_c1 = generated.prism_textblock_new(t, "G1", 2).?;
+    const children_arr = [_]?*cabi.PrismControl{ children_c0, children_c1 };
+    const placement_items = [_]generated.PrismGridPos{
+        .{ .row = 0, .col = 0 },
+        .{ .row = 0, .col = 1 },
+    };
+    _ = &cols_items;
+    _ = &rows_items;
+    _ = &children_arr;
+    _ = &placement_items;
+    try testing.expect(generated.prism_grid_new(t, &cols_items, cols_items.len, &rows_items, rows_items.len, null, 5, &placement_items, placement_items.len) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+    try cabi.checkChild(&tree, children_c0);
+    try cabi.checkChild(&tree, children_c1);
+}
+
+test "generated: prism_grid_new rejects placement = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const cols_items = [_]generated.PrismGridTrack{
+        .{ .kind = 0, .v = 9 },
+        .{ .kind = 2, .v = 1 },
+    };
+    const rows_items = [_]generated.PrismGridTrack{
+        .{ .kind = 0, .v = 9 },
+        .{ .kind = 2, .v = 1 },
+    };
+    const children_c0 = generated.prism_textblock_new(t, "G0", 2).?;
+    const children_c1 = generated.prism_textblock_new(t, "G1", 2).?;
+    const children_arr = [_]?*cabi.PrismControl{ children_c0, children_c1 };
+    const placement_items = [_]generated.PrismGridPos{
+        .{ .row = 0, .col = 0 },
+        .{ .row = 0, .col = 1 },
+    };
+    _ = &cols_items;
+    _ = &rows_items;
+    _ = &children_arr;
+    _ = &placement_items;
+    try testing.expect(generated.prism_grid_new(t, &cols_items, cols_items.len, &rows_items, rows_items.len, &children_arr, children_arr.len, null, 5) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+    try cabi.checkChild(&tree, children_c0);
+    try cabi.checkChild(&tree, children_c1);
+}
+
 test "generated: prism_textinput_new returns non-NULL" {
     var tree = newTree();
     defer tree.deinit();
@@ -1514,6 +1975,15 @@ test "generated: prism_radiobutton_new returns non-NULL" {
     _ = ctrl;
 }
 
+test "generated: prism_radiobutton_new rejects label = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const group_sig = cabi.prism_signal_u32_new(t, 1).?;
+    try testing.expect(generated.prism_radiobutton_new(t, null, 5, 5, group_sig) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+}
+
 test "generated: radiobutton's typed exports return PRISM_ERR_KIND on a wrong-kind handle" {
     var tree = newTree();
     defer tree.deinit();
@@ -1549,6 +2019,16 @@ test "generated: prism_remotepane_new returns non-NULL" {
     _ = ctrl;
 }
 
+test "generated: prism_remotepane_new rejects caps = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const caps_caps = [_]u16{ 1, 2 };
+    _ = &caps_caps;
+    try testing.expect(generated.prism_remotepane_new(t, 1, null, 5) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+}
+
 test "generated: prism_scrollviewer_new returns non-NULL" {
     var tree = newTree();
     defer tree.deinit();
@@ -1572,6 +2052,43 @@ test "generated: prism_accordion_new returns non-NULL" {
     _ = ctrl;
 }
 
+test "generated: prism_accordion_new rejects sections = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const sections_c0 = generated.prism_textblock_new(t, "S0", 2).?;
+    const sections_c1 = generated.prism_textblock_new(t, "S1", 2).?;
+    const sections_items = [_]generated.PrismSectionDesc{
+        .{ .title_ptr = "One", .title_len = 3, .content = sections_c0 },
+        .{ .title_ptr = "Two", .title_len = 3, .content = sections_c1 },
+    };
+    _ = &sections_items;
+    try testing.expect(generated.prism_accordion_new(t, null, 5, 1) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+    try cabi.checkChild(&tree, sections_c0);
+    try cabi.checkChild(&tree, sections_c1);
+}
+
+test "generated: prism_accordion_new rejects sections[0].title = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const sections_c0 = generated.prism_textblock_new(t, "S0", 2).?;
+    const sections_c1 = generated.prism_textblock_new(t, "S1", 2).?;
+    const sections_items = [_]generated.PrismSectionDesc{
+        .{ .title_ptr = "One", .title_len = 3, .content = sections_c0 },
+        .{ .title_ptr = "Two", .title_len = 3, .content = sections_c1 },
+    };
+    var sections_bad = sections_items;
+    sections_bad[0].title_ptr = null;
+    sections_bad[0].title_len = 5;
+    _ = &sections_items;
+    try testing.expect(generated.prism_accordion_new(t, &sections_bad, sections_bad.len, 1) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+    try cabi.checkChild(&tree, sections_c0);
+    try cabi.checkChild(&tree, sections_c1);
+}
+
 test "generated: prism_treeview_new returns non-NULL" {
     var tree = newTree();
     defer tree.deinit();
@@ -1584,6 +2101,39 @@ test "generated: prism_treeview_new returns non-NULL" {
     };
     const ctrl = generated.prism_treeview_new(t, &nodes_items, nodes_items.len).?;
     _ = ctrl;
+}
+
+test "generated: prism_treeview_new rejects nodes = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const nodes_items = [_]generated.PrismTreeNodeDesc{
+        .{ .label_ptr = "aa", .label_len = 2, .depth = 0, .expanded = 0 },
+        .{ .label_ptr = "bb", .label_len = 2, .depth = 0, .expanded = 0 },
+        .{ .label_ptr = "cc", .label_len = 2, .depth = 0, .expanded = 0 },
+        .{ .label_ptr = "dd", .label_len = 2, .depth = 0, .expanded = 0 },
+    };
+    _ = &nodes_items;
+    try testing.expect(generated.prism_treeview_new(t, null, 5) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+}
+
+test "generated: prism_treeview_new rejects nodes[0].label = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const nodes_items = [_]generated.PrismTreeNodeDesc{
+        .{ .label_ptr = "aa", .label_len = 2, .depth = 0, .expanded = 0 },
+        .{ .label_ptr = "bb", .label_len = 2, .depth = 0, .expanded = 0 },
+        .{ .label_ptr = "cc", .label_len = 2, .depth = 0, .expanded = 0 },
+        .{ .label_ptr = "dd", .label_len = 2, .depth = 0, .expanded = 0 },
+    };
+    var nodes_bad = nodes_items;
+    nodes_bad[0].label_ptr = null;
+    nodes_bad[0].label_len = 5;
+    _ = &nodes_items;
+    try testing.expect(generated.prism_treeview_new(t, &nodes_bad, nodes_bad.len) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
 }
 
 test "generated: treeview's typed exports return PRISM_ERR_KIND on a wrong-kind handle" {
@@ -1633,6 +2183,22 @@ test "generated: prism_list_new returns non-NULL" {
     }
     const ctrl = generated.prism_list_new(t, &items_ptrs, &items_lens, items_strs.len).?;
     _ = ctrl;
+}
+
+test "generated: prism_list_new rejects items = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const items_strs = [_][]const u8{ "aa", "bb", "cc", "dd" };
+    var items_ptrs: [items_strs.len]?[*]const u8 = undefined;
+    var items_lens: [items_strs.len]usize = undefined;
+    for (items_strs, 0..) |_it, _idx| {
+        items_ptrs[_idx] = _it.ptr;
+        items_lens[_idx] = _it.len;
+    }
+    _ = &items_strs;
+    try testing.expect(generated.prism_list_new(t, null, null, 5) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
 }
 
 test "generated: list's typed exports return PRISM_ERR_KIND on a wrong-kind handle" {
@@ -1710,6 +2276,97 @@ test "generated: prism_tableview_new returns non-NULL" {
     _ = ctrl;
 }
 
+test "generated: prism_tableview_new rejects cols = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const cols_items = [_]generated.PrismTableColumnDesc{
+        .{ .title_ptr = "Col", .title_len = 3, .width = 6 },
+    };
+    const cells_strs = [_][]const u8{ "aa", "bb", "cc", "dd" };
+    var cells_ptrs: [cells_strs.len]?[*]const u8 = undefined;
+    var cells_lens: [cells_strs.len]usize = undefined;
+    for (cells_strs, 0..) |_it, _idx| {
+        cells_ptrs[_idx] = _it.ptr;
+        cells_lens[_idx] = _it.len;
+    }
+    const buttons_items = [_]generated.PrismCellButtonDesc{};
+    _ = &cols_items;
+    _ = &cells_strs;
+    _ = &buttons_items;
+    try testing.expect(generated.prism_tableview_new(t, null, 5, &cells_ptrs, &cells_lens, cells_strs.len, 4, &buttons_items, buttons_items.len) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+}
+
+test "generated: prism_tableview_new rejects cols[0].title = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const cols_items = [_]generated.PrismTableColumnDesc{
+        .{ .title_ptr = "Col", .title_len = 3, .width = 6 },
+    };
+    var cols_bad = cols_items;
+    cols_bad[0].title_ptr = null;
+    cols_bad[0].title_len = 5;
+    const cells_strs = [_][]const u8{ "aa", "bb", "cc", "dd" };
+    var cells_ptrs: [cells_strs.len]?[*]const u8 = undefined;
+    var cells_lens: [cells_strs.len]usize = undefined;
+    for (cells_strs, 0..) |_it, _idx| {
+        cells_ptrs[_idx] = _it.ptr;
+        cells_lens[_idx] = _it.len;
+    }
+    const buttons_items = [_]generated.PrismCellButtonDesc{};
+    _ = &cols_items;
+    _ = &cells_strs;
+    _ = &buttons_items;
+    try testing.expect(generated.prism_tableview_new(t, &cols_bad, cols_bad.len, &cells_ptrs, &cells_lens, cells_strs.len, 4, &buttons_items, buttons_items.len) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+}
+
+test "generated: prism_tableview_new rejects cells = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const cols_items = [_]generated.PrismTableColumnDesc{
+        .{ .title_ptr = "Col", .title_len = 3, .width = 6 },
+    };
+    const cells_strs = [_][]const u8{ "aa", "bb", "cc", "dd" };
+    var cells_ptrs: [cells_strs.len]?[*]const u8 = undefined;
+    var cells_lens: [cells_strs.len]usize = undefined;
+    for (cells_strs, 0..) |_it, _idx| {
+        cells_ptrs[_idx] = _it.ptr;
+        cells_lens[_idx] = _it.len;
+    }
+    const buttons_items = [_]generated.PrismCellButtonDesc{};
+    _ = &cols_items;
+    _ = &cells_strs;
+    _ = &buttons_items;
+    try testing.expect(generated.prism_tableview_new(t, &cols_items, cols_items.len, null, null, 5, 4, &buttons_items, buttons_items.len) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+}
+
+test "generated: prism_tableview_new rejects buttons = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const cols_items = [_]generated.PrismTableColumnDesc{
+        .{ .title_ptr = "Col", .title_len = 3, .width = 6 },
+    };
+    const cells_strs = [_][]const u8{ "aa", "bb", "cc", "dd" };
+    var cells_ptrs: [cells_strs.len]?[*]const u8 = undefined;
+    var cells_lens: [cells_strs.len]usize = undefined;
+    for (cells_strs, 0..) |_it, _idx| {
+        cells_ptrs[_idx] = _it.ptr;
+        cells_lens[_idx] = _it.len;
+    }
+    const buttons_items = [_]generated.PrismCellButtonDesc{};
+    _ = &cols_items;
+    _ = &cells_strs;
+    _ = &buttons_items;
+    try testing.expect(generated.prism_tableview_new(t, &cols_items, cols_items.len, &cells_ptrs, &cells_lens, cells_strs.len, 4, null, 5) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+}
+
 test "generated: tableview's typed exports return PRISM_ERR_KIND on a wrong-kind handle" {
     var tree = newTree();
     defer tree.deinit();
@@ -1761,6 +2418,35 @@ test "generated: prism_breadcrumb_new returns non-NULL" {
     _ = ctrl;
 }
 
+test "generated: prism_breadcrumb_new rejects segments = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const segments_items = [_]generated.PrismSegmentDesc{
+        .{ .label_ptr = "home", .label_len = 4, .cap = 0 },
+        .{ .label_ptr = "docs", .label_len = 4, .cap = 0 },
+    };
+    _ = &segments_items;
+    try testing.expect(generated.prism_breadcrumb_new(t, null, 5) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+}
+
+test "generated: prism_breadcrumb_new rejects segments[0].label = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const segments_items = [_]generated.PrismSegmentDesc{
+        .{ .label_ptr = "home", .label_len = 4, .cap = 0 },
+        .{ .label_ptr = "docs", .label_len = 4, .cap = 0 },
+    };
+    var segments_bad = segments_items;
+    segments_bad[0].label_ptr = null;
+    segments_bad[0].label_len = 5;
+    _ = &segments_items;
+    try testing.expect(generated.prism_breadcrumb_new(t, &segments_bad, segments_bad.len) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+}
+
 test "generated: prism_contextmenu_new returns non-NULL" {
     var tree = newTree();
     defer tree.deinit();
@@ -1771,4 +2457,49 @@ test "generated: prism_contextmenu_new returns non-NULL" {
     };
     const ctrl = generated.prism_contextmenu_new(t, &items_items, items_items.len).?;
     _ = ctrl;
+}
+
+test "generated: prism_contextmenu_new rejects items = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const items_items = [_]generated.PrismMenuItemDesc{
+        .{ .label_ptr = "Open", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0, .id_ptr = "open", .id_len = 4 },
+        .{ .label_ptr = "Save", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0, .id_ptr = "save", .id_len = 4 },
+    };
+    _ = &items_items;
+    try testing.expect(generated.prism_contextmenu_new(t, null, 5) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+}
+
+test "generated: prism_contextmenu_new rejects items[0].label = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const items_items = [_]generated.PrismMenuItemDesc{
+        .{ .label_ptr = "Open", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0, .id_ptr = "open", .id_len = 4 },
+        .{ .label_ptr = "Save", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0, .id_ptr = "save", .id_len = 4 },
+    };
+    var items_bad = items_items;
+    items_bad[0].label_ptr = null;
+    items_bad[0].label_len = 5;
+    _ = &items_items;
+    try testing.expect(generated.prism_contextmenu_new(t, &items_bad, items_bad.len) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+}
+
+test "generated: prism_contextmenu_new rejects items[0].id = (NULL, n > 0) with PRISM_ERR_NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const items_items = [_]generated.PrismMenuItemDesc{
+        .{ .label_ptr = "Open", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0, .id_ptr = "open", .id_len = 4 },
+        .{ .label_ptr = "Save", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0, .id_ptr = "save", .id_len = 4 },
+    };
+    var items_bad = items_items;
+    items_bad[0].id_ptr = null;
+    items_bad[0].id_len = 5;
+    _ = &items_items;
+    try testing.expect(generated.prism_contextmenu_new(t, &items_bad, items_bad.len) == null);
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
 }

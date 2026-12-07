@@ -2,7 +2,7 @@
  *    shape the native `.tree` widget projection already uses) rebuilt into the real recursive TreeNode
  *    tree; `has_children` is never sent (implicit: a node is a branch iff the next row is deeper) ────── */
 PrismControl* prism_treeview_new(PrismTree* t, const PrismTreeNodeDesc* nodes, size_t nodes_n);
-int32_t       prism_treeview_set_cursor(PrismControl* c, uint32_t row_index);     /* visible-row index; no-op if out of range */
+int32_t       prism_treeview_set_cursor(PrismControl* c, uint32_t row_index);     /* visible-row index; PRISM_ERR_ARG if out of range */
 int32_t       prism_treeview_row_count(PrismControl* c, uint32_t* out_count);     /* currently-visible rows (collapsed subtrees pruned) */
 /* Route one key through the control's own on_keystroke: Up/Down move the cursor, Left/Right collapse/expand
  * (or step to parent/first child), Enter/Space toggle the branch under the cursor. */

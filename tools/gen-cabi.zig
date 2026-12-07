@@ -485,16 +485,13 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
     try raw(alloc, buf, ") callconv(.c) ?*cabi.PrismControl {\n");
     try raw(alloc, buf, "    const tree = cabi.treeOf(t) orelse return null;\n");
 
-    // PASS 0 (BUG-E, 01M1T2JKAH; seen-set BUG-2, 01M1TAHM6C): validate EVERY child-bearing ctor arg
-    // (recover the handle, confirm it belongs to `tree`, isn't already parented, and isn't a DUPLICATE
-    // of one already seen anywhere earlier in this ctor -- across args, not just within one array)
-    // before ANY of them mutates `parented` below. A ctor with more than one child-bearing arg
-    // (SplitView's first+second) or an `items_struct` array whose elements each carry a `.child` field
-    // (TabControl pages) used to validate each handle independently and commit via `parentOneChild` in a
-    // separate per-element loop -- a duplicate handle passed BUG-E's individual checks (neither occurrence
-    // is parented yet at PASS-0 time) but then stranded the FIRST occurrence `parented = true` forever
-    // when the SECOND's commit-time `parentOneChild` rejected it. `checkChildSeen` closes this with one
-    // running "seen" list threaded through every child-bearing arg in declared order.
+    // PASS 0 (BUG-E, 01M1T2JKAH; seen-set BUG-2, 01M1TAHM6C; 01M970B8B): EVERY check that needs no commit runs
+    // here, before ANY child is parented or anything is allocated for the control: the NULL-with-count guard
+    // of every array and string (descriptor `.str` fields included), every scalar and descriptor enum, every
+    // grid track, the `parallel_to` count match, and each child handle (belongs to `tree`, not already
+    // parented, not a DUPLICATE of one seen anywhere earlier in this ctor, across args, not just within one
+    // array). A check that ran after the first child committed would strand that child `parented = true`
+    // forever. The committing steps below therefore cannot fail on an argument, only on memory.
     var has_child_arg = false;
     for (s.ctor) |a| {
         switch (a.kind) {
@@ -512,144 +509,52 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
     }
     for (s.ctor) |a| {
         switch (a.kind) {
-            .child => try w(alloc, buf, "    cabi.checkChildSeen(tree, &_seen0, {s}_h) catch |err| {{ tree.last_error = switch (err) {{ error.Null => cabi.PRISM_ERR_NULL, error.OutOfMemory => cabi.PRISM_ERR_OOM, else => cabi.PRISM_ERR_ARG }}; return null; }};\n", .{a.name}),
-            .child_opt => try w(alloc, buf, "    if ({s}_h) |_ch| {{ cabi.checkChildSeen(tree, &_seen0, _ch) catch |err| {{ tree.last_error = switch (err) {{ error.Null => cabi.PRISM_ERR_NULL, error.OutOfMemory => cabi.PRISM_ERR_OOM, else => cabi.PRISM_ERR_ARG }}; return null; }}; }}\n", .{a.name}),
-            .children => try w(alloc, buf, "    {{\n        const _cs0 = cabi.sliceOfControls({s}, n);\n        var _ci0: usize = 0;\n        while (_ci0 < _cs0.len) : (_ci0 += 1) {{\n            cabi.checkChildSeen(tree, &_seen0, _cs0[_ci0]) catch |err| {{ tree.last_error = switch (err) {{ error.Null => cabi.PRISM_ERR_NULL, error.OutOfMemory => cabi.PRISM_ERR_OOM, else => cabi.PRISM_ERR_ARG }}; return null; }};\n        }}\n    }}\n", .{a.name}),
-            .items_struct => {
-                var has_child = false;
-                for (a.desc_fields) |f| {
-                    if (f.kind == .child) has_child = true;
+            .str => {
+                if (hasMultipleStrArgs(s.ctor)) {
+                    try w(alloc, buf, "    _ = cabi.sliceOf({s}_ptr, {s}_len) catch |e| {{ tree.last_error = cabi.statusOf(e); return null; }};\n", .{ a.name, a.name });
+                } else {
+                    try raw(alloc, buf, "    _ = cabi.sliceOf(ptr, len) catch |e| { tree.last_error = cabi.statusOf(e); return null; };\n");
                 }
-                if (has_child) {
-                    try w(alloc, buf, "    if ({s}_n > 0 and {s}_ptr != null) {{\n        var _i0: usize = 0;\n        while (_i0 < {s}_n) : (_i0 += 1) {{\n            const _d0 = {s}_ptr.?[_i0];\n", .{ a.name, a.name, a.name, a.name });
+            },
+            .u8_enum => try w(alloc, buf, "    const {s}_v = cabi.checkedEnum({s}, {s}) orelse {{ tree.last_error = cabi.PRISM_ERR_ARG; return null; }};\n", .{ a.name, a.enum_name.?, a.name }),
+            .u8, .u16, .u32, .u32_as_usize => {
+                if (a.max) |m| try w(alloc, buf, "    if ({s} > {d}) {{ tree.last_error = cabi.PRISM_ERR_ARG; return null; }}\n", .{ a.name, m });
+                if (a.below) |other| try w(alloc, buf, "    if (@as(usize, {s}) >= @max(@as(usize, {s}), 1)) {{ tree.last_error = cabi.PRISM_ERR_ARG; return null; }}\n", .{ a.name, other });
+            },
+            .child => try w(alloc, buf, "    cabi.checkChildSeen(tree, &_seen0, {s}_h) catch |e| {{ tree.last_error = cabi.statusOf(e); return null; }};\n", .{a.name}),
+            .child_opt => try w(alloc, buf, "    if ({s}_h) |_ch| {{ cabi.checkChildSeen(tree, &_seen0, _ch) catch |e| {{ tree.last_error = cabi.statusOf(e); return null; }}; }}\n", .{a.name}),
+            .children => try w(alloc, buf, "    {{\n        const _cs0 = cabi.sliceOfControls({s}, n) catch |e| {{ tree.last_error = cabi.statusOf(e); return null; }};\n        var _ci0: usize = 0;\n        while (_ci0 < _cs0.len) : (_ci0 += 1) {{\n            cabi.checkChildSeen(tree, &_seen0, _cs0[_ci0]) catch |e| {{ tree.last_error = cabi.statusOf(e); return null; }};\n        }}\n    }}\n", .{a.name}),
+            .items_str => try w(alloc, buf, "    if ({s}_n > 0 and ({s}_ptrs == null or {s}_lens == null)) {{ tree.last_error = cabi.PRISM_ERR_NULL; return null; }}\n", .{ a.name, a.name, a.name }),
+            .items_struct => {
+                try w(alloc, buf, "    if ({s}_n > 0 and {s}_ptr == null) {{ tree.last_error = cabi.PRISM_ERR_NULL; return null; }}\n", .{ a.name, a.name });
+                var has_check = false;
+                for (a.desc_fields) |f| {
+                    switch (f.kind) {
+                        .str, .u8_enum, .child => has_check = true,
+                        else => {},
+                    }
+                }
+                if (has_check) {
+                    try w(alloc, buf, "    if ({s}_n > 0) {{\n        var _i0: usize = 0;\n        while (_i0 < {s}_n) : (_i0 += 1) {{\n            const _d0 = {s}_ptr.?[_i0];\n", .{ a.name, a.name, a.name });
                     for (a.desc_fields) |f| {
-                        if (f.kind == .child) {
-                            try w(alloc, buf, "            cabi.checkChildSeen(tree, &_seen0, _d0.{s}) catch |err| {{ tree.last_error = switch (err) {{ error.Null => cabi.PRISM_ERR_NULL, error.OutOfMemory => cabi.PRISM_ERR_OOM, else => cabi.PRISM_ERR_ARG }}; return null; }};\n", .{f.name});
+                        switch (f.kind) {
+                            .str => try w(alloc, buf, "            _ = cabi.sliceOf(_d0.{s}_ptr, _d0.{s}_len) catch |e| {{ tree.last_error = cabi.statusOf(e); return null; }};\n", .{ f.name, f.name }),
+                            .u8_enum => try w(alloc, buf, "            _ = cabi.checkedEnum({s}, _d0.{s}) orelse {{ tree.last_error = cabi.PRISM_ERR_ARG; return null; }};\n", .{ f.enum_name.?, f.name }),
+                            .child => try w(alloc, buf, "            cabi.checkChildSeen(tree, &_seen0, _d0.{s}) catch |e| {{ tree.last_error = cabi.statusOf(e); return null; }};\n", .{f.name}),
+                            else => {},
                         }
                     }
                     try raw(alloc, buf, "        }\n    }\n");
                 }
             },
-            else => {},
-        }
-    }
-    // BUG-A (01M1T2JKAH): a `parallel_to` ctor arg must have exactly as many elements as the arg it
-    // names (Grid's `placement` vs `children` — a `for (children, placement, 0..)` over unequal slices
-    // is a safety panic at the next layout, not a caught error). Checked here, still before any
-    // mutation, using each arg's own count expression (`.children`'s is always the literal `n`; every
-    // other counted kind's is `<name>_n`).
-    for (s.ctor) |a| {
-        if (a.parallel_to) |other_name| {
-            const this_n = try countParamName(alloc, s.ctor, a.name);
-            defer alloc.free(this_n);
-            const other_n = try countParamName(alloc, s.ctor, other_name);
-            defer alloc.free(other_n);
-            try w(alloc, buf, "    if ({s} != {s}) {{ tree.last_error = cabi.PRISM_ERR_ARG; return null; }}\n", .{ this_n, other_n });
-        }
-    }
-
-    // Ctor-arg validation/prep, in declared order.
-    var ctor_call = std.ArrayList(u8).empty;
-    defer ctor_call.deinit(alloc);
-    var first = true;
-    for (s.ctor) |a| {
-        if (!first) try raw(alloc, &ctor_call, ", ");
-        first = false;
-        switch (a.kind) {
-            .str => {
-                if (hasMultipleStrArgs(s.ctor)) {
-                    try w(alloc, buf, "    if ({s}_len > 0 and {s}_ptr == null) {{ tree.last_error = cabi.PRISM_ERR_NULL; return null; }}\n", .{ a.name, a.name });
-                    try w(alloc, buf, "    const {s} = cabi.copyToArena(tree, cabi.sliceOf({s}_ptr, {s}_len)) catch {{ tree.last_error = cabi.PRISM_ERR_OOM; return null; }};\n", .{ a.name, a.name, a.name });
-                } else {
-                    try raw(alloc, buf, "    if (len > 0 and ptr == null) { tree.last_error = cabi.PRISM_ERR_NULL; return null; }\n");
-                    try w(alloc, buf, "    const {s} = cabi.copyToArena(tree, cabi.sliceOf(ptr, len)) catch {{ tree.last_error = cabi.PRISM_ERR_OOM; return null; }};\n", .{a.name});
-                }
-                try w(alloc, &ctor_call, "{s}", .{a.name});
-            },
-            .u8_enum => {
-                try w(alloc, buf, "    const {s}_v = cabi.checkedEnum({s}, {s}) orelse {{ tree.last_error = cabi.PRISM_ERR_ARG; return null; }};\n", .{ a.name, a.enum_name.?, a.name });
-                try w(alloc, &ctor_call, "{s}_v", .{a.name});
-            },
-            .u32_as_usize => try w(alloc, &ctor_call, "@as(usize, {s})", .{a.name}),
-            .child => {
-                try w(alloc, buf,
-                    \\    const {s}_c = cabi.parentOneChild(tree, {s}_h) catch |err| {{ tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG; return null; }};
-                    \\
-                , .{ a.name, a.name });
-                try w(alloc, &ctor_call, "{s}_c", .{a.name});
-            },
-            .child_opt => {
-                try w(alloc, buf,
-                    \\    var {s}_c: ?*prism.Control = null;
-                    \\    if ({s}_h) |ch| {{ {s}_c = cabi.parentOneChild(tree, ch) catch |err| {{ tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG; return null; }}; }}
-                    \\
-                , .{ a.name, a.name, a.name });
-                try w(alloc, &ctor_call, "{s}_c", .{a.name});
-            },
-            .children => {
-                try w(alloc, buf,
-                    \\    const {s}_kids = cabi.parentChildren(tree, cabi.sliceOfControls({s}, n)) catch |err| {{ tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG; return null; }} orelse {{ tree.last_error = cabi.PRISM_ERR_OOM; return null; }};
-                    \\
-                , .{ a.name, a.name });
-                try w(alloc, &ctor_call, "{s}_kids", .{a.name});
-            },
-            .items_str => {
-                try w(alloc, buf,
-                    \\    if ({s}_n > 0 and ({s}_ptrs == null or {s}_lens == null)) {{ tree.last_error = cabi.PRISM_ERR_NULL; return null; }}
-                    \\    const {s} = cabi.copyStrArray(tree, {s}_ptrs, {s}_lens, {s}_n) catch {{ tree.last_error = cabi.PRISM_ERR_OOM; return null; }};
-                    \\
-                , .{ a.name, a.name, a.name, a.name, a.name, a.name, a.name });
-                try w(alloc, &ctor_call, "{s}", .{a.name});
-            },
-            .items_struct => {
-                try w(alloc, buf, "    if ({s}_n > 0 and {s}_ptr == null) {{ tree.last_error = cabi.PRISM_ERR_NULL; return null; }}\n", .{ a.name, a.name });
-                try w(alloc, buf, "    const {s} = tree.arena.allocator().alloc({s}, {s}_n) catch {{ tree.last_error = cabi.PRISM_ERR_OOM; return null; }};\n", .{ a.name, a.target_ty.?, a.name });
-                try w(alloc, buf, "    {{\n        var _i: usize = 0;\n        while (_i < {s}_n) : (_i += 1) {{\n            const _d = {s}_ptr.?[_i];\n            {s}[_i] = .{{\n", .{ a.name, a.name, a.name });
-                for (a.desc_fields) |f| {
-                    switch (f.kind) {
-                        .str => try w(alloc, buf, "                .{s} = cabi.copyToArena(tree, cabi.sliceOf(_d.{s}_ptr, _d.{s}_len)) catch {{ tree.last_error = cabi.PRISM_ERR_OOM; return null; }},\n", .{ f.name, f.name, f.name }),
-                        .u8_enum => try w(alloc, buf, "                .{s} = cabi.checkedEnum({s}, _d.{s}) orelse {{ tree.last_error = cabi.PRISM_ERR_ARG; return null; }},\n", .{ f.name, f.enum_name.?, f.name }),
-                        .child => try w(alloc, buf, "                .{s} = cabi.parentOneChild(tree, _d.{s}) catch |err| {{ tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG; return null; }},\n", .{ f.name, f.name }),
-                        .u8, .u16, .u32, .f32 => try w(alloc, buf, "                .{s} = _d.{s},\n", .{ f.name, f.name }),
-                        // `.caps` is frozen-only today (TableView's per-cell invoke_caps, 01M28J533):
-                        // the template does its own conversion, so no mechanical control has ever needed
-                        // one. Panic loud at generate time rather than emit an arena-dupe path nothing
-                        // exercises -- the first mechanical consumer lands it WITH its test.
-                        .caps => std.debug.panic("emitZigCtor: desc field '{s}' is `.caps` on a MECHANICAL control -- add the arena-dupe conversion here first", .{f.name}),
-                    }
-                }
-                try raw(alloc, buf, "            };\n        }\n    }\n");
-                try w(alloc, &ctor_call, "{s}", .{a.name});
-            },
             .items_track => {
                 try w(alloc, buf, "    if ({s}_n > 0 and {s}_ptr == null) {{ tree.last_error = cabi.PRISM_ERR_NULL; return null; }}\n", .{ a.name, a.name });
                 // BUG-B (01M1T2JKAH): MAX_GRID_TRACKS(16) sizes Grid's col_px/row_px fixed arrays; more
-                // tracks than that writes OOB in measureFn. Reject before the allocation, not after.
+                // tracks than that writes OOB in measureFn.
                 try w(alloc, buf, "    if ({s}_n > prism.MAX_GRID_TRACKS) {{ tree.last_error = cabi.PRISM_ERR_ARG; return null; }}\n", .{a.name});
-                try w(alloc, buf, "    const {s} = tree.arena.allocator().alloc(prism.Track, {s}_n) catch {{ tree.last_error = cabi.PRISM_ERR_OOM; return null; }};\n", .{ a.name, a.name });
-                try w(alloc, buf,
-                    \\    {{
-                    \\        var _i: usize = 0;
-                    \\        while (_i < {s}_n) : (_i += 1) {{
-                    \\            const _d = {s}_ptr.?[_i];
-                    \\            {s}[_i] = cabi.trackFromDesc(_d.kind, _d.v) orelse {{ tree.last_error = cabi.PRISM_ERR_ARG; return null; }};
-                    \\        }}
-                    \\    }}
-                    \\
-                , .{ a.name, a.name, a.name });
-                try w(alloc, &ctor_call, "{s}", .{a.name});
+                try w(alloc, buf, "    {{\n        var _i0: usize = 0;\n        while (_i0 < {s}_n) : (_i0 += 1) {{\n            const _d0 = {s}_ptr.?[_i0];\n            _ = cabi.trackFromDesc(_d0.kind, _d0.v) orelse {{ tree.last_error = cabi.PRISM_ERR_ARG; return null; }};\n        }}\n    }}\n", .{ a.name, a.name });
             },
-            .caps => {
-                // Arena-dupe into a tree-owned, set-once copy (remotepane.zig.txt's exact shape) --
-                // construction-time, never mutated after (unlike `prism_control_set_invoke_caps`'s
-                // repeatedly-settable general-buffer path).
-                try w(alloc, buf, "    if ({s}_n > 0 and {s}_ptr == null) {{ tree.last_error = cabi.PRISM_ERR_NULL; return null; }}\n", .{ a.name, a.name });
-                try w(alloc, buf, "    const {s}_copy = tree.arena.allocator().dupe(u16, cabi.sliceOfU16({s}_ptr, {s}_n)) catch {{ tree.last_error = cabi.PRISM_ERR_OOM; return null; }};\n", .{ a.name, a.name, a.name });
-                // An untyped struct literal, not a named `cabi.CapSet{...}` -- lets Zig's result-type
-                // inference resolve it against whatever the real ctor's own CapSet-shaped param type is
-                // (this generator never needs to name it), same as the frozen template.
-                try w(alloc, &ctor_call, ".{{ .held = {s}_copy }}", .{a.name});
-            },
+            .caps => try w(alloc, buf, "    _ = cabi.sliceOfU16({s}_ptr, {s}_n) catch |e| {{ tree.last_error = cabi.statusOf(e); return null; }};\n", .{ a.name, a.name }),
             .signal => {
                 // Validate BEFORE construction (signalOf/kind/same-tree — mirrors emitZigBind's own BUG-1
                 // fix exactly): a ctor-time subscribe needs the SignalNode again after the Node exists, so
@@ -664,13 +569,132 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
                     \\    if ({s}_sn.tree != tree) {{ tree.last_error = cabi.PRISM_ERR_ARG; return null; }}
                     \\
                 , .{ a.name, a.name, a.name, bindKindTag(a.signal_kind.?), a.name });
-                try w(alloc, &ctor_call, "&{s}_sn.body.{s}", .{ a.name, bindKindTag(a.signal_kind.?) });
             },
-            else => try w(alloc, &ctor_call, "{s}", .{a.name}),
+            else => {},
+        }
+    }
+    // BUG-A (01M1T2JKAH): a `parallel_to` ctor arg must have exactly as many elements as the arg it
+    // names (Grid's `placement` vs `children` — a `for (children, placement, 0..)` over unequal slices
+    // is a safety panic at the next layout, not a caught error). Each arg's own count expression
+    // (`.children`'s is always the literal `n`; every other counted kind's is `<name>_n`).
+    for (s.ctor) |a| {
+        if (a.parallel_to) |other_name| {
+            const this_n = try countParamName(alloc, s.ctor, a.name);
+            defer alloc.free(this_n);
+            const other_n = try countParamName(alloc, s.ctor, other_name);
+            defer alloc.free(other_n);
+            try w(alloc, buf, "    if ({s} != {s}) {{ tree.last_error = cabi.PRISM_ERR_ARG; return null; }}\n", .{ this_n, other_n });
         }
     }
 
+    // The node and its `node_list` slot are reserved BEFORE anything is parented (01M970B8B): an OOM here
+    // strands nothing, and `commitNode`'s append below cannot fail.
     try raw(alloc, buf, "    const node = tree.arena.allocator().create(Node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };\n");
+    try raw(alloc, buf, "    tree.node_list.ensureUnusedCapacity(tree.galloc, 1) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };\n");
+
+    // PREP: every allocation (strings, arrays, tracks, caps copies) in declared order. Child kinds are
+    // collected into `parent` and committed AFTER every allocation, so no allocation failure can strand a
+    // parented child.
+    var ctor_call = std.ArrayList(u8).empty;
+    defer ctor_call.deinit(alloc);
+    var parent = std.ArrayList(u8).empty;
+    defer parent.deinit(alloc);
+    var first = true;
+    for (s.ctor) |a| {
+        if (!first) try raw(alloc, &ctor_call, ", ");
+        first = false;
+        switch (a.kind) {
+            .str => {
+                if (hasMultipleStrArgs(s.ctor)) {
+                    try w(alloc, buf, "    const {s} = cabi.copyToArena(tree, cabi.sliceOf({s}_ptr, {s}_len) catch unreachable) catch {{ tree.last_error = cabi.PRISM_ERR_OOM; return null; }};\n", .{ a.name, a.name, a.name });
+                } else {
+                    try w(alloc, buf, "    const {s} = cabi.copyToArena(tree, cabi.sliceOf(ptr, len) catch unreachable) catch {{ tree.last_error = cabi.PRISM_ERR_OOM; return null; }};\n", .{a.name});
+                }
+                try w(alloc, &ctor_call, "{s}", .{a.name});
+            },
+            .u8_enum => try w(alloc, &ctor_call, "{s}_v", .{a.name}),
+            .u32_as_usize => try w(alloc, &ctor_call, "@as(usize, {s})", .{a.name}),
+            .child => {
+                try w(alloc, &parent, "    const {s}_c = cabi.parentOneChild(tree, {s}_h) catch unreachable;\n", .{ a.name, a.name });
+                try w(alloc, &ctor_call, "{s}_c", .{a.name});
+            },
+            .child_opt => {
+                try w(alloc, &parent, "    const {s}_c: ?*prism.Control = if ({s}_h) |ch| (cabi.parentOneChild(tree, ch) catch unreachable) else null;\n", .{ a.name, a.name });
+                try w(alloc, &ctor_call, "{s}_c", .{a.name});
+            },
+            .children => {
+                // `parentChildren` allocates the recovered slice BEFORE it marks anything parented, so a
+                // failure there strands nothing; it is the last committing step for that reason.
+                try w(alloc, &parent, "    const {s}_kids = cabi.parentChildren(tree, cabi.sliceOfControls({s}, n) catch unreachable) catch |e| {{ tree.last_error = cabi.statusOf(e); return null; }};\n", .{ a.name, a.name });
+                try w(alloc, &ctor_call, "{s}_kids", .{a.name});
+            },
+            .items_str => {
+                try w(alloc, buf, "    const {s} = cabi.copyStrArray(tree, {s}_ptrs, {s}_lens, {s}_n) catch |e| {{ tree.last_error = cabi.statusOf(e); return null; }};\n", .{ a.name, a.name, a.name, a.name });
+                try w(alloc, &ctor_call, "{s}", .{a.name});
+            },
+            .items_struct => {
+                try w(alloc, buf, "    const {s} = tree.arena.allocator().alloc({s}, {s}_n) catch {{ tree.last_error = cabi.PRISM_ERR_OOM; return null; }};\n", .{ a.name, a.target_ty.?, a.name });
+                var has_child = false;
+                try w(alloc, buf, "    {{\n        var _i: usize = 0;\n        while (_i < {s}_n) : (_i += 1) {{\n            const _d = {s}_ptr.?[_i];\n            {s}[_i] = .{{\n", .{ a.name, a.name, a.name });
+                for (a.desc_fields) |f| {
+                    switch (f.kind) {
+                        .str => try w(alloc, buf, "                .{s} = cabi.copyToArena(tree, cabi.sliceOf(_d.{s}_ptr, _d.{s}_len) catch unreachable) catch {{ tree.last_error = cabi.PRISM_ERR_OOM; return null; }},\n", .{ f.name, f.name, f.name }),
+                        .u8_enum => try w(alloc, buf, "                .{s} = cabi.checkedEnum({s}, _d.{s}) orelse unreachable,\n", .{ f.name, f.enum_name.?, f.name }),
+                        // Placeholder: PASS 0 validated the handle; it is parented (and written) below, after
+                        // every allocation of the whole ctor.
+                        .child => {
+                            has_child = true;
+                            try w(alloc, buf, "                .{s} = undefined,\n", .{f.name});
+                        },
+                        .u8, .u16, .u32, .f32 => try w(alloc, buf, "                .{s} = _d.{s},\n", .{ f.name, f.name }),
+                        // `.caps` is frozen-only today (TableView's per-cell invoke_caps, 01M28J533):
+                        // the template does its own conversion, so no mechanical control has ever needed
+                        // one. Panic loud at generate time rather than emit an arena-dupe path nothing
+                        // exercises -- the first mechanical consumer lands it WITH its test.
+                        .caps => std.debug.panic("emitZigCtor: desc field '{s}' is `.caps` on a MECHANICAL control -- add the arena-dupe conversion here first", .{f.name}),
+                    }
+                }
+                try raw(alloc, buf, "            };\n        }\n    }\n");
+                if (has_child) {
+                    try w(alloc, &parent, "    {{\n        var _i: usize = 0;\n        while (_i < {s}_n) : (_i += 1) {{\n            const _d = {s}_ptr.?[_i];\n", .{ a.name, a.name });
+                    for (a.desc_fields) |f| {
+                        if (f.kind == .child) try w(alloc, &parent, "            {s}[_i].{s} = cabi.parentOneChild(tree, _d.{s}) catch unreachable;\n", .{ a.name, f.name, f.name });
+                    }
+                    try raw(alloc, &parent, "        }\n    }\n");
+                }
+                try w(alloc, &ctor_call, "{s}", .{a.name});
+            },
+            .items_track => {
+                try w(alloc, buf, "    const {s} = tree.arena.allocator().alloc(prism.Track, {s}_n) catch {{ tree.last_error = cabi.PRISM_ERR_OOM; return null; }};\n", .{ a.name, a.name });
+                try w(alloc, buf,
+                    \\    {{
+                    \\        var _i: usize = 0;
+                    \\        while (_i < {s}_n) : (_i += 1) {{
+                    \\            const _d = {s}_ptr.?[_i];
+                    \\            {s}[_i] = cabi.trackFromDesc(_d.kind, _d.v) orelse unreachable;
+                    \\        }}
+                    \\    }}
+                    \\
+                , .{ a.name, a.name, a.name });
+                try w(alloc, &ctor_call, "{s}", .{a.name});
+            },
+            .caps => {
+                // Arena-dupe into a tree-owned, set-once copy (remotepane.zig.txt's exact shape) --
+                // construction-time, never mutated after (unlike `prism_control_set_invoke_caps`'s
+                // repeatedly-settable general-buffer path).
+                try w(alloc, buf, "    const {s}_copy = tree.arena.allocator().dupe(u16, cabi.sliceOfU16({s}_ptr, {s}_n) catch unreachable) catch {{ tree.last_error = cabi.PRISM_ERR_OOM; return null; }};\n", .{ a.name, a.name, a.name });
+                // An untyped struct literal, not a named `cabi.CapSet{...}` -- lets Zig's result-type
+                // inference resolve it against whatever the real ctor's own CapSet-shaped param type is
+                // (this generator never needs to name it), same as the frozen template.
+                try w(alloc, &ctor_call, ".{{ .held = {s}_copy }}", .{a.name});
+            },
+            .signal => try w(alloc, &ctor_call, "&{s}_sn.body.{s}", .{ a.name, bindKindTag(a.signal_kind.?) }),
+            else => try w(alloc, &ctor_call, "{s}", .{a.name}),
+        }
+    }
+    // COMMIT: the infallible-on-arguments steps (PASS 0 proved them), children last.
+    try raw(alloc, buf, parent.items);
+
     try w(alloc, buf, "    node.* = .{{ .kind = .{s}, .tree = tree, .body = .{{ .{s} = prism.{s}.{s}({s}) }} }};\n", .{ s.name, s.name, @typeName(s.Type)[std.mem.findLast(u8, @typeName(s.Type), ".").? + 1 ..], s.ctor_fn, ctor_call.items });
     var has_signal_arg = false;
     for (s.ctor) |a| {
@@ -692,27 +716,19 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
             if (a.kind != .signal) continue;
             try w(alloc, buf, "    if (!{s}_sn.body.{s}.trySubscribe(&b.control, .{s})) {{ tree.last_error = cabi.PRISM_ERR_FULL; return null; }}\n", .{ a.name, bindKindTag(a.signal_kind.?), invalidationTag(a.signal_level.?) });
         }
-    }
-    try raw(alloc, buf, "    cabi.seedBuiltins(node);\n");
-    try raw(alloc, buf, "    node.control().ctx = node;\n");
-    if (has_signal_arg) {
         // Rollback (matches radiobutton.zig.txt): if the tree can't even track the finished Node, its
         // ctor-time subscription must not outlive that failure either -- unsubscribe before returning
         // OOM, or the signal's subscriber list holds a pointer to a Node nobody (not even this tree)
         // has a way to reach again.
-        try raw(alloc, buf, "    tree.node_list.append(tree.galloc, node) catch {\n");
+        try raw(alloc, buf, "    const handle = cabi.commitNode(tree, node) orelse {\n");
         for (s.ctor) |a| {
             if (a.kind != .signal) continue;
             try w(alloc, buf, "        {s}_sn.body.{s}.unsubscribe(&b.control);\n", .{ a.name, bindKindTag(a.signal_kind.?) });
         }
-        try raw(alloc, buf, "        tree.last_error = cabi.PRISM_ERR_OOM;\n        return null;\n    };\n");
+        try raw(alloc, buf, "        return null;\n    };\n    return handle;\n}\n");
     } else {
-        // No signal arg -> no `b` bind above, because an unused local is a compile error in the
-        // GENERATED file, which is the wrong place to learn it.
-        try raw(alloc, buf, "    tree.node_list.append(tree.galloc, node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };\n");
+        try raw(alloc, buf, "    return cabi.commitNode(tree, node);\n}\n");
     }
-    try raw(alloc, buf, "    tree.last_error = cabi.PRISM_OK;\n");
-    try raw(alloc, buf, "    return @ptrCast(node);\n}\n");
 }
 
 fn emitZigSetter(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, st: spec.Setter) !void {
@@ -727,6 +743,8 @@ fn emitZigSetter(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, st: s
     if (st.guard_bind_field) |f| {
         try w(alloc, buf, "    if (b.{s} != null) return cabi.PRISM_ERR_STATE;\n", .{f});
     }
+    if (st.max) |m| try w(alloc, buf, "    if (v > {d}) return cabi.PRISM_ERR_ARG;\n", .{m});
+    if (st.below_field) |f| try w(alloc, buf, "    if (v >= b.{s}) return cabi.PRISM_ERR_ARG;\n", .{f});
     switch (st.kind) {
         .f32, .color => try w(alloc, buf, "    b.{s}(v);\n", .{st.method}),
         .flag => try w(alloc, buf, "    b.{s}(v != 0);\n", .{st.method}),
@@ -979,7 +997,7 @@ pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
         \\    // every open (contextmenu.zig.txt, 01M28T85G).
         \\    if (node.kind != .button and node.kind != .checkbox and node.kind != .radiobutton and node.kind != .tag and node.kind != .contextmenu) return cabi.PRISM_ERR_KIND;
         \\    if (n > 0 and caps == null) return cabi.PRISM_ERR_NULL;
-        \\    cabi.replaceBuf(u16, node.tree.galloc, &node.invoke_caps_buf, cabi.sliceOfU16(caps, n)) catch return cabi.PRISM_ERR_OOM;
+        \\    cabi.replaceBuf(u16, node.tree.galloc, &node.invoke_caps_buf, cabi.sliceOfU16(caps, n) catch |e| return cabi.statusOf(e)) catch return cabi.PRISM_ERR_OOM;
         \\    const held = node.invoke_caps_buf.items;
         \\    // Switch on `body`, NOT on the parallel `kind` field (01M2F31M8): switching on the union
         \\    // makes the active tag the switch's OWN premise, so each arm's pointer capture is proven and
@@ -2233,7 +2251,20 @@ fn cbValueParams(k: spec.CbKind) []const u8 {
 /// Emit ctor-arg setup statements (child handles) + the ctor call itself, binding the result to
 /// `var_name` via `.?` (a NULL ctor return panics the test loudly — the same "must be able to fail"
 /// shape `cabi_test.zig`'s ported tests already use throughout).
+/// Knobs for the NULL-with-count ctor tests (01M970B8B): `null_arg` replaces ctor arg `null_arg`'s pointer(s) with
+/// NULL and its count with 5; with `null_field` also set, the arg is an `items_struct` and instead its element 0's
+/// descriptor `.str` field `null_field` gets `(NULL, 5)`. `adopt` receives one `checkChild` line per child handle
+/// the setup created, so the test can prove none was left parented.
+const CtorOpts = struct {
+    null_arg: ?usize = null,
+    null_field: ?[]const u8 = null,
+    adopt: ?*Buf = null,
+};
 fn emitCtorSetupAndCall(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, var_name: []const u8) !void {
+    try emitCtorSetupAndCallOpts(alloc, buf, s, var_name, .{});
+}
+fn emitCtorSetupAndCallOpts(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, var_name: []const u8, opts: CtorOpts) !void {
+    const buf_start = buf.items.len;
     var f32_i: usize = 0;
     var usize_i: usize = 0;
     var child_i: usize = 0;
@@ -2241,9 +2272,28 @@ fn emitCtorSetupAndCall(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec
     var args_buf = Buf.empty;
     defer args_buf.deinit(alloc);
     var first = true;
-    for (s.ctor) |a| {
+    for (s.ctor, 0..) |a, arg_i| {
         if (!first) try raw(alloc, &args_buf, ", ");
         first = false;
+        const arg_start = args_buf.items.len;
+        defer if (opts.null_arg == arg_i) {
+            args_buf.items.len = arg_start;
+            if (opts.null_field) |f| {
+                // `buf` still holds this arg's `<name>_items` literal; copy it, poison one descriptor string.
+                args_buf.appendSlice(alloc, "&") catch unreachable;
+                args_buf.appendSlice(alloc, a.name) catch unreachable;
+                args_buf.appendSlice(alloc, "_bad, ") catch unreachable;
+                args_buf.appendSlice(alloc, a.name) catch unreachable;
+                args_buf.appendSlice(alloc, "_bad.len") catch unreachable;
+                w(alloc, buf, "    var {s}_bad = {s}_items;\n    {s}_bad[0].{s}_ptr = null;\n    {s}_bad[0].{s}_len = 5;\n", .{ a.name, a.name, a.name, f, a.name, f }) catch unreachable;
+            } else {
+                const repl: []const u8 = switch (a.kind) {
+                    .items_str => "null, null, 5",
+                    else => "null, 5",
+                };
+                args_buf.appendSlice(alloc, repl) catch unreachable;
+            }
+        };
         switch (a.kind) {
             .str => try raw(alloc, &args_buf, "\"x\", 1"),
             .u8 => try raw(alloc, &args_buf, "1"),
@@ -2442,12 +2492,73 @@ fn emitCtorSetupAndCall(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec
             },
         }
     }
+    if (opts.null_arg != null) {
+        // The replaced arg's setup literal is no longer passed anywhere: discard it so it is not an unused local.
+        var lit_it = std.mem.splitScalar(u8, buf.items[buf_start..], '\n');
+        var discards = Buf.empty;
+        defer discards.deinit(alloc);
+        while (lit_it.next()) |line| {
+            if (!std.mem.startsWith(u8, line, "    const ") or std.mem.find(u8, line, " = [_]") == null) continue;
+            const ns = "    const ".len;
+            const ne = std.mem.find(u8, line[ns..], " ").? + ns;
+            try w(alloc, &discards, "    _ = &{s};\n", .{line[ns..ne]});
+        }
+        try raw(alloc, buf, discards.items);
+        try w(alloc, buf, "    try testing.expect(generated.prism_{s}_new(t{s}{s}) == null);\n", .{
+            s.name,
+            if (s.ctor.len > 0) @as([]const u8, ", ") else @as([]const u8, ""),
+            args_buf.items,
+        });
+        try raw(alloc, buf, "    try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));\n");
+        // Every child handle the setup created must still be adoptable: a NULL rejection strands nothing.
+        if (opts.adopt) |ab| {
+            var it = std.mem.splitScalar(u8, buf.items[buf_start..], '\n');
+            while (it.next()) |line| {
+                if (std.mem.find(u8, line, " = generated.prism_textblock_new(t,") == null) continue;
+                const name_start = std.mem.find(u8, line, "const ").? + "const ".len;
+                const name_end = std.mem.find(u8, line[name_start..], " ").? + name_start;
+                try w(alloc, ab, "    try cabi.checkChild(&tree, {s});\n", .{line[name_start..name_end]});
+            }
+        }
+        return;
+    }
     try w(alloc, buf, "    const {s} = generated.prism_{s}_new(t{s}{s}).?;\n", .{
         var_name,
         s.name,
         if (s.ctor.len > 0) @as([]const u8, ", ") else @as([]const u8, ""),
         args_buf.items,
     });
+}
+
+/// One test per array/string ctor arg (and per descriptor `.str` field) passing `(NULL, n > 0)`: the ctor returns NULL
+/// with PRISM_ERR_NULL, and no child handle the call was given is left parented (01M970B8B).
+fn emitNullCountTests(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
+    for (s.ctor, 0..) |a, ai| {
+        switch (a.kind) {
+            .str, .children, .items_str, .items_struct, .items_track, .caps => {},
+            else => continue,
+        }
+        try w(alloc, buf, "test \"generated: prism_{s}_new rejects {s} = (NULL, n > 0) with PRISM_ERR_NULL\" {{\n", .{ s.name, a.name });
+        try raw(alloc, buf, "    var tree = newTree();\n    defer tree.deinit();\n    const t = treePtr(&tree);\n");
+        var adopt = Buf.empty;
+        defer adopt.deinit(alloc);
+        try emitCtorSetupAndCallOpts(alloc, buf, s, "ctrl", .{ .null_arg = ai, .adopt = &adopt });
+        try raw(alloc, buf, adopt.items);
+        try raw(alloc, buf, "}\n\n");
+        if (a.kind == .items_struct) {
+            if (std.mem.eql(u8, a.desc_name.?, "CellButtonDesc")) continue; // its generated literal is empty
+            for (a.desc_fields) |f| {
+                if (f.kind != .str) continue;
+                try w(alloc, buf, "test \"generated: prism_{s}_new rejects {s}[0].{s} = (NULL, n > 0) with PRISM_ERR_NULL\" {{\n", .{ s.name, a.name, f.name });
+                try raw(alloc, buf, "    var tree = newTree();\n    defer tree.deinit();\n    const t = treePtr(&tree);\n");
+                var adopt2 = Buf.empty;
+                defer adopt2.deinit(alloc);
+                try emitCtorSetupAndCallOpts(alloc, buf, s, "ctrl", .{ .null_arg = ai, .null_field = f.name, .adopt = &adopt2 });
+                try raw(alloc, buf, adopt2.items);
+                try raw(alloc, buf, "}\n\n");
+            }
+        }
+    }
 }
 
 fn emitCtorTest(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
@@ -2766,6 +2877,7 @@ pub fn writeGeneratedTestZig(alloc: std.mem.Allocator) ![]u8 {
         // runs against a derived export. An empty field simply produces no test from it; template-only
         // exports no table row describes keep their hand coverage in `cabi_test.zig`.
         try emitCtorTest(alloc, &buf, s);
+        try emitNullCountTests(alloc, &buf, s);
         try emitKindTest(alloc, &buf, s);
         for (s.setters) |st| try emitSetterRoundTrip(alloc, &buf, s, st);
         for (s.binds) |b| try emitBindTest(alloc, &buf, s, b);
@@ -3012,7 +3124,8 @@ test "emitZigCtor: mechanical .caps arena-dupes into an untyped CapSet literal (
     try emitZigCtor(alloc, &buf, testing_only_synth.control_spec);
     const out = buf.items;
     try std.testing.expect(std.mem.find(u8, out, ", caps_ptr: ?[*]const u16, caps_n: usize") != null);
-    try std.testing.expect(std.mem.find(u8, out, "caps_n > 0 and caps_ptr == null") != null);
+    // The NULL-with-count guard is `sliceOfU16`'s own error, mapped through `statusOf`, in PASS 0.
+    try std.testing.expect(std.mem.find(u8, out, "_ = cabi.sliceOfU16(caps_ptr, caps_n) catch |e| { tree.last_error = cabi.statusOf(e); return null; };") != null);
     try std.testing.expect(std.mem.find(u8, out, "cabi.sliceOfU16(caps_ptr, caps_n)") != null);
     try std.testing.expect(std.mem.find(u8, out, ".{ .held = caps_copy }") != null);
 }
@@ -3081,7 +3194,7 @@ test "emitZigCtor: a ctor with NO signal arg emits no body bind (an unused local
     try std.testing.expect(std.mem.find(u8, out, "trySubscribe") == null);
     // ...and the no-signal spec still renders a real ctor, so an emitter that returned early would fail.
     try std.testing.expect(std.mem.find(u8, out, "pub export fn prism_synthplain_new") != null);
-    try std.testing.expect(std.mem.find(u8, out, "tree.node_list.append(tree.galloc, node)") != null);
+    try std.testing.expect(std.mem.find(u8, out, "return cabi.commitNode(tree, node);") != null);
 }
 
 test "emitHeaderProto: mechanical .usize/.signal/.caps render the matching C declaration" {

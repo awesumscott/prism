@@ -216,6 +216,7 @@ public enum ControlState : byte
     Disabled = 0x01,
     Checked = 0x02,
     Selected = 0x04,
+    /// <summary>The pointer router owns this bit: <see cref="Control.State"/> ignores it and keeps the current hover.</summary>
     Hovered = 0x08,
 }
 

@@ -74,14 +74,14 @@ fn buildMenuLevel(
             try list.append(a, .{ .menu_item = .{ .label = "", .separator = true } });
             continue;
         }
-        const label = try cabi.copyToArena(tree, cabi.sliceOf(d.label_ptr, d.label_len));
+        const label = try cabi.copyToArena(tree, cabi.sliceOf(d.label_ptr, d.label_len) catch unreachable); // PASS 0 of `prism_contextmenu_new` checked it
         // The row's author-assigned automation id (01M296ERP) — copied into the arena like `label`, then
         // carried on the `Item` itself (`context_menu.zig`'s `Item.id` doc): `deriveSemFace` copies it
         // verbatim onto that row's re-derived stub on every walk, so it never depends on this row's flat
         // index or depth — an id a C caller left empty (`id_len == 0`) stays empty here too, and the wire
         // sink's own id authoring gate (unchanged) withholds that row's verb exactly as for any other
         // actable `Control` with no id.
-        const id = try cabi.copyToArena(tree, cabi.sliceOf(d.id_ptr, d.id_len));
+        const id = try cabi.copyToArena(tree, cabi.sliceOf(d.id_ptr, d.id_len) catch unreachable);
         if (is_branch) {
             const child_depth = descs[start.*].depth; // == depth+1 given the pre-validated sequence
             const sub_items = try buildMenuLevel(tree, root_node, ctxs, descs, start, child_depth, own_cap, true);
@@ -111,6 +111,17 @@ pub export fn prism_contextmenu_new(t: ?*cabi.PrismTree, items: ?[*]const PrismM
         tree.last_error = cabi.PRISM_ERR_ARG;
         return null;
     }
+    // PASS 0 (01M970B8B): a NULL label or id with a count is PRISM_ERR_NULL, before anything is allocated.
+    for (descs) |d| {
+        _ = cabi.sliceOf(d.label_ptr, d.label_len) catch |e| {
+            tree.last_error = cabi.statusOf(e);
+            return null;
+        };
+        _ = cabi.sliceOf(d.id_ptr, d.id_len) catch |e| {
+            tree.last_error = cabi.statusOf(e);
+            return null;
+        };
+    }
     // `node` is allocated FIRST (before the menu items, which need a stable *Node to close over) --
     // an arena allocation never moves, so this address is final even though `node.*` isn't written
     // until every item is built.
@@ -124,10 +135,7 @@ pub export fn prism_contextmenu_new(t: ?*cabi.PrismTree, items: ?[*]const PrismM
     };
     var start: usize = 0;
     const roots = buildMenuLevel(tree, node, ctxs, descs, &start, 0, prism.PUBLIC, false) catch |err| {
-        tree.last_error = switch (err) {
-            error.OutOfMemory => cabi.PRISM_ERR_OOM,
-            error.Arg => cabi.PRISM_ERR_ARG,
-        };
+        tree.last_error = cabi.statusOf(err);
         return null;
     };
     // Belt-and-suspenders, mirroring treeview.zig.txt's R3 note: `checkDepthSeq` + `buildMenuLevel`'s own
@@ -149,14 +157,7 @@ pub export fn prism_contextmenu_new(t: ?*cabi.PrismTree, items: ?[*]const PrismM
     const b = node.bodyOf(.contextmenu).?; // just written above; a proven pointer (01M2F31M8)
     b.initInPlace(roots);
     armKeyboard(node);
-    cabi.seedBuiltins(node);
-    node.control().ctx = node;
-    tree.node_list.append(tree.galloc, node) catch {
-        tree.last_error = cabi.PRISM_ERR_OOM;
-        return null;
-    };
-    tree.last_error = cabi.PRISM_OK;
-    return @ptrCast(node);
+    return cabi.commitNode(tree, node);
 }
 
 /// Scan the overlay for `node`'s OWN entry, returning its rect if present (needed as `subRectFor`'s
@@ -297,11 +298,11 @@ pub export fn prism_contextmenu_open_submenu(c: ?*cabi.PrismControl, caps: ?[*]c
         return null;
     }
     const tree = node.tree;
-    if (n > 0 and caps == null) {
-        tree.last_error = cabi.PRISM_ERR_NULL;
+    const capset = cabi.capSetOf(caps, n) catch |e| {
+        tree.last_error = cabi.statusOf(e);
         return null;
-    }
-    const child = openSubmenuOf(node, cabi.capSetOf(caps, n)) catch |err| {
+    };
+    const child = openSubmenuOf(node, capset) catch |err| {
         tree.last_error = switch (err) {
             error.State => cabi.PRISM_ERR_STATE,
             error.Denied => cabi.PRISM_ERR_DENIED,
@@ -342,7 +343,7 @@ pub export fn prism_contextmenu_on_invoke(c: ?*cabi.PrismControl, fn_: ?cabi.Pri
 pub export fn prism_contextmenu_move(c: ?*cabi.PrismControl, delta: i32) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.contextmenu) orelse return cabi.PRISM_ERR_KIND;
-    b.move(@intCast(delta));
+    b.move(cabi.moveDelta(delta, b.items.len));
     return cabi.PRISM_OK;
 }
 /// Activate the highlighted row under `caps` (empty/NULL = PUBLIC only) — fires `on_invoke` with its
@@ -350,8 +351,7 @@ pub export fn prism_contextmenu_move(c: ?*cabi.PrismControl, delta: i32) callcon
 pub export fn prism_contextmenu_activate(c: ?*cabi.PrismControl, caps: ?[*]const u16, n: usize, out_fired: ?*u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.contextmenu) orelse return cabi.PRISM_ERR_KIND;
-    if (n > 0 and caps == null) return cabi.PRISM_ERR_NULL;
-    const fired = b.activate(cabi.capSetOf(caps, n));
+    const fired = b.activate(cabi.capSetOf(caps, n) catch |e| return cabi.statusOf(e));
     if (out_fired) |o| o.* = @intFromBool(fired);
     return cabi.PRISM_OK;
 }

@@ -20,7 +20,7 @@ fn buildForest(tree: *cabi.Tree, descs: []const PrismTreeNodeDesc, start: *usize
     while (start.* < descs.len and descs[start.*].depth == depth) {
         const d = descs[start.*];
         start.* += 1;
-        const label = try cabi.copyToArena(tree, cabi.sliceOf(d.label_ptr, d.label_len));
+        const label = try cabi.copyToArena(tree, cabi.sliceOf(d.label_ptr, d.label_len) catch unreachable); // checked in `prism_treeview_new`'s PASS 0
         var children: []prism.TreeNode = &.{};
         if (start.* < descs.len and descs[start.*].depth > depth) {
             children = try buildForest(tree, descs, start, descs[start.*].depth);
@@ -47,6 +47,13 @@ pub export fn prism_treeview_new(t: ?*cabi.PrismTree, nodes: ?[*]const PrismTree
         tree.last_error = cabi.PRISM_ERR_ARG;
         return null;
     }
+    // PASS 0 (01M970B8B): a NULL label with a count is PRISM_ERR_NULL, caught before anything is built.
+    for (descs) |d| {
+        _ = cabi.sliceOf(d.label_ptr, d.label_len) catch |e| {
+            tree.last_error = cabi.statusOf(e);
+            return null;
+        };
+    }
     var start: usize = 0;
     const roots = buildForest(tree, descs, &start, 0) catch {
         tree.last_error = cabi.PRISM_ERR_OOM;
@@ -68,21 +75,15 @@ pub export fn prism_treeview_new(t: ?*cabi.PrismTree, nodes: ?[*]const PrismTree
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     } } };
-    cabi.seedBuiltins(node);
-    node.control().ctx = node;
-    tree.node_list.append(tree.galloc, node) catch {
-        tree.last_error = cabi.PRISM_ERR_OOM;
-        return null;
-    };
-    tree.last_error = cabi.PRISM_OK;
-    return @ptrCast(node);
+    return cabi.commitNode(tree, node);
 }
 
-/// Set the selection cursor to `row_index` (a visible-row index) — `TreeView.setCursor`'s own public
-/// contract: a no-op on an out-of-range index (the native tree is the authority).
+/// Set the selection cursor to `row_index` (a visible-row index). An index past the last visible row is
+/// PRISM_ERR_ARG and leaves the cursor alone (c-abi.md §5's out-of-range invariant).
 pub export fn prism_treeview_set_cursor(c: ?*cabi.PrismControl, row_index: u32) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.treeview) orelse return cabi.PRISM_ERR_KIND;
+    if (row_index >= b.rows.len) return cabi.PRISM_ERR_ARG;
     b.setCursor(@intCast(row_index));
     return cabi.PRISM_OK;
 }

@@ -168,6 +168,13 @@ pub const CtorArg = struct {
     /// A frozen entry leaves it null: its template performs its own subscription (or, like RadioButton,
     /// deliberately does not — see `ArgKind`'s doc), never this generic post-construction subscribe.
     signal_level: ?InvalidationLevel = null,
+    /// Optional INCLUSIVE upper bound on a scalar arg (TimePicker's hour 23, minute 59): a larger value is
+    /// PRISM_ERR_ARG in PASS 0, never a clamp or a wrap (c-abi.md §5's out-of-range invariant, 01M970B8B).
+    max: ?u32 = null,
+    /// Optional: another scalar ctor arg's `name`; this arg must be strictly BELOW it (Stepper's `current`
+    /// below `step_count`, Pagination's below `page_count`), else PRISM_ERR_ARG. A count of 0 counts as 1,
+    /// the way the control's own `init` normalizes it.
+    below: ?[]const u8 = null,
 };
 
 pub const BindKind = enum { str, u8, u32, f32 };
@@ -231,6 +238,12 @@ pub const Setter = struct {
     /// PRISM_ERR_STATE while that signal is bound (a raw write would otherwise be silently shadowed:
     /// the bound signal, not the local value, still drives what's displayed/read).
     guard_bind_field: ?[]const u8 = null,
+    /// Optional INCLUSIVE upper bound on the written value (TimePicker's hour 23, minute 59): a larger value is
+    /// PRISM_ERR_ARG and leaves the control unchanged, where the control's own setter would wrap or clamp it.
+    max: ?u32 = null,
+    /// Optional: names a control field holding a count (`step_count`, `page_count`); the written value must be
+    /// strictly below it, else PRISM_ERR_ARG with the control unchanged.
+    below_field: ?[]const u8 = null,
 };
 
 /// How a generated setter/bind test observes that a value change actually RENDERED (not merely that
@@ -348,9 +361,9 @@ pub const specs = [_]ControlSpec{
     } },
     .{ .name = "stepper", .Type = prism.Stepper, .kind_tag = 10, .ctor = &.{
         .{ .name = "step_count", .kind = .u32_as_usize },
-        .{ .name = "current", .kind = .u32_as_usize },
+        .{ .name = "current", .kind = .u32_as_usize, .below = "step_count" },
     }, .setters = &.{
-        .{ .suffix = "current", .method = "setCurrent", .kind = .u32_as_usize, .guard_bind_field = "step_sig" },
+        .{ .suffix = "current", .method = "setCurrent", .kind = .u32_as_usize, .guard_bind_field = "step_sig", .below_field = "step_count" },
     }, .binds = &.{
         .{ .suffix = "step", .field = "step_sig", .kind = .u32, .level = .visual },
     }, .callbacks = &.{
@@ -420,9 +433,9 @@ pub const specs = [_]ControlSpec{
     } },
     .{ .name = "pagination", .Type = prism.Pagination, .kind_tag = 22, .ctor = &.{
         .{ .name = "page_count", .kind = .u32_as_usize },
-        .{ .name = "current", .kind = .u32_as_usize },
+        .{ .name = "current", .kind = .u32_as_usize, .below = "page_count" },
     }, .setters = &.{
-        .{ .suffix = "page", .method = "setPage", .kind = .u32_as_usize, .guard_bind_field = "page_sig" },
+        .{ .suffix = "page", .method = "setPage", .kind = .u32_as_usize, .guard_bind_field = "page_sig", .below_field = "page_count" },
     }, .binds = &.{
         .{ .suffix = "page", .field = "page_sig", .kind = .u32, .level = .visual },
     }, .callbacks = &.{
@@ -476,11 +489,11 @@ pub const specs = [_]ControlSpec{
 
     // ── TimePicker / ColorPicker — the two on_change shapes needing the new CbKind members ───────────
     .{ .name = "timepicker", .Type = prism.TimePicker, .kind_tag = 34, .ctor = &.{
-        .{ .name = "hour", .kind = .u8 },
-        .{ .name = "minute", .kind = .u8 },
+        .{ .name = "hour", .kind = .u8, .max = 23 },
+        .{ .name = "minute", .kind = .u8, .max = 59 },
     }, .setters = &.{
-        .{ .suffix = "hour", .method = "setHour", .kind = .color, .guard_bind_field = "hour_sig" },
-        .{ .suffix = "minute", .method = "setMinute", .kind = .color, .guard_bind_field = "minute_sig" },
+        .{ .suffix = "hour", .method = "setHour", .kind = .color, .guard_bind_field = "hour_sig", .max = 23 },
+        .{ .suffix = "minute", .method = "setMinute", .kind = .color, .guard_bind_field = "minute_sig", .max = 59 },
     }, .binds = &.{
         .{ .suffix = "hour", .field = "hour_sig", .kind = .u8, .level = .visual },
         .{ .suffix = "minute", .field = "minute_sig", .kind = .u8, .level = .visual },
