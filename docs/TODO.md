@@ -13,13 +13,9 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Depend on wgz by URL, one instance per build, and wire `wgz_input` for every Windows build (wgz decision 2026-12-06, after wgz 01M9746J7).
 - [ ] `01M978DQN` Win32 backend decodes scancodes through wgz_input; prism's scancode table deleted
   Split out of 28-key-residue item 5 (2026-12-06) so the rest of 28 and everything after it need not wait for wgz.
-- [c] `01M970B91` (seq 38) Terminal hosts: one platform-free input pump, Windows console Shift-Tab and non-ASCII, ESC+UTF-8, EOF/error is quit, resize without double free, Enix arm honours Options, explicit RunError
-  Stem: 13-terminal
-- [c] `01M970B92` (seq 39) Assorted control fixes: Avatar/Spinner/Checkbox/Tag/Breadcrumb/ComboBox/ToolBar/StatusBar/MessageBox/menu mnemonics/WindowLeaf/TabControl/FrameClock/Accordion
-  Stem: 14b-misc-controls
-- [ ] `01M970B94` (seq 40) Desktop key mapping uses the layout's character; desktop_verify test hygiene; live_gallery/runapp_demo run on the real loops
+- [c] `01M970B94` (seq 40) Desktop key mapping uses the layout's character; desktop_verify test hygiene; live_gallery/runapp_demo run on the real loops
   Stem: 13b-desktop-examples
-- [ ] `01M970B95` (seq 41) Delete Control.native_paint and setNativePaintAll: a paint-capable node always paints on a native surface
+- [c] `01M970B95` (seq 41) Delete Control.native_paint and setNativePaintAll: a paint-capable node always paints on a native surface
   Stem: 20a-native-paint
 - [ ] `01M970B96` (seq 42) Pixel buffer construction invariants: Framebuffer/PixelSurface wrap checks geometry, CellAdapter owns its scroll origin, theme FontRef removed, bevel_depth an enum
   Stem: 20b-pixel-construction
