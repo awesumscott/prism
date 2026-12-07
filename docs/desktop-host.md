@@ -182,8 +182,8 @@ platform or setting here with no prism change beyond the build's target check.
     comptime (`supported` is Windows or Linux that is not Android; `has_desktop_window`, `runApp` and the C ABI follow from the
     build option as before, and `run_app.zig`'s `NoWindowSystem` is what any other target answers). The loop, the tick, the present
     and the handoff are shared; the differences are the window's creation (`HostWindow.create(alloc, utf8_title, w, h, true, .auto)`,
-    `ChildWindow.create(alloc, .{ .host = host }, ...)`), the ids `Options.on_open` sees (`Window.host_window` and `child_window`, and `child`, wgz's `ChildWindow`, for a test that drives its IME
-    are `HWND`s or X window ids), and a damage hook (an X server with no compositor throws a covered window's contents away and
+    `ChildWindow.create(alloc, .{ .host = host }, ...)`), the ids `Options.on_open` sees (`Window.host_window` and `child_window`
+    are `HWND`s or X window ids; a test that drives wgz's IME gets the `ChildWindow` from `Options.on_window`, on the window thread), and a damage hook (an X server with no compositor throws a covered window's contents away and
     sends `Expose`; the hook is `FrameLoop.invalidate`, and the texture is whole, so one more frame restores it).
     - *No display.* `DISPLAY` unset, empty or malformed, a server that cannot be reached, or one that refuses the connection
       (`NoDisplay`, `ConnectFailed`, `AuthFailed` in wgz) is `error.NoWindowSystem`, so `PRISM_ERR_UNSUPPORTED` through
