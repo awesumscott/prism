@@ -1273,3 +1273,6 @@
 {"op":"dep","from":"01M970B9YRN0AY0KEXQD84QJJF","to":"01M98QBSEC8XSG05E176FGKA1W","ts":1796663010797}
 {"op":"setState","id":"01M98QBSEC8XSG05E176FGKA1W","state":"leased","holder":"lane-30","ts":1796663010827}
 {"op":"setState","id":"01M970B9D7DM4XGETNN4K1HBTY","state":"done","ts":1796663254718}
+{"op":"appendBody","id":"01M98QBSEC8XSG05E176FGKA1W","text":"Amended (2026-12-07, orchestrator): the fix is wgz's own sharing contract, not a re-export. prism takes its full wgz instance with b.lazyDependency(\"wgz\", wgz_build.depArgs(b, target, optimize)) (wgz build.zig depArgs; A2's native/a2map does the same), drops its own gpu-impl option (wgz's options(b) declares it, with wgz's defaults), keeps input_only and the Enix/pkg_hash rules; package-check gets an A2-shaped consumer passing depArgs at the same pin. Sabotage: prism's old hand-built args -> \"file exists in modules wgz and wgz0\".","ts":1796663531741}
+{"op":"setState","id":"01M98QBSEC8XSG05E176FGKA1W","state":"done","ts":1796664672621}
+{"op":"setState","id":"01M970B9YRN0AY0KEXQD84QJJF","state":"leased","holder":"lane-19","ts":1796664737475}
