@@ -1877,6 +1877,7 @@ pub const CellAdapter = struct {
                     // no prior-frame bytes leak through — mirrors framebuffer.present's all-zero-row path
                     // for cont cells. fillRect folds `origin_y` + clips to the surface (absolute `py`).
                     ps.fillRect(.{ .x = px, .y = py, .w = clip_w, .h = clip_h }, bg);
+                    if (cell.underline and clip_h == ch_px) ps.fillRect(.{ .x = px, .y = py + clip_h - 1, .w = clip_w, .h = 1 }, ps.theme.resolveCell(cell.fg, false));
                     continue;
                 }
                 // Resolve cell colors through the pixel theme (bridges ANSI enum → truecolor)
@@ -1894,6 +1895,7 @@ pub const CellAdapter = struct {
                 // band row `ty` and the band-relative height budget.
                 const avail_h = @min(clip_h, ps.height - ty);
                 bitmapGlyphDraw(ps.pixels, ps.pitch, px, ty, avail_w, avail_h, cp, fg, bg, font);
+                if (cell.underline and clip_h == ch_px) ps.fillRect(.{ .x = px, .y = py + clip_h - 1, .w = avail_w, .h = 1 }, fg);
             }
         }
     }

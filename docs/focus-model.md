@@ -105,6 +105,11 @@ prism; only the window's keyboard is outside it. Consequences:
 - The key owner is read from the ONE function routing reads (`keyOwner`), so the projected focus cannot
   disagree with where a key actually goes.
 
+A focus move inside the tree (the ring moved) or a host focus loss also ends the IME composition drawn in the control
+that had focus: a move commits the composition's text into that control first (as a committed `text` would) and asks
+the host to discard the IME's copy (`PixelSession.takeCompositionCancel`); a host focus loss only clears the drawing,
+because the platform's commit arrives before the loss.
+
 ### The visual consumption point
 
 The cell render body already receives a `*Surface`, and `Surface.theme` is the established precedent:

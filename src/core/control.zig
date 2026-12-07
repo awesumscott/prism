@@ -21,6 +21,8 @@ const Rect = geometry.Rect;
 const Surface = @import("surface.zig").Surface;
 const KeyEdge = @import("../input/key.zig").KeyEdge;
 pub const Keystroke = @import("../input/key.zig").Keystroke;
+/// Byte range into an IME preedit (declared in `text/edit.zig`, which imports only `unicode`, so no cycle).
+pub const PreeditCursor = @import("../text/edit.zig").PreeditCursor;
 const pointer = @import("../input/pointer.zig");
 const LayoutContext = @import("layout.zig").LayoutContext;
 const Theme = @import("theme.zig").Theme;
@@ -627,6 +629,10 @@ pub const Control = struct {
         /// by `expectTextCaret` in that control's own test block); null on every other control. A
         /// control never measured returns the empty rect.
         text_caret: ?*const fn (*const Control) Rect = null,
+        /// The IME composition in progress, to draw at the caret; never part of the control's text. Empty `text`
+        /// clears it. `cursor` is a byte range into `text` (`start == end`: a caret; wider: the clause being
+        /// converted). Set only on text controls.
+        text_preedit: ?*const fn (*Control, text: []const u8, cursor: ?PreeditCursor) void = null,
         /// Whether this text control is MULTI-LINE right now (Enter inserts a line break and Up/Down move the caret
         /// between lines). The arrow rule (`FocusRing.handleArrow`) keeps
         /// Up/Down in such a field when it declines them at its first or last line, as a native multi-line field does,
@@ -745,6 +751,13 @@ pub const Control = struct {
     /// import break); the control's `paint` body restores it. `rect` is the arranged PIXEL rect.
     pub fn paint(self: *const Control, painter: *anyopaque, rect: Rect, theme: *const Theme) void {
         self.vtable.paint.?(self, painter, rect, theme);
+    }
+    /// Hand the IME composition to this control to draw at its caret (`VTable.text_preedit`). False when the
+    /// control draws none.
+    pub fn setPreedit(c: *Control, text: []const u8, cursor: ?PreeditCursor) bool {
+        const h = c.vtable.text_preedit orelse return false;
+        h(c, text, cursor);
+        return true;
     }
     /// Deliver one keystroke to `on_keystroke`. False when there is no handler or it declined.
     pub fn keystroke(self: *Control, ks: Keystroke) bool {

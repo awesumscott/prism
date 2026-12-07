@@ -13,6 +13,49 @@ pub const State = struct { len: usize = 0, caret: usize = 0, anchor: ?usize = nu
 pub const Range = struct { lo: usize, hi: usize };
 pub const Outcome = enum { rejected, unchanged, changed };
 
+/// The most bytes of IME composition a control keeps.
+pub const max_preedit: usize = 256;
+/// A byte range into the preedit text: `start == end` is a caret, wider is the clause being converted.
+pub const PreeditCursor = struct { start: u16, end: u16 };
+
+/// The IME composition in progress: drawn at the caret, never in the buffer. Fixed storage, no allocation.
+pub const Preedit = struct {
+    bytes: [max_preedit]u8 = undefined,
+    len: u16 = 0,
+    cur: PreeditCursor = .{ .start = 0, .end = 0 },
+
+    /// Take `txt` (cut at a scalar boundary to `max_preedit`) and its cursor: null puts both ends at the end;
+    /// else the pair is ordered, clamped to the text, and each end moved down to a scalar boundary.
+    pub fn set(self: *Preedit, txt: []const u8, cursor: ?PreeditCursor) void {
+        const cut = unicode.cutScalar(txt, max_preedit);
+        @memcpy(self.bytes[0..cut.len], cut);
+        self.len = @intCast(cut.len);
+        const c = cursor orelse {
+            self.cur = .{ .start = self.len, .end = self.len };
+            return;
+        };
+        const lo = @min(@min(c.start, c.end), self.len);
+        const hi = @min(@max(c.start, c.end), self.len);
+        self.cur = .{
+            .start = @intCast(unicode.floorScalar(cut, lo)),
+            .end = @intCast(unicode.floorScalar(cut, hi)),
+        };
+    }
+
+    pub fn clear(self: *Preedit) void {
+        self.len = 0;
+        self.cur = .{ .start = 0, .end = 0 };
+    }
+
+    pub fn slice(self: *const Preedit) []const u8 {
+        return self.bytes[0..self.len];
+    }
+
+    pub fn active(self: *const Preedit) bool {
+        return self.len > 0;
+    }
+};
+
 pub fn text(buf: []const u8, st: State) []const u8 {
     return buf[0..st.len];
 }
@@ -264,4 +307,25 @@ test "encode" {
     var out: [4]u8 = undefined;
     try std.testing.expectEqualStrings("€", encode(0x20AC, &out));
     try std.testing.expectEqualStrings("", encode(0xD800, &out));
+}
+
+test "Preedit.set cuts at a scalar boundary and snaps the cursor" {
+    var p: Preedit = .{};
+    var big: [257]u8 = undefined;
+    @memset(big[0..255], 'a');
+    big[255] = 0xC3;
+    big[256] = 0xA9; // é straddles the cap
+    p.set(&big, null);
+    try std.testing.expectEqual(@as(u16, 255), p.len);
+    try std.testing.expectEqual(PreeditCursor{ .start = 255, .end = 255 }, p.cur);
+    p.set("a\u{e9}", .{ .start = 2, .end = 1 }); // é at 1..3; 2 is inside it
+    try std.testing.expectEqual(PreeditCursor{ .start = 1, .end = 1 }, p.cur);
+    p.set("a\u{e9}", .{ .start = 9, .end = 0 });
+    try std.testing.expectEqual(PreeditCursor{ .start = 0, .end = 3 }, p.cur);
+    p.set("ab", null);
+    try std.testing.expectEqual(PreeditCursor{ .start = 2, .end = 2 }, p.cur);
+    try std.testing.expect(p.active());
+    p.clear();
+    try std.testing.expect(!p.active());
+    try std.testing.expectEqualStrings("", p.slice());
 }

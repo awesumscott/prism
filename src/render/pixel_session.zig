@@ -25,6 +25,8 @@ const FocusRing = @import("../input/focus.zig").FocusRing;
 const FrameGate = @import("../scheduling/frame_gate.zig").FrameGate;
 const key_edges = @import("../input/key_edges.zig");
 const key_mod = @import("../input/key.zig");
+const edit_mod = @import("../text/edit.zig");
+const unicode = @import("../text/unicode.zig");
 const pointer_mod = @import("../input/pointer.zig");
 
 const Control = core.Control;
@@ -95,6 +97,15 @@ pub const PixelSession = struct {
     /// The cell grid tiling the pixel buffer: blank in the native look, the render target in the cell look.
     cells: ?core.Surface = null,
     host_focused: bool = true,
+    /// The control the host's composition was handed to (`preedit`); null when none is in progress. Compared by
+    /// address only unless it is still in the focus ring, so a control that was freed is never touched.
+    preedit_owner: ?*Control = null,
+    /// A copy of the composition's text (`preedit`), so a focus move can commit it into its owner.
+    preedit_text: [edit_mod.max_preedit]u8 = undefined,
+    preedit_len: u16 = 0,
+    /// An internal focus move committed the composition into its owner: the host tells the IME to discard
+    /// what it still holds (`takeCompositionCancel`), or it would commit the same text into the new field.
+    composition_cancel_pending: bool = false,
     /// Hover, press, capture and the held buttons (the pointer's pairing table).
     router: pointer_mod.PointerRouter = .{},
     /// Which recipient consumed each held key's `down` (the pairing table).
@@ -199,6 +210,7 @@ pub const PixelSession = struct {
     /// focused control takes none. Returns the scalars delivered.
     pub fn text(self: *PixelSession, utf8: []const u8) u32 {
         if (!std.unicode.utf8ValidateSlice(utf8)) return 0;
+        self.dropPreedit(.commit); // a commit ends the composition
         if (!self.textFocused()) return 0;
         var n: u32 = 0;
         var it = (std.unicode.Utf8View.init(utf8) catch return 0).iterator();
@@ -208,6 +220,73 @@ pub const PixelSession = struct {
             n += 1;
         }
         return n;
+    }
+
+    /// The IME composition in progress, drawn by the focused text control at its caret and never part of its text;
+    /// empty `utf8` clears it. `cursor` is a byte range into `utf8`. Invalid UTF-8 counts as empty. False when no
+    /// control is focused or the focused control draws no composition.
+    pub fn preedit(self: *PixelSession, utf8: []const u8, cursor: ?core.PreeditCursor) bool {
+        const txt = if (std.unicode.utf8ValidateSlice(utf8)) utf8 else "";
+        const f = (self.cfg.ring orelse return false).focused() orelse return false;
+        if (f.vtable.text_preedit == null) return false;
+        // A composition in another control (focus moved since) ends first.
+        if (self.preedit_owner != null and self.preedit_owner.? != f) self.dropPreedit(.commit_if_moved);
+        _ = f.setPreedit(txt, cursor);
+        if (txt.len > 0) {
+            self.preedit_owner = f;
+            const kept = unicode.cutScalar(txt, edit_mod.max_preedit);
+            @memcpy(self.preedit_text[0..kept.len], kept);
+            self.preedit_len = @intCast(kept.len);
+        } else {
+            self.preedit_owner = null;
+            self.preedit_len = 0;
+        }
+        return true;
+    }
+
+    /// Whether an internal focus move committed a composition into its old owner since the last call; clears the
+    /// flag. The host then tells the IME to discard the composition it still holds.
+    pub fn takeCompositionCancel(self: *PixelSession) bool {
+        const was = self.composition_cancel_pending;
+        self.composition_cancel_pending = false;
+        return was;
+    }
+
+    const DropWhen = enum {
+        /// Only when the owner is no longer the focused control: an internal focus move, which commits.
+        commit_if_moved,
+        /// A commit arrived: the composition ends wherever its owner is; its text is inserted only after a focus move.
+        commit,
+        /// The host lost focus: its commit already arrived (the platform delivers empty preedit, then the
+        /// text, then focus loss), so only the drawing is cleared; the text is never inserted.
+        host_focus_lost,
+    };
+
+    /// End the composition drawn in `preedit_owner`. After an internal focus move (the owner is not the focused
+    /// control) its text is inserted into the owner, as a committed `text` would be, and
+    /// `composition_cancel_pending` is set. An owner no longer in the focus ring may be freed: it is dropped without a call.
+    fn dropPreedit(self: *PixelSession, when: DropWhen) void {
+        const owner = self.preedit_owner orelse return;
+        const focused = if (self.cfg.ring) |r| r.focused() else null;
+        if (when == .commit_if_moved and focused == owner) return;
+        const moved = when != .host_focus_lost and focused != owner;
+        self.preedit_owner = null;
+        const n = self.preedit_len;
+        self.preedit_len = 0;
+        const ring = self.cfg.ring orelse return;
+        for (ring.items) |it| {
+            if (it != owner) continue;
+            _ = owner.setPreedit("", null);
+            if (moved) {
+                var iter = (std.unicode.Utf8View.init(self.preedit_text[0..n]) catch return).iterator();
+                while (iter.nextCodepoint()) |cp| {
+                    const ks = key_mod.Keystroke.fromScalar(cp) orelse continue;
+                    _ = owner.keystroke(ks);
+                }
+                self.composition_cancel_pending = true;
+            }
+            return;
+        }
     }
 
     /// Replace the face measure and paint share (a host that learns its device pixel ratio after `init`
@@ -264,6 +343,7 @@ pub const PixelSession = struct {
     }
 
     pub fn hostFocus(self: *PixelSession, focused: bool) void {
+        if (!focused) self.dropPreedit(.host_focus_lost);
         // A host that lost focus will never see the matching key-ups or the pointer's up.
         if (!focused) self.releaseInput();
         if (self.host_focused == focused) return;
@@ -327,6 +407,7 @@ pub const PixelSession = struct {
     /// One frame: the app's tick, the quit check, the gate, the paint. `now` is the host's monotonic
     /// frame time, handed to the tick.
     pub fn frame(self: *PixelSession, now: core.Instant) FrameResult {
+        self.dropPreedit(.commit_if_moved);
         if (self.cfg.on_tick) |tick| tick(self.cfg.tick_ctx, .{ .now = now });
         if (self.cfg.quit_requested) |qr| if (qr.*) return .quit;
         if (self.cells == null) return .idle;
@@ -2188,4 +2269,131 @@ test "resizeScaled: a face left pending by a failed call is superseded by a late
     try testing.expectEqual(h1, sess.metrics.line_height);
     try sess.resize(64, 32, 0); // nor on a plain resize afterwards
     try testing.expectEqual(h1, sess.metrics.line_height);
+}
+
+// ── IME composition (01M972P6X) ─────────────────────────────────────────────────────────────────
+
+/// Two TextInputs and a Button in a ring, in a session of their own.
+const TwoFields = struct {
+    a: controls.TextInput = undefined,
+    b: controls.TextInput = undefined,
+    btn: Button = undefined,
+    items: [3]*Control = undefined,
+    kids: [3]*Control = undefined,
+    panel: StackPanel = undefined,
+    ring: FocusRing = undefined,
+    sess: *PixelSession = undefined,
+    fn init(self: *TwoFields) !void {
+        self.a = controls.TextInput.init();
+        self.b = controls.TextInput.init();
+        self.btn = Button.init("b", &.{});
+        self.items = .{ &self.a.control, &self.b.control, &self.btn.control };
+        self.kids = self.items;
+        self.panel = StackPanel.init(&self.kids);
+        self.ring = FocusRing.init(&self.items);
+        self.sess = try PixelSession.init(testing.allocator, &self.panel.control, .{ .ring = &self.ring });
+        try self.sess.resize(320, 120, 0);
+        _ = self.sess.frame(core.Instant.fromMicros(0));
+    }
+    fn deinit(self: *TwoFields) void {
+        self.sess.deinit();
+    }
+};
+
+test "preedit reaches the focused text control; no text control focused answers false" {
+    var f: TwoFields = undefined;
+    try f.init();
+    defer f.deinit();
+    try testing.expect(f.sess.preedit("に", null));
+    try testing.expectEqualStrings("に", f.a.preedit.slice());
+    try testing.expect(f.sess.preedit("bad\xE3", null)); // invalid UTF-8 counts as empty
+    try testing.expect(!f.a.preedit.active());
+    _ = f.ring.focus(&f.btn.control);
+    try testing.expect(!f.sess.preedit("に", null));
+    f.sess.replaceRing(null);
+    try testing.expect(!f.sess.preedit("に", null));
+}
+
+test "moving focus clears the owner's preedit at the next frame" {
+    var f: TwoFields = undefined;
+    try f.init();
+    defer f.deinit();
+    try testing.expect(f.sess.preedit("に", null));
+    _ = f.ring.focus(&f.b.control);
+    _ = f.sess.frame(core.Instant.fromMicros(1));
+    try testing.expect(!f.a.preedit.active());
+    try testing.expect(!f.b.preedit.active());
+}
+
+test "an internal focus move commits the preedit into the old field and requests a cancel" {
+    var f: TwoFields = undefined;
+    try f.init();
+    defer f.deinit();
+    f.a.setText("x");
+    try testing.expect(f.sess.preedit("にほ", null));
+    _ = f.ring.focus(&f.b.control);
+    _ = f.sess.frame(core.Instant.fromMicros(1));
+    try testing.expectEqualStrings("xにほ", f.a.slice());
+    try testing.expectEqualStrings("", f.b.slice());
+    try testing.expect(!f.a.preedit.active());
+    try testing.expect(f.sess.takeCompositionCancel());
+    try testing.expect(!f.sess.takeCompositionCancel());
+}
+
+test "host focus loss clears it" {
+    var f: TwoFields = undefined;
+    try f.init();
+    defer f.deinit();
+    try testing.expect(f.sess.preedit("に", null));
+    f.sess.hostFocus(false);
+    try testing.expect(!f.a.preedit.active());
+    try testing.expectEqualStrings("", f.a.slice()); // the commit is the platform's to send, never ours
+    try testing.expect(!f.sess.takeCompositionCancel());
+}
+
+test "host focus loss does not double-insert" {
+    var f: TwoFields = undefined;
+    try f.init();
+    defer f.deinit();
+    try testing.expect(f.sess.preedit("に", null));
+    try testing.expect(f.sess.preedit("", null)); // the platform's order: empty preedit,
+    _ = f.sess.text("に"); // the commit,
+    f.sess.hostFocus(false); // then focus loss
+    try testing.expectEqualStrings("に", f.a.slice());
+    try testing.expect(!f.sess.takeCompositionCancel());
+}
+
+test "a commit clears it before the text lands" {
+    var f: TwoFields = undefined;
+    try f.init();
+    defer f.deinit();
+    try testing.expect(f.sess.preedit("に", null));
+    _ = f.sess.text("日");
+    try testing.expectEqualStrings("日", f.a.slice());
+    try testing.expect(!f.a.preedit.active());
+    try testing.expect(f.sess.preedit_owner == null);
+}
+
+var hook_calls: u32 = 0;
+fn countingHook(_: *Control, _: []const u8, _: ?core.PreeditCursor) void {
+    hook_calls += 1;
+}
+
+test "an owner no longer in the ring is dropped without a call" {
+    var f: TwoFields = undefined;
+    try f.init();
+    defer f.deinit();
+    var counting = f.a.control.vtable.*;
+    counting.text_preedit = countingHook;
+    f.a.control.vtable = &counting;
+    hook_calls = 0;
+    try testing.expect(f.sess.preedit("に", null));
+    try testing.expectEqual(@as(u32, 1), hook_calls);
+    // The control leaves the ring (it may be freed): the owner is dropped, never called.
+    var rest = [_]*Control{ &f.b.control, &f.btn.control };
+    f.ring.replace(&rest);
+    _ = f.sess.frame(core.Instant.fromMicros(1));
+    try testing.expectEqual(@as(u32, 1), hook_calls);
+    try testing.expect(f.sess.preedit_owner == null);
+    try testing.expect(!f.sess.takeCompositionCancel());
 }

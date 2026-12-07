@@ -75,6 +75,7 @@ pub fn diffChunk(old: *const Surface, new: *const Surface, out: *AnsiBuf, cur: *
     if (old.w != new.w or old.h != new.h) return error.DimensionMismatch;
     var cur_fg: ?Color = null;
     var cur_bg: ?Color = null;
+    var cur_ul = false;
     const total = @as(usize, new.w) * new.h;
     while (cur.next < total) : (cur.next += 1) {
         const y: u16 = @intCast(cur.next / new.w);
@@ -83,6 +84,7 @@ pub fn diffChunk(old: *const Surface, new: *const Surface, out: *AnsiBuf, cur: *
         if (std.meta.eql(old.at(x, y), nc)) continue;
         if (nc.cont) continue; // a wide glyph's right half — emitted with the cell to its left
         if (out.buf.bytes.len - out.buf.len < CELL_RESERVE) {
+            if (cur_ul) out.put(ESC ++ "[24m");
             if (cur_fg != null) out.put(RESET);
             return false;
         }
@@ -103,11 +105,16 @@ pub fn diffChunk(old: *const Surface, new: *const Surface, out: *AnsiBuf, cur: *
             out.put("m");
             cur_bg = nc.bg;
         }
+        if (cur_ul != nc.underline) {
+            out.put(if (nc.underline) ESC ++ "[4m" else ESC ++ "[24m");
+            cur_ul = nc.underline;
+        }
         // The cluster's UTF-8 (the terminal advances the cursor by its width); a control cell (ESC, CSI,
         // C1) is masked to '?' so surface content can never inject terminal commands.
         out.put(if (nc.isControl()) "?" else nc.glyph());
         out.changed += 1;
     }
+    if (cur_ul) out.put(ESC ++ "[24m");
     if (cur_fg != null) out.put(RESET);
     return true;
 }
@@ -297,4 +304,21 @@ test "diffChunk: a control-byte cell is masked to '?' (ESC, DEL, C1 CSI never re
         ESC ++ "[1;1H" ++ ESC ++ "[39m" ++ ESC ++ "[49m?" ++ ESC ++ "[1;2H?" ++ ESC ++ "[1;3H?" ++ ESC ++ "[39;49m",
         out.slice(),
     );
+}
+
+test "an underlined cell is written between ESC[4m and ESC[24m, and the chunk ends not underlined" {
+    var old = try Surface.init(std.testing.allocator, 4, 1);
+    defer old.deinit(std.testing.allocator);
+    var new = try Surface.init(std.testing.allocator, 4, 1);
+    defer new.deinit(std.testing.allocator);
+    new.putUnderlined(1, 0, "a", 1, .green, .default);
+    new.putCluster(2, 0, "b", 1, .green, .default);
+    var out = AnsiBuf{};
+    try std.testing.expect(try diffToAnsi(&old, &new, &out));
+    const s = out.slice();
+    const ul = std.mem.indexOf(u8, s, ESC ++ "[4m").?;
+    const off = std.mem.indexOf(u8, s, ESC ++ "[24m").?;
+    try std.testing.expect(ul < std.mem.indexOf(u8, s, "a").?);
+    try std.testing.expect(std.mem.indexOf(u8, s, "a").? < off);
+    try std.testing.expect(off < std.mem.indexOf(u8, s, "b").?);
 }

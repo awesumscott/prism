@@ -22,6 +22,8 @@ pub const Cell = struct {
     cont: bool = false, // the right half of a wide cluster — owned by the cell to its left
     fg: Color = .default,
     bg: Color = .default,
+    /// Drawn underlined (an IME composition in progress).
+    underline: bool = false,
 
     /// The cluster's UTF-8 bytes (the glyph). Empty for a continuation cell.
     pub fn glyph(self: *const Cell) []const u8 {

@@ -88,6 +88,21 @@ pub const Surface = struct {
             self.set(x + 1, y, .{ .bytes = @splat(0), .len = 0, .width = 0, .cont = true, .fg = fg, .bg = bg });
         }
     }
+    /// `putCluster` with the underline attribute on the cluster's cell(s).
+    pub fn putUnderlined(self: *Surface, x: u16, y: u16, glyph: []const u8, width: u8, fg: Color, bg: Color) void {
+        self.putCluster(x, y, glyph, width, fg, bg);
+        var c = self.at(x, y);
+        if (c.len == 0) return;
+        c.underline = true;
+        self.set(x, y, c);
+        if (c.width == 2) {
+            var r = self.at(x + 1, y);
+            if (r.cont) {
+                r.underline = true;
+                self.set(x + 1, y, r);
+            }
+        }
+    }
     /// Turn the half-glyph cell at (x, y) into a blank, keeping its colours (it was part of a wide glyph).
     fn blankHalf(self: *Surface, x: u16, y: u16) void {
         if (x >= self.w) return;

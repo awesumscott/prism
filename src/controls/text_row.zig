@@ -13,10 +13,31 @@ const Surface = core.Surface;
 const Color = core.Color;
 const text_mod = @import("../text/text.zig");
 const edit = text_mod.edit;
+const unicode = @import("../text/unicode.zig");
 const pixel_surface = @import("../render/pixel_surface.zig");
 const PixelPainter = pixel_surface.PixelPainter;
 
-pub const Deco = struct { caret: ?usize = null, sel: ?edit.Range = null, mask: bool = false };
+/// `preedit` is the IME composition drawn at the caret (underlined, never in `bytes`); `pre_cur` is the cursor in it:
+/// a caret (`start == end`) or the clause being converted (drawn inverted); null draws neither (a row the cursor is not in). With a preedit in this row no buffer
+/// caret or selection is drawn.
+pub const Deco = struct {
+    caret: ?usize = null,
+    sel: ?edit.Range = null,
+    mask: bool = false,
+    preedit: []const u8 = "",
+    pre_cur: ?PreeditCursor = null,
+};
+
+const PreeditCursor = core.PreeditCursor;
+
+/// The preedit split at its cursor, in bytes: `[0, a)`, `[a, b)`, `[b, len)`; both ends clamped to a scalar boundary.
+fn preSplit(d: Deco) [2]usize {
+    const n = d.preedit.len;
+    const c = d.pre_cur orelse return .{ n, n };
+    const a = unicode.floorScalar(d.preedit, @min(@min(c.start, c.end), n));
+    const b = unicode.floorScalar(d.preedit, @min(@max(c.start, c.end), n));
+    return .{ a, b };
+}
 
 pub const Ink = struct { text: u32, bg: u32, sel_fg: u32, sel_bg: u32, caret: u32 };
 
@@ -55,10 +76,52 @@ fn selRel(bytes: []const u8, off: usize, d: Deco) ?edit.Range {
     return .{ .lo = lo, .hi = hi };
 }
 
+/// Put `run` at `x` (one `*` per cluster when `mask`), stopping before `end`; every cell carries `underline`, and
+/// `inverted` swaps the colours to the selection's. Returns the next column.
+fn putRun(s: *Surface, x0: u16, y: u16, end: u16, fg: Color, run: []const u8, mask: bool, underline: bool, inverted: bool) u16 {
+    const accent = s.theme.color(.accent);
+    const bg_col = s.theme.color(.bg);
+    var it = text_mod.GraphemeIterator.init(run);
+    var x = x0;
+    while (it.next()) |cl| {
+        const glyph: []const u8 = if (mask) "*" else cl.bytes;
+        const w: u8 = if (mask) 1 else cl.width;
+        if (x + w > end) break;
+        if (inverted) {
+            if (underline) s.putUnderlined(x, y, glyph, w, bg_col, accent) else s.putCluster(x, y, glyph, w, bg_col, accent);
+        } else {
+            if (underline) s.putUnderlined(x, y, glyph, w, fg, .default) else s.putCluster(x, y, glyph, w, fg, .default);
+        }
+        x +|= w;
+    }
+    return x;
+}
+
+/// The preedit into the cell surface at `x0`: underlined, with a `|` at a caret cursor or the clause inverted.
+fn putPreedit(s: *Surface, x0: u16, y: u16, end: u16, fg: Color, d: Deco) u16 {
+    const a, const b = preSplit(d);
+    var x = putRun(s, x0, y, end, fg, d.preedit[0..a], d.mask, true, false);
+    if (d.pre_cur == null) {} else if (a == b) {
+        if (x < end) {
+            s.putCluster(x, y, "|", 1, s.theme.color(.accent), .default);
+            x +|= 1;
+        }
+    } else {
+        x = putRun(s, x, y, end, fg, d.preedit[a..b], d.mask, true, true);
+    }
+    return putRun(s, x, y, end, fg, d.preedit[b..], d.mask, true, false);
+}
+
 /// Draw one row into the cell surface: `bytes` from column `x0` on line `y`, stopping before `end`. Selected
 /// clusters are inverted; with no selection the caret is a `|` before the cluster it sits in (or after the last).
 /// No caret is drawn while a selection exists.
 pub fn renderRow(s: *Surface, x0: u16, y: u16, end: u16, fg: Color, bytes: []const u8, off: usize, d: Deco) void {
+    if (d.preedit.len > 0) if (caretRel(bytes, off, d)) |rel| {
+        var x = putRun(s, x0, y, end, fg, bytes[0..rel], d.mask, false, false);
+        x = putPreedit(s, x, y, end, fg, d);
+        _ = putRun(s, x, y, end, fg, bytes[rel..], d.mask, false, false);
+        return;
+    };
     const accent = s.theme.color(.accent);
     const bg_col = s.theme.color(.bg);
     var it = text_mod.GraphemeIterator.init(bytes);
@@ -131,10 +194,48 @@ fn drawPiece(p: *PixelPainter, x: u32, y: u32, piece: []const u8, mask: bool, fg
     return at - x;
 }
 
+/// One preedit piece at `x`, underlined with a 1 px line in the text colour along the bottom of the line box;
+/// `inverted` fills the selection colours first. Returns its advance.
+fn paintPreRun(p: *PixelPainter, x: u32, y: u32, piece: []const u8, d: Deco, ink: Ink, inverted: bool) u32 {
+    if (piece.len == 0) return 0;
+    const lh = @as(u32, p.ps.metrics.line_height);
+    const w = pieceWidth(p.ps.metrics, piece, d.mask);
+    if (inverted) {
+        p.fillRect(.{ .x = x, .y = y, .w = w, .h = lh }, ink.sel_bg);
+        _ = drawPiece(p, x, y, piece, d.mask, ink.sel_fg, ink.sel_bg);
+    } else {
+        _ = drawPiece(p, x, y, piece, d.mask, ink.text, ink.bg);
+    }
+    p.fillRect(.{ .x = x, .y = y +| (lh -| 1), .w = w, .h = 1 }, ink.text);
+    return w;
+}
+
+/// The preedit onto the pixel painter at `x`; returns the x after it (and its caret, when it has one).
+fn paintPreedit(p: *PixelPainter, x0: u32, y: u32, d: Deco, ink: Ink) u32 {
+    const a, const b = preSplit(d);
+    var x = x0;
+    x +|= paintPreRun(p, x, y, d.preedit[0..a], d, ink, false);
+    if (d.pre_cur == null) {} else if (a == b) {
+        p.drawText(x, y, "|", ink.caret, ink.bg);
+        x +|= p.ps.metrics.textWidth("|");
+    } else {
+        x +|= paintPreRun(p, x, y, d.preedit[a..b], d, ink, true);
+    }
+    x +|= paintPreRun(p, x, y, d.preedit[b..], d, ink, false);
+    return x;
+}
+
 /// Draw one row onto the pixel painter at (`x`, `y`): the text before the selection, the selection filled in
 /// `ink.sel_bg` with `ink.sel_fg` text, the text after; or, with no selection and the caret in this row, the text
 /// before the caret, a `|` in `ink.caret`, and the rest shifted right by its width; else the plain text.
 pub fn paintRow(p: *PixelPainter, x: u32, y: u32, bytes: []const u8, off: usize, d: Deco, ink: Ink) void {
+    if (d.preedit.len > 0) if (caretRel(bytes, off, d)) |rel| {
+        var at = x;
+        at +|= drawPiece(p, at, y, bytes[0..rel], d.mask, ink.text, ink.bg);
+        at = paintPreedit(p, at, y, d, ink);
+        _ = drawPiece(p, at, y, bytes[rel..], d.mask, ink.text, ink.bg);
+        return;
+    };
     if (d.sel != null) {
         if (selRel(bytes, off, d)) |r| {
             const lh = @as(u32, p.ps.metrics.line_height);
@@ -166,7 +267,9 @@ pub fn paintRow(p: *PixelPainter, x: u32, y: u32, bytes: []const u8, off: usize,
 /// `m` is anything with `textWidth([]const u8) u16` (a `LayoutContext`, or a `PixelMetrics`).
 pub fn caretAdvance(m: anytype, bytes: []const u8, off: usize, d: Deco) u16 {
     const rel = caretRel(bytes, off, d) orelse return 0;
-    return @intCast(@min(pieceWidth(m, bytes[0..rel], d.mask), std.math.maxInt(u16)));
+    var w = pieceWidth(m, bytes[0..rel], d.mask);
+    if (d.preedit.len > 0 and d.pre_cur != null) w += pieceWidth(m, d.preedit[0..preSplit(d)[0]], d.mask);
+    return @intCast(@min(w, std.math.maxInt(u16)));
 }
 
 // ── tests ─────────────────────────────────────────────────────────────────────────────────────────
