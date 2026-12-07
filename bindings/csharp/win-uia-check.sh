@@ -12,7 +12,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PRISM_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-# dotnet and the per-tree zig cache: see env.sh.
+# dotnet and the per-tree zig cache: see env.sh. env.sh exits 77 when no dotnet is found; this script's "could not run" is 2.
+( . "${SCRIPT_DIR}/env.sh" ) || { [ $? -eq 77 ] && exit 2; }
 . "${SCRIPT_DIR}/env.sh"
 PUBLISH_DIR="${PRISM_DIR}/zig-out/uia-check"
 DOTNET_WIN="/mnt/c/Program Files/dotnet/dotnet.exe"
