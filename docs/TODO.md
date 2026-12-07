@@ -13,8 +13,6 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Depend on wgz by URL, one instance per build, and wire `wgz_input` for every Windows build (wgz decision 2026-12-06, after wgz 01M9746J7).
 - [ ] `01M978DQN` Win32 backend decodes scancodes through wgz_input; prism's scancode table deleted
   Split out of 28-key-residue item 5 (2026-12-06) so the rest of 28 and everything after it need not wait for wgz.
-- [c] `01M970B9C` (seq 48) Examples: opaque Instant arithmetic, errdefer/defer on fallible init, no assert on runtime results, shared dump/paint helpers, small copy-paste slips
-  Stem: 27-examples
 - [ ] `01M970B9D` (seq 49) Win32 key paths: one UTF-16 fold, one arrow-VK map, routeKey reuses afterKey, routeShellKey repaints the island
   Stem: 12d-win32-keys
 - [ ] `01M970B9E` (seq 50) Derive render/theme tables and fix contract-doc drift: one ANSI palette index, CELL_RESERVE, default_pixel_theme guard, theme tables, osc52 cap, rendering-projections/desktop-host/README facts
@@ -51,7 +49,7 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Stem: 19-cleanup
 - [c] `01M972P70` (seq 77) Inline IME composition 2/4: the wgz desktop shell requests preedit and forwards it; desktop-verify drives it with wgz's fake IME
   Stem: 08p-b-preedit-desktop
-- [ ] `01M972P72` (seq 78) Inline IME composition 3/4: the web host forwards compositionupdate as preedit (prism_web_preedit); the canvas draws it
+- [c] `01M972P72` (seq 78) Inline IME composition 3/4: the web host forwards compositionupdate as preedit (prism_web_preedit); the canvas draws it
   Stem: 08p-c-preedit-web
 - [ ] `01M972P74` (seq 79) Inline IME composition 4/4: C ABI pixel seam gets prism_tree_preedit and prism_tree_text_anchor (additive), with C# wrappers
   Stem: 08p-d-preedit-cabi
