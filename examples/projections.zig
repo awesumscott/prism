@@ -14,6 +14,7 @@
 const std = @import("std");
 const prism = @import("prism");
 const app_tree = @import("app_tree.zig");
+const util = @import("example_util.zig");
 
 fn printEscaped(s: []const u8) void {
     for (s) |b| {
@@ -40,13 +41,16 @@ pub fn main() !void {
 
     _ = sched.frame(&front, area); // first frame: the tree starts dirty ⇒ lays out + paints
     std.debug.print("one tree → cell render (Border ▸ StackPanel ▸ Grid; Button + Unicode clusters):\n", .{});
-    dump(&front);
+    util.dump(&front);
 
     // ── projection 1b: a reactive change → the minimal ANSI diff; then an idle frame is skipped ──────
     a.status.set("status: 3 windows · 1 agent attached"); // changing the bound signal invalidates v_status
     const painted = sched.frame(&back, area);
     var delta = prism.AnsiBuf{};
-    std.debug.assert(try prism.diffToAnsi(&front, &back, &delta)); // a status-line change fits one buffer
+    if (!try prism.diffToAnsi(&front, &back, &delta)) { // a status-line change fits one buffer
+        std.debug.print("error: the status-line diff did not fit one AnsiBuf\n", .{});
+        return error.DiffDidNotFit;
+    }
     std.debug.print("\nstatus signal changed → painted={}, minimal delta ({d} cells, {d} bytes):\n", .{ painted, delta.changed, delta.slice().len });
     printEscaped(delta.slice());
     std.debug.print("next frame with no change → scheduler paints? {} (idle ⇒ skipped)\n", .{sched.frame(&back, area)});
@@ -85,15 +89,5 @@ pub fn main() !void {
     // the toggle invalidated the checkbox ⇒ re-render the tree (the box flips to [x] in place).
     std.debug.print("\nre-render after the agent's edits (status + the checkbox flip):\n", .{});
     _ = sched.frame(&front, area);
-    dump(&front);
-}
-
-/// Prints a surface's plain dump to stderr (the example's verifiable output).
-fn dump(s: *const prism.Surface) void {
-    var buf: [256]u8 = undefined;
-    const stderr = std.debug.lockStderr(&buf);
-    defer std.debug.unlockStderr();
-    const w = &stderr.file_writer.interface;
-    s.dumpPlain(w) catch return;
-    w.flush() catch return;
+    util.dump(&front);
 }

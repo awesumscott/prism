@@ -32,6 +32,9 @@ pub const GalleryVM = struct {
     count_buf: [2][32]u8 = undefined,
     count_bi: u1 = 0,
 
+    // display-only toolbar buttons: each click is counted so the verb has a live handler
+    toolbar_clicks: u32 = 0,
+
     // checkbox flag
     flag: bool = false,
     flag_sig: prism.Signal([]const u8),
@@ -152,6 +155,9 @@ pub const Options = struct {
     /// A TextInput row (in the focus ring before the combo) and a row echoing its text, through
     /// `GalleryVM.text_echo_sig`.
     text_input: bool = false,
+    /// Fit a 24-row terminal: drops the "Files:" label, the rule under the tree and the `align:` readout line (the
+    /// radio group shows the same value). The full View is 26 rows with the text rows.
+    compact: bool = false,
     /// The line under the heading.
     sub: []const u8 = "one tree · many controls · View+VM",
 };
@@ -217,15 +223,17 @@ pub const GalleryView = struct {
 
     // composition
     body_kids: [4]*prism.Control,
+    body_n: usize,
     body: prism.StackPanel,
     dock_kids: [3]*prism.Control,
     dock: prism.DockPanel,
     outer_kids: [4]*prism.Control,
+    outer_n: usize,
     outer: prism.StackPanel,
     border: prism.Border,
 
     // focus ring (the interactive controls, in tab order): the first `focus_n`
-    focus_items: [9]*prism.Control,
+    focus_items: [10]*prism.Control,
     focus_n: usize,
 
     // The tree's row arena (a dynamic control needs an allocator — held so it outlives the View).
@@ -238,9 +246,20 @@ pub const GalleryView = struct {
     }
 
     pub fn initWith(self: *GalleryView, vm: *GalleryVM, gpa: std.mem.Allocator, opts: Options) !void {
+        try self.build(vm, gpa, opts);
+        // Signal binds last (they subscribe, and each can fail): a failed bind unwinds through `deinit`, which
+        // unsubscribes whatever did bind (a never-bound control's unbind is a no-op) and frees the arena.
+        self.bindAll(vm, opts) catch |e| {
+            self.deinit();
+            return e;
+        };
+    }
+
+    fn build(self: *GalleryView, vm: *GalleryVM, gpa: std.mem.Allocator, opts: Options) !void {
         self.vm = vm;
         self.with_text = opts.text_input;
         self.arena = std.heap.ArenaAllocator.init(gpa);
+        errdefer self.arena.deinit();
         const a = self.arena.allocator();
 
         // header
@@ -263,13 +282,10 @@ pub const GalleryView = struct {
 
         // bound display values
         self.v_count = prism.TextBlock.init("");
-        try self.v_count.bindText(&vm.count_sig);
         self.v_count.fg = .yellow;
         self.v_radio = prism.TextBlock.init("");
-        try self.v_radio.bindText(&vm.radio_label_sig);
         self.v_radio.fg = .yellow;
         self.v_combo = prism.TextBlock.init("");
-        try self.v_combo.bindText(&vm.combo_label_sig);
         self.v_combo.fg = .yellow;
         self.v_text_echo = prism.TextBlock.init("");
         self.v_text_echo.fg = .yellow;
@@ -289,10 +305,8 @@ pub const GalleryView = struct {
 
         // slider + progress share one signal
         self.slider = try prism.Slider.init(.{ .min = 0, .max = 1, .step = 0.05, .value = 0.4, .name = "Volume" });
-        try self.slider.bindValue(&vm.slider_val);
         self.slider.control.ctx = self;
         self.progress = prism.ProgressBar.init("Loading");
-        try self.progress.bindValue(&vm.slider_val);
 
         // radio group
         self.rb0 = prism.RadioButton.init("Left", 0, &vm.radio_sig);
@@ -304,9 +318,6 @@ pub const GalleryView = struct {
         self.rb0.control.ctx = self;
         self.rb1.control.ctx = self;
         self.rb2.control.ctx = self;
-        try self.rb0.bindGroup();
-        try self.rb1.bindGroup();
-        try self.rb2.bindGroup();
 
         // combo
         self.combo = prism.ComboBox.initNamed("Fruit", &combo_items);
@@ -320,7 +331,6 @@ pub const GalleryView = struct {
             self.text_input.setText("type here");
             self.text_input.bindOutput(&vm.text_echo_sig);
             vm.text_echo_sig.replace(self.text_input.slice());
-            try self.v_text_echo.bindText(&vm.text_echo_sig);
         }
 
         // button row + radio row Grids
@@ -346,9 +356,12 @@ pub const GalleryView = struct {
         self.form = try prism.Grid.init(&form_cols, form_rows[0..self.form_n], self.form_kids[0 .. 2 * self.form_n], form_place[0 .. 2 * self.form_n]);
 
         // display-only decoration: toolbar (top), tree, status (bottom)
-        self.toolbar_new = prism.Button.init("[New]", &.{.{ .verb = .invoke }});
-        self.toolbar_open = prism.Button.init("[Open]", &.{.{ .verb = .invoke }});
-        self.toolbar_save = prism.Button.init("[Save]", &.{.{ .verb = .invoke }});
+        self.toolbar_new = prism.Button.init("[New]", &.{.{ .verb = .invoke, .handler = onToolbar }});
+        self.toolbar_open = prism.Button.init("[Open]", &.{.{ .verb = .invoke, .handler = onToolbar }});
+        self.toolbar_save = prism.Button.init("[Save]", &.{.{ .verb = .invoke, .handler = onToolbar }});
+        self.toolbar_new.control.ctx = self;
+        self.toolbar_open.control.ctx = self;
+        self.toolbar_save.control.ctx = self;
         self.toolbar_kids = .{ &self.toolbar_new.control, &self.toolbar_open.control, &self.toolbar_save.control };
         self.toolbar = prism.ToolBar.init(&self.toolbar_kids);
 
@@ -367,8 +380,14 @@ pub const GalleryView = struct {
         self.status_bar = prism.StatusBar.init(&panes);
 
         // body stack: tree label + tree + the form
-        self.body_kids = .{ &self.tree_label.control, &self.tree.control, &self.sep0.control, &self.form.control };
-        self.body = prism.StackPanel.init(&self.body_kids);
+        if (opts.compact) {
+            self.body_kids = .{ &self.tree.control, &self.form.control, undefined, undefined };
+            self.body_n = 2;
+        } else {
+            self.body_kids = .{ &self.tree_label.control, &self.tree.control, &self.sep0.control, &self.form.control };
+            self.body_n = 4;
+        }
+        self.body = prism.StackPanel.init(self.body_kids[0..self.body_n]);
 
         // dock: toolbar top, status bottom, body centre
         self.dock_kids = .{ &self.toolbar.control, &self.status_bar.control, &self.body.control };
@@ -376,16 +395,34 @@ pub const GalleryView = struct {
         self.dock.docks = &.{ .top, .bottom, .top };
 
         // outer: heading + sub + dock
-        self.outer_kids = .{ &self.heading.control, &self.sub.control, &self.v_radio.control, &self.dock.control };
-        self.outer = prism.StackPanel.init(&self.outer_kids);
+        if (opts.compact) {
+            self.outer_kids = .{ &self.heading.control, &self.sub.control, &self.dock.control, undefined };
+            self.outer_n = 3;
+        } else {
+            self.outer_kids = .{ &self.heading.control, &self.sub.control, &self.v_radio.control, &self.dock.control };
+            self.outer_n = 4;
+        }
+        self.outer = prism.StackPanel.init(self.outer_kids[0..self.outer_n]);
         self.border = prism.Border.init(&self.outer.control);
         self.border.fg = .blue;
 
         // focus ring
         self.focus_n = 0;
-        for ([_]*prism.Control{ &self.btn_inc.control, &self.btn_dec.control, &self.btn_reset.control, &self.cb_flag.control, &self.slider.control, &self.rb0.control, &self.rb1.control }) |c| self.focusAdd(c);
+        for ([_]*prism.Control{ &self.btn_inc.control, &self.btn_dec.control, &self.btn_reset.control, &self.cb_flag.control, &self.slider.control, &self.rb0.control, &self.rb1.control, &self.rb2.control }) |c| self.focusAdd(c);
         if (opts.text_input) self.focusAdd(&self.text_input.control);
         self.focusAdd(&self.combo.control);
+    }
+
+    fn bindAll(self: *GalleryView, vm: *GalleryVM, opts: Options) !void {
+        try self.v_count.bindText(&vm.count_sig);
+        try self.v_radio.bindText(&vm.radio_label_sig);
+        try self.v_combo.bindText(&vm.combo_label_sig);
+        if (opts.text_input) try self.v_text_echo.bindText(&vm.text_echo_sig);
+        try self.slider.bindValue(&vm.slider_val);
+        try self.progress.bindValue(&vm.slider_val);
+        try self.rb0.bindGroup();
+        try self.rb1.bindGroup();
+        try self.rb2.bindGroup();
     }
 
     fn formRow(self: *GalleryView, label: *prism.TextBlock, ctl: *prism.Control) void {
@@ -436,6 +473,9 @@ pub const GalleryView = struct {
     }
     fn onReset(_: *prism.Control, ctx: ?*anyopaque) void {
         view(ctx).vm.reset();
+    }
+    fn onToolbar(_: *prism.Control, ctx: ?*anyopaque) void {
+        view(ctx).vm.toolbar_clicks += 1;
     }
     fn onFlag(_: *prism.Control, on: bool, ctx: ?*anyopaque) void {
         view(ctx).vm.setFlag(on);
@@ -509,6 +549,59 @@ test "GalleryView: invoking the +button's action reaches the VM through control.
 
     // The ctx the handler recovers is the View itself (the opaque-context contract).
     try testing.expect(gv.btn_inc.control.ctx == @as(?*anyopaque, &gv));
+}
+
+test "GalleryView: the toolbar buttons have live handlers" {
+    var vm = GalleryVM.init();
+    var gv: GalleryView = undefined;
+    try gv.init(&vm, testing.allocator);
+    defer gv.deinit();
+    try prism.invokeAction(&gv.toolbar_new.control, .invoke, .{ .held = &.{} });
+    try prism.invokeAction(&gv.toolbar_save.control, .invoke, .{ .held = &.{} });
+    try testing.expectEqual(@as(u32, 2), vm.toolbar_clicks);
+}
+
+test "GalleryView: compact lays out cleanly in 24 rows with the text rows, the full View does not" {
+    for ([_]bool{ true, false }) |compact| {
+        var vm = GalleryVM.init();
+        var gv: GalleryView = undefined;
+        try gv.initWith(&vm, testing.allocator, .{ .text_input = true, .compact = compact });
+        defer gv.deinit();
+        var surface = try prism.Surface.init(testing.allocator, 80, 24);
+        defer surface.deinit(testing.allocator);
+        var sched = prism.Scheduler.init(gv.root());
+        _ = sched.frame(&surface, .{ .x = 0, .y = 0, .w = 80, .h = 24 });
+        var buf: [8192]u8 = undefined;
+        var w = std.Io.Writer.fixed(&buf);
+        try surface.dumpPlain(&w);
+        // the full View overdraws its bottom rows at 24 (the status bar lands on the Echo row); compact leaves both intact
+        const intact = std.mem.find(u8, w.buffered(), "Echo ") != null and std.mem.find(u8, w.buffered(), "Fruit ") != null;
+        try testing.expectEqual(compact, intact);
+    }
+}
+
+test "GalleryView: every radio is in the focus ring" {
+    var vm = GalleryVM.init();
+    var gv: GalleryView = undefined;
+    try gv.initWith(&vm, testing.allocator, .{ .text_input = true });
+    defer gv.deinit();
+    for ([_]*prism.Control{ &gv.rb0.control, &gv.rb1.control, &gv.rb2.control }) |r| {
+        try testing.expect(std.mem.indexOfScalar(*prism.Control, gv.focus(), r) != null);
+    }
+}
+
+test "GalleryView: a failed init frees what it allocated and leaves no subscription" {
+    var i: usize = 0;
+    while (i < 8) : (i += 1) {
+        var vm = GalleryVM.init();
+        var failing = std.testing.FailingAllocator.init(testing.allocator, .{ .fail_index = i });
+        var gv: GalleryView = undefined;
+        if (gv.init(&vm, failing.allocator())) {
+            gv.deinit();
+        } else |_| {
+            try testing.expectEqual(@as(usize, 0), vm.count_sig.list.n_subs);
+        }
+    }
 }
 
 test "GalleryView: teardown drops every subscription (no dangling sub after deinit)" {

@@ -1,11 +1,12 @@
 //! The browser host's per-frame cost benchmark program (`zig build web-bench-build`, `node tools/web-bench.mjs`).
-//! `web_demo`'s tree (a TextInput, two Buttons, a TextBlock and a frame-rate `Image` repainted every tick),
-//! optionally with the 49-control `GalleryScene` beside it. `bench_options.gallery` picks the tree; `bench_options.stub_rgba` is read by
+//! The core of `web_demo`'s tree (a TextInput, two Buttons, a TextBlock and a frame-rate `Image` repainted every tick;
+//! not its Slider, ScrollViewer, TableView or context menu), optionally with the 49-control `GalleryScene` beside it. `bench_options.gallery` picks the tree; `bench_options.stub_rgba` is read by
 //! `web_core.zig` (through this root's `prism_web_bench_stub_rgba`) to skip the RGBA conversion, so the
 //! split between paint and conversion is a difference of two builds. Never part of the gate.
 
 const std = @import("std");
 const prism = @import("prism");
+const util = @import("example_util.zig");
 const app_module = @import("prism_app");
 const web = @import("prism_web");
 const bench_options = @import("bench_options");
@@ -34,14 +35,7 @@ const App = struct {
 var app: *App = undefined;
 
 fn paint(a: *App, now: prism.Instant) void {
-    const t: u32 = @truncate(now.since(prism.Instant.fromMicros(0)).ms() / 16);
-    var y: u32 = 0;
-    while (y < img_h) : (y += 1) {
-        var x: u32 = 0;
-        while (x < img_w) : (x += 1) {
-            a.pixels[y * img_w + x] = (((x +% t) & 0xFF) << 16) | (((y +% t *% 2) & 0xFF) << 8) | (((x ^ y) +% t *% 3) & 0xFF);
-        }
-    }
+    util.plasma(&a.pixels, img_w, img_h, now);
     a.pic.control.invalidate(.visual);
 }
 

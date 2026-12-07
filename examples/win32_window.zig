@@ -50,13 +50,14 @@ pub fn main() !void {
     //    `view` must NOT move after `init` returns (self-referential pointers in the tree/table).
     var view: wv.WindowView = undefined;
     try view.init(&vm, std.heap.page_allocator);
+    defer view.deinit();
 
     // 3. Open the window.
     var w = try win32.Window.open("the enix annex · prism — resize me; click the buttons", 640, 360);
+    defer w.deinit();
 
-    // 4. Wire the retitle callback into the VM. The Window outlives the View (both on the stack,
-    //    `view.deinit()` called before `w.deinit()` below), so the ctx pointer is valid for the
-    //    whole pump loop.
+    // 4. Wire the retitle callback into the VM. `w` lives on the stack until `main` returns, so the ctx
+    //    pointer is valid for the whole pump loop.
     vm.retitle_fn = doRetitle;
     vm.retitle_ctx = &w;
 
@@ -90,8 +91,6 @@ pub fn main() !void {
     w.startSync(); // WM_TIMER tick pushes bound-Signal changes to the HWNDs (the live MVVM loop)
     w.pumpUntilClosed();
 
-    // 7. Tear down: deinit the View first (releases the arena + signal subscriptions), then the
-    //    window (releases the accel table + menu — child HWNDs + timer die with the window).
-    view.deinit();
-    w.deinit();
+    // 7. Tear down (the defers above, in reverse): the window first (releases the accel table + menu — child
+    //    HWNDs + timer die with it), then the View (releases the arena + signal subscriptions).
 }

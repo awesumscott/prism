@@ -133,8 +133,14 @@ inline fn sceneOf(ctx: ?*anyopaque) *GalleryScene {
 }
 
 // Page 6: Toolbar buttons — simple invocable placeholders
-const tb_btn1_actions = [_]prism.Action{.{ .verb = .invoke }};
-const tb_btn2_actions = [_]prism.Action{.{ .verb = .invoke }};
+const tb_btn_actions = [_]prism.Action{.{ .verb = .invoke, .handler = onToolbarBtn }};
+fn onToolbarBtn(_: *prism.Control, ctx: ?*anyopaque) void {
+    sceneOf(ctx).tb_clicks += 1;
+}
+const tag_actions = [_]prism.Action{.{ .verb = .invoke, .handler = onTagClose }};
+fn onTagClose(_: *prism.Control, ctx: ?*anyopaque) void {
+    sceneOf(ctx).tag_closes += 1;
+}
 
 /// The 49-control, 8-page gallery scene. Owns every control instance as a field (stable addresses); the
 /// tree/accordion node arrays mutate in place (fields, fixed up in `init`). `init` in place, never move.
@@ -261,6 +267,8 @@ pub const GalleryScene = struct {
     acc_secs: [2]prism.AccordionSection = undefined, // Accordion sections (Page 5): 2 expandable
 
     // === scene state ===
+    tb_clicks: u32 = 0, // Page 6's toolbar buttons' invoke count (a click reached the live tree)
+    tag_closes: u32 = 0, // Page 1's closable Tag's close-action count
     run_flag: bool = false, // set by the Run button's .invoke handler (a click reached the live tree)
     current_page: usize = 0,
 
@@ -269,6 +277,8 @@ pub const GalleryScene = struct {
     /// rows from `alloc` (freestanding → a static FixedBufferAllocator; hosted → an arena).
     pub fn init(self: *GalleryScene, alloc: std.mem.Allocator) !void {
         self.run_flag = false;
+        self.tb_clicks = 0;
+        self.tag_closes = 0;
         self.current_page = 0;
 
         // ── Page 0: Basic ──────────────────────────────────────────────────────────────────────────
@@ -300,6 +310,8 @@ pub const GalleryScene = struct {
         self.p1_badge = prism.Badge.init("42");
         self.p1_avatar = prism.Avatar.init("SK");
         self.p1_tag = prism.Tag.initClosable("gallery", .{ .verb = .invoke });
+        self.p1_tag.control.actions = &tag_actions; // the close verb dispatches through the control's own actions
+        self.p1_tag.control.ctx = self;
         self.p1_spin = prism.Spinner.init();
         self.p1_kids = .{
             &self.p1_hdr.control,   &self.p1_ta.control,    &self.p1_rich.control,
@@ -410,8 +422,10 @@ pub const GalleryScene = struct {
         self.p6_repl.appendLine("type a command, press Enter");
 
         self.p6_status = prism.StatusBar.init(&status_panes_data);
-        self.p6_tb_btn1 = prism.Button.init("File", &tb_btn1_actions);
-        self.p6_tb_btn2 = prism.Button.init("Edit", &tb_btn2_actions);
+        self.p6_tb_btn1 = prism.Button.init("File", &tb_btn_actions);
+        self.p6_tb_btn1.control.ctx = self;
+        self.p6_tb_btn2 = prism.Button.init("Edit", &tb_btn_actions);
+        self.p6_tb_btn2.control.ctx = self;
         self.p6_tb_kids = .{ &self.p6_tb_btn1.control, &self.p6_tb_btn2.control };
         self.p6_toolbar = prism.ToolBar.init(&self.p6_tb_kids);
         self.p6_rb_kids = .{&self.p6_toolbar.control};
@@ -669,6 +683,18 @@ test "GalleryScene: the Run button's action reaches run_flag through control.ctx
     try testing.expect(scene.runClicked());
     // The ctx the handler recovers is the scene itself (the opaque-context contract).
     try testing.expect(scene.p0_btn.control.ctx == @as(?*anyopaque, &scene));
+}
+
+test "GalleryScene: the toolbar buttons and the closable Tag have live handlers (no NoHandler)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var scene: GalleryScene = undefined;
+    try scene.init(arena.allocator());
+    try prism.invokeAction(&scene.p6_tb_btn1.control, .invoke, .{ .held = &.{} });
+    try prism.invokeAction(&scene.p6_tb_btn2.control, .invoke, .{ .held = &.{} });
+    try testing.expectEqual(@as(u32, 2), scene.tb_clicks);
+    try prism.invokeAction(&scene.p1_tag.control, .invoke, .{ .held = &.{} });
+    try testing.expectEqual(@as(u32, 1), scene.tag_closes);
 }
 
 test "GalleryScene: pageFocusItems returns each page's interactive controls in tab order" {

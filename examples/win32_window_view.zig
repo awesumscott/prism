@@ -144,11 +144,28 @@ pub const WindowView = struct {
     /// from `alloc` (an ArenaAllocator is stored inline; the caller owns no per-element cleanup).
     /// Run ONCE; the View MUST NOT MOVE after `init` returns (self-referential pointers inside).
     pub fn init(self: *WindowView, vm: *WindowVM, alloc: std.mem.Allocator) !void {
+        try self.build(vm, alloc);
+        // Binds last: a failed bind unwinds through `deinit` (unsubscribes what bound, frees the arena).
+        self.bindAll(vm) catch |e| {
+            self.deinit();
+            return e;
+        };
+    }
+
+    fn bindAll(self: *WindowView, vm: *WindowVM) !void {
+        try self.l_left.bindText(&vm.status);
+        try self.radio_a.bindGroup();
+        try self.radio_b.bindGroup();
+    }
+
+    fn build(self: *WindowView, vm: *WindowVM, alloc: std.mem.Allocator) !void {
         self.vm = vm;
+        self.arena = std.heap.ArenaAllocator.init(alloc);
+        errdefer self.arena.deinit();
+        const a = self.arena.allocator();
 
         // left cell
         self.l_left = prism.TextBlock.init("Vertical stack (click below):");
-        try self.l_left.bindText(&vm.status);
         self.b_top = prism.Button.init("Top", &.{.{ .verb = .invoke, .handler = onTop }});
         self.b_mid = prism.Button.init("Middle", &.{.{ .verb = .invoke, .handler = onMiddle }});
         self.cb = prism.Checkbox.init("A checkbox", false);
@@ -168,8 +185,6 @@ pub const WindowView = struct {
         self.slider.control.ctx = self;
         self.radio_a = prism.RadioButton.init("Option A", 0, &vm.radio_group);
         self.radio_b = prism.RadioButton.init("Option B", 1, &vm.radio_group);
-        try self.radio_a.bindGroup();
-        try self.radio_b.bindGroup();
         self.radios_kids = .{ &self.radio_a.control, &self.radio_b.control };
         self.radios = prism.StackPanel.init(&self.radios_kids);
         self.group = prism.GroupBox.init("Pick one", &self.radios.control);
@@ -178,9 +193,6 @@ pub const WindowView = struct {
 
         // third cell — TreeView + TableView, backed by the inline arena.
         // Node arrays are stored inline in the View (fixed size); the arena backs control indices only.
-        self.arena = std.heap.ArenaAllocator.init(alloc);
-        const a = self.arena.allocator();
-
         self.tree_kids = .{ .{ .label = "main.zig" }, .{ .label = "prism.zig" } };
         self.tree_roots = .{
             .{ .label = "src", .children = &self.tree_kids, .expanded = true },
@@ -323,6 +335,20 @@ test "WindowView: teardown drops status binding (no dangling sub after deinit)" 
     view.deinit();
     try testing.expectEqual(@as(usize, 0), vm.status.list.n_subs);
     try testing.expectEqual(@as(usize, 0), vm.radio_group.list.n_subs);
+}
+
+test "WindowView: a failed init frees its arena and leaves no subscription" {
+    var i: usize = 0;
+    while (i < 8) : (i += 1) {
+        var vm = WindowVM.init();
+        var failing = std.testing.FailingAllocator.init(testing.allocator, .{ .fail_index = i });
+        var view: WindowView = undefined;
+        if (view.init(&vm, failing.allocator())) {
+            view.deinit();
+        } else |_| {
+            try testing.expectEqual(@as(usize, 0), vm.status.list.n_subs);
+        }
+    }
 }
 
 test "WindowView: third cell has a TreeView with node data (revert-proof for dynamic-controls wiring)" {
