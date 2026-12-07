@@ -15,9 +15,7 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Split out of 28-key-residue item 5 (2026-12-06) so the rest of 28 and everything after it need not wait for wgz.
 - [c] `01M970B8M` (seq 26) Semantic projection: TextBlock/RichText names, disabled refuses invoke, verbs attenuated once (EnumSet), wire id never clipped, truncation flagged, TabControl stubs act
   Stem: 10-semantic
-- [c] `01M970B8N` (seq 27) C# generated and frozen wrappers: setters rethrow parked exceptions, minor-version gate, Repl.OnCandidates unwiring, Clicked/Context registration failures, TableView row validation
-  Stem: 16a-csharp-gen
-- [ ] `01M970B8P` (seq 28) Row keyboard: one stepRow with Home/End/PgUp/PgDn, List reads its selection through one source, shared context-request pair
+- [c] `01M970B8P` (seq 28) Row keyboard: one stepRow with Home/End/PgUp/PgDn, List reads its selection through one source, shared context-request pair
   Stem: 06b-row-keys
 - [ ] `01M970B8Q` (seq 29) Pickers and indexed controls: TimePicker field cycling, typed month/day/hour, ColorPicker on_change, Pagination windowing, Stepper current step, PropertyGrid editor
   Stem: 14-pickers
