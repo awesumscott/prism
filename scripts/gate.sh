@@ -117,11 +117,25 @@ if [ -d "$ROOT/../wgz" ]; then
             [ "$vrc" -eq 0 ] && vrc=1
         fi
     fi
-    if [ "$rc" -eq 0 ] && [ "$xrc" -eq 0 ] && [ "$vrc" -eq 0 ] && [ -n "$count" ] && [ "$passed" = "$total" ] && [ "$passed" -gt 0 ]; then
-        echo "PASS gate desktop: $count (zig build test -Ddesktop=wgz, the wgz adapters and shell included; x86_64-windows-gnu cross-build with the host clean; the Linux shell run under Xvfb unless a SKIP line says otherwise)"
+    # wgpu-native stays an opt-in (docs/desktop-host.md item 11): compiled and tested here so it cannot rot; no second Xvfb run.
+    "$ZIG" build test -Ddesktop=wgz -Dgpu-impl=wgpu_native -Dtest-rerun --summary all >"$LOGDIR/desktop-wn.log" 2>&1
+    nrc=$?
+    ncount=$(grep -Eo '[0-9]+/[0-9]+ tests passed' "$LOGDIR/desktop-wn.log" | tail -n 1)
+    npassed=${ncount%%/*}
+    ntotal=$(echo "$ncount" | sed -E 's|[0-9]+/([0-9]+) .*|\1|')
+    "$ZIG" build -Dtarget=x86_64-windows-gnu -Ddesktop=wgz -Dgpu-impl=wgpu_native -p "$LOGDIR/desktop-win-wn" >"$LOGDIR/desktop-cross-wn.log" 2>&1 &&
+        "$ZIG" build desktop-verify-build -Ddesktop=wgz -Dgpu-impl=wgpu_native -p "$LOGDIR/desktop-win-wn" >>"$LOGDIR/desktop-cross-wn.log" 2>&1
+    nxrc=$?
+    if [ "$nrc" -ne 0 ] || [ "$nxrc" -ne 0 ] || [ -z "$ncount" ] || [ "$npassed" != "$ntotal" ]; then
+        echo "gate desktop wgpu_native: test exit $nrc, count ${ncount:-none}, windows cross-build exit $nxrc"
+        cat "$LOGDIR/desktop-wn.log" "$LOGDIR/desktop-cross-wn.log"
+    fi
+    if [ "$rc" -eq 0 ] && [ "$xrc" -eq 0 ] && [ "$vrc" -eq 0 ] && [ -n "$count" ] && [ "$passed" = "$total" ] && [ "$passed" -gt 0 ] &&
+        [ "$nrc" -eq 0 ] && [ "$nxrc" -eq 0 ] && [ -n "$ncount" ] && [ "$npassed" = "$ntotal" ]; then
+        echo "PASS gate desktop: $count (zig build test -Ddesktop=wgz on the port, the wgz adapters and shell included; x86_64-windows-gnu cross-build with the host clean; the Linux shell run under Xvfb unless a SKIP line says otherwise; the wgpu_native opt-in also tested ($ncount) and cross-built)"
         pass=$((pass + 1))
     else
-        echo "FAIL gate desktop: zig build test -Ddesktop=wgz exit $rc, count ${count:-none}, windows cross-build exit $xrc, desktop-verify-x11 exit $vrc"
+        echo "FAIL gate desktop: zig build test -Ddesktop=wgz exit $rc, count ${count:-none}, windows cross-build exit $xrc, desktop-verify-x11 exit $vrc (port); wgpu_native test exit $nrc, windows exit $nxrc"
         cat "$LOGDIR/desktop.log" "$LOGDIR/desktop-cross.log"
         [ -f "$LOGDIR/desktop-x11.log" ] && cat "$LOGDIR/desktop-x11.log"
         fail=$((fail + 1))
