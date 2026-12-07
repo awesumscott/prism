@@ -124,7 +124,7 @@ platform-free + host-tested; compiled only under `-Dlive` (the default build/tes
 + `charWidth`/`displayWidth` over isolated, regeneration-friendly range tables. A `Cell` now holds a
 whole **grapheme cluster** (not one `u21`), so combining marks + wide CJK + emoji (ZWJ sequences, flags)
 render correctly; a width-2 glyph owns its cell plus a continuation cell. Measure counts columns, not
-bytes. The Unicode data is hand-seeded v1 (Unicode 15.1, common cases) behind the seam;
+bytes. The Unicode data is generated from the UCD (15.1, `src/text/unicode_data.zig`) behind the seam;
 `tools/gen-unicode.py <UCD-dir>` regenerates the tables to track a Unicode release without touching the
 cell grid (full UAX-#29 / a drop-in Unicode lib are the same swap).
 
@@ -189,7 +189,7 @@ zig build run            # headless: ONE dashboard tree (Border▸StackPanel▸G
                          #   column widths, the two semantic projections, and drive-by-verb
 zig build run -Dlive     # interactive: the same dashboard in your terminal — Tab moves focus,
                          #   Enter/Space invokes the focused button, the bound counter updates (q quits)
-python3 tools/gen-unicode.py <UCD-dir>   # regenerate the Unicode width tables for a new release
+python3 tools/gen-unicode.py <UCD-dir>   # regenerate src/text/unicode_data.zig (width + GCB/InCB/ExtPic tables) for a new release
 zig build web            # the browser host's wasm (freestanding + wasi reactor) into zig-out/web/
 zig build web-test       # Node harness (tools/web-harness.mjs) asserting on both built wasm tags
                          #   in the browser: serve the repo root (python3 -m http.server) and open /examples/web/
