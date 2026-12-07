@@ -601,8 +601,8 @@ pub const PixelSession = struct {
         return .{ .w = g.cellW(), .h = @max(g.line_height, 1) };
     }
 
-    /// Re-derive everything that depends on the look: the DPI-scaled box metrics, the layout context, the
-    /// native-paint opt-in, and a forced full relayout.
+    /// Re-derive everything that depends on the look: the DPI-scaled box metrics, the layout context
+    /// and a forced full relayout.
     fn applyLook(self: *PixelSession) void {
         self.theme = self.base_theme;
         if (self.theme.pixel) |pm| {

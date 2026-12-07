@@ -3133,11 +3133,11 @@ test "ContextMenu cascade: a branch with 65 direct children is PRISM_ERR_ARG (PR
     try testing.expect(generated.prism_contextmenu_new(t, &items64, items64.len) != null);
 }
 
-test "ContextMenu cascade: per-child cap attenuation is baked in at construction (an over-broad child cap is UNREACHABLE)" {
+test "ContextMenu cascade: per-child cap attenuation is baked in at construction (an over-broad child cap leaves the row unfireable)" {
     var tree = ts.tree();
     defer tree.deinit();
     const t = ts.treePtr(&tree);
-    // branch cap=5; child declares cap=9 (not <=5, not PUBLIC) -> attenuated to UNREACHABLE -> never fires.
+    // branch cap=5; child declares cap=9 (not <=5, not PUBLIC) -> attenuated to no cap -> never fires.
     const items = [_]generated.PrismMenuItemDesc{
         .{ .label_ptr = "Branch", .label_len = 6, .cap = 5, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 },
         .{ .label_ptr = "Over", .label_len = 4, .cap = 9, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 1 },
@@ -3148,7 +3148,7 @@ test "ContextMenu cascade: per-child cap attenuation is baked in at construction
     try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_open(root, 0, 0));
     const child = generated.prism_contextmenu_open_submenu(root, &held5, held5.len).?;
     var out_fired: u8 = 0;
-    // Holding cap 5 (the branch's own cap, NOT 9) still can't fire "Over" -- it was attenuated to UNREACHABLE.
+    // Holding cap 5 (the branch's own cap, NOT 9) still can't fire "Over" -- it was attenuated to no cap.
     try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_activate(child, &held5, held5.len, &out_fired));
     try testing.expectEqual(@as(u8, 0), out_fired);
 }

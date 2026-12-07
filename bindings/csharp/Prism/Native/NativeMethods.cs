@@ -237,9 +237,9 @@ internal static unsafe partial class NativeMethods
     public static partial int prism_control_rect(nint c, ushort* x, ushort* y, ushort* w, ushort* h);
 
     /// <summary>Tag's second ctor variant (class D, 01M1ST0E4): a closable chip whose close callback is
-    /// baked into `close_action` at CONSTRUCTION (Tag.onKeystroke reads it directly, bypassing the generic
-    /// action-slot table) — `fn` cannot be registered later the way Checkbox.Changed's lazy
-    /// EnsureRegistered can. Hand export beside the mechanical `prism_tag_new`; needs no new Kind.</summary>
+    /// registered in the control's action slot 0 at CONSTRUCTION (the keyboard path and Invoke read that one table) —
+    /// `fn` cannot be registered later the way Checkbox.Changed's lazy EnsureRegistered can. Hand export beside the
+    /// mechanical `prism_tag_new`; needs no new Kind.</summary>
     [LibraryImport(LibraryName)]
     public static partial nint prism_tag_new_closable(nint t, byte* ptr, nuint len, ushort cap, delegate* unmanaged[Cdecl]<nint, nint, void> fn);
 
@@ -408,6 +408,7 @@ internal static unsafe partial class NativeMethods
     public static partial int prism_tree_layout_px_opts(nint t, nint root, ushort w, ushort h, PrismPixelOptions* opts);
 
     // ── overlay layer (01M1TT62Z) — float a control subtree ABOVE the main tree, hit-tested first ─
+    // prism_tree_overlay_push: PRISM_ERR_FULL beyond PRISM_MAX_OVERLAYS entries, PRISM_ERR_STATE if `c` is already an entry.
     [LibraryImport(LibraryName)]
     public static partial int prism_tree_overlay_push(nint t, nint c, ushort x, ushort y, ushort w, ushort h);
 

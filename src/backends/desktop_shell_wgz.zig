@@ -147,43 +147,39 @@ fn drainLoopEvents(loop: *fl.FrameLoop, comptime report: fn (what: []const u8, m
 /// it to leave (`release`), waking it only if it published windows; the window thread destroys them only after
 /// `release` is done with them (`awaitRelease`). Platform-free, so the order is host-tested.
 const Handoff = struct {
-    ready: std.atomic.Value(u8) = .init(starting),
-    stage: std.atomic.Value(u8) = .init(running),
+    ready: std.atomic.Value(Ready) = .init(.starting),
+    stage: std.atomic.Value(Stage) = .init(.running),
 
-    const starting = 0;
-    const published = 1;
-    const failed = 2;
-    const running = 0;
-    const leaving = 1;
-    const released = 2;
+    const Ready = enum(u8) { starting, published, failed };
+    const Stage = enum(u8) { running, leaving, released };
 
     /// Window thread: its windows exist and the session may read them.
     fn up(h: *Handoff) void {
-        h.ready.store(published, .release);
+        h.ready.store(.published, .release);
     }
     /// Window thread: it made no windows, or destroyed what it made, and is ending.
     fn fail(h: *Handoff) void {
-        h.ready.store(failed, .release);
+        h.ready.store(.failed, .release);
     }
     /// Session: waits for the window thread; true when it published windows, false when it failed.
     fn awaitWindow(h: *Handoff) bool {
-        while (h.ready.load(.acquire) == starting) sync.sleepMs(1);
-        return h.ready.load(.acquire) == published;
+        while (h.ready.load(.acquire) == .starting) sync.sleepMs(1);
+        return h.ready.load(.acquire) == .published;
     }
     /// Window thread: the session asked it to leave.
     fn leaveAsked(h: *Handoff) bool {
-        return h.stage.load(.acquire) != running;
+        return h.stage.load(.acquire) != .running;
     }
     /// Session, last: asks the window thread to leave and wakes it, if it published windows (a failed one has none to
     /// wake with). The window thread may see `leaving` before the wake and is held in `awaitRelease` until `released`.
     fn release(h: *Handoff, ctx: anytype, comptime wake: fn (@TypeOf(ctx)) void) void {
-        h.stage.store(leaving, .release);
-        if (h.ready.load(.acquire) == published) wake(ctx);
-        h.stage.store(released, .release);
+        h.stage.store(.leaving, .release);
+        if (h.ready.load(.acquire) == .published) wake(ctx);
+        h.stage.store(.released, .release);
     }
     /// Window thread, once `leaveAsked`: waits until `release` is done with its objects (one wake call).
     fn awaitRelease(h: *Handoff) void {
-        while (h.stage.load(.acquire) != released) std.atomic.spinLoopHint();
+        while (h.stage.load(.acquire) != .released) std.atomic.spinLoopHint();
     }
 };
 

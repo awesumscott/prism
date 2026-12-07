@@ -148,7 +148,8 @@ public abstract class Control
     /// discoverable action (the semantic wire advertises it) that simply has nothing wired up on the
     /// managed side (the app_tree.zig "Delete" shape: gated but unhandled until a later slice). Does not
     /// consume a local action slot (there is no callback to dispatch). Re-registering a control's
-    /// built-in verb (e.g. Checkbox.Toggle) is PRISM_ERR_ARG regardless of whether a handler is given.</summary>
+    /// built-in verb (e.g. Checkbox.Toggle) is PRISM_ERR_ARG regardless of whether a handler is given; the one exception is
+    /// the Slider's and NumericUpDown's <c>set_value</c>, whose cap this call sets (c-abi.md).</summary>
     public unsafe void AddAction(Verb verb, ushort cap)
     {
         Tree.CheckThread();

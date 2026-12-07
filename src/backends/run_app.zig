@@ -251,8 +251,8 @@ pub const EnixTerminal = struct {
     /// (prismsh.zig's `evalAndDrain`, after it re-arms raw mode following a canonical-mode
     /// `sh.evalLine` stint — BUG-3) can set it back to `true` and get a guaranteed full repaint on the
     /// VERY NEXT iteration: the seam that erases whatever canonical-mode ECHO painted directly over the
-    /// frame while raw mode was off. The caller MUST initialize the pointee to `true` before the first
-    /// call (mirrors the old local `var force_full = true`) so the first frame still paints in full.
+    /// frame while raw mode was off. `runEnixTerminal` sets it to `true` on entry, so the first frame paints in full
+    /// whatever the pointee held.
     force_full: *bool,
 };
 
@@ -1150,7 +1150,7 @@ const ScriptedIo = struct {
 };
 
 /// An Io that reports `.idle` unconditionally, forever — the fixture for 01M0TM9H8's per-test guard
-/// (`Options.max_idle_reads`): a well-formed test never wants to lean on the bound to terminate a REAL
+/// (`runEnixTerminalImpl`'s `max_idle_reads` parameter): a well-formed test never wants to lean on the bound to terminate a REAL
 /// scenario (that's what `.quit` is for), but the guard itself needs an Io that WOULD spin forever
 /// without it, to prove the bound is what stops it.
 const AlwaysIdleIo = struct {
@@ -1549,7 +1549,7 @@ test "runEnixTerminal: an Io that idles forever fails LOUD via error.EnixTermina
     // `.byte`/`.quit` (a bug in a future fixture, or a real loop regression) used to spin the outer
     // loop's `orelse continue` forever with zero pacing — a host CPU core pinned at 100% until the
     // harness's OWN timeout finally killed it, tens of minutes later, misread as cache contention
-    // (2026-08-25). ``runEnixTerminalImpl`'s bound converts that into an immediate, named test FAILURE.
+    // (2026-08-25). `runEnixTerminalImpl`'s bound converts that into an immediate, named test FAILURE.
     var a = prism.TextBlock.init("a");
     const root = &a.control;
 

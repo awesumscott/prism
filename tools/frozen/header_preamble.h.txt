@@ -165,7 +165,9 @@ typedef struct prism_pixel_options {
 /* PrismPixelOptions.colors' index order -- core/theme.zig's ColorToken, which PixelTheme.color switches
  * on; prism's build asserts the two stay in step. */
 @@enum prism_color_token
-/* Semantic state bits (core/control.zig TreeState, packed as wire_sink.zig stateByte). */
+/* Semantic state flags (core/control.zig TreeState). These are NOT the semantic wire's state-byte bit
+ * positions: that byte (wire_sink.zig stateByte) is bit 0 focused, 1 disabled, 2 checked, 3 selected,
+ * 4 hovered, 5 expanded-is-known, 6 expanded's value (wire v3). */
 @@define PRISM_STATE_DISABLED
 @@define PRISM_STATE_CHECKED
 @@define PRISM_STATE_SELECTED

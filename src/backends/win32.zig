@@ -3192,7 +3192,7 @@ pub const Window = struct {
     }
 
     /// Project a prism `Control` tree into native child widgets. Lay the tree out in pixels against the
-    /// client area, then walk it: each control that maps to a native widget (`vtable.widget`) becomes a
+    /// client area, then walk it: each control that maps to a native widget (`nativeWidget()`) becomes a
     /// child HWND at its arranged rect; LAYOUT-ONLY controls (panels, decorators) make no HWND — they
     /// only position their children. Records the control→HWND map so resize can reflow and WM_COMMAND can
     /// route. Resizing thereafter is handled by `relayout`; presenting again replaces the realization (below).
@@ -7369,7 +7369,7 @@ test "non-activating shell: a pushed CompletionPopup shows WS_EX_NOACTIVATE and 
 
     var cp = prism.CompletionPopup.init(&v_candidates);
     cp.show();
-    _ = try layer.push(&cp.control, prism.CompletionPopup.rectFor(&v_candidates, prism.COMPLETION_POPUP_MAX_VISIBLE, prism.layout.cell, 10, 40, .{ .w = 400, .h = 300 }), null);
+    _ = try layer.push(&cp.control, prism.CompletionPopup.rectFor(&v_candidates, prism.COMPLETION_POPUP_MAX_VISIBLE, layoutPx(&w.measure_ctx, &w.pixel_metrics), 10, 40, .{ .w = 400, .h = 300 }), null);
     w.sync();
     vPump(100);
     const shell = w.shellHwndFor(&cp.control);

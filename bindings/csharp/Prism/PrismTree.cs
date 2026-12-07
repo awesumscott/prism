@@ -562,7 +562,8 @@ public sealed class PrismTree : IDisposable
     /// <summary>Push <paramref name="control"/> onto the top of the overlay stack at absolute rect
     /// (x, y, w, h) — it becomes the visually-topmost, first-hit-tested, first-key-routed entry.
     /// Throws <see cref="PrismStatus.Full"/> beyond <see cref="NativeMethods.MaxOverlays"/>
-    /// concurrently-open entries. A host driving its own pointer source routes clicks through <see
+    /// concurrently-open entries, and <see cref="PrismStatus.State"/> if the control is already an entry
+    /// (remove it first to reopen elsewhere). A host driving its own pointer source routes clicks through <see
     /// cref="PointerDown"/> (which consults this stack top-down first), or builds its own routing atop
     /// <see cref="HitTestOverlay"/>/<see cref="OverlayTop"/>/<see cref="OverlayIsEmpty"/> when it wants
     /// to decide the outside-click itself — the layer is a pure mechanism, never the policy.</summary>

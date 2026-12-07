@@ -218,7 +218,9 @@ enum prism_color_token {
     PRISM_TOK_BEVEL_LIGHT = 6,
     PRISM_TOK_BEVEL_DARK = 7,
 };
-/* Semantic state bits (core/control.zig TreeState, packed as wire_sink.zig stateByte). */
+/* Semantic state flags (core/control.zig TreeState). These are NOT the semantic wire's state-byte bit
+ * positions: that byte (wire_sink.zig stateByte) is bit 0 focused, 1 disabled, 2 checked, 3 selected,
+ * 4 hovered, 5 expanded-is-known, 6 expanded's value (wire v3). */
 #define PRISM_STATE_DISABLED 0x01u
 #define PRISM_STATE_CHECKED 0x02u
 #define PRISM_STATE_SELECTED 0x04u

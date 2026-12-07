@@ -28,9 +28,9 @@ fn declsOf(comptime T: type) []const []const u8 {
 }
 
 /// One call of the generic `semanticView` per sink type: its body is analyzed per `anytype` sink.
-fn viewInto(comptime Sink: type) *const fn (*const prism.Control, prism.ViewCtx, *Sink) void {
+fn viewInto(comptime Sink: type) *const fn (*prism.Control, prism.ViewCtx, *Sink) void {
     return &struct {
-        fn f(node: *const prism.Control, view: prism.ViewCtx, sink: *Sink) void {
+        fn f(node: *prism.Control, view: prism.ViewCtx, sink: *Sink) void {
             prism.semanticView(node, view, sink);
         }
     }.f;
@@ -49,6 +49,7 @@ comptime {
         prism.TextAreaTyped(64),
         prism.ConsoleTyped(8, 32, 16),
         prism.ReplTyped(8, 32, 16, 4, 32),
+        prism.ContextMenu.Cascade(2),
     };
     for (instances) |T| refAll(T, 2);
     for ([_]type{ prism.SemanticText, prism.SemanticWire, prism.SemanticMirror }) |Sink| _ = viewInto(Sink);

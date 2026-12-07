@@ -1132,6 +1132,12 @@ test "the wgz shell (Linux): begin/end put the Vulkan driver variables back" {
         error.XvfbUnavailable => return error.SkipZigTest,
         else => return e,
     };
+    if (X11.isUnset("VK_ICD_FILENAMES") and X11.isUnset("VK_DRIVER_FILES")) {
+        // `begin` forces lavapipe only when it finds its manifest: without one it changed nothing, and restoring nothing
+        // would pass whatever `end` does. Say so, instead of passing.
+        X11.end();
+        return error.SkipZigTest;
+    }
     X11.end();
     try std.testing.expect(X11.isUnset("VK_ICD_FILENAMES"));
     try std.testing.expect(X11.isUnset("VK_DRIVER_FILES"));

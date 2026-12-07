@@ -64,6 +64,9 @@ fn containsUtf8(v: []const u8) bool {
 /// The loop tick: how long `readByte` waits for a byte before reporting `.idle`.
 const tick_ms = 100;
 
+/// Assumes `fd` is a pty or a pipe, where `poll` works. macOS's `poll` answers `POLLNVAL` for a device (a bare tty
+/// device node rather than a pty) and would end the loop as `.quit`; this was not tried on a Mac (none to test on).
+///
 /// One byte from `fd` within `timeout_ms`: `.idle` when none arrived (or the call was interrupted), `.quit` at end of
 /// input: the peer closed (a read of 0 bytes after `POLLHUP`), or a read error (`POLLERR`, a closed descriptor).
 pub fn readFd(fd: posix.fd_t, timeout_ms: i32) ReadOutcome {
