@@ -2,7 +2,7 @@
 //!
 //! Same shape as `glyphs.zig`: the run loop that owns the platform records what it can do (`install`), and the
 //! program asks (`setText`). A host with no clipboard installs nothing and the answer is `.unsupported`, never a
-//! silent success. `TextInput`'s clipboard slot is a different thing (in-toolkit, per type) and is untouched.
+//! silent success. The in-toolkit slot the text controls cut, copy and paste through is `copy` / `pasteText` below; `copy` also offers the text to the host's clipboard.
 //!
 //! Who installs: the win32 pump (`CF_UNICODETEXT`, answers `.ok`), the hosted terminal loop (OSC 52, below, answers
 //! `.sent`) and the browser host (`navigator.clipboard.writeText`, answers `.sent`). The pixel desktop host, the Enix console, the semantic projection and a
@@ -55,6 +55,32 @@ pub fn setText(utf8: []const u8) Result {
     if (!std.unicode.utf8ValidateSlice(utf8)) return .failed;
     const s = current_sink orelse return .unsupported;
     return s.set(s.ctx, utf8);
+}
+
+// ── The in-toolkit slot ───────────────────────────────────────────────────────────────────────────
+
+/// The longest text the slot holds.
+pub const slot_cap: usize = 4096;
+var slot_buf: [slot_cap]u8 = undefined;
+var slot_len: usize = 0;
+
+/// Cut/copy: offer `utf8` to the host clipboard when a sink is installed (any length), and keep it in the slot
+/// when it fits. False, slot untouched, when it is longer than `slot_cap` (a cut must then not delete).
+pub fn copy(utf8: []const u8) bool {
+    if (current_sink != null) _ = setText(utf8);
+    if (utf8.len > slot_cap) return false;
+    @memmove(slot_buf[0..utf8.len], utf8);
+    slot_len = utf8.len;
+    return true;
+}
+
+/// The slot's text; valid until the next `copy`.
+pub fn pasteText() []const u8 {
+    return slot_buf[0..slot_len];
+}
+
+pub fn clearSlot() void {
+    slot_len = 0;
 }
 
 // ── OSC 52 (the terminal's way) ───────────────────────────────────────────────────────────────────
@@ -209,4 +235,26 @@ test "setViaOsc52: one write of the exact sequence; an over-long text writes not
     var fa = testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
     try testing.expectEqual(Result.failed, setViaOsc52(fa.allocator(), &t2, "abc"));
     try testing.expectEqual(@as(u32, 0), t2.writes);
+}
+
+test "copy fills the slot; a text over slot_cap is refused and the slot keeps its content" {
+    clearSlot();
+    defer clearSlot();
+    try testing.expect(copy("hi"));
+    try testing.expectEqualStrings("hi", pasteText());
+    const big: [slot_cap + 1]u8 = @splat('a');
+    try testing.expect(!copy(&big));
+    try testing.expectEqualStrings("hi", pasteText());
+    try testing.expect(copy(pasteText())); // the source may be the slot itself
+    try testing.expectEqualStrings("hi", pasteText());
+}
+
+test "copy offers the text to an installed sink" {
+    clearSlot();
+    defer clearSlot();
+    var f = Fake{};
+    install(.{ .ctx = &f, .set = Fake.set });
+    defer uninstall(&f);
+    try testing.expect(copy("x"));
+    try testing.expectEqualStrings("x", f.last[0..f.last_len]);
 }
