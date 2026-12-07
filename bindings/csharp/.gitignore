@@ -2,3 +2,4 @@ bin/
 obj/
 .publish-win/
 Prism.PackConsumer/.local-feed/
+Prism.PackConsumer/.packages/

@@ -412,8 +412,8 @@ internal static unsafe class Trampolines
 
     /// <summary>Repl's `on_candidates` (prism_strlist_fn) — pushes each managed candidate string into the
     /// native-owned PrismStrSink via prism_strsink_push, matching the callback's "1 keep / 0 discard"
-    /// contract (c-abi.md §4a). A failed push (a negative status) discards the whole list, mirroring what
-    /// a 0 return does.</summary>
+    /// contract (c-abi.md §4a). A failed push (a negative status) throws PrismException, which the catch
+    /// parks (the calling API rethrows it) and returns 0, discarding the whole list.</summary>
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     public static byte Candidates(nint control, byte* inPtr, nuint inLen, nint sink, nint user)
     {
@@ -431,7 +431,9 @@ internal static unsafe class Trampolines
                 fixed (byte* p = bytes)
                 {
                     int status = NativeMethods.prism_strsink_push(sink, bytes.Length == 0 ? null : p, (nuint)bytes.Length);
-                    if (status < 0) return 0; // a failed push discards the whole list (§4a)
+                    // A failed push discards the whole list AND surfaces (§4a): thrown here, the catch below
+                    // parks it and returns 0, so the API that re-entered rethrows it.
+                    if (status < 0) throw new PrismException(status);
                 }
             }
             return 1;

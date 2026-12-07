@@ -13,6 +13,7 @@ public sealed class UIntSignal
     public UIntSignal(PrismTree tree, uint initial)
     {
         Tree = tree ?? throw new ArgumentNullException(nameof(tree));
+        tree.CheckThread(); // the constructor is a native call: right thread, live tree, before it
         Handle = PrismTree.CheckHandle(tree, NativeMethods.prism_signal_u32_new(tree.Handle, initial), nameof(NativeMethods.prism_signal_u32_new));
     }
 

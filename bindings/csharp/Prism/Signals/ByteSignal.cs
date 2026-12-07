@@ -13,6 +13,7 @@ public sealed class ByteSignal
     public ByteSignal(PrismTree tree, byte initial)
     {
         Tree = tree ?? throw new ArgumentNullException(nameof(tree));
+        tree.CheckThread(); // the constructor is a native call: right thread, live tree, before it
         Handle = PrismTree.CheckHandle(tree, NativeMethods.prism_signal_u8_new(tree.Handle, initial), nameof(NativeMethods.prism_signal_u8_new));
     }
 
