@@ -1197,3 +1197,8 @@
 {"op":"setState","id":"01M970B996TMP29RMYRKY3SMVN","state":"done","ts":1796642597722}
 {"op":"setState","id":"01M970B9892MQ87YPGXDDYP6A0","state":"leased","holder":"lane-22","ts":1796642610247}
 {"op":"setState","id":"01M970B9B21T4BX5F2BKVFC8S3","state":"leased","holder":"lane-28","ts":1796642610324}
+{"op":"appendBody","id":"01M972P726HNWPRTH8ZRFND1EM","text":"## From 28 (2026-12-07): page vs host key cases not in key_cases.json\n- Alt+letter (no AltGr) is text on the page but a declined chord on the host. Make the page match the host (Alt+letter is a chord, as design rule 2 says), except macOS Option text (event.key is the composed character, not the letter) which stays text; add both to src/backends/key_cases.json.\n- AltGr text on Windows browsers (ctrlKey && altKey, key='@') returns 0 from translateKey via its Ctrl branch. Verify the character still reaches the module through the page's text path (beforeinput/input); if not, treat ctrl+alt with a printable key as text (the host does). Add a harness test and a key_cases.json row.","ts":1796643094387}
+{"op":"setState","id":"01M970B9B21T4BX5F2BKVFC8S3","state":"done","ts":1796643365392}
+{"op":"setState","id":"01M970B9892MQ87YPGXDDYP6A0","state":"done","ts":1796643365491}
+{"op":"setState","id":"01M970B9A4NG9Q3445Q94T3D64","state":"leased","holder":"lane-22b","ts":1796643380224}
+{"op":"setState","id":"01M972P6X35SY0SPBFXV74TZV8","state":"leased","holder":"lane-08pa","ts":1796643380325}
