@@ -8,8 +8,9 @@
 //! through `setValue`/`adjust`/a key (not on an external `sig.set`). `decimals` (0..6) is the number of
 //! places shown. Measuring takes the width of the range's ends, not of the current value.
 //!
-//! **Keys**: Up / Right increase by `step`; Down / Left
-//! decrease. Home → min, End → max. Tab/Escape NOT consumed (FocusRing acts on them).
+//! **Keys** (`RangeValue.stepKey`): Up / Right increase by `step`; Down / Left decrease; Home → min, End → max;
+//! PgUp / PgDn move ten steps. They need the `set_value` cap held in `invoke_caps` when the action is gated.
+//! Tab/Escape NOT consumed (FocusRing acts on them).
 //!
 //! **Semantic face**: `role = .field`, focusable, value agent-readable via `NativeWidget.value`
 //! (raw current value). Native mapping: `.numericupdown` → win32 msctls_updown32 + buddy EDIT.
@@ -55,6 +56,8 @@ pub const NumericUpDown = struct {
     on_change: ?*const fn (*Control, value: f32, ctx: ?*anyopaque) void = null,
     /// Number of decimal places shown (0 = whole numbers; clamped to 0..6 when formatted).
     decimals: u8 = 0,
+    /// Caps the control presents when the keyboard sets its value (`set_value`; PUBLIC by default).
+    invoke_caps: core.CapSet = .{},
 
     /// Public `set_value` action wired to the adjust-up path (a coarse agent-facing action — an agent
     /// that needs exact control calls `setValue` directly through the typed API; the verb is a signal
@@ -189,29 +192,7 @@ pub const NumericUpDown = struct {
 
     fn onKeystroke(c: *Control, ks: Keystroke) bool {
         const self: *NumericUpDown = @fieldParentPtr("control", c);
-        return switch (ks) {
-            .text => false,
-            .chord => |ch| switch (ch.key) {
-                .arrow_up, .arrow_right => blk: { // Up / Right: increase
-                    self.adjust(1);
-                    break :blk true;
-                },
-                .arrow_down, .arrow_left => blk: { // Down / Left: decrease
-                    self.adjust(-1);
-                    break :blk true;
-                },
-                .home => blk: { // Home: jump to min
-                    self.setValue(self.range.min);
-                    break :blk true;
-                },
-                .end => blk: { // End: jump to max
-                    self.setValue(self.range.max);
-                    break :blk true;
-                },
-                .tab, .escape => false, // Tab / Escape: pass through
-                else => false,
-            },
-        };
+        return self.range.stepKey(c, self.on_change, self.invoke_caps, ks);
     }
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
@@ -659,4 +640,22 @@ test "NumericUpDown.fromControl: the vtable-keyed downcast finds a NumericUpDown
     try std.testing.expect(NumericUpDown.fromControl(&nud.control).? == &nud);
     var tb = @import("text_block.zig").TextBlock.init("x");
     try std.testing.expect(NumericUpDown.fromControl(&tb.control) == null);
+}
+
+test "NumericUpDown keys: with the set_value cap unheld Right/Home/End change nothing; held in invoke_caps they move it" {
+    const ADMIN: core.Cap = 7;
+    var nud = try NumericUpDown.init(.{ .min = 0, .max = 10, .step = 1, .value = 5 });
+    nud.control.actions = &.{.{ .verb = .set_value, .cap = ADMIN }};
+    try testing.expect(!nud.control.keystroke(Keystroke.key(.arrow_right)));
+    try testing.expect(!nud.control.keystroke(Keystroke.key(.home)));
+    try testing.expect(!nud.control.keystroke(Keystroke.key(.end)));
+    try testing.expectEqual(@as(f32, 5), nud.currentValue());
+    const held = [_]core.Cap{ADMIN};
+    nud.invoke_caps = .{ .held = &held };
+    try testing.expect(nud.control.keystroke(Keystroke.key(.arrow_right)));
+    try testing.expectEqual(@as(f32, 6), nud.currentValue());
+    try testing.expect(nud.control.keystroke(Keystroke.key(.end)));
+    try testing.expectEqual(@as(f32, 10), nud.currentValue());
+    try testing.expect(nud.control.keystroke(Keystroke.key(.home)));
+    try testing.expectEqual(@as(f32, 0), nud.currentValue());
 }

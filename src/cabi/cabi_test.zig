@@ -1728,6 +1728,17 @@ test "BUG-3: prism_control_set_invoke_caps stays PRISM_ERR_KIND on a control kin
     try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_control_set_invoke_caps(other, &caps, 1));
 }
 
+test "01M970B8X: prism_control_set_invoke_caps accepts a slider and a numericupdown" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const caps = [_]u16{7};
+    const sl = generated.prism_slider_new(t, 0, 10, 1, 5).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_control_set_invoke_caps(sl, &caps, 1));
+    const nud = generated.prism_numericupdown_new(t, 0, 10, 1, 5).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_control_set_invoke_caps(nud, &caps, 1));
+}
+
 test "BUG-4: TimePicker -- unbinding ONE field of a signal shared by both fields leaves the OTHER field's binding alive" {
     // hour_sig and minute_sig subscribe the SAME *Control (subscribe is keyed by control pointer, not
     // by field) -- binding one signal to BOTH fields leaves exactly ONE subscriber-list entry.

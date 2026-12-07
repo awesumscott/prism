@@ -1013,7 +1013,8 @@ pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
         \\    // A ContextMenu's are the caps its keyboard path presents (Enter on a row, Right into a branch)
         \\    // while it owns the keyboard as the topmost overlay entry; its cascade children copy them at
         \\    // every open (contextmenu.zig.txt, 01M28T85G).
-        \\    if (node.kind != .button and node.kind != .checkbox and node.kind != .radiobutton and node.kind != .tag and node.kind != .contextmenu) return cabi.PRISM_ERR_KIND;
+        \\    // A Slider's and a NumericUpDown's are the caps its keyboard presents for `set_value` (01M970B8X).
+        \\    if (node.kind != .button and node.kind != .checkbox and node.kind != .radiobutton and node.kind != .tag and node.kind != .contextmenu and node.kind != .slider and node.kind != .numericupdown) return cabi.PRISM_ERR_KIND;
         \\    if (n > 0 and caps == null) return cabi.PRISM_ERR_NULL;
         \\    cabi.replaceBuf(u16, node.tree.galloc, &node.invoke_caps_buf, cabi.sliceOfU16(caps, n) catch |e| return cabi.statusOf(e)) catch return cabi.PRISM_ERR_OOM;
         \\    const held = node.invoke_caps_buf.items;
@@ -1028,6 +1029,8 @@ pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
         \\        .radiobutton => |*p| p.invoke_caps = .{ .held = held },
         \\        .tag => |*p| p.invoke_caps = .{ .held = held },
         \\        .contextmenu => |*p| p.invoke_caps = .{ .held = held },
+        \\        .slider => |*p| p.invoke_caps = .{ .held = held },
+        \\        .numericupdown => |*p| p.invoke_caps = .{ .held = held },
         \\        else => unreachable,
         \\    }
         \\    return cabi.PRISM_OK;

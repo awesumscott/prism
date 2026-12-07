@@ -8,12 +8,12 @@
 //! key fire the optional `on_change` callback and invalidate visually (an external `sig.set` does not run
 //! `on_change`).
 //!
-//! **Keys**: Left / Down decrease by `step`; Right / Up
-//! increase by `step`; Home → min; End → max. Tab/Escape NOT consumed.
+//! **Keys** (`RangeValue.stepKey`): Left / Down decrease by `step`; Right / Up increase by `step`; Home → min;
+//! End → max; PgUp / PgDn move ten steps. Tab/Escape NOT consumed. Like a pointer press they need the
+//! `set_value` cap held in `invoke_caps` when the control's action is gated.
 //!
 //! **Semantic face**: `role = .field`, focusable, `Verb.set_value` (public action for agent control
-//! — currently wired to the keyboard path; an agent calls `setValue` directly via the semantic text
-//! sink or the typed API). `NativeWidget.value` = normalized `(value - min) / (max - min)` in
+//! — registered in `init`; its handler steps up once, an agent with typed access calls `setValue`). `NativeWidget.value` = normalized `(value - min) / (max - min)` in
 //! `[0, 1]`, agent-readable without casting to the concrete type.
 //!
 //! **Render**: `[====|----]` — filled cells left of the thumb, `|` thumb, unfilled right.
@@ -49,6 +49,9 @@ pub const Slider = struct {
     on_change: ?*const fn (*Control, value: f32, ctx: ?*anyopaque) void = null,
     /// A pointer drag of the thumb is in progress.
     dragging: bool = false,
+    /// Caps the slider presents when the keyboard sets its value (`set_value`; PUBLIC by default). A
+    /// pointer press presents the viewer's own.
+    invoke_caps: core.CapSet = .{},
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -89,6 +92,7 @@ pub const Slider = struct {
                 .vtable = &vtable,
                 .role = .field,
                 .name = opts.name,
+                .actions = &actions,
                 .on_keystroke = onKeystroke,
                 .on_pointer_event = onPointer,
             },
@@ -169,29 +173,15 @@ pub const Slider = struct {
 
     fn onKeystroke(c: *Control, ks: Keystroke) bool {
         const self: *Slider = @fieldParentPtr("control", c);
-        return switch (ks) {
-            .text => false,
-            .chord => |ch| switch (ch.key) {
-                .arrow_left, .arrow_down => blk: { // Left / Down: decrease
-                    self.adjust(-1);
-                    break :blk true;
-                },
-                .arrow_right, .arrow_up => blk: { // Right / Up: increase
-                    self.adjust(1);
-                    break :blk true;
-                },
-                .home => blk: { // Home: min
-                    self.setValue(self.range.min);
-                    break :blk true;
-                },
-                .end => blk: { // End: max
-                    self.setValue(self.range.max);
-                    break :blk true;
-                },
-                .tab, .escape => false, // Tab / Escape: pass through
-                else => false,
-            },
-        };
+        return self.range.stepKey(c, self.on_change, self.invoke_caps, ks);
+    }
+
+    /// The `set_value` action: a coarse agent-facing step up (an agent with typed access calls `setValue`).
+    const actions = [_]core.Action{.{ .verb = .set_value, .handler = setValueHandler }};
+
+    fn setValueHandler(c: *Control, _: ?*anyopaque) void {
+        const self: *Slider = @fieldParentPtr("control", c);
+        self.adjust(1);
     }
 
     /// The one place the track's proportions are worked out, for a control `w` wide (cell columns, or
@@ -734,4 +724,32 @@ test "Slider: a bar under three columns draws only inside its rect and measures 
         try testing.expectEqualStrings("|", s.at(1, 0).glyph()); // the thumb
         try testing.expectEqualStrings(" ", s.at(1 + w, 0).glyph()); // right of the rect: untouched
     }
+}
+
+test "Slider keys: with the set_value cap unheld Right/Home/End change nothing; held in invoke_caps they move it" {
+    const ADMIN: core.Cap = 7;
+    var sl = try Slider.init(.{ .min = 0, .max = 10, .step = 1, .value = 5 });
+    sl.control.actions = &.{.{ .verb = .set_value, .cap = ADMIN }};
+    try testing.expect(!sl.control.keystroke(Keystroke.key(.arrow_right)));
+    try testing.expect(!sl.control.keystroke(Keystroke.key(.home)));
+    try testing.expect(!sl.control.keystroke(Keystroke.key(.end)));
+    try testing.expectEqual(@as(f32, 5), sl.currentValue());
+    const held = [_]core.Cap{ADMIN};
+    sl.invoke_caps = .{ .held = &held };
+    try testing.expect(sl.control.keystroke(Keystroke.key(.arrow_right)));
+    try testing.expectEqual(@as(f32, 6), sl.currentValue());
+    try testing.expect(sl.control.keystroke(Keystroke.key(.page_down)));
+    try testing.expectEqual(@as(f32, 0), sl.currentValue());
+    try testing.expect(sl.control.keystroke(Keystroke.key(.end)));
+    try testing.expectEqual(@as(f32, 10), sl.currentValue());
+    try testing.expect(sl.control.keystroke(Keystroke.key(.home)));
+    try testing.expectEqual(@as(f32, 0), sl.currentValue());
+}
+
+test "Slider projects a set_value verb and invokeAction(.set_value) changes the value" {
+    var sl = try Slider.init(.{ .min = 0, .max = 10, .step = 1, .value = 5 });
+    try testing.expectEqual(@as(usize, 1), sl.control.actions.len);
+    try testing.expectEqual(core.Verb.set_value, sl.control.actions[0].verb);
+    try @import("../semantic/semantic.zig").invokeAction(&sl.control, .set_value, .{});
+    try testing.expectEqual(@as(f32, 6), sl.currentValue());
 }

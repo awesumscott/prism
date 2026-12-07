@@ -46,7 +46,7 @@
  *     what's displayed/read, so a raw write would be silently shadowed rather than taking effect
  *     (cabi review 01M1SQ5S3P, R5). Unbind first, or write through the signal.
  *   - prism_control_set_invoke_caps is PRISM_ERR_KIND on every control kind except Button/Checkbox/
- *     RadioButton/Tag — the only four carrying a settable, control-level `invoke_caps` field today
+ *     RadioButton/Tag/ContextMenu/Slider/NumericUpDown — the only ones carrying a settable, control-level `invoke_caps` field today
  *     (cabi review 01M1SQ5S3P, NIT; RadioButton added 01M1ST0E4; Tag added 01M1TAHM6C, BUG-3). TableView
  *     also carries `invoke_caps`, but PER CELL (CellButton, one embedded Button per data row) — there is
  *     no single control-level field this export could write, so it stays PRISM_ERR_KIND there and each

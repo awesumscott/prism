@@ -18,6 +18,7 @@ const Control = core.Control;
 const reactivity = @import("../reactivity/reactivity.zig");
 const Signal = reactivity.Signal;
 const Bound = reactivity.Bound;
+const Keystroke = core.Keystroke;
 
 /// The `f32` change callback every range control carries.
 pub const OnChange = ?*const fn (*Control, value: f32, ctx: ?*anyopaque) void;
@@ -82,6 +83,33 @@ pub const RangeValue = struct {
     pub fn adjust(self: *RangeValue, c: *Control, on_change: OnChange, delta: f32) void {
         if (std.math.isNan(delta)) return;
         self.setNotify(c, on_change, self.get() + delta);
+    }
+
+    /// The shared keyboard arm table of Slider and NumericUpDown: Left/Down = -step, Right/Up = +step,
+    /// Home = min, End = max, PgUp/PgDn = +-10 steps (any modifiers). Setting the value is what
+    /// `set_value` does, so a control that offers it needs its cap held in `caps` (`Control.verbHeld`,
+    /// the same gate as a pointer press); without it nothing changes and the key is not consumed.
+    /// Text and every other chord are not consumed.
+    pub fn stepKey(self: *RangeValue, c: *Control, on_change: OnChange, caps: core.CapSet, ks: Keystroke) bool {
+        const key = switch (ks) {
+            .text => return false,
+            .chord => |ch| ch.key,
+        };
+        switch (key) {
+            .arrow_left, .arrow_down, .arrow_right, .arrow_up, .home, .end, .page_up, .page_down => {},
+            else => return false,
+        }
+        if (!c.verbHeld(.set_value, caps)) return false;
+        switch (key) {
+            .arrow_left, .arrow_down => self.adjust(c, on_change, -self.step),
+            .arrow_right, .arrow_up => self.adjust(c, on_change, self.step),
+            .page_up => self.adjust(c, on_change, 10 * self.step),
+            .page_down => self.adjust(c, on_change, -10 * self.step),
+            .home => self.setNotify(c, on_change, self.min),
+            .end => self.setNotify(c, on_change, self.max),
+            else => unreachable,
+        }
+        return true;
     }
 
     /// Replace the range (validated like `init`); the stored value is clamped into it. Nothing fires.

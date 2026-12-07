@@ -1385,8 +1385,8 @@ for any of it.
   cross-tree bind is checked and rejected, never silent UB (the managed C# side checks it too, as an
   `ArgumentException`, before the native call).
 - `prism_control_set_invoke_caps` is `PRISM_ERR_KIND` on any control kind without a settable,
-  control-level `invoke_caps` field (Button/Checkbox/RadioButton/Tag/ContextMenu carry one; Tag added
-  01M1TAHM6C, BUG-3; ContextMenu's keyboard 01M28T85G); TableView carries `invoke_caps` too, but PER CELL,
+  control-level `invoke_caps` field (Button/Checkbox/RadioButton/Tag/ContextMenu/Slider/NumericUpDown carry one; Tag added
+  01M1TAHM6C, BUG-3; ContextMenu's keyboard 01M28T85G; the keyboard's `set_value` for Slider/NumericUpDown, 01M970B8X); TableView carries `invoke_caps` too, but PER CELL,
   so it stays `PRISM_ERR_KIND` there and each cell declares its own in `PrismCellButtonDesc` (§4b). An
   out-of-range item index is `PRISM_ERR_ARG` uniformly across every export that takes one (N3,
   01M1TAHM6C) — never a silent clamp or no-op, even where the underlying native-Zig control itself

@@ -153,7 +153,7 @@ per-instance hooks on `Control`.**
      same lines stay on screen.
    - `Slider`, `ScrollBar`: `down` sets the value from the position (a ScrollBar's arrows step), `move` drags
      it. A control that offers `set_value` in its `actions` needs that cap held (`Control.verbHeld`); one
-     that does not offer it has nothing to gate.
+     that does not offer it has nothing to gate. A Slider's or NumericUpDown's keys (`RangeValue.stepKey`) pass the same gate, with the caps in `invoke_caps`.
    - `SplitView`: its three public pointer methods became its `on_pointer_event` and left the public API.
    - `Image`: none built in. A program sets the hooks on its instance and maps a local point to a source
      pixel with `Image.sourcePoint` (the inverse of the centred integer-scale blit; null in the letterbox).
