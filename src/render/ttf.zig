@@ -7,7 +7,7 @@
 //! Pure Zig, no external deps (cross-builds to windows-gnu): the only allocation is the caller-owned
 //! coverage buffer + small per-glyph temporaries. Endianness: TrueType is big-endian; all reads go through `be*`.
 //!
-//! TABLES PARSED: `head` (unitsPerEm, indexToLocFormat), `hhea` (numberOfHMetrics), `hmtx` (advanceWidth
+//! TABLES PARSED: `head` (unitsPerEm, indexToLocFormat), `hhea` (numberOfHMetrics, ascender / descender / lineGap), `hmtx` (advanceWidth
 //! / lsb), `maxp` (numGlyphs), `loca` (glyph offsets, short/long), `glyf` (glyph outlines, simple +
 //! composite), `cmap` (char→glyph index; subtable formats 0, 4, 6, 12), `kern` (format-0 pair adjustment,
 //! optional). Enough to lay out + rasterize Latin text with composites + kerning.
@@ -131,6 +131,12 @@ pub const TtfFont = struct {
     index_to_loc_long: bool, // head.indexToLocFormat: false=short(u16 offsets/2), true=long(u32)
     num_glyphs: u16,
     num_h_metrics: u16,
+    /// `hhea` vertical metrics in font units: `ascender` above the baseline (positive), `descender` below
+    /// it (negative or zero), `line_gap` extra leading between lines (>= 0). A font that writes a
+    /// positive descender or a negative gap is read as the magnitude the layout needs (see `descentPx`).
+    ascender: i16,
+    descender: i16,
+    line_gap: i16,
     // Each table is its own slice of the font bytes (which must outlive the font); reads are relative to it.
     loca_table: []const u8,
     glyf_table: []const u8,
@@ -176,6 +182,9 @@ pub const TtfFont = struct {
         const idx_loc = try beI16(head, 50);
         const num_glyphs = try beU16(maxp, 4);
         const num_h_metrics = try beU16(hhea, 34);
+        const ascender = try beI16(hhea, 4);
+        const descender = try beI16(hhea, 6);
+        const line_gap = try beI16(hhea, 8);
 
         const cmap = try pickCmap(cmap_tbl);
 
@@ -184,6 +193,9 @@ pub const TtfFont = struct {
             .index_to_loc_long = idx_loc != 0,
             .num_glyphs = num_glyphs,
             .num_h_metrics = num_h_metrics,
+            .ascender = ascender,
+            .descender = descender,
+            .line_gap = line_gap,
             .loca_table = loca,
             .glyf_table = glyf,
             .hmtx_table = hmtx,
@@ -196,6 +208,26 @@ pub const TtfFont = struct {
     /// Pixels-per-font-unit for a target em pixel size (cap height / em box → `px`).
     pub fn scaleFor(self: TtfFont, px_size: f32) f32 {
         return px_size / @as(f32, @floatFromInt(self.units_per_em));
+    }
+
+    /// Whole pixels from the baseline UP to the line box top (`hhea.ascender` at `px_size`, rounded, floored
+    /// at 0).
+    pub fn ascentPx(self: TtfFont, px_size: f32) u16 {
+        const v = @as(f32, @floatFromInt(self.ascender)) * self.scaleFor(px_size);
+        return std.math.lossyCast(u16, @round(v));
+    }
+
+    /// Whole pixels from the baseline DOWN to the line box bottom: the magnitude of `hhea.descender` at
+    /// `px_size` (a font that stores it positive reads the same), rounded.
+    pub fn descentPx(self: TtfFont, px_size: f32) u16 {
+        const v = @abs(@as(f32, @floatFromInt(self.descender))) * self.scaleFor(px_size);
+        return std.math.lossyCast(u16, @round(v));
+    }
+
+    /// Whole pixels of extra leading between lines (`hhea.lineGap` at `px_size`, rounded, floored at 0).
+    pub fn lineGapPx(self: TtfFont, px_size: f32) u16 {
+        const v = @as(f32, @floatFromInt(self.line_gap)) * self.scaleFor(px_size);
+        return std.math.lossyCast(u16, @round(v));
     }
 
     /// Map a Unicode code point to a glyph index (0 = `.notdef` / missing).
@@ -226,17 +258,17 @@ pub const TtfFont = struct {
     /// *measure* path (atlas `measureText` / `textWidth`) and the *raster* path (`rasterizeGlyph.advance`,
     /// which drives where ink lands) cannot silently diverge. This is the TTF-convergence invariant —
     /// locked by a host-unit test (`glyph_atlas.zig`: "TTF convergence …"). Equals
-    /// `clamp(round(hMetrics(gid).advance * scaleFor(px_size)), 0, 255)` — the same float expression
+    /// `clamp(round(hMetrics(gid).advance * scaleFor(px_size)), 0, 65535)` — the same float expression
     /// `rasterizeGlyph` uses for its `.advance`, rounded to the integer pen step (NaN → 0).
-    pub fn advanceGidPx(self: TtfFont, gid: u16, px_size: f32) u8 {
+    pub fn advanceGidPx(self: TtfFont, gid: u16, px_size: f32) u16 {
         const adv = @as(f32, @floatFromInt(self.hMetrics(gid).advance)) * self.scaleFor(px_size);
-        return std.math.lossyCast(u8, @round(adv));
+        return std.math.lossyCast(u16, @round(adv));
     }
 
     /// `advanceGidPx` keyed by Unicode codepoint: maps `cp` through the cmap (unmapped → `.notdef`
     /// gid 0) and returns the canonical whole-pixel advance. The codepoint-facing entry point for
     /// measuring text width without a baked atlas.
-    pub fn advancePx(self: TtfFont, cp: u21, px_size: f32) u8 {
+    pub fn advancePx(self: TtfFont, cp: u21, px_size: f32) u16 {
         return self.advanceGidPx(self.glyphIndex(cp), px_size);
     }
 
@@ -1066,14 +1098,14 @@ test "ttf: advancePx is the canonical rounded advance — agrees with rasterizeG
     for ([_]f32{ 8, 12, 16, 24, 32 }) |px| {
         var gb = try font.rasterizeGlyph(a, gid, px);
         defer gb.deinit(a);
-        const want = std.math.lossyCast(u8, @round(gb.advance));
+        const want = std.math.lossyCast(u16, @round(gb.advance));
         try testing.expectEqual(want, font.advanceGidPx(gid, px)); // by-gid
         try testing.expectEqual(want, font.advancePx('X', px)); //    by-codepoint (cmap → gid)
     }
     // 1000-unit advance @ 16px em (units_per_em=1000) rounds to 16.
-    try testing.expectEqual(@as(u8, 16), font.advancePx('X', 16));
+    try testing.expectEqual(@as(u16, 16), font.advancePx('X', 16));
     // An unmapped codepoint resolves to .notdef (gid 0), whose advance here is 0.
-    try testing.expectEqual(@as(u8, 0), font.advancePx('Q', 16));
+    try testing.expectEqual(@as(u16, 0), font.advancePx('Q', 16));
 }
 
 test "ttf: composite glyph assembles its component with the xy offset" {
@@ -1278,9 +1310,9 @@ test "ttf: huge coordinates cap the raster instead of allocating it; non-finite 
     // NaN / infinite sizes: the advance saturates, the bitmap is empty or capped, nothing traps.
     const sq = boxPoints(100, 100, 900, 800);
     const f2 = try TtfFont.init(try synth.fontFromGlyphs(a, &.{ "", try polyGlyph(a, &.{&sq}) }, .{}));
-    try testing.expectEqual(@as(u8, 0), f2.advanceGidPx(1, std.math.nan(f32)));
-    try testing.expectEqual(@as(u8, 255), f2.advanceGidPx(1, std.math.inf(f32)));
-    try testing.expectEqual(@as(u8, 0), f2.advanceGidPx(1, -std.math.inf(f32)));
+    try testing.expectEqual(@as(u16, 0), f2.advanceGidPx(1, std.math.nan(f32)));
+    try testing.expectEqual(@as(u16, 65535), f2.advanceGidPx(1, std.math.inf(f32)));
+    try testing.expectEqual(@as(u16, 0), f2.advanceGidPx(1, -std.math.inf(f32)));
     for ([_]f32{ std.math.nan(f32), std.math.inf(f32), -std.math.inf(f32), 1e30 }) |px| {
         if (f2.rasterizeGlyph(testing.allocator, 1, px)) |gb2| {
             var m = gb2;
@@ -1402,4 +1434,18 @@ test "ttf: single-byte corruptions of a composite + kern font never trap" {
             while (cp < 0x80) : (cp += 1) _ = font.glyphIndex(cp);
         }
     }
+}
+
+test "ttf: hhea ascender, descender and lineGap read as whole pixels (the descender's magnitude)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const font = try TtfFont.init(try synth.fontFromGlyphs(arena.allocator(), &.{ "", "" }, .{}));
+    // The synth hhea: ascender 800, descender -200, lineGap 0, unitsPerEm 1000.
+    try testing.expectEqual(@as(i16, 800), font.ascender);
+    try testing.expectEqual(@as(i16, -200), font.descender);
+    try testing.expectEqual(@as(u16, 13), font.ascentPx(16)); // 12.8
+    try testing.expectEqual(@as(u16, 3), font.descentPx(16)); // 3.2
+    try testing.expectEqual(@as(u16, 0), font.lineGapPx(16));
+    try testing.expectEqual(@as(u16, 0), font.ascentPx(std.math.nan(f32))); // never traps
+    try testing.expectEqual(@as(u16, 65535), font.descentPx(std.math.inf(f32)));
 }

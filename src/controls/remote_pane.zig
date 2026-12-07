@@ -518,7 +518,7 @@ pub const RemotePane = struct {
         const r = pc.r;
         // Font dimensions — pixel stride between cells. `painter.ps.metrics` is the surface's FontMetrics,
         // set by the DualMode harness to the same font as the CellAdapter fallback (the dual-mode point).
-        const cw = @as(u32, painter.ps.metrics.font.cell_w);
+        const cw = @as(u32, painter.ps.metrics.cellW());
         const ch = @as(u32, painter.ps.metrics.line_height);
         const fg = painter.resolveColor(.default, false);
         const bg = painter.resolveColor(.default, true);

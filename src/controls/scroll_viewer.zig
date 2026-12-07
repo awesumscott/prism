@@ -583,7 +583,7 @@ pub const ScrollViewer = struct {
 
         // Pixel gutter width: one cell wide when the scrollbar is shown AND there's room for content beside
         // it. (Computed locally in pixels — the cell-unit `gutterW` serves the cell path.)
-        const cw = @as(u32, ps.metrics.font.cell_w);
+        const cw = @as(u32, ps.metrics.cellW());
         const gutter_px: u32 = if (self.show_scrollbar and r.w >= 2 *| cw) cw else 0;
         const content_w = r.w -| gutter_px;
         const vp_h = r.h;
@@ -599,7 +599,9 @@ pub const ScrollViewer = struct {
         // scroll-origin primitive".
         child_blit: {
             if (content_w == 0 or self.child_w == 0 or self.child_h == 0) break :child_blit;
-            const lh: u32 = @max(@as(u32, ps.metrics.line_height), 1);
+            // The band origin must land on the CELL grid (the adapter's rows are indivisible), and the grid is
+            // the bitmap face's: for an atlas surface that is not the text line height.
+            const lh: u32 = @max(@as(u32, ps.cellMetrics().line_height), 1);
             const origin_px: u32 = (@as(u32, self.scroll_y) / lh) * lh; // cell-aligned floor of scroll_y
             const rem: u32 = @as(u32, self.scroll_y) - origin_px; // sub-cell remainder ∈ [0, lh)
             // Band height = viewport + one line of overhang (covers the remainder so the topmost visible line
@@ -613,11 +615,11 @@ pub const ScrollViewer = struct {
                 break :child_blit;
             };
             defer pscr.deinit(self.alloc);
-            // The scratch must paint with the SAME pixel theme/metrics/atlas as the real surface, and force
+            // The scratch must paint with the SAME pixel theme and faces as the real surface, and force
             // the native backend (we want the child's pixel look, not a cell fallback, in the scratch).
             pscr.theme = ps.theme;
             pscr.metrics = ps.metrics;
-            pscr.atlas = ps.atlas;
+            pscr.cell_metrics = ps.cell_metrics;
             pscr.backend_policy = .{ .override = .native };
             var adapter = pixel_surface.CellAdapter.init(self.alloc, &pscr) catch {
                 self.child_composite_oom += 1;

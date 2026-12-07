@@ -19,8 +19,8 @@ pub fn main() !void {
     const COLS: u16 = 80;
     const ROWS: u16 = 50;
     const FONT = prism.framebuffer.font8x8; // the built-in 8×8 ASCII bitmap font
-    const PW: u32 = @as(u32, COLS) * FONT.cell_w;
-    const PH: u32 = @as(u32, ROWS) * FONT.cell_h;
+    const PW: u32 = @as(u32, COLS) * FONT.cellW();
+    const PH: u32 = @as(u32, ROWS) * FONT.cellH();
 
     var vm = gallery.GalleryVM.init();
     var view: gallery.GalleryView = undefined;

@@ -198,7 +198,8 @@ pub const Checkbox = struct {
         const mark_rgba = painter.resolveColor(mark_color, false);
         if (self._checked) {
             const inset = @as(u32, m.bevel_width) +| 1;
-            painter.drawText(box_rect.x +| inset, box_rect.y +| inset, "x", mark_rgba, bg_rgba);
+            // Transparent: the box face is `hoverFace` (tinted while hovered), not the flat theme bg.
+            painter.drawText(box_rect.x +| inset, box_rect.y +| inset, "x", mark_rgba, null);
         }
 
         // 3) The proportional label, to the right of the box (box + control_gap), vertically centered.
@@ -651,4 +652,29 @@ test "Checkbox: wires on_keystroke; Enter and Space activate, other keys do not"
     try testing.expect(!cb.control.keystroke(Keystroke.char(0xF003)));
     try testing.expect(!cb.control.keystroke(Keystroke.key(.arrow_down)));
     try testing.expect(cb.isChecked());
+}
+
+test "Checkbox native paint: the check mark is ink over the hovered box face, not a flat bg block (01M970B8K)" {
+    const th = hoverCbTheme(64);
+    var cb = Checkbox.init("On", true);
+    cb.control.sem_state.hovered = true;
+    var ps = try paintCbHover(&cb, &th);
+    defer ps.deinit(testing.allocator);
+    const mixed = pixel_surface.lerpRgba(rgbaOf(.black), rgbaOf(.red), 64, 256); // the hovered face
+    const mark = rgbaOf(.green);
+    var ink: usize = 0;
+    // The box interior (13 px box at y = 1, a 2 px bevel): the face colour or the mark, nothing else.
+    var y: u32 = 3;
+    while (y < 12) : (y += 1) {
+        var x: u32 = 2;
+        while (x < 11) : (x += 1) {
+            const p = ps.get(x, y);
+            if (p == mark) {
+                ink += 1;
+                continue;
+            }
+            try testing.expectEqual(mixed, p);
+        }
+    }
+    try testing.expect(ink > 0);
 }

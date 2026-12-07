@@ -611,7 +611,7 @@ fn runDesktop(alloc: std.mem.Allocator, root: *prism.Control, opts: Options) !vo
     };
     try desktop_shell.run(alloc, root, cfg, .{
         .title = opts.title,
-        .width = @as(u32, opts.width) * @max(cell.font.cell_w, 1),
+        .width = @as(u32, opts.width) * cell.cellW(),
         .height = @as(u32, opts.height) * @max(cell.line_height, 1),
     });
 }
@@ -695,8 +695,8 @@ pub fn renderToFramebuffer(alloc: std.mem.Allocator, root: *prism.Control, w: u1
     _ = sched.frame(&surf, .{ .x = 0, .y = 0, .w = w, .h = h }); // first frame: tree starts dirty ⇒ paints
 
     const font = prism.framebuffer.font8x8;
-    const px_w: u32 = @as(u32, w) * font.cell_w;
-    const px_h: u32 = @as(u32, h) * font.cell_h;
+    const px_w: u32 = @as(u32, w) * font.cellW();
+    const px_h: u32 = @as(u32, h) * font.cellH();
     const pixels = try alloc.alloc(u32, px_w * px_h);
     var rf = RenderedFramebuffer{ .pixels = pixels, .width = px_w, .height = px_h };
     prism.framebuffer.present(&surf, rf.framebuffer(), font, &prism.framebuffer.default_palette);
@@ -728,8 +728,8 @@ pub fn renderToPixelSurface(alloc: std.mem.Allocator, root: *prism.Control, w: u
     // The pixel surface tiles the cell grid at the font's cell size (8×8): w*8 × h*8 pixels.
     const psx = prism.pixel_surface;
     const font = psx.font8x8;
-    const px_w: u32 = @as(u32, w) * font.cell_w;
-    const px_h: u32 = @as(u32, h) * font.cell_h;
+    const px_w: u32 = @as(u32, w) * font.cellW();
+    const px_h: u32 = @as(u32, h) * font.cellH();
     const pixels = try alloc.alloc(u32, px_w * px_h);
     @memset(pixels, 0);
     var ps = psx.PixelSurface{
@@ -1891,8 +1891,8 @@ test "cell+fb integration: Card renders consistently across projections — dime
 
     // ── framebuffer projection ────────────────────────────────────────────────────────────────────
     const font = prism.framebuffer.font8x8;
-    const px_w: u32 = @as(u32, W) * font.cell_w; // 20 * 8 = 160
-    const px_h: u32 = @as(u32, H) * font.cell_h; //  6 * 8 = 48
+    const px_w: u32 = @as(u32, W) * font.cellW(); // 20 * 8 = 160
+    const px_h: u32 = @as(u32, H) * font.cellH(); //  6 * 8 = 48
     const pixels = try testing.allocator.alloc(u32, px_w * px_h);
     defer testing.allocator.free(pixels);
     @memset(pixels, 0);
@@ -1943,8 +1943,8 @@ test "cell+fb integration: Card without title — body placed at y=1 in both pro
     // Render to pixels and confirm the "b" glyph lands in the expected pixel region (cell (1,1) →
     // px x=[8..16), y=[8..16)) — at least one pixel in that block is non-background.
     const font = prism.framebuffer.font8x8;
-    const px_w: u32 = @as(u32, W) * font.cell_w;
-    const px_h: u32 = @as(u32, H) * font.cell_h;
+    const px_w: u32 = @as(u32, W) * font.cellW();
+    const px_h: u32 = @as(u32, H) * font.cellH();
     const pixels = try testing.allocator.alloc(u32, px_w * px_h);
     defer testing.allocator.free(pixels);
     @memset(pixels, 0);

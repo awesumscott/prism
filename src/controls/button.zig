@@ -155,7 +155,7 @@ pub const Button = struct {
         painter.bevelFrame(r, edge_tl, edge_br, m.bevel_width);
 
         // 3) The label, centered, in the theme's fg (accent when focused — the diff-visible focus cue,
-        //    matching the cell render's precedence). Fixed-cell text via the painter's font metrics: a
+        //    matching the cell render's precedence). Text via the painter's font metrics: a
         //    self-contained path needing no caller-owned atlas. (Swapping in `drawTextProportional` for the
         //    proportional look is a later refinement once a Button carries/derives an atlas — see S8/adoption.)
         const label_color: Color = if (c.focused and painter.ps.host_focused)
@@ -165,7 +165,6 @@ pub const Button = struct {
         else
             theme.color(.fg);
         const label_rgba = painter.resolveColor(label_color, false);
-        const face_bg_rgba = bg_rgba;
         const ch = @as(u32, painter.ps.metrics.line_height);
         const text_w = @as(u32, painter.ps.metrics.textWidth(self.label));
         // Center within the inner face (inset by the bevel + the theme's control padding). A press nudges
@@ -178,7 +177,8 @@ pub const Button = struct {
         const nudge: u32 = if (pressed) 1 else 0;
         const tx = r.x +| pad +| off_x +| nudge;
         const ty = r.y +| pad +| off_y +| nudge;
-        painter.drawText(tx, ty, self.label, label_rgba, face_bg_rgba);
+        // Transparent: the face is a gradient, so a flat `bg` block behind the glyphs would show as a box.
+        painter.drawText(tx, ty, self.label, label_rgba, null);
 
         // 4) Focus ring — the keyboard-focus affordance, inset by the theme's focus_ring metrics, drawn LAST
         //    so it sits above the face + label. Only when focused.
@@ -706,4 +706,31 @@ test "Button: wires on_keystroke; Enter and Space activate, other keys do not" {
     try testing.expect(!b.control.keystroke(Keystroke.char(0xF003)));
     try testing.expect(!b.control.keystroke(Keystroke.key(.arrow_down)));
     try testing.expectEqual(@as(u32, 3), test_invoke_count);
+}
+
+test "Button native paint: the label is ink over the gradient face, with no flat bg block behind the glyphs (01M970B8K)" {
+    var ps = try PixelSurface.init(testing.allocator, 48, 24);
+    defer ps.deinit(testing.allocator);
+    var b = Button.init("Go", &.{});
+    paintNative(&b, &ps, 48, 24);
+    const light = rgbaOf(.cyan);
+    const bg = rgbaOf(.black);
+    const label = rgbaOf(.green);
+    // Inside the 2 px bevel every pixel is the face's gradient colour at its row or the label's ink: a glyph
+    // block drawn with a flat bg would leave unlit pixels at `bg` instead of the gradient.
+    var ink: usize = 0;
+    var y: u32 = 2;
+    while (y < 22) : (y += 1) {
+        const face = pixel_surface.lerpRgba(light, bg, y, 24);
+        var x: u32 = 2;
+        while (x < 46) : (x += 1) {
+            const p = ps.get(x, y);
+            if (p == label) {
+                ink += 1;
+                continue;
+            }
+            try testing.expectEqual(face, p);
+        }
+    }
+    try testing.expect(ink > 0);
 }
