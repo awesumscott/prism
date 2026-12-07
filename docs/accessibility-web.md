@@ -115,7 +115,7 @@ DOM focus follows it.**
 7. **Text.** While a text control holds focus, the host's one input element stands for its node: it loses
    `aria-hidden`, takes the node's name as its label and its value as its content with the caret at the
    end (written outside a composition), and the node's own element is hidden from the tree. Commits enter
-   as they do now. A masked field's value is already stars at the source. The caret's index is not on the
+   as they do now. The mirror's value is the field's committed text; a composition in progress is not in it (the focused native element announces the composition itself). A masked field's value is already stars at the source. The caret's index is not on the
    semantic face, so a reader hears the content and not the caret's place in it.
 
 8. **Redaction.** The mirror is projected under the session's `caps`, the set a click at this surface runs

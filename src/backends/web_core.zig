@@ -27,7 +27,7 @@ const ps = prism.pixel_surface;
 /// makes a request from the secondary button, so the page's event is the one request), and `translated` takes
 /// the context-request key (the Menu key and Shift+F10).
 /// 7: `translated` takes a keystroke in wire form (text scalar, or `0x80000000 | mods << 8 | key ordinal`); the `0xF0xx` and C0 command codes are gone.
-pub const abi_version: u32 = 7;
+pub const abi_version: u32 = 8;
 
 /// The page's `clipboard` import answer as the service's result: 0 unsupported, 1 sent (the write was issued; the page
 /// cannot report a later refusal, so it is not `.ok`), anything else failed.
@@ -41,6 +41,8 @@ pub fn clipboardResult(answer: u32) prism.clipboard.Result {
 
 /// Bytes the page may stage for `text` (committed UTF-8).
 pub const text_cap = 4096;
+/// `preedit`'s `cursor_start` for no cursor.
+pub const no_cursor: u32 = 0xFFFF_FFFF;
 
 pub const FrameFlags = packed struct(u32) {
     /// The RGBA buffer holds a new frame: present it, or just the `damage` rect of it.
@@ -337,6 +339,28 @@ pub const WebApp = struct {
         const n = self.session.text(self.text_buf[0..len]);
         if (n > 0) self.retire();
         return n;
+    }
+
+    /// The IME composition in progress: `len` staged bytes (`textBuf`) drawn by the focused text control at its
+    /// caret, never in its text; `len` 0 clears it. `cursor_start` `0xFFFF_FFFF` is no cursor, else the byte range
+    /// `cursor_start..cursor_end` (clamped to `u16`). Returns 1 when a control took it, else 0.
+    pub fn preedit(self: *WebApp, len: u32, cursor_start: u32, cursor_end: u32) u32 {
+        if (!self.enter("preedit")) return 0;
+        defer self.leave();
+        if (len > text_cap) return 0;
+        const took = if (cursor_start == no_cursor)
+            self.session.preedit(self.text_buf[0..len], null)
+        else
+            self.session.preedit(self.text_buf[0..len], .{ .start = clamp16(cursor_start), .end = clamp16(cursor_end) });
+        return @intFromBool(took);
+    }
+
+    /// Whether an internal focus move committed a composition since the last call (clears the flag): the page then
+    /// ends the browser's composition and swallows its `compositionend`.
+    pub fn takeCompositionCancel(self: *WebApp) u32 {
+        if (!self.enter("takeCompositionCancel")) return 0;
+        defer self.leave();
+        return @intFromBool(self.session.takeCompositionCancel());
     }
 
     /// The focused text control's caret rect in surface pixels, where the page places its input element;
@@ -750,6 +774,57 @@ test "text: U+3042 reaches a focused TextInput; a truncated sequence inserts not
     @memcpy(buf[0..3], "a\xE3\x81"); // truncated: dropped whole, the 'a' included
     try testing.expectEqual(@as(u32, 0), fx.app.text(3));
     try testing.expectEqualStrings("\xE3\x81\x82", fx.ti.slice());
+}
+
+test "preedit: staged bytes reach the focused TextInput; 0xFFFFFFFF is no cursor; an unfocused page answers 0" {
+    var fx: Fixture = undefined;
+    try fx.setup(.{});
+    defer fx.deinit();
+    _ = fx.app.frame(0);
+    @memcpy(fx.app.textBuf()[0..6], "\xE3\x81\xAB\xE3\x81\xBB"); // にほ
+    _ = fx.ring.focus(&fx.img.control);
+    try testing.expectEqual(@as(u32, 0), fx.app.preedit(6, 3, 6)); // the focused control draws no composition
+    try testing.expect(!fx.ti.preedit.active());
+    _ = fx.ring.focus(&fx.ti.control);
+    try testing.expectEqual(@as(u32, 1), fx.app.preedit(6, 3, 6));
+    try testing.expect(fx.ti.preedit.active());
+    try testing.expectEqual(@as(u16, 3), fx.ti.preedit.cur.start);
+    try testing.expectEqual(@as(u32, 1), fx.app.preedit(6, no_cursor, no_cursor));
+    try testing.expectEqual(@as(u16, 6), fx.ti.preedit.cur.start);
+    try testing.expectEqualStrings("", fx.ti.slice()); // never in the text
+}
+
+test "preedit then text: the commit replaces the preedit" {
+    var fx: Fixture = undefined;
+    try fx.setup(.{});
+    defer fx.deinit();
+    _ = fx.app.frame(0);
+    _ = fx.ring.focus(&fx.ti.control);
+    const buf = fx.app.textBuf();
+    @memcpy(buf[0..6], "\xE3\x81\xAB\xE3\x81\xBB");
+    _ = fx.app.preedit(6, no_cursor, no_cursor);
+    try testing.expect(fx.ti.preedit.active());
+    _ = fx.app.preedit(0, no_cursor, no_cursor);
+    @memcpy(buf[0..3], "\xE6\x97\xA5"); // 日
+    try testing.expectEqual(@as(u32, 1), fx.app.text(3));
+    try testing.expect(!fx.ti.preedit.active());
+    try testing.expectEqualStrings("\xE6\x97\xA5", fx.ti.slice());
+}
+
+test "takeCompositionCancel: an internal focus move commits the composition and raises the flag once" {
+    var fx: Fixture = undefined;
+    try fx.setup(.{});
+    defer fx.deinit();
+    _ = fx.app.frame(0);
+    _ = fx.ring.focus(&fx.ti.control);
+    @memcpy(fx.app.textBuf()[0..3], "\xE3\x81\xAB");
+    _ = fx.app.preedit(3, no_cursor, no_cursor);
+    try testing.expectEqual(@as(u32, 0), fx.app.takeCompositionCancel());
+    _ = fx.ring.focus(&fx.img.control);
+    _ = fx.app.frame(1);
+    try testing.expectEqual(@as(u32, 1), fx.app.takeCompositionCancel());
+    try testing.expectEqual(@as(u32, 0), fx.app.takeCompositionCancel());
+    try testing.expectEqualStrings("\xE3\x81\xAB", fx.ti.slice());
 }
 
 test "key: arrow_left down reaches the control's on_key_edge; ordinal 255 and a bad action reach nothing" {

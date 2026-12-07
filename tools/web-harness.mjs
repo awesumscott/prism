@@ -569,14 +569,73 @@ for (const tag of TAGS) {
   });
 
   await mountedTest("dom: a composition commits only its final string; the interim never enters", async (m) => {
+    const real = m.app.preedit.bind(m.app);
+    const pre = [];
+    m.app.preedit = (str, cursor) => { pre.push(str); return real(str, cursor); };
     m.ta.fire("compositionstart", {});
     m.ta.value = "に";
+    m.ta.fire("compositionupdate", { data: "に" });
     m.ta.fire("input", { data: "に", inputType: "insertCompositionText", isComposing: true });
     assert.equal(inputValue(m.app), "", "the interim string stays in the element");
     m.ta.fire("compositionend", { data: "日本" });
     assert.equal(inputValue(m.app), "日本");
     m.ta.fire("input", { data: "日本", inputType: "insertText" }); // a trailing input repeating the commit
     assert.equal(inputValue(m.app), "日本", "the same commit is not entered twice");
+    assert.deepEqual(pre, ["", "に", ""], "the module saw the composition start, the interim string, and the clear before the commit");
+  });
+
+  await mountedTest("dom: compositionupdate forwards the string and the caret as UTF-8 bytes", async (m) => {
+    const real = m.app.preedit.bind(m.app);
+    const seen = [];
+    m.app.preedit = (str, cursor) => { seen.push([str, cursor]); return real(str, cursor); };
+    m.ta.fire("compositionstart", {});
+    m.ta.value = "にほ"; // taBase is the field's committed text, empty here
+    m.ta.selectionStart = 1; // after the first character (UTF-16)
+    m.ta.fire("compositionupdate", { data: "にほ" });
+    assert.deepEqual(seen.at(-1), ["にほ", 1]);
+    // The wrapper's own encoding: 6 bytes, the caret at byte 3 (red when the module is handed UTF-16 units).
+    const calls = [];
+    const raw = m.app.x;
+    m.app.x = { ...raw, prism_web_preedit: (len, a, b) => { calls.push([len, a, b]); return raw.prism_web_preedit(len, a, b); } };
+    real("にほ", 1);
+    real("にほ", null);
+    m.app.x = raw;
+    assert.deepEqual(calls, [[6, 3, 3], [6, 0xFFFFFFFF, 0xFFFFFFFF]]);
+    m.ta.fire("compositionend", { data: "" });
+  });
+
+  await mountedTest("dom: a blur during a composition clears the preedit", async (m) => {
+    const real = m.app.preedit.bind(m.app);
+    const seen = [];
+    m.app.preedit = (str, cursor) => { seen.push(str); return real(str, cursor); };
+    m.ta.fire("compositionstart", {});
+    m.ta.fire("compositionupdate", { data: "に" });
+    seen.length = 0;
+    m.ta.fire("blur", { relatedTarget: null });
+    assert.deepEqual(seen, [""]);
+    m.ta.fire("compositionend", { data: "" });
+  });
+
+  await mountedTest("dom: an internal focus move swallows the browser's commit", async (m) => {
+    m.ta.fire("compositionstart", {});
+    m.ta.value = "にほ";
+    m.ta.fire("compositionupdate", { data: "にほ" });
+    let cancels = 1;
+    m.app.takeCompositionCancel = () => cancels-- > 0; // the module committed the composition when focus moved
+    m.dom.step(1032);
+    m.ta.fire("compositionend", { data: "にほ" }); // the blur/focus the page did ends the browser's composition
+    assert.equal(inputValue(m.app), "", "the page forwarded nothing: prism already inserted the text");
+    m.ta.fire("compositionstart", {}); // a later, ordinary composition commits again
+    m.ta.fire("compositionend", { data: "x" });
+    assert.equal(inputValue(m.app), "x");
+  });
+
+  await mountedTest("dom: AltGr text (Ctrl+Alt with a printable key) is no chord; the element's input carries it", async (m) => {
+    const d = m.ta.fire("keydown", { code: "KeyQ", key: "@", ctrlKey: true, altKey: true });
+    assert.equal(d.defaultPrevented, false, "the element produces the character");
+    m.ta.value = "@";
+    m.ta.fire("input", { data: "@", inputType: "insertText" });
+    assert.equal(inputValue(m.app), "@");
   });
 
   await mountedTest("dom: keys during a composition forward nothing", async (m) => {
@@ -1474,9 +1533,9 @@ await test("mirror diff: DOM focus goes to the focused ring member over a later 
 });
 
 await test("ABI refusal: a module reporting version+1 is rejected; version itself is accepted", async () => {
-  assert.equal(ABI_VERSION, 7);
-  await assert.rejects(instantiate(stubModule(ABI_VERSION - 1)), /ABI version 6/, "a version-6 module (translated takes the old command codes) is refused");
-  await assert.rejects(instantiate(stubModule(ABI_VERSION + 1)), /ABI version 8/);
+  assert.equal(ABI_VERSION, 8);
+  await assert.rejects(instantiate(stubModule(ABI_VERSION - 1)), /ABI version 7/, "a version-7 module (no preedit export) is refused");
+  await assert.rejects(instantiate(stubModule(ABI_VERSION + 1)), /ABI version 9/);
   const ok = await instantiate(stubModule(ABI_VERSION));
   assert.ok(ok, "the matching version loads");
 });

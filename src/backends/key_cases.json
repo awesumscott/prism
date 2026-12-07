@@ -491,6 +491,68 @@
    "expect": {
     "context": false
    }
+  },
+  {
+   "name": "Alt+a is a chord the host declines, not text",
+   "page": {
+    "key": "a",
+    "altKey": true
+   },
+   "host": {
+    "key": "a",
+    "mods": "a",
+    "char": 97,
+    "text_focused": true
+   },
+   "expect": null
+  },
+  {
+   "name": "Alt+Shift+a is declined too",
+   "page": {
+    "key": "A",
+    "altKey": true,
+    "shiftKey": true
+   },
+   "host": {
+    "key": "a",
+    "mods": "as",
+    "char": 65,
+    "text_focused": true
+   },
+   "expect": null
+  },
+  {
+   "name": "macOS Option+a types its composed character",
+   "page": {
+    "key": "å",
+    "altKey": true
+   },
+   "host": {
+    "key": "a",
+    "mods": "a",
+    "char": 229,
+    "text_focused": false
+   },
+   "expect": {
+    "text": 229
+   }
+  },
+  {
+   "name": "AltGr+q (Windows reports Ctrl+Alt) is the character as text",
+   "page": {
+    "key": "@",
+    "ctrlKey": true,
+    "altKey": true
+   },
+   "host": {
+    "key": "q",
+    "mods": "ca",
+    "char": 64,
+    "text_focused": false
+   },
+   "expect": {
+    "text": 64
+   }
   }
  ]
 }
