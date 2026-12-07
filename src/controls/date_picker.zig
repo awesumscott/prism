@@ -51,11 +51,9 @@ pub const DatePicker = struct {
     calendar: Calendar,
     /// Per-instance foreground override. null ⇒ theme fg.
     fg: ?Color = null,
-    /// The `children()` return slice's backing — points to `self.calendar.control`. Set by measure and arrange
-    /// (the picker is at its final address by then); `childrenFn` only reads it, so a walk before the first
-    /// layout sees no children.
+    /// The `children()` return slice's backing: `childrenFn` points it at `self.calendar.control` on every
+    /// call (at the walked address, so a value move cannot leave it stale).
     _cal_kids: [1]*Control = undefined,
-    _cal_n: usize = 0,
     /// The header field's height as measured (`nativeControlH`): where the calendar starts. Written by measure.
     _header_h: u16 = 1,
 
@@ -128,7 +126,6 @@ pub const DatePicker = struct {
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *DatePicker = @fieldParentPtr("control", c);
-        self.pinCalendar();
         if (avail.w == 0 or avail.h == 0) return .{ .w = 0, .h = 0 };
         // The header field is one native control high; the calendar sits below it. Kept for arrange and paint.
         self._header_h = @min(ctx.nativeControlH(avail.h), avail.h);
@@ -145,7 +142,6 @@ pub const DatePicker = struct {
 
     fn arrangeFn(c: *Control, final: Rect) void {
         const self: *DatePicker = @fieldParentPtr("control", c);
-        self.pinCalendar();
         const cal_y = final.y +| self._header_h;
         const cal_h: u16 = final.h -| self._header_h;
         self.calendar.control.arrange(.{
@@ -185,14 +181,10 @@ pub const DatePicker = struct {
         }
     }
 
-    fn pinCalendar(self: *DatePicker) void {
-        self._cal_kids[0] = &self.calendar.control;
-        self._cal_n = 1;
-    }
-
     fn childrenFn(c: *Control) []const *Control {
-        const self: *const DatePicker = @fieldParentPtr("control", c);
-        return self._cal_kids[0..self._cal_n];
+        const self: *DatePicker = @fieldParentPtr("control", c);
+        self._cal_kids[0] = &self.calendar.control;
+        return self._cal_kids[0..1];
     }
 
     /// Pixel-paint vtable body (Projection 2) — the native combo-field look: a SUNKEN edit field across the
@@ -354,16 +346,18 @@ test "DatePicker: calendar header 'Su' renders at row 1" {
     try testing.expectEqualStrings("u", s.at(1, 1).glyph());
 }
 
-test "DatePicker: children() returns the embedded calendar control, at the address the picker was laid out at" {
+test "DatePicker: children() returns the embedded calendar control, at the address it is walked at" {
     var dp = try DatePicker.init(2025, 6, 1);
-    try testing.expectEqual(@as(usize, 0), dp.control.vtable.children(&dp.control).len); // before layout: nothing pinned
+    // Before any layout the walk already sees the calendar.
+    try testing.expectEqual(@as(usize, 1), dp.control.vtable.children(&dp.control).len);
+    try testing.expectEqual(&dp.calendar.control, dp.control.vtable.children(&dp.control)[0]);
     _ = dp.control.measure(.{ .w = 30, .h = 20 }, core.layout.cell);
-    const ch = dp.control.vtable.children(&dp.control);
-    try testing.expectEqual(@as(usize, 1), ch.len);
-    try testing.expectEqual(&dp.calendar.control, ch[0]);
+    dp.control.arrange(.{ .x = 0, .y = 0, .w = 30, .h = 20 });
 
-    // A value move re-pins on the next arrange: the walk never returns the old address.
+    // A measured AND arranged picker moved as a value: the clean-node early return skips the vtable, so only
+    // a per-call derivation follows the copy.
     var moved = dp;
+    _ = moved.control.measure(.{ .w = 30, .h = 20 }, core.layout.cell);
     moved.control.arrange(.{ .x = 0, .y = 0, .w = 30, .h = 20 });
     try testing.expectEqual(&moved.calendar.control, moved.control.vtable.children(&moved.control)[0]);
 }
