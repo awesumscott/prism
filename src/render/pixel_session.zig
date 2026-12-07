@@ -150,15 +150,11 @@ pub const PixelSession = struct {
         errdefer self.alloc.free(fresh);
         @memset(fresh, 0);
         // The grid tiles the surface at the face's cell size; `CellAdapter.init` sizes it.
-        var probe = ps_mod.PixelSurface{
-            .pixels = fresh,
-            .width = w,
-            .height = h,
-            .pitch = w,
+        var probe = try ps_mod.PixelSurface.wrap(fresh, w, h, w, .{
             .theme = &self.ptheme,
             .metrics = face,
             .cell_metrics = gridOf(face, self.cfg.metrics),
-        };
+        });
         const adapter = try ps_mod.CellAdapter.init(self.alloc, &probe);
         // Nothing below can fail: commit.
         self.router.release(self.scene());
@@ -735,7 +731,7 @@ test "PixelSession: the two looks differ, and the cell look is the CellAdapter f
     const want = try testing.allocator.alloc(u32, 160 * 96);
     defer testing.allocator.free(want);
     @memset(want, 0);
-    var ps = ps_mod.PixelSurface{ .pixels = want, .width = 160, .height = 96, .pitch = 160, .theme = &ps_mod.default_pixel_theme, .metrics = m };
+    var ps = try ps_mod.PixelSurface.wrap(want, 160, 96, 160, .{ .theme = &ps_mod.default_pixel_theme, .metrics = m });
     var adapter = ps_mod.CellAdapter{ .ps = &ps, .surface = surf };
     adapter.flush();
     try testing.expectEqualSlices(u32, want, s.pixels());

@@ -465,14 +465,7 @@ test "Image native paint: paintFn writes pixels (etched frame + marker visible i
     img.control.rect = .{ .x = 0, .y = 0, .w = @intCast(PX_W), .h = @intCast(PX_H) };
 
     var pixels: [PX_W * PX_H]Rgba = @splat(0);
-    var ps = PixelSurface{
-        .pixels = &pixels,
-        .width = PX_W,
-        .height = PX_H,
-        .pitch = PX_W,
-        .theme = &pixel_surface.default_pixel_theme,
-        .metrics = pixel_surface.font8x8_metrics,
-    };
+    var ps = try PixelSurface.wrap(&pixels, PX_W, PX_H, PX_W, .{ .theme = &pixel_surface.default_pixel_theme, .metrics = pixel_surface.font8x8_metrics });
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
     img.control.paint(&painter, img.control.rect, &native_test_theme);
 
@@ -488,14 +481,7 @@ test "Image native paint: no-alt marker path writes pixels (centered marker in e
     img.control.rect = .{ .x = 0, .y = 0, .w = @intCast(PX_W), .h = @intCast(PX_H) };
 
     var pixels: [PX_W * PX_H]Rgba = @splat(0);
-    var ps = PixelSurface{
-        .pixels = &pixels,
-        .width = PX_W,
-        .height = PX_H,
-        .pitch = PX_W,
-        .theme = &pixel_surface.default_pixel_theme,
-        .metrics = pixel_surface.font8x8_metrics,
-    };
+    var ps = try PixelSurface.wrap(&pixels, PX_W, PX_H, PX_W, .{ .theme = &pixel_surface.default_pixel_theme, .metrics = pixel_surface.font8x8_metrics });
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
     img.control.paint(&painter, img.control.rect, &native_test_theme);
 
@@ -512,14 +498,7 @@ test "Image native paint: a cell-only theme (pixel == null) does NOT engage (no 
     try testing.expect(!img.control.paintEngages(&cell_only_theme)); // guard: confirms no-engage
 
     var pixels: [PX_W * PX_H]Rgba = @splat(0);
-    var ps = PixelSurface{
-        .pixels = &pixels,
-        .width = PX_W,
-        .height = PX_H,
-        .pitch = PX_W,
-        .theme = &pixel_surface.default_pixel_theme,
-        .metrics = pixel_surface.font8x8_metrics,
-    };
+    var ps = try PixelSurface.wrap(&pixels, PX_W, PX_H, PX_W, .{ .theme = &pixel_surface.default_pixel_theme, .metrics = pixel_surface.font8x8_metrics });
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
     img.control.paint(&painter, img.control.rect, &cell_only_theme);
 

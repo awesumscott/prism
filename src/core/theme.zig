@@ -170,6 +170,13 @@ pub const Elevation = enum { flat, raised, recessed };
 /// `flat` returns the plain `border` color for both edges (caller may just draw the border instead).
 pub const Bevel = struct { light: Color, dark: Color };
 
+/// The inset of a native tab control's display rect. See `PixelMetrics.tab_display_inset`.
+pub const TabDisplayInset = struct { left: u16, top: u16, right: u16, bottom: u16 };
+
+/// How a bevel edge is inked: a single colour, or a highlight/shadow gradient. A MODE, not a length, so
+/// `PixelMetrics.scaledFor` carries it through unscaled.
+pub const BevelDepth = enum(u8) { solid, gradient };
+
 /// Native-widget pixel metrics — the dimensional side of the proportional box model that the pixel paint
 /// projection (`paint(*PixelPainter, Rect, *Theme)`) needs but the cell projection does not. A `Theme`
 /// carries these alongside the existing cell tokens as `?PixelMetrics`; `null` means cell-only (the
@@ -188,9 +195,9 @@ pub const Bevel = struct { light: Color, dark: Color };
 ///   `bevel_width`     — the stroke width of a raised/recessed bevel border, in pixels. Default 2 px
 ///                       (2-pixel border = the Win9x "3D" look; 1-px = flat modern). The COLOR of
 ///                       each edge is resolved by `Theme.bevel(elevation)`, already built.
-///   `bevel_depth`     — depth (intensity) of the bevel gradient. 0 = solid 1-color edge (2 colors,
-///                       no gradient); 1 = full highlight/shadow gradient (reserved for a future
-///                       gradient pass). Default 0 (solid, matches the binary bevel_light/bevel_dark
+///   `bevel_depth`     — the bevel MODE (`BevelDepth`): `.solid` = one-color edge (2 colors, no
+///                       gradient); `.gradient` = highlight/shadow gradient (reserved for a future
+///                       gradient pass). Default `.solid` (matches the binary bevel_light/bevel_dark
 ///                       approach `Theme.bevel` already uses).
 ///   `border_radius`   — corner radius for rounded controls (textboxes, cards). Default 0 px (square
 ///                       corners, the Win9x / classic look; a theme may raise this for a modern look).
@@ -206,14 +213,6 @@ pub const Bevel = struct { light: Color, dark: Color };
 ///                       the Win9x literal (13×13 px checkbox box at 96 dpi).
 ///   `scrollbar_thick` — width of a vertical (or height of a horizontal) scrollbar track, in pixels.
 ///                       Default 16 px — the Win9x / WinXP literal; a modern theme might use 8–12 px.
-///   `font`            — reference font style for the pixel LayoutContext. The pixel measurer
-///                       (`LayoutContext.textWidth` for the self-pixel projection) is derived from
-///                       this: face name + size_px drive the atlas lookup / TTF rasterization. Default
-///                       is the prism built-in "Sans" at 14 px (readable at 1024×600). A theme may
-///                       name a different face (e.g. "AtkinsonHyperlegible" for accessibility).
-/// See `PixelMetrics.tab_display_inset`.
-pub const TabDisplayInset = struct { left: u16, top: u16, right: u16, bottom: u16 };
-
 pub const PixelMetrics = struct {
     // ── box model ──────────────────────────────────────────────────────────────────────────────
     control_pad: u16 = 4, // interior padding per side (px) — keeps label text off the border edge
@@ -222,7 +221,7 @@ pub const PixelMetrics = struct {
     // ── bevel ──────────────────────────────────────────────────────────────────────────────────
     // Colors come from Theme.bevel(elevation); PixelMetrics adds the DIMENSIONAL side.
     bevel_width: u16 = 2, // stroke width of the raised/recessed bevel border (px)
-    bevel_depth: u8 = 0, // 0=solid single-color edge; 1=gradient (reserved; ignored today)
+    bevel_depth: BevelDepth = .solid, // .gradient is reserved; ignored today
 
     // ── border / corner ────────────────────────────────────────────────────────────────────────
     border_radius: u16 = 0, // corner radius in px (0 = square; classic USER32 is 0)
@@ -248,9 +247,6 @@ pub const PixelMetrics = struct {
     /// fill for the toggles) is mixed toward the theme's `hover` role, over 255. 0 = no hover face. A MODE
     /// weight, not a length, so `scaledFor` leaves it alone. See `pixel_surface.hoverFace`.
     hover_mix: u8 = 64,
-
-    // ── font reference ─────────────────────────────────────────────────────────────────────────
-    font: FontRef = .{},
 
     /// The reference DPI every literal above is written at. Windows' own Win9x-era control metrics
     /// (checkbox_box_px=13, scrollbar_thick=16) are defined at exactly this DPI, which is why the
@@ -282,7 +278,6 @@ pub const PixelMetrics = struct {
         out.checkbox_box_px = scaleLen(self.checkbox_box_px, dpi);
         out.scrollbar_thick = scaleLen(self.scrollbar_thick, dpi);
         out.tab_page_pad = scaleLen(self.tab_page_pad, dpi);
-        out.font.size_px = scaleLen(self.font.size_px, dpi);
         return out;
     }
 };
@@ -294,24 +289,6 @@ fn scaleLen(v: u16, dpi: u16) u16 {
     const scaled = (@as(u32, v) * @as(u32, dpi) + PixelMetrics.reference_dpi / 2) / PixelMetrics.reference_dpi;
     return @intCast(@max(1, @min(scaled, std.math.maxInt(u16))));
 }
-
-/// A reference to the theme's proportional font — face name + size — that the pixel LayoutContext
-/// uses to derive text metrics. Carried in `PixelMetrics.font`. All fields have usable defaults
-/// (the prism built-in "Sans" at 14 px) so a native theme needs ONLY set the fields it cares about.
-pub const FontRef = struct {
-    /// Font face name as a bounded string. The pixel LayoutContext looks this up in the glyph atlas
-    /// or TTF rasterizer. Empty string ⇒ the prism built-in Sans face (the safe default).
-    face: [32]u8 = @splat(0),
-    face_len: u8 = 0, // number of valid bytes in `face` (0 ⇒ built-in)
-
-    /// Nominal size in pixels at the theme's reference DPI (typically 96). 0 ⇒ 14 px default.
-    size_px: u16 = 14,
-
-    /// Return the face name as a slice (empty ⇒ built-in). Pure.
-    pub fn faceName(self: *const FontRef) []const u8 {
-        return self.face[0..self.face_len];
-    }
-};
 
 pub const Theme = struct {
     bg: Color,
@@ -617,7 +594,7 @@ test "PixelMetrics: default values are the Win9x/USER32 literals" {
     try testing.expectEqual(@as(u16, 4), m.control_pad);
     try testing.expectEqual(@as(u16, 4), m.control_gap);
     try testing.expectEqual(@as(u16, 2), m.bevel_width);
-    try testing.expectEqual(@as(u8, 0), m.bevel_depth);
+    try testing.expectEqual(BevelDepth.solid, m.bevel_depth);
     try testing.expectEqual(@as(u16, 0), m.border_radius);
     try testing.expectEqual(@as(u16, 1), m.focus_ring_inset);
     try testing.expectEqual(@as(u16, 2), m.focus_ring_width); // ≥2 for accessibility
@@ -625,14 +602,6 @@ test "PixelMetrics: default values are the Win9x/USER32 literals" {
     try testing.expectEqual(@as(u16, 4), m.button_pad_v);
     try testing.expectEqual(@as(u16, 13), m.checkbox_box_px); // Win9x 13×13 checkbox
     try testing.expectEqual(@as(u16, 16), m.scrollbar_thick); // Win9x 16-px scrollbar
-    try testing.expectEqual(@as(u16, 14), m.font.size_px);
-}
-
-test "FontRef: default is the built-in face (empty face_len, 14 px)" {
-    const f = FontRef{};
-    try testing.expectEqual(@as(u8, 0), f.face_len);
-    try testing.expectEqualSlices(u8, "", f.faceName());
-    try testing.expectEqual(@as(u16, 14), f.size_px);
 }
 
 test "dual-mode invariant: cell tokens are UNCHANGED regardless of pixel field" {
@@ -716,7 +685,6 @@ test "PixelMetrics: bevel_width > 0; focus_ring_width ≥ 2 (accessibility floor
     try testing.expect(m.focus_ring_width >= 2);
     try testing.expect(m.checkbox_box_px > 0);
     try testing.expect(m.scrollbar_thick > 0);
-    try testing.expect(m.font.size_px > 0);
 }
 
 test "PixelMetrics.scaledFor: scales every length, leaves the reference DPI alone, and never rounds a nonzero length to 0" {
@@ -728,7 +696,6 @@ test "PixelMetrics.scaledFor: scales every length, leaves the reference DPI alon
     const same = base.scaledFor(96);
     try testing.expectEqual(base.checkbox_box_px, same.checkbox_box_px);
     try testing.expectEqual(base.bevel_width, same.bevel_width);
-    try testing.expectEqual(base.font.size_px, same.font.size_px);
 
     // POSITIVE: 225% (216 dpi) — the scale factor the 2026-09-14 real-Windows session actually ran at.
     // Hand-computed round-half-up: 13*2.25=29.25→29, 16*2.25=36, 2*2.25=4.5→5, 1*2.25=2.25→2,
@@ -742,7 +709,6 @@ test "PixelMetrics.scaledFor: scales every length, leaves the reference DPI alon
     try testing.expectEqual(@as(u16, 9), big.control_gap);
     try testing.expectEqual(@as(u16, 18), big.button_pad_h);
     try testing.expectEqual(@as(u16, 9), big.button_pad_v);
-    try testing.expectEqual(@as(u16, 32), big.font.size_px);
 
     // 150% (144 dpi), the other common step: 13*1.5=19.5 must round UP, not truncate to 19.
     try testing.expectEqual(@as(u16, 20), base.scaledFor(144).checkbox_box_px);
@@ -761,11 +727,11 @@ test "PixelMetrics.scaledFor: scales every length, leaves the reference DPI alon
     try testing.expect(small.checkbox_box_px >= 1);
 
     // bevel_depth is a MODE, not a length — it must survive both directions untouched.
-    var gradient = PixelMetrics{ .bevel_depth = 1 };
-    try testing.expectEqual(@as(u8, 1), gradient.scaledFor(216).bevel_depth);
-    try testing.expectEqual(@as(u8, 1), gradient.scaledFor(48).bevel_depth);
-    gradient.bevel_depth = 0;
-    try testing.expectEqual(@as(u8, 0), gradient.scaledFor(216).bevel_depth);
+    var gradient = PixelMetrics{ .bevel_depth = .gradient };
+    try testing.expectEqual(BevelDepth.gradient, gradient.scaledFor(216).bevel_depth);
+    try testing.expectEqual(BevelDepth.gradient, gradient.scaledFor(48).bevel_depth);
+    gradient.bevel_depth = .solid;
+    try testing.expectEqual(BevelDepth.solid, gradient.scaledFor(216).bevel_depth);
 }
 
 test "PixelMetrics.hover_mix: defaults to 64 (the presets' hover face) and scaledFor leaves it alone" {

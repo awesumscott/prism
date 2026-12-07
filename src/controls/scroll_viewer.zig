@@ -652,8 +652,7 @@ pub const ScrollViewer = struct {
             // leaves), the CELL adapter surface folds cell-row writes (paintless/cell subtrees). Both fold to
             // the SAME absolute origin (`origin_px == cell_origin·lh`), so a mixed cell/native child bands
             // coherently — a native leaf and a cell sibling land at matching band rows.
-            pscr.origin_y = origin_px;
-            adapter.surface.origin_y = @intCast(origin_px / lh);
+            _ = adapter.setOriginY(origin_px); // origin_px is cell-aligned, so nothing snaps
             // Render the child's cell tree (harmless blanks for native leaves — never flushed), then paint
             // its native subtree over it. This is the surface-root pipeline applied to the child alone, so a
             // child that is itself a mixed cell/native tree composites exactly as it would at the top level.

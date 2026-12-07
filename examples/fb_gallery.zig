@@ -39,12 +39,7 @@ pub fn main() !void {
     defer alloc.free(pixels);
     @memset(pixels, 0);
 
-    const fb = prism.framebuffer.Framebuffer{
-        .pixels = pixels,
-        .width = PW,
-        .height = PH,
-        .pitch = PW,
-    };
+    const fb = try prism.framebuffer.Framebuffer.init(pixels, PW, PH, PW);
     prism.framebuffer.present(&surface, fb, FONT, &prism.framebuffer.default_palette);
 
     // Count non-zero pixels to prove the tree actually painted something.

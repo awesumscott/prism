@@ -1737,7 +1737,7 @@ fn validatePixelOptions(o: *const PrismPixelOptions) ?PixelTags {
     const tag = checkedEnum(ThemeTag, o.theme) orelse return null;
     const face = checkedEnum(FontTag, o.font) orelse return null;
     if (o.font_scale > prism.pixel_surface.max_font_scale) return null;
-    if (o.bevel_depth > 1) return null; // a MODE (0 = solid, 1 = gradient), not a length
+    _ = checkedEnum(prism.BevelDepth, o.bevel_depth) orelse return null; // a MODE (0 = solid, 1 = gradient), not a length
     return .{ .tag = tag, .face = face };
 }
 
@@ -1785,7 +1785,7 @@ fn pixelConfigOf(tree: *Tree, o: *const PrismPixelOptions, v: PixelTags) prism.P
             .control_pad = o.control_pad,
             .control_gap = o.control_gap,
             .bevel_width = o.bevel_width,
-            .bevel_depth = o.bevel_depth,
+            .bevel_depth = checkedEnum(prism.BevelDepth, o.bevel_depth).?, // validated by `validatePixelOptions`
             .border_radius = o.border_radius,
             .focus_ring_inset = o.focus_ring_inset,
             .focus_ring_width = o.focus_ring_width,
@@ -1794,9 +1794,6 @@ fn pixelConfigOf(tree: *Tree, o: *const PrismPixelOptions, v: PixelTags) prism.P
             .checkbox_box_px = o.checkbox_box_px,
             .scrollbar_thick = o.scrollbar_thick,
             .hover_mix = o.hover_mix,
-            // `font` (the FontRef face/size) is NOT crossed: this seam rasterizes with a built-in
-            // bitmap face named by `PrismPixelOptions.font`, and a FontRef naming some other face
-            // would be a request nothing here can honor. It keeps its default.
         };
     }
     // `scaledBitmapMetrics` takes its base COMPTIME (it monomorphizes `textWidth` on the scaled cell
