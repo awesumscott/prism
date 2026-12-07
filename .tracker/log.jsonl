@@ -1160,3 +1160,6 @@
 {"op":"appendBody","id":"01M97VFGJTT1VT3V9BYZ0JG0YB","text":"Confirmed pre-existing (2026-12-07): fails identically on untouched main 9d59269+ (before the refactor arc). OSC 52 of the row ID passes while 'Copy ID did not run' fails, so the check's status-line assertion may be stale rather than the action broken; check the status-line text the check greps for.","ts":1796633831486}
 {"op":"setState","id":"01M972P6RK8Z73FFXQSGXJHB35","state":"done","ts":1796634591946}
 {"op":"setState","id":"01M972P6V4EANPS6W88PZYRQCD","state":"leased","holder":"lane-08e","ts":1796634610804}
+{"op":"appendBody","id":"01M970B8TMA3011GRD1RJZYKMC","text":"Note from 08e (2026-12-07, low): on a wrapped row that ends in a hard mid-word break (no trimmed whitespace), End puts the caret at the next row's start offset, so it is drawn at the start of the NEXT row. End must stay on its row: give the caret a row affinity (end-of-row vs start-of-next) for offsets at a soft break, set by End/Right-to-break, and draw/step accordingly; test End on a hard-broken row stays on that row.","ts":1796635267156}
+{"op":"setState","id":"01M972P6V4EANPS6W88PZYRQCD","state":"done","ts":1796635416686}
+{"op":"setState","id":"01M970B8TMA3011GRD1RJZYKMC","state":"leased","holder":"lane-08","ts":1796635424072}

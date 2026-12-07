@@ -13,7 +13,7 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Depend on wgz by URL, one instance per build, and wire `wgz_input` for every Windows build (wgz decision 2026-12-06, after wgz 01M9746J7).
 - [ ] `01M978DQN` Win32 backend decodes scancodes through wgz_input; prism's scancode table deleted
   Split out of 28-key-residue item 5 (2026-12-06) so the rest of 28 and everything after it need not wait for wgz.
-- [ ] `01M970B8T` (seq 32) Text controls: caret inside a cluster, Console on the shared edit core, Repl popup seam, native_edit doc
+- [c] `01M970B8T` (seq 32) Text controls: caret inside a cluster, Console on the shared edit core, Repl popup seam, native_edit doc
   Stem: 08-text-controls
 - [ ] `01M970B8X` (seq 34) Slider/NumericUpDown keyboard goes through RangeValue.stepKey and honours the set_value cap
   Stem: 02b-range-keys
@@ -77,8 +77,6 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Stem: 18g-bound-migrate
 - [ ] `01M970B9Y` (seq 65) Cleanup: dead code, stale comments and misleading names from all 24 review reports
   Stem: 19-cleanup
-- [c] `01M972P6V` (seq 75) TextArea soft-wraps long lines on the cell and pixel faces (the native EDIT already does): rows come from text.wrap, Up/Down and Home/End move by visual row
-  Stem: 08e-textarea-wrap
 - [ ] `01M972P6X` (seq 76) Inline IME composition 1/4: Preedit state, VTable.text_preedit, TextInput and TextArea draw the composition at the caret, PixelSession.preedit carries and clears it
   Stem: 08p-a-preedit-controls
 - [ ] `01M972P70` (seq 77) Inline IME composition 2/4: the wgz desktop shell requests preedit and forwards it; desktop-verify drives it with wgz's fake IME
