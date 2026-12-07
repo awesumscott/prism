@@ -157,8 +157,9 @@ pub const CtorArg = struct {
     desc_fields: []const DescField = &.{},
     /// Optional: another ctor arg's `name` this arg's element count must match exactly (Grid's
     /// `placement` vs `children` — BUG-A, 01M1T2JKAH: a mismatched pair panics at the next layout, a
-    /// multi-object `for` over unequal slices). The generator checks it BEFORE any child-parenting
-    /// mutation, using each arg's own count expression (`countParamName` in gen-cabi.zig).
+    /// multi-object `for` over unequal slices). The Zig side does not check it: the control's own `init`
+    /// refuses a mismatch (Grid.init's `PlacementMismatch`), before any child commits (01M970B8F). The
+    /// managed bindings use it to check the arrays' lengths on their side.
     parallel_to: ?[]const u8 = null,
     /// Required (and ONLY meaningful) when `kind == .signal` — which `prism_signal_<kind>_new` family the
     /// handle must come from (RadioButton's group is a `u32` signal carrying its `usize` index).

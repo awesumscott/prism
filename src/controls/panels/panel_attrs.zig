@@ -12,6 +12,28 @@ pub fn attrsAt(comptime T: type, child_attrs: []const T, i: usize) T {
     return if (i < child_attrs.len) child_attrs[i] else .{};
 }
 
+/// Split `pool` among the entries of `weights` in proportion (`weight * pool / Σweight`), writing each
+/// share to the same index of `out`. The rounding remainder goes to the first entry with a nonzero
+/// weight, so the shares sum to `pool` exactly (whenever Σweight > 0). A zero weight gets 0; all-zero
+/// weights give all-zero shares. The one rule `Grid`'s star tracks and `TileBox`'s peers both use.
+pub fn distributeWeighted(weights: []const u16, pool: u16, out: []u16) void {
+    var total: u32 = 0;
+    for (weights) |w| total += w;
+    @memset(out[0..weights.len], 0);
+    if (total == 0) return;
+    var assigned: u32 = 0;
+    for (weights, 0..) |w, i| {
+        const share: u16 = @intCast(@as(u32, pool) * w / total); // <= pool: w <= total
+        out[i] = share;
+        assigned += share;
+    }
+    for (weights, 0..) |w, i| {
+        if (w == 0) continue;
+        out[i] +|= @intCast(pool - assigned);
+        break;
+    }
+}
+
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
 const testing = @import("std").testing;
 
@@ -26,4 +48,16 @@ test "attrsAt: out-of-range index (including an empty slice) falls back to the d
     const attrs = [_]Probe{.{ .margin = 5 }};
     try testing.expectEqual(@as(u16, 0), attrsAt(Probe, &attrs, 1).margin);
     try testing.expectEqual(@as(u16, 0), attrsAt(Probe, &.{}, 0).margin);
+}
+
+test "distributeWeighted: shares by weight, remainder to the first weighted entry, zero weights get zero" {
+    var out: [4]u16 = undefined;
+    distributeWeighted(&.{ 0, 1, 1, 1 }, 10, &out);
+    try testing.expectEqualSlices(u16, &.{ 0, 4, 3, 3 }, &out);
+    distributeWeighted(&.{ 1, 3 }, 40, out[0..2]);
+    try testing.expectEqualSlices(u16, &.{ 10, 30 }, out[0..2]);
+    distributeWeighted(&.{ 0, 0 }, 40, out[0..2]);
+    try testing.expectEqualSlices(u16, &.{ 0, 0 }, out[0..2]);
+    distributeWeighted(&.{ 40000, 40000 }, 65535, out[0..2]);
+    try testing.expectEqual(@as(u32, 65535), @as(u32, out[0]) + out[1]);
 }

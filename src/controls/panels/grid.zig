@@ -55,7 +55,17 @@ pub const Grid = struct {
 
     const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn };
 
-    pub fn init(cols: []const Track, rows: []const Track, children: []const *Control, placement: []const GridPos) Grid {
+    /// Why `init` refuses its arguments.
+    pub const InitError = error{
+        /// More than `MAX_GRID_TRACKS` columns or rows (the resolved sizes live in fixed arrays).
+        TooManyTracks,
+        /// `placement` is not parallel to `children` (one `GridPos` per child).
+        PlacementMismatch,
+    };
+
+    pub fn init(cols: []const Track, rows: []const Track, children: []const *Control, placement: []const GridPos) InitError!Grid {
+        if (cols.len > MAX_GRID_TRACKS or rows.len > MAX_GRID_TRACKS) return error.TooManyTracks;
+        if (placement.len != children.len) return error.PlacementMismatch;
         return .{ .control = .{ .vtable = &vtable }, .cols = cols, .rows = rows, .children = children, .placement = placement };
     }
 
@@ -69,9 +79,9 @@ pub const Grid = struct {
         for (self.children, self.placement, 0..) |child, p, i| {
             const in_track = if (axis_is_col) p.col == t else p.row == t;
             if (!in_track) continue;
-            const attrs = self.attrsAt(i);
-            const margin_w = attrs.margin.horiz() *| ctx.unit_w;
-            const margin_h = attrs.margin.vert() *| ctx.unit_h;
+            const margin = self.attrsAt(i).margin.scaled(ctx.unit_w, ctx.unit_h);
+            const margin_w = margin.horiz();
+            const margin_h = margin.vert();
             const extent = if (axis_is_col) child.desired.w +| margin_w else child.desired.h +| margin_h;
             m = @max(m, extent);
         }
@@ -116,34 +126,25 @@ pub const Grid = struct {
 
     /// Distribute the space left after fixed+auto (and gap) among the `.star` tracks by weight.
     fn resolveStars(tracks: []const Track, px: []u16, total: u16, gap: u16) void {
+        // `used` is the fixed+auto extent only: a star track's `px` is its previous resolution (stale on an
+        // arrange-only pass), so it counts toward the weights, never toward `used`.
         var used: u16 = 0;
-        var weight: u32 = 0;
+        var weights: [MAX_GRID_TRACKS]u16 = @splat(0);
+        var any_star = false;
         for (tracks, 0..) |t, i| {
-            used +|= px[i];
-            if (t == .star) weight += t.star;
+            if (t == .star) {
+                weights[i] = t.star;
+                any_star = true;
+            } else used +|= px[i];
         }
+        if (!any_star) return;
         // Total gap space consumed between ALL tracks (N-1 gaps for N tracks).
         const total_gap: u16 = if (tracks.len > 1) gap *| @as(u16, @intCast(tracks.len - 1)) else 0;
-        if (weight == 0) return;
-        const leftover: u16 = if (total > used +| total_gap) total - used - total_gap else 0;
+        const leftover: u16 = total -| used -| total_gap;
+        var shares: [MAX_GRID_TRACKS]u16 = undefined;
+        panel_attrs.distributeWeighted(weights[0..tracks.len], leftover, shares[0..tracks.len]);
         for (tracks, 0..) |t, i| {
-            if (t != .star) continue;
-            const share: u16 = @intCast(@as(u32, leftover) * t.star / weight);
-            px[i] = share;
-        }
-        // Hand any rounding remainder to the first star track so the tracks fill `total` exactly.
-        var assigned: u16 = 0;
-        for (tracks, 0..) |t, i| {
-            if (t == .star) assigned +|= px[i];
-        }
-        const target = if (total > used +| total_gap) total - used - total_gap else 0;
-        if (assigned < target) {
-            for (tracks, 0..) |t, i| {
-                if (t == .star) {
-                    px[i] +|= target - assigned;
-                    break;
-                }
-            }
+            if (t == .star) px[i] = shares[i];
         }
     }
 
@@ -156,7 +157,11 @@ pub const Grid = struct {
         resolveStars(self.cols, self.col_px[0..self.cols.len], final.w, gap_col);
         resolveStars(self.rows, self.row_px[0..self.rows.len], final.h, gap_row);
         for (self.children, self.placement, 0..) |child, p, i| {
-            if (p.col >= self.cols.len or p.row >= self.rows.len) continue;
+            // A placement outside the tracks gets an empty rect at the grid's edge, never last frame's.
+            if (p.col >= self.cols.len or p.row >= self.rows.len) {
+                child.arrange(.{ .x = final.x +| final.w, .y = final.y +| final.h, .w = 0, .h = 0 });
+                continue;
+            }
             // Walk tracks to find cell origin, accounting for inter-track gaps.
             var x = final.x;
             var ci: u16 = 0;
@@ -165,11 +170,11 @@ pub const Grid = struct {
             var ri: u16 = 0;
             while (ri < p.row) : (ri += 1) y +|= self.row_px[ri] +| gap_row;
             // Apply per-child margin inside the cell.
-            const attrs = self.attrsAt(i);
-            const mx = attrs.margin.left *| self.unit_w;
-            const my = attrs.margin.top *| self.unit_h;
-            const mw = attrs.margin.horiz() *| self.unit_w;
-            const mh = attrs.margin.vert() *| self.unit_h;
+            const margin = self.attrsAt(i).margin.scaled(self.unit_w, self.unit_h);
+            const mx = margin.left;
+            const my = margin.top;
+            const mw = margin.horiz();
+            const mh = margin.vert();
             const cw = self.col_px[p.col];
             const ch = self.row_px[p.row];
             child.arrange(.{
@@ -204,7 +209,7 @@ test "Grid: fixed + star columns resolve; children land in their cells" {
     const rows = [_]Track{.auto};
     const kids = [_]*Control{ &a.control, &b.control };
     const place = [_]GridPos{ .{ .row = 0, .col = 0 }, .{ .row = 0, .col = 1 } };
-    var g = Grid.init(&cols, &rows, &kids, &place);
+    var g = try Grid.init(&cols, &rows, &kids, &place);
     _ = g.control.measure(.{ .w = 40, .h = 5 }, core.layout.cell);
     g.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 5 });
     try testing.expectEqual(@as(u16, 0), a.control.rect.x); // col0 at x=0
@@ -220,7 +225,7 @@ test "Grid: a fixed track is in abstract units, scaled by the layout context" {
     const rows = [_]Track{.auto};
     const kids = [_]*Control{ &a.control, &b.control };
     const place = [_]GridPos{ .{ .col = 0 }, .{ .col = 1 } };
-    var g = Grid.init(&cols, &rows, &kids, &place);
+    var g = try Grid.init(&cols, &rows, &kids, &place);
     // a context where one abstract unit is 2 measure-units wide (e.g. a pixel projection)
     const ctx = core.LayoutContext{ .textWidthFn = core.layout.cell.textWidthFn, .unit_w = 2 };
     _ = g.control.measure(.{ .w = 60, .h = 5 }, ctx);
@@ -236,7 +241,7 @@ test "Grid: two star columns split the space by weight" {
     const rows = [_]Track{.auto};
     const kids = [_]*Control{ &a.control, &b.control };
     const place = [_]GridPos{ .{ .col = 0 }, .{ .col = 1 } };
-    var g = Grid.init(&cols, &rows, &kids, &place);
+    var g = try Grid.init(&cols, &rows, &kids, &place);
     _ = g.control.measure(.{ .w = 40, .h = 2 }, core.layout.cell);
     g.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 2 });
     try testing.expectEqual(@as(u16, 10), a.control.rect.w); // 1/4 of 40
@@ -252,7 +257,7 @@ test "Grid: spacing_col inserts gaps between columns in arranged rects" {
     const rows = [_]Track{.auto};
     const kids = [_]*Control{ &a.control, &b.control };
     const place = [_]GridPos{ .{ .col = 0 }, .{ .col = 1 } };
-    var g = Grid.init(&cols, &rows, &kids, &place);
+    var g = try Grid.init(&cols, &rows, &kids, &place);
     g.spacing_col = 2;
     _ = g.control.measure(.{ .w = 40, .h = 5 }, core.layout.cell);
     g.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 5 });
@@ -267,7 +272,7 @@ test "Grid: spacing_row inserts gaps between rows in arranged rects" {
     const rows = [_]Track{ .{ .fixed = 3 }, .{ .fixed = 3 } };
     const kids = [_]*Control{ &a.control, &b.control };
     const place = [_]GridPos{ .{ .row = 0, .col = 0 }, .{ .row = 1, .col = 0 } };
-    var g = Grid.init(&cols, &rows, &kids, &place);
+    var g = try Grid.init(&cols, &rows, &kids, &place);
     g.spacing_row = 2;
     _ = g.control.measure(.{ .w = 20, .h = 40 }, core.layout.cell);
     g.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 40 });
@@ -282,7 +287,7 @@ test "Grid: star columns account for column gap space" {
     const rows = [_]Track{.auto};
     const kids = [_]*Control{ &a.control, &b.control };
     const place = [_]GridPos{ .{ .col = 0 }, .{ .col = 1 } };
-    var g = Grid.init(&cols, &rows, &kids, &place);
+    var g = try Grid.init(&cols, &rows, &kids, &place);
     g.spacing_col = 2;
     _ = g.control.measure(.{ .w = 22, .h = 5 }, core.layout.cell);
     g.control.arrange(.{ .x = 0, .y = 0, .w = 22, .h = 5 });
@@ -303,7 +308,7 @@ test "Grid: per-child margin insets child within its cell" {
     const child_attrs = [_]GridChildAttrs{.{
         .margin = .{ .left = 1, .top = 1, .right = 2, .bottom = 1 },
     }};
-    var g = Grid.init(&cols, &rows, &kids, &place);
+    var g = try Grid.init(&cols, &rows, &kids, &place);
     g.child_attrs = &child_attrs;
     _ = g.control.measure(.{ .w = 40, .h = 20 }, core.layout.cell);
     g.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 20 });
@@ -335,7 +340,7 @@ test "Grid: null spacing_col seeds gap from theme.density.gap" {
     const rows = [_]Track{.auto};
     const kids = [_]*Control{ &a.control, &b.control };
     const place = [_]GridPos{ .{ .col = 0 }, .{ .col = 1 } };
-    var g = Grid.init(&cols, &rows, &kids, &place);
+    var g = try Grid.init(&cols, &rows, &kids, &place);
     g.theme = &grid_dense_theme; // density.gap = 1
     // spacing_col is null ⇒ seeded to 1
     _ = g.control.measure(.{ .w = 40, .h = 5 }, core.layout.cell);
@@ -351,7 +356,7 @@ test "Grid: null spacing_row seeds gap from theme.density.gap" {
     const rows = [_]Track{ .{ .fixed = 3 }, .{ .fixed = 3 } };
     const kids = [_]*Control{ &a.control, &b.control };
     const place = [_]GridPos{ .{ .row = 0, .col = 0 }, .{ .row = 1, .col = 0 } };
-    var g = Grid.init(&cols, &rows, &kids, &place);
+    var g = try Grid.init(&cols, &rows, &kids, &place);
     g.theme = &grid_dense_theme; // density.gap = 1
     _ = g.control.measure(.{ .w = 20, .h = 40 }, core.layout.cell);
     g.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 40 });
@@ -366,7 +371,7 @@ test "Grid: explicit spacing_col=0 wins over theme density (non-breaking)" {
     const rows = [_]Track{.auto};
     const kids = [_]*Control{ &a.control, &b.control };
     const place = [_]GridPos{ .{ .col = 0 }, .{ .col = 1 } };
-    var g = Grid.init(&cols, &rows, &kids, &place);
+    var g = try Grid.init(&cols, &rows, &kids, &place);
     g.theme = &grid_dense_theme; // density.gap = 1
     g.spacing_col = 0; // explicit wins: no gap
     _ = g.control.measure(.{ .w = 40, .h = 5 }, core.layout.cell);
@@ -393,7 +398,7 @@ test "Grid: render fills background with surface theme.bg before children" {
     const rows = [_]Track{.{ .fixed = 3 }};
     const kids = [_]*Control{&a.control};
     const place = [_]GridPos{.{ .col = 0, .row = 0 }};
-    var g = Grid.init(&cols, &rows, &kids, &place);
+    var g = try Grid.init(&cols, &rows, &kids, &place);
     _ = g.control.measure(.{ .w = 10, .h = 5 }, core.layout.cell);
     g.control.arrange(.{ .x = 0, .y = 0, .w = 5, .h = 3 });
     var s = try Surface.init(testing.allocator, 5, 3);
@@ -416,7 +421,7 @@ test "Grid: the column gap and a child margin are scaled in arrange as in measur
         const kids = [_]*Control{ &a.control, &b.control };
         const place = [_]GridPos{ .{ .col = 0 }, .{ .col = 1 } };
         const attrs = [_]GridChildAttrs{ .{}, .{ .margin = .{ .left = 1, .top = 1 } } };
-        var g = Grid.init(&cols, &rows, &kids, &place);
+        var g = try Grid.init(&cols, &rows, &kids, &place);
         g.spacing_col = 1;
         g.spacing_row = 0;
         g.child_attrs = &attrs;
@@ -431,4 +436,55 @@ test "Grid: the column gap and a child margin are scaled in arrange as in measur
         // b's cell ends at the grid's measured right edge
         try testing.expectEqual(d.w, b.control.rect.x + b.control.rect.w);
     }
+}
+
+// ── 01M970B8F: arrange-only passes, overflow children, init validation ───────────────────────────
+test "Grid: an arrange-only pass keeps the star column (stale star sizes are not counted as used)" {
+    var a = TextBlock.init("A");
+    var b = TextBlock.init("B");
+    const cols = [_]Track{ .{ .fixed = 10 }, .{ .star = 1 } };
+    const rows = [_]Track{.auto};
+    const kids = [_]*Control{ &a.control, &b.control };
+    const place = [_]GridPos{ .{ .col = 0 }, .{ .col = 1 } };
+    var g = try Grid.init(&cols, &rows, &kids, &place);
+    _ = g.control.measure(.{ .w = 40, .h = 5 }, core.layout.cell);
+    g.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 5 });
+    try testing.expectEqual(@as(u16, 30), b.control.rect.w);
+    b.control.invalidate(.arrange); // arrange again, no measure in between
+    g.control.invalidate(.arrange);
+    g.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 5 });
+    try testing.expectEqual(@as(u16, 30), b.control.rect.w);
+    g.control.invalidate(.arrange);
+    g.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 5 });
+    try testing.expectEqual(@as(u16, 30), b.control.rect.w);
+}
+
+test "Grid: a child whose placement is outside the tracks is arranged empty, not left at its old rect" {
+    var a = TextBlock.init("A");
+    const cols = [_]Track{.{ .fixed = 10 }};
+    const rows = [_]Track{.{ .fixed = 3 }};
+    const kids = [_]*Control{&a.control};
+    var place = [_]GridPos{.{}};
+    var g = try Grid.init(&cols, &rows, &kids, &place);
+    _ = g.control.measure(.{ .w = 40, .h = 5 }, core.layout.cell);
+    g.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 5 });
+    try testing.expectEqual(@as(u16, 10), a.control.rect.w);
+    place[0] = .{ .col = 3 }; // now off the grid
+    g.control.invalidate(.arrange);
+    g.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 5 });
+    try testing.expectEqual(Rect{ .x = 40, .y = 5, .w = 0, .h = 0 }, a.control.rect);
+}
+
+test "Grid.init: more than MAX_GRID_TRACKS tracks, or a placement not parallel to the children, is an error" {
+    var a = TextBlock.init("A");
+    const kids = [_]*Control{&a.control};
+    const place = [_]GridPos{.{}};
+    const many: [MAX_GRID_TRACKS + 1]Track = @splat(.auto);
+    const one = [_]Track{.auto};
+    try testing.expectError(error.TooManyTracks, Grid.init(&many, &one, &kids, &place));
+    try testing.expectError(error.TooManyTracks, Grid.init(&one, &many, &kids, &place));
+    try testing.expectError(error.PlacementMismatch, Grid.init(&one, &one, &kids, &.{}));
+    try testing.expectError(error.PlacementMismatch, Grid.init(&one, &one, &.{}, &place));
+    const full: [MAX_GRID_TRACKS]Track = @splat(.auto);
+    _ = try Grid.init(&full, &full, &kids, &place);
 }

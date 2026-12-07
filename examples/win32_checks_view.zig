@@ -79,10 +79,10 @@ fn Page(comptime units: []const u16) type {
         pos: [units.len]prism.GridPos = undefined,
         grid: prism.Grid = undefined,
 
-        fn build(self: *Self, items: [units.len]*Control) void {
+        fn build(self: *Self, items: [units.len]*Control) !void {
             self.kids = items;
             for (&self.pos, 0..) |*p, i| p.* = .{ .row = @intCast(i), .col = 0 };
-            self.grid = prism.Grid.init(&one_col, &Self.rows, &self.kids, &self.pos);
+            self.grid = try prism.Grid.init(&one_col, &Self.rows, &self.kids, &self.pos);
         }
     };
 }
@@ -382,7 +382,7 @@ pub const ChecksView = struct {
         self.repl.popup_layer = &self.layer;
         self.repl.on_candidates = onReplCandidates;
 
-        self.menus.build(.{
+        try self.menus.build(.{
             self.text("[1-5] ContextMenu: 'Open menu' must show an OS menu once. Choose Leaf: log shows fire count 1 (never 2)."),
             self.text("Gated is gray until 'grant cap' is checked (then choosable). Separator and More > Child 1/2 cascade; Esc closes."),
             self.row(&.{
@@ -418,7 +418,7 @@ pub const ChecksView = struct {
         self.ta.on_change = onTaChange;
         self.ta.control.ctx = self;
 
-        self.bars.build(.{
+        try self.bars.build(.{
             self.text("[10] StatusBar: pane 1 is units (14); pane 2 is .fit - it must exactly hold its text; no clipping, no gap."),
             self.text("Press short/long: pane 2 re-fits. The last pane truncates; hover it: a tooltip with the full text is expected."),
             &self.status.control,
@@ -449,7 +449,7 @@ pub const ChecksView = struct {
         self.sp_v.orientation = .vertical;
         self.sp_v.min_pane = 3;
 
-        self.split.build(.{
+        try self.split.build(.{
             self.text("[11] SplitView over native controls (TableView | TextArea): resize cursor over the sash; drag; stops at min_pane (12)."),
             self.text("Also: Alt-Tab mid-drag ends cleanly; click the sash then Left/Right nudges; sash hides when you leave this tab."),
             &self.sp_h.control,
@@ -503,7 +503,7 @@ pub const ChecksView = struct {
         self.w_sv_tbl = self.sv13_tbl.row_cursor.index();
         self.w_sv_tv = self.sv13_tv.cursor;
 
-        self.scroll.build(.{
+        try self.scroll.build(.{
             self.text("[13] Controls inside a ScrollViewer (content taller than viewport): select tree/table rows, drag slider, spin the"),
             self.text("number box, click the themed button; each reaches the log; the scroll bars still scroll the content."),
             &self.sv13.control,
@@ -547,14 +547,14 @@ pub const ChecksView = struct {
         self.combo.control.ctx = self;
 
         self.c_trio_kids = .{ &self.c_tbl.control, &self.c_tv.control, &self.c_lst.control };
-        self.c_trio = prism.Grid.init(&trio_cols, &trio_rows, &self.c_trio_kids, &trio_pos);
+        self.c_trio = try prism.Grid.init(&trio_cols, &trio_rows, &self.c_trio_kids, &trio_pos);
 
         self.w_c_tbl = self.c_tbl.row_cursor.index();
         self.w_c_tv = self.c_tv.cursor;
         self.w_c_lst = self.c_lst.selectedIndex();
         self.items_swapped = false;
 
-        self.cursor.build(.{
+        try self.cursor.build(.{
             self.text("[15] Cursor from code: the buttons move the table / tree / list cursor to a row far down; it must highlight AND scroll in."),
             self.text("No change event may echo for a code move (log says 'from code'). The list starts with NO selection. Expand the lazy node."),
             &self.c_trio.control,

@@ -294,9 +294,9 @@ pub const GalleryView = struct {
 
         // button row + radio row Grids
         self.btn_kids = .{ &self.btn_inc.control, &self.btn_dec.control, &self.btn_reset.control };
-        self.btn_grid = prism.Grid.init(&btn_cols, &btn_rows, &self.btn_kids, &btn_place);
+        self.btn_grid = try prism.Grid.init(&btn_cols, &btn_rows, &self.btn_kids, &btn_place);
         self.rb_kids = .{ &self.rb0.control, &self.rb1.control, &self.rb2.control };
-        self.rb_grid = prism.Grid.init(&rb_cols, &rb_rows, &self.rb_kids, &rb_place);
+        self.rb_grid = try prism.Grid.init(&rb_cols, &rb_rows, &self.rb_kids, &rb_place);
         self.rb_box = prism.GroupBox.init("Alignment", &self.rb_grid.control);
 
         // main form Grid (7 rows × 2 cols)
@@ -309,7 +309,7 @@ pub const GalleryView = struct {
             &self.lbl_radio.control, &self.rb_box.control,
             &self.lbl_combo.control, &self.combo.control,
         };
-        self.form = prism.Grid.init(&form_cols, &form_rows, &self.form_kids, &form_place);
+        self.form = try prism.Grid.init(&form_cols, &form_rows, &self.form_kids, &form_place);
 
         // display-only decoration: toolbar (top), tree, status (bottom)
         self.toolbar_new = prism.Button.init("[New]", &.{.{ .verb = .invoke }});

@@ -40,6 +40,7 @@ pub const MAX_TILE_PEERS = tile_box.MAX_PEERS;
 
 const panel_attrs = @import("panel_attrs.zig");
 pub const attrsAt = panel_attrs.attrsAt;
+pub const distributeWeighted = panel_attrs.distributeWeighted;
 
 test {
     std.testing.refAllDecls(@This()); // every exported decl, so a file the list below forgets still runs its tests

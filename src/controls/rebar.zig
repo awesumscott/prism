@@ -70,8 +70,10 @@ pub const Rebar = struct {
     fn arrangeFn(c: *Control, final: Rect) void {
         const self: *Rebar = @fieldParentPtr("control", c);
         var y = final.y;
+        const bottom = final.y +| final.h;
         for (self.children) |child| {
-            const h = child.rect.h; // h was set by measure
+            // The band's height is its measured `desired.h` (measure never touches `rect`), cut to what the rebar has left.
+            const h = @min(child.desired.h, bottom -| y);
             child.arrange(.{ .x = final.x, .y = y, .w = final.w, .h = h });
             y +|= h;
         }
@@ -118,4 +120,21 @@ test "Rebar: measure stacks children vertically; arrange places each at successi
     // After arrange, the single toolbar child should start at y=0.
     try testing.expectEqual(@as(u16, 0), tb.control.rect.y);
     _ = sz;
+}
+
+test "Rebar: a ToolBar band is arranged at its measured height (not the never-set rect.h)" {
+    var b = Button.init("X", &.{.{ .verb = .invoke }});
+    var tb = ToolBar.init(&.{&b.control});
+    var rb = Rebar.init(&.{&tb.control});
+    _ = rb.control.measure(.{ .w = 20, .h = 10 }, core.layout.cell);
+    rb.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 10 });
+    try testing.expectEqual(@as(u16, 1), tb.control.rect.h);
+    // a second band starts below the first and is cut to what the rebar has left
+    var b2 = Button.init("Y", &.{.{ .verb = .invoke }});
+    var tb2 = ToolBar.init(&.{&b2.control});
+    var rb2 = Rebar.init(&.{ &tb.control, &tb2.control });
+    _ = rb2.control.measure(.{ .w = 20, .h = 10 }, core.layout.cell);
+    rb2.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 1 });
+    try testing.expectEqual(@as(u16, 1), tb.control.rect.h);
+    try testing.expectEqual(@as(u16, 0), tb2.control.rect.h);
 }

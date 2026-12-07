@@ -1376,7 +1376,7 @@ still passed as itself. `NativeMethods.AbiMajor` is 5.
   or a NaN/infinite `min`, `max` or `step` (a NaN `value` is not an error: it clamps to `min`);
   `prism_calendar_new` with a month outside 1..12 or a year outside 1..9999; `prism_datepicker_new` with those or a
   day past the days-in-month (day 0, "no selection", stays valid; the dates are proleptic
-  Gregorian). `_set_value` and a bound signal clamp at read, so a signal written NaN or `1e20` from outside never
+  Gregorian); `prism_grid_new` with more than `PRISM_MAX_GRID_TRACKS` columns or rows (`Grid.init`'s `TooManyTracks`; `PlacementMismatch` for a `placement` not parallel to `children`), the one such constructor with children: they are recovered without being marked, `init` runs, and only then are they parented, so a refusal leaves them free to adopt (01M970B8F). `_set_value` and a bound signal clamp at read, so a signal written NaN or `1e20` from outside never
   reaches a cast or a painter (01M970B8D).
 - `prism_control_set_state` takes `DISABLED|CHECKED|SELECTED`; any other bit is `PRISM_ERR_ARG`. `HOVERED` is a known
   bit but is not settable: the pointer router owns it, so the call ignores that bit and keeps the control's current

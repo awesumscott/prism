@@ -590,7 +590,17 @@ pub const Control = struct {
         }
         self.last_avail = avail;
         self.last_ctx = ctx;
+        const before = self.desired;
         self.desired = self.vtable.measure(self, avail, ctx);
+        // A real measure at a new avail can change this node's size without anyone having invalidated it (a
+        // cache miss off the dirty spine). A parent that arranges it into the SAME rect would then hit the arrange
+        // memo and leave it, and everything under it, at last frame's rects; so a changed size marks this node
+        // and every ancestor arrange-dirty, as `invalidate(.measure)` does for a content change.
+        if (!std.meta.eql(before, self.desired)) {
+            self.needs_arrange = true;
+            var p = self.parent;
+            while (p) |par| : (p = par.parent) par.needs_arrange = true;
+        }
         // Re-wire children→parent so a later `invalidate(.measure)` on a descendant can mark this
         // node (and the rest of the spine) measure-dirty. Re-established on every real measure, so a
         // structural change (a rebuilt/retemplated subtree) refreshes the links the next pass.

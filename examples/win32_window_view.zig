@@ -199,7 +199,7 @@ pub const WindowView = struct {
 
         // 3×1 grid
         self.grid_kids = .{ &self.left.control, &self.right.control, &self.third.control };
-        self.grid = prism.Grid.init(&three_cols, &one_row, &self.grid_kids, &three_place);
+        self.grid = try prism.Grid.init(&three_cols, &one_row, &self.grid_kids, &three_place);
 
         // status bar + dock
         const panes = [_][]const u8{ "Ready", "prism · annex", "UTF-8" };

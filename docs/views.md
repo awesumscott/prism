@@ -167,6 +167,13 @@ the View at a fixed address, drive a command (`vm.increment()`), and assert via 
   internal self-pointers).
 - **Static vs dynamic** — fixed controls = fields, no allocation; a dynamic/list View owns an arena, and
   its `init` then becomes fallible (`init(...) !void`).
+- **Panel arrange contract** — a panel arranges EVERY child on every arrange. A child with no room left (past the
+  panel's end, a `Grid` placement outside its tracks, a `UniformGrid` child with no cell, a `WrapPanel` line past the
+  height) gets an empty rect at the panel's edge, never last frame's rect, so it neither paints nor hit-tests outside
+  the panel. `UniformGrid` desires the largest child's outer size per cell times the count (WPF), not the offered
+  space; `Canvas` desires only its children's bounding box. `Grid.init` and a C `prism_grid_new` refuse more than
+  `MAX_GRID_TRACKS` tracks or a `placement` that is not parallel to `children` (`error.TooManyTracks` /
+  `error.PlacementMismatch`, `PRISM_ERR_ARG`). `ToolBar.spacing` is in abstract units like `StackPanel.spacing`.
 
 ## Relationship to the rest
 

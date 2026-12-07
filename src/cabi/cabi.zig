@@ -575,6 +575,19 @@ pub fn parentChildren(tree: *Tree, children: []const ?*PrismControl) error{ Null
     }
     return kids;
 }
+/// The recovered `*prism.Control` slice for `children`, copied into `tree`'s arena, WITHOUT marking anything
+/// parented: for a constructor whose `init` can refuse (it runs on this slice before any child is committed).
+/// The handles must already have passed PASS 0's checks (belong to `tree`, unparented, no duplicates);
+/// `markParented` commits them once `init` has succeeded.
+pub fn recoverChildren(tree: *Tree, children: []const ?*PrismControl) error{OutOfMemory}![]*prism.Control {
+    const kids = try tree.arena.allocator().alloc(*prism.Control, children.len);
+    for (children, 0..) |h, i| kids[i] = nodeOf(h).?.control();
+    return kids;
+}
+/// Mark every handle in `children` parented (the commit half of `recoverChildren`; cannot fail).
+pub fn markParented(children: []const ?*PrismControl) void {
+    for (children) |h| nodeOf(h).?.parented = true;
+}
 /// Single-child version of `parentChildren` (Border/GroupBox/Card/…): validate then mark parented,
 /// returning the recovered `*prism.Control`.
 pub fn parentOneChild(tree: *Tree, child_h: ?*PrismControl) !*prism.Control {
