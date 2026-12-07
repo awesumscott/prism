@@ -78,7 +78,7 @@ pub const WindowLeaf = struct {
 
     /// `init` from the raw `u32` pair the C ABI (and a foreign compositor) carries: handle first, incarnation second.
     pub fn fromRaw(handle: u32, incarnation: u32) WindowLeaf {
-        return init(@enumFromInt(handle), @enumFromInt(incarnation));
+        return init(@fromBackingInt(@intCast(handle)), @fromBackingInt(@intCast(incarnation)));
     }
 
     /// Re-point this leaf at a (possibly new) window incarnation `(handle, incarnation)` and mark it for
@@ -152,10 +152,10 @@ pub const WindowLeaf = struct {
 // ── host tests: geometry, the greedy measure, the incarnation guard, and the compositor's downcast seam ─
 const testing = std.testing;
 fn H(n: u32) WindowLeaf.WinHandle {
-    return @enumFromInt(n);
+    return @fromBackingInt(@intCast(n));
 }
 fn I(n: u32) WindowLeaf.Incarnation {
-    return @enumFromInt(n);
+    return @fromBackingInt(@intCast(n));
 }
 const cell = core.layout.cell;
 
