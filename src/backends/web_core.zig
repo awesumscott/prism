@@ -311,7 +311,7 @@ pub const WebApp = struct {
         if (!self.enter("translated")) return .rejected;
         defer self.leave();
         if (scalar > 0x10FFFF or (scalar >= 0xD800 and scalar <= 0xDFFF)) return .rejected;
-        return switch (self.session.key(@intCast(scalar))) {
+        return switch (self.session.key(@as(u21, @intCast(scalar)))) {
             .handled => blk: {
                 self.retire();
                 break :blk .handled;

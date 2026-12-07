@@ -132,6 +132,189 @@ pub const Mods = packed struct(u8) {
     alt: bool = false,
     meta: bool = false,
     _pad: u4 = 0,
+
+    pub fn isNone(m: Mods) bool {
+        return @as(u8, @bitCast(m)) == 0;
+    }
+    pub fn eql(a: Mods, b: Mods) bool {
+        return @as(u8, @bitCast(a)) == @as(u8, @bitCast(b));
+    }
+};
+
+/// A key with the modifiers held. `KeyEdge` is a `Chord` plus an action.
+pub const Chord = struct { key: Key, mods: Mods = .{} };
+
+/// True for a scalar that is text: not a C0 or C1 control, not a surrogate, at most U+10FFFF. Private Use
+/// code points are text.
+pub fn isTextScalar(cp: u21) bool {
+    if (cp < 0x20) return false;
+    if (cp >= 0x7F and cp <= 0x9F) return false;
+    if (cp >= 0xD800 and cp <= 0xDFFF) return false;
+    return cp <= 0x10FFFF;
+}
+
+/// One unit of the translated key stream (the channel beside the `KeyEdge` edges).
+pub const Keystroke = union(enum) {
+    /// One Unicode scalar of text. Never a command, whatever its value (PUA included).
+    text: u21,
+    /// A key that is not text: a named key or a character key held with Ctrl, Alt or Meta.
+    chord: Chord,
+
+    /// A text literal; asserts `isTextScalar`.
+    pub fn char(cp: u21) Keystroke {
+        std.debug.assert(isTextScalar(cp));
+        return .{ .text = cp };
+    }
+    /// A named key, no modifiers. Does not canonicalize.
+    pub fn key(k: Key) Keystroke {
+        return .{ .chord = .{ .key = k } };
+    }
+    /// A named key with modifiers. Does not canonicalize.
+    pub fn with(k: Key, mods: Mods) Keystroke {
+        return .{ .chord = .{ .key = k, .mods = mods } };
+    }
+    /// Text when `cp` is a text scalar, else null.
+    pub fn fromScalar(cp: u21) ?Keystroke {
+        return if (isTextScalar(cp)) .{ .text = cp } else null;
+    }
+    /// A producer's canonical chord: the modifier and lock keys make none, `numpad_enter` is `enter`.
+    pub fn fromKey(k: Key, mods: Mods) ?Keystroke {
+        return switch (k) {
+            .shift_left, .shift_right, .control_left, .control_right, .alt_left, .alt_right, .meta_left, .meta_right, .caps_lock => null,
+            .numpad_enter => with(.enter, mods),
+            else => with(k, mods),
+        };
+    }
+    /// A terminal byte or WM_CHAR control code as the chord it stands for.
+    pub fn fromC0(b: u8) ?Keystroke {
+        const ctrl: Mods = .{ .ctrl = true };
+        return switch (b) {
+            0x08, 0x7F => key(.backspace),
+            0x09 => key(.tab),
+            0x0A, 0x0D => key(.enter),
+            0x1B => key(.escape),
+            0x00 => with(.space, ctrl),
+            0x01...0x07, 0x0B...0x0C, 0x0E...0x1A => blk: {
+                const letter: Key = @fromBackingInt(@backingInt(Key.a) + (b - 1));
+                break :blk with(letter, ctrl);
+            },
+            0x1C => with(.backslash, ctrl),
+            0x1D => with(.bracket_right, ctrl),
+            0x1E => with(.digit6, .{ .ctrl = true, .shift = true }),
+            0x1F => with(.minus, .{ .ctrl = true, .shift = true }),
+            else => null,
+        };
+    }
+    /// `fromC0` for a control code, `fromScalar` otherwise.
+    pub fn fromTyped(cp: u21) ?Keystroke {
+        if (cp < 0x20 or cp == 0x7F) return fromC0(@intCast(cp));
+        return fromScalar(cp);
+    }
+    pub fn isArrow(self: Keystroke) bool {
+        return switch (self) {
+            .text => false,
+            .chord => |c| switch (c.key) {
+                .arrow_up, .arrow_down, .arrow_left, .arrow_right => true,
+                else => false,
+            },
+        };
+    }
+    /// The Menu key, or Shift+F10.
+    pub fn isContextRequest(self: Keystroke) bool {
+        return switch (self) {
+            .text => false,
+            .chord => |c| c.key == .context_menu or (c.key == .f10 and c.mods.shift and !c.mods.ctrl and !c.mods.alt),
+        };
+    }
+    /// The one integer form across the C and web ABIs: bit 31 clear is a text scalar; bit 31 set is a chord,
+    /// bits 0..7 the `Key` ordinal, bits 8..11 the `Mods` bits.
+    pub fn toWire(self: Keystroke) u32 {
+        return switch (self) {
+            .text => |cp| cp,
+            .chord => |c| 0x8000_0000 | (@as(u32, @as(u8, @bitCast(c.mods)) & 0x0F) << 8) | @backingInt(c.key),
+        };
+    }
+    pub fn fromWire(w: u32) ?Keystroke {
+        if (w & 0x8000_0000 == 0) {
+            if (w > 0x10FFFF) return null;
+            return fromScalar(@intCast(w));
+        }
+        if (w & 0x7FFF_F000 != 0) return null;
+        const k = std.enums.fromInt(Key, w & 0xFF) orelse return null;
+        const mods: Mods = @bitCast(@as(u8, @intCast((w >> 8) & 0x0F)));
+        return fromKey(k, mods);
+    }
+
+    // LEGACY (deleted by keystrokes 11/11)
+    pub fn fromLegacy(k: u21) Keystroke {
+        const shift: Mods = .{ .shift = true };
+        return switch (k) {
+            0xF002 => key(.arrow_up),
+            0xF003 => key(.arrow_down),
+            0xF004 => key(.arrow_left),
+            0xF005 => key(.arrow_right),
+            0xF006 => key(.home),
+            0xF007 => key(.end),
+            0xF008 => with(.arrow_left, shift),
+            0xF009 => with(.arrow_right, shift),
+            0xF00A => with(.home, shift),
+            0xF00B => with(.end, shift),
+            0xF00C => key(.page_up),
+            0xF00D => key(.page_down),
+            0xF00E => key(.context_menu),
+            0x19 => with(.tab, shift),
+            else => if (k < 0x20 or k == 0x7F) (fromC0(@intCast(k)) orelse .{ .text = k }) else .{ .text = k },
+        };
+    }
+
+    // LEGACY (deleted by keystrokes 11/11)
+    pub fn toLegacy(self: Keystroke) ?u21 {
+        switch (self) {
+            .text => |cp| {
+                if (cp >= 0xF000 and cp <= 0xF00F) return null;
+                if (!isTextScalar(cp)) return null;
+                return cp;
+            },
+            .chord => |c| {
+                const shift = c.mods.shift;
+                return switch (c.key) {
+                    .arrow_up => 0xF002,
+                    .arrow_down => 0xF003,
+                    .arrow_left => if (shift) 0xF008 else 0xF004,
+                    .arrow_right => if (shift) 0xF009 else 0xF005,
+                    .home => if (shift) 0xF00A else 0xF006,
+                    .end => if (shift) 0xF00B else 0xF007,
+                    .page_up => 0xF00C,
+                    .page_down => 0xF00D,
+                    .context_menu => 0xF00E,
+                    .f10 => if (self.isContextRequest()) 0xF00E else null,
+                    .enter => '\r',
+                    .tab => if (shift) 0x19 else '\t',
+                    .escape => 0x1B,
+                    .backspace => 0x7F,
+                    .a, .b, .c, .d, .e, .f, .g, .h, .i, .j, .k, .l, .m, .n, .o, .p, .q, .r, .s, .t, .u, .v, .w, .x, .y, .z => if (c.mods.eql(.{ .ctrl = true }))
+                        @as(u21, @backingInt(c.key)) + 1
+                    else
+                        null,
+                    else => null,
+                };
+            },
+        }
+    }
+
+    // LEGACY (deleted by keystrokes 11/11)
+    /// Routing functions take `anytype` until the u21 path is deleted: a `Keystroke` passes through, an
+    /// integer is a legacy code.
+    pub fn from(x: anytype) Keystroke {
+        const T = @TypeOf(x);
+        if (T == Keystroke) return x;
+        if (T == comptime_int) return fromLegacy(@as(u21, x));
+        switch (@typeInfo(T)) {
+            .int => |i| if (i.signedness == .unsigned and i.bits <= 21) return fromLegacy(@as(u21, x)),
+            else => {},
+        }
+        @compileError("expected a Keystroke");
+    }
 };
 
 pub const KeyAction = enum { down, repeat, up };
@@ -150,4 +333,76 @@ test "Key: ordinals fit the table and the first few are pinned (append-only)" {
     try std.testing.expectEqual(@as(u8, 0), @backingInt(Key.a));
     try std.testing.expectEqual(@as(u8, 25), @backingInt(Key.z));
     try std.testing.expectEqual(@as(u8, 26), @backingInt(Key.digit0));
+}
+
+test "isTextScalar" {
+    for ([_]u21{ 0x00, 0x1F, 0x7F, 0x9F, 0xD800, 0xDFFF }) |cp| try std.testing.expect(!isTextScalar(cp));
+    try std.testing.expect(!isTextScalar(@as(u21, 0x110000)));
+    for ([_]u21{ 0x20, 0xA0, 0xE0A0, 0xF002, 0xF00E, 0x10FFFF }) |cp| try std.testing.expect(isTextScalar(cp));
+}
+
+test "fromKey" {
+    const t = std.testing;
+    for ([_]Key{ .shift_left, .shift_right, .control_left, .control_right, .alt_left, .alt_right, .meta_left, .meta_right, .caps_lock }) |k| {
+        try t.expectEqual(@as(?Keystroke, null), Keystroke.fromKey(k, .{}));
+    }
+    const ne = Keystroke.fromKey(.numpad_enter, .{ .ctrl = true }).?;
+    try t.expectEqual(Key.enter, ne.chord.key);
+    try t.expect(ne.chord.mods.eql(.{ .ctrl = true }));
+    try t.expectEqual(Key.arrow_up, Keystroke.fromKey(.arrow_up, .{}).?.chord.key);
+}
+
+test "fromC0" {
+    const t = std.testing;
+    const K = Keystroke;
+    try t.expectEqualDeep(K.key(.backspace), K.fromC0(0x08).?);
+    try t.expectEqualDeep(K.key(.backspace), K.fromC0(0x7F).?);
+    try t.expectEqualDeep(K.key(.tab), K.fromC0(0x09).?);
+    try t.expectEqualDeep(K.key(.enter), K.fromC0(0x0A).?);
+    try t.expectEqualDeep(K.key(.enter), K.fromC0(0x0D).?);
+    try t.expectEqualDeep(K.key(.escape), K.fromC0(0x1B).?);
+    try t.expectEqualDeep(K.with(.space, .{ .ctrl = true }), K.fromC0(0x00).?);
+    var b: u8 = 1;
+    while (b <= 0x1A) : (b += 1) {
+        if (b == 0x08 or b == 0x09 or b == 0x0A or b == 0x0D) continue;
+        const letter: Key = @fromBackingInt(@backingInt(Key.a) + (b - 1));
+        try t.expectEqualDeep(K.with(letter, .{ .ctrl = true }), K.fromC0(b).?);
+    }
+    try t.expectEqualDeep(K.with(.backslash, .{ .ctrl = true }), K.fromC0(0x1C).?);
+    try t.expectEqualDeep(K.with(.bracket_right, .{ .ctrl = true }), K.fromC0(0x1D).?);
+    try t.expectEqualDeep(K.with(.digit6, .{ .ctrl = true, .shift = true }), K.fromC0(0x1E).?);
+    try t.expectEqualDeep(K.with(.minus, .{ .ctrl = true, .shift = true }), K.fromC0(0x1F).?);
+    try t.expectEqual(@as(?Keystroke, null), K.fromC0(0x20));
+    try t.expectEqual(@as(?Keystroke, null), K.fromC0(0x41));
+}
+
+test "wire" {
+    const t = std.testing;
+    const K = Keystroke;
+    for ([_]K{ K.char('a'), K.char(0xF002), K.char(0x10FFFF) }) |x| {
+        try t.expectEqualDeep(x, K.fromWire(x.toWire()).?);
+    }
+    const all: Mods = .{ .shift = true, .ctrl = true, .alt = true, .meta = true };
+    for (std.enums.values(Key)) |k| {
+        for ([_]Mods{ .{}, .{ .shift = true }, all }) |m| {
+            const x = K.fromKey(k, m) orelse continue;
+            try t.expectEqualDeep(x, K.fromWire(x.toWire()).?);
+        }
+    }
+    try t.expectEqual(@as(u32, 0xF002), K.char(0xF002).toWire());
+    for ([_]u32{ 0x0D, 0x7F, 0xD800, 0x110000, 0x8000_1000, 0x8000_00FF, 0x8000_0000 | @as(u32, @backingInt(Key.shift_left)) }) |w| {
+        try t.expectEqual(@as(?Keystroke, null), K.fromWire(w));
+    }
+}
+
+test "legacy" {
+    const t = std.testing;
+    const K = Keystroke;
+    const codes = [_]u21{ 0xF002, 0xF003, 0xF004, 0xF005, 0xF006, 0xF007, 0xF008, 0xF009, 0xF00A, 0xF00B, 0xF00C, 0xF00D, 0xF00E, '\r', '\t', 0x19, 0x1B, 0x7F, 0x03 };
+    for (codes) |s| try t.expectEqual(@as(?u21, s), K.fromLegacy(s).toLegacy());
+    try t.expectEqualDeep(K.key(.enter), K.fromLegacy('\n'));
+    try t.expectEqual(@as(?u21, null), K.char(0xF004).toLegacy());
+    try t.expectEqual(@as(?u21, 'a'), K.char('a').toLegacy());
+    try t.expectEqual(@as(?u21, 0xF005), K.with(.arrow_right, .{ .ctrl = true }).toLegacy());
+    try t.expectEqual(@as(?u21, null), K.with(.x, .{ .alt = true }).toLegacy());
 }

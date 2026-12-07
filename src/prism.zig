@@ -126,6 +126,9 @@ pub const keyboardContextRequest = render.keyboardContextRequest; // `KeySentine
 pub const LoopKey = render.LoopKey;
 pub const HostKeyHook = render.HostKeyHook;
 pub const LoopKeys = render.LoopKeys;
+pub const Keystroke = core.Keystroke; // the translated key stream's unit: `.text` (a scalar, never a command) or `.chord` (a key with its modifiers)
+pub const Chord = core.Chord;
+pub const isTextScalar = core.isTextScalar;
 pub const KeySentinel = core.KeySentinel; // the translated stream's arrow / Home / End / PgUp / PgDn codes: match these names, never the raw 0xF0xx
 
 // ── controls (leaves + panels/ + decorators/) ─────────────────────────────────────────────────────

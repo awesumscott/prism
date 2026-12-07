@@ -20,6 +20,7 @@ const Size = geometry.Size;
 const Rect = geometry.Rect;
 const Surface = @import("surface.zig").Surface;
 const KeyEdge = @import("../input/key.zig").KeyEdge;
+pub const Keystroke = @import("../input/key.zig").Keystroke;
 const pointer = @import("../input/pointer.zig");
 const LayoutContext = @import("layout.zig").LayoutContext;
 const Theme = @import("theme.zig").Theme;
@@ -73,8 +74,8 @@ pub const State = packed struct {
 // Append-only — ordinals are wire-stable (the WIN_SEM_INVOKE `SemVerb` mirror in wire/display.zig matches
 // declaration order, and `MAX_VERBS` derives from this cardinality). `text` is the keystroke-AFFORDANCE verb
 // (Enix's semantic-embed.md B′): a node that accepts free-form text entry carries a `.text` Action whose `cap` gates
-// who may TYPE into it. It is never the keystroke TRANSPORT (that is `on_key`, one `u21`); it is the cap-check
-// the compositor's `deliverKey` runs (via the `invokeAction` predicate) BEFORE handing a key to `on_key`, so a
+// who may TYPE into it. It is never the keystroke TRANSPORT (that is `on_keystroke`, one `Keystroke`); it is the cap-check
+// the compositor's `deliverKey` runs (via the `invokeAction` predicate) BEFORE handing a key to `on_keystroke`, so a
 // text affordance is discoverable in the projection (the discovery/enforcement pair) exactly like `.invoke`.
 pub const Verb = enum { invoke, toggle, set_value, focus, scroll, text };
 
@@ -390,10 +391,14 @@ pub const Control = struct {
     actions: []const Action = &.{},
     observe_cap: Cap = PUBLIC, // a viewer needs this cap to see the node at all (PUBLIC = always)
     tombstone: bool = false, // if unobservable, emit an opaque seal instead of omitting
-    // Routed input: a focusable control sets `on_key`; the FocusRing dispatches a keypress to the
+    // Routed input: a focusable control sets `on_keystroke`; the FocusRing dispatches a keypress to the
     // focused control's handler (returns true if it consumed the key). null ⇒ not interactive.
+    // LEGACY (deleted by keystrokes 11/11): use on_keystroke.
     on_key: ?*const fn (*Control, key: u21) bool = null,
-    /// Physical key edges (down / repeat / up), the second input channel beside `on_key`'s translated
+    /// The translated channel's handler: text arrives as `.text`, every command as a `.chord`. Returns
+    /// true when it consumed the keystroke. null = not interactive (unless the legacy `on_key` is set).
+    on_keystroke: ?*const fn (*Control, ks: Keystroke) bool = null,
+    /// Physical key edges (down / repeat / up), the second input channel beside `on_keystroke`'s translated
     /// stream. A control that returns true for a `down` is the recipient of that key's `repeat`s and its
     /// one `up` (`KeyEdges`), wherever focus has moved to by then. null = takes no edges.
     on_key_edge: ?*const fn (*Control, edge: KeyEdge) bool = null,
@@ -408,15 +413,15 @@ pub const Control = struct {
     /// to the host. Never changes a selection. null = takes no wheel.
     on_wheel: ?*const fn (*Control, pointer.WheelEvent) bool = null,
     /// The context menu was asked for (a secondary press, the Menu key), offered from the control under the
-    /// point outward through `parent`; the first to return true takes it. Set by a control type, as `on_key`
+    /// point outward through `parent`; the first to return true takes it. Set by a control type, as `on_keystroke`
     /// and `on_wheel` are, or per instance by a program on a control that has none; it takes no `CapSet`
     /// because it only opens a view (the program pushes the menu; each row is cap-checked when it runs).
     /// null = takes no context request.
     on_context_request: ?*const fn (*Control, ContextRequest) bool = null,
-    /// True for a control whose `on_key` inserts scalars into a text buffer. A pixel host routes platform
+    /// True for a control whose `on_keystroke` inserts scalars into a text buffer. A pixel host routes platform
     /// text input (IME commits, the OS keyboard) to the focused control only when this is set.
     accepts_text: bool = false,
-    /// Offer Tab to this control's `on_key` BEFORE the FocusRing cycles focus on it (Win32's
+    /// Offer Tab to this control's `on_keystroke` BEFORE the FocusRing cycles focus on it (Win32's
     /// DLGC_WANTTAB): a control with its own use for Tab — a Repl completing the input line — gets it
     /// whenever it is focused, and returns false to let focus move on when it has nothing to do with it.
     /// Default false: Tab is the ring's for every other control.
@@ -424,7 +429,7 @@ pub const Control = struct {
     /// Optional model-text injection hook (the native-backend readback seam, 01KZYVNDZ): a backend
     /// that lets the OS own live text (win32's real EDIT — a one-way model→HWND push otherwise)
     /// writes the authoritative native text back into the model through this before synthesizing
-    /// the key that acts on it (Enter → the control's own `on_key` submit path). Set by text
+    /// the key that acts on it (Enter → the control's own `on_keystroke` submit path). Set by text
     /// controls at init (TextInput); null for everything else.
     set_text: ?*const fn (*Control, text: []const u8) void = null,
     /// Optional typed-edit hook (01M8SF096): the OS owns the live text of a native EDIT, and the user
@@ -470,7 +475,7 @@ pub const Control = struct {
         /// real controls the backend realizes as such, but it owns ONE draggable strip between two of them. The native
         /// backend creates a small child window at the returned `Sash.rect` (its arranged strip, in the same space as
         /// `Control.rect`), gives it the resize cursor for `Sash.vertical_bar`, and forwards its pointer and arrow keys to the
-        /// control's own `on_pointer_event` / `on_key`, so the drag arithmetic is the control's, not the backend's. Read
+        /// control's own `on_pointer_event` / `on_keystroke`, so the drag arithmetic is the control's, not the backend's. Read
         /// live: the rect follows the model's ratio. Default null (no strip).
         sash: ?*const fn (*const Control) Sash = null,
         /// The control's own DECLARED current value as a typed semantic property (`SemanticValue`
@@ -520,8 +525,8 @@ pub const Control = struct {
         /// dispatches via `render.pixel_surface.paintControl` (paint-if-present, else CellAdapter). The cell
         /// `render` path is UNAFFECTED — `paint` is a SECOND, parallel render body, never a replacement.
         paint: ?*const fn (*const Control, painter: *anyopaque, rect: Rect, theme: *const Theme) void = null,
-        /// OPTIONAL pointer-activation hook — the click twin of the per-instance `on_key` (the keyboard
-        /// transport). A control whose activation lives in `on_key` keyed off an internal cursor/selection
+        /// OPTIONAL pointer-activation hook — the click twin of the per-instance `on_keystroke` (the keyboard
+        /// transport). A control whose activation lives in `on_keystroke` keyed off an internal cursor/selection
         /// (TreeView toggling the row under the keyboard cursor) exposes NO `.invoke` Action, so a click
         /// `hitTest`s onto it but `invokeAction(.invoke)` finds nothing — the metal "click focuses the
         /// window but never activates the control" gap. `activate_at` closes it: given the pointer `(x,y)` IN THE
@@ -529,7 +534,7 @@ pub const Control = struct {
         /// scroll offset) and the viewer's caps, the control maps the point to its own internal target (e.g. y→row),
         /// moves its cursor/selection there, and performs the SAME act keyboard activation does (toggle/run),
         /// returning true if it consumed the click. It is the VTABLE (type-level, like `paint`/`widget`):
-        /// every instance of a given control type pointer-routes identically, unlike `on_key` which the
+        /// every instance of a given control type pointer-routes identically, unlike `on_keystroke` which the
         /// FocusRing wires per-instance. `pointerDown` calls this ONLY as a fallback when the hit (or an
         /// `activate_at`-bearing ancestor captured during the hit-walk) has no `.invoke` — and ONLY on
         /// `ActionNotFound`, never on `Denied`, so a cap denial can never silently re-route to an unguarded
@@ -646,6 +651,20 @@ pub const Control = struct {
     pub fn paint(self: *const Control, painter: *anyopaque, rect: Rect, theme: *const Theme) void {
         self.vtable.paint.?(self, painter, rect, theme);
     }
+    /// Deliver one keystroke: `on_keystroke` when set; otherwise the legacy `on_key` through
+    /// `Keystroke.toLegacy` (text a legacy handler would misread is not delivered). False when consumed by none.
+    pub fn keystroke(self: *Control, ks: Keystroke) bool {
+        if (self.on_keystroke) |h| return h(self, ks);
+        if (self.on_key) |h| {
+            const k = ks.toLegacy() orelse return false;
+            return h(self, k);
+        }
+        return false;
+    }
+    /// True when the control is interactive: it has a keystroke handler (`OverlayLayer.keyOwner` reads this).
+    pub fn takesKeys(self: *const Control) bool {
+        return self.on_keystroke != null or self.on_key != null;
+    }
     /// Mark this control dirty at `level` (and the levels it cascades into). Called by `Signal.set`
     /// on every subscriber, which is how a data change reaches the frame loop. If `on_invalidate` is
     /// set (used by `Computed` stubs) it is called after the dirty bits are written.
@@ -734,6 +753,7 @@ pub fn setNativePaintAll(root: *Control) void {
     for (root.vtable.children(root)) |child| setNativePaintAll(child);
 }
 
+/// LEGACY (deleted by keystrokes 11/11).
 /// The translated key stream's command sentinels (the `0xF000..0xF00F` block): what a terminal decoder, the
 /// web host and the pixel session deliver for arrows, Home/End, the Shift-selection variants and PgUp/PgDn.
 /// A control matches these names, never the raw literals (the review of 1e9eb83..0b01886 found Up and Down
@@ -756,6 +776,7 @@ pub const KeySentinel = struct {
     pub const context: u21 = 0xF00E;
 };
 
+/// LEGACY (deleted by keystrokes 11/11).
 /// True for a translated-stream code that is a command sentinel (arrows, Home/End, PgUp/PgDn, context: the
 /// `0xF000..0xF00F` block), never a scalar to insert. A control that inserts text declines these.
 pub fn isKeySentinel(key: u21) bool {
@@ -1214,4 +1235,37 @@ test "invalidate(.measure) walks past an already measure-dirty ancestor to reach
     // Must still reach the clean grandparent — not stop at root just because it read measure-dirty.
     try testing.expect(grandparent.control.needs_measure);
     try testing.expect(grandparent.control.needs_render);
+}
+
+test "Control.keystroke" {
+    const S = struct {
+        var legacy_seen: ?u21 = null;
+        var legacy_calls: u32 = 0;
+        var new_calls: u32 = 0;
+        fn legacy(_: *Control, k: u21) bool {
+            legacy_seen = k;
+            legacy_calls += 1;
+            return true;
+        }
+        fn typed(_: *Control, _: Keystroke) bool {
+            new_calls += 1;
+            return true;
+        }
+    };
+    const controls = @import("../controls/controls.zig");
+    var tb = controls.TextBlock.init("x");
+    const c = &tb.control;
+    try std.testing.expect(!c.takesKeys());
+    try std.testing.expect(!c.keystroke(Keystroke.key(.arrow_down)));
+    c.on_key = S.legacy;
+    try std.testing.expect(c.takesKeys());
+    try std.testing.expect(c.keystroke(Keystroke.key(.arrow_down)));
+    try std.testing.expectEqual(@as(?u21, 0xF003), S.legacy_seen);
+    S.legacy_calls = 0;
+    try std.testing.expect(!c.keystroke(Keystroke.char(0xF003)));
+    try std.testing.expectEqual(@as(u32, 0), S.legacy_calls);
+    c.on_keystroke = S.typed;
+    try std.testing.expect(c.keystroke(Keystroke.key(.arrow_down)));
+    try std.testing.expectEqual(@as(u32, 0), S.legacy_calls);
+    try std.testing.expectEqual(@as(u32, 1), S.new_calls);
 }

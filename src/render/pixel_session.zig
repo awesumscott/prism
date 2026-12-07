@@ -18,7 +18,6 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
-const KS = core.KeySentinel;
 const ps_mod = @import("pixel_surface.zig");
 const overlay_mod = @import("overlay.zig");
 const hit_test = @import("../input/hit_test.zig");
@@ -183,7 +182,7 @@ pub const PixelSession = struct {
         return f.accepts_text;
     }
 
-    /// Commit UTF-8 text to the focused text control, one scalar at a time through `key`. An invalid
+    /// Commit UTF-8 text to the focused text control, one scalar at a time through `key` as `.text` (never a command). An invalid
     /// string is dropped whole. Control characters are not text and are skipped, as is everything when the
     /// focused control takes none. Returns the scalars delivered.
     pub fn text(self: *PixelSession, utf8: []const u8) u32 {
@@ -192,8 +191,8 @@ pub const PixelSession = struct {
         var n: u32 = 0;
         var it = (std.unicode.Utf8View.init(utf8) catch return 0).iterator();
         while (it.nextCodepoint()) |cp| {
-            if (cp < 0x20 or (cp >= 0x7F and cp < 0xA0)) continue;
-            _ = self.key(cp);
+            const ks = key_mod.Keystroke.fromScalar(cp) orelse continue;
+            _ = self.key(ks);
             n += 1;
         }
         return n;
@@ -416,9 +415,9 @@ pub const PixelSession = struct {
 
     /// One translated key through the shared loop rule (`routeLoopKey`): an open overlay's owner, then
     /// an arrow to the focused control before the ring (`FocusRing.handleArrow`), then the ring. `.quit` is an Escape nothing claimed; a host that does not quit on it ignores it.
-    pub fn key(self: *PixelSession, k: u21) overlay_mod.LoopKey {
+    pub fn key(self: *PixelSession, k: anytype) overlay_mod.LoopKey {
         var none = FocusRing{ .items = &.{} };
-        return overlay_mod.routeLoopKey(self.cfg.overlay, null, self.cfg.ring orelse &none, k, false);
+        return overlay_mod.routeLoopKey(self.cfg.overlay, null, self.cfg.ring orelse &none, key_mod.Keystroke.from(k), false);
     }
 
     /// One physical key edge through the pairing table: no delivery while an overlay entry owns the
@@ -796,6 +795,7 @@ test "PixelSession: quit set inside the tick returns .quit from the same frame a
 
 // ── key-edge proofs ─────────────────────────────────────────────────────────────────────────────
 const KeyEdge = key_mod.KeyEdge;
+const Keystroke = key_mod.Keystroke;
 const Key = key_mod.Key;
 
 /// A recording edge consumer. Every consumer switches exhaustively on `action`, with no `else`.
@@ -1187,7 +1187,7 @@ test "routeLoopKey: a scalar above U+00FF reaches a focused TextInput; an unmode
     var ring = FocusRing.init(&items);
     try testing.expectEqual(overlay_mod.LoopKey.handled, overlay_mod.routeLoopKey(null, null, &ring, 0x3042, false));
     try testing.expectEqualStrings("\xE3\x81\x82", ti.slice());
-    try testing.expectEqual(overlay_mod.LoopKey.handled, overlay_mod.routeLoopKey(null, null, &ring, KS.pgup, false));
+    try testing.expectEqual(overlay_mod.LoopKey.handled, overlay_mod.routeLoopKey(null, null, &ring, Keystroke.key(.page_up), false));
     try testing.expectEqualStrings("\xE3\x81\x82", ti.slice());
     try testing.expectEqual(overlay_mod.LoopKey.handled, overlay_mod.routeLoopKey(null, null, &ring, 0x20AC, false));
     try testing.expectEqualStrings("\xE3\x81\x82\xE2\x82\xAC", ti.slice());
@@ -1201,7 +1201,7 @@ fn ctxHook(_: *Control, req: core.ContextRequest) bool {
     ctx_last = req;
     return ctx_answer;
 }
-fn declineKey(_: *Control, _: u21) bool {
+fn declineKey(_: *Control, _: Keystroke) bool {
     return false;
 }
 
@@ -1214,7 +1214,7 @@ test "routeLoopKey: KeySentinel.context is a keyboard request at the focused con
     tb.control.on_context_request = ctxHook;
     const own = [_]*Control{&tb.control};
     var own_ring = FocusRing.init(&own);
-    try testing.expectEqual(overlay_mod.LoopKey.handled, overlay_mod.routeLoopKey(null, null, &own_ring, KS.context, false));
+    try testing.expectEqual(overlay_mod.LoopKey.handled, overlay_mod.routeLoopKey(null, null, &own_ring, Keystroke.key(.context_menu), false));
     try testing.expectEqual(@as(u32, 1), ctx_calls);
     try testing.expectEqual(@as(u16, 2), ctx_last.x);
     try testing.expectEqual(@as(u16, 5), ctx_last.y);
@@ -1223,10 +1223,10 @@ test "routeLoopKey: KeySentinel.context is a keyboard request at the focused con
 
     // An overlay key owner takes the key exclusively: no request.
     var owner = controls.TextBlock.init("menu");
-    owner.control.on_key = declineKey;
+    owner.control.on_keystroke = declineKey;
     var layer = overlay_mod.OverlayLayer{};
     _ = try layer.push(&owner.control, .{ .x = 0, .y = 0, .w = 4, .h = 1 }, null);
-    try testing.expectEqual(overlay_mod.LoopKey.handled, overlay_mod.routeLoopKey(&layer, null, &own_ring, KS.context, false));
+    try testing.expectEqual(overlay_mod.LoopKey.handled, overlay_mod.routeLoopKey(&layer, null, &own_ring, Keystroke.key(.context_menu), false));
     try testing.expectEqual(@as(u32, 1), ctx_calls);
 
     // A focused TextInput declines the sentinel (nothing inserted); an ancestor's hook gets it, at the
@@ -1244,7 +1244,7 @@ test "routeLoopKey: KeySentinel.context is a keyboard request at the focused con
     _ = sess.frame(core.Instant.fromMicros(1));
     const shown = core.shownRect(&f.ti.control).?;
     try testing.expect(f.ti.control.rect.y != shown.y);
-    try testing.expectEqual(overlay_mod.LoopKey.handled, overlay_mod.routeLoopKey(null, null, &f.ring, KS.context, false));
+    try testing.expectEqual(overlay_mod.LoopKey.handled, overlay_mod.routeLoopKey(null, null, &f.ring, Keystroke.key(.context_menu), false));
     try testing.expectEqual(@as(u32, 2), ctx_calls);
     try testing.expectEqual(shown.x, ctx_last.x);
     try testing.expectEqual(shown.y + shown.h, ctx_last.y);
@@ -1252,7 +1252,7 @@ test "routeLoopKey: KeySentinel.context is a keyboard request at the focused con
 
     // Nothing answers: still handled, no crash, one more offer.
     ctx_answer = false;
-    try testing.expectEqual(overlay_mod.LoopKey.handled, overlay_mod.routeLoopKey(null, null, &f.ring, KS.context, false));
+    try testing.expectEqual(overlay_mod.LoopKey.handled, overlay_mod.routeLoopKey(null, null, &f.ring, Keystroke.key(.context_menu), false));
     try testing.expectEqual(@as(u32, 3), ctx_calls);
 }
 
@@ -1937,18 +1937,18 @@ test "key: Up/Down stay in a multi-line text field at its first/last line and st
 
     // Single-line: Down at its only line is declined by the field and moves focus on, as before.
     _ = row.ring.focus(&row.a.control);
-    _ = sess.key(KS.down);
+    _ = sess.key(Keystroke.key(.arrow_down));
     try testing.expect(row.ring.focused().? == &row.b.control);
-    _ = sess.key(KS.up);
+    _ = sess.key(Keystroke.key(.arrow_up));
     try testing.expect(row.ring.focused().? == &row.a.control);
 
     // Multi-line: the same Up/Down at the first/last line stay in the field (focus does not move).
     row.a.multiline = true;
     row.a.setText("one");
     _ = row.ring.focus(&row.a.control);
-    try testing.expectEqual(overlay_mod.LoopKey.handled, sess.key(KS.down));
+    try testing.expectEqual(overlay_mod.LoopKey.handled, sess.key(Keystroke.key(.arrow_down)));
     try testing.expect(row.ring.focused().? == &row.a.control);
-    try testing.expectEqual(overlay_mod.LoopKey.handled, sess.key(KS.up));
+    try testing.expectEqual(overlay_mod.LoopKey.handled, sess.key(Keystroke.key(.arrow_up)));
     try testing.expect(row.ring.focused().? == &row.a.control);
 
     // A multi-line TextArea likewise.
@@ -1978,6 +1978,20 @@ test "text: commits to a focused TextInput one scalar at a time; invalid, contro
     try testing.expect(!sess.textFocused());
     try testing.expectEqual(@as(u32, 0), sess.text("d"));
     try testing.expectEqualStrings("a\xE3\x81\x82c", ti.slice());
+}
+
+test "committed PUA text is not a command" {
+    var ti = controls.TextInput.init();
+    var items = [_]*Control{&ti.control};
+    var ring = FocusRing.init(&items);
+    const sess = try PixelSession.init(testing.allocator, &ti.control, .{ .ring = &ring });
+    defer sess.deinit();
+    try sess.resize(160, 120, 0);
+    ti.setText("ab");
+    try testing.expectEqual(@as(usize, 2), ti.caret);
+    _ = sess.text("\u{F004}");
+    try testing.expectEqual(@as(usize, 2), ti.caret);
+    try testing.expectEqualStrings("ab", ti.slice());
 }
 
 test "resizeScaled: the scale sets the dpi and the bitmap face's integer scale; 0 is the reference; huge saturates" {

@@ -195,7 +195,7 @@ in both directions.**
    - `.flyout_popup` and every other control → the shell, the entry realized into it by the main tree's
      realize rule (native HWNDs for mapped leaves, an owner-draw DIB for composites).
 3. **Keys: activation follows the model's key authority.** Every projection's rule: the topmost entry with a
-   wired `on_key` owns the keyboard (`OverlayLayer.keyOwner`); an entry without one is key-transparent —
+   one that `takesKeys()` owns the keyboard (`OverlayLayer.keyOwner`); an entry without one is key-transparent —
    keys pass through it to that owner, or, when no entry owns them, reach the main tree's `FocusRing`,
    whose owner may drive the popup through its own API (Repl → CompletionPopup). The
    native projection realizes that rule rather than replacing it: the top-level key path (`routeKey`)
@@ -300,8 +300,8 @@ which needs a frame-rate picture inside the tree, held-key state and frame time.
   supplies a WASI object. `std.Io.Threaded` compiles for neither wasm32-freestanding nor
   wasm32-emscripten, and `std.Io` file IO works on wasm32-wasi (measured 2026-11-29).
 - The purity rule: frame time, keys and pixels reach a program without it naming a backend.
-- The key transport is one translated `u21` per press: text and command keys in one terminal-shaped
-  stream, with no release, no physical identity and no repeat mark. A terminal can supply nothing more.
+- The key transport is one translated `Keystroke` per press (`src/input/key.zig`): `.text` (one scalar,
+  never a command) or `.chord` (a `Key` with `Mods`), with no release and no repeat mark. A terminal can supply nothing more.
   A browser, Win32 and Enix (`lossless-input.md` §S5) can.
 - A canvas takes RGBA bytes with opaque alpha; a `PixelSurface` is `0x00RRGGBB` words.
 - Nothing on the annex gate has a display.
@@ -378,10 +378,12 @@ calls it. The browser host is that session behind a dozen wasm exports.**
      mid-hold does not redirect the `up`. An `up` with no recorded `down` is dropped. A held-key consumer
      therefore keeps a correct set from edges alone and needs no query.
    - *One event, one channel.* A consumed `down` or `repeat` produces no translated key. An unconsumed
-     one is translated by the host into the existing `u21` vocabulary (scalars, C0 controls, the
-     `0xF0xx` editing sentinels) and routed by `routeLoopKey`. An `up` never translates.
-   - *The translated stream carries any Unicode scalar.* No router filters by code point: a scalar the
-     focused control declines is dropped by that control.
+     one is translated by the host into a `Keystroke` (text, or a chord for every command) and routed by
+     `routeLoopKey`. An `up` never translates.
+   - *Text is never a command.* A `.text` scalar of any value (Private Use included) reaches only the
+     focused control; routing reads chords only (Tab, arrows, Escape, the context request). Until the
+     controls migrate (keystrokes 8/11 to 10/11), the legacy `u21` adapter drops text a legacy handler
+     would misread.
    - A terminal has no key release, so it delivers edges only for what the decoder can name: a key that arrives
      with modifiers (`ESC [ 1 ; 5 C` Ctrl+Right, the xterm `1;2`..`1;9` parameter on arrows, Home/End, PgUp/PgDn,
      Insert/Delete and F1..F12, in CSI and SS3 forms; `ESC` + a byte is Alt + that key, an upper-case letter or
@@ -555,7 +557,8 @@ calls it. The browser host is that session behind a dozen wasm exports.**
 - **One typed key event replacing the `u21`.** Steelman: one transport, honest modifiers. A terminal,
   an agent's `type` verb and the C ABI carry text with no physical key, and IME text has no key at all,
   so every such source would fabricate the edge half. The two channels also owe different guarantees:
-  pairing for edges, none for text.
+  pairing for edges, none for text. The translated channel itself is typed (`Keystroke`), which
+  fabricates no edge.
 - **A separate live-surface control beside `Image`.** The paint is the same blit; liveness is how often
   the program invalidates; focus and edge handling are per-instance hooks any control may set.
 - **In-tree IME preedit.** The composing string, its candidate window and reconversion are platform

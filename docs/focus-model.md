@@ -77,7 +77,7 @@ allowed exactly where forgetting is safe.
 
 The semantic face includes the tree's open overlay entries (Enix's `semantic-ui.md`
 "What floats above the tree"), so a tree has several sub-roots — the base, then each entry — but one
-keyboard route: the key owner (`OverlayLayer.keyOwner`, the topmost entry with an `on_key`) when there is
+keyboard route: the key owner (`OverlayLayer.keyOwner`, the topmost entry that `takesKeys()`) when there is
 one, else the base's `FocusRing`. A control is its tree's focus target only inside the sub-root the keys
 are routed to, so the tree-local half is computed over the forest and the gate reads
 
