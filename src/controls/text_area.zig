@@ -241,6 +241,22 @@ pub fn TextAreaTyped(comptime cap: usize) type {
         /// untouched. Notifies once per call, when the text changed.
         pub fn appendLine(self: *Self, txt: []const u8) void {
             const line = unicode.cutScalar(txt, cap);
+            // A line that points into our own buffer (`appendLine(lastLine())`, the C `get_text` pointer) would be
+            // moved or overwritten by the eviction below: stage it outside first.
+            const base = @intFromPtr(&self.buf);
+            const at = @intFromPtr(line.ptr);
+            if (line.len > 0 and at >= base and at < base + cap) return self.appendStaged(line);
+            self.appendBytes(line);
+        }
+
+        /// `appendLine` for bytes inside `buf`: the copy lives on the stack (at most `cap` bytes) for the call.
+        fn appendStaged(self: *Self, line: []const u8) void {
+            var tmp: [cap]u8 = undefined;
+            @memcpy(tmp[0..line.len], line);
+            self.appendBytes(tmp[0..line.len]);
+        }
+
+        fn appendBytes(self: *Self, line: []const u8) void {
             const was_end = self.ed.caret == self.ed.len and self.ed.anchor == null;
             var saved = self.ed;
             var changed = false;
@@ -1794,4 +1810,14 @@ test "before any layout nothing wraps" {
     ta.ed.caret = 3;
     try testing.expect(!ta.control.keystroke(key(.arrow_down)));
     try testing.expect(!ta.control.keystroke(key(.arrow_up)));
+}
+
+test "appendLine of text that points into its own buffer survives the eviction" {
+    var ta = TextAreaTyped(16).init();
+    try ta.setText("aaaa\nbbbb\ncccc");
+    ta.appendLine(ta.lastLine()); // full: "aaaa\n" is evicted from under the argument
+    try testing.expectEqualStrings("bbbb\ncccc\ncccc", ta.slice());
+    try ta.setText("aaaa\nbbbb\ncccc");
+    ta.appendLine(ta.slice()); // the whole text, every byte of it evicted first
+    try testing.expectEqualStrings("aaaa\nbbbb\ncccc", ta.slice());
 }

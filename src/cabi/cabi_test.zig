@@ -1358,6 +1358,27 @@ test "cabi: textarea append_line appends, and evicts the oldest line when full" 
     try testing.expectEqual(PRISM_ERR_NULL, generated.prism_textarea_append_line(ta, null, 3));
 }
 
+test "cabi: textarea append_line accepts the get_text pointer of a full area" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const ta = generated.prism_textarea_new(t).?;
+    const big: [1000]u8 = @splat('x');
+    for (0..4) |_| try testing.expectEqual(PRISM_OK, generated.prism_textarea_append_line(ta, &big, big.len));
+    try testing.expectEqual(PRISM_OK, generated.prism_textarea_append_line(ta, "tail", 4));
+    var out_ptr: ?[*]const u8 = null;
+    var out_len: usize = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_textarea_get_text(ta, &out_ptr, &out_len));
+    const tail_ptr = out_ptr.? + (out_len - 4);
+    try testing.expectEqual(PRISM_OK, generated.prism_textarea_append_line(ta, tail_ptr, 4));
+    try testing.expectEqual(PRISM_OK, generated.prism_textarea_get_text(ta, &out_ptr, &out_len));
+    try testing.expect(std.mem.endsWith(u8, out_ptr.?[0..out_len], "\ntail\ntail"));
+    const whole = out_ptr.?[0..out_len];
+    try testing.expectEqual(PRISM_OK, generated.prism_textarea_append_line(ta, whole.ptr, whole.len));
+    try testing.expectEqual(PRISM_OK, generated.prism_textarea_get_text(ta, &out_ptr, &out_len));
+    try testing.expect(std.mem.endsWith(u8, out_ptr.?[0..out_len], "\ntail\ntail"));
+}
+
 test "cabi: textarea set_follow_tail/set_read_only accept a bool; wrong-kind is PRISM_ERR_KIND" {
     var tree = newTestTree();
     defer tree.deinit();
