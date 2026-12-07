@@ -8,9 +8,9 @@
 //!
 //! The owner-draw island is the one place a single control holds two spaces: its own `rect` is its slot
 //! in the host tree, while its subtree lays out and renders in the island's cell grid. The island layout
-//! is scoped: `renderIsland`, `islandTarget` and `settleIsland` lay the subtree out in island cells and
-//! put the composite's host-side layout back before they return. So, outside those three calls, a
-//! composite's `rect` and `desired` are host pixels and its descendants' rects are island cells.
+//! is scoped: `renderIsland`, `inIslandScope`, `routeIsland`, `releaseIsland` and `settleIsland` lay the
+//! subtree out in island cells and put the composite's host-side layout back before they return. So,
+//! outside those calls, a composite's `rect` and `desired` are host pixels and its descendants' rects are island cells.
 //!
 //! Pure (no externs, no `@compileError` guard), so `build.zig` runs these tests on any host, like
 //! `win32_theme.zig`. `win32.zig` owns the Win32 calls and hands this module plain integers.
@@ -111,11 +111,6 @@ pub fn islandGrid(px: Size(.island_px), font: BitmapFont) IslandGrid {
     return .{ .w = g.cols, .h = g.rows };
 }
 
-/// The island cell under an island pixel.
-pub fn islandCellFromPx(p: IslandPx, font: BitmapFont) IslandCell {
-    return .{ .x = p.x / @max(1, font.cellW()), .y = p.y / @max(1, font.cellH()) };
-}
-
 /// A pointer input in island pixels as the island's own unit, cells: the positions floor-divided by the
 /// font's cell (a point left of or above the island is a negative cell). The one place island pixels become
 /// cells for the pointer; the router never sees a pixel inside an island.
@@ -165,15 +160,6 @@ fn islandOnPath(root: *const Control, c: *const Control) ?*const Control {
     return null;
 }
 
-/// Route a click on a host tree's client area, in that tree's own unit. A point inside an island's slot
-/// is refused (null): the island's HWND takes its own clicks (`islandTarget`), and its subtree is laid
-/// out in island cells, which a host point must never be compared against.
-pub fn windowClick(root: *Control, p: HostPx, caps: prism.CapSet) ?*Control {
-    const hit = prism.hitTest(root, p.x, p.y) orelse return null;
-    if (islandOnPath(root, hit) != null) return null;
-    return prism.pointerDown(root, p.x, p.y, caps);
-}
-
 /// One island layout scope. `enter` lays the composite's subtree out at (0,0) in island cells, making
 /// the composite's `rect` the island bounds; `leave` gives the host its slot and measured size back.
 /// Private so no scope outlives the call that opened it.
@@ -211,15 +197,6 @@ pub fn inIslandScope(composite: *Control, font: BitmapFont, ctx: anytype, compti
     const isl = Island.enter(composite, islandGrid(islandPxSize(hostSlot(composite)), font));
     defer isl.leave();
     body(ctx);
-}
-
-/// The control an island click lands on: the deepest node whose island rect covers `p`, else the
-/// composite itself. Lays the island out first, so it never depends on a paint having run since the
-/// last host layout pass.
-pub fn islandTarget(composite: *Control, grid: IslandGrid, p: IslandCell) *Control {
-    const isl = Island.enter(composite, grid);
-    defer isl.leave();
-    return prism.hitTest(composite, p.x, p.y) orelse composite;
 }
 
 /// Route one pointer input (in island pixels) through an island's own router, inside the island's layout
@@ -271,7 +248,7 @@ pub fn hostRoute(root: *Control, in: prism.PointerInput, capture_held: bool, but
 }
 
 /// Is the host point inside an island's slot? A host-tree router must not hit-test there: the island's
-/// descendants are laid out in cells, which a host point must never be compared against (`windowClick`).
+/// descendants are laid out in cells, which a host point must never be compared against (`hostRoute`).
 pub fn inIslandSlot(root: *Control, x: i32, y: i32) bool {
     return islandAt(root, x, y) != null;
 }
@@ -371,32 +348,6 @@ const Fixture = struct {
     }
 };
 
-test "windowClick: a main-window click hit-tests host pixels, never pixels divided into cells" {
-    var a = prism.Button.init("A", &invoke);
-    var b = prism.Button.init("B", &invoke);
-    // Positions (abstract units, x8 / x16 here: A at px (8, 0), B at px (80, 48)) chosen so px/8 on B lands on A: the
-    // spurious invoke the /8 mapping produced.
-    const positions = [_]prism.CanvasPos{ .{ .x = 1, .y = 0 }, .{ .x = 10, .y = 3 } };
-    var cv = prism.Canvas.init(&.{ &a.control, &b.control });
-    cv.positions = &positions;
-    layoutHost(&cv.control, 320, 200);
-    try testing.expectEqual(prism.Rect{ .x = 80, .y = 48, .w = 40, .h = 16 }, b.control.rect);
-
-    resetInvokes();
-    _ = windowClick(&cv.control, pointFromLParam(.host_px, lparamAt(82, 49)), .{});
-    try testing.expectEqual(@as(?*Control, &b.control), last_invoked);
-    try testing.expectEqual(@as(u32, 1), invoke_count);
-
-    resetInvokes();
-    _ = windowClick(&cv.control, pointFromLParam(.host_px, lparamAt(12, 6)), .{});
-    try testing.expectEqual(@as(?*Control, &a.control), last_invoked);
-
-    // Bare canvas between the two: nothing fires.
-    resetInvokes();
-    try testing.expectEqual(@as(?*Control, &cv.control), windowClick(&cv.control, pointFromLParam(.host_px, lparamAt(60, 30)), .{}));
-    try testing.expectEqual(@as(u32, 0), invoke_count);
-}
-
 test "renderIsland: the paint lays the island out in cells and leaves the composite's host slot intact" {
     var f: Fixture = undefined;
     f.init();
@@ -420,58 +371,6 @@ test "renderIsland: the paint lays the island out in cells and leaves the compos
 
     // A host pass after the paint re-derives the same slot.
     layoutHost(&f.root.control, 320, 200);
-    try testing.expectEqual(slot, f.card.control.rect);
-}
-
-test "windowClick: after an island paint, a host click never lands in the island's cell-space subtree" {
-    var f: Fixture = undefined;
-    f.init();
-    const g = f.grid();
-    var surface = try prism.Surface.init(testing.allocator, g.w, g.h);
-    defer surface.deinit(testing.allocator);
-    renderIsland(&f.card.control, g, &surface);
-
-    // Host pixels 8x the island cells of button X: in the header or the card's slot, never on X.
-    const xr = f.x.control.rect;
-    resetInvokes();
-    _ = windowClick(&f.root.control, .{ .x = xr.x * 8, .y = xr.y * 8 }, .{});
-    try testing.expectEqual(@as(u32, 0), invoke_count);
-    // Host pixels equal to X's island cells: the header row, not X.
-    _ = windowClick(&f.root.control, .{ .x = xr.x, .y = xr.y }, .{});
-    try testing.expectEqual(@as(u32, 0), invoke_count);
-
-    // A host button outside the island still takes its click, at its own host pixels.
-    const br = f.below.control.rect;
-    _ = windowClick(&f.root.control, pointFromLParam(.host_px, lparamAt(br.x + 2, br.y + 2)), .{});
-    try testing.expectEqual(@as(?*Control, &f.below.control), last_invoked);
-    try testing.expectEqual(@as(u32, 1), invoke_count);
-}
-
-test "windowClick: a host click inside an island's slot is refused, whatever the host-space hit" {
-    var f: Fixture = undefined;
-    f.init();
-    // Freshly host-laid-out, so the island's buttons sit at host pixels; the click is on button Y's.
-    const yr = f.y.control.rect;
-    try testing.expect(yr.y >= f.card.control.rect.y);
-    resetInvokes();
-    try testing.expectEqual(@as(?*Control, null), windowClick(&f.root.control, .{ .x = yr.x + 2, .y = yr.y + 2 }, .{}));
-    try testing.expectEqual(@as(u32, 0), invoke_count);
-}
-
-test "islandTarget: an island click hit-tests island cells even when a host layout pass ran last" {
-    var f: Fixture = undefined;
-    f.init();
-    const slot = f.card.control.rect;
-    const g = f.grid();
-    // The host pass ran last (a relayout with no paint since), so the subtree sits at host pixels.
-    try testing.expect(f.y.control.rect.y > slot.y);
-    // A 320x64 slot holds a 40x8 island; inside Card's one-cell frame, X is row 1 and Y is row 2.
-    try testing.expectEqual(IslandGrid{ .w = 40, .h = 8 }, g);
-
-    const click = islandCellFromPx(pointFromLParam(.island_px, lparamAt(3 * 8 + 3, 2 * 8 + 5)), font8);
-    try testing.expectEqual(IslandCell{ .x = 3, .y = 2 }, click);
-    try testing.expectEqual(&f.y.control, islandTarget(&f.card.control, g, click));
-    try testing.expectEqual(&f.x.control, islandTarget(&f.card.control, g, .{ .x = 3, .y = 1 }));
     try testing.expectEqual(slot, f.card.control.rect);
 }
 
@@ -620,6 +519,55 @@ test "hostRoute: with nothing held an up in a slot is declined; a down in a slot
     const br = f.below.control.rect;
     const r = hostRoute(&f.root.control, .{ .up = .{ .x = br.x + 1, .y = br.y + 1 } }, false, true).route;
     try testing.expect(!r.up.missed);
+}
+
+test "hostRoute: a host click lands at host pixels, never pixels divided into cells" {
+    var a = prism.Button.init("A", &invoke);
+    var b = prism.Button.init("B", &invoke);
+    // Positions (abstract units, x8 / x16 here: A at px (8, 0), B at px (80, 48)) chosen so px/8 on B lands on A: the
+    // spurious invoke the /8 mapping produced.
+    const positions = [_]prism.CanvasPos{ .{ .x = 1, .y = 0 }, .{ .x = 10, .y = 3 } };
+    var cv = prism.Canvas.init(&.{ &a.control, &b.control });
+    cv.positions = &positions;
+    layoutHost(&cv.control, 320, 200);
+    try testing.expectEqual(prism.Rect{ .x = 80, .y = 48, .w = 40, .h = 16 }, b.control.rect);
+
+    var router = prism.PointerRouter{};
+    inline for (.{ .{ 82, 49, &b.control }, .{ 12, 6, &a.control } }) |hit| {
+        resetInvokes();
+        const p = pointFromLParam(.host_px, lparamAt(hit[0], hit[1]));
+        for ([_]prism.PointerInput{ .{ .down = .{ .x = p.x, .y = p.y } }, .{ .up = .{ .x = p.x, .y = p.y } } }) |in| {
+            _ = router.input(.{ .root = &cv.control }, hostRoute(&cv.control, in, router.capture != null, router.buttons.any()).route);
+        }
+        try testing.expectEqual(@as(?*Control, hit[2]), last_invoked);
+        try testing.expectEqual(@as(u32, 1), invoke_count);
+    }
+}
+
+test "hostRoute: after an island paint, a host click never lands in the island's cell-space subtree" {
+    var f: Fixture = undefined;
+    f.init();
+    const g = f.grid();
+    var surface = try prism.Surface.init(testing.allocator, g.w, g.h);
+    defer surface.deinit(testing.allocator);
+    renderIsland(&f.card.control, g, &surface);
+
+    // Host pixels 8x the island cells of button X, and equal to them: in the header or the card's slot, never on X.
+    const xr = f.x.control.rect;
+    var router = prism.PointerRouter{};
+    resetInvokes();
+    for ([_][2]i32{ .{ xr.x * 8, xr.y * 8 }, .{ xr.x, xr.y } }) |at| {
+        _ = hostFeed(&f, &router, .{ .down = .{ .x = at[0], .y = at[1] } });
+        _ = hostFeed(&f, &router, .{ .up = .{ .x = at[0], .y = at[1] } });
+    }
+    try testing.expectEqual(@as(u32, 0), invoke_count);
+
+    // A host button outside the island still takes its click, at its own host pixels.
+    const br = f.below.control.rect;
+    _ = hostFeed(&f, &router, .{ .down = .{ .x = br.x + 2, .y = br.y + 2 } });
+    _ = hostFeed(&f, &router, .{ .up = .{ .x = br.x + 2, .y = br.y + 2 } });
+    try testing.expectEqual(@as(?*Control, &f.below.control), last_invoked);
+    try testing.expectEqual(@as(u32, 1), invoke_count);
 }
 
 test "hostRoute: a wheel over an island slot is the island's, capture or not; off a slot it routes as it came" {

@@ -83,15 +83,8 @@ comptime {
     std.debug.assert(MAX_LINEAGE_DEPTH > prism.MAX_OVERLAYS);
 }
 
-/// How the entry at stack index `i` is realized. Out-of-range ⇒ null.
-pub fn realizationAt(layer: *const OverlayLayer, i: usize) ?Realization {
-    if (i >= layer.count) return null;
-    return realizationOf(layer, layer.entries[i].control);
-}
-
 /// How `control` is realized AS AN ENTRY OF `layer` (the caller has already established it is one).
-/// Split out from `realizationAt` because the reconcile asks both ways: by index when walking the layer,
-/// and by control when checking a surface it already holds.
+/// The reconcile asks by control, both when walking the layer and when checking a surface it already holds.
 pub fn realizationOf(layer: *const OverlayLayer, control: *Control) Realization {
     if (contextMenuOf(control)) |cm| {
         if (hasLayerAncestor(layer, cm)) return .subsumed;
@@ -155,19 +148,16 @@ fn isNativeFocusTarget(kind: prism.WidgetKind) bool {
 /// `realize_plan.childrenToRealize` (an owner-draw island's subtree is painted into one window and never realizes a
 /// child, so `Popup(Card(Button))` hosts nothing to focus). `c` is the entry's control; a `Popup` entry realizes its
 /// wrapped child (`showEntryShell`), so that one root descends through `children()`.
-pub fn hostsNativeFocusTarget(c: *const Control) bool {
-    // `widget` takes a mutable pointer (a descriptor may be derived from live state); the walk is
-    // read-only in intent, so cast back here rather than making every caller hold a `*Control`.
-    const mutable: *Control = @constCast(c);
-    if (mutable.nativeWidget()) |wgt| {
+pub fn hostsNativeFocusTarget(c: *Control) bool {
+    if (c.nativeWidget()) |wgt| {
         const kind = wgt.kind();
         if (isNativeFocusTarget(kind)) return true;
         if (kind == .flyout_popup) {
-            for (mutable.vtable.children(mutable)) |k| if (hostsNativeFocusTarget(k)) return true;
+            for (c.vtable.children(c)) |k| if (hostsNativeFocusTarget(k)) return true;
             return false;
         }
     }
-    for (realize_plan.childrenToRealize(mutable)) |k| if (hostsNativeFocusTarget(k)) return true;
+    for (realize_plan.childrenToRealize(c)) |k| if (hostsNativeFocusTarget(k)) return true;
     return false;
 }
 
@@ -194,6 +184,12 @@ pub fn surfaceActivates(layer: *const OverlayLayer, control: *Control) bool {
 
 // ── tests (host) ────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
+
+/// Test-only: how the entry at stack index `i` is realized (null out of range).
+fn realizationAt(layer: *const OverlayLayer, i: usize) ?Realization {
+    if (i >= layer.count) return null;
+    return realizationOf(layer, layer.entries[i].control);
+}
 
 /// Test-only: the stack index of `control`, so a test can SHOW that a subsumption verdict survived a
 /// stack reshuffle rather than asserting the reshuffle happened by construction.

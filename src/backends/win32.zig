@@ -569,7 +569,6 @@ extern "gdi32" fn DeleteObject(HGDIOBJ) callconv(.winapi) BOOL;
 // DRAWITEMSTRUCT layout (x64): five UINTs (20 bytes) + a 4-byte pad to align HWND, then HWND@24, HDC@32, RECT@40,
 // ULONG_PTR@56 = 64 bytes. Locked by the comptime asserts below. The active dispatch path is runtime-verified by the
 // "DRAWITEMSTRUCT: real WM_DRAWITEM dispatch…" test, which reads a real owner-draw BUTTON's payload back through this struct.
-const TRANSPARENT_BK: i32 = 1; // SetBkMode(hdc, TRANSPARENT): text bg is not painted (wingdi.h = 1)
 const DRAWITEMSTRUCT = extern struct {
     CtlType: UINT, // ODT_BUTTON = 4
     CtlID: UINT, // the child control's command id (matches our widget id)
@@ -712,15 +711,6 @@ const cls_rebar: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("ReBarW
 // draw a composite's box-drawing chrome + ascii text legibly. Cell size 8×8 ⇒ the px→cell grid divides by 8.
 const od_font_base = prism.framebuffer.font8x8;
 
-/// The owner-draw island font for `dpi`. The built-in 8x8 is a REFERENCE-DPI asset: at 225% an island
-/// rendered 1:1 is a third the size of every OS-drawn control beside it. There is no higher-resolution
-/// font to switch to, so the cell is replicated by an integer factor (`BitmapFont.scaled`) — the one
-/// place in this backend where DPI is handled by magnification rather than by real re-rendering, and
-/// it is honest about that: integer-only, so glyph edges stay crisp instead of resampled to mush.
-///
-/// The factor is the scale ROUNDED DOWN to an integer (96-143 -> 1x, 144-239 -> 2x, 240+ -> 3x): an
-/// island slightly smaller than nominal reads as a dense panel, while one rounded UP overflows the slot
-/// the host layout reserved for it.
 /// A reference-DPI (96) device-pixel length at `dpi`, rounded to nearest, never collapsing a nonzero
 /// length to 0. The `i32` twin of `PixelMetrics.scaledFor`'s per-field scaling, for the loose px
 /// literals that are not part of the metric struct (a list column's cell→px scale, a rebar band's
@@ -734,6 +724,15 @@ fn scaleRefPx(v: i32, dpi: u16) i32 {
     return if (v < 0) -out else out;
 }
 
+/// The owner-draw island font for `dpi`. The built-in 8x8 is a REFERENCE-DPI asset: at 225% an island
+/// rendered 1:1 is a third the size of every OS-drawn control beside it. There is no higher-resolution
+/// font to switch to, so the cell is replicated by an integer factor (`BitmapFont.scaled`) — the one
+/// place in this backend where DPI is handled by magnification rather than by real re-rendering, and
+/// it is honest about that: integer-only, so glyph edges stay crisp instead of resampled to mush.
+///
+/// The factor is the scale ROUNDED DOWN to an integer (96-143 -> 1x, 144-239 -> 2x, 240+ -> 3x): an
+/// island slightly smaller than nominal reads as a dense panel, while one rounded UP overflows the slot
+/// the host layout reserved for it.
 fn odFontFor(dpi: u16) prism.framebuffer.BitmapFont {
     const k: u8 = @intCast(@max(1, @min(@as(u32, dpi) / prism.PixelMetrics.reference_dpi, 8)));
     return od_font_base.scaled(k);
@@ -766,10 +765,6 @@ fn makeLong(low: i32, high: i32) LPARAM {
     return @as(LPARAM, @intCast(lo | (hi << 16)));
 }
 
-/// Where an entry's heap data (owner-draw, scroll-host, sash and LISTBOX-hook records) comes from and goes back to. The page allocator;
-/// a test swaps in the leak-checking one to see that every teardown path frees what its realize allocated.
-var entry_heap: std.mem.Allocator = std.heap.page_allocator;
-
 // A realized widget: the control it came from, its child HWND, and its kind (for resize + WM_COMMAND). `owner_draw` marks a composite painted via the
 // DIB-blit fallback (no native widget): `kind` is a `.label` placeholder, it reflows by MoveWindow + InvalidateRect, routes no WM_COMMAND, and `od_data` is its
 // heap `OwnerDrawData` (freed on teardown). For `.numericupdown`, `hwnd` is the buddy EDIT and `buddy_hwnd` the updown spinner (positioned by UDM_SETBUDDY).
@@ -796,8 +791,7 @@ const WidgetEntry = struct {
 
     /// Free the heap this entry owns (owner-draw, scroll-host, LISTBOX-hook and sash data), once, after its window is gone.
     /// `destroyEntry` and `Window.deinit` both call it, so no teardown path frees a different subset.
-    fn freeHeap(self: WidgetEntry) void {
-        const gpa = entry_heap;
+    fn freeHeap(self: WidgetEntry, gpa: std.mem.Allocator) void {
         if (self.od_data) |d| gpa.destroy(d);
         if (self.sh_data) |d| gpa.destroy(d);
         if (self.lb_hook) |h| gpa.destroy(h);
@@ -1089,7 +1083,7 @@ fn scrollbarInfo(value: f32, thumb_ratio: f32) SCROLLINFO {
         break :blk @intFromFloat(@round(v * @as(f32, @floatFromInt(travel))));
     };
     return SCROLLINFO{
-        .fMask = w32.SIF_ALL,
+        .fMask = w32.SIF_RANGE_PAGE_POS,
         .nMin = 0,
         .nMax = SCROLLBAR_MAX,
         .nPage = page,
@@ -1111,44 +1105,7 @@ fn scrollbarNormalize(pos: i32, page: UINT) f32 {
 
 // win32 lets the app theme only the window CLASS background brush and controls it owner-draws or answers WM_CTLCOLOR* for;
 // STANDARD controls draw from the OS visual style. So the window/panel bg follows COLOR_BTNFACE (set at class registration)
-// and this bridge READS the OS system colors for an owner-draw/themed-draw path; it never pushes app colors into standard controls.
-
-/// A system color read from `GetSysColor`: the raw 0x00BBGGRR plus its nearest match in prism's 16-color
-/// `Color` palette (prism's cell `Color` is a 4-bit ANSI enum, not true-color, so a future themed-draw
-/// path that paints cells uses `palette`; one that paints pixels can use the raw `r`/`g`/`b`).
-pub const SysColor = struct {
-    r: u8,
-    g: u8,
-    b: u8,
-    palette: prism.Color,
-};
-
-/// Read `GetSysColor(index)` (a `COLOR_*` constant) into a `SysColor`. `index` is the raw COLOR_* value
-/// (e.g. `COLOR_BTNFACE`). The OS returns 0x00BBGGRR.
-pub fn sysColor(index: usize) SysColor {
-    const raw = GetSysColor(@intCast(index));
-    const r: u8 = @truncate(raw & 0xFF);
-    const g: u8 = @truncate((raw >> 8) & 0xFF);
-    const b: u8 = @truncate((raw >> 16) & 0xFF);
-    return .{ .r = r, .g = g, .b = b, .palette = nearestPalette(r, g, b) };
-}
-
-/// Nearest of prism's 8 nameable ANSI colors (default excluded) to an RGB triple — a bit per channel
-/// thresholded at mid-gray, which the 8 primaries partition cleanly (black/red/green/yellow/blue/
-/// magenta/cyan/white). Coarse by design: the cell palette is 4-bit, so this is the best honest fit.
-fn nearestPalette(r: u8, g: u8, b: u8) prism.Color {
-    const hr = r >= 128;
-    const hg = g >= 128;
-    const hb = b >= 128;
-    if (!hr and !hg and !hb) return .black;
-    if (hr and !hg and !hb) return .red;
-    if (!hr and hg and !hb) return .green;
-    if (hr and hg and !hb) return .yellow;
-    if (!hr and !hg and hb) return .blue;
-    if (hr and !hg and hb) return .magenta;
-    if (!hr and hg and hb) return .cyan;
-    return .white;
-}
+// and the owner-draw/themed-draw paths read the OS system colors (`GetSysColor`); app colors are never pushed into standard controls.
 
 // ── Themed owner-draw helpers (platform-free; definitions in win32_theme.zig) ──────────────────────
 // Extracted to `win32_theme.zig` so the host-unit tests run under `zig build test` on any platform.
@@ -1215,7 +1172,7 @@ fn paintThemedButton(hdc: HDC, rc: RECT, colors: ThemedButtonColors, focused: bo
 
     // 3. Draw the label text centered in the button rect.
     _ = SetTextColor(hdc, colors.text);
-    _ = SetBkMode(hdc, TRANSPARENT_BK);
+    _ = SetBkMode(hdc, w32.TRANSPARENT_BK);
     if (text.len != 0) {
         var wbuf: [512]u16 = undefined;
         if (toWide(&wbuf, text)) |wide| {
@@ -1321,7 +1278,7 @@ fn themeHeaderCustomDraw(th: *const prism.Theme, lp: LPARAM) LRESULT {
             fillRectColor(cd.hdc, cd.rc, colors.text_bk);
             _ = SetTextColor(cd.hdc, colors.text);
             _ = SetBkColor(cd.hdc, colors.text_bk);
-            _ = SetBkMode(cd.hdc, TRANSPARENT_BK);
+            _ = SetBkMode(cd.hdc, w32.TRANSPARENT_BK);
             return w32.CDRF_NEWFONT;
         },
         else => return w32.CDRF_DODEFAULT,
@@ -1725,9 +1682,9 @@ pub fn messageBox(owner: ?*Window, req: mb.Request) mb.Result {
     return mbResult(MessageBoxW(hwnd, text.z.ptr, title, flags));
 }
 
-/// The baseline WndProc: the only message we handle is WM_DESTROY (window closed) → post WM_QUIT so the
-/// message loop ends. Everything else (incl. WM_CLOSE → default destroy, paint, resize) is the OS
-/// default. As the projection grows this dispatches commands/relayout to the bound tree.
+/// The top-level window's WndProc: WM_DESTROY posts WM_QUIT so the message loop ends; resize, DPI change,
+/// commands, notifications, scrolls, owner-draw items, timers, keys, menus and context menus are routed
+/// to the bound prism tree. Anything else (incl. WM_CLOSE → default destroy) is the OS default.
 fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.winapi) LRESULT {
     switch (msg) {
         w32.WM_DESTROY => {
@@ -1846,7 +1803,7 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
                                 const pressed = (dis.itemState & w32.ODS_SELECTED) != 0;
                                 const focused = (dis.itemState & w32.ODS_FOCUS) != 0;
                                 const disabled = (dis.itemState & w32.ODS_DISABLED) != 0;
-                                const colors = themedButtonColors(th, pressed, focused, disabled);
+                                const colors = themedButtonColors(th, pressed, disabled);
                                 // Retrieve the label from the control's current widget descriptor.
                                 const lbl: []const u8 = if (e.control.nativeWidget()) |nw| nw.text else "";
                                 paintThemedButton(dis.hDC, dis.rcItem, colors, focused, lbl);
@@ -2299,7 +2256,7 @@ fn scrollHostProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callcon
             const bar: i32 = if (msg == w32.WM_HSCROLL) w32.SB_HORZ else w32.SB_VERT;
             const code: u16 = @truncate(wparam);
             // The drag position is `nTrackPos` (32-bit), not the message's 16-bit HIWORD, which read negative past 32767 px.
-            var si = SCROLLINFO{ .fMask = w32.SIF_ALL | w32.SIF_TRACKPOS };
+            var si = SCROLLINFO{ .fMask = w32.SIF_RANGE_PAGE_POS | w32.SIF_TRACKPOS };
             if (GetScrollInfo(hwnd, bar, &si) == 0) return DefWindowProcW(hwnd, msg, wparam, lparam);
             const line: i32 = d.window.measure_ctx.line_h; // a line of text per SB_LINE*, not one pixel
             const new_pos = win32_scroll.scrollStep(code, si.nTrackPos, .{ .pos = si.nPos, .page = si.nPage, .max = si.nMax }, line);
@@ -2713,7 +2670,7 @@ fn syncTable(hwnd: HWND, cols: []const prism.ColumnDesc, rows: []const []const [
 }
 
 /// Populate a ToolbarWindow32 with text-only push buttons from a slice of labels (one per child).
-/// Each non-empty label becomes a TBBUTTON with `idCommand = base_id + i` so WM_COMMAND routes
+/// Each non-empty label becomes a TBBUTTON with `idCommand = base_id + n` (n = its index among the non-empty labels) so WM_COMMAND routes
 /// clicks back to the right prism child. Empty labels are skipped (composites / no widget mapping).
 /// TB_BUTTONSTRUCTSIZE MUST precede TB_ADDBUTTONSW (gives comctl32 the struct size). Best-effort:
 /// overlong labels are truncated to 255 UTF-16 code units; invalid UTF-8 gives an empty caption.
@@ -3011,6 +2968,9 @@ fn appendMenuItems(b: *MenuBuild, hmenu: HMENU, items: []const menu_mod.MenuItem
 pub const Window = struct {
     hwnd: HWND,
     hinst: HINSTANCE,
+    /// Where this window's entry heap data (owner-draw, scroll-host, sash and LISTBOX-hook records) comes from and goes back to. The page
+    /// allocator; a test sets the leak-checking one right after `open` to see that every teardown path frees what its realize allocated.
+    heap: std.mem.Allocator = std.heap.page_allocator,
     root: ?*prism.Control = null, // the projected tree (for resize relayout)
     n_widgets: usize = 0,
     widgets: [MAX_WIDGETS]WidgetEntry = undefined, // control → child-HWND map (resize + WM_COMMAND)
@@ -3489,7 +3449,7 @@ pub const Window = struct {
                         }
                     },
                     .scrollbar => |sb| {
-                        // Set range + page + initial position via SetScrollInfo (SIF_ALL). The control
+                        // Set range + page + initial position via SetScrollInfo (SIF_RANGE_PAGE_POS). The control
                         // redraws itself once positioned. The axis style was already injected above.
                         const si = scrollbarInfo(sb.value, sb.thumb_ratio);
                         _ = SetScrollInfo(child, w32.SB_CTL, &si, 1);
@@ -3608,7 +3568,7 @@ pub const Window = struct {
                     const vinfo = scrollHostRangeInfo(list_scroll.hostContent(shape, svp.content_h, r.h), r.h, list_scroll.hostOffset(shape, svp.scroll_y));
                     _ = SetScrollInfo(child, w32.SB_HORZ, &hinfo, 1);
                     _ = SetScrollInfo(child, w32.SB_VERT, &vinfo, 1);
-                    const sh_data = entry_heap.create(ScrollHostData) catch {
+                    const sh_data = self.heap.create(ScrollHostData) catch {
                         _ = DestroyWindow(child); // no data, no host: nothing was recorded
                         return error.OutOfMemory;
                     };
@@ -3767,7 +3727,7 @@ pub const Window = struct {
             null,
         );
         if (child == null) return;
-        const data = entry_heap.create(SashData) catch {
+        const data = self.heap.create(SashData) catch {
             _ = DestroyWindow(child);
             return error.OutOfMemory;
         };
@@ -3817,7 +3777,7 @@ pub const Window = struct {
             null,
         );
         if (child == null) return;
-        const data = entry_heap.create(OwnerDrawData) catch {
+        const data = self.heap.create(OwnerDrawData) catch {
             _ = DestroyWindow(child);
             return error.OutOfMemory;
         };
@@ -3982,7 +3942,7 @@ pub const Window = struct {
         if (self.n_widgets == 0) return;
         const e = &self.widgets[self.n_widgets - 1];
         if (e.hwnd != hwnd) return;
-        const hook = entry_heap.create(ListHook) catch return;
+        const hook = self.heap.create(ListHook) catch return;
         hook.* = .{ .orig = GetWindowLongPtrW(hwnd, w32.GWLP_WNDPROC), .window = self };
         _ = SetWindowLongPtrW(hwnd, w32.GWLP_USERDATA, @bitCast(@intFromPtr(hook)));
         _ = SetWindowLongPtrW(hwnd, w32.GWLP_WNDPROC, @bitCast(@intFromPtr(&listHookProc)));
@@ -4082,7 +4042,7 @@ pub const Window = struct {
                     const style: DWORD = @truncate(@as(usize, @bitCast(GetWindowLongPtrW(e.hwnd, w32.GWL_STYLE))));
                     if ((style & w32.ES_READONLY != 0) != ta.read_only) _ = SendMessageW(e.hwnd, w32.EM_SETREADONLY, @intFromBool(ta.read_only), 0);
                     const push = editNeedsPush(e.hwnd, .textarea, spec.text); // the user's typing is already in the EDIT: a push resets its caret
-                    var si = SCROLLINFO{ .fMask = w32.SIF_ALL };
+                    var si = SCROLLINFO{ .fMask = w32.SIF_RANGE_PAGE_POS };
                     const was_at_bottom = if (ta.follow_tail and GetScrollInfo(e.hwnd, w32.SB_VERT, &si) != 0)
                         win32_scroll.atBottom(si.nPos, si.nPage, si.nMax)
                     else
@@ -4784,7 +4744,7 @@ pub const Window = struct {
 
         const code: u16 = @truncate(wparam);
         if (code == w32.SB_ENDSCROLL) return; // drag finished, position already committed
-        var si = SCROLLINFO{ .fMask = w32.SIF_ALL | w32.SIF_TRACKPOS };
+        var si = SCROLLINFO{ .fMask = w32.SIF_RANGE_PAGE_POS | w32.SIF_TRACKPOS };
         if (GetScrollInfo(from, w32.SB_CTL, &si) == 0) return;
         const info: win32_scroll.Info = .{ .pos = si.nPos, .page = si.nPage, .max = si.nMax };
         const travel = win32_scroll.travelMax(info);
@@ -4973,8 +4933,8 @@ pub const Window = struct {
     /// owner-draw composite's `OwnerDrawData` or a scroll host's `ScrollHostData` never leaks across a tab swap / window close.
     /// `role` decides the window: a ToolBar button shares its bar's, a rebar's or scroll host's child is reaped with its parent.
     /// The heap goes AFTER the window, whose last messages (a sash's WM_CAPTURECHANGED, an island's) still read it.
-    fn destroyEntry(e: WidgetEntry) void {
-        defer e.freeHeap();
+    fn destroyEntry(e: WidgetEntry, gpa: std.mem.Allocator) void {
+        defer e.freeHeap(gpa);
         switch (e.role) {
             .owns_hwnd => {
                 // An island's data goes with the entry, but the window's last messages (WM_CAPTURECHANGED from its own destroy, a handler
@@ -4995,7 +4955,7 @@ pub const Window = struct {
     /// Everything `present`/`rebuildBody` discard: destroy every entry's window and heap and forget the shells' content ranges
     /// (their entries are in the table too; a shell's HWND stays for reuse).
     fn teardownRealization(self: *Window) void {
-        for (self.widgets[0..self.n_widgets]) |e| destroyEntry(e);
+        for (self.widgets[0..self.n_widgets]) |e| destroyEntry(e, self.heap);
         self.n_widgets = 0;
         self.rerealizeShells(.forget);
     }
@@ -5451,7 +5411,7 @@ pub const Window = struct {
             later[k] = d;
             n_later += 1;
         }
-        for (self.widgets[cut..self.n_widgets]) |e| destroyEntry(e);
+        for (self.widgets[cut..self.n_widgets]) |e| destroyEntry(e, self.heap);
         self.n_widgets = cut;
         data.content_first = 0;
         data.content_last = 0;
@@ -5731,9 +5691,6 @@ pub const Window = struct {
         return null;
     }
 
-    /// Run the standard message loop until the window is closed (WM_QUIT). Blocks. If a menu accelerator table was built
-    /// (`setMenu` with mnemonic-bearing commands), `TranslateAcceleratorW` runs first so an Alt-<letter> becomes the command's
-    /// WM_COMMAND before normal translate/dispatch.
     /// `keys.dispatch`'s context: the two things the pump can do with a key message.
     const KeyPump = struct {
         win: *Window,
@@ -5773,6 +5730,9 @@ pub const Window = struct {
         }
     };
 
+    /// Run the standard message loop until the window is closed (WM_QUIT). Blocks. If a menu accelerator table was built
+    /// (`setMenu` with mnemonic-bearing commands), `TranslateAcceleratorW` runs first so an Alt-<letter> becomes the command's
+    /// WM_COMMAND before normal translate/dispatch.
     pub fn pumpUntilClosed(self: *Window) void {
         // The OS clipboard for `prism.clipboard.setText`, for as long as this window pumps.
         prism.clipboard.install(.{ .ctx = self, .set = clipboardSet });
@@ -5846,7 +5806,7 @@ pub const Window = struct {
         }
         self.n_popup_shells = 0;
         // Free every entry's heap through the same `freeHeap` a rebuild uses (the parent window's destruction reaped the child HWNDs).
-        for (self.widgets[0..self.n_widgets]) |e| e.freeHeap();
+        for (self.widgets[0..self.n_widgets]) |e| e.freeHeap(self.heap);
         self.n_widgets = 0;
         if (self.tooltip_hwnd) |h| {
             _ = DestroyWindow(h);
@@ -7720,7 +7680,6 @@ test "LISTBOX paging: a lone List in a ScrollViewer scrolls itself natively, and
         var hc: RECT = undefined;
         _ = GetClientRect(host, &hc);
         const item_h: i32 = @intCast(SendMessageW(lb, w32.LB_GETITEMHEIGHT, 0, 0));
-        try testing.expect(SendMessageW(lb, w32.WM_GETFONT, 0, 0) != 0 or true);
         _ = SendMessageW(lb, w32.WM_KEYDOWN, w32.VK_NEXT, 1);
         const cur = SendMessageW(lb, w32.LB_GETCURSEL, 0, 0);
         // A page of the viewport, never the native page of a 100-row-tall LISTBOX (which lands on the last row).
@@ -8058,7 +8017,7 @@ test "StatusBar: the bar draws with the font the layout measured with, and a .fi
     const bar = vWidget(&w, .statusbar);
     try testing.expect(bar != null);
     // The font the bar really has is the one measure_ctx measured with.
-    try testing.expect(@as(?*anyopaque, @ptrFromInt(@as(usize, @bitCast(SendMessageW(bar, w32.WM_GETFONT, 0, 0))))) == @as(?*anyopaque, w.measure_ctx.font) or SendMessageW(bar, w32.WM_GETFONT, 0, 0) == 0);
+    try testing.expect(@as(?*anyopaque, @ptrFromInt(@as(usize, @bitCast(SendMessageW(bar, w32.WM_GETFONT, 0, 0))))) == @as(?*anyopaque, w.measure_ctx.font));
     try testing.expectEqual(@as(LRESULT, 3), SendMessageW(bar, w32.SB_GETPARTS, 0, 0));
     const hdc = GetDC(bar);
     defer _ = ReleaseDC(bar, hdc);
@@ -8898,16 +8857,28 @@ test "WM_PARENTNOTIFY: the OS tells a child's parent only, so a forwarding host 
 /// depend on how a layout pass left the descendant's rect), or null when no cell of the island reaches it.
 fn vIslandPointFor(w: *Window, isl: WidgetEntry, target: *const prism.Control) ?struct { x: i32, y: i32 } {
     const font = odFontFor(w.dpi);
-    const grid = coords.islandGrid(islandClientSize(isl.hwnd), font);
-    var y: u16 = 0;
-    while (y < grid.h) : (y += 1) {
-        var x: u16 = 0;
-        while (x < grid.w) : (x += 1) {
-            if (coords.islandTarget(isl.control, grid, .{ .x = x, .y = y }) == target)
-                return .{ .x = @as(i32, x) * font.cellW() + 1, .y = @as(i32, y) * font.cellH() + 1 };
+    const Scan = struct {
+        control: *prism.Control,
+        target: *const prism.Control,
+        grid: coords.IslandGrid,
+        found: ?struct { x: i32, y: i32 } = null,
+        fn run(self: *@This()) void {
+            var y: u16 = 0;
+            while (y < self.grid.h) : (y += 1) {
+                var x: u16 = 0;
+                while (x < self.grid.w) : (x += 1) {
+                    if ((prism.hitTest(self.control, x, y) orelse self.control) == self.target) {
+                        self.found = .{ .x = x, .y = y };
+                        return;
+                    }
+                }
+            }
         }
-    }
-    return null;
+    };
+    var scan = Scan{ .control = isl.control, .target = target, .grid = coords.islandGrid(islandClientSize(isl.hwnd), font) };
+    coords.inIslandScope(isl.control, font, &scan, Scan.run);
+    const cell = scan.found orelse return null;
+    return .{ .x = cell.x * font.cellW() + 1, .y = cell.y * font.cellH() + 1 };
 }
 
 // ── 01M970B8V: realize errors, table-full, entry ownership, NumericUpDown text, toolbar caps, rebar pairing, DPI ─────────────────────
@@ -8965,11 +8936,10 @@ test "realize: invalid UTF-8 in a control's text is an empty caption, not an err
 
 test "realize: an allocation failure under a tab page or a scroll host reaches present instead of vanishing (01M970B8V item 1)" {
     var failing = std.testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
-    entry_heap = failing.allocator();
-    defer entry_heap = std.heap.page_allocator;
     var inner = prism.TextBlock.init("in a host");
     var sv = prism.ScrollViewer.init(testing.allocator, &inner.control);
     var w = try Window.open("verify realize oom", 400, 300);
+    w.heap = failing.allocator();
     defer {
         w.close();
         w.deinit();
@@ -8985,14 +8955,13 @@ test "realize: an allocation failure under a tab page or a scroll host reaches p
 }
 
 test "present: a second present tears the first realization down instead of stacking a second child set on it (01M970B8V item 1)" {
-    entry_heap = testing.allocator;
-    defer entry_heap = std.heap.page_allocator;
     var inner = prism.TextBlock.init("scrolled");
     var sv = prism.ScrollViewer.init(testing.allocator, &inner.control);
     var label = prism.TextBlock.init("top");
     var kids = [_]*prism.Control{ &label.control, &sv.control };
     var stack = prism.StackPanel.init(&kids);
     var w = try Window.open("verify re-present", 400, 300);
+    w.heap = testing.allocator;
     defer {
         w.close();
         w.deinit();
@@ -9009,14 +8978,13 @@ test "present: a second present tears the first realization down instead of stac
 }
 
 test "entries: a nested ScrollViewer's heap is freed by a rebuild and by deinit alike, and its host window with it (01M970B8V item 3)" {
-    entry_heap = testing.allocator; // the leak checker reports any record a teardown path did not free
-    defer entry_heap = std.heap.page_allocator;
     var leaf = prism.TextBlock.init("nested");
     var inner = prism.ScrollViewer.init(testing.allocator, &leaf.control);
     var kids = [_]*prism.Control{&inner.control};
     var stack = prism.StackPanel.init(&kids);
     var outer = prism.ScrollViewer.init(testing.allocator, &stack.control);
     var w = try Window.open("verify nested hosts", 400, 300);
+    w.heap = testing.allocator; // the leak checker reports any record a teardown path did not free
     defer {
         w.close();
         w.deinit();

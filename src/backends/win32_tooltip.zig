@@ -4,28 +4,20 @@
 //! calls, no `@compileError` guard needed) — `win32.zig` re-exports them and drives the real SendMessageW
 //! calls (`showTooltip`/`hideTooltip`).
 //!
-//! ── Why TRACK mode, not hover-subclass mode (the scope-fence call this file makes) ────────────────────
-//! The tracker's recorded BLOCKED-ON-DESIGN finding (2026-07-16 lane) is that a *hover-subclass* mapping
-//! (`TTF_SUBCLASS`/`TTF_IDISHWND` on a target HWND, or a rect-tool fed via `TTM_RELAYEVENT`) needs the
-//! *backend itself* to own continuous mouse tracking (`WM_MOUSEMOVE` + `TrackMouseEvent`) to decide when
-//! to show/hide — and win32.zig has NONE of that (re-confirmed while landing this file: no
-//! `WM_MOUSEMOVE`/`TrackMouseEvent`/overlay-HWND path anywhere in win32.zig; only `WM_LBUTTONDOWN` click
-//! routing). Building that plumbing is the recorded PREREQUISITE design slice — explicitly out of scope
-//! here ("other P3 gaps").
+//! ── Why TRACK mode, not hover-subclass mode ───────────────────────────────────────────────────────────
+//! The hover-subclass mode (`TTF_SUBCLASS`/`TTF_IDISHWND`, or a rect-tool fed via `TTM_RELAYEVENT`) lets
+//! the tooltip control decide for itself when to show: it watches the tool window's mouse moves. This
+//! backend decides elsewhere: it does track the mouse (`WM_MOUSEMOVE` + `TrackMouseEvent`, routed
+//! through the pointer router), and a Tooltip's trigger rides the model's `sem_state.hovered` loop
+//! (`tooltip.zig`), which puts a `.tooltip` entry in the tree's `OverlayLayer`.
 //!
-//! But the common tooltip control exposes a SECOND, orthogonal mode: `TTF_TRACK` + `TTM_TRACKACTIVATE`/
-//! `TTM_TRACKPOSITION` (MSDN "Tooltip Controls" §Tracking tooltips; commctrl.h). In this mode the APP
-//! decides exactly when to show/hide/reposition the tip — NO mouse-move relay, NO subclassing, NO overlay
-//! HWND system required at all. That is EXACTLY the shape the whole popup family uses (win32.zig's
-//! "Popup-family native mapping" section): a surface opened and closed on a decision made elsewhere —
-//! today, a `.tooltip` entry's presence in the tree's `OverlayLayer`, which the overlay reconcile
-//! realizes onto this control (rendering-projections.md §3a item 2). And it is EXACTLY the trigger model
-//! `tooltip.zig`'s own doc comment already assigns: "the TRIGGER... rides the host's pointerMove/
-//! sem_state.hovered loop". TRACK mode is the mapping that fits the ALREADY-DOCUMENTED contract without
-//! inventing new backend hover plumbing — so the reconcile's tooltip realization steps build on this file's
-//! pure TRACK-mode `TOOLINFOW` builder, and the hover-SUBCLASS mode stays the recorded successor's job
-//! once/if the prerequisite overlay-HWND design slice lands (`TTF_SUBCLASS`/`TTF_IDISHWND` constants are
-//! transcribed below too, for that successor, but nothing here builds a subclass-mode tool).
+//! The common tooltip control's other mode, `TTF_TRACK` + `TTM_TRACKACTIVATE`/`TTM_TRACKPOSITION`
+//! (MSDN "Tooltip Controls" §Tracking tooltips; commctrl.h), lets the APP decide exactly when to
+//! show/hide/reposition, with no mouse relay and no subclassing. That is the shape the whole popup family
+//! uses (win32.zig's "Popup-family native mapping" section): a surface opened and closed on a decision made
+//! elsewhere, which the overlay reconcile realizes onto this control (rendering-projections.md §3a item 2).
+//! So the reconcile's tooltip realization builds on this file's pure TRACK-mode `TOOLINFOW` builder, and no
+//! subclass-mode tool is built anywhere.
 
 const std = @import("std");
 const w32 = @import("win32_consts.zig");
@@ -68,8 +60,8 @@ comptime {
 /// still target the TOOLTIP CONTROL's own HWND, not this one; `hwnd` here just identifies which window a
 /// notification like `TTN_GETDISPINFO` would report against) + a caller-STABLE `uId` (the tool's identity
 /// — must be the SAME value across `TTM_ADDTOOLW`/`TTM_TRACKACTIVATE`/`TTM_TRACKPOSITION`/
-/// `TTM_UPDATETIPTEXTW` calls for one shown tip) + `text` (must outlive the tip's visible lifetime — the
-/// control does not copy it). `rect` is always zeroed (TRACK mode ignores it; position comes from
+/// `TTM_UPDATETIPTEXTW` calls for one shown tip) + `text` (the control copies it on `TTM_ADDTOOLW` and
+/// `TTM_UPDATETIPTEXTW`, so it only has to live across that call). `rect` is always zeroed (TRACK mode ignores it; position comes from
 /// `TTM_TRACKPOSITION`, not this struct).
 pub fn trackToolInfo(hwndOwner: ?*anyopaque, uId: usize, text: [*:0]const u16) TOOLINFOW {
     return .{
@@ -144,11 +136,8 @@ test "trackToolInfo: identical hwndOwner/uId across two calls (add-time vs. upda
 
 // TTM_* message id sanity — the well-known ones a reader can cross-check by hand against WM_USER+n.
 test "TTM_* message ids: WM_USER + the documented offsets (commctrl.h)" {
-    try testing.expectEqual(@as(u32, 0x0401), w32.TTM_ACTIVATE);
     try testing.expectEqual(@as(u32, 0x0411), w32.TTM_TRACKACTIVATE);
     try testing.expectEqual(@as(u32, 0x0412), w32.TTM_TRACKPOSITION);
-    try testing.expectEqual(@as(u32, 0x0418), w32.TTM_SETMAXTIPWIDTH);
     try testing.expectEqual(@as(u32, 0x0432), w32.TTM_ADDTOOLW);
-    try testing.expectEqual(@as(u32, 0x0433), w32.TTM_DELTOOLW);
     try testing.expectEqual(@as(u32, 0x0439), w32.TTM_UPDATETIPTEXTW);
 }
