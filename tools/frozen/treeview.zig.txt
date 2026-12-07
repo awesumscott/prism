@@ -96,17 +96,18 @@ pub export fn prism_treeview_row_count(c: ?*cabi.PrismControl, out_v: ?*u32) cal
     return cabi.PRISM_OK;
 }
 
-/// Route one key through the control's OWN `on_key` directly (Up/Down move the cursor; Left/Right
+/// Route one key through the control's OWN `on_keystroke` directly (Up/Down move the cursor; Left/Right
 /// collapse/expand or step to parent/first-child; Enter/Space toggle a branch) -- the same real
 /// behavior `prism_tree_key`'s FocusRing would reach once focused, exposed per-control so a caller can
 /// drive expand/collapse without first wiring `prism_tree_set_focus` (TreeView offers no INDEX-addressed
 /// `setExpanded`, only a cursor-relative one, so this is the faithful mapping of what the control
 /// actually offers).
+/// `key` is a keystroke in wire form (c-abi.md §9j); a value it refuses is PRISM_ERR_ARG.
 pub export fn prism_treeview_key(c: ?*cabi.PrismControl, key: u32, out_consumed: ?*u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     _ = node.bodyOf(.treeview) orelse return cabi.PRISM_ERR_KIND; // guard only: this fn touches the node, not the body
-    const k = std.math.cast(u21, key) orelse return cabi.PRISM_ERR_ARG;
-    const consumed = node.control().on_key.?(node.control(), k);
+    const ks = prism.Keystroke.fromWire(key) orelse return cabi.PRISM_ERR_ARG;
+    const consumed = node.control().keystroke(ks);
     if (out_consumed) |o| o.* = @intFromBool(consumed);
     return cabi.PRISM_OK;
 }

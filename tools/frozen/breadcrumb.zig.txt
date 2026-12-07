@@ -1,6 +1,6 @@
 // ── Breadcrumb (class C hand adapter, 01M1SZMYSK) — `Segment{label, action: core.Action}` needs a
 // per-item CAP + no ArgKind converts a wire cap into an Action's field; `Breadcrumb` also has NO
-// on_key/on_pointer/widget of its own (confirmed from source: navigation is host-driven), so there is no
+// on_keystroke/on_pointer/widget of its own (confirmed from source: navigation is host-driven), so there is no
 // path in the control itself that ever fires a segment's `action.handler` -- it is a genuinely unused
 // field today. Rather than install a handler nothing would call through, `prism_breadcrumb_activate`
 // below IS the host-driven activation seam: it cap-checks the segment DIRECTLY and fires the control's

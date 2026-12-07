@@ -48,7 +48,10 @@ pub const PRISM_ERR_NOT_FOUND: i32 = -9;
 pub const PRISM_ERR_TOO_SMALL: i32 = -10;
 pub const PRISM_ERR_IO: i32 = -11;
 
-pub const PRISM_ABI_MAJOR: u32 = 4; // 01M28J533: `prism_tableview_new` gains a `buttons` parameter (the
+pub const PRISM_ABI_MAJOR: u32 = 5; // 01M970B84: `key` in `prism_tree_key` and the three per-control `_key` exports is a
+// keystroke in wire form (c-abi.md §9j); the C0 and U+F0xx command codes are gone. The break is semantic: the
+// signatures stand, and an old caller's 0x0D is now `PRISM_ERR_ARG` and its 0xF002 is text. Minor resets to 0.
+// (previous: major 4, 01M28J533: `prism_tableview_new` gains a `buttons` parameter (the
 // control-column cell buttons, `PrismCellButtonDesc[]`, c-abi.md §4b). `Column.buttons` is consumed by
 // `TableView.init`'s own row build, so the cell buttons are CONSTRUCTION data -- there is no
 // post-construction setter that could carry them additively, and a second constructor beside this one
@@ -69,7 +72,8 @@ pub const PRISM_ABI_MAJOR: u32 = 4; // 01M28J533: `prism_tableview_new` gains a 
 // rule ("major bumps on an incompatible change; minor on an additive one" -- prism_c.h).
 // `include/prism_c.h` states these two numbers too; cabi_test.zig fails the build when they disagree
 // (01M28T85G BUG 8 — the header once said minor 0 while this said 1).
-pub const PRISM_ABI_MINOR: u32 = 11; // major 4, minor 11 (01M93SW0QV): additive (c-abi.md §9g) -- `prism_clipboard_set_text_ex(text, len, out_sent)`,
+pub const PRISM_ABI_MINOR: u32 = 0; // major 5, minor 0 (01M970B84), see above.
+// (previous: major 4, minor 11 (01M93SW0QV): additive (c-abi.md §9g) -- `prism_clipboard_set_text_ex(text, len, out_sent)`,
 // the clipboard call that says whether its OK was confirmed (a native clipboard) or only sent (OSC 52, the browser).
 // One new symbol, nothing existing touched: `prism_clipboard_set_text` answers PRISM_OK for both, as before.
 // Also at minor 11 (01M93RDVZ): `prism_treeview_on_context(c, fn)`, the TreeView twin of `prism_tableview_on_context`,
@@ -78,7 +82,7 @@ pub const PRISM_ABI_MINOR: u32 = 11; // major 4, minor 11 (01M93SW0QV): additive
 // `PRISM_MODE_WINDOW` opens the desktop window in a library built with `-Ddesktop=wgz` (docs/desktop-host.md; c-abi.md §9i);
 // every other build still answers PRISM_ERR_UNSUPPORTED for it.
 // (previous: major 4, minor 9 (01M8Y1HC6): a BEHAVIOR change, no new symbol -- `prism_tree_key` routes an
-// arrow through `FocusRing.handleArrow` (the control's `on_key` is the claim, a text caret keeps its edge, else the
+// arrow through `FocusRing.handleArrow` (the control's `on_keystroke` is the claim, a text caret keeps its edge, else the
 // ring moves; consumed 1 for each) and `prism_tree_run` passes `raw_arrows` to the loop ("an arrow never moves focus")
 // instead of a hook that offered the arrow to the control (c-abi.md §9; rendering-projections.md "Arrow keys").
 // (previous: major 4, minor 8 (review of 01M8XMBKG): `prism_tree_set_context_synthesis(t, on)`,
@@ -86,7 +90,7 @@ pub const PRISM_ABI_MINOR: u32 = 11; // major 4, minor 11 (01M93SW0QV): additive
 // forwards the secondary button makes one request per gesture. One new symbol, nothing existing touched.
 // (previous: major 4, minor 7 (01M8XMBKFP): the context request, additive (c-abi.md §9h) --
 // `prism_tableview_on_context(c, fn)` with `prism_row_context_fn` and `PRISM_ROW_NONE`; and two existing inputs became
-// valid with no symbol of their own: `prism_tree_pointer_event` kind 5 (`context`, 01M8XMBKD) and key 0xF00E
+// valid with no symbol of their own: `prism_tree_pointer_event` kind 5 (`context`, 01M8XMBKD) and the Menu-key chord
 // (`Key.context_menu`, 01M8XMBKDK / 6f8c77c) through `prism_tree_key`. Also at this minor, with no symbol:
 // `PrismPixelOptions.hover_mix` (01M8QEP4J) in the first former `_pad2` byte; an older library ignores it.
 // (previous: major 4, minor 6 (01M8X8EN5): the OS clipboard, additive (c-abi.md §9g) --
@@ -118,7 +122,7 @@ pub const PRISM_ABI_MINOR: u32 = 11; // major 4, minor 11 (01M93SW0QV): additive
 // runs unchanged — which is exactly the case §10a's major/minor split exists to express.
 // major 2, minor 3 (01M28TCAF): `prism_tree_semantic` projects the
 // forest — `root` with `tree.overlay` floating above it, each entry behind a `layer` record (stream
-// version 2, c-abi.md §10) — and `prism_tree_key`'s key owner is the topmost entry WITH an `on_key`, so a
+// version 2, c-abi.md §10) — and `prism_tree_key`'s key owner is the topmost entry WITH an `on_keystroke`, so a
 // key-transparent entry pushed over an open menu no longer hands the keys back to the focus ring.
 // major 2, minor 2 (01M28T85G): the semantic stream carries its own
 // format version in-band (byte 1 — `SemanticWire.WIRE_VERSION`, c-abi.md §10), so from here on a stream
@@ -1638,31 +1642,30 @@ pub export fn prism_tree_set_focus(t: ?*PrismTree, controls: ?[*]const ?*PrismCo
 pub export fn prism_tree_key(t: ?*PrismTree, key: u32, out_consumed: ?*u8) callconv(.c) i32 {
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
     const out = out_consumed orelse return PRISM_ERR_NULL;
-    const k = std.math.cast(u21, key) orelse return PRISM_ERR_ARG;
-    // The overlay's topmost entry with a wired `on_key` owns the keyboard, exclusively (`OverlayLayer.
+    const ks = prism.Keystroke.fromWire(key) orelse return PRISM_ERR_ARG;
+    // The overlay's topmost entry with a wired `on_keystroke` owns the keyboard, exclusively (`OverlayLayer.
     // routeKey` — the SAME rule both terminal loops apply via `prism.routeLoopKey`, so a headless host
     // and a real run agree key for key; rendering-projections.md §3a): an open ContextMenu takes every
-    // key (Up/Down/Enter/Right/Left/Escape — its generic `on_key`), consumed or not, and nothing leaks to
+    // key (Up/Down/Enter/Right/Left/Escape — its generic `on_keystroke`), consumed or not, and nothing leaks to
     // the background tree. A key-transparent top (a Repl's CompletionPopup, which the Repl drives) or an
-    // empty layer falls to the FocusRing. c-abi.md §9b: an `on_key` reached from here may push/pop the
+    // empty layer falls to the FocusRing. c-abi.md §9b: an `on_keystroke` reached from here may push/pop the
     // overlay through the core Zig OverlayLayer API directly — every mutation bumps the layer's own
     // generation, so no bookkeeping is needed here.
-    if (tree.overlay.routeKey(k)) |consumed| {
+    if (tree.overlay.routeKey(ks)) |consumed| {
         out.* = @intFromBool(consumed);
         return PRISM_OK;
     }
     // An arrow is the focused control's first, then the ring's (`FocusRing.handleArrow`): a claimed arrow, a
     // text caret's edge and a ring move all answer 1; 0 only on an empty ring. `raw_arrows` is a RUN option
     // (an arrow never moves focus): this headless call has no such mode and always applies the rule.
-    const is_arrow = k == prism.KeySentinel.up or k == prism.KeySentinel.down or k == prism.KeySentinel.left or k == prism.KeySentinel.right;
-    if (is_arrow) {
-        out.* = @intFromBool(tree.ring.handleArrow(k));
+    if (ks.isArrow()) {
+        out.* = @intFromBool(tree.ring.handleArrow(ks));
         return PRISM_OK;
     }
-    // `KeySentinel.context` (0xF00E, the Menu key / Shift+F10): the ring first, as `routeLoopKey` does; declined,
+    // The context request chord (the Menu key / Shift+F10): the ring first, as `routeLoopKey` does; declined,
     // it is a keyboard context request at the focused control's shown bottom-left (c-abi.md §9h).
-    var consumed = tree.ring.handleKey(k);
-    if (!consumed and k == prism.KeySentinel.context) consumed = prism.keyboardContextRequest(&tree.ring);
+    var consumed = tree.ring.handleKey(ks);
+    if (!consumed and ks.isContextRequest()) consumed = prism.keyboardContextRequest(&tree.ring);
     out.* = @intFromBool(consumed);
     return PRISM_OK;
 }
@@ -2230,7 +2233,7 @@ pub export fn prism_tree_overlay_is_empty(t: ?*PrismTree, out_v: ?*u8) callconv(
     return PRISM_OK;
 }
 /// The topmost overlay entry's handle (the visually-topmost popup; it owns the keyboard when it wires an
-/// `on_key` — `OverlayLayer.keyOwner`), or NULL if the overlay is empty.
+/// `on_keystroke` — `OverlayLayer.keyOwner`), or NULL if the overlay is empty.
 pub export fn prism_tree_overlay_top(t: ?*PrismTree) callconv(.c) ?*PrismControl {
     const tree = treeOf(t) orelse return null;
     const c = tree.overlay.top() orelse return null;

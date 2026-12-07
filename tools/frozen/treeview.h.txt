@@ -4,7 +4,7 @@
 PrismControl* prism_treeview_new(PrismTree* t, const PrismTreeNodeDesc* nodes, size_t nodes_n);
 int32_t       prism_treeview_set_cursor(PrismControl* c, uint32_t row_index);     /* visible-row index; no-op if out of range */
 int32_t       prism_treeview_row_count(PrismControl* c, uint32_t* out_count);     /* currently-visible rows (collapsed subtrees pruned) */
-/* Route one key through the control's own on_key: Up/Down move the cursor, Left/Right collapse/expand
+/* Route one key through the control's own on_keystroke: Up/Down move the cursor, Left/Right collapse/expand
  * (or step to parent/first child), Enter/Space toggle the branch under the cursor. */
 int32_t       prism_treeview_key(PrismControl* c, uint32_t key, uint8_t* out_consumed);
 /* The context-request hook (prism_row_context_fn, ABI minor 11): fires on a right-click or the Menu key on the

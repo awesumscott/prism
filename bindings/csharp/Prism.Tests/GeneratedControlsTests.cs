@@ -314,7 +314,7 @@ public class GeneratedControlsTests
 
         string? submitted = null;
         ti.Submitted += (_, v) => submitted = v;
-        tree.SendKey('\r');
+        tree.SendKey(Key.Enter);
         Assert.Equal("ab", submitted);
 
         ti.Mask = true;
@@ -361,7 +361,7 @@ public class GeneratedControlsTests
         tree.SetFocus(con);
         tree.SendKey('h');
         tree.SendKey('i');
-        tree.SendKey('\r');
+        tree.SendKey(Key.Enter);
         Assert.Equal("hi", submitted);
     }
 
@@ -382,7 +382,7 @@ public class GeneratedControlsTests
         tree.SetFocus(repl);
         tree.SendKey('h');
         tree.SendKey('i');
-        tree.SendKey('\r');
+        tree.SendKey(Key.Enter);
 
         Assert.Equal("hi", sig.Value);
         Assert.Equal(1, repl.HistoryCount);
@@ -430,7 +430,7 @@ public class GeneratedControlsTests
         tree.Root = tag;
         tree.Layout(20, 1);
         tree.SetFocus(tag);
-        tree.SendKey('\r');
+        tree.SendKey(Key.Enter);
         Assert.Equal(1, hits);
 
         tag.Invoke(Verb.Invoke);

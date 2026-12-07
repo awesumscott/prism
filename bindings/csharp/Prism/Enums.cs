@@ -148,27 +148,37 @@ public sealed class PixelMetrics
     public byte HoverMix { get; init; } = 64;
 }
 
-/// <summary>Key codes for PrismTree.SendKey: a Unicode scalar (&lt;= 0x1FFFFF, else PRISM_ERR_ARG), or
-/// one of prism's routing sentinels (prism_c.h's PRISM_KEY_*). Tab/BackTab/Enter/Esc are now formally
-/// named PRISM_KEY_* defines in the header; Space remains a plain ASCII value (no PRISM_KEY_ name).</summary>
+/// <summary>Keystrokes for <c>SendKey</c>: a character (any <c>char</c> or scalar up to <see cref="MaxScalar"/>,
+/// never a control character), or a chord built by <see cref="Chord"/>. See prism_c.h <c>PRISM_CHORD</c>.</summary>
 public static class Key
 {
-    public const uint Tab = 0x09;
-    public const uint BackTab = 0x19; // Shift-Tab
-    public const uint Enter = 0x0D;
-    public const uint Space = 0x20;
-    public const uint Escape = 0x1B;
+    /// <summary>Bit 31: set marks a chord, clear a text scalar (prism_c.h <c>PRISM_KEYSTROKE_CHORD</c>).</summary>
+    public const uint ChordBit = 0x80000000u;
 
-    public const uint Up = 0xF002;
-    public const uint Down = 0xF003;
-    public const uint Left = 0xF004;
-    public const uint Right = 0xF005;
-    public const uint PageUp = 0xF00C;
-    public const uint PageDown = 0xF00D;
+    /// <summary>A named key, or a character key held with modifiers (prism_c.h <c>PRISM_CHORD</c>).</summary>
+    public static uint Chord(PrismKey key, PrismMods mods = PrismMods.None) => ChordBit | ((uint)mods << 8) | (uint)key;
 
-    /// <summary>The largest key value the native side accepts; above this prism_tree_key returns
-    /// PRISM_ERR_ARG.</summary>
-    public const uint MaxScalar = 0x1FFFFF;
+    public const uint Tab = ChordBit | (uint)PrismKey.Tab;
+    public const uint BackTab = ChordBit | ((uint)PrismMods.Shift << 8) | (uint)PrismKey.Tab; // Shift-Tab
+    public const uint Enter = ChordBit | (uint)PrismKey.Enter;
+    public const uint Escape = ChordBit | (uint)PrismKey.Escape;
+    public const uint Backspace = ChordBit | (uint)PrismKey.Backspace;
+    public const uint Delete = ChordBit | (uint)PrismKey.Delete;
+    public const uint Space = 0x20; // text, not a chord
+
+    public const uint Up = ChordBit | (uint)PrismKey.ArrowUp;
+    public const uint Down = ChordBit | (uint)PrismKey.ArrowDown;
+    public const uint Left = ChordBit | (uint)PrismKey.ArrowLeft;
+    public const uint Right = ChordBit | (uint)PrismKey.ArrowRight;
+    public const uint Home = ChordBit | (uint)PrismKey.Home;
+    public const uint End = ChordBit | (uint)PrismKey.End;
+    public const uint PageUp = ChordBit | (uint)PrismKey.PageUp;
+    public const uint PageDown = ChordBit | (uint)PrismKey.PageDown;
+    /// <summary>The Menu key: a context request (also Shift+F10).</summary>
+    public const uint ContextMenu = ChordBit | (uint)PrismKey.ContextMenu;
+
+    /// <summary>The largest text scalar; above this prism_tree_key returns PRISM_ERR_ARG.</summary>
+    public const uint MaxScalar = 0x10FFFF;
 }
 
 /// <summary>A control's arranged rect after the last layout, in the ACTIVE PROJECTION'S layout unit —

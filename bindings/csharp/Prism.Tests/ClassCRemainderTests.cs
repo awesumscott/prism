@@ -54,7 +54,7 @@ public class ClassCRemainderTests
         tree.Root = tv;
         tree.Layout(20, 10);
         Assert.Equal(1, tv.RowCount); // collapsed: only "one"
-        Assert.True(tv.SendKey(0xF005)); // Right: expand
+        Assert.True(tv.SendKey(Key.Right)); // Right: expand
         Assert.Equal(2, tv.RowCount);
         tv.SetCursor(1);
     }
@@ -95,7 +95,7 @@ public class ClassCRemainderTests
         var after = tree.Text();
         Assert.True(after.IndexOf('q') < after.IndexOf('z'));
 
-        Assert.True(table.SendKey(0xF003)); // Down -- consumed
+        Assert.True(table.SendKey(Key.Down)); // Down -- consumed
     }
 
     [Fact]
@@ -122,15 +122,15 @@ public class ClassCRemainderTests
         (uint Row, uint Col)? fired = null;
         table.CellInvoked += (_, row, col) => fired = (row, col);
 
-        Assert.True(table.SendKey(0xF005)); // Right -> the control column
-        Assert.True(table.SendKey(13)); // Enter on row 0's cell
+        Assert.True(table.SendKey(Key.Right)); // Right -> the control column
+        Assert.True(table.SendKey(Key.Enter)); // Enter on row 0's cell
         Assert.Equal((uint)0, fired!.Value.Row);
         Assert.Equal((uint)1, fired!.Value.Col);
 
         // The paired positive that defeats a constant: a different cell reports a different row.
         fired = null;
-        Assert.True(table.SendKey(0xF003)); // Down -> row 1
-        Assert.True(table.SendKey(13));
+        Assert.True(table.SendKey(Key.Down)); // Down -> row 1
+        Assert.True(table.SendKey(Key.Enter));
         Assert.Equal((uint)1, fired!.Value.Row);
         Assert.Equal((uint)1, fired!.Value.Col);
     }

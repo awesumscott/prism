@@ -2783,18 +2783,19 @@ pub export fn prism_repl_on_complete(c: ?*cabi.PrismControl, fn_: ?cabi.PrismEva
     return cabi.PRISM_OK;
 }
 
-/// Route one key through the control's OWN `on_key` directly -- mirrors `prism_treeview_key`: a caller
+/// Route one key through the control's OWN `on_keystroke` directly -- mirrors `prism_treeview_key`: a caller
 /// (a C# test, a non-terminal host) drives Repl's key handling without building a focus ring. Through
 /// the generic seams a FOCUSED Repl gets Tab too -- it `wants_tab`, so `FocusRing.handleKey` offers it
 /// Tab before cycling focus (01M28T85G RISK 14), in `prism_tree_key` and `prism_tree_run` alike.
+/// `key` is a keystroke in wire form (c-abi.md §9j); a value it refuses is PRISM_ERR_ARG.
 pub export fn prism_repl_key(c: ?*cabi.PrismControl, key: u32, out_consumed: ?*u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     _ = node.bodyOf(.repl) orelse return cabi.PRISM_ERR_KIND; // guard only: this fn touches the node, not the body
-    const k = std.math.cast(u21, key) orelse return cabi.PRISM_ERR_ARG;
+    const ks = prism.Keystroke.fromWire(key) orelse return cabi.PRISM_ERR_ARG;
     // Tab (popup seam) pushes/removes the Repl-owned popup through the core Zig OverlayLayer API
     // DIRECTLY (repl.zig's onKey) -- no before/after compare needed: `OverlayLayer.push`/`remove` bump
     // the layer's own generation (01M28PCSY finding 5), so this is picked up automatically.
-    const consumed = node.control().on_key.?(node.control(), k);
+    const consumed = node.control().keystroke(ks);
     if (out_consumed) |o| o.* = @intFromBool(consumed);
     return cabi.PRISM_OK;
 }
@@ -3157,17 +3158,18 @@ pub export fn prism_treeview_row_count(c: ?*cabi.PrismControl, out_v: ?*u32) cal
     return cabi.PRISM_OK;
 }
 
-/// Route one key through the control's OWN `on_key` directly (Up/Down move the cursor; Left/Right
+/// Route one key through the control's OWN `on_keystroke` directly (Up/Down move the cursor; Left/Right
 /// collapse/expand or step to parent/first-child; Enter/Space toggle a branch) -- the same real
 /// behavior `prism_tree_key`'s FocusRing would reach once focused, exposed per-control so a caller can
 /// drive expand/collapse without first wiring `prism_tree_set_focus` (TreeView offers no INDEX-addressed
 /// `setExpanded`, only a cursor-relative one, so this is the faithful mapping of what the control
 /// actually offers).
+/// `key` is a keystroke in wire form (c-abi.md §9j); a value it refuses is PRISM_ERR_ARG.
 pub export fn prism_treeview_key(c: ?*cabi.PrismControl, key: u32, out_consumed: ?*u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     _ = node.bodyOf(.treeview) orelse return cabi.PRISM_ERR_KIND; // guard only: this fn touches the node, not the body
-    const k = std.math.cast(u21, key) orelse return cabi.PRISM_ERR_ARG;
-    const consumed = node.control().on_key.?(node.control(), k);
+    const ks = prism.Keystroke.fromWire(key) orelse return cabi.PRISM_ERR_ARG;
+    const consumed = node.control().keystroke(ks);
     if (out_consumed) |o| o.* = @intFromBool(consumed);
     return cabi.PRISM_OK;
 }
@@ -3482,19 +3484,20 @@ pub export fn prism_tableview_click_header(c: ?*cabi.PrismControl, col_index: u3
     b.clickHeader(@intCast(col_index));
     return cabi.PRISM_OK;
 }
-/// Route one key through the control's own `on_key` (Up/Down move the row cursor, Left/Right move the
+/// Route one key through the control's own `on_keystroke` (Up/Down move the row cursor, Left/Right move the
 /// column cursor, Enter activates a control-column cell / 's' sorts on the cursor column).
+/// `key` is a keystroke in wire form (c-abi.md §9j); a value it refuses is PRISM_ERR_ARG.
 pub export fn prism_tableview_key(c: ?*cabi.PrismControl, key: u32, out_consumed: ?*u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     _ = node.bodyOf(.tableview) orelse return cabi.PRISM_ERR_KIND; // guard only: this fn touches the node, not the body
-    const k = std.math.cast(u21, key) orelse return cabi.PRISM_ERR_ARG;
-    const consumed = node.control().on_key.?(node.control(), k);
+    const ks = prism.Keystroke.fromWire(key) orelse return cabi.PRISM_ERR_ARG;
+    const consumed = node.control().keystroke(ks);
     if (out_consumed) |o| o.* = @intFromBool(consumed);
     return cabi.PRISM_OK;
 }
 // ── Breadcrumb (class C hand adapter, 01M1SZMYSK) — `Segment{label, action: core.Action}` needs a
 // per-item CAP + no ArgKind converts a wire cap into an Action's field; `Breadcrumb` also has NO
-// on_key/on_pointer/widget of its own (confirmed from source: navigation is host-driven), so there is no
+// on_keystroke/on_pointer/widget of its own (confirmed from source: navigation is host-driven), so there is no
 // path in the control itself that ever fires a segment's `action.handler` -- it is a genuinely unused
 // field today. Rather than install a handler nothing would call through, `prism_breadcrumb_activate`
 // below IS the host-driven activation seam: it cap-checks the segment DIRECTLY and fires the control's
@@ -3585,7 +3588,7 @@ pub export fn prism_breadcrumb_activate(c: ?*cabi.PrismControl, index: u32, caps
 // (BUG 7). `cm_is_cascade_child` marks every Node this file allocates so `prism_contextmenu_open`/
 // `_on_invoke` can refuse one (PRISM_ERR_STATE): only a Node returned from `prism_contextmenu_new` is a root.
 //
-// KEYBOARD: every menu Node carries the core ContextMenu's generic `on_key`, so while it is the topmost
+// KEYBOARD: every menu Node carries the core ContextMenu's generic `on_keystroke`, so while it is the topmost
 // overlay entry it owns the keyboard in `prism_tree_key` AND `prism_tree_run` alike (01M28T85G RISK 9):
 // its `layer` is `tree.overlay`, its `submenu` hook is `keyboardOpenSubmenu` (the SAME open logic the
 // export runs), and its `invoke_caps` (`prism_control_set_invoke_caps` on the root) are copied into each

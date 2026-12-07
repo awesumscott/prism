@@ -88,7 +88,7 @@ public sealed class TreeView : Control, IRowContext
         }
     }
 
-    /// <summary>Route one key through the control's own on_key (Up/Down/Left/Right/Enter/Space). Returns
+    /// <summary>Route one key through the control's own on_keystroke (Up/Down/Left/Right/Enter/Space); <paramref name="key"/> is a keystroke (<see cref="Key"/> constants or a character). Returns
     /// whether it was consumed.</summary>
     public unsafe bool SendKey(uint key)
     {

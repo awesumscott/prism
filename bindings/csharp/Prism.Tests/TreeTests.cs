@@ -120,7 +120,7 @@ public class TreeTests
         built.Delete.Clicked += _ => deleteClicked = true;
 
         built.Tree.SendKey(Key.Tab);
-        built.Tree.SendKey('\r');
+        built.Tree.SendKey(Key.Enter);
 
         Assert.True(deleteClicked);
         Assert.False(saveClicked);
