@@ -123,15 +123,8 @@ pub const Expander = struct {
         const base: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
         const hdr_col: Color = if (c.focused and s.host_focused) s.theme.color(.accent) else base;
 
-        const tier = glyphs.current();
-        // Arrow glyph: ▸ (collapsed) or ▾ (expanded); ascii7: ">" or "v"
-        const arrow: []const u8 = switch (tier) {
-            .ascii7 => if (self.expanded) "v" else ">",
-            .cp437, .unicode => if (self.expanded)
-                "\xe2\x96\xbe" // U+25BE ▾
-            else
-                "\xe2\x96\xb8", // U+25B8 ▸
-        };
+        // Arrow glyph from the tier table (▸/▾ unicode, ►/▼ cp437, > / v ascii7).
+        const arrow = glyphs.set(if (self.expanded) .disclosure_open else .disclosure_closed);
 
         var x = render.drawText(s, r.x, r.y, end, arrow, hdr_col);
         x = render.drawText(s, x, r.y, end, " ", hdr_col);

@@ -32,6 +32,7 @@ const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
+const glyphs = core.glyphs;
 const Color = core.Color;
 const Theme = core.Theme;
 
@@ -176,7 +177,7 @@ pub const ProgressBar = struct {
         while (i < len) : (i += 1) {
             const k: u32 = if (vertical) len - 1 - i else i; // distance from the origin
             const on = k >= ink.start and k < ink.end;
-            const glyph: []const u8 = if (on) "\xe2\x96\x88" else "\xe2\x96\x91"; // "█" / "░"
+            const glyph: []const u8 = glyphs.set(if (on) .bar_full else .bar_empty); // █/░ (ascii7 #/-)
             const col = if (on) accent else border;
             const x: u16 = if (vertical) r.x else r.x +| @as(u16, @intCast(i));
             const y: u16 = if (vertical) r.y +| @as(u16, @intCast(i)) else r.y;

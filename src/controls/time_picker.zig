@@ -210,17 +210,8 @@ pub const TimePicker = struct {
         if (x >= end_x) return;
         x = render.drawText(s, x, r.y, end_x, " ", base);
 
-        const tier = glyphs.current();
-        const up_g: []const u8 = switch (tier) {
-            .ascii7 => "^",
-            .cp437, .unicode => "\xe2\x96\xb2",
-        };
-        const dn_g: []const u8 = switch (tier) {
-            .ascii7 => "v",
-            .cp437, .unicode => "\xe2\x96\xbc",
-        };
-        x = render.drawText(s, x, r.y, end_x, up_g, border);
-        _ = render.drawText(s, x, r.y, end_x, dn_g, border);
+        x = render.drawText(s, x, r.y, end_x, glyphs.set(.spin_up), border);
+        _ = render.drawText(s, x, r.y, end_x, glyphs.set(.spin_down), border);
     }
 
     /// Pixel-paint vtable body (Projection 2) — the native spin-field look: a SUNKEN edit field showing the

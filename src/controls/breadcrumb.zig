@@ -128,10 +128,7 @@ pub const Breadcrumb = struct {
     // ── separator glyph ─────────────────────────────────────────────────────────────────────────
 
     fn sep() []const u8 {
-        return switch (glyphs.current()) {
-            .ascii7, .cp437 => ">",
-            .unicode => "\xe2\x80\xba", // U+203A ›
-        };
+        return glyphs.set(.crumb_sep);
     }
 
     // ── inline width of the full trail ──────────────────────────────────────────────────────────

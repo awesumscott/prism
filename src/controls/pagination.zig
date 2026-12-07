@@ -84,16 +84,10 @@ pub const Pagination = struct {
     // ── prev/next glyph ─────────────────────────────────────────────────────────────────────────
 
     fn prevGlyph() []const u8 {
-        return switch (glyphs.current()) {
-            .ascii7, .cp437 => "<",
-            .unicode => "\xe2\x80\xb9", // U+2039 ‹
-        };
+        return glyphs.set(.page_prev);
     }
     fn nextGlyph() []const u8 {
-        return switch (glyphs.current()) {
-            .ascii7, .cp437 => ">",
-            .unicode => "\xe2\x80\xba", // U+203A ›
-        };
+        return glyphs.set(.page_next);
     }
 
     // ── page-index logic ────────────────────────────────────────────────────────────────────────
@@ -173,10 +167,7 @@ pub const Pagination = struct {
     }
 
     fn gapGlyph() []const u8 {
-        return switch (glyphs.current()) {
-            .ascii7, .cp437 => "..",
-            .unicode => "\xe2\x80\xa6", // U+2026 …
-        };
+        return glyphs.set(.page_gap);
     }
 
     /// The text of `item` (a 1-based page number, or the ellipsis), in `buf`.

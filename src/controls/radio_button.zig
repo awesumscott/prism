@@ -20,7 +20,7 @@
 //! **Semantic face**: `role = .toggle`, `State.checked` = selected, `Verb.toggle` (public action).
 //! An agent drives it by invoking `.toggle` on the target radio. Maps to `WidgetKind.radio`.
 //!
-//! **Render**: `(•) label` when selected, `( ) label` when not; ASCII fallback `(*)`/`( )`.
+//! **Render**: `(•) label` when selected, `( ) label` when not; `(*)` on ascii7 and cp437 (• is not in the encoder).
 //! Focus → accent colour (same as Checkbox/Button).
 
 const std = @import("std");
@@ -36,6 +36,7 @@ const Keystroke = core.Keystroke;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
+const glyphs = core.glyphs;
 const Color = core.Color;
 const Theme = core.Theme;
 const CapSet = core.CapSet;
@@ -184,8 +185,8 @@ pub const RadioButton = struct {
         const end = r.x +| r.w;
         const base: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
         const col: Color = if (c.focused and s.host_focused) s.theme.color(.accent) else base;
-        const bullet = if (self.isChecked()) "(•) " else "( ) ";
-        const x = render.drawText(s, r.x, r.y, end, bullet, col);
+        var x = render.drawText(s, r.x, r.y, end, glyphs.set(if (self.isChecked()) .radio_on else .radio_off), col);
+        x = render.drawText(s, x, r.y, end, " ", col);
         _ = render.drawText(s, x, r.y, end, self.label, col);
     }
 

@@ -203,8 +203,8 @@ pub const NumericUpDown = struct {
         const fmt_min = ctx.textWidth(formatNumber(self.range.min, self.decimals, &buf));
         const val_w: u16 = @max(fmt_max, fmt_min);
         // + space + up-glyph + down-glyph: measure through ctx so pixel projections scale correctly.
-        // Use the ascii7 forms ("^" and "v") — single-column in cell, but ctx.textWidth scales to pixels.
-        const suffix_w: u16 = ctx.textWidth(" ") +| ctx.textWidth("^") +| ctx.textWidth("v");
+        // Measure the very strings renderFn draws (the tier's spin glyphs).
+        const suffix_w: u16 = ctx.textWidth(" ") +| ctx.textWidth(glyphs.set(.spin_up)) +| ctx.textWidth(glyphs.set(.spin_down));
         const total: u16 = val_w +| suffix_w;
         return .{
             .w = @min(total, avail.w),
@@ -228,17 +228,8 @@ pub const NumericUpDown = struct {
         x = render.drawText(s, x, r.y, end, " ", val_col);
         if (x >= end) return;
 
-        const tier = glyphs.current();
-        const up_glyph: []const u8 = switch (tier) {
-            .ascii7 => "^",
-            .cp437, .unicode => "\xe2\x96\xb2", // U+25B2 ▲
-        };
-        const dn_glyph: []const u8 = switch (tier) {
-            .ascii7 => "v",
-            .cp437, .unicode => "\xe2\x96\xbc", // U+25BC ▼
-        };
-        x = render.drawText(s, x, r.y, end, up_glyph, spin_col);
-        _ = render.drawText(s, x, r.y, end, dn_glyph, spin_col);
+        x = render.drawText(s, x, r.y, end, glyphs.set(.spin_up), spin_col);
+        _ = render.drawText(s, x, r.y, end, glyphs.set(.spin_down), spin_col);
     }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native msctls_updown32 + buddy EDIT). DEFINING

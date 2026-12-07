@@ -101,12 +101,9 @@ pub const Tag = struct {
         };
     }
 
-    /// The close glyph, tier-aware. Unicode/CP437: `×` (U+00D7). ASCII-7: `x`.
+    /// The close glyph, tier-aware. Unicode: `×` (U+00D7). CP437/ASCII-7: `x` (× is not in CP437).
     fn closeGlyph() []const u8 {
-        return switch (glyphs.current()) {
-            .ascii7 => "x",
-            .cp437, .unicode => "\xc3\x97", // U+00D7 ×
-        };
+        return glyphs.set(.close);
     }
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {

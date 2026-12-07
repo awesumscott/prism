@@ -5,7 +5,7 @@
 //! threads. This mirrors the prism design principle of keeping controls free of scheduling side-effects.
 //!
 //! **Glyph tiers**:
-//! - `unicode`/`cp437`: braille spinner `⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏` (10-frame)
+//! - `unicode`: braille spinner `⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏` (10-frame)
 //! - `ascii7`: `| / - \` (4-frame)
 //!
 //! **Optional label**: when `label` is non-empty it is rendered to the right of the glyph with a
@@ -26,23 +26,6 @@ const Surface = core.Surface;
 const Color = core.Color;
 const Theme = core.Theme;
 const glyphs = core.glyphs;
-
-// Braille spinner frames (10-frame cycle, each is a 3-byte UTF-8 sequence in the U+28xx block).
-const braille_frames: []const []const u8 = &.{
-    "\xe2\xa0\x8b", // U+280B ⠋
-    "\xe2\xa0\x99", // U+2819 ⠙
-    "\xe2\xa0\xb9", // U+2839 ⠹
-    "\xe2\xa0\xb8", // U+2838 ⠸
-    "\xe2\xa0\xbc", // U+283C ⠼
-    "\xe2\xa0\xb4", // U+2834 ⠴
-    "\xe2\xa0\xa6", // U+2826 ⠦
-    "\xe2\xa0\xa7", // U+2827 ⠧
-    "\xe2\xa0\x87", // U+2807 ⠇
-    "\xe2\xa0\x8f", // U+280F ⠏
-};
-
-// ASCII-7 fallback frames (4-frame cycle).
-const ascii_frames: []const []const u8 = &.{ "|", "/", "-", "\\" };
 
 pub const Spinner = struct {
     control: Control,
@@ -81,10 +64,7 @@ pub const Spinner = struct {
     }
 
     fn frameCount() usize {
-        return switch (glyphs.current()) {
-            .ascii7 => ascii_frames.len,
-            .cp437, .unicode => braille_frames.len,
-        };
+        return glyphs.spinnerFrames().len;
     }
 
     /// The pixel mark's slot among `slots` clock positions: the frame's fraction of the cycle (so the mark
@@ -95,10 +75,8 @@ pub const Spinner = struct {
     }
 
     fn currentGlyph(frame: usize) []const u8 {
-        return switch (glyphs.current()) {
-            .ascii7 => ascii_frames[frame % ascii_frames.len],
-            .cp437, .unicode => braille_frames[frame % braille_frames.len],
-        };
+        const frames = glyphs.spinnerFrames();
+        return frames[frame % frames.len];
     }
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {

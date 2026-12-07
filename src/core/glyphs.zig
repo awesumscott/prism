@@ -11,6 +11,11 @@
 //!              cells map to those bytes at present-time — a VGA backend's job.
 //!   .unicode — full Unicode: ballot boxes ☐/☑, box-drawing, etc.
 //!
+//! Per-tier forms live in one table: `set(role)` (spin arrows, disclosure arrows, close, pager/crumb
+//! arrows, progress bar fill/track, radio dot) and `spinnerFrames()`. Controls read it; none open-codes a
+//! tier switch. Every `.cp437` form encodes in `text/cp437.zig`; every `.ascii7` form is 7-bit ASCII
+//! (both checked by the tests below).
+//!
 //! Default is `.auto` → whatever the backend detected (initially `.unicode`, so the common case upgrades
 //! with no app code). The backend records what it found (`Terminal.init` → `.unicode`/`.ascii7`; a future
 //! VGA backend → `.cp437`). An app can force one tier library-wide, e.g. `prism.glyphs.force(.ascii7)` (returns a
@@ -46,6 +51,64 @@ pub fn force(t: Tier) Restore {
     mode = .{ .forced = t };
     return .{ .prev = prev };
 }
+/// Glyph roles with a form per tier. Controls read `set(role)` instead of open-coding per-tier switches.
+pub const Role = enum {
+    spin_up,
+    spin_down,
+    disclosure_open,
+    disclosure_closed,
+    close,
+    page_prev,
+    page_next,
+    page_gap,
+    crumb_sep,
+    bar_full,
+    bar_empty,
+    radio_on,
+    radio_off,
+};
+
+const Forms = struct { ascii7: []const u8, cp437: []const u8, unicode: []const u8 };
+
+fn forms(role: Role) Forms {
+    return switch (role) {
+        .spin_up => .{ .ascii7 = "^", .cp437 = "\xe2\x96\xb2", .unicode = "\xe2\x96\xb2" }, // ▲ (CP437 0x1E)
+        .spin_down => .{ .ascii7 = "v", .cp437 = "\xe2\x96\xbc", .unicode = "\xe2\x96\xbc" }, // ▼ (CP437 0x1F)
+        .disclosure_open => .{ .ascii7 = "v", .cp437 = "\xe2\x96\xbc", .unicode = "\xe2\x96\xbe" }, // ▼ / ▾
+        .disclosure_closed => .{ .ascii7 = ">", .cp437 = "\xe2\x96\xba", .unicode = "\xe2\x96\xb8" }, // ► / ▸
+        .close => .{ .ascii7 = "x", .cp437 = "x", .unicode = "\xc3\x97" }, // × is not in CP437
+        .page_prev => .{ .ascii7 = "<", .cp437 = "<", .unicode = "\xe2\x80\xb9" }, // ‹
+        .page_next => .{ .ascii7 = ">", .cp437 = ">", .unicode = "\xe2\x80\xba" }, // ›
+        .page_gap => .{ .ascii7 = "..", .cp437 = "..", .unicode = "\xe2\x80\xa6" }, // …
+        .crumb_sep => .{ .ascii7 = ">", .cp437 = ">", .unicode = "\xe2\x80\xba" }, // ›
+        .bar_full => .{ .ascii7 = "#", .cp437 = "\xe2\x96\x88", .unicode = "\xe2\x96\x88" }, // █ (CP437 0xDB)
+        .bar_empty => .{ .ascii7 = "-", .cp437 = "\xe2\x96\x91", .unicode = "\xe2\x96\x91" }, // ░ (CP437 0xB0)
+        .radio_on => .{ .ascii7 = "(*)", .cp437 = "(*)", .unicode = "(\xe2\x80\xa2)" }, // (•): • is not in the encoder
+        .radio_off => .{ .ascii7 = "( )", .cp437 = "( )", .unicode = "( )" },
+    };
+}
+
+/// The form of `role` for the current tier.
+pub fn set(role: Role) []const u8 {
+    const f = forms(role);
+    return switch (current()) {
+        .ascii7 => f.ascii7,
+        .cp437 => f.cp437,
+        .unicode => f.unicode,
+    };
+}
+
+/// Spinner frames for the current tier: braille on `.unicode` (not in CP437), the ASCII cycle otherwise.
+pub fn spinnerFrames() []const []const u8 {
+    return switch (current()) {
+        .ascii7, .cp437 => &.{ "|", "/", "-", "\\" },
+        .unicode => &.{
+            "\xe2\xa0\x8b", "\xe2\xa0\x99", "\xe2\xa0\xb9", "\xe2\xa0\xb8", "\xe2\xa0\xbc",
+            "\xe2\xa0\xb4", "\xe2\xa0\xa6", "\xe2\xa0\xa7", "\xe2\xa0\x87", "\xe2\xa0\x8f",
+        },
+    };
+}
+
 /// The tier controls render for.
 pub fn current() Tier {
     return switch (mode) {
@@ -82,4 +145,34 @@ test "glyphs: restore puts back the PRIOR mode, not .auto (nested forces compose
     try std.testing.expectEqual(Tier.cp437, current()); // the outer force survives the inner restore
     outer.restore();
     try std.testing.expectEqual(Mode.auto, mode);
+}
+
+test "glyphs: every .cp437 form encodes != '?', every .ascii7 form is ASCII, for every role and spinner frame" {
+    const cp437 = @import("../text/cp437.zig");
+    defer mode = .auto;
+    const tiers = [_]Tier{ .ascii7, .cp437 };
+    for (tiers) |t| {
+        const r = force(t);
+        defer r.restore();
+        var strs: [64][]const u8 = undefined;
+        var n: usize = 0;
+        for (std.enums.values(Role)) |role| {
+            strs[n] = set(role);
+            n += 1;
+        }
+        for (spinnerFrames()) |fr| {
+            strs[n] = fr;
+            n += 1;
+        }
+        for (strs[0..n]) |str| {
+            var i: usize = 0;
+            while (i < str.len) {
+                const len = try std.unicode.utf8ByteSequenceLength(str[i]);
+                if (t == .ascii7) try std.testing.expect(len == 1);
+                const cp = try std.unicode.utf8Decode(str[i..][0..len]);
+                if (t == .cp437) try std.testing.expect(cp437.encode(cp) != '?' or cp == '?');
+                i += len;
+            }
+        }
+    }
 }

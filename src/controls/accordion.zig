@@ -257,14 +257,7 @@ pub const Accordion = struct {
         const end = r.x +| r.w;
         const base: Color = s.theme.color(.fg);
         const col: Color = if (c.focused and s.host_focused) s.theme.color(.accent) else base;
-        const tier = glyphs.current();
-        const arrow: []const u8 = switch (tier) {
-            .ascii7 => if (sec.expanded) "v" else ">",
-            .cp437, .unicode => if (sec.expanded)
-                "\xe2\x96\xbe" // U+25BE ▾
-            else
-                "\xe2\x96\xb8", // U+25B8 ▸
-        };
+        const arrow = glyphs.set(if (sec.expanded) .disclosure_open else .disclosure_closed);
         var x = render.drawText(s, r.x, r.y, end, arrow, col);
         x = render.drawText(s, x, r.y, end, " ", col);
         _ = render.drawText(s, x, r.y, end, sec.title, col);
