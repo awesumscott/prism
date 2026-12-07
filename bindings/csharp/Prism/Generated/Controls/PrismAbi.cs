@@ -74,6 +74,33 @@ public enum PrismFont : byte
     Bitmap8x8 = 1,
 }
 
+/// <summary>GENERATED (c-abi.md §12) from abi.Status by tools/gen-cabi.zig. Mirrors prism_c.h's PRISM_ERR_* tags (c-abi.md §7: every export returns a status code, never a panic). PRISM_OK itself never surfaces as a status here: it means "no error".</summary>
+public enum PrismStatus
+{
+    /// <summary>PRISM_ERR_NULL: a required pointer argument was NULL</summary>
+    Null = -1,
+    /// <summary>PRISM_ERR_KIND: the handle is not the control/signal kind this function expects</summary>
+    Kind = -2,
+    /// <summary>PRISM_ERR_OOM: allocation failed</summary>
+    Oom = -3,
+    /// <summary>PRISM_ERR_ARG: an argument was out of range (bad enum tag, over-cap id, w/h 0, a key Keystroke.fromWire refuses, y &gt;= h, a child from another tree or already parented, re-registering a built-in verb)</summary>
+    Arg = -4,
+    /// <summary>PRISM_ERR_FULL: a fixed-capacity slot set is full (PRISM_MAX_ACTIONS actions; PRISM_MAX_SUBS binds on one signal)</summary>
+    Full = -5,
+    /// <summary>PRISM_ERR_STATE: call out of order (row_text before layout, run re-entered, destroy/run from a callback; an overlay entry that is already open)</summary>
+    State = -6,
+    /// <summary>PRISM_ERR_UNSUPPORTED: the run mode is not available on this target</summary>
+    Unsupported = -7,
+    /// <summary>PRISM_ERR_DENIED: invoke: the caps presented do not satisfy the action's cap</summary>
+    Denied = -8,
+    /// <summary>PRISM_ERR_NOT_FOUND: invoke: the control offers no action with that verb</summary>
+    NotFound = -9,
+    /// <summary>PRISM_ERR_TOO_SMALL: an output buffer was too small</summary>
+    TooSmall = -10,
+    /// <summary>PRISM_ERR_IO: a backend I/O failure</summary>
+    Io = -11,
+}
+
 /// <summary>GENERATED. Mirrors prism_c.h's PRISM_STATE_* bits (abi.StateBit) — Control.State.</summary>
 [Flags]
 public enum ControlState : byte

@@ -1457,6 +1457,36 @@ fn emitCsLimits(alloc: std.mem.Allocator, buf: *Buf) !void {
     try raw(alloc, buf, "}\n");
 }
 
+/// What each failure status means to a C# caller, keyed by `abi.Status`'s field name (`ok` has no entry: it is "no error" and
+/// never a `PrismStatus`). A status added to `abi.Status` without a line here is a compile error.
+const cs_status_docs = [_][2][]const u8{
+    .{ "err_null", "PRISM_ERR_NULL: a required pointer argument was NULL" },
+    .{ "err_kind", "PRISM_ERR_KIND: the handle is not the control/signal kind this function expects" },
+    .{ "err_oom", "PRISM_ERR_OOM: allocation failed" },
+    .{ "err_arg", "PRISM_ERR_ARG: an argument was out of range (bad enum tag, over-cap id, w/h 0, a key Keystroke.fromWire refuses, y &gt;= h, a child from another tree or already parented, re-registering a built-in verb)" },
+    .{ "err_full", "PRISM_ERR_FULL: a fixed-capacity slot set is full (PRISM_MAX_ACTIONS actions; PRISM_MAX_SUBS binds on one signal)" },
+    .{ "err_state", "PRISM_ERR_STATE: call out of order (row_text before layout, run re-entered, destroy/run from a callback; an overlay entry that is already open)" },
+    .{ "err_unsupported", "PRISM_ERR_UNSUPPORTED: the run mode is not available on this target" },
+    .{ "err_denied", "PRISM_ERR_DENIED: invoke: the caps presented do not satisfy the action's cap" },
+    .{ "err_not_found", "PRISM_ERR_NOT_FOUND: invoke: the control offers no action with that verb" },
+    .{ "err_too_small", "PRISM_ERR_TOO_SMALL: an output buffer was too small" },
+    .{ "err_io", "PRISM_ERR_IO: a backend I/O failure" },
+};
+
+/// `PrismStatus`: every `abi.Status` failure, named by its field without the `err_` prefix. PRISM_OK is not a member.
+fn emitCsStatus(alloc: std.mem.Allocator, buf: *Buf) !void {
+    try raw(alloc, buf, "\n/// <summary>GENERATED (c-abi.md §12) from abi.Status by tools/gen-cabi.zig. Mirrors prism_c.h's PRISM_ERR_* tags (c-abi.md §7: every export returns a status code, never a panic). PRISM_OK itself never surfaces as a status here: it means \"no error\".</summary>\npublic enum PrismStatus\n{\n");
+    inline for (@typeInfo(abi.Status).@"enum".field_names, @typeInfo(abi.Status).@"enum".field_values) |fname, fvalue| {
+        if (comptime std.mem.eql(u8, fname, "ok")) continue;
+        const doc = comptime blk: {
+            for (cs_status_docs) |d| if (std.mem.eql(u8, d[0], fname)) break :blk d[1];
+            @compileError("cs_status_docs has no entry for abi.Status." ++ fname);
+        };
+        try w(alloc, buf, "    /// <summary>{s}</summary>\n    {s} = {d},\n", .{ doc, try csPascalFromSnake(alloc, comptime stripped(fname, "err_")), fvalue });
+    }
+    try raw(alloc, buf, "}\n");
+}
+
 /// `Generated/Controls/PrismAbi.cs`: the C# enums, flag sets, `Cap` and `Limits` mirroring the header's tags and
 /// constants, formatted from the same tables the header is (`enum_defs`, `defs`).
 fn writeCsAbi(alloc: std.mem.Allocator) ![]u8 {
@@ -1469,6 +1499,7 @@ fn writeCsAbi(alloc: std.mem.Allocator) ![]u8 {
             try raw(alloc, &buf, "}\n");
         }
     }
+    try emitCsStatus(alloc, &buf);
     try raw(alloc, &buf, "\n/// <summary>GENERATED. Mirrors prism_c.h's PRISM_STATE_* bits (abi.StateBit) — Control.State.</summary>\n[Flags]\npublic enum ControlState : byte\n{\n    None = 0,\n");
     try emitCsDefFlags(alloc, &buf, "PRISM_STATE_", &.{.{ "HOVERED", "The pointer router owns this bit: <see cref=\"Control.State\"/> ignores it and keeps the current hover." }});
     try raw(alloc, &buf, "}\n\n/// <summary>GENERATED. Mirrors prism_c.h's PRISM_SEM_FLAG_* bits — byte 0 of a serialized semantic stream.</summary>\n[Flags]\npublic enum SemanticFlags : byte\n{\n    None = 0,\n");
