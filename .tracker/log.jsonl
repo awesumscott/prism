@@ -1136,3 +1136,5 @@
 {"op":"appendBody","id":"01M970B9JRPVN9SDA66F7QK5DN","text":"## Note from 10-semantic (2026-12-07)\n`core.State` could not embed `TreeState` because src/cabi/generated_test.zig (from tools/gen-cabi.zig) reads `e.state.selected`; State.of copies TreeState by reflection with a comptime layout check instead. Update gen-cabi's emitted tests so State can embed TreeState, then do it.","ts":1796628040354}
 {"op":"setState","id":"01M970B8MNFN5BRZR50TAYS7VS","state":"done","ts":1796628176642}
 {"op":"setState","id":"01M970B8SGJT28TV4AV5DCNJ24","state":"done","ts":1796628298162}
+{"op":"setState","id":"01M970B8QHKX10Y5C7GRKYHAZ7","state":"leased","holder":"lane-14","ts":1796628957610}
+{"op":"setState","id":"01M970B8RNRS296AVG3199P772","state":"leased","holder":"lane-05b","ts":1796628957705}

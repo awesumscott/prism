@@ -13,9 +13,9 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Depend on wgz by URL, one instance per build, and wire `wgz_input` for every Windows build (wgz decision 2026-12-06, after wgz 01M9746J7).
 - [ ] `01M978DQN` Win32 backend decodes scancodes through wgz_input; prism's scancode table deleted
   Split out of 28-key-residue item 5 (2026-12-06) so the rest of 28 and everything after it need not wait for wgz.
-- [ ] `01M970B8Q` (seq 29) Pickers and indexed controls: TimePicker field cycling, typed month/day/hour, ColorPicker on_change, Pagination windowing, Stepper current step, PropertyGrid editor
+- [c] `01M970B8Q` (seq 29) Pickers and indexed controls: TimePicker field cycling, typed month/day/hour, ColorPicker on_change, Pagination windowing, Stepper current step, PropertyGrid editor
   Stem: 14-pickers
-- [ ] `01M970B8R` (seq 30) Pixel-measure rule (part 2): avatar, spinner, separator, vertical progress, combo box, multiline text, popup inset, completion popup, radio pad, ScrollViewer gutter/page/drag/wheel
+- [c] `01M970B8R` (seq 30) Pixel-measure rule (part 2): avatar, spinner, separator, vertical progress, combo box, multiline text, popup inset, completion popup, radio pad, ScrollViewer gutter/page/drag/wheel
   Stem: 05b-pixel-measure-b
 - [ ] `01M970B8T` (seq 32) Text controls: caret inside a cluster, Console on the shared edit core, Repl popup seam, native_edit doc
   Stem: 08-text-controls
