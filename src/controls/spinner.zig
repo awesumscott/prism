@@ -19,7 +19,6 @@ const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
-const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;

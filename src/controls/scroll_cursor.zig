@@ -192,7 +192,7 @@ pub const RowWindow = struct {
 pub fn nativeRowsFit(rect_h: u32, pad: u32, pitch: u32) usize {
     if (pitch == 0) return 1;
     const pad2: u32 = 2 *| pad;
-    const inner: u32 = if (rect_h > pad2) rect_h - pad2 else 0;
+    const inner: u32 = rect_h -| pad2;
     const fit = inner / pitch;
     return if (fit == 0) 1 else @intCast(fit);
 }

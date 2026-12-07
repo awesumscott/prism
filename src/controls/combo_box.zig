@@ -9,7 +9,8 @@
 //!
 //! **Role**: `.list` — the combo IS a list selector; items are logically `.listitem` children but
 //! are NOT represented as child `Control` nodes (they're a plain `[]const []const u8`), so the
-//! semantic face summarises via `name` = selected item text and `NativeWidget.text` = same.
+//! semantic face is `name` = the label `initNamed` was given, and the selected item's text is the native
+//! widget's `text` (`selectedText()`).
 //! (If items ever need per-item cap gating, promote them to real children at that point.)
 //!
 //! **Render**: `selected_item ▼` (with a trailing down-arrow marker); unfocused ⇒ theme fg,

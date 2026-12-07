@@ -52,7 +52,6 @@ pub const Accordion = struct {
     single_expand: bool = false,
     /// Cached children list: header controls + expanded content controls, rebuilt in childrenFn.
     _children_buf: [MAX_SECTIONS * 2]*Control = undefined,
-    _children_len: usize = 0,
     /// The header row height measure resolved (`nativeControlH`); arrange stacks sections with it, so the
     /// arranged header is the measured one in every projection.
     _header_h: u16 = 1,
@@ -70,7 +69,7 @@ pub const Accordion = struct {
     /// vtable for each section header sub-control (registered at init).
     const header_vtable = Control.VTable{
         .measure = headerMeasureFn,
-        .arrange = headerArrangeFn,
+        .arrange = core.noopArrange,
         .render = headerRenderFn,
         .children = core.noopChildren,
         .paint = headerPaintFn,
@@ -96,6 +95,7 @@ pub const Accordion = struct {
                 // semantic projection identifies it ("region \"Alpha\" *checked" when expanded).
                 .role = .region,
                 .name = sec.title,
+                .sem_state = .{ .checked = sec.expanded }, // kept current by `toggle`: the projection reads it
                 .actions = &section_actions,
                 .on_keystroke = headerOnKeystroke,
             };
@@ -112,6 +112,7 @@ pub const Accordion = struct {
             for (self.sections) |*s| s.expanded = false;
         }
         sec.expanded = next;
+        for (self.sections) |*s| s.header_ctrl.sem_state.checked = s.expanded;
         self.control.invalidate(.measure);
     }
 
@@ -135,7 +136,7 @@ pub const Accordion = struct {
             const hdr_w: u16 = arrow_w +| ctx.textWidth(sec.title);
             max_w = @max(max_w, hdr_w);
             if (sec.expanded) {
-                const rem: u16 = if (avail.h > total_h) avail.h - total_h else 0;
+                const rem: u16 = avail.h -| total_h;
                 if (rem > 0) {
                     const cd = sec.content.measure(.{ .w = avail.w, .h = rem }, ctx);
                     total_h +|= cd.h;
@@ -195,7 +196,6 @@ pub const Accordion = struct {
                 n += 1;
             }
         }
-        self._children_len = n;
         return self._children_buf[0..n];
     }
 
@@ -230,10 +230,6 @@ pub const Accordion = struct {
 
     fn headerMeasureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const sec = sectionFromHeader(c);
-        // Sync sem_state so the semantic projection reflects expanded state.
-        // NOTE: Accordion.measureFn doesn't call headerMeasureFn (it computes header sizes itself),
-        // so this sync only fires when the caller measures header controls directly.
-        @constCast(c).sem_state.checked = sec.expanded;
         // arrow glyph + space: measure through ctx so pixel projections scale correctly.
         const arrow_w: u16 = ctx.textWidth("> ");
         const w: u16 = @min(arrow_w +| ctx.textWidth(sec.title), avail.w);
@@ -241,18 +237,8 @@ pub const Accordion = struct {
         return .{ .w = w, .h = ctx.nativeControlH(avail.h) };
     }
 
-    fn headerArrangeFn(c: *Control, final: Rect) void {
-        _ = final;
-        // Sync sem_state.checked = expanded at arrange time. Accordion.arrangeFn calls
-        // `sec.header_ctrl.arrange(...)` for each section, so this fires every layout pass.
-        const sec = sectionFromHeader(c);
-        c.sem_state.checked = sec.expanded;
-    }
-
     fn headerRenderFn(c: *const Control, s: *Surface) void {
         const sec = sectionFromHeaderConst(c);
-        // Sync sem_state.checked = expanded so projection stays current even without a measure pass.
-        @constCast(c).sem_state.checked = sec.expanded;
         const r = c.rect;
         if (r.w == 0 or r.h == 0) return;
         const base: Color = s.theme.color(.fg);
@@ -292,7 +278,7 @@ pub const Accordion = struct {
         const mk_x = r.x +| pad;
         const mk_y = r.y +| r.h / 2 -| mk / 2;
         const marker_rgba = painter.ink(theme, .fg);
-        disclosure.paintMarker(painter, mk_x, mk_y, mk, c.sem_state.checked, marker_rgba);
+        disclosure.paintMarker(painter, mk_x, mk_y, mk, sec.expanded, marker_rgba);
 
         // Title text, inked fg (accent when focused), to the right of the marker.
         const col: Color = if (c.focusLit(painter.ps.host_focused)) theme.color(.accent) else theme.color(.fg);
@@ -480,19 +466,17 @@ test "Accordion: section header semantic face — role=region, name=title, toggl
     try testing.expectEqual(core.Verb.toggle, hdr.actions[0].verb);
 }
 
-test "Accordion: header sem_state.checked = expanded (synced at arrange)" {
+test "Accordion: header sem_state.checked = expanded (set at init, kept by toggle)" {
     var c1 = TextBlock.init("body");
     var secs = [_]Section{.{ .title = "S1", .content = &c1.control }};
     var acc = try Accordion.init(&secs, false);
-    // Before toggle: collapsed → checked = false after arrange
-    _ = acc.control.measure(.{ .w = 40, .h = 10 }, core.layout.cell);
-    acc.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 10 });
+    // Before toggle: collapsed → checked = false, with no layout pass at all
     try testing.expect(!secs[0].header_ctrl.sem_state.checked);
-    // Toggle: expanded → checked = true after arrange
+    // Toggle: expanded → checked = true, again without a layout pass
     acc.toggle(0);
-    _ = acc.control.measure(.{ .w = 40, .h = 10 }, core.layout.cell);
-    acc.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 10 });
     try testing.expect(secs[0].header_ctrl.sem_state.checked);
+    acc.toggle(0);
+    try testing.expect(!secs[0].header_ctrl.sem_state.checked);
 }
 
 test "Accordion: sectionToggleHandler expands section via invokeAction" {

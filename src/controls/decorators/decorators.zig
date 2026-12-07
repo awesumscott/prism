@@ -1,4 +1,4 @@
-//! decorators — single-child wrappers (sub-barrel). Grows here: ScrollViewer, Viewbox, Padding, …
+//! decorators — single-child wrappers (sub-barrel): Border. (ScrollViewer, Card and GroupBox are leaves of `controls/`.)
 
 const std = @import("std");
 

@@ -5,7 +5,6 @@
 //!
 //! **role = .group**. The rebar is a passive container; interaction is through its toolbar children.
 //! Maps to `WidgetKind.rebar` (win32 → `ReBarWindow32`; children are realized as bands inside it).
-//! GUESS-LIST: all `RB_*` / `REBARBANDINFOW` / `RBS_*` win32 constants for the next metal pass.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
@@ -59,7 +58,7 @@ pub const Rebar = struct {
         var total_h: u16 = 0;
         var max_w: u16 = 0;
         for (self.children) |child| {
-            const child_avail_h: u16 = if (avail.h > total_h) avail.h - total_h else 0;
+            const child_avail_h: u16 = avail.h -| total_h;
             const d = child.measure(.{ .w = avail.w, .h = child_avail_h }, ctx);
             total_h +|= d.h;
             max_w = @max(max_w, d.w);

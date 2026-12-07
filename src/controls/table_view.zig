@@ -19,7 +19,7 @@
 //! implemented as a row-index PERMUTATION (`perm`) stored alongside the data — the caller's `rows` slice
 //! is NEVER mutated. `sortedRow(d)` maps a `DisplayRow` to the caller's `DataRow` — the one conversion
 //! between two index spaces that are distinct types so they cannot be mixed. `perm = null` means
-//! identity order (no active sort). The sort is stable (std.sort.stable). On OOM the sort is skipped
+//! identity order (no active sort). The sort is stable (`std.sort.block`). On OOM the sort is skipped
 //! (display falls back to unsorted order and the indicator is cleared, no crash). A sort re-places the rows at
 //! once, so a cell button hits where it is painted without waiting for the next scroll.
 //!

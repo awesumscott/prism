@@ -152,7 +152,7 @@ pub const TileBox = struct {
             .horizontal => final.w,
             .vertical => final.h,
         };
-        const avail: u32 = if (main > total_sash) main - total_sash else 0;
+        const avail: u32 = main -| total_sash;
 
         // Star sizing over the main axis: the pool left after the sashes, by weight, remainder to the first peer.
         var sizes: [MAX_PEERS]u16 = undefined;

@@ -190,8 +190,7 @@ pub const ScrollBar = struct {
                 self.adjust(page);
                 return true;
             },
-            .tab, .escape => return false, // pass through
-            else => {},
+            else => {}, // Tab and Escape pass through to the FocusRing
         }
         return false;
     }
@@ -272,7 +271,8 @@ pub const ScrollBar = struct {
             },
             .move => {
                 if (!self.dragging or !c.verbHeld(.set_value, caps)) return false;
-                self.setThumbStart(self.trackGeom(), @as(i64, pos) - self.trackGeom().arrow - self.drag_grab);
+                const g = self.trackGeom();
+                self.setThumbStart(g, @as(i64, pos) - g.arrow - self.drag_grab);
                 return true;
             },
             .up => {

@@ -1,6 +1,6 @@
 //! `Border` — a single-child decorator: a one-cell box-drawing frame (+ a one-cell interior inset). Its
-//! desired size is the child's plus 2 on each axis; it arranges the child inset by one and paints the
-//! frame around the child's rect. (Unicode box-drawing glyphs — width 1 — exercise the cluster cells.)
+//! desired size is the child's plus 2 × the frame inset on each axis (one cell in the cell projection); it
+//! arranges the child inset by one frame and paints the frame around the child's rect. (Unicode box-drawing glyphs — width 1 — exercise the cluster cells.)
 
 const std = @import("std");
 const core = @import("../../core/core.zig");
@@ -30,12 +30,11 @@ pub const Border = struct {
     control: Control,
     child: *Control,
     fg: Color = .default,
-    /// Bevel affordance (Enix's theming.md's elevation). `.flat` (the default) keeps today's look: a plain frame
-    /// in the theme's `border` token. `.raised`/`.recessed` ink the frame's edges in the theme's
-    /// bevel_light vs bevel_dark tokens (top/left lit, bottom/right shadowed for raised; inverted for
-    /// recessed) so a cell-grid frame reads as elevated/sunken. An explicit `fg` override still wins (it
-    /// forces a single-color frame — the escape hatch beats the bevel). Per-control by design (the
-    /// red-team verdict): only bevel-drawers carry it.
+    /// Bevel affordance (Enix's theming.md's elevation), read by the NATIVE paint only. `.flat` (the default) draws
+    /// the etched groove; `.raised`/`.recessed` draw a bevel with the top/left edge lit and the bottom/right shadowed
+    /// (inverted for recessed). The cell frame ignores it: it inks in ONE color (the `border` token), because a
+    /// two-tone box reads as a bug in ASCII. An explicit `fg` override still wins in both (a single-color frame).
+    /// Per-control by design (the red-team verdict): only bevel-drawers carry it.
     elevation: core.Elevation = .flat,
     /// Line weight. A GUI backend reads it as a numeric stroke width; on the terminal it selects single
     /// (`1`, the `┌─│` box) vs double (`≥2`, the `╔═║` box). The fallback is 7-bit ASCII `+ - |`, which
@@ -84,15 +83,11 @@ pub const Border = struct {
             return;
         }
         const g = self.currentGlyphs();
-        // Edge colors. An explicit per-instance `fg` override (≠ .default) forces a single-color frame
-        // (the escape hatch beats the bevel). Otherwise `.flat` inks the plain `border` token (today's
-        // look — visible borders are the ruled identity), and `.raised`/`.recessed` ink the top/left edge
-        // in the theme's lit token and the bottom/right edge in the shadowed one (bevel as affordance).
+        // Edge color. An explicit per-instance `fg` override (≠ .default) forces the frame's color; otherwise the
+        // `border` token (visible borders are the ruled identity). Cell/ASCII projection: the whole frame inks in
+        // ONE uniform color, whatever `elevation` says — a top/left-lit vs bottom/right-shadowed box reads as a bug
+        // in ASCII, and the shadow edges vanished on a black bg (bevel_dark==bg). Elevation is native-paint only.
         const explicit = self.fg != .default;
-        // Cell/ASCII projection: the whole frame inks in ONE uniform color — the `border` token (the
-        // `.flat` identity, the ruled visible-border look). A top/left-lit vs bottom/right-shadowed box
-        // reads as a bug in ASCII, and the old shadow (bottom/right) edges vanished on a black bg
-        // (bevel_dark==bg). Elevation light/dark is reserved for a future pixel-native renderer.
         const edge: Color = if (explicit) self.fg else s.theme.color(.border);
         frame_glyphs.drawFrame(s, r, g, edge, .default);
         self.child.render(s);

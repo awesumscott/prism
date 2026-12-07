@@ -1,6 +1,6 @@
 //! `TabControl` — N titled pages, one selected; renders a tab strip (the titles, the selected one
 //! highlighted via the theme accent) above the selected page's content (WPF TabControl /
-//! SysTabControl32 / GtkNotebook / NSTabView). Left/Right switch the selected tab.
+//! SysTabControl32 / GtkNotebook / NSTabView). Left/Right (and `h`/`l`) switch the selected tab.
 //!
 //! DECISION — only the selected page is live for layout/render/focus. The selected page is the only
 //! one measured, arranged, and rendered. But the semantic (a11y) face now also carries the TAB STRIP:
@@ -74,7 +74,6 @@ pub const TabControl = struct {
     /// `widget()` read (the descriptor needs a contiguous `[]const []const u8`; `pages` is a `[]const Page`,
     /// so the titles aren't contiguous). The native backend reads this to `TCM_INSERTITEMW` each tab.
     title_cache: [MAX_TAB_TITLES][]const u8 = undefined,
-    title_count: usize = 0,
     /// Per-tab strip spans (" title " widths) in the MEASURE ctx's unit, captured by `measureFn` — the
     /// ONE span source `paintFn` (native strip) and `tabAt` (strip hit-test) both read, so the painted
     /// strip and the hit map cannot drift from each other or from the measured strip width. Tabs past
@@ -124,7 +123,6 @@ pub const TabControl = struct {
         const self: *TabControl = @constCast(@fieldParentPtr("control", c));
         const n = @min(self.pages.len, MAX_TAB_TITLES);
         for (self.pages[0..n], 0..) |p, i| self.title_cache[i] = p.title;
-        self.title_count = n;
         return .{ .payload = .{ .tab = .{ .items = self.title_cache[0..n], .selected = self.selectedIndex() } } };
     }
 
@@ -272,8 +270,8 @@ pub const TabControl = struct {
         const reserve_w = side +| side;
         const reserve_h = self.strip_h +| self.page_pad +| side;
         const page_avail = Size{
-            .w = if (avail.w > reserve_w) avail.w - reserve_w else 0,
-            .h = if (avail.h > reserve_h) avail.h - reserve_h else 0,
+            .w = avail.w -| reserve_w,
+            .h = avail.h -| reserve_h,
         };
         var page_w: u16 = 0;
         var page_h: u16 = 0;
@@ -317,8 +315,8 @@ pub const TabControl = struct {
         return .{
             .x = outer.x +| side,
             .y = outer.y +| self.strip_h +| self.page_pad,
-            .w = if (outer.w > reserve_w) outer.w - reserve_w else 0,
-            .h = if (outer.h > reserve_h) outer.h - reserve_h else 0,
+            .w = outer.w -| reserve_w,
+            .h = outer.h -| reserve_h,
         };
     }
 

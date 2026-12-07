@@ -131,7 +131,7 @@ pub const Tooltip = struct {
     }
 
     /// Pixel-paint vtable body (Projection 2) — a RAISED info panel (the classic tooltip chrome): an opaque
-    /// hover-tinted bg fill under a raised bevel frame, with the advisory `text` inked fg over it. No-op
+    /// `bg` fill under a raised bevel frame, with the advisory `text` inked fg over it. No-op
     /// fallback when not engaged.
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const self: *const Tooltip = @fieldParentPtr("control", c);

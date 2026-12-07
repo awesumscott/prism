@@ -121,7 +121,7 @@ pub const DatePicker = struct {
         if (y < 1 or y > 9999) return;
         const m: Month = @fromBackingInt(@intCast(@mod(total, 12) + 1));
         self.calendar.showMonth(@intCast(y), m);
-        self.control.invalidate(.measure);
+        self.control.invalidate(.visual);
     }
 
     // ── vtable ────────────────────────────────────────────────────────────────────────────────────

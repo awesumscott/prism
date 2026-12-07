@@ -254,7 +254,7 @@ pub const ControlSpec = struct {
     /// The C# wrapper class (and file) name when it is not the bare name of `Type`: a frozen entry typed at a generic
     /// instantiation (TextInput/TextArea/Console/Repl, `@typeName` = `ConsoleTyped(...)`) names its alias here.
     cs_class: ?[]const u8 = null,
-    /// The Zig-side constructor to call — `Type.init(...)` unless overridden (`Separator.initOriented`).
+    /// The Zig-side constructor to call — `Type.init(...)` unless overridden (`ctor_fn`).
     ctor_fn: []const u8 = "init",
     ctor: []const CtorArg,
     setters: []const Setter = &.{},
@@ -375,7 +375,6 @@ pub const specs = [_]ControlSpec{
         .name = "separator",
         .Type = prism.Separator,
         .kind_tag = 18,
-        .ctor_fn = "initOriented",
         .ctor = &.{
             // `Separator.Orientation` is a module-level alias of `prism.Orientation` (separator.zig),
             // not a member nested in the `Separator` struct itself.

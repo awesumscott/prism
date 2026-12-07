@@ -86,7 +86,7 @@ pub const BarLayout = struct {
 /// exactly as `renderBarH` did). The title starts one px right of the left bevel (`pad + 1`).
 pub fn barLayout(g: ChromeGeometry, width: u32) BarLayout {
     const btn_w: u32 = g.bar_h; // square button
-    const close_x0: u32 = if (width > btn_w) width - btn_w else 0;
+    const close_x0: u32 = width -| btn_w;
     const close_w: u32 = if (width > btn_w) btn_w else 0;
     return .{
         .bar_h = g.bar_h,

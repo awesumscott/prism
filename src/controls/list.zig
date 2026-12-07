@@ -249,7 +249,7 @@ pub const List = struct {
         var w: u16 = 0;
         var h: u16 = 0;
         for (self.kids) |child| {
-            const remaining = Size{ .w = avail.w, .h = if (avail.h > h) avail.h - h else 0 };
+            const remaining = Size{ .w = avail.w, .h = avail.h -| h };
             const d = child.measure(remaining, ctx);
             w = @max(w, d.w);
             h +|= d.h;

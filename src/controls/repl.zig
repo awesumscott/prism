@@ -1033,14 +1033,14 @@ test "Repl: out_sig not set — no crash on submit" {
     try testing.expectEqual(@as(usize, 1), r.histCount());
 }
 
-test "Repl: out_sig carries empty string on empty-command submit (not pushed to history)" {
-    // Empty command: pushHistory skips it; out_sig still fires (we notified before the guard).
-    // Actually, let's verify the out_sig does NOT fire on empty (line.len == 0 → no signal update).
+test "Repl: an empty-command submit leaves out_sig untouched and is not pushed to history" {
+    // pushHistory skips an empty command and `line.len == 0` makes no signal update, so out_sig keeps its value.
     var sig = Signal([]const u8).init("sentinel");
     var r = TestRepl.init();
     r.bindOutput(&sig);
     _ = r.control.keystroke(Keystroke.key(.enter)); // Enter with empty input
     // Signal unchanged — no notification for empty submit.
+    try testing.expectEqual(@as(usize, 0), r.histCount());
     try testing.expectEqualStrings("sentinel", sig.get());
 }
 

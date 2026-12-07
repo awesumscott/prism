@@ -1,5 +1,5 @@
 //! `Badge` — a small inline count/status indicator. Renders short text in a themed accent-colored
-//! pill/bracket: `(text)` in unicode/cp437, `[text]` in ascii7 (no curved brackets in 7-bit).
+//! pill/bracket: `(text)` at every glyph tier (`(` and `)` are ASCII; the pill is the accent color, not special glyphs).
 //! The text is typically a number ("3", "42") or a short status word ("NEW", "!").
 //!
 //! **Semantic face**: `role = .label`. No native widget — composite cell only.
@@ -13,7 +13,6 @@ const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
-const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -46,13 +45,9 @@ pub const Badge = struct {
         };
     }
 
-    /// Leading/trailing bracket glyphs depending on the glyph tier.
-    /// Unicode/CP437: curved brackets `(` `)`. ASCII-7: square brackets `[` `]`.
-    /// Design call: `(` `)` are available in ASCII-7 too, so we use them for consistency across
-    /// all tiers — the "pill" look is achieved by the accent color, not special glyphs.
+    /// Leading/trailing bracket glyphs: `(` `)` at every glyph tier (they are plain ASCII). The pill look is the
+    /// accent color, not special glyphs.
     fn brackets(_: *const Badge) struct { lead: []const u8, trail: []const u8 } {
-        // Design call: use `(` `)` at all tiers — they are ASCII. The pill is the color, not glyphs.
-        _ = glyphs.current(); // consult tier (reserved for future glyph variants)
         return .{ .lead = "(", .trail = ")" };
     }
 

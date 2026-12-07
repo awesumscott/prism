@@ -16,7 +16,6 @@ const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
-const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -207,7 +206,7 @@ test "Avatar: render — brackets in accent, initials in bg (inverted chip)" {
     try testing.expectEqual(core.Color.yellow, s.at(3, 0).fg); // bracket = accent
 }
 
-test "Avatar: explicit fg override replaces accent for brackets" {
+test "Avatar: explicit fill override replaces accent for brackets" {
     const restore = glyphs.force(.ascii7);
     defer restore.restore();
 

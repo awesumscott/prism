@@ -7976,7 +7976,7 @@ fn vPrintClient(alloc: std.mem.Allocator, h: HWND, control: *prism.Control, w_ou
 }
 
 test "Separator island: its slot is the window colour with a rule drawn across it, not the terminal theme's black (win32 gallery fault 1, 01M8XW22X)" {
-    var sep = prism.Separator.initOriented(.horizontal);
+    var sep = prism.Separator.init(.horizontal);
     var w = try Window.open("verify separator", 400, 300);
     defer {
         w.close();

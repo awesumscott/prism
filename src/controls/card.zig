@@ -75,7 +75,7 @@ pub const Card = struct {
         self.inset_h = ctx.line_height;
         const title_h: u16 = self.titleRows() *| self.inset_h;
         const m = frame_geom.measureFramedChild(self, avail, ctx, title_h);
-        // Width must accommodate the title text too (2-cell lead-in + title + 2-cell trail)
+        // Width must accommodate the title text too (the title plus the frame's insets)
         const title_w: u16 = if (self.title.len == 0) 0 else ctx.textWidth(self.title) +| m.dw;
         const content_w = @max(m.child.w, title_w);
         return .{
@@ -120,8 +120,7 @@ pub const Card = struct {
 
     fn childrenFn(c: *Control) []const *Control {
         const self: *Card = @fieldParentPtr("control", c);
-        // Return a pointer to the single-child slot.
-        return @as(*[1]*Control, @ptrCast(&self.child))[0..1];
+        return (&self.child)[0..1]; // the single-child slot as a one-element slice
     }
 
     /// Pixel-paint vtable body (Projection 2) — the raised PANEL surface: a filled face inside a raised (or

@@ -3,8 +3,8 @@
 //! in the retained tree — a message box is a transient *modal interaction*, not a node you lay out and
 //! keep; the neutral API is a value request (`Request`) and a value answer (`Result`). Each backend maps
 //! it to its native modal: win32 → `MessageBoxW` (the OS draws + runs its own modal loop), a cell/terminal
-//! backend → a drawn box + a focus-ring over its buttons (the `cell` renderer here sketches the draw half;
-//! the modal input loop is a noted follow-on). The point of the split is that the SAME `Request`/`Result`
+//! backend → a drawn box + a focus-ring over its buttons (`renderModal` draws it, and `ModalState` is the
+//! modal input state machine: arrows/Tab move the focus, Enter/Space confirm, Esc closes). The point of the split is that the SAME `Request`/`Result`
 //! drives any backend — so an agent (the semantic face) and the keyboard and the mouse all answer the same
 //! question, and a future GTK/Cocoa backend maps the same neutral shape.
 
@@ -88,11 +88,10 @@ fn iconToken(i: Icon) core.ColorToken {
 /// The cell/terminal EQUIVALENT (the draw half): render a modal box for `req` into `s`, centered, with a
 /// bordered frame, the icon+title line, the body text, and the button row drawn left→right with the
 /// `focused`-th button highlighted in the theme accent. This proves the concept is backend-neutral — the
-/// same `Request` that win32 hands `MessageBoxW` draws here. The full terminal modal *input* loop (route
-/// arrows/Tab over the buttons, Enter = focused, Esc = closed, return a `Result`) is a noted follow-on;
-/// this is the present + a pure `resultAt` helper a loop would call.
+/// same `Request` that win32 hands `MessageBoxW` draws here. The modal *input* loop is `ModalState` (arrows/Tab
+/// over the buttons, Enter = focused, Esc = closed, a `Result` out), built on this and the pure `resultAt`.
 ///
-/// Returns the drawn frame rect (so a follow-on input loop can hit-test mouse clicks against the buttons).
+/// Returns the drawn frame rect (so an input loop can hit-test mouse clicks against the buttons).
 pub fn renderModal(s: *Surface, req: Request, focused: usize) core.Rect {
     const results = buttonResults(req.buttons);
     // Width: the widest of {icon+title, body, the button row}, clamped to the surface. Height is fixed:

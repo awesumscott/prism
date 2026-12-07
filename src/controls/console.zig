@@ -42,9 +42,6 @@ const Surface = core.Surface;
 const Color = core.Color;
 const Theme = core.Theme;
 
-/// A scrollback console pane with a fixed inline ring buffer.
-/// `max_lines` = scrollback ring capacity; `line_cap` = max bytes per output line;
-/// `input_cap`  = max bytes in the input field.
 /// How many trailing bytes of `s` form an INCOMPLETE UTF-8 sequence (a lead byte still waiting for
 /// continuation bytes): 0 when `s` ends on a code-point boundary. Only the last ≤3 bytes can be one.
 fn incompleteUtf8Tail(s: []const u8) usize {
@@ -59,6 +56,9 @@ fn incompleteUtf8Tail(s: []const u8) usize {
     return 0; // only continuation bytes in reach (not our partial sequence to carry) or empty
 }
 
+/// A scrollback console pane with a fixed inline ring buffer.
+/// `max_lines` = scrollback ring capacity; `line_cap` = max bytes per output line;
+/// `input_cap`  = max bytes in the input field.
 pub fn ConsoleTyped(
     comptime max_lines: usize,
     comptime line_cap: usize,
@@ -448,7 +448,7 @@ pub fn ConsoleTyped(
             // ── scrollback ──────────────────────────────────────────────────────────────────────────
             const count = self.lineCount();
             const view_end: usize = if (self.scroll_up >= count) 0 else count - self.scroll_up;
-            const view_start: usize = if (view_end > sb_rows) view_end - sb_rows else 0;
+            const view_start: usize = view_end -| sb_rows;
             const view_count = view_end - view_start;
 
             var di: usize = 0;
@@ -519,7 +519,7 @@ pub fn ConsoleTyped(
             // ── scrollback (same visible-window math as renderFn, keyed off the shared `scroll_up`) ──
             const count = self.lineCount();
             const view_end: usize = if (self.scroll_up >= count) 0 else count - self.scroll_up;
-            const view_start: usize = if (view_end > sb_rows) view_end - sb_rows else 0;
+            const view_start: usize = view_end -| sb_rows;
             const view_count = view_end - view_start;
             var di: usize = 0;
             while (di < view_count) : (di += 1) {

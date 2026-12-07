@@ -25,7 +25,7 @@ pub const FrameMeasure = struct { dw: u16, dh: u16, child: Size };
 pub fn measureFramedChild(self: anytype, avail: Size, ctx: LayoutContext, top_extra: u16) FrameMeasure {
     const dw = 2 *| self.inset_w;
     const dh = 2 *| self.inset_h +| top_extra;
-    const inner = Size{ .w = if (avail.w > dw) avail.w - dw else 0, .h = if (avail.h > dh) avail.h - dh else 0 };
+    const inner = Size{ .w = avail.w -| dw, .h = avail.h -| dh };
     const d = self.child.measure(inner, ctx);
     return .{ .dw = dw, .dh = dh, .child = d };
 }
@@ -42,8 +42,8 @@ pub fn arrangeFramedChild(self: anytype, final: Rect, top_extra: u16) void {
     const inner = Rect{
         .x = final.x +| self.inset_w,
         .y = final.y +| self.inset_h +| top_extra,
-        .w = if (final.w > dw) final.w - dw else 0,
-        .h = if (final.h > dh) final.h - dh else 0,
+        .w = final.w -| dw,
+        .h = final.h -| dh,
     };
     self.child.arrange(inner);
 }

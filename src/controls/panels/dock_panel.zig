@@ -135,10 +135,10 @@ pub const DockPanel = struct {
             }
             switch (self.dockAt(i)) {
                 .left => {
-                    const avail_w = if (right > left) right - left else 0;
-                    const avail_h = if (bottom > top) bottom - top else 0;
-                    const inner_w = if (avail_w > m.horiz()) avail_w - m.horiz() else 0;
-                    const inner_h = if (avail_h > m.vert()) avail_h - m.vert() else 0;
+                    const avail_w = right -| left;
+                    const avail_h = bottom -| top;
+                    const inner_w = avail_w -| m.horiz();
+                    const inner_h = avail_h -| m.vert();
                     const cw = @min(child.desired.w, inner_w);
                     child.arrange(.{
                         .x = left +| m.left,
@@ -149,10 +149,10 @@ pub const DockPanel = struct {
                     left +|= cw +| m.horiz();
                 },
                 .right => {
-                    const avail_w = if (right > left) right - left else 0;
-                    const avail_h = if (bottom > top) bottom - top else 0;
-                    const inner_w = if (avail_w > m.horiz()) avail_w - m.horiz() else 0;
-                    const inner_h = if (avail_h > m.vert()) avail_h - m.vert() else 0;
+                    const avail_w = right -| left;
+                    const avail_h = bottom -| top;
+                    const inner_w = avail_w -| m.horiz();
+                    const inner_h = avail_h -| m.vert();
                     const cw = @min(child.desired.w, inner_w);
                     const cx = if (right > cw +| m.right) right - cw - m.right else left +| m.left;
                     child.arrange(.{
@@ -164,10 +164,10 @@ pub const DockPanel = struct {
                     right = if (right > cw +| m.horiz()) right - cw - m.horiz() else left;
                 },
                 .top => {
-                    const avail_w = if (right > left) right - left else 0;
-                    const avail_h = if (bottom > top) bottom - top else 0;
-                    const inner_w = if (avail_w > m.horiz()) avail_w - m.horiz() else 0;
-                    const inner_h = if (avail_h > m.vert()) avail_h - m.vert() else 0;
+                    const avail_w = right -| left;
+                    const avail_h = bottom -| top;
+                    const inner_w = avail_w -| m.horiz();
+                    const inner_h = avail_h -| m.vert();
                     const ch = @min(child.desired.h, inner_h);
                     child.arrange(.{
                         .x = left +| m.left,
@@ -178,10 +178,10 @@ pub const DockPanel = struct {
                     top +|= ch +| m.vert();
                 },
                 .bottom => {
-                    const avail_w = if (right > left) right - left else 0;
-                    const avail_h = if (bottom > top) bottom - top else 0;
-                    const inner_w = if (avail_w > m.horiz()) avail_w - m.horiz() else 0;
-                    const inner_h = if (avail_h > m.vert()) avail_h - m.vert() else 0;
+                    const avail_w = right -| left;
+                    const avail_h = bottom -| top;
+                    const inner_w = avail_w -| m.horiz();
+                    const inner_h = avail_h -| m.vert();
                     const ch = @min(child.desired.h, inner_h);
                     const cy = if (bottom > ch +| m.bottom) bottom - ch - m.bottom else top +| m.top;
                     child.arrange(.{

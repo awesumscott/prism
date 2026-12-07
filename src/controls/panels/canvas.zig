@@ -85,8 +85,8 @@ pub const Canvas = struct {
             // Clip to panel bounds.
             const max_w: u16 = if (final.w > pos.x +| m.left) final.w - pos.x -| m.left else 0;
             const max_h: u16 = if (final.h > pos.y +| m.top) final.h - pos.y -| m.top else 0;
-            const cw = @min(child.desired.w, if (max_w > m.right) max_w - m.right else 0);
-            const ch = @min(child.desired.h, if (max_h > m.bottom) max_h - m.bottom else 0);
+            const cw = @min(child.desired.w, max_w -| m.right);
+            const ch = @min(child.desired.h, max_h -| m.bottom);
             child.arrange(.{ .x = cx, .y = cy, .w = cw, .h = ch });
         }
     }

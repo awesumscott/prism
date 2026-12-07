@@ -1,6 +1,5 @@
 //! controls — the widgets (sub-barrel). Leaf controls live here; `panels/` holds the layout
-//! containers and `decorators/` the single-child wrappers. Grows widely: Checkbox, TextInput, Slider,
-//! ProgressBar, List, … (leaves); Dock/Wrap/Canvas (panels); ScrollViewer/Viewbox (decorators).
+//! containers and `decorators/` the single-child wrappers.
 
 const std = @import("std");
 

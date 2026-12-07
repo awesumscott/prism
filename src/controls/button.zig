@@ -9,7 +9,6 @@ const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
-const PixelRect = pixel_surface.PixelRect;
 const invokeAction = @import("../semantic/semantic.zig").invokeAction;
 const Control = core.Control;
 const Keystroke = core.Keystroke;
@@ -26,14 +25,6 @@ pub const Button = struct {
     label: []const u8,
     fg: ?Color = null,
     invoke_caps: CapSet = .{}, // caps the button presents when the user activates it (PUBLIC by default)
-    /// Bevel affordance (Enix's theming.md elevation). A one-row button has no box frame, so the bevel rides the
-    /// bracket chrome: the leading `[ ` inks in the lit token, the trailing ` ]` in the shadowed one —
-    /// the cell-grid analogue of a raised 3-D button. Default is `.raised` (the INTENTIONAL default-look
-    /// change vs the old flat brackets) so a button reads as pressable; `.recessed` (the pressed look)
-    /// inverts the two; `.flat` keeps the old single-color brackets. The label itself always inks fg/
-    /// accent (it's content, not a bevel edge), so an explicit `fg` override and the focus cue are
-    /// unaffected. Per-control by the red-team verdict.
-    elevation: core.Elevation = .raised,
     /// Optional prism `Theme` override for the native-widget draw path. When set, a native backend that
     /// supports owner-draw (win32 BS_OWNERDRAW + WM_DRAWITEM) paints the button using this theme's color
     /// tokens instead of the OS visual style. `null` (default) = OS draws with the system visual style.
@@ -96,11 +87,9 @@ pub const Button = struct {
         // An explicit `fg` override forces both to it (the escape hatch). The label always inks `col`
         // (fg/accent) — content, not a bevel edge. (Elevation light/dark is reserved for a pixel renderer.)
         const edge: Color = self.fg orelse s.theme.bevelCell();
-        const lead = edge;
-        const trail = edge;
-        var x = render.drawText(s, r.x, r.y, end, "[ ", lead);
+        var x = render.drawText(s, r.x, r.y, end, "[ ", edge);
         x = render.drawText(s, x, r.y, end, self.label, col);
-        _ = render.drawText(s, x, r.y, end, " ]", trail);
+        _ = render.drawText(s, x, r.y, end, " ]", edge);
     }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the FIRST real native control). Draws a graphical
@@ -273,19 +262,14 @@ test "Button: a SWAPPED theme drives the focus color end-to-end (the seam works)
 test "Button: cell bevel is uniform — both brackets ink bevel_light (the ']'-invisible regression)" {
     // The metal bug: the trailing ' ]' inked `bevel_dark` (= black = bg) → the closing bracket was
     // INVISIBLE while the lit '[' showed. The cell/ASCII projection now inks BOTH brackets in one
-    // uniform color (`theme.bevelCell` = bevel_light), elevation-independent, so '[' and ']' match.
-    var b = Button.init("Go", &.{}); // default elevation = .raised
+    // uniform color (`theme.bevelCell` = bevel_light), so '[' and ']' match.
+    var b = Button.init("Go", &.{});
     var s = try Surface.init(testing.allocator, 6, 1); // default theme: bevel_light=white, bg=black
     defer s.deinit(testing.allocator);
     renderButton(&b, &s);
     try testing.expectEqual(core.Color.white, s.at(0, 0).fg); // '[' leading bracket = bevelCell (white)
     try testing.expectEqual(core.Color.white, s.at(5, 0).fg); // ']' trailing bracket = SAME (was black=bg → invisible)
     try testing.expectEqual(core.Color.green, s.at(2, 0).fg); // label still inks the theme fg (green)
-    // Elevation does NOT change the cell projection's bevel color — uniform regardless (was inverted).
-    b.elevation = .recessed;
-    renderButton(&b, &s);
-    try testing.expectEqual(core.Color.white, s.at(0, 0).fg); // still uniform bevelCell
-    try testing.expectEqual(core.Color.white, s.at(5, 0).fg);
 }
 
 test "Button: an explicit per-instance fg overrides the theme (escape hatch)" {
@@ -506,7 +490,7 @@ test "Button native paint: a cell-only theme (pixel == null) does NOT engage nat
 test "Button native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
     // Adding the `paint` vtable must not perturb the existing cell projection. Render the
     // default-theme Button through the cell path and assert the same contract the cell tests already pin.
-    var b = Button.init("Go", &.{}); // elevation = .raised (defaults)
+    var b = Button.init("Go", &.{});
     var s = try Surface.init(testing.allocator, 6, 1); // default theme (black/green)
     defer s.deinit(testing.allocator);
     renderButton(&b, &s);

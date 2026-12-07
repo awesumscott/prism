@@ -1,4 +1,4 @@
-//! panels — layout containers (sub-barrel). Grows here: Dock, Wrap, Canvas, Uniform, …
+//! panels — layout containers (sub-barrel): StackPanel, Grid, DockPanel, WrapPanel, Canvas, UniformGrid, TileBox.
 
 const std = @import("std");
 

@@ -295,7 +295,6 @@ pub const Pagination = struct {
                     self.idx.next(&self.control, .measure, self.on_change);
                     return true;
                 },
-                .tab, .escape => return false, // Tab / Escape: pass through
                 else => return false,
             },
             .text => |cp| switch (cp) {

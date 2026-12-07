@@ -226,14 +226,14 @@ pub const WrapPanel = struct {
                         const cx = main_cursor +| attrs.margin.left;
                         const cy = cross_cursor +| attrs.margin.top;
                         const cw = child.desired.w;
-                        const ch = if (lh > attrs.margin.vert()) lh - attrs.margin.vert() else 0;
+                        const ch = lh -| attrs.margin.vert();
                         child.arrange(inside(.{ .x = cx, .y = cy, .w = cw, .h = ch }, final));
                         main_cursor +|= cw +| attrs.margin.horiz();
                     },
                     .vertical => {
                         const cx = cross_cursor +| attrs.margin.left;
                         const cy = main_cursor +| attrs.margin.top;
-                        const cw = if (lh > attrs.margin.horiz()) lh - attrs.margin.horiz() else 0;
+                        const cw = lh -| attrs.margin.horiz();
                         const ch = child.desired.h;
                         child.arrange(inside(.{ .x = cx, .y = cy, .w = cw, .h = ch }, final));
                         main_cursor +|= ch +| attrs.margin.vert();

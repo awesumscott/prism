@@ -193,8 +193,8 @@ pub const Grid = struct {
             child.arrange(.{
                 .x = x +| mx,
                 .y = y +| my,
-                .w = if (cw > mw) cw - mw else 0,
-                .h = if (ch > mh) ch - mh else 0,
+                .w = cw -| mw,
+                .h = ch -| mh,
             });
         }
     }

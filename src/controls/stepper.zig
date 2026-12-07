@@ -301,7 +301,6 @@ pub const Stepper = struct {
                     self.idx.next(&self.control, .visual, self.on_change);
                     return true;
                 },
-                .tab, .escape => return false,
                 else => return false,
             },
         }

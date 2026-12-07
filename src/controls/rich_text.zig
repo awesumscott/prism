@@ -166,7 +166,8 @@ pub const RichText = struct {
 
     /// The runs' text, concatenated into `plain_buf` (cut at `PLAIN_CAP`). Valid until the next call. The
     /// walk that reads it is single-threaded and the buffer is scratch, hence the const-cast (the
-    /// `ContextMenu` stubs' precedent).
+    /// `ContextMenu` stubs' precedent). The vtable hands this a `*const Control`, so a `RichText` MUST be a
+    /// `var`: one in read-only memory (a `const` global) would fault on this write.
     fn plain(c: *const Control) []const u8 {
         const self: *RichText = @constCast(@as(*const RichText, @fieldParentPtr("control", c)));
         self.plain_buf = .{};

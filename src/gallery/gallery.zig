@@ -27,6 +27,8 @@ const std = @import("std");
 const prism = @import("../prism.zig"); // the flat public barrel (relative self-reference — the library's own way in)
 
 pub const NUM_PAGES = 8;
+/// The most focus items any page has (Values: Slider, NumericUpDown, Stepper, ColorPicker, TimePicker, ScrollBar).
+pub const MAX_PAGE_FOCUS = 6;
 
 /// How many HOST pages `GalleryScene.addPage` can append after the 8 built-in ones (the Win32 checks
 /// pages of `examples/win32_gallery.zig` ride this; the Enix host adds none).
@@ -156,7 +158,7 @@ pub const GalleryScene = struct {
     p0_bar: prism.ProgressBar = undefined,
     p0_sep: prism.Separator = undefined,
     p0_lbl: prism.TextBlock = undefined,
-    p0_kids: [10]*prism.Control = undefined,
+    p0_kids: [9]*prism.Control = undefined,
     p0_panel: prism.StackPanel = undefined,
 
     // === Page 1 "Text": TextArea, RichText, ComboBox, Badge, Avatar, Tag, Spinner
@@ -211,7 +213,7 @@ pub const GalleryScene = struct {
     p5_exp: prism.Expander = undefined, // interactive: Enter toggles
     p5_acc_la: prism.TextBlock = undefined,
     p5_acc_lb: prism.TextBlock = undefined,
-    p5_acc: prism.Accordion = undefined, // section headers in ring after fixup
+    p5_acc: prism.Accordion = undefined, // its section headers are focus items; `childrenFn` seats their back-pointers
     p5_split_l: prism.TextBlock = undefined,
     p5_split_r: prism.TextBlock = undefined,
     p5_split: prism.SplitView = undefined, // interactive: Left/Right adjust divider
@@ -248,7 +250,7 @@ pub const GalleryScene = struct {
     p7_ph_menu: prism.TextBlock = undefined,
     p7_ph_msgbox: prism.TextBlock = undefined,
     p7_ph_remote: prism.TextBlock = undefined,
-    p7_kids: [10]*prism.Control = undefined,
+    p7_kids: [9]*prism.Control = undefined,
     p7_panel: prism.StackPanel = undefined,
 
     // === TabControl + outer Border ===
@@ -292,15 +294,14 @@ pub const GalleryScene = struct {
         self.p0_field = prism.TextInput.init();
         self.p0_bar = prism.ProgressBar.init("progress");
         self.p0_bar.setValue(0.6);
-        self.p0_sep = prism.Separator.init();
+        self.p0_sep = prism.Separator.init(.horizontal);
         self.p0_lbl = prism.TextBlock.init("TextBlock: static label (display only)");
         self.p0_kids = .{
             &self.p0_hdr.control, &self.p0_btn.control, &self.p0_chk.control,
             &self.p0_ra.control,  &self.p0_rb.control,  &self.p0_field.control,
             &self.p0_bar.control, &self.p0_sep.control, &self.p0_lbl.control,
-            &self.p0_lbl.control, // filler to reach 10 (same pointer, harmless dupe)
         };
-        self.p0_panel = prism.StackPanel.init(self.p0_kids[0..9]);
+        self.p0_panel = prism.StackPanel.init(&self.p0_kids);
 
         // ── Page 1: Text ───────────────────────────────────────────────────────────────────────────
         self.p1_hdr = prism.TextBlock.init("[ Text controls ]");
@@ -465,13 +466,13 @@ pub const GalleryScene = struct {
         self.p7_ph_remote = prism.TextBlock.init("[remote_pane] needs live remote peer");
 
         self.p7_kids = .{
-            &self.p7_hdr.control,     &self.p7_completion.control,
-            &self.p7_popup.control,   &self.p7_tip.control,
-            &self.p7_ctx.control,     &self.p7_console.control,
-            &self.p7_ph_menu.control, &self.p7_ph_msgbox.control,
-            &self.p7_ph_remote.control, &self.p7_ph_remote.control, // filler (9 real kids)
+            &self.p7_hdr.control,       &self.p7_completion.control,
+            &self.p7_popup.control,     &self.p7_tip.control,
+            &self.p7_ctx.control,       &self.p7_console.control,
+            &self.p7_ph_menu.control,   &self.p7_ph_msgbox.control,
+            &self.p7_ph_remote.control,
         };
-        self.p7_panel = prism.StackPanel.init(self.p7_kids[0..9]);
+        self.p7_panel = prism.StackPanel.init(&self.p7_kids);
 
         // ── TabControl: 8 pages (TabControl itself = one of the 49 controls) ─────────────────────────
         self.tab_pages = .{
@@ -543,9 +544,9 @@ pub const GalleryScene = struct {
     }
 
     /// Fill `out` with the INTERACTIVE (on_keystroke) controls on `p`, in tab order — the host's FocusRing
-    /// items for that page (incl. the Accordion section headers, valid after `init`'s _accordion fixup).
-    /// Returns the count written. `out` must hold ≥ 8 (the widest page's item count).
-    pub fn pageFocusItems(self: *GalleryScene, p: usize, out: []*prism.Control) usize {
+    /// items for that page (incl. the Accordion section headers, whose `_accordion` back-pointers `Accordion.childrenFn` seats on the first walk).
+    /// Returns the count written; `MAX_PAGE_FOCUS` is the widest page's item count.
+    pub fn pageFocusItems(self: *GalleryScene, p: usize, out: *[MAX_PAGE_FOCUS]*prism.Control) usize {
         var n: usize = 0;
         switch (p) {
             0 => { // Basic: Button, Checkbox, RadioA, RadioB, TextInput
@@ -652,7 +653,7 @@ test "GalleryScene: init builds an 8-page tree; root() is the outer Border" {
     try testing.expect(scene.root() == &scene.outer.control);
     try testing.expectEqual(@as(usize, 0), scene.page());
     // The TabControl carries all 8 pages.
-    try testing.expectEqual(@as(usize, NUM_PAGES), scene.tab_pages.len);
+    try testing.expectEqual(@as(usize, NUM_PAGES), scene.tab_ctl.pages.len);
     // The allocating controls populated their rows (revert-proof for the alloc threading).
     try testing.expectEqual(@as(usize, LIST_LEN), scene.p4_lst.items.len);
     try testing.expect(scene.p4_tv.rows.len >= 3); // 3 roots (branch expanded → +2 children)
@@ -702,7 +703,7 @@ test "GalleryScene: pageFocusItems returns each page's interactive controls in t
     defer arena.deinit();
     var scene: GalleryScene = undefined;
     try scene.init(arena.allocator());
-    var items: [8]*prism.Control = undefined;
+    var items: [MAX_PAGE_FOCUS]*prism.Control = undefined;
     try testing.expectEqual(@as(usize, 5), scene.pageFocusItems(0, &items)); // Basic: 5 interactive
     try testing.expect(items[0] == &scene.p0_btn.control);
     try testing.expectEqual(@as(usize, 6), scene.pageFocusItems(2, &items)); // Values: 6
@@ -725,7 +726,7 @@ test "GalleryScene: Page 4 long list — ScrollViewer wrapper + follow_sv wired 
     // The scrollbar gutter is enabled.
     try testing.expect(scene.p4_sv_lst.show_scrollbar);
     // pageFocusItems for page 4 still exposes the List (not the ScrollViewer) as the focus target.
-    var items: [8]*prism.Control = undefined;
+    var items: [MAX_PAGE_FOCUS]*prism.Control = undefined;
     try testing.expectEqual(@as(usize, 4), scene.pageFocusItems(4, &items));
     try testing.expect(items[0] == &scene.p4_lst.control); // List gets focus (not the SV)
 }
@@ -745,7 +746,7 @@ test "GalleryScene: addPage appends host pages to the strip; navigation wraps ov
     try testing.expectEqual(@as(usize, NUM_PAGES), scene.page());
     try testing.expectEqual(@as(usize, 0), scene.nextPage()); // wraps over the extra page too
     try testing.expectEqual(@as(usize, NUM_PAGES), scene.prevPage());
-    var items: [8]*prism.Control = undefined;
+    var items: [MAX_PAGE_FOCUS]*prism.Control = undefined;
     try testing.expectEqual(@as(usize, 0), scene.pageFocusItems(NUM_PAGES, &items)); // no scene focus items
     var i: usize = 1;
     while (i < MAX_EXTRA_PAGES) : (i += 1) try scene.addPage("x", &extra.control);

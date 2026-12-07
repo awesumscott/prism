@@ -909,8 +909,8 @@ test "TreeView: activate_at click sets the cursor to the clicked row AND toggles
     try testing.expect(!roots[1].expanded);
 
     // Click row 1 ("two") at screen y = rect.y(0)+1 = 1. activate_at maps y→row 1, moves cursor, toggles.
-    // The hit `target` is the deepest control under the point (the TreeItem's inline label field); what
-    // matters is the activate_at fallback fired on the TreeView ancestor — asserted via the state below.
+    // The hit `target` is the deepest control under the point, the row's TreeItem; what matters is the
+    // activate_at fallback fired on the TreeView ancestor — asserted via the state below.
     try testing.expect(prism_pointerDown(&tv.control, 1, 1, .{}) != null); // a row was under the point
     try testing.expectEqual(@as(usize, 1), tv.cursor); // a click SELECTED the clicked row (mirrors Up/Down)
     try testing.expect(roots[1].expanded); // …and EXPANDED it (mirrors Enter) — the metal gap, closed

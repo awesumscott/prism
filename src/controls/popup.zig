@@ -19,8 +19,7 @@
 //!     entry and consumes that press (the click does NOT also reach the tree). Default off, so the policy
 //!     above stays the host's unless it asks.
 //!   * INSIDE-CLICK → routed normally (the child's controls invoke under their caps).
-//! The Popup documents this contract and provides the helper (`wantsClose`) so every host
-//! implements it identically, but the policy mechanism (which pointer events exist, when to pop) lives in
+//! The Popup documents this contract, but the policy mechanism (which pointer events exist, when to pop) lives in
 //! the host because only the host owns the input devices. `ContextMenu` follows the same contract.
 //!
 //! **Semantic face**: `role = .group` (a container; the child carries the interactive roles).
@@ -103,13 +102,6 @@ pub const Popup = struct {
         const b = 2 *| self.inset;
         const rect = rectFor(.{ .w = outer.w -| b, .h = outer.h -| b }, self.inset, ax, ay, bounds);
         _ = try layer.push(&self.control, rect, anchor);
-    }
-
-    /// Should an outside-click close this popup? The host hit-tests a click against the overlay; a null
-    /// (missed everything) hit means it landed outside ⇒ true. Centralizes the light-dismiss rule so hosts
-    /// agree. (`overlay_hit` is the host's `OverlayLayer.hitTest` result for the click point.)
-    pub fn wantsClose(overlay_hit: ?*const Control) bool {
-        return overlay_hit == null;
     }
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
@@ -225,13 +217,6 @@ test "Popup: renders a bordered box with the child inside (ascii7)" {
     // child text inside the border at (r.x+1, r.y+1)
     try testing.expectEqualStrings("h", s.at(r.x + 1, r.y + 1).glyph());
     try testing.expectEqualStrings("i", s.at(r.x + 2, r.y + 1).glyph());
-}
-
-test "Popup: wantsClose on an outside (null) hit" {
-    var body = TextBlock.init("x");
-    // The light-dismiss rule: a click that missed every overlay (null hit) ⇒ close.
-    try testing.expect(Popup.wantsClose(null));
-    try testing.expect(!Popup.wantsClose(&body.control)); // a hit inside ⇒ keep open
 }
 
 test "Popup: role = .group" {

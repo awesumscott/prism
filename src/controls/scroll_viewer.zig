@@ -203,7 +203,7 @@ pub const ScrollViewer = struct {
         const ratio: f32 = std.math.clamp(@as(f32, @floatFromInt(view_h)) / child_h_f, 0.0, 1.0);
         const raw_len: u32 = @intFromFloat(@max(1.0, @round(ratio * @as(f32, @floatFromInt(track_h)))));
         const thumb_h = @min(raw_len, track_h);
-        return .{ .thumb_h = thumb_h, .travel = track_h - thumb_h, .max_scroll = if (child_h > view_h) child_h - view_h else 0 };
+        return .{ .thumb_h = thumb_h, .travel = track_h - thumb_h, .max_scroll = child_h -| view_h };
     }
 
     /// The thumb's top within the track for the current offset.
@@ -299,8 +299,8 @@ pub const ScrollViewer = struct {
     /// The `pointer-model.md` at_limit rule for a wheel delta too small to move a whole unit: taken unless
     /// every axis it pushes on is already at that limit (whose remainder is dropped).
     fn partialWheelTaken(self: *ScrollViewer, ev: pointer.WheelEvent, vp: Size) bool {
-        const max_x: u16 = if (self.child_w > vp.w) self.child_w - vp.w else 0;
-        const max_y: u16 = if (self.child_h > vp.h) self.child_h - vp.h else 0;
+        const max_x: u16 = self.child_w -| vp.w;
+        const max_y: u16 = self.child_h -| vp.h;
         var taken = false;
         if (ev.dy != 0) {
             const at_limit = if (ev.dy > 0) self.scroll_y >= max_y else self.scroll_y == 0;
@@ -343,8 +343,8 @@ pub const ScrollViewer = struct {
     /// Clamp the scroll offset so the viewport never scrolls past the child's content.
     fn clampScroll(self: *ScrollViewer) void {
         const vp = self.viewport();
-        const max_x: u16 = if (self.child_w > vp.w) self.child_w - vp.w else 0;
-        const max_y: u16 = if (self.child_h > vp.h) self.child_h - vp.h else 0;
+        const max_x: u16 = self.child_w -| vp.w;
+        const max_y: u16 = self.child_h -| vp.h;
         self.scroll_x = @min(self.scroll_x, max_x);
         self.scroll_y = @min(self.scroll_y, max_y);
     }
@@ -1335,9 +1335,9 @@ test "ScrollViewer: the native paint vtable + paints_subtree leaf flag are wired
 // runs. The destination `PixelSurface`/`PixelPainter` are built on a separate, healthy allocator
 // (`testing.allocator`) — only the ScrollViewer's own private scratch is starved.
 
-test "ScrollViewer paintFn: PixelSurface scratch OOM (scroll_viewer.zig:428) increments child_composite_oom" {
+test "ScrollViewer paintFn: PixelSurface scratch OOM (the band `PixelSurface.init`) increments child_composite_oom" {
     // fail_index = 0: the VERY FIRST allocation `self.alloc` sees fails — that's the `PixelSurface.init`
-    // call at the top of the child_blit block (scroll_viewer.zig:428).
+    // call at the top of the child_blit block.
     var failing = std.testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
     var t = TextBlock.init("x");
     var sv = ScrollViewer.init(failing.allocator(), &t.control);
@@ -1356,9 +1356,9 @@ test "ScrollViewer paintFn: PixelSurface scratch OOM (scroll_viewer.zig:428) inc
     try testing.expectEqual(@as(u64, 1), sv.child_composite_oom); // the miss is now LOUD
 }
 
-test "ScrollViewer paintFn: CellAdapter scratch OOM (scroll_viewer.zig:436) increments child_composite_oom" {
+test "ScrollViewer paintFn: CellAdapter scratch OOM (the `CellAdapter.init` cell Surface) increments child_composite_oom" {
     // fail_index = 1: the FIRST allocation (PixelSurface.init, the pixel band) succeeds; the SECOND
-    // (CellAdapter.init's cell Surface, scroll_viewer.zig:436) fails. Isolates the SECOND swallow site
+    // (CellAdapter.init's cell Surface) fails. Isolates the SECOND swallow site
     // from the first — both `catch` arms must independently signal, not just the earlier one.
     var failing = std.testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 1 });
     var t = TextBlock.init("x");

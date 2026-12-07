@@ -240,11 +240,6 @@ test "ToolBar: background fill uses bevel_light color; last row uses border colo
     tb.control.arrange(.{ .x = 0, .y = 0, .w = 5, .h = 2 });
     var s = try Surface.init(testing.allocator, 5, 2);
     defer s.deinit(testing.allocator);
-    // Render background only (no children that paint over the right edge).
-    const bv = ToolBar.init(&.{});
-    _ = s.at(4, 0); // just access; the real test is via render
-    _ = bv;
-
     tb.control.render(&s);
     // The background cells in row 0 carry bevel_light color; row 1 carries border color.
     // x=4 (past the TextBlock "x" at x=0) should be the raw background.

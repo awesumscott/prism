@@ -103,12 +103,12 @@ pub const StackPanel = struct {
             const main_spent = main +| pre_gap +| margin_main;
             const child_avail = switch (orientation) {
                 .vertical => Size{
-                    .w = if (avail.w > margin_cross) avail.w - margin_cross else 0,
-                    .h = if (avail.h > main_spent) avail.h - main_spent else 0,
+                    .w = avail.w -| margin_cross,
+                    .h = avail.h -| main_spent,
                 },
                 .horizontal => Size{
-                    .w = if (avail.w > main_spent) avail.w - main_spent else 0,
-                    .h = if (avail.h > margin_cross) avail.h - margin_cross else 0,
+                    .w = avail.w -| main_spent,
+                    .h = avail.h -| margin_cross,
                 },
             };
             const d = child.measure(child_avail, ctx);
@@ -151,9 +151,9 @@ pub const StackPanel = struct {
                         continue;
                     }
                     const remaining_h = bottom - y;
-                    const ch = @min(child.desired.h, if (remaining_h > margin.bottom) remaining_h - margin.bottom else 0);
+                    const ch = @min(child.desired.h, remaining_h -| margin.bottom);
                     const cross_origin = final.x +| margin.left;
-                    const cross_avail: u16 = if (final.w > margin.horiz()) final.w - margin.horiz() else 0;
+                    const cross_avail: u16 = final.w -| margin.horiz();
                     const child_x, const child_w = alignCross(attrs.cross_align, cross_origin, cross_avail, child.desired.w);
                     child.arrange(.{ .x = child_x, .y = y, .w = child_w, .h = ch });
                     y +|= ch +| margin.bottom;
@@ -172,9 +172,9 @@ pub const StackPanel = struct {
                         continue;
                     }
                     const remaining_w = right - x;
-                    const cw = @min(child.desired.w, if (remaining_w > margin.right) remaining_w - margin.right else 0);
+                    const cw = @min(child.desired.w, remaining_w -| margin.right);
                     const cross_origin = final.y +| margin.top;
-                    const cross_avail: u16 = if (final.h > margin.vert()) final.h - margin.vert() else 0;
+                    const cross_avail: u16 = final.h -| margin.vert();
                     const child_y, const child_h = alignCross(attrs.cross_align, cross_origin, cross_avail, child.desired.h);
                     child.arrange(.{ .x = x, .y = child_y, .w = cw, .h = child_h });
                     x +|= cw +| margin.right;
@@ -191,12 +191,12 @@ pub const StackPanel = struct {
             .start => .{ cross_origin, @min(desired_cross, cross_avail) },
             .end => blk: {
                 const sz = @min(desired_cross, cross_avail);
-                const offset = cross_origin +| (if (cross_avail > sz) cross_avail - sz else 0);
+                const offset = cross_origin +| (cross_avail -| sz);
                 break :blk .{ offset, sz };
             },
             .center => blk: {
                 const sz = @min(desired_cross, cross_avail);
-                const slack = if (cross_avail > sz) cross_avail - sz else 0;
+                const slack = cross_avail -| sz;
                 break :blk .{ cross_origin +| (slack / 2), sz };
             },
         };

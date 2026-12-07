@@ -51,7 +51,7 @@ pub const Checkbox = struct {
 
     /// The marks this checkbox renders: its per-instance override, else the library policy's choice.
     /// Only `.unicode` has ballot boxes; `.cp437` (no ballot box) and `.ascii7` use `[ ]`/`[x]`.
-    fn currentMarks(self: anytype) Marks {
+    fn currentMarks(self: *const Checkbox) Marks {
         if (self.marks) |m| return m;
         return switch (core.glyphs.current()) {
             .unicode => unicode,
@@ -147,11 +147,8 @@ pub const Checkbox = struct {
         // on those. Discriminate by the first byte: ASCII `[` vs UTF-8 leading byte of ☐ (0xE2).
         const apply_bevel = self.elevation != .flat and m.off.len >= 4 and m.off[0] == '[';
         if (apply_bevel) {
-            // Render `[` in lit color, inner mark + space in col, `]` in shadow color, trailing space in col.
-            // `bv.light` = the "lit edge" color (top+left for raised, bottom+right for recessed per the
-            // Elevation contract); the left bracket IS the left edge.
-            // Cell/ASCII projection: both brackets ink in ONE uniform color (`theme.bevelCell`) — a
-            // two-tone `[`/`]` reads as a bug, and the old `]`=bevel_dark vanished on a black bg.
+            // Render both brackets in ONE uniform color (`theme.bevelCell`) — a two-tone `[`/`]` reads as a bug, and
+            // a `]` in the shadow color vanished on a black bg — with the inner mark + the trailing space in col.
             const edge = s.theme.bevelCell();
             var x = render.drawText(s, r.x, r.y, end, "[", edge);
             // inner mark: the glyph between the brackets of the current mark (`[x] `, `[*] `, ...)

@@ -18,7 +18,7 @@ pub export fn prism_accordion_new(t: ?*cabi.PrismTree, sections: ?[*]const Prism
         tree.last_error = cabi.PRISM_ERR_NULL;
         return null;
     }
-    // Accordion's own `_children_buf`/`_children_len` are fixed at `prism.AccordionMaxSections * 2`
+    // Accordion's own `_children_buf` is fixed at `prism.AccordionMaxSections * 2`
     // (accordion.zig) -- more sections than that would write out of bounds in `childrenFn`.
     if (sections_n > prism.AccordionMaxSections) {
         tree.last_error = cabi.PRISM_ERR_ARG;

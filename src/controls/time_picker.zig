@@ -31,8 +31,12 @@ const Color = core.Color;
 const Theme = core.Theme;
 const glyphs = core.glyphs;
 
-/// The drawn cell-grid text: `HH:MM`, a space, and the two spin glyphs (one column each).
-const DRAWN = "HH:MM ^v";
+/// The clock text measured as digits (`HH:MM`: every hour and minute is two digits), and the two spin glyphs (one
+/// column each, `^v` in ASCII).
+const CLOCK = "00:00";
+const SPIN = "^v";
+/// The drawn cell-grid text: the clock, a space and the spin glyphs. `naturalW` measures exactly these parts.
+const DRAWN = CLOCK ++ " " ++ SPIN;
 /// Minimum width: the drawn text's columns.
 pub const TIME_PICKER_W: u16 = DRAWN.len;
 
@@ -172,8 +176,8 @@ pub const TimePicker = struct {
     /// the text, and a square spin box one line high; cells, `"HH:MM "` and the two arrow glyphs
     /// (`TIME_PICKER_W`).
     pub fn naturalW(ctx: core.LayoutContext) u16 {
-        if (ctx.pixel == null) return ctx.textWidth("00:00 ") +| ctx.indicatorW("^v");
-        return 2 *| ctx.fieldInset() +| ctx.textWidth("00:00") +| ctx.line_height;
+        if (ctx.pixel == null) return ctx.textWidth(CLOCK ++ " ") +| ctx.indicatorW(SPIN);
+        return 2 *| ctx.fieldInset() +| ctx.textWidth(CLOCK) +| ctx.line_height;
     }
 
     fn renderFn(c: *const Control, s: *Surface) void {

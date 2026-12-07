@@ -88,7 +88,7 @@ pub const Expander = struct {
         }
 
         // Expanded: measure content with the remaining height.
-        const content_avail_h: u16 = if (avail.h > header_h) avail.h - header_h else 0;
+        const content_avail_h: u16 = avail.h -| header_h;
         const content_size = self.content.measure(
             .{ .w = avail.w, .h = content_avail_h },
             ctx,
@@ -105,7 +105,7 @@ pub const Expander = struct {
         const header_h = self._header_h;
         if (self.expanded) {
             const content_y = final.y +| header_h;
-            const content_h: u16 = if (final.h > header_h) final.h - header_h else 0;
+            const content_h: u16 = final.h -| header_h;
             self.content.arrange(.{
                 .x = final.x,
                 .y = content_y,

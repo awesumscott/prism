@@ -425,10 +425,8 @@ test "Slider: thumbCol proportional to track width" {
     // value=max → thumb col 9
     try testing.expectEqual(@as(u16, 9), sl.thumbCol(10));
     sl.setValue(5);
-    // value=5/10=0.5 → round(0.5 * 9) = round(4.5) = 5 (Zig round rounds to nearest even → 4 or 5)
-    // We accept 4 or 5 here; just check it's in range
-    const col = sl.thumbCol(10);
-    try testing.expect(col >= 4 and col <= 5);
+    // value=5/10=0.5 → round(0.5 * 9) = round(4.5) = 5 (`@round` rounds half away from zero)
+    try testing.expectEqual(@as(u16, 5), sl.thumbCol(10));
 }
 
 test "Slider: signal binding — sig.set drives value, invalidates control" {

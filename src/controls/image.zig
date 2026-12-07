@@ -732,7 +732,7 @@ test "Image.renderSourceInto: a smaller area crops, and no source or a short buf
 test "Image.fromControl: an Image is found, any other control is not" {
     var img = Image.init("");
     try testing.expect(Image.fromControl(&img.control) == &img);
-    var sp = @import("separator.zig").Separator.init();
+    var sp = @import("separator.zig").Separator.init(.horizontal);
     try testing.expect(Image.fromControl(&sp.control) == null);
 }
 
