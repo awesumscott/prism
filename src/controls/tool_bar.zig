@@ -205,7 +205,7 @@ test "ToolBar: empty toolbar measures zero width" {
 test "ToolBar: role = .group, not focusable, maps to WidgetKind.toolbar" {
     var tb = ToolBar.init(&.{});
     try testing.expectEqual(core.Role.group, tb.control.role);
-    try testing.expect(tb.control.on_key == null);
+    try testing.expect(!tb.control.takesKeys());
     try testing.expect(tb.control.vtable.widget != null);
     const wgt = tb.control.vtable.widget.?(&tb.control);
     try testing.expectEqual(core.WidgetKind.toolbar, wgt.kind);

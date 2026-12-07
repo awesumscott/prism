@@ -31,6 +31,7 @@ const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 const invokeAction = @import("../semantic/semantic.zig").invokeAction;
 const Control = core.Control;
+const Keystroke = core.Keystroke;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
@@ -83,7 +84,7 @@ pub const RadioButton = struct {
                 .role = .toggle,
                 .name = label,
                 .actions = &actions,
-                .on_key = onKey,
+                .on_keystroke = onKeystroke,
             },
             .label = label,
             .index = index,
@@ -127,8 +128,16 @@ pub const RadioButton = struct {
         self.select();
     }
 
-    fn onKey(c: *Control, key: u21) bool {
-        if (key == ' ' or key == '\r' or key == '\n') {
+    /// Enter or Space.
+    fn isActivate(ks: Keystroke) bool {
+        return switch (ks) {
+            .text => |cp| cp == ' ',
+            .chord => |ch| ch.key == .enter,
+        };
+    }
+
+    fn onKeystroke(c: *Control, ks: Keystroke) bool {
+        if (isActivate(ks)) {
             const self: *RadioButton = @fieldParentPtr("control", c);
             invokeAction(c, .toggle, self.invoke_caps) catch {};
             return true;
@@ -282,17 +291,17 @@ test "RadioButton: Space/Enter route through the cap-checked action and select t
     var rb = RadioButton.init("Beta", 1, &group);
 
     // Press Space on Beta → it becomes selected
-    try testing.expect(rb.control.on_key.?(&rb.control, ' '));
+    try testing.expect(rb.control.keystroke(Keystroke.char(' ')));
     try testing.expect(rb.isChecked());
     try testing.expect(!ra.isChecked());
 
     // Press Enter on Alpha → Alpha becomes selected again
-    try testing.expect(ra.control.on_key.?(&ra.control, '\r'));
+    try testing.expect(ra.control.keystroke(Keystroke.key(.enter)));
     try testing.expect(ra.isChecked());
     try testing.expect(!rb.isChecked());
 
     // A non-activating key is not consumed
-    try testing.expect(!rb.control.on_key.?(&rb.control, 'x'));
+    try testing.expect(!rb.control.keystroke(Keystroke.char('x')));
 }
 
 test "RadioButton: on_change fires when selection changes" {
@@ -612,4 +621,23 @@ test "RadioButton hover face: hover_mix 0 and disabled paint their un-hovered pi
     }
     try testing.expect(ring);
     try testing.expect(e.get(6, 7) != f.get(6, 7));
+}
+
+test "RadioButton: wires on_keystroke; Enter and Space activate, other keys do not" {
+    var group = Signal(usize).init(0);
+    var rb = RadioButton.init("Beta", 1, &group);
+    try testing.expect(rb.control.on_keystroke != null);
+    try testing.expect(rb.control.keystroke(Keystroke.key(.enter)));
+    try testing.expectEqual(@as(usize, 1), group.get());
+    group.set(0);
+    try testing.expect(rb.control.keystroke(Keystroke.char(' ')));
+    try testing.expectEqual(@as(usize, 1), group.get());
+    group.set(0);
+    try testing.expect(rb.control.keystroke(Keystroke.with(.enter, .{ .alt = true })));
+    try testing.expectEqual(@as(usize, 1), group.get());
+    group.set(0);
+    try testing.expect(!rb.control.keystroke(Keystroke.with(.m, .{ .ctrl = true })));
+    try testing.expect(!rb.control.keystroke(Keystroke.char(0xF003)));
+    try testing.expect(!rb.control.keystroke(Keystroke.key(.arrow_down)));
+    try testing.expectEqual(@as(usize, 0), group.get());
 }

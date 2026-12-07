@@ -362,7 +362,7 @@ test "Image: alt text mirrored to control.name for semantic projection" {
 test "Image: role = .region, not focusable, no native widget" {
     const img = Image.init("x");
     try testing.expectEqual(core.Role.region, img.control.role);
-    try testing.expect(img.control.on_key == null);
+    try testing.expect(!img.control.takesKeys());
     try testing.expect(img.control.vtable.widget == null);
 }
 

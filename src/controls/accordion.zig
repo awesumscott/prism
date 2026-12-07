@@ -15,6 +15,7 @@ const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
+const Keystroke = core.Keystroke;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
@@ -89,7 +90,7 @@ pub const Accordion = struct {
                 .role = .region,
                 .name = sec.title,
                 .actions = &section_actions,
-                .on_key = headerOnKey,
+                .on_keystroke = headerOnKeystroke,
             };
         }
         return acc;
@@ -314,8 +315,16 @@ pub const Accordion = struct {
         painter.drawText(mk_x +| mk +| @as(u32, m.control_pad), r.y +| pad, sec.title, col_rgba, bg_rgba);
     }
 
-    fn headerOnKey(c: *Control, key: u21) bool {
-        if (key == '\r' or key == '\n' or key == ' ') {
+    /// Enter or Space.
+    fn isActivate(ks: Keystroke) bool {
+        return switch (ks) {
+            .text => |cp| cp == ' ',
+            .chord => |ch| ch.key == .enter,
+        };
+    }
+
+    fn headerOnKeystroke(c: *Control, ks: Keystroke) bool {
+        if (isActivate(ks)) {
             const sec = sectionFromHeader(c);
             sec._accordion.toggle(sec._index);
             return true;
@@ -406,11 +415,11 @@ test "Accordion: Enter/Space on a header toggles its section" {
     var acc = Accordion.init(&secs, false);
     _ = &acc; // acc is only accessed through secs[0].header_ctrl._accordion (set by init)
     try testing.expect(!secs[0].expanded);
-    try testing.expect(secs[0].header_ctrl.on_key.?(&secs[0].header_ctrl, '\r'));
+    try testing.expect(secs[0].header_ctrl.keystroke(Keystroke.key(.enter)));
     try testing.expect(secs[0].expanded);
-    try testing.expect(secs[0].header_ctrl.on_key.?(&secs[0].header_ctrl, ' '));
+    try testing.expect(secs[0].header_ctrl.keystroke(Keystroke.char(' ')));
     try testing.expect(!secs[0].expanded);
-    try testing.expect(!secs[0].header_ctrl.on_key.?(&secs[0].header_ctrl, 'x'));
+    try testing.expect(!secs[0].header_ctrl.keystroke(Keystroke.char('x')));
 }
 
 fn buildAccordionInADeadFrame(secs: []Section) Accordion {
@@ -426,7 +435,7 @@ test "Accordion: a by-value init()'d accordion MOVED to its final home is the on
     acc.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 4 });
     try testing.expectEqual(&acc, secs[0]._accordion);
     acc.control.needs_measure = false;
-    try testing.expect(secs[0].header_ctrl.on_key.?(&secs[0].header_ctrl, '\r'));
+    try testing.expect(secs[0].header_ctrl.keystroke(Keystroke.key(.enter)));
     try testing.expect(secs[0].expanded);
     try testing.expect(acc.control.needs_measure); // THIS accordion relayouts, not a dead copy of it
 }
@@ -659,4 +668,23 @@ test "Accordion: measureFn arrow_w uses ctx.textWidth (revert-proof: scaled ctx 
     const d_scaled = acc.control.measure(.{ .w = 120, .h = 30 }, scaled_ctx);
     // "> " = 6 (scaled), "AB" = 6 (scaled) → header 12. Raw constant 2+2=4 would give 4+6=10, not 12.
     try testing.expectEqual(@as(u16, 12), d_scaled.w);
+}
+
+test "Accordion: wires on_keystroke; Enter and Space activate, other keys do not" {
+    var c1 = TextBlock.init("body");
+    var secs = [_]Section{.{ .title = "S1", .content = &c1.control }};
+    var acc = Accordion.init(&secs, false);
+    _ = &acc;
+    const h = &secs[0].header_ctrl;
+    try testing.expect(h.on_keystroke != null);
+    try testing.expect(h.keystroke(Keystroke.key(.enter)));
+    try testing.expect(secs[0].expanded);
+    try testing.expect(h.keystroke(Keystroke.char(' ')));
+    try testing.expect(!secs[0].expanded);
+    try testing.expect(h.keystroke(Keystroke.with(.enter, .{ .alt = true })));
+    try testing.expect(secs[0].expanded);
+    try testing.expect(!h.keystroke(Keystroke.with(.m, .{ .ctrl = true })));
+    try testing.expect(!h.keystroke(Keystroke.char(0xF003)));
+    try testing.expect(!h.keystroke(Keystroke.key(.arrow_down)));
+    try testing.expect(secs[0].expanded);
 }

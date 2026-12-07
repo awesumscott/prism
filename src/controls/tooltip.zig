@@ -205,7 +205,7 @@ test "Tooltip: renders a bordered label into the overlay (ascii7 frame + text)" 
 test "Tooltip: role = .label, not interactive" {
     const tip = Tooltip.init("x");
     try testing.expectEqual(core.Role.label, tip.control.role);
-    try testing.expect(tip.control.on_key == null);
+    try testing.expect(!tip.control.takesKeys());
     try testing.expectEqual(@as(usize, 0), tip.control.vtable.children(&tip.control).len);
 }
 

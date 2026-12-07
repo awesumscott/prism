@@ -58,7 +58,7 @@ pub const Breadcrumb = struct {
             .control = .{
                 .vtable = &vtable,
                 .role = .group,
-                // No on_key: breadcrumbs are not keyboard-interactive (navigation is triggered via
+                // No on_keystroke: breadcrumbs are not keyboard-interactive (navigation is triggered via
                 // the semantic invoke action, not the key route). Tab-focus falls to the container.
                 // `name` = last segment label (the active/current location in the trail), so an agent
                 // reading the semantic projection knows where the user is without inspecting children.
@@ -232,10 +232,10 @@ test "Breadcrumb: children() always empty (inline text, no child controls)" {
     try testing.expectEqual(@as(usize, 0), bc.control.vtable.children(&bc.control).len);
 }
 
-test "Breadcrumb: role = .group, no on_key, no native widget" {
+test "Breadcrumb: role = .group, no on_keystroke, no native widget" {
     const bc = Breadcrumb.init(&.{.{ .label = "X" }});
     try testing.expectEqual(core.Role.group, bc.control.role);
-    try testing.expect(bc.control.on_key == null);
+    try testing.expect(!bc.control.takesKeys());
     try testing.expect(bc.control.vtable.widget == null);
 }
 

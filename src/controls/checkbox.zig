@@ -13,6 +13,7 @@ const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const invokeAction = @import("../semantic/semantic.zig").invokeAction;
 const Control = core.Control;
+const Keystroke = core.Keystroke;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
@@ -73,7 +74,7 @@ pub const Checkbox = struct {
                 .name = label,
                 .actions = &actions,
                 .sem_state = .{ .checked = checked },
-                .on_key = onKey,
+                .on_keystroke = onKeystroke,
             },
             .label = label,
             .checked = checked,
@@ -95,8 +96,16 @@ pub const Checkbox = struct {
         self.set(!self.checked);
     }
 
-    fn onKey(c: *Control, key: u21) bool {
-        if (key == ' ' or key == '\r' or key == '\n') { // Space / Enter toggle
+    /// Enter or Space.
+    fn isActivate(ks: Keystroke) bool {
+        return switch (ks) {
+            .text => |cp| cp == ' ',
+            .chord => |ch| ch.key == .enter,
+        };
+    }
+
+    fn onKeystroke(c: *Control, ks: Keystroke) bool {
+        if (isActivate(ks)) { // Space / Enter toggle
             const self: *Checkbox = @fieldParentPtr("control", c);
             invokeAction(c, .toggle, self.invoke_caps) catch {}; // cap-gated; the handler flips the state
             return true;
@@ -235,17 +244,17 @@ test "Checkbox: Space toggles via the cap-checked action, mirrors sem_state, fir
     var cb = Checkbox.init("Wrap", false);
     cb.on_change = testOnChange;
     cb.control.needs_render = false; // observe the invalidation from the toggle
-    try testing.expect(cb.control.on_key.?(&cb.control, ' ')); // Space consumed
+    try testing.expect(cb.control.keystroke(Keystroke.char(' '))); // Space consumed
     try testing.expect(cb.checked);
     try testing.expect(cb.control.sem_state.checked); // mirrored for render + projection
     try testing.expect(cb.control.needs_render); // repainted
     try testing.expectEqual(@as(u32, 1), test_change_count);
     try testing.expectEqual(true, test_last_value);
-    try testing.expect(cb.control.on_key.?(&cb.control, '\r')); // Enter toggles back
+    try testing.expect(cb.control.keystroke(Keystroke.key(.enter))); // Enter toggles back
     try testing.expect(!cb.checked);
     try testing.expectEqual(@as(u32, 2), test_change_count);
     // a non-activating key is not consumed and does not toggle
-    try testing.expect(!cb.control.on_key.?(&cb.control, 'x'));
+    try testing.expect(!cb.control.keystroke(Keystroke.char('x')));
     try testing.expect(!cb.checked);
 }
 
@@ -618,4 +627,19 @@ test "Checkbox hover face: hover_mix 0 and disabled paint their un-hovered pixel
     }
     try testing.expect(ring);
     try testing.expect(e.get(8, 6) != f.get(8, 6)); // face tinted
+}
+
+test "Checkbox: wires on_keystroke; Enter and Space activate, other keys do not" {
+    var cb = Checkbox.init("Wrap", false);
+    try testing.expect(cb.control.on_keystroke != null);
+    try testing.expect(cb.control.keystroke(Keystroke.key(.enter)));
+    try testing.expect(cb.checked);
+    try testing.expect(cb.control.keystroke(Keystroke.char(' ')));
+    try testing.expect(!cb.checked);
+    try testing.expect(cb.control.keystroke(Keystroke.with(.enter, .{ .alt = true })));
+    try testing.expect(cb.checked);
+    try testing.expect(!cb.control.keystroke(Keystroke.with(.m, .{ .ctrl = true })));
+    try testing.expect(!cb.control.keystroke(Keystroke.char(0xF003)));
+    try testing.expect(!cb.control.keystroke(Keystroke.key(.arrow_down)));
+    try testing.expect(cb.checked);
 }

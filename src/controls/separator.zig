@@ -153,9 +153,9 @@ test "Separator: avail h=0 → zero height (horizontal)" {
     try testing.expectEqual(@as(u16, 0), d.h);
 }
 
-test "Separator: not focusable (on_key is null), no native widget" {
+test "Separator: not focusable (on_keystroke is null), no native widget" {
     const sep = Separator.init();
-    try testing.expect(sep.control.on_key == null);
+    try testing.expect(!sep.control.takesKeys());
     try testing.expect(sep.control.vtable.widget == null);
 }
 

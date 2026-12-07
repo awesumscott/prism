@@ -583,7 +583,7 @@ pub const TableView = struct {
                 // that same cell, so the LIT cell and the FIRED cell are one record under an active sort
                 // (01M28J533; the types make skipping the mapping a compile error).
                 if (self.cellButton(self.sortedRow(self.row_cursor), self.col_cursor)) |cell| {
-                    if (cell.on_key) |k| return k(cell, key); // → Button.onKey → cap-checked .invoke
+                    return cell.keystroke(core.Keystroke.fromLegacy(key)); // → Button.onKeystroke → cap-checked .invoke
                 }
                 return false;
             },

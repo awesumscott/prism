@@ -11,6 +11,7 @@ const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const invokeAction = @import("../semantic/semantic.zig").invokeAction;
 const Control = core.Control;
+const Keystroke = core.Keystroke;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
@@ -47,13 +48,21 @@ pub const Button = struct {
 
     pub fn init(label: []const u8, actions: []const Action) Button {
         return .{
-            .control = .{ .vtable = &vtable, .role = .button, .name = label, .actions = actions, .on_key = onKey },
+            .control = .{ .vtable = &vtable, .role = .button, .name = label, .actions = actions, .on_keystroke = onKeystroke },
             .label = label,
         };
     }
 
-    fn onKey(c: *Control, key: u21) bool {
-        if (key == '\r' or key == '\n' or key == ' ') { // Enter / Space activate
+    /// Enter or Space.
+    fn isActivate(ks: Keystroke) bool {
+        return switch (ks) {
+            .text => |cp| cp == ' ',
+            .chord => |ch| ch.key == .enter,
+        };
+    }
+
+    fn onKeystroke(c: *Control, ks: Keystroke) bool {
+        if (isActivate(ks)) { // Enter / Space activate
             const self: *Button = @fieldParentPtr("control", c);
             invokeAction(c, .invoke, self.invoke_caps) catch {}; // denied ⇒ no effect (cap-gated)
             return true;
@@ -206,10 +215,10 @@ test "Button: focusable, renders [ label ], Enter invokes its action (cap-checke
     b.control.render(&s);
     try testing.expect(std.mem.eql(u8, s.at(0, 0).glyph(), "[")); // chrome
     try testing.expect(std.mem.eql(u8, s.at(2, 0).glyph(), "G")); // label
-    // Enter routes through on_key → invokeAction (public action) → handler runs
-    try testing.expect(b.control.on_key.?(&b.control, '\r'));
+    // Enter routes through on_keystroke → invokeAction (public action) → handler runs
+    try testing.expect(b.control.keystroke(Keystroke.key(.enter)));
     try testing.expectEqual(@as(u32, 1), test_invoke_count);
-    try testing.expect(!b.control.on_key.?(&b.control, 'x')); // a non-activating key isn't consumed
+    try testing.expect(!b.control.keystroke(Keystroke.char('x'))); // a non-activating key isn't consumed
 }
 
 fn renderButton(b: *Button, s: *Surface) void {
@@ -683,4 +692,18 @@ test "Button hover face: focused + hovered keeps the focus ring AND the tinted f
     try testing.expect(a.get(4, 3) != b.get(4, 3)); // face tinted
     const mixed = pixel_surface.lerpRgba(rgbaOf(.cyan), rgbaOf(.red), 64, 256);
     try testing.expectEqual(pixel_surface.lerpRgba(mixed, rgbaOf(.black), 3, hover_h), b.get(4, 3));
+}
+
+test "Button: wires on_keystroke; Enter and Space activate, other keys do not" {
+    test_invoke_count = 0;
+    var b = Button.init("Go", &.{.{ .verb = .invoke, .handler = testInvokeHandler }});
+    try testing.expect(b.control.on_keystroke != null);
+    try testing.expect(b.control.keystroke(Keystroke.key(.enter)));
+    try testing.expect(b.control.keystroke(Keystroke.char(' ')));
+    try testing.expect(b.control.keystroke(Keystroke.with(.enter, .{ .alt = true })));
+    try testing.expectEqual(@as(u32, 3), test_invoke_count);
+    try testing.expect(!b.control.keystroke(Keystroke.with(.m, .{ .ctrl = true })));
+    try testing.expect(!b.control.keystroke(Keystroke.char(0xF003)));
+    try testing.expect(!b.control.keystroke(Keystroke.key(.arrow_down)));
+    try testing.expectEqual(@as(u32, 3), test_invoke_count);
 }
