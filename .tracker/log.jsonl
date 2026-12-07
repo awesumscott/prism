@@ -1292,3 +1292,4 @@
 {"op":"setPriority","id":"01M98YVR9TMNBMDEZKS38V6RR6","priority":95,"ts":1796670873914}
 {"op":"in","task":"01M98YVR9TMNBMDEZKS38V6RR6","arc":"01M970B7X5D798QGGH1WD45G5K","seq":0,"ts":1796670873914}
 {"op":"setState","id":"01M98YVR9TMNBMDEZKS38V6RR6","state":"leased","holder":"lane-gfix","ts":1796670873937}
+{"op":"setState","id":"01M98YVR9TMNBMDEZKS38V6RR6","state":"done","ts":1796671034811}
