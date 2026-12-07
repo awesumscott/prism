@@ -177,7 +177,7 @@ The `Control.focused` grid-cursor bit it motivated has ALSO since moved: Enix's 
 put semantic publish on `App.on_input_settled`, BEFORE render, which exposed the identical one-wake-
 stale race for THIS bit — `renderFn`/`paintFn` were still its sole writer, computed one consumer too
 late for the earlier one. Tracker 01M0DSSXS relocated the write to a cursor-move-time
-`refreshCellFocus` (`table_view.zig`), called from `refreshItemState`/`onKey`. This is not a reversion
+`refreshCellFocus` (`table_view.zig`), called from `refreshItemState`/`onKeystroke`. This is not a reversion
 to a state-set-time mask: `row_cursor`/`col_cursor` are the bit's own sole source of truth, and
 render/paint no longer write the field at all — one writer, at the fact's real origin, every consumer
 reading it fresh regardless of which runs first. (Cursor-move is not the ONLY edge that can change

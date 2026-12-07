@@ -35,7 +35,7 @@
 //! (the Rebar kind's swapped-parent recursion, reused verbatim), so Windows clips + repositions the
 //! subtree for free — the only way to get real native clipping/scrolling in a backend where every other
 //! widget kind is a flat child of the top-level window. `setScroll` (below) is the absolute-position
-//! entry point a native host drives from WM_HSCROLL/WM_VSCROLL (as opposed to `onKey`'s relative
+//! entry point a native host drives from WM_HSCROLL/WM_VSCROLL (as opposed to `onKeystroke`'s relative
 //! `scrollBy`). The widget mapping is independent of the pixel `paint` path above — a win32-hosted
 //! ScrollViewer never engages `paintFn` (the OS clips/scrolls its real child HWNDs instead).
 //!
@@ -56,7 +56,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
-const KS = core.KeySentinel;
+const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
@@ -86,7 +86,7 @@ pub const ScrollViewer = struct {
     /// arranged in).
     step: u16 = 1,
     /// The measure-time `LayoutContext.line_height`, cached by `measureFn`: 1 in cell mode, the font's
-    /// line height (e.g. 8/16px) in pixel/native mode. `onKey` multiplies `step` by this to turn a
+    /// line height (e.g. 8/16px) in pixel/native mode. `onKeystroke` multiplies `step` by this to turn a
     /// cell-unit step into a pixel stride.
     line_h: u16 = 1,
     /// When true, a 1-cell-wide vertical scrollbar gutter is rendered at the right edge of the viewer.
@@ -141,7 +141,7 @@ pub const ScrollViewer = struct {
     };
 
     pub fn init(alloc: std.mem.Allocator, child: *Control) ScrollViewer {
-        return .{ .control = .{ .vtable = &vtable, .role = .region, .on_key = onKey, .on_pointer_event = onPointer, .on_wheel = onWheel }, .child = child, .alloc = alloc };
+        return .{ .control = .{ .vtable = &vtable, .role = .region, .on_keystroke = onKeystroke, .on_pointer_event = onPointer, .on_wheel = onWheel }, .child = child, .alloc = alloc };
     }
 
     /// The native-widget projection (win32 P3): `.scrollviewer`, carrying the child's full measured
@@ -324,27 +324,67 @@ pub const ScrollViewer = struct {
         self.scroll_y = @min(self.scroll_y, max_y);
     }
 
-    fn onKey(c: *Control, key: u21) bool {
+    fn onKeystroke(c: *Control, ks: Keystroke) bool {
         const self: *ScrollViewer = @fieldParentPtr("control", c);
-        const vp = self.viewport();
-        const page: u16 = if (vp.h > 1) vp.h - 1 else 1; // PageUp/Down leave one row of overlap
-        // Arrow stride: `step` (lines/cols) × `line_h` (1 in cell mode ⇒ unchanged; the font's line
-        // height in pixel mode ⇒ a whole-line pixel stride instead of a 1px crawl). Saturating so a
-        // large step/line_h combination clamps instead of wrapping.
-        const stride: i32 = @as(i32, self.step *| self.line_h);
-        // An arrow on an axis with no scroll range is declined (the ring may move); on an axis that has
-        // one it is kept even at the limit, so a held arrow does not run on into the next control.
-        const can_x = self.child_w > vp.w;
-        const can_y = self.child_h > vp.h;
-        switch (key) {
-            KS.up, 'k' => if (can_y) self.scrollBy(0, -stride) else return false, // Up
-            KS.down, 'j' => if (can_y) self.scrollBy(0, stride) else return false, // Down
-            KS.left => if (can_x) self.scrollBy(-stride, 0) else return false, // Left
-            KS.right => if (can_x) self.scrollBy(stride, 0) else return false, // Right
-            KS.pgup => self.scrollBy(0, -@as(i32, page)), // PageUp
-            KS.pgdn => self.scrollBy(0, @as(i32, page)), // PageDown
-            else => return false,
+        switch (ks) {
+            .text => |cp| switch (cp) {
+                'k' => return self.keyUp(),
+                'j' => return self.keyDown(),
+                else => return false,
+            },
+            .chord => |ch| switch (ch.key) {
+                .arrow_up => return self.keyUp(),
+                .arrow_down => return self.keyDown(),
+                .arrow_left => return self.keyLeft(),
+                .arrow_right => return self.keyRight(),
+                .page_up => return self.keyPage(-1),
+                .page_down => return self.keyPage(1),
+                else => return false,
+            },
         }
+    }
+
+    /// Arrow stride: `step` (lines/cols) × `line_h` (1 in cell mode ⇒ unchanged; the font's line
+    /// height in pixel mode ⇒ a whole-line pixel stride instead of a 1px crawl). Saturating so a
+    /// large step/line_h combination clamps instead of wrapping.
+    fn arrowStride(self: *const ScrollViewer) i32 {
+        return @as(i32, self.step *| self.line_h);
+    }
+
+    // An arrow on an axis with no scroll range is declined (the ring may move); on an axis that has
+    // one it is kept even at the limit, so a held arrow does not run on into the next control.
+
+    /// Up / 'k'.
+    fn keyUp(self: *ScrollViewer) bool {
+        if (self.child_h <= self.viewport().h) return false;
+        self.scrollBy(0, -self.arrowStride());
+        return true;
+    }
+
+    /// Down / 'j'.
+    fn keyDown(self: *ScrollViewer) bool {
+        if (self.child_h <= self.viewport().h) return false;
+        self.scrollBy(0, self.arrowStride());
+        return true;
+    }
+
+    fn keyLeft(self: *ScrollViewer) bool {
+        if (self.child_w <= self.viewport().w) return false;
+        self.scrollBy(-self.arrowStride(), 0);
+        return true;
+    }
+
+    fn keyRight(self: *ScrollViewer) bool {
+        if (self.child_w <= self.viewport().w) return false;
+        self.scrollBy(self.arrowStride(), 0);
+        return true;
+    }
+
+    /// PageUp / PageDown: one viewport less a row of overlap.
+    fn keyPage(self: *ScrollViewer, dir: i32) bool {
+        const vp = self.viewport();
+        const page: u16 = if (vp.h > 1) vp.h - 1 else 1;
+        self.scrollBy(0, dir * @as(i32, page));
         return true;
     }
 
@@ -396,7 +436,7 @@ pub const ScrollViewer = struct {
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *ScrollViewer = @fieldParentPtr("control", c);
-        // Cache the projection's line height for onKey's pixel-mode arrow stride (1 in cell mode, the
+        // Cache the projection's line height for onKeystroke's pixel-mode arrow stride (1 in cell mode, the
         // font's line height in pixel/native mode — see `line_h`'s doc comment).
         self.line_h = @max(ctx.line_height, 1);
         // Measure the child with a LARGE avail so it takes its natural (possibly oversized) extent —
@@ -730,8 +770,8 @@ test "ScrollViewer: scrolling the offset moves the visible content" {
     _ = sv.control.measure(.{ .w = 4, .h = 2 }, core.layout.cell);
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 2 });
     // scroll down two rows: now C/D are visible at the top of the viewport
-    _ = sv.control.on_key.?(&sv.control, KS.down); // Down
-    _ = sv.control.on_key.?(&sv.control, KS.down); // Down
+    _ = sv.control.keystroke(Keystroke.key(.arrow_down)); // Down
+    _ = sv.control.keystroke(Keystroke.key(.arrow_down)); // Down
     try testing.expectEqual(@as(u16, 2), sv.scroll_y);
     var s = try Surface.init(testing.allocator, 10, 10);
     defer s.deinit(testing.allocator);
@@ -750,10 +790,10 @@ test "ScrollViewer: the offset clamps to child_extent − viewport (no over-scro
     _ = sv.control.measure(.{ .w = 4, .h = 2 }, core.layout.cell);
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 2 }); // viewport 2 tall
     // hammer Down far past the end: max scroll = 5 - 2 = 3
-    for (0..20) |_| _ = sv.control.on_key.?(&sv.control, KS.down);
+    for (0..20) |_| _ = sv.control.keystroke(Keystroke.key(.arrow_down));
     try testing.expectEqual(@as(u16, 3), sv.scroll_y); // clamped at 3, not 17
     // Up past the top clamps at 0
-    for (0..20) |_| _ = sv.control.on_key.?(&sv.control, KS.up);
+    for (0..20) |_| _ = sv.control.keystroke(Keystroke.key(.arrow_up));
     try testing.expectEqual(@as(u16, 0), sv.scroll_y);
 }
 
@@ -776,11 +816,11 @@ test "ScrollViewer: pixel-mode arrow key scrolls by line_h, not 1px" {
     sv.control.arrange(.{ .x = 0, .y = 0, .w = W, .h = H });
 
     // One Down press advances a WHOLE line (8px) — before this fix it advanced 1px regardless of mode.
-    _ = sv.control.on_key.?(&sv.control, KS.down);
+    _ = sv.control.keystroke(Keystroke.key(.arrow_down));
     try testing.expectEqual(@as(u16, 8), sv.scroll_y);
 
     // Hammering Down still clamps at child_h(32) − viewport_h(16) = 16, not a runaway overshoot.
-    for (0..10) |_| _ = sv.control.on_key.?(&sv.control, KS.down);
+    for (0..10) |_| _ = sv.control.keystroke(Keystroke.key(.arrow_down));
     try testing.expectEqual(@as(u16, 16), sv.scroll_y);
 }
 
@@ -794,7 +834,7 @@ test "ScrollViewer: cell-mode arrow-key stride is unaffected by the pixel-mode s
     _ = sv.control.measure(.{ .w = 4, .h = 2 }, core.layout.cell);
     try testing.expectEqual(@as(u16, 1), sv.line_h); // cell ctx ⇒ line_height 1 ⇒ stride unchanged
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 2 });
-    _ = sv.control.on_key.?(&sv.control, KS.down); // Down: still a single cell row
+    _ = sv.control.keystroke(Keystroke.key(.arrow_down)); // Down: still a single cell row
     try testing.expectEqual(@as(u16, 1), sv.scroll_y);
 }
 
@@ -804,7 +844,7 @@ test "ScrollViewer: maps to WidgetKind.scrollviewer, carrying content extent + s
     defer sv.deinit();
     _ = sv.control.measure(.{ .w = 4, .h = 2 }, core.layout.cell);
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 2 });
-    _ = sv.control.on_key.?(&sv.control, KS.down); // Down: scroll_y becomes nonzero (clamped by content)
+    _ = sv.control.keystroke(Keystroke.key(.arrow_down)); // Down: scroll_y becomes nonzero (clamped by content)
     const wgt = sv.control.vtable.widget.?(&sv.control);
     try testing.expectEqual(core.WidgetKind.scrollviewer, wgt.kind);
     try testing.expectEqual(sv.child_w, wgt.content_w);
@@ -826,7 +866,7 @@ test "ScrollViewer.setScroll: sets the ABSOLUTE offset, clamped to child_extent 
     sv.setScroll(0, 2);
     try testing.expectEqual(@as(u16, 2), sv.scroll_y);
 
-    // Past the end clamps to child_h - viewport_h (3), same clamp `scrollBy`/onKey honor.
+    // Past the end clamps to child_h - viewport_h (3), same clamp `scrollBy`/onKeystroke honor.
     sv.setScroll(0, 999);
     try testing.expectEqual(@as(u16, 3), sv.scroll_y);
 }
@@ -913,7 +953,7 @@ test "ScrollViewer: gutter thumb moves down when scrolled to the bottom" {
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 5 });
     // scroll to the bottom (max_scroll = 10 - 4 = 6, since show_scrollbar reduces child viewport by 1 col
     // but NOT height — height is still 5; actual vp_h = 5)
-    for (0..20) |_| _ = sv.control.on_key.?(&sv.control, KS.down); // scroll past end
+    for (0..20) |_| _ = sv.control.keystroke(Keystroke.key(.arrow_down)); // scroll past end
     var s = try Surface.init(testing.allocator, 5, 6);
     defer s.deinit(testing.allocator);
     sv.control.render(&s);
@@ -975,7 +1015,7 @@ test "ScrollViewer: row-band scratch — huge child does not allocate a full-ext
 
     // Scroll down 3 rows and verify band content shifts.
     // labels[i] = A(i%3==0), B(i%3==1), C(i%3==2); rows 3..7 = A, B, C, A, B.
-    for (0..3) |_| _ = sv.control.on_key.?(&sv.control, KS.down);
+    for (0..3) |_| _ = sv.control.keystroke(Keystroke.key(.arrow_down));
     @memset(s.cells, .{});
     sv.control.render(&s);
     try testing.expectEqualStrings("A", s.at(0, 0).glyph()); // row 3 (3%3==0 → A) → viewport row 0
@@ -1542,16 +1582,16 @@ test "ScrollViewer: arrows are declined on an axis with no range, kept at the li
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 2 });
     try testing.expect(sv.child_h > sv.viewport().h);
     try testing.expect(sv.child_w <= sv.viewport().w);
-    try testing.expect(!sv.control.on_key.?(&sv.control, KS.right));
-    try testing.expect(!sv.control.on_key.?(&sv.control, KS.left));
-    for (0..10) |_| try testing.expect(sv.control.on_key.?(&sv.control, KS.down));
+    try testing.expect(!sv.control.keystroke(Keystroke.key(.arrow_right)));
+    try testing.expect(!sv.control.keystroke(Keystroke.key(.arrow_left)));
+    for (0..10) |_| try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_down)));
     const bottom = sv.scroll_y;
     try testing.expect(bottom > 0);
     // At the limit Down is still kept, and nothing moves.
-    try testing.expect(sv.control.on_key.?(&sv.control, KS.down));
+    try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_down)));
     try testing.expectEqual(bottom, sv.scroll_y);
-    for (0..10) |_| try testing.expect(sv.control.on_key.?(&sv.control, KS.up));
-    try testing.expect(sv.control.on_key.?(&sv.control, KS.up)); // top limit, still kept
+    for (0..10) |_| try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_up)));
+    try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_up))); // top limit, still kept
     try testing.expectEqual(@as(u16, 0), sv.scroll_y);
 }
 
@@ -1565,14 +1605,14 @@ test "ScrollViewer: content that overflows only horizontally keeps Left/Right (a
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 8 });
     try testing.expect(sv.child_w > sv.viewport().w);
     try testing.expect(sv.child_h <= sv.viewport().h);
-    try testing.expect(!sv.control.on_key.?(&sv.control, KS.up));
-    try testing.expect(!sv.control.on_key.?(&sv.control, KS.down));
-    for (0..20) |_| try testing.expect(sv.control.on_key.?(&sv.control, KS.right));
+    try testing.expect(!sv.control.keystroke(Keystroke.key(.arrow_up)));
+    try testing.expect(!sv.control.keystroke(Keystroke.key(.arrow_down)));
+    for (0..20) |_| try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_right)));
     const right = sv.scroll_x;
     try testing.expect(right > 0);
-    try testing.expect(sv.control.on_key.?(&sv.control, KS.right)); // at the limit, still kept
+    try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_right))); // at the limit, still kept
     try testing.expectEqual(right, sv.scroll_x);
-    for (0..20) |_| try testing.expect(sv.control.on_key.?(&sv.control, KS.left));
+    for (0..20) |_| try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_left)));
     try testing.expectEqual(@as(u16, 0), sv.scroll_x);
 }
 
@@ -1585,8 +1625,8 @@ test "ScrollViewer: content that fits declines all four arrows" {
     _ = sv.control.measure(.{ .w = 20, .h = 8 }, core.layout.cell);
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 8 });
     try testing.expect(sv.child_h <= sv.viewport().h and sv.child_w <= sv.viewport().w);
-    for ([_]u21{ KS.up, KS.down, KS.left, KS.right }) |k|
-        try testing.expect(!sv.control.on_key.?(&sv.control, k));
+    for ([_]Keystroke{ Keystroke.key(.arrow_up), Keystroke.key(.arrow_down), Keystroke.key(.arrow_left), Keystroke.key(.arrow_right) }) |k|
+        try testing.expect(!sv.control.keystroke(k));
 }
 
 test "ScrollViewer: '\"' is declined, real PgDn/PgUp page" {
@@ -1600,11 +1640,23 @@ test "ScrollViewer: '\"' is declined, real PgDn/PgUp page" {
     defer sv.deinit();
     _ = sv.control.measure(.{ .w = 4, .h = 2 }, core.layout.cell);
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 2 });
-    try testing.expect(!sv.control.on_key.?(&sv.control, '"'));
-    try testing.expect(!sv.control.on_key.?(&sv.control, '!'));
+    try testing.expect(!sv.control.keystroke(Keystroke.char('"')));
+    try testing.expect(!sv.control.keystroke(Keystroke.char('!')));
     try testing.expectEqual(@as(u16, 0), sv.scroll_y);
-    try testing.expect(sv.control.on_key.?(&sv.control, KS.pgdn));
+    try testing.expect(sv.control.keystroke(Keystroke.key(.page_down)));
     try testing.expect(sv.scroll_y > 0);
-    try testing.expect(sv.control.on_key.?(&sv.control, KS.pgup));
+    try testing.expect(sv.control.keystroke(Keystroke.key(.page_up)));
+    try testing.expectEqual(@as(u16, 0), sv.scroll_y);
+}
+
+test "ScrollViewer: takes Keystrokes; a text scalar in the old sentinel block scrolls nothing" {
+    var b0 = TextBlock.init("x");
+    var kids = [_]*Control{&b0.control};
+    var sp = StackPanel.init(&kids);
+    var sv = ScrollViewer.init(testing.allocator, &sp.control);
+    defer sv.deinit();
+    try testing.expect(sv.control.on_keystroke != null);
+    try testing.expect(!sv.control.keystroke(Keystroke.char(0xF002)));
+    try testing.expect(!sv.control.keystroke(Keystroke.char(0xF003)));
     try testing.expectEqual(@as(u16, 0), sv.scroll_y);
 }

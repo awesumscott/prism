@@ -1177,7 +1177,7 @@ and keeps them; it should decline what it does not use. A `raw_arrows` program (
 - `handleArrow` over a ring of Button, List, Button: Down on the List moves its selection and not the ring; Down
   at the last row moves neither; Right moves the ring forward; with `items` empty, Down moves the ring. Paired
   positive: Down on the first Button moves the ring, so the "ring did not move" assertions are over a ring that
-  can. Sabotage: `handleArrow` moving without offering (the old arm) reddens the first; List's `onKey` returning
+  can. Sabotage: `handleArrow` moving without offering (the old arm) reddens the first; List's `onKeystroke` returning
   false at its last row reddens the second.
 - The same for a TableView (rows: Up, Down, Left, Right all stay; no rows: each moves the ring) and a TreeView.
   Sabotage: the `rows.len == 0` decline returning true.
