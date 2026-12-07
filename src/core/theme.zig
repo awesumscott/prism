@@ -447,7 +447,6 @@ fn nativeFrom(base: Theme) Theme {
 /// unknown name so the caller picks its own fallback (typically `default`). Cheap: a comptime string
 /// match, no table allocation.
 pub fn presetByName(name: []const u8) ?Theme {
-    const std_ = @import("std");
     const map = .{
         .{ "default", default },
         .{ "light", light },
@@ -456,7 +455,7 @@ pub fn presetByName(name: []const u8) ?Theme {
         .{ "native", native },
     };
     inline for (map) |entry| {
-        if (std_.mem.eql(u8, name, entry[0])) return entry[1];
+        if (std.mem.eql(u8, name, entry[0])) return entry[1];
     }
     return null;
 }
@@ -464,6 +463,8 @@ pub fn presetByName(name: []const u8) ?Theme {
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
 const std = @import("std");
 const testing = std.testing;
+const Surface = @import("surface.zig").Surface;
+const geometry = @import("geometry.zig");
 
 test "default theme: the ruled black/green hacker identity resolves expected tokens" {
     try testing.expectEqual(Color.black, default.color(.bg));
@@ -777,4 +778,25 @@ test "PixelMetrics.hover_mix: defaults to 64 (the presets' hover face) and scale
     try testing.expectEqual(@as(u8, 64), (PixelMetrics{}).hover_mix);
     try testing.expectEqual(@as(u8, 64), (PixelMetrics{}).scaledFor(240).hover_mix);
     try testing.expectEqual(@as(u8, 0), (PixelMetrics{ .hover_mix = 0 }).scaledFor(240).hover_mix);
+}
+
+test "fillBackground: paints a region in the theme's bg token (the bg consumer)" {
+    var s = try Surface.init(testing.allocator, 4, 3);
+    defer s.deinit(testing.allocator);
+    // a theme whose bg ≠ .default so the fill is observable
+    const t = Theme{
+        .bg = .blue,
+        .fg = .white,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .white,
+        .bevel_light = .white,
+        .bevel_dark = .black,
+    };
+    t.fillBackground(&s, geometry.Rect{ .x = 1, .y = 1, .w = 2, .h = 1 });
+    try testing.expectEqual(Color.blue, s.at(1, 1).bg); // inside the rect ⇒ theme bg
+    try testing.expectEqual(Color.blue, s.at(2, 1).bg);
+    try testing.expectEqual(Color.default, s.at(0, 0).bg); // outside ⇒ untouched (blank default)
+    try testing.expect(std.mem.eql(u8, s.at(1, 1).glyph(), " ")); // a blank cell on the bg
 }

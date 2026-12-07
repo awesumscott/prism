@@ -6,7 +6,7 @@
 //!
 //! RENDER CONTRACT — backgrounds (ruled 2026-08-11, tracker 01KZ3BW1N): the presenting harness clears
 //! the whole surface every frame BEFORE `render` runs (every in-tree host does — `enix_term.present`
-//! and prism_windowed's `DualMode.arrange` `@memset` the cell surface; `presentNative` fills the pixel
+//! and prism_windowed's `DualMode.arrange` `@memset` the cell surface; `PixelSession` fills the pixel
 //! canvas with the theme bg first), so a control is NOT responsible for filling its own rect: cells it
 //! doesn't write stay background by contract, not by luck. StackPanel/Grid filling their rects is an
 //! optimization/idiom, not an obligation the other panels violate; ScrollViewer's full-rect cover is

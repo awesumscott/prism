@@ -517,8 +517,7 @@ const testing = std.testing;
 const projection = @import("projection.zig");
 const controls = @import("../controls/controls.zig");
 
-fn rowsTree(alloc: std.mem.Allocator, n: usize, rows: []controls.TextBlock, kids: []*Control) !void {
-    _ = alloc;
+fn rowsTree(n: usize, rows: []controls.TextBlock, kids: []*Control) void {
     for (rows[0..n], 0..) |*r, i| {
         r.* = controls.TextBlock.init("row");
         r.control.role = .label;
@@ -529,7 +528,7 @@ fn rowsTree(alloc: std.mem.Allocator, n: usize, rows: []controls.TextBlock, kids
 test "mirror: a tree of more than 64 nodes mirrors whole (the wire's 64-event cap does not apply)" {
     var rows: [100]controls.TextBlock = undefined;
     var kids: [100]*Control = undefined;
-    try rowsTree(testing.allocator, 100, &rows, &kids);
+    rowsTree(100, &rows, &kids);
     var root = controls.StackPanel.init(&kids);
     var m = SemanticMirror.init(testing.allocator);
     defer m.deinit();

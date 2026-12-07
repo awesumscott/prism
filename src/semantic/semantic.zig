@@ -1,5 +1,5 @@
 //! semantic — the capability-shaped projection (sub-barrel): walk the tree per cap-set, drive it by
-//! verb, and the text sink. Grows here: an automation/AT bridge, a structured-wire encoder.
+//! verb, and the text sink.
 
 const projection = @import("projection.zig");
 pub const semanticView = projection.semanticView;

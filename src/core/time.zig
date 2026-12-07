@@ -23,14 +23,14 @@ pub const Instant = enum(u64) {
 
     /// The one mint: a host that owns a clock turns its microsecond count into an `Instant` here.
     pub fn fromMicros(micros: u64) Instant {
-        return @fromBackingInt(@intCast(micros));
+        return @fromBackingInt(micros);
     }
 
     /// Time elapsed from `earlier` to `self`, saturating at zero when `earlier` is later.
     pub fn since(self: Instant, earlier: Instant) Duration {
         const a = @backingInt(self);
         const b = @backingInt(earlier);
-        return @fromBackingInt(@intCast(if (a > b) a - b else 0));
+        return @fromBackingInt(a -| b);
     }
 };
 

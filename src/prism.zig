@@ -5,15 +5,17 @@
 //! one directory each (so it grows control-by-control without this file churning); dependencies point
 //! inward — every subsystem imports `core/`, never this barrel back. Source map:
 //!
-//!   core/         geometry · Cell/Surface · the Control protocol + semantic face · FixedBuf
+//!   core/         geometry · Cell/Surface · Theme · the Control protocol + semantic face · time · FixedBuf
 //!   reactivity/   Signal(T) — explicit-deps reactivity
 //!   text/         grapheme segmentation + display width (the unicode seam)
-//!   render/       paint (drawText) + present (the minimal ANSI diff)
+//!   render/       paint (drawText) + present (the minimal ANSI diff) + the pixel projection (PixelSurface, PixelSession, fonts)
 //!   controls/     the widgets — leaves here, panels/ (layout), decorators/ (single-child wrappers)
-//!   input/        FocusRing + routed input
-//!   scheduling/   the dirty-flag frame scheduler
-//!   semantic/     semanticView · invokeAction · the text sink
-//!   backends/     terminal — the `prism_terminal` runtime (separate module; demos live in examples/)
+//!   input/        FocusRing, keystrokes, hit-testing and the pointer router
+//!   scheduling/   the dirty-flag frame scheduler + the animation clock
+//!   semantic/     semanticView · invokeAction · the text/wire/mirror sinks
+//!   gallery/      the GalleryScene: every control on one tree, authored once
+//!   backends/     the hosts — terminal, Enix, Win32, desktop (wgz), web (separate modules; demos live in examples/)
+//!   cabi/         the C ABI (a separate library module, not part of this barrel)
 
 // ── the no-prism-linked canary (Enix one-off-verb.md §"Making it testable, not merely asserted") ──
 // Every build that creates this module supplies a `prism_canary` options module; only Enix's
@@ -268,39 +270,40 @@ pub const WindowLeaf = controls.WindowLeaf; // the opaque-pixel tiling leaf: car
 pub const gallery = @import("gallery/gallery.zig"); // the 49-control, 8-page GalleryScene
 
 // ── input / scheduling / semantic ─────────────────────────────────────────────────────────────────
-pub const FocusRing = @import("input/input.zig").FocusRing;
-pub const Key = @import("input/input.zig").Key; // a physical key by US-layout legend (the W3C `code` set); ordinals append-only
-pub const Mods = @import("input/input.zig").Mods;
-pub const knownMask = @import("input/input.zig").knownMask; // the named-bit mask of a packed flag struct (`Mods.known_mask`)
-pub const KeyAction = @import("input/input.zig").KeyAction; // down / repeat / up
-pub const KeyEdge = @import("input/input.zig").KeyEdge; // { key, action, mods, synthetic }: `Control.on_key_edge`'s argument
-pub const KeyEdges = @import("input/input.zig").KeyEdges; // the pairing table: every consumed down gets its up
-pub const HostEdgeHook = @import("input/input.zig").HostEdgeHook;
-pub const PointerRouter = @import("input/input.zig").PointerRouter; // hover, press, capture, wheel: one router every host composes
-pub const PointerInput = @import("input/input.zig").PointerInput; // move | down | up | wheel | context | leave | cancel
-pub const PointerEvent = @import("input/input.zig").PointerEvent; // `Control.on_pointer_event`'s argument, relative to the shown origin
-pub const PointerPhase = @import("input/input.zig").PointerPhase;
-pub const PointerResult = @import("input/input.zig").PointerResult; // { hit, hover_changed, consumed, captured }
-pub const PointerScene = @import("input/input.zig").PointerScene;
-pub const PointerSample = @import("input/input.zig").PointerSample;
-pub const WheelSample = @import("input/input.zig").WheelSample;
-pub const WheelEvent = @import("input/input.zig").WheelEvent; // `Control.on_wheel`'s argument; line/page in 120ths, unit kept
-pub const WheelUnit = @import("input/input.zig").WheelUnit;
-pub const WheelScale = @import("input/input.zig").WheelScale;
-pub const WheelAccum = @import("input/input.zig").WheelAccum; // wheel delta to whole consumer units, remainder kept
-pub const PointerKind = @import("input/input.zig").PointerKind; // move | down | up | leave | cancel | context: what a reporting host sends
-pub const PointerFlags = @import("input/input.zig").PointerFlags; // PointerResult as the bits a page / the C ABI answers
-pub const pointer_coord_limit = @import("input/input.zig").pointer_coord_limit;
-pub const MouseButton = @import("input/input.zig").MouseButton;
-pub const MouseButtons = @import("input/input.zig").MouseButtons;
-pub const hitTest = @import("input/input.zig").hitTest; // pointer → topmost control under (x,y), or null
-pub const pointerDown = @import("input/input.zig").pointerDown; // hit-test + cap-checked .invoke route (click)
-pub const pointerMove = @import("input/input.zig").pointerMove; // hit-test + hover transition (returns hovered)
-pub const Scheduler = @import("scheduling/scheduling.zig").Scheduler;
-pub const Damage = @import("scheduling/scheduling.zig").Damage; // the rect a frame's passes found changed (a clipped pixel repaint reads it)
-pub const FrameGate = @import("scheduling/scheduling.zig").FrameGate; // the frame half every run loop shares (publish bounds, fold overlay/force into invalidateAll, dirty passes)
-// ── frame clock (animation ticks for hover/press/focus transitions) ────────────────────────────
+const input = @import("input/input.zig");
 const scheduling = @import("scheduling/scheduling.zig");
+pub const FocusRing = input.FocusRing;
+pub const Key = input.Key; // a physical key by US-layout legend (the W3C `code` set); ordinals append-only
+pub const Mods = input.Mods;
+pub const knownMask = input.knownMask; // the named-bit mask of a packed flag struct (`Mods.known_mask`)
+pub const KeyAction = input.KeyAction; // down / repeat / up
+pub const KeyEdge = input.KeyEdge; // { key, action, mods, synthetic }: `Control.on_key_edge`'s argument
+pub const KeyEdges = input.KeyEdges; // the pairing table: every consumed down gets its up
+pub const HostEdgeHook = input.HostEdgeHook;
+pub const PointerRouter = input.PointerRouter; // hover, press, capture, wheel: one router every host composes
+pub const PointerInput = input.PointerInput; // move | down | up | wheel | context | leave | cancel
+pub const PointerEvent = input.PointerEvent; // `Control.on_pointer_event`'s argument, relative to the shown origin
+pub const PointerPhase = input.PointerPhase;
+pub const PointerResult = input.PointerResult; // { hit, hover_changed, consumed, captured }
+pub const PointerScene = input.PointerScene;
+pub const PointerSample = input.PointerSample;
+pub const WheelSample = input.WheelSample;
+pub const WheelEvent = input.WheelEvent; // `Control.on_wheel`'s argument; line/page in 120ths, unit kept
+pub const WheelUnit = input.WheelUnit;
+pub const WheelScale = input.WheelScale;
+pub const WheelAccum = input.WheelAccum; // wheel delta to whole consumer units, remainder kept
+pub const PointerKind = input.PointerKind; // move | down | up | leave | cancel | context: what a reporting host sends
+pub const PointerFlags = input.PointerFlags; // PointerResult as the bits a page / the C ABI answers
+pub const pointer_coord_limit = input.pointer_coord_limit;
+pub const MouseButton = input.MouseButton;
+pub const MouseButtons = input.MouseButtons;
+pub const hitTest = input.hitTest; // pointer → topmost control under (x,y), or null
+pub const pointerDown = input.pointerDown; // hit-test + cap-checked .invoke route (click)
+pub const pointerMove = input.pointerMove; // hit-test + hover transition (returns hovered)
+pub const Scheduler = scheduling.Scheduler;
+pub const Damage = scheduling.Damage; // the rect a frame's passes found changed (a clipped pixel repaint reads it)
+pub const FrameGate = scheduling.FrameGate; // the frame half every run loop shares (publish bounds, fold overlay/force into invalidateAll, dirty passes)
+// ── frame clock (animation ticks for hover/press/focus transitions) ────────────────────────────
 pub const FrameClock = scheduling.FrameClock; // tick-driven animation clock; quiesces when idle
 pub const Transition = scheduling.Transition; // one in-flight affordance transition (t ∈ [0,1])
 pub const MAX_TRANSITIONS = scheduling.MAX_TRANSITIONS; // max concurrent transitions (16)
