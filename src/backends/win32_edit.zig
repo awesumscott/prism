@@ -28,17 +28,6 @@ pub fn applyEnChange(echo_active: bool, ctl: *prism.Control, native: []const u8)
     const hook = ctl.native_edit orelse return false;
     const w = ctl.vtable.widget orelse return false;
     const wgt = w(ctl);
-    if (wgt.kind == .textarea) {
-        // until 08d: TextArea still sends CRLF; `native` is LF, so compare through an LF view of the model's text
-        var stack: [4096]u8 = undefined;
-        const mt = wgt.editText();
-        const differs = if (mt.len > stack.len) true else blk: {
-            @memcpy(stack[0..mt.len], mt);
-            break :blk needsPush(native, crlfToLf(stack[0..mt.len]));
-        };
-        if (!differs) return false;
-        return hook(ctl, native);
-    }
     if (!needsPush(native, wgt.editText())) return false;
     return hook(ctl, native);
 }
@@ -167,8 +156,9 @@ const Counter = struct {
         @memcpy(self.last[0..txt.len], txt);
         self.last_len = txt.len;
     }
-    fn onAreaChange(c: *prism.Control, ctx: ?*anyopaque) void {
+    fn onAreaChange(c: *prism.Control, txt: []const u8, ctx: ?*anyopaque) void {
         _ = c;
+        _ = txt;
         const self: *Counter = @ptrCast(@alignCast(ctx.?));
         self.calls += 1;
     }
@@ -264,18 +254,17 @@ test "defaultMaskChar: the probe's glyph (v6 bullet or v5 star) is used, '*' onl
     try testing.expectEqual(@as(u16, '*'), defaultMaskChar(0));
 }
 
-test "TextArea: CRLF text splits into lines and fires on_change once" {
+test "TextArea: the EDIT's LF text becomes the model's and fires on_change once" {
     var n = Counter{};
     var ta = prism.TextArea.init();
     ta.on_change = Counter.onAreaChange;
     ta.control.ctx = &n;
-    try testing.expect(applyEnChange(false, &ta.control, "one\r\ntwo\r\nthree"));
-    try testing.expectEqual(@as(usize, 3), ta.num_lines);
-    try testing.expectEqualStrings("two", ta.lineSlice(1));
+    try testing.expect(applyEnChange(false, &ta.control, "one\ntwo\nthree"));
+    try testing.expectEqualStrings("one\ntwo\nthree", ta.slice());
+    try testing.expectEqual(@as(usize, 3), ta.lineCount());
     try testing.expectEqual(@as(usize, 1), n.calls);
-    try testing.expectEqual(@as(usize, 2), ta.caret_row);
-    try testing.expectEqual(@as(usize, 5), ta.caret_col);
-    // the model's own push (CRLF until 08d) equals the EDIT's text, which the readback hands over as LF
+    try testing.expectEqual(ta.ed.len, ta.ed.caret);
+    // the model's own text equals the EDIT's, which the readback hands over as LF
     try testing.expect(!applyEnChange(false, &ta.control, "one\ntwo\nthree"));
 }
 

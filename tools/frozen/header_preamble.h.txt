@@ -278,6 +278,9 @@ uint32_t prism_abi_version(void);
                                 The break is semantic: the signatures stand, and an old caller's 0x0D is now
                                 PRISM_ERR_ARG and its 0xF002 is text. Minor resets to 0.
                                 Also removed in major 5: prism_textinput_set_multiline (TextInput is single-line; use a TextArea).
+                                prism_textarea_on_change takes prism_str_fn; prism_textarea_set_text is limited by PRISM_TEXTAREA_CAP bytes
+                                (no line limits); prism_textarea_get_text borrows until the next mutation;
+                                prism_textarea_append_line added.
                                 (previous: major 4, 01M28J533: prism_tableview_new gains a `buttons` parameter -- the control
                                 column cell buttons (PrismCellButtonDesc[], c-abi.md §4b). A cell button
                                 is CONSTRUCTION data (prism.Column.buttons is consumed by TableView.init's

@@ -28,7 +28,7 @@ pub const Row = enum(u8) { leaf, gated, child1, child2 };
 const ROWS = @typeInfo(Row).@"enum".field_names.len;
 const row_names = [ROWS][]const u8{ "Leaf", "Gated (needs cap)", "Child 1", "Child 2" };
 
-const LogArea = prism.TextAreaTyped(48, 120);
+const LogArea = prism.TextAreaTyped(6144);
 
 // ── static data ─────────────────────────────────────────────────────────────────────────────────────
 
@@ -251,7 +251,7 @@ pub const ChecksView = struct {
 
     /// The newest log line (tests read it).
     pub fn lastLog(self: *const ChecksView) []const u8 {
-        return self.log_area.lineSlice(self.log_area.num_lines - 1);
+        return self.log_area.lastLine();
     }
 
     // ── construction helpers ──
@@ -705,10 +705,10 @@ pub const ChecksView = struct {
         v.ti_changes += 1;
         v.logf("text input: on_change #{d}, length {d}", .{ v.ti_changes, txt.len });
     }
-    fn onTaChange(_: *Control, ctx: ?*anyopaque) void {
+    fn onTaChange(_: *Control, _: []const u8, ctx: ?*anyopaque) void {
         const v: *ChecksView = @ptrCast(@alignCast(ctx.?));
         v.ta_changes += 1;
-        v.logf("text area: on_change #{d}, {d} line(s)", .{ v.ta_changes, v.ta.num_lines });
+        v.logf("text area: on_change #{d}, {d} line(s)", .{ v.ta_changes, v.ta.lineCount() });
     }
 
     // ── handlers: scroll page ──
@@ -1101,10 +1101,5 @@ test "scroll page controls reach the log" {
     v.sv13_tbl.setRowCursor(.at(2));
     v.onTick(prism.Instant.fromMicros(1));
     v.onTick(prism.Instant.fromMicros(2));
-    var seen = false;
-    var i: usize = 0;
-    while (i < v.log_area.num_lines) : (i += 1) {
-        if (std.mem.find(u8, v.log_area.lineSlice(i), "table (in ScrollViewer) cursor now row 2") != null) seen = true;
-    }
-    try testing.expect(seen);
+    try testing.expect(std.mem.find(u8, v.log_area.slice(), "table (in ScrollViewer) cursor now row 2") != null);
 }

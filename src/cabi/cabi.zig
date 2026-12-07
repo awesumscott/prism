@@ -749,18 +749,6 @@ pub fn onStrSubmitTrampoline(_: *prism.Control, text: []const u8, ctx: ?*anyopaq
     defer node.tree.in_callback -= 1;
     cb(@ptrCast(node), if (text.len > 0) text.ptr else null, text.len, node.user);
 }
-/// The value-less trampoline (TextArea's on_change, which carries no data unlike TextInput's) — reuses
-/// the existing `prism_action_fn` shape via a dedicated generic slot (`void_cb`) rather than adding a new
-/// C typedef for a callback prism_c.h already has a shape for; new in ABI minor 3.
-pub fn onVoidChangeTrampoline(c: *prism.Control, ctx: ?*anyopaque) void {
-    _ = c;
-    const node: *generated.Node = @ptrCast(@alignCast(ctx.?));
-    const cb = node.void_cb orelse return;
-    node.tree.in_callback += 1;
-    defer node.tree.in_callback -= 1;
-    cb(@ptrCast(node), node.user);
-}
-
 /// Per-item ctx record for a control whose interactive unit is addressed by INDEX rather than by its
 /// own `*Control` (ContextMenu entries — 01M1SZMYSK) — one arena-allocated record per item at
 /// construction, recovered by that item's own action trampoline below. `node` is stable (arena-owned)

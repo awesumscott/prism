@@ -1029,7 +1029,7 @@ bodies are hand-written `tools/frozen/<name>.zig.txt` templates, exactly like th
 second ctor variant on the already-tabled `tag` entry) needed no new Kind — it is a hand export placed
 directly in `cabi.zig` instead. This wave also landed a new callback typedef (`prism_str_fn`, a str-valued
 on_change/on_submit: TextInput's on_change/on_submit, Console's on_submit) and two generic Node scratch
-fields (`str_submit_cb`, `void_cb`) shared across the hand-adapted kinds — PRISM_ABI_MINOR 3→4, 130→178
+fields (`str_submit_cb`, and `void_cb`, since removed when TextArea took `prism_str_fn`) shared across the hand-adapted kinds — PRISM_ABI_MINOR 3→4, 130→178
 exports.
 
 **01M1SZMYSK landed the LAST 6 class-C controls** — Accordion, TreeView, List, TableView, Breadcrumb,
@@ -1299,6 +1299,18 @@ still passed as itself. `NativeMethods.AbiMajor` is 5.
 **Also removed in major 5 (01M972P6H).** `prism_textinput_set_multiline` and C# `TextInput.Multiline`: a TextInput is
 single-line. A caller that set it creates a `TextArea` instead (`prism_textarea_new`; the Delete key, Ctrl+A and the
 shared clipboard slot are the TextInput's too). No version number moves for it: it rides major 5.
+
+**TextArea in major 5 (01M972P6R).** The TextArea is one contiguous `'\n'`-separated buffer of `PRISM_TEXTAREA_CAP` (4096)
+bytes; capacity is bytes, not lines. `prism_textarea_set_text` is `PRISM_ERR_ARG` only when `len > PRISM_TEXTAREA_CAP`
+(nothing changes; there are no line limits). `prism_textarea_get_text` borrows the live buffer, valid until the next
+mutation of this control (TextInput's contract; it used to be rebuilt per call). `prism_textarea_on_change` takes
+`prism_str_fn` (was `prism_action_fn`) and fires on every change with the text. `prism_textarea_append_line(c, ptr,
+len)` is new: the log append, which drops the oldest lines until the new one fits (a line over the capacity is cut at a
+character boundary) and fires `on_change` once. `prism_textarea_set_read_only` also repaints, and a read-only TextArea now
+refuses edits on the software faces too. The generic Node scratch field `void_cb` and `cabi.onVoidChangeTrampoline`
+are gone (TextArea was the only user). C#: `TextArea : IStrChanged` with `event Action<TextArea, string> Changed` and
+`AppendLine(string)`; the `Text` setter throws `PRISM_ERR_ARG` for text over 4096 UTF-8 bytes. No version number moves
+for any of it.
 
 ## Rejected
 

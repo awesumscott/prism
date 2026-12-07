@@ -1239,7 +1239,7 @@ test "cabi: textinput set_mask/set_fg accept valid input; set_fg rejects a garba
     try testing.expectEqual(PRISM_ERR_ARG, generated.prism_textinput_set_fg(ti, 250));
 }
 
-test "cabi: textarea set_text/get_text round trip across lines; an over-long line is PRISM_ERR_ARG and leaves prior content untouched" {
+test "cabi: textarea set_text/get_text round trip across lines; text over PRISM_TEXTAREA_CAP is PRISM_ERR_ARG and leaves prior content untouched; a long line is fine" {
     var tree = newTestTree();
     defer tree.deinit();
     const t = asTreePtr(&tree);
@@ -1253,10 +1253,15 @@ test "cabi: textarea set_text/get_text round trip across lines; an over-long lin
     try testing.expectEqual(PRISM_OK, generated.prism_textarea_get_text(ta, &out_ptr, &out_len));
     try testing.expectEqualStrings("one\ntwo\nthree", out_ptr.?[0..out_len]);
 
-    const too_long: [200]u8 = @splat('y');
-    try testing.expectEqual(PRISM_ERR_ARG, generated.prism_textarea_set_text(ta, &too_long, 200));
+    const too_long: [4097]u8 = @splat('y');
+    try testing.expectEqual(PRISM_ERR_ARG, generated.prism_textarea_set_text(ta, &too_long, 4097));
     try testing.expectEqual(PRISM_OK, generated.prism_textarea_get_text(ta, &out_ptr, &out_len));
     try testing.expectEqualStrings("one\ntwo\nthree", out_ptr.?[0..out_len]);
+
+    const long_line: [200]u8 = @splat('y'); // no line limit any more
+    try testing.expectEqual(PRISM_OK, generated.prism_textarea_set_text(ta, &long_line, 200));
+    try testing.expectEqual(PRISM_OK, generated.prism_textarea_get_text(ta, &out_ptr, &out_len));
+    try testing.expectEqualStrings(&long_line, out_ptr.?[0..out_len]);
 }
 
 test "BUG-5: cabi textarea -- an external prism_signal_str_set write is reconciled even when set_text reloads identical content" {
@@ -1284,21 +1289,26 @@ test "BUG-5: cabi textarea -- an external prism_signal_str_set write is reconcil
     try testing.expectEqualStrings("ab", out_ptr.?[0..out_len]); // must catch up, not stay "zzz"
 }
 
-test "cabi: textarea set_text with too many lines is PRISM_ERR_ARG" {
+test "cabi: textarea set_text: 40 lines of one byte are accepted" {
     var tree = newTestTree();
     defer tree.deinit();
     const t = asTreePtr(&tree);
     const ta = generated.prism_textarea_new(t).?;
-    const text = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n17"; // 17 lines > max_lines (16)
-    try testing.expectEqual(PRISM_ERR_ARG, generated.prism_textarea_set_text(ta, text, text.len));
+    const text = "1\n2\n3\n4\n5\n6\n7\n8\n9\n0\n1\n2\n3\n4\n5\n6\n7\n8\n9\n0\n1\n2\n3\n4\n5\n6\n7\n8\n9\n0\n1\n2\n3\n4\n5\n6\n7\n8\n9\n0";
+    try testing.expectEqual(PRISM_OK, generated.prism_textarea_set_text(ta, text, text.len));
+    try testing.expectEqual(@as(usize, 40), cabi.nodeOf(ta).?.bodyOf(.textarea).?.lineCount());
 }
 
 var g_ta_change_hits: u32 = 0;
-fn onTaChange(_: ?*PrismControl, _: ?*anyopaque) callconv(.c) void {
+var g_ta_change_text: [4096]u8 = undefined;
+var g_ta_change_len: usize = 0;
+fn onTaChange(_: ?*PrismControl, ptr: ?[*]const u8, len: usize, _: ?*anyopaque) callconv(.c) void {
     g_ta_change_hits += 1;
+    g_ta_change_len = len;
+    if (ptr) |p| @memcpy(g_ta_change_text[0..len], p[0..len]);
 }
 
-test "cabi: textarea on_change fires (no value -- read the edit back via get_text); bind_output writes on edit" {
+test "cabi: textarea on_change fires with the text, which equals get_text; bind_output writes on edit" {
     var tree = newTestTree();
     defer tree.deinit();
     const t = asTreePtr(&tree);
@@ -1316,8 +1326,36 @@ test "cabi: textarea on_change fires (no value -- read the edit back via get_tex
     var out_len: usize = 0;
     try testing.expectEqual(PRISM_OK, generated.prism_textarea_get_text(ta, &out_ptr, &out_len));
     try testing.expectEqualStrings("z", out_ptr.?[0..out_len]);
+    try testing.expectEqualStrings(out_ptr.?[0..out_len], g_ta_change_text[0..g_ta_change_len]); // the callback carried the text
     try testing.expectEqual(PRISM_OK, cabi.prism_signal_str_get(sig, &out_ptr, &out_len));
     try testing.expectEqualStrings("z", out_ptr.?[0..out_len]);
+}
+
+test "cabi: textarea append_line appends, and evicts the oldest line when full" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const ta = generated.prism_textarea_new(t).?;
+    g_ta_change_hits = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_textarea_on_change(ta, onTaChange));
+    try testing.expectEqual(PRISM_OK, generated.prism_textarea_append_line(ta, "one", 3));
+    try testing.expectEqual(PRISM_OK, generated.prism_textarea_append_line(ta, "two", 3));
+    var out_ptr: ?[*]const u8 = null;
+    var out_len: usize = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_textarea_get_text(ta, &out_ptr, &out_len));
+    try testing.expectEqualStrings("one\ntwo", out_ptr.?[0..out_len]);
+    try testing.expectEqual(@as(u32, 2), g_ta_change_hits);
+    // Fill to the brim with 1000-byte lines: the oldest go, the newest stays.
+    const big: [1000]u8 = @splat('x');
+    for (0..5) |_| try testing.expectEqual(PRISM_OK, generated.prism_textarea_append_line(ta, &big, big.len));
+    try testing.expectEqual(PRISM_OK, generated.prism_textarea_append_line(ta, "last", 4));
+    try testing.expectEqual(PRISM_OK, generated.prism_textarea_get_text(ta, &out_ptr, &out_len));
+    try testing.expect(out_len <= 4096);
+    try testing.expect(std.mem.startsWith(u8, out_ptr.?[0..out_len], "xxx")); // "one" and "two" are gone
+    try testing.expect(std.mem.endsWith(u8, out_ptr.?[0..out_len], "\nlast"));
+    const other = generated.prism_avatar_new(t, "Z", 1).?;
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_textarea_append_line(other, "x", 1));
+    try testing.expectEqual(PRISM_ERR_NULL, generated.prism_textarea_append_line(ta, null, 3));
 }
 
 test "cabi: textarea set_follow_tail/set_read_only accept a bool; wrong-kind is PRISM_ERR_KIND" {
@@ -5919,12 +5957,11 @@ test "cabi: parentChildren reports OutOfMemory, never Arg, and parents nothing" 
     try expectAdoptable(&tree, b);
 }
 
-test "cabi: prism_textarea_set_text keeps leading empty lines and resets the line sequence" {
+test "cabi: prism_textarea_set_text keeps leading empty lines" {
     var tree = newTestTree();
     defer tree.deinit();
     const t = asTreePtr(&tree);
     const ta = generated.prism_textarea_new(t).?;
-    const b = cabi.nodeOf(ta).?.bodyOf(.textarea).?;
     const cases = [_][]const u8{ "\nb", "\n", "\n\nx", "a\n\nb\n", "", "one" };
     for (cases) |text| {
         try testing.expectEqual(PRISM_OK, generated.prism_textarea_set_text(ta, text.ptr, text.len));
@@ -5932,14 +5969,12 @@ test "cabi: prism_textarea_set_text keeps leading empty lines and resets the lin
         var out_len: usize = 0;
         try testing.expectEqual(PRISM_OK, generated.prism_textarea_get_text(ta, &out_ptr, &out_len));
         try testing.expectEqualStrings(text, if (out_ptr) |p| p[0..out_len] else "");
-        // The oldest live line is always seq 0 after a whole-document set: nothing drifts.
-        try testing.expectEqual(@as(u64, 0), b.next_seq - b.num_lines);
     }
     // A rejected set leaves the document untouched.
     const keep = "keep";
     try testing.expectEqual(PRISM_OK, generated.prism_textarea_set_text(ta, keep.ptr, keep.len));
-    var many: [40]u8 = undefined;
-    @memset(&many, '\n'); // 41 lines > 16
+    var many: [4097]u8 = undefined;
+    @memset(&many, '\n'); // over the byte capacity
     try testing.expectEqual(PRISM_ERR_ARG, generated.prism_textarea_set_text(ta, &many, many.len));
     var out_ptr: ?[*]const u8 = null;
     var out_len: usize = 0;

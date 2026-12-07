@@ -146,8 +146,8 @@ per-instance hooks on `Control`.**
      runs when the selection or the viewport changed (`scroll_cursor.Follow`: the move itself, the first
      layout, a resize, a bound signal), not on every arrange, which would snap a wheeled view back. In the
      cell look a List has no window of its own and declines, so the enclosing ScrollViewer scrolls.
-   - `TextArea` (the `follow_tail` log; the editor face declines), `Console`: `on_wheel` moves the scrollback
-     by lines through the same anchor PgUp uses (`TextArea.scrollLines`, `Console.scrollUp`/`scrollDown`). Console's wheel
+   - `TextArea`, `Console`: `on_wheel` moves the view by lines (`TextArea.scrollLines`, which is also what PgUp/PgDn
+     use on a log; `Console.scrollUp`/`scrollDown`). A TextArea scrolls as an editor too; typing or a caret move brings the caret back. Console's wheel
      is `scroll_cursor.wheelRows` over the top anchored line (a page is the rows less two; a partial row is consumed
      unless the view is at that end). A scrolled-up Console is anchored: each committed line raises `scroll_up`, so the
      same lines stay on screen.

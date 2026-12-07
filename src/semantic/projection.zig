@@ -1049,13 +1049,6 @@ test "a TextArea's text is its value" {
     const head = "field \"Notes\" = \"";
     const at = std.mem.find(u8, out, head).? + head.len;
     const end = at + std.mem.find(u8, out[at..], "\"").?;
-    var norm: [32]u8 = undefined; // 08d: the control sends LF; until then drop the CR of a CRLF
-    var n: usize = 0;
-    for (out[at..end]) |ch| {
-        if (ch == '\r') continue;
-        norm[n] = ch;
-        n += 1;
-    }
-    try testing.expectEqualStrings("one\ntwo", norm[0..n]);
+    try testing.expectEqualStrings("one\ntwo", out[at..end]);
     try testing.expect(std.mem.find(u8, out, "button \"Go\" =") == null); // a caption is not a value
 }
