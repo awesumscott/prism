@@ -86,10 +86,10 @@ pub const RichText = struct {
 
     /// Visit the pieces of global byte span `[a, b)`: `f.piece(run, bytes, advance_before)`, where
     /// `advance_before` is the width (by `measurer`) of the span's earlier pieces.
-    fn eachPiece(self: *const RichText, a: usize, b: usize, measurer: anytype, f: anytype) void {
+    fn eachPiece(runs: []const Run, a: usize, b: usize, measurer: anytype, f: anytype) void {
         var base: usize = 0;
         var adv: u32 = 0;
-        for (self.runs) |run| {
+        for (runs) |run| {
             const lo = @max(a, base);
             const hi = @min(b, base + run.text.len);
             if (lo < hi) {
@@ -126,50 +126,41 @@ pub const RichText = struct {
 
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const RichText = @fieldParentPtr("control", c);
-        const r = c.rect;
+        renderRuns(self.runs, self.wrap, s, c.rect);
+    }
+
+    /// Cell-render `runs` into `r` (one row clipped, or word-wrapped across the runs): each run in its own
+    /// fg + bg, never half-drawing a wide glyph. `RichText` and `TextBlock` (a one-run slice) both draw
+    /// through this.
+    pub fn renderRuns(runs: []const Run, wrap_on: bool, s: *Surface, r: Rect) void {
         if (r.w == 0 or r.h == 0) return;
-        if (self.wrap) {
+        if (wrap_on) {
             var sink = struct {
-                rt: *const RichText,
+                runs: []const Run,
                 s: *Surface,
                 r: Rect,
                 y: u16,
                 pub fn line(k: *@This(), l: wrap.Line) bool {
                     if (k.y >= k.r.y +| k.r.h) return false;
-                    k.rt.eachPiece(l.start, l.end, wrap.Columns{}, k);
+                    eachPiece(k.runs, l.start, l.end, wrap.Columns{}, k);
                     k.y += 1;
                     return true;
                 }
                 pub fn piece(k: *@This(), run: Run, bytes: []const u8, adv: u32) void {
                     if (adv >= k.r.w) return;
-                    _ = putRun(k.s, k.r.x +| @as(u16, @intCast(adv)), k.y, k.r.x +| k.r.w, bytes, run);
+                    _ = render.drawTextOn(k.s, k.r.x +| @as(u16, @intCast(adv)), k.y, k.r.x +| k.r.w, bytes, run.fg orelse .default, run.bg orelse .default);
                 }
-            }{ .rt = self, .s = s, .r = r, .y = r.y };
-            wrap.forEachLine(self.runs, r.w, wrap.Columns{}, &sink);
+            }{ .runs = runs, .s = s, .r = r, .y = r.y };
+            wrap.forEachLine(runs, r.w, wrap.Columns{}, &sink);
             return;
         }
 
         const end = r.x +| r.w;
         var x = r.x;
-
-        for (self.runs) |run| {
+        for (runs) |run| {
             if (x >= end) break;
-            x = putRun(s, x, r.y, end, run.text, run);
+            x = render.drawTextOn(s, x, r.y, end, run.text, run.fg orelse .default, run.bg orelse .default);
         }
-    }
-
-    /// Lay `bytes` (part of `run`) into row `y` from `x0`, clipped at column `end` (never half-drawing a
-    /// wide glyph), in the run's fg + bg; returns the next free column. Not `render.drawText`: that
-    /// threads only `fg`.
-    fn putRun(s: *Surface, x0: u16, y: u16, end: u16, bytes: []const u8, run: Run) u16 {
-        var x = x0;
-        var it = text.GraphemeIterator.init(bytes);
-        while (it.next()) |cl| {
-            if (x + cl.width > end) break;
-            s.putCluster(x, y, cl.bytes, cl.width, run.fg orelse .default, run.bg orelse .default);
-            x +|= cl.width;
-        }
-        return x;
     }
 
     /// The runs' text, concatenated into `plain_buf` (cut at `PLAIN_CAP`). Valid until the next call. The
@@ -202,19 +193,23 @@ pub const RichText = struct {
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const self: *const RichText = @fieldParentPtr("control", c);
         const pc = pixel_surface.beginPaint(c, painter_opaque, rect, theme) orelse return;
-        const painter = pc.painter;
-        const r = pc.r;
-        if (self.runs.len == 0) return;
+        paintRuns(self.runs, self.wrap, pc.painter, theme, pc.r);
+    }
+
+    /// Pixel-paint `runs` into `r` (the arranged, paint-inset rect): `RichText`'s paint body, shared with
+    /// `TextBlock` (a one-run slice).
+    pub fn paintRuns(runs: []const Run, wrap_on: bool, painter: *PixelPainter, theme: *const Theme, r: pixel_surface.PixelRect) void {
+        if (runs.len == 0) return;
 
         const lh = @as(u32, painter.ps.metrics.line_height);
-        if (self.wrap) {
+        if (wrap_on) {
             // The same breaks as measure (this face's widths, the arranged width), each line drawn run
             // piece by run piece; the block centred when arranged taller than its rows, like one line.
             const metrics = painter.ps.metrics;
             const max_w: u16 = @intCast(@min(r.w, std.math.maxInt(u16)));
-            const block = @as(u32, wrap.extent(self.runs, max_w, metrics).lines) * lh;
+            const block = @as(u32, wrap.extent(runs, max_w, metrics).lines) * lh;
             var sink = struct {
-                rt: *const RichText,
+                runs: []const Run,
                 painter: *PixelPainter,
                 theme: *const Theme,
                 metrics: pixel_surface.FontMetrics,
@@ -224,7 +219,7 @@ pub const RichText = struct {
                 lh: u32,
                 pub fn line(k: *@This(), l: wrap.Line) bool {
                     if (k.y >= k.bottom) return false;
-                    k.rt.eachPiece(l.start, l.end, k.metrics, k);
+                    eachPiece(k.runs, l.start, l.end, k.metrics, k);
                     k.y += k.lh;
                     return true;
                 }
@@ -233,15 +228,15 @@ pub const RichText = struct {
                     const bg = k.painter.resolveColor(run.bg orelse k.theme.color(.bg), true);
                     k.painter.drawText(k.x +| adv, k.y, bytes, fg, bg);
                 }
-            }{ .rt = self, .painter = painter, .theme = theme, .metrics = metrics, .x = r.x, .y = if (r.h > block) r.y +| (r.h - block) / 2 else r.y, .bottom = r.y +| r.h, .lh = lh };
-            wrap.forEachLine(self.runs, max_w, metrics, &sink);
+            }{ .runs = runs, .painter = painter, .theme = theme, .metrics = metrics, .x = r.x, .y = if (r.h > block) r.y +| (r.h - block) / 2 else r.y, .bottom = r.y +| r.h, .lh = lh };
+            wrap.forEachLine(runs, max_w, metrics, &sink);
             return;
         }
         const ty = if (r.h > lh) r.y +| (r.h - lh) / 2 else r.y;
         const right = r.x +| r.w;
 
         var x = r.x;
-        for (self.runs) |run| {
+        for (runs) |run| {
             if (x >= right) break;
             if (run.text.len == 0) continue; // empty run: no columns (matches the cell render)
             const fg = painter.resolveColor(theme.contentInk(run.fg, false), false);

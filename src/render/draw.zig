@@ -7,14 +7,20 @@ const Surface = core.Surface;
 const Color = core.Color;
 
 /// Lay `str`'s grapheme clusters into row `y` starting at `x0`, clipped at column `end` (never
-/// half-drawing a wide glyph; width-0 clusters such as control characters are skipped). Returns the next free column.
+/// half-drawing a wide glyph; width-0 clusters such as control characters are skipped), in `fg` over the
+/// default background. Returns the next free column.
 pub fn drawText(s: *Surface, x0: u16, y: u16, end: u16, str: []const u8, fg: Color) u16 {
+    return drawTextOn(s, x0, y, end, str, fg, .default);
+}
+
+/// `drawText` over an explicit background `bg` (a run with its own highlight).
+pub fn drawTextOn(s: *Surface, x0: u16, y: u16, end: u16, str: []const u8, fg: Color, bg: Color) u16 {
     var it = text.GraphemeIterator.init(str);
     var x = x0;
     while (it.next()) |cl| {
         if (cl.width == 0) continue; // \n, \t, ESC, C1: nothing to lay out, and a write would hit the clip edge
         if (x + cl.width > end) break;
-        s.putCluster(x, y, cl.bytes, cl.width, fg, .default);
+        s.putCluster(x, y, cl.bytes, cl.width, fg, bg);
         x +|= cl.width;
     }
     return x;

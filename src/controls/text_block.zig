@@ -7,6 +7,7 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const wrap = @import("../text/text.zig").wrap;
+const rich_text = @import("rich_text.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
@@ -80,81 +81,24 @@ pub const TextBlock = struct {
     }
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const TextBlock = @fieldParentPtr("control", c);
-        const r = c.rect;
+        var run: [1]rich_text.Run = undefined;
         // Body text inks in the theme's fg unless this block sets an explicit per-instance `fg`.
-        const col: Color = s.theme.contentInk(self.fg, false);
-        if (!self.wrap) {
-            _ = render.drawText(s, r.x, r.y, r.x +| r.w, currentText(self), col);
-            return;
-        }
-        const str = currentText(self);
-        var sink = struct {
-            s: *Surface,
-            r: Rect,
-            str: []const u8,
-            col: Color,
-            y: u16,
-            pub fn line(k: *@This(), l: wrap.Line) bool {
-                if (k.y >= k.r.y +| k.r.h) return false;
-                _ = render.drawText(k.s, k.r.x, k.y, k.r.x +| k.r.w, k.str[l.start..l.end], k.col);
-                k.y += 1;
-                return true;
-            }
-        }{ .s = s, .r = r, .str = str, .col = col, .y = r.y };
-        wrap.forEachLine(&[_][]const u8{str}, r.w, wrap.Columns{}, &sink);
+        run[0] = .{ .text = currentText(self), .fg = s.theme.contentInk(self.fg, false) };
+        rich_text.RichText.renderRuns(&run, self.wrap, s, c.rect);
     }
 
     /// Pixel-paint vtable body (rendering Projection 2). A Label is the simplest native control: its
-    /// DEFINING feature is proportional/cell pixel text with NO frame (the USER32 STATIC look). Inset by the
-    /// theme's `control_pad` so the text doesn't hug the rect edge. Falls back (no-op) when native paint is
-    /// not selected — leaving the rasterized cells the backend already drew.
+    /// DEFINING feature is proportional/cell pixel text with NO frame (the USER32 STATIC look), and its
+    /// PAINT must agree with its MEASURE (bare textWidth x line_height, no pad: a `+control_pad` offset once
+    /// pushed the glyph's bottom rows past the clip, so '_' vanished and descenders were amputated). So the
+    /// text inks at the rect origin and centres vertically only when the parent arranged it taller than one
+    /// line. Falls back (no-op) when native paint is not selected, leaving the rasterized cells the backend
+    /// already drew.
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const self: *const TextBlock = @fieldParentPtr("control", c);
         const pc = pixel_surface.beginPaint(c, painter_opaque, rect, theme) orelse return;
-        const painter = pc.painter;
-        const m = pc.m;
-        const r = pc.r;
-
-        // No frame, no fill chrome — a label is content only, and its PAINT must agree with its
-        // MEASURE (bare textWidth × line_height, no pad). The old `+control_pad` offset on both axes
-        // disagreed: in a rect exactly line_height tall it pushed the glyph's bottom `pad` rows past
-        // the clip — '_' (ink only on its bottom row) vanished entirely and descenders were amputated
-        // (metal-found on the wifiui panel: a typed SSID's underscores read back as spaces) — and
-        // x+pad clipped the label's last columns. Ink at the rect origin; center vertically when the
-        // parent arranged us taller than one line (a chrome-tall row) so the baseline sits naturally.
-        const text_color: Color = theme.contentInk(self.fg, false);
-        const text_rgba = painter.resolveColor(text_color, false);
-        const bg_rgba = painter.fill(theme, .bg);
-        _ = m;
-        const lh = @as(u32, painter.ps.metrics.line_height);
-        const str = currentText(self);
-        if (!self.wrap) {
-            const ty = if (r.h > lh) r.y +| (r.h - lh) / 2 else r.y;
-            painter.drawText(r.x, ty, str, text_rgba, bg_rgba);
-            return;
-        }
-        // Wrapped: the same breaks measure computed (this face's own widths, the arranged width), the
-        // block centred like the single line when arranged taller than its rows.
-        const metrics = painter.ps.metrics;
-        const max_w: u16 = @intCast(@min(r.w, std.math.maxInt(u16)));
-        const block = @as(u32, wrap.extent(&[_][]const u8{str}, max_w, metrics).lines) * lh;
-        var sink = struct {
-            painter: *PixelPainter,
-            x: u32,
-            y: u32,
-            bottom: u32,
-            lh: u32,
-            str: []const u8,
-            fg: pixel_surface.Rgba,
-            bg: pixel_surface.Rgba,
-            pub fn line(k: *@This(), l: wrap.Line) bool {
-                if (k.y >= k.bottom) return false;
-                k.painter.drawText(k.x, k.y, k.str[l.start..l.end], k.fg, k.bg);
-                k.y += k.lh;
-                return true;
-            }
-        }{ .painter = painter, .x = r.x, .y = if (r.h > block) r.y +| (r.h - block) / 2 else r.y, .bottom = r.y +| r.h, .lh = lh, .str = str, .fg = text_rgba, .bg = bg_rgba };
-        wrap.forEachLine(&[_][]const u8{str}, max_w, metrics, &sink);
+        const run = [1]rich_text.Run{.{ .text = currentText(self), .fg = self.fg }};
+        rich_text.RichText.paintRuns(&run, self.wrap, pc.painter, theme, pc.r);
     }
 };
 
