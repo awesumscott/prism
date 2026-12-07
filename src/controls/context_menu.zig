@@ -254,6 +254,14 @@ pub const ContextMenu = struct {
         .widget = widgetFn,
     };
 
+    /// Recover the `*ContextMenu` from its embedded control ONLY if `c` is genuinely one (its vtable matches). A host control
+    /// that reports the same `WidgetKind` through its own descriptor returns null, so a native-widget consumer never
+    /// `@fieldParentPtr`s into a struct that is not a ContextMenu.
+    pub fn fromControl(c: *Control) ?*ContextMenu {
+        if (c.vtable != &vtable) return null;
+        return @fieldParentPtr("control", c);
+    }
+
     /// A menu over `items`, highlight on the first selectable row. An ordinary value: the semantic face is
     /// derived at whatever address the menu lives at when it is walked (`childrenFn`), so returning it by
     /// value, copying it into a field or an arena slot, all need nothing further.

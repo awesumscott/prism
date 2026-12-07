@@ -39,7 +39,6 @@ const std = @import("std");
 const core = @import("../core/core.zig");
 const fb = @import("framebuffer.zig");
 const ga = @import("glyph_atlas.zig");
-const SplitView = @import("../controls/split_view.zig").SplitView;
 
 const BitmapFont = fb.BitmapFont;
 pub const font8x8 = fb.font8x8;
@@ -461,7 +460,7 @@ pub fn layoutContextNative(metrics: FontMetrics, pixel: *const core.PixelMetrics
         .unit_h = 1,
         .pixel = pixel,
         // A SplitView divider is the grip the paint draws: the gap, the hit zone and the paint share one width.
-        .sash_px = SplitView.gripPx(pixel.bevel_width),
+        .sash_px = core.layout.sashGripPx(pixel.bevel_width),
     };
 }
 

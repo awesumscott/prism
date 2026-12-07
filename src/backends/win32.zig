@@ -30,6 +30,7 @@ const win32_statusbar = @import("win32_statusbar.zig");
 // owner-draw island layout math, typed per space (same extraction reason).
 const coords = @import("win32_coords.zig");
 const tab_page = @import("win32_tabpage.zig");
+const win32_scroll = @import("win32_scroll.zig"); // scroll-code step arithmetic + the follow-tail bottom test: the platform-free half
 const wide_mod = @import("win32_wide.zig");
 const clip = @import("win32_clipboard.zig"); // CF_UNICODETEXT sizing + the call/ownership sequence: the platform-free half
 const ctxreq = @import("win32_context.zig"); // WM_CONTEXTMENU: origin, surface, ListView row and anchor: the platform-free half
@@ -446,15 +447,15 @@ const SBS_HORZ: DWORD = 0x0000; // horizontal standalone scrollbar (winuser.h)
 const SBS_VERT: DWORD = 0x0001; // vertical standalone scrollbar (winuser.h)
 // Scroll codes carried in WM_HSCROLL/WM_VSCROLL LOWORD(wParam) for a scrollbar control (NOT the
 // same as a trackbar, which sends only SB_THUMBPOSITION via WM_HSCROLL):
-const SB_LINEUP: u16 = 0; // one line/step toward the minimum (winuser.h)
-const SB_LINEDOWN: u16 = 1; // one line/step toward the maximum (winuser.h)
-const SB_PAGEUP: u16 = 2; // one page toward the minimum (winuser.h SB_PAGEUP)
-const SB_PAGEDOWN: u16 = 3; // one page toward the maximum (winuser.h SB_PAGEDOWN)
-const SB_THUMBPOSITION: u16 = 4; // thumb released at the HIWORD position (absolute, winuser.h)
-const SB_THUMBTRACK: u16 = 5; // thumb is being dragged; HIWORD = current track position (winuser.h)
-const SB_TOP: u16 = 6; // scroll to minimum (keyboard Home, winuser.h)
-const SB_BOTTOM: u16 = 7; // scroll to maximum (keyboard End, winuser.h)
-const SB_ENDSCROLL: u16 = 8; // scroll complete (thumb released; winuser.h)
+const SB_LINEUP = win32_scroll.SB_LINEUP; // one line/step toward the minimum (winuser.h)
+const SB_LINEDOWN = win32_scroll.SB_LINEDOWN; // one line/step toward the maximum (winuser.h)
+const SB_PAGEUP = win32_scroll.SB_PAGEUP; // one page toward the minimum (winuser.h SB_PAGEUP)
+const SB_PAGEDOWN = win32_scroll.SB_PAGEDOWN; // one page toward the maximum (winuser.h SB_PAGEDOWN)
+const SB_THUMBPOSITION = win32_scroll.SB_THUMBPOSITION; // thumb released (position: nTrackPos, winuser.h)
+const SB_THUMBTRACK = win32_scroll.SB_THUMBTRACK; // thumb is being dragged (position: nTrackPos, winuser.h)
+const SB_TOP = win32_scroll.SB_TOP; // scroll to minimum (keyboard Home, winuser.h)
+const SB_BOTTOM = win32_scroll.SB_BOTTOM; // scroll to maximum (keyboard End, winuser.h)
+const SB_ENDSCROLL = win32_scroll.SB_ENDSCROLL; // scroll complete (thumb released; winuser.h)
 // SIF_* flags for the SCROLLINFO.fMask field (winuser.h):
 const SIF_RANGE: UINT = 0x0001; // nMin and nMax are valid
 const SIF_PAGE: UINT = 0x0002; // nPage is valid
@@ -1420,6 +1421,8 @@ fn nearestPalette(r: u8, g: u8, b: u8) prism.Color {
 // Re-exported here so callers importing `prism_win32` see the same public API unchanged.
 pub const ThemedButtonColors = win32_theme.ThemedButtonColors;
 pub const colorToGdiRgb = win32_theme.colorToGdiRgb;
+pub const ColorRole = win32_theme.ColorRole;
+pub const disabledInk = win32_theme.disabledInk;
 pub const themedButtonColors = win32_theme.themedButtonColors;
 
 /// Paint a themed owner-draw button into `hdc` using the resolved `ThemedButtonColors`. Called from
@@ -2594,21 +2597,12 @@ fn scrollHostProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callcon
             const sv: *prism.ScrollViewer = @fieldParentPtr("control", d.control);
             const bar: i32 = if (msg == WM_HSCROLL) SB_HORZ else SB_VERT;
             const code: u16 = @truncate(wparam);
-            const hi: i32 = @intCast(@as(i16, @truncate(@as(isize, @bitCast(wparam >> 16)))));
-            var si = SCROLLINFO{ .fMask = SIF_ALL };
+            // The drag position is `nTrackPos` (32-bit), not the message's 16-bit HIWORD, which read negative past 32767 px.
+            var si = SCROLLINFO{ .fMask = SIF_ALL | SIF_TRACKPOS };
             if (GetScrollInfo(hwnd, bar, &si) == 0) return DefWindowProcW(hwnd, msg, wparam, lparam);
-            const travel_max: i32 = @max(0, si.nMax - @as(i32, @intCast(si.nPage)) + 1);
-            const new_pos: i32 = switch (code) {
-                SB_LINEUP => si.nPos - 1,
-                SB_LINEDOWN => si.nPos + 1,
-                SB_PAGEUP => si.nPos - @as(i32, @intCast(si.nPage)),
-                SB_PAGEDOWN => si.nPos + @as(i32, @intCast(si.nPage)),
-                SB_TOP => 0,
-                SB_BOTTOM => travel_max,
-                SB_THUMBTRACK, SB_THUMBPOSITION => hi,
-                else => si.nPos, // SB_ENDSCROLL / unknown code → no change
-            };
-            const clamped: u16 = @intCast(@max(0, @min(new_pos, travel_max)));
+            const line: i32 = d.window.measure_ctx.line_h; // a line of text per SB_LINE*, not one pixel
+            const new_pos = win32_scroll.scrollStep(code, si.nTrackPos, .{ .pos = si.nPos, .page = si.nPage, .max = si.nMax }, line);
+            const clamped: u16 = @intCast(@min(new_pos, std.math.maxInt(u16)));
             const new_x: u16 = if (bar == SB_HORZ) clamped else sv.scroll_x;
             const new_y: u16 = if (bar == SB_VERT) clamped else sv.scroll_y;
             sv.setScroll(new_x, new_y); // reactive: clamps + invalidates, the same path a Signal write uses
@@ -3998,7 +3992,7 @@ pub const Window = struct {
     /// `realize_tab_page = i`). After this, `onTabSelChange` shows/hides page widget groups instead of destroy+recreate.
     ///
     /// The body rect derives from the TabControl's arranged `c.rect` with `arrangeFn`'s geometry (`strip_h` rows for the
-    /// tab bar, `frame_pad` + `page_pad` inset, via `win32_tabpage.pageRect`), without touching `selected`. `tc.strip_h` and
+    /// tab bar, `frame_pad` + `page_pad` inset, via `TabControl.pageRect`), without touching `selected`. `tc.strip_h` and
     /// `tc.frame_pad` are the real control's `TCM_ADJUSTRECT` display-rect inset, probed per present and DPI change
     /// (`tabDisplayInset` -> `PixelMetrics.tab_display_inset`, read by tab_control.zig's `measureFn`); only if that probe failed
     /// are they prism's estimate (`line_height + control_pad`, a 3 px frame). `page_pad` is the theme's breathing room inside.
@@ -4010,7 +4004,7 @@ pub const Window = struct {
         // spec.selected (filled by widgetFn which calls the internal selectedIndex including sig path).
         const sel = if (c.vtable.widget) |wfn| wfn(c).selected else 0;
         const r = c.rect;
-        const page_rect = tab_page.pageRect(r, tc.strip_h, tc.frame_pad, tc.page_pad);
+        const page_rect = tc.pageRect(r);
         const page_avail = prism.Size{ .w = page_rect.w, .h = page_rect.h };
         const lx = layoutPx(&self.measure_ctx, &self.pixel_metrics);
         // A nested TabControl re-enters here from inside an outer page: keep the outer's tagging context and restore it after.
@@ -4387,11 +4381,11 @@ pub const Window = struct {
                 .textarea => {
                     // Same push as `.edit` (`spec.text` is CRLF-joined by `TextArea.widgetFn`) but through the LARGE module scratch: a chat-log
                     // TextArea is thousands of bytes, and a 512-unit stack buffer makes toWide FAIL so the push would vanish. Read the scroll
-                    // state BEFORE the push resets it: at-bottom iff nPos + nPage >= nMax (inclusive); a scrollbar-less log reads pinned.
+                    // state BEFORE the push resets it: at-bottom iff nPos + nPage > nMax (`nMax` is inclusive); a scrollbar-less log reads pinned.
                     const push = editNeedsPush(e.hwnd, spec.text); // the user's typing is already in the EDIT: a push resets its caret
                     var si = SCROLLINFO{ .fMask = SIF_ALL };
                     const was_at_bottom = if (spec.follow_tail and GetScrollInfo(e.hwnd, SB_VERT, &si) != 0)
-                        si.nPos + @as(i32, @intCast(si.nPage)) >= si.nMax
+                        win32_scroll.atBottom(si.nPos, si.nPage, si.nMax)
                     else
                         true;
                     if (!push) {} else if (wide_mod.Wide.init(&textarea_wide_buf, spec.text, std.heap.page_allocator)) |w| {
@@ -5038,55 +5032,30 @@ pub const Window = struct {
     /// new position from the scroll code + HIWORD, normalize to [0,1], and drive the bound ScrollBar value
     /// through `setValue` (fires `on_change`, writes the Signal if bound — the same reactive path).
     ///
-    /// Scroll codes: SB_THUMBTRACK (live drag) → HIWORD(wParam) is the drag position (direct);
-    ///               SB_THUMBPOSITION (drag released) → HIWORD(wParam) is the final position;
-    ///               SB_LINEUP/SB_LINEDOWN → step by one scroll-unit (small delta);
+    /// Scroll codes: SB_THUMBTRACK / SB_THUMBPOSITION → the drag position, read as `nTrackPos` (32-bit; the wParam HIWORD is 16);
+    ///               SB_LINEUP/SB_LINEDOWN → one `ScrollBar.step` of the travel;
     ///               SB_PAGEUP/SB_PAGEDOWN → step by nPage (one thumb's worth);
     ///               SB_TOP/SB_BOTTOM → jump to min/max;
     ///               SB_ENDSCROLL → no-op (drag complete, already at the right pos).
+    /// `win32_scroll.scrollStep` is the arithmetic, shared with the scroll host's bars.
     fn onScrollBarScroll(self: *Window, from: HWND, wparam: WPARAM) void {
         const e = self.widgetByHwnd(from) orelse return;
         if (e.kind != .scrollbar) return;
         const sb: *prism.ScrollBar = @fieldParentPtr("control", e.control);
 
         const code: u16 = @truncate(wparam);
-        const hi: i32 = @intCast(@as(i16, @truncate(@as(isize, @bitCast(wparam >> 16)))));
-
-        // For thumb-track/thumb-position the HIWORD is the absolute drag position — use it directly
-        // (a GetScrollInfo call is also correct here but the HIWORD is the authoritative live value).
-        // For all other codes we query the current nPos + nPage from GetScrollInfo to compute the new pos.
-        if (code == SB_THUMBTRACK or code == SB_THUMBPOSITION) {
-            // hi is the track position; read nPage to normalize over the right travel.
-            var si = SCROLLINFO{ .fMask = SIF_PAGE };
-            _ = GetScrollInfo(from, SB_CTL, &si);
-            const norm = scrollbarNormalize(hi, si.nPage);
-            sb.setValue(norm);
-            return;
-        }
         if (code == SB_ENDSCROLL) return; // drag finished, position already committed
-
-        // For the discrete codes (line/page/top/bottom): read the current pos + page from GetScrollInfo,
-        // compute the step, then update. SetScrollInfo in `sync()` will push the new nPos on the next tick.
-        var si = SCROLLINFO{ .fMask = SIF_ALL };
+        var si = SCROLLINFO{ .fMask = SIF_ALL | SIF_TRACKPOS };
         if (GetScrollInfo(from, SB_CTL, &si) == 0) return;
-        const page_i: i32 = @intCast(si.nPage);
-        const new_pos: i32 = switch (code) {
-            SB_LINEUP => si.nPos - 1,
-            SB_LINEDOWN => si.nPos + 1,
-            SB_PAGEUP => si.nPos - page_i,
-            SB_PAGEDOWN => si.nPos + page_i,
-            SB_TOP => 0,
-            SB_BOTTOM => SCROLLBAR_MAX,
-            else => si.nPos, // unknown code → no change
-        };
-        // Clamp to [0, SCROLLBAR_MAX − nPage + 1] (the effective travel).
-        const travel = SCROLLBAR_MAX - page_i + 1;
-        const clamped = @max(0, @min(new_pos, travel));
-        const norm = scrollbarNormalize(clamped, si.nPage);
-        sb.setValue(norm);
+        const info: win32_scroll.Info = .{ .pos = si.nPos, .page = si.nPage, .max = si.nMax };
+        const travel = win32_scroll.travelMax(info);
+        const line: i32 = @max(1, @as(i32, @intFromFloat(@round(sb.step * @as(f32, @floatFromInt(travel))))));
+        const new_pos = win32_scroll.scrollStep(code, si.nTrackPos, info, line);
+        sb.setValue(scrollbarNormalize(new_pos, si.nPage));
+        if (code == SB_THUMBTRACK or code == SB_THUMBPOSITION) return; // the thumb is already where the user holds it
         // Push the new position back to the native scrollbar immediately so the thumb moves without
         // waiting for the next sync tick (the sync timer runs at 50 ms; the drag feels sluggish otherwise).
-        var push = SCROLLINFO{ .fMask = SIF_POS, .nPos = clamped };
+        var push = SCROLLINFO{ .fMask = SIF_POS, .nPos = new_pos };
         _ = SetScrollInfo(from, SB_CTL, &push, 1);
     }
 

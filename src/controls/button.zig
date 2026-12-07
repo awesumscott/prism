@@ -46,6 +46,14 @@ pub const Button = struct {
         return .{ .kind = .button, .text = self.label, .theme = self.theme };
     }
 
+    /// Recover the `*Button` from its embedded control ONLY if `c` is genuinely one (its vtable matches). A host control
+    /// that reports the same `WidgetKind` through its own descriptor returns null, so a native-widget consumer never
+    /// `@fieldParentPtr`s into a struct that is not a Button.
+    pub fn fromControl(c: *Control) ?*Button {
+        if (c.vtable != &vtable) return null;
+        return @fieldParentPtr("control", c);
+    }
+
     pub fn init(label: []const u8, actions: []const Action) Button {
         return .{
             .control = .{ .vtable = &vtable, .role = .button, .name = label, .actions = actions, .on_keystroke = onKeystroke },

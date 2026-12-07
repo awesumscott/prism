@@ -78,6 +78,14 @@ pub const RadioButton = struct {
         return self.isChecked();
     }
 
+    /// Recover the `*RadioButton` from its embedded control ONLY if `c` is genuinely one (its vtable matches). A host control
+    /// that reports the same `WidgetKind` through its own descriptor returns null, so a native-widget consumer never
+    /// `@fieldParentPtr`s into a struct that is not a RadioButton.
+    pub fn fromControl(c: *Control) ?*RadioButton {
+        if (c.vtable != &vtable) return null;
+        return @fieldParentPtr("control", c);
+    }
+
     /// Initialise. `group` is a shared `Signal(usize)` — pass the same pointer to every radio in
     /// the group. The group signal holds the currently-selected index; set it before or after init.
     ///

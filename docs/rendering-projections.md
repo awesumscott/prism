@@ -787,7 +787,7 @@ plus the bevel and padding, under `pixel`), `fieldInset` (the per-side bevel + p
 whose header is measured stores the resolved height (`Accordion`, `Expander`, `DatePicker`) and arranges and paints from
 it. The measure memo compares the whole context, and `LayoutContext.generation` is the part a host owns: a host that
 changes a metric behind the same pointer (a DPI change rewriting `PixelMetrics`, a font swap) bumps `generation`, or the
-memo serves the old sizes. `layoutContextNative` sets `sash_px` to `SplitView.gripPx(bevel_width)` so a SplitView's gap,
+memo serves the old sizes. `layoutContextNative` sets `sash_px` to `layout.sashGripPx(bevel_width)` so a SplitView's gap,
 hit zone and painted grip are one strip.
 
 The slice ladder lives in the tracker (the native-widget render arc); this section is the *why*.

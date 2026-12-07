@@ -138,6 +138,13 @@ fn cellTextWidth(_: ?*const anyopaque, str: []const u8) u16 {
 }
 
 /// The default: character cells. Pure, in the library; every terminal + framebuffer backend reuses it.
+/// The sash thickness for one `SplitView.divider` unit in pixels: a bevel stroke on each side, never under 4. One rule for the
+/// host's `LayoutContext.sash_px`, the OS sash window and the self-rendered grip, so a `divider` reads the same in every pixel
+/// projection. `bevel_width` is the projection's (DPI-scaled) stroke.
+pub fn sashGripPx(bevel_width: u16) u16 {
+    return @max(@as(u16, 4), bevel_width *| 2);
+}
+
 pub const cell: LayoutContext = .{ .textWidthFn = cellTextWidth, .line_height = 1 };
 
 // ── tests ─────────────────────────────────────────────────────────────────────────────────────────

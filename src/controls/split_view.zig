@@ -18,7 +18,7 @@
 //! realized as whatever they are, and `sash` (the `VTable.sash` seam) hands the backend the divider strip, which the
 //! backend hosts as a small child window. That window's pointer and arrow keys are forwarded to `on_pointer_event` /
 //! `onKeystroke` below, so the drag arithmetic is this module's. The strip is `divider * LayoutContext.sash_px` pixels
-//! thick there (the OS sash is wider than a one-cell bar). `layoutContextNative` sets `sash_px` to `gripPx`, so the
+//! thick there (the OS sash is wider than a one-cell bar). `layoutContextNative` sets `sash_px` to `layout.sashGripPx`, so the
 //! software-pixel gap, hit zone and painted grip are all that strip.
 //!
 //! **Keys**: Left/Right (horizontal) or Up/Down (vertical) nudge the ratio by `step` (default 0.05), or move the
@@ -123,13 +123,6 @@ pub const SplitView = struct {
 
     pub fn minRatio(self: *const SplitView) f32 {
         return self._min_ratio;
-    }
-
-    /// The sash thickness for one divider unit in pixels: a bevel stroke on each side, never under 4. Shared by
-    /// the host's `LayoutContext.sash_px`, the OS sash window and the self-rendered grip, so a `divider` reads the
-    /// same in every pixel projection.
-    pub fn gripPx(bevel_width: u16) u16 {
-        return @max(@as(u16, 4), bevel_width *| 2);
     }
 
     /// Set the split ratio directly. Clamps to [min_ratio, 1 - min_ratio] and, once laid out, to the minimum pane
@@ -1450,7 +1443,7 @@ test "SplitView native: the gap, the hit zone and the painted grip are all sash_
     var sv = SplitView.init(&a.control, &b.control);
     const pm = core.PixelMetrics{};
     const ctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
-    try testing.expectEqual(SplitView.gripPx(pm.bevel_width), ctx.sash_px);
+    try testing.expectEqual(core.layout.sashGripPx(pm.bevel_width), ctx.sash_px);
     laidOut(&sv, 100, 40, ctx);
     const sash = sv.sashRect();
     try testing.expectEqual(ctx.sash_px, sash.w);
