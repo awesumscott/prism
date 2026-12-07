@@ -1675,7 +1675,7 @@ const MAX_CM_POPUPS = 64; // cascade popup HMENUs in one tracked menu (one per b
 const IdEntry = struct {
     action: ?*const fn (ctx: ?*anyopaque) void,
     ctx: ?*anyopaque,
-    cap: prism.Cap,
+    cap: ?prism.Cap, // null: attenuated away, never invocable
     owner: HMENU,
     row: usize,
 };
@@ -1727,6 +1727,12 @@ const OsMenuSession = struct {
     }
 };
 
+/// Does `caps` hold `cap`? A null cap (a row attenuated away) is held by no one.
+fn capHeld(caps: prism.CapSet, cap: ?prism.Cap) bool {
+    const c = cap orelse return false;
+    return caps.has(c);
+}
+
 /// Append a ContextMenu's `items` into `hmenu` (preorder), mirroring `Window.appendItems`'s menu-bar
 /// builder but for the cap-carrying `Item` model: a separator → `MF_SEPARATOR`; a branch → a
 /// `CreatePopupMenu` recursed into (the cap-carrying `sub_items` if present, else the legacy
@@ -1772,7 +1778,7 @@ fn appendContextMenuItems(
     session: *OsMenuSession,
     hmenu: HMENU,
     items: []const prism.ContextMenuItem,
-    attenuate_against: ?prism.Cap,
+    attenuate_against: ??prism.Cap,
     caps: prism.CapSet,
 ) !void {
     var buf: [256]u16 = undefined;
@@ -1787,7 +1793,7 @@ fn appendContextMenuItems(
         const label = toWide(&buf, it.menu_item.label) catch empty;
         // The membrane: attenuate this item's declared cap against its enclosing branch's effective cap
         // (null at the top level ⇒ used as-is, matching `activate`/`openSubmenu`'s root-item behavior).
-        const effective_cap = if (attenuate_against) |parent_cap|
+        const effective_cap: ?prism.Cap = if (attenuate_against) |parent_cap|
             prism.ctxAttenuateChildCap(parent_cap, it.cap)
         else
             it.cap;
@@ -1802,17 +1808,17 @@ fn appendContextMenuItems(
                 // Legacy cap-agnostic children: wrap each as a PUBLIC Item, exactly as `openSubmenu` does.
                 var wrapped: [prism.CTX_MAX_SUB_ITEMS]prism.ContextMenuItem = undefined;
                 const n = @min(it.menu_item.children.len, wrapped.len);
-                for (it.menu_item.children[0..n], 0..) |child_mi, i| wrapped[i] = .{ .menu_item = child_mi };
+                for (it.menu_item.children[0..n], 0..) |child_mi, i| wrapped[i] = .{ .menu_item = child_mi, .id = child_mi.id };
                 try appendContextMenuItems(session, popup, wrapped[0..n], null, caps);
             }
-            const branch_flags: UINT = MF_POPUP | MF_STRING | (if (caps.has(effective_cap)) 0 else MF_GRAYED);
+            const branch_flags: UINT = MF_POPUP | MF_STRING | (if (capHeld(caps, effective_cap)) 0 else MF_GRAYED);
             _ = AppendMenuW(hmenu, branch_flags, @intFromPtr(popup), label);
         } else {
             if (@as(usize, session.next_id) - 1 >= session.id_map.len) return error.MenuFull;
             const id = session.next_id;
             session.id_map[id - 1] = .{ .action = it.menu_item.action, .ctx = it.menu_item.ctx, .cap = effective_cap, .owner = hmenu, .row = row };
             session.next_id += 1;
-            const flags: UINT = MF_STRING | (if (caps.has(effective_cap)) 0 else MF_GRAYED);
+            const flags: UINT = MF_STRING | (if (capHeld(caps, effective_cap)) 0 else MF_GRAYED);
             _ = AppendMenuW(hmenu, flags, id, label);
         }
     }
@@ -5697,8 +5703,9 @@ pub const Window = struct {
                 return;
             }
         }
-        if (entry.cap == prism.CTX_CAP_UNREACHABLE) return; // fail-closed (mirrors ContextMenu.activate)
-        if (!session.root.invoke_caps.has(entry.cap)) return; // the EFFECTIVE cap, not the declared one
+        // fail-closed (mirrors ContextMenu.activate): a null (attenuated-away) cap is held by no one, and the
+        // EFFECTIVE cap is checked, not the declared one.
+        if (!capHeld(session.root.invoke_caps, entry.cap)) return;
         if (entry.action) |act| act(entry.ctx);
     }
 
@@ -7503,7 +7510,8 @@ fn vMenuTeardown(fx: *VMenuFx) void {
 }
 
 fn vMenuOpen(fx: *VMenuFx) !void {
-    try fx.cm.open(&fx.layer, null, 20, 20, .{ .w = 400, .h = 300 });
+    fx.layer.bounds = .{ .w = 400, .h = 300 };
+    try fx.cm.open(&fx.layer, null, 20, 20);
 }
 
 fn vPostKey(menu: HWND, vk: usize) void {

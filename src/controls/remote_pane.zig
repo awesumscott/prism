@@ -1315,7 +1315,8 @@ test "reconstruct: an open menu reconstructs as a keys LAYER after the base — 
     };
     var menu = ContextMenu.init(&items);
     var layer = OverlayLayer{};
-    try menu.open(&layer, &run_tb.control, 0, 2, .{ .w = 30, .h = 8 }); // a menu FOR the Run button
+    layer.bounds = .{ .w = 30, .h = 8 };
+    try menu.open(&layer, &run_tb.control, 0, 2); // a menu FOR the Run button
 
     var sink = SemanticWire{};
     semanticView(&panel.control, .{ .host_focused = true, .overlay = &layer }, &sink);

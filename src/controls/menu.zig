@@ -35,6 +35,11 @@ pub const MenuItem = struct {
     on_open: ?*const fn (ctx: ?*anyopaque) void = null,
     /// Context pointer for `on_open`. When null, `ctx` is used instead.
     on_open_ctx: ?*anyopaque = null,
+    /// The row's author-assigned automation id, the same contract as `ContextMenu.Item.id`. A `ContextMenu`
+    /// copies it onto the `Item` it builds for a legacy `children` row, so that row is addressable (and so
+    /// actable) on the wire. Empty ⇒ the row is unaddressable: its verb is withheld, as for any other
+    /// actable control with no id.
+    id: []const u8 = "",
 
     pub fn isBranch(self: MenuItem) bool {
         return self.children.len > 0;

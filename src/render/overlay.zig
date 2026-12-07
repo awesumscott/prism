@@ -29,6 +29,11 @@
 //!    panel's children) — the layer holds borrowed pointers, never frees. A control "opens" an overlay by
 //!    `push`ing itself (or a child) at a rect; "closes" by `pop`/`remove`. Pure, no allocation: a fixed
 //!    `MAX_OVERLAYS`-deep stack (popups don't nest dozens deep; overflow is a loud `error.Full`).
+//!    Open is membership, so a control is at most ONE entry: `push` of one already open is `error.AlreadyOpen`
+//!    (never a second entry that one close would leave half-open). A control that opens itself reads
+//!    `bounds` (published by the projection that composites the layer) rather than being handed a size:
+//!    `ContextMenu.open`, `Popup.openIn`, `CompletionPopup.openIn`, `Tooltip.openIn` (`OpenError.NoBounds`
+//!    before the first composite).
 //!  * EMPTY/DEGENERATE. A zero-w/zero-h entry rect renders nothing and contains nothing (the universal
 //!    clip floor + half-open `contains`). An empty layer renders nothing and hit-tests to null.
 
@@ -71,6 +76,11 @@ pub const Entry = struct {
 /// before — the main tree. Pure mechanism; the host loop owns dismiss/modality policy. Default-construct
 /// with `.{}` (an empty layer).
 pub const OverlayLayer = struct {
+    /// What opening a control into a layer can refuse (`ContextMenu.open`, the `openIn` helpers): the
+    /// stack is full, the layer has no bounds yet (nothing has composited it, so there is no surface to
+    /// size and clamp against), or the control is already open.
+    pub const OpenError = error{ Full, NoBounds, AlreadyOpen };
+
     entries: [MAX_OVERLAYS]Entry = undefined,
     count: usize = 0,
     /// The layer's change GENERATION — bumped by every stack mutation (`push`/`pop`/`remove`/`clear`) and
@@ -92,8 +102,10 @@ pub const OverlayLayer = struct {
     /// first-hit-tested overlay), floating from `anchor` (`Entry.anchor`; null = the root). `anchor` has
     /// no default on purpose: a forgotten anchor would read as "floats from the root" and project a
     /// library-built entry wherever the root is visible — fail-open — so every push states it. Returns
-    /// its stack index. `error.Full` if `MAX_OVERLAYS` are already open.
-    pub fn push(self: *OverlayLayer, control: *Control, rect: Rect, anchor: ?*const Control) error{Full}!usize {
+    /// its stack index. `error.Full` if `MAX_OVERLAYS` are already open; `error.AlreadyOpen` if `control`
+    /// is already an entry (open is membership: one control is one entry, so one close closes it).
+    pub fn push(self: *OverlayLayer, control: *Control, rect: Rect, anchor: ?*const Control) error{ Full, AlreadyOpen }!usize {
+        if (self.contains(control)) return error.AlreadyOpen;
         if (self.count >= MAX_OVERLAYS) return error.Full;
         self.entries[self.count] = .{ .control = control, .rect = rect, .anchor = anchor, .dismiss_on_outside = false };
         self.count += 1;
@@ -331,13 +343,19 @@ pub const OverlayLayer = struct {
         return self.hitTest(x, y) orelse hit_test.hitTest(mainRoot, x, y);
     }
 
-    /// Route a click: hit-test overlays-first; if the hit offers a cap-checked `.invoke`, fire it. Mirrors
-    /// `input.pointerDown` but over the z-stack. Returns the hit control (whatever the invoke outcome), or
-    /// null if the point missed every overlay (the host decides: fall to the main tree, or dismiss a modal).
+    /// Route a click: the topmost entry covering `(x, y)` takes it through `hit_test.pointerDown` — the
+    /// SAME route the main tree uses (a cap-checked `.invoke`, else the nearest `activate_at` ancestor,
+    /// so a TreeView in a flyout selects the clicked row). Returns the hit control (whatever the outcome;
+    /// the entry root when the point lands on the entry but on none of its nodes), or null if the point
+    /// missed every overlay (the host decides: fall to the main tree, or dismiss a modal).
     pub fn pointerDown(self: *const OverlayLayer, x: u16, y: u16, caps: CapSet) ?*Control {
-        const hit = self.hitTest(x, y) orelse return null;
-        @import("../semantic/semantic.zig").invokeAction(hit, .invoke, caps) catch {};
-        return hit;
+        var i: usize = self.count;
+        while (i > 0) {
+            i -= 1;
+            const e = self.entries[i];
+            if (e.rect.contains(x, y)) return hit_test.pointerDown(e.control, x, y, caps) orelse e.control;
+        }
+        return null;
     }
 
     /// Route a pointer MOVE over the forest: resolve the hit overlays-first (falling through to
@@ -456,11 +474,12 @@ test "OverlayLayer: push/pop/remove/clear stack bookkeeping" {
 }
 
 test "OverlayLayer: push past MAX_OVERLAYS is a loud error.Full" {
-    var tb = TextBlock.init("x");
+    var tbs: [MAX_OVERLAYS + 1]TextBlock = undefined;
+    for (&tbs) |*tb| tb.* = TextBlock.init("x");
     var layer = OverlayLayer{};
     var i: usize = 0;
-    while (i < MAX_OVERLAYS) : (i += 1) _ = try layer.push(&tb.control, .{ .x = 0, .y = 0, .w = 1, .h = 1 }, null);
-    try testing.expectError(error.Full, layer.push(&tb.control, .{ .x = 0, .y = 0, .w = 1, .h = 1 }, null));
+    while (i < MAX_OVERLAYS) : (i += 1) _ = try layer.push(&tbs[i].control, .{ .x = 0, .y = 0, .w = 1, .h = 1 }, null);
+    try testing.expectError(error.Full, layer.push(&tbs[MAX_OVERLAYS].control, .{ .x = 0, .y = 0, .w = 1, .h = 1 }, null));
 }
 
 test "OverlayLayer: renders entries OVER the main tree (last-painted-wins)" {
@@ -558,6 +577,39 @@ test "OverlayLayer.pointerDown: routes a click through the cap-checked invoke" {
     try testing.expectEqual(@as(u32, 1), overlay_invoke_count);
     // A miss routes nothing.
     try testing.expectEqual(@as(?*Control, null), layer.pointerDown(11, 3, .{ .held = &.{ADMIN} }));
+}
+
+test "OverlayLayer.pointerDown: a TreeView in a flyout takes row clicks (the activate_at fallback)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var s0_kids = [_]controls.TreeNode{.{ .label = "a" }};
+    var s1_kids = [_]controls.TreeNode{.{ .label = "b" }};
+    var roots = [_]controls.TreeNode{ .{ .label = "one", .children = &s0_kids }, .{ .label = "two", .children = &s1_kids } };
+    var tv = try controls.TreeView.init(arena.allocator(), &roots);
+    var layer = OverlayLayer{};
+    _ = try layer.push(&tv.control, .{ .x = 2, .y = 1, .w = 12, .h = 6 }, null);
+    var s = try Surface.init(testing.allocator, 20, 10);
+    defer s.deinit(testing.allocator);
+    layer.render(&s, core.layout.cell);
+
+    // Row 1 ("two") sits at y = 1 + 1: the click must select AND expand it, not no-op on `.invoke`.
+    try testing.expect(layer.pointerDown(3, 2, .{}) != null);
+    try testing.expectEqual(@as(usize, 1), tv.cursor);
+    try testing.expect(roots[1].expanded);
+    try testing.expect(!roots[0].expanded);
+}
+
+test "OverlayLayer.push: a control already open is AlreadyOpen; one remove closes it" {
+    var over = TextBlock.init("over");
+    var layer = OverlayLayer{};
+    _ = try layer.push(&over.control, .{ .x = 0, .y = 0, .w = 4, .h = 1 }, null);
+    const gen = layer.gen;
+    try testing.expectError(error.AlreadyOpen, layer.push(&over.control, .{ .x = 1, .y = 1, .w = 4, .h = 1 }, null));
+    try testing.expectEqual(@as(usize, 1), layer.count);
+    try testing.expectEqual(gen, layer.gen); // a refused push is not a mutation
+    try testing.expect(layer.remove(&over.control));
+    try testing.expect(!layer.contains(&over.control));
+    try testing.expect(layer.isEmpty());
 }
 
 test "OverlayLayer.pointerMove: hover crosses the z-stack -- an entry takes it FROM the main tree and gives it back" {
@@ -716,7 +768,8 @@ test "routeLoopKey: a ContextMenu owning the keys over a focused List -- Down mo
     };
     var cm = controls.ContextMenu.init(&menu_items);
     var layer = OverlayLayer{};
-    try cm.open(&layer, null, 0, 0, .{ .w = 40, .h = 10 });
+    layer.bounds = .{ .w = 40, .h = 10 };
+    try cm.open(&layer, null, 0, 0);
     try testing.expectEqual(@as(usize, 0), cm.highlight);
     const sel_before = list.selectedIndex();
     // ContextMenu's handler moves its row and returns false for Down: the arrow still reaches nothing

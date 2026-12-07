@@ -39,6 +39,7 @@ const Theme = core.Theme;
 const glyphs = core.glyphs;
 const box_chrome = @import("box_chrome.zig");
 const box = box_chrome.box;
+const OverlayLayer = render.OverlayLayer;
 
 pub const Tooltip = struct {
     control: Control,
@@ -83,6 +84,14 @@ pub const Tooltip = struct {
         var x: u16 = target.x;
         if (x +| w > bounds.w) x = bounds.w -| w; // clamp to the right edge
         return .{ .x = x, .y = y, .w = w, .h = h };
+    }
+
+    /// Open this tooltip in `layer` for `target`: `rectFor` against the target's arranged rect and
+    /// `layer.bounds`, floating from `target` (`OverlayLayer.Entry.anchor`: projected only where it is).
+    /// `error.NoBounds` before the layer has bounds, `error.AlreadyOpen`, `error.Full`.
+    pub fn openIn(self: *Tooltip, layer: *OverlayLayer, target: *const Control) OverlayLayer.OpenError!void {
+        const bounds = layer.bounds orelse return error.NoBounds;
+        _ = try layer.push(&self.control, rectFor(self.text, target.rect, bounds), target);
     }
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
@@ -154,7 +163,6 @@ const drawBox = box_chrome.drawBox;
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
-const OverlayLayer = @import("../render/render.zig").OverlayLayer;
 
 test "Tooltip: sizeFor is text width + 2 border cols, 3 rows tall" {
     const sz = Tooltip.sizeFor("hello");
@@ -320,4 +328,17 @@ test "Tooltip native paint: the CELL render is UNCHANGED by the paint slot (dual
     layer.render(&s, core.layout.cell);
     try testing.expectEqualStrings("+", s.at(r.x, r.y).glyph()); // frame corner unchanged
     try testing.expectEqualStrings("H", s.at(r.x + 1, r.y + 1).glyph()); // text inside the frame
+}
+
+test "Tooltip.openIn: placed under its target against layer.bounds, anchored to it; NoBounds, then AlreadyOpen" {
+    var target = Tooltip.init("t"); // any control with a rect
+    target.control.rect = .{ .x = 4, .y = 2, .w = 6, .h = 1 };
+    var tip = Tooltip.init("hi");
+    var layer = OverlayLayer{};
+    try testing.expectError(error.NoBounds, tip.openIn(&layer, &target.control));
+    layer.bounds = .{ .w = 40, .h = 20 };
+    try tip.openIn(&layer, &target.control);
+    try testing.expectEqual(Tooltip.rectFor("hi", target.control.rect, layer.bounds.?), layer.entries[0].rect);
+    try testing.expectEqual(@as(?*const Control, &target.control), layer.entries[0].anchor);
+    try testing.expectError(error.AlreadyOpen, tip.openIn(&layer, &target.control));
 }

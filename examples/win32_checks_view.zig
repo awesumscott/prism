@@ -601,10 +601,6 @@ pub const ChecksView = struct {
         self.logf("cap {s}: the Gated row is {s} the next time the menu opens", .{ if (grant) "GRANTED" else "revoked", if (grant) "enabled in" else "grayed on" });
     }
 
-    fn bounds(self: *const ChecksView) prism.Size {
-        return self.layer.bounds orelse .{ .w = 1000, .h = 700 };
-    }
-
     fn openMenu(self: *ChecksView) void {
         self.openMenuNow();
     }
@@ -617,7 +613,7 @@ pub const ChecksView = struct {
         }
         self.menu.resetForOpen();
         const b = &self.menus.kids[2].rect; // the button row's rect: anchor under it
-        self.menu.open(&self.layer, null, b.x, b.y +| b.h, self.bounds()) catch |e| {
+        self.menu.open(&self.layer, null, b.x, b.y +| b.h) catch |e| {
             self.logf("menu: open failed ({s})", .{@errorName(e)});
             return;
         };
@@ -649,9 +645,8 @@ pub const ChecksView = struct {
             return;
         }
         const b = &self.menus.kids[6].rect;
-        const rect = prism.Popup.rectFor(.{ .w = 360, .h = 20 }, 1, b.x, b.y +| b.h, self.bounds());
-        _ = self.layer.push(&self.popup.control, rect, null) catch {
-            self.logf("popup: push failed (layer full)", .{});
+        self.popup.openIn(&self.layer, null, b.x, b.y +| b.h, self.menus.kids[6].last_ctx orelse prism.layout.cell) catch |e| {
+            self.logf("popup: open failed ({s})", .{@errorName(e)});
             return;
         };
         self.logf("popup: pushed; click the client area to light-dismiss it", .{});
@@ -747,7 +742,7 @@ pub const ChecksView = struct {
         self.logf("table context request #{d}: row {s} at ({d},{d}) - Copy ID menu pushed", .{ self.ctx_requests, self.c_tbl.rows[r.index()][0], x, y });
         if (self.layer.contains(&self.ctx_menu.control)) self.ctx_menu.close();
         self.ctx_menu.resetForOpen();
-        self.ctx_menu.open(&self.layer, &self.c_tbl.control, x, y, self.bounds()) catch |e| self.logf("table context menu: open failed ({s})", .{@errorName(e)});
+        self.ctx_menu.open(&self.layer, &self.c_tbl.control, x, y) catch |e| self.logf("table context menu: open failed ({s})", .{@errorName(e)});
     }
 
     /// The menu row: the id of the row the request was for goes to the OS clipboard.
@@ -879,6 +874,7 @@ const testing = std.testing;
 fn newView(arena: *std.heap.ArenaAllocator) !*ChecksView {
     const v = try arena.allocator().create(ChecksView);
     try v.init(arena.allocator());
+    v.layer.bounds = .{ .w = 1000, .h = 700 }; // what a composited frame publishes; `open` needs it
     return v;
 }
 

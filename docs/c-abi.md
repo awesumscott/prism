@@ -334,7 +334,7 @@ host-embed mode gets a pixel twin of this seam rather than reusing it (§9c).
 rect, hit-tested first — gets its own C surface on `PrismTree` rather than staying host/Zig-side only:
 `prism_tree_overlay_push(t, c, x, y, w, h)`/`prism_tree_overlay_pop(t)` manage a fixed
 `PRISM_MAX_OVERLAYS`-deep stack of borrowed handles (`PRISM_ERR_FULL`/`PRISM_ERR_STATE` at the two
-edges); `prism_tree_overlay_is_empty`/`_top`/`_hit_test` are the read-only primitives a host builds its
+edges; pushing a control that is already an entry is `PRISM_ERR_STATE` too: open is membership); `prism_tree_overlay_is_empty`/`_top`/`_hit_test` are the read-only primitives a host builds its
 own dismiss/routing POLICY on top of — the layer stays a pure mechanism (`Popup`'s doc comment: outside-
 click/modality is the host's call). `hit_test` is the primitive a host with its OWN pointer source (a
 native message loop) routes atop — and remained the ABI's *only* pointer-shaped export until §9c's
@@ -447,7 +447,7 @@ immune to the array's own shape — which is exactly what `Item.id` is: copied o
 recomputed from `deriveSemFace`'s own loop index.
 
 The exports, all against `tree.overlay`:
-- `prism_contextmenu_open(c, ax, ay)` — push a ROOT menu at `ContextMenu.rectFor(items, ax, ay, area)`.
+- `prism_contextmenu_open(c, ax, ay)` — push a ROOT menu (`ContextMenu.open`) at `ContextMenu.rectFor(items, ax, ay, area)`.
   The library sizes it because only it can: the width is the widest mnemonic-stripped label in display
   cells plus the branch-glyph column, which a binding would otherwise re-derive from `parseMnemonic` and
   `displayWidth`. `area` is the live projection's surface — `OverlayLayer.bounds`, which the running
