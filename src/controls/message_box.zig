@@ -10,7 +10,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
-const KS = core.KeySentinel;
+const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const unicode = @import("../text/unicode.zig");
 const Surface = core.Surface;
@@ -169,19 +169,21 @@ pub const ModalAction = union(enum) {
     ignore,
 };
 
-/// Classify a keycode (raw byte or prism virtual key) into a `ModalAction`.
-/// Arrow virtual keys 0xF002–0xF005 come from the VT escape-sequence parser in the terminal backend.
-/// Pure: no terminal state read or written — tests may call this directly.
-pub fn classifyKey(key: u21) ModalAction {
-    return switch (key) {
-        '\r', '\n', ' ' => .confirm, // Enter / Space: confirm focused button
-        0x1B => .cancel, // Esc: close without pressing a button
-        '\t' => .{ .move = 1 }, // Tab: next button
-        0x19 => .{ .move = -1 }, // Shift-Tab / back-tab code
-        KS.right, KS.down => .{ .move = 1 }, // Right / Down arrow (prism virtual)
-        KS.left, KS.up => .{ .move = -1 }, // Left / Up arrow (prism virtual)
-        else => .ignore,
-    };
+/// Classify a keystroke into a `ModalAction`: Space (text) and Enter confirm, Escape cancels, Tab and the
+/// Right/Down arrows move forward, Shift-Tab and the Left/Up arrows move back; every other key is ignored.
+/// A named key acts as itself whatever other modifiers are held. Pure: no terminal state read or written.
+pub fn classifyKey(ks: Keystroke) ModalAction {
+    switch (ks) {
+        .text => |cp| return if (cp == ' ') .confirm else .ignore,
+        .chord => |c| return switch (c.key) {
+            .enter => .confirm,
+            .escape => .cancel,
+            .tab => .{ .move = if (c.mods.shift) -1 else 1 },
+            .arrow_right, .arrow_down => .{ .move = 1 },
+            .arrow_left, .arrow_up => .{ .move = -1 },
+            else => .ignore,
+        },
+    }
 }
 
 // The actual I/O modal loop (`messageBoxModal`) lives in `backends/terminal.zig` so it can import
@@ -229,9 +231,9 @@ pub const ModalState = struct {
     /// Feed a keypress into the state machine. Returns `null` while the modal is open (focus
     /// moved or key ignored). Returns a `Result` on confirm (Enter/Space) or cancel (Esc).
     /// After returning a non-null result, further calls return `.closed` (idempotent).
-    pub fn step(self: *ModalState, key: u21) ?Result {
+    pub fn step(self: *ModalState, ks: Keystroke) ?Result {
         if (self.done) return .closed;
-        const action = classifyKey(key);
+        const action = classifyKey(ks);
         switch (action) {
             .move => |delta| {
                 self.focused = moveFocus(self.req.buttons, self.focused, delta);
@@ -324,47 +326,57 @@ test "moveFocus: single-button set stays at 0 regardless of delta" {
 }
 
 test "classifyKey: Enter and Space confirm; Esc cancels" {
-    try testing.expectEqual(ModalAction.confirm, classifyKey('\r'));
-    try testing.expectEqual(ModalAction.confirm, classifyKey('\n'));
-    try testing.expectEqual(ModalAction.confirm, classifyKey(' '));
-    try testing.expectEqual(ModalAction.cancel, classifyKey(0x1B));
+    try testing.expectEqual(ModalAction.confirm, classifyKey(Keystroke.key(.enter)));
+    try testing.expectEqual(ModalAction.confirm, classifyKey(Keystroke.char(' ')));
+    try testing.expectEqual(ModalAction.cancel, classifyKey(Keystroke.key(.escape)));
+}
+
+test "classifyKey reads chords" {
+    // Private Use text is text, not a Right arrow.
+    try testing.expectEqual(ModalAction.ignore, classifyKey(Keystroke.char(0xF005)));
+    switch (classifyKey(Keystroke.with(.tab, .{ .shift = true }))) {
+        .move => |d| try testing.expectEqual(@as(isize, -1), d),
+        else => return error.WrongVariant,
+    }
+    try testing.expectEqual(ModalAction.confirm, classifyKey(Keystroke.char(' ')));
+    try testing.expectEqual(ModalAction.confirm, classifyKey(Keystroke.key(.enter)));
 }
 
 test "classifyKey: Tab moves +1, Shift-Tab moves -1" {
-    switch (classifyKey('\t')) {
+    switch (classifyKey(Keystroke.key(.tab))) {
         .move => |d| try testing.expectEqual(@as(isize, 1), d),
         else => return error.WrongVariant,
     }
-    switch (classifyKey(0x19)) {
+    switch (classifyKey(Keystroke.with(.tab, .{ .shift = true }))) {
         .move => |d| try testing.expectEqual(@as(isize, -1), d),
         else => return error.WrongVariant,
     }
 }
 
 test "classifyKey: arrow virtual keys move focus (Left/Up back, Right/Down forward)" {
-    switch (classifyKey(KS.right)) { // Right
+    switch (classifyKey(Keystroke.key(.arrow_right))) { // Right
         .move => |d| try testing.expectEqual(@as(isize, 1), d),
         else => return error.WrongVariant,
     }
-    switch (classifyKey(KS.left)) { // Left
+    switch (classifyKey(Keystroke.key(.arrow_left))) { // Left
         .move => |d| try testing.expectEqual(@as(isize, -1), d),
         else => return error.WrongVariant,
     }
-    switch (classifyKey(KS.down)) { // Down
+    switch (classifyKey(Keystroke.key(.arrow_down))) { // Down
         .move => |d| try testing.expectEqual(@as(isize, 1), d),
         else => return error.WrongVariant,
     }
-    switch (classifyKey(KS.up)) { // Up
+    switch (classifyKey(Keystroke.key(.arrow_up))) { // Up
         .move => |d| try testing.expectEqual(@as(isize, -1), d),
         else => return error.WrongVariant,
     }
 }
 
 test "classifyKey: alphanumeric keys and other codes ⇒ ignore" {
-    try testing.expectEqual(ModalAction.ignore, classifyKey('a'));
-    try testing.expectEqual(ModalAction.ignore, classifyKey('Q'));
-    try testing.expectEqual(ModalAction.ignore, classifyKey('m'));
-    try testing.expectEqual(ModalAction.ignore, classifyKey(0x00));
+    try testing.expectEqual(ModalAction.ignore, classifyKey(Keystroke.char('a')));
+    try testing.expectEqual(ModalAction.ignore, classifyKey(Keystroke.char('Q')));
+    try testing.expectEqual(ModalAction.ignore, classifyKey(Keystroke.char('m')));
+    try testing.expectEqual(ModalAction.ignore, classifyKey(Keystroke.with(.space, .{ .ctrl = true })));
 }
 
 test "state machine round-trip: navigate yes_no_cancel by key sequence, confirm" {
@@ -372,28 +384,28 @@ test "state machine round-trip: navigate yes_no_cancel by key sequence, confirm"
     const buttons: Buttons = .yes_no_cancel;
     var focus: usize = 0; // start on Yes
 
-    const tab = classifyKey('\t');
+    const tab = classifyKey(Keystroke.key(.tab));
     switch (tab) {
         .move => |d| focus = moveFocus(buttons, focus, d),
         else => {},
     }
     try testing.expectEqual(@as(usize, 1), focus); // now on No
 
-    const tab2 = classifyKey('\t');
+    const tab2 = classifyKey(Keystroke.key(.tab));
     switch (tab2) {
         .move => |d| focus = moveFocus(buttons, focus, d),
         else => {},
     }
     try testing.expectEqual(@as(usize, 2), focus); // now on Cancel
 
-    const shift_tab = classifyKey(0x19);
+    const shift_tab = classifyKey(Keystroke.with(.tab, .{ .shift = true }));
     switch (shift_tab) {
         .move => |d| focus = moveFocus(buttons, focus, d),
         else => {},
     }
     try testing.expectEqual(@as(usize, 1), focus); // back on No
 
-    const enter = classifyKey('\r');
+    const enter = classifyKey(Keystroke.key(.enter));
     switch (enter) {
         .confirm => try testing.expectEqual(Result.no, resultAt(buttons, focus)),
         else => return error.WrongVariant,
@@ -407,7 +419,7 @@ test "ModalState: starts on the first button; Enter returns its result" {
     try testing.expectEqual(@as(usize, 0), ms.focused);
     try testing.expect(!ms.isDone());
     // Enter on the focused (first) button → Yes
-    const r = ms.step('\r');
+    const r = ms.step(Keystroke.key(.enter));
     try testing.expectEqual(Result.yes, r.?);
     try testing.expect(ms.isDone());
 }
@@ -415,39 +427,39 @@ test "ModalState: starts on the first button; Enter returns its result" {
 test "ModalState: Tab moves focus; Enter returns the newly focused button" {
     var ms = ModalState.init(.{ .title = "Q", .text = "?", .buttons = .yes_no_cancel });
     // Tab → focus 1 (No)
-    try testing.expect(ms.step('\t') == null);
+    try testing.expect(ms.step(Keystroke.key(.tab)) == null);
     try testing.expectEqual(@as(usize, 1), ms.focused);
     // Tab again → focus 2 (Cancel)
-    try testing.expect(ms.step('\t') == null);
+    try testing.expect(ms.step(Keystroke.key(.tab)) == null);
     try testing.expectEqual(@as(usize, 2), ms.focused);
     // Enter → Cancel
-    const r = ms.step('\r');
+    const r = ms.step(Keystroke.key(.enter));
     try testing.expectEqual(Result.cancel, r.?);
 }
 
 test "ModalState: Esc returns .closed" {
     var ms = ModalState.init(.{ .title = "Q", .text = "?", .buttons = .ok_cancel });
-    const r = ms.step(0x1B); // Esc
+    const r = ms.step(Keystroke.key(.escape)); // Esc
     try testing.expectEqual(Result.closed, r.?);
     try testing.expect(ms.isDone());
 }
 
 test "ModalState: after done, further step calls return .closed (idempotent)" {
     var ms = ModalState.init(.{ .title = "Q", .text = "?", .buttons = .ok });
-    _ = ms.step('\r'); // confirm → done
+    _ = ms.step(Keystroke.key(.enter)); // confirm → done
     try testing.expect(ms.isDone());
     // calling step again returns .closed without changing state
-    const r2 = ms.step('\r');
+    const r2 = ms.step(Keystroke.key(.enter));
     try testing.expectEqual(Result.closed, r2.?);
 }
 
 test "ModalState: Space confirms; arrow keys move focus (virtual keys)" {
     var ms = ModalState.init(.{ .title = "Q", .text = "?", .buttons = .ok_cancel });
     // Right arrow (0xF005) → move +1 → Cancel (index 1)
-    try testing.expect(ms.step(KS.right) == null);
+    try testing.expect(ms.step(Keystroke.key(.arrow_right)) == null);
     try testing.expectEqual(@as(usize, 1), ms.focused);
     // Space confirms
-    const r = ms.step(' ');
+    const r = ms.step(Keystroke.char(' '));
     try testing.expectEqual(Result.cancel, r.?);
 }
 
@@ -468,9 +480,9 @@ test "ModalState: render draws the modal onto a surface without crashing" {
 test "ModalState: focus wraps around (Tab past the last button → first)" {
     var ms = ModalState.init(.{ .title = "Q", .text = "?", .buttons = .yes_no });
     // yes_no has 2 buttons. Tab from 0 → 1 → 0 (wrap)
-    _ = ms.step('\t'); // → 1
+    _ = ms.step(Keystroke.key(.tab)); // → 1
     try testing.expectEqual(@as(usize, 1), ms.focused);
-    _ = ms.step('\t'); // → 0 (wrap)
+    _ = ms.step(Keystroke.key(.tab)); // → 0 (wrap)
     try testing.expectEqual(@as(usize, 0), ms.focused);
 }
 
@@ -545,12 +557,12 @@ test "ModalState + OverlayLayer: modal renders OVER the main tree and overlay st
 
     // ── key routing: keys go to the modal while it is open ─────────────────────────────
     // Initial focus = 0 (Yes). Tab → focus 1 (No).
-    try testing.expectEqual(@as(?Result, null), modal.?.step('\t')); // still open
+    try testing.expectEqual(@as(?Result, null), modal.?.step(Keystroke.key(.tab))); // still open
     try testing.expect(!modal.?.isDone());
     try testing.expectEqual(@as(usize, 1), modal.?.focused);
 
     // Enter on "No".
-    const r = modal.?.step('\r');
+    const r = modal.?.step(Keystroke.key(.enter));
     try testing.expectEqual(Result.no, r.?);
     try testing.expect(modal.?.isDone());
 
@@ -571,25 +583,25 @@ test "ModalState + OverlayLayer: modal renders OVER the main tree and overlay st
 test "ModalState host-loop: Esc closes modal as .closed; non-binding keys are swallowed" {
     var modal = ModalState.init(.{ .title = "T", .text = "?", .buttons = .ok_cancel });
     // Non-binding key is ignored while open (stays open, no result).
-    try testing.expectEqual(@as(?Result, null), modal.step('z'));
+    try testing.expectEqual(@as(?Result, null), modal.step(Keystroke.char('z')));
     try testing.expect(!modal.isDone());
     // Esc → .closed (abandoned, not the Cancel button).
-    const r = modal.step(0x1B);
+    const r = modal.step(Keystroke.key(.escape));
     try testing.expectEqual(Result.closed, r.?);
     try testing.expect(modal.isDone());
 }
 
 test "ModalState host-loop: single-button ok — Space confirms on first press" {
     var modal = ModalState.init(.{ .title = "Info", .text = "Done.", .buttons = .ok });
-    const r = modal.step(' ');
+    const r = modal.step(Keystroke.char(' '));
     try testing.expectEqual(Result.ok, r.?);
     try testing.expect(modal.isDone());
 }
 
 test "ModalState host-loop: post-done step returns .closed (idempotent host guard)" {
     var modal = ModalState.init(.{ .title = "X", .text = "?", .buttons = .ok });
-    _ = modal.step('\r'); // done
+    _ = modal.step(Keystroke.key(.enter)); // done
     // Extra step calls after done return .closed — safe if the host loops an extra time.
-    try testing.expectEqual(Result.closed, modal.step('x').?);
-    try testing.expectEqual(Result.closed, modal.step('\r').?);
+    try testing.expectEqual(Result.closed, modal.step(Keystroke.char('x')).?);
+    try testing.expectEqual(Result.closed, modal.step(Keystroke.key(.enter)).?);
 }

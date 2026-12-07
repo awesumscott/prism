@@ -385,7 +385,7 @@ pub fn main() !void {
                     }
                 }
             } else {
-                _ = ring.handleKey(k);
+                if (prism.Keystroke.fromTyped(k)) |ks| _ = ring.handleKey(ks);
             }
         }
     }
