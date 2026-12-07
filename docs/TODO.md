@@ -9,8 +9,7 @@
 ## prism whole-tree refactor (2026-12-06 review): typed Keystroke, input hardening, layout/lifetime fixes, derive/dedup/cleanup  (01M970B7X)
 Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools/, scripts/, build.zig, examples/, probes/ and the…
 
-- [c] `01M98XMBR` Final review fixes (b13/b14/b15/full sweep)
-  Fixes from the arc's final review (2026-12-07). Reports, with file:line and scenarios: /tmp/claude-1000/s/982455483823/scratchpad/arc/review…
+*(no open members under this arc)*
 
 ## Arc: prism hosts, input and the browser host (moved from Enix arc 01KVKHBYS, Display / WM / prism)  (01M8QEP46)
 
