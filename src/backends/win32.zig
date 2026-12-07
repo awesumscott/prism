@@ -9585,7 +9585,7 @@ test "popup shells: a captured island destroyed mid-drag by its own handler does
     try testing.expect(!layer.contains(&pop.control));
     try testing.expectEqual(main_n, w.n_widgets);
     // Every sync that ran after the handler, nested or not, saw the table already cut back to the main tree's entries.
-    try testing.expect(v_probe_max <= main_n);
+    try testing.expectEqual(main_n, v_probe_max); // the probe was read (not vacuous), and never with the dying entries still counted
 }
 
 var v_close_win: ?*Window = null;
