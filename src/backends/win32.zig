@@ -9538,8 +9538,10 @@ const v_probe_vtable = prism.Control.VTable{ .measure = vProbeMeasure, .arrange 
 var v_cap_layer: ?*prism.OverlayLayer = null;
 var v_cap_popup: ?*prism.Control = null;
 var v_cap_probe: ?*prism.Control = null;
+var v_cap_island: HWND = null;
 fn vCapSliderChange(_: *prism.Control, _: f32, _: ?*anyopaque) void {
     v_probe_armed = true;
+    _ = SetCapture(v_cap_island); // the press holds the mouse, as a real drag does: destroying the island then sends it WM_CAPTURECHANGED
     if (v_cap_probe) |p| p.needs_render = true; // the nested sync has something to push, so it reads the table
     if (v_cap_layer) |l| _ = l.remove(v_cap_popup.?);
 }
@@ -9576,6 +9578,7 @@ test "popup shells: a captured island destroyed mid-drag by its own handler does
     try testing.expectEqual(main_n + 1, w.n_widgets);
     // Press on the slider's track: it takes the value and the mouse capture, and its handler closes the popup under it.
     const at = vIslandPointFor(&w, isl.?, &slider.control) orelse return error.SliderNotReachable;
+    v_cap_island = isl.?.hwnd;
     _ = SendMessageW(isl.?.hwnd, ptr.WM_LBUTTONDOWN, 1, verifyLParam(at.x, at.y));
     vPump(50);
     try testing.expect(v_probe_armed); // the handler ran (the press reached the slider)
