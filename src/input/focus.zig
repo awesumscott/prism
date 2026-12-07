@@ -19,8 +19,15 @@ fn setFocus(c: *Control, on: bool) void {
 /// Tell `c` its focus changed from `was`, if it did. Called only once every flag of a transfer is written,
 /// so a handler that moves focus itself (a commit that refocuses) sees a consistent ring.
 fn notifyFocus(c: *Control, was: bool) void {
+    var p = gain_pending;
+    while (p) |g| : (p = g.prev) if (g.c == c) return; // its gain has not been told yet: a loss now would have no gain before it
     if (c.focused != was) if (c.on_focus) |f| f(c, c.focused);
 }
+
+/// The controls whose gain a running `transfer` (innermost first) has written but not yet told: a loss handler that refocuses
+/// re-enters `transfer`, which must not tell such a control a loss (the outer call then sees its flag back at `was`: nothing).
+var gain_pending: ?*const Pending = null;
+const Pending = struct { c: *const Control, prev: ?*const Pending };
 
 /// Move the cue from `old` (null: nothing to clear) to `new`: both flags are written before either
 /// control is notified (old's loss first, then new's gain).
@@ -33,7 +40,10 @@ fn transfer(old: ?*Control, new: *Control) void {
     }
     new.focused = true;
     new.invalidate(.visual);
+    var pending = Pending{ .c = new, .prev = gain_pending };
+    gain_pending = &pending;
     if (old) |o| notifyFocus(o, was_old);
+    gain_pending = pending.prev;
     notifyFocus(new, was_new);
 }
 
@@ -395,4 +405,27 @@ test "FocusRing.move: a loss handler that refocuses sees both flags written and 
     try testing.expect(a.control.focused);
     try testing.expect(!b.control.focused); // not two lit
     try testing.expect(ring.focused().? == &a.control);
+}
+
+var tally_gain: u32 = 0;
+var tally_loss: u32 = 0;
+fn tallyFocus(_: *Control, gained: bool) void {
+    if (gained) tally_gain += 1 else tally_loss += 1;
+}
+
+test "FocusRing.move: a control whose gain was overtaken by a refocusing loss handler is told neither a loss nor a gain (b8 F1)" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    a.control.on_focus = refocusOnLoss;
+    b.control.on_focus = tallyFocus;
+    const items = [_]*Control{ &a.control, &b.control };
+    var ring = FocusRing.init(&items);
+    refocus_ring = &ring;
+    refocus_target = &a.control;
+    tally_gain = 0;
+    tally_loss = 0;
+    ring.move(1);
+    refocus_ring = null;
+    try testing.expectEqual(@as(u32, 0), tally_loss); // a loss with no gain before it
+    try testing.expectEqual(@as(u32, 0), tally_gain);
 }

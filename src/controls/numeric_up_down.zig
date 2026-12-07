@@ -110,6 +110,13 @@ pub const NumericUpDown = struct {
 
     /// A spinner over `[min, max]`; `value` is clamped into it. `error.InvalidRange` when the range is
     /// not `min <= max` with finite `min`/`max`/`step`.
+    /// Recover the `*NumericUpDown` from its embedded control ONLY if `c` is genuinely one (its vtable matches): a native-widget
+    /// consumer keyed on `WidgetKind.numericupdown` must not `@fieldParentPtr` into a host control that reports the same kind.
+    pub fn fromControl(c: *Control) ?*NumericUpDown {
+        if (c.vtable != &vtable) return null;
+        return @fieldParentPtr("control", c);
+    }
+
     pub fn init(opts: Options) error{InvalidRange}!NumericUpDown {
         return .{
             .control = .{
@@ -645,4 +652,11 @@ test "NumericUpDown: decimals shows exactly that many places" {
     try testing.expectEqualStrings("3.5", formatNumber(nud.currentValue(), nud.decimals, &buf));
     // 1e20 formats without an integer cast
     try testing.expectEqualStrings("100000000000000000000", formatNumber(1e20, 0, &buf));
+}
+
+test "NumericUpDown.fromControl: the vtable-keyed downcast finds a NumericUpDown and rejects any other control (b8 W3)" {
+    var nud = try NumericUpDown.init(.{ .min = 0, .max = 10, .step = 1, .value = 3 });
+    try std.testing.expect(NumericUpDown.fromControl(&nud.control).? == &nud);
+    var tb = @import("text_block.zig").TextBlock.init("x");
+    try std.testing.expect(NumericUpDown.fromControl(&tb.control) == null);
 }
