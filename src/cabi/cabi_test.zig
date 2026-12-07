@@ -2072,6 +2072,31 @@ test "BUG-A: prism_grid_new rejects placement_n != children count" {
     try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
 }
 
+test "a refused prism_grid_new leaves nothing allocated in the tree arena (01M970B9J F8)" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const c0 = generated.prism_textblock_new(t, "a", 1).?;
+    const cols = [_]generated.PrismGridTrack{ .{ .kind = 0, .v = 5 }, .{ .kind = 1, .v = 0 } };
+    const rows = [_]generated.PrismGridTrack{.{ .kind = 1, .v = 0 }};
+    const children = [_]?*cabi.PrismControl{c0};
+    const placement = [_]generated.PrismGridPos{ .{ .row = 0, .col = 0 }, .{ .row = 1, .col = 0 } }; // 2 placements, 1 child: refused
+    // The arena hands out sequential addresses within a chunk: two probes taken back to back sit `gap` apart, and a
+    // probe taken after the refused ctor sits the same `gap` after the one before it exactly when the ctor
+    // released everything it allocated.
+    const p0 = try tree.arena.allocator().create(u128); // 16-aligned: the arrays below then need no padding the arena could not give back
+    const p1 = try tree.arena.allocator().create(u128);
+    const gap = @intFromPtr(p1) - @intFromPtr(p0);
+    try testing.expect(generated.prism_grid_new(t, &cols, cols.len, &rows, rows.len, &children, children.len, &placement, placement.len) == null);
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+    const p2 = try tree.arena.allocator().create(u128);
+    try testing.expectEqual(gap, @intFromPtr(p2) - @intFromPtr(p1));
+    // and the refusal stranded nothing: the child is still adoptable
+    const kids = [_]?*cabi.PrismControl{c0};
+    const ok = [_]generated.PrismGridPos{.{ .row = 0, .col = 0 }};
+    try testing.expect(generated.prism_grid_new(t, &cols, cols.len, &rows, rows.len, &kids, kids.len, &ok, ok.len) != null);
+}
+
 test "BUG-B: prism_grid_new rejects more tracks than MAX_GRID_TRACKS" {
     var tree = ts.tree();
     defer tree.deinit();
@@ -2389,13 +2414,8 @@ test "List: ctor, set_selected round trip, bind/unbind, on_confirm fires with th
     defer tree.deinit();
     const t = ts.treePtr(&tree);
     const strs = [_][]const u8{ "aa", "bb", "cc" };
-    var ptrs: [3]?[*]const u8 = undefined;
-    var lens: [3]usize = undefined;
-    for (strs, 0..) |s, i| {
-        ptrs[i] = s.ptr;
-        lens[i] = s.len;
-    }
-    const h = generated.prism_list_new(t, &ptrs, &lens, strs.len).?;
+    const sa = ts.strArray(&strs);
+    const h = generated.prism_list_new(t, &sa.ptrs, &sa.lens, strs.len).?;
     try testing.expectEqual(PRISM_OK, generated.prism_list_set_selected(h, 1, 1, 0));
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 20, 10));
 
@@ -2427,13 +2447,8 @@ test "TableView: ctor from a flat cell array, row cursor, header-click sort, key
         .{ .title_ptr = "Val", .title_len = 3, .width = 4 },
     };
     const cells = [_][]const u8{ "b", "2", "a", "1" }; // 2 rows x 2 cols, row-major
-    var ptrs: [4]?[*]const u8 = undefined;
-    var lens: [4]usize = undefined;
-    for (cells, 0..) |c, i| {
-        ptrs[i] = c.ptr;
-        lens[i] = c.len;
-    }
-    const h = generated.prism_tableview_new(t, &cols, cols.len, &ptrs, &lens, cells.len, 2, null, 0).?;
+    const sa = ts.strArray(&cells);
+    const h = generated.prism_tableview_new(t, &cols, cols.len, &sa.ptrs, &sa.lens, cells.len, 2, null, 0).?;
     try testing.expectEqual(PRISM_OK, generated.prism_tableview_set_row_cursor(h, 1));
     try testing.expectEqual(PRISM_OK, generated.prism_tableview_click_header(h, 0)); // sort by Name asc
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 30, 10));
@@ -2486,18 +2501,13 @@ const TV_COLS = [_]generated.PrismTableColumnDesc{
 const TV_CELLS = [_][]const u8{ "c", "x", "a", "y", "b", "z" };
 
 fn tvNew(t: ?*cabi.PrismTree, buttons: []const generated.PrismCellButtonDesc) !?*PrismControl {
-    var ptrs: [TV_CELLS.len]?[*]const u8 = undefined;
-    var lens: [TV_CELLS.len]usize = undefined;
-    for (TV_CELLS, 0..) |c, i| {
-        ptrs[i] = c.ptr;
-        lens[i] = c.len;
-    }
+    const sa = ts.strArray(&TV_CELLS);
     return generated.prism_tableview_new(
         t,
         &TV_COLS,
         TV_COLS.len,
-        &ptrs,
-        &lens,
+        &sa.ptrs,
+        &sa.lens,
         TV_CELLS.len,
         3,
         if (buttons.len > 0) buttons.ptr else null,
@@ -3679,13 +3689,8 @@ test "CompletionPopup.on_accept fires via the ctx-first trampoline" {
     defer tree.deinit();
     const t = ts.treePtr(&tree);
     const cand = [_][]const u8{ "alpha", "beta" };
-    var ptrs: [2]?[*]const u8 = undefined;
-    var lens: [2]usize = undefined;
-    for (cand, 0..) |c, i| {
-        ptrs[i] = c.ptr;
-        lens[i] = c.len;
-    }
-    const h = generated.prism_completionpopup_new(t, &ptrs, &lens, cand.len).?;
+    const sa = ts.strArray(&cand);
+    const h = generated.prism_completionpopup_new(t, &sa.ptrs, &sa.lens, cand.len).?;
     var got_buf: [32]u8 = undefined;
     const Impl = struct {
         fn cb(_: ?*PrismControl, ptr: ?[*]const u8, len: usize, ctx: ?*anyopaque) callconv(.c) void {
@@ -3705,14 +3710,9 @@ test "StatusBar.initWidths — a second ctor variant with explicit per-pane widt
     defer tree.deinit();
     const t = ts.treePtr(&tree);
     const panes = [_][]const u8{ "A", "B" };
-    var ptrs: [2]?[*]const u8 = undefined;
-    var lens: [2]usize = undefined;
-    for (panes, 0..) |p, i| {
-        ptrs[i] = p.ptr;
-        lens[i] = p.len;
-    }
+    const sa = ts.strArray(&panes);
     const widths = [_]u16{5};
-    const h = cabi.prism_statusbar_new_widths(t, &ptrs, &lens, panes.len, &widths, widths.len).?;
+    const h = cabi.prism_statusbar_new_widths(t, &sa.ptrs, &sa.lens, panes.len, &widths, widths.len).?;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 20, 1));
 }
 
@@ -3721,14 +3721,9 @@ test "StatusBar.initWidths — widths are layout units; PRISM_PANE_FIT (0xFFFF) 
     defer tree.deinit();
     const t = ts.treePtr(&tree);
     const panes = [_][]const u8{ "abc", "B", "C" };
-    var ptrs: [3]?[*]const u8 = undefined;
-    var lens: [3]usize = undefined;
-    for (panes, 0..) |p, i| {
-        ptrs[i] = p.ptr;
-        lens[i] = p.len;
-    }
+    const sa = ts.strArray(&panes);
     const widths = [_]u16{ cabi.PRISM_PANE_FIT, 4 };
-    const h = cabi.prism_statusbar_new_widths(t, &ptrs, &lens, panes.len, &widths, widths.len).?;
+    const h = cabi.prism_statusbar_new_widths(t, &sa.ptrs, &sa.lens, panes.len, &widths, widths.len).?;
     const sb = &cabi.nodeOf(h).?.body.statusbar;
     var edges: [3]u16 = undefined;
     _ = sb.control.measure(.{ .w = 40, .h = 1 }, prism.layout.cell); // fit widths resolve at measure

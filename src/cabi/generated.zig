@@ -2020,7 +2020,9 @@ pub export fn prism_grid_new(t: ?*cabi.PrismTree, cols_ptr: ?[*]const PrismGridT
         tree.last_error = cabi.PRISM_ERR_NULL;
         return null;
     }
-    const cols = tree.arena.allocator().alloc(prism.Track, cols_n) catch {
+    var _scratch = std.heap.ArenaAllocator.init(tree.galloc);
+    defer _scratch.deinit();
+    const cols = _scratch.allocator().alloc(prism.Track, cols_n) catch {
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     };
@@ -2031,7 +2033,7 @@ pub export fn prism_grid_new(t: ?*cabi.PrismTree, cols_ptr: ?[*]const PrismGridT
             cols[_i] = cabi.trackFromDesc(_d.kind, _d.v) orelse unreachable;
         }
     }
-    const rows = tree.arena.allocator().alloc(prism.Track, rows_n) catch {
+    const rows = _scratch.allocator().alloc(prism.Track, rows_n) catch {
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     };
@@ -2042,11 +2044,11 @@ pub export fn prism_grid_new(t: ?*cabi.PrismTree, cols_ptr: ?[*]const PrismGridT
             rows[_i] = cabi.trackFromDesc(_d.kind, _d.v) orelse unreachable;
         }
     }
-    const children_kids = cabi.recoverChildren(tree, cabi.sliceOfControls(children, n) catch unreachable) catch {
+    const children_kids = cabi.recoverChildren(_scratch.allocator(), cabi.sliceOfControls(children, n) catch unreachable) catch {
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     };
-    const placement = tree.arena.allocator().alloc(prism.GridPos, placement_n) catch {
+    const placement = _scratch.allocator().alloc(prism.GridPos, placement_n) catch {
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     };
@@ -2060,10 +2062,27 @@ pub export fn prism_grid_new(t: ?*cabi.PrismTree, cols_ptr: ?[*]const PrismGridT
             };
         }
     }
-    const _body = prism.Grid.init(cols, rows, children_kids, placement) catch |e| {
+    _ = prism.Grid.init(cols, rows, children_kids, placement) catch |e| {
         tree.last_error = cabi.statusOf(e);
         return null;
     };
+    const cols_a = tree.arena.allocator().dupe(prism.Track, cols) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    const rows_a = tree.arena.allocator().dupe(prism.Track, rows) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    const children_kids_a = tree.arena.allocator().dupe(*prism.Control, children_kids) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    const placement_a = tree.arena.allocator().dupe(prism.GridPos, placement) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    const _body = prism.Grid.init(cols_a, rows_a, children_kids_a, placement_a) catch unreachable; // accepted a moment ago on identical values
     const node = tree.arena.allocator().create(Node) catch {
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;

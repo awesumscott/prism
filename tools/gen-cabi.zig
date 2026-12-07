@@ -117,6 +117,10 @@ comptime {
                     if (std.mem.eql(u8, a2.name, other)) found = true;
                 }
                 if (!found) @compileError(s.name ++ ": parallel_to names a ctor arg that doesn't exist: " ++ other);
+                // The generated ctor does not compare the two counts: the control's own `init` does, and its error is
+                // what refuses a mismatch (before any child commits). So a spec using `parallel_to` must name a ctor
+                // whose `init` returns an error union; otherwise nothing at all enforces the pairing (01M970B9J F6).
+                if (!ctorFallible(s)) @compileError(s.name ++ ": parallel_to needs a fallible ctor (`" ++ s.ctor_fn ++ "` must return an error union): the control's init is what enforces the count match");
             }
         }
         // 01M2F8E5X: a mechanical ctor with a `.signal` arg emits `const b = node.bodyOf(.<k>).?;` before
@@ -523,11 +527,12 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
 
     // PASS 0 (BUG-E, 01M1T2JKAH; seen-set BUG-2, 01M1TAHM6C; 01M970B8B): EVERY check that needs no commit runs
     // here, before ANY child is parented or anything is allocated for the control: the NULL-with-count guard
-    // of every array and string (descriptor `.str` fields included), every scalar and descriptor enum, every
-    // grid track, the `parallel_to` count match, and each child handle (belongs to `tree`, not already
-    // parented, not a DUPLICATE of one seen anywhere earlier in this ctor, across args, not just within one
-    // array). A check that ran after the first child committed would strand that child `parented = true`
-    // forever. The committing steps below therefore cannot fail on an argument, only on memory.
+    // of every array and string (descriptor `.str` fields included), every scalar and descriptor enum, each grid
+    // track's descriptor tag (the track CAP and the `parallel_to` count match are the control's own `init` checks,
+    // run before any child commits, 01M970B8F), and each child handle (belongs to `tree`, not already parented,
+    // not a DUPLICATE of one seen anywhere earlier in this ctor, across args, not just within one array). A check
+    // that ran after the first child committed would strand that child `parented = true` forever. The committing
+    // steps below therefore cannot fail on an argument, only on memory.
     var has_child_arg = false;
     for (s.ctor) |a| {
         switch (a.kind) {
@@ -614,6 +619,11 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
     const early = comptime ctorFallible(s);
     const reserve_node = "    const node = tree.arena.allocator().create(Node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };\n    tree.node_list.ensureUnusedCapacity(tree.galloc, 1) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };\n";
     if (!early) try raw(alloc, buf, reserve_node);
+    var has_array_arg = false;
+    for (s.ctor) |a| {
+        if (a.kind == .children or a.kind == .items_track or a.kind == .items_struct) has_array_arg = true;
+    }
+    if (early and has_array_arg) try raw(alloc, buf, "    var _scratch = std.heap.ArenaAllocator.init(tree.galloc);\n    defer _scratch.deinit();\n");
 
     // PREP: every allocation (strings, arrays, tracks, caps copies) in declared order. Child kinds are
     // collected into `parent` and committed AFTER every allocation, so no allocation failure can strand a
@@ -623,12 +633,28 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
     var parent = std.ArrayList(u8).empty;
     defer parent.deinit(alloc);
     var first = true;
+    // An early (refusable) ctor builds its arrays in a SCRATCH arena over `tree.galloc`, runs `init` on them to
+    // validate, and only on success copies them into the tree arena and runs `init` again on the copies (it is pure,
+    // and cannot fail the second time). A refusal therefore frees the scratch on the way out and leaves the tree arena
+    // untouched (01M970B9J F8). `early_arrays` lists each array's name and element type for that copy. Only array
+    // kinds qualify; any other allocating arg on an early ctor fails generation until it is made scratch-built too.
+    const EarlyArray = struct { name: []const u8, elem: []const u8 };
+    var early_arrays = std.ArrayList(EarlyArray).empty;
+    defer {
+        for (early_arrays.items) |ea| alloc.free(ea.name);
+        early_arrays.deinit(alloc);
+    }
+    const arr_alloc: []const u8 = if (early) "_scratch.allocator()" else "tree.arena.allocator()";
     // An `init` that can refuse (an error union) runs BEFORE any child is committed, on the children's recovered
     // `*Control`s (`cabi.recoverChildren`, no marking), so a refusal strands nothing; the `parent` steps then
     // only mark the handles parented (`cabi.markParented`), which cannot fail.
     for (s.ctor) |a| {
         if (!first) try raw(alloc, &ctor_call, ", ");
         first = false;
+        if (early) switch (a.kind) {
+            .str, .items_str, .caps => std.debug.panic("emitZigCtor: '{s}' has an error-union ctor and a `{s}` arg ({s}) -- its arena allocation could not be reclaimed on a refusal; make it so first", .{ s.name, @tagName(a.kind), a.name }),
+            else => {},
+        };
         switch (a.kind) {
             .str => {
                 if (hasMultipleStrArgs(s.ctor)) {
@@ -655,7 +681,8 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
                 try w(alloc, &ctor_call, "{s}_c", .{a.name});
             },
             .children => if (early) {
-                try w(alloc, buf, "    const {s}_kids = cabi.recoverChildren(tree, cabi.sliceOfControls({s}, n) catch unreachable) catch {{ tree.last_error = cabi.PRISM_ERR_OOM; return null; }};\n", .{ a.name, a.name });
+                try early_arrays.append(alloc, .{ .name = try std.fmt.allocPrint(alloc, "{s}_kids", .{a.name}), .elem = "*prism.Control" });
+                try w(alloc, buf, "    const {s}_kids = cabi.recoverChildren(_scratch.allocator(), cabi.sliceOfControls({s}, n) catch unreachable) catch {{ tree.last_error = cabi.PRISM_ERR_OOM; return null; }};\n", .{ a.name, a.name });
                 try w(alloc, &parent, "    cabi.markParented(cabi.sliceOfControls({s}, n) catch unreachable);\n", .{a.name});
                 try w(alloc, &ctor_call, "{s}_kids", .{a.name});
             } else {
@@ -669,7 +696,13 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
                 try w(alloc, &ctor_call, "{s}", .{a.name});
             },
             .items_struct => {
-                try w(alloc, buf, "    const {s} = tree.arena.allocator().alloc({s}, {s}_n) catch {{ tree.last_error = cabi.PRISM_ERR_OOM; return null; }};\n", .{ a.name, a.target_ty.?, a.name });
+                if (early) {
+                    for (a.desc_fields) |f| {
+                        if (f.kind == .str or f.kind == .caps) std.debug.panic("emitZigCtor: '{s}' has an error-union ctor and an items_struct with a `{s}` field -- its arena allocation could not be reclaimed on a refusal", .{ s.name, f.name });
+                    }
+                    try early_arrays.append(alloc, .{ .name = try std.fmt.allocPrint(alloc, "{s}", .{a.name}), .elem = a.target_ty.? });
+                }
+                try w(alloc, buf, "    const {s} = {s}.alloc({s}, {s}_n) catch {{ tree.last_error = cabi.PRISM_ERR_OOM; return null; }};\n", .{ a.name, arr_alloc, a.target_ty.?, a.name });
                 var has_child = false;
                 try w(alloc, buf, "    {{\n        var _i: usize = 0;\n        while (_i < {s}_n) : (_i += 1) {{\n            const _d = {s}_ptr.?[_i];\n            {s}[_i] = .{{\n", .{ a.name, a.name, a.name });
                 for (a.desc_fields) |f| {
@@ -702,7 +735,8 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
                 try w(alloc, &ctor_call, "{s}", .{a.name});
             },
             .items_track => {
-                try w(alloc, buf, "    const {s} = tree.arena.allocator().alloc(prism.Track, {s}_n) catch {{ tree.last_error = cabi.PRISM_ERR_OOM; return null; }};\n", .{ a.name, a.name });
+                if (early) try early_arrays.append(alloc, .{ .name = try std.fmt.allocPrint(alloc, "{s}", .{a.name}), .elem = "prism.Track" });
+                try w(alloc, buf, "    const {s} = {s}.alloc(prism.Track, {s}_n) catch {{ tree.last_error = cabi.PRISM_ERR_OOM; return null; }};\n", .{ a.name, arr_alloc, a.name });
                 try w(alloc, buf,
                     \\    {{
                     \\        var _i: usize = 0;
@@ -734,7 +768,31 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
     // with nothing committed (see `early` above).
     const type_name = typeNameOf(s.Type);
     if (early) {
-        try w(alloc, buf, "    const _body = prism.{s}.{s}({s}) catch |e| {{ tree.last_error = cabi.statusOf(e); return null; }};\n", .{ type_name, s.ctor_fn, ctor_call.items });
+        if (early_arrays.items.len == 0) {
+            try w(alloc, buf, "    const _body = prism.{s}.{s}({s}) catch |e| {{ tree.last_error = cabi.statusOf(e); return null; }};\n", .{ type_name, s.ctor_fn, ctor_call.items });
+        } else {
+            // Validate on the scratch arrays; a refusal returns with the tree arena untouched.
+            try w(alloc, buf, "    _ = prism.{s}.{s}({s}) catch |e| {{ tree.last_error = cabi.statusOf(e); return null; }};\n", .{ type_name, s.ctor_fn, ctor_call.items });
+            // Accepted: the arrays move to the tree arena (each name gets an `_a` twin) and `init` re-runs on them.
+            var final_call = std.ArrayList(u8).empty;
+            defer final_call.deinit(alloc);
+            var pieces = std.mem.splitSequence(u8, ctor_call.items, ", ");
+            var first_piece = true;
+            while (pieces.next()) |piece| {
+                if (!first_piece) try raw(alloc, &final_call, ", ");
+                first_piece = false;
+                var is_array = false;
+                for (early_arrays.items) |ea| {
+                    if (std.mem.eql(u8, ea.name, piece)) is_array = true;
+                }
+                try raw(alloc, &final_call, piece);
+                if (is_array) try raw(alloc, &final_call, "_a");
+            }
+            for (early_arrays.items) |ea| {
+                try w(alloc, buf, "    const {s}_a = tree.arena.allocator().dupe({s}, {s}) catch {{ tree.last_error = cabi.PRISM_ERR_OOM; return null; }};\n", .{ ea.name, ea.elem, ea.name });
+            }
+            try w(alloc, buf, "    const _body = prism.{s}.{s}({s}) catch unreachable; // accepted a moment ago on identical values\n", .{ type_name, s.ctor_fn, final_call.items });
+        }
         try raw(alloc, buf, reserve_node);
         try raw(alloc, buf, parent.items);
         try w(alloc, buf, "    node.* = .{{ .tree = tree, .body = .{{ .{s} = _body }} }};\n", .{s.name});
@@ -3067,10 +3125,13 @@ test "emitZigCtor: an error-union init with children runs before any child is ma
     defer buf.deinit(alloc);
     try emitZigCtor(alloc, &buf, fallible_spec);
     const out = buf.items;
-    const recover = std.mem.find(u8, out, "cabi.recoverChildren(tree,") orelse return error.TestUnexpectedResult;
-    const init_at = std.mem.find(u8, out, "prism.Fallible.init(children_kids) catch |e| { tree.last_error = cabi.statusOf(e); return null; }") orelse return error.TestUnexpectedResult;
+    const recover = std.mem.find(u8, out, "cabi.recoverChildren(_scratch.allocator(),") orelse return error.TestUnexpectedResult;
+    const init_at = std.mem.find(u8, out, "prism.Fallible.init(children_kids) catch |e| { tree.last_error = cabi.statusOf(e); return null; };") orelse return error.TestUnexpectedResult;
     const mark = std.mem.find(u8, out, "cabi.markParented(") orelse return error.TestUnexpectedResult;
     try std.testing.expect(recover < init_at and init_at < mark); // a refusal returns before the mark
+    // ...and releases the recovered slice it allocated, so a refusal leaves the arena as it found it (F8)
+    const dupe_at = std.mem.find(u8, out, "tree.arena.allocator().dupe(*prism.Control, children_kids)") orelse return error.TestUnexpectedResult;
+    try std.testing.expect(init_at < dupe_at and dupe_at < mark);
     try std.testing.expect(std.mem.find(u8, out, "parentChildren") == null);
 }
 

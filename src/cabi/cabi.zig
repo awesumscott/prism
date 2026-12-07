@@ -583,12 +583,13 @@ pub fn parentChildren(tree: *Tree, children: []const ?*PrismControl) error{ Null
     }
     return kids;
 }
-/// The recovered `*prism.Control` slice for `children`, copied into `tree`'s arena, WITHOUT marking anything
-/// parented: for a constructor whose `init` can refuse (it runs on this slice before any child is committed).
+/// The recovered `*prism.Control` slice for `children`, allocated from `alloc` (the constructor's scratch), WITHOUT
+/// marking anything parented: for a constructor whose `init` can refuse (it runs on this slice before any child is
+/// committed, then on a copy in the tree arena).
 /// The handles must already have passed PASS 0's checks (belong to `tree`, unparented, no duplicates);
 /// `markParented` commits them once `init` has succeeded.
-pub fn recoverChildren(tree: *Tree, children: []const ?*PrismControl) error{OutOfMemory}![]*prism.Control {
-    const kids = try tree.arena.allocator().alloc(*prism.Control, children.len);
+pub fn recoverChildren(alloc: std.mem.Allocator, children: []const ?*PrismControl) error{OutOfMemory}![]*prism.Control {
+    const kids = try alloc.alloc(*prism.Control, children.len);
     for (children, 0..) |h, i| kids[i] = nodeOf(h).?.control();
     return kids;
 }
