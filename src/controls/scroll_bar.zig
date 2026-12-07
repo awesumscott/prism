@@ -306,10 +306,9 @@ pub const ScrollBar = struct {
     }
 
     fn renderVertical(self: *const ScrollBar, s: *Surface, r: Rect, accent: Color, track_col: Color, fg_col: Color) void {
-        const uni = core.glyphs.current() == .unicode;
-        const up_g: []const u8 = if (uni) "▲" else "^";
-        const dn_g: []const u8 = if (uni) "▼" else "v";
-        const thumb_g: []const u8 = if (uni) "█" else "#";
+        const up_g = core.glyphs.set(.spin_up);
+        const dn_g = core.glyphs.set(.spin_down);
+        const thumb_g = core.glyphs.set(.thumb_v);
 
         _ = render.drawText(s, r.x, r.y, r.x + 1, up_g, fg_col);
         if (r.h >= 2)
@@ -326,10 +325,9 @@ pub const ScrollBar = struct {
     }
 
     fn renderHorizontal(self: *const ScrollBar, s: *Surface, r: Rect, accent: Color, track_col: Color, fg_col: Color) void {
-        const uni = core.glyphs.current() == .unicode;
-        const lt_g: []const u8 = if (uni) "◀" else "<";
-        const rt_g: []const u8 = if (uni) "▶" else ">";
-        const thumb_g: []const u8 = if (uni) "█" else "=";
+        const lt_g = core.glyphs.set(.arrow_left);
+        const rt_g = core.glyphs.set(.arrow_right);
+        const thumb_g = core.glyphs.set(.thumb_h);
         const track_g: []const u8 = "-";
 
         _ = render.drawText(s, r.x, r.y, r.x + 1, lt_g, fg_col);

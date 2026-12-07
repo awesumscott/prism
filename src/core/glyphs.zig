@@ -11,8 +11,8 @@
 //!              cells map to those bytes at present-time — a VGA backend's job.
 //!   .unicode — full Unicode: ballot boxes ☐/☑, box-drawing, etc.
 //!
-//! Per-tier forms live in one table: `set(role)` (spin arrows, disclosure arrows, close, pager/crumb
-//! arrows, progress bar fill/track, radio dot) and `spinnerFrames()`. Controls read it; none open-codes a
+//! Per-tier forms live in one table: `set(role)` (spin arrows, disclosure/tree arrows, close, pager/crumb
+//! arrows, scroll arrows/thumbs, submenu marker, progress bar fill/track, radio dot) and `spinnerFrames()`. Controls read it; none open-codes a
 //! tier switch. Every `.cp437` form encodes in `text/cp437.zig`; every `.ascii7` form is 7-bit ASCII
 //! (both checked by the tests below).
 //!
@@ -66,6 +66,14 @@ pub const Role = enum {
     bar_empty,
     radio_on,
     radio_off,
+    tree_open,
+    tree_closed,
+    arrow_left,
+    arrow_right,
+    branch,
+    thumb_v,
+    thumb_h,
+    image_placeholder,
 };
 
 const Forms = struct { ascii7: []const u8, cp437: []const u8, unicode: []const u8 };
@@ -85,6 +93,14 @@ fn forms(role: Role) Forms {
         .bar_empty => .{ .ascii7 = "-", .cp437 = "\xe2\x96\x91", .unicode = "\xe2\x96\x91" }, // ░ (CP437 0xB0)
         .radio_on => .{ .ascii7 = "(*)", .cp437 = "(*)", .unicode = "(\xe2\x80\xa2)" }, // (•): • is not in the encoder
         .radio_off => .{ .ascii7 = "( )", .cp437 = "( )", .unicode = "( )" },
+        .tree_open => .{ .ascii7 = "-", .cp437 = "\xe2\x96\xbc", .unicode = "\xe2\x96\xbe" }, // ▼ / ▾ (▾ is not in CP437)
+        .tree_closed => .{ .ascii7 = "+", .cp437 = "\xe2\x96\xba", .unicode = "\xe2\x96\xb8" }, // ► / ▸
+        .arrow_left => .{ .ascii7 = "<", .cp437 = "\xe2\x97\x84", .unicode = "\xe2\x97\x80" }, // ◄ (CP437 0x11) / ◀
+        .arrow_right => .{ .ascii7 = ">", .cp437 = "\xe2\x96\xba", .unicode = "\xe2\x96\xb6" }, // ► (CP437 0x10) / ▶
+        .branch => .{ .ascii7 = ">", .cp437 = "\xe2\x96\xba", .unicode = "\xe2\x96\xb6" }, // submenu marker, same forms as arrow_right
+        .thumb_v => .{ .ascii7 = "#", .cp437 = "\xe2\x96\x88", .unicode = "\xe2\x96\x88" }, // █
+        .thumb_h => .{ .ascii7 = "=", .cp437 = "\xe2\x96\x88", .unicode = "\xe2\x96\x88" },
+        .image_placeholder => .{ .ascii7 = "[?]", .cp437 = "[?]", .unicode = "\xe2\x96\xa6" }, // ▦ is not in CP437
     };
 }
 

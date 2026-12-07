@@ -244,7 +244,7 @@ pub const Image = struct {
         if (r.h >= 3 and r.w >= 3) {
             const mid_y: u16 = y0 +| r.h / 2;
             // Compose: [marker_glyph] [alt text] (space-separated if alt is non-empty)
-            const marker: []const u8 = if (tier == .ascii7) "[?]" else "\xe2\x96\xa6"; // ▦
+            const marker: []const u8 = glyphs.set(.image_placeholder);
             // Measure and center within the inner area [x0+1 .. x1).
             const inner_w: u16 = if (r.w >= 3) r.w - 2 else 0;
             if (inner_w == 0) return;

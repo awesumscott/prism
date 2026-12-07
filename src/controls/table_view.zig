@@ -416,10 +416,7 @@ pub const TableView = struct {
     /// Sort-indicator glyph for a column header. Empty string if not the active sort column.
     fn sortIndicator(self: *const TableView, col_index: usize) []const u8 {
         if (self.sort_col != col_index) return "";
-        return switch (glyphs.current()) {
-            .ascii7 => if (self.sort_asc) "^" else "v",
-            .cp437, .unicode => if (self.sort_asc) "\u{25b2}" else "\u{25bc}", // ▲ / ▼
-        };
+        return glyphs.set(if (self.sort_asc) .spin_up else .spin_down);
     }
 
     /// Total width across all columns (each column = its `width` + the gutter).

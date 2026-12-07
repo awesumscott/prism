@@ -557,10 +557,9 @@ pub const ScrollViewer = struct {
         const accent = s.theme.color(.accent);
         const track_col = s.theme.color(.border);
         const fg_col = s.theme.color(.fg);
-        const uni = core.glyphs.current() == .unicode or core.glyphs.current() == .cp437;
-        const up_g: []const u8 = if (uni) "▲" else "^";
-        const dn_g: []const u8 = if (uni) "▼" else "v";
-        const thumb_g: []const u8 = if (uni) "█" else "#";
+        const up_g = core.glyphs.set(.spin_up);
+        const dn_g = core.glyphs.set(.spin_down);
+        const thumb_g = core.glyphs.set(.thumb_v);
 
         _ = render.drawText(s, gx, r.y, gx + 1, up_g, fg_col);
         if (vp_h >= 2)

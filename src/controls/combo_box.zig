@@ -185,11 +185,7 @@ pub const ComboBox = struct {
         const text = self.selectedText();
         var x = render.drawText(s, r.x, r.y, end, text, col);
         x = render.drawText(s, x, r.y, end, " ", col);
-        const marker = switch (core.glyphs.current()) {
-            .unicode => "\xE2\x96\xBC", // "▼" U+25BC BLACK DOWN-POINTING TRIANGLE
-            .cp437, .ascii7 => "v",
-        };
-        _ = render.drawText(s, x, r.y, end, marker, col);
+        _ = render.drawText(s, x, r.y, end, core.glyphs.set(.spin_down), col);
     }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native COMBOBOX). DEFINING feature: a SUNKEN

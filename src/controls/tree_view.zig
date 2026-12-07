@@ -605,10 +605,7 @@ pub const TreeView = struct {
 
     fn markerGlyph(branch: bool, expanded: bool) []const u8 {
         if (!branch) return " ";
-        return switch (glyphs.current()) {
-            .ascii7 => if (expanded) "-" else "+",
-            .cp437, .unicode => if (expanded) "\u{25BE}" else "\u{25B8}", // ▾ / ▸
-        };
+        return glyphs.set(if (expanded) .tree_open else .tree_closed);
     }
 
     fn renderFn(c: *const Control, s: *Surface) void {

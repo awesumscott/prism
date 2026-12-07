@@ -23,6 +23,17 @@ const RadioButton = @import("radio_button.zig").RadioButton;
 const Pagination = @import("pagination.zig").Pagination;
 const Breadcrumb = @import("breadcrumb.zig").Breadcrumb;
 const TextBlock = @import("text_block.zig").TextBlock;
+const TreeView = @import("tree_view.zig").TreeView;
+const TreeNode = @import("tree_view.zig").TreeNode;
+const TableView = @import("table_view.zig").TableView;
+const Column = @import("table_view.zig").Column;
+const ComboBox = @import("combo_box.zig").ComboBox;
+const ScrollBar = @import("scroll_bar.zig").ScrollBar;
+const ScrollViewer = @import("scroll_viewer.zig").ScrollViewer;
+const Image = @import("image.zig").Image;
+const cm_mod = @import("context_menu.zig");
+const ContextMenu = cm_mod.ContextMenu;
+const OverlayLayer = @import("../render/overlay.zig").OverlayLayer;
 
 const W = 24;
 
@@ -34,16 +45,7 @@ fn check(c: *Control) !void {
     var s = try Surface.init(testing.allocator, W, 3);
     defer s.deinit(testing.allocator);
     c.render(&s);
-    const tier = glyphs.current();
-    for (s.cells) |cell| {
-        const g = cell.glyph();
-        if (g.len == 0 or std.mem.eql(u8, g, " ")) continue;
-        switch (tier) {
-            .cp437 => try testing.expect(cp437.encodeCluster(g) != '?' or std.mem.eql(u8, g, "?")),
-            .ascii7 => for (g) |b| try testing.expect(b < 0x80),
-            .unicode => {},
-        }
-    }
+    try expectTierClean(&s);
 }
 
 fn checkAll() !void {
@@ -79,6 +81,58 @@ fn checkAll() !void {
     try check(&pg.control);
     var bc = Breadcrumb.init(&.{ .{ .label = "Home" }, .{ .label = "Docs" } });
     try check(&bc.control);
+
+    // 18d: the tier-dependent glyphs the controls used to open-code (tree arrows, sort arrows, drop-down
+    // marker, scroll arrows/thumbs, image placeholder, submenu marker) all route through `glyphs.set`.
+    var kids = [_]TreeNode{.{ .label = "k" }};
+    var roots = [_]TreeNode{ .{ .label = "open", .children = &kids, .expanded = true }, .{ .label = "shut", .children = &kids } };
+    var tv = try TreeView.init(testing.allocator, &roots);
+    defer tv.deinit();
+    try check(&tv.control);
+    const cols = [_]Column{.{ .title = "Name", .width = 8 }};
+    const rows = [_][]const []const u8{ &.{"b"}, &.{"a"} };
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var tbl = try TableView.init(arena.allocator(), &cols, &rows);
+    tbl.clickHeader(0);
+    try check(&tbl.control);
+    tbl.clickHeader(0);
+    try check(&tbl.control);
+    var cb = ComboBox.initNamed("c", &.{ "one", "two" });
+    try check(&cb.control);
+    var vbar = ScrollBar.init(.vertical);
+    vbar.thumb_ratio = 0.5;
+    try check(&vbar.control);
+    var hbar = ScrollBar.init(.horizontal);
+    hbar.thumb_ratio = 0.5;
+    try check(&hbar.control);
+    var img = Image.initSized("pic", 10, 3);
+    try check(&img.control);
+
+    var items = [_]cm_mod.Item{
+        .{ .menu_item = .{ .label = "Sub", .children = &.{.{ .label = "x" }} } },
+        .{ .menu_item = .{ .label = "Leaf" } },
+    };
+    var cm = ContextMenu.init(&items);
+    var layer = OverlayLayer{};
+    const rr = ContextMenu.rectFor(&items, 0, 0, .{ .w = W, .h = 6 });
+    _ = try layer.push(&cm.control, rr, null);
+    var s = try Surface.init(testing.allocator, W, 6);
+    defer s.deinit(testing.allocator);
+    layer.render(&s, core.layout.cell);
+    try expectTierClean(&s);
+}
+
+fn expectTierClean(s: *const Surface) !void {
+    for (s.cells) |cell| {
+        const g = cell.glyph();
+        if (g.len == 0 or std.mem.eql(u8, g, " ")) continue;
+        switch (glyphs.current()) {
+            .cp437 => try testing.expect(cp437.encodeCluster(g) != '?' or std.mem.eql(u8, g, "?")),
+            .ascii7 => for (g) |b| try testing.expect(b < 0x80),
+            .unicode => {},
+        }
+    }
 }
 
 test "tier glyphs: .cp437 — every non-blank cell of every tier-aware control encodes != '?'" {

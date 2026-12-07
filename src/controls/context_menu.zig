@@ -855,7 +855,7 @@ pub const ContextMenu = struct {
 
         const interior_end = r.x + r.w - 1; // exclusive of the right border
         const sep_h = box("─", "-");
-        const branch_glyph = box("▶", ">"); // branch indicator: rightward triangle / ASCII fallback
+        const branch_glyph = glyphs.set(.branch); // branch indicator: rightward triangle / ASCII fallback
         var row: u16 = 0;
         for (self.items) |it| {
             const ry = r.y + 1 + row;
