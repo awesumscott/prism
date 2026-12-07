@@ -178,7 +178,6 @@ pub fn TextInputTyped(comptime cap: usize) type {
                     .vtable = &vtable,
                     .role = .field,
                     .on_keystroke = onKeystroke,
-                    .accepts_text = true,
                     .set_text = setTextHook,
                     .native_edit = nativeEditHook,
                 },
@@ -437,10 +436,9 @@ pub const TextInput = TextInputTyped(256);
 // ── tests ────────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
 
-test "TextInput: accepts_text comes with text_caret" {
+test "TextInput: acceptsText comes with text_caret" {
     var ti = TextInput.init();
-    try Control.expectTextCaret(&ti.control);
-    try testing.expect(ti.control.accepts_text);
+    try testing.expect(ti.control.acceptsText());
 }
 
 test "TextInput: maps to WidgetKind.edit" {

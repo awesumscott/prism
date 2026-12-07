@@ -205,7 +205,7 @@ pub const PixelSession = struct {
     pub fn textFocused(self: *const PixelSession) bool {
         const ring = self.cfg.ring orelse return false;
         const f = ring.focused() orelse return false;
-        return f.accepts_text;
+        return f.acceptsText();
     }
 
     /// Commit UTF-8 text to the focused text control, one scalar at a time through `key` as `.text` (never a command). An invalid
@@ -236,7 +236,7 @@ pub const PixelSession = struct {
     pub fn preedit(self: *PixelSession, utf8: []const u8, cursor: ?core.PreeditCursor) bool {
         const txt = if (std.unicode.utf8ValidateSlice(utf8)) utf8 else "";
         const f = (self.cfg.ring orelse return false).focused() orelse return false;
-        if (!f.accepts_text or f.vtable.text_preedit == null) return false;
+        if (!f.acceptsText() or f.vtable.text_preedit == null) return false;
         self.committed_len = 0;
         // A composition in another control (focus moved since) ends first.
         if (self.preedit_owner != null and self.preedit_owner.? != f) self.dropPreedit(.commit_if_moved);
@@ -337,7 +337,7 @@ pub const PixelSession = struct {
     pub fn textAnchor(self: *const PixelSession) ?ps_mod.PixelRect {
         const ring = self.cfg.ring orelse return null;
         const f = ring.focused() orelse return null;
-        if (!f.accepts_text) return null;
+        if (!f.acceptsText()) return null;
         const caret = f.vtable.text_caret orelse return null;
         const own = caret(f);
         if (own.w == 0 and own.h == 0) return null;
@@ -1120,11 +1120,11 @@ test "key edges: a root replacement releases the held keys" {
     try testing.expectEqual(@as(usize, 0), sess.keys.heldCount());
 }
 
-test "accepts_text: true on a TextInput, false on a Button" {
+test "acceptsText: true on a TextInput, false on a Button" {
     const ti = controls.TextInput.init();
     const btn = Button.init("b", &.{});
-    try testing.expect(ti.control.accepts_text);
-    try testing.expect(!btn.control.accepts_text);
+    try testing.expect(ti.control.acceptsText());
+    try testing.expect(!btn.control.acceptsText());
 }
 
 /// A TextInput holding "abc" with a Button beside it, in a panel that lives as long as the test.
@@ -2416,8 +2416,8 @@ test "preedit is delivered only to a control that accepts text (b11 L3)" {
     var v = f.btn.control.vtable.*;
     v.text_preedit = countingHook;
     f.btn.control.vtable = &v;
-    _ = f.ring.focus(&f.btn.control); // a control with a text_preedit hook but no accepts_text
-    try testing.expect(!f.btn.control.accepts_text);
+    _ = f.ring.focus(&f.btn.control); // a control with a text_preedit hook but no text_caret
+    try testing.expect(!f.btn.control.acceptsText());
     try testing.expect(!f.sess.preedit("に", null));
 }
 

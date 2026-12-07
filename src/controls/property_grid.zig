@@ -176,7 +176,7 @@ pub const PropertyGrid = struct {
                 const consumed = field.control.keystroke(ks);
                 if (consumed) self.control.invalidate(.visual);
                 // A caret at the field's edge keeps Left/Right, as every text field does (the arrow rule's
-                // `accepts_text` clause, which reads the grid and not its inline field): focus must not
+                // `acceptsText` clause, which reads the grid and not its inline field): focus must not
                 // leave mid-edit on the arrow that walks the value.
                 if (ks == .chord and (ks.chord.key == .arrow_left or ks.chord.key == .arrow_right)) return true;
                 return consumed;

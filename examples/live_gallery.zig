@@ -43,7 +43,7 @@ const message_box = prism.message_box.Request{
 /// `m` and `q` while the focused control is not a text field. `lc` is the loop's `LoopControl` (anything with
 /// `messageBox(Request)` and `quit()`).
 fn handleKey(app: *const App, lc: anytype, ks: prism.Keystroke) bool {
-    if (app.ring.focused()) |f| if (f.accepts_text) return false; // a text field takes every character
+    if (app.ring.focused()) |f| if (f.acceptsText()) return false; // a text field takes every character
     const c = switch (ks) {
         .text => |c| c,
         .chord => return false,

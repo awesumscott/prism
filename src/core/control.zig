@@ -521,9 +521,6 @@ pub const Control = struct {
     /// because it only opens a view (the program pushes the menu; each row is cap-checked when it runs).
     /// null = takes no context request.
     on_context_request: ?*const fn (*Control, ContextRequest) bool = null,
-    /// True for a control whose `on_keystroke` inserts scalars into a text buffer. A pixel host routes platform
-    /// text input (IME commits, the OS keyboard) to the focused control only when this is set.
-    accepts_text: bool = false,
     /// Offer Tab to this control's `on_keystroke` BEFORE the FocusRing cycles focus on it (Win32's
     /// DLGC_WANTTAB): a control with its own use for Tab — a Repl completing the input line — gets it
     /// whenever it is focused, and returns false to let focus move on when it has nothing to do with it.
@@ -657,9 +654,9 @@ pub const Control = struct {
         /// The text caret's rect in the ACTIVE layout unit (cells in the cell look, pixels in the native
         /// look), absolute like `rect`, read from the unit the control was last measured in
         /// (`last_ctx`). A pixel host places its platform input element at it so an IME's candidate
-        /// window opens beside the caret. REQUIRED on every control that sets `accepts_text` (checked
-        /// by `expectTextCaret` in that control's own test block); null on every other control. A
-        /// control never measured returns the empty rect.
+        /// window opens beside the caret. A control with this hook is a text control
+        /// (`Control.acceptsText`); null on every other control. A control never measured returns the
+        /// empty rect.
         text_caret: ?*const fn (*const Control) Rect = null,
         /// The IME composition in progress, to draw at the caret; never part of the control's text. Empty `text`
         /// clears it. `cursor` is a byte range into `text` (`start == end`: a caret; wider: the clause being
@@ -680,10 +677,11 @@ pub const Control = struct {
         content_view: ?*const fn (*const Control) ContentView = null,
     };
 
-    /// Comptime-checked contract for a control's own test block: a control that sets `accepts_text`
-    /// must supply `VTable.text_caret`.
-    pub fn expectTextCaret(c: *const Control) !void {
-        if (c.accepts_text) try std.testing.expect(c.vtable.text_caret != null);
+    /// True for a control whose `on_keystroke` inserts scalars into a text buffer: exactly the controls whose
+    /// VTable supplies `text_caret`. A pixel host routes platform text input (IME commits, the OS keyboard)
+    /// to the focused control only when this holds; the arrow rule keeps Left/Right in such a control.
+    pub fn acceptsText(self: *const Control) bool {
+        return self.vtable.text_caret != null;
     }
 
     pub fn measure(self: *Control, avail: Size, ctx: LayoutContext) Size {
@@ -1007,6 +1005,21 @@ const Box = struct {
 fn clearMeasure(c: *Control) void {
     c.needs_measure = false;
     for (c.vtable.children(c)) |kid| clearMeasure(kid);
+}
+
+test "acceptsText follows VTable.text_caret: a control that supplies it is text with no other opt-in" {
+    const Fifth = struct {
+        control: Control,
+        fn caret(_: *const Control) Rect {
+            return .{ .x = 0, .y = 0, .w = 1, .h = 1 };
+        }
+        const text_vt = Control.VTable{ .measure = Probe.m, .arrange = Probe.arr, .render = Probe.ren, .children = Probe.ch, .text_caret = caret };
+        const plain_vt = Control.VTable{ .measure = Probe.m, .arrange = Probe.arr, .render = Probe.ren, .children = Probe.ch };
+    };
+    const text: Fifth = .{ .control = .{ .vtable = &Fifth.text_vt } };
+    const plain: Fifth = .{ .control = .{ .vtable = &Fifth.plain_vt } };
+    try testing.expect(text.control.acceptsText());
+    try testing.expect(!plain.control.acceptsText());
 }
 
 test "VTable.native is exactly one of none / widget / owner_draw: a control cannot be both a widget and owner-draw" {

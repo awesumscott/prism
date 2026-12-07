@@ -168,7 +168,6 @@ pub fn ReplTyped(
                     .vtable = &vtable,
                     .role = .region,
                     .on_keystroke = onKeystroke,
-                    .accepts_text = true,
                     // Tab is completion's key: offered to the Repl before the ring cycles focus, and
                     // declined (focus moves on) when neither seam has anything to do (01M28T85G RISK 14).
                     .wants_tab = true,
@@ -502,10 +501,9 @@ const testing = std.testing;
 // Convenience type for most tests.
 const TestRepl = ReplTyped(16, 64, 64, 8, 64);
 
-test "Repl: accepts_text comes with text_caret, the embedded Console's" {
+test "Repl: acceptsText comes with text_caret, the embedded Console's" {
     var r = TestRepl.init();
-    try Control.expectTextCaret(&r.control);
-    try testing.expect(r.control.accepts_text);
+    try testing.expect(r.control.acceptsText());
     r.console.prompt = "% ";
     _ = r.control.keystroke(Keystroke.char('x'));
     _ = r.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);

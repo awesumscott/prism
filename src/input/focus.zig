@@ -138,7 +138,7 @@ pub const FocusRing = struct {
         const horizontal = k == .arrow_left or k == .arrow_right;
         if (self.focused()) |f| {
             if (f.keystroke(ks)) return true;
-            if (f.accepts_text) {
+            if (f.acceptsText()) {
                 const multiline = if (f.vtable.text_multiline) |m| m(f) else false;
                 if (horizontal or multiline) return true;
             }

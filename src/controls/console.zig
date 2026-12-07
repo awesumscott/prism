@@ -124,7 +124,6 @@ pub fn ConsoleTyped(
                     .role = .region,
                     .on_keystroke = onKeystroke,
                     .on_wheel = onWheel,
-                    .accepts_text = true,
                 },
             };
         }
@@ -563,10 +562,9 @@ pub const ConsoleConfig = struct {
 // ── tests ──────────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
 
-test "Console: accepts_text comes with text_caret, on the bottom input row after the prompt and text" {
+test "Console: acceptsText comes with text_caret, on the bottom input row after the prompt and text" {
     var c = Console.init();
-    try Control.expectTextCaret(&c.control);
-    try testing.expect(c.control.accepts_text);
+    try testing.expect(c.control.acceptsText());
     c.prompt = "> ";
     for ("hi") |ch| _ = c.control.keystroke(Keystroke.char(ch));
     c.control.rect = .{ .x = 2, .y = 1, .w = 20, .h = 6 };

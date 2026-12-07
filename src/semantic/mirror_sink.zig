@@ -257,7 +257,7 @@ pub const SemanticMirror = struct {
             fl |= flag_ring;
             break;
         };
-        if (n.accepts_text) fl |= flag_text;
+        if (n.acceptsText()) fl |= flag_text;
         if (horizontal) fl |= flag_horizontal;
         self.p8(fl);
         var verbs: u8 = 0;

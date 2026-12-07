@@ -1016,7 +1016,6 @@ pub fn TextAreaTyped(comptime cap: usize) type {
                     .role = .field,
                     .on_keystroke = onKeystroke,
                     .on_wheel = onWheel,
-                    .accepts_text = true,
                     .native_edit = nativeEditHook,
                 },
             };
@@ -1083,10 +1082,9 @@ fn rowDigit(s: *const Surface, y: u16) u8 {
     return s.at(1, y).glyph()[0];
 }
 
-test "accepts_text comes with text_caret, on the caret's row after the text before the caret" {
+test "acceptsText comes with text_caret, on the caret's row after the text before the caret" {
     var ta = TextAreaTyped(32).init();
-    try Control.expectTextCaret(&ta.control);
-    try testing.expect(ta.control.accepts_text);
+    try testing.expect(ta.control.acceptsText());
     try ta.setText("ab\ncde");
     ta.ed.caret = 5; // after "cd"
     ta.control.rect = .{ .x = 3, .y = 5, .w = 10, .h = 4 };

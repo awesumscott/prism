@@ -439,7 +439,7 @@ calls it. The browser host is that session behind a dozen wasm exports.**
      stay the system's. Not yet run on real Windows.
 
 5. **Text is the platform's, committed as scalars.** A control that takes text says so
-   (`Control.accepts_text`), and reports where its caret is (`VTable.text_caret`, in the active unit).
+   (`Control.acceptsText()`, true when the VTable has `text_caret`), and reports where its caret is (`VTable.text_caret`, in the active unit).
    While such a control is focused the host routes platform text input to it as scalars through
    `session.text`; only the committed string enters the tree. The composition in progress (the preedit) is
    handed to the session by `session.preedit(utf8, cursor)` and drawn by the focused control itself, an
@@ -1175,7 +1175,7 @@ Down and Right forward). The pixel hosts' option becomes the rule and is deleted
 
 2. **The rule** is `FocusRing.handleArrow(key) bool`, beside `handleKey`:
    - the focused control's `on_keystroke` took it: consumed;
-   - else the control `accepts_text` and the arrow is Left or Right, or it is Up or Down and
+   - else the control `acceptsText()` and the arrow is Left or Right, or it is Up or Down and
      `VTable.text_multiline` answers true: consumed, nothing moves (a caret at its edge stays in its field);
    - else `ring.move`, consumed unless the ring is empty (Tab's answer).
 
@@ -1258,7 +1258,7 @@ and keeps them; it should decline what it does not use. A `raw_arrows` program (
   Sabotage: the `rows.len == 0` decline returning true.
 - A TextInput between two Buttons: Left at caret 0 and Right at the end stay; Up moves the ring; a
   TextArea keeps Up at its first line. This is today's `pixel_session.zig` and `web_core.zig` pair, moved
-  to the rule and also run through `routeLoopKey` with no session. Sabotage: delete the `accepts_text` clause.
+  to the rule and also run through `routeLoopKey` with no session. Sabotage: delete the `acceptsText` clause.
 - `routeLoopKey` with a ContextMenu owning the keys over a focused List: Down moves the menu's row, the List's
   selection and the ring are unchanged, including for an arrow the menu declines. Sabotage: the arrow arm moved
   above the overlay step.
