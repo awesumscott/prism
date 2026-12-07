@@ -2222,6 +2222,7 @@ fn emitCtorSetupAndCallOpts(alloc: std.mem.Allocator, buf: *Buf, s: spec.Control
                 args_buf.appendSlice(alloc, "_bad.len") catch unreachable;
                 w(alloc, buf, "    var {s}_bad = {s}_items;\n    {s}_bad[0].{s}_ptr = null;\n    {s}_bad[0].{s}_len = 5;\n", .{ a.name, a.name, a.name, f, a.name, f }) catch unreachable;
             } else {
+                if (a.kind == .items_str) w(alloc, buf, "    _ = {s}_sa; // this arg is passed as NULL below\n", .{a.name}) catch unreachable;
                 const repl: []const u8 = switch (a.kind) {
                     .items_str => "null, null, 5",
                     else => "null, 5",
@@ -2271,17 +2272,8 @@ fn emitCtorSetupAndCallOpts(alloc: std.mem.Allocator, buf: *Buf, s: spec.Control
                 // range — with only 2 items both clamp to the SAME index and the round-trip row-diff
                 // assertion below can never distinguish before/after (01M1ST0DX; the same reasoning as
                 // the `TabPage` items_struct literal above).
-                try w(alloc, buf,
-                    \\    const {s}_strs = [_][]const u8{{ "aa", "bb", "cc", "dd" }};
-                    \\    var {s}_ptrs: [{s}_strs.len]?[*]const u8 = undefined;
-                    \\    var {s}_lens: [{s}_strs.len]usize = undefined;
-                    \\    for ({s}_strs, 0..) |_it, _idx| {{
-                    \\        {s}_ptrs[_idx] = _it.ptr;
-                    \\        {s}_lens[_idx] = _it.len;
-                    \\    }}
-                    \\
-                , .{ a.name, a.name, a.name, a.name, a.name, a.name, a.name, a.name });
-                try w(alloc, &args_buf, "&{s}_ptrs, &{s}_lens, {s}_strs.len", .{ a.name, a.name, a.name });
+                try w(alloc, buf, "    const {s}_sa = ts.strArray(&.{{ \"aa\", \"bb\", \"cc\", \"dd\" }});\n", .{a.name});
+                try w(alloc, &args_buf, "&{s}_sa.ptrs, &{s}_sa.lens, {s}_sa.ptrs.len", .{ a.name, a.name, a.name });
             },
             .items_struct => {
                 // Ctor argument values are picked by (ArgKind, desc_name) — see this function's module
@@ -2474,7 +2466,7 @@ fn emitNullCountTests(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) 
             else => continue,
         }
         try w(alloc, buf, "test \"generated: prism_{s}_new rejects {s} = (NULL, n > 0) with PRISM_ERR_NULL\" {{\n", .{ s.name, a.name });
-        try raw(alloc, buf, "    var tree = newTree();\n    defer tree.deinit();\n    const t = treePtr(&tree);\n");
+        try raw(alloc, buf, "    var tree = ts.tree();\n    defer tree.deinit();\n    const t = ts.treePtr(&tree);\n");
         var adopt = Buf.empty;
         defer adopt.deinit(alloc);
         try emitCtorSetupAndCallOpts(alloc, buf, s, "ctrl", .{ .null_arg = ai, .adopt = &adopt });
@@ -2485,7 +2477,7 @@ fn emitNullCountTests(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) 
             for (a.desc_fields) |f| {
                 if (f.kind != .str) continue;
                 try w(alloc, buf, "test \"generated: prism_{s}_new rejects {s}[0].{s} = (NULL, n > 0) with PRISM_ERR_NULL\" {{\n", .{ s.name, a.name, f.name });
-                try raw(alloc, buf, "    var tree = newTree();\n    defer tree.deinit();\n    const t = treePtr(&tree);\n");
+                try raw(alloc, buf, "    var tree = ts.tree();\n    defer tree.deinit();\n    const t = ts.treePtr(&tree);\n");
                 var adopt2 = Buf.empty;
                 defer adopt2.deinit(alloc);
                 try emitCtorSetupAndCallOpts(alloc, buf, s, "ctrl", .{ .null_arg = ai, .null_field = f.name, .adopt = &adopt2 });
@@ -2498,7 +2490,7 @@ fn emitNullCountTests(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) 
 
 fn emitCtorTest(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
     try w(alloc, buf, "test \"generated: prism_{s}_new returns non-NULL\" {{\n", .{s.name});
-    try raw(alloc, buf, "    var tree = newTree();\n    defer tree.deinit();\n    const t = treePtr(&tree);\n");
+    try raw(alloc, buf, "    var tree = ts.tree();\n    defer tree.deinit();\n    const t = ts.treePtr(&tree);\n");
     try emitCtorSetupAndCall(alloc, buf, s, "ctrl");
     try raw(alloc, buf, "    _ = ctrl;\n}\n\n");
 }
@@ -2506,7 +2498,7 @@ fn emitCtorTest(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void 
 fn emitKindTest(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
     if (s.setters.len == 0 and s.binds.len == 0 and s.callbacks.len == 0) return;
     try w(alloc, buf, "test \"generated: {s}'s typed exports return PRISM_ERR_KIND on a wrong-kind handle\" {{\n", .{s.name});
-    try raw(alloc, buf, "    var tree = newTree();\n    defer tree.deinit();\n    const t = treePtr(&tree);\n");
+    try raw(alloc, buf, "    var tree = ts.tree();\n    defer tree.deinit();\n    const t = ts.treePtr(&tree);\n");
     if (std.mem.eql(u8, s.name, "avatar")) {
         try raw(alloc, buf, "    const other = generated.prism_spinner_new(t).?;\n");
     } else {
@@ -2601,10 +2593,10 @@ const TEST_LAYOUT_H = 12;
 
 fn emitSetterRoundTrip(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, st: spec.Setter) !void {
     try w(alloc, buf, "test \"generated: prism_{s}_set_{s} round trip (rendered output changes)\" {{\n", .{ s.name, st.suffix });
-    try raw(alloc, buf, "    var tree = newTree();\n    defer tree.deinit();\n    const t = treePtr(&tree);\n");
+    try raw(alloc, buf, "    var tree = ts.tree();\n    defer tree.deinit();\n    const t = ts.treePtr(&tree);\n");
     try emitCtorSetupAndCall(alloc, buf, s, "ctrl");
     try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, {d}, {d}));\n", .{ TEST_LAYOUT_W, TEST_LAYOUT_H });
-    try w(alloc, buf, "    var before: [512]u8 = undefined;\n    const blen = snapshotRows(t, {d}, &before);\n", .{TEST_LAYOUT_H});
+    try w(alloc, buf, "    var before: [512]u8 = undefined;\n    const blen = try ts.rows(t, {d}, &before);\n", .{TEST_LAYOUT_H});
     if (s.observe != .glyphs) try raw(alloc, buf, "    const amask_before = accentMask(t);\n");
     if (st.kind == .child_opt) {
         try raw(alloc, buf, "    const rt_h = generated.prism_textblock_new(t, \"ZZ\", 2).?;\n");
@@ -2620,14 +2612,14 @@ fn emitSetterRoundTrip(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec,
     } else if (st.kind == .flag) {
         try raw(alloc, buf, "    _ = blen; // a layout flag has no glyph-observable round trip; painted=1 above is the assertion\n");
     } else {
-        try w(alloc, buf, "    var after: [512]u8 = undefined;\n    const alen = snapshotRows(t, {d}, &after);\n    try testing.expect(!std.mem.eql(u8, before[0..blen], after[0..alen]));\n", .{TEST_LAYOUT_H});
+        try w(alloc, buf, "    var after: [512]u8 = undefined;\n    const alen = try ts.rows(t, {d}, &after);\n    try testing.expect(!std.mem.eql(u8, before[0..blen], after[0..alen]));\n", .{TEST_LAYOUT_H});
     }
     try raw(alloc, buf, "}\n\n");
 }
 
 fn emitBindTest(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, b: spec.Bind) !void {
     try w(alloc, buf, "test \"generated: prism_{s}_bind_{s} then a signal set repaints\" {{\n", .{ s.name, b.suffix });
-    try raw(alloc, buf, "    var tree = newTree();\n    defer tree.deinit();\n    const t = treePtr(&tree);\n");
+    try raw(alloc, buf, "    var tree = ts.tree();\n    defer tree.deinit();\n    const t = ts.treePtr(&tree);\n");
     try emitCtorSetupAndCall(alloc, buf, s, "ctrl");
     const tag = bindKindTag(b.kind);
     const init_lit: []const u8, const changed_lit: []const u8 = switch (b.kind) {
@@ -2639,7 +2631,7 @@ fn emitBindTest(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, b: spe
     try w(alloc, buf, "    const sig = cabi.prism_signal_{s}_new(t, {s}).?;\n", .{ tag, init_lit });
     try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, generated.prism_{s}_bind_{s}(ctrl, sig));\n", .{ s.name, b.suffix });
     try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, {d}, {d}));\n", .{ TEST_LAYOUT_W, TEST_LAYOUT_H });
-    try w(alloc, buf, "    var before: [512]u8 = undefined;\n    const blen = snapshotRows(t, {d}, &before);\n", .{TEST_LAYOUT_H});
+    try w(alloc, buf, "    var before: [512]u8 = undefined;\n    const blen = try ts.rows(t, {d}, &before);\n", .{TEST_LAYOUT_H});
     if (s.observe != .glyphs) try raw(alloc, buf, "    const amask_before = accentMask(t);\n");
     try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_signal_{s}_set(sig, {s}));\n", .{ tag, changed_lit });
     try raw(alloc, buf, "    var painted: u8 = 0;\n    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));\n    try testing.expectEqual(@as(u8, 1), painted);\n");
@@ -2653,16 +2645,16 @@ fn emitBindTest(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, b: spe
         };
         try emitRenderedValueCheck(alloc, buf, s, expected);
     } else {
-        try w(alloc, buf, "    var after: [512]u8 = undefined;\n    const alen = snapshotRows(t, {d}, &after);\n    try testing.expect(!std.mem.eql(u8, before[0..blen], after[0..alen])); // the bound field visibly re-rendered\n", .{TEST_LAYOUT_H});
+        try w(alloc, buf, "    var after: [512]u8 = undefined;\n    const alen = try ts.rows(t, {d}, &after);\n    try testing.expect(!std.mem.eql(u8, before[0..blen], after[0..alen])); // the bound field visibly re-rendered\n", .{TEST_LAYOUT_H});
     }
     try raw(alloc, buf, "}\n\n");
 
     // BUG-1 (01M1TAHM6C): a signal created on a DIFFERENT tree must be rejected, not silently bound
     // cross-tree (a dangling pointer waiting for either tree to be destroyed first).
     try w(alloc, buf, "test \"generated: prism_{s}_bind_{s} rejects a cross-tree signal\" {{\n", .{ s.name, b.suffix });
-    try raw(alloc, buf, "    var tree = newTree();\n    defer tree.deinit();\n    const t = treePtr(&tree);\n");
+    try raw(alloc, buf, "    var tree = ts.tree();\n    defer tree.deinit();\n    const t = ts.treePtr(&tree);\n");
     try emitCtorSetupAndCall(alloc, buf, s, "ctrl");
-    try raw(alloc, buf, "    var other_tree = newTree();\n    defer other_tree.deinit();\n    const other_t = treePtr(&other_tree);\n");
+    try raw(alloc, buf, "    var other_tree = ts.tree();\n    defer other_tree.deinit();\n    const other_t = ts.treePtr(&other_tree);\n");
     try w(alloc, buf, "    const sig = cabi.prism_signal_{s}_new(other_t, {s}).?;\n", .{ tag, init_lit });
     try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_ERR_ARG, generated.prism_{s}_bind_{s}(ctrl, sig));\n", .{ s.name, b.suffix });
     try raw(alloc, buf, "}\n\n");
@@ -2670,23 +2662,23 @@ fn emitBindTest(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, b: spe
     // The unbind half: after `bind; unbind` a signal write must reach nothing (no repaint, rows unchanged). The unbind
     // itself invalidates (it may change what is shown), so that frame is drawn BEFORE the baseline is taken.
     try w(alloc, buf, "test \"generated: prism_{s}_unbind_{s} detaches the signal (a later set paints nothing)\" {{\n", .{ s.name, b.suffix });
-    try raw(alloc, buf, "    var tree = newTree();\n    defer tree.deinit();\n    const t = treePtr(&tree);\n");
+    try raw(alloc, buf, "    var tree = ts.tree();\n    defer tree.deinit();\n    const t = ts.treePtr(&tree);\n");
     try emitCtorSetupAndCall(alloc, buf, s, "ctrl");
     try w(alloc, buf, "    const sig = cabi.prism_signal_{s}_new(t, {s}).?;\n", .{ tag, init_lit });
     try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, generated.prism_{s}_bind_{s}(ctrl, sig));\n", .{ s.name, b.suffix });
     try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, {d}, {d}));\n", .{ TEST_LAYOUT_W, TEST_LAYOUT_H });
     try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, generated.prism_{s}_unbind_{s}(ctrl));\n", .{ s.name, b.suffix });
     try raw(alloc, buf, "    var painted: u8 = 0;\n    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted)); // the unbind's own repaint\n");
-    try w(alloc, buf, "    var before: [512]u8 = undefined;\n    const blen = snapshotRows(t, {d}, &before);\n", .{TEST_LAYOUT_H});
+    try w(alloc, buf, "    var before: [512]u8 = undefined;\n    const blen = try ts.rows(t, {d}, &before);\n", .{TEST_LAYOUT_H});
     try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_signal_{s}_set(sig, {s}));\n", .{ tag, changed_lit });
     try raw(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));\n    try testing.expectEqual(@as(u8, 0), painted);\n");
-    try w(alloc, buf, "    var after: [512]u8 = undefined;\n    const alen = snapshotRows(t, {d}, &after);\n    try testing.expect(std.mem.eql(u8, before[0..blen], after[0..alen]));\n", .{TEST_LAYOUT_H});
+    try w(alloc, buf, "    var after: [512]u8 = undefined;\n    const alen = try ts.rows(t, {d}, &after);\n    try testing.expect(std.mem.eql(u8, before[0..blen], after[0..alen]));\n", .{TEST_LAYOUT_H});
     try raw(alloc, buf, "}\n\n");
 }
 
 fn emitCallbackTest(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, cb: spec.Callback) !void {
     try w(alloc, buf, "test \"generated: prism_{s}_on_{s} registers cleanly\" {{\n", .{ s.name, cb.suffix });
-    try raw(alloc, buf, "    var tree = newTree();\n    defer tree.deinit();\n    const t = treePtr(&tree);\n");
+    try raw(alloc, buf, "    var tree = ts.tree();\n    defer tree.deinit();\n    const t = ts.treePtr(&tree);\n");
     try emitCtorSetupAndCall(alloc, buf, s, "ctrl");
     try raw(alloc, buf, "    var hits: u32 = 0;\n");
     try w(alloc, buf,
@@ -2740,28 +2732,8 @@ pub fn writeGeneratedTestZig(alloc: std.mem.Allocator) ![]u8 {
         \\const cabi = @import("cabi.zig");
         \\const generated = @import("generated.zig");
         \\const prism = @import("prism");
+        \\const ts = @import("test_support.zig");
         \\
-        \\fn newTree() cabi.Tree {
-        \\    return cabi.Tree.initWith(testing.allocator);
-        \\}
-        \\fn treePtr(tree: *cabi.Tree) ?*cabi.PrismTree {
-        \\    return @ptrCast(tree);
-        \\}
-        \\/// Concatenate every row `[0, h)` into one buffer for a before/after content comparison --
-        \\/// the round-trip evidence for a setter/bind with no `get` export in the table's vocabulary.
-        \\fn snapshotRows(t: ?*cabi.PrismTree, h: u16, buf: []u8) usize {
-        \\    var total: usize = 0;
-        \\    var y: u16 = 0;
-        \\    while (y < h) : (y += 1) {
-        \\        var row: [128]u8 = undefined;
-        \\        var row_len: usize = 0;
-        \\        if (cabi.prism_tree_row_text(t, y, &row, row.len, &row_len) != cabi.PRISM_OK) continue;
-        \\        const take = @min(row_len, buf.len - total);
-        \\        @memcpy(buf[total..][0..take], row[0..take]);
-        \\        total += take;
-        \\    }
-        \\    return total;
-        \\}
         \\/// The index, among `ctrl`'s DIRECT semantic children, of the one child whose `state.selected` is
         \\/// set (null when none is) -- the rendered-value check for a control whose selection only
         \\/// recolors (spec.zig's `Observe.selected_row`). More than one marked child is a stale selection
