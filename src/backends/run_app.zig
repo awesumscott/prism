@@ -650,7 +650,9 @@ fn renderWindowSink(alloc: std.mem.Allocator, root: *prism.Control, opts: Option
     if (sink == .pixel) {
         var ps_store = try renderToPixelSurface(alloc, root, opts.width, opts.height);
         defer ps_store.deinit(alloc);
-        std.debug.print(
+        // Not under `zig build test`: Zig 0.17's build runner prints any test step's stderr followed by a
+        // "failed command:" line even when every test passes, which read as a flaky failure (01M93YM1Z).
+        if (!builtin.is_test) std.debug.print(
             "prism window mode (host PixelSurface render-to-buffer): {d}x{d} cells -> {d}x{d} px ({d} pixels)\n",
             .{ opts.width, opts.height, ps_store.width, ps_store.height, ps_store.pixels.len },
         );
@@ -665,7 +667,7 @@ fn renderWindowSink(alloc: std.mem.Allocator, root: *prism.Control, opts: Option
     // projections); a PPM dump is still redirectable (`2>frame.ppm`). On Enix this whole arm is replaced
     // by the real windowed-pixel present (M1) — the framebuffer is handed to the compositor, not printed.
     switch (sink) {
-        .summary => std.debug.print(
+        .summary => if (!builtin.is_test) std.debug.print( // see the pixel sink above (01M93YM1Z)
             "prism window mode (host render-to-buffer): {d}x{d} cells -> {d}x{d} px ({d} pixels)\n",
             .{ opts.width, opts.height, fb.width, fb.height, fb.pixels.len },
         ),
