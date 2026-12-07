@@ -15,9 +15,7 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Split out of 28-key-residue item 5 (2026-12-06) so the rest of 28 and everything after it need not wait for wgz.
 - [ ] `01M970B9D` (seq 49) Win32 key paths: one UTF-16 fold, one arrow-VK map, routeKey reuses afterKey, routeShellKey repaints the island
   Stem: 12d-win32-keys
-- [c] `01M970B9T` (seq 61) Dedup pixel chrome: sunkenField/raisedPanel/rowText/fieldInset/RowCue, arrowIn, one spin and one drop affordance, indicatorLayout, centerOffset, overlay placement, disclosure header
-  Stem: 18d-chrome-helpers
-- [ ] `01M970B9V` (seq 62) Dedup text/render primitives: one lossy codepoint iterator, one blend, clamp = intersectRect, one glyph-dump rule, covers, drawText with bg, cell frame drawing, pixel conversion, surfaceRect
+- [c] `01M970B9V` (seq 62) Dedup text/render primitives: one lossy codepoint iterator, one blend, clamp = intersectRect, one glyph-dump rule, covers, drawText with bg, cell frame drawing, pixel conversion, surfaceRect
   Stem: 18e-text-render
 - [ ] `01M970B9W` (seq 63) One shared pixel test-fixture module instead of 44 copies
   Stem: 18f-test-fixtures
