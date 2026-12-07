@@ -446,7 +446,7 @@ pub fn build(b: *std.Build) !void {
     // The platform-free halves of the win32 backend, extracted from win32.zig (which is @compileError-guarded Windows-only) so
     // their host-unit tests run on any host; win32.zig re-exports them. `prism` is whether the root imports the library (the
     // pure ones import nothing). Add one by appending here: a root left out of this table is a test file no leg reaches.
-    const win32_host_roots = [_]struct { file: []const u8, prism: bool }{
+    const win32_host_roots = [_]struct { file: []const u8, prism: bool, wgz_input: bool = false }{
         .{ .file = "win32_theme", .prism = true }, // colorToGdiRgb / themedButtonColors / themedItemColors
         .{ .file = "win32_tooltip", .prism = false }, // Tooltip TTM_*/TOOLINFOW helpers (01KXK2Q75)
         .{ .file = "win32_coords", .prism = true }, // host px / island px / island cells; click and owner-draw layout (01M28TC8H)
@@ -466,7 +466,7 @@ pub fn build(b: *std.Build) !void {
         .{ .file = "win32_sash", .prism = true }, // the SplitView sash: point, cursor, arrow keys, grab, move test (01M8W93NCZ)
         .{ .file = "win32_scroll", .prism = false }, // scroll-code step arithmetic and the follow-tail bottom test (01M970B8V)
         .{ .file = "win32_activation", .prism = true }, // what caps a control presents on user activation (01M2EZYZ1S)
-        .{ .file = "win32_keys", .prism = true }, // WM_KEYDOWN/WM_KEYUP: scancode to Key, repeat, consumed edges (01M8QEP4D)
+        .{ .file = "win32_keys", .prism = true, .wgz_input = true }, // WM_KEYDOWN/WM_KEYUP: wgz's scancode decode to Key, consumed edges (01M8QEP4D, 01M978DQN)
         .{ .file = "win32_consts", .prism = false }, // every WM_/VK_/LVM_/TV/TCN/UDN/TB constant and RECT, declared once; derived codes vs header literals (01M970B9K)
         .{ .file = "win32_pointer", .prism = true }, // mouse message to PointerInput, leave tracker, capture (01M8QSBE6)
     };
@@ -477,6 +477,10 @@ pub fn build(b: *std.Build) !void {
             .optimize = optimize,
             .imports = if (r.prism) &.{.{ .name = "prism", .module = prism }} else &.{},
         });
+        // wgz's input package is pure (no dependencies, any target), so its `input_only` instance serves a host test too.
+        if (r.wgz_input) {
+            if (wgzDep(b, target, optimize, null)) |d| m.addImport("wgz_input", d.module("wgz_input"));
+        }
         test_step.dependOn(testRun(b, b.addTest(.{ .root_module = m, .filters = test_filters }), test_rerun));
     }
     // The `runApp` dispatcher's host-testable half (mode parse + cell→framebuffer render-to-buffer +

@@ -137,7 +137,8 @@ called `runApp`.**
     `context_menu` (appended). The library cannot import wgz (the purity rule, wasm, Enix), and both ordinal
     orders are other ABIs' contracts, so a shared enum would have to be a third package every prism build
     depends on. What the ruling removes is the third copy of the platform decoders: the desktop host has none.
-    prism's own Win32 scancode decoder and web shim stay, serving the native-widget backend and a canvas host
+    The Win32 native backend decodes scancodes through wgz's `wgz_input` too (`win32_keys.zig` keeps only the wgz-to-prism
+    key map by tag name; its scancode table is deleted, 01M978DQN). prism's web shim stays, serving a canvas host
     that needs no WebGPU.
 
 11. **The port by default.** `-Dgpu-impl` defaults to `port`, wgz's Zig implementation of webgpu.h, and prism always
