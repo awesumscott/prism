@@ -79,9 +79,7 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Stem: 18g-bound-migrate
 - [ ] `01M970B9Y` (seq 65) Cleanup: dead code, stale comments and misleading names from all 24 review reports
   Stem: 19-cleanup
-- [c] `01M972P6N` (seq 73) The textarea model speaks LF: win32 converts at the EDIT push and readback (either form accepted), and a textarea's text is its semantic value
-  Stem: 08c-textarea-lf
-- [ ] `01M972P6R` (seq 74) TextArea is the multi-line editor: one contiguous buffer (TextAreaTyped(cap)), selection and clipboard, a caret-following viewport, byte-capacity log append; C ABI/C# surface follows (major 5)
+- [c] `01M972P6R` (seq 74) TextArea is the multi-line editor: one contiguous buffer (TextAreaTyped(cap)), selection and clipboard, a caret-following viewport, byte-capacity log append; C ABI/C# surface follows (major 5)
   Stem: 08d-textarea-editor
 - [ ] `01M972P6V` (seq 75) TextArea soft-wraps long lines on the cell and pixel faces (the native EDIT already does): rows come from text.wrap, Up/Down and Home/End move by visual row
   Stem: 08e-textarea-wrap

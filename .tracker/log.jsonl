@@ -1151,3 +1151,6 @@
 {"op":"setState","id":"01M970B8VW2NP9GR13GJBG07M8","state":"done","ts":1796633158031}
 {"op":"setState","id":"01M972P6NRG46WFMXF21NHS4YY","state":"leased","holder":"lane-08c","ts":1796633161820}
 {"op":"setState","id":"01M970B8Z5VRCG6ESQAF6X6CRD","state":"leased","holder":"lane-25","ts":1796633161849}
+{"op":"appendBody","id":"01M972P6RK8Z73FFXQSGXJHB35","text":"Note from 08c (2026-12-07): delete win32_edit.applyEnChange's temporary LF view (marked 'until 08d') and the projection test's \\r-strip (marked '08d') once TextArea sends LF; delete native_buf.","ts":1796633516679}
+{"op":"setState","id":"01M972P6NRG46WFMXF21NHS4YY","state":"done","ts":1796633655123}
+{"op":"setState","id":"01M972P6RK8Z73FFXQSGXJHB35","state":"leased","holder":"lane-08d","ts":1796633663492}
