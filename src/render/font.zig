@@ -87,7 +87,7 @@ pub const AtlasCache = struct {
     }
 
     fn keyFor(px_size: f32) u16 {
-        return @intCast(std.math.clamp(@as(i32, @intFromFloat(@round(px_size))), 1, std.math.maxInt(u16)));
+        return @max(1, std.math.lossyCast(u16, @round(px_size)));
     }
 
     /// Get the atlas for `px_size` (rounded to an integer key). Returns a stable pointer to the cached
