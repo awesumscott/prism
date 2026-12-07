@@ -635,19 +635,26 @@ fn blitInto(sheet: []u8, sheet_w: u16, u_start: u16, v_start: u16, gb: ttf.Glyph
     }
 }
 
+/// The one per-channel blend: each 8-bit channel of `base` moved `n/d` of the way to `over`
+/// (`a + (b - a) * n / d`, the quotient truncated toward `a`, so a falling channel and a rising one round
+/// alike). `n <= d`, `d > 0`. No premultiply: the surface is opaque `0x00RRGGBB`. `blendRgba` is the
+/// coverage form (`d == 255`) and `pixel_surface.lerpRgba` the gradient-step form.
+pub fn mixRgba(base: Rgba, over: Rgba, n: u32, d: u32) Rgba {
+    var out: u32 = 0;
+    inline for (.{ 16, 8, 0 }) |shift| {
+        const a: i64 = (base >> shift) & 0xFF;
+        const b: i64 = (over >> shift) & 0xFF;
+        const v: i64 = a + @divTrunc((b - a) * n, d);
+        out |= @as(u32, @intCast(v)) << shift;
+    }
+    return out;
+}
+
 /// Linear blend between two `Rgba` (`0x00RRGGBB`) values at coverage `cov` (0=all bg, 255=all fg).
 pub fn blendRgba(bg: Rgba, fg: Rgba, cov: u8) Rgba {
     if (cov == 0) return bg;
     if (cov == 255) return fg;
-    const t = @as(u32, cov);
-    const inv = 255 - t;
-    const r = (@as(u8, @truncate((fg >> 16) & 0xFF)) * @as(u16, @truncate(t)) +
-        @as(u8, @truncate((bg >> 16) & 0xFF)) * @as(u16, @truncate(inv))) / 255;
-    const g = (@as(u8, @truncate((fg >> 8) & 0xFF)) * @as(u16, @truncate(t)) +
-        @as(u8, @truncate((bg >> 8) & 0xFF)) * @as(u16, @truncate(inv))) / 255;
-    const b_ch = (@as(u8, @truncate(fg & 0xFF)) * @as(u16, @truncate(t)) +
-        @as(u8, @truncate(bg & 0xFF)) * @as(u16, @truncate(inv))) / 255;
-    return (@as(u32, r) << 16) | (@as(u32, g) << 8) | @as(u32, b_ch);
+    return mixRgba(bg, fg, cov, 255);
 }
 
 // ── FontMetrics bridge ───────────────────────────────────────────────────────────────────────────

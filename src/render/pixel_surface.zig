@@ -841,12 +841,7 @@ pub const PixelPainter = struct {
     /// Intersect `r` with this painter's clip rect (surface-absolute pixel coords). All draws route
     /// through this so a control's paint can never write outside its arranged bounds.
     fn clamp(self: *const PixelPainter, r: PixelRect) PixelRect {
-        const x0 = @max(r.x, self.clip.x);
-        const y0 = @max(r.y, self.clip.y);
-        const x1 = @min(r.x +| r.w, self.clip.x +| self.clip.w);
-        const y1 = @min(r.y +| r.h, self.clip.y +| self.clip.h);
-        if (x0 >= x1 or y0 >= y1) return .{ .x = x0, .y = y0, .w = 0, .h = 0 };
-        return .{ .x = x0, .y = y0, .w = x1 - x0, .h = y1 - y0 };
+        return intersectRect(r, self.clip);
     }
 
     /// Fill `r` with `color`, clipped to the painter's bounds (and the surface's).
@@ -1422,7 +1417,7 @@ pub fn beginPaint(
 /// unchanged. Shared by Button (lit gradient stop), Checkbox and RadioButton (indicator fill).
 pub fn hoverFace(c: *const core.Control, painter: *const PixelPainter, theme: *const core.Theme, m: core.PixelMetrics, base: Rgba, suppress: bool) Rgba {
     if (suppress or m.hover_mix == 0 or !c.sem_state.hovered or c.sem_state.disabled) return base;
-    return lerpRgba(base, painter.ink(theme, .hover), m.hover_mix, 256);
+    return ga.blendRgba(base, painter.ink(theme, .hover), m.hover_mix);
 }
 
 /// Centre an `inner` extent within an `outer` extent: the offset positioning an `inner`-wide (or -tall)
@@ -1525,20 +1520,7 @@ pub const Gradient = enum { vertical, horizontal };
 pub fn lerpRgba(c0: Rgba, c1: Rgba, i: u32, span: u32) Rgba {
     if (span <= 1) return c0;
     const denom = span - 1; // so the last step (i == span-1) lands exactly on c1
-    const num = @min(i, denom);
-    const ch = struct {
-        fn lerp(a: u32, b: u32, n: u32, d: u32) u32 {
-            // a + (b - a) * n / d, done in i64 to keep the sign of (b - a).
-            const ai = @as(i64, @intCast(a));
-            const bi = @as(i64, @intCast(b));
-            const v = ai + @divTrunc((bi - ai) * @as(i64, @intCast(n)), @as(i64, @intCast(d)));
-            return @intCast(v);
-        }
-    }.lerp;
-    const r = ch((c0 >> 16) & 0xFF, (c1 >> 16) & 0xFF, num, denom);
-    const g = ch((c0 >> 8) & 0xFF, (c1 >> 8) & 0xFF, num, denom);
-    const b = ch(c0 & 0xFF, c1 & 0xFF, num, denom);
-    return (r << 16) | (g << 8) | b;
+    return ga.mixRgba(c0, c1, @min(i, denom), denom);
 }
 
 // ── Backend selection — theme-default + program-override, per-surface (arc S7) ─────────────────────
