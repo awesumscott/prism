@@ -105,8 +105,7 @@ fn wheelStep(ev: input.PointerEvent, m: input.Metrics) WheelStep {
 
 fn coord(v: f32) i32 {
     if (std.math.isNan(v)) return 0;
-    const lim: f32 = @floatFromInt(prism.pointer_coord_limit);
-    return @intFromFloat(@round(std.math.clamp(v, -lim, lim)));
+    return std.math.lossyCast(i32, @round(v));
 }
 
 /// A pointer event as a shell event, or null when `filter` drops it (not the primary contact), when it is a
@@ -252,7 +251,7 @@ test "pointer: phases, rounded position and the held mask" {
     w.y = 1e30;
     const c = ptr(&f, w).?.pointer;
     try testing.expectEqual(@as(i32, 0), c.x);
-    try testing.expectEqual(prism.pointer_coord_limit, c.y);
+    try testing.expectEqual(@as(i32, std.math.maxInt(i32)), c.y);
     try testing.expectEqual(prism.PointerKind.leave, ptr(&f, pev(1, .leave)).?.pointer.kind);
 }
 

@@ -50,9 +50,9 @@ fn modsOf(wparam: usize, ctx: Ctx) prism.Mods {
     return .{ .shift = wparam & MK_SHIFT != 0, .ctrl = wparam & MK_CONTROL != 0, .alt = ctx.alt, .meta = ctx.meta };
 }
 
+/// Narrow to i32, saturating; the router owns the `coord_limit` clamp.
 fn clampLimit(v: i64) i32 {
-    const lim: i64 = prism.pointer_coord_limit;
-    return @intCast(std.math.clamp(v, -lim, lim));
+    return std.math.lossyCast(i32, v);
 }
 
 fn withButton(s: prism.PointerSample, b: prism.MouseButton) prism.PointerSample {

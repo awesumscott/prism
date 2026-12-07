@@ -161,7 +161,11 @@ per-instance hooks on `Control`.**
 8. **Crossing each host.**
    - *`PixelSession`* `[built]` (01M8QSBE0). `pointer` takes `PointerInput` in signed surface pixels and divides into cells in the
      cell look (floor, so a negative pixel is a negative cell). `click` stays for a host whose toolkit made
-     the gesture; `pointerSample` feeds a button-mask sample through `PointerRouter.sample`.
+     the gesture; `pointerSample` feeds a button-mask sample through `PointerRouter.sample`. `cancel` and `release` leave the
+     router's last sampled mask alone, so a button still held in the next sample is not a new press: only a mask that goes
+     up and then down makes a `down`.
+     The router clamps every position and wheel delta to the 24-bit `coord_limit` itself (`at`, `onWheelRoute`, `sample`);
+     no host clamps, and a host only narrows to `i32`.
    - *Browser* `[built]` (01M8QSBE4). `prism_web_pointer(kind, x, y, button, buttons, mods)` and
      `prism_web_wheel(x, y, dx, dy, unit, mods)`, ABI version 3; both answer `hit`, `hover_changed`,
      `consumed` and `captured`. Kind (move, down, up, leave, cancel, context), button (primary, secondary, middle; the

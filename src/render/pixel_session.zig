@@ -367,16 +367,15 @@ pub const PixelSession = struct {
     }
 
     /// One event from a host that REPORTS the device (the browser page, the C ABI): `kind`, a signed
-    /// position (clamped to `coord_limit`), the button a `down`/`up` is for and `buttons`, the mask the host
+    /// position (the router clamps it to `coord_limit`), the button a `down`/`up` is for and `buttons`, the mask the host
     /// says is held after the event. A `move` or `down` whose mask lacks a button the router still holds
     /// means the host missed that `up` (released outside the window, a capture lost without a report): the
     /// router is owed it first, at this position, marked `missed` (it ends the gesture and releases a
     /// capture, its `up` `synthetic`, but completes no click).
     pub fn pointerReported(self: *PixelSession, kind: pointer_mod.Kind, x: i32, y: i32, button: pointer_mod.Button, buttons: pointer_mod.Buttons, mods: key_mod.Mods) PointerResult {
-        const lim = pointer_mod.coord_limit;
         const s = pointer_mod.Sample{
-            .x = std.math.clamp(x, -lim, lim),
-            .y = std.math.clamp(y, -lim, lim),
+            .x = x,
+            .y = y,
             .button = button,
             .mods = mods,
         };
@@ -406,15 +405,14 @@ pub const PixelSession = struct {
         return r;
     }
 
-    /// One reported wheel event (`pointerReported`'s sibling): position and deltas clamped to
-    /// `coord_limit`, `line`/`page` deltas in 120ths, `pixel` in surface pixels.
+    /// One reported wheel event (`pointerReported`'s sibling): position and deltas (the router clamps
+    /// them to `coord_limit`), `line`/`page` deltas in 120ths, `pixel` in surface pixels.
     pub fn wheelReported(self: *PixelSession, x: i32, y: i32, dx: i32, dy: i32, unit: pointer_mod.WheelUnit, mods: key_mod.Mods) PointerResult {
-        const lim = pointer_mod.coord_limit;
         return self.pointer(.{ .wheel = .{
-            .x = std.math.clamp(x, -lim, lim),
-            .y = std.math.clamp(y, -lim, lim),
-            .dx = std.math.clamp(dx, -lim, lim),
-            .dy = std.math.clamp(dy, -lim, lim),
+            .x = x,
+            .y = y,
+            .dx = dx,
+            .dy = dy,
             .unit = unit,
             .mods = mods,
         } });
