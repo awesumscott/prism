@@ -19,7 +19,7 @@ pub fn drawTextOn(s: *Surface, x0: u16, y: u16, end: u16, str: []const u8, fg: C
     var x = x0;
     while (it.next()) |cl| {
         if (cl.width == 0) continue; // \n, \t, ESC, C1: nothing to lay out, and a write would hit the clip edge
-        if (x + cl.width > end) break;
+        if (x +| cl.width > end) break;
         s.putCluster(x, y, cl.bytes, cl.width, fg, bg);
         x +|= cl.width;
     }

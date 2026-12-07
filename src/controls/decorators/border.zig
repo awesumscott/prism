@@ -68,12 +68,12 @@ pub const Border = struct {
         const self: *Border = @fieldParentPtr("control", c);
         self.inset_w = ctx.textWidth("│"); // one vertical-edge glyph wide (cell ⇒ 1)
         self.inset_h = ctx.line_height; //    one line tall          (cell ⇒ 1)
-        const m = frame_geom.measureFramedChild(self, avail, ctx);
+        const m = frame_geom.measureFramedChild(self, avail, ctx, 0);
         return .{ .w = m.child.w +| m.dw, .h = m.child.h +| m.dh };
     }
     fn arrangeFn(c: *Control, final: Rect) void {
         const self: *Border = @fieldParentPtr("control", c);
-        frame_geom.arrangeFramedChild(self, final);
+        frame_geom.arrangeFramedChild(self, final, 0);
     }
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const Border = @fieldParentPtr("control", c);
@@ -82,8 +82,6 @@ pub const Border = struct {
             self.child.render(s);
             return;
         }
-        const right = r.x + r.w - 1;
-        const bottom = r.y + r.h - 1;
         const g = self.currentGlyphs();
         // Edge colors. An explicit per-instance `fg` override (≠ .default) forces a single-color frame
         // (the escape hatch beats the bevel). Otherwise `.flat` inks the plain `border` token (today's
@@ -95,23 +93,7 @@ pub const Border = struct {
         // reads as a bug in ASCII, and the old shadow (bottom/right) edges vanished on a black bg
         // (bevel_dark==bg). Elevation light/dark is reserved for a future pixel-native renderer.
         const edge: Color = if (explicit) self.fg else s.theme.color(.border);
-        const lit = edge; // top + left edges
-        const shadow = edge; // bottom + right edges
-        // Corners follow their dominant edge: tl + tr ride the top (lit), bl + br ride the bottom (shadow).
-        s.putCluster(r.x, r.y, g.tl, 1, lit, .default);
-        s.putCluster(right, r.y, g.tr, 1, lit, .default);
-        s.putCluster(r.x, bottom, g.bl, 1, shadow, .default);
-        s.putCluster(right, bottom, g.br, 1, shadow, .default);
-        var x = r.x + 1;
-        while (x < right) : (x += 1) {
-            s.putCluster(x, r.y, g.h, 1, lit, .default); // top edge: lit
-            s.putCluster(x, bottom, g.h, 1, shadow, .default); // bottom edge: shadowed
-        }
-        var y = r.y + 1;
-        while (y < bottom) : (y += 1) {
-            s.putCluster(r.x, y, g.v, 1, lit, .default); // left edge: lit
-            s.putCluster(right, y, g.v, 1, shadow, .default); // right edge: shadowed
-        }
+        frame_glyphs.drawFrame(s, r, g, edge, .default);
         self.child.render(s);
     }
     fn childrenFn(c: *const Control) []const *Control {
@@ -413,4 +395,18 @@ test "Border native paint: the CELL render is UNCHANGED by the paint slot (dual-
     try testing.expect(std.mem.eql(u8, s.at(0, 0).glyph(), "┌")); // frame unchanged
     try testing.expectEqual(core.Color.green, s.at(0, 0).fg); // inks the border token
     try testing.expect(std.mem.eql(u8, s.at(1, 1).glyph(), "h")); // child content present
+}
+
+test "Border: a rect reaching past the u16 ceiling clips at the surface instead of overflowing" {
+    var t = TextBlock.init("hi");
+    var bd = Border.init(&t.control);
+    var s = try Surface.init(testing.allocator, 4, 4);
+    defer s.deinit(testing.allocator);
+    bd.control.rect = .{ .x = 65534, .y = 1, .w = 9, .h = 9 };
+    bd.control.render(&s);
+    bd.control.rect = .{ .x = 1, .y = 65534, .w = 9, .h = 9 };
+    bd.control.render(&s);
+    bd.control.rect = .{ .x = 0, .y = 0, .w = 65535, .h = 65535 };
+    bd.control.render(&s);
+    try testing.expect(std.mem.eql(u8, s.at(0, 0).glyph(), "┌") or std.mem.eql(u8, s.at(0, 0).glyph(), "+"));
 }

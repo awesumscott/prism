@@ -60,7 +60,7 @@ pub const GroupBox = struct {
         const self: *GroupBox = @fieldParentPtr("control", c);
         self.inset_w = ctx.textWidth("│"); // one vertical-edge glyph wide (cell ⇒ 1)
         self.inset_h = ctx.line_height; //    one line tall              (cell ⇒ 1)
-        const m = frame_geom.measureFramedChild(self, avail, ctx);
+        const m = frame_geom.measureFramedChild(self, avail, ctx, 0);
         // The frame must also be wide enough to show the title in its top edge ("─ title ─"): the
         // title plus a one-glyph lead-in on each side. Take the max of child-driven and title-driven width.
         const title_w: u16 = if (self.title.len == 0) 0 else ctx.textWidth(self.title) +| (2 *| self.inset_w);
@@ -70,7 +70,7 @@ pub const GroupBox = struct {
 
     fn arrangeFn(c: *Control, final: Rect) void {
         const self: *GroupBox = @fieldParentPtr("control", c);
-        frame_geom.arrangeFramedChild(self, final);
+        frame_geom.arrangeFramedChild(self, final, 0);
     }
 
     fn renderFn(c: *const Control, s: *Surface) void {
@@ -80,50 +80,19 @@ pub const GroupBox = struct {
             self.child.render(s);
             return;
         }
-        const right = r.x + r.w - 1;
-        const bottom = r.y + r.h - 1;
-        const g = currentGlyphs();
-        // Edge colors — same bevel contract as `Border`. An explicit `fg` forces a single
-        // color; otherwise `.flat` is the plain `border` token (today's look) and `.raised`/`.recessed`
-        // light the top/left vs shadow the bottom/right via the theme's bevel tokens.
-        // Cell/ASCII projection: the whole frame inks in ONE uniform color — the `border` token (the
-        // `.flat` identity). A top/left-lit vs bottom/right-shadowed box reads as a bug in ASCII and the
-        // shadow edge vanished on a black bg. Elevation light/dark is reserved for a pixel-native renderer.
+        const right = r.x +| (r.w - 1);
+        // Edge color: an explicit `fg` forces one color, else the theme's `border` token. Cell/ASCII
+        // projection: the whole frame inks in ONE uniform color (a top/left-lit vs bottom/right-shadowed
+        // box reads as a bug in ASCII and the shadow edge vanished on a black bg); elevation light/dark is
+        // reserved for the pixel-native renderer.
         const edge: Color = self.fg orelse s.theme.color(.border);
-        const lit = edge; // top + left edges (incl. the title edge)
-        const shadow = edge; // bottom + right edges
-        // Corners + the two vertical edges + the bottom edge.
-        s.putCluster(r.x, r.y, g.tl, 1, lit, .default);
-        s.putCluster(right, r.y, g.tr, 1, lit, .default);
-        s.putCluster(r.x, bottom, g.bl, 1, shadow, .default);
-        s.putCluster(right, bottom, g.br, 1, shadow, .default);
-        var y = r.y + 1;
-        while (y < bottom) : (y += 1) {
-            s.putCluster(r.x, y, g.v, 1, lit, .default); // left edge: lit
-            s.putCluster(right, y, g.v, 1, shadow, .default); // right edge: shadowed
-        }
-        var x = r.x + 1;
-        while (x < right) : (x += 1) {
-            s.putCluster(x, bottom, g.h, 1, shadow, .default); // bottom edge: shadowed
-        }
-        // The TOP edge (lit): a one-glyph lead-in, the title inset (always in the theme fg — content, not
-        // a bevel edge), then the rest of the edge. Clipped to the frame's interior so a long title can't
-        // overrun the corners.
-        const title_col: Color = s.theme.contentInk(self.fg, false);
-        const interior_end = right; // exclusive: cells [r.x+1, right) are the top edge's interior
-        var tx = r.x + 1;
-        // lead-in glyph
-        if (tx < interior_end) {
-            s.putCluster(tx, r.y, g.h, 1, lit, .default);
-            tx += 1;
-        }
-        // the title text (clipped at the frame's far corner; drawText never half-draws a wide glyph)
-        if (self.title.len != 0 and tx < interior_end) {
-            tx = render.drawText(s, tx, r.y, interior_end, self.title, title_col);
-        }
-        // fill the remainder of the top edge with the horizontal glyph
-        while (tx < interior_end) : (tx += 1) {
-            s.putCluster(tx, r.y, g.h, 1, lit, .default);
+        frame_glyphs.drawFrame(s, r, currentGlyphs(), edge, .default);
+        // The TOP edge carries the title: the frame's own edge stays as the one-glyph lead-in, then the
+        // title (always in the theme fg - content, not a bevel edge) is inset over it, clipped at the far
+        // corner (drawText never half-draws a wide glyph); the rest of the edge stays as drawn.
+        const title_x = r.x +| 2;
+        if (self.title.len != 0 and title_x < right) {
+            _ = render.drawText(s, title_x, r.y, right, self.title, s.theme.contentInk(self.fg, false));
         }
         self.child.render(s);
     }
@@ -381,4 +350,20 @@ test "GroupBox native paint: the CELL render is UNCHANGED by the paint slot (dua
     defer s.deinit(testing.allocator);
     try testing.expect(std.mem.eql(u8, s.at(0, 0).glyph(), "┌")); // frame unchanged
     try testing.expect(std.mem.eql(u8, s.at(2, 0).glyph(), "T")); // title still notched into the top edge
+}
+
+test "GroupBox and Card: a rect reaching past the u16 ceiling clips at the surface instead of overflowing" {
+    var s = try Surface.init(testing.allocator, 4, 4);
+    defer s.deinit(testing.allocator);
+    var t = TextBlock.init("x");
+    var gb = GroupBox.init("Opts", &t.control);
+    gb.control.rect = .{ .x = 65534, .y = 0, .w = 9, .h = 9 };
+    gb.control.render(&s);
+    gb.control.rect = .{ .x = 0, .y = 0, .w = 65535, .h = 65535 };
+    gb.control.render(&s);
+    var card = @import("card.zig").Card.init("Hdr", &t.control);
+    card.control.rect = .{ .x = 65534, .y = 0, .w = 9, .h = 9 };
+    card.control.render(&s);
+    card.control.rect = .{ .x = 0, .y = 0, .w = 65535, .h = 65535 };
+    card.control.render(&s);
 }

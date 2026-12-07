@@ -23,6 +23,7 @@ const Color = core.Color;
 const Theme = core.Theme;
 const glyphs = core.glyphs;
 const frame_glyphs = @import("frame_glyphs.zig");
+const frame_geom = @import("frame_geom.zig");
 
 pub const Card = struct {
     const Glyphs = frame_glyphs.Glyphs;
@@ -71,36 +72,20 @@ pub const Card = struct {
         const self: *Card = @fieldParentPtr("control", c);
         self.inset_w = ctx.textWidth("│");
         self.inset_h = ctx.line_height;
-        const dw = 2 *| self.inset_w;
-        const dh = 2 *| self.inset_h;
         const title_h: u16 = self.titleRows() *| self.inset_h;
-        // Inner available: subtract border (dw×dh) + title row
-        const inner_avail = Size{
-            .w = if (avail.w > dw) avail.w - dw else 0,
-            .h = if (avail.h > dh +| title_h) avail.h - dh -| title_h else 0,
-        };
-        const cd = self.child.measure(inner_avail, ctx);
+        const m = frame_geom.measureFramedChild(self, avail, ctx, title_h);
         // Width must accommodate the title text too (2-cell lead-in + title + 2-cell trail)
-        const title_w: u16 = if (self.title.len == 0) 0 else ctx.textWidth(self.title) +| dw;
-        const content_w = @max(cd.w, title_w);
+        const title_w: u16 = if (self.title.len == 0) 0 else ctx.textWidth(self.title) +| m.dw;
+        const content_w = @max(m.child.w, title_w);
         return .{
-            .w = @min(content_w +| dw, avail.w),
-            .h = @min(cd.h +| dh +| title_h, avail.h),
+            .w = @min(content_w +| m.dw, avail.w),
+            .h = @min(m.child.h +| m.dh, avail.h),
         };
     }
 
     fn arrangeFn(c: *Control, final: Rect) void {
         const self: *Card = @fieldParentPtr("control", c);
-        const dw = 2 *| self.inset_w;
-        const dh = 2 *| self.inset_h;
-        const title_h: u16 = self.titleRows() *| self.inset_h;
-        const inner = Rect{
-            .x = final.x +| self.inset_w,
-            .y = final.y +| self.inset_h +| title_h,
-            .w = if (final.w > dw) final.w - dw else 0,
-            .h = if (final.h > dh +| title_h) final.h - dh -| title_h else 0,
-        };
-        self.child.arrange(inner);
+        frame_geom.arrangeFramedChild(self, final, self.titleRows() *| self.inset_h);
     }
 
     fn renderFn(c: *const Control, s: *Surface) void {
@@ -110,47 +95,20 @@ pub const Card = struct {
             self.child.render(s);
             return;
         }
-        const right = r.x + r.w - 1;
-        const bottom = r.y + r.h - 1;
-        const g = currentGlyphs();
+        const right = r.x +| (r.w - 1);
 
         // Resolve border/title colors (same as Border/GroupBox). Cell/ASCII projection: the whole frame
-        // inks in ONE uniform color — the `border` token (the `.flat` identity). A top/left-lit vs
+        // inks in ONE uniform color - the `border` token (the `.flat` identity). A top/left-lit vs
         // bottom/right-shadowed box reads as a bug in ASCII and the shadow edge vanished on a black bg.
         // Elevation light/dark is reserved for a future pixel-native renderer.
         const edge: Color = self.fg orelse s.theme.color(.border);
-        const lit = edge;
-        const shadow = edge;
         const title_col: Color = s.theme.contentInk(self.fg, false);
-        const border_col: Color = edge;
-
-        // Top edge: corners + horizontal line
-        _ = render.drawText(s, r.x, r.y, r.x + 1, g.tl, lit);
-        var x: u16 = r.x + 1;
-        while (x < right) : (x += 1) {
-            _ = render.drawText(s, x, r.y, x + 1, g.h, lit);
-        }
-        _ = render.drawText(s, right, r.y, right + 1, g.tr, lit);
-
-        // Bottom edge
-        _ = render.drawText(s, r.x, bottom, r.x + 1, g.bl, shadow);
-        x = r.x + 1;
-        while (x < right) : (x += 1) {
-            _ = render.drawText(s, x, bottom, x + 1, g.h, shadow);
-        }
-        _ = render.drawText(s, right, bottom, right + 1, g.br, shadow);
-
-        // Left and right edges
-        var row: u16 = r.y + 1;
-        while (row < bottom) : (row += 1) {
-            _ = render.drawText(s, r.x, row, r.x + 1, g.v, border_col);
-            _ = render.drawText(s, right, row, right + 1, g.v, border_col);
-        }
+        frame_glyphs.drawFrame(s, r, currentGlyphs(), edge, .default);
 
         // Optional title row (one row below the top border)
         if (self.title.len > 0 and r.h >= 3) {
-            const title_y = r.y + 1;
-            const title_x = r.x + 1;
+            const title_y = r.y +| 1;
+            const title_x = r.x +| 1;
             const title_end = right;
             _ = render.drawText(s, title_x, title_y, title_end, self.title, title_col);
         }
