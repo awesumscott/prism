@@ -4,7 +4,7 @@
 > mutate via `trk add`/`dep`/`in`/`edit`/`state` and regenerate.
 > Brief form: a title and a one-line summary per arc and task; read a body with `trk show <id>`.
 
-> Arc-less drift: 2 remaining task(s) belong to no arc (`trk list --no-arc`).
+> Arc-less drift: 1 remaining task(s) belong to no arc (`trk list --no-arc`).
 
 ## prism whole-tree refactor (2026-12-06 review): typed Keystroke, input hardening, layout/lifetime fixes, derive/dedup/cleanup  (01M970B7X)
 Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools/, scripts/, build.zig, examples/, probes/ and the…
@@ -15,13 +15,9 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Split out of 28-key-residue item 5 (2026-12-06) so the rest of 28 and everything after it need not wait for wgz.
 - [ ] `01M970B7ZX` (seq 3) Gate reaches what it claims: Enix entry compiled, win32 test binaries/tools cross-compiled, every test file reached, examples built and run, C# leg, honest web-check and doc-cite-check
   Stem: 15-gate
-- [c] `01M970B81` (seq 5) keystrokes 3/11: desktop_core.translate returns a Keystroke; PUA characters are text; Ctrl+letter stops aliasing Tab/Enter/Backspace/Shift-Tab
-  Stem: 00c-keystroke-desktop
-- [c] `01M970B82` (seq 6) keystrokes 4/11: the browser host's `translated` takes the Keystroke wire form; the page builds chords from the module's key map (web ABI 7)
-  Stem: 00d-keystroke-web
-- [ ] `01M970B83` (seq 7) keystrokes 5/11: the win32 native backend produces Keystrokes (WM_CHAR, arrow keys, the sash, a list's Ctrl+C, the EDIT's Enter)
+- [c] `01M970B83` (seq 7) keystrokes 5/11: the win32 native backend produces Keystrokes (WM_CHAR, arrow keys, the sash, a list's Ctrl+C, the EDIT's Enter)
   Stem: 00e-keystroke-win32
-- [ ] `01M970B84` (seq 8) keystrokes 6/11: C ABI major 5: `uint32_t key` is the Keystroke wire form (text scalar or PRISM_CHORD); PRISM_KEY_* removed; C# Key constants redefined
+- [c] `01M970B84` (seq 8) keystrokes 6/11: C ABI major 5: `uint32_t key` is the Keystroke wire form (text scalar or PRISM_CHORD); PRISM_KEY_* removed; C# Key constants redefined
   Stem: 00f-keystroke-cabi
 - [ ] `01M970B85` (seq 9) keystrokes 7/11: Button, Checkbox, RadioButton, Expander, Accordion and Tag take Keystrokes; the display controls assert takesKeys()
   Stem: 00g-keystroke-controls-activators
@@ -210,8 +206,6 @@ ARC. The OS-hosted native-widget projection (USER32 + comctl32) — prism's Cont
 
 ## Arc-less
 
-- [ ] `01M93YM1Z` Flaky `zig build test`: an occasional bare "failed command" line with no failing test, which clears on rerun #prism #build
-  Three separate Sonnet lanes reported this on 2026-12-05: lane B (f3f3faa/59c90ee), lane C (636f69d) and lane D (41ce92c). Each time, the…
 - [ ] `01M970S55` Native TextArea push (SetWindowTextW) resets scroll to the top unless follow_tail re-pins at bottom; a same-text-control refresh or a paged-up log jumps to line 0 #prism #bug
   Found by trk's whole-tree review on 2026-12-06, at prism 1e36177, in `src/backends/win32.zig`, the `.textarea` arm of the widget push…
 

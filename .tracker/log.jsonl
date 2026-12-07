@@ -1046,3 +1046,10 @@
 {"op":"setState","id":"01M970B80QRWSSE5QWQ3KNYJ9T","state":"done","ts":1796615135125}
 {"op":"setState","id":"01M970B81PFN1R3J9RFTTF7TAP","state":"leased","holder":"lane-00c","ts":1796615135157}
 {"op":"setState","id":"01M970B82HP5D3JNPPVZPBD4FT","state":"leased","holder":"lane-00d","ts":1796615135186}
+{"op":"appendBody","id":"01M97822SRD8PF2TA7GR21NVZT","text":"Prerequisite met (2026-12-07): wgz origin/main 7df56f6 has `input_only` (build.zig:30, `-Dinput_only=true` publishes only `wgz_input`) and Key.intl_ro. Pin that commit or later.","ts":1796615283039}
+{"op":"setState","id":"01M970B81PFN1R3J9RFTTF7TAP","state":"done","ts":1796615467027}
+{"op":"setState","id":"01M93YM1Z58CVPWBEK5S355KQ0","state":"done","ts":1796615467055}
+{"op":"appendBody","id":"01M93YM1Z58CVPWBEK5S355KQ0","text":"Root cause (2026-12-07, fixed on review): not a failure. Zig 0.17's Maker prints a step's stderr and 'failed command:' for any step with stderr, success or not; run_app's window-sink tests printed summaries to stderr, so any uncached test run ended with a bare 'failed command' and exit 0. Prints gated by builtin.is_test; test stderr is now empty.","ts":1796615467083}
+{"op":"setState","id":"01M970B82HP5D3JNPPVZPBD4FT","state":"done","ts":1796615538235}
+{"op":"setState","id":"01M970B83FH75QS73YBRSVV51C","state":"leased","holder":"lane-00e","ts":1796615544092}
+{"op":"setState","id":"01M970B84NNGR1QMYSPF6B28SW","state":"leased","holder":"lane-00f","ts":1796615545191}
