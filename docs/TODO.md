@@ -17,7 +17,7 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Stem: 12d-win32-keys
 - [c] `01M970B9E` (seq 50) Derive render/theme tables and fix contract-doc drift: one ANSI palette index, CELL_RESERVE, default_pixel_theme guard, theme tables, osc52 cap, rendering-projections/desktop-host/README facts
   Stem: 17b-derive-render
-- [ ] `01M970B9F` (seq 51) NativeWidget becomes a union keyed by WidgetKind; VTable.widget and owner_draw become one tagged `native` field
+- [c] `01M970B9F` (seq 51) NativeWidget becomes a union keyed by WidgetKind; VTable.widget and owner_draw become one tagged `native` field
   Stem: 24a-native-union
 - [ ] `01M970B9G` (seq 52) Capabilities are a distinct type: Cap = enum(u16) { public = 0, _ }
   Stem: 24b-cap-type
@@ -47,8 +47,6 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Stem: 18g-bound-migrate
 - [ ] `01M970B9Y` (seq 65) Cleanup: dead code, stale comments and misleading names from all 24 review reports
   Stem: 19-cleanup
-- [c] `01M972P74` (seq 79) Inline IME composition 4/4: C ABI pixel seam gets prism_tree_preedit and prism_tree_text_anchor (additive), with C# wrappers
-  Stem: 08p-d-preedit-cabi
 
 ## Arc: prism hosts, input and the browser host (moved from Enix arc 01KVKHBYS, Display / WM / prism)  (01M8QEP46)
 
