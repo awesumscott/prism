@@ -1545,7 +1545,10 @@ fn popupShellProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callcon
         w32.WM_ACTIVATE => {
             const state: u16 = @truncate(wparam & 0xFFFF);
             if (state == w32.WA_INACTIVE) {
-                if (userData(PopupShellData, hwnd)) |d| viewCloseShell(d);
+                if (userData(PopupShellData, hwnd)) |d| {
+                    d.chars = .{}; // half a surrogate pair never joins a unit typed after the shell is shown again
+                    viewCloseShell(d);
+                }
             }
             return 0;
         },
@@ -5094,6 +5097,7 @@ pub const Window = struct {
             .completion_shell, .shell => {
                 if (self.popupShellEntryIdx(s.control)) |idx| {
                     _ = ShowWindow(self.popup_shells[idx].hwnd, w32.SW_HIDE);
+                    self.popup_shells[idx].data.chars = .{}; // a kept shell's dangling high half dies with the hide
                     self.releaseShellContent(self.popup_shells[idx].data); // the HWND is kept for reuse; the content is not
                 }
             },
@@ -7276,6 +7280,41 @@ test "popup shells: the 17th distinct shell evicts a hidden one and a full regis
     try testing.expect(IsWindow(hwnd) != 0); // recordShell destroyed nothing it did not own
     _ = DestroyWindow(hwnd);
     std.heap.page_allocator.destroy(data);
+}
+
+var v_chars_got: u32 = 0;
+fn vCharsKey(_: *prism.Control, _: prism.Keystroke) bool {
+    v_chars_got += 1;
+    return true;
+}
+
+test "popup shell: a dangling high surrogate dies when the shell loses activation or is hidden, so a later low half joins nothing (b14 L4)" {
+    var w = try Window.open("verify shell chars", 400, 300);
+    defer w.deinit();
+    defer w.close();
+    var tb = prism.TextBlock.init("shell");
+    tb.control.on_keystroke = vCharsKey;
+    const place = Window.EntryPlacement{ .origin = .{ .x = 10, .y = 10 }, .size = .{ .w = 40, .h = 30 }, .host = w.hwnd };
+    const data = try std.heap.page_allocator.create(PopupShellData);
+    data.* = .{ .win = &w, .control = &tb.control, .kind = .popup, .activating = true };
+    const hwnd = try w.createPopupShell(place, data);
+    try w.recordShell(&tb.control, hwnd, data);
+    v_chars_got = 0;
+    // The control: a pair typed in one go is ONE keystroke.
+    _ = SendMessageW(hwnd, w32.WM_CHAR, 0xD83D, 1);
+    _ = SendMessageW(hwnd, w32.WM_CHAR, 0xDE00, 1);
+    try testing.expectEqual(@as(u32, 1), v_chars_got);
+    // Focus lost between the halves: the low half is a lone half, no keystroke.
+    v_chars_got = 0;
+    _ = SendMessageW(hwnd, w32.WM_CHAR, 0xD83D, 1);
+    _ = SendMessageW(hwnd, w32.WM_ACTIVATE, w32.WA_INACTIVE, 0);
+    _ = SendMessageW(hwnd, w32.WM_CHAR, 0xDE00, 1);
+    try testing.expectEqual(@as(u32, 0), v_chars_got);
+    // Hidden by the host (the entry left the layer) between the halves: the same.
+    _ = SendMessageW(hwnd, w32.WM_CHAR, 0xD83D, 1);
+    w.endSurface(.{ .control = &tb.control, .realization = .shell });
+    _ = SendMessageW(hwnd, w32.WM_CHAR, 0xDE00, 1);
+    try testing.expectEqual(@as(u32, 0), v_chars_got);
 }
 
 test "OS menu: a cap-denied row is drawn grayed and Enter on it chooses nothing (01M8QEP4K item 4)" {
