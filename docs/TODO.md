@@ -13,13 +13,9 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Depend on wgz by URL, one instance per build, and wire `wgz_input` for every Windows build (wgz decision 2026-12-06, after wgz 01M9746J7).
 - [ ] `01M978DQN` Win32 backend decodes scancodes through wgz_input; prism's scancode table deleted
   Split out of 28-key-residue item 5 (2026-12-06) so the rest of 28 and everything after it need not wait for wgz.
-- [c] `01M970B8D` (seq 18) RangeValue model for Slider/NumericUpDown/ProgressBar/ScrollBar with clamp-at-read and NaN handling; range and date validation at construction
-  Stem: 02-range-value
-- [c] `01M970B8E` (seq 19) Row controls: TreeView items in stable storage, TableView re-places rows after a sort, List/TableView click selection, shared RowWindow
-  Stem: 06-rows
-- [ ] `01M970B8F` (seq 20) Panels: rebar/grid arrange bugs, overflow children zero-arranged, TileBox measure and overflow, UniformGrid measure, Grid.init validation, ToolBar composes StackPanel
+- [c] `01M970B8F` (seq 20) Panels: rebar/grid arrange bugs, overflow children zero-arranged, TileBox measure and overflow, UniformGrid measure, Grid.init validation, ToolBar composes StackPanel
   Stem: 04-panels
-- [ ] `01M970B8G` (seq 21) Win32 high bugs: TB_ADDBUTTONSW, status-bar underflow, per-TabControl page cache, popup shell double free, submenu stack array, invalid-UTF-8 index drift, NUD float casts
+- [c] `01M970B8G` (seq 21) Win32 high bugs: TB_ADDBUTTONSW, status-bar underflow, per-TabControl page cache, popup shell double free, submenu stack array, invalid-UTF-8 index drift, NUD float casts
   Stem: 11-win32-a
 - [ ] `01M970B8H` (seq 22) Pixel-measure rule (part 1): one ctx-aware sizing rule in LayoutContext; pickers, Accordion/Expander headers, SplitView sash, ScrollBar, Image measure what they paint
   Stem: 05-pixel-measure

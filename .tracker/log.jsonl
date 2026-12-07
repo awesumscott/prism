@@ -1096,3 +1096,8 @@
 {"op":"setState","id":"01M970B8CVXSG5Z8D4CZE9ED0S","state":"done","ts":1796620706978}
 {"op":"setState","id":"01M970B8DP94FW2JM9XKWAGF63","state":"leased","holder":"lane-02","ts":1796620716503}
 {"op":"setState","id":"01M970B8EG4CMNF2XMQEFCMSHZ","state":"leased","holder":"lane-06","ts":1796620716534}
+{"op":"appendBody","id":"01M970B8FAH4YFN60AR1Y4DX9J","text":"Note from 02 (2026-12-07): gen-cabi now emits `catch |e| { tree.last_error = cabi.statusOf(e); return null; }` for a ctor whose init returns an error union, BUT it panics at generate time for a fallible ctor WITH child arguments (init would run after children are parented and could strand them). Grid.init becoming fallible hits this: extend gen-cabi so the fallible init runs in PASS 0 (before parenting) or validate Grid's arguments in PASS 0 and keep init infallible after it — no stranded child on refusal (test it).","ts":1796621964234}
+{"op":"setState","id":"01M970B8DP94FW2JM9XKWAGF63","state":"done","ts":1796622212975}
+{"op":"setState","id":"01M970B8EG4CMNF2XMQEFCMSHZ","state":"done","ts":1796622213014}
+{"op":"setState","id":"01M970B8FAH4YFN60AR1Y4DX9J","state":"leased","holder":"lane-04","ts":1796622234115}
+{"op":"setState","id":"01M970B8G8GT4GZDK82SWDXZRY","state":"leased","holder":"lane-11","ts":1796622234165}
