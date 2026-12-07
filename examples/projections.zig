@@ -78,7 +78,7 @@ pub fn main() !void {
         std.debug.print("  invoke(Delete) → {s} (no ADMIN cap; same gate that hid it above)\n", .{@errorName(e)});
     }
     prism.invokeAction(&a.cb_wrap.control, .toggle, .{}) catch {}; // the same verb the keyboard's Space uses
-    std.debug.print("  toggle(wrap text) → checked = {}\n", .{a.cb_wrap.checked});
+    std.debug.print("  toggle(wrap text) → checked = {}\n", .{a.cb_wrap.isChecked()});
 
     // the toggle invalidated the checkbox ⇒ re-render the tree (the box flips to [x] in place).
     std.debug.print("\nre-render after the agent's edits (status + the checkbox flip):\n", .{});

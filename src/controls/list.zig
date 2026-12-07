@@ -194,7 +194,7 @@ pub const List = struct {
 
     /// Drop the signal binding.
     pub fn unbindSelected(self: *List) void {
-        unbindOptional(usize, &self.selected_sig, &self.control);
+        unbindOptional(usize, &self.selected_sig, &self.selected, &self.control);
     }
 
     fn onKeystroke(c: *Control, ks: Keystroke) bool {

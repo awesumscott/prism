@@ -1,8 +1,8 @@
 //! `Checkbox` — a focusable toggle. Renders `[x] label` / `[ ] label` (highlighted while focused), and
 //! on Space/Enter flips its state. The flip runs through the SAME cap-checked `.toggle` semantic action
 //! an agent would invoke (`invokeAction(.toggle)`), so the keyboard and the agent share one gated path
-//! — and the built-in handler mirrors the new value into `sem_state.checked` (so render + the semantic
-//! projection agree) and fires the optional `on_change` callback. Maps onto `Role.toggle` /
+//! — and the built-in handler flips the state (render + the semantic projection both read it, the
+//! projection through the `semChecked` hook) and fires the optional `on_change` callback. Maps onto `Role.toggle` /
 //! `State.checked` / `Verb.toggle`.
 
 const std = @import("std");
@@ -31,7 +31,9 @@ pub const Checkbox = struct {
 
     control: Control,
     label: []const u8,
-    checked: bool = false,
+    /// The state. Read it with `isChecked()`; `set()` is the only writer (it repaints and fires `on_change`).
+    /// Zig has no private fields, so the underscore marks it as not for direct use.
+    _checked: bool = false,
     /// `null` ⇒ follow the library-wide glyph policy (`prism.glyphs`) — Unicode by default, ASCII when
     /// forced or when the backend detected a non-UTF-8 terminal. Set it to override one checkbox.
     marks: ?Marks = null,
@@ -59,11 +61,11 @@ pub const Checkbox = struct {
     // The toggle is auto-wired as a public `.toggle` action whose handler flips the state — so an agent
     // can drive the checkbox by verb, and the keyboard routes through the same action (below).
     const actions = [_]core.Action{.{ .verb = .toggle, .handler = toggleHandler }};
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = core.noopArrange, .render = renderFn, .children = core.noopChildren, .widget = widgetFn, .paint = paintFn };
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = core.noopArrange, .render = renderFn, .children = core.noopChildren, .widget = widgetFn, .paint = paintFn, .semChecked = semCheckedFn };
 
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const Checkbox = @fieldParentPtr("control", c);
-        return .{ .kind = .checkbox, .text = self.label, .checked = self.checked };
+        return .{ .kind = .checkbox, .text = self.label, .checked = self._checked };
     }
 
     pub fn init(label: []const u8, checked: bool) Checkbox {
@@ -73,27 +75,34 @@ pub const Checkbox = struct {
                 .role = .toggle,
                 .name = label,
                 .actions = &actions,
-                .sem_state = .{ .checked = checked },
                 .on_keystroke = onKeystroke,
             },
             .label = label,
-            .checked = checked,
+            ._checked = checked,
         };
     }
 
-    /// Set the checked state directly; mirrors `sem_state.checked`, repaints, and fires `on_change` —
-    /// but only on an actual change (no spurious callback or invalidation).
+    pub fn isChecked(self: *const Checkbox) bool {
+        return self._checked;
+    }
+
+    fn semCheckedFn(c: *const Control) bool {
+        const self: *const Checkbox = @fieldParentPtr("control", c);
+        return self._checked;
+    }
+
+    /// Set the checked state directly; repaints and fires `on_change` — but only on an actual change
+    /// (no spurious callback or invalidation).
     pub fn set(self: *Checkbox, v: bool) void {
-        if (self.checked == v) return;
-        self.checked = v;
-        self.control.sem_state.checked = v;
+        if (self._checked == v) return;
+        self._checked = v;
         self.control.invalidate(.visual); // same width either way ⇒ repaint only
         if (self.on_change) |h| h(&self.control, v, self.control.ctx);
     }
 
     fn toggleHandler(c: *Control, _: ?*anyopaque) void {
         const self: *Checkbox = @fieldParentPtr("control", c);
-        self.set(!self.checked);
+        self.set(!self._checked);
     }
 
     /// Enter or Space.
@@ -132,7 +141,7 @@ pub const Checkbox = struct {
         const base: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
         const col: Color = if (c.focused and s.host_focused) s.theme.color(.accent) else base;
         const m = self.currentMarks();
-        const box = if (self.checked) m.on else m.off;
+        const box = if (self._checked) m.on else m.off;
 
         // Bevel: only meaningful on ASCII marks which have explicit `[` and `]` brackets. Unicode
         // ballot boxes (☐/☑) draw a single glyph with no separable frame edges — bevel is a no-op
@@ -147,7 +156,7 @@ pub const Checkbox = struct {
             const edge = s.theme.bevelCell();
             var x = render.drawText(s, r.x, r.y, end, "[", edge);
             // inner mark: the char between [ and ] — `' '` (unchecked) or `'x'` (checked)
-            const inner: []const u8 = if (self.checked) "x" else " ";
+            const inner: []const u8 = if (self._checked) "x" else " ";
             x = render.drawText(s, x, r.y, end, inner, col);
             x = render.drawText(s, x, r.y, end, "]", edge);
             // trailing space in col (part of the box prefix, separates from label)
@@ -187,7 +196,7 @@ pub const Checkbox = struct {
         // 2) The check glyph — a `✓` (proportional/cell) inside the box when checked, in the fg/accent.
         const mark_color: Color = if (c.focused and painter.ps.host_focused) theme.color(.accent) else if (self.fg == .default) theme.color(.fg) else self.fg;
         const mark_rgba = painter.resolveColor(mark_color, false);
-        if (self.checked) {
+        if (self._checked) {
             const inset = @as(u32, m.bevel_width) +| 1;
             painter.drawText(box_rect.x +| inset, box_rect.y +| inset, "x", mark_rgba, bg_rgba);
         }
@@ -239,30 +248,30 @@ test "Checkbox: renders the box + label, measures '[x] ' + label" {
     try testing.expect(std.mem.eql(u8, s.at(1, 0).glyph(), "x")); // checked ⇒ "[x]"
 }
 
-test "Checkbox: Space toggles via the cap-checked action, mirrors sem_state, fires on_change" {
+test "Checkbox: Space toggles via the cap-checked action, derives the semantic state, fires on_change" {
     test_change_count = 0;
     var cb = Checkbox.init("Wrap", false);
     cb.on_change = testOnChange;
     cb.control.needs_render = false; // observe the invalidation from the toggle
     try testing.expect(cb.control.keystroke(Keystroke.char(' '))); // Space consumed
-    try testing.expect(cb.checked);
-    try testing.expect(cb.control.sem_state.checked); // mirrored for render + projection
+    try testing.expect(cb.isChecked());
+    try testing.expect(cb.control.vtable.semChecked.?(&cb.control)); // derived for the projection
     try testing.expect(cb.control.needs_render); // repainted
     try testing.expectEqual(@as(u32, 1), test_change_count);
     try testing.expectEqual(true, test_last_value);
     try testing.expect(cb.control.keystroke(Keystroke.key(.enter))); // Enter toggles back
-    try testing.expect(!cb.checked);
+    try testing.expect(!cb.isChecked());
     try testing.expectEqual(@as(u32, 2), test_change_count);
     // a non-activating key is not consumed and does not toggle
     try testing.expect(!cb.control.keystroke(Keystroke.char('x')));
-    try testing.expect(!cb.checked);
+    try testing.expect(!cb.isChecked());
 }
 
 test "Checkbox: an agent drives it by verb (invokeAction .toggle), same as the keyboard" {
     var cb = Checkbox.init("Wrap", false);
     try invokeAction(&cb.control, .toggle, .{}); // public toggle ⇒ flips
-    try testing.expect(cb.checked);
-    try testing.expect(cb.control.sem_state.checked);
+    try testing.expect(cb.isChecked());
+    try testing.expect(cb.control.vtable.semChecked.?(&cb.control));
 }
 
 test "Checkbox: set() only fires/invalidates on an actual change" {
@@ -633,13 +642,13 @@ test "Checkbox: wires on_keystroke; Enter and Space activate, other keys do not"
     var cb = Checkbox.init("Wrap", false);
     try testing.expect(cb.control.on_keystroke != null);
     try testing.expect(cb.control.keystroke(Keystroke.key(.enter)));
-    try testing.expect(cb.checked);
+    try testing.expect(cb.isChecked());
     try testing.expect(cb.control.keystroke(Keystroke.char(' ')));
-    try testing.expect(!cb.checked);
+    try testing.expect(!cb.isChecked());
     try testing.expect(cb.control.keystroke(Keystroke.with(.enter, .{ .alt = true })));
-    try testing.expect(cb.checked);
+    try testing.expect(cb.isChecked());
     try testing.expect(!cb.control.keystroke(Keystroke.with(.m, .{ .ctrl = true })));
     try testing.expect(!cb.control.keystroke(Keystroke.char(0xF003)));
     try testing.expect(!cb.control.keystroke(Keystroke.key(.arrow_down)));
-    try testing.expect(cb.checked);
+    try testing.expect(cb.isChecked());
 }

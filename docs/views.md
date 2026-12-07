@@ -38,7 +38,8 @@ pub const CounterVM = struct {                 // view-model: typed signals + co
     text:  prism.Signal([]const u8),
     buf: [2][16]u8 = undefined,                // Signal([]const u8) compares by CONTENT (signal.zig),
     bi: u1 = 0,                                // so the prior value's bytes must survive the compare →
-    pub fn increment(self: *CounterVM) void {  // double-buffer (the demo's g_count_buf, relocated here)
+    pub fn increment(self: *CounterVM) void {  // double-buffer (or `Signal.setOwned(buf, &len, bytes)`, which
+                                               // compares BEFORE its in-place write and keeps one buffer)
         self.count.set(self.count.get() + 1);
         self.text.set(std.fmt.bufPrint(&self.buf[self.bi], "{d}", .{self.count.get()}) catch "?");
         self.bi ^= 1;

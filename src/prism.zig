@@ -91,6 +91,7 @@ pub const theme = @import("core/theme.zig");
 
 // ── reactivity ──────────────────────────────────────────────────────────────────────────────────
 pub const Signal = @import("reactivity/reactivity.zig").Signal;
+pub const Bound = @import("reactivity/reactivity.zig").Bound;
 pub const Computed = @import("reactivity/reactivity.zig").Computed;
 pub const subscribeComputed = @import("reactivity/reactivity.zig").subscribeComputed;
 pub const unsubscribeComputed = @import("reactivity/reactivity.zig").unsubscribeComputed;

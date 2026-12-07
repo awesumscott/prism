@@ -162,7 +162,7 @@ pub const Slider = struct {
 
     /// Drop the signal binding. Falls back to `self.value`.
     pub fn unbind(self: *Slider) void {
-        unbindOptional(f32, &self.value_sig, &self.control);
+        unbindOptional(f32, &self.value_sig, &self.value, &self.control);
     }
 
     fn onKeystroke(c: *Control, ks: Keystroke) bool {

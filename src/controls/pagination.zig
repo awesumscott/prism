@@ -120,7 +120,7 @@ pub const Pagination = struct {
 
     /// Drop the signal binding.
     pub fn unbind(self: *Pagination) void {
-        unbindOptional(usize, &self.page_sig, &self.control);
+        unbindOptional(usize, &self.page_sig, &self.current, &self.control);
     }
 
     // ── measure: "< p1 p2 [p3] p4 p5 >" (each page number + brackets for current) ─────────────

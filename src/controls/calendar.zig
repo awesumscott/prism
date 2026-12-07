@@ -106,7 +106,7 @@ pub const Calendar = struct {
     }
 
     pub fn unbindDay(self: *Calendar) void {
-        unbindOptional(u8, &self.day_sig, &self.control);
+        unbindOptional(u8, &self.day_sig, &self.selected_day, &self.control);
     }
 
     /// Current effective selected day (reads through signal if bound).

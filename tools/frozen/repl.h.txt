@@ -9,7 +9,7 @@ int32_t       prism_repl_line_count(PrismControl* c, uint32_t* out_count);
 int32_t       prism_repl_set_prompt(PrismControl* c, const uint8_t* ptr, size_t len);
 int32_t       prism_repl_hist_count(PrismControl* c, uint32_t* out_count);
 int32_t       prism_repl_get_hist(PrismControl* c, uint32_t index, const uint8_t** out_ptr, size_t* out_len); /* oldest=0..hist_count-1 */
-int32_t       prism_repl_bind_output(PrismControl* c, PrismSignal* str_sig);  /* OUTBOUND: set to the last submitted command */
+int32_t       prism_repl_bind_output(PrismControl* c, PrismSignal* str_sig);  /* OUTBOUND: a value carrier set to the last submitted command; an identical repeat submit does not notify -- on_eval is the per-submit event */
 int32_t       prism_repl_unbind_output(PrismControl* c);
 int32_t       prism_repl_on_eval(PrismControl* c, prism_eval_fn fn);
 /* Wire (non-NULL) or unwire (NULL) the popup-completion seam: non-NULL allocates (once) + wires a

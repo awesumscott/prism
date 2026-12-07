@@ -10,8 +10,9 @@
 //! `unbindGroup` before the `RadioButton` (or the group signal) is freed/reused, or the group's
 //! next `set()` walks a dangling `*Control` — mirrors `ComboBox.unbind` / `Calendar.unbindDay`.
 //!
-//! **Checked state**: `isChecked()` = `group.get() == index`. `sem_state.checked` is re-synced
-//! in `widgetFn` + `renderFn` so the semantic projection + native backend are always current.
+//! **Checked state**: `isChecked()` = `group.get() == index`. The semantic projection reads it live
+//! through the `semChecked` vtable hook, so it cannot go stale: no `sem_state.checked` copy is kept
+//! or re-synced (a sibling's `select` or an app `group.set` is visible to the very next projection).
 //!
 //! **Reactivity**: `on_change` callback fires when THIS radio becomes selected (not on deselect).
 //! Receives `(*Control, selected_index, ctx)`. Mirrors `Checkbox.on_change` in shape.
@@ -60,6 +61,7 @@ pub const RadioButton = struct {
         .children = core.noopChildren,
         .widget = widgetFn,
         .paint = paintFn,
+        .semChecked = semCheckedFn,
     };
 
     // The toggle action is auto-wired (public) so an agent can select this radio by verb.
@@ -69,6 +71,11 @@ pub const RadioButton = struct {
         const self: *const RadioButton = @fieldParentPtr("control", c);
         const checked = self.isChecked();
         return .{ .kind = .radio, .text = self.label, .checked = checked };
+    }
+
+    fn semCheckedFn(c: *const Control) bool {
+        const self: *const RadioButton = @fieldParentPtr("control", c);
+        return self.isChecked();
     }
 
     /// Initialise. `group` is a shared `Signal(usize)` — pass the same pointer to every radio in
@@ -119,7 +126,6 @@ pub const RadioButton = struct {
     pub fn select(self: *RadioButton) void {
         if (self.isChecked()) return;
         self.group.set(self.index);
-        self.control.sem_state.checked = true;
         if (self.on_change) |h| h(&self.control, self.index, self.control.ctx);
     }
 
@@ -165,12 +171,6 @@ pub const RadioButton = struct {
 
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const RadioButton = @fieldParentPtr("control", c);
-        // Sync sem_state for the projection (render path is the cheapest point to do this).
-        // SAFETY: render is `*const Control` but sem_state is conceptually per-frame derived state;
-        // cast away const to sync — same pattern as frameworks that sync cached state on read.
-        const ctrl: *Control = @constCast(c);
-        ctrl.sem_state.checked = self.isChecked();
-
         const r = c.rect;
         const end = r.x +| r.w;
         const base: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
@@ -185,8 +185,6 @@ pub const RadioButton = struct {
     /// dot when selected). Label to the right + a focus ring when focused. No-op fallback when not engaged.
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const self: *const RadioButton = @fieldParentPtr("control", c);
-        // Sync sem_state for the projection (same point the cell render does).
-        @constCast(c).sem_state.checked = self.isChecked();
         const pc = pixel_surface.beginPaint(c, painter_opaque, rect, theme) orelse return;
         const painter = pc.painter;
         const m = pc.m;
@@ -231,6 +229,36 @@ pub const RadioButton = struct {
 
 // ── tests ────────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
+
+/// The projected `checked` of the control, read through the real semantic projection (no render pass).
+fn projectedChecked(c: *Control) bool {
+    const semantic = @import("../semantic/semantic.zig");
+    var wire = semantic.SemanticWire{};
+    semantic.semanticView(c, .{ .host_focused = true, .overlay = null }, &wire);
+    var buf: [256]u8 = undefined;
+    const n = wire.serialize(&buf);
+    var rd = semantic.SemWireReader.init(buf[0..n]);
+    return rd.next().?.state.checked;
+}
+
+test "RadioButton: the projection derives checked from the group, with no render pass" {
+    var group = Signal(usize).init(1);
+    var r0 = RadioButton.init("Zero", 0, &group);
+    var r1 = RadioButton.init("One", 1, &group);
+    var r2 = RadioButton.init("Two", 2, &group);
+    // seeded at init: group = 1 ⇒ radio 1 is checked before anything rendered
+    try testing.expect(!projectedChecked(&r0.control));
+    try testing.expect(projectedChecked(&r1.control));
+    // select radio 2: exactly one checked, siblings cleared
+    r2.select();
+    try testing.expect(!projectedChecked(&r0.control));
+    try testing.expect(!projectedChecked(&r1.control));
+    try testing.expect(projectedChecked(&r2.control));
+    // an app-code write to the group signal is visible too
+    group.set(0);
+    try testing.expect(projectedChecked(&r0.control));
+    try testing.expect(!projectedChecked(&r2.control));
+}
 
 test "RadioButton: maps to WidgetKind.radio, checked reflects group signal" {
     var group = Signal(usize).init(0);

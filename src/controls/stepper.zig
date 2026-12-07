@@ -134,7 +134,7 @@ pub const Stepper = struct {
     }
 
     pub fn unbind(self: *Stepper) void {
-        unbindOptional(usize, &self.step_sig, &self.control);
+        unbindOptional(usize, &self.step_sig, &self.current, &self.control);
     }
 
     // ── step glyph width in cells ───────────────────────────────────────────────────────────────

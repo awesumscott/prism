@@ -495,8 +495,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
                 if (!same or !std.mem.eql(u8, s.get(), txt)) {
                     @memcpy(self.out_prev[0..txt.len], txt);
                     self.out_prev_len = txt.len;
-                    s.value = txt; // bypass Signal.set's now-unsound self-compare (mirrors BUG-1's fix)
-                    s.list.notify();
+                    s.replace(txt);
                 }
             }
         }

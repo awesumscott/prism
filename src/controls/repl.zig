@@ -132,12 +132,14 @@ pub fn ReplTyped(
         // ── out_sig (reactive output carrier) ────────────────────────────────────────────────────────
         //
         // Set by `bindOutput`.  On every command submit, the submitted command string is written into
-        // `sig_buf` (clamped to `hist_line_cap` bytes) and `out_sig.set(sig_buf[0..sig_len])` is
-        // called.  The slice is valid until the next submit.  Mirrors the TextArea / TextInput pattern
+        // `sig_buf` (clamped to `hist_line_cap` bytes) and `out_sig.setOwned` writes it
+        // (compare first, then copy, then notify on a real change).  The slice is valid until the next submit.  Mirrors the TextArea / TextInput pattern
         // exactly: the control owns the buffer; the signal slice borrows from it.
 
         /// Optional outbound signal.  Every submit sets it to the last submitted command string.
-        /// Bind via `bindOutput`.
+        /// Bind via `bindOutput`.  It is a VALUE carrier, not an event stream: a submit whose text equals
+        /// the current value (the same command twice in a row) does not notify.  `on_eval` is the
+        /// per-submit event.
         out_sig: ?*Signal([]const u8) = null,
         /// Internal buffer for the signal value (size = hist_line_cap, matching history entry size).
         sig_buf: [hist_line_cap]u8 = undefined,
@@ -180,7 +182,7 @@ pub fn ReplTyped(
         // ── public API ───────────────────────────────────────────────────────────────────────────────
 
         /// Wire an outbound signal: future submits write the submitted command into the internal
-        /// `sig_buf` (clamped to `hist_line_cap` bytes) and call `sig.set(last_command)`.
+        /// `sig_buf` (clamped to `hist_line_cap` bytes) and call `sig.setOwned`.
         pub fn bindOutput(self: *Self, sig: *Signal([]const u8)) void {
             self.out_sig = sig;
         }
@@ -323,10 +325,7 @@ pub fn ReplTyped(
             // Guard: skip empty commands (mirrors pushHistory's empty-skip rule).
             if (line.len > 0) {
                 if (self.out_sig) |sig| {
-                    const n = @min(line.len, hist_line_cap);
-                    @memcpy(self.sig_buf[0..n], line[0..n]);
-                    self.sig_len = n;
-                    sig.set(self.sig_buf[0..n]);
+                    sig.setOwned(&self.sig_buf, &self.sig_len, line);
                 }
             }
 
@@ -572,6 +571,32 @@ test "Repl: submit echoes '<prompt><cmd>' and pushes history" {
     try testing.expect(found);
     // Input cleared
     try testing.expectEqualStrings("", r.console.inputSlice());
+}
+
+test "Repl: out_sig notifies for a same-length second command; an identical repeat stays silent" {
+    var r = TestRepl.init();
+    var sig = Signal([]const u8).init("");
+    r.bindOutput(&sig);
+    var sub = Control{ .vtable = &@import("../reactivity/nop_control.zig").nop_vtable };
+    try sig.subscribe(&sub, .visual);
+    var count: u32 = 0;
+    const Counter = struct {
+        fn on(c: *Control) void {
+            const n: *u32 = @ptrCast(@alignCast(c.ctx.?));
+            n.* += 1;
+        }
+    };
+    sub.ctx = &count;
+    sub.on_invalidate = Counter.on;
+    for ("ls") |ch| _ = r.control.keystroke(Keystroke.char(ch));
+    _ = r.control.keystroke(Keystroke.key(.enter));
+    for ("cd") |ch| _ = r.control.keystroke(Keystroke.char(ch));
+    _ = r.control.keystroke(Keystroke.key(.enter));
+    try testing.expectEqual(@as(u32, 2), count);
+    try testing.expectEqualStrings("cd", sig.get());
+    for ("cd") |ch| _ = r.control.keystroke(Keystroke.char(ch));
+    _ = r.control.keystroke(Keystroke.key(.enter));
+    try testing.expectEqual(@as(u32, 2), count); // value carrier: identical repeat does not notify
 }
 
 test "Repl: on_eval result is appended to scrollback" {

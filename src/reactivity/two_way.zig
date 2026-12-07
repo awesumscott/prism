@@ -9,7 +9,7 @@
 //!   the guard, a same-value write would be silent.  The guard (`syncing`) handles the case
 //!   where `eql` would report different values mid-propagation (e.g. float rounding cycles).
 //! • The two stubs are embedded in the `TwoWay` struct (no heap).
-//! • `wire` / `unwire` follow the same pattern as `Computed` — explicit lifecycle.
+//! • `wire` / `unwire` are the explicit lifecycle; `wire` makes `b` equal `a` (a is authoritative).
 //! • `TwoWay` does not itself expose a `subscribe` — downstream Controls should subscribe to
 //!   whichever of `a` or `b` they care about directly.
 
@@ -49,13 +49,17 @@ pub fn TwoWay(comptime T: type) type {
             };
         }
 
-        /// Activate the binding by subscribing both stubs.  After this call a write to either
-        /// signal will propagate to the other.
+        /// Activate the binding by subscribing both stubs.  `a` is authoritative: if the two differ,
+        /// `b` is set from `a` here (b's other subscribers are notified).  After this call a write to
+        /// either signal will propagate to the other.
         /// Returns `error.TooManySubscribers` if either signal is full; nothing stays subscribed then.
         pub fn wire(self: *Self) SubscribeError!void {
             try self.a.subscribe(&self._stub_a, .visual);
             errdefer self.a.unsubscribe(&self._stub_a);
             try self.b.subscribe(&self._stub_b, .visual);
+            self.syncing = true;
+            self.b.set(self.a.get());
+            self.syncing = false;
         }
 
         /// Deactivate the binding.  Neither signal will propagate to the other after this.
@@ -86,6 +90,16 @@ pub fn TwoWay(comptime T: type) type {
 
 // ── tests ────────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
+
+test "TwoWay: wire sets b from a when the initial values differ" {
+    var a = Signal(u32).init(1);
+    var b = Signal(u32).init(2);
+    var binding = TwoWay(u32).init(&a, &b);
+    try binding.wire();
+    try testing.expectEqual(@as(u32, 1), b.get());
+    try testing.expectEqual(@as(u32, 1), a.get());
+    binding.unwire();
+}
 
 test "TwoWay: write to a propagates to b" {
     var a = Signal(u32).init(0);

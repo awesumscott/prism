@@ -504,7 +504,7 @@ pub export fn prism_checkbox_get_checked(c: ?*cabi.PrismControl, out_checked: ?*
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.checkbox) orelse return cabi.PRISM_ERR_KIND;
     const out = out_checked orelse return cabi.PRISM_ERR_NULL;
-    out.* = @intFromBool(b.checked);
+    out.* = @intFromBool(b.isChecked());
     return cabi.PRISM_OK;
 }
 pub export fn prism_checkbox_on_change(c: ?*cabi.PrismControl, fn_: ?cabi.PrismBoolFn) callconv(.c) i32 {

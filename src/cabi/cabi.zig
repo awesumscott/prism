@@ -1299,9 +1299,8 @@ pub export fn prism_signal_str_set(s: ?*PrismSignal, ptr: ?[*]const u8, len: usi
     // equal-LENGTH old/new pair a spurious "equal" that leaves `sig.value` dangling forever (the
     // notify that should have re-pointed it never runs). The equality check above ALREADY proved
     // `bytes` differs from the true old content, so bypass `Signal.set`'s own (now-unsound) compare
-    // entirely: assign the field and notify directly.
-    sig.value = node.str_buf.items;
-    sig.list.notify();
+    // entirely: `replace` assigns and notifies without comparing.
+    sig.replace(node.str_buf.items);
     return PRISM_OK;
 }
 pub export fn prism_signal_str_get(s: ?*PrismSignal, out_ptr: ?*?[*]const u8, out_len: ?*usize) callconv(.c) i32 {
