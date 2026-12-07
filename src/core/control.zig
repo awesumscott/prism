@@ -228,9 +228,11 @@ pub const NativeWidget = struct {
     /// EM_SETREADONLY (the cell face's equivalent is simply not focusing the control).
     follow_tail: bool = false,
     read_only: bool = false,
-    /// The most bytes the model can hold for a `.textarea` (0 = no limit stated): the win32 EDIT is told so (`EM_SETLIMITTEXT`, in
-    /// UTF-16 units: a soft guard, CRLF counts two) and refuses typing at the limit instead of taking a key the model would cut.
-    max_text: usize = 0,
+    /// How many more bytes of text the model can take for a `.textarea` (null = unstated; 0 = full): the win32 EDIT
+    /// is limited to its current length plus twice that (`EM_SETLIMITTEXT`, UTF-16 units; a newline is two units for
+    /// one byte, so twice is the most the model could still take), and an edit that still overshoots the byte count
+    /// is undone by the backend. Re-stated on every sync.
+    text_room: ?usize = null,
     /// A `.label` that word-wraps to its rect (`TextBlock.wrap`); off, the native label clips to one row.
     wrap: bool = false,
     /// Numeric value in [0, 1] (used by ProgressBar + Slider + ScrollBar; ignored by other kinds). Exposed
