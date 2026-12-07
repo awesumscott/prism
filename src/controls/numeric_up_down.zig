@@ -69,7 +69,7 @@ pub const NumericUpDown = struct {
         self.adjust(1); // coarse: step up once (an agent with typed access uses setValue directly)
     }
 
-    const vtable = Control.VTable{
+    pub const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = core.noopArrange,
         .render = renderFn,
@@ -115,8 +115,7 @@ pub const NumericUpDown = struct {
     /// Recover the `*NumericUpDown` from its embedded control ONLY if `c` is genuinely one (its vtable matches): a native-widget
     /// consumer keyed on `WidgetKind.numericupdown` must not `@fieldParentPtr` into a host control that reports the same kind.
     pub fn fromControl(c: *Control) ?*NumericUpDown {
-        if (c.vtable != &vtable) return null;
-        return @fieldParentPtr("control", c);
+        return core.downcast(NumericUpDown, c);
     }
 
     pub fn init(opts: Options) error{InvalidRange}!NumericUpDown {

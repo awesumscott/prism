@@ -894,6 +894,18 @@ pub fn noopMeasure(_: *Control, _: Size, _: LayoutContext) Size {
 /// Shared `VTable.render` body for a node that draws nothing.
 pub fn noopRender(_: *const Control, _: *Surface) void {}
 
+/// Recover the concrete `T` embedding `c` as its `control` field, ONLY if `c` really is a `T`: keyed on
+/// `T.vtable` identity, never on a `WidgetKind` (ScrollBar and Slider both project `.slider`). `*Control`
+/// gives `?*T`, `*const Control` gives `?*const T`. Each control's `fromControl` forwards here.
+pub fn downcast(comptime T: type, c: anytype) switch (@TypeOf(c)) {
+    *Control => ?*T,
+    *const Control => ?*const T,
+    else => @compileError("downcast takes *Control or *const Control"),
+} {
+    if (c.vtable != &T.vtable) return null;
+    return @fieldParentPtr("control", c);
+}
+
 /// The vtable of a semantic-stub Control (a leaf the projections only walk): no layout, no render, no children.
 pub const semantic_stub_vtable = Control.VTable{
     .measure = noopMeasure,

@@ -55,7 +55,7 @@ pub const RadioButton = struct {
     /// Callback fired when THIS radio becomes selected. Receives the selected index.
     on_change: ?*const fn (*Control, selected: usize, ctx: ?*anyopaque) void = null,
 
-    const vtable = Control.VTable{
+    pub const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = core.noopArrange,
         .render = renderFn,
@@ -83,8 +83,7 @@ pub const RadioButton = struct {
     /// that reports the same `WidgetKind` through its own descriptor returns null, so a native-widget consumer never
     /// `@fieldParentPtr`s into a struct that is not a RadioButton.
     pub fn fromControl(c: *Control) ?*RadioButton {
-        if (c.vtable != &vtable) return null;
-        return @fieldParentPtr("control", c);
+        return core.downcast(RadioButton, c);
     }
 
     /// Initialise. `group` is a shared `Signal(usize)` — pass the same pointer to every radio in
@@ -143,16 +142,8 @@ pub const RadioButton = struct {
         self.select();
     }
 
-    /// Enter or Space.
-    fn isActivate(ks: Keystroke) bool {
-        return switch (ks) {
-            .text => |cp| cp == ' ',
-            .chord => |ch| ch.key == .enter,
-        };
-    }
-
     fn onKeystroke(c: *Control, ks: Keystroke) bool {
-        if (isActivate(ks)) {
+        if (ks.isActivate()) {
             const self: *RadioButton = @fieldParentPtr("control", c);
             invokeAction(c, .toggle, self.invoke_caps) catch {};
             return true;

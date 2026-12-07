@@ -173,7 +173,7 @@ pub const TableView = struct {
     // the selection highlight, and each control-column cell button (via the embedded Button's own paint).
     // So the pixel paint walk must NOT recurse into the RowItem children (that double-painted every row at
     // its arranged rect — the metal "doubled-list" bug). Hit-test/semantics still walk the rows + cells.
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .native = .{ .widget = widgetFn }, .paint = paintFn, .paints_subtree = true, .activate_at = onPointer };
+    pub const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .native = .{ .widget = widgetFn }, .paint = paintFn, .paints_subtree = true, .activate_at = onPointer };
 
     /// The native `.table` descriptor: the column schema (titles + widths) + the data rows, for a
     /// SysListView32 report-mode realization (header columns + report rows). `table_rows` carries the
@@ -322,8 +322,7 @@ pub const TableView = struct {
     /// vtable-guarded cast from `*Control` — returns null if `c` is not a TableView. Used by the win32
     /// backend to route LVN_ITEMCHANGED back to the prism row cursor without unsafe pointer arithmetic.
     pub fn fromControl(c: *Control) ?*TableView {
-        if (c.vtable != &vtable) return null;
-        return @fieldParentPtr("control", c);
+        return core.downcast(TableView, c);
     }
 
     /// Set the row cursor to display position `row`. No-ops if out of range. Fires `.visual`

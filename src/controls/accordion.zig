@@ -309,16 +309,8 @@ pub const Accordion = struct {
         painter.drawText(mk_x +| mk +| @as(u32, m.control_pad), r.y +| pad, sec.title, col_rgba, bg_rgba);
     }
 
-    /// Enter or Space.
-    fn isActivate(ks: Keystroke) bool {
-        return switch (ks) {
-            .text => |cp| cp == ' ',
-            .chord => |ch| ch.key == .enter,
-        };
-    }
-
     fn headerOnKeystroke(c: *Control, ks: Keystroke) bool {
-        if (isActivate(ks)) {
+        if (ks.isActivate()) {
             const sec = sectionFromHeader(c);
             const acc = sec._accordion orelse return false; // not walked yet: no owner to toggle
             acc.toggle(sec._index);

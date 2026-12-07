@@ -61,7 +61,7 @@ pub const Checkbox = struct {
     // The toggle is auto-wired as a public `.toggle` action whose handler flips the state — so an agent
     // can drive the checkbox by verb, and the keyboard routes through the same action (below).
     const actions = [_]core.Action{.{ .verb = .toggle, .handler = toggleHandler }};
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = core.noopArrange, .render = renderFn, .children = core.noopChildren, .native = .{ .widget = widgetFn }, .paint = paintFn, .semChecked = semCheckedFn };
+    pub const vtable = Control.VTable{ .measure = measureFn, .arrange = core.noopArrange, .render = renderFn, .children = core.noopChildren, .native = .{ .widget = widgetFn }, .paint = paintFn, .semChecked = semCheckedFn };
 
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const Checkbox = @fieldParentPtr("control", c);
@@ -72,8 +72,7 @@ pub const Checkbox = struct {
     /// that reports the same `WidgetKind` through its own descriptor returns null, so a native-widget consumer never
     /// `@fieldParentPtr`s into a struct that is not a Checkbox.
     pub fn fromControl(c: *Control) ?*Checkbox {
-        if (c.vtable != &vtable) return null;
-        return @fieldParentPtr("control", c);
+        return core.downcast(Checkbox, c);
     }
 
     pub fn init(label: []const u8, checked: bool) Checkbox {
@@ -113,16 +112,8 @@ pub const Checkbox = struct {
         self.set(!self._checked);
     }
 
-    /// Enter or Space.
-    fn isActivate(ks: Keystroke) bool {
-        return switch (ks) {
-            .text => |cp| cp == ' ',
-            .chord => |ch| ch.key == .enter,
-        };
-    }
-
     fn onKeystroke(c: *Control, ks: Keystroke) bool {
-        if (isActivate(ks)) { // Space / Enter toggle
+        if (ks.isActivate()) { // Space / Enter toggle
             const self: *Checkbox = @fieldParentPtr("control", c);
             invokeAction(c, .toggle, self.invoke_caps) catch {}; // cap-gated; the handler flips the state
             return true;

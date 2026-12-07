@@ -49,7 +49,7 @@ pub const Image = struct {
         return self.src != null;
     }
 
-    const vtable = Control.VTable{
+    pub const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = core.noopArrange,
         .render = renderFn,
@@ -144,8 +144,7 @@ pub const Image = struct {
     /// The `Image` a control is, or null for any other kind (a host walking `Control`s that must treat
     /// an Image specially, as the native owner-draw island does).
     pub fn fromControl(c: *const Control) ?*const Image {
-        if (c.vtable != &vtable) return null;
-        return @fieldParentPtr("control", c);
+        return core.downcast(Image, c);
     }
 
     /// Rasterize the bound source into `out` (`w * h` words, `0x00RRGGBB`): `bg` everywhere, then the

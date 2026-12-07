@@ -53,7 +53,7 @@ pub const Slider = struct {
     /// pointer press presents the viewer's own.
     invoke_caps: core.CapSet = .{},
 
-    const vtable = Control.VTable{
+    pub const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = core.noopArrange,
         .render = renderFn,
@@ -151,8 +151,7 @@ pub const Slider = struct {
     /// projects `WidgetKind.slider` and so realizes as a trackbar — returns null, so a shared WM_HSCROLL
     /// handler can't `@fieldParentPtr`-mis-cast it and read garbage `min`/`max` (a real crash on Windows).
     pub fn fromControl(c: *Control) ?*Slider {
-        if (c.vtable != &vtable) return null;
-        return @fieldParentPtr("control", c);
+        return core.downcast(Slider, c);
     }
 
     /// Adjust value by one step in the given direction (+1 or -1). Clamps at bounds.
@@ -354,6 +353,11 @@ test "Slider: fromControl is vtable-guarded — a non-Slider control returns nul
     // win32 WM_HSCROLL crash). Any non-Slider control proves the guard; use a TextBlock.
     var tb = @import("text_block.zig").TextBlock.init("x");
     try testing.expect(Slider.fromControl(&tb.control) == null);
+    var sb = @import("scroll_bar.zig").ScrollBar.init(.vertical);
+    try testing.expect(core.downcast(Slider, &sb.control) == null);
+    try testing.expectEqual(&sl, core.downcast(Slider, &sl.control).?);
+    const csl: *const Slider = &sl;
+    try testing.expectEqual(csl, core.downcast(Slider, &csl.control).?);
 }
 
 test "Slider: setValue clamps to [min, max]" {

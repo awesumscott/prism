@@ -247,7 +247,7 @@ pub const ContextMenu = struct {
     /// Name-arena capacity (bytes of mnemonic-stripped label text across one menu level's items).
     pub const SEM_NAMES_CAP = sem_items.SEM_NAMES_CAP;
 
-    const vtable = Control.VTable{
+    pub const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = arrangeFn,
         .render = renderFn,
@@ -260,8 +260,7 @@ pub const ContextMenu = struct {
     /// that reports the same `WidgetKind` through its own descriptor returns null, so a native-widget consumer never
     /// `@fieldParentPtr`s into a struct that is not a ContextMenu.
     pub fn fromControl(c: *Control) ?*ContextMenu {
-        if (c.vtable != &vtable) return null;
-        return @fieldParentPtr("control", c);
+        return core.downcast(ContextMenu, c);
     }
 
     /// A menu over `items`, highlight on the first selectable row. An ordinary value: the semantic face is

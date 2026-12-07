@@ -234,6 +234,13 @@ pub const Keystroke = union(enum) {
             },
         };
     }
+    /// Space or Enter (no modifier test, as the activator controls always did).
+    pub fn isActivate(self: Keystroke) bool {
+        return switch (self) {
+            .text => |cp| cp == ' ',
+            .chord => |ch| ch.key == .enter,
+        };
+    }
     /// The Menu key, or Shift+F10.
     pub fn isContextRequest(self: Keystroke) bool {
         return switch (self) {
@@ -380,4 +387,11 @@ test "wire" {
     for ([_]u32{ 0x0D, 0x7F, 0xD800, 0x110000, 0x8000_1000, 0x8000_00FF, 0x8000_0000 | @as(u32, @backingInt(Key.shift_left)) }) |w| {
         try t.expectEqual(@as(?Keystroke, null), K.fromWire(w));
     }
+}
+
+test "Keystroke.isActivate: Space and Enter only" {
+    try std.testing.expect(Keystroke.char(' ').isActivate());
+    try std.testing.expect(Keystroke.key(.enter).isActivate());
+    try std.testing.expect(!Keystroke.char('a').isActivate());
+    try std.testing.expect(!Keystroke.key(.tab).isActivate());
 }

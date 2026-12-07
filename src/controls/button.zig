@@ -39,7 +39,7 @@ pub const Button = struct {
     /// Pointer must outlive the realize pass; typically `&theme.default`, `&theme.classic`, etc.
     theme: ?*const core.Theme = null,
 
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = core.noopArrange, .render = renderFn, .children = core.noopChildren, .native = .{ .widget = widgetFn }, .paint = paintFn };
+    pub const vtable = Control.VTable{ .measure = measureFn, .arrange = core.noopArrange, .render = renderFn, .children = core.noopChildren, .native = .{ .widget = widgetFn }, .paint = paintFn };
 
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const Button = @fieldParentPtr("control", c);
@@ -50,8 +50,7 @@ pub const Button = struct {
     /// that reports the same `WidgetKind` through its own descriptor returns null, so a native-widget consumer never
     /// `@fieldParentPtr`s into a struct that is not a Button.
     pub fn fromControl(c: *Control) ?*Button {
-        if (c.vtable != &vtable) return null;
-        return @fieldParentPtr("control", c);
+        return core.downcast(Button, c);
     }
 
     pub fn init(label: []const u8, actions: []const Action) Button {
@@ -61,16 +60,8 @@ pub const Button = struct {
         };
     }
 
-    /// Enter or Space.
-    fn isActivate(ks: Keystroke) bool {
-        return switch (ks) {
-            .text => |cp| cp == ' ',
-            .chord => |ch| ch.key == .enter,
-        };
-    }
-
     fn onKeystroke(c: *Control, ks: Keystroke) bool {
-        if (isActivate(ks)) { // Enter / Space activate
+        if (ks.isActivate()) { // Enter / Space activate
             const self: *Button = @fieldParentPtr("control", c);
             invokeAction(c, .invoke, self.invoke_caps) catch {}; // denied ⇒ no effect (cap-gated)
             return true;

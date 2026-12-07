@@ -112,7 +112,7 @@ pub const TreeView = struct {
     /// here by pushing it. Unset, the request is not taken and continues outward.
     on_context: ?*const fn (*Control, node: ?*TreeNode, x: u16, y: u16, ctx: ?*anyopaque) void = null,
 
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .native = .{ .widget = widgetFn }, .activate_at = onPointer, .paint = paintFn };
+    pub const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .native = .{ .widget = widgetFn }, .activate_at = onPointer, .paint = paintFn };
 
     /// The native `.tree` descriptor: the flattened (pre-order, depth-tagged) PROJECTED forest — exactly the
     /// visible rows the cell render + the semantic face expose, so a SysTreeView32 enumerates the same nodes
@@ -177,8 +177,7 @@ pub const TreeView = struct {
     /// vtable-guarded cast from `*Control` — returns null if `c` is not a TreeView. Used by the win32
     /// backend to route TVN_SELCHANGED back to the prism cursor without unsafe pointer arithmetic.
     pub fn fromControl(c: *Control) ?*TreeView {
-        if (c.vtable != &vtable) return null;
-        return @fieldParentPtr("control", c);
+        return core.downcast(TreeView, c);
     }
 
     /// Set the selection cursor to `row_index` (a visible-row index, 0-based). No-ops if out of range

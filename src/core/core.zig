@@ -70,6 +70,7 @@ pub const shownRectOf = control.shownRectOf;
 pub const noopArrange = control.noopArrange;
 pub const noopChildren = control.noopChildren;
 pub const noopMeasure = control.noopMeasure;
+pub const downcast = control.downcast;
 pub const noopRender = control.noopRender;
 pub const semantic_stub_vtable = control.semantic_stub_vtable;
 pub const WidgetKind = control.WidgetKind;

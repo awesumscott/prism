@@ -60,7 +60,7 @@ pub const WindowLeaf = struct {
     /// compositor's current incarnation for `handle`.
     incarnation: Incarnation,
 
-    const vtable = Control.VTable{
+    pub const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = arrangeFn,
         .render = renderFn,
@@ -121,8 +121,7 @@ pub const WindowLeaf = struct {
     /// leaves it must blit a window backing for, versus the nodes it only descends. Returns null for any
     /// other control type.
     pub fn fromControl(c: *Control) ?*WindowLeaf {
-        if (c.vtable != &vtable) return null;
-        return @fieldParentPtr("control", c);
+        return core.downcast(WindowLeaf, c);
     }
 
     // ── layout: greedy geometry, no cells ─────────────────────────────────────────────────────────────

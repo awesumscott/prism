@@ -145,17 +145,9 @@ pub const Expander = struct {
         return self_mut._expanded_children[0..1];
     }
 
-    /// Enter or Space.
-    fn isActivate(ks: Keystroke) bool {
-        return switch (ks) {
-            .text => |cp| cp == ' ',
-            .chord => |ch| ch.key == .enter,
-        };
-    }
-
     fn onKeystroke(c: *Control, ks: Keystroke) bool {
         const self: *Expander = @fieldParentPtr("control", c);
-        if (isActivate(ks)) {
+        if (ks.isActivate()) {
             self.toggle();
             return true;
         }

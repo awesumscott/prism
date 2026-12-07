@@ -144,17 +144,9 @@ pub const Tag = struct {
         _ = render.drawText(s, x, r.y, end, " ]", chrome);
     }
 
-    /// Enter or Space.
-    fn isActivate(ks: Keystroke) bool {
-        return switch (ks) {
-            .text => |cp| cp == ' ',
-            .chord => |ch| ch.key == .enter,
-        };
-    }
-
     fn onKeystroke(c: *Control, ks: Keystroke) bool {
         const self: *Tag = @fieldParentPtr("control", c);
-        if (!isActivate(ks) or !self.isClosable()) return false;
+        if (!ks.isActivate() or !self.isClosable()) return false;
         // The semantic path (cap-checked): a denied or disabled close is not consumed; an unwired one is (as before).
         invokeAction(c, self.kind.closable.verb, self.invoke_caps) catch |e| return e == error.NoHandler;
         return true;
