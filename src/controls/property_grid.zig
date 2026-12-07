@@ -613,7 +613,6 @@ test "PropertyGrid native paint: a sunken frame + a column divider + an accent s
     var pg = PropertyGrid.init(&rows);
     pg.name_width = 8;
     try pg.setSelected(1); // select Beta (row 1)
-    pg.control.native_paint = true;
     pg.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 48 };
     var ps = try PixelSurface.init(testing.allocator, 200, 48);
     defer ps.deinit(testing.allocator);
@@ -656,7 +655,6 @@ test "PropertyGrid native paint: a sunken frame + a column divider + an accent s
 test "PropertyGrid native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
     const rows = [_]PropertyRow{.{ .name = "A", .value = "1" }};
     var pg = PropertyGrid.init(&rows);
-    pg.control.native_paint = true;
     pg.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 48 };
     const cell_only = core.Theme{
         .bg = .black,
@@ -682,7 +680,7 @@ test "PropertyGrid native paint: the CELL render is UNCHANGED by the paint slot 
     defer core.glyphs.mode = saved;
 
     const rows = [_]PropertyRow{.{ .name = "AB", .value = "XY" }};
-    var pg = PropertyGrid.init(&rows); // native_paint = false (default)
+    var pg = PropertyGrid.init(&rows);
     pg.name_width = 4;
     _ = pg.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     pg.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
@@ -815,7 +813,6 @@ test "PropertyGrid native paint: an edit in progress paints the buffer, not the 
     var pg = PropertyGrid.init(&rows);
     pg.name_width = 4;
     try pg.setSelected(0);
-    pg.control.native_paint = true;
     pg.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 24 };
     var before = try PixelSurface.init(testing.allocator, 160, 24);
     defer before.deinit(testing.allocator);

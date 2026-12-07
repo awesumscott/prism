@@ -435,7 +435,6 @@ fn rgbaOf(c: Color) Rgba {
 }
 
 fn paintCb(cb: *Checkbox, ps: *PixelSurface, w: u16, h: u16) void {
-    cb.control.native_paint = true;
     cb.control.rect = .{ .x = 0, .y = 0, .w = w, .h = h };
     var painter = PixelPainter.init(ps, .{ .x = 0, .y = 0, .w = w, .h = h });
     cb.control.paint(&painter, cb.control.rect, &native_test_theme);
@@ -494,7 +493,6 @@ test "Checkbox native paint: a cell-only theme (pixel == null) does NOT engage (
     var ps = try PixelSurface.init(testing.allocator, 80, 16);
     defer ps.deinit(testing.allocator);
     var cb = Checkbox.init("On", true);
-    cb.control.native_paint = true;
     cb.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 16 };
     const cell_only = core.Theme{
         .bg = .black,
@@ -515,7 +513,7 @@ test "Checkbox native paint: a cell-only theme (pixel == null) does NOT engage (
 test "Checkbox native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
     core.glyphs.force(.ascii7);
     defer core.glyphs.mode = .auto;
-    var cb = Checkbox.init("Wrap", false); // native_paint = false (default)
+    var cb = Checkbox.init("Wrap", false);
     cb.marks = Checkbox.ascii;
     _ = cb.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell);
     cb.control.arrange(.{ .x = 0, .y = 0, .w = 8, .h = 1 });
@@ -572,7 +570,6 @@ fn hoverCbTheme(mix: u8) core.Theme {
 // outside the rect" checks bleed rather than a clip artifact.
 fn paintCbHover(cb: *Checkbox, th: *const core.Theme) !PixelSurface {
     var ps = try PixelSurface.init(testing.allocator, 96, 24);
-    cb.control.native_paint = true;
     cb.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 16 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 96, .h = 24 });
     cb.control.paint(&painter, cb.control.rect, th);

@@ -257,8 +257,8 @@ pub const OverlayLayer = struct {
     /// It cannot be `render` plus a cell→pixel flush: under a pixel `LayoutContext` the entry's rects are
     /// pixel coordinates, so a cell render of it writes at pixel-indexed cell positions — the same
     /// mispositioning the main tree's own pixel path exists to avoid. `adapter` is the CellAdapter
-    /// `paintSurface` falls back to for a node with no `paint` body; `setNativePaintAll` is the caller's
-    /// to run on the entry (the seam does it for the whole tree at layout time).
+    /// `paintSurface` falls back to for a node with no `paint` body; a paint-capable entry needs no
+    /// further setup to paint natively.
     ///
     /// The ARRANGE half matters beyond the pixels: `hitTest` requires absolute rects on the entry's
     /// CHILDREN, so a layer that was pushed but never composited hit-tests only to the entry root.

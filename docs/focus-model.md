@@ -149,10 +149,9 @@ one coherent change across the two repos (tracker 01KZTV4VN/01KZTTZMA/01KZVFJHY)
 ## Why not the alternatives
 
 **A per-`Control` field set by a tree walk** (`Control.host_focused` + a `setHostFocused(root, b)`
-recursion) is the shape the house idiom suggests — it is exactly `setNativePaintAll`
-(`core/control.zig`), which is load-bearing and landed. It is rejected because it makes a **stale copy
-per node**, and `setNativePaintAll`'s own documented failure mode is the proof: *"a paint-capable node
-left false renders a BLANK HOLE."* That is survivable for a mode flip run ONCE at init and never
+recursion) is the shape the house idiom suggests — it is exactly what the since-deleted
+`setNativePaintAll` was. It is rejected because it makes a **stale copy per node**, and that function's
+failure mode is the proof: a paint-capable node left false rendered a blank hole. That is survivable for a mode flip run ONCE at init and never
 changed. Window focus changes at runtime, and an application that rebuilds a subtree between two focus
 edges re-seeds the new nodes at the field's default — over-claiming focus for exactly the subtree that
 just changed. The one application with the live bug (Enix's `progman`) rebuilds its process pane on

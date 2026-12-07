@@ -433,7 +433,6 @@ test "ComboBox native paint: a sunken edit field + a raised drop-down arrow butt
     var ps = try PixelSurface.init(testing.allocator, 120, 24);
     defer ps.deinit(testing.allocator);
     var cb = ComboBox.initNamed("Fruit", &test_items);
-    cb.control.native_paint = true;
     cb.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 24 });
     cb.control.paint(&painter, cb.control.rect, &native_test_theme);
@@ -470,7 +469,6 @@ test "ComboBox native paint: a cell-only theme (pixel == null) does NOT engage (
     var ps = try PixelSurface.init(testing.allocator, 120, 24);
     defer ps.deinit(testing.allocator);
     var cb = ComboBox.initNamed("Fruit", &test_items);
-    cb.control.native_paint = true;
     cb.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
     const cell_only = core.Theme{
         .bg = .black,
@@ -490,7 +488,7 @@ test "ComboBox native paint: a cell-only theme (pixel == null) does NOT engage (
 
 test "ComboBox native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
     const items = [_][]const u8{"Go"};
-    var cb = ComboBox.initNamed("Lang", &items); // native_paint = false (default)
+    var cb = ComboBox.initNamed("Lang", &items);
     _ = cb.control.measure(.{ .w = 20, .h = 1 }, core.layout.cell);
     cb.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 1 });
     var s = try Surface.init(testing.allocator, 20, 1);
@@ -545,7 +543,6 @@ test "ComboBox native paint: the per-instance fg inks the text and the arrow, as
     defer ps.deinit(testing.allocator);
     var cb = ComboBox.initNamed("Fruit", &test_items);
     cb.fg = .magenta;
-    cb.control.native_paint = true;
     cb.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 24 });
     cb.control.paint(&painter, cb.control.rect, &native_test_theme);

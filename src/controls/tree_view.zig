@@ -1027,7 +1027,6 @@ test "TreeView native pointer: pixel y resolves to the correct row via nat_lh di
         .{ .label = "three" },
     };
     var tv = try TreeView.init(a, &roots);
-    tv.control.native_paint = true;
     _ = tv.control.measure(.{ .w = 200, .h = 200 }, nativeCtxPtr());
     tv.control.arrange(.{ .x = 0, .y = 0, .w = 200, .h = 200 });
 
@@ -1444,7 +1443,6 @@ test "TreeView native paint: a sunken frame + a branch marker + the cursor selec
     var roots = [_]TreeNode{ .{ .label = "src", .children = &src_kids }, .{ .label = "docs" } };
     var tv = try TreeView.init(a, &roots);
     tv.control.focused = true; // the accent FILL is the focused cue (01M8Y11TZ)
-    tv.control.native_paint = true;
     tv.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 96 };
 
     var ps = try PixelSurface.init(testing.allocator, 160, 96);
@@ -1481,7 +1479,6 @@ fn focusPaint(a: std.mem.Allocator, focused: bool, host_focused: bool) !PixelSur
     var tv = try TreeView.init(a, &roots);
     _ = tv.control.keystroke(Keystroke.key(.arrow_down)); // cursor → row 1
     tv.control.focused = focused;
-    tv.control.native_paint = true;
     tv.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 96 };
     var ps = try PixelSurface.init(testing.allocator, 160, 96);
     ps.host_focused = host_focused;
@@ -1551,7 +1548,6 @@ test "TreeView native paint: a cell-only theme (pixel == null) does NOT engage (
     const a = arena.allocator();
     var roots = [_]TreeNode{ .{ .label = "x" }, .{ .label = "y" } };
     var tv = try TreeView.init(a, &roots);
-    tv.control.native_paint = true;
     tv.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 96 };
     const cell_only = core.Theme{
         .bg = .black,
@@ -1575,7 +1571,7 @@ test "TreeView native paint: the CELL render is UNCHANGED (dual-mode invariant)"
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    var roots = [_]TreeNode{ .{ .label = "one" }, .{ .label = "two" } }; // native_paint = false default
+    var roots = [_]TreeNode{ .{ .label = "one" }, .{ .label = "two" } };
     var tv = try TreeView.init(a, &roots);
     var s = try layoutAndRender(&tv, testing.allocator, 12, 6);
     defer s.deinit(testing.allocator);
@@ -1784,7 +1780,6 @@ test "TreeView context request, pixel look: the same proof at the native pixel r
     };
     var tv = try TreeView.init(arena.allocator(), &roots);
     defer tv.deinit();
-    tv.control.native_paint = true;
     _ = tv.control.measure(.{ .w = 100, .h = 100 }, nativeCtxPtr());
     tv.control.arrange(.{ .x = 0, .y = 0, .w = 100, .h = 100 });
     try testing.expectEqual(@as(u16, 8), tv.nat_lh);
@@ -1883,7 +1878,6 @@ test "TreeView native: a row's shown rect is the band paintFn draws, indented pe
     var roots = [_]TreeNode{ .{ .label = "one", .children = &kids, .expanded = true }, .{ .label = "two" } };
     var tv = try TreeView.init(testing.allocator, &roots);
     defer tv.deinit();
-    tv.control.native_paint = true;
     tv.control.focused = true;
     _ = tv.control.measure(.{ .w = 160, .h = 96 }, nativeCtxPtr());
     tv.control.arrange(.{ .x = 0, .y = 0, .w = 160, .h = 96 });
@@ -1986,7 +1980,6 @@ test "TreeView native: paint and arrange read the row pitch layout measured, not
     var roots = [_]TreeNode{ .{ .label = "one" }, .{ .label = "two" } };
     var tv = try TreeView.init(testing.allocator, &roots);
     defer tv.deinit();
-    tv.control.native_paint = true;
     tv.control.focused = true;
     _ = tv.control.measure(.{ .w = 160, .h = 96 }, lctx);
     tv.control.arrange(.{ .x = 0, .y = 0, .w = 160, .h = 96 });

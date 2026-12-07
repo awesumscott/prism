@@ -429,7 +429,6 @@ fn rgbaOf(col: Color, is_bg: bool) Rgba {
 
 test "ColorPicker native paint: filled swatches + an accent focus ring on the selected one (defining)" {
     var cp = ColorPicker.init(.red); // index 1
-    cp.control.native_paint = true;
     cp.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 32 };
     var ps = try PixelSurface.init(testing.allocator, 160, 32);
     defer ps.deinit(testing.allocator);
@@ -458,7 +457,6 @@ test "ColorPicker native paint: filled swatches + an accent focus ring on the se
 
 test "ColorPicker native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
     var cp = ColorPicker.init(.red);
-    cp.control.native_paint = true;
     cp.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 32 };
     const cell_only = core.Theme{
         .bg = .black,
@@ -479,7 +477,7 @@ test "ColorPicker native paint: a cell-only theme does NOT engage (no crash; sur
 }
 
 test "ColorPicker native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
-    var cp = ColorPicker.init(.black); // native_paint = false (default)
+    var cp = ColorPicker.init(.black);
     _ = cp.control.measure(.{ .w = COLOR_PICKER_W, .h = COLOR_PICKER_H }, core.layout.cell);
     cp.control.arrange(.{ .x = 0, .y = 0, .w = COLOR_PICKER_W, .h = COLOR_PICKER_H });
     var s = try Surface.init(testing.allocator, COLOR_PICKER_W, COLOR_PICKER_H);
@@ -506,7 +504,6 @@ test "ColorPicker native: measure under the native context sizes the chips it pa
     // Eight chips, each at least a line plus its frame wide, with the control gap between them.
     try testing.expect(d.w >= SWATCH_COUNT * (ctx.line_height + 2 * ctx.fieldInset()));
     cp.control.arrange(.{ .x = 0, .y = 0, .w = d.w, .h = d.h });
-    cp.control.native_paint = true;
     var ps = try PixelSurface.init(testing.allocator, d.w, d.h);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = d.w, .h = d.h });

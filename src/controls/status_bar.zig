@@ -492,7 +492,6 @@ fn rgbaOf(c: Color, is_bg: bool) Rgba {
 test "StatusBar native paint: a SUNKEN band — shadow top/left, lit bottom/right edge; pane text inked" {
     const panes = [_][]const u8{ "Ready", "Ln 1" };
     var sb = StatusBar.init(&panes);
-    sb.control.native_paint = true;
     sb.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
     var ps = try PixelSurface.init(testing.allocator, 120, 24);
     defer ps.deinit(testing.allocator);
@@ -525,7 +524,6 @@ test "StatusBar native paint: a SUNKEN band — shadow top/left, lit bottom/righ
 test "StatusBar native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
     const panes = [_][]const u8{ "A", "B" };
     var sb = StatusBar.init(&panes);
-    sb.control.native_paint = true;
     sb.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
     const cell_only = core.Theme{
         .bg = .black,
@@ -546,7 +544,7 @@ test "StatusBar native paint: a cell-only theme (pixel == null) does NOT engage 
 }
 
 test "StatusBar native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
-    const panes = [_][]const u8{ "AAA", "BBB" }; // native_paint = false (default)
+    const panes = [_][]const u8{ "AAA", "BBB" };
     var sb = StatusBar.init(&panes);
     _ = sb.control.measure(.{ .w = 20, .h = 1 }, core.layout.cell);
     sb.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 1 });
@@ -562,7 +560,6 @@ test "StatusBar native paint: a long pane text is clipped to its own pane (01M97
     const panes = [_][]const u8{ "WWWWWWWWWWWW", "" };
     const widths = [_]u16{ 30, 0 };
     var sb = StatusBar.initWidths(&panes, &widths);
-    sb.control.native_paint = true;
     sb.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 24 };
     var ps = try PixelSurface.init(testing.allocator, 160, 24);
     defer ps.deinit(testing.allocator);

@@ -510,7 +510,6 @@ test "RichText native paint: each run inks its own fg color, laid inline" {
         .{ .text = "B", .fg = .cyan },
     };
     var rt = RichText.init(&runs);
-    rt.control.native_paint = true;
     rt.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 8 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 8 });
     rt.control.paint(&painter, rt.control.rect, &native_test_theme);
@@ -538,7 +537,6 @@ test "RichText native paint: a cell-only theme (pixel == null) does NOT engage (
     defer ps.deinit(testing.allocator);
     const runs = [_]Run{.{ .text = "Hi", .fg = .green }};
     var rt = RichText.init(&runs);
-    rt.control.native_paint = true;
     rt.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 8 };
     const cell_only = core.Theme{
         .bg = .black,
@@ -560,7 +558,7 @@ test "RichText native paint: the CELL render is UNCHANGED (dual-mode invariant)"
     const runs = [_]Run{
         .{ .text = "ab", .fg = .red },
         .{ .text = "cd", .fg = .blue },
-    }; // native_paint = false (default)
+    };
     var rt = RichText.init(&runs);
     var s = try Surface.init(testing.allocator, 20, 1);
     defer s.deinit(testing.allocator);

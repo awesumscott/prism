@@ -259,7 +259,6 @@ fn rgbaOf(col: Color, is_bg: bool) Rgba {
 
 test "Tooltip native paint: a raised bevel frame + the advisory text inked fg (the defining feature)" {
     var tip = Tooltip.init("Hi");
-    tip.control.native_paint = true;
     tip.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 24 };
     var ps = try PixelSurface.init(testing.allocator, 64, 24);
     defer ps.deinit(testing.allocator);
@@ -288,7 +287,6 @@ test "Tooltip native paint: a raised bevel frame + the advisory text inked fg (t
 
 test "Tooltip native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
     var tip = Tooltip.init("Hi");
-    tip.control.native_paint = true;
     tip.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 24 };
     const cell_only = core.Theme{
         .bg = .black,
@@ -313,7 +311,7 @@ test "Tooltip native paint: the CELL render is UNCHANGED by the paint slot (dual
     glyphs.force(.ascii7);
     defer glyphs.mode = saved;
 
-    var tip = Tooltip.init("Hi"); // native_paint = false (default)
+    var tip = Tooltip.init("Hi");
     var layer = OverlayLayer{};
     const r = Tooltip.rectFor("Hi", .{ .x = 0, .y = 0, .w = 1, .h = 1 }, .{ .w = 20, .h = 8 });
     _ = try layer.push(&tip.control, r, null);

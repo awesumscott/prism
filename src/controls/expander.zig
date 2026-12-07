@@ -376,7 +376,6 @@ test "Expander native paint: the disclosure marker reads `+` collapsed and `-` e
     defer ps_c.deinit(testing.allocator);
     var content_c = TextBlock.init("body");
     var exp_c = Expander.init("Section", &content_c.control);
-    exp_c.control.native_paint = true;
     exp_c.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 12 };
     var p_c = PixelPainter.init(&ps_c, .{ .x = 0, .y = 0, .w = 80, .h = 12 });
     exp_c.control.paint(&p_c, exp_c.control.rect, &native_test_theme);
@@ -388,7 +387,6 @@ test "Expander native paint: the disclosure marker reads `+` collapsed and `-` e
     var content_e = TextBlock.init("body");
     var exp_e = Expander.init("Section", &content_e.control);
     exp_e.toggle(); // expand
-    exp_e.control.native_paint = true;
     exp_e.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 12 };
     var p_e = PixelPainter.init(&ps_e, .{ .x = 0, .y = 0, .w = 80, .h = 12 });
     exp_e.control.paint(&p_e, exp_e.control.rect, &native_test_theme);
@@ -403,7 +401,6 @@ test "Expander native paint: a cell-only theme (pixel == null) does NOT engage (
     defer ps.deinit(testing.allocator);
     var content = TextBlock.init("body");
     var exp = Expander.init("Section", &content.control);
-    exp.control.native_paint = true;
     exp.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 12 };
     const cell_only = core.Theme{
         .bg = .black,
@@ -427,7 +424,7 @@ test "Expander native paint: the CELL render is UNCHANGED (dual-mode invariant)"
     defer glyphs.mode = saved;
 
     var content = TextBlock.init("body");
-    var exp = Expander.init("Hi", &content.control); // native_paint = false (default)
+    var exp = Expander.init("Hi", &content.control);
     _ = exp.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     exp.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
     var s = try Surface.init(testing.allocator, 20, 5);

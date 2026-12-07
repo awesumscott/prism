@@ -506,7 +506,6 @@ test "NumericUpDown native paint: a SUNKEN value field + RAISED spin buttons (de
     var ps = try PixelSurface.init(testing.allocator, 96, 24);
     defer ps.deinit(testing.allocator);
     var nud = try NumericUpDown.init(.{ .min = 0, .max = 100, .step = 1, .value = 42 });
-    nud.control.native_paint = true;
     nud.control.rect = .{ .x = 0, .y = 0, .w = 96, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 96, .h = 24 });
     nud.control.paint(&painter, nud.control.rect, &native_test_theme);
@@ -527,7 +526,6 @@ test "NumericUpDown native paint: a cell-only theme (pixel == null) does NOT eng
     var ps = try PixelSurface.init(testing.allocator, 96, 24);
     defer ps.deinit(testing.allocator);
     var nud = try NumericUpDown.init(.{ .min = 0, .max = 100, .step = 1, .value = 42 });
-    nud.control.native_paint = true; // opted in...
     nud.control.rect = .{ .x = 0, .y = 0, .w = 96, .h = 24 };
     const cell_only = core.Theme{
         .bg = .black,
@@ -550,7 +548,7 @@ test "NumericUpDown native paint: the CELL render is UNCHANGED (dual-mode invari
     glyphs.force(.ascii7);
     defer glyphs.mode = saved;
 
-    var nud = try NumericUpDown.init(.{ .min = 0, .max = 100, .step = 1, .value = 42 }); // native_paint = false (default)
+    var nud = try NumericUpDown.init(.{ .min = 0, .max = 100, .step = 1, .value = 42 });
     _ = nud.control.measure(.{ .w = 20, .h = 1 }, core.layout.cell);
     nud.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 1 });
     var s = try Surface.init(testing.allocator, 20, 1);
@@ -605,7 +603,6 @@ test "NumericUpDown: a bound signal at NaN / -0.2 / 1e20 renders clamped text, n
         // native paint
         var ps = try PixelSurface.init(testing.allocator, 96, 24);
         defer ps.deinit(testing.allocator);
-        nud.control.native_paint = true;
         nud.control.rect = .{ .x = 0, .y = 0, .w = 96, .h = 24 };
         var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 96, .h = 24 });
         nud.control.paint(&painter, nud.control.rect, &native_test_theme);

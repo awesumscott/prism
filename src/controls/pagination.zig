@@ -561,7 +561,6 @@ fn rgbaOf(col: Color, is_bg: bool) Rgba {
 
 test "Pagination native paint: a panel band + a raised accent button under the current page (defining)" {
     var pg = Pagination.init(5, 2); // current = page 2 (0-based)
-    pg.control.native_paint = true;
     pg.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 20 };
     var ps = try PixelSurface.init(testing.allocator, 200, 20);
     defer ps.deinit(testing.allocator);
@@ -585,7 +584,6 @@ test "Pagination native paint: a panel band + a raised accent button under the c
 
 test "Pagination native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
     var pg = Pagination.init(5, 0);
-    pg.control.native_paint = true;
     pg.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 20 };
     const cell_only = core.Theme{
         .bg = .black,
@@ -610,7 +608,7 @@ test "Pagination native paint: the CELL render is UNCHANGED by the paint slot (d
     glyphs.force(.ascii7);
     defer glyphs.mode = saved;
 
-    var pg = Pagination.init(3, 1); // native_paint = false (default)
+    var pg = Pagination.init(3, 1);
     _ = pg.control.measure(.{ .w = 40, .h = 5 }, core.layout.cell);
     pg.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 5 });
     var s = try Surface.init(testing.allocator, 40, 5);

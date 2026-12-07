@@ -428,7 +428,6 @@ fn rgbaOf(col: Color, is_bg: bool) Rgba {
 
 test "DatePicker native paint: a sunken field + the formatted date inked (the defining feature)" {
     var dp = try DatePicker.init(2025, 6, 15);
-    dp.control.native_paint = true;
     dp.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 24 };
     var ps = try PixelSurface.init(testing.allocator, 160, 24);
     defer ps.deinit(testing.allocator);
@@ -456,7 +455,6 @@ test "DatePicker native paint: a sunken field + the formatted date inked (the de
 
 test "DatePicker native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
     var dp = try DatePicker.init(2025, 6, 15);
-    dp.control.native_paint = true;
     dp.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 24 };
     const cell_only = core.Theme{
         .bg = .black,
@@ -477,7 +475,7 @@ test "DatePicker native paint: a cell-only theme does NOT engage (no crash; surf
 }
 
 test "DatePicker native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
-    var dp = try DatePicker.init(2025, 6, 15); // native_paint = false (default)
+    var dp = try DatePicker.init(2025, 6, 15);
     _ = dp.control.measure(.{ .w = 24, .h = DATE_PICKER_H }, core.layout.cell);
     dp.control.arrange(.{ .x = 0, .y = 0, .w = 24, .h = DATE_PICKER_H });
     var s = try Surface.init(testing.allocator, 24, DATE_PICKER_H);
@@ -524,7 +522,6 @@ test "DatePicker native: the calendar starts below a native-control-high header 
     try testing.expectEqual(hdr, dp.calendar.control.rect.y); // not y + 1
     try testing.expectEqual(d.h - hdr, dp.calendar.control.rect.h);
     // The painted header field is that same height: its sunken frame's lit bottom row is the row above the grid.
-    dp.control.native_paint = true;
     var ps = try PixelSurface.init(testing.allocator, d.w, d.h);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = d.w, .h = d.h });
@@ -560,7 +557,6 @@ test "DatePicker: the header is painted from the stored height, not the painter'
     // A host whose painter font is taller than the font the picker was measured in: the layout (calendar
     // placement) used `_header_h`, so the field's sunken frame must end exactly there.
     dp._header_h = 40;
-    dp.control.native_paint = true;
     var ps = try pixel_surface.PixelSurface.init(testing.allocator, d.w, d.h);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = d.w, .h = d.h });

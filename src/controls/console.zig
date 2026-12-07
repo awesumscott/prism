@@ -930,7 +930,6 @@ test "Console native paint: a sunken frame + a scrollback text pixel + the input
     c.prompt = "> ";
     c.appendLine("hello");
     _ = c.control.keystroke(Keystroke.char('x')); // input buffer "x", caret at 1
-    c.control.native_paint = true;
     c.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 48 };
     c.control.focused = true;
 
@@ -984,7 +983,6 @@ test "Console native paint: a sunken frame + a scrollback text pixel + the input
 test "Console native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
     var c = ConsoleTyped(16, 32, 32).init();
     c.appendLine("data");
-    c.control.native_paint = true;
     c.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 48 };
     const cell_only = core.Theme{
         .bg = .black,
@@ -1009,7 +1007,7 @@ test "Console native paint: the CELL render is UNCHANGED (dual-mode invariant)" 
     core.glyphs.force(.ascii7);
     defer core.glyphs.mode = saved;
 
-    var c = ConsoleTyped(16, 32, 32).init(); // native_paint = false (default)
+    var c = ConsoleTyped(16, 32, 32).init();
     c.prompt = "$ ";
     c.appendLine("output");
     _ = c.control.keystroke(Keystroke.char('c'));
@@ -1035,7 +1033,6 @@ test "Console native scroll: the painted top scrollback row follows scroll_up (m
         const sl = std.mem.print(&buf, "line{d}", .{i}) catch unreachable;
         c.appendLine(sl);
     }
-    c.control.native_paint = true;
     // pad = 6, lh = 8. h = 48 → inner.h = 36 → total_rows = 4 → sb_rows = 3.
     const W: u32 = 120;
     const H: u32 = 48;

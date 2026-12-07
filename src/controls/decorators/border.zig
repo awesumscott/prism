@@ -350,7 +350,6 @@ fn rgbaOf(col: Color) Rgba {
     return palette[paletteIndex(col, false)];
 }
 fn paintBorderNative(bd: *Border, ps: *PixelSurface, w: u16, h: u16) void {
-    bd.control.native_paint = true;
     bd.control.rect = .{ .x = 0, .y = 0, .w = w, .h = h };
     var painter = PixelPainter.init(ps, .{ .x = 0, .y = 0, .w = w, .h = h });
     bd.control.paint(&painter, bd.control.rect, &native_test_theme);
@@ -386,7 +385,6 @@ test "Border native paint: a cell-only theme does NOT engage (no crash; surface 
     var ps = try PixelSurface.init(testing.allocator, 32, 24);
     defer ps.deinit(testing.allocator);
     var bd = Border.init(&t.control);
-    bd.control.native_paint = true;
     bd.control.rect = .{ .x = 0, .y = 0, .w = 32, .h = 24 };
     const cell_only = core.Theme{
         .bg = .black,
@@ -401,18 +399,6 @@ test "Border native paint: a cell-only theme does NOT engage (no crash; surface 
     try testing.expect(!bd.control.paintEngages(&cell_only));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 32, .h = 24 });
     bd.control.paint(&painter, bd.control.rect, &cell_only); // must not crash
-    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
-}
-
-test "Border native paint: opt-OUT (native_paint=false) does not engage even with a pixel theme" {
-    var t = TextBlock.init("x");
-    var ps = try PixelSurface.init(testing.allocator, 32, 24);
-    defer ps.deinit(testing.allocator);
-    var bd = Border.init(&t.control); // native_paint defaults false
-    try testing.expect(!bd.control.paintEngages(&native_test_theme));
-    bd.control.rect = .{ .x = 0, .y = 0, .w = 32, .h = 24 };
-    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 32, .h = 24 });
-    bd.control.paint(&painter, bd.control.rect, &native_test_theme);
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 

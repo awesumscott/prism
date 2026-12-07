@@ -509,7 +509,6 @@ test "ScrollBar: a bound signal at NaN, -0.2 or 1e20 reads clamped and every loo
             var ps = try pixel_surface.PixelSurface.init(testing.allocator, 40, 40);
             defer ps.deinit(testing.allocator);
             var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 40, .h = 40 });
-            sb.control.native_paint = true;
             sb.control.rect = .{ .x = 0, .y = 0, .w = if (o == .vertical) 16 else 40, .h = if (o == .vertical) 40 else 16 };
             sb.control.paint(&painter, sb.control.rect, &pixel_test_theme);
         }
@@ -725,7 +724,6 @@ test "ScrollBar native paint: a raised thumb sits in the track between raised ar
     var sb = ScrollBar.init(.vertical);
     sb.value = 0.0;
     sb.thumb_ratio = 0.3;
-    sb.control.native_paint = true;
     sb.control.rect = .{ .x = 0, .y = 0, .w = 16, .h = 120 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 16, .h = 120 });
     sb.control.paint(&painter, sb.control.rect, &native_test_theme);
@@ -752,7 +750,6 @@ test "ScrollBar native paint: a cell-only theme (pixel == null) does NOT engage 
     var ps = try PixelSurface.init(testing.allocator, 16, 120);
     defer ps.deinit(testing.allocator);
     var sb = ScrollBar.init(.vertical);
-    sb.control.native_paint = true;
     sb.control.rect = .{ .x = 0, .y = 0, .w = 16, .h = 120 };
     const cell_only = core.Theme{
         .bg = .black,
@@ -771,7 +768,7 @@ test "ScrollBar native paint: a cell-only theme (pixel == null) does NOT engage 
 }
 
 test "ScrollBar native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
-    var sb = ScrollBar.init(.vertical); // native_paint = false (default)
+    var sb = ScrollBar.init(.vertical);
     const sz = sb.control.measure(.{ .w = 1, .h = 12 }, core.layout.cell);
     try testing.expectEqual(@as(u16, 1), sz.w);
     try testing.expectEqual(@as(u16, 12), sz.h);

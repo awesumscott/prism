@@ -55,7 +55,6 @@ pub const ContextRequest = core.ContextRequest; // what `Control.on_context_requ
 pub const ContentView = core.ContentView; // `VTable.content_view`: where a control shows its children (scroll offset + clip)
 pub const shownRect = core.shownRect; // where a control is SHOWN on the surface (null when scrolled/clipped out)
 pub const shownRectOf = core.shownRectOf; // the same for a rect in the control's own space (a caret)
-pub const setNativePaintAll = core.setNativePaintAll; // flip a whole tree into the native-paint projection
 pub const WidgetKind = core.WidgetKind; // native-widget projection: the neutral widget kind…
 pub const Sash = core.Sash; // a split container's draggable strip (`VTable.sash`)
 pub const NativeWidget = core.NativeWidget; // …and its descriptor (caption + toggle state)

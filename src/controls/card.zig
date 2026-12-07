@@ -312,7 +312,6 @@ fn rgbaBgOf(col: Color) Rgba {
     return palette[paletteIndex(col, true)];
 }
 fn paintCardNative(card: *Card, ps: *PixelSurface, w: u16, h: u16) void {
-    card.control.native_paint = true;
     card.control.rect = .{ .x = 0, .y = 0, .w = w, .h = h };
     var painter = PixelPainter.init(ps, .{ .x = 0, .y = 0, .w = w, .h = h });
     card.control.paint(&painter, card.control.rect, &native_test_theme);
@@ -357,7 +356,6 @@ test "Card native paint: a cell-only theme does NOT engage (no crash; surface st
     var card = Card.init("T", &tb.control);
     var ps = try PixelSurface.init(testing.allocator, 48, 32);
     defer ps.deinit(testing.allocator);
-    card.control.native_paint = true;
     card.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 32 };
     const cell_only = core.Theme{
         .bg = .black,

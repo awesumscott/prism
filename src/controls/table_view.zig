@@ -6,7 +6,7 @@
 //! CONTROL COLUMNS — a `Column` may set `buttons` (one `CellButton` per data row) to make its cells an
 //! embedded interactive `Button` (a `DataGridViewButtonColumn` equivalent) instead of text. Such cells
 //! participate in hit-testing/`pointerDown` (the button's cap-checked `.invoke`), the cell cursor (Enter on
-//! the focused cell fires its action), `native_paint` (the embedded `Button`'s own beveled paint, reused —
+//! the focused cell fires its action), native paint (the embedded `Button`'s own beveled paint, reused —
 //! no new mechanism), and the semantic projection (an actionable `.button` child, not a `.field`). The
 //! per-row action handler rides `Control.ctx` (views.md), so it reaches the owning View/app knowing the row.
 //!
@@ -229,7 +229,6 @@ pub const TableView = struct {
                         btn.* = Button.init(cb.label, acts);
                         btn.control.ctx = cb.ctx; // handler reaches its target without @fieldParentPtr
                         btn.invoke_caps = cb.invoke_caps;
-                        btn.control.native_paint = true; // engaged when TableView.paintFn drives btn.paint (native)
                         field_kids[ci] = &btn.control;
                         continue;
                     }
@@ -1772,7 +1771,6 @@ test "TableView native paint: a sunken grid frame + raised header + an accent se
     var tbl = try TableView.init(a, &cols, &rows);
     _ = tbl.control.keystroke(Keystroke.key(.arrow_down)); // Down → row 1 selected (cursor)
     tbl.control.focused = true; // the accent FILL is the focused cue (01M8Y11TZ)
-    tbl.control.native_paint = true;
     tbl.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 96 };
 
     var ps = try PixelSurface.init(testing.allocator, 160, 96);
@@ -1809,7 +1807,6 @@ fn focusPaint(a: std.mem.Allocator, focused: bool, host_focused: bool) !PixelSur
     var tbl = try TableView.init(a, &cols, &rows);
     _ = tbl.control.keystroke(Keystroke.key(.arrow_down)); // cursor → row 1
     tbl.control.focused = focused;
-    tbl.control.native_paint = true;
     tbl.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 120 };
     var ps = try PixelSurface.init(testing.allocator, 160, 120);
     ps.host_focused = host_focused;
@@ -1853,7 +1850,6 @@ test "TableView native paint: a cell-only theme (pixel == null) does NOT engage 
     const a = arena.allocator();
     const rows = [_][]const []const u8{&.{ "x", "y" }};
     var tbl = try TableView.init(a, &sample_cols, &rows);
-    tbl.control.native_paint = true;
     tbl.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 64 };
     const cell_only = core.Theme{
         .bg = .black,
@@ -1879,7 +1875,7 @@ test "TableView native paint: the CELL render is UNCHANGED (dual-mode invariant)
     const a = arena.allocator();
     const rows = [_][]const []const u8{ &.{"one"}, &.{"two"} };
     const cols = [_]Column{.{ .title = "T", .width = 8 }};
-    var tbl = try TableView.init(a, &cols, &rows); // native_paint = false (default)
+    var tbl = try TableView.init(a, &cols, &rows);
     _ = tbl.control.keystroke(Keystroke.key(.arrow_down)); // Down → row 1 selected
     var s = try layoutAndRender(&tbl, testing.allocator, 12, 6);
     defer s.deinit(testing.allocator);
@@ -2212,7 +2208,6 @@ test "TableView control column native paint: the embedded Button paints a bevele
     const cols = [_]Column{ .{ .title = "Name", .width = 6 }, .{ .title = "Act", .width = 6, .buttons = &btns } };
     const rows = [_][]const []const u8{ &.{ "alpha", "-" }, &.{ "beta", "-" } };
     var tbl = try TableView.init(a, &cols, &rows);
-    tbl.control.native_paint = true;
     tbl.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 96 };
 
     var ps = try PixelSurface.init(testing.allocator, 200, 96);
@@ -2326,7 +2321,6 @@ test "TableView native paint: the focused cell (row+col cursor) gets sem_state.f
     tbl.setRowCursor(.at(1));
     tbl.col_cursor = 1;
     tbl.refreshCellFocus(); // the SAME edge-time recompute onKeystroke's Left/Right performs
-    tbl.control.native_paint = true;
     tbl.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 96 };
 
     var ps = try PixelSurface.init(testing.allocator, 200, 96);
@@ -2372,7 +2366,6 @@ test "TableView native virt: cursor-follow scrolls the window; the cursor row pa
     const cols = [_]Column{.{ .title = "Name", .width = 6 }};
     var tbl = try TableView.init(a, &cols, &row_ptrs);
     tbl.control.focused = true; // the accent FILL is the focused cue (01M8Y11TZ)
-    tbl.control.native_paint = true;
     _ = tbl.control.measure(.{ .w = 400, .h = 100 }, nativeCtx()); // 3 data rows visible
     tbl.control.arrange(.{ .x = 0, .y = 0, .w = 400, .h = 100 });
     try testing.expectEqual(@as(usize, 3), tbl.dataViewportRows());
@@ -2904,7 +2897,6 @@ test "TableView native: paint places each cell at the column advance layout meas
     const cols = [_]Column{ .{ .title = "Name", .width = 6 }, .{ .title = "Act", .width = 6, .buttons = &btns } };
     const rows = [_][]const []const u8{ &.{ "alpha", "-" }, &.{ "beta", "-" } };
     var tbl = try TableView.init(a, &cols, &rows);
-    tbl.control.native_paint = true;
     _ = tbl.control.measure(.{ .w = 200, .h = 96 }, lctx);
     tbl.control.arrange(.{ .x = 0, .y = 0, .w = 200, .h = 96 });
     try testing.expectEqual(@as(u16, 6), tbl.nat_cw);

@@ -454,8 +454,6 @@ test "RadioButton native paint: a center dot appears when selected, absent when 
     var group = Signal(usize).init(0); // index 0 selected
     var ra = RadioButton.init("A", 0, &group); // selected
     var rb = RadioButton.init("B", 1, &group); // not selected
-    ra.control.native_paint = true;
-    rb.control.native_paint = true;
     ra.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 16 };
     rb.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 16 };
 
@@ -482,7 +480,6 @@ test "RadioButton native paint: a center dot appears when selected, absent when 
 test "RadioButton native paint: focused draws a focus ring in the accent color" {
     var group = Signal(usize).init(0);
     var ra = RadioButton.init("A", 0, &group);
-    ra.control.native_paint = true;
     ra.control.focused = true;
     ra.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 16 };
     var ps = try PixelSurface.init(testing.allocator, 80, 16);
@@ -504,7 +501,6 @@ test "RadioButton native paint: focused draws a focus ring in the accent color" 
 test "RadioButton native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
     var group = Signal(usize).init(0);
     var ra = RadioButton.init("A", 0, &group);
-    ra.control.native_paint = true;
     ra.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 16 };
     const cell_only = core.Theme{
         .bg = .black,
@@ -526,7 +522,7 @@ test "RadioButton native paint: a cell-only theme (pixel == null) does NOT engag
 
 test "RadioButton native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
     var group = Signal(usize).init(0);
-    var ra = RadioButton.init("X", 0, &group); // native_paint = false (default)
+    var ra = RadioButton.init("X", 0, &group);
     _ = ra.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell);
     ra.control.arrange(.{ .x = 0, .y = 0, .w = 8, .h = 1 });
     var s = try Surface.init(testing.allocator, 8, 1);
@@ -584,7 +580,6 @@ fn hoverRbTheme(mix: u8) core.Theme {
 // 96x24 surface, painter clipped to all of it, the control in its 80x16 corner.
 fn paintRbHover(rb: *RadioButton, th: *const core.Theme) !PixelSurface {
     var ps = try PixelSurface.init(testing.allocator, 96, 24);
-    rb.control.native_paint = true;
     rb.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 16 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 96, .h = 24 });
     rb.control.paint(&painter, rb.control.rect, th);

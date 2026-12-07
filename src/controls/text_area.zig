@@ -1611,7 +1611,6 @@ test "native paint: a SUNKEN frame, shadow top/left and lit bottom/right" {
     defer ps.deinit(testing.allocator);
     var ta = TextArea.init();
     typeStr(&ta, "A");
-    ta.control.native_paint = true;
     ta.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 48 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 48 });
     ta.control.paint(&painter, ta.control.rect, &native_test_theme);
@@ -1625,7 +1624,6 @@ test "native paint: a SUNKEN frame, shadow top/left and lit bottom/right" {
 test "native paint: the tail window engages when the caret is at the end of lines that exceed the field" {
     // Paint divergence between a caret at the end (tail window) and at the start (top window) on one content.
     var ta = TextAreaTyped(128).init();
-    ta.control.native_paint = true;
     ta.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 48 };
     for ([_][]const u8{ "a", "b", "c", "d", "e", "f", "g", "h", "i", "j" }) |l| ta.appendLine(l);
 
@@ -1652,7 +1650,6 @@ test "native paint: a cell-only theme (pixel == null) does not engage, no crash"
     var ps = try PixelSurface.init(testing.allocator, 64, 48);
     defer ps.deinit(testing.allocator);
     var ta = TextArea.init();
-    ta.control.native_paint = true;
     ta.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 48 };
     const cell_only = core.Theme{
         .bg = .black,
@@ -1674,7 +1671,7 @@ test "native paint: the cell render is unchanged (dual-mode invariant)" {
     const saved = core.glyphs.mode;
     core.glyphs.force(.ascii7);
     defer core.glyphs.mode = saved;
-    var ta = TextArea.init(); // native_paint = false
+    var ta = TextArea.init();
     typeStr(&ta, "Hi");
     _ = ta.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     ta.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
@@ -1688,7 +1685,6 @@ test "native paint: the cell render is unchanged (dual-mode invariant)" {
 test "native: the measured height is nativeLinesH, so all 3 lines paint inside the rect (01M970B8R)" {
     var ta = TextArea.init();
     try ta.setText("one\ntwo\nthree");
-    ta.control.native_paint = true;
     const pm = core.PixelMetrics{};
     const ctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
     const d = ta.control.measure(.{ .w = 200, .h = 200 }, ctx);
@@ -1740,7 +1736,6 @@ test "a long line wraps to the field width on the cell face" {
 
 test "the pixel face wraps at the same breaks" {
     var ta = TextAreaTyped(128).init();
-    ta.control.native_paint = true;
     try ta.setText("aaaa bbbb cccc");
     const pm = core.PixelMetrics{};
     const ctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);

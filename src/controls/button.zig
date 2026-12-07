@@ -420,7 +420,6 @@ fn rgbaOf(c: Color) Rgba {
 // Drive a Button's native `paint` into a fresh PixelSurface. Arranges the button at `(0,0,w,h)` in
 // PIXEL coordinates (the pixel backend's arrange unit) and dispatches paintFn directly.
 fn paintNative(b: *Button, ps: *PixelSurface, w: u16, h: u16) void {
-    b.control.native_paint = true;
     b.control.rect = .{ .x = 0, .y = 0, .w = w, .h = h };
     var painter = PixelPainter.init(ps, .{ .x = 0, .y = 0, .w = w, .h = h });
     b.control.paint(&painter, b.control.rect, &native_test_theme);
@@ -537,7 +536,6 @@ test "Button native paint: a cell-only theme (pixel == null) does NOT engage nat
     var ps = try PixelSurface.init(testing.allocator, 48, 24);
     defer ps.deinit(testing.allocator);
     var b = Button.init("Go", &.{});
-    b.control.native_paint = true; // opted in...
     b.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 24 };
     const cell_only_theme = core.Theme{
         .bg = .black,
@@ -557,23 +555,10 @@ test "Button native paint: a cell-only theme (pixel == null) does NOT engage nat
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
-test "Button native paint: opt-OUT (native_paint = false) does not engage even with a pixel theme" {
-    // The default Button keeps the cell behavior on the pixel backend (CellAdapter blit) — native paint is
-    // strictly opt-in. paintEngages is false, so paintFn no-ops and leaves the surface to the fallback.
-    var ps = try PixelSurface.init(testing.allocator, 48, 24);
-    defer ps.deinit(testing.allocator);
-    var b = Button.init("Go", &.{}); // native_paint defaults to false
-    try testing.expect(!b.control.paintEngages(&native_test_theme));
-    b.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 24 };
-    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 48, .h = 24 });
-    b.control.paint(&painter, b.control.rect, &native_test_theme);
-    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p); // nothing native drawn
-}
-
 test "Button native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
-    // Adding the `paint` vtable + native_paint flag must not perturb the existing cell projection. Render the
+    // Adding the `paint` vtable must not perturb the existing cell projection. Render the
     // default-theme Button through the cell path and assert the same contract the cell tests already pin.
-    var b = Button.init("Go", &.{}); // native_paint = false, elevation = .raised (defaults)
+    var b = Button.init("Go", &.{}); // elevation = .raised (defaults)
     var s = try Surface.init(testing.allocator, 6, 1); // default theme (black/green)
     defer s.deinit(testing.allocator);
     renderButton(&b, &s);
@@ -593,7 +578,6 @@ const hover_h: u16 = 24;
 // "byte-equal outside the rect" is a real check on bleed and not a clip artifact.
 fn paintHoverFixture(b: *Button, theme: *const Theme) !PixelSurface {
     var ps = try PixelSurface.init(testing.allocator, 64, 32);
-    b.control.native_paint = true;
     b.control.rect = .{ .x = 0, .y = 0, .w = hover_w, .h = hover_h };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 32 });
     b.control.paint(&painter, b.control.rect, theme);

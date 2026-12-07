@@ -906,7 +906,6 @@ fn rgbaOf(col: Color) Rgba {
 fn paintSplitNative(sv: *SplitView, ps: *PixelSurface, w: u16, h: u16) void {
     const pm = core.PixelMetrics{};
     _ = sv.control.measure(.{ .w = w, .h = h }, pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm));
-    sv.control.native_paint = true;
     sv.control.rect = .{ .x = 0, .y = 0, .w = w, .h = h };
     var painter = PixelPainter.init(ps, .{ .x = 0, .y = 0, .w = w, .h = h });
     sv.control.paint(&painter, sv.control.rect, &native_test_theme);
@@ -952,7 +951,6 @@ test "SplitView native paint: a cell-only theme does NOT engage (no crash; surfa
     var sv = SplitView.init(&a.control, &b.control);
     var ps = try PixelSurface.init(testing.allocator, 40, 24);
     defer ps.deinit(testing.allocator);
-    sv.control.native_paint = true;
     sv.control.rect = .{ .x = 0, .y = 0, .w = 40, .h = 24 };
     const cell_only = core.Theme{
         .bg = .black,
@@ -1457,7 +1455,6 @@ test "SplitView native: the gap, the hit zone and the painted grip are all sash_
     // Painted: the bevel's lit left edge at the strip's first column, the shadow at its last, nothing beyond.
     var ps = try PixelSurface.init(testing.allocator, 100, 40);
     defer ps.deinit(testing.allocator);
-    sv.control.native_paint = true;
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 100, .h = 40 });
     sv.control.paint(&painter, sv.control.rect, &native_test_theme);
     try testing.expectEqual(rgbaOf(.cyan), ps.get(sash.x, 20));

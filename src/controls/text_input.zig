@@ -1062,7 +1062,6 @@ test "TextInput native paint: a SUNKEN frame — shadow top/left, lit bottom/rig
     defer ps.deinit(testing.allocator);
     var ti = TextInput.init();
     ti.setText("Hi");
-    ti.control.native_paint = true;
     ti.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 24 });
     ti.control.paint(&painter, ti.control.rect, &native_test_theme);
@@ -1081,7 +1080,6 @@ test "TextInput native paint: focused draws a focus ring + caret in the accent c
     defer ps.deinit(testing.allocator);
     var ti = TextInput.init();
     ti.setText("Hi");
-    ti.control.native_paint = true;
     ti.control.focused = true;
     ti.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 24 });
@@ -1105,7 +1103,6 @@ test "TextInput native paint: a cell-only theme (pixel == null) does NOT engage 
     defer ps.deinit(testing.allocator);
     var ti = TextInput.init();
     ti.setText("Hi");
-    ti.control.native_paint = true;
     ti.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 24 };
     const cell_only = core.Theme{
         .bg = .black,
@@ -1124,7 +1121,7 @@ test "TextInput native paint: a cell-only theme (pixel == null) does NOT engage 
 }
 
 test "TextInput native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
-    var ti = TextInput.init(); // native_paint = false (default)
+    var ti = TextInput.init();
     ti.setText("AB");
     _ = ti.control.measure(.{ .w = 20, .h = 1 }, core.layout.cell);
     ti.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 1 });
@@ -1156,7 +1153,6 @@ test "TextInput native paint: caret x tracks cursor index (not always end-of-tex
 
     var ti = TextInput.init();
     ti.setText("AB"); // caret = 2 (end)
-    ti.control.native_paint = true;
     ti.control.focused = true;
     ti.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 24 };
 
@@ -1184,7 +1180,6 @@ test "TextInput native paint: selection range is highlighted with accent fill" {
     defer ps.deinit(testing.allocator);
     var ti = TextInput.init();
     ti.setText("ABC");
-    ti.control.native_paint = true;
     ti.control.focused = true;
     ti.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 24 };
 

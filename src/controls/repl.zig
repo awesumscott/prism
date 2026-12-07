@@ -470,16 +470,15 @@ pub fn ReplTyped(
         /// pixels of its own — the embedded `Console` owns the ENTIRE visual (scrollback + input row +
         /// caret). So, exactly as `renderFn` delegates the cell render, this delegates the pixel paint to
         /// the Console's `paintFn`. The Console is NOT a tree child (`childrenFn` returns `&.{}`), so the
-        /// dispatcher never reaches it directly; we thread the outer control's focus AND `native_paint`
-        /// opt-in into the embedded Console's control at paint time (the "thread owner state into the
-        /// child's own fields, never via a stored back-pointer" rule) so its `paintEngages` gate fires.
+        /// dispatcher never reaches it directly; we thread the outer control's focus
+        /// into the embedded Console's control at paint time (the "thread owner state into the
+        /// child's own fields, never via a stored back-pointer" rule).
         /// No-op fallback when not engaged (CellAdapter owns the cell projection — the dual-mode invariant).
         fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
             const self: *const Self = @fieldParentPtr("control", c);
-            if (!c.paintEngages(theme)) return; // cell-only theme / opt-out: leave the CellAdapter fallback
+            if (!c.paintEngages(theme)) return; // cell-only theme: leave the CellAdapter fallback
             const console_ctrl = @constCast(&self.console.control);
             console_ctrl.focused = c.focused;
-            console_ctrl.native_paint = c.native_paint;
             self.console.control.vtable.paint.?(&self.console.control, painter_opaque, rect, theme);
         }
     };
@@ -1078,7 +1077,6 @@ test "Repl native paint: a sunken frame + the input line is legible in native mo
     var r = TestRepl.init();
     r.appendLine("previous output");
     inline for ("ls") |ch| _ = r.control.keystroke(Keystroke.char(ch)); // input buffer "ls"
-    r.control.native_paint = true;
     r.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 48 };
     r.control.focused = true;
 
@@ -1117,7 +1115,6 @@ test "Repl native paint: a sunken frame + the input line is legible in native mo
 test "Repl native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
     var r = TestRepl.init();
     r.appendLine("data");
-    r.control.native_paint = true;
     r.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 48 };
     const cell_only = core.Theme{
         .bg = .black,
@@ -1142,7 +1139,7 @@ test "Repl native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
     core.glyphs.force(.ascii7);
     defer core.glyphs.mode = saved;
 
-    var r = TestRepl.init(); // native_paint = false (default)
+    var r = TestRepl.init();
     r.console.prompt = "> ";
     r.appendLine("output");
     _ = r.control.keystroke(Keystroke.char('x'));
@@ -1165,7 +1162,6 @@ test "Repl native scroll: the painted scrollback window follows the Console's sc
         const sl = std.mem.print(&buf, "line{d}", .{i}) catch unreachable;
         r.appendLine(sl);
     }
-    r.control.native_paint = true;
     const W: u32 = 120;
     const H: u32 = 48; // pad=6, lh=8 → inner.h=36 → total_rows=4 → sb_rows=3
     r.control.rect = .{ .x = 0, .y = 0, .w = @intCast(W), .h = @intCast(H) };
@@ -1295,7 +1291,6 @@ test "Repl popup seam: under a native pixel look the popup rect is in pixels and
     var ps = try PixelSurface.init(testing.allocator, 300, 200);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 300, .h = 200 });
-    popup.control.native_paint = true;
     popup.control.rect = rect;
     popup.control.paint(&painter, rect, &theme);
     const ink = pixel_surface.default_palette[pixel_surface.paletteIndex(.green, false)];

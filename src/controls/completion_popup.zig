@@ -812,7 +812,6 @@ test "CompletionPopup native paint: a sunken panel + an accent-filled selection-
     var cp = CompletionPopup.init(&sample_candidates);
     cp.show();
     cp.move(1); // select "beta" (row 1)
-    cp.control.native_paint = true;
     cp.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 64 };
 
     var ps = try PixelSurface.init(testing.allocator, 120, 64);
@@ -842,7 +841,6 @@ test "CompletionPopup native paint: a sunken panel + an accent-filled selection-
 test "CompletionPopup native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
     var cp = CompletionPopup.init(&sample_candidates);
     cp.show();
-    cp.control.native_paint = true;
     cp.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 64 };
     const cell_only = core.Theme{
         .bg = .black,
@@ -867,7 +865,7 @@ test "CompletionPopup native paint: the CELL render is UNCHANGED (dual-mode inva
     glyphs.force(.ascii7);
     defer glyphs.mode = saved;
 
-    var cp = CompletionPopup.init(&sample_candidates); // native_paint = false (default)
+    var cp = CompletionPopup.init(&sample_candidates);
     cp.show();
     cp.move(1); // select "beta"
 

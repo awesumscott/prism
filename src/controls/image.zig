@@ -434,7 +434,7 @@ const native_test_theme = core.Theme{
     .border = .green,
     .bevel_light = .white,
     .bevel_dark = .black,
-    .pixel = .{}, // non-null ⇒ pixel-capable ⇒ paintEngages() is true when native_paint=true
+    .pixel = .{}, // non-null ⇒ pixel-capable ⇒ paintEngages() is true
 };
 
 const cell_only_theme = core.Theme{
@@ -456,13 +456,12 @@ fn hasNonZeroPixel(pixels: []const Rgba) bool {
 }
 
 test "Image native paint: paintFn writes pixels (etched frame + marker visible in native mode)" {
-    // A 160×64 image box arranged at the origin; native_paint = true.
+    // A 160×64 image box arranged at the origin.
     // After paintFn the pixel buffer must be non-zero: the etched frame writes bevel_light (white =
     // 0xFFFFFF non-zero) even when bg = black (0x000000 = 0). So hasNonZeroPixel catches the frame.
     const PX_W: u32 = 160;
     const PX_H: u32 = 64;
     var img = Image.init("logo"); // non-empty alt so the left-aligned path exercises too
-    img.control.native_paint = true;
     img.control.rect = .{ .x = 0, .y = 0, .w = @intCast(PX_W), .h = @intCast(PX_H) };
 
     var pixels: [PX_W * PX_H]Rgba = @splat(0);
@@ -486,7 +485,6 @@ test "Image native paint: no-alt marker path writes pixels (centered marker in e
     const PX_W: u32 = 120;
     const PX_H: u32 = 48;
     var img = Image.init(""); // empty alt ⇒ centred "[?]" path
-    img.control.native_paint = true;
     img.control.rect = .{ .x = 0, .y = 0, .w = @intCast(PX_W), .h = @intCast(PX_H) };
 
     var pixels: [PX_W * PX_H]Rgba = @splat(0);
@@ -509,7 +507,6 @@ test "Image native paint: a cell-only theme (pixel == null) does NOT engage (no 
     const PX_W: u32 = 120;
     const PX_H: u32 = 48;
     var img = Image.init("x");
-    img.control.native_paint = true;
     img.control.rect = .{ .x = 0, .y = 0, .w = @intCast(PX_W), .h = @intCast(PX_H) };
 
     try testing.expect(!img.control.paintEngages(&cell_only_theme)); // guard: confirms no-engage
@@ -531,13 +528,13 @@ test "Image native paint: a cell-only theme (pixel == null) does NOT engage (no 
 }
 
 test "Image native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
-    // native_paint = false (default) → cell renderFn is the only active path.
+    // Cell renderFn is the only active path here.
     // Verifies the paint vtable does NOT disturb the cell projection when not engaged.
     const saved = glyphs.mode;
     glyphs.force(.ascii7);
     defer glyphs.mode = saved;
 
-    var img = Image.initSized("test", 6, 4); // native_paint = false (default)
+    var img = Image.initSized("test", 6, 4);
     _ = img.control.measure(.{ .w = 20, .h = 10 }, core.layout.cell);
     img.control.arrange(.{ .x = 0, .y = 0, .w = 6, .h = 4 });
     var s = try Surface.init(testing.allocator, 6, 4);
@@ -582,7 +579,6 @@ test "Image pixels: a source paints differently from none, and its centre is the
     var fb: [320 * 240]u32 = undefined;
     @memset(&fb, 0x00123456);
     var img = Image.init("fb");
-    img.control.native_paint = true;
     img.control.rect = .{ .x = 0, .y = 0, .w = 320, .h = 240 };
 
     var with_buf: [320 * 240]Rgba = @splat(0);
@@ -601,7 +597,6 @@ test "Image pixels: a source paints differently from none, and its centre is the
 test "Image pixels: an integer scale covers each source pixel with exactly its block" {
     const src = [_]u32{ 0x00AA0000, 0x0000BB00, 0x000000CC, 0x00DDDD00 };
     var img = Image.init("");
-    img.control.native_paint = true;
     img.control.rect = .{ .x = 0, .y = 0, .w = 4, .h = 4 };
     img.bindPixels(2, 2, &src);
     var buf: [16]Rgba = @splat(0);
@@ -620,7 +615,6 @@ test "Image pixels: nothing is written outside the painter clip, something insid
     const canary: Rgba = 0x00FEDCBA;
     const src: [16]u32 = @splat(0x00112233);
     var img = Image.init("");
-    img.control.native_paint = true;
     img.control.rect = .{ .x = 4, .y = 4, .w = 8, .h = 8 };
     img.bindPixels(4, 4, &src);
     var buf: [256]Rgba = @splat(canary);
@@ -659,7 +653,6 @@ test "Image pixels: a new frame in the bound buffer shows only after invalidate(
     const Scheduler = @import("../scheduling/scheduling.zig").Scheduler;
     var fb: [16]u32 = @splat(0x00111111);
     var img = Image.init("");
-    img.control.native_paint = true;
     img.bindPixels(4, 4, &fb);
     const m = core.PixelMetrics{};
     var sched = Scheduler.init(&img.control);
@@ -730,7 +723,6 @@ test "Image.sourcePoint: the blit centre is the source centre, the letterbox is 
 test "Image.sourcePoint agrees with where the blit paints each source pixel" {
     const src = [_]u32{ 0x00AA0000, 0x0000BB00, 0x000000CC, 0x00DDDD00 };
     var img = Image.init("");
-    img.control.native_paint = true;
     img.control.rect = .{ .x = 0, .y = 0, .w = 7, .h = 5 }; // 2x2 at scale 2, centred: x from 1, y from 0 (5 - 4 = 1 / 2)
     img.bindPixels(2, 2, &src);
     var buf: [35]Rgba = @splat(0);
@@ -752,7 +744,6 @@ test "Image.sourcePoint agrees with where the blit paints each source pixel" {
 test "Image.renderSourceInto: the DIB the native island blits matches the pixel paint, bg in the letterbox" {
     const src = [_]u32{ 0x00AA0000, 0x0000BB00, 0x000000CC, 0x00DDDD00 };
     var img = Image.init("");
-    img.control.native_paint = true;
     img.control.rect = .{ .x = 0, .y = 0, .w = 7, .h = 5 };
     img.bindPixels(2, 2, &src);
     var buf: [35]Rgba = @splat(0);

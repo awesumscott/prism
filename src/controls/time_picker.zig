@@ -512,7 +512,6 @@ fn rgbaOf(col: Color, is_bg: bool) Rgba {
 
 test "TimePicker native paint: a sunken field + the formatted time inked (the defining feature)" {
     var tp = TimePicker.init(14, 5);
-    tp.control.native_paint = true;
     tp.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
     var ps = try PixelSurface.init(testing.allocator, 120, 24);
     defer ps.deinit(testing.allocator);
@@ -540,7 +539,6 @@ test "TimePicker native paint: a sunken field + the formatted time inked (the de
 
 test "TimePicker native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
     var tp = TimePicker.init(14, 5);
-    tp.control.native_paint = true;
     tp.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
     const cell_only = core.Theme{
         .bg = .black,
@@ -565,7 +563,7 @@ test "TimePicker native paint: the CELL render is UNCHANGED by the paint slot (d
     glyphs.force(.ascii7);
     defer glyphs.mode = saved;
 
-    var tp = TimePicker.init(14, 5); // native_paint = false (default)
+    var tp = TimePicker.init(14, 5);
     _ = tp.control.measure(.{ .w = 20, .h = 1 }, core.layout.cell);
     tp.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 1 });
     var s = try Surface.init(testing.allocator, 20, 1);
@@ -592,7 +590,6 @@ test "TimePicker native: measure under the native context sizes the field it pai
     try testing.expectEqual(ctx.nativeControlH(100), d.h); // not one pixel
     try testing.expect(d.w >= ctx.textWidth("00:00") + 2 * ctx.fieldInset() + ctx.line_height);
     tp.control.arrange(.{ .x = 0, .y = 0, .w = d.w, .h = d.h });
-    tp.control.native_paint = true;
     var ps = try PixelSurface.init(testing.allocator, d.w, d.h);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = d.w, .h = d.h });

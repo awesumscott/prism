@@ -1105,7 +1105,7 @@ const PixelPainter = pixel_surface.PixelPainter;
 const CellAdapter = pixel_surface.CellAdapter;
 const Rgba = pixel_surface.Rgba;
 
-/// A pixel-capable theme (pixel != null ⇒ `paintEngages` true when native_paint is set). Cell tokens
+/// A pixel-capable theme (pixel != null ⇒ `paintEngages` true). Cell tokens
 /// match `theme.default` (black/green identity); `.accent` = yellow (the scrollbar thumb ink).
 const sv_native_theme = core.Theme{
     .bg = .black,
@@ -1174,7 +1174,6 @@ test "ScrollViewer native paint: vertical scroll blits the correct child band; s
     var sp = StackPanel.init(&kids);
     var sv = ScrollViewer.init(testing.allocator, &sp.control);
     defer sv.deinit();
-    core.setNativePaintAll(&sv.control); // native_paint on the whole tree (the harness's job)
 
     const pctx = pixel_surface.layoutContext(pixel_surface.font8x8_metrics);
     const W: u16 = 16;
@@ -1212,7 +1211,6 @@ test "ScrollViewer native paint: SUB-CELL scroll shifts content by the exact pix
     var sp = StackPanel.init(&kids);
     var sv = ScrollViewer.init(testing.allocator, &sp.control);
     defer sv.deinit();
-    core.setNativePaintAll(&sv.control);
 
     const pctx = pixel_surface.layoutContext(pixel_surface.font8x8_metrics);
     const W: u16 = 8;
@@ -1247,7 +1245,6 @@ test "ScrollViewer native paint: content outside the viewport is clipped (pixel 
     var sp = StackPanel.init(&kids);
     var sv = ScrollViewer.init(testing.allocator, &sp.control);
     defer sv.deinit();
-    core.setNativePaintAll(&sv.control);
 
     const pctx = pixel_surface.layoutContext(pixel_surface.font8x8_metrics);
     // Surface 16×24; viewport placed at y=4, only 16px tall → rows [0,4) and [20,24) are OUTSIDE it.
@@ -1278,7 +1275,6 @@ test "ScrollViewer native paint: paintFn is a no-op under a cell-only theme (dua
     var sp = StackPanel.init(&kids);
     var sv = ScrollViewer.init(testing.allocator, &sp.control);
     defer sv.deinit();
-    sv.control.native_paint = true;
     try testing.expect(!sv.control.paintEngages(&sv_cell_theme)); // cell theme ⇒ paint does NOT engage
 
     const pctx = pixel_surface.layoutContext(pixel_surface.font8x8_metrics);
@@ -1308,7 +1304,6 @@ test "ScrollViewer native paint: pixel scrollbar thumb renders and moves down wh
     var sv = ScrollViewer.init(testing.allocator, &sp.control);
     defer sv.deinit();
     sv.show_scrollbar = true;
-    core.setNativePaintAll(&sv.control);
 
     const pctx = pixel_surface.layoutContext(pixel_surface.font8x8_metrics);
     const W: u16 = 24;
@@ -1381,7 +1376,6 @@ test "ScrollViewer paintFn: PixelSurface scratch OOM (scroll_viewer.zig:428) inc
     var t = TextBlock.init("x");
     var sv = ScrollViewer.init(failing.allocator(), &t.control);
     defer sv.deinit();
-    core.setNativePaintAll(&sv.control);
 
     const pctx = pixel_surface.layoutContext(pixel_surface.font8x8_metrics);
     _ = sv.control.measure(.{ .w = 16, .h = 8 }, pctx);
@@ -1404,7 +1398,6 @@ test "ScrollViewer paintFn: CellAdapter scratch OOM (scroll_viewer.zig:436) incr
     var t = TextBlock.init("x");
     var sv = ScrollViewer.init(failing.allocator(), &t.control);
     defer sv.deinit();
-    core.setNativePaintAll(&sv.control);
 
     const pctx = pixel_surface.layoutContext(pixel_surface.font8x8_metrics);
     _ = sv.control.measure(.{ .w = 16, .h = 8 }, pctx);
@@ -1425,7 +1418,6 @@ test "ScrollViewer paintFn: a HEALTHY allocator never increments child_composite
     var t = TextBlock.init("x");
     var sv = ScrollViewer.init(testing.allocator, &t.control);
     defer sv.deinit();
-    core.setNativePaintAll(&sv.control);
 
     const pctx = pixel_surface.layoutContext(pixel_surface.font8x8_metrics);
     _ = sv.control.measure(.{ .w = 16, .h = 8 }, pctx);
@@ -1582,7 +1574,6 @@ test "ScrollViewer native paint: a wheeled viewer paints differently from an unw
     var sp = StackPanel.init(&kids);
     var sv = ScrollViewer.init(testing.allocator, &sp.control);
     defer sv.deinit();
-    core.setNativePaintAll(&sv.control);
     const pm = core.PixelMetrics{};
     const pctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
     _ = sv.control.measure(.{ .w = 16, .h = 16 }, pctx);
@@ -1719,7 +1710,6 @@ test "ScrollViewer native paint: an ATLAS line straddling the band's top edge is
     var sp = StackPanel.init(&kids);
     var sv = ScrollViewer.init(testing.allocator, &sp.control);
     defer sv.deinit();
-    core.setNativePaintAll(&sv.control);
     const W: u16 = 16;
     const H: u16 = 16;
     _ = sv.control.measure(.{ .w = W, .h = H }, pixel_surface.layoutContext(metrics));

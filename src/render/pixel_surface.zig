@@ -1481,8 +1481,8 @@ pub fn lerpRgba(c0: Rgba, c1: Rgba, i: u32, span: u32) Rgba {
 /// native-widget arc", "Backend selection"). `.cell` rasterizes the control's cell `render` body to pixels
 /// (the `CellAdapter` path — the terminal look, first-class); `.native` dispatches the control's optional
 /// `paint` body (the self-rendered graphical widget). This is the EFFECTIVE backend a `BackendPolicy`
-/// resolves to for a given theme — distinct from a control's per-instance `native_paint` opt-in, which is
-/// the FINER gate that runs INSIDE a control's `paint` body once `.native` is chosen for the surface.
+/// resolves to for a given theme. A paint-capable control has no per-instance opt-in: once `.native` is chosen
+/// for the surface, its `paint` body runs, and `paintEngages` is just `theme.pixel != null`.
 pub const Backend = enum { cell, native };
 
 /// `BackendPolicy` — the per-surface render-backend selection (arc S7). It LAYERS two inputs:
@@ -1497,9 +1497,8 @@ pub const Backend = enum { cell, native };
 ///
 /// Per-surface, never global (multi-window mixed-mode — the purity rule, rendering-projections.md). The
 /// default policy (`.{}` — no override) reproduces the theme-default: native on a pixel theme, cell otherwise.
-/// This is ORTHOGONAL to a control's `native_paint`: the policy picks the surface's MODE; a control that
-/// opted OUT (`native_paint = false`, so its `paintEngages` is false) still force-falls to its cell render
-/// even on a `.native` surface — the per-control opt-out survives, layered beneath the surface policy.
+/// The policy picks the surface's MODE for every node at once; no control can opt out of a `.native` surface
+/// (a paint-capable node on one always paints natively, see `Control.paintEngages`).
 pub const BackendPolicy = struct {
     /// Program-override: `null` = follow the theme default; otherwise force this backend (subject to the
     /// cell-theme veto in `resolve`).
@@ -1640,9 +1639,8 @@ fn intersectRect(a: PixelRect, b: PixelRect) PixelRect {
 /// `theme` to an effective `Backend`, then:
 ///
 ///   * `.native` AND `root.hasPaint()` ⇒ dispatch the control's `paint` body (the graphical widget). The
-///     control's own `paintEngages` (its per-instance `native_paint` opt-in × `theme.pixel != null`) is the
-///     FINER gate inside that body: a control that opted out leaves the painter untouched, so its already-
-///     rendered cells (the caller flushed nothing yet) stay — see the note below.
+///     control's own `paintEngages` (`theme.pixel != null`) is the gate inside that body, already
+///     true here because `.native` resolves only on a pixel-capable theme.
 ///   * otherwise ⇒ `adapter.flush()` (the CellAdapter rasterization — the first-class cell look). This is the
 ///     path a force-cell surface, a cell theme, OR a paintless control takes.
 ///
@@ -2899,7 +2897,6 @@ test "S7 dual-mode invariant: a force-cell surface produces IDENTICAL pixels to 
 
     // ── A) native theme, FORCE-CELL override ──
     var a = ctrls.Button.init("Go", &.{});
-    a.control.native_paint = true; // opted in — but the surface forces cell, so it must NOT paint native
     a.control.arrange(.{ .x = 0, .y = 0, .w = 6, .h = 1 }); // "[ Go ]" = 6 cols
     var ps_a = try PixelSurface.init(testing.allocator, 48, 8); // 6×1 cells at 8px
     defer ps_a.deinit(testing.allocator);
@@ -2911,7 +2908,6 @@ test "S7 dual-mode invariant: a force-cell surface produces IDENTICAL pixels to 
 
     // ── B) cell theme, default policy (no override) ──
     var b = ctrls.Button.init("Go", &.{});
-    b.control.native_paint = true; // identical control; the cell theme alone must keep it cell
     b.control.arrange(.{ .x = 0, .y = 0, .w = 6, .h = 1 });
     var ps_b = try PixelSurface.init(testing.allocator, 48, 8);
     defer ps_b.deinit(testing.allocator);
@@ -2925,7 +2921,7 @@ test "S7 dual-mode invariant: a force-cell surface produces IDENTICAL pixels to 
     try testing.expectEqualSlices(u32, ps_b.pixels, ps_a.pixels);
 
     // And both equal the pure CellAdapter rasterization (no native paint slipped in anywhere).
-    var c = ctrls.Button.init("Go", &.{}); // native_paint = false: a plain cell button
+    var c = ctrls.Button.init("Go", &.{}); // a plain cell button
     c.control.arrange(.{ .x = 0, .y = 0, .w = 6, .h = 1 });
     var ps_c = try PixelSurface.init(testing.allocator, 48, 8);
     defer ps_c.deinit(testing.allocator);
@@ -3950,7 +3946,7 @@ test "strokeCircle: clips to the painter rect (S1 containment)" {
 // (StackPanel) is paintless ⇒ a CELL node in the native recursion, but its `renderFn` writes ONLY
 // `fillBackground` (blank cells) — so even though the pixel arrange puts its `c.rect` in PIXEL units
 // (cell coords its renderFn would mis-place), blanks are blanks: its `flushRegion` paints background,
-// and every interactive leaf opts into `native_paint` so it is painted OVER that fill by the recursion.
+// and every interactive leaf paints natively OVER that fill by the recursion.
 // The cell-render-coord vs native-pixel-rect divergence (the open-question's hazard) therefore never
 // manifests, because no LEAF participates as a cell node — they are all native. This is the design's
 // "arrange the whole tree once on the pixel context" honored by an ALL-NATIVE interactive tree.
@@ -3961,15 +3957,12 @@ test "S10 showcase NATIVE: real Border⊃StackPanel⊃[Button,Checkbox] arranged
     core.glyphs.force(.unicode);
     defer core.glyphs.mode = .auto;
 
-    // The representative tree. Every interactive leaf opts into native_paint (the all-native contract).
+    // The representative tree. Every interactive leaf paints natively (the all-native contract).
     var btn = ctrls.Button.init("Run", &.{});
-    btn.control.native_paint = true;
     var chk = ctrls.Checkbox.init("ready", true);
-    chk.control.native_paint = true;
     var kids = [_]*core.Control{ &btn.control, &chk.control };
     var panel = ctrls.StackPanel.init(&kids); // layout-only, paintless ⇒ a cell node (blank fill only)
     var frame = deco.Border.init(&panel.control); // native frame (paint body)
-    frame.control.native_paint = true; // opt the frame into native paint too (the all-native container)
 
     // Arrange on the PIXEL LayoutContext: Border inset = textWidth("│")×line_height = 8×8 px (one cell),
     // so children land cell-aligned in pixels — the open-question's coordinate reconciliation.
@@ -4007,7 +4000,7 @@ test "S10 showcase NATIVE: real Border⊃StackPanel⊃[Button,Checkbox] arranged
 
     // The Button painted natively: its bevel frame lights the top edge with bevel_light (white). The
     // button sits at the StackPanel's first row inside the frame — its arranged pixel rect top-left.
-    // Its native paint engaged (opt-in × pixel theme) — proven by a lit bevel edge at its rect origin.
+    // Its native paint engaged (pixel theme) — proven by a lit bevel edge at its rect origin.
     try testing.expect(btn.control.paintEngages(&s7_native_theme));
     const bx: u32 = @intCast(btn.control.rect.x);
     const by: u32 = @intCast(btn.control.rect.y);
@@ -4022,7 +4015,6 @@ test "TextBlock native paint agrees with measure: '_' (bottom-row ink) survives 
     // the rect origin (vertically centered only when the rect is TALLER than one line).
     const ctrls = @import("../controls/controls.zig");
     var tb = ctrls.TextBlock.init("_");
-    tb.control.native_paint = true;
     const pctx = layoutContext(font8x8_metrics);
     const d = tb.control.measure(.{ .w = 80, .h = 8 }, pctx);
     try testing.expectEqual(@as(u16, 8), d.w); // one glyph: 8 px — the exact-fit arrange below is the trap
@@ -4043,39 +4035,31 @@ test "TextBlock native paint agrees with measure: '_' (bottom-row ink) survives 
     try testing.expectEqual(fg, ps.get(7, 7)); // rightmost column of the full-width underscore row
 }
 
-test "setNativePaintAll flips a whole tree: every node engages native paint on a pixel theme" {
+test "a paint-capable node mounted after the first frame paints on a native surface with no per-node setup" {
     const ctrls = @import("../controls/controls.zig");
     const deco = @import("../controls/decorators/decorators.zig");
 
-    // A representative tree: a native frame ⊃ layout-only panel ⊃ [Button, Checkbox] — none opted in yet.
     var btn = ctrls.Button.init("Run", &.{});
     var chk = ctrls.Checkbox.init("ready", true);
     var kids = [_]*core.Control{ &btn.control, &chk.control };
     var panel = ctrls.StackPanel.init(&kids);
     var frame = deco.Border.init(&panel.control);
 
-    // Precondition: a fresh tree paints NOTHING native (every base flag defaults false).
-    try testing.expect(!frame.control.native_paint);
-    try testing.expect(!btn.control.native_paint);
-    try testing.expect(!chk.control.native_paint);
-    try testing.expect(!panel.control.native_paint);
-
-    // The single generic tree walk — the harness flips an arbitrary tree without knowing its types.
-    core.setNativePaintAll(&frame.control);
-
-    // Every node — interactive leaf, paintless layout panel, and the container — now carries the flag.
-    try testing.expect(frame.control.native_paint);
-    try testing.expect(btn.control.native_paint);
-    try testing.expect(chk.control.native_paint);
-    try testing.expect(panel.control.native_paint);
-
-    // And the paint-capable nodes ENGAGE on a pixel theme (no blank holes): the base decision reads the
-    // base flag, so every control reports true through `Control.paintEngages`.
+    // Nothing was ever walked or flagged: every node engages on a pixel theme, none on a cell theme.
     try testing.expect(frame.control.paintEngages(&s7_native_theme));
     try testing.expect(btn.control.paintEngages(&s7_native_theme));
     try testing.expect(chk.control.paintEngages(&s7_native_theme));
-    // A cell-only theme still vetoes (the flag is set, but the theme is not pixel-capable).
     try testing.expect(!btn.control.paintEngages(&s7_cell_theme));
+
+    // A late-mounted control really paints: arrange it and paint straight through the native dispatcher.
+    btn.control.arrange(.{ .x = 0, .y = 0, .w = 48, .h = 16 });
+    var ps = try PixelSurface.init(testing.allocator, 48, 16);
+    defer ps.deinit(testing.allocator);
+    ps.theme = &default_pixel_theme;
+    var adapter = try CellAdapter.init(testing.allocator, &ps);
+    defer adapter.deinit(testing.allocator);
+    paintControlPolicy(&btn.control, &ps, &s7_native_theme, &adapter, .{});
+    try testing.expectEqual(default_pixel_theme.resolveCell(.white, false), ps.get(0, 0)); // the button's lit bevel corner: not a blank hole
 }
 
 test "S10 showcase CELL: the SAME tree on a cell theme is PIXEL-IDENTICAL to the legacy CellAdapter flush" {
@@ -4090,9 +4074,7 @@ test "S10 showcase CELL: the SAME tree on a cell theme is PIXEL-IDENTICAL to the
     const buildAndFlush = struct {
         fn run(alloc: std.mem.Allocator, force_cell: bool, native_theme: bool) ![]u32 {
             var btn = ctrls.Button.init("Run", &.{});
-            btn.control.native_paint = true;
             var chk = ctrls.Checkbox.init("ready", true);
-            chk.control.native_paint = true;
             var kids = [_]*core.Control{ &btn.control, &chk.control };
             var panel = ctrls.StackPanel.init(&kids);
             var frame = deco.Border.init(&panel.control);
@@ -4118,7 +4100,7 @@ test "S10 showcase CELL: the SAME tree on a cell theme is PIXEL-IDENTICAL to the
 
     // A) reference: the legacy path — a plain CellAdapter flush of the cell-rendered tree (no policy).
     const ref = blk: {
-        var btn = ctrls.Button.init("Run", &.{}); // native_paint left false: a pure cell button
+        var btn = ctrls.Button.init("Run", &.{}); // a pure cell button
         var chk = ctrls.Checkbox.init("ready", true);
         var kids = [_]*core.Control{ &btn.control, &chk.control };
         var panel = ctrls.StackPanel.init(&kids);
@@ -4200,9 +4182,9 @@ const subtree_container_vt = core.Control.VTable{
 
 test "paintControl: a paints_subtree container is a paint LEAF — its child's paint body fires 0 times" {
     subtree_counters.reset();
-    subtree_counters.child_ctrl = .{ .vtable = &subtree_child_vt, .native_paint = true, .rect = .{ .x = 0, .y = 0, .w = 20, .h = 20 } };
+    subtree_counters.child_ctrl = .{ .vtable = &subtree_child_vt, .rect = .{ .x = 0, .y = 0, .w = 20, .h = 20 } };
     subtree_counters.kids[0] = &subtree_counters.child_ctrl;
-    var container = core.Control{ .vtable = &subtree_container_vt, .native_paint = true, .rect = .{ .x = 0, .y = 0, .w = 20, .h = 20 } };
+    var container = core.Control{ .vtable = &subtree_container_vt, .rect = .{ .x = 0, .y = 0, .w = 20, .h = 20 } };
 
     const theme = core.Theme{
         .bg = .black,

@@ -150,7 +150,6 @@ test "Avatar: measure — >2 initials clipped to 2, width = 4" {
 
 test "Avatar native: measure is textWidth + 2*fieldInset wide and nativeControlH tall; the initials paint inside the rect (01M970B8R)" {
     var a = Avatar.init("JD");
-    a.control.native_paint = true;
     const pm = core.PixelMetrics{};
     const ctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
     const d = a.control.measure(.{ .w = 200, .h = 200 }, ctx);
@@ -266,7 +265,6 @@ test "Avatar native paint: a filled accent disc face + the initials inked (defin
     var ps = try PixelSurface.init(testing.allocator, 48, 48);
     defer ps.deinit(testing.allocator);
     var a = Avatar.init("JD");
-    a.control.native_paint = true;
     a.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 48 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 48, .h = 48 });
     a.control.paint(&painter, a.control.rect, &native_test_theme);
@@ -297,7 +295,6 @@ test "Avatar native paint: a cell-only theme (pixel == null) does NOT engage (no
     var ps = try PixelSurface.init(testing.allocator, 48, 48);
     defer ps.deinit(testing.allocator);
     var a = Avatar.init("JD");
-    a.control.native_paint = true;
     a.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 48 };
     const cell_only = core.Theme{
         .bg = .black,
@@ -320,7 +317,7 @@ test "Avatar native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
     glyphs.force(.ascii7);
     defer glyphs.mode = saved;
 
-    var a = Avatar.init("JD"); // native_paint = false (default)
+    var a = Avatar.init("JD");
     _ = a.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     a.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 1 });
     var s = try Surface.init(testing.allocator, 20, 1);

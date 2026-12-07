@@ -201,7 +201,6 @@ test "Badge native paint: a filled accent pill (defining look)" {
     var ps = try PixelSurface.init(testing.allocator, 48, 24);
     defer ps.deinit(testing.allocator);
     var b = Badge.init("3");
-    b.control.native_paint = true;
     b.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 48, .h = 24 });
     b.control.paint(&painter, b.control.rect, &native_test_theme);
@@ -217,7 +216,6 @@ test "Badge native paint: an explicit fg override fills the pill with that color
     defer ps.deinit(testing.allocator);
     var b = Badge.init("!");
     b.fg = .red; // override the accent fill
-    b.control.native_paint = true;
     b.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 48, .h = 24 });
     b.control.paint(&painter, b.control.rect, &native_test_theme);
@@ -228,7 +226,6 @@ test "Badge native paint: a cell-only theme (pixel == null) does NOT engage (no 
     var ps = try PixelSurface.init(testing.allocator, 48, 24);
     defer ps.deinit(testing.allocator);
     var b = Badge.init("3");
-    b.control.native_paint = true;
     b.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 24 };
     const cell_only = core.Theme{
         .bg = .black,
@@ -251,7 +248,7 @@ test "Badge native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
     glyphs.force(.ascii7);
     defer glyphs.mode = saved;
 
-    var b = Badge.init("3"); // native_paint = false (default)
+    var b = Badge.init("3");
     _ = b.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     b.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 1 });
     var s = try Surface.init(testing.allocator, 20, 1);

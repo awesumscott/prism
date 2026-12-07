@@ -358,7 +358,6 @@ test "Tag native paint: a raised accent-filled chip face (defining look)" {
     var ps = try PixelSurface.init(testing.allocator, 96, 24);
     defer ps.deinit(testing.allocator);
     var t = Tag.init("zig");
-    t.control.native_paint = true;
     t.control.rect = .{ .x = 0, .y = 0, .w = 96, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 96, .h = 24 });
     t.control.paint(&painter, t.control.rect, &native_test_theme);
@@ -378,7 +377,6 @@ test "Tag native paint: a closable tag inks an × (danger) at the right end" {
     var ps = try PixelSurface.init(testing.allocator, 96, 24);
     defer ps.deinit(testing.allocator);
     var t = Tag.initClosable("zig", .{ .verb = .invoke });
-    t.control.native_paint = true;
     t.control.rect = .{ .x = 0, .y = 0, .w = 96, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 96, .h = 24 });
     t.control.paint(&painter, t.control.rect, &native_test_theme);
@@ -403,7 +401,6 @@ test "Tag native paint: a cell-only theme (pixel == null) does NOT engage (no cr
     var ps = try PixelSurface.init(testing.allocator, 96, 24);
     defer ps.deinit(testing.allocator);
     var t = Tag.init("zig");
-    t.control.native_paint = true;
     t.control.rect = .{ .x = 0, .y = 0, .w = 96, .h = 24 };
     const cell_only = core.Theme{
         .bg = .black,
@@ -426,7 +423,7 @@ test "Tag native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
     glyphs.force(.ascii7);
     defer glyphs.mode = saved;
 
-    var t = Tag.init("go"); // native_paint = false (default)
+    var t = Tag.init("go");
     _ = t.control.measure(.{ .w = 20, .h = 1 }, core.layout.cell);
     t.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 1 });
     var s = try Surface.init(testing.allocator, 20, 1);
@@ -517,8 +514,6 @@ test "Tag native paint: a multi-byte label clips at the close glyph by width, no
     defer b_ps.deinit(testing.allocator);
     var a = Tag.init("\u{e9}\u{e9}\u{e9}");
     var b = Tag.init("\u{e9}\u{e9}\u{e9}");
-    a.control.native_paint = true;
-    b.control.native_paint = true;
     const cw = a_ps.metrics.cellW();
     const m = core.PixelMetrics{};
     const pad = @as(u32, m.bevel_width) + @as(u32, m.control_pad);
@@ -536,7 +531,6 @@ test "Tag native paint: a multi-byte label clips at the close glyph by width, no
     }
     // And a one-cell room still shows its whole first glyph and nothing past it.
     var c = Tag.init("\u{e9}\u{e9}");
-    c.control.native_paint = true;
     c.control.rect = .{ .x = 0, .y = 0, .w = @intCast(2 * pad + cw), .h = 24 };
     var c_ps = try PixelSurface.init(testing.allocator, 80, 24);
     defer c_ps.deinit(testing.allocator);

@@ -275,7 +275,6 @@ fn rgbaOf(col: Color, is_bg: bool) Rgba {
 
 test "ToolBar native paint: a RAISED band — lit top/left edge, shadow bottom/right edge" {
     var tb = ToolBar.init(&.{});
-    tb.control.native_paint = true;
     tb.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 24 };
     var ps = try PixelSurface.init(testing.allocator, 64, 24);
     defer ps.deinit(testing.allocator);
@@ -296,7 +295,6 @@ test "ToolBar native paint: a RAISED band — lit top/left edge, shadow bottom/r
 
 test "ToolBar native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
     var tb = ToolBar.init(&.{});
-    tb.control.native_paint = true;
     tb.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 24 };
     const cell_only = core.Theme{
         .bg = .black,
@@ -317,7 +315,7 @@ test "ToolBar native paint: a cell-only theme (pixel == null) does NOT engage (n
 }
 
 test "ToolBar native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
-    var a = TextBlock.init("x"); // native_paint = false (default)
+    var a = TextBlock.init("x");
     var tb = ToolBar.init(&.{&a.control});
     _ = tb.control.measure(.{ .w = 5, .h = 2 }, core.layout.cell);
     tb.control.arrange(.{ .x = 0, .y = 0, .w = 5, .h = 2 });

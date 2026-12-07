@@ -833,7 +833,6 @@ fn rgbaOf(col: Color) Rgba {
 /// `self.strip_h`/`self.frame_pad` are populated the way production code populates them — required now
 /// that `paintFn` reads the STORED `self.strip_h` instead of re-deriving it from painter metrics.
 fn paintTabNative(tc: *TabControl, ps: *PixelSurface, w: u16, h: u16) void {
-    tc.control.native_paint = true;
     const pm = native_test_theme.pixel.?;
     const nctx = pixel_surface.layoutContextNative(ps.metrics, &pm);
     _ = tc.control.measure(.{ .w = w, .h = h }, nctx);
@@ -885,7 +884,6 @@ test "TabControl native paint: the painted page panel matches arrangeFn's page r
         .{ .title = "One", .content = &a.control },
         .{ .title = "Two", .content = &b.control },
     });
-    tc.control.native_paint = true;
     const pm = native_test_theme.pixel.?; // control_pad=4, bevel_width=2
     var nctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
     nctx.unit_h = 2; // measureFn: ctx.unit_h > 1 ⇒ frame_pad = 3 (non-trivial)
@@ -921,7 +919,6 @@ test "TabControl native paint: a cell-only theme does NOT engage (no crash; surf
     var tc = TabControl.init(&.{.{ .title = "One", .content = &a.control }});
     var ps = try PixelSurface.init(testing.allocator, 96, 64);
     defer ps.deinit(testing.allocator);
-    tc.control.native_paint = true;
     tc.control.rect = .{ .x = 0, .y = 0, .w = 96, .h = 64 };
     const cell_only = core.Theme{
         .bg = .black,

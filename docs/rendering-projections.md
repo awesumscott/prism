@@ -773,7 +773,7 @@ matching `LayoutContext` for the active mode** — the pixel context in native m
 cell mode — and render the cell tree into the adapter from that *same* arrange. A **single pixel arrange that
 serves both a real cell leaf's `render` AND the native `paintSurface` recursion is impossible** — the same
 `rect` cannot be cell coords for one and pixel coords for the other. So the resolution is two-pronged: make
-every interactive leaf `native_paint` (the recursion paints them in pixels; no leaf participates as a cell
+every paint-capable node paint natively with no per-control opt-in (the recursion paints them in pixels; no leaf participates as a cell
 node — the only paintless node left, a layout-only `StackPanel`, contributes only harmless `fillBackground`
 blanks), and for the dual-mode toggle **re-arrange on the matching context per mode**, lifting the harness
 cell-coord click back into the active unit (`×cell_w` in native, identity in cell). Cell mode then stays
@@ -795,6 +795,12 @@ The slice ladder lives in the tracker (the native-widget render arc); this secti
 ### The native-paint mechanisms — why each has the shape it does
 
 These are the durable shapes the realized native projection settled on; the *why* outlives the build.
+
+- **No per-control native opt-in.** A paint-capable node on a `.native` surface always paints natively
+  (`paintEngages` is `theme.pixel != null`). The old per-node `native_paint` flag had no correct false state: a
+  node left false painted nothing and flushed nothing (a blank hole), and falling back to its cell render is wrong
+  in a tree arranged in pixels. Pixel hosts therefore do no per-control setup; the surface's `BackendPolicy` is the
+  only switch.
 
 - **The calculated-offset bevel (`shade` + `bevelPairPx`).** A bevel needs a lit edge and a shadow edge. A
   theme could name *both* — but two independent color tokens drift (a theme author can pick a "shadow" that

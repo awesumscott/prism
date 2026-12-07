@@ -303,7 +303,6 @@ test "TextBlock native paint: draws the label text, no frame chrome" {
     var ps = try PixelSurface.init(testing.allocator, 64, 16);
     defer ps.deinit(testing.allocator);
     var t = TextBlock.init("Hi");
-    t.control.native_paint = true;
     t.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 16 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 16 });
     t.control.paint(&painter, t.control.rect, &native_test_theme);
@@ -331,7 +330,6 @@ test "TextBlock native paint: a cell-only theme (pixel == null) does NOT engage 
     var ps = try PixelSurface.init(testing.allocator, 64, 16);
     defer ps.deinit(testing.allocator);
     var t = TextBlock.init("Hi");
-    t.control.native_paint = true;
     t.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 16 };
     const cell_only = core.Theme{
         .bg = .black,
@@ -350,7 +348,7 @@ test "TextBlock native paint: a cell-only theme (pixel == null) does NOT engage 
 }
 
 test "TextBlock native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
-    var t = TextBlock.init("hi"); // native_paint = false (default)
+    var t = TextBlock.init("hi");
     var s = try Surface.init(testing.allocator, 5, 1);
     defer s.deinit(testing.allocator);
     t.control.rect = .{ .x = 0, .y = 0, .w = 5, .h = 1 };
@@ -422,7 +420,6 @@ test "TextBlock wrap native paint: each wrapped line inks its own text row" {
     const cw = ps.metrics.textWidth("W");
     var t = TextBlock.init("WW WW WW");
     t.wrap = true;
-    t.control.native_paint = true;
     // room for "WW WW" but not all three words, and exactly two rows ⇒ no centring offset
     const w: u16 = cw * 5;
     t.control.rect = .{ .x = 0, .y = 0, .w = w, .h = lh * 2 };

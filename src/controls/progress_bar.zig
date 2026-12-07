@@ -499,7 +499,6 @@ test "ProgressBar native paint: a sunken trough with an accent fill at 50% (hori
     defer ps.deinit(testing.allocator);
     var pb = ProgressBar.init("x");
     pb.setValue(0.5);
-    pb.control.native_paint = true;
     pb.control.rect = .{ .x = 0, .y = 0, .w = 100, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 100, .h = 24 });
     pb.control.paint(&painter, pb.control.rect, &native_test_theme);
@@ -528,7 +527,6 @@ test "ProgressBar native paint: a cell-only theme (pixel == null) does NOT engag
     defer ps.deinit(testing.allocator);
     var pb = ProgressBar.init("x");
     pb.setValue(0.5);
-    pb.control.native_paint = true;
     pb.control.rect = .{ .x = 0, .y = 0, .w = 100, .h = 24 };
     const cell_only = core.Theme{
         .bg = .black,
@@ -547,7 +545,7 @@ test "ProgressBar native paint: a cell-only theme (pixel == null) does NOT engag
 }
 
 test "ProgressBar native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
-    var pb = ProgressBar.init("x"); // native_paint = false (default)
+    var pb = ProgressBar.init("x");
     pb.setValue(0.5);
     _ = pb.control.measure(.{ .w = 10, .h = 1 }, core.layout.cell);
     pb.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 1 });
@@ -576,7 +574,6 @@ test "ProgressBar native measure (horizontal): a WIDE-SHORT rect (w ≫ h), beve
 test "ProgressBar native paint: a wide bar draws BOTH the left and the right sunken edge, equal height (BUG #3)" {
     var pb = ProgressBar.init("x");
     pb.setValue(0.5);
-    pb.control.native_paint = true;
     // The wide-short rect a correct native measure produces.
     pb.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 20 };
 
@@ -619,7 +616,6 @@ test "ProgressBar: a bound signal at NaN / -0.2 / 1e20 reads clamped; cell and n
             try testing.expectEqualStrings(if (cs.want == 1) "\xe2\x96\x88" else "\xe2\x96\x91", first);
             var ps = try PixelSurface.init(testing.allocator, 60, 60);
             defer ps.deinit(testing.allocator);
-            pb.control.native_paint = true;
             pb.control.rect = .{ .x = 0, .y = 0, .w = if (o == .horizontal) 60 else 16, .h = if (o == .horizontal) 16 else 60 };
             var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 60, .h = 60 });
             pb.control.paint(&painter, pb.control.rect, &native_test_theme);
@@ -641,7 +637,6 @@ test "ProgressBar: the cell band and the pixel band cover the same span at one m
     // The pixel look over a 20-pixel-wide inner span (rect 20 + 2*bevel 2 = 24): the same cells.
     var ps = try PixelSurface.init(testing.allocator, 24, 12);
     defer ps.deinit(testing.allocator);
-    pb.control.native_paint = true;
     pb.control.rect = .{ .x = 0, .y = 0, .w = 24, .h = 12 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 24, .h = 12 });
     pb.control.paint(&painter, pb.control.rect, &native_test_theme);
@@ -668,7 +663,6 @@ test "ProgressBar native (vertical): measures scrollbar-thick wide and its accen
     var pb = ProgressBar.init("x");
     pb.orientation = .vertical;
     pb.setValue(1.0);
-    pb.control.native_paint = true;
     const ctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &native_pm);
     const d = pb.control.measure(.{ .w = 50, .h = 40 }, ctx);
     try testing.expectEqual(ctx.scrollbarThick(), d.w);

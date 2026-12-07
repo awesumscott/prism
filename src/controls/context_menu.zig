@@ -1560,7 +1560,6 @@ fn rgbaOf(c: Color, is_bg: bool) Rgba {
 test "ContextMenu native paint: a RAISED panel + an accent-filled selection-highlight row" {
     const items = sampleItems(); // highlight starts on row 0 ("Cut")
     var cm = ContextMenu.init(&items);
-    cm.control.native_paint = true;
     cm.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 80 };
     var ps = try PixelSurface.init(testing.allocator, 120, 80);
     defer ps.deinit(testing.allocator);
@@ -1589,7 +1588,6 @@ test "ContextMenu native paint: a RAISED panel + an accent-filled selection-high
 test "ContextMenu native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
     const items = sampleItems();
     var cm = ContextMenu.init(&items);
-    cm.control.native_paint = true;
     cm.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 80 };
     const cell_only = core.Theme{
         .bg = .black,
@@ -1613,7 +1611,7 @@ test "ContextMenu native paint: the CELL render is UNCHANGED by the paint slot (
     const saved = glyphs.mode;
     glyphs.force(.ascii7);
     defer glyphs.mode = saved;
-    const items = sampleItems(); // native_paint = false (default)
+    const items = sampleItems();
     var cm = ContextMenu.init(&items);
     var layer = OverlayLayer{};
     const r = ContextMenu.rectFor(&items, 0, 0, .{ .w = 20, .h = 10 });

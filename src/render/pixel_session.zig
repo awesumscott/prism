@@ -519,10 +519,7 @@ pub const PixelSession = struct {
         const generation = self.gate.sched.ctx.generation;
         switch (self.look) {
             .cell => self.gate.sched.ctx = core.layout.cell,
-            .native => {
-                self.gate.sched.ctx = ps_mod.layoutContextNative(self.metrics, &self.theme.pixel.?);
-                core.setNativePaintAll(self.root);
-            },
+            .native => self.gate.sched.ctx = ps_mod.layoutContextNative(self.metrics, &self.theme.pixel.?),
         }
         // The metrics behind the context changed in place (a face, a DPI): a new generation re-measures
         // every node instead of serving the memo.
@@ -599,8 +596,6 @@ pub const PixelSession = struct {
         var adapter = ps_mod.CellAdapter{ .ps = &ps, .surface = self.cells.? };
         ps_mod.paintSurfaceClipped(self.root, &ps, &self.theme, &adapter, region);
         if (self.cfg.overlay) |layer| {
-            // An entry may be pushed between frames; the opt-in is idempotent.
-            for (layer.entries[0..layer.count]) |e| core.setNativePaintAll(e.control);
             layer.paintPixelsClipped(&ps, &self.theme, &adapter, self.gate.sched.ctx, region);
         }
         return !ps.clip_unsafe;

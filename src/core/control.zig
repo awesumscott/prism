@@ -521,14 +521,6 @@ pub const Control = struct {
     // source changes without requiring a heap allocation or a separate notification mechanism.
     // Null by default — every existing Control literal is unaffected (the field has a default).
     on_invalidate: ?*const fn (*Control) void = null,
-    // Backend-selection opt-in for rendering Projection 2 (the native-widget pixel look), lifted onto
-    // the base from the per-control-type field it used to be (Enix's render-mode.md, Layer 1). When `true` AND
-    // the active theme is pixel-capable (`Theme.pixel != null`), a control's `paintFn` draws its
-    // graphical native widget; `false` (default) ⇒ the cell `render` / CellAdapter path (the cell
-    // projection is UNTOUCHED either way). Read by each `paintFn` via `paintEngages`; flip a whole tree
-    // with `setNativePaintAll` — a paint-capable node left false renders a BLANK HOLE on a native
-    // surface (the dispatcher keys the native branch on `hasPaint()`, not this flag).
-    native_paint: bool = false,
 
     pub const VTable = struct {
         /// Return the size the control wants within `avail`, measuring text through `ctx` (WPF's
@@ -728,13 +720,13 @@ pub const Control = struct {
     pub fn paintsSubtree(self: *const Control) bool {
         return self.vtable.paints_subtree;
     }
-    /// The backend-select DECISION for rendering Projection 2: native pixel paint engages only when the
-    /// control opted in (`native_paint`) AND the active theme is pixel-capable (`Theme.pixel != null`).
-    /// A cell-only theme NEVER engages even with `native_paint = true` (a terminal program keeps the
-    /// cell look; the no-crash red-team case is closed at the decision). Each control's `paintFn` reads
-    /// this; concrete-control `paintEngages` wrappers delegate here.
+    /// The backend-select DECISION for rendering Projection 2: native pixel paint engages exactly when
+    /// the active theme is pixel-capable (`Theme.pixel != null`). There is no per-control opt-in: a
+    /// paint-capable node on a native surface always paints natively. A cell-only theme never engages
+    /// (a terminal program keeps the cell look). Each control's `paintFn` reads this.
     pub fn paintEngages(self: *const Control, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        _ = self;
+        return theme.pixel != null;
     }
     /// Invoke the optional pixel-paint vtable. PRECONDITION: `hasPaint()` is true (the dispatcher checks).
     /// `painter` is a `*render.pixel_surface.PixelPainter` erased to `*anyopaque` (the `core`↔`render`
@@ -826,18 +818,6 @@ pub const Control = struct {
         if (self.on_invalidate) |cb| cb(self);
     }
 };
-
-/// Flip an entire control tree into the native-paint projection: set `native_paint = true` on `root`
-/// and every descendant reachable via `children()`. Load-bearing, not convenience (Enix's render-mode.md,
-/// Layer 1): a paint-capable node left false renders a BLANK HOLE on a native surface — the dispatcher
-/// keys the native branch on `hasPaint()`, while `native_paint` is read only inside each `paintFn`,
-/// which draws nothing when false. Run ONCE at build/init (tree-prep); a later mode flip changes the
-/// per-surface policy + arrange unit, it never re-walks. This is what lets the dual-mode harness flip
-/// an arbitrary tree generically without knowing its concrete control types.
-pub fn setNativePaintAll(root: *Control) void {
-    root.native_paint = true;
-    for (root.vtable.children(root)) |child| setNativePaintAll(child);
-}
 
 /// Shared `VTable.arrange` body for a leaf control (nothing to position — it has no children and its
 /// own rect is already set by the caller). Point a leaf's vtable at this instead of hand-writing

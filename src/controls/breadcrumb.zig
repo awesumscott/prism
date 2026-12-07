@@ -498,7 +498,6 @@ fn rgbaOf(col: Color, is_bg: bool) Rgba {
 
 test "Breadcrumb native paint: the trail strip inks the last segment in accent (the defining feature)" {
     var bc = Breadcrumb.init(&.{ .{ .label = "Home" }, .{ .label = "Widget" } });
-    bc.control.native_paint = true;
     bc.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 20 };
     var ps = try PixelSurface.init(testing.allocator, 200, 20);
     defer ps.deinit(testing.allocator);
@@ -536,7 +535,6 @@ test "Breadcrumb native paint: the trail strip inks the last segment in accent (
 
 test "Breadcrumb native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
     var bc = Breadcrumb.init(&.{ .{ .label = "A" }, .{ .label = "B" } });
-    bc.control.native_paint = true;
     bc.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 20 };
     const cell_only = core.Theme{
         .bg = .black,
@@ -561,7 +559,7 @@ test "Breadcrumb native paint: the CELL render is UNCHANGED by the paint slot (d
     glyphs.force(.ascii7);
     defer glyphs.mode = saved;
 
-    var bc = Breadcrumb.init(&.{ .{ .label = "A" }, .{ .label = "B" } }); // native_paint = false (default)
+    var bc = Breadcrumb.init(&.{ .{ .label = "A" }, .{ .label = "B" } });
     _ = bc.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     bc.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
     var s = try Surface.init(testing.allocator, 20, 5);
@@ -576,7 +574,6 @@ test "Breadcrumb native paint: the separator is sep(), not a hard-coded '>' (01M
     glyphs.force(.unicode); // sep() is U+203A here, so a literal " > " paints differently
     defer glyphs.mode = saved;
     var bc = Breadcrumb.init(&.{ .{ .label = "A" }, .{ .label = "B" } });
-    bc.control.native_paint = true;
     bc.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 20 };
     var ps = try PixelSurface.init(testing.allocator, 80, 20);
     defer ps.deinit(testing.allocator);

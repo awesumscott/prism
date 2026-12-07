@@ -245,7 +245,6 @@ fn rgbaOf(c: Color, is_bg: bool) Rgba {
 
 test "Separator native paint: a horizontal etched rule — a dark groove wall traced by a lit one" {
     var sep = Separator.init(); // horizontal
-    sep.control.native_paint = true;
     sep.control.rect = .{ .x = 0, .y = 0, .w = 32, .h = 8 };
     var ps = try PixelSurface.init(testing.allocator, 32, 8);
     defer ps.deinit(testing.allocator);
@@ -264,7 +263,6 @@ test "Separator native paint: a horizontal etched rule — a dark groove wall tr
 
 test "Separator native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
     var sep = Separator.init();
-    sep.control.native_paint = true;
     sep.control.rect = .{ .x = 0, .y = 0, .w = 32, .h = 8 };
     const cell_only = core.Theme{
         .bg = .black,
@@ -288,7 +286,7 @@ test "Separator native paint: the CELL render is UNCHANGED by the paint slot (du
     const saved = glyphs.mode;
     glyphs.force(.unicode);
     defer glyphs.mode = saved;
-    var sep = Separator.init(); // native_paint = false (default)
+    var sep = Separator.init();
     _ = sep.control.measure(.{ .w = 5, .h = 1 }, core.layout.cell);
     sep.control.arrange(.{ .x = 0, .y = 0, .w = 5, .h = 1 });
     var s = try Surface.init(testing.allocator, 5, 1);
@@ -300,7 +298,6 @@ test "Separator native paint: the CELL render is UNCHANGED by the paint slot (du
 
 test "Separator native (vertical): measures the 2 px groove wide, and both groove columns paint inside the rect (01M970B8R)" {
     var sep = Separator.initOriented(.vertical);
-    sep.control.native_paint = true;
     const pm = core.PixelMetrics{};
     const ctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
     const d = sep.control.measure(.{ .w = 50, .h = 20 }, ctx);

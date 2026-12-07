@@ -558,7 +558,6 @@ fn rgbaOf(col: Color, is_bg: bool) Rgba {
 
 test "Stepper native paint: accent step markers + a complete connector before the current step (defining)" {
     var st = Stepper.init(3, 1); // current = step 1 (0-based); steps 0,1 done/current
-    st.control.native_paint = true;
     st.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 24 };
     var ps = try PixelSurface.init(testing.allocator, 200, 24);
     defer ps.deinit(testing.allocator);
@@ -582,7 +581,6 @@ test "Stepper native paint: accent step markers + a complete connector before th
 
 test "Stepper native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
     var st = Stepper.init(3, 1);
-    st.control.native_paint = true;
     st.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 24 };
     const cell_only = core.Theme{
         .bg = .black,
@@ -607,7 +605,7 @@ test "Stepper native paint: the CELL render is UNCHANGED by the paint slot (dual
     glyphs.force(.ascii7);
     defer glyphs.mode = saved;
 
-    var st = Stepper.init(3, 1); // native_paint = false (default)
+    var st = Stepper.init(3, 1);
     _ = st.control.measure(.{ .w = 40, .h = 5 }, core.layout.cell);
     st.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 5 });
     var s = try Surface.init(testing.allocator, 40, 5);
@@ -660,7 +658,6 @@ test "Stepper: the current step is bracketed, so it reads differently from a don
 
 test "Stepper native paint: the current step is a ring (centre not filled), done filled, last marker not clipped" {
     var st = Stepper.init(3, 1);
-    st.control.native_paint = true;
     st.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 24 };
     var ps = try PixelSurface.init(testing.allocator, 200, 24);
     defer ps.deinit(testing.allocator);
@@ -722,7 +719,6 @@ test "Stepper: a billion steps measure, render and paint in bounded time and kee
     defer s.deinit(testing.allocator);
     st.control.render(&s); // the cell loop stops at the right edge
 
-    st.control.native_paint = true;
     st.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 24 };
     var ps = try PixelSurface.init(testing.allocator, 200, 24);
     defer ps.deinit(testing.allocator);

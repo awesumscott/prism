@@ -914,7 +914,6 @@ test "List native paint: a sunken frame + an accent-filled selection-highlight r
     var list = try List.init(fba.allocator(), &items);
     list.setSelected(1, false); // select "beta" (row 1)
     list.control.focused = true; // the accent FILL is the focused cue (01M8Y11TZ)
-    list.control.native_paint = true;
     list.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 64 };
 
     var ps = try PixelSurface.init(testing.allocator, 120, 64);
@@ -949,7 +948,6 @@ fn focusPaint(buf: []u8, focused: bool, host_focused: bool) !PixelSurface {
     var list = try List.init(fba.allocator(), &items);
     list.setSelected(1, false);
     list.control.focused = focused;
-    list.control.native_paint = true;
     list.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 64 };
     var ps = try PixelSurface.init(testing.allocator, 120, 64);
     ps.host_focused = host_focused;
@@ -1048,7 +1046,6 @@ test "List native paint: a cell-only theme (pixel == null) does NOT engage (no c
     var fba = std.heap.FixedBufferAllocator.init(&buf);
     const items = [_][]const u8{ "A", "B" };
     var list = try List.init(fba.allocator(), &items);
-    list.control.native_paint = true;
     list.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 64 };
     const cell_only = core.Theme{
         .bg = .black,
@@ -1072,7 +1069,7 @@ test "List native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
     var buf: [4096]u8 = undefined;
     var fba = std.heap.FixedBufferAllocator.init(&buf);
     const items = [_][]const u8{ "AA", "BB", "CC" };
-    var list = try List.init(fba.allocator(), &items); // native_paint = false (default)
+    var list = try List.init(fba.allocator(), &items);
     list.setSelected(1, false);
     _ = list.control.measure(.{ .w = 10, .h = 10 }, core.layout.cell);
     list.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 10 });
@@ -1109,7 +1106,6 @@ test "List native virt: cursor-follow scrolls the window; the selected row paint
     var fba = std.heap.FixedBufferAllocator.init(&buf);
     const items = [_][]const u8{ "i0", "i1", "i2", "i3", "i4", "i5", "i6", "i7", "i8", "i9" };
     var list = try List.init(fba.allocator(), &items);
-    list.control.native_paint = true;
     _ = list.control.measure(.{ .w = 200, .h = 40 }, nativeCtx()); // 3 rows visible
     list.control.arrange(.{ .x = 0, .y = 0, .w = 200, .h = 40 });
     try testing.expectEqual(@as(usize, 3), list.viewportRows());
@@ -1233,7 +1229,6 @@ test "List native nav: arrow-up at list bottom moves selection within viewport b
     var fba = std.heap.FixedBufferAllocator.init(&buf);
     const items = [_][]const u8{ "i0", "i1", "i2", "i3", "i4", "i5", "i6", "i7", "i8", "i9" };
     var list = try List.init(fba.allocator(), &items);
-    list.control.native_paint = true;
     _ = list.control.measure(.{ .w = 200, .h = 40 }, nativeCtx()); // 3 rows visible
     list.control.arrange(.{ .x = 0, .y = 0, .w = 200, .h = 40 });
     // Navigate DOWN to the last item via arrow keys.
@@ -1529,7 +1524,6 @@ test "List native: paint and arrange read the row pitch layout measured, not the
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     var list = try List.init(arena.allocator(), &.{ "one", "two", "three" });
-    list.control.native_paint = true;
     list.control.focused = true;
     _ = list.control.measure(.{ .w = 160, .h = 96 }, lctx);
     list.control.arrange(.{ .x = 0, .y = 0, .w = 160, .h = 96 });

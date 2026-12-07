@@ -544,7 +544,6 @@ test "Slider native paint: a raised thumb box + an accent-filled groove portion"
     var ps = try PixelSurface.init(testing.allocator, 120, 24);
     defer ps.deinit(testing.allocator);
     var sl = try Slider.init(.{ .min = 0, .max = 10, .step = 1, .value = 5 }); // mid value → thumb near center, ~half the groove accent-filled
-    sl.control.native_paint = true;
     sl.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 24 });
     sl.control.paint(&painter, sl.control.rect, &native_test_theme);
@@ -580,7 +579,6 @@ test "Slider native paint: a cell-only theme (pixel == null) does NOT engage (no
     var ps = try PixelSurface.init(testing.allocator, 120, 24);
     defer ps.deinit(testing.allocator);
     var sl = try Slider.init(.{ .min = 0, .max = 10, .step = 1, .value = 5 });
-    sl.control.native_paint = true;
     sl.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
     const cell_only = core.Theme{
         .bg = .black,
@@ -599,7 +597,7 @@ test "Slider native paint: a cell-only theme (pixel == null) does NOT engage (no
 }
 
 test "Slider native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
-    var sl = try Slider.init(.{ .min = 0, .max = 10, .step = 1, .value = 0 }); // native_paint = false (default)
+    var sl = try Slider.init(.{ .min = 0, .max = 10, .step = 1, .value = 0 });
     _ = sl.control.measure(.{ .w = 12, .h = 1 }, core.layout.cell);
     sl.control.arrange(.{ .x = 0, .y = 0, .w = 12, .h = 1 });
     var s = try Surface.init(testing.allocator, 12, 1);

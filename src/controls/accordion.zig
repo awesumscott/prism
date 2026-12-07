@@ -278,7 +278,7 @@ pub const Accordion = struct {
     /// Pixel-paint vtable body for a section HEADER sub-control (Projection 2) — a RAISED strip carrying a
     /// +/- expand marker (composed from `fillRect` bars: a horizontal bar always, plus a vertical bar when
     /// collapsed → "+"; just the horizontal → "-") and the section title inked fg (accent when focused).
-    /// Engages on the owning Accordion's `native_paint` + a pixel theme. No-op fallback when not engaged.
+    /// Engages on the a pixel theme. No-op fallback when not engaged.
     fn headerPaintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const sec = sectionFromHeaderConst(c);
         const painter = PixelPainter.from(painter_opaque);
@@ -563,8 +563,7 @@ fn rgbaOf(col: Color, is_bg: bool) Rgba {
 test "Accordion native paint: a header strip draws a raised bevel + the title (the defining feature)" {
     var c1 = TextBlock.init("body");
     var secs = [_]Section{.{ .title = "Alpha", .content = &c1.control }};
-    var acc = try Accordion.init(&secs, false);
-    acc.control.native_paint = true;
+    _ = try Accordion.init(&secs, false);
     const hdr = &secs[0].header_ctrl;
     hdr.rect = .{ .x = 0, .y = 0, .w = 160, .h = 20 };
     var ps = try PixelSurface.init(testing.allocator, 160, 20);
@@ -595,7 +594,6 @@ test "Accordion native paint: an expanded section gets an etched body frame (the
     var c1 = TextBlock.init("body");
     var secs = [_]Section{.{ .title = "S1", .content = &c1.control }};
     var acc = try Accordion.init(&secs, false);
-    acc.control.native_paint = true;
     acc.toggle(0); // expand
     _ = acc.control.measure(.{ .w = 160, .h = 80 }, core.layout.cell);
     acc.control.arrange(.{ .x = 0, .y = 0, .w = 160, .h = 80 });
@@ -616,7 +614,6 @@ test "Accordion native paint: a cell-only theme does NOT engage (no crash; surfa
     var c1 = TextBlock.init("body");
     var secs = [_]Section{.{ .title = "S1", .content = &c1.control }};
     var acc = try Accordion.init(&secs, false);
-    acc.control.native_paint = true;
     acc.toggle(0);
     acc.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 80 };
     secs[0].header_ctrl.rect = .{ .x = 0, .y = 0, .w = 160, .h = 20 };
@@ -646,7 +643,7 @@ test "Accordion native paint: the CELL render is UNCHANGED by the paint slot (du
     defer glyphs.mode = saved;
 
     var c1 = TextBlock.init("body");
-    var secs = [_]Section{.{ .title = "Hi", .content = &c1.control }}; // native_paint = false (default)
+    var secs = [_]Section{.{ .title = "Hi", .content = &c1.control }};
     var acc = try Accordion.init(&secs, false);
     _ = acc.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     acc.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });

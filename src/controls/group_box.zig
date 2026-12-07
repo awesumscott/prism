@@ -317,7 +317,6 @@ fn rgbaOf(col: Color) Rgba {
     return palette[paletteIndex(col, false)];
 }
 fn paintGroupNative(gb: *GroupBox, ps: *PixelSurface, w: u16, h: u16) void {
-    gb.control.native_paint = true;
     gb.control.rect = .{ .x = 0, .y = 0, .w = w, .h = h };
     var painter = PixelPainter.init(ps, .{ .x = 0, .y = 0, .w = w, .h = h });
     gb.control.paint(&painter, gb.control.rect, &native_test_theme);
@@ -357,7 +356,6 @@ test "GroupBox native paint: a cell-only theme does NOT engage (no crash; surfac
     var gb = GroupBox.init("T", &t.control);
     var ps = try PixelSurface.init(testing.allocator, 64, 40);
     defer ps.deinit(testing.allocator);
-    gb.control.native_paint = true;
     gb.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 40 };
     const cell_only = core.Theme{
         .bg = .black,

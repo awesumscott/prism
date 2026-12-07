@@ -536,8 +536,8 @@ pub const RemotePane = struct {
     /// partial-view indicator (`TRUNCATED_INDICATOR`) is drawn in yellow below the last node if there is room.
     ///
     /// Allocation-free: no scratch cell buffer; pixels are written directly via `PixelPainter.drawText`.
-    /// Engages only when `native_paint = true` AND `theme.pixel != null` (the standard dual-mode gate):
-    /// cell mode (native_paint=false) returns immediately, leaving the cell render path (renderFn) intact.
+    /// Engages only when `theme.pixel != null` (the standard dual-mode gate):
+    /// a cell-only theme returns immediately, leaving the cell render path (renderFn) intact.
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const core.Theme) void {
         const self: *const RemotePane = @fieldParentPtr("control", c);
         const pc = pixel_surface.beginPaint(c, painter_opaque, rect, theme) orelse return;
@@ -1013,7 +1013,7 @@ test "remote_pane S4: hitOrdinal in pixel/native mode (row_h=ch) maps pixel clic
 
 const psx = pixel_surface;
 /// A minimal pixel-capable theme for the paint tests: `pixel = .{}` (non-null) so `paintEngages` returns
-/// true when `native_paint = true`. Cell tokens match `theme.default` (black/green identity).
+/// true. Cell tokens match `theme.default` (black/green identity).
 const paint_test_theme = core.Theme{
     .bg = .black,
     .fg = .green,
@@ -1023,7 +1023,7 @@ const paint_test_theme = core.Theme{
     .border = .green,
     .bevel_light = .white,
     .bevel_dark = .black,
-    .pixel = .{}, // non-null ⇒ pixel-capable ⇒ paintEngages() is true when native_paint=true
+    .pixel = .{}, // non-null ⇒ pixel-capable ⇒ paintEngages() is true
 };
 /// A cell-only theme (same tokens, pixel=null): `paintEngages` returns false → paintFn is a no-op.
 const cell_only_theme = core.Theme{
@@ -1056,7 +1056,6 @@ test "RemotePane: paintFn rasterizes the projection to pixels in native mode (S1
     // 160×64 pixels at the font8x8 cell size = 20×8 cells — enough for several rows.
     const PX_W: u32 = 160;
     const PX_H: u32 = 64;
-    pane.control.native_paint = true; // simulate DualMode.arrange's setNativePaintAll
     pane.control.arrange(.{ .x = 0, .y = 0, .w = @intCast(PX_W), .h = @intCast(PX_H) });
 
     // Set up a PixelSurface and zero it (so non-zero pixels prove paint wrote something).
@@ -1071,7 +1070,7 @@ test "RemotePane: paintFn rasterizes the projection to pixels in native mode (S1
     };
     var painter = psx.PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
 
-    // Invoke paintFn via the vtable (pixel-capable theme + native_paint=true → engages).
+    // Invoke paintFn via the vtable (pixel-capable theme → engages).
     pane.control.paint(&painter, pane.control.rect, &paint_test_theme);
 
     // paintFn must have written pixels — at least the "Run" button's role/name glyphs.
@@ -1085,7 +1084,6 @@ test "RemotePane: paintFn is a no-op in cell mode (cell-only theme → no pixel 
     const n = serializeFixture(&buf, .{});
     var pane = RemotePane.init(42, .{});
     pane.setProjection(buf[0..n]);
-    pane.control.native_paint = false; // cell mode: setNativePaintAll was NOT called
 
     pane.control.arrange(.{ .x = 0, .y = 0, .w = 160, .h = 64 });
 
@@ -1138,7 +1136,6 @@ test "RemotePane: paintFn renders a tombstone as non-blank pixels in native mode
 
     const PX_W: u32 = 160;
     const PX_H: u32 = 64;
-    pane.control.native_paint = true;
     pane.control.arrange(.{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
 
     var pixels: [PX_W * PX_H]u32 = @splat(0);
@@ -1173,7 +1170,6 @@ test "RemotePane: paintFn draws a focused row's accent cue and its `= value` (pa
     pane.node_n = 1;
     const PX_W: u32 = 160;
     const PX_H: u32 = 16;
-    pane.control.native_paint = true;
     pane.control.arrange(.{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
     var pixels: [PX_W * PX_H]u32 = @splat(0);
     var ps = psx.PixelSurface{ .pixels = &pixels, .width = PX_W, .height = PX_H, .pitch = PX_W, .theme = &psx.default_pixel_theme, .metrics = psx.font8x8_metrics };
@@ -1257,7 +1253,6 @@ test "RemotePane: paintFn cap-gate — owner view has MORE pixel content than pu
     const n_pub = serializeFixture(&buf_pub, .{}); // PUBLIC-only: Run present, API key absent
     var pane_pub = RemotePane.init(1, .{});
     pane_pub.setProjection(buf_pub[0..n_pub]);
-    pane_pub.control.native_paint = true;
     pane_pub.control.arrange(.{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
     var pixels_pub: [PX_W * PX_H]u32 = @splat(0);
     var ps_pub = psx.PixelSurface{
@@ -1276,7 +1271,6 @@ test "RemotePane: paintFn cap-gate — owner view has MORE pixel content than pu
     const n_own = serializeFixture(&buf_own, .{ .held = &.{SECRET} }); // OWNER: Run + API key present
     var pane_own = RemotePane.init(2, .{});
     pane_own.setProjection(buf_own[0..n_own]);
-    pane_own.control.native_paint = true;
     pane_own.control.arrange(.{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
     var pixels_own: [PX_W * PX_H]u32 = @splat(0);
     var ps_own = psx.PixelSurface{

@@ -315,7 +315,6 @@ test "Spinner native paint: the current frame draws an accent throbber mark (the
     var ps = try PixelSurface.init(testing.allocator, 32, 16);
     defer ps.deinit(testing.allocator);
     var sp = Spinner.init();
-    sp.control.native_paint = true;
     sp.control.rect = .{ .x = 0, .y = 0, .w = 32, .h = 16 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 32, .h = 16 });
     sp.control.paint(&painter, sp.control.rect, &native_test_theme);
@@ -339,7 +338,6 @@ test "Spinner native paint: a cell-only theme does NOT engage (no crash; surface
     var ps = try PixelSurface.init(testing.allocator, 32, 16);
     defer ps.deinit(testing.allocator);
     var sp = Spinner.init();
-    sp.control.native_paint = true;
     sp.control.rect = .{ .x = 0, .y = 0, .w = 32, .h = 16 };
     const cell_only = core.Theme{
         .bg = .black,
@@ -362,7 +360,7 @@ test "Spinner native paint: the CELL render is UNCHANGED by the paint slot (dual
     glyphs.force(.ascii7);
     defer glyphs.mode = saved;
 
-    var sp = Spinner.init(); // native_paint = false (default)
+    var sp = Spinner.init();
     _ = sp.control.measure(.{ .w = 10, .h = 1 }, core.layout.cell);
     sp.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 1 });
     var s = try Surface.init(testing.allocator, 10, 1);
@@ -374,7 +372,6 @@ test "Spinner native paint: the CELL render is UNCHANGED by the paint slot (dual
 test "Spinner native: the measured width covers the glyph cell, pad and label, so every painted pixel lies inside the rect (01M970B8R)" {
     var sp = Spinner.init();
     sp.label = "Hi";
-    sp.control.native_paint = true;
     const pm = core.PixelMetrics{};
     const ctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
     const d = sp.control.measure(.{ .w = 200, .h = 200 }, ctx);

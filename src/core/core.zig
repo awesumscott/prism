@@ -60,7 +60,6 @@ pub const formatTyped = control.formatTyped;
 pub const CapSet = control.CapSet;
 pub const Invalidation = control.Invalidation;
 pub const Control = control.Control;
-pub const setNativePaintAll = control.setNativePaintAll;
 pub const ContentView = control.ContentView;
 pub const ContextRequest = control.ContextRequest;
 pub const shownRect = control.shownRect;

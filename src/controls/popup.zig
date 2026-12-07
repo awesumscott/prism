@@ -273,7 +273,6 @@ fn rgbaOf(col: Color, is_bg: bool) Rgba {
 test "Popup native paint: a raised bevel frame over an opaque field (the defining feature)" {
     var body = TextBlock.init("x");
     var pop = Popup.init(&body.control);
-    pop.control.native_paint = true;
     pop.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 40 };
     var ps = try PixelSurface.init(testing.allocator, 64, 40);
     defer ps.deinit(testing.allocator);
@@ -291,7 +290,6 @@ test "Popup native paint: a raised bevel frame over an opaque field (the definin
 test "Popup native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
     var body = TextBlock.init("x");
     var pop = Popup.init(&body.control);
-    pop.control.native_paint = true;
     pop.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 40 };
     const cell_only = core.Theme{
         .bg = .black,
@@ -317,7 +315,7 @@ test "Popup native paint: the CELL render is UNCHANGED by the paint slot (dual-m
     defer glyphs.mode = saved;
 
     var body = TextBlock.init("hi");
-    var pop = Popup.init(&body.control); // native_paint = false (default)
+    var pop = Popup.init(&body.control);
     var layer = OverlayLayer{};
     const r = Popup.rectFor(.{ .w = 2, .h = 1 }, 1, 1, 1, .{ .w = 20, .h = 8 });
     _ = try layer.push(&pop.control, r, null);

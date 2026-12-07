@@ -205,7 +205,7 @@ landed record.)
   cells). This adds a **control column**: a `Column` may declare its cells as an interactive control (a
   `Button`) carrying a **per-row** `Action`, rather than text. The cells participate in `childrenFn` (so
   hit-testing + `pointerDown` reach the button's cap-checked `.invoke`), in the cell cursor (Left/Right to
-  the column + Enter activates), in `native_paint` (a real beveled button in the grid cell — the embedded
+  the column + Enter activates), in native paint (a real beveled button in the grid cell — the embedded
   `Button` already paints natively, so no new paint mechanism), and in the semantic projection (the cell
   becomes an actionable `field`/`button` child, not chrome). This is the **per-cell `field` children**
   follow-on the v1 `TableView` doc flagged, now built rather than deferred. Scope: a button/control column,

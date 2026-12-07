@@ -597,7 +597,6 @@ fn rgbaOf(col: Color, is_bg: bool) Rgba {
 test "Calendar native paint: a sunken frame + an accent-filled selected-day highlight (defining features)" {
     var cal = try Calendar.init(2025, 6); // June 2025, first_dow = 0 (Sunday)
     cal.setDay(1); // select day 1
-    cal.control.native_paint = true;
     cal.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 120 };
     var ps = try PixelSurface.init(testing.allocator, 160, 120);
     defer ps.deinit(testing.allocator);
@@ -625,7 +624,6 @@ test "Calendar native paint: a sunken frame + an accent-filled selected-day high
 
 test "Calendar native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
     var cal = try Calendar.init(2025, 6);
-    cal.control.native_paint = true;
     cal.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 120 };
     const cell_only = core.Theme{
         .bg = .black,
@@ -646,7 +644,7 @@ test "Calendar native paint: a cell-only theme does NOT engage (no crash; surfac
 }
 
 test "Calendar native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
-    var cal = try Calendar.init(2025, 6); // native_paint = false (default)
+    var cal = try Calendar.init(2025, 6);
     cal.setDay(1);
     _ = cal.control.measure(.{ .w = 24, .h = 8 }, core.layout.cell);
     cal.control.arrange(.{ .x = 0, .y = 0, .w = 24, .h = 8 });
@@ -710,7 +708,6 @@ test "Calendar native: measure under the native context holds the 8 line grid it
     try testing.expectEqual(ctx.nativeLinesH(CAL_ROWS, 400), d.h);
     try testing.expect(d.w >= 7 * ctx.textWidth("88") + 2 * ctx.fieldInset());
     cal.control.arrange(.{ .x = 0, .y = 0, .w = d.w, .h = d.h });
-    cal.control.native_paint = true;
     var ps = try PixelSurface.init(testing.allocator, d.w, d.h);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = d.w, .h = d.h });

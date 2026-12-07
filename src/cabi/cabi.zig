@@ -1702,7 +1702,7 @@ pub export fn prism_tree_key(t: ?*PrismTree, key: u32, out_consumed: ?*u8) callc
 //
 // The pixel projection is `render/pixel_surface.zig`'s `paintSurface` recursion — the SAME one Enix's
 // `user/lib/prism_windowed.zig` presents through — driven exactly as that (metal-proven) caller drives it:
-// `setNativePaintAll` opts the tree in, the measure/arrange runs on the PIXEL `LayoutContext`
+// the measure/arrange runs on the PIXEL `LayoutContext`
 // (`layoutContextNative`, so a control measures at its true bevel+pad-inclusive native height), and the
 // CellAdapter's cell buffer stays CLEARED so a paintless container resolves to the theme background
 // instead of a cell render mispositioned by the pixel-unit rects.
