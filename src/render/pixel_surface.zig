@@ -1443,6 +1443,25 @@ pub fn centerOffset(outer: u32, inner: u32) u32 {
     return if (outer > inner) (outer - inner) / 2 else 0;
 }
 
+/// Where Checkbox / RadioButton put their indicator and label inside `r`: a `checkbox_box_px` square at the left,
+/// vertically centred, and the label one `control_gap` right of it, its line centred on `r`.
+pub const IndicatorLayout = struct { box: u32, box_y: u32, label_x: u32, label_y: u32 };
+
+pub fn indicatorLayout(r: PixelRect, m: core.PixelMetrics, lh: u32) IndicatorLayout {
+    const box: u32 = @min(@as(u32, m.checkbox_box_px), r.h);
+    return .{
+        .box = box,
+        .box_y = r.y +| centerOffset(r.h, box),
+        .label_x = r.x +| box +| @as(u32, m.control_gap),
+        .label_y = r.y +| centerOffset(r.h, lh),
+    };
+}
+
+/// Draw an indicator control's label at its `indicatorLayout` position.
+pub fn paintIndicatorLabel(painter: *PixelPainter, lay: IndicatorLayout, label: []const u8, ink: Rgba, bg: Rgba) void {
+    painter.drawText(lay.label_x, lay.label_y, label, ink, bg);
+}
+
 // ── PixelPainter geometric-primitive helpers (not pub — only called by the primitives above) ────────
 
 /// Bresenham line from signed `(sx, sy)` to `(ex, ey)`. Skips pixels with negative coordinates

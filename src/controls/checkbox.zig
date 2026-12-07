@@ -181,9 +181,8 @@ pub const Checkbox = struct {
         const bg_rgba = painter.fill(theme, .bg);
 
         // 1) The indicator box — a sunken `checkbox_box_px` square, vertically centered at the left.
-        const box: u32 = @min(@as(u32, m.checkbox_box_px), r.h);
-        const box_y = r.y +| (r.h -| box) / 2;
-        const box_rect = PixelRect{ .x = r.x, .y = box_y, .w = box, .h = box };
+        const lay = pixel_surface.indicatorLayout(r, m, painter.ps.metrics.line_height);
+        const box_rect = PixelRect{ .x = r.x, .y = lay.box_y, .w = lay.box, .h = lay.box };
         // Sunken white-ish field for the box interior so the check reads against it.
         painter.fillRect(box_rect, pixel_surface.hoverFace(c, painter, theme, m, bg_rgba, false));
         const bevel = painter.bevelPairPx(theme, .raised);
@@ -201,10 +200,7 @@ pub const Checkbox = struct {
         }
 
         // 3) The proportional label, to the right of the box (box + control_gap), vertically centered.
-        const label_x = r.x +| box +| @as(u32, m.control_gap);
-        const lh = @as(u32, painter.ps.metrics.line_height);
-        const label_y = r.y +| (r.h -| @min(lh, r.h)) / 2;
-        painter.drawText(label_x, label_y, self.label, mark_rgba, bg_rgba);
+        pixel_surface.paintIndicatorLabel(painter, lay, self.label, mark_rgba, bg_rgba);
 
         // 4) Focus ring around the whole control when focused.
         if (c.focusLit(painter.ps.host_focused)) {

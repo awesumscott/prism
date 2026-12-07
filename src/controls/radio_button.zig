@@ -194,10 +194,10 @@ pub const RadioButton = struct {
 
         // 1) The round indicator — a disc: bg fill + sunken ring stroke, centered vertically at the left.
         //    Radius = half of the checkbox_box_px metric (so diameter ≈ the cell checkbox box size).
-        const box: u32 = @min(@as(u32, m.checkbox_box_px), r.h);
-        const r_outer: u32 = box / 2;
+        const lay = pixel_surface.indicatorLayout(r, m, painter.ps.metrics.line_height);
+        const r_outer: u32 = lay.box / 2;
         const cx = r.x +| r_outer;
-        const cy = r.y +| (r.h -| box) / 2 +| r_outer;
+        const cy = lay.box_y +| r_outer;
         // Fill the disc in bg (clear the indicator interior).
         painter.fillCircle(cx, cy, r_outer, pixel_surface.hoverFace(c, painter, theme, m, bg_rgba, false));
         // Sunken ring: draw the dark arc over the inner top-left (approximated via strokeCircle in dark).
@@ -214,10 +214,7 @@ pub const RadioButton = struct {
         }
 
         // 3) Proportional label to the right (box + control_gap), vertically centered.
-        const label_x = r.x +| box +| @as(u32, m.control_gap);
-        const lh = @as(u32, painter.ps.metrics.line_height);
-        const label_y = r.y +| (r.h -| @min(lh, r.h)) / 2;
-        painter.drawText(label_x, label_y, self.label, mark_rgba, bg_rgba);
+        pixel_surface.paintIndicatorLabel(painter, lay, self.label, mark_rgba, bg_rgba);
 
         // 4) Focus ring around the whole control.
         if (c.focusLit(painter.ps.host_focused)) {

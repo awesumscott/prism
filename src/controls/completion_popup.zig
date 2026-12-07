@@ -156,13 +156,7 @@ pub const CompletionPopup = struct {
         }
         const visible = @min(@as(u16, @intCast(@min(candidates.len, 0xFFFD))), max_visible);
         const b = 2 *| ctx.boxInset();
-        const w = @min(max_w +| b, bounds.w);
-        const h = @min(visible *| ctx.line_height +| b, bounds.h);
-        var x = ax;
-        var y = ay;
-        if (x +| w > bounds.w) x = bounds.w -| w;
-        if (y +| h > bounds.h) y = bounds.h -| h;
-        return .{ .x = x, .y = y, .w = w, .h = h };
+        return render.placeBox(.{ .w = max_w +| b, .h = visible *| ctx.line_height +| b }, ax, ay, bounds);
     }
 
     /// Open this popup in `layer` at `(ax, ay)` (typically the anchor's bottom-left): `rectFor` against

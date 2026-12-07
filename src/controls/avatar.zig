@@ -120,8 +120,8 @@ pub const Avatar = struct {
         const initials = self.visibleInitials();
         const ch = @as(u32, painter.ps.metrics.line_height);
         const text_w = @as(u32, painter.ps.metrics.textWidth(initials));
-        const off_x: u32 = if (r.w > text_w) (r.w - text_w) / 2 else 0;
-        const off_y: u32 = if (r.h > ch) (r.h - ch) / 2 else 0;
+        const off_x = pixel_surface.centerOffset(r.w, text_w);
+        const off_y = pixel_surface.centerOffset(r.h, ch);
         painter.drawText(r.x +| off_x, r.y +| off_y, initials, text_rgba, fill_rgba);
     }
 };

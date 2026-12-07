@@ -75,15 +75,11 @@ pub const Tooltip = struct {
     /// flips ABOVE. Horizontal overflow clamps to the right screen edge. The host pushes the returned rect.
     pub fn rectFor(text: []const u8, target: Rect, bounds: Size) Rect {
         const sz = sizeFor(text);
-        const w = @min(sz.w, bounds.w);
         const h = @min(sz.h, bounds.h);
-        // Prefer below the target; flip above if it won't fit and there's room above.
+        // Prefer below the target; flip above if it won't fit and there's room above; placeBox clamps the rest.
         var y: u16 = target.y +| target.h;
         if (y +| h > bounds.h and target.y >= h) y = target.y -| h;
-        if (y +| h > bounds.h) y = bounds.h -| h; // last-resort clamp
-        var x: u16 = target.x;
-        if (x +| w > bounds.w) x = bounds.w -| w; // clamp to the right edge
-        return .{ .x = x, .y = y, .w = w, .h = h };
+        return render.placeBox(sz, target.x, y, bounds);
     }
 
     /// Open this tooltip in `layer` for `target`: `rectFor` against the target's arranged rect and

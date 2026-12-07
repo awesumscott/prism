@@ -452,13 +452,7 @@ pub const ContextMenu = struct {
         }
         // +1 for branch indicator glyph (`▶`/`>`) column on the right interior edge, if any branch present.
         const label_w = if (has_branch) max_w +| 1 else max_w;
-        const w = @min(label_w +| 2, bounds.w);
-        const h = @min(@as(u16, @intCast(@min(0xFFFD, items.len))) +| 2, bounds.h);
-        var x = ax;
-        var y = ay;
-        if (x +| w > bounds.w) x = bounds.w -| w;
-        if (y +| h > bounds.h) y = bounds.h -| h;
-        return .{ .x = x, .y = y, .w = w, .h = h };
+        return render.placeBox(.{ .w = label_w +| 2, .h = @as(u16, @intCast(@min(0xFFFD, items.len))) +| 2 }, ax, ay, bounds);
     }
 
     /// Compute the submenu rect for a child ContextMenu anchored to the right of this menu's rect at the

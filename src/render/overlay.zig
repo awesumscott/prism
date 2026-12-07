@@ -52,6 +52,20 @@ const CapSet = core.CapSet;
 /// loud cap beats an unbounded heap alloc in a pure host-tested library. Bump if a real consumer needs it.
 pub const MAX_OVERLAYS = 8;
 
+/// Where a box of `content_size` (its chrome already included) anchored at `(ax, ay)` lands inside `bounds`:
+/// the size is capped to `bounds`, and a box that would overflow the right/bottom edge shifts back onto the
+/// screen. The one clamp Popup, ContextMenu, CompletionPopup and Tooltip place themselves with.
+pub fn placeBox(content_size: core.Size, ax: u16, ay: u16, bounds: core.Size) Rect {
+    const w = @min(content_size.w, bounds.w);
+    const h = @min(content_size.h, bounds.h);
+    return .{
+        .x = if (ax +| w > bounds.w) bounds.w -| w else ax,
+        .y = if (ay +| h > bounds.h) bounds.h -| h else ay,
+        .w = w,
+        .h = h,
+    };
+}
+
 /// One floating entry: a control subtree and the ABSOLUTE screen rect it occupies (its anchor + size,
 /// already resolved by whoever pushed it). The layer measures+arranges the control at this rect each
 /// render, so the entry's children land in absolute space (hit-testable without translation).
@@ -902,4 +916,14 @@ test "OverlayLayer.routeKey's keystroke parameter is typed" {
 
 test "routeLoopKey's keystroke parameter is typed" {
     try testing.expect(@typeInfo(@TypeOf(routeLoopKey)).@"fn".param_types[3].? == Keystroke);
+}
+
+test "placeBox: caps the size to bounds and shifts an overflowing box back on-screen (01M970B9T)" {
+    const b = core.Size{ .w = 40, .h = 20 };
+    const fit = placeBox(.{ .w = 6, .h = 3 }, 2, 3, b);
+    try std.testing.expectEqual(Rect{ .x = 2, .y = 3, .w = 6, .h = 3 }, fit);
+    const shifted = placeBox(.{ .w = 10, .h = 4 }, 38, 19, b);
+    try std.testing.expectEqual(Rect{ .x = 30, .y = 16, .w = 10, .h = 4 }, shifted);
+    const huge = placeBox(.{ .w = 90, .h = 90 }, 5, 5, b);
+    try std.testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 40, .h = 20 }, huge);
 }

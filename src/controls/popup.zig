@@ -88,13 +88,7 @@ pub const Popup = struct {
     /// side. If the box would overflow the right/bottom it shifts back onto the screen. Pure (host sizes
     /// the child first via `child.measure`, passes the desired size here).
     pub fn rectFor(child_size: Size, inset: u16, ax: u16, ay: u16, bounds: Size) Rect {
-        const w = @min(child_size.w +| 2 *| inset, bounds.w);
-        const h = @min(child_size.h +| 2 *| inset, bounds.h);
-        var x = ax;
-        var y = ay;
-        if (x +| w > bounds.w) x = bounds.w -| w;
-        if (y +| h > bounds.h) y = bounds.h -| h;
-        return .{ .x = x, .y = y, .w = w, .h = h };
+        return render.placeBox(.{ .w = child_size.w +| 2 *| inset, .h = child_size.h +| 2 *| inset }, ax, ay, bounds);
     }
 
     /// Open this popup in `layer` anchored at `(ax, ay)`: measure it against `layer.bounds` under `ctx` (the
