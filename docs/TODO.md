@@ -15,11 +15,9 @@ Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools
   Split out of 28-key-residue item 5 (2026-12-06) so the rest of 28 and everything after it need not wait for wgz.
 - [ ] `01M970B7ZX` (seq 3) Gate reaches what it claims: Enix entry compiled, win32 test binaries/tools cross-compiled, every test file reached, examples built and run, C# leg, honest web-check and doc-cite-check
   Stem: 15-gate
-- [c] `01M970B85` (seq 9) keystrokes 7/11: Button, Checkbox, RadioButton, Expander, Accordion and Tag take Keystrokes; the display controls assert takesKeys()
-  Stem: 00g-keystroke-controls-activators
 - [c] `01M970B86` (seq 10) keystrokes 8/11: TextInput, TextArea, Console, Repl, CompletionPopup and PropertyGrid take Keystrokes; Private Use text is inserted
   Stem: 00h-keystroke-controls-text
-- [ ] `01M970B87` (seq 11) keystrokes 9/11: List, TableView, TreeView, TabControl, ComboBox, ContextMenu, ScrollViewer, ScrollBar and SplitView take Keystrokes
+- [c] `01M970B87` (seq 11) keystrokes 9/11: List, TableView, TreeView, TabControl, ComboBox, ContextMenu, ScrollViewer, ScrollBar and SplitView take Keystrokes
   Stem: 00i-keystroke-controls-rows
 - [ ] `01M970B88` (seq 12) keystrokes 10/11: Slider, NumericUpDown, Stepper, Pagination, Calendar, DatePicker, TimePicker and ColorPicker take Keystrokes; RemotePane.wantsInvokeOnKey takes one
   Stem: 00j-keystroke-controls-ranges
