@@ -108,15 +108,15 @@ pub fn islandGrid(px: Size(.island_px), font: BitmapFont) IslandGrid {
 
 /// The island cell under an island pixel.
 pub fn islandCellFromPx(p: IslandPx, font: BitmapFont) IslandCell {
-    return .{ .x = p.x / @max(1, font.cell_w), .y = p.y / @max(1, font.cell_h) };
+    return .{ .x = p.x / @max(1, font.cellW()), .y = p.y / @max(1, font.cellH()) };
 }
 
 /// A pointer input in island pixels as the island's own unit, cells: the positions floor-divided by the
 /// font's cell (a point left of or above the island is a negative cell). The one place island pixels become
 /// cells for the pointer; the router never sees a pixel inside an island.
 pub fn islandInput(in: prism.PointerInput, font: BitmapFont) prism.PointerInput {
-    const cw: i32 = @max(1, font.cell_w);
-    const ch: i32 = @max(1, font.cell_h);
+    const cw: i32 = @max(1, font.cellW());
+    const ch: i32 = @max(1, font.cellH());
     var out = in;
     switch (out) {
         .move, .down, .up, .context => |*s| {

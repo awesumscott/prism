@@ -5676,9 +5676,9 @@ pub const Window = struct {
             if (self.islandHostOf(a)) |island| {
                 // Island CELLS → island pixels, then that island HWND's own client→screen transform.
                 const isl_font = odFontFor(self.dpi);
-                pt.x = @as(i32, entry.rect.x) * @as(i32, isl_font.cell_w);
-                pt.y = @as(i32, entry.rect.y) * @as(i32, isl_font.cell_h);
-                size = .{ .w = entry.rect.w *| isl_font.cell_w, .h = entry.rect.h *| isl_font.cell_h };
+                pt.x = @as(i32, entry.rect.x) * @as(i32, isl_font.cellW());
+                pt.y = @as(i32, entry.rect.y) * @as(i32, isl_font.cellH());
+                size = .{ .w = entry.rect.w *| isl_font.cellW(), .h = entry.rect.h *| isl_font.cellH() };
                 host = island.hwnd;
             }
         }
@@ -7758,7 +7758,7 @@ test "island-anchored popup: a Repl's completion popup lands at its island's ori
     _ = GetClientRect(isl.hwnd, &icr);
     const font = odFontFor(w.dpi);
     try testing.expect(iwr.top > 0); // the slot really is away from the window's client origin
-    const rows: i32 = @divFloor(icr.bottom, @as(i32, font.cell_h));
+    const rows: i32 = @divFloor(icr.bottom, @as(i32, font.cellH()));
 
     // The keyboard's Tab, through the window's own key route (WM_CHAR -> the focus ring -> the focused Repl).
     const ring_items = [_]*prism.Control{&repl.control};
@@ -7774,7 +7774,7 @@ test "island-anchored popup: a Repl's completion popup lands at its island's ori
     // Island cells -> island pixels -> that island's screen origin: the popup's left is the island's left, and its top is the first
     // row under the island's last (input) row.
     try testing.expectEqual(iwr.left, swr.left);
-    try testing.expectEqual(iwr.top + rows * @as(i32, font.cell_h), swr.top);
+    try testing.expectEqual(iwr.top + rows * @as(i32, font.cellH()), swr.top);
 }
 
 // -- 12, 18: a native EDIT's typing reads back per key, the caret survives the next sync, and the mask follows the model --
