@@ -31,7 +31,8 @@ C# object model over `include/prism_c.h` (design: `c-abi.md`).
 ./test.sh
 ```
 
-builds the native library with the shared Zig cache, exports `PRISM_C_LIB`, and runs `dotnet test`.
+builds the native library, exports `PRISM_C_LIB`, and runs `dotnet test`. `test.sh`, `pack.sh` and the `win-*.sh` scripts
+source `env.sh`, which resolves dotnet (`$DOTNET`, then PATH, then `~/.dotnet/dotnet`; none: exit 77) and the per-tree Zig cache.
 
 ## Run the sample
 
