@@ -26,6 +26,7 @@ const core = @import("../core/core.zig");
 const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const unicode = @import("../text/unicode.zig");
+const edit = @import("../text/edit.zig");
 const LineRing = @import("line_ring.zig").LineRing;
 const scroll_cursor = @import("scroll_cursor.zig");
 const pointer = @import("../input/pointer.zig");
@@ -79,9 +80,8 @@ pub fn ConsoleTyped(
         // ── input line ───────────────────────────────────────────────────────────────────────────────
 
         input: [input_cap]u8 = undefined,
-        input_len: usize = 0,
-        /// Byte caret in `input` (0 ≤ caret ≤ input_len, always at a UTF-8 boundary).
-        input_caret: usize = 0,
+        /// The input row's length and caret (a scalar boundary), over `input`, edited through `text/edit.zig`.
+        ed: edit.State = .{},
         /// Prompt shown before the input text; caller-assigned, read-only.
         prompt: []const u8 = "> ",
         /// Called on Enter; receives the current input slice (borrowed, valid until return).
@@ -261,7 +261,7 @@ pub fn ConsoleTyped(
 
         /// Current input buffer as a const slice.
         pub fn inputSlice(self: *const Self) []const u8 {
-            return self.input[0..self.input_len];
+            return edit.text(&self.input, self.ed);
         }
 
         // ── ring internals ───────────────────────────────────────────────────────────────────────────
@@ -281,42 +281,37 @@ pub fn ConsoleTyped(
         }
 
         // ── input helpers ────────────────────────────────────────────────────────────────────────────
-        // `nextScalar`/`prevScalar` now live on `text/unicode.zig` (reuse-sweep 2026-08-11, shared
-        // with `text_area.zig`/`text_input.zig`). Thin aliases kept so the call sites below read the
-        // same as before the extraction.
-        const nextScalar = unicode.nextScalar;
-        const prevScalar = unicode.prevScalar;
 
-        fn inputInsert(self: *Self, encoded: []const u8) void {
-            if (self.input_len + encoded.len > input_cap) return;
-            const col = self.input_caret;
-            if (col < self.input_len) {
-                const tail = self.input_len - col;
-                @memmove(self.input[col + encoded.len ..][0..tail], self.input[col..][0..tail]);
-            }
-            @memcpy(self.input[col..][0..encoded.len], encoded);
-            self.input_len += encoded.len;
-            self.input_caret += encoded.len;
+        /// Replace the whole input row with `text` (cut to `input_cap` at a scalar boundary), the caret at the end.
+        /// What Repl's history recall and completion write.
+        pub fn setInput(self: *Self, text: []const u8) void {
+            _ = edit.load(&self.input, &self.ed, text);
             self.control.invalidate(.visual);
         }
 
-        fn inputDeleteLeft(self: *Self) void {
-            if (self.input_caret == 0) return;
-            const new_caret = prevScalar(&self.input, self.input_caret);
-            const seq_len = self.input_caret - new_caret;
-            const tail = self.input_len - self.input_caret;
-            if (tail > 0) {
-                @memmove(self.input[new_caret..][0..tail], self.input[self.input_caret..][0..tail]);
-            }
-            self.input_len -= seq_len;
-            self.input_caret = new_caret;
+        /// Append as much of `text` as fits whole scalars at the end of the input, the caret after it.
+        pub fn appendInput(self: *Self, text: []const u8) void {
+            const fit = unicode.cutScalar(text, input_cap - self.ed.len);
+            _ = edit.moveTo(&self.ed, self.ed.len, false);
+            _ = edit.insert(&self.input, &self.ed, fit);
             self.control.invalidate(.visual);
+        }
+
+        fn inputInsert(self: *Self, encoded: []const u8) void {
+            if (edit.insert(&self.input, &self.ed, encoded) == .changed) self.control.invalidate(.visual);
+        }
+
+        fn inputDeleteLeft(self: *Self) void {
+            if (edit.deleteLeft(&self.input, &self.ed) == .changed) self.control.invalidate(.visual);
+        }
+
+        fn inputMove(self: *Self, pos: usize) void {
+            if (edit.moveTo(&self.ed, pos, false)) self.control.invalidate(.visual);
         }
 
         fn inputSubmit(self: *Self) void {
             if (self.on_submit) |h| h(&self.control, self.inputSlice(), self.control.ctx);
-            self.input_len = 0;
-            self.input_caret = 0;
+            _ = edit.load(&self.input, &self.ed, "");
             self.control.invalidate(.visual);
         }
 
@@ -328,8 +323,9 @@ pub fn ConsoleTyped(
                 .text => |cp| blk: {
                     if (!core.isTextScalar(cp)) break :blk false;
                     var enc: [4]u8 = undefined;
-                    const n = std.unicode.utf8Encode(cp, &enc) catch break :blk false;
-                    self.inputInsert(enc[0..n]);
+                    const bytes = edit.encode(cp, &enc);
+                    if (bytes.len == 0) break :blk false;
+                    self.inputInsert(bytes);
                     break :blk true;
                 },
                 .chord => |ch| switch (ch.key) {
@@ -358,27 +354,19 @@ pub fn ConsoleTyped(
                         break :blk true;
                     },
                     .arrow_left => blk: {
-                        if (self.input_caret > 0) {
-                            self.input_caret = prevScalar(&self.input, self.input_caret);
-                            self.control.invalidate(.visual);
-                        }
+                        self.inputMove(edit.left(&self.input, self.ed));
                         break :blk true;
                     },
                     .arrow_right => blk: {
-                        if (self.input_caret < self.input_len) {
-                            self.input_caret = nextScalar(&self.input, self.input_caret, self.input_len);
-                            self.control.invalidate(.visual);
-                        }
+                        self.inputMove(edit.right(&self.input, self.ed));
                         break :blk true;
                     },
                     .home => blk: {
-                        self.input_caret = 0;
-                        self.control.invalidate(.visual);
+                        self.inputMove(0);
                         break :blk true;
                     },
                     .end => blk: {
-                        self.input_caret = self.input_len;
-                        self.control.invalidate(.visual);
+                        self.inputMove(self.ed.len);
                         break :blk true;
                     },
                     .tab, .escape => false, // pass to FocusRing
@@ -398,7 +386,7 @@ pub fn ConsoleTyped(
             const inner_h = r.h -| pad -| pad;
             const sb_rows: u16 = (inner_h / lh) -| 1;
             return .{
-                .x = r.x +| pad +| ctx.textWidth(self.prompt) +| ctx.textWidth(self.input[0..self.input_caret]),
+                .x = r.x +| pad +| ctx.textWidth(self.prompt) +| ctx.textWidth(self.input[0..self.ed.caret]),
                 .y = r.y +| pad +| sb_rows *| lh,
                 .w = ctx.textWidth("|"),
                 .h = ctx.line_height,
@@ -445,9 +433,9 @@ pub fn ConsoleTyped(
 
             if (c.focused and s.host_focused) {
                 // Compute the caret's render column: prompt width + display width of text before caret.
-                // `input_caret` is a byte offset always at a UTF-8 boundary; displayWidth walks
+                // `ed.caret` is a byte offset always at a UTF-8 boundary; displayWidth walks
                 // grapheme clusters so double-width characters advance the column by 2.
-                const cols_before_caret = unicode.displayWidth(self.input[0..self.input_caret]);
+                const cols_before_caret = unicode.displayWidth(self.input[0..self.ed.caret]);
                 const caret_x = x_after_prompt +| cols_before_caret;
                 if (caret_x < end_x) {
                     _ = render.drawText(s, caret_x, input_y, end_x, "|", s.theme.color(.accent));
@@ -514,7 +502,7 @@ pub fn ConsoleTyped(
                 // Caret pixel offset = advance of the text before the caret (byte offset at a UTF-8
                 // boundary). Uses the font's monospace advance — the native analogue of the cell path's
                 // display-column caret; the bitmap font advances one cell_w per codepoint.
-                const caret_px = @as(u32, painter.ps.metrics.textWidth(self.input[0..self.input_caret]));
+                const caret_px = @as(u32, painter.ps.metrics.textWidth(self.input[0..self.ed.caret]));
                 const caret_x = after_prompt_x +| caret_px;
                 if (caret_x < inner_right) painter.drawText(caret_x, input_ty, "|", accent_rgba, bg_rgba);
             }
@@ -548,11 +536,37 @@ test "Console: accepts_text comes with text_caret, on the bottom input row after
     try testing.expectEqual(@as(u16, 6), r.y); // the last of 6 rows from y=1
 }
 
+test "Console: typing at input_cap leaves the row unchanged; editing keys pin the migration" {
+    var c = ConsoleTyped(4, 8, 4).init();
+    const typ = struct {
+        fn t(cc: anytype, ch: u21) bool {
+            return cc.control.keystroke(Keystroke{ .text = ch });
+        }
+    }.t;
+    for ("abcd") |ch| try testing.expect(typ(&c, ch));
+    try testing.expect(typ(&c, 'e')); // consumed, but nothing fits
+    try testing.expectEqualStrings("abcd", c.inputSlice());
+    try testing.expectEqual(@as(usize, 4), c.ed.caret);
+    try testing.expect(c.control.keystroke(Keystroke.key(.arrow_left)));
+    try testing.expectEqual(@as(usize, 3), c.ed.caret);
+    try testing.expect(c.control.keystroke(Keystroke.key(.home)));
+    try testing.expectEqual(@as(usize, 0), c.ed.caret);
+    try testing.expect(c.control.keystroke(Keystroke.key(.arrow_right)));
+    try testing.expectEqual(@as(usize, 1), c.ed.caret);
+    try testing.expect(c.control.keystroke(Keystroke.key(.backspace)));
+    try testing.expectEqualStrings("bcd", c.inputSlice());
+    try testing.expectEqual(@as(usize, 0), c.ed.caret);
+    try testing.expect(c.control.keystroke(Keystroke.key(.end)));
+    try testing.expectEqual(@as(usize, 3), c.ed.caret);
+    try testing.expect(typ(&c, 'x')); // room for one again, at the caret (the end)
+    try testing.expectEqualStrings("bcdx", c.inputSlice());
+}
+
 test "Console: init — empty ring, no input, no scroll" {
     const c = Console.init();
     try testing.expectEqual(@as(usize, 0), c.lineCount());
     try testing.expectEqualStrings("", c.inputSlice());
-    try testing.expectEqual(@as(usize, 0), c.input_caret);
+    try testing.expectEqual(@as(usize, 0), c.ed.caret);
     try testing.expectEqual(@as(usize, 0), c.scroll_up);
 }
 
@@ -665,7 +679,7 @@ test "Console: input submit → callback receives line, input cleared" {
     _ = c.control.keystroke(Keystroke.key(.enter));
     try testing.expectEqualStrings("hi", ctx_val.buf[0..ctx_val.len]);
     try testing.expectEqualStrings("", c.inputSlice());
-    try testing.expectEqual(@as(usize, 0), c.input_caret);
+    try testing.expectEqual(@as(usize, 0), c.ed.caret);
 }
 
 test "Console: Backspace deletes one scalar left in input" {
@@ -674,7 +688,7 @@ test "Console: Backspace deletes one scalar left in input" {
     _ = c.control.keystroke(Keystroke.char('B'));
     _ = c.control.keystroke(Keystroke.key(.backspace));
     try testing.expectEqualStrings("A", c.inputSlice());
-    try testing.expectEqual(@as(usize, 1), c.input_caret);
+    try testing.expectEqual(@as(usize, 1), c.ed.caret);
 }
 
 test "Console: input Left/Right/Home/End navigate caret" {
@@ -682,13 +696,13 @@ test "Console: input Left/Right/Home/End navigate caret" {
     _ = c.control.keystroke(Keystroke.char('X'));
     _ = c.control.keystroke(Keystroke.char('Y'));
     _ = c.control.keystroke(Keystroke.key(.arrow_left)); // Left → 1
-    try testing.expectEqual(@as(usize, 1), c.input_caret);
+    try testing.expectEqual(@as(usize, 1), c.ed.caret);
     _ = c.control.keystroke(Keystroke.key(.arrow_right)); // Right → 2
-    try testing.expectEqual(@as(usize, 2), c.input_caret);
+    try testing.expectEqual(@as(usize, 2), c.ed.caret);
     _ = c.control.keystroke(Keystroke.key(.home)); // Home → 0
-    try testing.expectEqual(@as(usize, 0), c.input_caret);
+    try testing.expectEqual(@as(usize, 0), c.ed.caret);
     _ = c.control.keystroke(Keystroke.key(.end)); // End → 2
-    try testing.expectEqual(@as(usize, 2), c.input_caret);
+    try testing.expectEqual(@as(usize, 2), c.ed.caret);
 }
 
 test "Console: Tab and Escape not consumed" {
@@ -740,6 +754,19 @@ test "Console: appendLine(\"\") after the ring wraps is an empty line, not the e
     try testing.expectEqualStrings("B", c.lineSlice(0).?);
     try testing.expectEqualStrings("", c.lineSlice(2).?);
     try testing.expect(c.lineSlice(3) == null);
+}
+
+test "Console: get_line(0) is not the partial line while the ring is full" {
+    var c = ConsoleTyped(3, 8, 8).init();
+    c.appendLine("A");
+    c.appendLine("B");
+    c.appendLine("C");
+    c.append("par");
+    try testing.expectEqual(@as(usize, 3), c.lineCount());
+    try testing.expectEqualStrings("A", c.lineSlice(0).?);
+    c.flush();
+    try testing.expectEqualStrings("B", c.lineSlice(0).?);
+    try testing.expectEqualStrings("par", c.lineSlice(2).?);
 }
 
 test "Console: flush with nothing partial adds no line" {
@@ -833,9 +860,9 @@ test "Console: caret advances by display width for wide (double-width) chars" {
     c.prompt = "> "; // prompt width = 2
     // Insert U+4E2D via keystroke (codepoint 0x4E2D).
     _ = c.control.keystroke(Keystroke.char(0x4E2D));
-    // input_caret = 3 bytes, displayWidth("中"[0..3]) = 2.
-    try testing.expectEqual(@as(usize, 3), c.input_caret); // byte offset is 3
-    try testing.expectEqual(@as(u16, 2), unicode.displayWidth(c.input[0..c.input_caret])); // display width is 2
+    // ed.caret = 3 bytes, displayWidth("中"[0..3]) = 2.
+    try testing.expectEqual(@as(usize, 3), c.ed.caret); // byte offset is 3
+    try testing.expectEqual(@as(u16, 2), unicode.displayWidth(c.input[0..c.ed.caret])); // display width is 2
 
     _ = c.control.measure(.{ .w = 20, .h = 3 }, core.layout.cell);
     c.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 3 });
@@ -861,8 +888,8 @@ test "Console: caret advances correctly for ASCII chars (byte == display width)"
     _ = c.control.keystroke(Keystroke.char('A'));
     _ = c.control.keystroke(Keystroke.char('B'));
     // Caret byte offset = 2, display width = 2 — same result, both paths agree.
-    try testing.expectEqual(@as(usize, 2), c.input_caret);
-    try testing.expectEqual(@as(u16, 2), unicode.displayWidth(c.input[0..c.input_caret]));
+    try testing.expectEqual(@as(usize, 2), c.ed.caret);
+    try testing.expectEqual(@as(u16, 2), unicode.displayWidth(c.input[0..c.ed.caret]));
 
     _ = c.control.measure(.{ .w = 20, .h = 3 }, core.layout.cell);
     c.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 3 });

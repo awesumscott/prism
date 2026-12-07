@@ -5,7 +5,8 @@
 //! Every line is written into a slot that was cleared first, so a line that is shorter (or empty) never
 //! shows the evicted line's bytes. Console also builds a line in place (`append` into the head slot before
 //! it is committed): `clearHead`, `headLen`, `headWrite`, `headTrim` and `commit` are that partial-line
-//! face. A line longer than `line_cap` is cut at a scalar boundary.
+//! face. The ring has `cap + 1` slots: the extra one is the reserved head, so a full ring still holds `cap`
+//! committed lines while the partial one is built, and `get` never shows partial text. A line longer than `line_cap` is cut at a scalar boundary.
 
 const std = @import("std");
 const unicode = @import("../text/unicode.zig");
@@ -16,9 +17,11 @@ pub fn LineRing(comptime cap: usize, comptime line_cap: usize) type {
     return struct {
         const Self = @This();
 
-        lines: [cap][line_cap]u8 = undefined,
-        lens: [cap]usize = @splat(0),
-        /// Lines ever committed (monotonic); the head (next write target) is `total % cap`.
+        const slots = cap + 1;
+
+        lines: [slots][line_cap]u8 = undefined,
+        lens: [slots]usize = @splat(0),
+        /// Lines ever committed (monotonic); the head (next write target) is `total % slots`.
         total: usize = 0,
 
         /// Commit `bytes` as a whole line (cut to `line_cap` at a scalar boundary), clearing the slot first.
@@ -31,7 +34,7 @@ pub fn LineRing(comptime cap: usize, comptime line_cap: usize) type {
         /// Live line `i`, oldest = 0; null when out of range.
         pub fn get(self: *const Self, i: usize) ?[]const u8 {
             if (i >= self.count()) return null;
-            const slot = (self.oldestSeq() + i) % cap;
+            const slot = (self.oldestSeq() + i) % slots;
             return self.lines[slot][0..self.lens[slot]];
         }
 
@@ -46,7 +49,7 @@ pub fn LineRing(comptime cap: usize, comptime line_cap: usize) type {
         }
 
         fn headSlot(self: *const Self) usize {
-            return self.total % cap;
+            return self.total % slots;
         }
 
         /// Empty the head slot (zeroing its bytes): the start of a fresh line.
@@ -79,7 +82,7 @@ pub fn LineRing(comptime cap: usize, comptime line_cap: usize) type {
             self.lens[self.headSlot()] -= n;
         }
 
-        /// Commit the head line; the next slot becomes the head (its old line is evicted when full).
+        /// Commit the head line; the next slot becomes the head (the oldest line is evicted when full).
         pub fn commit(self: *Self) void {
             self.total += 1;
         }
@@ -100,6 +103,19 @@ test "LineRing: FIFO order, eviction, get out of range is null" {
     try testing.expectEqualStrings("B", r.get(0).?);
     try testing.expectEqualStrings("D", r.get(2).?);
     try testing.expect(r.get(3) == null);
+}
+
+test "LineRing: a partial head line on a full ring is not a live line" {
+    var r = LineRing(3, 8){};
+    for ([_][]const u8{ "A", "B", "C" }) |l| r.push(l);
+    r.clearHead();
+    r.headWrite("par");
+    try testing.expectEqual(@as(usize, 3), r.count());
+    try testing.expectEqualStrings("A", r.get(0).?);
+    try testing.expectEqualStrings("par", r.head());
+    r.commit();
+    try testing.expectEqualStrings("B", r.get(0).?);
+    try testing.expectEqualStrings("par", r.get(2).?);
 }
 
 test "LineRing: an empty push after a wrap is empty, not the evicted line" {

@@ -497,8 +497,9 @@ pub const Control = struct {
     /// Optional typed-edit hook (01M8SF096): the OS owns the live text of a native EDIT, and the user
     /// just changed it (win32 EN_CHANGE). Loads `text` into the model through the SAME path a typed
     /// key takes, so `on_change` / `out_sig` fire, unlike the silent `set_text`. Set by TextInput and
-    /// TextArea; null for everything else. Returns true when the model took the text (false: a masked field,
-    /// whose EDIT shows the star display text, or text the model already holds), so the backend syncs only then.
+    /// TextArea; null for everything else. Returns true when the model took the text, so the backend syncs only
+    /// then. A masked field returns true by design: its EDIT (ES_PASSWORD) holds the real text. False means text the
+    /// model already holds (a hook never reports a change that is not one).
     native_edit: ?*const fn (*Control, text: []const u8) bool = null,
     // An opaque owner pointer (typically the View that built this control), set at wire time and handed
     // to the control's callbacks (`Action.handler`, `Checkbox.on_change`) so they reach their context

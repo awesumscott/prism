@@ -498,7 +498,7 @@ the trampoline has no way to find its node — and pushes a Zig caller into glob
 `completeWord` reaches its state through `g_comp_*`).
 - `prism_repl_on_candidates(repl, prism_strlist_fn)` — non-NULL wires the whole seam: `popup` is a
   Repl-owned CompletionPopup Node (allocated once, on the first registration; born `parented`) and
-  `popup_layer` is `&tree.overlay`; NULL unwires it, closing an open popup. There is no
+  its layer is `&tree.overlay` (the Zig seam is one `?PopupSeam{ popup, layer }`); NULL unwires it, closing an open popup. There is no
   `set_popup_layer`: the ABI has one layer per tree (§9a), so such an export would have nothing to choose.
   From inside this Repl's own `on_candidates` callback it is `PRISM_ERR_STATE`: the Tab in flight is about
   to show its result through the seam, so the seam can't be torn down or re-pointed under it.

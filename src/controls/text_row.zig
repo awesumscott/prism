@@ -254,6 +254,26 @@ test "paintRow: caret x equals the advance of the text before it; a selection fi
     try testing.expect(ps.get(sx -| 1, probe_y) != test_ink.sel_bg);
 }
 
+test "paintRow: the caret inside a cluster is drawn before the cluster" {
+    var ps = try PixelSurface.init(testing.allocator, 80, 24);
+    defer ps.deinit(testing.allocator);
+    var p = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 80, .h = 24 });
+    const m = ps.metrics;
+    const row = "ae\u{301}b"; // 'e' + combining acute is one cluster at bytes 1..4; byte 2 is inside it
+    const adv = caretAdvance(m, row, 0, .{ .caret = 2 });
+    try testing.expectEqual(m.textWidth("a"), adv);
+    paintRow(&p, 4, 4, row, 0, .{ .caret = 2 }, test_ink);
+    var found = false;
+    var py: u32 = 4;
+    while (py < 4 + @as(u32, m.line_height)) : (py += 1) {
+        var px: u32 = 4 + adv;
+        while (px < 4 + adv + m.textWidth("|")) : (px += 1) {
+            if (ps.get(px, py) == test_ink.caret) found = true;
+        }
+    }
+    try testing.expect(found);
+}
+
 test "paintRow: a masked row advances by stars, and a long masked piece draws in chunks" {
     var ps = try PixelSurface.init(testing.allocator, 8, 8);
     defer ps.deinit(testing.allocator);

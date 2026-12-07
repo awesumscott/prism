@@ -3559,7 +3559,7 @@ test "Repl.on_candidates: candidates cross via the sink, a nested call while ope
     _ = repl_node.control().keystroke(Keystroke.key(.tab));
     try testing.expect(repl_node.body.repl.isPopupOpen());
     // The candidates the popup borrows ARE the sink's committed storage -- content round-trips correctly.
-    const popup = repl_node.body.repl.popup.?;
+    const popup = repl_node.body.repl.popup.?.popup;
     try testing.expectEqual(@as(usize, 2), popup.candidates.len);
     try testing.expectEqualStrings("one", popup.candidates[0]);
     try testing.expectEqualStrings("two", popup.candidates[1]);
