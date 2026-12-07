@@ -1,5 +1,4 @@
 //! scheduling — the dirty-flag frame scheduler + the animation frame clock (sub-barrel).
-//! Grows here: animation ticks, timers.
 
 pub const Scheduler = @import("scheduler.zig").Scheduler;
 pub const Damage = @import("scheduler.zig").Damage;

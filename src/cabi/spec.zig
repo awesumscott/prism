@@ -5,10 +5,12 @@
 //! 56 controls. 18 are FROZEN (`frozen = true`): their Zig export bodies and header/C# declarations are the
 //! generator's verbatim templates (`tools/frozen/<name>.zig.txt` and siblings), never derived from
 //! `ctor`/`setters`/`binds`/`callbacks` here; on a frozen entry those fields describe the template's real exports
-//! exactly and drive the generated tests plus its descriptor mirrors (see `ControlSpec.frozen`). A frozen entry is
-//! one whose real ctor-arg shape has no mechanical rendering: a `*Signal(usize)`, a `CapSet`, an `Allocator`
-//! (`ArgKind.signal`/`.caps`), a mutable retained arena copy (Accordion), or a per-item fn-pointer descriptor
-//! (Breadcrumb, ContextMenu).
+//! exactly and drive the generated tests plus its descriptor mirrors (see `ControlSpec.frozen`). Most are
+//! entries whose real ctor-arg shape has no mechanical rendering: a `*Signal(usize)`, a `CapSet`, an `Allocator`
+//! (`ArgKind.signal`/`.caps`), a mutable retained arena copy (Accordion), a per-item fn-pointer descriptor
+//! (Breadcrumb, ContextMenu), or a recursive `[]TreeNode` with an allocator-taking `init` (TreeView). The five
+//! slice-1 controls (TextBlock, Button, Checkbox, StackPanel, Border) are frozen for another reason: they are the
+//! original hand-written templates, kept verbatim rather than re-derived.
 //!
 //! The other 38 are mechanical (`frozen = false`) and drive REAL generation from `ctor`/`setters`/`binds`/
 //! `callbacks`. The class-C descriptor-array controls among them use the `items_str` (an arena-copied

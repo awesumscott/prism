@@ -117,14 +117,8 @@ pub const DockPanel = struct {
             const m = self.scaledMargin(i);
             const is_fill = self.last_child_fill and i == n - 1 and n > 0;
             if (is_fill) {
-                const cw = if (right > left +| m.left +| m.right)
-                    right - left - m.left - m.right
-                else
-                    0;
-                const ch = if (bottom > top +| m.top +| m.bottom)
-                    bottom - top - m.top - m.bottom
-                else
-                    0;
+                const cw = right -| left -| m.left -| m.right;
+                const ch = bottom -| top -| m.top -| m.bottom;
                 child.arrange(.{
                     .x = left +| m.left,
                     .y = top +| m.top,
