@@ -5,6 +5,10 @@ using Prism;
 using Prism.Controls;
 using PButton = Prism.Controls.Button;
 using PImage = Prism.Controls.Image;
+using PTreeView = Prism.Controls.TreeView;
+using PContextMenu = Prism.Controls.ContextMenu;
+using PTreeNode = Prism.Controls.TreeNode;
+using PMenuItem = Prism.Controls.MenuItem;
 using POrientation = Prism.Orientation;
 
 namespace Prism.Sample.Embed;
@@ -33,13 +37,16 @@ internal sealed class HostForm : Form
 {
     // The demo image's colour. R and B differ, so a channel swap in the blit cannot pass.
     private const uint ImageColour = 0x00E0452A;
-    private const int Offset = 28;
     // PW_RENDERFULLCONTENT is 2; 0 is the plain WM_PRINT route a child control takes (no DWM composition read-back).
     private static readonly uint PrintFlags = uint.TryParse(Environment.GetEnvironmentVariable("PRISM_PW_FLAGS"), out var f) ? f : 0;
 
     private readonly PrismTree _tree = new();
     private readonly PButton _button;
     private readonly PImage _image;
+    private readonly PTreeView _files;
+    private readonly PContextMenu _menu;
+    private int _contextRequests;
+    private bool _openMenu = true; // the self-test's first right-click leaves the menu shut, so a doubled request would be counted, not swallowed by the open menu
     private readonly Surface _surface = null!;
     private bool _actionRan;
     private int _paints;
@@ -50,19 +57,19 @@ internal sealed class HostForm : Form
     public HostForm(bool selfTest)
     {
         Text = "prism embed";
-        ClientSize = new Size(520, 360);
+        // 520x360 device-independent: scaled by the density the form was created at (the system DPI before it has a window).
+        ClientSize = new Size(520 * DeviceDpi / 96, 360 * DeviceDpi / 96);
         StartPosition = FormStartPosition.CenterScreen;
 
         // A header above the panel, so the panel's origin in the form is not (0, 0): the embedded-control case
-        // c-abi.md names (the host's client origin is not prism's surface origin).
-        Controls.Add(new Label { Text = "host header", Location = new Point(8, 4), AutoSize = true });
-        _surface = new Surface(this)
-        {
-            Location = new Point(12, Offset),
-            Size = new Size(ClientSize.Width - 24, ClientSize.Height - Offset - 12),
-            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom,
-        };
+        // c-abi.md names (the host's client origin is not prism's surface origin). Docked, not placed at fixed
+        // offsets, so the label's real (DPI-scaled) height decides where the panel starts. The panel is added first:
+        // WinForms docks the last-added control first, so the Top label claims its strip before Fill takes the rest.
+        AutoScaleMode = AutoScaleMode.Dpi;
+        Padding = new Padding(12);
+        _surface = new Surface(this) { Dock = DockStyle.Fill };
         Controls.Add(_surface);
+        Controls.Add(new Label { Text = "host header", Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(0, 0, 0, 6) });
 
         _tree.SetContextSynthesis(false); // this host forwards WM_CONTEXTMENU as kind 5; a synthesized request would double it
         var status = new Prism.Signals.StringSignal(_tree, "status: idle");
@@ -73,7 +80,12 @@ internal sealed class HostForm : Form
         _image.BindPixels(Enumerable.Repeat(ImageColour, 8 * 8).ToArray(), 8, 8);
         _button = new PButton(_tree, "Press me") { Id = "press" };
         _button.Clicked += _ => { _actionRan = true; status.Value = "status: pressed"; };
-        _tree.Root = new StackPanel(_tree, POrientation.Vertical, title, statusText, _image, _button);
+        // Context requests (c-abi.md §9h) reach a program only through a control that hooks them: TreeView and TableView
+        // do. Without one the request is not taken, which is what a right-click on this sample used to do.
+        _files = new PTreeView(_tree, new PTreeNode[] { new PTreeNode("Documents", new[] { new PTreeNode("notes.txt") }, Expanded: true), new PTreeNode("Pictures") });
+        _menu = new PContextMenu(_tree, new[] { new PMenuItem("Open", Id: "ctx-open"), new PMenuItem("Rename", Id: "ctx-rename") });
+        _files.Context += (_, _, x, y) => { _contextRequests++; if (_openMenu) _menu.Open(x, y); };
+        _tree.Root = new StackPanel(_tree, POrientation.Vertical, title, statusText, _image, _button, _files);
 
         Relayout(_surface.ClientSize);
         if (selfTest) Shown += async (_, _) => await RunSelfTest();
@@ -88,7 +100,10 @@ internal sealed class HostForm : Form
     internal void Relayout(Size s)
     {
         if (_tree.Root is null || s.Width <= 0 || s.Height <= 0) return; // a resize before the tree is built (the constructor sizing the panel)
-        _tree.LayoutPixels((ushort)s.Width, (ushort)s.Height);
+        // The host's density crosses as PixelOptions.Dpi (the box model) and FontScale (the glyph size: the bitmap face
+        // has no continuous size, so a whole-number replication; 225% = 216 dpi is 2x).
+        int dpi = _surface?.DeviceDpi ?? DeviceDpi;
+        _tree.LayoutPixels((ushort)s.Width, (ushort)s.Height, new PixelOptions { Dpi = (ushort)dpi, FontScale = (byte)Math.Clamp((int)Math.Round(dpi / 96.0), 1, Limits.MaxFontScale) });
     }
 
     // ── the blit ────────────────────────────────────────────────────────────────────────────────────────────────
@@ -182,7 +197,18 @@ internal sealed class HostForm : Form
         var failures = new List<string>();
         if (PixelCheck() is { } p) failures.Add(p);
         if (await ClickCheck() is { } c) failures.Add(c);
+        if (await ContextCheck() is { } r) failures.Add(r);
+        SaveShot();
         return failures.Count == 0 ? null : string.Join("; ", failures);
+    }
+
+    // PRISM_EMBED_SHOT=<path.png>: PrintWindow of the whole form (the context menu from the last check still open), for a look by eye.
+    private void SaveShot()
+    {
+        if (Environment.GetEnvironmentVariable("PRISM_EMBED_SHOT") is not { Length: > 0 } path) return;
+        using var bmp = new Bitmap(Width, Height, PixelFormat.Format32bppRgb);
+        using (var g = Graphics.FromImage(bmp)) { var dc = g.GetHdc(); PrintWindow(Handle, dc, 2); g.ReleaseHdc(dc); }
+        bmp.Save(path, ImageFormat.Png);
     }
 
     // (1) PrintWindow the panel, compare the demo Image's centre pixel with the colour the tree holds.
@@ -235,6 +261,38 @@ internal sealed class HostForm : Form
         return _actionRan ? null : $"the button's action did not run after a posted press and release at panel ({inPanel.X},{inPanel.Y})";
     }
 
+    // (3) A real right-click: a posted press and release makes the system send WM_CONTEXTMENU, which the panel forwards
+    // as kind 5 with synthesis off, so exactly one request must run (a second would be the router's synthesis too).
+    // The first click leaves the menu shut so a second request is counted; the second click opens it.
+    private async Task<string?> ContextCheck()
+    {
+        var r = _files.Rect;
+        var at = new Point(r.X + 10, r.Y + 8);
+        if (_contextRequests != 0) return "a context request ran before any right-click";
+        _openMenu = false;
+        await RightClick(at);
+        System.Console.WriteLine($"context requests after one right-click: {_contextRequests}");
+        if (_contextRequests != 1) return $"a right press and release at panel ({at.X},{at.Y}) made {_contextRequests} context requests, expected exactly 1";
+        _openMenu = true;
+        await RightClick(at);
+        var m = _menu.Rect;
+        System.Console.WriteLine($"second right-click: requests {_contextRequests}, overlay empty {_tree.OverlayIsEmpty()}, menu {m.Width}x{m.Height} px");
+        if (_contextRequests != 2 || _tree.OverlayIsEmpty()) return "the second right-click did not open the context menu";
+        // A cell-sized menu (the pixel host's bug: 8x4) is invisible; one row of the face is 16 px or more.
+        return m.Width >= 32 && m.Height >= 32 ? null : $"the context menu is {m.Width}x{m.Height} px, a sliver";
+    }
+
+    private async Task RightClick(Point at)
+    {
+        IntPtr lp = (IntPtr)((at.Y << 16) | (at.X & 0xFFFF));
+        PostMessage(_surface.Handle, 0x0200 /* WM_MOUSEMOVE */, IntPtr.Zero, lp);
+        PostMessage(_surface.Handle, 0x0204 /* WM_RBUTTONDOWN */, (IntPtr)2 /* MK_RBUTTON */, lp);
+        PostMessage(_surface.Handle, 0x0205 /* WM_RBUTTONUP */, IntPtr.Zero, lp);
+        int before = _contextRequests;
+        for (int i = 0; _contextRequests == before && i < 60; i++) await Task.Delay(50);
+        await Task.Delay(300); // a duplicate request would arrive right behind the first
+    }
+
     [DllImport("user32.dll")] private static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
     [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
@@ -254,6 +312,9 @@ internal sealed class Surface : Panel
 
     protected override void OnPaint(PaintEventArgs e) => _host.Blit(e.Graphics, ClientSize);
     protected override void OnResize(EventArgs e) { base.OnResize(e); _host.Resized(ClientSize); }
+    // The first layout ran before the panel had a window (so on the default DPI); a move to another monitor changes it.
+    protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); _host.Resized(ClientSize); }
+    protected override void OnDpiChangedAfterParent(EventArgs e) { base.OnDpiChangedAfterParent(e); _host.Resized(ClientSize); }
     protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); _host.Pointer(PrismPointerKind.Move, e.X, e.Y, e.Button); }
     protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); _host.Pointer(PrismPointerKind.Down, e.X, e.Y, e.Button); }
     protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); _host.Pointer(PrismPointerKind.Up, e.X, e.Y, e.Button); }

@@ -4204,6 +4204,27 @@ fn pxOverlayCb(_: ?*PrismControl, _: ?*anyopaque) callconv(.c) void {
     g_px_overlay += 1;
 }
 
+test "pixel seam: prism_contextmenu_open sizes the menu in pixels, not cells (01M9RQX5H: a 8x4 sliver in the embed sample)" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+
+    const base = generated.prism_button_new(t, "Base", 4).?;
+    const kids = [_]?*PrismControl{base};
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 1).?;
+    const items = [_]generated.PrismMenuItemDesc{
+        .{ .label_ptr = "Open", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0, .id_ptr = "o", .id_len = 1 },
+        .{ .label_ptr = "Rename", .label_len = 6, .cap = 0, .is_separator = 0, .depth = 0, .id_ptr = "r", .id_len = 1 },
+    };
+    const menu = generated.prism_contextmenu_new(t, &items, items.len).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, panel, 400, 300, PRISM_THEME_NATIVE));
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_open(menu, 10, 10));
+    const top = tree.overlay.entries[0].rect;
+    // Two rows of a 16px face plus a border each side, and "Rename" is 6 glyphs of 8px: far above the cell sizing's 8x4.
+    try testing.expect(top.w >= 6 * 8);
+    try testing.expect(top.h >= 2 * 16);
+}
+
 test "pixel seam: the pointer consults the overlay stack BEFORE the main tree" {
     var tree = ts.tree();
     defer tree.deinit();
