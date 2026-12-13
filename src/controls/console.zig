@@ -10,7 +10,7 @@
 //! oldest entry when full, keeping a rolling `max_lines` window.
 //!
 //! **Input line**: an editable bottom row — printable Unicode inserts at caret; Backspace deletes
-//! one scalar left; Enter submits the content to `on_submit` (with the line slice) then clears it;
+//! one scalar left; Enter copies the content, clears the input, then calls `on_submit` with the copy (so keys typed during the callback land in the already-empty input);
 //! Left/Right move the caret; Home/End jump to bounds.
 //!
 //! **Scroll**: Up/Down arrow, PageUp/PageDown and the wheel scroll the scrollback viewport.  At the
@@ -86,7 +86,8 @@ pub fn ConsoleTyped(
         ed: edit.State = .{},
         /// Prompt shown before the input text; caller-assigned, read-only.
         prompt: []const u8 = "> ",
-        /// Called on Enter; receives the current input slice (borrowed, valid until return).
+        /// Called on Enter with the submitted line. The input is already cleared when this runs; the line is a copy valid until the
+        /// callback returns, so typing (or `setInput`) inside the callback cannot alias or wipe it.
         on_submit: ?*const fn (*Control, line: []const u8, ctx: ?*anyopaque) void = null,
 
         // ── scroll state ─────────────────────────────────────────────────────────────────────────────
@@ -340,9 +341,13 @@ pub fn ConsoleTyped(
         }
 
         fn inputSubmit(self: *Self) void {
-            if (self.on_submit) |h| h(&self.control, self.inputSlice(), self.control.ctx);
+            // Copy, clear, then call: the callback may run long and re-enter with keys (or set the input itself).
+            var line: [input_cap]u8 = undefined;
+            const n = self.ed.len;
+            @memcpy(line[0..n], self.inputSlice());
             _ = edit.load(&self.input, &self.ed, "");
             self.control.invalidate(.visual);
+            if (self.on_submit) |h| h(&self.control, line[0..n], self.control.ctx);
         }
 
         // ── vtable ───────────────────────────────────────────────────────────────────────────────────
@@ -722,6 +727,33 @@ test "Console: input submit → callback receives line, input cleared" {
     try testing.expectEqualStrings("hi", ctx_val.buf[0..ctx_val.len]);
     try testing.expectEqualStrings("", c.inputSlice());
     try testing.expectEqual(@as(usize, 0), c.ed.caret);
+}
+
+test "Console: on_submit runs with the input already cleared; keys typed inside the callback survive and never alias the line" {
+    const Ctx = struct { buf: [32]u8 = undefined, len: usize = 0, input_was_empty: bool = false };
+    var ctx_val = Ctx{};
+    const onSubmit = struct {
+        fn f(ctrl: *Control, line: []const u8, ctx: ?*anyopaque) void {
+            const p: *Ctx = @ptrCast(@alignCast(ctx.?));
+            const self: *Console = @fieldParentPtr("control", ctrl);
+            p.input_was_empty = self.inputSlice().len == 0;
+            _ = ctrl.keystroke(Keystroke.char('d'));
+            _ = ctrl.keystroke(Keystroke.char('f'));
+            @memcpy(p.buf[0..line.len], line);
+            p.len = line.len;
+        }
+    }.f;
+
+    var c = Console.init();
+    c.control.ctx = &ctx_val;
+    c.on_submit = onSubmit;
+    _ = c.control.keystroke(Keystroke.char('h'));
+    _ = c.control.keystroke(Keystroke.char('i'));
+    _ = c.control.keystroke(Keystroke.key(.enter));
+    try testing.expect(ctx_val.input_was_empty);
+    try testing.expectEqualStrings("hi", ctx_val.buf[0..ctx_val.len]);
+    try testing.expectEqualStrings("df", c.inputSlice());
+    try testing.expectEqual(@as(usize, 2), c.ed.caret);
 }
 
 test "Console: Backspace deletes one scalar left in input" {
