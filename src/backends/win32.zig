@@ -4785,6 +4785,10 @@ pub const Window = struct {
             }
         }
         if (has_cache) {
+            // `TabControl.arrangeFn` lays out only the SELECTED page, so a window resize made while another page showed left this
+            // page's controls (an island's slot included) at the rect of its last layout. Lay the tree out now that this page is
+            // selected and move every HWND, before the page is shown (01M9RQX5E).
+            self.relayout();
             // Decide per entry (`tab_page_plan.applySelection`): only this TabControl's pages change, and a nested TabControl's pages
             // hide with the outer page and come back only on the nested tab's own selected page.
             var tags: [MAX_WIDGETS]tab_page.Tag = undefined;
@@ -6515,6 +6519,34 @@ test "tab pages: a NumericUpDown's spinner follows its buddy EDIT's page, hidden
     w.onTabSelChange(tab_h);
     try testing.expect(!verifyStyleVisible(edit_h));
     try testing.expect(!verifyStyleVisible(spin_h));
+}
+
+test "tab pages: an island on a page that was hidden while the window shrank lies inside the tab when the page is selected (01M9RQX5E)" {
+    const repl = try testing.allocator.create(prism.Repl);
+    defer testing.allocator.destroy(repl);
+    repl.* = prism.Repl.init();
+    var p0 = prism.TextBlock.init("page one");
+    const pages = [_]prism.TabPage{ .{ .title = "One", .content = &p0.control }, .{ .title = "Console", .content = &repl.control } };
+    var tc = prism.TabControl.init(&pages);
+    var w = try Window.open("verify tab shrink", 600, 700);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&tc.control);
+    const isl = vOwnerDraw(&w) orelse return error.NoIsland;
+    const tab_h = verifyLabelHwnd(&w, &tc.control);
+    try testing.expect(tab_h != null);
+    // Shrink the window's height while page one shows, then select the island's page.
+    _ = SetWindowPos(w.hwnd, null, 0, 0, scaleRefPx(600, w.dpi), scaleRefPx(300, w.dpi), w32.SWP_NOMOVE | w32.SWP_NOZORDER | w32.SWP_NOACTIVATE);
+    _ = SendMessageW(tab_h, w32.TCM_SETCURSEL, 1, 0);
+    w.onTabSelChange(tab_h);
+    var ir: RECT = undefined;
+    var tr: RECT = undefined;
+    _ = GetWindowRect(isl.hwnd, &ir);
+    _ = GetWindowRect(tab_h, &tr);
+    try testing.expect(verifyStyleVisible(isl.hwnd));
+    try testing.expect(ir.left >= tr.left and ir.top >= tr.top and ir.right <= tr.right and ir.bottom <= tr.bottom);
 }
 
 test "TCM_ADJUSTRECT: a presented TabControl's strip and frame are the real tab's display inset, and its page sits inside (01M8X8EN3)" {
