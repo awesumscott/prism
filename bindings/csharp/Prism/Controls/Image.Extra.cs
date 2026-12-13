@@ -81,7 +81,7 @@ public sealed partial class Image
         internal void Release(bool unbind)
         {
             if (!_pin.IsAllocated) return;
-            // Unpin FIRST-equivalent bookkeeping below must run even when the unbind call throws.
+            // If the unbind call throws, the pin is KEPT (nothing below runs): the native side may still point at the buffer.
             if (unbind && !_image.Tree.IsDisposed)
             {
                 _image.Tree.CheckThread();

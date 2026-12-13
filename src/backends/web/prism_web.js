@@ -5,7 +5,7 @@
 // ABI (src/backends/web.zig): scalars, plus descriptors of u32s in module memory valid until the next
 // export. Every view over module memory is re-derived on use, because growing memory detaches them all.
 
-export const ABI_VERSION = 6;
+export const ABI_VERSION = 8;
 
 /** What the `clipboard` import answers the module. */
 export const CLIPBOARD = Object.freeze({ UNSUPPORTED: 0, OK: 1, FAILED: 2 });
@@ -145,9 +145,9 @@ class PrismApp {
     return this.x.prism_web_key(ordinal, action, mods);
   }
 
-  /** One translated key (a scalar, a C0 control or an 0xF0xx editing sentinel). Returns a TRANSLATED value. */
-  translated(scalar) {
-    return this.x.prism_web_translated(scalar);
+  /** One keystroke in wire form: a text scalar, or a chord from `chordWire`. Returns a TRANSLATED value. */
+  translated(wire) {
+    return this.x.prism_web_translated(wire);
   }
 
   /** Commit a string to the focused text control: UTF-8 staged in chunks cut on scalar boundaries. Returns scalars delivered. */
@@ -172,6 +172,34 @@ class PrismApp {
     }
     flush();
     return delivered;
+  }
+
+  /**
+   * The IME composition in progress, drawn by the focused text control at its caret and never in its text; "" clears it.
+   * `cursor` is a UTF-16 offset into `str` (the caret inside the composition), or null for none. A composition longer
+   * than the staging buffer is cut at a code point. Returns whether a control took it.
+   */
+  preedit(str, cursor = null) {
+    let bytes = 0;
+    let kept = "";
+    let at = null; // the UTF-16 length of `kept` at the cursor
+    for (const ch of str) {
+      const n = this.encoder.encode(ch).length;
+      if (bytes + n > TEXT_CAP) break;
+      if (cursor !== null && at === null && kept.length >= cursor) at = bytes;
+      kept += ch;
+      bytes += n;
+    }
+    if (cursor !== null && at === null) at = bytes; // the cursor is at (or past) the end
+    const enc = this.encoder.encode(kept);
+    new Uint8Array(this.memory.buffer, this.x.prism_web_text_buf(), enc.length).set(enc);
+    const c = cursor === null ? 0xFFFFFFFF : at;
+    return this.x.prism_web_preedit(enc.length, c, c) !== 0;
+  }
+
+  /** Whether an internal focus move committed the composition since the last call: the page then ends the browser's. */
+  takeCompositionCancel() {
+    return this.x.prism_web_take_composition_cancel() !== 0;
   }
 
   /** Whether the host (the canvas) holds the keyboard focus. */
@@ -261,7 +289,12 @@ class PrismApp {
   }
 }
 
-const MIRROR_VERSION = 3;
+const MIRROR_VERSION = 4;
+/** A mirror record's tag byte, and the bits of a node's `state` and `flags` bytes (mirror_sink.zig `Tag`, `state_*`, `flag_*`;
+ * a host test in mirror_sink.zig compares these tables with the Zig ones, as it does ROLES, KINDS and VERB). */
+const MIRROR_TAG = Object.freeze({ OPEN: 1, TOMB: 2, CLOSE: 3, LAYER: 4 });
+const MIRROR_STATE = Object.freeze({ FOCUSED: 1, DISABLED: 2, CHECKED: 4, SELECTED: 8, EXPANDABLE: 16, EXPANDED: 32 });
+const MIRROR_FLAG = Object.freeze({ RING: 1, TEXT: 2, HORIZONTAL: 4 });
 const ROLES = ["group", "region", "label", "button", "field", "toggle", "list", "listitem", "menuitem"];
 const KINDS = {
   1: "label", 2: "button", 3: "checkbox", 4: "edit", 5: "progress", 6: "radio", 7: "combo", 8: "slider", 9: "group",
@@ -271,7 +304,7 @@ const KINDS = {
 
 /**
  * Decode a mirror stream (src/semantic/mirror_sink.zig) into `{ generation, roots }`. A node is
- * `{ key, tomb, role, kind, state: { focused, disabled, checked, selected }, ring, text, horizontal, verbs, num,
+ * `{ key, tomb, role, kind, state: { focused, disabled, checked, selected, expanded }, ring, text, horizontal, verbs, num,
  * rect, name, value, typed, layer, children }` (plus `min`, `max`, `step`, zero unless the node is ranged); `horizontal` is a scroll bar's axis (false for a vertical bar and every other node); `key` is the control's address (opaque: matched, never used as
  * anything else), `rect` is in surface pixels (zero width or height = empty), `num` is the normalized value
  * of a scroll bar or progress bar, the value in the control's own units of a slider or numeric up-down, or null, and `layer` is true on
@@ -296,15 +329,15 @@ export function decodeMirror(bytes) {
     let layer = false;
     while (p < bytes.length) {
       const tag = u8();
-      if (tag === 1 || tag === 2) {
+      if (tag === MIRROR_TAG.OPEN || tag === MIRROR_TAG.TOMB) {
         const lo = u32();
         const hi = u32();
-        const node = { key: hi * 4294967296 + lo, tomb: tag === 2, layer, children: [] };
+        const node = { key: hi * 4294967296 + lo, tomb: tag === MIRROR_TAG.TOMB, layer, children: [] };
         layer = false;
-        if (tag === 2) {
+        if (tag === MIRROR_TAG.TOMB) {
           node.role = ROLES[u8()];
           node.rect = rect();
-          Object.assign(node, { kind: null, state: { focused: false, disabled: true, checked: false, selected: false }, ring: false, text: false, horizontal: false, verbs: 0, num: null, min: 0, max: 0, step: 0, name: "", value: "", typed: null });
+          Object.assign(node, { kind: null, state: { focused: false, disabled: true, checked: false, selected: false, expanded: null }, ring: false, text: false, horizontal: false, verbs: 0, num: null, min: 0, max: 0, step: 0, name: "", value: "", typed: null });
         } else {
           node.role = ROLES[u8()];
           const kind = u8();
@@ -320,10 +353,10 @@ export function decodeMirror(bytes) {
           node.max = f32();
           node.step = f32();
           node.kind = kind === 255 ? null : (KINDS[kind] ?? "other");
-          node.state = { focused: !!(st & 1), disabled: !!(st & 2), checked: !!(st & 4), selected: !!(st & 8) };
-          node.ring = !!(fl & 1);
-          node.text = !!(fl & 2);
-          node.horizontal = !!(fl & 4);
+          node.state = { focused: !!(st & MIRROR_STATE.FOCUSED), disabled: !!(st & MIRROR_STATE.DISABLED), checked: !!(st & MIRROR_STATE.CHECKED), selected: !!(st & MIRROR_STATE.SELECTED), expanded: st & MIRROR_STATE.EXPANDABLE ? !!(st & MIRROR_STATE.EXPANDED) : null };
+          node.ring = !!(fl & MIRROR_FLAG.RING);
+          node.text = !!(fl & MIRROR_FLAG.TEXT);
+          node.horizontal = !!(fl & MIRROR_FLAG.HORIZONTAL);
           node.num = numKind ? num : null;
           node.name = str();
           node.value = str();
@@ -335,10 +368,10 @@ export function decodeMirror(bytes) {
         }
         if (node.role === undefined) return null;
         (stack.length ? stack[stack.length - 1].children : roots).push(node);
-        if (tag === 1) stack.push(node);
-      } else if (tag === 3) {
+        if (tag === MIRROR_TAG.OPEN) stack.push(node);
+      } else if (tag === MIRROR_TAG.CLOSE) {
         if (!stack.pop()) return null;
-      } else if (tag === 4) {
+      } else if (tag === MIRROR_TAG.LAYER) {
         u8();
         stack.length = 0;
         layer = true;
@@ -368,43 +401,63 @@ export function pumpFrame(app, ctx, now, ImageDataCtor = globalThis.ImageData) {
   return flags;
 }
 
-const NAMED_KEYS = {
-  Enter: 0x0d, Tab: 0x09, Backspace: 0x7f, Escape: 0x1b,
-  ArrowUp: 0xf002, ArrowDown: 0xf003, ArrowLeft: 0xf004, ArrowRight: 0xf005,
-  Home: 0xf006, End: 0xf007, PageUp: 0xf00c, PageDown: 0xf00d,
-};
-const SHIFTED_KEYS = { ArrowLeft: 0xf008, ArrowRight: 0xf009, Home: 0xf00a, End: 0xf00b };
-/** `KeySentinel.context`: "the context menu of what has focus" (the Menu key, Shift+F10). */
-export const CONTEXT_KEY = 0xf00e;
+/** Bit 31 of a keystroke's wire form: set for a chord, clear for a text scalar. */
+export const CHORD = 0x80000000;
+
+/** A chord in wire form: `CHORD | mods << 8 | key ordinal` (`mods` a MODS mask, `ordinal` from keyMap()). */
+export function chordWire(ordinal, mods = 0) {
+  return (CHORD | ((mods & 0x0f) << 8) | ordinal) >>> 0;
+}
+
+// The keys the page translates to a chord, by DOM `key` name (for these also the DOM `code` keyMap() is keyed by).
+const NAMED = ["Enter", "Tab", "Backspace", "Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown", "ContextMenu"];
+
+/** "The context menu of what has focus": the Menu key, or Shift+F10. */
+export function isContextKey(ev) {
+  return ev.key === "ContextMenu" || (ev.key === "F10" && !!ev.shiftKey && !ev.ctrlKey && !ev.altKey && !ev.metaKey);
+}
 
 /**
- * The translated scalar for a keydown-shaped `{ key, shiftKey, ctrlKey, altKey, metaKey }`, or 0 when the
- * press has none (a lone modifier, F-keys, a chord the page leaves to the browser).
+ * The keystroke wire form for a keydown-shaped `{ key, shiftKey, ctrlKey, altKey, metaKey }`, or 0 when the
+ * press has none (a lone modifier, F-keys, a chord the page leaves to the browser). `keyMap` is `app.keyMap()`.
  */
-export function translateKey(ev) {
+export function translateKey(ev, keyMap) {
   const key = ev.key;
   if (typeof key !== "string" || key === "") return 0;
-  if (ev.shiftKey && key === "Tab") return 0x19; // the back-tab code `FocusRing.handleKey` takes
-  if (ev.shiftKey && SHIFTED_KEYS[key]) return SHIFTED_KEYS[key];
-  if (key === "ContextMenu" || (key === "F10" && ev.shiftKey && !ev.ctrlKey && !ev.altKey && !ev.metaKey)) return CONTEXT_KEY;
-  if (NAMED_KEYS[key] !== undefined) return NAMED_KEYS[key];
-  const cps = Array.from(key);
-  if (cps.length !== 1) return 0;
+  const mods = (ev.shiftKey ? MODS.SHIFT : 0) | (ev.ctrlKey ? MODS.CTRL : 0) | (ev.altKey ? MODS.ALT : 0) | (ev.metaKey ? MODS.META : 0);
+  const chord = (code, m) => {
+    const ordinal = keyMap.get(code);
+    return ordinal === undefined ? 0 : chordWire(ordinal, m);
+  };
+  if (isContextKey(ev)) return chord("ContextMenu", 0);
+  if (NAMED.includes(key)) return chord(key, mods);
+  if (Array.from(key).length !== 1) return 0;
+  // Alt+letter is a chord the host declines (design rule 2), not the letter as text; macOS Option's composed
+  // character is not an ASCII letter, so it stays text.
+  if (ev.altKey && !ev.ctrlKey && !ev.metaKey && /^[A-Za-z]$/.test(key)) return 0;
+  // AltGr reads as Ctrl+Alt on Windows browsers: the character is text, as on the host.
+  if (ev.ctrlKey && ev.altKey && !ev.metaKey) return key.codePointAt(0);
+  // Ctrl alone on a layout whose key types a non-ASCII character (a Cyrillic or Greek layout): the physical letter key, as the
+  // host does, so the clipboard chords work there. A printable ASCII character that is no letter (Dvorak's `'`) names none.
+  if (ev.ctrlKey && !ev.altKey && !ev.shiftKey && !ev.metaKey && key.codePointAt(0) > 0x7f && /^Key[A-Z]$/.test(ev.code || "")) {
+    return chord(ev.code, MODS.CTRL);
+  }
   if (ev.ctrlKey || ev.metaKey) {
-    // Ctrl/Cmd + a letter is that letter's control code (the clipboard chords); any other chord is the browser's.
+    // Ctrl/Cmd + a letter is that letter with Ctrl (the clipboard chords; Cmd is the Mac modifier, the host's Meta is not that
+    // and declines); any other chord is the browser's.
     const lower = key.toLowerCase();
-    if (!ev.altKey && !ev.shiftKey && lower >= "a" && lower <= "z") return lower.charCodeAt(0) - 0x60;
+    if (!ev.altKey && !ev.shiftKey && lower >= "a" && lower <= "z") return chord("Key" + key.toUpperCase(), MODS.CTRL);
     return 0;
   }
-  return cps[0].codePointAt(0);
+  return key.codePointAt(0);
 }
 
-/** A translated scalar that is text (the input element produces it), not a command key. */
-export function isPrintable(scalar) {
-  return scalar >= 0x20 && scalar !== 0x7f && scalar < 0xf000;
+/** A wire value that is text (the input element produces it), not a chord. */
+export function isText(wire) {
+  return wire !== 0 && wire < CHORD;
 }
 
-// ── the accessibility mirror's page half (docs/accessibility-web.md) ─────────────────────────────────
+// ── the accessibility mirror's page half (accessibility-web.md) ─────────────────────────────────
 
 const STYLE_BASE = {
   position: "absolute", margin: "0", padding: "0", border: "0", boxSizing: "border-box", overflow: "visible",
@@ -587,6 +640,7 @@ export function createMirror(env) {
       if (n.state.disabled) want["aria-disabled"] = "true";
       if (spec.role === "checkbox" || spec.role === "radio") want["aria-checked"] = String(n.state.checked);
       if (SELECTABLE.has(spec.role)) want["aria-selected"] = String(n.state.selected);
+      if (n.state.expanded != null) want["aria-expanded"] = String(n.state.expanded);
       if (n.kind === "textarea") want["aria-multiline"] = "true";
       if (spec.role === "progressbar") {
         want["aria-valuemin"] = "0"; want["aria-valuemax"] = "100"; want["aria-valuenow"] = String(Math.round((n.num ?? 0) * 100));
@@ -780,8 +834,8 @@ export function createMirror(env) {
     const ordinal = keyMap.get(code);
     if (ordinal === undefined) return;
     if (app.key(ordinal, KEY_ACTION.DOWN, 0) & KEY.TRANSLATED) {
-      const scalar = translateKey({ key: code });
-      if (scalar) app.translated(scalar);
+      const wire = translateKey({ key: code }, keyMap);
+      if (wire) app.translated(wire);
     }
     app.key(ordinal, KEY_ACTION.UP, 0);
   };
@@ -823,11 +877,11 @@ export function createMirror(env) {
  * frame. While the module reports `text_focus` it holds DOM focus (the canvas holds it otherwise, so a
  * touch device raises its keyboard only for a text control). Printable keys keep their default so the
  * element produces the text; its `input` events and a finished composition's committed string go to the
- * module through `text`. Between `compositionstart` and `compositionend` nothing is forwarded, keys
- * included: the IME owns them. Command keys still go as translated keys with their default prevented.
+ * module through `text`. Between `compositionstart` and `compositionend` the composition is forwarded as
+ * preedit and drawn by the module; keys are not forwarded: the IME owns them. Command keys still go as translated keys with their default prevented.
  *
  * The accessibility mirror (`a11y`, on unless `"off"`; `{ label }` names its container, `{ labels: { scrollArea } }` the fallback name of an unnamed ScrollViewer (English default)): a positioned
- * container beside the canvas of keyed elements that mirror the semantic tree (docs/accessibility-web.md).
+ * container beside the canvas of keyed elements that mirror the semantic tree (accessibility-web.md).
  * The canvas is then `aria-hidden` and the mirror's ring members take DOM focus in its place; the key
  * listeners sit on the container, a `click` on an element is `act`, and the element for the focused text
  * control is this textarea.
@@ -996,6 +1050,7 @@ export function mount(canvas, app, { onlog = null, a11y = {} } = {}) {
   const ours = (t) => t === canvas || t === ta || (mirror !== null && !!t && mirror.has(t));
   let textFocus = false; // the last frame's `text_focus`
   let composing = false;
+  let swallowCompositionEnd = false; // an internal focus move ended the browser's composition: its `compositionend` text is already in
   let justCommitted = null; // a composition's string, until the end of its task: Safari's trailing `input` repeats it
   let moving = false; // a focus hand-off between the canvas and the element is not the host losing the keyboard
   let placed = "";
@@ -1076,8 +1131,9 @@ export function mount(canvas, app, { onlog = null, a11y = {} } = {}) {
   // With the element focused a printable press keeps its default (the element produces the text, which
   // arrives through `input`), and a press during a composition belongs to the IME.
   const onKey = (down) => (e) => {
+    if (down) swallowCompositionEnd = false; // a key press after the hand-off: the browser's old composition is over
     if (!down && keyContext !== null && (e.code === "ContextMenu" || e.code === "F10")) setTimeout(() => { keyContext = null; }, 0);
-    if (down && translateKey(e) === CONTEXT_KEY) keyContext = performance.now();
+    if (down && isContextKey(e)) keyContext = performance.now();
     // A composition belongs to the IME, so its downs are skipped; its ups are still forwarded (they never
     // translate), else a key whose down was consumed before the composition would stay held.
     if (down && (e.isComposing || composing)) return;
@@ -1088,15 +1144,15 @@ export function mount(canvas, app, { onlog = null, a11y = {} } = {}) {
     if (flags & KEY.CONSUMED) {
       e.preventDefault();
     } else if (flags & KEY.TRANSLATED) {
-      const scalar = translateKey(e);
-      if (!scalar) return;
-      if (e.currentTarget === ta && isPrintable(scalar)) return;
+      const wire = translateKey(e, keyMap);
+      if (!wire) return;
+      if (e.currentTarget === ta && isText(wire)) return;
       e.preventDefault();
-      if (scalar === CONTEXT_KEY) {
-        if (!e.repeat) app.translated(scalar); // a held key's repeats ask for nothing
+      if (isContextKey(e)) {
+        if (!e.repeat) app.translated(wire); // a held key's repeats ask for nothing
         return;
       }
-      if (app.translated(scalar) === TRANSLATED.UNCLAIMED) release();
+      if (app.translated(wire) === TRANSLATED.UNCLAIMED) release();
     }
   };
   for (const el of [canvas, ta, ...(mirror ? [mirror.root] : [])]) {
@@ -1109,9 +1165,25 @@ export function mount(canvas, app, { onlog = null, a11y = {} } = {}) {
   const commit = (s) => {
     if (typeof s === "string" && s !== "") app.text(s);
   };
-  listen(ta, "compositionstart", () => { composing = true; });
+  listen(ta, "compositionstart", () => { composing = true; swallowCompositionEnd = false; app.preedit("", null); });
+  listen(ta, "compositionupdate", (e) => {
+    const s = typeof e.data === "string" ? e.data : "";
+    const sel = ta.selectionStart - taBase.length;
+    app.preedit(s, sel >= 0 && sel <= s.length ? sel : null);
+  });
   listen(ta, "compositionend", (e) => {
     composing = false;
+    if (swallowCompositionEnd) { // prism already inserted the text when focus moved inside it
+      swallowCompositionEnd = false;
+      const text = typeof e.data === "string" ? e.data : "";
+      ta.value = taBase;
+      if (text) { // Safari follows compositionend with an `input` repeating the string: not into the new field either
+        justCommitted = text;
+        setTimeout(() => { justCommitted = null; }, 0);
+      }
+      return;
+    }
+    app.preedit("", null);
     const s = typeof e.data === "string" ? e.data : ta.value.startsWith(taBase) ? ta.value.slice(taBase.length) : ta.value;
     ta.value = taBase;
     if (!s) return;
@@ -1129,10 +1201,10 @@ export function mount(canvas, app, { onlog = null, a11y = {} } = {}) {
   // A soft keyboard may deliver Backspace and Enter only as edits to the element, not as key events.
   listen(ta, "beforeinput", (e) => {
     if (composing || e.isComposing) return;
-    const scalar = e.inputType === "deleteContentBackward" ? 0x7f : e.inputType === "insertLineBreak" ? 0x0d : 0;
-    if (!scalar) return;
+    const code = e.inputType === "deleteContentBackward" ? "Backspace" : e.inputType === "insertLineBreak" ? "Enter" : "";
+    if (!code) return;
     e.preventDefault();
-    app.translated(scalar);
+    app.translated(chordWire(keyMap.get(code)));
   });
 
   // Focus: the host holds the keyboard while the canvas or the element does. Losing it, or the tab
@@ -1143,6 +1215,19 @@ export function mount(canvas, app, { onlog = null, a11y = {} } = {}) {
     listen(el, "focus", onFocus);
     listen(el, "blur", onBlur);
   }
+  listen(ta, "blur", () => { if (composing) app.preedit("", null); });
+  // The module committed the composition into its old owner (an internal focus move): end the browser's.
+  const cancelComposition = () => {
+    if (!app.takeCompositionCancel() || !composing) return;
+    composing = false;
+    swallowCompositionEnd = true;
+    // Cleared by the next compositionstart or key press; this bounds it for a browser that sends no compositionend (a
+    // compositionend dispatched asynchronously still arrives inside it).
+    setTimeout(() => { swallowCompositionEnd = false; }, 500);
+    moving = true; // the element leaving and regaining focus is not the host losing the keyboard
+    try { ta.blur(); ta.focus({ preventScroll: true }); } finally { moving = false; }
+    ta.value = taBase;
+  };
   if (mirror) {
     // DOM focus on any mirror element is the host holding the keyboard; one the page did not move there is
     // an assistive technology's, and the ring follows it. Focus moved by a sync or a hand-off is neither.
@@ -1164,6 +1249,7 @@ export function mount(canvas, app, { onlog = null, a11y = {} } = {}) {
     const flags = pumpFrame(app, ctx, now);
     if (mirror) mirror.frame(flags);
     syncText(flags);
+    cancelComposition();
     if (flags & FRAME.QUIT) finish();
     else raf = requestAnimationFrame(loop);
   };

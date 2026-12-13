@@ -10,7 +10,7 @@
 // `frame()`; conversion = the difference of the two builds' medians. Node, not a browser: the numbers
 // leave out `putImageData` and the compositor.
 //
-// The accessibility mirror (docs/accessibility-web.md item 9) is measured on the same build: `frame()` with
+// The accessibility mirror (accessibility-web.md item 9) is measured on the same build: `frame()` with
 // `a11y(true)` against `a11y(false)`, interleaved run by run, on the conversion build (the shipped shape). The
 // frame is the worst case for it: the Image repaints every frame, so every frame is painted and the mirror
 // rebuilds and hashes its stream every frame (its bytes change only when something but the picture does).

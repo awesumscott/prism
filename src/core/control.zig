@@ -6,7 +6,7 @@
 //!
 //! RENDER CONTRACT — backgrounds (ruled 2026-08-11, tracker 01KZ3BW1N): the presenting harness clears
 //! the whole surface every frame BEFORE `render` runs (every in-tree host does — `enix_term.present`
-//! and prism_windowed's `DualMode.arrange` `@memset` the cell surface; `presentNative` fills the pixel
+//! and prism_windowed's `DualMode.arrange` `@memset` the cell surface; `PixelSession` fills the pixel
 //! canvas with the theme bg first), so a control is NOT responsible for filling its own rect: cells it
 //! doesn't write stay background by contract, not by luck. StackPanel/Grid filling their rects is an
 //! optimization/idiom, not an obligation the other panels violate; ScrollViewer's full-rect cover is
@@ -20,9 +20,15 @@ const Size = geometry.Size;
 const Rect = geometry.Rect;
 const Surface = @import("surface.zig").Surface;
 const KeyEdge = @import("../input/key.zig").KeyEdge;
+pub const Keystroke = @import("../input/key.zig").Keystroke;
+/// Byte range into an IME preedit (declared in `text/edit.zig`, which imports only `unicode`, so no cycle).
+pub const PreeditCursor = @import("../text/edit.zig").PreeditCursor;
 const pointer = @import("../input/pointer.zig");
 const LayoutContext = @import("layout.zig").LayoutContext;
 const Theme = @import("theme.zig").Theme;
+const Color = @import("cell.zig").Color;
+const DEC_MAX = @import("buf.zig").DEC_MAX;
+const decimalPadded = @import("buf.zig").decimalPadded;
 
 /// A request for the context menu of what the user pointed at or has focused (`Control.on_context_request`).
 /// `x`, `y` are a point in the root's layout space, shown geometry applied, that an overlay push takes
@@ -39,6 +45,24 @@ pub const ContextRequest = struct {
 /// where it was arranged).
 pub const ContentView = struct { dx: i32, dy: i32, clip: Rect };
 
+/// The one row-selection rule (01M8Y11TZ): a FOCUSED control fills the selected row with the accent (bg ink
+/// over it); an unfocused one keeps the selection visible as accent ink only. Both looks read it: the pixel
+/// `PixelPainter.rowText`/`rowBand` and the cell look's `ink` + `render.tintRow`.
+pub const RowCue = enum {
+    plain,
+    selected,
+    selected_focused,
+
+    /// The cell look's ink for the row's text: fg, accent, or the bg ink over the accent fill.
+    pub fn ink(self: RowCue, theme: *const Theme) Color {
+        return theme.color(switch (self) {
+            .plain => .fg,
+            .selected => .accent,
+            .selected_focused => .bg,
+        });
+    }
+};
+
 // ── the capability-shaped semantic face (data; the consuming functions live in semantic/) ────────────
 pub const Role = enum { group, region, label, button, field, toggle, list, listitem, menuitem };
 /// The tree-local semantic flags a `Control` stores directly. `focused` is deliberately ABSENT — ruled
@@ -48,39 +72,47 @@ pub const Role = enum { group, region, label, button, field, toggle, list, listi
 /// re-open the write-back race the ruling closes. The tree-local INPUT lives on `Control.focused`
 /// (below); the PROJECTED `State.focused` (the conjunction with `host_focused`) is synthesized fresh at
 /// the two consumption points (the projection walk adapter, the visual ink site) and never stored.
-pub const TreeState = packed struct {
+pub const TreeState = struct {
     disabled: bool = false,
     checked: bool = false,
     selected: bool = false,
     hovered: bool = false, // pointer is over the control (set by whoever owns the pointer: compositor /
     // native backend / a mouse-event router); the cell render inks the theme's `hover` token for it.
+    /// A disclosure's state: `null` = not a disclosure (the default), `true` = expanded, `false` = collapsed
+    /// (TreeView's branch rows). Its own flag, so `checked` keeps meaning "a toggle that is on".
+    expanded: ?bool = null,
 };
 /// The PROJECTED/EMITTED semantic state — what a sink receives and what crosses the wire
 /// (`wire_sink.zig`'s `stateByte`/`Event.state`). `focused` here is the CONJUNCTION
 /// (`Control.focused and host_focused`); it is computed by the projection adapter / the visual ink site
 /// and is never itself stored on a `Control` — see `TreeState` above. Kept as its own type (rather than
 /// re-adding `focused` to `TreeState`) so the wire byte layout and every existing sink
-/// (`SemanticText`/`A11yReader`/`SemanticWire`) stay signature- and layout-UNCHANGED by this split —
-/// only the STORED tree-local input left the type `Control` keeps.
-pub const State = packed struct {
+/// (`SemanticText`/`A11yReader`/`SemanticWire`) stay layout-UNCHANGED by this split — only the STORED tree-local
+/// input left the type `Control` keeps. It EMBEDS the stored `TreeState` (`tree`) whole, so a flag added there
+/// reaches every sink without a second list to keep in step; `wire_sink.zig` guards the one place that encodes
+/// them by name.
+pub const State = struct {
     focused: bool = false,
-    disabled: bool = false,
-    checked: bool = false,
-    selected: bool = false,
-    hovered: bool = false, // pointer is over the control (set by whoever owns the pointer: compositor /
-    // native backend / a mouse-event router); the cell render inks the theme's `hover` token for it.
+    /// The control's stored tree-local flags, as projected.
+    tree: TreeState = .{},
+
+    pub fn of(tree: TreeState, focused: bool) State {
+        return .{ .focused = focused, .tree = tree };
+    }
 };
 // Append-only — ordinals are wire-stable (the WIN_SEM_INVOKE `SemVerb` mirror in wire/display.zig matches
 // declaration order, and `MAX_VERBS` derives from this cardinality). `text` is the keystroke-AFFORDANCE verb
 // (Enix's semantic-embed.md B′): a node that accepts free-form text entry carries a `.text` Action whose `cap` gates
-// who may TYPE into it. It is never the keystroke TRANSPORT (that is `on_key`, one `u21`); it is the cap-check
-// the compositor's `deliverKey` runs (via the `invokeAction` predicate) BEFORE handing a key to `on_key`, so a
+// who may TYPE into it. It is never the keystroke TRANSPORT (that is `on_keystroke`, one `Keystroke`); it is the cap-check
+// the compositor's `deliverKey` runs (via the `invokeAction` predicate) BEFORE handing a key to `on_keystroke`, so a
 // text affordance is discoverable in the projection (the discovery/enforcement pair) exactly like `.invoke`.
 pub const Verb = enum { invoke, toggle, set_value, focus, scroll, text };
+/// A set of verbs — what the projection hands a sink: the node's actions attenuated ONCE by the viewer's caps.
+pub const VerbSet = std.EnumSet(Verb);
 
 /// A platform-neutral descriptor of the native widget a control maps to, for a native-widget backend
 /// (USER32 today; GTK/Cocoa conceivable). LAYOUT-ONLY controls (panels, decorators) have NO widget —
-/// they only compute the geometry that sizes + positions the inner widgets, so they leave `VTable.widget`
+/// they only compute the geometry that sizes + positions the inner widgets, so they leave `VTable.native`
 /// null. A leaf control sets it and supplies its caption (and toggle state). The backend maps `kind` to
 /// its toolkit's class; this stays neutral.
 pub const WidgetKind = enum {
@@ -126,15 +158,15 @@ pub const WidgetKind = enum {
     // ES_WANTRETURN / GTK TextView); a DISTINCT kind from `.edit` (TextInput's single-line mapping) because
     // the win32 class style differs (ES_MULTILINE etc.) even though both realize the same "EDIT" class —
     // the same distinction `.numericupdown` already draws against `.edit` for its buddy field. The
-    // descriptor's `text` carries all active lines CRLF-joined (the win32 multiline EDIT line-break
-    // convention); see `TextArea.widgetFn`.
+    // descriptor's `text` is the model's text with `\n` line breaks; a backend whose native control wants another
+    // convention converts (win32: `win32_edit.Crlf`).
     // ── popup-family + tooltip native mappings (append-only) — OWNED top-level surfaces, not WS_CHILD
-    // widgets. A leaf/panel's `widget` fn is consumed by the GENERIC `realize()` tree walk (which only has
+    // widgets. A leaf/panel's `native = .{ .widget }` fn is consumed by the GENERIC `realize()` tree walk (which only has
     // a `*Control` + this descriptor to go on); these are instead opened and closed by the backend's
     // OVERLAY RECONCILE, which realizes one owned surface per `OverlayLayer` entry and casts back to the
     // CONCRETE control type for what the descriptor cannot carry (the `.statusbar` kind's
     // `@fieldParentPtr` cast-back is the existing precedent for "the descriptor alone doesn't carry
-    // enough — read the concrete struct"). `widget` stays set on these anyway so `vtable.widget != null`
+    // enough — read the concrete struct"). the `.widget` arm stays set on these anyway so `vtable.native == .widget`
     // is a discoverable, host-testable "this control has a native mapping" contract, matching every other
     // mapped control. `realize()` intercepts all of them BEFORE `mappedClass` (which has no arm for them —
     // see win32.zig for the shared shape).
@@ -157,7 +189,7 @@ pub const WidgetKind = enum {
     // doesn't have; TRACK mode is host-triggered, like the popup family, needing none). Same "OWNED
     // surface, not a WS_CHILD widget" shape as the popup-family kinds above: `realize()` intercepts it
     // BEFORE `mappedClass` (no arm for it there either), and `win32.zig`'s OVERLAY RECONCILE (not the
-    // generic tree walk) realizes it, casting back to `*Tooltip`. `widget` stays set for the same
+    // generic tree walk) realizes it, casting back to `*Tooltip`. the `.widget` arm stays set for the same
     // discoverable-contract reason the popup family's does.
 };
 
@@ -177,81 +209,118 @@ pub const ColumnDesc = struct {
     title: []const u8,
     width: u16,
 };
+/// The descriptor of the native widget a control maps to (`VTable.native = .{ .widget = fn }`). What every kind
+/// shares sits on the struct (`text`, the optional `theme`); everything a kind alone reads rides its `payload`
+/// arm, so a field is only reachable on the kind that owns it and no backend can read a stale default from
+/// another kind. Payload slices are caller-owned and must outlive the realize/sync pass.
 pub const NativeWidget = struct {
-    /// The text the native EDIT holds: the real secret for a `password` edit, `text` for everything else. NATIVE
-    /// BACKENDS' EDIT PUSH/READBACK ONLY; any other surface must read `text`.
-    pub fn editText(self: NativeWidget) []const u8 {
-        return if (self.password) self.native_text else self.text;
-    }
-
-    kind: WidgetKind,
+    /// The caption / text content (the label text, a button caption, an edit's DISPLAY text, a group title, a combo's selected
+    /// text). For a masked `.edit` this is the star string; the real secret rides `payload.edit.password_text`.
     text: []const u8 = "",
-    /// A masked `.edit` (`TextInput.mask`): the native EDIT is realized with ES_PASSWORD and holds the REAL text, so the
-    /// OS draws the mask and typing reads back through `Control.native_edit`. `text` stays the star display string for
-    /// every other consumer (semantic tree, wire, C ABI, agent surfaces); the secret travels ONLY in `native_text`, which
-    /// only the native EDIT push/readback reads, through `editText()`. False for every other kind.
-    password: bool = false,
-    /// The real text of a `password` edit (valid only when `password`); caller-owned, must outlive the call.
-    native_text: []const u8 = "",
-    checked: bool = false,
-    /// LOG stance for a text-bearing kind (01KZYVNE8, the chat-log contract — TextArea sets both
-    /// from its own fields): `follow_tail` keeps the view pinned to the END after every content
-    /// push (native: EM_SETSEL end + EM_SCROLLCARET after the SetWindowTextW; the cell face windows
-    /// its render to the tail independently); `read_only` realizes the native EDIT with
-    /// EM_SETREADONLY (the cell face's equivalent is simply not focusing the control).
-    follow_tail: bool = false,
-    read_only: bool = false,
-    /// A `.label` that word-wraps to its rect (`TextBlock.wrap`); off, the native label clips to one row.
-    wrap: bool = false,
-    /// Numeric value in [0, 1] (used by ProgressBar + Slider + ScrollBar; ignored by other kinds). Exposed
-    /// here so an agent can read the value through the semantic face without casting to the concrete type.
-    value: f32 = 0,
-    /// Thumb size as a fraction of the track ([0,1]) for a `.scrollbar` kind. Determines the native page
-    /// size (`nPage` in SCROLLINFO): `nPage = thumb_ratio * (nMax - nMin)`. 0 for non-scrollbar kinds.
-    thumb_ratio: f32 = 0,
-    /// Axis for a `.scrollbar` kind: false = vertical (SBS_VERT), true = horizontal (SBS_HORZ).
-    /// Ignored for other kinds (default false keeps existing descriptors valid).
-    horizontal: bool = false,
-    /// The selectable rows of an item-bearing widget (List → LISTBOX, ComboBox → COMBOBOX, TabControl →
-    /// the tab strip titles). Empty for non-item kinds, so every existing descriptor stays valid. The
-    /// native backend populates the control's items from this slice (it must outlive the realize pass —
-    /// the controls hold caller-owned/arena-backed item storage).
-    items: []const []const u8 = &.{},
-    /// Bumped by the control on every change to `items`' contents or identity (`List.setItems`, `ComboBox.setItems`), so a native
-    /// backend that filled its control from `items` once can tell a later push is stale even when the slice is the same buffer.
-    items_gen: u64 = 0,
-    /// The selected/active index into `items` (ComboBox selection, TabControl active page). 0 default.
-    selected: usize = 0,
-    /// False when the control has NO selection (a `List` whose `selectedIndex()` is null); `selected` is then 0 and must be
-    /// ignored. True (default) for every other kind, so existing descriptors keep their meaning.
-    has_selection: bool = true,
-    /// A `.tree` kind's flattened (pre-order, depth-tagged) projected node forest. Empty for non-tree
-    /// kinds. Caller/arena-backed; must outlive the realize pass (the native backend reads it once to build
-    /// the node tree). The backend reconstructs parent/child from `depth` (a child has `depth = parent+1`).
-    tree_nodes: []const TreeNodeDesc = &.{},
-    /// A `.table` kind's column schema (header titles + widths). Empty for non-table kinds.
-    columns: []const ColumnDesc = &.{},
-    /// A `.table` kind's data rows (row × cell-text). Empty for non-table kinds. Caller/arena-backed.
-    table_rows: []const []const []const u8 = &.{},
-    /// Range bounds for a ranged kind (`.numericupdown`, `.slider`), in the control's own units. 0 for other kinds.
-    range_min: f32 = 0,
-    range_max: f32 = 0,
-    /// Step per ± click / key for a ranged kind. 0 for other kinds.
-    range_step: f32 = 0,
-    /// The current value of a ranged kind in `range_min..range_max` units (a Slider's `value` stays normalized). 0 otherwise.
-    range_value: f32 = 0,
     /// Optional prism `Theme` override for the native-widget draw path. When non-null, a native backend
     /// that supports owner-draw (win32 WM_DRAWITEM / BS_OWNERDRAW for buttons) paints the control using
     /// this theme's color tokens instead of the OS visual style, overriding system colors. `null` means
     /// "draw with the OS visual style" (the default for all kinds). Pointer must outlive the realize pass;
     /// typically points at a long-lived theme constant (`&theme.default`, `&theme.classic`, etc.).
     theme: ?*const Theme = null,
-    /// A `.scrollviewer` kind's content extent (the child's full measured size) and current scroll
-    /// offset, all in the projection's pixel/cell unit. 0 for non-scrollviewer kinds.
-    content_w: u16 = 0,
-    content_h: u16 = 0,
-    scroll_x: u16 = 0,
-    scroll_y: u16 = 0,
+    payload: Payload,
+
+    /// Rows of an item-bearing widget (List → LISTBOX, ComboBox → COMBOBOX, TabControl → the tab strip titles, StatusBar panes).
+    pub const Items = struct {
+        /// The selectable rows; the native backend populates the control from this slice.
+        items: []const []const u8 = &.{},
+        /// Bumped by the control on every change to `items`' contents or identity (`List.setItems`, `ComboBox.setItems`), so a native
+        /// backend that filled its control from `items` once can tell a later push is stale even when the slice is the same buffer.
+        items_gen: u64 = 0,
+        /// The selected/active index into `items` (ComboBox selection, TabControl active page); null = NO selection.
+        selected: ?usize = null,
+    };
+    /// A ranged kind (`.slider`, `.numericupdown`).
+    pub const Range = struct {
+        /// Slider: normalized position in [0, 1]. NumericUpDown: the raw current value.
+        value: f32 = 0,
+        /// Range bounds in the control's own units.
+        range_min: f32 = 0,
+        range_max: f32 = 0,
+        /// Step per +/- click / key.
+        range_step: f32 = 0,
+        /// The current value in `range_min..range_max` units (a Slider's `value` stays normalized).
+        range_value: f32 = 0,
+    };
+
+    /// One arm per `WidgetKind`; `void` where the kind carries nothing beyond `text`/`theme`.
+    pub const Payload = union(WidgetKind) {
+        /// `wrap`: word-wrap to the rect (`TextBlock.wrap`); off, the native label clips to one row.
+        label: struct { wrap: bool = false },
+        button: void,
+        checkbox: struct { checked: bool = false },
+        /// `password_text`: the REAL text of a masked field (`TextInput.mask`), else null. The native EDIT is realized with ES_PASSWORD and
+        /// holds the real text, so the OS draws the mask and typing reads back through `Control.native_edit`; `text` stays the star
+        /// display string for every other consumer (semantic tree, wire, C ABI, agent surfaces). Caller-owned.
+        edit: struct { password_text: ?[]const u8 = null },
+        /// `value` in [0, 1].
+        progress: struct { value: f32 = 0 },
+        radio: struct { checked: bool = false },
+        combo: Items,
+        slider: Range,
+        group: void,
+        tab: Items,
+        listbox: Items,
+        statusbar: Items,
+        /// The flattened (pre-order, depth-tagged) projected node forest; the backend reconstructs parent/child from `depth`.
+        /// `selected` is null for an empty forest.
+        tree: struct { nodes: []const TreeNodeDesc = &.{}, selected: ?usize = null },
+        /// Column schema + data rows (row x cell-text). `selected` is null for an empty table.
+        table: struct { columns: []const ColumnDesc = &.{}, rows: []const []const []const u8 = &.{}, selected: ?usize = null },
+        /// `value` position in [0,1]; `thumb_ratio` page/content fraction ([0,1], native `nPage`); `horizontal` false = SBS_VERT.
+        scrollbar: struct { value: f32 = 0, thumb_ratio: f32 = 0, horizontal: bool = false },
+        numericupdown: Range,
+        /// The button labels, one per child (empty for a child with no native mapping).
+        toolbar: struct { items: []const []const u8 = &.{} },
+        /// The toolbar band captions, one per child ToolBar.
+        rebar: struct { items: []const []const u8 = &.{} },
+        /// The child's full measured extent and the current scroll offset, in the projection's pixel/cell unit.
+        scrollviewer: struct { content_w: u16 = 0, content_h: u16 = 0, scroll_x: u16 = 0, scroll_y: u16 = 0 },
+        /// LOG stance (the chat-log contract): `follow_tail` pins the view to the END after every content push; `read_only` realizes
+        /// the native EDIT with EM_SETREADONLY. `text_room`: how many more bytes the model can take (null = unstated; 0 = full): the
+        /// win32 EDIT is limited to its current length plus twice that (`EM_SETLIMITTEXT`, UTF-16 units; a newline is two units for one
+        /// byte), and an edit that still overshoots the byte count is undone by the backend. Re-stated on every sync.
+        textarea: struct { follow_tail: bool = false, read_only: bool = false, text_room: ?usize = null },
+        context_menu: void,
+        flyout_popup: void,
+        completion_list: Items,
+        tooltip: void,
+    };
+
+    /// The kind this descriptor is (the payload's tag).
+    pub fn kind(self: NativeWidget) WidgetKind {
+        return self.payload;
+    }
+
+    /// The rows of an item-bearing kind (`combo`, `tab`, `listbox`, `statusbar`, `completion_list`, `toolbar`, `rebar`); empty for the rest.
+    pub fn items(self: NativeWidget) []const []const u8 {
+        return switch (self.payload) {
+            inline .combo, .tab, .listbox, .statusbar, .completion_list, .toolbar, .rebar => |p| p.items,
+            else => &.{},
+        };
+    }
+
+    /// The text the native EDIT holds: the real secret for a masked `edit`, `text` for everything else. NATIVE
+    /// BACKENDS' EDIT PUSH/READBACK ONLY; any other surface must read `text`.
+    pub fn editText(self: NativeWidget) []const u8 {
+        return switch (self.payload) {
+            .edit => |e| e.password_text orelse self.text,
+            else => self.text,
+        };
+    }
+
+    /// True for a masked `edit` (the native EDIT is realized with ES_PASSWORD).
+    pub fn isPassword(self: NativeWidget) bool {
+        return switch (self.payload) {
+            .edit => |e| e.password_text != null,
+            else => false,
+        };
+    }
 };
 
 /// A control's own current VALUE, published as a TYPED semantic property — general mechanism, not a
@@ -262,7 +331,7 @@ pub const NativeWidget = struct {
 /// COSMETIC display text (a Button's glyph is routinely renamed away from its semantic `.name`, so it
 /// is deliberately narrow); this is the control's own DECLARED current value — a fact about the model,
 /// not the paint. Read via the optional `Control.VTable.semanticValue` accessor, independent of
-/// `.edit`/`vtable.widget` entirely (Calendar/Stepper have no native-widget mapping at all). A small
+/// `.edit`/the native widget entirely (Calendar/Stepper have no native-widget mapping at all). A small
 /// closed union, not stringly-typed, so a consumer decodes a real value rather than re-parsing text.
 pub const SemanticValue = union(enum) {
     /// No declared value (the default — most controls have none).
@@ -273,7 +342,7 @@ pub const SemanticValue = union(enum) {
     /// format the control never uses, for no benefit (the wire consumer wants the same fields a human
     /// date picker would render). `day == 0` is Calendar's own "no selection" sentinel — a control with
     /// nothing selected returns `.none` instead, so a wire consumer never has to know that convention.
-    date: struct { year: u16, month: u8, day: u8 },
+    date: struct { year: u16, month: std.time.epoch.Month, day: u8 },
     /// A 0-based index into an ordered sequence (Stepper's current step) plus the sequence length and
     /// an optional per-item label IF the control's model carries one (empty = none — Stepper's model is
     /// index-only today; a future control with labelled items populates it without a new variant).
@@ -283,10 +352,50 @@ pub const SemanticValue = union(enum) {
     text: []const u8,
 };
 
+/// How `formatTyped` words a value: `lead` introduces it (" @", " value "), `of` joins an index to its count.
+pub const TypedStyle = struct { lead: []const u8, of: []const u8 };
+
+/// Write `typed` through `sink.put([]const u8)` as `<lead><value>` — nothing for `.none` and for empty text.
+/// The one formatter the human-facing sinks share (`SemanticText`'s outline, `A11yReader`'s narration).
+/// Piece by piece, numbers through the infallible `decimalPadded`, never an intermediate fixed buffer whose
+/// format error could be swallowed (that once narrated every date as a placeholder, 01M28T85G BUG 2). An
+/// index is widened before its +1 (1-based) so maxInt(u32) cannot overflow.
+pub fn formatTyped(sink: anytype, typed: SemanticValue, style: TypedStyle) void {
+    var n: [DEC_MAX]u8 = undefined;
+    switch (typed) {
+        .none => {},
+        .date => |d| {
+            sink.put(style.lead);
+            sink.put(decimalPadded(&n, d.year, 4));
+            sink.put("-");
+            sink.put(decimalPadded(&n, @backingInt(d.month), 2));
+            sink.put("-");
+            sink.put(decimalPadded(&n, d.day, 2));
+        },
+        .index => |ix| {
+            sink.put(style.lead);
+            sink.put(decimalPadded(&n, @as(u64, ix.index) + 1, 0));
+            sink.put(style.of);
+            sink.put(decimalPadded(&n, ix.count, 0));
+            if (ix.label.len > 0) {
+                sink.put(" \"");
+                sink.put(ix.label);
+                sink.put("\"");
+            }
+        },
+        .text => |t| if (t.len > 0) {
+            sink.put(style.lead);
+            sink.put("\"");
+            sink.put(t);
+            sink.put("\"");
+        },
+    }
+}
+
 /// A capability id. `0` = public (no cap required — structural nodes, labels). Real caps are opaque
 /// tokens a grantor hands an agent membrane; here they're small ids for the standalone lib.
-pub const Cap = u16;
-pub const PUBLIC: Cap = 0;
+pub const Cap = enum(u16) { public = 0, _ };
+pub const PUBLIC: Cap = .public;
 
 /// An action the node offers, gated by `cap`. Invoking it is how an agent/AT drives the UI by VERB
 /// (not by synthesizing keystrokes). A holder sees the action only if it holds `cap` (the projection),
@@ -390,10 +499,12 @@ pub const Control = struct {
     actions: []const Action = &.{},
     observe_cap: Cap = PUBLIC, // a viewer needs this cap to see the node at all (PUBLIC = always)
     tombstone: bool = false, // if unobservable, emit an opaque seal instead of omitting
-    // Routed input: a focusable control sets `on_key`; the FocusRing dispatches a keypress to the
+    // Routed input: a focusable control sets `on_keystroke`; the FocusRing dispatches a keypress to the
     // focused control's handler (returns true if it consumed the key). null ⇒ not interactive.
-    on_key: ?*const fn (*Control, key: u21) bool = null,
-    /// Physical key edges (down / repeat / up), the second input channel beside `on_key`'s translated
+    /// The translated channel's handler: text arrives as `.text`, every command as a `.chord`. Returns
+    /// true when it consumed the keystroke. null = not interactive.
+    on_keystroke: ?*const fn (*Control, ks: Keystroke) bool = null,
+    /// Physical key edges (down / repeat / up), the second input channel beside `on_keystroke`'s translated
     /// stream. A control that returns true for a `down` is the recipient of that key's `repeat`s and its
     /// one `up` (`KeyEdges`), wherever focus has moved to by then. null = takes no edges.
     on_key_edge: ?*const fn (*Control, edge: KeyEdge) bool = null,
@@ -408,30 +519,32 @@ pub const Control = struct {
     /// to the host. Never changes a selection. null = takes no wheel.
     on_wheel: ?*const fn (*Control, pointer.WheelEvent) bool = null,
     /// The context menu was asked for (a secondary press, the Menu key), offered from the control under the
-    /// point outward through `parent`; the first to return true takes it. Set by a control type, as `on_key`
+    /// point outward through `parent`; the first to return true takes it. Set by a control type, as `on_keystroke`
     /// and `on_wheel` are, or per instance by a program on a control that has none; it takes no `CapSet`
     /// because it only opens a view (the program pushes the menu; each row is cap-checked when it runs).
     /// null = takes no context request.
     on_context_request: ?*const fn (*Control, ContextRequest) bool = null,
-    /// True for a control whose `on_key` inserts scalars into a text buffer. A pixel host routes platform
-    /// text input (IME commits, the OS keyboard) to the focused control only when this is set.
-    accepts_text: bool = false,
-    /// Offer Tab to this control's `on_key` BEFORE the FocusRing cycles focus on it (Win32's
+    /// Offer Tab to this control's `on_keystroke` BEFORE the FocusRing cycles focus on it (Win32's
     /// DLGC_WANTTAB): a control with its own use for Tab — a Repl completing the input line — gets it
     /// whenever it is focused, and returns false to let focus move on when it has nothing to do with it.
     /// Default false: Tab is the ring's for every other control.
     wants_tab: bool = false,
+    /// Keyboard focus moved onto (`gained`) or off this control: called by `FocusRing` on the actual
+    /// transition, after `focused` is written. A control with focus-relative state (a TimePicker's active
+    /// field) resets it here. null = no interest.
+    on_focus: ?*const fn (*Control, gained: bool) void = null,
     /// Optional model-text injection hook (the native-backend readback seam, 01KZYVNDZ): a backend
     /// that lets the OS own live text (win32's real EDIT — a one-way model→HWND push otherwise)
     /// writes the authoritative native text back into the model through this before synthesizing
-    /// the key that acts on it (Enter → the control's own `on_key` submit path). Set by text
+    /// the key that acts on it (Enter → the control's own `on_keystroke` submit path). Set by text
     /// controls at init (TextInput); null for everything else.
     set_text: ?*const fn (*Control, text: []const u8) void = null,
     /// Optional typed-edit hook (01M8SF096): the OS owns the live text of a native EDIT, and the user
     /// just changed it (win32 EN_CHANGE). Loads `text` into the model through the SAME path a typed
     /// key takes, so `on_change` / `out_sig` fire, unlike the silent `set_text`. Set by TextInput and
-    /// TextArea; null for everything else. Returns true when the model took the text (false: a masked field,
-    /// whose EDIT shows the star display text, or text the model already holds), so the backend syncs only then.
+    /// TextArea; null for everything else. Returns true when the model took the text, so the backend syncs only
+    /// then. A masked field returns true by design: its EDIT (ES_PASSWORD) holds the real text. False means text the
+    /// model already holds (a hook never reports a change that is not one).
     native_edit: ?*const fn (*Control, text: []const u8) bool = null,
     // An opaque owner pointer (typically the View that built this control), set at wire time and handed
     // to the control's callbacks (`Action.handler`, `Checkbox.on_change`) so they reach their context
@@ -442,16 +555,14 @@ pub const Control = struct {
     // source changes without requiring a heap allocation or a separate notification mechanism.
     // Null by default — every existing Control literal is unaffected (the field has a default).
     on_invalidate: ?*const fn (*Control) void = null,
-    // Backend-selection opt-in for rendering Projection 2 (the native-widget pixel look), lifted onto
-    // the base from the per-control-type field it used to be (Enix's render-mode.md, Layer 1). When `true` AND
-    // the active theme is pixel-capable (`Theme.pixel != null`), a control's `paintFn` draws its
-    // graphical native widget; `false` (default) ⇒ the cell `render` / CellAdapter path (the cell
-    // projection is UNTOUCHED either way). Read by each `paintFn` via `paintEngages`; flip a whole tree
-    // with `setNativePaintAll` — a paint-capable node left false renders a BLANK HOLE on a native
-    // surface (the dispatcher keys the native branch on `hasPaint()`, not this flag).
-    native_paint: bool = false,
 
     pub const VTable = struct {
+        pub const Native = union(enum) {
+            none,
+            widget: *const fn (*const Control) NativeWidget,
+            owner_draw,
+        };
+
         /// Return the size the control wants within `avail`, measuring text through `ctx` (WPF's
         /// MeasureOverride). Pure-ish; the base caches the result in `desired` for Arrange. Pass `ctx`
         /// down to children's `measure` so the whole pass shares one projection's metrics.
@@ -461,16 +572,18 @@ pub const Control = struct {
         /// Paint the control's cells into `s`, clipped to its arranged `rect`.
         render: *const fn (*const Control, s: *Surface) void,
         /// The child controls, for tree walks (semantic projection, hit-testing). Leaves return `&.{}`.
-        children: *const fn (*const Control) []const *Control,
-        /// The native widget this control maps to (native-widget backend), or `null` if it's LAYOUT-ONLY
-        /// (a panel/decorator that only positions its children — no widget of its own). Default null, so
-        /// existing layout controls need no change; leaf controls set it.
-        widget: ?*const fn (*const Control) NativeWidget = null,
+        children: *const fn (*Control) []const *Control,
+        /// How the native (USER32) backend realizes this control: `.none` (default) for a LAYOUT-ONLY panel/decorator that only positions
+        /// its children (nothing of its own; the backend descends into them); `.widget` for a control that maps to a native widget, carrying
+        /// the fn that builds its `NativeWidget` descriptor; `.owner_draw` for a COMPOSITE that draws its own cells but has no native mapping,
+        /// so the backend gives it a pixel child window painted by rasterizing its cell `Surface` ("native where mapped, DRAWN where not").
+        /// One field, so a control cannot be both: the illegal state does not compile.
+        native: Native = .none,
         /// OPTIONAL native CONTAINER seam (`SplitView`): the control maps to no OS widget of its own and its children are
         /// real controls the backend realizes as such, but it owns ONE draggable strip between two of them. The native
         /// backend creates a small child window at the returned `Sash.rect` (its arranged strip, in the same space as
         /// `Control.rect`), gives it the resize cursor for `Sash.vertical_bar`, and forwards its pointer and arrow keys to the
-        /// control's own `on_pointer_event` / `on_key`, so the drag arithmetic is the control's, not the backend's. Read
+        /// control's own `on_pointer_event` / `on_keystroke`, so the drag arithmetic is the control's, not the backend's. Read
         /// live: the rect follows the model's ratio. Default null (no strip).
         sash: ?*const fn (*const Control) Sash = null,
         /// The control's own DECLARED current value as a typed semantic property (`SemanticValue`
@@ -482,6 +595,13 @@ pub const Control = struct {
         /// `widget`/`.edit`: Calendar and Stepper have NO native-widget mapping at all, so this is the
         /// only channel their current value reaches the semantic wire through.
         semanticValue: ?*const fn (*const Control) SemanticValue = null,
+        /// The control's semantic `checked` state, derived live at every projection walk instead of read from the
+        /// stored `sem_state.checked` — the same "no stored copy to go stale" shape as `semanticValue`. A
+        /// RadioButton's checked is a function of its group signal (`group.get() == index`), so a sibling's
+        /// `select` or an app `group.set` is visible to the very next projection with no per-sibling re-sync
+        /// and no render pass in between; a Checkbox answers from its own state. `null` (default) ⇒ the
+        /// plain `sem_state.checked` (Button's armed/pressed affordance, Accordion's expanded flag).
+        semChecked: ?*const fn (*const Control) bool = null,
         /// The control's semantic `name`, read live at every projection walk instead of the plain `name`
         /// field — the SAME "no stored copy to go stale" shape `semanticValue` uses, for a control whose
         /// displayed identity derives from ANOTHER field a host mutates directly with no setter (Tooltip's
@@ -492,14 +612,11 @@ pub const Control = struct {
         /// `null` (default) ⇒ the plain `name` field, unchanged for every other control — most controls'
         /// name is author-set once and never drifts from what it was constructed with.
         semanticName: ?*const fn (*const Control) []const u8 = null,
-        /// Owner-draw opt-in for the native (USER32) backend. A COMPOSITE control draws its own cells but
-        /// has NO native-widget mapping (`widget == null`): in native mode the backend would otherwise leave
-        /// it BLANK. Setting `owner_draw = true` tells the backend to give it a pixel child window painted by
-        /// rasterizing its cell `Surface` (so "native where mapped, DRAWN where not"). LAYOUT-ONLY panels/
-        /// decorators leave this false (they paint nothing — they only position children, which the backend
-        /// descends into). A control must not set both a `widget` and `owner_draw` (the widget path wins; the
-        /// backend asserts the precedence). Default false ⇒ existing layout controls are unaffected.
-        owner_draw: bool = false,
+        /// The control's actions when they are DERIVED from the control's own state (a closable Tag's close),
+        /// read at the live address on every use, so no stored slice can dangle after a move. Consulted by
+        /// `actionList` only when the `actions` field is empty: a host that installs `actions` itself wins.
+        /// `null` (default) ⇒ the `actions` field alone.
+        derivedActions: ?*const fn (*const Control) []const Action = null,
         /// CONTENT-OWNING PAINT LEAF opt-in (the pixel `paintNode` recursion control). A composite control
         /// whose native `paint` body draws its ENTIRE subtree itself — every row + the selection/cursor
         /// feedback (List, TableView) — sets this `true`. `paintNode` then paints the node but does NOT
@@ -520,8 +637,8 @@ pub const Control = struct {
         /// dispatches via `render.pixel_surface.paintControl` (paint-if-present, else CellAdapter). The cell
         /// `render` path is UNAFFECTED — `paint` is a SECOND, parallel render body, never a replacement.
         paint: ?*const fn (*const Control, painter: *anyopaque, rect: Rect, theme: *const Theme) void = null,
-        /// OPTIONAL pointer-activation hook — the click twin of the per-instance `on_key` (the keyboard
-        /// transport). A control whose activation lives in `on_key` keyed off an internal cursor/selection
+        /// OPTIONAL pointer-activation hook — the click twin of the per-instance `on_keystroke` (the keyboard
+        /// transport). A control whose activation lives in `on_keystroke` keyed off an internal cursor/selection
         /// (TreeView toggling the row under the keyboard cursor) exposes NO `.invoke` Action, so a click
         /// `hitTest`s onto it but `invokeAction(.invoke)` finds nothing — the metal "click focuses the
         /// window but never activates the control" gap. `activate_at` closes it: given the pointer `(x,y)` IN THE
@@ -529,7 +646,7 @@ pub const Control = struct {
         /// scroll offset) and the viewer's caps, the control maps the point to its own internal target (e.g. y→row),
         /// moves its cursor/selection there, and performs the SAME act keyboard activation does (toggle/run),
         /// returning true if it consumed the click. It is the VTABLE (type-level, like `paint`/`widget`):
-        /// every instance of a given control type pointer-routes identically, unlike `on_key` which the
+        /// every instance of a given control type pointer-routes identically, unlike `on_keystroke` which the
         /// FocusRing wires per-instance. `pointerDown` calls this ONLY as a fallback when the hit (or an
         /// `activate_at`-bearing ancestor captured during the hit-walk) has no `.invoke` — and ONLY on
         /// `ActionNotFound`, never on `Denied`, so a cap denial can never silently re-route to an unguarded
@@ -540,10 +657,14 @@ pub const Control = struct {
         /// The text caret's rect in the ACTIVE layout unit (cells in the cell look, pixels in the native
         /// look), absolute like `rect`, read from the unit the control was last measured in
         /// (`last_ctx`). A pixel host places its platform input element at it so an IME's candidate
-        /// window opens beside the caret. REQUIRED on every control that sets `accepts_text` (checked
-        /// by `expectTextCaret` in that control's own test block); null on every other control. A
-        /// control never measured returns the empty rect.
+        /// window opens beside the caret. A control with this hook is a text control
+        /// (`Control.acceptsText`); null on every other control. A control never measured returns the
+        /// empty rect.
         text_caret: ?*const fn (*const Control) Rect = null,
+        /// The IME composition in progress, to draw at the caret; never part of the control's text. Empty `text`
+        /// clears it. `cursor` is a byte range into `text` (`start == end`: a caret; wider: the clause being
+        /// converted). Set only on text controls.
+        text_preedit: ?*const fn (*Control, text: []const u8, cursor: ?PreeditCursor) void = null,
         /// Whether this text control is MULTI-LINE right now (Enter inserts a line break and Up/Down move the caret
         /// between lines). The arrow rule (`FocusRing.handleArrow`) keeps
         /// Up/Down in such a field when it declines them at its first or last line, as a native multi-line field does,
@@ -559,10 +680,23 @@ pub const Control = struct {
         content_view: ?*const fn (*const Control) ContentView = null,
     };
 
-    /// Comptime-checked contract for a control's own test block: a control that sets `accepts_text`
-    /// must supply `VTable.text_caret`.
-    pub fn expectTextCaret(c: *const Control) !void {
-        if (c.accepts_text) try std.testing.expect(c.vtable.text_caret != null);
+    /// The focus-model.md conjunction: this control is the tree's focus target AND its window is the focus
+    /// owner. The one place a paint/render site computes "focus-lit"; never read `focused` alone for ink.
+    pub fn focusLit(self: *const Control, host_focused: bool) bool {
+        return self.focused and host_focused;
+    }
+
+    /// How a list-like row (List / TableView / TreeView / CompletionPopup) reads: `rowCue(sel, host_focused)`.
+    pub fn rowCue(self: *const Control, selected: bool, host_focused: bool) RowCue {
+        if (!selected) return .plain;
+        return if (self.focusLit(host_focused)) .selected_focused else .selected;
+    }
+
+    /// True for a control whose `on_keystroke` inserts scalars into a text buffer: exactly the controls whose
+    /// VTable supplies `text_caret`. A pixel host routes platform text input (IME commits, the OS keyboard)
+    /// to the focused control only when this holds; the arrow rule keeps Left/Right in such a control.
+    pub fn acceptsText(self: *const Control) bool {
+        return self.vtable.text_caret != null;
     }
 
     pub fn measure(self: *Control, avail: Size, ctx: LayoutContext) Size {
@@ -580,7 +714,17 @@ pub const Control = struct {
         }
         self.last_avail = avail;
         self.last_ctx = ctx;
+        const before = self.desired;
         self.desired = self.vtable.measure(self, avail, ctx);
+        // A real measure at a new avail can change this node's size without anyone having invalidated it (a
+        // cache miss off the dirty spine). A parent that arranges it into the SAME rect would then hit the arrange
+        // memo and leave it, and everything under it, at last frame's rects; so a changed size marks this node
+        // and every ancestor arrange-dirty, as `invalidate(.measure)` does for a content change.
+        if (!std.meta.eql(before, self.desired)) {
+            self.needs_arrange = true;
+            var p = self.parent;
+            while (p) |par| : (p = par.parent) par.needs_arrange = true;
+        }
         // Re-wire children→parent so a later `invalidate(.measure)` on a descendant can mark this
         // node (and the rest of the spine) measure-dirty. Re-established on every real measure, so a
         // structural change (a rebuilt/retemplated subtree) refreshes the links the next pass.
@@ -611,11 +755,18 @@ pub const Control = struct {
     pub fn render(self: *const Control, s: *Surface) void {
         self.vtable.render(self, s);
     }
+    /// The control's actions: the `actions` field if set, else what `vtable.derivedActions` derives (if anything).
+    /// Every reader of a control's actions (the projection, `invokeAction`, `verbHeld`) goes through here.
+    pub fn actionList(self: *const Control) []const Action {
+        if (self.actions.len > 0) return self.actions;
+        if (self.vtable.derivedActions) |f| return f(self);
+        return self.actions;
+    }
     /// May a pointer hook do what `verb` does? A control that offers `verb` in `actions` needs that
     /// action's cap held in `caps`; one that does not offer it has nothing to gate (`invokeAction` would say
     /// `ActionNotFound`), so the hook is public. The check a hook makes before it does what a verb does.
     pub fn verbHeld(self: *const Control, verb: Verb, caps: CapSet) bool {
-        for (self.actions) |a| {
+        for (self.actionList()) |a| {
             if (a.verb == verb) return caps.has(a.cap);
         }
         return true;
@@ -632,19 +783,50 @@ pub const Control = struct {
     pub fn paintsSubtree(self: *const Control) bool {
         return self.vtable.paints_subtree;
     }
-    /// The backend-select DECISION for rendering Projection 2: native pixel paint engages only when the
-    /// control opted in (`native_paint`) AND the active theme is pixel-capable (`Theme.pixel != null`).
-    /// A cell-only theme NEVER engages even with `native_paint = true` (a terminal program keeps the
-    /// cell look; the no-crash red-team case is closed at the decision). Each control's `paintFn` reads
-    /// this; concrete-control `paintEngages` wrappers delegate here.
+    /// The backend-select DECISION for rendering Projection 2: native pixel paint engages exactly when
+    /// the active theme is pixel-capable (`Theme.pixel != null`). There is no per-control opt-in: a
+    /// paint-capable node on a native surface always paints natively. A cell-only theme never engages
+    /// (a terminal program keeps the cell look). Each control's `paintFn` reads this.
     pub fn paintEngages(self: *const Control, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        _ = self;
+        return theme.pixel != null;
     }
     /// Invoke the optional pixel-paint vtable. PRECONDITION: `hasPaint()` is true (the dispatcher checks).
     /// `painter` is a `*render.pixel_surface.PixelPainter` erased to `*anyopaque` (the `core`↔`render`
     /// import break); the control's `paint` body restores it. `rect` is the arranged PIXEL rect.
     pub fn paint(self: *const Control, painter: *anyopaque, rect: Rect, theme: *const Theme) void {
         self.vtable.paint.?(self, painter, rect, theme);
+    }
+    /// Hand the IME composition to this control to draw at its caret (`VTable.text_preedit`). False when the
+    /// control draws none.
+    pub fn setPreedit(c: *Control, text: []const u8, cursor: ?PreeditCursor) bool {
+        const h = c.vtable.text_preedit orelse return false;
+        h(c, text, cursor);
+        return true;
+    }
+    /// Deliver one keystroke to `on_keystroke`. False when there is no handler or it declined.
+    pub fn keystroke(self: *Control, ks: Keystroke) bool {
+        if (self.on_keystroke) |h| return h(self, ks);
+        return false;
+    }
+    /// The native widget descriptor, or null when this control has no native widget mapping (layout-only, or owner-draw).
+    pub fn nativeWidget(self: *const Control) ?NativeWidget {
+        return switch (self.vtable.native) {
+            .widget => |f| f(self),
+            .none, .owner_draw => null,
+        };
+    }
+    /// True when this control maps to a native widget (`VTable.native == .widget`).
+    pub fn hasNativeWidget(self: *const Control) bool {
+        return self.vtable.native == .widget;
+    }
+    /// True when this control is a composite the backend paints into a pixel child window (`VTable.native == .owner_draw`).
+    pub fn isOwnerDraw(self: *const Control) bool {
+        return self.vtable.native == .owner_draw;
+    }
+    /// True when the control is interactive: it has a keystroke handler (`OverlayLayer.keyOwner` reads this).
+    pub fn takesKeys(self: *const Control) bool {
+        return self.on_keystroke != null;
     }
     /// Mark this control dirty at `level` (and the levels it cascades into). Called by `Signal.set`
     /// on every subscriber, which is how a data change reaches the frame loop. If `on_invalidate` is
@@ -698,7 +880,7 @@ pub const Control = struct {
                 // trusting `needs_render(x) ⇒ needs_render(parent(x))` to already hold transitively to the
                 // root — sound only if every clear of a node's `needs_render` keeps the WHOLE tree's clears
                 // in lockstep. It does not: `win32.zig`'s `realize()` only creates a `WidgetEntry` (and so
-                // only ever clears `needs_render`) for a control with a non-null `vtable.widget`; a
+                // only ever clears `needs_render`) for a control with a native widget; a
                 // LAYOUT-ONLY control (StackPanel, and any panel/decorator with no native mapping) is never
                 // realized, so its `needs_render` is never cleared by the backend and simply stays at the
                 // field default (`true`) forever. A tree shaped GroupBox(realized, cleared) →
@@ -722,46 +904,6 @@ pub const Control = struct {
     }
 };
 
-/// Flip an entire control tree into the native-paint projection: set `native_paint = true` on `root`
-/// and every descendant reachable via `children()`. Load-bearing, not convenience (Enix's render-mode.md,
-/// Layer 1): a paint-capable node left false renders a BLANK HOLE on a native surface — the dispatcher
-/// keys the native branch on `hasPaint()`, while `native_paint` is read only inside each `paintFn`,
-/// which draws nothing when false. Run ONCE at build/init (tree-prep); a later mode flip changes the
-/// per-surface policy + arrange unit, it never re-walks. This is what lets the dual-mode harness flip
-/// an arbitrary tree generically without knowing its concrete control types.
-pub fn setNativePaintAll(root: *Control) void {
-    root.native_paint = true;
-    for (root.vtable.children(root)) |child| setNativePaintAll(child);
-}
-
-/// The translated key stream's command sentinels (the `0xF000..0xF00F` block): what a terminal decoder, the
-/// web host and the pixel session deliver for arrows, Home/End, the Shift-selection variants and PgUp/PgDn.
-/// A control matches these names, never the raw literals (the review of 1e9eb83..0b01886 found Up and Down
-/// swapped in four controls because each spelled the numbers by hand). Up is 0xF002 and Down 0xF003.
-pub const KeySentinel = struct {
-    pub const up: u21 = 0xF002;
-    pub const down: u21 = 0xF003;
-    pub const left: u21 = 0xF004;
-    pub const right: u21 = 0xF005;
-    pub const home: u21 = 0xF006;
-    pub const end: u21 = 0xF007;
-    pub const shift_left: u21 = 0xF008;
-    pub const shift_right: u21 = 0xF009;
-    pub const shift_home: u21 = 0xF00A;
-    pub const shift_end: u21 = 0xF00B;
-    pub const pgup: u21 = 0xF00C;
-    pub const pgdn: u21 = 0xF00D;
-    /// "The context menu of what has focus" (the Menu key, Shift+F10): `routeLoopKey` offers it as any key, then
-    /// makes a keyboard `ContextRequest` of it. Never a scalar to insert.
-    pub const context: u21 = 0xF00E;
-};
-
-/// True for a translated-stream code that is a command sentinel (arrows, Home/End, PgUp/PgDn, context: the
-/// `0xF000..0xF00F` block), never a scalar to insert. A control that inserts text declines these.
-pub fn isKeySentinel(key: u21) bool {
-    return key >= 0xF000 and key <= 0xF00F;
-}
-
 /// Shared `VTable.arrange` body for a leaf control (nothing to position — it has no children and its
 /// own rect is already set by the caller). Point a leaf's vtable at this instead of hand-writing
 /// `fn arrangeFn(_: *Control, _: Rect) void {}` per file (reuse-sweep 2026-08-03, Enix's prism-controls.md
@@ -769,11 +911,39 @@ pub fn isKeySentinel(key: u21) bool {
 pub fn noopArrange(_: *Control, _: Rect) void {}
 
 /// Shared `VTable.children` body for a leaf control (no children). Point a leaf's vtable at this
-/// instead of hand-writing `fn childrenFn(_: *const Control) []const *Control { return &.{}; }` per
+/// instead of hand-writing `fn childrenFn(_: *Control) []const *Control { return &.{}; }` per
 /// file (reuse-sweep 2026-08-03, Enix's prism-controls.md finding 3 / Enix's followups-2026-08-11-user-prism.md item 9).
-pub fn noopChildren(_: *const Control) []const *Control {
+pub fn noopChildren(_: *Control) []const *Control {
     return &.{};
 }
+
+/// Shared `VTable.measure` body for a node that takes no space (a semantic stub, a hook-target Control).
+pub fn noopMeasure(_: *Control, _: Size, _: LayoutContext) Size {
+    return .{};
+}
+
+/// Shared `VTable.render` body for a node that draws nothing.
+pub fn noopRender(_: *const Control, _: *Surface) void {}
+
+/// Recover the concrete `T` embedding `c` as its `control` field, ONLY if `c` really is a `T`: keyed on
+/// `T.vtable` identity, never on a `WidgetKind` (ScrollBar and Slider both project `.slider`). `*Control`
+/// gives `?*T`, `*const Control` gives `?*const T`. Each control's `fromControl` forwards here.
+pub fn downcast(comptime T: type, c: anytype) switch (@TypeOf(c)) {
+    *Control => ?*T,
+    *const Control => ?*const T,
+    else => @compileError("downcast takes *Control or *const Control"),
+} {
+    if (c.vtable != &T.vtable) return null;
+    return @fieldParentPtr("control", c);
+}
+
+/// The vtable of a semantic-stub Control (a leaf the projections only walk): no layout, no render, no children.
+pub const semantic_stub_vtable = Control.VTable{
+    .measure = noopMeasure,
+    .arrange = noopArrange,
+    .render = noopRender,
+    .children = noopChildren,
+};
 
 /// Where `r`, a rect in `c`'s own space (as `c.rect` is), is SHOWN on the surface: walk `Control.parent`,
 /// adding each ancestor's `content_view` offset and cutting to its clip. Null when nothing of `r` shows
@@ -838,7 +1008,7 @@ const Probe = struct {
     }
     fn arr(_: *Control, _: Rect) void {}
     fn ren(_: *const Control, _: *Surface) void {}
-    fn ch(_: *const Control) []const *Control {
+    fn ch(_: *Control) []const *Control {
         return &.{};
     }
 };
@@ -867,7 +1037,7 @@ const Box = struct {
     }
     fn arr(_: *Control, _: Rect) void {}
     fn ren(_: *const Control, _: *Surface) void {}
-    fn ch(c: *const Control) []const *Control {
+    fn ch(c: *Control) []const *Control {
         const self: *const Box = @fieldParentPtr("control", c);
         return self.kids;
     }
@@ -878,6 +1048,37 @@ const Box = struct {
 fn clearMeasure(c: *Control) void {
     c.needs_measure = false;
     for (c.vtable.children(c)) |kid| clearMeasure(kid);
+}
+
+test "VTable.children takes *Control: a walk-time derivation writes through a mutable pointer, not @constCast" {
+    comptime std.debug.assert(@FieldType(Control.VTable, "children") == *const fn (*Control) []const *Control);
+}
+
+test "acceptsText follows VTable.text_caret: a control that supplies it is text with no other opt-in" {
+    const Fifth = struct {
+        control: Control,
+        fn caret(_: *const Control) Rect {
+            return .{ .x = 0, .y = 0, .w = 1, .h = 1 };
+        }
+        const text_vt = Control.VTable{ .measure = Probe.m, .arrange = Probe.arr, .render = Probe.ren, .children = Probe.ch, .text_caret = caret };
+        const plain_vt = Control.VTable{ .measure = Probe.m, .arrange = Probe.arr, .render = Probe.ren, .children = Probe.ch };
+    };
+    const text: Fifth = .{ .control = .{ .vtable = &Fifth.text_vt } };
+    const plain: Fifth = .{ .control = .{ .vtable = &Fifth.plain_vt } };
+    try testing.expect(text.control.acceptsText());
+    try testing.expect(!plain.control.acceptsText());
+}
+
+test "VTable.native is exactly one of none / widget / owner_draw: a control cannot be both a widget and owner-draw" {
+    const names = @typeInfo(Control.VTable.Native).@"union".field_names;
+    comptime std.debug.assert(names.len == 3);
+    comptime std.debug.assert(std.mem.eql(u8, names[0], "none"));
+    comptime std.debug.assert(std.mem.eql(u8, names[1], "widget"));
+    comptime std.debug.assert(std.mem.eql(u8, names[2], "owner_draw"));
+    comptime std.debug.assert(!@hasField(Control.VTable, "widget") and !@hasField(Control.VTable, "owner_draw"));
+    // every WidgetKind has a payload arm, and the kind of a descriptor is its payload tag
+    const w = NativeWidget{ .payload = .{ .tree = .{} } };
+    try testing.expectEqual(WidgetKind.tree, w.kind());
 }
 
 test "incremental measure: clean sibling is skipped; dirtied node + ancestor spine re-measure" {
@@ -981,7 +1182,7 @@ const ArrLeaf = struct {
         self.arr_calls += 1;
     }
     fn ren(_: *const Control, _: *Surface) void {}
-    fn ch(_: *const Control) []const *Control {
+    fn ch(_: *Control) []const *Control {
         return &.{};
     }
 };
@@ -1019,7 +1220,7 @@ const ArrStack = struct {
         }
     }
     fn ren(_: *const Control, _: *Surface) void {}
-    fn ch(c: *const Control) []const *Control {
+    fn ch(c: *Control) []const *Control {
         const self: *const ArrStack = @fieldParentPtr("control", c);
         return self.kids;
     }
@@ -1158,7 +1359,7 @@ test "invalidate(.visual) propagates up the parent spine; a clean sibling is unt
 // Pins the exact partially-cleared-spine shape that panicked/dropped repaints on the FIRST click of
 // any win32 app (Opus review finding, 2026-08-19): `win32.zig`'s `realize()` only creates a
 // `WidgetEntry` — and so only ever clears `needs_render` — for a control with a non-null
-// `vtable.widget`. A layout-only panel (StackPanel: no native mapping) is never realized, so its
+// native widget. A layout-only panel (StackPanel: no native mapping) is never realized, so its
 // `needs_render` is never cleared by the backend and stays at the field default (`true`) forever,
 // while a realized ancestor further up the SAME spine (GroupBox: has a native `.group` mapping) DOES
 // get cleared by `present()`. `grandparent` below stands in for that realized-and-cleared GroupBox,
@@ -1214,4 +1415,49 @@ test "invalidate(.measure) walks past an already measure-dirty ancestor to reach
     // Must still reach the clean grandparent — not stop at root just because it read measure-dirty.
     try testing.expect(grandparent.control.needs_measure);
     try testing.expect(grandparent.control.needs_render);
+}
+
+test "Control.keystroke" {
+    const S = struct {
+        var seen: ?Keystroke = null;
+        fn typed(_: *Control, ks: Keystroke) bool {
+            seen = ks;
+            return true;
+        }
+    };
+    const controls = @import("../controls/controls.zig");
+    var tb = controls.TextBlock.init("x");
+    const c = &tb.control;
+    try std.testing.expect(!c.takesKeys());
+    try std.testing.expect(!c.keystroke(Keystroke.key(.arrow_down)));
+    c.on_keystroke = S.typed;
+    try std.testing.expect(c.takesKeys());
+    try std.testing.expect(c.keystroke(Keystroke.char(0xF003)));
+    try std.testing.expectEqual(@as(?Keystroke, Keystroke.char(0xF003)), S.seen);
+}
+
+test "incremental measure: an in-place metric change is re-measured only once the host bumps `generation` (01M970B8H)" {
+    var a = Probe.init(3);
+    var root = Box.init(&.{&a.control});
+    var pm = @import("theme.zig").PixelMetrics{};
+    var ctx: LayoutContext = .{ .textWidthFn = cell.textWidthFn, .line_height = 8, .pixel = &pm };
+    _ = root.control.measure(.{ .w = 10, .h = 10 }, ctx);
+    clearMeasure(&root.control);
+    try testing.expectEqual(@as(usize, 1), a.calls);
+
+    // The host rewrites the metrics behind the same pointer: nothing the memo can see changed.
+    pm.control_pad = 9;
+    _ = root.control.measure(.{ .w = 10, .h = 10 }, ctx);
+    try testing.expectEqual(@as(usize, 1), a.calls);
+
+    // The host announces the change: every node re-measures.
+    ctx.generation += 1;
+    _ = root.control.measure(.{ .w = 10, .h = 10 }, ctx);
+    try testing.expectEqual(@as(usize, 2), a.calls);
+}
+
+test "Cap is a distinct type (not a bare integer) and PUBLIC is one of it" {
+    try testing.expect(@TypeOf(PUBLIC) == Cap);
+    try testing.expect(@typeInfo(Cap) == .@"enum");
+    try testing.expectEqual(@as(u16, 0), @backingInt(PUBLIC));
 }

@@ -4,13 +4,15 @@
 //! window (`PrismSash`) at the control's `VTable.sash` strip. What the strip means is decided here and in the control,
 //! host-tested; `win32.zig` keeps the USER32 calls (create, capture, cursor, paint) and the cross-build as its gate.
 //! The drag arithmetic is NOT here: the sash window forwards its pointer and arrow keys to the control's own
-//! `on_pointer_event` / `on_key`, so the clamp to `min_ratio` / `min_pane` is the one the cell and pixel projections
+//! `on_pointer_event` / `on_keystroke`, so the clamp to `min_ratio` / `min_pane` is the one the cell and pixel projections
 //! use. This module only translates between the two coordinate spaces and names the cursor.
 //!
 //! No extern, no `@compileError` guard: `zig build test` runs this on any host, like win32_list.zig.
 
 const std = @import("std");
+const w32 = @import("win32_consts.zig");
 const prism = @import("prism");
+const keys = @import("win32_keys.zig");
 
 /// A point in the split's own space: what `Control.on_pointer_event` takes.
 pub const Point = struct { x: i32, y: i32 };
@@ -26,39 +28,22 @@ pub fn splitPoint(split: prism.Rect, sash: prism.Rect, px: i32, py: i32) Point {
     };
 }
 
-/// `IDC_SIZEWE` / `IDC_SIZENS` (winuser.h): the cursor a strip takes. A vertical bar (panes side by side) is dragged
-/// left and right.
-pub const IDC_SIZEWE: usize = 32644;
-pub const IDC_SIZENS: usize = 32645;
-
 pub fn cursorId(vertical_bar: bool) usize {
-    return if (vertical_bar) IDC_SIZEWE else IDC_SIZENS;
+    return if (vertical_bar) w32.IDC_SIZEWE else w32.IDC_SIZENS;
 }
 
-/// VK_LEFT..VK_DOWN (winuser.h).
-pub const VK_LEFT: usize = 0x25;
-pub const VK_UP: usize = 0x26;
-pub const VK_RIGHT: usize = 0x27;
-pub const VK_DOWN: usize = 0x28;
-
-/// The key the control's `on_key` hears for a WM_KEYDOWN on the sash, or null for a key a sash does not take. The
+/// The keystroke the control's `on_keystroke` hears for a WM_KEYDOWN on the sash, or null for a key a sash does not take. The
 /// control itself answers only its own axis's pair (Left/Right for a vertical bar, Up/Down for a horizontal one) and
 /// declines the rest, which then fall through to the default window procedure.
-pub fn keyFor(vk: usize) ?u21 {
-    return switch (vk) {
-        VK_LEFT => prism.KeySentinel.left,
-        VK_RIGHT => prism.KeySentinel.right,
-        VK_UP => prism.KeySentinel.up,
-        VK_DOWN => prism.KeySentinel.down,
-        else => null,
-    };
+pub fn keyFor(vk: usize) ?prism.Keystroke {
+    return prism.Keystroke.key(keys.arrowKey(vk) orelse return null);
 }
 
 /// One divider unit in pixels: the grab strip. A bevel stroke on each side, never thinner than 4px, matching the
 /// self-rendered sash's grip (`SplitView.paintFn`), so the same `divider` reads the same in both pixel projections.
 /// `bevel_width` is the window's DPI-scaled stroke.
 pub fn sashPx(bevel_width: u16) u16 {
-    return @max(@as(u16, 4), bevel_width *| 2);
+    return prism.layout.sashGripPx(bevel_width);
 }
 
 /// Does the sash window need to move: has the model's strip left where the window was last put? The sync tick asks
@@ -89,18 +74,18 @@ test "splitPoint: a split that is not at its parent's origin offsets by the stri
 }
 
 test "cursorId: a vertical bar takes east-west, a horizontal bar north-south" {
-    try testing.expectEqual(IDC_SIZEWE, cursorId(true));
-    try testing.expectEqual(IDC_SIZENS, cursorId(false));
-    try testing.expect(IDC_SIZEWE != IDC_SIZENS);
+    try testing.expectEqual(w32.IDC_SIZEWE, cursorId(true));
+    try testing.expectEqual(w32.IDC_SIZENS, cursorId(false));
+    try testing.expect(w32.IDC_SIZEWE != w32.IDC_SIZENS);
 }
 
-test "keyFor: the four arrows reach the control as its key sentinels, nothing else does" {
-    try testing.expectEqual(@as(?u21, prism.KeySentinel.left), keyFor(VK_LEFT));
-    try testing.expectEqual(@as(?u21, prism.KeySentinel.right), keyFor(VK_RIGHT));
-    try testing.expectEqual(@as(?u21, prism.KeySentinel.up), keyFor(VK_UP));
-    try testing.expectEqual(@as(?u21, prism.KeySentinel.down), keyFor(VK_DOWN));
-    try testing.expectEqual(@as(?u21, null), keyFor(0x0D)); // Enter
-    try testing.expectEqual(@as(?u21, null), keyFor(0x41)); // 'A'
+test "keyFor: the four arrows reach the control as arrow keystrokes, nothing else does" {
+    try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.key(.arrow_left)), keyFor(w32.VK_LEFT));
+    try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.key(.arrow_right)), keyFor(w32.VK_RIGHT));
+    try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.key(.arrow_up)), keyFor(w32.VK_UP));
+    try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.key(.arrow_down)), keyFor(w32.VK_DOWN));
+    try testing.expectEqual(@as(?prism.Keystroke, null), keyFor(0x0D)); // Enter
+    try testing.expectEqual(@as(?prism.Keystroke, null), keyFor(0x41)); // 'A'
 }
 
 test "sashPx: never thinner than a 4px grab, a bevel stroke each side beyond that" {

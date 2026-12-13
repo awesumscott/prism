@@ -13,12 +13,13 @@
 //!
 //!   zig build run-web_demo -- --mode terminal   # the tree in a TTY (no key edges there: the count stays 0)
 //!   zig build run-web_demo -- --mode semantic   # the agent projection to stderr
-//!   zig build run-web_demo -Ddesktop=wgz -- --mode window   # a desktop window over wgz (docs/desktop-host.md); without
+//!   zig build run-web_demo -Ddesktop=wgz -- --mode window   # a desktop window over wgz (desktop-host.md); without
 //!                                                            # the option, `--mode window` prints a one-line summary
 
 const std = @import("std");
 const builtin = @import("builtin");
 const prism = @import("prism");
+const util = @import("example_util.zig");
 const app_module = @import("prism_app");
 
 const is_wasm = builtin.target.cpu.arch.isWasm();
@@ -74,11 +75,10 @@ const tbl_rows = [_][]const []const u8{ &tbl_r0, &tbl_r1, &tbl_r2 };
 
 /// The overlay the context menu is pushed into: static, because on wasm it outlives `runApp`.
 var layer: prism.OverlayLayer = .{};
-var menu: prism.ContextMenu = undefined;
-var menu_built = false;
 const menu_items = [_]prism.ContextMenuItem{
     .{ .menu_item = .{ .label = "Copy &ID", .action = copyId } },
 };
+var menu = prism.ContextMenu.init(&menu_items);
 
 var app: *App = undefined;
 
@@ -118,10 +118,9 @@ fn onContext(c: *prism.Control, row: ?prism.DataRow, x: u16, y: u16, ctx: ?*anyo
     a.ctx_row = if (row) |r| @intCast(r.index()) else -1;
     showHeld(a);
     if (row == null) return;
-    if (menu_built) menu.close();
-    menu_built = true;
-    menu = prism.ContextMenu.init(&menu_items);
-    menu.open(&layer, c, x, y, layer.bounds orelse .{ .w = 0xFFFF, .h = 0xFFFF }) catch {};
+    menu.close(); // a request while it is up moves it: close, then open at the new point
+    menu.resetForOpen();
+    menu.open(&layer, c, x, y) catch {}; // NoBounds before the first composite: nothing to show yet
 }
 
 fn onEdge(_: *prism.Control, edge: prism.KeyEdge) bool {
@@ -144,17 +143,7 @@ fn onEdge(_: *prism.Control, edge: prism.KeyEdge) bool {
 
 /// A moving plasma, a function of frame time alone.
 fn paint(a: *App, now: prism.Instant) void {
-    const t: u32 = @truncate(now.since(prism.Instant.fromMicros(0)).ms() / 16);
-    var y: u32 = 0;
-    while (y < img_h) : (y += 1) {
-        var x: u32 = 0;
-        while (x < img_w) : (x += 1) {
-            const r: u32 = (x +% t) & 0xFF;
-            const g: u32 = (y +% t *% 2) & 0xFF;
-            const b: u32 = ((x ^ y) +% t *% 3) & 0xFF;
-            a.pixels[y * img_w + x] = (r << 16) | (g << 8) | b;
-        }
-    }
+    util.plasma(&a.pixels, img_w, img_h, now);
     a.pic.control.invalidate(.visual);
 }
 
@@ -177,7 +166,7 @@ fn buildTree(alloc: std.mem.Allocator) anyerror!*prism.Control {
         .held_text = prism.TextBlock.init(""),
         .held_sig = prism.Signal([]const u8).init(""),
         .pic = prism.Image.init("a frame-rate picture"),
-        .slider = prism.Slider.initNamed("level", 0, 100, 5, 0),
+        .slider = try prism.Slider.init(.{ .min = 0, .max = 100, .step = 5, .value = 0, .name = "level" }),
     };
     a.input.control.name = "your name";
     a.slider.on_change = onSlide;
@@ -199,7 +188,7 @@ fn buildTree(alloc: std.mem.Allocator) anyerror!*prism.Control {
     a.btn.control.ctx = a;
     a.pause_btn.control.ctx = a;
     a.held_text.control.role = .label;
-    a.held_text.bindText(&a.held_sig);
+    try a.held_text.bindText(&a.held_sig);
     showHeld(a);
     paint(a, prism.Instant.fromMicros(0));
     a.pic.bindPixels(img_w, img_h, &a.pixels);

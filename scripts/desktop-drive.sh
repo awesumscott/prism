@@ -1,7 +1,7 @@
 #!/bin/sh
-# desktop-drive.sh -- build web_demo with the desktop window host (-Ddesktop=wgz, needs the sibling ../wgz checkout)
+# desktop-drive.sh -- build web_demo with the desktop window host (-Ddesktop=wgz, fetches the pinned wgz; --fork cannot load wgz, see desktop-host.md)
 # and tools/win32_drive.zig for x86_64-windows-gnu, then run the driver's --web-demo scenario through WSL interop
-# (tracker 01M8XMCPN, docs/desktop-host.md). The driver starts `web_demo --mode window`, posts mouse and character
+# (tracker 01M8XMCPN, desktop-host.md). The driver starts `web_demo --mode window`, posts mouse and character
 # messages to its window (never SendInput), captures it with PrintWindow, and ends it with a posted WM_CLOSE.
 # The window appears on the desktop for a few seconds. Not a gate leg: it needs a Windows desktop session.
 #

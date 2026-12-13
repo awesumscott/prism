@@ -38,7 +38,8 @@ pub const CounterVM = struct {                 // view-model: typed signals + co
     text:  prism.Signal([]const u8),
     buf: [2][16]u8 = undefined,                // Signal([]const u8) compares by CONTENT (signal.zig),
     bi: u1 = 0,                                // so the prior value's bytes must survive the compare →
-    pub fn increment(self: *CounterVM) void {  // double-buffer (the demo's g_count_buf, relocated here)
+    pub fn increment(self: *CounterVM) void {  // double-buffer (or `Signal.setOwned(buf, &len, bytes)`, which
+                                               // compares BEFORE its in-place write and keeps one buffer)
         self.count.set(self.count.get() + 1);
         self.text.set(std.fmt.bufPrint(&self.buf[self.bi], "{d}", .{self.count.get()}) catch "?");
         self.bi ^= 1;
@@ -51,10 +52,10 @@ pub const CounterView = struct {
     inc:   prism.Button,
     panel: prism.StackPanel,
 
-    pub fn init(self: *CounterView, vm: *CounterVM) void { // run ONCE, in place — never moved after
+    pub fn init(self: *CounterView, vm: *CounterVM) !void { // run ONCE, in place — never moved after
         self.vm = vm;
         self.value = prism.TextBlock.init("");
-        self.value.bindText(&vm.text);          // typed binding to the VM's signal
+        try self.value.bindText(&vm.text);          // typed binding to the VM's signal
         self.inc = prism.Button.init("+", &.{.{ .verb = .invoke, .handler = onInc }}); // comptime-const slice
         self.inc.control.ctx = self;            // hand the control its owner (the View) — set at wire time
         self.panel = prism.StackPanel.init(&.{ &self.inc.control, &self.value.control }); // built last
@@ -107,7 +108,7 @@ Composition stays explicit: a nested View receives a **sub-VM** (`childView.init
 `CapSet`, a non-global theme — must be threaded down the VM tree field by field, *unless* it's already a
 library policy seam. And the seams only partly cover it:
 
-- `prism.glyphs.mode` is a **process global** — there is NO per-View/per-subtree glyph override today
+- the glyph tier (`prism.glyphs.force`, a process global behind a private `mode`) is a **process global** — there is NO per-View/per-subtree glyph override today
   (forcing ASCII applies library-wide). `LayoutContext` is threaded through `measure` but set once on the
   `Scheduler`, so a View reads ambient metrics but cannot *override* them for its subtree. So "ride the
   seams" gives Views read-only access to root-chosen ambient state, not per-View authority.
@@ -135,7 +136,7 @@ This is where the primitives bite, and the first draft overclaimed.
 
 - **Teardown via unsubscribe (built).** `Signal.unsubscribe(control)` swap-removes a control's
   subscriptions, and `TextBlock.unbind` drops a binding; `subscribe` is now idempotent (no double-entry
-  on re-wire) and a genuine overflow past `MAX_SUBS` is asserted, not silently dropped. So a View can be
+  on re-wire) and a genuine overflow past `MAX_SUBS` returns `error.TooManySubscribers` (from `Signal.subscribe`, `bindOptional` and every `bindX`), never silently dropped. So a View can be
   torn down cleanly: unbind its controls before its memory goes away, and the VM's signals no longer
   hold dangling `*Control`. **Invariant still recommended:** the VM outlives the View (the View stores
   `*VM`); with explicit `unbind`, a View *can* now die before its VM.
@@ -166,6 +167,13 @@ the View at a fixed address, drive a command (`vm.increment()`), and assert via 
   internal self-pointers).
 - **Static vs dynamic** — fixed controls = fields, no allocation; a dynamic/list View owns an arena, and
   its `init` then becomes fallible (`init(...) !void`).
+- **Panel arrange contract** — a panel arranges EVERY child on every arrange. A child with no room left (past the
+  panel's end, a `Grid` placement outside its tracks, a `UniformGrid` child with no cell, a `WrapPanel` line past the
+  height) gets an empty rect at the panel's edge, never last frame's rect, so it neither paints nor hit-tests outside
+  the panel. `UniformGrid` desires the largest child's outer size per cell times the count (WPF), not the offered
+  space; `Canvas` desires only its children's bounding box. `Grid.init` and a C `prism_grid_new` refuse more than
+  `MAX_GRID_TRACKS` tracks or a `placement` that is not parallel to `children` (`error.TooManyTracks` /
+  `error.PlacementMismatch`, `PRISM_ERR_ARG`). `ToolBar.spacing` is in abstract units like `StackPanel.spacing`.
 
 ## Relationship to the rest
 
@@ -197,7 +205,7 @@ landed record.)
   cells). This adds a **control column**: a `Column` may declare its cells as an interactive control (a
   `Button`) carrying a **per-row** `Action`, rather than text. The cells participate in `childrenFn` (so
   hit-testing + `pointerDown` reach the button's cap-checked `.invoke`), in the cell cursor (Left/Right to
-  the column + Enter activates), in `native_paint` (a real beveled button in the grid cell — the embedded
+  the column + Enter activates), in native paint (a real beveled button in the grid cell — the embedded
   `Button` already paints natively, so no new paint mechanism), and in the semantic projection (the cell
   becomes an actionable `field`/`button` child, not chrome). This is the **per-cell `field` children**
   follow-on the v1 `TableView` doc flagged, now built rather than deferred. Scope: a button/control column,

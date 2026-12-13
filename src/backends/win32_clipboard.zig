@@ -58,11 +58,39 @@ pub fn fillWide(dst: []u16, text: []const u8) wide.Error!usize {
     return out;
 }
 
+/// What `setText` needs of its `api` (a pointer to one): each name is a declaration, and its type is exactly the one `apiSpec` gives
+/// for `Api` (`H` is the api's own `Handle`). A fake or the real one that drifts is a compile error naming the member, not a runtime surprise.
+fn apiSpec(comptime Api: type) struct { open: type, close: type, alloc: type, free: type, lock: type, unlock: type, empty: type, setData: type } {
+    const H = Api.Handle;
+    return .{
+        .open = fn (*Api) bool,
+        .close = fn (*Api) void,
+        .alloc = fn (*Api, usize) ?H,
+        .free = fn (*Api, H) void,
+        .lock = fn (*Api, H) ?*anyopaque,
+        .unlock = fn (*Api, H) void,
+        .empty = fn (*Api) bool,
+        .setData = fn (*Api, H) bool,
+    };
+}
+
+fn checkApi(comptime Api: type) void {
+    if (!@hasDecl(Api, "Handle")) @compileError("clipboard api " ++ @typeName(Api) ++ " has no `Handle`");
+    const spec = apiSpec(Api);
+    inline for (comptime std.meta.fieldNames(@TypeOf(spec))) |name| {
+        if (!@hasDecl(Api, name)) @compileError("clipboard api " ++ @typeName(Api) ++ " has no `" ++ name ++ "`");
+        const want = @field(spec, name);
+        if (@TypeOf(@field(Api, name)) != want)
+            @compileError("clipboard api " ++ @typeName(Api) ++ "." ++ name ++ " is `" ++ @typeName(@TypeOf(@field(Api, name))) ++ "`, wants `" ++ @typeName(want) ++ "`");
+    }
+}
+
 /// Write `text` through `api` (a pointer to a value with `open`, `close`, `alloc`, `free`, `lock`, `unlock`,
-/// `empty`, `setData`; see the fake below for the exact signatures). The block is built BEFORE the clipboard
+/// `empty`, `setData` and a `Handle` type; `apiSpec` has the exact signatures). The block is built BEFORE the clipboard
 /// is emptied, so a failed allocation leaves the user's clipboard as it was. The clipboard is closed on every
 /// path past a successful open, and the block is freed on every path where the clipboard did not take it.
 pub fn setText(api: anytype, text: []const u8) Result {
+    comptime checkApi(@typeInfo(@TypeOf(api)).pointer.child);
     const bytes = blockBytes(text) catch return .failed;
     if (!api.open()) return .failed;
     defer api.close();

@@ -12,12 +12,8 @@ PRISM_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 PUBLISH_DIR="${SCRIPT_DIR}/.publish-win"
 TICKS="${1:-20}"
 
-# One local cache PER TREE (test.sh's comment; 01M1BH1CE).
-CACHE_DIR_SH="${PRISM_DIR}/../../scripts/cache-dir.sh"
-if [ -f "${CACHE_DIR_SH}" ]; then
-  ZIG_LOCAL_CACHE_DIR="$(sh "${CACHE_DIR_SH}" "${PRISM_DIR}")"
-  export ZIG_LOCAL_CACHE_DIR
-fi
+# dotnet and the per-tree zig cache: see env.sh.
+. "${SCRIPT_DIR}/env.sh"
 
 # `safe` (-Doptimize=safe), NOT the default `debug`: this is what a consumer actually ships (the NuGet native runtime,
 # 01M1TT63W), so it is what the validation should exercise -- a `debug` artifact was never the right thing
@@ -32,7 +28,7 @@ echo "== dll: ${DLL} =="
 test -f "${DLL}"
 
 echo "== publishing Prism.Sample self-contained win-x64 to ${PUBLISH_DIR} =="
-~/.dotnet/dotnet publish "${SCRIPT_DIR}/Prism.Sample" -c Release -r win-x64 --self-contained \
+"${DOTNET}" publish "${SCRIPT_DIR}/Prism.Sample" -c Release -r win-x64 --self-contained \
   -p:PublishSingleFile=true -o "${PUBLISH_DIR}"
 
 cp "${DLL}" "${PUBLISH_DIR}/prism_c.dll"

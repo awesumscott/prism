@@ -45,21 +45,23 @@
  *     raw prism_<ctrl>_set_<field> with PRISM_ERR_STATE — the bound signal, not the local value, is
  *     what's displayed/read, so a raw write would be silently shadowed rather than taking effect
  *     (cabi review 01M1SQ5S3P, R5). Unbind first, or write through the signal.
- *   - prism_control_set_invoke_caps is PRISM_ERR_KIND on every control kind except Button/Checkbox/
- *     RadioButton/Tag — the only four carrying a settable, control-level `invoke_caps` field today
- *     (cabi review 01M1SQ5S3P, NIT; RadioButton added 01M1ST0E4; Tag added 01M1TAHM6C, BUG-3). TableView
+ *   - prism_control_set_invoke_caps is PRISM_ERR_KIND on every control kind except Button/Checkbox/Slider/Tag/NumericUpDown/RadioButton/ContextMenu — the
+ *     only ones carrying a settable, control-level `invoke_caps` field (the list is generated from the controls that
+ *     have one; cabi review 01M1SQ5S3P, NIT; RadioButton added 01M1ST0E4; Tag added 01M1TAHM6C, BUG-3). TableView
  *     also carries `invoke_caps`, but PER CELL (CellButton, one embedded Button per data row) — there is
  *     no single control-level field this export could write, so it stays PRISM_ERR_KIND there and each
  *     cell declares its own set in PrismCellButtonDesc.invoke_caps (c-abi.md §4b).
  *   - An out-of-range index argument (a row/segment/item index beyond the control's current count) is
- *     PRISM_ERR_ARG uniformly (accordion/breadcrumb/list/propertygrid's set_selected — N3, 01M1TAHM6C) —
+ *     PRISM_ERR_ARG uniformly (list/propertygrid's set_selected, treeview/tableview's cursor, pagination, stepper and
+ *     timepicker setters and constructors — N3, 01M1TAHM6C; c-abi.md §7) —
  *     never a silent clamp or a silent no-op across this boundary, even where the underlying native-Zig
  *     control's own method (e.g. List.setSelected) clamps for a same-process caller.
  *   - An empty (len == 0) OUT string's ptr is NULL — the rule every OUT string in this ABI follows,
  *     uniformly (prism_console_get_line/prism_repl_get_hist, every ABI-minor-5 export, — 01M1T5HZV item
  *     5 — prism_textinput_get_text/prism_textarea_get_text, and — 01M1TT636, ABI minor 6 — the formerly-
  *     exempt prism_textblock_get_text): it matches every IN string's own `ptr == NULL` shortcut for
- *     len == 0 (sliceOf).
+ *     len == 0 (sliceOf). Conversely a NULL ptr with len > 0 — a string, an array, or a descriptor's string field — is
+ *     PRISM_ERR_NULL, never an empty value.
  */
 #ifndef PRISM_C_H
 #define PRISM_C_H
@@ -72,54 +74,92 @@ extern "C" {
 #endif
 
 /* ── status codes ──────────────────────────────────────────────────────────────────────────────── */
-#define PRISM_OK                 0
-#define PRISM_ERR_NULL          -1   /* a required pointer argument was NULL */
-#define PRISM_ERR_KIND          -2   /* the handle is not the control/signal kind this function expects */
-#define PRISM_ERR_OOM           -3   /* allocation failed */
-#define PRISM_ERR_ARG           -4   /* an argument was out of range (bad enum tag, over-cap id, w/h 0, key > 0x1FFFFF,
-                                        y >= h, a child OR a signal from another tree, a child already parented,
+#define PRISM_OK 0
+#define PRISM_ERR_NULL -1  /* a required pointer argument was NULL */
+#define PRISM_ERR_KIND -2  /* the handle is not the control/signal kind this function expects */
+#define PRISM_ERR_OOM -3  /* allocation failed */
+#define PRISM_ERR_ARG -4  /* an argument was out of range (bad enum tag, over-cap id, w/h 0, a key Keystroke.fromWire
+                                        refuses (reserved bits, control characters, surrogates, unknown key ordinals), y >= h, a child OR a signal from another tree, a child already parented,
                                         re-registering a built-in verb, an item index at/beyond the control's count) */
-#define PRISM_ERR_FULL          -5   /* a fixed-capacity slot set is full (PRISM_MAX_ACTIONS actions; PRISM_MAX_SUBS binds on one signal) */
-#define PRISM_ERR_STATE         -6   /* call out of order (row_text before layout, run re-entered, destroy/run from a callback,
+#define PRISM_ERR_FULL -5  /* a fixed-capacity slot set is full (PRISM_MAX_ACTIONS actions; PRISM_MAX_SUBS binds on one signal) */
+#define PRISM_ERR_STATE -6  /* call out of order (row_text before layout, run re-entered, destroy/run from a callback,
                                         set_focus while running, set_<field> while that field is bound — see the conventions above) */
-#define PRISM_ERR_UNSUPPORTED   -7   /* the run mode is not available on this target / not built yet */
-#define PRISM_ERR_DENIED        -8   /* invoke: the caps presented do not satisfy the action's cap */
-#define PRISM_ERR_NOT_FOUND     -9   /* invoke: the control offers no action with that verb */
-#define PRISM_ERR_TOO_SMALL    -10   /* an output buffer was too small; *out_len holds the needed size */
-#define PRISM_ERR_IO           -11   /* a backend I/O failure (terminal raw mode, window open) */
+#define PRISM_ERR_UNSUPPORTED -7  /* the run mode is not available on this target / not built yet */
+#define PRISM_ERR_DENIED -8  /* invoke: the caps presented do not satisfy the action's cap */
+#define PRISM_ERR_NOT_FOUND -9  /* invoke: the control offers no action with that verb */
+#define PRISM_ERR_TOO_SMALL -10  /* an output buffer was too small; *out_len holds the needed size */
+#define PRISM_ERR_IO -11  /* a backend I/O failure (terminal raw mode, window open) */
 
 /* ── stable tags (match prism's wire numbering: wire_sink.zig verbId = @backingInt(Verb)) ─────── */
-enum prism_verb { PRISM_VERB_INVOKE = 0, PRISM_VERB_TOGGLE = 1, PRISM_VERB_SET_VALUE = 2,
-                  PRISM_VERB_FOCUS = 3, PRISM_VERB_SCROLL = 4, PRISM_VERB_TEXT = 5 };
-enum prism_role { PRISM_ROLE_GROUP = 0, PRISM_ROLE_REGION = 1, PRISM_ROLE_LABEL = 2, PRISM_ROLE_BUTTON = 3,
-                  PRISM_ROLE_FIELD = 4, PRISM_ROLE_TOGGLE = 5, PRISM_ROLE_LIST = 6, PRISM_ROLE_LISTITEM = 7,
-                  PRISM_ROLE_MENUITEM = 8 };
+enum prism_verb {
+    PRISM_VERB_INVOKE = 0,
+    PRISM_VERB_TOGGLE = 1,
+    PRISM_VERB_SET_VALUE = 2,
+    PRISM_VERB_FOCUS = 3,
+    PRISM_VERB_SCROLL = 4,
+    PRISM_VERB_TEXT = 5,
+};
+enum prism_role {
+    PRISM_ROLE_GROUP = 0,
+    PRISM_ROLE_REGION = 1,
+    PRISM_ROLE_LABEL = 2,
+    PRISM_ROLE_BUTTON = 3,
+    PRISM_ROLE_FIELD = 4,
+    PRISM_ROLE_TOGGLE = 5,
+    PRISM_ROLE_LIST = 6,
+    PRISM_ROLE_LISTITEM = 7,
+    PRISM_ROLE_MENUITEM = 8,
+};
 /* core/cell.zig Color = enum(u8) { default, black, red, green, yellow, blue, magenta, cyan, white } */
-enum prism_color { PRISM_COLOR_DEFAULT = 0, PRISM_COLOR_BLACK = 1, PRISM_COLOR_RED = 2, PRISM_COLOR_GREEN = 3,
-                   PRISM_COLOR_YELLOW = 4, PRISM_COLOR_BLUE = 5, PRISM_COLOR_MAGENTA = 6, PRISM_COLOR_CYAN = 7,
-                   PRISM_COLOR_WHITE = 8 };
-enum prism_orientation { PRISM_ORIENT_VERTICAL = 0, PRISM_ORIENT_HORIZONTAL = 1 };
-enum prism_run_mode { PRISM_MODE_TERMINAL = 0, PRISM_MODE_WINDOW = 1, PRISM_MODE_NATIVE = 2,
-                      PRISM_MODE_SEMANTIC = 3 };
+enum prism_color {
+    PRISM_COLOR_DEFAULT = 0,
+    PRISM_COLOR_BLACK = 1,
+    PRISM_COLOR_RED = 2,
+    PRISM_COLOR_GREEN = 3,
+    PRISM_COLOR_YELLOW = 4,
+    PRISM_COLOR_BLUE = 5,
+    PRISM_COLOR_MAGENTA = 6,
+    PRISM_COLOR_CYAN = 7,
+    PRISM_COLOR_WHITE = 8,
+};
+enum prism_orientation {
+    PRISM_ORIENT_VERTICAL = 0,
+    PRISM_ORIENT_HORIZONTAL = 1,
+};
+enum prism_run_mode {
+    PRISM_MODE_TERMINAL = 0,
+    PRISM_MODE_WINDOW = 1,
+    PRISM_MODE_NATIVE = 2,
+    PRISM_MODE_SEMANTIC = 3,
+};
 /* prism_tree_layout_px's theme selector (c-abi.md §9c) -- the preset whose COLOR identity the host-embed
  * pixel surface is painted in (core/theme.zig's presets, in presetByName order). Dimensional metrics are
  * supplied unconditionally, so PRISM_THEME_DEFAULT is a pixel-native BLACK/GREEN program, not a refusal. */
-enum prism_theme { PRISM_THEME_DEFAULT = 0, PRISM_THEME_LIGHT = 1, PRISM_THEME_HIGH_CONTRAST = 2,
-                   PRISM_THEME_CLASSIC = 3, PRISM_THEME_NATIVE = 4 };
+enum prism_theme {
+    PRISM_THEME_DEFAULT = 0,
+    PRISM_THEME_LIGHT = 1,
+    PRISM_THEME_HIGH_CONTRAST = 2,
+    PRISM_THEME_CLASSIC = 3,
+    PRISM_THEME_NATIVE = 4,
+};
 /* PrismPixelOptions.font (c-abi.md §9d) -- which BUILT-IN bitmap face the host-embed pixel seam measures
  * and rasterizes with. Closed, and for a harder reason than prism_theme's set: a prism FontMetrics is
  * three function pointers plus a glyph table, so it cannot cross a C boundary as data at all; what a
  * caller names is which of the library's own faces to use. font_scale covers the sizes in between.
  * (The variable-advance glyph-atlas face is deliberately absent -- it is incompatible with the cell
  * adapter this seam builds.) */
-enum prism_font { PRISM_FONT_8X16 = 0, PRISM_FONT_8X8 = 1 };
-#define PRISM_MAX_FONT_SCALE 4u      /* PrismPixelOptions.font_scale's cap (pixel_surface.max_font_scale) */
+enum prism_font {
+    PRISM_FONT_8X16 = 0,
+    PRISM_FONT_8X8 = 1,
+};
+#define PRISM_MAX_FONT_SCALE 4u  /* PrismPixelOptions.font_scale's cap (pixel_surface.max_font_scale) */
 /* PrismPixelOptions.flags -- which OPTIONAL groups the caller filled in. Explicit bits rather than
  * sentinel values because every field in both groups has a legitimate zero (0x000000 is black; a 0
  * border_radius is the square Win9x corner), so "unset" is not expressible in the value. An unknown bit
  * is PRISM_ERR_ARG, the same rule an unrecognized enum tag gets. */
-#define PRISM_PIXEL_OPT_COLORS  0x01u
+#define PRISM_PIXEL_OPT_COLORS 0x01u
 #define PRISM_PIXEL_OPT_METRICS 0x02u
+#define PRISM_PIXEL_COLORS 8u  /* PrismPixelOptions.colors' length: one per enum prism_color_token */
 /* prism_tree_layout_px_opts' caller-supplied theme + metrics (c-abi.md §9d). VERSIONED exactly as
  * PrismRunOptions is: zero the struct, set struct_size = sizeof(PrismPixelOptions), and the library
  * rejects a size it does not recognize -- which is what lets the palette, the box model and the font
@@ -145,7 +185,7 @@ typedef struct prism_pixel_options {
        VOCABULARY for this surface, so a control given an explicit enum prism_color (a TextBlock fg,
        say) resolves to one of your eight rather than to the dim-ANSI value that name carries
        elsewhere -- prism_color N maps to colors[N-1]. */
-    uint32_t colors[8];
+    uint32_t colors[PRISM_PIXEL_COLORS];
     /* PRISM_PIXEL_OPT_METRICS: the native-widget box model, in device pixels at the REFERENCE DPI (96)
        -- `dpi` above rescales them, so a caller writes ONE set of numbers whatever the display. */
     uint16_t control_pad;      /* interior padding per side */
@@ -168,35 +208,45 @@ typedef struct prism_pixel_options {
 } PrismPixelOptions;
 /* PrismPixelOptions.colors' index order -- core/theme.zig's ColorToken, which PixelTheme.color switches
  * on; prism's build asserts the two stay in step. */
-enum prism_color_token { PRISM_TOK_BG = 0, PRISM_TOK_FG = 1, PRISM_TOK_ACCENT = 2, PRISM_TOK_DANGER = 3,
-                         PRISM_TOK_HOVER = 4, PRISM_TOK_BORDER = 5, PRISM_TOK_BEVEL_LIGHT = 6,
-                         PRISM_TOK_BEVEL_DARK = 7 };
-/* Semantic state bits (core/control.zig TreeState, packed as wire_sink.zig stateByte). */
+enum prism_color_token {
+    PRISM_TOK_BG = 0,
+    PRISM_TOK_FG = 1,
+    PRISM_TOK_ACCENT = 2,
+    PRISM_TOK_DANGER = 3,
+    PRISM_TOK_HOVER = 4,
+    PRISM_TOK_BORDER = 5,
+    PRISM_TOK_BEVEL_LIGHT = 6,
+    PRISM_TOK_BEVEL_DARK = 7,
+};
+/* Semantic state flags (core/control.zig TreeState). These are NOT the semantic wire's state-byte bit
+ * positions: that byte (wire_sink.zig stateByte) is bit 0 focused, 1 disabled, 2 checked, 3 selected,
+ * 4 hovered, 5 expanded-is-known, 6 expanded's value (wire v3). */
 #define PRISM_STATE_DISABLED 0x01u
-#define PRISM_STATE_CHECKED  0x02u
+#define PRISM_STATE_CHECKED 0x02u
 #define PRISM_STATE_SELECTED 0x04u
-#define PRISM_STATE_HOVERED  0x08u
-/* Key codes for prism_tree_key: a Unicode scalar (<= 0x1FFFFF), or one of prism's routing sentinels
- * (backends/enix_term.zig `Key`). Tab = 0x09, Shift-Tab = 0x19, Enter = 0x0D, Space = 0x20, Esc = 0x1B. */
-#define PRISM_KEY_TAB     0x09u
-#define PRISM_KEY_BACKTAB 0x19u
-#define PRISM_KEY_ENTER   0x0Du
-#define PRISM_KEY_ESC     0x1Bu
-#define PRISM_KEY_UP      0xF002u
-#define PRISM_KEY_DOWN    0xF003u
-#define PRISM_KEY_LEFT    0xF004u
-#define PRISM_KEY_RIGHT   0xF005u
-#define PRISM_KEY_PGUP    0xF00Cu
-#define PRISM_KEY_PGDN    0xF00Du
+#define PRISM_STATE_HOVERED 0x08u
+/* A keystroke: `key` in prism_tree_key and prism_{repl,treeview,tableview}_key. One uint32_t, either
+ *   TEXT  -- bit 31 clear: one Unicode scalar value, inserted or matched as a character. Never a command,
+ *            whatever its value (Private Use included). A C0/C1 control (U+0000..001F, U+007F..009F), a
+ *            surrogate or a value above U+10FFFF is PRISM_ERR_ARG. Space is text: 0x20.
+ *   CHORD -- PRISM_CHORD(keycode, mods): a named key (Enter, Tab, an arrow, F5 ...) or a character key held
+ *            with Ctrl/Alt/Meta. `keycode` is an enum prism_key value (PRISM_KEYCODE_*), `mods` a PRISM_MOD_*
+ *            set (0 for none). PRISM_KEYCODE_NUMPAD_ENTER is accepted and means Enter. An unknown keycode,
+ *            a modifier or lock key (PRISM_KEYCODE_SHIFT_LEFT .. PRISM_KEYCODE_CAPS_LOCK), or any of bits
+ *            12..30 set is PRISM_ERR_ARG.
+ * Shift-Tab is PRISM_CHORD(PRISM_KEYCODE_TAB, PRISM_MOD_SHIFT). The context request is
+ * PRISM_CHORD(PRISM_KEYCODE_CONTEXT_MENU, 0) or PRISM_CHORD(PRISM_KEYCODE_F10, PRISM_MOD_SHIFT). */
+#define PRISM_KEYSTROKE_CHORD 0x80000000u
+#define PRISM_CHORD(keycode, mods) (PRISM_KEYSTROKE_CHORD | ((uint32_t)(mods) << 8) | (uint32_t)(keycode))
 
-#define PRISM_CAP_PUBLIC 0u          /* core.PUBLIC — no cap required */
-#define PRISM_MAX_ACTIONS 4          /* per-control action slots (c-abi.md §4), built-ins included */
-#define PRISM_MAX_SUBS 16            /* binds per signal (reactivity/signal.zig MAX_SUBS) */
-#define PRISM_ID_MAX 16              /* automation id bytes (core.ID_MAX) */
-#define PRISM_SEMANTIC_MAX_EVENTS 64 /* wire_sink.zig MAX_EVENTS; beyond it the stream is flagged truncated */
+#define PRISM_CAP_PUBLIC 0u  /* core.PUBLIC — no cap required */
+#define PRISM_MAX_ACTIONS 4u  /* per-control action slots (c-abi.md §4), built-ins included */
+#define PRISM_MAX_SUBS 16u  /* binds per signal (reactivity/subscriber_list.zig MAX_SUBS) */
+#define PRISM_ID_MAX 16u  /* automation id bytes (core.ID_MAX) */
+#define PRISM_SEMANTIC_MAX_EVENTS 64u  /* wire_sink.zig MAX_EVENTS; beyond it the stream is flagged truncated */
 /* Byte 0 of a serialized semantic stream is a flags byte (wire_sink.zig FLAG_*). */
-#define PRISM_SEM_FLAG_TRUNCATED 0x01u
-#define PRISM_SEM_FLAG_BAD_ID    0x02u   /* an action-bearing node had no/over-long id; its verbs were withheld */
+#define PRISM_SEM_FLAG_TRUNCATED 0x01u  /* the stream lacks something the tree had: events past MAX_EVENTS were dropped, OR a name/value/label was cut (arena full, or over 255 bytes) */
+#define PRISM_SEM_FLAG_BAD_ID 0x02u  /* an action-bearing node had no/over-long id; its verbs were withheld */
 
 /* ── opaque handles ─────────────────────────────────────────────────────────────────────────────── */
 typedef struct PrismTree PrismTree;        /* owns every node/signal below; the arena + the headless Surface */
@@ -271,7 +321,21 @@ int32_t prism_strsink_push(PrismStrSink* s, const uint8_t* ptr, size_t len);
 /* (major << 16) | minor. Major bumps on an incompatible change to this header; minor on an additive one.
  * The C# side refuses a different major and probes optional symbols for a newer minor. */
 uint32_t prism_abi_version(void);
-#define PRISM_ABI_MAJOR 4u  /* 01M28J533: prism_tableview_new gains a `buttons` parameter -- the control
+#define PRISM_ABI_MAJOR 5u  /* 01M970B84: `key` in prism_tree_key and the three per-control _key exports is a
+                                keystroke in wire form (c-abi.md §9j); the C0 and U+F0xx command codes are gone.
+                                The break is semantic: the signatures stand, and an old caller's 0x0D is now
+                                PRISM_ERR_ARG and its 0xF002 is text. Minor resets to 0.
+                                Also semantic, and also major 5 (01M970B8B; each answered something milder before):
+                                prism_treeview_set_cursor, prism_tableview_set_row_cursor and prism_tableview_click_header
+                                with an out-of-range index are PRISM_ERR_ARG; prism_control_set_state with a bit beyond
+                                DISABLED|CHECKED|SELECTED|HOVERED is PRISM_ERR_ARG (HOVERED is known, not settable, and the
+                                control keeps its hover); PrismPixelOptions.bevel_depth above 1 is PRISM_ERR_ARG; a NULL
+                                pointer with a count is PRISM_ERR_NULL everywhere, never an empty value.
+                                Also removed in major 5: prism_textinput_set_multiline (TextInput is single-line; use a TextArea).
+                                prism_textarea_on_change takes prism_str_fn; prism_textarea_set_text is limited by PRISM_TEXTAREA_CAP bytes
+                                (no line limits); prism_textarea_get_text borrows until the next mutation;
+                                prism_textarea_append_line added.
+                                (previous: major 4, 01M28J533: prism_tableview_new gains a `buttons` parameter -- the control
                                 column cell buttons (PrismCellButtonDesc[], c-abi.md §4b). A cell button
                                 is CONSTRUCTION data (prism.Column.buttons is consumed by TableView.init's
                                 own row build), so no additive setter could carry it, and the ctor's ARITY
@@ -290,7 +354,9 @@ uint32_t prism_abi_version(void);
                                 depth) -- and TreeView's depth parse tightened to the strict §3a rule (a
                                 behavior change a caller could observe): one bump, both changes (01M28J4MT,
                                 01M28K41M). */
-#define PRISM_ABI_MINOR 11u /* major 4: (11, this bump, 01M93SW0QV) the clipboard call that says what its OK was --
+#define PRISM_ABI_MINOR 1u  /* major 5: (1, 01M972P74) prism_tree_preedit, prism_tree_text_anchor, prism_tree_take_composition_cancel
+                                (the pixel seam's IME composition, c-abi.md §9j); additive, an ABI-5.0 caller links and runs
+                                unchanged. (0, 01M970B84) the keystroke wire form (above). Previous, major 4: (11, 01M93SW0QV) the clipboard call that says what its OK was --
                                 prism_clipboard_set_text_ex(text, len, out_sent): out_sent 1 = the host sent a request
                                 nothing can confirm (a terminal's OSC 52, the browser), 0 = a native clipboard confirmed
                                 it (c-abi.md §9g). One new symbol, nothing existing touched; prism_clipboard_set_text
@@ -304,7 +370,7 @@ uint32_t prism_abi_version(void);
                                 as before. A caller that treated the answer as "this library has no window" can read
                                 the capability off it. An ABI-4.9 caller links and runs unchanged.
                                 (9) a BEHAVIOR change, no new symbol -- prism_tree_key routes an arrow
-                                through FocusRing.handleArrow: offered to the focused control's on_key (its answer
+                                through FocusRing.handleArrow: offered to the focused control's on_keystroke (its answer
                                 is the claim), kept by a text control (Left/Right; Up/Down when multi-line), else it
                                 moves focus; consumed = 1 for each of those. It answered 0 for an arrow no control
                                 took and never moved focus. prism_tree_run no longer offers a declined arrow to the
@@ -319,7 +385,7 @@ uint32_t prism_abi_version(void);
                                 (7, 01M8XMBKFP) the context request -- prism_tableview_on_context(c, fn)
                                 with prism_row_context_fn and PRISM_ROW_NONE (c-abi.md §9h). One new symbol; and two
                                 existing inputs became valid with no symbol of their own: prism_tree_pointer_event
-                                kind PRISM_POINTER_KIND_CONTEXT (5) and prism_tree_key's key 0xF00E (the Menu key and
+                                kind PRISM_POINTER_KIND_CONTEXT (5) and prism_tree_key's Menu-key chord (the Menu key and
                                 Shift+F10; enum prism_key's PRISM_KEYCODE_CONTEXT_MENU is the key-edge form). Also new at this minor
                                 with no symbol: PrismPixelOptions.hover_mix (01M8QEP4J), the first former _pad2
                                 byte, read with PRISM_PIXEL_OPT_METRICS. An ABI-4.6 caller links and runs unchanged.
@@ -368,16 +434,16 @@ uint32_t prism_abi_version(void);
                                 (prism_control_set_invoke_caps grants its keyboard caps), and a focused Repl
                                 gets Tab before the focus ring (01M28T85G); (3) prism_tree_semantic projects
                                 the overlay entries floating above `root` (stream version 2's `layer`
-                                record), and prism_tree_key's key owner is the topmost entry WITH an on_key
+                                record), and prism_tree_key's key owner is the topmost entry WITH an on_keystroke
                                 -- a key-transparent entry above it no longer returns the keys to the focus
                                 ring (01M28TCAF). A library/header mismatch here fails the prism test build
                                 (cabi_test.zig). */
-#define PRISM_SEM_WIRE_VERSION 2u    /* prism_tree_semantic's in-band stream format version: byte 1 of every
+#define PRISM_SEM_WIRE_VERSION 3u  /* prism_tree_semantic's in-band stream format version: byte 1 of every
                                         stream is (0x80 | PRISM_SEM_WIRE_VERSION); see c-abi.md §10 */
-#define PRISM_EVAL_OUT_CAP 4096u     /* prism_eval_fn's out/out_cap scratch buffer size (Repl.on_eval/on_complete) */
-#define PRISM_MAX_GRID_TRACKS 16u    /* Grid's cols/rows cap (prism.MAX_GRID_TRACKS) -- prism_grid_new rejects more */
-#define PRISM_MAX_OVERLAYS 8u        /* the OverlayLayer's fixed stack depth cap (prism.MAX_OVERLAYS) -- prism_tree_overlay_push rejects more */
-#define PRISM_MAX_SUB_ITEMS 64u      /* a ContextMenu branch's direct-children cap (prism.CTX_MAX_SUB_ITEMS) -- prism_contextmenu_new rejects more */
+#define PRISM_EVAL_OUT_CAP 4096u  /* prism_eval_fn's out/out_cap scratch buffer size (Repl.on_eval/on_complete) */
+#define PRISM_MAX_GRID_TRACKS 16u  /* Grid's cols/rows cap (prism.MAX_GRID_TRACKS) -- prism_grid_new rejects more */
+#define PRISM_MAX_OVERLAYS 8u  /* the OverlayLayer's fixed stack depth cap (prism.MAX_OVERLAYS) -- prism_tree_overlay_push rejects more */
+#define PRISM_MAX_SUB_ITEMS 64u  /* a ContextMenu branch's direct-children cap (prism.CTX_MAX_SUB_ITEMS) -- prism_contextmenu_new rejects more */
 
 /* ── tree lifecycle ─────────────────────────────────────────────────────────────────────────────── */
 PrismTree* prism_tree_new(void);
@@ -397,12 +463,12 @@ int32_t prism_control_get_user(PrismControl* c, void** out_user);
 int32_t prism_control_set_role(PrismControl* c, uint8_t role);
 int32_t prism_control_set_name(PrismControl* c, const uint8_t* ptr, size_t len);
 int32_t prism_control_set_id(PrismControl* c, const uint8_t* ptr, size_t len);
-int32_t prism_control_set_state(PrismControl* c, uint8_t state_bits);   /* PRISM_STATE_*; repaints */
+int32_t prism_control_set_state(PrismControl* c, uint8_t state_bits);   /* DISABLED|CHECKED|SELECTED, repaints; HOVERED is the pointer router's: ignored here; other bits ARG */
 int32_t prism_control_set_observe_cap(PrismControl* c, uint16_t cap, uint8_t tombstone);
 /* Register an action: verb tag + gating cap + the C callback (receives control + user). `fn` MAY be NULL:
  * a cap-gated, discoverable action with no handler (the app_tree "Delete" shape). Up to PRISM_MAX_ACTIONS
  * per control INCLUDING the control's built-ins (a Checkbox is born with .toggle); PRISM_ERR_FULL beyond.
- * Re-registering a verb the caller added replaces it; re-registering a BUILT-IN verb is PRISM_ERR_ARG. */
+ * Re-registering a verb the caller added replaces it; re-registering a BUILT-IN verb is PRISM_ERR_ARG, except a Slider's or NumericUpDown's set_value with a NULL fn, which sets the cap that gates its keys. */
 int32_t prism_control_add_action(PrismControl* c, uint8_t verb, uint16_t cap, prism_action_fn fn);
 /* The cap-set the control itself presents when the USER activates it (Enter/Space/click) — Button/
  * Checkbox/RadioButton `invoke_caps`. Empty by default, so a cap-gated action can only fire from the
@@ -673,35 +739,36 @@ int32_t prism_tabcontrol_unbind_selected(PrismControl* c);
 
 PrismControl* prism_grid_new(PrismTree* t, const PrismGridTrack* cols, size_t cols_n, const PrismGridTrack* rows, size_t rows_n, PrismControl* const* children, size_t n, const PrismGridPos* placement, size_t placement_n);
 
-/* ── TextInput (class B hand adapter, 01M1ST0DP) — TextInputTyped(256) ────────────────────────────── */
+/* ── TextInput (class B hand adapter, 01M1ST0DP) — TextInputTyped(PRISM_TEXTINPUT_CAP) ────────────── */
+#define PRISM_TEXTINPUT_CAP 256u  /* the text's capacity in bytes */
 PrismControl* prism_textinput_new(PrismTree* t);
-int32_t       prism_textinput_set_text(PrismControl* c, const uint8_t* ptr, size_t len); /* PRISM_ERR_ARG if len > 256 (the inline buffer's capacity) */
+int32_t       prism_textinput_set_text(PrismControl* c, const uint8_t* ptr, size_t len); /* PRISM_ERR_ARG if len > PRISM_TEXTINPUT_CAP (the inline buffer's capacity) */
 int32_t       prism_textinput_get_text(PrismControl* c, const uint8_t** out_ptr, size_t* out_len);
 int32_t       prism_textinput_bind_output(PrismControl* c, PrismSignal* str_sig);   /* OUTBOUND: the control WRITES this signal on every edit */
 int32_t       prism_textinput_unbind_output(PrismControl* c);
 int32_t       prism_textinput_on_change(PrismControl* c, prism_str_fn fn);   /* fires on every edit, carrying the current text */
-int32_t       prism_textinput_on_submit(PrismControl* c, prism_str_fn fn);  /* single-line mode: Enter fires this and is consumed; unset, Enter passes through */
+int32_t       prism_textinput_on_submit(PrismControl* c, prism_str_fn fn);  /* Enter fires this and is consumed; unset, Enter passes through */
 int32_t       prism_textinput_set_mask(PrismControl* c, uint8_t mask);      /* 1 = passphrase mode (every face shows one '*' per grapheme cluster) */
-int32_t       prism_textinput_set_multiline(PrismControl* c, uint8_t multiline);
 int32_t       prism_textinput_set_fg(PrismControl* c, uint8_t color);
 
-/* ── TextArea (class B hand adapter, 01M1ST0DP) — TextAreaTyped(16, 128) ──────────────────────────── */
+/* ── TextArea (class B hand adapter, 01M1ST0DP) — TextAreaTyped(PRISM_TEXTAREA_CAP) ──────────────── */
+#define PRISM_TEXTAREA_CAP 4096u  /* the text's capacity in bytes ('\n' included) */
 PrismControl* prism_textarea_new(PrismTree* t);
-int32_t       prism_textarea_set_text(PrismControl* c, const uint8_t* ptr, size_t len); /* PRISM_ERR_ARG if it doesn't fit (a line > 128 bytes, or > 16 lines) */
-int32_t       prism_textarea_get_text(PrismControl* c, const uint8_t** out_ptr, size_t* out_len); /* '\n'-joined; rebuilt on EVERY call -- valid only until the NEXT get_text too, not just a mutation */
-int32_t       prism_textarea_bind_output(PrismControl* c, PrismSignal* str_sig);   /* OUTBOUND: '\n'-joined content, written on every edit */
+int32_t       prism_textarea_set_text(PrismControl* c, const uint8_t* ptr, size_t len); /* PRISM_ERR_ARG if len > PRISM_TEXTAREA_CAP; no line limits */
+int32_t       prism_textarea_get_text(PrismControl* c, const uint8_t** out_ptr, size_t* out_len); /* '\n'-separated; borrowed, valid until the next mutation of this control */
+int32_t       prism_textarea_bind_output(PrismControl* c, PrismSignal* str_sig);   /* OUTBOUND: the text, written on every change */
 int32_t       prism_textarea_unbind_output(PrismControl* c);
-int32_t       prism_textarea_on_change(PrismControl* c, prism_action_fn fn);   /* carries no value (unlike TextInput's) -- read it back via get_text */
-int32_t       prism_textarea_set_follow_tail(PrismControl* c, uint8_t follow_tail);  /* log stance: window the render to the tail, scroll-to-end on push */
+int32_t       prism_textarea_on_change(PrismControl* c, prism_str_fn fn);   /* fires on every change, carrying the text */
+int32_t       prism_textarea_set_follow_tail(PrismControl* c, uint8_t follow_tail);  /* log stance: scroll-to-end on push */
 int32_t       prism_textarea_set_read_only(PrismControl* c, uint8_t read_only);
-
+int32_t       prism_textarea_append_line(PrismControl* c, const uint8_t* ptr, size_t len); /* log append: drops the oldest lines when the text would exceed the capacity */
 /* ── Console (class B hand adapter, 01M1ST0DP) — ConsoleTyped(64, 256, 256) ───────────────────────── */
 PrismControl* prism_console_new(PrismTree* t);
 int32_t       prism_console_append(PrismControl* c, const uint8_t* ptr, size_t len);      /* appends to the current partial line */
 int32_t       prism_console_appendline(PrismControl* c, const uint8_t* ptr, size_t len);  /* writes a complete standalone line */
 int32_t       prism_console_line_count(PrismControl* c, uint32_t* out_count);
 int32_t       prism_console_get_line(PrismControl* c, uint32_t index, const uint8_t** out_ptr, size_t* out_len); /* oldest=0..line_count-1; borrowed until the ring evicts this slot */
-int32_t       prism_console_flush(PrismControl* c);  /* commits the partial head line WITHOUT writing more text */
+int32_t       prism_console_flush(PrismControl* c);  /* commits the partial head line WITHOUT writing more text; a no-op (no new line) when nothing is partial */
 int32_t       prism_console_scroll_up(PrismControl* c, uint32_t n);
 int32_t       prism_console_scroll_down(PrismControl* c, uint32_t n);
 int32_t       prism_console_set_prompt(PrismControl* c, const uint8_t* ptr, size_t len);
@@ -718,7 +785,7 @@ int32_t       prism_repl_line_count(PrismControl* c, uint32_t* out_count);
 int32_t       prism_repl_set_prompt(PrismControl* c, const uint8_t* ptr, size_t len);
 int32_t       prism_repl_hist_count(PrismControl* c, uint32_t* out_count);
 int32_t       prism_repl_get_hist(PrismControl* c, uint32_t index, const uint8_t** out_ptr, size_t* out_len); /* oldest=0..hist_count-1 */
-int32_t       prism_repl_bind_output(PrismControl* c, PrismSignal* str_sig);  /* OUTBOUND: set to the last submitted command */
+int32_t       prism_repl_bind_output(PrismControl* c, PrismSignal* str_sig);  /* OUTBOUND: a value carrier set to the last submitted command; an identical repeat submit does not notify -- on_eval is the per-submit event */
 int32_t       prism_repl_unbind_output(PrismControl* c);
 int32_t       prism_repl_on_eval(PrismControl* c, prism_eval_fn fn);
 /* Wire (non-NULL) or unwire (NULL) the popup-completion seam: non-NULL allocates (once) + wires a
@@ -729,14 +796,14 @@ PrismControl* prism_repl_popup(PrismControl* c);
 /* Suffix completion: one string via prism_eval_fn's out-buffer convention. A SEPARATE slot from
  * prism_repl_on_eval -- on_eval fires on submit, on_complete on Tab (when the popup seam is unwired). */
 int32_t       prism_repl_on_complete(PrismControl* c, prism_eval_fn fn);
-/* Route one key through the control's own on_key directly (mirrors prism_treeview_key) -- prism_tree_key's
- * generic FocusRing routing hard-codes Tab/Shift-Tab as focus-cycle keys and never reaches a focused
- * control at all, so Tab-driven completion (either seam) needs this to be drivable without a real
- * terminal loop's raw-key routing. */
+/* Route one key through the control's own on_keystroke directly (mirrors prism_treeview_key), focused or not.
+ * prism_tree_key already reaches a FOCUSED Repl (it wants Tab, so the focus ring offers it Tab before cycling
+ * focus); this export is for driving a Repl that is not the focused control. */
 int32_t       prism_repl_key(PrismControl* c, uint32_t key, uint8_t* out_consumed);
 
 /* ── RadioButton (class D hand adapter, 01M1ST0E4) — group is a u32/usize PrismSignal, shared by every
- *    radio in the group; PRISM_ERR_KIND if `group` is not a u32 signal ─────────────────────────────── */
+ *    radio in the group; PRISM_ERR_KIND if `group` is not a u32 signal; each radio subscribes to it, so a
+ *    group holds at most PRISM_MAX_SUBS radios (one more: prism_radiobutton_new is NULL with PRISM_ERR_FULL) ─────────────────────────── */
 PrismControl* prism_radiobutton_new(PrismTree* t, const uint8_t* ptr, size_t len, uint32_t index, PrismSignal* group);
 int32_t       prism_radiobutton_on_change(PrismControl* c, prism_u32_fn fn);  /* fires when THIS radio becomes selected */
 int32_t       prism_radiobutton_set_fg(PrismControl* c, uint8_t color);
@@ -754,6 +821,7 @@ int32_t       prism_scrollviewer_set_show_scrollbar(PrismControl* c, uint8_t sho
 
 /* ── Accordion (class C hand adapter, 01M1SZMYSK) — a []Section retained MUTABLE arena copy; see
  *    tools/frozen/accordion.zig.txt's header comment for the back-pointer fixup this ctor performs ──── */
+#define PRISM_MAX_ACCORDION_SECTIONS 16u  /* sections_n beyond this is PRISM_ERR_ARG (Accordion's fixed section array) */
 PrismControl* prism_accordion_new(PrismTree* t, const PrismSectionDesc* sections, size_t sections_n, uint8_t single_expand);
 int32_t       prism_accordion_toggle(PrismControl* c, uint32_t index);      /* expand<->collapse; single_expand collapses the others */
 int32_t       prism_accordion_expanded(PrismControl* c, uint32_t index, uint8_t* out_expanded);
@@ -762,9 +830,9 @@ int32_t       prism_accordion_expanded(PrismControl* c, uint32_t index, uint8_t*
  *    shape the native `.tree` widget projection already uses) rebuilt into the real recursive TreeNode
  *    tree; `has_children` is never sent (implicit: a node is a branch iff the next row is deeper) ────── */
 PrismControl* prism_treeview_new(PrismTree* t, const PrismTreeNodeDesc* nodes, size_t nodes_n);
-int32_t       prism_treeview_set_cursor(PrismControl* c, uint32_t row_index);     /* visible-row index; no-op if out of range */
+int32_t       prism_treeview_set_cursor(PrismControl* c, uint32_t row_index);     /* visible-row index; PRISM_ERR_ARG if out of range */
 int32_t       prism_treeview_row_count(PrismControl* c, uint32_t* out_count);     /* currently-visible rows (collapsed subtrees pruned) */
-/* Route one key through the control's own on_key: Up/Down move the cursor, Left/Right collapse/expand
+/* Route one key through the control's own on_keystroke: Up/Down move the cursor, Left/Right collapse/expand
  * (or step to parent/first child), Enter/Space toggle the branch under the cursor. */
 int32_t       prism_treeview_key(PrismControl* c, uint32_t key, uint8_t* out_consumed);
 /* The context-request hook (prism_row_context_fn, ABI minor 11): fires on a right-click or the Menu key on the
@@ -802,13 +870,14 @@ int32_t       prism_tableview_on_cell_invoke(PrismControl* c, prism_cell_fn fn);
  * table with the DATA row (or PRISM_ROW_NONE) and a point a menu can open at. One per control; registering
  * replaces, NULL clears it (the request then continues outward and the platform keeps its default). */
 int32_t       prism_tableview_on_context(PrismControl* c, prism_row_context_fn fn);
-int32_t       prism_tableview_set_row_cursor(PrismControl* c, uint32_t row_index);   /* a DISPLAY position (sorted order), not a data row; no-op if out of range */
-int32_t       prism_tableview_click_header(PrismControl* c, uint32_t col_index);     /* toggle/activate sort on that column */
-/* Route one key through the control's own on_key: Up/Down move the row cursor, Left/Right the column
+int32_t       prism_tableview_set_row_cursor(PrismControl* c, uint32_t row_index);   /* a DISPLAY position (sorted order), not a data row; PRISM_ERR_ARG if out of range */
+int32_t       prism_tableview_click_header(PrismControl* c, uint32_t col_index);     /* toggle/activate sort on that column; PRISM_ERR_ARG if out of range */
+/* Route one key through the control's own on_keystroke: Up/Down move the row cursor, Left/Right the column
  * cursor, Enter activates a control-column cell, 's' sorts on the cursor column. */
 int32_t       prism_tableview_key(PrismControl* c, uint32_t key, uint8_t* out_consumed);
-/* ── Breadcrumb (class C hand adapter, 01M1SZMYSK) — no on_key/on_pointer of its own; the host drives
- *    activation directly via prism_breadcrumb_activate (cap-checked), which fires on_invoke ─────────── */
+/* ── Breadcrumb (class C hand adapter, 01M1SZMYSK) — no on_keystroke/on_pointer of its own; the host drives
+ *    activation via prism_breadcrumb_activate (cap-checked: the control's own activate, the path its semantic
+ *    invoke stubs take), which fires on_invoke ─────────── */
 PrismControl* prism_breadcrumb_new(PrismTree* t, const PrismSegmentDesc* segments, size_t segments_n);
 int32_t       prism_breadcrumb_on_invoke(PrismControl* c, prism_index_fn fn);
 int32_t       prism_breadcrumb_activate(PrismControl* c, uint32_t index, const uint16_t* caps, size_t n);
@@ -837,7 +906,7 @@ PrismControl* prism_contextmenu_open_submenu(PrismControl* c, const uint16_t* ca
 int32_t       prism_contextmenu_close_submenu(PrismControl* c);
 
 /* ── physical keys (c-abi.md §9e, ABI minor 3) -- GENERATED from prism.Key; ordinals are append-only ─── */
-/* prism_tree_key_edge's `key`. Names the key by its US-layout legend (the W3C UI Events `code` set), never
+/* prism_tree_key_edge's `key`, and the `keycode` of PRISM_CHORD (a keystroke, prism_tree_key). Names the key by its US-layout legend (the W3C UI Events `code` set), never
  * the character it types. An ordinal outside this set is PRISM_ERR_ARG. */
 enum prism_key {
     PRISM_KEYCODE_A = 0,
@@ -1026,10 +1095,10 @@ int32_t prism_tree_row_text(PrismTree* t, uint16_t y, uint8_t* buf, size_t cap, 
  * is on the stack (the running loop and this call now share ONE ring — c-abi review 01M1SQ5S3P — so a
  * re-set is refused outright rather than silently re-pointing focus out from under a running loop). */
 int32_t prism_tree_set_focus(PrismTree* t, PrismControl* const* controls, size_t n);
-/* Route one key (<= 0x1FFFFF, else PRISM_ERR_ARG) through the FocusRing exactly as the terminal loop
- * would: Tab/Shift-Tab cycle (consumed = 0 on an EMPTY ring — nothing to move focus to); every other key
- * goes to the focused control's on_key. An ARROW (Up/Down/Left/Right) is offered to the focused control
- * first and what its on_key returns is the claim; an arrow it declines is still kept by a text control
+/* Route one keystroke (wire form above; a value it refuses is PRISM_ERR_ARG) through the FocusRing exactly
+ * as the terminal loop would: Tab / Shift-Tab chords cycle (consumed = 0 on an EMPTY ring — nothing to move
+ * focus to); every other keystroke goes to the focused control's on_keystroke. An arrow chord (Up/Down/Left/Right)
+ * is offered to the focused control first and what its on_keystroke returns is the claim; an arrow it declines is still kept by a text control
  * (Left/Right, and Up/Down when multi-line: a caret at its edge stays in its field), and otherwise moves
  * focus (Up/Left back, Down/Right forward). So *out_consumed = 1 for a claimed arrow, a kept caret edge
  * and a focus move; 0 only on an empty ring. prism_tree_run's raw_arrows is a run option (an arrow never
@@ -1111,15 +1180,15 @@ int32_t prism_tree_layout_px_opts(PrismTree* t, PrismControl* root, uint16_t w, 
 /* ── overlay layer (01M1TT62Z) -- float a control subtree ABOVE the main tree, hit-tested first ──── *
  * One layer per tree; a fixed PRISM_MAX_OVERLAYS-deep stack of BORROWED control handles (never freed by
  * the layer). Composited over `surface` after every prism_tree_layout/prism_tree_frame repaint;
- * prism_tree_key routes to the topmost entry that has wired a generic on_key (entries above it are
+ * prism_tree_key routes to the topmost entry that has wired a generic on_keystroke (entries above it are
  * key-transparent). A host driving its OWN pointer source routes clicks either through
  * prism_tree_pointer (the host-embed pixel seam above, which consults this stack top-down first) or atop
  * hit_test/top/is_empty itself; the DISMISS policy is the host's in both cases -- the layer is a pure
  * mechanism, never the policy. */
 /* Push `c` (must belong to `t`) onto the top of the stack at absolute rect (x, y, w, h) -- it becomes
- * the visually-topmost, first-hit-tested entry, and the key owner if it wires an on_key. It floats from
+ * the visually-topmost, first-hit-tested entry, and the key owner if it wires an on_keystroke. It floats from
  * the root it is projected with (gate it with prism_control_set_observe_cap -- c-abi.md §10).
- * PRISM_ERR_FULL beyond PRISM_MAX_OVERLAYS concurrently-open entries. */
+ * PRISM_ERR_FULL beyond PRISM_MAX_OVERLAYS concurrently-open entries; PRISM_ERR_STATE if `c` is already an entry. */
 int32_t       prism_tree_overlay_push(PrismTree* t, PrismControl* c, uint16_t x, uint16_t y, uint16_t w, uint16_t h);
 /* Pop the topmost entry (close the most-recently-opened popup). PRISM_ERR_STATE if the stack is empty. */
 int32_t       prism_tree_overlay_pop(PrismTree* t);
@@ -1146,6 +1215,27 @@ int32_t prism_tree_key_edge(PrismTree* t, uint8_t key, uint8_t action, uint8_t m
  * synthetic up to each consumer) and the pointer: a host that lost focus never sees the matching ups.
  * PRISM_ERR_STATE before prism_tree_layout_px. */
 int32_t prism_tree_host_focus(PrismTree* t, uint8_t focused);
+/* ── the pixel seam's IME composition (c-abi.md §9j, 01M972P74) ─────────────────────────────────── *
+ * Additive at PRISM_ABI_MINOR 1 (major 5): an ABI-5.0 caller links and runs against this library unchanged. A host
+ * that does nothing keeps the platform's own composition window. */
+/* PRISM_PREEDIT_NO_CURSOR: prism_tree_preedit's cursor_start for "no cursor" (the cursor sits at the composition's end). */
+#define PRISM_PREEDIT_NO_CURSOR 0xFFFFFFFFu
+/* Hand the focused text control the composition (preedit) the host's IME has in progress: UTF-8, `len` bytes. It is
+ * DRAWN by the focused text control at its caret, underlined, and is never in any text getter (prism_textinput_get_text
+ * and friends). cursor_start/cursor_end are a byte range into the text (a caret when equal, else the clause being
+ * converted); PRISM_PREEDIT_NO_CURSOR in cursor_start means none, start > end is PRISM_ERR_ARG. len = 0 clears it;
+ * invalid UTF-8 also clears it (not an error). A NULL ptr with len > 0 is PRISM_ERR_NULL. *out_taken (may be NULL) = 1
+ * iff a focused control drew it. The host sends an EMPTY preedit when its composition ends or is cancelled, BEFORE it
+ * commits the text through prism_tree_key. PRISM_ERR_STATE before prism_tree_layout_px. */
+int32_t prism_tree_preedit(PrismTree* t, const uint8_t* ptr, size_t len, uint32_t cursor_start, uint32_t cursor_end, uint8_t* out_taken);
+/* The focused text control's caret rect in surface pixels (where the composition's cursor is, after the preedit). Call
+ * it after each frame while a text control is focused and place the IME window there. *out_active = 1 with the rect
+ * when a text control is focused, else 0 and the rect zeroed. Every out-pointer may be NULL.
+ * PRISM_ERR_STATE before prism_tree_layout_px. */
+int32_t prism_tree_text_anchor(PrismTree* t, int32_t* out_x, int32_t* out_y, uint32_t* out_w, uint32_t* out_h, uint8_t* out_active);
+/* 1 once after prism committed a composition itself on an internal focus move (the host's IME still holds it), then 0:
+ * tell the IME to discard it (ImmNotifyIME(CPS_CANCEL), or the platform's equivalent). 0 for a NULL tree. */
+uint8_t prism_tree_take_composition_cancel(PrismTree* t);
 /* Show a host-owned w x h pixel buffer in an Image: `pixels` points at `len` uint32_t, row-major
  * 0x00RRGGBB. The buffer is BORROWED, not copied: it must stay valid and unmoved until the next
  * prism_image_set_pixels / prism_image_clear_pixels on this image or prism_tree_destroy. Calling this
@@ -1167,7 +1257,7 @@ typedef struct PrismRunOptions {
     uint8_t         _pad0;
     uint16_t        width;        /* non-terminal modes: the cell grid / initial window size */
     uint16_t        height;
-    uint8_t         raw_arrows;   /* terminal: 1 = arrows go to the focused control's on_key instead of moving focus */
+    uint8_t         raw_arrows;   /* terminal: 1 = arrows go to the focused control's on_keystroke instead of moving focus */
     uint8_t         _pad1[5];
     const uint8_t*  quit_keys_ptr;/* terminal: raw bytes that quit the loop. NULL ⇒ { 0x03 } (Ctrl-C); non-NULL with
                                      quit_keys_len == 0 is a DELIBERATE empty set (Escape-only — the caller opted out

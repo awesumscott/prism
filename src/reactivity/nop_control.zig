@@ -4,24 +4,5 @@
 //! it to DO anything. Extracted 2026-08-03 (reuse sweep) — the two copies were byte-identical.
 
 const core = @import("../core/core.zig");
-const Control = core.Control;
-const Size = core.Size;
-const Rect = core.Rect;
-const LayoutContext = core.LayoutContext;
-const Surface = core.Surface;
 
-pub const nop_vtable = Control.VTable{
-    .measure = nopMeasure,
-    .arrange = nopArrange,
-    .render = nopRender,
-    .children = nopChildren,
-};
-
-fn nopMeasure(_: *Control, _: Size, _: LayoutContext) Size {
-    return .{};
-}
-fn nopArrange(_: *Control, _: Rect) void {}
-fn nopRender(_: *const Control, _: *Surface) void {}
-fn nopChildren(_: *const Control) []const *Control {
-    return &.{};
-}
+pub const nop_vtable = core.semantic_stub_vtable;

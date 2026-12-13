@@ -51,11 +51,12 @@ code, out of any seam's reach), and accepting the glyph tier is **cell-only and 
 Controls paint grapheme-cluster cells into a `Surface`; the ANSI-diff compositor presents to a terminal.
 prism owns rendering. Unit = character cells. The library today.
 
-### 1b. Cell → framebuffer / VGA (PARTLY BUILT — the cheap Enix path)
+### 1b. Cell → framebuffer / VGA (BUILT — the cheap Enix path)
 Same cell `Surface`, presented to memory instead of a terminal: the CP437 VGA-text encoder
-(`render/vga_text.zig`, host-tested) already does this for text-mode; a **bitmap-font framebuffer
-presenter** is the small remaining piece (draw each cell's glyph from a fixed font into a pixel buffer).
-This reuses the *entire* existing render path — no proportional metrics, no shaping, no font stack — and
+(`render/vga_text.zig`) does this for text-mode, and the **bitmap-font framebuffer presenter**
+(`render/framebuffer.zig`: `present` draws each cell's glyph from a `BitmapFont` into a `Framebuffer`) does it for linear
+pixels; both are host-tested, and `examples/fb_gallery.zig` renders through the latter. Both read the one ANSI
+`Color` order (`framebuffer.paletteIndex`). This reuses the *entire* existing render path — no proportional metrics, no shaping, no font stack — and
 **serves Enix's console now**. It is the cheapest way to put prism on a framebuffer and the reason
 proportional self-pixel (below) is not on the Enix critical path.
 
@@ -67,13 +68,12 @@ identical across OSes. Cost is threefold: (a) a font stack — two coexisting pa
 (the 8×16 `BitmapFont`, legible in beveled rows) and, opt-in per surface, a **proportional TTF path** — a
 runtime TrueType rasterizer + glyph-atlas seam (`render/ttf.zig` + `render/glyph_atlas.zig`,
 `atlasLayoutContext`/`drawTextAtlas`) fed by an embedded `prism.ttf` (`render/font.zig`) and threaded into
-the present path via the optional `PixelSurface.atlas` (null → bitmap; set → proportional, kerned, variable
+the present path through `FontMetrics.face` (`.bitmap` → fixed cell; `.atlas` → proportional, kerned, variable
 advance). Antialiased-blend niceties + shaping (eventually bidi) are the remaining convergence tail (see the
 font note below); (b) `Surface`/`Cell` is a
-character grid — there is no pixel target type, and the render vtable is `render(*const Control, *Surface)`
-with `Surface` concrete, so this needs a `RenderTarget` abstraction (cell + pixel impls) **or a second
-`paint(*Painter)` vtable method, and a second render body per control** (you can't rasterize a `Border`
-from its cluster output); (c) a frame clock for animation (the scheduler is pull-once-on-dirty with no time
+character grid, so the pixel target is its own type, `PixelSurface` (`render/pixel_surface.zig`), and the vtable
+carries a second method, `paint(*Painter)`, beside `render(*const Control, *Surface)` (a `Border` cannot be
+rasterized from its cluster output, so a control that draws as pixels has a second render body); (c) a frame clock for animation (the scheduler is pull-once-on-dirty with no time
 source) — needed only for *animated* affordances (hover/press transitions), not static widgets.
 
 This projection was gated on "a consumer that actually needs a graphical native-widget look" — the Enix
@@ -89,17 +89,37 @@ element, the native HWND is the view. The win32 host exists: `src/backends/win32
 the per-control `widget` vtable slot (`control.zig` — distinct from Projection 2's `paint`), the leaf
 controls mapped onto real HWND classes (button/edit/tree/table/tab/toolbar/rebar/…), the
 `win32_window`/`win32_gallery` examples, gated by the `x86_64-windows-gnu` cross-build. A control that
-is composite, transparent, or layout-only returns no `widget` **by design** — the unmapped set is a
-property of the control's role, not a backlog; read the per-control `widget` slot for the current truth.
-A **split container** is neither: `SplitView` has no widget and no `owner_draw`, but carries `VTable.sash`. `realize` creates one
+is composite, transparent, or layout-only maps to no native widget **by design** — the unmapped set is a
+property of the control's role, not a backlog; read the per-control `VTable.native` for the current truth.
+`VTable.native` is one tagged field, `none` (layout-only), `widget` (a fn returning the `NativeWidget` descriptor) or `owner_draw`, so a control cannot be both a widget and owner-draw. `NativeWidget` is `text` + an optional `theme` + a `payload` union keyed by `WidgetKind`, so a field exists only on the kind that reads it:
+
+| payload | fields |
+|---|---|
+| `label` | `wrap` |
+| `checkbox`, `radio` | `checked` |
+| `edit` | `password_text` (`?[]const u8`: the real secret of a masked field; `text` stays the stars) |
+| `progress` | `value` |
+| `slider`, `numericupdown` | `value`, `range_min`, `range_max`, `range_step`, `range_value` |
+| `scrollbar` | `value`, `thumb_ratio`, `horizontal` |
+| `combo`, `listbox`, `tab`, `statusbar`, `completion_list` | `items`, `items_gen`, `selected: ?usize` (null = no selection) |
+| `tree` | `nodes`, `selected: ?usize` (null for an empty forest) |
+| `table` | `columns`, `rows`, `selected: ?usize` (null for an empty table) |
+| `toolbar`, `rebar` | `items` |
+| `scrollviewer` | `content_w`, `content_h`, `scroll_x`, `scroll_y` |
+| `textarea` | `follow_tail`, `read_only`, `text_room` |
+| `button`, `group`, `context_menu`, `flyout_popup`, `tooltip` | none |
+
+`Control.nativeWidget()` is the descriptor or null; `hasNativeWidget()` / `isOwnerDraw()` test the arm.
+
+A **split container** is neither: `SplitView` has `native = .none` (no widget, not owner-draw), but carries `VTable.sash`. `realize` creates one
 `PrismSash` child window at the divider strip (`core.Sash`: its rect and axis) and then realizes BOTH panes as themselves (a LISTBOX, a
 ListView, an EDIT, a nested split, a scroll host), so a native pane is never rasterized into a bitmap. The strip is a window rather than a
 parent hit-test because it owns its cursor (`IDC_SIZEWE`/`IDC_SIZENS`), capture and focus, and nests under a scroll host. It holds no drag
-arithmetic: its pointer and arrow keys go to the control's own `on_pointer_event` / `on_key` (the clamp to `min_ratio` and the layout-unit
+arithmetic: its pointer and arrow keys go to the control's own `on_pointer_event` / `on_keystroke` (the clamp to `min_ratio` and the layout-unit
 `min_pane` is the one the cell projection runs), and a moved ratio relays out through the same `relayout` a resize does. The divider is
-`divider * LayoutContext.sash_px` pixels there. Decisions: `win32_sash.zig`. A composite with `owner_draw = true` appears as its cell render DIB-blitted into a pixel child window,
+`divider * LayoutContext.sash_px` pixels there. Decisions: `win32_sash.zig`. A composite with `native = .owner_draw` appears as its cell render DIB-blitted into a pixel child window,
 with sub-cell click hit-testing — and, since the commlink win face (2026-08-13), with **keyboard**: the
-top-level window routes WM_CHAR (+ arrow VKs, mapped to the `enix_term.Key` codes) through an app-installed
+top-level window routes WM_CHAR (+ arrow VKs; each code unit becomes a `Keystroke`, a control code its chord, anything else text) through an app-installed
 `FocusRing` (`Window.setFocusRing`) — the terminal loop's exact dispatch, so a Repl/Console composite is
 typeable natively. Native child widgets hold their own OS keyboard focus and never bubble WM_CHAR to the
 top level, so the two focus authorities partition rather than fight. `Window.on_tick` (fired from the sync
@@ -194,24 +214,28 @@ in both directions.**
    - `.tooltip` → the shared tracking tooltip, non-activating.
    - `.flyout_popup` and every other control → the shell, the entry realized into it by the main tree's
      realize rule (native HWNDs for mapped leaves, an owner-draw DIB for composites).
-3. **Keys: activation follows the model's key authority.** Every projection's rule: the topmost entry with a
-   wired `on_key` owns the keyboard (`OverlayLayer.keyOwner`); an entry without one is key-transparent —
+3. **Keys: activation follows the model's key authority.** Every projection's rule: the topmost entry that
+   `takesKeys()` owns the keyboard (`OverlayLayer.keyOwner`); an entry without one is key-transparent —
    keys pass through it to that owner, or, when no entry owns them, reach the main tree's `FocusRing`,
    whose owner may drive the popup through its own API (Repl → CompletionPopup). The
    native projection realizes that rule rather than replacing it: the top-level key path (`routeKey`)
-   offers the key owner's `on_key` first, as `prism_tree_key` and `terminal.zig` do; a key-transparent
+   offers the key owner's `on_keystroke` first, as `prism_tree_key` and `terminal.zig` do; a key-transparent
    entry's surface never takes activation; a surface holding native focus targets (a realized EDIT, a
    button) activates, the OS's focus being the key authority inside it (§3's partition), and routes its own
-   WM_CHAR for owner-draw content to the entry's `on_key`; an OS menu owns the keyboard for its modal
+   WM_CHAR for owner-draw content to the entry's `on_keystroke`; an OS menu owns the keyboard for its modal
    lifetime, topmost by construction.
 4. **Dismissal runs through the model, both ways.** A model close ends the surface (`EndMenu` for an open OS
-   menu; the shell hides, kept for reuse). A view-originated close — a menu cancel or choice, a shell losing
+   menu; the shell hides and keeps its HWND for reuse, but its realized content is released and realized again on reopen, so no
+   native entry outlives the controls its entry named; a reused shell is re-measured and re-arranged at its new size). A view-originated close — a menu cancel or choice, a shell losing
    activation, Escape in an activating shell — is a `layer.remove(entry)`; the view never hides a surface
    whose entry stays in the layer. A menu choice first runs the chosen row's action through the existing
    fail-closed recheck of its attenuated cap. A backend never re-implements a control's model step: a
    backend-side accept that fires `on_accept` itself, or a dismiss that hides the control without leaving
    the layer, is exactly how model and view drift. A bare `remove` is a whole close only because open-state
-   is overlay membership for every consumer (Invariants; 01M28TBWV).
+   is overlay membership for every consumer (Invariants; 01M28TBWV). A non-activating surface's light dismiss is a primary press anywhere in the owner window: its bare client, an island, a native child
+   (`WM_PARENTNOTIFY`, which a scroll host hands up). A native control inside a Popup reaches the model through the same WndProc
+   as the main tree's (`WM_COMMAND`/`WM_NOTIFY`/scroll/`WM_DRAWITEM` forwarded); only the completion shell's LISTBOX double-click is the
+   shell's own. A close made while the reconcile is running (a synchronous `WA_INACTIVE`) makes it run another pass.
 5. **Modal entry is posted, never nested.** `TrackPopupMenuEx` runs its own message loop. The reconcile marks
    the entry projected and posts itself a message, so the menu opens from the top of the loop — never inside
    the handler or C callback whose mutation asked for it — and a timer `sync` re-entered during the menu's
@@ -261,7 +285,7 @@ in both directions.**
   model-owned — parity bought with the native look, OS keyboard behavior and OS accessibility, for state the
   semantic face already reads from the model.
 - **An activating CompletionPopup shell** (the shell as first built). It makes the LISTBOX a second key
-  authority beside `Repl.onKey`, so Escape and Enter bypass the model — the message-pump Escape/Enter
+  authority beside `Repl.onKeystroke`, so Escape and Enter bypass the model — the message-pump Escape/Enter
   intercepts it needed are patches for exactly that.
 
 **Invariants.**
@@ -271,7 +295,7 @@ in both directions.**
   every consumer, never a bool beside it.
 - A native-originated action runs the control's own model step (accept, activate, the attenuated-cap
   recheck), never a backend copy of it.
-- Key routing is one rule in every projection — the topmost entry with an `on_key`, else the `FocusRing`;
+- Key routing is one rule in every projection — the topmost entry with an `on_keystroke`, else the `FocusRing`;
   native activation realizes it, never replaces it.
 - A modal native primitive is entered from the top of the message loop, never nested in the mutation that
   requested it.
@@ -300,8 +324,8 @@ which needs a frame-rate picture inside the tree, held-key state and frame time.
   supplies a WASI object. `std.Io.Threaded` compiles for neither wasm32-freestanding nor
   wasm32-emscripten, and `std.Io` file IO works on wasm32-wasi (measured 2026-11-29).
 - The purity rule: frame time, keys and pixels reach a program without it naming a backend.
-- The key transport is one translated `u21` per press: text and command keys in one terminal-shaped
-  stream, with no release, no physical identity and no repeat mark. A terminal can supply nothing more.
+- The key transport is one translated `Keystroke` per press (`src/input/key.zig`): `.text` (one scalar,
+  never a command) or `.chord` (a `Key` with `Mods`), with no release and no repeat mark. A terminal can supply nothing more.
   A browser, Win32 and Enix (`lossless-input.md` §S5) can.
 - A canvas takes RGBA bytes with opaque alpha; a `PixelSurface` is `0x00RRGGBB` words.
 - Nothing on the annex gate has a display.
@@ -321,10 +345,15 @@ calls it. The browser host is that session behind a dozen wasm exports.**
    calls: the pixel buffer and cell grid, the `FrameGate` on the matching `LayoutContext`, theme, font
    and box metrics, the pointer router (hover, press, capture; item 6), the key-edge table (item 4), and whether the
    host holds focus (`PixelSurface.host_focused`). Its verbs are `resize`, `frame`, `pixels`, `damage`,
-   `pointer`, `pointerSample`, `click`, `keyEdge`, `key`, `hostFocus` and `releaseInput` (`text` lives on `WebApp`); every coordinate it takes is a surface pixel.
+   `pointer`, `click`, `keyEdge`, `key`, `hostFocus` and `releaseInput` (`text` lives on `WebApp`); every coordinate it takes is a surface pixel.
    `frame(now)` runs the app's tick, checks the quit flag, runs the gate, paints and composites the
    overlay, and returns `idle`, `painted` or `quit`. It takes an allocator for its two buffers, so an
    allocator-free program hands it a fixed buffer.
+   The text face is a `FontMetrics` whose `face` is `.bitmap` or `.atlas`; `setMetrics` only names a pending face,
+   and `resize` commits it after its allocations (buffer and grid) have succeeded, so a resize that runs out of
+   memory leaves the face, the grid and the pointer as they were. A committed resize (or look switch) bumps
+   `LayoutContext.generation`, so cached measures re-measure against the new face. An atlas session keeps its
+   configured bitmap face for the cell grid (`cellSize`, the cell look, paint-less controls).
    A painted frame rewrites only its *damage* (item 2a), and `damage()` says which rect.
    The session carries both looks of the dual-mode arc: native paint arranged in pixels with the cell
    grid blank, or the cell render arranged in cells and flushed whole through the `CellAdapter`,
@@ -369,29 +398,32 @@ calls it. The browser host is that session behind a dozen wasm exports.**
    US-layout legend at its position (the W3C `code` set, which is the USB HID keyboard page respelled).
    A `KeyEdge` is `{ key, action: down | repeat | up, mods, synthetic }`. A control takes edges through
    `on_key_edge`; a host hook may take them first. Routing mirrors `routeLoopKey`: while an overlay
-   entry owns the keyboard no edge is delivered; otherwise the host hook, then the focused control. Tab and
-   Shift-Tab reach the focused control only when it `wants_tab` (the gate `FocusRing.handleKey` applies to the
-   translated Tab), so an edge consumer that takes every key cannot trap keyboard focus.
+   entry owns the keyboard no edge is delivered; otherwise the host hook, then the focused control. Tab
+   reaches the focused control only when it `wants_tab`, and Shift-Tab never (the gate `FocusRing.handleKey`
+   applies to the translated Tab: Shift-Tab is always the ring's), so an edge consumer that takes every key
+   cannot trap keyboard focus.
    - *Pairing.* The session records which recipient consumed each `down`. That recipient receives
      exactly one `up` for it: on release, or synthesized (`synthetic`) when the host loses focus, the
      page hides, the root or ring is replaced, or the same key goes down again unreleased. Focus moving
      mid-hold does not redirect the `up`. An `up` with no recorded `down` is dropped. A held-key consumer
      therefore keeps a correct set from edges alone and needs no query.
    - *One event, one channel.* A consumed `down` or `repeat` produces no translated key. An unconsumed
-     one is translated by the host into the existing `u21` vocabulary (scalars, C0 controls, the
-     `0xF0xx` editing sentinels) and routed by `routeLoopKey`. An `up` never translates.
-   - *The translated stream carries any Unicode scalar.* No router filters by code point: a scalar the
-     focused control declines is dropped by that control.
-   - A terminal has no key release, so it delivers edges only for what the decoder can name: a key that arrives
-     with modifiers (`ESC [ 1 ; 5 C` Ctrl+Right, the xterm `1;2`..`1;9` parameter on arrows, Home/End, PgUp/PgDn,
-     Insert/Delete and F1..F12, in CSI and SS3 forms; `ESC` + a byte is Alt + that key, an upper-case letter or
-     shifted symbol adding Shift, a C0 byte Ctrl). `Decoder` yields it as a `chord` (`Key`, `Mods`, and the plain
-     key it decoded to before modifiers were read); the host offers it as a `down` and an immediate `synthetic`
-     `up` (`KeyEdges.tap`) to the app's `on_key_edge` hook, then the focused control's, under the overlay rule
-     above. A chord nobody takes routes its plain key (an arrow, PgUp, PgDn) or is dropped, so an app with no
-     edge hook sees the keys it always did. Unmodified keys stay translated keys, never edges, and a lone ESC
-     still waits for idle to resolve to Escape. The Windows console feeds the same decoder (`winKeySeq` turns
-     each key record into the xterm bytes). Alt+`[` and Alt+Shift+`O` cannot be `ESC [` / `ESC O` (the openers), so the console sends them as CSI-u
+     one is translated by the host into a `Keystroke` (text, or a chord for every command) and routed by
+     `routeLoopKey`. An `up` never translates.
+   - *Text is never a command.* A `.text` scalar of any value (Private Use included) is never read as a
+     command: `routeLoopKey` offers it to the overlay key owner (a ContextMenu takes Space) and the host hook
+     first, then to the focused control; routing itself reads chords only (Tab, arrows, Escape, the context request).
+   - A terminal has no key release. `Decoder` yields a `Keystroke`: UTF-8 scalars as text; every other key as a chord
+     (`Key`, `Mods`): a C0 byte (`Keystroke.fromC0`: `0x03` is Ctrl+C, `0x19` Ctrl+Y, `0x09` Tab), `ESC` + a byte
+     (Alt + that key, an upper-case letter or shifted symbol adding Shift), and every CSI/SS3 key with the xterm
+     `1;2`..`1;9` parameter when present (`ESC [ 1 ; 5 C` Ctrl+Right): arrows, Home, End, Insert, Delete, PgUp, PgDn
+     and F1..F12, modified or not; `ESC [ Z` is `{tab, shift}`, `CSI 29 ~` `{context_menu}`, `CSI 21 ; 2 ~`
+     `{f10, shift}`. A chord with a modifier is offered as a `down` and an immediate `synthetic` `up`
+     (`KeyEdges.tap`) to the app's `on_key_edge` hook, then the focused control's, under the overlay rule above; one
+     nobody takes is routed as the same chord (`on_keystroke`, then the focused control, which reads the modifiers it
+     gives meaning to). Unmodified keys are never edges, and a lone ESC still waits for idle to resolve to Escape. The
+     Windows console feeds the same decoder (`winKeySeq` turns each key record into the xterm bytes, the plain
+     sequence for an unmodified Home, End, Insert, Delete or F-key too). Alt+`[` and Alt+Shift+`O` cannot be `ESC [` / `ESC O` (the openers), so the console sends them as CSI-u
      (`ESC [ 91 ; 3 u`, `ESC [ 111 ; 4 u`), which the decoder reads on any terminal; Ctrl+Alt with a printable
      character is typed text (AltGr layouts). Limit: a POSIX terminal that sends those two as `ESC [` / `ESC O`, or a
      terminal that sends no modifier parameter (or that eats a chord itself) sends nothing to decode.
@@ -407,11 +439,17 @@ calls it. The browser host is that session behind a dozen wasm exports.**
      stay the system's. Not yet run on real Windows.
 
 5. **Text is the platform's, committed as scalars.** A control that takes text says so
-   (`Control.accepts_text`), and reports where its caret is (`VTable.text_caret`, in the active unit).
+   (`Control.acceptsText()`, true when the VTable has `text_caret`), and reports where its caret is (`VTable.text_caret`, in the active unit).
    While such a control is focused the host routes platform text input to it as scalars through
-   `session.text`; composition in progress stays in the platform's own input element, placed at the
-   caret rect, and only the committed string enters the tree. Outside text focus the host translates
-   key presses itself.
+   `session.text`; only the committed string enters the tree. The composition in progress (the preedit) is
+   handed to the session by `session.preedit(utf8, cursor)` and drawn by the focused control itself, an
+   underlined span at its caret (`VTable.text_preedit`; a masked field stars it, a read-only TextArea takes none),
+   and is never in the control's text, `on_change` or `out_sig`. The platform's input element still sits at the
+   anchor, `session.textAnchor`, which is the preedit cursor's rect while a composition is drawn, so the candidate
+   window opens beside it. A commit (`text`), a key or an empty preedit ends the drawing; a focus move inside the
+   tree commits the composition into the control that had it and sets a flag the host reads with
+   `takeCompositionCancel` to tell the IME to discard its copy; a host focus loss clears the drawing only (the
+   platform's commit has already arrived). Outside text focus the host translates key presses itself.
 
 6. **Pointer: a router the session composes; the click is its fallback gesture.** `pointer` takes a
    `PointerInput` (`move`, `down`, `up`, `wheel`, `context`, `leave`, `cancel`) in signed surface pixels, floor-divided
@@ -429,7 +467,7 @@ calls it. The browser host is that session behind a dozen wasm exports.**
    every consumed `down` an `up`, synthesized (`synthetic`) on `hostFocus(false)`, `resize`, `setPolicy`,
    `replaceRoot`, `deinit` and `releaseInput()`; a relayout does not end capture, and a frame whose gate
    ran a layout pass re-resolves the hover at the last position. A host whose own toolkit already made the
-   gesture calls `click` directly; a host that delivers button-mask samples calls `pointerSample`.
+   gesture calls `click` directly.
 
 7. **`Image` shows pixels.** An `Image` holds an optional borrowed source: `0x00RRGGBB` words, the
    surface's own format, so no conversion is needed. `bindPixels(comptime w, comptime h, *const [w * h]u32)`
@@ -458,7 +496,7 @@ calls it. The browser host is that session behind a dozen wasm exports.**
      projection (`.window` on wasm, `.terminal` elsewhere). On wasm `.terminal` and `.native` are
      `error.Unsupported` and `.semantic` writes the projection through `log`.
    - *The ABI is scalars.* `prism_web_abi`, `_resize(w, h, dpr_milli)`, `_frame(now_ms) flags`,
-     `_pixels`, `_damage`, `_pointer(kind, x, y, button, buttons, mods) flags`, `_wheel(x, y, dx, dy, unit, mods) flags`, `_key(key, action, mods) flags`, `_translated(u21)`,
+     `_pixels`, `_damage`, `_pointer(kind, x, y, button, buttons, mods) flags`, `_wheel(x, y, dx, dy, unit, mods) flags`, `_key(key, action, mods) flags`, `_translated(wire)`,
      `_text_buf`/`_text(len)`, `_text_anchor`, `_focus_rect`, `_focus(bool)`, `_key_code(i)`, `_semantic`,
      `_mirror`, `_act(key, verb, generation)` and `_a11y(on)`.
      `_key_code` hands the page the DOM `code` string of each `Key` from a table that cannot compile
@@ -478,10 +516,13 @@ calls it. The browser host is that session behind a dozen wasm exports.**
      present all of it. A resize clears the canvas, and the first frame after it is a whole-surface damage.
      Whole-frame present was the first cut, on the reasoning that it fits 16.6 ms; the measurement above
      (paint dominates, conversion is 20-28%) overturned it. The page re-derives its view whenever
-     `memory.buffer` changes identity, because growing wasm memory detaches every view. The ABI version is 6
+     `memory.buffer` changes identity, because growing wasm memory detaches every view. The ABI version is 8
      (2 added `_damage`, which a page that presents the damage rect needs; 3 the pointer stream below; 4
      the three mirror exports, which a page that mounts the mirror needs; 5 the clipboard import; 6 the
-     `context` pointer kind and the translated `0xF00E`, "Context requests" below).
+     `context` pointer kind and the translated Menu-key request, "Context requests" below; 7 `_translated` takes a
+     keystroke in wire form, `Keystroke.toWire`: a text scalar, or `0x80000000 | mods << 8 | key ordinal`, so the
+     `0xF0xx` and C0 command codes are gone and a page built for 6 is refused; 8 the composition: preedit and
+     take_composition_cancel).
    - *Fonts are prism's.* The bitmap face at an integer scale, or an atlas baked from the embedded face
      or the program's own TTF. Never browser text: measure and draw must read the same metrics, and the
      buffer is the one thing presented. A script the surface's face lacks does not render, so a program
@@ -490,16 +531,23 @@ calls it. The browser host is that session behind a dozen wasm exports.**
      pixel ratio; the ratio scales the box model (`PixelMetrics.scaledFor`) and picks the bitmap face's
      integer scale.
    - *Keys.* With the canvas focused, each `keydown`/`keyup` is an edge by `code`; an unconsumed press
-     translates from the event's `key`. With a text control focused, DOM focus sits on the host's input
+     translates from the event's `key` to a keystroke: a named key (Enter, Tab, Backspace, Escape, an arrow, Home,
+     End, a Page key, the Menu key) as a chord with the event's modifiers, built from the module's key map
+     (`translateKey(ev, app.keyMap())`), a character as text (Ctrl+Alt with a printable key, which is AltGr on Windows browsers, too; Alt with an ASCII letter is a chord the host declines, so no text, while macOS Option's composed character stays text), Ctrl or Cmd with a letter as that letter's Ctrl chord. With a text control focused, DOM focus sits on the host's input
      element (one transparent `<textarea>`, one line, placed at `_text_anchor`'s caret rect each frame),
      command keys still translate, and printable keys are not translated, so text enters once: it arrives
      through the element's `input` events and, for a composition, as the one string `compositionend`
-     commits. Between `compositionstart` and `compositionend` the page forwards nothing, keys included.
+     commits. The element stays the IME's input element and its anchor; the composition text it holds is
+     forwarded on each `compositionupdate` (`prism_web_preedit`: the UTF-8 string and the caret's byte offset) and drawn
+     on the canvas by the focused control; `compositionend` clears it, then commits. Keys are not forwarded
+     between `compositionstart` and `compositionend`. After each frame the page asks `prism_web_take_composition_cancel`:
+     an internal focus move committed the composition, so the page ends the browser's with `blur()` / `focus()`
+     and swallows that `compositionend`.
      A consumed or translated key has its default prevented; any other keeps the browser's. The clipboard
      chords map to the in-toolkit slot, as on every host; the OS clipboard is a host service (`prism.clipboard`, below). An arrow key is offered to the focused control
      first (a Slider steps, a TextInput moves its caret) and moves the ring only when the control declines
      it (`FocusRing.handleArrow`, the one rule every host that routes translated keys shares); a text control that
-     declines Left or Right is at its edge, and the arrow stays in the field (Up and Down too for a multi-line one, `VTable.text_multiline`; a single-line field lets them move focus). Shift-Tab is the back-tab code. The canvas holds DOM focus whenever the focused
+     declines Left or Right is at its edge, and the arrow stays in the field (Up and Down too for a multi-line one, a TextArea, which alone answers `VTable.text_multiline`; a TextInput lets them move focus). Shift-Tab is the Tab chord with Shift. The canvas holds DOM focus whenever the focused
      control takes no text, so a touch device raises its keyboard only for a text control. With the
      accessibility mirror on, DOM focus sits on the mirror element of the focused control instead and the
      canvas is `aria-hidden`.
@@ -555,7 +603,8 @@ calls it. The browser host is that session behind a dozen wasm exports.**
 - **One typed key event replacing the `u21`.** Steelman: one transport, honest modifiers. A terminal,
   an agent's `type` verb and the C ABI carry text with no physical key, and IME text has no key at all,
   so every such source would fabricate the edge half. The two channels also owe different guarantees:
-  pairing for edges, none for text.
+  pairing for edges, none for text. The translated channel itself is typed (`Keystroke`), which
+  fabricates no edge.
 - **A separate live-surface control beside `Image`.** The paint is the same blit; liveness is how often
   the program invalidates; focus and edge handling are per-instance hooks any control may set.
 - **In-tree IME preedit.** The composing string, its candidate window and reconversion are platform
@@ -569,6 +618,7 @@ calls it. The browser host is that session behind a dozen wasm exports.**
   (01M8NKJ9C measures whether it is owed).
 
 **Invariants.**
+- Text is never a command: routing reads chords only.
 - Every host's frame is tick, quit check, gate, raster, present, in that order; a present happens only
   for a painted frame.
 - A session takes surface pixels and returns surface pixels in both looks.
@@ -612,9 +662,9 @@ for wrapping/ellipsis, explicit `inset`/`lineHeight` queries) is the tail, added
 context needs it.
 
 Why threaded, not global (the `glyphs` precedent cuts the other way): a global mutable metric (like
-`glyphs.mode`, a `pub var`) precludes **two projections / windows in one process** (multi-window, mixed
+the `glyphs` tier, a process global) precludes **two projections / windows in one process** (multi-window, mixed
 DPI), is non-re-entrant if a measure triggers a signal that triggers a measure, and makes layout tests
-non-hermetic (the `glyphs` global already forces `defer mode = .auto` in tests). Threading it means
+non-hermetic (the `glyphs` global already forces every test to `defer` the `Restore` token of `glyphs.force`). Threading it means
 **changing the `measure` vtable signature** — cheap now at 6 controls, expensive after Enix multiplies
 them, so this is the do-it-early call (`known-need-beats-speculation`). The `glyphs` tier is the
 *precedent for backend injection*, but is itself a cell-only policy that does **not** carry to pixel/native.
@@ -699,7 +749,7 @@ different rectangles and conflating them breaks the clip-nesting invariant above
 whose height is not a whole multiple of `line_height` covers a partial final cell row: that row must be
 consulted (its top rows are genuinely inside the region) but painted only as far as the region reaches.
 Painting the cell in full writes up to `cell − 1` pixels outside the node — over whatever the paint order
-put there, with no clip to stop it, because `glyphDraw` writes straight into the pixel buffer and is bounded
+put there, with no clip to stop it, because the glyph blit writes straight into the pixel buffer and is bounded
 by the SURFACE, not by the node. The same applies at the top/left edge, where `floor` can start a cell above
 the region; there the glyph belongs to a cell whose origin is outside the region, so only its in-region
 background may be painted, never the glyph. Metal-found on the 1000HA 2026-08-25 (01M0WYPJQ): progman's
@@ -730,7 +780,7 @@ is orthogonal. Per-surface, never global (multi-window mixed-mode must work — 
 measure-pivot is built (per-projection metrics threaded, not global); `render/pixel_surface.zig` +
 `CellAdapter` give the pixel target + the cell fallback; `Theme.bevel(elevation)` returns pixel lit/shadow
 edges. Text renders through the fixed bitmap font by default, with the proportional TTF/atlas path
-available opt-in per surface (embedded `prism.ttf` + `PixelSurface.atlas` → `drawTextAtlas` — see the font
+available opt-in per surface (embedded `prism.ttf` + an atlas-faced `FontMetrics` → `drawTextAtlas` — see the font
 note). The arc was *wiring + per-control paint bodies + a theme metrics extension*, not a new rendering
 stack.
 
@@ -757,18 +807,34 @@ matching `LayoutContext` for the active mode** — the pixel context in native m
 cell mode — and render the cell tree into the adapter from that *same* arrange. A **single pixel arrange that
 serves both a real cell leaf's `render` AND the native `paintSurface` recursion is impossible** — the same
 `rect` cannot be cell coords for one and pixel coords for the other. So the resolution is two-pronged: make
-every interactive leaf `native_paint` (the recursion paints them in pixels; no leaf participates as a cell
+every paint-capable node paint natively with no per-control opt-in (the recursion paints them in pixels; no leaf participates as a cell
 node — the only paintless node left, a layout-only `StackPanel`, contributes only harmless `fillBackground`
 blanks), and for the dual-mode toggle **re-arrange on the matching context per mode**, lifting the harness
 cell-coord click back into the active unit (`×cell_w` in native, identity in cell). Cell mode then stays
 byte-identical to the legacy `CellAdapter` flush. Host-pinned by the S10 byte-identity tests in
 `src/render/pixel_surface.zig`.
 
+**The sizing rule.** A control measures in the units it is arranged in, so the arranged rect is the painted rect in
+every projection. Every literal size comes from a `LayoutContext` helper: `nativeControlH` / `nativeLinesH(n)` (n lines
+plus the bevel and padding, under `pixel`), `fieldInset` (the per-side bevel + padding), `scrollbarThick`,
+`indicatorW(glyph)` (a drawn glyph's width) and `textWidth`; a bare number in a `measure` is a cell count. A composite
+whose header is measured stores the resolved height (`Accordion`, `Expander`, `DatePicker`) and arranges and paints from
+it. The measure memo compares the whole context, and `LayoutContext.generation` is the part a host owns: a host that
+changes a metric behind the same pointer (a DPI change rewriting `PixelMetrics`, a font swap) bumps `generation`, or the
+memo serves the old sizes. `layoutContextNative` sets `sash_px` to `layout.sashGripPx(bevel_width)` so a SplitView's gap,
+hit zone and painted grip are one strip.
+
 The slice ladder lives in the tracker (the native-widget render arc); this section is the *why*.
 
 ### The native-paint mechanisms — why each has the shape it does
 
 These are the durable shapes the realized native projection settled on; the *why* outlives the build.
+
+- **No per-control native opt-in.** A paint-capable node on a `.native` surface always paints natively
+  (`paintEngages` is `theme.pixel != null`). The old per-node `native_paint` flag had no correct false state: a
+  node left false painted nothing and flushed nothing (a blank hole), and falling back to its cell render is wrong
+  in a tree arranged in pixels. Pixel hosts therefore do no per-control setup; the surface's `BackendPolicy` is the
+  only switch.
 
 - **The calculated-offset bevel (`shade` + `bevelPairPx`).** A bevel needs a lit edge and a shadow edge. A
   theme could name *both* — but two independent color tokens drift (a theme author can pick a "shadow" that
@@ -791,9 +857,10 @@ These are the durable shapes the realized native projection settled on; the *why
 - **The native-paint primitive toolkit (`pixel_surface`).** Every native `paintFn` is built from a small
   shared vocabulary rather than open-coding pixel math per control: `beginPaint` (resolve painter + clip +
   bevel-aware geometry, returning null when paint is disengaged — the single early-out that makes a
-  paint-disabled surface a no-op), `sunkenField`/the bevel helpers (the recessed/raised well), `ink`/`fill`
-  (resolve a theme color token to an `Rgba` for stroke vs area), `rowText` (a baseline-placed text row), and
-  `centerOffset` (center content within a span). DRY by construction: a bevel/color/centering fix lands once
+  paint-disabled surface a no-op), `sunkenField`/`raisedPanel`/the bevel helpers (the recessed/raised well, returning the content rect),
+  `ink`/`fill` (resolve a theme color token to an `Rgba` for stroke vs area), `rowText`/`rowBand` (a list row
+  drawn for its `RowCue`), `arrowIn` with the `spinAffordance`/`dropAffordance` built on it, and `centerOffset`
+  (center content within a span). DRY by construction: a bevel/color/centering fix lands once
   in the toolkit, not in N hand-rolled paint bodies, and every control's native look stays consistent.
 - **Native scroll / virtualization at cell-parity.** A native `List`/`TableView` paintFn honors the same
   `scroll_top` + cursor-follow the cell renderer uses, and **virtualizes** — it paints only the rows in the
@@ -823,9 +890,9 @@ The native projection carries **two font paths**, chosen per surface: a **fixed 
 replacement: the bitmap path is allocation-free and freestanding-trivial (it stays first-class for a bare
 console), while the proportional path is what reaches the true USER32/AppKit *look*. The seam that keeps
 them from forking control code: a control's paint body only ever calls the generic `PixelSurface.drawTextPixel`
-(via `PixelPainter.drawText`); that one function branches on the surface's optional `atlas` — `null` → the
-fixed-cell `FontMetrics.glyphDraw` bitmap path (byte-identical to before), set → the proportional
-`drawTextAtlas` (variable advance + baked kern + AA coverage). So proportional is a per-surface toggle, not a
+(via `PixelPainter.drawText`); that one function switches on `FontMetrics.face` — `.bitmap` → the
+fixed-cell blit (byte-identical to before), `.atlas` → the proportional `drawTextAtlas` (variable advance +
+baked kern + AA coverage). So proportional is a per-surface toggle, not a
 control rewrite, and multi-window mixed-mode stays possible (per-surface, never global — the purity rule).
 
 The measure side matches via `atlasLayoutContext(atlas, …)` (the atlas's advances + line-height), so a tree
@@ -833,7 +900,22 @@ arranged for a proportional surface and one drawn on it agree. The atlas is **co
 self-contained** — it retains no `TtfFont` — so kerning is baked at build time into a codepoint-pair table
 (`GlyphAtlas.kern_pairs`), not looked up live; a font with no `kern` table bakes zero pairs and the path
 collapses to pure proportional advance. The default asset is the embedded `prism.ttf` (`render/font.zig`),
-with `AtlasCache` memoizing one baked atlas per pixel size (LRU-bounded).
+with `AtlasCache` memoizing one baked atlas per pixel size (LRU-bounded; each atlas is its own allocation, so a
+returned pointer stays valid until that size is evicted).
+
+An atlas is placed on the **baseline**, not at the line-box top: `GlyphAtlas.ascent`/`descent`/`line_gap` come
+from the font's `hhea`, `line_height` is their sum, and a glyph's ink starts `ascent - bearing_y` rows below the
+line top (`bearing_y` is signed), so descenders and an underscore hang below the baseline row. A glyph's coverage
+is **blended** over the pixel under it (zero coverage writes nothing), and a run's background, when it has one,
+is cleared once over the run's advance extent before the first glyph; a transparent run
+(`drawTextPixel(..., bg = null)`, what Button's gradient label and Checkbox's hovered mark use) leaves the
+pixels around the ink alone. `fromTtf` skips a glyph the rasterizer refuses (`Truncated`/`Malformed`/`OutOfRange`:
+it draws as `.notdef`) rather than failing the atlas, and refuses with `error.SizeUnsupported` a glyph or sheet the
+`u16` entry/sheet fields cannot hold.
+
+**An atlas face has no cell glyphs.** `CellAdapter` accepts only a bitmap face, so an atlas surface keeps a second,
+bitmap face for the cell grid (`PixelSurface.cell_metrics`, the session's configured `metrics`): the cell look and
+every paint-less control rasterize through it while native text goes through the atlas.
 
 *Remaining tail:* the Enix-side adoption that *selects* the proportional backend per surface/theme
 (prismdemo/compositor) is separate tracker work; richer AA compositing, complex-script shaping, and bidi are
@@ -861,10 +943,10 @@ OSC 52 like any terminal.
 | Enix console, pixel desktop window, semantic, headless seams | none | n/a: `.unsupported` |
 
 Native lists and trees: a focused SysListView32 or SysTreeView32 receives its keys from the OS, not through the focus ring, so the pump offers
-an unmodified Ctrl+C to a focused `.table`'s or `.tree`'s `on_key` as ETX (3), the byte the terminal delivers for the chord, and
-swallows it when the handler takes it (`win32_keys.dispatchChildChord`). One `on_key` that copies the selected row
+an unmodified Ctrl+C to a focused `.table`'s or `.tree`'s `on_keystroke` as the chord Ctrl+C, the one the terminal delivers, and
+swallows it when the handler takes it (`win32_keys.dispatchChildChord`). One `on_keystroke` that copies the selected row
 serves both projections, and the browser's (Ctrl+letter is its control code there too). In the terminal the byte reaches
-`on_key` only when it is not a quit key: `runApp`'s default `quit_keys` is empty, but a direct `terminal.runOpts` caller
+`on_keystroke` only when it is not a quit key: `runApp`'s default `quit_keys` is empty, but a direct `terminal.runOpts` caller
 keeps `RunOptions`' `q`/Ctrl-C default and must narrow it. A row context menu ("Copy ID") is the same copy
 reached from a menu row: "Context requests" below.
 
@@ -908,7 +990,7 @@ calling the program, which opens a menu by pushing it.**
 1. **The request.** `core.ContextRequest = { x: u16, y: u16, source: pointer | keyboard, hit: ?*Control }`: a point
    in the root's layout space, shown geometry applied, that an overlay push takes unchanged, and for a pointer the
    deepest control under it. `Control.on_context_request: ?*const fn (*Control, ContextRequest) bool` is set by a
-   control type, as `on_key` and `on_wheel` are, or per instance by a program on a control that has none. It
+   control type, as `on_keystroke` and `on_wheel` are, or per instance by a program on a control that has none. It
    takes no `CapSet`: it opens a view, and each menu row is cap-checked when it runs.
 
 2. **Pointer.** `PointerInput` and `pointer.Kind` gain `context` (appended; the kind crosses the web and C ABIs).
@@ -921,9 +1003,9 @@ calling the program, which opens a menu by pushing it.**
    platform reports the request turns synthesis off, so each gesture is one request: the browser and Win32. A
    secondary `down` that an `on_pointer_event` took is that control's gesture and makes no request.
 
-3. **Keyboard.** `KeySentinel.context` (`0xF00E`, inside the block `isKeySentinel` already declines for text) is
+3. **Keyboard.** The Menu-key chord (`Keystroke.isContextRequest`: `.context_menu`, or Shift+F10) is
    the translated key for "the context menu of what has focus". `routeLoopKey` offers it as any key (the overlay's
-   key owner, the host hook, the focused control's `on_key`); declined, it becomes a request with
+   key owner, the host hook, the focused control's `on_keystroke`); declined, it becomes a request with
    `source = .keyboard`, `hit = null` and the bottom-left of the focused control's shown rect, offered from the
    focused control outward. Sources: the terminal decoders (`CSI 29 ~` and `CSI 21 ; 2 ~`, xterm's Menu and
    Shift+F10; `VK_APPS` and Shift+`VK_F10` on the Windows console), the browser page, the desktop shell
@@ -954,7 +1036,7 @@ calling the program, which opens a menu by pushing it.**
      (`LVM_GETNEXTITEM`) with the bottom-left of its `LVM_GETITEMRECT`; the point is mapped to the top-level's
      client pixels and handed to `TableView.requestContext`. The backend runs no copy of the model step;
    - the window itself or an owner-draw island: a pointer origin is a `context` input to that surface's router in
-     its own space (`win32_coords.zig`); -1 is `routeLoopKey(.., KeySentinel.context, ..)`. The Menu key makes ONE
+     its own space (`win32_coords.zig`); -1 is `routeLoopKey(.., Keystroke.key(.context_menu), ..)`. The Menu key makes ONE
      request there: `VK_APPS` is `Key.context_menu` in the key-edge table, no control takes that edge, so the pump
      dispatches it and the OS's `WM_CONTEXTMENU(-1)` is the request (the edge path makes none; a verify test counts);
    - anything else, or a request nothing took: `DefWindowProcW`, so an EDIT keeps the OS's own menu.
@@ -966,7 +1048,7 @@ calling the program, which opens a menu by pushing it.**
 
 6. **Browser.** `[built]` (01M8XMBKF) The page listens for `contextmenu` on the canvas, the text element and the
    mirror container. One from a pointer is `prism_web_pointer` with kind `context`; one from the keyboard is
-   `prism_web_translated(0xF00E)`, sent from the key's own `keydown` (`translateKey` maps `ContextMenu` and
+   `prism_web_translated` with the Menu-key chord, sent from the key's own `keydown` (`translateKey` maps `ContextMenu` and
    Shift+F10 to it, plain F10 stays the browser's), not from the DOM event, because a browser's keyboard
    `contextmenu` is not reliably told from a pointer's (it fires on keydown on macOS and Linux and after the
    keyup on Windows). The page therefore remembers the press: a `contextmenu` within a second of a context key's
@@ -976,7 +1058,7 @@ calling the program, which opens a menu by pushing it.**
    control wants one (the translated key is prevented as every translated key is: the page cannot tell whether a
    control took it). The session's router does not synthesize (`WebApp.init` turns `synth_context` off). A
    `contextmenu` on a mirror element with no key before it (an assistive technology) is left to the browser; an
-   `act` of `focus` first is not built. Web ABI 6. Measured in `scripts/web-check.cjs` (Chromium 153, Firefox 155,
+   `act` of `focus` first is not built. Web ABI 6 (translated as the Menu-key chord since 7). Measured in `scripts/web-check.cjs` (Chromium 153, Firefox 155,
    WebKit 26.6 on Linux): Playwright's Menu key and Shift+F10 raise no `contextmenu` at all, so the keydown-versus-keyup
    order of a real keyboard's event is still unobserved; the de-duplication is proved by replaying the event in the
    keydown's and the keyup's own task.
@@ -987,7 +1069,7 @@ calling the program, which opens a menu by pushing it.**
    `x`, `y` go to `prism_contextmenu_open` as they are. `PRISM_POINTER_KIND_CONTEXT` is generated for a host that
    forwards its toolkit's context event; a host that forwards the button sends nothing more, and one that
    forwards both turns synthesis off with `prism_tree_set_context_synthesis(t, 0)` (minor 8). `prism_tree_key`
-   carries `0xF00E`. Minor 7, additive. C#: `TableView.Context`
+   carries the Menu-key chord (`PRISM_CHORD(PRISM_KEYCODE_CONTEXT_MENU, 0)` since major 5, c-abi.md §9j; it was `0xF00E`). Minor 7, additive. C#: `TableView.Context`
    (`row` an `int?`), beside `ContextMenu.Open(x, y)`.
 
 8. **With the clipboard.** "Copy ID" is a menu row whose action calls `prism.clipboard.setText` with the row the
@@ -1029,7 +1111,7 @@ calling the program, which opens a menu by pushing it.**
   hit; a release elsewhere, a `missed` up, a consumed down and a held capture make none; with synthesis off the
   buttons make none and a `context` input makes one; the first hook to answer true stops the walk, and the ring's
   focus is on the nearest member. Sabotage: synthesize on the down (the release-elsewhere case fails).
-- Keys: `0xF00E` to a focused control with the hook is a keyboard request at the bottom-left of its shown rect,
+- Keys: the Menu-key chord (`Keystroke.key(.context_menu)`; `0xF00E` before keystrokes 6/11) to a focused control with the hook is a keyboard request at the bottom-left of its shown rect,
   inside a scrolled ScrollViewer too; with an overlay key owner none is made; a focused TextInput declines it and
   an ancestor's hook gets it. `CSI 29 ~` and `CSI 21 ; 2 ~` decode to it and `CSI 21 ~` (plain F10) does not.
 - TableView, cell and pixel looks: a right-click on display row 2 under a descending sort moves the cursor to 2
@@ -1044,7 +1126,7 @@ calling the program, which opens a menu by pushing it.**
   `LVM_SUBITEMHITTEST` with the constants the backend declares.
 - Harness (both wasm tags; `web_demo` gains a TableView with the hook) `[built]`: a `contextmenu` over the table calls
   `prism_web_pointer` with kind 5 and its default is prevented; over the Image it is not prevented; a keyboard
-  one arrives as `0xF00E`, once, with the browser's `contextmenu` that follows it (before or after the keyup)
+  one arrives as the Menu-key chord, once, with the browser's `contextmenu` that follows it (before or after the keyup)
   making no second request; the secondary button alone makes none. Sabotage: synthesis left on, the dedupe
   dropped, the default always prevented, Shift+F10 unmapped.
 - C ABI and C#: the callback gets the data row, `PRISM_ROW_NONE` on the header, and a point
@@ -1066,7 +1148,7 @@ Deviations from the plan below. `terminal.RunOptions.raw_arrows` and its pass-th
 step 5 (709070a), not step 4: `prism_tree_run` needed it, and step 4 added only the scripted `ESC [ B` test (the
 `pumpInput` raw_arrows test is step 5's). No test starts `prism_tree_run`'s loop (it needs a terminal); each link of
 its wiring is a function a test reads instead: `cabi.runOptionsOf` (`tree.raw_arrows` into `run_app.Options`),
-`run_app.terminalOptions` (into `terminal.RunOptions`) and `terminal.inputHost` (into `pumpInput`), each red when it
+`run_app.terminalOptions` (into `terminal.RunOptions`) and `terminal.inputHost` (into `enix_term.pumpInput`), each red when it
 passes `false` (review of 709070a). The `grep` proof reads: `arrows_to_control` survives in `CHANGELOG.md` history and in the
 Problem paragraph below, which describes the code before this change.
 
@@ -1081,21 +1163,21 @@ and mapped the arrows to focus so the escape sequence did something (1e3f455), a
 Repl's history turned out unreachable (91706bb).
 
 **Decision.** One rule, in the core, for every host that routes translated keys: an arrow is offered to the focused
-control's `on_key`; what the handler returns is the claim; an arrow nobody keeps moves the ring (Up and Left back,
+control's `on_keystroke`; what the handler returns is the claim; an arrow nobody keeps moves the ring (Up and Left back,
 Down and Right forward). The pixel hosts' option becomes the rule and is deleted. No `wants_arrows` field.
 
-1. **The claim is `on_key`'s return, per key and per state.** A control keeps exactly the arrows it has a use for
+1. **The claim is `on_keystroke`'s return, per key and per state.** A control keeps exactly the arrows it has a use for
    right now, and the rule reads nothing else. A static flag cannot say what the table below says (an empty
    TableView, a vertical ScrollBar's Left, a single-line field's Up), and beside the handler it is a second
    statement of the same fact: every one of the twenty controls that already handle arrows would be inert in the
    terminal until someone remembered the flag, which is this defect again. `wants_tab` exists for a reason arrows
    do not share: Tab is a scalar a text handler would insert, and a control that swallowed it would close the only
-   way out. The arrows are sentinels a text control declines by construction (`isKeySentinel`), and Tab and
+   way out. The arrows are chords, which a text control cannot mistake for text, and Tab and
    Shift-Tab stay the ring's, so no arrow claim can trap focus.
 
 2. **The rule** is `FocusRing.handleArrow(key) bool`, beside `handleKey`:
-   - the focused control's `on_key` took it: consumed;
-   - else the control `accepts_text` and the arrow is Left or Right, or it is Up or Down and
+   - the focused control's `on_keystroke` took it: consumed;
+   - else the control `acceptsText()` and the arrow is Left or Right, or it is Up or Down and
      `VTable.text_multiline` answers true: consumed, nothing moves (a caret at its edge stays in its field);
    - else `ring.move`, consumed unless the ring is empty (Tab's answer).
 
@@ -1119,9 +1201,12 @@ Down and Right forward). The pixel hosts' option becomes the rule and is deleted
    | ComboBox | Up, Down while it has items | Left, Right |
    | ScrollBar, SplitView | its own axis | the other axis |
    | ScrollViewer | an axis its content overflows (changed, below) | an axis with nothing to scroll |
-   | TextInput (single line) | Left, Right, at the caret's edges too | Up, Down |
-   | TextInput (multi-line), TextArea, Repl, Console | all four | |
+   | TextInput (Left, Right only) | Left, Right, at the caret's edges too | Up, Down |
+   | TextArea, Repl, Console | all four | |
    | Button, Checkbox, RadioButton, Expander, Tag, Accordion header | | all four |
+
+   A TextArea wraps to its width on every face (cell, pixel, and the native EDIT, which wraps without `ES_AUTOHSCROLL`); there is no
+   horizontal scroll. "Row" in the Up/Down/Home/End rules means a wrapped screen line, not a logical line (01M972P6V).
 
    Two handlers change; every other row is what the handlers return today.
    - ScrollViewer returns true for every arrow whether or not anything can scroll, so a viewer whose content
@@ -1140,7 +1225,7 @@ Down and Right forward). The pixel hosts' option becomes the rule and is deleted
 
 5. **Each host.**
    - *Terminal loops* (`terminal.zig`, `run_app.zig`): the rule, by `routeLoopKey`. `terminal.RunOptions` gains
-     `raw_arrows`, the twin of `run_app`'s `enix_raw_arrows`, and passes it through.
+     `raw_arrows` (the one option `run_app.Options.raw_arrows` forwards on both arms), and passes it through.
    - *Browser and desktop hosts*: unchanged in behavior; they stop setting the option. The mirror's range
      input still sends one translated arrow, and a vertical ScrollBar still declines Left and Right.
    - *C ABI*: `prism_tree_key` calls `handleArrow` for an arrow, so a headless host, an embedding host and a real
@@ -1162,20 +1247,20 @@ Down and Right forward). The pixel hosts' option becomes the rule and is deleted
    on a decline. `prism_c.h`'s "arrows are NOT remapped here" on `prism_tree_key` is rewritten.
 
 **What changes for a program.** In a terminal, an arrow on a control that takes it no longer moves focus; Tab
-does. A program whose per-instance `on_key` returns true for every key now receives the arrows it never saw
+does. A program whose per-instance `on_keystroke` returns true for every key now receives the arrows it never saw
 and keeps them; it should decline what it does not use. A `raw_arrows` program (a lone Repl) behaves as before.
 
 **Proofs**, each with the sabotage that must redden it:
 - `handleArrow` over a ring of Button, List, Button: Down on the List moves its selection and not the ring; Down
   at the last row moves neither; Right moves the ring forward; with `items` empty, Down moves the ring. Paired
   positive: Down on the first Button moves the ring, so the "ring did not move" assertions are over a ring that
-  can. Sabotage: `handleArrow` moving without offering (the old arm) reddens the first; List's `onKey` returning
+  can. Sabotage: `handleArrow` moving without offering (the old arm) reddens the first; List's `onKeystroke` returning
   false at its last row reddens the second.
 - The same for a TableView (rows: Up, Down, Left, Right all stay; no rows: each moves the ring) and a TreeView.
   Sabotage: the `rows.len == 0` decline returning true.
-- A single-line TextInput between two Buttons: Left at caret 0 and Right at the end stay; Up moves the ring; a
-  multi-line one keeps Up at its first line. This is today's `pixel_session.zig` and `web_core.zig` pair, moved
-  to the rule and also run through `routeLoopKey` with no session. Sabotage: delete the `accepts_text` clause.
+- A TextInput between two Buttons: Left at caret 0 and Right at the end stay; Up moves the ring; a
+  TextArea keeps Up at its first line. This is today's `pixel_session.zig` and `web_core.zig` pair, moved
+  to the rule and also run through `routeLoopKey` with no session. Sabotage: delete the `acceptsText` clause.
 - `routeLoopKey` with a ContextMenu owning the keys over a focused List: Down moves the menu's row, the List's
   selection and the ring are unchanged, including for an arrow the menu declines. Sabotage: the arrow arm moved
   above the overlay step.

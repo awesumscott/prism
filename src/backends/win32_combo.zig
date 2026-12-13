@@ -16,7 +16,7 @@ const std = @import("std");
 /// Rows of the dropped list shown before it scrolls (the list is WS_VSCROLL).
 pub const max_visible_items: u32 = 8;
 
-/// The window height (device pixels) to give a combo: its selection field, plus `min(count, 8)` list rows
+/// The window height (device pixels) to give a combo: its selection field, plus `min(count, max_visible_items)` list rows
 /// (at least one, so an empty combo still has a valid extent), plus the list's top/bottom border.
 /// `field_h` and `item_h` are the control's own CB_GETITEMHEIGHT(-1) / CB_GETITEMHEIGHT(0) answers, with
 /// `field_h` already including the field's own frame; `border` is one edge's width (SM_CYEDGE).
@@ -35,9 +35,9 @@ test "windowHeight is field plus visible rows plus borders" {
     try std.testing.expectEqual(@as(u32, 21 + 15 * 3 + 4), windowHeight(21, 15, 3, 2));
 }
 
-test "windowHeight caps the visible rows at eight" {
-    try std.testing.expectEqual(windowHeight(21, 15, 8, 2), windowHeight(21, 15, 500, 2));
-    try std.testing.expectEqual(@as(u32, 21 + 15 * 8 + 4), windowHeight(21, 15, 500, 2));
+test "windowHeight caps the visible rows at max_visible_items" {
+    try std.testing.expectEqual(windowHeight(21, 15, max_visible_items, 2), windowHeight(21, 15, 500, 2));
+    try std.testing.expectEqual(21 + 15 * max_visible_items + 4, windowHeight(21, 15, 500, 2));
 }
 
 test "windowHeight gives an empty combo one row, never a zero-height list" {

@@ -1,11 +1,12 @@
 //! `prism_web` — the wasm32 browser host ("rendering-projections.md" "Pixel hosts" item 8): `web_core.zig`'s
-//! `WebApp` behind a dozen scalar `export fn`s, plus the three imports (`log`, `quit`, `clipboard`) and the `logFn` and
+//! `WebApp` behind the scalar `export fn`s below, plus the three imports (`log`, `quit`, `clipboard`) and the `logFn` and
 //! `panic` handlers a freestanding program assigns in its `std_options` / root.
 //!
 //! The ABI is scalars. A result bigger than a scalar is a small descriptor in this module's linear memory:
 //! the export returns its address, and the descriptor is valid until the next export. The page reads it
 //! as `u32`s: `pixels` -> `{ ptr, w, h }`, `text_anchor`, `focus_rect` and `damage` -> `{ x, y, w, h }`, `key_code`, `semantic`
-//! and `mirror` -> `{ ptr, len }`. The page re-derives every view whenever `memory.buffer` changes identity.
+//! and `mirror` -> `{ ptr, len }`. Text in: `text_buf` + `text` (a commit), `text_buf` + `preedit` (the composition in
+//! progress), and `take_composition_cancel` (an internal focus move committed it). The page re-derives every view whenever `memory.buffer` changes identity.
 //!
 //! Entry: the program's ordinary `main` calls `runApp`, which builds the tree and registers the session
 //! here (`register`) and returns; `main` returning is not exit. The page calls std's start export
@@ -144,8 +145,8 @@ export fn prism_web_pointer(kind: u32, x: i32, y: i32, button: u32, buttons: u32
     const a = instance() orelse return 0;
     const k = std.enums.fromInt(core.PointerKind, kind) orelse return 0;
     const b = std.enums.fromInt(prism.MouseButton, button) orelse return 0;
-    const held: prism.MouseButtons = @bitCast(@as(u8, @truncate(buttons & 0x07)));
-    return @bitCast(a.pointer(k, x, y, b, held, modsOf(mods)));
+    const held: prism.MouseButtons = @bitCast(@as(u8, @truncate(buttons & prism.MouseButtons.known_mask)));
+    return @bitCast(a.pointer(k, x, y, b, held, core.modsOf(mods)));
 }
 
 /// unit: 0 line, 1 pixel, 2 page. dx, dy: 120ths of a line or page, or surface pixels (positive = toward
@@ -154,22 +155,19 @@ export fn prism_web_pointer(kind: u32, x: i32, y: i32, button: u32, buttons: u32
 export fn prism_web_wheel(x: i32, y: i32, dx: i32, dy: i32, unit: u32, mods: u32) u32 {
     const a = instance() orelse return 0;
     const u = std.enums.fromInt(prism.WheelUnit, unit) orelse return 0;
-    return @bitCast(a.wheel(x, y, dx, dy, u, modsOf(mods)));
-}
-
-fn modsOf(bits: u32) prism.Mods {
-    return @bitCast(@as(u8, @truncate(bits & 0x0F)));
+    return @bitCast(a.wheel(x, y, dx, dy, u, core.modsOf(mods)));
 }
 
 /// action: 0 down, 1 repeat, 2 up; mods: bit 0 shift, 1 ctrl, 2 alt, 3 meta.
 export fn prism_web_key(key_ordinal: u32, action: u32, mods: u32) u32 {
     const a = instance() orelse return 0;
-    return @bitCast(a.key(key_ordinal, action, mods));
+    return @bitCast(a.key(key_ordinal, action, core.modsOf(mods)));
 }
 
-export fn prism_web_translated(scalar: u32) u32 {
+/// `wire` is `Keystroke.toWire`: a text scalar (bit 31 clear), or `0x80000000 | mods << 8 | key ordinal`.
+export fn prism_web_translated(wire: u32) u32 {
     const a = instance() orelse return 0;
-    return @backingInt(a.translated(scalar));
+    return @backingInt(a.translated(wire));
 }
 
 /// The address of the 4 KiB staging buffer `prism_web_text` reads.
@@ -181,6 +179,19 @@ export fn prism_web_text_buf() u32 {
 export fn prism_web_text(len: u32) u32 {
     const a = instance() orelse return 0;
     return a.text(len);
+}
+
+/// The IME composition in progress: `len` bytes staged in the `prism_web_text_buf` buffer, drawn at the focused
+/// text control's caret. `cursor_start` 0xFFFFFFFF is no cursor. Returns 1 when a control took it.
+export fn prism_web_preedit(len: u32, cursor_start: u32, cursor_end: u32) u32 {
+    const a = instance() orelse return 0;
+    return a.preedit(len, cursor_start, cursor_end);
+}
+
+/// 1 once after an internal focus move committed a composition: the page ends the browser's composition.
+export fn prism_web_take_composition_cancel() u32 {
+    const a = instance() orelse return 0;
+    return a.takeCompositionCancel();
 }
 
 /// -> `{ x, y, w, h }` in surface pixels: the focused text control's caret rect, zero-sized when the

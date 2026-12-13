@@ -14,6 +14,7 @@
 const std = @import("std");
 const prism = @import("prism");
 const app_tree = @import("app_tree.zig");
+const util = @import("example_util.zig");
 
 fn printEscaped(s: []const u8) void {
     for (s) |b| {
@@ -40,13 +41,16 @@ pub fn main() !void {
 
     _ = sched.frame(&front, area); // first frame: the tree starts dirty ⇒ lays out + paints
     std.debug.print("one tree → cell render (Border ▸ StackPanel ▸ Grid; Button + Unicode clusters):\n", .{});
-    dump(&front);
+    util.dump(&front);
 
     // ── projection 1b: a reactive change → the minimal ANSI diff; then an idle frame is skipped ──────
     a.status.set("status: 3 windows · 1 agent attached"); // changing the bound signal invalidates v_status
     const painted = sched.frame(&back, area);
     var delta = prism.AnsiBuf{};
-    std.debug.assert(prism.diffToAnsi(&front, &back, &delta)); // a status-line change fits one buffer
+    if (!try prism.diffToAnsi(&front, &back, &delta)) { // a status-line change fits one buffer
+        std.debug.print("error: the status-line diff did not fit one AnsiBuf\n", .{});
+        return error.DiffDidNotFit;
+    }
     std.debug.print("\nstatus signal changed → painted={}, minimal delta ({d} cells, {d} bytes):\n", .{ painted, delta.changed, delta.slice().len });
     printEscaped(delta.slice());
     std.debug.print("next frame with no change → scheduler paints? {} (idle ⇒ skipped)\n", .{sched.frame(&back, area)});
@@ -61,12 +65,14 @@ pub fn main() !void {
     std.debug.print("\nsemantic view — untrusted agent (caps: none):\n", .{});
     var agent = prism.SemanticText{};
     prism.semanticView(&a.grid.control, .{ .host_focused = true, .overlay = null }, &agent);
-    std.debug.print("{s}", .{agent.slice()});
+    var agent_out: [prism.SemanticText.REPORT_CAP]u8 = undefined;
+    std.debug.print("{s}", .{agent.report(&agent_out)});
 
     std.debug.print("\nsemantic view — the user (caps: admin + secret):\n", .{});
     var owner = prism.SemanticText{};
     prism.semanticView(&a.grid.control, .{ .caps = .{ .held = &.{ app_tree.ADMIN, app_tree.SECRET } }, .host_focused = true, .overlay = null }, &owner);
-    std.debug.print("{s}", .{owner.slice()});
+    var owner_out: [prism.SemanticText.REPORT_CAP]u8 = undefined;
+    std.debug.print("{s}", .{owner.report(&owner_out)});
 
     // ── projection 2b: an agent DRIVES the tree by verb, cap-checked ─────────────────────────────────
     std.debug.print("\nagent drives the UI by verb (caps: none):\n", .{});
@@ -78,20 +84,10 @@ pub fn main() !void {
         std.debug.print("  invoke(Delete) → {s} (no ADMIN cap; same gate that hid it above)\n", .{@errorName(e)});
     }
     prism.invokeAction(&a.cb_wrap.control, .toggle, .{}) catch {}; // the same verb the keyboard's Space uses
-    std.debug.print("  toggle(wrap text) → checked = {}\n", .{a.cb_wrap.checked});
+    std.debug.print("  toggle(wrap text) → checked = {}\n", .{a.cb_wrap.isChecked()});
 
     // the toggle invalidated the checkbox ⇒ re-render the tree (the box flips to [x] in place).
     std.debug.print("\nre-render after the agent's edits (status + the checkbox flip):\n", .{});
     _ = sched.frame(&front, area);
-    dump(&front);
-}
-
-/// Prints a surface's plain dump to stderr (the example's verifiable output).
-fn dump(s: *const prism.Surface) void {
-    var buf: [256]u8 = undefined;
-    const stderr = std.debug.lockStderr(&buf);
-    defer std.debug.unlockStderr();
-    const w = &stderr.file_writer.interface;
-    s.dumpPlain(w) catch return;
-    w.flush() catch return;
+    util.dump(&front);
 }

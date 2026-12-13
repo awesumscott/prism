@@ -29,7 +29,9 @@ public sealed class TimePicker : Control, IUInt8PairChanged
         set
         {
             Tree.CheckThread();
-            PrismException.ThrowIfError(NativeMethods.prism_timepicker_set_hour(Handle, value));
+            int status = NativeMethods.prism_timepicker_set_hour(Handle, value);
+            Tree.RethrowIfParked();
+            PrismException.ThrowIfError(status);
         }
     }
 
@@ -38,7 +40,9 @@ public sealed class TimePicker : Control, IUInt8PairChanged
         set
         {
             Tree.CheckThread();
-            PrismException.ThrowIfError(NativeMethods.prism_timepicker_set_minute(Handle, value));
+            int status = NativeMethods.prism_timepicker_set_minute(Handle, value);
+            Tree.RethrowIfParked();
+            PrismException.ThrowIfError(status);
         }
     }
 

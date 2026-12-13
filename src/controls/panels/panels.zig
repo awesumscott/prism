@@ -1,4 +1,6 @@
-//! panels — layout containers (sub-barrel). Grows here: Dock, Wrap, Canvas, Uniform, …
+//! panels — layout containers (sub-barrel): StackPanel, Grid, DockPanel, WrapPanel, Canvas, UniformGrid, TileBox.
+
+const std = @import("std");
 
 const stack_panel = @import("stack_panel.zig");
 pub const StackPanel = stack_panel.StackPanel;
@@ -38,8 +40,10 @@ pub const MAX_TILE_PEERS = tile_box.MAX_PEERS;
 
 const panel_attrs = @import("panel_attrs.zig");
 pub const attrsAt = panel_attrs.attrsAt;
+pub const distributeWeighted = panel_attrs.distributeWeighted;
 
 test {
+    std.testing.refAllDecls(@This()); // every exported decl, so a file the list below forgets still runs its tests
     _ = stack_panel;
     _ = grid;
     _ = canvas;

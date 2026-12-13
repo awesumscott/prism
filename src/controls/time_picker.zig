@@ -1,25 +1,28 @@
 //! `TimePicker` — 24-hour hour:minute selection via two spinner fields.
 //!
 //! Renders as `HH:MM ^v` (ascii7) / `HH:MM ▲▼` (unicode): the formatted time followed by up/down
-//! glyphs from the active (focused) field. Tab moves between the two internal fields (hour, minute).
-//! Up/Down (or Right/Left for a spinner) increment/decrement the active field with wraparound:
-//! hour wraps 23→0 / 0→23, minute wraps 59→0 / 0→59.
+//! glyphs from the active (focused) field. The picker is one focus stop with `wants_tab`: Tab moves hour to
+//! minute, and on minute it is declined so the ring moves on; Shift+Tab is always the ring's. Focus arriving
+//! (`on_focus`) resets the active field to hour, so every visit starts there. `hour`/`minute` change only
+//! through `setHour`/`setMinute`, which clamp to 0..23 / 0..59 as `init` does.
+//! Up/Down (or Right/Left for a spinner) increment/decrement the active field with wraparound
+//! (`adjustActive`): hour wraps 23→0 / 0→23, minute wraps 59→0 / 0→59.
 //!
 //! Optional `Signal(u8)` bindings for hour and minute follow the NumericUpDown pattern.
 //!
 //! **Semantic face**: `role = .field`, focusable. No native widget (`widget = null`).
-//! **Composite**: single row, measures to `HH:MM ^v` = 8 columns minimum.
+//! **Composite**: single row, measures to `HH:MM ^v` = 8 columns in cells; native, one control high, text plus a spin box.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
-const KS = core.KeySentinel;
+const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
-const bindOptional = @import("../reactivity/reactivity.zig").bindOptional;
-const unbindOptional = @import("../reactivity/reactivity.zig").unbindOptional;
+const Bound = @import("../reactivity/reactivity.zig").Bound;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -28,23 +31,28 @@ const Color = core.Color;
 const Theme = core.Theme;
 const glyphs = core.glyphs;
 
-/// Minimum width: "HH:MM ^v" = 8 columns.
-pub const TIME_PICKER_W: u16 = 8;
+/// The clock text measured as digits (`HH:MM`: every hour and minute is two digits), and the two spin glyphs (one
+/// column each, `^v` in ASCII).
+const CLOCK = "00:00";
+const SPIN = "^v";
+/// The drawn cell-grid text: the clock, a space and the spin glyphs. `naturalW` measures exactly these parts.
+const DRAWN = CLOCK ++ " " ++ SPIN;
+/// Minimum width: the drawn text's columns.
+pub const TIME_PICKER_W: u16 = DRAWN.len;
 
 /// Which inner field is active.
 const Field = enum { hour, minute };
 
 pub const TimePicker = struct {
     control: Control,
-    hour: u8 = 0, // 0–23
-    minute: u8 = 0, // 0–59
-    /// Which field is currently active for key input.
+    /// 0–23 / 0–59, the control's own (`.local`) or read through a bound `Signal(u8)` (`.sig`); written
+    /// only through `setHour`/`setMinute` (and `init`), which clamp; read through `currentHour`/`currentMinute`.
+    hour: Bound(u8) = Bound(u8).init(0),
+    minute: Bound(u8) = Bound(u8).init(0),
+    /// Which field is currently active for key input. Reset to `.hour` whenever focus arrives.
     active: Field = .hour,
-    /// Optional bound signals.
-    hour_sig: ?*Signal(u8) = null,
-    minute_sig: ?*Signal(u8) = null,
     /// Per-instance foreground override.
-    fg: Color = .default,
+    fg: ?Color = null,
     /// Optional on_change: fires when either field changes.
     on_change: ?*const fn (*Control, hour: u8, minute: u8, ctx: ?*anyopaque) void = null,
 
@@ -55,7 +63,7 @@ pub const TimePicker = struct {
         .children = core.noopChildren,
         .paint = paintFn,
         // widget = null — composite cell control
-        .owner_draw = true,
+        .native = .owner_draw,
     };
 
     pub fn init(hour: u8, minute: u8) TimePicker {
@@ -63,76 +71,74 @@ pub const TimePicker = struct {
             .control = .{
                 .vtable = &vtable,
                 .role = .field,
-                .on_key = onKey,
+                .on_keystroke = onKeystroke,
+                .on_focus = onFocus,
+                .wants_tab = true,
             },
-            .hour = @min(hour, 23),
-            .minute = @min(minute, 59),
+            .hour = Bound(u8).init(@min(hour, 23)),
+            .minute = Bound(u8).init(@min(minute, 59)),
         };
     }
 
     // ── Signal binding ────────────────────────────────────────────────────────────────────────────
 
-    pub fn bindHour(self: *TimePicker, sig: *Signal(u8)) void {
-        bindOptional(u8, &self.hour_sig, &self.control, sig, .visual);
-        self.hour = @min(sig.get(), 23);
+    fn clampHour(h: u8) u8 {
+        return @min(h, 23);
+    }
+    fn clampMinute(m: u8) u8 {
+        return @min(m, 59);
     }
 
-    pub fn bindMinute(self: *TimePicker, sig: *Signal(u8)) void {
-        bindOptional(u8, &self.minute_sig, &self.control, sig, .visual);
-        self.minute = @min(sig.get(), 59);
+    pub fn bindHour(self: *TimePicker, sig: *Signal(u8)) error{TooManySubscribers}!void {
+        try self.hour.bind(&self.control, sig, .visual);
+        self.hour.local = clampHour(sig.get());
     }
 
-    /// BUG-4 (01M1TAHM6C): `unbindOptional` unsubscribes `&self.control` unconditionally — sound for a
-    /// control with ONE bind field, but TimePicker has two (`hour_sig`/`minute_sig`) that can point at
-    /// the SAME `Signal(u8)` (bound explicitly, or coincidentally). `subscribe` keys its subscriber list
-    /// by `*Control`, not by field, so binding one signal to both fields leaves exactly ONE subscriber-
-    /// list entry for `&self.control` — calling the shared `unbindOptional` on either field then drops
-    /// that ONE entry outright, silently killing the OTHER still-bound field's invalidation even though
-    /// its `_sig` pointer is still set. Fix: only unsubscribe when the SIBLING field isn't ALSO pointing
-    /// at this exact signal; otherwise just null this field's own pointer and leave the shared
-    /// subscription alone for the sibling.
+    pub fn bindMinute(self: *TimePicker, sig: *Signal(u8)) error{TooManySubscribers}!void {
+        try self.minute.bind(&self.control, sig, .visual);
+        self.minute.local = clampMinute(sig.get());
+    }
+
+    /// BUG-4 (01M1TAHM6C): hour and minute may be bound to the SAME `Signal(u8)`, and `subscribe` keys its
+    /// list by `*Control`, so the two share ONE subscriber entry. `Bound.unbindShared` drops that entry only
+    /// when the sibling field is not still bound to the signal; otherwise unbinding one field would silently
+    /// kill the other's invalidation.
     pub fn unbindHour(self: *TimePicker) void {
-        if (self.hour_sig) |s| {
-            if (self.minute_sig == null or self.minute_sig.? != s) s.unsubscribe(&self.control);
-            self.hour_sig = null;
-        }
+        self.hour.unbindShared(&self.control, &.{&self.minute});
+        self.hour.local = clampHour(self.hour.local);
     }
 
     pub fn unbindMinute(self: *TimePicker) void {
-        if (self.minute_sig) |s| {
-            if (self.hour_sig == null or self.hour_sig.? != s) s.unsubscribe(&self.control);
-            self.minute_sig = null;
-        }
+        self.minute.unbindShared(&self.control, &.{&self.hour});
+        self.minute.local = clampMinute(self.minute.local);
     }
 
     pub fn currentHour(self: *const TimePicker) u8 {
-        return if (self.hour_sig) |s| @min(s.get(), 23) else self.hour;
+        return self.hour.get(clampHour);
     }
 
     pub fn currentMinute(self: *const TimePicker) u8 {
-        return if (self.minute_sig) |s| @min(s.get(), 59) else self.minute;
+        return self.minute.get(clampMinute);
     }
 
     // ── mutations ─────────────────────────────────────────────────────────────────────────────────
 
-    /// Set hour (clamps to 0–23, wraps if `wrap` is true). Fires signal + callback.
+    /// Set hour (clamps to 0–23, as `init` does). Fires signal + callback.
     pub fn setHour(self: *TimePicker, h: u8) void {
-        const clamped: u8 = h % 24;
+        const clamped: u8 = @min(h, 23);
         const old = self.currentHour();
-        self.hour = clamped;
-        if (self.hour_sig) |s| s.set(clamped);
+        self.hour.set(clamped);
         if (clamped != old) {
             self.control.invalidate(.visual);
             if (self.on_change) |f| f(&self.control, clamped, self.currentMinute(), self.control.ctx);
         }
     }
 
-    /// Set minute (clamps to 0–59). Fires signal + callback.
+    /// Set minute (clamps to 0–59, as `init` does). Fires signal + callback.
     pub fn setMinute(self: *TimePicker, m: u8) void {
-        const clamped: u8 = m % 60;
+        const clamped: u8 = @min(m, 59);
         const old = self.currentMinute();
-        self.minute = clamped;
-        if (self.minute_sig) |s| s.set(clamped);
+        self.minute.set(clamped);
         if (clamped != old) {
             self.control.invalidate(.visual);
             if (self.on_change) |f| f(&self.control, self.currentHour(), clamped, self.control.ctx);
@@ -159,12 +165,19 @@ pub const TimePicker = struct {
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         _ = c;
-        _ = ctx;
         if (avail.w == 0 or avail.h == 0) return .{ .w = 0, .h = 0 };
         return .{
-            .w = @min(TIME_PICKER_W, avail.w),
-            .h = @min(1, avail.h),
+            .w = @min(naturalW(ctx), avail.w),
+            .h = @min(ctx.nativeControlH(avail.h), avail.h),
         };
+    }
+
+    /// The `HH:MM` text plus the up/down affordance, in the context's unit: native, the field's inset twice,
+    /// the text, and a square spin box one line high; cells, `"HH:MM "` and the two arrow glyphs
+    /// (`TIME_PICKER_W`).
+    pub fn naturalW(ctx: core.LayoutContext) u16 {
+        if (ctx.pixel == null) return ctx.textWidth(CLOCK ++ " ") +| ctx.indicatorW(SPIN);
+        return 2 *| ctx.fieldInset() +| ctx.textWidth(CLOCK) +| ctx.line_height;
     }
 
     fn renderFn(c: *const Control, s: *Surface) void {
@@ -173,12 +186,12 @@ pub const TimePicker = struct {
         if (r.w == 0 or r.h == 0) return;
         const end_x = r.x +| r.w;
 
-        const base: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
+        const base: Color = s.theme.contentInk(self.fg, false);
         const accent = s.theme.color(.accent);
         const border = s.theme.color(.border);
 
         // "HH" — accent if hour is active+focused
-        const focused = c.focused and s.host_focused;
+        const focused = c.focusLit(s.host_focused);
         const h_col: Color = if (focused and self.active == .hour) accent else base;
         const m_col: Color = if (focused and self.active == .minute) accent else base;
 
@@ -197,22 +210,13 @@ pub const TimePicker = struct {
         if (x >= end_x) return;
         x = render.drawText(s, x, r.y, end_x, " ", base);
 
-        const tier = glyphs.current();
-        const up_g: []const u8 = switch (tier) {
-            .ascii7 => "^",
-            .cp437, .unicode => "\xe2\x96\xb2",
-        };
-        const dn_g: []const u8 = switch (tier) {
-            .ascii7 => "v",
-            .cp437, .unicode => "\xe2\x96\xbc",
-        };
-        x = render.drawText(s, x, r.y, end_x, up_g, border);
-        _ = render.drawText(s, x, r.y, end_x, dn_g, border);
+        x = render.drawText(s, x, r.y, end_x, glyphs.set(.spin_up), border);
+        _ = render.drawText(s, x, r.y, end_x, glyphs.set(.spin_down), border);
     }
 
     /// Pixel-paint vtable body (Projection 2) — the native spin-field look: a SUNKEN edit field showing the
     /// formatted `HH:MM` (the active sub-field inked accent when focused), with a RAISED up/down spin
-    /// affordance (▲/▼ triangles drawn via `fillTriangle`) at the right. No-op fallback when not engaged.
+    /// affordance (NumericUpDown's `spinAffordance`) at the right. No-op fallback when not engaged.
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const self: *const TimePicker = @fieldParentPtr("control", c);
         const pc = pixel_surface.beginPaint(c, painter_opaque, rect, theme) orelse return;
@@ -220,98 +224,73 @@ pub const TimePicker = struct {
         const m = pc.m;
         const r = pc.r;
 
-        // 1) Sunken recessed field.
-        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
-        painter.fillRect(r, bg_rgba);
-        const bevel = painter.bevelPairPx(theme, .raised);
-        const lit_c = bevel.light;
-        const dark_c = bevel.dark; // calculated shadow
-        painter.sunkenFrame(r, lit_c, dark_c, m.bevel_width);
-
-        const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
-        const lh = @as(u32, painter.ps.metrics.line_height);
-
-        // 2) Raised up/down spin affordance at the right: two stacked half-height boxes with chevrons.
-        const aff_w = @min(lh, r.w / 4);
-        if (aff_w >= 4 and r.h > 2 *| @as(u32, m.bevel_width)) {
-            const aff_x = r.x +| r.w -| aff_w -| @as(u32, m.bevel_width);
-            const aff_y = r.y +| @as(u32, m.bevel_width);
-            const aff_h = r.h -| 2 *| @as(u32, m.bevel_width);
-            const up = PixelRect{ .x = aff_x, .y = aff_y, .w = aff_w, .h = aff_h / 2 };
-            const dn = PixelRect{ .x = aff_x, .y = aff_y +| aff_h / 2, .w = aff_w, .h = aff_h -| aff_h / 2 };
-            const fg_rgba = painter.resolveColor(theme.color(.fg), false);
-            painter.fillRect(up, bg_rgba);
-            painter.bevelFrame(up, lit_c, dark_c, m.bevel_width);
-            drawChevron(painter, up, fg_rgba, true);
-            painter.fillRect(dn, bg_rgba);
-            painter.bevelFrame(dn, lit_c, dark_c, m.bevel_width);
-            drawChevron(painter, dn, fg_rgba, false);
-        }
+        // Sunken value field (left) + the stacked spin buttons (right), NumericUpDown's own affordance.
+        const split = painter.spinSplit(r);
+        const inner = painter.sunkenField(split.field, theme, m);
+        const bg_rgba = painter.fill(theme, .bg);
+        painter.spinAffordance(split.button, theme, m, painter.ink(theme, .fg));
 
         // 3) The formatted time text, active sub-field accent-inked when focused.
-        const base: Color = if (self.fg == .default) theme.color(.fg) else self.fg;
+        const base: Color = theme.contentInk(self.fg, false);
         const accent = theme.color(.accent);
-        const focused = c.focused and painter.ps.host_focused;
+        const focused = c.focusLit(painter.ps.host_focused);
         const h_col: Color = if (focused and self.active == .hour) accent else base;
         const m_col: Color = if (focused and self.active == .minute) accent else base;
-        const border_rgba = painter.resolveColor(theme.color(.border), false);
+        const border_rgba = painter.ink(theme, .border);
         var buf: [5]u8 = undefined;
         const time_str = std.mem.print(&buf, "{d:0>2}:{d:0>2}", .{ self.currentHour(), self.currentMinute() }) catch "??:??";
-        const tx = r.x +| pad;
-        const ty = r.y +| pad;
+        const tx = inner.x;
+        const ty = inner.y;
         const adv = @as(u32, painter.ps.metrics.textWidth("0"));
         painter.drawText(tx, ty, time_str[0..2], painter.resolveColor(h_col, false), bg_rgba);
         painter.drawText(tx +| 2 *| adv, ty, time_str[2..3], border_rgba, bg_rgba);
         painter.drawText(tx +| 3 *| adv, ty, time_str[3..5], painter.resolveColor(m_col, false), bg_rgba);
     }
 
-    fn onKey(c: *Control, key: u21) bool {
+    /// Focus arrives on the hour field, so a refocus never resumes on a stale minute.
+    fn onFocus(c: *Control, gained: bool) void {
         const self: *TimePicker = @fieldParentPtr("control", c);
-        switch (key) {
-            '\t' => { // Tab: cycle hour → minute → (let FocusRing handle it on second Tab)
-                if (self.active == .hour) {
-                    self.active = .minute;
-                    self.control.invalidate(.visual);
-                    return true; // consumed: moved to minute
-                }
-                return false; // pass to FocusRing
+        if (gained and self.active != .hour) {
+            self.active = .hour;
+            c.invalidate(.visual);
+        }
+    }
+
+    fn onKeystroke(c: *Control, ks: Keystroke) bool {
+        const self: *TimePicker = @fieldParentPtr("control", c);
+        switch (ks) {
+            .text => return false,
+            .chord => |ch| switch (ch.key) {
+                .tab => { // Tab: hour → minute; on minute declined, so the ring moves on
+                    if (ch.mods.shift) return false; // Shift+Tab is always the ring's (design rule 4)
+                    if (self.active == .hour) {
+                        self.active = .minute;
+                        self.control.invalidate(.visual);
+                        return true; // consumed: moved to minute
+                    }
+                    return false; // pass to FocusRing
+                },
+                .arrow_up, .arrow_right => { // Up / Right → increment
+                    self.adjustActive(1);
+                    return true;
+                },
+                .arrow_down, .arrow_left => { // Down / Left → decrement
+                    self.adjustActive(-1);
+                    return true;
+                },
+                .home => { // Home → zero the active field
+                    if (self.active == .hour) self.setHour(0) else self.setMinute(0);
+                    return true;
+                },
+                .end => { // End → max the active field
+                    if (self.active == .hour) self.setHour(23) else self.setMinute(59);
+                    return true;
+                },
+                else => return false,
             },
-            KS.up, KS.right => { // Up / Right → increment
-                self.adjustActive(1);
-                return true;
-            },
-            KS.down, KS.left => { // Down / Left → decrement
-                self.adjustActive(-1);
-                return true;
-            },
-            KS.home => { // Home → zero the active field
-                if (self.active == .hour) self.setHour(0) else self.setMinute(0);
-                return true;
-            },
-            KS.end => { // End → max the active field
-                if (self.active == .hour) self.setHour(23) else self.setMinute(59);
-                return true;
-            },
-            else => return false,
         }
     }
 };
-
-/// Draw a ▲ (up=true) or ▼ (up=false) triangle centered in `box` via `fillTriangle`.
-fn drawChevron(painter: *PixelPainter, box: PixelRect, color: pixel_surface.Rgba, up: bool) void {
-    const half = @min(box.w, box.h) / 4;
-    if (half == 0) return;
-    const cx = box.x +| box.w / 2;
-    const y0 = box.y +| box.h / 2 -| half / 2;
-    const y1 = y0 +| half;
-    if (up) {
-        // ▲ — apex at top-center, base at bottom: (cx,y0), (cx-half,y1), (cx+half,y1)
-        painter.fillTriangle(cx, y0, cx -| half, y1, cx +| half, y1, color);
-    } else {
-        // ▼ — apex at bottom-center, base at top: (cx-half,y0), (cx+half,y0), (cx,y1)
-        painter.fillTriangle(cx -| half, y0, cx +| half, y0, cx, y1, color);
-    }
-}
 
 // ── tests ─────────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
@@ -322,18 +301,17 @@ test "TimePicker: init clamps hour/minute to valid range" {
     try testing.expectEqual(@as(u8, 59), tp.currentMinute()); // clamped to 59
 }
 
-test "TimePicker: setHour/setMinute wrap via modulo" {
+test "TimePicker: setHour/setMinute clamp, agreeing with init" {
     var tp = TimePicker.init(0, 0);
-    // setHour wraps: %24
-    tp.setHour(24); // 24 % 24 = 0
-    try testing.expectEqual(@as(u8, 0), tp.currentHour());
-    tp.setHour(25); // 25 % 24 = 1
-    try testing.expectEqual(@as(u8, 1), tp.currentHour());
-    // setMinute wraps: %60
-    tp.setMinute(60); // 60 % 60 = 0
-    try testing.expectEqual(@as(u8, 0), tp.currentMinute());
-    tp.setMinute(61);
-    try testing.expectEqual(@as(u8, 1), tp.currentMinute());
+    tp.setHour(24);
+    try testing.expectEqual(@as(u8, 23), tp.currentHour());
+    tp.setHour(255);
+    try testing.expectEqual(@as(u8, 23), tp.currentHour());
+    tp.setMinute(60);
+    try testing.expectEqual(@as(u8, 59), tp.currentMinute());
+    const t2 = TimePicker.init(24, 60);
+    try testing.expectEqual(tp.currentHour(), t2.currentHour());
+    try testing.expectEqual(tp.currentMinute(), t2.currentMinute());
 }
 
 test "TimePicker: adjustActive wraps at both ends (hour field)" {
@@ -357,26 +335,26 @@ test "TimePicker: adjustActive wraps at both ends (minute field)" {
 test "TimePicker: Up/Down/Left/Right keys adjust active field; Home=0, End=max" {
     var tp = TimePicker.init(12, 30);
     tp.active = .hour;
-    try testing.expect(tp.control.on_key.?(&tp.control, KS.up)); // Up → 13
+    try testing.expect(tp.control.keystroke(Keystroke.key(.arrow_up))); // Up → 13
     try testing.expectEqual(@as(u8, 13), tp.currentHour());
-    try testing.expect(tp.control.on_key.?(&tp.control, KS.down)); // Down → 12
+    try testing.expect(tp.control.keystroke(Keystroke.key(.arrow_down))); // Down → 12
     try testing.expectEqual(@as(u8, 12), tp.currentHour());
-    try testing.expect(tp.control.on_key.?(&tp.control, KS.home)); // Home → 0
+    try testing.expect(tp.control.keystroke(Keystroke.key(.home))); // Home → 0
     try testing.expectEqual(@as(u8, 0), tp.currentHour());
-    try testing.expect(tp.control.on_key.?(&tp.control, KS.end)); // End → 23
+    try testing.expect(tp.control.keystroke(Keystroke.key(.end))); // End → 23
     try testing.expectEqual(@as(u8, 23), tp.currentHour());
     // switch to minute
     tp.active = .minute;
-    try testing.expect(tp.control.on_key.?(&tp.control, KS.end)); // End → 59
+    try testing.expect(tp.control.keystroke(Keystroke.key(.end))); // End → 59
     try testing.expectEqual(@as(u8, 59), tp.currentMinute());
 }
 
 test "TimePicker: Tab cycles hour→minute; second Tab passes through" {
     var tp = TimePicker.init(0, 0);
     tp.active = .hour;
-    try testing.expect(tp.control.on_key.?(&tp.control, '\t')); // consumed: hour→minute
+    try testing.expect(tp.control.keystroke(Keystroke.key(.tab))); // consumed: hour→minute
     try testing.expectEqual(Field.minute, tp.active);
-    try testing.expect(!tp.control.on_key.?(&tp.control, '\t')); // not consumed: pass to FocusRing
+    try testing.expect(!tp.control.keystroke(Keystroke.key(.tab))); // not consumed: pass to FocusRing
 }
 
 test "TimePicker: on_change fires on hour + minute change, not on same value" {
@@ -406,7 +384,7 @@ test "TimePicker: on_change fires on hour + minute change, not on same value" {
 test "TimePicker: signal binding — hour sig drives control + invalidates; unbind stops it" {
     var sig = Signal(u8).init(10);
     var tp = TimePicker.init(0, 0);
-    tp.bindHour(&sig);
+    try tp.bindHour(&sig);
     tp.control.needs_render = false;
     sig.set(18);
     try testing.expect(tp.control.needs_render);
@@ -424,11 +402,11 @@ test "TimePicker: BUG-4 — unbinding one field of a shared signal leaves the OT
     // second `sig.set` below leaves `needs_render` false.
     var sig = Signal(u8).init(10);
     var tp = TimePicker.init(0, 0);
-    tp.bindHour(&sig);
-    tp.bindMinute(&sig);
+    try tp.bindHour(&sig);
+    try tp.bindMinute(&sig);
     tp.unbindHour();
-    try testing.expect(tp.hour_sig == null);
-    try testing.expect(tp.minute_sig != null);
+    try testing.expect(tp.hour.sig == null);
+    try testing.expect(tp.minute.sig != null);
     tp.control.needs_render = false;
     sig.set(30); // change the shared signal
     try testing.expect(tp.control.needs_render); // minute is STILL subscribed
@@ -436,9 +414,8 @@ test "TimePicker: BUG-4 — unbinding one field of a shared signal leaves the OT
 }
 
 test "TimePicker: renders HH:MM ^v in ascii7" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var tp = TimePicker.init(14, 5);
     _ = tp.control.measure(.{ .w = 20, .h = 1 }, core.layout.cell);
@@ -460,45 +437,27 @@ test "TimePicker: renders HH:MM ^v in ascii7" {
 test "TimePicker: role = .field, focusable, no native widget" {
     const tp = TimePicker.init(0, 0);
     try testing.expectEqual(core.Role.field, tp.control.role);
-    try testing.expect(tp.control.on_key != null);
-    try testing.expect(tp.control.vtable.widget == null);
+    try testing.expect(tp.control.on_keystroke != null);
+    try testing.expect(tp.control.nativeWidget() == null);
 }
 
 // ── native pixel paint — the sunken time field + spin affordance (rendering Projection 2) ───────────
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .blue,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-fn rgbaOf(col: Color, is_bg: bool) Rgba {
-    return palette[paletteIndex(col, is_bg)];
-}
 
 test "TimePicker native paint: a sunken field + the formatted time inked (the defining feature)" {
     var tp = TimePicker.init(14, 5);
-    tp.control.native_paint = true;
     tp.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
     var ps = try PixelSurface.init(testing.allocator, 120, 24);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 24 });
-    tp.control.paint(&painter, tp.control.rect, &native_test_theme);
+    tp.control.paint(&painter, tp.control.rect, &pxt.native_theme);
     // Sunken field: top-left band reads the calculated shadow (a darken of bevel_light).
-    const lit = rgbaOf(.cyan, false); // bevel_light token
+    const lit = pxt.rgbaOf(.cyan, false); // bevel_light token
     const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct); // calculated shadow
     try testing.expectEqual(shadow, ps.get(0, 0));
     // The time text inks fg (green) somewhere on the field.
-    const fg = rgbaOf(.green, false);
+    const fg = pxt.rgbaOf(.green, false);
     var found = false;
     var y: u32 = 0;
     while (y < 16 and !found) : (y += 1) {
@@ -515,32 +474,20 @@ test "TimePicker native paint: a sunken field + the formatted time inked (the de
 
 test "TimePicker native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
     var tp = TimePicker.init(14, 5);
-    tp.control.native_paint = true;
     tp.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .green,
-        .bevel_light = .white,
-        .bevel_dark = .black, // .pixel = null
-    };
-    try testing.expect(!tp.control.paintEngages(&cell_only));
+    try testing.expect(!tp.control.paintEngages(&pxt.cell_only_theme));
     var ps = try PixelSurface.init(testing.allocator, 120, 24);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 24 });
-    tp.control.paint(&painter, tp.control.rect, &cell_only); // must not crash
+    tp.control.paint(&painter, tp.control.rect, &pxt.cell_only_theme); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
 test "TimePicker native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
-    var tp = TimePicker.init(14, 5); // native_paint = false (default)
+    var tp = TimePicker.init(14, 5);
     _ = tp.control.measure(.{ .w = 20, .h = 1 }, core.layout.cell);
     tp.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 1 });
     var s = try Surface.init(testing.allocator, 20, 1);
@@ -548,4 +495,67 @@ test "TimePicker native paint: the CELL render is UNCHANGED by the paint slot (d
     tp.control.render(&s);
     try testing.expectEqualStrings("1", s.at(0, 0).glyph()); // "14:05 ^v" header unchanged
     try testing.expectEqualStrings(":", s.at(2, 0).glyph());
+}
+
+test "TimePicker: Shift+Tab is the ring's" {
+    var tp = TimePicker.init(0, 0);
+    tp.active = .hour;
+    try testing.expect(!tp.control.keystroke(Keystroke.with(.tab, .{ .shift = true })));
+    try testing.expectEqual(Field.hour, tp.active);
+    try testing.expect(tp.control.keystroke(Keystroke.key(.tab)));
+    try testing.expectEqual(Field.minute, tp.active);
+}
+
+test "TimePicker native: measure under the native context sizes the field it paints (01M970B8H)" {
+    var tp = TimePicker.init(14, 5);
+    const pm = core.PixelMetrics{};
+    const ctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
+    const d = tp.control.measure(.{ .w = 200, .h = 100 }, ctx);
+    try testing.expectEqual(ctx.nativeControlH(100), d.h); // not one pixel
+    try testing.expect(d.w >= ctx.textWidth("00:00") + 2 * ctx.fieldInset() + ctx.line_height);
+    tp.control.arrange(.{ .x = 0, .y = 0, .w = d.w, .h = d.h });
+    var ps = try PixelSurface.init(testing.allocator, d.w, d.h);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = d.w, .h = d.h });
+    tp.control.paint(&painter, tp.control.rect, &pxt.native_theme);
+    // The sunken field ends where NumericUpDown's spin column begins: its lit bottom-right corner is there.
+    const field = painter.spinSplit(.{ .x = 0, .y = 0, .w = d.w, .h = d.h }).field;
+    try testing.expectEqual(pxt.rgbaOf(.cyan, false), ps.get(field.w - 1, d.h - 1));
+    // The text sits inside the field: the glyph rows fit between the insets.
+    try testing.expect(d.h >= pixel_surface.font8x8_metrics.line_height + 2 * ctx.fieldInset());
+    // The cell look is unchanged: 8 x 1.
+    tp.control.invalidate(.measure);
+    const cd = tp.control.measure(.{ .w = 40, .h = 5 }, core.layout.cell);
+    try testing.expectEqual(TIME_PICKER_W, cd.w);
+    try testing.expectEqual(@as(u16, 1), cd.h);
+}
+
+const FocusRing = @import("../input/focus.zig").FocusRing;
+const TextBlock = @import("controls.zig").TextBlock;
+
+test "TimePicker via FocusRing: Tab reaches minute, Tab on minute leaves, Shift+Tab leaves from either, refocus starts on hour" {
+    var tp = TimePicker.init(1, 2);
+    var other = TextBlock.init("o");
+    const items = [_]*Control{ &tp.control, &other.control };
+    var ring = FocusRing.init(&items);
+    try testing.expectEqual(Field.hour, tp.active);
+    try testing.expect(ring.handleKey(Keystroke.key(.tab)));
+    try testing.expectEqual(Field.minute, tp.active); // Tab reached the minute field
+    try testing.expect(tp.control.focused);
+    try testing.expect(ring.handleKey(Keystroke.key(.tab)));
+    try testing.expect(!tp.control.focused and other.control.focused); // Tab on minute left
+    try testing.expect(ring.handleKey(Keystroke.key(.tab))); // wraps back
+    try testing.expect(tp.control.focused);
+    try testing.expectEqual(Field.hour, tp.active); // refocus starts on hour
+    // Shift+Tab leaves from hour ...
+    try testing.expect(ring.handleKey(Keystroke.with(.tab, .{ .shift = true })));
+    try testing.expect(!tp.control.focused);
+    ring.move(1);
+    // ... and from minute, after which the next arrival is on hour again.
+    try testing.expect(ring.handleKey(Keystroke.key(.tab)));
+    try testing.expectEqual(Field.minute, tp.active);
+    try testing.expect(ring.handleKey(Keystroke.with(.tab, .{ .shift = true })));
+    try testing.expect(!tp.control.focused);
+    try testing.expect(ring.focus(&tp.control));
+    try testing.expectEqual(Field.hour, tp.active);
 }

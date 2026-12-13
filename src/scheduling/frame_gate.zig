@@ -16,14 +16,16 @@ pub const FrameGate = struct {
     sched: Scheduler,
     overlay: ?*OverlayLayer = null,
     overlay_seen: u32 = 0,
+    /// The bounds of the last `begin`: a different size is a relayout, so the gate forces itself.
+    last_bounds: ?core.Rect = null,
 
     pub fn init(root: *core.Control, overlay: ?*OverlayLayer) FrameGate {
         return .{ .sched = Scheduler.init(root), .overlay = overlay };
     }
 
     /// One frame's gate. `bounds` is the surface in the units the tree is arranged in. `force` makes the
-    /// caller's rasterizer run even when nothing is dirty (a resize, a first frame, a look switch, a
-    /// repaint seam): it becomes a full invalidate, so the passes below run and the answer is true.
+    /// caller's rasterizer run even when nothing is dirty (a first frame, a look switch, a repaint seam;
+    /// a change of `bounds` since the last call forces itself, callers do not derive that): it becomes a full invalidate, so the passes below run and the answer is true.
     /// Returns true iff the caller must now rasterize and present.
     pub fn begin(self: *FrameGate, bounds: core.Rect, force: bool) bool {
         if (self.overlay) |layer| {
@@ -32,7 +34,9 @@ pub const FrameGate = struct {
             // opened popup is never drawn and a closed one never erased.
             if (layer.changedSince(&self.overlay_seen)) self.sched.invalidateAll();
         }
-        if (force) self.sched.invalidateAll();
+        const resized = if (self.last_bounds) |lb| !std.meta.eql(lb, bounds) else false;
+        self.last_bounds = bounds;
+        if (force or resized) self.sched.invalidateAll();
         return self.sched.frameLayout(bounds);
     }
 };
@@ -54,4 +58,14 @@ test "FrameGate: an idle frame is false, force and an overlay change make the ne
     _ = try layer.push(&other.control, .{ .x = 0, .y = 0, .w = 3, .h = 1 }, null);
     try testing.expect(gate.begin(area, false)); // the push did not dirty the root
     try testing.expect(!gate.begin(area, false));
+}
+
+test "FrameGate: a change of bounds re-lays out without `force`; the same bounds stay idle" {
+    var tb = TextBlock.init("x");
+    var gate = FrameGate.init(&tb.control, null);
+    try testing.expect(gate.begin(.{ .w = 10, .h = 2 }, false)); // a fresh tree is dirty
+    try testing.expect(!gate.begin(.{ .w = 10, .h = 2 }, false));
+    try testing.expect(gate.begin(.{ .w = 12, .h = 2 }, false)); // the size changed, nobody asked
+    try testing.expectEqual(@as(u16, 12), gate.last_bounds.?.w);
+    try testing.expect(!gate.begin(.{ .w = 12, .h = 2 }, false));
 }

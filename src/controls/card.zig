@@ -13,6 +13,7 @@ const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
@@ -23,6 +24,7 @@ const Color = core.Color;
 const Theme = core.Theme;
 const glyphs = core.glyphs;
 const frame_glyphs = @import("frame_glyphs.zig");
+const frame_geom = @import("frame_geom.zig");
 
 pub const Card = struct {
     const Glyphs = frame_glyphs.Glyphs;
@@ -32,8 +34,8 @@ pub const Card = struct {
     child: *Control,
     /// Optional title shown in the first interior row (empty string = no title row).
     title: []const u8 = "",
-    /// Per-instance border/title color. `.default` ⇒ use the theme's border/fg tokens.
-    fg: Color = .default,
+    /// Per-instance border/title color. null ⇒ use the theme's border/fg tokens.
+    fg: ?Color = null,
     /// Bevel affordance. Default `.raised` — cards are designed to "pop" from the background.
     elevation: core.Elevation = .raised,
     // Frame inset in layout units, resolved in measure, reused in arrange.
@@ -49,7 +51,7 @@ pub const Card = struct {
         // widget = null — composite cell only; no native mapping. `owner_draw` ⇒ the native (USER32)
         // backend paints it via the cell→DIB fallback (its frame + title + child rasterized to pixels)
         // instead of leaving it blank.
-        .owner_draw = true,
+        .native = .owner_draw,
     };
 
     pub fn init(title: []const u8, child: *Control) Card {
@@ -71,36 +73,20 @@ pub const Card = struct {
         const self: *Card = @fieldParentPtr("control", c);
         self.inset_w = ctx.textWidth("│");
         self.inset_h = ctx.line_height;
-        const dw = 2 *| self.inset_w;
-        const dh = 2 *| self.inset_h;
         const title_h: u16 = self.titleRows() *| self.inset_h;
-        // Inner available: subtract border (dw×dh) + title row
-        const inner_avail = Size{
-            .w = if (avail.w > dw) avail.w - dw else 0,
-            .h = if (avail.h > dh +| title_h) avail.h - dh -| title_h else 0,
-        };
-        const cd = self.child.measure(inner_avail, ctx);
-        // Width must accommodate the title text too (2-cell lead-in + title + 2-cell trail)
-        const title_w: u16 = if (self.title.len == 0) 0 else ctx.textWidth(self.title) +| dw;
-        const content_w = @max(cd.w, title_w);
+        const m = frame_geom.measureFramedChild(self, avail, ctx, title_h);
+        // Width must accommodate the title text too (the title plus the frame's insets)
+        const title_w: u16 = if (self.title.len == 0) 0 else ctx.textWidth(self.title) +| m.dw;
+        const content_w = @max(m.child.w, title_w);
         return .{
-            .w = @min(content_w +| dw, avail.w),
-            .h = @min(cd.h +| dh +| title_h, avail.h),
+            .w = @min(content_w +| m.dw, avail.w),
+            .h = @min(m.child.h +| m.dh, avail.h),
         };
     }
 
     fn arrangeFn(c: *Control, final: Rect) void {
         const self: *Card = @fieldParentPtr("control", c);
-        const dw = 2 *| self.inset_w;
-        const dh = 2 *| self.inset_h;
-        const title_h: u16 = self.titleRows() *| self.inset_h;
-        const inner = Rect{
-            .x = final.x +| self.inset_w,
-            .y = final.y +| self.inset_h +| title_h,
-            .w = if (final.w > dw) final.w - dw else 0,
-            .h = if (final.h > dh +| title_h) final.h - dh -| title_h else 0,
-        };
-        self.child.arrange(inner);
+        frame_geom.arrangeFramedChild(self, final, self.titleRows() *| self.inset_h);
     }
 
     fn renderFn(c: *const Control, s: *Surface) void {
@@ -110,48 +96,20 @@ pub const Card = struct {
             self.child.render(s);
             return;
         }
-        const right = r.x + r.w - 1;
-        const bottom = r.y + r.h - 1;
-        const g = currentGlyphs();
+        const right = r.x +| (r.w - 1);
 
         // Resolve border/title colors (same as Border/GroupBox). Cell/ASCII projection: the whole frame
-        // inks in ONE uniform color — the `border` token (the `.flat` identity). A top/left-lit vs
+        // inks in ONE uniform color - the `border` token (the `.flat` identity). A top/left-lit vs
         // bottom/right-shadowed box reads as a bug in ASCII and the shadow edge vanished on a black bg.
         // Elevation light/dark is reserved for a future pixel-native renderer.
-        const explicit = self.fg != .default;
-        const edge: Color = if (explicit) self.fg else s.theme.color(.border);
-        const lit = edge;
-        const shadow = edge;
-        const title_col: Color = if (explicit) self.fg else s.theme.color(.fg);
-        const border_col: Color = if (explicit) self.fg else s.theme.color(.border);
-
-        // Top edge: corners + horizontal line
-        _ = render.drawText(s, r.x, r.y, r.x + 1, g.tl, lit);
-        var x: u16 = r.x + 1;
-        while (x < right) : (x += 1) {
-            _ = render.drawText(s, x, r.y, x + 1, g.h, lit);
-        }
-        _ = render.drawText(s, right, r.y, right + 1, g.tr, lit);
-
-        // Bottom edge
-        _ = render.drawText(s, r.x, bottom, r.x + 1, g.bl, shadow);
-        x = r.x + 1;
-        while (x < right) : (x += 1) {
-            _ = render.drawText(s, x, bottom, x + 1, g.h, shadow);
-        }
-        _ = render.drawText(s, right, bottom, right + 1, g.br, shadow);
-
-        // Left and right edges
-        var row: u16 = r.y + 1;
-        while (row < bottom) : (row += 1) {
-            _ = render.drawText(s, r.x, row, r.x + 1, g.v, border_col);
-            _ = render.drawText(s, right, row, right + 1, g.v, border_col);
-        }
+        const edge: Color = self.fg orelse s.theme.color(.border);
+        const title_col: Color = s.theme.contentInk(self.fg, false);
+        frame_glyphs.drawFrame(s, r, currentGlyphs(), edge, .default);
 
         // Optional title row (one row below the top border)
         if (self.title.len > 0 and r.h >= 3) {
-            const title_y = r.y + 1;
-            const title_x = r.x + 1;
+            const title_y = r.y +| 1;
+            const title_x = r.x +| 1;
             const title_end = right;
             _ = render.drawText(s, title_x, title_y, title_end, self.title, title_col);
         }
@@ -160,11 +118,9 @@ pub const Card = struct {
         self.child.render(s);
     }
 
-    fn childrenFn(c: *const Control) []const *Control {
-        const self: *const Card = @fieldParentPtr("control", c);
-        // Return a pointer to the single-child slot (we cast to mutable via @constCast for the slice)
-        const self_mut: *Card = @constCast(self);
-        return @as(*[1]*Control, @ptrCast(&self_mut.child))[0..1];
+    fn childrenFn(c: *Control) []const *Control {
+        const self: *Card = @fieldParentPtr("control", c);
+        return (&self.child)[0..1]; // the single-child slot as a one-element slice
     }
 
     /// Pixel-paint vtable body (Projection 2) — the raised PANEL surface: a filled face inside a raised (or
@@ -185,13 +141,13 @@ pub const Card = struct {
         const r = pc.r;
 
         // 1) Fill the panel face with the theme bg (the raised surface the children sit on).
-        const face = painter.resolveColor(theme.color(.bg), true);
+        const face = painter.fill(theme, .bg);
         painter.fillRect(r, face);
 
         // 2) The frame. An explicit fg override forces a single-color frame; otherwise the theme resolves
         //    lit/shadow for the card's elevation (default `.raised` ⇒ convex; `.flat` ⇒ the plain border).
-        if (self.fg != .default) {
-            const edge = painter.resolveColor(self.fg, false);
+        if (self.fg) |fg| {
+            const edge = painter.resolveColor(fg, false);
             painter.bevelFrame(r, edge, edge, m.bevel_width);
         } else {
             const bv = painter.bevelPairPx(theme, self.elevation); // lit from bevel_light, shadow calculated
@@ -200,9 +156,9 @@ pub const Card = struct {
 
         // 3) The optional title, inked just inside the top-left of the face (in fg, or the override).
         if (self.title.len != 0) {
-            const title_col = if (self.fg != .default) self.fg else theme.color(.fg);
+            const title_col = theme.contentInk(self.fg, false);
             const title_rgba = painter.resolveColor(title_col, false);
-            const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
+            const pad = @as(u32, m.fieldInset());
             painter.drawText(r.x +| pad, r.y +| pad, self.title, title_rgba, face);
         }
     }
@@ -255,9 +211,8 @@ test "Card: arrange places child at y=1 when no title" {
 }
 
 test "Card: render draws corners and title in ascii7" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var tb = TextBlock.init("body");
     var card = Card.init("Hi", &tb.control);
@@ -279,7 +234,7 @@ test "Card: role = .group, widget = null" {
     var tb = TextBlock.init("x");
     const card = Card.init("T", &tb.control);
     try testing.expectEqual(core.Role.group, card.control.role);
-    try testing.expect(card.control.vtable.widget == null);
+    try testing.expect(card.control.nativeWidget() == null);
 }
 
 test "Card: name is set to the title" {
@@ -294,29 +249,21 @@ const Rgba = pixel_surface.Rgba;
 const palette = pixel_surface.default_palette;
 const paletteIndex = pixel_surface.paletteIndex;
 
-const native_test_theme = core.Theme{
-    .bg = .blue,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .green,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-fn rgbaOf(col: Color) Rgba {
-    return palette[paletteIndex(col, false)];
-}
 fn rgbaBgOf(col: Color) Rgba {
     return palette[paletteIndex(col, true)];
 }
 fn paintCardNative(card: *Card, ps: *PixelSurface, w: u16, h: u16) void {
-    card.control.native_paint = true;
     card.control.rect = .{ .x = 0, .y = 0, .w = w, .h = h };
     var painter = PixelPainter.init(ps, .{ .x = 0, .y = 0, .w = w, .h = h });
     card.control.paint(&painter, card.control.rect, &native_test_theme);
 }
+
+/// The shared native theme on a blue field, so the panel face is distinguishable from the black surround.
+const native_test_theme = blk: {
+    var t = pxt.native_theme;
+    t.bg = .blue;
+    break :blk t;
+};
 
 test "Card native paint: a filled raised PANEL surface — bg face + raised bevel frame (the defining feature)" {
     var tb = TextBlock.init("x");
@@ -325,8 +272,8 @@ test "Card native paint: a filled raised PANEL surface — bg face + raised beve
     defer ps.deinit(testing.allocator);
     paintCardNative(&card, &ps, 48, 32);
     // Raised bevel: top/left lit (cyan), bottom/right shadow (calculated darken of the lit edge).
-    try testing.expectEqual(rgbaOf(.cyan), ps.get(0, 0));
-    try testing.expectEqual(pixel_surface.shade(rgbaOf(.cyan), pixel_surface.bevel_shadow_pct), ps.get(47, 31));
+    try testing.expectEqual(pxt.rgbaOf(.cyan, false), ps.get(0, 0));
+    try testing.expectEqual(pixel_surface.shade(pxt.rgbaOf(.cyan, false), pixel_surface.bevel_shadow_pct), ps.get(47, 31));
     // The interior face is filled with the theme bg (blue) — a plain filled surface.
     try testing.expectEqual(rgbaBgOf(.blue), ps.get(24, 16));
 }
@@ -337,7 +284,7 @@ test "Card native paint: the optional title is inked over the face" {
     var ps = try PixelSurface.init(testing.allocator, 64, 32);
     defer ps.deinit(testing.allocator);
     paintCardNative(&card, &ps, 64, 32);
-    const title = rgbaOf(.green); // fg
+    const title = pxt.rgbaOf(.green, false); // fg
     var found = false;
     var y: u32 = 0;
     while (y < 20 and !found) : (y += 1) {
@@ -357,27 +304,16 @@ test "Card native paint: a cell-only theme does NOT engage (no crash; surface st
     var card = Card.init("T", &tb.control);
     var ps = try PixelSurface.init(testing.allocator, 48, 32);
     defer ps.deinit(testing.allocator);
-    card.control.native_paint = true;
     card.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 32 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .green,
-        .bevel_light = .white,
-        .bevel_dark = .black, // .pixel = null
-    };
-    try testing.expect(!card.control.paintEngages(&cell_only));
+    try testing.expect(!card.control.paintEngages(&pxt.cell_only_theme));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 48, .h = 32 });
-    card.control.paint(&painter, card.control.rect, &cell_only); // must not crash
+    card.control.paint(&painter, card.control.rect, &pxt.cell_only_theme); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
 test "Card native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
-    glyphs.force(.unicode);
-    defer glyphs.mode = .auto;
+    const restore = glyphs.force(.unicode);
+    defer restore.restore();
     var tb = TextBlock.init("body");
     var card = Card.init("Hdr", &tb.control);
     const d = card.control.measure(.{ .w = 30, .h = 8 }, core.layout.cell);

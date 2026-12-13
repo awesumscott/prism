@@ -4,7 +4,7 @@ int32_t       prism_console_append(PrismControl* c, const uint8_t* ptr, size_t l
 int32_t       prism_console_appendline(PrismControl* c, const uint8_t* ptr, size_t len);  /* writes a complete standalone line */
 int32_t       prism_console_line_count(PrismControl* c, uint32_t* out_count);
 int32_t       prism_console_get_line(PrismControl* c, uint32_t index, const uint8_t** out_ptr, size_t* out_len); /* oldest=0..line_count-1; borrowed until the ring evicts this slot */
-int32_t       prism_console_flush(PrismControl* c);  /* commits the partial head line WITHOUT writing more text */
+int32_t       prism_console_flush(PrismControl* c);  /* commits the partial head line WITHOUT writing more text; a no-op (no new line) when nothing is partial */
 int32_t       prism_console_scroll_up(PrismControl* c, uint32_t n);
 int32_t       prism_console_scroll_down(PrismControl* c, uint32_t n);
 int32_t       prism_console_set_prompt(PrismControl* c, const uint8_t* ptr, size_t len);

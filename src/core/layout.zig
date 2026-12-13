@@ -16,6 +16,15 @@
 //! supplies (e.g. a `*const WinMeasureCtx` carrying the win32 font handle). This lets each window
 //! carry its own font metrics without globals: two `LayoutContext` values with different `text_ctx`
 //! pointers measure independently. The cell context needs no external state and leaves `text_ctx` null.
+//!
+//! ## The sizing rule
+//!
+//! A control measures in the units it is arranged in. Every literal size goes through a helper below
+//! (`nativeControlH`, `nativeLinesH`, `fieldInset`, `scrollbarThick`, `indicatorW`, `textWidth`), so
+//! the arranged rect equals the painted rect in every projection: a bare number in a `measure` is a
+//! cell count and is wrong in a pixel context. The measure memo (`Control.measure`) compares the whole
+//! context, `generation` included: a host that changes a metric in place (a DPI change rewriting
+//! `PixelMetrics`, a font swap) bumps `generation` so cached sizes are not served stale.
 
 const std = @import("std");
 const unicode = @import("../text/unicode.zig");
@@ -58,6 +67,10 @@ pub const LayoutContext = struct {
     /// DPI-scaled grab strip). `0` (default) = a divider unit is one measure unit, the cell/pixel behavior, so no other
     /// projection changes. Nonzero makes `divider * sash_px` the reserved gap.
     sash_px: u16 = 0,
+    /// Bumped by the host on any metric change that does not change a pointer in this struct (it rewrote the
+    /// `PixelMetrics` or the font behind `text_ctx` in place). The measure memo compares the whole context, so
+    /// a new generation re-measures every node. Without a bump an in-place change is served from the memo.
+    generation: u32 = 0,
 
     /// Natural display width of `str` in this projection's unit. Delegates to `textWidthFn` with
     /// the per-projection `text_ctx` opaque — callers use this method and are insulated from the
@@ -72,10 +85,40 @@ pub const LayoutContext = struct {
     /// bracket glyphs that fit in one row). Zero avail.h → 0 (the existing zero-height contract).
     pub inline fn nativeControlH(self: LayoutContext, avail_h: u16) u16 {
         if (avail_h == 0) return 0;
-        if (self.pixel) |m| {
-            return self.line_height +| 2 *| (m.bevel_width +| m.control_pad);
-        }
-        return self.line_height;
+        return self.nativeLinesH(1, avail_h);
+    }
+
+    /// Height of `n` text lines inside a bevel-framed field: native `n * line_height + 2 * (bevel_width +
+    /// control_pad)`, cell `n * line_height`. `nativeLinesH(1, h)` is `nativeControlH(h)`. Zero `avail_h` or
+    /// `n` is 0.
+    pub inline fn nativeLinesH(self: LayoutContext, n: u16, avail_h: u16) u16 {
+        if (avail_h == 0 or n == 0) return 0;
+        return n *| self.line_height +| 2 *| self.fieldInset();
+    }
+
+    /// Per-side room a bevel-framed field keeps between its edge and its content: `bevel_width +
+    /// control_pad` under `pixel`, 0 in cells.
+    pub inline fn fieldInset(self: LayoutContext) u16 {
+        if (self.pixel) |m| return m.fieldInset();
+        return 0;
+    }
+
+    /// Per-side room of a plain bordered box (a popup, a menu): `fieldInset()` under `pixel`, so content
+    /// clears the bevel stroke, and the 1-cell border in the cell look.
+    pub inline fn boxInset(self: LayoutContext) u16 {
+        if (self.pixel != null) return self.fieldInset();
+        return 1;
+    }
+
+    /// Thickness of a scrollbar track across its axis: `pixel.scrollbar_thick`, 1 cell otherwise.
+    pub inline fn scrollbarThick(self: LayoutContext) u16 {
+        if (self.pixel) |m| return m.scrollbar_thick;
+        return 1;
+    }
+
+    /// Width of an indicator glyph (an arrow, a chevron) the control draws as text.
+    pub inline fn indicatorW(self: LayoutContext, glyph: []const u8) u16 {
+        return self.textWidth(glyph);
     }
 
     /// Row height for an indicator-box control (checkbox, radio button).
@@ -95,6 +138,13 @@ fn cellTextWidth(_: ?*const anyopaque, str: []const u8) u16 {
 }
 
 /// The default: character cells. Pure, in the library; every terminal + framebuffer backend reuses it.
+/// The sash thickness for one `SplitView.divider` unit in pixels: a bevel stroke on each side, never under 4. One rule for the
+/// host's `LayoutContext.sash_px`, the OS sash window and the self-rendered grip, so a `divider` reads the same in every pixel
+/// projection. `bevel_width` is the projection's (DPI-scaled) stroke.
+pub fn sashGripPx(bevel_width: u16) u16 {
+    return @max(@as(u16, 4), bevel_width *| 2);
+}
+
 pub const cell: LayoutContext = .{ .textWidthFn = cellTextWidth, .line_height = 1 };
 
 // ── tests ─────────────────────────────────────────────────────────────────────────────────────────
@@ -203,4 +253,11 @@ test "nativeControlH / nativeIndicatorH: cell context (layout.cell) is unchanged
     try testing.expectEqual(@as(u16, 1), cell.nativeIndicatorH(5));
     try testing.expectEqual(@as(u16, 0), cell.nativeControlH(0));
     try testing.expectEqual(@as(u16, 0), cell.nativeIndicatorH(0));
+}
+
+test "sashGripPx: a bevel stroke each side, never under 4 px, saturating" {
+    try std.testing.expectEqual(@as(u16, 4), sashGripPx(0));
+    try std.testing.expectEqual(@as(u16, 4), sashGripPx(2));
+    try std.testing.expectEqual(@as(u16, 6), sashGripPx(3));
+    try std.testing.expectEqual(@as(u16, std.math.maxInt(u16)), sashGripPx(std.math.maxInt(u16)));
 }

@@ -27,6 +27,7 @@ const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const unicode = @import("../text/unicode.zig");
@@ -34,11 +35,11 @@ const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
-const Color = core.Color;
 const Theme = core.Theme;
 const glyphs = core.glyphs;
 const box_chrome = @import("box_chrome.zig");
 const box = box_chrome.box;
+const OverlayLayer = render.OverlayLayer;
 
 pub const Tooltip = struct {
     control: Control,
@@ -51,7 +52,7 @@ pub const Tooltip = struct {
         .render = renderFn,
         .children = core.noopChildren,
         .paint = paintFn,
-        .widget = widgetFn,
+        .native = .{ .widget = widgetFn },
         .semanticName = semanticNameFn,
     };
 
@@ -74,15 +75,19 @@ pub const Tooltip = struct {
     /// flips ABOVE. Horizontal overflow clamps to the right screen edge. The host pushes the returned rect.
     pub fn rectFor(text: []const u8, target: Rect, bounds: Size) Rect {
         const sz = sizeFor(text);
-        const w = @min(sz.w, bounds.w);
         const h = @min(sz.h, bounds.h);
-        // Prefer below the target; flip above if it won't fit and there's room above.
+        // Prefer below the target; flip above if it won't fit and there's room above; placeBox clamps the rest.
         var y: u16 = target.y +| target.h;
         if (y +| h > bounds.h and target.y >= h) y = target.y -| h;
-        if (y +| h > bounds.h) y = bounds.h -| h; // last-resort clamp
-        var x: u16 = target.x;
-        if (x +| w > bounds.w) x = bounds.w -| w; // clamp to the right edge
-        return .{ .x = x, .y = y, .w = w, .h = h };
+        return render.placeBox(sz, target.x, y, bounds);
+    }
+
+    /// Open this tooltip in `layer` for `target`: `rectFor` against the target's arranged rect and
+    /// `layer.bounds`, floating from `target` (`OverlayLayer.Entry.anchor`: projected only where it is).
+    /// `error.NoBounds` before the layer has bounds, `error.AlreadyOpen`, `error.Full`.
+    pub fn openIn(self: *Tooltip, layer: *OverlayLayer, target: *const Control) OverlayLayer.OpenError!void {
+        const bounds = layer.bounds orelse return error.NoBounds;
+        _ = try layer.push(&self.control, rectFor(self.text, target.rect, bounds), target);
     }
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
@@ -118,15 +123,15 @@ pub const Tooltip = struct {
 
     /// `.tooltip`-kind descriptor with no payload — the win32 reconcile casts back to `*Tooltip` and
     /// reads `text` off it (the `.statusbar`/`.context_menu` kinds' `@fieldParentPtr` cast-back is the
-    /// existing precedent for this shape). Present only so `vtable.widget != null` is a discoverable,
+    /// existing precedent for this shape). Present only so `vtable.native == .widget` is a discoverable,
     /// host-testable "has a native mapping" contract, matching every other mapped control.
     fn widgetFn(c: *const Control) core.NativeWidget {
         _ = c;
-        return .{ .kind = .tooltip };
+        return .{ .payload = .tooltip };
     }
 
     /// Pixel-paint vtable body (Projection 2) — a RAISED info panel (the classic tooltip chrome): an opaque
-    /// hover-tinted bg fill under a raised bevel frame, with the advisory `text` inked fg over it. No-op
+    /// `bg` fill under a raised bevel frame, with the advisory `text` inked fg over it. No-op
     /// fallback when not engaged.
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const self: *const Tooltip = @fieldParentPtr("control", c);
@@ -135,18 +140,9 @@ pub const Tooltip = struct {
         const m = pc.m;
         const r = pc.r;
 
-        // Opaque field + raised bevel frame.
-        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
-        painter.fillRect(r, bg_rgba);
-        const bevel = painter.bevelPairPx(theme, .raised);
-        const lit_c = bevel.light;
-        const dark_c = bevel.dark; // calculated shadow
-        painter.bevelFrame(r, lit_c, dark_c, m.bevel_width);
-
-        // The advisory text, inset by the bevel + pad, inked fg over the field bg.
-        const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
-        const fg_rgba = painter.resolveColor(theme.color(.fg), false);
-        painter.drawText(r.x +| pad, r.y +| pad, self.text, fg_rgba, bg_rgba);
+        // Opaque field + raised bevel frame; the advisory text sits in the content rect, inked fg over the bg.
+        const inner = painter.raisedPanel(r, theme, m);
+        painter.drawText(inner.x, inner.y, self.text, painter.ink(theme, .fg), painter.fill(theme, .bg));
     }
 };
 
@@ -154,7 +150,6 @@ const drawBox = box_chrome.drawBox;
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
-const OverlayLayer = @import("../render/render.zig").OverlayLayer;
 
 test "Tooltip: sizeFor is text width + 2 border cols, 3 rows tall" {
     const sz = Tooltip.sizeFor("hello");
@@ -181,9 +176,8 @@ test "Tooltip: rectFor anchors below the target, flips above near the bottom edg
 }
 
 test "Tooltip: renders a bordered label into the overlay (ascii7 frame + text)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var tip = Tooltip.init("Hi");
     var layer = OverlayLayer{};
@@ -203,9 +197,9 @@ test "Tooltip: renders a bordered label into the overlay (ascii7 frame + text)" 
 }
 
 test "Tooltip: role = .label, not interactive" {
-    const tip = Tooltip.init("x");
+    var tip = Tooltip.init("x");
     try testing.expectEqual(core.Role.label, tip.control.role);
-    try testing.expect(tip.control.on_key == null);
+    try testing.expect(!tip.control.takesKeys());
     try testing.expectEqual(@as(usize, 0), tip.control.vtable.children(&tip.control).len);
 }
 
@@ -231,47 +225,29 @@ test "Tooltip a11y: the projection emits the derived name, not the unset `contro
 
 test "Tooltip: maps to WidgetKind.tooltip (native TTF_TRACK mapping)" {
     const tip = Tooltip.init("x");
-    try testing.expect(tip.control.vtable.widget != null);
-    const wgt = tip.control.vtable.widget.?(&tip.control);
-    try testing.expectEqual(core.WidgetKind.tooltip, wgt.kind);
+    try testing.expect(tip.control.hasNativeWidget());
+    const wgt = tip.control.nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.tooltip, wgt.kind());
 }
 
 // ── native pixel paint — the raised info panel + advisory text (rendering Projection 2) ─────────────
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .green,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-fn rgbaOf(col: Color, is_bg: bool) Rgba {
-    return palette[paletteIndex(col, is_bg)];
-}
 
 test "Tooltip native paint: a raised bevel frame + the advisory text inked fg (the defining feature)" {
     var tip = Tooltip.init("Hi");
-    tip.control.native_paint = true;
     tip.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 24 };
     var ps = try PixelSurface.init(testing.allocator, 64, 24);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 24 });
-    tip.control.paint(&painter, tip.control.rect, &native_test_theme);
+    tip.control.paint(&painter, tip.control.rect, &pxt.native_theme);
     // Raised bevel: lit top/left, shadow bottom/right.
-    const lit = rgbaOf(.cyan, false);
+    const lit = pxt.rgbaOf(.cyan, false);
     const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct);
     try testing.expectEqual(lit, ps.get(0, 0)); // lit top-left
     try testing.expectEqual(shadow, ps.get(63, 23)); // shadow bottom-right (calculated)
     // The advisory text inks fg (green) somewhere in the interior.
-    const fg = rgbaOf(.green, false);
+    const fg = pxt.rgbaOf(.green, false);
     var found = false;
     var y: u32 = 4;
     while (y < 20 and !found) : (y += 1) {
@@ -288,32 +264,20 @@ test "Tooltip native paint: a raised bevel frame + the advisory text inked fg (t
 
 test "Tooltip native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
     var tip = Tooltip.init("Hi");
-    tip.control.native_paint = true;
     tip.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 24 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .green,
-        .bevel_light = .white,
-        .bevel_dark = .black, // .pixel = null
-    };
-    try testing.expect(!tip.control.paintEngages(&cell_only));
+    try testing.expect(!tip.control.paintEngages(&pxt.cell_only_theme));
     var ps = try PixelSurface.init(testing.allocator, 64, 24);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 24 });
-    tip.control.paint(&painter, tip.control.rect, &cell_only); // must not crash
+    tip.control.paint(&painter, tip.control.rect, &pxt.cell_only_theme); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
 test "Tooltip native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
-    var tip = Tooltip.init("Hi"); // native_paint = false (default)
+    var tip = Tooltip.init("Hi");
     var layer = OverlayLayer{};
     const r = Tooltip.rectFor("Hi", .{ .x = 0, .y = 0, .w = 1, .h = 1 }, .{ .w = 20, .h = 8 });
     _ = try layer.push(&tip.control, r, null);
@@ -322,4 +286,17 @@ test "Tooltip native paint: the CELL render is UNCHANGED by the paint slot (dual
     layer.render(&s, core.layout.cell);
     try testing.expectEqualStrings("+", s.at(r.x, r.y).glyph()); // frame corner unchanged
     try testing.expectEqualStrings("H", s.at(r.x + 1, r.y + 1).glyph()); // text inside the frame
+}
+
+test "Tooltip.openIn: placed under its target against layer.bounds, anchored to it; NoBounds, then AlreadyOpen" {
+    var target = Tooltip.init("t"); // any control with a rect
+    target.control.rect = .{ .x = 4, .y = 2, .w = 6, .h = 1 };
+    var tip = Tooltip.init("hi");
+    var layer = OverlayLayer{};
+    try testing.expectError(error.NoBounds, tip.openIn(&layer, &target.control));
+    layer.bounds = .{ .w = 40, .h = 20 };
+    try tip.openIn(&layer, &target.control);
+    try testing.expectEqual(Tooltip.rectFor("hi", target.control.rect, layer.bounds.?), layer.entries[0].rect);
+    try testing.expectEqual(@as(?*const Control, &target.control), layer.entries[0].anchor);
+    try testing.expectError(error.AlreadyOpen, tip.openIn(&layer, &target.control));
 }

@@ -13,9 +13,9 @@ public sealed partial class Tag
     /// <summary>The closable variant: a chip whose × close affordance invokes <paramref name="onClose"/>
     /// (cap-checked against <paramref name="cap"/>) on Enter/Space AND on <see
     /// cref="Control.Invoke"/>(Verb.Invoke, ...). Unlike Checkbox.Changed's lazy EnsureRegistered, the
-    /// callback must be supplied HERE: prism_tag_new_closable bakes it into Tag's own `close_action` at
-    /// construction (its keyboard path reads that field directly, bypassing the generic add-action slot
-    /// table a later registration would use), so there is no deferred "subscribe" step.</summary>
+    /// callback must be supplied HERE: prism_tag_new_closable registers it in the control's action
+    /// slot 0 at construction (the keyboard path and Invoke read that one table), so there is no deferred
+    /// "subscribe" step.</summary>
     public unsafe Tag(PrismTree tree, string label, ushort cap, Action<Tag> onClose) : base(tree, CreateClosable(tree, label, cap))
     {
         ArgumentNullException.ThrowIfNull(onClose);

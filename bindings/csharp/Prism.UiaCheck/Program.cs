@@ -1,4 +1,4 @@
-// Windows UI Automation client for the browser host's accessibility mirror (docs/accessibility-web.md, tracker
+// Windows UI Automation client for the browser host's accessibility mirror (accessibility-web.md, tracker
 // 01M8XMDMM). Starts headed Edge on the served web_demo page with a throwaway profile, then drives the mirror the
 // way a Windows screen reader's activate does: through UIA patterns, never SendInput or a screen read.
 //   prism-uia-check.exe <url> [--dump] [--probe]
@@ -76,6 +76,10 @@ static class UiaCheck
         return null;
     }
 
+    // One counter of the status line, or null when the line or the counter is missing: a missing key is a failed
+    // assertion (exit 1), never an exception that the outer handler would report as CANNOT RUN.
+    static int? Of(Dictionary<string, int>? s, string key) => s is not null && s.TryGetValue(key, out var v) ? v : null;
+
     static Dictionary<string, int>? StatusWhere(AutomationElement doc, Func<Dictionary<string, int>, bool> pred, int ms = 5000)
     {
         Dictionary<string, int>? last = null;
@@ -87,22 +91,6 @@ static class UiaCheck
 
     static bool[] Selected(List<AutomationElement> rows) =>
         rows.Select(r => ((SelectionItemPattern)r.GetCurrentPattern(SelectionItemPattern.Pattern)).Current.IsSelected).ToArray();
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    static extern IntPtr GetForegroundWindow();
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
-
-    // A locked workstation shows LockApp in the foreground. Edge's page is then hidden, and Chromium builds no
-    // accessibility tree for a hidden page: the document is empty and no control can be found.
-    static bool Locked()
-    {
-        var fg = GetForegroundWindow();
-        if (fg == IntPtr.Zero) return false;
-        GetWindowThreadProcessId(fg, out var pid);
-        try { return Process.GetProcessById((int)pid).ProcessName.Equals("LockApp", StringComparison.OrdinalIgnoreCase); }
-        catch (ArgumentException) { return false; }
-    }
 
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
     struct JobLimits // JOBOBJECT_EXTENDED_LIMIT_INFORMATION (x64)
@@ -140,7 +128,7 @@ static class UiaCheck
 
     static int Main(string[] args)
     {
-        if (Locked()) { Console.WriteLine("CANNOT RUN: the Windows session is locked (LockApp is in the foreground); Edge hides the page and exposes no web tree"); return 2; }
+        if (Prism.Shared.LockApp.Locked()) { Console.WriteLine("CANNOT RUN: the Windows session is locked (LockApp is in the foreground); Edge hides the page and exposes no web tree"); return 2; }
         var url = args.Length > 0 ? args[0] : null;
         var dump = args.Contains("--dump");
         if (url is null) { Console.WriteLine("usage: prism-uia-check.exe <url> [--dump] [--probe]"); return 2; }
@@ -242,10 +230,11 @@ static class UiaCheck
         Ok(pause.GetSupportedPatterns().Contains(InvokePattern.Pattern), "the Pause button supports InvokePattern");
         for (var round = 1; round <= 2; round++)
         {
-            var was = Status(win)!["paused"];
+            var was = Of(Status(win), "paused");
+            if (was is null) { Ok(false, "the status line has a paused counter"); break; }
             ((InvokePattern)pause.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
-            var after = StatusWhere(win, s => s["paused"] != was);
-            Ok(after is not null && after["paused"] == 1 - was, $"Invoke #{round} on Pause toggles the module's paused {was} -> {after?["paused"]}");
+            var after = StatusWhere(win, s => Of(s, "paused") != was);
+            Ok(after is not null && Of(after, "paused") == 1 - was, $"Invoke #{round} on Pause toggles the module's paused {was} -> {Of(after, "paused")}");
             pause = Find(win, ControlType.Button, "Pause") ?? pause;
         }
 
@@ -262,22 +251,22 @@ static class UiaCheck
             // The page turns a range input's change into focus plus the key that moves the value, so the module takes a
             // step, End or Home and the element then shows what the module says: 100 and 0 are set exactly.
             rv.SetValue(100);
-            var s1 = StatusWhere(win, s => s["slider"] == 100);
-            Ok(s1 is not null && s1["slider"] == 100, $"SetValue(100) moves the module's slider to {s1?["slider"]} (wanted 100)");
+            var s1 = StatusWhere(win, s => Of(s, "slider") == 100);
+            Ok(s1 is not null && Of(s1, "slider") == 100, $"SetValue(100) moves the module's slider to {Of(s1, "slider")} (wanted 100)");
             Ok(Until(() => Math.Abs(RangeNow(slider) - 100) < 0.5 ? slider : null, 5000) is not null, $"RangeValue reads back 100 (read {RangeNow(slider)})");
             Ok(Until(() => ValueText() == "100" ? slider : null, 5000) is not null, $"Value reads \"100\" (read \"{ValueText()}\")");
             rv.SetValue(0);
-            var s2 = StatusWhere(win, s => s["slider"] == 0);
-            Ok(s2 is not null && s2["slider"] == 0, $"SetValue(0) moves the module's slider to {s2?["slider"]} (wanted 0)");
+            var s2 = StatusWhere(win, s => Of(s, "slider") == 0);
+            Ok(s2 is not null && Of(s2, "slider") == 0, $"SetValue(0) moves the module's slider to {Of(s2, "slider")} (wanted 0)");
             Ok(Until(() => Math.Abs(RangeNow(slider)) < 0.5 ? slider : null, 5000) is not null, $"RangeValue reads back 0 (read {RangeNow(slider)})");
             Ok(Until(() => ValueText() == "0" ? slider : null, 5000) is not null, $"Value reads \"0\" (read \"{ValueText()}\")");
             rv.SetValue(50);
-            var s3 = StatusWhere(win, s => s["slider"] > 0);
-            Ok(s3 is not null && s3["slider"] == 5, $"SetValue(50) from 0 is one step up: module slider {s3?["slider"]} (wanted 5)");
-            Ok(Until(() => s3 is not null && Math.Abs(RangeNow(slider) - s3["slider"]) < 0.5 ? slider : null, 5000) is not null,
-                $"RangeValue equals the module's number (read {RangeNow(slider)}, module {s3?["slider"]})");
-            Ok(Until(() => s3 is not null && ValueText() == s3["slider"].ToString() ? slider : null, 5000) is not null,
-                $"Value equals that number as text (read \"{ValueText()}\", module {s3?["slider"]})");
+            var s3 = StatusWhere(win, s => Of(s, "slider") > 0);
+            Ok(s3 is not null && Of(s3, "slider") == 5, $"SetValue(50) from 0 is one step up: module slider {Of(s3, "slider")} (wanted 5)");
+            Ok(Until(() => Of(s3, "slider") is int sv && Math.Abs(RangeNow(slider) - sv) < 0.5 ? slider : null, 5000) is not null,
+                $"RangeValue equals the module's number (read {RangeNow(slider)}, module {Of(s3, "slider")})");
+            Ok(Until(() => Of(s3, "slider") is int sv2 && ValueText() == sv2.ToString() ? slider : null, 5000) is not null,
+                $"Value equals that number as text (read \"{ValueText()}\", module {Of(s3, "slider")})");
         }
 
         // --- Table: GridPattern and SelectionItemPattern --------------------------------------------------------------

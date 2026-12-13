@@ -11,8 +11,8 @@ const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
-const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -26,29 +26,25 @@ pub const Separator = struct {
     control: Control,
     orientation: Orientation = .horizontal,
 
-    const vtable = Control.VTable{
+    pub const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = core.noopArrange,
         .render = renderFn,
         .children = core.noopChildren,
         .paint = paintFn,
         // widget = null — no native widget (purely visual)
-        .owner_draw = true,
+        .native = .owner_draw,
     };
 
-    pub fn init() Separator {
-        return .{ .control = .{ .vtable = &vtable, .role = .region } };
+    /// A rule along `o` (`.horizontal` is a row's rule, `.vertical` a column's).
+    pub fn init(o: Orientation) Separator {
+        return .{ .control = .{ .vtable = &vtable, .role = .region }, .orientation = o };
     }
 
     /// The `Separator` a control is, or null for any other kind (the native owner-draw island draws a rule itself, in the OS
     /// colours, instead of rasterizing this control's cell render onto the cell theme's background).
     pub fn fromControl(c: *const Control) ?*const Separator {
-        if (c.vtable != &vtable) return null;
-        return @fieldParentPtr("control", c);
-    }
-
-    pub fn initOriented(o: Orientation) Separator {
-        return .{ .control = .{ .vtable = &vtable, .role = .region }, .orientation = o };
+        return core.downcast(Separator, c);
     }
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
@@ -59,7 +55,8 @@ pub const Separator = struct {
                 .h = if (avail.h == 0) 0 else ctx.line_height,
             },
             .vertical => .{
-                .w = 1,
+                // The etched groove is two pixel columns (dark, lit); one cell in the cell look.
+                .w = if (ctx.pixel != null) @min(2, avail.w) else 1,
                 .h = avail.h,
             },
         };
@@ -134,37 +131,36 @@ pub const Separator = struct {
 const testing = std.testing;
 
 test "Separator(horizontal): measures full width × 1 row" {
-    var sep = Separator.init();
+    var sep = Separator.init(.horizontal);
     const d = sep.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     try testing.expectEqual(@as(u16, 20), d.w);
     try testing.expectEqual(@as(u16, 1), d.h);
 }
 
 test "Separator(vertical): measures 1 col × full height" {
-    var sep = Separator.initOriented(.vertical);
+    var sep = Separator.init(.vertical);
     const d = sep.control.measure(.{ .w = 10, .h = 8 }, core.layout.cell);
     try testing.expectEqual(@as(u16, 1), d.w);
     try testing.expectEqual(@as(u16, 8), d.h);
 }
 
 test "Separator: avail h=0 → zero height (horizontal)" {
-    var sep = Separator.init();
+    var sep = Separator.init(.horizontal);
     const d = sep.control.measure(.{ .w = 20, .h = 0 }, core.layout.cell);
     try testing.expectEqual(@as(u16, 0), d.h);
 }
 
-test "Separator: not focusable (on_key is null), no native widget" {
-    const sep = Separator.init();
-    try testing.expect(sep.control.on_key == null);
-    try testing.expect(sep.control.vtable.widget == null);
+test "Separator: not focusable (on_keystroke is null), no native widget" {
+    const sep = Separator.init(.horizontal);
+    try testing.expect(!sep.control.takesKeys());
+    try testing.expect(sep.control.nativeWidget() == null);
 }
 
 test "Separator(horizontal): renders a line glyph in border color across its width" {
-    const saved = glyphs.mode;
-    glyphs.force(.unicode);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.unicode);
+    defer restore.restore();
 
-    var sep = Separator.init();
+    var sep = Separator.init(.horizontal);
     _ = sep.control.measure(.{ .w = 5, .h = 1 }, core.layout.cell);
     sep.control.arrange(.{ .x = 0, .y = 0, .w = 5, .h = 1 });
     var s = try Surface.init(testing.allocator, 5, 1);
@@ -180,11 +176,10 @@ test "Separator(horizontal): renders a line glyph in border color across its wid
 }
 
 test "Separator(vertical): renders a vertical glyph down its column" {
-    const saved = glyphs.mode;
-    glyphs.force(.unicode);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.unicode);
+    defer restore.restore();
 
-    var sep = Separator.initOriented(.vertical);
+    var sep = Separator.init(.vertical);
     _ = sep.control.measure(.{ .w = 1, .h = 4 }, core.layout.cell);
     sep.control.arrange(.{ .x = 0, .y = 0, .w = 1, .h = 4 });
     var s = try Surface.init(testing.allocator, 1, 4);
@@ -199,11 +194,10 @@ test "Separator(vertical): renders a vertical glyph down its column" {
 }
 
 test "Separator(ascii7 tier): uses '-' and '|' rather than box-drawing glyphs" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
-    var sep_h = Separator.init();
+    var sep_h = Separator.init(.horizontal);
     _ = sep_h.control.measure(.{ .w = 3, .h = 1 }, core.layout.cell);
     sep_h.control.arrange(.{ .x = 0, .y = 0, .w = 3, .h = 1 });
     var sh = try Surface.init(testing.allocator, 3, 1);
@@ -211,7 +205,7 @@ test "Separator(ascii7 tier): uses '-' and '|' rather than box-drawing glyphs" {
     sep_h.control.render(&sh);
     try testing.expectEqualStrings("-", sh.at(0, 0).glyph());
 
-    var sep_v = Separator.initOriented(.vertical);
+    var sep_v = Separator.init(.vertical);
     _ = sep_v.control.measure(.{ .w = 1, .h = 2 }, core.layout.cell);
     sep_v.control.arrange(.{ .x = 0, .y = 0, .w = 1, .h = 2 });
     var sv = try Surface.init(testing.allocator, 1, 2);
@@ -223,35 +217,16 @@ test "Separator(ascii7 tier): uses '-' and '|' rather than box-drawing glyphs" {
 // ── native pixel paint — the etched engraved rule (rendering Projection 2) ──────────────────────────
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-const Color = core.Color;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .blue,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-fn rgbaOf(c: Color, is_bg: bool) Rgba {
-    return palette[paletteIndex(c, is_bg)];
-}
 
 test "Separator native paint: a horizontal etched rule — a dark groove wall traced by a lit one" {
-    var sep = Separator.init(); // horizontal
-    sep.control.native_paint = true;
+    var sep = Separator.init(.horizontal); // horizontal
     sep.control.rect = .{ .x = 0, .y = 0, .w = 32, .h = 8 };
     var ps = try PixelSurface.init(testing.allocator, 32, 8);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 32, .h = 8 });
-    sep.control.paint(&painter, sep.control.rect, &native_test_theme);
+    sep.control.paint(&painter, sep.control.rect, &pxt.native_theme);
 
-    const lit = rgbaOf(.cyan, false); // bevel_light (the lit groove wall)
+    const lit = pxt.rgbaOf(.cyan, false); // bevel_light (the lit groove wall)
     const dark = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct); // calculated shadow groove wall
     // The 2px groove is centered: dark line, lit line directly below it.
     const cy: u32 = (8 - 2) / 2; // = 3
@@ -262,32 +237,20 @@ test "Separator native paint: a horizontal etched rule — a dark groove wall tr
 }
 
 test "Separator native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
-    var sep = Separator.init();
-    sep.control.native_paint = true;
+    var sep = Separator.init(.horizontal);
     sep.control.rect = .{ .x = 0, .y = 0, .w = 32, .h = 8 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .blue,
-        .bevel_light = .white,
-        .bevel_dark = .black,
-    };
-    try testing.expect(!sep.control.paintEngages(&cell_only));
+    try testing.expect(!sep.control.paintEngages(&pxt.cell_only_theme));
     var ps = try PixelSurface.init(testing.allocator, 32, 8);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 32, .h = 8 });
-    sep.control.paint(&painter, sep.control.rect, &cell_only); // must not crash
+    sep.control.paint(&painter, sep.control.rect, &pxt.cell_only_theme); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
 test "Separator native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
-    const saved = glyphs.mode;
-    glyphs.force(.unicode);
-    defer glyphs.mode = saved;
-    var sep = Separator.init(); // native_paint = false (default)
+    const restore = glyphs.force(.unicode);
+    defer restore.restore();
+    var sep = Separator.init(.horizontal);
     _ = sep.control.measure(.{ .w = 5, .h = 1 }, core.layout.cell);
     sep.control.arrange(.{ .x = 0, .y = 0, .w = 5, .h = 1 });
     var s = try Surface.init(testing.allocator, 5, 1);
@@ -295,4 +258,27 @@ test "Separator native paint: the CELL render is UNCHANGED by the paint slot (du
     sep.control.render(&s);
     try testing.expectEqual(s.theme.color(.border), s.at(0, 0).fg); // cell line still inks border token
     try testing.expect(!std.mem.eql(u8, s.at(0, 0).glyph(), " ")); // and carries a drawing glyph
+}
+
+test "Separator native (vertical): measures the 2 px groove wide, and both groove columns paint inside the rect (01M970B8R)" {
+    var sep = Separator.init(.vertical);
+    const pm = core.PixelMetrics{};
+    const ctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
+    const d = sep.control.measure(.{ .w = 50, .h = 20 }, ctx);
+    try testing.expectEqual(@as(u16, 2), d.w);
+    sep.control.arrange(.{ .x = 4, .y = 0, .w = d.w, .h = d.h });
+    var ps = try PixelSurface.init(testing.allocator, 12, 20);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 12, .h = 20 });
+    sep.control.paint(&painter, sep.control.rect, &pxt.native_theme);
+    var y: u16 = 0;
+    while (y < 20) : (y += 1) {
+        var x: u16 = 0;
+        while (x < 12) : (x += 1) {
+            const inside = x >= 4 and x < 4 + d.w;
+            try testing.expectEqual(inside, ps.get(x, y) != 0);
+        }
+    }
+    // The cell look keeps one column.
+    try testing.expectEqual(@as(u16, 1), sep.control.measure(.{ .w = 50, .h = 20 }, core.layout.cell).w);
 }

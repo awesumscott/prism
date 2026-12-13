@@ -25,8 +25,10 @@ const ps = prism.pixel_surface;
 /// 5: the page supplies a third import, `clipboard` (`prism.clipboard.setText`); a page without it cannot instantiate the module.
 /// 6: `pointer` takes kind 5, `context` (the page's `contextmenu` at its point; the session's router no longer
 /// makes a request from the secondary button, so the page's event is the one request), and `translated` takes
-/// `KeySentinel.context` (0xF00E, the Menu key and Shift+F10).
-pub const abi_version: u32 = 6;
+/// the context-request key (the Menu key and Shift+F10).
+/// 7: `translated` takes a keystroke in wire form (text scalar, or `0x80000000 | mods << 8 | key ordinal`); the `0xF0xx` and C0 command codes are gone.
+/// 8: the composition: `prism_web_preedit` (the page's `compositionupdate`) and `prism_web_take_composition_cancel`.
+pub const abi_version: u32 = 8;
 
 /// The page's `clipboard` import answer as the service's result: 0 unsupported, 1 sent (the write was issued; the page
 /// cannot report a later refusal, so it is not `.ok`), anything else failed.
@@ -40,6 +42,8 @@ pub fn clipboardResult(answer: u32) prism.clipboard.Result {
 
 /// Bytes the page may stage for `text` (committed UTF-8).
 pub const text_cap = 4096;
+/// `preedit`'s `cursor_start` for no cursor.
+pub const no_cursor: u32 = 0xFFFF_FFFF;
 
 pub const FrameFlags = packed struct(u32) {
     /// The RGBA buffer holds a new frame: present it, or just the `damage` rect of it.
@@ -70,21 +74,26 @@ pub const ActResult = enum(u32) {
 pub const KeyFlags = packed struct(u32) {
     /// A recipient took the edge: the page prevents the default and sends no translated key.
     consumed: bool = false,
-    /// A `down` or `repeat` nobody took: the page owes `translated` the key's character.
+    /// A `down` or `repeat` nobody took: the page owes `translated` the keystroke.
     translated: bool = false,
     _: u30 = 0,
 };
 
 pub const PointerFlags = prism.PointerFlags;
 
+/// A page's modifier bits (bit 0 shift, 1 ctrl, 2 alt, 3 meta) as `prism.Mods`; the reserved bits are dropped, not refused.
+pub fn modsOf(bits: u32) prism.Mods {
+    return @bitCast(@as(u8, @truncate(bits & prism.Mods.known_mask)));
+}
+
 /// `cancel` is a gesture taken away (`pointercancel`, `lostpointercapture`): held buttons are released.
 pub const PointerKind = prism.PointerKind;
 
 /// The magnitude page coordinates and wheel deltas are clamped to, so no sum a control forms can overflow.
 pub const coord_limit: i32 = prism.pointer_coord_limit;
-/// What `translated` did with one scalar.
+/// What `translated` did with one keystroke.
 pub const Translated = enum(u32) {
-    /// Not a Unicode scalar value.
+    /// Not a keystroke wire form (see `translated`).
     rejected = 0,
     /// Routed (a control took it, or nothing wanted it).
     handled = 1,
@@ -119,7 +128,7 @@ pub const WebApp = struct {
     alloc: std.mem.Allocator,
     session: *PixelSession,
     /// The present buffer: RGBA8888, opaque alpha, `w * 4` bytes per row.
-    rgba: []u8 = &.{},
+    rgba: []align(4) u8 = &.{},
     w: u16 = 0,
     h: u16 = 0,
     scale_bitmap: bool,
@@ -199,7 +208,7 @@ pub const WebApp = struct {
         if (!self.enter("resize")) return error.Reentered;
         defer self.leave();
         const bytes = @as(usize, w) * @as(usize, h) * 4;
-        const fresh = try self.alloc.alloc(u8, bytes);
+        const fresh = try self.alloc.alignedAlloc(u8, .@"4", bytes);
         errdefer self.alloc.free(fresh);
         @memset(fresh, 0);
         try self.session.resizeScaled(w, h, dpr_milli, self.scale_bitmap);
@@ -240,14 +249,11 @@ pub const WebApp = struct {
         const stride: usize = self.w;
         var y: usize = d.y;
         while (y < d.y + d.h) : (y += 1) {
-            const row = y * stride;
-            for (src[row + d.x ..][0..d.w], row + d.x..) |px, i| {
-                const o = self.rgba[i * 4 ..][0..4];
-                o[0] = @truncate(px >> 16);
-                o[1] = @truncate(px >> 8);
-                o[2] = @truncate(px);
-                o[3] = 0xFF;
-            }
+            const at = y * stride + d.x;
+            // `rgba` is word aligned and `at * 4` a whole number of words; wasm is little endian, so the
+            // words' bytes are R, G, B, A.
+            const dst: []u32 = @ptrCast(@alignCast(self.rgba[at * 4 ..][0 .. @as(usize, d.w) * 4]));
+            ps.toRgbaWords(dst, src[at..][0..d.w]);
         }
     }
 
@@ -295,23 +301,23 @@ pub const WebApp = struct {
 
     /// One physical key edge. `key_ordinal`, `action` and `mods` are page input: an out-of-range ordinal
     /// or action is rejected (unconsumed, reaches nothing), never cast.
-    pub fn key(self: *WebApp, key_ordinal: u32, action: u32, mods: u32) KeyFlags {
+    pub fn key(self: *WebApp, key_ordinal: u32, action: u32, mods: prism.Mods) KeyFlags {
         if (!self.enter("key")) return .{};
         defer self.leave();
         const k = std.enums.fromInt(Key, key_ordinal) orelse return .{};
         const a = std.enums.fromInt(KeyAction, action) orelse return .{};
-        const m: prism.Mods = @bitCast(@as(u8, @truncate(mods & 0x0F)));
-        const consumed = self.session.keyEdge(.{ .key = k, .action = a, .mods = m });
+        const consumed = self.session.keyEdge(.{ .key = k, .action = a, .mods = mods });
         if (consumed) self.retire();
         return .{ .consumed = consumed, .translated = !consumed and a != .up };
     }
 
-    /// One translated key (a scalar, a C0 control or an `0xF0xx` editing sentinel) through the loop rule.
-    pub fn translated(self: *WebApp, scalar: u32) Translated {
+    /// One keystroke in wire form through the loop rule; `.rejected` for a value `fromWire` refuses (a control or
+    /// surrogate scalar, an unknown key ordinal, a modifier key, a reserved bit).
+    pub fn translated(self: *WebApp, wire: u32) Translated {
         if (!self.enter("translated")) return .rejected;
         defer self.leave();
-        if (scalar > 0x10FFFF or (scalar >= 0xD800 and scalar <= 0xDFFF)) return .rejected;
-        return switch (self.session.key(@intCast(scalar))) {
+        const ks = prism.Keystroke.fromWire(wire) orelse return .rejected;
+        return switch (self.session.key(ks)) {
             .handled => blk: {
                 self.retire();
                 break :blk .handled;
@@ -337,6 +343,28 @@ pub const WebApp = struct {
         return n;
     }
 
+    /// The IME composition in progress: `len` staged bytes (`textBuf`) drawn by the focused text control at its
+    /// caret, never in its text; `len` 0 clears it. `cursor_start` `0xFFFF_FFFF` is no cursor, else the byte range
+    /// `cursor_start..cursor_end` (clamped to `u16`). Returns 1 when a control took it, else 0.
+    pub fn preedit(self: *WebApp, len: u32, cursor_start: u32, cursor_end: u32) u32 {
+        if (!self.enter("preedit")) return 0;
+        defer self.leave();
+        if (len > text_cap) return 0;
+        const took = if (cursor_start == no_cursor)
+            self.session.preedit(self.text_buf[0..len], null)
+        else
+            self.session.preedit(self.text_buf[0..len], .{ .start = clamp16(cursor_start), .end = clamp16(cursor_end) });
+        return @intFromBool(took);
+    }
+
+    /// Whether an internal focus move committed a composition since the last call (clears the flag): the page then
+    /// ends the browser's composition and swallows its `compositionend`.
+    pub fn takeCompositionCancel(self: *WebApp) u32 {
+        if (!self.enter("takeCompositionCancel")) return 0;
+        defer self.leave();
+        return @intFromBool(self.session.takeCompositionCancel());
+    }
+
     /// The focused text control's caret rect in surface pixels, where the page places its input element;
     /// zero-sized when the focused control takes no text.
     pub fn textAnchor(self: *WebApp) Anchor {
@@ -354,18 +382,8 @@ pub const WebApp = struct {
         const ring = self.session.cfg.ring orelse return .{};
         const f = ring.focused() orelse return .{};
         const r = prism.shownRect(f) orelse return .{}; // scrolled out of view: nothing to aim at
-        return switch (self.session.look) {
-            .native => .{ .x = r.x, .y = r.y, .w = r.w, .h = r.h },
-            .cell => blk: {
-                const c = self.session.cellSize();
-                break :blk .{
-                    .x = clamp16(@as(u32, r.x) * c.w),
-                    .y = clamp16(@as(u32, r.y) * c.h),
-                    .w = clamp16(@as(u32, r.w) * c.w),
-                    .h = clamp16(@as(u32, r.h) * c.h),
-                };
-            },
-        };
+        const p = self.session.surfaceRect(r);
+        return .{ .x = clamp16(p.x), .y = clamp16(p.y), .w = clamp16(p.w), .h = clamp16(p.h) };
     }
 
     pub fn focus(self: *WebApp, focused: bool) void {
@@ -404,30 +422,25 @@ pub const WebApp = struct {
     fn syncMirror(self: *WebApp) bool {
         const m = &self.mirror_sink;
         m.ring = if (self.session.cfg.ring) |r| r.items else &.{};
-        switch (self.session.look) {
-            .native => {
-                m.cell_w = 1;
-                m.cell_h = 1;
-            },
-            .cell => {
-                const c = self.session.cellSize();
-                m.cell_w = c.w;
-                m.cell_h = c.h;
-            },
-        }
-        m.begin();
+        const scale = self.session.surfaceScale();
+        m.cell_w = scale.w;
+        m.cell_h = scale.h;
+        const building = m.begin();
         prism.semanticView(self.session.root, .{
             .caps = self.session.cfg.caps,
             .host_focused = self.session.host_focused,
             .overlay = self.session.cfg.overlay,
         }, m);
-        if (!m.finish(self.mirror_gen)) {
+        const sealed = m.finish(building, self.mirror_gen) orelse {
             // Out of memory: serve nothing rather than half a tree, and rebuild at the next painted frame.
             m.bytes.clearRetainingCapacity();
             self.mirror_hash = null;
+            // The generation the page holds still names a tree it saw, but it is no longer the tree a handler
+            // would run on: refuse its acts until a build succeeds and moves the generation.
+            self.mirror_retired = true;
             self.log(.warn, "prism_web: the accessibility mirror ran out of memory");
             return false;
-        }
+        };
         const h = m.hash();
         // Retired by input: announce even a byte-identical stream under a new generation, the one the
         // page may now act on.
@@ -436,7 +449,7 @@ pub const WebApp = struct {
         if (!retired) if (self.mirror_hash) |old| if (old == h) return false;
         self.mirror_hash = h;
         self.mirror_gen +%= 1;
-        m.setGeneration(self.mirror_gen);
+        m.setGeneration(sealed, self.mirror_gen);
         return true;
     }
 
@@ -492,7 +505,7 @@ pub const WebApp = struct {
         if (gen != self.mirror_gen or self.mirror_retired) return .stale;
         const v = std.enums.fromInt(prism.Verb, verb) orelse return .refused;
         if (node_key > std.math.maxInt(usize)) return .unknown;
-        const node = prism.resolveByKey(self.session.root, self.session.cfg.overlay, self.session.cfg.caps, @intCast(node_key)) orelse return .unknown;
+        const node = prism.resolveByKey(self.session.root, self.session.cfg.overlay, self.session.cfg.caps, @fromBackingInt(@intCast(@as(usize, @intCast(node_key))))) orelse return .unknown;
         if (v == .focus) {
             const ring = self.session.cfg.ring orelse return .refused;
             return if (ring.focus(node)) .done else .refused;
@@ -747,24 +760,75 @@ test "text: U+3042 reaches a focused TextInput; a truncated sequence inserts not
     try testing.expectEqualStrings("\xE3\x81\x82", fx.ti.slice());
 }
 
+test "preedit: staged bytes reach the focused TextInput; 0xFFFFFFFF is no cursor; an unfocused page answers 0" {
+    var fx: Fixture = undefined;
+    try fx.setup(.{});
+    defer fx.deinit();
+    _ = fx.app.frame(0);
+    @memcpy(fx.app.textBuf()[0..6], "\xE3\x81\xAB\xE3\x81\xBB"); // にほ
+    _ = fx.ring.focus(&fx.img.control);
+    try testing.expectEqual(@as(u32, 0), fx.app.preedit(6, 3, 6)); // the focused control draws no composition
+    try testing.expect(!fx.ti.preedit.active());
+    _ = fx.ring.focus(&fx.ti.control);
+    try testing.expectEqual(@as(u32, 1), fx.app.preedit(6, 3, 6));
+    try testing.expect(fx.ti.preedit.active());
+    try testing.expectEqual(@as(u16, 3), fx.ti.preedit.cur.start);
+    try testing.expectEqual(@as(u32, 1), fx.app.preedit(6, no_cursor, no_cursor));
+    try testing.expectEqual(@as(u16, 6), fx.ti.preedit.cur.start);
+    try testing.expectEqualStrings("", fx.ti.slice()); // never in the text
+}
+
+test "preedit then text: the commit replaces the preedit" {
+    var fx: Fixture = undefined;
+    try fx.setup(.{});
+    defer fx.deinit();
+    _ = fx.app.frame(0);
+    _ = fx.ring.focus(&fx.ti.control);
+    const buf = fx.app.textBuf();
+    @memcpy(buf[0..6], "\xE3\x81\xAB\xE3\x81\xBB");
+    _ = fx.app.preedit(6, no_cursor, no_cursor);
+    try testing.expect(fx.ti.preedit.active());
+    _ = fx.app.preedit(0, no_cursor, no_cursor);
+    @memcpy(buf[0..3], "\xE6\x97\xA5"); // 日
+    try testing.expectEqual(@as(u32, 1), fx.app.text(3));
+    try testing.expect(!fx.ti.preedit.active());
+    try testing.expectEqualStrings("\xE6\x97\xA5", fx.ti.slice());
+}
+
+test "takeCompositionCancel: an internal focus move commits the composition and raises the flag once" {
+    var fx: Fixture = undefined;
+    try fx.setup(.{});
+    defer fx.deinit();
+    _ = fx.app.frame(0);
+    _ = fx.ring.focus(&fx.ti.control);
+    @memcpy(fx.app.textBuf()[0..3], "\xE3\x81\xAB");
+    _ = fx.app.preedit(3, no_cursor, no_cursor);
+    try testing.expectEqual(@as(u32, 0), fx.app.takeCompositionCancel());
+    _ = fx.ring.focus(&fx.img.control);
+    _ = fx.app.frame(1);
+    try testing.expectEqual(@as(u32, 1), fx.app.takeCompositionCancel());
+    try testing.expectEqual(@as(u32, 0), fx.app.takeCompositionCancel());
+    try testing.expectEqualStrings("\xE3\x81\xAB", fx.ti.slice());
+}
+
 test "key: arrow_left down reaches the control's on_key_edge; ordinal 255 and a bad action reach nothing" {
     var fx: Fixture = undefined;
     try fx.setup(.{});
     defer fx.deinit();
     _ = fx.app.frame(0);
     _ = fx.ring.focus(&fx.img.control);
-    const k = fx.app.key(@backingInt(Key.arrow_left), 0, 0);
+    const k = fx.app.key(@backingInt(Key.arrow_left), 0, .{});
     try testing.expect(k.consumed and !k.translated);
     try testing.expectEqual(@as(u32, 1), edge_downs);
-    const bad = fx.app.key(255, 0, 0);
+    const bad = fx.app.key(255, 0, .{});
     try testing.expectEqual(@as(u32, 0), @as(u32, @bitCast(bad)));
-    const bad_action = fx.app.key(@backingInt(Key.arrow_left), 9, 0);
+    const bad_action = fx.app.key(@backingInt(Key.arrow_left), 9, .{});
     try testing.expectEqual(@as(u32, 0), @as(u32, @bitCast(bad_action)));
     try testing.expectEqual(@as(u32, 1), edge_downs);
     // An unconsumed down owes a translated key; an unconsumed up does not.
     _ = fx.ring.focus(&fx.btn.control);
-    try testing.expect(fx.app.key(@backingInt(Key.a), 0, 0).translated);
-    try testing.expect(!fx.app.key(@backingInt(Key.a), 2, 0).translated);
+    try testing.expect(fx.app.key(@backingInt(Key.a), 0, .{}).translated);
+    try testing.expect(!fx.app.key(@backingInt(Key.a), 2, .{}).translated);
 }
 
 test "text_focus: set with the TextInput focused, clear with the Image focused" {
@@ -1073,7 +1137,7 @@ fn actHandler(_: *prism.Control, _: ?*anyopaque) void {
     act_runs += 1;
 }
 
-const act_cap: prism.Cap = 7;
+const act_cap: prism.Cap = @fromBackingInt(@intCast(7));
 
 test "act: a held cap runs the handler once; an unheld one, a stale generation and an unknown key run nothing" {
     var btn = prism.Button.init("go", &.{.{ .verb = .invoke, .cap = act_cap, .handler = actHandler }});
@@ -1113,6 +1177,34 @@ test "act: a held cap runs the handler once; an unheld one, a stale generation a
     try testing.expect(!mirrorNode(b.mirror(), key).?.has(.invoke));
     try testing.expectEqual(ActResult.refused, b.act(key, @backingInt(prism.Verb.invoke), b.generation()));
     try testing.expectEqual(@as(u32, 1), act_runs);
+}
+
+test "act: after a mirror rebuild ran out of memory the old generation answers stale (the page was never shown the tree an act would run on)" {
+    var btn = prism.Button.init("go", &.{.{ .verb = .invoke, .handler = actHandler }});
+    var kids = [_]*prism.Control{&btn.control};
+    var root = prism.StackPanel.init(&kids);
+    var ring = prism.FocusRing.init(&kids);
+    const key: u64 = @intFromPtr(&btn.control);
+    const a = try WebApp.init(testing.allocator, &root.control, .{ .session = .{ .ring = &ring } });
+    defer a.deinit();
+    try a.resize(160, 120, 1000);
+    _ = a.frame(0);
+    const inv: u32 = @backingInt(prism.Verb.invoke);
+    const g = a.generation();
+    try testing.expect(a.mirror().len > 0);
+
+    // The next painted frame rebuilds the stream, and the allocator refuses.
+    a.mirror_sink.bytes.clearAndFree(testing.allocator);
+    var failing = std.testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+    a.mirror_sink.alloc = failing.allocator();
+    defer a.mirror_sink.alloc = testing.allocator;
+    btn.control.invalidate(.visual);
+    _ = a.frame(1);
+    try testing.expectEqual(@as(usize, 0), a.mirror().len); // nothing served rather than half a tree
+    try testing.expectEqual(g, a.generation()); // the generation did not move…
+    act_runs = 0;
+    try testing.expectEqual(ActResult.stale, a.act(key, inv, g)); // …but acting on it is refused
+    try testing.expectEqual(@as(u32, 0), act_runs);
 }
 
 test "act: a handler that ran retires the generation, so a second act answers stale until a frame re-syncs (the user was never shown the rebuilt tree)" {
@@ -1171,7 +1263,7 @@ test "act: a click or a key the module consumed retires the generation too; a ho
     _ = ring.focus(&btn.control);
     _ = a.frame(3);
     g = a.generation();
-    try testing.expectEqual(Translated.handled, a.translated('\r'));
+    try testing.expectEqual(Translated.handled, a.translated(prism.Keystroke.key(.enter).toWire()));
     try testing.expectEqual(ActResult.stale, a.act(key, inv, g));
 }
 
@@ -1186,14 +1278,13 @@ test "translated: a vertical ScrollBar takes Down and Up (what the mirror's rang
     try app.resize(160, 120, 1000);
     _ = app.frame(0);
     _ = ring.focus(&bar.control);
-    const KS = prism.KeySentinel;
-    try testing.expectEqual(Translated.handled, app.translated(KS.down));
+    try testing.expectEqual(Translated.handled, app.translated(prism.Keystroke.key(.arrow_down).toWire()));
     try testing.expect(bar.value > 0);
     try testing.expect(ring.focused().? == &bar.control);
-    try testing.expectEqual(Translated.handled, app.translated(KS.up));
+    try testing.expectEqual(Translated.handled, app.translated(prism.Keystroke.key(.arrow_up).toWire()));
     try testing.expectEqual(@as(f32, 0), bar.value);
     // The page therefore never sends Right for a vertical bar: the bar declines it and focus moves on.
-    try testing.expectEqual(Translated.handled, app.translated(KS.right));
+    try testing.expectEqual(Translated.handled, app.translated(prism.Keystroke.key(.arrow_right).toWire()));
     try testing.expect(ring.focused().? == &btn.control);
 }
 
@@ -1235,15 +1326,14 @@ test "translated: Left and Right at a text field's edge stay in the field (the a
     defer app.deinit();
     try app.resize(160, 120, 1000);
     _ = app.frame(0);
-    const KS = prism.KeySentinel;
     _ = ring.focus(&ti.control);
     // Empty: the caret is at both edges. The field declines, and the host must not move focus for it.
-    try testing.expectEqual(Translated.handled, app.translated(KS.left));
+    try testing.expectEqual(Translated.handled, app.translated(prism.Keystroke.key(.arrow_left).toWire()));
     try testing.expect(ring.focused().? == &ti.control);
-    try testing.expectEqual(Translated.handled, app.translated(KS.right));
+    try testing.expectEqual(Translated.handled, app.translated(prism.Keystroke.key(.arrow_right).toWire()));
     try testing.expect(ring.focused().? == &ti.control);
     // A single-line field has no Up or Down of its own: those still move focus.
-    try testing.expectEqual(Translated.handled, app.translated(KS.down));
+    try testing.expectEqual(Translated.handled, app.translated(prism.Keystroke.key(.arrow_down).toWire()));
     try testing.expect(ring.focused().? == &btn.control);
 }
 
@@ -1266,12 +1356,9 @@ test "act: focus moves the ring to a member and refuses a non-member; with the m
 }
 
 test "mirror: a node behind an unheld observe_cap contributes no byte of its name; the holder reads it" {
-    const secret: prism.Cap = 9;
+    const secret: prism.Cap = @fromBackingInt(@intCast(9));
     var open_label = prism.TextBlock.init("visible-name");
-    open_label.control.role = .label;
-    open_label.control.name = "visible-name";
     var hidden = prism.TextBlock.init("x");
-    hidden.control.role = .label;
     hidden.control.name = "classified-name";
     hidden.control.observe_cap = secret;
     var kids = [_]*prism.Control{ &open_label.control, &hidden.control };
@@ -1310,7 +1397,7 @@ test "mirror: off runs no projection walk and answers nothing; turning it on ann
 }
 
 test "translated: an arrow steps the focused Slider; one a Button declines still moves focus" {
-    var sl = prism.Slider.initNamed("level", 0, 100, 5, 0);
+    var sl = try prism.Slider.init(.{ .min = 0, .max = 100, .step = 5, .value = 0, .name = "level" });
     var btn = prism.Button.init("go", &.{});
     var items = [_]*prism.Control{ &sl.control, &btn.control };
     var root = prism.StackPanel.init(&items);
@@ -1319,13 +1406,13 @@ test "translated: an arrow steps the focused Slider; one a Button declines still
     defer app.deinit();
     try app.resize(160, 120, 1000);
     _ = app.frame(0);
-    try testing.expectEqual(Translated.handled, app.translated(prism.KeySentinel.right)); // Right
-    try testing.expectEqual(@as(f32, 5), sl.value);
+    try testing.expectEqual(Translated.handled, app.translated(prism.Keystroke.key(.arrow_right).toWire())); // Right
+    try testing.expectEqual(@as(f32, 5), sl.currentValue());
     try testing.expect(ring.focused().? == &sl.control);
     _ = ring.focus(&btn.control);
-    try testing.expectEqual(Translated.handled, app.translated(prism.KeySentinel.right));
+    try testing.expectEqual(Translated.handled, app.translated(prism.Keystroke.key(.arrow_right).toWire()));
     try testing.expect(ring.focused().? == &sl.control); // the Button declined: focus moved on (wrapped)
-    try testing.expectEqual(@as(f32, 5), sl.value);
+    try testing.expectEqual(@as(f32, 5), sl.currentValue());
 }
 
 test "clipboardResult: the page's 0 is unsupported, 1 sent, and anything else (2, a stray value) failed" {
@@ -1367,8 +1454,81 @@ test "pointer: the browser's session makes no request from the secondary button;
     try testing.expectEqual(prism.ContextRequest.Source.pointer, ctx_last.source);
     try testing.expectEqual(@as(u16, @intCast(x)), ctx_last.x);
     try testing.expectEqual(@as(u16, @intCast(y)), ctx_last.y);
-    // The Menu key (0xF00E) is a keyboard request on what has focus.
-    try testing.expectEqual(Translated.handled, a.translated(prism.KeySentinel.context));
+    // The Menu-key chord is a keyboard request on what has focus.
+    try testing.expectEqual(Translated.handled, a.translated(prism.Keystroke.key(.context_menu).toWire()));
     try testing.expectEqual(@as(u32, 2), ctx_requests);
     try testing.expectEqual(prism.ContextRequest.Source.keyboard, ctx_last.source);
+}
+
+test "translated: a Private Use scalar is text, not a command" {
+    var ti = prism.TextInput.init();
+    var btn = prism.Button.init("go", &.{});
+    var items = [_]*prism.Control{ &ti.control, &btn.control };
+    var root = prism.StackPanel.init(&items);
+    var ring = prism.FocusRing.init(&items);
+    const app = try WebApp.init(testing.allocator, &root.control, .{ .session = .{ .ring = &ring } });
+    defer app.deinit();
+    try app.resize(160, 120, 1000);
+    _ = app.frame(0);
+    _ = ring.focus(&ti.control);
+    // 0xF003 was Down: focus moved to the Button. As text it stays in the field.
+    try testing.expectEqual(Translated.handled, app.translated(0xF003));
+    try testing.expect(ring.focused().? == &ti.control);
+
+    var b1 = prism.Button.init("a", &.{});
+    var b2 = prism.Button.init("b", &.{});
+    var pair = [_]*prism.Control{ &b1.control, &b2.control };
+    var root2 = prism.StackPanel.init(&pair);
+    var ring2 = prism.FocusRing.init(&pair);
+    const app2 = try WebApp.init(testing.allocator, &root2.control, .{ .session = .{ .ring = &ring2 } });
+    defer app2.deinit();
+    try app2.resize(160, 120, 1000);
+    _ = app2.frame(0);
+    _ = ring2.focus(&b1.control);
+    _ = app2.translated(0xF003);
+    try testing.expect(ring2.focused().? == &b1.control);
+}
+
+var seen_keystrokes: u32 = 0;
+
+fn countKeystroke(_: *prism.Control, _: prism.Keystroke) bool {
+    seen_keystrokes += 1;
+    return true;
+}
+
+test "translated: what fromWire refuses is rejected" {
+    var btn = prism.Button.init("go", &.{});
+    btn.control.on_keystroke = countKeystroke;
+    var items = [_]*prism.Control{&btn.control};
+    var root = prism.StackPanel.init(&items);
+    var ring = prism.FocusRing.init(&items);
+    const app = try WebApp.init(testing.allocator, &root.control, .{ .session = .{ .ring = &ring } });
+    defer app.deinit();
+    try app.resize(160, 120, 1000);
+    _ = app.frame(0);
+    _ = ring.focus(&btn.control);
+    seen_keystrokes = 0;
+    const refused = [_]u32{ 0x0D, 0x19, 0x7F, 0xD800, 0x110000, 0x8000_1000, 0x8000_00FF, prism.Keystroke.key(.shift_left).toWire() };
+    for (refused) |w| try testing.expectEqual(Translated.rejected, app.translated(w));
+    try testing.expectEqual(@as(u32, 0), seen_keystrokes);
+}
+
+test "translated: Shift+Tab and Shift+F10 arrive as chords" {
+    var b1 = prism.Button.init("a", &.{});
+    var b2 = prism.Button.init("b", &.{});
+    b1.control.on_context_request = ctxHook;
+    b2.control.on_context_request = ctxHook;
+    var items = [_]*prism.Control{ &b1.control, &b2.control };
+    var root = prism.StackPanel.init(&items);
+    var ring = prism.FocusRing.init(&items);
+    const a = try WebApp.init(testing.allocator, &root.control, .{ .session = .{ .ring = &ring } });
+    defer a.deinit();
+    try a.resize(160, 120, 1000);
+    _ = a.frame(0);
+    _ = ring.focus(&b2.control);
+    try testing.expectEqual(Translated.handled, a.translated(prism.Keystroke.with(.tab, .{ .shift = true }).toWire()));
+    try testing.expect(ring.focused().? == &b1.control);
+    ctx_requests = 0;
+    try testing.expectEqual(Translated.handled, a.translated(prism.Keystroke.with(.f10, .{ .shift = true }).toWire()));
+    try testing.expectEqual(@as(u32, 1), ctx_requests);
 }

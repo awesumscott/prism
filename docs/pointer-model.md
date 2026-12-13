@@ -12,7 +12,7 @@ its own press/release pairing (`click_gesture.zig`, Enix repository) beside `Pix
 
 **Forces.**
 - A control's arranged `rect` is not always where it is shown. `ScrollViewer` arranges its child at (0, 0)
-  and applies the scroll at blit time; the native `List` paints row `i` at `inner.y + (i - scroll_top) * lh`.
+  and applies the scroll at blit time; the native `List` paints row `i` at `inner.y + (i - win.top) * lh`.
   `hit_test.hitTest` compares arranged rects, so inside either it resolves the wrong control: a viewer at
   y = 5 scrolled by 3 answers row 5 for the point where row 3 is shown (reproduced 2026-11-30 with a
   20-row StackPanel). Hover and click are wrong there today; `PixelSession.textAnchor` and `focusRect` read
@@ -47,13 +47,18 @@ per-instance hooks on `Control`.**
    translated by (`dx`, `dy`) and cut to `clip`. `ScrollViewer` returns its rect origin minus the scroll and
    its viewport less the gutter; the native `List` returns its row offset and inner field, as does any
    other control that paints arranged children displaced. The native `List` arranges only the rows of its
-   visible window, `nat_lh` apart from the window's first row (re-arranged when `scroll_top` moves: a layout
+   visible window, `nat_lh` apart from the window's first row (re-arranged when `win.top` moves: a layout
    pass, a wheel, cursor-follow), and gives every other row an empty rect, so a row index of any size stays in
-   the u16 pixel range (arranging all rows from row 0 saturated at about row 8191 at an 8-pixel line);
-   in the cell look it returns the identity. `TableView` and
-   `TreeView` arrange their visible rows where they are shown (from `scroll_top`), so they set no
-   `content_view`; a `TreeView` inside a scrolled `ScrollViewer` maps its click row from the point in its own
-   space, which `hit_test.Hit` carries to `activate_at` (`handler_x`, `handler_y`: the point after every
+   the u16 pixel range (arranging all rows from row 0 saturated at about row 8191 at an 8-pixel line); the
+   cell look arranges the rows that fit from the first and empties the rest, so a `List` shrunk below its
+   rows leaves none below it. The window state (`top`, follow, wheel remainder, the arranged `[lo, hi)`) is
+   one `scroll_cursor.RowWindow` shared by `List`, `TableView` and `TreeView`. `TableView` and `TreeView`
+   arrange their visible rows where they are shown, in both looks (`TreeView`'s native rows sit at
+   `rect.y + pad + k * nat_lh`, `nat_lh` tall, indented per depth, so `shownRect` and the semantic mirror
+   publish the painted band), so they set no `content_view`; a `TableView` re-places its rows when a sort
+   reorders them (arrange is memoized, so nothing else would). Paint reads the pitch and column advance that
+   `measure` captured, so a click lands on the band that was painted even under an atlas layout context. A `TreeView` inside a scrolled `ScrollViewer` maps its click row from the
+   point in its own space, which `hit_test.Hit` carries to `activate_at` (`handler_x`, `handler_y`: the point after every
    enclosing `content_view` shift, not the surface point). Two readers:
    - `hitTest` and `hitTestPath` subtract the offset as they descend into such a control, and a point
      outside `clip` hits the container itself.
@@ -72,7 +77,7 @@ per-instance hooks on `Control`.**
      content, positive `dx` right. `line` and `page` are in 120ths; `pixel` is surface pixels. A host passes
      its platform's unit through and applies its lines-per-detent setting (3 when it has none), so one wheel
      notch is `dy = 360, unit = line`. `WheelAccum` converts a delta to a consumer's whole units (rows,
-     cells, pixels) and keeps the remainder. A row-window consumer (`scroll_cursor.wheelRows`) takes a delta
+     cells, pixels) and keeps the remainder. A row-window consumer (`scroll_cursor.wheelRows`, given its page size explicitly; `RowWindow.wheel` passes the viewport less a row) takes a delta
      that only adds to a partial row (true, nothing moved yet) unless the window is already at that limit, so
      a touchpad's small pixel deltas do not leak to an enclosing scroller one fraction at a time.
    - `Control.on_pointer_event: ?*const fn (*Control, PointerEvent, CapSet) bool` and
@@ -117,7 +122,10 @@ per-instance hooks on `Control`.**
    end capture (a SplitView drag relays out on every move); local coordinates are recomputed from
    `shownRect` at each delivery. A program that rebuilds controls in place calls `releaseInput()` first,
    which releases held keys and the pointer into the old controls; this is the generation rule Enix's
-   gesture learned, applied at the one place the program knows a rebuild is coming.
+   gesture learned, applied at the one place the program knows a rebuild is coming. A control that rebuilds
+   its own children in place (a `TreeView` re-flattening on an expand) does not wait for that call: its items
+   sit in pointer-stable storage and are re-initialised at their address, so the router's hover, a capture or
+   the focus still name valid memory, the item now at that row (01M970B8E).
 
 6. **Caps** `[built]` (01M8QSBE0). A hook that does what a verb on the control's face does checks that verb's cap against the
    `CapSet` it is handed and declines when unheld (a Slider drag is `set_value`). View state (a scroll
@@ -129,16 +137,23 @@ per-instance hooks on `Control`.**
      viewport less one line per page; the gutter becomes draggable through `on_pointer_event` in both looks
      (a press on the thumb grabs it where it was pressed, one on the track takes it by its middle, the end
      arrows step a line).
-   - `List`, `TableView`, `TreeView`: `on_wheel` moves `scroll_top` by rows and never the selection.
+   - `List`, `TableView`, `TreeView`: `activate_at` maps the click to a row (`scroll_cursor.rowAt`, one rule for all
+     three: rows start `lead` in from the top edge, `pitch` apart, from `win.top`) and selects it in the cell and
+     pixel looks alike; a `List` click on the already-selected row fires `on_confirm` (the second click of a
+     Win32 LISTBOX); a `TableView` click on the header band sorts by the column under it.
+   - `List`, `TableView`, `TreeView`: `on_wheel` moves `win.top` by rows and never the selection.
      `TableView` and `TreeView` own a row window in the cell look too and wheel in both looks. Cursor-follow
      runs when the selection or the viewport changed (`scroll_cursor.Follow`: the move itself, the first
      layout, a resize, a bound signal), not on every arrange, which would snap a wheeled view back. In the
      cell look a List has no window of its own and declines, so the enclosing ScrollViewer scrolls.
-   - `TextArea` (the `follow_tail` log; the editor face declines), `Console`: `on_wheel` moves the scrollback
-     by lines through the same anchor PgUp uses (`TextArea.scrollLines`, `Console.scrollUp`/`scrollDown`).
+   - `TextArea`, `Console`: `on_wheel` moves the view by lines (`TextArea.scrollLines`, which is also what PgUp/PgDn
+     use on a log; `Console.scrollUp`/`scrollDown`). A TextArea scrolls as an editor too; typing or a caret move brings the caret back. Console's wheel
+     is `scroll_cursor.wheelRows` over the top anchored line (a page is the rows less two; a partial row is consumed
+     unless the view is at that end). A scrolled-up Console is anchored: each committed line raises `scroll_up`, so the
+     same lines stay on screen.
    - `Slider`, `ScrollBar`: `down` sets the value from the position (a ScrollBar's arrows step), `move` drags
      it. A control that offers `set_value` in its `actions` needs that cap held (`Control.verbHeld`); one
-     that does not offer it has nothing to gate.
+     that does not offer it has nothing to gate. A Slider's or NumericUpDown's keys (`RangeValue.stepKey`) pass the same gate, with the caps in `invoke_caps`; a denied key is still consumed (focus does not move), and win32's native trackbar and spinner input is gated the same way and restored to the model's value.
    - `SplitView`: its three public pointer methods became its `on_pointer_event` and left the public API.
    - `Image`: none built in. A program sets the hooks on its instance and maps a local point to a source
      pixel with `Image.sourcePoint` (the inverse of the centred integer-scale blit; null in the letterbox).
@@ -146,7 +161,11 @@ per-instance hooks on `Control`.**
 8. **Crossing each host.**
    - *`PixelSession`* `[built]` (01M8QSBE0). `pointer` takes `PointerInput` in signed surface pixels and divides into cells in the
      cell look (floor, so a negative pixel is a negative cell). `click` stays for a host whose toolkit made
-     the gesture; `pointerSample` feeds a button-mask sample through `PointerRouter.sample`.
+     the gesture. `cancel` and `release` leave the
+     router's last sampled mask alone, so a button still held in the next sample is not a new press: only a mask that goes
+     up and then down makes a `down`.
+     The router clamps every position and wheel delta to the 24-bit `coord_limit` itself (`at`, `onWheelRoute`, `sample`);
+     no host clamps, and a host only narrows to `i32`.
    - *Browser* `[built]` (01M8QSBE4). `prism_web_pointer(kind, x, y, button, buttons, mods)` and
      `prism_web_wheel(x, y, dx, dy, unit, mods)`, ABI version 3; both answer `hit`, `hover_changed`,
      `consumed` and `captured`. Kind (move, down, up, leave, cancel, context), button (primary, secondary, middle; the
@@ -216,8 +235,8 @@ per-instance hooks on `Control`.**
      `PointerRouter` over the tree, overlay and ring, and `release`s it on a resize. A terminal reports no
      motion without a button and never a leave, so the router runs with `buttonless_motion = false`: it drops
      the hover itself after a wheel and after the last button's release, and a control does not keep its
-     hover look after a click. The hosted loop keeps ONE decoder across reads (`pumpInput`, host-tested over
-     a scripted terminal), like the Enix arm: a report split across the 100 ms read window mid-sequence
+     hover look after a click. Both terminal loops (hosted and Enix) call the one `enix_term.pumpInput` (host-tested over
+     scripted sources), which keeps ONE decoder across reads: a report split across the 100 ms read window mid-sequence
      continues with the next byte instead of its tail being typed, and a whole idle poll abandons an open
      sequence so a stray prefix cannot swallow a later key.
      ([xterm control sequences](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html))

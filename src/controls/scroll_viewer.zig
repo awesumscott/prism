@@ -35,7 +35,7 @@
 //! (the Rebar kind's swapped-parent recursion, reused verbatim), so Windows clips + repositions the
 //! subtree for free — the only way to get real native clipping/scrolling in a backend where every other
 //! widget kind is a flat child of the top-level window. `setScroll` (below) is the absolute-position
-//! entry point a native host drives from WM_HSCROLL/WM_VSCROLL (as opposed to `onKey`'s relative
+//! entry point a native host drives from WM_HSCROLL/WM_VSCROLL (as opposed to `onKeystroke`'s relative
 //! `scrollBy`). The widget mapping is independent of the pixel `paint` path above — a win32-hosted
 //! ScrollViewer never engages `paintFn` (the OS clips/scrolls its real child HWNDs instead).
 //!
@@ -47,18 +47,20 @@
 //! translate (not row-quantized) while a very tall child no longer allocates a proportionally tall scratch.
 //! (rendering-projections.md §"The pixel scroll-origin primitive".)
 //!
-//! SCROLLBAR GUTTER — set `show_scrollbar = true` to reveal a 1-cell-wide proportional vertical gutter
+//! SCROLLBAR GUTTER — set `show_scrollbar = true` to reveal a proportional vertical gutter
 //! at the right edge of the viewer's rect. The gutter renders a thumb sized to `viewport_h / child_h`
 //! using the same glyphs as `ScrollBar` (▲/▼ arrows, █ thumb, ` ` track — or ascii7 equivalents). The
-//! child viewport is narrowed by 1 cell. The gutter takes no focus; the pointer drags it (`on_pointer_event`:
+//! child viewport is narrowed by the gutter's width (`gutterWidth`: one cell, or `scrollbar_thick` px in a
+//! pixel look). The gutter takes no focus; the pointer drags it (`on_pointer_event`:
 //! the thumb, a press on the track, the end arrows) and the wheel scrolls the content (`on_wheel`). When `child_h <= viewport_h` (no overflow),
 //! the gutter still renders but the thumb fills the full track (ratio = 1.0), signalling no scroll needed.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
-const KS = core.KeySentinel;
+const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 const pointer = @import("../input/pointer.zig");
 const Control = core.Control;
@@ -86,11 +88,11 @@ pub const ScrollViewer = struct {
     /// arranged in).
     step: u16 = 1,
     /// The measure-time `LayoutContext.line_height`, cached by `measureFn`: 1 in cell mode, the font's
-    /// line height (e.g. 8/16px) in pixel/native mode. `onKey` multiplies `step` by this to turn a
+    /// line height (e.g. 8/16px) in pixel/native mode. `onKeystroke` multiplies `step` by this to turn a
     /// cell-unit step into a pixel stride.
     line_h: u16 = 1,
-    /// When true, a 1-cell-wide vertical scrollbar gutter is rendered at the right edge of the viewer.
-    /// The child viewport is narrowed by 1 column to make room. The gutter takes no focus; it is dragged by the pointer.
+    /// When true, a vertical scrollbar gutter (`gutterWidth`) is rendered at the right edge of the viewer.
+    /// The child viewport is narrowed by its width to make room. The gutter takes no focus; it is dragged by the pointer.
     show_scrollbar: bool = false,
     // Reusable scratch surface for the off-screen child render.
     // Sized to (child_w × viewport_h) — a row-band covering only what will be blitted — not the full
@@ -136,12 +138,12 @@ pub const ScrollViewer = struct {
         .paints_subtree = true,
         // NATIVE widget mapping (rendering Projection 3, win32 P3 01KXK2Q6) — see the file-header doc
         // comment "NATIVE WIDGET MAPPING". Independent of `paint` above (a different backend).
-        .widget = widgetFn,
+        .native = .{ .widget = widgetFn },
         .content_view = contentViewFn,
     };
 
     pub fn init(alloc: std.mem.Allocator, child: *Control) ScrollViewer {
-        return .{ .control = .{ .vtable = &vtable, .role = .region, .on_key = onKey, .on_pointer_event = onPointer, .on_wheel = onWheel }, .child = child, .alloc = alloc };
+        return .{ .control = .{ .vtable = &vtable, .role = .region, .on_keystroke = onKeystroke, .on_pointer_event = onPointer, .on_wheel = onWheel }, .child = child, .alloc = alloc };
     }
 
     /// The native-widget projection (win32 P3): `.scrollviewer`, carrying the child's full measured
@@ -150,7 +152,7 @@ pub const ScrollViewer = struct {
     /// scrollbars (SetScrollInfo) without reaching into private fields.
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const ScrollViewer = @fieldParentPtr("control", c);
-        return .{ .kind = .scrollviewer, .content_w = self.child_w, .content_h = self.child_h, .scroll_x = self.scroll_x, .scroll_y = self.scroll_y };
+        return .{ .payload = .{ .scrollviewer = .{ .content_w = self.child_w, .content_h = self.child_h, .scroll_x = self.scroll_x, .scroll_y = self.scroll_y } } };
     }
 
     /// Where the child is shown: it was arranged at (0, 0) and the blit scrolls it, so its shown origin is
@@ -159,11 +161,7 @@ pub const ScrollViewer = struct {
     fn contentViewFn(c: *const Control) core.ContentView {
         const self: *const ScrollViewer = @fieldParentPtr("control", c);
         const r = c.rect;
-        const gutter: u16 = if (c.last_ctx) |lc| blk: {
-            if (lc.pixel == null) break :blk self.gutterW();
-            const cw = lc.textWidth(" ");
-            break :blk if (self.show_scrollbar and r.w >= 2 *| cw) cw else 0;
-        } else self.gutterW();
+        const gutter = self.gutterWidth();
         return .{
             .dx = @as(i32, r.x) - self.scroll_x,
             .dy = @as(i32, r.y) - self.scroll_y,
@@ -180,11 +178,9 @@ pub const ScrollViewer = struct {
 
     fn gutterGeom(self: *const ScrollViewer) ?Gutter {
         const r = self.control.rect;
-        var w: u32 = self.gutterW();
+        const w: u32 = self.gutterWidth();
         var arrow: u32 = 1;
         if (self.control.last_ctx) |lc| if (lc.pixel != null) {
-            const cw = lc.textWidth(" ");
-            w = if (self.show_scrollbar and r.w >= 2 *| cw) cw else 0;
             arrow = @max(lc.line_height, 1);
         };
         if (w == 0 or r.h == 0) return null;
@@ -207,7 +203,7 @@ pub const ScrollViewer = struct {
         const ratio: f32 = std.math.clamp(@as(f32, @floatFromInt(view_h)) / child_h_f, 0.0, 1.0);
         const raw_len: u32 = @intFromFloat(@max(1.0, @round(ratio * @as(f32, @floatFromInt(track_h)))));
         const thumb_h = @min(raw_len, track_h);
-        return .{ .thumb_h = thumb_h, .travel = track_h - thumb_h, .max_scroll = if (child_h > view_h) child_h - view_h else 0 };
+        return .{ .thumb_h = thumb_h, .travel = track_h - thumb_h, .max_scroll = child_h -| view_h };
     }
 
     /// The thumb's top within the track for the current offset.
@@ -262,7 +258,10 @@ pub const ScrollViewer = struct {
             },
             .move => {
                 if (!self.dragging) return false;
-                const g = self.gutterGeom() orelse return false;
+                const g = self.gutterGeom() orelse {
+                    self.dragging = false; // the gutter went away mid-drag: nothing left to drag
+                    return false;
+                };
                 self.scrollToThumb(g, @as(i64, ev.y) - g.arrow - self.drag_grab);
                 return true;
             },
@@ -283,7 +282,11 @@ pub const ScrollViewer = struct {
         const lh: i32 = @max(self.line_h, 1);
         const dy = self.wheel_y.take(ev.dy, ev.unit, .{ .per_line = lh, .per_page = @max(@as(i32, vp.h) - lh, 1) });
         const dx = self.wheel_x.take(ev.dx, ev.unit, .{ .per_line = lh, .per_page = @max(@as(i32, vp.w) - lh, 1) });
-        if (dx == 0 and dy == 0) return false;
+        if (dx == 0 and dy == 0) {
+            // A fraction of a unit, kept for the next delta: taken (so a touchpad's small deltas do not leak
+            // to an enclosing scroller one fraction at a time) unless every axis it is on is at that limit.
+            return self.partialWheelTaken(ev, vp);
+        }
         const ox = self.scroll_x;
         const oy = self.scroll_y;
         self.scrollBy(dx, dy);
@@ -293,22 +296,44 @@ pub const ScrollViewer = struct {
         return false;
     }
 
+    /// The `pointer-model.md` at_limit rule for a wheel delta too small to move a whole unit: taken unless
+    /// every axis it pushes on is already at that limit (whose remainder is dropped).
+    fn partialWheelTaken(self: *ScrollViewer, ev: pointer.WheelEvent, vp: Size) bool {
+        const max_x: u16 = self.child_w -| vp.w;
+        const max_y: u16 = self.child_h -| vp.h;
+        var taken = false;
+        if (ev.dy != 0) {
+            const at_limit = if (ev.dy > 0) self.scroll_y >= max_y else self.scroll_y == 0;
+            if (at_limit) self.wheel_y.reset() else taken = true;
+        }
+        if (ev.dx != 0) {
+            const at_limit = if (ev.dx > 0) self.scroll_x >= max_x else self.scroll_x == 0;
+            if (at_limit) self.wheel_x.reset() else taken = true;
+        }
+        return taken;
+    }
+
     pub fn deinit(self: *ScrollViewer) void {
         if (self.scratch) |*s| s.deinit(self.alloc);
         self.scratch = null;
     }
 
-    /// The width of the scrollbar gutter: 1 when show_scrollbar is true and there's room, else 0.
-    fn gutterW(self: *const ScrollViewer) u16 {
+    /// The width of the scrollbar gutter in the unit the tree was measured in: `scrollbarThick()` of the
+    /// last measure context (one cell in the cell look, `scrollbar_thick` px in a pixel look) when
+    /// `show_scrollbar` is set and the content keeps at least as much room beside it, else 0. The ONE
+    /// place the width is decided: the viewport, `contentViewFn`, `gutterGeom` and both paints read it.
+    fn gutterWidth(self: *const ScrollViewer) u16 {
         if (!self.show_scrollbar) return 0;
-        const vp = self.control.rect;
-        return if (vp.w >= 2) 1 else 0;
+        // `scrollbarThick()` under a pixel look; a context with no `PixelMetrics` (the software pixel one)
+        // keeps a cell-wide strip, `textWidth(" ")` (1 in the cell look).
+        const t: u16 = if (self.control.last_ctx) |lc| (if (lc.pixel != null) lc.scrollbarThick() else @max(lc.textWidth(" "), 1)) else 1;
+        return if (t > 0 and self.control.rect.w >= 2 *| t) t else 0;
     }
 
     /// The child viewport width (viewer width minus the gutter, if any).
     fn childViewW(self: *const ScrollViewer) u16 {
         const vp = self.control.rect;
-        return vp.w -| self.gutterW();
+        return vp.w -| self.gutterWidth();
     }
 
     fn viewport(self: *const ScrollViewer) Size {
@@ -318,33 +343,75 @@ pub const ScrollViewer = struct {
     /// Clamp the scroll offset so the viewport never scrolls past the child's content.
     fn clampScroll(self: *ScrollViewer) void {
         const vp = self.viewport();
-        const max_x: u16 = if (self.child_w > vp.w) self.child_w - vp.w else 0;
-        const max_y: u16 = if (self.child_h > vp.h) self.child_h - vp.h else 0;
+        const max_x: u16 = self.child_w -| vp.w;
+        const max_y: u16 = self.child_h -| vp.h;
         self.scroll_x = @min(self.scroll_x, max_x);
         self.scroll_y = @min(self.scroll_y, max_y);
     }
 
-    fn onKey(c: *Control, key: u21) bool {
+    fn onKeystroke(c: *Control, ks: Keystroke) bool {
         const self: *ScrollViewer = @fieldParentPtr("control", c);
-        const vp = self.viewport();
-        const page: u16 = if (vp.h > 1) vp.h - 1 else 1; // PageUp/Down leave one row of overlap
-        // Arrow stride: `step` (lines/cols) × `line_h` (1 in cell mode ⇒ unchanged; the font's line
-        // height in pixel mode ⇒ a whole-line pixel stride instead of a 1px crawl). Saturating so a
-        // large step/line_h combination clamps instead of wrapping.
-        const stride: i32 = @as(i32, self.step *| self.line_h);
-        // An arrow on an axis with no scroll range is declined (the ring may move); on an axis that has
-        // one it is kept even at the limit, so a held arrow does not run on into the next control.
-        const can_x = self.child_w > vp.w;
-        const can_y = self.child_h > vp.h;
-        switch (key) {
-            KS.up, 'k' => if (can_y) self.scrollBy(0, -stride) else return false, // Up
-            KS.down, 'j' => if (can_y) self.scrollBy(0, stride) else return false, // Down
-            KS.left => if (can_x) self.scrollBy(-stride, 0) else return false, // Left
-            KS.right => if (can_x) self.scrollBy(stride, 0) else return false, // Right
-            KS.pgup => self.scrollBy(0, -@as(i32, page)), // PageUp
-            KS.pgdn => self.scrollBy(0, @as(i32, page)), // PageDown
-            else => return false,
+        switch (ks) {
+            .text => |cp| switch (cp) {
+                'k' => return self.keyUp(),
+                'j' => return self.keyDown(),
+                else => return false,
+            },
+            .chord => |ch| switch (ch.key) {
+                .arrow_up => return self.keyUp(),
+                .arrow_down => return self.keyDown(),
+                .arrow_left => return self.keyLeft(),
+                .arrow_right => return self.keyRight(),
+                .page_up => return self.keyPage(-1),
+                .page_down => return self.keyPage(1),
+                else => return false,
+            },
         }
+    }
+
+    /// Arrow stride: `step` (lines/cols) × `line_h` (1 in cell mode ⇒ unchanged; the font's line
+    /// height in pixel mode ⇒ a whole-line pixel stride instead of a 1px crawl). Saturating so a
+    /// large step/line_h combination clamps instead of wrapping.
+    fn arrowStride(self: *const ScrollViewer) i32 {
+        return @as(i32, self.step *| self.line_h);
+    }
+
+    // An arrow on an axis with no scroll range is declined (the ring may move); on an axis that has
+    // one it is kept even at the limit, so a held arrow does not run on into the next control.
+
+    /// Up / 'k'.
+    fn keyUp(self: *ScrollViewer) bool {
+        if (self.child_h <= self.viewport().h) return false;
+        self.scrollBy(0, -self.arrowStride());
+        return true;
+    }
+
+    /// Down / 'j'.
+    fn keyDown(self: *ScrollViewer) bool {
+        if (self.child_h <= self.viewport().h) return false;
+        self.scrollBy(0, self.arrowStride());
+        return true;
+    }
+
+    fn keyLeft(self: *ScrollViewer) bool {
+        if (self.child_w <= self.viewport().w) return false;
+        self.scrollBy(-self.arrowStride(), 0);
+        return true;
+    }
+
+    fn keyRight(self: *ScrollViewer) bool {
+        if (self.child_w <= self.viewport().w) return false;
+        self.scrollBy(self.arrowStride(), 0);
+        return true;
+    }
+
+    /// PageUp / PageDown: one viewport less a line (`line_h`, the wheel's page too) of overlap, at least 1.
+    /// Declined with no vertical range, like the arrows, so an enclosing scroller or the host sees the key.
+    fn keyPage(self: *ScrollViewer, dir: i32) bool {
+        const vp = self.viewport();
+        if (self.child_h <= vp.h) return false;
+        const page: u16 = @max(vp.h -| self.line_h, 1);
+        self.scrollBy(0, dir * @as(i32, page));
         return true;
     }
 
@@ -389,14 +456,14 @@ pub const ScrollViewer = struct {
     }
 
     fn applyDelta(v: u16, d: i32) u16 {
-        const nv = @as(i32, v) + d;
-        if (nv < 0) return 0;
-        return @intCast(nv);
+        // A wheel can deliver any i32 (`prism_tree_pointer_wheel`), so the sum is clamped to u16 range
+        // before the cast, not only below.
+        return @intCast(std.math.clamp(@as(i64, v) + d, 0, std.math.maxInt(u16)));
     }
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *ScrollViewer = @fieldParentPtr("control", c);
-        // Cache the projection's line height for onKey's pixel-mode arrow stride (1 in cell mode, the
+        // Cache the projection's line height for onKeystroke's pixel-mode arrow stride (1 in cell mode, the
         // font's line height in pixel/native mode — see `line_h`'s doc comment).
         self.line_h = @max(ctx.line_height, 1);
         // Measure the child with a LARGE avail so it takes its natural (possibly oversized) extent —
@@ -458,7 +525,7 @@ pub const ScrollViewer = struct {
         scratch.origin_y = 0; // reset after render (surface is reused; leave it neutral)
         // Blit the band (rows 0..vp_h of the scratch = rows scroll_y..scroll_y+vp_h of the child)
         // into the real surface at the viewer's rect, applying horizontal scroll offset.
-        const gw = self.gutterW();
+        const gw = self.gutterWidth();
         const content_w = r.w -| gw;
         var dy: u16 = 0;
         while (dy < r.h) : (dy += 1) {
@@ -491,10 +558,9 @@ pub const ScrollViewer = struct {
         const accent = s.theme.color(.accent);
         const track_col = s.theme.color(.border);
         const fg_col = s.theme.color(.fg);
-        const uni = core.glyphs.current() == .unicode or core.glyphs.current() == .cp437;
-        const up_g: []const u8 = if (uni) "▲" else "^";
-        const dn_g: []const u8 = if (uni) "▼" else "v";
-        const thumb_g: []const u8 = if (uni) "█" else "#";
+        const up_g = core.glyphs.set(.spin_up);
+        const dn_g = core.glyphs.set(.spin_down);
+        const thumb_g = core.glyphs.set(.thumb_v);
 
         _ = render.drawText(s, gx, r.y, gx + 1, up_g, fg_col);
         if (vp_h >= 2)
@@ -541,10 +607,8 @@ pub const ScrollViewer = struct {
         const bg = painter.resolveColor(.default, true);
         painter.fillRect(r, bg);
 
-        // Pixel gutter width: one cell wide when the scrollbar is shown AND there's room for content beside
-        // it. (Computed locally in pixels — the cell-unit `gutterW` serves the cell path.)
-        const cw = @as(u32, ps.metrics.font.cell_w);
-        const gutter_px: u32 = if (self.show_scrollbar and r.w >= 2 *| cw) cw else 0;
+        // Pixel gutter width: the same `gutterWidth()` the viewport, `contentViewFn` and `gutterGeom` read.
+        const gutter_px: u32 = self.gutterWidth();
         const content_w = r.w -| gutter_px;
         const vp_h = r.h;
 
@@ -559,7 +623,10 @@ pub const ScrollViewer = struct {
         // scroll-origin primitive".
         child_blit: {
             if (content_w == 0 or self.child_w == 0 or self.child_h == 0) break :child_blit;
-            const lh: u32 = @max(@as(u32, ps.metrics.line_height), 1);
+            // The band origin must land on the CELL grid (the adapter's rows are indivisible), and the grid is
+            // the bitmap face's: for an atlas surface that is not the text line height. This is the very height
+            // `CellAdapter.setOriginY` snaps to, so `origin_px` below is what it sets and `rem` stays true.
+            const lh: u32 = @max(@as(u32, ps.cellFont().cellH()), 1);
             const origin_px: u32 = (@as(u32, self.scroll_y) / lh) * lh; // cell-aligned floor of scroll_y
             const rem: u32 = @as(u32, self.scroll_y) - origin_px; // sub-cell remainder ∈ [0, lh)
             // Band height = viewport + one line of overhang (covers the remainder so the topmost visible line
@@ -573,11 +640,11 @@ pub const ScrollViewer = struct {
                 break :child_blit;
             };
             defer pscr.deinit(self.alloc);
-            // The scratch must paint with the SAME pixel theme/metrics/atlas as the real surface, and force
+            // The scratch must paint with the SAME pixel theme and faces as the real surface, and force
             // the native backend (we want the child's pixel look, not a cell fallback, in the scratch).
             pscr.theme = ps.theme;
             pscr.metrics = ps.metrics;
-            pscr.atlas = ps.atlas;
+            pscr.cell_metrics = ps.cell_metrics;
             pscr.backend_policy = .{ .override = .native };
             var adapter = pixel_surface.CellAdapter.init(self.alloc, &pscr) catch {
                 self.child_composite_oom += 1;
@@ -588,8 +655,7 @@ pub const ScrollViewer = struct {
             // leaves), the CELL adapter surface folds cell-row writes (paintless/cell subtrees). Both fold to
             // the SAME absolute origin (`origin_px == cell_origin·lh`), so a mixed cell/native child bands
             // coherently — a native leaf and a cell sibling land at matching band rows.
-            pscr.origin_y = origin_px;
-            adapter.surface.origin_y = @intCast(origin_px / lh);
+            std.debug.assert(adapter.setOriginY(origin_px) == origin_px); // origin_px is cell-aligned, so nothing snaps
             // Render the child's cell tree (harmless blanks for native leaves — never flushed), then paint
             // its native subtree over it. This is the surface-root pipeline applied to the child alone, so a
             // child that is itself a mixed cell/native tree composites exactly as it would at the top level.
@@ -637,31 +703,9 @@ pub const ScrollViewer = struct {
         painter.fillRect(.{ .x = gx, .y = r.y, .w = gutter_px, .h = r.h }, track_col);
 
         const arrow_h = @min(ch, r.h);
-        // ▲ up arrow: apex at the top-centre, base along the bottom of the top zone.
-        if (arrow_h >= 1) {
-            painter.fillTriangle(
-                gx +| gutter_px / 2,
-                r.y,
-                gx,
-                r.y +| arrow_h -| 1,
-                gx +| gutter_px -| 1,
-                r.y +| arrow_h -| 1,
-                fg,
-            );
-        }
-        // ▼ down arrow: base along the top of the bottom zone, apex at the bottom-centre.
-        if (r.h > arrow_h) {
-            const by = r.y +| r.h -| arrow_h; // top of the bottom arrow zone
-            painter.fillTriangle(
-                gx,
-                by,
-                gx +| gutter_px -| 1,
-                by,
-                gx +| gutter_px / 2,
-                r.y +| r.h -| 1,
-                fg,
-            );
-        }
+        // ▲ in the top zone, ▼ in the bottom zone (when there is room for both).
+        if (arrow_h >= 1) painter.arrowIn(.{ .x = gx, .y = r.y, .w = gutter_px, .h = arrow_h }, .up, fg);
+        if (r.h > arrow_h) painter.arrowIn(.{ .x = gx, .y = r.y +| r.h -| arrow_h, .w = gutter_px, .h = arrow_h }, .down, fg);
 
         // Thumb: proportional to viewport/content, positioned by scroll fraction, within the track between
         // the two arrow zones. Needs room for a track between arrows; otherwise the arrows fill the gutter.
@@ -675,7 +719,7 @@ pub const ScrollViewer = struct {
         }
     }
 
-    fn childrenFn(c: *const Control) []const *Control {
+    fn childrenFn(c: *Control) []const *Control {
         const self: *const ScrollViewer = @fieldParentPtr("control", c);
         return (&self.child)[0..1];
     }
@@ -730,8 +774,8 @@ test "ScrollViewer: scrolling the offset moves the visible content" {
     _ = sv.control.measure(.{ .w = 4, .h = 2 }, core.layout.cell);
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 2 });
     // scroll down two rows: now C/D are visible at the top of the viewport
-    _ = sv.control.on_key.?(&sv.control, KS.down); // Down
-    _ = sv.control.on_key.?(&sv.control, KS.down); // Down
+    _ = sv.control.keystroke(Keystroke.key(.arrow_down)); // Down
+    _ = sv.control.keystroke(Keystroke.key(.arrow_down)); // Down
     try testing.expectEqual(@as(u16, 2), sv.scroll_y);
     var s = try Surface.init(testing.allocator, 10, 10);
     defer s.deinit(testing.allocator);
@@ -750,10 +794,10 @@ test "ScrollViewer: the offset clamps to child_extent − viewport (no over-scro
     _ = sv.control.measure(.{ .w = 4, .h = 2 }, core.layout.cell);
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 2 }); // viewport 2 tall
     // hammer Down far past the end: max scroll = 5 - 2 = 3
-    for (0..20) |_| _ = sv.control.on_key.?(&sv.control, KS.down);
+    for (0..20) |_| _ = sv.control.keystroke(Keystroke.key(.arrow_down));
     try testing.expectEqual(@as(u16, 3), sv.scroll_y); // clamped at 3, not 17
     // Up past the top clamps at 0
-    for (0..20) |_| _ = sv.control.on_key.?(&sv.control, KS.up);
+    for (0..20) |_| _ = sv.control.keystroke(Keystroke.key(.arrow_up));
     try testing.expectEqual(@as(u16, 0), sv.scroll_y);
 }
 
@@ -776,11 +820,11 @@ test "ScrollViewer: pixel-mode arrow key scrolls by line_h, not 1px" {
     sv.control.arrange(.{ .x = 0, .y = 0, .w = W, .h = H });
 
     // One Down press advances a WHOLE line (8px) — before this fix it advanced 1px regardless of mode.
-    _ = sv.control.on_key.?(&sv.control, KS.down);
+    _ = sv.control.keystroke(Keystroke.key(.arrow_down));
     try testing.expectEqual(@as(u16, 8), sv.scroll_y);
 
     // Hammering Down still clamps at child_h(32) − viewport_h(16) = 16, not a runaway overshoot.
-    for (0..10) |_| _ = sv.control.on_key.?(&sv.control, KS.down);
+    for (0..10) |_| _ = sv.control.keystroke(Keystroke.key(.arrow_down));
     try testing.expectEqual(@as(u16, 16), sv.scroll_y);
 }
 
@@ -794,7 +838,7 @@ test "ScrollViewer: cell-mode arrow-key stride is unaffected by the pixel-mode s
     _ = sv.control.measure(.{ .w = 4, .h = 2 }, core.layout.cell);
     try testing.expectEqual(@as(u16, 1), sv.line_h); // cell ctx ⇒ line_height 1 ⇒ stride unchanged
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 2 });
-    _ = sv.control.on_key.?(&sv.control, KS.down); // Down: still a single cell row
+    _ = sv.control.keystroke(Keystroke.key(.arrow_down)); // Down: still a single cell row
     try testing.expectEqual(@as(u16, 1), sv.scroll_y);
 }
 
@@ -804,13 +848,13 @@ test "ScrollViewer: maps to WidgetKind.scrollviewer, carrying content extent + s
     defer sv.deinit();
     _ = sv.control.measure(.{ .w = 4, .h = 2 }, core.layout.cell);
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 2 });
-    _ = sv.control.on_key.?(&sv.control, KS.down); // Down: scroll_y becomes nonzero (clamped by content)
-    const wgt = sv.control.vtable.widget.?(&sv.control);
-    try testing.expectEqual(core.WidgetKind.scrollviewer, wgt.kind);
-    try testing.expectEqual(sv.child_w, wgt.content_w);
-    try testing.expectEqual(sv.child_h, wgt.content_h);
-    try testing.expectEqual(sv.scroll_x, wgt.scroll_x);
-    try testing.expectEqual(sv.scroll_y, wgt.scroll_y);
+    _ = sv.control.keystroke(Keystroke.key(.arrow_down)); // Down: scroll_y becomes nonzero (clamped by content)
+    const wgt = sv.control.nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.scrollviewer, wgt.kind());
+    try testing.expectEqual(sv.child_w, wgt.payload.scrollviewer.content_w);
+    try testing.expectEqual(sv.child_h, wgt.payload.scrollviewer.content_h);
+    try testing.expectEqual(sv.scroll_x, wgt.payload.scrollviewer.scroll_x);
+    try testing.expectEqual(sv.scroll_y, wgt.payload.scrollviewer.scroll_y);
 }
 
 test "ScrollViewer.setScroll: sets the ABSOLUTE offset, clamped to child_extent − viewport" {
@@ -826,7 +870,7 @@ test "ScrollViewer.setScroll: sets the ABSOLUTE offset, clamped to child_extent 
     sv.setScroll(0, 2);
     try testing.expectEqual(@as(u16, 2), sv.scroll_y);
 
-    // Past the end clamps to child_h - viewport_h (3), same clamp `scrollBy`/onKey honor.
+    // Past the end clamps to child_h - viewport_h (3), same clamp `scrollBy`/onKeystroke honor.
     sv.setScroll(0, 999);
     try testing.expectEqual(@as(u16, 3), sv.scroll_y);
 }
@@ -867,9 +911,8 @@ test "ScrollViewer: show_scrollbar narrows the child viewport by 1 column" {
 }
 
 test "ScrollViewer: gutter thumb is proportional to viewport/content ratio (ascii7 tier)" {
-    const saved = core.glyphs.mode;
-    core.glyphs.force(.ascii7);
-    defer core.glyphs.mode = saved;
+    const restore = core.glyphs.force(.ascii7);
+    defer restore.restore();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -898,9 +941,8 @@ test "ScrollViewer: gutter thumb is proportional to viewport/content ratio (asci
 }
 
 test "ScrollViewer: gutter thumb moves down when scrolled to the bottom" {
-    const saved = core.glyphs.mode;
-    core.glyphs.force(.ascii7);
-    defer core.glyphs.mode = saved;
+    const restore = core.glyphs.force(.ascii7);
+    defer restore.restore();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -913,7 +955,7 @@ test "ScrollViewer: gutter thumb moves down when scrolled to the bottom" {
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 5 });
     // scroll to the bottom (max_scroll = 10 - 4 = 6, since show_scrollbar reduces child viewport by 1 col
     // but NOT height — height is still 5; actual vp_h = 5)
-    for (0..20) |_| _ = sv.control.on_key.?(&sv.control, KS.down); // scroll past end
+    for (0..20) |_| _ = sv.control.keystroke(Keystroke.key(.arrow_down)); // scroll past end
     var s = try Surface.init(testing.allocator, 5, 6);
     defer s.deinit(testing.allocator);
     sv.control.render(&s);
@@ -933,7 +975,7 @@ test "ScrollViewer: show_scrollbar=false (default) — gutter not drawn, full wi
     defer sv.deinit();
     // default: show_scrollbar = false
     try testing.expect(!sv.show_scrollbar);
-    try testing.expectEqual(@as(u16, 0), sv.gutterW());
+    try testing.expectEqual(@as(u16, 0), sv.gutterWidth());
 }
 
 // ── row-band scratch test ────────────────────────────────────────────────────────────────────────
@@ -975,7 +1017,7 @@ test "ScrollViewer: row-band scratch — huge child does not allocate a full-ext
 
     // Scroll down 3 rows and verify band content shifts.
     // labels[i] = A(i%3==0), B(i%3==1), C(i%3==2); rows 3..7 = A, B, C, A, B.
-    for (0..3) |_| _ = sv.control.on_key.?(&sv.control, KS.down);
+    for (0..3) |_| _ = sv.control.keystroke(Keystroke.key(.arrow_down));
     @memset(s.cells, .{});
     sv.control.render(&s);
     try testing.expectEqualStrings("A", s.at(0, 0).glyph()); // row 3 (3%3==0 → A) → viewport row 0
@@ -1041,19 +1083,8 @@ const PixelPainter = pixel_surface.PixelPainter;
 const CellAdapter = pixel_surface.CellAdapter;
 const Rgba = pixel_surface.Rgba;
 
-/// A pixel-capable theme (pixel != null ⇒ `paintEngages` true when native_paint is set). Cell tokens
+/// A pixel-capable theme (pixel != null ⇒ `paintEngages` true). Cell tokens
 /// match `theme.default` (black/green identity); `.accent` = yellow (the scrollbar thumb ink).
-const sv_native_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .green,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
 /// A cell-only theme (pixel == null): `paintEngages` returns false → paintFn is a no-op.
 const sv_cell_theme = core.Theme{
     .bg = .black,
@@ -1088,7 +1119,7 @@ const BandStub = struct {
         _ = c;
         _ = s;
     }
-    fn kids(c: *const Control) []const *Control {
+    fn kids(c: *Control) []const *Control {
         _ = c;
         return &.{};
     }
@@ -1110,7 +1141,6 @@ test "ScrollViewer native paint: vertical scroll blits the correct child band; s
     var sp = StackPanel.init(&kids);
     var sv = ScrollViewer.init(testing.allocator, &sp.control);
     defer sv.deinit();
-    core.setNativePaintAll(&sv.control); // native_paint on the whole tree (the harness's job)
 
     const pctx = pixel_surface.layoutContext(pixel_surface.font8x8_metrics);
     const W: u16 = 16;
@@ -1126,7 +1156,7 @@ test "ScrollViewer native paint: vertical scroll blits the correct child band; s
 
     // scroll_y = 0: band0 (red) at rows 0..7, band1 (green) at rows 8..15.
     sv.control.render(&adapter.surface);
-    pixel_surface.paintSurface(&sv.control, &ps, &sv_native_theme, &adapter);
+    pixel_surface.paintSurface(&sv.control, &ps, &pxt.native_theme, &adapter);
     try testing.expectEqual(dpt.resolveCell(.red, false), ps.get(0, 0));
     try testing.expectEqual(dpt.resolveCell(.green, false), ps.get(0, 8));
 
@@ -1134,7 +1164,7 @@ test "ScrollViewer native paint: vertical scroll blits the correct child band; s
     sv.scroll_y = 8;
     @memset(ps.pixels, 0);
     sv.control.render(&adapter.surface);
-    pixel_surface.paintSurface(&sv.control, &ps, &sv_native_theme, &adapter);
+    pixel_surface.paintSurface(&sv.control, &ps, &pxt.native_theme, &adapter);
     try testing.expectEqual(dpt.resolveCell(.green, false), ps.get(0, 0));
     try testing.expectEqual(dpt.resolveCell(.blue, false), ps.get(0, 8));
 }
@@ -1148,7 +1178,6 @@ test "ScrollViewer native paint: SUB-CELL scroll shifts content by the exact pix
     var sp = StackPanel.init(&kids);
     var sv = ScrollViewer.init(testing.allocator, &sp.control);
     defer sv.deinit();
-    core.setNativePaintAll(&sv.control);
 
     const pctx = pixel_surface.layoutContext(pixel_surface.font8x8_metrics);
     const W: u16 = 8;
@@ -1167,7 +1196,7 @@ test "ScrollViewer native paint: SUB-CELL scroll shifts content by the exact pix
     // so content translates by EXACTLY 4px: the red→green boundary (content row 8) lands at viewport row 8−4=4.
     sv.scroll_y = 4;
     sv.control.render(&adapter.surface);
-    pixel_surface.paintSurface(&sv.control, &ps, &sv_native_theme, &adapter);
+    pixel_surface.paintSurface(&sv.control, &ps, &pxt.native_theme, &adapter);
     try testing.expectEqual(dpt.resolveCell(.red, false), ps.get(0, 3)); // still red just above the boundary
     try testing.expectEqual(dpt.resolveCell(.green, false), ps.get(0, 4)); // green begins at viewport row 4
 }
@@ -1183,7 +1212,6 @@ test "ScrollViewer native paint: content outside the viewport is clipped (pixel 
     var sp = StackPanel.init(&kids);
     var sv = ScrollViewer.init(testing.allocator, &sp.control);
     defer sv.deinit();
-    core.setNativePaintAll(&sv.control);
 
     const pctx = pixel_surface.layoutContext(pixel_surface.font8x8_metrics);
     // Surface 16×24; viewport placed at y=4, only 16px tall → rows [0,4) and [20,24) are OUTSIDE it.
@@ -1196,7 +1224,7 @@ test "ScrollViewer native paint: content outside the viewport is clipped (pixel 
     var adapter = try CellAdapter.init(testing.allocator, &ps);
     defer adapter.deinit(testing.allocator);
     sv.control.render(&adapter.surface);
-    pixel_surface.paintSurface(&sv.control, &ps, &sv_native_theme, &adapter);
+    pixel_surface.paintSurface(&sv.control, &ps, &pxt.native_theme, &adapter);
 
     // The top of the viewport (y=4) shows band0 (red) — the composite landed at the arranged origin.
     try testing.expectEqual(dpt.resolveCell(.red, false), ps.get(0, 4));
@@ -1214,7 +1242,6 @@ test "ScrollViewer native paint: paintFn is a no-op under a cell-only theme (dua
     var sp = StackPanel.init(&kids);
     var sv = ScrollViewer.init(testing.allocator, &sp.control);
     defer sv.deinit();
-    sv.control.native_paint = true;
     try testing.expect(!sv.control.paintEngages(&sv_cell_theme)); // cell theme ⇒ paint does NOT engage
 
     const pctx = pixel_surface.layoutContext(pixel_surface.font8x8_metrics);
@@ -1244,7 +1271,6 @@ test "ScrollViewer native paint: pixel scrollbar thumb renders and moves down wh
     var sv = ScrollViewer.init(testing.allocator, &sp.control);
     defer sv.deinit();
     sv.show_scrollbar = true;
-    core.setNativePaintAll(&sv.control);
 
     const pctx = pixel_surface.layoutContext(pixel_surface.font8x8_metrics);
     const W: u16 = 24;
@@ -1270,14 +1296,14 @@ test "ScrollViewer native paint: pixel scrollbar thumb renders and moves down wh
 
     // scroll_y = 0 → thumb sits at the top of the track.
     sv.control.render(&adapter.surface);
-    pixel_surface.paintSurface(&sv.control, &ps, &sv_native_theme, &adapter);
+    pixel_surface.paintSurface(&sv.control, &ps, &pxt.native_theme, &adapter);
     const top0 = firstAccentRow(&ps, gx, accent) orelse return error.NoThumbAtTop;
 
     // scroll to the bottom (max = child_h - vp_h = 40) → thumb slides DOWN the track.
     sv.scroll_y = 40;
     @memset(ps.pixels, 0);
     sv.control.render(&adapter.surface);
-    pixel_surface.paintSurface(&sv.control, &ps, &sv_native_theme, &adapter);
+    pixel_surface.paintSurface(&sv.control, &ps, &pxt.native_theme, &adapter);
     const top1 = firstAccentRow(&ps, gx, accent) orelse return error.NoThumbAtBottom;
 
     try testing.expect(top1 > top0); // the thumb moved down when scrolled
@@ -1289,7 +1315,7 @@ test "ScrollViewer: the native paint vtable + paints_subtree leaf flag are wired
     defer sv.deinit();
     try testing.expect(sv.control.hasPaint()); // a pixel paint body exists (Projection 2)
     try testing.expect(sv.control.paintsSubtree()); // it owns its child's paint — the walk does not recurse
-    try testing.expect(sv.control.vtable.widget != null); // ALSO maps to a win32 native widget (Projection 3)
+    try testing.expect(sv.control.hasNativeWidget()); // ALSO maps to a win32 native widget (Projection 3)
 }
 
 // ── child-composite OOM signal (01KXMRZ) ────────────────────────────────────────────────────────
@@ -1310,14 +1336,13 @@ test "ScrollViewer: the native paint vtable + paints_subtree leaf flag are wired
 // runs. The destination `PixelSurface`/`PixelPainter` are built on a separate, healthy allocator
 // (`testing.allocator`) — only the ScrollViewer's own private scratch is starved.
 
-test "ScrollViewer paintFn: PixelSurface scratch OOM (scroll_viewer.zig:428) increments child_composite_oom" {
+test "ScrollViewer paintFn: PixelSurface scratch OOM (the band `PixelSurface.init`) increments child_composite_oom" {
     // fail_index = 0: the VERY FIRST allocation `self.alloc` sees fails — that's the `PixelSurface.init`
-    // call at the top of the child_blit block (scroll_viewer.zig:428).
+    // call at the top of the child_blit block.
     var failing = std.testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
     var t = TextBlock.init("x");
     var sv = ScrollViewer.init(failing.allocator(), &t.control);
     defer sv.deinit();
-    core.setNativePaintAll(&sv.control);
 
     const pctx = pixel_surface.layoutContext(pixel_surface.font8x8_metrics);
     _ = sv.control.measure(.{ .w = 16, .h = 8 }, pctx);
@@ -1328,19 +1353,18 @@ test "ScrollViewer paintFn: PixelSurface scratch OOM (scroll_viewer.zig:428) inc
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 16, .h = 8 });
 
     try testing.expectEqual(@as(u64, 0), sv.child_composite_oom);
-    sv.control.paint(&painter, sv.control.rect, &sv_native_theme);
+    sv.control.paint(&painter, sv.control.rect, &pxt.native_theme);
     try testing.expectEqual(@as(u64, 1), sv.child_composite_oom); // the miss is now LOUD
 }
 
-test "ScrollViewer paintFn: CellAdapter scratch OOM (scroll_viewer.zig:436) increments child_composite_oom" {
+test "ScrollViewer paintFn: CellAdapter scratch OOM (the `CellAdapter.init` cell Surface) increments child_composite_oom" {
     // fail_index = 1: the FIRST allocation (PixelSurface.init, the pixel band) succeeds; the SECOND
-    // (CellAdapter.init's cell Surface, scroll_viewer.zig:436) fails. Isolates the SECOND swallow site
+    // (CellAdapter.init's cell Surface) fails. Isolates the SECOND swallow site
     // from the first — both `catch` arms must independently signal, not just the earlier one.
     var failing = std.testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 1 });
     var t = TextBlock.init("x");
     var sv = ScrollViewer.init(failing.allocator(), &t.control);
     defer sv.deinit();
-    core.setNativePaintAll(&sv.control);
 
     const pctx = pixel_surface.layoutContext(pixel_surface.font8x8_metrics);
     _ = sv.control.measure(.{ .w = 16, .h = 8 }, pctx);
@@ -1351,7 +1375,7 @@ test "ScrollViewer paintFn: CellAdapter scratch OOM (scroll_viewer.zig:436) incr
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 16, .h = 8 });
 
     try testing.expectEqual(@as(u64, 0), sv.child_composite_oom);
-    sv.control.paint(&painter, sv.control.rect, &sv_native_theme);
+    sv.control.paint(&painter, sv.control.rect, &pxt.native_theme);
     try testing.expectEqual(@as(u64, 1), sv.child_composite_oom); // the SECOND site is loud too
 }
 
@@ -1361,7 +1385,6 @@ test "ScrollViewer paintFn: a HEALTHY allocator never increments child_composite
     var t = TextBlock.init("x");
     var sv = ScrollViewer.init(testing.allocator, &t.control);
     defer sv.deinit();
-    core.setNativePaintAll(&sv.control);
 
     const pctx = pixel_surface.layoutContext(pixel_surface.font8x8_metrics);
     _ = sv.control.measure(.{ .w = 16, .h = 8 }, pctx);
@@ -1371,7 +1394,7 @@ test "ScrollViewer paintFn: a HEALTHY allocator never increments child_composite
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 16, .h = 8 });
 
-    sv.control.paint(&painter, sv.control.rect, &sv_native_theme);
+    sv.control.paint(&painter, sv.control.rect, &pxt.native_theme);
     try testing.expectEqual(@as(u64, 0), sv.child_composite_oom);
 }
 
@@ -1383,6 +1406,21 @@ fn wheelOf(c: *Control, dy: i32, unit: pointer.WheelUnit) bool {
 
 fn ptr(c: *Control, phase: pointer.Phase, x: i32, y: i32) bool {
     return c.on_pointer_event.?(c, .{ .phase = phase, .x = x, .y = y }, .{});
+}
+
+test "ScrollViewer wheel: a pixel wheel past the bottom of a 65535-row child clamps to the end, no overflow" {
+    var t = TextBlock.init("x");
+    var sv = ScrollViewer.init(testing.allocator, &t.control);
+    defer sv.deinit();
+    sv.child_h = std.math.maxInt(u16);
+    sv.control.rect = .{ .x = 0, .y = 0, .w = 10, .h = 5 };
+    sv.setScroll(0, std.math.maxInt(u16)); // clamped to the bottom
+    const bottom = sv.scroll_y;
+    try testing.expectEqual(@as(u16, std.math.maxInt(u16) - 5), bottom);
+    _ = wheelOf(&sv.control, 2000, .pixel); // scroll_y + 2000 > 65535: a plain `@intCast` panics here
+    try testing.expectEqual(bottom, sv.scroll_y);
+    _ = wheelOf(&sv.control, std.math.maxInt(i32), .pixel);
+    try testing.expectEqual(bottom, sv.scroll_y);
 }
 
 test "ScrollViewer wheel: one notch scrolls 3 lines in the cell look and in the native look; at the limit it declines" {
@@ -1477,20 +1515,20 @@ test "ScrollViewer gutter drag, native look: the pixel thumb follows the pointer
     sv.show_scrollbar = true;
     const pm = core.PixelMetrics{};
     const pctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
-    _ = sv.control.measure(.{ .w = 24, .h = 40 }, pctx);
-    sv.control.arrange(.{ .x = 0, .y = 0, .w = 24, .h = 40 });
+    _ = sv.control.measure(.{ .w = 48, .h = 40 }, pctx);
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 48, .h = 40 });
     try testing.expectEqual(@as(u16, 64), sv.child_h);
-    // Gutter 8 px wide at x = 16; arrow zones 8 px; track 24 px; thumb round(40/64 * 24) = 15; travel 9.
+    // Gutter scrollbar_thick (16) px wide at x = 32; arrow zones 8 px; track 24 px; thumb round(40/64 * 24) = 15; travel 9.
     try testing.expect(!ptr(&sv.control, .down, 10, 20));
-    try testing.expect(ptr(&sv.control, .down, 20, 8)); // the thumb's top row
-    try testing.expect(ptr(&sv.control, .move, 20, 8 + 9));
+    try testing.expect(ptr(&sv.control, .down, 36, 8)); // the thumb's top row
+    try testing.expect(ptr(&sv.control, .move, 36, 8 + 9));
     try testing.expectEqual(@as(u16, 24), sv.scroll_y); // the far end: child less viewport
-    try testing.expect(ptr(&sv.control, .move, 20, 8 + 4)); // 4 of 9 px of travel: round(4/9 * 24) = 11
+    try testing.expect(ptr(&sv.control, .move, 36, 8 + 4)); // 4 of 9 px of travel: round(4/9 * 24) = 11
     try testing.expectEqual(@as(u16, 11), sv.scroll_y);
     _ = ptr(&sv.control, .up, 20, 12);
     // A pointer-pressed arrow steps a text line (8 px).
     sv.setScroll(0, 0);
-    try testing.expect(ptr(&sv.control, .down, 20, 39));
+    try testing.expect(ptr(&sv.control, .down, 36, 39));
     try testing.expectEqual(@as(u16, 8), sv.scroll_y);
 }
 
@@ -1503,7 +1541,6 @@ test "ScrollViewer native paint: a wheeled viewer paints differently from an unw
     var sp = StackPanel.init(&kids);
     var sv = ScrollViewer.init(testing.allocator, &sp.control);
     defer sv.deinit();
-    core.setNativePaintAll(&sv.control);
     const pm = core.PixelMetrics{};
     const pctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
     _ = sv.control.measure(.{ .w = 16, .h = 16 }, pctx);
@@ -1519,11 +1556,11 @@ test "ScrollViewer native paint: a wheeled viewer paints differently from an unw
     defer adapter.deinit(testing.allocator);
 
     sv.control.render(&adapter.surface);
-    pixel_surface.paintSurface(&sv.control, &before, &sv_native_theme, &adapter);
-    pixel_surface.paintSurface(&sv.control, &again, &sv_native_theme, &adapter);
+    pixel_surface.paintSurface(&sv.control, &before, &pxt.native_theme, &adapter);
+    pixel_surface.paintSurface(&sv.control, &again, &pxt.native_theme, &adapter);
     try testing.expect(wheelOf(&sv.control, 120, .line)); // one line = 8 px
     sv.control.render(&adapter.surface);
-    pixel_surface.paintSurface(&sv.control, &after, &sv_native_theme, &adapter);
+    pixel_surface.paintSurface(&sv.control, &after, &pxt.native_theme, &adapter);
     try testing.expect(std.mem.eql(Rgba, before.pixels, again.pixels)); // painting is deterministic
     try testing.expect(!std.mem.eql(Rgba, before.pixels, after.pixels)); // and the wheel moved it
 }
@@ -1542,16 +1579,16 @@ test "ScrollViewer: arrows are declined on an axis with no range, kept at the li
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 2 });
     try testing.expect(sv.child_h > sv.viewport().h);
     try testing.expect(sv.child_w <= sv.viewport().w);
-    try testing.expect(!sv.control.on_key.?(&sv.control, KS.right));
-    try testing.expect(!sv.control.on_key.?(&sv.control, KS.left));
-    for (0..10) |_| try testing.expect(sv.control.on_key.?(&sv.control, KS.down));
+    try testing.expect(!sv.control.keystroke(Keystroke.key(.arrow_right)));
+    try testing.expect(!sv.control.keystroke(Keystroke.key(.arrow_left)));
+    for (0..10) |_| try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_down)));
     const bottom = sv.scroll_y;
     try testing.expect(bottom > 0);
     // At the limit Down is still kept, and nothing moves.
-    try testing.expect(sv.control.on_key.?(&sv.control, KS.down));
+    try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_down)));
     try testing.expectEqual(bottom, sv.scroll_y);
-    for (0..10) |_| try testing.expect(sv.control.on_key.?(&sv.control, KS.up));
-    try testing.expect(sv.control.on_key.?(&sv.control, KS.up)); // top limit, still kept
+    for (0..10) |_| try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_up)));
+    try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_up))); // top limit, still kept
     try testing.expectEqual(@as(u16, 0), sv.scroll_y);
 }
 
@@ -1565,14 +1602,14 @@ test "ScrollViewer: content that overflows only horizontally keeps Left/Right (a
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 8 });
     try testing.expect(sv.child_w > sv.viewport().w);
     try testing.expect(sv.child_h <= sv.viewport().h);
-    try testing.expect(!sv.control.on_key.?(&sv.control, KS.up));
-    try testing.expect(!sv.control.on_key.?(&sv.control, KS.down));
-    for (0..20) |_| try testing.expect(sv.control.on_key.?(&sv.control, KS.right));
+    try testing.expect(!sv.control.keystroke(Keystroke.key(.arrow_up)));
+    try testing.expect(!sv.control.keystroke(Keystroke.key(.arrow_down)));
+    for (0..20) |_| try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_right)));
     const right = sv.scroll_x;
     try testing.expect(right > 0);
-    try testing.expect(sv.control.on_key.?(&sv.control, KS.right)); // at the limit, still kept
+    try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_right))); // at the limit, still kept
     try testing.expectEqual(right, sv.scroll_x);
-    for (0..20) |_| try testing.expect(sv.control.on_key.?(&sv.control, KS.left));
+    for (0..20) |_| try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_left)));
     try testing.expectEqual(@as(u16, 0), sv.scroll_x);
 }
 
@@ -1585,8 +1622,8 @@ test "ScrollViewer: content that fits declines all four arrows" {
     _ = sv.control.measure(.{ .w = 20, .h = 8 }, core.layout.cell);
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 8 });
     try testing.expect(sv.child_h <= sv.viewport().h and sv.child_w <= sv.viewport().w);
-    for ([_]u21{ KS.up, KS.down, KS.left, KS.right }) |k|
-        try testing.expect(!sv.control.on_key.?(&sv.control, k));
+    for ([_]Keystroke{ Keystroke.key(.arrow_up), Keystroke.key(.arrow_down), Keystroke.key(.arrow_left), Keystroke.key(.arrow_right) }) |k|
+        try testing.expect(!sv.control.keystroke(k));
 }
 
 test "ScrollViewer: '\"' is declined, real PgDn/PgUp page" {
@@ -1600,11 +1637,190 @@ test "ScrollViewer: '\"' is declined, real PgDn/PgUp page" {
     defer sv.deinit();
     _ = sv.control.measure(.{ .w = 4, .h = 2 }, core.layout.cell);
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 2 });
-    try testing.expect(!sv.control.on_key.?(&sv.control, '"'));
-    try testing.expect(!sv.control.on_key.?(&sv.control, '!'));
+    try testing.expect(!sv.control.keystroke(Keystroke.char('"')));
+    try testing.expect(!sv.control.keystroke(Keystroke.char('!')));
     try testing.expectEqual(@as(u16, 0), sv.scroll_y);
-    try testing.expect(sv.control.on_key.?(&sv.control, KS.pgdn));
+    try testing.expect(sv.control.keystroke(Keystroke.key(.page_down)));
     try testing.expect(sv.scroll_y > 0);
-    try testing.expect(sv.control.on_key.?(&sv.control, KS.pgup));
+    try testing.expect(sv.control.keystroke(Keystroke.key(.page_up)));
     try testing.expectEqual(@as(u16, 0), sv.scroll_y);
+}
+
+test "ScrollViewer: PgDn/PgUp page by the viewport less a line, in pixels too; declined with no vertical range" {
+    var b0 = BandStub.init(.red);
+    var b1 = BandStub.init(.green);
+    var b2 = BandStub.init(.blue);
+    var b3 = BandStub.init(.cyan);
+    var kids = [_]*Control{ &b0.control, &b1.control, &b2.control, &b3.control };
+    var sp = StackPanel.init(&kids);
+    var sv = ScrollViewer.init(testing.allocator, &sp.control);
+    defer sv.deinit();
+    // A 24x16 viewport over a 32px child (font8x8 line height 8): one page is 16 - 8 = 8px, not 15.
+    const pctx = pixel_surface.layoutContext(pixel_surface.font8x8_metrics);
+    _ = sv.control.measure(.{ .w = 24, .h = 16 }, pctx);
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 24, .h = 16 });
+    try testing.expect(sv.control.keystroke(Keystroke.key(.page_down)));
+    try testing.expectEqual(@as(u16, 8), sv.scroll_y);
+    try testing.expect(sv.control.keystroke(Keystroke.key(.page_up)));
+    try testing.expectEqual(@as(u16, 0), sv.scroll_y);
+    // No vertical range (the viewport shows the whole child): the key is declined.
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 24, .h = 32 });
+    try testing.expect(!sv.control.keystroke(Keystroke.key(.page_down)));
+    try testing.expect(!sv.control.keystroke(Keystroke.key(.page_up)));
+}
+
+test "ScrollViewer: takes Keystrokes; a text scalar in the old sentinel block scrolls nothing" {
+    var b0 = TextBlock.init("x");
+    var kids = [_]*Control{&b0.control};
+    var sp = StackPanel.init(&kids);
+    var sv = ScrollViewer.init(testing.allocator, &sp.control);
+    defer sv.deinit();
+    try testing.expect(sv.control.on_keystroke != null);
+    try testing.expect(!sv.control.keystroke(Keystroke.char(0xF002)));
+    try testing.expect(!sv.control.keystroke(Keystroke.char(0xF003)));
+    try testing.expectEqual(@as(u16, 0), sv.scroll_y);
+}
+
+test "ScrollViewer native paint: an ATLAS line straddling the band's top edge is drawn cut there, not skipped (01M970B8K review F1)" {
+    // The atlas line is 12 px, the bitmap cell grid the band aligns to is 16: at scroll_y = 20 the band origin
+    // is 16 and line 1 (rows 12..23) starts above it. Its rows 20..23 are the top of the viewport.
+    const ga = render.glyph_atlas;
+    const sheet: [2 * 12]u8 = @splat(255);
+    const ents = [_]ga.GlyphEntry{
+        .{ .codepoint = 'A', .u_start = 0, .v_start = 0, .width = 2, .height = 12, .bearing_x = 0, .bearing_y = 10, .advance = 3 },
+    };
+    const atlas = ga.GlyphAtlas.init(&ents, &.{}, .{ .sheet = &sheet, .sheet_w = 2, .sheet_h = 12, .fallback = ents[0], .ascent = 10, .descent = 2, .space_advance = 3 });
+    var actx = ga.AtlasContext{ .atlas = &atlas };
+    const metrics = ga.atlasMetrics(&actx);
+
+    var t0 = TextBlock.init("A");
+    var t1 = TextBlock.init("A");
+    var t2 = TextBlock.init("A");
+    var kids = [_]*Control{ &t0.control, &t1.control, &t2.control };
+    var sp = StackPanel.init(&kids);
+    var sv = ScrollViewer.init(testing.allocator, &sp.control);
+    defer sv.deinit();
+    const W: u16 = 16;
+    const H: u16 = 16;
+    _ = sv.control.measure(.{ .w = W, .h = H }, pixel_surface.layoutContext(metrics));
+    try testing.expectEqual(@as(u16, 36), sv.child_h); // 3 lines x 12
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = W, .h = H });
+
+    var ps = try PixelSurface.init(testing.allocator, W, H);
+    defer ps.deinit(testing.allocator);
+    ps.metrics = metrics;
+    ps.cell_metrics = pixel_surface.font8x16_metrics; // the grid, and so the band alignment, is 16 px
+    var adapter = try CellAdapter.init(testing.allocator, &ps);
+    defer adapter.deinit(testing.allocator);
+    sv.scroll_y = 20;
+    sv.control.render(&adapter.surface);
+    pixel_surface.paintSurface(&sv.control, &ps, &pxt.native_theme, &adapter);
+
+    // The first viewport rows are the tail of line 1: ink, the same colour as the rows of line 2 below them.
+    const ink = ps.get(0, 8);
+    try testing.expect(ink != 0);
+    var y: u32 = 0;
+    while (y < H) : (y += 1) try testing.expectEqual(ink, ps.get(0, y));
+}
+
+test "ScrollViewer native paint: the band origin and the blit remainder use the cell grid's own height (01M98VCD2 item 16)" {
+    const dpt = pixel_surface.default_pixel_theme;
+    var b0 = BandStub.init(.red);
+    var b1 = BandStub.init(.green);
+    var b2 = BandStub.init(.blue);
+    var b3 = BandStub.init(.cyan);
+    var kids = [_]*Control{ &b0.control, &b1.control, &b2.control, &b3.control };
+    var sp = StackPanel.init(&kids);
+    var sv = ScrollViewer.init(testing.allocator, &sp.control);
+    defer sv.deinit();
+    _ = sv.control.measure(.{ .w = 16, .h = 16 }, pixel_surface.layoutContext(pixel_surface.font8x8_metrics));
+    try testing.expectEqual(@as(u16, 32), sv.child_h); // 4 bands x 8 px
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 16, .h = 16 });
+
+    var ps = try PixelSurface.init(testing.allocator, 16, 16);
+    defer ps.deinit(testing.allocator);
+    // A surface whose reported line height (12) is not its bitmap font's cell height (8): the grid is 8 px.
+    var m = pixel_surface.font8x8_metrics;
+    m.line_height = 12;
+    ps.metrics = m;
+    var adapter = try CellAdapter.init(testing.allocator, &ps);
+    defer adapter.deinit(testing.allocator);
+    sv.scroll_y = 20;
+    sv.control.render(&adapter.surface);
+    pixel_surface.paintSurface(&sv.control, &ps, &pxt.native_theme, &adapter);
+    // Child y 20..23 is the tail of the blue band, 24..31 the cyan one.
+    try testing.expectEqual(dpt.resolveCell(.blue, false), ps.get(0, 0));
+    try testing.expectEqual(dpt.resolveCell(.blue, false), ps.get(0, 3));
+    try testing.expectEqual(dpt.resolveCell(.cyan, false), ps.get(0, 4));
+    try testing.expectEqual(dpt.resolveCell(.cyan, false), ps.get(0, 11));
+}
+
+fn nativeSv(sv: *ScrollViewer, w: u16, h: u16) void {
+    const pm = core.PixelMetrics{};
+    const pctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
+    _ = sv.control.measure(.{ .w = w, .h = h }, pctx);
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = w, .h = h });
+}
+
+test "ScrollViewer native: the gutter is scrollbar_thick wide in every user, so a child one px wider than the shown width scrolls to its last column (01M970B8R)" {
+    var bands: [8]BandStub = undefined;
+    var kids: [8]*Control = undefined;
+    for (&bands, 0..) |*b, i| {
+        b.* = BandStub.init(.red);
+        kids[i] = &b.control;
+    }
+    var sp = StackPanel.init(&kids);
+    var sv = ScrollViewer.init(testing.allocator, &sp.control);
+    defer sv.deinit();
+    sv.show_scrollbar = true;
+    nativeSv(&sv, 48, 40);
+    const pm0 = core.PixelMetrics{};
+    const thick = pm0.scrollbar_thick;
+    try testing.expectEqual(thick, sv.gutterWidth());
+    const shown: u16 = 48 - thick;
+    try testing.expectEqual(shown, sv.viewport().w);
+    try testing.expectEqual(shown, sv.control.vtable.content_view.?(&sv.control).clip.w);
+    sv.child_w = shown + 1; // one column wider than what is shown
+    try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_right)));
+    try testing.expectEqual(@as(u16, 1), sv.scroll_x); // max_x: the last column is reachable
+    sv.setScroll(500, 0);
+    try testing.expectEqual(@as(u16, 1), sv.scroll_x);
+}
+
+test "ScrollViewer native: a wheel delta short of a whole unit is taken unless already at that limit (01M970B8R)" {
+    var bands: [8]BandStub = undefined;
+    var kids: [8]*Control = undefined;
+    for (&bands, 0..) |*b, i| {
+        b.* = BandStub.init(.red);
+        kids[i] = &b.control;
+    }
+    var sp = StackPanel.init(&kids);
+    var sv = ScrollViewer.init(testing.allocator, &sp.control);
+    defer sv.deinit();
+    nativeSv(&sv, 16, 40);
+    try testing.expect(wheelOf(&sv.control, 10, .line)); // 10/120 of a line: no whole pixel, still ours
+    try testing.expectEqual(@as(u16, 0), sv.scroll_y);
+    try testing.expect(!wheelOf(&sv.control, -10, .line)); // already at the top: handed on
+    sv.setScroll(0, 24); // the bottom (64 - 40)
+    try testing.expect(!wheelOf(&sv.control, 10, .line)); // already at the bottom
+    try testing.expect(wheelOf(&sv.control, -10, .line));
+}
+
+test "ScrollViewer native: a drag ends when the gutter goes away mid-drag (01M970B8R)" {
+    var bands: [8]BandStub = undefined;
+    var kids: [8]*Control = undefined;
+    for (&bands, 0..) |*b, i| {
+        b.* = BandStub.init(.red);
+        kids[i] = &b.control;
+    }
+    var sp = StackPanel.init(&kids);
+    var sv = ScrollViewer.init(testing.allocator, &sp.control);
+    defer sv.deinit();
+    sv.show_scrollbar = true;
+    nativeSv(&sv, 48, 40);
+    try testing.expect(ptr(&sv.control, .down, 36, 12));
+    try testing.expect(sv.dragging);
+    sv.show_scrollbar = false;
+    try testing.expect(!ptr(&sv.control, .move, 36, 20));
+    try testing.expect(!sv.dragging);
 }

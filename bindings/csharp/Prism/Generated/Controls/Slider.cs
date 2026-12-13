@@ -27,7 +27,9 @@ public sealed class Slider : Control, IFloatChanged
         set
         {
             Tree.CheckThread();
-            PrismException.ThrowIfError(NativeMethods.prism_slider_set_value(Handle, value));
+            int status = NativeMethods.prism_slider_set_value(Handle, value);
+            Tree.RethrowIfParked();
+            PrismException.ThrowIfError(status);
         }
     }
 

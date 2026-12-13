@@ -27,7 +27,7 @@ pub fn main() !void {
     var capless = prism.A11yReader{};
     prism.semanticView(form, .{ .host_focused = true, .overlay = null }, &capless);
     var buf1: [4096]u8 = undefined;
-    const narration1 = capless.narrate(&buf1);
+    const narration1 = capless.narrate(&buf1).text;
     std.debug.print("{s}\n", .{narration1});
 
     std.debug.print("  entries: {d} | overflowed: {}\n\n", .{ capless.slice().len, capless.overflowed });
@@ -37,20 +37,20 @@ pub fn main() !void {
     var full = prism.A11yReader{};
     prism.semanticView(form, .{ .caps = .{ .held = &.{ app_tree.ADMIN, app_tree.SECRET } }, .host_focused = true, .overlay = null }, &full);
     var buf2: [4096]u8 = undefined;
-    const narration2 = full.narrate(&buf2);
+    const narration2 = full.narrate(&buf2).text;
     std.debug.print("{s}\n", .{narration2});
 
     std.debug.print("  entries: {d} | overflowed: {}\n\n", .{ full.slice().len, full.overflowed });
 
     // ── Structural assertion: "API key" bytes must not appear in the capless transcript ────────────
     // This mirrors the load-bearing unit test, as a runtime demonstration.
-    const arena_capless = capless.names.buf[0..capless.names.len];
+    const arena_capless = capless.nameBytes();
     const leaked = std.mem.find(u8, arena_capless, "API key") != null;
     if (leaked) {
         std.debug.print("ERROR: 'API key' bytes found in capless name arena — redaction FAILED\n", .{});
         std.process.exit(1);
     }
-    std.debug.print("Redaction check PASSED: 'API key' absent from capless name arena ({d} bytes)\n", .{capless.names.len});
+    std.debug.print("Redaction check PASSED: 'API key' absent from capless name arena ({d} bytes)\n", .{arena_capless.len});
 
     // ── Relationship to SemanticWire (agent substrate) ────────────────────────────────────────────
     // Both sinks live on the same semanticView chassis. SemanticWire preserves tree nesting (for

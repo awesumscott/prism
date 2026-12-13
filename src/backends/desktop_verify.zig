@@ -6,8 +6,8 @@
 //! the window (never `SendInput`, never a screen read: a process started through interop gets no foreground), and the window
 //! read back with `PrintWindow`.
 //!
-//! Linux (`zig build desktop-verify-x11 -Ddesktop=wgz`): a native test exe that starts an Xvfb of its own (`-displayfd`, abstract
-//! socket only), points `DISPLAY` at it and the Vulkan loader at lavapipe (so no GPU or desktop is needed), and drives the
+//! Linux (`zig build desktop-verify-x11 -Ddesktop=wgz`): a native test exe that starts an Xvfb of its own (a free display number it
+//! picks, unix socket not listened on), points `DISPLAY` at it and the Vulkan loader at lavapipe (so no GPU or desktop is needed), and drives the
 //! window from a second X connection through XTEST (key and pointer events the server makes itself, so they take the whole
 //! input path: XKB for keys and characters, XInput 2 for the pointer), `SetInputFocus` (Xvfb has no window manager), and a
 //! `WM_DELETE_WINDOW` client message for the close; the window is read back with `GetImage`. The connection is wgz's own wire
@@ -19,12 +19,17 @@
 //!   translated); a Space reaches a Button as the translated key; a click reaches it as a pointer;
 //! - after the typing and a focus move, the last upload is the session's damage rect and under half the surface, and
 //!   the capture still equals `pixels()` (the uploads before it are counted, not measured);
+//! - IME (the Windows and Linux drivers each use wgz's fake IME, the Linux one in both its fcitx5 and ibus flavours, one run each: `wgz.win32.testing.FakeIme`, `wgz.linux.testing.ime`): a composition
+//!   reaches the focused TextInput as its preedit with the text untouched and the capture equal to `pixels()`; a commit replaces
+//!   it; a composition left by a focus move is committed into its field and the IME is told to discard it, and the new field
+//!   gets none of it;
 //! - a close request (`WM_CLOSE`, or `WM_DELETE_WINDOW`) ends `run`;
 //! - every prism callback ran on the thread that called `run`;
 //! - a window the window thread cannot make (a title that is not UTF-8) is `run`'s error, not a crash;
 //! - Linux: no `DISPLAY`, or a display with no server behind it, is `error.NoWindowSystem`.
 
 const std = @import("std");
+const w32 = @import("win32_consts.zig");
 const prism = @import("prism");
 const core = @import("prism_desktop");
 const shell = @import("desktop_shell");
@@ -100,19 +105,21 @@ const invoke_actions = [_]prism.Action{.{ .verb = .invoke, .handler = onInvoke }
 
 // ── the driver ─────────────────────────────────────────────────────────────────────────────────────
 
-const Step = enum { settle, capture_first, keys, text, translated_key, click, damage, stress, close, done };
+const Step = enum { settle, capture_first, keys, text, damage, preedit, preedit_cancel, translated_key, click, stress, close, done };
 
 const Driver = struct {
     ti: prism.TextInput = prism.TextInput.init(),
+    /// The second field of the IME's cancel step: the composition in `ti` is left behind for it.
+    ti2: prism.TextInput = prism.TextInput.init(),
     btn: prism.Button = prism.Button.init("go", &invoke_actions),
     img: prism.Image = prism.Image.init("pic"),
     /// The area the stress comparison leaves out: the Image, once it animates (the step's second half).
     skip: core.PixelRect = .{},
     status: prism.TextBlock = prism.TextBlock.init(""),
-    slider: prism.Slider = prism.Slider.initNamed("level", 0, 100, 5, 0),
-    items: [4]*prism.Control = undefined,
+    slider: prism.Slider = prism.Slider.init(.{ .min = 0, .max = 100, .step = 5, .value = 0, .name = "level" }) catch unreachable,
+    items: [5]*prism.Control = undefined,
     ring: prism.FocusRing = undefined,
-    kids: [5]*prism.Control = undefined,
+    kids: [6]*prism.Control = undefined,
     stack: prism.StackPanel = undefined,
 
     win: ?shell.Window = null,
@@ -139,13 +146,19 @@ const Driver = struct {
     s_persistent: u32 = 0,
     s_worst: u32 = 0,
     log_buf: [256]u8 = undefined,
+    /// The IME steps: the field's text before the composition, the resets (cancels) the IME had before the focus move, and the tick the
+    /// cancel was seen.
+    ime_before: [32]u8 = undefined,
+    ime_before_len: usize = 0,
+    ime_cancels: u32 = 0,
+    ime_seen_at: u32 = 0,
 
-    fn setup(self: *Driver) void {
-        self.items = .{ &self.ti.control, &self.btn.control, &self.img.control, &self.slider.control };
+    fn setup(self: *Driver) !void {
+        self.items = .{ &self.ti.control, &self.ti2.control, &self.btn.control, &self.img.control, &self.slider.control };
         self.ring = prism.FocusRing.init(&self.items);
-        self.kids = .{ &self.ti.control, &self.btn.control, &self.img.control, &self.status.control, &self.slider.control };
+        self.kids = .{ &self.ti.control, &self.ti2.control, &self.btn.control, &self.img.control, &self.status.control, &self.slider.control };
         held_sig = prism.Signal([]const u8).init("");
-        self.status.bindText(&held_sig);
+        try self.status.bindText(&held_sig);
         self.slider.on_change = onSlide;
         showHeld();
         self.stack = prism.StackPanel.init(&self.kids);
@@ -190,10 +203,8 @@ const Driver = struct {
     fn center(self: *Driver, c: *const prism.Control) struct { x: i32, y: i32 } {
         const r = c.rect;
         const sess = self.win.?.app.session;
-        const cell = sess.cellSize();
-        const sx: i32 = if (sess.look == .cell) @intCast(cell.w) else 1;
-        const sy: i32 = if (sess.look == .cell) @intCast(cell.h) else 1;
-        return .{ .x = (@as(i32, r.x) + r.w / 2) * sx, .y = (@as(i32, r.y) + r.h / 2) * sy };
+        const scale = sess.surfaceScale();
+        return .{ .x = (@as(i32, r.x) + r.w / 2) * @as(i32, @intCast(scale.w)), .y = (@as(i32, r.y) + r.h / 2) * @as(i32, @intCast(scale.h)) };
     }
 
     /// One step, from the session's tick. `app` frames run after this returns, in the same tick.
@@ -206,10 +217,7 @@ const Driver = struct {
             for (&img_px, 0..) |*px, i| px.* = @as(u32, @truncate(i)) *% 0x010203 +% self.in_step *% 0x070707;
             self.img.control.invalidate(.visual);
             const sess = app.session;
-            const cs = sess.cellSize();
-            const cell = sess.look == .cell;
-            const r = self.img.control.rect;
-            self.skip = if (cell) .{ .x = r.x * cs.w, .y = r.y * cs.h, .w = @as(u32, r.w) * cs.w, .h = @as(u32, r.h) * cs.h } else .{ .x = r.x, .y = r.y, .w = r.w, .h = r.h };
+            self.skip = sess.surfaceRect(self.img.control.rect);
         }
         switch (self.step) {
             .settle => {
@@ -271,8 +279,10 @@ const Driver = struct {
                 if (w.stats.uploads == self.uploads_before) return self.fail("the typed text uploaded nothing", .{});
                 if (!std.meta.eql(up, app.session.damage())) return self.fail("uploaded {any}, the session's damage is {any}", .{ up, app.session.damage() });
                 if (@as(u64, up.w) * up.h * 2 > @as(u64, app.w) * app.h) return self.fail("the upload {any} is not a fraction of the surface {d}x{d}", .{ up, app.w, app.h });
-                self.advance(.translated_key);
+                self.advance(.preedit);
             },
+            .preedit => self.preeditTick(w),
+            .preedit_cancel => self.cancelTick(),
             .translated_key => {
                 if (self.once()) {
                     Plat.key(self, .space, true); // Space on a focused Button: the translated key
@@ -299,6 +309,88 @@ const Driver = struct {
             },
             .done => {},
         }
+    }
+
+    /// The IME's text: "にほ" being composed, then "日本" committed over it.
+    const ime_composing = "\xE3\x81\xAB\xE3\x81\xBB";
+    const ime_committed = "\xE6\x97\xA5\xE6\x9C\xAC";
+
+    /// A composition reaches the TextInput as its preedit, the text unchanged and the window showing what the session painted;
+    /// a commit replaces it.
+    fn preeditTick(self: *Driver, w: shell.Window) void {
+        if (self.in_step == 1) {
+            _ = self.ring.focus(&self.ti.control);
+            self.ime_before_len = self.ti.slice().len;
+            @memcpy(self.ime_before[0..self.ime_before_len], self.ti.slice());
+            return;
+        }
+        const before = self.ime_before[0..self.ime_before_len];
+        if (!self.sent2) {
+            if (!Plat.imeReady(self)) {
+                _ = self.timedOut("the IME to attach to the TextInput");
+                return;
+            }
+            if (self.once()) Plat.compose(self, ime_composing, ime_composing.len);
+            if (!std.mem.eql(u8, self.ti.preedit.slice(), ime_composing)) {
+                _ = self.timedOut("the fake IME's preedit to reach the TextInput");
+                return;
+            }
+            if (!std.mem.eql(u8, self.ti.slice(), before)) return self.fail("a composition changed the TextInput's text to \"{s}\"", .{self.ti.slice()});
+            if (Plat.compare(self, w) != .equal) {
+                _ = self.timedOut("the capture of the composition to equal pixels()");
+                return;
+            }
+            self.sent2 = true;
+            Plat.commit(self, ime_committed);
+        }
+        const text = self.ti.slice();
+        if (text.len == before.len + ime_committed.len and std.mem.endsWith(u8, text, ime_committed) and !self.ti.preedit.active()) {
+            self.advance(.preedit_cancel);
+        } else _ = self.timedOut("the commit to replace the preedit");
+    }
+
+    /// A composition in the TextInput, then a click on the second field: the composition is committed into the first (the focus
+    /// moved under it), the IME is told to discard what it still holds, and the second field gets nothing.
+    fn cancelTick(self: *Driver) void {
+        if (self.in_step == 1) {
+            _ = self.ring.focus(&self.ti.control);
+            self.ime_cancels = Plat.cancels(self);
+            self.ime_before_len = self.ti.slice().len;
+            @memcpy(self.ime_before[0..self.ime_before_len], self.ti.slice());
+            return;
+        }
+        if (!self.sent2) {
+            if (!Plat.imeReady(self)) {
+                _ = self.timedOut("the IME to attach to the TextInput");
+                return;
+            }
+            if (self.once()) Plat.compose(self, ime_composing, ime_composing.len);
+            if (!self.ti.preedit.active()) {
+                _ = self.timedOut("the fake IME's preedit to reach the TextInput");
+                return;
+            }
+            self.sent2 = true;
+            const c = self.center(&self.ti2.control);
+            Plat.mouse(self, .move, c.x, c.y);
+            Plat.mouse(self, .down, c.x, c.y);
+            Plat.mouse(self, .up, c.x, c.y);
+            return;
+        }
+        if (self.ring.focused() != &self.ti2.control or Plat.cancels(self) == self.ime_cancels) {
+            _ = self.timedOut("the focus move to cancel the IME's composition");
+            return;
+        }
+        // The IME was told. Whatever it still sent is in by now: let a few ticks pass, then look at both fields.
+        if (self.ime_seen_at == 0) self.ime_seen_at = self.in_step;
+        if (self.in_step < self.ime_seen_at + 20) return;
+        const before = self.ime_before[0..self.ime_before_len];
+        if (!std.mem.startsWith(u8, self.ti.slice(), before) or !std.mem.eql(u8, self.ti.slice()[before.len..], ime_composing))
+            return self.fail("the composition left by a focus move should be committed into its field; it holds \"{s}\" after \"{s}\"", .{ self.ti.slice(), before });
+        if (self.ti.preedit.active() or self.ti2.preedit.active()) return self.fail("a preedit is still showing after the cancel", .{});
+        if (self.ti2.slice().len != 0) return self.fail("the new field got \"{s}\" from the cancelled composition", .{self.ti2.slice()});
+        if (!Plat.cancelsOk(Plat.cancels(self) - self.ime_cancels)) return self.fail("the IME was cancelled {d} times by one focus move", .{Plat.cancels(self) - self.ime_cancels});
+        _ = self.ring.focus(&self.btn.control);
+        self.advance(.translated_key);
     }
 
     /// Many small changes to the status line, each followed by a wait for the uploads to stop and a comparison of the capture
@@ -417,7 +509,7 @@ const Win = struct {
     const HDC = *anyopaque;
     const HGDIOBJ = *anyopaque;
     const POINT = extern struct { x: i32, y: i32 };
-    const RECT = extern struct { left: i32, top: i32, right: i32, bottom: i32 };
+    const RECT = w32.RECT;
     const BITMAPINFOHEADER = extern struct {
         biSize: u32 = @sizeOf(BITMAPINFOHEADER),
         biWidth: i32,
@@ -442,22 +534,59 @@ const Win = struct {
     extern "gdi32" fn DeleteObject(HGDIOBJ) callconv(.winapi) i32;
     extern "gdi32" fn DeleteDC(HDC) callconv(.winapi) i32;
 
-    const WM_CLOSE = 0x0010;
-    const WM_KEYDOWN = 0x0100;
-    const WM_KEYUP = 0x0101;
-    const WM_CHAR = 0x0102;
-    const WM_MOUSEMOVE = 0x0200;
-    const WM_LBUTTONDOWN = 0x0201;
-    const WM_LBUTTONUP = 0x0202;
     const PW_RENDERFULLCONTENT = 2;
 
     fn hwnd(id: usize) HWND {
         return @ptrFromInt(id);
     }
 
+    const FakeIme = @import("wgz").win32.testing.FakeIme;
+    /// wgz's in-process IME. Its `attach` and `detach` are the window thread's (wgz's thread contract), so the shell's
+    /// window-thread hooks make them: attached before the shell publishes the window, detached as the thread leaves.
+    var fake_ime: FakeIme = .{};
+    /// Whether `n` cancels is what one focus move during a composition costs: a `CPS_CANCEL` from `cancelComposition`, and
+    /// another when the window thread sees text input go off between the core's null and the new rect (a pump between the two).
+    fn cancelsOk(n: u32) bool {
+        return n >= 1 and n <= 2;
+    }
+
     fn begin() !void {}
     fn end() void {}
-    fn prepare(_: *Driver) void {}
+    /// A process started through interop has no foreground, so the child never has the keyboard focus, and wgz cancels a
+    /// composition that reaches a window without it: the focus message the window would get is posted to it.
+    fn prepare(d: *Driver) void {
+        post(d, w32.WM_SETFOCUS, 0, 0);
+    }
+
+    const on_window: ?*const fn (?*anyopaque, shell.ChildPtr) void = windowUp;
+    const on_window_end: ?*const fn (?*anyopaque, shell.ChildPtr) void = windowEnd;
+
+    fn windowUp(_: ?*anyopaque, child: shell.ChildPtr) void {
+        fake_ime.attach(child, .{ .result = .sent });
+    }
+
+    fn windowEnd(_: ?*anyopaque, _: shell.ChildPtr) void {
+        fake_ime.detach();
+    }
+
+    /// Text input is on and the fake holds the window's input context.
+    fn imeReady(_: *Driver) bool {
+        return fake_ime.attached();
+    }
+
+    /// The caret is a byte offset into `text`.
+    fn compose(d: *Driver, text: []const u8, cursor: usize) void {
+        if (!fake_ime.compose(text, cursor, null)) d.fail("the fake IME is detached: no composition was sent", .{});
+    }
+
+    fn commit(d: *Driver, text: []const u8) void {
+        if (!fake_ime.commit(text, null)) d.fail("the fake IME is detached: no commit was sent", .{});
+    }
+
+    /// How many times the window told the IME to discard its composition.
+    fn cancels(_: *Driver) u32 {
+        return fake_ime.cancels();
+    }
 
     fn post(self: *Driver, msg: u32, wparam: usize, lparam: isize) void {
         if (PostMessageW(hwnd(self.win.?.child_window), msg, wparam, lparam) == 0) self.fail("PostMessageW {x} failed", .{msg});
@@ -466,7 +595,7 @@ const Win = struct {
     fn keyMsg(self: *Driver, vk: usize, scan: u32, extended: bool, down: bool) void {
         var l: u32 = 1 | (scan << 16) | (if (extended) @as(u32, 1) << 24 else 0);
         if (!down) l |= (@as(u32, 1) << 30) | (@as(u32, 1) << 31);
-        post(self, if (down) WM_KEYDOWN else WM_KEYUP, vk, @as(i32, @bitCast(l)));
+        post(self, if (down) w32.WM_KEYDOWN else w32.WM_KEYUP, vk, @as(i32, @bitCast(l)));
     }
 
     fn point(x: i32, y: i32) isize {
@@ -485,22 +614,22 @@ const Win = struct {
     /// A character, as the pump's `TranslateMessage` makes it for a real key.
     fn char(self: *Driver, c: u8) void {
         switch (c) {
-            'b' => post(self, WM_CHAR, 'b', 0x300001),
-            'c' => post(self, WM_CHAR, 'c', 0x2E0001),
+            'b' => post(self, w32.WM_CHAR, 'b', 0x300001),
+            'c' => post(self, w32.WM_CHAR, 'c', 0x2E0001),
             else => unreachable,
         }
     }
 
     fn mouse(self: *Driver, what: Mouse, x: i32, y: i32) void {
         switch (what) {
-            .move => post(self, WM_MOUSEMOVE, 0, point(x, y)),
-            .down => post(self, WM_LBUTTONDOWN, 1, point(x, y)),
-            .up => post(self, WM_LBUTTONUP, 0, point(x, y)),
+            .move => post(self, w32.WM_MOUSEMOVE, 0, point(x, y)),
+            .down => post(self, w32.WM_LBUTTONDOWN, 1, point(x, y)),
+            .up => post(self, w32.WM_LBUTTONUP, 0, point(x, y)),
         }
     }
 
     fn requestClose(self: *Driver, w: shell.Window) void {
-        if (PostMessageW(hwnd(w.host_window), WM_CLOSE, 0, 0) == 0) self.fail("PostMessageW WM_CLOSE failed", .{});
+        if (PostMessageW(hwnd(w.host_window), w32.WM_CLOSE, 0, 0) == 0) self.fail("PostMessageW WM_CLOSE failed", .{});
     }
 
     /// Reads the window with `PrintWindow` and compares its client area with `pixels()`: exact words.
@@ -571,6 +700,19 @@ const X11 = struct {
 
     extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
 
+    const ime = wgz.linux.testing.ime;
+    /// wgz's fake IME daemon, found by the window the way a real one is: through the environment. Which one it plays (fcitx5 or
+    /// ibus: the two interfaces a window talks) is `flavor`, which a test sets before `begin`.
+    var daemon: ?*ime.Fake = null;
+    var flavor: ime.Flavor = .fcitx;
+    var ime_env: ime.Env = undefined;
+    var ime_env_set = false;
+    /// Whether `n` resets is what one focus move during a composition costs the daemon: one from `cancelComposition`, and one
+    /// more when the window thread sees text input go off between the core's null and the new rect.
+    fn cancelsOk(n: u32) bool {
+        return n >= 1 and n <= 2;
+    }
+
     const no_auth = "/nonexistent/Xauthority";
     /// Where a distribution puts Vulkan ICD manifests; lavapipe's is `lvp_icd.json` on Debian and `lvp_icd.x86_64.json` on
     /// Fedora and Arch, so it is found by `lvp_icd*.json`, not by one name.
@@ -625,8 +767,16 @@ const X11 = struct {
     var xtest: u8 = 0;
     var saved_display: ?[:0]u8 = null;
     var saved_xauth: ?[:0]u8 = null;
-    /// `DISPLAY` and `XAUTHORITY` were pointed at the server, so `end` puts them back (to empty when they were unset).
+    var saved_vk_icd: ?[:0]u8 = null;
+    var saved_vk_driver: ?[:0]u8 = null;
+    /// `DISPLAY`, `XAUTHORITY` and the two Vulkan driver variables are `begin`'s to change, so `end` puts them back (to empty when they were unset).
     var env_set = false;
+
+    /// Unset or empty (`restore` leaves an empty value behind, and wgz reads that as unset).
+    fn isUnset(name: [*:0]const u8) bool {
+        const v = std.c.getenv(name) orelse return true;
+        return v[0] == 0;
+    }
 
     fn save(name: [*:0]const u8) ?[:0]u8 {
         const v = std.c.getenv(name) orelse return null;
@@ -693,11 +843,13 @@ const X11 = struct {
 
         saved_display = save("DISPLAY");
         saved_xauth = save("XAUTHORITY");
+        saved_vk_icd = save("VK_ICD_FILENAMES");
+        saved_vk_driver = save("VK_DRIVER_FILES");
         env_set = true;
         _ = setenv("DISPLAY", display.ptr, 1);
         _ = setenv("XAUTHORITY", no_auth, 1); // the server takes any client; a cookie file of the desktop's would be the wrong one
         // No GPU in a headless run: lavapipe presents to any X server. A caller's own choice is left alone.
-        if (std.c.getenv("VK_ICD_FILENAMES") == null and std.c.getenv("VK_DRIVER_FILES") == null) {
+        if (isUnset("VK_ICD_FILENAMES") and isUnset("VK_DRIVER_FILES")) {
             if (findLavapipe(io, &icd_dirs, &icd_buf)) |icd| {
                 _ = setenv("VK_ICD_FILENAMES", icd.ptr, 1);
                 _ = setenv("VK_DRIVER_FILES", icd.ptr, 1);
@@ -707,17 +859,31 @@ const X11 = struct {
             std.debug.print("desktop-verify (X11): the Xvfb started has no XTEST extension\n", .{});
             return error.XvfbNoXtest;
         }).major_opcode;
+        // The IME: neither the session's real daemon nor the user's ibus files, a fake of wgz's in their place. The window reads
+        // the environment at the pump after its first `setTextInput(true)` with focus, so this is before the window exists.
+        ime_env = try ime.Env.isolate(std.testing.allocator);
+        ime_env_set = true;
+        daemon = try ime.Fake.start(std.testing.allocator, .{ .flavor = flavor });
+        ime_env.use(daemon.?);
     }
 
     fn end() void {
         const io = std.testing.io;
+        if (daemon) |f| f.stop();
+        daemon = null;
+        if (ime_env_set) ime_env.restore();
+        ime_env_set = false;
         if (connected) poke.deinit();
         connected = false;
         if (env_set) {
             restore("DISPLAY", saved_display);
             restore("XAUTHORITY", saved_xauth);
+            restore("VK_ICD_FILENAMES", saved_vk_icd);
+            restore("VK_DRIVER_FILES", saved_vk_driver);
             saved_display = null;
             saved_xauth = null;
+            saved_vk_icd = null;
+            saved_vk_driver = null;
             env_set = false;
         }
         if (serving) {
@@ -733,6 +899,29 @@ const X11 = struct {
     fn prepare(d: *Driver) void {
         poke.setInputFocus(@intCast(d.win.?.child_window), 2) catch return d.fail("SetInputFocus failed", .{});
         poke.sync() catch d.fail("SetInputFocus was refused", .{});
+    }
+
+    const on_window: ?*const fn (?*anyopaque, shell.ChildPtr) void = null;
+    const on_window_end: ?*const fn (?*anyopaque, shell.ChildPtr) void = null;
+
+    /// The daemon has the window's input context focused and has its caret rectangle: text input is on.
+    fn imeReady(_: *Driver) bool {
+        const f = daemon orelse return false;
+        return f.count(.focus_in) > f.count(.focus_out) and f.last(.cursor) != null;
+    }
+
+    /// The caret is a byte offset into `text`.
+    fn compose(d: *Driver, text: []const u8, cursor: usize) void {
+        daemon.?.emitPreedit(text, @intCast(cursor)) catch d.fail("the fake IME could not send a preedit", .{});
+    }
+
+    fn commit(d: *Driver, text: []const u8) void {
+        daemon.?.emitCommit(text) catch d.fail("the fake IME could not send a commit", .{});
+    }
+
+    /// How many times the window told the daemon to discard its composition (`Reset`).
+    fn cancels(_: *Driver) u32 {
+        return @intCast(daemon.?.count(.reset));
     }
 
     /// `XTestFakeInput`; the error set is the one `Conn.request` switches on.
@@ -861,9 +1050,28 @@ test "the wgz shell: a window that cannot be made is an error, not a crash" {
 }
 
 test "the wgz shell: input, present by damage, capture equals pixels(), close, one thread" {
+    if (!is_windows) X11.flavor = .fcitx;
+    try verifyShell();
+}
+
+test "the wgz shell (Linux): the same drive with the IME speaking ibus's interface" {
+    if (is_windows) return error.SkipZigTest;
+    X11.flavor = .ibus;
+    defer X11.flavor = .fcitx;
+    try verifyShell();
+}
+
+fn verifyShell() !void {
     main_tid = std.Thread.getCurrentId();
+    callbacks = 0;
+    foreign_callbacks = 0;
+    edge_downs = 0;
+    edge_ups = 0;
+    invokes = 0;
+    slider_val = 0;
     driver = .{};
-    driver.setup();
+    defer if (driver.s_snap.len > 0) std.testing.allocator.free(driver.s_snap); // above `run`, so an error from it frees too
+    try driver.setup();
     try Plat.begin();
     defer Plat.end();
     try shell.run(std.testing.allocator, &driver.stack.control, .{ .session = .{ .ring = &driver.ring, .on_tick = onSessionTick } }, .{
@@ -871,8 +1079,9 @@ test "the wgz shell: input, present by damage, capture equals pixels(), close, o
         .width = 360,
         .height = 240,
         .on_open = onOpen,
+        .on_window = Plat.on_window,
+        .on_window_end = Plat.on_window_end,
     });
-    defer if (driver.s_snap.len > 0) std.testing.allocator.free(driver.s_snap);
     if (driver.failure) |f| {
         std.debug.print("desktop-verify FAILED at step {s}: {s}\n", .{ @tagName(driver.step), f });
         return error.TestUnexpectedResult;
@@ -881,7 +1090,7 @@ test "the wgz shell: input, present by damage, capture equals pixels(), close, o
     try std.testing.expect(callbacks > 10);
     if (foreign_callbacks != 0) std.debug.print("desktop-verify FAILED: {d} of {d} callbacks ran on a thread other than the one that called run\n", .{ foreign_callbacks, callbacks });
     try std.testing.expectEqual(@as(u32, 0), foreign_callbacks);
-    std.debug.print("desktop-verify: PASS ({d} callbacks, all on the calling thread)\n", .{callbacks});
+    std.debug.print("desktop-verify: PASS ({d} callbacks, all on the calling thread; IME: preedit, commit and cancel through wgz's fake)\n", .{callbacks});
 }
 
 test "the wgz shell (Linux): lavapipe's ICD is found by lvp_icd*.json, whatever the distribution calls it" {
@@ -939,4 +1148,27 @@ test "the wgz shell (Linux): a window with no Vulkan driver behind it is Graphic
     _ = X11.setenv("VK_DRIVER_FILES", "/nonexistent/icd.json", 1);
     var btn = prism.Button.init("x", &.{});
     try std.testing.expectError(error.GraphicsUnavailable, shell.run(std.testing.allocator, &btn.control, .{}, .{}));
+}
+
+test "the wgz shell (Linux): begin/end put the Vulkan driver variables back" {
+    if (comptime is_windows) return error.SkipZigTest;
+    const icd = X11.save("VK_ICD_FILENAMES");
+    const drv = X11.save("VK_DRIVER_FILES");
+    defer X11.restore("VK_ICD_FILENAMES", icd);
+    defer X11.restore("VK_DRIVER_FILES", drv);
+    _ = X11.setenv("VK_ICD_FILENAMES", "", 1);
+    _ = X11.setenv("VK_DRIVER_FILES", "", 1);
+    X11.begin() catch |e| switch (e) {
+        error.XvfbUnavailable => return error.SkipZigTest,
+        else => return e,
+    };
+    if (X11.isUnset("VK_ICD_FILENAMES") and X11.isUnset("VK_DRIVER_FILES")) {
+        // `begin` forces lavapipe only when it finds its manifest: without one it changed nothing, and restoring nothing
+        // would pass whatever `end` does. Say so, instead of passing.
+        X11.end();
+        return error.SkipZigTest;
+    }
+    X11.end();
+    try std.testing.expect(X11.isUnset("VK_ICD_FILENAMES"));
+    try std.testing.expect(X11.isUnset("VK_DRIVER_FILES"));
 }

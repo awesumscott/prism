@@ -2,14 +2,14 @@
 //! backend: it builds a `*Control` tree (the whole program — controls + a `Signal`-bound value + a
 //! cap-gated field + handlers + the semantic face) and returns its root. `dashboard.zig` (terminal) and
 //! `runapp_demo.zig` (`runApp` + `--mode`) both import it, so the tree is authored once and the only thing
-//! that differs is the ~10-line driver. This is the founding thesis made concrete: the retained tree IS
+//! that differs is the driver (2 lines in `dashboard.zig`, a `runApp` call in `runapp_demo.zig`). This is the founding thesis made concrete: the retained tree IS
 //! the program; the projection is a runtime choice.
 
 const std = @import("std");
 const prism = @import("prism");
 
-pub const ADMIN: prism.Cap = 1; // a held cap that gates Delete
-pub const SECRET: prism.Cap = 2; // a held cap that gates the API-key field
+pub const ADMIN: prism.Cap = @fromBackingInt(@intCast(1)); // a held cap that gates Delete
+pub const SECRET: prism.Cap = @fromBackingInt(@intCast(2)); // a held cap that gates the API-key field
 
 // The whole app's mutable state + controls live in one heap struct so the tree's node addresses are
 // stable (controls point at each other) and outlive the builder frame. A real app would split a VM out;
@@ -44,43 +44,48 @@ pub const App = struct {
         self.status.set("status: saved (verb invoke)");
     }
 
-    fn mkLabel(self: *App, field: *prism.TextBlock, text: []const u8) void {
-        _ = self;
+    fn onDelete(_: *prism.Control, ctx: ?*anyopaque) void {
+        const self: *App = @ptrCast(@alignCast(ctx.?));
+        self.status.set("status: deleted (verb invoke, ADMIN held)");
+    }
+
+    fn mkLabel(field: *prism.TextBlock, text: []const u8) void {
         field.* = prism.TextBlock.init(text);
         field.control.role = .label;
         field.control.name = text;
     }
 
-    fn wire(self: *App) void {
+    fn wire(self: *App) !void {
         self.status = prism.Signal([]const u8).init("status: idle");
 
         self.title = prism.TextBlock.init("the enix annex · prism — one tree, many projections");
         self.title.fg = .green;
 
-        self.mkLabel(&self.l_status, "status");
+        App.mkLabel(&self.l_status, "status");
         self.v_status = prism.TextBlock.init("");
-        self.v_status.bindText(&self.status);
+        try self.v_status.bindText(&self.status);
         self.v_status.fg = .cyan;
 
-        self.mkLabel(&self.l_uni, "unicode");
+        App.mkLabel(&self.l_uni, "unicode");
         self.v_uni = prism.TextBlock.init("日本 café ☕ 😀 🇺🇸");
         self.v_uni.fg = .cyan;
 
-        self.mkLabel(&self.l_save, "save");
+        App.mkLabel(&self.l_save, "save");
         self.btn_save = prism.Button.init("Save", &.{.{ .verb = .invoke, .handler = onSave }});
         self.btn_save.control.ctx = self;
 
-        self.mkLabel(&self.l_del, "delete");
-        self.btn_del = prism.Button.init("Delete", &.{.{ .verb = .invoke, .cap = ADMIN }}); // gated
+        App.mkLabel(&self.l_del, "delete");
+        self.btn_del = prism.Button.init("Delete", &.{.{ .verb = .invoke, .cap = ADMIN, .handler = onDelete }}); // gated
+        self.btn_del.control.ctx = self;
 
-        self.mkLabel(&self.l_key, "api key");
+        App.mkLabel(&self.l_key, "api key");
         self.v_key = prism.TextBlock.init("sk-•••");
         self.v_key.control.role = .field;
         self.v_key.control.name = "API key";
         self.v_key.control.observe_cap = SECRET; // unobservable without SECRET…
         self.v_key.control.tombstone = true; // …but sealed, not silently omitted
 
-        self.mkLabel(&self.l_opt, "options");
+        App.mkLabel(&self.l_opt, "options");
         self.cb_wrap = prism.Checkbox.init("wrap text", false);
 
         self.grid_kids = .{
@@ -91,7 +96,7 @@ pub const App = struct {
             &self.l_key.control,    &self.v_key.control,
             &self.l_opt.control,    &self.cb_wrap.control,
         };
-        self.grid = prism.Grid.init(&cols, &grid_rows, &self.grid_kids, &place);
+        self.grid = try prism.Grid.init(&cols, &grid_rows, &self.grid_kids, &place);
         self.grid.control.role = .group;
         self.grid.control.name = "settings";
 
@@ -122,7 +127,7 @@ const place = [_]prism.GridPos{
 /// `app(root).focus_items` for its focus order.
 pub fn buildTree(alloc: std.mem.Allocator) anyerror!*prism.Control {
     const a = try alloc.create(App);
-    a.wire();
+    try a.wire();
     return &a.border.control;
 }
 

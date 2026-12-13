@@ -52,7 +52,7 @@ DOM focus follows it.**
    (ring member, accepts text), the shown rect in surface pixels (`core.shownRect`, multiplied out in the
    cell look; empty when clipped or unarranged), the attenuated verbs as a bitset, name, live value, the
    typed value, the numeric value (normalized for a scroll bar or progress bar; in the control's units with min, max and step for a slider or numeric up-down), and a scroll bar's axis
-   (a flag; stream version 3). `tomb`, `close`
+   (a flag; stream version 3) and a disclosure's `expanded` state (stream version 4). `tomb`, `close`
    and `layer` as on the wire. It does not apply the automation-id gate: that rule protects a cross-process
    address, and the mirror's address is the key. The stream opens with its version and a generation.
 
@@ -87,7 +87,9 @@ DOM focus follows it.**
    when it sends no pointer) calls `prism_web_act(key, verb, generation)`. A generation that is not the
    current one is refused and the page re-syncs. Otherwise the key resolves through `resolveByKey` and the
    verb runs through `invokeAction` under the session's human-input caps, the same enforcement a pointer
-   click gets. Input that may have run a handler retires the generation: a successful `act` (other than
+   click gets. A disabled node refuses every verb (the stream's `disabled` bit is the same fact `invokeAction`
+   honours), and so does an action nothing is wired to; both answer `refused`, never `done`. (The C ABI's `prism_control_invoke` answers `PRISM_OK` for an action with a NULL callback: c-abi.md §9.) A mirror rebuild
+   that ran out of memory leaves the old generation in place but retires it, so an act on it answers stale. Input that may have run a handler retires the generation: a successful `act` (other than
    `focus`), a consumed pointer press, release or drag, a consumed wheel, a consumed key edge, a handled
    translated key, committed text and a blur (`focus(false)`, which runs the synthetic ups and the leave) each mark the stream retired and repaint, so `act` answers stale
    until the next painted frame has rebuilt the stream under a new generation (a handler can rebuild a
@@ -96,7 +98,7 @@ DOM focus follows it.**
    focus on its node (skipped when it already holds it, or took it from the previous step of the same generation: the first step's arrow retires the generation, and a second step before the next frame must not be refused as stale) and one translated arrow key, so the control's own key
    path moves the value: Right or Left, Up or Down for a vertical scroll bar (the stream names the axis;
    its value grows downward and it declines Left and Right, which would move focus), Home or End at an end. The browser
-   host offers an arrow key to the focused control before the ring does (`FocusRing.handleArrow`); a text field that declines an arrow at its edge keeps it (Left and Right always, Up and Down too when the field is multi-line, `VTable.text_multiline`) instead of letting it move focus away.
+   host offers an arrow key to the focused control before the ring does (`FocusRing.handleArrow`); a text field that declines an arrow at its edge keeps it (Left and Right always, Up and Down too for a TextArea, the only control that answers `VTable.text_multiline`) instead of letting it move focus away.
    `set_value`, `scroll` and `text` have no assistive-technology event and are reached through focus and
    keys.
 
@@ -113,7 +115,7 @@ DOM focus follows it.**
 7. **Text.** While a text control holds focus, the host's one input element stands for its node: it loses
    `aria-hidden`, takes the node's name as its label and its value as its content with the caret at the
    end (written outside a composition), and the node's own element is hidden from the tree. Commits enter
-   as they do now. A masked field's value is already stars at the source. The caret's index is not on the
+   as they do now. The mirror's value is the field's committed text; a composition in progress is not in it (the focused native element announces the composition itself). A masked field's value is already stars at the source. The caret's index is not on the
    semantic face, so a reader hears the content and not the caret's place in it.
 
 8. **Redaction.** The mirror is projected under the session's `caps`, the set a click at this surface runs
@@ -136,16 +138,16 @@ DOM focus follows it.**
 | `group` | `role=group` when named, else a bare element |
 | `region` | `role=region` when named (ARIA requires the name), else bare; `progress` kind: `progressbar` with `aria-valuenow`; a tooltip entry: `tooltip` |
 | `region` of kind `scrollviewer` | `region` always, named by the control, else by the page's `a11y.labels.scrollArea` (default `Scrollable area`): it is a ring member, so a focusable stop must not be a bare node |
-| `label` | a bare element whose text is the name |
+| `label` | a bare element whose text is the name (a `TextBlock` is a label named by its text, a `RichText` by its runs joined) |
 | `button` | `button` |
 | `toggle` | `checkbox`, or `radio` for the `radio` kind, with `aria-checked` |
-| `field` | `edit`: `textbox`; `textarea`: `textbox` with `aria-multiline`; `slider`, `scrollbar`: native `<input type=range>` (a scroll bar adds `aria-orientation`); `numericupdown`: `spinbutton`; no kind: `group` whose text is the value |
+| `field` | `edit`: `textbox`; `textarea`: `textbox` with `aria-multiline`, its text as the value like `edit` (a read-only TextArea is not marked `aria-readonly`: the projection carries no read-only state bit); `slider`, `scrollbar`: native `<input type=range>` (a scroll bar adds `aria-orientation`); `numericupdown`: `spinbutton`; no kind: `group` whose text is the value |
 | `list` | `listbox`, `completion_list`: `listbox`; `combo`: `combobox`; `tree`: `tree`; `table`: `grid`; `context_menu`: `menu`; else `list` |
 | `listitem` | by its parent: `option`, `treeitem`, `row` (a `grid`'s) or `listitem`, with `aria-selected` where the role takes it |
 | `menuitem` | `menuitem` under a `menu`, else `button` |
 | a `field` of kind `edit` in a `row` | `gridcell`, named by the column, its text the cell's value (a table cell is read-only; ARIA wants a cell inside a row) |
 | any other child of a `row` (a control column's `button`) | its own element inside a `gridcell` wrapper that carries the box; the element keeps its role, name, click and focus |
-| `disabled`, `checked`, `selected` | `aria-disabled`, `aria-checked`, `aria-selected` |
+| `disabled`, `checked`, `selected`, `expanded` | `aria-disabled`, `aria-checked`, `aria-selected`, `aria-expanded` (written only on a node that is a disclosure: a TreeView branch row; a leaf has none) |
 | typed value | `aria-valuetext` (a date as ISO 8601, an index as "n of m" with its label) |
 
 No ARIA equivalent, and dropped: `hovered`; the `keys` bit of a layer beyond where focus sits; a tombstone's
@@ -209,12 +211,12 @@ was measured (`Prism.UiaCheck --probe` on `examples/web/range-probe.html`, Edge 
 
 A scroll bar has no units of its own: it is 0..100 with the text "n%".
 
-*The stream, version 3* (`mirror_sink.zig`, `MIRROR_VERSION` in `prism_web.js`). `has_num` is `num_kind`: 0 none; 1 a fraction, `num` in 0..1 (scroll bar, progress
+*The stream, version 4* (`mirror_sink.zig`, `MIRROR_VERSION` in `prism_web.js`). `has_num` is `num_kind`: 0 none; 1 a fraction, `num` in 0..1 (scroll bar, progress
 bar); 2 ranged, `num` in the control's units (Slider, NumericUpDown). Three `f32` follow `num` in every `open`:
-`min`, `max`, `step`, zero unless ranged. `NativeWidget` carries them for both ranged kinds (`range_min`, `range_max`,
+`min`, `max`, `step`, zero unless ranged. `NativeWidget` carries them in the `slider` and `numericupdown` payloads (`range_min`, `range_max`,
 `range_step`, formerly `nud_*`; the Slider and NumericUpDown fill them) with `range_value`, the value
-in those units; `value` stays normalized for a Slider, which the Win32 trackbar and agents read. A page built for
-version 2 reads nothing from a version 3 stream, and the reverse. The module ABI does not change.
+in those units; `value` stays normalized for a Slider, which the Win32 trackbar and agents read. Version 4 added state bits 4 and 5 (`expanded` is known; its value) so a TreeView branch row carries `State.expanded` (`?bool`, `null` = not a disclosure; it was `checked`); `SemanticWire`'s state byte carries it too since wire v3 (bits 5 and 6). A page built for
+version 3 reads nothing from a version 4 stream, and the reverse. The module ABI does not change.
 
 *The page* (`rangeAttrs`). Numbers from the stream are `f32`; each is written as a seven-digit decimal.
 - Slider: `min` and `max` are the control's. `step` is a display grid, a hundredth of the control's step (never
@@ -235,7 +237,7 @@ version 2 reads nothing from a version 3 stream, and the reverse. The module ABI
   with `aria-valuetext="low"`, one without the attribute, a `div role=slider` with it): UIA `Value` reads "low",
   "3" and "low", `RangeValue` 3 each. Sabotage: drop the attribute from the fixture. Run against Firefox too when it
   is installed, reported and not required (not installed on the Windows side; not run). Built: 9 ok, 0 failed.
-- Host: a `Slider.init(0, 10, 1, 5)` opens with `num_kind` 2, `num` 5, 0, 10, 1; a scroll bar with `num_kind` 1
+- Host: a `Slider.init(.{ .min = 0, .max = 10, .step = 1, .value = 5 })` opens with `num_kind` 2, `num` 5, 0, 10, 1; a scroll bar with `num_kind` 1
   and zeros; the header says 3. Built. Sabotage: emit the normalized value.
 - Harness, the mapping as a pure function: 0..100 step 5 at 64.93506 gives value and text "64.95" on step "0.05";
   at 99.99 gives "99.95"; a step of 0 gives a thousandth of the range; 0..1 step 0.05 at 0.4 gives "0.4".
@@ -319,7 +321,7 @@ through `activate_at` (a TreeView row) offers no verb, so a reader operates it b
   `aria-valuetext`); the DevTools `valuetext` and the ARIA snapshot are not asserted as text, which is the instruments and
   not the engines ("Slider value text"). The table is a `grid` because ARIA 1.2 allows `aria-selected` on
   a row only inside a `grid` or `treegrid`: Chromium dropped it on a `role=table` row and now reports the selected row. The demo has no checkbox, disabled node or disclosure, so
-  `checked`, `disabled` and `expanded` are asserted absent and not yet present.
+  `checked`, `disabled` and `expanded` are asserted absent and not yet present. (`aria-expanded` is proved by the Node harness, `mirror diff: a disclosure's expanded state`.)
 - Windows UI Automation (`bindings/csharp/win-uia-check.sh`, program `Prism.UiaCheck`; orchestrator-run, needs
   Windows with Edge and an unlocked desktop, run through WSL interop): headed Edge on `web_demo`, a UIA client reads
   the tree the way a screen reader does. `InvokePattern.Invoke` on the Pause button toggles the module's pause, twice;

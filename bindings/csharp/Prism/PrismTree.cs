@@ -37,6 +37,7 @@ public sealed class PrismTree : IDisposable
 
     public PrismTree()
     {
+        NativeMethods.EnsureLoaded(); // a missing library or ABI major mismatch throws as itself, not a TypeInitializationException
         _creatingThreadId = Environment.CurrentManagedThreadId;
         Handle = NativeMethods.prism_tree_new();
         if (Handle == 0)
@@ -71,13 +72,17 @@ public sealed class PrismTree : IDisposable
 
     internal bool IsDisposed => _disposed;
 
+    /// <summary>Bumped by every LayoutPixels (which may reallocate the surface) and by Dispose; a <see
+    /// cref="PixelBuffer"/> is valid only while this equals the value it was taken at.</summary>
+    internal int PixelGeneration { get; private set; }
+
     internal void ThrowIfDisposed()
     {
         if (_disposed) throw new ObjectDisposedException(nameof(PrismTree));
     }
 
-    /// <summary>Registers a GCHandle (a control's or signal's self-pin) to be freed when this tree is
-    /// disposed. Every Control and every *Signal calls this once, at construction.</summary>
+    /// <summary>Registers a GCHandle (a control's self-pin) to be freed when this tree is disposed. Every
+    /// Control calls this once, at construction; signals hold no GCHandle.</summary>
     internal void TrackHandle(GCHandle handle) => _ownedHandles.Add(handle);
 
     // The live Image pixel pins (BindPixels): Dispose unpins whatever is still held, so a host that never
@@ -181,14 +186,17 @@ public sealed class PrismTree : IDisposable
         for (int i = 0; i < controls.Length; i++) handles[i] = controls[i].Handle;
         fixed (nint* p = handles)
         {
-            PrismException.ThrowIfError(NativeMethods.prism_tree_set_focus(Handle, p, (nuint)handles.Length));
+            int status = NativeMethods.prism_tree_set_focus(Handle, p, (nuint)handles.Length);
+            RethrowIfParked(); // a focus loss can commit an edit (PropertyGrid): rethrow a parked handler exception before the status
+            PrismException.ThrowIfError(status);
         }
     }
 
-    /// <summary>Route one translated key (c-abi.md §9). An arrow goes to the focused control first and what
-    /// it answers is the claim; a declined arrow is kept by a text control, else it moves focus. True for each
-    /// of those, false only on an empty ring (ABI 4.9; before it an arrow nobody took answered false and never
-    /// moved focus).</summary>
+    /// <summary>Route one keystroke: a character, or a <see cref="Key"/> constant / <see cref="Key.Chord"/>
+    /// (c-abi.md §9, §9j). A control character or an old command code throws <see cref="PrismException"/>
+    /// (<see cref="PrismStatus.Arg"/>). An arrow goes to the focused control first and what it answers is the
+    /// claim; a declined arrow is kept by a text control, else it moves focus. True for each of those, false
+    /// only on an empty ring.</summary>
     public unsafe bool SendKey(uint key)
     {
         CheckThread(); // R1: disposal is checked INSIDE CheckThread now (01M1TAHM6C) -- no separate call needed
@@ -211,22 +219,24 @@ public sealed class PrismTree : IDisposable
     {
         CheckThread();
         if (Root is null) throw new InvalidOperationException("PrismTree.Root must be set before LayoutPixels.");
+        PixelGeneration++;
         PrismException.ThrowIfError(NativeMethods.prism_tree_layout_px(Handle, Root.Handle, width, height, (byte)theme));
     }
 
     /// <summary><see cref="LayoutPixels(ushort, ushort, PrismTheme)"/> with the host's OWN palette, box
     /// metrics, DPI and font instead of a bare preset (c-abi.md §9d) — identical in every other respect.
     /// The native options struct is VERSIONED, so a prism release can add a knob here without breaking
-    /// this binding. Throws <see cref="PrismStatus.Arg"/> for an unknown theme/font, a FontScale above 4,
+    /// this binding. Throws <see cref="PrismStatus.Arg"/> for an unknown theme/font, a FontScale above <see cref="Limits.MaxFontScale"/>,
     /// or a <see cref="PixelOptions.Colors"/> array that is not exactly eight entries.</summary>
     public unsafe void LayoutPixels(ushort width, ushort height, PixelOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
         CheckThread();
         if (Root is null) throw new InvalidOperationException("PrismTree.Root must be set before LayoutPixels.");
-        if (options.Colors is { } c && c.Length != 8)
-            throw new ArgumentException("PixelOptions.Colors must have exactly 8 entries (one per role).", nameof(options));
+        if (options.Colors is { } c && c.Length != NativeMethods.PixelColorCount)
+            throw new ArgumentException($"PixelOptions.Colors must have exactly {NativeMethods.PixelColorCount} entries (one per role).", nameof(options));
 
+        PixelGeneration++;
         var o = default(PrismPixelOptions);
         o.StructSize = (uint)sizeof(PrismPixelOptions);
         o.Theme = (byte)options.Theme;
@@ -236,7 +246,7 @@ public sealed class PrismTree : IDisposable
         if (options.Colors is { } colors)
         {
             o.Flags |= NativeMethods.PixelOptColors;
-            for (int i = 0; i < 8; i++) o.Colors[i] = colors[i];
+            for (int i = 0; i < NativeMethods.PixelColorCount; i++) o.Colors[i] = colors[i];
         }
 
         if (options.Metrics is { } m)
@@ -286,7 +296,7 @@ public sealed class PrismTree : IDisposable
         uint* data;
         uint w, h, pitch;
         PrismException.ThrowIfError(NativeMethods.prism_tree_pixels(Handle, &data, &w, &h, &pitch));
-        return new PixelBuffer((nint)data, (int)w, (int)h, (int)pitch);
+        return new PixelBuffer(this, PixelGeneration, (nint)data, (int)w, (int)h, (int)pitch);
     }
 
     /// <summary>Route a pointer-down at (x, y) — PIXEL coordinates in the same space <see
@@ -299,6 +309,7 @@ public sealed class PrismTree : IDisposable
     public unsafe Control? PointerDown(ushort x, ushort y, params ushort[] caps)
     {
         CheckThread();
+        ThrowIfStreamGesture(nameof(PointerDown));
         nint hit;
         int status;
         fixed (ushort* capsPtr = caps)
@@ -327,6 +338,7 @@ public sealed class PrismTree : IDisposable
     public unsafe Control? PointerMove(ushort x, ushort y, out bool changed)
     {
         CheckThread();
+        ThrowIfStreamGesture(nameof(PointerMove));
         nint hit;
         byte ch;
         int status = NativeMethods.prism_tree_pointer_move(Handle, x, y, &hit, &ch);
@@ -364,9 +376,60 @@ public sealed class PrismTree : IDisposable
     {
         CheckThread();
         int status = NativeMethods.prism_tree_host_focus(Handle, (byte)(focused ? 1 : 0));
+        if (status >= 0 && !focused) EndPointerGestures(); // native released them; track that even if a handler threw
         RethrowIfParked();
         PrismException.ThrowIfError(status);
-        if (!focused) _heldButtons = PrismButtons.None;
+    }
+
+    /// <summary>Hand the focused text control the host IME's composition in progress (c-abi.md §9j). It is drawn at the
+    /// caret, underlined, and is never in any text getter. An empty string clears it; send that when the composition
+    /// ends or is cancelled, before committing text through <see cref="SendKey"/>. <paramref name="cursor"/> is a UTF-16
+    /// index into <paramref name="text"/> (null: at the end). Returns true iff a focused control drew it. Throws <see
+    /// cref="PrismStatus.State"/> before the first LayoutPixels.</summary>
+    public unsafe bool SetPreedit(string text, int? cursor = null)
+    {
+        CheckThread();
+        ArgumentNullException.ThrowIfNull(text);
+        byte[] bytes = System.Text.Encoding.UTF8.GetBytes(text);
+        uint start = 0xFFFFFFFFu, end = 0xFFFFFFFFu;
+        if (cursor is int c)
+        {
+            int at = Math.Clamp(c, 0, text.Length);
+            if (at > 0 && at < text.Length && char.IsLowSurrogate(text[at])) at--; // never inside a surrogate pair
+            start = end = (uint)System.Text.Encoding.UTF8.GetByteCount(text.AsSpan(0, at));
+        }
+        byte taken;
+        int status;
+        fixed (byte* p = bytes)
+            status = NativeMethods.prism_tree_preedit(Handle, bytes.Length == 0 ? null : p, (nuint)bytes.Length, start, end, &taken);
+        PrismException.ThrowIfError(status);
+        return taken != 0;
+    }
+
+    /// <summary>The focused text control's caret rect in surface pixels (c-abi.md §9j), where the host places its IME
+    /// window; call it after each frame. False (and zeros) when no text control is focused. Throws <see
+    /// cref="PrismStatus.State"/> before the first LayoutPixels.</summary>
+    public unsafe bool TryGetTextAnchor(out int x, out int y, out int width, out int height)
+    {
+        CheckThread();
+        int ox, oy;
+        uint ow, oh;
+        byte active;
+        int status = NativeMethods.prism_tree_text_anchor(Handle, &ox, &oy, &ow, &oh, &active);
+        PrismException.ThrowIfError(status);
+        x = ox;
+        y = oy;
+        width = (int)ow;
+        height = (int)oh;
+        return active != 0;
+    }
+
+    /// <summary>True once after prism committed a composition itself on an internal focus move (c-abi.md §9j): the host
+    /// then tells its IME to discard the composition it still holds. False before the first LayoutPixels.</summary>
+    public bool TakeCompositionCancel()
+    {
+        CheckThread();
+        return NativeMethods.prism_tree_take_composition_cancel(Handle) != 0;
     }
 
     /// <summary>Route one event of the host's pointer DEVICE (c-abi.md §9d) — the stream form, for a host
@@ -401,13 +464,39 @@ public sealed class PrismTree : IDisposable
                 (byte)mods, capsPtr, (nuint)caps.Length, &flags, &hit);
         }
 
+        // The event was routed (status >= 0), so the native held mask is now `mask` even if a handler it
+        // reached threw: track that BEFORE rethrowing, or a throwing Up leaves the mask stale and the next
+        // Down ORs onto a button native no longer holds.
+        if (status >= 0)
+        {
+            _heldButtons = mask;
+        }
+
         RethrowIfParked(); // a handler the event reaches may run a managed callback
         PrismException.ThrowIfError(status);
-        _heldButtons = mask;
         return new PointerResult((PrismPointerFlags)flags, ControlFromHandle(hit));
     }
 
     private PrismButtons _heldButtons;
+
+    // c-abi.md §9d: PointerDown/PointerMove (no buttons) and PointerEvent (the stream) are never mixed
+    // within one gesture. A stream gesture is the span where a button is held; the legacy pair has no end
+    // event (PointerDown is a whole click), so only the legacy calls are refused during a stream gesture.
+    internal PrismButtons HeldButtons => _heldButtons;
+
+    private void ThrowIfStreamGesture(string method)
+    {
+        if (_heldButtons != PrismButtons.None)
+        {
+            throw new InvalidOperationException(
+                $"{method} was called while a PointerEvent gesture holds a button; use the PointerEvent stream or PointerDown/PointerMove within one gesture, not both (c-abi.md §9d).");
+        }
+    }
+
+    private void EndPointerGestures()
+    {
+        _heldButtons = PrismButtons.None;
+    }
 
     private PrismButtons HeldAfter(PrismPointerKind kind, PrismPointerButton button)
     {
@@ -452,9 +541,9 @@ public sealed class PrismTree : IDisposable
     {
         CheckThread();
         int status = NativeMethods.prism_tree_release_input(Handle);
+        if (status >= 0) EndPointerGestures(); // native released them; track that even if a handler threw
         RethrowIfParked();
         PrismException.ThrowIfError(status);
-        _heldButtons = PrismButtons.None;
     }
 
     /// <summary>Whether a secondary press released over what it hit makes the context request (c-abi.md §9h, ABI
@@ -473,7 +562,8 @@ public sealed class PrismTree : IDisposable
     /// <summary>Push <paramref name="control"/> onto the top of the overlay stack at absolute rect
     /// (x, y, w, h) — it becomes the visually-topmost, first-hit-tested, first-key-routed entry.
     /// Throws <see cref="PrismStatus.Full"/> beyond <see cref="NativeMethods.MaxOverlays"/>
-    /// concurrently-open entries. A host driving its own pointer source routes clicks through <see
+    /// concurrently-open entries, and <see cref="PrismStatus.State"/> if the control is already an entry
+    /// (remove it first to reopen elsewhere). A host driving its own pointer source routes clicks through <see
     /// cref="PointerDown"/> (which consults this stack top-down first), or builds its own routing atop
     /// <see cref="HitTestOverlay"/>/<see cref="OverlayTop"/>/<see cref="OverlayIsEmpty"/> when it wants
     /// to decide the outside-click itself — the layer is a pure mechanism, never the policy.</summary>
@@ -580,6 +670,7 @@ public sealed class PrismTree : IDisposable
         OnTick = options.OnTick;
         var titleBytes = Encoding.UTF8.GetBytes(options.Title ?? string.Empty);
         var quitKeys = options.QuitKeys; // null => native default (Ctrl-C); non-null (even empty) overrides it
+        Span<byte> stackByte = stackalloc byte[1]; // the non-null pointer an empty QuitKeys needs (RunOptions.ToNative)
 
         int status;
         Running = true;
@@ -588,18 +679,7 @@ public sealed class PrismTree : IDisposable
             fixed (byte* titlePtr = titleBytes)
             fixed (byte* quitKeysPtr = quitKeys)
             {
-                var opts = default(PrismRunOptions);
-                opts.StructSize = (uint)sizeof(PrismRunOptions);
-                opts.Mode = (byte)options.Mode;
-                opts.Width = options.Width;
-                opts.Height = options.Height;
-                opts.RawArrows = (byte)(options.RawArrows ? 1 : 0);
-                opts.QuitKeysPtr = quitKeysPtr;
-                opts.QuitKeysLen = (nuint)(quitKeys?.Length ?? 0);
-                opts.TitlePtr = titlePtr;
-                opts.TitleLen = (nuint)titleBytes.Length;
-                opts.OnTick = options.OnTick is null ? null : Trampolines.TickFn;
-                opts.TickUser = GCHandle.ToIntPtr(_selfHandle);
+                var opts = options.ToNative(stackByte, titlePtr, titleBytes.Length, quitKeysPtr, GCHandle.ToIntPtr(_selfHandle));
                 status = NativeMethods.prism_tree_run(Handle, Root.Handle, &opts);
             }
         }
@@ -669,6 +749,7 @@ public sealed class PrismTree : IDisposable
         }
 
         _disposed = true;
+        PixelGeneration++;
         foreach (var pin in _pins.ToArray()) pin.Release(unbind: false); // native memory is gone: just unpin
         _pins.Clear();
         foreach (var handle in _ownedHandles)

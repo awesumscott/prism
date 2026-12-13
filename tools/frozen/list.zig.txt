@@ -10,36 +10,29 @@ pub export fn prism_list_new(t: ?*cabi.PrismTree, items_ptrs: ?[*]const ?[*]cons
         tree.last_error = cabi.PRISM_ERR_NULL;
         return null;
     }
-    const items = cabi.copyStrArray(tree, items_ptrs, items_lens, items_n) catch {
-        tree.last_error = cabi.PRISM_ERR_OOM;
+    const items = cabi.copyStrArray(tree, items_ptrs, items_lens, items_n) catch |e| {
+        tree.last_error = cabi.statusOf(e);
         return null;
     };
     const node = tree.arena.allocator().create(Node) catch {
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     };
-    node.* = .{ .kind = .list, .tree = tree, .body = .{ .list = prism.List.init(tree.arena.allocator(), items) catch {
+    node.* = .{ .tree = tree, .body = .{ .list = prism.List.init(tree.arena.allocator(), items) catch {
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     } } };
-    cabi.seedBuiltins(node);
-    node.control().ctx = node;
-    tree.node_list.append(tree.galloc, node) catch {
-        tree.last_error = cabi.PRISM_ERR_OOM;
-        return null;
-    };
-    tree.last_error = cabi.PRISM_OK;
-    return @ptrCast(node);
+    return cabi.commitNode(tree, node);
 }
 
 /// Set (or clear, `has_value = 0`) the selected index; `confirm != 0` also fires `on_confirm`. R5 (cabi
-/// review 01M1SQ5S3P): refuses while `selected_sig` is bound, matching every mechanical guarded setter.
+/// review 01M1SQ5S3P): refuses while `sel` is `.bound`, matching every mechanical guarded setter.
 pub export fn prism_list_set_selected(c: ?*cabi.PrismControl, has_value: u8, idx: u32, confirm: u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.list) orelse return cabi.PRISM_ERR_KIND;
-    if (b.selected_sig != null) return cabi.PRISM_ERR_STATE;
+    if (b.sel == .bound) return cabi.PRISM_ERR_STATE;
     if (has_value == 0) {
-        b.selected = null;
+        b.sel = .{ .local = null };
         node.control().invalidate(.visual);
         return cabi.PRISM_OK;
     }
@@ -57,21 +50,16 @@ pub export fn prism_list_bind_selected(c: ?*cabi.PrismControl, sig_h: ?*cabi.Pri
     const sn = cabi.signalOf(sig_h) orelse return cabi.PRISM_ERR_NULL;
     if (sn.kind != .u32) return cabi.PRISM_ERR_KIND;
     if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG; // BUG-1 (01M1TAHM6C)
-    var lst = b;
-    const ctrl = &lst.control;
-    if (!sn.body.u32.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
-    // BUG-C (01M1T2JKAH): trySubscribe is idempotent -- re-binding the SAME signal must not unsubscribe it.
-    if (lst.selected_sig) |old| {
-        if (old != &sn.body.u32) old.unsubscribe(ctrl);
-    }
-    lst.selected_sig = &sn.body.u32;
-    // Sync local state from the signal's current value (mirrors `List.bindSelected`'s own logic, via
-    // `trySubscribe` rather than the assert-based `bindOptional`/`subscribe` c-abi.md §6 forbids here).
-    if (lst.items.len > 0) {
-        const v = sn.body.u32.get();
-        lst.selected = if (v < lst.items.len) v else null;
-    }
-    ctrl.invalidate(.visual);
+    // `tryBindOptional` over the signal `sel` currently names (the `.local` arm has none): the new signal is
+    // subscribed first and the SAME signal re-bound stays subscribed (BUG-C, 01M1T2JKAH). The signal is then the
+    // one source (`List.bindSelected`'s own logic, via the status-code path rather than the error-returning `bindOptional`).
+    var cur: ?*prism.Signal(usize) = switch (b.sel) {
+        .bound => |old| old,
+        .local => null,
+    };
+    prism.tryBindOptional(usize, &cur, &b.control, &sn.body.u32, .visual) catch return cabi.PRISM_ERR_FULL;
+    b.sel = .{ .bound = cur.? };
+    b.control.invalidate(.visual);
     return cabi.PRISM_OK;
 }
 pub export fn prism_list_unbind_selected(c: ?*cabi.PrismControl) callconv(.c) i32 {

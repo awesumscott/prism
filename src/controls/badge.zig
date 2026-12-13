@@ -1,5 +1,5 @@
 //! `Badge` — a small inline count/status indicator. Renders short text in a themed accent-colored
-//! pill/bracket: `(text)` in unicode/cp437, `[text]` in ascii7 (no curved brackets in 7-bit).
+//! pill/bracket: `(text)` at every glyph tier (`(` and `)` are ASCII; the pill is the accent color, not special glyphs).
 //! The text is typically a number ("3", "42") or a short status word ("NEW", "!").
 //!
 //! **Semantic face**: `role = .label`. No native widget — composite cell only.
@@ -11,8 +11,8 @@ const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
-const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -25,8 +25,8 @@ pub const Badge = struct {
     control: Control,
     /// The short text shown inside the badge (e.g. "3", "NEW", "!").
     text: []const u8,
-    /// Per-instance color. `.default` ⇒ use the theme's `accent` token (the badge identity).
-    fg: Color = .default,
+    /// Per-instance color. null ⇒ use the theme's `accent` token (the badge identity).
+    fill: ?Color = null,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -35,7 +35,7 @@ pub const Badge = struct {
         .children = core.noopChildren,
         .paint = paintFn,
         // widget = null — composite cell only
-        .owner_draw = true,
+        .native = .owner_draw,
     };
 
     pub fn init(text: []const u8) Badge {
@@ -45,13 +45,9 @@ pub const Badge = struct {
         };
     }
 
-    /// Leading/trailing bracket glyphs depending on the glyph tier.
-    /// Unicode/CP437: curved brackets `(` `)`. ASCII-7: square brackets `[` `]`.
-    /// Design call: `(` `)` are available in ASCII-7 too, so we use them for consistency across
-    /// all tiers — the "pill" look is achieved by the accent color, not special glyphs.
+    /// Leading/trailing bracket glyphs: `(` `)` at every glyph tier (they are plain ASCII). The pill look is the
+    /// accent color, not special glyphs.
     fn brackets(_: *const Badge) struct { lead: []const u8, trail: []const u8 } {
-        // Design call: use `(` `)` at all tiers — they are ASCII. The pill is the color, not glyphs.
-        _ = glyphs.current(); // consult tier (reserved for future glyph variants)
         return .{ .lead = "(", .trail = ")" };
     }
 
@@ -73,7 +69,7 @@ pub const Badge = struct {
         if (r.w == 0 or r.h == 0) return;
         const end = r.x +| r.w;
         // Badge color: per-instance override wins, else the theme accent (the call-out identity).
-        const col: Color = if (self.fg != .default) self.fg else s.theme.color(.accent);
+        const col: Color = self.fill orelse s.theme.color(.accent);
         const br = self.brackets();
         var x = render.drawText(s, r.x, r.y, end, br.lead, col);
         x = render.drawText(s, x, r.y, end, self.text, col);
@@ -92,9 +88,9 @@ pub const Badge = struct {
         const r = pc.r;
 
         // The pill fill: the per-instance override wins, else the theme accent (the call-out identity).
-        const fill_color: Color = if (self.fg != .default) self.fg else theme.color(.accent);
+        const fill_color: Color = self.fill orelse theme.color(.accent);
         const fill_rgba = painter.resolveColor(fill_color, true);
-        const text_rgba = painter.resolveColor(theme.color(.bg), false);
+        const text_rgba = painter.ink(theme, .bg);
         const bevel = painter.bevelPairPx(theme, .raised);
         const lit_c = bevel.light;
         const dark_c = bevel.dark; // calculated shadow
@@ -104,7 +100,7 @@ pub const Badge = struct {
         painter.bevelFrame(r, lit_c, dark_c, m.bevel_width);
 
         // 2) The count/text over the pill in the bg color, inset by the bevel + pad.
-        const pad = @as(u32, m.bevel_width) + @as(u32, m.control_pad);
+        const pad = @as(u32, m.fieldInset());
         painter.drawText(r.x +| pad, r.y +| pad, self.text, text_rgba, fill_rgba);
     }
 };
@@ -133,9 +129,8 @@ test "Badge: measure clamps to avail width" {
 }
 
 test "Badge: render inks accent color by default" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var b = Badge.init("3");
     _ = b.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
@@ -152,7 +147,7 @@ test "Badge: render inks accent color by default" {
 
 test "Badge: explicit fg override wins over accent" {
     var b = Badge.init("!");
-    b.fg = .red;
+    b.fill = .red;
     _ = b.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     b.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 1 });
     var s = try Surface.init(testing.allocator, 20, 1);
@@ -164,7 +159,7 @@ test "Badge: explicit fg override wins over accent" {
 test "Badge: role = .label, widget = null, name = text" {
     const b = Badge.init("NEW");
     try testing.expectEqual(core.Role.label, b.control.role);
-    try testing.expect(b.control.vtable.widget == null);
+    try testing.expect(b.control.nativeWidget() == null);
     try testing.expectEqualStrings("NEW", b.control.name);
 }
 
@@ -178,36 +173,17 @@ test "Badge: children returns empty slice" {
 
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .blue,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-
-fn rgbaOf(c: Color, is_bg: bool) Rgba {
-    return palette[paletteIndex(c, is_bg)];
-}
 
 test "Badge native paint: a filled accent pill (defining look)" {
     var ps = try PixelSurface.init(testing.allocator, 48, 24);
     defer ps.deinit(testing.allocator);
     var b = Badge.init("3");
-    b.control.native_paint = true;
     b.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 48, .h = 24 });
-    b.control.paint(&painter, b.control.rect, &native_test_theme);
+    b.control.paint(&painter, b.control.rect, &pxt.native_theme);
 
     // The pill is filled with the accent (yellow). Sample the interior (past the bevel, clear of the text).
-    const accent_bg = rgbaOf(.yellow, true);
+    const accent_bg = pxt.rgbaOf(.yellow, true);
     try testing.expectEqual(accent_bg, ps.get(30, 20)); // interior accent fill
     try testing.expectEqual(accent_bg, ps.get(40, 12)); // another interior sample
 }
@@ -216,42 +192,29 @@ test "Badge native paint: an explicit fg override fills the pill with that color
     var ps = try PixelSurface.init(testing.allocator, 48, 24);
     defer ps.deinit(testing.allocator);
     var b = Badge.init("!");
-    b.fg = .red; // override the accent fill
-    b.control.native_paint = true;
+    b.fill = .red; // override the accent fill
     b.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 48, .h = 24 });
-    b.control.paint(&painter, b.control.rect, &native_test_theme);
-    try testing.expectEqual(rgbaOf(.red, true), ps.get(30, 20)); // pill filled with the override
+    b.control.paint(&painter, b.control.rect, &pxt.native_theme);
+    try testing.expectEqual(pxt.rgbaOf(.red, true), ps.get(30, 20)); // pill filled with the override
 }
 
 test "Badge native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
     var ps = try PixelSurface.init(testing.allocator, 48, 24);
     defer ps.deinit(testing.allocator);
     var b = Badge.init("3");
-    b.control.native_paint = true;
     b.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 24 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .blue,
-        .bevel_light = .white,
-        .bevel_dark = .black,
-    };
-    try testing.expect(!b.control.paintEngages(&cell_only));
+    try testing.expect(!b.control.paintEngages(&pxt.cell_only_theme));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 48, .h = 24 });
-    b.control.paint(&painter, b.control.rect, &cell_only);
+    b.control.paint(&painter, b.control.rect, &pxt.cell_only_theme);
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
 test "Badge native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
-    var b = Badge.init("3"); // native_paint = false (default)
+    var b = Badge.init("3");
     _ = b.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     b.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 1 });
     var s = try Surface.init(testing.allocator, 20, 1);

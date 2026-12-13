@@ -27,6 +27,7 @@ pub const Density = theme.Density;
 pub const Elevation = theme.Elevation;
 pub const Bevel = theme.Bevel;
 pub const PixelMetrics = theme.PixelMetrics;
+pub const BevelDepth = theme.BevelDepth;
 pub const TabDisplayInset = theme.TabDisplayInset;
 /// The built-in default theme (the ruled black/green hacker identity); `Surface.theme` defaults to it.
 pub const default_theme = &theme.default;
@@ -44,25 +45,35 @@ pub const chrome_glyph_inset = theme.chrome_glyph_inset;
 
 const control = @import("control.zig");
 pub const Role = control.Role;
-pub const isKeySentinel = control.isKeySentinel;
-pub const KeySentinel = control.KeySentinel;
+pub const Keystroke = control.Keystroke;
+pub const PreeditCursor = control.PreeditCursor;
+pub const Chord = @import("../input/key.zig").Chord;
+pub const isTextScalar = @import("../input/key.zig").isTextScalar;
 pub const State = control.State;
+pub const TreeState = control.TreeState;
 pub const Verb = control.Verb;
+pub const VerbSet = control.VerbSet;
 pub const Cap = control.Cap;
 pub const PUBLIC = control.PUBLIC;
 pub const ID_MAX = control.ID_MAX; // max automation-id bytes (Control.id — the act-wire address)
 pub const Action = control.Action;
 pub const SemanticValue = control.SemanticValue;
+pub const TypedStyle = control.TypedStyle;
+pub const formatTyped = control.formatTyped;
 pub const CapSet = control.CapSet;
 pub const Invalidation = control.Invalidation;
 pub const Control = control.Control;
-pub const setNativePaintAll = control.setNativePaintAll;
 pub const ContentView = control.ContentView;
+pub const RowCue = control.RowCue;
 pub const ContextRequest = control.ContextRequest;
 pub const shownRect = control.shownRect;
 pub const shownRectOf = control.shownRectOf;
 pub const noopArrange = control.noopArrange;
 pub const noopChildren = control.noopChildren;
+pub const noopMeasure = control.noopMeasure;
+pub const downcast = control.downcast;
+pub const noopRender = control.noopRender;
+pub const semantic_stub_vtable = control.semantic_stub_vtable;
 pub const WidgetKind = control.WidgetKind;
 pub const NativeWidget = control.NativeWidget;
 pub const Sash = control.Sash;
@@ -70,6 +81,7 @@ pub const TreeNodeDesc = control.TreeNodeDesc;
 pub const ColumnDesc = control.ColumnDesc;
 
 pub const FixedBuf = @import("buf.zig").FixedBuf;
+pub const SliceBuf = @import("buf.zig").SliceBuf;
 pub const decimalPadded = @import("buf.zig").decimalPadded;
 pub const DEC_MAX = @import("buf.zig").DEC_MAX;
 
@@ -85,6 +97,7 @@ pub const LayoutContext = layout.LayoutContext;
 
 test {
     _ = @import("surface.zig");
+    _ = geometry;
     _ = time;
     _ = @import("control.zig");
     _ = @import("buf.zig");

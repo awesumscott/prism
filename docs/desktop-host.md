@@ -1,6 +1,6 @@
 # prism desktop window host — a pixel window over a wgz shell
 
-`[candidate]` — promotes to `[built]` when `web_demo` has run in a desktop window on Windows (done, below) and on Linux X11 (done under Xvfb, below) and the hands-on list under "What each tier can prove" is recorded seen or not seen by a person (not done). Everything else is built: the core (`backends/desktop_core.zig`, 01M8XMCPK, host-tested), the build wiring (`-Ddesktop=wgz`, the lazy `deps/wgz` shim naming `../wgz`, `prism_desktop`), the wgz adapters (`backends/desktop_wgz.zig`, 01M8XMCPM), the shell (`backends/desktop_shell_wgz.zig`, 01M8XMCPMV, proved on Windows by `zig build desktop-verify -Ddesktop=wgz` and on Linux X11 by `zig build desktop-verify-x11 -Ddesktop=wgz`, 01M8ZKGWN) and the entry (01M8XMCPN: `Options.window_sink`, the `.window` arm of `runApp` and of `prism_tree_run`, `web_demo --mode window`; `PRISM_ABI_MINOR` 10, `c-abi.md` 9i).
+`[candidate]` — promotes to `[built]` when `web_demo` has run in a desktop window on Windows (done, below) and on Linux X11 (done under Xvfb, below) and the hands-on list under "What each tier can prove" is recorded seen or not seen by a person (not done). Everything else is built: the core (`backends/desktop_core.zig`, 01M8XMCPK, host-tested), the build wiring (`-Ddesktop=wgz`, the lazy URL dependency on wgz, `prism_desktop`), the wgz adapters (`backends/desktop_wgz.zig`, 01M8XMCPM), the shell (`backends/desktop_shell_wgz.zig`, 01M8XMCPMV, proved on Windows by `zig build desktop-verify -Ddesktop=wgz` and on Linux X11 by `zig build desktop-verify-x11 -Ddesktop=wgz`, 01M8ZKGWN) and the entry (01M8XMCPN: `Options.window_sink`, the `.window` arm of `runApp` and of `prism_tree_run`, `web_demo --mode window`; `PRISM_ABI_MINOR` 10, `c-abi.md` 9i).
 A Projection 2 pixel host over `PixelSession` (`rendering-projections.md` "Pixel hosts"), not native widgets
 (Projection 3, §3 there). The shell was ruled 2026-12-01 (01M8QSBZJ): wgz, the ecosystem's GPU and
 platform-window layer, and no per-OS window code in prism. Windows first, then Linux on X11 (item 13); macOS and Wayland follow wgz's windows.
@@ -34,13 +34,14 @@ no desktop one. On a hosted OS `Mode.window` rasterizes once and prints a summar
 - wgz's `Key` uses the same DOM `code` names as prism's, in a different order and with more keys; each
   enum's ordinals are frozen by its own web shim. Its `KeyEvent` names the physical key and, since wgz 2007b42, the
   character it types (`char`); `text` arrives only while text input is on, which also attaches the IME.
-- wgz's default WebGPU implementation is a pinned wgpu-native static library (libc, and a 13.6 MB Debug
-  exe for the probe above). Its Zig port (`-Dgpu-impl=port`) is Vulkan-only and mid-build.
-- prism has no dependency and no C. The library and `prism_web` link nothing; only `prism_c` needs libc.
+- wgz offers two WebGPU implementations: a pinned wgpu-native static library (libc; `web_demo` for Windows at
+  `-Doptimize=ReleaseSmall` is 11.2 MB) and its Zig port (complete Vulkan backend: textures, copies, surfaces; 0.92 MB for
+  the same exe; MB is 10^6 bytes throughout this page). prism builds the port by default; D3D12 and Metal backends for the port are coming in wgz.
+- prism's library has no dependency and no C. The library and `prism_web` link nothing; only `prism_c` needs libc.
   Enix and trk-gui fetch prism by URL, where a sibling checkout does not exist, and Enix roots its own module at
-  `run_app.zig` with `prism` as its only import. A lazy path dependency whose directory is missing is not an error
-  until it is asked for, but one whose path leaves the package fails every URL fetch of the package, lazy or not
-  (measured, 0.17.1: "dependency path outside project").
+  `run_app.zig` with `prism` as its only import; its freestanding build resolves no wgz. The one dependency is the
+  lazy URL one on wgz (item 2). A path dependency that leaves the package fails every URL fetch of the package, lazy
+  or not (measured, 0.17.1: "dependency path outside project"), which is why wgz is a URL and not `../wgz`.
 
 **Chosen shape: a platform-free, stepped `DesktopApp` that owns the session and every decision, behind a
 narrow `Shell`; the shell is wgz's window, input queue and frame loop, with the session on the thread that
@@ -59,10 +60,23 @@ called `runApp`.**
    when none is; a named sink is always render-to-buffer, so tests and the PPM dump are unchanged. The Win32
    arm does not share it: `.native` stays OS widgets. The build option is `-Ddesktop=wgz` (default none):
    `backends/desktop_wgz.zig` is compiled, and `prism_app` imports it, only then, behind the comptime gate
-   `prism_win32` already has. wgz is reached through `deps/wgz`, a shim package outside `.paths` whose only
-   job is the path dependency on the sibling `../wgz`; prism depends on the shim lazily and asks for it only
-   under the option, so no existing module gains a dependency, a build without the sibling checkout is
-   unchanged, and a fetched prism has no path that leaves it. `run_app.zig` reads the option on a hosted OS
+   `prism_win32` already has. wgz is a lazy URL dependency pinned in `build.zig.zon` (commit and hash); prism asks for it only
+   under the option, and, as `input_only` (wgz publishes `wgz_input` alone and fetches no GPU package), for a
+   Windows target, where the win32 backend imports `wgz_input`. Prism's own root build also fetches that input-only
+   package on every host, for its host tests (`win32_keys`, `win32_sash`, `wgz_key_map`); a consumer (prism as a
+   dependency) on a non-Windows target without the option fetches none (`scripts/package-check.sh` leg 3b), so no
+   existing module gains a dependency and a fetched prism has no path that leaves it. Each compilation takes `wgz`
+   and `wgz_input` from one wgz instance (two would put wgz's input.zig in two modules); under `-Ddesktop=wgz` the
+   root build's host tests take an input-only instance next to the full one, and no compilation mixes them. A consumer that uses wgz itself (its own windows, input, GPU) declares a `wgz` dependency at prism's pin and passes
+   wgz's `depArgs` (`b.dependency("wgz", wgz_build.depArgs(b, target, optimize))`, `wgz_build = @import("wgz")`): the target,
+   the mode and every wgz option, which is the arguments prism passes too (prism declares no `-Dgpu-impl` of its own; wgz's
+   `options` declares it and the rest on prism's builder, and the defaults are wgz's), so both resolve one instance. Hand-built
+   arguments are a second instance and fail with `file exists in modules 'wgz' and 'wgz0'` (`scripts/package-check.sh` leg 5).
+   A wgz option the consumer sets on its own command line reaches prism only if the consumer forwards it to its prism dependency.
+   Zig 0.17.1's `--fork` cannot load wgz (its `wgz_input` path dependency), so an unpushed wgz is tested by pointing `build.zig.zon` at it temporarily (`.path`) or by pushing and bumping the pin; the gate's desktop legs always test the pin. A wgz option on a
+   cold cache (`-Ddesktop=wgz -Dgpu-impl=wgpu_native` before wgz is fetched) is accepted because `build.zig` declares
+   placeholders for wgz's option names until the fetch, and fails the build if they differ from wgz's `Options`
+   (`scripts/package-check.sh` leg 6). `run_app.zig` reads the option on a hosted OS
    only, so a module rooted there with `prism` alone (Enix's) still compiles. `prism_tree_run`
    reaches the window through the same mode when `libprism_c` is built with the option.
 
@@ -93,17 +107,17 @@ called `runApp`.**
    surface texture (`Options.usage` with `copy_dst`). A swapchain's buffers are not each other's history, so
    the copy is whole while the upload is the damage; an owed frame needs no repaint because the texture is
    always complete. No pipeline and no shader. A surface whose preferred format is `rgba8_unorm` (or its sRGB
-   twin) takes a texture in that format and the shell's own swizzled copy of the damage rows (`toRgba`, into a
+   twin) takes a texture in that format and the shell's own swizzled copy of the damage rows (`pixel_surface.toRgbaWords`, into a
    scratch buffer); any other format is `error.UnsupportedSurfaceFormat`.
 
 6. **Keys.** A wgz `KeyEvent` maps to a prism `Key` by name at comptime (item 10) and enters as an edge
-   through `keyEdge`. An unconsumed `down` or `repeat` is translated by the core into the existing `u21`
-   vocabulary: command keys from a table (Enter, Tab and back-tab, Escape, Backspace, the arrows and the
-   editing sentinels, the Menu key and Shift+F10 as `KeySentinel.context`, Ctrl with a letter as its C0
-   code), anything else from the character the shell reported for that press. While a text control is focused
+   through `keyEdge`. An unconsumed `down` or `repeat` becomes a `Keystroke`: a key without a legend is a chord with its
+   modifiers (Enter, Tab, Escape, Backspace, the arrows, Home/End, PgUp/PgDn, Insert, Delete, F1..F12, the Menu
+   key), Ctrl with a letter is that chord (the letter the layout types when it is an ASCII one, whatever the physical key: Dvorak Ctrl+S is the `;` key, AZERTY Ctrl+A the key that types A; a printable non-letter character such as Dvorak's `'` names no letter chord; the physical key when the shell reported no usable character or a non-Latin one; the page's `translateKey` reads `KeyboardEvent.code` the same way, so Ctrl+C on a Cyrillic layout copies in both; Meta with a letter is the one deliberate difference, the page reading Cmd as the Mac's Ctrl and the host declining the Windows or Super key, pinned in `key_cases.json` as `host_declines`), anything else is text from the character the shell reported for that press. While a text control is focused
    the core turns the shell's text input on with the caret rect, converted from surface pixels, and does not
    translate printable keys, so text enters once, as committed scalars through `PixelSession.text` (hoisted
-   from `WebApp.text`). Composition stays in the platform's own window. An Escape nothing claims does nothing:
+   from `WebApp.text`). `translate` and the web page's `translateKey` share one case table, `src/backends/key_cases.json`
+   (a host test runs it through `translate`, the web harness through `translateKey`), so the two cannot drift apart. The shell asks wgz for preedit (`ChildOptions.preedit`) and forwards each composition as `ShellEvent.preedit`; the focused text control draws it at the caret (rendering-projections.md) and the candidate window is placed at the preedit cursor. A focus move during a composition is committed into the old field by the session, which the shell answers with `ChildWindow.cancelComposition()` (`PixelSession.takeCompositionCancel`), and the core turns text input off and on again at the new caret so the platform ends what it holds. An Escape nothing claims does nothing:
    a window is closed by its close request, which sets the quit flag. `Options.quit_keys` is the terminal's.
 
 7. **Scale.** The session works in device pixels. wgz's `Metrics` carries the client size in physical pixels
@@ -128,18 +142,24 @@ called `runApp`.**
    nothing here prevents and nothing here designs.
 
 10. **Two vocabularies, one adapter.** prism's `Key`, `Mods` and pointer types stay prism's; wgz's stay wgz's.
-    `desktop_wgz.zig` maps wgz's `Key` to prism's by tag name at comptime, with a comptime check and a test that every prism key
-    has a source (the one exception, `intl_ro`, which wgz has no key for, is named), so neither table can drift from the other unnoticed and no third list exists. `Key` gains
+    the `wgz_key_map` module (`backends/wgz_key_map.zig`, created once per configuration in `build.zig` over that configuration's `prism` and `wgz_input`, and imported by name by `desktop_wgz.zig` and `win32_keys.zig`) maps wgz's `Key` to prism's by tag name at comptime, with a comptime check and a test that every prism key
+    has a source (a prism key wgz lacked would have to be named; none is), so neither table can drift from the other unnoticed and no third list exists. `Key` gains
     `context_menu` (appended). The library cannot import wgz (the purity rule, wasm, Enix), and both ordinal
     orders are other ABIs' contracts, so a shared enum would have to be a third package every prism build
     depends on. What the ruling removes is the third copy of the platform decoders: the desktop host has none.
-    prism's own Win32 scancode decoder and web shim stay, serving the native-widget backend and a canvas host
+    The Win32 native backend decodes scancodes through wgz's `wgz_input` too (`win32_keys.zig` keeps only the wgz-to-prism
+    key map by tag name; its scancode table is deleted, 01M978DQN). prism's web shim stays, serving a canvas host
     that needs no WebGPU.
 
-11. **The GPU implementation is wgz's choice, passed through.** The dependency is built with wgz's default,
-    wgpu-native: the only implementation with D3D12 and the one wgz's Windows tests run. prism forwards
-    `-Dgpu-impl` unchanged. The present of item 5 uses only a texture write and a texture copy, so it needs no
-    shader path from the port when the port has a Windows surface.
+11. **The port by default.** `-Dgpu-impl` is wgz's option (declared on prism's builder by wgz's `options`) and defaults, in wgz, to `port` on
+    Windows and Linux, its Zig implementation of webgpu.h; prism passes it on with wgz's `depArgs`. The present of item 5 is a
+    `writeTexture` of the damage rect and a `copyTextureToTexture` into the surface texture, with no pipeline and no
+    shader, so the port's textures, copies and surfaces are all it needs. The port is Vulkan-only today: a machine
+    with no Vulkan driver (Windows on ARM, many VMs or remote sessions) gets `error.GraphicsUnavailable`, and builds
+    with `-Dgpu-impl=wgpu_native` (D3D12, Vulkan, GL). The gate's desktop leg runs host tests, the Windows
+    cross-build and desktop-verify-x11 on the port, and tests and cross-builds the wgpu_native opt-in so it cannot
+    rot (`desktop_wgz.zig` asserts the unset option resolves to `port`). Sizes, `web_demo` for x86_64-windows-gnu at
+    `-Doptimize=ReleaseSmall`: port 961,536 bytes, wgpu_native 11,217,408 bytes.
 
 12. **The clipboard stays `.unsupported`** in this host, as `rendering-projections.md` "Host services" lists
     it. wgz rules host-shell services out of its scope, and prism's Win32 clipboard code belongs to the native
@@ -153,8 +173,8 @@ the close request, a flag on `HostWindow` and `InputEvent.close_request` in orde
 left to the host so the loop stops before the surface dies; a blocking `HostWindow.wait` with `wake`; and
 `Metrics.refresh_ns`, `lines_per_notch` and `chars_per_notch` (`QueryDisplayConfig`, the wheel settings), which pace
 the loop and scale the wheel. Linux X11 followed (wgz X1 to X5, 99bf246: window, Vulkan surface, XInput 2.2 pointer, keys, focus and keymap text; item 13).
-What is still missing: *an IME on X11* (wgz X6, so no `preedit`), *the display's refresh rate on Linux* (01M8YVCS4, so 60 Hz
-and three lines), *Wayland* (W1 to W4) and *a macOS window with a CAMetalLayer surface* (not filed), each unlocking its
+Linux has since gained the IME (wgz X6), the display's refresh rate (a RANDR client, `Metrics.refresh_ns`) and 0 x 0 metrics for an unmapped window (item 13).
+What is still missing: *Linux's own wheel settings* (wgz.linux reports the default three lines and three characters a notch), *Wayland* (W1 to W4) and *a macOS window with a CAMetalLayer surface* (not filed), each unlocking its
 platform or setting here with no prism change beyond the build's target check.
 
 13. **Linux on X11: the same shell, a different `plat`.** `desktop_shell_wgz.zig` picks `wgz.win32` or `wgz.linux` at
@@ -162,7 +182,7 @@ platform or setting here with no prism change beyond the build's target check.
     build option as before, and `run_app.zig`'s `NoWindowSystem` is what any other target answers). The loop, the tick, the present
     and the handoff are shared; the differences are the window's creation (`HostWindow.create(alloc, utf8_title, w, h, true, .auto)`,
     `ChildWindow.create(alloc, .{ .host = host }, ...)`), the ids `Options.on_open` sees (`Window.host_window` and `child_window`
-    are `HWND`s or X window ids), and a damage hook (an X server with no compositor throws a covered window's contents away and
+    are `HWND`s or X window ids; a test that drives wgz's IME gets the `ChildWindow` from `Options.on_window`, on the window thread), and a damage hook (an X server with no compositor throws a covered window's contents away and
     sends `Expose`; the hook is `FrameLoop.invalidate`, and the texture is whole, so one more frame restores it).
     - *No display.* `DISPLAY` unset, empty or malformed, a server that cannot be reached, or one that refuses the connection
       (`NoDisplay`, `ConnectFailed`, `AuthFailed` in wgz) is `error.NoWindowSystem`, so `PRISM_ERR_UNSUPPORTED` through
@@ -173,14 +193,21 @@ platform or setting here with no prism change beyond the build's target check.
       `CreateFailed` and the window works on. The shell does not run on a window it cannot present to: that, no Vulkan
       loader or driver, and an adapter with no surface format are `error.GraphicsUnavailable`, with one warning in the log naming
       what is needed. No crash and no hang (the window thread leaves through the handoff as for any failed session).
+    - *Errors.* `desktop_shell_wgz.run` returns `Error || error{ InvalidUtf8, OutOfMemory }`, never a wgz error: every wgz
+      failure is mapped at the boundary, on both platforms (no instance, adapter, device or surface is `GraphicsUnavailable`,
+      logged once; a window thread that could not start is `WindowFailed`; a loop or device error, `FrameFailed`). `run_app.RunError`
+      is the superset the C ABI switches over exhaustively (`cabi.runStatusOf`).
     - *Text.* `KeyEvent.char` and `text` come from the server's keymap and the locale's Compose file (wgz X5, 99bf246), so
       dead keys and Compose sequences commit once as `text` while a text control is focused; `ChildWindow.setTextInput`
-      takes the caret rect and ignores it. There is no IME yet (wgz X6): `preedit` stays absent, so composition has no home on
-      Linux and CJK input through an input method does not work until it lands.
-    - *Refresh and wheel.* wgz has no RANDR client (01M8YVCS4), so `Metrics.refresh_ns` is 0 and the shell keeps its 16.67 ms
-      default; the wheel settings are 3 lines and 3 characters a notch, as on the web.
-    - *Minimized.* An iconified X window keeps its size and wgz.linux reports no unmap, so item 4's zero-size path never runs
-      on X11: a minimized window goes on painting, uploading and presenting as a shown one, until wgz says it cannot be seen.
+      takes the caret rect and ignores it. The IME is wgz X6 (ibus and fcitx5 over D-Bus), and the shell asks for `preedit` on Linux as on Windows (item 6), so the
+      composition is drawn in the field and the daemon draws only the candidates. Not tested against a real daemon, only
+      wgz's fake (below; `desktop-verify-x11` drives the whole tree once with the fake speaking fcitx5's interface and once with ibus's), so a person with ibus or fcitx5 still has to look.
+    - *Refresh and wheel.* `Metrics.refresh_ns` is the refresh interval of the RANDR CRTC under the window's centre, read again when the window moves or
+      resizes and on RANDR's change events, and the shell paces the loop with it. It is 0 (so the 16.67 ms default) when the
+      server has no RANDR 1.3 or the window is off every output. The wheel settings are 3 lines and 3 characters a notch, as on the web.
+    - *Minimized.* wgz.linux treats an unmapped window, or one whose host is unmapped (an iconified window), as hidden and reports 0 x 0
+      metrics until it is mapped again, as a minimised Win32 window does, so item 4's zero-size path runs on X11 too: a minimized
+      window stops painting, uploading and presenting.
     - *Windows of its own.* Nothing here assumes a window manager: under Xvfb there is none, the keyboard focus is set by hand
       (the verify does), and the window sits at the root's origin.
     - *Wayland* is wgz W1 to W4; `Backend.wayland` is `NoDisplay` there until then, so a Wayland-only session without XWayland
@@ -197,7 +224,7 @@ platform or setting here with no prism change beyond the build's target check.
   which an emulator shows, and prism would re-derive wgz's reconfigure and owed-frame handling.
 - **One shared key vocabulary.** Item 10.
 - **Write the whole buffer into each acquired surface texture.** No second texture; but the upload is whole
-  every frame (8 MB at 1920x1080) where the damage is usually one control.
+  every frame (8.3 MB at 1920x1080, 4 bytes a pixel) where the damage is usually one control.
 - **A textured triangle through a render pipeline.** It scales and converts for free; nothing here scales, the
   bytes already match, and it adds a WGSL shader and wgz's shader build step to a present that needs neither.
 - **Text input always on, so `text` is the translated stream.** It would give layout-mapped characters with no
@@ -215,7 +242,7 @@ platform or setting here with no prism change beyond the build's target check.
 - The frame is tick, quit check, gate, raster, present, in that order; a present happens only for a painted
   frame or one the surface is owed, and an owed one repaints nothing.
 - Text enters once: as committed scalars while a text control is focused, as translated keys otherwise.
-- prism's `Key` and wgz's name the same keys by the same names; the mapping is derived, never listed (`intl_ro`, which wgz lacks, is the one named exception).
+- prism's `Key` and wgz's name the same keys by the same names; the mapping is derived, never listed (no exceptions since wgz gained `intl_ro`).
 
 **What each tier can prove.**
 - *Host tests, core against a recording fake `Shell`* (every platform, no dependency). A first frame presents
@@ -227,10 +254,10 @@ platform or setting here with no prism change beyond the build's target check.
   the next frame `quit`. With no `on_tick` an idle frame answers idle, with one it answers poll. Focus loss
   after a `down` delivers one `up`. A button change reported as a move becomes that button's edge. Sabotages:
   present unconditionally; translate while text is focused; skip the release.
-- *The adapter, at comptime and in a host test.* Every prism `Key` has a wgz key of the same name (except the named `intl_ro`,
-  which wgz does not have, so nothing maps to it); a wgz key prism lacks maps to nothing. One test per adapter
+- *The adapter, at comptime and in a host test.* Every prism `Key` has a wgz key of the same name
+  (a key wgz lacked would have to be named; none is); a wgz key prism lacks maps to nothing. One test per adapter
   function (key, mods, key event, the first-contact filter, a button change as a move, the wheel, metrics),
-  run by `zig build test -Ddesktop=wgz` and by a gate leg that skips when `../wgz` does not exist.
+  run by `zig build test -Ddesktop=wgz` and by a gate leg (against the pinned wgz).
 - *The shell, on Windows from WSL* (`zig build desktop-verify -Ddesktop=wgz`: a cross-built test exe,
   `backends/desktop_verify.zig`, run through interop, as `build-win32-verify` and wgz's `test-windows` are; the
   option is what makes the build resolve wgz, so the step fails with a message without it; not a gate leg, it needs
@@ -260,7 +287,7 @@ platform or setting here with no prism change beyond the build's target check.
   frame (the capture differs in 934 of 86400 pixels), and the session on the window thread (82 of 82 callbacks foreign). The
   C ABI's no-`DISPLAY` answer (`PRISM_ERR_UNSUPPORTED`) is `cabi_test.zig`'s, run under `-Ddesktop=wgz` with `DISPLAY` emptied. Not
   covered: a missing `libxcb.so.1` (the `CreateFailed` mapping is the same code as the no-driver case, but nothing removes the
-  library), the IME, a window manager, a second monitor, the hands-on list.
+  library), a real IME (desktop-verify drives wgz's fakes: `wgz.linux.testing.ime` on Linux, `wgz.win32.testing.FakeIme` on Windows: a composition reaches the focused TextInput as its preedit with its text untouched and the capture equal to `pixels()`, a commit replaces it, a focus move to another field commits the composition into the first and the IME is told to discard it), a window manager, a second monitor, the hands-on list.
 - *The default build.* With `-Ddesktop` unset the module graph is unchanged, `.window` prints the summary, and
   the build succeeds with no wgz checkout beside it (host tests in `run_app.zig`: a named sink never opens a window,
   a null one is the summary, or `error.NoWindowSystem` where the option is set on a target wgz has no window for;
@@ -276,12 +303,13 @@ platform or setting here with no prism change beyond the build's target check.
   the table is below the fold); the picture changed between captures 400 ms apart (19200 pixels); a posted click on
   the TextInput and two posted `WM_CHAR`s ("hi") changed its row (368 pixels); a posted click on Pause made two captures
   500 ms apart identical (0 pixels), where without the click they differed by 19200; a posted `WM_CLOSE` to the host
-  window ended the process with exit code 0. Sabotages, each reverted: no Pause click (the identical-captures check
+  window ended the process with exit code 0 (wgpu_native, the default then). Sabotages, each reverted: no Pause click (the identical-captures check
   failed, 19200 pixels differ), no `WM_CHAR`s (the typed-row check failed, 0 pixels), no `WM_CLOSE` (still running after
   10 s). Not covered by it: key edges and the IME (desktop-verify's), scroll, a second monitor, the hands-on list.
-- *`web_demo --mode window` on Linux X11, under Xvfb.* **Run 2026-12-04 (WSL2, Xvfb 1024x768x24 with no window manager, lavapipe, no `-Dgpu-impl`).** `prism-web_demo --mode window`, built with `-Ddesktop=wgz`, opened a 480x192 window (60x24 cells at scale 1) named "prism" at the root's origin; a root capture (`xwd`) showed 14723 distinct colours in it, and a second capture a second later differed in 14720 pixels (the plasma picture runs); a `WM_DELETE_WINDOW` client message to it ended the process with exit code 0. By hand, not a script: there is no Linux counterpart of `desktop-drive.sh`'s clicks, typed characters and captures, which `desktop-verify-x11` covers on its own tree. No sabotage was run for this by-hand check.
+  **Run 2026-12-06 on the same machine, on the port (`-Dgpu-impl=port`, now the default): `win32-drive: 17 passed, 0 failed, 0 skipped`** (the color, animation, typed-row, Pause and close checks above all PASS). `zig build desktop-verify -Ddesktop=wgz` on the port FAILS at step `stress` on this machine (steps settle..click ok; "0 stale against a whole repaint, 41 captures differed from pixels() (0 persistent)", worst 1387 px at (528,214), the same on two runs); the same command with `-Dgpu-impl=wgpu_native` PASSes ("100 changes: 0 stale, 0 captures differed"). Open as a wgz item: the port's Windows present can be captured stale by `PrintWindow` for a frame.
+- *`web_demo --mode window` on Linux X11, under Xvfb.* **Run 2026-12-04 (WSL2, Xvfb 1024x768x24 with no window manager, lavapipe, wgz's then-default wgpu_native; no `-Dgpu-impl`).** `prism-web_demo --mode window`, built with `-Ddesktop=wgz`, opened a 480x192 window (60x24 cells at scale 1) named "prism" at the root's origin; a root capture (`xwd`) showed 14723 distinct colours in it, and a second capture a second later differed in 14720 pixels (the plasma picture runs); a `WM_DELETE_WINDOW` client message to it ended the process with exit code 0. By hand, not a script: there is no Linux counterpart of `desktop-drive.sh`'s clicks, typed characters and captures, which `desktop-verify-x11` covers on its own tree. No sabotage was run for this by-hand check.
 - *Hands-on, each recorded seen or not seen.* **Recorded 2026-12-04/05 by a person, `web_demo --mode window`:** Windows 11 at 225%, Intel Arc: seen, held keys across alt-tab return to none; a Slider dragged outside the window keeps following; a wheel notch is 3 rows; a drag-resize keeps animating. Not seen: a touchpad scroll (not tried), a second monitor and a CJK IME (neither present). The check found a half-drawn status digit, a `web_demo` bug (a bound slice rewritten in place, e6ae826), fixed and confirmed by the same person. Linux X11 under WSLg (Weston's window manager): seen, decorations, the close button, Alt+F4, a drag-resize that keeps animating, a Slider outside the window, 3 rows a notch; the window is small, because WSLg publishes no `Xft.dpi` (scale 1 on a 225% screen). Not seen: keys and a dead or compose key (WSLg's X server stopped answering mid-check: a new `xclock` was disconnected at once; to redo after a `wsl --shutdown`). Still for a person (01M8QSBEB): A CJK IME: the candidate window sits at the caret, only the
-  commit inserts, and whether the preedit string is visible anywhere. A second monitor at another scale. Held
+  commit inserts, and the preedit is underlined in the field at the caret and the candidate window sits under it. A second monitor at another scale. Held
   keys across alt-tab return to none. A Slider dragged outside the window keeps following. A touchpad scroll
   is smooth and a wheel notch is the system's lines per notch. A drag-resize keeps animating. On Linux X11, which wgz has now: the same list on a real desktop with a window manager (decorations, the close button, Alt+F4, a second monitor,
   a drag-resize, `Xft.dpi` at another scale), and a compose or dead key typed into a TextInput. On macOS and Wayland, when wgz has

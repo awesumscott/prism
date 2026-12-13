@@ -16,4 +16,8 @@
     <UseAppHost>false</UseAppHost>
   </PropertyGroup>
 
+  <ItemGroup>
+    <Compile Include="../Shared/LockApp.cs" />
+  </ItemGroup>
+
 </Project>

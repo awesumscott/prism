@@ -11,7 +11,7 @@ import { WASI } from "node:wasi";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import {
-  instantiate, pumpFrame, translateKey, ABI_VERSION, CLIPBOARD,
+  instantiate, pumpFrame, translateKey, chordWire, isText, MODS, ABI_VERSION, CLIPBOARD,
   FRAME, KEY, POINTER, POINTER_KIND, POINTER_BUTTON, BUTTONS, WHEEL_UNIT, KEY_ACTION, TRANSLATED, mount,
   VERB, ACT, createMirror, decodeMirror, rangeAttrs,
 } from "../src/backends/web/prism_web.js";
@@ -55,7 +55,7 @@ async function boot(tag, { onlog } = {}) {
     pump: (now) => pumpFrame(app, ctx, now, RecordedImage),
     tap(code, mods = 0) { // a full press: edge down, the translated key it owes, edge up
       const down = app.key(keys.get(code), KEY_ACTION.DOWN, mods);
-      if (down & KEY.TRANSLATED) app.translated(translateKey({ key: code, shiftKey: !!(mods & 1) }));
+      if (down & KEY.TRANSLATED) app.translated(translateKey({ key: code, shiftKey: !!(mods & 1) }, keys));
       app.key(keys.get(code), KEY_ACTION.UP, mods);
     },
     tabTo(n) { for (let i = 0; i < n; i += 1) h.tap("Tab"); },
@@ -496,12 +496,48 @@ for (const tag of TAGS) {
 
   await T("translated: the page's key translation and the module's verdicts agree", async () => {
     const h = await boot(tag);
-    assert.equal(translateKey({ key: "ArrowLeft" }), 0xf004);
-    assert.equal(translateKey({ key: "ArrowLeft", shiftKey: true }), 0xf008);
-    assert.equal(translateKey({ key: "c", ctrlKey: true }), 3);
-    assert.equal(translateKey({ key: "F5" }), 0);
+    const keys = h.keys;
+    assert.equal(translateKey({ key: "ArrowLeft" }, keys), chordWire(keys.get("ArrowLeft")));
+    assert.equal(translateKey({ key: "ArrowLeft", shiftKey: true }, keys), chordWire(keys.get("ArrowLeft"), MODS.SHIFT));
+    assert.equal(translateKey({ key: "c", ctrlKey: true }, keys), chordWire(keys.get("KeyC"), MODS.CTRL));
+    assert.equal(translateKey({ key: "F5" }, keys), 0);
     assert.equal(h.app.translated(0xd800), TRANSLATED.REJECTED, "a surrogate is not a scalar");
     assert.equal(h.app.translated(0x41), TRANSLATED.HANDLED);
+  });
+
+  await T("translated: every case of the shared key table (src/backends/key_cases.json, also run through the host's translate)", async () => {
+    const h = await boot(tag);
+    const table = JSON.parse(await readFile(path.join(here, "..", "src", "backends", "key_cases.json"), "utf8"));
+    assert.ok(table.cases.length > 20);
+    const modsOf = (letters) => [...letters].reduce((m, ch) => m | { s: MODS.SHIFT, c: MODS.CTRL, a: MODS.ALT, m: MODS.META }[ch], 0);
+    for (const c of table.cases) {
+      const wire = translateKey(c.page, h.keys);
+      const e = c.expect;
+      if (e === null) assert.equal(wire, 0, c.name);
+      else if ("text" in e) assert.equal(wire, e.text, c.name);
+      else if ("chord" in e) {
+        assert.ok(h.keys.has(e.dom), `${c.name}: dom ${e.dom} is no key code the module knows`);
+        assert.equal(wire, chordWire(h.keys.get(e.dom), modsOf(e.mods)), c.name);
+      }
+      else assert.equal(wire === chordWire(h.keys.get("ContextMenu"), 0), e.context, c.name);
+    }
+  });
+
+  await T("translated: a pasted Nerd Font glyph is one text scalar", async () => {
+    const h = await boot(tag);
+    h.app.resize(320, 240, 1000);
+    h.pump(1000);
+    assert.equal(translateKey({ key: "\uf003" }, h.keys), 0xf003);
+    assert.ok(isText(0xf003));
+    const before = h.app.focusRect();
+    assert.equal(h.app.translated(0xf003), TRANSLATED.HANDLED);
+    assert.deepEqual(h.app.focusRect(), before, "the focused control is unchanged");
+  });
+
+  await T("translated: the old command codes are refused", async () => {
+    const h = await boot(tag);
+    assert.equal(h.app.translated(0x0d), TRANSLATED.REJECTED);
+    assert.equal(h.app.translated(0x19), TRANSLATED.REJECTED);
   });
 
   await T("text anchor: the caret rect of the TextInput moves right as text is committed; zero-sized for the Image", async () => {
@@ -536,14 +572,101 @@ for (const tag of TAGS) {
   });
 
   await mountedTest("dom: a composition commits only its final string; the interim never enters", async (m) => {
+    const real = m.app.preedit.bind(m.app);
+    const pre = [];
+    m.app.preedit = (str, cursor) => { pre.push(str); return real(str, cursor); };
     m.ta.fire("compositionstart", {});
     m.ta.value = "に";
+    m.ta.fire("compositionupdate", { data: "に" });
     m.ta.fire("input", { data: "に", inputType: "insertCompositionText", isComposing: true });
     assert.equal(inputValue(m.app), "", "the interim string stays in the element");
     m.ta.fire("compositionend", { data: "日本" });
     assert.equal(inputValue(m.app), "日本");
     m.ta.fire("input", { data: "日本", inputType: "insertText" }); // a trailing input repeating the commit
     assert.equal(inputValue(m.app), "日本", "the same commit is not entered twice");
+    assert.deepEqual(pre, ["", "に", ""], "the module saw the composition start, the interim string, and the clear before the commit");
+  });
+
+  await mountedTest("dom: compositionupdate forwards the string and the caret as UTF-8 bytes", async (m) => {
+    const real = m.app.preedit.bind(m.app);
+    const seen = [];
+    m.app.preedit = (str, cursor) => { seen.push([str, cursor]); return real(str, cursor); };
+    m.ta.fire("compositionstart", {});
+    m.ta.value = "にほ"; // taBase is the field's committed text, empty here
+    m.ta.selectionStart = 1; // after the first character (UTF-16)
+    m.ta.fire("compositionupdate", { data: "にほ" });
+    assert.deepEqual(seen.at(-1), ["にほ", 1]);
+    // The wrapper's own encoding: 6 bytes, the caret at byte 3 (red when the module is handed UTF-16 units).
+    const calls = [];
+    const raw = m.app.x;
+    m.app.x = { ...raw, prism_web_preedit: (len, a, b) => { calls.push([len, a, b]); return raw.prism_web_preedit(len, a, b); } };
+    real("にほ", 1);
+    real("にほ", null);
+    m.app.x = raw;
+    assert.deepEqual(calls, [[6, 3, 3], [6, 0xFFFFFFFF, 0xFFFFFFFF]]);
+    m.ta.fire("compositionend", { data: "" });
+  });
+
+  await mountedTest("dom: a blur during a composition clears the preedit", async (m) => {
+    const real = m.app.preedit.bind(m.app);
+    const seen = [];
+    m.app.preedit = (str, cursor) => { seen.push(str); return real(str, cursor); };
+    m.ta.fire("compositionstart", {});
+    m.ta.fire("compositionupdate", { data: "に" });
+    seen.length = 0;
+    m.ta.fire("blur", { relatedTarget: null });
+    assert.deepEqual(seen, [""]);
+    m.ta.fire("compositionend", { data: "" });
+  });
+
+  await mountedTest("dom: an internal focus move swallows the browser's commit", async (m) => {
+    m.ta.fire("compositionstart", {});
+    m.ta.value = "にほ";
+    m.ta.fire("compositionupdate", { data: "にほ" });
+    let cancels = 1;
+    m.app.takeCompositionCancel = () => cancels-- > 0; // the module committed the composition when focus moved
+    m.dom.step(1032);
+    m.ta.fire("compositionend", { data: "にほ" }); // the blur/focus the page did ends the browser's composition
+    assert.equal(inputValue(m.app), "", "the page forwarded nothing: prism already inserted the text");
+    m.ta.fire("compositionstart", {}); // a later, ordinary composition commits again
+    m.ta.fire("compositionend", { data: "x" });
+    assert.equal(inputValue(m.app), "x");
+  });
+
+  await mountedTest("dom: after a swallowed compositionend a trailing `input` repeating it is not typed (b11 M2)", async (m) => {
+    m.ta.fire("compositionstart", {});
+    m.ta.value = "にほ";
+    m.ta.fire("compositionupdate", { data: "にほ" });
+    let cancels = 1;
+    m.app.takeCompositionCancel = () => cancels-- > 0;
+    m.dom.step(1032);
+    m.ta.fire("compositionend", { data: "にほ" });
+    m.ta.fire("input", { data: "にほ", inputType: "insertText" }); // Safari's trailing input
+    assert.equal(inputValue(m.app), "", "neither the swallowed end nor the input reached the new field");
+  });
+
+  await mountedTest("dom: an asynchronously dispatched compositionend is still swallowed (b11 L6)", async (m) => {
+    m.ta.fire("compositionstart", {});
+    m.ta.value = "にほ";
+    m.ta.fire("compositionupdate", { data: "にほ" });
+    let cancels = 1;
+    m.app.takeCompositionCancel = () => cancels-- > 0;
+    m.dom.step(1032);
+    await new Promise((res) => setTimeout(res, 20)); // well past the old zero-delay clear
+    m.ta.fire("compositionend", { data: "にほ" });
+    assert.equal(inputValue(m.app), "", "the late compositionend is the one prism already inserted");
+    m.ta.fire("keydown", { code: "KeyA", key: "a" }); // a key press ends the swallow: a later end is a new composition's
+    m.ta.fire("compositionstart", {});
+    m.ta.fire("compositionend", { data: "x" });
+    assert.equal(inputValue(m.app), "x");
+  });
+
+  await mountedTest("dom: AltGr text (Ctrl+Alt with a printable key) is no chord; the element's input carries it", async (m) => {
+    const d = m.ta.fire("keydown", { code: "KeyQ", key: "@", ctrlKey: true, altKey: true });
+    assert.equal(d.defaultPrevented, false, "the element produces the character");
+    m.ta.value = "@";
+    m.ta.fire("input", { data: "@", inputType: "insertText" });
+    assert.equal(inputValue(m.app), "@");
   });
 
   await mountedTest("dom: keys during a composition forward nothing", async (m) => {
@@ -680,7 +803,7 @@ for (const tag of TAGS) {
     assert.equal(h.held(), heldBefore, "the Image was not offered the Tab edge");
     const viewer = tabFocus(h);
     assert.ok(viewer.y > slider.y, "and on to the ScrollViewer");
-    assert.equal(translateKey({ key: "Tab", shiftKey: true }), 0x19, "Shift-Tab is the back-tab code, not Tab again");
+    assert.equal(translateKey({ key: "Tab", shiftKey: true }, h.keys), chordWire(h.keys.get("Tab"), MODS.SHIFT), "Shift-Tab is the Tab chord with Shift, not Tab again");
     h.tap("Tab", 1); // Shift-Tab
     assert.deepEqual(h.app.focusRect(), slider);
     h.tap("Tab", 1);
@@ -1099,7 +1222,7 @@ for (const tag of TAGS) {
     } finally { r.done(); }
   });
 
-  await T("contextmenu: the Menu key and Shift+F10 reach KeySentinel.context once each; the browser's contextmenu that follows (before or after the keyup) is no second request", async () => {
+  await T("contextmenu: the Menu key and Shift+F10 reach the ContextMenu chord once each; the browser's contextmenu that follows (before or after the keyup) is no second request", async () => {
     const r = await ctxRig();
     try {
       r.m.tabTo(6); // input -> Button -> Pause -> Image -> Slider -> ScrollViewer -> the table
@@ -1107,7 +1230,7 @@ for (const tag of TAGS) {
       assert.equal(r.m.app.focusRect().y, 408, "the table has focus");
       const down = r.key("keydown", { code: "ContextMenu", key: "ContextMenu" });
       assert.equal(down.defaultPrevented, true);
-      assert.deepEqual(r.translated, [0xf00e]);
+      assert.deepEqual(r.translated, [chordWire(r.m.app.keyMap().get("ContextMenu"))]);
       assert.deepEqual([counters(r.m.app).ctx, counters(r.m.app).ctxRow], [1, 0], "the cursor's record");
       // Linux and macOS fire it on keydown, Windows after the keyup: both orders are the same press.
       assert.equal(r.ctxMenu(0, 0).defaultPrevented, true, "kept from opening the browser's menu");
@@ -1183,7 +1306,7 @@ function diffRig(labels) {
   const mirror = createMirror({ canvas, app, label: "t", labels, listen: (el, t, fn) => el.addEventListener(t, fn), keyMap, isMoving: () => false, handOff: (el) => el.focus() });
   let gen = 0;
   const node = (key, role, name, children = [], extra = {}) => ({
-    key, tomb: false, layer: false, role, kind: null, state: { focused: false, disabled: false, checked: false, selected: false },
+    key, tomb: false, layer: false, role, kind: null, state: { focused: false, disabled: false, checked: false, selected: false, expanded: null },
     ring: false, text: false, verbs: 0, num: null, rect: { x: 0, y: 0, w: 0, h: 0 }, name, value: "", typed: null, children, ...extra,
   });
   return {
@@ -1357,6 +1480,18 @@ await test("mirror diff: a slider, a scroll bar and a spin button write their ra
   } finally { r.restore(); }
 });
 
+await test("mirror diff: a disclosure's expanded state is aria-expanded; a node that is not one writes none", async () => {
+  const r = diffRig();
+  try {
+    const row = (key, expanded) => r.node(key, "listitem", `n${key}`, [], { state: { focused: false, disabled: false, checked: false, selected: false, expanded } });
+    r.show([r.node(1, "list", "t", [row(2, true), row(3, false), row(4, null)], { kind: "tree" })]);
+    const [open, shut, leaf] = r.mirror.root.children[0].children;
+    assert.equal(open.attrs["aria-expanded"], "true");
+    assert.equal(shut.attrs["aria-expanded"], "false");
+    assert.equal(leaf.attrs["aria-expanded"], undefined, "a leaf is not a disclosure");
+  } finally { r.restore(); }
+});
+
 await test("mirror diff: a click is act(toggle) when the node offers it, else invoke; a node offering neither acts nothing", async () => {
   const r = diffRig();
   try {
@@ -1429,9 +1564,10 @@ await test("mirror diff: DOM focus goes to the focused ring member over a later 
 });
 
 await test("ABI refusal: a module reporting version+1 is rejected; version itself is accepted", async () => {
-  assert.equal(ABI_VERSION, 6);
-  await assert.rejects(instantiate(stubModule(ABI_VERSION - 1)), /ABI version 5/, "a version-5 module (no context kind) is refused");
-  await assert.rejects(instantiate(stubModule(ABI_VERSION + 1)), /ABI version 7/);
+  // The messages are built from ABI_VERSION, so a bump needs no edit here (the page's number is pinned to the module's by the
+  // instantiate of the built wasm in every other test).
+  await assert.rejects(instantiate(stubModule(ABI_VERSION - 1)), new RegExp(`ABI version ${ABI_VERSION - 1}\\b`), "the previous version is refused");
+  await assert.rejects(instantiate(stubModule(ABI_VERSION + 1)), new RegExp(`ABI version ${ABI_VERSION + 1}\\b`), "the next version is refused");
   const ok = await instantiate(stubModule(ABI_VERSION));
   assert.ok(ok, "the matching version loads");
 });

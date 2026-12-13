@@ -35,6 +35,11 @@ pub const MenuItem = struct {
     on_open: ?*const fn (ctx: ?*anyopaque) void = null,
     /// Context pointer for `on_open`. When null, `ctx` is used instead.
     on_open_ctx: ?*anyopaque = null,
+    /// The row's author-assigned automation id, the same contract as `ContextMenu.Item.id`. A `ContextMenu`
+    /// copies it onto the `Item` it builds for a legacy `children` row, so that row is addressable (and so
+    /// actable) on the wire. Empty ⇒ the row is unaddressable: its verb is withheld, as for any other
+    /// actable control with no id.
+    id: []const u8 = "",
 
     pub fn isBranch(self: MenuItem) bool {
         return self.children.len > 0;
@@ -63,6 +68,19 @@ pub const Mnemonic = struct {
 /// matching win32). Returns the display slice (into `buf`) + the mnemonic. `error.NoSpace` if `buf` is
 /// too small for the display text.
 pub fn parseMnemonic(buf: []u8, raw: []const u8) error{NoSpace}!Mnemonic {
+    return scanMnemonic(buf, raw);
+}
+
+/// The mnemonic char of `raw` without needing a display buffer (for binding an accelerator table). The same scan as
+/// `parseMnemonic` with no output, so the two always agree: the ASCII-lowercased alphanumeric after the first lone
+/// `&` that has one (an `&-` is passed through as text and does not end the search), or null.
+pub fn mnemonicOf(raw: []const u8) ?u8 {
+    const m = scanMnemonic(null, raw) catch unreachable; // no buffer, no NoSpace
+    return m.mnemonic;
+}
+
+/// The one scanner behind `parseMnemonic` (output into `buf`) and `mnemonicOf` (`buf` null: nothing written).
+fn scanMnemonic(buf: ?[]u8, raw: []const u8) error{NoSpace}!Mnemonic {
     var n: usize = 0;
     var mnem: ?u8 = null;
     var i: usize = 0;
@@ -71,9 +89,7 @@ pub fn parseMnemonic(buf: []u8, raw: []const u8) error{NoSpace}!Mnemonic {
         if (c == '&') {
             if (i + 1 < raw.len and raw[i + 1] == '&') {
                 // "&&" ⇒ a literal '&' in the display text
-                if (n >= buf.len) return error.NoSpace;
-                buf[n] = '&';
-                n += 1;
+                try put(buf, &n, '&');
                 i += 2;
                 continue;
             }
@@ -81,9 +97,7 @@ pub fn parseMnemonic(buf: []u8, raw: []const u8) error{NoSpace}!Mnemonic {
                 // "&x" ⇒ x is the mnemonic (first one wins); emit x as display text
                 const x = raw[i + 1];
                 if (mnem == null and isAlnum(x)) mnem = std.ascii.toLower(x);
-                if (n >= buf.len) return error.NoSpace;
-                buf[n] = x;
-                n += 1;
+                try put(buf, &n, x);
                 i += 2;
                 continue;
             }
@@ -91,30 +105,18 @@ pub fn parseMnemonic(buf: []u8, raw: []const u8) error{NoSpace}!Mnemonic {
             i += 1;
             continue;
         }
-        if (n >= buf.len) return error.NoSpace;
-        buf[n] = c;
-        n += 1;
+        try put(buf, &n, c);
         i += 1;
     }
-    return .{ .text = buf[0..n], .mnemonic = mnem };
+    return .{ .text = if (buf) |b| b[0..n] else "", .mnemonic = mnem };
 }
 
-/// The mnemonic char of `raw` without needing a display buffer (for binding an accelerator table). Returns
-/// the ASCII-lowercased char after the first lone `&`, or null.
-pub fn mnemonicOf(raw: []const u8) ?u8 {
-    var i: usize = 0;
-    while (i < raw.len) {
-        if (raw[i] == '&') {
-            if (i + 1 < raw.len and raw[i + 1] == '&') {
-                i += 2;
-                continue;
-            }
-            if (i + 1 < raw.len and isAlnum(raw[i + 1])) return std.ascii.toLower(raw[i + 1]);
-            return null;
-        }
-        i += 1;
+fn put(buf: ?[]u8, n: *usize, c: u8) error{NoSpace}!void {
+    if (buf) |b| {
+        if (n.* >= b.len) return error.NoSpace;
+        b[n.*] = c;
     }
-    return null;
+    n.* += 1;
 }
 
 fn isAlnum(c: u8) bool {
@@ -172,6 +174,15 @@ test "mnemonicOf: matches parseMnemonic without a buffer" {
     try testing.expectEqual(@as(?u8, 'x'), mnemonicOf("E&xit"));
     try testing.expectEqual(@as(?u8, null), mnemonicOf("&& literal"));
     try testing.expectEqual(@as(?u8, null), mnemonicOf("Plain"));
+}
+
+test "mnemonicOf agrees with parseMnemonic on every case, including a non-alphanumeric '&-' before the real one (01M970B92)" {
+    var buf: [64]u8 = undefined;
+    for ([_][]const u8{ "&File", "E&xit", "&& literal", "Plain", "&-mode &File", "a && &b", "trail &", "&", "& x", "&&&F", "" }) |raw| {
+        const m = try parseMnemonic(&buf, raw);
+        try testing.expectEqual(m.mnemonic, mnemonicOf(raw));
+    }
+    try testing.expectEqual(@as(?u8, 'f'), mnemonicOf("&-mode &File"));
 }
 
 test "MenuItem: branch/leaf/separator classification" {

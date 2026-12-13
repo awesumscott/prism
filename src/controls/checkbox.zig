@@ -1,18 +1,20 @@
 //! `Checkbox` — a focusable toggle. Renders `[x] label` / `[ ] label` (highlighted while focused), and
 //! on Space/Enter flips its state. The flip runs through the SAME cap-checked `.toggle` semantic action
 //! an agent would invoke (`invokeAction(.toggle)`), so the keyboard and the agent share one gated path
-//! — and the built-in handler mirrors the new value into `sem_state.checked` (so render + the semantic
-//! projection agree) and fires the optional `on_change` callback. Maps onto `Role.toggle` /
+//! — and the built-in handler flips the state (render + the semantic projection both read it, the
+//! projection through the `semChecked` hook) and fires the optional `on_change` callback. Maps onto `Role.toggle` /
 //! `State.checked` / `Verb.toggle`.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const invokeAction = @import("../semantic/semantic.zig").invokeAction;
 const Control = core.Control;
+const Keystroke = core.Keystroke;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
@@ -30,11 +32,13 @@ pub const Checkbox = struct {
 
     control: Control,
     label: []const u8,
-    checked: bool = false,
+    /// The state. Read it with `isChecked()`; `set()` is the only writer (it repaints and fires `on_change`).
+    /// Zig has no private fields, so the underscore marks it as not for direct use.
+    _checked: bool = false,
     /// `null` ⇒ follow the library-wide glyph policy (`prism.glyphs`) — Unicode by default, ASCII when
     /// forced or when the backend detected a non-UTF-8 terminal. Set it to override one checkbox.
     marks: ?Marks = null,
-    fg: Color = .default,
+    fg: ?Color = null,
     /// Bevel affordance for the mark-box (the `[ ]`/`[x]` frame). On the CELL/ASCII projection a bevel is
     /// drawn in ONE uniform color (`theme.bevelCell`) regardless of `.raised`/`.recessed` — a two-tone
     /// `[`/`]` reads as a bug (the light/dark edge shading is a pixel-projection affordance). `.flat`
@@ -47,7 +51,7 @@ pub const Checkbox = struct {
 
     /// The marks this checkbox renders: its per-instance override, else the library policy's choice.
     /// Only `.unicode` has ballot boxes; `.cp437` (no ballot box) and `.ascii7` use `[ ]`/`[x]`.
-    fn currentMarks(self: anytype) Marks {
+    fn currentMarks(self: *const Checkbox) Marks {
         if (self.marks) |m| return m;
         return switch (core.glyphs.current()) {
             .unicode => unicode,
@@ -58,11 +62,18 @@ pub const Checkbox = struct {
     // The toggle is auto-wired as a public `.toggle` action whose handler flips the state — so an agent
     // can drive the checkbox by verb, and the keyboard routes through the same action (below).
     const actions = [_]core.Action{.{ .verb = .toggle, .handler = toggleHandler }};
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = core.noopArrange, .render = renderFn, .children = core.noopChildren, .widget = widgetFn, .paint = paintFn };
+    pub const vtable = Control.VTable{ .measure = measureFn, .arrange = core.noopArrange, .render = renderFn, .children = core.noopChildren, .native = .{ .widget = widgetFn }, .paint = paintFn, .semChecked = semCheckedFn };
 
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const Checkbox = @fieldParentPtr("control", c);
-        return .{ .kind = .checkbox, .text = self.label, .checked = self.checked };
+        return .{ .text = self.label, .payload = .{ .checkbox = .{ .checked = self._checked } } };
+    }
+
+    /// Recover the `*Checkbox` from its embedded control ONLY if `c` is genuinely one (its vtable matches). A host control
+    /// that reports the same `WidgetKind` through its own descriptor returns null, so a native-widget consumer never
+    /// `@fieldParentPtr`s into a struct that is not a Checkbox.
+    pub fn fromControl(c: *Control) ?*Checkbox {
+        return core.downcast(Checkbox, c);
     }
 
     pub fn init(label: []const u8, checked: bool) Checkbox {
@@ -72,31 +83,38 @@ pub const Checkbox = struct {
                 .role = .toggle,
                 .name = label,
                 .actions = &actions,
-                .sem_state = .{ .checked = checked },
-                .on_key = onKey,
+                .on_keystroke = onKeystroke,
             },
             .label = label,
-            .checked = checked,
+            ._checked = checked,
         };
     }
 
-    /// Set the checked state directly; mirrors `sem_state.checked`, repaints, and fires `on_change` —
-    /// but only on an actual change (no spurious callback or invalidation).
+    pub fn isChecked(self: *const Checkbox) bool {
+        return self._checked;
+    }
+
+    fn semCheckedFn(c: *const Control) bool {
+        const self: *const Checkbox = @fieldParentPtr("control", c);
+        return self._checked;
+    }
+
+    /// Set the checked state directly; repaints and fires `on_change` — but only on an actual change
+    /// (no spurious callback or invalidation).
     pub fn set(self: *Checkbox, v: bool) void {
-        if (self.checked == v) return;
-        self.checked = v;
-        self.control.sem_state.checked = v;
+        if (self._checked == v) return;
+        self._checked = v;
         self.control.invalidate(.visual); // same width either way ⇒ repaint only
         if (self.on_change) |h| h(&self.control, v, self.control.ctx);
     }
 
     fn toggleHandler(c: *Control, _: ?*anyopaque) void {
         const self: *Checkbox = @fieldParentPtr("control", c);
-        self.set(!self.checked);
+        self.set(!self._checked);
     }
 
-    fn onKey(c: *Control, key: u21) bool {
-        if (key == ' ' or key == '\r' or key == '\n') { // Space / Enter toggle
+    fn onKeystroke(c: *Control, ks: Keystroke) bool {
+        if (ks.isActivate()) { // Space / Enter toggle
             const self: *Checkbox = @fieldParentPtr("control", c);
             invokeAction(c, .toggle, self.invoke_caps) catch {}; // cap-gated; the handler flips the state
             return true;
@@ -120,25 +138,21 @@ pub const Checkbox = struct {
         const end = r.x +| r.w;
         // Theme-resolved: focus → accent, otherwise the theme's fg (an explicit per-instance `fg`
         // override, ≠ .default, still wins).
-        const base: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
-        const col: Color = if (c.focused and s.host_focused) s.theme.color(.accent) else base;
+        const col: Color = s.theme.contentInk(self.fg, c.focusLit(s.host_focused));
         const m = self.currentMarks();
-        const box = if (self.checked) m.on else m.off;
+        const box = if (self._checked) m.on else m.off;
 
         // Bevel: only meaningful on ASCII marks which have explicit `[` and `]` brackets. Unicode
         // ballot boxes (☐/☑) draw a single glyph with no separable frame edges — bevel is a no-op
         // on those. Discriminate by the first byte: ASCII `[` vs UTF-8 leading byte of ☐ (0xE2).
         const apply_bevel = self.elevation != .flat and m.off.len >= 4 and m.off[0] == '[';
         if (apply_bevel) {
-            // Render `[` in lit color, inner mark + space in col, `]` in shadow color, trailing space in col.
-            // `bv.light` = the "lit edge" color (top+left for raised, bottom+right for recessed per the
-            // Elevation contract); the left bracket IS the left edge.
-            // Cell/ASCII projection: both brackets ink in ONE uniform color (`theme.bevelCell`) — a
-            // two-tone `[`/`]` reads as a bug, and the old `]`=bevel_dark vanished on a black bg.
+            // Render both brackets in ONE uniform color (`theme.bevelCell`) — a two-tone `[`/`]` reads as a bug, and
+            // a `]` in the shadow color vanished on a black bg — with the inner mark + the trailing space in col.
             const edge = s.theme.bevelCell();
             var x = render.drawText(s, r.x, r.y, end, "[", edge);
-            // inner mark: the char between [ and ] — `' '` (unchecked) or `'x'` (checked)
-            const inner: []const u8 = if (self.checked) "x" else " ";
+            // inner mark: the glyph between the brackets of the current mark (`[x] `, `[*] `, ...)
+            const inner: []const u8 = if (box.len >= 4 and box[0] == '[') box[1 .. box.len - 2] else " ";
             x = render.drawText(s, x, r.y, end, inner, col);
             x = render.drawText(s, x, r.y, end, "]", edge);
             // trailing space in col (part of the box prefix, separates from label)
@@ -162,12 +176,11 @@ pub const Checkbox = struct {
         const m = pc.m;
         const r = pc.r;
 
-        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+        const bg_rgba = painter.fill(theme, .bg);
 
         // 1) The indicator box — a sunken `checkbox_box_px` square, vertically centered at the left.
-        const box: u32 = @min(@as(u32, m.checkbox_box_px), r.h);
-        const box_y = r.y +| (r.h -| box) / 2;
-        const box_rect = PixelRect{ .x = r.x, .y = box_y, .w = box, .h = box };
+        const lay = pixel_surface.indicatorLayout(r, m, painter.ps.metrics.line_height);
+        const box_rect = PixelRect{ .x = r.x, .y = lay.box_y, .w = lay.box, .h = lay.box };
         // Sunken white-ish field for the box interior so the check reads against it.
         painter.fillRect(box_rect, pixel_surface.hoverFace(c, painter, theme, m, bg_rgba, false));
         const bevel = painter.bevelPairPx(theme, .raised);
@@ -176,22 +189,20 @@ pub const Checkbox = struct {
         painter.sunkenFrame(box_rect, light, dark, m.bevel_width);
 
         // 2) The check glyph — a `✓` (proportional/cell) inside the box when checked, in the fg/accent.
-        const mark_color: Color = if (c.focused and painter.ps.host_focused) theme.color(.accent) else if (self.fg == .default) theme.color(.fg) else self.fg;
+        const mark_color: Color = theme.contentInk(self.fg, c.focusLit(painter.ps.host_focused));
         const mark_rgba = painter.resolveColor(mark_color, false);
-        if (self.checked) {
+        if (self._checked) {
             const inset = @as(u32, m.bevel_width) +| 1;
-            painter.drawText(box_rect.x +| inset, box_rect.y +| inset, "x", mark_rgba, bg_rgba);
+            // Transparent: the box face is `hoverFace` (tinted while hovered), not the flat theme bg.
+            painter.drawText(box_rect.x +| inset, box_rect.y +| inset, "x", mark_rgba, null);
         }
 
         // 3) The proportional label, to the right of the box (box + control_gap), vertically centered.
-        const label_x = r.x +| box +| @as(u32, m.control_gap);
-        const lh = @as(u32, painter.ps.metrics.line_height);
-        const label_y = r.y +| (r.h -| @min(lh, r.h)) / 2;
-        painter.drawText(label_x, label_y, self.label, mark_rgba, bg_rgba);
+        pixel_surface.paintIndicatorLabel(painter, lay, self.label, mark_rgba, bg_rgba);
 
         // 4) Focus ring around the whole control when focused.
-        if (c.focused and painter.ps.host_focused) {
-            const ring = painter.resolveColor(theme.color(.accent), false);
+        if (c.focusLit(painter.ps.host_focused)) {
+            const ring = painter.ink(theme, .accent);
             painter.focusRing(r, ring, m.focus_ring_inset);
         }
     }
@@ -209,9 +220,9 @@ fn testOnChange(_: *Control, v: bool, _: ?*anyopaque) void {
 
 test "Checkbox: maps to a native checkbox widget carrying its label + checked state" {
     var cb = Checkbox.init("On", true);
-    const wgt = cb.control.vtable.widget.?(&cb.control);
-    try testing.expectEqual(core.WidgetKind.checkbox, wgt.kind);
-    try testing.expect(wgt.checked);
+    const wgt = cb.control.nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.checkbox, wgt.kind());
+    try testing.expect(wgt.payload.checkbox.checked);
 }
 
 test "Checkbox: renders the box + label, measures '[x] ' + label" {
@@ -230,30 +241,30 @@ test "Checkbox: renders the box + label, measures '[x] ' + label" {
     try testing.expect(std.mem.eql(u8, s.at(1, 0).glyph(), "x")); // checked ⇒ "[x]"
 }
 
-test "Checkbox: Space toggles via the cap-checked action, mirrors sem_state, fires on_change" {
+test "Checkbox: Space toggles via the cap-checked action, derives the semantic state, fires on_change" {
     test_change_count = 0;
     var cb = Checkbox.init("Wrap", false);
     cb.on_change = testOnChange;
     cb.control.needs_render = false; // observe the invalidation from the toggle
-    try testing.expect(cb.control.on_key.?(&cb.control, ' ')); // Space consumed
-    try testing.expect(cb.checked);
-    try testing.expect(cb.control.sem_state.checked); // mirrored for render + projection
+    try testing.expect(cb.control.keystroke(Keystroke.char(' '))); // Space consumed
+    try testing.expect(cb.isChecked());
+    try testing.expect(cb.control.vtable.semChecked.?(&cb.control)); // derived for the projection
     try testing.expect(cb.control.needs_render); // repainted
     try testing.expectEqual(@as(u32, 1), test_change_count);
     try testing.expectEqual(true, test_last_value);
-    try testing.expect(cb.control.on_key.?(&cb.control, '\r')); // Enter toggles back
-    try testing.expect(!cb.checked);
+    try testing.expect(cb.control.keystroke(Keystroke.key(.enter))); // Enter toggles back
+    try testing.expect(!cb.isChecked());
     try testing.expectEqual(@as(u32, 2), test_change_count);
     // a non-activating key is not consumed and does not toggle
-    try testing.expect(!cb.control.on_key.?(&cb.control, 'x'));
-    try testing.expect(!cb.checked);
+    try testing.expect(!cb.control.keystroke(Keystroke.char('x')));
+    try testing.expect(!cb.isChecked());
 }
 
 test "Checkbox: an agent drives it by verb (invokeAction .toggle), same as the keyboard" {
     var cb = Checkbox.init("Wrap", false);
     try invokeAction(&cb.control, .toggle, .{}); // public toggle ⇒ flips
-    try testing.expect(cb.checked);
-    try testing.expect(cb.control.sem_state.checked);
+    try testing.expect(cb.isChecked());
+    try testing.expect(cb.control.vtable.semChecked.?(&cb.control));
 }
 
 test "Checkbox: set() only fires/invalidates on an actual change" {
@@ -267,19 +278,19 @@ test "Checkbox: set() only fires/invalidates on an actual change" {
 }
 
 test "Checkbox: follows the glyph tier — only .unicode gets the ballot box" {
-    defer core.glyphs.mode = .auto;
     var cb = Checkbox.init("Wrap", true);
     _ = cb.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell);
     cb.control.arrange(.{ .x = 0, .y = 0, .w = 12, .h = 1 });
     var s = try Surface.init(testing.allocator, 12, 1);
     defer s.deinit(testing.allocator);
-    core.glyphs.force(.unicode);
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
     cb.control.render(&s);
     try testing.expect(std.mem.eql(u8, s.at(0, 0).glyph(), "☑"));
-    core.glyphs.force(.cp437); // CP437 has no ballot box ⇒ ASCII [x]
+    _ = core.glyphs.force(.cp437); // CP437 has no ballot box ⇒ ASCII [x]
     cb.control.render(&s);
     try testing.expect(std.mem.eql(u8, s.at(0, 0).glyph(), "["));
-    core.glyphs.force(.ascii7);
+    _ = core.glyphs.force(.ascii7);
     cb.control.render(&s);
     try testing.expect(std.mem.eql(u8, s.at(0, 0).glyph(), "["));
 }
@@ -306,8 +317,8 @@ test "Checkbox: cell bevel is uniform — both ASCII brackets ink bevelCell, ele
     // The cell/ASCII projection inks BOTH brackets in one color (theme.bevelCell = bevel_light): a
     // two-tone '['/']' reads as a bug, and the old shadow bracket (bevel_dark=black) vanished on the
     // black bg. Default theme: bevel_light=white. .recessed and .raised give IDENTICAL colors now.
-    core.glyphs.force(.ascii7); // ensure ASCII marks are used
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.ascii7); // ensure ASCII marks are used
+    defer restore.restore();
     var cb = Checkbox.init("On", false);
     cb.elevation = .recessed;
     _ = cb.control.measure(.{ .w = 10, .h = 1 }, core.layout.cell);
@@ -327,8 +338,8 @@ test "Checkbox: cell bevel is uniform — both ASCII brackets ink bevelCell, ele
 }
 
 test "Checkbox: .flat bevel keeps single-color brackets (no bevel, backward-compatible)" {
-    core.glyphs.force(.ascii7);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.ascii7);
+    defer restore.restore();
     var cb = Checkbox.init("On", false);
     // elevation = .flat (default): no bevel applied
     _ = cb.control.measure(.{ .w = 10, .h = 1 }, core.layout.cell);
@@ -344,8 +355,8 @@ test "Checkbox: .flat bevel keeps single-color brackets (no bevel, backward-comp
 
 test "Checkbox: bevel is no-op on Unicode marks (no brackets to split)" {
     // Unicode marks (☐/☑) don't have `[`/`]` brackets; elevation should not crash or corrupt.
-    core.glyphs.force(.unicode);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
     var cb = Checkbox.init("On", false);
     cb.elevation = .recessed; // recessed on Unicode: no-op (no brackets detected)
     _ = cb.control.measure(.{ .w = 10, .h = 1 }, core.layout.cell);
@@ -359,8 +370,8 @@ test "Checkbox: bevel is no-op on Unicode marks (no brackets to split)" {
 
 test "Checkbox: bevel theme tokens come from the surface theme (theme drives bevel)" {
     // Swap to a custom theme with distinct bevel tokens; the bevel must use those.
-    core.glyphs.force(.ascii7);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.ascii7);
+    defer restore.restore();
     var cb = Checkbox.init("Ok", false);
     cb.elevation = .raised;
     _ = cb.control.measure(.{ .w = 10, .h = 1 }, core.layout.cell);
@@ -388,30 +399,11 @@ test "Checkbox: bevel theme tokens come from the surface theme (theme drives bev
 
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .green,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-
-fn rgbaOf(c: Color) Rgba {
-    return palette[paletteIndex(c, false)];
-}
 
 fn paintCb(cb: *Checkbox, ps: *PixelSurface, w: u16, h: u16) void {
-    cb.control.native_paint = true;
     cb.control.rect = .{ .x = 0, .y = 0, .w = w, .h = h };
     var painter = PixelPainter.init(ps, .{ .x = 0, .y = 0, .w = w, .h = h });
-    cb.control.paint(&painter, cb.control.rect, &native_test_theme);
+    cb.control.paint(&painter, cb.control.rect, &pxt.native_theme);
 }
 
 test "Checkbox native paint: sunken indicator box (shadow top/left), check glyph when checked" {
@@ -420,7 +412,7 @@ test "Checkbox native paint: sunken indicator box (shadow top/left), check glyph
     var cb_off = Checkbox.init("On", false);
     paintCb(&cb_off, &ps_off, 80, 16);
     // The box is sunken: its top-left band reads the bevel_dark (shadow). box_y centers a 13px box in 16px.
-    const lit = rgbaOf(.cyan); // bevel_light
+    const lit = pxt.rgbaOf(.cyan, false); // bevel_light
     const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct); // calculated shadow
     const box_y: u32 = (16 - 13) / 2;
     try testing.expectEqual(shadow, ps_off.get(0, box_y)); // box top-left → shadow (sunken)
@@ -430,7 +422,7 @@ test "Checkbox native paint: sunken indicator box (shadow top/left), check glyph
     defer ps_on.deinit(testing.allocator);
     var cb_on = Checkbox.init("On", true);
     paintCb(&cb_on, &ps_on, 80, 16);
-    const fg = rgbaOf(.green);
+    const fg = pxt.rgbaOf(.green, false);
     var found_on = false;
     var found_off = false;
     var y: u32 = box_y;
@@ -451,7 +443,7 @@ test "Checkbox native paint: focused draws a focus ring in the accent color" {
     var cb = Checkbox.init("On", false);
     cb.control.focused = true;
     paintCb(&cb, &ps, 80, 16);
-    const accent = rgbaOf(.yellow);
+    const accent = pxt.rgbaOf(.yellow, false);
     var found = false;
     var x: u32 = 1;
     while (x <= 78) : (x += 1) {
@@ -467,28 +459,17 @@ test "Checkbox native paint: a cell-only theme (pixel == null) does NOT engage (
     var ps = try PixelSurface.init(testing.allocator, 80, 16);
     defer ps.deinit(testing.allocator);
     var cb = Checkbox.init("On", true);
-    cb.control.native_paint = true;
     cb.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 16 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .green,
-        .bevel_light = .white,
-        .bevel_dark = .black,
-    };
-    try testing.expect(!cb.control.paintEngages(&cell_only));
+    try testing.expect(!cb.control.paintEngages(&pxt.cell_only_theme));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 80, .h = 16 });
-    cb.control.paint(&painter, cb.control.rect, &cell_only);
+    cb.control.paint(&painter, cb.control.rect, &pxt.cell_only_theme);
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
 test "Checkbox native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
-    core.glyphs.force(.ascii7);
-    defer core.glyphs.mode = .auto;
-    var cb = Checkbox.init("Wrap", false); // native_paint = false (default)
+    const restore = core.glyphs.force(.ascii7);
+    defer restore.restore();
+    var cb = Checkbox.init("Wrap", false);
     cb.marks = Checkbox.ascii;
     _ = cb.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell);
     cb.control.arrange(.{ .x = 0, .y = 0, .w = 8, .h = 1 });
@@ -509,24 +490,14 @@ test "Checkbox: cell measure height = 1 (line_height, unchanged — revert-proof
 
 test "Checkbox: native measure height = max(checkbox_box_px, line_height + 2×control_pad)" {
     // Default PixelMetrics: checkbox_box_px=13, control_pad=4, line_height=8 → max(13, 16) = 16.
-    const m = core.PixelMetrics{};
-    const ctx = core.LayoutContext{ .textWidthFn = struct {
-        fn tw(_: ?*const anyopaque, s: []const u8) u16 {
-            return @intCast(s.len);
-        }
-    }.tw, .line_height = 8, .unit_w = 1, .unit_h = 1, .pixel = &m };
+    const ctx = pxt.nativeCtx(8);
     var cb = Checkbox.init("Opt", false);
     const d = cb.control.measure(.{ .w = 100, .h = 100 }, ctx);
     try testing.expectEqual(@as(u16, 16), d.h); // max(13, 8+8) = 16
 }
 
 test "Checkbox: native measure avail_h=0 returns zero height" {
-    const m = core.PixelMetrics{};
-    const ctx = core.LayoutContext{ .textWidthFn = struct {
-        fn tw(_: ?*const anyopaque, s: []const u8) u16 {
-            return @intCast(s.len);
-        }
-    }.tw, .line_height = 8, .unit_w = 1, .unit_h = 1, .pixel = &m };
+    const ctx = pxt.nativeCtx(8);
     var cb = Checkbox.init("Opt", false);
     const d = cb.control.measure(.{ .w = 100, .h = 0 }, ctx);
     try testing.expectEqual(@as(u16, 0), d.h);
@@ -535,7 +506,7 @@ test "Checkbox: native measure avail_h=0 returns zero height" {
 // ── hover face (01M8QEP4J): the indicator box fill mixes toward the theme's `hover` role ──────────
 
 fn hoverCbTheme(mix: u8) core.Theme {
-    var t = native_test_theme;
+    var t = pxt.native_theme;
     t.hover = .red; // distinct from bg, so the mix is not a no-op
     t.pixel = .{ .hover_mix = mix };
     return t;
@@ -545,7 +516,6 @@ fn hoverCbTheme(mix: u8) core.Theme {
 // outside the rect" checks bleed rather than a clip artifact.
 fn paintCbHover(cb: *Checkbox, th: *const core.Theme) !PixelSurface {
     var ps = try PixelSurface.init(testing.allocator, 96, 24);
-    cb.control.native_paint = true;
     cb.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 16 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 96, .h = 24 });
     cb.control.paint(&painter, cb.control.rect, th);
@@ -562,8 +532,8 @@ test "Checkbox hover face: the indicator box fill is mixed toward `hover`; the r
     var b = try paintCbHover(&hov, &th);
     defer b.deinit(testing.allocator);
 
-    const bg = rgbaOf(.black);
-    const mixed = pixel_surface.lerpRgba(bg, rgbaOf(.red), 64, 256);
+    const bg = pxt.rgbaOf(.black, false);
+    const mixed = pixel_surface.lerpRgba(bg, pxt.rgbaOf(.red, false), 64, 256);
     try testing.expect(mixed != bg);
     try testing.expectEqual(bg, a.get(8, 6)); // interior of the box (bevel 2 px, glyph absent: unchecked)
     try testing.expectEqual(mixed, b.get(8, 6));
@@ -609,7 +579,7 @@ test "Checkbox hover face: hover_mix 0 and disabled paint their un-hovered pixel
     defer e.deinit(testing.allocator);
     var f = try paintCbHover(&foc_hov, &th);
     defer f.deinit(testing.allocator);
-    const accent = rgbaOf(.yellow);
+    const accent = pxt.rgbaOf(.yellow, false);
     var ring = false;
     var x: u32 = 1;
     while (x <= 78) : (x += 1) {
@@ -618,4 +588,58 @@ test "Checkbox hover face: hover_mix 0 and disabled paint their un-hovered pixel
     }
     try testing.expect(ring);
     try testing.expect(e.get(8, 6) != f.get(8, 6)); // face tinted
+}
+
+test "Checkbox: wires on_keystroke; Enter and Space activate, other keys do not" {
+    var cb = Checkbox.init("Wrap", false);
+    try testing.expect(cb.control.on_keystroke != null);
+    try testing.expect(cb.control.keystroke(Keystroke.key(.enter)));
+    try testing.expect(cb.isChecked());
+    try testing.expect(cb.control.keystroke(Keystroke.char(' ')));
+    try testing.expect(!cb.isChecked());
+    try testing.expect(cb.control.keystroke(Keystroke.with(.enter, .{ .alt = true })));
+    try testing.expect(cb.isChecked());
+    try testing.expect(!cb.control.keystroke(Keystroke.with(.m, .{ .ctrl = true })));
+    try testing.expect(!cb.control.keystroke(Keystroke.char(0xF003)));
+    try testing.expect(!cb.control.keystroke(Keystroke.key(.arrow_down)));
+    try testing.expect(cb.isChecked());
+}
+
+test "Checkbox native paint: the check mark is ink over the hovered box face, not a flat bg block (01M970B8K)" {
+    const th = hoverCbTheme(64);
+    var cb = Checkbox.init("On", true);
+    cb.control.sem_state.hovered = true;
+    var ps = try paintCbHover(&cb, &th);
+    defer ps.deinit(testing.allocator);
+    const mixed = pixel_surface.lerpRgba(pxt.rgbaOf(.black, false), pxt.rgbaOf(.red, false), 64, 256); // the hovered face
+    const mark = pxt.rgbaOf(.green, false);
+    var ink: usize = 0;
+    // The box interior (13 px box at y = 1, a 2 px bevel): the face colour or the mark, nothing else.
+    var y: u32 = 3;
+    while (y < 12) : (y += 1) {
+        var x: u32 = 2;
+        while (x < 11) : (x += 1) {
+            const p = ps.get(x, y);
+            if (p == mark) {
+                ink += 1;
+                continue;
+            }
+            try testing.expectEqual(mixed, p);
+        }
+    }
+    try testing.expect(ink > 0);
+}
+
+test "Checkbox: a custom [*] mark bevels with its own inner glyph, not a literal x (01M970B92)" {
+    const restore = core.glyphs.force(.ascii7);
+    defer restore.restore();
+    var cb = Checkbox.init("On", true);
+    cb.marks = .{ .off = "[ ] ", .on = "[*] " };
+    cb.elevation = .raised;
+    _ = cb.control.measure(.{ .w = 10, .h = 1 }, core.layout.cell);
+    cb.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 1 });
+    var s = try Surface.init(testing.allocator, 10, 1);
+    defer s.deinit(testing.allocator);
+    cb.control.render(&s);
+    try testing.expectEqualStrings("*", s.at(1, 0).glyph());
 }

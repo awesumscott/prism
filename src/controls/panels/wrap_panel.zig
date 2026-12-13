@@ -47,7 +47,7 @@ pub const WrapPanel = struct {
     /// Child `i`'s attributes with its margin in measure units (the abstract `Thickness` times the resolved scale).
     fn scaledAttrsAt(self: *const WrapPanel, i: usize) WrapChildAttrs {
         var a = self.attrsAt(i);
-        a.margin = .{ .left = a.margin.left *| self.unit_w, .right = a.margin.right *| self.unit_w, .top = a.margin.top *| self.unit_h, .bottom = a.margin.bottom *| self.unit_h };
+        a.margin = a.margin.scaled(self.unit_w, self.unit_h);
         return a;
     }
 
@@ -76,10 +76,11 @@ pub const WrapPanel = struct {
         var lines: u16 = 0; // number of completed lines so far
 
         for (self.children, 0..) |child, i| {
-            const attrs = self.attrsAt(i);
-            const mw = attrs.margin.horiz() *| ctx.unit_w;
-            const mh = attrs.margin.vert() *| ctx.unit_h;
-            const d = child.measure(avail, ctx);
+            const margin = self.attrsAt(i).margin.scaled(ctx.unit_w, ctx.unit_h);
+            const mw = margin.horiz();
+            const mh = margin.vert();
+            // The child gets what is left of `avail` inside its margin, as StackPanel/Grid give it.
+            const d = child.measure(.{ .w = avail.w -| mw, .h = avail.h -| mh }, ctx);
             const outer_main: u16 = switch (self.orientation) {
                 .horizontal => d.w +| mw,
                 .vertical => d.h +| mh,
@@ -225,16 +226,16 @@ pub const WrapPanel = struct {
                         const cx = main_cursor +| attrs.margin.left;
                         const cy = cross_cursor +| attrs.margin.top;
                         const cw = child.desired.w;
-                        const ch = if (lh > attrs.margin.vert()) lh - attrs.margin.vert() else 0;
-                        child.arrange(.{ .x = cx, .y = cy, .w = cw, .h = ch });
+                        const ch = lh -| attrs.margin.vert();
+                        child.arrange(inside(.{ .x = cx, .y = cy, .w = cw, .h = ch }, final));
                         main_cursor +|= cw +| attrs.margin.horiz();
                     },
                     .vertical => {
                         const cx = cross_cursor +| attrs.margin.left;
                         const cy = main_cursor +| attrs.margin.top;
-                        const cw = if (lh > attrs.margin.horiz()) lh - attrs.margin.horiz() else 0;
+                        const cw = lh -| attrs.margin.horiz();
                         const ch = child.desired.h;
-                        child.arrange(.{ .x = cx, .y = cy, .w = cw, .h = ch });
+                        child.arrange(inside(.{ .x = cx, .y = cy, .w = cw, .h = ch }, final));
                         main_cursor +|= ch +| attrs.margin.vert();
                     },
                 }
@@ -244,12 +245,22 @@ pub const WrapPanel = struct {
         }
     }
 
+    /// `r` cut to `bounds`: a child wider than the panel, or on a line past its bottom, never lands outside it.
+    /// A child entirely outside gets an empty rect at the nearest edge.
+    fn inside(r: Rect, bounds: Rect) Rect {
+        const right = bounds.x +| bounds.w;
+        const bottom = bounds.y +| bounds.h;
+        const x = @min(r.x, right);
+        const y = @min(r.y, bottom);
+        return .{ .x = x, .y = y, .w = @min(r.x +| r.w, right) -| x, .h = @min(r.y +| r.h, bottom) -| y };
+    }
+
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const WrapPanel = @fieldParentPtr("control", c);
         for (self.children) |child| child.render(s);
     }
 
-    fn childrenFn(c: *const Control) []const *Control {
+    fn childrenFn(c: *Control) []const *Control {
         const self: *const WrapPanel = @fieldParentPtr("control", c);
         return self.children;
     }
@@ -261,7 +272,7 @@ const TextBlock = @import("../text_block.zig").TextBlock;
 
 test "WrapPanel: layout-only — no native widget" {
     const wp = WrapPanel.init(&.{});
-    try testing.expect(wp.control.vtable.widget == null);
+    try testing.expect(wp.control.nativeWidget() == null);
 }
 
 test "WrapPanel(horizontal): children that fit on one line are laid out left-to-right" {
@@ -349,15 +360,16 @@ test "WrapPanel: >256 children with wrapping — does not panic or corrupt (grac
     _ = wp.control.measure(.{ .w = 1, .h = 200 }, core.layout.cell);
     // Arrange — must not panic.
     wp.control.arrange(.{ .x = 0, .y = 0, .w = 1, .h = 200 });
-    // Every child must have been arranged (w=1, h=1 from desired).
+    // Every child was arranged (none left at a stale rect) and none lies outside the panel: the tail the line cap
+    // packs past the 1-wide panel is cut to an empty rect at its edge.
     for (&blocks) |*b| {
         try testing.expectEqual(@as(u16, 1), b.control.desired.w);
         try testing.expectEqual(@as(u16, 1), b.control.desired.h);
-        // After arrange, each child has w=1 and h >= 0 (may be 0 if beyond the viewport).
-        // The key invariant: no child is in the default un-arranged state (rect.w stays at desired.w
-        // since arrange is always called for all children — pass 2 processes them all).
-        try testing.expectEqual(@as(u16, 1), b.control.rect.w); // arranged, not skipped
+        const r = b.control.rect;
+        try testing.expect(r.x +| r.w <= 1 and r.y +| r.h <= 200);
     }
+    try testing.expectEqual(@as(u16, 1), blocks[0].control.rect.w);
+    try testing.expectEqual(@as(u16, 1), blocks[0].control.rect.h);
 }
 
 test "WrapPanel: >256 children on a SINGLE line (wide viewport) — no wrap, no cap issue" {
@@ -400,4 +412,41 @@ test "WrapPanel: spacing and margins are scaled in arrange as in measure (cell a
         try testing.expectEqual(1 * u[1], b.control.rect.y);
         try testing.expectEqual(d.w, b.control.rect.x + b.control.rect.w); // one line, ending at measure's width
     }
+}
+
+// ── 01M970B8F: children stay inside the panel; measure honors the child margin ────────────────────
+test "WrapPanel: a child wider than the panel, and lines past its height, are cut to the panel" {
+    var a = TextBlock.init("abcdefghij"); // 10 wide
+    var b = TextBlock.init("kl");
+    var c = TextBlock.init("mn");
+    var wp = WrapPanel.init(&.{ &a.control, &b.control, &c.control });
+    _ = wp.control.measure(.{ .w = 6, .h = 2 }, core.layout.cell);
+    wp.control.arrange(.{ .x = 2, .y = 1, .w = 6, .h = 2 });
+    const bounds = Rect{ .x = 2, .y = 1, .w = 6, .h = 2 };
+    const kids = [_]*Control{ &a.control, &b.control, &c.control };
+    for (kids) |k| {
+        const r = k.rect;
+        try testing.expect(r.x >= bounds.x and r.x +| r.w <= bounds.x + bounds.w);
+        try testing.expect(r.y >= bounds.y and r.y +| r.h <= bounds.y + bounds.h);
+    }
+    try testing.expectEqual(@as(u16, 6), a.control.rect.w); // cut, not 10
+    // three lines were needed (10 / 2 / 2 in a 6-wide panel gives 2 lines of 1 row each here); the one past h=2 is empty
+    var d = TextBlock.init("xxxxxx");
+    var e = TextBlock.init("yyyyyy");
+    var f = TextBlock.init("zzzzzz");
+    var wp2 = WrapPanel.init(&.{ &d.control, &e.control, &f.control });
+    _ = wp2.control.measure(.{ .w = 6, .h = 2 }, core.layout.cell);
+    wp2.control.arrange(.{ .x = 0, .y = 0, .w = 6, .h = 2 });
+    try testing.expectEqual(@as(u16, 0), f.control.rect.h); // empty, at the panel's bottom edge
+    try testing.expectEqual(@as(u16, 2), f.control.rect.y);
+}
+
+test "WrapPanel: measure gives a child the avail left inside its margin" {
+    var a = TextBlock.init("abcdefgh"); // 8 wide if it fits
+    a.wrap = true;
+    const attrs = [_]WrapChildAttrs{.{ .margin = .{ .left = 2, .right = 2 } }};
+    var wp = WrapPanel.init(&.{&a.control});
+    wp.child_attrs = &attrs;
+    _ = wp.control.measure(.{ .w = 6, .h = 10 }, core.layout.cell);
+    try testing.expect(a.control.desired.w <= 2); // 6 - 4 margin
 }

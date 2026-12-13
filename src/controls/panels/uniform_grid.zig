@@ -2,6 +2,11 @@
 //! of `rows`/`cols` is zero it is auto-derived from the child count (like WPF: `rows = ceil(n/cols)`
 //! or `cols = ceil(n/rows)`; when both are zero: `cols = ceil(sqrt(n))`, `rows = ceil(n/cols)`).
 //! All cells share the same size; children fill their cell. Widget is null — pure layout.
+//!
+//! Desired size (WPF): the largest child's outer size (desired + margin) per axis, times the row/column
+//! count, plus the gaps. It is NOT the offered space, so a UniformGrid in a ScrollViewer reports its content.
+//! Arrange divides the final rect equally; a child with no cell (more children than rows x cols) is arranged
+//! to an empty rect at the panel's far corner.
 
 const std = @import("std");
 const core = @import("../../core/core.zig");
@@ -74,22 +79,26 @@ pub const UniformGrid = struct {
         const gap_row = self.spacing_row *| ctx.unit_h;
         const total_gap_col: u16 = if (g.cols > 1) gap_col *| (g.cols - 1) else 0;
         const total_gap_row: u16 = if (g.rows > 1) gap_row *| (g.rows - 1) else 0;
-        const cell_w: u16 = if (avail.w > total_gap_col) (avail.w - total_gap_col) / g.cols else 0;
-        const cell_h: u16 = if (avail.h > total_gap_row) (avail.h - total_gap_row) / g.rows else 0;
-        // Measure each child at its cell size (minus margin), to cache desired.
+        const cell_w: u16 = (avail.w -| total_gap_col) / g.cols;
+        const cell_h: u16 = (avail.h -| total_gap_row) / g.rows;
+        // Measure each child at the cell it would get from `avail` (minus its margin) and take the largest
+        // outer desired size per axis: that is the cell size this panel asks for (WPF's UniformGrid), so the
+        // panel reports what its children need, not the space it was offered.
+        var want_w: u16 = 0;
+        var want_h: u16 = 0;
         for (self.children, 0..) |child, i| {
-            const attrs = self.attrsAt(i);
-            const mw = attrs.margin.horiz() *| ctx.unit_w;
-            const mh = attrs.margin.vert() *| ctx.unit_h;
+            const margin = self.attrsAt(i).margin.scaled(ctx.unit_w, ctx.unit_h);
             const child_avail = Size{
-                .w = if (cell_w > mw) cell_w - mw else 0,
-                .h = if (cell_h > mh) cell_h - mh else 0,
+                .w = cell_w -| margin.horiz(),
+                .h = cell_h -| margin.vert(),
             };
-            _ = child.measure(child_avail, ctx);
+            const d = child.measure(child_avail, ctx);
+            want_w = @max(want_w, d.w +| margin.horiz());
+            want_h = @max(want_h, d.h +| margin.vert());
         }
         return .{
-            .w = cell_w *| g.cols +| total_gap_col,
-            .h = cell_h *| g.rows +| total_gap_row,
+            .w = want_w *| g.cols +| total_gap_col,
+            .h = want_h *| g.rows +| total_gap_row,
         };
     }
 
@@ -101,24 +110,24 @@ pub const UniformGrid = struct {
         const gap_row: u16 = self.spacing_row *| self.unit_h;
         const total_gap_col: u16 = if (g.cols > 1) gap_col *| (g.cols - 1) else 0;
         const total_gap_row: u16 = if (g.rows > 1) gap_row *| (g.rows - 1) else 0;
-        const cell_w: u16 = if (final.w > total_gap_col) (final.w - total_gap_col) / g.cols else 0;
-        const cell_h: u16 = if (final.h > total_gap_row) (final.h - total_gap_row) / g.rows else 0;
+        const cell_w: u16 = (final.w -| total_gap_col) / g.cols;
+        const cell_h: u16 = (final.h -| total_gap_row) / g.rows;
         for (self.children, 0..) |child, i| {
-            const row: u16 = @intCast(i / g.cols);
+            const row: u32 = @intCast(i / g.cols);
             const col: u16 = @intCast(i % g.cols);
-            if (row >= g.rows) break;
-            const attrs = self.attrsAt(i);
+            if (row >= g.rows) {
+                // More children than cells (explicit rows x cols): empty rect at the panel's edge, not last frame's.
+                child.arrange(.{ .x = final.x +| final.w, .y = final.y +| final.h, .w = 0, .h = 0 });
+                continue;
+            }
+            const margin = self.attrsAt(i).margin.scaled(self.unit_w, self.unit_h);
             const cell_x = final.x +| col *| (cell_w +| gap_col);
-            const cell_y = final.y +| row *| (cell_h +| gap_row);
-            const mx = attrs.margin.left *| self.unit_w;
-            const my = attrs.margin.top *| self.unit_h;
-            const mw = attrs.margin.horiz() *| self.unit_w;
-            const mh = attrs.margin.vert() *| self.unit_h;
+            const cell_y = final.y +| @as(u16, @intCast(row)) *| (cell_h +| gap_row);
             child.arrange(.{
-                .x = cell_x +| mx,
-                .y = cell_y +| my,
-                .w = if (cell_w > mw) cell_w - mw else 0,
-                .h = if (cell_h > mh) cell_h - mh else 0,
+                .x = cell_x +| margin.left,
+                .y = cell_y +| margin.top,
+                .w = cell_w -| margin.horiz(),
+                .h = cell_h -| margin.vert(),
             });
         }
     }
@@ -128,7 +137,7 @@ pub const UniformGrid = struct {
         for (self.children) |child| child.render(s);
     }
 
-    fn childrenFn(c: *const Control) []const *Control {
+    fn childrenFn(c: *Control) []const *Control {
         const self: *const UniformGrid = @fieldParentPtr("control", c);
         return self.children;
     }
@@ -140,7 +149,7 @@ const TextBlock = @import("../text_block.zig").TextBlock;
 
 test "UniformGrid: layout-only — no native widget" {
     const ug = UniformGrid.init(&.{});
-    try testing.expect(ug.control.vtable.widget == null);
+    try testing.expect(ug.control.nativeWidget() == null);
 }
 
 test "UniformGrid: explicit 2x2 splits space into equal cells" {
@@ -248,11 +257,60 @@ test "UniformGrid: the gap and a child margin are scaled in arrange as in measur
         ctx.unit_w = u[0];
         ctx.unit_h = u[1];
         const avail_w: u16 = 41 * u[0];
-        const d = ug.control.measure(.{ .w = avail_w, .h = 10 * u[1] }, ctx);
-        ug.control.arrange(.{ .x = 0, .y = 0, .w = d.w, .h = d.h });
+        _ = ug.control.measure(.{ .w = avail_w, .h = 10 * u[1] }, ctx);
+        ug.control.arrange(.{ .x = 0, .y = 0, .w = avail_w, .h = 10 * u[1] });
         const cell_w = (avail_w - 1 * u[0]) / 2; // measure's cell: the scaled gap taken out first
         try testing.expectEqual(cell_w, a.control.rect.w);
         try testing.expectEqual(cell_w + 1 * u[0] + 1 * u[0], b.control.rect.x); // cell 1 + scaled gap + scaled margin
         try testing.expectEqual(1 * u[1], b.control.rect.y);
     }
+}
+
+// ── 01M970B8F: overflow children, desired size ────────────────────────────────────────────────────
+test "UniformGrid: arrange with room for fewer cells: the children with no cell get an empty rect" {
+    var a = TextBlock.init("A");
+    var b = TextBlock.init("B");
+    var ug = UniformGrid.init(&.{ &a.control, &b.control });
+    ug.cols = 1;
+    ug.rows = 2;
+    _ = ug.control.measure(.{ .w = 10, .h = 10 }, core.layout.cell);
+    ug.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 10 });
+    try testing.expect(b.control.rect.w > 0 and b.control.rect.h > 0);
+    ug.rows = 1; // one cell now: b has none
+    ug.control.invalidate(.arrange);
+    ug.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 10 });
+    try testing.expect(a.control.rect.w > 0);
+    try testing.expect(b.control.rect.w == 0 and b.control.rect.h == 0);
+}
+
+test "UniformGrid: desired size is the largest child per cell times the count, not the offered space" {
+    var a = TextBlock.init("AAAA"); // 4 wide
+    var b = TextBlock.init("B");
+    var c = TextBlock.init("CC");
+    var d = TextBlock.init("D");
+    const attrs = [_]UniformGridChildAttrs{ .{}, .{}, .{ .margin = .{ .left = 1, .right = 1 } }, .{} };
+    var ug = UniformGrid.init(&.{ &a.control, &b.control, &c.control, &d.control });
+    ug.cols = 2;
+    ug.rows = 2;
+    ug.spacing_col = 1;
+    ug.child_attrs = &attrs;
+    const sz = ug.control.measure(.{ .w = 200, .h = 100 }, core.layout.cell);
+    // widest outer child: AAAA = 4 (CC + margin = 4); cell 4 x 2 cols + 1 gap = 9; every row 1 high x 2 rows
+    try testing.expectEqual(@as(u16, 9), sz.w);
+    try testing.expectEqual(@as(u16, 2), sz.h);
+}
+
+test "UniformGrid: inside a ScrollViewer it reports its children's extent, not the 65535 it was offered" {
+    const ScrollViewer = @import("../scroll_viewer.zig").ScrollViewer;
+    var a = TextBlock.init("AA");
+    var b = TextBlock.init("BB");
+    var c = TextBlock.init("CC");
+    var d = TextBlock.init("DD");
+    var ug = UniformGrid.init(&.{ &a.control, &b.control, &c.control, &d.control });
+    ug.cols = 2;
+    var sv = ScrollViewer.init(testing.allocator, &ug.control);
+    defer sv.deinit();
+    _ = sv.control.measure(.{ .w = 10, .h = 5 }, core.layout.cell);
+    try testing.expectEqual(@as(u16, 4), sv.child_w);
+    try testing.expectEqual(@as(u16, 2), sv.child_h);
 }

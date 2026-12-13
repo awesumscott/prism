@@ -2,53 +2,23 @@
 //! `include/prism_c.h`, and `bindings/csharp/Prism/Generated/*.cs`. This file is DATA only — no
 //! generation logic lives here (that's the generator's job) so the table stays readable as a census.
 //!
-//! Coverage (red-team 01M1SKSW1W's census, corrected against the source — see the generator tasks'
-//! final reports for the full classification table): the five slice-1 controls are FROZEN (`frozen =
-//! true`) — their Zig export bodies and header/C# declarations are the generator's own verbatim
-//! templates (`tools/gen-cabi.zig`'s `frozenZigBody` and siblings), never derived from `ctor`/`setters`/
-//! `binds`/`callbacks` here; on a frozen entry those fields describe the template's real exports
-//! exactly and drive the generated tests plus its descriptor mirrors (see `ControlSpec.frozen`). The
-//! other 31 entries are fully
-//! mechanical (`frozen = false`) and drive REAL generation: 14 landed first (01M1SKSW98) to prove every
-//! ctor/bind/callback SHAPE the vocabulary expresses; 17 more landed in 01M1ST0DE (Badge, Tooltip,
-//! NumericUpDown, Pagination, DatePicker, Card, Expander, Popup, DockPanel, UniformGrid, WrapPanel,
-//! Rebar, ToolBar, TileBox, Image, TimePicker, ColorPicker) — the same shapes with different field
-//! names, PLUS `CbKind.u8_u8`/`u8_enum` (new in this wave) for TimePicker's two-value and ColorPicker's
-//! enum-valued `on_change`. 36 controls total (the full class-A census).
+//! 56 controls. 18 are FROZEN (`frozen = true`): their Zig export bodies and header/C# declarations are the
+//! generator's verbatim templates (`tools/frozen/<name>.zig.txt` and siblings), never derived from
+//! `ctor`/`setters`/`binds`/`callbacks` here; on a frozen entry those fields describe the template's real exports
+//! exactly and drive the generated tests plus its descriptor mirrors (see `ControlSpec.frozen`). Most are
+//! entries whose real ctor-arg shape has no mechanical rendering: a `*Signal(usize)`, a `CapSet`, an `Allocator`
+//! (`ArgKind.signal`/`.caps`), a mutable retained arena copy (Accordion), a per-item fn-pointer descriptor
+//! (Breadcrumb, ContextMenu), or a recursive `[]TreeNode` with an allocator-taking `init` (TreeView). The five
+//! slice-1 controls (TextBlock, Button, Checkbox, StackPanel, Border) are frozen for another reason: they are the
+//! original hand-written templates, kept verbatim rather than re-derived.
 //!
-//! 01M1ST0DX added 7 class-C **descriptor-array** controls — ComboBox, CompletionPopup, StatusBar,
-//! PropertyGrid, RichText, TabControl, Grid (kind_tags 36-42) — via three NEW `ArgKind` members:
-//! `items_str` (an arena-copied `[]const []const u8`), `items_struct` (an arena-copied, per-field-
-//! converted array into a real Zig struct, via a generated `Prism<desc_name>` mirror), `items_track`
-//! (Grid's own escape hatch for its `Track` tagged union).
-//!
-//! 01M1ST0DP/01M1ST0E4 (this wave) added class B (TextInput/TextArea/Console/Repl) and class D
-//! (RadioButton/RemotePane/ScrollViewer) as FROZEN entries (kind_tags 43-49) — their real ctor-arg
-//! shapes (a `*Signal(usize)`, a `CapSet`, an `Allocator`) have no mechanical rendering, so their real
-//! export bodies live in `tools/frozen/<name>.zig.txt`, spliced in exactly like the five slice-1
-//! controls (their `ctor` rows use the frozen-only `ArgKind.signal`/`.caps` — 01M28HAJA). `Tag.initClosable`
-//! (a second ctor variant on the already-tabled mechanical `tag` entry) is a hand export in `cabi.zig`
-//! directly — it needs no new Kind, so it never touches this table.
-//!
-//! 01M1SZMYSK landed the LAST 6 class-C controls — Accordion, TreeView, List, TableView, Breadcrumb,
-//! ContextMenu (kind_tags 50-55) — all as FROZEN hand adapters rather than widening the mechanical
-//! vocabulary for shapes only 1-2 controls each would ever use: Accordion needs a MUTABLE, retained
-//! arena copy (`items_struct` already allocates mutable memory via `.alloc()`, so the real gap was
-//! Accordion's own `_accordion` back-pointer dangling on a by-value return — worked around with a
-//! fixup, same pattern as TreeView below) plus a real `bool` ctor arg (no ArgKind converts a wire `u8`
-//! into one); TreeView/List/TableView all need an ALLOCATOR at construction; Breadcrumb/ContextMenu need
-//! a per-item fn-pointer+cap descriptor (the new `prism_index_fn`, c-abi.md §4). ContextMenu's own
-//! `buildSemNodes` had a SEPARATE dangling-self-pointer bug (its semantic-stub backing is entirely
-//! self-referential, exactly the `Accordion._accordion` class of bug) — fixed in `context_menu.zig`
-//! itself (made `pub`, re-run once the value settles at its final tree-owned address) and confirmed via
-//! a real crash surfaced by combining ContextMenu with TableView in one tree. Three surfaces were FILED
-//! out of that wave and have each landed since: ContextMenu submenus + the Repl/CompletionPopup seam
-//! (ABI major 2, c-abi.md §9b/§4a) and TableView's control-column cell buttons (ABI major 4, §4b — the
-//! `buttons` ctor arg + `prism_cell_fn`). Also
-//! landed: the smaller omissions within the 7 earlier class-C controls (CompletionPopup.on_accept,
-//! StatusBar.initWidths, PropertyGrid.selected/on_commit, via new hand exports beside their mechanical
-//! entries) and Repl.on_eval (the new `prism_eval_fn` out-buffer convention — the one callback in this
-//! ABI that returns data). 56 controls total in this table.
+//! The other 38 are mechanical (`frozen = false`) and drive REAL generation from `ctor`/`setters`/`binds`/
+//! `callbacks`. The class-C descriptor-array controls among them use the `items_str` (an arena-copied
+//! `[]const []const u8`), `items_struct` (an arena-copied, per-field-converted array into a real Zig struct, via
+//! a generated `Prism<desc_name>` mirror) and `items_track` (Grid's own escape hatch for its `Track` tagged union)
+//! `ArgKind`s. A surface a mechanical entry cannot express is a hand export beside it in `cabi.zig`
+//! (`Tag.initClosable`, `CompletionPopup.on_accept`, `StatusBar.initWidths`, `PropertyGrid.selected`/`on_commit`);
+//! a hand export needs no new Kind, so it never touches this table.
 
 const std = @import("std");
 const prism = @import("prism");
@@ -57,7 +27,7 @@ const prism = @import("prism");
 /// `usize` (a prism index type) but the C ABI narrows it to `uint32_t` — same convention as the
 /// `prism_signal_u32_*` fix (cabi.zig: "u32 carries prism's usize indices"). `u8_enum`: a control's own
 /// `Orientation`-shaped enum, cast through `CtorArg.enum_name` (every such enum's ordinals already
-/// match the header's `prism_orientation`/etc. tags — `checkedEnum` validates the tag, `enum_name` says
+/// match the header's `prism_orientation`/etc. tags — `std.enums.fromInt` validates the tag, `enum_name` says
 /// which enum, by source text, to validate/cast into). `child`/`child_opt`/`children`: `PrismControl*` handle(s), parented via
 /// `cabi.parentOneChild`/`parentChildren`.
 ///
@@ -81,7 +51,7 @@ const prism = @import("prism");
 /// life (RemotePane's frozen `caps`). On a FROZEN entry these still just describe the template's real
 /// export exactly (the generated ctor test is the proof — it calls that export with one argument per
 /// `ctor` entry and fails to COMPILE on any mismatch); RadioButton's frozen `group` stays hand-written
-/// because `RadioButton.init` only STORES the pointer (real subscription is the separate, assert-based
+/// because `RadioButton.init` only STORES the pointer (real subscription is the separate, error-returning
 /// `bindGroup`, which the C ABI must never call — c-abi.md §6), which is NOT the mechanical `.signal`
 /// contract below, so it can never convert.
 ///
@@ -123,6 +93,9 @@ pub const DescField = struct {
     name: []const u8,
     kind: DescFieldKind,
     enum_name: ?[]const u8 = null,
+    /// `u8_enum` only: the wire ordinal 0 (`default`) maps to `null` in a `?Enum` target field (an unset
+    /// colour override); every other ordinal converts as usual.
+    zero_is_null: bool = false,
     /// A C caller's contract for this field, emitted as a trailing comment on the header's typedef
     /// member (the header is the C caller's reference; the Zig/C# mirrors are consumed by generated
     /// code). One line, no comment delimiters.
@@ -157,8 +130,9 @@ pub const CtorArg = struct {
     desc_fields: []const DescField = &.{},
     /// Optional: another ctor arg's `name` this arg's element count must match exactly (Grid's
     /// `placement` vs `children` — BUG-A, 01M1T2JKAH: a mismatched pair panics at the next layout, a
-    /// multi-object `for` over unequal slices). The generator checks it BEFORE any child-parenting
-    /// mutation, using each arg's own count expression (`countParamName` in gen-cabi.zig).
+    /// multi-object `for` over unequal slices). The Zig side does not check it: the control's own `init`
+    /// refuses a mismatch (Grid.init's `PlacementMismatch`), before any child commits (01M970B8F). The
+    /// managed bindings use it to check the arrays' lengths on their side.
     parallel_to: ?[]const u8 = null,
     /// Required (and ONLY meaningful) when `kind == .signal` — which `prism_signal_<kind>_new` family the
     /// handle must come from (RadioButton's group is a `u32` signal carrying its `usize` index).
@@ -168,12 +142,19 @@ pub const CtorArg = struct {
     /// A frozen entry leaves it null: its template performs its own subscription (or, like RadioButton,
     /// deliberately does not — see `ArgKind`'s doc), never this generic post-construction subscribe.
     signal_level: ?InvalidationLevel = null,
+    /// Optional INCLUSIVE upper bound on a scalar arg (TimePicker's hour 23, minute 59): a larger value is
+    /// PRISM_ERR_ARG in PASS 0, never a clamp or a wrap (c-abi.md §5's out-of-range invariant, 01M970B8B).
+    max: ?u32 = null,
+    /// Optional: another scalar ctor arg's `name`; this arg must be strictly BELOW it (Stepper's `current`
+    /// below `step_count`, Pagination's below `page_count`), else PRISM_ERR_ARG. A count of 0 counts as 1,
+    /// the way the control's own `init` normalizes it.
+    below: ?[]const u8 = null,
 };
 
 pub const BindKind = enum { str, u8, u32, f32 };
 /// The invalidation level the control's own `bindX`/direct setter passes to `Scheduler` — recorded here
 /// because the C ABI's bind path bypasses the control's own `bindX` method (c-abi.md §6: it must use
-/// `trySubscribe`, the bool-returning twin, never the assert-based `subscribe` a real `bindX` calls
+/// `trySubscribe`, the bool-returning twin, never the error-returning `subscribe` a real `bindX` calls
 /// through `bindOptional`) and so must invalidate at the SAME level by hand (BUG-3, cabi review
 /// 01M1SQ5S3P: a bind/unbind that forgets this renders stale until an unrelated change repaints).
 pub const InvalidationLevel = enum { measure, visual };
@@ -186,6 +167,11 @@ pub const Bind = struct {
     field: []const u8,
     kind: BindKind,
     level: InvalidationLevel,
+    /// The control's own method that detaches this bind (`prism_<ctrl>_unbind_<suffix>` calls it with no
+    /// argument). A control with one bind and a generic `unbind()` takes the default; a control with several
+    /// binds (Calendar's day, TimePicker's hour+minute) or a differently named one (TabControl's
+    /// `unbindSelected`) names it. The generator checks it with `@hasDecl`.
+    unbind_method: []const u8 = "unbind",
 };
 
 /// `u8_u8`: two `uint8_t` values (e.g. `TimePicker.on_change(hour, minute)`) — wire typedef
@@ -200,27 +186,18 @@ pub const Callback = struct {
     /// The control's own callback FIELD (e.g. `"on_change"`).
     field: []const u8,
     kind: CbKind,
-    /// Required (and ONLY meaningful) when `kind == .u8_enum` — the source text naming the control's
-    /// own enum type (see `CtorArg.enum_name`'s doc; same convention). Not consumed by the generator
-    /// itself (the `u8_enum` trampoline is hardcoded to `prism.Color`, its only current consumer,
-    /// exactly like every other `CbKind`'s trampoline is hardcoded to one Zig type) — recorded here
-    /// purely so a future second `u8_enum` consumer with a DIFFERENT enum is caught at review, not
-    /// silently miscompiled.
-    enum_name: ?[]const u8 = null,
 };
 
-/// Kinds usable on a `Setter`. `color` is misleadingly named (a slice-1 holdover for a raw `uint8_t`
-/// setter) — the census that landed it found no consumer, so it went unused until this wave: it fits
-/// any setter method taking a plain `u8` (checked/count/index-shaped, not enum-shaped), which is
-/// exactly `TimePicker.setHour`/`setMinute`'s shape. It is NOT a checked-enum setter — a control whose
-/// setter takes an actual enum (e.g. `ColorPicker.setSelected(Color)`) does not fit any kind here and
-/// is left out (no `SetterKind.u8_enum` exists; adding one is a vocabulary widening out of scope for
-/// this table's generator task).
+/// Kinds usable on a `Setter`. `u8`: any setter method taking a plain `u8` (checked/count/index-shaped), which is
+/// exactly `TimePicker.setHour`/`setMinute`'s shape; the generated round-trip test asserts a rendered snapshot
+/// diff. It is NOT a checked-enum setter — a control whose setter takes an actual enum (e.g.
+/// `ColorPicker.setSelected(Color)`) does not fit any kind here and is left out (no `SetterKind.u8_enum` exists;
+/// adding one is a vocabulary widening out of scope for this table's generator task).
 ///
 /// `flag`: a bool crossing as `uint8_t` (0 = false, nonzero = true), `v != 0` into the method; C# surfaces
 /// it as a `bool` property. A layout flag (word wrap) has no glyph-observable round trip on its own, so
-/// the generated round-trip test degrades to the painted-only assertion, like `color`.
-pub const SetterKind = enum { f32, u32_as_usize, color, flag, child_opt };
+/// the generated round-trip test degrades to the painted-only assertion.
+pub const SetterKind = enum { f32, u32_as_usize, u8, flag, child_opt };
 pub const Setter = struct {
     /// `prism_<ctrl>_set_<suffix>`.
     suffix: []const u8,
@@ -231,6 +208,12 @@ pub const Setter = struct {
     /// PRISM_ERR_STATE while that signal is bound (a raw write would otherwise be silently shadowed:
     /// the bound signal, not the local value, still drives what's displayed/read).
     guard_bind_field: ?[]const u8 = null,
+    /// Optional INCLUSIVE upper bound on the written value (TimePicker's hour 23, minute 59): a larger value is
+    /// PRISM_ERR_ARG and leaves the control unchanged, where the control's own setter would wrap or clamp it.
+    max: ?u32 = null,
+    /// Optional: names a control field holding a count (`step_count`, `page_count`); the written value must be
+    /// strictly below it, else PRISM_ERR_ARG with the control unchanged.
+    below_field: ?[]const u8 = null,
 };
 
 /// How a generated setter/bind test observes that a value change actually RENDERED (not merely that
@@ -270,7 +253,10 @@ pub const ControlSpec = struct {
     /// generator alone defines for frozen and mechanical entries alike (a template consumes its
     /// `Prism<desc_name>`, never declares it — one definition, from this table).
     frozen: bool = false,
-    /// The Zig-side constructor to call — `Type.init(...)` unless overridden (`Separator.initOriented`).
+    /// The C# wrapper class (and file) name when it is not the bare name of `Type`: a frozen entry typed at a generic
+    /// instantiation (TextInput/TextArea/Console/Repl, `@typeName` = `ConsoleTyped(...)`) names its alias here.
+    cs_class: ?[]const u8 = null,
+    /// The Zig-side constructor to call — `Type.init(...)` unless overridden (`ctor_fn`).
     ctor_fn: []const u8 = "init",
     ctor: []const CtorArg,
     setters: []const Setter = &.{},
@@ -295,7 +281,7 @@ pub const specs = [_]ControlSpec{
             // mechanical Bind contract exactly (trySubscribe, the idempotent-rebind fix, invalidate at the
             // same level a real bindX would) — populated so the generic bind-repaint + cross-tree-signal
             // tests exercise the real hand-written export, not just the ctor.
-            .{ .suffix = "text", .field = "text_sig", .kind = .str, .level = .measure },
+            .{ .suffix = "text", .field = "text.sig", .kind = .str, .level = .measure, .unbind_method = "unbindText" },
         },
     },
     .{ .name = "button", .Type = prism.Button, .kind_tag = 1, .frozen = true, .ctor = &.{
@@ -321,19 +307,19 @@ pub const specs = [_]ControlSpec{
     .{ .name = "progressbar", .Type = prism.ProgressBar, .kind_tag = 7, .ctor = &.{
         .{ .name = "name", .kind = .str },
     }, .setters = &.{
-        .{ .suffix = "value", .method = "setValue", .kind = .f32, .guard_bind_field = "value_sig" },
+        .{ .suffix = "value", .method = "setValue", .kind = .f32, .guard_bind_field = "range.b.sig" },
     }, .binds = &.{
-        .{ .suffix = "value", .field = "value_sig", .kind = .f32, .level = .visual },
+        .{ .suffix = "value", .field = "range.b.sig", .kind = .f32, .level = .visual },
     } },
-    .{ .name = "slider", .Type = prism.Slider, .kind_tag = 8, .ctor = &.{
+    .{ .name = "slider", .Type = prism.Slider, .kind_tag = 8, .ctor_fn = "initRange", .ctor = &.{
         .{ .name = "min", .kind = .f32 },
         .{ .name = "max", .kind = .f32 },
         .{ .name = "step", .kind = .f32 },
         .{ .name = "value", .kind = .f32 },
     }, .setters = &.{
-        .{ .suffix = "value", .method = "setValue", .kind = .f32, .guard_bind_field = "value_sig" },
+        .{ .suffix = "value", .method = "setValue", .kind = .f32, .guard_bind_field = "range.b.sig" },
     }, .binds = &.{
-        .{ .suffix = "value", .field = "value_sig", .kind = .f32, .level = .visual },
+        .{ .suffix = "value", .field = "range.b.sig", .kind = .f32, .level = .visual },
     }, .callbacks = &.{
         .{ .suffix = "change", .field = "on_change", .kind = .f32 },
     } },
@@ -348,11 +334,11 @@ pub const specs = [_]ControlSpec{
     } },
     .{ .name = "stepper", .Type = prism.Stepper, .kind_tag = 10, .ctor = &.{
         .{ .name = "step_count", .kind = .u32_as_usize },
-        .{ .name = "current", .kind = .u32_as_usize },
+        .{ .name = "current", .kind = .u32_as_usize, .below = "step_count" },
     }, .setters = &.{
-        .{ .suffix = "current", .method = "setCurrent", .kind = .u32_as_usize, .guard_bind_field = "step_sig" },
+        .{ .suffix = "current", .method = "setCurrent", .kind = .u32_as_usize, .guard_bind_field = "idx.b.sig", .below_field = "idx.count" },
     }, .binds = &.{
-        .{ .suffix = "step", .field = "step_sig", .kind = .u32, .level = .visual },
+        .{ .suffix = "step", .field = "idx.b.sig", .kind = .u32, .level = .visual, .unbind_method = "unbindStep" },
     }, .callbacks = &.{
         .{ .suffix = "change", .field = "on_change", .kind = .u32 },
     }, .observe = .typed_value },
@@ -360,7 +346,7 @@ pub const specs = [_]ControlSpec{
         .{ .name = "year", .kind = .u16 },
         .{ .name = "month", .kind = .u8 },
     }, .binds = &.{
-        .{ .suffix = "day", .field = "day_sig", .kind = .u8, .level = .visual },
+        .{ .suffix = "day", .field = "day.sig", .kind = .u8, .level = .visual, .unbind_method = "unbindDay" },
     }, .observe = .typed_value },
     .{ .name = "groupbox", .Type = prism.GroupBox, .kind_tag = 12, .ctor = &.{
         .{ .name = "title", .kind = .str },
@@ -380,7 +366,7 @@ pub const specs = [_]ControlSpec{
     }, .setters = &.{
         .{ .suffix = "ratio", .method = "setRatio", .kind = .f32 },
     } },
-    .{ .name = "windowleaf", .Type = prism.WindowLeaf, .kind_tag = 16, .ctor = &.{
+    .{ .name = "windowleaf", .Type = prism.WindowLeaf, .kind_tag = 16, .ctor_fn = "fromRaw", .ctor = &.{
         .{ .name = "handle", .kind = .u32 },
         .{ .name = "incarnation", .kind = .u32 },
     } },
@@ -391,7 +377,6 @@ pub const specs = [_]ControlSpec{
         .name = "separator",
         .Type = prism.Separator,
         .kind_tag = 18,
-        .ctor_fn = "initOriented",
         .ctor = &.{
             // `Separator.Orientation` is a module-level alias of `prism.Orientation` (separator.zig),
             // not a member nested in the `Separator` struct itself.
@@ -406,30 +391,30 @@ pub const specs = [_]ControlSpec{
     .{ .name = "tooltip", .Type = prism.Tooltip, .kind_tag = 20, .ctor = &.{
         .{ .name = "text", .kind = .str },
     } },
-    .{ .name = "numericupdown", .Type = prism.NumericUpDown, .kind_tag = 21, .ctor = &.{
+    .{ .name = "numericupdown", .Type = prism.NumericUpDown, .kind_tag = 21, .ctor_fn = "initRange", .ctor = &.{
         .{ .name = "min", .kind = .f32 },
         .{ .name = "max", .kind = .f32 },
         .{ .name = "step", .kind = .f32 },
         .{ .name = "value", .kind = .f32 },
     }, .setters = &.{
-        .{ .suffix = "value", .method = "setValue", .kind = .f32, .guard_bind_field = "value_sig" },
+        .{ .suffix = "value", .method = "setValue", .kind = .f32, .guard_bind_field = "range.b.sig" },
     }, .binds = &.{
-        .{ .suffix = "value", .field = "value_sig", .kind = .f32, .level = .visual },
+        .{ .suffix = "value", .field = "range.b.sig", .kind = .f32, .level = .visual },
     }, .callbacks = &.{
         .{ .suffix = "change", .field = "on_change", .kind = .f32 },
     } },
     .{ .name = "pagination", .Type = prism.Pagination, .kind_tag = 22, .ctor = &.{
         .{ .name = "page_count", .kind = .u32_as_usize },
-        .{ .name = "current", .kind = .u32_as_usize },
+        .{ .name = "current", .kind = .u32_as_usize, .below = "page_count" },
     }, .setters = &.{
-        .{ .suffix = "page", .method = "setPage", .kind = .u32_as_usize, .guard_bind_field = "page_sig" },
+        .{ .suffix = "page", .method = "setPage", .kind = .u32_as_usize, .guard_bind_field = "idx.b.sig", .below_field = "idx.count" },
     }, .binds = &.{
-        .{ .suffix = "page", .field = "page_sig", .kind = .u32, .level = .visual },
+        .{ .suffix = "page", .field = "idx.b.sig", .kind = .u32, .level = .visual, .unbind_method = "unbindPage" },
     }, .callbacks = &.{
         .{ .suffix = "change", .field = "on_change", .kind = .u32 },
     } },
     // DatePicker: ctor only — like Calendar/WindowLeaf. Its `day` is bindable on the EMBEDDED
-    // `Calendar` (`dp.calendar.day_sig`), not a field of `DatePicker` itself, so the generator (which
+    // `Calendar` (`dp.calendar.day.sig`), not a field of `DatePicker` itself, so the generator (which
     // only sees `Type`'s OWN fields/decls via `@hasField`/`@hasDecl`) cannot bind or set it without a
     // hand adapter reaching through the composite — out of scope for the mechanical table.
     .{ .name = "datepicker", .Type = prism.DatePicker, .kind_tag = 23, .ctor = &.{
@@ -476,14 +461,14 @@ pub const specs = [_]ControlSpec{
 
     // ── TimePicker / ColorPicker — the two on_change shapes needing the new CbKind members ───────────
     .{ .name = "timepicker", .Type = prism.TimePicker, .kind_tag = 34, .ctor = &.{
-        .{ .name = "hour", .kind = .u8 },
-        .{ .name = "minute", .kind = .u8 },
+        .{ .name = "hour", .kind = .u8, .max = 23 },
+        .{ .name = "minute", .kind = .u8, .max = 59 },
     }, .setters = &.{
-        .{ .suffix = "hour", .method = "setHour", .kind = .color, .guard_bind_field = "hour_sig" },
-        .{ .suffix = "minute", .method = "setMinute", .kind = .color, .guard_bind_field = "minute_sig" },
+        .{ .suffix = "hour", .method = "setHour", .kind = .u8, .guard_bind_field = "hour.sig", .max = 23 },
+        .{ .suffix = "minute", .method = "setMinute", .kind = .u8, .guard_bind_field = "minute.sig", .max = 59 },
     }, .binds = &.{
-        .{ .suffix = "hour", .field = "hour_sig", .kind = .u8, .level = .visual },
-        .{ .suffix = "minute", .field = "minute_sig", .kind = .u8, .level = .visual },
+        .{ .suffix = "hour", .field = "hour.sig", .kind = .u8, .level = .visual, .unbind_method = "unbindHour" },
+        .{ .suffix = "minute", .field = "minute.sig", .kind = .u8, .level = .visual, .unbind_method = "unbindMinute" },
     }, .callbacks = &.{
         .{ .suffix = "change", .field = "on_change", .kind = .u8_u8 },
     } },
@@ -492,7 +477,7 @@ pub const specs = [_]ControlSpec{
     .{ .name = "colorpicker", .Type = prism.ColorPicker, .kind_tag = 35, .ctor = &.{
         .{ .name = "selected", .kind = .u8_enum, .enum_name = "prism.Color" },
     }, .callbacks = &.{
-        .{ .suffix = "change", .field = "on_change", .kind = .u8_enum, .enum_name = "prism.Color" },
+        .{ .suffix = "change", .field = "on_change", .kind = .u8_enum },
     } },
 
     // ── class-C: descriptor arrays (01M1ST0DX) — confirmed against source; see c-abi.md §12's
@@ -501,27 +486,27 @@ pub const specs = [_]ControlSpec{
         .{ .name = "name", .kind = .str },
         .{ .name = "items", .kind = .items_str },
     }, .setters = &.{
-        .{ .suffix = "index", .method = "setIndex", .kind = .u32_as_usize, .guard_bind_field = "index_sig" },
+        .{ .suffix = "index", .method = "setIndex", .kind = .u32_as_usize, .guard_bind_field = "index.sig" },
     }, .binds = &.{
-        .{ .suffix = "index", .field = "index_sig", .kind = .u32, .level = .visual },
+        .{ .suffix = "index", .field = "index.sig", .kind = .u32, .level = .visual, .unbind_method = "unbindIndex" },
     }, .callbacks = &.{
         .{ .suffix = "change", .field = "on_change", .kind = .u32 },
     } },
-    // CompletionPopup: ctor only — `on_accept: ?*const fn(?*anyopaque, []const u8) void` doesn't fit any
-    // CbKind (no `*Control` first arg, and a `[]const u8` payload needs a `prism_str_fn`-shaped typedef,
-    // the sibling lane's region per the task's OUT section); left out rather than colliding with that
-    // addition. Filed (01M1SZMYSK).
+    // CompletionPopup: ctor only. `on_accept: ?*const fn(?*anyopaque, []const u8) void` fits no CbKind (no `*Control`
+    // first arg, and a `[]const u8` payload needs a `prism_str_fn`-shaped typedef), so it is the hand export
+    // `prism_completionpopup_on_accept` in `cabi.zig`.
     .{ .name = "completionpopup", .Type = prism.CompletionPopup, .kind_tag = 37, .ctor = &.{
         .{ .name = "candidates", .kind = .items_str },
     } },
-    // StatusBar: `.init(panes)` only — `initWidths(panes, widths)` is a distinct ctor_fn the table's
-    // one-ctor-per-spec shape can't express alongside plain `init` (same reasoning as Image's omitted
-    // `initSized`); filed (01M1SZMYSK).
+    // StatusBar: `.init(panes)` only. `initWidths(panes, widths)` is a distinct ctor_fn the table's one-ctor-per-spec
+    // shape can't express alongside plain `init` (same reasoning as Image's omitted `initSized`), so it is the hand
+    // export `prism_statusbar_new_widths` in `cabi.zig`.
     .{ .name = "statusbar", .Type = prism.StatusBar, .kind_tag = 38, .ctor = &.{
         .{ .name = "panes", .kind = .items_str },
     } },
-    // PropertyGrid: ctor only — `selected` has no setter method (`?usize` field, no `setSelected`) and
-    // `on_commit`'s `(row: usize, new_value: []const u8)` payload doesn't fit any CbKind; filed (01M1SZMYSK).
+    // PropertyGrid: ctor only. `selected` has no setter method (`?usize` field, no `setSelected`) and
+    // `on_commit`'s `(row: usize, new_value: []const u8)` payload fits no CbKind, so they are the hand exports
+    // `prism_propertygrid_set_selected` and `prism_propertygrid_on_commit` in `cabi.zig`.
     .{ .name = "propertygrid", .Type = prism.PropertyGrid, .kind_tag = 39, .ctor = &.{
         .{ .name = "rows", .kind = .items_struct, .desc_name = "PropertyRow", .target_ty = "prism.PropertyRow", .desc_fields = &.{
             .{ .name = "name", .kind = .str },
@@ -531,8 +516,8 @@ pub const specs = [_]ControlSpec{
     .{ .name = "richtext", .Type = prism.RichText, .kind_tag = 40, .ctor = &.{
         .{ .name = "runs", .kind = .items_struct, .desc_name = "RichTextRun", .target_ty = "prism.RichTextRun", .desc_fields = &.{
             .{ .name = "text", .kind = .str },
-            .{ .name = "fg", .kind = .u8_enum, .enum_name = "prism.Color" },
-            .{ .name = "bg", .kind = .u8_enum, .enum_name = "prism.Color" },
+            .{ .name = "fg", .kind = .u8_enum, .enum_name = "prism.Color", .zero_is_null = true },
+            .{ .name = "bg", .kind = .u8_enum, .enum_name = "prism.Color", .zero_is_null = true },
         } },
     }, .setters = &.{
         .{ .suffix = "wrap", .method = "setWrap", .kind = .flag },
@@ -549,9 +534,9 @@ pub const specs = [_]ControlSpec{
             .{ .name = "content", .kind = .child },
         } },
     }, .setters = &.{
-        .{ .suffix = "selected", .method = "selectTab", .kind = .u32_as_usize, .guard_bind_field = "selected_sig" },
+        .{ .suffix = "selected", .method = "selectTab", .kind = .u32_as_usize, .guard_bind_field = "selected.sig" },
     }, .binds = &.{
-        .{ .suffix = "selected", .field = "selected_sig", .kind = .u32, .level = .measure },
+        .{ .suffix = "selected", .field = "selected.sig", .kind = .u32, .level = .measure, .unbind_method = "unbindSelected" },
     } },
     // Grid — the highest-value class-C item (c-abi.md §12): `Track` (a tagged union) needs `items_track`
     // (see `ArgKind`'s doc); `placement` (`GridPos{row,col}`, a plain struct — no real "conversion",
@@ -576,10 +561,10 @@ pub const specs = [_]ControlSpec{
     // ACCURATE, not a placeholder: all four real ctors (`.init()`) are genuinely zero-arg — the frozen
     // template supplies the real body; this entry exists only to register the Kind + Node.body arm and
     // pass the generator's `@hasDecl(Type, "init")` comptime check.
-    .{ .name = "textinput", .Type = prism.TextInput, .kind_tag = 43, .frozen = true, .ctor = &.{} },
-    .{ .name = "textarea", .Type = prism.TextArea, .kind_tag = 44, .frozen = true, .ctor = &.{} },
-    .{ .name = "console", .Type = prism.Console, .kind_tag = 45, .frozen = true, .ctor = &.{} },
-    .{ .name = "repl", .Type = prism.Repl, .kind_tag = 46, .frozen = true, .ctor = &.{} },
+    .{ .name = "textinput", .Type = prism.TextInput, .cs_class = "TextInput", .kind_tag = 43, .frozen = true, .ctor = &.{} },
+    .{ .name = "textarea", .Type = prism.TextArea, .cs_class = "TextArea", .kind_tag = 44, .frozen = true, .ctor = &.{} },
+    .{ .name = "console", .Type = prism.Console, .cs_class = "Console", .kind_tag = 45, .frozen = true, .ctor = &.{} },
+    .{ .name = "repl", .Type = prism.Repl, .cs_class = "Repl", .kind_tag = 46, .frozen = true, .ctor = &.{} },
 
     // ── class D (hand adapters, 01M1ST0E4) — a ctor-arg shape with no mechanical rendering: a
     // *Signal(usize) bound at construction (RadioButton — the template trySubscribes it), a CapSet held
@@ -638,7 +623,7 @@ pub const specs = [_]ControlSpec{
     .{ .name = "list", .Type = prism.List, .kind_tag = 52, .frozen = true, .ctor = &.{
         .{ .name = "items", .kind = .items_str },
     }, .binds = &.{
-        .{ .suffix = "selected", .field = "selected_sig", .kind = .u32, .level = .visual },
+        .{ .suffix = "selected", .field = "sel", .kind = .u32, .level = .visual, .unbind_method = "unbindSelected" },
     }, .observe = .selected_row },
     // TableView: cells cross as ONE flat row-major `items_str` (`cells_n == rows_n * cols_n`, checked by
     // the template), and `rows_n` is a bare `size_t` — the frozen-only `ArgKind.usize`. `buttons` is the

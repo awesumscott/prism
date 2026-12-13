@@ -18,6 +18,45 @@ namespace Prism.Native;
 /// lookup because the slot's callback IS the verb-specific behavior chosen at registration time.</summary>
 internal static unsafe class Trampolines
 {
+    /// <summary>The managed object a callback's `user` GCHandle points at, or null if it is not a <typeparamref name="T"/>.</summary>
+    private static T? Target<T>(nint user) where T : class => GCHandle.FromIntPtr(user).Target as T;
+
+    /// <summary>UTF-8 `(ptr, len)` from native to a managed string; an empty span is the empty string.</summary>
+    internal static string Utf8(byte* ptr, nuint len) => len == 0 ? string.Empty : Encoding.UTF8.GetString(ptr, checked((int)len));
+
+    /// <summary>Parks `ex` on the control's tree. R2 (cabi review 01M1SQ5S3P): `Park` itself allocates
+    /// (ExceptionDispatchInfo.Capture) and so can itself throw (OOM) — c-abi.md §4 is unconditional, so
+    /// THAT throw must never escape a trampoline either; swallow it rather than abort the process.</summary>
+    private static void Guard(Control? ctrl, Exception ex) => Guard(ctrl?.Tree, ex);
+
+    private static void Guard(PrismTree? tree, Exception ex)
+    {
+        try
+        {
+            tree?.Park(ex);
+        }
+        catch
+        {
+            // Nothing more to do — see above.
+        }
+    }
+
+    /// <summary>Writes `value` as UTF-8 into the native `out`/`outCap` scratch buffer and reports the
+    /// byte count through `outLen`. 01M28K4R6: a raw byte-count truncation can land mid-code-point —
+    /// every string crossing this ABI is UTF-8 by contract (c-abi.md §3) — so back the count off over
+    /// UTF-8 continuation bytes (0b10xxxxxx) to the code-point boundary at or below `outCap`.</summary>
+    internal static void WriteUtf8Truncated(string value, byte* out_, nuint outCap, nuint* outLen)
+    {
+        var bytes = Encoding.UTF8.GetBytes(value);
+        var n = (int)Math.Min((nuint)bytes.Length, outCap);
+        if (n < bytes.Length)
+        {
+            while (n > 0 && (bytes[n] & 0xC0) == 0x80) n--;
+        }
+        for (var i = 0; i < n; i++) out_[i] = bytes[i];
+        *outLen = (nuint)n;
+    }
+
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     public static void Action0(nint control, nint user) => DispatchAction(user, 0);
 
@@ -35,24 +74,12 @@ internal static unsafe class Trampolines
         Control? ctrl = null;
         try
         {
-            ctrl = GCHandle.FromIntPtr(user).Target as Control;
+            ctrl = Target<Control>(user);
             ctrl?.InvokeSlot(slot);
         }
         catch (Exception ex)
         {
-            // R2 (cabi review 01M1SQ5S3P): `Park` itself allocates (ExceptionDispatchInfo.Capture) and
-            // so can itself throw (OOM) — c-abi.md §4 is unconditional ("an exception escaping an
-            // unmanaged callback aborts the process"), so THAT throw must never escape this trampoline
-            // either. Best-effort: swallow it rather than let a park failure abort the process for what
-            // was already an exceptional path.
-            try
-            {
-                ctrl?.Tree.Park(ex);
-            }
-            catch
-            {
-                // Nothing more to do — see comment above.
-            }
+            Guard(ctrl, ex);
         }
     }
 
@@ -62,18 +89,12 @@ internal static unsafe class Trampolines
         Checkbox? cb = null;
         try
         {
-            cb = GCHandle.FromIntPtr(user).Target as Checkbox;
+            cb = Target<Checkbox>(user);
             cb?.RaiseChanged(value != 0);
         }
         catch (Exception ex)
         {
-            try
-            {
-                cb?.Tree.Park(ex); // R2: Park can itself throw — see DispatchAction's comment
-            }
-            catch
-            {
-            }
+            Guard(cb, ex);
         }
     }
 
@@ -83,18 +104,12 @@ internal static unsafe class Trampolines
         PrismTree? tree = null;
         try
         {
-            tree = GCHandle.FromIntPtr(user).Target as PrismTree;
+            tree = Target<PrismTree>(user);
             tree?.RaiseTick();
         }
         catch (Exception ex)
         {
-            try
-            {
-                tree?.Park(ex); // R2: Park can itself throw — see DispatchAction's comment
-            }
-            catch
-            {
-            }
+            Guard(tree, ex);
         }
     }
 
@@ -112,22 +127,15 @@ internal static unsafe class Trampolines
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     public static void Float32Changed(nint control, float value, nint user)
     {
-        Control? ctrl = null;
+        object? target = null;
         try
         {
-            var target = GCHandle.FromIntPtr(user).Target;
-            ctrl = target as Control;
+            target = Target<object>(user);
             (target as IFloatChanged)?.RaiseChanged(value);
         }
         catch (Exception ex)
         {
-            try
-            {
-                ctrl?.Tree.Park(ex); // R2: Park can itself throw — see DispatchAction's comment
-            }
-            catch
-            {
-            }
+            Guard(target as Control, ex);
         }
     }
 
@@ -136,22 +144,15 @@ internal static unsafe class Trampolines
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     public static void UInt32Changed(nint control, uint value, nint user)
     {
-        Control? ctrl = null;
+        object? target = null;
         try
         {
-            var target = GCHandle.FromIntPtr(user).Target;
-            ctrl = target as Control;
+            target = Target<object>(user);
             (target as IUInt32Changed)?.RaiseChanged(value);
         }
         catch (Exception ex)
         {
-            try
-            {
-                ctrl?.Tree.Park(ex);
-            }
-            catch
-            {
-            }
+            Guard(target as Control, ex);
         }
     }
 
@@ -160,22 +161,15 @@ internal static unsafe class Trampolines
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     public static void UInt8PairChanged(nint control, byte a, byte b, nint user)
     {
-        Control? ctrl = null;
+        object? target = null;
         try
         {
-            var target = GCHandle.FromIntPtr(user).Target;
-            ctrl = target as Control;
+            target = Target<object>(user);
             (target as IUInt8PairChanged)?.RaiseChanged(a, b);
         }
         catch (Exception ex)
         {
-            try
-            {
-                ctrl?.Tree.Park(ex); // R2: Park can itself throw — see DispatchAction's comment
-            }
-            catch
-            {
-            }
+            Guard(target as Control, ex);
         }
     }
 
@@ -184,22 +178,15 @@ internal static unsafe class Trampolines
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     public static void ColorChanged(nint control, byte value, nint user)
     {
-        Control? ctrl = null;
+        object? target = null;
         try
         {
-            var target = GCHandle.FromIntPtr(user).Target;
-            ctrl = target as Control;
+            target = Target<object>(user);
             (target as IColorChanged)?.RaiseChanged((Color)value);
         }
         catch (Exception ex)
         {
-            try
-            {
-                ctrl?.Tree.Park(ex); // R2: Park can itself throw — see DispatchAction's comment
-            }
-            catch
-            {
-            }
+            Guard(target as Control, ex);
         }
     }
 
@@ -211,23 +198,16 @@ internal static unsafe class Trampolines
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     public static void StrChanged(nint control, byte* ptr, nuint len, nint user)
     {
-        Control? ctrl = null;
+        object? target = null;
         try
         {
-            var target = GCHandle.FromIntPtr(user).Target;
-            ctrl = target as Control;
-            var value = len == 0 ? string.Empty : Encoding.UTF8.GetString(ptr, checked((int)len));
+            target = Target<object>(user);
+            var value = Utf8(ptr, len);
             (target as IStrChanged)?.RaiseStrChanged(value);
         }
         catch (Exception ex)
         {
-            try
-            {
-                ctrl?.Tree.Park(ex); // R2: Park can itself throw — see DispatchAction's comment
-            }
-            catch
-            {
-            }
+            Guard(target as Control, ex);
         }
     }
 
@@ -236,23 +216,16 @@ internal static unsafe class Trampolines
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     public static void StrSubmit(nint control, byte* ptr, nuint len, nint user)
     {
-        Control? ctrl = null;
+        object? target = null;
         try
         {
-            var target = GCHandle.FromIntPtr(user).Target;
-            ctrl = target as Control;
-            var value = len == 0 ? string.Empty : Encoding.UTF8.GetString(ptr, checked((int)len));
+            target = Target<object>(user);
+            var value = Utf8(ptr, len);
             (target as IStrSubmit)?.RaiseStrSubmit(value);
         }
         catch (Exception ex)
         {
-            try
-            {
-                ctrl?.Tree.Park(ex);
-            }
-            catch
-            {
-            }
+            Guard(target as Control, ex);
         }
     }
 
@@ -263,22 +236,15 @@ internal static unsafe class Trampolines
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     public static void IndexInvoked(nint control, uint index, nint user)
     {
-        Control? ctrl = null;
+        object? target = null;
         try
         {
-            var target = GCHandle.FromIntPtr(user).Target;
-            ctrl = target as Control;
+            target = Target<object>(user);
             (target as IIndexInvoked)?.RaiseIndexInvoked(index);
         }
         catch (Exception ex)
         {
-            try
-            {
-                ctrl?.Tree.Park(ex);
-            }
-            catch
-            {
-            }
+            Guard(target as Control, ex);
         }
     }
 
@@ -290,22 +256,15 @@ internal static unsafe class Trampolines
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     public static void CellInvoked(nint control, uint row, uint col, nint user)
     {
-        Control? ctrl = null;
+        object? target = null;
         try
         {
-            var target = GCHandle.FromIntPtr(user).Target;
-            ctrl = target as Control;
+            target = Target<object>(user);
             (target as ICellInvoked)?.RaiseCellInvoked(row, col);
         }
         catch (Exception ex)
         {
-            try
-            {
-                ctrl?.Tree.Park(ex);
-            }
-            catch
-            {
-            }
+            Guard(target as Control, ex);
         }
     }
 
@@ -316,22 +275,15 @@ internal static unsafe class Trampolines
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     public static void RowContext(nint control, uint row, ushort x, ushort y, nint user)
     {
-        Control? ctrl = null;
+        object? target = null;
         try
         {
-            var target = GCHandle.FromIntPtr(user).Target;
-            ctrl = target as Control;
+            target = Target<object>(user);
             (target as IRowContext)?.RaiseContext(row == uint.MaxValue ? null : (int)row, x, y);
         }
         catch (Exception ex)
         {
-            try
-            {
-                ctrl?.Tree.Park(ex);
-            }
-            catch
-            {
-            }
+            Guard(target as Control, ex);
         }
     }
 
@@ -340,27 +292,41 @@ internal static unsafe class Trampolines
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     public static void IndexStrChanged(nint control, uint index, byte* ptr, nuint len, nint user)
     {
-        Control? ctrl = null;
+        object? target = null;
         try
         {
-            var target = GCHandle.FromIntPtr(user).Target;
-            ctrl = target as Control;
-            var value = len == 0 ? string.Empty : Encoding.UTF8.GetString(ptr, checked((int)len));
+            target = Target<object>(user);
+            var value = Utf8(ptr, len);
             (target as IIndexStrChanged)?.RaiseIndexStrChanged(index, value);
         }
         catch (Exception ex)
         {
-            try
-            {
-                ctrl?.Tree.Park(ex);
-            }
-            catch
-            {
-            }
+            Guard(target as Control, ex);
         }
     }
 
     public static delegate* unmanaged[Cdecl]<nint, uint, byte*, nuint, nint, void> IndexStrFn => &IndexStrChanged;
+
+    /// <summary>The shared body of <see cref="Eval"/> and <see cref="Complete"/> (identical wire shape,
+    /// `prism_eval_fn`): decodes the input, asks `raise` for the managed result, and writes it into the
+    /// native-owned out buffer. Returns 1 if it produced output, 0 for none or a parked exception.</summary>
+    private static byte TextHook(nint user, byte* inPtr, nuint inLen, byte* out_, nuint outCap, nuint* outLen, Func<object?, string, string?> raise)
+    {
+        object? target = null;
+        try
+        {
+            target = Target<object>(user);
+            var result = raise(target, Utf8(inPtr, inLen));
+            if (result is null) return 0;
+            WriteUtf8Truncated(result, out_, outCap, outLen);
+            return 1;
+        }
+        catch (Exception ex)
+        {
+            Guard(target as Control, ex);
+            return 0;
+        }
+    }
 
     /// <summary>Repl's `on_eval` (prism_eval_fn) — the ONE callback in this ABI that RETURNS data. Writes
     /// the managed handler's result (if any) into the native-owned `out`/`outCap` scratch buffer (the
@@ -368,43 +334,7 @@ internal static unsafe class Trampolines
     /// output.</summary>
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     public static byte Eval(nint control, byte* inPtr, nuint inLen, byte* out_, nuint outCap, nuint* outLen, nint user)
-    {
-        Control? ctrl = null;
-        try
-        {
-            var target = GCHandle.FromIntPtr(user).Target;
-            ctrl = target as Control;
-            var cmd = inLen == 0 ? string.Empty : Encoding.UTF8.GetString(inPtr, checked((int)inLen));
-            var result = (target as IEval)?.RaiseEval(cmd);
-            if (result is null) return 0;
-            var bytes = Encoding.UTF8.GetBytes(result);
-            var n = Math.Min(bytes.Length, checked((int)outCap));
-            // 01M28K4R6: a raw byte-count truncation can land mid-code-point -- every string crossing
-            // this ABI is UTF-8 by contract (c-abi.md §3), and a split sequence handed to the Repl
-            // scrollback is invalid UTF-8. Back `n` off to the last code-point boundary <= outCap by
-            // walking back over UTF-8 continuation bytes (0b10xxxxxx); `bytes` is always well-formed
-            // (produced by `Encoding.UTF8.GetBytes`), so at most 3 steps land on the lead byte / ASCII
-            // byte that starts the split sequence, excluding it entirely rather than emitting a partial.
-            if (n < bytes.Length)
-            {
-                while (n > 0 && (bytes[n] & 0xC0) == 0x80) n--;
-            }
-            for (var i = 0; i < n; i++) out_[i] = bytes[i];
-            *outLen = (nuint)n;
-            return 1;
-        }
-        catch (Exception ex)
-        {
-            try
-            {
-                ctrl?.Tree.Park(ex);
-            }
-            catch
-            {
-            }
-            return 0;
-        }
-    }
+        => TextHook(user, inPtr, inLen, out_, outCap, outLen, static (t, s) => (t as IEval)?.RaiseEval(s));
 
     public static delegate* unmanaged[Cdecl]<nint, byte*, nuint, byte*, nuint, nuint*, nint, byte> EvalFn => &Eval;
 
@@ -412,17 +342,16 @@ internal static unsafe class Trampolines
 
     /// <summary>Repl's `on_candidates` (prism_strlist_fn) — pushes each managed candidate string into the
     /// native-owned PrismStrSink via prism_strsink_push, matching the callback's "1 keep / 0 discard"
-    /// contract (c-abi.md §4a). A failed push (a negative status) discards the whole list, mirroring what
-    /// a 0 return does.</summary>
+    /// contract (c-abi.md §4a). A failed push (a negative status) throws PrismException, which the catch
+    /// parks (the calling API rethrows it) and returns 0, discarding the whole list.</summary>
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     public static byte Candidates(nint control, byte* inPtr, nuint inLen, nint sink, nint user)
     {
-        Control? ctrl = null;
+        object? target = null;
         try
         {
-            var target = GCHandle.FromIntPtr(user).Target;
-            ctrl = target as Control;
-            var prefix = inLen == 0 ? string.Empty : Encoding.UTF8.GetString(inPtr, checked((int)inLen));
+            target = Target<object>(user);
+            var prefix = Utf8(inPtr, inLen);
             var result = (target as ICandidates)?.RaiseCandidates(prefix);
             if (result is null) return 0;
             foreach (var s in result)
@@ -431,20 +360,16 @@ internal static unsafe class Trampolines
                 fixed (byte* p = bytes)
                 {
                     int status = NativeMethods.prism_strsink_push(sink, bytes.Length == 0 ? null : p, (nuint)bytes.Length);
-                    if (status < 0) return 0; // a failed push discards the whole list (§4a)
+                    // A failed push discards the whole list AND surfaces (§4a): thrown here, the catch below
+                    // parks it and returns 0, so the API that re-entered rethrows it.
+                    if (status < 0) throw new PrismException(status);
                 }
             }
             return 1;
         }
         catch (Exception ex)
         {
-            try
-            {
-                ctrl?.Tree.Park(ex); // R2: Park can itself throw — see DispatchAction's comment
-            }
-            catch
-            {
-            }
+            Guard(target as Control, ex);
             return 0;
         }
     }
@@ -457,38 +382,7 @@ internal static unsafe class Trampolines
     /// hooks from conflating on a control that wires both.</summary>
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     public static byte Complete(nint control, byte* inPtr, nuint inLen, byte* out_, nuint outCap, nuint* outLen, nint user)
-    {
-        Control? ctrl = null;
-        try
-        {
-            var target = GCHandle.FromIntPtr(user).Target;
-            ctrl = target as Control;
-            var prefix = inLen == 0 ? string.Empty : Encoding.UTF8.GetString(inPtr, checked((int)inLen));
-            var result = (target as IComplete)?.RaiseComplete(prefix);
-            if (result is null) return 0;
-            var bytes = Encoding.UTF8.GetBytes(result);
-            var n = Math.Min(bytes.Length, checked((int)outCap));
-            // 01M28K4R6-shaped guard (Eval's own comment): never split a UTF-8 code point at the cap.
-            if (n < bytes.Length)
-            {
-                while (n > 0 && (bytes[n] & 0xC0) == 0x80) n--;
-            }
-            for (var i = 0; i < n; i++) out_[i] = bytes[i];
-            *outLen = (nuint)n;
-            return 1;
-        }
-        catch (Exception ex)
-        {
-            try
-            {
-                ctrl?.Tree.Park(ex);
-            }
-            catch
-            {
-            }
-            return 0;
-        }
-    }
+        => TextHook(user, inPtr, inLen, out_, outCap, outLen, static (t, s) => (t as IComplete)?.RaiseComplete(s));
 
     public static delegate* unmanaged[Cdecl]<nint, byte*, nuint, byte*, nuint, nuint*, nint, byte> CompleteFn => &Complete;
 }

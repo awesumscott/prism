@@ -12,6 +12,7 @@ const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
@@ -30,7 +31,7 @@ pub const GroupBox = struct {
     control: Control,
     child: *Control,
     title: []const u8 = "",
-    fg: Color = .default, // per-instance frame/title override; .default ⇒ read the theme's border/fg
+    fg: ?Color = null, // per-instance frame/title override; null ⇒ read the theme's border/fg
     /// Bevel affordance (Enix's theming.md elevation), same contract as `Border`: `.flat` (default) keeps the
     /// plain `border`-token frame (today's look); `.raised`/`.recessed` ink top/left vs bottom/right in
     /// the theme's bevel tokens. The title always inks the `fg` token (it's content, not a bevel edge).
@@ -39,7 +40,7 @@ pub const GroupBox = struct {
     inset_w: u16 = 1,
     inset_h: u16 = 1,
 
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn, .paint = paintFn };
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .native = .{ .widget = widgetFn }, .paint = paintFn };
 
     pub fn init(title: []const u8, child: *Control) GroupBox {
         return .{
@@ -51,7 +52,7 @@ pub const GroupBox = struct {
 
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const GroupBox = @fieldParentPtr("control", c);
-        return .{ .kind = .group, .text = self.title };
+        return .{ .text = self.title, .payload = .group };
     }
 
     const currentGlyphs = frame_glyphs.current;
@@ -60,7 +61,7 @@ pub const GroupBox = struct {
         const self: *GroupBox = @fieldParentPtr("control", c);
         self.inset_w = ctx.textWidth("│"); // one vertical-edge glyph wide (cell ⇒ 1)
         self.inset_h = ctx.line_height; //    one line tall              (cell ⇒ 1)
-        const m = frame_geom.measureFramedChild(self, avail, ctx);
+        const m = frame_geom.measureFramedChild(self, avail, ctx, 0);
         // The frame must also be wide enough to show the title in its top edge ("─ title ─"): the
         // title plus a one-glyph lead-in on each side. Take the max of child-driven and title-driven width.
         const title_w: u16 = if (self.title.len == 0) 0 else ctx.textWidth(self.title) +| (2 *| self.inset_w);
@@ -70,7 +71,7 @@ pub const GroupBox = struct {
 
     fn arrangeFn(c: *Control, final: Rect) void {
         const self: *GroupBox = @fieldParentPtr("control", c);
-        frame_geom.arrangeFramedChild(self, final);
+        frame_geom.arrangeFramedChild(self, final, 0);
     }
 
     fn renderFn(c: *const Control, s: *Surface) void {
@@ -80,56 +81,24 @@ pub const GroupBox = struct {
             self.child.render(s);
             return;
         }
-        const right = r.x + r.w - 1;
-        const bottom = r.y + r.h - 1;
-        const g = currentGlyphs();
-        // Edge colors — same bevel contract as `Border`. An explicit `fg` (≠ .default) forces a single
-        // color; otherwise `.flat` is the plain `border` token (today's look) and `.raised`/`.recessed`
-        // light the top/left vs shadow the bottom/right via the theme's bevel tokens.
-        const explicit = self.fg != .default;
-        // Cell/ASCII projection: the whole frame inks in ONE uniform color — the `border` token (the
-        // `.flat` identity). A top/left-lit vs bottom/right-shadowed box reads as a bug in ASCII and the
-        // shadow edge vanished on a black bg. Elevation light/dark is reserved for a pixel-native renderer.
-        const edge: Color = if (explicit) self.fg else s.theme.color(.border);
-        const lit = edge; // top + left edges (incl. the title edge)
-        const shadow = edge; // bottom + right edges
-        // Corners + the two vertical edges + the bottom edge.
-        s.putCluster(r.x, r.y, g.tl, 1, lit, .default);
-        s.putCluster(right, r.y, g.tr, 1, lit, .default);
-        s.putCluster(r.x, bottom, g.bl, 1, shadow, .default);
-        s.putCluster(right, bottom, g.br, 1, shadow, .default);
-        var y = r.y + 1;
-        while (y < bottom) : (y += 1) {
-            s.putCluster(r.x, y, g.v, 1, lit, .default); // left edge: lit
-            s.putCluster(right, y, g.v, 1, shadow, .default); // right edge: shadowed
-        }
-        var x = r.x + 1;
-        while (x < right) : (x += 1) {
-            s.putCluster(x, bottom, g.h, 1, shadow, .default); // bottom edge: shadowed
-        }
-        // The TOP edge (lit): a one-glyph lead-in, the title inset (always in the theme fg — content, not
-        // a bevel edge), then the rest of the edge. Clipped to the frame's interior so a long title can't
-        // overrun the corners.
-        const title_col: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
-        const interior_end = right; // exclusive: cells [r.x+1, right) are the top edge's interior
-        var tx = r.x + 1;
-        // lead-in glyph
-        if (tx < interior_end) {
-            s.putCluster(tx, r.y, g.h, 1, lit, .default);
-            tx += 1;
-        }
-        // the title text (clipped at the frame's far corner; drawText never half-draws a wide glyph)
-        if (self.title.len != 0 and tx < interior_end) {
-            tx = render.drawText(s, tx, r.y, interior_end, self.title, title_col);
-        }
-        // fill the remainder of the top edge with the horizontal glyph
-        while (tx < interior_end) : (tx += 1) {
-            s.putCluster(tx, r.y, g.h, 1, lit, .default);
+        const right = r.x +| (r.w - 1);
+        // Edge color: an explicit `fg` forces one color, else the theme's `border` token. Cell/ASCII
+        // projection: the whole frame inks in ONE uniform color (a top/left-lit vs bottom/right-shadowed
+        // box reads as a bug in ASCII and the shadow edge vanished on a black bg); elevation light/dark is
+        // reserved for the pixel-native renderer.
+        const edge: Color = self.fg orelse s.theme.color(.border);
+        frame_glyphs.drawFrame(s, r, currentGlyphs(), edge, .default);
+        // The TOP edge carries the title: the frame's own edge stays as the one-glyph lead-in, then the
+        // title (always in the theme fg - content, not a bevel edge) is inset over it, clipped at the far
+        // corner (drawText never half-draws a wide glyph); the rest of the edge stays as drawn.
+        const title_x = r.x +| 2;
+        if (self.title.len != 0 and title_x < right) {
+            _ = render.drawText(s, title_x, r.y, right, self.title, s.theme.contentInk(self.fg, false));
         }
         self.child.render(s);
     }
 
-    fn childrenFn(c: *const Control) []const *Control {
+    fn childrenFn(c: *Control) []const *Control {
         const self: *const GroupBox = @fieldParentPtr("control", c);
         return (&self.child)[0..1];
     }
@@ -153,8 +122,8 @@ pub const GroupBox = struct {
         // The etched groove. An explicit fg override forces a single-color frame; otherwise the etched
         // light/dark pair gives the engraved USER32 look.
         const bevel = painter.bevelPairPx(theme, .raised); // lit from bevel_light, shadow calculated
-        const lit_c = if (self.fg != .default) painter.resolveColor(self.fg, false) else bevel.light;
-        const dark_c = if (self.fg != .default) painter.resolveColor(self.fg, false) else bevel.dark;
+        const lit_c = if (self.fg) |fg| painter.resolveColor(fg, false) else bevel.light;
+        const dark_c = if (self.fg) |fg| painter.resolveColor(fg, false) else bevel.dark;
         // The groove starts half a line down so the title (which straddles the top edge) can notch into it,
         // the classic group box geometry: the frame's top runs through the vertical middle of the title row.
         const line_h = @as(u32, painter.ps.metrics.line_height);
@@ -168,7 +137,7 @@ pub const GroupBox = struct {
             const lead = @as(u32, m.control_pad) +| @as(u32, m.bevel_width) +| 2;
             const text_w = @as(u32, painter.ps.metrics.textWidth(self.title));
             const bg = painter.fill(theme, .bg);
-            const title_col = if (self.fg != .default) self.fg else theme.color(.fg);
+            const title_col = theme.contentInk(self.fg, false);
             const title_rgba = painter.resolveColor(title_col, false);
             const tx = r.x +| lead;
             // Clear the groove behind the title (a small bg gap), then draw the text over it.
@@ -193,16 +162,16 @@ fn layoutAndRender(gb: *GroupBox, alloc: std.mem.Allocator, avail: Size) !Surfac
 test "GroupBox: layout-only-but-themed — maps to a native group frame carrying its title" {
     var t = TextBlock.init("x");
     var gb = GroupBox.init("Opts", &t.control);
-    const wgt = gb.control.vtable.widget.?(&gb.control);
-    try testing.expectEqual(core.WidgetKind.group, wgt.kind);
+    const wgt = gb.control.nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.group, wgt.kind());
     try testing.expect(std.mem.eql(u8, "Opts", wgt.text));
     try testing.expectEqual(core.Role.group, gb.control.role);
     try testing.expect(std.mem.eql(u8, "Opts", gb.control.name)); // title is the semantic name
 }
 
 test "GroupBox: insets its single child inside the frame (one cell on every side)" {
-    core.glyphs.force(.unicode);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
     var t = TextBlock.init("hi"); // 2 wide, 1 tall
     var gb = GroupBox.init("G", &t.control);
     var s = try layoutAndRender(&gb, testing.allocator, .{ .w = 20, .h = 5 });
@@ -213,8 +182,8 @@ test "GroupBox: insets its single child inside the frame (one cell on every side
 }
 
 test "GroupBox: renders the title inset into the top edge after a lead-in glyph" {
-    core.glyphs.force(.unicode);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
     var t = TextBlock.init("body");
     var gb = GroupBox.init("Title", &t.control);
     var s = try layoutAndRender(&gb, testing.allocator, .{ .w = 30, .h = 5 });
@@ -227,8 +196,8 @@ test "GroupBox: renders the title inset into the top edge after a lead-in glyph"
 }
 
 test "GroupBox: a narrow frame still fits the title (width is max of child + title-driven)" {
-    core.glyphs.force(.unicode);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
     var t = TextBlock.init("x"); // 1 wide — narrower than the title
     var gb = GroupBox.init("WideTitle", &t.control); // 9 wide
     const d = gb.control.measure(.{ .w = 40, .h = 5 }, core.layout.cell);
@@ -237,8 +206,8 @@ test "GroupBox: a narrow frame still fits the title (width is max of child + tit
 }
 
 test "GroupBox: the frame inks from the theme's border token; title from fg" {
-    core.glyphs.force(.unicode);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
     var t = TextBlock.init("x");
     var gb = GroupBox.init("T", &t.control);
     const custom = core.Theme{
@@ -265,8 +234,8 @@ test "GroupBox: cell frame is uniform `border` token even when raised; title sta
     // Elevation light/dark is a pixel-projection affordance — it must NOT recolor the ASCII frame (a
     // two-tone box reads as a bug, and the old bottom/right shadow edges vanished on a black bg). The
     // whole frame inks the `border` token regardless of elevation. Custom theme: border≠fg to prove both.
-    core.glyphs.force(.unicode);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
     var t = TextBlock.init("x");
     var gb = GroupBox.init("T", &t.control);
     gb.elevation = .raised;
@@ -299,28 +268,11 @@ test "GroupBox: cell frame is uniform `border` token even when raised; title sta
 // ── S6: native pixel paint — the etched frame + notched title (rendering Projection 2) ─────────────
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
 
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .green,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-fn rgbaOf(col: Color) Rgba {
-    return palette[paletteIndex(col, false)];
-}
 fn paintGroupNative(gb: *GroupBox, ps: *PixelSurface, w: u16, h: u16) void {
-    gb.control.native_paint = true;
     gb.control.rect = .{ .x = 0, .y = 0, .w = w, .h = h };
     var painter = PixelPainter.init(ps, .{ .x = 0, .y = 0, .w = w, .h = h });
-    gb.control.paint(&painter, gb.control.rect, &native_test_theme);
+    gb.control.paint(&painter, gb.control.rect, &pxt.native_theme);
 }
 
 test "GroupBox native paint: an ETCHED groove frame is drawn (the defining feature) + the title is inked" {
@@ -329,7 +281,7 @@ test "GroupBox native paint: an ETCHED groove frame is drawn (the defining featu
     var ps = try PixelSurface.init(testing.allocator, 64, 40);
     defer ps.deinit(testing.allocator);
     paintGroupNative(&gb, &ps, 64, 40);
-    const lit = rgbaOf(.cyan); // bevel_light
+    const lit = pxt.rgbaOf(.cyan, false); // bevel_light
     const dark = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct); // calculated shadow (was bevel_dark)
     // The groove rides notch_y = line_h/2 down. etchedFrame: outer line dark top/left, inner inverts to lit.
     const notch_y: u32 = @as(u32, ps.metrics.line_height) / 2;
@@ -337,7 +289,7 @@ test "GroupBox native paint: an ETCHED groove frame is drawn (the defining featu
     try testing.expectEqual(lit, ps.get(1, notch_y + 1)); // inner groove wall (lit)
     try testing.expectEqual(lit, ps.get(63, 39)); // outer bottom-right = lit
     // The title is inked somewhere along the top row (fg = green), notched over the groove.
-    const title = rgbaOf(.green);
+    const title = pxt.rgbaOf(.green, false);
     var found = false;
     var x: u32 = 0;
     while (x < 64 and !found) : (x += 1) {
@@ -357,31 +309,36 @@ test "GroupBox native paint: a cell-only theme does NOT engage (no crash; surfac
     var gb = GroupBox.init("T", &t.control);
     var ps = try PixelSurface.init(testing.allocator, 64, 40);
     defer ps.deinit(testing.allocator);
-    gb.control.native_paint = true;
     gb.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 40 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .green,
-        .bevel_light = .white,
-        .bevel_dark = .black, // .pixel = null
-    };
-    try testing.expect(!gb.control.paintEngages(&cell_only));
+    try testing.expect(!gb.control.paintEngages(&pxt.cell_only_theme));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 40 });
-    gb.control.paint(&painter, gb.control.rect, &cell_only); // must not crash
+    gb.control.paint(&painter, gb.control.rect, &pxt.cell_only_theme); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
 test "GroupBox native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
-    core.glyphs.force(.unicode);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
     var t = TextBlock.init("body");
     var gb = GroupBox.init("Title", &t.control);
     var s = try layoutAndRender(&gb, testing.allocator, .{ .w = 30, .h = 5 });
     defer s.deinit(testing.allocator);
     try testing.expect(std.mem.eql(u8, s.at(0, 0).glyph(), "┌")); // frame unchanged
     try testing.expect(std.mem.eql(u8, s.at(2, 0).glyph(), "T")); // title still notched into the top edge
+}
+
+test "GroupBox and Card: a rect reaching past the u16 ceiling clips at the surface instead of overflowing" {
+    var s = try Surface.init(testing.allocator, 4, 4);
+    defer s.deinit(testing.allocator);
+    var t = TextBlock.init("x");
+    var gb = GroupBox.init("Opts", &t.control);
+    gb.control.rect = .{ .x = 65534, .y = 0, .w = 9, .h = 9 };
+    gb.control.render(&s);
+    gb.control.rect = .{ .x = 0, .y = 0, .w = 65535, .h = 65535 };
+    gb.control.render(&s);
+    var card = @import("card.zig").Card.init("Hdr", &t.control);
+    card.control.rect = .{ .x = 65534, .y = 0, .w = 9, .h = 9 };
+    card.control.render(&s);
+    card.control.rect = .{ .x = 0, .y = 0, .w = 65535, .h = 65535 };
+    card.control.render(&s);
 }

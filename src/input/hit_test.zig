@@ -30,12 +30,6 @@ const invokeAction = @import("../semantic/semantic.zig").invokeAction;
 
 const Rect = core.Rect;
 
-/// `Rect.contains` over signed coordinates: a point shifted into a child's space by a scroll offset may be
-/// negative, and then covers nothing.
-fn covers(r: Rect, px: i32, py: i32) bool {
-    return px >= r.x and px < @as(i32, r.x) + r.w and py >= r.y and py < @as(i32, r.y) + r.h;
-}
-
 const Pt = struct { x: i32, y: i32 };
 
 /// The child space of `c` for a point in `c`'s own space: the point less `c`'s `content_view` offset, or
@@ -44,7 +38,7 @@ const Pt = struct { x: i32, y: i32 };
 fn intoChildren(c: *const Control, px: i32, py: i32) ?Pt {
     const f = c.vtable.content_view orelse return .{ .x = px, .y = py };
     const cv = f(c);
-    if (!covers(cv.clip, px, py)) return null;
+    if (!cv.clip.containsSigned(px, py)) return null;
     return .{ .x = px - cv.dx, .y = py - cv.dy };
 }
 
@@ -66,7 +60,7 @@ pub fn hitTestAt(root: *Control, x: i32, y: i32) ?*Control {
 }
 
 fn hitInner(root: *Control, x: i32, y: i32) ?*Control {
-    if (!covers(root.rect, x, y)) return null;
+    if (!root.rect.containsSigned(x, y)) return null;
     // The point is inside root. Find the LAST child (paint order) that covers it and recurse; that child's
     // subtree wins over earlier siblings (it painted over them) and over root itself (it painted over it).
     const p = intoChildren(root, x, y) orelse return root;
@@ -75,7 +69,7 @@ fn hitInner(root: *Control, x: i32, y: i32) ?*Control {
     while (i > 0) {
         i -= 1;
         const child = kids[i];
-        if (covers(child.rect, p.x, p.y)) {
+        if (child.rect.containsSigned(p.x, p.y)) {
             // The last covering child claims the point. Its own walk is authoritative — even if it bottoms
             // out at itself (point in its rect, none of its children) we do NOT retreat to an earlier
             // sibling, because this child painted opaquely over that region.
@@ -136,8 +130,8 @@ const Carry = struct { c: ?*Control = null, x: u16 = 0, y: u16 = 0 };
 /// wins recursion as `hitTest` (kept in ONE walk so hover and click can never disagree about what's under
 /// the point). `carry` is the best `activate_at` bearer seen so far on this path (the deeper one wins).
 fn hitPathInner(root: *Control, x: i32, y: i32, carry: Carry) ?Hit {
-    if (!covers(root.rect, x, y)) return null;
-    // `covers` against a u16-origin rect keeps x,y inside u16 here.
+    if (!root.rect.containsSigned(x, y)) return null;
+    // `containsSigned` against a u16-origin rect keeps x,y inside u16 here.
     const here: Carry = if (root.vtable.activate_at != null) .{ .c = root, .x = @intCast(x), .y = @intCast(y) } else carry;
     const p = intoChildren(root, x, y) orelse return mkHit(root, here);
     const kids = root.vtable.children(root);
@@ -145,7 +139,7 @@ fn hitPathInner(root: *Control, x: i32, y: i32, carry: Carry) ?Hit {
     while (i > 0) {
         i -= 1;
         const child = kids[i];
-        if (covers(child.rect, p.x, p.y)) {
+        if (child.rect.containsSigned(p.x, p.y)) {
             // The last covering child claims the point (it painted over earlier siblings + the parent).
             return hitPathInner(child, p.x, p.y, here) orelse mkHit(child, here);
         }
@@ -182,6 +176,7 @@ pub fn pointerDown(root: *Control, x: u16, y: u16, caps: CapSet) ?*Control {
             _ = h.vtable.activate_at.?(h, hit.handler_x, hit.handler_y, caps);
         },
         error.Denied => {}, // a cap denial no-ops — it must NOT fall through to activate_at (enforcement)
+        error.Disabled, error.NoHandler => {}, // a disabled control, or an invoke nothing is wired to: a click does nothing
     };
     return hit.target;
 }
@@ -262,8 +257,24 @@ fn hitInvokeHandler(_: *Control, _: ?*anyopaque) void {
     hit_invoke_count += 1;
 }
 
+var disabled_hits: u32 = 0;
+fn disabledHit(_: *Control, _: ?*anyopaque) void {
+    disabled_hits += 1;
+}
+
+test "pointerDown: a click on a DISABLED control runs no handler (and does not fall through to activate_at)" {
+    var btn = Button.init("go", &.{.{ .verb = .invoke, .handler = disabledHit }});
+    btn.control.rect = .{ .x = 0, .y = 0, .w = 4, .h = 1 };
+    disabled_hits = 0;
+    _ = pointerDown(&btn.control, 1, 0, .{});
+    try testing.expectEqual(@as(u32, 1), disabled_hits); // enabled: the click invokes
+    btn.control.sem_state.disabled = true;
+    _ = pointerDown(&btn.control, 1, 0, .{});
+    try testing.expectEqual(@as(u32, 1), disabled_hits); // disabled: nothing runs
+}
+
 test "pointerDown: routes the click through invokeAction (held cap fires, unheld is denied)" {
-    const ADMIN: Cap = 1;
+    const ADMIN: Cap = @fromBackingInt(@intCast(1));
     var btn = Button.init("Go", &.{.{ .verb = .invoke, .cap = ADMIN, .handler = hitInvokeHandler }});
     var root = StackPanel.init(&.{&btn.control});
     _ = root.control.measure(.{ .w = 12, .h = 3 }, core.layout.cell);
@@ -307,7 +318,7 @@ fn testOnPointer(_: *Control, x: u16, y: u16, _: CapSet) bool {
 test "pointerDown: a hit with NO .invoke falls back to the nearest activate_at ancestor (the click=key wire)" {
     // A group that sets activate_at, with a plain (no-action, no-activate_at) label child. A click on the
     // child hit-tests onto the LABEL (deepest), but the fallback routes to the activate_at-bearing GROUP —
-    // captured during the SAME descent (Control has no parent pointer to walk up).
+    // captured during the SAME descent as the hit (see `Hit`'s doc for why not a walk up `parent`).
     var lbl = TextBlock.init("row");
     var root = StackPanel.init(&.{&lbl.control});
     root.control.vtable = blk: {
@@ -331,7 +342,7 @@ test "pointerDown: a hit with NO .invoke falls back to the nearest activate_at a
 }
 
 test "pointerDown: a DENIED .invoke does NOT fall through to activate_at (cap enforcement, no bypass)" {
-    const ADMIN: Cap = 1;
+    const ADMIN: Cap = @fromBackingInt(@intCast(1));
     // A button with a cap-gated .invoke AND an activate_at: a click with no caps must DENY the invoke and
     // NOT silently re-route to activate_at (a cap denial that fell through would be an enforcement hole).
     var btn = Button.init("Go", &.{.{ .verb = .invoke, .cap = ADMIN, .handler = hitInvokeHandler }});
@@ -487,7 +498,7 @@ test "hitTest: a scrolled native List answers the row shown under the point; its
     list.control.arrange(.{ .x = 0, .y = 0, .w = 200, .h = 40 });
     list.setSelected(9, false); // scroll_top follows: rows 7, 8, 9 are shown
     list.control.arrange(.{ .x = 0, .y = 0, .w = 200, .h = 40 });
-    try testing.expectEqual(@as(usize, 7), list.scroll_top);
+    try testing.expectEqual(@as(usize, 7), list.win.top);
     // Row 9 is painted at inner.y + 2 * 8 = 22; row 7 at 6.
     try testing.expectEqual(@as(?*Control, list.kids[9]), hitTest(&list.control, 10, 24));
     try testing.expectEqual(@as(?*Control, list.kids[7]), hitTest(&list.control, 10, 6));

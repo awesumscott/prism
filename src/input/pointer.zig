@@ -31,6 +31,9 @@ pub const Buttons = packed struct(u8) {
     middle: bool = false,
     _pad: u5 = 0,
 
+    /// The named bits (primary 0x01, secondary 0x02, middle 0x04); every other bit is reserved zero.
+    pub const known_mask: u8 = key_mod.knownMask(Buttons);
+
     pub fn has(self: Buttons, b: Button) bool {
         return switch (b) {
             .primary => self.primary,
@@ -161,6 +164,17 @@ pub const WheelSample = struct {
     dy: i32 = 0,
     unit: WheelUnit = .line,
     mods: Mods = .{},
+
+    /// The wheel as a control sees it: the sample's delta and unit, with Shift turning a vertical wheel horizontal. The router and a
+    /// native host that scrolls through `Control.on_wheel` directly both build their event here.
+    pub fn event(self: WheelSample) WheelEvent {
+        var ev = WheelEvent{ .dx = self.dx, .dy = self.dy, .unit = self.unit, .mods = self.mods };
+        if (self.mods.shift and ev.dx == 0) {
+            ev.dx = ev.dy;
+            ev.dy = 0;
+        }
+        return ev;
+    }
 };
 
 pub const PointerInput = union(enum) {
@@ -279,7 +293,7 @@ pub const PointerRouter = struct {
     /// Re-resolve the hover at the last position: `leave` to the old recipient, `enter` to the new, or
     /// (with `send_move`) a `move` to an unchanged one, whose answer lands in `moved`. True when the
     /// hovered control changed.
-    fn resolveHover(self: *PointerRouter, scene: Scene, send_move: bool, moved: *bool) bool {
+    fn resolveHover(self: *PointerRouter, scene: Scene, send_move: bool, moved: *bool) Hovered {
         const hit = hitAt(scene, self.x, self.y);
         const prev = self.hover;
         self.hover = hit_test.applyHover(hit, prev);
@@ -291,7 +305,19 @@ pub const PointerRouter = struct {
         } else if (send_move) {
             if (rc) |n| moved.* = self.deliver(scene, n, .move, .primary, false);
         }
-        return hit != prev;
+        return .{ .hit = hit, .changed = hit != prev };
+    }
+
+    const Hovered = struct { hit: ?*Control, changed: bool };
+
+    /// Focus the nearest ring member at or above `hit` (what a `down` and a context request do).
+    fn focusUp(ring: *FocusRing, hit: *Control) void {
+        var c: ?*Control = hit;
+        while (c) |x| : (c = x.parent) if (ring.focus(x)) break;
+    }
+
+    fn clampCoord(v: i32) i32 {
+        return std.math.clamp(v, -coord_limit, coord_limit);
     }
 
     /// Re-resolve the hover at the last position, for a frame whose gate ran an arrange pass or after
@@ -300,7 +326,7 @@ pub const PointerRouter = struct {
     pub fn reresolve(self: *PointerRouter, scene: Scene) bool {
         if (!self.inside or self.capture != null) return false;
         var m = false;
-        return self.resolveHover(scene, false, &m);
+        return self.resolveHover(scene, false, &m).changed;
     }
 
     pub fn input(self: *PointerRouter, scene: Scene, in: PointerInput) Result {
@@ -324,13 +350,15 @@ pub const PointerRouter = struct {
     pub fn sample(self: *PointerRouter, scene: Scene, x: i32, y: i32, buttons: Buttons, mods: Mods) Result {
         const prev = self.sampled;
         self.sampled = buttons;
+        const cx = clampCoord(x);
+        const cy = clampCoord(y);
         var r = Result{};
-        if (!self.inside or x != self.x or y != self.y) merge(&r, self.input(scene, .{ .move = .{ .x = x, .y = y, .mods = mods } }));
+        if (!self.inside or cx != self.x or cy != self.y) merge(&r, self.input(scene, .{ .move = .{ .x = cx, .y = cy, .mods = mods } }));
         inline for (.{ Button.primary, Button.secondary, Button.middle }) |b| {
-            if (prev.has(b) and !buttons.has(b)) merge(&r, self.input(scene, .{ .up = .{ .x = x, .y = y, .button = b, .mods = mods } }));
+            if (prev.has(b) and !buttons.has(b)) merge(&r, self.input(scene, .{ .up = .{ .x = cx, .y = cy, .button = b, .mods = mods } }));
         }
         inline for (.{ Button.primary, Button.secondary, Button.middle }) |b| {
-            if (!prev.has(b) and buttons.has(b)) merge(&r, self.input(scene, .{ .down = .{ .x = x, .y = y, .button = b, .mods = mods } }));
+            if (!prev.has(b) and buttons.has(b)) merge(&r, self.input(scene, .{ .down = .{ .x = cx, .y = cy, .button = b, .mods = mods } }));
         }
         r.captured = self.capture != null;
         return r;
@@ -362,7 +390,7 @@ pub const PointerRouter = struct {
         self.press = null;
         self.secondary_press = null;
         self.buttons = .{};
-        self.sampled = .{};
+        // `sampled` stays at the device's last mask: a button still held after this is not a new press.
         const ctl = c orelse return;
         inline for (.{ Button.primary, Button.secondary, Button.middle }) |b| {
             if (held.has(b)) _ = self.deliver(scene, ctl, .up, b, true);
@@ -370,8 +398,8 @@ pub const PointerRouter = struct {
     }
 
     fn at(self: *PointerRouter, x: i32, y: i32, mods: Mods) void {
-        self.x = x;
-        self.y = y;
+        self.x = clampCoord(x);
+        self.y = clampCoord(y);
         self.mods = mods;
         self.inside = true;
     }
@@ -384,7 +412,7 @@ pub const PointerRouter = struct {
             return .{ .hit = c, .consumed = true, .captured = true };
         }
         var moved = false;
-        const changed = self.resolveHover(scene, true, &moved);
+        const changed = self.resolveHover(scene, true, &moved).changed;
         return .{ .hit = self.hover, .hover_changed = changed, .consumed = moved };
     }
 
@@ -409,19 +437,17 @@ pub const PointerRouter = struct {
         // A press that misses every overlay entry closes the ones flagged `dismiss_on_outside` and is
         // consumed (01M93RT8J); with none flagged this changes nothing and the press routes on.
         if (scene.overlay) |layer| {
-            if (layer.count != 0 and layer.hitTestAt(s.x, s.y) == null and layer.dismissOutside() != 0) {
+            if (layer.count != 0 and layer.hitTestAt(self.x, self.y) == null and layer.dismissOutside() != 0) {
                 self.buttons = self.buttons.with(b, false);
-                const gone = self.resolveHover(scene, false, &m);
+                const gone = self.resolveHover(scene, false, &m).changed;
                 return .{ .hover_changed = gone, .consumed = true };
             }
         }
-        const changed = self.resolveHover(scene, false, &m);
-        const hit = hitAt(scene, s.x, s.y);
+        const hv = self.resolveHover(scene, false, &m);
+        const changed = hv.changed;
+        const hit = hv.hit;
         if (hit) |h| {
-            if (scene.ring) |ring| {
-                var c: ?*Control = h;
-                while (c) |x| : (c = x.parent) if (ring.focus(x)) break;
-            }
+            if (scene.ring) |ring| focusUp(ring, h);
             var c: ?*Control = h;
             while (c) |x| : (c = x.parent) {
                 if (x.on_pointer_event == null) continue;
@@ -469,12 +495,12 @@ pub const PointerRouter = struct {
             }
             return r;
         }
-        const target = hitAt(scene, s.x, s.y);
+        const target = hitAt(scene, self.x, self.y);
         if (b == .secondary) {
             const pressed = self.secondary_press;
             self.secondary_press = null;
             if (self.synth_context and !s.missed and pressed != null and pressed == target) {
-                var r = self.onContext(scene, s.x, s.y, s.mods);
+                var r = self.onContext(scene, self.x, self.y, s.mods);
                 r.hit = target;
                 return r;
             }
@@ -482,7 +508,7 @@ pub const PointerRouter = struct {
         if (b != .primary) return .{ .hit = target };
         const pressed = self.press;
         self.press = null;
-        if (!s.missed and pressed != null and pressed == target) return .{ .hit = clickAt(scene, s.x, s.y) };
+        if (!s.missed and pressed != null and pressed == target) return .{ .hit = clickAt(scene, self.x, self.y) };
         return .{ .hit = target };
     }
 
@@ -492,12 +518,10 @@ pub const PointerRouter = struct {
 
     fn onWheelRoute(self: *PointerRouter, scene: Scene, w: WheelSample) Result {
         self.at(w.x, w.y, w.mods);
-        const hit = hitAt(scene, w.x, w.y);
-        var ev = WheelEvent{ .dx = w.dx, .dy = w.dy, .unit = w.unit, .mods = w.mods };
-        if (w.mods.shift and ev.dx == 0) {
-            ev.dx = ev.dy;
-            ev.dy = 0;
-        }
+        const hit = hitAt(scene, self.x, self.y);
+        var ev = w.event();
+        ev.dx = clampCoord(ev.dx);
+        ev.dy = clampCoord(ev.dy);
         var consumed = false;
         var c = hit;
         while (c) |x| : (c = x.parent) {
@@ -519,13 +543,10 @@ pub const PointerRouter = struct {
     fn onContext(self: *PointerRouter, scene: Scene, x: i32, y: i32, mods: Mods) Result {
         if (self.capture != null) return .{ .captured = true };
         self.at(x, y, mods);
-        const hit = hitAt(scene, x, y);
-        if (x < 0 or y < 0 or x > std.math.maxInt(u16) or y > std.math.maxInt(u16)) return .{ .hit = hit };
-        if (hit) |h| if (scene.ring) |ring| {
-            var c: ?*Control = h;
-            while (c) |n| : (c = n.parent) if (ring.focus(n)) break;
-        };
-        const req = core.ContextRequest{ .x = @intCast(x), .y = @intCast(y), .source = .pointer, .hit = hit };
+        const hit = hitAt(scene, self.x, self.y);
+        if (self.x < 0 or self.y < 0 or self.x > std.math.maxInt(u16) or self.y > std.math.maxInt(u16)) return .{ .hit = hit };
+        if (hit) |h| if (scene.ring) |ring| focusUp(ring, h);
+        const req = core.ContextRequest{ .x = @intCast(self.x), .y = @intCast(self.y), .source = .pointer, .hit = hit };
         var consumed = false;
         var c = hit;
         while (c) |n| : (c = n.parent) {
@@ -571,6 +592,28 @@ test "WheelAccum: pixels divide by the consumer's pixel size and keep the remain
     try testing.expectEqual(@as(i32, 10), p.take(120, .page, s));
 }
 
+test "pointer vocabulary: every Kind, Button and WheelUnit ordinal and every Buttons and Flags bit is pinned (they cross the C and web ABIs)" {
+    const t = std.testing;
+    const kinds = [_][]const u8{ "move", "down", "up", "leave", "cancel", "context" };
+    try t.expectEqual(kinds.len, @typeInfo(Kind).@"enum".field_names.len);
+    inline for (kinds, 0..) |name, i| try t.expectEqualStrings(name, @tagName(@as(Kind, @fromBackingInt(i))));
+    const buttons = [_][]const u8{ "primary", "secondary", "middle" };
+    try t.expectEqual(buttons.len, @typeInfo(Button).@"enum".field_names.len);
+    inline for (buttons, 0..) |name, i| try t.expectEqualStrings(name, @tagName(@as(Button, @fromBackingInt(i))));
+    const units = [_][]const u8{ "line", "pixel", "page" };
+    try t.expectEqual(units.len, @typeInfo(WheelUnit).@"enum".field_names.len);
+    inline for (units, 0..) |name, i| try t.expectEqualStrings(name, @tagName(@as(WheelUnit, @fromBackingInt(i))));
+    try t.expectEqual(@as(u8, 0x01), @as(u8, @bitCast(Buttons{ .primary = true })));
+    try t.expectEqual(@as(u8, 0x02), @as(u8, @bitCast(Buttons{ .secondary = true })));
+    try t.expectEqual(@as(u8, 0x04), @as(u8, @bitCast(Buttons{ .middle = true })));
+    try t.expectEqual(@as(u8, 0x07), Buttons.known_mask);
+    try t.expectEqual(@as(u32, 0x01), @as(u32, @bitCast(Flags{ .hit = true })));
+    try t.expectEqual(@as(u32, 0x02), @as(u32, @bitCast(Flags{ .hover_changed = true })));
+    try t.expectEqual(@as(u32, 0x04), @as(u32, @bitCast(Flags{ .consumed = true })));
+    try t.expectEqual(@as(u32, 0x08), @as(u32, @bitCast(Flags{ .captured = true })));
+    try t.expectEqual(@as(u32, 0x0F), key_mod.knownMask(Flags));
+}
+
 test "Buttons: with and has round-trip" {
     var b = Buttons{};
     b = b.with(.middle, true);
@@ -578,94 +621,7 @@ test "Buttons: with and has round-trip" {
     try testing.expect(!b.with(.middle, false).any());
 }
 
-/// A control that records the pointer events it is handed, for the tests of this router and of the hosts
-/// that compose it. It stacks its children vertically (each at its own wanted height, inset on both
-/// sides) and shows them displaced by `scroll` (a `content_view`), so one type is a leaf, a container and
-/// a scroller. `want` sizes it (0 = fill), `take_down` is whether a `down` takes capture, `room` how many
-/// wheel notches it can still move.
-pub const Recorder = struct {
-    control: Control,
-    kids: []const *Control = &.{},
-    want: core.Size = .{},
-    inset: u16 = 0,
-    scroll: i32 = 0,
-    take_down: bool = true,
-    room: u32 = 0,
-    step: i32 = 0,
-    wheel_calls: u32 = 0,
-    log: [48]PointerEvent = undefined,
-    n: usize = 0,
-
-    const vt = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .content_view = viewFn };
-
-    pub fn init() Recorder {
-        return .{ .control = .{ .vtable = &vt, .on_pointer_event = onPointer, .on_wheel = onWheel } };
-    }
-
-    fn of(c: *const Control) *const Recorder {
-        return @fieldParentPtr("control", @constCast(c));
-    }
-
-    fn measureFn(c: *Control, avail: core.Size, ctx: core.LayoutContext) core.Size {
-        const self: *Recorder = @fieldParentPtr("control", c);
-        for (self.kids) |k| _ = k.measure(avail, ctx);
-        return .{ .w = if (self.want.w == 0) avail.w else @min(self.want.w, avail.w), .h = if (self.want.h == 0) avail.h else @min(self.want.h, avail.h) };
-    }
-
-    fn arrangeFn(c: *Control, r: core.Rect) void {
-        const self: *Recorder = @fieldParentPtr("control", c);
-        var y = r.y;
-        for (self.kids) |k| {
-            const h = k.desired.h;
-            k.arrange(.{ .x = r.x +| self.inset, .y = y, .w = r.w -| 2 *| self.inset, .h = h });
-            y +|= h;
-        }
-    }
-
-    fn renderFn(_: *const Control, _: *core.Surface) void {}
-
-    fn childrenFn(c: *const Control) []const *Control {
-        return of(c).kids;
-    }
-
-    fn viewFn(c: *const Control) core.ContentView {
-        return .{ .dx = 0, .dy = -of(c).scroll, .clip = c.rect };
-    }
-
-    fn onPointer(c: *Control, ev: PointerEvent, _: CapSet) bool {
-        const self: *Recorder = @fieldParentPtr("control", c);
-        if (self.n < self.log.len) {
-            self.log[self.n] = ev;
-            self.n += 1;
-        }
-        return ev.phase == .down and self.take_down;
-    }
-
-    fn onWheel(c: *Control, _: WheelEvent) bool {
-        const self: *Recorder = @fieldParentPtr("control", c);
-        self.wheel_calls += 1;
-        if (self.room == 0) return false;
-        self.room -= 1;
-        self.scroll += self.step;
-        c.invalidate(.visual);
-        return true;
-    }
-
-    pub fn count(self: *const Recorder, phase: Phase) usize {
-        var k: usize = 0;
-        for (self.log[0..self.n]) |e| {
-            if (e.phase == phase) k += 1;
-        }
-        return k;
-    }
-
-    /// The first event of `phase` at or after index `from`.
-    pub fn find(self: *const Recorder, phase: Phase, from: usize) ?usize {
-        var i = from;
-        while (i < self.n) : (i += 1) if (self.log[i].phase == phase) return i;
-        return null;
-    }
-};
+const Recorder = @import("pointer_testing.zig").Recorder;
 
 fn Fixture(comptime n: usize) type {
     return struct {
@@ -1016,4 +972,64 @@ test "router: the first hook to answer true stops the walk, and focus lands on t
     top.answer = false;
     try testing.expect(!r.input(sc, .{ .context = .{ .x = 5, .y = 1 } }).consumed);
     try testing.expectEqual(@as(u32, 1), top.calls);
+}
+
+test "router: a coordinate at minInt/maxInt is clamped by the router, not trusted to the host" {
+    var f = Fixture(1){};
+    f.init();
+    f.recs[0].want = .{ .w = 10, .h = 4 };
+    var root = Recorder.init();
+    root.kids = &f.kids;
+    root.inset = 3;
+    root.control.on_pointer_event = null;
+    root.control.on_wheel = null;
+    layout(&root.control, 20, 10);
+    const k = &f.recs[0];
+    try testing.expect(k.control.rect.x > 0);
+    const ox: i32 = k.control.rect.x;
+    var r = PointerRouter{};
+    const sc = Scene{ .root = &root.control };
+    // A move at minInt reaches the hover (and a capturing down's local coordinate) without overflowing.
+    _ = r.input(sc, .{ .move = .{ .x = std.math.minInt(i32), .y = std.math.maxInt(i32) } });
+    try testing.expectEqual(-coord_limit, r.x);
+    try testing.expectEqual(coord_limit, r.y);
+    k.take_down = true;
+    _ = r.input(sc, .{ .move = .{ .x = ox + 1, .y = 1 } });
+    const d = r.input(sc, .{ .down = .{ .x = ox + 1, .y = 1 } });
+    try testing.expect(d.captured);
+    _ = r.input(sc, .{ .move = .{ .x = std.math.minInt(i32), .y = std.math.minInt(i32) } });
+    const mi = k.find(.move, k.find(.down, 0).?).?;
+    try testing.expectEqual(-coord_limit - ox, k.log[mi].x);
+    _ = r.input(sc, .{ .up = .{ .x = std.math.minInt(i32), .y = 0 } });
+    // A wheel's position and deltas clamp too.
+    _ = r.input(sc, .{ .wheel = .{ .x = std.math.maxInt(i32), .y = 0, .dx = std.math.minInt(i32), .dy = std.math.maxInt(i32) } });
+    try testing.expectEqual(coord_limit, r.x);
+    // The sampled path: a position that clamps to the same point is not a new move.
+    var r2 = PointerRouter{};
+    _ = r2.sample(sc, std.math.minInt(i32), 0, .{}, .{});
+    const n = k.n;
+    _ = r2.sample(sc, std.math.minInt(i32) + 5, 0, .{}, .{});
+    try testing.expectEqual(n, k.n);
+}
+
+test "router: a button still held across a cancel or release is not a new press" {
+    var rec = Recorder.init();
+    layout(&rec.control, 30, 20);
+    var r = PointerRouter{};
+    const sc = Scene{ .root = &rec.control };
+    const none = Buttons{};
+    const held = (Buttons{}).with(.primary, true);
+    _ = r.sample(sc, 2, 2, none, .{});
+    _ = r.sample(sc, 2, 2, held, .{});
+    try testing.expectEqual(@as(usize, 1), rec.count(.down));
+    _ = r.input(sc, .cancel);
+    _ = r.sample(sc, 5, 3, held, .{});
+    try testing.expectEqual(@as(usize, 1), rec.count(.down));
+    r.release(sc);
+    _ = r.sample(sc, 6, 3, held, .{});
+    try testing.expectEqual(@as(usize, 1), rec.count(.down));
+    // Only a real press edge (mask up, then down) makes a down.
+    _ = r.sample(sc, 6, 3, none, .{});
+    _ = r.sample(sc, 6, 3, held, .{});
+    try testing.expectEqual(@as(usize, 2), rec.count(.down));
 }

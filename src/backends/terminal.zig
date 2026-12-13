@@ -3,8 +3,7 @@
 //! `readByte`/`present` + `w`/`h`). `run` is the platform-agnostic frame loop: it owns the terminal in
 //! raw mode and drives any control tree, so an app only builds the tree + focus order (see
 //! `examples/dashboard.zig`). Kept OUT of the `prism` barrel so the library stays platform-free + host-
-//! tested; an app imports this module separately. (Enix is NOT here — it's a display-server/VGA backend,
-//! see `enix.zig`.)
+//! tested; an app imports this module separately. (Enix is NOT here: its console driver is `enix_term.zig`.)
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -16,17 +15,20 @@ pub const Terminal = switch (builtin.target.os.tag) {
     .freestanding => if (builtin.target.cpu.arch.isWasm())
         @compileError("prism_terminal has no backend for wasm32-freestanding: wasm has no host TTY. Import the platform-free `prism` module instead and drive the Scheduler yourself (see examples/cell_gallery.zig).")
     else
-        @import("term_posix.zig").Terminal,
+        @compileError("prism_terminal has no backend for freestanding " ++ @tagName(builtin.target.cpu.arch) ++ ": there is no host TTY. On Enix, run the program through `prism_app`'s `runApp` with `Options.enix_terminal` (the in-place diff-present driver over the caller's own `Io`)."),
     .windows => @import("term_windows.zig").Terminal,
     else => @import("term_posix.zig").Terminal, // linux, macos, *bsd
 };
 
-/// The OS monotonic clock as a frame `Instant` (hosted backends read it themselves).
-fn hostNow() prism.Instant {
+/// The OS monotonic clock as a frame `Instant` (hosted backends read it themselves: terminal.zig, and win32.zig through its import of this).
+pub fn hostNow() prism.Instant {
     const io = std.Io.Threaded.global_single_threaded.io();
     const us = std.Io.Timestamp.now(io, .awake).toMicroseconds();
     return prism.Instant.fromMicros(@intCast(@max(us, 0)));
 }
+
+/// What `run` / `runOpts` can fail with: the terminal could not be opened, or a frame surface could not be allocated.
+pub const RunError = Terminal.InitError || std.mem.Allocator.Error;
 
 /// Options for `runOpts` — everything `run` defaults.
 pub const RunOptions = struct {
@@ -41,7 +43,7 @@ pub const RunOptions = struct {
     /// input line must be able to TYPE `q` (a chat, an editor) narrows this to Ctrl-C alone. A lone
     /// Escape quits UNLESS an open overlay's key owner, the host hook or the `FocusRing` claims it first (it's the decoder's
     /// no-continuation resolution, not a member of this set — RISK-4/01M0VHVAX: a control with its own
-    /// reason to consume Escape, e.g. `prism.Repl.onKey` dismissing an open completion popup, gets to,
+    /// reason to consume Escape, e.g. `prism.Repl.onKeystroke` dismissing an open completion popup, gets to,
     /// the same parity `run_app.zig`'s freestanding `enixRouteKey` established first).
     ///
     /// NOTE (NIT-6, 01M0VHVAX): `prism_app.runApp`'s freestanding-parity `Options.quit_keys` forwards
@@ -51,28 +53,33 @@ pub const RunOptions = struct {
     /// consult this field at all). A DIRECT `terminal.runOpts` caller (not through `runApp`) still gets
     /// this struct's own `q`/Ctrl-C default, unaffected.
     quit_keys: []const u8 = &.{ 'q', 3 },
-    /// App key hook, tried for every decoded key (ground bytes AND resolved VT sequences) BEFORE the
+    /// App key hook, tried for every decoded keystroke (ground bytes AND resolved VT sequences) BEFORE the
     /// loop's default routing (ring.handleKey / the arrow rule, `FocusRing.handleArrow`) — and after an open
     /// overlay's key owner, which gets keys exclusively while it floats (`prism.routeLoopKey`). Return
     /// true = consumed. This is how an app claims keys the defaults would mis-route for its shape —
     /// commlink (01KZZ6HWB): PgUp/PgDn page its read-only log (which is outside the focus ring, so
     /// no default path can ever reach it); its Left/Right-to-the-caret claim (the chat ruling, 2026-08-14)
     /// predates the arrow rule, which now gives a focused text field its caret arrows by default.
+    /// A chord that carries a modifier reaches it only when no `on_key_edge` consumer took the edge.
     /// Null = the default routing alone.
-    on_key: ?*const fn (ctx: ?*anyopaque, key: u21) bool = null,
+    on_keystroke: ?*const fn (ctx: ?*anyopaque, ks: prism.Keystroke) bool = null,
     key_ctx: ?*anyopaque = null,
+    /// `on_keystroke` with the loop's own controls: the hook also receives a `*LoopControl`, valid for that one call, to run
+    /// a modal message box on the loop's terminal (`LoopControl.messageBox`) or end the loop (`LoopControl.quit`). Offered at
+    /// the same place as `on_keystroke`, and first when both are set; a decline falls to `on_keystroke`.
+    on_loop_keystroke: ?*const fn (ctx: ?*anyopaque, lc: *LoopControl, ks: prism.Keystroke) bool = null,
+    loop_key_ctx: ?*anyopaque = null,
     /// Host-first hook for a key that arrived with modifiers (Ctrl+Right `ESC [ 1 ; 5 C`, Alt+x `ESC x`,
     /// Shift+Delete, Ctrl+F5 ...): the `KeyEdge` a pixel host delivers, `down` then a `synthetic` `up` at once
     /// (a terminal reports no release), offered here first and then to the focused control's `on_key_edge`.
-    /// An open overlay's key owner suppresses it, as for any edge. A chord nobody consumes falls back to the
-    /// plain key it decoded to before modifiers were read (an arrow, PgUp, PgDn) or is dropped (Alt+x and the
-    /// rest), so an app that sets neither hook sees exactly the keys it always did. Unmodified keys never
-    /// arrive as edges. Null = no hook.
+    /// An open overlay's key owner suppresses it, as for any edge. A chord nobody takes as an edge is routed
+    /// as the same chord (`on_keystroke`, then the focused control). Unmodified keys never arrive as edges.
+    /// Null = no hook.
     on_key_edge: ?*const fn (ctx: ?*anyopaque, edge: prism.KeyEdge) bool = null,
     key_edge_ctx: ?*anyopaque = null,
-    /// An arrow never moves focus: it goes to the focused control's `on_key` like any other key and a
+    /// An arrow never moves focus: it goes to the focused control's `on_keystroke` like any other key and a
     /// decline is dropped (a lone Repl whose history recall owns the arrows). `false`: an arrow the
-    /// focused control declines moves the ring. The twin of `run_app.Options.enix_raw_arrows`.
+    /// focused control declines moves the ring. The same option `run_app.Options.raw_arrows` forwards.
     raw_arrows: bool = false,
     /// Caller-owned "please end the loop" flag, checked at the TOP of every iteration (before the
     /// next `readByte`, which otherwise blocks until a keystroke). `null` (default) = no external
@@ -99,8 +106,8 @@ pub const RunOptions = struct {
     ///   - the loop publishes its own surface size as `OverlayLayer.bounds` every frame, so a control
     ///     opening an entry while the loop runs clamps against the live terminal, not a stale headless
     ///     layout (RISK 10);
-    ///   - keys route by `prism.routeLoopKey`: the topmost entry with an `on_key` owns them exclusively —
-    ///     AHEAD of `on_key` above and the ring, so an open menu never leaks a key and Escape never
+    ///   - keys route by `prism.routeLoopKey`: the topmost entry with an `on_keystroke` owns them exclusively —
+    ///     AHEAD of `on_keystroke` above and the ring, so an open menu never leaks a key and Escape never
     ///     reaches the quit path while it is up (RISK 9; the rule `prism_tree_key` applies).
     overlay: ?*prism.OverlayLayer = null,
     /// Opt-in mouse: enable button-event reporting in SGR encoding (DECSET 1002 and 1006) for the life of
@@ -121,13 +128,13 @@ pub const RunOptions = struct {
 /// cap-checked action. Re-sized each frame. `q`/Ctrl-C quits; Esc quits too unless a control claims it
 /// first (`RunOptions.quit_keys`'s doc). The caller builds the tree + the focus order (typically a
 /// View's `root()` + its `focus_items`); this owns the terminal + the loop.
-pub fn run(root: *prism.Control, focus_items: []const *prism.Control) !void {
+pub fn run(root: *prism.Control, focus_items: []const *prism.Control) RunError!void {
     return runOpts(root, focus_items, .{});
 }
 
 /// `run` with the defaults overridable (`RunOptions`): a per-iteration `on_tick` pump and a
 /// configurable quit-key set. Same loop, same ownership.
-pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: RunOptions) !void {
+pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: RunOptions) RunError!void {
     const alloc = std.heap.page_allocator;
     var term = try Terminal.init();
     defer term.deinit();
@@ -156,7 +163,8 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
     // applied (the POSIX poll at the top, or a Windows resize record in readByte at the bottom).
     var last_w = term.w;
     var last_h = term.h;
-    var input = InputState{ .dec = .{ .mouse = opts.mouse } };
+    var input = prism.enix_term.InputState{ .dec = .{ .mouse = opts.mouse } };
+    var loop_hook = LoopHook.init(opts, &term);
     // A terminal reports no motion without a button, so the router sends the hover `leave` itself.
     var router = prism.PointerRouter{ .buttonless_motion = false };
 
@@ -169,10 +177,7 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
         if (opts.quit_requested) |qr| if (qr.*) break;
         term.querySize();
         if (term.w != last_w or term.h != last_h) {
-            front.deinit(alloc);
-            back.deinit(alloc);
-            front = try prism.Surface.init(alloc, term.w, term.h);
-            back = try prism.Surface.init(alloc, term.w, term.h);
+            try resizeSurfaces(alloc, &front, &back, term.w, term.h);
             last_w = term.w;
             last_h = term.h;
             force_full = true;
@@ -200,14 +205,19 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
                 force_full = false;
             }
             // Chunked: a frame bigger than one AnsiBuf is presented whole, so the swap below is honest.
-            prism.diffPresent(&front, &back, &term, Terminal.present);
+            prism.diffPresent(&front, &back, &term, Terminal.present) catch unreachable; // front/back are allocated and resized together
 
             const tmp = front; // swap (the just-presented frame becomes the new baseline)
             front = back;
             back = tmp;
         }
 
-        if (pumpInput(&term, &input, inputHost(opts, ring, &router, root)) == .quit) break;
+        if (prism.enix_term.pumpInput(&term, &input, inputHost(opts, loop_hook.hook(), ring, &router, root)) == .quit) break;
+        if (loop_hook.lc.quit_flag) break;
+        if (loop_hook.lc.repaint) { // a hook ran a modal over the app's frame
+            loop_hook.lc.repaint = false;
+            force_full = true;
+        }
     }
 }
 
@@ -219,25 +229,13 @@ fn termClipboardSet(ctx: ?*anyopaque, utf8: []const u8) prism.clipboard.Result {
     return prism.clipboard.setViaOsc52(std.heap.page_allocator, term, utf8);
 }
 
-/// What `pumpInput` needs from the loop.
-const InputHost = struct {
-    quit_keys: []const u8,
-    overlay: ?*prism.OverlayLayer,
-    hook: ?prism.HostKeyHook,
-    edge_hook: ?prism.HostEdgeHook = null,
-    ring: *prism.FocusRing,
-    router: *prism.PointerRouter,
-    root: *prism.Control,
-    caps: prism.CapSet,
-    raw_arrows: bool = false,
-};
-
-/// The loop's `InputHost`, each option forwarded from `opts` (a test reads the mapping without a TTY).
-fn inputHost(opts: RunOptions, ring: *prism.FocusRing, router: *prism.PointerRouter, root: *prism.Control) InputHost {
+/// The loop's `enix_term.InputHost`, each option forwarded from `opts` (a test reads the mapping without a TTY).
+/// `hook` is the host-first hook already resolved (`LoopHook.hook`).
+fn inputHost(opts: RunOptions, hook: ?prism.HostKeyHook, ring: *prism.FocusRing, router: *prism.PointerRouter, root: *prism.Control) prism.enix_term.InputHost {
     return .{
         .quit_keys = opts.quit_keys,
         .overlay = opts.overlay,
-        .hook = if (opts.on_key) |f| .{ .f = f, .ctx = opts.key_ctx } else null,
+        .hook = hook,
         .edge_hook = if (opts.on_key_edge) |f| .{ .f = f, .ctx = opts.key_edge_ctx } else null,
         .ring = ring,
         .router = router,
@@ -247,83 +245,75 @@ fn inputHost(opts: RunOptions, ring: *prism.FocusRing, router: *prism.PointerRou
     };
 }
 
-/// The input half of the loop's state: ONE decoder for the whole run, so a mouse report split across two
-/// reads continues instead of its tail being typed as text, and the byte that broke a sequence.
-const InputState = struct {
-    dec: prism.enix_term.Decoder,
-    redo: ?u8 = null,
-    /// The pairing table the modified-key edges route through (`KeyEdges.tap`; empty between keys).
-    edges: prism.KeyEdges = .{},
+/// What a `RunOptions.on_loop_keystroke` hook can do to the loop it runs in. A handle, not the `Terminal`: the hook
+/// cannot tear the terminal out from under the loop.
+pub const LoopControl = struct {
+    term: *Terminal,
+    quit_flag: bool = false,
+    repaint: bool = false,
+
+    /// Run a modal message box over the loop's terminal, and repaint the app after it. A box that cannot allocate its
+    /// surfaces reads as dismissed (`.closed`).
+    pub fn messageBox(self: *LoopControl, req: prism.message_box.Request) prism.message_box.Result {
+        const r = messageBoxModal(self.term, req) catch .closed;
+        self.repaint = true;
+        return r;
+    }
+
+    /// End the loop once the hook returns.
+    pub fn quit(self: *LoopControl) void {
+        self.quit_flag = true;
+    }
 };
 
-/// Take input for one loop iteration: one top-level byte, then whatever its sequence needs (a key, a
-/// pointer report, an arrow). Every decoded key goes through `prism.routeLoopKey`, every pointer report
-/// to the `PointerRouter`. `term` is any value with `readByte() ?u8` (the real terminal, or a script).
-///
-/// A sequence the poll window cuts off (a CSI or report still open) stays open in `st.dec` and the next
-/// byte continues it; an idle poll while one is open abandons it, so a stray prefix cannot swallow a later
-/// key. A cut-off lone Escape or UTF-8 lead resolves at once (Escape, U+FFFD).
-fn pumpInput(term: anytype, st: *InputState, h: InputHost) enum { more, quit } {
-    const enix = prism.enix_term;
-    const dec = &st.dec;
-    const k = st.redo orelse term.readByte() orelse {
-        // An idle poll: a sequence left open by an earlier read is not coming back.
-        if (dec.inSequence()) dec.* = .{ .mouse = dec.mouse };
-        return .more;
-    };
-    st.redo = null;
-    // Quit keys are raw bytes at the top level only, never inside a sequence.
-    if (dec.state == .ground and std.mem.findScalar(u8, h.quit_keys, k) != null) return .quit;
-    var res = dec.feed(k);
-    while (true) {
-        switch (res) {
-            .key => |key| {
-                // ESC then a byte the decoder cannot read as Alt+key (a UTF-8 lead) is dropped, no Escape. ESC ESC is an Escape
-                // press (the second ESC is kept in the decoder's redo and opens the next sequence).
-                const alt_combo = key == enix.Key.esc and dec.redo == null;
-                st.redo = dec.takeRedo();
-                if (alt_combo) return .more;
-                // A key goes through the one shared rule (overlay key owner, app hook, ring). An Escape
-                // nobody claims quits.
-                return switch (prism.routeLoopKey(h.overlay, h.hook, h.ring, key, h.raw_arrows)) {
-                    .handled => .more,
-                    .quit => .quit,
-                };
-            },
-            .pointer => |p| {
-                _ = h.router.input(.{ .root = h.root, .overlay = h.overlay, .ring = h.ring, .caps = h.caps }, p);
-                st.redo = dec.takeRedo();
-                return .more;
-            },
-            .chord => |c| {
-                st.redo = dec.takeRedo();
-                if (st.edges.tap(h.overlay, h.edge_hook, h.ring, c.key, c.mods)) return .more;
-                // Nobody took the edge: the key it was before modifiers were read, or nothing.
-                const key = c.fallback orelse return .more;
-                return switch (prism.routeLoopKey(h.overlay, h.hook, h.ring, key, h.raw_arrows)) {
-                    .handled => .more,
-                    .quit => .quit,
-                };
-            },
-            .pending => {
-                if (!dec.inSequence() and dec.state == .ground) { // an unmodeled final, or a cut-off report
-                    st.redo = dec.takeRedo();
-                    return .more;
-                }
-                const b = term.readByte() orelse {
-                    // The poll window passed mid-sequence.
-                    if (dec.flush()) |key| { // a lone ESC, or a truncated UTF-8 scalar
-                        return switch (prism.routeLoopKey(h.overlay, h.hook, h.ring, key, h.raw_arrows)) {
-                            .handled => .more,
-                            .quit => .quit,
-                        };
-                    }
-                    return .more; // a CSI or report stays open for the next read
-                };
-                res = dec.feed(b);
-            },
-        }
+/// The host-first hook the pump is given: `on_loop_keystroke` (with the loop's `LoopControl`), then `on_keystroke`.
+const LoopHook = struct {
+    lc: LoopControl,
+    loop_f: ?*const fn (ctx: ?*anyopaque, lc: *LoopControl, ks: prism.Keystroke) bool,
+    loop_ctx: ?*anyopaque,
+    plain: ?prism.HostKeyHook,
+
+    fn init(opts: RunOptions, term: *Terminal) LoopHook {
+        return .{
+            .lc = .{ .term = term },
+            .loop_f = opts.on_loop_keystroke,
+            .loop_ctx = opts.loop_key_ctx,
+            .plain = if (opts.on_keystroke) |f| .{ .f = f, .ctx = opts.key_ctx } else null,
+        };
     }
+
+    fn hook(self: *LoopHook) ?prism.HostKeyHook {
+        if (self.loop_f == null and self.plain == null) return null;
+        return .{ .f = offer, .ctx = self };
+    }
+
+    fn offer(ctx: ?*anyopaque, ks: prism.Keystroke) bool {
+        const self: *LoopHook = @ptrCast(@alignCast(ctx.?));
+        if (self.loop_f) |f| if (f(self.loop_ctx, &self.lc, ks)) return true;
+        if (self.plain) |h| return h.offer(ks);
+        return false;
+    }
+};
+
+/// A fresh `w`×`h` front/back pair, swapped in only once both exist: a failed allocation leaves the old pair as it was
+/// (never freed), so the caller's defers never free a slice twice.
+fn resizeSurfaces(alloc: std.mem.Allocator, front: *prism.Surface, back: *prism.Surface, w: u16, h: u16) std.mem.Allocator.Error!void {
+    var fresh_front = try prism.Surface.init(alloc, w, h);
+    errdefer fresh_front.deinit(alloc);
+    const fresh_back = try prism.Surface.init(alloc, w, h);
+    front.deinit(alloc);
+    back.deinit(alloc);
+    front.* = fresh_front;
+    back.* = fresh_back;
+}
+
+/// A read inside a key's sequence: the byte, or null for an idle poll or the source's end (the next top-level read
+/// reports the end again).
+fn readByteOrNull(term: *Terminal) ?u8 {
+    return switch (term.readByte()) {
+        .byte => |b| b,
+        .idle, .quit => null,
+    };
 }
 
 /// Run a self-contained modal message-box loop over an already-open terminal.
@@ -336,7 +326,7 @@ fn pumpInput(term: anytype, st: *InputState, h: InputHost) enum { more, quit } {
 /// modal centred on it via `message_box.renderModal`, then presents it as a full repaint on entry
 /// and a redraw-only-focused-button-row on each focus move. A simple full repaint per event is fine
 /// for a modal (it's not in the hot path).
-pub fn messageBoxModal(term: *Terminal, req: prism.message_box.Request) !prism.message_box.Result {
+pub fn messageBoxModal(term: *Terminal, req: prism.message_box.Request) std.mem.Allocator.Error!prism.message_box.Result {
     const alloc = std.heap.page_allocator;
     const mb = prism.message_box;
 
@@ -358,7 +348,7 @@ pub fn messageBoxModal(term: *Terminal, req: prism.message_box.Request) !prism.m
         @memset(surf.cells, .{});
         _ = mb.renderModal(&surf, req, focused);
 
-        prism.diffPresent(&prev, &surf, term, Terminal.present);
+        prism.diffPresent(&prev, &surf, term, Terminal.present) catch unreachable; // both surfaces share term.w x term.h
 
         // swap so next diff is against the frame we just presented
         const tmp = surf;
@@ -370,51 +360,54 @@ pub fn messageBoxModal(term: *Terminal, req: prism.message_box.Request) !prism.m
         // fresh decoder per key since state never needs to persist across `readByte` calls that return
         // null here (unlike `run()`, this loop always blocks-via-`continue` until a byte arrives).
         // A byte that broke a UTF-8 sequence (the decoder's redo) is the first byte of the next key.
-        const raw = redo orelse (term.readByte() orelse continue);
+        const raw = redo orelse switch (term.readByte()) {
+            .byte => |b| b,
+            .idle => continue,
+            .quit => return .closed, // EOF or a read error: nobody is left to answer
+        };
         redo = null;
         var dec: prism.enix_term.Decoder = .{};
         defer redo = dec.takeRedo();
-        const key: u21 = blk: {
+        const key: ?prism.Keystroke = blk: {
             switch (dec.feed(raw)) {
-                .key => |k| break :blk k, // ground-state pass-through (raw != ESC)
-                .pointer, .chord => break :blk 0, // pointer: unreachable (`mouse` off); a chord: a modal has no use for it
+                .keystroke => |ks| break :blk ks, // ground-state pass-through (raw != ESC)
+                .pointer => break :blk null, // unreachable (`mouse` off)
                 .pending => if (dec.state == .utf8) {
                     // A UTF-8 lead: assemble the scalar (a modal has no use for it, but its
                     // continuation bytes must not read as keys). Starved or broken ⇒ ignore.
                     while (true) {
-                        const b = term.readByte() orelse break :blk 0;
+                        const b = readByteOrNull(term) orelse break :blk null;
                         switch (dec.feed(b)) {
-                            .pending => {},
-                            .pointer, .chord => break :blk 0,
-                            .key => |k| break :blk k,
+                            .pending => if (dec.state != .utf8) break :blk null, // a dropped C1 scalar
+                            .pointer => break :blk null,
+                            .keystroke => |ks| break :blk ks,
                         }
                     }
                 } else {}, // raw == ESC — peek ahead below
             }
-            const k2 = term.readByte() orelse break :blk prism.enix_term.Key.esc;
+            const k2 = readByteOrNull(term) orelse break :blk prism.Keystroke.key(.escape);
             switch (dec.feed(k2)) {
-                .key, .chord => break :blk prism.enix_term.Key.esc, // ESC + non-CSI byte ⇒ treat as lone ESC
-                .pointer => break :blk 0,
+                .keystroke => break :blk prism.Keystroke.key(.escape), // ESC + non-CSI byte ⇒ treat as lone ESC
+                .pointer => break :blk null,
                 .pending => {}, // CSI/SS3 opened ('[' or 'O') — drain params + final below
             }
             while (true) {
-                const b = term.readByte() orelse break :blk 0; // starved mid-sequence ⇒ ignore
+                const b = readByteOrNull(term) orelse break :blk null; // starved mid-sequence ⇒ ignore
                 switch (dec.feed(b)) {
                     .pending => {
                         // `.pending` here means either "still waiting on param bytes" or "just resolved
-                        // an unmodeled final (Home/End/F-keys) back to `.ground`" — distinguish via
-                        // `dec.state` (the `Result` alone can't tell the two apart).
-                        if (dec.state != .csi) break :blk 0; // unmodeled final ⇒ ignore, same as original
+                        // an unmodeled final back to `.ground`" — distinguish via `dec.state` (the
+                        // `Result` alone can't tell the two apart).
+                        if (dec.state != .csi) break :blk null; // unmodeled final ⇒ ignore
                         continue; // skip params/intermediates
                     },
-                    .pointer => break :blk 0,
-                    .chord => |c| break :blk c.fallback orelse 0, // Ctrl+Left moves like Left; a modal reads no other chord
-                    .key => |k| break :blk k, // an arrow — the only `.key` this state yields
+                    .pointer => break :blk null,
+                    .keystroke => |ks| break :blk ks, // an arrow moves, Ctrl+Left like Left; a modal reads no other chord
                 }
             }
         };
 
-        switch (mb.classifyKey(key)) {
+        switch (mb.classifyKey(key orelse continue)) {
             .confirm => return mb.resultAt(req.buttons, focused),
             .cancel => return .closed,
             .move => |d| focused = mb.moveFocus(req.buttons, focused, d),
@@ -423,236 +416,68 @@ pub fn messageBoxModal(term: *Terminal, req: prism.message_box.Request) !prism.m
     }
 }
 
-// ── pumpInput over a scripted terminal ──────────────────────────────────────────────────────────────
-
 const testing = std.testing;
-
-/// A terminal whose reads are `plan` in order (a null entry is an idle poll), then idle forever.
-const ScriptTerm = struct {
-    plan: []const ?u8,
-    idx: usize = 0,
-    fn readByte(self: *ScriptTerm) ?u8 {
-        if (self.idx >= self.plan.len) return null;
-        self.idx += 1;
-        return self.plan[self.idx - 1];
-    }
-};
-
-var keys_claimed: u32 = 0;
-fn claimKey(_: *prism.Control, _: u21) bool {
-    keys_claimed += 1;
-    return true;
-}
-var clicks_seen: u32 = 0;
-fn countClick(_: *prism.Control, _: ?*anyopaque) void {
-    clicks_seen += 1;
-}
-
-const PumpFixture = struct {
-    btn: prism.Button,
-    kids: [1]*prism.Control = undefined,
-    panel: prism.StackPanel = undefined,
-    ring: prism.FocusRing = undefined,
-    router: prism.PointerRouter = .{ .buttonless_motion = false },
-    st: InputState = .{ .dec = .{ .mouse = true } },
-
-    fn init(self: *PumpFixture) void {
-        self.btn = prism.Button.init("Go", &.{.{ .verb = .invoke, .handler = countClick }});
-        self.btn.control.on_key = claimKey;
-        self.kids = .{&self.btn.control};
-        self.panel = prism.StackPanel.init(&self.kids);
-        _ = self.panel.control.measure(.{ .w = 12, .h = 2 }, prism.layout.cell);
-        self.panel.control.arrange(.{ .x = 0, .y = 0, .w = 12, .h = 2 });
-        self.ring = prism.FocusRing.init(&self.kids);
-        self.router = .{ .buttonless_motion = false };
-        self.st = .{ .dec = .{ .mouse = true } };
-        keys_claimed = 0;
-        clicks_seen = 0;
-    }
-    fn host(self: *PumpFixture) InputHost {
-        return .{ .quit_keys = &.{ 'q', 3 }, .overlay = null, .hook = null, .ring = &self.ring, .router = &self.router, .root = &self.panel.control, .caps = .{} };
-    }
-    /// Run the script to its end (every byte, then one idle poll).
-    fn run(self: *PumpFixture, plan: []const ?u8) void {
-        var t = ScriptTerm{ .plan = plan };
-        while (t.idx < plan.len) _ = pumpInput(&t, &self.st, self.host());
-    }
-};
-
-fn bytesPlan(comptime s: []const u8) [s.len]?u8 {
-    var out: [s.len]?u8 = undefined;
-    for (s, 0..) |c, i| out[i] = c;
-    return out;
-}
-
-test "pumpInput: an Escape directly before a report routes the Escape and decodes the report, typing nothing" {
-    var f: PumpFixture = undefined;
-    f.init();
-    const plan = bytesPlan("\x1b\x1b[<0;2;1M\x1b[<0;2;1m");
-    f.run(&plan);
-    try testing.expectEqual(@as(u32, 1), keys_claimed); // the Escape alone, claimed by the focused control
-    try testing.expectEqual(@as(u32, 1), clicks_seen); // and the click after it still happened
-    try testing.expect(!f.btn.control.sem_state.hovered); // a terminal sends no leave: the router did
-}
-
-test "pumpInput: a report split across two reads continues, and is not typed as text" {
-    var f: PumpFixture = undefined;
-    f.init();
-    const plan = [_]?u8{ 0x1b, '[', '<', '0', ';', '2', ';', null, '1', 'M' } ++ bytesPlan("\x1b[<0;2;1m");
-    f.run(&plan);
-    try testing.expectEqual(@as(u32, 0), keys_claimed);
-    try testing.expectEqual(@as(u32, 1), clicks_seen);
-}
-
-test "pumpInput: a sequence left open is abandoned by a whole idle poll, so a later key is not swallowed" {
-    var f: PumpFixture = undefined;
-    f.init();
-    const plan = [_]?u8{ 0x1b, '[', '<', '0', null, null, 'a' };
-    f.run(&plan);
-    try testing.expectEqual(@as(u32, 1), keys_claimed); // the 'a'
-}
-
-test "pumpInput: a lone Escape quits unclaimed, quit keys quit at the top level only, an unclaimed Alt-combo is dropped" {
-    var f: PumpFixture = undefined;
-    f.init();
-    f.btn.control.on_key = null;
-    var t = ScriptTerm{ .plan = &.{ 0x1b, null } };
-    try testing.expectEqual(.quit, pumpInput(&t, &f.st, f.host()));
-    f.init();
-    var t2 = ScriptTerm{ .plan = &.{'q'} };
-    try testing.expectEqual(.quit, pumpInput(&t2, &f.st, f.host()));
-    // A 'q' that ends a CSI is its final byte, not a quit key.
-    var t3 = ScriptTerm{ .plan = &.{ 0x1b, '[', '1', 'q' } };
-    try testing.expectEqual(.more, pumpInput(&t3, &f.st, f.host()));
-    // Alt-x: a chord no edge hook takes, so it types nothing and is no Escape.
-    var t4 = ScriptTerm{ .plan = &.{ 0x1b, 'x' } };
-    try testing.expectEqual(.more, pumpInput(&t4, &f.st, f.host()));
-    try testing.expectEqual(@as(u32, 0), keys_claimed);
-}
-
-var edge_log: [8]prism.KeyEdge = undefined;
-var edge_n: usize = 0;
-var edge_take: bool = true;
-fn takeEdge(_: ?*anyopaque, e: prism.KeyEdge) bool {
-    if (edge_n < edge_log.len) edge_log[edge_n] = e;
-    edge_n += 1;
-    return edge_take;
-}
-
-test "pumpInput: a modified key reaches the edge hook as a down and a synthetic up; an app tells Ctrl+Right from Right (01M93SW0Q)" {
-    var f: PumpFixture = undefined;
-    f.init();
-    f.btn.control.on_key = null;
-    edge_n = 0;
-    edge_take = true;
-    var h = f.host();
-    h.edge_hook = .{ .f = takeEdge };
-    // Ctrl+Right (CSI), Alt+x (ESC x), Ctrl+Right (SS3), then a plain Right.
-    const plan = bytesPlan("\x1b[1;5C\x1bx\x1bO5C\x1b[C");
-    var t = ScriptTerm{ .plan = &plan };
-    while (t.idx < plan.len) _ = pumpInput(&t, &f.st, h);
-    try testing.expectEqual(@as(usize, 6), edge_n); // three chords, a down and an up each; the plain Right is no edge
-    try testing.expectEqual(prism.Key.arrow_right, edge_log[0].key);
-    try testing.expectEqual(prism.KeyAction.down, edge_log[0].action);
-    try testing.expect(edge_log[0].mods.ctrl and !edge_log[0].mods.shift and !edge_log[0].mods.alt);
-    try testing.expect(edge_log[1].action == .up and edge_log[1].synthetic);
-    try testing.expectEqual(prism.Key.x, edge_log[2].key);
-    try testing.expect(edge_log[2].mods.alt and !edge_log[2].mods.ctrl);
-    try testing.expect(edge_log[4].mods.ctrl and edge_log[4].key == .arrow_right);
-    try testing.expectEqual(@as(usize, 0), f.st.edges.heldCount()); // nothing stays recorded
-}
-
-test "pumpInput: a chord no hook takes falls back to the plain arrow, and an Alt chord is dropped (01M93SW0Q)" {
-    var a = prism.Button.init("A", &.{});
-    var b = prism.Button.init("B", &.{});
-    const kids = [_]*prism.Control{ &a.control, &b.control };
-    var panel = prism.StackPanel.init(&kids);
-    var ring = prism.FocusRing.init(&kids);
-    var router: prism.PointerRouter = .{ .buttonless_motion = false };
-    var st: InputState = .{ .dec = .{} };
-    edge_n = 0;
-    edge_take = false;
-    const h: InputHost = .{ .quit_keys = &.{}, .overlay = null, .hook = null, .edge_hook = .{ .f = takeEdge }, .ring = &ring, .router = &router, .root = &panel.control, .caps = .{} };
-    const plan = bytesPlan("\x1b[1;5B\x1bx");
-    var t = ScriptTerm{ .plan = &plan };
-    _ = pumpInput(&t, &st, h); // Ctrl+Down, declined: moves focus exactly as Down does
-    try testing.expectEqual(@as(usize, 1), ring.idx);
-    _ = pumpInput(&t, &st, h); // Alt+x, declined: dropped
-    try testing.expectEqual(@as(usize, 1), ring.idx);
-    try testing.expectEqual(@as(usize, 2), edge_n); // each offered once (a declined down has no up)
-}
-
-test "pumpInput: raw_arrows keeps a declined arrow from moving focus; without it the arrow moves the ring (01M8Y1HC6)" {
-    var a = prism.Button.init("A", &.{});
-    var b = prism.Button.init("B", &.{});
-    const kids = [_]*prism.Control{ &a.control, &b.control };
-    var panel = prism.StackPanel.init(&kids);
-    var ring = prism.FocusRing.init(&kids);
-    var router: prism.PointerRouter = .{ .buttonless_motion = false };
-    var st: InputState = .{ .dec = .{} };
-    var h: InputHost = .{ .quit_keys = &.{}, .overlay = null, .hook = null, .ring = &ring, .router = &router, .root = &panel.control, .caps = .{} };
-    const plan = bytesPlan("\x1b[B\x1b[B");
-    var t = ScriptTerm{ .plan = &plan };
-    h.raw_arrows = true;
-    _ = pumpInput(&t, &st, h); // Down, declined by the Button, never moves focus
-    try testing.expectEqual(@as(usize, 0), ring.idx);
-    h.raw_arrows = false;
-    _ = pumpInput(&t, &st, h);
-    try testing.expectEqual(@as(usize, 1), ring.idx);
-}
-
-test "pumpInput: ESC [ B on a focused List selects the next row and leaves focus on the List (01M8Y1HC4)" {
-    const rows = [_][]const u8{ "a", "b", "c" };
-    var fba_buf: [4096]u8 = undefined;
-    var fba = std.heap.FixedBufferAllocator.init(&fba_buf);
-    var b1 = prism.Button.init("1", &.{});
-    var list = try prism.List.init(fba.allocator(), &rows);
-    var b2 = prism.Button.init("2", &.{});
-    const kids = [_]*prism.Control{ &b1.control, &list.control, &b2.control };
-    var panel = prism.StackPanel.init(&kids);
-    var ring = prism.FocusRing.init(&kids);
-    var router: prism.PointerRouter = .{ .buttonless_motion = false };
-    var st: InputState = .{ .dec = .{} };
-    const h: InputHost = .{ .quit_keys = &.{}, .overlay = null, .hook = null, .ring = &ring, .router = &router, .root = &panel.control, .caps = .{} };
-    const down = bytesPlan("\x1b[B");
-    // Paired positive: the same bytes on a Button move the ring, so "focus stayed" is over a ring that can move.
-    _ = ring.focus(&b1.control);
-    var t0 = ScriptTerm{ .plan = &down };
-    _ = pumpInput(&t0, &st, h);
-    try testing.expect(ring.focused().? == &list.control);
-    // On the List they select the next row and focus stays.
-    list.setSelected(0, false);
-    var t = ScriptTerm{ .plan = &down };
-    _ = pumpInput(&t, &st, h);
-    try testing.expectEqual(@as(?usize, 1), list.selectedIndex());
-    try testing.expect(ring.focused().? == &list.control);
-}
-
-test "pumpInput: Shift-Tab (ESC [ Z) moves focus back through the ring (01M8SVY7H)" {
-    var a = prism.Button.init("A", &.{});
-    var b = prism.Button.init("B", &.{});
-    var c = prism.Button.init("C", &.{});
-    const kids = [_]*prism.Control{ &a.control, &b.control, &c.control };
-    var panel = prism.StackPanel.init(&kids);
-    var ring = prism.FocusRing.init(&kids);
-    var router: prism.PointerRouter = .{ .buttonless_motion = false };
-    var st: InputState = .{ .dec = .{} };
-    const h: InputHost = .{ .quit_keys = &.{}, .overlay = null, .hook = null, .ring = &ring, .router = &router, .root = &panel.control, .caps = .{} };
-    const plan = bytesPlan("\t\x1b[Z\x1b[Z");
-    var t = ScriptTerm{ .plan = &plan };
-    _ = pumpInput(&t, &st, h); // Tab
-    try testing.expectEqual(@as(usize, 1), ring.idx);
-    _ = pumpInput(&t, &st, h); // Shift-Tab
-    try testing.expectEqual(@as(usize, 0), ring.idx);
-    _ = pumpInput(&t, &st, h); // Shift-Tab wraps
-    try testing.expectEqual(@as(usize, 2), ring.idx);
-}
 
 test "inputHost: the loop hands RunOptions.raw_arrows to pumpInput, both ways (01M8Y1HC6)" {
     var a = prism.Button.init("A", &.{});
     const kids = [_]*prism.Control{&a.control};
     var ring = prism.FocusRing.init(&kids);
     var router: prism.PointerRouter = .{ .buttonless_motion = false };
-    try testing.expect(inputHost(.{ .raw_arrows = true }, &ring, &router, &a.control).raw_arrows);
-    try testing.expect(!inputHost(.{ .raw_arrows = false }, &ring, &router, &a.control).raw_arrows);
+    try testing.expect(inputHost(.{ .raw_arrows = true }, null, &ring, &router, &a.control).raw_arrows);
+    try testing.expect(!inputHost(.{ .raw_arrows = false }, null, &ring, &router, &a.control).raw_arrows);
+}
+
+test "resizeSurfaces: a failed allocation leaves the old pair whole (a failing second init must not leave freed slices for the defers)" {
+    const alloc = testing.allocator;
+    var front = try prism.Surface.init(alloc, 4, 2);
+    defer front.deinit(alloc);
+    var back = try prism.Surface.init(alloc, 4, 2);
+    defer back.deinit(alloc);
+    // The new front succeeds, the new back fails: the old pair stands, the new front is released (no leak).
+    var failing = std.testing.FailingAllocator.init(alloc, .{ .fail_index = 1 });
+    try testing.expectError(error.OutOfMemory, resizeSurfaces(failing.allocator(), &front, &back, 8, 3));
+    try testing.expectEqual(@as(u16, 4), front.w);
+    try testing.expectEqual(@as(u16, 4), back.w);
+    front.cells[0] = .{}; // still ours to touch
+    // With room it swaps both, freeing the old pair exactly once.
+    try resizeSurfaces(alloc, &front, &back, 8, 3);
+    try testing.expectEqual(@as(u16, 8), front.w);
+    try testing.expectEqual(@as(u16, 3), back.h);
+}
+
+fn loopQuitHook(ctx: ?*anyopaque, lc: *LoopControl, ks: prism.Keystroke) bool {
+    const seen: *u32 = @ptrCast(@alignCast(ctx.?));
+    seen.* += 1;
+    if (ks == .text) lc.quit();
+    return ks == .text;
+}
+
+test "LoopHook: the loop-control hook is offered keys first, can quit the loop, and a decline falls to on_keystroke" {
+    var seen: u32 = 0;
+    var plain_seen: u32 = 0;
+    const Plain = struct {
+        fn f(ctx: ?*anyopaque, _: prism.Keystroke) bool {
+            const n: *u32 = @ptrCast(@alignCast(ctx.?));
+            n.* += 1;
+            return true;
+        }
+    };
+    var lh = LoopHook.init(.{ .on_loop_keystroke = loopQuitHook, .loop_key_ctx = &seen, .on_keystroke = Plain.f, .key_ctx = &plain_seen }, undefined);
+    const h = lh.hook().?;
+    try testing.expect(!lh.lc.quit_flag);
+    try testing.expect(h.offer(prism.Keystroke.key(.arrow_up))); // declined by the loop hook, taken by on_keystroke
+    try testing.expectEqual(@as(u32, 1), plain_seen);
+    try testing.expect(!lh.lc.quit_flag);
+    try testing.expect(h.offer(prism.Keystroke.char('x'))); // taken by the loop hook, which quits
+    try testing.expectEqual(@as(u32, 1), plain_seen);
+    try testing.expectEqual(@as(u32, 2), seen);
+    try testing.expect(lh.lc.quit_flag);
+    var none = LoopHook.init(.{}, undefined);
+    try testing.expect(none.hook() == null); // no hook set: the pump gets none
+}
+
+test {
+    // The platform backend's own host tests (`term_posix.zig`: the locale rules and the read outcomes).
+    _ = Terminal;
+    if (comptime builtin.target.os.tag != .windows and builtin.target.os.tag != .freestanding) _ = @import("term_posix.zig");
 }

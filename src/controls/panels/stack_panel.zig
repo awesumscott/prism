@@ -60,130 +60,124 @@ pub const StackPanel = struct {
         return .{ .control = .{ .vtable = &vtable }, .children = children };
     }
 
-    fn attrsAt(self: *const StackPanel, i: usize) ChildAttrs {
-        return panel_attrs.attrsAt(ChildAttrs, self.child_attrs, i);
-    }
-
-    /// Child `i`'s attributes with its margin in measure units (the abstract `Thickness` times the resolved scale).
-    fn scaledAttrsAt(self: *const StackPanel, i: usize) ChildAttrs {
-        var a = self.attrsAt(i);
-        a.margin = .{ .left = a.margin.left *| self.unit_w, .right = a.margin.right *| self.unit_w, .top = a.margin.top *| self.unit_h, .bottom = a.margin.bottom *| self.unit_h };
-        return a;
-    }
-
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *StackPanel = @fieldParentPtr("control", c);
         // Resolve spacing: explicit value wins; null falls back to the density gap from `self.theme`.
         // Callers that want theme-driven density set `panel.theme = s.theme` before calling measure.
         // The zero default theme has density 0/0, so existing tests with no theme set are unaffected.
-        const sp_abs: u16 = self.spacing orelse self.theme.density.gap;
-        self.spacing_resolved = sp_abs;
+        self.spacing_resolved = self.spacing orelse self.theme.density.gap;
         self.unit_w = ctx.unit_w;
         self.unit_h = ctx.unit_h;
-        const gap = switch (self.orientation) {
-            .vertical => sp_abs *| ctx.unit_h,
-            .horizontal => sp_abs *| ctx.unit_w,
-        };
-        var main: u16 = 0;
-        var cross: u16 = 0;
-        for (self.children, 0..) |child, i| {
-            const attrs = self.attrsAt(i);
-            const margin_main = switch (self.orientation) {
-                .vertical => attrs.margin.vert() *| ctx.unit_h,
-                .horizontal => attrs.margin.horiz() *| ctx.unit_w,
-            };
-            const margin_cross = switch (self.orientation) {
-                .vertical => attrs.margin.horiz() *| ctx.unit_w,
-                .horizontal => attrs.margin.vert() *| ctx.unit_h,
-            };
-            // Budget already spent on the main axis before this child.
-            const pre_gap: u16 = if (i > 0) gap else 0;
-            const main_spent = main +| pre_gap +| margin_main;
-            const child_avail = switch (self.orientation) {
-                .vertical => Size{
-                    .w = if (avail.w > margin_cross) avail.w - margin_cross else 0,
-                    .h = if (avail.h > main_spent) avail.h - main_spent else 0,
-                },
-                .horizontal => Size{
-                    .w = if (avail.w > main_spent) avail.w - main_spent else 0,
-                    .h = if (avail.h > margin_cross) avail.h - margin_cross else 0,
-                },
-            };
-            const d = child.measure(child_avail, ctx);
-            switch (self.orientation) {
-                .vertical => {
-                    cross = @max(cross, d.w +| margin_cross);
-                    if (i > 0) main +|= gap;
-                    main +|= d.h +| margin_main;
-                },
-                .horizontal => {
-                    cross = @max(cross, d.h +| margin_cross);
-                    if (i > 0) main +|= gap;
-                    main +|= d.w +| margin_main;
-                },
-            }
-        }
-        return switch (self.orientation) {
-            .vertical => .{ .w = cross, .h = main },
-            .horizontal => .{ .w = main, .h = cross },
-        };
+        return measureLine(self.children, self.child_attrs, self.orientation, self.spacing_resolved, avail, ctx);
     }
 
     fn arrangeFn(c: *Control, final: Rect) void {
         const self: *StackPanel = @fieldParentPtr("control", c);
         // Arrange has no LayoutContext: the spacing and the unit scale measureFn resolved (`spacing_resolved`, `unit_w`/
         // `unit_h`) scale the gap and every margin here, so both passes reserve the same extent in cell and pixel units.
-        const sp = self.spacing_resolved *| switch (self.orientation) {
-            .vertical => self.unit_h,
-            .horizontal => self.unit_w,
+        arrangeLine(self.children, self.child_attrs, self.orientation, self.spacing_resolved, self.unit_w, self.unit_h, final);
+    }
+
+    /// The stacking algorithm's measure half, shared by `StackPanel` and `ToolBar` (a horizontal line with a
+    /// 1-unit gap). `spacing` is the resolved gap in abstract units, scaled here by the main axis's unit.
+    /// Sums the children's desired main extents (margins and gaps included) and takes the max cross extent.
+    pub fn measureLine(children: []const *Control, child_attrs: []const ChildAttrs, orientation: Orientation, spacing: u16, avail: Size, ctx: core.LayoutContext) Size {
+        const gap = switch (orientation) {
+            .vertical => spacing *| ctx.unit_h,
+            .horizontal => spacing *| ctx.unit_w,
         };
-        switch (self.orientation) {
+        var main: u16 = 0;
+        var cross: u16 = 0;
+        for (children, 0..) |child, i| {
+            const margin = panel_attrs.attrsAt(ChildAttrs, child_attrs, i).margin.scaled(ctx.unit_w, ctx.unit_h);
+            const margin_main = switch (orientation) {
+                .vertical => margin.vert(),
+                .horizontal => margin.horiz(),
+            };
+            const margin_cross = switch (orientation) {
+                .vertical => margin.horiz(),
+                .horizontal => margin.vert(),
+            };
+            // Budget already spent on the main axis before this child.
+            const pre_gap: u16 = if (i > 0) gap else 0;
+            const main_spent = main +| pre_gap +| margin_main;
+            const child_avail = switch (orientation) {
+                .vertical => Size{
+                    .w = avail.w -| margin_cross,
+                    .h = avail.h -| main_spent,
+                },
+                .horizontal => Size{
+                    .w = avail.w -| main_spent,
+                    .h = avail.h -| margin_cross,
+                },
+            };
+            const d = child.measure(child_avail, ctx);
+            switch (orientation) {
+                .vertical => {
+                    cross = @max(cross, d.w +| margin_cross);
+                    main +|= pre_gap +| d.h +| margin_main;
+                },
+                .horizontal => {
+                    cross = @max(cross, d.h +| margin_cross);
+                    main +|= pre_gap +| d.w +| margin_main;
+                },
+            }
+        }
+        return switch (orientation) {
+            .vertical => .{ .w = cross, .h = main },
+            .horizontal => .{ .w = main, .h = cross },
+        };
+    }
+
+    /// The arrange half of `measureLine`. A child with no room left on the main axis is arranged to an empty
+    /// rect at the panel's far edge (never skipped: a skipped child would keep last frame's rect and keep
+    /// painting and hit-testing outside the panel).
+    pub fn arrangeLine(children: []const *Control, child_attrs: []const ChildAttrs, orientation: Orientation, spacing: u16, unit_w: u16, unit_h: u16, final: Rect) void {
+        const sp = spacing *| switch (orientation) {
+            .vertical => unit_h,
+            .horizontal => unit_w,
+        };
+        switch (orientation) {
             .vertical => {
                 var y = final.y;
                 const bottom = final.y +| final.h;
-                for (self.children, 0..) |child, i| {
-                    if (y >= bottom) break;
-                    const attrs = self.scaledAttrsAt(i);
+                for (children, 0..) |child, i| {
+                    const attrs = panel_attrs.attrsAt(ChildAttrs, child_attrs, i);
+                    const margin = attrs.margin.scaled(unit_w, unit_h);
                     if (i > 0) y +|= sp;
-                    if (y >= bottom) break;
-                    y +|= attrs.margin.top;
+                    y +|= margin.top;
                     if (y >= bottom) {
-                        child.arrange(.{ .x = final.x, .y = y, .w = 0, .h = 0 });
+                        child.arrange(.{ .x = final.x, .y = bottom, .w = 0, .h = 0 });
                         continue;
                     }
                     const remaining_h = bottom - y;
-                    const ch = @min(child.desired.h, if (remaining_h > attrs.margin.bottom) remaining_h - attrs.margin.bottom else 0);
-                    const left_px = attrs.margin.left;
-                    const right_px = attrs.margin.right;
-                    const cross_origin = final.x +| left_px;
-                    const cross_avail: u16 = if (final.w > left_px +| right_px) final.w - left_px -| right_px else 0;
+                    const ch = @min(child.desired.h, remaining_h -| margin.bottom);
+                    const cross_origin = final.x +| margin.left;
+                    const cross_avail: u16 = final.w -| margin.horiz();
                     const child_x, const child_w = alignCross(attrs.cross_align, cross_origin, cross_avail, child.desired.w);
                     child.arrange(.{ .x = child_x, .y = y, .w = child_w, .h = ch });
-                    y +|= ch +| attrs.margin.bottom;
+                    y +|= ch +| margin.bottom;
                 }
             },
             .horizontal => {
                 var x = final.x;
                 const right = final.x +| final.w;
-                for (self.children, 0..) |child, i| {
-                    if (x >= right) break;
-                    const attrs = self.scaledAttrsAt(i);
+                for (children, 0..) |child, i| {
+                    const attrs = panel_attrs.attrsAt(ChildAttrs, child_attrs, i);
+                    const margin = attrs.margin.scaled(unit_w, unit_h);
                     if (i > 0) x +|= sp;
-                    if (x >= right) break;
-                    x +|= attrs.margin.left;
+                    x +|= margin.left;
                     if (x >= right) {
-                        child.arrange(.{ .x = x, .y = final.y, .w = 0, .h = 0 });
+                        child.arrange(.{ .x = right, .y = final.y, .w = 0, .h = 0 });
                         continue;
                     }
                     const remaining_w = right - x;
-                    const cw = @min(child.desired.w, if (remaining_w > attrs.margin.right) remaining_w - attrs.margin.right else 0);
-                    const top_px = attrs.margin.top;
-                    const bot_px = attrs.margin.bottom;
-                    const cross_origin = final.y +| top_px;
-                    const cross_avail: u16 = if (final.h > top_px +| bot_px) final.h - top_px -| bot_px else 0;
+                    const cw = @min(child.desired.w, remaining_w -| margin.right);
+                    const cross_origin = final.y +| margin.top;
+                    const cross_avail: u16 = final.h -| margin.vert();
                     const child_y, const child_h = alignCross(attrs.cross_align, cross_origin, cross_avail, child.desired.h);
                     child.arrange(.{ .x = x, .y = child_y, .w = cw, .h = child_h });
-                    x +|= cw +| attrs.margin.right;
+                    x +|= cw +| margin.right;
                 }
             },
         }
@@ -197,12 +191,12 @@ pub const StackPanel = struct {
             .start => .{ cross_origin, @min(desired_cross, cross_avail) },
             .end => blk: {
                 const sz = @min(desired_cross, cross_avail);
-                const offset = cross_origin +| (if (cross_avail > sz) cross_avail - sz else 0);
+                const offset = cross_origin +| (cross_avail -| sz);
                 break :blk .{ offset, sz };
             },
             .center => blk: {
                 const sz = @min(desired_cross, cross_avail);
-                const slack = if (cross_avail > sz) cross_avail - sz else 0;
+                const slack = cross_avail -| sz;
                 break :blk .{ cross_origin +| (slack / 2), sz };
             },
         };
@@ -216,7 +210,7 @@ pub const StackPanel = struct {
         if (c.rect.w > 0 and c.rect.h > 0) s.theme.fillBackground(s, c.rect);
         for (self.children) |child| child.render(s);
     }
-    fn childrenFn(c: *const Control) []const *Control {
+    fn childrenFn(c: *Control) []const *Control {
         const self: *const StackPanel = @fieldParentPtr("control", c);
         return self.children;
     }
@@ -228,7 +222,7 @@ const TextBlock = @import("../text_block.zig").TextBlock;
 
 test "StackPanel: layout-only — no native widget (it only positions its children)" {
     const sp = StackPanel.init(&.{});
-    try testing.expect(sp.control.vtable.widget == null);
+    try testing.expect(sp.control.nativeWidget() == null);
 }
 
 test "StackPanel(horizontal): measure sums widths + takes the max height; arrange flows left-to-right" {
@@ -553,5 +547,31 @@ test "StackPanel: spacing and margins reserve the same extent in measure and arr
         try testing.expectEqual(a.control.rect.y + a.control.rect.h + 3 * u[1], b.control.rect.y);
         // b's outer extent ends exactly where measure said the panel does
         try testing.expectEqual(d.h, b.control.rect.y + b.control.rect.h + 2 * u[1]);
+    }
+}
+
+// ── 01M970B8F: children past the room are zero-arranged, not left at last frame's rect ────────────
+test "StackPanel: arrange large then small: the children that no longer fit get an empty rect (both orientations)" {
+    const orients = [_]Orientation{ .vertical, .horizontal };
+    for (orients) |o| {
+        var a = TextBlock.init("aa");
+        var b = TextBlock.init("bb");
+        var c = TextBlock.init("cc");
+        var sp = StackPanel.init(&.{ &a.control, &b.control, &c.control });
+        sp.orientation = o;
+        sp.spacing = 0;
+        _ = sp.control.measure(.{ .w = 20, .h = 20 }, core.layout.cell);
+        sp.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 20 });
+        try testing.expect(b.control.rect.w > 0 and b.control.rect.h > 0);
+        try testing.expect(c.control.rect.w > 0 and c.control.rect.h > 0);
+        // room for the first child only (vertical: 1 row; horizontal: 2 columns)
+        const small = if (o == .vertical) Rect{ .x = 0, .y = 0, .w = 20, .h = 1 } else Rect{ .x = 0, .y = 0, .w = 2, .h = 20 };
+        sp.control.invalidate(.arrange);
+        sp.control.arrange(small);
+        try testing.expect(a.control.rect.w > 0 and a.control.rect.h > 0);
+        try testing.expectEqual(@as(u16, 0), b.control.rect.w * b.control.rect.h);
+        try testing.expect(b.control.rect.w == 0 and b.control.rect.h == 0);
+        try testing.expect(c.control.rect.w == 0 and c.control.rect.h == 0);
+        try testing.expect(!b.control.rect.contains(0, 5) and !c.control.rect.contains(5, 0));
     }
 }

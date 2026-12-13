@@ -68,7 +68,7 @@ public abstract class Control
         PrismException.ThrowIfError(NativeMethods.prism_control_set_observe_cap(Handle, cap, (byte)(tombstone ? 1 : 0)));
     }
 
-    /// <summary>PRISM_STATE_* bits (ControlState). Repaints.</summary>
+    /// <summary>PRISM_STATE_* bits (ControlState). Repaints. <c>Hovered</c> is ignored (the pointer router owns it); any other bit throws.</summary>
     public ControlState State
     {
         set { Tree.CheckThread(); PrismException.ThrowIfError(NativeMethods.prism_control_set_state(Handle, (byte)value)); }
@@ -117,6 +117,10 @@ public abstract class Control
         throw new PrismException(PrismStatus.Full, $"no free action slot (PRISM_MAX_ACTIONS = {NativeMethods.MaxActions})");
     }
 
+    /// <summary>Frees a slot <see cref="RegisterActionSlot"/> claimed, when the native registration it
+    /// was claimed for failed.</summary>
+    private protected void ReleaseActionSlot(int slot) => _actionSlots[slot] = null;
+
     internal void InvokeSlot(int slot) => _actionSlots[slot]?.Invoke(this);
 
     /// <summary>Registers a cap-gated action: prism_control_add_action(verb, cap, trampoline). Verbs
@@ -135,7 +139,7 @@ public abstract class Control
             // a built-in verb) — release the managed slot `RegisterActionSlot` just claimed, or it stays
             // permanently reserved for a callback the native side never wired up, silently shrinking this
             // control's effective PRISM_MAX_ACTIONS budget by one per failed call.
-            _actionSlots[slot] = null;
+            ReleaseActionSlot(slot);
             PrismException.ThrowIfError(status);
         }
     }
@@ -144,7 +148,8 @@ public abstract class Control
     /// discoverable action (the semantic wire advertises it) that simply has nothing wired up on the
     /// managed side (the app_tree.zig "Delete" shape: gated but unhandled until a later slice). Does not
     /// consume a local action slot (there is no callback to dispatch). Re-registering a control's
-    /// built-in verb (e.g. Checkbox.Toggle) is PRISM_ERR_ARG regardless of whether a handler is given.</summary>
+    /// built-in verb (e.g. Checkbox.Toggle) is PRISM_ERR_ARG regardless of whether a handler is given; the one exception is
+    /// the Slider's and NumericUpDown's <c>set_value</c>, whose cap this call sets (c-abi.md).</summary>
     public unsafe void AddAction(Verb verb, ushort cap)
     {
         Tree.CheckThread();
@@ -164,5 +169,24 @@ public abstract class Control
         }
         Tree.RethrowIfParked(); // R3 (cabi review 01M1SQ5S3P): before ThrowIfError — see PrismTree.Frame
         PrismException.ThrowIfError(status);
+    }
+
+    /// <summary>The body of a row-context event's `add` (TreeView, TableView): the native hook is registered
+    /// BEFORE the handler is combined, so a registration that throws leaves the event empty and the next
+    /// `+=` retries it, rather than stranding a handler on a hook that was never installed.</summary>
+    private protected void AddContextHandler<TControl>(ref Action<TControl, int?, ushort, ushort>? field, Action<TControl, int?, ushort, ushort>? value, Action<bool> setHook)
+    {
+        Tree.CheckThread();
+        if (value is null) return;
+        if (field is null) setHook(true);
+        field += value;
+    }
+
+    /// <summary>The body of a row-context event's `remove`: drops the native hook when the last handler goes.</summary>
+    private protected void RemoveContextHandler<TControl>(ref Action<TControl, int?, ushort, ushort>? field, Action<TControl, int?, ushort, ushort>? value, Action<bool> setHook)
+    {
+        Tree.CheckThread();
+        field -= value;
+        if (field is null) setHook(false);
     }
 }

@@ -29,6 +29,11 @@
 //!    panel's children) — the layer holds borrowed pointers, never frees. A control "opens" an overlay by
 //!    `push`ing itself (or a child) at a rect; "closes" by `pop`/`remove`. Pure, no allocation: a fixed
 //!    `MAX_OVERLAYS`-deep stack (popups don't nest dozens deep; overflow is a loud `error.Full`).
+//!    Open is membership, so a control is at most ONE entry: `push` of one already open is `error.AlreadyOpen`
+//!    (never a second entry that one close would leave half-open). A control that opens itself reads
+//!    `bounds` (published by the projection that composites the layer) rather than being handed a size:
+//!    `ContextMenu.open`, `Popup.openIn`, `CompletionPopup.openIn`, `Tooltip.openIn` (`OpenError.NoBounds`
+//!    before the first composite).
 //!  * EMPTY/DEGENERATE. A zero-w/zero-h entry rect renders nothing and contains nothing (the universal
 //!    clip floor + half-open `contains`). An empty layer renders nothing and hit-tests to null.
 
@@ -37,6 +42,7 @@ const core = @import("../core/core.zig");
 const hit_test = @import("../input/hit_test.zig");
 const pixel_surface = @import("pixel_surface.zig");
 const FocusRing = @import("../input/focus.zig").FocusRing;
+const Keystroke = @import("../input/key.zig").Keystroke;
 const Control = core.Control;
 const Surface = core.Surface;
 const Rect = core.Rect;
@@ -45,6 +51,20 @@ const CapSet = core.CapSet;
 /// Max simultaneously-stacked overlays. A popup + its submenu + a tooltip is the realistic ceiling; a
 /// loud cap beats an unbounded heap alloc in a pure host-tested library. Bump if a real consumer needs it.
 pub const MAX_OVERLAYS = 8;
+
+/// Where a box of `content_size` (its chrome already included) anchored at `(ax, ay)` lands inside `bounds`:
+/// the size is capped to `bounds`, and a box that would overflow the right/bottom edge shifts back onto the
+/// screen. The one clamp Popup, ContextMenu, CompletionPopup and Tooltip place themselves with.
+pub fn placeBox(content_size: core.Size, ax: u16, ay: u16, bounds: core.Size) Rect {
+    const w = @min(content_size.w, bounds.w);
+    const h = @min(content_size.h, bounds.h);
+    return .{
+        .x = if (ax +| w > bounds.w) bounds.w -| w else ax,
+        .y = if (ay +| h > bounds.h) bounds.h -| h else ay,
+        .w = w,
+        .h = h,
+    };
+}
 
 /// One floating entry: a control subtree and the ABSOLUTE screen rect it occupies (its anchor + size,
 /// already resolved by whoever pushed it). The layer measures+arranges the control at this rect each
@@ -70,6 +90,11 @@ pub const Entry = struct {
 /// before — the main tree. Pure mechanism; the host loop owns dismiss/modality policy. Default-construct
 /// with `.{}` (an empty layer).
 pub const OverlayLayer = struct {
+    /// What opening a control into a layer can refuse (`ContextMenu.open`, the `openIn` helpers): the
+    /// stack is full, the layer has no bounds yet (nothing has composited it, so there is no surface to
+    /// size and clamp against), or the control is already open.
+    pub const OpenError = error{ Full, NoBounds, AlreadyOpen };
+
     entries: [MAX_OVERLAYS]Entry = undefined,
     count: usize = 0,
     /// The layer's change GENERATION — bumped by every stack mutation (`push`/`pop`/`remove`/`clear`) and
@@ -91,8 +116,10 @@ pub const OverlayLayer = struct {
     /// first-hit-tested overlay), floating from `anchor` (`Entry.anchor`; null = the root). `anchor` has
     /// no default on purpose: a forgotten anchor would read as "floats from the root" and project a
     /// library-built entry wherever the root is visible — fail-open — so every push states it. Returns
-    /// its stack index. `error.Full` if `MAX_OVERLAYS` are already open.
-    pub fn push(self: *OverlayLayer, control: *Control, rect: Rect, anchor: ?*const Control) error{Full}!usize {
+    /// its stack index. `error.Full` if `MAX_OVERLAYS` are already open; `error.AlreadyOpen` if `control`
+    /// is already an entry (open is membership: one control is one entry, so one close closes it).
+    pub fn push(self: *OverlayLayer, control: *Control, rect: Rect, anchor: ?*const Control) error{ Full, AlreadyOpen }!usize {
+        if (self.contains(control)) return error.AlreadyOpen;
         if (self.count >= MAX_OVERLAYS) return error.Full;
         self.entries[self.count] = .{ .control = control, .rect = rect, .anchor = anchor, .dismiss_on_outside = false };
         self.count += 1;
@@ -134,8 +161,8 @@ pub const OverlayLayer = struct {
         return true;
     }
 
-    /// The KEY OWNER: the stack index of the topmost entry with a wired `on_key`, or null when no entry
-    /// has one. Entries above it are key-transparent (no `on_key` — a Tooltip, a CompletionPopup its
+    /// The KEY OWNER: the stack index of the topmost entry with a `takesKeys()`, or null when no entry
+    /// has one. Entries above it are key-transparent (no key handler — a Tooltip, a CompletionPopup its
     /// opener drives): keys pass through them to it, never around it to the tree. THE one definition both
     /// consumers of the fact read — `routeKey` (where keys go) and the semantic walk (where `focused` may
     /// be claimed, focus-model.md "The forest") — so the projected focus can never disagree with routing.
@@ -143,22 +170,22 @@ pub const OverlayLayer = struct {
         var i: usize = self.count;
         while (i > 0) {
             i -= 1;
-            if (self.entries[i].control.on_key != null) return i;
+            if (self.entries[i].control.takesKeys()) return i;
         }
         return null;
     }
 
     /// THE key-routing rule every projection shares (`prism_tree_key`, both terminal loops; the native
     /// reconcile realizes the same rule — rendering-projections.md §3a): the key owner (`keyOwner`, the
-    /// topmost entry with a wired `on_key`) owns the keyboard, exclusively — whether or not it consumes
+    /// topmost entry with a `takesKeys()`) owns the keyboard, exclusively — whether or not it consumes
     /// this key, nothing behind it sees the key (an open popup never leaks keys to the tree beneath, and
     /// so never lets Escape reach the loop's quit path: 01M28T85G RISK 9). A key-transparent entry pushed
     /// ABOVE the owner (a tooltip over an open menu) does not hand the keys back to the tree. Returns the
     /// owner's verdict, or null when no entry owns keys, in which case the caller routes the key normally.
-    pub fn routeKey(self: *OverlayLayer, key: u21) ?bool {
+    pub fn routeKey(self: *OverlayLayer, ks: Keystroke) ?bool {
         const i = self.keyOwner() orelse return null;
         const c = self.entries[i].control;
-        return c.on_key.?(c, key);
+        return c.keystroke(ks);
     }
 
     /// Remove a specific entry by its `control` pointer (close a particular popup regardless of stack
@@ -225,7 +252,7 @@ pub const OverlayLayer = struct {
     }
 
     /// The topmost entry's control, or null — the visually-topmost popup. (Which entry owns the keyboard
-    /// is `keyOwner`: the top entry only when it wires `on_key`.)
+    /// is `keyOwner`: the top entry only when it `takesKeys()`.)
     pub fn top(self: *const OverlayLayer) ?*Control {
         if (self.count == 0) return null;
         return self.entries[self.count - 1].control;
@@ -256,8 +283,8 @@ pub const OverlayLayer = struct {
     /// It cannot be `render` plus a cell→pixel flush: under a pixel `LayoutContext` the entry's rects are
     /// pixel coordinates, so a cell render of it writes at pixel-indexed cell positions — the same
     /// mispositioning the main tree's own pixel path exists to avoid. `adapter` is the CellAdapter
-    /// `paintSurface` falls back to for a node with no `paint` body; `setNativePaintAll` is the caller's
-    /// to run on the entry (the seam does it for the whole tree at layout time).
+    /// `paintSurface` falls back to for a node with no `paint` body; a paint-capable entry needs no
+    /// further setup to paint natively.
     ///
     /// The ARRANGE half matters beyond the pixels: `hitTest` requires absolute rects on the entry's
     /// CHILDREN, so a layer that was pushed but never composited hit-tests only to the entry root.
@@ -296,13 +323,7 @@ pub const OverlayLayer = struct {
     /// hit-tests the main tree (or, for a modal popup, treats null as an outside-click → dismiss). Requires
     /// a completed render pass (entries are arranged in `render`).
     pub fn hitTest(self: *const OverlayLayer, x: u16, y: u16) ?*Control {
-        var i: usize = self.count;
-        while (i > 0) {
-            i -= 1;
-            const e = self.entries[i];
-            if (e.rect.contains(x, y)) return hit_test.hitTest(e.control, x, y) orelse e.control;
-        }
-        return null;
+        return self.hitTestAt(x, y);
     }
 
     /// `hitTest` at a signed point.
@@ -311,8 +332,7 @@ pub const OverlayLayer = struct {
         while (i > 0) {
             i -= 1;
             const e = self.entries[i];
-            const r = e.rect;
-            if (x >= r.x and x < @as(i32, r.x) + r.w and y >= r.y and y < @as(i32, r.y) + r.h)
+            if (e.rect.containsSigned(x, y))
                 return hit_test.hitTestAt(e.control, x, y) orelse e.control;
         }
         return null;
@@ -327,16 +347,28 @@ pub const OverlayLayer = struct {
     /// when the point misses every overlay. (A modal host should NOT use this — it wants to catch the miss
     /// as an outside-click dismiss; it calls `hitTest` and handles null itself.)
     pub fn hitTestCombined(self: *const OverlayLayer, mainRoot: *Control, x: u16, y: u16) ?*Control {
-        return self.hitTest(x, y) orelse hit_test.hitTest(mainRoot, x, y);
+        return self.hitTestAtCombined(mainRoot, x, y);
     }
 
-    /// Route a click: hit-test overlays-first; if the hit offers a cap-checked `.invoke`, fire it. Mirrors
-    /// `input.pointerDown` but over the z-stack. Returns the hit control (whatever the invoke outcome), or
-    /// null if the point missed every overlay (the host decides: fall to the main tree, or dismiss a modal).
+    /// Route a click: the topmost entry covering `(x, y)` takes it through `hit_test.pointerDown` — the
+    /// SAME route the main tree uses (a cap-checked `.invoke`, else the nearest `activate_at` ancestor,
+    /// so a TreeView in a flyout selects the clicked row). Returns the hit control (whatever the outcome;
+    /// the entry root, invoked like a hit, when the point lands on the entry but on none of its nodes), or null if the point
+    /// missed every overlay (the host decides: fall to the main tree, or dismiss a modal).
     pub fn pointerDown(self: *const OverlayLayer, x: u16, y: u16, caps: CapSet) ?*Control {
-        const hit = self.hitTest(x, y) orelse return null;
-        @import("../semantic/semantic.zig").invokeAction(hit, .invoke, caps) catch {};
-        return hit;
+        var i: usize = self.count;
+        while (i > 0) {
+            i -= 1;
+            const e = self.entries[i];
+            if (!e.rect.contains(x, y)) continue;
+            // An entry not yet arranged to its rect (a click before the first composite) has no node under the
+            // point: the click still lands on the entry, so it invokes the entry's own control.
+            return hit_test.pointerDown(e.control, x, y, caps) orelse {
+                @import("../semantic/semantic.zig").invokeAction(e.control, .invoke, caps) catch {};
+                return e.control;
+            };
+        }
+        return null;
     }
 
     /// Route a pointer MOVE over the forest: resolve the hit overlays-first (falling through to
@@ -357,45 +389,44 @@ pub const OverlayLayer = struct {
 /// What a run loop does with one decoded key.
 pub const LoopKey = enum { handled, quit };
 
-/// An app's own key hook, offered a key after the overlay's key owner and before the focus ring (the
-/// terminal loop's `RunOptions.on_key`). True = consumed.
+/// An app's own key hook, offered a keystroke after the overlay's key owner and before the focus ring (the
+/// terminal loop's `RunOptions.on_keystroke`). True = consumed.
 pub const HostKeyHook = struct {
-    f: *const fn (ctx: ?*anyopaque, key: u21) bool,
+    f: *const fn (ctx: ?*anyopaque, ks: Keystroke) bool,
     ctx: ?*anyopaque = null,
+
+    pub fn offer(self: HostKeyHook, ks: Keystroke) bool {
+        return self.f(self.ctx, ks);
+    }
 };
 
-/// Route one DECODED key the way every cell run loop does (the hosted `terminal.zig` loop and the
+/// Route one DECODED keystroke the way every cell run loop does (the hosted `terminal.zig` loop and the
 /// freestanding `run_app.zig` loop call this, so they cannot drift from each other or from
-/// `prism_tree_key`):
+/// `prism_tree_key`). `ks` is the decoded keystroke:
 ///   1. the overlay's key owner, exclusively (`OverlayLayer.routeKey`) — with a menu open, no key reaches
 ///      the app or the ring behind it, and Escape can never reach the quit path (01M28T85G RISK 9);
 ///   2. the app's hook (`host`);
-///   3. Escape → the focus ring; unconsumed ⇒ `.quit` (a control with its own use for Escape — a Repl
-///      closing its completion popup — keeps the loop alive, RISK-2/01M0VHVAX);
-///   4. an arrow → `FocusRing.handleArrow` (the focused control's `on_key` first; a text field keeps its
+///   3. the chord Escape → the focus ring; unconsumed ⇒ `.quit` (a control with its own use for Escape — a
+///      Repl closing its completion popup — keeps the loop alive, RISK-2/01M0VHVAX);
+///   4. an arrow chord → `FocusRing.handleArrow` (the focused control first; a text field keeps its
 ///      caret arrows; an arrow nobody keeps moves focus), or (`raw_arrows`) `handleKey` alone: the
-///      focused control's `on_key`, and a declined arrow moves nothing;
-///   5. `KeySentinel.context` → the ring like any key; declined, a keyboard `ContextRequest` at the bottom-left of
-///      the focused control's shown rect (the cell below its first column), offered from the focused control
-///      outward through `parent` to the first `on_context_request` that answers true;
-///   6. any other key → the ring (Tab cycles focus, the rest reach the focused control); no router
-///      filters by code point, so the focused control drops what it does not take (an unmodeled
-///      sentinel such as PgUp/PgDn, a scalar it cannot hold).
-pub fn routeLoopKey(overlay: ?*OverlayLayer, host: ?HostKeyHook, ring: *FocusRing, key: u21, raw_arrows: bool) LoopKey {
-    if (overlay) |layer| if (layer.routeKey(key) != null) return .handled;
-    if (host) |hk| if (hk.f(hk.ctx, key)) return .handled;
-    const K = LoopKeys;
-    switch (key) {
-        K.esc => return if (ring.handleKey(key)) .handled else .quit,
-        K.up, K.down, K.left, K.right => {
-            if (raw_arrows) _ = ring.handleKey(key) else _ = ring.handleArrow(key);
-        },
-        core.KeySentinel.context => {
-            if (!ring.handleKey(key)) _ = keyboardContextRequest(ring);
-        },
-        // Every other key, whatever its value: a scalar above U+00FF (CJK, the euro sign) must reach a
-        // focused text control, and a command sentinel a control does not model is declined by it.
-        else => _ = ring.handleKey(key),
+///      focused control, and a declined arrow moves nothing;
+///   5. a context request (`Keystroke.isContextRequest`: the Menu key, Shift+F10) → the ring like any key;
+///      declined, a keyboard `ContextRequest` at the bottom-left of the focused control's shown rect (the
+///      cell below its first column), offered from the focused control outward through `parent` to the
+///      first `on_context_request` that answers true;
+///   6. any other keystroke → the ring (Tab cycles focus, the rest reach the focused control). Routing
+///      reads chords only: text, whatever its value, reaches only step 6 and the focused control.
+pub fn routeLoopKey(overlay: ?*OverlayLayer, host: ?HostKeyHook, ring: *FocusRing, ks: Keystroke, raw_arrows: bool) LoopKey {
+    if (overlay) |layer| if (layer.routeKey(ks) != null) return .handled;
+    if (host) |hk| if (hk.offer(ks)) return .handled;
+    if (ks == .chord and ks.chord.key == .escape) return if (ring.handleKey(ks)) .handled else .quit;
+    if (ks.isArrow()) {
+        if (raw_arrows) _ = ring.handleKey(ks) else _ = ring.handleArrow(ks);
+    } else if (ks.isContextRequest()) {
+        if (!ring.handleKey(ks)) _ = keyboardContextRequest(ring);
+    } else {
+        _ = ring.handleKey(ks);
     }
     return .handled;
 }
@@ -420,16 +451,6 @@ pub fn keyboardContextRequest(ring: *FocusRing) bool {
     }
     return false;
 }
-
-/// The decoder's key codes (`enix_term.Key` lives in the backend layer; mirrored here so the core stays
-/// backend-free — run_app.zig's tests pin the two equal).
-pub const LoopKeys = struct {
-    pub const esc: u21 = 0x1B;
-    pub const up: u21 = core.KeySentinel.up;
-    pub const down: u21 = core.KeySentinel.down;
-    pub const left: u21 = core.KeySentinel.left;
-    pub const right: u21 = core.KeySentinel.right;
-};
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
@@ -466,17 +487,17 @@ test "OverlayLayer: push/pop/remove/clear stack bookkeeping" {
 }
 
 test "OverlayLayer: push past MAX_OVERLAYS is a loud error.Full" {
-    var tb = TextBlock.init("x");
+    var tbs: [MAX_OVERLAYS + 1]TextBlock = undefined;
+    for (&tbs) |*tb| tb.* = TextBlock.init("x");
     var layer = OverlayLayer{};
     var i: usize = 0;
-    while (i < MAX_OVERLAYS) : (i += 1) _ = try layer.push(&tb.control, .{ .x = 0, .y = 0, .w = 1, .h = 1 }, null);
-    try testing.expectError(error.Full, layer.push(&tb.control, .{ .x = 0, .y = 0, .w = 1, .h = 1 }, null));
+    while (i < MAX_OVERLAYS) : (i += 1) _ = try layer.push(&tbs[i].control, .{ .x = 0, .y = 0, .w = 1, .h = 1 }, null);
+    try testing.expectError(error.Full, layer.push(&tbs[MAX_OVERLAYS].control, .{ .x = 0, .y = 0, .w = 1, .h = 1 }, null));
 }
 
 test "OverlayLayer: renders entries OVER the main tree (last-painted-wins)" {
-    const saved = core.glyphs.mode;
-    core.glyphs.force(.ascii7);
-    defer core.glyphs.mode = saved;
+    const restore = core.glyphs.force(.ascii7);
+    defer restore.restore();
 
     // Main tree: a label "MAIN" at the top-left.
     var main = TextBlock.init("MAIN");
@@ -550,7 +571,7 @@ fn overlayInvokeHandler(_: *Control, _: ?*anyopaque) void {
 }
 
 test "OverlayLayer.pointerDown: routes a click through the cap-checked invoke" {
-    const ADMIN: Cap = 7;
+    const ADMIN: Cap = @fromBackingInt(@intCast(7));
     var btn = Button.init("Go", &.{.{ .verb = .invoke, .cap = ADMIN, .handler = overlayInvokeHandler }});
     var layer = OverlayLayer{};
     _ = try layer.push(&btn.control, .{ .x = 1, .y = 1, .w = 8, .h = 1 }, null);
@@ -568,6 +589,49 @@ test "OverlayLayer.pointerDown: routes a click through the cap-checked invoke" {
     try testing.expectEqual(@as(u32, 1), overlay_invoke_count);
     // A miss routes nothing.
     try testing.expectEqual(@as(?*Control, null), layer.pointerDown(11, 3, .{ .held = &.{ADMIN} }));
+}
+
+test "OverlayLayer.pointerDown: a click on an entry not yet arranged still invokes the entry (01M98VCD2 item 17)" {
+    var btn = Button.init("Go", &.{.{ .verb = .invoke, .handler = overlayInvokeHandler }});
+    var layer = OverlayLayer{};
+    _ = try layer.push(&btn.control, .{ .x = 1, .y = 1, .w = 8, .h = 1 }, null);
+    // no render: the button's own rect is still empty, so no node lies under (1, 1)
+    overlay_invoke_count = 0;
+    try testing.expectEqual(&btn.control, layer.pointerDown(1, 1, .{}).?);
+    try testing.expectEqual(@as(u32, 1), overlay_invoke_count);
+}
+
+test "OverlayLayer.pointerDown: a TreeView in a flyout takes row clicks (the activate_at fallback)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var s0_kids = [_]controls.TreeNode{.{ .label = "a" }};
+    var s1_kids = [_]controls.TreeNode{.{ .label = "b" }};
+    var roots = [_]controls.TreeNode{ .{ .label = "one", .children = &s0_kids }, .{ .label = "two", .children = &s1_kids } };
+    var tv = try controls.TreeView.init(arena.allocator(), &roots);
+    var layer = OverlayLayer{};
+    _ = try layer.push(&tv.control, .{ .x = 2, .y = 1, .w = 12, .h = 6 }, null);
+    var s = try Surface.init(testing.allocator, 20, 10);
+    defer s.deinit(testing.allocator);
+    layer.render(&s, core.layout.cell);
+
+    // Row 1 ("two") sits at y = 1 + 1: the click must select AND expand it, not no-op on `.invoke`.
+    try testing.expect(layer.pointerDown(3, 2, .{}) != null);
+    try testing.expectEqual(@as(usize, 1), tv.cursor);
+    try testing.expect(roots[1].expanded);
+    try testing.expect(!roots[0].expanded);
+}
+
+test "OverlayLayer.push: a control already open is AlreadyOpen; one remove closes it" {
+    var over = TextBlock.init("over");
+    var layer = OverlayLayer{};
+    _ = try layer.push(&over.control, .{ .x = 0, .y = 0, .w = 4, .h = 1 }, null);
+    const gen = layer.gen;
+    try testing.expectError(error.AlreadyOpen, layer.push(&over.control, .{ .x = 1, .y = 1, .w = 4, .h = 1 }, null));
+    try testing.expectEqual(@as(usize, 1), layer.count);
+    try testing.expectEqual(gen, layer.gen); // a refused push is not a mutation
+    try testing.expect(layer.remove(&over.control));
+    try testing.expect(!layer.contains(&over.control));
+    try testing.expect(layer.isEmpty());
 }
 
 test "OverlayLayer.pointerMove: hover crosses the z-stack -- an entry takes it FROM the main tree and gives it back" {
@@ -656,60 +720,60 @@ test "OverlayLayer: an entry's OWN invalidation is a layer change every consumer
 }
 
 var route_hits: u32 = 0;
-fn routeDecline(_: *Control, _: u21) bool {
+fn routeDecline(_: *Control, _: Keystroke) bool {
     route_hits += 1;
     return false;
 }
 
-test "OverlayLayer.routeKey: the top entry with on_key owns the key EXCLUSIVELY; a key-transparent top or an empty layer routes normally" {
+test "OverlayLayer.routeKey: the top entry with on_keystroke owns the key EXCLUSIVELY; a key-transparent top or an empty layer routes normally" {
     var layer = OverlayLayer{};
-    try testing.expectEqual(@as(?bool, null), layer.routeKey(0x1B)); // empty ⇒ caller routes
+    try testing.expectEqual(@as(?bool, null), layer.routeKey(Keystroke.key(.escape))); // empty ⇒ caller routes
     var plain = TextBlock.init("p");
     _ = try layer.push(&plain.control, .{ .x = 0, .y = 0, .w = 1, .h = 1 }, null);
-    try testing.expectEqual(@as(?bool, null), layer.routeKey(0x1B)); // key-transparent top ⇒ caller routes
+    try testing.expectEqual(@as(?bool, null), layer.routeKey(Keystroke.key(.escape))); // key-transparent top ⇒ caller routes
     var owner = TextBlock.init("o");
-    owner.control.on_key = routeDecline;
+    owner.control.on_keystroke = routeDecline;
     _ = try layer.push(&owner.control, .{ .x = 0, .y = 0, .w = 1, .h = 1 }, null);
     route_hits = 0;
     // The owner declines Escape — still the owner's verdict (false), NOT null: the caller must not fall
     // through to its focus ring or its quit path.
-    try testing.expectEqual(@as(?bool, false), layer.routeKey(0x1B));
+    try testing.expectEqual(@as(?bool, false), layer.routeKey(Keystroke.key(.escape)));
     try testing.expectEqual(@as(u32, 1), route_hits);
 }
 
 test "OverlayLayer.keyOwner: a key-transparent entry pushed OVER the owner does not hand the keys back to the tree" {
     var owner = TextBlock.init("menu");
-    owner.control.on_key = routeDecline;
-    var tip = TextBlock.init("tip"); // no on_key: key-transparent
+    owner.control.on_keystroke = routeDecline;
+    var tip = TextBlock.init("tip"); // no on_keystroke: key-transparent
     var layer = OverlayLayer{};
     try testing.expectEqual(@as(?usize, null), layer.keyOwner());
     _ = try layer.push(&owner.control, .{ .x = 0, .y = 0, .w = 1, .h = 1 }, null);
     _ = try layer.push(&tip.control, .{ .x = 0, .y = 0, .w = 1, .h = 1 }, null);
-    try testing.expectEqual(@as(?usize, 0), layer.keyOwner()); // not the top — the topmost WITH on_key
+    try testing.expectEqual(@as(?usize, 0), layer.keyOwner()); // not the top — the topmost WITH on_keystroke
     route_hits = 0;
-    try testing.expectEqual(@as(?bool, false), layer.routeKey(0x1B)); // the owner's verdict, never null
+    try testing.expectEqual(@as(?bool, false), layer.routeKey(Keystroke.key(.escape))); // the owner's verdict, never null
     try testing.expectEqual(@as(u32, 1), route_hits);
     _ = layer.remove(&owner.control);
     try testing.expectEqual(@as(?usize, null), layer.keyOwner()); // only a transparent entry left
-    try testing.expectEqual(@as(?bool, null), layer.routeKey(0x1B));
+    try testing.expectEqual(@as(?bool, null), layer.routeKey(Keystroke.key(.escape)));
 }
 
 test "routeLoopKey: a key the overlay's owner DECLINES is still handled -- never the app hook, the ring, or the quit path" {
     var base = TextBlock.init("base");
-    base.control.on_key = routeDecline; // would count a hit if a key leaked to the ring
+    base.control.on_keystroke = routeDecline; // would count a hit if a key leaked to the ring
     const items = [_]*Control{&base.control};
     var ring = FocusRing.init(&items);
     var owner = TextBlock.init("menu");
-    owner.control.on_key = routeDecline;
+    owner.control.on_keystroke = routeDecline;
     var layer = OverlayLayer{};
     _ = try layer.push(&owner.control, .{ .x = 0, .y = 0, .w = 1, .h = 1 }, null);
     route_hits = 0;
-    try testing.expectEqual(LoopKey.handled, routeLoopKey(&layer, null, &ring, LoopKeys.esc, false)); // not .quit
+    try testing.expectEqual(LoopKey.handled, routeLoopKey(&layer, null, &ring, Keystroke.key(.escape), false)); // not .quit
     try testing.expectEqual(@as(u32, 1), route_hits); // the owner saw it; the focused base control did not
     // With the layer empty, the same unclaimed Escape IS the quit.
     _ = layer.pop();
     route_hits = 0;
-    try testing.expectEqual(LoopKey.quit, routeLoopKey(&layer, null, &ring, LoopKeys.esc, false));
+    try testing.expectEqual(LoopKey.quit, routeLoopKey(&layer, null, &ring, Keystroke.key(.escape), false));
     try testing.expectEqual(@as(u32, 1), route_hits); // offered to the ring's focused control first
 }
 
@@ -726,23 +790,24 @@ test "routeLoopKey: a ContextMenu owning the keys over a focused List -- Down mo
     };
     var cm = controls.ContextMenu.init(&menu_items);
     var layer = OverlayLayer{};
-    try cm.open(&layer, null, 0, 0, .{ .w = 40, .h = 10 });
+    layer.bounds = .{ .w = 40, .h = 10 };
+    try cm.open(&layer, null, 0, 0);
     try testing.expectEqual(@as(usize, 0), cm.highlight);
-    const sel_before = list.selected;
+    const sel_before = list.selectedIndex();
     // ContextMenu's handler moves its row and returns false for Down: the arrow still reaches nothing
     // behind the menu (not the List, not the ring).
-    try testing.expectEqual(LoopKey.handled, routeLoopKey(&layer, null, &ring, LoopKeys.down, false));
+    try testing.expectEqual(LoopKey.handled, routeLoopKey(&layer, null, &ring, Keystroke.key(.arrow_down), false));
     try testing.expectEqual(@as(usize, 1), cm.highlight);
-    try testing.expectEqual(sel_before, list.selected);
+    try testing.expectEqual(sel_before, list.selectedIndex());
     try testing.expect(list.control.focused);
     // Left is an arrow the menu has no use for at all: nothing behind it moves either.
-    try testing.expectEqual(LoopKey.handled, routeLoopKey(&layer, null, &ring, LoopKeys.left, false));
+    try testing.expectEqual(LoopKey.handled, routeLoopKey(&layer, null, &ring, Keystroke.key(.arrow_left), false));
     try testing.expectEqual(@as(usize, 1), cm.highlight);
-    try testing.expectEqual(sel_before, list.selected);
+    try testing.expectEqual(sel_before, list.selectedIndex());
     // Menu closed: the same Down now reaches the List.
     cm.close();
-    try testing.expectEqual(LoopKey.handled, routeLoopKey(&layer, null, &ring, LoopKeys.down, false));
-    try testing.expect(list.selected != sel_before);
+    try testing.expectEqual(LoopKey.handled, routeLoopKey(&layer, null, &ring, Keystroke.key(.arrow_down), false));
+    try testing.expect(list.selectedIndex() != sel_before);
     try testing.expectEqual(@as(usize, 1), cm.highlight);
 }
 
@@ -763,9 +828,8 @@ test "the cell projections IGNORE an entry's anchor: the same rect composites id
     // space, so the field is pure metadata to them — only the native projection composes an island's
     // transform from it. A composite that translated by the anchor would make a Repl's popup land in a
     // different place here than in the headless seam; this pins that it cannot.
-    const saved = core.glyphs.mode;
-    core.glyphs.force(.ascii7);
-    defer core.glyphs.mode = saved;
+    const restore = core.glyphs.force(.ascii7);
+    defer restore.restore();
 
     var anchor_ctl = TextBlock.init("anchor");
     _ = anchor_ctl.control.measure(.{ .w = 6, .h = 1 }, core.layout.cell);
@@ -809,4 +873,66 @@ test "OverlayLayer: zero-size entry renders nothing and contains nothing" {
     // The "ghost" text never reached the surface — (0,0) is still the fresh blank space, not 'g'.
     try testing.expectEqualStrings(" ", s.at(0, 0).glyph()); // default blank, not the entry's glyph
     try testing.expectEqual(@as(?*Control, null), layer.hitTest(0, 0)); // half-open: empty rect claims nothing
+}
+
+var ctx_reqs: u32 = 0;
+fn ctxCount(_: *Control, _: core.ContextRequest) bool {
+    ctx_reqs += 1;
+    return true;
+}
+var last_ks: ?Keystroke = null;
+fn recordKs(_: *Control, ks: Keystroke) bool {
+    last_ks = ks;
+    return false;
+}
+
+test "routeLoopKey reads chords only" {
+    var tb = TextBlock.init("row");
+    tb.control.rect = .{ .x = 0, .y = 0, .w = 4, .h = 1 };
+    tb.control.on_context_request = ctxCount;
+    tb.control.on_keystroke = recordKs;
+    const items = [_]*Control{&tb.control};
+    var ring = FocusRing.init(&items);
+    ctx_reqs = 0;
+    _ = routeLoopKey(null, null, &ring, Keystroke.key(.context_menu), false);
+    try testing.expectEqual(@as(u32, 1), ctx_reqs);
+    _ = routeLoopKey(null, null, &ring, Keystroke.with(.f10, .{ .shift = true }), false);
+    try testing.expectEqual(@as(u32, 2), ctx_reqs);
+    last_ks = null;
+    _ = routeLoopKey(null, null, &ring, Keystroke.char(0xF00E), false);
+    try testing.expectEqual(@as(u32, 2), ctx_reqs);
+    try testing.expectEqual(@as(u21, 0xF00E), last_ks.?.text);
+    _ = routeLoopKey(null, null, &ring, Keystroke.key(.f10), false);
+    try testing.expectEqual(@as(u32, 2), ctx_reqs);
+}
+
+var hook_typed: ?Keystroke = null;
+fn typedHook(_: ?*anyopaque, ks: Keystroke) bool {
+    hook_typed = ks;
+    return true;
+}
+
+test "HostKeyHook.offer" {
+    const th = HostKeyHook{ .f = typedHook };
+    const ks = Keystroke.with(.c, .{ .ctrl = true });
+    try testing.expect(th.offer(ks));
+    try testing.expectEqualDeep(ks, hook_typed.?);
+}
+
+test "OverlayLayer.routeKey's keystroke parameter is typed" {
+    try testing.expect(@typeInfo(@TypeOf(OverlayLayer.routeKey)).@"fn".param_types[1].? == Keystroke);
+}
+
+test "routeLoopKey's keystroke parameter is typed" {
+    try testing.expect(@typeInfo(@TypeOf(routeLoopKey)).@"fn".param_types[3].? == Keystroke);
+}
+
+test "placeBox: caps the size to bounds and shifts an overflowing box back on-screen (01M970B9T)" {
+    const b = core.Size{ .w = 40, .h = 20 };
+    const fit = placeBox(.{ .w = 6, .h = 3 }, 2, 3, b);
+    try std.testing.expectEqual(Rect{ .x = 2, .y = 3, .w = 6, .h = 3 }, fit);
+    const shifted = placeBox(.{ .w = 10, .h = 4 }, 38, 19, b);
+    try std.testing.expectEqual(Rect{ .x = 30, .y = 16, .w = 10, .h = 4 }, shifted);
+    const huge = placeBox(.{ .w = 90, .h = 90 }, 5, 5, b);
+    try std.testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 40, .h = 20 }, huge);
 }

@@ -49,6 +49,15 @@ pub fn toWide(buf: []u16, s: []const u8) Error![:0]u16 {
     return buf[0..n :0];
 }
 
+/// `toWide`, but invalid UTF-8 yields the empty caption instead of an error. For row-indexed sites (list rows, tabs,
+/// tree items, toolbar buttons): skipping a bad label would shift every later native item off its model index.
+pub fn toWideOrEmpty(buf: []u16, s: []const u8) [:0]u16 {
+    return toWide(buf, s) catch {
+        buf[0] = 0;
+        return buf[0..0 :0];
+    };
+}
+
 /// The whole of `s` as UTF-16: in `stack` when it fits, else in an allocation `deinit` frees.
 pub const Wide = struct {
     z: [:0]u16,
@@ -65,7 +74,55 @@ pub const Wide = struct {
         return .{ .z = dst[0..n :0], .heap = heap };
     }
 
+    /// `init`, but invalid UTF-8 is the empty caption (as `toWideOrEmpty`), so only an allocation failure is an error. For a window's
+    /// own text: a label the model got wrong is not a reason to abandon the whole realize.
+    pub fn initOrEmpty(stack: []u16, s: []const u8, gpa: std.mem.Allocator) error{OutOfMemory}!Wide {
+        return init(stack, s, gpa) catch |err| switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.InvalidUtf8 => {
+                stack[0] = 0;
+                return .{ .z = stack[0..0 :0] };
+            },
+        };
+    }
+
     pub fn deinit(self: Wide, gpa: std.mem.Allocator) void {
+        if (self.heap) |h| gpa.free(h);
+    }
+};
+
+/// UTF-16 → UTF-8, the readback direction (an EDIT's text): the bytes live inside the value when they fit `stack_len` and in an
+/// allocation `deinit` frees otherwise, so a caller declares no buffer. `text()` reads the inline bytes where the value lives, so call
+/// it on the value you keep, not on a temporary or a copy that goes out of scope.
+pub const Narrow = struct {
+    /// Inline capacity: the 3-bytes-per-unit bound of 512 UTF-16 units.
+    pub const stack_len = 1536;
+
+    stack: [stack_len]u8 = undefined,
+    len: usize = 0,
+    heap: ?[]u8 = null,
+
+    pub const NarrowError = error{ InvalidUtf16, OutOfMemory };
+
+    pub fn init(wide: []const u16, gpa: std.mem.Allocator) NarrowError!Narrow {
+        var self = Narrow{};
+        // 3 UTF-8 bytes bound each UTF-16 unit (a surrogate pair is 4 bytes for 2 units).
+        const need = wide.len * 3;
+        const dst: []u8 = if (need <= stack_len) &self.stack else blk: {
+            const h = try gpa.alloc(u8, need);
+            self.heap = h;
+            break :blk h;
+        };
+        errdefer if (self.heap) |h| gpa.free(h);
+        self.len = std.unicode.utf16LeToUtf8(dst, wide) catch return error.InvalidUtf16;
+        return self;
+    }
+
+    pub fn text(self: *const Narrow) []const u8 {
+        return if (self.heap) |h| h[0..self.len] else self.stack[0..self.len];
+    }
+
+    pub fn deinit(self: Narrow, gpa: std.mem.Allocator) void {
         if (self.heap) |h| gpa.free(h);
     }
 };
@@ -102,6 +159,13 @@ test "invalid UTF-8 is an error, including a sequence cut off at the end" {
     try testing.expectError(error.InvalidUtf8, utf16Len("\xf4\x90\x80\x80")); // above U+10FFFF
 }
 
+test "toWideOrEmpty: invalid UTF-8 is an empty caption, valid text round-trips" {
+    var buf: [8]u16 = undefined;
+    try testing.expectEqual(@as(usize, 0), toWideOrEmpty(&buf, "\xff").len);
+    try testing.expectEqual(@as(u16, 0), buf[0]);
+    try testing.expectEqualSlices(u16, &.{ 'o', 'k' }, toWideOrEmpty(&buf, "ok"));
+}
+
 test "Wide: fits on the stack, else allocates the whole text (no truncation)" {
     var stack: [8]u16 = undefined;
     const short = try Wide.init(&stack, "hi", testing.allocator);
@@ -126,4 +190,52 @@ test "Wide: fits on the stack, else allocates the whole text (no truncation)" {
     const e = try Wide.init(&exact, "abc", testing.allocator);
     defer e.deinit(testing.allocator);
     try testing.expect(e.heap != null);
+}
+
+test "Wide.initOrEmpty: invalid UTF-8 is an empty caption, valid text and a long text round-trip" {
+    var stack: [8]u16 = undefined;
+    const bad = try Wide.initOrEmpty(&stack, "a\xff", testing.allocator);
+    defer bad.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 0), bad.z.len);
+    try testing.expectEqual(@as(u16, 0), bad.z[0]);
+    const ok = try Wide.initOrEmpty(&stack, "ok", testing.allocator);
+    defer ok.deinit(testing.allocator);
+    try testing.expectEqualSlices(u16, &.{ 'o', 'k' }, ok.z);
+    const long = try Wide.initOrEmpty(&stack, "0123456789", testing.allocator); // does not fit the stack buffer
+    defer long.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 10), long.z.len);
+}
+
+test "Narrow: text longer than the inline bytes is read whole, shorter stays inline" {
+    var wide: [800]u16 = undefined;
+    for (&wide) |*u| u.* = 0x00E9; // 2 UTF-8 bytes each
+    const n = try Narrow.init(&wide, testing.allocator);
+    defer n.deinit(testing.allocator);
+    try testing.expect(n.heap != null);
+    try testing.expectEqual(@as(usize, 1600), n.text().len);
+    const m = try Narrow.init(wide[0..4], testing.allocator);
+    defer m.deinit(testing.allocator);
+    try testing.expect(m.heap == null);
+    try testing.expectEqualStrings("\u{e9}\u{e9}\u{e9}\u{e9}", m.text());
+}
+
+test "Narrow: a lone surrogate is an error, not a crash, and a too-long invalid text frees its allocation" {
+    try testing.expectError(error.InvalidUtf16, Narrow.init(&.{0xD800}, testing.allocator));
+    var wide: [600]u16 = @splat('x');
+    wide[599] = 0xD800;
+    try testing.expectError(error.InvalidUtf16, Narrow.init(&wide, testing.allocator)); // the testing allocator reports a leak if errdefer is missing
+}
+
+test "Narrow and Wide: an allocation failure is OutOfMemory, and text that fits never allocates" {
+    const wide: [600]u16 = @splat('x');
+    var fa = std.testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+    try testing.expectError(error.OutOfMemory, Narrow.init(&wide, fa.allocator()));
+    var stack: [4]u16 = undefined;
+    const long: [64]u8 = @splat('y');
+    try testing.expectError(error.OutOfMemory, Wide.init(&stack, &long, fa.allocator()));
+    try testing.expectError(error.OutOfMemory, Wide.initOrEmpty(&stack, &long, fa.allocator()));
+    const w = try Wide.init(&stack, "ab", fa.allocator());
+    try testing.expectEqual(@as(usize, 2), w.z.len);
+    const n = try Narrow.init(wide[0..4], fa.allocator());
+    try testing.expectEqualStrings("xxxx", n.text());
 }

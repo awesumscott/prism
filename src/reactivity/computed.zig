@@ -1,27 +1,24 @@
 //! `Computed(T)` — a memoised derived signal following the EXPLICIT-deps model.
 //!
-//! Constructed with a fixed list of source `Signal` pointers (declared at construction, never
-//! auto-tracked) and a pure compute function.  When any source changes the cached value is
-//! recomputed immediately and every Control subscriber is invalidated — the same notification
-//! semantics as `Signal.set`.
+//! Built from a compute function plus an opaque context pointer (typically the struct that owns the
+//! source `Signal`s); sources are declared by the caller, never auto-tracked. Attach each source with
+//! `subscribeComputed(&source, &computed)` and detach with `unsubscribeComputed` on teardown. When a
+//! source changes, the cached value is recomputed immediately; if it differs, every Control subscriber
+//! is invalidated — the same notification semantics as `Signal.set`. `get` computes lazily the first
+//! time (the Computed starts dirty).
 //!
-//! Lifecycle:
-//!   1. `init` — creates the Computed in-place; sources are NOT subscribed yet.
-//!   2. `wire` — subscribes to every declared source; must be called before any `get`.
-//!   3. `unwire` — unsubscribes from every source; call on teardown to prevent dangling-pointer
-//!      invalidations.  Computed's own subscriber list is NOT cleared here — callers responsible
-//!      for unsubscribing Controls first if needed.
-//!
-//! Design decisions (rationale):
-//! • `Computed` is a separate type (not a `Signal.derived` factory) so the type is inspectable
-//!   and the two lifetimes (the Computed struct + the source subscriptions) are explicit.
-//! • An embedded synthetic `Control` (the "stub") is what source Signals subscribe to.  Its
+//! Design decisions:
+//! • `Computed` is a separate type (not a `Signal.derived` factory) so the type is inspectable and the
+//!   two lifetimes (the Computed struct + the source subscriptions) are explicit.
+//! • An embedded synthetic `Control` (the "stub") is what source Signals subscribe to. Its
 //!   `on_invalidate` callback is the bridge: `Signal.set` calls `stub.invalidate`, which calls
 //!   `on_invalidate`, which recomputes + fans out to Computed's own subscribers.
-//! • MAX_SOURCES = 8: a derived signal over more than 8 sources is a smell (split into
-//!   intermediaries).  Asserted, not silently truncated.
-//! • MAX_SUBS = 16: mirrors Signal — UI signals have a handful of bindings.
-//! • No allocator: all storage is inline in the struct (fixed arrays), matching Signal.
+//! • A source that fires WHILE the compute function runs (an impure compute) marks the Computed dirty;
+//!   the recompute loop re-runs it (bounded by `MAX_RECOMPUTE`) so the cached value never goes stale
+//!   and subscribers hear about the settled result.
+//! • Subscriber capacity is `subscriber_list.MAX_SUBS` (shared with Signal); the next `subscribe`
+//!   returns `error.TooManySubscribers`.
+//! • No allocator: all storage is inline in the struct, matching Signal.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
@@ -37,21 +34,23 @@ const SubscriberList = sub_list.SubscriberList;
 const contentEql = sub_list.contentEql;
 const nop_vtable = @import("nop_control.zig").nop_vtable;
 
-/// Maximum number of declared source signals a `Computed` may depend on.
-pub const MAX_SOURCES = 8;
+/// Bound on re-runs of the compute function when a source fires during it (an impure compute).
+const MAX_RECOMPUTE = 4;
 
 pub fn Computed(comptime T: type) type {
     return struct {
         const Self = @This();
-        const MAX_SUBS = 16;
 
         // ── state ────────────────────────────────────────────────────────────────────────────────
         cached: T,
         dirty: bool = true, // start dirty so the first get() always computes
         computing: bool = false, // re-entrancy guard (source changes while computing)
+        /// How many times a compute fn kept firing its own source past `MAX_RECOMPUTE` re-runs (a
+        /// counter, not a log: `std.log` pulls `std.Io` into the freestanding wasm build).
+        exhausted: u32 = 0,
 
         // ── subscribers (Controls that bind to this Computed, same as Signal) ────────────────────
-        list: SubscriberList(MAX_SUBS) = .{},
+        list: SubscriberList(sub_list.MAX_SUBS) = .{},
 
         // ── source binding ───────────────────────────────────────────────────────────────────────
         // Sources are stored as type-erased pointers to avoid a comptime tuple of varying Signal
@@ -66,13 +65,13 @@ pub fn Computed(comptime T: type) type {
         // measured/arranged, so it carries the shared no-op vtable (`nop_control.zig`).
         _stub: Control = .{ .vtable = &nop_vtable },
 
-        // ── init / wire / unwire ─────────────────────────────────────────────────────────────────
+        // ── init ─────────────────────────────────────────────────────────────────────────────────
 
-        /// Create a Computed.  `compute_fn` must be a pure function that reads source values and
+        /// Create a Computed.  `compute_fn` should be a pure function that reads source values and
         /// returns a derived T.  `compute_ctx` is threaded into it as an opaque context pointer
         /// (typically a pointer to the owning struct that holds the source Signals).
         ///
-        /// Call `wire` after init to subscribe to sources.
+        /// Attach sources afterwards with `subscribeComputed`.
         pub fn init(initial: T, compute_fn: *const fn (ctx: ?*anyopaque) T, compute_ctx: ?*anyopaque) Self {
             return .{
                 .cached = initial,
@@ -85,23 +84,6 @@ pub fn Computed(comptime T: type) type {
                 },
             };
         }
-
-        /// Subscribe the Computed's stub to each source signal in `sources` (a slice of
-        /// `*Signal(S)` — but since Signal is generic we accept `[]*anyopaque` is not ergonomic;
-        /// instead callers call `src.subscribeComputed(computed)` per source).  See the
-        /// `subscribeComputed` / `unsubscribeComputed` helpers on Signal below.
-        ///
-        /// The stub is subscribed at `.visual` level — a source change triggers a repaint of
-        /// every Control bound to this Computed.  If a source change also requires re-measure,
-        /// subscribe the Control at `.measure` directly to the source too (rare).
-        ///
-        /// This fn is intentionally a no-op on Self (the real work is done by callers calling
-        /// `sig.subscribeComputed(self)`).
-        pub fn wire(_: *Self) void {}
-
-        /// Drop the stub's subscription from all sources.  Callers must call
-        /// `sig.unsubscribeComputed(self)` per source.  This is a no-op on Self.
-        pub fn unwire(_: *Self) void {}
 
         // ── reactive interface ───────────────────────────────────────────────────────────────────
 
@@ -116,8 +98,8 @@ pub fn Computed(comptime T: type) type {
 
         /// Subscribe a Control to this Computed.  When the derived value changes (a source fired),
         /// `c` is invalidated at `level`.  Idempotent (same pair → no duplicate).
-        pub fn subscribe(self: *Self, c: *Control, level: Invalidation) void {
-            self.list.subscribe(c, level);
+        pub fn subscribe(self: *Self, c: *Control, level: Invalidation) sub_list.SubscribeError!void {
+            return self.list.subscribe(c, level);
         }
 
         /// Drop all subscriptions for `c` (swap-remove).  Call on View teardown.
@@ -131,15 +113,22 @@ pub fn Computed(comptime T: type) type {
             // Recover the Computed from the embedded stub field.
             const self: *Self = @fieldParentPtr("_stub", stub);
 
-            // Re-entrancy guard: if a source fires while we're computing (shouldn't happen in a
-            // pure compute fn, but guard defensively), just mark dirty and return.
+            // Re-entrancy guard: a source firing while we're computing (an impure compute fn) only marks
+            // dirty; the loop below picks it up once the running compute returns.
             if (self.computing) {
                 self.dirty = true;
                 return;
             }
 
             self.computing = true;
-            const new_val = self.compute_fn(self.compute_ctx);
+            self.dirty = false;
+            var new_val = self.compute_fn(self.compute_ctx);
+            var rounds: usize = 0;
+            while (self.dirty and rounds < MAX_RECOMPUTE) : (rounds += 1) {
+                self.dirty = false;
+                new_val = self.compute_fn(self.compute_ctx);
+            }
+            if (self.dirty) self.exhausted += 1; // kept firing its own source: settle on the last value
             self.computing = false;
 
             // Memoization: only fan out if the value actually changed.
@@ -163,8 +152,8 @@ pub fn Computed(comptime T: type) type {
 ///   subscribeComputed(&my_sig, &my_computed);
 ///   unsubscribeComputed(&my_sig, &my_computed);
 ///
-pub fn subscribeComputed(sig: anytype, comp: anytype) void {
-    sig.subscribe(&comp._stub, .visual);
+pub fn subscribeComputed(sig: anytype, comp: anytype) sub_list.SubscribeError!void {
+    return sig.subscribe(&comp._stub, .visual);
 }
 pub fn unsubscribeComputed(sig: anytype, comp: anytype) void {
     sig.unsubscribe(&comp._stub);
@@ -175,19 +164,37 @@ const testing = std.testing;
 
 // Helper: a stub Control for test assertions.
 const TestStub = struct {
-    fn measure(_: *Control, _: Size, _: LayoutContext) Size {
-        return .{};
-    }
-    fn arrange(_: *Control, _: Rect) void {}
-    fn render(_: *const Control, _: *Surface) void {}
-    fn children(_: *const Control) []const *Control {
-        return &.{};
-    }
-    const vt = Control.VTable{ .measure = measure, .arrange = arrange, .render = render, .children = children };
     fn ctrl() Control {
-        return .{ .vtable = &vt };
+        return .{ .vtable = &nop_vtable };
     }
 };
+
+test "Computed: a source fired by an impure compute fn is recomputed, not left stale" {
+    var src = Signal(u32).init(0);
+    var fired = false;
+    const Ctx = struct { src: *Signal(u32), fired: *bool };
+    var ctx = Ctx{ .src = &src, .fired = &fired };
+    const compute = struct {
+        fn f(c: ?*anyopaque) u32 {
+            const cx: *Ctx = @ptrCast(@alignCast(c));
+            const v = cx.src.get();
+            if (!cx.fired.* and v == 1) {
+                cx.fired.* = true;
+                cx.src.set(v + 1); // impure: writes its own source once
+            }
+            return v * 2;
+        }
+    }.f;
+    var comp = Computed(u32).init(0, compute, &ctx);
+    try subscribeComputed(&src, &comp);
+    var c = TestStub.ctrl();
+    try comp.subscribe(&c, .visual);
+    _ = comp.get();
+    c.needs_render = false;
+    src.set(1);
+    try testing.expectEqual(@as(u32, 4), comp.get()); // settled on the post-write source, not the stale 2
+    unsubscribeComputed(&src, &comp);
+}
 
 test "Computed: derives value from a single source; recomputes on change" {
     var src = Signal(u32).init(10);
@@ -202,7 +209,7 @@ test "Computed: derives value from a single source; recomputes on change" {
     }.f;
 
     var comp = Computed(u32).init(0, compute, &ctx);
-    subscribeComputed(&src, &comp);
+    try subscribeComputed(&src, &comp);
 
     // First get recomputes (dirty on init).
     try testing.expectEqual(@as(u32, 20), comp.get());
@@ -233,7 +240,7 @@ test "Computed: memoisation — no recompute when source value is unchanged" {
     }.f;
 
     var comp = Computed(u32).init(0, compute, &ctx);
-    subscribeComputed(&src, &comp);
+    try subscribeComputed(&src, &comp);
 
     _ = comp.get(); // recomputes once (dirty on init)
     const after_first = recompute_count;
@@ -265,8 +272,8 @@ test "Computed: multi-source derive" {
     }.f;
 
     var comp = Computed(u32).init(0, compute, &ctx);
-    subscribeComputed(&a, &comp);
-    subscribeComputed(&b, &comp);
+    try subscribeComputed(&a, &comp);
+    try subscribeComputed(&b, &comp);
 
     try testing.expectEqual(@as(u32, 7), comp.get()); // 3+4
 
@@ -293,10 +300,10 @@ test "Computed: Control subscriber is invalidated when value changes; silent whe
     }.f;
 
     var comp = Computed(u32).init(0, compute, &ctx);
-    subscribeComputed(&src, &comp);
+    try subscribeComputed(&src, &comp);
 
     var c = TestStub.ctrl();
-    comp.subscribe(&c, .visual);
+    try comp.subscribe(&c, .visual);
 
     c.needs_render = false;
 
@@ -325,10 +332,10 @@ test "Computed: teardown — unsubscribe from source stops invalidation" {
     }.f;
 
     var comp = Computed(u32).init(0, compute, &ctx);
-    subscribeComputed(&src, &comp);
+    try subscribeComputed(&src, &comp);
 
     var c = TestStub.ctrl();
-    comp.subscribe(&c, .visual);
+    try comp.subscribe(&c, .visual);
 
     // Wire + verify it works.
     src.set(5);
@@ -357,10 +364,10 @@ test "Computed: unrelated source change does not invalidate subscriber" {
     }.f;
 
     var comp = Computed(u32).init(0, compute, &ctx);
-    subscribeComputed(&used, &comp); // only subscribed to `used`, not `unrelated`
+    try subscribeComputed(&used, &comp); // only subscribed to `used`, not `unrelated`
 
     var c = TestStub.ctrl();
-    comp.subscribe(&c, .visual);
+    try comp.subscribe(&c, .visual);
 
     c.needs_render = false;
     _ = comp.get(); // prime the cache: 10

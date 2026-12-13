@@ -65,16 +65,25 @@ already-built root. The alternative — smuggling a prebuilt root through `build
 
 ### 2. Handles are C-layer node records, not raw `*Control`
 
-Every control the C layer creates lives in a **`Node`** record: `{ kind: Kind, user: ?*anyopaque,
-actions: [MAX_ACTIONS]Action, cbs: [MAX_ACTIONS]?ActionFn, body: union(Kind) { … } }`. The public
+Every control the C layer creates lives in a **`Node`** record: `{ user: ?*anyopaque,
+actions: [MAX_ACTIONS]Action, cbs: [MAX_ACTIONS]?ActionFn, extra: Extra, body: union(Kind) { … } }`. The public
 `PrismControl*` is a pointer to the `Node`. Every typed export (`prism_textblock_set_text`) opens with
 `node.bodyOf(.textblock) orelse return PRISM_ERR_KIND`, which returns the body AS that kind or null;
 the untyped tree exports reach the embedded `Control` through the union. This turns the worst
 foreign-caller failure — a wrong-typed handle — from silent UB into a status code, at the cost of one
 tag compare per call. Raw `*Control` never crosses the boundary.
 
+A node's **kind is derived, never stored**: `node.kind()` is `std.meta.activeTag(node.body)`, so there is no
+second record of it to drift from the body (a `Node` has no `kind` field). State that only some kinds carry lives
+in `node.extra` (`cabi.Extra`, a tagged union: `.repl` holds the eval out-buffer, the §4a candidates sink and the
+owned popup; `.contextmenu` the cascade children and the cascade-child flag; `.repl_popup` marks a Repl's
+popup; `.none` for the rest), so no other kind pays for it and no trampoline unwraps an optional. `Node.deinit`
+is generated from the table: it frees the node's general-allocator buffers and its `extra`, and calls every body
+`deinit()` that takes only `self` (ScrollViewer, TreeView, TableView), so `Tree.deinit` keeps no hand list.
+Every callback trampoline fires through one `cabi.fire`, which owns the `in_callback` bracket.
+
 `bodyOf` makes the kind check AND the narrowing **one act**, which is not a stylistic preference: the
-earlier form tested the PARALLEL `kind` field and then read `node.body.<k>`, and that guard proves
+earlier form tested a PARALLEL `kind` field (now derived from `body`, above) and then read `node.body.<k>`, and that guard proves
 nothing to the compiler about the union's active tag. Every such read is an unproven tagged-union field
 access, which a Debug build lowers to a safety check that copies the WHOLE union to read one tag byte —
 N accesses, N copies, scaling with the largest control in the union rather than with the one in hand
@@ -151,7 +160,12 @@ split `prism_tree_row_text` already uses, not a new convention.
 
 **Managed exceptions never cross.** The C# `[UnmanagedCallersOnly]` trampolines catch everything,
 park the exception on the owning tree, and the managed `Run`/`SendKey`/`Invoke` call that re-entered
-native code rethrows it on return. An exception escaping an unmanaged callback aborts the process.
+native code rethrows it on return. That includes a PROPERTY SETTER whose native call can fire a callback
+(`Slider.Value = 7` runs `on_change` inside the call): the generator emits `status = …;
+Tree.RethrowIfParked(); ThrowIfError(status)` for every setter of a control with a callback, and the frozen
+templates (`Checkbox.Checked`, `TextInput.Text`, `TextArea.Text`, `List.SetSelected`) do the same, so the
+handler's exception surfaces from the assignment and not from the next unrelated call. An exception
+escaping an unmanaged callback aborts the process.
 
 ### 4a. A variable-count string result crosses through a sink
 
@@ -282,7 +296,7 @@ every `bindX` in `src/controls` binds `[]const u8` (4 controls), `usize` (5, plu
 takes its group signal at *construction*), `f32` (4), or `u8` (3); no control binds `bool` or `i32`, so
 neither is exposed — a kind with no binder is dead surface. `u32` carries prism's `usize` indices. A
 signal is a tree-owned node like a control (destroyed with the tree), and a signal's bind slots are
-finite (`MAX_SUBS = 16`): the 17th bind is `PRISM_ERR_FULL`, never the library's internal assert.
+finite (`MAX_SUBS = 16`): the 17th bind is `PRISM_ERR_FULL` (the Zig API returns `error.TooManySubscribers`).
 
 ### 7. Status codes, never panics
 
@@ -293,6 +307,21 @@ under §8's single thread — an out-status on every constructor would double th
 instead of freeing the tree under the loop. Every Zig error is caught at the boundary and mapped. A precondition the C layer *can* check (null, kind, a
 child already parented, an over-`ID_MAX` id) is checked; one it cannot (a pointer that was never a
 handle) is documented UB, as in any C API.
+
+**NULL with a count is NULL, everywhere (01M970B8B).** Every `(ptr, len)` pair, every array and every descriptor string field
+(`label_ptr`/`label_len` of an accordion section, breadcrumb segment, tree node, table column, menu row) with `ptr == NULL`
+and `len > 0` is `PRISM_ERR_NULL`, never treated as empty and never an abort. An input pair is read through the
+`cabi.sliceOf` family (`sliceOf`, `sliceOfU16`, `sliceOfControls`, `capSetOf`, and `copyStrArray` for a `(ptrs, lens)`
+array), which returns the error, so a read cannot skip the guard: `prism_tree_run`'s title and quit keys,
+`prism_statusbar_new_widths`' widths, `prism_tree_set_focus`' controls and `prism_tree_preedit`'s text included. An export
+may also test the pair by hand ahead of its other checks, so that NULL is answered before a state or argument error
+(`prism_control_invoke`, the pointer exports); that is the same answer, taken earlier. Two exports have a reason to act
+before the read: `prism_strsink_push` marks its sink failed first, and an OUT buffer's `(buf, cap)` (`prism_tree_row_text`,
+`prism_tree_semantic`) has nothing to slice, only a write to guard. A
+descriptor's strings are checked before any child is parented, so a refused constructor leaves every handle it was given
+adoptable; `copyStrArray`'s per-ELEMENT rule (a NULL `ptrs[i]` is an empty string) is the one documented exception. A
+constructor that runs out of memory is `PRISM_ERR_OOM` (not `PRISM_ERR_ARG`) and likewise parents nothing. So is a run:
+`prism_tree_run` answers `PRISM_ERR_OOM` for `RunError.OutOfMemory`, like every other export (it said `PRISM_ERR_IO`).
 
 ### 8. Threading: one thread, the one that entered `run`
 
@@ -306,10 +335,10 @@ cheap in managed code and free in the native layer).
 
 `prism_tree_layout(tree, root, w, h)` measures + arranges the root into a tree-owned cell `Surface`
 of that size and renders it; `prism_tree_row_text(tree, y, buf, cap, &len)` reads a row back as
-UTF-8 (continuation cells skipped, as `Surface.dumpPlain` does); `prism_tree_key(tree, key)` routes
+UTF-8 (continuation cells skipped, a lone control byte, C1 included, shown as `?`: `Surface.rowGlyphs`, the rule `Surface.dumpPlain` shares); `prism_tree_key(tree, key)` routes
 a key through a `FocusRing` over `prism_tree_set_focus(tree, controls, n)` (an arrow by `handleArrow`, as a real
 run does: the focused control first, then the ring; ABI 4.9);
-`prism_control_invoke(control, verb, caps, n)` drives a verb the way an agent would. Together they let
+`prism_control_invoke(control, verb, caps, n)` drives a verb the way an agent would. It answers `PRISM_ERR_DENIED` (cap not held), `PRISM_ERR_NOT_FOUND` (no such verb) and `PRISM_ERR_STATE` (the control is disabled: a disabled control refuses every verb, and so does a click or Enter on it). A verb registered with a NULL callback is a discoverable, cap-gated action with nothing to run: presenting the cap is `PRISM_OK`. (The web host answers `refused` for the same action, accessibility-web.md: its mirror cannot tell an unwired action from a refused one, while a C caller registered the verb itself and reads the status.) Together they let
 a C# test build a tree, assert the rendered text, click a button, and assert the bound text changed —
 on Linux, with no TTY, in milliseconds. The SHAPE is what an embedding host needs — host-driven,
 non-blocking, pull-based — so these are not test-only; the OUTPUT is a text grid, which is why the
@@ -321,7 +350,7 @@ host-embed mode gets a pixel twin of this seam rather than reusing it (§9c).
 rect, hit-tested first — gets its own C surface on `PrismTree` rather than staying host/Zig-side only:
 `prism_tree_overlay_push(t, c, x, y, w, h)`/`prism_tree_overlay_pop(t)` manage a fixed
 `PRISM_MAX_OVERLAYS`-deep stack of borrowed handles (`PRISM_ERR_FULL`/`PRISM_ERR_STATE` at the two
-edges); `prism_tree_overlay_is_empty`/`_top`/`_hit_test` are the read-only primitives a host builds its
+edges; pushing a control that is already an entry is `PRISM_ERR_STATE` too: open is membership); `prism_tree_overlay_is_empty`/`_top`/`_hit_test` are the read-only primitives a host builds its
 own dismiss/routing POLICY on top of — the layer stays a pure mechanism (`Popup`'s doc comment: outside-
 click/modality is the host's call). `hit_test` is the primitive a host with its OWN pointer source (a
 native message loop) routes atop — and remained the ABI's *only* pointer-shaped export until §9c's
@@ -337,12 +366,12 @@ Two integration points, not a bolt-on: the headless seam (§9) composites the ov
 contract only re-renders when the root is visual-dirty, so an overlay change that doesn't otherwise
 dirty the root forces a `Scheduler.invalidateAll` rather than adding a second, separate repaint path
 (§9b, "The overlay's changes"). `prism_tree_key` (§9) applies the ONE key rule every projection shares
-(`rendering-projections.md` §3a): the topmost entry with a wired `on_key` owns the keyboard,
-exclusively — consumed or not, no key reaches the tree behind it. A key-transparent entry (no `on_key`)
+(`rendering-projections.md` §3a): the topmost entry that takes keys (a wired `on_keystroke`) owns the keyboard,
+exclusively — consumed or not, no key reaches the tree behind it. A key-transparent entry (no `on_keystroke`)
 passes keys through to the owner beneath it, so only a layer with no owner at all leaves the key to the
 FocusRing. `OverlayLayer.routeKey` is that rule (`keyOwner` names the owner), and
 both terminal loops apply it through `prism.routeLoopKey`, so a headless host and a real run agree key
-for key. A ContextMenu is a key owner (its generic `on_key`, §9b); the Repl's CompletionPopup is
+for key. A ContextMenu is a key owner (its generic `on_keystroke`, §9b); the Repl's CompletionPopup is
 key-transparent, driven through the focused Repl (`rendering-projections.md` §3a, point 3).
 
 `PrismControl*` handles returned by `_top`/`_hit_test` are recovered from the raw `*prism.Control` the
@@ -434,7 +463,7 @@ immune to the array's own shape — which is exactly what `Item.id` is: copied o
 recomputed from `deriveSemFace`'s own loop index.
 
 The exports, all against `tree.overlay`:
-- `prism_contextmenu_open(c, ax, ay)` — push a ROOT menu at `ContextMenu.rectFor(items, ax, ay, area)`.
+- `prism_contextmenu_open(c, ax, ay)` — push a ROOT menu (`ContextMenu.open`) at `ContextMenu.rectFor(items, ax, ay, area)`.
   The library sizes it because only it can: the width is the widest mnemonic-stripped label in display
   cells plus the branch-glyph column, which a binding would otherwise re-derive from `parseMnemonic` and
   `displayWidth`. `area` is the live projection's surface — `OverlayLayer.bounds`, which the running
@@ -449,14 +478,14 @@ The exports, all against `tree.overlay`:
   highlight-relative, like `activate`.
 
 **The keyboard.** While a menu is the topmost entry it owns the keyboard (§9a's rule) in
-`prism_tree_key` and `prism_tree_run` alike, through the core ContextMenu's own `on_key`: Up/Down move the
+`prism_tree_key` and `prism_tree_run` alike, through the core ContextMenu's own `on_keystroke`: Up/Down move the
 highlight; Enter/Space fire a leaf (then the whole cascade closes) or enter a branch; Right enters a
 branch; Left closes a cascade child; Escape closes the menu level it is pressed in. Entering a branch runs
 the same open as `prism_contextmenu_open_submenu`. The caps the keyboard presents — for a leaf and for a
 branch's gate — are `prism_control_set_invoke_caps` on the root (PUBLIC until granted, as for a Button);
 a cascade child copies its parent's into its own storage at every open, so a later re-grant never leaves
 a child reading freed memory. The run loop has no other key path to a menu — `prism_tree_run` offers the
-host no key hook — so without the menu's own `on_key` it is display-only there, and an Escape meant for it
+host no key hook — so without the menu's own `on_keystroke` it is display-only there, and an Escape meant for it
 falls through to the loop's quit path.
 - `prism_contextmenu_close_submenu(c)` — close the cascade opened FROM `c`: its open child and everything
   that child opened; `PRISM_OK` when nothing is open. Closing the key-owning (topmost) menu is plain
@@ -485,7 +514,7 @@ the trampoline has no way to find its node — and pushes a Zig caller into glob
 `completeWord` reaches its state through `g_comp_*`).
 - `prism_repl_on_candidates(repl, prism_strlist_fn)` — non-NULL wires the whole seam: `popup` is a
   Repl-owned CompletionPopup Node (allocated once, on the first registration; born `parented`) and
-  `popup_layer` is `&tree.overlay`; NULL unwires it, closing an open popup. There is no
+  its layer is `&tree.overlay` (the Zig seam is one `?PopupSeam{ popup, layer }`); NULL unwires it, closing an open popup. There is no
   `set_popup_layer`: the ABI has one layer per tree (§9a), so such an export would have nothing to choose.
   From inside this Repl's own `on_candidates` callback it is `PRISM_ERR_STATE`: the Tab in flight is about
   to show its result through the seam, so the seam can't be torn down or re-pointed under it.
@@ -495,7 +524,7 @@ the trampoline has no way to find its node — and pushes a Zig caller into glob
   hook, which applies the choice to the Repl's input.
 - The candidates the popup borrows (`CompletionPopup.candidates` is caller-owned, never copied) are the
   Repl's §4a sink storage. `on_candidates` fires only on Tab with the popup CLOSED — while it is open
-  `Repl.onKey` routes every key to the popup (Escape closes it) — so the storage is never rewritten while
+  `Repl.onKeystroke` routes every key to the popup (Escape closes it) — so the storage is never rewritten while
   borrowed. "Open" is the popup's membership in `tree.overlay` and nothing else (the rule the cascade
   follows below), so every close — the Repl's own, an unwire, a host's generic `prism_tree_overlay_pop`
   — is a whole close, and the Repl never routes keys to a popup that is no longer there.
@@ -642,7 +671,7 @@ Item 5's contract is unchanged: a callback may call almost anything on its tree,
 
 **One more refusal: `prism_tree_layout_px(_opts)` from a handler a pixel-seam route is running.** Every export that
 routes into handlers (`prism_tree_pointer`, `_pointer_event`, `_pointer_wheel`, `_key_edge`, `_host_focus`,
-`_release_input`) holds the `PixelSession` it routes into for the whole call, and a relayout replaces and frees that
+`_release_input`, and `_pointer_move`, which reaches a Slider's `on_change` while a drag is captured) holds the `PixelSession` it routes into for the whole call, and a relayout replaces and frees that
 session, so the export would go on writing the router's capture, the key-edge pairing and the hover into freed
 memory. The tree counts those calls (`px_route`) and the relayout answers `PRISM_ERR_STATE`, the same shape as
 `destroy`'s refusal and for the same reason: it is refused rather than deferred because a deferred free would leave
@@ -671,6 +700,7 @@ comment would only describe — a ref struct cannot be stored in a field, captur
 a generic argument, so a frame cannot outlive the window in which it is valid. `Data`/`Stride` feed
 `WriteableBitmap.WritePixels` and `Bitmap.LockBits` directly; `0x00RRGGBB` is byte-compatible with
 `Bgr32`/`Format32bppRgb`/`Bgra8888` on a little-endian host, so the common case needs no conversion.
+The ref struct cannot see the tree reallocate, so it also carries the tree and a pixel-layout generation: `LayoutPixels` and `Dispose` bump it, and `AsSpan`/`Row`/`Data` on an older buffer throw `InvalidOperationException` (take `Pixels()` again).
 
 **What no test on this box can reach: the blit itself.** The annex gate is headless (`zig build test` +
 the Windows cross-build, and xunit with no display), so the seam is verified up to and including the
@@ -697,7 +727,7 @@ and `OverlayLayer` likewise has `pointerDown`, `routeKey` and now `pointerMove` 
 apart also keeps "the export that can run a caller's handler" at exactly ONE export.
 
 **The KEYS precedent argues the same way, read carefully.** Keys have one export because a key has one
-routing (the topmost entry with an `on_key`, then the `FocusRing`) and one outcome (consumed or not).
+routing (the topmost entry that takes keys, then the `FocusRing`) and one outcome (consumed or not).
 The pointer has two routings that differ at their core — where the target comes from — which is why the
 count differs.
 
@@ -824,7 +854,7 @@ than splitting the stream into six exports. The enums are generated from `prism.
 `MouseButton`, `WheelUnit`, `MouseButtons` and `PointerFlags` (`tools/gen-cabi.zig`), and the C#
 `PrismPointerKind`, `PrismPointerButton`, `PrismWheelUnit`, `PrismButtons` and `PrismPointerFlags` from the
 same declarations; `PrismTree.PointerEvent` returns a `PointerResult` (flags and hit), `PointerWheel` a
-bool, `ReleaseInput` nothing. Its `buttons` mask may be left out: the wrapper then tracks the held mask from the stream (a Down adds its button, an Up removes it, a Cancel, `ReleaseInput` and a blur clear it), so a Down, Move, Up sequence in default arguments is one drag and not a missed up on the first move. No window is opened here, so a real host's mouse messages are reasoned, not
+bool, `ReleaseInput` nothing. Its `buttons` mask may be left out: the wrapper then tracks the held mask from the stream (a Down adds its button, an Up removes it, a Cancel, `ReleaseInput` and a blur clear it), so a Down, Move, Up sequence in default arguments is one drag and not a missed up on the first move. The mask is updated before a parked handler exception is rethrown, so a throwing handler leaves it current. `PointerDown`/`PointerMove` while a `PointerEvent` gesture holds a button throw `InvalidOperationException` rather than tracking both; `PointerDown` is a whole click with no end event, so a `PointerEvent` after it is allowed. No window is opened here, so a real host's mouse messages are reasoned, not
 observed; delivery, capture, the missed up, the wheel and every rejection are asserted in `cabi_test.zig`
 and `PixelSeamTests.cs`.
 
@@ -866,7 +896,7 @@ walks. A reader written before the version byte existed fails closed as well: it
 first event's `kind`, and the high bit is one no `EventKind` has ever had. Stream-layout changes are
 therefore signaled in the stream, not by `PRISM_ABI_*`, which covers the exported symbols, signatures and
 descriptor structs; the header states `PRISM_SEM_WIRE_VERSION` beside `PRISM_ABI_MAJOR`/`_MINOR`, and the
-prism test build fails if any of the three disagree with the library (`cabi_test.zig`). Version 2 is the
+prism test build fails if any of the three disagree with the library (`cabi_test.zig`). Version 3 puts a disclosure's `expanded` in the state byte (bit 5: the node is a disclosure, bit 6: it is expanded; a byte with bit 6 and not 5, or bit 7, is malformed; TreeView branch rows). Version 2 is the
 `layer` record — exactly `[kind = 4][flags]`, bit 0 `keys`, any other bit malformed — and the forest
 grammar `streamWellFormed` enforces around it.
 
@@ -875,7 +905,10 @@ grammar `streamWellFormed` enforces around it.
 `PrismRunOptions` opens with `struct_size`, so a field can be added without an ABI break (the library
 rejects an unknown size) — the treatment every descriptor struct a caller CONFIGURES with gets, which is
 why §9d's `PrismPixelOptions` opens the same way rather than crossing as a bare struct. `prism_abi_version` packs major/minor so an additive release is expressible
-and the C# side gates on major, probing optional symbols for a newer minor. `prism_tree_request_quit`
+and the C# side gates on both: the major must equal `NativeMethods.AbiMajor`, and the native minor must be at
+least `NativeMethods.AbiMinor`, which `gen-cabi` emits into `NativeMethods.Generated.cs` from the header's
+`PRISM_ABI_MINOR` (the generated declarations bind exports a lower minor lacks, so a mismatch is a
+`PrismAbiException` at load, not an `EntryPointNotFoundException` at first use). `prism_tree_request_quit`
 lets a program's own "Exit" end `run` — the terminal loop checks a flag each pass, native closes the
 window — because a loop that only a keystroke can end is not a loop an application controls.
 
@@ -957,11 +990,29 @@ refuses a template that declares one, and one `desc_name` carrying two field lis
 wire struct is exactly the drift this section exists to prevent, and the C# copy would not even collide:
 a template's struct nests inside `NativeMethods` while the generated one is top-level, so the two would
 marshal as distinct types of whatever layouts each happened to have.
+**The vocabulary is derived too (01M970B9N).** Everything in the header and the C# binding that is a named number is formatted from
+the Zig declaration it mirrors, never typed twice. `src/cabi/abi.zig` holds what only the ABI has (`Status`, `RunModeTag`,
+`ThemeTag`, `FontTag`, the `PixelOpt` and `StateBit` flag sets, `MAX_ACTIONS`, `EVAL_OUT_CAP`, `ROW_NONE`, `PANE_FIT`, and the
+capacities `TEXTINPUT_CAP`/`TEXTAREA_CAP`/`MAX_ACCORDION_SECTIONS`, which it reads off the controls' `buf` field and
+`MAX_SECTIONS`); the rest comes from `prism` (`Verb`, `Role`, `Color`, `Orientation`, `ColorToken`, `Key`, `Mods`, the pointer
+types, `MAX_SUBS`, `ID_MAX`, `MAX_EVENTS`, `MAX_GRID_TRACKS`, `MAX_OVERLAYS`, `CTX_MAX_SUB_ITEMS`, `SemanticWire`'s flags and
+version). A flag set is enumerated once (`flagDefs`: a `packed struct`'s non-`_` fields at their bit offsets), and
+`Mods.known_mask`/`Buttons.known_mask` are the same walk, so the ABI's "unknown bit" tests, the web host and the header
+cannot disagree. The frozen templates (`header_preamble.h.txt`, `<name>.h.txt`) keep the prose and name each generated
+line with a marker: `@@define PRISM_X  comment` and `@@enum prism_x` (a name the generator's tables do not carry is a
+generator error). The C# half is `Generated/Controls/PrismAbi.cs` (the enums, `ControlState`, `SemanticFlags`, `Cap`,
+`Limits`) plus the constants at the top of `NativeMethods.Generated.cs`, and `AbiMajor`/`AbiMinor` come from the preamble's
+own `#define`s. `PRISM_ABI_MAJOR`/`MINOR` stay the one hand-bumped pair, checked against the library by `cabi_test.zig`.
+`src/semantic/mirror_sink.zig` reads the page's `prism_web.js` and compares its `ROLES`, `KINDS`, `VERB`, record-tag, state
+and flag tables with the Zig ones, so a new `Role` fails a host test until the page follows; and the `Key`, pointer `Kind`
+and `Flags` ordinals are each pinned member by member (`key.zig`, `pointer.zig`), so an insertion fails a test instead of
+renumbering the header.
+
 Every other spec entry (`frozen = false`) is genuinely mechanical: the generator derives its
 ctor/setter/bind/callback exports (Zig, header, AND the C# wrapper class) from the table alone, and a
 spec naming a field or method the control doesn't have is a **compile error in the generator itself**
-(`@hasField`/`@hasDecl` against `Type`), not a runtime surprise. Four mechanical entries
-(Tag/PropertyGrid/CompletionPopup/StatusBar) ALSO carry a hand export beside their table row (see
+(`@hasField`/`@hasDecl` against `Type`), not a runtime surprise. Five mechanical entries
+(Tag/PropertyGrid/CompletionPopup/StatusBar/Image) ALSO carry a hand export beside their table row (see
 01M1SZMYSK's paragraph below); for these the generated C# class is `partial` and a hand-written
 `bindings/csharp/Prism/Controls/<Name>.Extra.cs` (outside `Generated/`, so cabi-check never diffs it)
 supplies that hand half — symmetric with `cabi.zig`'s own "hand export beside the mechanical entry"
@@ -1012,7 +1063,7 @@ bodies are hand-written `tools/frozen/<name>.zig.txt` templates, exactly like th
 second ctor variant on the already-tabled `tag` entry) needed no new Kind — it is a hand export placed
 directly in `cabi.zig` instead. This wave also landed a new callback typedef (`prism_str_fn`, a str-valued
 on_change/on_submit: TextInput's on_change/on_submit, Console's on_submit) and two generic Node scratch
-fields (`str_submit_cb`, `void_cb`) shared across the hand-adapted kinds — PRISM_ABI_MINOR 3→4, 130→178
+fields (`str_submit_cb`, and `void_cb`, since removed when TextArea took `prism_str_fn`) shared across the hand-adapted kinds — PRISM_ABI_MINOR 3→4, 130→178
 exports.
 
 **01M1SZMYSK landed the LAST 6 class-C controls** — Accordion, TreeView, List, TableView, Breadcrumb,
@@ -1021,15 +1072,15 @@ rather than widening the mechanical vocabulary for shapes only 1-2 controls each
 Accordion's `[]Section` needs a MUTABLE, retained arena copy (`items_struct`'s own `.alloc()` already
 produces mutable memory, so the real gap was `Accordion.init` storing `sec._accordion = &acc` against
 its OWN by-value-return local — a confirmed dangling back-pointer, session-rag 20260626080253/080458 —
-worked around with a fixup that re-points every section at `node.body.accordion`'s real, stable address
-once construction settles, mirroring `TreeItem.fixup()`'s established self-referential-pointer pattern)
+(`init` now leaves it null and every `children()` walk seats it; the adapter's fixup seats it at `node.body.accordion`'s real, stable address
+once construction settles, so a verb before any layout works, mirroring `TreeItem.fixup()`'s established self-referential-pointer pattern)
 plus a real `bool` ctor arg (no `ArgKind` converts a wire `uint8_t` into one). TreeView/List/TableView all
 need an ALLOCATOR at construction (`tree.arena.allocator()`); TreeView's wire shape is the flattened
 pre-order, depth-tagged `PrismTreeNodeDesc` array (the same shape the native `.tree` projection already
 uses), rebuilt into the real recursive tree by a depth-stack parse — `has_children` is never sent, it's
 implicit in the depth sequence. Breadcrumb/ContextMenu need a per-item fn-pointer+cap descriptor, landed
-as the new `prism_index_fn` (c-abi.md §4) — Breadcrumb has no on_key/on_pointer/widget of its own, so the
-host drives activation directly (`prism_breadcrumb_activate`, cap-checked, fires `on_invoke`); ContextMenu
+as the new `prism_index_fn` (c-abi.md §4) — Breadcrumb has no on_keystroke/on_pointer/widget of its own, so the
+host drives activation (`prism_breadcrumb_activate`: `Breadcrumb.activate`, cap-checked, the same path its semantic invoke stubs take; it fires `on_invoke` through the control's `on_navigate`); ContextMenu
 needs a real per-item ctx-only action (`menu.MenuItem.action` has no `*Control` param at all), so each
 item gets its own small arena-allocated `{node, index}` record (`cabi.IdxCtx`) and a dedicated trampoline.
 TableView's columns/rows land (a flat row-major cell array, `items_n = rows_n * cols_n`); its
@@ -1068,7 +1119,7 @@ left the control PRISM_OK but subscribed to nothing (BUG-C; fixed: only unsubscr
 differs from the new one). A ctor with more than one child-bearing arg validated-and-mutated each arg IN
 TURN, so a later arg's bad handle left an earlier arg's children stuck `parented = true` forever, with no
 per-control free to undo it (BUG-E; fixed: `emitZigCtor` now runs a validate-only PASS 0 over every
-child-bearing arg — `cabi.checkChild`/`checkChildrenAll` — before any of them commits). Grid's
+child-bearing arg — `cabi.checkChild`/`checkChildSeen` — before any of them commits). Grid's
 `prism_grid_new` never checked `placement_n == children_n` (a `for` over unequal multi-object slices
 panics at the next layout — BUG-A; fixed via a general `CtorArg.parallel_to` field any future parallel-
 array pair can use) nor rejected more than `MAX_GRID_TRACKS` (16) columns/rows (OOB writes into Grid's
@@ -1076,6 +1127,17 @@ fixed `col_px`/`row_px` — BUG-B; fixed, `PRISM_MAX_GRID_TRACKS` now in the hea
 `.?`-panicked on a NULL individual `ptrs[i]` with `lens[i] > 0`, contradicting its own doc's "treated as
 an empty string" — fixed to match the doc (BUG-D). Also fixed alongside these: `parentChildren` now
 rejects the SAME handle appearing twice in one children array (would otherwise double-arrange).
+
+Later shape work (01M970B9J). The table now also carries what had been hand lists in the generator:
+`Bind.unbind_method` (the control's own detach method, checked with `@hasDecl`; default `unbind`; the per-field controls name `unbind<Field>`, and a bind/guard/`below_field` path may be dotted, `idx.b.sig`), `ControlSpec.cs_class`
+(a frozen control typed at a generic instantiation names its C# class), and the frozen template files are embedded by
+the table's own names. A `u8_enum` callback's enum type is read off the field's function type (`cabi.CallbackEnum`),
+so the table does not name it. `parallel_to` requires a fallible ctor (the control's `init` is what enforces the count
+match, and nothing else would). A refusable ctor (an error-union `init`: Grid) builds its arrays in a scratch arena,
+validates, and only then copies them into the tree arena, so a refusal leaves the arena untouched. `signal.tryBindOptional`
+is the one inbound rebind (subscribe the new signal first; the same signal re-bound stays subscribed), `cabi.bindOutbound` the
+one outbound bind, `cabi.routeOwnKey` the one `prism_<ctrl>_key`. Every checked enum conversion is `std.enums.fromInt`.
+The tests share `src/cabi/test_support.zig` (`tree`, `rows`, `rowsContain`, `strArray`), which `generated_test.zig` imports.
 
 **01M1TT636 (ruled 2026-09-11) closed the (NULL, 0) rule's one remaining gap**: `prism_textblock_get_text`
 was the sole exception the preamble carved out by name (its frozen slice-1 body predates the rule) —
@@ -1115,7 +1177,7 @@ Node/SignalNode it owns in one arena together), so a ctor-time subscriber and it
 one tree and die in the same instant — the same-tree check is what makes that atomic co-ownership hold,
 since it is the only way one could otherwise outlive the other in this ABI. RadioButton's frozen `group`
 still cannot convert to mechanical: `RadioButton.init` only STORES the pointer (real subscription is the
-separate, assert-based `bindGroup`, which the ABI must never call), which is a DIFFERENT contract than
+separate, error-returning `bindGroup`, which the ABI does not call), which is a DIFFERENT contract than
 `.signal`'s ctor-time-subscribe — not a rendering gap. No control in `specs` uses `.signal`/`.caps`/
 `.usize` on a mechanical entry yet, so `cabi-check`'s own byte-diff never reaches this code; `gen-cabi.zig`
 carries its own host-unit tests (`zig build test`) that call the four emitters directly against a
@@ -1152,7 +1214,7 @@ a bound C callback. The session's focus ring is the tree's own, so an edge goes 
 `prism_tree_set_focus` focused, the one `prism_tree_key` would reach.
 
 **The header cannot drift from the library.** `enum prism_key` (constants `PRISM_KEYCODE_*`, distinct from
-the translated `PRISM_KEY_*` codes), `enum prism_key_action` and `PRISM_MOD_*` are generated from
+`PRISM_CHORD`'s keycode as well, §9j), `enum prism_key_action` and `PRISM_MOD_*` are generated from
 `prism.Key`, `KeyAction` and `Mods` by `tools/gen-cabi.zig`; the C# `PrismKey`, `PrismKeyAction` and
 `PrismMods` are generated from the same declarations (`Generated/Controls/PrismKey.cs`). `key`, `action`
 and `mods` cross as `uint8_t` and are check-converted (§5): an unknown tag or an unknown mod bit is
@@ -1175,7 +1237,8 @@ BindPixels(uint[], w, h)` pins the array and returns a `PinnedPixels` whose `Dis
 existing touched. `on` is a `uint8_t` (0 = one clipped row, the default; nonzero = word-wrap to the arranged
 width); both go through the control's `setWrap`, so a change invalidates measure and the next layout sees the
 new height. RichText's is a mechanical entry (a new `SetterKind.flag`, which the generated round trip checks as
-painted-only because a layout flag changes no glyph on its own); TextBlock's is hand-written in its frozen
+painted-only because a layout flag changes no glyph on its own; the `.u8` kind, TimePicker's hour and minute, is
+checked by a rendered snapshot diff); TextBlock's is hand-written in its frozen
 template. C#: write-only `TextBlock.Wrap` / `RichText.Wrap` (`bool`). Pinned by `cabi_test.zig` (rows rendered
 before, with and after wrap) and `Prism.Tests/WrapTests.cs`.
 
@@ -1213,8 +1276,8 @@ Two existing inputs became valid at this minor with no symbol of their own:
   one `context` at the release point. A host that forwards only the buttons sends no kind 5 and gets the request
   from the router. The native Win32 window and the browser host turn synthesis off (their platform reports it);
   the terminal loop and the desktop host leave it on, and a C host chooses (below).
-- Key `0xF00E` through `prism_tree_key` (the translated Menu key and Shift+F10). The ring and the
-  focused control's `on_key` see it first; declined, it is a keyboard request (`prism.keyboardContextRequest`)
+- The context-request chord through `prism_tree_key` (the Menu key, `PRISM_CHORD(PRISM_KEYCODE_CONTEXT_MENU, 0)`, or Shift+F10; §9j). The ring and the
+  focused control's `on_keystroke` see it first; declined, it is a keyboard request (`prism.keyboardContextRequest`)
   from the focused control outward, `hit` null, at the focused control's shown bottom-left, so a table's hook gets
   the cursor row's data row and a point just under that row.
 
@@ -1225,8 +1288,8 @@ gesture is one request. It is a tree setting, held across every later `prism_tre
 first, so a host sets it once. `PRISM_ERR_NULL` for a NULL tree. C#: `PrismTree.SetContextSynthesis(bool)`.
 
 `PRISM_ABI_MINOR` 8 → 9, a behavior change with no new symbol (the 5 → 6 precedent; 01M8Y1HC6): `prism_tree_key` routes
-an arrow through `FocusRing.handleArrow`. The focused control's `on_key` is offered it and its answer is the claim; a
-declined arrow is kept by a text control (Left/Right, and Up/Down when multi-line), else it moves focus (Up/Left back,
+an arrow through `FocusRing.handleArrow`. The focused control's `on_keystroke` is offered it and its answer is the claim; a
+declined arrow is kept by a text control (Left/Right, and Up/Down for a TextArea), else it moves focus (Up/Left back,
 Down/Right forward), and `*consumed` is 1 for all three, 0 only on an empty ring. It used to answer 0 for an arrow
 nobody took and never moved focus. `prism_tree_run`'s `PrismRunOptions.raw_arrows` is passed to the loop's
 `raw_arrows` ("an arrow never moves focus"); the hook that offered the arrow to the control is gone, so it is offered once,
@@ -1253,6 +1316,63 @@ for native), times the window's scale; `title` is the window title; the run ends
 answers `PRISM_ERR_UNSUPPORTED` for the mode, as before, and so does one built with it for a target that has no wgz
 window. This is the mode where prism owns the window and the loop (§9c's first two modes); a host that owns its window
 uses the pixel seam. `PrismRunOptions` is unchanged.
+
+### 9j. Keystrokes are typed (major 5, 01M970B84)
+
+`PRISM_ABI_MAJOR` 4 → 5, minor 0. Major 5 carries the keystroke wire form below and these other semantic tightenings, which
+the `PRISM_ABI_MAJOR` comment in the header repeats: an out-of-range `prism_treeview_set_cursor`, `prism_tableview_set_row_cursor`
+and `prism_tableview_click_header` is `PRISM_ERR_ARG` (it clamped or ignored); `prism_control_set_state` with a bit beyond
+`DISABLED|CHECKED|SELECTED|HOVERED` is `PRISM_ERR_ARG` (it was masked; `HOVERED` is known and kept, not settable);
+`PrismPixelOptions.bevel_depth` above 1 is `PRISM_ERR_ARG`; and a NULL pointer with a count is `PRISM_ERR_NULL` everywhere
+(§7, 01M970B8B), where some exports read it as empty. A caller that passed one of those and relied on the old answer sees
+a status now. `key` in `prism_tree_key`, `prism_repl_key`, `prism_treeview_key` and
+`prism_tableview_key` stays a `uint32_t` and is now the wire form of `prism.Keystroke` (keystrokes 1/11): bit 31
+clear is a text scalar, bit 31 set is a chord (bits 0..7 an `enum prism_key` ordinal, bits 8..11 `PRISM_MOD_*`, bits
+12..30 zero). Before it the integer was the `u21` stream, in which commands were C0 codes and Private Use
+sentinels, so text with the value U+F004 moved a caret. Now text is never a command: a scalar is inserted or
+matched as a character whatever its value, and a command is a chord.
+
+**Why a major.** No signature changed, but the meaning of every command value did: an old caller's `0x0D` (Enter)
+is a control scalar and `PRISM_ERR_ARG`, its `0xF002` (Up) is the text U+F002. That is the major-2 precedent
+("the break is SEMANTIC"), and it is why an old caller fails visibly (`PRISM_ERR_ARG` for a C0 code) or inserts
+text (a Private Use code) and never runs a silent command. The header, the library, the generated files and
+the C# `AbiMajor` move in one commit (§11a).
+
+**The header.** `PRISM_KEY_*` is gone. `PRISM_KEYSTROKE_CHORD` and `PRISM_CHORD(keycode, mods)` build a chord
+over the generated `PRISM_KEYCODE_*` and `PRISM_MOD_*` (§9e), so the header carries no hand-written key table.
+Shift-Tab is `PRISM_CHORD(PRISM_KEYCODE_TAB, PRISM_MOD_SHIFT)`; Space is the text `0x20`;
+`PRISM_KEYCODE_NUMPAD_ENTER` means Enter; a modifier or lock key, an unknown ordinal or a reserved bit is
+`PRISM_ERR_ARG`.
+
+**C#.** `PrismTree.SendKey(uint)` and the three control `SendKey`s keep their signatures. The static `Key`
+constants are chords over `PrismKey`/`PrismMods`, `Key.Chord(key, mods)` builds any other, and a character is
+still passed as itself. `NativeMethods.AbiMajor` is 5.
+
+**Also removed in major 5 (01M972P6H).** `prism_textinput_set_multiline` and C# `TextInput.Multiline`: a TextInput is
+single-line. A caller that set it creates a `TextArea` instead (`prism_textarea_new`; the Delete key, Ctrl+A and the
+shared clipboard slot are the TextInput's too). No version number moves for it: it rides major 5.
+
+**TextArea in major 5 (01M972P6R).** The TextArea is one contiguous `'\n'`-separated buffer of `PRISM_TEXTAREA_CAP` (4096)
+bytes; capacity is bytes, not lines. `prism_textarea_set_text` is `PRISM_ERR_ARG` only when `len > PRISM_TEXTAREA_CAP`
+(nothing changes; there are no line limits). `prism_textarea_get_text` borrows the live buffer, valid until the next
+mutation of this control (TextInput's contract; it used to be rebuilt per call). `prism_textarea_on_change` takes
+`prism_str_fn` (was `prism_action_fn`) and fires on every change with the text. `prism_textarea_append_line(c, ptr,
+len)` is new: the log append, which drops the oldest lines until the new one fits (a line over the capacity is cut at a
+character boundary) and fires `on_change` once. `prism_textarea_set_read_only` also repaints, and a read-only TextArea now
+refuses edits on the software faces too. The generic Node scratch field `void_cb` and `cabi.onVoidChangeTrampoline`
+are gone (TextArea was the only user). C#: `TextArea : IStrChanged` with `event Action<TextArea, string> Changed` and
+`AppendLine(string)`; the `Text` setter throws `PRISM_ERR_ARG` for text over 4096 UTF-8 bytes. No version number moves
+for any of it.
+
+### 9j-i. Composition (preedit) on the pixel seam (major 5, minor 1, 01M972P74)
+
+A host that presents prism's pixels in its own window owns the platform IME. Three additive exports (`PRISM_ABI_MINOR` 0 → 1) let it place the candidate window and hand prism the composition to draw:
+
+- `prism_tree_preedit(t, ptr, len, cursor_start, cursor_end, out_taken)`: the composition in progress, drawn underlined by the focused text control at its caret and never in any text getter. `cursor_start`/`cursor_end` are a byte range into the text (`PRISM_PREEDIT_NO_CURSOR` in `cursor_start`: none; start > end is `PRISM_ERR_ARG`; each end clamps to `u16`). `len == 0` clears; invalid UTF-8 also clears. `*out_taken` is 1 iff a focused control drew it. A NULL `ptr` with `len > 0` is `PRISM_ERR_NULL`; a tree with no pixel session is `PRISM_ERR_STATE`.
+- `prism_tree_text_anchor(t, &x, &y, &w, &h, &active)`: the focused text control's caret rect in surface pixels (after the preedit), `active` 0 and zeros when none. Every out-pointer is optional.
+- `prism_tree_take_composition_cancel(t)`: 1 once after prism committed the composition itself on an internal focus move (the preedit's text was inserted into its old owner), then 0. The host tells its IME to discard what it still holds (`ImmNotifyIME(CPS_CANCEL)`).
+
+Call order: `prism_tree_text_anchor` after each frame, moving the IME window; `prism_tree_preedit` on every composition change; an empty preedit when the composition ends or is cancelled (a text key through `prism_tree_key` ends it too, as `PixelSession.text` does, and a scalar that repeats the start of what an internal focus move already committed into the old field is swallowed and answers consumed, so a host may commit scalar by scalar); `prism_tree_take_composition_cancel` after each frame. A host that does nothing keeps today's behaviour (the platform's own composition window). C#: `SetPreedit(text, cursor)` (cursor a UTF-16 index), `TryGetTextAnchor`, `TakeCompositionCancel`.
 
 ## Rejected
 
@@ -1300,6 +1420,10 @@ uses the pixel seam. `PrismRunOptions` is unchanged.
 - **A per-control push export** (`prism_repl_add_candidate(repl, …)` during the callback). The same
   mechanics as the sink, but the callback's write authority is the whole Repl, and every later list
   callback needs its own export plus its own "collecting" state; the sink is that, defined once (§4a).
+- **Two exports, `prism_tree_text` and a typed `prism_tree_key(key, mods)`** (§9j). Doubles the three per-control
+  key exports as well, and the browser ABI needs the integer form regardless.
+- **An additive minor with new key exports beside the old.** Leaves the sentinel path alive in the library and
+  two key encodings in the header; the house stance on shims (the second ContextMenu constructor, below).
 - **A caller-supplied CompletionPopup** (`prism_repl_set_popup(repl, popup)` + `set_popup_layer`). Mirrors
   the Zig caller-owned field and needs no accessor; but the Repl rewrites the popup's `candidates`, `ctx`
   and `on_accept`, so the popup's own C registration silently dies, and parenting it into the layout,
@@ -1322,13 +1446,29 @@ uses the pixel seam. `PrismRunOptions` is unchanged.
   export checks the signal's tree against the control's and is `PRISM_ERR_ARG` on a mismatch — a
   cross-tree bind is checked and rejected, never silent UB (the managed C# side checks it too, as an
   `ArgumentException`, before the native call).
+- `prism_control_add_action(slider | numericupdown, PRISM_VERB_SET_VALUE, cap, NULL)` sets the cap that gates the control's built-in `set_value` (keys, native input, `prism_control_invoke`); a non-NULL callback or any other built-in verb stays `PRISM_ERR_ARG` (b9 K1).
 - `prism_control_set_invoke_caps` is `PRISM_ERR_KIND` on any control kind without a settable,
-  control-level `invoke_caps` field (Button/Checkbox/RadioButton/Tag/ContextMenu carry one; Tag added
-  01M1TAHM6C, BUG-3; ContextMenu's keyboard 01M28T85G); TableView carries `invoke_caps` too, but PER CELL,
+  control-level `invoke_caps` field (Button/Checkbox/RadioButton/Tag/ContextMenu/Slider/NumericUpDown carry one; Tag added
+  01M1TAHM6C, BUG-3; ContextMenu's keyboard 01M28T85G; the keyboard's `set_value` for Slider/NumericUpDown, 01M970B8X); TableView carries `invoke_caps` too, but PER CELL,
   so it stays `PRISM_ERR_KIND` there and each cell declares its own in `PrismCellButtonDesc` (§4b). An
   out-of-range item index is `PRISM_ERR_ARG` uniformly across every export that takes one (N3,
   01M1TAHM6C) — never a silent clamp or no-op, even where the underlying native-Zig control itself
-  clamps for a same-process caller.
+  clamps for a same-process caller. That includes `prism_treeview_set_cursor`, `prism_tableview_set_row_cursor`
+  and `_click_header`, `prism_pagination_set_page`, `prism_stepper_set_current` (index at or past the count) and
+  `prism_timepicker_set_hour`/`_set_minute` (past 23/59) and their constructors (01M970B8B): each answers
+  `PRISM_ERR_ARG` and leaves the control as it was.
+- A constructor whose Zig `init` can refuse its arguments (the generator derives it from the `init`'s error-union
+  return type, no spec flag) answers NULL with `prism_tree_last_error` = `PRISM_ERR_ARG` and constructs nothing
+  (`cabi.statusOf` maps `InvalidRange`/`InvalidDate`): `prism_slider_new` and `prism_numericupdown_new` with `min > max`
+  or a NaN/infinite `min`, `max` or `step` (a NaN `value` is not an error: it clamps to `min`);
+  `prism_calendar_new` with a month outside 1..12 or a year outside 1..9999; `prism_datepicker_new` with those or a
+  day past the days-in-month (day 0, "no selection", stays valid; the dates are proleptic
+  Gregorian); `prism_grid_new` with more than `PRISM_MAX_GRID_TRACKS` columns or rows (`Grid.init`'s `TooManyTracks`; `PlacementMismatch` for a `placement` not parallel to `children`), the one such constructor with children: they are recovered without being marked, `init` runs, and only then are they parented, so a refusal leaves them free to adopt (01M970B8F). `_set_value` and a bound signal clamp at read, so a signal written NaN or `1e20` from outside never
+  reaches a cast or a painter (01M970B8D).
+- `prism_control_set_state` takes `DISABLED|CHECKED|SELECTED`; any other bit is `PRISM_ERR_ARG`. `HOVERED` is a known
+  bit but is not settable: the pointer router owns it, so the call ignores that bit and keeps the control's current
+  hover.
+- `PrismPixelOptions.bevel_depth` is a mode (0 or 1); a larger value is `PRISM_ERR_ARG`.
 - A recursive descriptor is a §3a array, accepted or rejected whole by the one depth rule; a row's
   pre-order index is its identity in every per-item callback.
 - A `PrismStrSink` is writable only inside the callback that received it; an uncommitted or failed sink is
@@ -1339,6 +1479,6 @@ uses the pixel seam. `PrismRunOptions` is unchanged.
 - Every overlay entry's open-state is its membership in `tree.overlay` — the cascade's and the Repl
   popup's alike — never a flag cached beside the layer; each consumer of the layer reads its changes
   through its own generation, never a bit another consumer can clear.
-- One key rule in every projection: the topmost overlay entry with an `on_key` takes every key; else the
+- One key rule in every projection: the topmost overlay entry that takes keys takes every key; else the
   FocusRing.
 - `prism_tree_semantic`'s stream names its own layout (byte 1); a reader rejects a layout it doesn't know.

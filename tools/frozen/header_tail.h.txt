@@ -35,10 +35,10 @@ int32_t prism_tree_row_text(PrismTree* t, uint16_t y, uint8_t* buf, size_t cap, 
  * is on the stack (the running loop and this call now share ONE ring — c-abi review 01M1SQ5S3P — so a
  * re-set is refused outright rather than silently re-pointing focus out from under a running loop). */
 int32_t prism_tree_set_focus(PrismTree* t, PrismControl* const* controls, size_t n);
-/* Route one key (<= 0x1FFFFF, else PRISM_ERR_ARG) through the FocusRing exactly as the terminal loop
- * would: Tab/Shift-Tab cycle (consumed = 0 on an EMPTY ring — nothing to move focus to); every other key
- * goes to the focused control's on_key. An ARROW (Up/Down/Left/Right) is offered to the focused control
- * first and what its on_key returns is the claim; an arrow it declines is still kept by a text control
+/* Route one keystroke (wire form above; a value it refuses is PRISM_ERR_ARG) through the FocusRing exactly
+ * as the terminal loop would: Tab / Shift-Tab chords cycle (consumed = 0 on an EMPTY ring — nothing to move
+ * focus to); every other keystroke goes to the focused control's on_keystroke. An arrow chord (Up/Down/Left/Right)
+ * is offered to the focused control first and what its on_keystroke returns is the claim; an arrow it declines is still kept by a text control
  * (Left/Right, and Up/Down when multi-line: a caret at its edge stays in its field), and otherwise moves
  * focus (Up/Left back, Down/Right forward). So *out_consumed = 1 for a claimed arrow, a kept caret edge
  * and a focus move; 0 only on an empty ring. prism_tree_run's raw_arrows is a run option (an arrow never
@@ -120,15 +120,15 @@ int32_t prism_tree_layout_px_opts(PrismTree* t, PrismControl* root, uint16_t w, 
 /* ── overlay layer (01M1TT62Z) -- float a control subtree ABOVE the main tree, hit-tested first ──── *
  * One layer per tree; a fixed PRISM_MAX_OVERLAYS-deep stack of BORROWED control handles (never freed by
  * the layer). Composited over `surface` after every prism_tree_layout/prism_tree_frame repaint;
- * prism_tree_key routes to the topmost entry that has wired a generic on_key (entries above it are
+ * prism_tree_key routes to the topmost entry that has wired a generic on_keystroke (entries above it are
  * key-transparent). A host driving its OWN pointer source routes clicks either through
  * prism_tree_pointer (the host-embed pixel seam above, which consults this stack top-down first) or atop
  * hit_test/top/is_empty itself; the DISMISS policy is the host's in both cases -- the layer is a pure
  * mechanism, never the policy. */
 /* Push `c` (must belong to `t`) onto the top of the stack at absolute rect (x, y, w, h) -- it becomes
- * the visually-topmost, first-hit-tested entry, and the key owner if it wires an on_key. It floats from
+ * the visually-topmost, first-hit-tested entry, and the key owner if it wires an on_keystroke. It floats from
  * the root it is projected with (gate it with prism_control_set_observe_cap -- c-abi.md §10).
- * PRISM_ERR_FULL beyond PRISM_MAX_OVERLAYS concurrently-open entries. */
+ * PRISM_ERR_FULL beyond PRISM_MAX_OVERLAYS concurrently-open entries; PRISM_ERR_STATE if `c` is already an entry. */
 int32_t       prism_tree_overlay_push(PrismTree* t, PrismControl* c, uint16_t x, uint16_t y, uint16_t w, uint16_t h);
 /* Pop the topmost entry (close the most-recently-opened popup). PRISM_ERR_STATE if the stack is empty. */
 int32_t       prism_tree_overlay_pop(PrismTree* t);
@@ -155,6 +155,27 @@ int32_t prism_tree_key_edge(PrismTree* t, uint8_t key, uint8_t action, uint8_t m
  * synthetic up to each consumer) and the pointer: a host that lost focus never sees the matching ups.
  * PRISM_ERR_STATE before prism_tree_layout_px. */
 int32_t prism_tree_host_focus(PrismTree* t, uint8_t focused);
+/* ── the pixel seam's IME composition (c-abi.md §9j, 01M972P74) ─────────────────────────────────── *
+ * Additive at PRISM_ABI_MINOR 1 (major 5): an ABI-5.0 caller links and runs against this library unchanged. A host
+ * that does nothing keeps the platform's own composition window. */
+/* PRISM_PREEDIT_NO_CURSOR: prism_tree_preedit's cursor_start for "no cursor" (the cursor sits at the composition's end). */
+#define PRISM_PREEDIT_NO_CURSOR 0xFFFFFFFFu
+/* Hand the focused text control the composition (preedit) the host's IME has in progress: UTF-8, `len` bytes. It is
+ * DRAWN by the focused text control at its caret, underlined, and is never in any text getter (prism_textinput_get_text
+ * and friends). cursor_start/cursor_end are a byte range into the text (a caret when equal, else the clause being
+ * converted); PRISM_PREEDIT_NO_CURSOR in cursor_start means none, start > end is PRISM_ERR_ARG. len = 0 clears it;
+ * invalid UTF-8 also clears it (not an error). A NULL ptr with len > 0 is PRISM_ERR_NULL. *out_taken (may be NULL) = 1
+ * iff a focused control drew it. The host sends an EMPTY preedit when its composition ends or is cancelled, BEFORE it
+ * commits the text through prism_tree_key. PRISM_ERR_STATE before prism_tree_layout_px. */
+int32_t prism_tree_preedit(PrismTree* t, const uint8_t* ptr, size_t len, uint32_t cursor_start, uint32_t cursor_end, uint8_t* out_taken);
+/* The focused text control's caret rect in surface pixels (where the composition's cursor is, after the preedit). Call
+ * it after each frame while a text control is focused and place the IME window there. *out_active = 1 with the rect
+ * when a text control is focused, else 0 and the rect zeroed. Every out-pointer may be NULL.
+ * PRISM_ERR_STATE before prism_tree_layout_px. */
+int32_t prism_tree_text_anchor(PrismTree* t, int32_t* out_x, int32_t* out_y, uint32_t* out_w, uint32_t* out_h, uint8_t* out_active);
+/* 1 once after prism committed a composition itself on an internal focus move (the host's IME still holds it), then 0:
+ * tell the IME to discard it (ImmNotifyIME(CPS_CANCEL), or the platform's equivalent). 0 for a NULL tree. */
+uint8_t prism_tree_take_composition_cancel(PrismTree* t);
 /* Show a host-owned w x h pixel buffer in an Image: `pixels` points at `len` uint32_t, row-major
  * 0x00RRGGBB. The buffer is BORROWED, not copied: it must stay valid and unmoved until the next
  * prism_image_set_pixels / prism_image_clear_pixels on this image or prism_tree_destroy. Calling this
@@ -176,7 +197,7 @@ typedef struct PrismRunOptions {
     uint8_t         _pad0;
     uint16_t        width;        /* non-terminal modes: the cell grid / initial window size */
     uint16_t        height;
-    uint8_t         raw_arrows;   /* terminal: 1 = arrows go to the focused control's on_key instead of moving focus */
+    uint8_t         raw_arrows;   /* terminal: 1 = arrows go to the focused control's on_keystroke instead of moving focus */
     uint8_t         _pad1[5];
     const uint8_t*  quit_keys_ptr;/* terminal: raw bytes that quit the loop. NULL ⇒ { 0x03 } (Ctrl-C); non-NULL with
                                      quit_keys_len == 0 is a DELIBERATE empty set (Escape-only — the caller opted out

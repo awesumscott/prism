@@ -16,7 +16,7 @@
 //! Every process it starts is in one kill-on-close job object and is terminated on the way out, so a failed or
 //! crashed run leaves no window behind. Exit code: 0 only when no check failed.
 //!
-//! `--web-demo EXE` (tracker 01M8XMCPN, docs/desktop-host.md) drives the desktop window host instead: `web_demo --mode window`
+//! `--web-demo EXE` (tracker 01M8XMCPN, desktop-host.md) drives the desktop window host instead: `web_demo --mode window`
 //! built with `-Ddesktop=wgz`. It asserts the window opens and renders (a PrintWindow capture of many colours, whose
 //! animated picture changes between captures), that posted mouse and character messages reach the program (a click on
 //! the TextInput and two posted characters change its row; a click on Pause freezes the picture), and that a posted
@@ -26,6 +26,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const proc = @import("win32_proc.zig");
 
 // ── Win32 surface (only what this tool uses) ─────────────────────────────────────────────────────────
 
@@ -37,43 +38,6 @@ const RECT = extern struct { left: i32, top: i32, right: i32, bottom: i32 };
 const POINT = extern struct { x: i32, y: i32 };
 const WNDENUMPROC = *const fn (?HWND, isize) callconv(.winapi) BOOL;
 
-const STARTUPINFOW = extern struct {
-    cb: u32 = @sizeOf(STARTUPINFOW),
-    lpReserved: ?[*:0]u16 = null,
-    lpDesktop: ?[*:0]u16 = null,
-    lpTitle: ?[*:0]u16 = null,
-    dwX: u32 = 0,
-    dwY: u32 = 0,
-    dwXSize: u32 = 0,
-    dwYSize: u32 = 0,
-    dwXCountChars: u32 = 0,
-    dwYCountChars: u32 = 0,
-    dwFillAttribute: u32 = 0,
-    dwFlags: u32 = 0,
-    wShowWindow: u16 = 0,
-    cbReserved2: u16 = 0,
-    lpReserved2: ?*u8 = null,
-    hStdInput: ?HANDLE = null,
-    hStdOutput: ?HANDLE = null,
-    hStdError: ?HANDLE = null,
-};
-const PROCESS_INFORMATION = extern struct { hProcess: ?HANDLE = null, hThread: ?HANDLE = null, dwProcessId: u32 = 0, dwThreadId: u32 = 0 };
-const JOBOBJECT_EXTENDED_LIMIT_INFORMATION = extern struct {
-    per_process_user_time: i64 = 0,
-    per_job_user_time: i64 = 0,
-    limit_flags: u32 = 0,
-    min_working_set: usize = 0,
-    max_working_set: usize = 0,
-    active_process_limit: u32 = 0,
-    affinity: usize = 0,
-    priority_class: u32 = 0,
-    scheduling_class: u32 = 0,
-    io_counters: [6]u64 = @splat(0),
-    process_memory_limit: usize = 0,
-    job_memory_limit: usize = 0,
-    peak_process_memory: usize = 0,
-    peak_job_memory: usize = 0,
-};
 const BITMAPINFOHEADER = extern struct {
     size: u32 = @sizeOf(BITMAPINFOHEADER),
     width: i32,
@@ -99,14 +63,10 @@ const TCITEMW = extern struct {
     lParam: isize,
 };
 
-extern "kernel32" fn CreateProcessW(?[*:0]const u16, ?[*:0]u16, ?*anyopaque, ?*anyopaque, BOOL, u32, ?*anyopaque, ?[*:0]const u16, *STARTUPINFOW, *PROCESS_INFORMATION) callconv(.winapi) BOOL;
 extern "kernel32" fn TerminateProcess(HANDLE, u32) callconv(.winapi) BOOL;
 extern "kernel32" fn WaitForSingleObject(HANDLE, u32) callconv(.winapi) u32;
 extern "kernel32" fn GetExitCodeProcess(HANDLE, *u32) callconv(.winapi) BOOL;
 extern "kernel32" fn CloseHandle(HANDLE) callconv(.winapi) BOOL;
-extern "kernel32" fn CreateJobObjectW(?*anyopaque, ?[*:0]const u16) callconv(.winapi) ?HANDLE;
-extern "kernel32" fn SetInformationJobObject(HANDLE, i32, *anyopaque, u32) callconv(.winapi) BOOL;
-extern "kernel32" fn AssignProcessToJobObject(HANDLE, HANDLE) callconv(.winapi) BOOL;
 extern "kernel32" fn VirtualAllocEx(HANDLE, ?*anyopaque, usize, u32, u32) callconv(.winapi) ?*anyopaque;
 extern "kernel32" fn VirtualFreeEx(HANDLE, *anyopaque, usize, u32) callconv(.winapi) BOOL;
 extern "kernel32" fn WriteProcessMemory(HANDLE, *anyopaque, *const anyopaque, usize, ?*usize) callconv(.winapi) BOOL;
@@ -186,7 +146,7 @@ var n_skip: u32 = 0;
 
 fn out(comptime fmt: []const u8, args: anytype) void {
     var buf: [2048]u8 = undefined;
-    const s = std.mem.print(&buf, fmt, args) catch buf[0..];
+    const s = proc.boundedPrint(&buf, fmt, args);
     if (GetStdHandle(@bitCast(@as(i32, -11)))) |h| _ = WriteFile(h, s.ptr, @intCast(s.len), null, null);
 }
 
@@ -272,13 +232,6 @@ fn wide(alloc: Allocator, s: []const u8) ![:0]u16 {
 
 var job: ?HANDLE = null;
 
-fn makeJob() void {
-    const j = CreateJobObjectW(null, null) orelse return;
-    var info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = .{ .limit_flags = 0x2000 }; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-    if (SetInformationJobObject(j, 9, &info, @sizeOf(@TypeOf(info))) == 0) return;
-    job = j;
-}
-
 const Proc = struct {
     h: HANDLE,
     pid: u32,
@@ -304,19 +257,20 @@ const Proc = struct {
 };
 
 fn launch(alloc: Allocator, name: []const u8, exe: []const u8, extra: []const u8, cwd: ?[]const u8) ?Proc {
-    const cmd = std.mem.print(alloc.alloc(u8, exe.len + extra.len + 8) catch return null, "\"{s}\" {s}", .{ exe, extra }) catch return null;
-    const cmd_w = wide(alloc, cmd) catch return null;
+    var cmd = std.ArrayList(u8).empty;
+    proc.quoteArg(alloc, &cmd, exe) catch return null;
+    cmd.append(alloc, ' ') catch return null;
+    cmd.appendSlice(alloc, extra) catch return null;
+    const cmd_w = wide(alloc, cmd.items) catch return null;
     const cwd_w: ?[:0]u16 = if (cwd) |c| wide(alloc, c) catch return null else null;
-    var si: STARTUPINFOW = .{ .dwFlags = 1, .wShowWindow = 4 }; // STARTF_USESHOWWINDOW, SW_SHOWNOACTIVATE
-    var pi: PROCESS_INFORMATION = .{};
-    if (CreateProcessW(null, cmd_w.ptr, null, null, 0, 0, null, if (cwd_w) |c| c.ptr else null, &si, &pi) == 0) {
-        check(false, "{s}: CreateProcess failed for {s}", .{ name, exe });
+    var si = proc.startupInfo();
+    si.dwFlags = 1; // STARTF_USESHOWWINDOW
+    si.wShowWindow = 4; // SW_SHOWNOACTIVATE
+    const launched = proc.launchInJob(job.?, cmd_w, if (cwd_w) |c| c.ptr else null, &si, .{}) catch |e| {
+        check(false, "{s}: {s} for {s}", .{ name, if (e == error.AssignFailed) "AssignProcessToJobObject failed (child terminated)" else "CreateProcess failed", exe });
         return null;
-    }
-    if (pi.hThread) |t| _ = CloseHandle(t);
-    const ph = pi.hProcess.?;
-    if (job) |j| _ = AssignProcessToJobObject(j, ph);
-    return .{ .h = ph, .pid = pi.dwProcessId, .name = name };
+    };
+    return .{ .h = launched.process, .pid = launched.pid, .name = name };
 }
 
 /// The visible top-level window of class `class` that belongs to `p`, polled up to `ms`.
@@ -457,10 +411,10 @@ fn encodePng(alloc: Allocator, rgb: []const u8, w: u32, h: u32) ![]u8 {
     return pw.written();
 }
 
-fn writeFile(alloc: Allocator, path: []const u8, bytes: []const u8) bool {
+fn writeFile(alloc: Allocator, maybe_path: ?[]const u8, bytes: []const u8) bool {
+    const path = maybe_path orelse return false;
     const pw = wide(alloc, path) catch return false;
-    const h = CreateFileW(pw.ptr, 0x40000000, 0, null, 2, 0x80, null) orelse return false; // GENERIC_WRITE, CREATE_ALWAYS
-    if (@intFromPtr(h) == std.math.maxInt(usize)) return false;
+    const h = proc.validHandle(CreateFileW(pw.ptr, 0x40000000, 0, null, 2, 0x80, null)) orelse return false; // GENERIC_WRITE, CREATE_ALWAYS
     defer _ = CloseHandle(h);
     var off: usize = 0;
     while (off < bytes.len) {
@@ -493,7 +447,8 @@ fn fail(comptime fmt: []const u8, args: anytype) ?Shot {
 }
 
 /// PrintWindow(PW_RENDERFULLCONTENT) of `hwnd` into `path`. Also asserts the capture is not one flat colour.
-fn capturePng(alloc: Allocator, hwnd: HWND, path: []const u8) ?Shot {
+fn capturePng(alloc: Allocator, hwnd: HWND, maybe_path: ?[]const u8) ?Shot {
+    const path = maybe_path orelse return fail("capture: the output path could not be built (out of memory)", .{});
     var r: RECT = undefined;
     if (GetWindowRect(hwnd, &r) == 0) return fail("capture {s}: GetWindowRect failed", .{path});
     const w: u32 = @intCast(@max(r.right - r.left, 0));
@@ -776,9 +731,9 @@ fn swapClick(alloc: Allocator, win: HWND, log: HWND, tag: []const u8) void {
 
 // ── one gallery exe ──────────────────────────────────────────────────────────────────────────────────
 
-fn outPath(alloc: Allocator, dir: []const u8, comptime fmt: []const u8, args: anytype) []const u8 {
-    const body = std.mem.print(alloc.alloc(u8, 256) catch return "x.png", fmt, args) catch return "x.png";
-    return std.mem.print(alloc.alloc(u8, dir.len + body.len + 2) catch return "x.png", "{s}\\{s}", .{ dir, body }) catch "x.png";
+/// `dir\\<fmt>`, or null when the allocation fails (the caller fails its check; no bare name in the cwd).
+fn outPath(alloc: Allocator, dir: []const u8, comptime fmt: []const u8, args: anytype) ?[]const u8 {
+    return std.fmt.allocPrint(alloc, "{s}\\" ++ fmt, .{dir} ++ args) catch null;
 }
 
 fn driveGallery(alloc: Allocator, tag: []const u8, exe: []const u8, dir: []const u8) void {
@@ -815,7 +770,7 @@ fn driveGallery(alloc: Allocator, tag: []const u8, exe: []const u8, dir: []const
         const shot = capturePng(alloc, win, outPath(alloc, dir, "{s}-{d:0>2}-{s}.png", .{ tag, i, slug(alloc, t) }));
         const kids = visibleChildren(alloc, win);
         checkPageLayout(tag, t, kids, shot, win);
-        _ = writeFile(alloc, outPath(alloc, dir, "{s}-{d:0>2}-{s}-layout.txt", .{ tag, i, slug(alloc, t) }), layoutText(alloc, kids));
+        check(writeFile(alloc, outPath(alloc, dir, "{s}-{d:0>2}-{s}-layout.txt", .{ tag, i, slug(alloc, t) }), layoutText(alloc, kids)), "{s}: page {d} '{s}': the layout text was saved", .{ tag, i, t });
         if (std.mem.eql(u8, t, "W32 Cursor")) cursor_page = i;
     }
     check(p.exitCode() == null, "{s}: still alive after the page walk", .{tag});
@@ -1072,8 +1027,9 @@ fn driveWebDemoMinimizedClose(alloc: Allocator, exe: []const u8) void {
 // ── win ─────────────────────────────────────────────────────────────────────────────────────────────
 
 const usage =
-    \\usage: win32-drive --out DIR --gallery EXE --nomanifest EXE [--trk-gui EXE [--trk-args "..."] [--trk-cwd DIR]]
-    \\  Windows paths. DIR is created if missing (one level). --trk-gui is optional; item 19 SKIPs without it.
+    \\usage: win32-drive --out DIR [--gallery EXE --nomanifest EXE [--trk-gui EXE [--trk-args "..."] [--trk-cwd DIR]]] [--web-demo EXE]
+    \\  Windows paths. DIR is created if missing (one level). --gallery and --nomanifest go together; give them, --web-demo, or both.
+    \\  --trk-gui is optional; item 19 SKIPs without it. --web-demo drives the desktop window host.
     \\
 ;
 
@@ -1103,7 +1059,10 @@ pub fn main(init: std.process.Init) !u8 {
         return 2;
     }
     _ = SetProcessDpiAwarenessContext(-4); // per-monitor v2, so window rects and captures are physical pixels
-    makeJob();
+    job = proc.createKillOnCloseJob() catch {
+        out("win32-drive: cannot create the kill-on-close job object; refusing to start processes outside one\n", .{});
+        return 2;
+    };
     if (wide(alloc, dir.?)) |w| _ = CreateDirectoryW(w.ptr, null) else |_| {}
 
     if (gallery) |g| {

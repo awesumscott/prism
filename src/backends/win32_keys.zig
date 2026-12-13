@@ -6,149 +6,24 @@
 //!
 //! A key message carries a hardware scancode in `lParam` bits 16-23 and an "extended" flag in bit 24
 //! (the `E0` prefix of PC scancode set 1). Together they are the physical key, independent of layout
-//! and of the VK a layout produced, which is exactly `prism.Key`'s vocabulary.
+//! and of the VK a layout produced, which is exactly `prism.Key`'s vocabulary. wgz decodes them.
 
 const std = @import("std");
+const w32 = @import("win32_consts.zig");
 const prism = @import("prism");
 
 const Key = prism.Key;
 const KeyEdge = prism.KeyEdge;
 
-/// A scancode with its extended flag as bit 8: `0x1C` is Enter, `0x11C` the numpad's Enter.
-pub const Scancode = u9;
+/// The scancode decoder is wgz's (`wgz_input`: set-1 table, the lParam fields, the fake Shift, repeat); prism keeps only the
+/// map from wgz's `Key` to its own, the `wgz_key_map` module `desktop_wgz.zig` shares.
+const input = @import("wgz_input");
+const key_map = @import("wgz_key_map");
 
-const Entry = struct { sc: Scancode, key: Key };
-
-const ext: Scancode = 0x100;
-
-/// PC scancode set 1, as Windows reports it. Anything absent maps to null (Pause, PrintScreen, media
-/// keys, and the fake `E0 2A` / `E0 36` shifts the OS wraps around Shift+navigation).
-const table = [_]Entry{
-    .{ .sc = 0x01, .key = .escape },
-    .{ .sc = 0x02, .key = .digit1 },
-    .{ .sc = 0x03, .key = .digit2 },
-    .{ .sc = 0x04, .key = .digit3 },
-    .{ .sc = 0x05, .key = .digit4 },
-    .{ .sc = 0x06, .key = .digit5 },
-    .{ .sc = 0x07, .key = .digit6 },
-    .{ .sc = 0x08, .key = .digit7 },
-    .{ .sc = 0x09, .key = .digit8 },
-    .{ .sc = 0x0A, .key = .digit9 },
-    .{ .sc = 0x0B, .key = .digit0 },
-    .{ .sc = 0x0C, .key = .minus },
-    .{ .sc = 0x0D, .key = .equal },
-    .{ .sc = 0x0E, .key = .backspace },
-    .{ .sc = 0x0F, .key = .tab },
-    .{ .sc = 0x10, .key = .q },
-    .{ .sc = 0x11, .key = .w },
-    .{ .sc = 0x12, .key = .e },
-    .{ .sc = 0x13, .key = .r },
-    .{ .sc = 0x14, .key = .t },
-    .{ .sc = 0x15, .key = .y },
-    .{ .sc = 0x16, .key = .u },
-    .{ .sc = 0x17, .key = .i },
-    .{ .sc = 0x18, .key = .o },
-    .{ .sc = 0x19, .key = .p },
-    .{ .sc = 0x1A, .key = .bracket_left },
-    .{ .sc = 0x1B, .key = .bracket_right },
-    .{ .sc = 0x1C, .key = .enter },
-    .{ .sc = 0x1D, .key = .control_left },
-    .{ .sc = 0x1E, .key = .a },
-    .{ .sc = 0x1F, .key = .s },
-    .{ .sc = 0x20, .key = .d },
-    .{ .sc = 0x21, .key = .f },
-    .{ .sc = 0x22, .key = .g },
-    .{ .sc = 0x23, .key = .h },
-    .{ .sc = 0x24, .key = .j },
-    .{ .sc = 0x25, .key = .k },
-    .{ .sc = 0x26, .key = .l },
-    .{ .sc = 0x27, .key = .semicolon },
-    .{ .sc = 0x28, .key = .quote },
-    .{ .sc = 0x29, .key = .backquote },
-    .{ .sc = 0x2A, .key = .shift_left },
-    .{ .sc = 0x2B, .key = .backslash },
-    .{ .sc = 0x2C, .key = .z },
-    .{ .sc = 0x2D, .key = .x },
-    .{ .sc = 0x2E, .key = .c },
-    .{ .sc = 0x2F, .key = .v },
-    .{ .sc = 0x30, .key = .b },
-    .{ .sc = 0x31, .key = .n },
-    .{ .sc = 0x32, .key = .m },
-    .{ .sc = 0x33, .key = .comma },
-    .{ .sc = 0x34, .key = .period },
-    .{ .sc = 0x35, .key = .slash },
-    .{ .sc = 0x36, .key = .shift_right },
-    .{ .sc = 0x37, .key = .numpad_multiply },
-    .{ .sc = 0x38, .key = .alt_left },
-    .{ .sc = 0x39, .key = .space },
-    .{ .sc = 0x3A, .key = .caps_lock },
-    .{ .sc = 0x3B, .key = .f1 },
-    .{ .sc = 0x3C, .key = .f2 },
-    .{ .sc = 0x3D, .key = .f3 },
-    .{ .sc = 0x3E, .key = .f4 },
-    .{ .sc = 0x3F, .key = .f5 },
-    .{ .sc = 0x40, .key = .f6 },
-    .{ .sc = 0x41, .key = .f7 },
-    .{ .sc = 0x42, .key = .f8 },
-    .{ .sc = 0x43, .key = .f9 },
-    .{ .sc = 0x44, .key = .f10 },
-    .{ .sc = 0x47, .key = .numpad7 },
-    .{ .sc = 0x48, .key = .numpad8 },
-    .{ .sc = 0x49, .key = .numpad9 },
-    .{ .sc = 0x4A, .key = .numpad_subtract },
-    .{ .sc = 0x4B, .key = .numpad4 },
-    .{ .sc = 0x4C, .key = .numpad5 },
-    .{ .sc = 0x4D, .key = .numpad6 },
-    .{ .sc = 0x4E, .key = .numpad_add },
-    .{ .sc = 0x4F, .key = .numpad1 },
-    .{ .sc = 0x50, .key = .numpad2 },
-    .{ .sc = 0x51, .key = .numpad3 },
-    .{ .sc = 0x52, .key = .numpad0 },
-    .{ .sc = 0x53, .key = .numpad_decimal },
-    .{ .sc = 0x56, .key = .intl_backslash },
-    .{ .sc = 0x57, .key = .f11 },
-    .{ .sc = 0x58, .key = .f12 },
-    .{ .sc = 0x59, .key = .numpad_equal },
-    .{ .sc = 0x73, .key = .intl_ro },
-    // extended (E0-prefixed)
-    .{ .sc = ext | 0x1C, .key = .numpad_enter },
-    .{ .sc = ext | 0x1D, .key = .control_right },
-    .{ .sc = ext | 0x35, .key = .numpad_divide },
-    .{ .sc = ext | 0x38, .key = .alt_right },
-    .{ .sc = ext | 0x47, .key = .home },
-    .{ .sc = ext | 0x48, .key = .arrow_up },
-    .{ .sc = ext | 0x49, .key = .page_up },
-    .{ .sc = ext | 0x4B, .key = .arrow_left },
-    .{ .sc = ext | 0x4D, .key = .arrow_right },
-    .{ .sc = ext | 0x4F, .key = .end },
-    .{ .sc = ext | 0x50, .key = .arrow_down },
-    .{ .sc = ext | 0x51, .key = .page_down },
-    .{ .sc = ext | 0x52, .key = .insert },
-    .{ .sc = ext | 0x53, .key = .delete },
-    .{ .sc = ext | 0x5B, .key = .meta_left },
-    .{ .sc = ext | 0x5C, .key = .meta_right },
-    .{ .sc = ext | 0x5D, .key = .context_menu }, // VK_APPS
-};
-
-const lookup: [512]?Key = blk: {
-    var t: [512]?Key = @splat(null);
-    for (table) |e| {
-        if (t[e.sc] != null) @compileError("win32_keys: a scancode is listed twice");
-        t[e.sc] = e.key;
-    }
-    break :blk t;
-};
-
-/// The physical key at a scancode, or null for one `prism.Key` does not name.
-pub fn keyFromScancode(sc: Scancode) ?Key {
-    return lookup[sc];
-}
-
-/// The scancode (low byte) and extended flag (bit 8) of a WM_KEYDOWN/WM_KEYUP `lParam`.
-pub fn scancodeFromLParam(lparam: isize) Scancode {
-    const bits: usize = @bitCast(lparam);
-    const code: Scancode = @intCast((bits >> 16) & 0xFF);
-    return if ((bits >> 24) & 1 != 0) code | ext else code;
+/// The physical key at a scancode and its extended (`E0`) flag, or null for one `prism.Key` does not name (including the
+/// fake `E0 2A` / `E0 36` shifts the OS wraps around Shift+navigation, which wgz's table leaves unidentified).
+pub fn keyFromScancode(scan: u8, extended: bool) ?Key {
+    return key_map.key(input.keyFromScan(scan, extended));
 }
 
 /// What a WM_KEYDOWN/WM_KEYUP became.
@@ -157,9 +32,9 @@ pub const Decoded = struct { key: Key, action: prism.KeyAction };
 /// A key message as an edge, before modifiers: null when its key is unnamed. A WM_KEYDOWN whose
 /// "previous key state" bit (30) is set is an auto-repeat; a WM_KEYUP is an up whatever its bits say.
 pub fn decode(is_down: bool, lparam: isize) ?Decoded {
-    const key = keyFromScancode(scancodeFromLParam(lparam)) orelse return null;
-    const bits: usize = @bitCast(lparam);
-    const action: prism.KeyAction = if (!is_down) .up else if ((bits >> 30) & 1 != 0) .repeat else .down;
+    const key = keyFromScancode(input.scanFromLParam(lparam), input.extendedFromLParam(lparam)) orelse return null;
+    const phase: input.KeyPhase = if (is_down) .down else .up;
+    const action: prism.KeyAction = if (!is_down) .up else if (input.isRepeat(phase, lparam)) .repeat else .down;
     return .{ .key = key, .action = action };
 }
 
@@ -170,13 +45,6 @@ pub fn passesToTranslate(consumed: bool) bool {
     return !consumed;
 }
 
-pub const WM_KEYDOWN: u32 = 0x0100;
-pub const WM_KEYUP: u32 = 0x0101;
-pub const WM_SYSKEYDOWN: u32 = 0x0104;
-pub const WM_SYSKEYUP: u32 = 0x0105;
-pub const VK_PRIOR: usize = 0x21; // PgUp
-pub const VK_NEXT: usize = 0x22; // PgDn
-
 /// Whether a key message is a physical-key EDGE the top-level window routes, and which: true = a down, false = an up,
 /// null = not routed. A key released while Alt is held arrives as `WM_SYSKEYUP`, not `WM_KEYUP`, so the up must be routed
 /// too or a consumer whose key was consumed on its down (before Alt) is never told it ended. An up is safe to route
@@ -185,8 +53,8 @@ pub const VK_NEXT: usize = 0x22; // PgDn
 /// mnemonics, Alt-F4), and routing it would let a control swallow those.
 pub fn edgeOf(msg: u32) ?bool {
     return switch (msg) {
-        WM_KEYDOWN => true,
-        WM_KEYUP, WM_SYSKEYUP => false,
+        w32.WM_KEYDOWN => true,
+        w32.WM_KEYUP, w32.WM_SYSKEYUP => false,
         else => null,
     };
 }
@@ -204,29 +72,56 @@ pub fn dispatch(ctx: anytype, msg: u32, wparam: usize, lparam: isize, to_top_lev
             if (!passesToTranslate(ctx.edge(is_down, lparam))) return .swallow;
         }
     }
-    if (msg == WM_KEYDOWN and (wparam == VK_PRIOR or wparam == VK_NEXT)) {
-        if (ctx.pageLog(wparam == VK_PRIOR)) return .swallow;
+    if (msg == w32.WM_KEYDOWN and (wparam == w32.VK_PRIOR or wparam == w32.VK_NEXT)) {
+        if (ctx.pageLog(wparam == w32.VK_PRIOR)) return .swallow;
     }
     return .pass;
 }
 
-pub const VK_C: usize = 0x43;
-
-/// The key a native list's Ctrl+C reaches the control's `on_key` as: ETX (3), the byte a terminal delivers for
-/// the chord, so one handler serves both projections. Only an unmodified Ctrl+C (no Shift, Alt) on a key DOWN;
+/// The keystroke a native list's Ctrl+C reaches the control's `on_keystroke` as: the chord Ctrl+C, the one a
+/// terminal delivers, so one handler serves both projections. Only an unmodified Ctrl+C (no Shift, Alt) on a key DOWN;
 /// null for anything else. The OS ListView does nothing with Ctrl+C itself, and Ctrl+A / Ctrl+X stay the OS's.
-pub fn listCopyKey(msg: u32, wparam: usize, mods: prism.Mods) ?u21 {
-    if (msg != WM_KEYDOWN or wparam != VK_C) return null;
+pub fn listCopyChord(msg: u32, wparam: usize, mods: prism.Mods) ?prism.Keystroke {
+    if (msg != w32.WM_KEYDOWN or wparam != w32.VK_C) return null;
     if (!mods.ctrl or mods.shift or mods.alt) return null;
-    return 3;
+    return prism.Keystroke.with(.c, .{ .ctrl = true });
+}
+
+/// The arrow a virtual-key code names, or null. Arrows generate no WM_CHAR, so every window procedure maps the VK itself.
+pub fn arrowKey(vk: usize) ?Key {
+    return switch (vk) {
+        w32.VK_UP => .arrow_up,
+        w32.VK_DOWN => .arrow_down,
+        w32.VK_LEFT => .arrow_left,
+        w32.VK_RIGHT => .arrow_right,
+        else => null,
+    };
+}
+
+/// The keystroke a WM_KEYDOWN of a navigation key (an arrow, Home, End, Delete: none produces a WM_CHAR that carries it)
+/// reaches an owner-draw composite as, with the live modifiers (named keys carry theirs, so Shift+Left selects); null for any other VK.
+pub fn navKeystroke(vk: usize, mods: prism.Mods) ?prism.Keystroke {
+    const k: Key = arrowKey(vk) orelse switch (vk) {
+        w32.VK_HOME => .home,
+        w32.VK_END => .end,
+        w32.VK_DELETE => .delete,
+        else => return null,
+    };
+    return prism.Keystroke.fromKey(k, mods);
+}
+
+/// A folded WM_CHAR scalar as a `Keystroke`: a control code is its chord (Enter, Tab, Ctrl+C), anything else text; null for
+/// a scalar that is neither (a C1 code).
+pub fn charKeystroke(cp: u21) ?prism.Keystroke {
+    return prism.Keystroke.fromTyped(cp);
 }
 
 /// What the pump does with a key message aimed at a focused native child: a Ctrl+C is offered to the child's
-/// control through `ctx.listKey(code) bool` (false when the child is not a list or its `on_key` declines); a
+/// control through `ctx.listKey(ks) bool` (false when the child is not a list or its `on_keystroke` declines); a
 /// taken chord is swallowed whole, so the OS control never sees it. Everything else passes.
 pub fn dispatchChildChord(ctx: anytype, msg: u32, wparam: usize, mods: prism.Mods) Outcome {
-    const code = listCopyKey(msg, wparam, mods) orelse return .pass;
-    return if (ctx.listKey(code)) .swallow else .pass;
+    const ks = listCopyChord(msg, wparam, mods) orelse return .pass;
+    return if (ctx.listKey(ks)) .swallow else .pass;
 }
 
 pub fn edge(d: Decoded, mods: prism.Mods) KeyEdge {
@@ -238,38 +133,48 @@ pub fn edge(d: Decoded, mods: prism.Mods) KeyEdge {
 const testing = std.testing;
 
 test "keyFromScancode: known scancodes map to their keys, plain and extended apart" {
-    try testing.expectEqual(@as(?Key, .a), keyFromScancode(0x1E));
-    try testing.expectEqual(@as(?Key, .escape), keyFromScancode(0x01));
-    try testing.expectEqual(@as(?Key, .digit0), keyFromScancode(0x0B));
-    try testing.expectEqual(@as(?Key, .enter), keyFromScancode(0x1C));
-    try testing.expectEqual(@as(?Key, .numpad_enter), keyFromScancode(ext | 0x1C));
-    try testing.expectEqual(@as(?Key, .numpad8), keyFromScancode(0x48));
-    try testing.expectEqual(@as(?Key, .arrow_up), keyFromScancode(ext | 0x48));
-    try testing.expectEqual(@as(?Key, .control_left), keyFromScancode(0x1D));
-    try testing.expectEqual(@as(?Key, .control_right), keyFromScancode(ext | 0x1D));
+    try testing.expectEqual(@as(?Key, .a), keyFromScancode(0x1E, false));
+    try testing.expectEqual(@as(?Key, .escape), keyFromScancode(0x01, false));
+    try testing.expectEqual(@as(?Key, .digit0), keyFromScancode(0x0B, false));
+    try testing.expectEqual(@as(?Key, .enter), keyFromScancode(0x1C, false));
+    try testing.expectEqual(@as(?Key, .numpad_enter), keyFromScancode(0x1C, true));
+    try testing.expectEqual(@as(?Key, .numpad8), keyFromScancode(0x48, false));
+    try testing.expectEqual(@as(?Key, .arrow_up), keyFromScancode(0x48, true));
+    try testing.expectEqual(@as(?Key, .arrow_left), keyFromScancode(0x4B, true));
+    try testing.expectEqual(@as(?Key, .arrow_right), keyFromScancode(0x4D, true));
+    try testing.expectEqual(@as(?Key, .arrow_down), keyFromScancode(0x50, true));
+    try testing.expectEqual(@as(?Key, .control_left), keyFromScancode(0x1D, false));
+    try testing.expectEqual(@as(?Key, .control_right), keyFromScancode(0x1D, true));
+    try testing.expectEqual(@as(?Key, .context_menu), keyFromScancode(0x5D, true));
+    try testing.expectEqual(@as(?Key, .intl_ro), keyFromScancode(0x73, false)); // the JIS / ABNT2 key left of right Shift
 }
 
-test "keyFromScancode: an unassigned scancode, or the wrong extended flag, is null" {
-    try testing.expectEqual(@as(?Key, null), keyFromScancode(0x00));
-    try testing.expectEqual(@as(?Key, null), keyFromScancode(0x5F)); // unassigned
-    try testing.expectEqual(@as(?Key, null), keyFromScancode(ext | 0x2A)); // the fake shift around Shift+Home
-    try testing.expectEqual(@as(?Key, null), keyFromScancode(ext | 0x1E)); // 'A' has no E0 form
-    try testing.expectEqual(@as(?Key, null), keyFromScancode(0x1D | ext | 0x80)); // out of the used range
+test "keyFromScancode: an unassigned scancode, a fake Shift, or a key prism has none for is null" {
+    try testing.expectEqual(@as(?Key, null), keyFromScancode(0x00, false));
+    try testing.expectEqual(@as(?Key, null), keyFromScancode(0x5F, false)); // unassigned
+    try testing.expectEqual(@as(?Key, null), keyFromScancode(0x2A, true)); // the fake shift around Shift+Home
+    try testing.expectEqual(@as(?Key, null), keyFromScancode(0x36, true));
+    try testing.expect(input.isFakeShift(0x2A, true) and !input.isFakeShift(0x2A, false));
+    try testing.expectEqual(@as(?Key, null), keyFromScancode(0x1E, true)); // 'A' has no E0 form
+    try testing.expectEqual(@as(?Key, null), keyFromScancode(0x45, false)); // Pause: wgz names it, prism does not
+    try testing.expectEqual(@as(?Key, null), keyFromScancode(0x7D, false)); // the JIS yen key
 }
 
 test "keyFromScancode: every Key is reachable from exactly one scancode" {
     var seen: [Key.count]u8 = @splat(0);
-    for (lookup) |k| if (k) |key| {
-        seen[@backingInt(key)] += 1;
+    for ([2]bool{ false, true }) |extended| for (0..256) |sc| {
+        if (keyFromScancode(@intCast(sc), extended)) |key| seen[@backingInt(key)] += 1;
     };
     for (seen) |n| try testing.expectEqual(@as(u8, 1), n);
 }
 
-test "scancodeFromLParam: bits 16-23 are the code, bit 24 the extended flag" {
-    try testing.expectEqual(@as(Scancode, 0x1E), scancodeFromLParam(0x001E_0001));
-    try testing.expectEqual(@as(Scancode, ext | 0x48), scancodeFromLParam(0x0148_0001));
+test "lParam fields come from wgz: bits 16-23 the code, bit 24 the extended flag, bit 30 the repeat" {
+    try testing.expectEqual(@as(u8, 0x1E), input.scanFromLParam(0x001E_0001));
+    try testing.expect(!input.extendedFromLParam(0x001E_0001));
+    try testing.expectEqual(@as(u8, 0x48), input.scanFromLParam(0x0148_0001));
+    try testing.expect(input.extendedFromLParam(0x0148_0001));
     // Repeat count, previous-state and transition bits do not leak into the code.
-    try testing.expectEqual(@as(Scancode, 0x1E), scancodeFromLParam(@as(isize, @bitCast(@as(usize, 0xC01E_FFFF)))));
+    try testing.expectEqual(@as(u8, 0x1E), input.scanFromLParam(@as(isize, @bitCast(@as(usize, 0xC01E_FFFF)))));
 }
 
 test "decode: down, repeat from the previous-state bit, up from the message kind; unnamed key is null" {
@@ -281,6 +186,12 @@ test "decode: down, repeat from the previous-state bit, up from the message kind
     try testing.expectEqual(Decoded{ .key = .a, .action = .up }, decode(false, a_up).?);
     try testing.expectEqual(Decoded{ .key = .a, .action = .up }, decode(false, a_down).?);
     try testing.expectEqual(@as(?Decoded, null), decode(true, 0x0000_0001)); // scancode 0
+    // Numpad Enter vs Enter, an extended arrow, IntlRo, and the fake Shift (E0 2A) all through the lParam.
+    try testing.expectEqual(Decoded{ .key = .enter, .action = .down }, decode(true, 0x001C_0001).?);
+    try testing.expectEqual(Decoded{ .key = .numpad_enter, .action = .down }, decode(true, 0x011C_0001).?);
+    try testing.expectEqual(Decoded{ .key = .arrow_up, .action = .repeat }, decode(true, 0x4148_0001).?);
+    try testing.expectEqual(Decoded{ .key = .intl_ro, .action = .down }, decode(true, 0x0073_0001).?);
+    try testing.expectEqual(@as(?Decoded, null), decode(true, 0x012A_0001));
 }
 
 test "a consumed down is not translated (no WM_CHAR for it); an unconsumed one is" {
@@ -321,63 +232,63 @@ const FakeCtx = struct {
 };
 
 test "edgeOf: WM_SYSKEYUP is an up edge (a key released under Alt); WM_SYSKEYDOWN is the system's, not routed" {
-    try testing.expectEqual(@as(?bool, true), edgeOf(WM_KEYDOWN));
-    try testing.expectEqual(@as(?bool, false), edgeOf(WM_KEYUP));
-    try testing.expectEqual(@as(?bool, false), edgeOf(WM_SYSKEYUP));
-    try testing.expectEqual(@as(?bool, null), edgeOf(WM_SYSKEYDOWN));
+    try testing.expectEqual(@as(?bool, true), edgeOf(w32.WM_KEYDOWN));
+    try testing.expectEqual(@as(?bool, false), edgeOf(w32.WM_KEYUP));
+    try testing.expectEqual(@as(?bool, false), edgeOf(w32.WM_SYSKEYUP));
+    try testing.expectEqual(@as(?bool, null), edgeOf(w32.WM_SYSKEYDOWN));
     try testing.expectEqual(@as(?bool, null), edgeOf(0x0102)); // WM_CHAR
 }
 
 test "dispatch: a WM_SYSKEYUP reaches the edge router as an up, and is swallowed only when a consumer took it" {
     var c = FakeCtx{};
-    try testing.expectEqual(Outcome.pass, dispatch(&c, WM_SYSKEYUP, 0x41, 0x001E_0001, true));
+    try testing.expectEqual(Outcome.pass, dispatch(&c, w32.WM_SYSKEYUP, 0x41, 0x001E_0001, true));
     try testing.expectEqual(@as(u32, 1), c.ups); // delivered as an up
     c.consume_edge = true;
-    try testing.expectEqual(Outcome.swallow, dispatch(&c, WM_SYSKEYUP, 0x41, 0x001E_0001, true));
+    try testing.expectEqual(Outcome.swallow, dispatch(&c, w32.WM_SYSKEYUP, 0x41, 0x001E_0001, true));
     // The opposite: an Alt chord's DOWN never reaches the router, so the system keeps it.
     var d = FakeCtx{ .consume_edge = true };
-    try testing.expectEqual(Outcome.pass, dispatch(&d, WM_SYSKEYDOWN, 0x41, 0x001E_0001, true));
+    try testing.expectEqual(Outcome.pass, dispatch(&d, w32.WM_SYSKEYDOWN, 0x41, 0x001E_0001, true));
     try testing.expectEqual(@as(u32, 0), d.edges);
     // A key aimed at a native child (not the top-level window) is not routed either.
-    try testing.expectEqual(Outcome.pass, dispatch(&d, WM_KEYUP, 0x41, 0x001E_0001, false));
+    try testing.expectEqual(Outcome.pass, dispatch(&d, w32.WM_KEYUP, 0x41, 0x001E_0001, false));
     try testing.expectEqual(@as(u32, 0), d.edges);
 }
 
 test "dispatch: PgUp/PgDn go to the key-edge consumer FIRST; only an unconsumed one pages the log" {
     var taken = FakeCtx{ .consume_edge = true };
-    try testing.expectEqual(Outcome.swallow, dispatch(&taken, WM_KEYDOWN, VK_NEXT, 0x0151_0001, true));
+    try testing.expectEqual(Outcome.swallow, dispatch(&taken, w32.WM_KEYDOWN, w32.VK_NEXT, 0x0151_0001, true));
     try testing.expectEqual(@as(u32, 1), taken.edges);
     try testing.expectEqual(@as(u32, 0), taken.pages); // the consumed edge won; the log did not page
     var free = FakeCtx{};
-    try testing.expectEqual(Outcome.swallow, dispatch(&free, WM_KEYDOWN, VK_PRIOR, 0x0149_0001, true));
+    try testing.expectEqual(Outcome.swallow, dispatch(&free, w32.WM_KEYDOWN, w32.VK_PRIOR, 0x0149_0001, true));
     try testing.expectEqualSlices(u8, "ep", free.order[0..2]); // edge asked first, then the log
     try testing.expectEqual(@as(u32, 1), free.pages);
     // No log to page: the key passes on (translated, dispatched) as before.
     var nolog = FakeCtx{ .page_ok = false };
-    try testing.expectEqual(Outcome.pass, dispatch(&nolog, WM_KEYDOWN, VK_NEXT, 0x0151_0001, true));
+    try testing.expectEqual(Outcome.pass, dispatch(&nolog, w32.WM_KEYDOWN, w32.VK_NEXT, 0x0151_0001, true));
     // Aimed at a focused textarea (not the top level): no edge, just the log paging.
     var ta = FakeCtx{};
-    try testing.expectEqual(Outcome.swallow, dispatch(&ta, WM_KEYDOWN, VK_NEXT, 0x0151_0001, false));
+    try testing.expectEqual(Outcome.swallow, dispatch(&ta, w32.WM_KEYDOWN, w32.VK_NEXT, 0x0151_0001, false));
     try testing.expectEqual(@as(u32, 0), ta.edges);
     try testing.expectEqual(@as(u32, 1), ta.pages);
 }
 
-test "listCopyKey: an unmodified Ctrl+C key-down is ETX; every other chord and message is not" {
+test "listCopyChord: an unmodified Ctrl+C key-down is the chord Ctrl+C; every other chord and message is not" {
     const ctrl = prism.Mods{ .ctrl = true };
-    try testing.expectEqual(@as(?u21, 3), listCopyKey(WM_KEYDOWN, VK_C, ctrl));
-    try testing.expectEqual(@as(?u21, null), listCopyKey(WM_KEYDOWN, VK_C, .{})); // plain C types a letter
-    try testing.expectEqual(@as(?u21, null), listCopyKey(WM_KEYDOWN, VK_C, .{ .ctrl = true, .shift = true }));
-    try testing.expectEqual(@as(?u21, null), listCopyKey(WM_KEYDOWN, VK_C, .{ .ctrl = true, .alt = true })); // AltGr reads as Ctrl+Alt
-    try testing.expectEqual(@as(?u21, null), listCopyKey(WM_KEYDOWN, 0x41, ctrl)); // Ctrl+A stays the OS's
-    try testing.expectEqual(@as(?u21, null), listCopyKey(WM_KEYUP, VK_C, ctrl));
-    try testing.expectEqual(@as(?u21, null), listCopyKey(WM_SYSKEYDOWN, VK_C, ctrl));
+    try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.with(.c, .{ .ctrl = true })), listCopyChord(w32.WM_KEYDOWN, w32.VK_C, ctrl));
+    try testing.expectEqual(@as(?prism.Keystroke, null), listCopyChord(w32.WM_KEYDOWN, w32.VK_C, .{})); // plain C types a letter
+    try testing.expectEqual(@as(?prism.Keystroke, null), listCopyChord(w32.WM_KEYDOWN, w32.VK_C, .{ .ctrl = true, .shift = true }));
+    try testing.expectEqual(@as(?prism.Keystroke, null), listCopyChord(w32.WM_KEYDOWN, w32.VK_C, .{ .ctrl = true, .alt = true })); // AltGr reads as Ctrl+Alt
+    try testing.expectEqual(@as(?prism.Keystroke, null), listCopyChord(w32.WM_KEYDOWN, 0x41, ctrl)); // Ctrl+A stays the OS's
+    try testing.expectEqual(@as(?prism.Keystroke, null), listCopyChord(w32.WM_KEYUP, w32.VK_C, ctrl));
+    try testing.expectEqual(@as(?prism.Keystroke, null), listCopyChord(w32.WM_SYSKEYDOWN, w32.VK_C, ctrl));
 }
 
 const ListFake = struct {
     takes: bool,
-    got: ?u21 = null,
-    fn listKey(self: *ListFake, code: u21) bool {
-        self.got = code;
+    got: ?prism.Keystroke = null,
+    fn listKey(self: *ListFake, ks: prism.Keystroke) bool {
+        self.got = ks;
         return self.takes;
     }
 };
@@ -385,13 +296,44 @@ const ListFake = struct {
 test "dispatchChildChord: Ctrl+C taken by the list is swallowed; declined, or any other key, passes untouched" {
     const ctrl = prism.Mods{ .ctrl = true };
     var taken = ListFake{ .takes = true };
-    try testing.expectEqual(Outcome.swallow, dispatchChildChord(&taken, WM_KEYDOWN, VK_C, ctrl));
-    try testing.expectEqual(@as(?u21, 3), taken.got);
+    try testing.expectEqual(Outcome.swallow, dispatchChildChord(&taken, w32.WM_KEYDOWN, w32.VK_C, ctrl));
+    try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.with(.c, .{ .ctrl = true })), taken.got);
     var declined = ListFake{ .takes = false };
-    try testing.expectEqual(Outcome.pass, dispatchChildChord(&declined, WM_KEYDOWN, VK_C, ctrl));
-    try testing.expectEqual(@as(?u21, 3), declined.got); // it was offered
+    try testing.expectEqual(Outcome.pass, dispatchChildChord(&declined, w32.WM_KEYDOWN, w32.VK_C, ctrl));
+    try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.with(.c, .{ .ctrl = true })), declined.got); // it was offered
     var other = ListFake{ .takes = true };
-    try testing.expectEqual(Outcome.pass, dispatchChildChord(&other, WM_KEYDOWN, VK_C, .{}));
-    try testing.expectEqual(Outcome.pass, dispatchChildChord(&other, WM_KEYUP, VK_C, ctrl));
-    try testing.expectEqual(@as(?u21, null), other.got); // never offered
+    try testing.expectEqual(Outcome.pass, dispatchChildChord(&other, w32.WM_KEYDOWN, w32.VK_C, .{}));
+    try testing.expectEqual(Outcome.pass, dispatchChildChord(&other, w32.WM_KEYUP, w32.VK_C, ctrl));
+    try testing.expectEqual(@as(?prism.Keystroke, null), other.got); // never offered
+}
+
+test "WM_CHAR code points become keystrokes: a control code is its chord, text is text, a Private Use scalar is never an arrow" {
+    const K = prism.Keystroke;
+    try testing.expectEqual(@as(?K, K.key(.enter)), charKeystroke(0x0D));
+    try testing.expectEqual(@as(?K, K.key(.tab)), charKeystroke(0x09));
+    try testing.expectEqual(@as(?K, K.key(.backspace)), charKeystroke(0x08));
+    try testing.expectEqual(@as(?K, K.key(.escape)), charKeystroke(0x1B));
+    try testing.expectEqual(@as(?K, K.with(.c, .{ .ctrl = true })), charKeystroke(0x03));
+    try testing.expectEqual(@as(?K, K.char('a')), charKeystroke('a'));
+    try testing.expectEqual(@as(?K, K.char(0xF003)), charKeystroke(0xF003));
+    try testing.expect(!charKeystroke(0xF003).?.isArrow());
+    try testing.expectEqual(@as(?K, null), charKeystroke(0x85));
+}
+
+test "arrowKey: the four arrow VKs, nothing else" {
+    try testing.expectEqual(@as(?Key, .arrow_up), arrowKey(w32.VK_UP));
+    try testing.expectEqual(@as(?Key, .arrow_down), arrowKey(w32.VK_DOWN));
+    try testing.expectEqual(@as(?Key, .arrow_left), arrowKey(w32.VK_LEFT));
+    try testing.expectEqual(@as(?Key, .arrow_right), arrowKey(w32.VK_RIGHT));
+    try testing.expectEqual(@as(?Key, null), arrowKey(w32.VK_HOME));
+    try testing.expectEqual(@as(?Key, null), arrowKey(0x41));
+}
+
+test "navKeystroke: arrows, Home, End and Delete carry the live modifiers; other VKs are none" {
+    const shift: prism.Mods = .{ .shift = true };
+    try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.with(.arrow_left, shift)), navKeystroke(w32.VK_LEFT, shift));
+    try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.with(.home, .{ .ctrl = true, .shift = true })), navKeystroke(w32.VK_HOME, .{ .ctrl = true, .shift = true }));
+    try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.key(.end)), navKeystroke(w32.VK_END, .{}));
+    try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.key(.delete)), navKeystroke(w32.VK_DELETE, .{}));
+    try testing.expectEqual(@as(?prism.Keystroke, null), navKeystroke(w32.VK_RETURN, .{}));
 }

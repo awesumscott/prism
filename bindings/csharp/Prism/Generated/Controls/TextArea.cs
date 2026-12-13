@@ -4,13 +4,13 @@ using Prism.Signals;
 
 namespace Prism.Controls;
 
-// HAND ADAPTER (class B, 01M1ST0DP) from src/cabi/spec.zig's FROZEN textarea entry — TextAreaTyped(16, 128),
-// the barrel default. A fixed-capacity multi-line editable text field.
-public sealed class TextArea : Control
+// HAND ADAPTER (class B, 01M1ST0DP) from src/cabi/spec.zig's FROZEN textarea entry — TextAreaTyped(4096),
+// the barrel default. A fixed-capacity (4096 UTF-8 bytes) multi-line editable text field.
+public sealed class TextArea : Control, IStrChanged
 {
     private StringSignal? _bound;
-    private Action<TextArea>? _changed;
-    private bool _registered;
+    private Action<TextArea, string>? _changed;
+    private bool _changeRegistered;
 
     public StringSignal? BoundSignal => _bound;
 
@@ -24,10 +24,8 @@ public sealed class TextArea : Control
         return PrismTree.CheckHandle(tree, NativeMethods.prism_textarea_new(tree.Handle), nameof(NativeMethods.prism_textarea_new));
     }
 
-    /// <summary>'\n'-joined. The setter is PRISM_ERR_ARG for a document that doesn't fit (a line over 128
-    /// bytes, or more than 16 lines) -- a rejected set leaves the prior content untouched. The getter
-    /// rebuilds its scratch buffer on EVERY call: valid only until the NEXT Text read too, not just a
-    /// mutation (narrower than TextBlock's stable-storage contract).</summary>
+    /// <summary>'\n'-separated. The setter throws PRISM_ERR_ARG for text over 4096 UTF-8 bytes and leaves
+    /// the content untouched. The getter copies the borrowed native (ptr, len) to a managed string immediately.</summary>
     public unsafe string Text
     {
         get
@@ -44,12 +42,28 @@ public sealed class TextArea : Control
             var bytes = Encoding.UTF8.GetBytes(value);
             fixed (byte* p = bytes)
             {
-                PrismException.ThrowIfError(NativeMethods.prism_textarea_set_text(Handle, p, (nuint)bytes.Length));
+                int status = NativeMethods.prism_textarea_set_text(Handle, p, (nuint)bytes.Length);
+                Tree.RethrowIfParked(); // setting text can fire Changed: rethrow a parked exception before the status
+                PrismException.ThrowIfError(status);
             }
         }
     }
 
-    /// <summary>Log stance: window the render to the tail, scroll-to-end on push.</summary>
+    /// <summary>Log append: adds a line at the end, dropping the oldest lines when the text would
+    /// exceed the 4096-byte capacity. A line longer than the capacity is cut at a character boundary.</summary>
+    public unsafe void AppendLine(string line)
+    {
+        Tree.CheckThread();
+        var bytes = Encoding.UTF8.GetBytes(line);
+        fixed (byte* p = bytes)
+        {
+            int status = NativeMethods.prism_textarea_append_line(Handle, p, (nuint)bytes.Length);
+            Tree.RethrowIfParked(); // appending can fire Changed: rethrow a parked exception before the status
+            PrismException.ThrowIfError(status);
+        }
+    }
+
+    /// <summary>Log stance: scroll-to-end on push.</summary>
     public bool FollowTail
     {
         set { Tree.CheckThread(); PrismException.ThrowIfError(NativeMethods.prism_textarea_set_follow_tail(Handle, (byte)(value ? 1 : 0))); }
@@ -79,19 +93,20 @@ public sealed class TextArea : Control
         _bound = null;
     }
 
-    /// <summary>Fires on every edit -- carries NO value (unlike TextInput's Changed); read the change
-    /// back via Text.</summary>
-    public event Action<TextArea>? Changed
+    /// <summary>Fires on every change, carrying the current text.</summary>
+    public event Action<TextArea, string>? Changed
     {
-        add { EnsureRegistered(); _changed += value; }
+        add { EnsureChangeRegistered(); _changed += value; }
         remove => _changed -= value;
     }
 
-    private unsafe void EnsureRegistered()
+    private unsafe void EnsureChangeRegistered()
     {
-        if (_registered) return;
+        if (_changeRegistered) return;
         Tree.CheckThread();
-        PrismException.ThrowIfError(NativeMethods.prism_textarea_on_change(Handle, Trampolines.ActionFnFor(RegisterActionSlot(c => _changed?.Invoke((TextArea)c)))));
-        _registered = true;
+        PrismException.ThrowIfError(NativeMethods.prism_textarea_on_change(Handle, Trampolines.StrChangedFn));
+        _changeRegistered = true;
     }
+
+    void IStrChanged.RaiseStrChanged(string value) => _changed?.Invoke(this, value);
 }

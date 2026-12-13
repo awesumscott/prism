@@ -9,7 +9,7 @@ namespace Prism.Controls;
 public readonly record struct Segment(string Label, ushort Cap = 0);
 
 // HAND ADAPTER (class C, 01M1SZMYSK) from src/cabi/spec.zig's FROZEN breadcrumb entry — Breadcrumb has
-// no on_key/on_pointer/widget of its own; navigation is host-driven via Activate.
+// no on_keystroke/on_pointer/widget of its own; navigation is host-driven via Activate.
 public sealed class Breadcrumb : Control, IIndexInvoked
 {
     private Action<Breadcrumb, uint>? _invoked;
@@ -52,10 +52,13 @@ public sealed class Breadcrumb : Control, IIndexInvoked
     {
         Tree.CheckThread();
         caps ??= Array.Empty<ushort>();
+        int status;
         fixed (ushort* p = caps)
         {
-            PrismException.ThrowIfError(NativeMethods.prism_breadcrumb_activate(Handle, index, p, (nuint)caps.Length));
+            status = NativeMethods.prism_breadcrumb_activate(Handle, index, p, (nuint)caps.Length);
         }
+        Tree.RethrowIfParked(); // a handler fires inside the call: rethrow a parked exception before the status
+        PrismException.ThrowIfError(status);
     }
 
     public event Action<Breadcrumb, uint>? Invoked

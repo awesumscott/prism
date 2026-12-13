@@ -4,7 +4,7 @@
 //! (raw mode + alt-screen) and the frame loop. Tab/arrows cycle focus, Enter/Space activates the focused
 //! control (Save writes a bound `Signal`; Delete is cap-gated and refuses), the checkbox toggles. `q`/Esc/
 //! Ctrl-C quits. The duplication with the multi-projection demo is GONE: same tree, the only difference is
-//! this ~3-line driver vs. `runApp`'s `--mode` dispatch (`zig build run-dashboard`).
+//! this 2-line driver vs. `runApp`'s `--mode` dispatch (`zig build run-dashboard`).
 
 const std = @import("std");
 const terminal = @import("prism_terminal");

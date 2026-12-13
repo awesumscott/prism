@@ -70,7 +70,7 @@ public sealed class TreeView : Control, IRowContext
         }
     }
 
-    /// <summary>Set the selection cursor to a visible-row index. No-op if out of range.</summary>
+    /// <summary>Set the selection cursor to a visible-row index. Throws <see cref="PrismException"/> (invalid argument) if out of range.</summary>
     public void SetCursor(uint rowIndex)
     {
         Tree.CheckThread();
@@ -88,13 +88,15 @@ public sealed class TreeView : Control, IRowContext
         }
     }
 
-    /// <summary>Route one key through the control's own on_key (Up/Down/Left/Right/Enter/Space). Returns
+    /// <summary>Route one key through the control's own on_keystroke (Up/Down/Left/Right/Enter/Space); <paramref name="key"/> is a keystroke (<see cref="Key"/> constants or a character). Returns
     /// whether it was consumed.</summary>
     public unsafe bool SendKey(uint key)
     {
         Tree.CheckThread();
         byte consumed;
-        PrismException.ThrowIfError(NativeMethods.prism_treeview_key(Handle, key, &consumed));
+        var status = NativeMethods.prism_treeview_key(Handle, key, &consumed);
+        Tree.RethrowIfParked(); // a handler fires inside the call: rethrow a parked exception before the status
+        PrismException.ThrowIfError(status);
         return consumed != 0;
     }
 
@@ -106,19 +108,8 @@ public sealed class TreeView : Control, IRowContext
     /// request is not taken and the platform keeps its default.</summary>
     public event Action<TreeView, int?, ushort, ushort>? Context
     {
-        add
-        {
-            Tree.CheckThread();
-            var first = _context is null;
-            _context += value;
-            if (first) SetContextHook(true);
-        }
-        remove
-        {
-            Tree.CheckThread();
-            _context -= value;
-            if (_context is null) SetContextHook(false);
-        }
+        add => AddContextHandler(ref _context, value, SetContextHook);
+        remove => RemoveContextHandler(ref _context, value, SetContextHook);
     }
 
     private unsafe void SetContextHook(bool on) =>

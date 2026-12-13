@@ -5,10 +5,9 @@ using Prism.Signals;
 
 namespace Prism.Tests;
 
-/// <summary>These xunit facts exercise the object model end to end. Every one of them is expected to
-/// FAIL AT RUNTIME with a DllNotFoundException-shaped error until the sibling Zig lane's libprism_c.so
-/// is built and PRISM_C_LIB (or a copy beside the test assembly) makes it loadable — see
-/// bindings/csharp/test.sh. What must be green without the native lib is `dotnet build`.</summary>
+/// <summary>These xunit facts exercise the object model end to end against the native library: they need
+/// libprism_c.so (or the platform's equivalent), found through PRISM_C_LIB or a copy beside the test
+/// assembly — see bindings/csharp/test.sh, which builds it first.</summary>
 public class TreeTests
 {
     private static (PrismTree tree, StringSignal status, TextBlock statusBlock, Button save, Button delete, Checkbox wrap) BuildBasicTree()
@@ -75,6 +74,16 @@ public class TreeTests
     }
 
     [Fact]
+    public void StringSignal_Value_round_trips_empty_and_multibyte_text()
+    {
+        using var tree = new PrismTree();
+        var sig = new StringSignal(tree, "h\u00e9llo \u4e16");
+        Assert.Equal("h\u00e9llo \u4e16", sig.Value);
+        sig.Value = "";
+        Assert.Equal("", sig.Value);
+    }
+
+    [Fact]
     public void Bind_only_accepts_a_StringSignal()
     {
         // A compile-time guarantee, not a runtime one: TextBlock.BindText's only overload takes a
@@ -120,7 +129,7 @@ public class TreeTests
         built.Delete.Clicked += _ => deleteClicked = true;
 
         built.Tree.SendKey(Key.Tab);
-        built.Tree.SendKey('\r');
+        built.Tree.SendKey(Key.Enter);
 
         Assert.True(deleteClicked);
         Assert.False(saveClicked);

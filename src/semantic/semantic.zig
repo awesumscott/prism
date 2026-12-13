@@ -1,11 +1,13 @@
 //! semantic — the capability-shaped projection (sub-barrel): walk the tree per cap-set, drive it by
-//! verb, and the text sink. Grows here: an automation/AT bridge, a structured-wire encoder.
+//! verb, and the text sink.
 
 const projection = @import("projection.zig");
 pub const semanticView = projection.semanticView;
 pub const ViewCtx = projection.ViewCtx; // the caps+host_focused+overlay context semanticView takes (focus-model.md)
 pub const invokeAction = projection.invokeAction;
 pub const InvokeError = projection.InvokeError;
+pub const Ordinal = projection.Ordinal; // a projection ordinal, distinct from a MirrorKey
+pub const MirrorKey = projection.MirrorKey; // a mirror node key (a control's address)
 pub const resolveProjected = projection.resolveProjected;
 pub const resolveById = projection.resolveById; // automation id → *Control (the act-wire address)
 pub const resolveByKey = projection.resolveByKey; // mirror key (a control's address) → *Control, under caps
@@ -17,6 +19,7 @@ pub const SemanticWire = wire_sink.SemanticWire;
 pub const SemEvent = wire_sink.Event;
 pub const SemEventKind = wire_sink.EventKind;
 pub const SemWireReader = wire_sink.Reader;
+pub const MAX_EVENTS = wire_sink.MAX_EVENTS; // max events (nodes) per wire projection
 pub const MAX_VERBS = wire_sink.MAX_VERBS; // max attenuated verbs per wire node (bounds the verb_buf)
 pub const streamIdsUnique = wire_sink.streamIdsUnique; // consumer-side duplicate-id reject (fail-closed)
 pub const streamWellFormed = wire_sink.streamWellFormed; // consumer-side structural validity (decodes whole + nests)

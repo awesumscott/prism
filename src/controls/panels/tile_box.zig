@@ -20,6 +20,7 @@ const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
+const distributeWeighted = @import("panel_attrs.zig").distributeWeighted;
 
 /// `.horizontal` = peers side-by-side (a row of columns; the main axis is x). `.vertical` = peers
 /// stacked (the main axis is y). Matches `SplitView`'s convention.
@@ -47,7 +48,7 @@ pub const TileBox = struct {
 
     // ── mutation grammar ─────────────────────────────────────────────────────────────────────────
     /// Insert `child` at `idx` (clamped to `[0, count]`) with `weight` (0 → 1). Shifts later peers
-    /// right. Returns false if full. Invalidates arrange.
+    /// right. Returns false if full. Invalidates measure (a new peer has never been measured).
     pub fn insert(self: *TileBox, idx: usize, child: *Control, weight: u16) bool {
         if (self.count >= MAX_PEERS) return false;
         const at = @min(idx, self.count);
@@ -59,7 +60,7 @@ pub const TileBox = struct {
         self.children[at] = child;
         self.weights[at] = if (weight == 0) 1 else weight;
         self.count += 1;
-        self.control.invalidate(.arrange);
+        self.control.invalidate(.measure);
         return true;
     }
     /// Insert `child` at `idx` as an EQUAL peer — weight = the current average (1 when empty), the
@@ -118,10 +119,11 @@ pub const TileBox = struct {
     /// two panes change. Each side is clamped to ≥ 1 so neither peer vanishes.
     pub fn resizeBoundary(self: *TileBox, idx: usize, delta: i32) void {
         if (idx + 1 >= self.count) return;
-        const pair: i32 = @as(i32, self.weights[idx]) + @as(i32, self.weights[idx + 1]);
-        var left: i32 = @as(i32, self.weights[idx]) + delta;
-        if (left < 1) left = 1;
-        if (left > pair - 1) left = pair - 1;
+        const pair: i64 = @as(i64, self.weights[idx]) + @as(i64, self.weights[idx + 1]);
+        // Both sides stay in [1, 65535] (a weight is u16): `left` in [max(1, pair - 65535), min(pair - 1, 65535)].
+        const lo = @max(1, pair - std.math.maxInt(u16));
+        const hi = @min(pair - 1, std.math.maxInt(u16));
+        const left = std.math.clamp(@as(i64, self.weights[idx]) + delta, lo, hi);
         self.weights[idx] = @intCast(left);
         self.weights[idx + 1] = @intCast(pair - left);
         self.control.invalidate(.arrange);
@@ -150,23 +152,11 @@ pub const TileBox = struct {
             .horizontal => final.w,
             .vertical => final.h,
         };
-        const avail: u32 = if (main > total_sash) main - total_sash else 0;
-        const tw = self.totalWeight();
+        const avail: u32 = main -| total_sash;
 
+        // Star sizing over the main axis: the pool left after the sashes, by weight, remainder to the first peer.
         var sizes: [MAX_PEERS]u16 = undefined;
-        var assigned: u32 = 0;
-        if (tw > 0) {
-            var i: usize = 0;
-            while (i < n) : (i += 1) {
-                const s: u32 = avail * @as(u32, self.weights[i]) / tw;
-                sizes[i] = @intCast(@min(s, 0xFFFF));
-                assigned += sizes[i];
-            }
-        } else {
-            @memset(sizes[0..n], 0);
-        }
-        // Rounding remainder → the first peer, so the peers fill `avail` exactly (Grid's rule).
-        if (avail > assigned) sizes[0] +|= @intCast(@min(avail - assigned, 0xFFFF));
+        distributeWeighted(self.weights[0..n], @intCast(@min(avail, 0xFFFF)), sizes[0..n]);
 
         var cursor: u16 = switch (self.orientation) {
             .horizontal => final.x,
@@ -188,7 +178,7 @@ pub const TileBox = struct {
         const self: *const TileBox = @fieldParentPtr("control", c);
         for (self.children[0..self.count]) |child| child.render(s);
     }
-    fn childrenFn(c: *const Control) []const *Control {
+    fn childrenFn(c: *Control) []const *Control {
         const self: *const TileBox = @fieldParentPtr("control", c);
         return self.children[0..self.count];
     }
@@ -200,7 +190,7 @@ const TextBlock = @import("../text_block.zig").TextBlock;
 
 test "TileBox: layout-only — no native widget" {
     const tb = TileBox.init(.horizontal);
-    try testing.expect(tb.control.vtable.widget == null);
+    try testing.expect(tb.control.nativeWidget() == null);
 }
 
 test "TileBox(horizontal): three equal peers split the width 33/33/33 (remainder to the first)" {
@@ -350,4 +340,45 @@ test "TileBox: childrenFn exposes exactly the live peers" {
     try testing.expectEqual(@as(usize, 2), tb.control.vtable.children(&tb.control).len);
     _ = tb.removeAt(0);
     try testing.expectEqual(@as(usize, 1), tb.control.vtable.children(&tb.control).len);
+}
+
+// ── 01M970B8F: inserted peers are measured; resizeBoundary does not overflow ────────────────────
+test "TileBox: a peer inserted after a frame is measured by the next frame (desired > 0)" {
+    const StackPanel = @import("stack_panel.zig").StackPanel;
+    const Scheduler = @import("../../scheduling/scheduler.zig").Scheduler;
+    var first = TextBlock.init("one");
+    var tb = TileBox.init(.horizontal);
+    _ = tb.append(&first.control);
+    var sched = Scheduler.init(&tb.control);
+    const area = Rect{ .x = 0, .y = 0, .w = 40, .h = 4 };
+    try testing.expect(sched.frameLayout(area));
+    var label = TextBlock.init("two");
+    var pane = StackPanel.init(&.{&label.control});
+    try testing.expect(tb.insert(1, &pane.control, 1));
+    try testing.expect(sched.frameLayout(area));
+    try testing.expect(label.control.rect.h > 0);
+    try testing.expect(pane.control.desired.h > 0);
+    // a moved peer is re-measured too: `move` (remove + insert) marks the box for a measure pass
+    try testing.expect(!tb.control.needs_measure);
+    tb.move(1, 0);
+    try testing.expect(tb.control.needs_measure);
+    try testing.expect(sched.frameLayout(area));
+    try testing.expect(!tb.control.needs_measure);
+    try testing.expect(label.control.rect.h > 0);
+}
+
+test "TileBox.resizeBoundary: weights that sum past u16 neither panic nor change the pair total" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var tb = TileBox.init(.horizontal);
+    _ = tb.insert(0, &a.control, 40000);
+    _ = tb.insert(1, &b.control, 40000);
+    tb.resizeBoundary(0, 30000);
+    try testing.expectEqual(@as(u32, 80000), tb.totalWeight());
+    try testing.expectEqual(@as(u16, 65535), tb.weights[0]); // clamped to the u16 ceiling
+    try testing.expectEqual(@as(u16, 14465), tb.weights[1]);
+    tb.resizeBoundary(0, -100000);
+    try testing.expectEqual(@as(u32, 80000), tb.totalWeight());
+    try testing.expectEqual(@as(u16, 14465), tb.weights[0]); // the right side cannot exceed 65535 either
+    try testing.expectEqual(@as(u16, 65535), tb.weights[1]);
 }

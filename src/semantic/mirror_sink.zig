@@ -21,27 +21,36 @@
 //!   layer:  u8 4, u8 keys
 //!   str:    u32 len, bytes;  typed payload: date u16 year, u8 month, u8 day | index u32 index, u32 count,
 //!           str label | text str
-//!   state bits: 0 focused, 1 disabled, 2 checked, 3 selected. flags: 0 ring member, 1 accepts text, 2 horizontal
+//!   state bits: 0 focused, 1 disabled, 2 checked, 3 selected, 4 expanded is known (a disclosure), 5 expanded. flags: 0 ring member, 1 accepts text, 2 horizontal
 //!   (a scroll bar's axis; a vertical bar and every other node leave it clear).
 //!
 //!   version 2 added flag bit 2. A reader fails closed on a version it does not know, so a page built for
 //!   version 1 reads nothing from a version 2 stream rather than a vertical bar's arrows as horizontal ones.
 //!   version 3 replaced has_num with `num_kind` (0 none; 1 a fraction, `num` in 0..1: scroll bar, progress bar; 2 ranged,
 //!   `num` in the control's units: Slider, NumericUpDown) and added `min`, `max`, `step` after `num`, zero unless ranged.
-//!   verbs: bit i is `Verb` ordinal i. A rect of zero width or height is empty (clipped or unarranged).
+//!   version 4 added the state bits 4 and 5: a disclosure (a TreeView branch row) carries `expanded` (bit 4 set, bit 5 the value);
+//!   a node that is not one leaves both clear.
+//!   verbs: bit i is `Verb` ordinal i (a byte: `Verb` may not outgrow 8 members without a version bump — checked
+//!   at compile time below). A rect of zero width or height is empty (clipped or unarranged).
 
 const std = @import("std");
 const core = @import("../core/core.zig");
 const Control = core.Control;
 const Role = core.Role;
 const State = core.State;
-const Action = core.Action;
-const CapSet = core.CapSet;
+const VerbSet = core.VerbSet;
 const SemanticValue = core.SemanticValue;
 const WidgetKind = core.WidgetKind;
 const Verb = core.Verb;
 
-pub const version: u32 = 3;
+pub const version: u32 = 4;
+
+// The verb field is one byte, bit i = `Verb` ordinal i. A ninth verb would shift past it: widen the field
+// and bump `version` first.
+comptime {
+    if (@typeInfo(Verb).@"enum".field_names.len > 8)
+        @compileError("mirror_sink: the verbs byte holds 8 verbs; widen the field and bump `version` before adding a ninth Verb");
+}
 pub const header_len = 16;
 pub const no_kind: u8 = 255;
 pub const num_none: u8 = 0;
@@ -79,6 +88,8 @@ pub const state_focused: u8 = 1;
 pub const state_disabled: u8 = 2;
 pub const state_checked: u8 = 4;
 pub const state_selected: u8 = 8;
+pub const state_expandable: u8 = 16;
+pub const state_expanded: u8 = 32;
 pub const flag_ring: u8 = 1;
 pub const flag_text: u8 = 2;
 pub const flag_horizontal: u8 = 4;
@@ -104,29 +115,39 @@ pub const SemanticMirror = struct {
         self.bytes.deinit(self.alloc);
     }
 
+    /// Proof a stream is being built: `begin` hands one out, `finish` consumes it, so a `finish` without a
+    /// `begin` has no token to pass. Build a stream by walking the mirror as the sink in between.
+    pub const Building = struct { mirror: *const SemanticMirror };
+    /// Proof a stream is sealed: `finish` hands one out (null when the build failed), `setGeneration` takes
+    /// it, so a re-stamp of an unsealed (empty) buffer has no token to pass.
+    pub const Sealed = struct { mirror: *const SemanticMirror };
+
     /// Start a fresh stream (the buffer's capacity is kept).
-    pub fn begin(self: *SemanticMirror) void {
+    pub fn begin(self: *SemanticMirror) Building {
         self.bytes.clearRetainingCapacity();
         self.nodes = 0;
         self.failed = false;
         self.cur = null;
         self.put(&@as([header_len]u8, @splat(0)));
+        return .{ .mirror = self };
     }
 
-    /// Seal the stream under `generation`. False when the build ran out of memory.
-    pub fn finish(self: *SemanticMirror, generation: u32) bool {
-        if (self.failed) return false;
+    /// Seal the stream under `generation`. Null when the build ran out of memory.
+    pub fn finish(self: *SemanticMirror, building: Building, generation: u32) ?Sealed {
+        std.debug.assert(building.mirror == self);
+        if (self.failed) return null;
         const body: u32 = @intCast(self.bytes.items.len - header_len);
         const h = self.bytes.items[0..header_len];
         std.mem.writeInt(u32, h[0..4], version, .little);
         std.mem.writeInt(u32, h[4..8], generation, .little);
         std.mem.writeInt(u32, h[8..12], body, .little);
         std.mem.writeInt(u32, h[12..16], self.nodes, .little);
-        return true;
+        return .{ .mirror = self };
     }
 
     /// Re-stamp a sealed stream with another generation (the body, and so its hash, is unchanged).
-    pub fn setGeneration(self: *SemanticMirror, generation: u32) void {
+    pub fn setGeneration(self: *SemanticMirror, sealed: Sealed, generation: u32) void {
+        std.debug.assert(sealed.mirror == self);
         std.mem.writeInt(u32, self.bytes.items[4..8], generation, .little);
     }
 
@@ -187,7 +208,7 @@ pub const SemanticMirror = struct {
         self.p32(@as(u32, r.h) * self.cell_h);
     }
 
-    pub fn open(self: *SemanticMirror, role: Role, name: []const u8, _: []const u8, state: State, actions: []const Action, caps: CapSet, value: []const u8, typed: SemanticValue) void {
+    pub fn open(self: *SemanticMirror, role: Role, name: []const u8, _: []const u8, state: State, verb_set: VerbSet, _: bool, value: []const u8, typed: SemanticValue) void {
         const n = self.cur orelse {
             self.failed = true; // a walk that never said which node: a mirror without keys is useless
             return;
@@ -201,19 +222,22 @@ pub const SemanticMirror = struct {
         var num_kind: u8 = num_none;
         var range = [3]f32{ 0, 0, 0 };
         var horizontal = false;
-        if (n.vtable.widget) |w| {
-            const wgt = w(n);
-            kind = kindCode(wgt.kind);
-            horizontal = wgt.kind == .scrollbar and wgt.horizontal;
-            switch (wgt.kind) {
-                .scrollbar, .progress => {
-                    num = if (std.math.isFinite(wgt.value)) wgt.value else 0;
+        if (n.nativeWidget()) |wgt| {
+            kind = kindCode(wgt.kind());
+            switch (wgt.payload) {
+                .scrollbar => |p| {
+                    horizontal = p.horizontal;
+                    num = if (std.math.isFinite(p.value)) p.value else 0;
                     num_kind = num_fraction;
                 },
-                .slider, .numericupdown => {
-                    num = if (std.math.isFinite(wgt.range_value)) wgt.range_value else 0;
+                .progress => |p| {
+                    num = if (std.math.isFinite(p.value)) p.value else 0;
+                    num_kind = num_fraction;
+                },
+                .slider, .numericupdown => |p| {
+                    num = if (std.math.isFinite(p.range_value)) p.range_value else 0;
                     num_kind = num_ranged;
-                    range = .{ finite(wgt.range_min), finite(wgt.range_max), finite(wgt.range_step) };
+                    range = .{ finite(p.range_min), finite(p.range_max), finite(p.range_step) };
                 },
                 else => {},
             }
@@ -223,22 +247,22 @@ pub const SemanticMirror = struct {
         // reads it, so a hover must not change a byte of the stream.
         var st: u8 = 0;
         if (state.focused) st |= state_focused;
-        if (state.disabled) st |= state_disabled;
-        if (state.checked) st |= state_checked;
-        if (state.selected) st |= state_selected;
+        if (state.tree.disabled) st |= state_disabled;
+        if (state.tree.checked) st |= state_checked;
+        if (state.tree.selected) st |= state_selected;
+        if (state.tree.expanded) |e| st |= state_expandable | (if (e) state_expanded else 0);
         self.p8(st);
         var fl: u8 = 0;
         for (self.ring) |m| if (m == n) {
             fl |= flag_ring;
             break;
         };
-        if (n.accepts_text) fl |= flag_text;
+        if (n.acceptsText()) fl |= flag_text;
         if (horizontal) fl |= flag_horizontal;
         self.p8(fl);
         var verbs: u8 = 0;
-        for (actions) |a| if (caps.has(a.cap)) {
-            verbs |= @as(u8, 1) << @intCast(@backingInt(a.verb));
-        };
+        var vit = verb_set.iterator();
+        while (vit.next()) |v| verbs |= @as(u8, 1) << @intCast(@backingInt(v));
         self.p8(verbs);
         self.p8(num_kind);
         self.p8(switch (typed) {
@@ -256,7 +280,7 @@ pub const SemanticMirror = struct {
             .none => {},
             .date => |d| {
                 self.p16(d.year);
-                self.p8(d.month);
+                self.p8(@backingInt(d.month));
                 self.p8(d.day);
             },
             .index => |ix| {
@@ -462,9 +486,12 @@ pub const Reader = struct {
                     .kind = if (kind_b == no_kind) null else kindFromCode(kind_b),
                     .state = .{
                         .focused = st & state_focused != 0,
-                        .disabled = st & state_disabled != 0,
-                        .checked = st & state_checked != 0,
-                        .selected = st & state_selected != 0,
+                        .tree = .{
+                            .disabled = st & state_disabled != 0,
+                            .checked = st & state_checked != 0,
+                            .selected = st & state_selected != 0,
+                            .expanded = if (st & state_expandable != 0) st & state_expanded != 0 else null,
+                        },
                     },
                     .ring = fl & flag_ring != 0,
                     .accepts_text = fl & flag_text != 0,
@@ -490,8 +517,7 @@ const testing = std.testing;
 const projection = @import("projection.zig");
 const controls = @import("../controls/controls.zig");
 
-fn rowsTree(alloc: std.mem.Allocator, n: usize, rows: []controls.TextBlock, kids: []*Control) !void {
-    _ = alloc;
+fn rowsTree(n: usize, rows: []controls.TextBlock, kids: []*Control) void {
     for (rows[0..n], 0..) |*r, i| {
         r.* = controls.TextBlock.init("row");
         r.control.role = .label;
@@ -502,13 +528,13 @@ fn rowsTree(alloc: std.mem.Allocator, n: usize, rows: []controls.TextBlock, kids
 test "mirror: a tree of more than 64 nodes mirrors whole (the wire's 64-event cap does not apply)" {
     var rows: [100]controls.TextBlock = undefined;
     var kids: [100]*Control = undefined;
-    try rowsTree(testing.allocator, 100, &rows, &kids);
+    rowsTree(100, &rows, &kids);
     var root = controls.StackPanel.init(&kids);
     var m = SemanticMirror.init(testing.allocator);
     defer m.deinit();
-    m.begin();
+    const bld = m.begin();
     projection.semanticView(&root.control, .{ .host_focused = true, .overlay = null }, &m);
-    try testing.expect(m.finish(1));
+    try testing.expect(m.finish(bld, 1) != null);
     var rd = Reader.init(m.slice()).?;
     try testing.expectEqual(@as(u32, 101), rd.node_count);
     var opens: usize = 0;
@@ -532,15 +558,15 @@ test "mirror: every wire kind code round-trips and is unique" {
 }
 
 test "mirror: a node carries its key, kind, verbs under caps, name and value; hover changes no byte" {
-    var btn = controls.Button.init("Go", &.{ .{ .verb = .invoke }, .{ .verb = .toggle, .cap = 7 } });
+    var btn = controls.Button.init("Go", &.{ .{ .verb = .invoke }, .{ .verb = .toggle, .cap = @fromBackingInt(@intCast(7)) } });
     var kids = [_]*Control{&btn.control};
     var root = controls.StackPanel.init(&kids);
     var m = SemanticMirror.init(testing.allocator);
     defer m.deinit();
     m.ring = &kids;
-    m.begin();
+    const bld = m.begin();
     projection.semanticView(&root.control, .{ .host_focused = true, .overlay = null }, &m);
-    _ = m.finish(1);
+    _ = m.finish(bld, 1);
     const h0 = m.hash();
     var rd = Reader.init(m.slice()).?;
     _ = rd.next(); // the panel
@@ -550,9 +576,9 @@ test "mirror: a node carries its key, kind, verbs under caps, name and value; ho
     try testing.expect(b.has(.invoke) and !b.has(.toggle)); // the toggle's cap is not held
     try testing.expect(b.ring);
     btn.control.sem_state.hovered = true;
-    m.begin();
+    const bld2 = m.begin();
     projection.semanticView(&root.control, .{ .host_focused = true, .overlay = null }, &m);
-    _ = m.finish(2);
+    _ = m.finish(bld2, 2);
     try testing.expectEqual(h0, m.hash()); // generation 2 vs 1 and a hover: the same body
 }
 
@@ -563,9 +589,9 @@ test "mirror: a scroll bar carries its axis, so a page can send the arrow that m
     var root = controls.StackPanel.init(&kids);
     var m = SemanticMirror.init(testing.allocator);
     defer m.deinit();
-    m.begin();
+    const bld = m.begin();
     projection.semanticView(&root.control, .{ .host_focused = true, .overlay = null }, &m);
-    try testing.expect(m.finish(1));
+    try testing.expect(m.finish(bld, 1) != null);
     var rd = Reader.init(m.slice()).?;
     _ = rd.next(); // the panel
     const a = rd.next().?.open;
@@ -577,17 +603,17 @@ test "mirror: a scroll bar carries its axis, so a page can send the arrow that m
 }
 
 test "mirror: a ranged node carries its units, a fraction its normalized value, and the header says 3" {
-    var sl = controls.Slider.init(0, 10, 1, 5);
+    var sl = try controls.Slider.init(.{ .min = 0, .max = 10, .step = 1, .value = 5 });
     var sb = controls.ScrollBar.initNamed("v", .vertical);
-    var nud = controls.NumericUpDown.init(-4, 20, 2, 6);
+    var nud = try controls.NumericUpDown.init(.{ .min = -4, .max = 20, .step = 2, .value = 6 });
     var kids = [_]*Control{ &sl.control, &sb.control, &nud.control };
     var root = controls.StackPanel.init(&kids);
     var m = SemanticMirror.init(testing.allocator);
     defer m.deinit();
-    m.begin();
+    const bld = m.begin();
     projection.semanticView(&root.control, .{ .host_focused = true, .overlay = null }, &m);
-    try testing.expect(m.finish(1));
-    try testing.expectEqual(@as(u32, 3), std.mem.readInt(u32, m.slice()[0..4], .little));
+    try testing.expect(m.finish(bld, 1) != null);
+    try testing.expectEqual(@as(u32, 4), std.mem.readInt(u32, m.slice()[0..4], .little));
     var rd = Reader.init(m.slice()).?;
     _ = rd.next(); // the panel
     const a = rd.next().?.open;
@@ -609,4 +635,132 @@ test "mirror: a ranged node carries its units, a fraction its normalized value, 
     try testing.expectEqual(@as(f32, -4), c.min);
     try testing.expectEqual(@as(f32, 20), c.max);
     try testing.expectEqual(@as(f32, 2), c.step);
+}
+
+test "mirror: a stream is sealed by the token begin hands out, and a generation is stamped by the token finish hands out" {
+    // `finish` takes a `Building` and `setGeneration` a `Sealed`: calling either with no begin/finish before
+    // it has nothing to pass, so the call-order mistakes (a finish that underflows an empty buffer, a
+    // re-stamp of a stream that was never sealed) do not compile.
+    try testing.expect(@typeInfo(@TypeOf(SemanticMirror.finish)).@"fn".param_types[1].? == SemanticMirror.Building);
+    try testing.expect(@typeInfo(@TypeOf(SemanticMirror.setGeneration)).@"fn".param_types[1].? == SemanticMirror.Sealed);
+    var lbl = controls.TextBlock.init("x");
+    var m = SemanticMirror.init(testing.allocator);
+    defer m.deinit();
+    const building = m.begin();
+    projection.semanticView(&lbl.control, .{ .host_focused = true, .overlay = null }, &m);
+    const sealed = m.finish(building, 1).?;
+    m.setGeneration(sealed, 9);
+    try testing.expectEqual(@as(u32, 9), Reader.init(m.slice()).?.generation);
+
+    // A build that failed has no seal to stamp.
+    var failing = std.testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+    var f = SemanticMirror.init(failing.allocator());
+    const fb = f.begin();
+    projection.semanticView(&lbl.control, .{ .host_focused = true, .overlay = null }, &f);
+    try testing.expect(f.finish(fb, 1) == null);
+}
+
+// ── prism_web.js carries copies of these tables (it is a page script, with no way to import Zig); this reads the
+// committed script and compares every literal with the declaration it mirrors, so a Role/Verb/kind/bit change fails here
+// until the page's table follows it. ─────────────────────────────────────────────────────────────────────────────
+const prism_web_js = @embedFile("../backends/web/prism_web.js");
+
+/// The text between the bracket that opens `const <name> = ...` and its close (the page's tables are flat).
+fn jsTable(comptime name: []const u8) ![]const u8 {
+    const key = "const " ++ name ++ " = ";
+    const at = std.mem.find(u8, prism_web_js, key) orelse return error.TableMissing;
+    const open = std.mem.findAnyPos(u8, prism_web_js, at, "{[") orelse return error.TableMissing;
+    const close = std.mem.findAnyPos(u8, prism_web_js, open, "}]") orelse return error.TableMissing;
+    return prism_web_js[open + 1 .. close];
+}
+
+/// The `,`-separated entries of a table body, trimmed; whitespace after a trailing comma is no entry.
+const JsEntries = struct {
+    it: std.mem.TokenIterator(u8, .any),
+    fn next(self: *JsEntries) ?[]const u8 {
+        while (self.it.next()) |e| {
+            const t = std.mem.trim(u8, e, " \n\t\r");
+            if (t.len > 0) return t;
+        }
+        return null;
+    }
+};
+fn jsEntries(body: []const u8) JsEntries {
+    return .{ .it = std.mem.tokenizeAny(u8, body, ",") };
+}
+
+/// `NAME: <int>` entries of a frozen object against `expected` (name, value) pairs, in order, none missing or extra.
+fn expectJsInts(comptime table: []const u8, comptime expected: anytype) !void {
+    var it = jsEntries(try jsTable(table));
+    inline for (expected) |e| {
+        const entry = it.next() orelse {
+            std.debug.print("prism_web.js {s}: missing {s}\n", .{ table, e[0] });
+            return error.TableMismatch;
+        };
+        var buf: [96]u8 = undefined;
+        const want = try std.fmt.bufPrint(&buf, "{s}: {d}", .{ e[0], e[1] });
+        if (!std.mem.eql(u8, entry, want)) {
+            std.debug.print("prism_web.js {s}: has `{s}`, the Zig table says `{s}`\n", .{ table, entry, want });
+            return error.TableMismatch;
+        }
+    }
+    if (it.next()) |extra| {
+        std.debug.print("prism_web.js {s}: extra entry `{s}`\n", .{ table, extra });
+        return error.TableMismatch;
+    }
+}
+
+fn upper(comptime s: []const u8) []const u8 {
+    var b: [s.len]u8 = undefined;
+    for (s, 0..) |c, i| b[i] = std.ascii.toUpper(c);
+    const f = b;
+    return &f;
+}
+
+test "prism_web.js: MIRROR_VERSION is the stream version" {
+    const key = "const MIRROR_VERSION = ";
+    const at = std.mem.find(u8, prism_web_js, key) orelse return error.TableMissing;
+    const rest = prism_web_js[at + key.len ..];
+    const end = std.mem.findScalar(u8, rest, ';') orelse return error.TableMissing;
+    try testing.expectEqual(version, try std.fmt.parseInt(u32, rest[0..end], 10));
+}
+
+test "prism_web.js: ROLES lists every Role in ordinal order" {
+    var it = jsEntries(try jsTable("ROLES"));
+    inline for (@typeInfo(Role).@"enum".field_names) |name| {
+        const want = "\"" ++ name ++ "\"";
+        try testing.expectEqualStrings(want, it.next() orelse return error.TableMismatch);
+    }
+    try testing.expect(it.next() == null);
+}
+
+test "prism_web.js: KINDS carries every wire kind code under the WidgetKind's name, and nothing else" {
+    var it = jsEntries(try jsTable("KINDS"));
+    var n: usize = 0;
+    while (it.next()) |entry| : (n += 1) {
+        const colon = std.mem.findScalar(u8, entry, ':') orelse return error.TableMismatch;
+        const code = try std.fmt.parseInt(u8, entry[0..colon], 10);
+        const kind = kindFromCode(code) orelse {
+            std.debug.print("prism_web.js KINDS: code {d} names no WidgetKind\n", .{code});
+            return error.TableMismatch;
+        };
+        var buf: [64]u8 = undefined;
+        try testing.expectEqualStrings(try std.fmt.bufPrint(&buf, "\"{s}\"", .{@tagName(kind)}), std.mem.trim(u8, entry[colon + 1 ..], " "));
+    }
+    try testing.expectEqual(kind_codes.len, n);
+}
+
+test "prism_web.js: VERB, the record tags and the state and flag bits are the Zig ones" {
+    const verbs = comptime blk: {
+        var out: [@typeInfo(Verb).@"enum".field_names.len]struct { []const u8, u8 } = undefined;
+        for (@typeInfo(Verb).@"enum".field_names, @typeInfo(Verb).@"enum".field_values, 0..) |name, v, i| out[i] = .{ upper(name), @intCast(v) };
+        break :blk out;
+    };
+    try expectJsInts("VERB", verbs);
+    try expectJsInts("MIRROR_TAG", .{ .{ "OPEN", @backingInt(Tag.open) }, .{ "TOMB", @backingInt(Tag.tomb) }, .{ "CLOSE", @backingInt(Tag.close) }, .{ "LAYER", @backingInt(Tag.layer) } });
+    try expectJsInts("MIRROR_STATE", .{
+        .{ "FOCUSED", state_focused },   .{ "DISABLED", state_disabled },     .{ "CHECKED", state_checked },
+        .{ "SELECTED", state_selected }, .{ "EXPANDABLE", state_expandable }, .{ "EXPANDED", state_expanded },
+    });
+    try expectJsInts("MIRROR_FLAG", .{ .{ "RING", flag_ring }, .{ "TEXT", flag_text }, .{ "HORIZONTAL", flag_horizontal } });
 }

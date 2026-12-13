@@ -27,7 +27,9 @@ public sealed class Stepper : Control, IUInt32Changed
         set
         {
             Tree.CheckThread();
-            PrismException.ThrowIfError(NativeMethods.prism_stepper_set_current(Handle, value));
+            int status = NativeMethods.prism_stepper_set_current(Handle, value);
+            Tree.RethrowIfParked();
+            PrismException.ThrowIfError(status);
         }
     }
 

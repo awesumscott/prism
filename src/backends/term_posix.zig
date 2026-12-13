@@ -1,17 +1,12 @@
 //! POSIX terminal backend — Linux, macOS, the BSDs. termios raw mode + ANSI escapes; the I/O surface
-//! the shared loop (`terminal.zig`) drives: `init`/`deinit`, `querySize`, `readByte`, `present`. Not
-//! host-tested (needs a real TTY); compile-verified per target.
+//! the shared loop (`terminal.zig`) drives: `init`/`deinit`, `querySize`, `readByte`, `present`. Raw mode and the
+//! window size need a real TTY and are compile-verified per target; `readFd` and the locale rules are host-tested.
 
 const std = @import("std");
 const builtin = @import("builtin");
 const prism = @import("prism");
+const ReadOutcome = prism.enix_term.ReadOutcome;
 const posix = std.posix;
-
-// `TIOCGWINSZ` is an `_IOR('t',104,winsize)` — same value across the BSDs/macOS, different on Linux.
-const TIOCGWINSZ: u32 = switch (builtin.target.os.tag) {
-    .linux => 0x5413,
-    else => 0x40087468, // macOS + *BSD
-};
 
 fn writeAll(fd: posix.fd_t, bytes: []const u8) void {
     var off: usize = 0;
@@ -38,7 +33,12 @@ pub fn unicodeAvailable() bool {
         if (n == 0) break;
         len += n;
     }
-    const env = buf[0..len]; // NUL-separated KEY=VALUE entries
+    return unicodeIn(buf[0..len]);
+}
+
+/// Whether the NUL-separated `KEY=VALUE` environment names a UTF-8 locale: the first of LC_ALL, LC_CTYPE, LANG that is
+/// set and non-empty decides (an empty one falls through), and none set is ASCII.
+fn unicodeIn(env: []const u8) bool {
     for ([_][]const u8{ "LC_ALL=", "LC_CTYPE=", "LANG=" }) |prefix| {
         const val = findEnv(env, prefix) orelse continue;
         if (val.len == 0) continue; // empty ⇒ fall through to the next-precedence var
@@ -61,6 +61,23 @@ fn containsUtf8(v: []const u8) bool {
     return false;
 }
 
+/// The loop tick: how long `readByte` waits for a byte before reporting `.idle`.
+const tick_ms = 100;
+
+/// Assumes `fd` is a pty or a pipe, where `poll` works. macOS's `poll` answers `POLLNVAL` for a device (a bare tty
+/// device node rather than a pty) and would end the loop as `.quit`; this was not tried on a Mac (none to test on).
+///
+/// One byte from `fd` within `timeout_ms`: `.idle` when none arrived (or the call was interrupted), `.quit` at end of
+/// input: the peer closed (a read of 0 bytes after `POLLHUP`), or a read error (`POLLERR`, a closed descriptor).
+pub fn readFd(fd: posix.fd_t, timeout_ms: i32) ReadOutcome {
+    var fds = [1]posix.pollfd{.{ .fd = fd, .events = posix.POLL.IN, .revents = 0 }};
+    const ready = posix.poll(&fds, timeout_ms) catch |e| return if (e == error.SignalInterrupt) .idle else .quit;
+    if (ready == 0) return .idle;
+    var b: [1]u8 = undefined;
+    const n = posix.read(fd, &b) catch |e| return if (e == error.WouldBlock) .idle else .quit;
+    return if (n == 1) .{ .byte = b[0] } else .quit; // 0: end of file
+}
+
 pub const Terminal = struct {
     in: posix.fd_t,
     out: posix.fd_t,
@@ -68,10 +85,13 @@ pub const Terminal = struct {
     w: u16 = 80,
     h: u16 = 24,
 
-    pub fn init() !Terminal {
+    /// The platform-independent set `run_app.RunError` carries: no terminal on stdin, or no raw mode.
+    pub const InitError = error{ NotATerminal, TerminalSetupFailed };
+
+    pub fn init() InitError!Terminal {
         const in = posix.STDIN_FILENO;
         const out = posix.STDOUT_FILENO;
-        const orig = try posix.tcgetattr(in);
+        const orig = posix.tcgetattr(in) catch return error.NotATerminal;
         var raw = orig;
         // Raw-ish mode: no canonical line buffering, no echo, we own Ctrl-C/flow-control.
         raw.lflag.ICANON = false;
@@ -79,10 +99,11 @@ pub const Terminal = struct {
         raw.lflag.ISIG = false;
         raw.iflag.IXON = false;
         raw.iflag.ICRNL = false;
-        // read() returns after up to VTIME tenths of a second with whatever's there (the loop tick).
-        raw.cc[@backingInt(posix.V.MIN)] = 0;
-        raw.cc[@backingInt(posix.V.TIME)] = 1;
-        try posix.tcsetattr(in, .FLUSH, raw);
+        // A blocking one-byte read: `readFd` polls for the loop tick itself, so a read that returns 0 is the end of the input,
+        // never a timeout (with VMIN 0 / VTIME 1 the two cannot be told apart, and a closed terminal spun the loop).
+        raw.cc[@backingInt(posix.V.MIN)] = 1;
+        raw.cc[@backingInt(posix.V.TIME)] = 0;
+        posix.tcsetattr(in, .FLUSH, raw) catch return error.TerminalSetupFailed;
         // Tell the library what this terminal can render, so `.auto` glyph controls downgrade to ASCII
         // on a non-UTF-8 terminal with no app code (an ANSI terminal is UTF-8 or 7-bit here).
         prism.glyphs.setDetected(if (unicodeAvailable()) .unicode else .ascii7);
@@ -104,21 +125,64 @@ pub const Terminal = struct {
 
     pub fn querySize(self: *Terminal) void {
         var ws: posix.winsize = undefined;
-        const rc = posix.system.ioctl(self.out, TIOCGWINSZ, @intFromPtr(&ws)); // raw syscall (0 = ok)
+        const rc = posix.system.ioctl(self.out, posix.T.IOCGWINSZ, @intFromPtr(&ws)); // raw syscall (0 = ok)
         if (rc == 0 and ws.col > 0 and ws.row > 0) {
             self.w = ws.col;
             self.h = ws.row;
         }
     }
 
-    /// One byte if available within the VTIME window, else null (the loop keeps ticking).
-    pub fn readByte(self: *Terminal) ?u8 {
-        var b: [1]u8 = undefined;
-        const n = posix.read(self.in, &b) catch return null;
-        return if (n == 1) b[0] else null;
+    /// One byte if available within the loop tick (100 ms), `.idle` otherwise; `.quit` when the input has ended (EOF, a hung-up
+    /// terminal, a read error), which is not a keypress any control gets a vote on.
+    pub fn readByte(self: *Terminal) ReadOutcome {
+        return readFd(self.in, tick_ms);
     }
 
     pub fn present(self: *Terminal, bytes: []const u8) void {
         writeAll(self.out, bytes);
     }
 };
+
+const testing = std.testing;
+
+test "unicodeIn: LC_ALL beats LC_CTYPE beats LANG, and an empty one falls through" {
+    try testing.expect(unicodeIn("LANG=en_US.UTF-8\x00"));
+    try testing.expect(!unicodeIn("LANG=C\x00"));
+    try testing.expect(!unicodeIn("PATH=/bin\x00"));
+    try testing.expect(!unicodeIn("LC_ALL=C\x00LANG=en_US.UTF-8\x00")); // LC_ALL decides, even over a UTF-8 LANG
+    try testing.expect(unicodeIn("LC_ALL=en_US.utf8\x00LANG=C\x00"));
+    try testing.expect(!unicodeIn("LC_CTYPE=C\x00LANG=en_US.UTF-8\x00")); // LC_CTYPE over LANG
+    try testing.expect(unicodeIn("LC_ALL=\x00LC_CTYPE=\x00LANG=de_DE.UTF-8\x00")); // empty falls through to LANG
+    try testing.expect(unicodeIn("LC_ALL=\x00LC_CTYPE=C.UTF-8\x00LANG=C\x00"));
+}
+
+test "findEnv and containsUtf8" {
+    try testing.expectEqualStrings("b", findEnv("A=a\x00B=b\x00", "B=").?);
+    try testing.expect(findEnv("A=a\x00", "B=") == null);
+    try testing.expect(containsUtf8("xx.UTF-8") and containsUtf8("en_US.utf8") and !containsUtf8("ISO-8859-1"));
+}
+
+test "readFd: a byte is a byte, an open silent pipe is idle, a closed pipe is quit (not idle forever)" {
+    var fds: [2]i32 = undefined;
+    try testing.expectEqual(@as(usize, 0), @as(usize, @intCast(posix.system.pipe(&fds))));
+    const r = fds[0];
+    const w = fds[1];
+    defer _ = posix.system.close(r);
+    try testing.expectEqual(ReadOutcome.idle, readFd(r, 1)); // nothing yet
+    _ = posix.system.write(w, "a", 1);
+    try testing.expectEqual(ReadOutcome{ .byte = 'a' }, readFd(r, 1));
+    try testing.expectEqual(ReadOutcome.idle, readFd(r, 1));
+    _ = posix.system.write(w, "b", 1);
+    _ = posix.system.close(w); // the writer goes away with a byte still queued
+    try testing.expectEqual(ReadOutcome{ .byte = 'b' }, readFd(r, 1)); // what was sent is still read
+    try testing.expectEqual(ReadOutcome.quit, readFd(r, 1)); // then end of input
+    try testing.expectEqual(ReadOutcome.quit, readFd(r, 1)); // and it stays ended
+}
+
+test "readFd: a descriptor that is not open is quit" {
+    var fds: [2]i32 = undefined;
+    try testing.expectEqual(@as(usize, 0), @as(usize, @intCast(posix.system.pipe(&fds))));
+    _ = posix.system.close(fds[1]);
+    _ = posix.system.close(fds[0]); // closed again below its use: poll reports it invalid
+    try testing.expectEqual(ReadOutcome.quit, readFd(fds[0], 1));
+}

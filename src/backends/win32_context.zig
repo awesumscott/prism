@@ -11,18 +11,8 @@
 //! against a real ListView by `build-win32-verify`.
 
 const std = @import("std");
-
-pub const WM_CONTEXTMENU: u32 = 0x007B;
-
-const LVM_FIRST: u32 = 0x1000;
-/// Which item and subitem is under a point (any column, unlike `LVM_HITTEST` and `NM_RCLICK`'s `iItem`).
-pub const LVM_SUBITEMHITTEST: u32 = LVM_FIRST + 57;
-/// The next item by flag from `wParam` (-1 = from the start): `LVNI_FOCUSED` is the focused item, -1 when none.
-pub const LVM_GETNEXTITEM: u32 = LVM_FIRST + 12;
-/// An item's rect in the ListView's client pixels: `wParam` the item, `lParam` a RECT whose `left` is the `LVIR_*` part.
-pub const LVM_GETITEMRECT: u32 = LVM_FIRST + 14;
-pub const LVNI_FOCUSED: u32 = 0x0001;
-pub const LVIR_BOUNDS: i32 = 0;
+const w32 = @import("win32_consts.zig");
+const coords = @import("win32_coords.zig");
 
 /// `LVHITTESTINFO` (commctrl.h): `x`, `y` are its POINT, in the ListView's client pixels. `item` is -1 off every row.
 pub const HitTestInfo = extern struct {
@@ -33,16 +23,6 @@ pub const HitTestInfo = extern struct {
     sub_item: i32 = 0,
     group: i32 = 0,
 };
-
-const TV_FIRST: u32 = 0x1100;
-/// Which tree item is under a point (`TVHITTESTINFO`, in the tree's client pixels): `hItem` is null off every item.
-pub const TVM_HITTEST: u32 = TV_FIRST + 17;
-/// An item's rect in the tree's client pixels: `wParam` is `fTextOnly`, and the RECT buffer must hold the HTREEITEM in
-/// its first bytes on the way in (the message reads the item from there).
-pub const TVM_GETITEMRECT: u32 = TV_FIRST + 4;
-/// The tree's selected item (`wParam` = `TVGN_CARET`), null when none.
-pub const TVM_GETNEXTITEM: u32 = TV_FIRST + 10;
-pub const TVGN_CARET: usize = 0x0009;
 
 /// `TVHITTESTINFO` (commctrl.h): `x`, `y` its POINT in the tree's client pixels; `item` the HTREEITEM hit, or null.
 pub const TreeHitTestInfo = extern struct {
@@ -60,10 +40,9 @@ pub const Origin = union(enum) { keyboard, screen: Point };
 /// `lParam` as an origin. (-1, -1) is the keyboard; otherwise each 16-bit half is a signed screen coordinate (a
 /// monitor left of or above the primary one is negative), so (-1, 5) is a point.
 pub fn originFromLParam(lparam: isize) Origin {
-    const x: i16 = @truncate(lparam & 0xFFFF);
-    const y: i16 = @truncate((lparam >> 16) & 0xFFFF);
-    if (x == -1 and y == -1) return .keyboard;
-    return .{ .screen = .{ .x = x, .y = y } };
+    const w = coords.wordsFromLParam(lparam);
+    if (w.x == -1 and w.y == -1) return .keyboard;
+    return .{ .screen = .{ .x = w.x, .y = w.y } };
 }
 
 /// A ListView hit item as a display row: -1 (no row under the point, or no focused item) is a null row.
@@ -78,12 +57,6 @@ pub const Rect = struct { left: i32, top: i32, right: i32, bottom: i32 };
 pub fn keyboardAnchor(item_rect: ?Rect) Point {
     const r = item_rect orelse return .{ .x = 0, .y = 0 };
     return .{ .x = r.left, .y = r.bottom };
-}
-
-/// A client-pixel coordinate as the unsigned layout coordinate a request and an overlay push take: left of or
-/// above the root clamps to 0, past `u16` saturates.
-pub fn layoutCoord(v: i32) u16 {
-    return @intCast(std.math.clamp(v, 0, std.math.maxInt(u16)));
 }
 
 /// What the message was aimed at, by its `wParam` HWND.
@@ -111,7 +84,7 @@ pub const Plan = union(enum) {
     tree_focused,
     /// The window's router (`.window`) or the island's own (`.island`) at a screen point.
     surface_at: Point,
-    /// A keyboard request through the key path (`routeLoopKey` with `KeySentinel.context`).
+    /// A keyboard request through the key path (`routeLoopKey` with the Menu-key chord).
     surface_key,
     default,
 };
@@ -169,10 +142,10 @@ test "anchor: bottom-left of the focused item's rect; no focused item anchors at
     try testing.expectEqual(Point{ .x = 0, .y = 0 }, keyboardAnchor(null));
 }
 
-test "layoutCoord clamps negative to 0 and saturates" {
-    try testing.expectEqual(@as(u16, 0), layoutCoord(-4));
-    try testing.expectEqual(@as(u16, 9), layoutCoord(9));
-    try testing.expectEqual(@as(u16, 65535), layoutCoord(1 << 20));
+test "a client-pixel coordinate as the layout coordinate a request takes: negative is 0, past u16 saturates" {
+    try testing.expectEqual(@as(u16, 0), std.math.lossyCast(u16, @as(i32, -4)));
+    try testing.expectEqual(@as(u16, 9), std.math.lossyCast(u16, @as(i32, 9)));
+    try testing.expectEqual(@as(u16, 65535), std.math.lossyCast(u16, @as(i32, 1 << 20)));
 }
 
 test "plan: a table asks for its row, a surface for its router, anything else keeps the OS default" {
@@ -188,9 +161,9 @@ test "plan: a table asks for its row, a surface for its router, anything else ke
 test "HitTestInfo is the 24-byte LVHITTESTINFO and the LVM_* values are commctrl.h's" {
     try testing.expectEqual(@as(usize, 24), @sizeOf(HitTestInfo));
     try testing.expectEqual(@as(usize, 12), @offsetOf(HitTestInfo, "item"));
-    try testing.expectEqual(@as(u32, 0x1039), LVM_SUBITEMHITTEST);
-    try testing.expectEqual(@as(u32, 0x100C), LVM_GETNEXTITEM);
-    try testing.expectEqual(@as(u32, 0x100E), LVM_GETITEMRECT);
+    try testing.expectEqual(@as(u32, 0x1039), w32.LVM_SUBITEMHITTEST);
+    try testing.expectEqual(@as(u32, 0x100C), w32.LVM_GETNEXTITEM);
+    try testing.expectEqual(@as(u32, 0x100E), w32.LVM_GETITEMRECT);
 }
 
 test "plan: a tree asks for its item the way a table asks for its row" {
@@ -201,7 +174,7 @@ test "plan: a tree asks for its item the way a table asks for its row" {
 test "TreeHitTestInfo is the 24-byte TVHITTESTINFO and the TVM_* values are commctrl.h's" {
     try testing.expectEqual(@as(usize, 24), @sizeOf(TreeHitTestInfo));
     try testing.expectEqual(@as(usize, 16), @offsetOf(TreeHitTestInfo, "item"));
-    try testing.expectEqual(@as(u32, 0x1111), TVM_HITTEST);
-    try testing.expectEqual(@as(u32, 0x1104), TVM_GETITEMRECT);
-    try testing.expectEqual(@as(u32, 0x110A), TVM_GETNEXTITEM);
+    try testing.expectEqual(@as(u32, 0x1111), w32.TVM_HITTEST);
+    try testing.expectEqual(@as(u32, 0x1104), w32.TVM_GETITEMRECT);
+    try testing.expectEqual(@as(u32, 0x110A), w32.TVM_GETNEXTITEM);
 }

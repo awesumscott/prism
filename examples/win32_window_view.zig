@@ -4,24 +4,19 @@
 //! methods + a retitle-callback the host wires) and a `WindowView` (the control subtree that binds to
 //! it). It imports ONLY `prism` — no win32 — so it builds + host-tests anywhere.
 //!
-//! ## The host-Window-into-VM problem (and the chosen resolution)
+//! ## The host Window and the VM
 //!
-//! The original `win32_window.zig` uses `ctx = &w` (the host `win32.Window`) on every interactive
-//! control so that `announce(ctx, msg)` can call `win.setTitle(msg)` — the window handle lives in the
-//! handlers, not in any per-View state. A View's ctx contract (`control.ctx = self`, the View) conflicts
-//! with that: the View's handlers receive `ctx = self` (the View), not the host Window.
-//!
-//! Resolution: the Window handle is threaded into the VM as an **opaque retitle-callback** pair:
+//! A View's handlers get `ctx = self` (the View), not the host `win32.Window`, so the window handle cannot
+//! ride on the controls. It is threaded into the VM as an **opaque retitle-callback** pair instead:
 //!
 //!   vm.retitle_fn: ?*const fn (?*anyopaque, []const u8) void = null
 //!   vm.retitle_ctx: ?*anyopaque = null
 //!
 //! The host wires these after `try view.init(&vm, alloc)` (one line: `vm.retitle_fn = myFn;
-//! vm.retitle_ctx = &w`). `vm.announce` then updates the status signal AND calls the callback if set.
-//! The VM stays typed and the View stays projection-agnostic — no win32 type leaks into this file.
-//!
-//! This is the "handle into the VM" shape from views.md's prop-drilling model: the host passes the
-//! window-specific authority (the retitle side-effect) down as a callback, not as an ambient global.
+//! vm.retitle_ctx = &w`). `vm.announce` then updates the status signal AND calls the callback if set. The VM
+//! stays typed and the View stays projection-agnostic — no win32 type leaks into this file — and the
+//! window-specific authority (the retitle side-effect) is passed down as a callback, not an ambient global
+//! (views.md's prop-drilling model).
 //!
 //! ## Third-cell dynamic controls (TreeView + TableView)
 //!
@@ -144,11 +139,28 @@ pub const WindowView = struct {
     /// from `alloc` (an ArenaAllocator is stored inline; the caller owns no per-element cleanup).
     /// Run ONCE; the View MUST NOT MOVE after `init` returns (self-referential pointers inside).
     pub fn init(self: *WindowView, vm: *WindowVM, alloc: std.mem.Allocator) !void {
+        try self.build(vm, alloc);
+        // Binds last: a failed bind unwinds through `deinit` (unsubscribes what bound, frees the arena).
+        self.bindAll(vm) catch |e| {
+            self.deinit();
+            return e;
+        };
+    }
+
+    fn bindAll(self: *WindowView, vm: *WindowVM) !void {
+        try self.l_left.bindText(&vm.status);
+        try self.radio_a.bindGroup();
+        try self.radio_b.bindGroup();
+    }
+
+    fn build(self: *WindowView, vm: *WindowVM, alloc: std.mem.Allocator) !void {
         self.vm = vm;
+        self.arena = std.heap.ArenaAllocator.init(alloc);
+        errdefer self.arena.deinit();
+        const a = self.arena.allocator();
 
         // left cell
         self.l_left = prism.TextBlock.init("Vertical stack (click below):");
-        self.l_left.bindText(&vm.status);
         self.b_top = prism.Button.init("Top", &.{.{ .verb = .invoke, .handler = onTop }});
         self.b_mid = prism.Button.init("Middle", &.{.{ .verb = .invoke, .handler = onMiddle }});
         self.cb = prism.Checkbox.init("A checkbox", false);
@@ -163,13 +175,11 @@ pub const WindowView = struct {
         self.combo = prism.ComboBox.initNamed("Color", &combo_items);
         self.combo.on_change = onCombo;
         self.combo.control.ctx = self;
-        self.slider = prism.Slider.initNamed("Level", 0, 1, 0.1, 0.5);
+        self.slider = try prism.Slider.init(.{ .min = 0, .max = 1, .step = 0.1, .value = 0.5, .name = "Level" });
         self.slider.on_change = onSlider;
         self.slider.control.ctx = self;
         self.radio_a = prism.RadioButton.init("Option A", 0, &vm.radio_group);
         self.radio_b = prism.RadioButton.init("Option B", 1, &vm.radio_group);
-        self.radio_a.bindGroup();
-        self.radio_b.bindGroup();
         self.radios_kids = .{ &self.radio_a.control, &self.radio_b.control };
         self.radios = prism.StackPanel.init(&self.radios_kids);
         self.group = prism.GroupBox.init("Pick one", &self.radios.control);
@@ -178,9 +188,6 @@ pub const WindowView = struct {
 
         // third cell — TreeView + TableView, backed by the inline arena.
         // Node arrays are stored inline in the View (fixed size); the arena backs control indices only.
-        self.arena = std.heap.ArenaAllocator.init(alloc);
-        const a = self.arena.allocator();
-
         self.tree_kids = .{ .{ .label = "main.zig" }, .{ .label = "prism.zig" } };
         self.tree_roots = .{
             .{ .label = "src", .children = &self.tree_kids, .expanded = true },
@@ -199,7 +206,7 @@ pub const WindowView = struct {
 
         // 3×1 grid
         self.grid_kids = .{ &self.left.control, &self.right.control, &self.third.control };
-        self.grid = prism.Grid.init(&three_cols, &one_row, &self.grid_kids, &three_place);
+        self.grid = try prism.Grid.init(&three_cols, &one_row, &self.grid_kids, &three_place);
 
         // status bar + dock
         const panes = [_][]const u8{ "Ready", "prism · annex", "UTF-8" };
@@ -215,7 +222,7 @@ pub const WindowView = struct {
 
     /// Unbind signal subscriptions and release the internal arena (frees TreeView/TableView indices).
     pub fn deinit(self: *WindowView) void {
-        self.l_left.unbind();
+        self.l_left.unbindText();
         self.radio_a.unbindGroup();
         self.radio_b.unbindGroup();
         self.arena.deinit();
@@ -306,8 +313,6 @@ test "WindowView: root() exposes a renderable subtree; a button command reaches 
     try testing.expect(view.root() == &view.dock.control);
 
     // Invoking the Top button's action reaches the VM through control.ctx — the load-bearing binding.
-    const before = vm.status.get();
-    _ = before;
     try prism.invokeAction(&view.b_top.control, .invoke, .{ .held = &.{} });
     try testing.expectEqualStrings("clicked: Top", vm.status.get());
     // ctx wiring (View → VM): the control's ctx is the View.
@@ -323,6 +328,20 @@ test "WindowView: teardown drops status binding (no dangling sub after deinit)" 
     view.deinit();
     try testing.expectEqual(@as(usize, 0), vm.status.list.n_subs);
     try testing.expectEqual(@as(usize, 0), vm.radio_group.list.n_subs);
+}
+
+test "WindowView: a failed init frees its arena and leaves no subscription" {
+    var i: usize = 0;
+    while (i < 8) : (i += 1) {
+        var vm = WindowVM.init();
+        var failing = std.testing.FailingAllocator.init(testing.allocator, .{ .fail_index = i });
+        var view: WindowView = undefined;
+        if (view.init(&vm, failing.allocator())) {
+            view.deinit();
+        } else |_| {
+            try testing.expectEqual(@as(usize, 0), vm.status.list.n_subs);
+        }
+    }
 }
 
 test "WindowView: third cell has a TreeView with node data (revert-proof for dynamic-controls wiring)" {

@@ -14,7 +14,8 @@
 #   key, Enter and Esc go in as win32-input-mode records (ESC[Vk;Sc;Uc;Kd;Cs;Rc_, the mode ConPTY asks for with
 #   ESC[?9001h). The Menu key must open the row menu ("Copy ID", through term_windows.zig's winContextKeySeq), Enter
 #   must run it (the row's ID in the status line and as OSC 52), and Esc must then quit inside the timeout.
-# Every process started is killed on every exit path (conpty-run's job object, then taskkill.exe for stragglers).
+# Every process started is killed on every exit path by conpty-run's kill-on-close job object (no machine-wide taskkill: another
+# run's prism-sample.exe or conpty-run.exe is none of this script's business).
 set -u
 ZIG=${ZIG:-zig}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -27,11 +28,6 @@ PUB=$ROOT/.zig-cache/conpty-publish
 DOTNET=${DOTNET:-$HOME/.dotnet/dotnet}
 ESC=$(printf '\033')
 fails=0
-
-cleanup() {
-    for exe in prism-sample.exe conpty-run.exe; do taskkill.exe /F /IM "$exe" >/dev/null 2>&1; done
-}
-trap cleanup EXIT INT TERM
 
 ok() { echo "PASS $*"; }
 bad() { echo "FAIL $*"; fails=$((fails + 1)); }
@@ -59,7 +55,6 @@ run() {
     timeout $((tmo / 1000 + 20)) "$PFX/conpty-run/conpty-run.exe" --out "$(wslpath -w "$OUT/$name.vt")" \
         --timeout-ms "$tmo" $flags -- "$SAMPLE" --mode terminal "$@" >"$OUT/$name.log" 2>&1
     code=$?
-    cleanup
     cat "$OUT/$name.log"
     return $code
 }
@@ -82,7 +77,7 @@ if head -c "${enter:-0}" "$vt" | grep -aq "status: idle" && head -c "${enter:-0}
 else
     bad "printed rows missing from the stream"
 fi
-grep -aq "PRISM_ERR_IO\|ERR_IO" "$vt" "$OUT/output.log" && bad "PRISM_ERR_IO seen" || ok "no PRISM_ERR_IO"
+grep -aq "ERR_IO" "$vt" "$OUT/output.log" && bad "PRISM_ERR_IO seen" || ok "no PRISM_ERR_IO"
 
 echo "== run 2: input through term_windows.zig =="
 # one key as a win32-input-mode press and release, in hex: w32key VK SCAN CHAR CTRLSTATE

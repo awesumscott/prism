@@ -49,20 +49,22 @@ pub const DockPanel = struct {
 
     /// Child `i`'s margin in the measure projection's units: the abstract-unit `Thickness` times the scale measure resolved.
     fn scaledMargin(self: *const DockPanel, i: usize) Thickness {
-        const t = self.attrsAt(i).margin;
-        return .{ .left = t.left *| self.unit_w, .right = t.right *| self.unit_w, .top = t.top *| self.unit_h, .bottom = t.bottom *| self.unit_h };
+        return self.attrsAt(i).margin.scaled(self.unit_w, self.unit_h);
     }
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *DockPanel = @fieldParentPtr("control", c);
         self.unit_w = ctx.unit_w;
         self.unit_h = ctx.unit_h;
-        // Track remaining space as we consume it for each docked child.
+        // Track remaining space as we consume it for each docked child. WPF's sizing: a child docked on one axis
+        // extends the panel's extent on the OTHER axis to `consumed so far + its own outer size`, and consumes its own
+        // axis; the panel is the larger of that extent and what was consumed, so a wide top child is not added to the
+        // width of a left child docked after it.
         var rem = avail;
-        var acc_w: u16 = 0; // accumulated horizontal cost from left+right docks
-        var acc_h: u16 = 0; // accumulated vertical cost from top+bottom docks
-        var cross_w: u16 = 0; // max cross-extent from top/bottom-docked children
-        var cross_h: u16 = 0; // max cross-extent from left/right-docked children
+        var acc_w: u16 = 0; // consumed by left/right docks so far
+        var acc_h: u16 = 0; // consumed by top/bottom docks so far
+        var parent_w: u16 = 0;
+        var parent_h: u16 = 0;
         const n = self.children.len;
         for (self.children, 0..) |child, i| {
             const m = self.scaledMargin(i);
@@ -70,34 +72,34 @@ pub const DockPanel = struct {
             const mh = m.vert();
             const is_fill = self.last_child_fill and i == n - 1 and n > 0;
             const child_avail = Size{
-                .w = if (rem.w > mw) rem.w - mw else 0,
-                .h = if (rem.h > mh) rem.h - mh else 0,
+                .w = rem.w -| mw,
+                .h = rem.h -| mh,
             };
             const d = child.measure(child_avail, ctx);
             const outer_w = d.w +| mw;
             const outer_h = d.h +| mh;
             if (is_fill) {
-                // Fill child desires whatever's left.
-                cross_w = @max(cross_w, outer_w);
-                cross_h = @max(cross_h, outer_h);
+                // Fill child desires whatever's left: it extends both axes past what the docks consumed.
+                parent_w = @max(parent_w, acc_w +| outer_w);
+                parent_h = @max(parent_h, acc_h +| outer_h);
             } else {
                 switch (self.dockAt(i)) {
                     .left, .right => {
+                        parent_h = @max(parent_h, acc_h +| outer_h);
                         acc_w +|= outer_w;
-                        cross_h = @max(cross_h, outer_h);
-                        rem.w = if (rem.w > outer_w) rem.w - outer_w else 0;
+                        rem.w = rem.w -| outer_w;
                     },
                     .top, .bottom => {
+                        parent_w = @max(parent_w, acc_w +| outer_w);
                         acc_h +|= outer_h;
-                        cross_w = @max(cross_w, outer_w);
-                        rem.h = if (rem.h > outer_h) rem.h - outer_h else 0;
+                        rem.h = rem.h -| outer_h;
                     },
                 }
             }
         }
         return .{
-            .w = acc_w +| cross_w,
-            .h = acc_h +| cross_h,
+            .w = @max(parent_w, acc_w),
+            .h = @max(parent_h, acc_h),
         };
     }
 
@@ -115,14 +117,8 @@ pub const DockPanel = struct {
             const m = self.scaledMargin(i);
             const is_fill = self.last_child_fill and i == n - 1 and n > 0;
             if (is_fill) {
-                const cw = if (right > left +| m.left +| m.right)
-                    right - left - m.left - m.right
-                else
-                    0;
-                const ch = if (bottom > top +| m.top +| m.bottom)
-                    bottom - top - m.top - m.bottom
-                else
-                    0;
+                const cw = right -| left -| m.left -| m.right;
+                const ch = bottom -| top -| m.top -| m.bottom;
                 child.arrange(.{
                     .x = left +| m.left,
                     .y = top +| m.top,
@@ -133,10 +129,10 @@ pub const DockPanel = struct {
             }
             switch (self.dockAt(i)) {
                 .left => {
-                    const avail_w = if (right > left) right - left else 0;
-                    const avail_h = if (bottom > top) bottom - top else 0;
-                    const inner_w = if (avail_w > m.horiz()) avail_w - m.horiz() else 0;
-                    const inner_h = if (avail_h > m.vert()) avail_h - m.vert() else 0;
+                    const avail_w = right -| left;
+                    const avail_h = bottom -| top;
+                    const inner_w = avail_w -| m.horiz();
+                    const inner_h = avail_h -| m.vert();
                     const cw = @min(child.desired.w, inner_w);
                     child.arrange(.{
                         .x = left +| m.left,
@@ -147,10 +143,10 @@ pub const DockPanel = struct {
                     left +|= cw +| m.horiz();
                 },
                 .right => {
-                    const avail_w = if (right > left) right - left else 0;
-                    const avail_h = if (bottom > top) bottom - top else 0;
-                    const inner_w = if (avail_w > m.horiz()) avail_w - m.horiz() else 0;
-                    const inner_h = if (avail_h > m.vert()) avail_h - m.vert() else 0;
+                    const avail_w = right -| left;
+                    const avail_h = bottom -| top;
+                    const inner_w = avail_w -| m.horiz();
+                    const inner_h = avail_h -| m.vert();
                     const cw = @min(child.desired.w, inner_w);
                     const cx = if (right > cw +| m.right) right - cw - m.right else left +| m.left;
                     child.arrange(.{
@@ -162,10 +158,10 @@ pub const DockPanel = struct {
                     right = if (right > cw +| m.horiz()) right - cw - m.horiz() else left;
                 },
                 .top => {
-                    const avail_w = if (right > left) right - left else 0;
-                    const avail_h = if (bottom > top) bottom - top else 0;
-                    const inner_w = if (avail_w > m.horiz()) avail_w - m.horiz() else 0;
-                    const inner_h = if (avail_h > m.vert()) avail_h - m.vert() else 0;
+                    const avail_w = right -| left;
+                    const avail_h = bottom -| top;
+                    const inner_w = avail_w -| m.horiz();
+                    const inner_h = avail_h -| m.vert();
                     const ch = @min(child.desired.h, inner_h);
                     child.arrange(.{
                         .x = left +| m.left,
@@ -176,10 +172,10 @@ pub const DockPanel = struct {
                     top +|= ch +| m.vert();
                 },
                 .bottom => {
-                    const avail_w = if (right > left) right - left else 0;
-                    const avail_h = if (bottom > top) bottom - top else 0;
-                    const inner_w = if (avail_w > m.horiz()) avail_w - m.horiz() else 0;
-                    const inner_h = if (avail_h > m.vert()) avail_h - m.vert() else 0;
+                    const avail_w = right -| left;
+                    const avail_h = bottom -| top;
+                    const inner_w = avail_w -| m.horiz();
+                    const inner_h = avail_h -| m.vert();
                     const ch = @min(child.desired.h, inner_h);
                     const cy = if (bottom > ch +| m.bottom) bottom - ch - m.bottom else top +| m.top;
                     child.arrange(.{
@@ -199,7 +195,7 @@ pub const DockPanel = struct {
         for (self.children) |child| child.render(s);
     }
 
-    fn childrenFn(c: *const Control) []const *Control {
+    fn childrenFn(c: *Control) []const *Control {
         const self: *const DockPanel = @fieldParentPtr("control", c);
         return self.children;
     }
@@ -211,7 +207,7 @@ const TextBlock = @import("../text_block.zig").TextBlock;
 
 test "DockPanel: layout-only — no native widget" {
     const dp = DockPanel.init(&.{});
-    try testing.expect(dp.control.vtable.widget == null);
+    try testing.expect(dp.control.nativeWidget() == null);
 }
 
 test "DockPanel: left dock and fill child partition the width" {
@@ -433,4 +429,16 @@ test "DockPanel: a bottom-docked child's scaled margin keeps it off the bottom e
     try testing.expectEqual(@as(u16, 200 - 2 * 16), foot.control.rect.y +| foot.control.rect.h);
     // the fill child ends where the footer's outer extent (incl. the scaled margin) begins
     try testing.expectEqual(foot.control.rect.y, body.control.rect.y +| body.control.rect.h);
+}
+
+// ── 01M970B8F: mixed docks measure like WPF ───────────────────────────────────────────────────────
+test "DockPanel: top(20) + left(5) + fill(1) measures 20 wide (a later left dock does not add to an earlier wide top)" {
+    var top = TextBlock.init("12345678901234567890"); // 20 wide
+    var left = TextBlock.init("12345"); // 5 wide
+    var fill = TextBlock.init("1");
+    var dp = DockPanel.init(&.{ &top.control, &left.control, &fill.control });
+    dp.docks = &.{ .top, .left, .left };
+    const sz = dp.control.measure(.{ .w = 80, .h = 20 }, core.layout.cell);
+    try testing.expectEqual(@as(u16, 20), sz.w);
+    try testing.expectEqual(@as(u16, 2), sz.h); // the top row, then the taller of the left dock and the fill
 }

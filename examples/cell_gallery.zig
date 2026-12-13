@@ -8,6 +8,7 @@
 const std = @import("std");
 const prism = @import("prism");
 const gallery = @import("gallery_view.zig");
+const util = @import("example_util.zig");
 
 pub fn main() !void {
     const alloc = std.heap.page_allocator;
@@ -27,21 +28,11 @@ pub fn main() !void {
     // First frame: the View starts dirty → layout + paint.
     _ = sched.frame(&surface, area);
     std.debug.print("GalleryView → cell render ({d}×{d})\n", .{ W, H });
-    dump(&surface);
+    util.dump(&surface);
 
     // Drive a command through the VM → signal update → reactive repaint.
     vm.increment();
     const painted = sched.frame(&surface, area);
     std.debug.print("\n[after vm.increment(); reactive repaint: {}]\n", .{painted});
-    dump(&surface);
-}
-
-/// Prints a surface's plain dump to stderr (the example's verifiable output).
-fn dump(s: *const prism.Surface) void {
-    var buf: [256]u8 = undefined;
-    const stderr = std.debug.lockStderr(&buf);
-    defer std.debug.unlockStderr();
-    const w = &stderr.file_writer.interface;
-    s.dumpPlain(w) catch return;
-    w.flush() catch return;
+    util.dump(&surface);
 }

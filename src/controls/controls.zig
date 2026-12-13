@@ -1,6 +1,7 @@
 //! controls — the widgets (sub-barrel). Leaf controls live here; `panels/` holds the layout
-//! containers and `decorators/` the single-child wrappers. Grows widely: Checkbox, TextInput, Slider,
-//! ProgressBar, List, … (leaves); Dock/Wrap/Canvas (panels); ScrollViewer/Viewbox (decorators).
+//! containers and `decorators/` the single-child wrappers.
+
+const std = @import("std");
 
 pub const TextBlock = @import("text_block.zig").TextBlock;
 pub const Button = @import("button.zig").Button;
@@ -13,6 +14,9 @@ pub const ProgressBar = @import("progress_bar.zig").ProgressBar;
 pub const RadioButton = @import("radio_button.zig").RadioButton;
 pub const ComboBox = @import("combo_box.zig").ComboBox;
 pub const Slider = @import("slider.zig").Slider;
+pub const RangeValue = @import("range_value.zig").RangeValue; // the bounded-value model Slider/NumericUpDown/ProgressBar share
+pub const toI32Saturating = @import("range_value.zig").toI32Saturating; // f32 -> i32 for integer-backed natives (win32 updown): NaN 0, saturating
+pub const ClampedIndex = @import("clamped_index.zig").ClampedIndex; // the clamped-position model Pagination/Stepper share
 pub const ScrollBar = @import("scroll_bar.zig").ScrollBar;
 pub const ScrollBarOrientation = @import("scroll_bar.zig").Orientation;
 // container controls (compose children): a titled frame, a tabbed page container, a scrolling viewport
@@ -62,12 +66,14 @@ pub const NumericUpDown = @import("numeric_up_down.zig").NumericUpDown;
 pub const Image = @import("image.zig").Image;
 pub const Expander = @import("expander.zig").Expander;
 pub const ToolBar = @import("tool_bar.zig").ToolBar;
+pub const MAX_TB_BUTTONS = @import("tool_bar.zig").MAX_TB_BUTTONS;
 pub const Rebar = @import("rebar.zig").Rebar;
+pub const MAX_REBAR_BANDS = @import("rebar.zig").MAX_REBAR_BANDS;
 pub const StatusBar = @import("status_bar.zig").StatusBar;
 // Modal-message + menu MODELS (not retained controls — transient interaction / command structures).
 pub const message_box = @import("message_box.zig");
 pub const menu = @import("menu.zig");
-pub const context_menu = @import("context_menu.zig"); // namespace: Item, cap-attenuation helpers, UNREACHABLE
+pub const context_menu = @import("context_menu.zig"); // namespace: Item, cap-attenuation helpers
 pub const SplitView = @import("split_view.zig").SplitView;
 pub const SplitViewOrientation = @import("split_view.zig").Orientation;
 pub const Breadcrumb = @import("breadcrumb.zig").Breadcrumb;
@@ -123,9 +129,21 @@ pub const RemotePane = @import("remote_pane.zig").RemotePane;
 pub const remote_pane = @import("remote_pane.zig"); // the reconstruct→render core: ReconNode/reconstruct/renderInto
 pub const WindowLeaf = @import("window_leaf.zig").WindowLeaf; // the opaque-pixel tiling leaf (Enix's tiling-as-prism.md keystone)
 
+// ContextMenu and CompletionPopup share one semantic-face cap (sem_items.zig): a file that restates it fails to build.
+comptime {
+    const sem_items = @import("sem_items.zig");
+    std.debug.assert(@import("context_menu.zig").MAX_SEM_ITEMS == sem_items.MAX_SEM_ITEMS);
+    std.debug.assert(@import("completion_popup.zig").MAX_SEM_ITEMS == sem_items.MAX_SEM_ITEMS);
+    std.debug.assert(@import("context_menu.zig").ContextMenu.SEM_NAMES_CAP == sem_items.SEM_NAMES_CAP);
+    std.debug.assert(@import("completion_popup.zig").SEM_NAMES_CAP == sem_items.SEM_NAMES_CAP);
+}
+
 test {
+    std.testing.refAllDecls(@This()); // every exported control, so a control the lists below forget (Mount, Rebar) still runs its tests
     _ = @import("box_chrome.zig");
     _ = @import("scroll_cursor.zig");
+    _ = @import("line_ring.zig");
+    _ = @import("sem_items.zig");
     _ = @import("frame_glyphs.zig");
     _ = @import("frame_geom.zig");
     _ = @import("text_block.zig");
@@ -149,6 +167,7 @@ test {
     _ = @import("numeric_up_down.zig");
     _ = @import("image.zig");
     _ = @import("expander.zig");
+    _ = @import("disclosure.zig");
     _ = @import("tool_bar.zig");
     _ = @import("status_bar.zig");
     _ = @import("message_box.zig");
@@ -163,8 +182,10 @@ test {
     _ = @import("tag.zig");
     _ = @import("avatar.zig");
     _ = @import("text_area.zig");
+    _ = @import("text_row.zig");
     _ = @import("property_grid.zig");
     _ = @import("spinner.zig");
+    _ = @import("tier_glyphs_test.zig");
     _ = @import("calendar.zig");
     _ = @import("date_picker.zig");
     _ = @import("time_picker.zig");

@@ -13,6 +13,7 @@ public sealed class StringSignal
     public unsafe StringSignal(PrismTree tree, string initial)
     {
         Tree = tree ?? throw new ArgumentNullException(nameof(tree));
+        tree.CheckThread(); // the constructor is a native call: right thread, live tree, before it
         var bytes = Encoding.UTF8.GetBytes(initial);
         fixed (byte* p = bytes)
         {
@@ -28,7 +29,7 @@ public sealed class StringSignal
             byte* ptr;
             nuint len;
             PrismException.ThrowIfError(NativeMethods.prism_signal_str_get(Handle, &ptr, &len));
-            return len == 0 ? string.Empty : Encoding.UTF8.GetString(ptr, (int)len);
+            return Trampolines.Utf8(ptr, len);
         }
         set
         {

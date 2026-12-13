@@ -9,9 +9,9 @@
 //!
 //! **Display-only**: not focusable, no keyboard input, no actions.
 //!
-//! **Reactivity**: holds a `Signal(f32)` pointer (`value_sig`). When set, `value` is derived from
-//! the signal; when not set, the local `value` field is used. Call `bindValue(sig)` to subscribe;
-//! call `setValue(v)` for a direct imperative update. Both paths fire `.visual` invalidation.
+//! **Reactivity**: the value is a fixed `[0, 1]` `RangeValue`: a bound `Signal(f32)` (`bindValue`) or
+//! the local value (`setValue`). Every read clamps to [0, 1] (NaN reads as 0), so a signal written
+//! out of range from outside never reaches the fill math. Both paths fire `.visual` invalidation.
 //!
 //! **Role**: `.region` (reuse over adding `.progress` to the Role enum — the task spec's preferred
 //! call, which avoids Role churn). The semantic value is surfaced via `NativeWidget.value`
@@ -24,32 +24,29 @@ const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
-const bindOptional = @import("../reactivity/reactivity.zig").bindOptional;
-const unbindOptional = @import("../reactivity/reactivity.zig").unbindOptional;
+const RangeValue = @import("range_value.zig").RangeValue;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
-const Color = core.Color;
+const glyphs = core.glyphs;
 const Theme = core.Theme;
 
 /// Stacking axis for the progress bar. `.horizontal` (default) fills left-to-right; `.vertical`
 /// fills bottom-up (natural for level meters, download thermometers, etc.).
-pub const Orientation = enum { horizontal, vertical };
+pub const Orientation = @import("panels/stack_panel.zig").Orientation;
 
 pub const ProgressBar = struct {
     control: Control,
-    /// Local value (0.0–1.0). Used when no signal is bound and `indeterminate = false`.
-    /// Clamped to [0, 1] on set.
-    value: f32 = 0.0,
-    /// Optional bound signal. When set, `currentValue()` reads through it.
-    value_sig: ?*Signal(f32) = null,
+    /// The value in [0, 1] (the range is fixed): the local value or a bound signal.
+    range: RangeValue,
     /// Orientation: `.horizontal` (default, left-to-right fill) or `.vertical` (bottom-up fill).
     orientation: Orientation = .horizontal,
-    /// Indeterminate / marquee mode. When `true`, ignores `value` and draws a ~1/4-width moving
+    /// Indeterminate / marquee mode. When `true`, ignores the value and draws a ~1/4-width moving
     /// band driven by `tick()`. The Spinner pattern applied to a progress track.
     indeterminate: bool = false,
     /// Band leading-edge position in abstract units (0 … track_len + band_len), advanced by `tick()`.
@@ -61,14 +58,14 @@ pub const ProgressBar = struct {
         .arrange = core.noopArrange,
         .render = renderFn,
         .children = core.noopChildren,
-        .widget = widgetFn,
+        .native = .{ .widget = widgetFn },
         .paint = paintFn,
     };
 
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const ProgressBar = @fieldParentPtr("control", c);
         // `value` is in NativeWidget so an agent can read it without visiting the concrete type.
-        return .{ .kind = .progress, .value = self.currentValue() };
+        return .{ .payload = .{ .progress = .{ .value = self.currentValue() } } };
     }
 
     pub fn init(name: []const u8) ProgressBar {
@@ -77,31 +74,56 @@ pub const ProgressBar = struct {
                 .vtable = &vtable,
                 .role = .region,
                 .name = name,
-                // Not focusable (display-only): on_key stays null, observe_cap stays PUBLIC.
+                // Not focusable (display-only): on_keystroke stays null, observe_cap stays PUBLIC.
             },
+            .range = RangeValue.init(0, 1, 0.01, 0) catch unreachable, // a constant, valid range
         };
     }
 
-    /// Current effective value: read through the bound signal if one is set.
-    pub fn currentValue(self: anytype) f32 {
-        return if (self.value_sig) |s| s.get() else self.value;
+    /// Current effective value in [0, 1]: read through the bound signal if one is set.
+    pub fn currentValue(self: *const ProgressBar) f32 {
+        return self.range.get();
     }
 
-    /// Set the value directly (no signal). Clamps to [0, 1]. Invalidates visually.
+    /// Set the value directly. Clamps to [0, 1] (NaN becomes 0), writes the bound signal, and
+    /// invalidates visually on a change.
     pub fn setValue(self: *ProgressBar, v: f32) void {
-        const clamped = std.math.clamp(v, 0.0, 1.0);
-        self.value = clamped;
-        self.control.invalidate(.visual);
+        if (self.range.set(v) != null) self.control.invalidate(.visual);
     }
 
     /// Bind to a `Signal(f32)`. Reads through the signal from now on; a `sig.set(v)` triggers a repaint.
-    pub fn bindValue(self: *ProgressBar, sig: *Signal(f32)) void {
-        bindOptional(f32, &self.value_sig, &self.control, sig, .visual);
+    pub fn bindValue(self: *ProgressBar, sig: *Signal(f32)) error{TooManySubscribers}!void {
+        try self.range.bind(&self.control, sig);
     }
 
-    /// Drop the signal binding (e.g. on View teardown). Falls back to `self.value`.
+    /// Drop the signal binding (e.g. on View teardown). Falls back to the signal's last value (clamped).
     pub fn unbind(self: *ProgressBar) void {
-        unbindOptional(f32, &self.value_sig, &self.control);
+        self.range.unbind(&self.control);
+    }
+
+    /// The marquee band's length on a track `span` long: about a quarter of it, at least one.
+    fn bandLen(span: u32) u32 {
+        return @max(1, span / 4);
+    }
+
+    /// Where the marquee band lies on a track `span` long with its leading edge at `pos`: the band
+    /// TRAILS the leading edge, covering `[pos - band, pos)` clipped to the track, and the position
+    /// wraps at `span + band` so the band fully enters and leaves. Cell render, pixel paint and `tick`
+    /// all take their geometry from here.
+    const Span = struct { start: u32, end: u32 };
+    fn bandSpan(pos: u32, span: u32) Span {
+        if (span == 0) return .{ .start = 0, .end = 0 };
+        const band = bandLen(span);
+        const p = pos % (span + band);
+        return .{ .start = p -| band, .end = @min(p, span) };
+    }
+
+    /// The part of a track `len` long that is inked accent, measured from the bar's origin (left, or
+    /// the bottom when vertical): the marquee band, or the determinate fill `[0, round(len * value))`.
+    fn inkSpan(self: *const ProgressBar, len: u32) Span {
+        if (self.indeterminate) return bandSpan(self.marquee_pos, len);
+        const filled: u32 = @intFromFloat(@round(@as(f32, @floatFromInt(len)) * self.currentValue()));
+        return .{ .start = 0, .end = @min(filled, len) };
     }
 
     /// Advance the indeterminate marquee band by one cell and invalidate visually. Safe to call
@@ -111,21 +133,19 @@ pub const ProgressBar = struct {
     /// wrap to be correct; in practice, measure + arrange happen before the first frame.
     pub fn tick(self: *ProgressBar) void {
         if (!self.indeterminate) return;
-        const track = switch (self.orientation) {
+        const track: u32 = switch (self.orientation) {
             .horizontal => self.control.rect.w,
             .vertical => self.control.rect.h,
         };
-        // Band width = max(1, track/4). Wrap = track + band so the band fully exits before wrapping.
-        const band: u16 = @max(1, track / 4);
-        const wrap = track +| band;
-        self.marquee_pos = if (wrap == 0) 0 else (self.marquee_pos + 1) % wrap;
+        const wrap = track + bandLen(track);
+        self.marquee_pos = if (track == 0) 0 else @intCast((@as(u32, self.marquee_pos) + 1) % wrap);
         self.control.invalidate(.visual);
     }
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *ProgressBar = @fieldParentPtr("control", c);
         // Horizontal: take all available width, one line high. Min width = 2.
-        // Vertical: take all available height, one column wide. Min height = 2.
+        // Vertical: take all available height, `scrollbarThick` wide. Min height = 2.
         // Native: add bevel + control_pad to the horizontal bar's height so the sunken frame
         // doesn't eat into the fill area. Vertical bar uses avail.h so the bevel is absorbed.
         return switch (self.orientation) {
@@ -134,109 +154,34 @@ pub const ProgressBar = struct {
                 .h = ctx.nativeControlH(avail.h),
             },
             .vertical => .{
-                .w = if (avail.w == 0) 0 else 1, // one column wide
+                // One column in cells; a scrollbar-thick track under pixel (the bevel insets both sides, so 1 px has no fill).
+                .w = if (avail.w == 0) 0 else ctx.scrollbarThick(),
                 .h = @max(avail.h, 2),
             },
         };
     }
 
+    /// One cell per step along the axis (a row's `w` cells, or a column's `h`), accent where
+    /// `inkSpan` covers it and a track glyph elsewhere. Vertical bars fill bottom-up, so a row's
+    /// distance from the origin is counted from the bottom.
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const ProgressBar = @fieldParentPtr("control", c);
         const r = c.rect;
         if (r.w == 0 or r.h == 0) return;
         const accent = s.theme.color(.accent);
         const border = s.theme.color(.border);
-        switch (self.orientation) {
-            .horizontal => {
-                if (self.indeterminate) {
-                    renderMarqueeH(self, s, r, accent, border);
-                } else {
-                    renderDeterminateH(self, s, r, accent, border);
-                }
-            },
-            .vertical => {
-                if (self.indeterminate) {
-                    renderMarqueeV(self, s, r, accent, border);
-                } else {
-                    renderDeterminateV(self, s, r, accent, border);
-                }
-            },
-        }
-    }
-
-    /// Horizontal determinate: fill left-to-right by value, remainder is track.
-    fn renderDeterminateH(self: *const ProgressBar, s: *Surface, r: Rect, accent: Color, border: Color) void {
-        const filled_cols: u16 = @intFromFloat(@round(@as(f32, @floatFromInt(r.w)) * self.currentValue()));
-        const filled = @min(filled_cols, r.w);
-        const track = r.w - filled;
-        var x: u16 = r.x;
-        var i: u16 = 0;
-        while (i < filled) : (i += 1) {
-            _ = render.drawText(s, x, r.y, x +| 1, "\xe2\x96\x88", accent); // "█"
-            x +|= 1;
-        }
-        i = 0;
-        while (i < track) : (i += 1) {
-            _ = render.drawText(s, x, r.y, x +| 1, "\xe2\x96\x91", border); // "░"
-            x +|= 1;
-        }
-    }
-
-    /// Vertical determinate: fill bottom-up by value, top is track. One column wide.
-    fn renderDeterminateV(self: *const ProgressBar, s: *Surface, r: Rect, accent: Color, border: Color) void {
-        const filled_rows: u16 = @intFromFloat(@round(@as(f32, @floatFromInt(r.h)) * self.currentValue()));
-        const filled = @min(filled_rows, r.h);
-        const track = r.h - filled;
-        // Top rows = track (unfilled), bottom rows = filled.
-        var y: u16 = r.y;
-        var i: u16 = 0;
-        while (i < track) : (i += 1) {
-            _ = render.drawText(s, r.x, y, r.x +| 1, "\xe2\x96\x91", border); // "░"
-            y +|= 1;
-        }
-        i = 0;
-        while (i < filled) : (i += 1) {
-            _ = render.drawText(s, r.x, y, r.x +| 1, "\xe2\x96\x88", accent); // "█"
-            y +|= 1;
-        }
-    }
-
-    /// Horizontal indeterminate: a ~1/4-width band sweeps left-to-right, wrapping.
-    fn renderMarqueeH(self: *const ProgressBar, s: *Surface, r: Rect, accent: Color, border: Color) void {
-        const band: u16 = @max(1, r.w / 4);
-        // marquee_pos is the leading edge (0 … r.w + band - 1). Band occupies [pos - band, pos).
-        const pos = self.marquee_pos;
-        var x: u16 = r.x;
-        var i: u16 = 0;
-        while (i < r.w) : (i += 1) {
-            // Is position `i` inside the band? The band covers [pos, pos+band) modulo (r.w+band).
-            // Simplest: a cell is filled if (i - pos) mod wrap < band.
-            const wrap = r.w +| band;
-            const rel: u16 = if (wrap == 0) 0 else (i +| wrap -| pos) % wrap;
-            const in_band = rel < band;
-            const glyph = if (in_band) "\xe2\x96\x88" else "\xe2\x96\x91";
-            const col = if (in_band) accent else border;
-            _ = render.drawText(s, x, r.y, x +| 1, glyph, col);
-            x +|= 1;
-        }
-    }
-
-    /// Vertical indeterminate: a ~1/4-height band sweeps bottom-up.
-    fn renderMarqueeV(self: *const ProgressBar, s: *Surface, r: Rect, accent: Color, border: Color) void {
-        const band: u16 = @max(1, r.h / 4);
-        const pos = self.marquee_pos;
-        var y: u16 = r.y;
-        var i: u16 = 0;
-        while (i < r.h) : (i += 1) {
-            // Sweep from the bottom: invert i so 0 = bottom row.
-            const row_from_bottom: u16 = r.h - 1 - i;
-            const wrap = r.h +| band;
-            const rel: u16 = if (wrap == 0) 0 else (row_from_bottom +| wrap -| pos) % wrap;
-            const in_band = rel < band;
-            const glyph = if (in_band) "\xe2\x96\x88" else "\xe2\x96\x91";
-            const col = if (in_band) accent else border;
-            _ = render.drawText(s, r.x, y, r.x +| 1, glyph, col);
-            y +|= 1;
+        const vertical = self.orientation == .vertical;
+        const len: u32 = if (vertical) r.h else r.w;
+        const ink = self.inkSpan(len);
+        var i: u32 = 0;
+        while (i < len) : (i += 1) {
+            const k: u32 = if (vertical) len - 1 - i else i; // distance from the origin
+            const on = k >= ink.start and k < ink.end;
+            const glyph: []const u8 = glyphs.set(if (on) .bar_full else .bar_empty); // █/░ (ascii7 #/-)
+            const col = if (on) accent else border;
+            const x: u16 = if (vertical) r.x else r.x +| @as(u16, @intCast(i));
+            const y: u16 = if (vertical) r.y +| @as(u16, @intCast(i)) else r.y;
+            _ = render.drawText(s, x, y, x +| 1, glyph, col);
         }
     }
 
@@ -272,42 +217,16 @@ pub const ProgressBar = struct {
             .h = r.h -| (2 *| pad),
         };
         if (inner.w > 0 and inner.h > 0) {
-            if (self.indeterminate) {
-                // A moving band ~1/4 of the inner span at marquee_pos along the orientation axis.
-                if (self.orientation == .horizontal) {
-                    const span = inner.w;
-                    const band = @max(1, span / 4);
-                    const wrap = span +| band;
-                    const pos: u32 = if (wrap == 0) 0 else @as(u32, self.marquee_pos) % wrap;
-                    // Band leading edge at pos; clamp the band rect to the inner region.
-                    const bx0 = inner.x +| (pos -| band);
-                    const bx_start = @max(bx0, inner.x);
-                    const bx_end = @min(inner.x +| pos, inner.x +| span);
-                    if (bx_end > bx_start)
-                        painter.fillRect(.{ .x = bx_start, .y = inner.y, .w = bx_end - bx_start, .h = inner.h }, accent_rgba);
+            // The same span the cell render inks: the marquee band or the fill, along the axis from its
+            // origin (left, or the bottom when vertical).
+            const vertical = self.orientation == .vertical;
+            const ink = self.inkSpan(if (vertical) inner.h else inner.w);
+            if (ink.end > ink.start) {
+                const n = ink.end - ink.start;
+                if (vertical) {
+                    painter.fillRect(.{ .x = inner.x, .y = inner.y +| inner.h -| ink.end, .w = inner.w, .h = n }, accent_rgba);
                 } else {
-                    const span = inner.h;
-                    const band = @max(1, span / 4);
-                    const wrap = span +| band;
-                    const pos: u32 = if (wrap == 0) 0 else @as(u32, self.marquee_pos) % wrap;
-                    // Vertical sweeps bottom-up: the band's leading edge measured from the bottom.
-                    const by_lead = inner.y +| inner.h -| @min(pos, inner.h);
-                    const by_start = @max(by_lead, inner.y);
-                    const by_end = @min(by_lead +| band, inner.y +| inner.h);
-                    if (by_end > by_start)
-                        painter.fillRect(.{ .x = inner.x, .y = by_start, .w = inner.w, .h = by_end - by_start }, accent_rgba);
-                }
-            } else {
-                const v = std.math.clamp(self.currentValue(), 0.0, 1.0);
-                if (self.orientation == .horizontal) {
-                    const fw: u32 = @intFromFloat(@round(@as(f32, @floatFromInt(inner.w)) * v));
-                    if (fw > 0)
-                        painter.fillRect(.{ .x = inner.x, .y = inner.y, .w = @min(fw, inner.w), .h = inner.h }, accent_rgba);
-                } else {
-                    const fh: u32 = @intFromFloat(@round(@as(f32, @floatFromInt(inner.h)) * v));
-                    const fhc = @min(fh, inner.h);
-                    if (fhc > 0)
-                        painter.fillRect(.{ .x = inner.x, .y = inner.y +| inner.h -| fhc, .w = inner.w, .h = fhc }, accent_rgba);
+                    painter.fillRect(.{ .x = inner.x +| ink.start, .y = inner.y, .w = n, .h = inner.h }, accent_rgba);
                 }
             }
         }
@@ -322,15 +241,15 @@ const testing = std.testing;
 
 test "ProgressBar: maps to WidgetKind.progress" {
     var pb = ProgressBar.init("Load");
-    const wgt = pb.control.vtable.widget.?(&pb.control);
-    try testing.expectEqual(core.WidgetKind.progress, wgt.kind);
+    const wgt = pb.control.nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.progress, wgt.kind());
 }
 
 test "ProgressBar: NativeWidget carries the current value (agent-readable)" {
     var pb = ProgressBar.init("Load");
     pb.setValue(0.5);
-    const wgt = pb.control.vtable.widget.?(&pb.control);
-    try testing.expectApproxEqAbs(@as(f32, 0.5), wgt.value, 1e-6);
+    const wgt = pb.control.nativeWidget().?;
+    try testing.expectApproxEqAbs(@as(f32, 0.5), wgt.payload.progress.value, 1e-6);
 }
 
 test "ProgressBar: setValue clamps to [0, 1]" {
@@ -344,17 +263,31 @@ test "ProgressBar: setValue clamps to [0, 1]" {
 test "ProgressBar: signal binding — sig.set invalidates, currentValue reads through" {
     var sig = Signal(f32).init(0.0);
     var pb = ProgressBar.init("x");
-    pb.bindValue(&sig);
+    try pb.bindValue(&sig);
     pb.control.needs_render = false;
     sig.set(0.75);
     try testing.expect(pb.control.needs_render); // signal invalidated the control
     try testing.expectApproxEqAbs(@as(f32, 0.75), pb.currentValue(), 1e-6);
 }
 
+test "ProgressBar: the bind past MAX_SUBS is error.TooManySubscribers; the first MAX still notify" {
+    const MAX = @import("../reactivity/subscriber_list.zig").MAX_SUBS;
+    var sig = Signal(f32).init(0.0);
+    var bars: [MAX + 1]ProgressBar = undefined;
+    for (&bars) |*b| b.* = ProgressBar.init("x");
+    for (bars[0..MAX]) |*b| try b.bindValue(&sig);
+    try testing.expectError(error.TooManySubscribers, bars[MAX].bindValue(&sig));
+    try testing.expect(bars[MAX].range.b.sig == null); // the refused bind left no half-bound state
+    for (&bars) |*b| b.control.needs_render = false;
+    sig.set(0.5);
+    for (bars[0..MAX]) |b| try testing.expect(b.control.needs_render);
+    try testing.expect(!bars[MAX].control.needs_render);
+}
+
 test "ProgressBar: unbind stops signal invalidation" {
     var sig = Signal(f32).init(0.0);
     var pb = ProgressBar.init("x");
-    pb.bindValue(&sig);
+    try pb.bindValue(&sig);
     pb.unbind();
     pb.control.needs_render = false;
     sig.set(0.5);
@@ -413,9 +346,9 @@ test "ProgressBar: fill width rounds correctly for non-round values" {
     try testing.expectEqualStrings("\xe2\x96\x91", s.at(3, 0).glyph()); // cell 3: track
 }
 
-test "ProgressBar: not focusable (on_key is null)" {
+test "ProgressBar: not focusable (on_keystroke is null)" {
     const pb = ProgressBar.init("x");
-    try testing.expect(pb.control.on_key == null);
+    try testing.expect(!pb.control.takesKeys());
 }
 
 test "ProgressBar: role is .region" {
@@ -513,13 +446,13 @@ test "ProgressBar: indeterminate marquee wraps around (horizontal)" {
 test "ProgressBar: indeterminate renders a band in accent, rest in border" {
     var pb = ProgressBar.init("x");
     pb.indeterminate = true;
-    pb.marquee_pos = 0; // band starts at position 0 (band = max(1,10/4)=2, covers pos 0 and 1)
+    pb.marquee_pos = 2; // leading edge at 2: the band (max(1,10/4) = 2 wide) trails it, covering cells 0 and 1
     _ = pb.control.measure(.{ .w = 10, .h = 1 }, core.layout.cell);
     pb.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 1 });
     var s = try Surface.init(testing.allocator, 10, 1);
     defer s.deinit(testing.allocator);
     pb.control.render(&s);
-    // band width = max(1, 10/4) = 2; pos = 0 → band covers cells [0, 1]
+    // band width = max(1, 10/4) = 2; leading edge 2 → band covers cells [0, 1]
     const accent = core.default_theme.color(.accent); // yellow
     const border_col = core.default_theme.color(.border); // green
     try testing.expectEqual(accent, s.at(0, 0).fg); // cell 0: in band → accent
@@ -543,36 +476,17 @@ test "ProgressBar(vertical): indeterminate tick wraps (vertical)" {
 
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .blue,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-
-fn rgbaOf(c: Color, is_bg: bool) Rgba {
-    return palette[paletteIndex(c, is_bg)];
-}
 
 test "ProgressBar native paint: a sunken trough with an accent fill at 50% (horizontal)" {
     var ps = try PixelSurface.init(testing.allocator, 100, 24);
     defer ps.deinit(testing.allocator);
     var pb = ProgressBar.init("x");
     pb.setValue(0.5);
-    pb.control.native_paint = true;
     pb.control.rect = .{ .x = 0, .y = 0, .w = 100, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 100, .h = 24 });
-    pb.control.paint(&painter, pb.control.rect, &native_test_theme);
+    pb.control.paint(&painter, pb.control.rect, &pxt.native_theme);
 
-    const accent = rgbaOf(.yellow, true);
+    const accent = pxt.rgbaOf(.yellow, true);
     const cy: u32 = 12; // vertical center, inside the inner trough
     // The left ~half (inside the bevel inset) inks accent; the right half stays the trough bg.
     try testing.expectEqual(accent, ps.get(10, cy)); // left region → accent fill
@@ -586,7 +500,7 @@ test "ProgressBar native paint: a sunken trough with an accent fill at 50% (hori
     }
     try testing.expect(!right_has_accent); // right region is NOT accent-filled (it's the trough)
     // Sunken frame: top-left band reads the calculated shadow (a darken of the lit edge) on a sunken control.
-    const lit = rgbaOf(.cyan, false); // bevel_light (the LIT edge)
+    const lit = pxt.rgbaOf(.cyan, false); // bevel_light (the LIT edge)
     const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct);
     try testing.expectEqual(shadow, ps.get(0, 0));
 }
@@ -596,26 +510,15 @@ test "ProgressBar native paint: a cell-only theme (pixel == null) does NOT engag
     defer ps.deinit(testing.allocator);
     var pb = ProgressBar.init("x");
     pb.setValue(0.5);
-    pb.control.native_paint = true;
     pb.control.rect = .{ .x = 0, .y = 0, .w = 100, .h = 24 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .green,
-        .bevel_light = .white,
-        .bevel_dark = .black,
-    };
-    try testing.expect(!pb.control.paintEngages(&cell_only));
+    try testing.expect(!pb.control.paintEngages(&pxt.cell_only_theme));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 100, .h = 24 });
-    pb.control.paint(&painter, pb.control.rect, &cell_only);
+    pb.control.paint(&painter, pb.control.rect, &pxt.cell_only_theme);
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
 test "ProgressBar native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
-    var pb = ProgressBar.init("x"); // native_paint = false (default)
+    var pb = ProgressBar.init("x");
     pb.setValue(0.5);
     _ = pb.control.measure(.{ .w = 10, .h = 1 }, core.layout.cell);
     pb.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 1 });
@@ -644,17 +547,16 @@ test "ProgressBar native measure (horizontal): a WIDE-SHORT rect (w ≫ h), beve
 test "ProgressBar native paint: a wide bar draws BOTH the left and the right sunken edge, equal height (BUG #3)" {
     var pb = ProgressBar.init("x");
     pb.setValue(0.5);
-    pb.control.native_paint = true;
     // The wide-short rect a correct native measure produces.
     pb.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 20 };
 
     var ps = try PixelSurface.init(testing.allocator, 220, 40); // taller than the bar to catch a leaking edge
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 220, .h = 40 });
-    pb.control.paint(&painter, pb.control.rect, &native_test_theme);
+    pb.control.paint(&painter, pb.control.rect, &pxt.native_theme);
 
     // sunkenFrame inks the top+left edge in the calculated shadow (a darken of the lit edge) and the bottom+right in bevel_light (cyan).
-    const lit = rgbaOf(.cyan, false); // bevel_light (the LIT edge)
+    const lit = pxt.rgbaOf(.cyan, false); // bevel_light (the LIT edge)
     const left_edge = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct);
     const right_edge = lit;
     try testing.expectEqual(left_edge, ps.get(0, 10)); // LEFT edge present at mid-height (was "missing")
@@ -662,4 +564,90 @@ test "ProgressBar native paint: a wide bar draws BOTH the left and the right sun
     // The right edge does NOT extend BELOW the bar (the "2× tall" symptom of a wrong/tall rect).
     try testing.expectEqual(@as(Rgba, 0), ps.get(199, 25)); // below the 20px bar → untouched background
     try testing.expectEqual(@as(Rgba, 0), ps.get(0, 25)); // left column likewise bounded to the bar height
+}
+
+test "ProgressBar: a bound signal at NaN / -0.2 / 1e20 reads clamped; cell and native paint put the fill at the clamped end" {
+    const cases = [_]struct { v: f32, want: f32 }{
+        .{ .v = std.math.nan(f32), .want = 0 },
+        .{ .v = -0.2, .want = 0 },
+        .{ .v = 1e20, .want = 1 },
+        .{ .v = std.math.inf(f32), .want = 1 },
+    };
+    for ([_]Orientation{ .horizontal, .vertical }) |o| {
+        for (cases) |cs| {
+            var sig = Signal(f32).init(cs.v);
+            var pb = ProgressBar.init("x");
+            pb.orientation = o;
+            try pb.bindValue(&sig);
+            try testing.expectEqual(cs.want, pb.currentValue());
+            try testing.expectEqual(cs.want, pb.control.nativeWidget().?.payload.progress.value);
+            pb.control.rect = .{ .x = 0, .y = 0, .w = if (o == .horizontal) 8 else 1, .h = if (o == .horizontal) 1 else 8 };
+            var s = try Surface.init(testing.allocator, 8, 8);
+            defer s.deinit(testing.allocator);
+            pb.control.render(&s);
+            const first = if (o == .horizontal) s.at(0, 0).glyph() else s.at(0, 7).glyph(); // the bar's origin cell
+            try testing.expectEqualStrings(if (cs.want == 1) "\xe2\x96\x88" else "\xe2\x96\x91", first);
+            var ps = try PixelSurface.init(testing.allocator, 60, 60);
+            defer ps.deinit(testing.allocator);
+            pb.control.rect = .{ .x = 0, .y = 0, .w = if (o == .horizontal) 60 else 16, .h = if (o == .horizontal) 16 else 60 };
+            var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 60, .h = 60 });
+            pb.control.paint(&painter, pb.control.rect, &pxt.native_theme);
+        }
+    }
+}
+
+test "ProgressBar: the cell band and the pixel band cover the same span at one marquee position" {
+    // A 20-long track: band 5; leading edge 5 → the band trails it, covering [0, 5).
+    var pb = ProgressBar.init("x");
+    pb.indeterminate = true;
+    pb.marquee_pos = 5;
+    pb.control.rect = .{ .x = 0, .y = 0, .w = 20, .h = 1 };
+    var s = try Surface.init(testing.allocator, 20, 1);
+    defer s.deinit(testing.allocator);
+    pb.control.render(&s);
+    var cell_on: [20]bool = undefined;
+    for (&cell_on, 0..) |*b, i| b.* = std.mem.eql(u8, s.at(@intCast(i), 0).glyph(), "\xe2\x96\x88");
+    // The pixel look over a 20-pixel-wide inner span (rect 20 + 2*bevel 2 = 24): the same cells.
+    var ps = try PixelSurface.init(testing.allocator, 24, 12);
+    defer ps.deinit(testing.allocator);
+    pb.control.rect = .{ .x = 0, .y = 0, .w = 24, .h = 12 };
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 24, .h = 12 });
+    pb.control.paint(&painter, pb.control.rect, &pxt.native_theme);
+    const accent = pxt.rgbaOf(.yellow, true);
+    const bw: u32 = pxt.native_theme.pixel.?.bevel_width;
+    for (cell_on, 0..) |on, i| {
+        const px = ps.get(@intCast(bw + i), 6);
+        try testing.expectEqual(on, px == accent);
+    }
+    try testing.expect(cell_on[0] and cell_on[4] and !cell_on[5]);
+}
+
+test "ProgressBar: bandSpan trails its leading edge and wraps at span + band" {
+    const b = ProgressBar.bandSpan;
+    try testing.expectEqual(ProgressBar.Span{ .start = 0, .end = 0 }, b(0, 20));
+    try testing.expectEqual(ProgressBar.Span{ .start = 0, .end = 5 }, b(5, 20));
+    try testing.expectEqual(ProgressBar.Span{ .start = 5, .end = 10 }, b(10, 20));
+    try testing.expectEqual(ProgressBar.Span{ .start = 19, .end = 20 }, b(24, 20)); // the last wrap step: one cell left
+    try testing.expectEqual(ProgressBar.Span{ .start = 0, .end = 0 }, b(25, 20)); // wrapped
+    try testing.expectEqual(ProgressBar.Span{ .start = 0, .end = 0 }, b(7, 0));
+}
+
+test "ProgressBar native (vertical): measures scrollbar-thick wide and its accent fill is non-empty (01M970B8R)" {
+    var pb = ProgressBar.init("x");
+    pb.orientation = .vertical;
+    pb.setValue(1.0);
+    const ctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &native_pm);
+    const d = pb.control.measure(.{ .w = 50, .h = 40 }, ctx);
+    try testing.expectEqual(ctx.scrollbarThick(), d.w);
+    pb.control.arrange(.{ .x = 0, .y = 0, .w = d.w, .h = d.h });
+    var ps = try PixelSurface.init(testing.allocator, 50, 40);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 50, .h = 40 });
+    pb.control.paint(&painter, pb.control.rect, &pxt.native_theme);
+    const accent = pxt.rgbaOf(pxt.native_theme.accent, true);
+    var fill: usize = 0;
+    for (ps.pixels) |p| {
+        if (p == accent) fill += 1;
+    }
+    try testing.expect(fill > 0);
 }

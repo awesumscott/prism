@@ -10,21 +10,15 @@ const core = @import("../core/core.zig");
 const cp437 = @import("../text/text.zig").cp437;
 const Surface = core.Surface;
 const Color = core.Color;
+const framebuffer = @import("framebuffer.zig");
 
-/// VGA text-mode colour order (≠ prism's `Color` order): 0=black 1=blue 2=green 3=cyan 4=red 5=magenta
-/// 6=brown 7=light-grey. `.default` foreground reads as light-grey, default background as black.
+/// VGA text-mode colour for each ANSI palette index (`framebuffer.paletteIndex`): VGA's order is
+/// 0=black 1=blue 2=green 3=cyan 4=red 5=magenta 6=brown 7=light-grey, so the ANSI red/blue and
+/// yellow(=brown)/... entries swap. `.default` foreground reads as light-grey, default background as black.
+const ansi_to_vga = [8]u4{ 0, 4, 2, 6, 1, 5, 3, 7 };
+
 fn vgaColor(c: Color, comptime is_bg: bool) u4 {
-    return switch (c) {
-        .default => if (is_bg) 0 else 7,
-        .black => 0,
-        .blue => 1,
-        .green => 2,
-        .cyan => 3,
-        .red => 4,
-        .magenta => 5,
-        .yellow => 6,
-        .white => 7,
-    };
+    return ansi_to_vga[framebuffer.paletteIndex(c, is_bg)];
 }
 
 /// Encode `surface` into a VGA text-mode word buffer: `vram[y*w + x] = (attribute << 8) | cp437_byte`.
@@ -51,8 +45,8 @@ const Border = @import("../controls/controls.zig").Border;
 const TextBlock = @import("../controls/controls.zig").TextBlock;
 
 test "presentVgaText: cells become CP437 char + VGA attribute words" {
-    core.glyphs.force(.cp437); // box-drawing available, no ballot box (a VGA-text console)
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.cp437); // box-drawing available, no ballot box (a VGA-text console)
+    defer restore.restore();
     var t = TextBlock.init("hi");
     var bd = Border.init(&t.control);
     bd.fg = .cyan;
@@ -69,4 +63,36 @@ test "presentVgaText: cells become CP437 char + VGA attribute words" {
     try testing.expectEqual(@as(u8, 0x03), @as(u8, @truncate(vram[0] >> 8)));
     try testing.expectEqual(@as(u8, 0xC4), @as(u8, @truncate(vram[1]))); // a horizontal run ─ → 0xC4
     try testing.expectEqual(@as(u8, 'h'), @as(u8, @truncate(vram[4 + 1]))); // interior 'h' stays ASCII
+}
+
+test "presentVgaText: default colours, yellow is brown, a cont cell is a space" {
+    var s = try Surface.init(testing.allocator, 3, 1);
+    defer s.deinit(testing.allocator);
+    s.cells[0] = .{ .fg = .default, .bg = .default };
+    s.cells[1] = .{ .fg = .yellow, .bg = .red };
+    s.cells[2] = .{ .cont = true, .fg = .blue, .len = 0, .width = 0 };
+    var vram: [3]u16 = undefined;
+    presentVgaText(&s, &vram);
+    try testing.expectEqual(@as(u16, 0x0720), vram[0]); // light-grey on black, space
+    try testing.expectEqual(@as(u16, 0x4620), vram[1]); // brown (6) on VGA red (4)
+    try testing.expectEqual(@as(u16, 0x0120), vram[2]); // cont -> space, fg blue = VGA 1
+}
+
+test "presentVgaText: a vram shorter than the surface is filled as far as it goes" {
+    var s = try Surface.init(testing.allocator, 3, 2);
+    defer s.deinit(testing.allocator);
+    var vram = [_]u16{ 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF };
+    presentVgaText(&s, vram[0..2]);
+    try testing.expectEqual(@as(u16, 0x0720), vram[0]);
+    try testing.expectEqual(@as(u16, 0x0720), vram[1]);
+    try testing.expectEqual(@as(u16, 0xFFFF), vram[2]); // untouched
+}
+
+test "ansi_to_vga: every ANSI colour lands on the VGA index of the same hue" {
+    // VGA order: black blue green cyan red magenta brown light-grey.
+    const want = [_]struct { Color, u4 }{
+        .{ .black, 0 }, .{ .red, 4 },     .{ .green, 2 }, .{ .yellow, 6 },
+        .{ .blue, 1 },  .{ .magenta, 5 }, .{ .cyan, 3 },  .{ .white, 7 },
+    };
+    for (want) |w| try testing.expectEqual(w[1], vgaColor(w[0], false));
 }

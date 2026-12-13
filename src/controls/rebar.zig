@@ -5,7 +5,6 @@
 //!
 //! **role = .group**. The rebar is a passive container; interaction is through its toolbar children.
 //! Maps to `WidgetKind.rebar` (win32 → `ReBarWindow32`; children are realized as bands inside it).
-//! GUESS-LIST: all `RB_*` / `REBARBANDINFOW` / `RBS_*` win32 constants for the next metal pass.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
@@ -30,7 +29,7 @@ pub const Rebar = struct {
         .arrange = arrangeFn,
         .render = renderFn,
         .children = childrenFn,
-        .widget = widgetFn,
+        .native = .{ .widget = widgetFn },
     };
 
     pub fn init(children: []const *Control) Rebar {
@@ -47,9 +46,9 @@ pub const Rebar = struct {
         const self: *Rebar = @constCast(@fieldParentPtr("control", c));
         const n = @min(self.children.len, MAX_REBAR_BANDS);
         for (self.children[0..n], 0..) |child, i| {
-            self.band_cache[i] = if (child.vtable.widget) |wfn| wfn(child).text else "";
+            self.band_cache[i] = if (child.nativeWidget()) |w| w.text else "";
         }
-        return .{ .kind = .rebar, .items = self.band_cache[0..n] };
+        return .{ .payload = .{ .rebar = .{ .items = self.band_cache[0..n] } } };
     }
 
     // ── measure: vertical stack of children (each child occupies its natural height) ───────────────
@@ -59,7 +58,7 @@ pub const Rebar = struct {
         var total_h: u16 = 0;
         var max_w: u16 = 0;
         for (self.children) |child| {
-            const child_avail_h: u16 = if (avail.h > total_h) avail.h - total_h else 0;
+            const child_avail_h: u16 = avail.h -| total_h;
             const d = child.measure(.{ .w = avail.w, .h = child_avail_h }, ctx);
             total_h +|= d.h;
             max_w = @max(max_w, d.w);
@@ -70,8 +69,10 @@ pub const Rebar = struct {
     fn arrangeFn(c: *Control, final: Rect) void {
         const self: *Rebar = @fieldParentPtr("control", c);
         var y = final.y;
+        const bottom = final.y +| final.h;
         for (self.children) |child| {
-            const h = child.rect.h; // h was set by measure
+            // The band's height is its measured `desired.h` (measure never touches `rect`), cut to what the rebar has left.
+            const h = @min(child.desired.h, bottom -| y);
             child.arrange(.{ .x = final.x, .y = y, .w = final.w, .h = h });
             y +|= h;
         }
@@ -82,7 +83,7 @@ pub const Rebar = struct {
         for (self.children) |child| child.render(s);
     }
 
-    fn childrenFn(c: *const Control) []const *Control {
+    fn childrenFn(c: *Control) []const *Control {
         const self: *const Rebar = @fieldParentPtr("control", c);
         return self.children;
     }
@@ -100,10 +101,10 @@ test "Rebar: maps to WidgetKind.rebar; band_cache carries child labels" {
     var tb = ToolBar.init(&.{ &b1.control, &b2.control });
     var rb = Rebar.init(&.{&tb.control});
 
-    const wgt = rb.control.vtable.widget.?(&rb.control);
-    try testing.expectEqual(core.WidgetKind.rebar, wgt.kind);
-    // The band caption for the ToolBar is its widget text — ToolBar.widget().text is "".
-    try testing.expectEqual(@as(usize, 1), wgt.items.len);
+    const wgt = rb.control.nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.rebar, wgt.kind());
+    // The band caption for the ToolBar is its widget text — ToolBar.nativeWidget().text is "".
+    try testing.expectEqual(@as(usize, 1), wgt.items().len);
 }
 
 test "Rebar: measure stacks children vertically; arrange places each at successive y" {
@@ -118,4 +119,21 @@ test "Rebar: measure stacks children vertically; arrange places each at successi
     // After arrange, the single toolbar child should start at y=0.
     try testing.expectEqual(@as(u16, 0), tb.control.rect.y);
     _ = sz;
+}
+
+test "Rebar: a ToolBar band is arranged at its measured height (not the never-set rect.h)" {
+    var b = Button.init("X", &.{.{ .verb = .invoke }});
+    var tb = ToolBar.init(&.{&b.control});
+    var rb = Rebar.init(&.{&tb.control});
+    _ = rb.control.measure(.{ .w = 20, .h = 10 }, core.layout.cell);
+    rb.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 10 });
+    try testing.expectEqual(@as(u16, 1), tb.control.rect.h);
+    // a second band starts below the first and is cut to what the rebar has left
+    var b2 = Button.init("Y", &.{.{ .verb = .invoke }});
+    var tb2 = ToolBar.init(&.{&b2.control});
+    var rb2 = Rebar.init(&.{ &tb.control, &tb2.control });
+    _ = rb2.control.measure(.{ .w = 20, .h = 10 }, core.layout.cell);
+    rb2.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 1 });
+    try testing.expectEqual(@as(u16, 1), tb.control.rect.h);
+    try testing.expectEqual(@as(u16, 0), tb2.control.rect.h);
 }

@@ -15,6 +15,9 @@
 //! **Build tier**: `.none` — no counters or log lines in release (pure logic, no I/O). The clock
 //! itself is platform-free; backends wire it to their event loops.
 //!
+//! **Status**: nothing consumes it yet. No control or backend registers a transition or ticks the clock; the
+//! type is exported (`prism.FrameClock`) and tested in isolation for the animation work to come.
+//!
 //! Lives in `scheduling/` alongside the dirty-flag `Scheduler` ("Grows here: animation ticks" —
 //! the comment in scheduler.zig § module doc).
 
@@ -62,7 +65,7 @@ pub const MAX_TRANSITIONS = 16;
 pub const Transition = struct {
     /// The Control to invalidate (visual) every tick while active.
     control: *Control,
-    /// How many ticks the transition runs for. Must be > 0.
+    /// How many ticks the transition runs for (at least 1; `start` raises 0 to 1).
     duration_ticks: u32,
     /// How many ticks have elapsed since `start()`. 0 on creation.
     ticks_elapsed: u32 = 0,
@@ -117,21 +120,20 @@ pub const FrameClock = struct {
     }
 
     /// Register a new transition for `control`. If the control already has an active transition,
-    /// it is restarted (the old slot is replaced in place so no slot is wasted). `duration_ticks`
-    /// must be > 0. Returns a pointer to the allocated slot (informational; callers rarely need it).
+    /// it is restarted (the old slot is replaced in place so no slot is wasted). A `duration_ticks` of 0 is
+    /// taken as 1 (settle on the next tick).
     ///
-    /// If the slot table is full (all `MAX_TRANSITIONS` slots occupied by OTHER controls), the
-    /// call is a silent no-op — the control will not animate this cycle. This matches the
-    /// Signal.subscribe overflow policy (assert in Debug; silent in Release). Here we prefer
-    /// a no-op over an assert because a missed animation is a visual glitch, not a logic error.
-    pub fn start(self: *FrameClock, control: *Control, duration_ticks: u32, ease_fn: EaseFn) void {
-        std.debug.assert(duration_ticks > 0);
+    /// If the slot table is full (all `MAX_TRANSITIONS` slots occupied by OTHER controls), returns
+    /// `error.Full` and registers nothing: the control will not animate this cycle. A caller that treats a missed
+    /// animation as a visual glitch only (the usual case) ignores it with `catch {}`.
+    pub fn start(self: *FrameClock, control: *Control, duration_ticks: u32, ease_fn: EaseFn) error{Full}!void {
+        const duration = @max(1, duration_ticks);
         // If the control already has a slot, restart in-place.
         for (&self.slots) |*s| {
             if (s.active and s.control == control) {
                 s.ticks_elapsed = 0;
                 s.t = 0.0;
-                s.duration_ticks = duration_ticks;
+                s.duration_ticks = duration;
                 s.ease = ease_fn;
                 return;
             }
@@ -141,15 +143,14 @@ pub const FrameClock = struct {
             if (!s.active) {
                 s.* = .{
                     .control = control,
-                    .duration_ticks = duration_ticks,
+                    .duration_ticks = duration,
                     .ease = ease_fn,
                     .active = true,
                 };
                 return;
             }
         }
-        // Table full — silent no-op (Debug: assert to surface the capacity limit).
-        std.debug.assert(false); // FrameClock: MAX_TRANSITIONS slots exhausted
+        return error.Full;
     }
 
     /// Cancel any active transition for `control` (e.g. hover-out before the hover-in settled).
@@ -183,21 +184,18 @@ pub const FrameClock = struct {
         return any_active;
     }
 
-    /// Read the current eased `t` for `control`. Returns 0.0 if the control has no active
-    /// transition (resting state — the paint body should render as fully settled / `t=1.0`
-    /// semantics; 0.0 means the control has never started a transition or is already done).
-    /// A paint body typically reads this and lerps between its resting and target color/shape.
+    /// Read the current eased `t` for `control`: `0.0` for a transition that has just started (a real value),
+    /// null when the control has no active transition (never started, cancelled, or already settled). A paint body
+    /// lerps on a value and renders its own settled appearance on null.
     ///
-    /// NOTE: after a transition settles (last tick wrote `t=1.0` and the slot was freed),
-    /// `tFor` returns 0.0 — the control's paint body should use its own state (the final
-    /// settled appearance) rather than lerp from 0.0. The convention: a control in the
-    /// SETTLED state (e.g. `hovered = true`, no active transition) always renders its FULL
-    /// affordance regardless of `tFor`. The transition only governs the in-progress ramp.
-    pub fn tFor(self: *const FrameClock, control: *const Control) f32 {
+    /// NOTE: after a transition settles (last tick wrote `t=1.0` and the slot was freed) `tFor` returns null:
+    /// a control in the SETTLED state (e.g. `hovered = true`, no active transition) always renders its FULL
+    /// affordance. The transition only governs the in-progress ramp.
+    pub fn tFor(self: *const FrameClock, control: *const Control) ?f32 {
         for (&self.slots) |*s| {
             if (s.active and s.control == control) return s.t;
         }
-        return 0.0;
+        return null;
     }
 
     /// How many transitions are currently active. Useful for tests / assertions.
@@ -215,17 +213,8 @@ const testing = std.testing;
 
 // A no-op stub Control for tests (no layout, no render — just needs dirty flags).
 const Stub = struct {
-    fn measure(_: *Control, _: core.Size, _: core.LayoutContext) core.Size {
-        return .{};
-    }
-    fn arrange(_: *Control, _: core.Rect) void {}
-    fn render(_: *const Control, _: *core.Surface) void {}
-    fn children(_: *const Control) []const *Control {
-        return &.{};
-    }
-    const vt = Control.VTable{ .measure = measure, .arrange = arrange, .render = render, .children = children };
     fn ctrl() Control {
-        return .{ .vtable = &vt };
+        return .{ .vtable = &core.semantic_stub_vtable };
     }
 };
 
@@ -233,27 +222,27 @@ test "FrameClock: a transition advances t over ticks and reaches exactly 1.0 whe
     var c = Stub.ctrl();
     var clock = FrameClock.init();
 
-    clock.start(&c, 4, easeLinear);
+    try clock.start(&c, 4, easeLinear);
 
     // Tick 1: t = 1/4 = 0.25
     _ = clock.tick();
-    const t1 = clock.tFor(&c);
+    const t1 = clock.tFor(&c).?;
     try testing.expectApproxEqAbs(@as(f32, 0.25), t1, 1e-6);
     try testing.expect(c.needs_render); // control was invalidated
     c.needs_render = false;
 
     // Tick 2: t = 2/4 = 0.50
     _ = clock.tick();
-    try testing.expectApproxEqAbs(@as(f32, 0.50), clock.tFor(&c), 1e-6);
+    try testing.expectApproxEqAbs(@as(f32, 0.50), clock.tFor(&c).?, 1e-6);
     c.needs_render = false;
 
     // Tick 3: t = 3/4 = 0.75
     _ = clock.tick();
-    try testing.expectApproxEqAbs(@as(f32, 0.75), clock.tFor(&c), 1e-6);
+    try testing.expectApproxEqAbs(@as(f32, 0.75), clock.tFor(&c).?, 1e-6);
     c.needs_render = false;
 
     // Tick 4 (final): the settle-tick fires, t is pinned to 1.0 internally, control is invalidated,
-    // then the slot is freed. After this tick tFor returns 0.0 (slot gone), but the control was
+    // then the slot is freed. After this tick tFor returns null (slot gone), but the control was
     // invalidated so the scheduler will call render/paint with the settled state.
     _ = clock.tick();
     try testing.expect(c.needs_render); // the settle-tick invalidation fired
@@ -263,8 +252,8 @@ test "FrameClock: easing endpoints are exact — t=0.0 at start, t=1.0 at settle
     // t=0 immediately after start (before first tick) — the slot is live but at t=0.0.
     var c = Stub.ctrl();
     var clock = FrameClock.init();
-    clock.start(&c, 8, easeInOutCubic);
-    try testing.expectApproxEqAbs(@as(f32, 0.0), clock.tFor(&c), 1e-6);
+    try clock.start(&c, 8, easeInOutCubic);
+    try testing.expectApproxEqAbs(@as(f32, 0.0), clock.tFor(&c).?, 1e-6);
 
     // Advance to the last tick and verify the slot settles (activeCount = 0).
     var i: u32 = 0;
@@ -285,7 +274,7 @@ test "FrameClock: clock idles (tick returns false) when no transitions are activ
 test "FrameClock: tick returns true while active, false after all transitions settle" {
     var c = Stub.ctrl();
     var clock = FrameClock.init();
-    clock.start(&c, 2, easeLinear);
+    try clock.start(&c, 2, easeLinear);
 
     try testing.expect(clock.tick()); // tick 1: still active (t=0.5)
     try testing.expect(clock.tick()); // tick 2: settles; slot freed after this call
@@ -297,7 +286,7 @@ test "FrameClock: tick returns true while active, false after all transitions se
 test "FrameClock: the control is invalidated each tick (scheduler picks it up)" {
     var c = Stub.ctrl();
     var clock = FrameClock.init();
-    clock.start(&c, 3, easeLinear);
+    try clock.start(&c, 3, easeLinear);
 
     c.needs_render = false;
     _ = clock.tick();
@@ -313,21 +302,21 @@ test "FrameClock: the control is invalidated each tick (scheduler picks it up)" 
 test "FrameClock: restarting a transition resets t to 0.0 (in-place restart)" {
     var c = Stub.ctrl();
     var clock = FrameClock.init();
-    clock.start(&c, 4, easeLinear);
+    try clock.start(&c, 4, easeLinear);
     _ = clock.tick();
     _ = clock.tick(); // t = 0.5
-    try testing.expectApproxEqAbs(@as(f32, 0.5), clock.tFor(&c), 1e-6);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), clock.tFor(&c).?, 1e-6);
 
     // Restart mid-flight — t resets to 0.0, same slot.
-    clock.start(&c, 4, easeLinear);
-    try testing.expectApproxEqAbs(@as(f32, 0.0), clock.tFor(&c), 1e-6);
+    try clock.start(&c, 4, easeLinear);
+    try testing.expectApproxEqAbs(@as(f32, 0.0), clock.tFor(&c).?, 1e-6);
     try testing.expectEqual(@as(usize, 1), clock.activeCount()); // still one slot (not two)
 }
 
 test "FrameClock: cancel removes the transition; clock quiesces after cancel" {
     var c = Stub.ctrl();
     var clock = FrameClock.init();
-    clock.start(&c, 10, easeLinear);
+    try clock.start(&c, 10, easeLinear);
     _ = clock.tick(); // advance one tick
 
     clock.cancel(&c);
@@ -339,8 +328,8 @@ test "FrameClock: multiple concurrent transitions, clock quiesces only when ALL 
     var c1 = Stub.ctrl();
     var c2 = Stub.ctrl();
     var clock = FrameClock.init();
-    clock.start(&c1, 2, easeLinear); // settles at tick 2
-    clock.start(&c2, 4, easeLinear); // settles at tick 4
+    try clock.start(&c1, 2, easeLinear); // settles at tick 2
+    try clock.start(&c2, 4, easeLinear); // settles at tick 4
 
     try testing.expect(clock.tick()); // tick 1: both active
     try testing.expect(clock.tick()); // tick 2: c1 settles, c2 still active
@@ -365,9 +354,36 @@ test "FrameClock: easeOutQuad is monotonically increasing and mid-value is corre
     try testing.expect(easeOutQuad(0.6) < easeOutQuad(0.9));
 }
 
-test "FrameClock: tFor returns 0.0 for a control with no active transition (resting state)" {
+test "FrameClock: tFor returns null for a control with no active transition (resting state)" {
     var c = Stub.ctrl();
     var clock = FrameClock.init();
-    // Never started — resting state.
-    try testing.expectApproxEqAbs(@as(f32, 0.0), clock.tFor(&c), 1e-6);
+    // Never started — resting state: null, not a transition at 0.0.
+    try testing.expectEqual(@as(?f32, null), clock.tFor(&c));
+}
+
+test "FrameClock: tFor tells a just-started transition (0.0) from none (null), including after it settles (01M970B92)" {
+    var c = Stub.ctrl();
+    var clock = FrameClock.init();
+    try clock.start(&c, 1, easeLinear);
+    try testing.expectEqual(@as(?f32, 0.0), clock.tFor(&c));
+    _ = clock.tick(); // settles, slot freed
+    try testing.expectEqual(@as(?f32, null), clock.tFor(&c));
+}
+
+test "FrameClock: start on a full table returns Full, not UB; an existing control still restarts (01M970B92)" {
+    var ctrls: [MAX_TRANSITIONS + 1]Control = undefined;
+    for (&ctrls) |*c| c.* = Stub.ctrl();
+    var clock = FrameClock.init();
+    for (ctrls[0..MAX_TRANSITIONS]) |*c| try clock.start(c, 4, easeLinear);
+    try testing.expectError(error.Full, clock.start(&ctrls[MAX_TRANSITIONS], 4, easeLinear));
+    try testing.expectEqual(@as(usize, MAX_TRANSITIONS), clock.activeCount());
+    try clock.start(&ctrls[0], 4, easeLinear); // restart in place needs no free slot
+}
+
+test "FrameClock: a zero duration is taken as one tick instead of tripping an assert (01M970B92)" {
+    var c = Stub.ctrl();
+    var clock = FrameClock.init();
+    try clock.start(&c, 0, easeLinear);
+    try testing.expect(clock.tick());
+    try testing.expectEqual(@as(usize, 0), clock.activeCount());
 }

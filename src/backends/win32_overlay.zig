@@ -21,6 +21,7 @@
 
 const std = @import("std");
 const prism = @import("prism");
+const realize_plan = @import("win32_realize.zig");
 
 const Control = prism.Control;
 const OverlayLayer = prism.OverlayLayer;
@@ -45,14 +46,11 @@ pub const Realization = enum {
     subsumed,
 };
 
-/// The concrete `*ContextMenu` behind `c`, or null when `c` is not one. The `.statusbar` kind's
-/// `@fieldParentPtr` cast-back is the established precedent (win32.zig): the generic widget descriptor
-/// does not carry a menu's `items`/`parent_menu`, so a consumer that needs them reads the concrete
-/// struct, and the descriptor's KIND is what makes that cast sound.
+/// The concrete `*ContextMenu` behind `c`, or null when `c` is not one. The generic widget descriptor does not carry a
+/// menu's `items`/`parent_menu`, so a consumer that needs them reads the concrete struct, through `ContextMenu.fromControl`
+/// (a vtable check: any control, a host's included, can report `.context_menu`, and a cast keyed on that kind is UB for it).
 pub fn contextMenuOf(c: *Control) ?*ContextMenu {
-    const widgetFn = c.vtable.widget orelse return null;
-    if (widgetFn(c).kind != .context_menu) return null;
-    return @fieldParentPtr("control", c);
+    return ContextMenu.fromControl(c);
 }
 
 /// Is `cm` a cascade child of a menu THIS layer already holds — i.e. does some ancestor along its
@@ -64,7 +62,7 @@ pub fn contextMenuOf(c: *Control) ?*ContextMenu {
 /// correct under re-entrancy — a tooltip pushed between a parent menu and its child, a second root menu
 /// opened from a tick — where "the entry below me in the stack" is not.
 ///
-/// The walk is bounded by `MAX_OVERLAYS`-ish depth in practice, but a malformed cycle (a menu made its
+/// The walk is bounded by `prism.MAX_OVERLAYS`-ish depth in practice, but a malformed cycle (a menu made its
 /// own ancestor by a host writing `parent_menu` by hand) would spin, so it is hard-bounded.
 pub fn hasLayerAncestor(layer: *const OverlayLayer, cm: *const ContextMenu) bool {
     var p = cm.parent_menu;
@@ -77,26 +75,23 @@ pub fn hasLayerAncestor(layer: *const OverlayLayer, cm: *const ContextMenu) bool
     return false;
 }
 
-/// Hard bound on the `parent_menu` walk — deeper than any real cascade (`MAX_OVERLAYS` is 8), so it only
+/// Hard bound on the `parent_menu` walk — deeper than any real cascade (`prism.MAX_OVERLAYS`), so it only
 /// ever trips on a malformed cycle, which it turns into "not subsumed" instead of a hang.
 pub const MAX_LINEAGE_DEPTH: usize = 64;
 
-/// How the entry at stack index `i` is realized. Out-of-range ⇒ null.
-pub fn realizationAt(layer: *const OverlayLayer, i: usize) ?Realization {
-    if (i >= layer.count) return null;
-    return realizationOf(layer, layer.entries[i].control);
+comptime {
+    std.debug.assert(MAX_LINEAGE_DEPTH > prism.MAX_OVERLAYS);
 }
 
 /// How `control` is realized AS AN ENTRY OF `layer` (the caller has already established it is one).
-/// Split out from `realizationAt` because the reconcile asks both ways: by index when walking the layer,
-/// and by control when checking a surface it already holds.
+/// The reconcile asks by control, both when walking the layer and when checking a surface it already holds.
 pub fn realizationOf(layer: *const OverlayLayer, control: *Control) Realization {
     if (contextMenuOf(control)) |cm| {
         if (hasLayerAncestor(layer, cm)) return .subsumed;
         return .os_menu;
     }
-    const widgetFn = control.vtable.widget orelse return .shell;
-    return switch (widgetFn(control).kind) {
+    const wgt = control.nativeWidget() orelse return .shell;
+    return switch (wgt.kind()) {
         .completion_list => .completion_shell,
         .tooltip => .tooltip,
         else => .shell,
@@ -149,15 +144,20 @@ fn isNativeFocusTarget(kind: prism.WidgetKind) bool {
     };
 }
 
-/// Does `c`'s subtree contain a control that will realize as a native focus target?
-pub fn hostsNativeFocusTarget(c: *const Control) bool {
-    if (c.vtable.widget) |widgetFn| {
-        // `widget` takes a mutable pointer (a descriptor may be derived from live state); the walk is
-        // read-only in intent, so cast back here rather than making every caller hold a `*Control`.
-        const mutable: *Control = @constCast(c);
-        if (isNativeFocusTarget(widgetFn(mutable).kind)) return true;
+/// Does the surface hosting `c` realize a control that will be a native focus target? The walk is `Window.realize`'s own:
+/// `realize_plan.childrenToRealize` (an owner-draw island's subtree is painted into one window and never realizes a
+/// child, so `Popup(Card(Button))` hosts nothing to focus). `c` is the entry's control; a `Popup` entry realizes its
+/// wrapped child (`showEntryShell`), so that one root descends through `children()`.
+pub fn hostsNativeFocusTarget(c: *Control) bool {
+    if (c.nativeWidget()) |wgt| {
+        const kind = wgt.kind();
+        if (isNativeFocusTarget(kind)) return true;
+        if (kind == .flyout_popup) {
+            for (c.vtable.children(c)) |k| if (hostsNativeFocusTarget(k)) return true;
+            return false;
+        }
     }
-    for (c.vtable.children(c)) |k| if (hostsNativeFocusTarget(k)) return true;
+    for (realize_plan.childrenToRealize(c)) |k| if (hostsNativeFocusTarget(k)) return true;
     return false;
 }
 
@@ -167,11 +167,11 @@ pub fn hostsNativeFocusTarget(c: *const Control) bool {
 /// Only a surface holding native focus targets does — then the OS's focus IS the key authority inside it
 /// (§3's partition). Everything else stays non-activating (`WS_EX_NOACTIVATE` / `MA_NOACTIVATE`), which
 /// is what keeps the ONE key rule intact: a key-transparent entry (a Tooltip, the Repl's CompletionPopup)
-/// never becomes a second key authority beside the model's, and an owner-draw entry with its own `on_key`
+/// never becomes a second key authority beside the model's, and an owner-draw entry with its own `on_keystroke`
 /// is reached through the top-level window's `routeKey`, not through a focus the OS handed its shell.
 ///
 /// The rejected shape is exactly the inverse (§3a "Rejected": an activating CompletionPopup shell) —
-/// it made the LISTBOX a second key authority beside `Repl.onKey`, so Escape and Enter bypassed the
+/// it made the LISTBOX a second key authority beside `Repl.onKeystroke`, so Escape and Enter bypassed the
 /// model and needed message-pump intercepts to patch back.
 pub fn surfaceActivates(layer: *const OverlayLayer, control: *Control) bool {
     return switch (realizationOf(layer, control)) {
@@ -184,6 +184,12 @@ pub fn surfaceActivates(layer: *const OverlayLayer, control: *Control) bool {
 
 // ── tests (host) ────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
+
+/// Test-only: how the entry at stack index `i` is realized (null out of range).
+fn realizationAt(layer: *const OverlayLayer, i: usize) ?Realization {
+    if (i >= layer.count) return null;
+    return realizationOf(layer, layer.entries[i].control);
+}
 
 /// Test-only: the stack index of `control`, so a test can SHOW that a subsumption verdict survived a
 /// stack reshuffle rather than asserting the reshuffle happened by construction.
@@ -231,7 +237,8 @@ test "cascade-child subsumption is by LINEAGE, not stack position (§3a item 2)"
     var child_buf: [prism.CTX_MAX_SUB_ITEMS]prism.ContextMenuItem = undefined;
 
     var layer = OverlayLayer{};
-    try root.open(&layer, null, 0, 0, .{ .w = 40, .h = 20 });
+    layer.bounds = .{ .w = 40, .h = 20 };
+    try root.open(&layer, null, 0, 0);
     try testing.expect(root.openSubmenu(&child, &child_buf, &layer, root.control.rect, .{ .w = 40, .h = 20 }, .{}));
 
     // The child is subsumed into its parent's ONE OS menu object; the root is its own surface.
@@ -268,7 +275,8 @@ test "subsumption walks the WHOLE lineage: a grandchild of a layer-held root is 
     const bounds = prism.Size{ .w = 60, .h = 20 };
 
     var layer = OverlayLayer{};
-    try root.open(&layer, null, 0, 0, bounds);
+    layer.bounds = bounds;
+    try root.open(&layer, null, 0, 0);
     try testing.expect(root.openSubmenu(&c1, &b1, &layer, root.control.rect, bounds, .{}));
     try testing.expect(c1.openSubmenu(&c2, &b2, &layer, c1.control.rect, bounds, .{}));
     try testing.expectEqual(Realization.subsumed, realizationOf(&layer, &c2.control));
@@ -340,6 +348,20 @@ test "surfaceActivates: only a shell holding native focus targets takes activati
     // keys back from the OS) would be a hardcoded `true` here. That is what this row is red against.
     try testing.expect(!surfaceActivates(&layer, &cp.control));
     try testing.expect(!surfaceActivates(&layer, &tip.control));
+}
+
+test "surfaceActivates: Popup(Card(Button)) does not activate, the Card is an island that realizes no Button (01M970B8HX item 7)" {
+    var btn = prism.Button.init("Go", &.{.{ .verb = .invoke }});
+    var card = prism.Card.init("c", &btn.control);
+    var flyout = prism.Popup.init(&card.control);
+    var layer = OverlayLayer{};
+    _ = try layer.push(&flyout.control, .{ .x = 0, .y = 0, .w = 8, .h = 3 }, null);
+    try testing.expect(!surfaceActivates(&layer, &flyout.control));
+    // A Button directly under a GroupBox (a native container) still activates it.
+    var gb = prism.GroupBox.init("g", &btn.control);
+    var flyout2 = prism.Popup.init(&gb.control);
+    _ = try layer.push(&flyout2.control, .{ .x = 0, .y = 0, .w = 8, .h = 3 }, null);
+    try testing.expect(surfaceActivates(&layer, &flyout2.control));
 }
 
 test "hostsNativeFocusTarget: finds a focusable leaf at depth, and reports none for a pure-text subtree" {

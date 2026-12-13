@@ -9,7 +9,7 @@ int32_t       prism_repl_line_count(PrismControl* c, uint32_t* out_count);
 int32_t       prism_repl_set_prompt(PrismControl* c, const uint8_t* ptr, size_t len);
 int32_t       prism_repl_hist_count(PrismControl* c, uint32_t* out_count);
 int32_t       prism_repl_get_hist(PrismControl* c, uint32_t index, const uint8_t** out_ptr, size_t* out_len); /* oldest=0..hist_count-1 */
-int32_t       prism_repl_bind_output(PrismControl* c, PrismSignal* str_sig);  /* OUTBOUND: set to the last submitted command */
+int32_t       prism_repl_bind_output(PrismControl* c, PrismSignal* str_sig);  /* OUTBOUND: a value carrier set to the last submitted command; an identical repeat submit does not notify -- on_eval is the per-submit event */
 int32_t       prism_repl_unbind_output(PrismControl* c);
 int32_t       prism_repl_on_eval(PrismControl* c, prism_eval_fn fn);
 /* Wire (non-NULL) or unwire (NULL) the popup-completion seam: non-NULL allocates (once) + wires a
@@ -20,9 +20,8 @@ PrismControl* prism_repl_popup(PrismControl* c);
 /* Suffix completion: one string via prism_eval_fn's out-buffer convention. A SEPARATE slot from
  * prism_repl_on_eval -- on_eval fires on submit, on_complete on Tab (when the popup seam is unwired). */
 int32_t       prism_repl_on_complete(PrismControl* c, prism_eval_fn fn);
-/* Route one key through the control's own on_key directly (mirrors prism_treeview_key) -- prism_tree_key's
- * generic FocusRing routing hard-codes Tab/Shift-Tab as focus-cycle keys and never reaches a focused
- * control at all, so Tab-driven completion (either seam) needs this to be drivable without a real
- * terminal loop's raw-key routing. */
+/* Route one key through the control's own on_keystroke directly (mirrors prism_treeview_key), focused or not.
+ * prism_tree_key already reaches a FOCUSED Repl (it wants Tab, so the focus ring offers it Tab before cycling
+ * focus); this export is for driving a Repl that is not the focused control. */
 int32_t       prism_repl_key(PrismControl* c, uint32_t key, uint8_t* out_consumed);
 

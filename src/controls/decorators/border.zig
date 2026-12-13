@@ -1,11 +1,12 @@
 //! `Border` — a single-child decorator: a one-cell box-drawing frame (+ a one-cell interior inset). Its
-//! desired size is the child's plus 2 on each axis; it arranges the child inset by one and paints the
-//! frame around the child's rect. (Unicode box-drawing glyphs — width 1 — exercise the cluster cells.)
+//! desired size is the child's plus 2 × the frame inset on each axis (one cell in the cell projection); it
+//! arranges the child inset by one frame and paints the frame around the child's rect. (Unicode box-drawing glyphs — width 1 — exercise the cluster cells.)
 
 const std = @import("std");
 const core = @import("../../core/core.zig");
 const render = @import("../../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
@@ -29,12 +30,11 @@ pub const Border = struct {
     control: Control,
     child: *Control,
     fg: Color = .default,
-    /// Bevel affordance (Enix's theming.md's elevation). `.flat` (the default) keeps today's look: a plain frame
-    /// in the theme's `border` token. `.raised`/`.recessed` ink the frame's edges in the theme's
-    /// bevel_light vs bevel_dark tokens (top/left lit, bottom/right shadowed for raised; inverted for
-    /// recessed) so a cell-grid frame reads as elevated/sunken. An explicit `fg` override still wins (it
-    /// forces a single-color frame — the escape hatch beats the bevel). Per-control by design (the
-    /// red-team verdict): only bevel-drawers carry it.
+    /// Bevel affordance (Enix's theming.md's elevation), read by the NATIVE paint only. `.flat` (the default) draws
+    /// the etched groove; `.raised`/`.recessed` draw a bevel with the top/left edge lit and the bottom/right shadowed
+    /// (inverted for recessed). The cell frame ignores it: it inks in ONE color (the `border` token), because a
+    /// two-tone box reads as a bug in ASCII. An explicit `fg` override still wins in both (a single-color frame).
+    /// Per-control by design (the red-team verdict): only bevel-drawers carry it.
     elevation: core.Elevation = .flat,
     /// Line weight. A GUI backend reads it as a numeric stroke width; on the terminal it selects single
     /// (`1`, the `┌─│` box) vs double (`≥2`, the `╔═║` box). The fallback is 7-bit ASCII `+ - |`, which
@@ -68,12 +68,12 @@ pub const Border = struct {
         const self: *Border = @fieldParentPtr("control", c);
         self.inset_w = ctx.textWidth("│"); // one vertical-edge glyph wide (cell ⇒ 1)
         self.inset_h = ctx.line_height; //    one line tall          (cell ⇒ 1)
-        const m = frame_geom.measureFramedChild(self, avail, ctx);
+        const m = frame_geom.measureFramedChild(self, avail, ctx, 0);
         return .{ .w = m.child.w +| m.dw, .h = m.child.h +| m.dh };
     }
     fn arrangeFn(c: *Control, final: Rect) void {
         const self: *Border = @fieldParentPtr("control", c);
-        frame_geom.arrangeFramedChild(self, final);
+        frame_geom.arrangeFramedChild(self, final, 0);
     }
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const Border = @fieldParentPtr("control", c);
@@ -82,39 +82,17 @@ pub const Border = struct {
             self.child.render(s);
             return;
         }
-        const right = r.x + r.w - 1;
-        const bottom = r.y + r.h - 1;
         const g = self.currentGlyphs();
-        // Edge colors. An explicit per-instance `fg` override (≠ .default) forces a single-color frame
-        // (the escape hatch beats the bevel). Otherwise `.flat` inks the plain `border` token (today's
-        // look — visible borders are the ruled identity), and `.raised`/`.recessed` ink the top/left edge
-        // in the theme's lit token and the bottom/right edge in the shadowed one (bevel as affordance).
+        // Edge color. An explicit per-instance `fg` override (≠ .default) forces the frame's color; otherwise the
+        // `border` token (visible borders are the ruled identity). Cell/ASCII projection: the whole frame inks in
+        // ONE uniform color, whatever `elevation` says — a top/left-lit vs bottom/right-shadowed box reads as a bug
+        // in ASCII, and the shadow edges vanished on a black bg (bevel_dark==bg). Elevation is native-paint only.
         const explicit = self.fg != .default;
-        // Cell/ASCII projection: the whole frame inks in ONE uniform color — the `border` token (the
-        // `.flat` identity, the ruled visible-border look). A top/left-lit vs bottom/right-shadowed box
-        // reads as a bug in ASCII, and the old shadow (bottom/right) edges vanished on a black bg
-        // (bevel_dark==bg). Elevation light/dark is reserved for a future pixel-native renderer.
         const edge: Color = if (explicit) self.fg else s.theme.color(.border);
-        const lit = edge; // top + left edges
-        const shadow = edge; // bottom + right edges
-        // Corners follow their dominant edge: tl + tr ride the top (lit), bl + br ride the bottom (shadow).
-        s.putCluster(r.x, r.y, g.tl, 1, lit, .default);
-        s.putCluster(right, r.y, g.tr, 1, lit, .default);
-        s.putCluster(r.x, bottom, g.bl, 1, shadow, .default);
-        s.putCluster(right, bottom, g.br, 1, shadow, .default);
-        var x = r.x + 1;
-        while (x < right) : (x += 1) {
-            s.putCluster(x, r.y, g.h, 1, lit, .default); // top edge: lit
-            s.putCluster(x, bottom, g.h, 1, shadow, .default); // bottom edge: shadowed
-        }
-        var y = r.y + 1;
-        while (y < bottom) : (y += 1) {
-            s.putCluster(r.x, y, g.v, 1, lit, .default); // left edge: lit
-            s.putCluster(right, y, g.v, 1, shadow, .default); // right edge: shadowed
-        }
+        frame_glyphs.drawFrame(s, r, g, edge, .default);
         self.child.render(s);
     }
-    fn childrenFn(c: *const Control) []const *Control {
+    fn childrenFn(c: *Control) []const *Control {
         const self: *const Border = @fieldParentPtr("control", c);
         return (&self.child)[0..1];
     }
@@ -175,8 +153,8 @@ fn renderBox(bd: *Border, alloc: std.mem.Allocator) !Surface {
 }
 
 test "Border: single (light) frame by default; child is inset; content drawn" {
-    core.glyphs.force(.unicode); // pin the policy for a deterministic assertion
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.unicode); // pin the policy for a deterministic assertion
+    defer restore.restore();
     var t = TextBlock.init("hi");
     var bd = Border.init(&t.control);
     const d = bd.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
@@ -194,13 +172,14 @@ test "Border: single (light) frame by default; child is inset; content drawn" {
 }
 
 test "Border: thickness >= 2 draws the double frame on .unicode and .cp437" {
-    defer core.glyphs.mode = .auto;
     var t = TextBlock.init("hi");
     var bd = Border.init(&t.control);
     bd.thickness = 2;
     // .cp437 has the double box-drawing set too (the Unicode cells are CP437-encoded at present-time)
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
     for ([_]core.glyphs.Tier{ .unicode, .cp437 }) |tier| {
-        core.glyphs.force(tier);
+        _ = core.glyphs.force(tier);
         var s = try renderBox(&bd, testing.allocator);
         defer s.deinit(testing.allocator);
         try testing.expect(std.mem.eql(u8, s.at(0, 0).glyph(), "╔"));
@@ -210,8 +189,8 @@ test "Border: thickness >= 2 draws the double frame on .unicode and .cp437" {
 }
 
 test "Border: the frame inks from the theme's border token; a swapped theme drives it" {
-    core.glyphs.force(.unicode);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
     var t = TextBlock.init("hi");
     var bd = Border.init(&t.control);
     // default theme ⇒ green border
@@ -244,8 +223,8 @@ test "Border: cell frame is uniform — all edges ink the `border` token, elevat
     // The cell/ASCII projection inks the WHOLE frame in one color (the `border` token); a top/left-lit vs
     // bottom/right-shadowed box reads as a bug and the old shadow (bottom/right) edges vanished on a black
     // bg (bevel_dark==bg). Default theme: border=green. Holds for .raised AND .recessed.
-    core.glyphs.force(.unicode);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
     var t = TextBlock.init("hi");
     var bd = Border.init(&t.control);
     bd.elevation = .raised; // elevation no longer recolors the cell frame
@@ -270,8 +249,8 @@ test "Border: cell frame is uniform — all edges ink the `border` token, elevat
 }
 
 test "Border: theme swap drives the frame — each preset inks its own `border` token, uniformly" {
-    core.glyphs.force(.unicode);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
     var t = TextBlock.init("hi");
     var bd = Border.init(&t.control);
     bd.elevation = .raised;
@@ -310,8 +289,8 @@ test "Border: theme swap drives the frame — each preset inks its own `border` 
 }
 
 test "Border: .ascii7 falls back to + - | (single) and + = | (double)" {
-    core.glyphs.force(.ascii7);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.ascii7);
+    defer restore.restore();
     var t = TextBlock.init("hi");
     var single = Border.init(&t.control); // thickness 1
     var s1 = try renderBox(&single, testing.allocator);
@@ -331,29 +310,12 @@ test "Border: .ascii7 falls back to + - | (single) and + = | (double)" {
 // ── S6: native pixel paint — the etched/beveled frame (rendering Projection 2) ─────────────────────
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
 
 // A pixel-capable theme with DISTINCT bevel tokens so each pixel edge is identifiable.
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .green,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{}, // pixel metrics at defaults ⇒ native paint is theme-eligible
-};
-fn rgbaOf(col: Color) Rgba {
-    return palette[paletteIndex(col, false)];
-}
 fn paintBorderNative(bd: *Border, ps: *PixelSurface, w: u16, h: u16) void {
-    bd.control.native_paint = true;
     bd.control.rect = .{ .x = 0, .y = 0, .w = w, .h = h };
     var painter = PixelPainter.init(ps, .{ .x = 0, .y = 0, .w = w, .h = h });
-    bd.control.paint(&painter, bd.control.rect, &native_test_theme);
+    bd.control.paint(&painter, bd.control.rect, &pxt.native_theme);
 }
 
 test "Border native paint: .flat draws an ETCHED groove (dark outer top/left, lit inner) — the defining feature" {
@@ -362,7 +324,7 @@ test "Border native paint: .flat draws an ETCHED groove (dark outer top/left, li
     defer ps.deinit(testing.allocator);
     var bd = Border.init(&t.control); // elevation = .flat (default)
     paintBorderNative(&bd, &ps, 32, 24);
-    const lit = rgbaOf(.cyan); // bevel_light
+    const lit = pxt.rgbaOf(.cyan, false); // bevel_light
     const dark = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct); // calculated shadow (was bevel_dark)
     // etchedFrame: outer 1px line is recessed (dark top/left, lit bottom/right); inner 1px line inverts.
     try testing.expectEqual(dark, ps.get(0, 0)); // outer top-left = dark (the engraved groove's outer wall)
@@ -377,8 +339,8 @@ test "Border native paint: .raised draws a convex bevel — lit top/left, shadow
     var bd = Border.init(&t.control);
     bd.elevation = .raised;
     paintBorderNative(&bd, &ps, 32, 24);
-    try testing.expectEqual(rgbaOf(.cyan), ps.get(0, 0)); // top/left lit (bevel_light)
-    try testing.expectEqual(pixel_surface.shade(rgbaOf(.cyan), pixel_surface.bevel_shadow_pct), ps.get(31, 23)); // bottom/right calculated shadow
+    try testing.expectEqual(pxt.rgbaOf(.cyan, false), ps.get(0, 0)); // top/left lit (bevel_light)
+    try testing.expectEqual(pixel_surface.shade(pxt.rgbaOf(.cyan, false), pixel_surface.bevel_shadow_pct), ps.get(31, 23)); // bottom/right calculated shadow
 }
 
 test "Border native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
@@ -386,39 +348,16 @@ test "Border native paint: a cell-only theme does NOT engage (no crash; surface 
     var ps = try PixelSurface.init(testing.allocator, 32, 24);
     defer ps.deinit(testing.allocator);
     var bd = Border.init(&t.control);
-    bd.control.native_paint = true;
     bd.control.rect = .{ .x = 0, .y = 0, .w = 32, .h = 24 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .green,
-        .bevel_light = .white,
-        .bevel_dark = .black, // .pixel = null
-    };
-    try testing.expect(!bd.control.paintEngages(&cell_only));
+    try testing.expect(!bd.control.paintEngages(&pxt.cell_only_theme));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 32, .h = 24 });
-    bd.control.paint(&painter, bd.control.rect, &cell_only); // must not crash
-    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
-}
-
-test "Border native paint: opt-OUT (native_paint=false) does not engage even with a pixel theme" {
-    var t = TextBlock.init("x");
-    var ps = try PixelSurface.init(testing.allocator, 32, 24);
-    defer ps.deinit(testing.allocator);
-    var bd = Border.init(&t.control); // native_paint defaults false
-    try testing.expect(!bd.control.paintEngages(&native_test_theme));
-    bd.control.rect = .{ .x = 0, .y = 0, .w = 32, .h = 24 };
-    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 32, .h = 24 });
-    bd.control.paint(&painter, bd.control.rect, &native_test_theme);
+    bd.control.paint(&painter, bd.control.rect, &pxt.cell_only_theme); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
 test "Border native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
-    core.glyphs.force(.unicode);
-    defer core.glyphs.mode = .auto;
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
     var t = TextBlock.init("hi");
     var bd = Border.init(&t.control);
     var s = try renderBox(&bd, testing.allocator); // default theme: border = green
@@ -426,4 +365,18 @@ test "Border native paint: the CELL render is UNCHANGED by the paint slot (dual-
     try testing.expect(std.mem.eql(u8, s.at(0, 0).glyph(), "┌")); // frame unchanged
     try testing.expectEqual(core.Color.green, s.at(0, 0).fg); // inks the border token
     try testing.expect(std.mem.eql(u8, s.at(1, 1).glyph(), "h")); // child content present
+}
+
+test "Border: a rect reaching past the u16 ceiling clips at the surface instead of overflowing" {
+    var t = TextBlock.init("hi");
+    var bd = Border.init(&t.control);
+    var s = try Surface.init(testing.allocator, 4, 4);
+    defer s.deinit(testing.allocator);
+    bd.control.rect = .{ .x = 65534, .y = 1, .w = 9, .h = 9 };
+    bd.control.render(&s);
+    bd.control.rect = .{ .x = 1, .y = 65534, .w = 9, .h = 9 };
+    bd.control.render(&s);
+    bd.control.rect = .{ .x = 0, .y = 0, .w = 65535, .h = 65535 };
+    bd.control.render(&s);
+    try testing.expect(std.mem.eql(u8, s.at(0, 0).glyph(), "┌") or std.mem.eql(u8, s.at(0, 0).glyph(), "+"));
 }

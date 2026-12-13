@@ -9,6 +9,7 @@ const std = @import("std");
 const core = @import("../core/core.zig");
 const Surface = core.Surface;
 const Color = core.Color;
+const unicode = @import("../text/unicode.zig");
 
 /// A linear 32-bit framebuffer (`0x00RRGGBB`), `pitch` pixels per row (stride, ≥ width).
 pub const Framebuffer = struct {
@@ -16,71 +17,91 @@ pub const Framebuffer = struct {
     width: u32,
     height: u32,
     pitch: u32,
-};
 
-/// A fixed-cell bitmap font. `glyph(cp)` returns up to 16 row bitmaps (bit 7 = leftmost pixel); the
-/// first `cell_h` are used, the first `cell_w` bits of each. `cell_w` ≤ 8 (one byte per row).
-pub const BitmapFont = struct {
-    /// The EFFECTIVE cell size in device pixels — what every grid, hit-test and placement calculation
-    /// divides by. For a scaled font this is the source glyph box multiplied by `scale`, which is why
-    /// those callers need no scale-awareness of their own.
-    cell_w: u8,
-    cell_h: u8,
-    glyph: *const fn (cp: u21) [16]u8,
-    /// Integer pixel replication factor. 1 = blit the glyph bits 1:1 (the historical behavior, and the
-    /// default, so every existing `BitmapFont` literal is unchanged). >1 = each source bit paints a
-    /// `scale`×`scale` block, which is how a 1-bit bitmap font stays legible on a high-DPI display
-    /// without a second font asset. The glyph DATA is always the source box (≤8 bits wide, ≤16 rows);
-    /// only the destination grows.
-    scale: u8 = 1,
+    pub const InitError = error{ BufferTooSmall, BadPitch };
 
-    /// This font at `n`× pixel replication. `n == 0` is treated as 1 (a zero-size cell would divide by
-    /// zero in every grid calculation downstream).
-    pub fn scaled(self: BitmapFont, n: u8) BitmapFont {
-        const k: u8 = @max(1, n);
-        if (k == 1) return self;
-        return .{
-            .cell_w = @intCast(@min(@as(u16, self.cell_w) * k, 255)),
-            .cell_h = @intCast(@min(@as(u16, self.cell_h) * k, 255)),
-            .glyph = self.glyph,
-            .scale = k,
-        };
+    /// Wrap `pixels` as a `width`×`height` framebuffer, checking the geometry once: `pitch >= width` and
+    /// `pixels.len >= pitch·(height−1) + width` (the last row needs only `width` pixels). Every
+    /// construction should go through this so a mismatched mapping cannot index out of bounds.
+    pub fn init(pixels: []u32, width: u32, height: u32, pitch: u32) InitError!Framebuffer {
+        if (pitch < width) return error.BadPitch;
+        if (!bufferFits(pixels.len, width, height, pitch)) return error.BufferTooSmall;
+        return .{ .pixels = pixels, .width = width, .height = height, .pitch = pitch };
     }
 };
 
+/// True when a buffer of `len` pixels holds `height` rows of `width` at stride `pitch`.
+pub fn bufferFits(len: usize, width: u32, height: u32, pitch: u32) bool {
+    if (width == 0 or height == 0) return true;
+    const need = @as(u64, pitch) * (height - 1) + width;
+    return len >= need;
+}
+
+/// A fixed-cell bitmap font. `glyph(cp)` returns up to 16 row bitmaps (bit 7 = leftmost pixel); the
+/// first `src_h` are used, the first `src_w` bits of each. The source box is at most `max_src_w` by
+/// `max_src_h` (one byte per row, 16 rows), which is what lets a blit paint a WHOLE cell block: a cell is the
+/// source box times `scale`, and every destination pixel maps to a source bit.
+pub const BitmapFont = struct {
+    /// The source glyph box: columns of each row byte that are used, and rows of the glyph table.
+    src_w: u4,
+    src_h: u5,
+    glyph: *const fn (cp: u21) [16]u8,
+    /// Integer pixel replication factor. 1 = blit the glyph bits 1:1 (the default). >1 = each source bit
+    /// paints a `scale`×`scale` block, which is how a 1-bit bitmap font stays legible on a high-DPI display
+    /// without a second font asset. The glyph DATA is always the source box; only the destination grows.
+    scale: u8 = 1,
+
+    pub const max_src_w = 8;
+    pub const max_src_h = 16;
+
+    /// True when the source box fits a glyph row byte and the 16-row table, and the scale is not zero.
+    pub fn valid(self: BitmapFont) bool {
+        return self.src_w >= 1 and self.src_w <= max_src_w and self.src_h >= 1 and self.src_h <= max_src_h and self.scale >= 1;
+    }
+
+    /// The EFFECTIVE cell width in device pixels: what every grid, hit-test and placement calculation
+    /// divides by (source box times `scale`, so those callers need no scale-awareness of their own).
+    pub fn cellW(self: BitmapFont) u16 {
+        return @as(u16, self.src_w) * @as(u16, @max(1, self.scale));
+    }
+
+    /// The effective cell height in device pixels (see `cellW`).
+    pub fn cellH(self: BitmapFont) u16 {
+        return @as(u16, self.src_h) * @as(u16, @max(1, self.scale));
+    }
+
+    /// This font at `n`× further pixel replication: `scale *= n` (saturating at 255). `n == 0` is treated as
+    /// 1 (a zero-size cell would divide by zero in every grid calculation downstream).
+    pub fn scaled(self: BitmapFont, n: u8) BitmapFont {
+        var out = self;
+        out.scale = self.scale *| @max(1, n);
+        return out;
+    }
+};
+
+comptime {
+    // `Color` is `default` followed by the eight ANSI colours in ANSI order (black, red, green, yellow,
+    // blue, magenta, cyan, white): `paletteIndex`, the compositor's SGR code and the VGA attribute all
+    // derive from that order. Reordering `Color` fails here, not silently on screen.
+    const names = [_][]const u8{ "default", "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white" };
+    const fields = @typeInfo(Color).@"enum".field_names;
+    std.debug.assert(fields.len == names.len);
+    for (names, 0..) |n, i| {
+        std.debug.assert(std.mem.eql(u8, n, fields[i]));
+        std.debug.assert(@backingInt(@field(Color, n)) == i);
+    }
+}
+
 /// Map a `Color` to a palette index 0..7 (ANSI order). `default` ⇒ black background / light-grey text.
 pub fn paletteIndex(c: Color, is_bg: bool) u3 {
-    return switch (c) {
-        .default => if (is_bg) 0 else 7,
-        .black => 0,
-        .red => 1,
-        .green => 2,
-        .yellow => 3,
-        .blue => 4,
-        .magenta => 5,
-        .cyan => 6,
-        .white => 7,
-    };
+    if (c == .default) return if (is_bg) 0 else 7;
+    return @intCast(@backingInt(c) - 1);
 }
 
 /// The classic dim 8-colour VGA/ANSI palette as `0x00RRGGBB`, indexed by `paletteIndex`.
 pub const default_palette = [8]u32{
     0x000000, 0xAA0000, 0x00AA00, 0xAA5500, 0x0000AA, 0xAA00AA, 0x00AAAA, 0xAAAAAA,
 };
-
-/// The code point of one complete UTF-8 sequence `seq` (non-empty); null if it is not exactly one valid
-/// code point (bad continuation, overlong, surrogate, too large, or a sequence cut short).
-pub fn decodeSeq(seq: []const u8) ?u21 {
-    var it = (std.unicode.Utf8View.init(seq) catch return null).iterator();
-    return it.nextCodepoint();
-}
-
-fn firstCp(bytes: []const u8) u21 {
-    if (bytes.len == 0) return ' ';
-    const n = std.unicode.utf8ByteSequenceLength(bytes[0]) catch return '?';
-    if (n > bytes.len) return '?';
-    return decodeSeq(bytes[0..n]) orelse '?';
-}
 
 /// Blit `surface` into `fb` using `font` and `palette`. Each cell becomes a `cell_w × cell_h` block at
 /// `(x·cell_w, y·cell_h)`: glyph bits → foreground, the rest → background. A continuation cell (the right
@@ -92,11 +113,11 @@ pub fn present(surface: *const Surface, fb: Framebuffer, font: BitmapFont, palet
         var x: u16 = 0;
         while (x < surface.w) : (x += 1) {
             const cell = surface.at(x, y);
-            const rows: [16]u8 = if (cell.cont) @splat(0) else font.glyph(firstCp(cell.glyph()));
+            const rows: [16]u8 = if (cell.cont) @splat(0) else font.glyph(unicode.firstCodepoint(cell.glyph()));
             const fg = palette[paletteIndex(cell.fg, false)];
             const bg = palette[paletteIndex(cell.bg, true)];
-            const base_x = @as(u32, x) * font.cell_w;
-            const base_y = @as(u32, y) * font.cell_h;
+            const base_x = @as(u32, x) * font.cellW();
+            const base_y = @as(u32, y) * font.cellH();
             blitBitmapGlyph(
                 fb.pixels,
                 fb.pitch,
@@ -105,8 +126,8 @@ pub fn present(surface: *const Surface, fb: Framebuffer, font: BitmapFont, palet
                 fb.width -| base_x,
                 fb.height -| base_y,
                 rows,
-                font.cell_w,
-                font.cell_h,
+                font.cellW(),
+                font.cellH(),
                 fg,
                 bg,
                 font.scale,
@@ -115,7 +136,7 @@ pub fn present(surface: *const Surface, fb: Framebuffer, font: BitmapFont, palet
     }
 }
 
-/// Shared 1-bit MSB-first glyph-blit inner loop: paint `rows` (up to 16 8-bit rows, bit 7 = leftmost
+/// Shared 1-bit MSB-first glyph-blit inner loop (`bg` null leaves the unlit pixels untouched): paint `rows` (up to 16 8-bit rows, bit 7 = leftmost
 /// pixel — the `BitmapFont` convention) into `pixels` at `(dx, dy)`, `cell_w`×`cell_h` pixels, clipped
 /// to `max_w`×`max_h` (a caller passes however much room is actually left to draw into — `present`
 /// above passes the remaining framebuffer extent past `(dx, dy)`; `pixel_surface.bitmapGlyphDraw`
@@ -130,10 +151,10 @@ pub fn blitBitmapGlyph(
     max_w: u32,
     max_h: u32,
     rows: [16]u8,
-    cell_w: u8,
-    cell_h: u8,
+    cell_w: u16,
+    cell_h: u16,
     fg: u32,
-    bg: u32,
+    bg: ?u32,
     scale: u8,
 ) void {
     const k: u32 = @max(1, @as(u32, scale));
@@ -144,18 +165,18 @@ pub fn blitBitmapGlyph(
         const py = dy + gy;
         // DESTINATION pixel → SOURCE glyph bit. At scale 1 these divisions are identities, so the
         // unscaled path is bit-for-bit what it was. The source box is always ≤8 bits by ≤16 rows
-        // however large the destination cell is, which is what keeps `7 - sx` in range — widening
-        // `cell_w` alone (without this mapping) would shift by a negative amount past 8 px.
+        // however large the destination cell is, which keeps `7 - sx` in range for a cell that is `k` times its
+        // source (widening `cell_w` alone, without this mapping, would shift by a negative amount past 8 px); the
+        // `sx <= 7` guard below paints background for a destination cell wider than 8 source columns.
         const sy = gy / k;
-        if (sy >= rows.len) break;
-        const row = rows[@intCast(sy)];
+        // A source row past the 16-row table paints background, so a block is always painted whole.
+        const row: u8 = if (sy < rows.len) rows[@intCast(sy)] else 0;
         var gx: u32 = 0;
         while (gx < draw_w) : (gx += 1) {
             const px = dx + gx;
             const sx = gx / k;
-            if (sx > 7) break;
-            const on = (row >> @intCast(7 - sx)) & 1 != 0;
-            pixels[py * pitch + px] = if (on) fg else bg;
+            const on = sx <= 7 and (row >> @intCast(7 - sx)) & 1 != 0;
+            if (on) pixels[py * pitch + px] = fg else if (bg) |b| pixels[py * pitch + px] = b;
         }
     }
 }
@@ -297,18 +318,18 @@ fn glyph8x8(cp: u21) [16]u8 {
     if (cp >= 0x20 and cp <= 0x7E) return pad(ascii8x8[cp - 0x20]);
     // NUL / control bytes paint blank; any other (non-ASCII, non-box) glyph gets a tofu box so a
     // not-yet-fonted codepoint is visibly distinct rather than silently invisible.
-    if (cp == 0 or cp < 0x20 or cp == 0x7f) return pad(.{ 0, 0, 0, 0, 0, 0, 0, 0 });
+    if (cp < 0x20 or cp == 0x7f) return pad(.{ 0, 0, 0, 0, 0, 0, 0, 0 });
     return pad(.{ 0xFF, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0xFF }); // tofu for not-yet-fonted glyphs
 }
 
 /// The built-in stub font (box-drawing + a tofu fallback). A real backend replaces it with a full font.
-pub const font8x8 = BitmapFont{ .cell_w = 8, .cell_h = 8, .glyph = glyph8x8 };
+pub const font8x8 = BitmapFont{ .src_w = 8, .src_h = 8, .glyph = glyph8x8 };
 
 // ── the larger 8×16 font ─────────────────────────────────────────────────────────────────────────────
 // The legibility upgrade over font8x8: an 8×16 cell (same 8-pixel width, DOUBLE the height) for a taller,
-// more readable letterform on a real panel. Same `BitmapFont` interface (cell_w = 8 ≤ 8, one byte/row,
+// more readable letterform on a real panel. Same `BitmapFont` interface (src_w = 8 ≤ 8, one byte/row,
 // bit 7 = leftmost), so it drops into `present`/`rasterizeToDib`/the pixel `FontMetrics` seam with ZERO
-// plumbing changes — only `cell_h` differs (16 vs 8). Enix's theming.md names "`font8x16` shared kernel/userland"
+// plumbing changes — only `src_h` differs (16 vs 8). Enix's theming.md names "`font8x16` shared kernel/userland"
 // as the precedent-in-miniature for the eventual TTF→atlas rung; this is that font, host-side.
 //
 // SOURCE: the classic IBM VGA 8×16 character ROM font (the standard PC BIOS / VGA text-mode glyphs),
@@ -438,15 +459,15 @@ fn glyph8x16(cp: u21) [16]u8 {
     if (cp >= 0x20 and cp <= 0x7E) return ascii8x16[cp - 0x20];
     // NUL / control bytes paint blank; anything else gets a (taller) tofu box so a not-yet-fonted
     // codepoint is visibly distinct rather than silently invisible.
-    if (cp == 0 or cp < 0x20 or cp == 0x7f) return @splat(0);
+    if (cp < 0x20 or cp == 0x7f) return @splat(0);
     return .{ 0, 0xFF, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0xFF, 0, 0 }; // tofu
 }
 
 /// The larger 8×16 bitmap font — the legibility upgrade over `font8x8`. Same MSB-first, ≤8-px-wide
 /// `BitmapFont` interface (so it's a drop-in for `present`/`rasterizeToDib`/the pixel `FontMetrics`
-/// seam), with `cell_h = 16` for a taller, more readable letterform. Covers printable ASCII + the
+/// seam), with `src_h = 16` for a taller, more readable letterform. Covers printable ASCII + the
 /// same box/block/ballot glyphs `font8x8` carries.
-pub const font8x16 = BitmapFont{ .cell_w = 8, .cell_h = 16, .glyph = glyph8x16 };
+pub const font8x16 = BitmapFont{ .src_w = 8, .src_h = 16, .glyph = glyph8x16 };
 
 // ── owner-draw bridge: a cell Surface → a 32-bit DIB pixel buffer ──────────────────────────────────
 // The native (USER32) backend owner-draws a composite control — one with NO native widget mapping but its
@@ -471,8 +492,8 @@ pub const font8x16 = BitmapFont{ .cell_w = 8, .cell_h = 16, .glyph = glyph8x16 }
 /// background strip at the edge beats a clipped last row for every real layout. A rect smaller than
 /// one cell ⇒ zero cells (the owner-draw paint early-outs).
 pub fn cellGridFor(w_px: u32, h_px: u32, font: BitmapFont) struct { cols: u16, rows: u16 } {
-    const cw = @max(@as(u32, 1), font.cell_w);
-    const ch = @max(@as(u32, 1), font.cell_h);
+    const cw = @max(@as(u32, 1), font.cellW());
+    const ch = @max(@as(u32, 1), font.cellH());
     return .{
         .cols = @intCast(@min(w_px / cw, std.math.maxInt(u16))),
         .rows = @intCast(@min(h_px / ch, std.math.maxInt(u16))),
@@ -488,7 +509,7 @@ pub fn cellGridFor(w_px: u32, h_px: u32, font: BitmapFont) struct { cols: u16, r
 pub fn rasterizeToDib(surface: *const Surface, pixels: []u32, w_px: u32, h_px: u32, font: BitmapFont, palette: *const [8]u32) usize {
     const n = @as(usize, w_px) * @as(usize, h_px);
     if (pixels.len < n or n == 0) return 0;
-    const fb = Framebuffer{ .pixels = pixels[0..n], .width = w_px, .height = h_px, .pitch = w_px };
+    const fb = Framebuffer.init(pixels[0..n], w_px, h_px, w_px) catch return 0;
     present(surface, fb, font, palette);
     return n;
 }
@@ -501,19 +522,23 @@ test "BitmapFont.scaled: the cell grows by the factor, the glyph DATA does not, 
     // Identity must return the SAME font, not a reconstructed one (every existing caller relies on the
     // unscaled path being untouched).
     const one = font8x8.scaled(1);
-    try testing.expectEqual(font8x8.cell_w, one.cell_w);
-    try testing.expectEqual(font8x8.cell_h, one.cell_h);
+    try testing.expectEqual(font8x8.cellW(), one.cellW());
+    try testing.expectEqual(font8x8.cellH(), one.cellH());
     try testing.expectEqual(@as(u8, 1), one.scale);
     // 0 is treated as 1 — a zero-size cell divides by zero in every grid calculation downstream.
-    try testing.expectEqual(font8x8.cell_w, font8x8.scaled(0).cell_w);
+    try testing.expectEqual(font8x8.cellW(), font8x8.scaled(0).cellW());
 
     const two = font8x8.scaled(2);
-    try testing.expectEqual(@as(u8, 16), two.cell_w);
-    try testing.expectEqual(@as(u8, 16), two.cell_h);
+    try testing.expectEqual(@as(u16, 16), two.cellW());
+    try testing.expectEqual(@as(u16, 16), two.cellH());
     try testing.expectEqual(@as(u8, 2), two.scale);
     const three = font8x8.scaled(3);
-    try testing.expectEqual(@as(u8, 24), three.cell_w);
-    try testing.expectEqual(@as(u8, 24), three.cell_h);
+    try testing.expectEqual(@as(u16, 24), three.cellW());
+    try testing.expectEqual(@as(u16, 24), three.cellH());
+    // `scaled` COMPOSES: 2x of 3x is 6x, not a fresh 2x of the source.
+    try testing.expectEqual(@as(u8, 6), three.scaled(2).scale);
+    try testing.expectEqual(@as(u16, 48), three.scaled(2).cellW());
+    try testing.expect(font8x8.valid() and font8x16.valid());
 }
 
 test "present at scale 2: each source glyph pixel becomes a 2x2 block, and a 16px-wide cell never shifts out of the 8-bit source row" {
@@ -526,7 +551,7 @@ test "present at scale 2: each source glyph pixel becomes a 2x2 block, and a 16p
 
     const two = font8x8.scaled(2);
     var pixels: [16 * 16]u32 = @splat(0);
-    const fb = Framebuffer{ .pixels = &pixels, .width = 16, .height = 16, .pitch = 16 };
+    const fb = try Framebuffer.init(&pixels, 16, 16, 16);
     present(&s, fb, two, &default_palette);
 
     const red = default_palette[paletteIndex(.red, false)];
@@ -560,8 +585,8 @@ test "present at scale 2: a glyph with INTERIOR structure replicates horizontall
     const two = font8x8.scaled(2);
     var p1: [8 * 8]u32 = @splat(0);
     var p2: [16 * 16]u32 = @splat(0);
-    present(&s, Framebuffer{ .pixels = &p1, .width = 8, .height = 8, .pitch = 8 }, one, &default_palette);
-    present(&s, Framebuffer{ .pixels = &p2, .width = 16, .height = 16, .pitch = 16 }, two, &default_palette);
+    present(&s, try Framebuffer.init(&p1, 8, 8, 8), one, &default_palette);
+    present(&s, try Framebuffer.init(&p2, 16, 16, 16), two, &default_palette);
 
     // Every destination pixel must equal its source pixel at (x/2, y/2) — the definition of the mapping,
     // checked against the UNSCALED render rather than against hand-copied constants.
@@ -574,22 +599,13 @@ test "present at scale 2: a glyph with INTERIOR structure replicates horizontall
     }
 }
 
-test "firstCp / decodeSeq: invalid UTF-8 is '?' (an overlong 'A' is not 'A')" {
-    try testing.expectEqual(@as(u21, '?'), firstCp("\xc1\x81"));
-    try testing.expectEqual(@as(u21, '?'), firstCp("\xed\xa0\x80"));
-    try testing.expectEqual(@as(u21, '?'), firstCp("\xe6\x97")); // cut short
-    try testing.expectEqual(@as(u21, 0x65E5), firstCp("日"));
-    try testing.expect(decodeSeq("\xc3\x28") == null);
-    try testing.expectEqual(@as(?u21, 'A'), decodeSeq("A"));
-}
-
 test "present: blits a cell's glyph into the framebuffer with fg/bg colours" {
     var s = try Surface.init(testing.allocator, 2, 1);
     defer s.deinit(testing.allocator);
     s.putCluster(0, 0, "─", 1, .red, .default); // a horizontal line, red on default(black); cell 1 = blank
 
     var pixels: [16 * 8]u32 = @splat(0); // 2 cells × 8px wide, 8px tall
-    const fb = Framebuffer{ .pixels = &pixels, .width = 16, .height = 8, .pitch = 16 };
+    const fb = try Framebuffer.init(&pixels, 16, 8, 16);
     present(&s, fb, font8x8, &default_palette);
 
     const red = default_palette[paletteIndex(.red, false)];
@@ -704,8 +720,8 @@ fn litRows16(g: [16]u8) usize {
 }
 
 test "font8x16: a 16-tall cell, same width-8 BitmapFont interface" {
-    try testing.expectEqual(@as(u8, 8), font8x16.cell_w);
-    try testing.expectEqual(@as(u8, 16), font8x16.cell_h);
+    try testing.expectEqual(@as(u16, 8), font8x16.cellW());
+    try testing.expectEqual(@as(u16, 16), font8x16.cellH());
 }
 
 test "glyph8x16: full printable ASCII renders REAL legible letterforms (taller, not tofu/blank)" {
@@ -753,7 +769,7 @@ test "font8x16: present blits a glyph at the 16-tall cell pitch" {
     s.putCluster(0, 0, "─", 1, .red, .default);
 
     var pixels: [8 * 16]u32 = @splat(0);
-    const fb = Framebuffer{ .pixels = &pixels, .width = 8, .height = 16, .pitch = 8 };
+    const fb = try Framebuffer.init(&pixels, 8, 16, 8);
     present(&s, fb, font8x16, &default_palette);
 
     const red = default_palette[paletteIndex(.red, false)];
@@ -768,4 +784,27 @@ test "font8x16: present blits a glyph at the 16-tall cell pitch" {
     try testing.expectEqual(@as(u16, 1), g.rows);
     // a 17-px-tall rect still fits only 1 FULL row (floor — the 1px overhang is a bg strip)
     try testing.expectEqual(@as(u16, 1), cellGridFor(8, 17, font8x16).rows);
+}
+
+test "Framebuffer.init: a pitch under the width is BadPitch, a short buffer is BufferTooSmall, a tight last row fits" {
+    var buf: [2 * 10 + 6]u32 = @splat(0);
+    try testing.expectError(error.BadPitch, Framebuffer.init(&buf, 8, 3, 7));
+    try testing.expectError(error.BufferTooSmall, Framebuffer.init(buf[0..25], 6, 3, 10)); // needs 10*2+6 = 26
+    const fb = try Framebuffer.init(&buf, 6, 3, 10); // exactly 26: the last row needs only `width`
+    try testing.expectEqual(@as(u32, 10), fb.pitch);
+    _ = try Framebuffer.init(buf[0..0], 0, 0, 0); // an empty framebuffer is valid
+}
+
+test "present: a framebuffer smaller than the surface clips, never writes out of bounds" {
+    var s = try Surface.init(testing.allocator, 4, 4); // 32x32 px at 8x8
+    defer s.deinit(testing.allocator);
+    for (0..4) |y| for (0..4) |x| s.putCluster(@intCast(x), @intCast(y), "#", 1, .white, .red);
+    // 12x10 px inside a larger backing buffer (pitch 16) with guard pixels past the visible rect.
+    var buf: [16 * 12]u32 = @splat(0xDEAD);
+    const fb = try Framebuffer.init(&buf, 12, 10, 16);
+    present(&s, fb, font8x8, &default_palette);
+    for (0..12) |y| for (0..16) |x| {
+        const inside = x < 12 and y < 10;
+        if (inside) try testing.expect(buf[y * 16 + x] != 0xDEAD) else try testing.expectEqual(@as(u32, 0xDEAD), buf[y * 16 + x]);
+    };
 }

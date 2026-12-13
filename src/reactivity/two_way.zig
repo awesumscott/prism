@@ -9,7 +9,7 @@
 //!   the guard, a same-value write would be silent.  The guard (`syncing`) handles the case
 //!   where `eql` would report different values mid-propagation (e.g. float rounding cycles).
 //! • The two stubs are embedded in the `TwoWay` struct (no heap).
-//! • `wire` / `unwire` follow the same pattern as `Computed` — explicit lifecycle.
+//! • `wire` / `unwire` are the explicit lifecycle; `wire` makes `b` equal `a` (a is authoritative).
 //! • `TwoWay` does not itself expose a `subscribe` — downstream Controls should subscribe to
 //!   whichever of `a` or `b` they care about directly.
 
@@ -23,6 +23,7 @@ const Rect = core.Rect;
 const Surface = core.Surface;
 const Signal = @import("signal.zig").Signal;
 const nop_vtable = @import("nop_control.zig").nop_vtable;
+const SubscribeError = @import("subscriber_list.zig").SubscribeError;
 
 pub fn TwoWay(comptime T: type) type {
     return struct {
@@ -48,11 +49,17 @@ pub fn TwoWay(comptime T: type) type {
             };
         }
 
-        /// Activate the binding by subscribing both stubs.  After this call a write to either
-        /// signal will propagate to the other.
-        pub fn wire(self: *Self) void {
-            self.a.subscribe(&self._stub_a, .visual);
-            self.b.subscribe(&self._stub_b, .visual);
+        /// Activate the binding by subscribing both stubs.  `a` is authoritative: if the two differ,
+        /// `b` is set from `a` here (b's other subscribers are notified).  After this call a write to
+        /// either signal will propagate to the other.
+        /// Returns `error.TooManySubscribers` if either signal is full; nothing stays subscribed then.
+        pub fn wire(self: *Self) SubscribeError!void {
+            try self.a.subscribe(&self._stub_a, .visual);
+            errdefer self.a.unsubscribe(&self._stub_a);
+            try self.b.subscribe(&self._stub_b, .visual);
+            self.syncing = true;
+            self.b.set(self.a.get());
+            self.syncing = false;
         }
 
         /// Deactivate the binding.  Neither signal will propagate to the other after this.
@@ -84,11 +91,21 @@ pub fn TwoWay(comptime T: type) type {
 // ── tests ────────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
 
+test "TwoWay: wire sets b from a when the initial values differ" {
+    var a = Signal(u32).init(1);
+    var b = Signal(u32).init(2);
+    var binding = TwoWay(u32).init(&a, &b);
+    try binding.wire();
+    try testing.expectEqual(@as(u32, 1), b.get());
+    try testing.expectEqual(@as(u32, 1), a.get());
+    binding.unwire();
+}
+
 test "TwoWay: write to a propagates to b" {
     var a = Signal(u32).init(0);
     var b = Signal(u32).init(0);
     var binding = TwoWay(u32).init(&a, &b);
-    binding.wire();
+    try binding.wire();
 
     a.set(42);
     try testing.expectEqual(@as(u32, 42), b.get());
@@ -100,7 +117,7 @@ test "TwoWay: write to b propagates to a" {
     var a = Signal(u32).init(0);
     var b = Signal(u32).init(0);
     var binding = TwoWay(u32).init(&a, &b);
-    binding.wire();
+    try binding.wire();
 
     b.set(7);
     try testing.expectEqual(@as(u32, 7), a.get());
@@ -112,7 +129,7 @@ test "TwoWay: no infinite loop — a write does not cycle back" {
     var a = Signal(u32).init(1);
     var b = Signal(u32).init(1);
     var binding = TwoWay(u32).init(&a, &b);
-    binding.wire();
+    try binding.wire();
 
     // Setting a should set b, but must NOT trigger _b_changed to set a again
     // (which would cause infinite recursion or a double-set).
@@ -132,7 +149,7 @@ test "TwoWay: unwire stops propagation" {
     var a = Signal(u32).init(0);
     var b = Signal(u32).init(0);
     var binding = TwoWay(u32).init(&a, &b);
-    binding.wire();
+    try binding.wire();
 
     a.set(10);
     try testing.expectEqual(@as(u32, 10), b.get());
@@ -149,22 +166,11 @@ test "TwoWay: same-value write does not propagate (Signal.set is idempotent)" {
     var b = Signal(u32).init(5);
 
     // Subscribe a control to b to observe if it gets invalidated.
-    const Stub = struct {
-        fn measure(_: *Control, _: Size, _: LayoutContext) Size {
-            return .{};
-        }
-        fn arrange(_: *Control, _: Rect) void {}
-        fn render(_: *const Control, _: *Surface) void {}
-        fn children(_: *const Control) []const *Control {
-            return &.{};
-        }
-        const vt = Control.VTable{ .measure = measure, .arrange = arrange, .render = render, .children = children };
-    };
-    var c = Control{ .vtable = &Stub.vt };
-    b.subscribe(&c, .visual);
+    var c = Control{ .vtable = &nop_vtable };
+    try b.subscribe(&c, .visual);
 
     var binding = TwoWay(u32).init(&a, &b);
-    binding.wire();
+    try binding.wire();
 
     c.needs_render = false;
     // Writing the same value to a → b.set(5) is a no-op → c not invalidated.

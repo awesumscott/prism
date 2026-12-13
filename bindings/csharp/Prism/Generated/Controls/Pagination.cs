@@ -27,7 +27,9 @@ public sealed class Pagination : Control, IUInt32Changed
         set
         {
             Tree.CheckThread();
-            PrismException.ThrowIfError(NativeMethods.prism_pagination_set_page(Handle, value));
+            int status = NativeMethods.prism_pagination_set_page(Handle, value);
+            Tree.RethrowIfParked();
+            PrismException.ThrowIfError(status);
         }
     }
 

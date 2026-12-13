@@ -27,11 +27,6 @@ fn doRetitle(ctx: ?*anyopaque, msg: []const u8) void {
 
 // ── menu callbacks (ctx = *win32.Window) ─────────────────────────────────────────────────────────
 
-fn onMenuOpen(ctx: ?*anyopaque) void {
-    const win: *win32.Window = @ptrCast(@alignCast(ctx.?));
-    _ = win;
-    // announce via the VM if desired; for now, a no-op menu leaf that compiles cleanly
-}
 fn onMenuExit(ctx: ?*anyopaque) void {
     const win: *win32.Window = @ptrCast(@alignCast(ctx.?));
     const r = win32.messageBox(win, .{ .title = "Quit", .text = "Close the window?", .buttons = .yes_no, .icon = .warning });
@@ -50,21 +45,20 @@ pub fn main() !void {
     //    `view` must NOT move after `init` returns (self-referential pointers in the tree/table).
     var view: wv.WindowView = undefined;
     try view.init(&vm, std.heap.page_allocator);
+    defer view.deinit();
 
     // 3. Open the window.
     var w = try win32.Window.open("the enix annex · prism — resize me; click the buttons", 640, 360);
+    defer w.deinit();
 
-    // 4. Wire the retitle callback into the VM. The Window outlives the View (both on the stack,
-    //    `view.deinit()` called before `w.deinit()` below), so the ctx pointer is valid for the
-    //    whole pump loop.
+    // 4. Wire the retitle callback into the VM. `w` lives on the stack until `main` returns, so the ctx
+    //    pointer is valid for the whole pump loop.
     vm.retitle_fn = doRetitle;
     vm.retitle_ctx = &w;
 
     // 5. Build and attach the menu bar (the View's content is pure data; the menu is a host concern
     //    since it pops native MessageBoxes and owns the window handle).
     const file_items = [_]prism.menu.MenuItem{
-        .{ .label = "&Open", .action = onMenuOpen, .ctx = &w },
-        .{ .separator = true },
         .{ .label = "E&xit", .action = onMenuExit, .ctx = &w },
     };
     const help_items = [_]prism.menu.MenuItem{
@@ -90,8 +84,6 @@ pub fn main() !void {
     w.startSync(); // WM_TIMER tick pushes bound-Signal changes to the HWNDs (the live MVVM loop)
     w.pumpUntilClosed();
 
-    // 7. Tear down: deinit the View first (releases the arena + signal subscriptions), then the
-    //    window (releases the accel table + menu — child HWNDs + timer die with the window).
-    view.deinit();
-    w.deinit();
+    // 7. Tear down (the defers above, in reverse): the window first (releases the accel table + menu — child
+    //    HWNDs + timer die with it), then the View (releases the arena + signal subscriptions).
 }

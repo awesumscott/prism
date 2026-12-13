@@ -2,20 +2,33 @@
 //!
 //! `Window.realize` walks the control tree creating one OS control per mapped widget. Whether the walk
 //! then DESCENDS into a mapped control's semantic children is a per-kind fact, and getting it wrong is
-//! not cosmetic: a `.table`'s `children()` are `RowItem`s whose `CellField`s advertise `.edit`, a
-//! `.tree`'s are `TreeItem`s whose `LabelField`s advertise `.label`. Those children are the SEMANTIC
+//! not cosmetic: a `.table`'s `children()` are `RowItem`s whose `FieldLeaf`s advertise `.edit`, a
+//! `.tree`'s are `TreeItem`s whose `FieldLeaf`s advertise `.label`. Those children are the SEMANTIC
 //! face (a11y / agent value channel — `semantic/projection.zig` reads an `.edit` widget's text), whose
 //! data the OS control is populated from the descriptor instead. Descending into them created one
 //! hidden HWND per cell plus a `widgets[]` entry pointing into arena memory that `TableView.setRows`
-//! frees, so the next `Window.sync` dereferenced freed `CellField`s (01M8SGNB1).
+//! frees, so the next `Window.sync` dereferenced freed `FieldLeaf`s (01M8SGNB1).
 //!
 //! No extern, no `@compileError` guard: `zig build test` runs this on any host, like win32_overlay.zig.
 
 const std = @import("std");
+const w32 = @import("win32_consts.zig");
 const prism = @import("prism");
 
 const Control = prism.Control;
 const WidgetKind = prism.WidgetKind;
+
+/// Whether `Window.sync` may push `spec` into an entry realized as `kind`. The sync arms read payload fields by the REALIZE-TIME kind
+/// (`spec.payload.slider`, `.scrollbar`, ...), and a control's descriptor can change kind after it was realized; reading the wrong union
+/// arm is a panic, so a mismatch is skipped (and logged by the caller). The kinds whose arm reads no payload at all pass whatever the
+/// descriptor now is. No `else`: a new `WidgetKind` forces the decision.
+pub fn syncReadsPayloadOf(kind: WidgetKind, spec: prism.NativeWidget) bool {
+    return switch (kind) {
+        // No payload read in `sync` (the text arms read `text`/`isPassword()`, which every arm answers).
+        .tab, .toolbar, .rebar, .context_menu, .flyout_popup, .tooltip, .button, .group, .edit => true,
+        .label, .checkbox, .progress, .radio, .combo, .slider, .listbox, .statusbar, .tree, .table, .scrollbar, .numericupdown, .scrollviewer, .textarea, .completion_list => spec.kind() == kind,
+    };
+}
 
 /// Whether the trailing `children()` recursion in `Window.realize` applies to a mapped control of this
 /// kind. The switch has NO `else`: a new `WidgetKind` is a compile error here, forcing the decision.
@@ -55,10 +68,25 @@ pub fn clipsSiblings(kind: WidgetKind) bool {
     };
 }
 
-/// `LVS_EX_FULLROWSELECT` (commctrl.h): a click on ANY column of a report-mode row selects it.
-pub const LVS_EX_FULLROWSELECT: u32 = 0x0000_0020;
-/// `LVS_EX_DOUBLEBUFFER` (commctrl.h): paint off-screen, against flicker on refresh.
-pub const LVS_EX_DOUBLEBUFFER: u32 = 0x0001_0000;
+/// Does a ToolBar child get a button of its own? It needs a native descriptor AND a label (`ToolBar.widget` gives a blank one to
+/// a child without a descriptor, and `populateToolbar` skips blanks). `Window.realize` records one table entry per such child,
+/// so the command ids line up with the buttons the OS holds; this is the one predicate both use.
+pub fn toolbarButton(child: *const Control, label: []const u8) bool {
+    return child.hasNativeWidget() and label.len != 0;
+}
+
+/// The widget-table entries `Window.realize` records for a control of `kind`: one, plus one per button of a ToolBar. Checked against
+/// the free table BEFORE the first `CreateWindowExW`, so a refused control creates no window (a window made but not recorded is
+/// visible, never moved or hidden, and its command id is reused by the next widget). `children` and `labels` are the ToolBar's
+/// (ignored for every other kind).
+pub fn slotsNeeded(kind: WidgetKind, children: []const *Control, labels: []const []const u8) usize {
+    if (kind != .toolbar) return 1;
+    var n: usize = 1;
+    for (children, 0..) |child, ci| {
+        if (toolbarButton(child, if (ci < labels.len) labels[ci] else "")) n += 1;
+    }
+    return n;
+}
 
 /// The `LVS_EX_*` bits `Window.realize` sends with `LVM_SETEXTENDEDLISTVIEWSTYLE` right after creating a
 /// control of this kind; 0 means the kind is not a SysListView32 and nothing is sent. A `.table` is
@@ -66,7 +94,7 @@ pub const LVS_EX_DOUBLEBUFFER: u32 = 0x0001_0000;
 /// selects: trk-gui's table selected only on its ID column (01M8X8EN4). The switch has NO `else`.
 pub fn listViewExStyles(kind: WidgetKind) u32 {
     return switch (kind) {
-        .table => LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER,
+        .table => w32.LVS_EX_FULLROWSELECT | w32.LVS_EX_DOUBLEBUFFER,
         .tab, .group, .tree, .listbox, .combo, .statusbar, .completion_list => 0,
         .label, .button, .checkbox, .edit, .textarea, .progress, .radio, .slider, .scrollbar, .numericupdown => 0,
         .scrollviewer, .rebar, .toolbar => 0,
@@ -74,17 +102,20 @@ pub fn listViewExStyles(kind: WidgetKind) u32 {
     };
 }
 
-/// The children `Window.realize` recurses into for `c` after handling `c` itself.
+/// The children `Window.realize` recurses into for `c` after handling `c` itself. None for an owner-draw island (a composite
+/// with no native widget and no sash): its subtree is the composite's own cell structure, painted into ONE child window
+/// (`realizeOwnerDraw`), so nothing under it is ever a native widget. The focus walk and the tests share this answer.
 pub fn childrenToRealize(c: *Control) []const *Control {
-    if (c.vtable.widget) |widgetFn| {
-        if (!descendsIntoChildren(widgetFn(c).kind)) return &.{};
+    if (c.nativeWidget() == null and c.vtable.sash == null and c.isOwnerDraw()) return &.{};
+    if (c.nativeWidget()) |wgt| {
+        if (!descendsIntoChildren(wgt.kind())) return &.{};
     }
     return c.vtable.children(c);
 }
 
 /// Test helper: how many mapped (widget-bearing) controls a realize walk from `c` would create.
 fn countWidgets(c: *Control, out: []*Control, n: *usize) void {
-    if (c.vtable.widget != null) {
+    if (c.hasNativeWidget()) {
         out[n.*] = c;
         n.* += 1;
     }
@@ -104,11 +135,25 @@ test "clipsSiblings: exactly the kinds whose rect is overlapped by sibling widge
 
 test "listViewExStyles: only a table gets full-row select + double buffer" {
     try testing.expectEqual(@as(u32, 0x20 | 0x10000), listViewExStyles(.table));
-    try testing.expect(listViewExStyles(.table) & LVS_EX_FULLROWSELECT != 0);
+    try testing.expect(listViewExStyles(.table) & w32.LVS_EX_FULLROWSELECT != 0);
     inline for (@typeInfo(WidgetKind).@"enum".field_values) |v| {
         const k: WidgetKind = @fromBackingInt(@intCast(v));
         if (k != .table) try testing.expectEqual(@as(u32, 0), listViewExStyles(k));
     }
+}
+
+test "childrenToRealize: an owner-draw island realizes no children, a native container still does" {
+    var btn = prism.Button.init("Go", &.{.{ .verb = .invoke }});
+    var card = prism.Card.init("t", &btn.control);
+    try testing.expect(coordsIsland(&card.control));
+    try testing.expectEqual(@as(usize, 0), childrenToRealize(&card.control).len);
+    var kids = [_]*Control{&btn.control};
+    var stack = prism.StackPanel.init(&kids);
+    try testing.expectEqual(@as(usize, 1), childrenToRealize(&stack.control).len);
+}
+
+fn coordsIsland(c: *const Control) bool {
+    return c.nativeWidget() == null and c.isOwnerDraw();
 }
 
 test "descendsIntoChildren: only a group walks its children in the trailing recursion" {
@@ -130,7 +175,7 @@ test "realize walk: a TableView of N rows x M columns realizes ONE widget, not N
     // The premise: the semantic face DOES carry cell widgets that would be realized if walked.
     const row0 = tbl.control.vtable.children(&tbl.control)[0];
     const cell0 = row0.vtable.children(row0)[0];
-    try testing.expectEqual(WidgetKind.edit, cell0.vtable.widget.?(cell0).kind);
+    try testing.expectEqual(WidgetKind.edit, cell0.nativeWidget().?.kind());
 
     var got: [64]*Control = undefined;
     var n: usize = 0;
@@ -139,7 +184,7 @@ test "realize walk: a TableView of N rows x M columns realizes ONE widget, not N
     try testing.expectEqual(&tbl.control, got[0]);
 }
 
-test "realize walk: after setRows the walk names only the table, never a freed CellField" {
+test "realize walk: after setRows the walk names only the table, never a freed FieldLeaf" {
     var arena1 = std.heap.ArenaAllocator.init(testing.allocator);
     const cols = [_]prism.Column{ .{ .title = "Name", .width = 8 }, .{ .title = "Size", .width = 6 } };
     const rows1 = [_][]const []const u8{ &.{ "a", "1" }, &.{ "b", "2" } };
@@ -166,7 +211,7 @@ test "realize walk: after setRows the walk names only the table, never a freed C
     try testing.expectEqual(@as(usize, 1), n2);
 }
 
-test "realize walk: a TreeView and a List realize only themselves (no per-node LabelField / row widgets)" {
+test "realize walk: a TreeView and a List realize only themselves (no per-node FieldLeaf / row widgets)" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -174,7 +219,7 @@ test "realize walk: a TreeView and a List realize only themselves (no per-node L
     var tv = try prism.TreeView.init(a, &roots);
     const item0 = tv.control.vtable.children(&tv.control)[0];
     const lf = item0.vtable.children(item0)[0];
-    try testing.expectEqual(WidgetKind.label, lf.vtable.widget.?(lf).kind); // premise
+    try testing.expectEqual(WidgetKind.label, lf.nativeWidget().?.kind()); // premise
 
     var got: [32]*Control = undefined;
     var n: usize = 0;
@@ -190,14 +235,14 @@ test "realize walk: a TreeView and a List realize only themselves (no per-node L
 
 test "realize walk: a GroupBox still realizes its child (the one kind that descends)" {
     const lbl_vt = Control.VTable{ .measure = undefined, .arrange = undefined, .render = undefined, .children = struct {
-        fn kids(_: *const Control) []const *Control {
+        fn kids(_: *Control) []const *Control {
             return &.{};
         }
-    }.kids, .widget = struct {
+    }.kids, .native = .{ .widget = struct {
         fn w(_: *const Control) prism.NativeWidget {
-            return .{ .kind = .label, .text = "x" };
+            return .{ .text = "x", .payload = .{ .label = .{} } };
         }
-    }.w };
+    }.w } };
     var leaf: Control = .{ .vtable = &lbl_vt };
     var gb = prism.GroupBox.init("g", &leaf);
     var got: [4]*Control = undefined;
@@ -208,20 +253,20 @@ test "realize walk: a GroupBox still realizes its child (the one kind that desce
 
 test "realize walk: a SplitView is a native container, so both panes (native leaves) are realized, not rasterized into an island" {
     const lbl_vt = Control.VTable{ .measure = undefined, .arrange = undefined, .render = undefined, .children = struct {
-        fn kids(_: *const Control) []const *Control {
+        fn kids(_: *Control) []const *Control {
             return &.{};
         }
-    }.kids, .widget = struct {
+    }.kids, .native = .{ .widget = struct {
         fn w(_: *const Control) prism.NativeWidget {
-            return .{ .kind = .listbox, .text = "x" };
+            return .{ .text = "x", .payload = .{ .listbox = .{} } };
         }
-    }.w };
+    }.w } };
     var left: Control = .{ .vtable = &lbl_vt };
     var right: Control = .{ .vtable = &lbl_vt };
     var sv = prism.SplitView.init(&left, &right);
     // Not an island (`realize`'s `owner_draw` branch returns before descending), and it carries the sash seam instead.
-    try testing.expect(!sv.control.vtable.owner_draw);
-    try testing.expect(sv.control.vtable.widget == null);
+    try testing.expect(!sv.control.isOwnerDraw());
+    try testing.expect(sv.control.nativeWidget() == null);
     try testing.expect(sv.control.vtable.sash != null);
     var got: [4]*Control = undefined;
     var n: usize = 0;
@@ -236,4 +281,28 @@ test "realize walk: a SplitView is a native container, so both panes (native lea
     n = 0;
     countWidgets(&outer.control, &got, &n);
     try testing.expectEqual(@as(usize, 3), n);
+}
+
+test "slotsNeeded: one entry per control, a ToolBar adds one per labelled button with a descriptor" {
+    var open = prism.Button.init("Open", &.{});
+    var save = prism.Button.init("Save", &.{});
+    var plain = prism.TextBlock.init("x"); // has a descriptor
+    const kids = [_]*Control{ &open.control, &save.control, &plain.control };
+    try std.testing.expectEqual(@as(usize, 1), slotsNeeded(.button, &kids, &.{ "Open", "Save", "x" }));
+    try std.testing.expectEqual(@as(usize, 1), slotsNeeded(.rebar, &kids, &.{ "a", "b", "c" }));
+    try std.testing.expectEqual(@as(usize, 4), slotsNeeded(.toolbar, &kids, &.{ "Open", "Save", "x" }));
+    // a blank label is no button; a label list shorter than the children leaves the rest blank
+    try std.testing.expectEqual(@as(usize, 2), slotsNeeded(.toolbar, &kids, &.{ "Open", "" }));
+    try std.testing.expectEqual(@as(usize, 1), slotsNeeded(.toolbar, &.{}, &.{}));
+}
+
+test "syncReadsPayloadOf: an entry realized as one kind refuses a descriptor of another that its arm would read" {
+    const slider: prism.NativeWidget = .{ .payload = .{ .slider = .{} } };
+    const label: prism.NativeWidget = .{ .payload = .{ .label = .{} } };
+    try std.testing.expect(syncReadsPayloadOf(.slider, slider));
+    try std.testing.expect(!syncReadsPayloadOf(.slider, label));
+    try std.testing.expect(!syncReadsPayloadOf(.scrollbar, slider));
+    try std.testing.expect(!syncReadsPayloadOf(.checkbox, label));
+    // A toolbar's shared-HWND button entries carry the toolbar kind and read no payload.
+    try std.testing.expect(syncReadsPayloadOf(.toolbar, label));
 }

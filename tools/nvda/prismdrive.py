@@ -1,4 +1,4 @@
-# NVDA global plugin for the browser host's screen-reader check (docs/accessibility-web.md, tracker 01M8XMDMMP).
+# NVDA global plugin for the browser host's screen-reader check (accessibility-web.md, tracker 01M8XMDMMP).
 # Runs inside a portable NVDA with the "No speech" synthesizer. NVDA follows the foreground window and takes its key
 # commands through a low-level keyboard hook, neither of which a process launched through WSL interop can use, so
 # this plugin drives NVDA from within: it reads command lines appended to $PRISM_NVDA_DIR\cmd.txt, finds the
@@ -126,9 +126,13 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
                     elif line.startswith("sync "):
                         _append("events.txt", line)
                     elif line.strip():
+                        n = self.n + 1  # the number _run will take
                         done = threading.Event()
                         queueHandler.queueFunction(queueHandler.eventQueue, self._run, line, done)
-                        done.wait(60)
+                        if not done.wait(60):
+                            # the command never finished: say so, and stop, so a later `sync` cannot report a state it never reached
+                            _append("events.txt", "err %d timeout" % n)
+                            return
             except FileNotFoundError:
                 pass
             except Exception:

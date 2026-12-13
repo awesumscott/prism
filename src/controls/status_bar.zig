@@ -1,7 +1,7 @@
 //! `StatusBar` — a bottom-docked strip of N text panes (a window's status line). A real `Control` (unlike
 //! MessageBox/Menu, a status bar IS a persistent node in the retained tree), so it carries a `widget()`
 //! mapping to `WidgetKind.statusbar` (win32 → `msctls_statusbar32`, GTK → a GtkStatusbar/box). Its pane
-//! texts ride the `NativeWidget.items` slice (the same channel List uses for its rows), so the native
+//! texts ride the `NativeWidget.payload.statusbar.items` slice (the same channel List uses for its rows), so the native
 //! backend reads them straight off the descriptor to set the bar's parts.
 //!
 //! Cell render: the panes are laid left→right across the bar's row, separated by a thin divider, each pane
@@ -14,13 +14,13 @@ const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
-const Color = core.Color;
 const Theme = core.Theme;
 
 pub const StatusBar = struct {
@@ -35,11 +35,11 @@ pub const StatusBar = struct {
     /// Optional per-pane sizing that also allows `.fit` (see `PaneWidth`). An entry here wins over the same
     /// index in `widths`; panes past this slice's end fall through to `widths`, then to equal-share.
     sizes: []const PaneWidth = &.{},
-    /// The layout context of the last `measure` (default: cells). `paneEdges` runs from `render`/`paint`,
-    /// which receive no context, so the unit scale and text metric are remembered here. Only `unit_w`,
-    /// `textWidth` and `pixel` are read; the pointers inside must outlive the render that follows the measure
-    /// (they do for every backend — one context per window/tree).
-    layout: core.LayoutContext = core.layout.cell,
+    /// What the last `measure` resolved for `paneEdges` (which runs from `render`/`paint`, where no context is
+    /// passed): the unit scale and each pane's `.fit` width (text + chrome). No pointer into the layout context
+    /// is kept, so nothing has to outlive the measure. A changed pane text re-fits at the next measure.
+    unit_w: u16 = 1,
+    fit_w: [CELL_MAX_PARTS]u16 = @splat(0),
 
     /// One pane's width request. `.units` is in abstract layout units (x `unit_w`); `.fit` sizes the pane to
     /// its CURRENT text (`LayoutContext.textWidth`) plus the part's chrome (`fitChrome`), re-evaluated on
@@ -47,7 +47,7 @@ pub const StatusBar = struct {
     /// its entry and fills the remainder.
     pub const PaneWidth = union(enum) { units: u16, fit };
 
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn, .paint = paintFn };
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .native = .{ .widget = widgetFn }, .paint = paintFn };
 
     /// A status bar over the given pane texts. The `panes` slice is caller-owned (typically a static or
     /// arena-backed array) and must outlive the control — the native descriptor exposes it directly.
@@ -80,7 +80,7 @@ pub const StatusBar = struct {
     /// `SB_GETBORDERS` metrics via `paneEdgesIn`'s `native_chrome`.
     pub fn fitChrome(ctx: core.LayoutContext, i: usize) u16 {
         const divider: u16 = if (i > 0) (if (ctx.pixel != null) 2 else 1) else 0;
-        if (ctx.pixel) |m| return 2 *| (m.bevel_width +| m.control_pad) +| divider;
+        if (ctx.pixel) |m| return 2 *| (m.fieldInset()) +| divider;
         return 1 +| divider;
     }
 
@@ -90,6 +90,34 @@ pub const StatusBar = struct {
     /// `fitChrome`; unspecified panes share equally; the last pane's edge is always `total`. The shared divider
     /// math for the cell render, the pixel paint AND the native `SB_SETPARTS`.
     pub fn paneEdgesIn(self: *const StatusBar, total: u16, ctx: core.LayoutContext, native_chrome: ?u16, out: []u16) usize {
+        const fit = LiveFit{ .sb = self, .ctx = ctx, .native_chrome = native_chrome };
+        return self.edgesFrom(total, ctx.unit_w, fit, out);
+    }
+
+    /// `paneEdgesIn` with what the last `measure` resolved.
+    pub fn paneEdges(self: *const StatusBar, total: u16, out: []u16) usize {
+        return self.edgesFrom(total, self.unit_w, StoredFit{ .fit_w = &self.fit_w }, out);
+    }
+
+    /// `.fit` widths evaluated live from a layout context.
+    const LiveFit = struct {
+        sb: *const StatusBar,
+        ctx: core.LayoutContext,
+        native_chrome: ?u16,
+        fn width(f: @This(), i: usize) u16 {
+            return f.ctx.textWidth(f.sb.panes[i]) +| (f.native_chrome orelse fitChrome(f.ctx, i));
+        }
+    };
+
+    /// `.fit` widths as resolved by `measure`.
+    const StoredFit = struct {
+        fit_w: []const u16,
+        fn width(f: @This(), i: usize) u16 {
+            return if (i < f.fit_w.len) f.fit_w[i] else 0;
+        }
+    };
+
+    fn edgesFrom(self: *const StatusBar, total: u16, unit_w: u16, fit: anytype, out: []u16) usize {
         const n = @min(self.panes.len, out.len);
         if (n == 0) return 0;
         const equal: u16 = @intCast(@as(usize, total) / n);
@@ -99,19 +127,14 @@ pub const StatusBar = struct {
                 out[i] = total; // the last pane always fills to the bar's right edge
             } else {
                 const w: u16 = if (self.sizeOf(i)) |sz| switch (sz) {
-                    .units => |u| u *| ctx.unit_w,
-                    .fit => ctx.textWidth(self.panes[i]) +| (native_chrome orelse fitChrome(ctx, i)),
+                    .units => |u| u *| unit_w,
+                    .fit => fit.width(i),
                 } else equal;
                 x +|= w;
                 out[i] = @min(x, total);
             }
         }
         return n;
-    }
-
-    /// `paneEdgesIn` with the context of the last `measure`.
-    pub fn paneEdges(self: *const StatusBar, total: u16, out: []u16) usize {
-        return self.paneEdgesIn(total, self.layout, null, out);
     }
 
     /// Which panes' text does not fit its part (`textWidth > part width - chrome`), written into `out`
@@ -133,13 +156,15 @@ pub const StatusBar = struct {
     /// backend (win32 `msctls_statusbar32`) reads `items` to set the bar's parts + per-part text.
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const StatusBar = @fieldParentPtr("control", c);
-        return .{ .kind = .statusbar, .items = self.panes };
+        return .{ .payload = .{ .statusbar = .{ .items = self.panes } } };
     }
 
     // A status bar is one row tall and spans the offered width (it docks across the bottom of its host).
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *StatusBar = @fieldParentPtr("control", c);
-        self.layout = ctx; // pane edges (units x unit_w, fit via textWidth) are computed at render/paint from this
+        // Resolve what the edges need at render/paint (no context reaches them): the unit scale and each `.fit` width.
+        self.unit_w = ctx.unit_w;
+        for (0..@min(self.panes.len, CELL_MAX_PARTS)) |i| self.fit_w[i] = ctx.textWidth(self.panes[i]) +| fitChrome(ctx, i);
         if (avail.h == 0) return .{ .w = 0, .h = 0 }; // the zero-height contract, before any branch
         // OS-chrome projection (win32): the real bar auto-docks OUTSIDE the laid-out area and the
         // backend shrinks the layout rect by its height — an in-tree slot here would be a dead band
@@ -153,7 +178,7 @@ pub const StatusBar = struct {
         _ = c;
         _ = final; // a leaf strip: nothing to place inside
     }
-    /// Cell-render pane edge cap (panes beyond this fall back into the last pane's span — rare for a status
+    /// Pane edge cap (panes beyond this fold into the last pane's span, drawn after its text — rare for a status
     /// bar). The native backend has its own STATUS_MAX_PARTS cap.
     const CELL_MAX_PARTS = 16;
 
@@ -175,11 +200,17 @@ pub const StatusBar = struct {
                 x +|= 1;
             }
             const pane_end = @min(r.x +| edges[i], r.x +| r.w);
-            _ = render.drawText(s, x, r.y, pane_end, pane, fg);
+            var tx = render.drawText(s, x, r.y, pane_end, pane, fg);
+            if (i + 1 == n) { // panes past the cap fold into this last span, a space apart
+                for (self.panes[n..]) |extra| {
+                    tx = render.drawText(s, tx, r.y, pane_end, " ", fg);
+                    tx = render.drawText(s, tx, r.y, pane_end, extra, fg);
+                }
+            }
             x = pane_end;
         }
     }
-    fn childrenFn(c: *const Control) []const *Control {
+    fn childrenFn(c: *Control) []const *Control {
         _ = c;
         return &.{}; // a leaf strip (the panes are text, not child controls)
     }
@@ -219,7 +250,18 @@ pub const StatusBar = struct {
                 painter.fillRect(.{ .x = dx +| 1, .y = r.y +| m.bevel_width, .w = 1, .h = r.h -| (2 *| @as(u32, m.bevel_width)) }, lit);
                 px = dx +| 2 +| @as(u32, m.control_pad);
             }
-            painter.drawText(px, ty, pane, fg, bg);
+            // Clip the text to its own pane (a long text must not run over the next pane's divider and text).
+            const pane_end = r.x +| @as(u32, edges[i]);
+            painter.drawTextTo(px, ty, pane_end, pane, fg, bg);
+            if (i + 1 == n) { // panes past the cap fold into this last span, a space apart
+                var fx = px +| @as(u32, painter.ps.metrics.textWidth(pane));
+                for (self.panes[n..]) |extra| {
+                    painter.drawTextTo(fx, ty, pane_end, " ", fg, bg);
+                    fx +|= @as(u32, painter.ps.metrics.textWidth(" "));
+                    painter.drawTextTo(fx, ty, pane_end, extra, fg, bg);
+                    fx +|= @as(u32, painter.ps.metrics.textWidth(extra));
+                }
+            }
         }
     }
 };
@@ -258,11 +300,11 @@ test "StatusBar: statusbar_is_chrome collapses the in-tree slot; every other pro
 test "StatusBar: maps to WidgetKind.statusbar, descriptor carries the pane texts in items" {
     const panes = [_][]const u8{ "Ready", "Modified" };
     var sb = StatusBar.init(&panes);
-    const wgt = sb.control.vtable.widget.?(&sb.control);
-    try testing.expectEqual(core.WidgetKind.statusbar, wgt.kind);
-    try testing.expectEqual(@as(usize, 2), wgt.items.len);
-    try testing.expectEqualStrings("Ready", wgt.items[0]);
-    try testing.expectEqualStrings("Modified", wgt.items[1]);
+    const wgt = sb.control.nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.statusbar, wgt.kind());
+    try testing.expectEqual(@as(usize, 2), wgt.items().len);
+    try testing.expectEqualStrings("Ready", wgt.items()[0]);
+    try testing.expectEqualStrings("Modified", wgt.items()[1]);
     try testing.expectEqual(core.Role.region, sb.control.role); // semantic role set in init
 }
 
@@ -429,35 +471,17 @@ test "StatusBar: empty pane set is a zero-content strip (no crash, no children)"
 // ── native pixel paint — the sunken status band + etched pane dividers (rendering Projection 2) ─────
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .blue,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-fn rgbaOf(c: Color, is_bg: bool) Rgba {
-    return palette[paletteIndex(c, is_bg)];
-}
 
 test "StatusBar native paint: a SUNKEN band — shadow top/left, lit bottom/right edge; pane text inked" {
     const panes = [_][]const u8{ "Ready", "Ln 1" };
     var sb = StatusBar.init(&panes);
-    sb.control.native_paint = true;
     sb.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
     var ps = try PixelSurface.init(testing.allocator, 120, 24);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 24 });
-    sb.control.paint(&painter, sb.control.rect, &native_test_theme);
+    sb.control.paint(&painter, sb.control.rect, &pxt.native_theme);
 
-    const lit = rgbaOf(.cyan, false); // bevel_light
+    const lit = pxt.rgbaOf(.cyan, false); // bevel_light
     const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct); // calculated shadow
     // SUNKEN: top/left reads the shadow, bottom/right the lit edge.
     try testing.expectEqual(shadow, ps.get(0, 0)); // top-left → shadow
@@ -465,7 +489,7 @@ test "StatusBar native paint: a SUNKEN band — shadow top/left, lit bottom/righ
     try testing.expectEqual(lit, ps.get(119, 23)); // bottom-right → lit
     try testing.expectEqual(lit, ps.get(60, 23)); // bottom edge → lit
     // The pane text is inked somewhere in the band (fg = green). Scan the first pane's text band.
-    const fg = rgbaOf(.green, false);
+    const fg = pxt.rgbaOf(.green, false);
     var found = false;
     var y: u32 = 0;
     while (y < 24 and !found) : (y += 1) {
@@ -483,28 +507,17 @@ test "StatusBar native paint: a SUNKEN band — shadow top/left, lit bottom/righ
 test "StatusBar native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
     const panes = [_][]const u8{ "A", "B" };
     var sb = StatusBar.init(&panes);
-    sb.control.native_paint = true;
     sb.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .blue,
-        .bevel_light = .white,
-        .bevel_dark = .black,
-    };
-    try testing.expect(!sb.control.paintEngages(&cell_only));
+    try testing.expect(!sb.control.paintEngages(&pxt.cell_only_theme));
     var ps = try PixelSurface.init(testing.allocator, 120, 24);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 24 });
-    sb.control.paint(&painter, sb.control.rect, &cell_only); // must not crash
+    sb.control.paint(&painter, sb.control.rect, &pxt.cell_only_theme); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
 test "StatusBar native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
-    const panes = [_][]const u8{ "AAA", "BBB" }; // native_paint = false (default)
+    const panes = [_][]const u8{ "AAA", "BBB" };
     var sb = StatusBar.init(&panes);
     _ = sb.control.measure(.{ .w = 20, .h = 1 }, core.layout.cell);
     sb.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 1 });
@@ -514,4 +527,65 @@ test "StatusBar native paint: the CELL render is UNCHANGED by the paint slot (du
     try testing.expectEqualStrings("A", s.at(0, 0).glyph()); // first pane at the left — unperturbed
     try testing.expectEqualStrings("|", s.at(10, 0).glyph()); // divider preserved
     try testing.expectEqualStrings("B", s.at(11, 0).glyph()); // second pane after the divider
+}
+
+test "StatusBar native paint: a long pane text is clipped to its own pane (01M970B92)" {
+    const panes = [_][]const u8{ "WWWWWWWWWWWW", "" };
+    const widths = [_]u16{ 30, 0 };
+    var sb = StatusBar.initWidths(&panes, &widths);
+    sb.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 24 };
+    var ps = try PixelSurface.init(testing.allocator, 160, 24);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 24 });
+    sb.control.paint(&painter, sb.control.rect, &pxt.native_theme);
+    const fg = pxt.rgbaOf(.green, false);
+    var inside: usize = 0;
+    var past: usize = 0; // fg ink beyond the first pane's right edge (30) and its divider
+    var y: u32 = 0;
+    while (y < 24) : (y += 1) {
+        var x: u32 = 0;
+        while (x < 160) : (x += 1) {
+            if (ps.get(x, y) != fg) continue;
+            if (x < 30) inside += 1 else past += 1;
+        }
+    }
+    try testing.expect(inside > 0);
+    try testing.expectEqual(@as(usize, 0), past);
+}
+
+test "StatusBar: panes past the edge cap fold into the last pane's span instead of vanishing (01M970B92)" {
+    var panes: [17][]const u8 = undefined;
+    var sizes: [17]StatusBar.PaneWidth = undefined;
+    for (&panes, &sizes) |*p, *z| {
+        p.* = "";
+        z.* = .{ .units = 1 };
+    }
+    panes[15] = "a";
+    panes[16] = "Z";
+    var sb = StatusBar.initSized(&panes, &sizes);
+    _ = sb.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell);
+    sb.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 1 });
+    var s = try Surface.init(testing.allocator, 40, 1);
+    defer s.deinit(testing.allocator);
+    sb.control.render(&s);
+    var found: bool = false;
+    var x: u16 = 0;
+    while (x < 40) : (x += 1) {
+        if (std.mem.eql(u8, s.at(x, 0).glyph(), "Z")) found = true;
+    }
+    try testing.expect(found);
+}
+
+test "StatusBar: measure keeps no layout context, only the resolved unit scale and fit widths (01M970B92)" {
+    var panes = [_][]const u8{ "ab", "tail" };
+    const sizes = [_]StatusBar.PaneWidth{ .fit, .fit };
+    var sb = StatusBar.initSized(&panes, &sizes);
+    var ctx = core.layout.cell;
+    ctx.unit_w = 3;
+    _ = sb.control.measure(.{ .w = 40, .h = 1 }, ctx);
+    ctx = undefined; // nothing may read the old context from here on
+    var edges: [2]u16 = undefined;
+    _ = sb.paneEdges(40, &edges);
+    try testing.expectEqual(@as(u16, 2 + 1), edges[0]); // "ab" + one gap column, resolved at measure
+    try testing.expectEqual(@as(u16, 3), sb.unit_w);
 }

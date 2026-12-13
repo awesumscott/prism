@@ -18,9 +18,15 @@ namespace Prism;
 /// byte stride multiplies by 4.</para></summary>
 public readonly ref struct PixelBuffer
 {
-    internal PixelBuffer(nint data, int width, int height, int stride)
+    private readonly nint _data;
+    private readonly PrismTree _tree;
+    private readonly int _generation;
+
+    internal PixelBuffer(PrismTree tree, int generation, nint data, int width, int height, int stride)
     {
-        Data = data;
+        _tree = tree;
+        _generation = generation;
+        _data = data;
         Width = width;
         Height = height;
         Stride = stride;
@@ -29,7 +35,16 @@ public readonly ref struct PixelBuffer
     /// <summary>The first pixel, as a raw native pointer — for a host API that takes one directly
     /// (<c>WriteableBitmap.WritePixels(Int32Rect, IntPtr, int, int)</c>, a locked
     /// <c>BitmapData.Scan0</c> memcpy). Byte stride is <see cref="Stride"/> × 4.</summary>
-    public nint Data { get; }
+    /// <exception cref="InvalidOperationException">The tree laid its pixels out again or was disposed since
+    /// this buffer was taken; the memory behind it is gone.</exception>
+    public nint Data
+    {
+        get
+        {
+            CheckCurrent();
+            return _data;
+        }
+    }
 
     /// <summary>Surface width in pixels.</summary>
     public int Width { get; }
@@ -44,7 +59,11 @@ public readonly ref struct PixelBuffer
 
     /// <summary>The whole buffer as a span, <see cref="Stride"/> × <see cref="Height"/> pixels.
     /// Read-only: prism owns these pixels and repaints them on the next frame.</summary>
-    public unsafe ReadOnlySpan<uint> AsSpan() => new((void*)Data, Stride * Height);
+    public unsafe ReadOnlySpan<uint> AsSpan()
+    {
+        CheckCurrent();
+        return new((void*)_data, Stride * Height);
+    }
 
     /// <summary>Row <paramref name="y"/> as a span of <see cref="Width"/> pixels — the shape a host that
     /// blits row by row into a padded bitmap wants (its own destination stride will differ from ours).</summary>
@@ -52,7 +71,8 @@ public readonly ref struct PixelBuffer
     {
         ArgumentOutOfRangeException.ThrowIfNegative(y);
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(y, Height);
-        return new((void*)(Data + (nint)y * Stride * sizeof(uint)), Width);
+        CheckCurrent();
+        return new((void*)(_data + (nint)y * Stride * sizeof(uint)), Width);
     }
 
     /// <summary>Copy the whole buffer into managed memory — the safe path for a host that wants to keep
@@ -62,4 +82,15 @@ public readonly ref struct PixelBuffer
     /// <summary>The frame as a freshly allocated array, <see cref="Stride"/> × <see cref="Height"/>
     /// long. Allocates: prefer <see cref="CopyTo"/> into a reused buffer on a per-frame path.</summary>
     public uint[] ToArray() => AsSpan().ToArray();
+
+    // The tree bumps its pixel generation on every LayoutPixels (which may reallocate) and on Dispose (which
+    // frees); a buffer taken before either points at memory that is gone or reused.
+    private void CheckCurrent()
+    {
+        if (_tree is null || _tree.PixelGeneration != _generation)
+        {
+            throw new InvalidOperationException(
+                "This PixelBuffer is stale: its tree laid pixels out again or was disposed since it was taken. Call Pixels() again.");
+        }
+    }
 }

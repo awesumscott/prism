@@ -10,8 +10,9 @@
 //! `unbindGroup` before the `RadioButton` (or the group signal) is freed/reused, or the group's
 //! next `set()` walks a dangling `*Control` — mirrors `ComboBox.unbind` / `Calendar.unbindDay`.
 //!
-//! **Checked state**: `isChecked()` = `group.get() == index`. `sem_state.checked` is re-synced
-//! in `widgetFn` + `renderFn` so the semantic projection + native backend are always current.
+//! **Checked state**: `isChecked()` = `group.get() == index`. The semantic projection reads it live
+//! through the `semChecked` vtable hook, so it cannot go stale: no `sem_state.checked` copy is kept
+//! or re-synced (a sibling's `select` or an app `group.set` is visible to the very next projection).
 //!
 //! **Reactivity**: `on_change` callback fires when THIS radio becomes selected (not on deselect).
 //! Receives `(*Control, selected_index, ctx)`. Mirrors `Checkbox.on_change` in shape.
@@ -19,21 +20,23 @@
 //! **Semantic face**: `role = .toggle`, `State.checked` = selected, `Verb.toggle` (public action).
 //! An agent drives it by invoking `.toggle` on the target radio. Maps to `WidgetKind.radio`.
 //!
-//! **Render**: `(•) label` when selected, `( ) label` when not; ASCII fallback `(*)`/`( )`.
+//! **Render**: `(•) label` when selected, `( ) label` when not; `(*)` on ascii7 and cp437 (• is not in the encoder).
 //! Focus → accent colour (same as Checkbox/Button).
 
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
-const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 const invokeAction = @import("../semantic/semantic.zig").invokeAction;
 const Control = core.Control;
+const Keystroke = core.Keystroke;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
+const glyphs = core.glyphs;
 const Color = core.Color;
 const Theme = core.Theme;
 const CapSet = core.CapSet;
@@ -45,20 +48,21 @@ pub const RadioButton = struct {
     index: usize,
     /// Shared signal holding the currently selected index. All radios in a group share one signal.
     group: *Signal(usize),
-    /// Per-instance foreground override. `.default` ⇒ `s.theme.color(.fg)`.
-    fg: Color = .default,
+    /// Per-instance foreground override. null ⇒ `s.theme.color(.fg)`.
+    fg: ?Color = null,
     /// Optional caps required for the keyboard-driven selection (PUBLIC = 0 by default).
     invoke_caps: CapSet = .{},
     /// Callback fired when THIS radio becomes selected. Receives the selected index.
     on_change: ?*const fn (*Control, selected: usize, ctx: ?*anyopaque) void = null,
 
-    const vtable = Control.VTable{
+    pub const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = core.noopArrange,
         .render = renderFn,
         .children = core.noopChildren,
-        .widget = widgetFn,
+        .native = .{ .widget = widgetFn },
         .paint = paintFn,
+        .semChecked = semCheckedFn,
     };
 
     // The toggle action is auto-wired (public) so an agent can select this radio by verb.
@@ -67,7 +71,19 @@ pub const RadioButton = struct {
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const RadioButton = @fieldParentPtr("control", c);
         const checked = self.isChecked();
-        return .{ .kind = .radio, .text = self.label, .checked = checked };
+        return .{ .text = self.label, .payload = .{ .radio = .{ .checked = checked } } };
+    }
+
+    fn semCheckedFn(c: *const Control) bool {
+        const self: *const RadioButton = @fieldParentPtr("control", c);
+        return self.isChecked();
+    }
+
+    /// Recover the `*RadioButton` from its embedded control ONLY if `c` is genuinely one (its vtable matches). A host control
+    /// that reports the same `WidgetKind` through its own descriptor returns null, so a native-widget consumer never
+    /// `@fieldParentPtr`s into a struct that is not a RadioButton.
+    pub fn fromControl(c: *Control) ?*RadioButton {
+        return core.downcast(RadioButton, c);
     }
 
     /// Initialise. `group` is a shared `Signal(usize)` — pass the same pointer to every radio in
@@ -83,7 +99,7 @@ pub const RadioButton = struct {
                 .role = .toggle,
                 .name = label,
                 .actions = &actions,
-                .on_key = onKey,
+                .on_keystroke = onKeystroke,
             },
             .label = label,
             .index = index,
@@ -95,8 +111,8 @@ pub const RadioButton = struct {
     /// Call this AFTER the `RadioButton` variable is pinned (stored in its final location),
     /// i.e. after `var ra = RadioButton.init(...)` — not inside a chain. Idempotent (the
     /// underlying `SubscriberList.subscribe` de-dupes), so a repeat `bindGroup()` call is safe.
-    pub fn bindGroup(self: *RadioButton) void {
-        self.group.subscribe(&self.control, .visual);
+    pub fn bindGroup(self: *RadioButton) error{TooManySubscribers}!void {
+        return self.group.subscribe(&self.control, .visual);
     }
 
     /// Unsubscribe this radio from the group signal (teardown). Call before the `RadioButton` — or
@@ -118,7 +134,6 @@ pub const RadioButton = struct {
     pub fn select(self: *RadioButton) void {
         if (self.isChecked()) return;
         self.group.set(self.index);
-        self.control.sem_state.checked = true;
         if (self.on_change) |h| h(&self.control, self.index, self.control.ctx);
     }
 
@@ -127,8 +142,8 @@ pub const RadioButton = struct {
         self.select();
     }
 
-    fn onKey(c: *Control, key: u21) bool {
-        if (key == ' ' or key == '\r' or key == '\n') {
+    fn onKeystroke(c: *Control, ks: Keystroke) bool {
+        if (ks.isActivate()) {
             const self: *RadioButton = @fieldParentPtr("control", c);
             invokeAction(c, .toggle, self.invoke_caps) catch {};
             return true;
@@ -146,8 +161,9 @@ pub const RadioButton = struct {
         const prefix_w: u16 = ctx.textWidth("( ) ");
         // Native button controls add internal padding around the label beyond its raw text extent, so the
         // exact text width truncates the last glyph. Add ~one char-cell of slack in a pixel projection
-        // (unit_w > 1); zero in the cell render (unit_w == 1) so cell layout is unchanged.
-        const native_pad: u16 = if (ctx.unit_w > 1) ctx.unit_w else 0;
+        // (`ctx.pixel != null`; the software pixel context leaves `unit_w` at 1, so it is floored at one
+        // space's width); zero in the cell render so cell layout is unchanged.
+        const native_pad: u16 = if (ctx.pixel != null) @max(ctx.unit_w, ctx.textWidth(" ")) else 0;
         const w: u16 = @min(prefix_w +| ctx.textWidth(self.label) +| native_pad, avail.w);
         // Native: height = max(checkbox_box_px, line_height + 2×control_pad) so the round indicator
         // disc and the label text both fit vertically. Cell: line_height unchanged.
@@ -156,18 +172,11 @@ pub const RadioButton = struct {
 
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const RadioButton = @fieldParentPtr("control", c);
-        // Sync sem_state for the projection (render path is the cheapest point to do this).
-        // SAFETY: render is `*const Control` but sem_state is conceptually per-frame derived state;
-        // cast away const to sync — same pattern as frameworks that sync cached state on read.
-        const ctrl: *Control = @constCast(c);
-        ctrl.sem_state.checked = self.isChecked();
-
         const r = c.rect;
         const end = r.x +| r.w;
-        const base: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
-        const col: Color = if (c.focused and s.host_focused) s.theme.color(.accent) else base;
-        const bullet = if (self.isChecked()) "(•) " else "( ) ";
-        const x = render.drawText(s, r.x, r.y, end, bullet, col);
+        const col: Color = s.theme.contentInk(self.fg, c.focusLit(s.host_focused));
+        var x = render.drawText(s, r.x, r.y, end, glyphs.set(if (self.isChecked()) .radio_on else .radio_off), col);
+        x = render.drawText(s, x, r.y, end, " ", col);
         _ = render.drawText(s, x, r.y, end, self.label, col);
     }
 
@@ -176,28 +185,26 @@ pub const RadioButton = struct {
     /// dot when selected). Label to the right + a focus ring when focused. No-op fallback when not engaged.
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const self: *const RadioButton = @fieldParentPtr("control", c);
-        // Sync sem_state for the projection (same point the cell render does).
-        @constCast(c).sem_state.checked = self.isChecked();
         const pc = pixel_surface.beginPaint(c, painter_opaque, rect, theme) orelse return;
         const painter = pc.painter;
         const m = pc.m;
         const r = pc.r;
 
-        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+        const bg_rgba = painter.fill(theme, .bg);
 
         // 1) The round indicator — a disc: bg fill + sunken ring stroke, centered vertically at the left.
         //    Radius = half of the checkbox_box_px metric (so diameter ≈ the cell checkbox box size).
-        const box: u32 = @min(@as(u32, m.checkbox_box_px), r.h);
-        const r_outer: u32 = box / 2;
+        const lay = pixel_surface.indicatorLayout(r, m, painter.ps.metrics.line_height);
+        const r_outer: u32 = lay.box / 2;
         const cx = r.x +| r_outer;
-        const cy = r.y +| (r.h -| box) / 2 +| r_outer;
+        const cy = lay.box_y +| r_outer;
         // Fill the disc in bg (clear the indicator interior).
         painter.fillCircle(cx, cy, r_outer, pixel_surface.hoverFace(c, painter, theme, m, bg_rgba, false));
         // Sunken ring: draw the dark arc over the inner top-left (approximated via strokeCircle in dark).
         const dark = painter.bevelPairPx(theme, .raised).dark; // calculated sunken-ring shadow (was bevel_dark)
         painter.strokeCircle(cx, cy, r_outer, dark);
 
-        const mark_color: Color = if (c.focused and painter.ps.host_focused) theme.color(.accent) else if (self.fg == .default) theme.color(.fg) else self.fg;
+        const mark_color: Color = theme.contentInk(self.fg, c.focusLit(painter.ps.host_focused));
         const mark_rgba = painter.resolveColor(mark_color, false);
 
         // 2) The center DOT when selected — a small filled disc at the indicator centre (the "•" cue).
@@ -207,14 +214,11 @@ pub const RadioButton = struct {
         }
 
         // 3) Proportional label to the right (box + control_gap), vertically centered.
-        const label_x = r.x +| box +| @as(u32, m.control_gap);
-        const lh = @as(u32, painter.ps.metrics.line_height);
-        const label_y = r.y +| (r.h -| @min(lh, r.h)) / 2;
-        painter.drawText(label_x, label_y, self.label, mark_rgba, bg_rgba);
+        pixel_surface.paintIndicatorLabel(painter, lay, self.label, mark_rgba, bg_rgba);
 
         // 4) Focus ring around the whole control.
-        if (c.focused and painter.ps.host_focused) {
-            const ring = painter.resolveColor(theme.color(.accent), false);
+        if (c.focusLit(painter.ps.host_focused)) {
+            const ring = painter.ink(theme, .accent);
             painter.focusRing(r, ring, m.focus_ring_inset);
         }
     }
@@ -223,17 +227,47 @@ pub const RadioButton = struct {
 // ── tests ────────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
 
+/// The projected `checked` of the control, read through the real semantic projection (no render pass).
+fn projectedChecked(c: *Control) bool {
+    const semantic = @import("../semantic/semantic.zig");
+    var wire = semantic.SemanticWire{};
+    semantic.semanticView(c, .{ .host_focused = true, .overlay = null }, &wire);
+    var buf: [256]u8 = undefined;
+    const n = wire.serialize(&buf);
+    var rd = semantic.SemWireReader.init(buf[0..n]);
+    return rd.next().?.state.tree.checked;
+}
+
+test "RadioButton: the projection derives checked from the group, with no render pass" {
+    var group = Signal(usize).init(1);
+    var r0 = RadioButton.init("Zero", 0, &group);
+    var r1 = RadioButton.init("One", 1, &group);
+    var r2 = RadioButton.init("Two", 2, &group);
+    // seeded at init: group = 1 ⇒ radio 1 is checked before anything rendered
+    try testing.expect(!projectedChecked(&r0.control));
+    try testing.expect(projectedChecked(&r1.control));
+    // select radio 2: exactly one checked, siblings cleared
+    r2.select();
+    try testing.expect(!projectedChecked(&r0.control));
+    try testing.expect(!projectedChecked(&r1.control));
+    try testing.expect(projectedChecked(&r2.control));
+    // an app-code write to the group signal is visible too
+    group.set(0);
+    try testing.expect(projectedChecked(&r0.control));
+    try testing.expect(!projectedChecked(&r2.control));
+}
+
 test "RadioButton: maps to WidgetKind.radio, checked reflects group signal" {
     var group = Signal(usize).init(0);
     var ra = RadioButton.init("Alpha", 0, &group);
     var rb = RadioButton.init("Beta", 1, &group);
     // Initially index 0 selected
-    const wgt_a = ra.control.vtable.widget.?(&ra.control);
-    const wgt_b = rb.control.vtable.widget.?(&rb.control);
-    try testing.expectEqual(core.WidgetKind.radio, wgt_a.kind);
-    try testing.expectEqual(core.WidgetKind.radio, wgt_b.kind);
-    try testing.expect(wgt_a.checked);
-    try testing.expect(!wgt_b.checked);
+    const wgt_a = ra.control.nativeWidget().?;
+    const wgt_b = rb.control.nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.radio, wgt_a.kind());
+    try testing.expectEqual(core.WidgetKind.radio, wgt_b.kind());
+    try testing.expect(wgt_a.payload.radio.checked);
+    try testing.expect(!wgt_b.payload.radio.checked);
 }
 
 test "RadioButton: mutual exclusion — selecting one deselects siblings via shared signal" {
@@ -282,17 +316,17 @@ test "RadioButton: Space/Enter route through the cap-checked action and select t
     var rb = RadioButton.init("Beta", 1, &group);
 
     // Press Space on Beta → it becomes selected
-    try testing.expect(rb.control.on_key.?(&rb.control, ' '));
+    try testing.expect(rb.control.keystroke(Keystroke.char(' ')));
     try testing.expect(rb.isChecked());
     try testing.expect(!ra.isChecked());
 
     // Press Enter on Alpha → Alpha becomes selected again
-    try testing.expect(ra.control.on_key.?(&ra.control, '\r'));
+    try testing.expect(ra.control.keystroke(Keystroke.key(.enter)));
     try testing.expect(ra.isChecked());
     try testing.expect(!rb.isChecked());
 
     // A non-activating key is not consumed
-    try testing.expect(!rb.control.on_key.?(&rb.control, 'x'));
+    try testing.expect(!rb.control.keystroke(Keystroke.char('x')));
 }
 
 test "RadioButton: on_change fires when selection changes" {
@@ -323,8 +357,8 @@ test "RadioButton: selection invalidates siblings (signal subscription via bindG
     var ra = RadioButton.init("Alpha", 0, &group);
     var rb = RadioButton.init("Beta", 1, &group);
     // Pin the variables first, then subscribe so the signal holds the final address.
-    ra.bindGroup();
-    rb.bindGroup();
+    try ra.bindGroup();
+    try rb.bindGroup();
     ra.control.needs_render = false;
     rb.control.needs_render = false;
 
@@ -338,8 +372,8 @@ test "RadioButton: unbindGroup stops signal invalidation (teardown safety — no
     var group = Signal(usize).init(0);
     var ra = RadioButton.init("Alpha", 0, &group);
     var rb = RadioButton.init("Beta", 1, &group);
-    ra.bindGroup();
-    rb.bindGroup();
+    try ra.bindGroup();
+    try rb.bindGroup();
 
     // Tear down ra only (simulates ra being destroyed/its storage reused).
     ra.unbindGroup();
@@ -385,46 +419,26 @@ test "RadioButton: measures 4 + label width" {
 
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .green,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-
-fn rgbaOf(c: Color) Rgba {
-    return palette[paletteIndex(c, false)];
-}
 
 test "RadioButton native paint: a center dot appears when selected, absent when not" {
     var group = Signal(usize).init(0); // index 0 selected
     var ra = RadioButton.init("A", 0, &group); // selected
     var rb = RadioButton.init("B", 1, &group); // not selected
-    ra.control.native_paint = true;
-    rb.control.native_paint = true;
     ra.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 16 };
     rb.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 16 };
 
     var ps_a = try PixelSurface.init(testing.allocator, 80, 16);
     defer ps_a.deinit(testing.allocator);
     var pa = PixelPainter.init(&ps_a, .{ .x = 0, .y = 0, .w = 80, .h = 16 });
-    ra.control.paint(&pa, ra.control.rect, &native_test_theme);
+    ra.control.paint(&pa, ra.control.rect, &pxt.native_theme);
 
     var ps_b = try PixelSurface.init(testing.allocator, 80, 16);
     defer ps_b.deinit(testing.allocator);
     var pb = PixelPainter.init(&ps_b, .{ .x = 0, .y = 0, .w = 80, .h = 16 });
-    rb.control.paint(&pb, rb.control.rect, &native_test_theme);
+    rb.control.paint(&pb, rb.control.rect, &pxt.native_theme);
 
     // The center dot inks the theme fg (green) at the box center for the SELECTED radio only.
-    const fg = rgbaOf(.green);
+    const fg = pxt.rgbaOf(.green, false);
     const box: u32 = 13;
     const box_y: u32 = (16 - box) / 2;
     const cx = box / 2;
@@ -436,14 +450,13 @@ test "RadioButton native paint: a center dot appears when selected, absent when 
 test "RadioButton native paint: focused draws a focus ring in the accent color" {
     var group = Signal(usize).init(0);
     var ra = RadioButton.init("A", 0, &group);
-    ra.control.native_paint = true;
     ra.control.focused = true;
     ra.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 16 };
     var ps = try PixelSurface.init(testing.allocator, 80, 16);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 80, .h = 16 });
-    ra.control.paint(&painter, ra.control.rect, &native_test_theme);
-    const accent = rgbaOf(.yellow);
+    ra.control.paint(&painter, ra.control.rect, &pxt.native_theme);
+    const accent = pxt.rgbaOf(.yellow, false);
     var found = false;
     var x: u32 = 1;
     while (x <= 78) : (x += 1) {
@@ -458,29 +471,18 @@ test "RadioButton native paint: focused draws a focus ring in the accent color" 
 test "RadioButton native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
     var group = Signal(usize).init(0);
     var ra = RadioButton.init("A", 0, &group);
-    ra.control.native_paint = true;
     ra.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 16 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .green,
-        .bevel_light = .white,
-        .bevel_dark = .black,
-    };
-    try testing.expect(!ra.control.paintEngages(&cell_only));
+    try testing.expect(!ra.control.paintEngages(&pxt.cell_only_theme));
     var ps = try PixelSurface.init(testing.allocator, 80, 16);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 80, .h = 16 });
-    ra.control.paint(&painter, ra.control.rect, &cell_only);
+    ra.control.paint(&painter, ra.control.rect, &pxt.cell_only_theme);
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
 test "RadioButton native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
     var group = Signal(usize).init(0);
-    var ra = RadioButton.init("X", 0, &group); // native_paint = false (default)
+    var ra = RadioButton.init("X", 0, &group);
     _ = ra.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell);
     ra.control.arrange(.{ .x = 0, .y = 0, .w = 8, .h = 1 });
     var s = try Surface.init(testing.allocator, 8, 1);
@@ -501,12 +503,7 @@ test "RadioButton: cell measure height = 1 (line_height, unchanged — revert-pr
 
 test "RadioButton: native measure height = max(checkbox_box_px, line_height + 2×control_pad)" {
     // Default PixelMetrics: checkbox_box_px=13, control_pad=4, line_height=8 → max(13, 16) = 16.
-    const m = core.PixelMetrics{};
-    const ctx = core.LayoutContext{ .textWidthFn = struct {
-        fn tw(_: ?*const anyopaque, s: []const u8) u16 {
-            return @intCast(s.len);
-        }
-    }.tw, .line_height = 8, .unit_w = 1, .unit_h = 1, .pixel = &m };
+    const ctx = pxt.nativeCtx(8);
     var group = Signal(usize).init(0);
     var ra = RadioButton.init("A", 0, &group);
     const d = ra.control.measure(.{ .w = 100, .h = 100 }, ctx);
@@ -514,12 +511,7 @@ test "RadioButton: native measure height = max(checkbox_box_px, line_height + 2�
 }
 
 test "RadioButton: native measure avail_h=0 returns zero height" {
-    const m = core.PixelMetrics{};
-    const ctx = core.LayoutContext{ .textWidthFn = struct {
-        fn tw(_: ?*const anyopaque, s: []const u8) u16 {
-            return @intCast(s.len);
-        }
-    }.tw, .line_height = 8, .unit_w = 1, .unit_h = 1, .pixel = &m };
+    const ctx = pxt.nativeCtx(8);
     var group = Signal(usize).init(0);
     var ra = RadioButton.init("A", 0, &group);
     const d = ra.control.measure(.{ .w = 100, .h = 0 }, ctx);
@@ -529,7 +521,7 @@ test "RadioButton: native measure avail_h=0 returns zero height" {
 // ── hover face (01M8QEP4J): the indicator disc fill mixes toward the theme's `hover` role ─────────
 
 fn hoverRbTheme(mix: u8) core.Theme {
-    var t = native_test_theme;
+    var t = pxt.native_theme;
     t.hover = .red; // distinct from bg, so the mix is not a no-op
     t.pixel = .{ .hover_mix = mix };
     return t;
@@ -538,7 +530,6 @@ fn hoverRbTheme(mix: u8) core.Theme {
 // 96x24 surface, painter clipped to all of it, the control in its 80x16 corner.
 fn paintRbHover(rb: *RadioButton, th: *const core.Theme) !PixelSurface {
     var ps = try PixelSurface.init(testing.allocator, 96, 24);
-    rb.control.native_paint = true;
     rb.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 16 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 96, .h = 24 });
     rb.control.paint(&painter, rb.control.rect, th);
@@ -556,8 +547,8 @@ test "RadioButton hover face: the disc fill is mixed toward `hover`; label and o
     var b = try paintRbHover(&hov, &th);
     defer b.deinit(testing.allocator);
 
-    const bg = rgbaOf(.black);
-    const mixed = pixel_surface.lerpRgba(bg, rgbaOf(.red), 64, 256);
+    const bg = pxt.rgbaOf(.black, false);
+    const mixed = pixel_surface.lerpRgba(bg, pxt.rgbaOf(.red, false), 64, 256);
     try testing.expect(mixed != bg);
     try testing.expectEqual(bg, a.get(6, 7)); // disc centre (box 13 at y 1: centre (6, 7))
     try testing.expectEqual(mixed, b.get(6, 7));
@@ -603,7 +594,7 @@ test "RadioButton hover face: hover_mix 0 and disabled paint their un-hovered pi
     defer e.deinit(testing.allocator);
     var f = try paintRbHover(&foc_hov, &th);
     defer f.deinit(testing.allocator);
-    const accent = rgbaOf(.yellow);
+    const accent = pxt.rgbaOf(.yellow, false);
     var ring = false;
     var x: u32 = 1;
     while (x <= 78) : (x += 1) {
@@ -612,4 +603,38 @@ test "RadioButton hover face: hover_mix 0 and disabled paint their un-hovered pi
     }
     try testing.expect(ring);
     try testing.expect(e.get(6, 7) != f.get(6, 7));
+}
+
+test "RadioButton: wires on_keystroke; Enter and Space activate, other keys do not" {
+    var group = Signal(usize).init(0);
+    var rb = RadioButton.init("Beta", 1, &group);
+    try testing.expect(rb.control.on_keystroke != null);
+    try testing.expect(rb.control.keystroke(Keystroke.key(.enter)));
+    try testing.expectEqual(@as(usize, 1), group.get());
+    group.set(0);
+    try testing.expect(rb.control.keystroke(Keystroke.char(' ')));
+    try testing.expectEqual(@as(usize, 1), group.get());
+    group.set(0);
+    try testing.expect(rb.control.keystroke(Keystroke.with(.enter, .{ .alt = true })));
+    try testing.expectEqual(@as(usize, 1), group.get());
+    group.set(0);
+    try testing.expect(!rb.control.keystroke(Keystroke.with(.m, .{ .ctrl = true })));
+    try testing.expect(!rb.control.keystroke(Keystroke.char(0xF003)));
+    try testing.expect(!rb.control.keystroke(Keystroke.key(.arrow_down)));
+    try testing.expectEqual(@as(usize, 0), group.get());
+}
+
+test "RadioButton: a software pixel context (unit_w == 1) still pads the label by one cell (01M970B8R)" {
+    const m = core.PixelMetrics{};
+    const ctx = core.LayoutContext{ .textWidthFn = struct {
+        fn tw(_: ?*const anyopaque, s: []const u8) u16 {
+            return @intCast(s.len * 8);
+        }
+    }.tw, .line_height = 8, .unit_w = 1, .unit_h = 1, .pixel = &m };
+    var group = Signal(usize).init(0);
+    var ra = RadioButton.init("Abc", 0, &group);
+    const d = ra.control.measure(.{ .w = 200, .h = 100 }, ctx);
+    try testing.expectEqual(ctx.textWidth("( ) ") + ctx.textWidth("Abc") + ctx.textWidth(" "), d.w);
+    var cell_ra = RadioButton.init("Abc", 0, &group);
+    try testing.expectEqual(@as(u16, 7), cell_ra.control.measure(.{ .w = 200, .h = 100 }, core.layout.cell).w);
 }

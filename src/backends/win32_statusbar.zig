@@ -14,22 +14,13 @@
 
 const std = @import("std");
 
-pub const SBARS_TOOLTIPS: u32 = 0x0800; // commctrl.h: enable per-part tooltips (creation-time style)
-pub const SB_GETBORDERS: u32 = 0x0407; // WM_USER+7 — lParam = *i32[3]: horizontal border, vertical border, gap between parts
-pub const SB_SETTIPTEXTW: u32 = 0x0411; // WM_USER+17 — wParam = part index, lParam = LPCWSTR tip text
-
 /// The three values `SB_GETBORDERS` writes: the bar's horizontal and vertical inner borders and the spacing
 /// between adjacent parts, all in device pixels.
 pub const Borders = struct { horz: u16 = 0, vert: u16 = 0, gap: u16 = 0 };
 
 /// Decode the `i32[3]` `SB_GETBORDERS` fills (negative / absurd values clamp to 0).
 pub fn bordersFromRaw(raw: [3]i32) Borders {
-    const f = struct {
-        fn c(v: i32) u16 {
-            return @intCast(std.math.clamp(v, 0, 0xFFFF));
-        }
-    }.c;
-    return .{ .horz = f(raw[0]), .vert = f(raw[1]), .gap = f(raw[2]) };
+    return .{ .horz = std.math.lossyCast(u16, raw[0]), .vert = std.math.lossyCast(u16, raw[1]), .gap = std.math.lossyCast(u16, raw[2]) };
 }
 
 /// What one part spends beyond its text, in device pixels: the bar's horizontal border and the control padding
@@ -38,6 +29,12 @@ pub fn bordersFromRaw(raw: [3]i32) Borders {
 /// estimate that errs wide, which only makes a `.fit` part slightly roomy and a truncation test slightly eager.
 pub fn partChrome(b: Borders, control_pad: u16) u16 {
     return 2 *| (b.horz +| control_pad) +| b.gap;
+}
+
+/// The client height left for the tree once the status bar's `bar_h` is taken off `client_h`. Saturating: a
+/// minimized or tiny client is shorter than the bar, and a plain `-` would underflow the u16.
+pub fn clientBelowBar(client_h: u16, bar_h: u16) u16 {
+    return client_h -| bar_h;
 }
 
 /// The tooltip text for a part: the full pane text when it is truncated, else empty (clears any earlier tip).
@@ -65,4 +62,9 @@ test "partChrome: both sides' border + padding plus the part gap" {
 test "tipFor: text only for a truncated part, empty (clearing) otherwise" {
     try testing.expectEqualStrings("a long message", tipFor(true, "a long message"));
     try testing.expectEqualStrings("", tipFor(false, "short"));
+}
+
+test "clientBelowBar: saturates at zero on a client shorter than the bar" {
+    try testing.expectEqual(@as(u16, 0), clientBelowBar(0, 22));
+    try testing.expectEqual(@as(u16, 10), clientBelowBar(32, 22));
 }

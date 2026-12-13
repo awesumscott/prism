@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# NVDA check of the browser host's accessibility mirror (docs/accessibility-web.md "Testing", tracker 01M8XMDMMP):
+# NVDA check of the browser host's accessibility mirror (accessibility-web.md "Testing", tracker 01M8XMDMMP):
 # builds the web demo, serves the repository to Windows, runs a PORTABLE NVDA (never installed) with the "No speech"
 # synthesizer and a plugin (tools/nvda/prismdrive.py) that drives NVDA from inside, and asserts on what NVDA would
 # have spoken, which the plugin writes to a file. Headed Edge shows web_demo; no key is sent and no screen is read.
@@ -71,8 +71,6 @@ EOF
 if [ -n "$(${PS} "${HELPER}" running | tr -d '\r')" ]; then
   echo "an NVDA is already running; quit it first (the check starts its own portable one)"; exit 2
 fi
-[ -d "/mnt/c/Program Files/Mozilla Firefox" ] || [ -d "/mnt/c/Program Files (x86)/Mozilla Firefox" ] \
-  || echo "note: Firefox is not installed on Windows; the NVDA with Firefox row is not checked"
 
 echo "== zig build web =="
 (cd "${PRISM_DIR}" && zig build web)
@@ -129,18 +127,7 @@ esac
 # ---- the server, as win-uia-check.sh's ----------------------------------------------------------------------------
 PORT="${PRISM_NVDA_PORT:-18767}"
 SERVER_LOG="$(mktemp)"
-node -e '
-const fs = require("node:fs"), http = require("node:http"), path = require("node:path");
-const ROOT = process.argv[1];
-const types = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm" };
-http.createServer((req, res) => {
-  const p = decodeURIComponent(new URL(req.url, "http://x").pathname);
-  const file = path.join(ROOT, p);
-  if (!/^\/(src|examples|zig-out)\//.test(p) || p.includes("..") || !fs.existsSync(file) || !fs.statSync(file).isFile()) { res.writeHead(404).end(); return; }
-  res.writeHead(200, { "content-type": types[path.extname(file)] || "application/octet-stream", "cache-control": "no-store" });
-  res.end(fs.readFileSync(file));
-}).listen(Number(process.argv[2]), "0.0.0.0", () => console.log("listening"));
-' "${PRISM_DIR}" "${PORT}" >"${SERVER_LOG}" 2>&1 &
+node "${PRISM_DIR}/scripts/serve-repo.cjs" 127.0.0.1 "${PORT}" >"${SERVER_LOG}" 2>&1 &
 SERVER_PID=$!
 for _ in $(seq 50); do grep -q listening "${SERVER_LOG}" && break; sleep 0.1; done
 grep -q listening "${SERVER_LOG}" || { cat "${SERVER_LOG}"; echo "server did not start"; exit 2; }

@@ -8,6 +8,33 @@ namespace Prism.Native;
 /// run. Do not hand-edit; edit spec.zig and regenerate.</summary>
 internal static unsafe partial class NativeMethods
 {
+    /// <summary>prism_c.h's PRISM_ABI_MINOR — the minor this binding's declarations were generated
+    /// against. A native library reporting a lower minor lacks exports this file binds, so
+    /// EnsureLoaded rejects it (c-abi.md §10a).</summary>
+    public const uint AbiMinor = 1u;
+
+    /// <summary>prism_c.h's PRISM_ABI_MAJOR — the major version this binding was generated against. prism_abi_version() packs
+    /// (major &lt;&lt; 16) | minor; the major must match exactly (c-abi.md §10a).</summary>
+    public const uint AbiMajor = 5u;
+
+    /// <summary>prism_c.h's PRISM_MAX_ACTIONS — the per-control action-slot cap Trampolines.cs mirrors with exactly this many static UnmanagedCallersOnly methods. Built-ins (a Checkbox's own .toggle) count against it too.</summary>
+    public const int MaxActions = 4;
+
+    /// <summary>prism_c.h's PRISM_MAX_OVERLAYS — the OverlayLayer's fixed stack-depth cap. prism_tree_overlay_push returns PRISM_ERR_FULL beyond this many concurrently-open entries.</summary>
+    public const int MaxOverlays = 8;
+
+    /// <summary>prism_c.h's PRISM_PIXEL_OPT_COLORS — PrismPixelOptions.Flags: the Colors group is filled in. An unknown bit is PRISM_ERR_ARG.</summary>
+    public const uint PixelOptColors = 0x01;
+
+    /// <summary>prism_c.h's PRISM_PIXEL_OPT_METRICS — PrismPixelOptions.Flags: the box-metrics group is filled in.</summary>
+    public const uint PixelOptMetrics = 0x02;
+
+    /// <summary>prism_c.h's PRISM_MAX_FONT_SCALE — PrismPixelOptions.FontScale's cap.</summary>
+    public const byte MaxFontScale = 4;
+
+    /// <summary>prism_c.h's PRISM_PIXEL_COLORS — the role colors in PrismPixelOptions.Colors, one per color token.</summary>
+    public const int PixelColorCount = 8;
+
     [LibraryImport(LibraryName)]
     public static partial nint prism_textblock_new(nint t, byte* ptr, nuint len);
 
@@ -324,9 +351,6 @@ internal static unsafe partial class NativeMethods
     public static partial int prism_textinput_set_mask(nint c, byte mask);
 
     [LibraryImport(LibraryName)]
-    public static partial int prism_textinput_set_multiline(nint c, byte multiline);
-
-    [LibraryImport(LibraryName)]
     public static partial int prism_textinput_set_fg(nint c, byte color);
 
     [LibraryImport(LibraryName)]
@@ -345,7 +369,7 @@ internal static unsafe partial class NativeMethods
     public static partial int prism_textarea_unbind_output(nint c);
 
     [LibraryImport(LibraryName)]
-    public static partial int prism_textarea_on_change(nint c, delegate* unmanaged[Cdecl]<nint, nint, void> fn);
+    public static partial int prism_textarea_on_change(nint c, delegate* unmanaged[Cdecl]<nint, byte*, nuint, nint, void> fn);
 
     [LibraryImport(LibraryName)]
     public static partial int prism_textarea_set_follow_tail(nint c, byte follow_tail);
@@ -353,6 +377,8 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName)]
     public static partial int prism_textarea_set_read_only(nint c, byte read_only);
 
+    [LibraryImport(LibraryName)]
+    public static partial int prism_textarea_append_line(nint c, byte* ptr, nuint len);
     [LibraryImport(LibraryName)]
     public static partial nint prism_console_new(nint t);
 

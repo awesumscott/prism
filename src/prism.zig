@@ -5,15 +5,17 @@
 //! one directory each (so it grows control-by-control without this file churning); dependencies point
 //! inward — every subsystem imports `core/`, never this barrel back. Source map:
 //!
-//!   core/         geometry · Cell/Surface · the Control protocol + semantic face · FixedBuf
+//!   core/         geometry · Cell/Surface · Theme · the Control protocol + semantic face · time · FixedBuf
 //!   reactivity/   Signal(T) — explicit-deps reactivity
 //!   text/         grapheme segmentation + display width (the unicode seam)
-//!   render/       paint (drawText) + present (the minimal ANSI diff)
+//!   render/       paint (drawText) + present (the minimal ANSI diff) + the pixel projection (PixelSurface, PixelSession, fonts)
 //!   controls/     the widgets — leaves here, panels/ (layout), decorators/ (single-child wrappers)
-//!   input/        FocusRing + routed input
-//!   scheduling/   the dirty-flag frame scheduler
-//!   semantic/     semanticView · invokeAction · the text sink
-//!   backends/     terminal — the `prism_terminal` runtime (separate module; demos live in examples/)
+//!   input/        FocusRing, keystrokes, hit-testing and the pointer router
+//!   scheduling/   the dirty-flag frame scheduler + the animation clock
+//!   semantic/     semanticView · invokeAction · the text/wire/mirror sinks
+//!   gallery/      the GalleryScene: every control on one tree, authored once
+//!   backends/     the hosts — terminal, Enix, Win32, desktop (wgz), web (separate modules; demos live in examples/)
+//!   cabi/         the C ABI (a separate library module, not part of this barrel)
 
 // ── the no-prism-linked canary (Enix one-off-verb.md §"Making it testable, not merely asserted") ──
 // Every build that creates this module supplies a `prism_canary` options module; only Enix's
@@ -31,6 +33,7 @@ const core = @import("core/core.zig");
 pub const Size = core.Size;
 pub const Rect = core.Rect;
 // ── layout polish (spacing / margins / alignment) — added slice 6 ─────────────────────────────────
+pub const PreeditCursor = core.PreeditCursor; // a byte range into an IME composition
 pub const Thickness = core.Thickness; // per-side margin in abstract layout units
 pub const Alignment = core.Alignment; // cross-axis alignment enum for StackPanel children
 pub const Color = core.Color;
@@ -43,6 +46,7 @@ pub const Tick = core.Tick; // what a host hands `on_tick`: `{ now: Instant }`
 pub const Role = core.Role;
 pub const State = core.State;
 pub const Verb = core.Verb;
+pub const VerbSet = core.VerbSet; // the verbs a viewer's caps leave a node, as the projection hands them to a sink
 pub const Cap = core.Cap;
 pub const PUBLIC = core.PUBLIC;
 pub const Action = core.Action;
@@ -54,7 +58,6 @@ pub const ContextRequest = core.ContextRequest; // what `Control.on_context_requ
 pub const ContentView = core.ContentView; // `VTable.content_view`: where a control shows its children (scroll offset + clip)
 pub const shownRect = core.shownRect; // where a control is SHOWN on the surface (null when scrolled/clipped out)
 pub const shownRectOf = core.shownRectOf; // the same for a rect in the control's own space (a caret)
-pub const setNativePaintAll = core.setNativePaintAll; // flip a whole tree into the native-paint projection
 pub const WidgetKind = core.WidgetKind; // native-widget projection: the neutral widget kind…
 pub const Sash = core.Sash; // a split container's draggable strip (`VTable.sash`)
 pub const NativeWidget = core.NativeWidget; // …and its descriptor (caption + toggle state)
@@ -65,7 +68,8 @@ pub const clipboard = core.clipboard; // the host's OS clipboard service: `prism
 pub const glyphs = core.glyphs; // library-wide glyph-tier policy (e.g. prism.glyphs.force(.ascii7))
 pub const layout = core.layout; // per-projection layout metrics (prism.layout.cell is the default)
 pub const LayoutContext = core.LayoutContext;
-pub const PixelMetrics = core.PixelMetrics; // native-widget pixel dimensions (bevel, pad, font ref)
+pub const PixelMetrics = core.PixelMetrics; // native-widget pixel dimensions (bevel, pad, focus ring)
+pub const BevelDepth = core.BevelDepth; // PixelMetrics.bevel_depth: .solid | .gradient
 pub const TabDisplayInset = core.TabDisplayInset; // a native tab control's measured display-rect inset (PixelMetrics.tab_display_inset)
 
 // ── theming (APPEND-ONLY block; the orchestrator may union-merge this file) ──────────────────────
@@ -91,7 +95,9 @@ pub const theme = @import("core/theme.zig");
 
 // ── reactivity ──────────────────────────────────────────────────────────────────────────────────
 pub const Signal = @import("reactivity/reactivity.zig").Signal;
+pub const Bound = @import("reactivity/reactivity.zig").Bound;
 pub const Computed = @import("reactivity/reactivity.zig").Computed;
+pub const tryBindOptional = @import("reactivity/reactivity.zig").tryBindOptional;
 pub const subscribeComputed = @import("reactivity/reactivity.zig").subscribeComputed;
 pub const unsubscribeComputed = @import("reactivity/reactivity.zig").unsubscribeComputed;
 pub const TwoWay = @import("reactivity/reactivity.zig").TwoWay;
@@ -113,20 +119,22 @@ pub const presentVgaText = render.presentVgaText; // VGA text-mode present (Enix
 pub const enix_term = @import("backends/enix_term.zig"); // Enix in-place diff-present TUI driver (I/O-injected, platform-free) + arrow decoder
 pub const framebuffer = render.framebuffer; // cell → pixel framebuffer present (prism.framebuffer.present)
 pub const pixel_surface = render.pixel_surface; // pixel-native surface + CellAdapter + FontMetrics hook
-pub const ttf = render.ttf; // TrueType runtime rasterizer (prism.ttf.TtfFont / .rasterizeGlyph / .cellFont)
+pub const ttf = render.ttf; // TrueType runtime rasterizer (prism.ttf.TtfFont / .rasterizeGlyph)
 pub const glyph_atlas = render.glyph_atlas; // per-codepoint glyph atlas: GlyphAtlas / fromTtf / drawTextPixelAtlas
 pub const font = render.font; // embedded default proportional font (Lato, OFL 1.1) + AtlasCache (prism.font.defaultAtlas)
 // The overlay/z-layer primitive: float a control subtree ABOVE the main tree, hit-tested first (popups, tooltips).
 pub const PixelSession = render.PixelSession; // the stepped pixel host core: buffer, gate, both looks, the pointer gesture
 pub const OverlayLayer = render.OverlayLayer;
 pub const OverlayEntry = render.OverlayEntry; // { control: *Control, rect: Rect } — one floating entry
+pub const MAX_SUBS = @import("reactivity/subscriber_list.zig").MAX_SUBS; // binds per signal / computed (the C ABI's PRISM_MAX_SUBS)
 pub const MAX_OVERLAYS = render.MAX_OVERLAYS; // the fixed overlay-stack depth cap
 pub const routeLoopKey = render.routeLoopKey; // the one run-loop key-routing rule (overlay owner → app hook → focus ring)
-pub const keyboardContextRequest = render.keyboardContextRequest; // `KeySentinel.context` declined by the ring: the focused control's keyboard ContextRequest
+pub const keyboardContextRequest = render.keyboardContextRequest; // `Keystroke.isContextRequest` declined by the ring: the focused control's keyboard ContextRequest
 pub const LoopKey = render.LoopKey;
 pub const HostKeyHook = render.HostKeyHook;
-pub const LoopKeys = render.LoopKeys;
-pub const KeySentinel = core.KeySentinel; // the translated stream's arrow / Home / End / PgUp / PgDn codes: match these names, never the raw 0xF0xx
+pub const Keystroke = core.Keystroke; // the translated key stream's unit: `.text` (a scalar, never a command) or `.chord` (a key with its modifiers)
+pub const Chord = core.Chord;
+pub const isTextScalar = core.isTextScalar;
 
 // ── controls (leaves + panels/ + decorators/) ─────────────────────────────────────────────────────
 const controls = @import("controls/controls.zig");
@@ -141,6 +149,7 @@ pub const ProgressBar = controls.ProgressBar;
 pub const RadioButton = controls.RadioButton;
 pub const ComboBox = controls.ComboBox;
 pub const Slider = controls.Slider;
+pub const toI32Saturating = controls.toI32Saturating;
 pub const ScrollBar = controls.ScrollBar;
 pub const ScrollBarOrientation = controls.ScrollBarOrientation; // vertical / horizontal axis enum
 pub const StackPanel = controls.StackPanel;
@@ -187,7 +196,9 @@ pub const NumericUpDown = controls.NumericUpDown;
 pub const Image = controls.Image;
 pub const Expander = controls.Expander;
 pub const ToolBar = controls.ToolBar;
+pub const MAX_TB_BUTTONS = controls.MAX_TB_BUTTONS; // the most buttons a ToolBar carries (a native toolbar realizes the same number)
 pub const Rebar = controls.Rebar; // rebar container band hosting toolbars (→ win32 ReBarWindow32)
+pub const MAX_REBAR_BANDS = controls.MAX_REBAR_BANDS; // the most toolbars a Rebar hosts as bands
 pub const StatusBar = controls.StatusBar; // bottom-docked text-pane strip (→ win32 msctls_statusbar32)
 // Modal-message + menu neutral MODELS (transient interaction / command structures, not retained controls).
 pub const message_box = controls.message_box; // prism.message_box.Request / .Result / .messageBox-via-backend
@@ -206,8 +217,8 @@ pub const Card = controls.Card; // bordered container with optional title row + 
 pub const Badge = controls.Badge; // inline accent-colored count/status pill
 pub const Tag = controls.Tag; // labeled chip with optional close affordance
 pub const Avatar = controls.Avatar; // 1–2 char initials in an inverted accent-colored cell
-pub const TextArea = controls.TextArea; // multi-line editable text field (native: WidgetKind.textarea; log stance via follow_tail/read_only)
-pub const TextAreaTyped = controls.TextAreaTyped; // parameterised by (max_lines, line_cap)
+pub const TextArea = controls.TextArea; // multi-line editor (native: WidgetKind.textarea; log stance via follow_tail/read_only)
+pub const TextAreaTyped = controls.TextAreaTyped; // parameterised by byte capacity
 pub const PropertyGrid = controls.PropertyGrid; // 2-column name/value read-only display grid
 pub const PropertyRow = controls.PropertyRow; // a PropertyGrid row: { name, value: []const u8 }
 pub const Spinner = controls.Spinner; // busy/activity indicator — caller drives tick()
@@ -232,7 +243,6 @@ pub const ContextMenu = controls.ContextMenu; // right-click popup over menu.Men
 pub const ContextMenuItem = controls.ContextMenuItem; // a ContextMenu entry: { menu_item, cap, sub_items }
 pub const ctxAttenuateChildCap = controls.context_menu.attenuateChildCap; // submenu cap membrane: child vs parent
 pub const ctxCapSubset = controls.context_menu.capSubset; // child ⊆ parent in the opaque cap lattice
-pub const CTX_CAP_UNREACHABLE = controls.context_menu.UNREACHABLE; // sentinel for a rejected (forged) child cap
 pub const CTX_MAX_SUB_ITEMS = controls.context_menu.MAX_SUB_ITEMS; // cap on a branch's submenu children (a native
 // backend wrapping the legacy `menu_item.children` path into cap-carrying `Item`s needs this scratch bound)
 pub const CompletionPopup = controls.CompletionPopup; // floating candidate-list popup (Tab→overlay, Enter accepts)
@@ -260,38 +270,40 @@ pub const WindowLeaf = controls.WindowLeaf; // the opaque-pixel tiling leaf: car
 pub const gallery = @import("gallery/gallery.zig"); // the 49-control, 8-page GalleryScene
 
 // ── input / scheduling / semantic ─────────────────────────────────────────────────────────────────
-pub const FocusRing = @import("input/input.zig").FocusRing;
-pub const Key = @import("input/input.zig").Key; // a physical key by US-layout legend (the W3C `code` set); ordinals append-only
-pub const Mods = @import("input/input.zig").Mods;
-pub const KeyAction = @import("input/input.zig").KeyAction; // down / repeat / up
-pub const KeyEdge = @import("input/input.zig").KeyEdge; // { key, action, mods, synthetic }: `Control.on_key_edge`'s argument
-pub const KeyEdges = @import("input/input.zig").KeyEdges; // the pairing table: every consumed down gets its up
-pub const HostEdgeHook = @import("input/input.zig").HostEdgeHook;
-pub const PointerRouter = @import("input/input.zig").PointerRouter; // hover, press, capture, wheel: one router every host composes
-pub const PointerInput = @import("input/input.zig").PointerInput; // move | down | up | wheel | context | leave | cancel
-pub const PointerEvent = @import("input/input.zig").PointerEvent; // `Control.on_pointer_event`'s argument, relative to the shown origin
-pub const PointerPhase = @import("input/input.zig").PointerPhase;
-pub const PointerResult = @import("input/input.zig").PointerResult; // { hit, hover_changed, consumed, captured }
-pub const PointerScene = @import("input/input.zig").PointerScene;
-pub const PointerSample = @import("input/input.zig").PointerSample;
-pub const WheelSample = @import("input/input.zig").WheelSample;
-pub const WheelEvent = @import("input/input.zig").WheelEvent; // `Control.on_wheel`'s argument; line/page in 120ths, unit kept
-pub const WheelUnit = @import("input/input.zig").WheelUnit;
-pub const WheelScale = @import("input/input.zig").WheelScale;
-pub const WheelAccum = @import("input/input.zig").WheelAccum; // wheel delta to whole consumer units, remainder kept
-pub const PointerKind = @import("input/input.zig").PointerKind; // move | down | up | leave | cancel | context: what a reporting host sends
-pub const PointerFlags = @import("input/input.zig").PointerFlags; // PointerResult as the bits a page / the C ABI answers
-pub const pointer_coord_limit = @import("input/input.zig").pointer_coord_limit;
-pub const MouseButton = @import("input/input.zig").MouseButton;
-pub const MouseButtons = @import("input/input.zig").MouseButtons;
-pub const hitTest = @import("input/input.zig").hitTest; // pointer → topmost control under (x,y), or null
-pub const pointerDown = @import("input/input.zig").pointerDown; // hit-test + cap-checked .invoke route (click)
-pub const pointerMove = @import("input/input.zig").pointerMove; // hit-test + hover transition (returns hovered)
-pub const Scheduler = @import("scheduling/scheduling.zig").Scheduler;
-pub const Damage = @import("scheduling/scheduling.zig").Damage; // the rect a frame's passes found changed (a clipped pixel repaint reads it)
-pub const FrameGate = @import("scheduling/scheduling.zig").FrameGate; // the frame half every run loop shares (publish bounds, fold overlay/force into invalidateAll, dirty passes)
-// ── frame clock (animation ticks for hover/press/focus transitions) ────────────────────────────
+const input = @import("input/input.zig");
 const scheduling = @import("scheduling/scheduling.zig");
+pub const FocusRing = input.FocusRing;
+pub const Key = input.Key; // a physical key by US-layout legend (the W3C `code` set); ordinals append-only
+pub const Mods = input.Mods;
+pub const knownMask = input.knownMask; // the named-bit mask of a packed flag struct (`Mods.known_mask`)
+pub const KeyAction = input.KeyAction; // down / repeat / up
+pub const KeyEdge = input.KeyEdge; // { key, action, mods, synthetic }: `Control.on_key_edge`'s argument
+pub const KeyEdges = input.KeyEdges; // the pairing table: every consumed down gets its up
+pub const HostEdgeHook = input.HostEdgeHook;
+pub const PointerRouter = input.PointerRouter; // hover, press, capture, wheel: one router every host composes
+pub const PointerInput = input.PointerInput; // move | down | up | wheel | context | leave | cancel
+pub const PointerEvent = input.PointerEvent; // `Control.on_pointer_event`'s argument, relative to the shown origin
+pub const PointerPhase = input.PointerPhase;
+pub const PointerResult = input.PointerResult; // { hit, hover_changed, consumed, captured }
+pub const PointerScene = input.PointerScene;
+pub const PointerSample = input.PointerSample;
+pub const WheelSample = input.WheelSample;
+pub const WheelEvent = input.WheelEvent; // `Control.on_wheel`'s argument; line/page in 120ths, unit kept
+pub const WheelUnit = input.WheelUnit;
+pub const WheelScale = input.WheelScale;
+pub const WheelAccum = input.WheelAccum; // wheel delta to whole consumer units, remainder kept
+pub const PointerKind = input.PointerKind; // move | down | up | leave | cancel | context: what a reporting host sends
+pub const PointerFlags = input.PointerFlags; // PointerResult as the bits a page / the C ABI answers
+pub const pointer_coord_limit = input.pointer_coord_limit;
+pub const MouseButton = input.MouseButton;
+pub const MouseButtons = input.MouseButtons;
+pub const hitTest = input.hitTest; // pointer → topmost control under (x,y), or null
+pub const pointerDown = input.pointerDown; // hit-test + cap-checked .invoke route (click)
+pub const pointerMove = input.pointerMove; // hit-test + hover transition (returns hovered)
+pub const Scheduler = scheduling.Scheduler;
+pub const Damage = scheduling.Damage; // the rect a frame's passes found changed (a clipped pixel repaint reads it)
+pub const FrameGate = scheduling.FrameGate; // the frame half every run loop shares (publish bounds, fold overlay/force into invalidateAll, dirty passes)
+// ── frame clock (animation ticks for hover/press/focus transitions) ────────────────────────────
 pub const FrameClock = scheduling.FrameClock; // tick-driven animation clock; quiesces when idle
 pub const Transition = scheduling.Transition; // one in-flight affordance transition (t ∈ [0,1])
 pub const MAX_TRANSITIONS = scheduling.MAX_TRANSITIONS; // max concurrent transitions (16)
@@ -311,6 +323,8 @@ pub const A11yReader = semantic.A11yReader; // AT-style flat transcript consumer
 pub const A11yEntry = semantic.A11yEntry; // one reading-order transcript entry (role + name + state + verbs)
 pub const invokeAction = semantic.invokeAction;
 pub const InvokeError = semantic.InvokeError;
+pub const Ordinal = semantic.Ordinal;
+pub const MirrorKey = semantic.MirrorKey;
 pub const resolveProjected = semantic.resolveProjected; // ordinal (projection-stable node id) → *Control
 pub const resolveById = semantic.resolveById; // automation id → *Control (the act-wire address)
 pub const resolveByKey = semantic.resolveByKey; // mirror key (a control's address) → *Control, under caps
@@ -318,6 +332,7 @@ pub const SemanticMirror = semantic.SemanticMirror; // allocator-backed unbounde
 pub const mirror_sink = semantic.mirror_sink; // its stream constants and Reader
 pub const streamIdsUnique = semantic.streamIdsUnique; // consumer-side duplicate-id stream reject (fail-closed)
 pub const streamWellFormed = semantic.streamWellFormed; // consumer-side structural validity: a stream serialize could have produced (fail-closed)
+pub const MAX_EVENTS = semantic.MAX_EVENTS; // max events (nodes) per wire projection (the C ABI's PRISM_SEMANTIC_MAX_EVENTS)
 pub const MAX_VERBS = semantic.MAX_VERBS; // max verbs per wire node (bounds the SemanticWire verb_buf)
 
 // Pull every subsystem's tests into `zig build test` (each subsystem's tests live beside its code).

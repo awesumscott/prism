@@ -13,6 +13,7 @@ const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
 const glyphs = core.glyphs;
+const frame_glyphs = @import("frame_glyphs.zig");
 
 /// Pick the unicode or ascii7 glyph form for the active tier.
 pub fn box(unicode_form: []const u8, ascii_form: []const u8) []const u8 {
@@ -22,36 +23,18 @@ pub fn box(unicode_form: []const u8, ascii_form: []const u8) []const u8 {
     };
 }
 
-/// Draw a bordered box: interior filled with `bg` blanks, frame (corners + edges) in `border`.
+/// Draw a bordered box: interior filled with `bg` blanks, frame (corners + edges) in `border`, the glyphs
+/// of the active tier (`frame_glyphs.current`).
 pub fn drawBox(s: *Surface, r: Rect, border: Color, bg: Color) void {
     if (r.w < 2 or r.h < 2) return;
-    const tl = box("┌", "+");
-    const tr = box("┐", "+");
-    const bl = box("└", "+");
-    const br = box("┘", "+");
-    const hh = box("─", "-");
-    const vv = box("│", "|");
-    const x1 = r.x + r.w - 1;
-    const y1 = r.y + r.h - 1;
-    var yy: u16 = r.y + 1;
+    const x1 = r.x +| (r.w - 1);
+    const y1 = r.y +| (r.h - 1);
+    var yy: u16 = r.y +| 1;
     while (yy < y1) : (yy += 1) {
-        var xx: u16 = r.x + 1;
+        var xx: u16 = r.x +| 1;
         while (xx < x1) : (xx += 1) s.putCluster(xx, yy, " ", 1, border, bg);
     }
-    s.putCluster(r.x, r.y, tl, 1, border, bg);
-    s.putCluster(x1, r.y, tr, 1, border, bg);
-    s.putCluster(r.x, y1, bl, 1, border, bg);
-    s.putCluster(x1, y1, br, 1, border, bg);
-    var x: u16 = r.x + 1;
-    while (x < x1) : (x += 1) {
-        s.putCluster(x, r.y, hh, 1, border, bg);
-        s.putCluster(x, y1, hh, 1, border, bg);
-    }
-    var y: u16 = r.y + 1;
-    while (y < y1) : (y += 1) {
-        s.putCluster(r.x, y, vv, 1, border, bg);
-        s.putCluster(x1, y, vv, 1, border, bg);
-    }
+    frame_glyphs.drawFrame(s, r, frame_glyphs.current(), border, bg);
 }
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
@@ -59,13 +42,10 @@ const std = @import("std");
 const testing = std.testing;
 
 test "box: picks the ascii7 form when the tier is forced ascii7, unicode otherwise" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
     try testing.expectEqualStrings("+", box("┌", "+"));
-    glyphs.mode = saved;
-    glyphs.force(.unicode);
-    defer glyphs.mode = saved;
+    _ = glyphs.force(.unicode);
     try testing.expectEqualStrings("┌", box("┌", "+"));
 }
 
@@ -77,9 +57,8 @@ test "drawBox: a too-small rect (w<2 or h<2) is a no-op" {
 }
 
 test "drawBox: paints all four corners, the frame, and blanks the interior (ascii7)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var s = try Surface.init(testing.allocator, 4, 4);
     defer s.deinit(testing.allocator);
@@ -93,4 +72,13 @@ test "drawBox: paints all four corners, the frame, and blanks the interior (asci
     try testing.expectEqualStrings("-", s.at(1, 0).glyph()); // top edge
     try testing.expectEqualStrings("|", s.at(0, 1).glyph()); // left edge
     try testing.expectEqualStrings(" ", s.at(1, 1).glyph()); // interior fill
+}
+
+test "drawBox: a rect reaching past the u16 ceiling clips instead of overflowing" {
+    var s = try Surface.init(testing.allocator, 4, 4);
+    defer s.deinit(testing.allocator);
+    drawBox(&s, .{ .x = 65534, .y = 1, .w = 9, .h = 9 }, .white, .black);
+    drawBox(&s, .{ .x = 1, .y = 65534, .w = 9, .h = 9 }, .white, .black);
+    drawBox(&s, .{ .x = 2, .y = 1, .w = 65535, .h = 65535 }, .white, .black);
+    try testing.expect(s.at(2, 1).glyph().len > 0);
 }

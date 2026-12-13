@@ -50,7 +50,9 @@ public sealed class ComboBox : Control, IUInt32Changed
         set
         {
             Tree.CheckThread();
-            PrismException.ThrowIfError(NativeMethods.prism_combobox_set_index(Handle, value));
+            int status = NativeMethods.prism_combobox_set_index(Handle, value);
+            Tree.RethrowIfParked();
+            PrismException.ThrowIfError(status);
         }
     }
 

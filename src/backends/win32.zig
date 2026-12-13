@@ -10,15 +10,12 @@
 //! `term_windows.zig`), so it doesn't depend on `std.os.windows` churn. Windows-only.
 
 const std = @import("std");
+const w32 = @import("win32_consts.zig");
 const builtin = @import("builtin");
 const prism = @import("prism");
+const input = @import("wgz_input"); // wgz's UTF-16 assembler for WM_CHAR (the scancode decode is in win32_keys.zig)
 
-/// The OS monotonic clock as a frame `Instant`.
-fn hostNow() prism.Instant {
-    const io = std.Io.Threaded.global_single_threaded.io();
-    const us = std.Io.Timestamp.now(io, .awake).toMicroseconds();
-    return prism.Instant.fromMicros(@intCast(@max(us, 0)));
-}
+const hostNow = @import("prism_terminal").hostNow; // the OS monotonic clock as a frame `Instant`: one home, terminal.zig
 // Platform-free theme helpers (extracted so their tests run on the host under `zig build test`).
 const win32_theme = @import("win32_theme.zig");
 // Platform-free Tooltip TTM_*/TOOLINFOW helpers (same extraction reason — see its module doc for the
@@ -30,6 +27,7 @@ const win32_statusbar = @import("win32_statusbar.zig");
 // owner-draw island layout math, typed per space (same extraction reason).
 const coords = @import("win32_coords.zig");
 const tab_page = @import("win32_tabpage.zig");
+const win32_scroll = @import("win32_scroll.zig"); // scroll-code step arithmetic + the follow-tail bottom test: the platform-free half
 const wide_mod = @import("win32_wide.zig");
 const clip = @import("win32_clipboard.zig"); // CF_UNICODETEXT sizing + the call/ownership sequence: the platform-free half
 const ctxreq = @import("win32_context.zig"); // WM_CONTEXTMENU: origin, surface, ListView row and anchor: the platform-free half
@@ -71,7 +69,7 @@ const LRESULT = isize;
 const LPCWSTR = ?[*:0]const u16;
 
 const POINT = extern struct { x: i32, y: i32 };
-const RECT = extern struct { left: i32, top: i32, right: i32, bottom: i32 };
+const RECT = w32.RECT;
 const SIZE = extern struct { cx: i32, cy: i32 };
 const HDC = ?*anyopaque;
 const HFONT = ?*anyopaque;
@@ -146,9 +144,6 @@ extern "user32" fn ScreenToClient(HWND, *POINT) callconv(.winapi) BOOL; // a WM_
 extern "user32" fn TrackMouseEvent(*TRACKMOUSEEVENT) callconv(.winapi) BOOL; // one-shot WM_MOUSELEAVE
 extern "user32" fn SystemParametersInfoW(UINT, UINT, ?*anyopaque, UINT) callconv(.winapi) BOOL;
 const TRACKMOUSEEVENT = extern struct { cbSize: DWORD = @sizeOf(TRACKMOUSEEVENT), dwFlags: DWORD, hwndTrack: HWND, dwHoverTime: DWORD = 0 };
-const TME_LEAVE: DWORD = 0x00000002;
-const SPI_GETWHEELSCROLLLINES: UINT = 0x0068; // UINT lines per detent; WHEEL_PAGESCROLL (UINT_MAX) means a page
-const SPI_GETWHEELSCROLLCHARS: UINT = 0x006C; // UINT characters per horizontal detent
 extern "user32" fn TranslateMessage(*const MSG) callconv(.winapi) BOOL;
 extern "user32" fn DispatchMessageW(*const MSG) callconv(.winapi) LRESULT;
 extern "user32" fn PostQuitMessage(i32) callconv(.winapi) void;
@@ -197,8 +192,6 @@ extern "kernel32" fn GlobalAlloc(UINT, usize) callconv(.winapi) ?*anyopaque;
 extern "kernel32" fn GlobalLock(?*anyopaque) callconv(.winapi) ?*anyopaque;
 extern "kernel32" fn GlobalUnlock(?*anyopaque) callconv(.winapi) BOOL;
 extern "kernel32" fn GlobalFree(?*anyopaque) callconv(.winapi) ?*anyopaque;
-const CF_UNICODETEXT: UINT = 13;
-const GMEM_MOVEABLE: UINT = 0x0002;
 
 /// `win32_clipboard.setText`'s `Api` over the real calls. The window is the clipboard's owner: `OpenClipboard(NULL)`
 /// would make `SetClipboardData` fail after `EmptyClipboard`.
@@ -212,7 +205,7 @@ const ClipboardApi = struct {
         _ = CloseClipboard();
     }
     pub fn alloc(_: *ClipboardApi, bytes: usize) ?Handle {
-        return GlobalAlloc(GMEM_MOVEABLE, bytes);
+        return GlobalAlloc(w32.GMEM_MOVEABLE, bytes);
     }
     pub fn free(_: *ClipboardApi, h: Handle) void {
         _ = GlobalFree(h);
@@ -227,7 +220,7 @@ const ClipboardApi = struct {
         return EmptyClipboard() != 0;
     }
     pub fn setData(_: *ClipboardApi, h: Handle) bool {
-        return SetClipboardData(CF_UNICODETEXT, h) != null;
+        return SetClipboardData(w32.CF_UNICODETEXT, h) != null;
     }
 };
 
@@ -263,147 +256,37 @@ extern "user32" fn InvalidateRect(HWND, ?*const RECT, BOOL) callconv(.winapi) BO
 extern "user32" fn FillRect(HDC, *const RECT, HBRUSH) callconv(.winapi) i32;
 extern "gdi32" fn SetDIBitsToDevice(HDC, i32, i32, DWORD, DWORD, i32, i32, UINT, UINT, ?*const anyopaque, *const BITMAPINFO, UINT) callconv(.winapi) i32;
 
-const WS_OVERLAPPEDWINDOW: DWORD = 0x00CF0000; // caption + sysmenu + thickframe + min/max box
-const WS_CHILD: DWORD = 0x40000000;
-const WS_VISIBLE: DWORD = 0x10000000;
-const WS_POPUP: DWORD = 0x80000000; // an OWNED top-level surface (Popup/CompletionPopup's shared shell)
-const WS_CLIPSIBLINGS: DWORD = 0x04000000; // exclude sibling windows stacked above this one from its paint
-const WS_CLIPCHILDREN: DWORD = 0x02000000; // parent doesn't paint under child rects → far less flicker
-const WS_HSCROLL: DWORD = 0x00100000; // the window's OWN frame horizontal scrollbar (winuser.h)
-// WM_SETREDRAW + RedrawWindow: batch a multi-HWND rebuild so the window paints ONCE (no intermediate
-// flicker), then force a full child repaint (RDW_ALLCHILDREN) so freshly-created children — notably a
-// COMBOBOX, which otherwise may not paint until interacted with — show immediately.
-const WM_SETREDRAW: UINT = 0x000B;
-const RDW_INVALIDATE: UINT = 0x0001;
-const RDW_ERASE: UINT = 0x0004;
-const RDW_ALLCHILDREN: UINT = 0x0080;
-const RDW_UPDATENOW: UINT = 0x0100;
-const RDW_FRAME: UINT = 0x0400;
-const SS_LEFT: DWORD = 0x0000; // left-aligned, word-wrapped
-const SS_LEFTNOWORDWRAP: DWORD = 0x000C; // left-aligned, one row clipped (a non-wrapping label, like the cell face)
-const SS_TYPEMASK: DWORD = 0x001F;
-const GWL_STYLE: i32 = -16;
-
 /// A `.label` STATIC's style bits for its `wrap` flag: SS_LEFT wraps, SS_LEFTNOWORDWRAP clips to one row.
 fn labelStyle(style: DWORD, wrap: bool) DWORD {
-    return (style & ~SS_TYPEMASK) | (if (wrap) SS_LEFT else SS_LEFTNOWORDWRAP);
+    return (style & ~w32.SS_TYPEMASK) | (if (wrap) w32.SS_LEFT else w32.SS_LEFTNOWORDWRAP);
 }
-const BS_PUSHBUTTON: DWORD = 0x0000;
-const BS_AUTOCHECKBOX: DWORD = 0x0003;
-const WS_BORDER: DWORD = 0x00800000;
-const ES_LEFT: DWORD = 0x0000;
-const ES_AUTOHSCROLL: DWORD = 0x0080;
-const ES_PASSWORD: DWORD = 0x0020; // a masked EDIT: the OS draws the mask, GetWindowTextW still returns the real text
-const EM_SETPASSWORDCHAR: UINT = 0x00CC; // EDIT: set the mask char (0 clears ES_PASSWORD) at runtime
-const EM_GETPASSWORDCHAR: UINT = 0x00D2; // EDIT: the mask char (0 when not masked)
-// ── EDIT styles for `.textarea` (TextArea's multi-line mapping — winuser.h). ─────────────────────────
-const ES_MULTILINE: DWORD = 0x0004; // a multi-line edit (Enter inserts a newline instead of the default action)
-const ES_AUTOVSCROLL: DWORD = 0x0040; // auto-scroll vertically past the visible bottom as the caret advances
-const ES_WANTRETURN: DWORD = 0x1000; // Enter inserts a newline into the control (instead of a dialog default-button)
-const EM_SETSEL: UINT = 0x00B1; // EDIT: set the selection/caret (wParam=start, lParam=end; huge = clamp to end)
-const EM_SCROLL: UINT = 0x00B5; // EDIT: scroll vertically without moving the caret (wParam = SB_PAGEUP/SB_PAGEDOWN — the log-paging verb)
-const EM_SCROLLCARET: UINT = 0x00B7; // EDIT: scroll the caret into view (the follow-tail pin)
-const EM_SETREADONLY: UINT = 0x00CF; // EDIT: set/clear ES_READONLY at runtime (the log stance)
-// The `.textarea` sync push scratch: a chat-log TextArea is thousands of bytes CRLF-joined, far past
+// The `.textarea` sync push scratch: a chat-log TextArea is thousands of bytes (LF from the model; converted here), far past
 // the 512-unit stack idiom every other text push uses, so this saves an allocation per push; a longer log
 // allocates (`wide_mod.Wide`). Module-level is safe — sync runs only on the UI/message-loop thread.
 var textarea_wide_buf: [16384]u16 = undefined;
-const PBM_SETRANGE32: UINT = 0x0406; // commctrl: set the progress range as two i32s (wParam=low, lParam=high)
-const PBM_SETPOS: UINT = 0x0402; // commctrl: set the progress position (wParam=pos)
+
+/// Tell a `.textarea` EDIT how much more the model can take (`NativeWidget.text_room`): its current length in UTF-16 units plus twice
+/// the room in bytes (a newline is two units for one byte, so that is the most the model could still accept; an edit that still
+/// overshoots the byte count is undone in `onEditChange`). Null: unstated, the EDIT keeps its limit.
+fn applyTextRoom(hwnd: HWND, room: ?usize) void {
+    const r = room orelse return;
+    const cur: usize = @intCast(@max(GetWindowTextLengthW(hwnd), 0));
+    const want = @min(cur +| 2 *| r, 0x7FFF_FFFE);
+    if (@as(usize, @bitCast(SendMessageW(hwnd, w32.EM_GETLIMITTEXT, 0, 0))) != want) _ = SendMessageW(hwnd, w32.EM_SETLIMITTEXT, want, 0);
+}
+// The LF -> CRLF scratch for the same push (`win32_edit.Crlf`); same one-thread rule.
+var textarea_crlf_buf: [32768]u8 = undefined;
 const PROGRESS_RANGE: i32 = 1000; // we map value 0.0–1.0 onto 0–1000 for smooth fill
-const CW_USEDEFAULT: i32 = @bitCast(@as(u32, 0x80000000));
-const SW_SHOW: i32 = 5;
-const SW_HIDE: i32 = 0; // ShowWindow: hide the window (winuser.h SW_HIDE = 0)
-const WM_DESTROY: UINT = 0x0002;
-const WM_SIZE: UINT = 0x0005;
-const WM_DPICHANGED: UINT = 0x02E0; // (winuser.h) PMv2: this window's DPI changed; lParam = the OS's suggested new window RECT*
-const WM_COMMAND: UINT = 0x0111;
-const WM_SETFONT: UINT = 0x0030;
-const WM_TIMER: UINT = 0x0113;
-const WM_NOTIFY: UINT = 0x004E; // a common-control notification (NMHDR-carrying; tab strip TCN_*, etc.)
-const WM_HSCROLL: UINT = 0x0114; // a horizontal scroll/trackbar event (the slider's thumb moved)
-const BM_SETCHECK: UINT = 0x00F1;
-const WM_PAINT: UINT = 0x000F; // (winuser.h WM_PAINT = 15) — paint the invalid region (owner-draw children)
-const WM_ERASEBKGND: UINT = 0x0014; // (winuser.h = 20) — erase the bg; we own-paint, so we swallow it
-const WM_INITMENUPOPUP: UINT = 0x0117; // (winuser.h = 279) — a popup menu is about to be displayed
-const WM_MENUSELECT: UINT = 0x011F; // (winuser.h = 287) — the menu cursor moved onto an item: LOWORD(wParam)
-// is the item's command id, or its POSITION when HIWORD(wParam) carries MF_POPUP; lParam is the containing
-// HMENU. The OS owns a tracked menu's highlight (§3a item 2), so this is where the reconcile folds it back
-// into `ContextMenu.highlight` — or the semantic face shows a stale cursor (§3a item 7).
-const SW_SHOWNA: i32 = 8; // ShowWindow: show WITHOUT activating — a non-activating overlay surface (§3a item 3)
-const WM_MOUSEACTIVATE: UINT = 0x0021; // asked before a click activates a window; MA_NOACTIVATE refuses
-const MA_NOACTIVATE: LRESULT = 3; // "don't activate, and do deliver the click"
-const WS_EX_NOACTIVATE: DWORD = 0x08000000; // the window never takes foreground activation (winuser.h)
 // Our own posted message (§3a item 5): "open the overlay entry marked projected". WM_APP is the base of
 // the range reserved for an application's PRIVATE messages, so this can never collide with a control's
 // WM_USER+n.
-const WM_APP: UINT = 0x8000;
-const WM_PRISM_OPEN_OS_MENU: UINT = WM_APP + 1;
-
-// ── Popup-family (ContextMenu / Popup / CompletionPopup) messages + flags (winuser.h) — transcribed
-// verbatim from wine's include/winuser.h + winuser.rh. ─────────────────────────────────────────────────
-const WM_ACTIVATE: UINT = 0x0006; // an owned popup shell losing/gaining activation (dismiss-on-focus-loss)
-const WA_INACTIVE: u16 = 0; // WM_ACTIVATE LOWORD(wParam): the window is being deactivated
-const WA_ACTIVE: u16 = 1; // WM_ACTIVATE LOWORD(wParam): activated by other than a mouse click (unused, kept for completeness)
-const WM_KEYDOWN: UINT = 0x0100; // (== WM_KEYFIRST) — a plain LISTBOX fires no notification for Enter, so
-// the message loop intercepts this directly for a completion popup's accept-on-Enter (see `pumpUntilClosed`).
-const WM_KEYUP: UINT = 0x0101; // paired with WM_KEYDOWN for the physical-key edges (`win32_keys.zig`)
-const WM_KILLFOCUS: UINT = 0x0008; // the top-level window lost the keyboard: every held key is released
-const VK_SHIFT_: i32 = 0x10;
-const VK_CONTROL_: i32 = 0x11;
-const VK_MENU_: i32 = 0x12; // Alt
-const VK_LWIN_: i32 = 0x5B;
-const VK_RWIN_: i32 = 0x5C;
-const WM_CHAR: UINT = 0x0102; // translated character input (post-TranslateMessage) — routed to the focus ring
-const VK_RETURN: usize = 0x0D;
-const VK_ESCAPE: usize = 0x1B;
-const VK_PRIOR: usize = 0x21; // PgUp
-const VK_NEXT: usize = 0x22; // PgDn
-// Arrow VKs (winuser.h): they generate no WM_CHAR, so the focus-ring routing maps them from WM_KEYDOWN
-// to the same neutral `enix_term.Key` codes the terminal backend's VT decoder yields.
-const VK_LEFT: usize = 0x25;
-const VK_UP: usize = 0x26;
-const VK_RIGHT: usize = 0x27;
-const VK_DOWN: usize = 0x28;
-const WS_EX_TOOLWINDOW: DWORD = 0x00000080; // no taskbar entry / no Alt-Tab slot — a transient flyout shell
-// TrackPopupMenu(Ex) flags (winuser.h "Flags for TrackPopupMenu"): alignment bits are 0 (left/top-align is
-// the zero default) so only the non-zero bits we actually pass are named.
-const TPM_RIGHTBUTTON: UINT = 0x0002; // track right-clicks too (a context menu is usually invoked by one)
-const TPM_RETURNCMD: UINT = 0x0100; // block and return the chosen command id instead of posting WM_COMMAND
-const MF_GRAYED: UINT = 0x00000001; // AppendMenuW/EnableMenuItem: shown but disabled (cap-denied entries)
-
-// ── MessageBoxW MB_* flags (winuser.h): a button-set flag OR'd with an icon flag; the return is an ID*. ─
-const MB_OK: UINT = 0x00000000;
-const MB_OKCANCEL: UINT = 0x00000001;
-const MB_YESNOCANCEL: UINT = 0x00000003;
-const MB_YESNO: UINT = 0x00000004;
-const MB_ICONERROR: UINT = 0x00000010; // = MB_ICONHAND / MB_ICONSTOP
-const MB_ICONQUESTION: UINT = 0x00000020;
-const MB_ICONWARNING: UINT = 0x00000030; // = MB_ICONEXCLAMATION
-const MB_ICONINFORMATION: UINT = 0x00000040; // = MB_ICONASTERISK
-// The IDOK/… return codes MessageBoxW yields (winuser.h).
-const IDOK: i32 = 1;
-const IDCANCEL: i32 = 2;
-const IDYES: i32 = 6;
-const IDNO: i32 = 7;
-
-// ── BUTTON styles for the new BUTTON-family kinds (winuser.h). ───────────────────────────────────────
-const BS_AUTORADIOBUTTON: DWORD = 0x0009; // a self-managing radio button (mutual exclusion within a group)
-const BS_GROUPBOX: DWORD = 0x0007; // a captioned frame (the title comes from the window text)
-const WS_GROUP: DWORD = 0x00020000; // starts a new control group — bounds an auto-radio mutual-exclusion run
+const WM_PRISM_OPEN_OS_MENU: UINT = w32.WM_APP + 1;
+/// A press landed inside a popup shell: light-dismiss every OTHER non-activating surface, later (wParam = the shell's HWND, spared).
+/// Posted, never run inline: closing a shell below the pressed one re-realizes the later shells, destroying the very island or
+/// native child whose message is still being handled.
+const WM_PRISM_DISMISS_OTHERS: UINT = w32.WM_APP + 2;
 
 // ── COMBOBOX styles + messages (winuser.h). ──────────────────────────────────────────────────────────
-const CBS_DROPDOWNLIST: DWORD = 0x0003; // a non-editable dropdown (pick from the list, no free text)
-const WS_VSCROLL: DWORD = 0x00200000; // vertical scrollbar (the combo's dropdown list scrolls)
-const CB_ADDSTRING: UINT = 0x0143; // append an item; returns its index
-const CB_RESETCONTENT: UINT = 0x014B; // remove all items (sync refill after the model's items changed)
-const CB_SETCURSEL: UINT = 0x014E; // select item wParam (−1 clears selection)
-const CB_GETCURSEL: UINT = 0x0147; // returns the selected index (CB_ERR = -1 if none)
-const CB_GETCOUNT: UINT = 0x0146; // number of list items
-const CB_GETITEMHEIGHT: UINT = 0x0154; // wParam -1: the selection field's height; 0: one list row's height
-const EN_CHANGE: u16 = 0x0300; // WM_COMMAND HIWORD notify: an EDIT's text changed (typing OR a SetWindowTextW push)
-const CBN_SELCHANGE: u16 = 1; // WM_COMMAND HIWORD notify: the combo's selection changed (user-driven)
-const CBN_DROPDOWN: u16 = 7; // WM_COMMAND HIWORD notify: the combo's list is about to drop down
 // A combo HWND's height is its selection field PLUS its dropped list (`comboHwndHeight`, win32_combo.zig), on every comctl32
 // version: the control keeps its face at the field height and uses the rest as the list extent (a pre-v6 list is drawn
 // inside that extent; v6 floats its own list and ignores the surplus). Layout still treats the control as its cell height.
@@ -411,62 +294,20 @@ const CBN_DROPDOWN: u16 = 7; // WM_COMMAND HIWORD notify: the combo's list is ab
 // later-created siblings (a GroupBox below it); a v6 floating list needs no raise, and the raise is harmless there.
 const HWND_TOP: HWND = null; // (HWND)0 — top of the z-order (HWND is already nullable: ?*anyopaque)
 const HWND_BOTTOM: HWND = @ptrFromInt(1); // (HWND)1 — bottom of the z-order
-const SWP_NOSIZE: UINT = 0x0001;
-const SWP_NOMOVE: UINT = 0x0002;
-const SWP_NOACTIVATE: UINT = 0x0010;
-const SWP_NOZORDER: UINT = 0x0004;
 
-// ── LISTBOX styles + messages (winuser.h). ───────────────────────────────────────────────────────────
-const LBS_NOTIFY: DWORD = 0x0001; // send WM_COMMAND on selection change / double-click
-const LB_ADDSTRING: UINT = 0x0180; // append an item; returns its index
-const LB_RESETCONTENT: UINT = 0x0184; // remove all items (CompletionPopup shell: repopulate on re-show)
-const LB_SETCURSEL: UINT = 0x0186; // select item wParam (−1 clears)
-const LB_GETCURSEL: UINT = 0x0188; // returns the selected index (LB_ERR = -1 if none)
-const LB_GETCOUNT: UINT = 0x018B; // the number of rows
-const LB_GETITEMHEIGHT: UINT = 0x01A1; // wParam = index: a row's height in pixels (LB_ERR on failure)
-const LB_GETITEMRECT: UINT = 0x0198; // lParam = *RECT, wParam = index: the row's rectangle in the listbox client area (LB_ERR if out of range)
-const LBN_SELCHANGE: u16 = 1; // WM_COMMAND HIWORD notify: the listbox's selection changed (user-driven)
-const LBN_DBLCLK: u16 = 2; // WM_COMMAND HIWORD notify: the user double-clicked a row (confirm path)
-const CB_ERR: isize = -1; // CB_GETCURSEL / LB_GETCURSEL "no selection" sentinel (== LB_ERR)
-
-// ── TRACKBAR (slider) class messages (commctrl.h). ───────────────────────────────────────────────────
-const TBM_SETPOS: UINT = 0x0405; // set the thumb position (wParam = redraw bool, lParam = pos)
-const TBM_SETRANGE: UINT = 0x0406; // set min/max (wParam = redraw, lParam = MAKELONG(min, max))
-const TBM_GETPOS: UINT = 0x0400; // WM_USER+0 — returns the thumb's current position (after a WM_HSCROLL)
-// TBS_NOTICKS: a COMPACT trackbar — channel + thumb only, no tick-mark gutter. Without it the default
-// trackbar reserves a tick row below the channel, so at one text-row height the channel + thumb squash to
-// a sliver (a few side pixels + a 1px thumb). The slider gets one line-height slot, so compact is correct.
-const TBS_NOTICKS: DWORD = 0x0010;
 const TRACKBAR_MAX: i32 = 1000; // we map the normalized value 0.0–1.0 onto 0–1000 like the progress bar
 
 // ── SCROLLBAR window class styles + messages (winuser.h). ────────────────────────────────────────
 // The "SCROLLBAR" class is the standalone scrollbar (not the WS_HSCROLL/WS_VSCROLL frame bars); SBS_HORZ/SBS_VERT pick
 // the axis, and range + page size go through SetScrollInfo/GetScrollInfo.
-const SBS_HORZ: DWORD = 0x0000; // horizontal standalone scrollbar (winuser.h)
-const SBS_VERT: DWORD = 0x0001; // vertical standalone scrollbar (winuser.h)
 // Scroll codes carried in WM_HSCROLL/WM_VSCROLL LOWORD(wParam) for a scrollbar control (NOT the
 // same as a trackbar, which sends only SB_THUMBPOSITION via WM_HSCROLL):
-const SB_LINEUP: u16 = 0; // one line/step toward the minimum (winuser.h)
-const SB_LINEDOWN: u16 = 1; // one line/step toward the maximum (winuser.h)
-const SB_PAGEUP: u16 = 2; // one page toward the minimum (winuser.h SB_PAGEUP)
-const SB_PAGEDOWN: u16 = 3; // one page toward the maximum (winuser.h SB_PAGEDOWN)
-const SB_THUMBPOSITION: u16 = 4; // thumb released at the HIWORD position (absolute, winuser.h)
-const SB_THUMBTRACK: u16 = 5; // thumb is being dragged; HIWORD = current track position (winuser.h)
-const SB_TOP: u16 = 6; // scroll to minimum (keyboard Home, winuser.h)
-const SB_BOTTOM: u16 = 7; // scroll to maximum (keyboard End, winuser.h)
-const SB_ENDSCROLL: u16 = 8; // scroll complete (thumb released; winuser.h)
 // SIF_* flags for the SCROLLINFO.fMask field (winuser.h):
-const SIF_RANGE: UINT = 0x0001; // nMin and nMax are valid
-const SIF_PAGE: UINT = 0x0002; // nPage is valid
-const SIF_POS: UINT = 0x0004; // nPos is valid
-const SIF_TRACKPOS: UINT = 0x0010; // nTrackPos is valid (read-only; set by OS during thumb drag)
-const SIF_ALL: UINT = SIF_RANGE | SIF_PAGE | SIF_POS; // set all three at once
 // The scrollbar's fixed integer range: we map value∈[0,1] onto 0–SCROLLBAR_MAX and derive
 // nPage = round(thumb_ratio * SCROLLBAR_MAX) so the thumb is proportionally sized.
 const SCROLLBAR_MAX: i32 = 1000;
 // The nMin/nMax we pass: 0 and SCROLLBAR_MAX. The OS sizes the thumb as nPage/(nMax−nMin+1), so
 // the effective travel is [0, SCROLLBAR_MAX − nPage]; we adjust nPos to stay in that range.
-const WM_VSCROLL: UINT = 0x0115; // vertical scroll — a vertical scrollbar thumb moved (winuser.h)
 // SetScrollInfo: set the scrollbar's range/page/position from a SCROLLINFO. Returns the final pos.
 // fRedraw (last arg) = 1 → repaint the control immediately.
 // GetScrollInfo: read the scrollbar's current state into a SCROLLINFO. Returns nonzero on success.
@@ -482,21 +323,12 @@ const SCROLLINFO = extern struct {
 extern "user32" fn SetScrollInfo(HWND, i32, *const SCROLLINFO, BOOL) callconv(.winapi) i32;
 extern "user32" fn GetScrollInfo(HWND, i32, *SCROLLINFO) callconv(.winapi) BOOL;
 extern "user32" fn GetParent(HWND) callconv(.winapi) HWND;
-const SB_CTL: i32 = 2; // the nBar arg to SetScrollInfo/GetScrollInfo for a standalone scrollbar control
-const SB_HORZ: i32 = 0; // the nBar arg for a WINDOW'S OWN frame horizontal scrollbar (WS_HSCROLL; winuser.h)
-const SB_VERT: i32 = 1; // the nBar arg for a WINDOW'S OWN frame vertical scrollbar (WS_VSCROLL; winuser.h)
+extern "user32" fn GetAncestor(HWND, UINT) callconv(.winapi) HWND;
 const cls_scrollbar: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("SCROLLBAR");
 
 // ── TAB control messages + TCITEMW (commctrl.h). ─────────────────────────────────────────────────────
-const TCM_FIRST: UINT = 0x1300;
-const TCM_INSERTITEMW: UINT = TCM_FIRST + 62; // 0x133E — insert a tab with a TCITEMW (the W form)
-const TCM_GETCURSEL: UINT = TCM_FIRST + 11; // 0x130B — returns the selected tab index (-1 if none)
-const TCM_SETCURSEL: UINT = TCM_FIRST + 12; // 0x130C — select tab wParam (returns the previous index)
-const TCIF_TEXT: UINT = 0x0001; // the TCITEMW.pszText field is valid
 // TCN_* notifications arrive via WM_NOTIFY (NMHDR.code). They're defined as a high unsigned base:
 // TCN_FIRST = (0U - 550) = 0xFFFFFDDA, and TCN_SELCHANGE = TCN_FIRST - 1 = 0xFFFFFDD9 (commctrl.h).
-const TCN_FIRST: UINT = 0xFFFFFDDA; // (0U - 550) — the tab-control notification base
-const TCN_SELCHANGE: UINT = 0xFFFFFDD9; // TCN_FIRST - 1 — the selected tab changed (user clicked a tab)
 // NMHDR — the header every WM_NOTIFY's lParam points at (commctrl.h): the sending control + its id + the
 // notification code. We read `code` to recognise TCN_SELCHANGE and `idFrom` to find which control sent it.
 const NMHDR = extern struct {
@@ -517,21 +349,9 @@ const TCITEMW = extern struct {
 };
 
 // ── STATUSBAR (msctls_statusbar32) styles + messages (commctrl.h). ───────────────────────────────────
-const SBARS_TOOLTIPS: DWORD = win32_statusbar.SBARS_TOOLTIPS; // per-part tooltips (SB_SETTIPTEXTW) — a creation-time style
-const SBARS_SIZEGRIP: DWORD = 0x0100; // a sizing grip at the bottom-right (matches an overlapped window)
-const CCS_BOTTOM: DWORD = 0x00000003; // auto-dock to the parent's bottom edge (the status-bar default)
-const SB_SETPARTS: UINT = 0x0404; // WM_USER+4 — set the part boundaries: wParam = nParts, lParam = *i32[nParts]
-const SB_SETTEXTW: UINT = 0x040B; // WM_USER+11 — set part text: wParam = part index (| draw flags), lParam = LPCWSTR
 const STATUS_MAX_PARTS = 8; // we cap a bar's panes (a status bar rarely has more); extra panes are dropped
 
 // ── TREEVIEW (SysTreeView32) styles, messages + structs (commctrl.h). ────────────────────────────────
-const TVS_HASBUTTONS: DWORD = 0x0001; // [+]/[-] expand buttons
-const TVS_HASLINES: DWORD = 0x0002; // connecting lines between items
-const TVS_LINESATROOT: DWORD = 0x0004; // lines/buttons at the root level too
-const TV_FIRST: UINT = 0x1100;
-const TVM_INSERTITEMW: UINT = TV_FIRST + 50; // 0x1132 — insert a node from a TVINSERTSTRUCTW
-const TVIF_TEXT: UINT = 0x0001; // the item's pszText is valid
-const TVIF_CHILDREN: UINT = 0x0040; // the item's cChildren is valid (shows the +/- button for a branch)
 // The TVI_* sentinels are `(HTREEITEM)(ULONG_PTR)-0xNNNN`: negative offsets that SIGN-EXTEND to the high pointer range
 // (x64: 0xFFFFFFFFFFFF_0000/_0002). Truncating to 0xFFFF0000 makes COMCTL32 dereference the root sentinel and segfault.
 const TVI_ROOT: HTREEITEM = @ptrFromInt(@as(usize, @bitCast(@as(isize, -0x10000)))); // insert at the tree root
@@ -566,18 +386,6 @@ const TVINSERTSTRUCTW = extern struct {
 const TREE_MAX_DEPTH = 32; // the parent HTREEITEM stack depth for rebuilding the forest (deep enough)
 
 // ── LISTVIEW (SysListView32, report mode) styles, messages + structs (commctrl.h). ───────────────────
-const LVS_REPORT: DWORD = 0x0001; // report (details) view — columns + rows
-const LVS_SINGLESEL: DWORD = 0x0004; // single-row selection
-const LVS_SHOWSELALWAYS: DWORD = 0x0008; // keep the selection visible when focus leaves
-const LVM_FIRST: UINT = 0x1000;
-const LVM_INSERTCOLUMNW: UINT = LVM_FIRST + 97; // 0x1061 — insert a column from an LVCOLUMNW
-const LVM_INSERTITEMW: UINT = LVM_FIRST + 77; // 0x104D — insert a row (subitem 0) from an LVITEMW
-const LVM_SETITEMTEXTW: UINT = LVM_FIRST + 116; // 0x1074 — set a row's subitem text (columns 1..n)
-const LVCF_FMT: UINT = 0x0001;
-const LVCF_WIDTH: UINT = 0x0002;
-const LVCF_TEXT: UINT = 0x0004;
-const LVCF_SUBITEM: UINT = 0x0008;
-const LVIF_TEXT: UINT = 0x0001;
 const LV_COL_PX_PER_UNIT: i32 = 8; // a column's neutral cell-width → device px at the REFERENCE dpi; scale with `scaleRefPx`
 // LVCOLUMNW — a column descriptor (commctrl.h). FMT|WIDTH|TEXT|SUBITEM are set; the three Vista+ tail fields
 // (cxMin/cxDefault/cxIdeal) are undeclared, safe for TVINSERTSTRUCTW's mask-gated reason (no `cbSize`).
@@ -610,25 +418,6 @@ const LVITEMW = extern struct {
     cColumns: UINT = 0,
     puColumns: ?*anyopaque = null,
 };
-const LVM_SETEXTENDEDLISTVIEWSTYLE: UINT = LVM_FIRST + 54; // 0x1036 — wParam mask (0 = all), lParam the LVS_EX_* bits
-const LVM_GETHEADER: UINT = LVM_FIRST + 31; // 0x101F — returns the listview's embedded SysHeader32 HWND
-const LVM_SETITEMSTATE: UINT = LVM_FIRST + 43; // 0x102B — set an item's state (we select the cursor row)
-const LVIS_SELECTED: UINT = 0x0002;
-const LVIS_FOCUSED: UINT = 0x0001;
-const LVM_ENSUREVISIBLE: UINT = LVM_FIRST + 19; // 0x1013 — scroll an item into view (wParam row, lParam fPartialOK)
-
-// ── WM_NOTIFY selection-change notifications for tree + list (commctrl.h) ─────────────────────────
-
-// TVN_FIRST = (UINT)(0U-400U). The tree is created via CreateWindowExW, so the OS sends only the W code
-// (`TVN_FIRST-51`); `TVN_FIRST-2` is the ANSI TVN_SELCHANGEDA and never fires `onTreeSelChange`. Runtime-confirmed by
-// the "TVN_SELCHANGEDW: real tree selection" test below, which captures the code comctl32 sends and compares it.
-const TVN_FIRST: UINT = 0xFFFFFE70; // (UINT)(0U-400U)
-const TVN_SELCHANGEDW: UINT = TVN_FIRST -% 51; // 0xFFFFFE3D — selection changed (new item set), W variant
-const TVN_ITEMEXPANDINGW: UINT = TVN_FIRST -% 54; // 0xFFFFFE3A — a branch is about to expand/collapse (return nonzero to veto), W variant
-// LVN_FIRST = (UINT)(0U-100U); LVN_ITEMCHANGED = LVN_FIRST-1.
-const LVN_FIRST: UINT = 0xFFFFFF9C; // (UINT)(0U-100U)
-const LVN_ITEMCHANGED: UINT = LVN_FIRST -% 1; // 0xFFFFFF9B — item state changed (selection)
-const LVIF_STATE: UINT = 0x0008; // NMLISTVIEW.uChanged flag: state changed (selection/focus)
 
 // NMTREEVIEW — WM_NOTIFY payload for TVN_SELCHANGEDW (commctrl.h tag _NMTREEVIEWW). The `itemNew`
 // field carries the newly selected item; we read `lParam` (the row index we store at insert time).
@@ -641,7 +430,6 @@ const NMTREEVIEWW = extern struct {
     ptDrag_x: i32 = 0,
     ptDrag_y: i32 = 0,
 };
-const TVIF_LPARAM: UINT = 0x0004; // mask bit: lParam is valid in TVITEMW
 
 // NMLISTVIEW — WM_NOTIFY payload for LVN_ITEMCHANGED (commctrl.h tag _NM_LISTVIEW). `iItem` is the
 // (0-based) row index; `uNewState`/`uOldState` carry the old/new LVIS_* state flags.
@@ -662,22 +450,10 @@ const NMLISTVIEW = extern struct {
 // Tree/list controls draw in the OS system colors. To honor a prism Theme the parent handles NM_CUSTOMDRAW, a staged draw protocol steered by the
 // returned CDRF_* flags: at the item-prepaint stage it may overwrite the item's COLORREFs in the NM{TV,LV}CUSTOMDRAW payload. This is the WM_DRAWITEM
 // analogue for classes that can't be BS_OWNERDRAW. NM_CUSTOMDRAW = NM_FIRST - 12 = 0xFFFFFFF4 (commctrl.h).
-const NM_CUSTOMDRAW: UINT = 0xFFFFFFF4; // NM_FIRST(0) - 12
 // Draw stages (NMCUSTOMDRAW.dwDrawStage) + return flags (the LRESULT the parent returns). commctrl.h:
-const CDDS_PREPAINT: DWORD = 0x00000001; // about to paint the whole control (the first callback)
-const CDDS_ITEM: DWORD = 0x00010000; // an item-level stage bit (ORed with the paint phase)
-const CDDS_ITEMPREPAINT: DWORD = CDDS_ITEM | CDDS_PREPAINT; // 0x00010001 — about to paint one item/row
-const CDRF_DODEFAULT: LRESULT = 0x00000000; // let the control paint as it would by default
-const CDRF_NEWFONT: LRESULT = 0x00000002; // we changed font/colors in the payload — repaint with them
-const CDRF_SKIPDEFAULT: LRESULT = 0x00000004; // we painted this part ourselves — don't let the control overdraw
-const CDRF_NOTIFYITEMDRAW: LRESULT = 0x00000020; // also send me the per-item (CDDS_ITEMPREPAINT) callbacks
 // CDRF_NOTIFYSUBITEMDRAW shares CDRF_NOTIFYITEMDRAW's bit (0x20) — commctrl.h: "flags are the same, we
 // can distinguish by context". Returned from a LISTVIEW item-prepaint to also get per-column callbacks.
-const CDRF_NOTIFYSUBITEMDRAW: LRESULT = 0x00000020;
-const CDIS_SELECTED: UINT = 0x0001; // NMCUSTOMDRAW.uItemState: the item is selected (commctrl.h CDIS_*)
 // Sub-item (column) draw stage bits for SysListView32 report mode (commctrl.h):
-const CDDS_SUBITEM: DWORD = 0x00020000; // a sub-item (column) stage bit, ORed with the item paint phase
-const CDDS_SUBITEMPREPAINT: DWORD = CDDS_ITEMPREPAINT | CDDS_SUBITEM; // 0x00030001 — about to paint one column
 // NMCUSTOMDRAW — the base custom-draw payload every NM_CUSTOMDRAW lParam points at (commctrl.h tag
 // _NMCUSTOMDRAW). x64 layout (extern, pointer/8-byte fields force padding): hdr(0,24) dwDrawStage(24,4)
 // pad(28,4) hdc(32,8) rc(40,16) dwItemSpec(56,8) uItemState(64,4) pad(68,4) lItemlParam(72,8) = 80 bytes.
@@ -753,26 +529,15 @@ comptime {
     std.debug.assert(@offsetOf(NMTBCUSTOMDRAW, "clrBtnFace") == 116);
     std.debug.assert(@offsetOf(NMTBCUSTOMDRAW, "clrHighlightHotTrack") == 124);
 }
-// TBCDRF_* — toolbar custom-draw return flags ORed onto the LRESULT to make the toolbar HONOR our colors
-// (without USECDCOLORS the clr* fields are ignored). Header-checked, not runtime-exercised.
-const TBCDRF_HILITEHOTTRACK: LRESULT = 0x00020000; // use clrHighlightHotTrack for the hot button
-const TBCDRF_USECDCOLORS: LRESULT = 0x00800000; // honor the clr* fields we wrote in NMTBCUSTOMDRAW
-// Trackbar custom-draw part ids carried in NMCUSTOMDRAW.dwItemSpec (commctrl.h TBCD_*). Header-checked, not runtime-exercised.
-const TBCD_TICS: usize = 0x0001; // the tick-mark gutter
-const TBCD_THUMB: usize = 0x0002; // the draggable thumb
-const TBCD_CHANNEL: usize = 0x0003; // the groove the thumb slides in
 
 // ── owner-draw bridge (DIB blit of a composite's cell render) — GDI structs/consts (wingdi.h). ──────
-const BI_RGB: DWORD = 0; // an uncompressed RGB DIB
-const DIB_RGB_COLORS: UINT = 0; // bmiColors holds literal RGB (unused for 32bpp BI_RGB)
-const WHITE_BRUSH: i32 = 0; // a stock brush, used to clear the owner-draw bg before painting
 const BITMAPINFOHEADER = extern struct {
     biSize: DWORD = @sizeOf(BITMAPINFOHEADER),
     biWidth: i32 = 0,
     biHeight: i32 = 0, // NEGATIVE ⇒ top-down (our row 0 = top), matching cell row 0
     biPlanes: u16 = 1,
     biBitCount: u16 = 32, // 32bpp; each pixel is the framebuffer's 0x00RRGGBB = BI_RGB BGRX in memory
-    biCompression: DWORD = BI_RGB,
+    biCompression: DWORD = w32.BI_RGB,
     biSizeImage: DWORD = 0, // 0 is valid for BI_RGB
     biXPelsPerMeter: i32 = 0,
     biYPelsPerMeter: i32 = 0,
@@ -804,17 +569,6 @@ extern "gdi32" fn DeleteObject(HGDIOBJ) callconv(.winapi) BOOL;
 // DRAWITEMSTRUCT layout (x64): five UINTs (20 bytes) + a 4-byte pad to align HWND, then HWND@24, HDC@32, RECT@40,
 // ULONG_PTR@56 = 64 bytes. Locked by the comptime asserts below. The active dispatch path is runtime-verified by the
 // "DRAWITEMSTRUCT: real WM_DRAWITEM dispatch…" test, which reads a real owner-draw BUTTON's payload back through this struct.
-const WM_DRAWITEM: UINT = 0x002B;
-const ODT_BUTTON: UINT = 4;
-const ODA_DRAWENTIRE: UINT = 0x0001;
-const ODS_SELECTED: UINT = 0x0001; // button is pressed (held down)
-const ODS_DISABLED: UINT = 0x0004;
-const ODS_FOCUS: UINT = 0x0010; // the button has keyboard focus
-const BS_OWNERDRAW: DWORD = 0x0000000B; // the parent window handles all drawing (winuser.h)
-const TRANSPARENT_BK: i32 = 1; // SetBkMode(hdc, TRANSPARENT): text bg is not painted (wingdi.h = 1)
-const DT_CENTER: UINT = 0x00000001; // center text horizontally
-const DT_VCENTER: UINT = 0x00000004; // center text vertically within the rect
-const DT_SINGLELINE: UINT = 0x00000020; // draw on a single line
 const DRAWITEMSTRUCT = extern struct {
     CtlType: UINT, // ODT_BUTTON = 4
     CtlID: UINT, // the child control's command id (matches our widget id)
@@ -844,7 +598,6 @@ extern "gdi32" fn SetBkMode(HDC, i32) callconv(.winapi) i32; // TRANSPARENT(1)/O
 extern "gdi32" fn DrawFocusRect(HDC, *const RECT) callconv(.winapi) BOOL; // XOR-draws the focus dotted rect
 extern "user32" fn DrawTextW(HDC, [*]const u16, i32, *RECT, UINT) callconv(.winapi) i32;
 // CreatePen + drawing primitives for the themed border:
-const PS_SOLID: i32 = 0; // solid pen style (wingdi.h)
 const HPEN = ?*anyopaque;
 extern "gdi32" fn CreatePen(i32, i32, DWORD) callconv(.winapi) HPEN; // CreatePen(style, width, color)
 extern "gdi32" fn MoveToEx(HDC, i32, i32, ?*POINT) callconv(.winapi) BOOL;
@@ -856,11 +609,6 @@ extern "user32" fn InflateRect(*RECT, i32, i32) callconv(.winapi) BOOL; // shrin
 // The tab/trackbar/status/tree/list classes live in comctl32.dll; `InitCommonControlsEx` registers the requested class
 // groups (ICC_*, commctrl.h) once in `Window.open`, before any is created. Verified on real Windows: see the
 // "ICC_* + common-control classes…" test below.
-const ICC_LISTVIEW_CLASSES: DWORD = 0x0001; // SysListView32 (+ header)
-const ICC_TREEVIEW_CLASSES: DWORD = 0x0002; // SysTreeView32
-const ICC_BAR_CLASSES: DWORD = 0x0004; // toolbar/status bar/trackbar
-const ICC_TAB_CLASSES: DWORD = 0x0008; // SysTabControl32
-const ICC_UPDOWN_CLASS: DWORD = 0x0010; // msctls_updown32 (for the deferred spinner mapping)
 const INITCOMMONCONTROLSEX = extern struct { dwSize: DWORD = @sizeOf(INITCOMMONCONTROLSEX), dwICC: DWORD = 0 };
 extern "comctl32" fn InitCommonControlsEx(*const INITCOMMONCONTROLSEX) callconv(.winapi) BOOL;
 var common_controls_inited = false;
@@ -868,7 +616,7 @@ var common_controls_inited = false;
 /// to whatever the OS auto-loaded (the legacy v5 behaviour), so the call never blocks window creation.
 fn ensureCommonControls() void {
     if (common_controls_inited) return;
-    const icc = INITCOMMONCONTROLSEX{ .dwICC = ICC_LISTVIEW_CLASSES | ICC_TREEVIEW_CLASSES | ICC_BAR_CLASSES | ICC_TAB_CLASSES | ICC_UPDOWN_CLASS | ICC_COOL_CLASSES };
+    const icc = INITCOMMONCONTROLSEX{ .dwICC = w32.ICC_LISTVIEW_CLASSES | w32.ICC_TREEVIEW_CLASSES | w32.ICC_BAR_CLASSES | w32.ICC_TAB_CLASSES | w32.ICC_UPDOWN_CLASS | w32.ICC_COOL_CLASSES };
     _ = InitCommonControlsEx(&icc);
     common_controls_inited = true;
 }
@@ -886,19 +634,8 @@ const cls_listview: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("Sys
 // The spinner pairs with a "buddy" EDIT (UDM_SETBUDDY); UDN_DELTAPOS fires via WM_NOTIFY BEFORE a ± click changes the value, so we can drive the
 // prism model first. UDM_* are runtime-verified on a real pair ("NMUPDOWN/UDM_*…" test below); UDN_DELTAPOS/NMUPDOWN are header-checked only,
 // since a real click needs a synthesized WM_LBUTTONDOWN/UP at the arrow hit-rect.
-const WM_USER: UINT = 0x0400; // base for private control messages (winuser.h)
-const UDM_SETBUDDY: UINT = WM_USER + 105; // 0x0469 — set the buddy HWND (wParam = buddy HWND, lParam = 0)
-const UDM_SETRANGE32: UINT = WM_USER + 111; // 0x046F — set int32 range (wParam = low, lParam = high)
-const UDM_SETPOS32: UINT = WM_USER + 113; // 0x0471 — set the position as int32 (wParam = 0, lParam = pos)
-const UDM_GETPOS32: UINT = WM_USER + 114; // 0x0472 — returns the current int32 position
-const UDS_SETBUDDYINT: DWORD = 0x0002; // auto-write the value into the buddy EDIT as a number string
-const UDS_ARROWKEYS: DWORD = 0x0020; // intercept Up/Down arrow keys and change the value
-const UDS_ALIGNRIGHT: DWORD = 0x0004; // place the spinner to the RIGHT of the buddy
-const UDS_AUTOBUDDY: DWORD = 0x0010; // auto-select the previous window in z-order as the buddy
 // UDN_FIRST = (0U - 721) = 0xFFFFFD2F (commctrl.h); UDN_DELTAPOS = UDN_FIRST - 1 = 0xFFFFFD2E.
 // Fires as WM_NOTIFY BEFORE the position changes; lParam → NMUPDOWN lets us drive the prism value.
-const UDN_FIRST: UINT = 0xFFFFFD2F; // (0U - 721) — updown notification base
-const UDN_DELTAPOS: UINT = 0xFFFFFD2E; // UDN_FIRST - 1 — position about to change
 // NMUPDOWN — the WM_NOTIFY payload for UDN_DELTAPOS (commctrl.h _NM_UPDOWN):
 //   hdr: NMHDR (hwndFrom + idFrom + code), iPos: current position, iDelta: signed delta (+1 or -1).
 // Header-checked (hdr, iPos, iDelta); not runtime-fired (see the UPDOWN note above).
@@ -911,56 +648,36 @@ const cls_updown: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("msctl
 
 // ── TOOLBAR (ToolbarWindow32) styles, messages + TBBUTTON struct (commctrl.h). ─────────────────────
 
-// Buttons are added in bulk via TB_ADDBUTTONS; TB_BUTTONSTRUCTSIZE MUST be sent first (it tells comctl32 the TBBUTTON size).
+// Buttons are added in bulk via TB_ADDBUTTONSW; TB_BUTTONSTRUCTSIZE MUST be sent first (it tells comctl32 the TBBUTTON size).
 // We MoveWindow to the prism-arranged rect instead of TB_AUTOSIZE. Constants and layout are header-checked, and a real
 // toolbar add/read-back is verified by the "TBBUTTON + TB_BUTTONSTRUCTSIZE…" test below.
-const BTNS_BUTTON: DWORD = 0x0000; // a standard push button (TBSTYLE_BUTTON)
-const BTNS_SEP: DWORD = 0x0001; // a separator (TBSTYLE_SEP)
-const TBSTATE_ENABLED: u8 = 0x04; // the button is enabled (responds to clicks)
 // TB_* are WM_USER + n (commctrl.h). TB_BUTTONSTRUCTSIZE is `WM_USER+30`; `WM_USER+52` is not that message, and sending it
 // leaves comctl32 on a default size assumption that corrupts or drops every button added after it. Runtime-confirmed by
 // the "TBBUTTON: real toolbar add/read-back" test below.
-const TB_BUTTONSTRUCTSIZE: UINT = WM_USER + 30; // 0x041E — MUST send before TB_ADDBUTTONS
-const TB_ADDBUTTONS: UINT = WM_USER + 20; // 0x0414 — add nCount TBBUTTON entries
-const TB_AUTOSIZE: UINT = WM_USER + 33; // 0x0421 — resize toolbar to content
 // TBSTYLE_* window styles for the ToolbarWindow32 (commctrl.h):
-const TBSTYLE_FLAT: DWORD = 0x0800; // flat buttons (no 3D border; modern look)
-const TBSTYLE_LIST: DWORD = 0x1000; // text beside the button bitmap (no bitmap here, just text)
-const CCS_NODIVIDER: DWORD = 0x0040; // suppress the top divider line (cleaner embedded toolbar)
-// TBBUTTON — the per-button descriptor sent to TB_ADDBUTTONS (commctrl.h tagTBBUTTON). Layout header-checked and verified by
-// a real TB_ADDBUTTONS/TB_GETBUTTON round trip. On x64 it is 32 bytes (iBitmap:4 idCommand:4 state:1 style:1 reserved[6]
+// TBBUTTON — the per-button descriptor sent to TB_ADDBUTTONSW (commctrl.h tagTBBUTTON). Layout header-checked and verified by
+// a real TB_ADDBUTTONSW/TB_GETBUTTON round trip. On x64 it is 32 bytes (iBitmap:4 idCommand:4 state:1 style:1 reserved[6]
 // dwData:8 iString:8); on x86 it is 20 (reserved is [2]). The cross-build targets x86_64-windows-gnu.
 const TBBUTTON = extern struct {
     iBitmap: i32 = 0, // bitmap index (I_IMAGENONE = -2 for text-only; 0 also works with no imagelist)
     idCommand: i32, // the WM_COMMAND id fired when the button is clicked
-    fsState: u8 = TBSTATE_ENABLED, // button state (TBSTATE_ENABLED = clickable)
-    fsStyle: u8 = BTNS_BUTTON, // button style (BTNS_BUTTON = push)
+    fsState: u8 = w32.TBSTATE_ENABLED, // button state (TBSTATE_ENABLED = clickable)
+    fsStyle: u8 = w32.BTNS_BUTTON, // button style (BTNS_BUTTON = push)
     bReserved: [6]u8 = @splat(0), // alignment padding — 6 bytes on x64 to align dwData to 8
     dwData: usize = 0, // app-defined data (unused here)
     iString: isize = -1, // string index / pointer (-1 = no text label via imagelist strings)
 };
 // The toolbar window class (WC_TOOLBAR, commctrl.h):
 const cls_toolbar: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("ToolbarWindow32"); // WC_TOOLBAR
-// Cap on toolbar buttons we realize natively (buttons beyond this are dropped).
-const MAX_TB_REALIZE_BUTTONS = 32;
+// Cap on toolbar buttons we realize natively (buttons beyond this are dropped): the control's own cap, so the model and the native bar agree.
+const MAX_TB_REALIZE_BUTTONS = prism.MAX_TB_BUTTONS;
 
 // ── REBAR (ReBarWindow32) styles, messages + REBARBANDINFOW struct (commctrl.h). ─────────────────
 // A rebar hosts toolbar "bands" (one child HWND each) in a resizable, draggable layout. Constants and layout are
 // header-checked; a real rebar accepts RB_INSERTBAND_W and reports the band (see "REBARBANDINFOW + RB_INSERTBAND_W…" below).
-const RBS_VARHEIGHT: DWORD = 0x0200; // allow bands to have variable heights
-const RBS_BANDBORDERS: DWORD = 0x0400; // draw borders around bands
-const CCS_NODIVIDER_REBAR: DWORD = 0x0040; // suppress the top divider line (reuse CCS_NODIVIDER)
-const RBIM_STYLE: UINT = 0x0001; // fStyle field is valid
-const RBIM_CHILD: UINT = 0x0010; // hwndChild field is valid
-const RBIM_CHILDSIZE: UINT = 0x0020; // cxMinChild/cyMinChild/cyIntegral are valid
-const RBIM_SIZE: UINT = 0x0040; // cx (ideal width) field is valid
-const RBIM_TEXT: UINT = 0x0004; // lpText field is valid
-const RBBS_CHILDEDGE: UINT = 0x0004; // draw an edge around the top/bottom of the child window
-const RBBS_GRIPPERALWAYS: UINT = 0x0080; // always draw a gripper for the band (draggable)
 // RB_INSERTBAND: wParam = index (0xFFFF = append), lParam = *REBARBANDINFOW. The W form is `WM_USER+10`; `WM_USER+1` is
 // RB_INSERTBANDA, which would read our UTF-16 `lpText` as ANSI and render every caption as one character. Runtime-confirmed
 // by the "REBARBANDINFOW: real rebar band insert" test below.
-const RB_INSERTBAND_W: UINT = 0x040A; // WM_USER + 10 — insert a band (W form, commctrl.h)
 // REBARBANDINFOW — one band descriptor (commctrl.h), declared through `cxHeader` (_WIN32_IE >= 0x0400). The Vista+ tail
 // (`rcChevronLocation`, `uChevronState`) is undeclared: this struct carries `cbSize`, so a smaller older-shaped struct is a
 // legal "V3-sized" one, unlike the mask-gated TVINSERTSTRUCTW/LVCOLUMNW/LVITEMW. Round-tripped on real Windows.
@@ -986,9 +703,6 @@ const REBARBANDINFOW = extern struct {
     lParam: LPARAM = 0, // application-defined value
     cxHeader: UINT = 0, // header width; 0 = default
 };
-// ICC_COOL_CLASSES: register the ReBarWindow32 class (commctrl.h). Separate ICC flag from bar classes.
-const ICC_COOL_CLASSES: DWORD = 0x0400; // commctrl.h — rebar (cool bar) class registration
-
 // The rebar window class (REBARCLASSNAMEW, commctrl.h):
 const cls_rebar: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("ReBarWindow32"); // REBARCLASSNAME
 
@@ -997,15 +711,6 @@ const cls_rebar: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("ReBarW
 // draw a composite's box-drawing chrome + ascii text legibly. Cell size 8×8 ⇒ the px→cell grid divides by 8.
 const od_font_base = prism.framebuffer.font8x8;
 
-/// The owner-draw island font for `dpi`. The built-in 8x8 is a REFERENCE-DPI asset: at 225% an island
-/// rendered 1:1 is a third the size of every OS-drawn control beside it. There is no higher-resolution
-/// font to switch to, so the cell is replicated by an integer factor (`BitmapFont.scaled`) — the one
-/// place in this backend where DPI is handled by magnification rather than by real re-rendering, and
-/// it is honest about that: integer-only, so glyph edges stay crisp instead of resampled to mush.
-///
-/// The factor is the scale ROUNDED DOWN to an integer (96-143 -> 1x, 144-239 -> 2x, 240+ -> 3x): an
-/// island slightly smaller than nominal reads as a dense panel, while one rounded UP overflows the slot
-/// the host layout reserved for it.
 /// A reference-DPI (96) device-pixel length at `dpi`, rounded to nearest, never collapsing a nonzero
 /// length to 0. The `i32` twin of `PixelMetrics.scaledFor`'s per-field scaling, for the loose px
 /// literals that are not part of the metric struct (a list column's cell→px scale, a rebar band's
@@ -1019,6 +724,15 @@ fn scaleRefPx(v: i32, dpi: u16) i32 {
     return if (v < 0) -out else out;
 }
 
+/// The owner-draw island font for `dpi`. The built-in 8x8 is a REFERENCE-DPI asset: at 225% an island
+/// rendered 1:1 is a third the size of every OS-drawn control beside it. There is no higher-resolution
+/// font to switch to, so the cell is replicated by an integer factor (`BitmapFont.scaled`) — the one
+/// place in this backend where DPI is handled by magnification rather than by real re-rendering, and
+/// it is honest about that: integer-only, so glyph edges stay crisp instead of resampled to mush.
+///
+/// The factor is the scale ROUNDED DOWN to an integer (96-143 -> 1x, 144-239 -> 2x, 240+ -> 3x): an
+/// island slightly smaller than nominal reads as a dense panel, while one rounded UP overflows the slot
+/// the host layout reserved for it.
 fn odFontFor(dpi: u16) prism.framebuffer.BitmapFont {
     const k: u8 = @intCast(@max(1, @min(@as(u32, dpi) / prism.PixelMetrics.reference_dpi, 8)));
     return od_font_base.scaled(k);
@@ -1027,13 +741,8 @@ const od_palette = &prism.framebuffer.default_palette;
 const OD_MAX_PX = 4096 * 4096; // a sanity cap on a single owner-draw child's pixel buffer (16 MP)
 
 // ── MENU (HMENU) — bar/popup builders + attach (winuser.h). ──────────────────────────────────────────
-const MF_STRING: UINT = 0x00000000; // a text menu item
-const MF_POPUP: UINT = 0x00000010; // the item opens a submenu (uIDNewItem is the submenu HMENU)
-const MF_SEPARATOR: UINT = 0x00000800; // a separator line (uIDNewItem + lpNewItem ignored)
 // ── ACCEL accelerator-table entry + flags (winuser.h). One ACCEL maps a key (with modifiers) to a command id; TranslateAcceleratorW posts WM_COMMAND(id).
 // One is built per top-level menu mnemonic so Alt-<letter> opens the menu even when focus is on a child control that eats Alt.
-const FVIRTKEY: u8 = 0x01; // ACCEL.key is a virtual-key code (not a char)
-const FALT: u8 = 0x10; // the Alt modifier must be down
 const ACCEL = extern struct {
     fVirt: u8, // modifier flags (FVIRTKEY | FALT | …)
     key: u16, // the virtual-key code (VK_*; for A–Z the VK == the ASCII uppercase letter)
@@ -1047,14 +756,6 @@ const MAX_MENU_COMMANDS = 256; // the menu-id table size (command leaves we can 
 
 const SYNC_TIMER_ID: UINT_PTR = 1; // our reactive-sync tick (Window.startSync installs it)
 const SYNC_TIMER_MS: UINT = 50; // ~20 Hz: cheap, and sync only touches controls flagged dirty
-const COLOR_WINDOW: usize = 5; // window client-area background (white) — standard-control default
-const COLOR_BTNSHADOW: usize = 16; // 3D shadow (the dark edge of an etched rule)
-const COLOR_BTNHIGHLIGHT: usize = 20; // 3D highlight (the lit edge of an etched rule)
-const COLOR_BTNFACE: usize = 15; // 3D face / dialog + panel background — the correct panel default
-const IDC_ARROW: usize = 32512;
-const DEFAULT_GUI_FONT: i32 = 17;
-const GWLP_USERDATA: i32 = -21;
-const GWLP_WNDPROC: i32 = -4;
 const MAX_WIDGETS = 512; // every tab page is realized up front (the show/hide cache), so a dense multi-page window (win32_gallery: 13 pages) needs room; ids stay far below MENU_ID_BASE
 
 /// Pack two i16 range endpoints into the LPARAM TBM_SETRANGE expects (MAKELONG(min, max)).
@@ -1075,9 +776,39 @@ const WidgetEntry = struct {
         if (self.buddy_hwnd) |b| _ = ShowWindow(b, cmd);
     }
 
+    /// Who destroys the entry's HWND, and what heap hangs off it. `destroyEntry` and `deinit` read this and nothing else.
+    const Role = union(enum) {
+        /// The entry created `hwnd` (and its `buddy_hwnd`) and destroys it.
+        owns_hwnd,
+        /// `hwnd` is a descendant of an entry destroyed earlier in the table (a rebar's or a scroll host's child): already dead.
+        parent_reaps,
+        /// A ToolBar button: `hwnd` is the bar's, owned by the bar entry at this index.
+        shares_hwnd_with: usize,
+        /// A SplitView's divider window and its heap data. The data outlives the window's `DestroyWindow` (WM_CAPTURECHANGED reads it
+        /// while the window dies); the window itself is reaped by its host when `scroll_child`/`rebar_child`.
+        sash: *SashData,
+    };
+
+    /// Free the heap this entry owns (owner-draw, scroll-host, LISTBOX-hook and sash data), once, after its window is gone.
+    /// `destroyEntry` and `Window.deinit` both call it, so no teardown path frees a different subset.
+    fn freeHeap(self: WidgetEntry, gpa: std.mem.Allocator) void {
+        if (self.od_data) |d| gpa.destroy(d);
+        if (self.sh_data) |d| gpa.destroy(d);
+        if (self.lb_hook) |h| gpa.destroy(h);
+        switch (self.role) {
+            .sash => |d| gpa.destroy(d),
+            .owns_hwnd, .parent_reaps, .shares_hwnd_with => {},
+        }
+    }
+
+    fn isSash(self: WidgetEntry) bool {
+        return self.role == .sash;
+    }
+
     control: *prism.Control,
     hwnd: HWND,
     kind: prism.WidgetKind,
+    role: Role = .owns_hwnd,
     owner_draw: bool = false,
     od_data: ?*OwnerDrawData = null,
     buddy_hwnd: HWND = null, // companion HWND for multi-HWND controls (.numericupdown updown spinner)
@@ -1092,40 +823,41 @@ const WidgetEntry = struct {
     /// Lifetime: the theme pointed to must outlive the window (same contract as NativeWidget.theme).
     theme_ptr: ?*const prism.Theme = null,
     /// Tab-page index for the per-page HWND show/hide cache. −1 = not a tab-page widget;
-    /// ≥ 0 = the page index this widget belongs to (set by `realizeTabPages`). On tab switch,
-    /// `onTabSelChange` hides all entries whose `tab_page` differs from the new index and shows those
+    /// ≥ 0 = the page index this widget belongs to (set by `realizeTabPages`; the owning TabControl is `tab_owner`). On tab switch,
+    /// `onTabSelChange` hides that TabControl's entries whose `tab_page` differs from the new index and shows those
     /// that match — no destroy+recreate churn.
     tab_page: i16 = -1,
+    /// The widget-list index of the TabControl whose page `tab_page` is (so two TabControls, or a nested one, never touch each
+    /// other's pages). null when `tab_page` is -1.
+    tab_owner: ?usize = null,
     /// True when this widget entry's HWND is a child of a rebar container HWND (not the top-level window).
     /// Rebar child toolbars are positioned by the rebar itself (band geometry); `relayout` skips their
-    /// MoveWindow call to avoid clobbering the rebar's internal band layout.
+    /// MoveWindow call to avoid clobbering the rebar's internal band layout. (Who destroys it is `role`.)
     rebar_child: bool = false,
     /// For a themed `.table` (SysListView32): the HWND of its embedded SysHeader32 column-header band
     /// (fetched via LVM_GETHEADER at realize). `null` for every other kind. The NM_CUSTOMDRAW handler
     /// matches a header notification's `hwndFrom` against this so the header paints in the theme too.
     header_hwnd: HWND = null,
-    /// Heap `ScrollHostData` for a `.scrollviewer` entry's GWLP_USERDATA (freed on teardown, mirroring
+    /// Heap `ScrollHostData` for a `.scrollviewer` entry's GWLP_USERDATA (freed by `freeHeap`, mirroring
     /// `od_data`). `null` for every other kind.
     sh_data: ?*ScrollHostData = null,
-    /// A SplitView's divider: this entry's HWND is the `PrismSash` strip window, NOT the control's own (`control` is the
-    /// SplitView, whose `rect` is the whole split; the window lives at `Sash.rect`). `kind` is a `.label` placeholder; it
-    /// routes no WM_COMMAND and has no sync push. `sash_data` is its heap `SashData` (freed on teardown) and `sash_applied`
-    /// the strip the window was last put at, so `sync` relays out when the model's ratio moved it.
-    sash: bool = false,
-    sash_data: ?*SashData = null,
+    /// A SplitView's divider (`role == .sash`): this entry's HWND is the `PrismSash` strip window, NOT the control's own (`control`
+    /// is the SplitView, whose `rect` is the whole split; the window lives at `Sash.rect`). `kind` is a `.label` placeholder; it
+    /// routes no WM_COMMAND and has no sync push. `sash_applied` is the strip the window was last put at, so `sync` relays out
+    /// when the model's ratio moved it.
     sash_applied: prism.Rect = .{},
     /// True when this widget entry's HWND is a child of a `.scrollviewer` scroll host (not the top-level
     /// window) — the ScrollViewer analog of `rebar_child`. Its OWN scroll-host entry destroys first (a
     /// lower `n_widgets` index, cascade-destroying every child HWND), so `destroyEntry` skips a SECOND
-    /// `DestroyWindow` on these (already-dead) handles and only frees their own heap data, if any.
+    /// `DestroyWindow` on these (already-dead) handles (`role` says so) and only frees their own heap data.
     scroll_child: bool = false,
     /// For a `.listbox` / `.combo`: what the native rows were last filled from (`win32_list.Seen`); `sync` refills when the model's
     /// `items_gen`/slice moved on.
     items_seen: list_plan.Seen = .{},
-    /// For a `.listbox`: the native selection last pushed (`LB_SETCURSEL` index, -1 none); `sync` reveals the row only when it moves. For a
+    /// For a `.listbox`: the native selection last pushed (`LB_SETCURSEL` index, null none); `sync` reveals the row only when it moves. For a
     /// `.tree` / `.table`: the row last selected natively (our push, or the user's pick as its notification arrives), so `sync` pushes the
     /// model cursor only when it differs from the native one: an app-moved cursor, including one its change handler vetoed (01M8SF097).
-    sel_pushed: isize = -1,
+    sel_pushed: ?usize = null,
     /// For a `.listbox`: the heap `ListHook` of its PgUp/PgDn subclass (freed on teardown).
     lb_hook: ?*ListHook = null,
 };
@@ -1170,6 +902,8 @@ pub const WinMeasureCtx = struct {
     font: HFONT = null,
     line_h: u16 = FALLBACK_CHAR_H,
     char_w: u16 = FALLBACK_CHAR_W,
+    /// Copied into `LayoutContext.generation`; bumped whenever this struct is re-primed in place (`Window.reprimeMeasure`).
+    generation: u32 = 0,
     // NOTE: `font` is always the STOCK DEFAULT_GUI_FONT, which the system owns — it must never be
     // DeleteObject'd, and there is nothing here to release. See `primeMeasureFont` for why no
     // per-DPI font is created.
@@ -1196,7 +930,7 @@ fn gdiTextWidth(ctx: ?*const anyopaque, s: []const u8) u16 {
         defer w.deinit(std.heap.page_allocator);
         var sz: SIZE = undefined;
         if (GetTextExtentPoint32W(dc, w.z.ptr, @intCast(w.z.len), &sz) == 0) return prism.unicode.displayWidth(s) *| FALLBACK_CHAR_W;
-        widest = @max(widest, @as(u16, @intCast(std.math.clamp(sz.cx, 0, std.math.maxInt(u16)))));
+        widest = @max(widest, std.math.lossyCast(u16, sz.cx));
     }
     return widest;
 }
@@ -1277,7 +1011,7 @@ fn restoreDpiContext(prev: ?DpiAwarenessContext) void {
 /// Scaling `lfHeight` by dpi/96 on top DOUBLE-scales (63 px where 29 is right) and reads as "the DPI fix overshot".
 fn primeMeasureFont(hwnd: HWND) WinMeasureCtx {
     var mc = WinMeasureCtx{};
-    mc.font = @ptrCast(GetStockObject(DEFAULT_GUI_FONT));
+    mc.font = @ptrCast(GetStockObject(w32.DEFAULT_GUI_FONT));
     if (mc.font == null) return mc;
     // The WINDOW's DC, not the screen's: on a multi-monitor setup with mixed scaling, GetDC(null) is
     // the PRIMARY monitor's, so a window living on a 216-dpi secondary would measure against the
@@ -1300,10 +1034,10 @@ fn primeMeasureFont(hwnd: HWND) WinMeasureCtx {
 /// The height to hand CreateWindowExW / MoveWindow for a `.combo` HWND whose layout cell is `layout_h` tall: field + dropped
 /// list (see win32_combo.zig). Queried from the control itself (its own font/DPI), so call it after WM_SETFONT and item population.
 fn comboHwndHeight(hwnd: HWND, layout_h: u32, dpi: u16) i32 {
-    const field = combo_plan.fieldOrFallback(SendMessageW(hwnd, CB_GETITEMHEIGHT, @bitCast(@as(isize, -1)), 0), layout_h);
-    const item_raw = SendMessageW(hwnd, CB_GETITEMHEIGHT, 0, 0);
+    const field = combo_plan.fieldOrFallback(SendMessageW(hwnd, w32.CB_GETITEMHEIGHT, @bitCast(@as(isize, -1)), 0), layout_h);
+    const item_raw = SendMessageW(hwnd, w32.CB_GETITEMHEIGHT, 0, 0);
     const item: u32 = if (item_raw > 0) @intCast(item_raw) else field;
-    const count_raw = SendMessageW(hwnd, CB_GETCOUNT, 0, 0);
+    const count_raw = SendMessageW(hwnd, w32.CB_GETCOUNT, 0, 0);
     const count: usize = if (count_raw > 0) @intCast(count_raw) else 0;
     // The selection field's own frame is not in CB_GETITEMHEIGHT(-1); the cell height always covers it, so take the larger.
     const face = @max(field, layout_h);
@@ -1320,6 +1054,7 @@ fn layoutPx(mc: *const WinMeasureCtx, pm: *const prism.PixelMetrics) prism.Layou
         .pixel = pm, // native projection → per-control bevel/pad chrome in measure, SCALED to this window's DPI
         .sash_px = sash_plan.sashPx(pm.bevel_width), // a SplitView divider is a grab strip window, wider than a one-cell bar
         .statusbar_is_chrome = true, // CCS_BOTTOM status bars dock OUTSIDE the laid-out area: the in-tree slot collapses and layoutTree() shrinks the client rect by the LIVE bar height
+        .generation = mc.generation, // a re-primed font/DPI in place is a new generation, so the measure memo refreshes
     };
 }
 
@@ -1348,7 +1083,7 @@ fn scrollbarInfo(value: f32, thumb_ratio: f32) SCROLLINFO {
         break :blk @intFromFloat(@round(v * @as(f32, @floatFromInt(travel))));
     };
     return SCROLLINFO{
-        .fMask = SIF_ALL,
+        .fMask = w32.SIF_RANGE_PAGE_POS,
         .nMin = 0,
         .nMax = SCROLLBAR_MAX,
         .nPage = page,
@@ -1370,50 +1105,15 @@ fn scrollbarNormalize(pos: i32, page: UINT) f32 {
 
 // win32 lets the app theme only the window CLASS background brush and controls it owner-draws or answers WM_CTLCOLOR* for;
 // STANDARD controls draw from the OS visual style. So the window/panel bg follows COLOR_BTNFACE (set at class registration)
-// and this bridge READS the OS system colors for an owner-draw/themed-draw path; it never pushes app colors into standard controls.
-
-/// A system color read from `GetSysColor`: the raw 0x00BBGGRR plus its nearest match in prism's 16-color
-/// `Color` palette (prism's cell `Color` is a 4-bit ANSI enum, not true-color, so a future themed-draw
-/// path that paints cells uses `palette`; one that paints pixels can use the raw `r`/`g`/`b`).
-pub const SysColor = struct {
-    r: u8,
-    g: u8,
-    b: u8,
-    palette: prism.Color,
-};
-
-/// Read `GetSysColor(index)` (a `COLOR_*` constant) into a `SysColor`. `index` is the raw COLOR_* value
-/// (e.g. `COLOR_BTNFACE`). The OS returns 0x00BBGGRR.
-pub fn sysColor(index: usize) SysColor {
-    const raw = GetSysColor(@intCast(index));
-    const r: u8 = @truncate(raw & 0xFF);
-    const g: u8 = @truncate((raw >> 8) & 0xFF);
-    const b: u8 = @truncate((raw >> 16) & 0xFF);
-    return .{ .r = r, .g = g, .b = b, .palette = nearestPalette(r, g, b) };
-}
-
-/// Nearest of prism's 8 nameable ANSI colors (default excluded) to an RGB triple — a bit per channel
-/// thresholded at mid-gray, which the 8 primaries partition cleanly (black/red/green/yellow/blue/
-/// magenta/cyan/white). Coarse by design: the cell palette is 4-bit, so this is the best honest fit.
-fn nearestPalette(r: u8, g: u8, b: u8) prism.Color {
-    const hr = r >= 128;
-    const hg = g >= 128;
-    const hb = b >= 128;
-    if (!hr and !hg and !hb) return .black;
-    if (hr and !hg and !hb) return .red;
-    if (!hr and hg and !hb) return .green;
-    if (hr and hg and !hb) return .yellow;
-    if (!hr and !hg and hb) return .blue;
-    if (hr and !hg and hb) return .magenta;
-    if (!hr and hg and hb) return .cyan;
-    return .white;
-}
+// and the owner-draw/themed-draw paths read the OS system colors (`GetSysColor`); app colors are never pushed into standard controls.
 
 // ── Themed owner-draw helpers (platform-free; definitions in win32_theme.zig) ──────────────────────
 // Extracted to `win32_theme.zig` so the host-unit tests run under `zig build test` on any platform.
 // Re-exported here so callers importing `prism_win32` see the same public API unchanged.
 pub const ThemedButtonColors = win32_theme.ThemedButtonColors;
 pub const colorToGdiRgb = win32_theme.colorToGdiRgb;
+pub const ColorRole = win32_theme.ColorRole;
+pub const disabledInk = win32_theme.disabledInk;
 pub const themedButtonColors = win32_theme.themedButtonColors;
 
 /// Paint a themed owner-draw button into `hdc` using the resolved `ThemedButtonColors`. Called from
@@ -1440,7 +1140,7 @@ fn paintThemedButton(hdc: HDC, rc: RECT, colors: ThemedButtonColors, focused: bo
     const b_edge = rc.bottom - 1;
 
     // top-left lit edge (outer then inner for a 2-pixel raised look)
-    if (CreatePen(PS_SOLID, 1, colors.border_light)) |pen| {
+    if (CreatePen(w32.PS_SOLID, 1, colors.border_light)) |pen| {
         const prev = SelectObject(hdc, pen);
         _ = MoveToEx(hdc, rc.left, rc.top, null);
         _ = LineTo(hdc, r, rc.top); // top edge
@@ -1455,7 +1155,7 @@ fn paintThemedButton(hdc: HDC, rc: RECT, colors: ThemedButtonColors, focused: bo
         _ = DeleteObject(pen);
     }
     // bottom-right shadow edge
-    if (CreatePen(PS_SOLID, 1, colors.border_dark)) |pen| {
+    if (CreatePen(w32.PS_SOLID, 1, colors.border_dark)) |pen| {
         const prev = SelectObject(hdc, pen);
         _ = MoveToEx(hdc, rc.left, b_edge, null);
         _ = LineTo(hdc, r, b_edge); // bottom edge
@@ -1472,12 +1172,12 @@ fn paintThemedButton(hdc: HDC, rc: RECT, colors: ThemedButtonColors, focused: bo
 
     // 3. Draw the label text centered in the button rect.
     _ = SetTextColor(hdc, colors.text);
-    _ = SetBkMode(hdc, TRANSPARENT_BK);
+    _ = SetBkMode(hdc, w32.TRANSPARENT_BK);
     if (text.len != 0) {
         var wbuf: [512]u16 = undefined;
         if (toWide(&wbuf, text)) |wide| {
             var tr = rc;
-            _ = DrawTextW(hdc, wide, @intCast(std.mem.len(wide)), &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            _ = DrawTextW(hdc, wide, @intCast(std.mem.len(wide)), &tr, w32.DT_CENTER | w32.DT_VCENTER | w32.DT_SINGLELINE);
         } else |_| {}
     }
 
@@ -1525,8 +1225,8 @@ fn fillRectColor(hdc: HDC, rc: RECT, color: u32) void {
 /// `lp` is the WM_NOTIFY lParam (the live NMTBCUSTOMDRAW). GDI-touching → win32-only, not host-testable.
 fn themeToolbarCustomDraw(th: *const prism.Theme, lp: LPARAM, stage: DWORD) LRESULT {
     switch (stage) {
-        CDDS_PREPAINT => return CDRF_NOTIFYITEMDRAW,
-        CDDS_ITEMPREPAINT => {
+        w32.CDDS_PREPAINT => return w32.CDRF_NOTIFYITEMDRAW,
+        w32.CDDS_ITEMPREPAINT => {
             const cd: *NMTBCUSTOMDRAW = @ptrFromInt(@as(usize, @bitCast(lp)));
             const colors = themedToolbarColors(th);
             cd.clrText = colors.text;
@@ -1534,9 +1234,9 @@ fn themeToolbarCustomDraw(th: *const prism.Theme, lp: LPARAM, stage: DWORD) LRES
             cd.clrBtnHighlight = colors.btn_highlight;
             cd.clrHighlightHotTrack = colors.hot_track;
             // USECDCOLORS makes the toolbar use our clr* fields; HILITEHOTTRACK uses clrHighlightHotTrack.
-            return CDRF_NEWFONT | TBCDRF_USECDCOLORS | TBCDRF_HILITEHOTTRACK;
+            return w32.CDRF_NEWFONT | w32.TBCDRF_USECDCOLORS | w32.TBCDRF_HILITEHOTTRACK;
         },
-        else => return CDRF_DODEFAULT,
+        else => return w32.CDRF_DODEFAULT,
     }
 }
 
@@ -1545,23 +1245,23 @@ fn themeToolbarCustomDraw(th: *const prism.Theme, lp: LPARAM, stage: DWORD) LRES
 /// the tick gutter falls through. `lp` is the live NMCUSTOMDRAW. GDI-touching → win32-only.
 fn themeTrackbarCustomDraw(th: *const prism.Theme, lp: LPARAM, stage: DWORD) LRESULT {
     switch (stage) {
-        CDDS_PREPAINT => return CDRF_NOTIFYITEMDRAW,
-        CDDS_ITEMPREPAINT => {
+        w32.CDDS_PREPAINT => return w32.CDRF_NOTIFYITEMDRAW,
+        w32.CDDS_ITEMPREPAINT => {
             const cd: *const NMCUSTOMDRAW = @ptrFromInt(@as(usize, @bitCast(lp)));
             const colors = themedTrackbarColors(th);
             switch (cd.dwItemSpec) {
-                TBCD_CHANNEL => {
+                w32.TBCD_CHANNEL => {
                     fillRectColor(cd.hdc, cd.rc, colors.channel);
-                    return CDRF_SKIPDEFAULT;
+                    return w32.CDRF_SKIPDEFAULT;
                 },
-                TBCD_THUMB => {
+                w32.TBCD_THUMB => {
                     fillRectColor(cd.hdc, cd.rc, colors.thumb);
-                    return CDRF_SKIPDEFAULT;
+                    return w32.CDRF_SKIPDEFAULT;
                 },
-                else => return CDRF_DODEFAULT, // tics: leave to the control
+                else => return w32.CDRF_DODEFAULT, // tics: leave to the control
             }
         },
-        else => return CDRF_DODEFAULT,
+        else => return w32.CDRF_DODEFAULT,
     }
 }
 
@@ -1572,16 +1272,16 @@ fn themeTrackbarCustomDraw(th: *const prism.Theme, lp: LPARAM, stage: DWORD) LRE
 fn themeHeaderCustomDraw(th: *const prism.Theme, lp: LPARAM) LRESULT {
     const cd: *const NMCUSTOMDRAW = @ptrFromInt(@as(usize, @bitCast(lp)));
     switch (cd.dwDrawStage) {
-        CDDS_PREPAINT => return CDRF_NOTIFYITEMDRAW,
-        CDDS_ITEMPREPAINT => {
+        w32.CDDS_PREPAINT => return w32.CDRF_NOTIFYITEMDRAW,
+        w32.CDDS_ITEMPREPAINT => {
             const colors = themedItemColors(th, false); // fg-on-bg surface (a header isn't a selection)
             fillRectColor(cd.hdc, cd.rc, colors.text_bk);
             _ = SetTextColor(cd.hdc, colors.text);
             _ = SetBkColor(cd.hdc, colors.text_bk);
-            _ = SetBkMode(cd.hdc, TRANSPARENT_BK);
-            return CDRF_NEWFONT;
+            _ = SetBkMode(cd.hdc, w32.TRANSPARENT_BK);
+            return w32.CDRF_NEWFONT;
         },
-        else => return CDRF_DODEFAULT,
+        else => return w32.CDRF_DODEFAULT,
     }
 }
 
@@ -1599,7 +1299,8 @@ const MAX_CM_ITEMS = 128; // a ContextMenu cascade's flat native command-id spac
 // TrackPopupMenu returns one flat id regardless of submenu nesting, same as the menu bar's `menu_cmds`).
 const MAX_CM_POPUPS = 64; // cascade popup HMENUs in one tracked menu (one per branch row, all depths)
 
-/// `id_map` entry: the original `Item` (for its label/action) paired with its EFFECTIVE cap — the result
+/// `id_map` entry: the item's action and ctx BY VALUE (the legacy-children path wraps its items in a stack array that is gone
+/// by the time a row is chosen, so an `Item` pointer would dangle) paired with its EFFECTIVE cap — the result
 /// of walking `attenuateChildCap` down every enclosing cap-carrying `sub_items` branch from the root to
 /// this item (see `appendContextMenuItems`) — and WHERE it sits: the level HMENU that holds it and its
 /// row index within that level's `items`. The reconcile maps a chosen command id back through those two
@@ -1607,8 +1308,9 @@ const MAX_CM_POPUPS = 64; // cascade popup HMENUs in one tracked menu (one per b
 /// re-implements a control's model step"); the effective cap is the fail-closed recheck that survives
 /// even when no model level was folded back.
 const IdEntry = struct {
-    item: *const prism.ContextMenuItem,
-    cap: prism.Cap,
+    action: ?*const fn (ctx: ?*anyopaque) void,
+    ctx: ?*anyopaque,
+    cap: ?prism.Cap, // null: attenuated away, never invocable
     owner: HMENU,
     row: usize,
 };
@@ -1660,6 +1362,12 @@ const OsMenuSession = struct {
     }
 };
 
+/// Does `caps` hold `cap`? A null cap (a row attenuated away) is held by no one.
+fn capHeld(caps: prism.CapSet, cap: ?prism.Cap) bool {
+    const c = cap orelse return false;
+    return caps.has(c);
+}
+
 /// Append a ContextMenu's `items` into `hmenu` (preorder), mirroring `Window.appendItems`'s menu-bar
 /// builder but for the cap-carrying `Item` model: a separator → `MF_SEPARATOR`; a branch → a
 /// `CreatePopupMenu` recursed into (the cap-carrying `sub_items` if present, else the legacy
@@ -1681,7 +1389,7 @@ const OsMenuSession = struct {
 /// A branch's own popup header is grayed too (parity with `openSubmenu`'s `caps.has(it.cap)` entry gate), so an
 /// unauthorized branch's children are not reachable in the native tree.
 ///
-/// `session.id_map[id-1]` records the leaf's `Item` pointer, its EFFECTIVE cap and its SITE (level HMENU
+/// `session.id_map[id-1]` records the leaf's action and ctx (by value), its EFFECTIVE cap and its SITE (level HMENU
 /// + row index) so the reconcile can map the chosen command id back to the model level and run
 /// `ContextMenu.activate` there, re-checking the SAME attenuated cap (fail-closed, mirroring `activate`).
 /// `session.popups` records each branch's popup HMENU against the row it hangs from, which is what
@@ -1705,14 +1413,14 @@ fn appendContextMenuItems(
     session: *OsMenuSession,
     hmenu: HMENU,
     items: []const prism.ContextMenuItem,
-    attenuate_against: ?prism.Cap,
+    attenuate_against: ??prism.Cap,
     caps: prism.CapSet,
 ) !void {
     var buf: [256]u16 = undefined;
     const empty = std.unicode.utf8ToUtf16LeStringLiteral("");
     for (items, 0..) |*it, row| {
         if (it.menu_item.isSeparator()) {
-            _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, null);
+            _ = AppendMenuW(hmenu, w32.MF_SEPARATOR, 0, null);
             continue;
         }
         // A bad label still occupies its position (see the doc comment above): an empty entry, never a
@@ -1720,7 +1428,7 @@ fn appendContextMenuItems(
         const label = toWide(&buf, it.menu_item.label) catch empty;
         // The membrane: attenuate this item's declared cap against its enclosing branch's effective cap
         // (null at the top level ⇒ used as-is, matching `activate`/`openSubmenu`'s root-item behavior).
-        const effective_cap = if (attenuate_against) |parent_cap|
+        const effective_cap: ?prism.Cap = if (attenuate_against) |parent_cap|
             prism.ctxAttenuateChildCap(parent_cap, it.cap)
         else
             it.cap;
@@ -1735,17 +1443,17 @@ fn appendContextMenuItems(
                 // Legacy cap-agnostic children: wrap each as a PUBLIC Item, exactly as `openSubmenu` does.
                 var wrapped: [prism.CTX_MAX_SUB_ITEMS]prism.ContextMenuItem = undefined;
                 const n = @min(it.menu_item.children.len, wrapped.len);
-                for (it.menu_item.children[0..n], 0..) |child_mi, i| wrapped[i] = .{ .menu_item = child_mi };
+                for (it.menu_item.children[0..n], 0..) |child_mi, i| wrapped[i] = .{ .menu_item = child_mi, .id = child_mi.id };
                 try appendContextMenuItems(session, popup, wrapped[0..n], null, caps);
             }
-            const branch_flags: UINT = MF_POPUP | MF_STRING | (if (caps.has(effective_cap)) 0 else MF_GRAYED);
+            const branch_flags: UINT = w32.MF_POPUP | w32.MF_STRING | (if (capHeld(caps, effective_cap)) 0 else w32.MF_GRAYED);
             _ = AppendMenuW(hmenu, branch_flags, @intFromPtr(popup), label);
         } else {
             if (@as(usize, session.next_id) - 1 >= session.id_map.len) return error.MenuFull;
             const id = session.next_id;
-            session.id_map[id - 1] = .{ .item = it, .cap = effective_cap, .owner = hmenu, .row = row };
+            session.id_map[id - 1] = .{ .action = it.menu_item.action, .ctx = it.menu_item.ctx, .cap = effective_cap, .owner = hmenu, .row = row };
             session.next_id += 1;
-            const flags: UINT = MF_STRING | (if (caps.has(effective_cap)) 0 else MF_GRAYED);
+            const flags: UINT = w32.MF_STRING | (if (capHeld(caps, effective_cap)) 0 else w32.MF_GRAYED);
             _ = AppendMenuW(hmenu, flags, id, label);
         }
     }
@@ -1773,17 +1481,22 @@ const PopupShellData = struct {
     /// Does this shell take activation (§3a item 3)? False for every non-activating surface, which is
     /// what `WM_MOUSEACTIVATE` answers `MA_NOACTIVATE` to.
     activating: bool = false,
-    /// WM_CHAR delivers UTF-16 code units; a supplementary-plane char arrives as two messages. The high
-    /// half parks here until its partner folds both into one u21 — the same fold `Window.onChar` does for
-    /// the top-level window, kept per shell so two surfaces cannot interleave into each other's pair.
-    pending_high_surrogate: u16 = 0,
+    /// WM_CHAR delivers UTF-16 code units; a supplementary-plane char arrives as two messages. wgz's assembler folds them
+    /// into one u21, kept per shell so two surfaces cannot interleave into each other's pair.
+    chars: input.Utf16Assembler = .{},
+    /// The `[first, last)` range of `Window.widgets` this shell's realized content holds (a `.popup` shell only; empty = none).
+    /// A closed shell releases it (`releaseShellContent`) and a reopen realizes afresh: a hidden shell keeps its HWND, never
+    /// entries whose controls its host may free. Ranges sit above the main tree's and in realize order, so releasing one
+    /// re-realizes the shells above it (control ids and tab owners are widget indices).
+    content_first: usize = 0,
+    content_last: usize = 0,
 };
 
 /// One open shell: the prism control it belongs to (the lookup key — `Popup.control`/`CompletionPopup.control`),
 /// its shell HWND, and the heap `PopupShellData` GWLP_USERDATA points at (kept here too so `deinit`/the
 /// message-loop filters don't need a GWLP_USERDATA round-trip for every lookup).
 const PopupShellEntry = struct { control: *prism.Control, hwnd: HWND, data: *PopupShellData };
-const MAX_POPUP_SHELLS = 16; // generous cap on concurrently-open Popup/CompletionPopup instances
+const MAX_POPUP_SHELLS = 16; // registry slots: a closed shell is hidden and kept, so this caps the shells alive at once (open + hidden); a full registry evicts a hidden one
 
 /// One surface this window currently holds for one overlay entry (§3a Invariants: "each surface is
 /// exactly one entry ... and no surface outlives its entry"). The reconcile diffs the held set against
@@ -1797,22 +1510,15 @@ const cls_popup_shell: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("
 var popup_shell_class_registered = false;
 
 fn ensurePopupShellClassRegistered(hinst: HINSTANCE) void {
-    if (popup_shell_class_registered) return;
     const wc = WNDCLASSEXW{
         .cbSize = @sizeOf(WNDCLASSEXW),
         .lpfnWndProc = popupShellProc,
         .hInstance = hinst,
-        .hCursor = LoadCursorW(null, @ptrFromInt(IDC_ARROW)),
-        .hbrBackground = @ptrFromInt(COLOR_WINDOW + 1),
+        .hCursor = LoadCursorW(null, @ptrFromInt(w32.IDC_ARROW)),
+        .hbrBackground = @ptrFromInt(w32.COLOR_WINDOW + 1),
         .lpszClassName = cls_popup_shell,
     };
-    if (RegisterClassExW(&wc) != 0) popup_shell_class_registered = true;
-}
-
-fn popupShellDataFrom(hwnd: HWND) ?*PopupShellData {
-    const p = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
-    if (p == 0) return null;
-    return @ptrFromInt(@as(usize, @bitCast(p)));
+    _ = registerClassOnce(wc, &popup_shell_class_registered);
 }
 
 /// A VIEW-originated close of the entry this shell realizes (§3a item 4, "dismissal runs through the model, both
@@ -1836,36 +1542,33 @@ fn viewCloseShell(data: *PopupShellData) void {
 /// Everything else defaults.
 fn popupShellProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.winapi) LRESULT {
     switch (msg) {
-        WM_ACTIVATE => {
+        w32.WM_ACTIVATE => {
             const state: u16 = @truncate(wparam & 0xFFFF);
-            if (state == WA_INACTIVE) {
-                if (popupShellDataFrom(hwnd)) |d| viewCloseShell(d);
+            if (state == w32.WA_INACTIVE) {
+                if (userData(PopupShellData, hwnd)) |d| {
+                    d.chars = .{}; // half a surrogate pair never joins a unit typed after the shell is shown again
+                    viewCloseShell(d);
+                }
             }
             return 0;
         },
-        WM_MOUSEACTIVATE => {
-            if (popupShellDataFrom(hwnd)) |d| {
-                if (!d.activating) return MA_NOACTIVATE;
+        w32.WM_MOUSEACTIVATE => {
+            if (userData(PopupShellData, hwnd)) |d| {
+                if (!d.activating) return w32.MA_NOACTIVATE;
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
-        WM_KEYDOWN => {
-            if (popupShellDataFrom(hwnd)) |d| {
+        w32.WM_KEYDOWN => {
+            if (userData(PopupShellData, hwnd)) |d| {
                 if (d.activating) {
-                    if (wparam == VK_ESCAPE) {
+                    if (wparam == w32.VK_ESCAPE) {
                         viewCloseShell(d);
                         return 0;
                     }
-                    // Arrows generate no WM_CHAR, so map the VKs to the neutral `enix_term.Key` codes,
+                    // Arrows, Home, End and Delete generate no WM_CHAR, so map the VKs to keystrokes (with the live modifiers),
                     // exactly as the top-level window does for its own owner-draw composites.
-                    const key: ?u21 = switch (wparam) {
-                        VK_UP => prism.enix_term.Key.up,
-                        VK_DOWN => prism.enix_term.Key.down,
-                        VK_LEFT => prism.enix_term.Key.left,
-                        VK_RIGHT => prism.enix_term.Key.right,
-                        else => null,
-                    };
-                    if (key) |k| {
+                    const ks = keys.navKeystroke(wparam, Window.currentMods());
+                    if (ks) |k| {
                         routeShellKey(d, k);
                         return 0;
                     }
@@ -1873,53 +1576,48 @@ fn popupShellProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callcon
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
-        WM_CHAR => {
+        w32.WM_CHAR => {
             // §3a item 3's tail: an ACTIVATED shell holds the keyboard; a key its native children did not consume lands here
-            // and goes to the ENTRY's own `on_key`, as the top-level `onChar` does (a focused native child gets its own
+            // and goes to the ENTRY's own `on_keystroke`, as the top-level `onChar` does (a focused native child gets its own
             // WM_CHAR and never bubbles here, so the two authorities partition rather than fight).
-            if (popupShellDataFrom(hwnd)) |d| {
+            if (userData(PopupShellData, hwnd)) |d| {
                 if (d.activating) {
-                    if (shellFoldChar(d, @truncate(wparam))) |key| routeShellKey(d, key);
+                    if (d.chars.push(@truncate(wparam))) |cp| if (keys.charKeystroke(cp)) |ks| routeShellKey(d, ks);
                     return 0;
                 }
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
-        WM_COMMAND => {
-            const notify: u16 = @truncate((wparam >> 16) & 0xFFFF);
-            if (notify == LBN_DBLCLK) {
-                if (popupShellDataFrom(hwnd)) |d| acceptCompletionChoice(d);
+        w32.WM_PARENTNOTIFY => {
+            // A press on a native child of this shell is inside this surface: the other non-activating surfaces close, this one does not.
+            if (@as(u16, @truncate(wparam)) == w32.WM_LBUTTONDOWN) if (userData(PopupShellData, hwnd)) |d| {
+                _ = PostMessageW(d.win.hwnd, WM_PRISM_DISMISS_OTHERS, @intFromPtr(hwnd), 0);
+            };
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        },
+        w32.WM_COMMAND, w32.WM_NOTIFY, w32.WM_HSCROLL, w32.WM_VSCROLL, w32.WM_DRAWITEM => {
+            const d = userData(PopupShellData, hwnd) orelse return DefWindowProcW(hwnd, msg, wparam, lparam);
+            // The completion shell's one native child is the LISTBOX the backend made: its double-click is a pointer choice.
+            if (msg == w32.WM_COMMAND and d.kind == .completion) {
+                const notify: u16 = @truncate((wparam >> 16) & 0xFFFF);
+                if (notify == w32.LBN_DBLCLK) acceptCompletionChoice(d);
+                return 0;
             }
-            return 0;
+            // Every other notification from a native control inside a Popup is the main tree's own: the window's WndProc answers
+            // it by control id / child HWND (`widgets` holds the shell's entries too), exactly as for a ScrollViewer host's children.
+            return wndProc(d.win.hwnd, msg, wparam, lparam);
         },
         else => return DefWindowProcW(hwnd, msg, wparam, lparam),
     }
-}
-
-/// One WM_CHAR code unit → a complete codepoint, or null while a surrogate pair is still half-delivered.
-/// Mirrors `Window.onChar`; an unpaired half is dropped (malformed input, nothing sane to route).
-fn shellFoldChar(data: *PopupShellData, cu: u16) ?u21 {
-    if (cu >= 0xD800 and cu <= 0xDBFF) {
-        data.pending_high_surrogate = cu;
-        return null;
-    }
-    if (cu >= 0xDC00 and cu <= 0xDFFF) {
-        const hi = data.pending_high_surrogate;
-        data.pending_high_surrogate = 0;
-        if (hi == 0) return null;
-        return 0x10000 + ((@as(u21, hi) - 0xD800) << 10) + (@as(u21, cu) - 0xDC00);
-    }
-    data.pending_high_surrogate = 0; // any non-surrogate voids a dangling high half
-    return cu;
 }
 
 /// Offer a key to the entry this shell realizes, then repaint it: an owner-draw composite hides its
 /// internals from `children()` (a Repl's embedded Console), so neither a root flag nor a subtree walk can
 /// see the keystroke's dirt — the same blindness `Window.routeKey` bridges by invalidating the known
 /// target. A repaint on an ignored key is a wasted blit, not a bug.
-fn routeShellKey(data: *PopupShellData, key: u21) void {
+fn routeShellKey(data: *PopupShellData, ks: prism.Keystroke) void {
     const c = data.control;
-    if (c.on_key) |h| _ = h(c, key);
+    _ = c.keystroke(ks);
     _ = InvalidateRect(data.win.shellHwndFor(c), null, 1);
 }
 
@@ -1929,8 +1627,8 @@ fn routeShellKey(data: *PopupShellData, key: u21) void {
 fn acceptCompletionChoice(data: *PopupShellData) void {
     const cp = data.completion orelse return viewCloseShell(data);
     const lb = data.listbox_hwnd orelse return viewCloseShell(data);
-    const sel = SendMessageW(lb, LB_GETCURSEL, 0, 0);
-    if (sel != CB_ERR) { // CB_ERR == LB_ERR (shared -1 "no selection" sentinel, already defined above)
+    const sel = SendMessageW(lb, w32.LB_GETCURSEL, 0, 0);
+    if (sel != w32.CB_ERR) { // CB_ERR == LB_ERR (shared -1 "no selection" sentinel, already defined above)
         const idx: usize = @intCast(sel);
         if (idx < cp.candidates.len) {
             cp.selected = idx;
@@ -1946,28 +1644,28 @@ const mb = prism.message_box;
 /// Map the neutral `Buttons` set onto the MB_* button-style flag.
 fn mbButtonFlag(b: mb.Buttons) UINT {
     return switch (b) {
-        .ok => MB_OK,
-        .ok_cancel => MB_OKCANCEL,
-        .yes_no => MB_YESNO,
-        .yes_no_cancel => MB_YESNOCANCEL,
+        .ok => w32.MB_OK,
+        .ok_cancel => w32.MB_OKCANCEL,
+        .yes_no => w32.MB_YESNO,
+        .yes_no_cancel => w32.MB_YESNOCANCEL,
     };
 }
 /// Map the neutral `Icon` severity onto the MB_ICON* flag (none ⇒ no icon).
 fn mbIconFlag(i: mb.Icon) UINT {
     return switch (i) {
         .none => 0,
-        .info => MB_ICONINFORMATION,
-        .warning => MB_ICONWARNING,
-        .err => MB_ICONERROR,
+        .info => w32.MB_ICONINFORMATION,
+        .warning => w32.MB_ICONWARNING,
+        .err => w32.MB_ICONERROR,
     };
 }
 /// Map the MessageBoxW ID* return onto the neutral `Result` (0 / unknown ⇒ `closed`).
 fn mbResult(id: i32) mb.Result {
     return switch (id) {
-        IDOK => .ok,
-        IDCANCEL => .cancel,
-        IDYES => .yes,
-        IDNO => .no,
+        w32.IDOK => .ok,
+        w32.IDCANCEL => .cancel,
+        w32.IDYES => .yes,
+        w32.IDNO => .no,
         else => .closed, // 0 = the call failed (e.g. out of resources) or an unrecognized id
     };
 }
@@ -1987,87 +1685,86 @@ pub fn messageBox(owner: ?*Window, req: mb.Request) mb.Result {
     return mbResult(MessageBoxW(hwnd, text.z.ptr, title, flags));
 }
 
-/// The baseline WndProc: the only message we handle is WM_DESTROY (window closed) → post WM_QUIT so the
-/// message loop ends. Everything else (incl. WM_CLOSE → default destroy, paint, resize) is the OS
-/// default. As the projection grows this dispatches commands/relayout to the bound tree.
+/// The top-level window's WndProc: WM_DESTROY posts WM_QUIT so the message loop ends; resize, DPI change,
+/// commands, notifications, scrolls, owner-draw items, timers, keys, menus and context menus are routed
+/// to the bound prism tree. Anything else (incl. WM_CLOSE → default destroy) is the OS default.
 fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.winapi) LRESULT {
     switch (msg) {
-        WM_DESTROY => {
+        w32.WM_DESTROY => {
             PostQuitMessage(0);
             return 0;
         },
-        WM_SIZE => {
+        w32.WM_SIZE => {
             // The client area changed ⇒ re-lay-out the tree and move the child widgets. (Before
             // `present` runs, USERDATA is null and we skip — the OS default suffices.)
-            if (windowFromHwnd(hwnd)) |w| w.relayout();
+            if (userData(Window, hwnd)) |w| w.relayout();
             return 0;
         },
-        WM_DPICHANGED => {
+        w32.WM_DPICHANGED => {
             // The window moved to a monitor with a different DPI (or the scale changed). Under PMv2 this is the ONLY notice; ignoring it
             // leaves font, metric budget and widget sizes on the old DPI. lParam is a RECT* the OS computed for the new DPI, and a PMv2 window
             // ADOPTS it verbatim (a drag across a monitor boundary then does not jump); `dpiForWindow` re-reads the authoritative dpi.
-            if (windowFromHwnd(hwnd)) |w| {
+            if (userData(Window, hwnd)) |w| {
                 const nr: *const RECT = @ptrFromInt(@as(usize, @bitCast(lparam)));
-                _ = SetWindowPos(hwnd, null, nr.left, nr.top, nr.right - nr.left, nr.bottom - nr.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                _ = SetWindowPos(hwnd, null, nr.left, nr.top, nr.right - nr.left, nr.bottom - nr.top, w32.SWP_NOZORDER | w32.SWP_NOACTIVATE);
                 w.reprimeForDpi();
             }
             return 0;
         },
-        WM_COMMAND => {
+        w32.WM_COMMAND => {
             // LOWORD(wParam) is the command id, HIWORD the notification code (0 for a menu/accelerator). Menu and accelerator
             // commands live at MENU_ID_BASE+, above the widget range (index + 1, <= MAX_WIDGETS), so routing is by range:
             // a widget activation drives the bound control by verb, a menu/accelerator id runs the recorded MenuItem action.
-            if (windowFromHwnd(hwnd)) |w| {
+            if (userData(Window, hwnd)) |w| {
                 const id: u16 = @truncate(wparam);
                 const notify: u16 = @truncate(wparam >> 16);
                 // A combobox dropping its list: raise it in the sibling z-order so a legacy (non-v6) dropdown paints OVER
                 // later-created siblings (e.g. a GroupBox below it). lParam is the combo's HWND; act only on the drop.
-                if (notify == CBN_DROPDOWN) {
+                if (notify == w32.CBN_DROPDOWN) {
                     const combo: HWND = @ptrFromInt(@as(usize, @bitCast(lparam)));
-                    if (combo != null) _ = SetWindowPos(combo, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    if (combo != null) _ = SetWindowPos(combo, HWND_TOP, 0, 0, 0, 0, w32.SWP_NOMOVE | w32.SWP_NOSIZE | w32.SWP_NOACTIVATE);
                 }
                 if (id >= MENU_ID_BASE) w.onMenuCommand(id) else w.onCommand(id, notify);
             }
             return 0;
         },
-        WM_NOTIFY => {
+        w32.WM_NOTIFY => {
             // A common-control notification (lParam -> NMHDR): TCN_SELCHANGE drives the TabControl, UDN_DELTAPOS the
             // NumericUpDown, TVN_SELCHANGEDW the TreeView cursor, LVN_ITEMCHANGED the TableView row cursor.
             // Everything else falls through to the OS default.
-            if (windowFromHwnd(hwnd)) |w| {
+            if (userData(Window, hwnd)) |w| {
                 const nm: *const NMHDR = @ptrFromInt(@as(usize, @bitCast(lparam)));
-                if (nm.code == NM_CUSTOMDRAW) {
+                if (nm.code == w32.NM_CUSTOMDRAW) {
                     // Themed common-control paint. Each native class carries its colors differently, so
                     // the protocol is dispatched by the realized control kind in `handleCustomDraw`.
                     return w.handleCustomDraw(nm.hwndFrom, lparam);
                 }
-                if (nm.code == TCN_SELCHANGE) {
+                if (nm.code == w32.TCN_SELCHANGE) {
                     w.onTabSelChange(nm.hwndFrom);
                     return 0;
                 }
-                if (nm.code == UDN_DELTAPOS) {
+                if (nm.code == w32.UDN_DELTAPOS) {
                     // Fires BEFORE the position changes (lParam -> NMUPDOWN); hwndFrom is the updown spinner (no control id), looked
                     // up via buddy_hwnd. iDelta (+1/-1) is scaled by the control's range_step and applied through setValue.
-                    w.onNudDelta(nm.hwndFrom, lparam);
-                    return 0; // return 0 to allow the position change (non-zero would reject it)
+                    return @intFromBool(w.onNudDelta(nm.hwndFrom, lparam)); // non-zero rejects the OS's own +-1 step: the model is the value
                 }
-                if (nm.code == TVN_SELCHANGEDW) {
+                if (nm.code == w32.TVN_SELCHANGEDW) {
                     w.onTreeSelChange(lparam);
                     return 0;
                 }
-                if (nm.code == TVN_ITEMEXPANDINGW) return w.onTreeExpanding(lparam);
-                if (nm.code == LVN_ITEMCHANGED) {
+                if (nm.code == w32.TVN_ITEMEXPANDINGW) return w.onTreeExpanding(lparam);
+                if (nm.code == w32.LVN_ITEMCHANGED) {
                     w.onListItemChange(lparam);
                     return 0;
                 }
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
-        WM_HSCROLL => {
+        w32.WM_HSCROLL => {
             // Two sources share WM_HSCROLL: a trackbar (`.slider` -> onSliderScroll) and a standalone scrollbar (`.scrollbar` ->
             // onScrollBarScroll, which takes wparam's scroll code + HIWORD track pos). Route by the realized entry's `kind`
             // so the two paths never mis-cast each other.
-            if (windowFromHwnd(hwnd)) |w| {
+            if (userData(Window, hwnd)) |w| {
                 const bar: HWND = @ptrFromInt(@as(usize, @bitCast(lparam)));
                 if (bar != null) {
                     if (w.widgetByHwnd(bar)) |e| {
@@ -2082,11 +1779,11 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
-        WM_VSCROLL => {
+        w32.WM_VSCROLL => {
             // A vertical standalone scrollbar (`.scrollbar`) thumb moved. lParam = the bar's HWND.
             // (Vertical trackbars send WM_VSCROLL too, but we only create horizontal trackbars — TBS_VERT
             // is unused — so only a `.scrollbar` kind appears here.)
-            if (windowFromHwnd(hwnd)) |w| {
+            if (userData(Window, hwnd)) |w| {
                 const bar: HWND = @ptrFromInt(@as(usize, @bitCast(lparam)));
                 if (bar != null) {
                     w.onScrollBarScroll(bar, wparam);
@@ -2095,23 +1792,23 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
-        WM_DRAWITEM => {
+        w32.WM_DRAWITEM => {
             // An owner-draw control needs painting. lParam → DRAWITEMSTRUCT. We only handle ODT_BUTTON
             // entries for controls that were realized with BS_OWNERDRAW (themed_draw == true). All other
             // owner-draw notifications fall through to the OS default (we don't owner-draw any other kind).
-            if (windowFromHwnd(hwnd)) |w| {
+            if (userData(Window, hwnd)) |w| {
                 const dis: *const DRAWITEMSTRUCT = @ptrFromInt(@as(usize, @bitCast(lparam)));
-                if (dis.CtlType == ODT_BUTTON) {
+                if (dis.CtlType == w32.ODT_BUTTON) {
                     // Find the widget entry by HWND. If it's themed_draw, paint it; otherwise let the OS handle it.
                     if (w.widgetByHwnd(dis.hwndItem)) |e| {
                         if (e.themed_draw) {
                             if (e.theme_ptr) |th| {
-                                const pressed = (dis.itemState & ODS_SELECTED) != 0;
-                                const focused = (dis.itemState & ODS_FOCUS) != 0;
-                                const disabled = (dis.itemState & ODS_DISABLED) != 0;
-                                const colors = themedButtonColors(th, pressed, focused, disabled);
+                                const pressed = (dis.itemState & w32.ODS_SELECTED) != 0;
+                                const focused = (dis.itemState & w32.ODS_FOCUS) != 0;
+                                const disabled = (dis.itemState & w32.ODS_DISABLED) != 0;
+                                const colors = themedButtonColors(th, pressed, disabled);
                                 // Retrieve the label from the control's current widget descriptor.
-                                const lbl: []const u8 = if (e.control.vtable.widget) |wfn| wfn(e.control).text else "";
+                                const lbl: []const u8 = if (e.control.nativeWidget()) |nw| nw.text else "";
                                 paintThemedButton(dis.hDC, dis.rcItem, colors, focused, lbl);
                                 return 1; // non-zero return = we handled it
                             }
@@ -2121,11 +1818,11 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
-        WM_TIMER => {
+        w32.WM_TIMER => {
             // Our reactive-sync tick: fire the app's per-tick hook (socket drains, cadences), then push
             // any model changes (Signal-driven dirty controls, incl. the hook's own) to the HWNDs.
             if (wparam == SYNC_TIMER_ID) {
-                if (windowFromHwnd(hwnd)) |w| {
+                if (userData(Window, hwnd)) |w| {
                     if (w.on_tick) |tick| tick(w.tick_ctx, .{ .now = hostNow() });
                     w.sync();
                 }
@@ -2133,99 +1830,117 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
-        WM_CHAR => {
+        w32.WM_CHAR => {
             // Character input on the TOP-LEVEL window (a focused native child gets its own WM_CHAR) goes to the focus ring,
             // same codes as the terminal loop ('\r' Enter, 0x08 Backspace, '\t' Tab-cycles-focus, 0x1B Esc, printables).
-            if (windowFromHwnd(hwnd)) |w| {
+            if (userData(Window, hwnd)) |w| {
                 w.onChar(@truncate(wparam));
                 return 0;
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
-        WM_KILLFOCUS => {
+        w32.WM_KILLFOCUS => {
             // The keyboard went elsewhere (another window, or a native child of this one): a consumer holding keys is owed its
             // ups now, because the real ones will go to whoever has focus. A held press is taken away the same way.
-            if (windowFromHwnd(hwnd)) |w| {
+            if (userData(Window, hwnd)) |w| {
+                w.chars = .{}; // half a surrogate pair never joins a unit typed after the focus returns
                 w.releaseKeys();
                 w.releasePointers();
                 w.invalidateIslands(); // the islands' focus cues follow whether this window holds the keyboard
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
-        WM_SETFOCUS, WM_ACTIVATE => {
-            if (windowFromHwnd(hwnd)) |w| w.invalidateIslands();
+        w32.WM_SETFOCUS, w32.WM_ACTIVATE => {
+            if (userData(Window, hwnd)) |w| w.invalidateIslands();
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
-        WM_KEYDOWN => {
-            // Arrows only: they generate no WM_CHAR, so map the VKs to the neutral `enix_term.Key` codes
-            // prism's controls already understand (Repl history nav, Console scroll). Everything else
+        w32.WM_KEYDOWN => {
+            // Arrows, Home, End, Delete: they generate no WM_CHAR, so map the VKs to keystrokes with the live modifiers, which
+            // prism's controls already understand (Repl history nav, Console scroll, Shift+arrow selection). Everything else
             // falls through — TranslateMessage turns it into the WM_CHAR handled above.
-            if (windowFromHwnd(hwnd)) |w| {
-                const key: ?u21 = switch (wparam) {
-                    VK_UP => prism.enix_term.Key.up,
-                    VK_DOWN => prism.enix_term.Key.down,
-                    VK_LEFT => prism.enix_term.Key.left,
-                    VK_RIGHT => prism.enix_term.Key.right,
-                    else => null,
-                };
-                if (key) |k| {
+            if (userData(Window, hwnd)) |w| {
+                const ks = keys.navKeystroke(wparam, Window.currentMods());
+                if (ks) |k| {
                     w.routeKey(k);
                     return 0;
                 }
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
-        WM_INITMENUPOPUP => {
+        w32.WM_INITMENUPOPUP => {
             // wparam = the popup's HMENU. Fire the branch's on_open hook (a11y + binding notification), and for a TRACKED
             // ContextMenu cascade fold the OS's open into the MODEL (§3a item 7) so the semantic face shows the same cascade.
-            if (windowFromHwnd(hwnd)) |w| {
+            if (userData(Window, hwnd)) |w| {
                 const popup: HMENU = @ptrFromInt(wparam);
                 w.onMenuOpen(popup);
                 w.onOsMenuPopup(popup);
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
-        WM_MENUSELECT => {
+        w32.WM_MENUSELECT => {
             // The OS moved a tracked menu's highlight; fold it back into `ContextMenu.highlight` (§3a
             // item 7) — the semantic face reads the cursor from the MODEL.
-            if (windowFromHwnd(hwnd)) |w| {
+            if (userData(Window, hwnd)) |w| {
                 const item: u16 = @truncate(wparam & 0xFFFF);
                 const flags: u16 = @truncate((wparam >> 16) & 0xFFFF);
                 w.onMenuSelect(item, flags, @ptrFromInt(@as(usize, @bitCast(lparam))));
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
-        ctxreq.WM_CONTEXTMENU => {
+        w32.WM_CONTEXTMENU => {
             // One message for the right button's release, Shift+F10 and the Menu key; a child's (a native ListView, a scroll host, an island)
             // reaches here through its `DefWindowProc` with its own HWND in wParam. A request nothing took keeps the OS default.
-            if (windowFromHwnd(hwnd)) |w| if (w.onContextMenu(wparam, lparam)) return 0;
+            if (userData(Window, hwnd)) |w| if (w.onContextMenu(wparam, lparam)) return 0;
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
         WM_PRISM_OPEN_OS_MENU => {
             // §3a item 5: the reconcile marked an entry projected and POSTED this, so `TrackPopupMenuEx`
             // enters its own modal loop from the top of the pump — never nested inside the handler, tick
             // or C callback whose mutation asked for it.
-            if (windowFromHwnd(hwnd)) |w| w.runPendingOsMenu();
+            if (userData(Window, hwnd)) |w| w.runPendingOsMenu();
             return 0;
         },
-        ptr.WM_MOUSEMOVE, ptr.WM_LBUTTONDOWN, ptr.WM_LBUTTONUP, ptr.WM_RBUTTONDOWN, ptr.WM_RBUTTONUP, ptr.WM_MBUTTONDOWN, ptr.WM_MBUTTONUP, ptr.WM_MOUSEWHEEL, ptr.WM_MOUSEHWHEEL, ptr.WM_MOUSELEAVE, ptr.WM_CAPTURECHANGED => {
+        WM_PRISM_DISMISS_OTHERS => {
+            if (userData(Window, hwnd)) |w| w.onOutsideClickExcept(@ptrFromInt(wparam));
+            return 0;
+        },
+        w32.WM_PARENTNOTIFY => {
+            // The OS tells a child's immediate parent only, and a scroll host forwards it without a DefWindowProc, so this runs once per
+            // press (measured: "WM_PARENTNOTIFY: the OS tells a child's parent only…").
+            // A mouse press landed on a CHILD of this window (a native widget, an island, a scroll host's child: a host hands it up):
+            // the child took the click, so the bare-client `WM_LBUTTONDOWN` below never saw it. It is the same light-dismiss (§3a item 4).
+            if (userData(Window, hwnd)) |w| if (@as(u16, @truncate(wparam)) == w32.WM_LBUTTONDOWN) w.onOutsideClick();
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        },
+        w32.WM_MOUSEMOVE, w32.WM_LBUTTONDOWN, w32.WM_LBUTTONUP, w32.WM_RBUTTONDOWN, w32.WM_RBUTTONUP, w32.WM_MBUTTONDOWN, w32.WM_MBUTTONUP, w32.WM_MOUSEWHEEL, w32.WM_MOUSEHWHEEL, w32.WM_MOUSELEAVE, w32.WM_CAPTURECHANGED => {
             // The pointer on the parent's client area (not swallowed by a child HWND) goes through the window's `PointerRouter` in the
             // main tree's own unit (client pixels): a press is the click gesture (the click runs on release over the same control, or a
             // control that takes the press holds capture), a move hovers or drags, a wheel scrolls. Owner-draw children route their own
             // (`ownerDrawProc`), native children keep the OS's mouse. The cap set is empty (the native projection has no prism cap
             // membrane); `invokeAction` enforces any per-action gate (Denied = no-op). Only a consumed wheel is swallowed; everything else
             // still reaches `DefWindowProcW`.
-            if (windowFromHwnd(hwnd)) |w| if (w.onPointer(msg, wparam, lparam)) return 0;
+            if (userData(Window, hwnd)) |w| if (w.onPointer(msg, wparam, lparam)) return 0;
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
         else => return DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
 
-fn windowFromHwnd(hwnd: HWND) ?*Window {
-    const p = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+/// The `*T` a window keeps in its `GWLP_USERDATA` slot (null until the creator stores one, or after teardown clears it): every WndProc's
+/// owner lookup, one cast.
+fn userData(comptime T: type, hwnd: HWND) ?*T {
+    const p = GetWindowLongPtrW(hwnd, w32.GWLP_USERDATA);
     if (p == 0) return null;
     return @ptrFromInt(@as(usize, @bitCast(p)));
+}
+
+/// Register a window class the first time only: `done` is the class's own flag, set on success (a failed register is retried next time).
+/// Returns whether the class is registered.
+fn registerClassOnce(wc: WNDCLASSEXW, done: *bool) bool {
+    if (done.*) return true;
+    if (RegisterClassExW(&wc) == 0) return false;
+    done.* = true;
+    return true;
 }
 
 /// A UTF-8 → null-terminated UTF-16 conversion into a caller buffer (Win32 `W` APIs take LPCWSTR),
@@ -2240,25 +1955,30 @@ fn toWideMut(buf: []u16, s: []const u8) ![*:0]u16 {
     return (try wide_mod.toWide(buf, s)).ptr;
 }
 
+const udPos = coords.updownPos;
+
+/// `toWideMut` for a row-indexed site (list row, tab, tree item, table cell, toolbar button): invalid UTF-8
+/// becomes an empty caption, never a skipped item (a skip shifts every later native item off its model index).
+fn toWideOrEmptyMut(buf: []u16, s: []const u8) [*:0]u16 {
+    return wide_mod.toWideOrEmpty(buf, s).ptr;
+}
+
 /// Append each string in `items` to a list-bearing control via `add_msg` (CB_ADDSTRING for a combo,
-/// LB_ADDSTRING for a listbox). A string that fails UTF-16 conversion is skipped (best-effort).
+/// LB_ADDSTRING for a listbox). A string that fails UTF-16 conversion is added as an empty row (keeps indices).
 fn populateStrings(hwnd: HWND, add_msg: UINT, items: []const []const u8) void {
     var buf: [512]u16 = undefined;
     for (items) |item| {
-        if (toWide(&buf, item)) |wide| {
-            _ = SendMessageW(hwnd, add_msg, 0, @bitCast(@intFromPtr(wide)));
-        } else |_| {}
+        const wide = toWideOrEmptyMut(&buf, item);
+        _ = SendMessageW(hwnd, add_msg, 0, @bitCast(@intFromPtr(wide)));
     }
 }
 
-/// Insert one tab (a TCITEMW with TCIF_TEXT) per title into a SysTabControl32. Best-effort per title.
+/// Insert one tab (a TCITEMW with TCIF_TEXT) per title into a SysTabControl32 (an invalid-UTF-8 title is an empty tab).
 fn insertTabs(hwnd: HWND, titles: []const []const u8) void {
     var buf: [512]u16 = undefined;
     for (titles, 0..) |title, i| {
-        if (toWideMut(&buf, title)) |wide| {
-            var item = TCITEMW{ .mask = TCIF_TEXT, .pszText = wide };
-            _ = SendMessageW(hwnd, TCM_INSERTITEMW, i, @bitCast(@intFromPtr(&item)));
-        } else |_| {}
+        var item = TCITEMW{ .mask = w32.TCIF_TEXT, .pszText = toWideOrEmptyMut(&buf, title) };
+        _ = SendMessageW(hwnd, w32.TCM_INSERTITEMW, i, @bitCast(@intFromPtr(&item)));
     }
 }
 
@@ -2278,7 +1998,7 @@ fn setStatusParts(hwnd: HWND, sb: *const prism.StatusBar, lx: prism.LayoutContex
     _ = GetClientRect(hwnd, &rc);
     const total: u16 = @intCast(@min(@max(0, rc.right - rc.left), 0xFFFF));
     var raw_borders = [3]i32{ 0, 0, 0 };
-    _ = SendMessageW(hwnd, win32_statusbar.SB_GETBORDERS, 0, @bitCast(@intFromPtr(&raw_borders)));
+    _ = SendMessageW(hwnd, w32.SB_GETBORDERS, 0, @bitCast(@intFromPtr(&raw_borders)));
     const pad: u16 = if (lx.pixel) |pm| pm.control_pad else 0;
     const chrome = win32_statusbar.partChrome(win32_statusbar.bordersFromRaw(raw_borders), pad);
     var pane_edges: [STATUS_MAX_PARTS]u16 = undefined;
@@ -2287,16 +2007,16 @@ fn setStatusParts(hwnd: HWND, sb: *const prism.StatusBar, lx: prism.LayoutContex
     for (0..m) |i| {
         edges[i] = if (i + 1 == m) -1 else @intCast(pane_edges[i]); // last part fills to the edge (-1)
     }
-    _ = SendMessageW(hwnd, SB_SETPARTS, m, @bitCast(@intFromPtr(&edges)));
+    _ = SendMessageW(hwnd, w32.SB_SETPARTS, m, @bitCast(@intFromPtr(&edges)));
     var cut: [STATUS_MAX_PARTS]bool = undefined;
     _ = sb.truncatedIn(total, lx, chrome, cut[0..m]);
     var buf: [512]u16 = undefined;
     for (panes[0..m], 0..) |pane, i| {
         if (toWide(&buf, pane)) |wide| {
-            _ = SendMessageW(hwnd, SB_SETTEXTW, i, @bitCast(@intFromPtr(wide)));
+            _ = SendMessageW(hwnd, w32.SB_SETTEXTW, i, @bitCast(@intFromPtr(wide)));
         } else |_| {}
         if (toWide(&buf, win32_statusbar.tipFor(cut[i], pane))) |tip| {
-            _ = SendMessageW(hwnd, win32_statusbar.SB_SETTIPTEXTW, i, @bitCast(@intFromPtr(tip)));
+            _ = SendMessageW(hwnd, w32.SB_SETTIPTEXTW, i, @bitCast(@intFromPtr(tip)));
         } else |_| {}
     }
 }
@@ -2318,19 +2038,16 @@ const OwnerDrawData = struct {
 /// Register the `PrismOwnerDraw` window class once (CS_HREDRAW|CS_VREDRAW so a resize triggers a full
 /// repaint). No class background brush — we clear + paint the whole client area ourselves in WM_PAINT.
 fn ensureOwnerDrawClass(hinst: HINSTANCE) void {
-    if (ownerdraw_class_registered) return;
-    const CS_HREDRAW: UINT = 0x0002;
-    const CS_VREDRAW: UINT = 0x0001;
     const wc = WNDCLASSEXW{
         .cbSize = @sizeOf(WNDCLASSEXW),
-        .style = CS_HREDRAW | CS_VREDRAW,
+        .style = w32.CS_HREDRAW | w32.CS_VREDRAW,
         .lpfnWndProc = ownerDrawProc,
         .hInstance = hinst,
-        .hCursor = LoadCursorW(null, @ptrFromInt(IDC_ARROW)),
+        .hCursor = LoadCursorW(null, @ptrFromInt(w32.IDC_ARROW)),
         .hbrBackground = null, // we own all painting (WM_ERASEBKGND swallowed)
         .lpszClassName = cls_ownerdraw,
     };
-    if (RegisterClassExW(&wc) != 0) ownerdraw_class_registered = true;
+    _ = registerClassOnce(wc, &ownerdraw_class_registered);
 }
 
 /// The owner-draw child's WndProc: paint the bound control's cell render as a DIB on WM_PAINT; swallow
@@ -2338,26 +2055,27 @@ fn ensureOwnerDrawClass(hinst: HINSTANCE) void {
 /// cells (`Window.onIslandPointer`): the click gesture, hover, capture and the wheel. Everything else defaults.
 fn ownerDrawProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.winapi) LRESULT {
     switch (msg) {
-        WM_ERASEBKGND => return 1, // claim it: our WM_PAINT clears + fills, so no flicker from a default erase
-        WM_PAINT => {
-            const data = ownerDrawDataFrom(hwnd);
+        w32.WM_ERASEBKGND => return 1, // claim it: our WM_PAINT clears + fills, so no flicker from a default erase
+        w32.WM_PAINT => {
+            const data = userData(OwnerDrawData, hwnd);
             var ps: PAINTSTRUCT = .{};
             const hdc = BeginPaint(hwnd, &ps);
             defer _ = EndPaint(hwnd, &ps);
             if (data) |d| paintOwnerDraw(hwnd, hdc, d.control);
             return 0;
         },
-        ptr.WM_MOUSEMOVE, ptr.WM_LBUTTONDOWN, ptr.WM_LBUTTONUP, ptr.WM_RBUTTONDOWN, ptr.WM_RBUTTONUP, ptr.WM_MBUTTONDOWN, ptr.WM_MBUTTONUP, ptr.WM_MOUSEWHEEL, ptr.WM_MOUSEHWHEEL, ptr.WM_MOUSELEAVE, ptr.WM_CAPTURECHANGED => {
+        w32.WM_MOUSEMOVE, w32.WM_LBUTTONDOWN, w32.WM_LBUTTONUP, w32.WM_RBUTTONDOWN, w32.WM_RBUTTONUP, w32.WM_MBUTTONDOWN, w32.WM_MBUTTONUP, w32.WM_MOUSEWHEEL, w32.WM_MOUSEHWHEEL, w32.WM_MOUSELEAVE, w32.WM_CAPTURECHANGED => {
             // The island's pointer: island pixels -> island cells (`coords.islandInput`, floor) -> the island's own router, inside the
             // island's layout scope (`coords.routeIsland`), so a relayout since the last paint cannot leave the subtree in host pixels
             // under the pointer. A press no longer activates: the click runs on release over the same cell (the gesture), or the control
             // under it takes the press and holds capture. An unconsumed wheel bubbles to the parent through `DefWindowProcW`.
-            if (ownerDrawDataFrom(hwnd)) |d| {
-                if (d.window.onIslandPointer(hwnd, d, msg, wparam, lparam)) return 0;
-                if (msg == ptr.WM_MOUSEWHEEL or msg == ptr.WM_MOUSEHWHEEL) {
+            if (userData(OwnerDrawData, hwnd)) |d| {
+                const win = d.window; // `d` can be freed by the handler (its sync may close the shell this island is in)
+                if (win.onIslandPointer(hwnd, d, msg, wparam, lparam)) return 0;
+                if (msg == w32.WM_MOUSEWHEEL or msg == w32.WM_MOUSEHWHEEL) {
                     // The parent must not route this wheel back into the island it came from.
-                    d.window.wheel_bubbling = true;
-                    defer d.window.wheel_bubbling = false;
+                    win.wheel_bubbling = true;
+                    defer win.wheel_bubbling = false;
                     return DefWindowProcW(hwnd, msg, wparam, lparam);
                 }
             }
@@ -2365,12 +2083,6 @@ fn ownerDrawProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv
         },
         else => return DefWindowProcW(hwnd, msg, wparam, lparam),
     }
-}
-
-fn ownerDrawDataFrom(hwnd: HWND) ?*OwnerDrawData {
-    const p = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
-    if (p == 0) return null;
-    return @ptrFromInt(@as(usize, @bitCast(p)));
 }
 
 /// An owner-draw island HWND's client size, in island pixels.
@@ -2385,60 +2097,45 @@ fn islandClientSize(hwnd: HWND) coords.Size(.island_px) {
 // A SplitView maps to no widget and is not an island: `realize` creates this one child at the control's `VTable.sash` strip and then
 // descends into both panes, which realize as whatever they are (LISTBOX, ListView, EDIT, a nested split, a scroll host). The strip is
 // a plain window of its own class so it owns its cursor, its capture and its focus without touching the top-level routing. It holds
-// no drag arithmetic: pointer and arrow keys go to the control's own `on_pointer_event` / `on_key` (the clamp to min_ratio/min_pane
+// no drag arithmetic: pointer and arrow keys go to the control's own `on_pointer_event` / `on_keystroke` (the clamp to min_ratio/min_pane
 // is the one every projection uses), and a ratio that moved is applied with the same `relayout` a resize runs. Point translation,
 // the cursor, the key map and the move test are `win32_sash.zig`.
-
-const WM_SETCURSOR: UINT = 0x0020;
-const WM_GETDLGCODE: UINT = 0x0087;
-const WM_SETFOCUS: UINT = 0x0007;
-const DLGC_WANTARROWS: LRESULT = 0x0001;
-const HTCLIENT: usize = 1;
-const WS_TABSTOP: DWORD = 0x00010000;
 
 /// GWLP_USERDATA payload of a sash window: the SplitView, the owning `Window` (a free WndProc has only the HWND), and whether a
 /// drag holds the mouse.
 const SashData = struct { control: *prism.Control, window: *Window, dragging: bool = false };
 
 fn ensureSashClass(hinst: HINSTANCE) void {
-    if (sash_class_registered) return;
     const wc = WNDCLASSEXW{
         .cbSize = @sizeOf(WNDCLASSEXW),
         .lpfnWndProc = sashProc,
         .hInstance = hinst,
         .hCursor = null, // WM_SETCURSOR picks the resize cursor for the strip's axis
-        .hbrBackground = @ptrFromInt(COLOR_BTNFACE + 1), // the panel face: a plain strip, as the OS's own splitters are
+        .hbrBackground = @ptrFromInt(w32.COLOR_BTNFACE + 1), // the panel face: a plain strip, as the OS's own splitters are
         .lpszClassName = cls_sash,
     };
-    if (RegisterClassExW(&wc) != 0) sash_class_registered = true;
-}
-
-fn sashDataFrom(hwnd: HWND) ?*SashData {
-    const p = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
-    if (p == 0) return null;
-    return @ptrFromInt(@as(usize, @bitCast(p)));
+    _ = registerClassOnce(wc, &sash_class_registered);
 }
 
 /// One pointer phase to the SplitView, the sash window's `lparam` point (signed client pixels) translated into the split's space.
 fn sashForward(d: *SashData, phase: prism.PointerPhase, lparam: LPARAM) bool {
     const sf = d.control.vtable.sash orelse return false;
     const h = d.control.on_pointer_event orelse return false;
-    const x: i32 = @as(i16, @truncate(@as(isize, lparam)));
-    const y: i32 = @as(i16, @truncate(@as(isize, lparam) >> 16));
-    const p = sash_plan.splitPoint(d.control.rect, sf(d.control).rect, x, y);
+    const w = coords.wordsFromLParam(lparam);
+    const p = sash_plan.splitPoint(d.control.rect, sf(d.control).rect, w.x, w.y);
     return h(d.control, .{ .phase = phase, .x = p.x, .y = p.y }, .{});
 }
 
 fn sashProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.winapi) LRESULT {
-    const d = sashDataFrom(hwnd) orelse return DefWindowProcW(hwnd, msg, wparam, lparam);
+    const d = userData(SashData, hwnd) orelse return DefWindowProcW(hwnd, msg, wparam, lparam);
     switch (msg) {
-        WM_SETCURSOR => {
-            if ((@as(usize, @bitCast(lparam)) & 0xFFFF) != HTCLIENT) return DefWindowProcW(hwnd, msg, wparam, lparam);
+        w32.WM_SETCURSOR => {
+            if ((@as(usize, @bitCast(lparam)) & 0xFFFF) != w32.HTCLIENT) return DefWindowProcW(hwnd, msg, wparam, lparam);
             const sf = d.control.vtable.sash orelse return DefWindowProcW(hwnd, msg, wparam, lparam);
             _ = SetCursor(LoadCursorById(null, sash_plan.cursorId(sf(d.control).vertical_bar)));
             return 1;
         },
-        ptr.WM_LBUTTONDOWN => {
+        w32.WM_LBUTTONDOWN => {
             _ = SetFocus(hwnd);
             if (sashForward(d, .down, lparam)) {
                 d.dragging = true;
@@ -2446,11 +2143,11 @@ fn sashProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.win
             }
             return 0;
         },
-        ptr.WM_MOUSEMOVE => {
+        w32.WM_MOUSEMOVE => {
             if (d.dragging and sashForward(d, .move, lparam)) d.window.settleSashes();
             return 0;
         },
-        ptr.WM_LBUTTONUP => {
+        w32.WM_LBUTTONUP => {
             if (d.dragging) {
                 d.dragging = false; // first: ReleaseCapture's WM_CAPTURECHANGED must not read as a taken-away gesture
                 _ = sashForward(d, .up, lparam);
@@ -2458,7 +2155,7 @@ fn sashProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.win
             }
             return 0;
         },
-        ptr.WM_CAPTURECHANGED => {
+        w32.WM_CAPTURECHANGED => {
             // The mouse was taken from a live drag (another window grabbed it, a modal loop opened): the control is owed its `up`.
             if (d.dragging) {
                 d.dragging = false;
@@ -2466,19 +2163,18 @@ fn sashProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.win
             }
             return 0;
         },
-        WM_GETDLGCODE => return DLGC_WANTARROWS,
-        WM_KEYDOWN => {
-            const k = sash_plan.keyFor(wparam) orelse return DefWindowProcW(hwnd, msg, wparam, lparam);
-            const h = d.control.on_key orelse return DefWindowProcW(hwnd, msg, wparam, lparam);
-            if (!h(d.control, k)) return DefWindowProcW(hwnd, msg, wparam, lparam); // the other axis's arrows are not ours
+        w32.WM_GETDLGCODE => return w32.DLGC_WANTARROWS,
+        w32.WM_KEYDOWN => {
+            const ks = sash_plan.keyFor(wparam) orelse return DefWindowProcW(hwnd, msg, wparam, lparam);
+            if (!d.control.keystroke(ks)) return DefWindowProcW(hwnd, msg, wparam, lparam); // the other axis's arrows are not ours
             d.window.settleSashes();
             return 0;
         },
-        WM_SETFOCUS, WM_KILLFOCUS => {
+        w32.WM_SETFOCUS, w32.WM_KILLFOCUS => {
             _ = InvalidateRect(hwnd, null, 1); // the focus rectangle comes and goes
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
-        WM_PAINT => {
+        w32.WM_PAINT => {
             var ps: PAINTSTRUCT = .{};
             const hdc = BeginPaint(hwnd, &ps);
             defer _ = EndPaint(hwnd, &ps);
@@ -2505,12 +2201,10 @@ fn sashProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.win
 const ListHook = struct { orig: isize, window: *Window };
 
 fn listHookProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.winapi) LRESULT {
-    const p = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
-    if (p == 0) return DefWindowProcW(hwnd, msg, wparam, lparam);
-    const d: *ListHook = @ptrFromInt(@as(usize, @bitCast(p)));
-    if (msg == WM_KEYDOWN and (wparam == VK_PRIOR or wparam == VK_NEXT)) {
+    const d = userData(ListHook, hwnd) orelse return DefWindowProcW(hwnd, msg, wparam, lparam);
+    if (msg == w32.WM_KEYDOWN and (wparam == w32.VK_PRIOR or wparam == w32.VK_NEXT)) {
         const mods = Window.currentMods();
-        if (!mods.ctrl and !mods.alt and d.window.pageList(hwnd, if (wparam == VK_NEXT) .down else .up)) return 0;
+        if (!mods.ctrl and !mods.alt and d.window.pageList(hwnd, if (wparam == w32.VK_NEXT) .down else .up)) return 0;
     }
     return CallWindowProcW(d.orig, hwnd, msg, wparam, lparam);
 }
@@ -2526,16 +2220,15 @@ const ScrollHostData = struct { control: *prism.Control, window: *Window };
 /// DefWindowProcW's default erase is enough. Background brush matches the top-level window's
 /// (COLOR_BTNFACE) so an under-scrolled sliver reads as panel bg, not black.
 fn ensureScrollHostClass(hinst: HINSTANCE) void {
-    if (scrollhost_class_registered) return;
     const wc = WNDCLASSEXW{
         .cbSize = @sizeOf(WNDCLASSEXW),
         .lpfnWndProc = scrollHostProc,
         .hInstance = hinst,
-        .hCursor = LoadCursorW(null, @ptrFromInt(IDC_ARROW)),
-        .hbrBackground = @ptrFromInt(COLOR_BTNFACE + 1),
+        .hCursor = LoadCursorW(null, @ptrFromInt(w32.IDC_ARROW)),
+        .hbrBackground = @ptrFromInt(w32.COLOR_BTNFACE + 1),
         .lpszClassName = cls_scrollhost,
     };
-    if (RegisterClassExW(&wc) != 0) scrollhost_class_registered = true;
+    _ = registerClassOnce(wc, &scrollhost_class_registered);
 }
 
 /// The `.scrollviewer` scroll host's WndProc. WM_HSCROLL/WM_VSCROLL here are the window's OWN frame
@@ -2554,45 +2247,36 @@ fn scrollHostProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callcon
     // return ITS result: a veto, CDRF_* flags and a brush travel in it. The host's own frame-bar WM_HSCROLL/WM_VSCROLL (lParam 0) stay here.
     if (notify_fwd.forwardsToParent(msg, lparam)) return SendMessageW(GetParent(hwnd), msg, wparam, lparam);
     switch (msg) {
-        ctxreq.WM_CONTEXTMENU => {
+        w32.WM_CONTEXTMENU => {
             // Measured on real Windows (verify): a WM_CONTEXTMENU sent to this class does NOT reach its parent through `DefWindowProc`, so a
             // TableView's ListView inside a ScrollViewer would never be asked. Hand it up with its source HWND in wParam intact; the top level
             // answers by that HWND (`onContextMenu`), an outer host forwards again.
             return SendMessageW(GetParent(hwnd), msg, wparam, lparam);
         },
-        WM_HSCROLL, WM_VSCROLL => {
-            const d = scrollHostDataFrom(hwnd) orelse return DefWindowProcW(hwnd, msg, wparam, lparam);
+        w32.WM_HSCROLL, w32.WM_VSCROLL => {
+            const d = userData(ScrollHostData, hwnd) orelse return DefWindowProcW(hwnd, msg, wparam, lparam);
             const sv: *prism.ScrollViewer = @fieldParentPtr("control", d.control);
-            const bar: i32 = if (msg == WM_HSCROLL) SB_HORZ else SB_VERT;
+            const bar: i32 = if (msg == w32.WM_HSCROLL) w32.SB_HORZ else w32.SB_VERT;
             const code: u16 = @truncate(wparam);
-            const hi: i32 = @intCast(@as(i16, @truncate(@as(isize, @bitCast(wparam >> 16)))));
-            var si = SCROLLINFO{ .fMask = SIF_ALL };
+            // The drag position is `nTrackPos` (32-bit), not the message's 16-bit HIWORD, which read negative past 32767 px.
+            var si = SCROLLINFO{ .fMask = w32.SIF_RANGE_PAGE_POS | w32.SIF_TRACKPOS };
             if (GetScrollInfo(hwnd, bar, &si) == 0) return DefWindowProcW(hwnd, msg, wparam, lparam);
-            const travel_max: i32 = @max(0, si.nMax - @as(i32, @intCast(si.nPage)) + 1);
-            const new_pos: i32 = switch (code) {
-                SB_LINEUP => si.nPos - 1,
-                SB_LINEDOWN => si.nPos + 1,
-                SB_PAGEUP => si.nPos - @as(i32, @intCast(si.nPage)),
-                SB_PAGEDOWN => si.nPos + @as(i32, @intCast(si.nPage)),
-                SB_TOP => 0,
-                SB_BOTTOM => travel_max,
-                SB_THUMBTRACK, SB_THUMBPOSITION => hi,
-                else => si.nPos, // SB_ENDSCROLL / unknown code → no change
-            };
-            const clamped: u16 = @intCast(@max(0, @min(new_pos, travel_max)));
-            const new_x: u16 = if (bar == SB_HORZ) clamped else sv.scroll_x;
-            const new_y: u16 = if (bar == SB_VERT) clamped else sv.scroll_y;
+            const line: i32 = d.window.measure_ctx.line_h; // a line of text per SB_LINE*, not one pixel
+            const new_pos = win32_scroll.scrollStep(code, si.nTrackPos, .{ .pos = si.nPos, .page = si.nPage, .max = si.nMax }, line);
+            const clamped: u16 = std.math.lossyCast(u16, new_pos);
+            const new_x: u16 = if (bar == w32.SB_HORZ) clamped else sv.scroll_x;
+            const new_y: u16 = if (bar == w32.SB_VERT) clamped else sv.scroll_y;
             sv.setScroll(new_x, new_y); // reactive: clamps + invalidates, the same path a Signal write uses
-            var push = SCROLLINFO{ .fMask = SIF_POS, .nPos = clamped };
+            var push = SCROLLINFO{ .fMask = w32.SIF_POS, .nPos = clamped };
             _ = SetScrollInfo(hwnd, bar, &push, 1);
             d.window.repositionScrollChildren(hwnd, sv.scroll_x, sv.scroll_y);
             return 0;
         },
-        ptr.WM_MOUSEWHEEL, ptr.WM_MOUSEHWHEEL => {
+        w32.WM_MOUSEWHEEL, w32.WM_MOUSEHWHEEL => {
             // The wheel over a `.scrollviewer` host (or a native child of it that did not take it) scrolls the bound ScrollViewer through
             // its own `on_wheel`: the lines-per-detent setting, the page sentinel and the fractional remainder are the model's, not
             // re-derived here. A moved offset is committed to both native bars and the children repositioned, as a bar drag does.
-            const d = scrollHostDataFrom(hwnd) orelse return DefWindowProcW(hwnd, msg, wparam, lparam);
+            const d = userData(ScrollHostData, hwnd) orelse return DefWindowProcW(hwnd, msg, wparam, lparam);
             const sv: *prism.ScrollViewer = @fieldParentPtr("control", d.control);
             // A self-scrolling host (a lone List) has no range to scroll: its LISTBOX owns the wheel, and a wheel that reaches the
             // host is the LISTBOX at a limit, which goes to the host's parent.
@@ -2600,10 +2284,10 @@ fn scrollHostProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callcon
             if (takes) if (ptr.decode(.host_px, msg, wparam, lparam, Window.pointerCtx(hwnd, msg))) |in| {
                 if (d.control.on_wheel) |on_wheel| {
                     if (on_wheel(d.control, ptr.wheelEvent(in.wheel))) {
-                        var vert = SCROLLINFO{ .fMask = SIF_POS, .nPos = sv.scroll_y };
-                        _ = SetScrollInfo(hwnd, SB_VERT, &vert, 1);
-                        var horz = SCROLLINFO{ .fMask = SIF_POS, .nPos = sv.scroll_x };
-                        _ = SetScrollInfo(hwnd, SB_HORZ, &horz, 1);
+                        var vert = SCROLLINFO{ .fMask = w32.SIF_POS, .nPos = sv.scroll_y };
+                        _ = SetScrollInfo(hwnd, w32.SB_VERT, &vert, 1);
+                        var horz = SCROLLINFO{ .fMask = w32.SIF_POS, .nPos = sv.scroll_x };
+                        _ = SetScrollInfo(hwnd, w32.SB_HORZ, &horz, 1);
                         d.window.repositionScrollChildren(hwnd, sv.scroll_x, sv.scroll_y);
                         return 0;
                     }
@@ -2618,12 +2302,6 @@ fn scrollHostProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callcon
     }
 }
 
-fn scrollHostDataFrom(hwnd: HWND) ?*ScrollHostData {
-    const p = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
-    if (p == 0) return null;
-    return @ptrFromInt(@as(usize, @bitCast(p)));
-}
-
 /// Native SCROLLINFO for one axis of a `.scrollviewer` scroll host, in RAW units — unlike `scrollbarInfo`'s
 /// [0,1]→SCROLLBAR_MAX normalization (needed there because the standalone ScrollBar/Slider model IS
 /// normalized), ScrollViewer's own model already IS pixel/cell offsets, so `content`/`viewport`/`pos` pass
@@ -2633,7 +2311,7 @@ fn scrollHostDataFrom(hwnd: HWND) ?*ScrollHostData {
 fn scrollHostRangeInfo(content: u16, viewport: u16, pos: u16) SCROLLINFO {
     const max: i32 = if (content > 0) @as(i32, content) - 1 else 0;
     return .{
-        .fMask = SIF_RANGE | SIF_PAGE | SIF_POS,
+        .fMask = w32.SIF_RANGE | w32.SIF_PAGE | w32.SIF_POS,
         .nMin = 0,
         .nMax = max,
         .nPage = @max(@as(UINT, viewport), 1),
@@ -2645,7 +2323,7 @@ fn scrollHostRangeInfo(content: u16, viewport: u16, pos: u16) SCROLLINFO {
 /// each `dpi / 96` pixels thick (at least 1), across the width (horizontal) or down the height (vertical).
 fn paintEtchedRule(hdc: HDC, rc: RECT, vertical: bool, dpi: u32) void {
     const t: i32 = @intCast(@max(1, (dpi + 48) / 96));
-    const sides = [2]struct { color: usize, off: i32 }{ .{ .color = COLOR_BTNSHADOW, .off = -t }, .{ .color = COLOR_BTNHIGHLIGHT, .off = 0 } };
+    const sides = [2]struct { color: usize, off: i32 }{ .{ .color = w32.COLOR_BTNSHADOW, .off = -t }, .{ .color = w32.COLOR_BTNHIGHLIGHT, .off = 0 } };
     for (sides) |s| {
         const brush = CreateSolidBrush(GetSysColor(@intCast(s.color))) orelse continue;
         defer _ = DeleteObject(brush);
@@ -2675,7 +2353,7 @@ fn paintOwnerDraw(hwnd: HWND, hdc: HDC, control: *prism.Control) void {
     const w_px: u32 = px.w;
     const h_px: u32 = px.h;
     // Always clear first (so a smaller-than-rect surface leaves a clean bg, and OOM still looks intentional).
-    if (CreateSolidBrush(GetSysColor(@intCast(COLOR_BTNFACE)))) |brush| {
+    if (CreateSolidBrush(GetSysColor(@intCast(w32.COLOR_BTNFACE)))) |brush| {
         _ = FillRect(hdc, &rc, brush);
         _ = DeleteObject(brush);
     }
@@ -2689,15 +2367,15 @@ fn paintOwnerDraw(hwnd: HWND, hdc: HDC, control: *prism.Control) void {
 
     // An Image with a bound pixel source shows the SOURCE (integer scale, centred: the same picture the pixel paint draws),
     // not the cell render's alt-text box. The letterbox is the window colour (COLORREF 0x00BBGGRR -> DIB 0x00RRGGBB).
-    if (prism.Image.fromControl(control)) |img| if (img.src_w != 0) {
+    if (prism.Image.fromControl(control)) |img| if (img.hasSource()) {
         const npix_src = @as(usize, w_px) * @as(usize, h_px);
         const buf = alloc.alloc(u32, npix_src) catch return;
         defer alloc.free(buf);
-        const c: u32 = GetSysColor(@intCast(COLOR_BTNFACE));
+        const c: u32 = GetSysColor(@intCast(w32.COLOR_BTNFACE));
         const bg: u32 = ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF);
         if (img.renderSourceInto(buf, w_px, h_px, bg)) {
             var bmi = BITMAPINFO{ .bmiHeader = .{ .biWidth = @intCast(w_px), .biHeight = -@as(i32, @intCast(h_px)) } };
-            _ = SetDIBitsToDevice(hdc, 0, 0, w_px, h_px, 0, 0, 0, h_px, buf.ptr, &bmi, DIB_RGB_COLORS);
+            _ = SetDIBitsToDevice(hdc, 0, 0, w_px, h_px, 0, 0, 0, h_px, buf.ptr, &bmi, w32.DIB_RGB_COLORS);
             return;
         }
     };
@@ -2709,7 +2387,7 @@ fn paintOwnerDraw(hwnd: HWND, hdc: HDC, control: *prism.Control) void {
     defer surface.deinit(alloc);
     // An island never takes the OS keyboard itself: its keys arrive at the top-level window's own key path, so a focus cue is lit exactly
     // while that window holds the keyboard (not while another window is active, nor while a native child, an EDIT or the sash, holds it).
-    if (ownerDrawDataFrom(hwnd)) |d| surface.host_focused = (GetFocus() == d.window.hwnd);
+    if (userData(OwnerDrawData, hwnd)) |d| surface.host_focused = (GetFocus() == d.window.hwnd);
 
     // The control's OWN cell render, laid out in island cells; its host-pixel slot survives the paint.
     coords.renderIsland(control, grid, &surface);
@@ -2726,34 +2404,18 @@ fn paintOwnerDraw(hwnd: HWND, hdc: HDC, control: *prism.Control) void {
             .biHeight = -@as(i32, @intCast(h_px)), // top-down: our row 0 is the window top
         },
     };
-    _ = SetDIBitsToDevice(hdc, 0, 0, w_px, h_px, 0, 0, 0, h_px, pixels.ptr, &bmi, DIB_RGB_COLORS);
+    _ = SetDIBitsToDevice(hdc, 0, 0, w_px, h_px, 0, 0, 0, h_px, pixels.ptr, &bmi, w32.DIB_RGB_COLORS);
 }
 
 // ── Incremental tree/table sync messages (commctrl.h) — used by `sync()`'s content diff ─────────────
 // Standard commctrl.h literals (same TV_FIRST/LVM_FIRST + offset pattern as the realize-path constants), header-checked.
 // LVM_GETITEMCOUNT is also runtime-confirmed by the real-Windows probe below; the incremental diff path itself is not.
-const TVM_DELETEITEM: UINT = TV_FIRST + 1; // 0x1101 — delete an item; hItem = TVI_ROOT/NULL deletes ALL
-const TVM_GETNEXTITEM: UINT = TV_FIRST + 10; // 0x110A — navigate the tree (wParam = TVGN_* relationship)
-const TVM_GETITEMW: UINT = TV_FIRST + 62; // 0x113E — read an item (we read TVIF_TEXT into our buffer)
-const TVM_SETITEMW: UINT = TV_FIRST + 63; // 0x113F — update an item in place (we set TVIF_TEXT)
-const TVGN_ROOT: WPARAM = 0x0000; // the first root item
-const TVGN_NEXT: WPARAM = 0x0001; // the next sibling
-const TVGN_PARENT: WPARAM = 0x0003; // the parent item
-const TVGN_CHILD: WPARAM = 0x0004; // the first child
-const TVGN_CARET: WPARAM = 0x0009; // the selected item (TVM_SELECTITEM's wParam to set the selection)
-const TVM_EXPAND: UINT = TV_FIRST + 2; // 0x1102 — expand/collapse an item (wParam = TVE_*, lParam = hItem)
-const TVM_SELECTITEM: UINT = TV_FIRST + 11; // 0x110B — select an item (wParam = TVGN_*, lParam = hItem)
-const TVIF_HANDLE: UINT = 0x0010; // mask bit: hItem identifies the target item for GET/SET
-var g_list_echo: tree_plan.EchoGuard = .{}; // marks the notifications `sync`'s own LB_/CB_ refill + SETCURSEL pushes could raise
+var g_list_echo: list_plan.EchoGuard = .{}; // marks the notifications `sync`'s own LB_/CB_ refill + SETCURSEL pushes could raise
 var g_mask_char: u16 = 0; // the process's default ES_PASSWORD glyph (`maskChar`), 0 until first probed
-var g_edit_echo: tree_plan.EchoGuard = .{}; // marks the EN_CHANGE a `SetWindowTextW` push into a TextInput/TextArea EDIT raises synchronously
-var g_table_echo: tree_plan.EchoGuard = .{}; // marks the LVN_ITEMCHANGED a cursor push (LVM_SETITEMSTATE) raises synchronously
-var g_tree_echo: tree_plan.EchoGuard = .{}; // marks the notifications our own TVM_DELETEITEM/EXPAND/SELECTITEM pushes raise
+var g_edit_echo: list_plan.EchoGuard = .{}; // marks the EN_CHANGE a `SetWindowTextW` push into a TextInput/TextArea EDIT raises synchronously
+var g_table_echo: list_plan.EchoGuard = .{}; // marks the LVN_ITEMCHANGED a cursor push (LVM_SETITEMSTATE) raises synchronously
+var g_tree_echo: list_plan.EchoGuard = .{}; // marks the notifications our own TVM_DELETEITEM/EXPAND/SELECTITEM pushes raise
 const TREE_SYNC_MAX = 512; // pre-order item cap for the in-place diff; over it → full rebuild fallback
-
-const LVM_DELETEITEM: UINT = LVM_FIRST + 8; // 0x1008 — delete a row by index
-const LVM_GETITEMCOUNT: UINT = LVM_FIRST + 4; // 0x1004 — current row count
-const LVM_GETITEMTEXTW: UINT = LVM_FIRST + 115; // 0x1073 — read a row's subitem text into our buffer
 
 /// Compare two NUL-terminated UTF-16 strings for equality (a null pointer compares equal only to null).
 fn utf16EqlZ(a: ?[*:0]const u16, b: ?[*:0]const u16) bool {
@@ -2764,30 +2426,31 @@ fn utf16EqlZ(a: ?[*:0]const u16, b: ?[*:0]const u16) bool {
 
 /// Build a native SysTreeView32 forest from a `.tree` descriptor's flattened depth-tagged nodes. Walks the
 /// pre-order list maintaining a parent stack indexed by depth: a node at depth d is inserted under the last
-/// node seen at depth d-1 (TVI_ROOT for d=0). Best-effort per node (a UTF-16/insert failure skips it).
+/// node seen at depth d-1 (TVI_ROOT for d=0). An invalid-UTF-8 label is an empty caption (a skip would shift later rows).
 ///
 /// The visible-row index (0-based pre-order position) is stored in TVITEMW.lParam so that
 /// TVN_SELCHANGEDW can recover the prism row index directly from `itemNew.lParam` without a
 /// separate HTREEITEM→index table. This requires adding TVIF_LPARAM to the mask.
 fn populateTree(hwnd: HWND, nodes: []const prism.TreeNodeDesc, selected: usize) void {
-    var parents: [TREE_MAX_DEPTH]HTREEITEM = undefined;
-    parents[0] = TVI_ROOT;
+    var parents: [TREE_MAX_DEPTH]HTREEITEM = @splat(TVI_ROOT); // a skipped depth level parents under the root, never an undefined handle
     var buf: [512]u16 = undefined;
+    var deepest: usize = 0; // the deepest level a parent exists for: a node cannot sit more than one below it
     for (nodes, 0..) |node, row_idx| {
-        const d = @min(node.depth, TREE_MAX_DEPTH - 1);
-        const wide = toWideMut(&buf, node.label) catch continue;
+        const d = @min(node.depth, deepest, TREE_MAX_DEPTH - 1);
+        const wide = toWideOrEmptyMut(&buf, node.label);
         var item = TVINSERTSTRUCTW{
             .hParent = parents[d],
             .hInsertAfter = TVI_LAST,
             .item = .{
-                .mask = TVIF_TEXT | TVIF_CHILDREN | TVIF_LPARAM,
+                .mask = w32.TVIF_TEXT | w32.TVIF_CHILDREN | w32.TVIF_LPARAM,
                 .pszText = wide,
                 .cChildren = if (node.has_children) 1 else 0,
                 .lParam = @intCast(row_idx), // row index for TVN_SELCHANGEDW cursor routing
             },
         };
-        const h: HTREEITEM = @ptrFromInt(@as(usize, @bitCast(SendMessageW(hwnd, TVM_INSERTITEMW, 0, @bitCast(@intFromPtr(&item))))));
+        const h: HTREEITEM = @ptrFromInt(@as(usize, @bitCast(SendMessageW(hwnd, w32.TVM_INSERTITEMW, 0, @bitCast(@intFromPtr(&item))))));
         // record this node as the parent for the next-deeper level (if any child follows in pre-order)
+        deepest = @min(d + 1, TREE_MAX_DEPTH - 1);
         if (d + 1 < TREE_MAX_DEPTH) parents[d + 1] = h;
     }
     openAndSelect(hwnd, nodes, selected);
@@ -2801,23 +2464,23 @@ fn openAndSelect(hwnd: HWND, nodes: []const prism.TreeNodeDesc, selected: usize)
     defer g_tree_echo.leave();
     const want = tree_plan.selectionAfterRebuild(selected, nodes.len);
     var pick: HTREEITEM = null;
-    var cur: HTREEITEM = nextTreeItem(hwnd, TVGN_ROOT, null);
+    var cur: HTREEITEM = nextTreeItem(hwnd, w32.TVGN_ROOT, null);
     var i: usize = 0;
     while (cur != null) : (i += 1) {
-        if (tree_plan.isOpen(nodes, i)) _ = SendMessageW(hwnd, TVM_EXPAND, tree_plan.TVE_EXPAND, @bitCast(@intFromPtr(cur)));
+        if (tree_plan.isOpen(nodes, i)) _ = SendMessageW(hwnd, w32.TVM_EXPAND, w32.TVE_EXPAND, @bitCast(@intFromPtr(cur)));
         if (want != null and want.? == i) pick = cur;
         cur = nextPreorder(hwnd, cur);
     }
-    if (pick != null) _ = SendMessageW(hwnd, TVM_SELECTITEM, TVGN_CARET, @bitCast(@intFromPtr(pick)));
+    if (pick != null) _ = SendMessageW(hwnd, w32.TVM_SELECTITEM, w32.TVGN_CARET, @bitCast(@intFromPtr(pick)));
 }
 
 /// The item after `cur` in pre-order (its first child, else the next sibling of it or of the nearest ancestor that has one).
 fn nextPreorder(hwnd: HWND, cur: HTREEITEM) HTREEITEM {
-    if (nextTreeItem(hwnd, TVGN_CHILD, cur)) |child| return child;
+    if (nextTreeItem(hwnd, w32.TVGN_CHILD, cur)) |child| return child;
     var at = cur;
     while (at != null) {
-        if (nextTreeItem(hwnd, TVGN_NEXT, at)) |sib| return sib;
-        at = nextTreeItem(hwnd, TVGN_PARENT, at);
+        if (nextTreeItem(hwnd, w32.TVGN_NEXT, at)) |sib| return sib;
+        at = nextTreeItem(hwnd, w32.TVGN_PARENT, at);
     }
     return null;
 }
@@ -2828,34 +2491,34 @@ fn populateTable(hwnd: HWND, cols: []const prism.ColumnDesc, rows: []const []con
     const dpi = dpiForWindow(hwnd);
     var buf: [512]u16 = undefined;
     for (cols, 0..) |col, ci| {
-        const wide = toWideMut(&buf, col.title) catch continue;
+        const wide = toWideOrEmptyMut(&buf, col.title);
         var lvc = LVCOLUMNW{
-            .mask = LVCF_FMT | LVCF_WIDTH | LVCF_TEXT | LVCF_SUBITEM,
+            .mask = w32.LVCF_FMT | w32.LVCF_WIDTH | w32.LVCF_TEXT | w32.LVCF_SUBITEM,
             .fmt = 0, // LVCFMT_LEFT
             .cx = scaleRefPx(@as(i32, @intCast(col.width)) * LV_COL_PX_PER_UNIT, dpi),
             .pszText = wide,
             .iSubItem = @intCast(ci),
         };
-        _ = SendMessageW(hwnd, LVM_INSERTCOLUMNW, ci, @bitCast(@intFromPtr(&lvc)));
+        _ = SendMessageW(hwnd, w32.LVM_INSERTCOLUMNW, ci, @bitCast(@intFromPtr(&lvc)));
     }
     for (rows, 0..) |row, ri| {
         // subitem 0 — insert the row with its first cell
         const first: []const u8 = if (row.len != 0) row[0] else "";
-        const wide0 = toWideMut(&buf, first) catch continue;
-        var lvi = LVITEMW{ .mask = LVIF_TEXT, .iItem = @intCast(ri), .iSubItem = 0, .pszText = wide0 };
-        _ = SendMessageW(hwnd, LVM_INSERTITEMW, 0, @bitCast(@intFromPtr(&lvi)));
+        const wide0 = toWideOrEmptyMut(&buf, first);
+        var lvi = LVITEMW{ .mask = w32.LVIF_TEXT, .iItem = @intCast(ri), .iSubItem = 0, .pszText = wide0 };
+        _ = SendMessageW(hwnd, w32.LVM_INSERTITEMW, 0, @bitCast(@intFromPtr(&lvi)));
         // subitems 1..n — set each remaining column's cell text
         var ci: usize = 1;
         while (ci < cols.len and ci < row.len) : (ci += 1) {
-            const wide = toWideMut(&buf, row[ci]) catch continue;
-            var sub = LVITEMW{ .mask = LVIF_TEXT, .iItem = @intCast(ri), .iSubItem = @intCast(ci), .pszText = wide };
-            _ = SendMessageW(hwnd, LVM_SETITEMTEXTW, ri, @bitCast(@intFromPtr(&sub)));
+            const wide = toWideOrEmptyMut(&buf, row[ci]);
+            var sub = LVITEMW{ .mask = w32.LVIF_TEXT, .iItem = @intCast(ri), .iSubItem = @intCast(ci), .pszText = wide };
+            _ = SendMessageW(hwnd, w32.LVM_SETITEMTEXTW, ri, @bitCast(@intFromPtr(&sub)));
         }
     }
     // select the descriptor's selected row (the row cursor) so the native + cell selections agree
     if (rows.len != 0 and selected < rows.len) {
-        var st = LVITEMW{ .state = LVIS_SELECTED | LVIS_FOCUSED, .stateMask = LVIS_SELECTED | LVIS_FOCUSED };
-        _ = SendMessageW(hwnd, LVM_SETITEMSTATE, selected, @bitCast(@intFromPtr(&st)));
+        var st = LVITEMW{ .state = w32.LVIS_SELECTED | w32.LVIS_FOCUSED, .stateMask = w32.LVIS_SELECTED | w32.LVIS_FOCUSED };
+        _ = SendMessageW(hwnd, w32.LVM_SETITEMSTATE, selected, @bitCast(@intFromPtr(&st)));
     }
 }
 
@@ -2863,15 +2526,15 @@ fn populateTable(hwnd: HWND, cols: []const prism.ColumnDesc, rows: []const []con
 /// TVM_DELETEITEM with a NULL hItem removes every item; `populateTree` then re-inserts the new forest.
 fn rebuildTree(hwnd: HWND, nodes: []const prism.TreeNodeDesc, selected: usize) void {
     g_tree_echo.enter(); // deleting the selected item reports a selection change (no item); it is not the user's
-    _ = SendMessageW(hwnd, TVM_DELETEITEM, 0, 0); // NULL hItem ⇒ delete ALL items
+    _ = SendMessageW(hwnd, w32.TVM_DELETEITEM, 0, 0); // NULL hItem ⇒ delete ALL items
     g_tree_echo.leave();
     populateTree(hwnd, nodes, selected); // re-opens the expanded branches and re-selects the model cursor, echo-suppressed
 }
 
 /// `rebuildTree`, then record the row it selected as the last-pushed cursor (`WidgetEntry.sel_pushed`).
-fn rebuildTracked(hwnd: HWND, nodes: []const prism.TreeNodeDesc, selected: usize, pushed: *isize) void {
+fn rebuildTracked(hwnd: HWND, nodes: []const prism.TreeNodeDesc, selected: usize, pushed: *?usize) void {
     rebuildTree(hwnd, nodes, selected);
-    pushed.* = if (tree_plan.selectionAfterRebuild(selected, nodes.len)) |r| @intCast(r) else -1;
+    pushed.* = tree_plan.selectionAfterRebuild(selected, nodes.len);
 }
 
 /// Incrementally reconcile a realized SysTreeView32 with the model's flattened `nodes` (the `sync()` diff).
@@ -2882,30 +2545,30 @@ fn rebuildTracked(hwnd: HWND, nodes: []const prism.TreeNodeDesc, selected: usize
 /// differs, or the tree exceeds `TREE_SYNC_MAX`) falls back to `rebuildTree` (the prior clear+repopulate),
 /// which is correct if heavier, and re-opens the expanded branches and re-selects the model cursor (`selected`) without echoing the
 /// selection change back as a user event (01M8SVY7H). An unchanged shape pushes the cursor only when the app moved it off what was last pushed (01M8SF097).
-fn syncTree(hwnd: HWND, nodes: []const prism.TreeNodeDesc, selected: usize, pushed: *isize) void {
+fn syncTree(hwnd: HWND, nodes: []const prism.TreeNodeDesc, selected: usize, pushed: *?usize) void {
     // Collect the live items in pre-order with their depth (a child has depth = parent+1), via TVGN_*.
     var items: [TREE_SYNC_MAX]HTREEITEM = undefined;
     var depths: [TREE_SYNC_MAX]u16 = undefined;
     var n: usize = 0;
-    var cur: HTREEITEM = nextTreeItem(hwnd, TVGN_ROOT, null);
+    var cur: HTREEITEM = nextTreeItem(hwnd, w32.TVGN_ROOT, null);
     var depth: u16 = 0;
     while (cur != null) {
         if (n >= TREE_SYNC_MAX) return rebuildTracked(hwnd, nodes, selected, pushed); // too large for the in-place path
         items[n] = cur;
         depths[n] = depth;
         n += 1;
-        if (nextTreeItem(hwnd, TVGN_CHILD, cur)) |child| {
+        if (nextTreeItem(hwnd, w32.TVGN_CHILD, cur)) |child| {
             cur = child;
             depth += 1;
             continue;
         }
         // No child: advance to the next sibling, climbing to a parent's sibling when a subtree ends.
         while (true) {
-            if (nextTreeItem(hwnd, TVGN_NEXT, cur)) |sib| {
+            if (nextTreeItem(hwnd, w32.TVGN_NEXT, cur)) |sib| {
                 cur = sib;
                 break;
             }
-            const par = nextTreeItem(hwnd, TVGN_PARENT, cur) orelse {
+            const par = nextTreeItem(hwnd, w32.TVGN_PARENT, cur) orelse {
                 cur = null;
                 break;
             };
@@ -2915,33 +2578,36 @@ fn syncTree(hwnd: HWND, nodes: []const prism.TreeNodeDesc, selected: usize, push
     }
     // Structural match? Count + every depth must agree (depth clamped the same way `populateTree` clamps).
     if (n != nodes.len) return rebuildTracked(hwnd, nodes, selected, pushed);
+    var deepest: usize = 0; // the same clamp `populateTree` applies
     for (nodes, 0..) |node, i| {
-        if (depths[i] != @min(node.depth, TREE_MAX_DEPTH - 1)) return rebuildTracked(hwnd, nodes, selected, pushed);
+        const d = @min(node.depth, deepest, TREE_MAX_DEPTH - 1);
+        if (depths[i] != d) return rebuildTracked(hwnd, nodes, selected, pushed);
+        deepest = @min(d + 1, TREE_MAX_DEPTH - 1);
     }
     // Same shape: update only the labels that changed, preserving selection + expansion.
     var buf: [512]u16 = undefined;
     var read: [512]u16 = undefined;
     for (nodes, 0..) |node, i| {
-        const wide = toWideMut(&buf, node.label) catch continue;
-        var get = TVITEMW{ .mask = TVIF_TEXT | TVIF_HANDLE, .hItem = items[i], .pszText = @ptrCast(&read), .cchTextMax = read.len };
-        _ = SendMessageW(hwnd, TVM_GETITEMW, 0, @bitCast(@intFromPtr(&get)));
+        const wide = toWideOrEmptyMut(&buf, node.label);
+        var get = TVITEMW{ .mask = w32.TVIF_TEXT | w32.TVIF_HANDLE, .hItem = items[i], .pszText = @ptrCast(&read), .cchTextMax = read.len };
+        _ = SendMessageW(hwnd, w32.TVM_GETITEMW, 0, @bitCast(@intFromPtr(&get)));
         if (utf16EqlZ(get.pszText, wide)) continue; // unchanged ⇒ no redraw
-        var set = TVITEMW{ .mask = TVIF_TEXT | TVIF_HANDLE, .hItem = items[i], .pszText = wide };
-        _ = SendMessageW(hwnd, TVM_SETITEMW, 0, @bitCast(@intFromPtr(&set)));
+        var set = TVITEMW{ .mask = w32.TVIF_TEXT | w32.TVIF_HANDLE, .hItem = items[i], .pszText = wide };
+        _ = SendMessageW(hwnd, w32.TVM_SETITEMW, 0, @bitCast(@intFromPtr(&set)));
     }
     // The cursor the APP moved (`setCursor`, a bound Signal) reaches the native selection; one unchanged since the last push is left alone.
-    if (tree_plan.cursorToPush(selected, nodes.len, pushed.*)) |row| {
+    if (list_plan.cursorToPush(selected, nodes.len, pushed.*)) |row| {
         g_tree_echo.enter(); // TVN_SELCHANGED (and any TVN_ITEMEXPANDING a reveal raises) is ours, not the user's
         defer g_tree_echo.leave();
-        _ = SendMessageW(hwnd, TVM_SELECTITEM, TVGN_CARET, @bitCast(@intFromPtr(items[row])));
-        pushed.* = @intCast(row);
+        _ = SendMessageW(hwnd, w32.TVM_SELECTITEM, w32.TVGN_CARET, @bitCast(@intFromPtr(items[row])));
+        pushed.* = row;
     }
 }
 
 /// One TVM_GETNEXTITEM navigation step: returns the item in `rel` (TVGN_*) relationship to `from` (null
 /// for TVGN_ROOT), or null when there is none. Centralizes the LRESULT→HTREEITEM cast used by the walk.
 fn nextTreeItem(hwnd: HWND, rel: WPARAM, from: HTREEITEM) HTREEITEM {
-    const r = SendMessageW(hwnd, TVM_GETNEXTITEM, rel, @bitCast(@intFromPtr(from)));
+    const r = SendMessageW(hwnd, w32.TVM_GETNEXTITEM, rel, @bitCast(@intFromPtr(from)));
     if (r == 0) return null;
     return @ptrFromInt(@as(usize, @bitCast(r)));
 }
@@ -2953,8 +2619,8 @@ fn nextTreeItem(hwnd: HWND, rel: WPARAM, from: HTREEITEM) HTREEITEM {
 /// Columns are set once at realize and not re-diffed here (a column-schema change needs a structural rebuild).
 /// The row cursor the APP moved (`setRowCursor`, a bound Signal) is pushed (LVIS_SELECTED|FOCUSED + LVM_ENSUREVISIBLE) under `g_table_echo`;
 /// one unchanged since the last push (`pushed`) is left to the OS, so a user's own click is never fought (01M8SF097).
-fn syncTable(hwnd: HWND, cols: []const prism.ColumnDesc, rows: []const []const []const u8, selected: usize, pushed: *isize) void {
-    const raw = SendMessageW(hwnd, LVM_GETITEMCOUNT, 0, 0);
+fn syncTable(hwnd: HWND, cols: []const prism.ColumnDesc, rows: []const []const []const u8, selected: usize, pushed: *?usize) void {
+    const raw = SendMessageW(hwnd, w32.LVM_GETITEMCOUNT, 0, 0);
     const old_count: usize = if (raw > 0) @intCast(raw) else 0;
     const new_count = rows.len;
     var buf: [512]u16 = undefined;
@@ -2967,12 +2633,12 @@ fn syncTable(hwnd: HWND, cols: []const prism.ColumnDesc, rows: []const []const [
         var ci: usize = 0;
         while (ci < cols.len) : (ci += 1) {
             const cell: []const u8 = if (ci < row.len) row[ci] else "";
-            const wide = toWideMut(&buf, cell) catch continue;
+            const wide = toWideOrEmptyMut(&buf, cell);
             var get = LVITEMW{ .iSubItem = @intCast(ci), .pszText = @ptrCast(&read), .cchTextMax = read.len };
-            _ = SendMessageW(hwnd, LVM_GETITEMTEXTW, ri, @bitCast(@intFromPtr(&get)));
+            _ = SendMessageW(hwnd, w32.LVM_GETITEMTEXTW, ri, @bitCast(@intFromPtr(&get)));
             if (utf16EqlZ(get.pszText, wide)) continue;
-            var set = LVITEMW{ .mask = LVIF_TEXT, .iItem = @intCast(ri), .iSubItem = @intCast(ci), .pszText = wide };
-            _ = SendMessageW(hwnd, LVM_SETITEMTEXTW, ri, @bitCast(@intFromPtr(&set)));
+            var set = LVITEMW{ .mask = w32.LVIF_TEXT, .iItem = @intCast(ri), .iSubItem = @intCast(ci), .pszText = wide };
+            _ = SendMessageW(hwnd, w32.LVM_SETITEMTEXTW, ri, @bitCast(@intFromPtr(&set)));
         }
     }
     // INSERT — new trailing rows (mirrors populateTable's per-row insert + subitem fill).
@@ -2980,50 +2646,50 @@ fn syncTable(hwnd: HWND, cols: []const prism.ColumnDesc, rows: []const []const [
     while (ri < new_count) : (ri += 1) {
         const row = rows[ri];
         const first: []const u8 = if (row.len != 0) row[0] else "";
-        const wide0 = toWideMut(&buf, first) catch continue;
-        var lvi = LVITEMW{ .mask = LVIF_TEXT, .iItem = @intCast(ri), .iSubItem = 0, .pszText = wide0 };
-        _ = SendMessageW(hwnd, LVM_INSERTITEMW, 0, @bitCast(@intFromPtr(&lvi)));
+        const wide0 = toWideOrEmptyMut(&buf, first);
+        var lvi = LVITEMW{ .mask = w32.LVIF_TEXT, .iItem = @intCast(ri), .iSubItem = 0, .pszText = wide0 };
+        _ = SendMessageW(hwnd, w32.LVM_INSERTITEMW, 0, @bitCast(@intFromPtr(&lvi)));
         var ci: usize = 1;
         while (ci < cols.len and ci < row.len) : (ci += 1) {
-            const wide = toWideMut(&buf, row[ci]) catch continue;
-            var sub = LVITEMW{ .mask = LVIF_TEXT, .iItem = @intCast(ri), .iSubItem = @intCast(ci), .pszText = wide };
-            _ = SendMessageW(hwnd, LVM_SETITEMTEXTW, ri, @bitCast(@intFromPtr(&sub)));
+            const wide = toWideOrEmptyMut(&buf, row[ci]);
+            var sub = LVITEMW{ .mask = w32.LVIF_TEXT, .iItem = @intCast(ri), .iSubItem = @intCast(ci), .pszText = wide };
+            _ = SendMessageW(hwnd, w32.LVM_SETITEMTEXTW, ri, @bitCast(@intFromPtr(&sub)));
         }
     }
     // DELETE — removed trailing rows, from the end (so earlier indices stay stable during the loop).
     var k = old_count;
     while (k > new_count) : (k -= 1) {
-        _ = SendMessageW(hwnd, LVM_DELETEITEM, k - 1, 0);
+        _ = SendMessageW(hwnd, w32.LVM_DELETEITEM, k - 1, 0);
     }
-    pushed.* = tree_plan.pushedAfterRows(pushed.*, new_count); // a deleted selected row is no longer selected natively
-    if (tree_plan.cursorToPush(selected, new_count, pushed.*)) |row| {
+    pushed.* = list_plan.pushedAfterRows(pushed.*, new_count); // a deleted selected row is no longer selected natively
+    if (list_plan.cursorToPush(selected, new_count, pushed.*)) |row| {
         g_table_echo.enter(); // the LVN_ITEMCHANGEDs (old row deselected, new one selected) are ours, not the user's
         defer g_table_echo.leave();
-        var st = LVITEMW{ .state = LVIS_SELECTED | LVIS_FOCUSED, .stateMask = LVIS_SELECTED | LVIS_FOCUSED };
-        _ = SendMessageW(hwnd, LVM_SETITEMSTATE, row, @bitCast(@intFromPtr(&st)));
-        _ = SendMessageW(hwnd, LVM_ENSUREVISIBLE, row, 0);
-        pushed.* = @intCast(row);
+        var st = LVITEMW{ .state = w32.LVIS_SELECTED | w32.LVIS_FOCUSED, .stateMask = w32.LVIS_SELECTED | w32.LVIS_FOCUSED };
+        _ = SendMessageW(hwnd, w32.LVM_SETITEMSTATE, row, @bitCast(@intFromPtr(&st)));
+        _ = SendMessageW(hwnd, w32.LVM_ENSUREVISIBLE, row, 0);
+        pushed.* = row;
     }
 }
 
 /// Populate a ToolbarWindow32 with text-only push buttons from a slice of labels (one per child).
-/// Each non-empty label becomes a TBBUTTON with `idCommand = base_id + i` so WM_COMMAND routes
+/// Each non-empty label becomes a TBBUTTON with `idCommand = base_id + n` (n = its index among the non-empty labels) so WM_COMMAND routes
 /// clicks back to the right prism child. Empty labels are skipped (composites / no widget mapping).
-/// TB_BUTTONSTRUCTSIZE MUST precede TB_ADDBUTTONS (gives comctl32 the struct size). Best-effort:
-/// overlong labels are truncated to 255 UTF-16 code units; UTF-8 decode failures skip the button.
+/// TB_BUTTONSTRUCTSIZE MUST precede TB_ADDBUTTONSW (gives comctl32 the struct size). Best-effort:
+/// overlong labels are truncated to 255 UTF-16 code units; invalid UTF-8 gives an empty caption.
 /// Returns the count of buttons actually added (≤ labels.len, capped at MAX_TB_REALIZE_BUTTONS).
 fn populateToolbar(hwnd: HWND, labels: []const []const u8, base_id: i32) usize {
-    // TB_BUTTONSTRUCTSIZE tells comctl32 the size of TBBUTTON (required before TB_ADDBUTTONS).
-    _ = SendMessageW(hwnd, TB_BUTTONSTRUCTSIZE, @sizeOf(TBBUTTON), 0);
+    // TB_BUTTONSTRUCTSIZE tells comctl32 the size of TBBUTTON (required before TB_ADDBUTTONSW).
+    _ = SendMessageW(hwnd, w32.TB_BUTTONSTRUCTSIZE, @sizeOf(TBBUTTON), 0);
     var btns: [MAX_TB_REALIZE_BUTTONS]TBBUTTON = undefined;
     var n: usize = 0;
     // For text-only buttons we set iString to the literal UTF-16 pointer (TB_ADDSTRING alternative).
-    // Use a static buffer per button; TB_ADDBUTTONS reads the pointers synchronously (safe on-stack).
+    // Use a static buffer per button; TB_ADDBUTTONSW reads the pointers synchronously (safe on-stack).
     var label_bufs: [MAX_TB_REALIZE_BUTTONS][256]u16 = undefined;
     const cap = @min(labels.len, MAX_TB_REALIZE_BUTTONS);
     for (labels[0..cap]) |label| {
         if (label.len == 0) continue; // skip blanks (composite children with no widget text)
-        _ = wide_mod.toWide(&label_bufs[n], label) catch continue; // truncated to fit, NUL-terminated
+        _ = wide_mod.toWideOrEmpty(&label_bufs[n], label); // truncated to fit, NUL-terminated; invalid UTF-8 => empty caption
         btns[n] = TBBUTTON{
             .idCommand = base_id + @as(i32, @intCast(n)),
             .iString = @bitCast(@intFromPtr(&label_bufs[n])), // cast *u16 → isize for iString
@@ -3031,63 +2697,84 @@ fn populateToolbar(hwnd: HWND, labels: []const []const u8, base_id: i32) usize {
         n += 1;
     }
     if (n == 0) return 0;
-    _ = SendMessageW(hwnd, TB_ADDBUTTONS, n, @bitCast(@intFromPtr(&btns)));
+    _ = SendMessageW(hwnd, w32.TB_ADDBUTTONSW, n, @bitCast(@intFromPtr(&btns)));
     return n;
 }
 
-/// Insert each toolbar child into the rebar as a REBARBANDINFOW band. `toolbars` is the array of already-realized child ToolBar
-/// HWNDs (one per band) and `captions` are the band label strings. Each band embeds its toolbar as `hwndChild`; the rebar auto-sizes
-/// it. Best-effort per band. `RB_INSERTBAND_W` must be the W message id (see its definition), or captions render as mojibake.
-fn populateRebar(hwnd: HWND, toolbars: []const HWND, captions: []const []const u8) void {
-    const dpi = dpiForWindow(hwnd);
-    const n = @min(toolbars.len, captions.len);
+/// Insert one realized child ToolBar `toolbar` into `rebar` as a REBARBANDINFOW band captioned `caption` (the band label; empty = none). The band
+/// embeds the toolbar as `hwndChild`; the rebar auto-sizes it. Best-effort. `RB_INSERTBAND_W` must be the W message id (see its definition),
+/// or captions render as mojibake.
+fn insertRebarBand(rebar: HWND, toolbar: HWND, caption: []const u8, dpi: u16) void {
     var lbl_buf: [128]u16 = undefined;
-    for (0..n) |i| {
-        const tb_hwnd = toolbars[i];
-        if (tb_hwnd == null) continue;
-        var band = REBARBANDINFOW{
-            .fMask = RBIM_STYLE | RBIM_CHILD | RBIM_CHILDSIZE | RBIM_SIZE,
-            .fStyle = RBBS_CHILDEDGE | RBBS_GRIPPERALWAYS,
-            .hwndChild = tb_hwnd,
-            .cxMinChild = 0, // let the toolbar set its own minimum
-            .cyMinChild = 24, // a default px height, not measured from the toolbar HWND
-            .cx = @intCast(scaleRefPx(200, dpi)), // initial ideal width in px at the reference dpi (user-resizable by the gripper)
-        };
-        // Set band caption if the label is non-empty.
-        if (captions[i].len > 0) {
-            if (toWideMut(&lbl_buf, captions[i])) |wide| {
-                band.fMask |= RBIM_TEXT;
-                band.lpText = wide;
-                band.cch = @intCast(std.mem.len(wide));
-            } else |_| {}
-        }
-        // Append (wParam = 0xFFFFFFFF = append at end).
-        _ = SendMessageW(hwnd, RB_INSERTBAND_W, 0xFFFFFFFF, @bitCast(@intFromPtr(&band)));
+    var band = REBARBANDINFOW{
+        .fMask = w32.RBIM_STYLE | w32.RBIM_CHILD | w32.RBIM_CHILDSIZE | w32.RBIM_SIZE,
+        .fStyle = w32.RBBS_CHILDEDGE | w32.RBBS_GRIPPERALWAYS,
+        .hwndChild = toolbar,
+        .cxMinChild = 0, // let the toolbar set its own minimum
+        .cyMinChild = @intCast(scaleRefPx(24, dpi)), // a default height at the reference dpi, not measured from the toolbar HWND
+        .cx = @intCast(scaleRefPx(200, dpi)), // initial ideal width in px at the reference dpi (user-resizable by the gripper)
+    };
+    // Set band caption if the label is non-empty.
+    if (caption.len > 0) {
+        if (toWideMut(&lbl_buf, caption)) |wide| {
+            band.fMask |= w32.RBIM_TEXT;
+            band.lpText = wide;
+            band.cch = @intCast(std.mem.len(wide));
+        } else |_| {}
     }
+    // Append (wParam = 0xFFFFFFFF = append at end).
+    _ = SendMessageW(rebar, w32.RB_INSERTBAND_W, 0xFFFFFFFF, @bitCast(@intFromPtr(&band)));
 }
 
-/// The EDIT's live text as UTF-8, sized from `GetWindowTextLengthW` (a stack buffer when it fits, an allocation when not; the
-/// caller `deinit`s with `page_allocator`). null when the read fails or the text is not valid UTF-16.
-fn readEditText(hwnd: HWND, wstack: []u16, ustack: []u8) ?edit_plan.Narrow {
+/// The EDIT's live text as UTF-8, sized from `GetWindowTextLengthW` (inline when it fits, an allocation when not; the caller
+/// `deinit`s with `page_allocator`). null when the read fails or the text is not valid UTF-16.
+fn readEditText(hwnd: HWND) ?wide_mod.Narrow {
+    var wstack: [512]u16 = undefined;
     const len = GetWindowTextLengthW(hwnd);
     if (len < 0) return null;
     const units: usize = @intCast(len);
     const gpa = std.heap.page_allocator;
     const heap: ?[]u16 = if (units + 1 > wstack.len) gpa.alloc(u16, units + 1) catch return null else null;
     defer if (heap) |h| gpa.free(h);
-    const buf: []u16 = heap orelse wstack;
+    const buf: []u16 = heap orelse &wstack;
     const got = GetWindowTextW(hwnd, buf.ptr, @intCast(buf.len)); // copies at most `units` (the text may have shrunk since)
     if (got < 0) return null;
-    return edit_plan.Narrow.init(ustack, buf[0..@intCast(got)], gpa) catch null;
+    return wide_mod.Narrow.init(buf[0..@intCast(got)], gpa) catch null;
 }
 
-/// True when the EDIT's text differs from `shown` (the model's push): a read failure counts as "push".
-fn editNeedsPush(hwnd: HWND, shown: []const u8) bool {
-    var wbuf: [512]u16 = undefined;
-    var ubuf: [1536]u8 = undefined;
-    const text = readEditText(hwnd, &wbuf, &ubuf) orelse return true;
+/// `text` in LF form: itself when it has no `\r\n`, else a normalised copy (in `scratch`, or allocated when longer).
+const LfView = struct {
+    s: []const u8,
+    heap: ?[]u8 = null,
+
+    fn deinit(self: LfView, gpa: std.mem.Allocator) void {
+        if (self.heap) |h| gpa.free(h);
+    }
+};
+
+/// Null on OOM.
+fn lfView(text: []const u8, scratch: []u8, gpa: std.mem.Allocator) ?LfView {
+    if (std.mem.find(u8, text, "\r\n") == null) return .{ .s = text };
+    const heap: ?[]u8 = if (text.len > scratch.len) (gpa.alloc(u8, text.len) catch return null) else null;
+    const dst: []u8 = heap orelse scratch;
+    @memcpy(dst[0..text.len], text);
+    return .{ .s = edit_plan.crlfToLf(dst[0..text.len]), .heap = heap };
+}
+
+/// True when the EDIT's text differs from `shown` (the model's push): a read failure counts as "push". A `.textarea` compares in LF
+/// (its EDIT holds CRLF, the model speaks LF); an out-of-memory comparison also counts as "push".
+fn editNeedsPush(hwnd: HWND, kind: prism.WidgetKind, shown: []const u8) bool {
+    const text = readEditText(hwnd) orelse return true;
     defer text.deinit(std.heap.page_allocator);
-    return edit_plan.needsPush(text.s, shown);
+    if (kind != .textarea) return edit_plan.needsPush(text.text(), shown);
+    var s1: [1536]u8 = undefined;
+    var s2: [1536]u8 = undefined;
+    const gpa = std.heap.page_allocator;
+    const native_lf = lfView(text.text(), &s1, gpa) orelse return true;
+    defer native_lf.deinit(gpa);
+    const shown_lf = lfView(shown, &s2, gpa) orelse return true;
+    defer shown_lf.deinit(gpa);
+    return edit_plan.needsPush(native_lf.s, shown_lf.s);
 }
 
 /// The glyph a created-ES_PASSWORD EDIT draws in this process, probed once with a hidden masked EDIT under `parent` (a field
@@ -3095,31 +2782,29 @@ fn editNeedsPush(hwnd: HWND, shown: []const u8) bool {
 fn maskChar(parent: HWND, hinst: HINSTANCE) u16 {
     if (g_mask_char != 0) return g_mask_char;
     var reply: usize = 0;
-    const probe = CreateWindowExW(0, cls_edit, std.unicode.utf8ToUtf16LeStringLiteral("").ptr, WS_CHILD | ES_PASSWORD, 0, 0, 0, 0, parent, null, hinst, null);
+    const probe = CreateWindowExW(0, cls_edit, std.unicode.utf8ToUtf16LeStringLiteral("").ptr, w32.WS_CHILD | w32.ES_PASSWORD, 0, 0, 0, 0, parent, null, hinst, null);
     if (probe != null) {
-        reply = @bitCast(SendMessageW(probe, EM_GETPASSWORDCHAR, 0, 0));
+        reply = @bitCast(SendMessageW(probe, w32.EM_GETPASSWORDCHAR, 0, 0));
         _ = DestroyWindow(probe);
     }
     g_mask_char = edit_plan.defaultMaskChar(reply);
     return g_mask_char;
 }
 
-const TCM_ADJUSTRECT: UINT = TCM_FIRST + 40; // 0x1328: wParam FALSE = window rect -> display rect, in place
-
 /// The display-rect inset a `.tab` realized under `parent` with `font` will have (`TCM_ADJUSTRECT` on a hidden one-tab probe of
 /// the same class and style, destroyed before returning), or null when the probe fails, which keeps `TabControl`'s estimate. The
 /// inset is a function of the comctl32 version, the theme, the font and the DPI, none of which the static `PixelMetrics` know:
 /// measured on Windows 2026-12-03 it was 4/22/4/4 at 96 dpi (the estimate: 3 px frame, 17 px strip) and 4/38/4/4 at 216 dpi.
 fn tabDisplayInset(parent: HWND, hinst: HINSTANCE, font: HFONT) ?prism.TabDisplayInset {
-    const probe = CreateWindowExW(0, cls_tab, std.unicode.utf8ToUtf16LeStringLiteral(""), mappedClass(.tab)[1] & ~WS_VISIBLE, 0, 0, tab_page.probe_w, tab_page.probe_h, parent, null, hinst, null);
+    const probe = CreateWindowExW(0, cls_tab, std.unicode.utf8ToUtf16LeStringLiteral(""), mappedClass(.tab)[1] & ~w32.WS_VISIBLE, 0, 0, tab_page.probe_w, tab_page.probe_h, parent, null, hinst, null);
     if (probe == null) return null;
     defer _ = DestroyWindow(probe);
-    if (font) |f| _ = SendMessageW(probe, WM_SETFONT, @intFromPtr(f), 0);
+    if (font) |f| _ = SendMessageW(probe, w32.WM_SETFONT, @intFromPtr(f), 0);
     var title = [_:0]u16{ 'A', 'g' };
-    var item = TCITEMW{ .mask = TCIF_TEXT, .pszText = &title };
-    if (SendMessageW(probe, TCM_INSERTITEMW, 0, @bitCast(@intFromPtr(&item))) < 0) return null;
+    var item = TCITEMW{ .mask = w32.TCIF_TEXT, .pszText = &title };
+    if (SendMessageW(probe, w32.TCM_INSERTITEMW, 0, @bitCast(@intFromPtr(&item))) < 0) return null;
     var rc = RECT{ .left = 0, .top = 0, .right = tab_page.probe_w, .bottom = tab_page.probe_h };
-    _ = SendMessageW(probe, TCM_ADJUSTRECT, 0, @bitCast(@intFromPtr(&rc)));
+    _ = SendMessageW(probe, w32.TCM_ADJUSTRECT, 0, @bitCast(@intFromPtr(&rc)));
     return tab_page.insetFromAdjusted(rc.left, rc.top, rc.right, rc.bottom);
 }
 
@@ -3130,54 +2815,54 @@ fn tabDisplayInset(parent: HWND, hinst: HINSTANCE, font: HFONT) ?prism.TabDispla
 /// reason. Returns `{ class_name, style_dword }`.
 fn mappedClass(kind: prism.WidgetKind) struct { [*:0]const u16, DWORD } {
     return switch (kind) {
-        .label => .{ cls_static, WS_CHILD | WS_VISIBLE | SS_LEFT },
-        .button => .{ cls_button, WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON },
-        .checkbox => .{ cls_button, WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX },
-        .edit => .{ cls_edit, WS_CHILD | WS_VISIBLE | WS_BORDER | ES_LEFT | ES_AUTOHSCROLL },
+        .label => .{ cls_static, w32.WS_CHILD | w32.WS_VISIBLE | w32.SS_LEFT },
+        .button => .{ cls_button, w32.WS_CHILD | w32.WS_VISIBLE | w32.BS_PUSHBUTTON },
+        .checkbox => .{ cls_button, w32.WS_CHILD | w32.WS_VISIBLE | w32.BS_AUTOCHECKBOX },
+        .edit => .{ cls_edit, w32.WS_CHILD | w32.WS_VISIBLE | w32.WS_BORDER | w32.ES_LEFT | w32.ES_AUTOHSCROLL },
         // A multi-line EDIT: the SAME "EDIT" class as `.edit`, distinguished by style (ES_MULTILINE, ES_AUTOVSCROLL + WS_VSCROLL,
         // ES_WANTRETURN so Enter inserts a newline rather than firing a dialog default button), as `.numericupdown` reuses
         // `cls_edit` under a different kind: the win32 CLASS is shared, the STYLE and kind-specific behavior are not.
-        .textarea => .{ cls_edit, WS_CHILD | WS_VISIBLE | WS_BORDER | WS_VSCROLL | ES_LEFT | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN },
-        .progress => .{ cls_progress, WS_CHILD | WS_VISIBLE },
+        .textarea => .{ cls_edit, w32.WS_CHILD | w32.WS_VISIBLE | w32.WS_BORDER | w32.WS_VSCROLL | w32.ES_LEFT | w32.ES_MULTILINE | w32.ES_AUTOVSCROLL | w32.ES_WANTRETURN },
+        .progress => .{ cls_progress, w32.WS_CHILD | w32.WS_VISIBLE },
         // A self-managing radio (mutual exclusion within its WS_GROUP run); BM_SETCHECK syncs it.
-        .radio => .{ cls_button, WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON | WS_GROUP },
+        .radio => .{ cls_button, w32.WS_CHILD | w32.WS_VISIBLE | w32.BS_AUTORADIOBUTTON | w32.WS_GROUP },
         // A captioned 3D frame; the caption is the window text (spec.text).
-        .group => .{ cls_button, WS_CHILD | WS_VISIBLE | BS_GROUPBOX },
+        .group => .{ cls_button, w32.WS_CHILD | w32.WS_VISIBLE | w32.BS_GROUPBOX },
         // A horizontal slider; range + pos set after create (TBM_SETRANGE/SETPOS).
-        .slider => .{ cls_trackbar, WS_CHILD | WS_VISIBLE | TBS_NOTICKS },
+        .slider => .{ cls_trackbar, w32.WS_CHILD | w32.WS_VISIBLE | w32.TBS_NOTICKS },
         // A non-editable dropdown; items added + selection set after create (CB_ADDSTRING/SETCURSEL).
-        .combo => .{ cls_combo, WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL },
+        .combo => .{ cls_combo, w32.WS_CHILD | w32.WS_VISIBLE | w32.CBS_DROPDOWNLIST | w32.WS_VSCROLL },
         // A scrollable single-select row list; items added after create (LB_ADDSTRING).
-        .listbox => .{ cls_listbox, WS_CHILD | WS_VISIBLE | WS_BORDER | LBS_NOTIFY | WS_VSCROLL },
+        .listbox => .{ cls_listbox, w32.WS_CHILD | w32.WS_VISIBLE | w32.WS_BORDER | w32.LBS_NOTIFY | w32.WS_VSCROLL },
         // A tab strip; one TCITEMW per page-title inserted after create.
-        .tab => .{ cls_tab, WS_CHILD | WS_VISIBLE },
+        .tab => .{ cls_tab, w32.WS_CHILD | w32.WS_VISIBLE },
         // A bottom-docked status strip; parts + per-part text set after create (SB_SETPARTS/SETTEXTW).
         // CCS_BOTTOM auto-docks it to the window's bottom (the OS sizes it across the width), so its
         // arranged rect is advisory — the status bar ignores it and docks itself.
-        .statusbar => .{ cls_status, WS_CHILD | WS_VISIBLE | SBARS_SIZEGRIP | SBARS_TOOLTIPS | CCS_BOTTOM },
+        .statusbar => .{ cls_status, w32.WS_CHILD | w32.WS_VISIBLE | w32.SBARS_SIZEGRIP | w32.SBARS_TOOLTIPS | w32.CCS_BOTTOM },
         // A hierarchical node forest; the projected node tree is inserted after create (TVM_INSERTITEMW).
-        .tree => .{ cls_treeview, WS_CHILD | WS_VISIBLE | WS_BORDER | TVS_HASBUTTONS | TVS_HASLINES | TVS_LINESATROOT },
+        .tree => .{ cls_treeview, w32.WS_CHILD | w32.WS_VISIBLE | w32.WS_BORDER | w32.TVS_HASBUTTONS | w32.TVS_HASLINES | w32.TVS_LINESATROOT },
         // A columned data grid in report mode; columns + rows inserted after create (LVM_INSERT*).
-        .table => .{ cls_listview, WS_CHILD | WS_VISIBLE | WS_BORDER | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS },
+        .table => .{ cls_listview, w32.WS_CHILD | w32.WS_VISIBLE | w32.WS_BORDER | w32.LVS_REPORT | w32.LVS_SINGLESEL | w32.LVS_SHOWSELALWAYS },
         // A standalone scrollbar; SBS_HORZ/SBS_VERT selected at realize time from spec.horizontal.
         // Range + page set after create via SetScrollInfo. WM_HSCROLL/WM_VSCROLL drive the value.
-        .scrollbar => .{ cls_scrollbar, WS_CHILD | WS_VISIBLE }, // axis style added in realize
+        .scrollbar => .{ cls_scrollbar, w32.WS_CHILD | w32.WS_VISIBLE }, // axis style added in realize
         // A NumericUpDown: two HWNDs (buddy EDIT + msctls_updown32 spinner). `mappedClass` returns the
         // EDIT class so the standard realize path creates the buddy at the arranged rect; realize then
         // creates the updown SEPARATELY and calls UDM_SETBUDDY to link + auto-position them.
-        .numericupdown => .{ cls_edit, WS_CHILD | WS_VISIBLE | WS_BORDER | ES_LEFT },
+        .numericupdown => .{ cls_edit, w32.WS_CHILD | w32.WS_VISIBLE | w32.WS_BORDER | w32.ES_LEFT },
         // A toolbar button strip: ToolbarWindow32, flat + text-only (TBSTYLE_FLAT | TBSTYLE_LIST).
-        // CCS_NODIVIDER suppresses the top divider. Buttons added after create via TB_ADDBUTTONS.
+        // CCS_NODIVIDER suppresses the top divider. Buttons added after create via TB_ADDBUTTONSW.
         // The children are NOT separately realized; realize returns early after populating the HWND.
-        .toolbar => .{ cls_toolbar, WS_CHILD | WS_VISIBLE | TBSTYLE_FLAT | TBSTYLE_LIST | CCS_NODIVIDER },
+        .toolbar => .{ cls_toolbar, w32.WS_CHILD | w32.WS_VISIBLE | w32.TBSTYLE_FLAT | w32.TBSTYLE_LIST | w32.CCS_NODIVIDER },
         // A rebar container band: ReBarWindow32 hosting child ToolBars as bands.
         // RBS_VARHEIGHT allows per-band heights; RBS_BANDBORDERS adds inter-band separators.
         // Child toolbars are inserted as bands via RB_INSERTBAND_W after create.
-        .rebar => .{ cls_rebar, WS_CHILD | WS_VISIBLE | RBS_VARHEIGHT | RBS_BANDBORDERS },
+        .rebar => .{ cls_rebar, w32.WS_CHILD | w32.WS_VISIBLE | w32.RBS_VARHEIGHT | w32.RBS_BANDBORDERS },
         // A scroll host: a plain custom-class child window with its OWN frame scrollbars. WS_CLIPCHILDREN
         // matters here (unlike most other kinds) — this window hosts REAL native children (its re-parented
         // subtree), so it must not paint over them during its own erase/redraw.
-        .scrollviewer => .{ cls_scrollhost, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_HSCROLL | WS_VSCROLL },
+        .scrollviewer => .{ cls_scrollhost, w32.WS_CHILD | w32.WS_VISIBLE | w32.WS_CLIPCHILDREN | w32.WS_HSCROLL | w32.WS_VSCROLL },
         // Popup-family kinds and Tooltip are OWNED surfaces, not fixed-class WS_CHILD widgets: `realize()` returns before
         // calling this, so the arm is dead. It stays (rather than an `else`) so a genuinely new `WidgetKind` still
         // cannot fall through unmapped.
@@ -3185,11 +2870,11 @@ fn mappedClass(kind: prism.WidgetKind) struct { [*:0]const u16, DWORD } {
     };
 }
 
-/// Layout probe (off by default): a host app sets this (e.g. a `--layout-debug` flag) to dump the
+/// Layout probe (off by default), driven only by `PRISM_WIN32_DEBUG_LAYOUT=1` (`refreshDebugLayoutFlag`): dumps the
 /// arranged rect tree to stderr on every present/relayout — the measured answer to "which rect is
 /// wrong" when native geometry misbehaves on a machine you can't attach to (console-subsystem exes
-/// show stderr in the launching terminal).
-pub var debug_layout: bool = false;
+/// show stderr in the launching terminal). No host writes it: the variable is the one switch.
+var debug_layout: bool = false;
 
 /// Turn the layout dump on from the environment (`PRISM_WIN32_DEBUG_LAYOUT=1`): a diagnostic nothing can switch on does not
 /// exist (Enix's debugging.md §Diagnostic integrity: every diagnostic must be ABLE to fire). Read once per `present`; a
@@ -3208,15 +2893,87 @@ fn dumpRects(c: *prism.Control, depth: usize) void {
     const r = c.rect;
     const d = c.desired;
     std.debug.print("[layout] {s}rect x={d} y={d} w={d} h={d} (desired {d}x{d}, od={}, widget={})\n", .{
-        pad[0..@min(depth * 2, pad.len)], r.x,                     r.y, r.w, r.h, d.w, d.h,
-        c.vtable.owner_draw,              c.vtable.widget != null,
+        pad[0..@min(depth * 2, pad.len)], r.x,                 r.y, r.w, r.h, d.w, d.h,
+        c.isOwnerDraw(),                  c.hasNativeWidget(),
     });
     for (c.vtable.children(c)) |k| dumpRects(k, depth + 1);
+}
+
+/// The tables a menu bar build fills (`Window.setMenu` builds into one and commits it on success).
+const MenuBuild = struct {
+    n_cmds: usize = 0,
+    cmds: [MAX_MENU_COMMANDS]MenuCommand = undefined,
+    n_opens: usize = 0,
+    opens: [MAX_MENU_OPENS]MenuOpenHook = undefined,
+    n_accels: usize = 0,
+    accels: [MAX_ACCELS]ACCEL = undefined,
+
+    /// Record an Alt-mnemonic accelerator (`&Open` ⇒ Alt-O) for a leaf command id, if the label has a
+    /// mnemonic and the table isn't full + the VK is representable. Best-effort (overflow / non-letter
+    /// mnemonics are silently skipped — the menu still navigates natively).
+    fn recordAccel(self: *MenuBuild, label: []const u8, cmd_id: u16) void {
+        if (self.n_accels >= MAX_ACCELS) return;
+        const m = menu_mod.mnemonicOf(label) orelse return; // ASCII-lowercased mnemonic char, or none
+        // The VK code for a letter/digit is its ASCII UPPERCASE form (VK_A == 'A' == 0x41, VK_0 == '0').
+        const vk: u16 = std.ascii.toUpper(m);
+        self.accels[self.n_accels] = .{ .fVirt = w32.FVIRTKEY | w32.FALT, .key = vk, .cmd = cmd_id };
+        self.n_accels += 1;
+    }
+};
+
+/// Append the neutral `items` into the win32 `hmenu` (preorder): a separator → MF_SEPARATOR; a branch →
+/// a CreatePopupMenu recursed into, then MF_POPUP|MF_STRING; a leaf → MF_STRING with a fresh command id.
+/// USER32 parses the raw `&`-bearing label natively (so Alt-mnemonics work), so we pass `label` straight
+/// through. The neutral `parseMnemonic` stays available for backends that draw their own menus. A popup that is not
+/// yet appended to `hmenu` when something fails is destroyed here; one that is appended dies with its menu.
+fn appendMenuItems(b: *MenuBuild, hmenu: HMENU, items: []const menu_mod.MenuItem) !void {
+    var buf: [256]u16 = undefined;
+    for (items) |it| {
+        if (it.isSeparator()) {
+            _ = AppendMenuW(hmenu, w32.MF_SEPARATOR, 0, null);
+            continue;
+        }
+        const label = toWide(&buf, it.label) catch continue; // a bad label ⇒ skip this item
+        if (it.isBranch()) {
+            const popup = CreatePopupMenu() orelse return error.CreateMenuFailed;
+            errdefer _ = DestroyMenu(popup);
+            try appendMenuItems(b, popup, it.children); // recurse: nested submenus supported
+            if (AppendMenuW(hmenu, w32.MF_POPUP | w32.MF_STRING, @intFromPtr(popup), label) == 0) return error.CreateMenuFailed;
+            // Record the branch's on_open hook so WM_INITMENUPOPUP can fire it.
+            if (it.on_open) |cb| {
+                if (b.n_opens < MAX_MENU_OPENS) {
+                    b.opens[b.n_opens] = .{
+                        .popup = popup,
+                        .on_open = cb,
+                        .ctx = it.on_open_ctx orelse it.ctx,
+                    };
+                    b.n_opens += 1;
+                }
+            }
+        } else {
+            // a leaf: assign a command id (MENU_ID_BASE + table index); record its action for routing
+            if (b.n_cmds >= MAX_MENU_COMMANDS) return error.MenuFull;
+            const id: UINT_PTR = MENU_ID_BASE + b.n_cmds;
+            if (it.action) |act| {
+                b.cmds[b.n_cmds] = .{ .action = act, .ctx = it.ctx };
+            } else {
+                b.cmds[b.n_cmds] = .{ .action = noopMenuAction, .ctx = null };
+            }
+            b.n_cmds += 1;
+            // Record an Alt-mnemonic accelerator for an action-bearing leaf (Alt-O fires `&Open`'s
+            // command directly, even from a focused child). Action-less leaves get no accelerator.
+            if (it.action != null) b.recordAccel(it.label, @intCast(id));
+            _ = AppendMenuW(hmenu, w32.MF_STRING, id, label);
+        }
+    }
 }
 
 pub const Window = struct {
     hwnd: HWND,
     hinst: HINSTANCE,
+    /// Where this window's entry heap data (owner-draw, scroll-host, sash and LISTBOX-hook records) comes from and goes back to. The page
+    /// allocator; a test sets the leak-checking one right after `open` to see that every teardown path frees what its realize allocated.
+    heap: std.mem.Allocator = std.heap.page_allocator,
     root: ?*prism.Control = null, // the projected tree (for resize relayout)
     n_widgets: usize = 0,
     widgets: [MAX_WIDGETS]WidgetEntry = undefined, // control → child-HWND map (resize + WM_COMMAND)
@@ -3264,12 +3021,12 @@ pub const Window = struct {
     tooltip_hwnd: HWND = null,
     tooltip_shown: bool = false,
     // Native-mode keyboard routing: a keypress on the TOP-LEVEL window routes through this ring like the terminal loop's
-    // `ring.handleKey` (same u21 codes), so cell-composite controls are typeable. Native child widgets hold their own
+    // `ring.handleKey` (same keystrokes), so cell-composite controls are typeable. Native child widgets hold their own
     // focus and never bubble WM_CHAR here, so the two paths cannot fight.
     focus_ring: ?*prism.FocusRing = null,
     // WM_CHAR delivers UTF-16 code units: a supplementary-plane char arrives as two messages (high then
-    // low surrogate); the high half parks here until its partner folds both into one u21.
-    pending_high_surrogate: u16 = 0,
+    // low surrogate); wgz's assembler folds them into one u21 and is reset on WM_KILLFOCUS.
+    chars: input.Utf16Assembler = .{},
     /// The key-edge pairing table (`prism.KeyEdges`): which control consumed each held physical key, so its up
     /// reaches it whatever has focus by then. Fed from `pumpUntilClosed` (`onKeyEdge`), emptied on WM_KILLFOCUS.
     key_edges: prism.KeyEdges = .{},
@@ -3312,6 +3069,8 @@ pub const Window = struct {
     /// Re-entrancy guard: the reconcile runs from `sync`, which the OS menu's own modal loop re-enters
     /// through the sync timer. One reconcile at a time.
     reconciling: bool = false,
+    /// Set by a reconcile requested while one is running (`reconcileOverlay`); the running one loops on it.
+    reconcile_again: bool = false,
 
     /// Open a top-level window with the native title bar. `title` is the caption text; `width`/`height`
     /// are the outer window size in pixels. Shows the window; call `pumpUntilClosed` to run it.
@@ -3319,30 +3078,28 @@ pub const Window = struct {
         refreshDebugLayoutFlag();
         const hinst = GetModuleHandleW(null);
         ensureCommonControls(); // load comctl32's tab/trackbar/status + tree/list classes before any create
-        if (!class_registered) {
-            const wc = WNDCLASSEXW{
-                .cbSize = @sizeOf(WNDCLASSEXW),
-                .lpfnWndProc = wndProc,
-                .hInstance = hinst,
-                .hCursor = LoadCursorW(null, @ptrFromInt(IDC_ARROW)),
-                .hbrBackground = @ptrFromInt(COLOR_BTNFACE + 1), // 3D-face brush: the correct dialog/panel default (OS-themed)
-                .lpszClassName = class_name,
-            };
-            if (RegisterClassExW(&wc) == 0) return error.RegisterClassFailed;
-            class_registered = true;
-        }
+        const wc = WNDCLASSEXW{
+            .cbSize = @sizeOf(WNDCLASSEXW),
+            .lpfnWndProc = wndProc,
+            .hInstance = hinst,
+            .hCursor = LoadCursorW(null, @ptrFromInt(w32.IDC_ARROW)),
+            .hbrBackground = @ptrFromInt(w32.COLOR_BTNFACE + 1), // 3D-face brush: the correct dialog/panel default (OS-themed)
+            .lpszClassName = class_name,
+        };
+        if (!registerClassOnce(wc, &class_registered)) return error.RegisterClassFailed;
         var title_buf: [256]u16 = undefined;
         // PMv2 is held for the WINDOW'S WHOLE LIFE on this thread (restored in `deinit`), not bracketed around CreateWindowEx: DPI
         // virtualization is a property of the CALLING THREAD too, so an unaware thread's `GetClientRect` on an aware window returns virtualized
         // coordinates (measured at 216 dpi: 1080x576 read as 467x220, collapsing the last three controls). Thread-scoped: prism must not re-scale a host's windows.
         const prev_dpi_ctx = enterPerMonitorV2();
+        errdefer restoreDpiContext(prev_dpi_ctx); // a failed `open` must not leave the host thread in PMv2
         const hwnd = CreateWindowExW(
             0,
             class_name,
             try toWide(&title_buf, title),
-            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
+            w32.WS_OVERLAPPEDWINDOW | w32.WS_CLIPCHILDREN,
+            w32.CW_USEDEFAULT,
+            w32.CW_USEDEFAULT,
             width,
             height,
             null,
@@ -3356,9 +3113,9 @@ pub const Window = struct {
         // virtualizes them, so scale the OUTER size (the OS scales the non-client chrome by the same factor, so
         // outer = client + chrome scales uniformly). Resize BEFORE ShowWindow so there is no visible snap.
         if (dpi != prism.PixelMetrics.reference_dpi) {
-            _ = SetWindowPos(hwnd, null, 0, 0, scaleRefPx(width, dpi), scaleRefPx(height, dpi), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            _ = SetWindowPos(hwnd, null, 0, 0, scaleRefPx(width, dpi), scaleRefPx(height, dpi), w32.SWP_NOMOVE | w32.SWP_NOZORDER | w32.SWP_NOACTIVATE);
         }
-        _ = ShowWindow(hwnd, SW_SHOW);
+        _ = ShowWindow(hwnd, w32.SW_SHOW);
         _ = UpdateWindow(hwnd);
         return .{
             .hwnd = hwnd,
@@ -3385,23 +3142,28 @@ pub const Window = struct {
     /// entries; each branch becomes a popup submenu, each leaf a command). Attaches it via `SetMenu`. Leaf
     /// command ids are namespaced at MENU_ID_BASE+ (above the widget id range) and routed by `onMenuCommand`
     /// on WM_COMMAND. A leaf with no `action` is still shown but does nothing (id reserved, action null →
-    /// not recorded, so it's inert). Call after `open`, once: a rebuild must `DestroyMenu` the old bar first. Returns
-    /// `error.MenuFull` if the model exceeds MAX_MENU_COMMANDS.
+    /// not recorded, so it's inert). May be called again to rebuild: the new bar and its tables are built aside and committed
+    /// only once `SetMenu` took the bar, then the old bar is destroyed (this window owns `hmenu`; the caller never destroys
+    /// it), so a failed rebuild leaves the previous menu working and leaks nothing. Returns `error.MenuFull` if the model
+    /// exceeds MAX_MENU_COMMANDS.
     pub fn setMenu(self: *Window, items: []const menu_mod.MenuItem) !void {
-        self.n_menu_cmds = 0;
-        self.n_accels = 0;
-        self.n_menu_opens = 0;
-        if (self.haccel) |h| {
-            _ = DestroyAcceleratorTable(h); // rebuild: drop the prior table
-            self.haccel = null;
-        }
+        var build = MenuBuild{};
         const bar = CreateMenu() orelse return error.CreateMenuFailed;
-        try self.appendItems(bar, items);
-        if (SetMenu(self.hwnd, bar) == 0) {
-            _ = DestroyMenu(bar);
-            return error.SetMenuFailed;
-        }
+        errdefer _ = DestroyMenu(bar); // destroys every popup already appended to it
+        try appendMenuItems(&build, bar, items);
+        if (SetMenu(self.hwnd, bar) == 0) return error.SetMenuFailed;
+        // Committed: the old bar is no longer attached, so it (and its popups) go now; the tables and accelerators swap in.
+        const old = self.hmenu;
         self.hmenu = bar;
+        if (old) |m| _ = DestroyMenu(m);
+        self.n_menu_cmds = build.n_cmds;
+        self.menu_cmds = build.cmds;
+        self.n_menu_opens = build.n_opens;
+        self.menu_opens = build.opens;
+        self.n_accels = build.n_accels;
+        self.accels = build.accels;
+        if (self.haccel) |h| _ = DestroyAcceleratorTable(h);
+        self.haccel = null;
         self.buildAccelTable(); // make Alt-<letter> for each command mnemonic fire its WM_COMMAND
     }
 
@@ -3410,63 +3172,6 @@ pub const Window = struct {
     fn buildAccelTable(self: *Window) void {
         if (self.n_accels == 0) return;
         self.haccel = CreateAcceleratorTableW(self.accels[0..self.n_accels].ptr, @intCast(self.n_accels));
-    }
-
-    /// Record an Alt-mnemonic accelerator (`&Open` ⇒ Alt-O) for a leaf command id, if the label has a
-    /// mnemonic and the table isn't full + the VK is representable. Best-effort (overflow / non-letter
-    /// mnemonics are silently skipped — the menu still navigates natively).
-    fn recordAccel(self: *Window, label: []const u8, cmd_id: u16) void {
-        if (self.n_accels >= MAX_ACCELS) return;
-        const m = menu_mod.mnemonicOf(label) orelse return; // ASCII-lowercased mnemonic char, or none
-        // The VK code for a letter/digit is its ASCII UPPERCASE form (VK_A == 'A' == 0x41, VK_0 == '0').
-        const vk: u16 = std.ascii.toUpper(m);
-        self.accels[self.n_accels] = .{ .fVirt = FVIRTKEY | FALT, .key = vk, .cmd = cmd_id };
-        self.n_accels += 1;
-    }
-
-    /// Append the neutral `items` into the win32 `hmenu` (preorder): a separator → MF_SEPARATOR; a branch →
-    /// a CreatePopupMenu recursed into, then MF_POPUP|MF_STRING; a leaf → MF_STRING with a fresh command id.
-    /// USER32 parses the raw `&`-bearing label natively (so Alt-mnemonics work), so we pass `label` straight
-    /// through. The neutral `parseMnemonic` stays available for backends that draw their own menus.
-    fn appendItems(self: *Window, hmenu: HMENU, items: []const menu_mod.MenuItem) !void {
-        var buf: [256]u16 = undefined;
-        for (items) |it| {
-            if (it.isSeparator()) {
-                _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, null);
-                continue;
-            }
-            const label = toWide(&buf, it.label) catch continue; // a bad label ⇒ skip this item
-            if (it.isBranch()) {
-                const popup = CreatePopupMenu() orelse return error.CreateMenuFailed;
-                try self.appendItems(popup, it.children); // recurse: nested submenus supported
-                _ = AppendMenuW(hmenu, MF_POPUP | MF_STRING, @intFromPtr(popup), label);
-                // Record the branch's on_open hook so WM_INITMENUPOPUP can fire it.
-                if (it.on_open) |cb| {
-                    if (self.n_menu_opens < MAX_MENU_OPENS) {
-                        self.menu_opens[self.n_menu_opens] = .{
-                            .popup = popup,
-                            .on_open = cb,
-                            .ctx = it.on_open_ctx orelse it.ctx,
-                        };
-                        self.n_menu_opens += 1;
-                    }
-                }
-            } else {
-                // a leaf: assign a command id (MENU_ID_BASE + table index); record its action for routing
-                if (self.n_menu_cmds >= MAX_MENU_COMMANDS) return error.MenuFull;
-                const id: UINT_PTR = MENU_ID_BASE + self.n_menu_cmds;
-                if (it.action) |act| {
-                    self.menu_cmds[self.n_menu_cmds] = .{ .action = act, .ctx = it.ctx };
-                } else {
-                    self.menu_cmds[self.n_menu_cmds] = .{ .action = noopMenuAction, .ctx = null };
-                }
-                self.n_menu_cmds += 1;
-                // Record an Alt-mnemonic accelerator for an action-bearing leaf (Alt-O fires `&Open`'s
-                // command directly, even from a focused child). Action-less leaves get no accelerator.
-                if (it.action != null) self.recordAccel(it.label, @intCast(id));
-                _ = AppendMenuW(hmenu, MF_STRING, id, label);
-            }
-        }
     }
 
     /// A menu command id (≥ MENU_ID_BASE) fired: run its recorded action. Out-of-range ⇒ ignored.
@@ -3490,26 +3195,32 @@ pub const Window = struct {
     }
 
     /// Project a prism `Control` tree into native child widgets. Lay the tree out in pixels against the
-    /// client area, then walk it: each control that maps to a native widget (`vtable.widget`) becomes a
+    /// client area, then walk it: each control that maps to a native widget (`nativeWidget()`) becomes a
     /// child HWND at its arranged rect; LAYOUT-ONLY controls (panels, decorators) make no HWND — they
     /// only position their children. Records the control→HWND map so resize can reflow and WM_COMMAND can
-    /// route. Call once; resizing thereafter is handled by `relayout`.
-    pub fn present(self: *Window, root: *prism.Control) !void {
+    /// route. Resizing thereafter is handled by `relayout`; presenting again replaces the realization (below).
+    ///
+    /// A second `present` first tears the first realization down (every entry's window and heap), then realizes the new tree: a host that
+    /// re-presents after swapping its model is a legitimate use, and building a second child set on top of the first would leave the
+    /// old one visible, with its command ids shadowed. Errors: `error.OutOfMemory`, and `error.WidgetTableFull` when the tree needs more
+    /// than `MAX_WIDGETS` entries (the table is checked before each window is created, so the window that did not fit does not exist
+    /// and the ones before it are recorded and torn down by `deinit`).
+    pub fn present(self: *Window, root: *prism.Control) RealizeError!void {
+        self.teardownRealization();
         self.root = root;
         self.pointer = .{ .synth_context = false }; // a replaced tree's controls are not ours to deliver a leave into
-        self.n_widgets = 0;
         self.prev_radio = false;
-        _ = SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, @bitCast(@intFromPtr(self)));
+        _ = SetWindowLongPtrW(self.hwnd, w32.GWLP_USERDATA, @bitCast(@intFromPtr(self)));
         // Prime this window's GDI font metrics and store them in `self.measure_ctx`. The pixel
         // LayoutContext carries a pointer to `self.measure_ctx`, so each window measures with its
         // own font — no module-level globals shared between windows.
         refreshDebugLayoutFlag();
         self.dpi = dpiForWindow(self.hwnd);
         self.pixel_metrics = win32_pixel_metrics.scaledFor(self.dpi);
-        self.measure_ctx = primeMeasureFont(self.hwnd);
+        self.reprimeMeasure();
         self.pixel_metrics.tab_display_inset = tabDisplayInset(self.hwnd, self.hinst, self.measure_ctx.font); // after the font: the strip height is the font's
         self.layoutTree();
-        try self.realize(root);
+        try self.realize(self.hwnd, root);
         // First-present correction for the status-bar chrome: the pre-realize layoutTree had no bar HWND to measure
         // (statusBarChromeH() == 0), so the tree was one bar-height too tall. Now that the OS sized the bar, re-lay once
         // (only when a bar exists; nothing painted between realize and this).
@@ -3517,6 +3228,15 @@ pub const Window = struct {
         // The realize pass paints the initial state; clear render-dirty so the first `sync()` tick is a
         // no-op (every control starts `needs_render = true`).
         for (self.widgets[0..self.n_widgets]) |e| e.control.needs_render = false;
+        self.rerealizeShells(.restore); // an open shell's content belonged to the torn-down realization
+    }
+
+    /// Prime this window's GDI font metrics anew. The measure memo compares the whole `LayoutContext`, and the font behind `text_ctx`
+    /// changed in place, so the `generation` is bumped: without it every cached size would be served for the old font and DPI.
+    fn reprimeMeasure(self: *Window) void {
+        const generation = self.measure_ctx.generation +% 1;
+        self.measure_ctx = primeMeasureFont(self.hwnd);
+        self.measure_ctx.generation = generation;
     }
 
     fn layoutTree(self: *Window) void {
@@ -3528,7 +3248,7 @@ pub const Window = struct {
         // The native status bar is WINDOW CHROME (CCS_BOTTOM docks at the true client bottom and ignores any layout rect): its
         // in-tree slot measures 0 (`statusbar_is_chrome`) and the tree is laid out in client-minus-bar, so no dead band sits
         // above the bar. The LIVE HWND height is authoritative (DPI-correct); before realize it subtracts 0 and `present` re-lays.
-        h -= self.statusBarChromeH();
+        h = win32_statusbar.clientBelowBar(h, self.statusBarChromeH());
         _ = root.measure(.{ .w = w, .h = h }, layoutPx(&self.measure_ctx, &self.pixel_metrics));
         root.arrange(.{ .x = 0, .y = 0, .w = w, .h = h });
         // The pass above laid every realized island's subtree out in host pixels too; put each back in
@@ -3555,16 +3275,47 @@ pub const Window = struct {
         return 0;
     }
 
-    fn realize(self: *Window, c: *prism.Control) !void {
+    /// What a realize can refuse: allocation, or a full widget table. Invalid UTF-8 in a control's text is NOT an error (it becomes an
+    /// empty caption, `Wide.initOrEmpty`), and a failed `CreateWindowExW` leaves the control without a window, as before.
+    const RealizeError = error{ OutOfMemory, WidgetTableFull };
+
+    /// Room for `n` more entries in the widget table, or `error.WidgetTableFull`. Asked BEFORE the first `CreateWindowExW` of a control:
+    /// a window created and then not recorded is visible, never moved or hidden, and its command id is reused by the next widget.
+    fn reserve(self: *const Window, n: usize) error{WidgetTableFull}!void {
+        if (self.widgets.len - self.n_widgets < n) return error.WidgetTableFull;
+    }
+
+    /// Append an entry (a prior `reserve` made room).
+    fn record(self: *Window, e: WidgetEntry) void {
+        self.widgets[self.n_widgets] = e;
+        self.n_widgets += 1;
+    }
+
+    /// Mark the entries from `from` as living under a host window that destroys them (`rebar_child`/`scroll_child` say which host,
+    /// for placement and sync; `role` says nobody here destroys them).
+    fn tagHosted(self: *Window, from: usize, comptime host: enum { rebar, scroll }) void {
+        for (self.widgets[from..self.n_widgets]) |*we| {
+            switch (host) {
+                .rebar => we.rebar_child = true,
+                .scroll => we.scroll_child = true,
+            }
+            switch (we.role) {
+                .owns_hwnd, .shares_hwnd_with => we.role = .parent_reaps,
+                .parent_reaps, .sash => {},
+            }
+        }
+    }
+
+    /// Project `c` and its subtree into native children of `parent` (the top-level window, a popup shell, a rebar or a scroll host).
+    fn realize(self: *Window, parent: HWND, c: *prism.Control) RealizeError!void {
         // A control whose rect its sibling widgets overlay (`realize_plan.clipsSiblings`: a tab's pages, a group's children),
         // sunk below them once they exist. See `sinkBelowSiblings`.
         var sink_after: HWND = null;
-        if (c.vtable.widget) |widgetFn| {
-            const spec = widgetFn(c);
+        if (c.nativeWidget()) |spec| {
             // Popup-family kinds and Tooltip are OWNED surfaces the OVERLAY RECONCILE creates for a pushed entry (`reconcileOverlay` ->
             // `realizeEntry`), not WS_CHILD widgets of the static walk, so they return here (the reconcile re-enters for a shell's CONTENTS).
             // Embedded directly in the static tree they are a silent no-HWND no-op, matching their hidden => no `children()` cell semantics.
-            switch (spec.kind) {
+            switch (spec.kind()) {
                 .context_menu, .flyout_popup, .completion_list, .tooltip => return,
                 else => {},
             }
@@ -3572,10 +3323,12 @@ pub const Window = struct {
             // EXHAUSTIVENESS GUARD: `mappedClass` is a `switch` with NO `else` — a new `WidgetKind` variant
             // breaks the WINDOWS cross-build here (a compile error, not a silent blank), so the native path
             // can't fall out of sync with the enum. The post-create population switch below also has no else.
-            const mapped = mappedClass(spec.kind);
+            const mapped = mappedClass(spec.kind());
             // The scroll host is an APP-registered class (like PrismOwnerDraw) — lazily register it before
             // the shared CreateWindowExW below, mirroring `realizeOwnerDraw`'s `ensureOwnerDrawClass` call.
-            if (spec.kind == .scrollviewer) ensureScrollHostClass(self.hinst);
+            if (spec.kind() == .scrollviewer) ensureScrollHostClass(self.hinst);
+            // Table room first, so a refused control creates no window at all (a ToolBar needs one entry per button).
+            try self.reserve(realize_plan.slotsNeeded(spec.kind(), if (spec.kind() == .toolbar) c.vtable.children(c) else &.{}, spec.items()));
             var buf: [512]u16 = undefined;
             const id = self.n_widgets + 1; // control id = widget index + 1 (WM_COMMAND LOWORD)
             // WS_GROUP marks the FIRST control of an auto-radio exclusion run: it goes on the first radio of a run and on the first NON-radio after
@@ -3584,34 +3337,35 @@ pub const Window = struct {
             var style = mapped[1];
             // A scrollbar's axis style isn't in mappedClass (the switch returns the bare base style so its
             // exhaustiveness stays simple); inject it here from the descriptor's `horizontal` flag.
-            if (spec.kind == .scrollbar) {
-                style |= if (spec.horizontal) SBS_HORZ else SBS_VERT;
+            if (spec.kind() == .scrollbar) {
+                style |= if (spec.payload.scrollbar.horizontal) w32.SBS_HORZ else w32.SBS_VERT;
             }
-            if (spec.kind == .label) style = labelStyle(style, spec.wrap);
-            if (realize_plan.clipsSiblings(spec.kind)) style |= WS_CLIPSIBLINGS;
-            if (spec.kind == .edit and spec.password) style |= ES_PASSWORD;
+            if (spec.kind() == .label) style = labelStyle(style, spec.payload.label.wrap);
+            if (realize_plan.clipsSiblings(spec.kind())) style |= w32.WS_CLIPSIBLINGS;
+            if (spec.isPassword()) style |= w32.ES_PASSWORD;
             // Themed owner-draw: when a button carries a prism Theme override, replace the default
             // BS_PUSHBUTTON style with BS_OWNERDRAW so the parent window handles all painting via
             // WM_DRAWITEM. Only the `.button` kind is owner-drawn here.
-            const is_themed_button = (spec.kind == .button and spec.theme != null);
+            const is_themed_button = (spec.kind() == .button and spec.theme != null);
             // Themed common controls cannot be flipped to BS_OWNERDRAW; the parent honors the theme via NM_CUSTOMDRAW (WM_NOTIFY ->
             // `handleCustomDraw`), so we only remember the theme and flag the entry. tree/list theme rows; trackbar + toolbar theme parts.
-            const is_themed_customdraw = ((spec.kind == .tree or spec.kind == .table or
-                spec.kind == .slider or spec.kind == .toolbar) and spec.theme != null);
+            const is_themed_customdraw = ((spec.kind() == .tree or spec.kind() == .table or
+                spec.kind() == .slider or spec.kind() == .toolbar) and spec.theme != null);
             if (is_themed_button) {
                 // Clear the button-class style bits and set BS_OWNERDRAW (= 0x0B). WS_CHILD | WS_VISIBLE
                 // are not button-style bits; mask them out, keep them, and OR in BS_OWNERDRAW.
                 const WS_STYLE_MASK: DWORD = 0x0000FFFF; // the lower 16 bits of a BUTTON style are the BS_* bits
-                style = (style & ~WS_STYLE_MASK) | WS_CHILD | WS_VISIBLE | BS_OWNERDRAW;
+                style = (style & ~WS_STYLE_MASK) | w32.WS_CHILD | w32.WS_VISIBLE | w32.BS_OWNERDRAW;
             }
-            if (spec.kind == .radio) {
-                if (self.prev_radio) style &= ~WS_GROUP; // a continuing radio is NOT a group boundary
+            if (spec.kind() == .radio) {
+                if (self.prev_radio) style &= ~w32.WS_GROUP; // a continuing radio is NOT a group boundary
                 // a run-opening radio keeps the WS_GROUP already in its mapped style
             } else if (self.prev_radio) {
-                style |= WS_GROUP; // first control after a radio run closes the group
+                style |= w32.WS_GROUP; // first control after a radio run closes the group
             }
-            // A control's text has no natural length limit (a wrapped label, a log): whole, on the heap past the stack buffer.
-            const text_w = try wide_mod.Wide.init(&buf, spec.editText(), std.heap.page_allocator);
+            // A control's text has no natural length limit (a wrapped label, a log): whole, on the heap past the stack buffer. Invalid
+            // UTF-8 is an empty caption, like every row-indexed site: the control is still realized.
+            const text_w = try wide_mod.Wide.initOrEmpty(&buf, spec.editText(), std.heap.page_allocator);
             defer text_w.deinit(std.heap.page_allocator);
             const child = CreateWindowExW(
                 0,
@@ -3622,7 +3376,7 @@ pub const Window = struct {
                 @intCast(r.y),
                 @intCast(r.w),
                 @intCast(r.h),
-                self.hwnd,
+                parent,
                 @ptrFromInt(id), // hMenu doubles as the child's control id
                 self.hinst,
                 null,
@@ -3631,77 +3385,77 @@ pub const Window = struct {
                 // The window's OWN DPI-scaled font, not the 96-dpi stock object: a stock-font child renders at 96 dpi while
                 // `measure_ctx` budgeted at this window's DPI. Stock font only when priming failed.
                 if (self.measure_ctx.font) |font| {
-                    _ = SendMessageW(child, WM_SETFONT, @intFromPtr(font), 1);
-                } else if (GetStockObject(DEFAULT_GUI_FONT)) |font| {
-                    _ = SendMessageW(child, WM_SETFONT, @intFromPtr(font), 1);
+                    _ = SendMessageW(child, w32.WM_SETFONT, @intFromPtr(font), 1);
+                } else if (GetStockObject(w32.DEFAULT_GUI_FONT)) |font| {
+                    _ = SendMessageW(child, w32.WM_SETFONT, @intFromPtr(font), 1);
                 }
                 // A themed `.table`'s embedded column header (SysHeader32) HWND, captured below for the
                 // NM_CUSTOMDRAW header-theming path. `null` for every other kind.
                 var table_header_hwnd: HWND = null;
-                switch (spec.kind) {
+                switch (spec.payload) {
                     .label, .button, .edit, .group => {}, // caption-only: set by the window text already
-                    .textarea => {
+                    .textarea => |ta| {
                         // Caption set by CreateWindowExW already; apply the LOG stance:
                         // read_only via the runtime message (no per-kind style fork in mappedClass),
                         // and an initial tail pin so a pre-populated log opens at its end.
-                        if (spec.read_only) _ = SendMessageW(child, EM_SETREADONLY, 1, 0);
-                        if (spec.follow_tail) {
-                            _ = SendMessageW(child, EM_SETSEL, 0x0FFF_FFFF, 0x0FFF_FFFF);
-                            _ = SendMessageW(child, EM_SCROLLCARET, 0, 0);
+                        if (ta.read_only) _ = SendMessageW(child, w32.EM_SETREADONLY, 1, 0);
+                        applyTextRoom(child, ta.text_room);
+                        if (ta.follow_tail) {
+                            _ = SendMessageW(child, w32.EM_SETSEL, 0x0FFF_FFFF, 0x0FFF_FFFF);
+                            _ = SendMessageW(child, w32.EM_SCROLLCARET, 0, 0);
                         }
                     },
-                    .checkbox, .radio => if (spec.checked) {
-                        _ = SendMessageW(child, BM_SETCHECK, 1, 0);
+                    inline .checkbox, .radio => |tg| if (tg.checked) {
+                        _ = SendMessageW(child, w32.BM_SETCHECK, 1, 0);
                     },
-                    .progress => {
-                        _ = SendMessageW(child, PBM_SETRANGE32, 0, PROGRESS_RANGE);
-                        _ = SendMessageW(child, PBM_SETPOS, progressPos(spec.value), 0);
+                    .progress => |pr| {
+                        _ = SendMessageW(child, w32.PBM_SETRANGE32, 0, PROGRESS_RANGE);
+                        _ = SendMessageW(child, w32.PBM_SETPOS, progressPos(pr.value), 0);
                     },
-                    .slider => {
+                    .slider => |sl| {
                         // TBM_SETRANGE lParam packs min(low word)/max(high word); we map [0,1]→0–TRACKBAR_MAX.
-                        _ = SendMessageW(child, TBM_SETRANGE, 1, makeLong(0, TRACKBAR_MAX));
-                        _ = SendMessageW(child, TBM_SETPOS, 1, trackbarPos(spec.value));
+                        _ = SendMessageW(child, w32.TBM_SETRANGE, 1, makeLong(0, TRACKBAR_MAX));
+                        _ = SendMessageW(child, w32.TBM_SETPOS, 1, trackbarPos(sl.value));
                     },
-                    .combo => {
-                        populateStrings(child, CB_ADDSTRING, spec.items);
-                        if (spec.items.len > 0) _ = SendMessageW(child, CB_SETCURSEL, @min(spec.selected, spec.items.len - 1), 0);
+                    .combo => |cb| {
+                        populateStrings(child, w32.CB_ADDSTRING, cb.items);
+                        if (cb.items.len > 0) _ = SendMessageW(child, w32.CB_SETCURSEL, @min(cb.selected orelse 0, cb.items.len - 1), 0);
                         // Created at the cell height above; now that the font and items are in, give it field + list.
                         _ = MoveWindow(child, @intCast(r.x), @intCast(r.y), @intCast(r.w), comboHwndHeight(child, r.h, self.dpi), 1);
                     },
-                    .listbox => {
-                        populateStrings(child, LB_ADDSTRING, spec.items);
+                    .listbox => |lb| {
+                        populateStrings(child, w32.LB_ADDSTRING, lb.items);
                         // A List with no selection must not pre-select row 0 (-1 clears).
-                        const lb_sel: usize = @bitCast(list_plan.selectionToPush(if (spec.has_selection) spec.selected else null, spec.items.len));
-                        _ = SendMessageW(child, LB_SETCURSEL, lb_sel, 0);
+                        _ = SendMessageW(child, w32.LB_SETCURSEL, list_plan.indexToWParam(list_plan.selectionToPush(lb.selected, lb.items.len)), 0);
                     },
-                    .tab => {
-                        insertTabs(child, spec.items);
+                    .tab => |tb| {
+                        insertTabs(child, tb.items);
                         // Restore the selected tab: rebuildBody() recreates the strip per page switch and a fresh SysTabControl32 defaults
                         // to tab 0, so without this a click on the falsely-selected tab fires no TCN_SELCHANGE and wedges the switch.
                         // Programmatic TCM_SETCURSEL does NOT re-fire TCN_SELCHANGE (no realize loop).
-                        _ = SendMessageW(child, TCM_SETCURSEL, spec.selected, 0);
+                        _ = SendMessageW(child, w32.TCM_SETCURSEL, tb.selected orelse 0, 0);
                     },
                     .statusbar => {
                         const sb: *const prism.StatusBar = @fieldParentPtr("control", c);
                         setStatusParts(child, sb, layoutPx(&self.measure_ctx, &self.pixel_metrics));
                     },
-                    .tree => populateTree(child, spec.tree_nodes, spec.selected),
-                    .table => {
+                    .tree => |tr| populateTree(child, tr.nodes, tr.selected orelse 0),
+                    .table => |tbl| {
                         // Whole-row hit target + double buffering, before any row exists (01M8X8EN4); mask 0 = set exactly these.
-                        const lv_ex = realize_plan.listViewExStyles(spec.kind);
-                        if (lv_ex != 0) _ = SendMessageW(child, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, lv_ex);
-                        populateTable(child, spec.columns, spec.table_rows, spec.selected);
+                        const lv_ex = realize_plan.listViewExStyles(spec.kind());
+                        if (lv_ex != 0) _ = SendMessageW(child, w32.LVM_SETEXTENDEDLISTVIEWSTYLE, 0, lv_ex);
+                        populateTable(child, tbl.columns, tbl.rows, tbl.selected orelse 0);
                         // The header is the listview's own child; record its HWND so a header NM_CUSTOMDRAW
                         // (if forwarded to us) themes via `themeForHeaderHwnd`. LVM_GETHEADER → HWND.
                         if (is_themed_customdraw) {
-                            table_header_hwnd = @ptrFromInt(@as(usize, @bitCast(SendMessageW(child, LVM_GETHEADER, 0, 0))));
+                            table_header_hwnd = @ptrFromInt(@as(usize, @bitCast(SendMessageW(child, w32.LVM_GETHEADER, 0, 0))));
                         }
                     },
-                    .scrollbar => {
-                        // Set range + page + initial position via SetScrollInfo (SIF_ALL). The control
+                    .scrollbar => |sb| {
+                        // Set range + page + initial position via SetScrollInfo (SIF_RANGE_PAGE_POS). The control
                         // redraws itself once positioned. The axis style was already injected above.
-                        const si = scrollbarInfo(spec.value, spec.thumb_ratio);
-                        _ = SetScrollInfo(child, SB_CTL, &si, 1);
+                        const si = scrollbarInfo(sb.value, sb.thumb_ratio);
+                        _ = SetScrollInfo(child, w32.SB_CTL, &si, 1);
                     },
                     .numericupdown => {}, // handled below (multi-HWND path)
                     .toolbar => {}, // handled below (multi-WidgetEntry path)
@@ -3717,10 +3471,11 @@ pub const Window = struct {
                 // NumericUpDown needs a companion updown spinner HWND: create it separately, link it to
                 // the buddy EDIT via UDM_SETBUDDY (auto-positions the spinner, resizes both), and record
                 // both HWNDs in one WidgetEntry. All other kinds use the standard single-HWND push below.
-                if (spec.kind == .numericupdown) {
-                    const nud_range_lo: i32 = @intFromFloat(@round(spec.range_min));
-                    const nud_range_hi: i32 = @intFromFloat(@round(spec.range_max));
-                    const nud_pos: i32 = @intFromFloat(@round(spec.value));
+                if (spec.kind() == .numericupdown) {
+                    const nud = spec.payload.numericupdown;
+                    const nud_range_lo: i32 = udPos(nud.range_min);
+                    const nud_range_hi: i32 = udPos(nud.range_max);
+                    const nud_pos: i32 = udPos(nud.value);
                     // The spinner has no control id (hMenu = null); WM_NOTIFY/UDN_DELTAPOS carries hwndFrom, resolved via
                     // widgetByBuddyHwnd. UDS_SETBUDDYINT formats the integer into the buddy EDIT on each step; UDS_ARROWKEYS
                     // makes Up/Down drive the value; UDS_ALIGNRIGHT places the spinner on the right.
@@ -3728,183 +3483,148 @@ pub const Window = struct {
                         0,
                         cls_updown,
                         std.unicode.utf8ToUtf16LeStringLiteral(""),
-                        WS_CHILD | WS_VISIBLE | UDS_SETBUDDYINT | UDS_ARROWKEYS | UDS_ALIGNRIGHT,
+                        w32.WS_CHILD | w32.WS_VISIBLE | w32.UDS_SETBUDDYINT | w32.UDS_ARROWKEYS | w32.UDS_ALIGNRIGHT,
                         0,
                         0,
                         0,
                         0, // size/position auto-set by UDM_SETBUDDY
-                        self.hwnd,
+                        parent,
                         null, // no control id — identified by hwndFrom in WM_NOTIFY
                         self.hinst,
                         null,
                     );
                     if (spinner != null) {
-                        _ = SendMessageW(spinner, UDM_SETRANGE32, @bitCast(@as(isize, @intCast(nud_range_lo))), @intCast(nud_range_hi));
-                        _ = SendMessageW(spinner, UDM_SETBUDDY, @intFromPtr(child), 0);
-                        _ = SendMessageW(spinner, UDM_SETPOS32, 0, @intCast(nud_pos));
-                        if (self.n_widgets < self.widgets.len) {
-                            self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = spec.kind, .buddy_hwnd = spinner, .tab_page = self.realize_tab_page };
-                            self.n_widgets += 1;
-                        } else {
-                            _ = DestroyWindow(spinner); // widget table full: drop the spinner, keep the EDIT
-                        }
+                        _ = SendMessageW(spinner, w32.UDM_SETRANGE32, @bitCast(@as(isize, @intCast(nud_range_lo))), @intCast(nud_range_hi));
+                        _ = SendMessageW(spinner, w32.UDM_SETBUDDY, @intFromPtr(child), 0);
+                        _ = SendMessageW(spinner, w32.UDM_SETPOS32, 0, @intCast(nud_pos));
+                        self.record(.{ .control = c, .hwnd = child, .kind = spec.kind(), .buddy_hwnd = spinner, .tab_page = self.realize_tab_page });
                     } else {
                         // Spinner creation failed: record a plain EDIT entry (the value text still shows).
-                        if (self.n_widgets < self.widgets.len) {
-                            self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = spec.kind, .tab_page = self.realize_tab_page };
-                            self.n_widgets += 1;
-                        }
+                        self.record(.{ .control = c, .hwnd = child, .kind = spec.kind(), .tab_page = self.realize_tab_page });
                     }
                     self.prev_radio = false;
-                } else if (spec.kind == .toolbar) {
+                } else if (spec.kind() == .toolbar) {
                     // A ToolBar: record the toolbar HWND as a single WidgetEntry (for MoveWindow on resize),
                     // then populate the button strip and record one entry PER CHILD so WM_COMMAND(id) routes
                     // to the right prism child. Children are NOT separately realized (we stop the recursion).
-                    if (self.n_widgets < self.widgets.len) {
-                        // The toolbar ROOT entry carries the themed-customdraw flag (its HWND is what
-                        // NM_CUSTOMDRAW reports as hwndFrom; `widgetByHwnd` returns this first-pushed entry).
-                        self.widgets[self.n_widgets] = .{
-                            .control = c,
-                            .hwnd = child,
-                            .kind = .toolbar,
-                            .themed_customdraw = is_themed_customdraw,
-                            .theme_ptr = if (is_themed_customdraw) spec.theme else null,
-                            .tab_page = self.realize_tab_page,
-                        };
-                        self.n_widgets += 1;
-                    }
+                    const bar_idx = self.n_widgets;
+                    // The toolbar ROOT entry carries the themed-customdraw flag (its HWND is what
+                    // NM_CUSTOMDRAW reports as hwndFrom; `widgetByHwnd` returns this first-pushed entry).
+                    self.record(.{
+                        .control = c,
+                        .hwnd = child,
+                        .kind = .toolbar,
+                        .themed_customdraw = is_themed_customdraw,
+                        .theme_ptr = if (is_themed_customdraw) spec.theme else null,
+                        .tab_page = self.realize_tab_page,
+                    });
                     // Button ids begin AFTER the toolbar entry itself. The first child button gets id
                     // `self.n_widgets + 1` (next available slot id). `populateToolbar` fills the HWND.
                     const tb_base_id: i32 = @intCast(self.n_widgets + 1);
                     const tb_children = c.vtable.children(c);
-                    _ = populateToolbar(child, spec.items, tb_base_id);
+                    _ = populateToolbar(child, spec.items(), tb_base_id);
                     // Record one WidgetEntry per child (same HWND; the id is tb_base_id + child_index so
                     // onCommand(id) finds the right child through the normal id→widget[id-1] lookup).
                     var ci: usize = 0;
                     for (tb_children) |tb_child| {
-                        if (self.n_widgets >= self.widgets.len) break;
                         // Skip children that have no widget descriptor (composites, blank-label items) — the
-                        // populateToolbar also skipped them, so their slot in spec.items is an empty string.
-                        const has_widget = tb_child.vtable.widget != null;
-                        const label = if (ci < spec.items.len) spec.items[ci] else "";
-                        if (!has_widget or label.len == 0) {
-                            ci += 1;
-                            continue;
-                        }
-                        self.widgets[self.n_widgets] = .{ .control = tb_child, .hwnd = child, .kind = .toolbar, .tab_page = self.realize_tab_page };
-                        self.n_widgets += 1;
+                        // populateToolbar also skipped them, so their slot in spec.items() is an empty string. The
+                        // capacity for every button was reserved above (`slotsNeeded` uses this same predicate).
+                        const label = if (ci < spec.items().len) spec.items()[ci] else "";
                         ci += 1;
+                        if (!realize_plan.toolbarButton(tb_child, label)) continue;
+                        self.record(.{ .control = tb_child, .hwnd = child, .kind = .toolbar, .role = .{ .shares_hwnd_with = bar_idx }, .tab_page = self.realize_tab_page });
                     }
                     self.prev_radio = false;
                     // Do NOT recurse: the ToolBar's children are encoded as TBBUTTON entries in the native
                     // HWND; separate HWND realize of them would create duplicate ghost controls.
                     return;
-                } else if (spec.kind == .rebar) {
-                    // A Rebar container: record the rebar HWND (for MoveWindow), realize each child ToolBar as its own HWND (own
-                    // WM_COMMAND routing), then insert each as a REBARBANDINFO band. The toolbars must be VISIBLE children of the
-                    // rebar, so `self.hwnd` is swapped to the rebar HWND for the children's realize (every create parents to it).
-                    if (self.n_widgets < self.widgets.len) {
-                        self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = .rebar, .tab_page = self.realize_tab_page };
-                        self.n_widgets += 1;
-                    }
-                    // Realize each child (typically ToolBars) with the rebar as their parent window.
-                    const saved_parent = self.hwnd;
-                    self.hwnd = child; // realize children as rebar sub-windows
+                } else if (spec.kind() == .rebar) {
+                    // A Rebar container: record the rebar HWND (for MoveWindow), realize each child as a child of THE REBAR (every create
+                    // parents to it, so the toolbars are visible band contents), and insert each realized ToolBar as a band captioned by
+                    // ITS OWN child index (a non-toolbar child, or a toolbar that failed to realize, makes no band and so shifts nothing).
+                    self.record(.{ .control = c, .hwnd = child, .kind = .rebar, .tab_page = self.realize_tab_page });
                     const n_before = self.n_widgets;
-                    for (c.vtable.children(c)) |rb_child| {
-                        self.realize(rb_child) catch {};
+                    // The rebar's own destroy reaps these; `relayout` skips their MoveWindow (the rebar manages band geometry). Runs on
+                    // the error path too, so a partial realize never leaves an entry that would destroy a dead handle.
+                    errdefer self.tagHosted(n_before, .rebar);
+                    const dpi = dpiForWindow(child);
+                    for (c.vtable.children(c), 0..) |rb_child, ci| {
+                        const first = self.n_widgets;
+                        try self.realize(child, rb_child);
+                        // The first entry this child recorded that IS a ToolBar's own (not one of its buttons, which share its HWND).
+                        const bar_hwnd: HWND = for (self.widgets[first..self.n_widgets]) |we| {
+                            if (we.kind == .toolbar and we.role == .owns_hwnd) break we.hwnd;
+                        } else continue;
+                        insertRebarBand(child, bar_hwnd, if (ci < spec.items().len) spec.items()[ci] else "", dpi);
                     }
-                    self.hwnd = saved_parent; // restore the top-level window as parent
-                    // Tag all entries added while we were parenting to the rebar as rebar children so
-                    // `relayout` skips their MoveWindow (the rebar manages band geometry internally).
-                    for (self.widgets[n_before..self.n_widgets]) |*we| {
-                        we.rebar_child = true;
-                    }
-                    // Collect the toolbar HWNDs realized as rebar children and insert them as bands.
-                    // We also build a parallel captions array from spec.items.
-                    var tb_hwnds: [8]HWND = @splat(null);
-                    var n_bands: usize = 0;
-                    for (self.widgets[n_before..self.n_widgets]) |we| {
-                        // The rebar bar-entry itself has kind .rebar — skip toolbar button sub-entries
-                        // by checking if the kind is .toolbar and the control IS the ToolBar root.
-                        if (we.kind != .toolbar) continue;
-                        const is_bar_entry = if (we.control.vtable.widget) |wfn| wfn(we.control).kind == .toolbar else false;
-                        if (!is_bar_entry) continue;
-                        if (n_bands < tb_hwnds.len) {
-                            tb_hwnds[n_bands] = we.hwnd;
-                            n_bands += 1;
-                        }
-                    }
-                    populateRebar(child, tb_hwnds[0..n_bands], spec.items);
+                    self.tagHosted(n_before, .rebar);
                     self.prev_radio = false;
                     return; // children already realized above; skip the standard recursion
-                } else if (spec.kind == .scrollviewer) {
+                } else if (spec.kind() == .scrollviewer) {
                     // A ScrollViewer: `child` is the PrismScrollHost at the viewport's arranged rect. Set its frame-scrollbar range/page/position
                     // per axis, record the entry, then realize the single child subtree AS A CHILD OF THIS HOST (the Rebar branch's swapped-`self.hwnd`
                     // recursion). `ScrollViewer.arrangeFn` arranges its child at (0,0), so every descendant's `c.rect` is already host-local.
                     const shape = list_scroll.shapeOf(c);
-                    const hinfo = scrollHostRangeInfo(list_scroll.hostContent(shape, spec.content_w, r.w), r.w, list_scroll.hostOffset(shape, spec.scroll_x));
-                    const vinfo = scrollHostRangeInfo(list_scroll.hostContent(shape, spec.content_h, r.h), r.h, list_scroll.hostOffset(shape, spec.scroll_y));
-                    _ = SetScrollInfo(child, SB_HORZ, &hinfo, 1);
-                    _ = SetScrollInfo(child, SB_VERT, &vinfo, 1);
-                    const sh_data = std.heap.page_allocator.create(ScrollHostData) catch null;
-                    if (sh_data) |d| {
-                        d.* = .{ .control = c, .window = self };
-                        _ = SetWindowLongPtrW(child, GWLP_USERDATA, @bitCast(@intFromPtr(d)));
-                    }
-                    if (self.n_widgets < self.widgets.len) {
-                        self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = .scrollviewer, .sh_data = sh_data, .tab_page = self.realize_tab_page };
-                        self.n_widgets += 1;
-                    }
-                    const saved_parent = self.hwnd;
-                    self.hwnd = child; // realize the single child as a scroll-host sub-window
+                    const svp = spec.payload.scrollviewer;
+                    const hinfo = scrollHostRangeInfo(list_scroll.hostContent(shape, svp.content_w, r.w), r.w, list_scroll.hostOffset(shape, svp.scroll_x));
+                    const vinfo = scrollHostRangeInfo(list_scroll.hostContent(shape, svp.content_h, r.h), r.h, list_scroll.hostOffset(shape, svp.scroll_y));
+                    _ = SetScrollInfo(child, w32.SB_HORZ, &hinfo, 1);
+                    _ = SetScrollInfo(child, w32.SB_VERT, &vinfo, 1);
+                    const sh_data = self.heap.create(ScrollHostData) catch {
+                        _ = DestroyWindow(child); // no data, no host: nothing was recorded
+                        return error.OutOfMemory;
+                    };
+                    sh_data.* = .{ .control = c, .window = self };
+                    _ = SetWindowLongPtrW(child, w32.GWLP_USERDATA, @bitCast(@intFromPtr(sh_data)));
+                    self.record(.{ .control = c, .hwnd = child, .kind = .scrollviewer, .sh_data = sh_data, .tab_page = self.realize_tab_page });
                     const n_before = self.n_widgets;
+                    // The host's own destroy (a lower index) cascades its native children: `destroyEntry` must not destroy them again.
+                    errdefer self.tagHosted(n_before, .scroll);
                     for (c.vtable.children(c)) |sv_child| {
-                        self.realize(sv_child) catch {};
+                        try self.realize(child, sv_child); // the single child, as a scroll-host sub-window
                     }
-                    self.hwnd = saved_parent; // restore the top-level window as parent
-                    // Tag every entry just realized under the host so `destroyEntry` skips a second
-                    // DestroyWindow on them (the host's own destroy cascades its native children first).
-                    for (self.widgets[n_before..self.n_widgets]) |*we| {
-                        we.scroll_child = true;
-                    }
+                    self.tagHosted(n_before, .scroll);
                     // Honor a nonzero INITIAL scroll offset (rare, but correctness-complete): children were
                     // just created at their UNSCROLLED local position.
                     // A self-scrolling host's LISTBOX was created at the model's full-height rect: size it to the viewport now.
-                    if (spec.scroll_x != 0 or spec.scroll_y != 0 or shape == .self_scrolling) {
-                        self.repositionScrollChildren(child, spec.scroll_x, spec.scroll_y);
+                    if (svp.scroll_x != 0 or svp.scroll_y != 0 or shape == .self_scrolling) {
+                        self.repositionScrollChildren(child, svp.scroll_x, svp.scroll_y);
                     }
                     self.prev_radio = false;
                     return; // children already realized above; skip the standard trailing recursion
                 } else {
-                    if (self.n_widgets < self.widgets.len) {
-                        self.widgets[self.n_widgets] = .{
+                    {
+                        self.record(.{
                             .control = c,
                             .hwnd = child,
-                            .kind = spec.kind,
+                            .kind = spec.kind(),
                             .themed_draw = is_themed_button,
                             .themed_customdraw = is_themed_customdraw,
                             .theme_ptr = if (is_themed_button or is_themed_customdraw) spec.theme else null,
                             .tab_page = self.realize_tab_page,
                             .header_hwnd = table_header_hwnd, // non-null only for a themed `.table`
-                            .items_seen = list_plan.Seen.of(spec.items_gen, spec.items),
-                            .sel_pushed = switch (spec.kind) {
+                            .items_seen = list_plan.Seen.of(switch (spec.payload) {
+                                inline .combo, .tab, .listbox, .statusbar, .completion_list => |p| p.items_gen,
+                                else => 0,
+                            }, spec.items()),
+                            .sel_pushed = switch (spec.payload) {
                                 // populateTree/populateTable selected the cursor's row (when it names one).
-                                .tree => if (tree_plan.selectionAfterRebuild(spec.selected, spec.tree_nodes.len)) |sel_row| @as(isize, @intCast(sel_row)) else -1,
-                                .table => if (tree_plan.selectionAfterRebuild(spec.selected, spec.table_rows.len)) |sel_row| @as(isize, @intCast(sel_row)) else -1,
-                                else => list_plan.selectionToPush(if (spec.has_selection) spec.selected else null, spec.items.len),
+                                .tree => |tr| tree_plan.selectionAfterRebuild(tr.selected orelse 0, tr.nodes.len),
+                                .table => |tbl| tree_plan.selectionAfterRebuild(tbl.selected orelse 0, tbl.rows.len),
+                                inline .combo, .tab, .listbox, .statusbar, .completion_list => |p| list_plan.selectionToPush(p.selected, p.items.len),
+                                else => null,
                             },
-                        };
-                        self.n_widgets += 1;
+                        });
                     }
-                    if (spec.kind == .listbox) self.hookListPaging(child);
-                    self.prev_radio = (spec.kind == .radio); // track for the next widget's WS_GROUP decision
+                    if (spec.kind() == .listbox) self.hookListPaging(child);
+                    self.prev_radio = (spec.kind() == .radio); // track for the next widget's WS_GROUP decision
                     // A TabControl: pre-realize ALL page subtrees (not just the selected page `children()` exposes) so the per-page
                     // HWND show/hide cache is populated; widgets are tagged with their page index (`realize_tab_page`) and
                     // non-selected pages are hidden. `onTabSelChange` then shows/hides instead of rebuilding.
-                    if (realize_plan.clipsSiblings(spec.kind)) sink_after = child;
-                    if (spec.kind == .tab) {
-                        self.realizeTabPages(c);
+                    if (realize_plan.clipsSiblings(spec.kind())) sink_after = child;
+                    if (spec.kind() == .tab) {
+                        try self.realizeTabPages(parent, c);
                         sinkBelowSiblings(child);
                         return; // skip the standard children() recursion — realizeTabPages handled it
                     }
@@ -3913,18 +3633,18 @@ pub const Window = struct {
         } else if (c.vtable.sash) |sashFn| {
             // A split container (SplitView): its divider is one small window of its own, and BOTH panes realize as themselves in the
             // trailing recursion below (an island would rasterize a native pane into a bitmap).
-            self.realizeSash(c, sashFn(c));
-        } else if (c.vtable.owner_draw) {
+            try self.realizeSash(parent, c, sashFn(c));
+        } else if (c.isOwnerDraw()) {
             // A COMPOSITE control with no native widget: owner-draw it (its cell render rasterized to pixels
             // into a PrismOwnerDraw child). The whole subtree is painted by that child, so we do NOT recurse
             // into its children (they're the composite's own internal cell structure, not native widgets).
-            try self.realizeOwnerDraw(c);
+            try self.realizeOwnerDraw(parent, c);
             return;
         }
-        // The semantic children of a descriptor-populated control (a table's RowItem/CellField, a tree's TreeItem/LabelField, a list's rows)
+        // The semantic children of a descriptor-populated control (a table's RowItem/FieldLeaf, a tree's TreeItem/FieldLeaf, a list's rows)
         // are NOT widgets — the OS control is filled from the descriptor, and a stale `widgets[]` entry on an arena-freed cell crashed `sync`.
         // `win32_realize.zig` decides per kind (only a group descends here).
-        for (realize_plan.childrenToRealize(c)) |child| try self.realize(child);
+        for (realize_plan.childrenToRealize(c)) |child| try self.realize(parent, child);
         if (sink_after != null) sinkBelowSiblings(sink_after);
     }
 
@@ -3935,7 +3655,7 @@ pub const Window = struct {
     /// its rect are above it and its own paint is clipped around them. Z-order is paint order only here; prism's focus
     /// order is the FocusRing, not the window list.
     fn sinkBelowSiblings(hwnd: HWND) void {
-        _ = SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        _ = SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, w32.SWP_NOMOVE | w32.SWP_NOSIZE | w32.SWP_NOACTIVATE);
     }
 
     /// Pre-realize all tab pages for the per-page HWND show/hide cache. Called right after the `.tab` HWND is created in
@@ -3944,22 +3664,26 @@ pub const Window = struct {
     /// `realize_tab_page = i`). After this, `onTabSelChange` shows/hides page widget groups instead of destroy+recreate.
     ///
     /// The body rect derives from the TabControl's arranged `c.rect` with `arrangeFn`'s geometry (`strip_h` rows for the
-    /// tab bar, `frame_pad` + `page_pad` inset, via `win32_tabpage.pageRect`), without touching `selected`. `tc.strip_h` and
+    /// tab bar, `frame_pad` + `page_pad` inset, via `TabControl.pageRect`), without touching `selected`. `tc.strip_h` and
     /// `tc.frame_pad` are the real control's `TCM_ADJUSTRECT` display-rect inset, probed per present and DPI change
     /// (`tabDisplayInset` -> `PixelMetrics.tab_display_inset`, read by tab_control.zig's `measureFn`); only if that probe failed
     /// are they prism's estimate (`line_height + control_pad`, a 3 px frame). `page_pad` is the theme's breathing room inside.
-    fn realizeTabPages(self: *Window, c: *prism.Control) void {
+    fn realizeTabPages(self: *Window, parent: HWND, c: *prism.Control) RealizeError!void {
         const tc: *prism.TabControl = @fieldParentPtr("control", c);
         const n = tc.pages.len;
         if (n == 0) return;
         // Read the selected index via the public widget descriptor — the selected index is in
         // spec.selected (filled by widgetFn which calls the internal selectedIndex including sig path).
-        const sel = if (c.vtable.widget) |wfn| wfn(c).selected else 0;
+        const sel = if (c.nativeWidget()) |w| (if (w.payload == .tab) w.payload.tab.selected orelse 0 else 0) else 0;
         const r = c.rect;
-        const page_rect = tab_page.pageRect(r, tc.strip_h, tc.frame_pad, tc.page_pad);
+        const page_rect = tc.pageRect(r);
         const page_avail = prism.Size{ .w = page_rect.w, .h = page_rect.h };
         const lx = layoutPx(&self.measure_ctx, &self.pixel_metrics);
-        // Realize every page, tagging entries with their page index.
+        // A nested TabControl re-enters here from inside an outer page: keep the outer's tagging context and restore it after.
+        const saved_page = self.realize_tab_page;
+        defer self.realize_tab_page = saved_page;
+        const tab_idx = self.n_widgets - 1; // `realize` recorded this TabControl's own entry just before calling here
+        // Realize every page, tagging entries with their page index and this TabControl as owner.
         for (tc.pages, 0..) |page, i| {
             const pg = page.content;
             if (i != sel) {
@@ -3969,54 +3693,56 @@ pub const Window = struct {
             }
             self.realize_tab_page = @intCast(i);
             const n_before = self.n_widgets;
-            self.realize(pg) catch {}; // errors (e.g. InvalidUtf8 in label text) silently skipped — consistent with the normal realize path
+            try self.realize(parent, pg);
+            // The entries the page's own widgets recorded carry this page; a nested TabControl already tagged its pages' entries.
+            for (self.widgets[n_before..self.n_widgets]) |*e| {
+                if (e.tab_owner == null) {
+                    e.tab_owner = tab_idx;
+                    e.tab_page = @intCast(i);
+                }
+            }
             // Hide every HWND created for non-selected pages (the selected page's HWNDs stay visible).
             if (i != sel) {
-                for (self.widgets[n_before..self.n_widgets]) |e| e.showWindows(SW_HIDE);
+                for (self.widgets[n_before..self.n_widgets]) |e| e.showWindows(w32.SW_HIDE);
             }
         }
-        self.realize_tab_page = -1;
     }
 
     /// Create the sash window for a split container at its strip (a child of `self.hwnd`: the top-level window, or the scroll host whose
-    /// subtree this is) and record it as an entry. On any failure there is no strip and the split simply cannot be dragged.
-    fn realizeSash(self: *Window, c: *prism.Control, sash: prism.Sash) void {
+    /// subtree this is) and record it as an entry. A failed `CreateWindowExW` leaves no strip (the split simply cannot be dragged); a full widget table or
+    /// an allocation failure is returned.
+    fn realizeSash(self: *Window, parent: HWND, c: *prism.Control, sash: prism.Sash) RealizeError!void {
+        try self.reserve(1);
         ensureSashClass(self.hinst);
         const r = sash.rect;
         const child = CreateWindowExW(
             0,
             cls_sash,
             std.unicode.utf8ToUtf16LeStringLiteral(""),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+            w32.WS_CHILD | w32.WS_VISIBLE | w32.WS_TABSTOP,
             @intCast(r.x),
             @intCast(r.y),
             @intCast(r.w),
             @intCast(r.h),
-            self.hwnd,
+            parent,
             null,
             self.hinst,
             null,
         );
         if (child == null) return;
-        const data = std.heap.page_allocator.create(SashData) catch {
+        const data = self.heap.create(SashData) catch {
             _ = DestroyWindow(child);
-            return;
+            return error.OutOfMemory;
         };
         data.* = .{ .control = c, .window = self };
-        _ = SetWindowLongPtrW(child, GWLP_USERDATA, @bitCast(@intFromPtr(data)));
-        if (self.n_widgets < self.widgets.len) {
-            self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = .label, .sash = true, .sash_data = data, .sash_applied = r, .tab_page = self.realize_tab_page };
-            self.n_widgets += 1;
-        } else {
-            std.heap.page_allocator.destroy(data);
-            _ = DestroyWindow(child);
-        }
+        _ = SetWindowLongPtrW(child, w32.GWLP_USERDATA, @bitCast(@intFromPtr(data)));
+        self.record(.{ .control = c, .hwnd = child, .kind = .label, .role = .{ .sash = data }, .sash_applied = r, .tab_page = self.realize_tab_page });
     }
 
     /// The strip a realized widget entry's HWND occupies in its parent's space: the sash strip for a split's sash window, else the
     /// control's own rect.
     fn entryRect(e: WidgetEntry) prism.Rect {
-        if (e.sash) if (e.control.vtable.sash) |sf| return sf(e.control).rect;
+        if (e.isSash()) if (e.control.vtable.sash) |sf| return sf(e.control).rect;
         return e.control.rect;
     }
 
@@ -4024,7 +3750,7 @@ pub const Window = struct {
     /// the strip, re-lay-out, which moves every pane and the strip itself (the same path a window resize takes).
     fn settleSashes(self: *Window) void {
         for (self.widgets[0..self.n_widgets]) |e| {
-            if (e.sash and sash_plan.needsMove(e.sash_applied, entryRect(e))) {
+            if (e.isSash() and sash_plan.needsMove(e.sash_applied, entryRect(e))) {
                 self.relayout();
                 return;
             }
@@ -4033,39 +3759,35 @@ pub const Window = struct {
 
     /// Create a `PrismOwnerDraw` child for a composite control at its arranged rect, store its `*Control` in
     /// a heap `OwnerDrawData` (recorded for teardown), and record it as an owner-draw widget entry (so resize
-    /// reflows + repaints it). The child paints on WM_PAINT. On any failure it's skipped (no native window).
-    fn realizeOwnerDraw(self: *Window, c: *prism.Control) !void {
+    /// reflows + repaints it). The child paints on WM_PAINT. A failed `CreateWindowExW` skips it (no native window); a full widget table or an
+    /// allocation failure is returned, with the window destroyed again.
+    fn realizeOwnerDraw(self: *Window, parent: HWND, c: *prism.Control) RealizeError!void {
+        try self.reserve(1);
         ensureOwnerDrawClass(self.hinst);
         const r = coords.hostSlot(c).raw;
         const child = CreateWindowExW(
             0,
             cls_ownerdraw,
             std.unicode.utf8ToUtf16LeStringLiteral(""),
-            WS_CHILD | WS_VISIBLE,
+            w32.WS_CHILD | w32.WS_VISIBLE,
             @intCast(r.x),
             @intCast(r.y),
             @intCast(r.w),
             @intCast(r.h),
-            self.hwnd,
+            parent,
             null, // no control id — owner-draw children don't route WM_COMMAND
             self.hinst,
             null,
         );
         if (child == null) return;
-        const data = std.heap.page_allocator.create(OwnerDrawData) catch {
+        const data = self.heap.create(OwnerDrawData) catch {
             _ = DestroyWindow(child);
-            return;
+            return error.OutOfMemory;
         };
         data.* = .{ .control = c, .window = self };
-        _ = SetWindowLongPtrW(child, GWLP_USERDATA, @bitCast(@intFromPtr(data)));
-        if (self.n_widgets < self.widgets.len) {
-            self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = .label, .owner_draw = true, .od_data = data, .tab_page = self.realize_tab_page };
-            self.n_widgets += 1;
-            coords.settleIsland(c, odFontFor(self.dpi)); // the host pass that sized this slot laid the subtree out in pixels
-        } else {
-            std.heap.page_allocator.destroy(data);
-            _ = DestroyWindow(child);
-        }
+        _ = SetWindowLongPtrW(child, w32.GWLP_USERDATA, @bitCast(@intFromPtr(data)));
+        self.record(.{ .control = c, .hwnd = child, .kind = .label, .owner_draw = true, .od_data = data, .tab_page = self.realize_tab_page });
+        coords.settleIsland(c, odFontFor(self.dpi)); // the host pass that sized this slot laid the subtree out in pixels
     }
 
     /// Re-prime everything that is a function of DPI, then rebuild. Called from WM_DPICHANGED.
@@ -4080,11 +3802,11 @@ pub const Window = struct {
         if (new_dpi == self.dpi and self.measure_ctx.font != null) return; // nothing actually changed
         self.dpi = new_dpi;
         self.pixel_metrics = win32_pixel_metrics.scaledFor(new_dpi);
-        self.measure_ctx = primeMeasureFont(self.hwnd);
+        self.reprimeMeasure(); // bumps `LayoutContext.generation`: the relayout below must re-measure, not read the old DPI's memo
         self.pixel_metrics.tab_display_inset = tabDisplayInset(self.hwnd, self.hinst, self.measure_ctx.font); // after the font: the strip height is the font's
         if (self.measure_ctx.font) |font| {
             for (self.widgets[0..self.n_widgets]) |e| {
-                if (e.hwnd != null) _ = SendMessageW(e.hwnd, WM_SETFONT, @intFromPtr(font), 1);
+                if (e.hwnd != null) _ = SendMessageW(e.hwnd, w32.WM_SETFONT, @intFromPtr(font), 1);
             }
         }
         self.relayout();
@@ -4096,9 +3818,16 @@ pub const Window = struct {
     fn relayout(self: *Window) void {
         if (self.root == null) return;
         self.layoutTree();
-        for (self.widgets[0..self.n_widgets]) |e| {
+        self.placeEntries(0, self.n_widgets);
+    }
+
+    /// Move the native windows of `widgets[lo..hi]` to their controls' arranged rects (`relayout`'s move half, which a popup shell's
+    /// re-layout shares for its own range): status bars re-dock, a scroll host refreshes its range and children, a split's sash
+    /// follows its strip.
+    fn placeEntries(self: *Window, lo: usize, hi: usize) void {
+        for (self.widgets[lo..hi]) |e| {
             if (e.kind == .statusbar) {
-                _ = SendMessageW(e.hwnd, WM_SIZE, 0, 0); // let the auto-docked bar re-stretch to the new width
+                _ = SendMessageW(e.hwnd, w32.WM_SIZE, 0, 0); // let the auto-docked bar re-stretch to the new width
                 const sb: *const prism.StatusBar = @fieldParentPtr("control", e.control);
                 setStatusParts(e.hwnd, sb, layoutPx(&self.measure_ctx, &self.pixel_metrics)); // re-divide the parts against the new bar width
                 continue;
@@ -4107,14 +3836,14 @@ pub const Window = struct {
             // MoveWindow is skipped for them (the entry whose control IS the ToolBar moves the HWND). Detect: kind == .toolbar
             // AND the control's widget kind != .toolbar.
             if (e.kind == .toolbar) {
-                const is_bar_entry = if (e.control.vtable.widget) |wfn| wfn(e.control).kind == .toolbar else false;
+                const is_bar_entry = if (e.control.nativeWidget()) |w| w.kind() == .toolbar else false;
                 if (!is_bar_entry) continue; // per-button sub-entry — skip MoveWindow
                 // This is the toolbar bar entry; fall through to MoveWindow the whole HWND below.
             }
             // Rebar child toolbars: the rebar manages its band geometry internally — skip MoveWindow for
             // any entry flagged as a rebar child (the rebar HWND entry is NOT flagged, so it gets moved).
             if (e.rebar_child) continue;
-            if (e.sash) continue; // the strip is placed below, once every pane has moved
+            if (e.isSash()) continue; // the strip is placed below, once every pane has moved
             const r = e.control.rect;
             // A scroll host's children are placed by `repositionScrollChildren` (scroll offset, self-scrolling viewport fill), driven
             // from the host's own entry above them; a flat MoveWindow to the model rect here would undo that. Only the move is
@@ -4127,10 +3856,10 @@ pub const Window = struct {
             // newly moved EDIT (UDS_ALIGNRIGHT positions it on initial link; a re-link re-positions it).
             if (e.kind == .numericupdown) {
                 if (e.buddy_hwnd) |sp| {
-                    _ = SendMessageW(sp, UDM_SETBUDDY, @intFromPtr(e.hwnd), 0);
+                    _ = SendMessageW(sp, w32.UDM_SETBUDDY, @intFromPtr(e.hwnd), 0);
                     // The re-link shows the spinner, whatever page its buddy is on: it follows the buddy's own visibility.
-                    const buddy_shown = (@as(u64, @bitCast(GetWindowLongPtrW(e.hwnd, GWL_STYLE))) & WS_VISIBLE) != 0;
-                    _ = ShowWindow(sp, if (buddy_shown) SW_SHOW else SW_HIDE);
+                    const buddy_shown = (@as(u64, @bitCast(GetWindowLongPtrW(e.hwnd, w32.GWL_STYLE))) & w32.WS_VISIBLE) != 0;
+                    _ = ShowWindow(sp, if (buddy_shown) w32.SW_SHOW else w32.SW_HIDE);
                 }
             }
             // An owner-draw child must re-rasterize at the new size: MoveWindow + the class's CS_HREDRAW|
@@ -4145,8 +3874,8 @@ pub const Window = struct {
         }
         // Each split's sash window follows its strip. Under a scroll host the host's own reposition (above, via `entryRect`) already
         // placed it with the scroll offset, so only the bookkeeping applies.
-        for (self.widgets[0..self.n_widgets]) |*e| {
-            if (!e.sash) continue;
+        for (self.widgets[lo..hi]) |*e| {
+            if (!e.isSash()) continue;
             const r = entryRect(e.*);
             if (!e.scroll_child) _ = MoveWindow(e.hwnd, @intCast(r.x), @intCast(r.y), @intCast(r.w), @intCast(r.h), 1);
             e.sash_applied = r;
@@ -4155,15 +3884,16 @@ pub const Window = struct {
 
     /// Push a `.scrollviewer` entry's model state natively: both axes' range/page/pos, then its children's positions.
     fn pushScrollHost(self: *Window, e: *const WidgetEntry) void {
-        const wfn = e.control.vtable.widget orelse return;
-        const spec = wfn(e.control);
+        const widget = e.control.nativeWidget() orelse return;
+        if (widget.payload != .scrollviewer) return;
+        const sv = widget.payload.scrollviewer;
         const vp = e.control.rect;
         const shape = list_scroll.shapeOf(e.control);
-        const hinfo = scrollHostRangeInfo(list_scroll.hostContent(shape, spec.content_w, vp.w), vp.w, list_scroll.hostOffset(shape, spec.scroll_x));
-        const vinfo = scrollHostRangeInfo(list_scroll.hostContent(shape, spec.content_h, vp.h), vp.h, list_scroll.hostOffset(shape, spec.scroll_y));
-        _ = SetScrollInfo(e.hwnd, SB_HORZ, &hinfo, 1);
-        _ = SetScrollInfo(e.hwnd, SB_VERT, &vinfo, 1);
-        self.repositionScrollChildren(e.hwnd, spec.scroll_x, spec.scroll_y);
+        const hinfo = scrollHostRangeInfo(list_scroll.hostContent(shape, sv.content_w, vp.w), vp.w, list_scroll.hostOffset(shape, sv.scroll_x));
+        const vinfo = scrollHostRangeInfo(list_scroll.hostContent(shape, sv.content_h, vp.h), vp.h, list_scroll.hostOffset(shape, sv.scroll_y));
+        _ = SetScrollInfo(e.hwnd, w32.SB_HORZ, &hinfo, 1);
+        _ = SetScrollInfo(e.hwnd, w32.SB_VERT, &vinfo, 1);
+        self.repositionScrollChildren(e.hwnd, sv.scroll_x, sv.scroll_y);
     }
 
     /// Reposition every realized widget whose immediate native parent is `host` (a `.scrollviewer` scroll
@@ -4200,13 +3930,13 @@ pub const Window = struct {
             const he = self.scrollHostEntry(GetParent(hwnd)) orelse return false;
             if (!list_scroll.pagesByHost(list_scroll.shapeOf(he.control))) return false;
             const sv: *prism.ScrollViewer = @fieldParentPtr("control", he.control);
-            const item_h: isize = SendMessageW(hwnd, LB_GETITEMHEIGHT, 0, 0);
+            const item_h: isize = SendMessageW(hwnd, w32.LB_GETITEMHEIGHT, 0, 0);
             const slice = list_scroll.visibleSliceH(e.control.rect.y, e.control.rect.h, sv.scroll_y, he.control.rect.h);
-            const rows = list_scroll.pageRows(slice, @intCast(std.math.clamp(item_h, 0, std.math.maxInt(u16))));
-            const count: usize = @intCast(@max(0, SendMessageW(hwnd, LB_GETCOUNT, 0, 0)));
-            const target = list_scroll.pageTarget(dir, SendMessageW(hwnd, LB_GETCURSEL, 0, 0), count, rows) orelse return true;
-            _ = SendMessageW(hwnd, LB_SETCURSEL, target, 0);
-            self.onCommand(@intCast(i + 1), LBN_SELCHANGE);
+            const rows = list_scroll.pageRows(slice, std.math.lossyCast(u16, item_h));
+            const count: usize = @intCast(@max(0, SendMessageW(hwnd, w32.LB_GETCOUNT, 0, 0)));
+            const target = list_scroll.pageTarget(dir, list_plan.selectionFromReply(SendMessageW(hwnd, w32.LB_GETCURSEL, 0, 0)), count, rows) orelse return true;
+            _ = SendMessageW(hwnd, w32.LB_SETCURSEL, target, 0);
+            self.onCommand(@intCast(i + 1), w32.LBN_SELCHANGE);
             return true;
         }
         return false;
@@ -4217,10 +3947,10 @@ pub const Window = struct {
         if (self.n_widgets == 0) return;
         const e = &self.widgets[self.n_widgets - 1];
         if (e.hwnd != hwnd) return;
-        const hook = std.heap.page_allocator.create(ListHook) catch return;
-        hook.* = .{ .orig = GetWindowLongPtrW(hwnd, GWLP_WNDPROC), .window = self };
-        _ = SetWindowLongPtrW(hwnd, GWLP_USERDATA, @bitCast(@intFromPtr(hook)));
-        _ = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, @bitCast(@intFromPtr(&listHookProc)));
+        const hook = self.heap.create(ListHook) catch return;
+        hook.* = .{ .orig = GetWindowLongPtrW(hwnd, w32.GWLP_WNDPROC), .window = self };
+        _ = SetWindowLongPtrW(hwnd, w32.GWLP_USERDATA, @bitCast(@intFromPtr(hook)));
+        _ = SetWindowLongPtrW(hwnd, w32.GWLP_WNDPROC, @bitCast(@intFromPtr(&listHookProc)));
         e.lb_hook = hook;
     }
 
@@ -4230,7 +3960,7 @@ pub const Window = struct {
         if (!e.scroll_child) return;
         const he = self.scrollHostEntry(GetParent(e.hwnd)) orelse return;
         var item: RECT = undefined;
-        if (SendMessageW(e.hwnd, LB_GETITEMRECT, sel, @bitCast(@intFromPtr(&item))) < 0) return;
+        if (SendMessageW(e.hwnd, w32.LB_GETITEMRECT, sel, @bitCast(@intFromPtr(&item))) < 0) return;
         const sv: *prism.ScrollViewer = @fieldParentPtr("control", he.control);
         const before = .{ sv.scroll_x, sv.scroll_y };
         if (!list_scroll.revealRow(list_scroll.shapeOf(he.control), sv, e.control.rect.y, item.top, item.bottom - item.top)) return;
@@ -4270,7 +4000,7 @@ pub const Window = struct {
         }
         self.settleSashes(); // a model-driven ratio (an app's `setRatio`, a Signal) moves the strip: lay out before the pushes below
         for (self.widgets[0..self.n_widgets]) |*e| {
-            if (e.sash) continue; // the strip carries no model state of its own; `settleSashes` above is its whole sync
+            if (e.isSash()) continue; // the strip carries no model state of its own; `settleSashes` above is its whole sync
             // An owner-draw composite re-rasterizes on a model change ANYWHERE in its subtree: a `.visual` invalidate marks only the
             // touched node, and a composite's dirty node is usually a CHILD (a Repl keystroke dirties its Console, never the root),
             // so gating on the root's flag missed keystrokes. Its WM_PAINT re-renders the whole Surface; flags clear here.
@@ -4282,25 +4012,31 @@ pub const Window = struct {
                 continue;
             }
             if (!e.control.needs_render) continue;
-            const spec = if (e.control.vtable.widget) |w| w(e.control) else continue;
+            const spec = e.control.nativeWidget() orelse continue;
+            if (!realize_plan.syncReadsPayloadOf(e.kind, spec)) {
+                // The descriptor's kind changed since realize: its arm would read the wrong payload. Skip, say so once per change.
+                std.log.warn("win32 sync: a {s} entry's control now describes a {s}; not pushed", .{ @tagName(e.kind), @tagName(spec.kind()) });
+                e.control.needs_render = false;
+                continue;
+            }
             switch (e.kind) {
                 .label, .button, .edit, .group => {
                     // `group` caption + the text leaves: SetWindowTextW (a groupbox's title IS its window text).
                     var buf: [512]u16 = undefined;
                     if (e.kind == .label) { // `wrap` may have changed since realize: restyle, then the text push repaints
-                        const cur: DWORD = @truncate(@as(usize, @bitCast(GetWindowLongPtrW(e.hwnd, GWL_STYLE))));
-                        const want = labelStyle(cur, spec.wrap);
-                        if (want != cur) _ = SetWindowLongPtrW(e.hwnd, GWL_STYLE, @bitCast(@as(usize, want)));
+                        const cur: DWORD = @truncate(@as(usize, @bitCast(GetWindowLongPtrW(e.hwnd, w32.GWL_STYLE))));
+                        const want = labelStyle(cur, spec.payload.label.wrap);
+                        if (want != cur) _ = SetWindowLongPtrW(e.hwnd, w32.GWL_STYLE, @bitCast(@as(usize, want)));
                     }
                     // An EDIT that already holds the model's text (the user just typed it) is left alone: a push resets its caret.
                     if (e.kind == .edit) { // the mask may have toggled since realize
-                        const cur: DWORD = @truncate(@as(usize, @bitCast(GetWindowLongPtrW(e.hwnd, GWL_STYLE))));
-                        if (edit_plan.passwordCharChange(cur & ES_PASSWORD != 0, spec.password, if (cur & ES_PASSWORD != 0 or !spec.password) 0 else maskChar(self.hwnd, self.hinst))) |ch| {
-                            _ = SendMessageW(e.hwnd, EM_SETPASSWORDCHAR, ch, 0);
+                        const cur: DWORD = @truncate(@as(usize, @bitCast(GetWindowLongPtrW(e.hwnd, w32.GWL_STYLE))));
+                        if (edit_plan.passwordCharChange(cur & w32.ES_PASSWORD != 0, spec.isPassword(), if (cur & w32.ES_PASSWORD != 0 or !spec.isPassword()) 0 else maskChar(self.hwnd, self.hinst))) |ch| {
+                            _ = SendMessageW(e.hwnd, w32.EM_SETPASSWORDCHAR, ch, 0);
                             _ = InvalidateRect(e.hwnd, null, 1);
                         }
                     }
-                    const push = e.kind != .edit or editNeedsPush(e.hwnd, spec.editText());
+                    const push = e.kind != .edit or editNeedsPush(e.hwnd, .edit, spec.editText());
                     if (!push) {} else if (wide_mod.Wide.init(&buf, spec.editText(), std.heap.page_allocator)) |w| {
                         defer w.deinit(std.heap.page_allocator);
                         g_edit_echo.enter(); // SetWindowTextW sends EN_CHANGE synchronously: our push, not the user's edit
@@ -4309,65 +4045,76 @@ pub const Window = struct {
                     } else |_| {}
                 },
                 .textarea => {
-                    // Same push as `.edit` (`spec.text` is CRLF-joined by `TextArea.widgetFn`) but through the LARGE module scratch: a chat-log
+                    const ta = spec.payload.textarea;
+                    // Same push as `.edit` (`spec.text` is LF from the model; converted here to the EDIT's CRLF) but through the LARGE module scratch: a chat-log
                     // TextArea is thousands of bytes, and a 512-unit stack buffer makes toWide FAIL so the push would vanish. Read the scroll
-                    // state BEFORE the push resets it: at-bottom iff nPos + nPage >= nMax (inclusive); a scrollbar-less log reads pinned.
-                    const push = editNeedsPush(e.hwnd, spec.text); // the user's typing is already in the EDIT: a push resets its caret
-                    var si = SCROLLINFO{ .fMask = SIF_ALL };
-                    const was_at_bottom = if (spec.follow_tail and GetScrollInfo(e.hwnd, SB_VERT, &si) != 0)
-                        si.nPos + @as(i32, @intCast(si.nPage)) >= si.nMax
+                    // state BEFORE the push resets it: at-bottom iff nPos + nPage > nMax (`nMax` is inclusive); a scrollbar-less log reads pinned.
+                    // `read_only` and the limit are runtime state of the EDIT: re-apply when the model's differ (the realize-time send is not enough).
+                    const style: DWORD = @truncate(@as(usize, @bitCast(GetWindowLongPtrW(e.hwnd, w32.GWL_STYLE))));
+                    if ((style & w32.ES_READONLY != 0) != ta.read_only) _ = SendMessageW(e.hwnd, w32.EM_SETREADONLY, @intFromBool(ta.read_only), 0);
+                    const push = editNeedsPush(e.hwnd, .textarea, spec.text); // the user's typing is already in the EDIT: a push resets its caret
+                    var si = SCROLLINFO{ .fMask = w32.SIF_RANGE_PAGE_POS };
+                    const was_at_bottom = if (ta.follow_tail and GetScrollInfo(e.hwnd, w32.SB_VERT, &si) != 0)
+                        win32_scroll.atBottom(si.nPos, si.nPage, si.nMax)
                     else
                         true;
-                    if (!push) {} else if (wide_mod.Wide.init(&textarea_wide_buf, spec.text, std.heap.page_allocator)) |w| {
+                    if (push) _ = SendMessageW(e.hwnd, w32.EM_SETLIMITTEXT, 0x7FFF_FFFE, 0); // a model push is not the user typing; the limit is re-stated below
+                    defer applyTextRoom(e.hwnd, ta.text_room);
+                    const crlf = if (push) edit_plan.Crlf.init(&textarea_crlf_buf, spec.text, std.heap.page_allocator) catch null else null;
+                    defer if (crlf) |c| c.deinit(std.heap.page_allocator);
+                    if (!push or crlf == null) {} else if (wide_mod.Wide.init(&textarea_wide_buf, crlf.?.s, std.heap.page_allocator)) |w| {
                         defer w.deinit(std.heap.page_allocator);
                         g_edit_echo.enter(); // see `.edit` above
                         defer g_edit_echo.leave();
                         _ = SetWindowTextW(e.hwnd, w.z.ptr);
-                        if (spec.follow_tail and was_at_bottom) {
+                        if (ta.follow_tail and was_at_bottom) {
                             // The LOG stance: pin the view to the end (caret to the text end, then scroll it into view) ONLY when the
                             // reader was already at the bottom; a paged-up reader must not be yanked down by every arriving message.
                             // Paging back to the bottom re-pins.
-                            _ = SendMessageW(e.hwnd, EM_SETSEL, 0x0FFF_FFFF, 0x0FFF_FFFF);
-                            _ = SendMessageW(e.hwnd, EM_SCROLLCARET, 0, 0);
+                            _ = SendMessageW(e.hwnd, w32.EM_SETSEL, 0x0FFF_FFFF, 0x0FFF_FFFF);
+                            _ = SendMessageW(e.hwnd, w32.EM_SCROLLCARET, 0, 0);
                         }
                     } else |_| {}
                 },
                 .checkbox, .radio => {
-                    _ = SendMessageW(e.hwnd, BM_SETCHECK, if (spec.checked) 1 else 0, 0);
+                    _ = SendMessageW(e.hwnd, w32.BM_SETCHECK, if (spec.payload == .checkbox) (if (spec.payload.checkbox.checked) 1 else 0) else (if (spec.payload.radio.checked) 1 else 0), 0);
                 },
                 .progress => {
-                    _ = SendMessageW(e.hwnd, PBM_SETPOS, progressPos(spec.value), 0);
+                    _ = SendMessageW(e.hwnd, w32.PBM_SETPOS, progressPos(spec.payload.progress.value), 0);
                 },
                 .slider => {
-                    _ = SendMessageW(e.hwnd, TBM_SETPOS, 1, trackbarPos(spec.value));
+                    _ = SendMessageW(e.hwnd, w32.TBM_SETPOS, 1, trackbarPos(spec.payload.slider.value));
                 },
                 // The strings were pushed once at realize; refill when the model's items moved on (`List.setItems`), else just the
                 // selection. Either push runs under `g_list_echo` so no notification it raises reads as a user's pick.
                 .combo, .listbox => {
+                    const lst: prism.NativeWidget.Items = switch (spec.payload) {
+                        inline .combo, .listbox => |p| p,
+                        else => unreachable,
+                    };
                     const is_combo = e.kind == .combo;
                     g_list_echo.enter();
                     defer g_list_echo.leave();
-                    if (list_plan.needsRefill(e.items_seen, spec.items_gen, spec.items)) {
+                    if (list_plan.needsRefill(e.items_seen, lst.items_gen, lst.items)) {
                         const old_len = e.items_seen.len;
-                        e.items_seen = list_plan.Seen.of(spec.items_gen, spec.items);
-                        _ = SendMessageW(e.hwnd, WM_SETREDRAW, 0, 0);
-                        _ = SendMessageW(e.hwnd, if (is_combo) CB_RESETCONTENT else LB_RESETCONTENT, 0, 0);
-                        populateStrings(e.hwnd, if (is_combo) CB_ADDSTRING else LB_ADDSTRING, spec.items);
-                        _ = SendMessageW(e.hwnd, WM_SETREDRAW, 1, 0);
+                        e.items_seen = list_plan.Seen.of(lst.items_gen, lst.items);
+                        _ = SendMessageW(e.hwnd, w32.WM_SETREDRAW, 0, 0);
+                        _ = SendMessageW(e.hwnd, if (is_combo) w32.CB_RESETCONTENT else w32.LB_RESETCONTENT, 0, 0);
+                        populateStrings(e.hwnd, if (is_combo) w32.CB_ADDSTRING else w32.LB_ADDSTRING, lst.items);
+                        _ = SendMessageW(e.hwnd, w32.WM_SETREDRAW, 1, 0);
                         // The combo's HWND height counts its list rows (`comboHwndHeight`); the layout rect is unchanged.
-                        if (is_combo and list_plan.comboNeedsResize(old_len, spec.items.len)) {
-                            _ = SetWindowPos(e.hwnd, null, 0, 0, @intCast(e.control.rect.w), comboHwndHeight(e.hwnd, e.control.rect.h, self.dpi), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                        if (is_combo and list_plan.comboNeedsResize(old_len, lst.items.len)) {
+                            _ = SetWindowPos(e.hwnd, null, 0, 0, @intCast(e.control.rect.w), comboHwndHeight(e.hwnd, e.control.rect.h, self.dpi), w32.SWP_NOMOVE | w32.SWP_NOZORDER | w32.SWP_NOACTIVATE);
                         }
                         _ = InvalidateRect(e.hwnd, null, 1);
                     }
-                    const sel: usize = @bitCast(list_plan.selectionToPush(if (spec.has_selection) spec.selected else null, spec.items.len));
-                    _ = SendMessageW(e.hwnd, if (is_combo) CB_SETCURSEL else LB_SETCURSEL, sel, 0);
+                    const sel = list_plan.selectionToPush(lst.selected, lst.items.len);
+                    _ = SendMessageW(e.hwnd, if (is_combo) w32.CB_SETCURSEL else w32.LB_SETCURSEL, list_plan.indexToWParam(sel), 0);
                     // A selection the app moved (setSelected, a bound Signal) is revealed in a host that scrolls; an unchanged one is not.
                     if (!is_combo) {
-                        const pushed: isize = @bitCast(sel);
                         const shape: list_scroll.Shape = if (e.scroll_child) (if (self.scrollHostEntry(GetParent(e.hwnd))) |h| list_scroll.shapeOf(h.control) else .self_scrolling) else .self_scrolling;
-                        if (list_scroll.revealOnPush(shape, e.sel_pushed, pushed)) self.revealListRow(e.*, sel);
-                        e.sel_pushed = pushed;
+                        if (list_scroll.revealOnPush(shape, e.sel_pushed, sel)) self.revealListRow(e.*, sel.?);
+                        e.sel_pushed = sel;
                     }
                 },
                 // The tab strip's selected page is OS-driven; `TCN_SELCHANGE` swaps the page content, so there is no sync push.
@@ -4380,18 +4127,27 @@ pub const Window = struct {
                 // A native tree/table content change is reconciled incrementally (changed cells/labels, trailing rows) so the OS-owned
                 // selection and a tree's expand/collapse survive; a structural tree change falls back to clear+repopulate in `syncTree`.
                 // The cursor is pushed only when the app moved it off `sel_pushed` (01M8SF097), echo-guarded.
-                .tree => syncTree(e.hwnd, spec.tree_nodes, spec.selected, &e.sel_pushed),
-                .table => syncTable(e.hwnd, spec.columns, spec.table_rows, spec.selected, &e.sel_pushed),
+                .tree => syncTree(e.hwnd, spec.payload.tree.nodes, spec.payload.tree.selected orelse 0, &e.sel_pushed),
+                .table => syncTable(e.hwnd, spec.payload.table.columns, spec.payload.table.rows, spec.payload.table.selected orelse 0, &e.sel_pushed),
                 .scrollbar => {
                     // Model value or thumb_ratio changed: update the native scrollbar's pos/page/range.
-                    const si = scrollbarInfo(spec.value, spec.thumb_ratio);
-                    _ = SetScrollInfo(e.hwnd, SB_CTL, &si, 1);
+                    const si = scrollbarInfo(spec.payload.scrollbar.value, spec.payload.scrollbar.thumb_ratio);
+                    _ = SetScrollInfo(e.hwnd, w32.SB_CTL, &si, 1);
                 },
                 .numericupdown => {
                     // Push the new value to the updown spinner via UDM_SETPOS32. UDS_SETBUDDYINT will
                     // auto-format the integer into the buddy EDIT, so the visible text stays in sync.
-                    const nud_pos: i32 = @intFromFloat(@round(spec.value));
-                    if (e.buddy_hwnd) |sp| _ = SendMessageW(sp, UDM_SETPOS32, 0, @intCast(nud_pos));
+                    const nud_val = spec.payload.numericupdown.value;
+                    const nud_pos: i32 = udPos(nud_val);
+                    // Not while the EDIT already shows the model's number (the user's typing): setting its text again moves the caret.
+                    const typed = readEditText(e.hwnd);
+                    defer if (typed) |t| t.deinit(std.heap.page_allocator);
+                    const push = if (typed) |t| edit_plan.nudNeedsPush(t.text(), nud_val) else true;
+                    if (push) if (e.buddy_hwnd) |sp| {
+                        g_edit_echo.enter(); // UDS_SETBUDDYINT writes the buddy's text, which sends EN_CHANGE synchronously: ours, not the user's
+                        defer g_edit_echo.leave();
+                        _ = SendMessageW(sp, w32.UDM_SETPOS32, 0, @intCast(nud_pos));
+                    };
                 },
                 // Toolbar buttons are OS-drawn and enabled/disabled by the OS, and the HWND entry and each button-child entry share one
                 // HWND: only the dirty flag needs clearing, there is no push for static buttons.
@@ -4445,32 +4201,22 @@ pub const Window = struct {
         self.focus_ring = ring;
     }
 
-    /// One WM_CHAR code unit → u21 → the ring. Folds a UTF-16 surrogate pair (two WM_CHARs) into one
-    /// codepoint; an unpaired half is dropped (malformed input, nothing sane to route).
+    /// One WM_CHAR code unit → a scalar → a `Keystroke` (`fromTyped`: a control code is its chord, anything else text) → the ring. wgz's
+    /// assembler folds a UTF-16 surrogate pair (two WM_CHARs) into one codepoint and drops an unpaired half. Its result is not
+    /// filtered through `isTextCodepoint`: Enter, Tab and Backspace arrive here as control codes and `charKeystroke` makes their chords.
     fn onChar(self: *Window, cu: u16) void {
-        if (cu >= 0xD800 and cu <= 0xDBFF) { // high surrogate: park until the low half arrives
-            self.pending_high_surrogate = cu;
-            return;
-        }
-        var key: u21 = cu;
-        if (cu >= 0xDC00 and cu <= 0xDFFF) { // low surrogate: fold with the parked high half
-            const hi = self.pending_high_surrogate;
-            self.pending_high_surrogate = 0;
-            if (hi == 0) return; // unpaired low half: drop
-            key = 0x10000 + ((@as(u21, hi) - 0xD800) << 10) + (@as(u21, cu) - 0xDC00);
-        } else {
-            self.pending_high_surrogate = 0; // any non-surrogate voids a dangling high half
-        }
-        self.routeKey(key);
+        const cp = self.chars.push(cu) orelse return;
+        const ks = keys.charKeystroke(cp) orelse return;
+        self.routeKey(ks);
     }
 
     /// The modifier state at the message being handled (GetKeyState reflects the queue, not the live keyboard).
     fn currentMods() prism.Mods {
         return .{
-            .shift = GetKeyState(VK_SHIFT_) < 0,
-            .ctrl = GetKeyState(VK_CONTROL_) < 0,
-            .alt = GetKeyState(VK_MENU_) < 0,
-            .meta = GetKeyState(VK_LWIN_) < 0 or GetKeyState(VK_RWIN_) < 0,
+            .shift = GetKeyState(w32.VK_SHIFT) < 0,
+            .ctrl = GetKeyState(w32.VK_CONTROL) < 0,
+            .alt = GetKeyState(w32.VK_MENU) < 0,
+            .meta = GetKeyState(w32.VK_LWIN) < 0 or GetKeyState(w32.VK_RWIN) < 0,
         };
     }
 
@@ -4505,14 +4251,14 @@ pub const Window = struct {
     /// are read per wheel message, not cached: they change in Control Panel while the program runs.
     fn pointerCtx(hwnd: HWND, msg: UINT) ptr.Ctx {
         var ctx = ptr.Ctx{
-            .alt = GetKeyState(VK_MENU_) < 0,
-            .meta = GetKeyState(VK_LWIN_) < 0 or GetKeyState(VK_RWIN_) < 0,
+            .alt = GetKeyState(w32.VK_MENU) < 0,
+            .meta = GetKeyState(w32.VK_LWIN) < 0 or GetKeyState(w32.VK_RWIN) < 0,
         };
-        if (msg == ptr.WM_MOUSEWHEEL or msg == ptr.WM_MOUSEHWHEEL) {
+        if (msg == w32.WM_MOUSEWHEEL or msg == w32.WM_MOUSEHWHEEL) {
             var lines: UINT = ctx.wheel_lines;
-            if (SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0) != 0) ctx.wheel_lines = lines;
+            if (SystemParametersInfoW(w32.SPI_GETWHEELSCROLLLINES, 0, &lines, 0) != 0) ctx.wheel_lines = lines;
             var chars: UINT = ctx.wheel_chars;
-            if (SystemParametersInfoW(SPI_GETWHEELSCROLLCHARS, 0, &chars, 0) != 0) ctx.wheel_chars = chars;
+            if (SystemParametersInfoW(w32.SPI_GETWHEELSCROLLCHARS, 0, &chars, 0) != 0) ctx.wheel_chars = chars;
             var origin = POINT{ .x = 0, .y = 0 };
             if (ScreenToClient(hwnd, &origin) != 0) ctx.client_from_screen = .{ .x = origin.x, .y = origin.y };
         }
@@ -4523,7 +4269,7 @@ pub const Window = struct {
     fn trackLeave(hwnd: HWND, tracker: *ptr.Tracker, in: prism.PointerInput) void {
         switch (in) {
             .move => if (tracker.moved()) {
-                var t = TRACKMOUSEEVENT{ .dwFlags = TME_LEAVE, .hwndTrack = hwnd };
+                var t = TRACKMOUSEEVENT{ .dwFlags = w32.TME_LEAVE, .hwndTrack = hwnd };
                 if (TrackMouseEvent(&t) == 0) tracker.left(); // not armed: try again on the next move
             },
             .leave => tracker.left(),
@@ -4549,27 +4295,22 @@ pub const Window = struct {
     fn onPointer(self: *Window, msg: UINT, wparam: WPARAM, lparam: LPARAM) bool {
         const root = self.root orelse return false;
         var in = ptr.decode(.host_px, msg, wparam, lparam, pointerCtx(self.hwnd, msg)) orelse return false;
-        switch (in) {
-            .wheel => |w| {
-                if (self.wheel_bubbling) return false; // an island or scroll host already took its turn at this one
-                if (coords.islandAt(root, w.x, w.y)) |isl| {
-                    for (self.widgets[0..self.n_widgets]) |e| {
-                        if (!e.owner_draw or e.control != isl) continue;
-                        self.wheel_bubbling = true; // the island's own bubbling must not come back here
-                        defer self.wheel_bubbling = false;
-                        _ = SendMessageW(e.hwnd, msg, wparam, lparam);
-                        return true;
-                    }
-                    return false;
-                }
-            },
-            else => {},
-        }
+        if (in == .wheel and self.wheel_bubbling) return false; // an island or scroll host already took its turn at this one
         // A point in an island's slot is never hit-tested in the host tree (`coords.hostRoute`): a down there is the island's, a
         // move there a leave, and an up there that ends a press begun on the host area still reaches the router (as a missed up),
         // or the router and the OS capture would stay held with every island dead.
         switch (coords.hostRoute(root, in, self.pointer.capture != null, self.pointer.buttons.any())) {
             .decline => return false,
+            .forward_island => |isl| {
+                for (self.widgets[0..self.n_widgets]) |e| {
+                    if (!e.owner_draw or e.control != isl) continue;
+                    self.wheel_bubbling = true; // the island's own bubbling must not come back here
+                    defer self.wheel_bubbling = false;
+                    _ = SendMessageW(e.hwnd, msg, wparam, lparam);
+                    return true;
+                }
+                return false;
+            },
             .route => |r| in = r,
         }
         trackLeave(self.hwnd, &self.track, in);
@@ -4613,11 +4354,11 @@ pub const Window = struct {
                 var in_list = POINT{ .x = sp.x, .y = sp.y };
                 _ = ScreenToClient(e.hwnd, &in_list);
                 var hit = ctxreq.HitTestInfo{ .x = in_list.x, .y = in_list.y };
-                _ = SendMessageW(e.hwnd, ctxreq.LVM_SUBITEMHITTEST, 0, @bitCast(@intFromPtr(&hit)));
+                _ = SendMessageW(e.hwnd, w32.LVM_SUBITEMHITTEST, 0, @bitCast(@intFromPtr(&hit)));
                 var in_top = POINT{ .x = sp.x, .y = sp.y };
                 _ = ScreenToClient(self.hwnd, &in_top);
                 const row = if (ctxreq.rowFromItem(hit.item)) |r| prism.DisplayRow.at(r) else null;
-                const took = tv.requestContext(row, ctxreq.layoutCoord(in_top.x), ctxreq.layoutCoord(in_top.y));
+                const took = tv.requestContext(row, std.math.lossyCast(u16, in_top.x), std.math.lossyCast(u16, in_top.y));
                 if (took) self.sync();
                 return took;
             },
@@ -4627,52 +4368,52 @@ pub const Window = struct {
                 var in_tree = POINT{ .x = sp.x, .y = sp.y };
                 _ = ScreenToClient(e.hwnd, &in_tree);
                 var hit = ctxreq.TreeHitTestInfo{ .x = in_tree.x, .y = in_tree.y };
-                _ = SendMessageW(e.hwnd, ctxreq.TVM_HITTEST, 0, @bitCast(@intFromPtr(&hit)));
+                _ = SendMessageW(e.hwnd, w32.TVM_HITTEST, 0, @bitCast(@intFromPtr(&hit)));
                 var in_top = POINT{ .x = sp.x, .y = sp.y };
                 _ = ScreenToClient(self.hwnd, &in_top);
-                const took = tv.requestContext(treeItemRow(e.hwnd, hit.item, tv.rowCount()), ctxreq.layoutCoord(in_top.x), ctxreq.layoutCoord(in_top.y));
+                const took = tv.requestContext(treeItemRow(e.hwnd, hit.item, tv.rowCount()), std.math.lossyCast(u16, in_top.x), std.math.lossyCast(u16, in_top.y));
                 if (took) self.sync();
                 return took;
             },
             .tree_focused => {
                 const e = entry orelse return false;
                 const tv = prism.TreeView.fromControl(e.control) orelse return false;
-                const item: HTREEITEM = @ptrFromInt(@as(usize, @bitCast(SendMessageW(e.hwnd, ctxreq.TVM_GETNEXTITEM, ctxreq.TVGN_CARET, 0))));
+                const item: HTREEITEM = @ptrFromInt(@as(usize, @bitCast(SendMessageW(e.hwnd, w32.TVM_GETNEXTITEM, w32.TVGN_CARET, 0))));
                 var rc: ?ctxreq.Rect = null;
                 if (item != null) {
                     var buf = TreeItemRectBuf{ .item = item };
-                    if (SendMessageW(e.hwnd, ctxreq.TVM_GETITEMRECT, 0, @bitCast(@intFromPtr(&buf))) != 0)
+                    if (SendMessageW(e.hwnd, w32.TVM_GETITEMRECT, 0, @bitCast(@intFromPtr(&buf))) != 0)
                         rc = .{ .left = buf.rect.left, .top = buf.rect.top, .right = buf.rect.right, .bottom = buf.rect.bottom };
                 }
                 const a = ctxreq.keyboardAnchor(rc);
                 var pt = POINT{ .x = a.x, .y = a.y };
                 _ = ClientToScreen(e.hwnd, &pt);
                 _ = ScreenToClient(self.hwnd, &pt);
-                const took = tv.requestContext(treeItemRow(e.hwnd, item, tv.rowCount()), ctxreq.layoutCoord(pt.x), ctxreq.layoutCoord(pt.y));
+                const took = tv.requestContext(treeItemRow(e.hwnd, item, tv.rowCount()), std.math.lossyCast(u16, pt.x), std.math.lossyCast(u16, pt.y));
                 if (took) self.sync();
                 return took;
             },
             .table_focused => {
                 const e = entry orelse return false;
                 const tv = prism.TableView.fromControl(e.control) orelse return false;
-                const item: i32 = @intCast(SendMessageW(e.hwnd, ctxreq.LVM_GETNEXTITEM, @as(WPARAM, @bitCast(@as(isize, -1))), ctxreq.LVNI_FOCUSED));
+                const item: i32 = @intCast(SendMessageW(e.hwnd, w32.LVM_GETNEXTITEM, @as(WPARAM, @bitCast(@as(isize, -1))), w32.LVNI_FOCUSED));
                 var rc: ?ctxreq.Rect = null;
                 if (item >= 0) {
-                    var r = RECT{ .left = ctxreq.LVIR_BOUNDS, .top = 0, .right = 0, .bottom = 0 };
-                    if (SendMessageW(e.hwnd, ctxreq.LVM_GETITEMRECT, @intCast(item), @bitCast(@intFromPtr(&r))) != 0)
+                    var r = RECT{ .left = w32.LVIR_BOUNDS, .top = 0, .right = 0, .bottom = 0 };
+                    if (SendMessageW(e.hwnd, w32.LVM_GETITEMRECT, @intCast(item), @bitCast(@intFromPtr(&r))) != 0)
                         rc = .{ .left = r.left, .top = r.top, .right = r.right, .bottom = r.bottom };
                 }
                 const a = ctxreq.keyboardAnchor(rc);
                 var pt = POINT{ .x = a.x, .y = a.y };
                 _ = ClientToScreen(e.hwnd, &pt);
                 _ = ScreenToClient(self.hwnd, &pt);
-                const took = tv.requestContext(if (ctxreq.rowFromItem(item)) |r| prism.DisplayRow.at(r) else null, ctxreq.layoutCoord(pt.x), ctxreq.layoutCoord(pt.y));
+                const took = tv.requestContext(if (ctxreq.rowFromItem(item)) |r| prism.DisplayRow.at(r) else null, std.math.lossyCast(u16, pt.x), std.math.lossyCast(u16, pt.y));
                 if (took) self.sync();
                 return took;
             },
             .surface_key => {
                 const ring = self.focus_ring orelse return false;
-                _ = prism.routeLoopKey(self.overlay, null, ring, prism.KeySentinel.context, false);
+                _ = prism.routeLoopKey(self.overlay, null, ring, prism.Keystroke.key(.context_menu), false);
                 self.afterKey();
                 return true;
             },
@@ -4705,8 +4446,8 @@ pub const Window = struct {
     /// The model row of a native tree item: the `lParam` `populateTree` stored on it, or null for no item / a stale one.
     fn treeItemRow(tree: HWND, item: HTREEITEM, rows: usize) ?usize {
         if (item == null) return null;
-        var it = TVITEMW{ .mask = TVIF_HANDLE | TVIF_LPARAM, .hItem = item };
-        _ = SendMessageW(tree, TVM_GETITEMW, 0, @bitCast(@intFromPtr(&it)));
+        var it = TVITEMW{ .mask = w32.TVIF_HANDLE | w32.TVIF_LPARAM, .hItem = item };
+        _ = SendMessageW(tree, w32.TVM_GETITEMW, 0, @bitCast(@intFromPtr(&it)));
         return tree_plan.rowFromParam(it.lParam, rows);
     }
 
@@ -4719,6 +4460,16 @@ pub const Window = struct {
         const grid = coords.islandGrid(islandClientSize(hwnd), font);
         if (grid.w == 0 or grid.h == 0) return false;
         trackLeave(hwnd, &d.track, in);
+        // A press on a MAIN-window island is a press outside every overlay surface (§3a item 4), as on the bare client in `onPointer`.
+        // An island inside a popup shell is INSIDE that surface: dismissing now would release the shell's content (this island's HWND and
+        // `d`) before the press is routed into it. It still dismisses every OTHER non-activating surface, but posted (`WM_PRISM_DISMISS_OTHERS`).
+        switch (in) {
+            .down => |s| if (s.button == .primary) {
+                const root = GetAncestor(hwnd, w32.GA_ROOT);
+                if (root == self.hwnd) self.onOutsideClick() else _ = PostMessageW(self.hwnd, WM_PRISM_DISMISS_OTHERS, @intFromPtr(root), 0);
+            },
+            else => {},
+        }
         const res = coords.routeIsland(d.control, grid, font, &d.router, self.focus_ring, in);
         settleCapture(hwnd, res.captured or d.router.buttons.any());
         const wheel = in == .wheel;
@@ -4771,20 +4522,20 @@ pub const Window = struct {
     /// invalidated UNCONDITIONALLY: a composite may hide its internals from `children()` (the Repl's embedded Console), so neither
     /// the root flag nor the subtree walk sees the keystroke's dirt, and the focus target known here is the one place the
     /// blindness is bridgeable. A repaint on an ignored key is a wasted DIB blit, not a bug.
-    fn routeKey(self: *Window, key: u21) void {
-        // THE ONE KEY RULE, in every projection (§3a item 3): the topmost entry with a wired `on_key` owns the keyboard EXCLUSIVELY,
+    fn routeKey(self: *Window, ks: prism.Keystroke) void {
+        // THE ONE KEY RULE, in every projection (§3a item 3): the topmost entry with a wired `on_keystroke` owns the keyboard EXCLUSIVELY,
         // consumed or not, so an open menu's Escape closes the menu and never reaches the ring. A key-transparent entry (Tooltip,
         // CompletionPopup) passes keys to that owner or, absent one, to the main tree's `FocusRing`; non-activating surfaces keep this true.
         // see: rendering-projections.md#3a-the-overlay-layer-under-the-native-projection
         if (self.overlay) |layer| {
-            if (layer.routeKey(key) != null) {
+            if (layer.routeKey(ks) != null) {
                 self.sync(); // the owner may have moved a highlight or closed a level
                 return;
             }
         }
         const ring = self.focus_ring orelse return;
         const Handle = struct {
-            const Args = struct { ring: *prism.FocusRing, key: u21 };
+            const Args = struct { ring: *prism.FocusRing, key: prism.Keystroke };
             fn run(a: Args) void {
                 _ = a.ring.handleKey(a.key);
             }
@@ -4792,17 +4543,9 @@ pub const Window = struct {
         // A key handler that pushes an overlay entry anchored in an island (a Repl's completion popup) computes its rect from the
         // composite's own: that is island cells only inside the island's scope, and the host slot in pixels outside it.
         if (if (ring.focused()) |f| self.islandHostOf(f) else null) |isl| {
-            coords.inIslandScope(isl.control, odFontFor(self.dpi), Handle.Args{ .ring = ring, .key = key }, Handle.run);
-        } else Handle.run(.{ .ring = ring, .key = key });
-        if (ring.focused()) |f| {
-            for (self.widgets[0..self.n_widgets]) |e| {
-                if (e.owner_draw and e.control == f) {
-                    _ = InvalidateRect(e.hwnd, null, 1);
-                    break;
-                }
-            }
-        }
-        self.sync();
+            coords.inIslandScope(isl.control, odFontFor(self.dpi), Handle.Args{ .ring = ring, .key = ks }, Handle.run);
+        } else Handle.run(.{ .ring = ring, .key = ks });
+        self.afterKey();
     }
 
     /// A child widget sent a WM_COMMAND: `id` = its control id, `notify` = the HIWORD notification code.
@@ -4823,8 +4566,8 @@ pub const Window = struct {
             .checkbox, .radio => prism.invokeAction(e.control, .toggle, activation.activationCaps(e.control)) catch {},
             .combo => {
                 // CBN_SELCHANGE: the user picked a new item. Read the native selection, drive the ComboBox.
-                if (notify == CBN_SELCHANGE) {
-                    if (list_plan.userSelection(g_list_echo.active(), SendMessageW(e.hwnd, CB_GETCURSEL, 0, 0))) |sel| {
+                if (notify == w32.CBN_SELCHANGE) {
+                    if (list_plan.userSelection(g_list_echo.active(), SendMessageW(e.hwnd, w32.CB_GETCURSEL, 0, 0))) |sel| {
                         const cb: *prism.ComboBox = @fieldParentPtr("control", e.control);
                         cb.setIndex(sel); // reactive: writes the bound Signal + fires on_change
                     }
@@ -4834,32 +4577,32 @@ pub const Window = struct {
                 // LBN_SELCHANGE: the user selected a row. Read the native selection and drive List.setSelected
                 // (reactive: writes the bound Signal(usize) if one is set, fires on_change, invalidates).
                 // LBN_DBLCLK: the user double-clicked a row — treat as a confirmed selection (on_confirm fires).
-                if (notify == LBN_SELCHANGE or notify == LBN_DBLCLK) {
-                    if (list_plan.userSelection(g_list_echo.active(), SendMessageW(e.hwnd, LB_GETCURSEL, 0, 0))) |sel| {
+                if (notify == w32.LBN_SELCHANGE or notify == w32.LBN_DBLCLK) {
+                    if (list_plan.userSelection(g_list_echo.active(), SendMessageW(e.hwnd, w32.LB_GETCURSEL, 0, 0))) |sel| {
                         const lst: *prism.List = @fieldParentPtr("control", e.control);
-                        const confirm = (notify == LBN_DBLCLK); // double-click fires on_confirm; single-select does not
+                        const confirm = (notify == w32.LBN_DBLCLK); // double-click fires on_confirm; single-select does not
                         lst.setSelected(sel, confirm);
                         self.revealListRow(e, sel);
                     }
                 }
             },
-            // numericupdown: the buddy EDIT may send EN_CHANGE on every keystroke. The authoritative path
-            // is UDN_DELTAPOS (WM_NOTIFY) which we handle in wndProc; ignore EN_CHANGE here to avoid
-            // double-driving the model (the sync tick pushes the canonical value back via UDM_SETPOS32).
-            .numericupdown => {},
+            // numericupdown: the arrows drive the model through UDN_DELTAPOS (WM_NOTIFY, `onNudDelta`); a number TYPED into the buddy EDIT
+            // arrives as EN_CHANGE and goes the same way (`onNudChange`).
+            .numericupdown => if (notify == w32.EN_CHANGE) self.onNudChange(e),
             // A toolbar button click: the WidgetEntry's `control` is the prism child the button maps to (set per-button in realize);
             // the toolbar HWND's own first entry has `control` = the ToolBar itself, which has no .invoke action to fire.
-            .toolbar => prism.invokeAction(e.control, .invoke, .{}) catch {},
+            // The child's OWN `invoke_caps`, as a click on any other Button presents them: a bare `.{}` made a cap-gated toolbar button inert.
+            .toolbar => prism.invokeAction(e.control, .invoke, activation.activationCaps(e.control)) catch {},
             // label/edit/progress/group aren't verb-activated leaves; slider+scrollbar are WM_HSCROLL/WM_VSCROLL (not WM_COMMAND); tab is
             // WM_NOTIFY; statusbar is display-only; tree/table selection is OS-driven via WM_NOTIFY (TVN_*/LVN_*), handled in wndProc.
             // A TextInput's EDIT: EN_CHANGE is the user's typing coming back (or the echo of our own push, `g_edit_echo`).
-            .edit => if (notify == EN_CHANGE) self.onEditChange(e),
+            .edit => if (notify == w32.EN_CHANGE) self.onEditChange(e),
             .label, .progress, .group, .slider, .scrollbar, .tab, .statusbar, .tree, .table, .rebar => {},
             // A scroll host's frame scrollbar is WM_HSCROLL/WM_VSCROLL sent directly to ITS OWN WndProc
             // (`scrollHostProc`), never WM_COMMAND to the top-level window — same reasoning as slider/scrollbar.
             .scrollviewer => {},
             // Same readback as `.edit`; a read-only log's only EN_CHANGEs are echoes of our own pushes.
-            .textarea => if (notify == EN_CHANGE) self.onEditChange(e),
+            .textarea => if (notify == w32.EN_CHANGE) self.onEditChange(e),
             // Popup-family kinds + Tooltip never produce a WidgetEntry (see `sync()`'s matching arm above).
             .context_menu, .flyout_popup, .completion_list, .tooltip => unreachable,
         }
@@ -4870,11 +4613,52 @@ pub const Window = struct {
     /// sync; the EDIT already holds the text, so the push is skipped (`editNeedsPush`).
     fn onEditChange(self: *Window, e: WidgetEntry) void {
         if (g_edit_echo.active()) return; // our own push: skip the readback entirely
-        var wbuf: [512]u16 = undefined;
-        var ubuf: [1536]u8 = undefined;
-        const text = readEditText(e.hwnd, &wbuf, &ubuf) orelse return;
+        const text = readEditText(e.hwnd) orelse return;
         defer text.deinit(std.heap.page_allocator);
-        if (edit_plan.applyEnChange(g_edit_echo.active(), e.control, text.s)) self.sync();
+        if (e.kind == .textarea) { // the model speaks LF; the EDIT holds CRLF
+            var scratch: [1536]u8 = undefined;
+            const lf = lfView(text.text(), &scratch, std.heap.page_allocator) orelse return;
+            defer lf.deinit(std.heap.page_allocator);
+            // An edit that would take the model past its byte room (a char of 2-3 bytes in one unit, a paste) is refused whole, as on
+            // the other faces: the sync pushes the model's text back over it and the caret goes back to where it was before the edit
+            // (EM_UNDO would undo the whole typing run, not the last key).
+            const wgt = e.control.nativeWidget();
+            if (wgt) |wg| if (wg.payload == .textarea) if (wg.payload.textarea.text_room) |room| if (lf.s.len > wg.text.len +| room) {
+                const caret: usize = @as(usize, @bitCast(SendMessageW(e.hwnd, w32.EM_GETSEL, 0, 0))) >> 16 & 0xFFFF;
+                const was: usize = @intCast(@max(GetWindowTextLengthW(e.hwnd), 0));
+                e.control.invalidate(.visual); // so the sync revisits this control
+                self.sync();
+                const now: usize = @intCast(@max(GetWindowTextLengthW(e.hwnd), 0));
+                const back = @min(caret -| (was -| now), now);
+                _ = SendMessageW(e.hwnd, w32.EM_SETSEL, back, @intCast(back));
+                return;
+            };
+            if (edit_plan.applyEnChange(g_edit_echo.active(), e.control, lf.s)) self.sync();
+            return;
+        }
+        if (edit_plan.applyEnChange(g_edit_echo.active(), e.control, text.text())) self.sync();
+    }
+
+    /// EN_CHANGE on a NumericUpDown's buddy EDIT: a number typed in range goes through the control's own `setValue` (clamping, the
+    /// bound Signal and `on_change` as an arrow step would), then syncs. Text that is not such a number is the user mid-typing and is
+    /// left alone, as is our own push (`g_edit_echo`). Without this the typed text never reached the model and the next sync
+    /// overwrote it.
+    fn onNudChange(self: *Window, e: WidgetEntry) void {
+        if (g_edit_echo.active()) return;
+        const nud = prism.NumericUpDown.fromControl(e.control) orelse return;
+        if (!nud.control.verbHeld(.set_value, nud.invoke_caps)) { // typing sets the value: gated like a key
+            if (e.buddy_hwnd) |sp| { // put the model's number back (sync is dirty-gated; nothing changed in the model)
+                g_edit_echo.enter();
+                defer g_edit_echo.leave();
+                _ = SendMessageW(sp, w32.UDM_SETPOS32, 0, @intCast(udPos(nud.currentValue())));
+            }
+            return;
+        }
+        const text = readEditText(e.hwnd) orelse return;
+        defer text.deinit(std.heap.page_allocator);
+        const v = edit_plan.nudValueFromText(text.text(), nud.min(), nud.max()) orelse return;
+        nud.setValue(v);
+        self.sync();
     }
 
     /// The tab strip fired TCN_SELCHANGE (the user clicked a tab). Find the TabControl that owns this HWND,
@@ -4882,40 +4666,54 @@ pub const Window = struct {
     /// correct page realizes + the bound Signal updates. Re-realizes the body so the new page's subtree
     /// becomes the live child HWNDs (the previous page's widgets are destroyed first).
     fn onTabSelChange(self: *Window, from: HWND) void {
-        const e = self.widgetByHwnd(from) orelse return;
+        const idx = for (self.widgets[0..self.n_widgets], 0..) |we, i| {
+            if (we.hwnd == from) break i;
+        } else return;
+        const e = self.widgets[idx];
         if (e.kind != .tab) return;
-        const sel = SendMessageW(from, TCM_GETCURSEL, 0, 0);
+        const sel = SendMessageW(from, w32.TCM_GETCURSEL, 0, 0);
         if (sel < 0) return;
         const new_page: i16 = @intCast(sel);
         const tc: *prism.TabControl = @fieldParentPtr("control", e.control);
         tc.selectTab(@intCast(sel)); // reactive: the bound Signal updates, the page subtree re-lays-out
-        // Use the per-page HWND show/hide cache when warm: any widget with `tab_page >= 0` (set by realizeTabPages) means page
+        // Use the per-page HWND show/hide cache when warm: this TabControl owns tagged page widgets (set by realizeTabPages), so page
         // groups are shown/hidden instead of destroying + recreating the whole set.
         var has_cache = false;
         for (self.widgets[0..self.n_widgets]) |we| {
-            if (we.tab_page >= 0) {
+            if (we.tab_owner == idx) {
                 has_cache = true;
                 break;
             }
         }
         if (has_cache) {
-            // Show/hide pass: hide all entries NOT on new_page, show all on new_page.
+            // Decide per entry (`tab_page_plan.applySelection`): only this TabControl's pages change, and a nested TabControl's pages
+            // hide with the outer page and come back only on the nested tab's own selected page.
+            var tags: [MAX_WIDGETS]tab_page.Tag = undefined;
+            var selected: [MAX_WIDGETS]i16 = undefined;
+            var vis: [MAX_WIDGETS]?bool = undefined;
+            const n = self.n_widgets;
+            for (self.widgets[0..n], 0..) |we, i| {
+                tags[i] = .{ .owner = we.tab_owner, .page = we.tab_page };
+                const cur = if (we.kind == .tab) SendMessageW(we.hwnd, w32.TCM_GETCURSEL, 0, 0) else -1;
+                selected[i] = if (cur >= 0 and cur <= std.math.maxInt(i16)) @intCast(cur) else -1;
+            }
+            tab_page.applySelection(tags[0..n], selected[0..n], idx, new_page, vis[0..n]);
             // Suppress painting across the whole show/hide batch so the window updates atomically.
             // Two phases: hide the old page and let the tab body repaint where it stood BEFORE the new page is shown. A group box
             // paints only its frame and caption and the parent's clip excludes its rect, so whatever sat under it when it appeared
             // (the old page's list rows) would stay on screen inside it.
-            _ = SendMessageW(self.hwnd, WM_SETREDRAW, 0, 0);
-            for (self.widgets[0..self.n_widgets]) |we| {
-                if (we.tab_page >= 0 and we.tab_page != new_page) we.showWindows(SW_HIDE);
+            _ = SendMessageW(self.hwnd, w32.WM_SETREDRAW, 0, 0);
+            for (self.widgets[0..n], vis[0..n]) |we, v| {
+                if (v == false) we.showWindows(w32.SW_HIDE);
             }
-            _ = SendMessageW(self.hwnd, WM_SETREDRAW, 1, 0);
-            _ = RedrawWindow(self.hwnd, null, null, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
-            _ = SendMessageW(self.hwnd, WM_SETREDRAW, 0, 0);
-            for (self.widgets[0..self.n_widgets]) |we| {
-                if (we.tab_page == new_page) we.showWindows(SW_SHOW);
+            _ = SendMessageW(self.hwnd, w32.WM_SETREDRAW, 1, 0);
+            _ = RedrawWindow(self.hwnd, null, null, w32.RDW_INVALIDATE | w32.RDW_ERASE | w32.RDW_ALLCHILDREN | w32.RDW_UPDATENOW);
+            _ = SendMessageW(self.hwnd, w32.WM_SETREDRAW, 0, 0);
+            for (self.widgets[0..n], vis[0..n]) |we, v| {
+                if (v == true) we.showWindows(w32.SW_SHOW);
             }
-            _ = SendMessageW(self.hwnd, WM_SETREDRAW, 1, 0);
-            _ = RedrawWindow(self.hwnd, null, null, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW);
+            _ = SendMessageW(self.hwnd, w32.WM_SETREDRAW, 1, 0);
+            _ = RedrawWindow(self.hwnd, null, null, w32.RDW_INVALIDATE | w32.RDW_ERASE | w32.RDW_FRAME | w32.RDW_ALLCHILDREN | w32.RDW_UPDATENOW);
         } else {
             // Cache miss (realizeTabPages didn't run for this window, e.g. an older present() call):
             // fall back to the original destroy+recreate path.
@@ -4931,65 +4729,44 @@ pub const Window = struct {
         if (e.kind != .slider) return;
         // Guard the cast on the real vtable (belt and suspenders: a `.scrollbar` kind routes elsewhere).
         const sl = prism.Slider.fromControl(e.control) orelse return;
-        const pos = SendMessageW(from, TBM_GETPOS, 0, 0); // 0..TRACKBAR_MAX
+        if (!sl.control.verbHeld(.set_value, sl.invoke_caps)) { // a native drag sets the value: gated like a key
+            _ = SendMessageW(from, w32.TBM_SETPOS, 1, trackbarPos(sl.normalizedValue())); // restore the thumb (sync is dirty-gated)
+            return;
+        }
+        const pos = SendMessageW(from, w32.TBM_GETPOS, 0, 0); // 0..TRACKBAR_MAX
         const norm: f32 = @as(f32, @floatFromInt(@max(0, @min(pos, TRACKBAR_MAX)))) / @as(f32, @floatFromInt(TRACKBAR_MAX));
-        sl.setValue(sl.min + norm * (sl.max - sl.min)); // de-normalize onto the slider's range, then drive
+        sl.setValue(sl.min() + norm * (sl.max() - sl.min())); // de-normalize onto the slider's range, then drive
     }
 
     /// A standalone scrollbar thumb moved (WM_HSCROLL or WM_VSCROLL from a `.scrollbar` kind). Read the
     /// new position from the scroll code + HIWORD, normalize to [0,1], and drive the bound ScrollBar value
     /// through `setValue` (fires `on_change`, writes the Signal if bound — the same reactive path).
     ///
-    /// Scroll codes: SB_THUMBTRACK (live drag) → HIWORD(wParam) is the drag position (direct);
-    ///               SB_THUMBPOSITION (drag released) → HIWORD(wParam) is the final position;
-    ///               SB_LINEUP/SB_LINEDOWN → step by one scroll-unit (small delta);
+    /// Scroll codes: SB_THUMBTRACK / SB_THUMBPOSITION → the drag position, read as `nTrackPos` (32-bit; the wParam HIWORD is 16);
+    ///               SB_LINEUP/SB_LINEDOWN → one `ScrollBar.step` of the travel;
     ///               SB_PAGEUP/SB_PAGEDOWN → step by nPage (one thumb's worth);
     ///               SB_TOP/SB_BOTTOM → jump to min/max;
     ///               SB_ENDSCROLL → no-op (drag complete, already at the right pos).
+    /// `win32_scroll.scrollStep` is the arithmetic, shared with the scroll host's bars.
     fn onScrollBarScroll(self: *Window, from: HWND, wparam: WPARAM) void {
         const e = self.widgetByHwnd(from) orelse return;
         if (e.kind != .scrollbar) return;
         const sb: *prism.ScrollBar = @fieldParentPtr("control", e.control);
 
         const code: u16 = @truncate(wparam);
-        const hi: i32 = @intCast(@as(i16, @truncate(@as(isize, @bitCast(wparam >> 16)))));
-
-        // For thumb-track/thumb-position the HIWORD is the absolute drag position — use it directly
-        // (a GetScrollInfo call is also correct here but the HIWORD is the authoritative live value).
-        // For all other codes we query the current nPos + nPage from GetScrollInfo to compute the new pos.
-        if (code == SB_THUMBTRACK or code == SB_THUMBPOSITION) {
-            // hi is the track position; read nPage to normalize over the right travel.
-            var si = SCROLLINFO{ .fMask = SIF_PAGE };
-            _ = GetScrollInfo(from, SB_CTL, &si);
-            const norm = scrollbarNormalize(hi, si.nPage);
-            sb.setValue(norm);
-            return;
-        }
-        if (code == SB_ENDSCROLL) return; // drag finished, position already committed
-
-        // For the discrete codes (line/page/top/bottom): read the current pos + page from GetScrollInfo,
-        // compute the step, then update. SetScrollInfo in `sync()` will push the new nPos on the next tick.
-        var si = SCROLLINFO{ .fMask = SIF_ALL };
-        if (GetScrollInfo(from, SB_CTL, &si) == 0) return;
-        const page_i: i32 = @intCast(si.nPage);
-        const new_pos: i32 = switch (code) {
-            SB_LINEUP => si.nPos - 1,
-            SB_LINEDOWN => si.nPos + 1,
-            SB_PAGEUP => si.nPos - page_i,
-            SB_PAGEDOWN => si.nPos + page_i,
-            SB_TOP => 0,
-            SB_BOTTOM => SCROLLBAR_MAX,
-            else => si.nPos, // unknown code → no change
-        };
-        // Clamp to [0, SCROLLBAR_MAX − nPage + 1] (the effective travel).
-        const travel = SCROLLBAR_MAX - page_i + 1;
-        const clamped = @max(0, @min(new_pos, travel));
-        const norm = scrollbarNormalize(clamped, si.nPage);
-        sb.setValue(norm);
+        if (code == w32.SB_ENDSCROLL) return; // drag finished, position already committed
+        var si = SCROLLINFO{ .fMask = w32.SIF_RANGE_PAGE_POS | w32.SIF_TRACKPOS };
+        if (GetScrollInfo(from, w32.SB_CTL, &si) == 0) return;
+        const info: win32_scroll.Info = .{ .pos = si.nPos, .page = si.nPage, .max = si.nMax };
+        const travel = win32_scroll.travelMax(info);
+        const line: i32 = @max(1, @as(i32, @intFromFloat(@round(sb.step * @as(f32, @floatFromInt(travel))))));
+        const new_pos = win32_scroll.scrollStep(code, si.nTrackPos, info, line);
+        sb.setValue(scrollbarNormalize(new_pos, si.nPage));
+        if (code == w32.SB_THUMBTRACK or code == w32.SB_THUMBPOSITION) return; // the thumb is already where the user holds it
         // Push the new position back to the native scrollbar immediately so the thumb moves without
         // waiting for the next sync tick (the sync timer runs at 50 ms; the drag feels sluggish otherwise).
-        var push = SCROLLINFO{ .fMask = SIF_POS, .nPos = clamped };
-        _ = SetScrollInfo(from, SB_CTL, &push, 1);
+        var push = SCROLLINFO{ .fMask = w32.SIF_POS, .nPos = new_pos };
+        _ = SetScrollInfo(from, w32.SB_CTL, &push, 1);
     }
 
     /// Find the realized widget entry whose child HWND is `hwnd` (linear scan; the widget set is small).
@@ -5034,46 +4811,46 @@ pub const Window = struct {
                     const stage = stageOf(lp);
                     switch (e.kind) {
                         .tree => switch (stage) {
-                            CDDS_PREPAINT => return CDRF_NOTIFYITEMDRAW,
-                            CDDS_ITEMPREPAINT => {
+                            w32.CDDS_PREPAINT => return w32.CDRF_NOTIFYITEMDRAW,
+                            w32.CDDS_ITEMPREPAINT => {
                                 const cd: *NMTVLVCUSTOMDRAW = @ptrFromInt(@as(usize, @bitCast(lp)));
-                                const selected = (cd.nmcd.uItemState & CDIS_SELECTED) != 0;
+                                const selected = (cd.nmcd.uItemState & w32.CDIS_SELECTED) != 0;
                                 const colors = themedItemColors(th, selected);
                                 cd.clrText = colors.text;
                                 cd.clrTextBk = colors.text_bk;
-                                return CDRF_NEWFONT;
+                                return w32.CDRF_NEWFONT;
                             },
-                            else => return CDRF_DODEFAULT,
+                            else => return w32.CDRF_DODEFAULT,
                         },
                         .table => {
                             const cd: *NMLVCUSTOMDRAW = @ptrFromInt(@as(usize, @bitCast(lp)));
                             switch (stage) {
-                                CDDS_PREPAINT => return CDRF_NOTIFYITEMDRAW,
-                                CDDS_ITEMPREPAINT => {
+                                w32.CDDS_PREPAINT => return w32.CDRF_NOTIFYITEMDRAW,
+                                w32.CDDS_ITEMPREPAINT => {
                                     // Set the row's column-0 colors AND request per-column callbacks so the
                                     // whole row is themed (report mode only paints column 0 at this stage).
-                                    const selected = (cd.nmcd.uItemState & CDIS_SELECTED) != 0;
+                                    const selected = (cd.nmcd.uItemState & w32.CDIS_SELECTED) != 0;
                                     const colors = themedItemColors(th, selected);
                                     cd.clrText = colors.text;
                                     cd.clrTextBk = colors.text_bk;
-                                    return CDRF_NEWFONT | CDRF_NOTIFYSUBITEMDRAW;
+                                    return w32.CDRF_NEWFONT | w32.CDRF_NOTIFYSUBITEMDRAW;
                                 },
-                                CDDS_SUBITEMPREPAINT => {
+                                w32.CDDS_SUBITEMPREPAINT => {
                                     // One column's cell. The themed surface is uniform, so every subitem
                                     // gets the row's themed colors (full-row theming). `cd.iSubItem` names
                                     // the column if a future per-column tint is wanted.
-                                    const selected = (cd.nmcd.uItemState & CDIS_SELECTED) != 0;
+                                    const selected = (cd.nmcd.uItemState & w32.CDIS_SELECTED) != 0;
                                     const colors = themedItemColors(th, selected);
                                     cd.clrText = colors.text;
                                     cd.clrTextBk = colors.text_bk;
-                                    return CDRF_NEWFONT;
+                                    return w32.CDRF_NEWFONT;
                                 },
-                                else => return CDRF_DODEFAULT,
+                                else => return w32.CDRF_DODEFAULT,
                             }
                         },
                         .toolbar => return themeToolbarCustomDraw(th, lp, stage),
                         .slider => return themeTrackbarCustomDraw(th, lp, stage),
-                        else => return CDRF_DODEFAULT,
+                        else => return w32.CDRF_DODEFAULT,
                     }
                 }
             }
@@ -5082,7 +4859,7 @@ pub const Window = struct {
         // `widgetByHwnd(from)` misses it and `themeForHeaderHwnd` matches the recorded `header_hwnd`; no subclassing. Verified on real
         // Windows ("LVCOLUMNW/LVITEMW + LVM_GETHEADER hwndFrom forwarding…" in the probe below, which needs the comctl32-v6 manifest).
         if (self.themeForHeaderHwnd(from)) |th| return themeHeaderCustomDraw(th, lp);
-        return CDRF_DODEFAULT;
+        return w32.CDRF_DODEFAULT;
     }
 
     /// Find a realized widget entry by its `buddy_hwnd` (the companion HWND, e.g. the updown spinner for
@@ -5100,13 +4877,18 @@ pub const Window = struct {
     /// buddy_hwnd is `spinner`, then adjust the prism value by `iDelta * range_step`. The updown's native
     /// position is ALSO stepped by the OS (return 0 = allow it) so UDS_SETBUDDYINT writes the new integer
     /// into the EDIT; the sync tick then re-pushes via UDM_SETPOS32 to keep the native + model in sync.
-    fn onNudDelta(self: *Window, spinner: HWND, lp: LPARAM) void {
-        const e = self.widgetByBuddyHwnd(spinner) orelse return;
-        if (e.kind != .numericupdown) return;
+    /// Returns whether the step was ours: the caller VETOES the OS's own step then (the model, which clamps and scales by `range_step`,
+    /// is the value; the OS stepping the spinner by 1 would write a number into the buddy EDIT that `onNudChange` would hear as typed).
+    fn onNudDelta(self: *Window, spinner: HWND, lp: LPARAM) bool {
+        const e = self.widgetByBuddyHwnd(spinner) orelse return false;
+        if (e.kind != .numericupdown) return false;
         const nm: *const NMUPDOWN = @ptrFromInt(@as(usize, @bitCast(lp)));
-        const nud: *prism.NumericUpDown = @fieldParentPtr("control", e.control);
+        const nud = prism.NumericUpDown.fromControl(e.control) orelse return false;
         // iDelta is positive for ↑ (increment) and negative for ↓ (decrement).
-        nud.adjust(nm.iDelta); // adjust clamps to [min, max] and fires on_change + invalidates
+        if (nud.control.verbHeld(.set_value, nud.invoke_caps)) nud.adjust(nm.iDelta); // a denied step is vetoed (below), not applied
+        // `adjust` clamps to [min, max], fires on_change and invalidates
+        self.sync(); // pushes the new number into the EDIT (guarded) now, in place of the OS step this vetoes
+        return true;
     }
 
     /// TVN_SELCHANGEDW: the user selected a different node in a SysTreeView32. Read the row index
@@ -5120,8 +4902,8 @@ pub const Window = struct {
         // Our own rebuild/select pushes, and a selection naming no item, are not the user's (`win32_tree.userSelection`).
         const row = tree_plan.userSelection(g_tree_echo.active(), nmtv.itemNew.hItem != null, nmtv.itemNew.lParam, tv.rowCount()) orelse return;
         // The native selection is now `row`: record it BEFORE the model hears it, so a cursor the app's handler moves elsewhere
-        // (a veto, a redirect) differs from it and is pushed at the next sync (`tree_plan.cursorToPush`).
-        if (self.entryByHwnd(nmtv.hdr.hwndFrom)) |we| we.sel_pushed = @intCast(row);
+        // (a veto, a redirect) differs from it and is pushed at the next sync (`list_plan.cursorToPush`).
+        if (self.entryByHwnd(nmtv.hdr.hwndFrom)) |we| we.sel_pushed = row;
         tv.setCursor(row);
     }
 
@@ -5150,52 +4932,43 @@ pub const Window = struct {
     fn onListItemChange(self: *Window, lp: LPARAM) void {
         const nmlv: *const NMLISTVIEW = @ptrFromInt(@as(usize, @bitCast(lp)));
         // Only act when LVIS_SELECTED is newly set (avoid spurious fires on deselect of the old row).
-        const row = tree_plan.userTableRow(g_table_echo.active(), (nmlv.uChanged & LVIF_STATE) != 0, (nmlv.uNewState & LVIS_SELECTED) != 0, nmlv.iItem) orelse return;
+        const row = list_plan.userTableRow(g_table_echo.active(), (nmlv.uChanged & w32.LVIF_STATE) != 0, (nmlv.uNewState & w32.LVIS_SELECTED) != 0, nmlv.iItem) orelse return;
         const e = self.widgetByHwnd(nmlv.hdr.hwndFrom) orelse return;
         if (e.kind != .table) return;
         const tv = prism.TableView.fromControl(e.control) orelse return;
-        if (self.entryByHwnd(nmlv.hdr.hwndFrom)) |we| we.sel_pushed = @intCast(row); // the native selection, as in `onTreeSelChange`
+        if (self.entryByHwnd(nmlv.hdr.hwndFrom)) |we| we.sel_pushed = row; // the native selection, as in `onTreeSelChange`
         tv.setRowCursor(.at(row)); // iItem indexes the display-ordered table_rows
     }
 
-    /// Destroy a realized widget entry's HWND and free its owner-draw heap data (if any). Used by teardown +
-    /// rebuild so an owner-draw composite's `OwnerDrawData` never leaks across a tab swap / window close.
-    fn destroyEntry(e: WidgetEntry) void {
-        // A sash window's `SashData` outlives its DestroyWindow (WM_CAPTURECHANGED reads it while the window dies), so free it last.
-        defer if (e.sash_data) |d| std.heap.page_allocator.destroy(d);
-        // For a `.numericupdown`, `buddy_hwnd` is the updown spinner; destroy it first so it's
-        // unlinked before the buddy EDIT goes away (avoids a stale-buddy notification on teardown).
-        if (e.buddy_hwnd) |bh| _ = DestroyWindow(bh);
-        // Toolbar per-button entries share the toolbar HWND with the bar entry. Only the bar entry
-        // (whose control IS the ToolBar, identified by widget().kind == .toolbar) destroys the HWND;
-        // per-button entries skip DestroyWindow to avoid double-destroying the same handle.
-        if (e.kind == .toolbar) {
-            const is_bar_entry = if (e.control.vtable.widget) |wfn| wfn(e.control).kind == .toolbar else false;
-            if (!is_bar_entry) {
-                // per-button sub-entry: HWND is the toolbar, already handled by the bar entry
-                if (e.od_data) |d| std.heap.page_allocator.destroy(d);
-                return;
-            }
+    /// Destroy a realized widget entry's HWND (when it owns one) and free its heap data. Used by teardown + rebuild so an
+    /// owner-draw composite's `OwnerDrawData` or a scroll host's `ScrollHostData` never leaks across a tab swap / window close.
+    /// `role` decides the window: a ToolBar button shares its bar's, a rebar's or scroll host's child is reaped with its parent.
+    /// The heap goes AFTER the window, whose last messages (a sash's WM_CAPTURECHANGED, an island's) still read it.
+    fn destroyEntry(e: WidgetEntry, gpa: std.mem.Allocator) void {
+        defer e.freeHeap(gpa);
+        switch (e.role) {
+            .owns_hwnd => {
+                // An island's data goes with the entry, but the window's last messages (WM_CAPTURECHANGED from its own destroy, a handler
+                // that closed it from inside its own press) must find none: clear it before the destroy.
+                if (e.od_data != null) _ = SetWindowLongPtrW(e.hwnd, w32.GWLP_USERDATA, 0);
+                // For a `.numericupdown`, `buddy_hwnd` is the updown spinner; destroy it first so it's unlinked before the buddy EDIT
+                // goes away (avoids a stale-buddy notification on teardown).
+                if (e.buddy_hwnd) |bh| _ = DestroyWindow(bh);
+                _ = DestroyWindow(e.hwnd);
+            },
+            .parent_reaps, .shares_hwnd_with => {},
+            .sash => if (!e.scroll_child and !e.rebar_child) {
+                _ = DestroyWindow(e.hwnd);
+            },
         }
-        // Rebar child entries (toolbars parented to a rebar HWND, flagged `rebar_child`): the rebar's
-        // own DestroyWindow will reap all its children. Skip individual DestroyWindow for these to
-        // avoid destroying already-gone HWNDs; just free any heap data.
-        if (e.rebar_child) {
-            if (e.od_data) |d| std.heap.page_allocator.destroy(d);
-            return;
-        }
-        // Scroll-host children (flagged `scroll_child`): the host's own entry destroys first (a lower
-        // `n_widgets` index — see `realize`'s `.scrollviewer` branch), which cascades its native children.
-        // Skip a second DestroyWindow on these (already-dead) handles; just free any heap data.
-        if (e.scroll_child) {
-            if (e.od_data) |d| std.heap.page_allocator.destroy(d);
-            if (e.lb_hook) |h| std.heap.page_allocator.destroy(h);
-            return;
-        }
-        _ = DestroyWindow(e.hwnd);
-        if (e.lb_hook) |h| std.heap.page_allocator.destroy(h);
-        if (e.od_data) |d| std.heap.page_allocator.destroy(d);
-        if (e.sh_data) |d| std.heap.page_allocator.destroy(d);
+    }
+
+    /// Everything `present`/`rebuildBody` discard: destroy every entry's window and heap and forget the shells' content ranges
+    /// (their entries are in the table too; a shell's HWND stays for reuse).
+    fn teardownRealization(self: *Window) void {
+        for (self.widgets[0..self.n_widgets]) |e| destroyEntry(e, self.heap);
+        self.n_widgets = 0;
+        self.rerealizeShells(.forget);
     }
 
     /// Tear down the realized child HWNDs and re-realize the current tree — used when the live subtree
@@ -5205,16 +4978,17 @@ pub const Window = struct {
         const root = self.root orelse return;
         // Suppress painting across the whole destroy→recreate so the window flips ONCE instead of flickering
         // through every intermediate state (the destroyed-then-recreated child set).
-        _ = SendMessageW(self.hwnd, WM_SETREDRAW, 0, 0);
-        for (self.widgets[0..self.n_widgets]) |e| destroyEntry(e);
-        self.n_widgets = 0;
+        _ = SendMessageW(self.hwnd, w32.WM_SETREDRAW, 0, 0);
+        self.teardownRealization();
         self.layoutTree(); // the selected page changed ⇒ re-measure/arrange before re-realizing
-        self.realize(root) catch {};
+        // No error channel here (a tab switch, a sync): a refused or failed control leaves the walk partial, as `present` would report it.
+        self.realize(self.hwnd, root) catch {};
+        self.rerealizeShells(.restore);
         for (self.widgets[0..self.n_widgets]) |e| e.control.needs_render = false;
         // Re-enable drawing and force ONE full repaint INCLUDING children — RDW_ALLCHILDREN makes the
         // freshly-created widgets (esp. a COMBOBOX, which otherwise stays blank until interacted with) paint.
-        _ = SendMessageW(self.hwnd, WM_SETREDRAW, 1, 0);
-        _ = RedrawWindow(self.hwnd, null, null, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        _ = SendMessageW(self.hwnd, w32.WM_SETREDRAW, 1, 0);
+        _ = RedrawWindow(self.hwnd, null, null, w32.RDW_INVALIDATE | w32.RDW_ERASE | w32.RDW_FRAME | w32.RDW_ALLCHILDREN | w32.RDW_UPDATENOW);
     }
 
     // ── The overlay reconcile (rendering-projections.md §3a) ──────────────────────────────────────────
@@ -5267,10 +5041,22 @@ pub const Window = struct {
     /// the layer must never outlive it (§3a Invariants).
     fn reconcileOverlay(self: *Window) void {
         const layer = self.overlay orelse return;
-        if (self.reconciling) return; // the OS menu's modal loop re-enters `sync` through the timer
+        if (self.reconciling) {
+            self.reconcile_again = true; // a close made from inside this pass (below) or the OS menu's loop: run once more, don't drop it
+            return;
+        }
         self.reconciling = true;
         defer self.reconciling = false;
+        // A close the pass itself provokes (showing one activating shell deactivates another, whose WA_INACTIVE is delivered
+        // synchronously) removes an entry mid-iteration: loop until a whole pass runs with none.
+        while (true) {
+            self.reconcile_again = false;
+            self.reconcilePass(layer);
+            if (!self.reconcile_again) break;
+        }
+    }
 
+    fn reconcilePass(self: *Window, layer: *prism.OverlayLayer) void {
         // 1. Close every surface the layer no longer wants (gone, or now subsumed).
         var i: usize = 0;
         while (i < self.n_surfaces) {
@@ -5309,7 +5095,11 @@ pub const Window = struct {
             },
             .tooltip => self.hideTooltipSurface(),
             .completion_shell, .shell => {
-                if (self.popupShellEntryIdx(s.control)) |idx| _ = ShowWindow(self.popup_shells[idx].hwnd, SW_HIDE);
+                if (self.popupShellEntryIdx(s.control)) |idx| {
+                    _ = ShowWindow(self.popup_shells[idx].hwnd, w32.SW_HIDE);
+                    self.popup_shells[idx].data.chars = .{}; // a kept shell's dangling high half dies with the hide
+                    self.releaseShellContent(self.popup_shells[idx].data); // the HWND is kept for reuse; the content is not
+                }
             },
             .subsumed => {},
         }
@@ -5327,10 +5117,10 @@ pub const Window = struct {
                 const cp: *prism.CompletionPopup = @fieldParentPtr("control", s.control);
                 if (self.popupShellEntryIdx(s.control)) |idx| {
                     if (self.popup_shells[idx].data.listbox_hwnd) |lb| {
-                        _ = SendMessageW(lb, LB_RESETCONTENT, 0, 0);
-                        populateStrings(lb, LB_ADDSTRING, cp.candidates);
+                        _ = SendMessageW(lb, w32.LB_RESETCONTENT, 0, 0);
+                        populateStrings(lb, w32.LB_ADDSTRING, cp.candidates);
                         if (cp.candidates.len > 0) {
-                            _ = SendMessageW(lb, LB_SETCURSEL, @min(cp.selected, cp.candidates.len - 1), 0);
+                            _ = SendMessageW(lb, w32.LB_SETCURSEL, @min(cp.selected, cp.candidates.len - 1), 0);
                         }
                     }
                 }
@@ -5380,7 +5170,9 @@ pub const Window = struct {
     fn closeEntryFromView(self: *Window, control: *prism.Control) void {
         const layer = self.overlay orelse return;
         _ = layer.remove(control);
-        _ = layer.changedSince(&self.overlay_seen); // this window IS the change's origin; don't re-see it
+        // This window IS the change's origin, so don't re-see it, unless a reconcile is running: it is mid-iteration over the
+        // very entries this removed from, and `reconcileOverlay` asks it for another pass.
+        if (!self.reconciling) _ = layer.changedSince(&self.overlay_seen);
         self.reconcileOverlay();
     }
 
@@ -5393,7 +5185,7 @@ pub const Window = struct {
     /// cascade child the model opens above it is subsumed rather than given a second surface. Every leaf
     /// AND branch header is `MF_GRAYED` against its EFFECTIVE cap — `attenuateChildCap` walked eagerly
     /// down the tree, the native equivalent of `openSubmenu`'s per-open membrane — using the menu's own
-    /// `invoke_caps`, the SAME cap-set its keyboard path presents (`ContextMenu.onKeyFn`), so the two
+    /// `invoke_caps`, the SAME cap-set its keyboard path presents (`ContextMenu.onKeystrokeFn`), so the two
     /// input paths into one control can never disagree about what is enabled.
     ///
     /// `TrackPopupMenuEx` BLOCKS in its own modal loop. While it does, this window's procedure keeps
@@ -5404,28 +5196,36 @@ pub const Window = struct {
         self.pending_os_menu = null;
         const layer = self.overlay orelse return;
         if (!layer.contains(control)) return; // closed again before the post was delivered
+        // Whatever happens from here (a build failure included), the OS menu is gone or never was: a VIEW close, so it runs the
+        // control's own model step and then leaves the layer. An early return that skipped it would leave an invisible `.os_menu`
+        // surface owning the keyboard (`routeKey` hands the topmost entry with a keystroke handler every key).
+        var session: OsMenuSession = undefined;
+        var tracked = false;
+        defer self.closeOsMenuView(layer, control, if (tracked) &session else null);
         const cm = overlay_plan.contextMenuOf(control) orelse return;
         const entry = self.entryFor(control) orelse return;
 
         const hmenu = CreatePopupMenu() orelse return;
         defer _ = DestroyMenu(hmenu);
-        var session = OsMenuSession{ .root = cm };
+        session = OsMenuSession{ .root = cm };
+        tracked = true;
         session.recordLevel(hmenu, cm);
         appendContextMenuItems(&session, hmenu, cm.items, null, cm.invoke_caps) catch return;
 
         const pt = self.entryScreenOrigin(entry);
         self.menu_session = &session;
-        const flags: UINT = TPM_RETURNCMD | TPM_RIGHTBUTTON;
+        const flags: UINT = w32.TPM_RETURNCMD | w32.TPM_RIGHTBUTTON;
         const chosen = TrackPopupMenuEx(hmenu, flags, pt.x, pt.y, self.hwnd, null);
         self.menu_session = null;
-
-        // Whatever happened, the OS menu is gone: this is a VIEW close, so it runs the control's own
-        // model step and then leaves the layer — never a hidden window with an entry still open.
         if (chosen > 0) self.fireOsMenuChoice(&session, @intCast(chosen - 1));
-        cm.closeCascade(); // the fired leaf's close, and the cancel's: every level leaves the layer
-        // `closeCascade` walks UP from `cm`: a cancel with a cascade the OS had opened leaves that child level in the layer, and
-        // with its parent gone the next reconcile would project it as a menu of its own. Close every level the session tracked.
-        for (session.levels[0..session.n_levels]) |l| l.cm.close();
+    }
+
+    /// The close `runPendingOsMenu` ends in on every path: the control's own close (the fired leaf's, the cancel's), every level
+    /// the session tracked (`closeCascade` walks UP from `cm`, so a cancel with a cascade the OS had opened would leave that child
+    /// level in the layer, and with its parent gone the next reconcile would project it as a menu of its own), then the entry itself.
+    fn closeOsMenuView(self: *Window, layer: *prism.OverlayLayer, control: *prism.Control, session: ?*OsMenuSession) void {
+        if (overlay_plan.contextMenuOf(control)) |cm| cm.closeCascade();
+        if (session) |ss| for (ss.levels[0..ss.n_levels]) |l| l.cm.close();
         _ = layer.remove(control); // a cascade root whose `layer` was never recorded still closes
         _ = layer.changedSince(&self.overlay_seen);
         if (self.surfaceIdx(control)) |idx| self.dropSurfaceAt(idx);
@@ -5451,9 +5251,10 @@ pub const Window = struct {
                 return;
             }
         }
-        if (entry.cap == prism.CTX_CAP_UNREACHABLE) return; // fail-closed (mirrors ContextMenu.activate)
-        if (!session.root.invoke_caps.has(entry.cap)) return; // the EFFECTIVE cap, not the declared one
-        if (entry.item.menu_item.action) |act| act(entry.item.menu_item.ctx);
+        // fail-closed (mirrors ContextMenu.activate): a null (attenuated-away) cap is held by no one, and the
+        // EFFECTIVE cap is checked, not the declared one.
+        if (!capHeld(session.root.invoke_caps, entry.cap)) return;
+        if (entry.action) |act| act(entry.ctx);
     }
 
     /// `WM_MENUSELECT` while a tracked menu is up: the OS moved its highlight. Fold it back into the
@@ -5465,7 +5266,7 @@ pub const Window = struct {
         // A branch row reports its POSITION (there is no command id for a popup); a leaf reports its id.
         // Both resolve to the same thing here because one native entry is appended per model item, in
         // order (`appendContextMenuItems`).
-        const row: usize = if (flags & MF_POPUP != 0)
+        const row: usize = if (flags & w32.MF_POPUP != 0)
             item
         else blk: {
             if (item == 0 or @as(usize, item) - 1 >= session.id_map.len) return;
@@ -5493,7 +5294,7 @@ pub const Window = struct {
         parent.highlight = site.row;
         const layer = self.overlay orelse return;
         const before = layer.count;
-        // The control's OWN submenu-storage hook — literally what `ContextMenu.onKeyFn` calls for
+        // The control's OWN submenu-storage hook — literally what `ContextMenu.onKeystrokeFn` calls for
         // Right/Enter on a branch, so the OS-driven and keyboard-driven opens are one path.
         const sm = parent.submenu orelse return;
         if (!sm.open(sm.ctx, parent)) return;
@@ -5551,9 +5352,9 @@ pub const Window = struct {
             if (self.islandHostOf(a)) |island| {
                 // Island CELLS → island pixels, then that island HWND's own client→screen transform.
                 const isl_font = odFontFor(self.dpi);
-                pt.x = @as(i32, entry.rect.x) * @as(i32, isl_font.cell_w);
-                pt.y = @as(i32, entry.rect.y) * @as(i32, isl_font.cell_h);
-                size = .{ .w = entry.rect.w *| isl_font.cell_w, .h = entry.rect.h *| isl_font.cell_h };
+                pt.x = @as(i32, entry.rect.x) * @as(i32, isl_font.cellW());
+                pt.y = @as(i32, entry.rect.y) * @as(i32, isl_font.cellH());
+                size = .{ .w = entry.rect.w *| isl_font.cellW(), .h = entry.rect.h *| isl_font.cellH() };
                 host = island.hwnd;
             }
         }
@@ -5575,7 +5376,76 @@ pub const Window = struct {
         const e = self.popup_shells[idx];
         const p = self.placeEntry(entry);
         _ = SetWindowPos(e.hwnd, HWND_TOP, p.origin.x, p.origin.y, @intCast(p.size.w), @intCast(p.size.h), 0);
-        _ = ShowWindow(e.hwnd, if (e.data.activating) SW_SHOW else SW_SHOWNA);
+        // The shell's client size just changed with its outer size: its content is measured and arranged against the NEW client
+        // (a reopened shell has none yet and realizes it), and a completion LISTBOX takes the new size.
+        self.fitShell(e.data, e.hwnd);
+        _ = ShowWindow(e.hwnd, if (e.data.activating) w32.SW_SHOW else w32.SW_SHOWNA);
+    }
+
+    /// Bring a shell's content to its current client size: a `.popup` shell with no content realizes it; one with content is
+    /// re-measured, re-arranged and its windows moved; a completion shell resizes its LISTBOX.
+    fn fitShell(self: *Window, data: *PopupShellData, hwnd: HWND) void {
+        switch (data.kind) {
+            .completion => if (data.listbox_hwnd) |lb| {
+                const client = shellClientSize(hwnd);
+                _ = SetWindowPos(lb, null, 0, 0, @intCast(client.w), @intCast(client.h), w32.SWP_NOZORDER | w32.SWP_NOACTIVATE);
+            },
+            .popup => {
+                const c = data.control;
+                const client = shellClientSize(hwnd);
+                _ = c.measure(client, layoutPx(&self.measure_ctx, &self.pixel_metrics));
+                c.arrange(.{ .x = 0, .y = 0, .w = client.w, .h = client.h }); // shell-local
+                if (data.content_last == data.content_first) {
+                    const first = self.n_widgets;
+                    // No error channel on the reposition path: a full table or an allocation failure leaves this shell's content partial, and
+                    // the range recorded below is what was realized (the next reconcile releases it whole).
+                    self.realize(hwnd, if (data.popup) |pp| pp.child else c) catch {};
+                    data.content_first = first;
+                    data.content_last = self.n_widgets;
+                } else self.placeEntries(data.content_first, data.content_last);
+            },
+        }
+    }
+
+    /// Destroy a closed shell's realized widget entries (`[content_first, content_last)`) and compact `widgets`; the shell's HWND
+    /// stays for reuse. Control ids and `tab_owner` are widget indices, so the shells realized after this one (ranges above it)
+    /// cannot just shift down: their content is released with it and realized again at its new place.
+    fn releaseShellContent(self: *Window, data: *PopupShellData) void {
+        if (data.content_last == data.content_first) return;
+        const cut = data.content_first;
+        var later: [MAX_POPUP_SHELLS]*PopupShellData = undefined;
+        var n_later: usize = 0;
+        for (self.popup_shells[0..self.n_popup_shells]) |e| {
+            const d = e.data;
+            if (d == data or d.content_last == d.content_first or d.content_first < data.content_last) continue;
+            var k = n_later; // keep `later` in widget order
+            while (k > 0 and later[k - 1].content_first > d.content_first) : (k -= 1) later[k] = later[k - 1];
+            later[k] = d;
+            n_later += 1;
+        }
+        for (self.widgets[cut..self.n_widgets]) |e| destroyEntry(e, self.heap);
+        self.n_widgets = cut;
+        data.content_first = 0;
+        data.content_last = 0;
+        for (later[0..n_later]) |d| {
+            d.content_first = 0;
+            d.content_last = 0;
+            if (self.popupShellEntryIdx(d.control)) |i| self.fitShell(d, self.popup_shells[i].hwnd);
+        }
+    }
+
+    /// The main tree's entries were just discarded (`rebuildBody` destroyed every one, shells' content included): forget the shell
+    /// ranges, then realize again the content of every shell still open.
+    fn rerealizeShells(self: *Window, comptime phase: enum { forget, restore }) void {
+        for (self.popup_shells[0..self.n_popup_shells]) |e| {
+            switch (phase) {
+                .forget => {
+                    e.data.content_first = 0;
+                    e.data.content_last = 0;
+                },
+                .restore => if (self.surfaceIdx(e.control) != null) self.fitShell(e.data, e.hwnd),
+            }
+        }
     }
 
     /// Create a fresh owned `WS_POPUP` shell at `p`, tagged with `data` for the shell's own WndProc.
@@ -5587,12 +5457,12 @@ pub const Window = struct {
     /// light-dismiss instead (`onOutsideClick`).
     fn createPopupShell(self: *Window, p: EntryPlacement, data: *PopupShellData) !HWND {
         ensurePopupShellClassRegistered(self.hinst);
-        const ex_style: DWORD = WS_EX_TOOLWINDOW | (if (data.activating) 0 else WS_EX_NOACTIVATE);
+        const ex_style: DWORD = w32.WS_EX_TOOLWINDOW | (if (data.activating) 0 else w32.WS_EX_NOACTIVATE);
         const hwnd = CreateWindowExW(
             ex_style,
             cls_popup_shell,
             std.unicode.utf8ToUtf16LeStringLiteral(""),
-            WS_POPUP | WS_BORDER,
+            w32.WS_POPUP | w32.WS_BORDER,
             p.origin.x,
             p.origin.y,
             @intCast(p.size.w),
@@ -5603,17 +5473,24 @@ pub const Window = struct {
             null,
         );
         if (hwnd == null) return error.CreateWindowFailed;
-        _ = SetWindowLongPtrW(hwnd, GWLP_USERDATA, @bitCast(@intFromPtr(data)));
-        _ = ShowWindow(hwnd, if (data.activating) SW_SHOW else SW_SHOWNA);
+        _ = SetWindowLongPtrW(hwnd, w32.GWLP_USERDATA, @bitCast(@intFromPtr(data)));
+        _ = ShowWindow(hwnd, if (data.activating) w32.SW_SHOW else w32.SW_SHOWNA);
         return hwnd;
     }
 
-    /// Register a freshly-created shell, or tear it down if the registry is full.
+    /// Register a freshly-created shell. The caller keeps ownership of `hwnd` and `data` on failure (its `errdefer`s destroy them),
+    /// so this frees nothing it did not itself evict. A full registry first evicts a HIDDEN shell (one whose entry already left the
+    /// layer, `endSurface`); with every slot showing there is nothing safe to give up and the open fails.
     fn recordShell(self: *Window, control: *prism.Control, hwnd: HWND, data: *PopupShellData) !void {
         if (self.n_popup_shells >= self.popup_shells.len) {
-            _ = DestroyWindow(hwnd);
-            std.heap.page_allocator.destroy(data);
-            return error.PopupShellFull;
+            const victim = for (self.popup_shells[0..self.n_popup_shells], 0..) |e, i| {
+                if (IsWindowVisible(e.hwnd) == 0) break i;
+            } else return error.PopupShellFull;
+            self.releaseShellContent(self.popup_shells[victim].data); // a hidden shell's content is already released: this is the backstop
+            _ = DestroyWindow(self.popup_shells[victim].hwnd);
+            std.heap.page_allocator.destroy(self.popup_shells[victim].data);
+            std.mem.copyForwards(PopupShellEntry, self.popup_shells[victim .. self.n_popup_shells - 1], self.popup_shells[victim + 1 .. self.n_popup_shells]);
+            self.n_popup_shells -= 1;
         }
         self.popup_shells[self.n_popup_shells] = .{ .control = control, .hwnd = hwnd, .data = data };
         self.n_popup_shells += 1;
@@ -5646,7 +5523,7 @@ pub const Window = struct {
         const data = try std.heap.page_allocator.create(PopupShellData);
         errdefer std.heap.page_allocator.destroy(data);
         // A `Popup` keeps its wrapped child; anything else realizes itself.
-        const is_popup = if (entry.control.vtable.widget) |w| w(entry.control).kind == .flyout_popup else false;
+        const is_popup = if (entry.control.nativeWidget()) |w| w.kind() == .flyout_popup else false;
         const popup: ?*prism.Popup = if (is_popup) @as(*prism.Popup, @fieldParentPtr("control", entry.control)) else null;
         data.* = .{
             .win = self,
@@ -5656,21 +5533,18 @@ pub const Window = struct {
             .activating = overlay_plan.surfaceActivates(layer, entry.control),
         };
         const hwnd = try self.createPopupShell(self.placeEntry(entry), data);
-        try self.recordShell(entry.control, hwnd, data);
+        self.recordShell(entry.control, hwnd, data) catch |err| {
+            _ = DestroyWindow(hwnd); // the registry took neither: the shell and (errdefer above) its data are ours to free
+            return err;
+        };
 
-        const client = shellClientSize(hwnd);
-        _ = entry.control.measure(client, layoutPx(&self.measure_ctx, &self.pixel_metrics));
-        entry.control.arrange(.{ .x = 0, .y = 0, .w = client.w, .h = client.h }); // shell-local
-        const saved_hwnd = self.hwnd;
-        self.hwnd = hwnd;
-        self.realize(if (popup) |p| p.child else entry.control) catch {};
-        self.hwnd = saved_hwnd;
+        self.fitShell(data, hwnd);
     }
 
     /// Realize a `.completion_list` entry: the SAME shell kind, hosting a native LISTBOX populated from
     /// `candidates`/`selected`, and NON-ACTIVATING (§3a item 2). The non-activating half is the whole
     /// point: the rejected "activating CompletionPopup shell" made the LISTBOX a second key authority
-    /// beside `Repl.onKey`, so Escape and Enter bypassed the model and needed message-pump intercepts to
+    /// beside `Repl.onKeystroke`, so Escape and Enter bypassed the model and needed message-pump intercepts to
     /// patch back. Here the popup is key-transparent, its owner drives it, and a POINTER choice runs the
     /// control's own `accept` (`acceptCompletionChoice`).
     fn showCompletionShell(self: *Window, cp: *prism.CompletionPopup, entry: prism.OverlayEntry) !void {
@@ -5682,14 +5556,17 @@ pub const Window = struct {
         errdefer std.heap.page_allocator.destroy(data);
         data.* = .{ .win = self, .control = &cp.control, .kind = .completion, .completion = cp, .activating = false };
         const hwnd = try self.createPopupShell(self.placeEntry(entry), data);
-        try self.recordShell(&cp.control, hwnd, data);
+        self.recordShell(&cp.control, hwnd, data) catch |err| {
+            _ = DestroyWindow(hwnd);
+            return err;
+        };
 
         const client = shellClientSize(hwnd);
         const listbox = CreateWindowExW(
             0,
             cls_listbox,
             std.unicode.utf8ToUtf16LeStringLiteral(""),
-            WS_CHILD | WS_VISIBLE | LBS_NOTIFY,
+            w32.WS_CHILD | w32.WS_VISIBLE | w32.LBS_NOTIFY,
             0,
             0,
             @intCast(client.w),
@@ -5702,12 +5579,12 @@ pub const Window = struct {
         if (listbox != null) {
             // Same DPI-scaled font as every other child (see `realize`).
             if (self.measure_ctx.font) |font| {
-                _ = SendMessageW(listbox, WM_SETFONT, @intFromPtr(font), 1);
-            } else if (GetStockObject(DEFAULT_GUI_FONT)) |font| {
-                _ = SendMessageW(listbox, WM_SETFONT, @intFromPtr(font), 1);
+                _ = SendMessageW(listbox, w32.WM_SETFONT, @intFromPtr(font), 1);
+            } else if (GetStockObject(w32.DEFAULT_GUI_FONT)) |font| {
+                _ = SendMessageW(listbox, w32.WM_SETFONT, @intFromPtr(font), 1);
             }
-            populateStrings(listbox, LB_ADDSTRING, cp.candidates);
-            if (cp.candidates.len > 0) _ = SendMessageW(listbox, LB_SETCURSEL, @min(cp.selected, cp.candidates.len - 1), 0);
+            populateStrings(listbox, w32.LB_ADDSTRING, cp.candidates);
+            if (cp.candidates.len > 0) _ = SendMessageW(listbox, w32.LB_SETCURSEL, @min(cp.selected, cp.candidates.len - 1), 0);
             data.listbox_hwnd = listbox;
         }
     }
@@ -5729,11 +5606,11 @@ pub const Window = struct {
             0,
             win32_tooltip.TOOLTIPS_CLASSW,
             std.unicode.utf8ToUtf16LeStringLiteral(""),
-            WS_POPUP | win32_tooltip.TTS_ALWAYSTIP,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
+            w32.WS_POPUP | w32.TTS_ALWAYSTIP | w32.TTS_NOPREFIX, // NOPREFIX: "Save & Exit" keeps its `&`, a tab is not truncated at
+            w32.CW_USEDEFAULT,
+            w32.CW_USEDEFAULT,
+            w32.CW_USEDEFAULT,
+            w32.CW_USEDEFAULT,
             self.hwnd,
             null,
             self.hinst,
@@ -5741,7 +5618,7 @@ pub const Window = struct {
         );
         if (hwnd == null) return error.CreateWindowFailed;
         var ti = win32_tooltip.trackToolInfo(self.hwnd, TOOLTIP_TOOL_ID, std.unicode.utf8ToUtf16LeStringLiteral(""));
-        _ = SendMessageW(hwnd, win32_tooltip.TTM_ADDTOOLW, 0, @bitCast(@intFromPtr(&ti)));
+        _ = SendMessageW(hwnd, w32.TTM_ADDTOOLW, 0, @bitCast(@intFromPtr(&ti)));
         self.tooltip_hwnd = hwnd;
         return hwnd;
     }
@@ -5755,12 +5632,15 @@ pub const Window = struct {
         const tip: *const prism.Tooltip = @fieldParentPtr("control", @as(*const prism.Control, entry.control));
         const hwnd = try self.ensureTooltipCreated();
         var buf: [512]u16 = undefined;
-        const wide = try toWide(&buf, tip.text);
-        var ti = win32_tooltip.trackToolInfo(self.hwnd, TOOLTIP_TOOL_ID, wide);
-        _ = SendMessageW(hwnd, win32_tooltip.TTM_UPDATETIPTEXTW, 0, @bitCast(@intFromPtr(&ti)));
+        // The tip is not truncated: text past the stack buffer goes to the heap (a truncating `toWide` would fail on, and so
+        // never show, a tip over 511 UTF-16 units, and retry on every generation).
+        const wide = try wide_mod.Wide.init(&buf, tip.text, std.heap.page_allocator);
+        defer wide.deinit(std.heap.page_allocator);
+        var ti = win32_tooltip.trackToolInfo(self.hwnd, TOOLTIP_TOOL_ID, wide.z.ptr);
+        _ = SendMessageW(hwnd, w32.TTM_UPDATETIPTEXTW, 0, @bitCast(@intFromPtr(&ti)));
         const pt = self.entryScreenOrigin(entry);
-        _ = SendMessageW(hwnd, win32_tooltip.TTM_TRACKPOSITION, 0, makeLong(pt.x, pt.y));
-        _ = SendMessageW(hwnd, win32_tooltip.TTM_TRACKACTIVATE, 1, @bitCast(@intFromPtr(&ti)));
+        _ = SendMessageW(hwnd, w32.TTM_TRACKPOSITION, 0, makeLong(pt.x, pt.y));
+        _ = SendMessageW(hwnd, w32.TTM_TRACKACTIVATE, 1, @bitCast(@intFromPtr(&ti)));
         self.tooltip_shown = true;
     }
 
@@ -5770,7 +5650,7 @@ pub const Window = struct {
         if (!self.tooltip_shown) return;
         const hwnd = self.tooltip_hwnd orelse return;
         var ti = win32_tooltip.trackToolInfo(self.hwnd, TOOLTIP_TOOL_ID, std.unicode.utf8ToUtf16LeStringLiteral(""));
-        _ = SendMessageW(hwnd, win32_tooltip.TTM_TRACKACTIVATE, 0, @bitCast(@intFromPtr(&ti)));
+        _ = SendMessageW(hwnd, w32.TTM_TRACKACTIVATE, 0, @bitCast(@intFromPtr(&ti)));
         self.tooltip_shown = false;
     }
 
@@ -5786,6 +5666,11 @@ pub const Window = struct {
     /// CELLS while this point is host PIXELS, the confusion `win32_coords.zig` exists to make
     /// unrepresentable (§3a item 6).
     fn onOutsideClick(self: *Window) void {
+        self.onOutsideClickExcept(null);
+    }
+
+    /// `onOutsideClick`, sparing the surface whose shell is `inside` (the one the press landed in; null = a press outside them all).
+    fn onOutsideClickExcept(self: *Window, inside: HWND) void {
         const layer = self.overlay orelse return;
         if (layer.isEmpty()) return;
         // Collect first, then close: `closeEntryFromView` reconciles, which compacts `surfaces` underneath
@@ -5794,7 +5679,9 @@ pub const Window = struct {
         var n: usize = 0;
         for (self.surfaces[0..self.n_surfaces]) |s| {
             if (s.realization == .os_menu) continue; // the OS menu owns its own dismiss
-            const activating = if (self.popupShellEntryIdx(s.control)) |idx| self.popup_shells[idx].data.activating else false;
+            const shell_idx = self.popupShellEntryIdx(s.control);
+            if (inside != null and shell_idx != null and self.popup_shells[shell_idx.?].hwnd == inside) continue; // the press is inside it
+            const activating = if (shell_idx) |idx| self.popup_shells[idx].data.activating else false;
             if (activating) continue; // its own WA_INACTIVE handles it
             if (n >= doomed.len) break;
             doomed[n] = s.control;
@@ -5808,17 +5695,14 @@ pub const Window = struct {
     fn firstFollowTailTextarea(self: *Window) ?HWND {
         for (self.widgets[0..self.n_widgets]) |e| {
             if (e.kind == .textarea) {
-                if (e.control.vtable.widget) |wfn| {
-                    if (wfn(e.control).follow_tail) return e.hwnd;
+                if (e.control.nativeWidget()) |w| {
+                    if (w.payload == .textarea and w.payload.textarea.follow_tail) return e.hwnd;
                 }
             }
         }
         return null;
     }
 
-    /// Run the standard message loop until the window is closed (WM_QUIT). Blocks. If a menu accelerator table was built
-    /// (`setMenu` with mnemonic-bearing commands), `TranslateAcceleratorW` runs first so an Alt-<letter> becomes the command's
-    /// WM_COMMAND before normal translate/dispatch.
     /// `keys.dispatch`'s context: the two things the pump can do with a key message.
     const KeyPump = struct {
         win: *Window,
@@ -5837,27 +5721,30 @@ pub const Window = struct {
                 break :blk w.firstFollowTailTextarea();
             };
             const sb_hwnd = target orelse return false;
-            _ = SendMessageW(sb_hwnd, EM_SCROLL, if (up) SB_PAGEUP else SB_PAGEDOWN, 0);
+            _ = SendMessageW(sb_hwnd, w32.EM_SCROLL, if (up) w32.SB_PAGEUP else w32.SB_PAGEDOWN, 0);
             return true;
         }
     };
 
-    /// `keys.dispatchChildChord`'s context: Ctrl+C aimed at a focused native list reaches that list's control as ETX, the
-    /// byte the terminal delivers for it, so one `on_key` serves both projections.
+    /// `keys.dispatchChildChord`'s context: Ctrl+C aimed at a focused native list reaches that list's control as the chord
+    /// Ctrl+C, the one the terminal delivers, so one `on_keystroke` serves both projections.
     const ChordPump = struct {
         win: *Window,
         msg_hwnd: HWND,
 
-        pub fn listKey(k: ChordPump, code: u21) bool {
+        pub fn listKey(k: ChordPump, ks: prism.Keystroke) bool {
             const e = k.win.widgetByHwnd(k.msg_hwnd) orelse return false;
             if (e.kind != .table and e.kind != .tree) return false;
-            const h = e.control.on_key orelse return false;
-            if (!h(e.control, code)) return false;
+            if (!e.control.takesKeys()) return false;
+            if (!e.control.keystroke(ks)) return false;
             k.win.sync(); // the handler may have changed the model (a status line, a toast)
             return true;
         }
     };
 
+    /// Run the standard message loop until the window is closed (WM_QUIT). Blocks. If a menu accelerator table was built
+    /// (`setMenu` with mnemonic-bearing commands), `TranslateAcceleratorW` runs first so an Alt-<letter> becomes the command's
+    /// WM_COMMAND before normal translate/dispatch.
     pub fn pumpUntilClosed(self: *Window) void {
         // The OS clipboard for `prism.clipboard.setText`, for as long as this window pumps.
         prism.clipboard.install(.{ .ctx = self, .set = clipboardSet });
@@ -5877,25 +5764,21 @@ pub const Window = struct {
             // one-log commlink shape); with two unfocused logs that is a first-match placeholder, see 01KZZK04P.
             if (keys.dispatch(KeyPump{ .win = self, .msg_hwnd = msg.hwnd }, msg.message, msg.wParam, msg.lParam, msg.hwnd == self.hwnd) == .swallow) continue;
             if (keys.dispatchChildChord(ChordPump{ .win = self, .msg_hwnd = msg.hwnd }, msg.message, msg.wParam, currentMods()) == .swallow) continue;
-            if (msg.message == WM_KEYDOWN and msg.wParam == VK_RETURN) {
+            if (msg.message == w32.WM_KEYDOWN and msg.wParam == w32.VK_RETURN) {
                 // Enter on a focused native EDIT (the prompt-line contract): the OS owns the EDIT's live text (the model->HWND push is one-way),
-                // so read it BACK into the model (`Control.set_text`) and synthesize '\r' through the control's own `on_key`, the cell face's
+                // so read it BACK into the model (`Control.set_text`) and synthesize Enter through the control's `keystroke`, the cell face's
                 // submit path. Consumed => sync now and swallow the message (a single-line EDIT would beep); no hook => fall through.
                 if (self.widgetByHwnd(msg.hwnd)) |e| {
                     if (e.kind == .edit) {
                         if (e.control.set_text) |st| {
-                            var wbuf: [512]u16 = undefined;
-                            var u8buf: [1536]u8 = undefined;
-                            if (readEditText(msg.hwnd, &wbuf, &u8buf)) |text| {
+                            if (readEditText(msg.hwnd)) |text| {
                                 defer text.deinit(std.heap.page_allocator);
-                                st(e.control, text.s);
+                                st(e.control, text.text());
                             }
                         }
-                        if (e.control.on_key) |h| {
-                            if (h(e.control, '\r')) {
-                                self.sync();
-                                continue;
-                            }
+                        if (e.control.keystroke(prism.Keystroke.key(.enter))) {
+                            self.sync();
+                            continue;
                         }
                     }
                 }
@@ -5922,22 +5805,21 @@ pub const Window = struct {
             self.haccel = null;
         }
         if (self.hmenu) |m| {
-            _ = DestroyMenu(m);
+            // A live window still owns its attached bar: detach it so DestroyMenu is ours to do. A destroyed window took the bar with it
+            // (a handle a second DestroyMenu would hit again).
+            if (IsWindow(self.hwnd) != 0 and SetMenu(self.hwnd, null) != 0) _ = DestroyMenu(m);
             self.hmenu = null;
         }
-        // Free owner-draw, scroll-host, sash and LISTBOX-hook heap data (the parent window's destruction reaps the child HWNDs).
-        for (self.widgets[0..self.n_widgets]) |e| {
-            if (e.od_data) |d| std.heap.page_allocator.destroy(d);
-            if (e.sh_data) |d| std.heap.page_allocator.destroy(d);
-            if (e.sash_data) |d| std.heap.page_allocator.destroy(d);
-            if (e.lb_hook) |h| std.heap.page_allocator.destroy(h);
-        }
-        self.n_widgets = 0;
+        // A shell is an OWNED top-level window, not a child, so it does not die with the main window: destroy it first, so the windows
+        // of its content go while their heap data (below) is still alive for their last messages.
         for (self.popup_shells[0..self.n_popup_shells]) |e| {
             _ = DestroyWindow(e.hwnd);
             std.heap.page_allocator.destroy(e.data);
         }
         self.n_popup_shells = 0;
+        // Free every entry's heap through the same `freeHeap` a rebuild uses (the parent window's destruction reaped the child HWNDs).
+        for (self.widgets[0..self.n_widgets]) |e| e.freeHeap(self.heap);
+        self.n_widgets = 0;
         if (self.tooltip_hwnd) |h| {
             _ = DestroyWindow(h);
             self.tooltip_hwnd = null;
@@ -5958,8 +5840,8 @@ test "NMTVLVCUSTOMDRAW: clrText/clrTextBk sit at the expected x64 offsets past t
     try testing.expectEqual(@as(usize, 80), @offsetOf(NMTVLVCUSTOMDRAW, "clrText"));
     try testing.expectEqual(@as(usize, 84), @offsetOf(NMTVLVCUSTOMDRAW, "clrTextBk"));
     // The custom-draw stage/return constants are the verbatim commctrl.h literals.
-    try testing.expectEqual(@as(DWORD, 0x00010001), CDDS_ITEMPREPAINT);
-    try testing.expectEqual(@as(UINT, 0xFFFFFFF4), NM_CUSTOMDRAW);
+    try testing.expectEqual(@as(DWORD, 0x00010001), w32.CDDS_ITEMPREPAINT);
+    try testing.expectEqual(@as(UINT, 0xFFFFFFF4), w32.NM_CUSTOMDRAW);
 }
 
 test "DRAWITEMSTRUCT: x64 layout — five-UINT prefix + pointer-field offsets match winuser.h" {
@@ -5972,12 +5854,12 @@ test "DRAWITEMSTRUCT: x64 layout — five-UINT prefix + pointer-field offsets ma
     try testing.expectEqual(@as(usize, 40), @offsetOf(DRAWITEMSTRUCT, "rcItem"));
     try testing.expectEqual(@as(usize, 56), @offsetOf(DRAWITEMSTRUCT, "itemData"));
     // winuser.h verbatim constants used by WM_DRAWITEM dispatch and the BS_OWNERDRAW realize path:
-    try testing.expectEqual(@as(UINT, 0x002B), WM_DRAWITEM);
-    try testing.expectEqual(@as(UINT, 4), ODT_BUTTON);
-    try testing.expectEqual(@as(UINT, 0x0001), ODS_SELECTED);
-    try testing.expectEqual(@as(UINT, 0x0004), ODS_DISABLED);
-    try testing.expectEqual(@as(UINT, 0x0010), ODS_FOCUS);
-    try testing.expectEqual(@as(DWORD, 0x0000000B), BS_OWNERDRAW);
+    try testing.expectEqual(@as(UINT, 0x002B), w32.WM_DRAWITEM);
+    try testing.expectEqual(@as(UINT, 4), w32.ODT_BUTTON);
+    try testing.expectEqual(@as(UINT, 0x0001), w32.ODS_SELECTED);
+    try testing.expectEqual(@as(UINT, 0x0004), w32.ODS_DISABLED);
+    try testing.expectEqual(@as(UINT, 0x0010), w32.ODS_FOCUS);
+    try testing.expectEqual(@as(DWORD, 0x0000000B), w32.BS_OWNERDRAW);
 }
 
 // ── real-Windows verify probe ────────────────────────────────────────────────────────────────────────
@@ -5990,7 +5872,6 @@ test "DRAWITEMSTRUCT: x64 layout — five-UINT prefix + pointer-field offsets ma
 //   zig build build-win32-verify && zig-out/win32-verify/test.exe
 
 // One shared window class + a generic capture proc (file-scoped globals below); Zig's test runner is sequential, so reusing them is safe.
-const WS_POPUP_VERIFY: DWORD = 0x80000000; // WS_POPUP (winuser.h) — a plain hidden top-level container
 
 var g_notify_code: UINT = 0;
 var g_notify_hwndFrom: HWND = null;
@@ -6040,45 +5921,45 @@ fn verifyResetCapture() void {
 /// probe for structs the OS (not our code) populates.
 fn verifyWndProc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) callconv(.winapi) LRESULT {
     switch (msg) {
-        WM_NOTIFY => {
+        w32.WM_NOTIFY => {
             const hdr: *const NMHDR = @ptrFromInt(@as(usize, @bitCast(lp)));
             g_notify_code = hdr.code;
             g_notify_hwndFrom = hdr.hwndFrom;
             g_notify_count += 1;
             if (g_watch_hwndFrom != null and hdr.hwndFrom == g_watch_hwndFrom) g_watch_hwndFrom_seen = true;
             switch (hdr.code) {
-                TVN_SELCHANGEDW => {
+                w32.TVN_SELCHANGEDW => {
                     const nmtv: *const NMTREEVIEWW = @ptrFromInt(@as(usize, @bitCast(lp)));
                     g_tvn_selchanged_seen = true;
                     g_tv_selchange_lparam = nmtv.itemNew.lParam;
                 },
-                LVN_ITEMCHANGED => {
+                w32.LVN_ITEMCHANGED => {
                     const nmlv: *const NMLISTVIEW = @ptrFromInt(@as(usize, @bitCast(lp)));
                     // Mirror the real `onListItemChange` gate (state changed AND newly selected) so an unrelated LVN_ITEMCHANGED (a
                     // focus-only change) cannot overwrite the captured fields after the meaningful one landed.
-                    if ((nmlv.uChanged & LVIF_STATE) != 0 and (nmlv.uNewState & LVIS_SELECTED) != 0) {
+                    if ((nmlv.uChanged & w32.LVIF_STATE) != 0 and (nmlv.uNewState & w32.LVIS_SELECTED) != 0) {
                         g_lvn_itemchanged_seen = true;
                         g_lv_itemchange_iitem = nmlv.iItem;
                         g_lv_itemchange_newstate = nmlv.uNewState;
                     }
                 },
-                UDN_DELTAPOS => {
+                w32.UDN_DELTAPOS => {
                     const nmud: *const NMUPDOWN = @ptrFromInt(@as(usize, @bitCast(lp)));
                     g_updown_delta = nmud.iDelta;
                 },
-                NM_CUSTOMDRAW => {
+                w32.NM_CUSTOMDRAW => {
                     const cd: *const NMCUSTOMDRAW = @ptrFromInt(@as(usize, @bitCast(lp)));
-                    if (cd.dwDrawStage == CDDS_PREPAINT) {
+                    if (cd.dwDrawStage == w32.CDDS_PREPAINT) {
                         g_cd_seen_prepaint = true;
-                        return CDRF_NOTIFYITEMDRAW; // ask for the per-item stage too
+                        return w32.CDRF_NOTIFYITEMDRAW; // ask for the per-item stage too
                     }
-                    if (cd.dwDrawStage == CDDS_ITEMPREPAINT) g_cd_seen_itemprepaint = true;
-                    return CDRF_DODEFAULT;
+                    if (cd.dwDrawStage == w32.CDDS_ITEMPREPAINT) g_cd_seen_itemprepaint = true;
+                    return w32.CDRF_DODEFAULT;
                 },
                 else => {},
             }
         },
-        WM_DRAWITEM => {
+        w32.WM_DRAWITEM => {
             const dis: *const DRAWITEMSTRUCT = @ptrFromInt(@as(usize, @bitCast(lp)));
             g_drawitem_ctltype = dis.CtlType;
             g_drawitem_hwnditem = dis.hwndItem;
@@ -6114,7 +5995,6 @@ fn verifyEnsureClass() void {
 // does): without it common controls run the legacy v5 path, which does not forward the header's NM_CUSTOMDRAW to the listview's parent
 // the way the real app (`win32_window`/`win32_gallery`/`runapp_demo`) sees it.
 const ONSCREEN_XY: i32 = 0;
-const SW_SHOWNOACTIVATE: i32 = 4; // winuser.h — show without activating/stealing focus
 
 /// An on-screen-but-non-activating top-level window that receives forwarded WM_NOTIFY/WM_DRAWITEM via
 /// `verifyWndProc`. Caller `DestroyWindow`s it when done (reaps every child). No GUI interaction is
@@ -6124,13 +6004,13 @@ const SW_SHOWNOACTIVATE: i32 = 4; // winuser.h — show without activating/steal
 fn verifyMakeParent() HWND {
     verifyEnsureClass();
     ensureCommonControls();
-    const hwnd = CreateWindowExW(0, verify_cls_name, null, WS_POPUP_VERIFY, ONSCREEN_XY, ONSCREEN_XY, 400, 400, null, null, GetModuleHandleW(null), null);
-    _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    const hwnd = CreateWindowExW(0, verify_cls_name, null, w32.WS_POPUP, ONSCREEN_XY, ONSCREEN_XY, 400, 400, null, null, GetModuleHandleW(null), null);
+    _ = ShowWindow(hwnd, w32.SW_SHOWNOACTIVATE);
     return hwnd;
 }
 
 fn verifyChild(parent: HWND, cls: [*:0]const u16, style: DWORD, id: usize, w: i32, h: i32) HWND {
-    return CreateWindowExW(0, cls, null, WS_CHILD | WS_VISIBLE | style, 0, 0, w, h, parent, @ptrFromInt(id), GetModuleHandleW(null), null);
+    return CreateWindowExW(0, cls, null, w32.WS_CHILD | w32.WS_VISIBLE | style, 0, 0, w, h, parent, @ptrFromInt(id), GetModuleHandleW(null), null);
 }
 
 /// Force a synchronous WM_PAINT (and whatever WM_NOTIFY/WM_DRAWITEM it triggers) on `hwnd` without a
@@ -6138,30 +6018,30 @@ fn verifyChild(parent: HWND, cls: [*:0]const u16, style: DWORD, id: usize, w: i3
 /// region is non-empty (docs: "before returning, ... send the WM_PAINT message").
 fn verifyForcePaint(hwnd: HWND) void {
     _ = InvalidateRect(hwnd, null, 1);
-    _ = RedrawWindow(hwnd, null, null, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+    _ = RedrawWindow(hwnd, null, null, w32.RDW_INVALIDATE | w32.RDW_UPDATENOW | w32.RDW_ALLCHILDREN);
 }
 
 test "ICC_* + common-control classes: InitCommonControlsEx succeeds and every mapped native class creates a real HWND" {
     const parent = verifyMakeParent();
     try testing.expect(parent != null);
     defer _ = DestroyWindow(parent);
-    const tree = verifyChild(parent, cls_treeview, TVS_HASBUTTONS | TVS_HASLINES | TVS_LINESATROOT, 1, 200, 100);
+    const tree = verifyChild(parent, cls_treeview, w32.TVS_HASBUTTONS | w32.TVS_HASLINES | w32.TVS_LINESATROOT, 1, 200, 100);
     try testing.expect(tree != null);
-    const list = verifyChild(parent, cls_listview, LVS_REPORT, 2, 200, 100);
+    const list = verifyChild(parent, cls_listview, w32.LVS_REPORT, 2, 200, 100);
     try testing.expect(list != null);
     const tab = verifyChild(parent, cls_tab, 0, 3, 200, 100);
     try testing.expect(tab != null);
-    const toolbar = verifyChild(parent, cls_toolbar, TBSTYLE_FLAT, 4, 200, 30);
+    const toolbar = verifyChild(parent, cls_toolbar, w32.TBSTYLE_FLAT, 4, 200, 30);
     try testing.expect(toolbar != null);
     const rebar = verifyChild(parent, cls_rebar, 0, 5, 200, 30);
     try testing.expect(rebar != null);
-    const status = verifyChild(parent, cls_status, SBARS_SIZEGRIP, 6, 200, 20);
+    const status = verifyChild(parent, cls_status, w32.SBARS_SIZEGRIP, 6, 200, 20);
     try testing.expect(status != null);
-    const edit = verifyChild(parent, cls_edit, WS_BORDER | ES_AUTOHSCROLL, 7, 60, 20);
+    const edit = verifyChild(parent, cls_edit, w32.WS_BORDER | w32.ES_AUTOHSCROLL, 7, 60, 20);
     try testing.expect(edit != null);
-    const updown = verifyChild(parent, cls_updown, UDS_SETBUDDYINT | UDS_ARROWKEYS | UDS_ALIGNRIGHT, 8, 20, 40);
+    const updown = verifyChild(parent, cls_updown, w32.UDS_SETBUDDYINT | w32.UDS_ARROWKEYS | w32.UDS_ALIGNRIGHT, 8, 20, 40);
     try testing.expect(updown != null);
-    const trackbar = verifyChild(parent, cls_trackbar, TBS_NOTICKS, 9, 100, 20);
+    const trackbar = verifyChild(parent, cls_trackbar, w32.TBS_NOTICKS, 9, 100, 20);
     try testing.expect(trackbar != null);
 }
 
@@ -6186,27 +6066,26 @@ test "TVITEMW/TVINSERTSTRUCTW + TVN_SELCHANGEDW: real tree insert (TVI_ROOT/TVI_
     const parent = verifyMakeParent();
     try testing.expect(parent != null);
     defer _ = DestroyWindow(parent);
-    const tree = verifyChild(parent, cls_treeview, TVS_HASBUTTONS | TVS_HASLINES | TVS_LINESATROOT, 1, 200, 100);
+    const tree = verifyChild(parent, cls_treeview, w32.TVS_HASBUTTONS | w32.TVS_HASLINES | w32.TVS_LINESATROOT, 1, 200, 100);
     try testing.expect(tree != null);
 
     var buf0: [16]u16 = undefined;
     var buf1: [16]u16 = undefined;
     const w0 = toWideMut(&buf0, "root") catch unreachable;
     const w1 = toWideMut(&buf1, "child") catch unreachable;
-    var root_item = TVINSERTSTRUCTW{ .hParent = TVI_ROOT, .hInsertAfter = TVI_LAST, .item = .{ .mask = TVIF_TEXT | TVIF_LPARAM, .pszText = w0, .lParam = 0 } };
-    const h_root: HTREEITEM = @ptrFromInt(@as(usize, @bitCast(SendMessageW(tree, TVM_INSERTITEMW, 0, @bitCast(@intFromPtr(&root_item))))));
+    var root_item = TVINSERTSTRUCTW{ .hParent = TVI_ROOT, .hInsertAfter = TVI_LAST, .item = .{ .mask = w32.TVIF_TEXT | w32.TVIF_LPARAM, .pszText = w0, .lParam = 0 } };
+    const h_root: HTREEITEM = @ptrFromInt(@as(usize, @bitCast(SendMessageW(tree, w32.TVM_INSERTITEMW, 0, @bitCast(@intFromPtr(&root_item))))));
     try testing.expect(h_root != null); // a null return means the OS rejected our struct/sentinels
-    var child_item = TVINSERTSTRUCTW{ .hParent = h_root, .hInsertAfter = TVI_LAST, .item = .{ .mask = TVIF_TEXT | TVIF_LPARAM, .pszText = w1, .lParam = 1 } };
-    const h_child: HTREEITEM = @ptrFromInt(@as(usize, @bitCast(SendMessageW(tree, TVM_INSERTITEMW, 0, @bitCast(@intFromPtr(&child_item))))));
+    var child_item = TVINSERTSTRUCTW{ .hParent = h_root, .hInsertAfter = TVI_LAST, .item = .{ .mask = w32.TVIF_TEXT | w32.TVIF_LPARAM, .pszText = w1, .lParam = 1 } };
+    const h_child: HTREEITEM = @ptrFromInt(@as(usize, @bitCast(SendMessageW(tree, w32.TVM_INSERTITEMW, 0, @bitCast(@intFromPtr(&child_item))))));
     try testing.expect(h_child != null);
 
-    const TVM_GETCOUNT: UINT = TV_FIRST + 5; // 0x1105 (probe-only helper message; verified against commctrl.h)
-    const count = SendMessageW(tree, TVM_GETCOUNT, 0, 0);
+    const count = SendMessageW(tree, w32.TVM_GETCOUNT, 0, 0);
     try testing.expectEqual(@as(LRESULT, 2), count); // proves the OS actually parsed both inserts
 
     // Force the OS to select the child and fire TVN_SELCHANGEDW, the code this constant must match (TVN_SELCHANGEDA's value never
     // matches a Unicode tree's notification, so onTreeSelChange() would silently never fire).
-    _ = SendMessageW(tree, TVM_SELECTITEM, TVGN_CARET, @bitCast(@intFromPtr(h_child)));
+    _ = SendMessageW(tree, w32.TVM_SELECTITEM, w32.TVGN_CARET, @bitCast(@intFromPtr(h_child)));
     try testing.expect(g_tvn_selchanged_seen); // comctl32 actually sent TVN_SELCHANGEDW with this constant
     try testing.expectEqual(@as(LPARAM, 1), g_tv_selchange_lparam); // itemNew.lParam == the row index we set
 }
@@ -6221,13 +6100,12 @@ test "TCITEMW: real TCM_INSERTITEMW populates a SysTabControl32" {
     var buf1: [16]u16 = undefined;
     const w0 = toWideMut(&buf0, "one") catch unreachable;
     const w1 = toWideMut(&buf1, "two") catch unreachable;
-    var it0 = TCITEMW{ .mask = TCIF_TEXT, .pszText = w0 };
-    var it1 = TCITEMW{ .mask = TCIF_TEXT, .pszText = w1 };
-    const r0 = SendMessageW(tab, TCM_INSERTITEMW, 0, @bitCast(@intFromPtr(&it0)));
-    const r1 = SendMessageW(tab, TCM_INSERTITEMW, 1, @bitCast(@intFromPtr(&it1)));
+    var it0 = TCITEMW{ .mask = w32.TCIF_TEXT, .pszText = w0 };
+    var it1 = TCITEMW{ .mask = w32.TCIF_TEXT, .pszText = w1 };
+    const r0 = SendMessageW(tab, w32.TCM_INSERTITEMW, 0, @bitCast(@intFromPtr(&it0)));
+    const r1 = SendMessageW(tab, w32.TCM_INSERTITEMW, 1, @bitCast(@intFromPtr(&it1)));
     try testing.expect(r0 >= 0 and r1 >= 0); // -1 (CB_ERR-shaped) would mean the OS rejected the struct
-    const TCM_GETITEMCOUNT: UINT = TCM_FIRST + 4; // 0x1304 (probe-only; verified against commctrl.h)
-    try testing.expectEqual(@as(LRESULT, 2), SendMessageW(tab, TCM_GETITEMCOUNT, 0, 0));
+    try testing.expectEqual(@as(LRESULT, 2), SendMessageW(tab, w32.TCM_GETITEMCOUNT, 0, 0));
 }
 
 test "LVCOLUMNW/LVITEMW + LVM_GETHEADER hwndFrom forwarding: real listview insert and header NM_CUSTOMDRAW" {
@@ -6235,25 +6113,25 @@ test "LVCOLUMNW/LVITEMW + LVM_GETHEADER hwndFrom forwarding: real listview inser
     const parent = verifyMakeParent();
     try testing.expect(parent != null);
     defer _ = DestroyWindow(parent);
-    const list = verifyChild(parent, cls_listview, LVS_REPORT, 1, 200, 100);
+    const list = verifyChild(parent, cls_listview, w32.LVS_REPORT, 1, 200, 100);
     try testing.expect(list != null);
 
     var colbuf: [16]u16 = undefined;
     const colw = toWideMut(&colbuf, "col") catch unreachable;
-    var col = LVCOLUMNW{ .mask = LVCF_FMT | LVCF_WIDTH | LVCF_TEXT | LVCF_SUBITEM, .cx = 100, .pszText = colw };
-    const colr = SendMessageW(list, LVM_INSERTCOLUMNW, 0, @bitCast(@intFromPtr(&col)));
+    var col = LVCOLUMNW{ .mask = w32.LVCF_FMT | w32.LVCF_WIDTH | w32.LVCF_TEXT | w32.LVCF_SUBITEM, .cx = 100, .pszText = colw };
+    const colr = SendMessageW(list, w32.LVM_INSERTCOLUMNW, 0, @bitCast(@intFromPtr(&col)));
     try testing.expect(colr >= 0);
 
     var rowbuf: [16]u16 = undefined;
     const roww = toWideMut(&rowbuf, "row0") catch unreachable;
-    var row = LVITEMW{ .mask = LVIF_TEXT, .iItem = 0, .iSubItem = 0, .pszText = roww };
-    const rowr = SendMessageW(list, LVM_INSERTITEMW, 0, @bitCast(@intFromPtr(&row)));
+    var row = LVITEMW{ .mask = w32.LVIF_TEXT, .iItem = 0, .iSubItem = 0, .pszText = roww };
+    const rowr = SendMessageW(list, w32.LVM_INSERTITEMW, 0, @bitCast(@intFromPtr(&row)));
     try testing.expect(rowr >= 0);
-    try testing.expectEqual(@as(LRESULT, 1), SendMessageW(list, LVM_GETITEMCOUNT, 0, 0));
+    try testing.expectEqual(@as(LRESULT, 1), SendMessageW(list, w32.LVM_GETITEMCOUNT, 0, 0));
 
     // The header's forwarded WM_NOTIFY.hwndFrom must equal the HWND LVM_GETHEADER returns: that is the ONLY way `themeForHeaderHwnd`
     // can match a header custom-draw notification back to its owning listview's theme.
-    const header_hwnd: HWND = @ptrFromInt(@as(usize, @bitCast(SendMessageW(list, LVM_GETHEADER, 0, 0))));
+    const header_hwnd: HWND = @ptrFromInt(@as(usize, @bitCast(SendMessageW(list, w32.LVM_GETHEADER, 0, 0))));
     try testing.expect(header_hwnd != null);
     // Watch for `header_hwnd` specifically: the forced repaint interleaves the LISTVIEW's own NM_CUSTOMDRAW stream with its header's,
     // so "the last notification seen" cannot show whether the header forwarded one.
@@ -6265,11 +6143,11 @@ test "LVCOLUMNW/LVITEMW + LVM_GETHEADER hwndFrom forwarding: real listview inser
 
     // Also drive a real row selection and confirm LVN_ITEMCHANGED + the constant match.
     verifyResetCapture();
-    var st = LVITEMW{ .mask = 0, .state = LVIS_SELECTED | LVIS_FOCUSED, .stateMask = LVIS_SELECTED | LVIS_FOCUSED };
-    _ = SendMessageW(list, LVM_SETITEMSTATE, 0, @bitCast(@intFromPtr(&st)));
+    var st = LVITEMW{ .mask = 0, .state = w32.LVIS_SELECTED | w32.LVIS_FOCUSED, .stateMask = w32.LVIS_SELECTED | w32.LVIS_FOCUSED };
+    _ = SendMessageW(list, w32.LVM_SETITEMSTATE, 0, @bitCast(@intFromPtr(&st)));
     try testing.expect(g_lvn_itemchanged_seen); // comctl32 sent LVN_ITEMCHANGED with LVIF_STATE|LVIS_SELECTED
     try testing.expectEqual(@as(i32, 0), g_lv_itemchange_iitem);
-    try testing.expect((g_lv_itemchange_newstate & LVIS_SELECTED) != 0);
+    try testing.expect((g_lv_itemchange_newstate & w32.LVIS_SELECTED) != 0);
 }
 
 test "NM_CUSTOMDRAW: real PREPAINT then ITEMPREPAINT stage sequence for a themed tree" {
@@ -6277,12 +6155,12 @@ test "NM_CUSTOMDRAW: real PREPAINT then ITEMPREPAINT stage sequence for a themed
     const parent = verifyMakeParent();
     try testing.expect(parent != null);
     defer _ = DestroyWindow(parent);
-    const tree = verifyChild(parent, cls_treeview, TVS_HASBUTTONS, 1, 200, 100);
+    const tree = verifyChild(parent, cls_treeview, w32.TVS_HASBUTTONS, 1, 200, 100);
     try testing.expect(tree != null);
     var buf: [16]u16 = undefined;
     const w = toWideMut(&buf, "n") catch unreachable;
-    var item = TVINSERTSTRUCTW{ .hParent = TVI_ROOT, .hInsertAfter = TVI_LAST, .item = .{ .mask = TVIF_TEXT, .pszText = w } };
-    _ = SendMessageW(tree, TVM_INSERTITEMW, 0, @bitCast(@intFromPtr(&item)));
+    var item = TVINSERTSTRUCTW{ .hParent = TVI_ROOT, .hInsertAfter = TVI_LAST, .item = .{ .mask = w32.TVIF_TEXT, .pszText = w } };
+    _ = SendMessageW(tree, w32.TVM_INSERTITEMW, 0, @bitCast(@intFromPtr(&item)));
     verifyForcePaint(tree);
     // If NMCUSTOMDRAW.dwDrawStage were at the wrong offset, this raw DWORD read would almost certainly
     // never equal CDDS_PREPAINT (0x1) — a wrong-offset read lands on hdr's tail or hdc's low bytes.
@@ -6294,57 +6172,69 @@ test "TBBUTTON + TB_BUTTONSTRUCTSIZE: real toolbar add and read-back" {
     const parent = verifyMakeParent();
     try testing.expect(parent != null);
     defer _ = DestroyWindow(parent);
-    const toolbar = verifyChild(parent, cls_toolbar, TBSTYLE_FLAT, 1, 200, 30);
+    const toolbar = verifyChild(parent, cls_toolbar, w32.TBSTYLE_FLAT, 1, 200, 30);
     try testing.expect(toolbar != null);
-    _ = SendMessageW(toolbar, TB_BUTTONSTRUCTSIZE, @sizeOf(TBBUTTON), 0);
+    _ = SendMessageW(toolbar, w32.TB_BUTTONSTRUCTSIZE, @sizeOf(TBBUTTON), 0);
     var btns = [_]TBBUTTON{
         .{ .idCommand = 100 },
         .{ .idCommand = 101 },
     };
-    _ = SendMessageW(toolbar, TB_ADDBUTTONS, btns.len, @bitCast(@intFromPtr(&btns)));
-    const TB_BUTTONCOUNT: UINT = WM_USER + 24; // 0x0418 (probe-only; verified against commctrl.h)
-    const TB_GETBUTTON: UINT = WM_USER + 23; // 0x0417
-    try testing.expectEqual(@as(LRESULT, 2), SendMessageW(toolbar, TB_BUTTONCOUNT, 0, 0));
+    _ = SendMessageW(toolbar, w32.TB_ADDBUTTONSW, btns.len, @bitCast(@intFromPtr(&btns)));
+    try testing.expectEqual(@as(LRESULT, 2), SendMessageW(toolbar, w32.TB_BUTTONCOUNT, 0, 0));
     var readback: TBBUTTON = undefined;
-    const got = SendMessageW(toolbar, TB_GETBUTTON, 1, @bitCast(@intFromPtr(&readback)));
+    const got = SendMessageW(toolbar, w32.TB_GETBUTTON, 1, @bitCast(@intFromPtr(&readback)));
     try testing.expect(got != 0); // without TB_BUTTONSTRUCTSIZE, comctl32 uses a stale struct size and the read-back fails or returns garbage
     try testing.expectEqual(@as(i32, 101), readback.idCommand);
+}
+
+test "TB_ADDBUTTONSW: a populated toolbar's button text reads back as UTF-16 (01M970B8G item 3)" {
+    const parent = verifyMakeParent();
+    try testing.expect(parent != null);
+    defer _ = DestroyWindow(parent);
+    const toolbar = verifyChild(parent, cls_toolbar, w32.TBSTYLE_FLAT | w32.TBSTYLE_LIST, 1, 200, 30);
+    try testing.expect(toolbar != null);
+    try testing.expectEqual(@as(usize, 2), populateToolbar(toolbar, &.{ "Open", "\xff" }, 100));
+    var text: [16]u16 = undefined;
+    const len = SendMessageW(toolbar, w32.TB_GETBUTTONTEXTW, 100, @bitCast(@intFromPtr(&text)));
+    try testing.expectEqual(@as(LRESULT, 4), len);
+    try testing.expectEqualSlices(u16, &.{ 'O', 'p', 'e', 'n' }, text[0..4]);
+    // The invalid label keeps its slot as an empty caption (a skip would put the next button at the wrong command id).
+    try testing.expectEqual(@as(LRESULT, 0), SendMessageW(toolbar, w32.TB_GETBUTTONTEXTW, 101, @bitCast(@intFromPtr(&text))));
 }
 
 test "REBARBANDINFOW + RB_INSERTBAND_W: real rebar band insert and read-back" {
     const parent = verifyMakeParent();
     try testing.expect(parent != null);
     defer _ = DestroyWindow(parent);
-    const toolbar = verifyChild(parent, cls_toolbar, TBSTYLE_FLAT, 1, 100, 24);
+    const toolbar = verifyChild(parent, cls_toolbar, w32.TBSTYLE_FLAT, 1, 100, 24);
     try testing.expect(toolbar != null);
     const rebar = verifyChild(parent, cls_rebar, 0, 2, 200, 30);
     try testing.expect(rebar != null);
     var band = REBARBANDINFOW{
-        .fMask = RBIM_STYLE | RBIM_CHILD | RBIM_CHILDSIZE | RBIM_SIZE,
-        .fStyle = RBBS_CHILDEDGE,
+        .fMask = w32.RBIM_STYLE | w32.RBIM_CHILD | w32.RBIM_CHILDSIZE | w32.RBIM_SIZE,
+        .fStyle = w32.RBBS_CHILDEDGE,
         .hwndChild = toolbar,
         .cyMinChild = 24,
         .cx = 150,
     };
-    const inserted = SendMessageW(rebar, RB_INSERTBAND_W, 0xFFFFFFFF, @bitCast(@intFromPtr(&band)));
+    const inserted = SendMessageW(rebar, w32.RB_INSERTBAND_W, 0xFFFFFFFF, @bitCast(@intFromPtr(&band)));
     try testing.expect(inserted != 0); // BOOL — 0 means the OS rejected the (band, message-id) pair.
     // Confirm the band actually landed (the A form, WM_USER+1, would not have):
-    const RB_GETBANDCOUNT: UINT = WM_USER + 12; // 0x040C (probe-only; verified against commctrl.h)
-    try testing.expectEqual(@as(LRESULT, 1), SendMessageW(rebar, RB_GETBANDCOUNT, 0, 0));
+    try testing.expectEqual(@as(LRESULT, 1), SendMessageW(rebar, w32.RB_GETBANDCOUNT, 0, 0));
 }
 
 test "NMUPDOWN/UDM_*: real EDIT+UPDOWN buddy link and position round-trip" {
     const parent = verifyMakeParent();
     try testing.expect(parent != null);
     defer _ = DestroyWindow(parent);
-    const edit = verifyChild(parent, cls_edit, WS_BORDER | ES_AUTOHSCROLL, 1, 60, 20);
+    const edit = verifyChild(parent, cls_edit, w32.WS_BORDER | w32.ES_AUTOHSCROLL, 1, 60, 20);
     try testing.expect(edit != null);
-    const updown = verifyChild(parent, cls_updown, UDS_SETBUDDYINT | UDS_ARROWKEYS | UDS_ALIGNRIGHT, 2, 20, 20);
+    const updown = verifyChild(parent, cls_updown, w32.UDS_SETBUDDYINT | w32.UDS_ARROWKEYS | w32.UDS_ALIGNRIGHT, 2, 20, 20);
     try testing.expect(updown != null);
-    _ = SendMessageW(updown, UDM_SETBUDDY, @bitCast(@intFromPtr(edit)), 0);
-    _ = SendMessageW(updown, UDM_SETRANGE32, 0, 100);
-    _ = SendMessageW(updown, UDM_SETPOS32, 0, 42);
-    const pos = SendMessageW(updown, UDM_GETPOS32, 0, 0);
+    _ = SendMessageW(updown, w32.UDM_SETBUDDY, @bitCast(@intFromPtr(edit)), 0);
+    _ = SendMessageW(updown, w32.UDM_SETRANGE32, 0, 100);
+    _ = SendMessageW(updown, w32.UDM_SETPOS32, 0, 42);
+    const pos = SendMessageW(updown, w32.UDM_GETPOS32, 0, 0);
     try testing.expectEqual(@as(i32, 42), @as(i32, @truncate(pos)));
     // UDN_DELTAPOS (an arrow-button click) is not exercised: a reliable click position is flaky headlessly. The NMUPDOWN layout is
     // comptime-verified above and matches commctrl.h field-for-field.
@@ -6355,25 +6245,23 @@ test "DRAWITEMSTRUCT: real WM_DRAWITEM dispatch for an owner-draw BS_OWNERDRAW b
     const parent = verifyMakeParent();
     try testing.expect(parent != null);
     defer _ = DestroyWindow(parent);
-    const btn = verifyChild(parent, std.unicode.utf8ToUtf16LeStringLiteral("BUTTON"), BS_OWNERDRAW, 1, 80, 24);
+    const btn = verifyChild(parent, std.unicode.utf8ToUtf16LeStringLiteral("BUTTON"), w32.BS_OWNERDRAW, 1, 80, 24);
     try testing.expect(btn != null);
     verifyForcePaint(btn);
     // These are fields the OS itself populates in a struct WE define but never allocate — the only
     // genuine way to confirm our offset transcription matches what USER32 actually writes.
-    try testing.expectEqual(ODT_BUTTON, g_drawitem_ctltype);
+    try testing.expectEqual(w32.ODT_BUTTON, g_drawitem_ctltype);
     try testing.expectEqual(btn, g_drawitem_hwnditem);
     try testing.expect(g_drawitem_hdc != null);
-    try testing.expect((g_drawitem_itemaction & ODA_DRAWENTIRE) != 0);
+    try testing.expect((g_drawitem_itemaction & w32.ODA_DRAWENTIRE) != 0);
 }
 
 extern "user32" fn GetWindow(HWND, UINT) callconv(.winapi) HWND; // verify-only: walk a parent's children in z-order
-const GW_HWNDNEXT: UINT = 2;
-const GW_CHILD: UINT = 5; // the TOPMOST child
 
 /// Whether `above` comes before `below` in `parent`'s z-order (top-down).
 fn verifyAbove(parent: HWND, above: HWND, below: HWND) bool {
-    var h = GetWindow(parent, GW_CHILD);
-    while (h != null) : (h = GetWindow(h, GW_HWNDNEXT)) {
+    var h = GetWindow(parent, w32.GW_CHILD);
+    while (h != null) : (h = GetWindow(h, w32.GW_HWNDNEXT)) {
         if (h == above) return true;
         if (h == below) return false;
     }
@@ -6402,12 +6290,96 @@ test "z-order: a realized tab sits BELOW its page widgets, so its WS_CLIPSIBLING
 }
 
 fn verifyStyleVisible(h: HWND) bool {
-    return (@as(u64, @bitCast(GetWindowLongPtrW(h, GWL_STYLE))) & WS_VISIBLE) != 0;
+    return (@as(u64, @bitCast(GetWindowLongPtrW(h, w32.GWL_STYLE))) & w32.WS_VISIBLE) != 0;
+}
+
+fn verifyLabelHwnd(w: *Window, c: *prism.Control) HWND {
+    for (w.widgets[0..w.n_widgets]) |e| if (e.control == c) return e.hwnd;
+    return null;
+}
+
+test "tab pages: two TabControls switch independently, and a nested TabControl's pages follow its ancestor (01M970B8G item 2)" {
+    var a0 = prism.TextBlock.init("a0");
+    var a1 = prism.TextBlock.init("a1");
+    var b0 = prism.TextBlock.init("b0");
+    var b1 = prism.TextBlock.init("b1");
+    const pages_a = [_]prism.TabPage{ .{ .title = "A0", .content = &a0.control }, .{ .title = "A1", .content = &a1.control } };
+    const pages_b = [_]prism.TabPage{ .{ .title = "B0", .content = &b0.control }, .{ .title = "B1", .content = &b1.control } };
+    var tca = prism.TabControl.init(&pages_a);
+    var tcb = prism.TabControl.init(&pages_b);
+    var kids = [_]*prism.Control{ &tca.control, &tcb.control };
+    var stack = prism.StackPanel.init(&kids);
+    var w = try Window.open("verify two tabs", 500, 500);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&stack.control);
+    const tab_a = verifyLabelHwnd(&w, &tca.control);
+    const tab_b = verifyLabelHwnd(&w, &tcb.control);
+    const ha0 = verifyLabelHwnd(&w, &a0.control);
+    const ha1 = verifyLabelHwnd(&w, &a1.control);
+    const hb0 = verifyLabelHwnd(&w, &b0.control);
+    const hb1 = verifyLabelHwnd(&w, &b1.control);
+    try testing.expect(tab_a != null and tab_b != null and ha0 != null and ha1 != null and hb0 != null and hb1 != null);
+    try testing.expect(verifyStyleVisible(ha0) and !verifyStyleVisible(ha1) and verifyStyleVisible(hb0) and !verifyStyleVisible(hb1));
+    // Switching A to its second page must not hide B's selected page (page index 0 on B would have been hidden by A's switch).
+    _ = SendMessageW(tab_a, w32.TCM_SETCURSEL, 1, 0);
+    w.onTabSelChange(tab_a);
+    try testing.expect(!verifyStyleVisible(ha0) and verifyStyleVisible(ha1));
+    try testing.expect(verifyStyleVisible(hb0) and !verifyStyleVisible(hb1));
+    _ = SendMessageW(tab_b, w32.TCM_SETCURSEL, 1, 0);
+    w.onTabSelChange(tab_b);
+    try testing.expect(!verifyStyleVisible(ha0) and verifyStyleVisible(ha1)); // B's switch leaves A's pages alone
+    try testing.expect(!verifyStyleVisible(hb0) and verifyStyleVisible(hb1));
+}
+
+test "tab pages: a nested TabControl hides with its outer page, shows its own selected page, and tags later outer widgets with the right page (01M970B8G item 2)" {
+    var n0 = prism.TextBlock.init("n0");
+    var n1 = prism.TextBlock.init("n1");
+    var o0 = prism.TextBlock.init("o0");
+    var o2 = prism.TextBlock.init("o2");
+    const inner_pages = [_]prism.TabPage{ .{ .title = "N0", .content = &n0.control }, .{ .title = "N1", .content = &n1.control } };
+    var inner = prism.TabControl.init(&inner_pages);
+    const outer_pages = [_]prism.TabPage{
+        .{ .title = "O0", .content = &o0.control },
+        .{ .title = "O1", .content = &inner.control },
+        .{ .title = "O2", .content = &o2.control },
+    };
+    var outer = prism.TabControl.init(&outer_pages);
+    var w = try Window.open("verify nested tabs", 500, 500);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&outer.control);
+    const tab_o = verifyLabelHwnd(&w, &outer.control);
+    const tab_i = verifyLabelHwnd(&w, &inner.control);
+    const hn0 = verifyLabelHwnd(&w, &n0.control);
+    const hn1 = verifyLabelHwnd(&w, &n1.control);
+    const ho0 = verifyLabelHwnd(&w, &o0.control);
+    const ho2 = verifyLabelHwnd(&w, &o2.control);
+    try testing.expect(tab_o != null and tab_i != null and hn0 != null and hn1 != null and ho0 != null and ho2 != null);
+    // The widget after the nested tab belongs to the outer's page 2, not to whatever the nested realize left behind (-1).
+    for (w.widgets[0..w.n_widgets]) |e| if (e.hwnd == ho2) try testing.expectEqual(@as(i16, 2), e.tab_page);
+    try testing.expect(verifyStyleVisible(ho0) and !verifyStyleVisible(tab_i) and !verifyStyleVisible(ho2));
+    _ = SendMessageW(tab_o, w32.TCM_SETCURSEL, 1, 0);
+    w.onTabSelChange(tab_o);
+    try testing.expect(!verifyStyleVisible(ho0) and verifyStyleVisible(tab_i) and verifyStyleVisible(hn0) and !verifyStyleVisible(hn1));
+    _ = SendMessageW(tab_i, w32.TCM_SETCURSEL, 1, 0);
+    w.onTabSelChange(tab_i);
+    try testing.expect(!verifyStyleVisible(hn0) and verifyStyleVisible(hn1));
+    _ = SendMessageW(tab_o, w32.TCM_SETCURSEL, 2, 0);
+    w.onTabSelChange(tab_o);
+    try testing.expect(verifyStyleVisible(ho2) and !verifyStyleVisible(tab_i) and !verifyStyleVisible(hn1));
+    _ = SendMessageW(tab_o, w32.TCM_SETCURSEL, 1, 0);
+    w.onTabSelChange(tab_o);
+    try testing.expect(verifyStyleVisible(hn1) and !verifyStyleVisible(hn0)); // the nested tab's own selection survives
 }
 
 test "tab pages: a NumericUpDown's spinner follows its buddy EDIT's page, hidden and shown with it (win32 gallery fault 2, 01M8XW22X)" {
     var tb = prism.TextBlock.init("page one");
-    var nud = prism.NumericUpDown.init(0, 10, 1, 3);
+    var nud = try prism.NumericUpDown.init(.{ .min = 0, .max = 10, .step = 1, .value = 3 });
     const pages = [_]prism.TabPage{ .{ .title = "One", .content = &tb.control }, .{ .title = "Two", .content = &nud.control } };
     var tc = prism.TabControl.init(&pages);
     var w = try Window.open("verify nud page", 400, 300);
@@ -6435,11 +6407,11 @@ test "tab pages: a NumericUpDown's spinner follows its buddy EDIT's page, hidden
     w.relayout();
     try testing.expect(!verifyStyleVisible(spin_h));
     // Switch to page two: both show. Back to page one: both hide again.
-    _ = SendMessageW(tab_h, TCM_SETCURSEL, 1, 0);
+    _ = SendMessageW(tab_h, w32.TCM_SETCURSEL, 1, 0);
     w.onTabSelChange(tab_h);
     try testing.expect(verifyStyleVisible(edit_h));
     try testing.expect(verifyStyleVisible(spin_h));
-    _ = SendMessageW(tab_h, TCM_SETCURSEL, 0, 0);
+    _ = SendMessageW(tab_h, w32.TCM_SETCURSEL, 0, 0);
     w.onTabSelChange(tab_h);
     try testing.expect(!verifyStyleVisible(edit_h));
     try testing.expect(!verifyStyleVisible(spin_h));
@@ -6467,7 +6439,7 @@ test "TCM_ADJUSTRECT: a presented TabControl's strip and frame are the real tab'
     var tr: RECT = undefined;
     _ = GetClientRect(tab_h, &tr);
     var disp = tr;
-    _ = SendMessageW(tab_h, TCM_ADJUSTRECT, 0, @bitCast(@intFromPtr(&disp)));
+    _ = SendMessageW(tab_h, w32.TCM_ADJUSTRECT, 0, @bitCast(@intFromPtr(&disp)));
     try testing.expect(disp.top > 0);
     try testing.expectEqual(@as(u16, @intCast(disp.top)), tc.strip_h);
     const frame: i32 = @max(disp.left, @max(tr.right - disp.right, tr.bottom - disp.bottom));
@@ -6483,7 +6455,6 @@ test "TCM_ADJUSTRECT: a presented TabControl's strip and frame are the real tab'
 
 // ── context requests (WM_CONTEXTMENU), 01M8XMBKEP: a real ListView, sent messages only (an interop-launched exe has no foreground) ──
 
-const LVM_GETSUBITEMRECT: UINT = LVM_FIRST + 56; // 0x1038 — RECT.left = LVIR_*, RECT.top = the subitem
 var g_ctx_calls: u32 = 0;
 var g_ctx_row: ?prism.DataRow = null;
 var g_ctx_x: u16 = 0;
@@ -6532,17 +6503,17 @@ test "WM_CONTEXTMENU: a native TableView reports the hit row and a client point 
     // The constants are the real ones: a real ListView answers LVM_GETSUBITEMRECT for row 1's second column, and
     // LVM_SUBITEMHITTEST at a point in it names row 1, subitem 1 (any column).
     var sub = RECT{ .left = 0, .top = 1, .right = 0, .bottom = 0 };
-    try testing.expect(SendMessageW(list, LVM_GETSUBITEMRECT, 1, @bitCast(@intFromPtr(&sub))) != 0);
+    try testing.expect(SendMessageW(list, w32.LVM_GETSUBITEMRECT, 1, @bitCast(@intFromPtr(&sub))) != 0);
     var pt = POINT{ .x = sub.left + 2, .y = sub.top + 2 };
     var hit = ctxreq.HitTestInfo{ .x = pt.x, .y = pt.y };
-    _ = SendMessageW(list, ctxreq.LVM_SUBITEMHITTEST, 0, @bitCast(@intFromPtr(&hit)));
+    _ = SendMessageW(list, w32.LVM_SUBITEMHITTEST, 0, @bitCast(@intFromPtr(&hit)));
     try testing.expectEqual(@as(i32, 1), hit.item);
     try testing.expectEqual(@as(i32, 1), hit.sub_item);
 
     // Pointer: sent to the top-level with the ListView as wParam and the SCREEN point of row 1's second column.
     _ = ClientToScreen(list, &pt);
     g_ctx_calls = 0;
-    const r1 = SendMessageW(w.hwnd, ctxreq.WM_CONTEXTMENU, @intFromPtr(list), verifyLParam(pt.x, pt.y));
+    const r1 = SendMessageW(w.hwnd, w32.WM_CONTEXTMENU, @intFromPtr(list), verifyLParam(pt.x, pt.y));
     try testing.expectEqual(@as(LRESULT, 0), r1);
     try testing.expectEqual(@as(u32, 1), g_ctx_calls);
     try testing.expectEqual(@as(?prism.DataRow, .at(1)), g_ctx_row);
@@ -6554,7 +6525,7 @@ test "WM_CONTEXTMENU: a native TableView reports the hit row and a client point 
 
     // The same message sent to the ListView itself bubbles to the top-level through DefWindowProc and arrives once.
     g_ctx_calls = 0;
-    _ = SendMessageW(list, ctxreq.WM_CONTEXTMENU, @intFromPtr(list), verifyLParam(pt.x, pt.y));
+    _ = SendMessageW(list, w32.WM_CONTEXTMENU, @intFromPtr(list), verifyLParam(pt.x, pt.y));
     try testing.expectEqual(@as(u32, 1), g_ctx_calls);
     try testing.expectEqual(@as(?prism.DataRow, .at(1)), g_ctx_row);
 
@@ -6563,28 +6534,28 @@ test "WM_CONTEXTMENU: a native TableView reports the hit row and a client point 
     _ = GetClientRect(list, &rc);
     var blank = POINT{ .x = 4, .y = rc.bottom - 2 };
     var bhit = ctxreq.HitTestInfo{ .x = blank.x, .y = blank.y };
-    _ = SendMessageW(list, ctxreq.LVM_SUBITEMHITTEST, 0, @bitCast(@intFromPtr(&bhit)));
+    _ = SendMessageW(list, w32.LVM_SUBITEMHITTEST, 0, @bitCast(@intFromPtr(&bhit)));
     try testing.expectEqual(@as(i32, -1), bhit.item);
     _ = ClientToScreen(list, &blank);
     g_ctx_calls = 0;
-    _ = SendMessageW(w.hwnd, ctxreq.WM_CONTEXTMENU, @intFromPtr(list), verifyLParam(blank.x, blank.y));
+    _ = SendMessageW(w.hwnd, w32.WM_CONTEXTMENU, @intFromPtr(list), verifyLParam(blank.x, blank.y));
     try testing.expectEqual(@as(u32, 1), g_ctx_calls);
     try testing.expectEqual(@as(?prism.DataRow, null), g_ctx_row);
     try testing.expectEqual(@as(usize, 1), tv.row_cursor.index());
 
     // Keyboard: -1 after selecting row 2 reports row 2 at its bottom-left (client pixels of the top-level).
-    var st = LVITEMW{ .stateMask = LVIS_SELECTED | LVIS_FOCUSED, .state = LVIS_SELECTED | LVIS_FOCUSED };
-    _ = SendMessageW(list, LVM_SETITEMSTATE, 2, @bitCast(@intFromPtr(&st)));
+    var st = LVITEMW{ .stateMask = w32.LVIS_SELECTED | w32.LVIS_FOCUSED, .state = w32.LVIS_SELECTED | w32.LVIS_FOCUSED };
+    _ = SendMessageW(list, w32.LVM_SETITEMSTATE, 2, @bitCast(@intFromPtr(&st)));
     try testing.expectEqual(@as(usize, 2), tv.row_cursor.index());
-    var item_rc = RECT{ .left = ctxreq.LVIR_BOUNDS, .top = 0, .right = 0, .bottom = 0 };
-    try testing.expect(SendMessageW(list, ctxreq.LVM_GETITEMRECT, 2, @bitCast(@intFromPtr(&item_rc))) != 0);
-    try testing.expectEqual(@as(LRESULT, 2), SendMessageW(list, ctxreq.LVM_GETNEXTITEM, @bitCast(@as(isize, -1)), ctxreq.LVNI_FOCUSED));
+    var item_rc = RECT{ .left = w32.LVIR_BOUNDS, .top = 0, .right = 0, .bottom = 0 };
+    try testing.expect(SendMessageW(list, w32.LVM_GETITEMRECT, 2, @bitCast(@intFromPtr(&item_rc))) != 0);
+    try testing.expectEqual(@as(LRESULT, 2), SendMessageW(list, w32.LVM_GETNEXTITEM, @bitCast(@as(isize, -1)), w32.LVNI_FOCUSED));
     var bl = POINT{ .x = item_rc.left, .y = item_rc.bottom };
     _ = ClientToScreen(list, &bl);
     _ = ScreenToClient(w.hwnd, &bl);
     g_ctx_calls = 0;
     const key_lp: LPARAM = -1;
-    _ = SendMessageW(list, ctxreq.WM_CONTEXTMENU, @intFromPtr(list), key_lp);
+    _ = SendMessageW(list, w32.WM_CONTEXTMENU, @intFromPtr(list), key_lp);
     try testing.expectEqual(@as(u32, 1), g_ctx_calls);
     try testing.expectEqual(@as(?prism.DataRow, .at(2)), g_ctx_row);
     try testing.expectEqual(@as(u16, @intCast(bl.x)), g_ctx_x);
@@ -6593,7 +6564,7 @@ test "WM_CONTEXTMENU: a native TableView reports the hit row and a client point 
     // No hook: not taken, so the OS default continues.
     tv.on_context = null;
     g_ctx_calls = 0;
-    _ = SendMessageW(list, ctxreq.WM_CONTEXTMENU, @intFromPtr(list), key_lp);
+    _ = SendMessageW(list, w32.WM_CONTEXTMENU, @intFromPtr(list), key_lp);
     try testing.expectEqual(@as(u32, 0), g_ctx_calls);
 }
 
@@ -6613,18 +6584,18 @@ test "WM_CONTEXTMENU through PrismScrollHost: a TableView inside a ScrollViewer 
     try testing.expect(list != null);
     // The ListView's parent really is the scroll host, not the top-level.
     try testing.expect(GetParent(list) != w.hwnd);
-    var sub = RECT{ .left = ctxreq.LVIR_BOUNDS, .top = 0, .right = 0, .bottom = 0 };
-    try testing.expect(SendMessageW(list, ctxreq.LVM_GETITEMRECT, 3, @bitCast(@intFromPtr(&sub))) != 0);
+    var sub = RECT{ .left = w32.LVIR_BOUNDS, .top = 0, .right = 0, .bottom = 0 };
+    try testing.expect(SendMessageW(list, w32.LVM_GETITEMRECT, 3, @bitCast(@intFromPtr(&sub))) != 0);
     var pt = POINT{ .x = sub.left + 2, .y = sub.top + 2 };
     _ = ClientToScreen(list, &pt);
     g_ctx_calls = 0;
-    _ = SendMessageW(w.hwnd, ctxreq.WM_CONTEXTMENU, @intFromPtr(list), verifyLParam(pt.x, pt.y));
+    _ = SendMessageW(w.hwnd, w32.WM_CONTEXTMENU, @intFromPtr(list), verifyLParam(pt.x, pt.y));
     try testing.expectEqual(@as(u32, 1), g_ctx_calls);
     g_ctx_calls = 0;
-    _ = SendMessageW(GetParent(list), ctxreq.WM_CONTEXTMENU, @intFromPtr(list), verifyLParam(pt.x, pt.y));
+    _ = SendMessageW(GetParent(list), w32.WM_CONTEXTMENU, @intFromPtr(list), verifyLParam(pt.x, pt.y));
     try testing.expectEqual(@as(u32, 1), g_ctx_calls); // sent to the host itself, it hands the message up
     g_ctx_calls = 0;
-    _ = SendMessageW(list, ctxreq.WM_CONTEXTMENU, @intFromPtr(list), verifyLParam(pt.x, pt.y));
+    _ = SendMessageW(list, w32.WM_CONTEXTMENU, @intFromPtr(list), verifyLParam(pt.x, pt.y));
     try testing.expectEqual(@as(u32, 1), g_ctx_calls);
     try testing.expectEqual(@as(?prism.DataRow, .at(3)), g_ctx_row);
 }
@@ -6636,7 +6607,7 @@ var g_tctx_node: ?*prism.TreeNode = null;
 var g_tctx_x: u16 = 0;
 var g_tctx_y: u16 = 0;
 var g_tree_keys: u32 = 0;
-var g_tree_last_key: u21 = 0;
+var g_tree_last_key: ?prism.Keystroke = null;
 
 fn verifyTreeOnContext(_: *prism.Control, node: ?*prism.TreeNode, x: u16, y: u16, _: ?*anyopaque) void {
     g_tctx_calls += 1;
@@ -6645,31 +6616,31 @@ fn verifyTreeOnContext(_: *prism.Control, node: ?*prism.TreeNode, x: u16, y: u16
     g_tctx_y = y;
 }
 
-fn verifyTreeKey(_: *prism.Control, key: u21) bool {
+fn verifyTreeKey(_: *prism.Control, key: prism.Keystroke) bool {
     g_tree_keys += 1;
     g_tree_last_key = key;
     return true;
 }
 
 fn verifyTreeRowRect(tree: HWND, row: usize) RECT {
-    var item: HTREEITEM = nextTreeItem(tree, TVGN_ROOT, null);
+    var item: HTREEITEM = nextTreeItem(tree, w32.TVGN_ROOT, null);
     var i: usize = 0;
     // Pre-order walk: a child first, else the next sibling, else the parent's next sibling.
     while (i < row) : (i += 1) {
-        if (nextTreeItem(tree, TVGN_CHILD, item)) |c| {
+        if (nextTreeItem(tree, w32.TVGN_CHILD, item)) |c| {
             item = c;
             continue;
         }
         var cur = item;
-        while (nextTreeItem(tree, TVGN_NEXT, cur) == null) cur = nextTreeItem(tree, TVGN_PARENT, cur);
-        item = nextTreeItem(tree, TVGN_NEXT, cur);
+        while (nextTreeItem(tree, w32.TVGN_NEXT, cur) == null) cur = nextTreeItem(tree, w32.TVGN_PARENT, cur);
+        item = nextTreeItem(tree, w32.TVGN_NEXT, cur);
     }
     var buf = TreeItemRectBuf{ .item = item };
-    _ = SendMessageW(tree, ctxreq.TVM_GETITEMRECT, 0, @bitCast(@intFromPtr(&buf)));
+    _ = SendMessageW(tree, w32.TVM_GETITEMRECT, 0, @bitCast(@intFromPtr(&buf)));
     return buf.rect;
 }
 
-test "a native TreeView: Ctrl+C reaches its on_key as ETX, and WM_CONTEXTMENU reports the hit node (pointer) or the selected node at its bottom-left (keyboard)" {
+test "a native TreeView: Ctrl+C reaches its on_keystroke as the chord Ctrl+C, and WM_CONTEXTMENU reports the hit node (pointer) or the selected node at its bottom-left (keyboard)" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     var kids = [_]prism.TreeNode{ .{ .label = "c1" }, .{ .label = "c2" } };
@@ -6681,7 +6652,7 @@ test "a native TreeView: Ctrl+C reaches its on_key as ETX, and WM_CONTEXTMENU re
     var tv = try prism.TreeView.init(arena.allocator(), &roots);
     defer tv.deinit();
     tv.on_context = verifyTreeOnContext;
-    tv.control.on_key = verifyTreeKey;
+    tv.control.on_keystroke = verifyTreeKey;
     var w = try Window.open("verify tree context", 400, 300);
     defer {
         w.close();
@@ -6690,24 +6661,24 @@ test "a native TreeView: Ctrl+C reaches its on_key as ETX, and WM_CONTEXTMENU re
     try w.present(&tv.control);
     const tree = vWidget(&w, .tree);
     try testing.expect(tree != null);
-    try testing.expectEqual(@as(LRESULT, 5), SendMessageW(tree, VTVM_GETCOUNT, 0, 0)); // A, c1, c2, B, C
+    try testing.expectEqual(@as(LRESULT, 5), SendMessageW(tree, w32.TVM_GETCOUNT, 0, 0)); // A, c1, c2, B, C
 
-    // Ctrl+C: the pump's chord context offers ETX to a focused native tree, as it does a ListView.
+    // Ctrl+C: the pump's chord context offers the chord to a focused native tree, as it does a ListView.
     g_tree_keys = 0;
-    try testing.expect((Window.ChordPump{ .win = &w, .msg_hwnd = tree }).listKey(3));
+    try testing.expect((Window.ChordPump{ .win = &w, .msg_hwnd = tree }).listKey(prism.Keystroke.with(.c, .{ .ctrl = true })));
     try testing.expectEqual(@as(u32, 1), g_tree_keys);
-    try testing.expectEqual(@as(u21, 3), g_tree_last_key);
+    try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.with(.c, .{ .ctrl = true })), g_tree_last_key);
 
     // Pointer: row 3 ("B"), at a point in its rect (the constants are the real ones: a real tree answers both messages).
     const rc = verifyTreeRowRect(tree, 3);
     try testing.expect(rc.bottom > rc.top);
     var pt = POINT{ .x = rc.left + 4, .y = rc.top + 2 };
     var hit = ctxreq.TreeHitTestInfo{ .x = pt.x, .y = pt.y };
-    _ = SendMessageW(tree, ctxreq.TVM_HITTEST, 0, @bitCast(@intFromPtr(&hit)));
+    _ = SendMessageW(tree, w32.TVM_HITTEST, 0, @bitCast(@intFromPtr(&hit)));
     try testing.expect(hit.item != null);
     _ = ClientToScreen(tree, &pt);
     g_tctx_calls = 0;
-    const r1 = SendMessageW(w.hwnd, ctxreq.WM_CONTEXTMENU, @intFromPtr(tree), verifyLParam(pt.x, pt.y));
+    const r1 = SendMessageW(w.hwnd, w32.WM_CONTEXTMENU, @intFromPtr(tree), verifyLParam(pt.x, pt.y));
     try testing.expectEqual(@as(LRESULT, 0), r1);
     try testing.expectEqual(@as(u32, 1), g_tctx_calls);
     try testing.expectEqual(@as(?*prism.TreeNode, &roots[1]), g_tctx_node);
@@ -6719,7 +6690,7 @@ test "a native TreeView: Ctrl+C reaches its on_key as ETX, and WM_CONTEXTMENU re
 
     // Sent to the tree itself, it bubbles to the top-level through DefWindowProc and arrives once.
     g_tctx_calls = 0;
-    _ = SendMessageW(tree, ctxreq.WM_CONTEXTMENU, @intFromPtr(tree), verifyLParam(pt.x, pt.y));
+    _ = SendMessageW(tree, w32.WM_CONTEXTMENU, @intFromPtr(tree), verifyLParam(pt.x, pt.y));
     try testing.expectEqual(@as(u32, 1), g_tctx_calls);
     try testing.expectEqual(@as(?*prism.TreeNode, &roots[1]), g_tctx_node);
 
@@ -6728,11 +6699,11 @@ test "a native TreeView: Ctrl+C reaches its on_key as ETX, and WM_CONTEXTMENU re
     _ = GetClientRect(tree, &rtree);
     var blank = POINT{ .x = 4, .y = rtree.bottom - 2 };
     var bhit = ctxreq.TreeHitTestInfo{ .x = blank.x, .y = blank.y };
-    _ = SendMessageW(tree, ctxreq.TVM_HITTEST, 0, @bitCast(@intFromPtr(&bhit)));
+    _ = SendMessageW(tree, w32.TVM_HITTEST, 0, @bitCast(@intFromPtr(&bhit)));
     try testing.expect(bhit.item == null);
     _ = ClientToScreen(tree, &blank);
     g_tctx_calls = 0;
-    _ = SendMessageW(w.hwnd, ctxreq.WM_CONTEXTMENU, @intFromPtr(tree), verifyLParam(blank.x, blank.y));
+    _ = SendMessageW(w.hwnd, w32.WM_CONTEXTMENU, @intFromPtr(tree), verifyLParam(blank.x, blank.y));
     try testing.expectEqual(@as(u32, 1), g_tctx_calls);
     try testing.expectEqual(@as(?*prism.TreeNode, null), g_tctx_node);
     try testing.expectEqual(@as(usize, 3), tv.cursor);
@@ -6746,7 +6717,7 @@ test "a native TreeView: Ctrl+C reaches its on_key as ETX, and WM_CONTEXTMENU re
     _ = ClientToScreen(tree, &bl);
     _ = ScreenToClient(w.hwnd, &bl);
     g_tctx_calls = 0;
-    _ = SendMessageW(tree, ctxreq.WM_CONTEXTMENU, @intFromPtr(tree), -1);
+    _ = SendMessageW(tree, w32.WM_CONTEXTMENU, @intFromPtr(tree), -1);
     try testing.expectEqual(@as(u32, 1), g_tctx_calls);
     try testing.expectEqual(@as(?*prism.TreeNode, &kids[0]), g_tctx_node);
     try testing.expectEqual(@as(u16, @intCast(bl.x)), g_tctx_x);
@@ -6755,7 +6726,7 @@ test "a native TreeView: Ctrl+C reaches its on_key as ETX, and WM_CONTEXTMENU re
     // No hook: not taken, so the OS default continues.
     tv.on_context = null;
     g_tctx_calls = 0;
-    _ = SendMessageW(tree, ctxreq.WM_CONTEXTMENU, @intFromPtr(tree), -1);
+    _ = SendMessageW(tree, w32.WM_CONTEXTMENU, @intFromPtr(tree), -1);
     try testing.expectEqual(@as(u32, 0), g_tctx_calls);
 }
 
@@ -6787,7 +6758,7 @@ test "the Menu key (VK_APPS) makes exactly ONE context request in the pixel wind
     try testing.expect(!w.onKeyEdge(false, vk_apps_lp));
     try testing.expectEqual(@as(u32, 0), g_menu_key_hook_calls);
     // The OS's message for the key: one request.
-    _ = SendMessageW(w.hwnd, ctxreq.WM_CONTEXTMENU, @intFromPtr(w.hwnd), -1);
+    _ = SendMessageW(w.hwnd, w32.WM_CONTEXTMENU, @intFromPtr(w.hwnd), -1);
     try testing.expectEqual(@as(u32, 1), g_menu_key_hook_calls);
 }
 
@@ -6825,7 +6796,7 @@ test "the Menu key on a TableView inside an owner-draw island: the request names
     g_ctx_calls = 0;
     g_ctx_row = null;
     // The OS's message for the Menu key, begun at the island's HWND.
-    _ = SendMessageW(w.hwnd, ctxreq.WM_CONTEXTMENU, @intFromPtr(isl.hwnd), -1);
+    _ = SendMessageW(w.hwnd, w32.WM_CONTEXTMENU, @intFromPtr(isl.hwnd), -1);
     // Where the cursor row sits in the island's own cells (what an overlay anchored on the table, `placeEntry`, reads), taken AFTER
     // the request: entering the scope settles the subtree in cells, which would hide a request read in host pixels.
     VIslandRowRect.tv = &tv;
@@ -6906,19 +6877,19 @@ extern "user32" fn PeekMessageW(*MSG, HWND, UINT, UINT, UINT) callconv(.winapi) 
 extern "user32" fn GetClassNameW(HWND, [*]u16, i32) callconv(.winapi) i32;
 extern "user32" fn EnumThreadWindows(DWORD, *const fn (HWND, LPARAM) callconv(.winapi) BOOL, LPARAM) callconv(.winapi) BOOL;
 extern "user32" fn IsWindowVisible(HWND) callconv(.winapi) BOOL;
+extern "user32" fn IsWindow(HWND) callconv(.winapi) BOOL;
 extern "user32" fn GetActiveWindow() callconv(.winapi) HWND;
 extern "user32" fn GetCursor() callconv(.winapi) HCURSOR;
 extern "kernel32" fn Sleep(DWORD) callconv(.winapi) void;
 extern "kernel32" fn GetCurrentThreadId() callconv(.winapi) DWORD;
 extern "kernel32" fn GetTickCount64() callconv(.winapi) u64;
-const PM_REMOVE: UINT = 1;
 
 /// Dispatch this thread's messages for `ms` (the timer, the posted menu open, paints), sleeping while idle.
 fn vPump(ms: u32) void {
     const end = GetTickCount64() + ms;
     var msg: MSG = undefined;
     while (GetTickCount64() < end) {
-        if (PeekMessageW(&msg, null, 0, 0, PM_REMOVE) != 0) {
+        if (PeekMessageW(&msg, null, 0, 0, w32.PM_REMOVE) != 0) {
             _ = TranslateMessage(&msg);
             _ = DispatchMessageW(&msg);
         } else Sleep(2);
@@ -6930,7 +6901,7 @@ fn vPumpUntil(flag: *std.atomic.Value(bool), ms: u32) bool {
     const end = GetTickCount64() + ms;
     var msg: MSG = undefined;
     while (!flag.load(.acquire) and GetTickCount64() < end) {
-        if (PeekMessageW(&msg, null, 0, 0, PM_REMOVE) != 0) {
+        if (PeekMessageW(&msg, null, 0, 0, w32.PM_REMOVE) != 0) {
             _ = TranslateMessage(&msg);
             _ = DispatchMessageW(&msg);
         } else Sleep(2);
@@ -6983,7 +6954,7 @@ const v_cm_items = [_]prism.ContextMenuItem{
     .{ .menu_item = .{ .label = "Copy", .action = vCopy } },
     .{ .menu_item = .{ .separator = true } },
     .{ .menu_item = .{ .label = "More" }, .sub_items = &v_cm_sub },
-    .{ .menu_item = .{ .label = "Paste", .action = vPaste }, .cap = 5 },
+    .{ .menu_item = .{ .label = "Paste", .action = vPaste }, .cap = @fromBackingInt(@intCast(5)) },
 };
 
 /// One WM_INITMENUPOPUP / WM_MENUSELECT as the OWNER window saw it, with the model's state read right after the product handled it.
@@ -7017,9 +6988,9 @@ fn vMenuSubProc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) callconv(.winapi)
     const fx = v_fx;
     if (msg == WM_PRISM_OPEN_OS_MENU) fx.opens += 1;
     const r = CallWindowProcW(fx.orig_proc, hwnd, msg, wp, lp);
-    if (msg == WM_INITMENUPOPUP or msg == WM_MENUSELECT) {
+    if (msg == w32.WM_INITMENUPOPUP or msg == w32.WM_MENUSELECT) {
         var ev = VMenuEvent{ .msg = msg, .layer_count = fx.layer.count };
-        if (msg == WM_INITMENUPOPUP) {
+        if (msg == w32.WM_INITMENUPOPUP) {
             fx.init_popups += 1;
             ev.popup = @ptrFromInt(wp);
         } else {
@@ -7057,7 +7028,7 @@ fn vMenuSetup(fx: *VMenuFx, title: []const u8) !void {
     fx.w.on_tick = vOnTick;
     fx.w.tick_ctx = fx;
     v_fx = fx;
-    fx.orig_proc = SetWindowLongPtrW(fx.w.hwnd, GWLP_WNDPROC, @bitCast(@intFromPtr(&vMenuSubProc)));
+    fx.orig_proc = SetWindowLongPtrW(fx.w.hwnd, w32.GWLP_WNDPROC, @bitCast(@intFromPtr(&vMenuSubProc)));
     fx.w.startSync();
     v_cut_calls = 0;
     v_copy_calls = 0;
@@ -7067,18 +7038,19 @@ fn vMenuSetup(fx: *VMenuFx, title: []const u8) !void {
 
 fn vMenuTeardown(fx: *VMenuFx) void {
     fx.w.stopSync();
-    _ = SetWindowLongPtrW(fx.w.hwnd, GWLP_WNDPROC, fx.orig_proc);
+    _ = SetWindowLongPtrW(fx.w.hwnd, w32.GWLP_WNDPROC, fx.orig_proc);
     fx.w.close();
     fx.w.deinit();
 }
 
 fn vMenuOpen(fx: *VMenuFx) !void {
-    try fx.cm.open(&fx.layer, null, 20, 20, .{ .w = 400, .h = 300 });
+    fx.layer.bounds = .{ .w = 400, .h = 300 };
+    try fx.cm.open(&fx.layer, null, 20, 20);
 }
 
 fn vPostKey(menu: HWND, vk: usize) void {
-    _ = PostMessageW(menu, WM_KEYDOWN, vk, 1);
-    _ = PostMessageW(menu, WM_KEYUP, vk, @bitCast(@as(usize, 0xC0000001)));
+    _ = PostMessageW(menu, w32.WM_KEYDOWN, vk, 1);
+    _ = PostMessageW(menu, w32.WM_KEYUP, vk, @bitCast(@as(usize, 0xC0000001)));
 }
 
 /// Wait (helper-thread side) until the event count passes `n`, or ~1.5 s.
@@ -7096,7 +7068,7 @@ fn vCloseMenus(fx: *VMenuFx) void {
     var i: u32 = 0;
     while (i < 10) : (i += 1) {
         const m = vMenuWindow(fx.tid) orelse return;
-        vPostKey(m, VK_ESCAPE);
+        vPostKey(m, w32.VK_ESCAPE);
         Sleep(150);
     }
 }
@@ -7128,7 +7100,7 @@ const VTicksHelper = struct {
         while (i < 600 and fx.ticks.load(.acquire) < t0 + 4) : (i += 1) Sleep(5);
         ticks_in_menu.store(fx.ticks.load(.acquire) - t0, .release);
         alive.store(vMenuWindow(fx.tid) != null and fx.layer.count == 1, .release);
-        vPostKey(vMenuWindow(fx.tid) orelse m, VK_ESCAPE);
+        vPostKey(vMenuWindow(fx.tid) orelse m, w32.VK_ESCAPE);
         // Keep the window alive past the close long enough for any second open to show itself.
         Sleep(400);
         vCloseMenus(fx); // a second open, if one happened, is ended too, so the test fails instead of hanging
@@ -7175,7 +7147,7 @@ const VKeys = struct {
             const m = vMenuWindow(fx.tid) orelse return;
             const n = fx.n_events.load(.acquire);
             vPostKey(m, k);
-            if (k == VK_RETURN or k == VK_ESCAPE) Sleep(300) else {
+            if (k == w32.VK_RETURN or k == w32.VK_ESCAPE) Sleep(300) else {
                 _ = vWaitEvents(fx, n);
                 Sleep(80);
             }
@@ -7196,7 +7168,7 @@ test "OS menu: WM_MENUSELECT/WM_INITMENUPOPUP reach the owner, the model highlig
     try vMenuSetup(&fx, "verify menu walk");
     defer vMenuTeardown(&fx);
     // Down x3 to More (past the separator), Right into the cascade, Left back out, Down to the cap-denied Paste, Escape.
-    try vDrive(&fx, &.{ VK_DOWN, VK_DOWN, VK_DOWN, VK_RIGHT, VK_LEFT, VK_DOWN, VK_ESCAPE });
+    try vDrive(&fx, &.{ w32.VK_DOWN, w32.VK_DOWN, w32.VK_DOWN, w32.VK_RIGHT, w32.VK_LEFT, w32.VK_DOWN, w32.VK_ESCAPE });
     try testing.expect(vMenuWindow(fx.tid) == null);
     const n = fx.n_events.load(.acquire);
     try testing.expect(n >= 5);
@@ -7210,20 +7182,20 @@ test "OS menu: WM_MENUSELECT/WM_INITMENUPOPUP reach the owner, the model highlig
     var saw_paste_gray = false;
     var cascade_layer_count: usize = 0;
     for (ev) |e| {
-        if (e.msg == WM_INITMENUPOPUP) {
+        if (e.msg == w32.WM_INITMENUPOPUP) {
             if (root == null) root = e.popup else cascade_popup = e.popup;
             if (e.popup == cascade_popup) cascade_layer_count = e.layer_count;
             continue;
         }
         if (e.popup != root) continue;
-        if (e.flags & MF_POPUP != 0) {
+        if (e.flags & w32.MF_POPUP != 0) {
             // A branch row reports its POSITION in the level, and that position is the model row (separator counted).
             try testing.expectEqual(@as(u16, 3), e.item);
             try testing.expectEqual(@as(isize, 3), e.row);
             saw_branch_row3 = true;
         } else if (e.item != 0) {
             // A leaf reports a command id; the model row it folded to is the position it was appended at.
-            if (e.flags & MF_GRAYED != 0) {
+            if (e.flags & w32.MF_GRAYED != 0) {
                 try testing.expectEqual(@as(isize, 4), e.row);
                 saw_paste_gray = true;
             } else if (e.row == 0) saw_leaf_row0 = true else if (e.row == 1) saw_leaf_row1 = true;
@@ -7244,7 +7216,7 @@ test "OS menu: a chosen row fires its action exactly once through the model (01M
     var fx: VMenuFx = undefined;
     try vMenuSetup(&fx, "verify menu choose");
     defer vMenuTeardown(&fx);
-    try vDrive(&fx, &.{ VK_DOWN, VK_DOWN, VK_RETURN }); // Cut, Copy, choose it
+    try vDrive(&fx, &.{ w32.VK_DOWN, w32.VK_DOWN, w32.VK_RETURN }); // Cut, Copy, choose it
     try testing.expect(vMenuWindow(fx.tid) == null);
     try testing.expectEqual(@as(u32, 1), v_copy_calls);
     try testing.expectEqual(@as(u32, 0), v_cut_calls + v_paste_calls + v_sub_calls);
@@ -7252,15 +7224,108 @@ test "OS menu: a chosen row fires its action exactly once through the model (01M
     try testing.expectEqual(@as(u32, 1), fx.init_popups);
 }
 
+/// Overwrite the stack below the caller with a recognisable pattern (a stand-in for the frames a real modal loop would run).
+noinline fn vClobberStack() u8 {
+    var junk: [8192]u8 = undefined;
+    @memset(&junk, 0xA5);
+    std.mem.doNotOptimizeAway(&junk);
+    return junk[junk.len / 2];
+}
+
+test "OS menu: a legacy-children leaf fires through the no-submenu-hook fallback after the build frame is gone (01M970B8G item 1)" {
+    v_sub_calls = 0;
+    const kids = [_]prism.menu.MenuItem{.{ .label = "Child", .action = vSub }};
+    const items = [_]prism.ContextMenuItem{.{ .menu_item = .{ .label = "More", .children = &kids } }};
+    var cm = prism.ContextMenu.init(&items);
+    var session = OsMenuSession{ .root = &cm };
+    const hmenu = CreatePopupMenu() orelse return error.SkipZigTest;
+    defer _ = DestroyMenu(hmenu);
+    try appendContextMenuItems(&session, hmenu, cm.items, null, cm.invoke_caps);
+    try testing.expect(vClobberStack() == 0xA5); // the wrapped-children array lived in that dead frame
+    var w = try Window.open("verify legacy leaf", 300, 200); // a real window: a later read of `self` in the fallback must not be UB
+    defer {
+        w.close();
+        w.deinit();
+    }
+    w.fireOsMenuChoice(&session, 0);
+    try testing.expectEqual(@as(u32, 1), v_sub_calls);
+}
+
+test "popup shells: the 17th distinct shell evicts a hidden one and a full registry of visible shells fails without a double free (01M970B8G item 5)" {
+    var w = try Window.open("verify shell registry", 400, 300);
+    defer w.deinit();
+    defer w.close();
+    var tbs: [MAX_POPUP_SHELLS + 2]prism.TextBlock = undefined;
+    for (&tbs) |*t| t.* = prism.TextBlock.init("shell");
+    const place = Window.EntryPlacement{ .origin = .{ .x = 10, .y = 10 }, .size = .{ .w = 40, .h = 30 }, .host = w.hwnd };
+    // 17 distinct controls, each shown, recorded and then closed (hidden, kept): the registry never grows past its cap.
+    for (&tbs, 0..) |*t, i| {
+        if (i == MAX_POPUP_SHELLS + 1) break;
+        const data = try std.heap.page_allocator.create(PopupShellData);
+        data.* = .{ .win = &w, .control = &t.control, .kind = .popup };
+        const hwnd = try w.createPopupShell(place, data);
+        try w.recordShell(&t.control, hwnd, data);
+        _ = ShowWindow(hwnd, w32.SW_HIDE);
+    }
+    try testing.expectEqual(@as(usize, MAX_POPUP_SHELLS), w.n_popup_shells);
+    try testing.expect(w.popupShellEntryIdx(&tbs[0].control) == null); // the oldest hidden shell was evicted
+    try testing.expect(w.popupShellEntryIdx(&tbs[MAX_POPUP_SHELLS].control) != null);
+    // Every slot visible: nothing is safe to evict, the open fails and the caller (not recordShell) frees what it made.
+    for (w.popup_shells[0..w.n_popup_shells]) |e| _ = ShowWindow(e.hwnd, w32.SW_SHOWNA);
+    const last = &tbs[MAX_POPUP_SHELLS + 1];
+    const data = try std.heap.page_allocator.create(PopupShellData);
+    data.* = .{ .win = &w, .control = &last.control, .kind = .popup };
+    const hwnd = try w.createPopupShell(place, data);
+    try testing.expectError(error.PopupShellFull, w.recordShell(&last.control, hwnd, data));
+    try testing.expect(IsWindow(hwnd) != 0); // recordShell destroyed nothing it did not own
+    _ = DestroyWindow(hwnd);
+    std.heap.page_allocator.destroy(data);
+}
+
+var v_chars_got: u32 = 0;
+fn vCharsKey(_: *prism.Control, _: prism.Keystroke) bool {
+    v_chars_got += 1;
+    return true;
+}
+
+test "popup shell: a dangling high surrogate dies when the shell loses activation or is hidden, so a later low half joins nothing (b14 L4)" {
+    var w = try Window.open("verify shell chars", 400, 300);
+    defer w.deinit();
+    defer w.close();
+    var tb = prism.TextBlock.init("shell");
+    tb.control.on_keystroke = vCharsKey;
+    const place = Window.EntryPlacement{ .origin = .{ .x = 10, .y = 10 }, .size = .{ .w = 40, .h = 30 }, .host = w.hwnd };
+    const data = try std.heap.page_allocator.create(PopupShellData);
+    data.* = .{ .win = &w, .control = &tb.control, .kind = .popup, .activating = true };
+    const hwnd = try w.createPopupShell(place, data);
+    try w.recordShell(&tb.control, hwnd, data);
+    v_chars_got = 0;
+    // The control: a pair typed in one go is ONE keystroke.
+    _ = SendMessageW(hwnd, w32.WM_CHAR, 0xD83D, 1);
+    _ = SendMessageW(hwnd, w32.WM_CHAR, 0xDE00, 1);
+    try testing.expectEqual(@as(u32, 1), v_chars_got);
+    // Focus lost between the halves: the low half is a lone half, no keystroke.
+    v_chars_got = 0;
+    _ = SendMessageW(hwnd, w32.WM_CHAR, 0xD83D, 1);
+    _ = SendMessageW(hwnd, w32.WM_ACTIVATE, w32.WA_INACTIVE, 0);
+    _ = SendMessageW(hwnd, w32.WM_CHAR, 0xDE00, 1);
+    try testing.expectEqual(@as(u32, 0), v_chars_got);
+    // Hidden by the host (the entry left the layer) between the halves: the same.
+    _ = SendMessageW(hwnd, w32.WM_CHAR, 0xD83D, 1);
+    w.endSurface(.{ .control = &tb.control, .realization = .shell });
+    _ = SendMessageW(hwnd, w32.WM_CHAR, 0xDE00, 1);
+    try testing.expectEqual(@as(u32, 0), v_chars_got);
+}
+
 test "OS menu: a cap-denied row is drawn grayed and Enter on it chooses nothing (01M8QEP4K item 4)" {
     var fx: VMenuFx = undefined;
     try vMenuSetup(&fx, "verify menu grayed");
     defer vMenuTeardown(&fx);
-    try vDrive(&fx, &.{ VK_DOWN, VK_DOWN, VK_DOWN, VK_DOWN, VK_RETURN }); // Cut, Copy, More, Paste (grayed), Enter on it
+    try vDrive(&fx, &.{ w32.VK_DOWN, w32.VK_DOWN, w32.VK_DOWN, w32.VK_DOWN, w32.VK_RETURN }); // Cut, Copy, More, Paste (grayed), Enter on it
     try testing.expect(vMenuWindow(fx.tid) == null);
     var saw_gray_paste = false;
     for (fx.events[0..fx.n_events.load(.acquire)]) |e| {
-        if (e.msg == WM_MENUSELECT and e.flags & MF_GRAYED != 0 and e.row == 4) saw_gray_paste = true;
+        if (e.msg == w32.WM_MENUSELECT and e.flags & w32.MF_GRAYED != 0 and e.row == 4) saw_gray_paste = true;
     }
     try testing.expect(saw_gray_paste); // the OS reports the row grayed, at the model's row 4
     try testing.expectEqual(@as(u32, 0), v_paste_calls); // and Enter on it fired nothing
@@ -7288,7 +7353,7 @@ const VEndHelper = struct {
         while (i < 100 and vMenuWindow(fx.tid) != null) : (i += 1) Sleep(30); // 3 s for EndMenu to do it by itself
         if (vMenuWindow(fx.tid)) |still| {
             rescued.store(true, .release); // it did not: unwedge the loop so the test can fail instead of hanging
-            vPostKey(still, VK_ESCAPE);
+            vPostKey(still, w32.VK_ESCAPE);
             Sleep(300);
         }
     }
@@ -7315,8 +7380,6 @@ test "EndMenu: a model-originated close ends a tracked menu from inside its own 
 
 // -- 6: a pushed non-activating surface leaves the main window active and its focus where it was --
 
-const GWL_EXSTYLE: i32 = -20;
-
 fn vWidget(w: *Window, kind: prism.WidgetKind) HWND {
     for (w.widgets[0..w.n_widgets]) |e| if (e.kind == kind) return e.hwnd;
     return null;
@@ -7328,7 +7391,7 @@ fn vOwnerDraw(w: *Window) ?WidgetEntry {
 }
 
 fn vExStyle(h: HWND) DWORD {
-    return @truncate(@as(usize, @bitCast(GetWindowLongPtrW(h, GWL_EXSTYLE))));
+    return @truncate(@as(usize, @bitCast(GetWindowLongPtrW(h, w32.GWL_EXSTYLE))));
 }
 
 const v_candidates = [_][]const u8{ "alpha", "beta", "gamma", "delta" };
@@ -7353,13 +7416,13 @@ test "non-activating shell: a pushed CompletionPopup shows WS_EX_NOACTIVATE and 
 
     var cp = prism.CompletionPopup.init(&v_candidates);
     cp.show();
-    _ = try layer.push(&cp.control, prism.CompletionPopup.rectFor(&v_candidates, prism.COMPLETION_POPUP_MAX_VISIBLE, 10, 40, .{ .w = 400, .h = 300 }), null);
+    _ = try layer.push(&cp.control, prism.CompletionPopup.rectFor(&v_candidates, prism.COMPLETION_POPUP_MAX_VISIBLE, layoutPx(&w.measure_ctx, &w.pixel_metrics), 10, 40, .{ .w = 400, .h = 300 }), null);
     w.sync();
     vPump(100);
     const shell = w.shellHwndFor(&cp.control);
     try testing.expect(shell != null);
     try testing.expect(IsWindowVisible(shell) != 0); // SW_SHOWNA really showed it
-    try testing.expect(vExStyle(shell) & WS_EX_NOACTIVATE != 0);
+    try testing.expect(vExStyle(shell) & w32.WS_EX_NOACTIVATE != 0);
     try testing.expect(GetActiveWindow() != shell);
     try testing.expect(GetActiveWindow() == active_before); // nothing took activation
     try testing.expect(GetFocus() == focus_before); // and the caret stayed in the EDIT, so Escape/Enter still reach the owner
@@ -7380,8 +7443,7 @@ test "island-anchored popup: a Repl's completion popup lands at its island's ori
     var stack = prism.StackPanel.init(&kids);
     var layer = prism.OverlayLayer{};
     var cp = prism.CompletionPopup.init(&v_candidates);
-    repl.popup = &cp;
-    repl.popup_layer = &layer;
+    repl.popup = .{ .popup = &cp, .layer = &layer };
     repl.on_candidates = vReplCandidates;
     var w = try Window.open("verify island popup", 500, 400);
     defer {
@@ -7398,7 +7460,7 @@ test "island-anchored popup: a Repl's completion popup lands at its island's ori
     _ = GetClientRect(isl.hwnd, &icr);
     const font = odFontFor(w.dpi);
     try testing.expect(iwr.top > 0); // the slot really is away from the window's client origin
-    const rows: i32 = @divFloor(icr.bottom, @as(i32, font.cell_h));
+    const rows: i32 = @divFloor(icr.bottom, @as(i32, font.cellH()));
 
     // The keyboard's Tab, through the window's own key route (WM_CHAR -> the focus ring -> the focused Repl).
     const ring_items = [_]*prism.Control{&repl.control};
@@ -7414,12 +7476,10 @@ test "island-anchored popup: a Repl's completion popup lands at its island's ori
     // Island cells -> island pixels -> that island's screen origin: the popup's left is the island's left, and its top is the first
     // row under the island's last (input) row.
     try testing.expectEqual(iwr.left, swr.left);
-    try testing.expectEqual(iwr.top + rows * @as(i32, font.cell_h), swr.top);
+    try testing.expectEqual(iwr.top + rows * @as(i32, font.cellH()), swr.top);
 }
 
 // -- 12, 18: a native EDIT's typing reads back per key, the caret survives the next sync, and the mask follows the model --
-
-const EM_GETSEL: UINT = 0x00B0;
 
 fn vEdits(w: *Window, out: []HWND) usize {
     var n: usize = 0;
@@ -7433,19 +7493,19 @@ fn vEdits(w: *Window, out: []HWND) usize {
 }
 
 fn vStyleOf(h: HWND) DWORD {
-    return @truncate(@as(usize, @bitCast(GetWindowLongPtrW(h, GWL_STYLE))));
+    return @truncate(@as(usize, @bitCast(GetWindowLongPtrW(h, w32.GWL_STYLE))));
 }
 
 /// The EDIT's selection start and end (the caret is `end` of a collapsed one).
 fn vSel(h: HWND) struct { start: u32, end: u32 } {
     var s: u32 = 0;
     var e: u32 = 0;
-    _ = SendMessageW(h, EM_GETSEL, @intFromPtr(&s), @bitCast(@intFromPtr(&e)));
+    _ = SendMessageW(h, w32.EM_GETSEL, @intFromPtr(&s), @bitCast(@intFromPtr(&e)));
     return .{ .start = s, .end = e };
 }
 
 fn vType(h: HWND, text: []const u8) void {
-    for (text) |ch| _ = SendMessageW(h, WM_CHAR, ch, 1);
+    for (text) |ch| _ = SendMessageW(h, w32.WM_CHAR, ch, 1);
 }
 
 var v_changes: u32 = 0;
@@ -7470,18 +7530,18 @@ test "TextInput typing: WM_CHAR into the EDIT fires on_change once per key with 
     try testing.expectEqual(@as(usize, 1), vEdits(&w, &edits));
     const edit = edits[0];
     v_changes = 0;
-    _ = SendMessageW(edit, WM_CHAR, 'h', 1);
+    _ = SendMessageW(edit, w32.WM_CHAR, 'h', 1);
     try testing.expectEqual(@as(u32, 1), v_changes);
     try testing.expectEqualStrings("h", v_last_change[0..v_last_change_len]);
-    _ = SendMessageW(edit, WM_CHAR, 'i', 1);
+    _ = SendMessageW(edit, w32.WM_CHAR, 'i', 1);
     try testing.expectEqual(@as(u32, 2), v_changes);
     try testing.expectEqualStrings("hi", v_last_change[0..v_last_change_len]);
     try testing.expectEqualStrings("hi", ti.slice());
     w.sync(); // the model->view push must find the EDIT already holding the text and leave it alone
     try testing.expectEqual(@as(u32, 2), vSel(edit).end);
     // A caret moved off the end survives typing AND the sync after it: a push would have reset it.
-    _ = SendMessageW(edit, EM_SETSEL, 0, 0);
-    _ = SendMessageW(edit, WM_CHAR, 'z', 1);
+    _ = SendMessageW(edit, w32.EM_SETSEL, 0, 0);
+    _ = SendMessageW(edit, w32.WM_CHAR, 'z', 1);
     try testing.expectEqual(@as(u32, 3), v_changes);
     try testing.expectEqualStrings("zhi", ti.slice());
     w.sync();
@@ -7507,11 +7567,11 @@ test "masked TextInput: ES_PASSWORD EDIT reads typing back as the real text, set
     const ea = edits[0];
     const eb = edits[1];
     // Created masked vs created plain.
-    try testing.expect(vStyleOf(ea) & ES_PASSWORD != 0);
-    const glyph = SendMessageW(ea, EM_GETPASSWORDCHAR, 0, 0);
+    try testing.expect(vStyleOf(ea) & w32.ES_PASSWORD != 0);
+    const glyph = SendMessageW(ea, w32.EM_GETPASSWORDCHAR, 0, 0);
     try testing.expect(glyph != 0);
-    try testing.expect(vStyleOf(eb) & ES_PASSWORD == 0);
-    try testing.expectEqual(@as(LRESULT, 0), SendMessageW(eb, EM_GETPASSWORDCHAR, 0, 0));
+    try testing.expect(vStyleOf(eb) & w32.ES_PASSWORD == 0);
+    try testing.expectEqual(@as(LRESULT, 0), SendMessageW(eb, w32.EM_GETPASSWORDCHAR, 0, 0));
     // Typing into the masked EDIT reaches the model as the REAL text, not the glyphs.
     v_changes = 0;
     vType(ea, "pw");
@@ -7521,34 +7581,23 @@ test "masked TextInput: ES_PASSWORD EDIT reads typing back as the real text, set
     // A runtime toggle: unmasked -> masked takes the created-masked field's glyph and the style bit.
     b.setMask(true);
     w.sync();
-    try testing.expect(vStyleOf(eb) & ES_PASSWORD != 0);
-    try testing.expectEqual(glyph, SendMessageW(eb, EM_GETPASSWORDCHAR, 0, 0));
+    try testing.expect(vStyleOf(eb) & w32.ES_PASSWORD != 0);
+    try testing.expectEqual(glyph, SendMessageW(eb, w32.EM_GETPASSWORDCHAR, 0, 0));
     // and back.
     b.setMask(false);
     w.sync();
-    try testing.expect(vStyleOf(eb) & ES_PASSWORD == 0);
-    try testing.expectEqual(@as(LRESULT, 0), SendMessageW(eb, EM_GETPASSWORDCHAR, 0, 0));
+    try testing.expect(vStyleOf(eb) & w32.ES_PASSWORD == 0);
+    try testing.expectEqual(@as(LRESULT, 0), SendMessageW(eb, w32.EM_GETPASSWORDCHAR, 0, 0));
     // The created-masked field toggled off and on again also lands on the same glyph.
     a.setMask(false);
     w.sync();
-    try testing.expectEqual(@as(LRESULT, 0), SendMessageW(ea, EM_GETPASSWORDCHAR, 0, 0));
+    try testing.expectEqual(@as(LRESULT, 0), SendMessageW(ea, w32.EM_GETPASSWORDCHAR, 0, 0));
     a.setMask(true);
     w.sync();
-    try testing.expectEqual(glyph, SendMessageW(ea, EM_GETPASSWORDCHAR, 0, 0));
+    try testing.expectEqual(glyph, SendMessageW(ea, w32.EM_GETPASSWORDCHAR, 0, 0));
 }
 
 // -- 14, 15, 16: LISTBOX paging, app-driven selection, item refill --
-
-const LB_GETTEXT: UINT = 0x0189;
-const LB_GETTOPINDEX: UINT = 0x018E;
-const CB_GETLBTEXT: UINT = 0x0148;
-const WM_LBUTTONDBLCLK: UINT = 0x0203;
-const LVM_ISITEMVISIBLE: UINT = LVM_FIRST + 182;
-const LVM_GETNEXTITEM: UINT = LVM_FIRST + 12;
-const LVNI_SELECTED_: usize = 0x0002;
-const VTVM_GETCOUNT: UINT = TV_FIRST + 5;
-const TVIS_EXPANDED_: UINT = 0x0020;
-const TVIF_STATE_: UINT = 0x0008;
 
 fn vListText(h: HWND, msg: UINT, idx: usize, buf: []u16) []const u16 {
     const n = SendMessageW(h, msg, idx, @bitCast(@intFromPtr(buf.ptr)));
@@ -7588,33 +7637,33 @@ test "item refill: List/ComboBox setItems refills the native LISTBOX/COMBOBOX, a
     const lb = vWidget(&w, .listbox);
     const cb = vWidget(&w, .combo);
     try testing.expect(lb != null and cb != null);
-    try testing.expectEqual(@as(LRESULT, 3), SendMessageW(lb, LB_GETCOUNT, 0, 0));
-    try testing.expectEqual(@as(LRESULT, 3), SendMessageW(cb, CB_GETCOUNT, 0, 0));
+    try testing.expectEqual(@as(LRESULT, 3), SendMessageW(lb, w32.LB_GETCOUNT, 0, 0));
+    try testing.expectEqual(@as(LRESULT, 3), SendMessageW(cb, w32.CB_GETCOUNT, 0, 0));
 
     try list.setItems(&v_items_b);
     combo.setItems(&v_items_b);
     w.sync();
-    try testing.expectEqual(@as(LRESULT, 5), SendMessageW(lb, LB_GETCOUNT, 0, 0));
-    try testing.expectEqual(@as(LRESULT, 5), SendMessageW(cb, CB_GETCOUNT, 0, 0));
+    try testing.expectEqual(@as(LRESULT, 5), SendMessageW(lb, w32.LB_GETCOUNT, 0, 0));
+    try testing.expectEqual(@as(LRESULT, 5), SendMessageW(cb, w32.CB_GETCOUNT, 0, 0));
     var buf: [64]u16 = undefined;
     for (v_items_b, 0..) |s, i| {
-        try testing.expect(vWideEql(vListText(lb, LB_GETTEXT, i, &buf), s));
-        try testing.expect(vWideEql(vListText(cb, CB_GETLBTEXT, i, &buf), s));
+        try testing.expect(vWideEql(vListText(lb, w32.LB_GETTEXT, i, &buf), s));
+        try testing.expect(vWideEql(vListText(cb, w32.CB_GETLBTEXT, i, &buf), s));
     }
 
     // A double-click on the row shown at index 2 confirms index 2 of the NEW items.
     var item: RECT = undefined;
-    try testing.expect(SendMessageW(lb, LB_GETITEMRECT, 2, @bitCast(@intFromPtr(&item))) >= 0);
+    try testing.expect(SendMessageW(lb, w32.LB_GETITEMRECT, 2, @bitCast(@intFromPtr(&item))) >= 0);
     const lp = verifyLParam(item.left + 4, item.top + 2);
     v_confirm_calls = 0;
-    _ = SendMessageW(lb, ptr.WM_LBUTTONDOWN, 1, lp);
-    _ = SendMessageW(lb, ptr.WM_LBUTTONUP, 0, lp);
-    _ = SendMessageW(lb, WM_LBUTTONDBLCLK, 1, lp);
-    _ = SendMessageW(lb, ptr.WM_LBUTTONUP, 0, lp);
+    _ = SendMessageW(lb, w32.WM_LBUTTONDOWN, 1, lp);
+    _ = SendMessageW(lb, w32.WM_LBUTTONUP, 0, lp);
+    _ = SendMessageW(lb, w32.WM_LBUTTONDBLCLK, 1, lp);
+    _ = SendMessageW(lb, w32.WM_LBUTTONUP, 0, lp);
     try testing.expectEqual(@as(u32, 1), v_confirm_calls);
     try testing.expectEqual(@as(usize, 2), v_confirm_index);
-    try testing.expectEqual(@as(?usize, 2), list.selected);
-    try testing.expect(vWideEql(vListText(lb, LB_GETTEXT, v_confirm_index, &buf), "gamma"));
+    try testing.expectEqual(@as(?usize, 2), list.selectedIndex());
+    try testing.expect(vWideEql(vListText(lb, w32.LB_GETTEXT, v_confirm_index, &buf), "gamma"));
 }
 
 // 100 one-word rows: far more than any viewport.
@@ -7642,19 +7691,19 @@ test "LISTBOX paging: a lone List in a ScrollViewer scrolls itself natively, and
         try testing.expect(lb != null);
         list.setSelected(0, false);
         w.sync();
-        try testing.expectEqual(@as(LRESULT, 0), SendMessageW(lb, LB_GETCURSEL, 0, 0));
+        try testing.expectEqual(@as(LRESULT, 0), SendMessageW(lb, w32.LB_GETCURSEL, 0, 0));
         var rc: RECT = undefined;
         _ = GetClientRect(lb, &rc);
-        const item_h = SendMessageW(lb, LB_GETITEMHEIGHT, 0, 0);
+        const item_h = SendMessageW(lb, w32.LB_GETITEMHEIGHT, 0, 0);
         const visible: isize = @divFloor(rc.bottom, @as(i32, @intCast(item_h)));
         try testing.expect(visible > 1 and visible < 100); // the LISTBOX is viewport-sized, not as tall as its rows
-        _ = SendMessageW(lb, WM_KEYDOWN, VK_NEXT, 1);
-        const cur = SendMessageW(lb, LB_GETCURSEL, 0, 0);
+        _ = SendMessageW(lb, w32.WM_KEYDOWN, w32.VK_NEXT, 1);
+        const cur = SendMessageW(lb, w32.LB_GETCURSEL, 0, 0);
         try testing.expect(cur > 1 and cur <= visible); // one native page, not the whole list
-        try testing.expectEqual(@as(?usize, @intCast(cur)), list.selected); // the model heard it through the host's forwarding
-        _ = SendMessageW(lb, WM_KEYDOWN, VK_NEXT, 1); // the second page scrolls the LISTBOX itself
-        try testing.expect(SendMessageW(lb, LB_GETCURSEL, 0, 0) > visible);
-        try testing.expect(SendMessageW(lb, LB_GETTOPINDEX, 0, 0) > 0);
+        try testing.expectEqual(@as(?usize, @intCast(cur)), list.selectedIndex()); // the model heard it through the host's forwarding
+        _ = SendMessageW(lb, w32.WM_KEYDOWN, w32.VK_NEXT, 1); // the second page scrolls the LISTBOX itself
+        try testing.expect(SendMessageW(lb, w32.LB_GETCURSEL, 0, 0) > visible);
+        try testing.expect(SendMessageW(lb, w32.LB_GETTOPINDEX, 0, 0) > 0);
         try testing.expectEqual(@as(u16, 0), sv.scroll_y); // the host has nothing to scroll
     }
     {
@@ -7677,25 +7726,22 @@ test "LISTBOX paging: a lone List in a ScrollViewer scrolls itself natively, and
         const host = GetParent(lb);
         var hc: RECT = undefined;
         _ = GetClientRect(host, &hc);
-        const item_h: i32 = @intCast(SendMessageW(lb, LB_GETITEMHEIGHT, 0, 0));
-        try testing.expect(SendMessageW(lb, WM_GETFONT_, 0, 0) != 0 or true);
-        _ = SendMessageW(lb, WM_KEYDOWN, VK_NEXT, 1);
-        const cur = SendMessageW(lb, LB_GETCURSEL, 0, 0);
+        const item_h: i32 = @intCast(SendMessageW(lb, w32.LB_GETITEMHEIGHT, 0, 0));
+        _ = SendMessageW(lb, w32.WM_KEYDOWN, w32.VK_NEXT, 1);
+        const cur = SendMessageW(lb, w32.LB_GETCURSEL, 0, 0);
         // A page of the viewport, never the native page of a 100-row-tall LISTBOX (which lands on the last row).
         try testing.expect(cur >= 1);
         try testing.expect(cur <= @divFloor(hc.bottom, item_h));
-        try testing.expectEqual(@as(?usize, @intCast(cur)), list.selected);
+        try testing.expectEqual(@as(?usize, @intCast(cur)), list.selectedIndex());
         // Paging on again keeps moving forward by a page, and the host follows the selection.
-        _ = SendMessageW(lb, WM_KEYDOWN, VK_NEXT, 1);
-        const cur2 = SendMessageW(lb, LB_GETCURSEL, 0, 0);
+        _ = SendMessageW(lb, w32.WM_KEYDOWN, w32.VK_NEXT, 1);
+        const cur2 = SendMessageW(lb, w32.LB_GETCURSEL, 0, 0);
         try testing.expect(cur2 > cur and cur2 <= 2 * @divFloor(hc.bottom, item_h));
         try testing.expect(sv.scroll_y > 0);
-        _ = SendMessageW(lb, WM_KEYDOWN, VK_PRIOR, 1);
-        try testing.expectEqual(cur, SendMessageW(lb, LB_GETCURSEL, 0, 0));
+        _ = SendMessageW(lb, w32.WM_KEYDOWN, w32.VK_PRIOR, 1);
+        try testing.expectEqual(cur, SendMessageW(lb, w32.LB_GETCURSEL, 0, 0));
     }
 }
-
-const WM_GETFONT_: UINT = 0x0031;
 
 const v_tbl_cols = [_]prism.Column{ .{ .title = "A", .width = 10 }, .{ .title = "B", .width = 10 } };
 const v_tbl_rows = blk: {
@@ -7719,11 +7765,11 @@ test "app-driven selection: moving a table, list and tree cursor from code selec
         try w.present(&tv.control);
         const lv = verifyListOf(&w);
         try testing.expect(lv != null);
-        try testing.expectEqual(@as(LRESULT, 0), SendMessageW(lv, LVM_ISITEMVISIBLE, 35, 0)); // the premise: row 35 starts off screen
+        try testing.expectEqual(@as(LRESULT, 0), SendMessageW(lv, w32.LVM_ISITEMVISIBLE, 35, 0)); // the premise: row 35 starts off screen
         tv.setRowCursor(.at(35));
         w.sync();
-        try testing.expectEqual(@as(LRESULT, 35), SendMessageW(lv, LVM_GETNEXTITEM, @bitCast(@as(isize, -1)), LVNI_SELECTED_));
-        try testing.expect(SendMessageW(lv, LVM_ISITEMVISIBLE, 35, 0) != 0);
+        try testing.expectEqual(@as(LRESULT, 35), SendMessageW(lv, w32.LVM_GETNEXTITEM, @bitCast(@as(isize, -1)), w32.LVNI_SELECTED));
+        try testing.expect(SendMessageW(lv, w32.LVM_ISITEMVISIBLE, 35, 0) != 0);
         try testing.expectEqual(@as(usize, 35), tv.row_cursor.index()); // and the push did not bounce back through the model
     }
     // List: no selection shows none; an app selection shows the row.
@@ -7737,17 +7783,17 @@ test "app-driven selection: moving a table, list and tree cursor from code selec
         try w.present(&list.control);
         const lb = vWidget(&w, .listbox);
         try testing.expect(lb != null);
-        try testing.expectEqual(@as(?usize, null), list.selected);
-        try testing.expectEqual(@as(LRESULT, -1), SendMessageW(lb, LB_GETCURSEL, 0, 0));
+        try testing.expectEqual(@as(?usize, null), list.selectedIndex());
+        try testing.expectEqual(@as(LRESULT, -1), SendMessageW(lb, w32.LB_GETCURSEL, 0, 0));
         w.sync();
-        try testing.expectEqual(@as(LRESULT, -1), SendMessageW(lb, LB_GETCURSEL, 0, 0)); // a sync does not invent one
+        try testing.expectEqual(@as(LRESULT, -1), SendMessageW(lb, w32.LB_GETCURSEL, 0, 0)); // a sync does not invent one
         list.setSelected(60, false);
         w.sync();
-        try testing.expectEqual(@as(LRESULT, 60), SendMessageW(lb, LB_GETCURSEL, 0, 0));
-        const top = SendMessageW(lb, LB_GETTOPINDEX, 0, 0);
+        try testing.expectEqual(@as(LRESULT, 60), SendMessageW(lb, w32.LB_GETCURSEL, 0, 0));
+        const top = SendMessageW(lb, w32.LB_GETTOPINDEX, 0, 0);
         var rc: RECT = undefined;
         _ = GetClientRect(lb, &rc);
-        const rows_shown: isize = @divFloor(rc.bottom, @as(i32, @intCast(SendMessageW(lb, LB_GETITEMHEIGHT, 0, 0))));
+        const rows_shown: isize = @divFloor(rc.bottom, @as(i32, @intCast(SendMessageW(lb, w32.LB_GETITEMHEIGHT, 0, 0))));
         try testing.expect(top <= 60 and 60 < top + rows_shown + 1); // scrolled into view
     }
     // Tree: the cursor row is the native caret; a native expand goes through the model; a rebuild keeps both.
@@ -7764,47 +7810,45 @@ test "app-driven selection: moving a table, list and tree cursor from code selec
         try w.present(&tv.control);
         const tree = vWidget(&w, .tree);
         try testing.expect(tree != null);
-        try testing.expectEqual(@as(LRESULT, 2), SendMessageW(tree, VTVM_GETCOUNT, 0, 0)); // A and B, A collapsed
+        try testing.expectEqual(@as(LRESULT, 2), SendMessageW(tree, w32.TVM_GETCOUNT, 0, 0)); // A and B, A collapsed
         tv.setCursor(1);
         w.sync();
         try testing.expectEqual(@as(isize, 1), vTreeCaretRow(tree));
         // The OS's own +: veto'd, routed to the model, the forest rebuilt open on the next sync.
-        const hA = nextTreeItem(tree, TVGN_ROOT, null);
+        const hA = nextTreeItem(tree, w32.TVGN_ROOT, null);
         try testing.expect(hA != null);
-        _ = SendMessageW(tree, TVM_EXPAND, 2, @bitCast(@intFromPtr(hA)));
+        _ = SendMessageW(tree, w32.TVM_EXPAND, 2, @bitCast(@intFromPtr(hA)));
         try testing.expect(roots[0].expanded); // the model took the expand
         w.sync();
-        try testing.expectEqual(@as(LRESULT, 4), SendMessageW(tree, VTVM_GETCOUNT, 0, 0)); // c1, c2 appeared
-        try testing.expect(vTreeExpanded(tree, nextTreeItem(tree, TVGN_ROOT, null))); // expansion kept across the rebuild
+        try testing.expectEqual(@as(LRESULT, 4), SendMessageW(tree, w32.TVM_GETCOUNT, 0, 0)); // c1, c2 appeared
+        try testing.expect(vTreeExpanded(tree, nextTreeItem(tree, w32.TVGN_ROOT, null))); // expansion kept across the rebuild
         try testing.expectEqual(@as(isize, @intCast(tv.cursor)), vTreeCaretRow(tree)); // native caret and model cursor agree
         try testing.expect(tv.cursor < 4); // the cursor is a row index, kept in range by the rebuild
     }
 }
 
 fn vTreeCaretRow(tree: HWND) isize {
-    const caret: HTREEITEM = @ptrFromInt(@as(usize, @bitCast(SendMessageW(tree, TVM_GETNEXTITEM, TVGN_CARET, 0))));
+    const caret: HTREEITEM = @ptrFromInt(@as(usize, @bitCast(SendMessageW(tree, w32.TVM_GETNEXTITEM, w32.TVGN_CARET, 0))));
     if (caret == null) return -1;
-    var it = TVITEMW{ .mask = TVIF_HANDLE | TVIF_LPARAM, .hItem = caret };
-    _ = SendMessageW(tree, TVM_GETITEMW, 0, @bitCast(@intFromPtr(&it)));
+    var it = TVITEMW{ .mask = w32.TVIF_HANDLE | w32.TVIF_LPARAM, .hItem = caret };
+    _ = SendMessageW(tree, w32.TVM_GETITEMW, 0, @bitCast(@intFromPtr(&it)));
     return it.lParam;
 }
 
 fn vTreeExpanded(tree: HWND, item: HTREEITEM) bool {
-    var it = TVITEMW{ .mask = TVIF_HANDLE | TVIF_STATE_, .hItem = item, .stateMask = TVIS_EXPANDED_ };
-    _ = SendMessageW(tree, TVM_GETITEMW, 0, @bitCast(@intFromPtr(&it)));
-    return it.state & TVIS_EXPANDED_ != 0;
+    var it = TVITEMW{ .mask = w32.TVIF_HANDLE | w32.TVIF_STATE, .hItem = item, .stateMask = w32.TVIS_EXPANDED };
+    _ = SendMessageW(tree, w32.TVM_GETITEMW, 0, @bitCast(@intFromPtr(&it)));
+    return it.state & w32.TVIS_EXPANDED != 0;
 }
 
 // -- 11: the SplitView sash, by sent messages --
-
-const HTCLIENT_: usize = 1;
 
 fn vSysCursor(id: usize) HCURSOR {
     return LoadCursorById(null, id);
 }
 
 fn vSash(w: *Window) HWND {
-    for (w.widgets[0..w.n_widgets]) |e| if (e.sash) return e.hwnd;
+    for (w.widgets[0..w.n_widgets]) |e| if (e.isSash()) return e.hwnd;
     return null;
 }
 
@@ -7828,9 +7872,9 @@ test "SplitView sash: the resize cursor over the strip, a sent drag moves the ra
     try testing.expect(sash != null);
 
     // The cursor: WM_SETCURSOR over the client area of the strip is answered with the axis's resize cursor.
-    const hit_lp: LPARAM = @bitCast(HTCLIENT_ | (@as(usize, ptr.WM_MOUSEMOVE) << 16));
-    try testing.expectEqual(@as(LRESULT, 1), SendMessageW(sash, WM_SETCURSOR, @intFromPtr(sash), hit_lp));
-    try testing.expect(GetCursor() == vSysCursor(sash_plan.IDC_SIZEWE)); // panes side by side: dragged left and right
+    const hit_lp: LPARAM = @bitCast(w32.HTCLIENT | (@as(usize, w32.WM_MOUSEMOVE) << 16));
+    try testing.expectEqual(@as(LRESULT, 1), SendMessageW(sash, w32.WM_SETCURSOR, @intFromPtr(sash), hit_lp));
+    try testing.expect(GetCursor() == vSysCursor(w32.IDC_SIZEWE)); // panes side by side: dragged left and right
 
     // A drag: down on the strip takes the model's drag and the OS capture; a move follows the pointer along the axis.
     const r0 = split.ratio;
@@ -7838,36 +7882,36 @@ test "SplitView sash: the resize cursor over the strip, a sent drag moves the ra
     var cr: RECT = undefined;
     _ = GetClientRect(sash, &cr);
     const down_lp = verifyLParam(1, 5);
-    _ = SendMessageW(sash, ptr.WM_LBUTTONDOWN, 1, down_lp);
+    _ = SendMessageW(sash, w32.WM_LBUTTONDOWN, 1, down_lp);
     try testing.expect(split.drag_active);
     try testing.expect(GetCapture() == sash);
-    _ = SendMessageW(sash, ptr.WM_MOUSEMOVE, 1, verifyLParam(1 + 60, 5));
+    _ = SendMessageW(sash, w32.WM_MOUSEMOVE, 1, verifyLParam(1 + 60, 5));
     try testing.expect(split.ratio > r0);
     const x1 = vWindowLeftTop(sash).x;
     try testing.expect(x1 > x0 + 30); // the strip itself moved with the ratio (a relayout), by about the 60 px dragged
-    _ = SendMessageW(sash, ptr.WM_LBUTTONUP, 0, verifyLParam(1 + 60, 5));
+    _ = SendMessageW(sash, w32.WM_LBUTTONUP, 0, verifyLParam(1 + 60, 5));
     try testing.expect(!split.drag_active);
     try testing.expect(GetCapture() != sash);
 
     // Capture taken away mid-drag (Alt-Tab, a modal loop): the gesture ends cleanly, and a later move drags nothing.
-    _ = SendMessageW(sash, ptr.WM_LBUTTONDOWN, 1, down_lp);
+    _ = SendMessageW(sash, w32.WM_LBUTTONDOWN, 1, down_lp);
     try testing.expect(split.drag_active);
-    _ = SendMessageW(sash, ptr.WM_CAPTURECHANGED, 0, 0);
+    _ = SendMessageW(sash, w32.WM_CAPTURECHANGED, 0, 0);
     try testing.expect(!split.drag_active);
     const r_lost = split.ratio;
-    _ = SendMessageW(sash, ptr.WM_MOUSEMOVE, 0, verifyLParam(1 + 120, 5));
+    _ = SendMessageW(sash, w32.WM_MOUSEMOVE, 0, verifyLParam(1 + 120, 5));
     try testing.expectEqual(r_lost, split.ratio);
     _ = ReleaseCapture();
 
     // Arrow keys: the strip's own axis nudges by `step` and the strip follows; the other axis's arrows are not taken.
     const before = split.ratio;
     const xk0 = vWindowLeftTop(sash).x;
-    _ = SendMessageW(sash, WM_KEYDOWN, VK_RIGHT, 1);
+    _ = SendMessageW(sash, w32.WM_KEYDOWN, w32.VK_RIGHT, 1);
     try testing.expectApproxEqAbs(before + split.step, split.ratio, 0.001);
     try testing.expect(vWindowLeftTop(sash).x > xk0);
-    _ = SendMessageW(sash, WM_KEYDOWN, VK_UP, 1);
+    _ = SendMessageW(sash, w32.WM_KEYDOWN, w32.VK_UP, 1);
     try testing.expectApproxEqAbs(before + split.step, split.ratio, 0.001);
-    _ = SendMessageW(sash, WM_KEYDOWN, VK_LEFT, 1);
+    _ = SendMessageW(sash, w32.WM_KEYDOWN, w32.VK_LEFT, 1);
     try testing.expectApproxEqAbs(before, split.ratio, 0.001);
 }
 
@@ -7884,13 +7928,13 @@ test "SplitView sash: stacked panes take the vertical-resize cursor and the Up/D
     try w.present(&split.control);
     const sash = vSash(&w);
     try testing.expect(sash != null);
-    const hit_lp: LPARAM = @bitCast(HTCLIENT_ | (@as(usize, ptr.WM_MOUSEMOVE) << 16));
-    try testing.expectEqual(@as(LRESULT, 1), SendMessageW(sash, WM_SETCURSOR, @intFromPtr(sash), hit_lp));
-    try testing.expect(GetCursor() == vSysCursor(sash_plan.IDC_SIZENS));
+    const hit_lp: LPARAM = @bitCast(w32.HTCLIENT | (@as(usize, w32.WM_MOUSEMOVE) << 16));
+    try testing.expectEqual(@as(LRESULT, 1), SendMessageW(sash, w32.WM_SETCURSOR, @intFromPtr(sash), hit_lp));
+    try testing.expect(GetCursor() == vSysCursor(w32.IDC_SIZENS));
     const before = split.ratio;
-    _ = SendMessageW(sash, WM_KEYDOWN, VK_DOWN, 1);
+    _ = SendMessageW(sash, w32.WM_KEYDOWN, w32.VK_DOWN, 1);
     try testing.expectApproxEqAbs(before + split.step, split.ratio, 0.001);
-    _ = SendMessageW(sash, WM_KEYDOWN, VK_RIGHT, 1); // not this axis
+    _ = SendMessageW(sash, w32.WM_KEYDOWN, w32.VK_RIGHT, 1); // not this axis
     try testing.expectApproxEqAbs(before + split.step, split.ratio, 0.001);
 }
 
@@ -7900,11 +7944,6 @@ extern "user32" fn PrintWindow(HWND, HDC, UINT) callconv(.winapi) BOOL;
 extern "gdi32" fn CreateCompatibleDC(HDC) callconv(.winapi) HDC;
 extern "gdi32" fn CreateDIBSection(HDC, *const BITMAPINFO, UINT, *?*anyopaque, ?*anyopaque, DWORD) callconv(.winapi) ?*anyopaque;
 extern "gdi32" fn DeleteDC(HDC) callconv(.winapi) BOOL;
-
-const SB_GETRECT: UINT = 0x040A;
-const SB_GETPARTS: UINT = 0x0406;
-const PW_CLIENTONLY: UINT = 1;
-const PW_RENDERFULLCONTENT: UINT = 2;
 
 /// The horizontal extent of 'ink' (pixels unlike the bar's face colour) of `h`'s client area inside `area`, drawn by the OS itself
 /// (`PrintWindow`: the window need not be visible or foreground). Null when nothing but the face colour is there.
@@ -7920,14 +7959,14 @@ fn vInkSpan(h: HWND, area: RECT) !?struct { min_x: i32, max_x: i32 } {
     defer _ = DeleteDC(mem);
     var bmi = BITMAPINFO{ .bmiHeader = .{ .biWidth = cw, .biHeight = -ch } };
     var bits: ?*anyopaque = null;
-    const bmp = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &bits, null, 0);
+    const bmp = CreateDIBSection(mem, &bmi, w32.DIB_RGB_COLORS, &bits, null, 0);
     if (bmp == null or bits == null) return error.NoBitmap;
     defer _ = DeleteObject(bmp);
     const old = SelectObject(mem, bmp);
     defer _ = SelectObject(mem, old);
-    if (PrintWindow(h, mem, PW_CLIENTONLY | PW_RENDERFULLCONTENT) == 0) return error.PrintWindowFailed;
+    if (PrintWindow(h, mem, w32.PW_CLIENTONLY | w32.PW_RENDERFULLCONTENT) == 0) return error.PrintWindowFailed;
     const px: [*]const u32 = @ptrCast(@alignCast(bits.?));
-    const face_c = GetSysColor(@intCast(COLOR_BTNFACE)); // 0x00BBGGRR
+    const face_c = GetSysColor(@intCast(w32.COLOR_BTNFACE)); // 0x00BBGGRR
     const face: [3]i32 = .{ @intCast(face_c & 0xFF), @intCast((face_c >> 8) & 0xFF), @intCast((face_c >> 16) & 0xFF) };
     // Ink per column. A part's own sunken border is a line the whole height of the part (drawn or not depending on the theme state when the
     // capture ran), so a column inked top to bottom is a border, not text.
@@ -7971,7 +8010,7 @@ fn vPrintClient(alloc: std.mem.Allocator, h: HWND, control: *prism.Control, w_ou
     defer _ = DeleteDC(mem);
     var bmi = BITMAPINFO{ .bmiHeader = .{ .biWidth = cw, .biHeight = -ch } };
     var bits: ?*anyopaque = null;
-    const bmp = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &bits, null, 0);
+    const bmp = CreateDIBSection(mem, &bmi, w32.DIB_RGB_COLORS, &bits, null, 0);
     if (bmp == null or bits == null) return error.NoBitmap;
     defer _ = DeleteObject(bmp);
     const old = SelectObject(mem, bmp);
@@ -7984,7 +8023,7 @@ fn vPrintClient(alloc: std.mem.Allocator, h: HWND, control: *prism.Control, w_ou
 }
 
 test "Separator island: its slot is the window colour with a rule drawn across it, not the terminal theme's black (win32 gallery fault 1, 01M8XW22X)" {
-    var sep = prism.Separator.initOriented(.horizontal);
+    var sep = prism.Separator.init(.horizontal);
     var w = try Window.open("verify separator", 400, 300);
     defer {
         w.close();
@@ -7996,7 +8035,7 @@ test "Separator island: its slot is the window colour with a rule drawn across i
     var ph: i32 = 0;
     const px = try vPrintClient(testing.allocator, isl.hwnd, isl.control, &pw, &ph);
     defer testing.allocator.free(px);
-    const face_c = GetSysColor(@intCast(COLOR_BTNFACE)); // 0x00BBGGRR
+    const face_c = GetSysColor(@intCast(w32.COLOR_BTNFACE)); // 0x00BBGGRR
     const face: u32 = ((face_c & 0xFF) << 16) | (face_c & 0xFF00) | ((face_c >> 16) & 0xFF);
     // The slot's own corners are the window colour: the island must not fill its whole slot with the cell theme's background.
     try testing.expectEqual(face, px[0] & 0xFFFFFF);
@@ -8025,8 +8064,8 @@ test "StatusBar: the bar draws with the font the layout measured with, and a .fi
     const bar = vWidget(&w, .statusbar);
     try testing.expect(bar != null);
     // The font the bar really has is the one measure_ctx measured with.
-    try testing.expect(@as(?*anyopaque, @ptrFromInt(@as(usize, @bitCast(SendMessageW(bar, WM_GETFONT_, 0, 0))))) == @as(?*anyopaque, w.measure_ctx.font) or SendMessageW(bar, WM_GETFONT_, 0, 0) == 0);
-    try testing.expectEqual(@as(LRESULT, 3), SendMessageW(bar, SB_GETPARTS, 0, 0));
+    try testing.expect(@as(?*anyopaque, @ptrFromInt(@as(usize, @bitCast(SendMessageW(bar, w32.WM_GETFONT, 0, 0))))) == @as(?*anyopaque, w.measure_ctx.font));
+    try testing.expectEqual(@as(LRESULT, 3), SendMessageW(bar, w32.SB_GETPARTS, 0, 0));
     const hdc = GetDC(bar);
     defer _ = ReleaseDC(bar, hdc);
     const font = w.measure_ctx.font;
@@ -8034,7 +8073,7 @@ test "StatusBar: the bar draws with the font the layout measured with, and a .fi
     defer _ = SelectObject(hdc, prev);
     for (0..2) |i| { // the two .fit parts
         var r: RECT = undefined;
-        try testing.expect(SendMessageW(bar, SB_GETRECT, i, @bitCast(@intFromPtr(&r))) != 0);
+        try testing.expect(SendMessageW(bar, w32.SB_GETRECT, i, @bitCast(@intFromPtr(&r))) != 0);
         var wide: [64]u16 = undefined;
         const n = try std.unicode.utf8ToUtf16Le(&wide, panes[i]);
         var ext: SIZE = undefined;
@@ -8072,10 +8111,10 @@ const VScrollObs = struct {
     var drawitems: u32 = 0;
     var customdraws: u32 = 0;
     fn proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) callconv(.winapi) LRESULT {
-        if (msg == WM_DRAWITEM) drawitems += 1;
-        if (msg == WM_NOTIFY) {
+        if (msg == w32.WM_DRAWITEM) drawitems += 1;
+        if (msg == w32.WM_NOTIFY) {
             const hdr: *const NMHDR = @ptrFromInt(@as(usize, @bitCast(lp)));
-            if (hdr.code == NM_CUSTOMDRAW) customdraws += 1;
+            if (hdr.code == w32.NM_CUSTOMDRAW) customdraws += 1;
         }
         return CallWindowProcW(orig, hwnd, msg, wp, lp);
     }
@@ -8091,8 +8130,8 @@ test "controls in a ScrollViewer: a tree, a list view, a slider, a spinner and a
     tree.theme = &prism.theme.default;
     var table = try prism.TableView.init(arena.allocator(), &v_tbl_cols, &v_tbl_rows); // 40 rows: taller than the viewport, so the host scrolls
     table.theme = &prism.theme.default;
-    var slider = prism.Slider.init(0, 10, 1, 2);
-    var nud = prism.NumericUpDown.init(0, 100, 5, 10);
+    var slider = try prism.Slider.init(.{ .min = 0, .max = 10, .step = 1, .value = 2 });
+    var nud = try prism.NumericUpDown.init(.{ .min = 0, .max = 100, .step = 5, .value = 10 });
     var btn = prism.Button.init("Press", &.{.{ .verb = .invoke, .handler = vBtnClicked }});
     btn.theme = &prism.theme.default;
     var kids = [_]*prism.Control{ &tree.control, &table.control, &slider.control, &nud.control, &btn.control };
@@ -8106,8 +8145,8 @@ test "controls in a ScrollViewer: a tree, a list view, a slider, a spinner and a
     try w.present(&sv.control);
     VScrollObs.drawitems = 0;
     VScrollObs.customdraws = 0;
-    VScrollObs.orig = SetWindowLongPtrW(w.hwnd, GWLP_WNDPROC, @bitCast(@intFromPtr(&VScrollObs.proc)));
-    defer _ = SetWindowLongPtrW(w.hwnd, GWLP_WNDPROC, VScrollObs.orig);
+    VScrollObs.orig = SetWindowLongPtrW(w.hwnd, w32.GWLP_WNDPROC, @bitCast(@intFromPtr(&VScrollObs.proc)));
+    defer _ = SetWindowLongPtrW(w.hwnd, w32.GWLP_WNDPROC, VScrollObs.orig);
 
     const tv = vWidget(&w, .tree);
     const lv = verifyListOf(&w);
@@ -8120,32 +8159,32 @@ test "controls in a ScrollViewer: a tree, a list view, a slider, a spinner and a
     try testing.expect(GetParent(lv) == host and GetParent(tb) == host and GetParent(bt) == host);
 
     // Tree: a native selection reaches the cursor.
-    const second = nextTreeItem(tv, TVGN_NEXT, nextTreeItem(tv, TVGN_ROOT, null));
+    const second = nextTreeItem(tv, w32.TVGN_NEXT, nextTreeItem(tv, w32.TVGN_ROOT, null));
     try testing.expect(second != null);
-    _ = SendMessageW(tv, TVM_SELECTITEM, TVGN_CARET, @bitCast(@intFromPtr(second)));
+    _ = SendMessageW(tv, w32.TVM_SELECTITEM, w32.TVGN_CARET, @bitCast(@intFromPtr(second)));
     try testing.expectEqual(@as(usize, 1), tree.cursor);
 
     // ListView: a native row selection reaches the row cursor.
-    var st = LVITEMW{ .stateMask = LVIS_SELECTED | LVIS_FOCUSED, .state = LVIS_SELECTED | LVIS_FOCUSED };
-    _ = SendMessageW(lv, LVM_SETITEMSTATE, 2, @bitCast(@intFromPtr(&st)));
+    var st = LVITEMW{ .stateMask = w32.LVIS_SELECTED | w32.LVIS_FOCUSED, .state = w32.LVIS_SELECTED | w32.LVIS_FOCUSED };
+    _ = SendMessageW(lv, w32.LVM_SETITEMSTATE, 2, @bitCast(@intFromPtr(&st)));
     try testing.expectEqual(@as(usize, 2), table.row_cursor.index());
 
     // Slider: the trackbar's WM_HSCROLL goes to the host and is handed up.
-    const before_v = slider.value;
-    _ = SendMessageW(tb, WM_KEYDOWN, VK_RIGHT, 1);
-    try testing.expect(slider.value > before_v);
+    const before_v = slider.currentValue();
+    _ = SendMessageW(tb, w32.WM_KEYDOWN, w32.VK_RIGHT, 1);
+    try testing.expect(slider.currentValue() > before_v);
 
     // Button: its click reaches the invoke handler.
     v_btn_clicks = 0;
-    _ = SendMessageW(bt, ptr.WM_LBUTTONDOWN, 1, verifyLParam(3, 3));
-    _ = SendMessageW(bt, ptr.WM_LBUTTONUP, 0, verifyLParam(3, 3));
+    _ = SendMessageW(bt, w32.WM_LBUTTONDOWN, 1, verifyLParam(3, 3));
+    _ = SendMessageW(bt, w32.WM_LBUTTONUP, 0, verifyLParam(3, 3));
     try testing.expectEqual(@as(u32, 1), v_btn_clicks);
 
     // NumericUpDown: Up in the buddy EDIT steps the spinner (UDS_ARROWKEYS); its UDN_DELTAPOS goes through the host.
     try testing.expect(ud != null);
-    const before_n = nud.value;
-    _ = SendMessageW(ud, WM_KEYDOWN, VK_UP, 1);
-    try testing.expect(nud.value > before_n);
+    const before_n = nud.currentValue();
+    _ = SendMessageW(ud, w32.WM_KEYDOWN, w32.VK_UP, 1);
+    try testing.expect(nud.currentValue() > before_n);
 
     // The themed paint rides the same forwarding: a forced paint reaches the top level as WM_DRAWITEM (the owner-draw button) and
     // as NM_CUSTOMDRAW (the themed tree, list view and its header).
@@ -8155,12 +8194,10 @@ test "controls in a ScrollViewer: a tree, a list view, a slider, a spinner and a
 
     // The host's own scrollbars still scroll it: a sent WM_VSCROLL moves the offset and the children with it.
     const y_before = vWindowLeftTop(tb).y;
-    _ = SendMessageW(host, WM_VSCROLL, SB_LINEDOWN, 0);
-    try testing.expect(sv.scroll_y > 0);
+    _ = SendMessageW(host, w32.WM_VSCROLL, w32.SB_LINEDOWN, 0);
+    try testing.expectEqual(w.measure_ctx.line_h, sv.scroll_y); // a line of text, not one pixel (01M970B8V item 4)
     try testing.expect(vWindowLeftTop(tb).y < y_before);
 }
-
-const BM_CLICK_: UINT = 0x00F5;
 
 // -- today's changes: panel gaps at the window's DPI, ListView full-row select, the OS clipboard --
 
@@ -8168,7 +8205,7 @@ const BM_CLICK_: UINT = 0x00F5;
 fn vFontUnit(h: HWND) struct { w: i32, h: i32 } {
     const dc = GetDC(h);
     defer _ = ReleaseDC(h, dc);
-    const prev = SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
+    const prev = SelectObject(dc, GetStockObject(w32.DEFAULT_GUI_FONT));
     defer _ = SelectObject(dc, prev);
     var tm: TEXTMETRICW = undefined;
     _ = GetTextMetricsW(dc, &tm);
@@ -8226,11 +8263,6 @@ test "panel spacing: a StackPanel gap and a Canvas position are the abstract uni
     }
 }
 
-const LVM_GETEXTENDEDLISTVIEWSTYLE: UINT = LVM_FIRST + 55;
-const LVM_HITTEST_: UINT = LVM_FIRST + 18;
-const LVS_EX_FULLROWSELECT_: usize = 0x20;
-const LVS_EX_DOUBLEBUFFER_: usize = 0x10000;
-
 test "ListView full-row select: the realized TableView's ListView carries LVS_EX_FULLROWSELECT and a hit in column 2 names the row (01M8X8EN4)" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -8243,14 +8275,14 @@ test "ListView full-row select: the realized TableView's ListView carries LVS_EX
     try w.present(&tv.control);
     const lv = verifyListOf(&w);
     try testing.expect(lv != null);
-    const ex: usize = @bitCast(SendMessageW(lv, LVM_GETEXTENDEDLISTVIEWSTYLE, 0, 0));
-    try testing.expect(ex & LVS_EX_FULLROWSELECT_ != 0);
-    try testing.expect(ex & LVS_EX_DOUBLEBUFFER_ != 0);
+    const ex: usize = @bitCast(SendMessageW(lv, w32.LVM_GETEXTENDEDLISTVIEWSTYLE, 0, 0));
+    try testing.expect(ex & w32.LVS_EX_FULLROWSELECT != 0);
+    try testing.expect(ex & w32.LVS_EX_DOUBLEBUFFER != 0);
     // A point inside row 1's SECOND column: without full-row select the plain hit test answers "nowhere".
     var sub = RECT{ .left = 0, .top = 1, .right = 0, .bottom = 0 };
-    try testing.expect(SendMessageW(lv, LVM_GETSUBITEMRECT, 1, @bitCast(@intFromPtr(&sub))) != 0);
+    try testing.expect(SendMessageW(lv, w32.LVM_GETSUBITEMRECT, 1, @bitCast(@intFromPtr(&sub))) != 0);
     var hit = ctxreq.HitTestInfo{ .x = sub.left + 2, .y = sub.top + 2 };
-    _ = SendMessageW(lv, LVM_HITTEST_, 0, @bitCast(@intFromPtr(&hit)));
+    _ = SendMessageW(lv, w32.LVM_HITTEST, 0, @bitCast(@intFromPtr(&hit)));
     try testing.expectEqual(@as(i32, 1), hit.item);
 }
 
@@ -8321,6 +8353,7 @@ fn vSaveClipboard(alloc: std.mem.Allocator, owner: HWND) !?[]VClipFormat {
         };
         defer _ = GlobalUnlock(h);
         const copy = try alloc.alloc(u8, size);
+        errdefer alloc.free(copy); // not yet in `out`, so the list's errdefer above would miss it if the append fails
         @memcpy(copy, @as([*]const u8, @ptrCast(mem))[0..size]);
         try out.append(alloc, .{ .fmt = fmt, .bytes = copy });
     }
@@ -8340,7 +8373,7 @@ fn vRestoreClipboard(alloc: std.mem.Allocator, owner: HWND, saved: []VClipFormat
     defer _ = CloseClipboard();
     _ = EmptyClipboard();
     for (saved) |it| {
-        const h = GlobalAlloc(GMEM_MOVEABLE, @max(it.bytes.len, 1)) orelse continue;
+        const h = GlobalAlloc(w32.GMEM_MOVEABLE, @max(it.bytes.len, 1)) orelse continue;
         if (GlobalLock(h)) |mem| {
             @memcpy(@as([*]u8, @ptrCast(mem))[0..it.bytes.len], it.bytes);
             _ = GlobalUnlock(h);
@@ -8357,7 +8390,7 @@ fn vClipboardText(alloc: std.mem.Allocator, owner: HWND) !?[]u8 {
         Sleep(20);
     }
     defer _ = CloseClipboard();
-    const h = GetClipboardData(CF_UNICODETEXT) orelse return null;
+    const h = GetClipboardData(w32.CF_UNICODETEXT) orelse return null;
     const mem = GlobalLock(h) orelse return null;
     defer _ = GlobalUnlock(h);
     const wide: [*:0]const u16 = @ptrCast(@alignCast(mem));
@@ -8399,4 +8432,969 @@ test "clipboard: prism.clipboard.setText puts CF_UNICODETEXT on the OS clipboard
     const again = (try vClipboardText(alloc, w.hwnd)) orelse return error.NoClipboardText;
     defer alloc.free(again);
     try testing.expectEqualStrings(got, again);
+}
+
+// ── overlay shells, menus, light dismiss (01M970B8HX): in-process checks, messages sent from the test thread ──
+
+extern "user32" fn IsMenu(HMENU) callconv(.winapi) BOOL;
+extern "user32" fn GetMenu(HWND) callconv(.winapi) HMENU;
+
+var v_fly_clicks: u32 = 0;
+fn vFlyClicked(_: *prism.Control, _: ?*anyopaque) void {
+    v_fly_clicks += 1;
+}
+
+/// A Popup holding one Button, on the heap so a test can free it the way a host does when it closes the popup.
+const VFlyout = struct {
+    btn: prism.Button,
+    pop: prism.Popup,
+
+    fn create(label: []const u8) !*VFlyout {
+        const f = try testing.allocator.create(VFlyout);
+        f.btn = prism.Button.init(label, &.{.{ .verb = .invoke, .handler = vFlyClicked }});
+        f.pop = prism.Popup.init(&f.btn.control);
+        return f;
+    }
+    fn destroy(f: *VFlyout) void {
+        testing.allocator.destroy(f);
+    }
+};
+
+/// The id its shell sees for `c`'s realized entry: widget index + 1, or null when it has no entry.
+fn vCtlId(w: *Window, c: *const prism.Control) ?u16 {
+    for (w.widgets[0..w.n_widgets], 0..) |e, i| if (e.control == c) return @intCast(i + 1);
+    return null;
+}
+
+fn vEntryHwnd(w: *Window, c: *const prism.Control) HWND {
+    for (w.widgets[0..w.n_widgets]) |e| if (e.control == c) return e.hwnd;
+    return null;
+}
+
+test "popup shells: a closed Popup releases its widgets, so a freed Popup is never read by the next sync, and a flyout Button reaches the model (01M970B8HX items 1 and 5)" {
+    var main_label = prism.TextBlock.init("main");
+    var layer = prism.OverlayLayer{};
+    var w = try Window.open("verify shell release", 500, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&main_label.control);
+    w.setOverlay(&layer);
+    const main_n = w.n_widgets;
+    const a = try VFlyout.create("A");
+    _ = try layer.push(&a.pop.control, .{ .x = 10, .y = 10, .w = 140, .h = 60 }, null);
+    w.sync();
+    vPump(50);
+    try testing.expectEqual(main_n + 1, w.n_widgets);
+    const shell = w.shellHwndFor(&a.pop.control);
+    try testing.expect(GetParent(vEntryHwnd(&w, &a.btn.control)) == shell);
+
+    // Item 5: a Button inside a flyout reaches the model through the shell's WM_COMMAND (it used to answer only LBN_DBLCLK).
+    v_fly_clicks = 0;
+    _ = SendMessageW(shell, w32.WM_COMMAND, vCtlId(&w, &a.btn.control).?, @bitCast(@intFromPtr(vEntryHwnd(&w, &a.btn.control))));
+    try testing.expectEqual(@as(u32, 1), v_fly_clicks);
+
+    // Close it and free the host's controls: the shell keeps its HWND but none of the entries, so the next sync reads no freed control.
+    try testing.expect(layer.remove(&a.pop.control));
+    w.sync();
+    try testing.expectEqual(main_n, w.n_widgets);
+    try testing.expect(w.shellHwndFor(&a.pop.control) != null);
+    try testing.expect(IsWindowVisible(shell) == 0);
+    a.destroy();
+    w.sync();
+    vPump(20);
+
+    // A reopen realizes afresh.
+    const c = try VFlyout.create("C");
+    defer c.destroy();
+    _ = try layer.push(&c.pop.control, .{ .x = 10, .y = 10, .w = 140, .h = 60 }, null);
+    w.sync();
+    try testing.expectEqual(main_n + 1, w.n_widgets);
+    _ = layer.remove(&c.pop.control);
+    w.sync();
+    try testing.expectEqual(main_n, w.n_widgets);
+}
+
+test "popup shells: closing the lower of two open shells re-realizes the upper at the freed slot, ids matching (01M970B8HX item 1)" {
+    var main_label = prism.TextBlock.init("main");
+    var layer = prism.OverlayLayer{};
+    var w = try Window.open("verify shell reflow", 500, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&main_label.control);
+    w.setOverlay(&layer);
+    const main_n = w.n_widgets;
+    // Labels hold no focus target, so both shells are non-activating and stay open together.
+    var la = prism.TextBlock.init("alpha");
+    var lb = prism.TextBlock.init("beta");
+    var pa = prism.Popup.init(&la.control);
+    var pb = prism.Popup.init(&lb.control);
+    _ = try layer.push(&pa.control, .{ .x = 10, .y = 10, .w = 140, .h = 40 }, null);
+    _ = try layer.push(&pb.control, .{ .x = 200, .y = 10, .w = 140, .h = 40 }, null);
+    w.sync();
+    try testing.expectEqual(main_n + 2, w.n_widgets);
+    try testing.expect(w.widgets[main_n + 1].control == &lb.control);
+    try testing.expect(layer.remove(&pa.control));
+    w.sync();
+    try testing.expectEqual(main_n + 1, w.n_widgets);
+    try testing.expect(w.widgets[main_n].control == &lb.control);
+    try testing.expect(GetParent(w.widgets[main_n].hwnd) == w.shellHwndFor(&pb.control));
+    try testing.expect(IsWindowVisible(w.widgets[main_n].hwnd) != 0);
+    try testing.expectEqual(@as(usize, 1), w.n_surfaces);
+}
+
+test "reconcile: an activating shell shown while another is open closes the other through the model, and its surface is ended (01M970B8HX item 6)" {
+    var main_label = prism.TextBlock.init("main");
+    var layer = prism.OverlayLayer{};
+    var w = try Window.open("verify reconcile rerun", 500, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&main_label.control);
+    w.setOverlay(&layer);
+    const a = try VFlyout.create("A");
+    defer a.destroy();
+    const b = try VFlyout.create("B");
+    defer b.destroy();
+    _ = try layer.push(&a.pop.control, .{ .x = 10, .y = 10, .w = 140, .h = 60 }, null);
+    w.sync();
+    _ = try layer.push(&b.pop.control, .{ .x = 200, .y = 10, .w = 140, .h = 60 }, null);
+    w.sync(); // showing B's shell activates it, and A's WA_INACTIVE arrives inside this reconcile
+    vPump(50);
+    w.sync();
+    // Whatever the OS did with activation, the layer and the surfaces agree: a closed entry holds no visible shell.
+    for ([_]*prism.Popup{ &a.pop, &b.pop }) |p| {
+        const open = layer.contains(&p.control);
+        try testing.expectEqual(open, w.surfaceIdx(&p.control) != null);
+        try testing.expectEqual(open, IsWindowVisible(w.shellHwndFor(&p.control)) != 0);
+    }
+    try testing.expectEqual(layer.count, w.n_surfaces);
+}
+
+test "popup shells: a flyout List's double-click reaches the model and leaves the popup open (01M970B8HX item 5)" {
+    var main_label = prism.TextBlock.init("main");
+    var layer = prism.OverlayLayer{};
+    var w = try Window.open("verify shell list", 500, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&main_label.control);
+    w.setOverlay(&layer);
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var list = try prism.List.init(arena.allocator(), &v_candidates);
+    var pop = prism.Popup.init(&list.control);
+    _ = try layer.push(&pop.control, .{ .x = 10, .y = 10, .w = 160, .h = 120 }, null);
+    w.sync();
+    const lb = vEntryHwnd(&w, &list.control);
+    try testing.expect(lb != null);
+    const shell = w.shellHwndFor(&pop.control);
+    _ = SendMessageW(shell, w32.WM_COMMAND, (@as(usize, w32.LBN_DBLCLK) << 16) | vCtlId(&w, &list.control).?, @bitCast(@intFromPtr(lb)));
+    try testing.expect(layer.contains(&pop.control)); // a double-click is the List's, not a close of the flyout
+}
+
+test "popup shells: a reused shell is re-measured and re-arranged at its new size, and a completion LISTBOX is resized (01M970B8HX item 2)" {
+    var main_label = prism.TextBlock.init("main");
+    var layer = prism.OverlayLayer{};
+    var w = try Window.open("verify shell relayout", 600, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&main_label.control);
+    w.setOverlay(&layer);
+    const f = try VFlyout.create("Go");
+    defer f.destroy();
+    _ = try layer.push(&f.pop.control, .{ .x = 10, .y = 10, .w = 140, .h = 60 }, null);
+    w.sync();
+    const btn = vEntryHwnd(&w, &f.btn.control);
+    var r0: RECT = undefined;
+    _ = GetWindowRect(btn, &r0);
+    layer.entries[0].rect.w = 300;
+    layer.entries[0].rect.h = 120;
+    layer.gen +%= 1;
+    w.sync();
+    var r1: RECT = undefined;
+    _ = GetWindowRect(btn, &r1);
+    try testing.expect(r1.right - r1.left > r0.right - r0.left);
+    try testing.expect(r1.bottom - r1.top > r0.bottom - r0.top);
+    try testing.expectEqual(@as(i32, 160), (r1.right - r1.left) - (r0.right - r0.left)); // the shell's width grew by 160: so did its child
+
+    var cp = prism.CompletionPopup.init(&v_candidates);
+    cp.show();
+    _ = try layer.push(&cp.control, .{ .x = 300, .y = 200, .w = 80, .h = 60 }, null);
+    w.sync();
+    const cshell = w.shellHwndFor(&cp.control);
+    const lb = w.popup_shells[w.popupShellEntryIdx(&cp.control).?].data.listbox_hwnd;
+    try testing.expect(lb != null);
+    var lr0: RECT = undefined;
+    _ = GetClientRect(lb, &lr0);
+    layer.entries[layer.count - 1].rect.w = 200;
+    layer.entries[layer.count - 1].rect.h = 90;
+    layer.gen +%= 1;
+    w.sync();
+    const cc = Window.shellClientSize(cshell);
+    var lr: RECT = undefined;
+    _ = GetClientRect(lb, &lr);
+    try testing.expectEqual(@as(i32, @intCast(cc.w)), lr.right); // the list fills the new client width
+    try testing.expect(lr.bottom > lr0.bottom and lr.bottom <= @as(i32, @intCast(cc.h))); // and grew to the rows that fit
+}
+
+test "OS menu: a menu whose build fails closes through the model and leaves no invisible surface (01M970B8HX item 3)" {
+    var main_label = prism.TextBlock.init("main");
+    var layer = prism.OverlayLayer{};
+    var w = try Window.open("verify os menu fail", 500, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&main_label.control);
+    w.setOverlay(&layer);
+    var items: [MAX_CM_ITEMS + 2]prism.ContextMenuItem = undefined;
+    for (&items) |*it| it.* = .{ .menu_item = .{ .label = "row" } };
+    var cm = prism.ContextMenu.init(&items); // more rows than the flat command-id space holds: the build fails (MenuFull)
+    _ = try layer.push(&cm.control, .{ .x = 10, .y = 10, .w = 80, .h = 100 }, null);
+    w.sync(); // posts the open
+    vPump(200);
+    try testing.expectEqual(@as(usize, 0), layer.count); // the entry left the layer
+    try testing.expectEqual(@as(usize, 0), w.n_surfaces); // and no surface outlives it, holding the keyboard
+    try testing.expect(w.pending_os_menu == null);
+}
+
+test "light dismiss: a press on a native child, an island or a scroll host's child closes a non-activating surface (01M970B8HX item 4)" {
+    var label = prism.TextBlock.init("main");
+    var card = prism.Card.init("island", &label.control);
+    var tb = prism.TextBlock.init("under a host");
+    var sv = prism.ScrollViewer.init(testing.allocator, &tb.control);
+    var kids = [_]*prism.Control{ &card.control, &sv.control };
+    var stack = prism.StackPanel.init(&kids);
+    var layer = prism.OverlayLayer{};
+    var tip = prism.Tooltip.init("tip");
+    var w = try Window.open("verify light dismiss", 500, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&stack.control);
+    w.setOverlay(&layer);
+    const isl = vOwnerDraw(&w) orelse return error.NoIsland;
+    const host = vWidget(&w, .scrollviewer);
+    try testing.expect(host != null);
+
+    // A press on the island's own window.
+    _ = try layer.push(&tip.control, .{ .x = 50, .y = 50, .w = 60, .h = 20 }, null);
+    w.sync();
+    try testing.expectEqual(@as(usize, 1), layer.count);
+    _ = SendMessageW(isl.hwnd, w32.WM_LBUTTONDOWN, 1, verifyLParam(3, 3));
+    try testing.expectEqual(@as(usize, 0), layer.count);
+
+    // A press on a native child of the top level: the OS reports it to the parent as WM_PARENTNOTIFY.
+    _ = try layer.push(&tip.control, .{ .x = 50, .y = 50, .w = 60, .h = 20 }, null);
+    w.sync();
+    _ = SendMessageW(w.hwnd, w32.WM_PARENTNOTIFY, w32.WM_LBUTTONDOWN, 0);
+    try testing.expectEqual(@as(usize, 0), layer.count);
+
+    // The same notice from a child of a scroll host reaches the top level through the host, which is a pass-through container.
+    _ = try layer.push(&tip.control, .{ .x = 50, .y = 50, .w = 60, .h = 20 }, null);
+    w.sync();
+    _ = SendMessageW(host, w32.WM_PARENTNOTIFY, w32.WM_LBUTTONDOWN, 0);
+    try testing.expectEqual(@as(usize, 0), layer.count);
+
+    // Anything but a primary press is not a dismiss.
+    _ = try layer.push(&tip.control, .{ .x = 50, .y = 50, .w = 60, .h = 20 }, null);
+    w.sync();
+    _ = SendMessageW(w.hwnd, w32.WM_PARENTNOTIFY, w32.WM_RBUTTONDOWN, 0);
+    try testing.expectEqual(@as(usize, 1), layer.count);
+}
+
+test "tooltip: a tip over 511 UTF-16 units shows in full (01M970B8HX item 8)" {
+    var main_label = prism.TextBlock.init("main");
+    var layer = prism.OverlayLayer{};
+    var w = try Window.open("verify long tip", 500, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&main_label.control);
+    w.setOverlay(&layer);
+    const long: [700]u8 = @splat('x');
+    var tip = prism.Tooltip.init(&long);
+    _ = try layer.push(&tip.control, .{ .x = 20, .y = 20, .w = 100, .h = 20 }, null);
+    try w.showTooltipSurface(layer.entries[0]); // an error here is the tip never showing, retried every generation
+    try testing.expect(w.tooltip_shown);
+    var buf: [1100]u16 = undefined;
+    var ti = win32_tooltip.trackToolInfo(w.hwnd, Window.TOOLTIP_TOOL_ID, @ptrCast(&buf));
+    buf[0] = 0;
+    _ = SendMessageW(w.tooltip_hwnd, w32.TTM_GETTEXTW, 0, @bitCast(@intFromPtr(&ti)));
+    var n: usize = 0;
+    while (n < buf.len and buf[n] != 0) n += 1;
+    try testing.expect(n >= 700);
+}
+
+test "tooltip: the control is created TTS_NOPREFIX, so an '&' is text, not a mnemonic (01M970B8HX item 9)" {
+    var main_label = prism.TextBlock.init("main");
+    var layer = prism.OverlayLayer{};
+    var w = try Window.open("verify tip prefix", 500, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&main_label.control);
+    w.setOverlay(&layer);
+    var amps8 = prism.Tooltip.init("&&&&&&&&");
+    var amps16 = prism.Tooltip.init("&&&&&&&&&&&&&&&&");
+    const e8 = prism.OverlayEntry{ .control = &amps8.control, .rect = .{ .x = 20, .y = 20, .w = 100, .h = 20 }, .anchor = null };
+    const e16 = prism.OverlayEntry{ .control = &amps16.control, .rect = .{ .x = 20, .y = 20, .w = 100, .h = 20 }, .anchor = null };
+    try w.showTooltipSurface(e8);
+    const bubble8 = vBubbleWidth(&w);
+    try w.showTooltipSurface(e16);
+    const bubble16 = vBubbleWidth(&w);
+    // Prefix processing would fold 16 ampersands to 8 and the two bubbles would match.
+    try testing.expect(bubble16 > bubble8);
+    try testing.expect((w.tooltip_hwnd != null) and (vStyleOf(w.tooltip_hwnd) & w32.TTS_NOPREFIX != 0));
+}
+
+fn vBubbleWidth(w: *Window) i32 {
+    var empty = [_]u16{0};
+    var ti = win32_tooltip.trackToolInfo(w.hwnd, Window.TOOLTIP_TOOL_ID, @ptrCast(&empty));
+    const r = SendMessageW(w.tooltip_hwnd, w32.TTM_GETBUBBLESIZE, 0, @bitCast(@intFromPtr(&ti)));
+    return @intCast(r & 0xFFFF);
+}
+
+fn vMenuNoop(_: ?*anyopaque) void {}
+
+test "setMenu: a rebuild destroys the old bar, a failed one keeps the old bar and its tables and leaks nothing (01M970B8HX item 10)" {
+    var w = try Window.open("verify setmenu", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    const leaves = [_]menu_mod.MenuItem{ .{ .label = "&Open", .action = vMenuNoop }, .{ .label = "&Save", .action = vMenuNoop } };
+    const bar1 = [_]menu_mod.MenuItem{.{ .label = "&File", .children = &leaves }};
+    try w.setMenu(&bar1);
+    const first = w.hmenu;
+    try testing.expect(first != null and GetMenu(w.hwnd) == first);
+    try testing.expectEqual(@as(usize, 2), w.n_menu_cmds);
+
+    // A rebuild: the new bar attaches and the old one is destroyed, not leaked.
+    const bar2 = [_]menu_mod.MenuItem{.{ .label = "&Edit", .children = leaves[0..1] }};
+    try w.setMenu(&bar2);
+    const second = w.hmenu;
+    try testing.expect(second != first and GetMenu(w.hwnd) == second);
+    try testing.expect(IsMenu(first) == 0);
+    try testing.expectEqual(@as(usize, 1), w.n_menu_cmds);
+
+    // A build that fails (more leaves than the command table holds): the previous bar and tables are still the live ones.
+    var many: [MAX_MENU_COMMANDS + 1]menu_mod.MenuItem = undefined;
+    for (&many) |*m| m.* = .{ .label = "x", .action = vMenuNoop };
+    const bar3 = [_]menu_mod.MenuItem{.{ .label = "&Big", .children = &many }};
+    try testing.expectError(error.MenuFull, w.setMenu(&bar3));
+    try testing.expect(w.hmenu == second and GetMenu(w.hwnd) == second and IsMenu(second) != 0);
+    try testing.expectEqual(@as(usize, 1), w.n_menu_cmds);
+    try testing.expect(w.haccel != null);
+}
+
+test "light dismiss: a press on an island inside a non-activating flyout reaches its Button and does not release the shell under it (01M970B8HX fix)" {
+    var main_label = prism.TextBlock.init("main");
+    var layer = prism.OverlayLayer{};
+    var w = try Window.open("verify flyout island press", 500, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&main_label.control);
+    w.setOverlay(&layer);
+    const f = try VFlyout.create("Go");
+    defer f.destroy();
+    var card = prism.Card.init("c", &f.btn.control);
+    var pop = prism.Popup.init(&card.control); // Popup(Card(Button)): the Card is an island, so the shell is non-activating
+    _ = try layer.push(&pop.control, .{ .x = 10, .y = 10, .w = 240, .h = 200 }, null); // room for the Button under the Card's border and title
+    w.sync();
+    var isl: ?WidgetEntry = null;
+    for (w.widgets[0..w.n_widgets]) |e| if (e.owner_draw and e.control == &card.control) {
+        isl = e;
+    };
+    try testing.expect(isl != null);
+    v_fly_clicks = 0;
+    // The press lands on the Button's own cell, not the Card's border: a click lost to the border would leave the popup open too.
+    const at = vIslandPointFor(&w, isl.?, &f.btn.control) orelse return error.ButtonNotReachable;
+    _ = SendMessageW(isl.?.hwnd, w32.WM_MOUSEMOVE, 0, verifyLParam(at.x, at.y));
+    _ = SendMessageW(isl.?.hwnd, w32.WM_LBUTTONDOWN, 1, verifyLParam(at.x, at.y));
+    _ = SendMessageW(isl.?.hwnd, w32.WM_LBUTTONUP, 0, verifyLParam(at.x, at.y));
+    try testing.expectEqual(@as(u32, 1), v_fly_clicks); // the Button fired
+    try testing.expect(layer.contains(&pop.control)); // the press was inside the surface: no light dismiss
+    try testing.expect(w.n_widgets > 1);
+}
+
+var v_shell_keys: u32 = 0;
+var v_shell_last: ?prism.Keystroke = null;
+fn vShellKey(_: *prism.Control, ks: prism.Keystroke) bool {
+    v_shell_keys += 1;
+    v_shell_last = ks;
+    return true;
+}
+
+test "activating shell: Home reaches the entry's on_keystroke and the owner-draw island child is left invalid for repaint (01M970B9D; the shell InvalidateRect already covers a child)" {
+    var main_label = prism.TextBlock.init("main");
+    var layer = prism.OverlayLayer{};
+    var w = try Window.open("verify shell key repaint", 500, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&main_label.control);
+    w.setOverlay(&layer);
+    var btn = prism.Button.init("Go", &.{.{ .verb = .invoke, .handler = vFlyClicked }}); // a native focus target: the shell activates
+    var inner = prism.TextBlock.init("island body");
+    var card = prism.Card.init("c", &inner.control); // an island child of the shell
+    var kids = [_]*prism.Control{ &btn.control, &card.control };
+    var stack = prism.StackPanel.init(&kids);
+    var pop = prism.Popup.init(&stack.control);
+    pop.control.on_keystroke = vShellKey;
+    _ = try layer.push(&pop.control, .{ .x = 10, .y = 10, .w = 240, .h = 200 }, null);
+    w.sync();
+    const isl = vEntryHwnd(&w, &card.control);
+    try testing.expect(isl != null);
+    const shell = w.shellHwndFor(&pop.control);
+    try testing.expect(shell != null);
+    try testing.expect(userData(PopupShellData, shell).?.activating);
+    _ = ValidateRect(shell, null);
+    _ = ValidateRect(isl, null);
+    try testing.expectEqual(@as(BOOL, 0), GetUpdateRect(isl, null, 0));
+    v_shell_keys = 0;
+    _ = SendMessageW(shell, w32.WM_KEYDOWN, w32.VK_HOME, 1);
+    try testing.expectEqual(@as(u32, 1), v_shell_keys);
+    try testing.expect(v_shell_last != null and v_shell_last.? == .chord and v_shell_last.?.chord.key == .home); // Home reaches a shell
+    try testing.expect(GetUpdateRect(isl, null, 0) != 0); // the island child repaints, not only the shell
+}
+
+var pn_top_count: u32 = 0;
+fn pnTopProc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) callconv(.winapi) LRESULT {
+    if (msg == w32.WM_PARENTNOTIFY) pn_top_count += 1;
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+/// A pass-through container as `scrollHostProc` is: it hands a parent notice to its own parent and never calls DefWindowProc for it.
+fn pnForwardProc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) callconv(.winapi) LRESULT {
+    if (notify_fwd.forwardsToParent(msg, lp)) return SendMessageW(GetParent(hwnd), msg, wp, lp);
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+test "WM_PARENTNOTIFY: the OS tells a child's parent only, so a forwarding host delivers it to the top level once (01M970B8V, review F3 does not reproduce)" {
+    // Measured on Windows: a notice from a grandchild reaches the top level exactly once through a forwarding container, and not at
+    // all through one that swallows it. So the host's forward is what gets a descendant's press to the light dismiss, and
+    // it does not double up with a delivery of the OS's own.
+    const top_cls = std.unicode.utf8ToUtf16LeStringLiteral("PrismPNTop");
+    const mid_cls = std.unicode.utf8ToUtf16LeStringLiteral("PrismPNForward");
+    _ = RegisterClassExW(&WNDCLASSEXW{ .cbSize = @sizeOf(WNDCLASSEXW), .lpfnWndProc = pnTopProc, .hInstance = GetModuleHandleW(null), .lpszClassName = top_cls });
+    _ = RegisterClassExW(&WNDCLASSEXW{ .cbSize = @sizeOf(WNDCLASSEXW), .lpfnWndProc = pnForwardProc, .hInstance = GetModuleHandleW(null), .lpszClassName = mid_cls });
+    const top = CreateWindowExW(0, top_cls, null, w32.WS_POPUP, 0, 0, 200, 200, null, null, GetModuleHandleW(null), null);
+    defer _ = DestroyWindow(top);
+    const mid = CreateWindowExW(0, mid_cls, null, w32.WS_CHILD | w32.WS_VISIBLE, 0, 0, 100, 100, top, null, GetModuleHandleW(null), null);
+    pn_top_count = 0;
+    _ = CreateWindowExW(0, cls_static, null, w32.WS_CHILD | w32.WS_VISIBLE, 0, 0, 10, 10, mid, null, GetModuleHandleW(null), null);
+    try testing.expectEqual(@as(u32, 1), pn_top_count);
+}
+
+/// An island pixel inside `target`'s cell, found by asking the island itself which control each cell lands on (so the click does not
+/// depend on how a layout pass left the descendant's rect), or null when no cell of the island reaches it.
+fn vIslandPointFor(w: *Window, isl: WidgetEntry, target: *const prism.Control) ?struct { x: i32, y: i32 } {
+    const font = odFontFor(w.dpi);
+    const Scan = struct {
+        control: *prism.Control,
+        target: *const prism.Control,
+        grid: coords.IslandGrid,
+        found: ?struct { x: i32, y: i32 } = null,
+        fn run(self: *@This()) void {
+            var y: u16 = 0;
+            while (y < self.grid.h) : (y += 1) {
+                var x: u16 = 0;
+                while (x < self.grid.w) : (x += 1) {
+                    if ((prism.hitTest(self.control, x, y) orelse self.control) == self.target) {
+                        self.found = .{ .x = x, .y = y };
+                        return;
+                    }
+                }
+            }
+        }
+    };
+    var scan = Scan{ .control = isl.control, .target = target, .grid = coords.islandGrid(islandClientSize(isl.hwnd), font) };
+    coords.inIslandScope(isl.control, font, &scan, Scan.run);
+    const cell = scan.found orelse return null;
+    return .{ .x = cell.x * font.cellW() + 1, .y = cell.y * font.cellH() + 1 };
+}
+
+// ── 01M970B8V: realize errors, table-full, entry ownership, NumericUpDown text, toolbar caps, rebar pairing, DPI ─────────────────────
+
+fn vChildCount(parent: HWND) usize {
+    var n: usize = 0;
+    var h = GetWindow(parent, w32.GW_CHILD);
+    while (h != null) : (h = GetWindow(h, w32.GW_HWNDNEXT)) n += 1;
+    return n;
+}
+
+test "realize: a full widget table refuses before any window is created, and a ToolBar needs a slot per button (01M970B8V item 2)" {
+    var label = prism.TextBlock.init("x");
+    var w = try Window.open("verify table full", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&label.control);
+    const base = w.n_widgets;
+    const kids = vChildCount(w.hwnd);
+    defer w.n_widgets = base; // the fakery below ends before `deinit` walks the table
+    w.n_widgets = w.widgets.len;
+    var extra = prism.TextBlock.init("y");
+    try testing.expectError(error.WidgetTableFull, w.realize(w.hwnd, &extra.control));
+    try testing.expectEqual(kids, vChildCount(w.hwnd)); // refused BEFORE CreateWindowExW: no window made and then lost
+    // A ToolBar of two buttons needs three slots; two free is not enough, and nothing of it exists.
+    var b1 = prism.Button.init("One", &.{});
+    var b2 = prism.Button.init("Two", &.{});
+    var tb_kids = [_]*prism.Control{ &b1.control, &b2.control };
+    var tb = prism.ToolBar.init(&tb_kids);
+    w.n_widgets = w.widgets.len - 2;
+    try testing.expectError(error.WidgetTableFull, w.realize(w.hwnd, &tb.control));
+    try testing.expectEqual(kids, vChildCount(w.hwnd));
+    w.n_widgets = w.widgets.len - 3;
+    try w.realize(w.hwnd, &tb.control);
+    try testing.expectEqual(w.widgets.len, w.n_widgets);
+    try testing.expectEqual(kids + 1, vChildCount(w.hwnd));
+}
+
+test "realize: invalid UTF-8 in a control's text is an empty caption, not an error that abandons the walk (01M970B8V item 1)" {
+    var a = prism.TextBlock.init("a\xff");
+    var b = prism.TextBlock.init("after");
+    var kids = [_]*prism.Control{ &a.control, &b.control };
+    var stack = prism.StackPanel.init(&kids);
+    var w = try Window.open("verify bad text", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&stack.control);
+    try testing.expect(vEntryHwnd(&w, &a.control) != null);
+    try testing.expect(vEntryHwnd(&w, &b.control) != null); // the walk went on past the bad label
+}
+
+test "realize: an allocation failure under a tab page or a scroll host reaches present instead of vanishing (01M970B8V item 1)" {
+    var failing = std.testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+    var inner = prism.TextBlock.init("in a host");
+    var sv = prism.ScrollViewer.init(testing.allocator, &inner.control);
+    var w = try Window.open("verify realize oom", 400, 300);
+    w.heap = failing.allocator();
+    defer {
+        w.close();
+        w.deinit();
+    }
+    // Directly: the scroll host's own record cannot be allocated, so no host window outlives the failed realize.
+    try testing.expectError(error.OutOfMemory, w.present(&sv.control));
+    try testing.expectEqual(@as(usize, 0), vChildCount(w.hwnd));
+    // Under a tab page: the page's realize used to swallow it (`catch {}`) and present succeeded with half a page.
+    failing.fail_index = failing.alloc_index;
+    var pages = [_]prism.TabPage{.{ .title = "One", .content = &sv.control }};
+    var tc = prism.TabControl.init(&pages);
+    try testing.expectError(error.OutOfMemory, w.present(&tc.control));
+}
+
+test "present: a second present tears the first realization down instead of stacking a second child set on it (01M970B8V item 1)" {
+    var inner = prism.TextBlock.init("scrolled");
+    var sv = prism.ScrollViewer.init(testing.allocator, &inner.control);
+    var label = prism.TextBlock.init("top");
+    var kids = [_]*prism.Control{ &label.control, &sv.control };
+    var stack = prism.StackPanel.init(&kids);
+    var w = try Window.open("verify re-present", 400, 300);
+    w.heap = testing.allocator;
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&stack.control);
+    const n1 = w.n_widgets;
+    const kids1 = vChildCount(w.hwnd);
+    const first_label = vEntryHwnd(&w, &label.control);
+    try w.present(&stack.control);
+    try testing.expectEqual(n1, w.n_widgets);
+    try testing.expectEqual(kids1, vChildCount(w.hwnd)); // not doubled
+    try testing.expect(IsWindow(first_label) == 0); // the old windows are gone, not shadowed
+    try testing.expect(vCtlId(&w, &label.control) != null);
+}
+
+test "entries: a nested ScrollViewer's heap is freed by a rebuild and by deinit alike, and its host window with it (01M970B8V item 3)" {
+    var leaf = prism.TextBlock.init("nested");
+    var inner = prism.ScrollViewer.init(testing.allocator, &leaf.control);
+    var kids = [_]*prism.Control{&inner.control};
+    var stack = prism.StackPanel.init(&kids);
+    var outer = prism.ScrollViewer.init(testing.allocator, &stack.control);
+    var w = try Window.open("verify nested hosts", 400, 300);
+    w.heap = testing.allocator; // the leak checker reports any record a teardown path did not free
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&outer.control);
+    var hosts: usize = 0;
+    for (w.widgets[0..w.n_widgets]) |e| {
+        if (e.sh_data != null) hosts += 1;
+    }
+    try testing.expectEqual(@as(usize, 2), hosts);
+    w.teardownRealization(); // the rebuild path: destroyEntry on every entry
+    try testing.expectEqual(@as(usize, 0), w.n_widgets);
+    try testing.expectEqual(@as(usize, 0), vChildCount(w.hwnd));
+    try w.present(&outer.control); // and the path `deinit` takes frees the same subset (checked by the leak detector at test end)
+}
+
+test "NumericUpDown: a number typed into the buddy EDIT reaches the model and survives the next sync; an arrow step lands in the EDIT (01M970B8V item 6)" {
+    var nud = try prism.NumericUpDown.init(.{ .min = 0, .max = 100, .step = 5, .value = 10 });
+    var w = try Window.open("verify nud typing", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&nud.control);
+    const ed = vEntryHwnd(&w, &nud.control);
+    try testing.expect(ed != null);
+    var text: [16]u16 = undefined;
+    _ = SetWindowTextW(ed, std.unicode.utf8ToUtf16LeStringLiteral("42")); // what typing "42" leaves: EN_CHANGE reaches the parent
+    try testing.expectEqual(@as(f32, 42), nud.currentValue());
+    w.sync();
+    var n: usize = @intCast(GetWindowTextW(ed, &text, text.len));
+    try testing.expectEqualSlices(u16, &.{ '4', '2' }, text[0..n]); // the sync did not overwrite what the user typed
+    // Text that is not an in-range number is the user mid-typing: the model keeps its value.
+    _ = SetWindowTextW(ed, std.unicode.utf8ToUtf16LeStringLiteral("4x"));
+    _ = SetWindowTextW(ed, std.unicode.utf8ToUtf16LeStringLiteral("500"));
+    try testing.expectEqual(@as(f32, 42), nud.currentValue());
+    // An arrow key steps the MODEL by `step` (the OS's own +1 is vetoed) and the EDIT shows it.
+    _ = SetWindowTextW(ed, std.unicode.utf8ToUtf16LeStringLiteral("42"));
+    _ = SendMessageW(ed, w32.WM_KEYDOWN, w32.VK_UP, 1);
+    try testing.expectEqual(@as(f32, 47), nud.currentValue());
+    n = @intCast(GetWindowTextW(ed, &text, text.len));
+    try testing.expectEqualSlices(u16, &.{ '4', '7' }, text[0..n]);
+}
+
+test "NumericUpDown with its set_value cap unheld: typing and an arrow step leave the model, and the EDIT shows the model's number (b9 K2)" {
+    const ADMIN: prism.Cap = @fromBackingInt(@intCast(7));
+    var nud = try prism.NumericUpDown.init(.{ .min = 0, .max = 100, .step = 5, .value = 10 });
+    nud.control.actions = &.{.{ .verb = .set_value, .cap = ADMIN }};
+    var w = try Window.open("verify nud caps", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&nud.control);
+    const ed = vEntryHwnd(&w, &nud.control);
+    try testing.expect(ed != null);
+    var text: [16]u16 = undefined;
+    _ = SetWindowTextW(ed, std.unicode.utf8ToUtf16LeStringLiteral("42"));
+    try testing.expectEqual(@as(f32, 10), nud.currentValue());
+    var n: usize = @intCast(GetWindowTextW(ed, &text, text.len));
+    try testing.expectEqualSlices(u16, &.{ '1', '0' }, text[0..n]); // the refused number is put back
+    _ = SendMessageW(ed, w32.WM_KEYDOWN, w32.VK_UP, 1);
+    try testing.expectEqual(@as(f32, 10), nud.currentValue());
+    n = @intCast(GetWindowTextW(ed, &text, text.len));
+    try testing.expectEqualSlices(u16, &.{ '1', '0' }, text[0..n]);
+    const held = [_]prism.Cap{ADMIN};
+    nud.invoke_caps = .{ .held = &held };
+    _ = SendMessageW(ed, w32.WM_KEYDOWN, w32.VK_UP, 1);
+    try testing.expectEqual(@as(f32, 15), nud.currentValue());
+}
+
+test "Slider with its set_value cap unheld: a native thumb move leaves the model and the thumb snaps back (b9 K2)" {
+    const ADMIN: prism.Cap = @fromBackingInt(@intCast(7));
+    var sl = try prism.Slider.init(.{ .min = 0, .max = 10, .step = 1, .value = 2 });
+    sl.control.actions = &.{.{ .verb = .set_value, .cap = ADMIN }};
+    var w = try Window.open("verify slider caps", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&sl.control);
+    const tb = vEntryHwnd(&w, &sl.control);
+    try testing.expect(tb != null);
+    const before = SendMessageW(tb, w32.TBM_GETPOS, 0, 0);
+    _ = SendMessageW(tb, w32.TBM_SETPOS, 1, trackbarPos(0.9));
+    w.onSliderScroll(tb);
+    try testing.expectEqual(@as(f32, 2), sl.currentValue());
+    try testing.expectEqual(before, SendMessageW(tb, w32.TBM_GETPOS, 0, 0));
+    const held = [_]prism.Cap{ADMIN};
+    sl.invoke_caps = .{ .held = &held };
+    _ = SendMessageW(tb, w32.TBM_SETPOS, 1, trackbarPos(0.9));
+    w.onSliderScroll(tb);
+    try testing.expectApproxEqAbs(@as(f32, 9), sl.currentValue(), 0.1);
+}
+
+var v_tb_hits: u32 = 0;
+fn vTbHit(_: *prism.Control, _: ?*anyopaque) void {
+    v_tb_hits += 1;
+}
+
+test "toolbar: a click on a cap-gated button presents its own invoke_caps and fires; one without the cap does not (01M970B8V item 7)" {
+    const ADMIN: prism.Cap = @fromBackingInt(@intCast(7));
+    const held = [_]prism.Cap{ADMIN};
+    var gated = prism.Button.init("Gated", &.{.{ .verb = .invoke, .cap = ADMIN, .handler = vTbHit }});
+    gated.invoke_caps = .{ .held = &held };
+    var denied = prism.Button.init("Denied", &.{.{ .verb = .invoke, .cap = ADMIN, .handler = vTbHit }});
+    var kids = [_]*prism.Control{ &gated.control, &denied.control };
+    var tb = prism.ToolBar.init(&kids);
+    var w = try Window.open("verify toolbar caps", 500, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&tb.control);
+    v_tb_hits = 0;
+    w.onCommand(vCtlId(&w, &gated.control).?, 0);
+    try testing.expectEqual(@as(u32, 1), v_tb_hits);
+    w.onCommand(vCtlId(&w, &denied.control).?, 0); // the cap is not held: still Denied, the gate is intact
+    try testing.expectEqual(@as(u32, 1), v_tb_hits);
+}
+
+test "rebar: a band is captioned by its own child's index when an earlier child is not a toolbar (01M970B8V item 12)" {
+    var lead = prism.TextBlock.init("Lead"); // realized in the rebar as a STATIC: no band, but the caption list has its slot
+    var go = prism.Button.init("Go", &.{});
+    var tb_kids = [_]*prism.Control{&go.control};
+    var tb = prism.ToolBar.init(&tb_kids);
+    var rb_kids = [_]*prism.Control{ &lead.control, &tb.control };
+    var rb = prism.Rebar.init(&rb_kids);
+    var w = try Window.open("verify rebar pairing", 500, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&rb.control);
+    const rebar = vWidget(&w, .rebar);
+    try testing.expect(rebar != null);
+    try testing.expectEqual(@as(LRESULT, 1), SendMessageW(rebar, w32.RB_GETBANDCOUNT, 0, 0));
+    var buf: [32]u16 = @splat(0);
+    var info = REBARBANDINFOW{ .fMask = w32.RBIM_TEXT, .lpText = @ptrCast(&buf), .cch = buf.len };
+    _ = SendMessageW(rebar, w32.RB_GETBANDINFO_W, 0, @bitCast(@intFromPtr(&info)));
+    try testing.expectEqual(@as(u16, 0), buf[0]); // the ToolBar's own (empty) caption, not the TextBlock's "Lead"
+}
+
+test "reprimeForDpi: a DPI change bumps the layout generation and the next layout carries it (01M970B8V)" {
+    var label = prism.TextBlock.init("x");
+    var w = try Window.open("verify dpi generation", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&label.control);
+    const before = w.measure_ctx.generation;
+    try testing.expectEqual(before, layoutPx(&w.measure_ctx, &w.pixel_metrics).generation);
+    w.dpi = if (w.dpi == 144) 96 else 144; // the window "moved" from another DPI: the real one now differs from the one on record
+    w.reprimeForDpi();
+    try testing.expect(w.measure_ctx.generation != before);
+    try testing.expectEqual(w.measure_ctx.generation, layoutPx(&w.measure_ctx, &w.pixel_metrics).generation);
+}
+
+test "open: a failed open hands the thread its DPI awareness context back (01M970B8V item 10)" {
+    resolveDpiApi();
+    const set = pSetThreadDpiAwarenessContext orelse return error.SkipZigTest;
+    const DPI_UNAWARE: DpiAwarenessContext = @ptrFromInt(@as(usize, @bitCast(@as(isize, -1))));
+    const orig = set(DPI_UNAWARE);
+    defer _ = set(orig);
+    const unaware_handle = set(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); // returns the context it replaced: the unaware one
+    _ = set(DPI_UNAWARE);
+    try testing.expectError(error.InvalidUtf8, Window.open("bad\xfftitle", 300, 200));
+    const now = set(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); // the thread's context right after the failed open
+    try testing.expect(now == unaware_handle);
+}
+
+test "light dismiss: a press inside one non-activating shell closes the other non-activating surfaces, posted, and spares its own (01M970B8V, b6 W1)" {
+    var main_label = prism.TextBlock.init("main");
+    var layer = prism.OverlayLayer{};
+    var w = try Window.open("verify dismiss others", 600, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&main_label.control);
+    w.setOverlay(&layer);
+    const f = try VFlyout.create("Go");
+    defer f.destroy();
+    var card = prism.Card.init("c", &f.btn.control);
+    var pop = prism.Popup.init(&card.control); // an island: its shell is non-activating
+    var tip = prism.Tooltip.init("tip"); // a non-activating surface that no activation message can close behind the test's back
+    _ = try layer.push(&tip.control, .{ .x = 300, .y = 10, .w = 60, .h = 20 }, null);
+    _ = try layer.push(&pop.control, .{ .x = 10, .y = 10, .w = 240, .h = 200 }, null);
+    w.sync();
+    var isl: ?WidgetEntry = null;
+    for (w.widgets[0..w.n_widgets]) |e| if (e.owner_draw and e.control == &card.control) {
+        isl = e;
+    };
+    try testing.expect(isl != null);
+    try testing.expect(layer.contains(&tip.control) and layer.contains(&pop.control));
+    _ = SendMessageW(isl.?.hwnd, w32.WM_LBUTTONDOWN, 1, verifyLParam(3, 3));
+    try testing.expect(layer.contains(&tip.control)); // posted, not run under the island's own message
+    var queued: MSG = undefined;
+    try testing.expect(PeekMessageW(&queued, w.hwnd, WM_PRISM_DISMISS_OTHERS, WM_PRISM_DISMISS_OTHERS, 0) != 0);
+    try testing.expect(@as(HWND, @ptrFromInt(queued.wParam)) == w.shellHwndFor(&pop.control)); // sparing the pressed shell
+    vPump(50);
+    try testing.expect(!layer.contains(&tip.control)); // the other surface closed
+    try testing.expect(layer.contains(&pop.control)); // the shell that was pressed did not
+}
+
+fn vProbeArrange(c: *prism.Control, r: prism.Rect) void {
+    c.rect = r;
+}
+fn vProbeRender(_: *const prism.Control, _: *prism.Surface) void {}
+fn vProbeChildren(_: *const prism.Control) []const *prism.Control {
+    return &.{};
+}
+
+var v_close_win: ?*Window = null;
+var v_close_target: ?*prism.Control = null;
+var v_close_fired = false;
+fn vCloseMeasure(c: *prism.Control, avail: prism.Size, _: prism.LayoutContext) prism.Size {
+    _ = c;
+    if (!v_close_fired) {
+        v_close_fired = true;
+        v_close_win.?.closeEntryFromView(v_close_target.?); // a model close made from INSIDE the reconcile pass that is realizing this
+    }
+    return .{ .w = avail.w, .h = 1 };
+}
+const v_close_vtable = prism.Control.VTable{ .measure = vCloseMeasure, .arrange = vProbeArrange, .render = vProbeRender, .children = vProbeChildren };
+
+test "reconcile: a close made from inside a pass ends its surface and loses nothing, whatever the foreground (01M970B8HX item 6, b5 F2)" {
+    var main_label = prism.TextBlock.init("main");
+    var layer = prism.OverlayLayer{};
+    var w = try Window.open("verify reconcile inner close", 500, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&main_label.control);
+    w.setOverlay(&layer);
+    var la = prism.TextBlock.init("alpha");
+    var pa = prism.Popup.init(&la.control);
+    var trigger = prism.Control{ .vtable = &v_close_vtable };
+    var pb = prism.Popup.init(&trigger);
+    _ = try layer.push(&pa.control, .{ .x = 10, .y = 10, .w = 140, .h = 40 }, null);
+    w.sync();
+    try testing.expect(w.surfaceIdx(&pa.control) != null);
+    v_close_win = &w;
+    v_close_target = &pa.control;
+    v_close_fired = false;
+    // Showing B's shell measures its content, which closes A from inside the pass: `layer.remove` plus a nested reconcile request.
+    _ = try layer.push(&pb.control, .{ .x = 200, .y = 10, .w = 140, .h = 40 }, null);
+    w.sync();
+    try testing.expect(v_close_fired);
+    try testing.expect(!layer.contains(&pa.control));
+    try testing.expect(w.surfaceIdx(&pa.control) == null); // A's surface was ended by the re-run pass, not left behind
+    try testing.expect(w.surfaceIdx(&pb.control) != null); // and B's was still opened
+    // The close made inside the pass did not consume the layer's change (that is only for a close outside one): the next sync checks again.
+    try testing.expect(layer.changedSince(&w.overlay_seen));
+    try testing.expectEqual(layer.count, w.n_surfaces);
+}
+
+fn vLimitWidget(_: *const prism.Control) prism.NativeWidget {
+    return .{ .payload = .{ .textarea = .{ .text_room = 8 } } };
+}
+fn vLimitMeasure(_: *prism.Control, _: prism.Size, _: prism.LayoutContext) prism.Size {
+    return .{ .w = 20, .h = 4 };
+}
+const v_limit_vtable = prism.Control.VTable{ .measure = vLimitMeasure, .arrange = vProbeArrange, .render = vProbeRender, .children = vProbeChildren, .native = .{ .widget = vLimitWidget } };
+
+var v_kind_label: bool = false;
+fn vKindWidget(_: *const prism.Control) prism.NativeWidget {
+    return if (v_kind_label) .{ .payload = .{ .label = .{} } } else .{ .payload = .{ .textarea = .{ .text_room = 8 } } };
+}
+const v_kind_vtable = prism.Control.VTable{ .measure = vLimitMeasure, .arrange = vProbeArrange, .render = vProbeRender, .children = vProbeChildren, .native = .{ .widget = vKindWidget } };
+
+test "sync: an entry whose descriptor changed kind since realize is skipped, not read through the wrong union arm (b15 L2)" {
+    var c = prism.Control{ .vtable = &v_kind_vtable };
+    var w = try Window.open("verify sync kind", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    v_kind_label = false;
+    try w.present(&c);
+    try testing.expect(vEntryHwnd(&w, &c) != null);
+    v_kind_label = true; // the realized TEXTAREA entry now describes a label
+    c.needs_render = true;
+    w.sync(); // without the guard its textarea arm reads `payload.textarea` of a label: a panic
+    try testing.expect(!c.needs_render); // skipped, and the flag cleared so it is not retried every tick
+    v_kind_label = false;
+}
+
+test "textarea EDIT: read_only follows the model after present, and the descriptor's text_room limits what the user can type (01M972P6N follow-up, b8 T2/T3)" {
+    var ta = prism.TextArea.init();
+    var w = try Window.open("verify textarea state", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&ta.control);
+    const ed = vEntryHwnd(&w, &ta.control);
+    try testing.expect(ed != null);
+    const ro = struct {
+        fn on(h: HWND) bool {
+            const st: DWORD = @truncate(@as(usize, @bitCast(GetWindowLongPtrW(h, w32.GWL_STYLE))));
+            return st & w32.ES_READONLY != 0;
+        }
+    }.on;
+    try testing.expect(!ro(ed));
+    ta.read_only = true; // after present: a runtime toggle (`prism_textarea_set_read_only`)
+    ta.control.needs_render = true;
+    w.sync();
+    try testing.expect(ro(ed));
+    ta.read_only = false;
+    ta.control.needs_render = true;
+    w.sync();
+    try testing.expect(!ro(ed));
+
+    // T3: a descriptor that states a limit makes the EDIT refuse typing at it.
+    var lim = prism.Control{ .vtable = &v_limit_vtable };
+    var w2 = try Window.open("verify textarea limit", 400, 300);
+    defer {
+        w2.close();
+        w2.deinit();
+    }
+    try w2.present(&lim);
+    const e2 = vEntryHwnd(&w2, &lim);
+    try testing.expect(e2 != null);
+    // The room is bytes; the limit is units: the current length plus twice the room (a newline is two units for one byte).
+    try testing.expectEqual(@as(isize, 16), SendMessageW(e2, w32.EM_GETLIMITTEXT, 0, 0));
+}
+
+test "textarea EDIT: a real TextArea takes typing up to its byte cap through newlines, and refuses a wide char at the cap with the caret kept (b9 W2)" {
+    var ta = prism.TextAreaTyped(16).init();
+    var w = try Window.open("verify textarea room", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&ta.control);
+    const ed = vEntryHwnd(&w, &ta.control);
+    try testing.expect(ed != null);
+    // 16 bytes as "abc\n" x 4 is 20 EDIT units: the old `cap`-units limit refused the 16th unit.
+    for (0..4) |_| {
+        for ("abc\r") |ch| _ = SendMessageW(ed, w32.WM_CHAR, ch, 1);
+    }
+    try testing.expectEqual(@as(usize, 16), ta.ed.len);
+    _ = SendMessageW(ed, w32.WM_CHAR, 'z', 1); // full: refused
+    try testing.expectEqual(@as(usize, 16), ta.ed.len);
+    try testing.expectEqual(@as(i32, 20), GetWindowTextLengthW(ed));
+
+    // Non-ASCII: one unit, three bytes. At 2 bytes of room the EDIT would take it; the model cannot, so it is undone.
+    var tb = prism.TextAreaTyped(16).init();
+    var w2 = try Window.open("verify textarea wide", 400, 300);
+    defer {
+        w2.close();
+        w2.deinit();
+    }
+    try w2.present(&tb.control);
+    const e2 = vEntryHwnd(&w2, &tb.control);
+    for ("aaaaaaaaaaaaaa") |ch| _ = SendMessageW(e2, w32.WM_CHAR, ch, 1); // 14 bytes
+    try testing.expectEqual(@as(usize, 14), tb.ed.len);
+    _ = SendMessageW(e2, w32.WM_CHAR, 0x20AC, 1); // the euro sign
+    try testing.expectEqual(@as(usize, 14), tb.ed.len);
+    try testing.expectEqual(@as(i32, 14), GetWindowTextLengthW(e2));
+    const sel: usize = @bitCast(SendMessageW(e2, w32.EM_GETSEL, 0, 0));
+    try testing.expectEqual(@as(usize, 14), sel & 0xFFFF); // the caret stayed at the end
 }

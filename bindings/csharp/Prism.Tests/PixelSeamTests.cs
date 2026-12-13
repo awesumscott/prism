@@ -436,6 +436,68 @@ public class PixelSeamTests
         }
     }
 
+    // ── IME composition on the pixel seam (c-abi.md §9j, ABI 5.1) ────────────────────────────────────
+
+    [Fact]
+    public void SetPreedit_then_Text_unchanged()
+    {
+        using var tree = new PrismTree();
+        var ti = new TextInput(tree);
+        tree.Root = ti;
+        tree.LayoutPixels(240, 40, PrismTheme.Native);
+        tree.SetFocus(ti);
+        tree.SendKey('a');
+        tree.SendKey('b');
+        Assert.True(tree.SetPreedit("\u306B", 1));
+        Assert.Equal("ab", ti.Text);
+        Assert.True(tree.SetPreedit(""));
+        Assert.Equal("ab", ti.Text);
+        Assert.False(tree.TakeCompositionCancel());
+    }
+
+    [Fact]
+    public void SetPreedit_cursor_is_converted_from_UTF16_to_UTF8_bytes()
+    {
+        using var tree = new PrismTree();
+        var ti = new TextInput(tree);
+        tree.Root = ti;
+        tree.LayoutPixels(400, 40, PrismTheme.Native);
+        tree.SetFocus(ti);
+
+        int AnchorX(string text, int? cursor)
+        {
+            Assert.True(tree.SetPreedit(text, cursor));
+            tree.FramePixels();
+            Assert.True(tree.TryGetTextAnchor(out int x, out _, out _, out _));
+            return x;
+        }
+
+        // A surrogate pair (2 UTF-16 units, 4 UTF-8 bytes) then a 3-byte char (1 unit, 3 bytes): UTF-16 index 2 is UTF-8
+        // byte 4 and index 3 is byte 7. The caret sits where a composition ending there puts it.
+        const string pre = "\U0001F600\u306B";
+        int end = AnchorX(pre, null);
+        Assert.Equal(end, AnchorX(pre + "x", 3));
+        Assert.True(AnchorX(pre + "x", 3) > AnchorX(pre + "x", 2)); // after the 3-byte char, not mid-way
+        Assert.True(AnchorX(pre + "x", 2) > AnchorX(pre + "x", 0));
+        // An index inside the surrogate pair rounds down to before it.
+        Assert.Equal(AnchorX(pre + "x", 0), AnchorX(pre + "x", 1));
+    }
+
+    [Fact]
+    public void TryGetTextAnchor_false_without_text_focus()
+    {
+        var (tree, alpha, _) = BuildPixelTree();
+        using (tree)
+        {
+            Assert.Equal(PrismStatus.State, Assert.Throws<PrismException>(() => tree.TryGetTextAnchor(out _, out _, out _, out _)).Status);
+            tree.LayoutPixels(240, 120, PrismTheme.Native);
+            tree.SetFocus(alpha);
+            Assert.False(tree.TryGetTextAnchor(out int x, out int y, out int w, out int h));
+            Assert.Equal((0, 0, 0, 0), (x, y, w, h));
+            Assert.False(tree.SetPreedit("x"));
+        }
+    }
+
     // ── the pointer stream (c-abi.md §9d) ────────────────────────────────────────────────────────────
 
     private static (PrismTree tree, Slider slider, List<float> values) BuildSliderTree()

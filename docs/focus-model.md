@@ -32,6 +32,10 @@ is wrong for the same reason and by the same bit.
 - `Control.focused` keeps its tree-local meaning, unchanged and window-independent. Every existing
   writer (`FocusRing`, `TableView`'s row/column cursor, `Repl`/`SplitView`-style ad-hoc focus) stays
   correct as written. No control opts in to anything.
+- `Control.on_focus(gained)` is the one optional notification: `FocusRing` calls it on a real change of
+  `focused` (init, `replace`, `move`, `focus`, `unlight`, `relight`), after the flag is written. A control with
+  focus-relative state uses it (a TimePicker starts each visit on its hour field; a PropertyGrid commits an
+  edit in progress when focus leaves). A writer outside the ring does not call it.
 - The window-level factor **enters the library as an application-set value, never as an import.**
   prism has no window manager and must never acquire one; the embedding application is the only
   thing that knows, and it says so at each consumption point.
@@ -77,7 +81,7 @@ allowed exactly where forgetting is safe.
 
 The semantic face includes the tree's open overlay entries (Enix's `semantic-ui.md`
 "What floats above the tree"), so a tree has several sub-roots — the base, then each entry — but one
-keyboard route: the key owner (`OverlayLayer.keyOwner`, the topmost entry with an `on_key`) when there is
+keyboard route: the key owner (`OverlayLayer.keyOwner`, the topmost entry that `takesKeys()`) when there is
 one, else the base's `FocusRing`. A control is its tree's focus target only inside the sub-root the keys
 are routed to, so the tree-local half is computed over the forest and the gate reads
 
@@ -100,6 +104,11 @@ prism; only the window's keyboard is outside it. Consequences:
   child, a background window), a window-independent fact like any selection.
 - The key owner is read from the ONE function routing reads (`keyOwner`), so the projected focus cannot
   disagree with where a key actually goes.
+
+A focus move inside the tree (the ring moved) or a host focus loss also ends the IME composition drawn in the control
+that had focus: a move commits the composition's text into that control first (as a committed `text` would) and asks
+the host to discard the IME's copy (`PixelSession.takeCompositionCancel`); a host focus loss only clears the drawing,
+because the platform's commit arrives before the loss.
 
 ### The visual consumption point
 
@@ -137,6 +146,8 @@ at landing: `SemVerb`/`MAX_VERBS` derive from the unrelated `Verb` enum's cardin
 `State`), so `prism`'s existing sinks and the `RemotePane` reconstruction needed no changes at
 the type level — only the ~130 `prism/src` and ~34 Enix call sites that touched the STORED
 tree-local bit, all compiler-named, all revisited.
+`State` later grew to embed the stored `TreeState` whole (`State{ .focused, .tree }`, 01M970B9J): a flag added to
+`TreeState` reaches every sink, and `stateByte` (which names the five it encodes) is guarded at compile time.
 
 This landed **together with** Enix's `semantic-ui.md`'s decoupled-publish ruling: that publish computes
 `focused` at the projection walk (never written back), which *is* the derive-only half of this split —
@@ -145,10 +156,9 @@ one coherent change across the two repos (tracker 01KZTV4VN/01KZTTZMA/01KZVFJHY)
 ## Why not the alternatives
 
 **A per-`Control` field set by a tree walk** (`Control.host_focused` + a `setHostFocused(root, b)`
-recursion) is the shape the house idiom suggests — it is exactly `setNativePaintAll`
-(`core/control.zig`), which is load-bearing and landed. It is rejected because it makes a **stale copy
-per node**, and `setNativePaintAll`'s own documented failure mode is the proof: *"a paint-capable node
-left false renders a BLANK HOLE."* That is survivable for a mode flip run ONCE at init and never
+recursion) is the shape the house idiom suggests — it is exactly what the since-deleted
+`setNativePaintAll` was. It is rejected because it makes a **stale copy per node**, and that function's
+failure mode is the proof: a paint-capable node left false rendered a blank hole. That is survivable for a mode flip run ONCE at init and never
 changed. Window focus changes at runtime, and an application that rebuilds a subtree between two focus
 edges re-seeds the new nodes at the field's default — over-claiming focus for exactly the subtree that
 just changed. The one application with the live bug (Enix's `progman`) rebuilds its process pane on
@@ -177,7 +187,7 @@ The `Control.focused` grid-cursor bit it motivated has ALSO since moved: Enix's 
 put semantic publish on `App.on_input_settled`, BEFORE render, which exposed the identical one-wake-
 stale race for THIS bit — `renderFn`/`paintFn` were still its sole writer, computed one consumer too
 late for the earlier one. Tracker 01M0DSSXS relocated the write to a cursor-move-time
-`refreshCellFocus` (`table_view.zig`), called from `refreshItemState`/`onKey`. This is not a reversion
+`refreshCellFocus` (`table_view.zig`), called from `refreshItemState`/`onKeystroke`. This is not a reversion
 to a state-set-time mask: `row_cursor`/`col_cursor` are the bit's own sole source of truth, and
 render/paint no longer write the field at all — one writer, at the fact's real origin, every consumer
 reading it fresh regardless of which runs first. (Cursor-move is not the ONLY edge that can change
@@ -187,6 +197,8 @@ themselves, so it recomputes at that edge too. The one-writer invariant survives
 is still the only place the bit is set, just called from a second edge.) The antipattern this section
 rejects is a mask racing an INDEPENDENT recompute; here the competing recompute was deleted, not
 out-raced.)
+
+`FocusRing.replace(items)` re-points an existing ring at a new list in one step: the current target loses the cue and item 0 gains it, so reused controls never end with two lit (`init` alone lights item 0 and clears nothing; the C ABI's `prism_tree_set_focus` uses `replace`). Shift+Tab is always the ring's, on both key channels: the translated `FocusRing.handleKey` never offers it to a `wants_tab` control, and the edge path no longer does either (Tab itself is offered to a `wants_tab` control on both).
 
 `unlight`/`relight` are not deleted — they keep their original, still-correct purpose (clearing and
 re-asserting the cue across a rebuild that re-initialises controls). What ends is their use as a
@@ -211,7 +223,7 @@ all. It answers the question at the two points the question is asked.
   published snapshot after the publishing application stops publishing is the embedding platform's
   problem, and the platform must state its own bound (Enix does, in `semantic-ui.md`).
 - **The visual half is per-ink-site — the ruling's one SURVIVING soft edge.** A control that inks a
-  focus cue must read the conjunction (`c.focused and s.host_focused`); the semantic half needs no such
+  focus cue must read the conjunction (`c.focusLit(s.host_focused)`); the semantic half needs no such
   discipline (the walk adapter is the one mandatory chokepoint every sink rides). 2026-08-13 closed the
   *stored-bit* half of this hole — `sem_state` (the type `Control` actually stores) has no `focused`
   field, so a paint site can no longer read a WIRE-shaped raw bit by habit — but `Control.focused`

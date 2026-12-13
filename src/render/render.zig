@@ -1,9 +1,10 @@
 //! render — turning the tree/surface into output (sub-barrel): `drawText` paints into a Surface;
-//! the compositor presents one as a minimal ANSI delta. Grows here: damage tracking, more backends'
-//! present paths.
+//! the compositor presents one as a minimal ANSI delta.
 
 pub const drawText = @import("draw.zig").drawText;
+pub const drawTextOn = @import("draw.zig").drawTextOn;
 pub const tintSpan = @import("draw.zig").tintSpan;
+pub const tintRow = @import("draw.zig").tintRow;
 
 const compositor = @import("compositor.zig");
 pub const AnsiBuf = compositor.AnsiBuf;
@@ -33,14 +34,14 @@ const overlay = @import("overlay.zig");
 pub const OverlayLayer = overlay.OverlayLayer;
 pub const OverlayEntry = overlay.Entry;
 pub const MAX_OVERLAYS = overlay.MAX_OVERLAYS;
+pub const placeBox = overlay.placeBox;
 pub const routeLoopKey = overlay.routeLoopKey;
 pub const keyboardContextRequest = overlay.keyboardContextRequest;
 pub const LoopKey = overlay.LoopKey;
 pub const HostKeyHook = overlay.HostKeyHook;
-pub const LoopKeys = overlay.LoopKeys;
 
-// TrueType (.ttf) runtime rasterizer: parse a real font + rasterize glyphs to grayscale coverage; bridges
-// down to the fixed-cell `framebuffer.BitmapFont` for the existing pixel-present path (prism.ttf.*).
+// TrueType (.ttf) runtime rasterizer: parse a real (untrusted) font + rasterize glyphs to grayscale coverage
+// (prism.ttf.*); the glyph atlas below bakes that coverage for the pixel path.
 pub const ttf = @import("ttf.zig");
 
 // The embedded default proportional font (Lato, OFL 1.1) + a size-keyed glyph-atlas cache — the drop-in

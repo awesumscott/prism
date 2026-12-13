@@ -54,7 +54,7 @@ public class ClassCRemainderTests
         tree.Root = tv;
         tree.Layout(20, 10);
         Assert.Equal(1, tv.RowCount); // collapsed: only "one"
-        Assert.True(tv.SendKey(0xF005)); // Right: expand
+        Assert.True(tv.SendKey(Key.Right)); // Right: expand
         Assert.Equal(2, tv.RowCount);
         tv.SetCursor(1);
     }
@@ -95,7 +95,7 @@ public class ClassCRemainderTests
         var after = tree.Text();
         Assert.True(after.IndexOf('q') < after.IndexOf('z'));
 
-        Assert.True(table.SendKey(0xF003)); // Down -- consumed
+        Assert.True(table.SendKey(Key.Down)); // Down -- consumed
     }
 
     [Fact]
@@ -122,15 +122,15 @@ public class ClassCRemainderTests
         (uint Row, uint Col)? fired = null;
         table.CellInvoked += (_, row, col) => fired = (row, col);
 
-        Assert.True(table.SendKey(0xF005)); // Right -> the control column
-        Assert.True(table.SendKey(13)); // Enter on row 0's cell
+        Assert.True(table.SendKey(Key.Right)); // Right -> the control column
+        Assert.True(table.SendKey(Key.Enter)); // Enter on row 0's cell
         Assert.Equal((uint)0, fired!.Value.Row);
         Assert.Equal((uint)1, fired!.Value.Col);
 
         // The paired positive that defeats a constant: a different cell reports a different row.
         fired = null;
-        Assert.True(table.SendKey(0xF003)); // Down -> row 1
-        Assert.True(table.SendKey(13));
+        Assert.True(table.SendKey(Key.Down)); // Down -> row 1
+        Assert.True(table.SendKey(Key.Enter));
         Assert.Equal((uint)1, fired!.Value.Row);
         Assert.Equal((uint)1, fired!.Value.Col);
     }
@@ -238,6 +238,23 @@ public class ClassCRemainderTests
         Assert.True(tree.SendKey(Key.Enter));
         Assert.True(tree.SendKey(Key.Enter));
         Assert.Equal(((uint)0, "100"), got);
+    }
+
+    [Fact]
+    public void SetFocus_rethrows_an_exception_a_focus_loss_commit_handler_threw()
+    {
+        using var tree = new PrismTree();
+        var grid = new PropertyGrid(tree, new[] { new PropertyRow("Width", "100") });
+        grid.SetSelected(0);
+        var other = new Button(tree, "other");
+        grid.Committed += (_, _, _) => throw new InvalidOperationException("commit boom");
+        var panel = new StackPanel(tree, Orientation.Vertical, grid, other);
+        tree.Root = panel;
+        tree.Layout(20, 5);
+        tree.SetFocus(grid, other);
+        Assert.True(tree.SendKey(Key.Enter)); // begin the edit
+        // Moving focus away commits the edit inside the native call; the handler's exception must surface here.
+        Assert.Throws<InvalidOperationException>(() => tree.SetFocus(other));
     }
 
     [Fact]
@@ -364,7 +381,7 @@ public class ClassCRemainderTests
     {
         // PrismTree.SendKey routes through the generic FocusRing (prism_tree_key), which hard-codes Tab
         // as a focus-cycle key and never reaches the focused control -- Repl.SendKey (prism_repl_key)
-        // drives the control's own on_key directly, the same way TreeView.SendKey does. (The candidate
+        // drives the control's own on_keystroke directly, the same way TreeView.SendKey does. (The candidate
         // STRING content round-trips through the PrismStrSink convention -- proven at the Zig level,
         // cabi_test.zig; Repl always claims its tree's full height, so the popup anchors below the
         // visible surface here and isn't a reliable pixel-level assertion through this headless seam.)

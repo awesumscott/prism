@@ -12,11 +12,11 @@
 //!
 //! **Submenu cascade**: a branch item (children.len > 0) opens a CHILD ContextMenu pushed into the SAME
 //! `OverlayLayer`, anchored adjacent to its row (to the right — a horizontal cascade). The child is
-//! CALLER-OWNED storage (a `ContextMenu` variable the host keeps stable); `openSubmenu(child, ...)` inits
-//! it and pushes it. Enter or Right-arrow on a highlighted branch calls `openSubmenu`; Escape in the child
-//! (host logic) calls `closeSubmenu(child, layer)` and returns focus to the parent. A leaf in the child
-//! fires its action exactly as a top-level leaf does (same cap-check enforcement). The host must call
-//! `closeSubmenu` before popping the parent to avoid orphaned overlay entries.
+//! CALLER-OWNED storage (a `Cascade(depth)` the host keeps stable, wired as `submenu`); `openSubmenu(child, ...)`
+//! inits it and pushes it. Enter, Space or Right-arrow on a highlighted branch opens it; Left or Escape in the
+//! child closes that level (`close`) and the parent is the keyboard's owner again. A leaf in the child fires its
+//! action exactly as a top-level leaf does (same cap-check enforcement), and `closeCascade` closes the whole chain
+//! so no overlay entry is orphaned.
 //!
 //! **Per-child cap attenuation (the membrane down the tree)**: a branch's children may carry their OWN
 //! caps via `Item.sub_items` (a `[]const Item`, the cap-carrying submenu — distinct from the neutral,
@@ -24,10 +24,11 @@
 //! cap is **attenuated against the parent branch's cap** (`attenuateChildCap`): a branch can only
 //! delegate authority it holds, so a child may require AT MOST the parent's cap (`capSubset`: PUBLIC ⊆
 //! all, a cap ⊆ itself, distinct non-public caps incomparable). A child whose cap exceeds the parent's
-//! (over-broad / forged) is attenuated to `UNREACHABLE` — it stays visible but can never be invoked
-//! (fail-closed, projection==enforcement). Attenuation re-applies at EACH open, so the membrane
+//! (over-broad / forged) is attenuated to a null cap — it stays visible but can never be invoked and
+//! projects no verb (fail-closed, projection==enforcement). Attenuation re-applies at EACH open, so the membrane
 //! composes down arbitrarily deep nesting. A branch with empty `sub_items` falls back to the legacy
-//! cap-agnostic `MenuItem.children` path (children default to PUBLIC — unchanged behavior).
+//! cap-agnostic `MenuItem.children` path (children are PUBLIC; a row's `MenuItem.id` carries over, so
+//! it is addressable and actable on the wire like any other row).
 //!
 //! **Semantic face**: `role = .list`; each non-separator row projects as a `.menuitem` child with:
 //! - `name` = the display label (mnemonic `&` stripped)
@@ -37,9 +38,8 @@
 //!   left with the default empty id has its verb withheld on the wire (`FLAG_BAD_ID`) by the SAME id
 //!   authoring gate every other actable `Control` answers to (`wire_sink.zig`'s `SemanticWire.open`) —
 //!   this control supplies the id, it does not special-case the gate.
-//! - `state.disabled` = true for items whose `menu_item.children.len > 0` (branch, no action at this
-//!   level) — reuse `disabled` since there is no "has-submenu" bit in `State`; a branch IS always
-//!   activatable via the submenu-open verb
+//! - a branch row is NOT `disabled`: it has no leaf action of its own, but it is always activatable through
+//!   the submenu-open verb (`scroll`)
 //! - `actions` = `{invoke}` for leaf items (have an action), `{scroll}` for branch items (have children
 //!   — `scroll` is the closest existing Verb to "expand submenu") — both gated by the item's cap.
 //! - the highlighted row carries `selected` and the tree-local `focused` (`deriveSemFace`); an OPEN menu
@@ -47,16 +47,16 @@
 //! The name arena + stub Controls are fixed at `MAX_SEM_ITEMS` (64) and re-derived at the menu's CURRENT
 //! address on every `children()` call, never baked in at construction — so a menu is an ordinary movable
 //! value (`init` by value, a copy into an arena slot, a struct field) with no fix-up step for a caller to
-//! forget (01M28T85G BUG 6; TabControl/DatePicker's children() already derive the same way). Items beyond
+//! forget (01M28T85G BUG 6; TabControl's children() already derives the same way). Items beyond
 //! `MAX_SEM_ITEMS`, or labels past the name arena, are dropped from the semantic face (the visual render
 //! is unaffected); `semFaceFits` is the check a boundary that never clamps silently runs first (the C ABI).
 //! Separators are excluded from the semantic tree (they are presentation-only, not interactive).
 //! **Keyboard authority**: a menu owns the keyboard while it is the topmost overlay entry — its generic
-//! `on_key` is what every run loop and `prism_tree_key` route to (one rule in every projection,
+//! `on_keystroke` is what every run loop and `prism_tree_key` route to (one rule in every projection,
 //! rendering-projections.md §3a). Up/Down move, Enter/Space fire a leaf under `invoke_caps` (then the
 //! whole cascade closes) or open a branch, Right opens a branch, Left closes a cascade child, Escape
 //! closes this level. Closing is a `layer.remove` — open-state is overlay membership, never a flag here.
-//! **Pointer** (cell projection, 01M93RT8J): `on_pointer_event` is the mouse twin of `on_key` — hover (and a
+//! **Pointer** (cell projection, 01M93RT8J): `on_pointer_event` is the mouse twin of `on_keystroke` — hover (and a
 //! drag across the menu) moves the highlight, a press on a branch opens it, a primary release over a leaf
 //! fires it under `invoke_caps` and closes the whole cascade. Rows are cell units; the native
 //! `TrackPopupMenuEx` menu owns its own pointer.
@@ -78,9 +78,11 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
-const KS = core.KeySentinel;
+const sem_items = @import("sem_items.zig");
+const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const menu = @import("menu.zig");
@@ -98,12 +100,6 @@ const OverlayLayer = render.OverlayLayer;
 const box_chrome = @import("box_chrome.zig");
 const box = box_chrome.box;
 
-/// A reserved cap id no real grant table ever issues, hence no `CapSet` can hold it. A child whose
-/// declared cap exceeds its parent branch's authority is attenuated to `UNREACHABLE` — it stays in the
-/// projection (visible, cap-gated) but can never be invoked (fail-closed). `activate` also short-circuits
-/// on it defensively, so even a malformed `CapSet` containing `UNREACHABLE` cannot fire such an item.
-pub const UNREACHABLE: Cap = std.math.maxInt(Cap);
-
 /// `child ⊆ parent` in the opaque single-token cap lattice: `PUBLIC` is the bottom (⊆ everything), a cap
 /// is ⊆ itself, and two distinct non-public caps are incomparable. A single opaque token has no internal
 /// structure, so this is the honest minimal lattice; a richer CapSet-authority model (a branch delegating
@@ -115,14 +111,17 @@ pub fn capSubset(child: Cap, parent: Cap) bool {
 /// Attenuate a child item's declared invocation `child` cap against its parent branch's `parent` cap.
 /// The capability membrane: a branch can only delegate authority it itself holds, so a submenu item may
 /// require AT MOST the parent's cap. `child ⊆ parent` ⇒ the child's cap is honored unchanged; otherwise
-/// (over-broad / forged) ⇒ `UNREACHABLE` (rejected, fail-closed). Re-applied at every open, so the
-/// membrane composes down the whole menu tree.
-pub fn attenuateChildCap(parent: Cap, child: Cap) Cap {
-    return if (capSubset(child, parent)) child else UNREACHABLE;
+/// (over-broad / forged) ⇒ null (no cap at all: never invocable, fail-closed). A null `child` or `parent`
+/// (itself never invocable) stays null. Re-applied at every open, so the membrane composes down the whole
+/// menu tree.
+pub fn attenuateChildCap(parent: ?Cap, child: ?Cap) ?Cap {
+    const p = parent orelse return null;
+    const c = child orelse return null;
+    return if (capSubset(c, p)) c else null;
 }
 
 /// One ContextMenu entry: a neutral `MenuItem` (label/action/separator) plus the `cap` a viewer must hold
-/// to fire it (PUBLIC ⇒ always). The cap is the ContextMenu's binding of the neutral model to enforcement.
+/// to fire it (PUBLIC ⇒ always; null ⇒ never: an attenuated row no viewer can invoke). The cap is the ContextMenu's binding of the neutral model to enforcement.
 ///
 /// `sub_items` is the **cap-carrying submenu**: when non-empty, this Item is a branch whose children are
 /// these `Item`s (each with its own cap), and opening it attenuates every child cap against THIS item's
@@ -131,7 +130,7 @@ pub fn attenuateChildCap(parent: Cap, child: Cap) Cap {
 /// the menu (the whole nested tree of `sub_items` is referenced by pointer while submenus are open).
 pub const Item = struct {
     menu_item: menu.MenuItem,
-    cap: Cap = core.PUBLIC,
+    cap: ?Cap = core.PUBLIC,
     sub_items: []const Item = &.{},
 
     /// The row's author-assigned automation id (01M296ERP; `Control.id`'s own contract, Enix's semantic-ui.md
@@ -161,6 +160,12 @@ pub const Item = struct {
         return !self.menu_item.isSeparator();
     }
 
+    /// Does `caps` let a viewer invoke this row? A null cap (attenuated away) is held by no one.
+    pub fn permits(self: Item, caps: CapSet) bool {
+        const c = self.cap orelse return false;
+        return caps.has(c);
+    }
+
     /// A branch iff it has a cap-carrying submenu (`sub_items`) OR a neutral submenu (`menu_item.children`).
     pub fn isBranch(self: Item) bool {
         return self.sub_items.len > 0 or self.menu_item.isBranch();
@@ -168,26 +173,21 @@ pub const Item = struct {
 };
 
 /// Maximum non-separator items exposed in the semantic face (the visual render is unbounded).
-pub const MAX_SEM_ITEMS: usize = 64;
+pub const MAX_SEM_ITEMS = sem_items.MAX_SEM_ITEMS;
 
 /// Maximum children in a submenu (branch MenuItem.children). Items beyond this are silently dropped.
 pub const MAX_SUB_ITEMS: usize = 64;
 
-/// A dummy vtable for semantic-stub Control nodes (no layout/render; children() → &.{}).
-/// These stubs are leaf nodes in the projection — the projection only calls `children` on them.
-const stub_vtable = Control.VTable{
-    .measure = stubMeasure,
-    .arrange = stubArrange,
-    .render = stubRender,
-    .children = stubChildren,
-};
-fn stubMeasure(_: *Control, _: Size, _: core.LayoutContext) Size {
-    return .{};
-}
-fn stubArrange(_: *Control, _: Rect) void {}
-fn stubRender(_: *const Control, _: *Surface) void {}
-fn stubChildren(_: *const Control) []const *Control {
-    return &.{};
+/// Bytes of scratch `displayLabel` strips a label's mnemonic markers into.
+const DISPLAY_BUF = 256;
+
+/// A row's display text: the label with its `&` mnemonic markers stripped (`menu.parseMnemonic`), written
+/// into `buf`. A label whose stripped text overflows `buf` is cut to its first `DISPLAY_BUF` bytes (at a
+/// UTF-8 boundary) and stripped from there, so an over-long label still never shows a raw `&` marker.
+fn displayLabel(buf: *[DISPLAY_BUF]u8, label: []const u8) []const u8 {
+    if (menu.parseMnemonic(buf, label)) |m| return m.text else |_| {}
+    // Stripping only ever shortens, so the cut label (<= DISPLAY_BUF bytes) always fits.
+    return (menu.parseMnemonic(buf, unicode.cutScalar(label, DISPLAY_BUF)) catch unreachable).text;
 }
 
 pub const ContextMenu = struct {
@@ -211,7 +211,7 @@ pub const ContextMenu = struct {
     /// Name arena: display text (mnemonic-stripped) for all items, contiguous.
     sem_names: core.FixedBuf(SEM_NAMES_CAP) = .{},
 
-    // ── Keyboard authority (the generic `on_key`; see the file doc) ────────────────────────────────
+    // ── Keyboard authority (the generic `on_keystroke`; see the file doc) ────────────────────────────────
     /// The overlay this menu is open in — recorded by `open`/`openSubmenu` (or set by a host that pushes
     /// it itself). The keyboard closes a level by removing it from here; null ⇒ the keys still move and
     /// fire, but nothing can close (there is no layer to leave).
@@ -243,23 +243,30 @@ pub const ContextMenu = struct {
     };
 
     /// Name-arena capacity (bytes of mnemonic-stripped label text across one menu level's items).
-    pub const SEM_NAMES_CAP: usize = MAX_SEM_ITEMS * 64;
+    pub const SEM_NAMES_CAP = sem_items.SEM_NAMES_CAP;
 
-    const vtable = Control.VTable{
+    pub const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = arrangeFn,
         .render = renderFn,
         .children = childrenFn,
         .paint = paintFn,
-        .widget = widgetFn,
+        .native = .{ .widget = widgetFn },
     };
+
+    /// Recover the `*ContextMenu` from its embedded control ONLY if `c` is genuinely one (its vtable matches). A host control
+    /// that reports the same `WidgetKind` through its own descriptor returns null, so a native-widget consumer never
+    /// `@fieldParentPtr`s into a struct that is not a ContextMenu.
+    pub fn fromControl(c: *Control) ?*ContextMenu {
+        return core.downcast(ContextMenu, c);
+    }
 
     /// A menu over `items`, highlight on the first selectable row. An ordinary value: the semantic face is
     /// derived at whatever address the menu lives at when it is walked (`childrenFn`), so returning it by
     /// value, copying it into a field or an arena slot, all need nothing further.
     pub fn init(items: []const Item) ContextMenu {
         return .{
-            .control = .{ .vtable = &vtable, .role = .list, .on_key = onKeyFn, .on_pointer_event = onPointerFn },
+            .control = .{ .vtable = &vtable, .role = .list, .on_keystroke = onKeystrokeFn, .on_pointer_event = onPointerFn },
             .items = items,
             .highlight = firstSelectableOf(items),
         };
@@ -279,6 +286,7 @@ pub const ContextMenu = struct {
     pub fn resetForOpen(self: *ContextMenu) void {
         self.highlight = self.firstSelectable();
         self.activated = false;
+        self.open_child = null; // a stale child from the last open is not this open's
         self.control.invalidate(.visual);
     }
 
@@ -292,11 +300,10 @@ pub const ContextMenu = struct {
         for (items) |it| {
             if (it.menu_item.isSeparator()) continue;
             rows += 1;
-            var buf: [128]u8 = undefined;
-            const m = menu.parseMnemonic(&buf, it.menu_item.label) catch menu.Mnemonic{ .text = it.menu_item.label };
-            bytes += m.text.len;
+            var buf: [DISPLAY_BUF]u8 = undefined;
+            bytes += displayLabel(&buf, it.menu_item.label).len;
         }
-        return rows <= MAX_SEM_ITEMS and bytes <= SEM_NAMES_CAP;
+        return sem_items.semFits(rows, bytes);
     }
 
     /// Derive `sem_nodes` / `sem_kids` / `sem_actions` / `sem_names` from `items` AT `self`'s current
@@ -331,25 +338,29 @@ pub const ContextMenu = struct {
             const n = self.sem_n;
 
             // Strip the mnemonic & from the label, store display text in the name arena.
-            var buf: [128]u8 = undefined;
-            const m = menu.parseMnemonic(&buf, it.menu_item.label) catch menu.Mnemonic{ .text = it.menu_item.label };
+            var buf: [DISPLAY_BUF]u8 = undefined;
+            const text = displayLabel(&buf, it.menu_item.label);
             const start = self.sem_names.len;
-            self.sem_names.put(m.text);
+            self.sem_names.put(text);
             const name_slice = self.sem_names.slice()[start..self.sem_names.len];
 
             // Choose the verb + action count based on the item shape.
+            // A null cap (attenuated away) emits no verb at all: the row is shown, never offered.
             const is_leaf = (it.menu_item.action != null);
             const is_branch = it.isBranch();
-            const n_actions: usize = if (is_leaf or is_branch) 1 else 0;
-            const verb: core.Verb = if (is_branch) .scroll else .invoke;
-            self.sem_actions[n] = .{.{ .verb = verb, .cap = it.cap }};
+            const n_actions: usize = if ((is_leaf or is_branch) and it.cap != null) 1 else 0;
+            self.sem_actions[n] = if (is_branch)
+                .{.{ .verb = .scroll, .cap = it.cap orelse core.PUBLIC, .handler = stubOpenBranch }}
+            else
+                .{.{ .verb = .invoke, .cap = it.cap orelse core.PUBLIC, .handler = stubFireLeaf }};
 
             const highlighted = item_index == self.highlight;
             self.sem_nodes[n] = Control{
-                .vtable = &stub_vtable,
+                .vtable = &core.semantic_stub_vtable,
                 .role = .menuitem,
                 .name = name_slice,
                 .id = it.id,
+                .ctx = self,
                 .sem_state = .{ .selected = highlighted },
                 .focused = highlighted,
                 .actions = if (n_actions > 0) self.sem_actions[n][0..1] else &.{},
@@ -362,12 +373,59 @@ pub const ContextMenu = struct {
         }
     }
 
-    /// Open this menu as a ROOT: push it into `layer` at `rectFor(items, ax, ay, bounds)`, floating from
+    /// The `.scroll` handler of a branch row's semantic stub: highlight that row and open its submenu through
+    /// the host's `submenu` hook — the keyboard's Right path (`openFromKeyboard`), so an agent's verb and a
+    /// keypress open the same child. The stub's `ctx` is its `*ContextMenu`; its row is its offset in
+    /// `sem_nodes`. A menu with no hook (or not in a layer) opens nothing, as the keyboard does.
+    fn stubOpenBranch(node: *Control, ctx: ?*anyopaque) void {
+        const self: *ContextMenu = @ptrCast(@alignCast(ctx orelse return));
+        const n = (@intFromPtr(node) - @intFromPtr(&self.sem_nodes)) / @sizeOf(Control);
+        var seen: usize = 0;
+        for (self.items, 0..) |it, i| {
+            if (it.menu_item.isSeparator()) continue;
+            if (seen == n) {
+                self.highlight = i;
+                self.control.invalidate(.visual);
+                _ = self.openFromKeyboard();
+                return;
+            }
+            seen += 1;
+        }
+    }
+
+    /// The `.invoke` handler of a leaf row's semantic stub: highlight that row, fire its action and close the cascade,
+    /// as Enter does (`fireOrOpen`). `invokeAction` has already checked the verb's cap against the agent's, so the
+    /// action fires without `invoke_caps` (the keyboard's caps) being consulted again.
+    fn stubFireLeaf(node: *Control, ctx: ?*anyopaque) void {
+        const self: *ContextMenu = @ptrCast(@alignCast(ctx orelse return));
+        const n = (@intFromPtr(node) - @intFromPtr(&self.sem_nodes)) / @sizeOf(Control);
+        var seen: usize = 0;
+        for (self.items, 0..) |it, i| {
+            if (it.menu_item.isSeparator()) continue;
+            if (seen == n) {
+                self.highlight = i;
+                self.control.invalidate(.visual);
+                if (it.menu_item.action) |action| {
+                    action(it.menu_item.ctx);
+                    self.activated = true;
+                    self.closeCascade();
+                }
+                return;
+            }
+            seen += 1;
+        }
+    }
+
+    /// Open this menu as a ROOT: push it into `layer` at `rectFor(items, ax, ay, layer.bounds)`, floating from
     /// `anchor` (the control it is a menu FOR — a right-clicked row; null = the tree's root; see
     /// `OverlayLayer.Entry.anchor`: the menu is projected only where its anchor is, and `(ax, ay)` is in the
     /// anchor's layout space), and record the layer + bounds its keyboard path closes and cascades against.
-    /// `error.Full` past `MAX_OVERLAYS`.
-    pub fn open(self: *ContextMenu, layer: *OverlayLayer, anchor: ?*const Control, ax: u16, ay: u16, bounds: Size) error{Full}!void {
+    /// The surface it sizes and clamps against is `layer.bounds` — whatever projection composites the layer
+    /// publishes it, so no caller passes (or invents) a size. `error.NoBounds` before any projection has
+    /// (the C ABI's `PRISM_ERR_STATE`); `error.AlreadyOpen` if this menu is already in the layer (`close` or
+    /// `resetForOpen` first to reopen elsewhere); `error.Full` past `MAX_OVERLAYS`.
+    pub fn open(self: *ContextMenu, layer: *OverlayLayer, anchor: ?*const Control, ax: u16, ay: u16) OverlayLayer.OpenError!void {
+        const bounds = layer.bounds orelse return error.NoBounds;
         _ = try layer.push(&self.control, rectFor(self.items, ax, ay, bounds), anchor);
         self.layer = layer;
         self.bounds = bounds;
@@ -378,16 +436,28 @@ pub const ContextMenu = struct {
         if (self.layer) |l| _ = l.remove(&self.control);
     }
 
-    /// Close this level and every level it cascades from — what a fired leaf does to the whole menu.
-    pub fn closeCascade(self: *ContextMenu) void {
+    /// Close every level that cascades from this one (not this level itself), following `open_child` only while
+    /// each link still names the level it came from (`cur.parent_menu == prev`).
+    fn closeBelow(self: *ContextMenu) void {
         var d = self.open_child;
         self.open_child = null;
+        var prev: *ContextMenu = self;
         while (d) |cur| {
+            if (cur.parent_menu != prev) break;
             const next = cur.open_child;
             cur.open_child = null;
-            if (cur.parent_menu != null) cur.close();
+            cur.close();
+            prev = cur;
             d = next;
         }
+    }
+
+    /// Close this level and every level it cascades from — what a fired leaf does to the whole menu. The
+    /// walk down follows `open_child` only while each link still names the level it came from
+    /// (`cur.parent_menu == prev`): two roots sharing one `Cascade` reuse its child slots, so a root's
+    /// recorded child may by now belong to the OTHER root — and that submenu is not ours to close.
+    pub fn closeCascade(self: *ContextMenu) void {
+        self.closeBelow();
         var m: ?*ContextMenu = self;
         while (m) |cur| : (m = cur.parent_menu) cur.close();
         if (self.submenu) |sm| if (sm.closed) |f| f(sm.ctx, self);
@@ -403,20 +473,13 @@ pub const ContextMenu = struct {
         for (items) |it| {
             if (it.menu_item.isSeparator()) continue;
             if (it.isBranch()) has_branch = true;
-            var buf: [128]u8 = undefined;
-            const m = menu.parseMnemonic(&buf, it.menu_item.label) catch menu.Mnemonic{ .text = it.menu_item.label };
-            const w = unicode.displayWidth(m.text);
+            var buf: [DISPLAY_BUF]u8 = undefined;
+            const w = unicode.displayWidth(displayLabel(&buf, it.menu_item.label));
             if (w > max_w) max_w = w;
         }
         // +1 for branch indicator glyph (`▶`/`>`) column on the right interior edge, if any branch present.
         const label_w = if (has_branch) max_w +| 1 else max_w;
-        const w = @min(label_w +| 2, bounds.w);
-        const h = @min(@as(u16, @intCast(@min(0xFFFD, items.len))) +| 2, bounds.h);
-        var x = ax;
-        var y = ay;
-        if (x +| w > bounds.w) x = bounds.w -| w;
-        if (y +| h > bounds.h) y = bounds.h -| h;
-        return .{ .x = x, .y = y, .w = w, .h = h };
+        return render.placeBox(.{ .w = label_w +| 2, .h = @as(u16, @intCast(@min(0xFFFD, items.len))) +| 2 }, ax, ay, bounds);
     }
 
     /// Compute the submenu rect for a child ContextMenu anchored to the right of this menu's rect at the
@@ -424,17 +487,20 @@ pub const ContextMenu = struct {
     /// overflow the right edge it falls back to the left of the parent. The y is the branch row's y.
     /// `parent_rect` is the absolute rect this ContextMenu is rendered at (from the overlay entry).
     pub fn subRectFor(child_items: []const Item, parent_rect: Rect, row_idx: usize, bounds: Size) Rect {
+        // `rectFor` clamps the child back onto the screen, so its x says nothing about overflow: test the
+        // UNCLAMPED right edge (parent's right edge + the child's width) instead.
+        const child_w = rectFor(child_items, 0, 0, bounds).w;
+        const unclamped_right = @as(u32, parent_rect.x) + parent_rect.w + child_w;
         // The branch row's absolute y: border(1) + row_idx rows + parent top.
         const row_y: u16 = parent_rect.y +| 1 +| @as(u16, @intCast(@min(row_idx, 0xFFFD)));
         // Prefer opening to the right of the parent.
         const ax_right: u16 = parent_rect.x +| parent_rect.w;
-        const child_r_right = rectFor(child_items, ax_right, row_y, bounds);
         // If right-side overflow AND there's enough room on the left, flip.
-        if (child_r_right.x +| child_r_right.w > bounds.w and parent_rect.x >= child_r_right.w) {
-            const ax_left: u16 = parent_rect.x -| child_r_right.w;
+        if (unclamped_right > bounds.w and parent_rect.x >= child_w) {
+            const ax_left: u16 = parent_rect.x -| child_w;
             return rectFor(child_items, ax_left, row_y, bounds);
         }
-        return child_r_right;
+        return rectFor(child_items, ax_right, row_y, bounds);
     }
 
     /// Open a submenu for the currently-highlighted branch item, initialising `child` and pushing it
@@ -447,8 +513,8 @@ pub const ContextMenu = struct {
     ///   - The highlighted item is not a branch, or
     ///   - The branch cap is not held, or
     ///   - `layer` is full (`error.Full`).
-    /// Idempotency: call `closeSubmenu` first if `child` was already pushed — this function always
-    /// (re-)initialises `child` and pushes it; it does NOT guard against double-push.
+    /// Idempotency: it always (re-)initialises `child` — first removing it from `layer` if it is already
+    /// open there, so reopening never pushes it twice.
     /// Child item caps: the cap-carrying `sub_items` path attenuates each child's cap against the branch
     /// cap (`attenuateChildCap` — the membrane); the legacy `menu_item.children` path opens at PUBLIC.
     pub fn openSubmenu(
@@ -464,7 +530,7 @@ pub const ContextMenu = struct {
         const it = self.items[self.highlight];
         if (!it.selectable()) return false;
         if (!it.isBranch()) return false;
-        if (!caps.has(it.cap)) return false; // branch cap-gate
+        if (!it.permits(caps)) return false; // branch cap-gate (a null cap is held by no one)
         // Notify the branch (on_open callback, if set).
         it.menu_item.fireOpen();
         // Build the child Item slice. PREFER the cap-carrying `sub_items` (per-child caps attenuated
@@ -482,10 +548,14 @@ pub const ContextMenu = struct {
             const children = it.menu_item.children;
             n = @min(children.len, @min(child_items_buf.len, MAX_SUB_ITEMS));
             for (children[0..n], 0..) |child_mi, i| {
-                child_items_buf[i] = .{ .menu_item = child_mi, .cap = core.PUBLIC };
+                child_items_buf[i] = .{ .menu_item = child_mi, .cap = core.PUBLIC, .id = child_mi.id };
             }
         }
         const child_slice = child_items_buf[0..n];
+        if (layer.contains(&child.control)) { // a reopen of a child that is still up: one entry, never two,
+            child.closeBelow(); // and its own open grandchild goes with it, not orphaned under the re-inited child
+            _ = layer.remove(&child.control);
+        }
         child.initInPlace(child_slice);
         // The cascade shares one keyboard context: the child closes into the same layer, clamps against
         // the same bounds, presents the same caps and gets its own children the same way; Left/Escape in
@@ -553,12 +623,6 @@ pub const ContextMenu = struct {
         };
     }
 
-    /// Remove `child` from `layer` (if present). The host calls this on Escape-in-child or
-    /// outside-click, before popping the parent, to avoid orphaned overlay entries.
-    pub fn closeSubmenu(child: *ContextMenu, layer: *OverlayLayer) void {
-        _ = layer.remove(&child.control);
-    }
-
     fn firstSelectable(self: *const ContextMenu) usize {
         return firstSelectableOf(self.items);
     }
@@ -593,8 +657,7 @@ pub const ContextMenu = struct {
         if (self.highlight >= self.items.len) return false;
         const it = self.items[self.highlight];
         if (!it.selectable()) return false;
-        if (it.cap == UNREACHABLE) return false; // fail-closed: an attenuated/forged child never fires
-        if (!caps.has(it.cap)) return false; // cap-gated: not held ⇒ no-op (projection==enforcement)
+        if (!it.permits(caps)) return false; // cap-gated: not held (or attenuated to no cap) ⇒ no-op (projection==enforcement)
         if (it.menu_item.action) |action| {
             action(it.menu_item.ctx);
             self.activated = true;
@@ -603,107 +666,45 @@ pub const ContextMenu = struct {
         return false; // a branch (submenu) has no action of its own in this slice
     }
 
-    /// Classify + apply a keypress: Up/Down move the highlight, Enter/Space activate a leaf (returns true
-    /// if it fired ⇒ host closes), Escape requests close (returns false, host pops on its own Escape
-    /// handling). Enter on a branch returns false (no leaf fired) — the host should call `openSubmenu`.
-    /// Right-arrow (0xF005) opens a branch submenu when called via `onKeyInOverlay`; here it returns false
-    /// without a layer reference. The arrow codes are `enix_term.Key`'s (up 0xF002, down 0xF003, left
-    /// 0xF004, right 0xF005) — what every run loop's decoder delivers.
-    pub fn onKey(self: *ContextMenu, key: u21, caps: CapSet) bool {
-        switch (key) {
-            KS.up => {
-                self.move(-1);
-                return false;
-            }, // Up
-            KS.down => {
-                self.move(1);
-                return false;
-            }, // Down
-            '\r', '\n', ' ' => return self.activate(caps),
-            else => return false,
-        }
-    }
-
-    /// Full overlay-aware key handler: identical to `onKey` but with access to the overlay layer,
-    /// parent rect, and caller-provided child storage so it can open/close submenus inline. The host
-    /// should call THIS method (not `onKey`) when the ContextMenu is in an overlay and submenu
-    /// cascades are desired. `child` and `child_items_buf` are the same caller-owned storage passed to
-    /// `openSubmenu`; the host keeps them stable for the duration the submenu may be open.
-    ///   Enter/Space on a branch → `openSubmenu` (returns false, submenu opened, no leaf fired).
-    ///   Right-arrow (0xF005) on a branch → `openSubmenu` (same as Enter for a branch).
-    ///   Left-arrow  (0xF004) → `closeSubmenu` on `child` (returns false, child dismissed).
-    ///   All other keys → same as `onKey`.
-    /// (The arrows used to be matched as Right = 0xF004, Left = 0xF001 — 0xF004 is the decoder's LEFT and
-    /// 0xF001 no key at all, so in a real run Left opened a submenu and nothing closed one.)
-    pub fn onKeyInOverlay(
-        self: *ContextMenu,
-        key: u21,
-        caps: CapSet,
-        child: *ContextMenu,
-        child_items_buf: []Item,
-        layer: *OverlayLayer,
-        parent_rect: Rect,
-        bounds: Size,
-    ) bool {
-        switch (key) {
-            KS.up => {
-                self.move(-1);
-                return false;
-            }, // Up
-            KS.down => {
-                self.move(1);
-                return false;
-            }, // Down
-            KS.right => { // Right-arrow: open submenu on a branch
-                _ = self.openSubmenu(child, child_items_buf, layer, parent_rect, bounds, caps);
-                return false;
-            },
-            KS.left => { // Left-arrow: close child submenu (return focus to parent)
-                closeSubmenu(child, layer);
-                return false;
-            },
-            '\r', '\n', ' ' => {
-                // For a branch: open its submenu (don't fire a leaf action).
-                if (self.highlight < self.items.len and self.items[self.highlight].isBranch()) {
-                    _ = self.openSubmenu(child, child_items_buf, layer, parent_rect, bounds, caps);
-                    return false;
-                }
-                return self.activate(caps);
-            },
-            else => return false,
-        }
-    }
-
-    /// The generic key handler (`Control.on_key`) — how a menu owns the keyboard as the topmost overlay
+    /// The generic key handler (`Control.on_keystroke`) — how a menu owns the keyboard as the topmost overlay
     /// entry in every projection (`OverlayLayer.routeKey`; the file doc's "Keyboard authority"). Returns
     /// true iff the key did something: a menu that is not in a layer (a gallery showcase in the main
     /// tree) consumes nothing it cannot act on, so its Escape still reaches the loop.
-    fn onKeyFn(c: *Control, key: u21) bool {
+    fn onKeystrokeFn(c: *Control, ks: Keystroke) bool {
         const self: *ContextMenu = @fieldParentPtr("control", c);
-        switch (key) {
-            KS.up => self.move(-1), // Up
-            KS.down => self.move(1), // Down
-            KS.right => { // Right: enter a branch
-                _ = self.openFromKeyboard();
+        switch (ks) {
+            .text => |cp| switch (cp) {
+                ' ' => self.fireOrOpen(),
+                else => return false,
             },
-            KS.left => { // Left: back out of a cascade child (a root has nowhere to go back to)
-                if (self.parent_menu == null or self.layer == null) return false;
-                self.close();
-            },
-            0x1B => { // Escape: close this level; the parent (if any) is the new top again
-                if (self.layer == null) return false;
-                self.close();
-            },
-            '\r', '\n', ' ' => {
-                if (self.highlight < self.items.len and self.items[self.highlight].isBranch()) {
+            .chord => |ch| switch (ch.key) {
+                .arrow_up => self.move(-1),
+                .arrow_down => self.move(1),
+                .arrow_right => { // Right: enter a branch
                     _ = self.openFromKeyboard();
-                } else if (self.activate(self.invoke_caps)) {
-                    self.closeCascade(); // a fired leaf closes the whole menu
-                }
+                },
+                .arrow_left => { // Left: back out of a cascade child (a root has nowhere to go back to)
+                    if (self.parent_menu == null or self.layer == null) return false;
+                    self.close();
+                },
+                .escape => { // close this level; the parent (if any) is the new top again
+                    if (self.layer == null) return false;
+                    self.close();
+                },
+                .enter => self.fireOrOpen(),
+                else => return false,
             },
-            else => return false,
         }
         return true;
+    }
+
+    /// Enter / Space: open the highlighted branch, or fire the highlighted leaf and close the cascade.
+    fn fireOrOpen(self: *ContextMenu) void {
+        if (self.highlight < self.items.len and self.items[self.highlight].isBranch()) {
+            _ = self.openFromKeyboard();
+        } else if (self.activate(self.invoke_caps)) {
+            self.closeCascade(); // a fired leaf closes the whole menu
+        }
     }
 
     /// The item row under a menu-local point, or null on the border, past the last row or off the menu.
@@ -717,7 +718,7 @@ pub const ContextMenu = struct {
         return row;
     }
 
-    /// The generic pointer handler (`Control.on_pointer_event`): the pointer twin of `onKeyFn`, so a menu
+    /// The generic pointer handler (`Control.on_pointer_event`): the pointer twin of `onKeystrokeFn`, so a menu
     /// open in the cell projection takes the mouse the way it takes the keyboard (01M93RT8J). Hover (and a
     /// drag across the open menu) moves the highlight; a press on a branch opens it (the keyboard's Right);
     /// a primary release over a leaf fires it under `invoke_caps` and closes the whole cascade, exactly as
@@ -790,7 +791,7 @@ pub const ContextMenu = struct {
 
         const interior_end = r.x + r.w - 1; // exclusive of the right border
         const sep_h = box("─", "-");
-        const branch_glyph = box("▶", ">"); // branch indicator: rightward triangle / ASCII fallback
+        const branch_glyph = glyphs.set(.branch); // branch indicator: rightward triangle / ASCII fallback
         var row: u16 = 0;
         for (self.items) |it| {
             const ry = r.y + 1 + row;
@@ -802,12 +803,12 @@ pub const ContextMenu = struct {
             } else {
                 const highlighted = (row == @as(u16, @intCast(@min(self.highlight, 0xFFFF))));
                 const ink: Color = if (highlighted) accent else fg;
-                var buf: [128]u8 = undefined;
-                const m = menu.parseMnemonic(&buf, it.menu_item.label) catch menu.Mnemonic{ .text = it.menu_item.label };
+                var buf: [DISPLAY_BUF]u8 = undefined;
+                const text = displayLabel(&buf, it.menu_item.label);
                 // Fill the row's interior with bg first (so the highlight reads as a full-width bar look).
                 var fx: u16 = r.x + 1;
                 while (fx < interior_end) : (fx += 1) s.putCluster(fx, ry, " ", 1, ink, bg);
-                _ = render.drawText(s, r.x + 1, ry, interior_end, m.text, ink);
+                _ = render.drawText(s, r.x + 1, ry, interior_end, text, ink);
                 // Branch indicator: draw `▶`/`>` in the last interior column.
                 if (it.isBranch() and interior_end > r.x + 1) {
                     s.putCluster(interior_end - 1, ry, branch_glyph, 1, ink, bg);
@@ -817,12 +818,12 @@ pub const ContextMenu = struct {
         }
     }
 
-    fn childrenFn(c: *const Control) []const *Control {
+    fn childrenFn(c: *Control) []const *Control {
         // The semantic stubs (separators excluded) — the item-level nodes the a11y projection walks:
         // role=.menuitem, name=display label, actions cap-gated. Derived HERE, at the address being
-        // walked, on every call (`deriveSemFace`'s doc) — the TabControl/DatePicker children() shape,
-        // const-cast and single-threaded-walk safe. The visual render never reads them.
-        const self: *ContextMenu = @constCast(@as(*const ContextMenu, @fieldParentPtr("control", c)));
+        // walked, on every call (`deriveSemFace`'s doc) — the TabControl children() shape
+        // (`children` takes `*Control`, so the write needs no cast). The visual render never reads them.
+        const self: *ContextMenu = @fieldParentPtr("control", c);
         self.deriveSemFace();
         return self.sem_kids[0..self.sem_n];
     }
@@ -833,10 +834,10 @@ pub const ContextMenu = struct {
     /// can carry without re-deriving `attenuateChildCap`'s membrane a second time; the win32 reconcile
     /// casts back to `*ContextMenu` and reads `items`/`sub_items` off it (the
     /// `.statusbar` kind's `@fieldParentPtr` cast-back is the existing precedent for this shape). Present
-    /// only so `vtable.widget != null` is a discoverable, host-testable "has a native mapping" contract.
+    /// only so `vtable.native == .widget` is a discoverable, host-testable "has a native mapping" contract.
     fn widgetFn(c: *const Control) core.NativeWidget {
         _ = c;
-        return .{ .kind = .context_menu };
+        return .{ .payload = .context_menu };
     }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the USER32 `TrackPopupMenu` panel). DEFINING
@@ -852,21 +853,16 @@ pub const ContextMenu = struct {
         const r = pc.r;
 
         // 1) Panel face fill + a raised bevel frame (the popup pops UP off the surface).
-        const bg = painter.resolveColor(theme.color(.bg), true);
-        painter.fillRect(r, bg);
+        const inner = painter.raisedPanel(r, theme, m);
         const bevel = painter.bevelPairPx(theme, .raised);
         const lit = bevel.light;
-        const dark = bevel.dark; // calculated shadow
-        painter.bevelFrame(r, lit, dark, m.bevel_width);
+        const dark = bevel.dark; // calculated shadow (the separator rule's two walls)
 
         // 2) Rows: one pixel-line-height apart, inset by the bevel + pad. A separator is an etched 1px rule;
         //    the highlighted row gets an accent fill with bg-inked text; others ink fg over bg.
-        const fg = painter.resolveColor(theme.color(.fg), false);
-        const accent = painter.resolveColor(theme.color(.accent), true);
-        const sel_text = painter.resolveColor(theme.color(.bg), false);
-        const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
+        const pad = inner.x -| r.x;
         const lh = @as(u32, painter.ps.metrics.line_height);
-        const x0 = r.x +| pad;
+        const x0 = inner.x;
         const inner_right = r.x +| r.w -| pad;
         const inner_bottom = r.y +| r.h -| pad;
 
@@ -880,14 +876,21 @@ pub const ContextMenu = struct {
                 painter.fillRect(.{ .x = x0, .y = sy, .w = inner_right -| x0, .h = 1 }, dark);
                 painter.fillRect(.{ .x = x0, .y = sy +| 1, .w = inner_right -| x0, .h = 1 }, lit);
             } else {
-                const highlighted = (row == @min(self.highlight, std.math.maxInt(usize)));
-                var buf: [128]u8 = undefined;
-                const mn = menu.parseMnemonic(&buf, it.menu_item.label) catch menu.Mnemonic{ .text = it.menu_item.label };
-                if (highlighted) {
-                    painter.fillRect(.{ .x = x0, .y = ty, .w = inner_right -| x0, .h = lh }, accent);
-                    painter.drawText(x0, ty, mn.text, sel_text, accent);
-                } else {
-                    painter.drawText(x0, ty, mn.text, fg, bg);
+                const highlighted = (row == self.highlight);
+                var buf: [DISPLAY_BUF]u8 = undefined;
+                const text = displayLabel(&buf, it.menu_item.label);
+                const cue: core.RowCue = if (highlighted) .selected_focused else .plain;
+                const ink = painter.resolveColor(cue.ink(theme), false);
+                painter.rowBand(theme, .{ .x = x0, .y = ty, .w = inner_right -| x0, .h = lh }, cue);
+                painter.rowText(theme, x0, ty, text, cue);
+                // Branch indicator: a filled right-pointing triangle in the last interior column (the
+                // pixel twin of the cell render's `▶`), inked like the row's text.
+                if (it.isBranch()) {
+                    const tri_h = @max(@as(u32, 4), lh / 2);
+                    const tri_w = tri_h / 2;
+                    const tx = inner_right -| tri_w -| 2;
+                    const t0 = ty +| (lh -| tri_h) / 2;
+                    painter.fillTriangle(tx, t0, tx, t0 +| tri_h, tx +| tri_w, t0 +| tri_h / 2, ink);
                 }
             }
             row += 1;
@@ -910,7 +913,7 @@ fn sampleItems() [4]Item {
         .{ .menu_item = .{ .label = "&Cut", .action = cmAction } },
         .{ .menu_item = .{ .label = "C&opy", .action = cmAction } },
         .{ .menu_item = .{ .separator = true } },
-        .{ .menu_item = .{ .label = "&Paste", .action = cmAction }, .cap = 5 }, // cap-gated
+        .{ .menu_item = .{ .label = "&Paste", .action = cmAction }, .cap = @fromBackingInt(@intCast(5)) }, // cap-gated
     };
 }
 
@@ -928,9 +931,9 @@ test "ContextMenu: init highlights the first selectable row" {
 test "ContextMenu: maps to WidgetKind.context_menu (native TrackPopupMenu mapping)" {
     const items = sampleItems();
     var cm = ContextMenu.init(&items);
-    try testing.expect(cm.control.vtable.widget != null);
-    const wgt = cm.control.vtable.widget.?(&cm.control);
-    try testing.expectEqual(core.WidgetKind.context_menu, wgt.kind);
+    try testing.expect(cm.control.hasNativeWidget());
+    const wgt = cm.control.nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.context_menu, wgt.kind());
 }
 
 test "ContextMenu: move skips separators and wraps" {
@@ -961,7 +964,7 @@ test "ContextMenu: activate fires the highlighted leaf's action and is cap-check
     try testing.expect(!cm2.activate(.{})); // cap 5 not held ⇒ denied, fires nothing
     try testing.expectEqual(@as(u32, 0), cm_fired);
     try testing.expect(!cm2.activated);
-    try testing.expect(cm2.activate(.{ .held = &.{5} })); // holding cap 5 ⇒ fires
+    try testing.expect(cm2.activate(.{ .held = &.{@fromBackingInt(@intCast(5))} })); // holding cap 5 ⇒ fires
     try testing.expectEqual(@as(u32, 1), cm_fired);
 }
 
@@ -970,19 +973,20 @@ test "ContextMenu: activating a separator-highlighted row fires nothing" {
     var cm = ContextMenu.init(&items);
     cm.highlight = 2; // the separator
     cm_fired = 0;
-    try testing.expect(!cm.activate(.{ .held = &.{5} }));
+    try testing.expect(!cm.activate(.{ .held = &.{@fromBackingInt(@intCast(5))} }));
     try testing.expectEqual(@as(u32, 0), cm_fired);
 }
 
-test "ContextMenu: onKey routes arrows to move, Enter to activate" {
+test "ContextMenu: the generic key handler moves on arrows and fires on Enter" {
     const items = sampleItems();
     var cm = ContextMenu.init(&items);
     cm_fired = 0;
-    try testing.expect(!cm.onKey(KS.down, .{})); // Down → 1 (no fire)
+    try testing.expect(cm.control.keystroke(Keystroke.key(.arrow_down))); // Down → 1 (no fire)
     try testing.expectEqual(@as(usize, 1), cm.highlight);
-    try testing.expect(!cm.onKey(KS.up, .{})); // Up → 0
+    try testing.expect(cm.control.keystroke(Keystroke.key(.arrow_up))); // Up → 0
     try testing.expectEqual(@as(usize, 0), cm.highlight);
-    try testing.expect(cm.onKey('\r', .{})); // Enter → fire "Cut"
+    try testing.expectEqual(@as(u32, 0), cm_fired);
+    try testing.expect(cm.control.keystroke(Keystroke.key(.enter))); // Enter → fire "Cut"
     try testing.expectEqual(@as(u32, 1), cm_fired);
 }
 
@@ -1000,9 +1004,8 @@ test "ContextMenu: rectFor sizes to the widest label + border, anchored + clampe
 }
 
 test "ContextMenu: renders a bordered list, the highlighted row in accent (ascii7)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     const items = sampleItems();
     var cm = ContextMenu.init(&items);
@@ -1062,7 +1065,7 @@ test "ContextMenu a11y: leaf items carry invoke verb gated by their cap" {
     // "Paste" (cap 5) → 1 action, verb=invoke, cap=5
     try testing.expectEqual(@as(usize, 1), kids[2].actions.len);
     try testing.expectEqual(core.Verb.invoke, kids[2].actions[0].verb);
-    try testing.expectEqual(@as(core.Cap, 5), kids[2].actions[0].cap);
+    try testing.expectEqual(@as(core.Cap, @fromBackingInt(@intCast(5))), kids[2].actions[0].cap);
 }
 
 test "ContextMenu a11y: branch item carries scroll verb (submenu-open), no-action item has no actions" {
@@ -1088,7 +1091,7 @@ test "ContextMenu a11y: semantic projection emits one menuitem per non-separator
     const items = sampleItems();
     var cm = ContextMenu.init(&items);
     var v = semantic.SemanticText{};
-    semantic.semanticView(&cm.control, .{ .caps = .{ .held = &.{5} }, .host_focused = true, .overlay = null }, &v);
+    semantic.semanticView(&cm.control, .{ .caps = .{ .held = &.{@fromBackingInt(@intCast(5))} }, .host_focused = true, .overlay = null }, &v);
     const out = v.slice();
     // The list root appears first, then 3 menuitem children indented.
     try testing.expect(std.mem.find(u8, out, "list") != null);
@@ -1103,7 +1106,7 @@ test "ContextMenu a11y: semantic projection emits one menuitem per non-separator
 
 test "ContextMenu a11y: revert-proof — without the stubs, no menuitem nodes appear" {
     // This test documents what the old behavior was (childrenFn returned &.{}).
-    // We prove the stubs ARE there by checking kids.len > 0; if someone removes buildSemNodes()
+    // We prove the stubs ARE there by checking kids.len > 0; if someone removes deriveSemFace()
     // the count drops to 0 and this test fails — demonstrating the guard.
     const items = sampleItems();
     var cm = ContextMenu.init(&items);
@@ -1222,7 +1225,7 @@ const sub_children_global = [_]menu.MenuItem{
 const branch_items_global = [_]Item{
     .{ .menu_item = .{ .label = "&Edit", .children = &sub_children_global } }, // branch, PUBLIC
     .{ .menu_item = .{ .label = "&View", .action = cmAction } }, // leaf, PUBLIC
-    .{ .menu_item = .{ .label = "&Format", .children = &sub_children_global }, .cap = 7 }, // branch, cap=7
+    .{ .menu_item = .{ .label = "&Format", .children = &sub_children_global }, .cap = @fromBackingInt(@intCast(7)) }, // branch, cap=7
 };
 const sub_children_global_items = [_]Item{
     .{ .menu_item = sub_children_global[0] },
@@ -1287,26 +1290,8 @@ test "ContextMenu submenu: cap-denied branch stays closed" {
     try testing.expectEqual(@as(usize, 1), layer.count); // only the parent
 
     // With cap 7: succeeds.
-    try testing.expect(cm.openSubmenu(&child_cm, &child_buf, &layer, parent_rect, bounds, .{ .held = &.{7} }));
+    try testing.expect(cm.openSubmenu(&child_cm, &child_buf, &layer, parent_rect, bounds, .{ .held = &.{@fromBackingInt(@intCast(7))} }));
     try testing.expectEqual(@as(usize, 2), layer.count);
-}
-
-test "ContextMenu submenu: closeSubmenu removes the child from the overlay" {
-    const bounds = Size{ .w = 60, .h = 20 };
-    var cm = ContextMenu.init(&branch_items_global);
-
-    var layer = OverlayLayer{};
-    const parent_rect = ContextMenu.rectFor(&branch_items_global, 2, 2, bounds);
-    _ = try layer.push(&cm.control, parent_rect, null);
-
-    var child_cm: ContextMenu = undefined;
-    var child_buf: [MAX_SUB_ITEMS]Item = undefined;
-    try testing.expect(cm.openSubmenu(&child_cm, &child_buf, &layer, parent_rect, bounds, .{}));
-    try testing.expectEqual(@as(usize, 2), layer.count);
-
-    ContextMenu.closeSubmenu(&child_cm, &layer);
-    try testing.expectEqual(@as(usize, 1), layer.count); // parent still in overlay
-    try testing.expectEqual(&cm.control, layer.top().?);
 }
 
 test "ContextMenu submenu: openSubmenu on a leaf (no children) returns false" {
@@ -1324,63 +1309,39 @@ test "ContextMenu submenu: openSubmenu on a leaf (no children) returns false" {
     try testing.expectEqual(@as(usize, 1), layer.count);
 }
 
-test "ContextMenu submenu: onKeyInOverlay Right-arrow opens branch, Left-arrow closes it" {
+test "ContextMenu keyboard: Right and Enter open a branch (no leaf fires), Left backs out of the child, Enter on a leaf fires and closes the cascade" {
     const bounds = Size{ .w = 60, .h = 20 };
-    var cm = ContextMenu.init(&branch_items_global);
-
+    var cm = ContextMenu.init(&branch_items_global); // highlight 0: "Edit", a branch
+    var cascade = ContextMenu.Cascade(2){};
+    cm.submenu = cascade.hook();
     var layer = OverlayLayer{};
-    const parent_rect = ContextMenu.rectFor(&branch_items_global, 2, 2, bounds);
-    _ = try layer.push(&cm.control, parent_rect, null);
+    layer.bounds = bounds;
+    try cm.open(&layer, null, 2, 2);
+    const child = &cascade.children[0];
+    sub_fired = 0;
+    cm_fired = 0;
 
-    var child_cm: ContextMenu = undefined;
-    var child_buf: [MAX_SUB_ITEMS]Item = undefined;
-
-    // Right-arrow: opens the submenu.
-    _ = cm.onKeyInOverlay(KS.right, .{}, &child_cm, &child_buf, &layer, parent_rect, bounds);
+    // Right opens the branch's submenu.
+    try testing.expect(cm.control.keystroke(Keystroke.key(.arrow_right)));
     try testing.expectEqual(@as(usize, 2), layer.count);
-    try testing.expectEqual(&child_cm.control, layer.top().?);
+    try testing.expectEqual(&child.control, layer.top().?);
 
-    // Left-arrow: closes the child.
-    _ = cm.onKeyInOverlay(KS.left, .{}, &child_cm, &child_buf, &layer, parent_rect, bounds);
+    // Left in the child backs out to the parent.
+    try testing.expect(child.control.keystroke(Keystroke.key(.arrow_left)));
     try testing.expectEqual(@as(usize, 1), layer.count);
     try testing.expectEqual(&cm.control, layer.top().?);
-}
 
-test "ContextMenu submenu: onKeyInOverlay Enter on a branch opens submenu (no leaf fired)" {
-    const bounds = Size{ .w = 60, .h = 20 };
-    var cm = ContextMenu.init(&branch_items_global); // highlight=0, "Edit" is a branch
+    // Enter on a branch opens it too, and fires no leaf.
+    try testing.expect(cm.control.keystroke(Keystroke.key(.enter)));
+    try testing.expectEqual(@as(u32, 0), sub_fired + cm_fired);
+    try testing.expectEqual(@as(usize, 2), layer.count);
+    try testing.expect(child.control.keystroke(Keystroke.key(.arrow_left)));
 
-    var layer = OverlayLayer{};
-    const parent_rect = ContextMenu.rectFor(&branch_items_global, 2, 2, bounds);
-    _ = try layer.push(&cm.control, parent_rect, null);
-
-    var child_cm: ContextMenu = undefined;
-    var child_buf: [MAX_SUB_ITEMS]Item = undefined;
-
-    sub_fired = 0;
-    const result = cm.onKeyInOverlay('\r', .{}, &child_cm, &child_buf, &layer, parent_rect, bounds);
-    try testing.expect(!result); // false: submenu opened, no leaf action fired
-    try testing.expectEqual(@as(u32, 0), sub_fired);
-    try testing.expectEqual(@as(usize, 2), layer.count); // child pushed
-}
-
-test "ContextMenu submenu: onKeyInOverlay Enter on a leaf fires action and returns true" {
-    const bounds = Size{ .w = 60, .h = 20 };
-    var cm = ContextMenu.init(&branch_items_global);
-    cm.highlight = 1; // "&View" — leaf
-
-    var layer = OverlayLayer{};
-    const parent_rect = ContextMenu.rectFor(&branch_items_global, 2, 2, bounds);
-    _ = try layer.push(&cm.control, parent_rect, null);
-
-    var child_cm: ContextMenu = undefined;
-    var child_buf: [MAX_SUB_ITEMS]Item = undefined;
-
-    cm_fired = 0;
-    const result = cm.onKeyInOverlay('\r', .{}, &child_cm, &child_buf, &layer, parent_rect, bounds);
-    try testing.expect(result); // true: leaf fired
+    // Enter on the leaf "View" fires its action and closes the whole menu.
+    cm.move(1);
+    try testing.expect(cm.control.keystroke(Keystroke.key(.enter)));
     try testing.expectEqual(@as(u32, 1), cm_fired);
-    try testing.expectEqual(@as(usize, 1), layer.count); // no child pushed
+    try testing.expectEqual(@as(usize, 0), layer.count);
 }
 
 // Helper for the 01M28K3BR regression test below: calls `openSubmenu` from ITS OWN stack frame so that
@@ -1487,9 +1448,8 @@ test "ContextMenu submenu: subRectFor anchors child to the right of parent" {
 }
 
 test "ContextMenu submenu: branch indicator renders `>` in ascii7 mode" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var cm = ContextMenu.init(&branch_items_global);
     const bounds = Size{ .w = 60, .h = 20 };
@@ -1511,41 +1471,24 @@ test "ContextMenu submenu: branch indicator renders `>` in ascii7 mode" {
 // ── native pixel paint — the raised popup panel + selection highlight (rendering Projection 2) ──────
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
 const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .blue,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-fn rgbaOf(c: Color, is_bg: bool) Rgba {
-    return palette[paletteIndex(c, is_bg)];
-}
 
 test "ContextMenu native paint: a RAISED panel + an accent-filled selection-highlight row" {
     const items = sampleItems(); // highlight starts on row 0 ("Cut")
     var cm = ContextMenu.init(&items);
-    cm.control.native_paint = true;
     cm.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 80 };
     var ps = try PixelSurface.init(testing.allocator, 120, 80);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 80 });
-    cm.control.paint(&painter, cm.control.rect, &native_test_theme);
+    cm.control.paint(&painter, cm.control.rect, &pxt.native_theme);
 
-    const lit = rgbaOf(.cyan, false); // bevel_light (raised top/left)
+    const lit = pxt.rgbaOf(.cyan, false); // bevel_light (raised top/left)
     const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct); // calculated shadow (raised bottom/right)
     // Raised panel: top-left lit, bottom-right shadow.
     try testing.expectEqual(lit, ps.get(0, 0));
     try testing.expectEqual(shadow, ps.get(119, 79));
     // The highlighted row 0 carries an accent fill. Scan the first row's inner band for an accent pixel.
-    const accent = rgbaOf(.yellow, true);
+    const accent = pxt.rgbaOf(.yellow, true);
     const pad: u32 = 2 + 4; // bevel_width + control_pad
     var found = false;
     var x: u32 = pad;
@@ -1561,31 +1504,19 @@ test "ContextMenu native paint: a RAISED panel + an accent-filled selection-high
 test "ContextMenu native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
     const items = sampleItems();
     var cm = ContextMenu.init(&items);
-    cm.control.native_paint = true;
     cm.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 80 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .blue,
-        .bevel_light = .white,
-        .bevel_dark = .black,
-    };
-    try testing.expect(!cm.control.paintEngages(&cell_only));
+    try testing.expect(!cm.control.paintEngages(&pxt.cell_only_theme));
     var ps = try PixelSurface.init(testing.allocator, 120, 80);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 80 });
-    cm.control.paint(&painter, cm.control.rect, &cell_only); // must not crash
+    cm.control.paint(&painter, cm.control.rect, &pxt.cell_only_theme); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
 test "ContextMenu native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
-    const items = sampleItems(); // native_paint = false (default)
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
+    const items = sampleItems();
     var cm = ContextMenu.init(&items);
     var layer = OverlayLayer{};
     const r = ContextMenu.rectFor(&items, 0, 0, .{ .w = 20, .h = 10 });
@@ -1600,34 +1531,36 @@ test "ContextMenu native paint: the CELL render is UNCHANGED by the paint slot (
 
 // ── per-child cap attenuation (the membrane down the menu tree) ─────────────────────────────────────
 // A branch's cap-carrying `sub_items` are attenuated against the branch's own cap on open: a child may
-// require AT MOST the parent's authority; an over-broad (forged) child is rejected to UNREACHABLE.
+// require AT MOST the parent's authority; an over-broad (forged) child is rejected to a null cap.
 
 // A cap-carrying submenu under a branch gated by cap=7.
 //   "InScope" cap=7        → ⊆ parent(7) → honored (7)
 //   "Public"  cap=PUBLIC   → PUBLIC ⊆ all → honored (PUBLIC)
-//   "Forged"  cap=9        → ⊄ parent(7) → REJECTED → UNREACHABLE
+//   "Forged"  cap=9        → ⊄ parent(7) → REJECTED → null (never invocable)
 const att_sub_items = [_]Item{
-    .{ .menu_item = .{ .label = "InScope", .action = subAction }, .cap = 7 },
+    .{ .menu_item = .{ .label = "InScope", .action = subAction }, .cap = @fromBackingInt(@intCast(7)) },
     .{ .menu_item = .{ .label = "Public", .action = subAction }, .cap = core.PUBLIC },
-    .{ .menu_item = .{ .label = "Forged", .action = subAction }, .cap = 9 },
+    .{ .menu_item = .{ .label = "Forged", .action = subAction }, .cap = @fromBackingInt(@intCast(9)) },
 };
 const att_branch_items = [_]Item{
-    .{ .menu_item = .{ .label = "&Tools" }, .cap = 7, .sub_items = &att_sub_items }, // branch via sub_items
+    .{ .menu_item = .{ .label = "&Tools" }, .cap = @fromBackingInt(@intCast(7)), .sub_items = &att_sub_items }, // branch via sub_items
 };
 
 test "ContextMenu attenuation: capSubset + attenuateChildCap honor PUBLIC/self, reject over-broad" {
     // capSubset: the opaque single-token lattice — PUBLIC is bottom, a cap ⊆ itself, others incomparable.
-    try testing.expect(capSubset(core.PUBLIC, 7)); // PUBLIC ⊆ anything
-    try testing.expect(capSubset(7, 7)); // reflexive
-    try testing.expect(!capSubset(9, 7)); // distinct non-public ⇒ incomparable ⇒ over-broad
+    try testing.expect(capSubset(core.PUBLIC, @fromBackingInt(@intCast(7)))); // PUBLIC ⊆ anything
+    try testing.expect(capSubset(@fromBackingInt(@intCast(7)), @fromBackingInt(@intCast(7)))); // reflexive
+    try testing.expect(!capSubset(@fromBackingInt(@intCast(9)), @fromBackingInt(@intCast(7)))); // distinct non-public ⇒ incomparable ⇒ over-broad
     try testing.expect(capSubset(core.PUBLIC, core.PUBLIC));
-    // attenuateChildCap: honored ⇒ child's cap unchanged; over-broad ⇒ UNREACHABLE.
-    try testing.expectEqual(@as(Cap, 7), attenuateChildCap(7, 7));
-    try testing.expectEqual(@as(Cap, core.PUBLIC), attenuateChildCap(7, core.PUBLIC));
-    try testing.expectEqual(UNREACHABLE, attenuateChildCap(7, 9));
+    // attenuateChildCap: honored ⇒ child's cap unchanged; over-broad ⇒ null.
+    try testing.expectEqual(@as(?Cap, @fromBackingInt(@intCast(7))), attenuateChildCap(@fromBackingInt(@intCast(7)), @fromBackingInt(@intCast(7))));
+    try testing.expectEqual(@as(?Cap, core.PUBLIC), attenuateChildCap(@fromBackingInt(@intCast(7)), core.PUBLIC));
+    try testing.expectEqual(@as(?Cap, null), attenuateChildCap(@fromBackingInt(@intCast(7)), @fromBackingInt(@intCast(9))));
+    try testing.expectEqual(@as(?Cap, null), attenuateChildCap(null, core.PUBLIC)); // a never-invocable parent delegates nothing
+    try testing.expectEqual(@as(?Cap, null), attenuateChildCap(@fromBackingInt(@intCast(7)), null));
     // A PUBLIC parent can delegate ONLY PUBLIC (it holds no real authority to grant).
-    try testing.expectEqual(@as(Cap, core.PUBLIC), attenuateChildCap(core.PUBLIC, core.PUBLIC));
-    try testing.expectEqual(UNREACHABLE, attenuateChildCap(core.PUBLIC, 7));
+    try testing.expectEqual(@as(?Cap, core.PUBLIC), attenuateChildCap(core.PUBLIC, core.PUBLIC));
+    try testing.expectEqual(@as(?Cap, null), attenuateChildCap(core.PUBLIC, @fromBackingInt(@intCast(7))));
 }
 
 test "ContextMenu attenuation: sub_items child caps are attenuated against the branch cap on open" {
@@ -1642,12 +1575,12 @@ test "ContextMenu attenuation: sub_items child caps are attenuated against the b
 
     // The branch cap (7) gates the open.
     try testing.expect(!cm.openSubmenu(&child_cm, &child_buf, &layer, parent_rect, bounds, .{}));
-    try testing.expect(cm.openSubmenu(&child_cm, &child_buf, &layer, parent_rect, bounds, .{ .held = &.{7} }));
+    try testing.expect(cm.openSubmenu(&child_cm, &child_buf, &layer, parent_rect, bounds, .{ .held = &.{@fromBackingInt(@intCast(7))} }));
     try testing.expectEqual(@as(usize, 3), child_cm.items.len);
-    // InScope(7) honored, Public(0) honored, Forged(9) → UNREACHABLE.
-    try testing.expectEqual(@as(Cap, 7), child_cm.items[0].cap);
-    try testing.expectEqual(@as(Cap, core.PUBLIC), child_cm.items[1].cap);
-    try testing.expectEqual(UNREACHABLE, child_cm.items[2].cap);
+    // InScope(7) honored, Public(0) honored, Forged(9) → null.
+    try testing.expectEqual(@as(?Cap, @fromBackingInt(@intCast(7))), child_cm.items[0].cap);
+    try testing.expectEqual(@as(?Cap, core.PUBLIC), child_cm.items[1].cap);
+    try testing.expectEqual(@as(?Cap, null), child_cm.items[2].cap);
 }
 
 test "ContextMenu attenuation: a forged (over-broad) child cannot be invoked even holding its declared cap" {
@@ -1658,19 +1591,19 @@ test "ContextMenu attenuation: a forged (over-broad) child cannot be invoked eve
     _ = try layer.push(&cm.control, parent_rect, null);
     var child_cm: ContextMenu = undefined;
     var child_buf: [MAX_SUB_ITEMS]Item = undefined;
-    try testing.expect(cm.openSubmenu(&child_cm, &child_buf, &layer, parent_rect, bounds, .{ .held = &.{7} }));
+    try testing.expect(cm.openSubmenu(&child_cm, &child_buf, &layer, parent_rect, bounds, .{ .held = &.{@fromBackingInt(@intCast(7))} }));
 
     sub_fired = 0;
-    child_cm.highlight = 2; // "Forged" → attenuated to UNREACHABLE
+    child_cm.highlight = 2; // "Forged" → attenuated to a null cap
     // Holding its ORIGINAL declared cap (9) must NOT fire it — the membrane rewrote the effective cap.
-    try testing.expect(!child_cm.activate(.{ .held = &.{9} }));
-    // Even a malformed CapSet that holds the UNREACHABLE sentinel must NOT fire it (defensive guard).
-    try testing.expect(!child_cm.activate(.{ .held = &.{UNREACHABLE} }));
+    try testing.expect(!child_cm.activate(.{ .held = &.{@fromBackingInt(@intCast(9))} }));
+    // No cap at all can fire it: the row has none (null), not a reserved value a CapSet could hold.
+    try testing.expect(!child_cm.activate(.{ .held = &.{ @fromBackingInt(@intCast(7)), @fromBackingInt(@intCast(9)), core.PUBLIC, @fromBackingInt(@intCast(std.math.maxInt(u16))) } }));
     try testing.expectEqual(@as(u32, 0), sub_fired);
 
     // The honored in-scope child (cap 7) DOES fire when its cap is held.
     child_cm.highlight = 0; // "InScope"
-    try testing.expect(child_cm.activate(.{ .held = &.{7} }));
+    try testing.expect(child_cm.activate(.{ .held = &.{@fromBackingInt(@intCast(7))} }));
     try testing.expectEqual(@as(u32, 1), sub_fired);
 
     // The PUBLIC child fires with no caps held at all.
@@ -1684,7 +1617,7 @@ test "ContextMenu attenuation: empty sub_items is NOT a branch (no submenu opens
     const bounds = Size{ .w = 60, .h = 20 };
     // sub_items explicitly empty AND no neutral children ⇒ a plain (cap-gated) leaf/no-op, not a branch.
     const items = [_]Item{
-        .{ .menu_item = .{ .label = "Empty" }, .cap = 3, .sub_items = &.{} },
+        .{ .menu_item = .{ .label = "Empty" }, .cap = @fromBackingInt(@intCast(3)), .sub_items = &.{} },
     };
     try testing.expect(!items[0].isBranch());
     var cm = ContextMenu.init(&items);
@@ -1694,7 +1627,7 @@ test "ContextMenu attenuation: empty sub_items is NOT a branch (no submenu opens
     var child_cm: ContextMenu = undefined;
     var child_buf: [MAX_SUB_ITEMS]Item = undefined;
     // Not a branch ⇒ openSubmenu refuses even with the cap held; nothing is pushed.
-    try testing.expect(!cm.openSubmenu(&child_cm, &child_buf, &layer, parent_rect, bounds, .{ .held = &.{3} }));
+    try testing.expect(!cm.openSubmenu(&child_cm, &child_buf, &layer, parent_rect, bounds, .{ .held = &.{@fromBackingInt(@intCast(3))} }));
     try testing.expectEqual(@as(usize, 1), layer.count);
 }
 
@@ -1706,26 +1639,26 @@ test "ContextMenu attenuation: openSubmenu writes attenuated COPIES into the cal
     _ = try layer.push(&cm.control, parent_rect, null);
     var child_cm: ContextMenu = undefined;
     var child_buf: [MAX_SUB_ITEMS]Item = undefined;
-    try testing.expect(cm.openSubmenu(&child_cm, &child_buf, &layer, parent_rect, bounds, .{ .held = &.{7} }));
+    try testing.expect(cm.openSubmenu(&child_cm, &child_buf, &layer, parent_rect, bounds, .{ .held = &.{@fromBackingInt(@intCast(7))} }));
     // The child's items alias the caller's scratch buffer (the attenuated copies live there) —
     // NOT the source att_sub_items. So child storage + the buffer must outlive the open submenu.
     try testing.expect(child_cm.items.ptr == @as([*]const Item, &child_buf));
     // The source declarations are UNMUTATED (attenuation never writes back into sub_items).
-    try testing.expectEqual(@as(Cap, 9), att_sub_items[2].cap); // "Forged" still carries its declared 9
+    try testing.expectEqual(@as(Cap, @fromBackingInt(@intCast(9))), att_sub_items[2].cap); // "Forged" still carries its declared 9
 }
 
 // ── deep nesting: the membrane composes down the tree (red-team deep-nesting) ────────────────────────
 // Shared grandchildren: one PUBLIC, one cap=7.
 const gc_items = [_]Item{
     .{ .menu_item = .{ .label = "GcPublic", .action = subAction }, .cap = core.PUBLIC },
-    .{ .menu_item = .{ .label = "GcCap7", .action = subAction }, .cap = 7 },
+    .{ .menu_item = .{ .label = "GcCap7", .action = subAction }, .cap = @fromBackingInt(@intCast(7)) },
 };
 // Path A — authority PRESERVED: GP(7) → Mid(7, honored) → grandchildren attenuated vs 7.
 const mid_items_keep = [_]Item{
-    .{ .menu_item = .{ .label = "MidCap7" }, .cap = 7, .sub_items = &gc_items },
+    .{ .menu_item = .{ .label = "MidCap7" }, .cap = @fromBackingInt(@intCast(7)), .sub_items = &gc_items },
 };
 const gp_items_keep = [_]Item{
-    .{ .menu_item = .{ .label = "&GPK" }, .cap = 7, .sub_items = &mid_items_keep },
+    .{ .menu_item = .{ .label = "&GPK" }, .cap = @fromBackingInt(@intCast(7)), .sub_items = &mid_items_keep },
 };
 // Path B — authority NARROWED at the intermediate: GP(7) → Mid(PUBLIC, honored→PUBLIC) → grandchildren
 // attenuated vs PUBLIC, so a cap=7 grandchild is now over-broad (the narrowing composed downward).
@@ -1733,7 +1666,7 @@ const mid_items_narrow = [_]Item{
     .{ .menu_item = .{ .label = "MidPublic" }, .cap = core.PUBLIC, .sub_items = &gc_items },
 };
 const gp_items_narrow = [_]Item{
-    .{ .menu_item = .{ .label = "&GPN" }, .cap = 7, .sub_items = &mid_items_narrow },
+    .{ .menu_item = .{ .label = "&GPN" }, .cap = @fromBackingInt(@intCast(7)), .sub_items = &mid_items_narrow },
 };
 
 test "ContextMenu attenuation: deep nesting preserves authority when each level matches the parent cap" {
@@ -1746,18 +1679,39 @@ test "ContextMenu attenuation: deep nesting preserves authority when each level 
     // Level 2: Mid declared cap=7 ⊆ GP(7) → honored as 7.
     var mid: ContextMenu = undefined;
     var mid_buf: [MAX_SUB_ITEMS]Item = undefined;
-    try testing.expect(gp.openSubmenu(&mid, &mid_buf, &layer, gp_rect, bounds, .{ .held = &.{7} }));
-    try testing.expectEqual(@as(Cap, 7), mid.items[0].cap);
+    try testing.expect(gp.openSubmenu(&mid, &mid_buf, &layer, gp_rect, bounds, .{ .held = &.{@fromBackingInt(@intCast(7))} }));
+    try testing.expectEqual(@as(Cap, @fromBackingInt(@intCast(7))), mid.items[0].cap);
     try testing.expect(mid.items[0].isBranch());
 
     // Level 3: opening Mid (effective cap 7) attenuates grandchildren vs 7.
     const mid_rect = ContextMenu.subRectFor(mid.items, gp_rect, 0, bounds);
     var leaf: ContextMenu = undefined;
     var leaf_buf: [MAX_SUB_ITEMS]Item = undefined;
-    try testing.expect(mid.openSubmenu(&leaf, &leaf_buf, &layer, mid_rect, bounds, .{ .held = &.{7} }));
+    try testing.expect(mid.openSubmenu(&leaf, &leaf_buf, &layer, mid_rect, bounds, .{ .held = &.{@fromBackingInt(@intCast(7))} }));
     try testing.expectEqual(@as(usize, 2), leaf.items.len);
-    try testing.expectEqual(@as(Cap, core.PUBLIC), leaf.items[0].cap); // GcPublic honored
-    try testing.expectEqual(@as(Cap, 7), leaf.items[1].cap); // GcCap7 honored (7 ⊆ 7)
+    try testing.expectEqual(@as(?Cap, core.PUBLIC), leaf.items[0].cap); // GcPublic honored
+    try testing.expectEqual(@as(Cap, @fromBackingInt(@intCast(7))), leaf.items[1].cap); // GcCap7 honored (7 ⊆ 7)
+}
+
+test "ContextMenu submenu: reopening a child that has its own open grandchild closes the grandchild too (b11 A2)" {
+    const bounds = Size{ .w = 80, .h = 30 };
+    const caps7 = CapSet{ .held = &.{@fromBackingInt(@intCast(7))} };
+    var gp = ContextMenu.init(&gp_items_keep);
+    var layer = OverlayLayer{};
+    const gp_rect = ContextMenu.rectFor(&gp_items_keep, 1, 1, bounds);
+    _ = try layer.push(&gp.control, gp_rect, null);
+    var mid: ContextMenu = undefined;
+    var mid_buf: [MAX_SUB_ITEMS]Item = undefined;
+    try testing.expect(gp.openSubmenu(&mid, &mid_buf, &layer, gp_rect, bounds, caps7));
+    const mid_rect = ContextMenu.subRectFor(mid.items, gp_rect, 0, bounds);
+    var leaf: ContextMenu = undefined;
+    var leaf_buf: [MAX_SUB_ITEMS]Item = undefined;
+    try testing.expect(mid.openSubmenu(&leaf, &leaf_buf, &layer, mid_rect, bounds, caps7));
+    try testing.expectEqual(@as(usize, 3), layer.count);
+    // Reopen Mid from GP: Mid's grandchild must not stay behind, anchored to a re-inited Mid that no longer knows it.
+    try testing.expect(gp.openSubmenu(&mid, &mid_buf, &layer, gp_rect, bounds, caps7));
+    try testing.expect(!layer.contains(&leaf.control));
+    try testing.expectEqual(@as(usize, 2), layer.count);
 }
 
 test "ContextMenu attenuation: narrowing an intermediate restricts the whole subtree below it" {
@@ -1770,8 +1724,8 @@ test "ContextMenu attenuation: narrowing an intermediate restricts the whole sub
     // Level 2: Mid declared PUBLIC ⊆ GP(7) → honored as PUBLIC (the intermediate narrowed itself).
     var mid: ContextMenu = undefined;
     var mid_buf: [MAX_SUB_ITEMS]Item = undefined;
-    try testing.expect(gp.openSubmenu(&mid, &mid_buf, &layer, gp_rect, bounds, .{ .held = &.{7} }));
-    try testing.expectEqual(@as(Cap, core.PUBLIC), mid.items[0].cap);
+    try testing.expect(gp.openSubmenu(&mid, &mid_buf, &layer, gp_rect, bounds, .{ .held = &.{@fromBackingInt(@intCast(7))} }));
+    try testing.expectEqual(@as(?Cap, core.PUBLIC), mid.items[0].cap);
 
     // Level 3: Mid's effective cap is PUBLIC, so it can open with NO cap and can delegate ONLY PUBLIC.
     const mid_rect = ContextMenu.subRectFor(mid.items, gp_rect, 0, bounds);
@@ -1779,8 +1733,8 @@ test "ContextMenu attenuation: narrowing an intermediate restricts the whole sub
     var leaf_buf: [MAX_SUB_ITEMS]Item = undefined;
     try testing.expect(mid.openSubmenu(&leaf, &leaf_buf, &layer, mid_rect, bounds, .{}));
     try testing.expectEqual(@as(usize, 2), leaf.items.len);
-    try testing.expectEqual(@as(Cap, core.PUBLIC), leaf.items[0].cap); // GcPublic ⊆ PUBLIC → honored
-    try testing.expectEqual(UNREACHABLE, leaf.items[1].cap); // GcCap7 ⊄ PUBLIC → rejected (narrowing composed)
+    try testing.expectEqual(@as(?Cap, core.PUBLIC), leaf.items[0].cap); // GcPublic ⊆ PUBLIC → honored
+    try testing.expectEqual(@as(?Cap, null), leaf.items[1].cap); // GcCap7 ⊄ PUBLIC → rejected (narrowing composed)
 }
 
 // ── pointer input in the cell projection (01M93RT8J) ────────────────────────────────────────────
@@ -1789,7 +1743,8 @@ const pointer_mod = @import("../input/pointer.zig");
 /// A menu open in `layer` at (10, 5), arranged (what a composited frame does), under a bare root.
 fn pointerMenuScene(cm: *ContextMenu, layer: *OverlayLayer, root: *Control, items: []const Item) !Rect {
     const bounds = Size{ .w = 80, .h = 24 };
-    try cm.open(layer, null, 10, 5, bounds);
+    layer.bounds = bounds;
+    try cm.open(layer, null, 10, 5);
     const r = ContextMenu.rectFor(items, 10, 5, bounds);
     cm.control.arrange(r);
     _ = root;
@@ -1849,7 +1804,7 @@ test "ContextMenu pointer: a cap-denied leaf fires nothing and the menu stays op
     _ = pressAt(&router, scene, r.x + 2, r.y + 4); // "Paste", cap 5, menu holds none
     try testing.expectEqual(@as(u32, 0), cm_fired);
     try testing.expectEqual(@as(usize, 1), layer.count);
-    cm.invoke_caps = .{ .held = &.{5} };
+    cm.invoke_caps = .{ .held = &.{@fromBackingInt(@intCast(5))} };
     _ = pressAt(&router, scene, r.x + 2, r.y + 3); // separator
     _ = pressAt(&router, scene, r.x, r.y + 2); // left border
     try testing.expectEqual(@as(u32, 0), cm_fired);
@@ -1866,7 +1821,8 @@ test "ContextMenu pointer: a press on a branch opens the cascade; a press on the
     var cascade = ContextMenu.Cascade(2){};
     cm.submenu = cascade.hook();
     var layer = OverlayLayer{};
-    try cm.open(&layer, null, 2, 2, bounds);
+    layer.bounds = bounds;
+    try cm.open(&layer, null, 2, 2);
     const r = ContextMenu.rectFor(&branch_items_global, 2, 2, bounds);
     cm.control.arrange(r);
     var router = pointer_mod.PointerRouter{};
@@ -1890,7 +1846,8 @@ test "ContextMenu pointer: a root leaf firing while a cascade child is open clos
     var cascade = ContextMenu.Cascade(2){};
     cm.submenu = cascade.hook();
     var layer = OverlayLayer{};
-    try cm.open(&layer, null, 2, 2, bounds);
+    layer.bounds = bounds;
+    try cm.open(&layer, null, 2, 2);
     const r = ContextMenu.rectFor(&branch_items_global, 2, 2, bounds);
     cm.control.arrange(r);
     var router = pointer_mod.PointerRouter{};
@@ -1941,7 +1898,8 @@ test "OverlayLayer dismiss_on_outside: only flagged entries close, and a cascade
     cm.submenu = cascade.hook();
     var layer = OverlayLayer{};
     _ = try layer.push(&plain.control, .{ .x = 40, .y = 15, .w = 5, .h = 3 }, null); // unflagged, stays
-    try cm.open(&layer, null, 2, 2, bounds);
+    layer.bounds = bounds;
+    try cm.open(&layer, null, 2, 2);
     try testing.expect(layer.setDismissOnOutside(&cm.control, true));
     try testing.expect(cm.openFromKeyboard());
     try testing.expect(layer.dismissesOnOutside(&cascade.children[0].control));
@@ -1951,4 +1909,257 @@ test "OverlayLayer dismiss_on_outside: only flagged entries close, and a cascade
     try testing.expect(res.consumed);
     try testing.expectEqual(@as(usize, 1), layer.count);
     try testing.expectEqual(&plain.control, layer.top().?);
+}
+
+test "ContextMenu: takes Keystrokes" {
+    const items = sampleItems();
+    const cm = ContextMenu.init(&items);
+    try testing.expect(cm.control.on_keystroke != null);
+}
+
+test "ContextMenu: Space (text) activates the highlighted leaf" {
+    const items = sampleItems();
+    var cm = ContextMenu.init(&items);
+    cm_fired = 0;
+    try testing.expect(cm.control.keystroke(Keystroke.char(' ')));
+    try testing.expectEqual(@as(u32, 1), cm_fired);
+}
+
+test "ContextMenu: Ctrl+M is not Enter" {
+    const items = sampleItems();
+    var cm = ContextMenu.init(&items);
+    cm_fired = 0;
+    const ctrl_m = Keystroke.with(.m, .{ .ctrl = true });
+    try testing.expect(!cm.control.keystroke(ctrl_m));
+    try testing.expectEqual(@as(u32, 0), cm_fired);
+    try testing.expect(!cm.activated);
+}
+
+// ── overlay + menus hardening (01M970B99) ───────────────────────────────────────────────────────
+
+test "ContextMenu.open: reads layer.bounds; null bounds is NoBounds, a second open is AlreadyOpen" {
+    var cm = ContextMenu.init(&branch_items_global);
+    var layer = OverlayLayer{};
+    try testing.expectError(error.NoBounds, cm.open(&layer, null, 1, 1));
+    try testing.expectEqual(@as(usize, 0), layer.count);
+    layer.bounds = .{ .w = 60, .h = 20 };
+    try cm.open(&layer, null, 1, 1);
+    try testing.expectEqual(@as(usize, 1), layer.count);
+    try testing.expectEqual(ContextMenu.rectFor(&branch_items_global, 1, 1, layer.bounds.?), layer.entries[0].rect);
+    try testing.expectError(error.AlreadyOpen, cm.open(&layer, null, 5, 5));
+    try testing.expectEqual(@as(usize, 1), layer.count);
+    cm.close(); // one close closes it, and it can open again
+    try testing.expectEqual(@as(usize, 0), layer.count);
+    try cm.open(&layer, null, 5, 5);
+    try testing.expectEqual(@as(u16, 5), layer.entries[0].rect.x);
+}
+
+test "ContextMenu submenu: a child near the right edge opens on the LEFT of its parent" {
+    const bounds = Size{ .w = 60, .h = 20 };
+    // The child's unclamped right edge (parent right edge + child width) passes bounds.w, and the parent has
+    // room to its left: it flips. `rectFor`'s clamp used to hide the overflow, so it never did.
+    const parent = Rect{ .x = 50, .y = 3, .w = 7, .h = 5 };
+    const r = ContextMenu.subRectFor(&sub_children_global_items, parent, 0, bounds);
+    try testing.expectEqual(@as(u16, 6), r.w);
+    try testing.expect(r.x + r.w <= parent.x); // wholly left of the parent
+    try testing.expectEqual(@as(u16, 44), r.x);
+    // Room on the right: it stays on the right.
+    const near = ContextMenu.subRectFor(&sub_children_global_items, .{ .x = 10, .y = 3, .w = 7, .h = 5 }, 0, bounds);
+    try testing.expectEqual(@as(u16, 17), near.x);
+    // Overflows right but the parent has no room on the left either: the clamp keeps it on the surface.
+    const tight = ContextMenu.subRectFor(&sub_children_global_items, .{ .x = 2, .y = 3, .w = 57, .h = 5 }, 0, bounds);
+    try testing.expect(tight.x + tight.w <= bounds.w);
+}
+
+test "ContextMenu submenu: opening the same child twice leaves ONE entry" {
+    const bounds = Size{ .w = 60, .h = 20 };
+    var cm = ContextMenu.init(&branch_items_global);
+    var layer = OverlayLayer{};
+    const parent_rect = ContextMenu.rectFor(&branch_items_global, 2, 2, bounds);
+    _ = try layer.push(&cm.control, parent_rect, null);
+    var child_cm: ContextMenu = undefined;
+    var child_buf: [MAX_SUB_ITEMS]Item = undefined;
+    try testing.expect(cm.openSubmenu(&child_cm, &child_buf, &layer, parent_rect, bounds, .{}));
+    try testing.expect(cm.openSubmenu(&child_cm, &child_buf, &layer, parent_rect, bounds, .{}));
+    try testing.expectEqual(@as(usize, 2), layer.count);
+    _ = layer.remove(&child_cm.control); // one remove is a whole close
+    try testing.expect(!layer.contains(&child_cm.control));
+}
+
+const id_children = [_]menu.MenuItem{
+    .{ .label = "One", .action = subAction, .id = "one" },
+    .{ .label = "Two", .action = subAction, .id = "two" },
+};
+const id_items = [_]Item{
+    .{ .menu_item = .{ .label = "&Edit", .children = &id_children }, .id = "edit" },
+};
+
+test "ContextMenu submenu: legacy children rows keep their ids and project invoke" {
+    const bounds = Size{ .w = 60, .h = 20 };
+    var cm = ContextMenu.init(&id_items);
+    var layer = OverlayLayer{};
+    const parent_rect = ContextMenu.rectFor(&id_items, 2, 2, bounds);
+    _ = try layer.push(&cm.control, parent_rect, null);
+    var child_cm: ContextMenu = undefined;
+    var child_buf: [MAX_SUB_ITEMS]Item = undefined;
+    try testing.expect(cm.openSubmenu(&child_cm, &child_buf, &layer, parent_rect, bounds, .{}));
+    const kids = child_cm.control.vtable.children(&child_cm.control);
+    try testing.expectEqual(@as(usize, 2), kids.len);
+    try testing.expectEqualStrings("one", kids[0].id);
+    try testing.expectEqualStrings("two", kids[1].id);
+    try testing.expectEqual(core.Verb.invoke, kids[0].actions[0].verb);
+    var v = semantic.SemanticText{};
+    semantic.semanticView(&child_cm.control, .{ .caps = .{}, .host_focused = true, .overlay = null }, &v);
+    try testing.expect(std.mem.find(u8, v.slice(), "\"Two\" {invoke}") != null);
+}
+
+test "ContextMenu cascade: two roots sharing one Cascade -- closing A's leaf leaves B's submenu" {
+    const bounds = Size{ .w = 60, .h = 20 };
+    var a = ContextMenu.init(&branch_items_global);
+    var b = ContextMenu.init(&branch_items_global);
+    var cascade = ContextMenu.Cascade(2){};
+    a.submenu = cascade.hook();
+    b.submenu = cascade.hook();
+    var layer = OverlayLayer{};
+    layer.bounds = bounds;
+    try a.open(&layer, null, 2, 2);
+    try b.open(&layer, null, 30, 2);
+    try testing.expect(a.openFromKeyboard()); // children[0] is A's child ...
+    try testing.expect(b.openFromKeyboard()); // ... then the shared slot is reused as B's
+    const shared = &cascade.children[0];
+    try testing.expect(layer.contains(&shared.control));
+    try testing.expectEqual(@as(?*ContextMenu, &b), shared.parent_menu);
+    try testing.expectEqual(@as(?*ContextMenu, shared), a.open_child); // A's record is stale
+    a.closeCascade();
+    try testing.expect(!layer.contains(&a.control));
+    try testing.expect(layer.contains(&b.control));
+    try testing.expect(layer.contains(&shared.control)); // B's submenu survives A's close
+}
+
+test "ContextMenu: resetForOpen drops a stale open_child" {
+    var cm = ContextMenu.init(&branch_items_global);
+    var other = ContextMenu.init(&branch_items_global);
+    cm.open_child = &other;
+    cm.resetForOpen();
+    try testing.expect(cm.open_child == null);
+}
+
+test "ContextMenu a11y: an agent's scroll on a branch row opens its submenu (the keyboard Right path)" {
+    const bounds = Size{ .w = 60, .h = 20 };
+    var cm = ContextMenu.init(&branch_items_global); // Edit (branch), View (leaf), Format (branch, cap 7)
+    var cascade = ContextMenu.Cascade(2){};
+    cm.submenu = cascade.hook();
+    cm.invoke_caps = .{ .held = &.{@fromBackingInt(@intCast(7))} };
+    var layer = OverlayLayer{};
+    layer.bounds = bounds;
+    try cm.open(&layer, null, 2, 2);
+    const kids = cm.control.vtable.children(&cm.control);
+    try testing.expect(kids[0].actions[0].handler != null);
+    try semantic.invokeAction(kids[0], .scroll, .{});
+    try testing.expectEqual(@as(usize, 2), layer.count);
+    try testing.expectEqual(@as(usize, 0), cm.highlight);
+    try testing.expect(layer.contains(&cascade.children[0].control));
+    // The cap gates the verb, as everywhere: Format needs 7.
+    try testing.expectError(error.Denied, semantic.invokeAction(kids[2], .scroll, .{}));
+    try semantic.invokeAction(kids[2], .scroll, .{ .held = &.{@fromBackingInt(@intCast(7))} });
+    try testing.expectEqual(@as(usize, 2), cm.highlight); // the verb moved the cursor to that row
+    try testing.expectEqual(@as(usize, 2), layer.count); // one open child per level: Format replaced Edit
+}
+
+test "ContextMenu a11y: an agent's invoke on a leaf row fires it and closes the cascade" {
+    const bounds = Size{ .w = 60, .h = 20 };
+    var cm = ContextMenu.init(&branch_items_global); // Edit (branch), View (leaf), Format (branch, cap 7)
+    var layer = OverlayLayer{};
+    layer.bounds = bounds;
+    try cm.open(&layer, null, 2, 2);
+    const kids = cm.control.vtable.children(&cm.control);
+    try testing.expect(kids[1].actions[0].handler != null);
+    cm_fired = 0;
+    try semantic.invokeAction(kids[1], .invoke, .{});
+    try testing.expectEqual(@as(u32, 1), cm_fired);
+    try testing.expectEqual(@as(usize, 1), cm.highlight); // the verb moved the cursor to that row
+    try testing.expect(cm.activated);
+    try testing.expectEqual(@as(usize, 0), layer.count); // a fired leaf closes the menu
+}
+
+test "ContextMenu a11y: an attenuated (null cap) row is shown but projects no verb" {
+    const sub = [_]Item{
+        .{ .menu_item = .{ .label = "Ok", .action = subAction }, .cap = @fromBackingInt(@intCast(7)) },
+        .{ .menu_item = .{ .label = "Forged", .action = subAction }, .cap = @fromBackingInt(@intCast(9)) },
+    };
+    const top = [_]Item{.{ .menu_item = .{ .label = "&Tools" }, .cap = @fromBackingInt(@intCast(7)), .sub_items = &sub }};
+    const bounds = Size{ .w = 60, .h = 20 };
+    var cm = ContextMenu.init(&top);
+    var layer = OverlayLayer{};
+    const pr = ContextMenu.rectFor(&top, 2, 2, bounds);
+    _ = try layer.push(&cm.control, pr, null);
+    var child: ContextMenu = undefined;
+    var buf: [MAX_SUB_ITEMS]Item = undefined;
+    try testing.expect(cm.openSubmenu(&child, &buf, &layer, pr, bounds, .{ .held = &.{@fromBackingInt(@intCast(7))} }));
+    const kids = child.control.vtable.children(&child.control);
+    try testing.expectEqual(@as(usize, 2), kids.len); // still listed
+    try testing.expectEqual(@as(usize, 1), kids[0].actions.len);
+    try testing.expectEqual(@as(usize, 0), kids[1].actions.len); // the null-cap row offers nothing, even to cap 9's holder
+}
+
+test "ContextMenu: a >128-byte label is stripped of its mnemonic markers everywhere it is shown" {
+    // 150 bytes of text with a marker up front: past the old 128-byte buffer, whose fallback kept the raw `&`.
+    const label_arr = comptime blk: {
+        var b: [150]u8 = @splat('x');
+        b[0] = '&';
+        break :blk b;
+    };
+    const label: []const u8 = &label_arr;
+    var buf: [DISPLAY_BUF]u8 = undefined;
+    const text = displayLabel(&buf, label);
+    try testing.expectEqual(@as(usize, 149), text.len);
+    try testing.expect(std.mem.find(u8, text, "&") == null);
+    // Past the display buffer itself: still stripped, cut at the buffer (never raw, never mid-codepoint).
+    var huge_arr: [601]u8 = undefined; // 600 bytes of 3-byte codepoints behind one marker
+    huge_arr[0] = '&';
+    for (0..200) |i| @memcpy(huge_arr[1 + 3 * i ..][0..3], "\u{20AC}");
+    const huge: []const u8 = &huge_arr;
+    const cut = displayLabel(&buf, huge);
+    try testing.expect(cut.len <= DISPLAY_BUF);
+    try testing.expect(std.mem.find(u8, cut, "&") == null);
+    try testing.expect(std.unicode.utf8ValidateSlice(cut));
+    // And the semantic name + the sized rect agree.
+    const items = [_]Item{.{ .menu_item = .{ .label = label, .action = cmAction } }};
+    var cm = ContextMenu.init(&items);
+    const kids = cm.control.vtable.children(&cm.control);
+    try testing.expectEqual(@as(usize, 149), kids[0].name.len);
+    try testing.expectEqual(@as(u16, 151), ContextMenu.rectFor(&items, 0, 0, .{ .w = 400, .h = 20 }).w);
+}
+
+fn inkedRightHalf(items: []const Item) !usize {
+    var ps = try PixelSurface.init(testing.allocator, 120, 48);
+    defer ps.deinit(testing.allocator);
+    var cm = ContextMenu.init(items);
+    cm.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 48 };
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 48 });
+    cm.control.paint(&painter, cm.control.rect, &pxt.native_theme);
+    const fg = pixel_surface.default_palette[pixel_surface.paletteIndex(.green, false)];
+    var n: usize = 0;
+    var y: u32 = 0;
+    while (y < 48) : (y += 1) {
+        var x: u32 = 60;
+        while (x < 118) : (x += 1) {
+            if (ps.get(x, y) == fg) n += 1;
+        }
+    }
+    return n;
+}
+
+test "ContextMenu pixel paint: a branch row draws an arrow at its right edge, a leaf row does not" {
+    const sub = [_]menu.MenuItem{.{ .label = "s", .action = subAction }};
+    const as_branch = [_]Item{
+        .{ .menu_item = .{ .label = "A", .action = cmAction } },
+        .{ .menu_item = .{ .label = "B", .children = &sub } },
+    };
+    const as_leaf = [_]Item{
+        .{ .menu_item = .{ .label = "A", .action = cmAction } },
+        .{ .menu_item = .{ .label = "B", .action = cmAction } },
+    };
+    try testing.expectEqual(@as(usize, 0), try inkedRightHalf(&as_leaf)); // the labels sit well left of x=60
+    try testing.expect(try inkedRightHalf(&as_branch) > 0);
 }

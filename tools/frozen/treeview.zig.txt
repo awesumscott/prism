@@ -9,9 +9,9 @@
 
 /// Parse `descs[start.*..]` into a real `[]TreeNode` forest at `depth`, consuming every row equal to
 /// `depth` as a SIBLING and recursing on a run of deeper rows as that sibling's children (the child
-/// group's own level is whatever depth its FIRST row actually carries -- gracefully absorbs any depth
-/// jump instead of validating a strict +1 step, so a malformed input still parses to a deterministic,
-/// crash-free tree rather than failing the whole construction). Every label + the returned slice itself
+/// group's own level is whatever depth its FIRST row actually carries). `prism_treeview_new` runs `checkDepthSeq`
+/// first and refuses a malformed sequence (the first row not at depth 0, or a row more than one level deeper than the one before it), so this only ever
+/// sees a well-formed sequence. Every label + the returned slice itself
 /// is arena-copied, so the produced forest outlives the call exactly like every other construction-time
 /// copy (`cabi.copyToArena`'s doc).
 fn buildForest(tree: *cabi.Tree, descs: []const PrismTreeNodeDesc, start: *usize, depth: u8) std.mem.Allocator.Error![]prism.TreeNode {
@@ -20,7 +20,7 @@ fn buildForest(tree: *cabi.Tree, descs: []const PrismTreeNodeDesc, start: *usize
     while (start.* < descs.len and descs[start.*].depth == depth) {
         const d = descs[start.*];
         start.* += 1;
-        const label = try cabi.copyToArena(tree, cabi.sliceOf(d.label_ptr, d.label_len));
+        const label = try cabi.copyToArena(tree, cabi.sliceOf(d.label_ptr, d.label_len) catch unreachable); // checked in `prism_treeview_new`'s PASS 0
         var children: []prism.TreeNode = &.{};
         if (start.* < descs.len and descs[start.*].depth > depth) {
             children = try buildForest(tree, descs, start, descs[start.*].depth);
@@ -47,6 +47,13 @@ pub export fn prism_treeview_new(t: ?*cabi.PrismTree, nodes: ?[*]const PrismTree
         tree.last_error = cabi.PRISM_ERR_ARG;
         return null;
     }
+    // PASS 0 (01M970B8B): a NULL label with a count is PRISM_ERR_NULL, caught before anything is built.
+    for (descs) |d| {
+        _ = cabi.sliceOf(d.label_ptr, d.label_len) catch |e| {
+            tree.last_error = cabi.statusOf(e);
+            return null;
+        };
+    }
     var start: usize = 0;
     const roots = buildForest(tree, descs, &start, 0) catch {
         tree.last_error = cabi.PRISM_ERR_OOM;
@@ -64,25 +71,19 @@ pub export fn prism_treeview_new(t: ?*cabi.PrismTree, nodes: ?[*]const PrismTree
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     };
-    node.* = .{ .kind = .treeview, .tree = tree, .body = .{ .treeview = prism.TreeView.init(tree.arena.allocator(), roots) catch {
+    node.* = .{ .tree = tree, .body = .{ .treeview = prism.TreeView.init(tree.arena.allocator(), roots) catch {
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     } } };
-    cabi.seedBuiltins(node);
-    node.control().ctx = node;
-    tree.node_list.append(tree.galloc, node) catch {
-        tree.last_error = cabi.PRISM_ERR_OOM;
-        return null;
-    };
-    tree.last_error = cabi.PRISM_OK;
-    return @ptrCast(node);
+    return cabi.commitNode(tree, node);
 }
 
-/// Set the selection cursor to `row_index` (a visible-row index) — `TreeView.setCursor`'s own public
-/// contract: a no-op on an out-of-range index (the native tree is the authority).
+/// Set the selection cursor to `row_index` (a visible-row index). An index past the last visible row is
+/// PRISM_ERR_ARG and leaves the cursor alone (c-abi.md §5's out-of-range invariant).
 pub export fn prism_treeview_set_cursor(c: ?*cabi.PrismControl, row_index: u32) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.treeview) orelse return cabi.PRISM_ERR_KIND;
+    if (row_index >= b.rows.len) return cabi.PRISM_ERR_ARG;
     b.setCursor(@intCast(row_index));
     return cabi.PRISM_OK;
 }
@@ -96,19 +97,17 @@ pub export fn prism_treeview_row_count(c: ?*cabi.PrismControl, out_v: ?*u32) cal
     return cabi.PRISM_OK;
 }
 
-/// Route one key through the control's OWN `on_key` directly (Up/Down move the cursor; Left/Right
+/// Route one key through the control's OWN `on_keystroke` directly (Up/Down move the cursor; Left/Right
 /// collapse/expand or step to parent/first-child; Enter/Space toggle a branch) -- the same real
 /// behavior `prism_tree_key`'s FocusRing would reach once focused, exposed per-control so a caller can
 /// drive expand/collapse without first wiring `prism_tree_set_focus` (TreeView offers no INDEX-addressed
 /// `setExpanded`, only a cursor-relative one, so this is the faithful mapping of what the control
 /// actually offers).
+/// `key` is a keystroke in wire form (c-abi.md §9j); a value it refuses is PRISM_ERR_ARG.
 pub export fn prism_treeview_key(c: ?*cabi.PrismControl, key: u32, out_consumed: ?*u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     _ = node.bodyOf(.treeview) orelse return cabi.PRISM_ERR_KIND; // guard only: this fn touches the node, not the body
-    const k = std.math.cast(u21, key) orelse return cabi.PRISM_ERR_ARG;
-    const consumed = node.control().on_key.?(node.control(), k);
-    if (out_consumed) |o| o.* = @intFromBool(consumed);
-    return cabi.PRISM_OK;
+    return cabi.routeOwnKey(node, key, out_consumed);
 }
 
 /// Register TreeView's context hook (new in ABI minor 11, 01M93RDVZ). The library's `TreeView.on_context` is

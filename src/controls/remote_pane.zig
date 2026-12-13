@@ -21,11 +21,13 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
-const KS = core.KeySentinel;
+const Keystroke = core.Keystroke;
 const semantic = @import("../semantic/semantic.zig");
 const draw = @import("../render/draw.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
+const unicode = @import("../text/unicode.zig");
 
 const Control = core.Control;
 const Size = core.Size;
@@ -53,7 +55,7 @@ pub const ReconNode = struct {
     id_len: u8 = 0,
     /// The node's LIVE display value ("" = none) — a `TextInput`'s typed buffer, distinct from `name`
     /// (the static label, which an edit never changes). See `wire_sink.zig`'s `Event.value` doc: sourced
-    /// from the producer's `Control.vtable.widget(node).text`, so a masked field's value is already
+    /// from the producer's `Control.nativeWidget().text`, so a masked field's value is already
     /// starred here, never the secret.
     value_buf: [VALUE_CAP]u8 = @splat(0),
     value_len: u8 = 0,
@@ -74,7 +76,7 @@ pub const ReconNode = struct {
     // instead of a stored slice. `typedValue()` below reconstructs the union fresh on every call.
     typed_tag: TypedTag = .none,
     typed_year: u16 = 0,
-    typed_month: u8 = 0,
+    typed_month: std.time.epoch.Month = .jan,
     typed_day: u8 = 0,
     typed_index: u32 = 0,
     typed_count: u32 = 0,
@@ -123,15 +125,17 @@ pub const ReconNode = struct {
     }
 };
 
-/// Max nodes a reconstruction holds (the wire sink caps a projection at 64 events; opens ≤ events, so
-/// 64 is a safe ceiling). Overflow clamps (drops the surplus tail) — the wire-sink `FixedBuf` discipline.
-pub const MAX_NODES = 64;
+/// Max nodes a reconstruction holds: the wire sink's event cap (opens ≤ events, so it is a safe ceiling).
+/// Overflow clamps (drops the surplus tail) — the wire-sink `FixedBuf` discipline.
+pub const MAX_NODES = semantic.MAX_EVENTS;
 
 /// The result of `reconstruct`: the decoded node count + whether the view is PARTIAL. `truncated` is
-/// true iff the wire's `FLAG_TRUNCATED` header was set (the producer's sink overflowed a `FixedBuf`
-/// bound and the projection tail was clamped) OR the consumer's own `out` buffer was too small to hold
-/// all emitted events (the `out.len` clamp). Either way the returned nodes are a PREFIX of the full
-/// projection — a consumer MUST treat a truncated reconstruction as partial, never as a complete tree.
+/// true iff the wire's `FLAG_TRUNCATED` header was set OR the consumer's own `out` buffer was too small to hold
+/// all emitted events (the `out.len` clamp). The wire flag has two meanings, and the consumer cannot tell which:
+/// the producer dropped events (the nodes are a PREFIX of the full projection), or it cut a name, value or label
+/// (arena full, or over the wire's one-byte length of 255) while every node is present. The `out.len` clamp is
+/// always a prefix. A consumer MUST treat a truncated reconstruction as partial, never as a complete one: a node
+/// may be missing, or a string in it cut.
 /// This is the A4 surface-truncation property carried one layer downstream into the consumer API.
 pub const ReconResult = struct {
     /// Nodes written into `out` (0 ≤ n ≤ out.len).
@@ -148,7 +152,7 @@ pub const ReconResult = struct {
 /// pages over WIN_SEM_READ) back into a typed node tree in `out`, recovering each node's tree DEPTH from
 /// the open/close balance. Returns a `ReconResult` with `.n` = node count written (≤ out.len) and
 /// `.truncated` = true iff either truncation source fired: the wire's `FLAG_TRUNCATED` header (the
-/// producer's sink clamped) OR the consumer's `out` buffer ran out (its own clamp). `close` events only
+/// producer's sink dropped events or cut a string) OR the consumer's `out` buffer ran out (its own clamp). `close` events only
 /// pop depth (no node); `open`/`tomb` record a node at the current depth. A bad/truncated record stops
 /// the walk (the reader's `next` returns null), so a clamped stream reconstructs the parsable prefix.
 ///
@@ -178,13 +182,13 @@ pub fn reconstruct(bytes: []const u8, out: []ReconNode) ReconResult {
                     break; // clamp (drop the surplus tail) — the FixedBuf discipline
                 }
                 var node = ReconNode{ .role = e.role, .state = e.state, .depth = depth, .layer = layer, .tomb = e.kind == .tomb };
-                const nl: u8 = @intCast(@min(e.name.len, ReconNode.NAME_CAP));
+                const nl: u8 = @intCast(unicode.cutScalar(e.name, ReconNode.NAME_CAP).len);
                 @memcpy(node.name_buf[0..nl], e.name[0..nl]);
                 node.name_len = nl;
                 const il: u8 = @intCast(@min(e.id.len, core.ID_MAX)); // the reader bounds id_len ≤ ID_MAX already
                 @memcpy(node.id_buf[0..il], e.id[0..il]);
                 node.id_len = il;
-                const vl: u8 = @intCast(@min(e.value.len, ReconNode.VALUE_CAP));
+                const vl: u8 = @intCast(unicode.cutScalar(e.value, ReconNode.VALUE_CAP).len);
                 @memcpy(node.value_buf[0..vl], e.value[0..vl]);
                 node.value_len = vl;
                 // The typed value: stored FIELD-WISE (see `ReconNode`'s doc) so nothing here captures a
@@ -201,13 +205,13 @@ pub fn reconstruct(bytes: []const u8, out: []ReconNode) ReconResult {
                         node.typed_tag = .index;
                         node.typed_index = ix.index;
                         node.typed_count = ix.count;
-                        const ll: u8 = @intCast(@min(ix.label.len, ReconNode.VALUE_CAP));
+                        const ll: u8 = @intCast(unicode.cutScalar(ix.label, ReconNode.VALUE_CAP).len);
                         @memcpy(node.typed_label_buf[0..ll], ix.label[0..ll]);
                         node.typed_label_len = ll;
                     },
                     .text => |t| {
                         node.typed_tag = .text;
-                        const tl: u8 = @intCast(@min(t.len, ReconNode.VALUE_CAP));
+                        const tl: u8 = @intCast(unicode.cutScalar(t, ReconNode.VALUE_CAP).len);
                         @memcpy(node.typed_label_buf[0..tl], t[0..tl]);
                         node.typed_label_len = tl;
                     },
@@ -268,14 +272,14 @@ pub fn anyFocused(nodes: []const ReconNode) bool {
 }
 
 /// Does forwarding THIS keystroke to `node` mean "run its default action" rather than "edit its text"?
-/// Enter (`\r`/`\n`) asks for INVOKE when the addressed node offers that verb — `TextInput.onKey`
+/// Enter (the `.enter` chord) asks for INVOKE when the addressed node offers that verb — `TextInput.onKeystroke`
 /// deliberately leaves Enter unconsumed "for an enclosing FocusRing to act on" (its own doc comment); an
 /// embedder forwarding keys with no FocusRing of its own (Enix's semantic-embed.md's B′ note: "the HOST decides
 /// when to address an INVOKE at 'input' instead of forwarding another KEY") is exactly that missing
 /// decision-maker, and this is the one-line rule it applies. Anything else (a printed char, an arrow,
 /// Backspace, Tab) stays a plain KEY forward — never misroutes a real edit into a spurious invoke.
-pub fn wantsInvokeOnKey(key: u32, node: *const ReconNode) bool {
-    return (key == '\r' or key == '\n') and node.hasVerb(.invoke);
+pub fn wantsInvokeOnKey(ks: Keystroke, node: *const ReconNode) bool {
+    return ks == .chord and ks.chord.key == .enter and node.hasVerb(.invoke);
 }
 
 /// Render the reconstructed tree into `surface` as one indented row per node, ORIGIN-anchored at the
@@ -287,8 +291,55 @@ pub fn renderToSurface(nodes: []const ReconNode, surface: *Surface, truncated: b
 }
 
 /// The partial-view indicator row (01KWJDMTP): a styled marker telling the embedder's end-user the
-/// reconstruction is a PREFIX, not the whole remote tree. Drawn below the last node when `truncated`.
+/// reconstruction is partial (a missing tail of nodes, or a cut string: the flag does not say which), not the
+/// whole remote tree. Drawn below the last node when `truncated`.
 pub const TRUNCATED_INDICATOR = "... (truncated)";
+
+/// One run of a node's row: `text`, drawn `gap` cells after the previous run.
+const RowToken = struct { text: []const u8, gap: u16 = 0 };
+
+/// A node's row as runs, the ONE producer both `renderInto` (cells) and `paintFn` (pixels) walk, so the
+/// two cannot drift in marker, focus cue or value. `indent` is where the first run starts, in cells from
+/// the pane's left; `accent` is the focus cue's colour flag (every run of a focused row is accent).
+/// Runs: a floating layer's root marker `^ ` (one indent left of the row's own), the focus `>`, the role,
+/// the name (`<redacted>` for a tomb), `=` and the live value when it adds to the name, then each verb.
+const RowTokens = struct {
+    indent: u16,
+    accent: bool,
+    n: usize = 0,
+    buf: [6 + ReconNode.MAX_VERBS_WIRE]RowToken = undefined,
+
+    fn push(self: *RowTokens, text: []const u8, gap: u16) void {
+        self.buf[self.n] = .{ .text = text, .gap = gap };
+        self.n += 1;
+    }
+    fn runs(self: *const RowTokens) []const RowToken {
+        return self.buf[0..self.n];
+    }
+};
+
+fn rowTokens(node: *const ReconNode) RowTokens {
+    // A floating layer's nodes sit one indent in, and its root row carries `^`: the popup reads as floating
+    // over the page. Still one row per node, so row i stays ordinal i.
+    const indent: u16 = (@as(u16, node.depth) +| @intFromBool(node.layer > 0)) *| 2;
+    const marked = node.layer > 0 and node.depth == 0;
+    var t = RowTokens{ .indent = if (marked) indent -| 2 else indent, .accent = node.state.focused };
+    if (marked) t.push("^ ", 0);
+    if (node.state.focused) t.push(">", 0);
+    t.push(roleName(node.role), 0);
+    t.push(if (node.tomb) "<redacted>" else node.name(), 1);
+    if (!node.tomb) {
+        // The LIVE value (e.g. a TextInput's typed buffer), distinct from `name`, which never changes on edit.
+        // Shown only when non-empty and different from the name (printing it twice would be noise).
+        const val = node.value();
+        if (val.len > 0 and !std.mem.eql(u8, val, node.name())) {
+            t.push("=", 1);
+            t.push(val, 1);
+        }
+        for (node.verbs[0..node.verb_n]) |v| t.push(verbName(v), 1);
+    }
+    return t;
+}
 
 /// Render the reconstructed tree into `surface` laid into the sub-rectangle `rect`, CLIPPED to the rect's
 /// boundary on every side — the RemotePane render. Each node is one indented row:
@@ -310,38 +361,17 @@ pub fn renderInto(nodes: []const ReconNode, surface: *Surface, rect: Rect, trunc
     // `end` argument, so passing the min makes the rect boundary the binding clip on a too-wide projection).
     const right: u16 = @min(rect.x +| rect.w, surface.w);
     // The bottom clip row: one past the last row the rect admits. A taller projection stops here.
-    const bottom: u16 = rect.y +| rect.h;
+    const bottom: u16 = @min(rect.y +| rect.h, surface.h);
     var drawn: u16 = 0;
     var y: u16 = rect.y;
     for (nodes) |*node| {
         if (y >= bottom) break; // clip to the rect's bottom edge (a taller-than-rect projection truncates)
-        // The focus AFFORDANCE: the wire's `state.focused` bit already round-trips onto `ReconNode.state`
-        // (SemanticText has rendered it for a while — `*focused` — this pane just never read it). Without
-        // this a remote field NEVER visibly looks selectable, no matter what act reaches it (the S5
-        // "no field" gap): a focused row draws in the accent color + a leading marker so it reads as
-        // distinct at a glance, never merely inferred from position.
-        const fg: Color = if (node.state.focused) Color.yellow else Color.default;
-        // A floating layer's nodes sit one indent in, and its root row carries `^` — the popup reads as
-        // floating over the page, never as more page. Still one row per node, so row i stays ordinal i.
-        const indent: u16 = (@as(u16, node.depth) +| @intFromBool(node.layer > 0)) *| 2;
-        var x = rect.x +| indent;
-        if (node.layer > 0 and node.depth == 0) x = draw.drawText(surface, x -| 2, y, right, "^ ", fg);
-        if (node.state.focused) x = draw.drawText(surface, x, y, right, ">", fg);
-        x = draw.drawText(surface, x, y, right, roleName(node.role), fg);
-        x = draw.drawText(surface, x +| 1, y, right, if (node.tomb) "<redacted>" else node.name(), fg);
-        if (!node.tomb) {
-            // The LIVE value (e.g. a TextInput's typed buffer) — distinct from `name`, which never
-            // changes on edit. Shown only when non-empty and different from the name (most nodes have no
-            // widget face, or their value duplicates their name — printing it twice would just be noise).
-            const val = node.value();
-            if (val.len > 0 and !std.mem.eql(u8, val, node.name())) {
-                x = draw.drawText(surface, x +| 1, y, right, "=", fg);
-                x = draw.drawText(surface, x +| 1, y, right, val, fg);
-            }
-            for (node.verbs[0..node.verb_n]) |v| {
-                x = draw.drawText(surface, x +| 1, y, right, verbName(v), fg);
-            }
-        }
+        // The focus AFFORDANCE: a focused row draws in the accent colour behind a leading `>`, so a remote field
+        // reads as selectable at a glance (`RowTokens`).
+        const row = rowTokens(node);
+        const fg: Color = if (row.accent) Color.yellow else Color.default;
+        var x = rect.x +| row.indent;
+        for (row.runs()) |tk| x = draw.drawText(surface, x +| tk.gap, y, right, tk.text, fg);
         y += 1;
         drawn += 1;
     }
@@ -367,7 +397,7 @@ pub fn renderInto(nodes: []const ReconNode, surface: *Surface, rect: Rect, trunc
 /// `row_h` is the height of one node-row IN THE SAME UNITS as `rect` and `click_xy`:
 ///   * cell mode  — `row_h = 1` (rect/click are in cell units; one row = one cell = 1 unit)
 ///   * native/pixel mode — `row_h = line_height` (rect/click are in pixels; one row = ch pixels)
-/// Cell mode is the common case; callers in cell mode should always pass 1. `row_h` must be > 0.
+/// Cell mode is the common case; callers in cell mode should always pass 1. `row_h == 0` is null (no row exists).
 ///
 /// Returns null when the click is OUTSIDE the pane's rect: left of `rect.x`, right of `rect.x+rect.w`,
 /// above `rect.y`, or on a row past the LAST node actually drawn (`@min(node_count, rect.h / row_h)` rows
@@ -378,6 +408,7 @@ pub fn renderInto(nodes: []const ReconNode, surface: *Surface, rect: Rect, trunc
 /// (the S5 capstone's hit-clip exposed exactly this: a click 5px right of the pane resolved to a row).
 /// Rows still span the full pane width; the bound is the pane's own width, not a per-row extent.
 pub fn hitOrdinal(node_count: usize, rect: Rect, click_x: u16, click_y: u16, row_h: u16) ?usize {
+    if (row_h == 0) return null; // no row height, no row
     if (click_x < rect.x or click_y < rect.y) return null; // left of / above the pane
     if (click_x - rect.x >= rect.w) return null; // right of the pane (half-open [x, x+w); click_x>=rect.x here, no underflow)
     const avail_rows: u16 = rect.h / row_h; // floor: how many complete rows fit in the rect (both units)
@@ -433,8 +464,8 @@ pub const RemotePane = struct {
     /// no allocation, the wire-sink `FixedBuf` discipline. `node_n` is how many of `nodes` are live.
     nodes: [MAX_NODES]ReconNode = undefined,
     node_n: usize = 0,
-    /// True iff the last `setProjection` call yielded a PARTIAL view (the wire flagged truncation or the
-    /// consumer's node buffer clamped). The embedder can query this to show a "more…" indicator or log a
+    /// True iff the last `setProjection` call yielded a PARTIAL view (the wire flagged truncation, whether events dropped or a
+    /// string cut, or the consumer's node buffer clamped). The embedder can query this to show a "more…" indicator or log a
     /// warning — a truncated reconstruction must not be treated as the complete projection.
     view_truncated: bool = false,
 
@@ -447,7 +478,7 @@ pub const RemotePane = struct {
         // mapping. owner_draw=true so the win32 backend rasterizes its cell Surface via a child window.
         // paint=paintFn handles the PIXEL (Enix-native) backend: renders the reconstructed tree directly to
         // pixels so the pane is NOT blank in native/pixel render mode (Enix's semantic-embed.md S1 capstone fix).
-        .owner_draw = true,
+        .native = .owner_draw,
         .paint = paintFn,
     };
 
@@ -471,7 +502,7 @@ pub const RemotePane = struct {
 
     /// True iff the last `setProjection` call yielded a partial view (truncation from the wire or from
     /// this pane's fixed node buffer). An embedder should not treat a truncated pane as showing the complete
-    /// remote tree — the reconstruction is a prefix only.
+    /// remote tree: nodes may be missing (a prefix), or a name or value in it cut.
     pub fn isTruncated(self: *const RemotePane) bool {
         return self.view_truncated;
     }
@@ -494,7 +525,7 @@ pub const RemotePane = struct {
         const self: *const RemotePane = @fieldParentPtr("control", c);
         _ = renderInto(self.tree(), s, c.rect, self.view_truncated); // reconstruction into the arranged rect, clipped + partial-view indicator
     }
-    fn childrenFn(c: *const Control) []const *Control {
+    fn childrenFn(c: *Control) []const *Control {
         _ = c;
         return &.{}; // the remote tree is reconstructed DATA, not child controls (it lives across the boundary)
     }
@@ -503,14 +534,14 @@ pub const RemotePane = struct {
     /// the pane is visible in native/pixel render mode (it has no `paint` vtable otherwise → `paintNode`
     /// falls back to `adapter.flushRegion`, but the cell buffer is blank in native mode → blank pixels).
     ///
-    /// Mirrors `renderInto`'s layout exactly in pixel space: one row per node, left-to-right
-    /// `<role>  <name>  [verb …]`, indented by `node.depth × 2 × cell_w` pixels. Background is filled
+    /// Mirrors `renderInto`'s layout exactly in pixel space (both walk `rowTokens`): one row per node, left-to-right
+    /// `[^ ][>]<role> <name> [= value] [verb …]`, indented by `depth × 2 × cell_w` pixels, accent for a focused row. Background is filled
     /// to the pixel theme's bg token first; `Color.default` resolves as fg/bg through `PixelTheme`; the
     /// partial-view indicator (`TRUNCATED_INDICATOR`) is drawn in yellow below the last node if there is room.
     ///
     /// Allocation-free: no scratch cell buffer; pixels are written directly via `PixelPainter.drawText`.
-    /// Engages only when `native_paint = true` AND `theme.pixel != null` (the standard dual-mode gate):
-    /// cell mode (native_paint=false) returns immediately, leaving the cell render path (renderFn) intact.
+    /// Engages only when `theme.pixel != null` (the standard dual-mode gate):
+    /// a cell-only theme returns immediately, leaving the cell render path (renderFn) intact.
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const core.Theme) void {
         const self: *const RemotePane = @fieldParentPtr("control", c);
         const pc = pixel_surface.beginPaint(c, painter_opaque, rect, theme) orelse return;
@@ -518,10 +549,11 @@ pub const RemotePane = struct {
         const r = pc.r;
         // Font dimensions — pixel stride between cells. `painter.ps.metrics` is the surface's FontMetrics,
         // set by the DualMode harness to the same font as the CellAdapter fallback (the dual-mode point).
-        const cw = @as(u32, painter.ps.metrics.font.cell_w);
+        const cw = @as(u32, painter.ps.metrics.cellW());
         const ch = @as(u32, painter.ps.metrics.line_height);
         const fg = painter.resolveColor(.default, false);
         const bg = painter.resolveColor(.default, true);
+        const accent_fg = painter.resolveColor(.yellow, false);
 
         // Clear the pane region to the background (native present clears only what it paints).
         painter.fillRect(r, bg);
@@ -532,29 +564,14 @@ pub const RemotePane = struct {
         for (self.tree()) |*node| {
             const py = r.y +| row *| ch;
             if (py >= r.y +| r.h) break; // clip to the rect height (the renderInto bottom-clip equivalent)
-            // A floating layer's nodes one indent in, its root row marked `^` (renderInto's rule).
-            const indent: u32 = (@as(u32, node.depth) +| @intFromBool(node.layer > 0)) *| 2;
-            var px = r.x +| indent *| cw;
-            if (node.layer > 0 and node.depth == 0) painter.drawText(px -| 2 *| cw, py, "^", fg, bg);
-
-            // Role name (e.g. "button", "label") — draw then advance by its pixel width + 1-cell gap.
-            const role_str = roleName(node.role);
-            painter.drawText(px, py, role_str, fg, bg);
-            px +|= @as(u32, painter.ps.metrics.textWidth(role_str)) +| cw;
-
-            // Node name or tombstone indicator — advance past it; no trailing gap before verbs follow.
-            const name_str = if (node.tomb) "<redacted>" else node.name();
-            painter.drawText(px, py, name_str, fg, bg);
-            px +|= @as(u32, painter.ps.metrics.textWidth(name_str));
-
-            // Cap-attenuated verbs (public nodes only, never tombstones) — each preceded by a 1-cell gap.
-            if (!node.tomb) {
-                for (node.verbs[0..node.verb_n]) |v| {
-                    px +|= cw; // 1-cell gap mirrors renderInto's `x +| 1`
-                    const verb_str = verbName(v);
-                    painter.drawText(px, py, verb_str, fg, bg);
-                    px +|= @as(u32, painter.ps.metrics.textWidth(verb_str));
-                }
+            // The same runs `renderInto` draws (`RowTokens`), in pixels: gap cells, then the text's pixel width.
+            const toks = rowTokens(node);
+            const ink = if (toks.accent) accent_fg else fg;
+            var px = r.x +| @as(u32, toks.indent) *| cw;
+            for (toks.runs()) |tk| {
+                px +|= @as(u32, tk.gap) *| cw;
+                painter.drawText(px, py, tk.text, ink, bg);
+                px +|= @as(u32, painter.ps.metrics.textWidth(tk.text));
             }
             row += 1;
         }
@@ -581,7 +598,7 @@ const TextBlock = @import("text_block.zig").TextBlock;
 const StackPanel = @import("panels/panels.zig").StackPanel;
 const Calendar = @import("calendar.zig").Calendar;
 
-const SECRET: Cap = 1;
+const SECRET: Cap = @fromBackingInt(@intCast(1));
 
 /// A small fixture mirroring the compositor's representative tree (a StackPanel parent of a PUBLIC "Run"
 /// button + a SECRET-gated "API key" field), serialized through the REAL producer sink so the consumer
@@ -589,7 +606,6 @@ const SECRET: Cap = 1;
 fn serializeFixture(out: []u8, viewer: CapSet) usize {
     var run_tb = TextBlock.init("Run");
     run_tb.control.role = .button;
-    run_tb.control.name = "Run";
     run_tb.control.id = "run"; // actable ⇒ the wire sink's id authoring gate requires one
     const acts = [_]core.Action{.{ .verb = .invoke }}; // PUBLIC invoke
     run_tb.control.actions = &acts;
@@ -658,7 +674,6 @@ test "remote_pane core: an OWNER projection (full caps) DOES reconstruct the sec
 fn serializeFocusFixture(out: []u8, focused: bool) usize {
     var run_tb = TextBlock.init("Run");
     run_tb.control.role = .button;
-    run_tb.control.name = "Run";
     run_tb.control.id = "run"; // actable ⇒ the wire sink's id authoring gate requires one
     run_tb.control.focused = focused;
     const acts = [_]core.Action{.{ .verb = .invoke }};
@@ -863,7 +878,6 @@ test "remote_pane core: wire FLAG_TRUNCATED propagates into ReconResult.truncate
     var huge_name: [1040]u8 = undefined; // > 1024 = NAME_CAP in wire_sink.zig — guaranteed overflow
     @memset(&huge_name, 'x');
     var tb = TextBlock.init("x");
-    tb.control.role = .label;
     tb.control.name = &huge_name;
     var sink = SemanticWire{};
     semanticView(&tb.control, .{ .host_focused = true, .overlay = null }, &sink);
@@ -879,8 +893,6 @@ test "remote_pane core: wire FLAG_TRUNCATED propagates into ReconResult.truncate
 
     // Revert-proof: a normal (non-overflowing) tree sets no flag → truncated = false.
     var small_tb = TextBlock.init("ok");
-    small_tb.control.role = .label;
-    small_tb.control.name = "ok";
     var small_sink = SemanticWire{};
     semanticView(&small_tb.control, .{ .host_focused = true, .overlay = null }, &small_sink);
     try testing.expect(!small_sink.overflowed);
@@ -896,10 +908,8 @@ test "remote_pane core: out.len overflow sets ReconResult.truncated (consumer-si
     // even though the wire carried no FLAG_TRUNCATED (the producer fit fine).
     var btn1 = TextBlock.init("A");
     btn1.control.role = .button;
-    btn1.control.name = "A";
     var btn2 = TextBlock.init("B");
     btn2.control.role = .button;
-    btn2.control.name = "B";
     var kids = [_]*Control{ &btn1.control, &btn2.control };
     var panel = StackPanel.init(&kids);
     var sink = SemanticWire{};
@@ -938,11 +948,12 @@ test "wantsInvokeOnKey: Enter asks for INVOKE only when the node offers it; any 
     textOnly.verbs[0] = .text;
     textOnly.verb_n = 1;
 
-    try testing.expect(wantsInvokeOnKey('\r', &invokable));
-    try testing.expect(wantsInvokeOnKey('\n', &invokable));
-    try testing.expect(!wantsInvokeOnKey('\r', &textOnly)); // no .invoke verb ⇒ Enter stays a raw KEY
-    try testing.expect(!wantsInvokeOnKey('a', &invokable)); // a printed char is never an invoke, even if offered
-    try testing.expect(!wantsInvokeOnKey(KS.left, &invokable)); // an arrow sentinel stays a KEY forward
+    try testing.expect(wantsInvokeOnKey(Keystroke.key(.enter), &invokable));
+    try testing.expect(!wantsInvokeOnKey(Keystroke.key(.enter), &textOnly)); // no .invoke verb ⇒ Enter stays a raw KEY
+    try testing.expect(!wantsInvokeOnKey(Keystroke.char('a'), &invokable)); // a printed char is never an invoke, even if offered
+    try testing.expect(!wantsInvokeOnKey(Keystroke.key(.arrow_left), &invokable)); // an arrow stays a KEY forward
+    try testing.expect(!wantsInvokeOnKey(Keystroke.with(.m, .{ .ctrl = true }), &invokable)); // Ctrl+M is not Enter
+    try testing.expect(!wantsInvokeOnKey(Keystroke.char(0xF004), &invokable)); // private-use text is text
 }
 
 test "remote_pane S4: hitOrdinal maps a window-relative click to the row's projection-stable ordinal" {
@@ -1006,7 +1017,7 @@ test "remote_pane S4: hitOrdinal in pixel/native mode (row_h=ch) maps pixel clic
 
 const psx = pixel_surface;
 /// A minimal pixel-capable theme for the paint tests: `pixel = .{}` (non-null) so `paintEngages` returns
-/// true when `native_paint = true`. Cell tokens match `theme.default` (black/green identity).
+/// true. Cell tokens match `theme.default` (black/green identity).
 const paint_test_theme = core.Theme{
     .bg = .black,
     .fg = .green,
@@ -1016,20 +1027,9 @@ const paint_test_theme = core.Theme{
     .border = .green,
     .bevel_light = .white,
     .bevel_dark = .black,
-    .pixel = .{}, // non-null ⇒ pixel-capable ⇒ paintEngages() is true when native_paint=true
+    .pixel = .{}, // non-null ⇒ pixel-capable ⇒ paintEngages() is true
 };
 /// A cell-only theme (same tokens, pixel=null): `paintEngages` returns false → paintFn is a no-op.
-const cell_only_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .green,
-    .bevel_light = .white,
-    .bevel_dark = .black,
-};
-
 /// Check that AT LEAST one pixel in `pixels` is non-zero (non-background — a glyph was drawn).
 fn hasNonZeroPixel(pixels: []const u32) bool {
     for (pixels) |p| if (p != 0) return true;
@@ -1049,22 +1049,14 @@ test "RemotePane: paintFn rasterizes the projection to pixels in native mode (S1
     // 160×64 pixels at the font8x8 cell size = 20×8 cells — enough for several rows.
     const PX_W: u32 = 160;
     const PX_H: u32 = 64;
-    pane.control.native_paint = true; // simulate DualMode.arrange's setNativePaintAll
     pane.control.arrange(.{ .x = 0, .y = 0, .w = @intCast(PX_W), .h = @intCast(PX_H) });
 
     // Set up a PixelSurface and zero it (so non-zero pixels prove paint wrote something).
     var pixels: [PX_W * PX_H]u32 = @splat(0);
-    var ps = psx.PixelSurface{
-        .pixels = &pixels,
-        .width = PX_W,
-        .height = PX_H,
-        .pitch = PX_W,
-        .theme = &psx.default_pixel_theme,
-        .metrics = psx.font8x8_metrics,
-    };
+    var ps = try psx.PixelSurface.wrap(&pixels, PX_W, PX_H, PX_W, .{ .theme = &psx.default_pixel_theme, .metrics = psx.font8x8_metrics });
     var painter = psx.PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
 
-    // Invoke paintFn via the vtable (pixel-capable theme + native_paint=true → engages).
+    // Invoke paintFn via the vtable (pixel-capable theme → engages).
     pane.control.paint(&painter, pane.control.rect, &paint_test_theme);
 
     // paintFn must have written pixels — at least the "Run" button's role/name glyphs.
@@ -1078,23 +1070,15 @@ test "RemotePane: paintFn is a no-op in cell mode (cell-only theme → no pixel 
     const n = serializeFixture(&buf, .{});
     var pane = RemotePane.init(42, .{});
     pane.setProjection(buf[0..n]);
-    pane.control.native_paint = false; // cell mode: setNativePaintAll was NOT called
 
     pane.control.arrange(.{ .x = 0, .y = 0, .w = 160, .h = 64 });
 
     var pixels: [160 * 64]u32 = @splat(0);
-    var ps = psx.PixelSurface{
-        .pixels = &pixels,
-        .width = 160,
-        .height = 64,
-        .pitch = 160,
-        .theme = &psx.default_pixel_theme,
-        .metrics = psx.font8x8_metrics,
-    };
+    var ps = try psx.PixelSurface.wrap(&pixels, 160, 64, 160, .{ .theme = &psx.default_pixel_theme, .metrics = psx.font8x8_metrics });
     var painter = psx.PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 64 });
 
     // cell-only theme → paintEngages() false → no-op (beginPaint returns null).
-    pane.control.paint(&painter, pane.control.rect, &cell_only_theme);
+    pane.control.paint(&painter, pane.control.rect, &pxt.cell_only_theme);
 
     // No pixels should have been written (cell theme: paintFn bailed out immediately).
     try testing.expect(!hasNonZeroPixel(&pixels));
@@ -1106,7 +1090,7 @@ test "RemotePane: hasPaint() is true (paint vtable present — paintNode takes t
     const pane = RemotePane.init(0, .{});
     try testing.expect(pane.control.hasPaint());
     // owner_draw must also remain set (win32 backend still needs it).
-    try testing.expect(pane.control.vtable.owner_draw);
+    try testing.expect(pane.control.isOwnerDraw());
 }
 
 test "RemotePane: paintFn renders a tombstone as non-blank pixels in native mode (redaction path exercised)" {
@@ -1131,23 +1115,99 @@ test "RemotePane: paintFn renders a tombstone as non-blank pixels in native mode
 
     const PX_W: u32 = 160;
     const PX_H: u32 = 64;
-    pane.control.native_paint = true;
     pane.control.arrange(.{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
 
     var pixels: [PX_W * PX_H]u32 = @splat(0);
-    var ps = psx.PixelSurface{
-        .pixels = &pixels,
-        .width = PX_W,
-        .height = PX_H,
-        .pitch = PX_W,
-        .theme = &psx.default_pixel_theme,
-        .metrics = psx.font8x8_metrics,
-    };
+    var ps = try psx.PixelSurface.wrap(&pixels, PX_W, PX_H, PX_W, .{ .theme = &psx.default_pixel_theme, .metrics = psx.font8x8_metrics });
     var painter = psx.PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
     pane.control.paint(&painter, pane.control.rect, &paint_test_theme);
 
     // paintFn drew the "<redacted>" tombstone marker — non-blank output.
     try testing.expect(hasNonZeroPixel(&pixels));
+}
+
+fn testNode(name: []const u8, value: []const u8, focused: bool) ReconNode {
+    var n = ReconNode{ .role = .field, .state = .{ .focused = focused } };
+    @memcpy(n.name_buf[0..name.len], name);
+    n.name_len = @intCast(name.len);
+    @memcpy(n.value_buf[0..value.len], value);
+    n.value_len = @intCast(value.len);
+    return n;
+}
+
+test "RemotePane: paintFn draws a focused row's accent cue and its `= value` (parity with renderInto)" {
+    // Row: ">field n = v" -> '>' col 0, role cols 1-5, name col 7, '=' col 9, value col 11 (8px cells).
+    var pane = RemotePane.init(1, .{});
+    pane.nodes[0] = testNode("n", "v", true);
+    pane.node_n = 1;
+    const PX_W: u32 = 160;
+    const PX_H: u32 = 16;
+    pane.control.arrange(.{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
+    var pixels: [PX_W * PX_H]u32 = @splat(0);
+    var ps = try psx.PixelSurface.wrap(&pixels, PX_W, PX_H, PX_W, .{ .theme = &psx.default_pixel_theme, .metrics = psx.font8x8_metrics });
+    var painter = psx.PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
+    pane.control.paint(&painter, pane.control.rect, &paint_test_theme);
+    const accent = painter.resolveColor(.yellow, false);
+    const inkIn = struct {
+        fn f(px: []const u32, color: u32, x0: u32, x1: u32) bool {
+            var y: u32 = 0;
+            while (y < PX_H) : (y += 1) {
+                var x = x0;
+                while (x < x1) : (x += 1) if (px[y * PX_W + x] == color) return true;
+            }
+            return false;
+        }
+    }.f;
+    try testing.expect(inkIn(&pixels, accent, 0, 8)); // the `>` focus marker
+    try testing.expect(inkIn(&pixels, accent, 88, 96)); // the value `v`
+    try testing.expect(inkIn(&pixels, accent, 72, 80)); // the `=`
+
+    // Unfocused: no accent anywhere, the value still drawn (ink in column 11).
+    pane.nodes[0] = testNode("n", "v", false);
+    @memset(&pixels, 0);
+    pane.control.paint(&painter, pane.control.rect, &paint_test_theme);
+    try testing.expect(!inkIn(&pixels, accent, 0, PX_W));
+}
+
+test "RemotePane: a floating layer's root row carries `^ ` in the cell render and the same runs in pixels" {
+    var node = testNode("m", "", false);
+    node.layer = 1;
+    node.role = .group;
+    const row = rowTokens(&node);
+    try testing.expectEqualStrings("^ ", row.runs()[0].text);
+    try testing.expectEqual(@as(u16, 0), row.indent); // one indent in, the marker one indent back out
+    var s = try Surface.init(testing.allocator, 20, 2);
+    defer s.deinit(testing.allocator);
+    _ = renderInto(&.{node}, &s, .{ .x = 0, .y = 0, .w = 20, .h = 2 }, false);
+    try testing.expectEqualStrings("^", s.at(0, 0).glyph());
+    try testing.expectEqualStrings("g", s.at(2, 0).glyph());
+}
+
+test "RemotePane: renderInto does not count rows past the surface; hitOrdinal(row_h = 0) is null" {
+    var nodes: [5]ReconNode = undefined;
+    for (&nodes) |*n| n.* = testNode("n", "", false);
+    var s = try Surface.init(testing.allocator, 20, 3);
+    defer s.deinit(testing.allocator);
+    const drawn = renderInto(&nodes, &s, .{ .x = 0, .y = 0, .w = 20, .h = 10 }, true);
+    try testing.expectEqual(@as(u16, 3), drawn); // the surface's rows, not the rect's
+    try testing.expectEqual(@as(?usize, null), hitOrdinal(5, .{ .x = 0, .y = 0, .w = 20, .h = 10 }, 1, 1, 0));
+    try testing.expectEqual(@as(?usize, 1), hitOrdinal(5, .{ .x = 0, .y = 0, .w = 20, .h = 10 }, 1, 1, 1));
+}
+
+test "RemotePane: reconstruct cuts a name at a scalar boundary, never through one" {
+    // 47 ASCII + a 2-byte scalar: NAME_CAP (48) would split it.
+    const long = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\u{e9}"; // 47 x a
+    var tb = TextBlock.init(long);
+    tb.control.role = .label;
+    var sink = SemanticWire{};
+    semanticView(&tb.control, .{ .host_focused = true, .overlay = null }, &sink);
+    var buf: [1024]u8 = undefined;
+    const n = sink.serialize(&buf);
+    var out: [4]ReconNode = undefined;
+    const r = reconstruct(buf[0..n], &out);
+    try testing.expect(r.n >= 1);
+    try testing.expect(std.unicode.utf8ValidateSlice(out[0].name()));
+    try testing.expectEqual(@as(usize, 47), out[0].name().len);
 }
 
 test "RemotePane: paintFn cap-gate — owner view has MORE pixel content than public view (secret extra row)" {
@@ -1165,17 +1225,9 @@ test "RemotePane: paintFn cap-gate — owner view has MORE pixel content than pu
     const n_pub = serializeFixture(&buf_pub, .{}); // PUBLIC-only: Run present, API key absent
     var pane_pub = RemotePane.init(1, .{});
     pane_pub.setProjection(buf_pub[0..n_pub]);
-    pane_pub.control.native_paint = true;
     pane_pub.control.arrange(.{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
     var pixels_pub: [PX_W * PX_H]u32 = @splat(0);
-    var ps_pub = psx.PixelSurface{
-        .pixels = &pixels_pub,
-        .width = PX_W,
-        .height = PX_H,
-        .pitch = PX_W,
-        .theme = &psx.default_pixel_theme,
-        .metrics = psx.font8x8_metrics,
-    };
+    var ps_pub = try psx.PixelSurface.wrap(&pixels_pub, PX_W, PX_H, PX_W, .{ .theme = &psx.default_pixel_theme, .metrics = psx.font8x8_metrics });
     var painter_pub = psx.PixelPainter.init(&ps_pub, .{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
     pane_pub.control.paint(&painter_pub, pane_pub.control.rect, &paint_test_theme);
 
@@ -1184,17 +1236,9 @@ test "RemotePane: paintFn cap-gate — owner view has MORE pixel content than pu
     const n_own = serializeFixture(&buf_own, .{ .held = &.{SECRET} }); // OWNER: Run + API key present
     var pane_own = RemotePane.init(2, .{});
     pane_own.setProjection(buf_own[0..n_own]);
-    pane_own.control.native_paint = true;
     pane_own.control.arrange(.{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
     var pixels_own: [PX_W * PX_H]u32 = @splat(0);
-    var ps_own = psx.PixelSurface{
-        .pixels = &pixels_own,
-        .width = PX_W,
-        .height = PX_H,
-        .pitch = PX_W,
-        .theme = &psx.default_pixel_theme,
-        .metrics = psx.font8x8_metrics,
-    };
+    var ps_own = try psx.PixelSurface.wrap(&pixels_own, PX_W, PX_H, PX_W, .{ .theme = &psx.default_pixel_theme, .metrics = psx.font8x8_metrics });
     var painter_own = psx.PixelPainter.init(&ps_own, .{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
     pane_own.control.paint(&painter_own, pane_own.control.rect, &paint_test_theme);
 
@@ -1216,7 +1260,7 @@ test "reconstruct: a producer's typed semantic VALUE survives the cross-process 
     // A real Calendar (not a synthetic fixture) is the producer here — the consumer never saw the
     // source Control, only the cap-attenuated wire bytes, exactly the "tree-into-app" property this
     // module's doc comment names.
-    var cal = Calendar.init(2026, 9);
+    var cal = try Calendar.init(2026, 9);
     cal.setDay(11);
     var sink = SemanticWire{};
     semanticView(&cal.control, .{ .host_focused = true, .overlay = null }, &sink);
@@ -1230,7 +1274,7 @@ test "reconstruct: a producer's typed semantic VALUE survives the cross-process 
     switch (out[0].typedValue()) {
         .date => |d| {
             try testing.expectEqual(@as(u16, 2026), d.year);
-            try testing.expectEqual(@as(u8, 9), d.month);
+            try testing.expectEqual(std.time.epoch.Month.sep, d.month);
             try testing.expectEqual(@as(u8, 11), d.day);
         },
         else => return error.WrongTypedVariant,
@@ -1255,7 +1299,6 @@ test "reconstruct: an open menu reconstructs as a keys LAYER after the base — 
     const OverlayLayer = render.OverlayLayer;
     var run_tb = TextBlock.init("Run");
     run_tb.control.role = .button;
-    run_tb.control.name = "Run";
     run_tb.control.focused = true; // the base's ring target
     var kids = [_]*Control{&run_tb.control};
     var panel = StackPanel.init(&kids);
@@ -1265,7 +1308,8 @@ test "reconstruct: an open menu reconstructs as a keys LAYER after the base — 
     };
     var menu = ContextMenu.init(&items);
     var layer = OverlayLayer{};
-    try menu.open(&layer, &run_tb.control, 0, 2, .{ .w = 30, .h = 8 }); // a menu FOR the Run button
+    layer.bounds = .{ .w = 30, .h = 8 };
+    try menu.open(&layer, &run_tb.control, 0, 2); // a menu FOR the Run button
 
     var sink = SemanticWire{};
     semanticView(&panel.control, .{ .host_focused = true, .overlay = &layer }, &sink);
@@ -1287,10 +1331,10 @@ test "reconstruct: an open menu reconstructs as a keys LAYER after the base — 
     try testing.expectEqual(@as(u8, 0), nodes[2].depth);
     try testing.expectEqualStrings("Cut", nodes[3].name());
     try testing.expectEqual(@as(u8, 1), nodes[3].depth);
-    try testing.expect(nodes[3].state.focused and nodes[3].state.selected);
+    try testing.expect(nodes[3].state.focused and nodes[3].state.tree.selected);
     // Every reconstruction index IS the producer's ordinal for the same node (READ = INVOKE addressing).
-    try testing.expectEqual(&menu.control, semantic.resolveProjected(&panel.control, &layer, .{}, 2).?);
-    try testing.expectEqualStrings("Copy", semantic.resolveProjected(&panel.control, &layer, .{}, 4).?.name);
+    try testing.expectEqual(&menu.control, semantic.resolveProjected(&panel.control, &layer, .{}, @fromBackingInt(@intCast(2))).?);
+    try testing.expectEqualStrings("Copy", semantic.resolveProjected(&panel.control, &layer, .{}, @fromBackingInt(@intCast(4))).?.name);
 
     // Rendered: one row per node (row i = ordinal i), the layer root marked floating.
     var cells: [30 * 6]core.Cell = @splat(.{});

@@ -4,11 +4,10 @@ using Prism.Signals;
 
 namespace Prism.Sample;
 
-/// <summary>The `examples/app_tree.zig` tree, restricted to the five controls this C#
-/// binding covers (TextBlock, Button, Checkbox, StackPanel, Border — no Grid/Field, which are out of
-/// scope for slice 1): a title, a status TextBlock bound to a StringSignal, a Save button that sets the
-/// status, a cap-gated Delete button, and a Checkbox. `--mode terminal|native` picks the run mode
-/// (default terminal on Linux/macOS, native on Windows).
+/// <summary>The `examples/app_tree.zig` tree in C#: a title, a status TextBlock bound to a StringSignal, a
+/// Save button that sets the status, a cap-gated Delete button, a Checkbox, the overlay buttons (a ContextMenu
+/// and a Popup) and a TableView. `--mode terminal|native|window` picks the run mode (default terminal on
+/// Linux/macOS, native on Windows; window needs a library built with the desktop host).
 ///
 /// `--exit-after-ticks &lt;n&gt;` counts OnTick firings (which fire on the run thread per c-abi.md §8)
 /// and calls `tree.RequestQuit()` on the n-th — RequestQuit must be called on the run thread (c-abi.md
@@ -181,7 +180,7 @@ internal static class Program
         {
             Mode = mode,
             Width = 60,
-            // 7 controls + the Border's own chrome. At the old 10 this tree overflowed and layout handed
+            // 8 controls + the Border's own chrome. At the old 10 this tree overflowed and layout handed
             // the LAST two controls a 0x0 rect — they realize as real HWNDs, WS_VISIBLE, and paint
             // nothing, so an overflowing tree looks like a backend that dropped them rather than like a
             // window that is too small. Sized with headroom deliberately.
@@ -209,7 +208,8 @@ internal static class Program
                 {
                     "terminal" => RunMode.Terminal,
                     "native" => RunMode.Native,
-                    var other => throw new ArgumentException($"unknown --mode '{other}' (expected terminal|native)"),
+                    "window" => RunMode.Window,
+                    var other => throw new ArgumentException($"unknown --mode '{other}' (expected terminal|native|window)"),
                 };
             }
         }

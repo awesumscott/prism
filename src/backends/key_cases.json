@@ -1,0 +1,642 @@
+{
+ "about": "One table for both key translators: the desktop host's `translate` (src/backends/desktop_core.zig) and the page's `translateKey` (src/backends/web/prism_web.js). Each case gives the press as the page sees it (`page`, a keydown-shaped event) and as the host sees it (`host`: the physical key's name, modifiers as letters s/c/a/m = shift/ctrl/alt/meta, the layout character, whether a text control is focused), and the keystroke both must produce (`expect`): null (none), {text}, {chord, dom, mods} (`chord` the Key name, `dom` its page key code, which the runner checks is that key's code) or {context} (whether it is the context request). A case may add `host_declines` (a reason): the page produces `expect`, the host deliberately none.",
+ "cases": [
+  {
+   "name": "Enter",
+   "page": {
+    "key": "Enter"
+   },
+   "host": {
+    "key": "enter",
+    "mods": "",
+    "char": 0,
+    "text_focused": false
+   },
+   "expect": {
+    "chord": "enter",
+    "dom": "Enter",
+    "mods": ""
+   }
+  },
+  {
+   "name": "Tab",
+   "page": {
+    "key": "Tab"
+   },
+   "host": {
+    "key": "tab",
+    "mods": "",
+    "char": 0,
+    "text_focused": false
+   },
+   "expect": {
+    "chord": "tab",
+    "dom": "Tab",
+    "mods": ""
+   }
+  },
+  {
+   "name": "Backspace",
+   "page": {
+    "key": "Backspace"
+   },
+   "host": {
+    "key": "backspace",
+    "mods": "",
+    "char": 0,
+    "text_focused": false
+   },
+   "expect": {
+    "chord": "backspace",
+    "dom": "Backspace",
+    "mods": ""
+   }
+  },
+  {
+   "name": "Escape",
+   "page": {
+    "key": "Escape"
+   },
+   "host": {
+    "key": "escape",
+    "mods": "",
+    "char": 0,
+    "text_focused": false
+   },
+   "expect": {
+    "chord": "escape",
+    "dom": "Escape",
+    "mods": ""
+   }
+  },
+  {
+   "name": "ArrowLeft",
+   "page": {
+    "key": "ArrowLeft"
+   },
+   "host": {
+    "key": "arrow_left",
+    "mods": "",
+    "char": 0,
+    "text_focused": false
+   },
+   "expect": {
+    "chord": "arrow_left",
+    "dom": "ArrowLeft",
+    "mods": ""
+   }
+  },
+  {
+   "name": "ArrowUp",
+   "page": {
+    "key": "ArrowUp"
+   },
+   "host": {
+    "key": "arrow_up",
+    "mods": "",
+    "char": 0,
+    "text_focused": false
+   },
+   "expect": {
+    "chord": "arrow_up",
+    "dom": "ArrowUp",
+    "mods": ""
+   }
+  },
+  {
+   "name": "Home",
+   "page": {
+    "key": "Home"
+   },
+   "host": {
+    "key": "home",
+    "mods": "",
+    "char": 0,
+    "text_focused": false
+   },
+   "expect": {
+    "chord": "home",
+    "dom": "Home",
+    "mods": ""
+   }
+  },
+  {
+   "name": "End",
+   "page": {
+    "key": "End"
+   },
+   "host": {
+    "key": "end",
+    "mods": "",
+    "char": 0,
+    "text_focused": false
+   },
+   "expect": {
+    "chord": "end",
+    "dom": "End",
+    "mods": ""
+   }
+  },
+  {
+   "name": "PageUp",
+   "page": {
+    "key": "PageUp"
+   },
+   "host": {
+    "key": "page_up",
+    "mods": "",
+    "char": 0,
+    "text_focused": false
+   },
+   "expect": {
+    "chord": "page_up",
+    "dom": "PageUp",
+    "mods": ""
+   }
+  },
+  {
+   "name": "PageDown",
+   "page": {
+    "key": "PageDown"
+   },
+   "host": {
+    "key": "page_down",
+    "mods": "",
+    "char": 0,
+    "text_focused": false
+   },
+   "expect": {
+    "chord": "page_down",
+    "dom": "PageDown",
+    "mods": ""
+   }
+  },
+  {
+   "name": "Shift+ArrowLeft",
+   "page": {
+    "key": "ArrowLeft",
+    "shiftKey": true
+   },
+   "host": {
+    "key": "arrow_left",
+    "mods": "s",
+    "char": 0,
+    "text_focused": false
+   },
+   "expect": {
+    "chord": "arrow_left",
+    "dom": "ArrowLeft",
+    "mods": "s"
+   }
+  },
+  {
+   "name": "Shift+Tab",
+   "page": {
+    "key": "Tab",
+    "shiftKey": true
+   },
+   "host": {
+    "key": "tab",
+    "mods": "s",
+    "char": 0,
+    "text_focused": false
+   },
+   "expect": {
+    "chord": "tab",
+    "dom": "Tab",
+    "mods": "s"
+   }
+  },
+  {
+   "name": "Ctrl+ArrowRight",
+   "page": {
+    "key": "ArrowRight",
+    "ctrlKey": true
+   },
+   "host": {
+    "key": "arrow_right",
+    "mods": "c",
+    "char": 0,
+    "text_focused": false
+   },
+   "expect": {
+    "chord": "arrow_right",
+    "dom": "ArrowRight",
+    "mods": "c"
+   }
+  },
+  {
+   "name": "Enter in a text field",
+   "page": {
+    "key": "Enter"
+   },
+   "host": {
+    "key": "enter",
+    "mods": "",
+    "char": 0,
+    "text_focused": true
+   },
+   "expect": {
+    "chord": "enter",
+    "dom": "Enter",
+    "mods": ""
+   }
+  },
+  {
+   "name": "Ctrl+c",
+   "page": {
+    "key": "c",
+    "ctrlKey": true
+   },
+   "host": {
+    "key": "c",
+    "mods": "c",
+    "char": 99,
+    "text_focused": false
+   },
+   "expect": {
+    "chord": "c",
+    "dom": "KeyC",
+    "mods": "c"
+   }
+  },
+  {
+   "name": "Ctrl+c in a text field",
+   "page": {
+    "key": "c",
+    "ctrlKey": true
+   },
+   "host": {
+    "key": "c",
+    "mods": "c",
+    "char": 99,
+    "text_focused": true
+   },
+   "expect": {
+    "chord": "c",
+    "dom": "KeyC",
+    "mods": "c"
+   }
+  },
+  {
+   "name": "Ctrl+Shift+c is the browser's / unmodelled",
+   "page": {
+    "key": "c",
+    "ctrlKey": true,
+    "shiftKey": true
+   },
+   "host": {
+    "key": "c",
+    "mods": "cs",
+    "char": 99,
+    "text_focused": false
+   },
+   "expect": null
+  },
+  {
+   "name": "Ctrl+1 is no chord",
+   "page": {
+    "key": "1",
+    "ctrlKey": true
+   },
+   "host": {
+    "key": "digit1",
+    "mods": "c",
+    "char": 49,
+    "text_focused": false
+   },
+   "expect": null
+  },
+  {
+   "name": "a lone Shift",
+   "page": {
+    "key": "Shift",
+    "shiftKey": true
+   },
+   "host": {
+    "key": "shift_left",
+    "mods": "s",
+    "char": 0,
+    "text_focused": false
+   },
+   "expect": null
+  },
+  {
+   "name": "a",
+   "page": {
+    "key": "a"
+   },
+   "host": {
+    "key": "a",
+    "mods": "",
+    "char": 97,
+    "text_focused": false
+   },
+   "expect": {
+    "text": 97
+   }
+  },
+  {
+   "name": "Shift+a is A",
+   "page": {
+    "key": "A",
+    "shiftKey": true
+   },
+   "host": {
+    "key": "a",
+    "mods": "s",
+    "char": 65,
+    "text_focused": false
+   },
+   "expect": {
+    "text": 65
+   }
+  },
+  {
+   "name": "Space",
+   "page": {
+    "key": " "
+   },
+   "host": {
+    "key": "space",
+    "mods": "",
+    "char": 32,
+    "text_focused": false
+   },
+   "expect": {
+    "text": 32
+   }
+  },
+  {
+   "name": "a QWERTZ Y key types z",
+   "page": {
+    "key": "z"
+   },
+   "host": {
+    "key": "y",
+    "mods": "",
+    "char": 122,
+    "text_focused": false
+   },
+   "expect": {
+    "text": 122
+   }
+  },
+  {
+   "name": "a Private Use glyph",
+   "page": {
+    "key": "\uf003"
+   },
+   "host": {
+    "key": "a",
+    "mods": "",
+    "char": 61443,
+    "text_focused": false
+   },
+   "expect": {
+    "text": 61443
+   }
+  },
+  {
+   "name": "an astral scalar",
+   "page": {
+    "key": "\ud83d\ude00"
+   },
+   "host": {
+    "key": "a",
+    "mods": "",
+    "char": 128512,
+    "text_focused": false
+   },
+   "expect": {
+    "text": 128512
+   }
+  },
+  {
+   "name": "the Menu key",
+   "page": {
+    "key": "ContextMenu"
+   },
+   "host": {
+    "key": "context_menu",
+    "mods": "",
+    "char": 0,
+    "text_focused": false
+   },
+   "expect": {
+    "context": true
+   }
+  },
+  {
+   "name": "Shift+F10",
+   "page": {
+    "key": "F10",
+    "shiftKey": true
+   },
+   "host": {
+    "key": "f10",
+    "mods": "s",
+    "char": 0,
+    "text_focused": false
+   },
+   "expect": {
+    "context": true
+   }
+  },
+  {
+   "name": "Meta+Shift+F10 is not the context request",
+   "page": {
+    "key": "F10",
+    "shiftKey": true,
+    "metaKey": true
+   },
+   "host": {
+    "key": "f10",
+    "mods": "sm",
+    "char": 0,
+    "text_focused": false
+   },
+   "expect": {
+    "context": false
+   }
+  },
+  {
+   "name": "Ctrl+Shift+F10 is not the context request",
+   "page": {
+    "key": "F10",
+    "shiftKey": true,
+    "ctrlKey": true
+   },
+   "host": {
+    "key": "f10",
+    "mods": "sc",
+    "char": 0,
+    "text_focused": false
+   },
+   "expect": {
+    "context": false
+   }
+  },
+  {
+   "name": "F10 alone is not the context request",
+   "page": {
+    "key": "F10"
+   },
+   "host": {
+    "key": "f10",
+    "mods": "",
+    "char": 0,
+    "text_focused": false
+   },
+   "expect": {
+    "context": false
+   }
+  },
+  {
+   "name": "Alt+a is a chord the host declines, not text",
+   "page": {
+    "key": "a",
+    "altKey": true
+   },
+   "host": {
+    "key": "a",
+    "mods": "a",
+    "char": 97,
+    "text_focused": true
+   },
+   "expect": null
+  },
+  {
+   "name": "Alt+Shift+a is declined too",
+   "page": {
+    "key": "A",
+    "altKey": true,
+    "shiftKey": true
+   },
+   "host": {
+    "key": "a",
+    "mods": "as",
+    "char": 65,
+    "text_focused": true
+   },
+   "expect": null
+  },
+  {
+   "name": "Alt+a is a chord the host declines, not text (no text field focused)",
+   "page": {
+    "key": "a",
+    "altKey": true
+   },
+   "host": {
+    "key": "a",
+    "mods": "a",
+    "char": 97,
+    "text_focused": false
+   },
+   "expect": null
+  },
+  {
+   "name": "Alt+Shift+a is declined too (no text field focused)",
+   "page": {
+    "key": "A",
+    "altKey": true,
+    "shiftKey": true
+   },
+   "host": {
+    "key": "a",
+    "mods": "as",
+    "char": 65,
+    "text_focused": false
+   },
+   "expect": null
+  },
+  {
+   "name": "macOS Option+a types its composed character",
+   "page": {
+    "key": "å",
+    "altKey": true
+   },
+   "host": {
+    "key": "a",
+    "mods": "a",
+    "char": 229,
+    "text_focused": false
+   },
+   "expect": {
+    "text": 229
+   }
+  },
+  {
+   "name": "AltGr+q (Windows reports Ctrl+Alt) is the character as text",
+   "page": {
+    "key": "@",
+    "ctrlKey": true,
+    "altKey": true
+   },
+   "host": {
+    "key": "q",
+    "mods": "ca",
+    "char": 64,
+    "text_focused": false
+   },
+   "expect": {
+    "text": 64
+   }
+  },
+  {
+   "name": "Ctrl+c on a Cyrillic layout (the key types \u0441) is Ctrl+C, by the physical key",
+   "page": {
+    "key": "\u0441",
+    "code": "KeyC",
+    "ctrlKey": true
+   },
+   "host": {
+    "key": "c",
+    "mods": "c",
+    "char": 1089,
+    "text_focused": false
+   },
+   "expect": {
+    "chord": "c",
+    "dom": "KeyC",
+    "mods": "c"
+   }
+  },
+  {
+   "name": "Ctrl+Shift+c on a Cyrillic layout is the browser's, like the Latin one",
+   "page": {
+    "key": "\u0421",
+    "code": "KeyC",
+    "ctrlKey": true,
+    "shiftKey": true
+   },
+   "host": {
+    "key": "c",
+    "mods": "cs",
+    "char": 1057,
+    "text_focused": false
+   },
+   "expect": null
+  },
+  {
+   "name": "Cmd+c is the clipboard chord on the page; the host's Meta is the OS's key",
+   "page": {
+    "key": "c",
+    "code": "KeyC",
+    "metaKey": true
+   },
+   "host": {
+    "key": "c",
+    "mods": "m",
+    "char": 99,
+    "text_focused": false
+   },
+   "host_declines": "Meta is the Windows or Super key on the platforms the host runs on, which the system keeps; the page's Cmd is the Mac clipboard modifier, so it reads as Ctrl",
+   "expect": {
+    "chord": "c",
+    "dom": "KeyC",
+    "mods": "c"
+   }
+  }
+ ]
+}

@@ -2,7 +2,8 @@
 //! inverted cell (bg/fg swapped — the "filled circle" affordance on a cell grid). In unicode/cp437
 //! mode we wrap in `[` `]` brackets for a slight elevation cue; in ascii7 the same brackets serve.
 //!
-//! **Layout**: `[AB]` = 4 cells wide (bracket + 1–2 initials + bracket); h = 1 cell.
+//! **Layout**: cell: `[AB]` = 4 cells wide (bracket + 1–2 initials + bracket); h = 1 cell. Pixel: the
+//!   initials' text width + `2·fieldInset`, one `nativeControlH` row tall.
 //! **Colors**: the initials ink the theme `bg` color (inverted); the brackets/background cell inks
 //!   the theme `accent` — so it reads as a colored avatar chip. Caller can override via `fg`.
 //! **Semantic face**: `role = .label`. No native widget — composite cell only.
@@ -10,10 +11,11 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
+const text = @import("../text/text.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
-const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -26,8 +28,8 @@ pub const Avatar = struct {
     control: Control,
     /// The initials to display (1–2 chars; longer strings are silently clipped to 2).
     initials: []const u8,
-    /// Per-instance background/fill color. `.default` ⇒ theme `accent`.
-    fg: Color = .default,
+    /// Per-instance background/fill color. null ⇒ theme `accent`.
+    fill: ?Color = null,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -36,7 +38,7 @@ pub const Avatar = struct {
         .children = core.noopChildren,
         .paint = paintFn,
         // widget = null — composite cell only
-        .owner_draw = true,
+        .native = .owner_draw,
     };
 
     pub fn init(initials: []const u8) Avatar {
@@ -46,21 +48,25 @@ pub const Avatar = struct {
         };
     }
 
-    /// The visible initials string: at most 2 bytes (ASCII path — initials are typically A–Z).
-    /// Design call: we take byte-level slicing and let the render clip; this is fine for ASCII
-    /// initials. Callers with multi-byte initials get clipped at the render boundary, which is
-    /// safe (drawText clips at `end`).
+    /// The visible initials: the first two grapheme clusters (a cluster is never cut mid-scalar).
     fn visibleInitials(self: *const Avatar) []const u8 {
-        if (self.initials.len <= 2) return self.initials;
-        return self.initials[0..2];
+        var it = text.GraphemeIterator.init(self.initials);
+        var end: usize = 0;
+        var n: u8 = 0;
+        while (n < 2) : (n += 1) {
+            const cl = it.next() orelse break;
+            end += cl.bytes.len;
+        }
+        return self.initials[0..end];
     }
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *Avatar = @fieldParentPtr("control", c);
-        // "[" + initials (1–2 chars) + "]"
-        const init_w: u16 = @min(@as(u16, @intCast(self.visibleInitials().len)), 2);
-        const w: u16 = @min(1 +| init_w +| 1, avail.w); // "[" + initials + "]"
-        return .{ .w = w, .h = if (avail.h == 0) 0 else ctx.line_height };
+        // Cell: "[" + initials (1–2 chars) + "]". Pixel: the initials' pixel width plus the field inset
+        // each side (the brackets have no glyph there), one native control row tall.
+        const tw: u16 = ctx.textWidth(self.visibleInitials());
+        const w: u16 = @min(if (ctx.pixel != null) tw +| 2 *| ctx.fieldInset() else tw +| 2, avail.w);
+        return .{ .w = w, .h = ctx.nativeControlH(avail.h) };
     }
 
     fn renderFn(c: *const Control, s: *Surface) void {
@@ -70,12 +76,18 @@ pub const Avatar = struct {
         const end = r.x +| r.w;
 
         // Fill color: caller override or the theme's accent (the "colored chip" identity).
-        const fill: Color = if (self.fg != .default) self.fg else s.theme.color(.accent);
+        const fill: Color = self.fill orelse s.theme.color(.accent);
         // Inverted: text inks the surface background color so it reads as "light text on dark chip".
         const text_col: Color = s.theme.color(.bg);
 
         var x = render.drawText(s, r.x, r.y, end, "[", fill);
-        x = render.drawText(s, x, r.y, end, self.visibleInitials(), text_col);
+        // The initials sit on the fill (bg ink over the chip colour); an unfilled cell would hide them.
+        var it = text.GraphemeIterator.init(self.visibleInitials());
+        while (it.next()) |cl| {
+            if (x + cl.width > end) break;
+            s.putCluster(x, r.y, cl.bytes, cl.width, text_col, fill);
+            x +|= cl.width;
+        }
         _ = render.drawText(s, x, r.y, end, "]", fill);
     }
 
@@ -90,25 +102,26 @@ pub const Avatar = struct {
         const r = pc.r;
 
         // The face fill: the per-instance override wins, else the theme accent (the "colored chip" identity).
-        const fill_color: Color = if (self.fg != .default) self.fg else theme.color(.accent);
+        const fill_color: Color = self.fill orelse theme.color(.accent);
         const fill_rgba = painter.resolveColor(fill_color, true);
-        const text_rgba = painter.resolveColor(theme.color(.bg), false); // inverted: initials in bg color
+        const text_rgba = painter.ink(theme, .bg); // inverted: initials in bg color
         _ = m; // bevel metrics unused — disc has no bevel frame
 
         // 1) The filled disc face — a true circle inscribed in the control rect, via fillCircle.
         const cx = r.x +| r.w / 2;
         const cy = r.y +| r.h / 2;
-        const radius = @min(r.w, r.h) / 2;
+        // fillCircle spans cx-radius..cx+radius inclusive (2r+1 px), so (side-1)/2 keeps the disc in the rect.
+        const radius = (@min(r.w, r.h) -| 1) / 2;
         // First flood the bounding square with bg so corners outside the disc are cleared.
-        painter.fillRect(r, painter.resolveColor(theme.color(.bg), true));
+        painter.fillRect(r, painter.fill(theme, .bg));
         painter.fillCircle(cx, cy, radius, fill_rgba);
 
         // 2) The initials, centered within the disc, in the bg color.
         const initials = self.visibleInitials();
         const ch = @as(u32, painter.ps.metrics.line_height);
         const text_w = @as(u32, painter.ps.metrics.textWidth(initials));
-        const off_x: u32 = if (r.w > text_w) (r.w - text_w) / 2 else 0;
-        const off_y: u32 = if (r.h > ch) (r.h - ch) / 2 else 0;
+        const off_x = pixel_surface.centerOffset(r.w, text_w);
+        const off_y = pixel_surface.centerOffset(r.h, ch);
         painter.drawText(r.x +| off_x, r.y +| off_y, initials, text_rgba, fill_rgba);
     }
 };
@@ -135,6 +148,37 @@ test "Avatar: measure — >2 initials clipped to 2, width = 4" {
     try testing.expectEqual(@as(u16, 4), d.w); // visibleInitials = "AB"
 }
 
+test "Avatar native: measure is textWidth + 2*fieldInset wide and nativeControlH tall; the initials paint inside the rect (01M970B8R)" {
+    var a = Avatar.init("JD");
+    const pm = core.PixelMetrics{};
+    const ctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
+    const d = a.control.measure(.{ .w = 200, .h = 200 }, ctx);
+    try testing.expectEqual(ctx.textWidth("JD") + 2 * ctx.fieldInset(), d.w);
+    try testing.expectEqual(ctx.nativeControlH(200), d.h);
+    try testing.expect(d.w > 4);
+    a.control.arrange(.{ .x = 5, .y = 5, .w = d.w, .h = d.h });
+    var ps = try PixelSurface.init(testing.allocator, 80, 60);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 80, .h = 60 });
+    var th = pxt.native_theme;
+    th.bg = .white; // a non-zero ink, so an unpainted (0) pixel is distinguishable
+    a.control.paint(&painter, a.control.rect, &th);
+    const ink = pxt.rgbaOf(.white, false);
+    var inside: usize = 0;
+    var outside: usize = 0;
+    var y: u16 = 0;
+    while (y < 60) : (y += 1) {
+        var x: u16 = 0;
+        while (x < 80) : (x += 1) {
+            if (ps.get(x, y) == 0) continue;
+            const in = x >= 5 and x < 5 + d.w and y >= 5 and y < 5 + d.h;
+            if (!in) outside += 1 else if (ps.get(x, y) == ink) inside += 1;
+        }
+    }
+    try testing.expectEqual(@as(usize, 0), outside);
+    try testing.expect(inside > 0);
+}
+
 test "Avatar: measure — zero height returns zero size" {
     var a = Avatar.init("AB");
     const d = a.control.measure(.{ .w = 40, .h = 0 }, core.layout.cell);
@@ -142,9 +186,8 @@ test "Avatar: measure — zero height returns zero size" {
 }
 
 test "Avatar: render — brackets in accent, initials in bg (inverted chip)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var a = Avatar.init("JD");
     _ = a.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
@@ -157,18 +200,18 @@ test "Avatar: render — brackets in accent, initials in bg (inverted chip)" {
     try testing.expectEqual(core.Color.yellow, s.at(0, 0).fg); // bracket = accent
     try testing.expectEqualStrings("J", s.at(1, 0).glyph());
     try testing.expectEqual(core.Color.black, s.at(1, 0).fg); // initials = bg (inverted)
+    try testing.expectEqual(core.Color.yellow, s.at(1, 0).bg); // ...on the accent fill, so they are visible
     try testing.expectEqualStrings("D", s.at(2, 0).glyph());
     try testing.expectEqualStrings("]", s.at(3, 0).glyph());
     try testing.expectEqual(core.Color.yellow, s.at(3, 0).fg); // bracket = accent
 }
 
-test "Avatar: explicit fg override replaces accent for brackets" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+test "Avatar: explicit fill override replaces accent for brackets" {
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var a = Avatar.init("SC");
-    a.fg = .cyan; // explicit fill override
+    a.fill = .cyan; // explicit fill override
     _ = a.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     a.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 1 });
     var s = try Surface.init(testing.allocator, 20, 1);
@@ -180,7 +223,7 @@ test "Avatar: explicit fg override replaces accent for brackets" {
 test "Avatar: role = .label, widget = null, name = initials" {
     const a = Avatar.init("JS");
     try testing.expectEqual(core.Role.label, a.control.role);
-    try testing.expect(a.control.vtable.widget == null);
+    try testing.expect(a.control.nativeWidget() == null);
     try testing.expectEqualStrings("JS", a.control.name);
 }
 
@@ -197,42 +240,23 @@ test "Avatar: children returns empty slice" {
 
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .blue,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-
-fn rgbaOf(c: Color, is_bg: bool) Rgba {
-    return palette[paletteIndex(c, is_bg)];
-}
 
 test "Avatar native paint: a filled accent disc face + the initials inked (defining look)" {
     var ps = try PixelSurface.init(testing.allocator, 48, 48);
     defer ps.deinit(testing.allocator);
     var a = Avatar.init("JD");
-    a.control.native_paint = true;
     a.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 48 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 48, .h = 48 });
-    a.control.paint(&painter, a.control.rect, &native_test_theme);
+    a.control.paint(&painter, a.control.rect, &pxt.native_theme);
 
     // The disc face is filled with the accent (yellow). Sample inside the disc, below the initials band
     // (y=35 is past the [16,32) glyph band): (10,35) is ~18px from the centre (24,24), inside radius 24.
-    const accent_bg = rgbaOf(.yellow, true);
+    const accent_bg = pxt.rgbaOf(.yellow, true);
     try testing.expectEqual(accent_bg, ps.get(10, 35)); // interior disc fill
     // The disc is round: a far corner pixel is OUTSIDE the disc → bg, not accent.
-    try testing.expectEqual(rgbaOf(.black, true), ps.get(1, 1)); // corner outside the disc → bg
+    try testing.expectEqual(pxt.rgbaOf(.black, true), ps.get(1, 1)); // corner outside the disc → bg
     // The initials ink the bg color (inverted). Scan the central band for a bg-colored ink pixel.
-    const initials_ink = rgbaOf(.black, false);
+    const initials_ink = pxt.rgbaOf(.black, false);
     var found = false;
     var y: u32 = 16;
     while (y < 32 and !found) : (y += 1) {
@@ -251,30 +275,18 @@ test "Avatar native paint: a cell-only theme (pixel == null) does NOT engage (no
     var ps = try PixelSurface.init(testing.allocator, 48, 48);
     defer ps.deinit(testing.allocator);
     var a = Avatar.init("JD");
-    a.control.native_paint = true;
     a.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 48 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .blue,
-        .bevel_light = .white,
-        .bevel_dark = .black,
-    };
-    try testing.expect(!a.control.paintEngages(&cell_only));
+    try testing.expect(!a.control.paintEngages(&pxt.cell_only_theme));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 48, .h = 48 });
-    a.control.paint(&painter, a.control.rect, &cell_only);
+    a.control.paint(&painter, a.control.rect, &pxt.cell_only_theme);
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
 test "Avatar native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
-    var a = Avatar.init("JD"); // native_paint = false (default)
+    var a = Avatar.init("JD");
     _ = a.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     a.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 1 });
     var s = try Surface.init(testing.allocator, 20, 1);
@@ -284,4 +296,13 @@ test "Avatar native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
     try testing.expectEqual(core.Color.yellow, s.at(0, 0).fg); // bracket = accent
     try testing.expectEqualStrings("J", s.at(1, 0).glyph()); // initials unperturbed
     try testing.expectEqual(core.Color.black, s.at(1, 0).fg); // initials = bg (inverted)
+}
+
+test "Avatar: initials are the first two grapheme clusters, never half a scalar (01M970B92)" {
+    const a = Avatar.init("A\u{c9}Z");
+    const v = a.visibleInitials();
+    try testing.expectEqualStrings("A\u{c9}", v);
+    try testing.expect(std.unicode.utf8ValidateSlice(v));
+    const one = Avatar.init("\u{c9}");
+    try testing.expectEqualStrings("\u{c9}", one.visibleInitials());
 }

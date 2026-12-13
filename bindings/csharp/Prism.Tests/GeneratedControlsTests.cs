@@ -63,7 +63,7 @@ public class GeneratedControlsTests
         // pass is exactly the "construct every generated wrapper" coverage this test exists for.
         tree.Layout(200, 400);
         tree.Frame();
-        Assert.NotNull(tree.Text());
+        Assert.Contains("[AB]", tree.Text()); // the first child (Avatar) really painted, not just "did not throw"
     }
 
     [Fact]
@@ -314,7 +314,7 @@ public class GeneratedControlsTests
 
         string? submitted = null;
         ti.Submitted += (_, v) => submitted = v;
-        tree.SendKey('\r');
+        tree.SendKey(Key.Enter);
         Assert.Equal("ab", submitted);
 
         ti.Mask = true;
@@ -333,14 +333,35 @@ public class GeneratedControlsTests
         Assert.Equal("one\ntwo", ta.Text);
 
         int hits = 0;
-        ta.Changed += _ => hits++;
+        string? seen = null;
+        ta.Changed += (_, v) => { hits++; seen = v; };
         tree.SetFocus(ta);
         tree.SendKey('!');
         Assert.Equal(1, hits);
         Assert.Equal("one\ntwo!", ta.Text);
+        Assert.Equal("one\ntwo!", seen);
 
-        var ex = Assert.Throws<PrismException>(() => ta.Text = new string('x', 200));
+        var ex = Assert.Throws<PrismException>(() => ta.Text = new string('x', 4097));
         Assert.Equal(PrismStatus.Arg, ex.Status);
+        Assert.Equal("one\ntwo!", ta.Text); // a refused set leaves the content untouched
+        ta.Text = new string('x', 200); // a long line is fine: capacity is bytes
+        Assert.Equal(200, ta.Text.Length);
+    }
+
+    [Fact]
+    public void TextArea_AppendLine_appends_a_line()
+    {
+        using var tree = new PrismTree();
+        var ta = new TextArea(tree);
+        tree.Root = ta;
+        tree.Layout(20, 4);
+
+        string? seen = null;
+        ta.Changed += (_, v) => seen = v;
+        ta.AppendLine("first");
+        ta.AppendLine("second");
+        Assert.Equal("first\nsecond", ta.Text);
+        Assert.Equal("first\nsecond", seen);
     }
 
     [Fact]
@@ -361,7 +382,7 @@ public class GeneratedControlsTests
         tree.SetFocus(con);
         tree.SendKey('h');
         tree.SendKey('i');
-        tree.SendKey('\r');
+        tree.SendKey(Key.Enter);
         Assert.Equal("hi", submitted);
     }
 
@@ -382,7 +403,7 @@ public class GeneratedControlsTests
         tree.SetFocus(repl);
         tree.SendKey('h');
         tree.SendKey('i');
-        tree.SendKey('\r');
+        tree.SendKey(Key.Enter);
 
         Assert.Equal("hi", sig.Value);
         Assert.Equal(1, repl.HistoryCount);
@@ -400,6 +421,8 @@ public class GeneratedControlsTests
         var beta = new RadioButton(tree, "Beta", 1, group);
         uint? last = null;
         beta.Changed += (_, v) => last = v;
+        uint? alphaLast = null;
+        alpha.Changed += (_, v) => alphaLast = v;
 
         tree.Root = new StackPanel(tree, Orientation.Vertical, alpha, beta);
         tree.Layout(30, 2);
@@ -418,6 +441,7 @@ public class GeneratedControlsTests
 
         tree.SetFocus(alpha);
         tree.SendKey(' '); // alpha becomes selected via ITS OWN select() -- fires alpha's on_change, not beta's
+        Assert.Equal(0u, alphaLast);
         Assert.Null(last);
     }
 
@@ -430,7 +454,7 @@ public class GeneratedControlsTests
         tree.Root = tag;
         tree.Layout(20, 1);
         tree.SetFocus(tag);
-        tree.SendKey('\r');
+        tree.SendKey(Key.Enter);
         Assert.Equal(1, hits);
 
         tag.Invoke(Verb.Invoke);

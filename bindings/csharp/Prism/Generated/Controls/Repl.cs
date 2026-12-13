@@ -144,6 +144,11 @@ public sealed class Repl : Control, IEval, ICandidates, IComplete
         get => _candidates;
         set
         {
+            if (value is null)
+            {
+                UnwireCandidates();
+                return;
+            }
             EnsureCandidatesRegistered();
             _candidates = value;
         }
@@ -159,10 +164,26 @@ public sealed class Repl : Control, IEval, ICandidates, IComplete
         Tree.CheckThread();
         PrismException.ThrowIfError(NativeMethods.prism_repl_on_candidates(Handle, Trampolines.CandidatesFn));
         _candidatesRegistered = true;
+        // Re-wiring after a null keeps the popup the first registration adopted: the native side reuses
+        // its one Repl-owned popup, and a second wrapper over the same handle must not exist.
+        if (_popup is not null) return;
         // "adopts prism_repl_popup's handle on first set" (c-abi.md §9b) — before anything else can
         // surface this native handle and get a SEPARATE managed wrapper for the same popup.
         var popupHandle = PrismTree.CheckHandle(Tree, NativeMethods.prism_repl_popup(Handle), nameof(NativeMethods.prism_repl_popup));
         _popup = CompletionPopup.AdoptReplOwned(Tree, popupHandle);
+    }
+
+    /// <summary>Unwires the popup seam natively (Tab is no longer consumed, so <see cref="OnComplete"/>
+    /// fires again) and keeps <see cref="Popup"/>: the native popup is reused if the seam is wired again.</summary>
+    private unsafe void UnwireCandidates()
+    {
+        Tree.CheckThread();
+        if (_candidatesRegistered)
+        {
+            PrismException.ThrowIfError(NativeMethods.prism_repl_on_candidates(Handle, null));
+            _candidatesRegistered = false;
+        }
+        _candidates = null;
     }
 
     IEnumerable<string>? ICandidates.RaiseCandidates(string prefix) => _candidates?.Invoke(prefix);
@@ -191,15 +212,17 @@ public sealed class Repl : Control, IEval, ICandidates, IComplete
 
     string? IComplete.RaiseComplete(string prefix) => _complete?.Invoke(prefix);
 
-    /// <summary>Route one key through the control's OWN on_key directly (mirrors <see
-    /// cref="TreeView.SendKey"/>) — PrismTree.SendKey's generic FocusRing routing hard-codes Tab/Shift-Tab
-    /// as focus-cycle keys and never reaches a focused control at all, so driving either completion seam
-    /// without a real terminal loop needs this. Returns whether the key was consumed.</summary>
+    /// <summary>Route one key through the control's OWN on_keystroke directly (mirrors <see
+    /// cref="TreeView.SendKey"/>), focused or not. PrismTree.SendKey already reaches a FOCUSED Repl (it wants Tab,
+    /// so the focus ring offers it Tab before cycling focus); this is for driving a Repl that is not the focused
+    /// control. <paramref name="key"/> is a keystroke (<see cref="Key"/> constants or a character). Returns whether the key was consumed.</summary>
     public unsafe bool SendKey(uint key)
     {
         Tree.CheckThread();
         byte consumed;
-        PrismException.ThrowIfError(NativeMethods.prism_repl_key(Handle, key, &consumed));
+        var status = NativeMethods.prism_repl_key(Handle, key, &consumed);
+        Tree.RethrowIfParked(); // a handler fires inside the call: rethrow a parked exception before the status
+        PrismException.ThrowIfError(status);
         return consumed != 0;
     }
 }

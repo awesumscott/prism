@@ -4,9 +4,10 @@
 //! color for the top row and `border` as a subtle underline on the last row — a lightweight "bevel"
 //! band. Children are typically Buttons but any control is accepted.
 //!
-//! **Layout**: delegates measure + arrange to the horizontal StackPanel algorithm (reused inline
-//! rather than composing a StackPanel control, to keep the struct size small). Spacing between
-//! children defaults to 1 cell.
+//! **Layout**: delegates measure + arrange to the horizontal StackPanel algorithm
+//! (`StackPanel.measureLine` / `arrangeLine`, called directly rather than composing a StackPanel control,
+//! to keep the struct size small). Spacing between children defaults to 1 abstract unit, scaled by the
+//! layout context's `unit_w` (1 cell in the cell look).
 //!
 //! **role = .group**. No focusable on the toolbar itself (individual children handle their own
 //! focus). Maps to `WidgetKind.toolbar` (win32 → `ToolbarWindow32` via `TB_ADDBUTTONS`; children
@@ -16,25 +17,30 @@ const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
-const Color = core.Color;
 const Theme = core.Theme;
+const StackPanel = @import("panels/stack_panel.zig").StackPanel;
 
-/// Cap on the button labels a native backend reads off `widget().items`. Toolbar buttons beyond this
-/// are realized as owner-draw children (the standard cell fallback) by the win32 backend.
+/// Cap on the button labels a native backend reads off `widget().items`. Children past this have no label, so the win32 backend
+/// realizes no button for them (they are truncated, not drawn another way); they still lay out and render in the cell projection.
 pub const MAX_TB_BUTTONS = 32;
 
 pub const ToolBar = struct {
     control: Control,
     /// The child controls (typically Buttons). Caller-owned, must outlive the toolbar.
     children: []const *Control,
-    /// Gap between children along the horizontal axis (in cells).
+    /// Gap between children along the horizontal axis, in abstract layout units (scaled by
+    /// `LayoutContext.unit_w`, like `StackPanel.spacing`; 1 unit = 1 cell).
     spacing: u16 = 1,
+    /// The layout unit scale the last `measureFn` resolved; `arrangeFn` scales the gap by it. 1 until measured (cell).
+    unit_w: u16 = 1,
+    unit_h: u16 = 1,
     /// Scratch the descriptor's `items` slice points at — the button labels, packed from children that
     /// carry a `widget()` descriptor. Repacked on each `widget()` read (like `TabControl.title_cache`).
     label_cache: [MAX_TB_BUTTONS][]const u8 = undefined,
@@ -44,7 +50,7 @@ pub const ToolBar = struct {
         .arrange = arrangeFn,
         .render = renderFn,
         .children = childrenFn,
-        .widget = widgetFn,
+        .native = .{ .widget = widgetFn },
         .paint = paintFn,
     };
 
@@ -63,50 +69,32 @@ pub const ToolBar = struct {
         const self: *ToolBar = @constCast(@fieldParentPtr("control", c));
         const n = @min(self.children.len, MAX_TB_BUTTONS);
         for (self.children[0..n], 0..) |child, i| {
-            if (child.vtable.widget) |wfn| {
-                self.label_cache[i] = wfn(child).text;
+            if (child.nativeWidget()) |w| {
+                self.label_cache[i] = w.text;
             } else {
                 self.label_cache[i] = ""; // composite / no native mapping → blank label (skip in backend)
             }
         }
-        return .{ .kind = .toolbar, .items = self.label_cache[0..n] };
+        return .{ .payload = .{ .toolbar = .{ .items = self.label_cache[0..n] } } };
     }
 
-    // ── horizontal StackPanel-style measure (sum widths + gap; cross = max height) ────────────────
+    // ── layout: the horizontal StackPanel algorithm (`StackPanel.measureLine` / `arrangeLine`) ──────
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *ToolBar = @fieldParentPtr("control", c);
-        var total_w: u16 = 0;
-        var max_h: u16 = 0;
-        for (self.children, 0..) |child, i| {
-            const pre_gap: u16 = if (i > 0) self.spacing else 0;
-            const child_avail_w: u16 = if (avail.w > total_w +| pre_gap)
-                avail.w - total_w -| pre_gap
-            else
-                0;
-            const d = child.measure(.{ .w = child_avail_w, .h = avail.h }, ctx);
-            if (i > 0) total_w +|= self.spacing;
-            total_w +|= d.w;
-            max_h = @max(max_h, d.h);
-        }
+        self.unit_w = ctx.unit_w;
+        self.unit_h = ctx.unit_h;
+        const d = StackPanel.measureLine(self.children, &.{}, .horizontal, self.spacing, avail, ctx);
         return .{
-            .w = @min(total_w, avail.w),
-            .h = if (avail.h == 0) 0 else @min(max_h, avail.h),
+            .w = @min(d.w, avail.w),
+            .h = if (avail.h == 0) 0 else @min(d.h, avail.h),
         };
     }
 
     fn arrangeFn(c: *Control, final: Rect) void {
         const self: *ToolBar = @fieldParentPtr("control", c);
-        var x = final.x;
-        const right = final.x +| final.w;
-        for (self.children, 0..) |child, i| {
-            if (x >= right) break;
-            if (i > 0) x +|= self.spacing;
-            if (x >= right) break;
-            const cw = @min(child.desired.w, right - x);
-            child.arrange(.{ .x = x, .y = final.y, .w = cw, .h = final.h });
-            x +|= cw;
-        }
+        // Arrange has no LayoutContext: the gap is scaled by the unit measureFn resolved, as measure scaled it.
+        StackPanel.arrangeLine(self.children, &.{}, .horizontal, self.spacing, self.unit_w, self.unit_h, final);
     }
 
     fn renderFn(c: *const Control, s: *Surface) void {
@@ -127,7 +115,7 @@ pub const ToolBar = struct {
             const row_col = if (by == last_row) uline_col else band_col;
             var bx = r.x;
             while (bx < r.x +| r.w) : (bx += 1) {
-                _ = render.drawText(s, bx, by, bx + 1, " ", row_col);
+                s.putCluster(bx, by, " ", 1, row_col, row_col); // a blank cell whose BACKGROUND is the band
             }
         }
 
@@ -135,7 +123,7 @@ pub const ToolBar = struct {
         for (self.children) |child| child.render(s);
     }
 
-    fn childrenFn(c: *const Control) []const *Control {
+    fn childrenFn(c: *Control) []const *Control {
         const self: *const ToolBar = @fieldParentPtr("control", c);
         return self.children;
     }
@@ -151,8 +139,8 @@ pub const ToolBar = struct {
         const r = pc.r;
 
         // 1) Face gradient: the lit bevel highlight at the top fading toward the bg — the raised-band sheen.
-        const lit = painter.resolveColor(theme.color(.bevel_light), false);
-        const bg = painter.resolveColor(theme.color(.bg), true);
+        const lit = painter.ink(theme, .bevel_light);
+        const bg = painter.fill(theme, .bg);
         painter.gradientFill(r, lit, bg, .vertical);
 
         // 2) The raised bevel frame: lit on top/left, shadow on bottom/right, at the theme's bevel width.
@@ -205,30 +193,30 @@ test "ToolBar: empty toolbar measures zero width" {
 test "ToolBar: role = .group, not focusable, maps to WidgetKind.toolbar" {
     var tb = ToolBar.init(&.{});
     try testing.expectEqual(core.Role.group, tb.control.role);
-    try testing.expect(tb.control.on_key == null);
-    try testing.expect(tb.control.vtable.widget != null);
-    const wgt = tb.control.vtable.widget.?(&tb.control);
-    try testing.expectEqual(core.WidgetKind.toolbar, wgt.kind);
-    try testing.expectEqual(@as(usize, 0), wgt.items.len);
+    try testing.expect(!tb.control.takesKeys());
+    try testing.expect(tb.control.hasNativeWidget());
+    const wgt = tb.control.nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.toolbar, wgt.kind());
+    try testing.expectEqual(@as(usize, 0), wgt.items().len);
 }
 
 test "ToolBar: widget() carries button labels from children that have a widget descriptor" {
     var a = Button.init("File", &.{});
     var b = Button.init("Edit", &.{});
     var tb = ToolBar.init(&.{ &a.control, &b.control });
-    const wgt = tb.control.vtable.widget.?(&tb.control);
-    try testing.expectEqual(core.WidgetKind.toolbar, wgt.kind);
-    try testing.expectEqual(@as(usize, 2), wgt.items.len);
-    try testing.expectEqualStrings("File", wgt.items[0]);
-    try testing.expectEqualStrings("Edit", wgt.items[1]);
+    const wgt = tb.control.nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.toolbar, wgt.kind());
+    try testing.expectEqual(@as(usize, 2), wgt.items().len);
+    try testing.expectEqualStrings("File", wgt.items()[0]);
+    try testing.expectEqualStrings("Edit", wgt.items()[1]);
 }
 
 test "ToolBar: widget() produces empty label for composite children (no widget descriptor)" {
     var a = TextBlock.init("not a button"); // TextBlock → widget() returns label kind
     var tb = ToolBar.init(&.{&a.control});
-    const wgt = tb.control.vtable.widget.?(&tb.control);
+    const wgt = tb.control.nativeWidget().?;
     // TextBlock has a widget() fn (WidgetKind.label), so it should produce the text
-    try testing.expectEqual(@as(usize, 1), wgt.items.len);
+    try testing.expectEqual(@as(usize, 1), wgt.items().len);
 }
 
 test "ToolBar: renders children over a background fill" {
@@ -252,49 +240,26 @@ test "ToolBar: background fill uses bevel_light color; last row uses border colo
     tb.control.arrange(.{ .x = 0, .y = 0, .w = 5, .h = 2 });
     var s = try Surface.init(testing.allocator, 5, 2);
     defer s.deinit(testing.allocator);
-    // Render background only (no children that paint over the right edge).
-    const bv = ToolBar.init(&.{});
-    _ = s.at(4, 0); // just access; the real test is via render
-    _ = bv;
-
     tb.control.render(&s);
     // The background cells in row 0 carry bevel_light color; row 1 carries border color.
     // x=4 (past the TextBlock "x" at x=0) should be the raw background.
-    try testing.expectEqual(s.theme.color(.bevel_light), s.at(4, 0).fg);
-    try testing.expectEqual(s.theme.color(.border), s.at(4, 1).fg);
+    try testing.expectEqual(s.theme.color(.bevel_light), s.at(4, 0).bg);
+    try testing.expectEqual(s.theme.color(.border), s.at(4, 1).bg);
 }
 
 // ── native pixel paint — the raised toolbar band (rendering Projection 2) ───────────────────────────
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
-
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .blue,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-fn rgbaOf(col: Color, is_bg: bool) Rgba {
-    return palette[paletteIndex(col, is_bg)];
-}
 
 test "ToolBar native paint: a RAISED band — lit top/left edge, shadow bottom/right edge" {
     var tb = ToolBar.init(&.{});
-    tb.control.native_paint = true;
     tb.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 24 };
     var ps = try PixelSurface.init(testing.allocator, 64, 24);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 24 });
-    tb.control.paint(&painter, tb.control.rect, &native_test_theme);
+    tb.control.paint(&painter, tb.control.rect, &pxt.native_theme);
 
-    const lit = rgbaOf(.cyan, false); // bevel_light (raised top/left)
+    const lit = pxt.rgbaOf(.cyan, false); // bevel_light (raised top/left)
     const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct); // calculated darken (raised bottom/right)
     // Top-left corner sits on both the top and left bevel bands → lit.
     try testing.expectEqual(lit, ps.get(0, 0));
@@ -308,28 +273,17 @@ test "ToolBar native paint: a RAISED band — lit top/left edge, shadow bottom/r
 
 test "ToolBar native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
     var tb = ToolBar.init(&.{});
-    tb.control.native_paint = true;
     tb.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 24 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .blue,
-        .bevel_light = .white,
-        .bevel_dark = .black,
-    };
-    try testing.expect(!tb.control.paintEngages(&cell_only));
+    try testing.expect(!tb.control.paintEngages(&pxt.cell_only_theme));
     var ps = try PixelSurface.init(testing.allocator, 64, 24);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 24 });
-    tb.control.paint(&painter, tb.control.rect, &cell_only); // must not crash
+    tb.control.paint(&painter, tb.control.rect, &pxt.cell_only_theme); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
 test "ToolBar native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
-    var a = TextBlock.init("x"); // native_paint = false (default)
+    var a = TextBlock.init("x");
     var tb = ToolBar.init(&.{&a.control});
     _ = tb.control.measure(.{ .w = 5, .h = 2 }, core.layout.cell);
     tb.control.arrange(.{ .x = 0, .y = 0, .w = 5, .h = 2 });
@@ -337,6 +291,19 @@ test "ToolBar native paint: the CELL render is UNCHANGED by the paint slot (dual
     defer s.deinit(testing.allocator);
     tb.control.render(&s);
     // The cell band still inks bevel_light on the first row and border on the last — unperturbed.
-    try testing.expectEqual(s.theme.color(.bevel_light), s.at(4, 0).fg);
-    try testing.expectEqual(s.theme.color(.border), s.at(4, 1).fg);
+    try testing.expectEqual(s.theme.color(.bevel_light), s.at(4, 0).bg);
+    try testing.expectEqual(s.theme.color(.border), s.at(4, 1).bg);
+}
+
+// ── 01M970B8F: the gap is in abstract units, like StackPanel.spacing ──────────────────────────────
+test "ToolBar: spacing is 1 abstract unit and scales with unit_w (a pixel unit gives 8 px)" {
+    var a = TextBlock.init("aa");
+    var b = TextBlock.init("bb");
+    var tb = ToolBar.init(&.{ &a.control, &b.control }); // spacing defaults to 1
+    var ctx = core.layout.cell;
+    ctx.unit_w = 8;
+    const d = tb.control.measure(.{ .w = 200, .h = 4 }, ctx);
+    try testing.expectEqual(@as(u16, 2 + 8 + 2), d.w);
+    tb.control.arrange(.{ .x = 0, .y = 0, .w = 12, .h = 1 });
+    try testing.expectEqual(@as(u16, 2 + 8), b.control.rect.x);
 }

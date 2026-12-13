@@ -20,7 +20,7 @@ const Control = prism.Control;
 const Track = prism.Track;
 
 /// The cap the gated menu row demands; the checkbox grants/revokes it by swapping `menu.invoke_caps`.
-pub const GATED_CAP: prism.Cap = 7;
+pub const GATED_CAP: prism.Cap = @fromBackingInt(@intCast(7));
 const cap_held = [_]prism.Cap{GATED_CAP};
 
 /// Per-row fire counters (checklist 4: a chosen row fires ONCE). Index = `Row`.
@@ -28,7 +28,7 @@ pub const Row = enum(u8) { leaf, gated, child1, child2 };
 const ROWS = @typeInfo(Row).@"enum".field_names.len;
 const row_names = [ROWS][]const u8{ "Leaf", "Gated (needs cap)", "Child 1", "Child 2" };
 
-const LogArea = prism.TextAreaTyped(48, 120);
+const LogArea = prism.TextAreaTyped(6144);
 
 // ── static data ─────────────────────────────────────────────────────────────────────────────────────
 
@@ -79,10 +79,10 @@ fn Page(comptime units: []const u16) type {
         pos: [units.len]prism.GridPos = undefined,
         grid: prism.Grid = undefined,
 
-        fn build(self: *Self, items: [units.len]*Control) void {
+        fn build(self: *Self, items: [units.len]*Control) !void {
             self.kids = items;
             for (&self.pos, 0..) |*p, i| p.* = .{ .row = @intCast(i), .col = 0 };
-            self.grid = prism.Grid.init(&one_col, &Self.rows, &self.kids, &self.pos);
+            self.grid = try prism.Grid.init(&one_col, &Self.rows, &self.kids, &self.pos);
         }
     };
 }
@@ -150,7 +150,8 @@ pub const ChecksView = struct {
     cap_granted: bool = false,
     menu_was_open: bool = false,
     close_armed: bool = false,
-    close_at: ?prism.Instant = null,
+    /// The tick that started the 3 s close countdown (null until the first tick after arming).
+    armed_at: ?prism.Instant = null,
     /// Closes requested from code (the EndMenu-from-outside check), whether or not a menu was up.
     code_closes: u32 = 0,
 
@@ -251,7 +252,7 @@ pub const ChecksView = struct {
 
     /// The newest log line (tests read it).
     pub fn lastLog(self: *const ChecksView) []const u8 {
-        return self.log_area.lineSlice(self.log_area.num_lines - 1);
+        return self.log_area.lastLine();
     }
 
     // ── construction helpers ──
@@ -266,7 +267,7 @@ pub const ChecksView = struct {
     fn rule(self: *ChecksView) *Control {
         const s = &self.sep[self.n_sep];
         self.n_sep += 1;
-        s.* = prism.Separator.init();
+        s.* = prism.Separator.init(.horizontal);
         return &s.control;
     }
 
@@ -316,7 +317,7 @@ pub const ChecksView = struct {
         self.cap_granted = false;
         self.menu_was_open = false;
         self.close_armed = false;
-        self.close_at = null;
+        self.armed_at = null;
         self.code_closes = 0;
         self.popup_was_open = false;
         self.repl_pop_was_open = false;
@@ -378,11 +379,10 @@ pub const ChecksView = struct {
         self.repl.appendLine("type 'a' or 'b' then press Tab: the completion popup must sit on the caret row");
         self.repl.control.ctx = self;
         self.repl.on_eval = onReplEval;
-        self.repl.popup = &self.completion;
-        self.repl.popup_layer = &self.layer;
+        self.repl.popup = .{ .popup = &self.completion, .layer = &self.layer };
         self.repl.on_candidates = onReplCandidates;
 
-        self.menus.build(.{
+        try self.menus.build(.{
             self.text("[1-5] ContextMenu: 'Open menu' must show an OS menu once. Choose Leaf: log shows fire count 1 (never 2)."),
             self.text("Gated is gray until 'grant cap' is checked (then choosable). Separator and More > Child 1/2 cascade; Esc closes."),
             self.row(&.{
@@ -418,7 +418,7 @@ pub const ChecksView = struct {
         self.ta.on_change = onTaChange;
         self.ta.control.ctx = self;
 
-        self.bars.build(.{
+        try self.bars.build(.{
             self.text("[10] StatusBar: pane 1 is units (14); pane 2 is .fit - it must exactly hold its text; no clipping, no gap."),
             self.text("Press short/long: pane 2 re-fits. The last pane truncates; hover it: a tooltip with the full text is expected."),
             &self.status.control,
@@ -449,7 +449,7 @@ pub const ChecksView = struct {
         self.sp_v.orientation = .vertical;
         self.sp_v.min_pane = 3;
 
-        self.split.build(.{
+        try self.split.build(.{
             self.text("[11] SplitView over native controls (TableView | TextArea): resize cursor over the sash; drag; stops at min_pane (12)."),
             self.text("Also: Alt-Tab mid-drag ends cleanly; click the sash then Left/Right nudges; sash hides when you leave this tab."),
             &self.sp_h.control,
@@ -466,10 +466,10 @@ pub const ChecksView = struct {
         };
         self.sv13_tv = try prism.TreeView.init(alloc, &self.sv13_tv_roots);
         self.sv13_tbl = try prism.TableView.init(alloc, &table_cols, try rows(alloc, 6, "sv"));
-        self.sv13_slider = prism.Slider.init(0, 100, 5, 30);
+        self.sv13_slider = try prism.Slider.init(.{ .min = 0, .max = 100, .step = 5, .value = 30 });
         self.sv13_slider.on_change = onSlider;
         self.sv13_slider.control.ctx = self;
-        self.sv13_nud = prism.NumericUpDown.init(0, 50, 1, 10);
+        self.sv13_nud = try prism.NumericUpDown.init(.{ .min = 0, .max = 50, .step = 1, .value = 10 });
         self.sv13_nud.on_change = onNud;
         self.sv13_nud.control.ctx = self;
         self.sv13_btn = prism.Button.init("themed owner-draw button", actFor(themedClick));
@@ -503,7 +503,7 @@ pub const ChecksView = struct {
         self.w_sv_tbl = self.sv13_tbl.row_cursor.index();
         self.w_sv_tv = self.sv13_tv.cursor;
 
-        self.scroll.build(.{
+        try self.scroll.build(.{
             self.text("[13] Controls inside a ScrollViewer (content taller than viewport): select tree/table rows, drag slider, spin the"),
             self.text("number box, click the themed button; each reaches the log; the scroll bars still scroll the content."),
             &self.sv13.control,
@@ -547,14 +547,14 @@ pub const ChecksView = struct {
         self.combo.control.ctx = self;
 
         self.c_trio_kids = .{ &self.c_tbl.control, &self.c_tv.control, &self.c_lst.control };
-        self.c_trio = prism.Grid.init(&trio_cols, &trio_rows, &self.c_trio_kids, &trio_pos);
+        self.c_trio = try prism.Grid.init(&trio_cols, &trio_rows, &self.c_trio_kids, &trio_pos);
 
         self.w_c_tbl = self.c_tbl.row_cursor.index();
         self.w_c_tv = self.c_tv.cursor;
         self.w_c_lst = self.c_lst.selectedIndex();
         self.items_swapped = false;
 
-        self.cursor.build(.{
+        try self.cursor.build(.{
             self.text("[15] Cursor from code: the buttons move the table / tree / list cursor to a row far down; it must highlight AND scroll in."),
             self.text("No change event may echo for a code move (log says 'from code'). The list starts with NO selection. Expand the lazy node."),
             &self.c_trio.control,
@@ -602,10 +602,6 @@ pub const ChecksView = struct {
         self.logf("cap {s}: the Gated row is {s} the next time the menu opens", .{ if (grant) "GRANTED" else "revoked", if (grant) "enabled in" else "grayed on" });
     }
 
-    fn bounds(self: *const ChecksView) prism.Size {
-        return self.layer.bounds orelse .{ .w = 1000, .h = 700 };
-    }
-
     fn openMenu(self: *ChecksView) void {
         self.openMenuNow();
     }
@@ -618,7 +614,7 @@ pub const ChecksView = struct {
         }
         self.menu.resetForOpen();
         const b = &self.menus.kids[2].rect; // the button row's rect: anchor under it
-        self.menu.open(&self.layer, null, b.x, b.y +| b.h, self.bounds()) catch |e| {
+        self.menu.open(&self.layer, null, b.x, b.y +| b.h) catch |e| {
             self.logf("menu: open failed ({s})", .{@errorName(e)});
             return;
         };
@@ -627,7 +623,7 @@ pub const ChecksView = struct {
 
     fn armClose(self: *ChecksView) void {
         self.close_armed = true;
-        self.close_at = null; // set from the next tick's clock
+        self.armed_at = null; // set from the next tick's clock
         self.logf("timer armed: the menu closes from code 3 s after the next tick - open it now", .{});
     }
 
@@ -650,9 +646,8 @@ pub const ChecksView = struct {
             return;
         }
         const b = &self.menus.kids[6].rect;
-        const rect = prism.Popup.rectFor(.{ .w = 360, .h = 20 }, b.x, b.y +| b.h, self.bounds());
-        _ = self.layer.push(&self.popup.control, rect, null) catch {
-            self.logf("popup: push failed (layer full)", .{});
+        self.popup.openIn(&self.layer, null, b.x, b.y +| b.h, self.menus.kids[6].last_ctx orelse prism.layout.cell) catch |e| {
+            self.logf("popup: open failed ({s})", .{@errorName(e)});
             return;
         };
         self.logf("popup: pushed; click the client area to light-dismiss it", .{});
@@ -688,7 +683,7 @@ pub const ChecksView = struct {
     fn toggleMask(self: *ChecksView) void {
         self.mask_on = !self.mask_on;
         self.mask_in.setMask(self.mask_on);
-        self.logf("mask: now {s} (text length {d})", .{ if (self.mask_on) "ON" else "off", self.mask_in.len });
+        self.logf("mask: now {s} (text length {d})", .{ if (self.mask_on) "ON" else "off", self.mask_in.ed.len });
     }
     fn clearMask(self: *ChecksView) void {
         self.mask_in.setText("");
@@ -705,10 +700,10 @@ pub const ChecksView = struct {
         v.ti_changes += 1;
         v.logf("text input: on_change #{d}, length {d}", .{ v.ti_changes, txt.len });
     }
-    fn onTaChange(_: *Control, ctx: ?*anyopaque) void {
+    fn onTaChange(_: *Control, _: []const u8, ctx: ?*anyopaque) void {
         const v: *ChecksView = @ptrCast(@alignCast(ctx.?));
         v.ta_changes += 1;
-        v.logf("text area: on_change #{d}, {d} line(s)", .{ v.ta_changes, v.ta.num_lines });
+        v.logf("text area: on_change #{d}, {d} line(s)", .{ v.ta_changes, v.ta.lineCount() });
     }
 
     // ── handlers: scroll page ──
@@ -748,7 +743,7 @@ pub const ChecksView = struct {
         self.logf("table context request #{d}: row {s} at ({d},{d}) - Copy ID menu pushed", .{ self.ctx_requests, self.c_tbl.rows[r.index()][0], x, y });
         if (self.layer.contains(&self.ctx_menu.control)) self.ctx_menu.close();
         self.ctx_menu.resetForOpen();
-        self.ctx_menu.open(&self.layer, &self.c_tbl.control, x, y, self.bounds()) catch |e| self.logf("table context menu: open failed ({s})", .{@errorName(e)});
+        self.ctx_menu.open(&self.layer, &self.c_tbl.control, x, y) catch |e| self.logf("table context menu: open failed ({s})", .{@errorName(e)});
     }
 
     /// The menu row: the id of the row the request was for goes to the OS clipboard.
@@ -827,14 +822,14 @@ pub const ChecksView = struct {
         if (self.ticks == 1) self.logf("on_tick hook is live (the sync timer reaches the app)", .{});
 
         if (self.close_armed) {
-            if (self.close_at) |at| {
-                if (@backingInt(now) >= @backingInt(at)) {
+            if (self.armed_at) |at| {
+                if (now.since(at).us() >= 3_000_000) {
                     self.close_armed = false;
-                    self.close_at = null;
+                    self.armed_at = null;
                     self.closeMenuFromCode();
                 }
             } else {
-                self.close_at = prism.Instant.fromMicros(@backingInt(now) + 3_000_000);
+                self.armed_at = now; // the 3 s run from this tick
             }
         }
 
@@ -880,6 +875,7 @@ const testing = std.testing;
 fn newView(arena: *std.heap.ArenaAllocator) !*ChecksView {
     const v = try arena.allocator().create(ChecksView);
     try v.init(arena.allocator());
+    v.layer.bounds = .{ .w = 1000, .h = 700 }; // what a composited frame publishes; `open` needs it
     return v;
 }
 
@@ -949,9 +945,21 @@ test "ChecksView: Open + close in 3 s opens the menu, then the tick hook closes 
     try testing.expect(std.mem.find(u8, v.lastLog(), "LEFT the layer") != null);
     // tickHook is the same path through the Window's (ctx, Tick) shape
     v.close_armed = true;
-    v.close_at = prism.Instant.fromMicros(0);
+    v.armed_at = prism.Instant.fromMicros(0);
     ChecksView.tickHook(v, .{ .now = prism.Instant.fromMicros(base + 4_000_000) });
     try testing.expectEqual(@as(u32, 2), v.code_closes);
+}
+
+test "the 3 s close countdown survives a host clock origin near the u64 limit" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const v = try newView(&arena);
+    try press(btnNamed(v, "Open + close in 3 s"));
+    const base: u64 = std.math.maxInt(u64) - 1_000_000;
+    v.onTick(prism.Instant.fromMicros(base)); // arms; must not add 3 s to the raw count
+    try testing.expect(v.layer.contains(&v.menu.control));
+    v.onTick(prism.Instant.fromMicros(base + 999_999));
+    try testing.expect(v.layer.contains(&v.menu.control));
 }
 
 test "popup: push opens it; leaving the layer is observed and logged" {
@@ -971,8 +979,8 @@ test "repl: Tab opens the completion popup on the view's layer" {
     defer arena.deinit();
     const v = try newView(&arena);
     try testing.expect(!v.repl.isPopupOpen());
-    try testing.expect(v.repl.control.on_key.?(&v.repl.control, 'a'));
-    try testing.expect(v.repl.control.on_key.?(&v.repl.control, '\t'));
+    try testing.expect(v.repl.control.keystroke(prism.Keystroke.char('a')));
+    try testing.expect(v.repl.control.keystroke(prism.Keystroke.key(.tab)));
     try testing.expect(v.repl.isPopupOpen());
     try testing.expect(v.layer.contains(&v.completion.control));
 }
@@ -994,8 +1002,8 @@ test "masked input: typing counts on_change and logs the length only; toggle fli
     defer arena.deinit();
     const v = try newView(&arena);
     try testing.expect(v.mask_in.mask);
-    _ = v.mask_in.control.on_key.?(&v.mask_in.control, 's');
-    _ = v.mask_in.control.on_key.?(&v.mask_in.control, 'e');
+    _ = v.mask_in.control.keystroke(prism.Keystroke.char('s'));
+    _ = v.mask_in.control.keystroke(prism.Keystroke.char('e'));
     try testing.expectEqual(@as(u32, 2), v.mask_changes);
     try testing.expectEqual(@as(usize, 2), v.mask_len);
     try testing.expect(std.mem.find(u8, v.lastLog(), "length 2") != null);
@@ -1011,9 +1019,9 @@ test "text input / text area on_change are counted per edit" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const v = try newView(&arena);
-    _ = v.ti.control.on_key.?(&v.ti.control, 'x');
-    _ = v.ti.control.on_key.?(&v.ti.control, 'y');
-    _ = v.ta.control.on_key.?(&v.ta.control, 'z');
+    _ = v.ti.control.keystroke(prism.Keystroke.char('x'));
+    _ = v.ti.control.keystroke(prism.Keystroke.char('y'));
+    _ = v.ta.control.keystroke(prism.Keystroke.char('z'));
     try testing.expectEqual(@as(u32, 2), v.ti_changes);
     try testing.expectEqual(@as(u32, 1), v.ta_changes);
 }
@@ -1101,10 +1109,5 @@ test "scroll page controls reach the log" {
     v.sv13_tbl.setRowCursor(.at(2));
     v.onTick(prism.Instant.fromMicros(1));
     v.onTick(prism.Instant.fromMicros(2));
-    var seen = false;
-    var i: usize = 0;
-    while (i < v.log_area.num_lines) : (i += 1) {
-        if (std.mem.find(u8, v.log_area.lineSlice(i), "table (in ScrollViewer) cursor now row 2") != null) seen = true;
-    }
-    try testing.expect(seen);
+    try testing.expect(std.mem.find(u8, v.log_area.slice(), "table (in ScrollViewer) cursor now row 2") != null);
 }

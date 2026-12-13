@@ -10,6 +10,14 @@ const core = @import("../core/core.zig");
 const Control = core.Control;
 const Invalidation = core.Invalidation;
 
+/// Default per-signal subscriber capacity: UI signals have a handful of bindings; a fixed set means no
+/// allocation. The one declaration `Signal` and `Computed` (and, via the C header, `PRISM_MAX_SUBS`) mirror.
+pub const MAX_SUBS = 16;
+
+/// Returned by `subscribe` (and every `bindX` / `bindOptional` built on it) when a subscriber list
+/// already holds `MAX` distinct `(control, level)` pairs.
+pub const SubscribeError = error{TooManySubscribers};
+
 pub fn SubscriberList(comptime MAX: usize) type {
     return struct {
         const Self = @This();
@@ -18,28 +26,23 @@ pub fn SubscriberList(comptime MAX: usize) type {
         n_subs: usize = 0,
 
         /// Register an explicit dependency: `c` will be invalidated at `level` on the next `notify`.
-        /// Idempotent — re-subscribing the same `(control, level)` pair is a no-op. A genuine overflow
-        /// past `MAX` distinct subscribers is a bug, asserted (loud in Debug/ReleaseSafe) rather than
-        /// silently dropped.
-        pub fn subscribe(self: *Self, c: *Control, level: Invalidation) void {
+        /// Idempotent — re-subscribing the same `(control, level)` pair is a no-op (and succeeds even
+        /// when the list is full). A genuinely new subscriber past `MAX` returns
+        /// `error.TooManySubscribers` and leaves the list untouched: the 17th `bindX` on one shared
+        /// signal is reachable from ordinary app code, so it is an error, never an assert or an
+        /// out-of-bounds write.
+        pub fn subscribe(self: *Self, c: *Control, level: Invalidation) SubscribeError!void {
             for (self.subs[0..self.n_subs]) |s| if (s.control == c and s.level == level) return;
-            std.debug.assert(self.n_subs < MAX);
+            if (self.n_subs >= MAX) return error.TooManySubscribers;
             self.subs[self.n_subs] = .{ .control = c, .level = level };
             self.n_subs += 1;
         }
 
-        /// Bool-returning twin of `subscribe`, for a caller that cannot tolerate the assert (the C ABI:
-        /// a foreign caller can drive an arbitrary number of binds, so overflow must be a status code,
-        /// never a process abort — c-abi.md §6, `PRISM_ERR_FULL` at `PRISM_MAX_SUBS`). Idempotent
-        /// identically to `subscribe`: re-subscribing an existing `(control, level)` pair succeeds
-        /// without consuming a new slot even when `n_subs == MAX` already (so the idempotent re-bind of
-        /// an already-subscribed control at exactly `MAX` is never wrongly rejected). `subscribe` itself
-        /// is UNCHANGED for Zig callers, which treat overflow as a bug, not a runtime condition.
+        /// Bool-returning form of `subscribe` for the C ABI (a foreign caller drives an arbitrary number
+        /// of binds, so overflow is a status code — c-abi.md §6, `PRISM_ERR_FULL` at `PRISM_MAX_SUBS`).
+        /// Same idempotence contract as `subscribe`: re-subscribing an existing pair succeeds at `MAX`.
         pub fn trySubscribe(self: *Self, c: *Control, level: Invalidation) bool {
-            for (self.subs[0..self.n_subs]) |s| if (s.control == c and s.level == level) return true;
-            if (self.n_subs >= MAX) return false;
-            self.subs[self.n_subs] = .{ .control = c, .level = level };
-            self.n_subs += 1;
+            self.subscribe(c, level) catch return false;
             return true;
         }
 
@@ -74,27 +77,19 @@ pub fn contentEql(comptime T: type, a: T, b: T) bool {
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
+const nop_vtable = @import("nop_control.zig").nop_vtable;
 
 const TestStub = struct {
-    fn measure(_: *Control, _: core.Size, _: core.LayoutContext) core.Size {
-        return .{};
-    }
-    fn arrange(_: *Control, _: core.Rect) void {}
-    fn render(_: *const Control, _: *core.Surface) void {}
-    fn children(_: *const Control) []const *Control {
-        return &.{};
-    }
-    const vt = Control.VTable{ .measure = measure, .arrange = arrange, .render = render, .children = children };
     fn ctrl() Control {
-        return .{ .vtable = &vt };
+        return .{ .vtable = &nop_vtable };
     }
 };
 
 test "SubscriberList: subscribe is idempotent; unsubscribe swap-removes" {
     var list = SubscriberList(4){};
     var c = TestStub.ctrl();
-    list.subscribe(&c, .visual);
-    list.subscribe(&c, .visual); // idempotent ⇒ still one entry
+    try list.subscribe(&c, .visual);
+    try list.subscribe(&c, .visual); // idempotent ⇒ still one entry
     try testing.expectEqual(@as(usize, 1), list.n_subs);
     list.unsubscribe(&c);
     try testing.expectEqual(@as(usize, 0), list.n_subs);
@@ -114,12 +109,28 @@ test "SubscriberList: trySubscribe succeeds up to MAX, is idempotent at MAX, the
     try testing.expectEqual(@as(usize, 2), list.n_subs); // rejected, not partially applied
 }
 
+test "SubscriberList: subscribe past MAX returns TooManySubscribers and leaves the list unchanged" {
+    var list = SubscriberList(MAX_SUBS){};
+    var ctrls: [MAX_SUBS + 1]Control = undefined;
+    for (&ctrls) |*c| c.* = TestStub.ctrl();
+    for (ctrls[0..MAX_SUBS]) |*c| try list.subscribe(c, .visual);
+    try testing.expectEqual(@as(usize, MAX_SUBS), list.n_subs);
+    try testing.expectError(error.TooManySubscribers, list.subscribe(&ctrls[MAX_SUBS], .visual));
+    try testing.expectEqual(@as(usize, MAX_SUBS), list.n_subs);
+    try list.subscribe(&ctrls[0], .visual); // idempotent re-subscribe at MAX still succeeds
+    try testing.expectEqual(@as(usize, MAX_SUBS), list.n_subs);
+    for (&ctrls) |*c| c.needs_render = false;
+    list.notify();
+    for (ctrls[0..MAX_SUBS]) |c| try testing.expect(c.needs_render);
+    try testing.expect(!ctrls[MAX_SUBS].needs_render);
+}
+
 test "SubscriberList: notify invalidates every registered subscriber at its own level" {
     var list = SubscriberList(4){};
     var a = TestStub.ctrl();
     var b = TestStub.ctrl();
-    list.subscribe(&a, .visual);
-    list.subscribe(&b, .measure);
+    try list.subscribe(&a, .visual);
+    try list.subscribe(&b, .measure);
     a.needs_render = false;
     b.needs_measure = false;
     list.notify();

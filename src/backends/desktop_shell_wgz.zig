@@ -37,7 +37,7 @@ const is_linux = builtin.os.tag == .linux and !builtin.abi.isAndroid();
 const plat = if (is_windows) wgz.win32 else if (is_linux) wgz.linux else struct {};
 
 const HostPtr = if (supported) *plat.HostWindow else *anyopaque;
-const ChildPtr = if (supported) *plat.ChildWindow else *anyopaque;
+pub const ChildPtr = if (supported) *plat.ChildWindow else *anyopaque;
 
 /// What the present has done, for a test or a program that wants to know. Written on the session thread only.
 pub const Stats = struct {
@@ -68,6 +68,12 @@ pub const Options = struct {
     height: u32 = 480,
     on_open: ?*const fn (ctx: ?*anyopaque, w: Window) void = null,
     on_open_ctx: ?*anyopaque = null,
+    /// The window thread's two hooks, for what wgz documents as window-thread-only (a test's fake IME): `on_window` runs
+    /// once the child exists, before the shell publishes its windows; `on_window_end` runs when the thread is leaving,
+    /// before the windows are destroyed. The session thread has not started `on_open` by the first, and is done with the
+    /// windows by the second.
+    on_window: ?*const fn (ctx: ?*anyopaque, child: ChildPtr) void = null,
+    on_window_end: ?*const fn (ctx: ?*anyopaque, child: ChildPtr) void = null,
 };
 
 pub const Error = error{
@@ -84,6 +90,24 @@ pub const Error = error{
     FrameFailed,
 };
 
+/// What `run` can return: every wgz error is mapped to one of these at the boundary (adapter, device and surface
+/// failures are `GraphicsUnavailable`), on both platforms.
+pub const RunError = Error || error{ InvalidUtf8, OutOfMemory };
+
+/// `e` if it is one of `RunError`, else `fallback`.
+fn mapError(e: anyerror, fallback: RunError) RunError {
+    return switch (e) {
+        error.NoWindowSystem => error.NoWindowSystem,
+        error.WindowFailed => error.WindowFailed,
+        error.GraphicsUnavailable => error.GraphicsUnavailable,
+        error.UnsupportedSurfaceFormat => error.UnsupportedSurfaceFormat,
+        error.FrameFailed => error.FrameFailed,
+        error.InvalidUtf8 => error.InvalidUtf8,
+        error.OutOfMemory => error.OutOfMemory,
+        else => fallback,
+    };
+}
+
 /// How the surface's words differ from the session's.
 const Layout = enum { bgra, rgba };
 
@@ -95,14 +119,9 @@ fn layoutOf(f: gpu.TextureFormat) ?Layout {
     };
 }
 
-/// The session's `0x00RRGGBB` words for an `rgba8` surface: bytes R, G, B, opaque. `dst` is `src` row by row.
-fn toRgba(dst: []u32, src: []const u32) void {
-    for (dst, src) |*d, s| d.* = 0xFF00_0000 | ((s & 0xFF) << 16) | (s & 0xFF00) | ((s >> 16) & 0xFF);
-}
-
 /// Opens a window for `root`'s session and runs it on the calling thread until the window is closed or the
 /// program quits. `alloc` is used from both threads and must be thread safe.
-pub fn run(alloc: std.mem.Allocator, root: *prism.Control, cfg: core.Config, opts: Options) !void {
+pub fn run(alloc: std.mem.Allocator, root: *prism.Control, cfg: core.Config, opts: Options) RunError!void {
     if (comptime !supported) return error.NoWindowSystem;
     var shell: Shell = .{ .alloc = alloc, .opts = opts, .root = root, .cfg = cfg };
     return shell.runAll();
@@ -132,45 +151,60 @@ fn drainLoopEvents(loop: *fl.FrameLoop, comptime report: fn (what: []const u8, m
 /// it to leave (`release`), waking it only if it published windows; the window thread destroys them only after
 /// `release` is done with them (`awaitRelease`). Platform-free, so the order is host-tested.
 const Handoff = struct {
-    ready: std.atomic.Value(u8) = .init(starting),
-    stage: std.atomic.Value(u8) = .init(running),
+    ready: std.atomic.Value(Ready) = .init(.starting),
+    stage: std.atomic.Value(Stage) = .init(.running),
 
-    const starting = 0;
-    const published = 1;
-    const failed = 2;
-    const running = 0;
-    const leaving = 1;
-    const released = 2;
+    const Ready = enum(u8) { starting, published, failed };
+    const Stage = enum(u8) { running, leaving, released };
 
     /// Window thread: its windows exist and the session may read them.
     fn up(h: *Handoff) void {
-        h.ready.store(published, .release);
+        h.ready.store(.published, .release);
     }
     /// Window thread: it made no windows, or destroyed what it made, and is ending.
     fn fail(h: *Handoff) void {
-        h.ready.store(failed, .release);
+        h.ready.store(.failed, .release);
     }
     /// Session: waits for the window thread; true when it published windows, false when it failed.
     fn awaitWindow(h: *Handoff) bool {
-        while (h.ready.load(.acquire) == starting) sync.sleepMs(1);
-        return h.ready.load(.acquire) == published;
+        while (h.ready.load(.acquire) == .starting) sync.sleepMs(1);
+        return h.ready.load(.acquire) == .published;
     }
     /// Window thread: the session asked it to leave.
     fn leaveAsked(h: *Handoff) bool {
-        return h.stage.load(.acquire) != running;
+        return h.stage.load(.acquire) != .running;
     }
     /// Session, last: asks the window thread to leave and wakes it, if it published windows (a failed one has none to
     /// wake with). The window thread may see `leaving` before the wake and is held in `awaitRelease` until `released`.
     fn release(h: *Handoff, ctx: anytype, comptime wake: fn (@TypeOf(ctx)) void) void {
-        h.stage.store(leaving, .release);
-        if (h.ready.load(.acquire) == published) wake(ctx);
-        h.stage.store(released, .release);
+        h.stage.store(.leaving, .release);
+        if (h.ready.load(.acquire) == .published) wake(ctx);
+        h.stage.store(.released, .release);
     }
     /// Window thread, once `leaveAsked`: waits until `release` is done with its objects (one wake call).
     fn awaitRelease(h: *Handoff) void {
-        while (h.stage.load(.acquire) != released) std.atomic.spinLoopHint();
+        while (h.stage.load(.acquire) != .released) std.atomic.spinLoopHint();
     }
 };
+
+/// `rect` clipped to a `w` by `h` surface: the part to upload, and the word range of the surface it spans (from its first
+/// pixel to its last, `len` words, so the rows in between are carried whole). Null when nothing is left.
+const Clip = struct { x: u16, y: u16, w: u16, h: u16, start: usize, len: usize };
+fn clipUpload(rect: PixelRect, w: u16, h: u16) ?Clip {
+    const x = @min(rect.x, w);
+    const y = @min(rect.y, h);
+    const rw = @min(rect.w, w - x);
+    const rh = @min(rect.h, h - y);
+    if (rw == 0 or rh == 0) return null;
+    return .{ .x = x, .y = y, .w = rw, .h = rh, .start = @as(usize, y) * w + x, .len = (@as(usize, rh) - 1) * w + rw };
+}
+
+/// The words as the texture wants them: as they are for bgra, else converted into `scratch` (at least `words.len` long).
+fn stage(layout: Layout, words: []const u32, scratch: []u32) []const u32 {
+    if (layout == .bgra) return words;
+    prism.pixel_surface.toRgbaWords(scratch[0..words.len], words);
+    return scratch[0..words.len];
+}
 
 const Shell = struct {
     alloc: std.mem.Allocator,
@@ -209,12 +243,12 @@ const Shell = struct {
     /// The loop's frame and the session's size disagreed (a resize between the two): ask for another frame.
     skewed: bool = false,
 
-    fn runAll(self: *Shell) !void {
-        const wt = try std.Thread.spawn(.{}, windowMain, .{self});
-        const result = self.sessionMain();
+    fn runAll(self: *Shell) RunError!void {
+        const wt = std.Thread.spawn(.{}, windowMain, .{self}) catch return error.WindowFailed;
+        const result: RunError!void = self.sessionMain() catch |e| mapError(e, error.FrameFailed);
         self.handoff.release(self, wakeWindow);
         wt.join();
-        if (self.window_err) |e| return e;
+        if (self.window_err) |e| return mapError(e, error.WindowFailed);
         return result;
     }
 
@@ -258,9 +292,9 @@ const Shell = struct {
         };
         defer host.destroy();
         const child: *w.ChildWindow = if (comptime is_windows)
-            w.ChildWindow.create(self.alloc, host.hwnd, .{ .width = self.opts.width, .height = self.opts.height, .keyboard = true }) catch return error.WindowFailed
+            w.ChildWindow.create(self.alloc, host.hwnd, .{ .width = self.opts.width, .height = self.opts.height, .keyboard = true, .preedit = true }) catch return error.WindowFailed
         else
-            w.ChildWindow.create(self.alloc, .{ .host = host }, .{ .width = self.opts.width, .height = self.opts.height, .keyboard = true }) catch |e| return linuxWindowError(e);
+            w.ChildWindow.create(self.alloc, .{ .host = host }, .{ .width = self.opts.width, .height = self.opts.height, .keyboard = true, .preedit = true }) catch |e| return linuxWindowError(e);
         defer child.destroy();
         host.attach(child);
         child.setMetricsHook(onMetrics, self);
@@ -276,6 +310,7 @@ const Shell = struct {
         self.instance = instance;
         self.host = host;
         self.child = child;
+        if (self.opts.on_window) |f| f(self.opts.on_open_ctx, child);
         self.handoff.up();
         while (!self.handoff.leaveAsked()) {
             if (!host.pump()) break;
@@ -296,6 +331,7 @@ const Shell = struct {
         }
         // The session has unconfigured and released its surface; once `release` is done with the host, the window goes.
         self.handoff.awaitRelease();
+        if (self.opts.on_window_end) |f| f(self.opts.on_open_ctx, child);
     }
 
     fn hostId(self: *Shell) usize {
@@ -324,9 +360,12 @@ const Shell = struct {
     }
 
     /// Linux: a missing `libxcb.so.1`, Vulkan loader or driver is not a crash; it is `GraphicsUnavailable`, said once in the log.
-    fn graphicsFailed(what: []const u8, e: anyerror) anyerror {
-        if (comptime !is_linux) return e;
-        std.log.warn("desktop shell: no GPU surface ({s}: {s}); needs libxcb.so.1, the Vulkan loader and a Vulkan driver (lavapipe works headless)", .{ what, @errorName(e) });
+    fn graphicsFailed(what: []const u8, e: anyerror) error{GraphicsUnavailable} {
+        if (comptime is_linux) {
+            std.log.warn("desktop shell: no GPU surface ({s}: {s}); needs libxcb.so.1, the Vulkan loader and a Vulkan driver (lavapipe works headless)", .{ what, @errorName(e) });
+        } else {
+            std.log.warn("desktop shell: no GPU surface ({s}: {s})", .{ what, @errorName(e) });
+        }
         return error.GraphicsUnavailable;
     }
 
@@ -342,7 +381,7 @@ const Shell = struct {
         defer surf.deinit();
         const adapter = instance.requestAdapter(.{ .backend_type = gpu.default_backend }) catch |e| return graphicsFailed("adapter", e);
         defer adapter.deinit();
-        const device = try adapter.requestDevice(instance, .{ .on_error = fl.FrameLoop.gpuErrorCallback, .on_error_ctx = &self.loop });
+        const device = adapter.requestDevice(instance, .{ .on_error = fl.FrameLoop.gpuErrorCallback, .on_error_ctx = &self.loop }) catch |e| return graphicsFailed("device", e);
         defer device.deinit();
         // No format at all is a surface the adapter cannot present to: with no Vulkan driver that is what wgpu reports.
         self.format = surf.preferredFormat(adapter) orelse return if (comptime is_linux) graphicsFailed("surface formats", error.NoSurfaceFormat) else error.UnsupportedSurfaceFormat;
@@ -372,7 +411,7 @@ const Shell = struct {
         });
         if (self.opts.on_open) |f| f(self.opts.on_open_ctx, .{ .host_window = self.hostId(), .child_window = self.childId(), .app = self.app, .stats = &self.stats });
 
-        self.loop.run() catch |e| return e;
+        try self.loop.run();
         self.loop.deinit();
         if (drainLoopEvents(&self.loop, logLoopError)) self.frame_failed = true;
         if (self.err) |e| return e;
@@ -417,7 +456,7 @@ const Shell = struct {
             .pointer => |p| if (adapt.pointer(&self.primary, p, self.metrics)) |e| self.app.event(e) catch |e2| self.fail(e2),
             .focus => |f| self.app.event(.{ .focus = f }) catch |e| self.fail(e),
             .close_request => self.app.event(.close) catch |e| self.fail(e),
-            .preedit => {}, // composition stays in the platform's own window
+            .preedit => |p| self.app.event(adapt.preedit(&p)) catch |e| self.fail(e),
         };
         if (self.window_gone.load(.acquire)) self.app.event(.close) catch |e| self.fail(e);
         if (drainLoopEvents(&self.loop, logLoopError)) self.frame_failed = true;
@@ -427,7 +466,9 @@ const Shell = struct {
         }
         if (self.metrics.refresh_ns != 0) t.poll_ns = self.metrics.refresh_ns;
         const now = prism.Instant.fromMicros(@intCast(@divTrunc(sync.nowNs(), 1000)));
-        return switch (self.app.frame(now)) {
+        // A focus move that committed a composition into its old field has the IME discard what it still holds.
+        const framed = self.app.frameFor(now, child);
+        return switch (framed) {
             .quit => {
                 self.loop.requestStop();
                 return .idle;
@@ -479,21 +520,17 @@ const Shell = struct {
             self.stats.textures += 1;
             rect = .{ .w = w, .h = h };
         }
-        const x = @min(rect.x, w);
-        const y = @min(rect.y, h);
-        const rw = @min(rect.w, w - x);
-        const rh = @min(rect.h, h - y);
-        if (rw == 0 or rh == 0) return;
-        const start = @as(usize, y) * w + x;
-        const words = pixels[start..][0 .. (@as(usize, rh) - 1) * w + rw];
-        const data: []const u32 = if (self.layout == .bgra) words else blk: {
-            if (self.scratch.len < words.len) {
-                if (self.scratch.len > 0) self.alloc.free(self.scratch);
-                self.scratch = try self.alloc.alloc(u32, words.len);
-            }
-            toRgba(self.scratch[0..words.len], words);
-            break :blk self.scratch[0..words.len];
-        };
+        const c = clipUpload(rect, w, h) orelse return;
+        const words = pixels[c.start..][0..c.len];
+        if (self.layout == .rgba and self.scratch.len < words.len) {
+            if (self.scratch.len > 0) self.alloc.free(self.scratch);
+            self.scratch = try self.alloc.alloc(u32, words.len);
+        }
+        const data = stage(self.layout, words, self.scratch);
+        const x = c.x;
+        const y = c.y;
+        const rw = c.w;
+        const rh = c.h;
         self.queue.writeTexture(
             .{ .texture = self.tex.?, .origin = .{ .x = x, .y = y } },
             std.mem.sliceAsBytes(data),
@@ -515,13 +552,34 @@ const Shell = struct {
     }
 };
 
-test "toRgba swaps red and blue, keeps green, makes the word opaque" {
-    const src = [_]u32{ 0x00112233, 0x00FF0000, 0x000000FF, 0 };
-    var dst: [4]u32 = undefined;
-    toRgba(&dst, &src);
-    try std.testing.expectEqualSlices(u32, &.{ 0xFF332211, 0xFF0000FF, 0xFFFF0000, 0xFF000000 }, &dst);
-    // As bytes: R, G, B, A.
-    try std.testing.expectEqualSlices(u8, &.{ 0x11, 0x22, 0x33, 0xFF }, std.mem.sliceAsBytes(dst[0..1]));
+test "clipUpload: the rect is clipped to the surface and spans whole rows between its first and last pixel" {
+    const c = clipUpload(.{ .x = 2, .y = 1, .w = 3, .h = 2 }, 10, 4).?;
+    try std.testing.expectEqual(@as(u16, 2), c.x);
+    try std.testing.expectEqual(@as(u16, 1), c.y);
+    try std.testing.expectEqual(@as(u16, 3), c.w);
+    try std.testing.expectEqual(@as(u16, 2), c.h);
+    try std.testing.expectEqual(@as(usize, 12), c.start);
+    try std.testing.expectEqual(@as(usize, 13), c.len); // one full row of 10, then 3
+    // Overhanging the right and bottom edges: clipped to what is there.
+    const o = clipUpload(.{ .x = 8, .y = 3, .w = 5, .h = 5 }, 10, 4).?;
+    try std.testing.expectEqual(@as(u16, 2), o.w);
+    try std.testing.expectEqual(@as(u16, 1), o.h);
+    try std.testing.expectEqual(@as(usize, 38), o.start);
+    try std.testing.expectEqual(@as(usize, 2), o.len); // ends exactly at the last pixel
+    // Nothing left: past the edge, or empty.
+    try std.testing.expect(clipUpload(.{ .x = 10, .y = 0, .w = 3, .h = 3 }, 10, 4) == null);
+    try std.testing.expect(clipUpload(.{ .x = 0, .y = 4, .w = 3, .h = 3 }, 10, 4) == null);
+    try std.testing.expect(clipUpload(.{ .x = 0, .y = 0, .w = 0, .h = 3 }, 10, 4) == null);
+    // The whole surface.
+    const all = clipUpload(.{ .w = 10, .h = 4 }, 10, 4).?;
+    try std.testing.expectEqual(@as(usize, 40), all.len);
+}
+
+test "stage: bgra words pass through, rgba words are converted into the scratch" {
+    const words = [_]u32{ 0x00112233, 0x00FF0000 };
+    var scratch: [4]u32 = undefined;
+    try std.testing.expectEqualSlices(u32, &words, stage(.bgra, &words, &scratch));
+    try std.testing.expectEqualSlices(u32, &.{ 0xFF332211, 0xFF0000FF }, stage(.rgba, &words, &scratch));
 }
 
 test "layoutOf: the byte order of the formats the present copies" {

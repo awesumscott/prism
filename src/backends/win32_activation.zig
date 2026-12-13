@@ -25,7 +25,8 @@
 //! function both the test and `onCommand` call, so there is no second copy to drift. Second, the kind
 //! is DERIVED from the control's own widget descriptor rather than passed in: a caller cannot present
 //! the wrong control's caps by handing over a mismatched kind, which is the failure mode a
-//! `(kind, control)` pair invites and which `@fieldParentPtr` turns into silent UB rather than an error.
+//! `(kind, control)` pair invites. The cast-back is each control's vtable-guarded `fromControl`, never a
+//! `@fieldParentPtr` keyed on a `WidgetKind` (any control, a host's included, can report `.button`).
 
 const std = @import("std");
 const prism = @import("prism");
@@ -36,38 +37,24 @@ const CapSet = prism.CapSet;
 /// The caps `c` presents when the USER activates it (a click, Enter, Space) — the control's own
 /// `invoke_caps`, which is PUBLIC-only (`.{}`) by default.
 ///
-/// Returns the empty set for any control that has no `invoke_caps` field, which is the correct
+/// Returns the empty set for any control that is not a Button, Checkbox or RadioButton, which is the correct
 /// conservative answer: an action with a non-PUBLIC cap on such a control is simply not user-activatable,
 /// exactly as it was before. Note the asymmetry that makes this safe — a control gaining an
-/// `invoke_caps` field but not an arm here is DENIED (a missing affordance), never wrongly permitted.
-pub fn activationCaps(c: *const Control) CapSet {
-    const widgetFn = c.vtable.widget orelse return .{};
-    return switch (widgetFn(c).kind) {
-        // `@fieldParentPtr` is sound only because each of these `WidgetKind`s is produced by exactly
-        // ONE control type (`kind = .button` appears only in button.zig, `.checkbox` only in
-        // checkbox.zig, `.radio` only in radio_button.zig — grep-verified 2026-09-14). Deriving the kind
-        // from the control itself, rather than trusting a caller-supplied one, is what keeps that true.
-        .button => blk: {
-            const b: *const prism.Button = @fieldParentPtr("control", c);
-            break :blk b.invoke_caps;
-        },
-        .checkbox => blk: {
-            const cb: *const prism.Checkbox = @fieldParentPtr("control", c);
-            break :blk cb.invoke_caps;
-        },
-        .radio => blk: {
-            const r: *const prism.RadioButton = @fieldParentPtr("control", c);
-            break :blk r.invoke_caps;
-        },
-        else => .{},
-    };
+/// `invoke_caps` field but not a line here is DENIED (a missing affordance), never wrongly permitted.
+pub fn activationCaps(c: *Control) CapSet {
+    // `fromControl` checks the control's own vtable, so a host control that merely REPORTS `.button` through its widget descriptor
+    // is not cast into a `Button` (the `@fieldParentPtr` on a descriptor kind this replaced was UB for it).
+    if (prism.Button.fromControl(c)) |b| return b.invoke_caps;
+    if (prism.Checkbox.fromControl(c)) |cb| return cb.invoke_caps;
+    if (prism.RadioButton.fromControl(c)) |r| return r.invoke_caps;
+    return .{};
 }
 
 // ── tests ─────────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
 
-const ADMIN: prism.Cap = 1;
-const OTHER: prism.Cap = 2;
+const ADMIN: prism.Cap = @fromBackingInt(@intCast(1));
+const OTHER: prism.Cap = @fromBackingInt(@intCast(2));
 
 test "activationCaps: each control presents its OWN invoke_caps, not an empty set" {
     // The POSITIVE half. This is the assertion the bug would have failed: before the fix `onCommand`
@@ -120,4 +107,26 @@ test "activationCaps: a control with no invoke_caps field yields the empty set, 
     var tb = prism.TextBlock.init("label");
     try testing.expect(!activationCaps(&tb.control).has(ADMIN));
     try testing.expect(!activationCaps(&tb.control).has(OTHER));
+}
+
+test "activationCaps: a bare Control that REPORTS .button gets empty caps, not a cast into a Button" {
+    // A host control whose widget descriptor says `.button` but which is no `prism.Button`: the old `@fieldParentPtr` keyed on the
+    // kind read `invoke_caps` out of whatever bytes lay around the Control. `fromControl` checks the vtable, so the answer is `.{}`.
+    const Fake = struct {
+        fn widget(_: *const Control) prism.NativeWidget {
+            return .{ .payload = .button };
+        }
+        fn measure(_: *Control, _: prism.Size, _: prism.LayoutContext) prism.Size {
+            return .{};
+        }
+        fn arrange(_: *Control, _: prism.Rect) void {}
+        fn render(_: *const Control, _: *prism.Surface) void {}
+        fn children(_: *Control) []const *Control {
+            return &.{};
+        }
+        const vt = Control.VTable{ .measure = measure, .arrange = arrange, .render = render, .children = children, .native = .{ .widget = widget } };
+    };
+    var c = Control{ .vtable = &Fake.vt };
+    try testing.expect(!activationCaps(&c).has(ADMIN));
+    try testing.expect(!activationCaps(&c).has(OTHER));
 }

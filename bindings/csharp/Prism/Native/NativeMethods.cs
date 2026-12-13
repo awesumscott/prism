@@ -16,36 +16,52 @@ internal static unsafe partial class NativeMethods
 {
     private const string LibraryName = "prism_c";
 
-    /// <summary>prism_c.h's PRISM_MAX_ACTIONS — the per-control action-slot cap Trampolines.cs mirrors
-    /// with exactly this many static UnmanagedCallersOnly methods. Built-ins (a Checkbox's own .toggle)
-    /// count against it too.</summary>
-    public const int MaxActions = 4;
+    private static uint _nativeAbiMinor;
 
-    /// <summary>prism_c.h's PRISM_MAX_OVERLAYS — the OverlayLayer's fixed stack-depth cap.
-    /// prism_tree_overlay_push returns PRISM_ERR_FULL beyond this many concurrently-open entries.</summary>
-    public const int MaxOverlays = 8;
+    /// <summary>The native library's reported minor version, read once at first use.</summary>
+    public static uint NativeAbiMinor
+    {
+        get
+        {
+            EnsureLoaded();
+            return _nativeAbiMinor;
+        }
+    }
 
-    /// <summary>prism_c.h's PRISM_ABI_MAJOR — the major version this binding was written against.
-    /// prism_abi_version() packs (major &lt;&lt; 16) | minor; only major is gated (c-abi.md §10a).</summary>
-    public const uint AbiMajor = 4u;
+    // The load and the major check run here, not in a static constructor: a throwing static constructor
+    // surfaces as TypeInitializationException on first use and again on every later one. A Lazy caches the
+    // exception and rethrows the SAME unwrapped PrismAbiException / DllNotFoundException, which is what a
+    // caller catches.
+    private static readonly Lazy<bool> Loaded = new(() =>
+    {
+        CheckAbi(prism_abi_version());
+        return true;
+    });
 
-    /// <summary>The native library's reported minor version, read once at first use. This binding does
-    /// not currently probe any optional newer-minor symbol, so it is exposed for callers/diagnostics
-    /// only.</summary>
-    public static uint AbiMinor { get; private set; }
+    /// <summary>Gates a packed prism_abi_version() value: the major must equal <see cref="AbiMajor"/> and the
+    /// minor must be at least <see cref="AbiMinor"/> (the generated declarations bind exports a lower minor
+    /// lacks, and would fail later as an EntryPointNotFoundException). <paramref name="requiredMinor"/> is
+    /// a test seam; callers pass nothing.</summary>
+    internal static void CheckAbi(uint raw, uint requiredMinor = AbiMinor)
+    {
+        uint major = raw >> 16;
+        uint minor = raw & 0xFFFFu;
+        if (major != AbiMajor || minor < requiredMinor)
+        {
+            throw new PrismAbiException(major, minor, AbiMajor, requiredMinor);
+        }
+
+        _nativeAbiMinor = minor;
+    }
+
+    /// <summary>Loads the native library and checks its ABI major, once. Throws <see
+    /// cref="PrismAbiException"/> or <see cref="DllNotFoundException"/> as themselves, and again on every
+    /// call after the first failure. <see cref="PrismTree"/>'s constructor calls it first.</summary>
+    internal static void EnsureLoaded() => _ = Loaded.Value;
 
     static NativeMethods()
     {
         NativeLibrary.SetDllImportResolver(typeof(NativeMethods).Assembly, ResolveLibrary);
-
-        uint raw = prism_abi_version();
-        uint major = raw >> 16;
-        uint minor = raw & 0xFFFFu;
-        AbiMinor = minor;
-        if (major != AbiMajor)
-        {
-            throw new PrismAbiException(major, minor, AbiMajor);
-        }
     }
 
     /// <summary>The native library's file name on this OS — the name the Zig build installs, and the
@@ -112,6 +128,30 @@ internal static unsafe partial class NativeMethods
         }
     }
 
+    /// <summary>PRISM_C_LIB's value, loaded: 0 when it is unset or empty, the handle when it loads. A value
+    /// that is set but names a missing file, or one that does not load, throws <see
+    /// cref="DllNotFoundException"/> naming the path, rather than falling through to the probe paths and
+    /// loading some other (stale) library the caller did not ask for.</summary>
+    internal static nint LoadFromEnvPath(string? envPath)
+    {
+        if (string.IsNullOrEmpty(envPath))
+        {
+            return 0;
+        }
+
+        if (!File.Exists(envPath))
+        {
+            throw new DllNotFoundException($"PRISM_C_LIB is set to '{envPath}', which does not exist.");
+        }
+
+        if (!NativeLibrary.TryLoad(envPath, out var handle))
+        {
+            throw new DllNotFoundException($"PRISM_C_LIB is set to '{envPath}', which exists but did not load as a native library.");
+        }
+
+        return handle;
+    }
+
     /// <summary>Load order: PRISM_C_LIB (a full path) if set, else each of <see cref="ProbePaths"/> under
     /// this assembly's directory, else default OS probing (returning IntPtr.Zero falls through to the
     /// runtime's normal resolution, which is what resolves a package reference through deps.json).</summary>
@@ -122,8 +162,8 @@ internal static unsafe partial class NativeMethods
             return 0;
         }
 
-        var envPath = Environment.GetEnvironmentVariable("PRISM_C_LIB");
-        if (!string.IsNullOrEmpty(envPath) && File.Exists(envPath) && NativeLibrary.TryLoad(envPath, out var fromEnv))
+        var fromEnv = LoadFromEnvPath(Environment.GetEnvironmentVariable("PRISM_C_LIB"));
+        if (fromEnv != 0)
         {
             return fromEnv;
         }
@@ -197,9 +237,9 @@ internal static unsafe partial class NativeMethods
     public static partial int prism_control_rect(nint c, ushort* x, ushort* y, ushort* w, ushort* h);
 
     /// <summary>Tag's second ctor variant (class D, 01M1ST0E4): a closable chip whose close callback is
-    /// baked into `close_action` at CONSTRUCTION (Tag.onKey reads it directly, bypassing the generic
-    /// action-slot table) — `fn` cannot be registered later the way Checkbox.Changed's lazy
-    /// EnsureRegistered can. Hand export beside the mechanical `prism_tag_new`; needs no new Kind.</summary>
+    /// registered in the control's action slot 0 at CONSTRUCTION (the keyboard path and Invoke read that one table) —
+    /// `fn` cannot be registered later the way Checkbox.Changed's lazy EnsureRegistered can. Hand export beside the
+    /// mechanical `prism_tag_new`; needs no new Kind.</summary>
     [LibraryImport(LibraryName)]
     public static partial nint prism_tag_new_closable(nint t, byte* ptr, nuint len, ushort cap, delegate* unmanaged[Cdecl]<nint, nint, void> fn);
 
@@ -319,6 +359,19 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName)]
     public static partial int prism_tree_host_focus(nint t, byte focused);
 
+    /// <summary>prism_tree_preedit — the host IME's composition in progress (c-abi.md §9j, ABI 5.1). len = 0 clears;
+    /// start &gt; end is PRISM_ERR_ARG; *out_taken (may be NULL) = 1 iff a focused control drew it.</summary>
+    [LibraryImport(LibraryName)]
+    public static partial int prism_tree_preedit(nint t, byte* ptr, nuint len, uint cursorStart, uint cursorEnd, byte* outTaken);
+
+    /// <summary>prism_tree_text_anchor — the focused text control's caret rect in surface pixels (c-abi.md §9j).</summary>
+    [LibraryImport(LibraryName)]
+    public static partial int prism_tree_text_anchor(nint t, int* outX, int* outY, uint* outW, uint* outH, byte* outActive);
+
+    /// <summary>prism_tree_take_composition_cancel — 1 once after prism committed a composition on an internal focus move.</summary>
+    [LibraryImport(LibraryName)]
+    public static partial byte prism_tree_take_composition_cancel(nint t);
+
     /// <summary>prism_tree_pointer_event — one event of the pointer device (c-abi.md §9d, ABI 4.4). An unknown
     /// kind/button or unknown buttons/mods bit is PRISM_ERR_ARG and nothing is routed; *out_flags are
     /// PRISM_POINTER_* bits; out_hit may be null.</summary>
@@ -354,15 +407,8 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName)]
     public static partial int prism_tree_layout_px_opts(nint t, nint root, ushort w, ushort h, PrismPixelOptions* opts);
 
-    /// <summary>PrismPixelOptions.Flags — which optional groups are filled in (prism_c.h's
-    /// PRISM_PIXEL_OPT_*). An unknown bit is PRISM_ERR_ARG.</summary>
-    public const uint PixelOptColors = 0x01u;
-    public const uint PixelOptMetrics = 0x02u;
-
-    /// <summary>prism_c.h's PRISM_MAX_FONT_SCALE — PrismPixelOptions.FontScale's cap.</summary>
-    public const byte MaxFontScale = 4;
-
     // ── overlay layer (01M1TT62Z) — float a control subtree ABOVE the main tree, hit-tested first ─
+    // prism_tree_overlay_push: PRISM_ERR_FULL beyond PRISM_MAX_OVERLAYS entries, PRISM_ERR_STATE if `c` is already an entry.
     [LibraryImport(LibraryName)]
     public static partial int prism_tree_overlay_push(nint t, nint c, ushort x, ushort y, ushort w, ushort h);
 
@@ -412,7 +458,7 @@ internal unsafe struct PrismRunOptions
     public byte Pad0;
     public ushort Width;
     public ushort Height;
-    public byte RawArrows;     // terminal: 1 = arrows go to the focused control's on_key, not focus movement
+    public byte RawArrows;     // terminal: 1 = arrows go to the focused control's on_keystroke, not focus movement
     public fixed byte Pad1[5];
     public byte* QuitKeysPtr;  // terminal: raw bytes that quit the loop. NULL => { 0x03 } (Ctrl-C)
     public nuint QuitKeysLen;
@@ -440,7 +486,7 @@ internal unsafe struct PrismPixelOptions
     public byte Pad0;
     public ushort Dpi;           // 0 => 96 (unscaled)
     public ushort Pad1;
-    public fixed uint Colors[8]; // 0x00RRGGBB, in ColorToken order
+    public fixed uint Colors[NativeMethods.PixelColorCount]; // 0x00RRGGBB, in ColorToken order
     public ushort ControlPad;
     public ushort ControlGap;
     public ushort BevelWidth;

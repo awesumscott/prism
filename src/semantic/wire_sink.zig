@@ -7,9 +7,11 @@
 //! serialization, by construction (the omit-before-serialize property the host tests below pin).
 //!
 //! Wire shape (the "structured, not text" requirement): the sink buffers a sequence of fixed-layout
-//! `Event`s. Each carries a typed tag (`open`/`tomb`/`close`), the node's `role`/`state` (packed
-//! enums/bits, not their `@tagName`), a length-prefixed `name`, and the cap-ATTENUATED verb set (only
-//! the verbs the viewer's caps satisfy — the same attenuation `SemanticText` does, but as enum values).
+//! `Event`s. Each carries a typed tag (`open`/`tomb`/`close`/`layer`), the node's `role`/`state` (packed
+//! enums/bits, not their `@tagName`), a length-prefixed `name`, `id` and live `value`, a typed value, and
+//! the cap-ATTENUATED verb set (only the verbs the viewer's caps satisfy — attenuated once by the
+//! projection, handed to every sink as a `VerbSet`, written here as enum ids). The verbs go out in `Verb` enum
+//! order, each once, not in the author's action order; nothing reads the first verb as the primary one.
 //! `serialize` packs the buffered events into a byte stream a transport pages; `Reader` walks that
 //! stream back into typed events. The Enix side (`wire/display.zig` `WIN_SEM_READ`) pages this byte
 //! stream one chunk per round-trip because a whole tree overflows the 56-byte IPC payload — exactly
@@ -17,12 +19,13 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
+const unicode = @import("../text/unicode.zig");
 const Role = core.Role;
 const State = core.State;
-const Action = core.Action;
-const CapSet = core.CapSet;
 const Verb = core.Verb;
+const VerbSet = core.VerbSet;
 const FixedBuf = core.FixedBuf;
+const SliceBuf = core.SliceBuf;
 const SemanticValue = core.SemanticValue;
 pub const ID_MAX = core.ID_MAX; // max automation-id bytes on the wire (re-exported for readers)
 
@@ -48,7 +51,7 @@ pub const Event = struct {
     /// `open` event carries one; a tomb never does (a sealed node's id is not disclosed).
     id: []const u8 = "",
     /// The node's LIVE display value ("" = none / not applicable) — DISTINCT from `name` (the author's
-    /// static label/identity). Sourced from `Control.vtable.widget(node).text` when the control has one
+    /// static label/identity). Sourced from `Control.nativeWidget().text` when the control has one
     /// (a `TextInput`'s live typed buffer, a `Checkbox`'s label, …); `name` never changes on edit, so
     /// without this a viewer paging the projection could never observe a field's typed content — only
     /// its static caption. Same redaction/mask discipline as everything else on this event: sourced from
@@ -75,28 +78,27 @@ pub fn verbId(v: Verb) u8 {
     return @backingInt(v);
 }
 pub fn verbFromId(id: u8) ?Verb {
-    return checkedEnum(Verb, id);
+    return std.enums.fromInt(Verb, id);
 }
 
-/// Convert an int to enum `E` only if it names a defined tag, else null (`std.meta.intToEnum` is gone from
-/// the 0.16+ std). A reader validates every byte off the wire through this — a garbage tag
-/// never `@fromBackingInt`s into illegal-behavior territory.
-fn checkedEnum(comptime E: type, v: u8) ?E {
-    inline for (@typeInfo(E).@"enum".field_values) |fv| {
-        if (fv == v) return @fromBackingInt(@intCast(v));
-    }
-    return null;
+comptime {
+    // `stateByte`/`stateFromByte` name each `TreeState` flag: a flag added there has no wire bit until they say so.
+    if (@typeInfo(core.TreeState).@"struct".field_names.len != 5) @compileError("TreeState gained or lost a flag: extend stateByte/stateFromByte (and bump the wire/mirror versions)");
 }
 
-/// Pack the `State` bitfields into a single wire byte (the packed struct is <8 bits; the wire carries a
-/// full byte so the layout stays fixed even if a bit is added). `stateFromByte` is the inverse.
+/// Pack the `State` flags into a single wire byte (bits 0-4 the five bool flags, bit 5 `expanded` is known, bit 6 its value; the wire carries a
+/// full byte so the layout stays fixed even if a bit is added). `stateFromByte` is the inverse, and refuses
+/// a byte with a bit this layout does not define (no honest producer writes one).
 pub fn stateByte(s: State) u8 {
-    const Backing = @typeInfo(State).@"struct".backing_integer.?;
-    return @as(u8, @as(Backing, @bitCast(s)));
+    var b = @as(u8, @intFromBool(s.focused)) | @as(u8, @intFromBool(s.tree.disabled)) << 1 | @as(u8, @intFromBool(s.tree.checked)) << 2 |
+        @as(u8, @intFromBool(s.tree.selected)) << 3 | @as(u8, @intFromBool(s.tree.hovered)) << 4;
+    if (s.tree.expanded) |e| b |= 0x20 | @as(u8, @intFromBool(e)) << 6; // bit 5: a disclosure; bit 6: its value
+    return b;
 }
-pub fn stateFromByte(b: u8) State {
-    const Backing = @typeInfo(State).@"struct".backing_integer.?;
-    return @bitCast(@as(Backing, @truncate(b)));
+pub fn stateFromByte(b: u8) ?State {
+    if (b >> 7 != 0) return null;
+    if (b & 0x40 != 0 and b & 0x20 == 0) return null; // a value with no disclosure flag
+    return .{ .focused = b & 1 != 0, .tree = .{ .disabled = b & 2 != 0, .checked = b & 4 != 0, .selected = b & 8 != 0, .hovered = b & 16 != 0, .expanded = if (b & 0x20 != 0) b & 0x40 != 0 else null } };
 }
 
 /// The structured-wire sink. Buffers typed events (the `open`/`tomb`/`close` calls the projection
@@ -107,21 +109,27 @@ pub fn stateFromByte(b: u8) State {
 /// never `open`ed it.
 pub const MAX_EVENTS = 64;
 pub const NAME_CAP = 1024;
-/// Max attenuated verbs a node may carry on the wire. This MUST be ≥ the `Verb` enum's cardinality: a node
-/// can legitimately offer every verb (each gated by a cap the viewer happens to hold), and the wire is the
-/// DISCOVERY surface — if it clamped below cardinality, a viewer could fail to SEE a verb the invoke path
-/// (which honors all of them) still ENFORCES. The comptime assert below makes that under-report unrepresentable
-/// (A4): grow this constant when a `Verb` is added, or the build fails here rather than silently truncating.
-pub const MAX_VERBS = @typeInfo(Verb).@"enum".field_names.len;
-comptime {
-    if (MAX_VERBS < @typeInfo(Verb).@"enum".field_names.len)
-        @compileError("MAX_VERBS must be >= the Verb enum cardinality so the wire can disclose every verb a node offers");
+/// The longest value the wire carries: its length field is one byte. A value is cut here, at a scalar boundary, BEFORE it enters
+/// the tree-wide name arena: a TextArea's whole text is its value, and a kilobyte of it would fill the arena and starve every
+/// later node of its name and id.
+pub const VALUE_MAX: usize = std.math.maxInt(u8);
+
+/// `v` cut to `VALUE_MAX` at a scalar boundary.
+pub fn clampValue(v: []const u8) []const u8 {
+    return unicode.cutScalar(v, VALUE_MAX);
 }
+/// Max attenuated verbs a node may carry on the wire: the `Verb` cardinality, so a node offering every verb
+/// discloses every verb (a `VerbSet` cannot hold more). It follows the enum, never a number to keep in step.
+pub const MAX_VERBS = @typeInfo(Verb).@"enum".field_names.len;
 
 pub const SemanticWire = struct {
     events: [MAX_EVENTS]Event = undefined,
     n: usize = 0,
     names: FixedBuf(NAME_CAP) = .{},
+    /// Automation ids live in their OWN arena, sized for `MAX_EVENTS` ids of the longest legal length, so
+    /// no number of long names/values can starve a later node's id (an id that cannot be stored withholds
+    /// the node's verbs). An id is at most `ID_MAX` bytes and an event at most one, so it always fits.
+    ids: FixedBuf(MAX_EVENTS * ID_MAX) = .{},
     // Per-event verb storage (flat, indexed by event): a small fixed scratch so `Event.verbs` points
     // into stable backing for the sink's lifetime (the projection's `actions` slice is transient).
     verb_buf: [MAX_EVENTS][MAX_VERBS]Verb = undefined,
@@ -137,73 +145,68 @@ pub const SemanticWire = struct {
     /// are NOT disclosed (an unaddressable control must never be advertised as actable: fail-closed)
     /// and the stream is flagged `FLAG_BAD_ID`. An oversize id on ANY node is dropped whole, never
     /// truncated (a clipped id could collide with a sibling's), and likewise flagged.
-    pub fn open(self: *SemanticWire, role: Role, name: []const u8, id: []const u8, state: State, actions: []const Action, caps: CapSet, value: []const u8, typed: SemanticValue) void {
+    pub fn open(self: *SemanticWire, role: Role, name: []const u8, id: []const u8, state: State, verbs: VerbSet, actable: bool, value: []const u8, typed: SemanticValue) void {
         if (self.n >= MAX_EVENTS) {
             self.overflowed = true;
             return;
         }
         // Copy the name into the arena (the projection's `name` slice is the live tree's, transient).
-        const start = self.names.len;
-        self.names.put(name);
-        const stored = self.names.slice()[start..self.names.len];
+        const stored = self.names.push(name);
         if (stored.len != name.len) self.overflowed = true; // the arena clamped
 
-        // The id: validate, then copy into the same arena (same lifetime rules as the name).
-        const id_ok = id.len > 0 and id.len <= ID_MAX;
-        if (id.len > ID_MAX) self.bad_id = true; // oversize ⇒ dropped whole + flagged
+        // The id: validated, then copied into its own arena (never the name arena — see `ids`), whole or
+        // not at all: a clipped id ("deleteall" -> "del") could collide with a sibling's. An oversize id is
+        // dropped and flagged, and (below) its node's verbs withheld.
         var stored_id: []const u8 = "";
-        if (id_ok) {
-            const istart = self.names.len;
-            self.names.put(id);
-            stored_id = self.names.slice()[istart..self.names.len];
-            if (stored_id.len != id.len) self.overflowed = true; // the arena clamped
+        if (id.len > ID_MAX) {
+            self.bad_id = true; // oversize ⇒ dropped whole + flagged
+        } else if (id.len > 0) {
+            stored_id = self.ids.push(id);
+            if (stored_id.len != id.len) { // unreachable by the arena's sizing; fail closed if it ever is
+                stored_id = "";
+                self.bad_id = true;
+                self.overflowed = true;
+            }
         }
+        const id_ok = stored_id.len > 0;
 
         // The live value: same arena, same clamp discipline as `name` — no authoring gate (unlike the
         // id, an absent/empty value is simply "this node has no live content", never an authoring defect).
-        const vstart = self.names.len;
-        self.names.put(value);
-        const stored_value = self.names.slice()[vstart..self.names.len];
-        if (stored_value.len != value.len) self.overflowed = true; // the arena clamped
+        const clamped = clampValue(value);
+        if (clamped.len != value.len) self.overflowed = true; // cut to the wire's one-byte length: surfaced as FLAG_TRUNCATED
+        const stored_value = self.names.push(clamped);
+        if (stored_value.len != clamped.len) self.overflowed = true; // the arena clamped
 
         // The typed value's own text/label payload (if any) — same arena, same clamp discipline: a
-        // `SemanticValue.date`/`.index{label=""}` carries no separate bytes to copy, but `.text`/a
-        // non-empty `.index.label` are transient slices from the projected tree, so they get the same
-        // arena-copy `name`/`id`/`value` already need to outlive the walk.
+        // `SemanticValue.date` carries no separate bytes to copy, but `.text`/a non-empty `.index.label`
+        // are transient slices from the projected tree, so they get the same arena-copy `name`/`id`/`value`
+        // already need to outlive the walk.
         const stored_typed: SemanticValue = switch (typed) {
             .none => .none,
             .date => |d| .{ .date = d },
             .index => |ix| blk: {
-                const lstart = self.names.len;
-                self.names.put(ix.label);
-                const stored_label = self.names.slice()[lstart..self.names.len];
+                const stored_label = self.names.push(ix.label);
                 if (stored_label.len != ix.label.len) self.overflowed = true;
                 break :blk .{ .index = .{ .index = ix.index, .count = ix.count, .label = stored_label } };
             },
             .text => |t| blk: {
-                const tstart = self.names.len;
-                self.names.put(t);
-                const stored_text = self.names.slice()[tstart..self.names.len];
+                const stored_text = self.names.push(t);
                 if (stored_text.len != t.len) self.overflowed = true;
                 break :blk .{ .text = stored_text };
             },
         };
 
-        // Attenuate verbs by cap — the SAME rule SemanticText applies, but as typed enum values: a
-        // verb whose cap the viewer doesn't hold is NEVER emitted (so a hidden action can't be replayed).
-        // The id gate rides in front: an actable node with no usable id discloses NO verbs at all.
+        // The projection already attenuated `verbs` by the viewer's caps (a verb it does not hold is never
+        // here, so a hidden action can't be replayed). The id gate rides in front: an actable node with
+        // no usable id discloses NO verbs at all.
         var vbuf = &self.verb_buf[self.n];
         var vn: usize = 0;
-        if (actions.len > 0 and !id_ok) {
+        if (actable and !id_ok) {
             self.bad_id = true; // actable but unaddressable — refuse to advertise it as actable
         } else {
-            for (actions) |a| {
-                if (!caps.has(a.cap)) continue; // unheld ⇒ omit (attenuation = part of the projection)
-                if (vn >= MAX_VERBS) {
-                    self.overflowed = true;
-                    break;
-                }
-                vbuf[vn] = a.verb;
+            var it = verbs.iterator();
+            while (it.next()) |v| {
+                vbuf[vn] = v;
                 vn += 1;
             }
         }
@@ -249,8 +252,10 @@ pub const SemanticWire = struct {
         return self.events[0..self.n];
     }
 
-    /// Wire header flag bits (the stream's first byte). `truncated` surfaces a producer-side clamp (an
-    /// event/name/verb didn't fit a `FixedBuf` bound) ACROSS the wire — without it, a clamp is silent to a
+    /// Wire header flag bits (the stream's first byte). `truncated` has TWO meanings, both "the stream does not
+    /// carry everything the tree had": events were dropped (a PREFIX of the projection), or a name/value/label
+    /// was cut (arena full, or longer than the wire's one-byte length, 255) while the node itself is present.
+    /// It surfaces a producer-side clamp ACROSS the wire — without it, a clamp is silent to a
     /// reader paging the bytes, so it can't tell a short tree from a truncated one (the A4 surfacing gap).
     pub const FLAG_TRUNCATED: u8 = 1 << 0;
     /// An authoring defect was refused at emit: an action-bearing node lacked a usable automation id (its
@@ -262,9 +267,9 @@ pub const SemanticWire = struct {
     pub const LAYER_KEYS: u8 = 1 << 0;
 
     /// The stream's format version, carried IN the stream (byte 1 = `VERSION_BYTE`). Bump it with ANY
-    /// change to the per-event layout below. 2: the `layer` record (a floating overlay entry follows —
+    /// change to the per-event layout below. 3: the state byte's bits 5-6 (a disclosure's `expanded`, 01M970B90); 2: the `layer` record (a floating overlay entry follows —
     /// 01M28TCAF); 1: the first versioned layout.
-    pub const WIRE_VERSION: u8 = 2;
+    pub const WIRE_VERSION: u8 = 3;
     /// Byte 1 of every stream: the version with the high bit set. The high bit is what makes a reader
     /// FAIL CLOSED across a layout change in both directions: a current reader rejects any version byte
     /// but its own (`Reader.bad_version`), and a reader written before the stream carried a version reads
@@ -301,69 +306,53 @@ pub const SemanticWire = struct {
         // only holds 255 chars — the clamp must still raise FLAG_TRUNCATED so the reader learns.
         // (Ids never hit that clamp: `open` bounds them to ID_MAX ≤ 255 or drops them.)
         var trunc = self.overflowed;
-        var w: usize = 0;
-        const put = struct {
-            fn b(buf: []u8, at: *usize, v: u8) void {
-                if (at.* < buf.len) buf[at.*] = v;
-                at.* += 1;
-            }
-        }.b;
-        put(out, &w, 0); // flags byte placeholder — finalized at out[0] once `trunc` is known
-        put(out, &w, VERSION_BYTE);
+        // A byte-budget clamp cuts at a BYTE, not a scalar (the reader refuses a stream cut mid-record);
+        // the clamp is the buffer's `put`, the scalar floor never moves a one-byte write.
+        var w = SliceBuf.init(out);
+        w.put(&.{0}); // flags byte placeholder — finalized at out[0] once `trunc` is known
+        w.put(&.{VERSION_BYTE});
         for (self.events[0..self.n]) |e| {
-            put(out, &w, @backingInt(e.kind));
+            w.put(&.{@backingInt(e.kind)});
             if (e.kind == .layer) {
-                put(out, &w, if (e.keys) LAYER_KEYS else 0);
+                w.put(&.{if (e.keys) LAYER_KEYS else 0});
                 continue;
             }
-            put(out, &w, @backingInt(e.role));
-            put(out, &w, stateByte(e.state));
+            w.put(&.{@backingInt(e.role)});
+            w.put(&.{stateByte(e.state)});
             const nl: u8 = @intCast(@min(e.name.len, 255));
             if (nl < e.name.len) trunc = true; // serialize clamps this name — surface the drop
-            put(out, &w, nl);
-            var i: usize = 0;
-            while (i < nl) : (i += 1) put(out, &w, e.name[i]);
-            put(out, &w, @intCast(e.id.len)); // ≤ ID_MAX by the open() gate
-            for (e.id) |c| put(out, &w, c);
+            w.put(&.{nl});
+            putBytes(&w, e.name[0..nl]);
+            w.put(&.{@intCast(e.id.len)}); // ≤ ID_MAX by the open() gate
+            putBytes(&w, e.id);
             const vl: u8 = @intCast(@min(e.value.len, 255));
             if (vl < e.value.len) trunc = true; // serialize clamps this value — surface the drop
-            put(out, &w, vl);
-            var vi: usize = 0;
-            while (vi < vl) : (vi += 1) put(out, &w, e.value[vi]);
-            put(out, &w, @intCast(e.verbs.len));
-            for (e.verbs) |v| put(out, &w, verbId(v));
+            w.put(&.{vl});
+            putBytes(&w, e.value[0..vl]);
+            w.put(&.{@intCast(e.verbs.len)});
+            for (e.verbs) |v| w.put(&.{verbId(v)});
             switch (e.typed) {
-                .none => put(out, &w, @backingInt(ValueTag.none)),
+                .none => w.put(&.{@backingInt(ValueTag.none)}),
                 .date => |d| {
-                    put(out, &w, @backingInt(ValueTag.date));
-                    put(out, &w, @truncate(d.year));
-                    put(out, &w, @truncate(d.year >> 8));
-                    put(out, &w, d.month);
-                    put(out, &w, d.day);
+                    w.put(&.{@backingInt(ValueTag.date)});
+                    putInt(&w, u16, d.year);
+                    w.put(&.{ @backingInt(d.month), d.day });
                 },
                 .index => |ix| {
-                    put(out, &w, @backingInt(ValueTag.index));
-                    put(out, &w, @truncate(ix.index));
-                    put(out, &w, @truncate(ix.index >> 8));
-                    put(out, &w, @truncate(ix.index >> 16));
-                    put(out, &w, @truncate(ix.index >> 24));
-                    put(out, &w, @truncate(ix.count));
-                    put(out, &w, @truncate(ix.count >> 8));
-                    put(out, &w, @truncate(ix.count >> 16));
-                    put(out, &w, @truncate(ix.count >> 24));
+                    w.put(&.{@backingInt(ValueTag.index)});
+                    putInt(&w, u32, ix.index);
+                    putInt(&w, u32, ix.count);
                     const ll: u8 = @intCast(@min(ix.label.len, 255));
                     if (ll < ix.label.len) trunc = true; // serialize clamps this label — surface the drop
-                    put(out, &w, ll);
-                    var li: usize = 0;
-                    while (li < ll) : (li += 1) put(out, &w, ix.label[li]);
+                    w.put(&.{ll});
+                    putBytes(&w, ix.label[0..ll]);
                 },
                 .text => |t| {
-                    put(out, &w, @backingInt(ValueTag.text));
+                    w.put(&.{@backingInt(ValueTag.text)});
                     const tl: u8 = @intCast(@min(t.len, 255));
                     if (tl < t.len) trunc = true; // serialize clamps this text — surface the drop
-                    put(out, &w, tl);
-                    var ti: usize = 0;
-                    while (ti < tl) : (ti += 1) put(out, &w, t[ti]);
+                    w.put(&.{tl});
+                    putBytes(&w, t[0..tl]);
                 },
             }
         }
@@ -371,7 +360,17 @@ pub const SemanticWire = struct {
         if (trunc) flags |= FLAG_TRUNCATED;
         if (self.bad_id) flags |= FLAG_BAD_ID;
         if (out.len > 0) out[0] = flags; // finalize the flags byte
-        return @min(w, out.len); // bytes actually written (clamped); the true length is tracked by w
+        return w.len; // bytes actually written (clamped to `out.len`)
+    }
+
+    /// Bytewise (not scalar-aware): a name is clamped at 255 BYTES, and the reader decodes by length.
+    fn putBytes(w: *SliceBuf, bytes: []const u8) void {
+        for (bytes) |c| w.put(&.{c});
+    }
+    fn putInt(w: *SliceBuf, comptime T: type, v: T) void {
+        var b: [@sizeOf(T)]u8 = undefined;
+        std.mem.writeInt(T, &b, v, .little);
+        putBytes(w, &b);
     }
 
     /// The serialized length WITHOUT a clamp — what the transport needs to size its paging. Same layout
@@ -541,7 +540,7 @@ pub const Reader = struct {
     pub fn next(self: *Reader) ?Event {
         if (self.bad_version) return null;
         if (self.pos >= self.buf.len) return null;
-        const kind = checkedEnum(EventKind, self.buf[self.pos]) orelse return null;
+        const kind = std.enums.fromInt(EventKind, self.buf[self.pos]) orelse return null;
         if (kind == .layer) {
             // `[kind][flags]`: a flag this layout does not define is a record no honest producer wrote.
             if (self.pos + 2 > self.buf.len) return null;
@@ -551,8 +550,8 @@ pub const Reader = struct {
             return .{ .kind = .layer, .keys = flags & SemanticWire.LAYER_KEYS != 0 };
         }
         if (self.pos + 4 > self.buf.len) return null;
-        const role = checkedEnum(Role, self.buf[self.pos + 1]) orelse return null;
-        const state: State = stateFromByte(self.buf[self.pos + 2]);
+        const role = std.enums.fromInt(Role, self.buf[self.pos + 1]) orelse return null;
+        const state: State = stateFromByte(self.buf[self.pos + 2]) orelse return null; // a bit this layout lacks ⇒ malformed
         const nl: usize = self.buf[self.pos + 3];
         var p = self.pos + 4;
         if (p + nl > self.buf.len) return null;
@@ -581,22 +580,22 @@ pub const Reader = struct {
         }
         p += vc;
         if (p >= self.buf.len) return null;
-        const tag = checkedEnum(ValueTag, self.buf[p]) orelse return null; // garbage tag ⇒ fail-closed
+        const tag = std.enums.fromInt(ValueTag, self.buf[p]) orelse return null; // garbage tag ⇒ fail-closed
         p += 1;
         const typed: SemanticValue = switch (tag) {
             .none => .none,
             .date => blk: {
                 if (p + 4 > self.buf.len) return null;
-                const year: u16 = @as(u16, self.buf[p]) | (@as(u16, self.buf[p + 1]) << 8);
-                const month = self.buf[p + 2];
+                const year = std.mem.readInt(u16, self.buf[p..][0..2], .little);
+                const month = std.enums.fromInt(std.time.epoch.Month, self.buf[p + 2]) orelse return null; // month 0 or > 12 ⇒ fail-closed
                 const day = self.buf[p + 3];
                 p += 4;
                 break :blk .{ .date = .{ .year = year, .month = month, .day = day } };
             },
             .index => blk: {
                 if (p + 9 > self.buf.len) return null;
-                const index: u32 = @as(u32, self.buf[p]) | (@as(u32, self.buf[p + 1]) << 8) | (@as(u32, self.buf[p + 2]) << 16) | (@as(u32, self.buf[p + 3]) << 24);
-                const count: u32 = @as(u32, self.buf[p + 4]) | (@as(u32, self.buf[p + 5]) << 8) | (@as(u32, self.buf[p + 6]) << 16) | (@as(u32, self.buf[p + 7]) << 24);
+                const index = std.mem.readInt(u32, self.buf[p..][0..4], .little);
+                const count = std.mem.readInt(u32, self.buf[p + 4 ..][0..4], .little);
                 const ll: usize = self.buf[p + 8];
                 p += 9;
                 if (p + ll > self.buf.len) return null;
@@ -629,6 +628,7 @@ const Calendar = controls.Calendar;
 const Stepper = controls.Stepper;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 const Cap = core.Cap;
+const Action = core.Action;
 const Control = core.Control;
 
 // A small fixture mirroring prismdemo's tree: a Run button (public invoke) plus a SECRET-gated field
@@ -650,7 +650,7 @@ fn buildFixture(save: *TextBlock, secret: *TextBlock, kids: *[2]*Control, form: 
 }
 
 test "SemanticWire: an owner/full-cap projection emits the button + its invoke verb structurally" {
-    const SECRET: Cap = 7;
+    const SECRET: Cap = @fromBackingInt(@intCast(7));
     var save: TextBlock = undefined;
     var secret: TextBlock = undefined;
     var kids: [2]*Control = undefined;
@@ -676,7 +676,7 @@ test "SemanticWire: an owner/full-cap projection emits the button + its invoke v
 }
 
 test "SemanticWire: redaction BEFORE serialize — a PUBLIC-only viewer's bytes never carry the secret name" {
-    const SECRET: Cap = 7;
+    const SECRET: Cap = @fromBackingInt(@intCast(7));
     var save: TextBlock = undefined;
     var secret: TextBlock = undefined;
     var kids: [2]*Control = undefined;
@@ -708,7 +708,7 @@ test "SemanticWire: redaction BEFORE serialize — a PUBLIC-only viewer's bytes 
 }
 
 test "SemanticWire: an attenuated verb is omitted from the wire (a hidden action can't be replayed)" {
-    const ADMIN: Cap = 9;
+    const ADMIN: Cap = @fromBackingInt(@intCast(9));
     var btn = TextBlock.init("Delete");
     btn.control.role = .button;
     btn.control.name = "Delete";
@@ -731,7 +731,7 @@ test "SemanticWire: an attenuated verb is omitted from the wire (a hidden action
 }
 
 test "SemanticWire: a tombstoned redacted node emits a sealed marker (role only, no name)" {
-    const SECRET: Cap = 3;
+    const SECRET: Cap = @fromBackingInt(@intCast(3));
     var pw = TextBlock.init("k");
     pw.control.role = .field;
     pw.control.name = "password";
@@ -749,13 +749,11 @@ test "SemanticWire: a tombstoned redacted node emits a sealed marker (role only,
     try testing.expect(std.mem.find(u8, buf[0..n], "password") == null);
 }
 
-test "SemanticWire A4: MAX_VERBS covers the full Verb cardinality (no verb under-reported on the wire)" {
-    // The comptime invariant in source guarantees the build fails if MAX_VERBS < cardinality; this pins the
-    // RUNTIME consequence: a node offering EVERY verb (each cap-held) discloses all of them on the wire —
+test "SemanticWire A4: a node offering every verb discloses them all on the wire" {
+    // A node offering EVERY verb (each cap-held) discloses all of them on the wire —
     // discovery never under-reports a verb the invoke path would still enforce.
-    comptime try testing.expect(MAX_VERBS >= @typeInfo(Verb).@"enum".field_names.len);
 
-    const ALLCAP: Cap = 1;
+    const ALLCAP: Cap = @fromBackingInt(@intCast(1));
     var btn = TextBlock.init("All");
     btn.control.role = .button;
     btn.control.name = "All";
@@ -847,7 +845,7 @@ test "SemanticWire A4: name in (255, NAME_CAP) range — serialize clamp surface
 }
 
 test "SemanticWire: serialize → Reader round-trips the typed event stream" {
-    const SECRET: Cap = 7;
+    const SECRET: Cap = @fromBackingInt(@intCast(7));
     var save: TextBlock = undefined;
     var secret: TextBlock = undefined;
     var kids: [2]*Control = undefined;
@@ -911,6 +909,53 @@ test "SemanticWire id gate: an actable node without an id is never advertised as
     const ok_n = ok_sink.serialize(&ok_buf);
     try testing.expect((ok_buf[0] & SemanticWire.FLAG_BAD_ID) == 0);
     try testing.expect(!Reader.init(ok_buf[0..ok_n]).bad_id);
+}
+
+test "SemanticWire id gate: long names and values never starve a later node's id (ids have their own arena)" {
+    // Four TextAreas each carrying a 255-byte value (and a long name) fill the 1 KB name arena; the Button
+    // after them still keeps its id and verbs. Values/names may be cut and flagged; the id may not be lost.
+    var val: [255]u8 = @splat('v');
+    var name: [200]u8 = @splat('n');
+    var sink = SemanticWire{};
+    for (0..4) |_| {
+        sink.open(.field, &name, "", .{}, .empty, false, &val, .none);
+        sink.close(.field);
+    }
+    sink.open(.button, "Delete", "deleteall", .{}, VerbSet.initOne(.invoke), true, "", .none);
+    sink.close(.button);
+    var found = false;
+    for (sink.slice()) |e| {
+        if (e.kind == .open and e.role == .button) {
+            found = true;
+            try testing.expectEqualStrings("deleteall", e.id);
+            try testing.expectEqual(@as(usize, 1), e.verbs.len);
+        }
+    }
+    try testing.expect(found);
+    try testing.expect(!sink.bad_id);
+    try testing.expect(sink.overflowed); // the names/values did overflow the name arena, and said so
+}
+
+test "Reader: a state byte with a bit the layout lacks (0xE0) is a malformed record, not a truncated state" {
+    var w = SemanticWire{};
+    w.open(.button, "b", "", .{ .tree = .{ .selected = true } }, .empty, false, "", .none);
+    w.close(.button);
+    var buf: [64]u8 = undefined;
+    const n = w.serialize(&buf);
+    try testing.expect(streamWellFormed(buf[0..n]));
+    // Byte layout: [flags][version] then [kind][role][state]…
+    buf[4] |= 0xE0;
+    var rd = Reader.init(buf[0..n]);
+    try testing.expect(rd.next() == null);
+    try testing.expect(!streamWellFormed(buf[0..n]));
+    try testing.expect(stateFromByte(0xE0) == null);
+    try testing.expect(stateFromByte(0x40) == null); // an expanded value with no disclosure flag
+    for ([_]?bool{ null, false, true }) |x| {
+        const st = State{ .tree = .{ .selected = true, .expanded = x } };
+        try testing.expectEqual(x, stateFromByte(stateByte(st)).?.tree.expanded);
+    }
+    try testing.expectEqual(@as(u8, 0), stateByte(.{})); // not a disclosure: byte unchanged from version 2
+    try testing.expect(stateFromByte(stateByte(.{ .focused = true, .tree = .{ .hovered = true } })) != null);
 }
 
 test "SemanticWire id gate: an oversize id is dropped whole (never truncated) and flagged" {
@@ -979,7 +1024,7 @@ test "SemanticWire version byte: a reader FAILS CLOSED on any layout it doesn't 
     // …and a reader that PREDATES the version byte reads byte 1 as an event kind: no EventKind has the
     // high bit, so its very first decode fails closed on a current stream.
     inline for (@typeInfo(EventKind).@"enum".field_values) |fv| comptime std.debug.assert(fv & 0x80 == 0);
-    try testing.expect(checkedEnum(EventKind, SemanticWire.VERSION_BYTE) == null);
+    try testing.expect(std.enums.fromInt(EventKind, SemanticWire.VERSION_BYTE) == null);
 }
 
 test "streamIdsUnique: duplicate open-event ids reject the stream; distinct ids pass" {
@@ -1012,11 +1057,11 @@ test "streamIdsUnique: duplicate open-event ids reject the stream; distinct ids 
 // ── typed semantic VALUE (01M28M28Q): Calendar/Stepper publish a typed property, wire round-trip ────
 
 test "SemanticWire: Calendar's typed value (a date) round-trips through serialize→Reader" {
-    var cal = Calendar.init(2026, 9);
+    var cal = try Calendar.init(2026, 9);
     cal.setDay(11);
     var sink = SemanticWire{};
     semanticView(&cal.control, .{ .host_focused = true, .overlay = null }, &sink);
-    try testing.expectEqual(SemanticValue{ .date = .{ .year = 2026, .month = 9, .day = 11 } }, sink.events[0].typed);
+    try testing.expectEqual(SemanticValue{ .date = .{ .year = 2026, .month = .sep, .day = 11 } }, sink.events[0].typed);
 
     var buf: [128]u8 = undefined;
     const n = sink.serialize(&buf);
@@ -1026,7 +1071,7 @@ test "SemanticWire: Calendar's typed value (a date) round-trips through serializ
     switch (e.typed) {
         .date => |d| {
             try testing.expectEqual(@as(u16, 2026), d.year);
-            try testing.expectEqual(@as(u8, 9), d.month);
+            try testing.expectEqual(std.time.epoch.Month.sep, d.month);
             try testing.expectEqual(@as(u8, 11), d.day);
         },
         else => return error.WrongTypedVariant,
@@ -1071,8 +1116,8 @@ test "SemanticWire: the typed value is read LIVE — a signal set is visible wit
     // unlike List's `sem_state.selected`, which needed an explicit render-time sync because it IS a
     // stored, potentially-stale copy. This test never calls measure/arrange/render on either control.
     var day_sig = Signal(u8).init(5);
-    var cal = Calendar.init(2026, 9);
-    cal.bindDay(&day_sig);
+    var cal = try Calendar.init(2026, 9);
+    try cal.bindDay(&day_sig);
     day_sig.set(20); // change site: a signal write, not a render
     var csink = SemanticWire{};
     semanticView(&cal.control, .{ .host_focused = true, .overlay = null }, &csink);
@@ -1083,7 +1128,7 @@ test "SemanticWire: the typed value is read LIVE — a signal set is visible wit
 
     var step_sig = Signal(usize).init(0);
     var st = Stepper.init(5, 0);
-    st.bindStep(&step_sig);
+    try st.bindStep(&step_sig);
     step_sig.set(4); // change site: a signal write, not a render
     var ssink = SemanticWire{};
     semanticView(&st.control, .{ .host_focused = true, .overlay = null }, &ssink);
@@ -1136,7 +1181,7 @@ const LEAF_OPEN_LEN = 15; // kind,role,state,name_len,"Run",id_len,"run",value_l
 const LEAF_CLOSE_LEN = 8; // kind,role,state,name_len,id_len,value_len,verb_count,value_tag
 
 test "streamWellFormed: every stream an honest producer emits is accepted" {
-    const SECRET: Cap = 7;
+    const SECRET: Cap = @fromBackingInt(@intCast(7));
     var save: TextBlock = undefined;
     var secret: TextBlock = undefined;
     var kids: [2]*Control = undefined;
@@ -1158,7 +1203,7 @@ test "streamWellFormed: every stream an honest producer emits is accepted" {
     var tomb_sink = SemanticWire{};
     semanticView(&pw.control, .{ .host_focused = true, .overlay = null }, &tomb_sink);
     try testing.expect(streamWellFormed(buf[0..tomb_sink.serialize(&buf)]));
-    var cal = Calendar.init(2026, 9);
+    var cal = try Calendar.init(2026, 9);
     cal.setDay(11);
     var cal_sink = SemanticWire{};
     semanticView(&cal.control, .{ .host_focused = true, .overlay = null }, &cal_sink);
@@ -1329,10 +1374,10 @@ test "streamWellFormed: the forest grammar — a layer only at the top level, af
 
 test "SemanticWire: a layer record round-trips serialize → Reader and is sized by serializedLen" {
     var w = SemanticWire{};
-    w.open(.list, "menu", "", .{}, &.{}, .{}, "", .none);
+    w.open(.list, "menu", "", .{}, .empty, false, "", .none);
     w.close(.list);
     w.layer(true);
-    w.open(.menuitem, "Cut", "", .{ .selected = true, .focused = true }, &.{}, .{}, "", .none);
+    w.open(.menuitem, "Cut", "", .{ .tree = .{ .selected = true }, .focused = true }, .empty, false, "", .none);
     w.close(.menuitem);
     var buf: [128]u8 = undefined;
     const n = w.serialize(&buf);
@@ -1346,8 +1391,58 @@ test "SemanticWire: a layer record round-trips serialize → Reader and is sized
     try testing.expect(l.keys);
     const cut = rd.next().?;
     try testing.expectEqualStrings("Cut", cut.name);
-    try testing.expect(cut.state.selected and cut.state.focused);
+    try testing.expect(cut.state.tree.selected and cut.state.focused);
     _ = rd.next();
     try testing.expect(rd.next() == null);
     try testing.expectEqual(n, rd.pos);
+}
+
+test "a TextArea's 4 KB value is cut to the wire's length field, flagged, and starves no later node (b8 L1)" {
+    var ta = controls.TextArea.init();
+    ta.control.role = .field;
+    ta.control.name = "Log";
+    var big: [4000]u8 = @splat('x');
+    big[VALUE_MAX - 1] = 0xC3; // a two-byte scalar straddling the cut: dropped whole, not split
+    big[VALUE_MAX] = 0xA9;
+    try ta.setText(&big);
+    var btn = controls.Button.init("Go", &.{.{ .verb = .invoke }});
+    btn.control.id = "go";
+    var form = controls.StackPanel.init(&.{ &ta.control, &btn.control });
+    var sink = SemanticWire{};
+    semanticView(&form.control, .{ .host_focused = true, .overlay = null }, &sink);
+    var found = false;
+    var goes = false;
+    for (sink.events[0..sink.n]) |e| {
+        if (std.mem.eql(u8, e.name, "Log")) {
+            try testing.expectEqual(VALUE_MAX - 1, e.value.len);
+            found = true;
+        }
+        if (std.mem.eql(u8, e.name, "Go")) {
+            try testing.expectEqualStrings("Go", e.name);
+            try testing.expectEqualStrings("go", e.id);
+            try testing.expectEqual(@as(usize, 1), e.verbs.len);
+            goes = true;
+        }
+    }
+    try testing.expect(found);
+    try testing.expect(goes);
+    try testing.expect(!sink.bad_id);
+    try testing.expect(sink.overflowed); // the cut is surfaced
+    var buf: [1200]u8 = undefined;
+    const n = sink.serialize(&buf);
+    try testing.expect((buf[0] & SemanticWire.FLAG_TRUNCATED) != 0);
+    try testing.expect(n < 700);
+}
+
+test "SemanticWire: a disclosure's expanded state survives serialize and Reader" {
+    var tb = TextBlock.init("src");
+    tb.control.role = .listitem;
+    tb.control.sem_state.expanded = true;
+    var sink = SemanticWire{};
+    semanticView(&tb.control, .{ .host_focused = true, .overlay = null }, &sink);
+    var buf: [128]u8 = undefined;
+    const n = sink.serialize(&buf);
+    var rd = Reader.init(buf[0..n]);
+    const e = rd.next().?;
+    try testing.expectEqual(@as(?bool, true), e.state.tree.expanded);
 }

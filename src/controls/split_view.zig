@@ -5,7 +5,8 @@
 //!   - `.vertical`   = children stacked, horizontal divider bar (`─` / `-` on ascii7).
 //!
 //! **Ratio** (`ratio: f32` in [0, 1]) splits the available main-axis extent: `first` gets
-//! `floor(ratio * (extent - 1))` cells, the 1-cell divider follows, `second` takes the rest.
+//! `floor(ratio * pool)` units where `pool = extent - divider * sash_px` (a cell divider is 1 unit; a pixel host's sash is
+//! `sash_px` wide), the divider follows, `second` takes the rest.
 //! Ratio is clamped to [min_ratio, 1 - min_ratio] (default 0.1) so neither pane vanishes.
 //!
 //! **Minimum pane** (`min_pane`, layout units, default 0 = none) is a second floor under each pane, scaled by the
@@ -16,8 +17,9 @@
 //! **Native projection** (win32): the control maps to no widget but is not an island either; both children are
 //! realized as whatever they are, and `sash` (the `VTable.sash` seam) hands the backend the divider strip, which the
 //! backend hosts as a small child window. That window's pointer and arrow keys are forwarded to `on_pointer_event` /
-//! `on_key` below, so the drag arithmetic is this module's. The strip is `divider * LayoutContext.sash_px` pixels
-//! thick there (the OS sash is wider than a one-cell bar).
+//! `onKeystroke` below, so the drag arithmetic is this module's. The strip is `divider * LayoutContext.sash_px` pixels
+//! thick there (the OS sash is wider than a one-cell bar). `layoutContextNative` sets `sash_px` to `layout.sashGripPx`, so the
+//! software-pixel gap, hit zone and painted grip are all that strip.
 //!
 //! **Keys**: Left/Right (horizontal) or Up/Down (vertical) nudge the ratio by `step` (default 0.05), or move the
 //! divider exactly `step_cells` layout units when that is set, and invalidate at `.measure` (the children are
@@ -32,17 +34,17 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
-const KS = core.KeySentinel;
+const Keystroke = core.Keystroke;
 const pointer = @import("../input/pointer.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
+const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
-const Color = core.Color;
 const Theme = core.Theme;
 const glyphs = core.glyphs;
 
@@ -59,8 +61,9 @@ pub const SplitView = struct {
     /// Split position in [0, 1]: fraction of the main-axis space given to `first`
     /// (BEFORE subtracting the 1-cell divider). Clamped to [min_ratio, 1 - min_ratio].
     ratio: f32 = 0.5,
-    /// Minimum fraction for each pane (clamped to keep them both visible).
-    min_ratio: f32 = 0.1,
+    /// Minimum fraction for each pane (clamped to keep them both visible). Set through `setMinRatio`, which keeps it
+    /// in [0, 0.5]: a negative or NaN value would reach `geometry`'s float-to-int and the clamp's assert.
+    _min_ratio: f32 = 0.1,
     /// Minimum size of each pane along the main axis, in layout units (scaled by the projection's `unit_w` /
     /// `unit_h` like `Grid.Track.fixed`; one cell on the cell projection). `0` = no floor beyond `min_ratio`; the
     /// stricter of the two wins.
@@ -103,12 +106,23 @@ pub const SplitView = struct {
             .control = .{
                 .vtable = &vtable,
                 .role = .group,
-                .on_key = onKey,
+                .on_keystroke = onKeystroke,
                 .on_pointer_event = onPointer,
             },
             .first = first,
             .second = second,
         };
+    }
+
+    /// Set the minimum pane fraction, held to [0, 0.5] (NaN reads as 0.5, an even split). Re-clamps the stored ratio.
+    pub fn setMinRatio(self: *SplitView, r: f32) void {
+        self._min_ratio = if (std.math.isNan(r)) 0.5 else std.math.clamp(r, 0.0, 0.5);
+        self.ratio = self.clampRatio(self.ratio);
+        self.control.invalidate(.measure);
+    }
+
+    pub fn minRatio(self: *const SplitView) f32 {
+        return self._min_ratio;
     }
 
     /// Set the split ratio directly. Clamps to [min_ratio, 1 - min_ratio] and, once laid out, to the minimum pane
@@ -126,7 +140,11 @@ pub const SplitView = struct {
     /// The divider strip in the control's own coordinate space (`Control.rect`'s): empty for a `divider == 0` split.
     /// The native backend hosts a window here.
     pub fn sashRect(self: *const SplitView) Rect {
-        const r = self.control.rect;
+        return self.sashAt(self.control.rect);
+    }
+
+    /// The divider strip of a split arranged at `r`.
+    fn sashAt(self: *const SplitView, r: Rect) Rect {
         const g = self.geometry(self.mainExtent(r));
         if (g.divider == 0) return .{ .x = r.x, .y = r.y };
         return switch (self.orientation) {
@@ -165,7 +183,6 @@ pub const SplitView = struct {
             .move => {
                 if (!self.drag_active) return false;
                 const g = self.geometry(ext);
-                if (ext <= g.divider) return false;
                 const at: i32 = if (self.orientation == .horizontal) ev.x else ev.y;
                 if (self.noRoom(g)) return true; // the drag is still ours, but it cannot move anything
                 self.setRatio(dragRatio(at, self._grab, ext, g.divider));
@@ -213,12 +230,13 @@ pub const SplitView = struct {
     /// floor (the floors meet), or a `min_ratio` >= 0.5 (the ratio clamp's own range is empty). THE shared test:
     /// `geometry`, `clampRatioFor` and `noRoom` all read it, so what a user can move and what is shown cannot drift apart.
     fn pinned(self: *const SplitView, pool: u32) bool {
-        return pool == 0 or self.min_ratio >= 1.0 - self.min_ratio or @as(u32, self.min_pane *| self._unit) * 2 >= pool;
+        return pool == 0 or self._min_ratio >= 1.0 - self._min_ratio or @as(u32, self.min_pane *| self._unit) * 2 >= pool;
     }
 
     fn clampRatio(self: *const SplitView, r: f32) f32 {
-        const lo = self.min_ratio;
-        const hi = 1.0 - self.min_ratio;
+        if (std.math.isNan(r)) return 0.5;
+        const lo = self._min_ratio;
+        const hi = 1.0 - self._min_ratio;
         // Guard against degenerate min_ratio (>= 0.5 would invert the clamp).
         if (lo >= hi) return 0.5;
         return std.math.clamp(r, lo, hi);
@@ -230,10 +248,9 @@ pub const SplitView = struct {
         const g = self.geometry(extent);
         const pool: f32 = @floatFromInt(g.first +| g.second);
         const floor_px: f32 = @floatFromInt(self.min_pane *| self._unit);
-        if (extent == 0 or pool <= 0 or floor_px * 2 > pool) return base;
-        if (self.pinned(g.first +| g.second)) return 0.5;
-        const lo = @max(self.min_ratio, floor_px / pool);
-        const hi = @min(1.0 - self.min_ratio, 1.0 - floor_px / pool);
+        if (extent == 0 or pool <= 0 or self.pinned(g.first +| g.second)) return base;
+        const lo = @max(self._min_ratio, floor_px / pool);
+        const hi = @min(1.0 - self._min_ratio, 1.0 - floor_px / pool);
         if (lo >= hi) return 0.5;
         return std.math.clamp(r, lo, hi);
     }
@@ -299,37 +316,22 @@ pub const SplitView = struct {
         const border_col = s.theme.color(.border);
         const tier = glyphs.current();
 
-        switch (self.orientation) {
-            .horizontal => {
-                // Vertical divider bar: `divider` columns, full height (none when divider == 0).
-                const div_x = r.x +| self.geometry(r.w).first;
-                if (self.divider > 0 and div_x < r.x +| r.w) {
-                    const glyph: []const u8 = switch (tier) {
-                        .ascii7 => "|",
-                        .cp437, .unicode => "\xe2\x94\x82", // U+2502 │
-                    };
-                    var y = r.y;
-                    const y_end = r.y +| r.h;
-                    while (y < y_end) : (y += 1) {
-                        _ = render.drawText(s, div_x, y, div_x + 1, glyph, border_col);
-                    }
-                }
-            },
-            .vertical => {
-                // Horizontal divider bar: `divider` rows, full width (none when divider == 0).
-                const div_y = r.y +| self.geometry(r.h).first;
-                if (self.divider > 0 and div_y < r.y +| r.h) {
-                    const glyph: []const u8 = switch (tier) {
-                        .ascii7 => "-",
-                        .cp437, .unicode => "\xe2\x94\x80", // U+2500 ─
-                    };
-                    var x = r.x;
-                    const x_end = r.x +| r.w;
-                    while (x < x_end) : (x += 1) {
-                        _ = render.drawText(s, x, div_y, x + 1, glyph, border_col);
-                    }
-                }
-            },
+        // The divider: `g.divider` columns (horizontal split) or rows (vertical), across the full other axis.
+        const horizontal = self.orientation == .horizontal;
+        const g = self.geometry(if (horizontal) r.w else r.h);
+        const glyph: []const u8 = switch (tier) {
+            .ascii7 => if (horizontal) "|" else "-",
+            .cp437, .unicode => if (horizontal) "\xe2\x94\x82" else "\xe2\x94\x80", // U+2502 │ / U+2500 ─
+        };
+        const cross: u16 = if (horizontal) r.h else r.w;
+        var k: u16 = 0;
+        while (k < g.divider) : (k += 1) {
+            var i: u16 = 0;
+            while (i < cross) : (i += 1) {
+                const x = if (horizontal) r.x +| g.first +| k else r.x +| i;
+                const y = if (horizontal) r.y +| i else r.y +| g.first +| k;
+                _ = render.drawText(s, x, y, x +| 1, glyph, border_col);
+            }
         }
 
         // Render both children (their rects have already been arranged by arrangeFn).
@@ -339,12 +341,11 @@ pub const SplitView = struct {
 
     // ── children ─────────────────────────────────────────────────────────────────────────────────────
 
-    fn childrenFn(c: *const Control) []const *Control {
-        const self: *const SplitView = @fieldParentPtr("control", c);
-        const m: *SplitView = @constCast(self);
-        m._children_buf[0] = self.first;
-        m._children_buf[1] = self.second;
-        return m._children_buf[0..2];
+    fn childrenFn(c: *Control) []const *Control {
+        const self: *SplitView = @fieldParentPtr("control", c);
+        self._children_buf[0] = self.first;
+        self._children_buf[1] = self.second;
+        return self._children_buf[0..2];
     }
 
     /// Pixel-paint vtable body (Projection 2) — draws the divider SASH only: a raised beveled grip at the
@@ -367,44 +368,34 @@ pub const SplitView = struct {
         const bv = painter.bevelPairPx(theme, .raised); // lit from bevel_light, shadow calculated
         const edge_tl = bv.light;
         const edge_br = bv.dark;
-        const face = painter.resolveColor(theme.color(.border), false);
-        const grip = @max(@as(u32, m.bevel_width) *| 2, 4); // sash thickness in px
+        const face = painter.ink(theme, .border);
         if (self.divider == 0) return; // adjacent panes (gapless tiler): no sash to paint
 
-        switch (self.orientation) {
-            .horizontal => {
-                // Vertical sash: a grip-wide column, full height, centered on the divider line.
-                const first_w = self.geometry(rect.w).first;
-                const div_x = @as(u32, rect.x) +| @as(u32, first_w);
-                const sash = PixelRect{ .x = div_x, .y = rect.y, .w = grip, .h = rect.h };
-                painter.fillRect(sash, face);
-                painter.bevelFrame(sash, edge_tl, edge_br, m.bevel_width);
-            },
-            .vertical => {
-                // Horizontal sash: a grip-tall row, full width, centered on the divider line.
-                const first_h = self.geometry(rect.h).first;
-                const div_y = @as(u32, rect.y) +| @as(u32, first_h);
-                const sash = PixelRect{ .x = rect.x, .y = div_y, .w = rect.w, .h = grip };
-                painter.fillRect(sash, face);
-                painter.bevelFrame(sash, edge_tl, edge_br, m.bevel_width);
-            },
-        }
+        // Exactly the sash the layout reserved and the pointer hits: the paint, the gap and the hit zone agree.
+        const sr = self.sashAt(rect);
+        const sash = PixelRect{ .x = sr.x, .y = sr.y, .w = sr.w, .h = sr.h };
+        painter.fillRect(sash, face);
+        painter.bevelFrame(sash, edge_tl, edge_br, m.bevel_width);
     }
 
     // ── keyboard ─────────────────────────────────────────────────────────────────────────────────────
 
-    fn onKey(c: *Control, key: u21) bool {
+    fn onKeystroke(c: *Control, ks: Keystroke) bool {
         const self: *SplitView = @fieldParentPtr("control", c);
+        const ch = switch (ks) {
+            .text => return false,
+            .chord => |ch| ch,
+        };
         const dir: i32 = switch (self.orientation) {
-            .horizontal => switch (key) {
-                KS.left => -1,
-                KS.right => 1,
+            .horizontal => switch (ch.key) {
+                .arrow_left => -1,
+                .arrow_right => 1,
                 else => return false,
             },
             // Up: the divider moves up. Down: it moves down.
-            .vertical => switch (key) {
-                KS.up => -1,
-                KS.down => 1,
+            .vertical => switch (ch.key) {
+                .arrow_up => -1,
+                .arrow_down => 1,
                 else => return false,
             },
         };
@@ -415,7 +406,7 @@ pub const SplitView = struct {
     /// True when `g` leaves the user nothing to move: the divider has a single position (`pinned`), where `geometry`
     /// ignores `ratio`. User input derived from that
     /// geometry would overwrite the stored ratio with a value nothing shows, so the key and drag paths (the native
-    /// sash calls `on_key` directly) do nothing there; `setRatio` by the app still stores.
+    /// sash calls `onKeystroke` directly) do nothing there; `setRatio` by the app still stores.
     fn noRoom(self: *const SplitView, g: Geometry) bool {
         const pool: u32 = @as(u32, g.first) + g.second;
         return self.pinned(pool);
@@ -589,9 +580,9 @@ test "SplitView(horizontal): Left/Right nudge ratio by step" {
     sv.ratio = 0.5;
     sv.step = 0.1;
     laidOut(&sv, 40, 40, core.layout.cell); // a key needs a laid-out split (01M9452AD)
-    try testing.expect(sv.control.on_key.?(&sv.control, KS.right)); // Right → 0.6
+    try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_right))); // Right → 0.6
     try testing.expectApproxEqAbs(@as(f32, 0.6), sv.ratio, 1e-5);
-    try testing.expect(sv.control.on_key.?(&sv.control, KS.left)); // Left → 0.5
+    try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_left))); // Left → 0.5
     try testing.expectApproxEqAbs(@as(f32, 0.5), sv.ratio, 1e-5);
 }
 
@@ -599,8 +590,8 @@ test "SplitView(horizontal): Up/Down are NOT consumed" {
     var a = TextBlock.init("a");
     var b = TextBlock.init("b");
     var sv = SplitView.init(&a.control, &b.control);
-    try testing.expect(!sv.control.on_key.?(&sv.control, KS.up)); // Up — not consumed
-    try testing.expect(!sv.control.on_key.?(&sv.control, KS.down)); // Down — not consumed
+    try testing.expect(!sv.control.keystroke(Keystroke.key(.arrow_up))); // Up — not consumed
+    try testing.expect(!sv.control.keystroke(Keystroke.key(.arrow_down))); // Down — not consumed
 }
 
 test "SplitView(vertical): Up/Down nudge ratio by step" {
@@ -611,9 +602,9 @@ test "SplitView(vertical): Up/Down nudge ratio by step" {
     sv.ratio = 0.5;
     sv.step = 0.1;
     laidOut(&sv, 40, 40, core.layout.cell); // a key needs a laid-out split (01M9452AD)
-    try testing.expect(sv.control.on_key.?(&sv.control, KS.down)); // Down → 0.6
+    try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_down))); // Down → 0.6
     try testing.expectApproxEqAbs(@as(f32, 0.6), sv.ratio, 1e-5);
-    try testing.expect(sv.control.on_key.?(&sv.control, KS.up)); // Up → 0.5
+    try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_up))); // Up → 0.5
     try testing.expectApproxEqAbs(@as(f32, 0.5), sv.ratio, 1e-5);
 }
 
@@ -622,8 +613,8 @@ test "SplitView(vertical): Left/Right are NOT consumed" {
     var b = TextBlock.init("b");
     var sv = SplitView.init(&a.control, &b.control);
     sv.orientation = .vertical;
-    try testing.expect(!sv.control.on_key.?(&sv.control, KS.left)); // Left — not consumed
-    try testing.expect(!sv.control.on_key.?(&sv.control, KS.right)); // Right — not consumed
+    try testing.expect(!sv.control.keystroke(Keystroke.key(.arrow_left))); // Left — not consumed
+    try testing.expect(!sv.control.keystroke(Keystroke.key(.arrow_right))); // Right — not consumed
 }
 
 test "SplitView: keyboard nudge clamps ratio at min_ratio" {
@@ -634,16 +625,15 @@ test "SplitView: keyboard nudge clamps ratio at min_ratio" {
     sv.step = 0.1;
     laidOut(&sv, 40, 40, core.layout.cell); // a key needs a laid-out split (01M9452AD)
     // Left nudge: 0.15 - 0.1 = 0.05 → clamped to min_ratio=0.1
-    _ = sv.control.on_key.?(&sv.control, KS.left);
+    _ = sv.control.keystroke(Keystroke.key(.arrow_left));
     try testing.expectApproxEqAbs(@as(f32, 0.1), sv.ratio, 1e-5);
 }
 
 // ── render ───────────────────────────────────────────────────────────────────────────────────────
 
 test "SplitView(horizontal, ascii7): divider column renders '|' in border color" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var a = TextBlock.init("L");
     var b = TextBlock.init("R");
@@ -668,9 +658,8 @@ test "SplitView(horizontal, ascii7): divider column renders '|' in border color"
 }
 
 test "SplitView(vertical, ascii7): divider row renders '-' in border color" {
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
 
     var a = TextBlock.init("T");
     var b = TextBlock.init("B");
@@ -695,9 +684,8 @@ test "SplitView(vertical, ascii7): divider row renders '-' in border color" {
 }
 
 test "SplitView(unicode): horizontal divider uses U+2502 │" {
-    const saved = glyphs.mode;
-    glyphs.force(.unicode);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.unicode);
+    defer restore.restore();
 
     var a = TextBlock.init("a");
     var b = TextBlock.init("b");
@@ -713,9 +701,8 @@ test "SplitView(unicode): horizontal divider uses U+2502 │" {
 }
 
 test "SplitView(unicode): vertical divider uses U+2500 ─" {
-    const saved = glyphs.mode;
-    glyphs.force(.unicode);
-    defer glyphs.mode = saved;
+    const restore = glyphs.force(.unicode);
+    defer restore.restore();
 
     var a = TextBlock.init("a");
     var b = TextBlock.init("b");
@@ -733,13 +720,13 @@ test "SplitView(unicode): vertical divider uses U+2500 ─" {
 
 // ── role / focus / widget ────────────────────────────────────────────────────────────────────────
 
-test "SplitView: role=.group, on_key set, no native widget" {
+test "SplitView: role=.group, takes keystrokes, no native widget" {
     var a = TextBlock.init("a");
     var b = TextBlock.init("b");
     const sv = SplitView.init(&a.control, &b.control);
     try testing.expectEqual(core.Role.group, sv.control.role);
-    try testing.expect(sv.control.on_key != null);
-    try testing.expect(sv.control.vtable.widget == null);
+    try testing.expect(sv.control.takesKeys());
+    try testing.expect(sv.control.nativeWidget() == null);
 }
 
 // ── w==0 / h==0 guard ────────────────────────────────────────────────────────────────────────────
@@ -836,7 +823,7 @@ test "SplitView: drag clamps ratio to min/max pane sizes" {
     var b = TextBlock.init("b");
     var sv = SplitView.init(&a.control, &b.control);
     sv.ratio = 0.5;
-    sv.min_ratio = 0.2;
+    sv.setMinRatio(0.2);
     _ = sv.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
     // Manually enter drag (as if a press had landed on the divider).
@@ -893,28 +880,13 @@ test "SplitView(vertical): both children at correct y positions with correct hei
 // ── S6: native pixel paint — the beveled divider sash (rendering Projection 2) ──────────────────────
 const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
-const palette = pixel_surface.default_palette;
-const paletteIndex = pixel_surface.paletteIndex;
 
-const native_test_theme = core.Theme{
-    .bg = .black,
-    .fg = .green,
-    .accent = .yellow,
-    .danger = .red,
-    .hover = .cyan,
-    .border = .magenta,
-    .bevel_light = .cyan,
-    .bevel_dark = .red,
-    .pixel = .{},
-};
-fn rgbaOf(col: Color) Rgba {
-    return palette[paletteIndex(col, false)];
-}
 fn paintSplitNative(sv: *SplitView, ps: *PixelSurface, w: u16, h: u16) void {
-    sv.control.native_paint = true;
+    const pm = core.PixelMetrics{};
+    _ = sv.control.measure(.{ .w = w, .h = h }, pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm));
     sv.control.rect = .{ .x = 0, .y = 0, .w = w, .h = h };
     var painter = PixelPainter.init(ps, .{ .x = 0, .y = 0, .w = w, .h = h });
-    sv.control.paint(&painter, sv.control.rect, &native_test_theme);
+    sv.control.paint(&painter, sv.control.rect, &pxt.nativeWithBorder(.magenta));
 }
 
 test "SplitView native paint(horizontal): a beveled SASH is drawn at the divider (the defining feature)" {
@@ -925,12 +897,12 @@ test "SplitView native paint(horizontal): a beveled SASH is drawn at the divider
     var ps = try PixelSurface.init(testing.allocator, 40, 24);
     defer ps.deinit(testing.allocator);
     paintSplitNative(&sv, &ps, 40, 24);
-    // ratio 0.5 over 40px: geometry(40).first = floor(0.5*39) = 19 ⇒ sash starts at x=19.
-    const div_x: u32 = 19;
+    // ratio 0.5 over 40px, a 4px sash: pool 36, first = 18 ⇒ sash starts at x=18.
+    const div_x: u32 = 18;
     const grip: u32 = 4; // @max(bevel_width*2, 4) at default bevel_width=2
     // The sash is a raised bevel grip: lit (cyan) on its left edge, shadow (red) on its right edge.
-    try testing.expectEqual(rgbaOf(.cyan), ps.get(div_x, 12)); // sash left edge = lit bevel
-    try testing.expectEqual(pixel_surface.shade(rgbaOf(.cyan), pixel_surface.bevel_shadow_pct), ps.get(div_x + grip - 1, 12)); // sash right edge = calculated shadow
+    try testing.expectEqual(pxt.rgbaOf(.cyan, false), ps.get(div_x, 12)); // sash left edge = lit bevel
+    try testing.expectEqual(pixel_surface.shade(pxt.rgbaOf(.cyan, false), pixel_surface.bevel_shadow_pct), ps.get(div_x + grip - 1, 12)); // sash right edge = calculated shadow
     // Off the sash (well to the left) nothing is painted ⇒ zero.
     try testing.expectEqual(@as(Rgba, 0), ps.get(2, 12));
 }
@@ -944,10 +916,10 @@ test "SplitView native paint(vertical): a horizontal sash row is drawn at the di
     var ps = try PixelSurface.init(testing.allocator, 24, 40);
     defer ps.deinit(testing.allocator);
     paintSplitNative(&sv, &ps, 24, 40);
-    const div_y: u32 = 19; // geometry(40).first = 19
+    const div_y: u32 = 18; // pool 36, first = 18
     const grip: u32 = 4;
-    try testing.expectEqual(rgbaOf(.cyan), ps.get(12, div_y)); // sash top edge = lit bevel
-    try testing.expectEqual(pixel_surface.shade(rgbaOf(.cyan), pixel_surface.bevel_shadow_pct), ps.get(12, div_y + grip - 1)); // sash bottom edge = calculated shadow
+    try testing.expectEqual(pxt.rgbaOf(.cyan, false), ps.get(12, div_y)); // sash top edge = lit bevel
+    try testing.expectEqual(pixel_surface.shade(pxt.rgbaOf(.cyan, false), pixel_surface.bevel_shadow_pct), ps.get(12, div_y + grip - 1)); // sash bottom edge = calculated shadow
     try testing.expectEqual(@as(Rgba, 0), ps.get(12, 2)); // off the sash ⇒ unpainted
 }
 
@@ -957,27 +929,16 @@ test "SplitView native paint: a cell-only theme does NOT engage (no crash; surfa
     var sv = SplitView.init(&a.control, &b.control);
     var ps = try PixelSurface.init(testing.allocator, 40, 24);
     defer ps.deinit(testing.allocator);
-    sv.control.native_paint = true;
     sv.control.rect = .{ .x = 0, .y = 0, .w = 40, .h = 24 };
-    const cell_only = core.Theme{
-        .bg = .black,
-        .fg = .green,
-        .accent = .yellow,
-        .danger = .red,
-        .hover = .cyan,
-        .border = .magenta,
-        .bevel_light = .white,
-        .bevel_dark = .black, // .pixel = null
-    };
-    try testing.expect(!sv.control.paintEngages(&cell_only));
+    try testing.expect(!sv.control.paintEngages(&pxt.cellOnlyWithBorder(.magenta)));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 40, .h = 24 });
-    sv.control.paint(&painter, sv.control.rect, &cell_only); // must not crash
+    sv.control.paint(&painter, sv.control.rect, &pxt.cellOnlyWithBorder(.magenta)); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
 test "SplitView native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
-    glyphs.force(.unicode);
-    defer glyphs.mode = .auto;
+    const restore = glyphs.force(.unicode);
+    defer restore.restore();
     var a = TextBlock.init("l");
     var b = TextBlock.init("r");
     var sv = SplitView.init(&a.control, &b.control);
@@ -1045,7 +1006,7 @@ test "SplitView min_pane: a vertical split keeps its bottom pane at 3 rows whate
     var b = TextBlock.init("b");
     var sv = SplitView.init(&a.control, &b.control);
     sv.orientation = .vertical;
-    sv.min_ratio = 0.0;
+    sv.setMinRatio(0.0);
     sv.min_pane = 3;
     sv.ratio = 0.99;
     laidOut(&sv, 20, 10, core.layout.cell); // pool 9: second floored at 3 => first 6
@@ -1075,7 +1036,7 @@ test "SplitView min_pane: layout units scale by the projection's main-axis unit 
     var b = TextBlock.init("b");
     var sv = SplitView.init(&a.control, &b.control);
     sv.orientation = .vertical;
-    sv.min_ratio = 0.0;
+    sv.setMinRatio(0.0);
     sv.min_pane = 3; // 3 * unit_h 16 = 48 px
     sv.ratio = 0.99;
     laidOut(&sv, 100, 200, nativeCtx()); // divider 1 * 6 = 6px; pool 194; second floored at 48
@@ -1095,7 +1056,7 @@ test "SplitView min_pane: a drag stops at the floor, and a key past it is not a 
     var b = TextBlock.init("b");
     var sv = SplitView.init(&a.control, &b.control);
     sv.orientation = .vertical;
-    sv.min_ratio = 0.0;
+    sv.setMinRatio(0.0);
     sv.min_pane = 3;
     sv.ratio = 0.5;
     laidOut(&sv, 20, 10, core.layout.cell); // pool 9, first 4, divider row 4
@@ -1109,7 +1070,7 @@ test "SplitView min_pane: a drag stops at the floor, and a key past it is not a 
     pUp(&sv);
     // The stored ratio is the floor itself, so one step back moves the divider at once.
     const before = sv.ratio;
-    try testing.expect(sv.control.on_key.?(&sv.control, KS.down));
+    try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_down)));
     try testing.expect(sv.ratio > before);
 }
 
@@ -1128,7 +1089,7 @@ test "SplitView sash: the native seam names the divider strip and which cursor i
     var b = TextBlock.init("b");
     var sv = SplitView.init(&a.control, &b.control);
     try testing.expect(sv.control.vtable.sash != null);
-    try testing.expect(!sv.control.vtable.owner_draw); // not an island: the children are realized as themselves
+    try testing.expect(!sv.control.isOwnerDraw()); // not an island: the children are realized as themselves
     sv.ratio = 0.5;
     laidOut(&sv, 200, 100, nativeCtx()); // divider 6px; pool 194; first 97
     var sash = sv.control.vtable.sash.?(&sv.control);
@@ -1184,7 +1145,7 @@ test "SplitView sash: the arrow keys the sash forwards move the strip the way th
     sv.ratio = 0.5;
     laidOut(&sv, 200, 100, nativeCtx());
     const x0 = sv.sashRect().x;
-    try testing.expect(sv.control.on_key.?(&sv.control, KS.right));
+    try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_right)));
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 200, .h = 100 });
     try testing.expect(sv.sashRect().x > x0);
 }
@@ -1247,7 +1208,7 @@ test "SplitView: alternating nudges through one persistent FrameGate keep the se
     var press: usize = 0;
     while (press < 8) : (press += 1) {
         // alternate Right, Left, Right, ...: the odd presses are the ones that went stale
-        try testing.expect(sv.control.on_key.?(&sv.control, if (press % 2 == 0) KS.right else KS.left));
+        try testing.expect(sv.control.keystroke(if (press % 2 == 0) Keystroke.key(.arrow_right) else Keystroke.key(.arrow_left)));
         try gateFrame(&gate, &surf, area);
         try expectPaneDrawn(&surf, &a, 'a');
         try expectPaneDrawn(&surf, &b, 'b');
@@ -1291,13 +1252,13 @@ test "SplitView step_cells: a key moves the divider by exactly that many cells, 
     var expect_first = a.control.rect.h;
     var i: usize = 0;
     while (i < 6) : (i += 1) {
-        try testing.expect(sv.control.on_key.?(&sv.control, KS.down));
+        try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_down)));
         expect_first += 1;
         try gateFrame(&gate, &surf, area);
         try testing.expectEqual(expect_first, a.control.rect.h);
     }
     while (i > 0) : (i -= 1) {
-        try testing.expect(sv.control.on_key.?(&sv.control, KS.up));
+        try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_up)));
         expect_first -= 1;
         try gateFrame(&gate, &surf, area);
         try testing.expectEqual(expect_first, a.control.rect.h);
@@ -1316,8 +1277,8 @@ test "SplitView: a step_cells key on a split too short for its floors leaves the
     sv.step_cells = 1;
     sv.ratio = 0.72;
     laidOut(&sv, 10, 3, core.layout.cell); // pool 9 < 2*5: geometry is the even split
-    for ([_]u21{ KS.left, KS.right, KS.right, KS.left }) |k| {
-        try testing.expect(sv.control.on_key.?(&sv.control, k));
+    for ([_]Keystroke{ Keystroke.key(.arrow_left), Keystroke.key(.arrow_right), Keystroke.key(.arrow_right), Keystroke.key(.arrow_left) }) |k| {
+        try testing.expect(sv.control.keystroke(k));
         try expectRatioBits(0.72, &sv);
     }
 }
@@ -1329,14 +1290,14 @@ test "SplitView: a plain step key on a too-short, not-laid-out or collapsed spli
     sv.min_pane = 5;
     sv.ratio = 0.72;
     laidOut(&sv, 10, 3, core.layout.cell); // too short
-    try testing.expect(sv.control.on_key.?(&sv.control, KS.left));
+    try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_left)));
     try expectRatioBits(0.72, &sv);
 
     var c = TextBlock.init("c");
     var d = TextBlock.init("d");
     var pre = SplitView.init(&c.control, &d.control); // pool 0: never laid out
     pre.ratio = 0.72;
-    try testing.expect(pre.control.on_key.?(&pre.control, KS.right));
+    try testing.expect(pre.control.keystroke(Keystroke.key(.arrow_right)));
     try expectRatioBits(0.72, &pre);
 
     var e = TextBlock.init("e");
@@ -1344,7 +1305,7 @@ test "SplitView: a plain step key on a too-short, not-laid-out or collapsed spli
     var col = SplitView.init(&e.control, &f.control); // collapsed to the divider alone
     col.ratio = 0.72;
     laidOut(&col, 1, 3, core.layout.cell);
-    try testing.expect(col.control.on_key.?(&col.control, KS.left));
+    try testing.expect(col.control.keystroke(Keystroke.key(.arrow_left)));
     try expectRatioBits(0.72, &col);
 
     // an app's own setRatio is not user input: it still stores
@@ -1368,6 +1329,19 @@ test "SplitView: a pointer drag on a too-short split leaves the stored ratio bit
     pUp(&sv);
 }
 
+test "SplitView: a move during a drag is consumed even when the divider fills the extent (01M98VCD2)" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var sv = SplitView.init(&a.control, &b.control);
+    sv.divider = 10;
+    sv.ratio = 0.72;
+    laidOut(&sv, 10, 3, core.layout.cell);
+    try testing.expect(pDown(&sv, 0, 1));
+    try testing.expect(pEvent(&sv, .move, 5, 1));
+    try expectRatioBits(0.72, &sv);
+    pUp(&sv);
+}
+
 test "SplitView: at pool == 2*min_pane (the floors meet) a step key leaves the stored ratio bit-identical (01M9452AD)" {
     var a = TextBlock.init("a");
     var b = TextBlock.init("b");
@@ -1376,7 +1350,7 @@ test "SplitView: at pool == 2*min_pane (the floors meet) a step key leaves the s
     sv.ratio = 0.72;
     laidOut(&sv, 11, 3, core.layout.cell); // pool 10: geometry is pinned at 5, whatever the ratio
     try testing.expectEqual(@as(u16, 5), sv.geometry(11).first);
-    try testing.expect(sv.control.on_key.?(&sv.control, KS.left));
+    try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_left)));
     try expectRatioBits(0.72, &sv);
 }
 
@@ -1388,7 +1362,7 @@ test "SplitView: at pool == 2*min_pane a step_cells key leaves the stored ratio 
     sv.step_cells = 1;
     sv.ratio = 0.72;
     laidOut(&sv, 11, 3, core.layout.cell);
-    try testing.expect(sv.control.on_key.?(&sv.control, KS.right));
+    try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_right)));
     try expectRatioBits(0.72, &sv);
 }
 
@@ -1410,10 +1384,10 @@ test "SplitView: a min_ratio >= 0.5 pins the divider, so a key leaves the stored
     var a = TextBlock.init("a");
     var b = TextBlock.init("b");
     var sv = SplitView.init(&a.control, &b.control);
-    sv.min_ratio = 0.5;
+    sv.setMinRatio(0.5);
     sv.ratio = 0.72;
     laidOut(&sv, 40, 3, core.layout.cell);
-    try testing.expect(sv.control.on_key.?(&sv.control, KS.left));
+    try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_left)));
     try expectRatioBits(0.72, &sv);
 }
 
@@ -1426,7 +1400,105 @@ test "SplitView: one cell above the floors' meeting point (pool 11, min_pane 5) 
     sv.ratio = 0.72;
     laidOut(&sv, 12, 3, core.layout.cell); // pool 11: the divider can sit at 5 or 6
     try testing.expectEqual(@as(u16, 6), sv.geometry(12).first);
-    try testing.expect(sv.control.on_key.?(&sv.control, KS.left));
+    try testing.expect(sv.control.keystroke(Keystroke.key(.arrow_left)));
     try expectRatioBits(5.0 / 11.0, &sv);
     try testing.expectEqual(@as(u16, 5), sv.geometry(12).first);
+}
+
+test "SplitView: takes Keystrokes; a text scalar in the old sentinel block moves nothing" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var sv = SplitView.init(&a.control, &b.control);
+    try testing.expect(sv.control.on_keystroke != null);
+    const before = sv.ratio;
+    try testing.expect(!sv.control.keystroke(Keystroke.char(0xF004)));
+    try testing.expect(!sv.control.keystroke(Keystroke.char(0xF005)));
+    try testing.expectEqual(before, sv.ratio);
+}
+
+test "SplitView native: the gap, the hit zone and the painted grip are all sash_px wide (01M970B8H)" {
+    var a = TextBlock.init("l");
+    var b = TextBlock.init("r");
+    var sv = SplitView.init(&a.control, &b.control);
+    const pm = core.PixelMetrics{};
+    const ctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
+    try testing.expectEqual(core.layout.sashGripPx(pm.bevel_width), ctx.sash_px);
+    laidOut(&sv, 100, 40, ctx);
+    const sash = sv.sashRect();
+    try testing.expectEqual(ctx.sash_px, sash.w);
+    try testing.expectEqual(sash.x +| sash.w, b.control.rect.x); // the gap is the strip
+    // Hit zone: the strip's first and last pixel take the drag, the pixel past it does not.
+    try testing.expect(pDown(&sv, sash.x, 5));
+    pUp(&sv);
+    try testing.expect(pDown(&sv, sash.x + sash.w - 1, 5));
+    pUp(&sv);
+    try testing.expect(!pDown(&sv, sash.x + sash.w, 5));
+    // Painted: the bevel's lit left edge at the strip's first column, the shadow at its last, nothing beyond.
+    var ps = try PixelSurface.init(testing.allocator, 100, 40);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 100, .h = 40 });
+    sv.control.paint(&painter, sv.control.rect, &pxt.nativeWithBorder(.magenta));
+    try testing.expectEqual(pxt.rgbaOf(.cyan, false), ps.get(sash.x, 20));
+    try testing.expectEqual(pixel_surface.shade(pxt.rgbaOf(.cyan, false), pixel_surface.bevel_shadow_pct), ps.get(sash.x + sash.w - 1, 20));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(sash.x + sash.w, 20));
+}
+
+test "SplitView.setRatio: a pool of exactly twice the pane floor still stores the ratio (01M970B8H)" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var sv = SplitView.init(&a.control, &b.control);
+    sv.min_pane = 5;
+    sv.setMinRatio(0.0);
+    laidOut(&sv, 11, 3, core.layout.cell); // pool 10 == 2 * 5: the divider cannot move
+    sv.setRatio(0.3);
+    try testing.expectApproxEqAbs(@as(f32, 0.3), sv.ratio, 1e-6);
+    // The same as a pool shorter than both floors.
+    laidOut(&sv, 9, 3, core.layout.cell); // pool 8 < 10
+    sv.setRatio(0.3);
+    try testing.expectApproxEqAbs(@as(f32, 0.3), sv.ratio, 1e-6);
+}
+
+test "SplitView cell render: divider = 2 draws both columns, vertical both rows (01M970B8H)" {
+    const restore = glyphs.force(.ascii7);
+    defer restore.restore();
+    var a = TextBlock.init("");
+    var b = TextBlock.init("");
+    var sv = SplitView.init(&a.control, &b.control);
+    sv.divider = 2;
+    laidOut(&sv, 10, 3, core.layout.cell); // pool 8, first 4: divider at x = 4, 5
+    var s = try Surface.init(testing.allocator, 10, 3);
+    defer s.deinit(testing.allocator);
+    sv.control.render(&s);
+    try testing.expectEqualStrings("|", s.at(4, 1).glyph());
+    try testing.expectEqualStrings("|", s.at(5, 1).glyph());
+    try testing.expect(!std.mem.eql(u8, "|", s.at(6, 1).glyph()));
+    try testing.expect(!std.mem.eql(u8, "|", s.at(3, 1).glyph()));
+
+    sv.orientation = .vertical;
+    sv.control.invalidate(.measure);
+    laidOut(&sv, 3, 10, core.layout.cell);
+    var s2 = try Surface.init(testing.allocator, 3, 10);
+    defer s2.deinit(testing.allocator);
+    sv.control.render(&s2);
+    try testing.expectEqualStrings("-", s2.at(1, 4).glyph());
+    try testing.expectEqualStrings("-", s2.at(1, 5).glyph());
+    try testing.expect(!std.mem.eql(u8, "-", s2.at(1, 6).glyph()));
+}
+
+test "SplitView.setMinRatio: a negative or NaN minimum is held to [0, 0.5] and never panics (01M970B8H)" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var sv = SplitView.init(&a.control, &b.control);
+    sv.setMinRatio(-1.0);
+    try testing.expectEqual(@as(f32, 0.0), sv.minRatio());
+    laidOut(&sv, 20, 3, core.layout.cell);
+    sv.setMinRatio(std.math.nan(f32));
+    try testing.expectEqual(@as(f32, 0.5), sv.minRatio());
+    laidOut(&sv, 20, 3, core.layout.cell);
+    sv.setMinRatio(7.0);
+    try testing.expectEqual(@as(f32, 0.5), sv.minRatio());
+    sv.ratio = std.math.nan(f32);
+    sv.setMinRatio(0.1);
+    laidOut(&sv, 20, 3, core.layout.cell); // a NaN ratio reads as an even split, not a float-to-int panic
+    try testing.expectEqual(@as(u16, 9), a.control.rect.w);
 }

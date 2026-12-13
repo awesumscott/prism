@@ -1,22 +1,69 @@
 //! Focus + routed input — an explicit tab-order ring (the app declares the order, matching prism's
 //! explicit-deps grain). The ring owns the `focused` semantic state (so the visual + the projection
-//! agree) and routes a keypress to the focused control's `on_key` handler. Grows here: mouse
-//! hit-testing, keyboard maps, gestures.
+//! agree) and routes a keypress to the focused control's `on_keystroke` handler.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
 const Control = core.Control;
+const Keystroke = @import("key.zig").Keystroke;
+
+/// Write `c.focused` and tell the control, on a real transition only.
+fn setFocus(c: *Control, on: bool) void {
+    const was = c.focused;
+    c.focused = on;
+    c.invalidate(.visual);
+    notifyFocus(c, was);
+}
+
+/// Tell `c` its focus changed from `was`, if it did. Called only once every flag of a transfer is written,
+/// so a handler that moves focus itself (a commit that refocuses) sees a consistent ring.
+fn notifyFocus(c: *Control, was: bool) void {
+    var p = gain_pending;
+    while (p) |g| : (p = g.prev) if (g.c == c) return; // its gain has not been told yet: a loss now would have no gain before it
+    if (c.focused != was) if (c.on_focus) |f| f(c, c.focused);
+}
+
+/// The controls whose gain a running `transfer` (innermost first) has written but not yet told: a loss handler that refocuses
+/// re-enters `transfer`, which must not tell such a control a loss (the outer call then sees its flag back at `was`: nothing).
+var gain_pending: ?*const Pending = null;
+const Pending = struct { c: *const Control, prev: ?*const Pending };
+
+/// Move the cue from `old` (null: nothing to clear) to `new`: both flags are written before either
+/// control is notified (old's loss first, then new's gain).
+fn transfer(old: ?*Control, new: *Control) void {
+    const was_old = if (old) |o| o.focused else false;
+    const was_new = new.focused;
+    if (old) |o| {
+        o.focused = false;
+        o.invalidate(.visual);
+    }
+    new.focused = true;
+    new.invalidate(.visual);
+    var pending = Pending{ .c = new, .prev = gain_pending };
+    gain_pending = &pending;
+    if (old) |o| notifyFocus(o, was_old);
+    gain_pending = pending.prev;
+    notifyFocus(new, was_new);
+}
 
 pub const FocusRing = struct {
     items: []const *Control,
     idx: usize = 0,
 
     pub fn init(items: []const *Control) FocusRing {
-        if (items.len > 0) {
-            items[0].focused = true;
-            items[0].invalidate(.visual);
-        }
+        if (items.len > 0) setFocus(items[0], true);
         return .{ .items = items };
+    }
+    /// Re-point the ring at `items`, item 0 focused: the current target (which may be a member of the new
+    /// list or not) loses the cue, item 0 gains it, so exactly one control is lit. `init` over controls a
+    /// previous ring lit would leave the old cue standing; a host that rebuilds its ring calls this on the
+    /// ring it already has.
+    pub fn replace(self: *FocusRing, items: []const *Control) void {
+        const old = self.focused();
+        self.* = .{ .items = items };
+        if (items.len > 0) {
+            if (old) |o| transfer(o, items[0]) else setFocus(items[0], true);
+        } else if (old) |o| setFocus(o, false);
     }
     pub fn focused(self: *const FocusRing) ?*Control {
         return if (self.items.len == 0) null else self.items[self.idx];
@@ -24,29 +71,21 @@ pub const FocusRing = struct {
     /// Move focus by `delta` (+1 next, -1 prev), wrapping; repaint the controls losing/gaining focus.
     pub fn move(self: *FocusRing, delta: isize) void {
         if (self.items.len == 0) return;
-        self.items[self.idx].focused = false;
-        self.items[self.idx].invalidate(.visual);
+        const old = self.items[self.idx];
         const n: isize = @intCast(self.items.len);
         var ni: isize = @as(isize, @intCast(self.idx)) + delta;
         ni = @mod(ni, n);
         self.idx = @intCast(ni);
-        self.items[self.idx].focused = true;
-        self.items[self.idx].invalidate(.visual);
+        transfer(old, self.items[self.idx]);
     }
     /// Focus `c` if it is a ring member (repainting the control losing and the one gaining the cue).
     /// False, and nothing changed, when it is not a member.
     pub fn focus(self: *FocusRing, c: *Control) bool {
         for (self.items, 0..) |it, i| {
             if (it != c) continue;
-            if (i != self.idx) {
-                if (self.idx < self.items.len) {
-                    self.items[self.idx].focused = false;
-                    self.items[self.idx].invalidate(.visual);
-                }
-                self.idx = i;
-            }
-            c.focused = true;
-            c.invalidate(.visual);
+            const old: ?*Control = if (i != self.idx and self.idx < self.items.len) self.items[self.idx] else null;
+            self.idx = i;
+            transfer(old, c);
             return true;
         }
         return false;
@@ -56,61 +95,55 @@ pub const FocusRing = struct {
     /// `focused` flag into the next projection/paint. (The unlight/relight pair replaces the
     /// hand-rolled ritual every host re-derived around control re-inits.)
     pub fn unlight(self: *const FocusRing) void {
-        if (self.focused()) |f| {
-            f.focused = false;
-            f.invalidate(.visual);
-        }
+        if (self.focused()) |f| setFocus(f, false);
     }
     /// Re-assert the focus cue on the current item — the step AFTER an external control re-init
-    /// cleared `sem_state.focused` (a rebuild re-initializes controls with default state; the ring's
+    /// cleared `focused` (a rebuild re-initializes controls with default state; the ring's
     /// index survives, the flag does not).
     pub fn relight(self: *const FocusRing) void {
-        if (self.focused()) |f| {
-            f.focused = true;
-            f.invalidate(.visual);
-        }
+        if (self.focused()) |f| setFocus(f, true);
     }
-    /// Route a keypress: Tab / Shift-Tab (encoded as the back-tab 0x19) cycle focus; anything else goes
-    /// to the focused control's handler. A focused control that `wants_tab` is offered Tab first and
-    /// keeps it iff its handler consumes it (a Repl's completion — otherwise unreachable in any run loop,
-    /// 01M28T85G RISK 14). Returns true if the key was consumed.
-    pub fn handleKey(self: *FocusRing, key: u21) bool {
-        if (key == '\t') {
-            if (self.focused()) |f| {
-                if (f.wants_tab) if (f.on_key) |h| if (h(f, key)) return true;
+    /// Route a keystroke: Tab and
+    /// Shift+Tab cycle focus; anything else goes to the focused control's handler. A focused control that
+    /// `wants_tab` is offered Tab first and keeps it iff its handler consumes it (a Repl's completion:
+    /// otherwise unreachable in any run loop, 01M28T85G RISK 14). Text is never routing. Returns true if
+    /// the keystroke was consumed.
+    pub fn handleKey(self: *FocusRing, ks: Keystroke) bool {
+        if (ks == .chord and ks.chord.key == .tab) {
+            if (ks.chord.mods.shift) {
+                if (self.items.len == 0) return false;
+                self.move(-1);
+                return true;
             }
-            if (self.items.len == 0) return false; // nothing to move focus TO ⇒ not consumed
+            if (self.focused()) |f| {
+                if (f.wants_tab and f.keystroke(ks)) return true;
+            }
+            if (self.items.len == 0) return false; // nothing to move focus TO => not consumed
             self.move(1);
             return true;
         }
-        if (key == 0x19) { // shift-tab (our back-tab code)
-            if (self.items.len == 0) return false;
-            self.move(-1);
-            return true;
-        }
-        if (self.focused()) |f| {
-            if (f.on_key) |h| return h(f, key);
-        }
+        if (self.focused()) |f| return f.keystroke(ks);
         return false;
     }
 
-    /// Route an arrow (a `KeySentinel` up/down/left/right): the focused control's `on_key` is offered it
+    /// Route an arrow (a chord whose key is Up, Down, Left or Right): the focused control is offered it
     /// first and what it returns is the claim; a declined arrow is kept by a text control that accepts it
     /// (Left/Right always, Up/Down when `text_multiline` answers true: a caret at its edge stays in its
     /// field); otherwise the ring moves (Up/Left back, Down/Right forward). False only on an empty ring
-    /// (nothing to move focus TO), as Tab's. Any other key is not an arrow and is not consumed.
-    pub fn handleArrow(self: *FocusRing, key: u21) bool {
-        const horizontal = key == core.KeySentinel.left or key == core.KeySentinel.right;
-        if (!horizontal and key != core.KeySentinel.up and key != core.KeySentinel.down) return false;
+    /// (nothing to move focus TO), as Tab's. Anything else is not an arrow and is not consumed.
+    pub fn handleArrow(self: *FocusRing, ks: Keystroke) bool {
+        if (!ks.isArrow()) return false;
+        const k = ks.chord.key;
+        const horizontal = k == .arrow_left or k == .arrow_right;
         if (self.focused()) |f| {
-            if (f.on_key) |h| if (h(f, key)) return true;
-            if (f.accepts_text) {
+            if (f.keystroke(ks)) return true;
+            if (f.acceptsText()) {
                 const multiline = if (f.vtable.text_multiline) |m| m(f) else false;
                 if (horizontal or multiline) return true;
             }
         }
         if (self.items.len == 0) return false;
-        self.move(if (key == core.KeySentinel.up or key == core.KeySentinel.left) -1 else 1);
+        self.move(if (k == .arrow_up or k == .arrow_left) -1 else 1);
         return true;
     }
 };
@@ -120,7 +153,7 @@ const testing = std.testing;
 const TextBlock = @import("../controls/controls.zig").TextBlock;
 
 var test_key_hits: u32 = 0;
-fn testKeyHandler(_: *Control, _: u21) bool {
+fn testKeyHandler(_: *Control, _: Keystroke) bool {
     test_key_hits += 1;
     return true;
 }
@@ -128,19 +161,19 @@ fn testKeyHandler(_: *Control, _: u21) bool {
 test "FocusRing: tab cycles focus + routes other keys to the focused control" {
     var a = TextBlock.init("a");
     var b = TextBlock.init("b");
-    a.control.on_key = testKeyHandler;
-    b.control.on_key = testKeyHandler;
+    a.control.on_keystroke = testKeyHandler;
+    b.control.on_keystroke = testKeyHandler;
     const items = [_]*Control{ &a.control, &b.control };
     var ring = FocusRing.init(&items);
     try testing.expect(a.control.focused);
     try testing.expect(!b.control.focused);
     test_key_hits = 0;
-    try testing.expect(ring.handleKey('x')); // routed to the focused control (a)
+    try testing.expect(ring.handleKey(Keystroke.char('x'))); // routed to the focused control (a)
     try testing.expectEqual(@as(u32, 1), test_key_hits);
-    try testing.expect(ring.handleKey('\t')); // Tab → focus moves to b
+    try testing.expect(ring.handleKey(Keystroke.key(.tab))); // Tab → focus moves to b
     try testing.expect(!a.control.focused);
     try testing.expect(b.control.focused);
-    try testing.expect(ring.handleKey(0x19)); // Shift-Tab → back to a (wraps)
+    try testing.expect(ring.handleKey(Keystroke.with(.tab, .{ .shift = true }))); // Shift-Tab → back to a (wraps)
     try testing.expect(a.control.focused);
 }
 
@@ -159,32 +192,69 @@ test "FocusRing.focus: a member takes focus, a non-member changes nothing" {
 
 test "FocusRing: Tab/Shift-Tab on an EMPTY ring is NOT consumed (nothing to move focus to)" {
     var ring = FocusRing.init(&.{});
-    try testing.expect(!ring.handleKey('\t'));
-    try testing.expect(!ring.handleKey(0x19));
-    try testing.expect(!ring.handleKey('x')); // no focused control either
+    try testing.expect(!ring.handleKey(Keystroke.key(.tab)));
+    try testing.expect(!ring.handleKey(Keystroke.with(.tab, .{ .shift = true })));
+    try testing.expect(!ring.handleKey(Keystroke.char('x'))); // no focused control either
 }
 
 var tab_takes: bool = false;
-fn tabHandler(_: *Control, key: u21) bool {
-    return key == '\t' and tab_takes;
+fn tabHandler(_: *Control, ks: Keystroke) bool {
+    return ks == .chord and ks.chord.key == .tab and tab_takes;
 }
 
 test "FocusRing: a focused control that wants_tab gets Tab first; declining it lets focus move" {
     var a = TextBlock.init("a");
     var b = TextBlock.init("b");
-    a.control.on_key = tabHandler;
+    a.control.on_keystroke = tabHandler;
     const items = [_]*Control{ &a.control, &b.control };
     var ring = FocusRing.init(&items);
     tab_takes = true;
-    try testing.expect(ring.handleKey('\t')); // not opted in: the ring cycles regardless
+    try testing.expect(ring.handleKey(Keystroke.key(.tab))); // not opted in: the ring cycles regardless
     try testing.expect(b.control.focused);
     ring.move(-1);
     a.control.wants_tab = true;
-    try testing.expect(ring.handleKey('\t')); // opted in and consumed: focus stays
+    try testing.expect(ring.handleKey(Keystroke.key(.tab))); // opted in and consumed: focus stays
     try testing.expect(a.control.focused);
     tab_takes = false;
-    try testing.expect(ring.handleKey('\t')); // opted in but declined: focus moves on
+    try testing.expect(ring.handleKey(Keystroke.key(.tab))); // opted in but declined: focus moves on
     try testing.expect(b.control.focused);
+}
+
+test "FocusRing.replace: the old target is unlit and item 0 lit, over reused or new controls, exactly one lit" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var c = TextBlock.init("c");
+    const first = [_]*Control{ &a.control, &b.control };
+    var ring = FocusRing.init(&first);
+    ring.move(1); // b is the target
+    try testing.expect(b.control.focused);
+    // A ring over reused controls: b (the target) is not in the list, a is.
+    const second = [_]*Control{ &c.control, &a.control };
+    ring.replace(&second);
+    try testing.expect(c.control.focused);
+    try testing.expect(!a.control.focused);
+    try testing.expect(!b.control.focused); // the stale cue is gone
+    // The same controls again: the target is item 0 again, one lit.
+    ring.move(1);
+    try testing.expect(a.control.focused and !c.control.focused);
+    ring.replace(&second);
+    try testing.expect(c.control.focused and !a.control.focused);
+    // An empty ring clears the cue.
+    ring.replace(&.{});
+    try testing.expect(!c.control.focused);
+    try testing.expect(ring.focused() == null);
+}
+
+test "FocusRing: Shift+Tab is the ring's even for a wants_tab control that takes every Tab" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    tab_takes = true;
+    a.control.on_keystroke = tabHandler;
+    a.control.wants_tab = true;
+    const items = [_]*Control{ &a.control, &b.control };
+    var ring = FocusRing.init(&items);
+    try testing.expect(ring.handleKey(Keystroke.with(.tab, .{ .shift = true })));
+    try testing.expect(b.control.focused and !a.control.focused);
 }
 
 test "FocusRing: unlight clears the cue; relight re-asserts it after an external re-init" {
@@ -195,18 +265,17 @@ test "FocusRing: unlight clears the cue; relight re-asserts it after an external
     try testing.expect(a.control.focused);
     ring.unlight(); // before a rebuild replaces the controls
     try testing.expect(!a.control.focused);
-    a.control.sem_state = .{}; // an external rebuild re-inits the control (default state)
+    a.control.focused = false; // an external rebuild re-inits the control (default state)
     ring.relight(); // after the rebuild: the ring's index survives, the flag is re-asserted
     try testing.expect(a.control.focused);
     try testing.expect(!b.control.focused);
 }
 
-fn arrowHandlerCount(_: *Control, _: u21) bool {
+fn arrowHandlerCount(_: *Control, _: Keystroke) bool {
     test_key_hits += 1;
     return false;
 }
 
-const KSa = core.KeySentinel;
 const controls_mod = @import("../controls/controls.zig");
 
 test "FocusRing.handleArrow: Button, List, Button: the List keeps Up/Down, edges keep, Left/Right and Buttons move the ring" {
@@ -220,24 +289,24 @@ test "FocusRing.handleArrow: Button, List, Button: the List keeps Up/Down, edges
     var ring = FocusRing.init(&items);
     try testing.expect(ring.focus(&list.control));
     // Down on the List moves the selection, not the ring.
-    try testing.expect(ring.handleArrow(KSa.down));
+    try testing.expect(ring.handleArrow(Keystroke.key(.arrow_down)));
     try testing.expect(ring.focused().? == &list.control);
     try testing.expectEqual(@as(?usize, 0), list.selectedIndex());
-    try testing.expect(ring.handleArrow(KSa.down));
+    try testing.expect(ring.handleArrow(Keystroke.key(.arrow_down)));
     try testing.expectEqual(@as(?usize, 1), list.selectedIndex());
     // Down at the last row moves neither (consumed).
-    try testing.expect(ring.handleArrow(KSa.down));
+    try testing.expect(ring.handleArrow(Keystroke.key(.arrow_down)));
     try testing.expect(ring.focused().? == &list.control);
     try testing.expectEqual(@as(?usize, 1), list.selectedIndex());
     // Right on the List moves the ring.
-    try testing.expect(ring.handleArrow(KSa.right));
+    try testing.expect(ring.handleArrow(Keystroke.key(.arrow_right)));
     try testing.expect(ring.focused().? == &b2.control);
     // Down on a Button moves the ring (wraps); Up goes back.
-    try testing.expect(ring.handleArrow(KSa.down));
+    try testing.expect(ring.handleArrow(Keystroke.key(.arrow_down)));
     try testing.expect(ring.focused().? == &b1.control);
-    try testing.expect(ring.handleArrow(KSa.up));
+    try testing.expect(ring.handleArrow(Keystroke.key(.arrow_up)));
     try testing.expect(ring.focused().? == &b2.control);
-    try testing.expect(!ring.handleArrow('x')); // not an arrow
+    try testing.expect(!ring.handleArrow(Keystroke.char('x'))); // not an arrow
 }
 
 test "FocusRing.handleArrow: an empty List's Down moves the ring" {
@@ -245,18 +314,18 @@ test "FocusRing.handleArrow: an empty List's Down moves the ring" {
     var b2 = controls_mod.Button.init("2", &.{});
     const items = [_]*Control{ &list.control, &b2.control };
     var ring = FocusRing.init(&items);
-    try testing.expect(ring.handleArrow(KSa.down));
+    try testing.expect(ring.handleArrow(Keystroke.key(.arrow_down)));
     try testing.expect(ring.focused().? == &b2.control);
 }
 
 test "FocusRing.handleArrow: the focused control is offered the arrow before the ring moves" {
     var a = TextBlock.init("a");
     var b = TextBlock.init("b");
-    a.control.on_key = arrowHandlerCount;
+    a.control.on_keystroke = arrowHandlerCount;
     const items = [_]*Control{ &a.control, &b.control };
     var ring = FocusRing.init(&items);
     test_key_hits = 0;
-    try testing.expect(ring.handleArrow(KSa.down)); // declined, so the ring moves
+    try testing.expect(ring.handleArrow(Keystroke.key(.arrow_down))); // declined, so the ring moves
     try testing.expectEqual(@as(u32, 1), test_key_hits);
     try testing.expect(b.control.focused);
 }
@@ -268,13 +337,13 @@ test "FocusRing.handleArrow: a text field keeps Left/Right; Up/Down only when mu
     const items = [_]*Control{ &single.control, &multi.control, &btn.control };
     var ring = FocusRing.init(&items);
     // single line: Left/Right stay (even at the caret's edge), Up/Down move the ring
-    try testing.expect(ring.handleArrow(KSa.left));
-    try testing.expect(ring.handleArrow(KSa.right));
+    try testing.expect(ring.handleArrow(Keystroke.key(.arrow_left)));
+    try testing.expect(ring.handleArrow(Keystroke.key(.arrow_right)));
     try testing.expect(ring.focused().? == &single.control);
-    try testing.expect(ring.handleArrow(KSa.down));
+    try testing.expect(ring.handleArrow(Keystroke.key(.arrow_down)));
     try testing.expect(ring.focused().? == &multi.control);
     // multi-line: all four stay, at the first and last line too
-    for ([_]u21{ KSa.up, KSa.down, KSa.left, KSa.right }) |k| {
+    for ([_]Keystroke{ Keystroke.key(.arrow_up), Keystroke.key(.arrow_down), Keystroke.key(.arrow_left), Keystroke.key(.arrow_right) }) |k| {
         try testing.expect(ring.handleArrow(k));
         try testing.expect(ring.focused().? == &multi.control);
     }
@@ -282,8 +351,8 @@ test "FocusRing.handleArrow: a text field keeps Left/Right; Up/Down only when mu
 
 test "FocusRing.handleArrow: an empty ring is not consumed" {
     var ring = FocusRing.init(&.{});
-    try testing.expect(!ring.handleArrow(KSa.down));
-    try testing.expect(!ring.handleArrow(KSa.left));
+    try testing.expect(!ring.handleArrow(Keystroke.key(.arrow_down)));
+    try testing.expect(!ring.handleArrow(Keystroke.key(.arrow_left)));
 }
 
 test "FocusRing.handleArrow: a TableView and a TreeView keep all four while they have rows; empty, each arrow moves the ring" {
@@ -302,13 +371,13 @@ test "FocusRing.handleArrow: a TableView and a TreeView keep all four while they
     var ring = FocusRing.init(&items);
     for ([_]*Control{ &tbl.control, &tree.control }) |c| {
         try testing.expect(ring.focus(c));
-        for ([_]u21{ KSa.up, KSa.down, KSa.left, KSa.right, KSa.down, KSa.down }) |k| {
+        for ([_]Keystroke{ Keystroke.key(.arrow_up), Keystroke.key(.arrow_down), Keystroke.key(.arrow_left), Keystroke.key(.arrow_right), Keystroke.key(.arrow_down), Keystroke.key(.arrow_down) }) |k| {
             try testing.expect(ring.handleArrow(k));
             try testing.expect(ring.focused().? == c); // edges included
         }
     }
     for ([_]*Control{ &empty_tbl.control, &empty_tree.control }) |c| {
-        for ([_]u21{ KSa.up, KSa.down, KSa.left, KSa.right }) |k| {
+        for ([_]Keystroke{ Keystroke.key(.arrow_up), Keystroke.key(.arrow_down), Keystroke.key(.arrow_left), Keystroke.key(.arrow_right) }) |k| {
             try testing.expect(ring.focus(c));
             try testing.expect(ring.handleArrow(k));
             try testing.expect(ring.focused().? != c);
@@ -322,16 +391,88 @@ test "FocusRing.handleArrow: a PropertyGrid editing a value keeps Left/Right at 
     var btn = controls_mod.Button.init("b", &.{});
     const items = [_]*Control{ &pg.control, &btn.control };
     var ring = FocusRing.init(&items);
-    pg.selected = 0;
-    try testing.expect(ring.handleKey('\r')); // edit, the caret at the end of "100"
-    try testing.expect(pg.editing);
-    try testing.expect(ring.handleArrow(KSa.right)); // at the end: kept
+    try pg.setSelected(0);
+    try testing.expect(ring.handleKey(Keystroke.key(.enter))); // edit, the caret at the end of "100"
+    try testing.expect(pg.isEditing());
+    try testing.expect(ring.handleArrow(Keystroke.key(.arrow_right))); // at the end: kept
     try testing.expect(ring.focused().? == &pg.control);
-    for (0..3) |_| try testing.expect(ring.handleArrow(KSa.left));
-    try testing.expect(ring.handleArrow(KSa.left)); // at the start: kept
+    for (0..3) |_| try testing.expect(ring.handleArrow(Keystroke.key(.arrow_left)));
+    try testing.expect(ring.handleArrow(Keystroke.key(.arrow_left))); // at the start: kept
     try testing.expect(ring.focused().? == &pg.control);
-    try testing.expect(pg.editing);
+    try testing.expect(pg.isEditing());
     // Up and Down are a single-line field's to decline: the ring moves (the paired positive: a ring that can).
-    try testing.expect(ring.handleArrow(KSa.down));
+    try testing.expect(ring.handleArrow(Keystroke.key(.arrow_down)));
     try testing.expect(ring.focused().? == &btn.control);
+}
+
+var seen_text: ?Keystroke = null;
+fn recordDecline(_: *Control, ks: Keystroke) bool {
+    seen_text = ks;
+    return false;
+}
+
+test "FocusRing: text is never routing" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    a.control.on_keystroke = recordDecline;
+    b.control.on_keystroke = recordDecline;
+    const items = [_]*Control{ &a.control, &b.control };
+    var ring = FocusRing.init(&items);
+    seen_text = null;
+    try testing.expect(!ring.handleArrow(Keystroke.char(0xF003)));
+    try testing.expect(a.control.focused);
+    try testing.expect(!ring.handleKey(Keystroke.char(0xF003)));
+    try testing.expectEqual(@as(u21, 0xF003), seen_text.?.text);
+    try testing.expect(a.control.focused);
+    try testing.expect(ring.handleKey(Keystroke.with(.tab, .{ .ctrl = true })));
+    try testing.expect(b.control.focused);
+}
+
+test "the routing functions take a Keystroke" {
+    try testing.expect(@typeInfo(@TypeOf(FocusRing.handleKey)).@"fn".param_types[1].? == Keystroke);
+    try testing.expect(@typeInfo(@TypeOf(FocusRing.handleArrow)).@"fn".param_types[1].? == Keystroke);
+}
+
+var refocus_ring: ?*FocusRing = null;
+var refocus_target: ?*Control = null;
+fn refocusOnLoss(_: *Control, gained: bool) void {
+    if (!gained) _ = refocus_ring.?.focus(refocus_target.?);
+}
+
+test "FocusRing.move: a loss handler that refocuses sees both flags written and leaves exactly one control lit" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    a.control.on_focus = refocusOnLoss;
+    const items = [_]*Control{ &a.control, &b.control };
+    var ring = FocusRing.init(&items);
+    refocus_ring = &ring;
+    refocus_target = &a.control;
+    ring.move(1); // a loses, b gains; a's handler sends focus back to a
+    refocus_ring = null;
+    try testing.expect(a.control.focused);
+    try testing.expect(!b.control.focused); // not two lit
+    try testing.expect(ring.focused().? == &a.control);
+}
+
+var tally_gain: u32 = 0;
+var tally_loss: u32 = 0;
+fn tallyFocus(_: *Control, gained: bool) void {
+    if (gained) tally_gain += 1 else tally_loss += 1;
+}
+
+test "FocusRing.move: a control whose gain was overtaken by a refocusing loss handler is told neither a loss nor a gain (b8 F1)" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    a.control.on_focus = refocusOnLoss;
+    b.control.on_focus = tallyFocus;
+    const items = [_]*Control{ &a.control, &b.control };
+    var ring = FocusRing.init(&items);
+    refocus_ring = &ring;
+    refocus_target = &a.control;
+    tally_gain = 0;
+    tally_loss = 0;
+    ring.move(1);
+    refocus_ring = null;
+    try testing.expectEqual(@as(u32, 0), tally_loss); // a loss with no gain before it
+    try testing.expectEqual(@as(u32, 0), tally_gain);
 }

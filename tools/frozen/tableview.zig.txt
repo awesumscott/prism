@@ -50,33 +50,48 @@ pub export fn prism_tableview_new(
         tree.last_error = cabi.PRISM_ERR_NULL;
         return null;
     }
-    if (cells_n != rows_n * cols_n) {
-        tree.last_error = cabi.PRISM_ERR_ARG;
+    // PASS 0 (01M970B8B): every NULL-with-count guard first (an ARG verdict on the counts must not mask a NULL),
+    // then the column titles, before any allocation.
+    if (cells_n > 0 and (cell_ptrs == null or cell_lens == null)) {
+        tree.last_error = cabi.PRISM_ERR_NULL;
         return null;
     }
     if (buttons_n > 0 and buttons == null) {
         tree.last_error = cabi.PRISM_ERR_NULL;
         return null;
     }
+    // A product that overflows `usize` can never equal a real `cells_n` (and would wrap into one that does).
+    const expect_cells = std.math.mul(usize, rows_n, cols_n) catch {
+        tree.last_error = cabi.PRISM_ERR_ARG;
+        return null;
+    };
+    if (cells_n != expect_cells) {
+        tree.last_error = cabi.PRISM_ERR_ARG;
+        return null;
+    }
+    var i: usize = 0;
+    while (i < cols_n) : (i += 1) {
+        const cd = cols.?[i];
+        _ = cabi.sliceOf(cd.title_ptr, cd.title_len) catch |e| {
+            tree.last_error = cabi.statusOf(e);
+            return null;
+        };
+    }
     const columns = tree.arena.allocator().alloc(prism.Column, cols_n) catch {
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     };
-    var i: usize = 0;
+    i = 0;
     while (i < cols_n) : (i += 1) {
         const cd = cols.?[i];
-        const title = cabi.copyToArena(tree, cabi.sliceOf(cd.title_ptr, cd.title_len)) catch {
+        const title = cabi.copyToArena(tree, cabi.sliceOf(cd.title_ptr, cd.title_len) catch unreachable) catch {
             tree.last_error = cabi.PRISM_ERR_OOM;
             return null;
         };
         columns[i] = .{ .title = title, .width = cd.width };
     }
-    if (cells_n > 0 and (cell_ptrs == null or cell_lens == null)) {
-        tree.last_error = cabi.PRISM_ERR_NULL;
-        return null;
-    }
-    const flat = cabi.copyStrArray(tree, cell_ptrs, cell_lens, cells_n) catch {
-        tree.last_error = cabi.PRISM_ERR_OOM;
+    const flat = cabi.copyStrArray(tree, cell_ptrs, cell_lens, cells_n) catch |e| {
+        tree.last_error = cabi.statusOf(e);
         return null;
     };
     const rows = tree.arena.allocator().alloc([]const []const u8, rows_n) catch {
@@ -94,26 +109,15 @@ pub export fn prism_tableview_new(
     };
     if (buttons_n > 0) {
         buildCellButtons(tree, node, columns, rows_n, buttons.?[0..buttons_n]) catch |err| {
-            tree.last_error = switch (err) {
-                error.OutOfMemory => cabi.PRISM_ERR_OOM,
-                error.Arg => cabi.PRISM_ERR_ARG,
-                error.Null => cabi.PRISM_ERR_NULL,
-            };
+            tree.last_error = cabi.statusOf(err);
             return null;
         };
     }
-    node.* = .{ .kind = .tableview, .tree = tree, .body = .{ .tableview = prism.TableView.init(tree.arena.allocator(), columns, rows) catch {
+    node.* = .{ .tree = tree, .body = .{ .tableview = prism.TableView.init(tree.arena.allocator(), columns, rows) catch {
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     } } };
-    cabi.seedBuiltins(node);
-    node.control().ctx = node;
-    tree.node_list.append(tree.galloc, node) catch {
-        tree.last_error = cabi.PRISM_ERR_OOM;
-        return null;
-    };
-    tree.last_error = cabi.PRISM_OK;
-    return @ptrCast(node);
+    return cabi.commitNode(tree, node);
 }
 
 /// Convert the flat `(row, col)` descriptor array into each mentioned column's `Column.buttons` slice,
@@ -154,15 +158,14 @@ fn buildCellButtons(
         const at = offs[d.col] + d.row;
         if (filled[at]) return error.Arg; // the same (row, col) twice
         filled[at] = true;
-        if (d.invoke_caps_len > 0 and d.invoke_caps_ptr == null) return error.Null;
         const ctx = try a.create(cabi.CellCtx);
         ctx.* = .{ .node = node, .row = d.row, .col = d.col };
         cells[at] = .{
-            .label = try cabi.copyToArena(tree, cabi.sliceOf(d.label_ptr, d.label_len)),
+            .label = try cabi.copyToArena(tree, try cabi.sliceOf(d.label_ptr, d.label_len)),
             .handler = cabi.cellButtonTrampoline,
-            .cap = d.cap,
+            .cap = cabi.capOf(d.cap),
             .ctx = ctx,
-            .invoke_caps = .{ .held = try a.dupe(u16, cabi.sliceOfU16(d.invoke_caps_ptr, d.invoke_caps_len)) },
+            .invoke_caps = .{ .held = cabi.capsOf(try a.dupe(u16, try cabi.sliceOfU16(d.invoke_caps_ptr, d.invoke_caps_len))) },
         };
     }
     // Every slot is now written exactly once: `descs.len` distinct in-range (row, col) pairs, each
@@ -198,22 +201,22 @@ pub export fn prism_tableview_on_context(c: ?*cabi.PrismControl, fn_: ?cabi.Pris
 pub export fn prism_tableview_set_row_cursor(c: ?*cabi.PrismControl, row_index: u32) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.tableview) orelse return cabi.PRISM_ERR_KIND;
+    if (row_index >= b.rows.len) return cabi.PRISM_ERR_ARG; // out of range: rejected, the cursor stays (c-abi.md §5)
     b.setRowCursor(.at(row_index)); // a DISPLAY position (prism_c.h), never a data row
     return cabi.PRISM_OK;
 }
 pub export fn prism_tableview_click_header(c: ?*cabi.PrismControl, col_index: u32) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.tableview) orelse return cabi.PRISM_ERR_KIND;
+    if (col_index >= b.columns.len) return cabi.PRISM_ERR_ARG; // out of range: rejected, the sort state stays
     b.clickHeader(@intCast(col_index));
     return cabi.PRISM_OK;
 }
-/// Route one key through the control's own `on_key` (Up/Down move the row cursor, Left/Right move the
+/// Route one key through the control's own `on_keystroke` (Up/Down move the row cursor, Left/Right move the
 /// column cursor, Enter activates a control-column cell / 's' sorts on the cursor column).
+/// `key` is a keystroke in wire form (c-abi.md §9j); a value it refuses is PRISM_ERR_ARG.
 pub export fn prism_tableview_key(c: ?*cabi.PrismControl, key: u32, out_consumed: ?*u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     _ = node.bodyOf(.tableview) orelse return cabi.PRISM_ERR_KIND; // guard only: this fn touches the node, not the body
-    const k = std.math.cast(u21, key) orelse return cabi.PRISM_ERR_ARG;
-    const consumed = node.control().on_key.?(node.control(), k);
-    if (out_consumed) |o| o.* = @intFromBool(consumed);
-    return cabi.PRISM_OK;
+    return cabi.routeOwnKey(node, key, out_consumed);
 }
