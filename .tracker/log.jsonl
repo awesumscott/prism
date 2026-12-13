@@ -1299,3 +1299,5 @@
 {"op":"setState","id":"01M9R3B8V6V6MD3HKV5FP9F09W","state":"leased","holder":"lane-console-submit","ts":1797194779092}
 {"op":"setState","id":"01M9R3B8V6V6MD3HKV5FP9F09W","state":"done","ts":1797195484184}
 {"op":"setState","id":"01M970B7X5D798QGGH1WD45G5K","state":"done","ts":1797197099870}
+{"op":"setState","id":"01M97VFGJTT1VT3V9BYZ0JG0YB","state":"leased","holder":"lane-conpty-copyid","ts":1797197327145}
+{"op":"setState","id":"01M970S55VFFSZGT8K4X9QKVNM","state":"leased","holder":"lane-textarea-scroll","ts":1797197327198}

@@ -38,8 +38,8 @@ ARC. The OS-hosted native-widget projection (USER32 + comctl32) — prism's Cont
 
 ## Arc-less
 
-- [ ] `01M970S55` Native TextArea push (SetWindowTextW) resets scroll to the top unless follow_tail re-pins at bottom; a same-text-control refresh or a paged-up log jumps to line 0 #prism #bug
+- [c] `01M970S55` Native TextArea push (SetWindowTextW) resets scroll to the top unless follow_tail re-pins at bottom; a same-text-control refresh or a paged-up log jumps to line 0 #prism #bug
   Found by trk's whole-tree review on 2026-12-06, at prism 1e36177, in `src/backends/win32.zig`, the `.textarea` arm of the widget push…
-- [ ] `01M97VFGJ` scripts/conpty-check.sh: the 'input: Copy ID did not run' check fails on Windows (pre-existing at review 57b4a65; every other check, OSC 52 included, passes) #prism #bug
+- [c] `01M97VFGJ` scripts/conpty-check.sh: the 'input: Copy ID did not run' check fails on Windows (pre-existing at review 57b4a65; every other check, OSC 52 included, passes) #prism #bug
   Seen 2026-12-07 by lane 25 (task 01M970B8Z) through WSL interop on the Intel Arc Windows machine: scripts/conpty-check.sh fails one check,…
 
