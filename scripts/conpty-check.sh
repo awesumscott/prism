@@ -93,9 +93,23 @@ vt=$OUT/input.vt
 [ "$code" -eq 0 ] && ok "input: exit code 0 (Esc quit the loop before the timeout)" || bad "input: exit code $code (0 expected; 124 = the keys never quit it)"
 grep -aq "Copy ID" "$vt" && ok "input: five Tabs reached the table and the Menu key opened its row menu (Copy ID)" ||
     bad "input: no Copy ID row menu (the Tabs did not reach the table, or the Menu key did not reach winContextKeySeq)"
-grep -aq "copied 01M8XMBKFP" "$vt" && ok "input: Enter ran Copy ID (status: copied 01M8XMBKFP)" || bad "input: Copy ID did not run"
-# the terminal's clipboard is OSC 52; MDFNOFhNQktGUA== is 01M8XMBKFP in base64
-grep -aq "]52;c;MDFNOFhNQktGUA==" "$vt" && ok "input: the row's ID went out as OSC 52" || bad "input: no OSC 52 write of the row's ID"
+# the terminal's clipboard is OSC 52 (the host cannot confirm it, so the sample words the status "sent <id> to the
+# clipboard", not "copied"; a native clipboard says "copied <id>"). The ID comes out of the OSC 52 payload itself, and the
+# status line must name that same ID.
+b64=$(grep -aoE "${ESC}\]52;c;[A-Za-z0-9+/=]+" "$vt" | head -1 | sed 's/.*;c;//')
+id=$(printf %s "$b64" | base64 -d 2>/dev/null)
+if [ -n "$id" ] && [ "$id" = 01M8XMBKFP ]; then
+    ok "input: the row's ID went out as OSC 52 ($id)"
+else
+    bad "input: no OSC 52 write of the first row's ID (payload '${id:-none}')"
+fi
+# the renderer only repaints changed cells (the "status: " prefix is already on screen), so the stream carries just the
+# changed tail "sent <id> to the clipboard"; match that, after stripping CSI sequences
+if [ -n "$id" ] && sed "s/${ESC}\[[0-9;?]*[A-Za-z]//g" "$vt" | grep -aqE "(sent $id to the clipboard|copied $id)"; then
+    ok "input: Enter ran Copy ID (status line names $id)"
+else
+    bad "input: Copy ID did not run (no 'sent|copied <id>' status line)"
+fi
 
 echo "== conpty-check: $fails failed =="
 [ "$fails" -eq 0 ]
