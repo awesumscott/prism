@@ -2841,6 +2841,12 @@ fn lfView(text: []const u8, scratch: []u8, gpa: std.mem.Allocator) ?LfView {
     return .{ .s = edit_plan.crlfToLf(dst[0..text.len]), .heap = heap };
 }
 
+/// A `.textarea`'s model text (LF) as the EDIT holds it (CRLF), through the module scratch: the ONE conversion both the realize
+/// caption and `sync`'s push use. Null on OOM; `deinit` it with the page allocator.
+fn textareaCrlf(lf: []const u8) ?edit_plan.Crlf {
+    return edit_plan.Crlf.init(&textarea_crlf_buf, lf, std.heap.page_allocator) catch null;
+}
+
 /// True when the EDIT's text differs from `shown` (the model's push): a read failure counts as "push". A `.textarea` compares in LF
 /// (its EDIT holds CRLF, the model speaks LF); an out-of-memory comparison also counts as "push".
 fn editNeedsPush(hwnd: HWND, kind: prism.WidgetKind, shown: []const u8) bool {
@@ -3461,7 +3467,11 @@ pub const Window = struct {
             }
             // A control's text has no natural length limit (a wrapped label, a log): whole, on the heap past the stack buffer. Invalid
             // UTF-8 is an empty caption, like every row-indexed site: the control is still realized.
-            const text_w = try wide_mod.Wide.initOrEmpty(&buf, spec.editText(), std.heap.page_allocator);
+            // A TextArea's EDIT holds CRLF (the model speaks LF): a bare LF shows as no line break, and `editNeedsPush` compares LF views so
+            // `sync` would never repair it.
+            const caption_crlf: ?edit_plan.Crlf = if (spec.kind() == .textarea) textareaCrlf(spec.text) else null;
+            defer if (caption_crlf) |cr| cr.deinit(std.heap.page_allocator);
+            const text_w = try wide_mod.Wide.initOrEmpty(&buf, if (caption_crlf) |cr| cr.s else spec.editText(), std.heap.page_allocator);
             defer text_w.deinit(std.heap.page_allocator);
             const child = CreateWindowExW(
                 0,
@@ -4157,7 +4167,7 @@ pub const Window = struct {
                         true;
                     if (push) _ = SendMessageW(e.hwnd, w32.EM_SETLIMITTEXT, 0x7FFF_FFFE, 0); // a model push is not the user typing; the limit is re-stated below
                     defer applyTextRoom(e.hwnd, ta.text_room);
-                    const crlf = if (push) edit_plan.Crlf.init(&textarea_crlf_buf, spec.text, std.heap.page_allocator) catch null else null;
+                    const crlf = if (push) textareaCrlf(spec.text) else null;
                     defer if (crlf) |c| c.deinit(std.heap.page_allocator);
                     if (!push or crlf == null) {} else if (wide_mod.Wide.init(&textarea_wide_buf, crlf.?.s, std.heap.page_allocator)) |w| {
                         defer w.deinit(std.heap.page_allocator);
@@ -9564,9 +9574,8 @@ test "textarea EDIT: a model text push keeps the first visible line and the sele
     var buf: [4096]u8 = undefined;
     var n: usize = 0;
     for (0..100) |i| n += (std.fmt.bufPrint(buf[n..], "line {d}\n", .{i}) catch unreachable).len;
-    // Present empty and push through `sync`: the realize-time caption is the model's LF text unconverted (a separate gap), `sync`'s push is CRLF.
-    try w.present(&ta.control);
     try ta.setText(buf[0 .. n - 1]);
+    try w.present(&ta.control);
     const ed = vEntryHwnd(&w, &ta.control);
     try testing.expect(ed != null);
     const first = struct {
@@ -9574,8 +9583,6 @@ test "textarea EDIT: a model text push keeps the first visible line and the sele
             return SendMessageW(h, w32.EM_GETFIRSTVISIBLELINE, 0, 0);
         }
     }.at;
-    ta.control.needs_render = true;
-    w.sync();
     try testing.expect(SendMessageW(ed, w32.EM_GETLINECOUNT, 0, 0) >= 100);
     _ = SendMessageW(ed, w32.EM_SETSEL, 0, 0);
     _ = SendMessageW(ed, w32.EM_LINESCROLL, 0, 30);
@@ -9613,6 +9620,23 @@ test "textarea EDIT: a model text push keeps the first visible line and the sele
     ta.control.needs_render = true;
     w.sync();
     try testing.expectEqual(paged, first(ed));
+}
+
+test "textarea EDIT: a TextArea realized already holding 3 lines shows 3 lines, and a sync does not re-push (01M9RNJN8)" {
+    var ta = prism.TextArea.init();
+    var w = try Window.open("verify textarea realize", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try ta.setText("one\ntwo\nthree");
+    try w.present(&ta.control);
+    const ed = vEntryHwnd(&w, &ta.control);
+    try testing.expect(ed != null);
+    try testing.expectEqual(@as(isize, 3), SendMessageW(ed, w32.EM_GETLINECOUNT, 0, 0));
+    ta.control.needs_render = true;
+    w.sync();
+    try testing.expectEqual(@as(isize, 3), SendMessageW(ed, w32.EM_GETLINECOUNT, 0, 0));
 }
 
 test "textarea EDIT: a real TextArea takes typing up to its byte cap through newlines, and refuses a wide char at the cap with the caret kept (b9 W2)" {
