@@ -8,6 +8,7 @@ const testing = std.testing;
 pub const RECT = extern struct { left: i32, top: i32, right: i32, bottom: i32 };
 
 pub const TME_LEAVE: u32 = 0x00000002;
+pub const SPI_GETNONCLIENTMETRICS: u32 = 0x0029; // NONCLIENTMETRICSW
 pub const SPI_GETWHEELSCROLLLINES: u32 = 0x0068; // UINT lines per detent; WHEEL_PAGESCROLL (UINT_MAX) means a page
 pub const SPI_GETWHEELSCROLLCHARS: u32 = 0x006C; // UINT characters per horizontal detent
 pub const CF_UNICODETEXT: u32 = 13;
