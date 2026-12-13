@@ -486,6 +486,7 @@ pub fn build(b: *std.Build) !void {
         .{ .file = "win32_notify", .prism = false }, // which child notifications a ScrollViewer host forwards (01M8WBF7Z)
         .{ .file = "win32_sash", .prism = true, .wgz_input = true }, // the SplitView sash: point, cursor, arrow keys, grab, move test (01M8W93NCZ)
         .{ .file = "win32_scroll", .prism = false }, // scroll-code step arithmetic and the follow-tail bottom test (01M970B8V)
+        .{ .file = "win32_textscroll", .prism = false }, // what a native TextArea keeps of scroll and selection when the model pushes text (01M970S55)
         .{ .file = "win32_activation", .prism = true }, // what caps a control presents on user activation (01M2EZYZ1S)
         .{ .file = "win32_keys", .prism = true, .wgz_input = true }, // WM_KEYDOWN/WM_KEYUP: wgz's scancode decode to Key, consumed edges (01M8QEP4D, 01M978DQN)
         .{ .file = "win32_consts", .prism = false }, // every WM_/VK_/LVM_/TV/TCN/UDN/TB constant and RECT, declared once; derived codes vs header literals (01M970B9K)
