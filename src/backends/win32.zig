@@ -9422,8 +9422,13 @@ test "reconcile: a close made from inside a pass ends its surface and loses noth
     try testing.expect(!layer.contains(&pa.control));
     try testing.expect(w.surfaceIdx(&pa.control) == null); // A's surface was ended by the re-run pass, not left behind
     try testing.expect(w.surfaceIdx(&pb.control) != null); // and B's was still opened
-    // The close made inside the pass did not consume the layer's change (that is only for a close outside one): the next sync checks again.
-    try testing.expect(layer.changedSince(&w.overlay_seen));
+    // Whether the change the in-pass close made is still unseen here depends on the foreground: with this window active, B's shell taking
+    // activation sends it WM_KILLFOCUS, whose `releasePointers` runs a nested `sync` that sees the change and (being mid-reconcile) just
+    // asks for another pass. Both are correct. What must hold is that nothing is lost or left pending once the next sync has run.
+    w.sync();
+    try testing.expect(!layer.changedSince(&w.overlay_seen)); // settled: no unseen change survives a sync
+    try testing.expect(w.surfaceIdx(&pa.control) == null);
+    try testing.expect(w.surfaceIdx(&pb.control) != null);
     try testing.expectEqual(layer.count, w.n_surfaces);
 }
 
