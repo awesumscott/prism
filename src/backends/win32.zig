@@ -892,10 +892,47 @@ const cls_tab: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("SysTabCo
 const cls_status: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("msctls_statusbar32"); // STATUSCLASSNAME
 
 // Pixel layout metrics. Native widgets are placed in pixels, so the layout pass runs a pixel `LayoutContext` whose `textWidth` is REAL
-// per-font GDI measurement (GetTextExtentPoint32W against DEFAULT_GUI_FONT) and whose `line_height` is the font's tmHeight. Each window carries its
+// per-font GDI measurement (GetTextExtentPoint32W against the window's own message font, `primeMeasureFont`) and whose `line_height` is the font's tmHeight. Each window carries its
 // own `WinMeasureCtx` (primed per `present`, in `Window.measure_ctx`) through `LayoutContext.textWidthFn`'s opaque context (`core/layout.zig`): no globals.
 const FALLBACK_CHAR_W: u16 = 8; // used only before `present` primes the GDI font (e.g. a stray measure)
 const FALLBACK_CHAR_H: u16 = 20;
+
+pub const LOGFONTW = extern struct {
+    lfHeight: i32,
+    lfWidth: i32,
+    lfEscapement: i32,
+    lfOrientation: i32,
+    lfWeight: i32,
+    lfItalic: u8,
+    lfUnderline: u8,
+    lfStrikeOut: u8,
+    lfCharSet: u8,
+    lfOutPrecision: u8,
+    lfClipPrecision: u8,
+    lfQuality: u8,
+    lfPitchAndFamily: u8,
+    lfFaceName: [32]u16,
+};
+extern "gdi32" fn GetObjectW(HGDIOBJ, c_int, ?*anyopaque) callconv(.winapi) c_int;
+const NONCLIENTMETRICSW = extern struct {
+    cbSize: UINT,
+    iBorderWidth: i32,
+    iScrollWidth: i32,
+    iScrollHeight: i32,
+    iCaptionWidth: i32,
+    iCaptionHeight: i32,
+    lfCaptionFont: LOGFONTW,
+    iSmCaptionWidth: i32,
+    iSmCaptionHeight: i32,
+    lfSmCaptionFont: LOGFONTW,
+    iMenuWidth: i32,
+    iMenuHeight: i32,
+    lfMenuFont: LOGFONTW,
+    lfStatusFont: LOGFONTW,
+    lfMessageFont: LOGFONTW,
+    iPaddedBorderWidth: i32,
+};
+extern "gdi32" fn CreateFontIndirectW(*const LOGFONTW) callconv(.winapi) HFONT;
 
 /// Per-window GDI font metrics. Stored in `Window.measure_ctx` and passed as `text_ctx` in the pixel
 /// `LayoutContext` so each window carries independent metrics (no module-level globals between windows).
@@ -905,10 +942,20 @@ pub const WinMeasureCtx = struct {
     char_w: u16 = FALLBACK_CHAR_W,
     /// Copied into `LayoutContext.generation`; bumped whenever this struct is re-primed in place (`Window.reprimeMeasure`).
     generation: u32 = 0,
-    // NOTE: `font` is always the STOCK DEFAULT_GUI_FONT, which the system owns — it must never be
-    // DeleteObject'd, and there is nothing here to release. See `primeMeasureFont` for why no
-    // per-DPI font is created.
+    /// True when `font` is a per-window font made by `primeMeasureFont` (the system message font at the window's DPI): the
+    /// `Window` owns it and must `DeleteObject` it (`releaseMeasureFont`). False for the stock fallback, which the system owns.
+    owns_font: bool = false,
 };
+
+/// Delete a primed font if (and only if) it is ours. Call it only once nothing still holds the handle (children re-sent a new
+/// font, or destroyed).
+fn releaseMeasureFont(mc: *WinMeasureCtx) void {
+    if (mc.owns_font) {
+        if (mc.font) |f| _ = DeleteObject(f);
+    }
+    mc.font = null;
+    mc.owns_font = false;
+}
 
 /// Real GDI text width: reads the font from the `WinMeasureCtx` in `ctx`, gets a screen DC, selects
 /// the font, measures the UTF-16 string, restores + releases. Falls back to the cell-approximation if
@@ -952,11 +999,13 @@ extern "kernel32" fn GetProcAddress(HINSTANCE, [*:0]const u8) callconv(.winapi) 
 extern "kernel32" fn LoadLibraryA([*:0]const u8) callconv(.winapi) HINSTANCE;
 
 const GetDpiForWindowFn = *const fn (HWND) callconv(.winapi) UINT;
+const SystemParametersInfoForDpiFn = *const fn (UINT, UINT, ?*anyopaque, UINT, UINT) callconv(.winapi) BOOL;
 const DpiAwarenessContext = *anyopaque;
 const SetThreadDpiAwarenessContextFn = *const fn (?DpiAwarenessContext) callconv(.winapi) ?DpiAwarenessContext;
 
 var dpi_api_resolved = false;
 var pGetDpiForWindow: ?GetDpiForWindowFn = null;
+var pSystemParametersInfoForDpi: ?SystemParametersInfoForDpiFn = null;
 var pSetThreadDpiAwarenessContext: ?SetThreadDpiAwarenessContextFn = null;
 
 fn resolveDpiApi() void {
@@ -965,6 +1014,7 @@ fn resolveDpiApi() void {
     const u32dll = LoadLibraryA("user32.dll");
     if (u32dll == null) return;
     if (GetProcAddress(u32dll, "GetDpiForWindow")) |p| pGetDpiForWindow = @ptrCast(p);
+    if (GetProcAddress(u32dll, "SystemParametersInfoForDpi")) |p| pSystemParametersInfoForDpi = @ptrCast(p);
     if (GetProcAddress(u32dll, "SetThreadDpiAwarenessContext")) |p| pSetThreadDpiAwarenessContext = @ptrCast(p);
 }
 
@@ -1004,15 +1054,41 @@ fn restoreDpiContext(prev: ?DpiAwarenessContext) void {
     if (pSetThreadDpiAwarenessContext) |f| _ = f(prev);
 }
 
-/// Prime this window's GDI text metrics. Returns the STOCK DEFAULT_GUI_FONT — deliberately unmodified.
+/// The system message font (the font every native dialog and control of the OS uses) at `dpi`, as a new HFONT the caller owns. Null
+/// when the OS will not say or the font cannot be created.
 ///
-/// A stock HFONT carries a LOGFONT whose `lfHeight` is realized against the DC it is selected into, and a DPI-AWARE
-/// thread's DC reports the real LOGPIXELSY. So once the window is PMv2 (`enterPerMonitorV2`, held for its life) the stock
-/// font already comes out at the right physical size (measured at 216 dpi: line height 13 px unaware, 29 px aware).
-/// Scaling `lfHeight` by dpi/96 on top DOUBLE-scales (63 px where 29 is right) and reads as "the DPI fix overshot".
+/// `SystemParametersInfoForDpi` (Windows 10 1607, the same release as PMv2) returns `lfMessageFont` already scaled to `dpi`
+/// (`lfHeight` -27 at 216 dpi, -12 at 96). Older systems have no per-window DPI either, so plain `SystemParametersInfoW` is
+/// right there.
+fn createMessageFont(dpi: u16) HFONT {
+    resolveDpiApi();
+    var ncm = std.mem.zeroes(NONCLIENTMETRICSW);
+    ncm.cbSize = @sizeOf(NONCLIENTMETRICSW);
+    const ok = if (pSystemParametersInfoForDpi) |f|
+        f(w32.SPI_GETNONCLIENTMETRICS, ncm.cbSize, &ncm, 0, dpi)
+    else
+        SystemParametersInfoW(w32.SPI_GETNONCLIENTMETRICS, ncm.cbSize, &ncm, 0);
+    if (ok == 0) return null;
+    return CreateFontIndirectW(&ncm.lfMessageFont);
+}
+
+/// Prime this window's GDI text metrics from a per-window font: the system message font at the window's DPI (`createMessageFont`),
+/// owned by the window (`owns_font`; free with `releaseMeasureFont`), falling back to the stock DEFAULT_GUI_FONT when it cannot be made.
+///
+/// The stock font is NOT enough on a high-DPI display. Its LOGFONT is a fixed 96-dpi `lfHeight` (-11, measured through a PMv2
+/// window's DC at 216 dpi: `tmHeight` 13 px, the same as at 96), and a DC realizes `lfHeight` in device pixels: DPI awareness
+/// scales nothing about a font handle. Every child given it renders at 96-dpi size, a 13 px line in a 216-dpi client (the
+/// "really small" text, 01M9RQX5D). Scaling the stock `lfHeight` by hand would work too, but the OS already publishes the
+/// right font per DPI, which also follows the user's message-font and text-size settings.
+///
+/// Measurement (`WinMeasureCtx`) and every child (`WM_SETFONT` in `realize`, the listbox, the DPI re-prime) use this ONE handle, so
+/// layout is measured with the font that draws.
 fn primeMeasureFont(hwnd: HWND) WinMeasureCtx {
     var mc = WinMeasureCtx{};
-    mc.font = @ptrCast(GetStockObject(w32.DEFAULT_GUI_FONT));
+    if (createMessageFont(dpiForWindow(hwnd))) |f| {
+        mc.font = f;
+        mc.owns_font = true;
+    } else mc.font = @ptrCast(GetStockObject(w32.DEFAULT_GUI_FONT));
     if (mc.font == null) return mc;
     // The WINDOW's DC, not the screen's: on a multi-monitor setup with mixed scaling, GetDC(null) is
     // the PRIMARY monitor's, so a window living on a 216-dpi secondary would measure against the
@@ -2983,7 +3059,7 @@ pub const Window = struct {
     /// ≥ 0, each WidgetEntry created by `realize` is tagged with this value so `onTabSelChange` can
     /// show/hide page groups instead of destroying + recreating the whole widget set.
     realize_tab_page: i16 = -1,
-    /// Per-window GDI font metrics — primed once in `present` from DEFAULT_GUI_FONT and stored here
+    /// Per-window GDI font metrics — primed in `present` (and on WM_DPICHANGED) from the system message font at this window's DPI, stored here
     /// so `layoutTree` can build a `LayoutContext` with `text_ctx = &self.measure_ctx` (no globals).
     /// Each `Window` instance carries its own metrics, enabling independent multi-window measurement.
     measure_ctx: WinMeasureCtx = .{},
@@ -3218,7 +3294,8 @@ pub const Window = struct {
         refreshDebugLayoutFlag();
         self.dpi = dpiForWindow(self.hwnd);
         self.pixel_metrics = win32_pixel_metrics.scaledFor(self.dpi);
-        self.reprimeMeasure();
+        var old_font = self.reprimeMeasure();
+        releaseMeasureFont(&old_font); // `teardownRealization` above destroyed every child that held it
         self.pixel_metrics.tab_display_inset = tabDisplayInset(self.hwnd, self.hinst, self.measure_ctx.font); // after the font: the strip height is the font's
         self.layoutTree();
         try self.realize(self.hwnd, root);
@@ -3234,10 +3311,14 @@ pub const Window = struct {
 
     /// Prime this window's GDI font metrics anew. The measure memo compares the whole `LayoutContext`, and the font behind `text_ctx`
     /// changed in place, so the `generation` is bumped: without it every cached size would be served for the old font and DPI.
-    fn reprimeMeasure(self: *Window) void {
-        const generation = self.measure_ctx.generation +% 1;
+    ///
+    /// Returns the PREVIOUS context: its font (when `owns_font`) may still be selected into live children, so the caller frees it
+    /// (`releaseMeasureFont`) only after re-sending them the new one, or after they are gone.
+    fn reprimeMeasure(self: *Window) WinMeasureCtx {
+        const old = self.measure_ctx;
         self.measure_ctx = primeMeasureFont(self.hwnd);
-        self.measure_ctx.generation = generation;
+        self.measure_ctx.generation = old.generation +% 1;
+        return old;
     }
 
     fn layoutTree(self: *Window) void {
@@ -3803,13 +3884,14 @@ pub const Window = struct {
         if (new_dpi == self.dpi and self.measure_ctx.font != null) return; // nothing actually changed
         self.dpi = new_dpi;
         self.pixel_metrics = win32_pixel_metrics.scaledFor(new_dpi);
-        self.reprimeMeasure(); // bumps `LayoutContext.generation`: the relayout below must re-measure, not read the old DPI's memo
+        var old_font = self.reprimeMeasure(); // bumps `LayoutContext.generation`: the relayout below must re-measure, not read the old DPI's memo
         self.pixel_metrics.tab_display_inset = tabDisplayInset(self.hwnd, self.hinst, self.measure_ctx.font); // after the font: the strip height is the font's
         if (self.measure_ctx.font) |font| {
             for (self.widgets[0..self.n_widgets]) |e| {
                 if (e.hwnd != null) _ = SendMessageW(e.hwnd, w32.WM_SETFONT, @intFromPtr(font), 1);
             }
         }
+        releaseMeasureFont(&old_font); // nothing holds it now
         self.relayout();
     }
 
@@ -5814,6 +5896,7 @@ pub const Window = struct {
     /// WS_CHILD, top-level window, so it does NOT die automatically with the main window.
     /// Safe to call after `pumpUntilClosed` returns; idempotent.
     pub fn deinit(self: *Window) void {
+        releaseMeasureFont(&self.measure_ctx); // the window's own font; its children are gone or going with the window
         // Hand the thread's DPI-awareness context back to whoever owned it before `open`.
         restoreDpiContext(self.prev_dpi_ctx);
         self.prev_dpi_ctx = null;
@@ -8222,7 +8305,11 @@ test "controls in a ScrollViewer: a tree, a list view, a slider, a spinner and a
 fn vFontUnit(h: HWND) struct { w: i32, h: i32 } {
     const dc = GetDC(h);
     defer _ = ReleaseDC(h, dc);
-    const prev = SelectObject(dc, GetStockObject(w32.DEFAULT_GUI_FONT));
+    const font = createMessageFont(dpiForWindow(h)); // the window's font, made again independently of the layout code
+    defer if (font) |f| {
+        _ = DeleteObject(f);
+    };
+    const prev = SelectObject(dc, font);
     defer _ = SelectObject(dc, prev);
     var tm: TEXTMETRICW = undefined;
     _ = GetTextMetricsW(dc, &tm);
@@ -9475,4 +9562,62 @@ test "textarea EDIT: a real TextArea takes typing up to its byte cap through new
     try testing.expectEqual(@as(i32, 14), GetWindowTextLengthW(e2));
     const sel: usize = @bitCast(SendMessageW(e2, w32.EM_GETSEL, 0, 0));
     try testing.expectEqual(@as(usize, 14), sel & 0xFFFF); // the caret stayed at the end
+}
+
+// -- 01M9RQX5D: the children draw with the OS message font at the window's DPI, the font layout measured with --
+
+/// `lfMessageFont`'s `lfHeight` at `dpi`, asked of the OS directly (not through `createMessageFont`).
+fn vMessageFontHeight(dpi: u16) i32 {
+    resolveDpiApi();
+    var ncm = std.mem.zeroes(NONCLIENTMETRICSW);
+    ncm.cbSize = @sizeOf(NONCLIENTMETRICSW);
+    const ok = if (pSystemParametersInfoForDpi) |f|
+        f(w32.SPI_GETNONCLIENTMETRICS, ncm.cbSize, &ncm, 0, dpi)
+    else
+        SystemParametersInfoW(w32.SPI_GETNONCLIENTMETRICS, ncm.cbSize, &ncm, 0);
+    return if (ok != 0) ncm.lfMessageFont.lfHeight else 0;
+}
+
+fn vChildFontHeight(h: HWND) i32 {
+    const f: HFONT = @ptrFromInt(@as(usize, @bitCast(SendMessageW(h, w32.WM_GETFONT, 0, 0))));
+    var lf: LOGFONTW = undefined;
+    if (f == null or GetObjectW(f, @sizeOf(LOGFONTW), &lf) == 0) return 0;
+    return lf.lfHeight;
+}
+
+test "fonts: every native child draws with the system message font at the window's DPI, and a DPI re-prime re-sends it (01M9RQX5D)" {
+    var ti = prism.TextInput.init();
+    var cb = prism.Checkbox.init("a checkbox label", false);
+    var tb = prism.TextBlock.init("Some label text 123");
+    var btn = prism.Button.init("A Button", &.{});
+    var kids = [_]*prism.Control{ &tb.control, &btn.control, &ti.control, &cb.control };
+    var stack = prism.StackPanel.init(&kids);
+    var w = try Window.open("verify font dpi", 500, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&stack.control);
+    try testing.expect(w.measure_ctx.owns_font);
+    const want = vMessageFontHeight(w.dpi);
+    try testing.expect(want != 0);
+    // Layout measured with the font it draws with: the measured line is at least the font's em.
+    try testing.expect(w.measure_ctx.line_h >= @abs(want));
+    var n_children: usize = 0;
+    for (w.widgets[0..w.n_widgets]) |e| {
+        if (e.hwnd == null) continue;
+        n_children += 1;
+        try testing.expect(@abs(want - vChildFontHeight(e.hwnd)) <= 1);
+        try testing.expect(@as(usize, @bitCast(SendMessageW(e.hwnd, w32.WM_GETFONT, 0, 0))) == @intFromPtr(w.measure_ctx.font));
+    }
+    try testing.expect(n_children >= 4);
+    // WM_DPICHANGED's path: a (pretended) changed DPI makes a new font, hands it to every child, frees the old one.
+    w.dpi = 1;
+    w.reprimeForDpi();
+    try testing.expect(w.measure_ctx.owns_font);
+    for (w.widgets[0..w.n_widgets]) |e| {
+        if (e.hwnd == null) continue;
+        try testing.expect(@abs(vMessageFontHeight(w.dpi) - vChildFontHeight(e.hwnd)) <= 1);
+        try testing.expect(@as(usize, @bitCast(SendMessageW(e.hwnd, w32.WM_GETFONT, 0, 0))) == @intFromPtr(w.measure_ctx.font));
+    }
 }
