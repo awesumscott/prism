@@ -4,7 +4,7 @@
 > mutate via `trk add`/`dep`/`in`/`edit`/`state` and regenerate.
 > Brief form: a title and a one-line summary per arc and task; read a body with `trk show <id>`.
 
-> Arc-less drift: 2 remaining task(s) belong to no arc (`trk list --no-arc`).
+> Arc-less drift: 1 remaining task(s) belong to no arc (`trk list --no-arc`).
 
 ## Arc: prism hosts, input and the browser host (moved from Enix arc 01KVKHBYS, Display / WM / prism)  (01M8QEP46)
 
@@ -38,8 +38,6 @@ ARC. The OS-hosted native-widget projection (USER32 + comctl32) — prism's Cont
 
 ## Arc-less
 
-- [c] `01M970S55` Native TextArea push (SetWindowTextW) resets scroll to the top unless follow_tail re-pins at bottom; a same-text-control refresh or a paged-up log jumps to line 0 #prism #bug
-  Found by trk's whole-tree review on 2026-12-06, at prism 1e36177, in `src/backends/win32.zig`, the `.textarea` arm of the widget push…
-- [c] `01M97VFGJ` scripts/conpty-check.sh: the 'input: Copy ID did not run' check fails on Windows (pre-existing at review 57b4a65; every other check, OSC 52 included, passes) #prism #bug
-  Seen 2026-12-07 by lane 25 (task 01M970B8Z) through WSL interop on the Intel Arc Windows machine: scripts/conpty-check.sh fails one check,…
+- [ ] `01M9RNJN8` Native TextArea realized with multi-line text shows it as one line: the realize-time caption is the model's LF text (not CRLF), and editNeedsPush sees it as equal so it is never re-pushed #prism #bug #win32
+  Found 2026-12-13 by the 01M970S55 lane: its first win32-verify case failed because of it, so that test presents an EMPTY TextArea and…
 
