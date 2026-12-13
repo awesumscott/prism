@@ -19,6 +19,9 @@
 //   context  a right-click on the web_demo table, the Menu key and Shift+F10 each make exactly one context request;
 //            the event order each browser produces for the two keys (keydown, contextmenu, keyup) is printed.
 //   layout   a short, wide window at devicePixelRatio 1 and 2.25: the page has no scrollbar and the status footer ends inside it.
+//   context-cdp  (Chromium only) a right-click and Shift+F10 (reached by Tab) sent through CDP Input.dispatch*, the browser's own
+//            input pipeline, on a REAL devicePixelRatio 2.25: each is one request and opens a menu of visible size, and the
+//            right-click's contextmenu is prevented. The `context` group's rects, counts and tree cannot see a menu that is 9x3 pixels.
 //   ax-roles, ax-values, ax-states, ax-menu   (Chromium: CDP Accessibility.getFullAXTree; Firefox: Playwright's ariaSnapshot,
 //            see "the browser's accessibility tree" below for what that is and is not; WebKit has neither: skipped)
 //            the engine's computed tree against accessibility-web.md's role table: roles and accessible names of
@@ -317,6 +320,57 @@ check('layout', 'the page fits its viewport: no scrollbar, the status footer ins
 		t.expect(m.sh <= m.ih && m.sw <= m.iw, `dsf ${dsf}: the page scrolls (scroll ${m.sw}x${m.sh} in a ${m.iw}x${m.ih} window)`);
 		t.expect(m.fb <= m.ih + 0.5, `dsf ${dsf}: the footer ends at ${m.fb}, below the ${m.ih}px window`);
 		t.expect(m.ch > 0, `dsf ${dsf}: the canvas has no height`);
+	}
+});
+
+check('context-cdp', 'right-click and Shift+F10 through the browser\'s own input pipeline, at devicePixelRatio 2.25, each make one request and open a menu that can be seen', async (t) => {
+	if (t.browser !== 'chromium') throw new Skip('CDP Input.dispatch* is Chromium-only');
+	for (const how of ['right-click', 'Shift+F10']) {
+		// a REAL 2.25 (see openDsf), not the emulated one, whose device-pixel box is in CSS pixels
+		const { page, ctx } = await t.openDsf(2.25);
+		await page.evaluate(() => {
+			window.__cm = [];
+			addEventListener('contextmenu', (e) => window.__cm.push(e), false); // bubbling: after the page's own handler on the target
+		});
+		const cdp = await ctx.newCDPSession(page);
+		const dpr = await page.evaluate(() => devicePixelRatio);
+		t.expect(dpr === 2.25, `devicePixelRatio is ${dpr}, wanted 2.25`);
+		const base = await statusOf(page);
+		if (how === 'right-click') {
+			const row = await until(() => page.evaluate(() => { const r = document.querySelector('[role=grid] [role=row]').getBoundingClientRect(); return r.width > 1 && [r.x + 30, r.y + r.height / 2]; }), 3000); // the mirror places its rows after the first frames
+			t.expect(row, 'the table\'s first row was never placed');
+			await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: row[0], y: row[1] });
+			await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: row[0], y: row[1], button: 'right', buttons: 2, clickCount: 1 });
+			await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: row[0], y: row[1], button: 'right', buttons: 0, clickCount: 1 });
+		} else {
+			// focus reaches the table by Tab, as a keyboard user's does
+			for (let i = 0; i < 12 && await page.evaluate(() => document.activeElement.getAttribute('role')) !== 'grid'; i++) {
+				await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+				await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+				await sleep(60);
+			}
+			t.expect(await page.evaluate(() => document.activeElement.getAttribute('role')) === 'grid', 'Tab never reached the table');
+			const k = (type, key, code, vk, modifiers) => cdp.send('Input.dispatchKeyEvent', { type, key, code, windowsVirtualKeyCode: vk, modifiers });
+			await k('rawKeyDown', 'Shift', 'ShiftLeft', 16, 8);
+			await k('rawKeyDown', 'F10', 'F10', 121, 8);
+			await k('keyUp', 'F10', 'F10', 121, 8);
+			await k('keyUp', 'Shift', 'ShiftLeft', 16, 0);
+		}
+		await statusWhere(page, (s) => s.ctx !== base.ctx);
+		await sleep(1300); // past the page's one-second window for the browser's own contextmenu event
+		const s = await statusOf(page);
+		t.expect(s.ctx === base.ctx + 1, `${how}: ctx ${base.ctx} -> ${s.ctx}, wanted exactly one request`);
+		t.expect(s.ctx_row === 0, `${how}: the request named row ${s.ctx_row}, wanted 0`);
+		if (how === 'right-click') {
+			const dp = await page.evaluate(() => window.__cm.map((e) => e.defaultPrevented));
+			t.expect(dp.length >= 1 && dp.every(Boolean), `right-click: the browser's own menu was not prevented (${dp})`);
+		}
+		// the menu has to be there to be used: sized in the surface's pixels (a cell-sized rect was a 9x3-pixel sliver),
+		// and inside the window
+		const m = await page.evaluate(() => { const e = document.querySelector('[role=menu]'); if (!e) return null; const r = e.getBoundingClientRect(); return { w: r.width, h: r.height, r: r.right, b: r.bottom, iw: innerWidth, ih: innerHeight }; });
+		t.expect(m, `${how}: no menu in the page`);
+		t.expect(m.w >= 40 && m.h >= 20, `${how}: the menu is ${m.w}x${m.h} CSS px, too small to see or hit`);
+		t.expect(m.r <= m.iw && m.b <= m.ih, `${how}: the menu leaves the window`);
 	}
 });
 
