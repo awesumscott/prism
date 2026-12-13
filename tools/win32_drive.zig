@@ -89,6 +89,7 @@ extern "user32" fn IsIconic(HWND) callconv(.winapi) BOOL;
 extern "user32" fn GetParent(HWND) callconv(.winapi) ?HWND;
 extern "user32" fn GetDlgCtrlID(HWND) callconv(.winapi) i32;
 extern "user32" fn GetWindowRect(HWND, *RECT) callconv(.winapi) BOOL;
+extern "user32" fn SystemParametersInfoW(u32, u32, *anyopaque, u32) callconv(.winapi) BOOL;
 extern "user32" fn ClientToScreen(HWND, *POINT) callconv(.winapi) BOOL;
 extern "user32" fn SendMessageTimeoutW(HWND, u32, usize, isize, u32, u32, *usize) callconv(.winapi) isize;
 extern "user32" fn PostMessageW(HWND, u32, usize, isize) callconv(.winapi) BOOL;
@@ -743,6 +744,15 @@ fn driveGallery(alloc: Allocator, tag: []const u8, exe: []const u8, dir: []const
         return check(false, "{s}: no PrismWindow within 20 s (process exit {?d})", .{ tag, p.exitCode() });
     };
     check(true, "{s}: started pid {d}, window found", .{ tag, p.pid });
+    {
+        // The window as first shown must lie inside the primary work area: a bar docked at the window's bottom
+        // edge (the StatusBar) is otherwise off screen (01M9RQX5F: the owner saw no status bar at 225%).
+        var wr: RECT = undefined;
+        var wa: RECT = undefined;
+        _ = GetWindowRect(win, &wr);
+        _ = SystemParametersInfoW(0x0030, 0, &wa, 0); // SPI_GETWORKAREA
+        check(wr.left >= wa.left and wr.top >= wa.top and wr.right <= wa.right and wr.bottom <= wa.bottom, "{s}: the window ({d},{d})-({d},{d}) lies inside the work area ({d},{d})-({d},{d})", .{ tag, wr.left, wr.top, wr.right, wr.bottom, wa.left, wa.top, wa.right, wa.bottom });
+    }
 
     const log = blk: {
         const end = GetTickCount64() + 10000;
