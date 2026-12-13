@@ -6,11 +6,6 @@
 
 > Arc-less drift: 2 remaining task(s) belong to no arc (`trk list --no-arc`).
 
-## prism whole-tree refactor (2026-12-06 review): typed Keystroke, input hardening, layout/lifetime fixes, derive/dedup/cleanup  (01M970B7X)
-Whole-tree review (2026-12-06): 24 Opus reviewers read every line of src/, tools/, scripts/, build.zig, examples/, probes/ and the…
-
-*(no open members under this arc)*
-
 ## Arc: prism hosts, input and the browser host (moved from Enix arc 01KVKHBYS, Display / WM / prism)  (01M8QEP46)
 
 - [ ] `01M8QEP4E` prism web host: real-browser validation — a headless-browser screenshot check script, plus the hands-on list no harness reaches (IME, HiDPI, touch, focus leaving the canvas) #prism #wasm #scott-testing
