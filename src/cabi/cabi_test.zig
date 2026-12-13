@@ -6624,3 +6624,74 @@ test "a bool, str or f32 callback cannot destroy its own tree: fire holds the in
     try testing.expectEqual(PRISM_ERR_STATE, g_fire_status[2]);
     g_fire_tree = null;
 }
+
+test "pixel seam: a TreeView under a 216 dpi / font_scale 2 stack paints its row labels (01M9RW7GS)" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+
+    const title = generated.prism_textblock_new(t, "title", 5).?;
+    const btn = generated.prism_button_new(t, "Press me", 8).?;
+    const nodes = [_]generated.PrismTreeNodeDesc{
+        .{ .label_ptr = "Documents", .label_len = 9, .depth = 0, .expanded = 1 },
+        .{ .label_ptr = "notes.txt", .label_len = 9, .depth = 1, .expanded = 0 },
+        .{ .label_ptr = "Pictures", .label_len = 8, .depth = 0, .expanded = 0 },
+    };
+    const tv = generated.prism_treeview_new(t, &nodes, nodes.len).?;
+    const kids = [_]?*PrismControl{ title, btn, tv };
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, kids.len).?;
+
+    var o = pxOpts(PRISM_THEME_NATIVE);
+    o.dpi = 216;
+    o.font_scale = 2;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px_opts(t, panel, 640, 480, &o));
+    var painted: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame_px(t, &painted));
+
+    const r = try ctrlRect(tv);
+    const v = try pxView(t);
+    const bg = pxBgOf(prism.theme.native);
+    // The TreeView paints its rows itself; the walk must not then flush its (cell-look) row children over
+    // them, which wiped every marker and label and left only the guide column left of a child row. Each
+    // 32px row band (frame inset 14px at 216 dpi) must carry label ink to the right of the marker box.
+    const lh: u16 = 32;
+    var row: u16 = 0;
+    while (row < 3) : (row += 1) {
+        const y = r.y + 14 + row * lh;
+        try testing.expect(pxCountNonBg(v.pixels, v.pitch, r.x + 36, y, 120, lh, bg) > 20);
+    }
+    // And the branch marker of row 0 (a 16px box, its bar on the row's middle line).
+    try testing.expect(pxAnyNonBg(v.pixels, v.pitch, r.x + 14, r.y + 14 + 8, 16, 16, bg));
+}
+
+test "pixel seam: a root menu opened from C cascades its submenu in PIXELS (01M9RW7GS item 2)" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const btn = generated.prism_button_new(t, "Anchor", 6).?;
+    const kids = [_]?*PrismControl{btn};
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 1).?;
+    const items = [_]generated.PrismMenuItemDesc{
+        .{ .label_ptr = "File", .label_len = 4, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 },
+        .{ .label_ptr = "Open", .label_len = 4, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 1 },
+        .{ .label_ptr = "Close", .label_len = 5, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 1 },
+        .{ .label_ptr = "Edit", .label_len = 4, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 },
+    };
+    const menu = generated.prism_contextmenu_new(t, &items, items.len).?;
+
+    var o = pxOpts(PRISM_THEME_NATIVE);
+    o.dpi = 216;
+    o.font_scale = 2;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px_opts(t, panel, 640, 480, &o));
+    // Opened BEFORE any frame has measured the menu in the tree: its own last_ctx is still unset.
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_open(menu, 40, 40));
+    const sub = generated.prism_contextmenu_open_submenu(menu, null, 0).?;
+    var painted: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame_px(t, &painted)); // the entries are arranged at their pushed rects
+    const rm = try ctrlRect(menu);
+    const rs = try ctrlRect(sub);
+    // The root is four pixel rows tall; the submenu's two rows are about half that, not two CELL rows (4).
+    try testing.expect(rm.h >= 64);
+    try testing.expect(rs.h >= rm.h / 3);
+    try testing.expect(rs.w >= 40);
+}
