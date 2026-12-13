@@ -143,6 +143,9 @@ extern "user32" fn SetCursor(HCURSOR) callconv(.winapi) HCURSOR;
 extern "user32" fn GetCapture() callconv(.winapi) HWND;
 extern "user32" fn ScreenToClient(HWND, *POINT) callconv(.winapi) BOOL; // a WM_MOUSEWHEEL point is in SCREEN coordinates
 extern "user32" fn TrackMouseEvent(*TRACKMOUSEEVENT) callconv(.winapi) BOOL; // one-shot WM_MOUSELEAVE
+extern "user32" fn MonitorFromWindow(HWND, UINT) callconv(.winapi) ?*anyopaque;
+extern "user32" fn GetMonitorInfoW(?*anyopaque, *MONITORINFO) callconv(.winapi) BOOL;
+const MONITORINFO = extern struct { cbSize: u32 = @sizeOf(MONITORINFO), rcMonitor: RECT, rcWork: RECT, dwFlags: u32 };
 extern "user32" fn SystemParametersInfoW(UINT, UINT, ?*anyopaque, UINT) callconv(.winapi) BOOL;
 const TRACKMOUSEEVENT = extern struct { cbSize: DWORD = @sizeOf(TRACKMOUSEEVENT), dwFlags: DWORD, hwndTrack: HWND, dwHoverTime: DWORD = 0 };
 extern "user32" fn TranslateMessage(*const MSG) callconv(.winapi) BOOL;
@@ -3191,6 +3194,17 @@ pub const Window = struct {
         // outer = client + chrome scales uniformly). Resize BEFORE ShowWindow so there is no visible snap.
         if (dpi != prism.PixelMetrics.reference_dpi) {
             _ = SetWindowPos(hwnd, null, 0, 0, scaleRefPx(width, dpi), scaleRefPx(height, dpi), w32.SWP_NOMOVE | w32.SWP_NOZORDER | w32.SWP_NOACTIVATE);
+        }
+        // The scaled size at the OS's cascade position can run off the monitor (225%: 1980 px tall, work area 2052, top at 275):
+        // keep the whole window, and so a bottom-docked StatusBar, on screen (01M9RQX5F).
+        var wr: RECT = undefined;
+        var mi = MONITORINFO{ .rcMonitor = undefined, .rcWork = undefined, .dwFlags = 0 };
+        if (GetWindowRect(hwnd, &wr) != 0 and GetMonitorInfoW(MonitorFromWindow(hwnd, 2), &mi) != 0) { // MONITOR_DEFAULTTONEAREST
+            const fit = coords.fitIntoWork(
+                .{ .left = wr.left, .top = wr.top, .right = wr.right, .bottom = wr.bottom },
+                .{ .left = mi.rcWork.left, .top = mi.rcWork.top, .right = mi.rcWork.right, .bottom = mi.rcWork.bottom },
+            );
+            _ = SetWindowPos(hwnd, null, fit.left, fit.top, fit.right - fit.left, fit.bottom - fit.top, w32.SWP_NOZORDER | w32.SWP_NOACTIVATE);
         }
         _ = ShowWindow(hwnd, w32.SW_SHOW);
         _ = UpdateWindow(hwnd);
@@ -8229,6 +8243,43 @@ test "StatusBar: the bar draws with the font the layout measured with, and a .fi
         // and it stops short of the part's far edge: the part is not exactly the text, nor smaller.
         try testing.expect(ink.max_x < r.right - 3);
     }
+}
+
+test "StatusBar: every part's text reads back as the model's, a truncated part carries its full text as the tip, and the bar is on screen (01M9RQX5F)" {
+    const long = "last pane: a message far too long to fit in what is left of this narrow bar, so it must truncate";
+    const panes = [_][]const u8{ "Ready", "Ln 1, Col 2", long };
+    const sizes = [_]prism.StatusBar.PaneWidth{ .{ .units = 10 }, .fit, .{ .units = 0 } };
+    var sb = prism.StatusBar.initSized(&panes, &sizes);
+    var w = try Window.open("verify statusbar text", 400, 200);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&sb.control);
+    const bar = vWidget(&w, .statusbar);
+    try testing.expect(bar != null);
+    try testing.expectEqual(@as(LRESULT, 3), SendMessageW(bar, w32.SB_GETPARTS, 0, 0));
+    for (panes, 0..) |want, i| {
+        var wide: [256]u16 = undefined;
+        const len: usize = @as(usize, @bitCast(SendMessageW(bar, w32.SB_GETTEXTLENGTHW, i, 0))) & 0xFFFF;
+        try testing.expectEqual(want.len, len);
+        _ = SendMessageW(bar, w32.SB_GETTEXTW, i, @bitCast(@intFromPtr(&wide)));
+        var got: [256]u8 = undefined;
+        const n = try std.unicode.utf16LeToUtf8(&got, wide[0..len]);
+        try testing.expectEqualStrings(want, got[0..n]);
+    }
+    // Only the truncated last part has a tip, and it is the full text (a human hover confirms it is SHOWN).
+    var tip: [256]u16 = undefined;
+    _ = SendMessageW(bar, w32.SB_GETTIPTEXTW, (@as(usize, 256) << 16) | 2, @bitCast(@intFromPtr(&tip)));
+    var tip8: [256]u8 = undefined;
+    const tn = try std.unicode.utf16LeToUtf8(&tip8, tip[0 .. std.mem.indexOfScalar(u16, &tip, 0) orelse tip.len]);
+    try testing.expectEqualStrings(long, tip8[0..tn]);
+    // The whole window, and so the bar docked at its bottom, lies inside its monitor's work area.
+    var wr: RECT = undefined;
+    _ = GetWindowRect(w.hwnd, &wr);
+    var mi = MONITORINFO{ .rcMonitor = undefined, .rcWork = undefined, .dwFlags = 0 };
+    try testing.expect(GetMonitorInfoW(MonitorFromWindow(w.hwnd, 2), &mi) != 0);
+    try testing.expect(wr.left >= mi.rcWork.left and wr.top >= mi.rcWork.top and wr.right <= mi.rcWork.right and wr.bottom <= mi.rcWork.bottom);
 }
 
 // -- 13: native controls inside a ScrollViewer reach the model through the host's forwarding --
