@@ -47,6 +47,10 @@ pub const ES_WANTRETURN: u32 = 0x1000; // Enter inserts a newline into the contr
 pub const EM_SETSEL: u32 = 0x00B1; // EDIT: set the selection/caret (wParam=start, lParam=end; huge = clamp to end)
 pub const EM_SCROLL: u32 = 0x00B5; // EDIT: scroll vertically without moving the caret (wParam = SB_PAGEUP/SB_PAGEDOWN — the log-paging verb)
 pub const EM_SCROLLCARET: u32 = 0x00B7; // EDIT: scroll the caret into view (the follow-tail pin)
+pub const EM_GETFIRSTVISIBLELINE: u32 = 0x00CE; // EDIT: the topmost visible line (read before a text push resets it)
+pub const EM_GETLINECOUNT: u32 = 0x00BA; // EDIT: the number of lines (wrapped rows count)
+pub const EM_LINESCROLL: u32 = 0x00B6; // EDIT: scroll by lParam lines RELATIVE to the current first line (wParam is the horizontal amount)
+pub const WM_GETTEXTLENGTH: u32 = 0x000E; // the text length in UTF-16 units
 pub const EM_SETREADONLY: u32 = 0x00CF; // EDIT: set/clear ES_READONLY at runtime (the log stance)
 pub const PBM_SETRANGE32: u32 = 0x0406; // commctrl: set the progress range as two i32s (wParam=low, lParam=high)
 pub const PBM_SETPOS: u32 = 0x0402; // commctrl: set the progress position (wParam=pos)

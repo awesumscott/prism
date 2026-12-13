@@ -27,6 +27,7 @@ const win32_statusbar = @import("win32_statusbar.zig");
 // owner-draw island layout math, typed per space (same extraction reason).
 const coords = @import("win32_coords.zig");
 const tab_page = @import("win32_tabpage.zig");
+const win32_textscroll = @import("win32_textscroll.zig"); // what a native TextArea keeps of scroll + selection on a text push (01M970S55)
 const win32_scroll = @import("win32_scroll.zig"); // scroll-code step arithmetic + the follow-tail bottom test: the platform-free half
 const wide_mod = @import("win32_wide.zig");
 const clip = @import("win32_clipboard.zig"); // CF_UNICODETEXT sizing + the call/ownership sequence: the platform-free half
@@ -4066,13 +4067,29 @@ pub const Window = struct {
                         defer w.deinit(std.heap.page_allocator);
                         g_edit_echo.enter(); // see `.edit` above
                         defer g_edit_echo.leave();
+                        // SetWindowTextW resets the first visible line and the caret to the top: read both first.
+                        const first_line: u32 = @truncate(@as(usize, @bitCast(SendMessageW(e.hwnd, w32.EM_GETFIRSTVISIBLELINE, 0, 0))));
+                        var sel_s: u32 = 0;
+                        var sel_e: u32 = 0;
+                        _ = SendMessageW(e.hwnd, w32.EM_GETSEL, @intFromPtr(&sel_s), @bitCast(@intFromPtr(&sel_e)));
                         _ = SetWindowTextW(e.hwnd, w.z.ptr);
-                        if (ta.follow_tail and was_at_bottom) {
-                            // The LOG stance: pin the view to the end (caret to the text end, then scroll it into view) ONLY when the
-                            // reader was already at the bottom; a paged-up reader must not be yanked down by every arriving message.
-                            // Paging back to the bottom re-pins.
-                            _ = SendMessageW(e.hwnd, w32.EM_SETSEL, 0x0FFF_FFFF, 0x0FFF_FFFF);
-                            _ = SendMessageW(e.hwnd, w32.EM_SCROLLCARET, 0, 0);
+                        const new_lines: u32 = @truncate(@as(usize, @bitCast(SendMessageW(e.hwnd, w32.EM_GETLINECOUNT, 0, 0))));
+                        const new_len: u32 = @truncate(@as(usize, @bitCast(SendMessageW(e.hwnd, w32.WM_GETTEXTLENGTH, 0, 0))));
+                        switch (win32_textscroll.decide(first_line, .{ .start = sel_s, .end = sel_e }, new_lines, new_len, ta.follow_tail, was_at_bottom)) {
+                            .repin => {
+                                // The LOG stance: pin the view to the end (caret to the text end, then scroll it into view) ONLY when the
+                                // reader was already at the bottom; a paged-up reader must not be yanked down by every arriving message.
+                                // Paging back to the bottom re-pins.
+                                _ = SendMessageW(e.hwnd, w32.EM_SETSEL, 0x0FFF_FFFF, 0x0FFF_FFFF);
+                                _ = SendMessageW(e.hwnd, w32.EM_SCROLLCARET, 0, 0);
+                            },
+                            .restore => |r| {
+                                // Selection first (EM_SETSEL does not scroll), then the relative line scroll from wherever the reset left the view.
+                                _ = SendMessageW(e.hwnd, w32.EM_SETSEL, r.sel.start, r.sel.end);
+                                const cur: u32 = @truncate(@as(usize, @bitCast(SendMessageW(e.hwnd, w32.EM_GETFIRSTVISIBLELINE, 0, 0))));
+                                const d = win32_textscroll.scrollDelta(r.line, cur);
+                                if (d != 0) _ = SendMessageW(e.hwnd, w32.EM_LINESCROLL, 0, d);
+                            },
                         }
                     } else |_| {}
                 },
@@ -9360,6 +9377,67 @@ test "textarea EDIT: read_only follows the model after present, and the descript
     try testing.expect(e2 != null);
     // The room is bytes; the limit is units: the current length plus twice the room (a newline is two units for one byte).
     try testing.expectEqual(@as(isize, 16), SendMessageW(e2, w32.EM_GETLIMITTEXT, 0, 0));
+}
+
+test "textarea EDIT: a model text push keeps the first visible line and the selection; only an at-bottom follow_tail log re-pins (01M970S55)" {
+    var ta = prism.TextArea.init();
+    var w = try Window.open("verify textarea scroll keep", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    var buf: [4096]u8 = undefined;
+    var n: usize = 0;
+    for (0..100) |i| n += (std.fmt.bufPrint(buf[n..], "line {d}\n", .{i}) catch unreachable).len;
+    // Present empty and push through `sync`: the realize-time caption is the model's LF text unconverted (a separate gap), `sync`'s push is CRLF.
+    try w.present(&ta.control);
+    try ta.setText(buf[0 .. n - 1]);
+    const ed = vEntryHwnd(&w, &ta.control);
+    try testing.expect(ed != null);
+    const first = struct {
+        fn at(h: HWND) isize {
+            return SendMessageW(h, w32.EM_GETFIRSTVISIBLELINE, 0, 0);
+        }
+    }.at;
+    ta.control.needs_render = true;
+    w.sync();
+    try testing.expect(SendMessageW(ed, w32.EM_GETLINECOUNT, 0, 0) >= 100);
+    _ = SendMessageW(ed, w32.EM_SETSEL, 0, 0);
+    _ = SendMessageW(ed, w32.EM_LINESCROLL, 0, 30);
+    try testing.expectEqual(@as(isize, 30), first(ed));
+
+    // A plain re-push with changed text: the view stays on line 30 (SetWindowTextW alone leaves it at 0).
+    buf[n] = '!';
+    try ta.setText(buf[0 .. n + 1]);
+    ta.control.needs_render = true;
+    w.sync();
+    try testing.expectEqual(@as(isize, 30), first(ed));
+
+    // A shrunk text clamps to the last line instead of overshooting.
+    try ta.setText("a\nb\nc");
+    ta.control.needs_render = true;
+    w.sync();
+    try testing.expect(first(ed) <= 2);
+
+    // A follow_tail log paged up stays put; at the bottom it re-pins.
+    try ta.setText(buf[0 .. n - 1]);
+    ta.control.needs_render = true;
+    w.sync();
+    _ = SendMessageW(ed, w32.EM_LINESCROLL, 0, 1000); // the reader is at the bottom
+    ta.follow_tail = true;
+    buf[n] = '.';
+    try ta.setText(buf[0 .. n + 1]);
+    ta.control.needs_render = true;
+    w.sync();
+    try testing.expect(first(ed) > 40); // re-pinned: the last line is in view (the EDIT shows ~45 rows)
+    _ = SendMessageW(ed, w32.EM_LINESCROLL, 0, -50);
+    const paged = first(ed);
+    try testing.expect(paged < 50);
+    buf[n] = '?';
+    try ta.setText(buf[0 .. n + 1]);
+    ta.control.needs_render = true;
+    w.sync();
+    try testing.expectEqual(paged, first(ed));
 }
 
 test "textarea EDIT: a real TextArea takes typing up to its byte cap through newlines, and refuses a wide char at the cap with the caret kept (b9 W2)" {
