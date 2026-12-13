@@ -1241,8 +1241,12 @@ for (const tag of TAGS) {
       // A held key repeats without asking again.
       r.key("keydown", { code: "ContextMenu", key: "ContextMenu", repeat: true });
       assert.equal(counters(r.m.app).ctx, 1);
-      // The press is over once its task has: a later right-click is a pointer request.
+      // The press is over once its task has: a later right-click is a pointer request. The menu the key opened is sized
+      // in the surface's pixels now and sits over that point, so it is closed first (a request over an open menu is the
+      // menu's, not the table's).
       await new Promise((res) => setTimeout(res, 5));
+      r.key("keydown", { code: "Escape", key: "Escape" });
+      r.key("keyup", { code: "Escape", key: "Escape" });
       r.ctxMenu(40, 485);
       assert.deepEqual([r.sent.length, counters(r.m.app).ctx, counters(r.m.app).ctxRow], [1, 2, 1]);
       // Shift+F10 is the same key (the right-click's menu is open and owns the keyboard: Escape closes it); plain F10 is not.

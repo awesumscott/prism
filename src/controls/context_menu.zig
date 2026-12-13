@@ -426,7 +426,7 @@ pub const ContextMenu = struct {
     /// `resetForOpen` first to reopen elsewhere); `error.Full` past `MAX_OVERLAYS`.
     pub fn open(self: *ContextMenu, layer: *OverlayLayer, anchor: ?*const Control, ax: u16, ay: u16) OverlayLayer.OpenError!void {
         const bounds = layer.bounds orelse return error.NoBounds;
-        _ = try layer.push(&self.control, rectFor(self.items, ax, ay, bounds), anchor);
+        _ = try layer.push(&self.control, rectForIn(self.items, unitOf(anchor), ax, ay, bounds), anchor);
         self.layer = layer;
         self.bounds = bounds;
     }
@@ -468,18 +468,34 @@ pub const ContextMenu = struct {
     /// indicator if any branch items are present); height = one row per item + 2 border rows. Shifts back
     /// onto the screen if it would overflow.
     pub fn rectFor(items: []const Item, ax: u16, ay: u16, bounds: Size) Rect {
+        return rectForIn(items, core.layout.cell, ax, ay, bounds);
+    }
+
+    /// The layout unit a menu opened from `anchor` is sized in: the context `anchor` was last measured under (a pixel
+    /// projection's pixels, where the menu's text, rows and border are pixel quantities), cells for no anchor or an
+    /// unmeasured one. The cell look's context is the cell one, so it sizes as `rectFor` always has.
+    fn unitOf(anchor: ?*const Control) core.LayoutContext {
+        const a = anchor orelse return core.layout.cell;
+        return a.last_ctx orelse core.layout.cell;
+    }
+
+    /// `rectFor` in `ctx`'s unit: the widest label's `textWidth`, one `line_height` per item and `boxInset` a side.
+    fn rectForIn(items: []const Item, ctx: core.LayoutContext, ax: u16, ay: u16, bounds: Size) Rect {
         var max_w: u16 = 0;
         var has_branch = false;
         for (items) |it| {
             if (it.menu_item.isSeparator()) continue;
             if (it.isBranch()) has_branch = true;
             var buf: [DISPLAY_BUF]u8 = undefined;
-            const w = unicode.displayWidth(displayLabel(&buf, it.menu_item.label));
+            const w = ctx.textWidth(displayLabel(&buf, it.menu_item.label));
             if (w > max_w) max_w = w;
         }
-        // +1 for branch indicator glyph (`▶`/`>`) column on the right interior edge, if any branch present.
-        const label_w = if (has_branch) max_w +| 1 else max_w;
-        return render.placeBox(.{ .w = label_w +| 2, .h = @as(u16, @intCast(@min(0xFFFD, items.len))) +| 2 }, ax, ay, bounds);
+        // The branch indicator's column on the right interior edge, if any branch is present: one glyph in the
+        // cell look, a triangle and its margin in pixels.
+        const label_w = if (has_branch) max_w +| (if (ctx.pixel != null) ctx.line_height / 2 +| 4 else 1) else max_w;
+        const inset = 2 *| ctx.boxInset();
+        const rows: u16 = @intCast(@min(0xFFFD, items.len));
+        return render.placeBox(.{ .w = label_w +| inset, .h = rows *| ctx.line_height +| inset }, ax, ay, bounds);
     }
 
     /// Compute the submenu rect for a child ContextMenu anchored to the right of this menu's rect at the
@@ -487,20 +503,25 @@ pub const ContextMenu = struct {
     /// overflow the right edge it falls back to the left of the parent. The y is the branch row's y.
     /// `parent_rect` is the absolute rect this ContextMenu is rendered at (from the overlay entry).
     pub fn subRectFor(child_items: []const Item, parent_rect: Rect, row_idx: usize, bounds: Size) Rect {
+        return subRectForIn(child_items, core.layout.cell, parent_rect, row_idx, bounds);
+    }
+
+    /// `subRectFor` in `ctx`'s unit (a menu opened under a pixel anchor cascades in pixels).
+    fn subRectForIn(child_items: []const Item, ctx: core.LayoutContext, parent_rect: Rect, row_idx: usize, bounds: Size) Rect {
         // `rectFor` clamps the child back onto the screen, so its x says nothing about overflow: test the
         // UNCLAMPED right edge (parent's right edge + the child's width) instead.
-        const child_w = rectFor(child_items, 0, 0, bounds).w;
+        const child_w = rectForIn(child_items, ctx, 0, 0, bounds).w;
         const unclamped_right = @as(u32, parent_rect.x) + parent_rect.w + child_w;
-        // The branch row's absolute y: border(1) + row_idx rows + parent top.
-        const row_y: u16 = parent_rect.y +| 1 +| @as(u16, @intCast(@min(row_idx, 0xFFFD)));
+        // The branch row's absolute y: border + row_idx rows + parent top.
+        const row_y: u16 = parent_rect.y +| ctx.boxInset() +| @as(u16, @intCast(@min(row_idx, 0xFFFD))) *| ctx.line_height;
         // Prefer opening to the right of the parent.
         const ax_right: u16 = parent_rect.x +| parent_rect.w;
         // If right-side overflow AND there's enough room on the left, flip.
         if (unclamped_right > bounds.w and parent_rect.x >= child_w) {
             const ax_left: u16 = parent_rect.x -| child_w;
-            return rectFor(child_items, ax_left, row_y, bounds);
+            return rectForIn(child_items, ctx, ax_left, row_y, bounds);
         }
-        return rectFor(child_items, ax_right, row_y, bounds);
+        return rectForIn(child_items, ctx, ax_right, row_y, bounds);
     }
 
     /// Open a submenu for the currently-highlighted branch item, initialising `child` and pushing it
@@ -568,7 +589,7 @@ pub const ContextMenu = struct {
         child.submenu = self.submenu;
         // Push the child into the overlay, floating from THIS menu: it is projected only while this menu is
         // (a cascade child is never more visible than the level it opened from).
-        const child_rect = subRectFor(child_slice, parent_rect, self.highlight, bounds);
+        const child_rect = subRectForIn(child_slice, self.control.last_ctx orelse core.layout.cell, parent_rect, self.highlight, bounds);
         const idx = layer.push(&child.control, child_rect, &self.control) catch return false; // overlay full
         // A child of a light-dismissed menu is light-dismissed with it (one flag on the root covers the cascade).
         layer.entries[idx].dismiss_on_outside = layer.dismissesOnOutside(&self.control);
@@ -768,8 +789,7 @@ pub const ContextMenu = struct {
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *ContextMenu = @fieldParentPtr("control", c);
-        _ = ctx;
-        const want = rectFor(self.items, 0, 0, .{ .w = 0xFFFF, .h = 0xFFFF });
+        const want = rectForIn(self.items, ctx, 0, 0, .{ .w = 0xFFFF, .h = 0xFFFF });
         return .{ .w = @min(want.w, avail.w), .h = @min(want.h, avail.h) };
     }
 
@@ -1001,6 +1021,36 @@ test "ContextMenu: rectFor sizes to the widest label + border, anchored + clampe
     // anchored at the far corner → shifts onto screen
     const clamped = ContextMenu.rectFor(&items, 39, 19, .{ .w = 40, .h = 20 });
     try testing.expect(clamped.x + clamped.w <= 40 and clamped.y + clamped.h <= 20);
+}
+
+test "ContextMenu.open under a pixel anchor sizes in pixels, not cells (01M9RTFE2: a 9x3-px sliver on web)" {
+    const items = sampleItems();
+    var cm = ContextMenu.init(&items);
+    var layer = OverlayLayer{};
+    layer.bounds = .{ .w = 600, .h = 400 };
+    const pm = core.PixelMetrics{};
+    // eight pixels a column
+    const wide = core.LayoutContext{
+        .textWidthFn = struct {
+            fn tw(_: ?*const anyopaque, str: []const u8) u16 {
+                return 8 * unicode.displayWidth(str);
+            }
+        }.tw,
+        .line_height = 16,
+        .pixel = &pm,
+    };
+    var anchor = ContextMenu.init(&items); // any control the host has measured
+    anchor.control.last_ctx = wide;
+    try cm.open(&layer, &anchor.control, 40, 30);
+    const r = layer.entries[0].rect;
+    const inset = wide.boxInset();
+    try testing.expectEqual(@as(u16, 8 * 5 + 2 * inset), r.w); // "Paste" is the widest label
+    try testing.expectEqual(@as(u16, 4 * 16 + 2 * inset), r.h); // four rows, the separator one too
+    try testing.expectEqual(@as(u16, 40), r.x);
+    // an unmeasured anchor (and a null one) keeps the cell units
+    cm.close();
+    try cm.open(&layer, null, 3, 4);
+    try testing.expectEqual(ContextMenu.rectFor(&items, 3, 4, layer.bounds.?), layer.entries[0].rect);
 }
 
 test "ContextMenu: renders a bordered list, the highlighted row in accent (ascii7)" {
