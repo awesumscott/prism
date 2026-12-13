@@ -56,6 +56,6 @@ ARC. The OS-hosted native-widget projection (USER32 + comctl32) — prism's Cont
 
 ## Arc-less
 
-- [ ] `01M9RNJN8` Native TextArea realized with multi-line text shows it as one line: the realize-time caption is the model's LF text (not CRLF), and editNeedsPush sees it as equal so it is never re-pushed #prism #bug #win32
+- [c] `01M9RNJN8` Native TextArea realized with multi-line text shows it as one line: the realize-time caption is the model's LF text (not CRLF), and editNeedsPush sees it as equal so it is never re-pushed #prism #bug #win32
   Found 2026-12-13 by the 01M970S55 lane: its first win32-verify case failed because of it, so that test presents an EMPTY TextArea and…
 
