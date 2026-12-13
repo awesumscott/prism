@@ -227,6 +227,9 @@ pub const ContextMenu = struct {
     invoke_caps: CapSet = .{},
     /// Screen bounds a keyboard-opened submenu is clamped to (recorded by `open`/`openSubmenu`).
     bounds: Size = .{ .w = 0xFFFF, .h = 0xFFFF },
+    /// The unit this menu was sized in at `open` (its anchor's context). A cascade child opens before anything has
+    /// measured this menu, when `control.last_ctx` is still unset, so it sizes in this, not in cells.
+    open_ctx: core.LayoutContext = core.layout.cell,
     /// How Right/Enter on a branch gets the child's storage — the host's call, since the host owns it
     /// (`Cascade` for a Zig host; the C ABI supplies its per-row Node). null ⇒ a branch can't be entered
     /// from the keyboard (the key is still consumed). A cascade child inherits its parent's.
@@ -429,6 +432,7 @@ pub const ContextMenu = struct {
         _ = try layer.push(&self.control, rectForIn(self.items, unitOf(anchor), ax, ay, bounds), anchor);
         self.layer = layer;
         self.bounds = bounds;
+        self.open_ctx = unitOf(anchor);
     }
 
     /// Close this menu level (remove it from its layer). A no-op when it isn't open.
@@ -504,6 +508,17 @@ pub const ContextMenu = struct {
     /// `parent_rect` is the absolute rect this ContextMenu is rendered at (from the overlay entry).
     pub fn subRectFor(child_items: []const Item, parent_rect: Rect, row_idx: usize, bounds: Size) Rect {
         return subRectForIn(child_items, core.layout.cell, parent_rect, row_idx, bounds);
+    }
+
+    /// The unit this menu is sized in: what it was last measured under, else what it was opened in.
+    pub fn unit(self: *const ContextMenu) core.LayoutContext {
+        return self.control.last_ctx orelse self.open_ctx;
+    }
+
+    /// `subRectFor` for a child of this menu's highlighted branch, in this menu's own unit (pixels when it was
+    /// opened under a pixel anchor) — the form a host that places the child itself (the C ABI) takes.
+    pub fn subRectOf(self: *const ContextMenu, child_items: []const Item, parent_rect: Rect, bounds: Size) Rect {
+        return subRectForIn(child_items, self.unit(), parent_rect, self.highlight, bounds);
     }
 
     /// `subRectFor` in `ctx`'s unit (a menu opened under a pixel anchor cascades in pixels).
@@ -585,11 +600,12 @@ pub const ContextMenu = struct {
         child.parent_menu = self;
         self.open_child = child;
         child.invoke_caps = self.invoke_caps;
+        child.open_ctx = self.unit();
         child.bounds = bounds;
         child.submenu = self.submenu;
         // Push the child into the overlay, floating from THIS menu: it is projected only while this menu is
         // (a cascade child is never more visible than the level it opened from).
-        const child_rect = subRectForIn(child_slice, self.control.last_ctx orelse core.layout.cell, parent_rect, self.highlight, bounds);
+        const child_rect = self.subRectOf(child_slice, parent_rect, bounds);
         const idx = layer.push(&child.control, child_rect, &self.control) catch return false; // overlay full
         // A child of a light-dismissed menu is light-dismissed with it (one flag on the root covers the cascade).
         layer.entries[idx].dismiss_on_outside = layer.dismissesOnOutside(&self.control);
