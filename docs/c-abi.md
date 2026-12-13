@@ -471,6 +471,8 @@ The exports, all against `tree.overlay`:
   so a menu opened from `on_tick` clamps to the screen the user sees. `PRISM_ERR_STATE` before any
   projection has composited, on a cascade child, or on a root already in the overlay (a new anchor is
   never silently ignored). A caller placing the menu by hand still has `prism_tree_overlay_push`.
+  The menu is anchored to the projected root (the pixel session's, else the headless seam's), so a pixel host's menu is sized in
+  pixels (01M9RQX5H: unanchored it was sized in cells, an 8x4-pixel sliver).
 - `prism_contextmenu_open_submenu(c, caps, n) -> PrismControl*` — open the highlighted branch's child
   beside `c`'s own overlay entry (`subRectFor`) and return the child's handle, or NULL with
   `prism_tree_last_error`: `PRISM_ERR_STATE` (`c` not in the overlay, highlight not a branch, no render
