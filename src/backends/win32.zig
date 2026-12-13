@@ -9709,3 +9709,61 @@ test "fonts: every native child draws with the system message font at the window
         try testing.expect(@as(usize, @bitCast(SendMessageW(e.hwnd, w32.WM_GETFONT, 0, 0))) == @intFromPtr(w.measure_ctx.font));
     }
 }
+
+// ── a REAL Ctrl+C through the OS input queue (01M9RQX5G) ──
+// The chord tests above call `ChordPump.listKey` directly; this one sends the keystrokes with `SendInput` and lets
+// `pumpUntilClosed` (the real pump: `GetKeyState`, `dispatchChildChord`) decide. It needs the foreground, which an
+// interop-launched exe may be refused: then it skips (and says so) rather than passes.
+
+const KEYBDINPUT = extern struct { wVk: u16, wScan: u16 = 0, dwFlags: u32 = 0, time: u32 = 0, dwExtraInfo: usize = 0 };
+const INPUT_KEYBD = extern struct { type: u32 = 1, ki: KEYBDINPUT, pad: [8]u8 = @splat(0) }; // x64 INPUT is 40 bytes
+extern "user32" fn SendInput(u32, [*]const INPUT_KEYBD, i32) callconv(.winapi) u32;
+extern "user32" fn SetForegroundWindow(HWND) callconv(.winapi) BOOL;
+extern "user32" fn GetForegroundWindow() callconv(.winapi) HWND;
+extern "user32" fn keybd_event(u8, u8, u32, usize) callconv(.winapi) void;
+
+fn vKey(vk: usize, up: bool) INPUT_KEYBD {
+    return .{ .ki = .{ .wVk = @intCast(vk), .dwFlags = if (up) 2 else 0 } };
+}
+
+const VSendCopy = struct {
+    fn run(hwnd: HWND) void {
+        Sleep(400); // the pump is up
+        const seq = [_]INPUT_KEYBD{ vKey(w32.VK_CONTROL, false), vKey(w32.VK_C, false), vKey(w32.VK_C, true), vKey(w32.VK_CONTROL, true) };
+        _ = SendInput(seq.len, &seq, @sizeOf(INPUT_KEYBD));
+        Sleep(400);
+        _ = PostMessageW(hwnd, w32.WM_CLOSE, 0, 0);
+    }
+};
+
+test "a REAL Ctrl+C (SendInput, the real pump) reaches a focused native table's on_keystroke as the chord Ctrl+C" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var tv = try prism.TableView.init(arena.allocator(), &verify_ctx_cols, &verify_ctx_rows);
+    tv.control.on_keystroke = verifyTreeKey;
+    var w = try Window.open("verify real ctrl+c", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&tv.control);
+    const list = verifyListOf(&w);
+    try testing.expect(list != null);
+    // The foreground: a synthetic F24 tap (an Alt tap would open the system menu modally) lifts the lock-set-foreground restriction for this process.
+    keybd_event(0x87, 0, 0, 0);
+    keybd_event(0x87, 0, 2, 0);
+    _ = SetForegroundWindow(w.hwnd);
+    _ = SetFocus(list);
+    vPump(100);
+    if (GetForegroundWindow() != w.hwnd) {
+        std.debug.print("SKIP: the window could not be made foreground; real Ctrl+C unverified\n", .{});
+        return error.SkipZigTest;
+    }
+    g_tree_keys = 0;
+    g_tree_last_key = null;
+    const th = try std.Thread.spawn(.{}, VSendCopy.run, .{w.hwnd});
+    w.pumpUntilClosed();
+    th.join();
+    try testing.expectEqual(@as(u32, 1), g_tree_keys);
+    try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.with(.c, .{ .ctrl = true })), g_tree_last_key);
+}
