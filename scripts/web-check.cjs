@@ -18,6 +18,7 @@
 //            text insertion (Playwright keyboard.insertText).
 //   context  a right-click on the web_demo table, the Menu key and Shift+F10 each make exactly one context request;
 //            the event order each browser produces for the two keys (keydown, contextmenu, keyup) is printed.
+//   layout   a short, wide window at devicePixelRatio 1 and 2.25: the page has no scrollbar and the status footer ends inside it.
 //   ax-roles, ax-values, ax-states, ax-menu   (Chromium: CDP Accessibility.getFullAXTree; Firefox: Playwright's ariaSnapshot,
 //            see "the browser's accessibility tree" below for what that is and is not; WebKit has neither: skipped)
 //            the engine's computed tree against accessibility-web.md's role table: roles and accessible names of
@@ -299,6 +300,23 @@ check('context', 'a browser contextmenu event that follows the Menu key (after i
 		await sleep(500);
 		const s = await statusOf(page);
 		t.expect(s.ctx === base.ctx + 1, `${when}: ctx ${base.ctx} -> ${s.ctx}, wanted exactly one request`);
+	}
+});
+
+check('layout', 'the page fits its viewport: no scrollbar, the status footer inside the window (01M9RRSVN)', async (t) => {
+	// A short, wide window: the canvas's width/height attributes (its backing store) give it an aspect ratio, and a grid
+	// track whose minimum is its content (`1fr`) honoured it, so the page outgrew the window and scrolled.
+	for (const dsf of [1, 2.25]) {
+		const { page } = await t.open({ viewport: { width: 1200, height: 400 }, deviceScaleFactor: dsf });
+		await sleep(300);
+		const m = await page.evaluate(() => {
+			const f = document.getElementById('status').getBoundingClientRect();
+			const c = document.getElementById('screen').getBoundingClientRect();
+			return { sh: document.documentElement.scrollHeight, sw: document.documentElement.scrollWidth, ih: innerHeight, iw: innerWidth, fb: f.bottom, ch: c.height };
+		});
+		t.expect(m.sh <= m.ih && m.sw <= m.iw, `dsf ${dsf}: the page scrolls (scroll ${m.sw}x${m.sh} in a ${m.iw}x${m.ih} window)`);
+		t.expect(m.fb <= m.ih + 0.5, `dsf ${dsf}: the footer ends at ${m.fb}, below the ${m.ih}px window`);
+		t.expect(m.ch > 0, `dsf ${dsf}: the canvas has no height`);
 	}
 });
 
