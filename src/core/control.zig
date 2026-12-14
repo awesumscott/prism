@@ -615,6 +615,10 @@ pub const Control = struct {
         /// or the first when none is) and moves among them on an arrow, selecting as it goes; `semChecked` is
         /// the checked answer it reads.
         radioGroup: ?*const fn (*const Control) ?*const anyopaque = null,
+        /// Sibling of `radioGroup`: select this member (RadioButton: its own cap-checked toggle with its `invoke_caps`, as its
+        /// keystroke does). The `FocusRing` calls it on the member an arrow lands on, so the input layer names no concrete control
+        /// and sends no synthetic key. A member without it is moved to but not selected.
+        radioSelect: ?*const fn (*Control) void = null,
         /// ON A CONTAINER whose children are a roving-focus group (a ToolBar: the WAI-ARIA toolbar pattern): the
         /// `FocusRing` makes the container's children it holds ONE Tab stop, the one this answers, and moves among them on
         /// Left/Right/Home/End without selecting. Called with a child, it records that child as the current one (the ring does

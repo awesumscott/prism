@@ -68,6 +68,7 @@ pub const RadioButton = struct {
         .paint = paintFn,
         .semChecked = semCheckedFn,
         .radioGroup = radioGroupFn,
+        .radioSelect = radioSelectFn,
     };
 
     // The toggle action is auto-wired (public) so an agent can select this radio by verb.
@@ -82,6 +83,11 @@ pub const RadioButton = struct {
     fn radioGroupFn(c: *const Control) ?*const anyopaque {
         const self: *const RadioButton = @fieldParentPtr("control", c);
         return self.group;
+    }
+
+    fn radioSelectFn(c: *Control) void {
+        const self: *RadioButton = @fieldParentPtr("control", c);
+        invokeAction(c, .toggle, self.invoke_caps) catch {};
     }
 
     fn semCheckedFn(c: *const Control) bool {
@@ -154,8 +160,7 @@ pub const RadioButton = struct {
 
     fn onKeystroke(c: *Control, ks: Keystroke) bool {
         if (ks.isActivate()) {
-            const self: *RadioButton = @fieldParentPtr("control", c);
-            invokeAction(c, .toggle, self.invoke_caps) catch {};
+            radioSelectFn(c);
             return true;
         }
         return false;
