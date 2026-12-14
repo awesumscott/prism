@@ -69,6 +69,8 @@ fn hitInner(root: *Control, x: i32, y: i32) ?*Control {
     while (i > 0) {
         i -= 1;
         const child = kids[i];
+        // A semantic stub is a leaf only the projections walk (`core.semantic_stub_vtable`): never a hit target.
+        if (child.vtable == &core.semantic_stub_vtable) continue;
         if (child.rect.containsSigned(p.x, p.y)) {
             // The last covering child claims the point. Its own walk is authoritative — even if it bottoms
             // out at itself (point in its rect, none of its children) we do NOT retreat to an earlier
@@ -139,6 +141,8 @@ fn hitPathInner(root: *Control, x: i32, y: i32, carry: Carry) ?Hit {
     while (i > 0) {
         i -= 1;
         const child = kids[i];
+        // A semantic stub is a leaf only the projections walk (`core.semantic_stub_vtable`): never a hit target.
+        if (child.vtable == &core.semantic_stub_vtable) continue;
         if (child.rect.containsSigned(p.x, p.y)) {
             // The last covering child claims the point (it painted over earlier siblings + the parent).
             return hitPathInner(child, p.x, p.y, here) orelse mkHit(child, here);
@@ -223,6 +227,24 @@ test "hitTest: deepest containing leaf wins over its parent" {
     const hit = hitTest(&root.control, a.control.rect.x, a.control.rect.y);
     try testing.expect(hit == &a.control);
     try testing.expect(hit != &root.control);
+}
+
+test "hitTest: a semantic stub child is never the hit, even where its rect covers the point (01M9RY7G1)" {
+    var stub = Control{ .vtable = &core.semantic_stub_vtable, .role = .menuitem, .rect = .{ .x = 1, .y = 1, .w = 4, .h = 1 } };
+    var kids = [_]*Control{&stub};
+    const H = struct {
+        var k: []const *Control = &.{};
+        fn ch(_: *Control) []const *Control {
+            return k;
+        }
+    };
+    H.k = &kids;
+    const vt = Control.VTable{ .measure = core.noopMeasure, .arrange = core.noopArrange, .render = core.noopRender, .children = H.ch };
+    var root = Control{ .vtable = &vt, .rect = .{ .x = 0, .y = 0, .w = 10, .h = 5 } };
+    stub.parent = &root;
+    try testing.expect(hitTest(&root, 2, 1) == &root);
+    const h = hitTestPath(&root, 2, 1).?;
+    try testing.expect(h.target == &root);
 }
 
 test "hitTest: structural group absorbs a hit no child claims (returns the panel itself)" {

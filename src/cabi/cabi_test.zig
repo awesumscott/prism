@@ -6701,6 +6701,39 @@ fn menuPxCb(_: ?*PrismControl, index: u32, _: ?*anyopaque) callconv(.c) void {
     g_menu_px_fired[@min(index, 3)] += 1;
 }
 
+test "ContextMenu open: a hit over a menu row is the menu's handle, never NULL (a semantic stub is not a hit target)" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const btn = generated.prism_button_new(t, "Anchor", 6).?;
+    const kids = [_]?*PrismControl{btn};
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 1).?;
+    const items = [_]generated.PrismMenuItemDesc{
+        .{ .label_ptr = "Copy ID", .label_len = 7, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 },
+        .{ .label_ptr = "Rename", .label_len = 6, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 },
+    };
+    const menu = generated.prism_contextmenu_new(t, &items, items.len).?;
+    var o = pxOpts(PRISM_THEME_NATIVE);
+    o.dpi = 216;
+    o.font_scale = 2;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px_opts(t, panel, 640, 480, &o));
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_open(menu, 40, 40));
+    var painted: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame_px(t, &painted));
+    const r = try ctrlRect(menu);
+    const u = tree.px.?.gate.sched.ctx;
+    // the rows' semantic stubs carry rects (01M9RY7G1); a hit over a row must still be the menu
+    for ([_]i32{ 0, 1 }) |row| {
+        const x: u16 = @intCast(r.x + @as(i32, u.boxInset()) + 4);
+        const y: u16 = @intCast(r.y + @as(i32, u.boxInset()) + row * @as(i32, u.line_height) + u.line_height / 2);
+        try testing.expectEqual(@as(?*PrismControl, menu), cabi.prism_tree_overlay_hit_test(t, x, y));
+        var hit: ?*PrismControl = null;
+        try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer(t, x, y, null, 0, &hit));
+        try testing.expectEqual(@as(?*PrismControl, menu), hit);
+        try testing.expectEqual(@as(usize, 1), tree.overlay.count); // a press on a row without release does not close it
+    }
+}
+
 test "pixel seam: a primary press and release over menu row N fires that leaf once; hover highlights N (H1: rows were cell-sized)" {
     var tree = ts.tree();
     defer tree.deinit();
