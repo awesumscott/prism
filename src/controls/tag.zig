@@ -126,14 +126,11 @@ pub const Tag = struct {
         if (r.w == 0 or r.h == 0) return;
         const end = r.x +| r.w;
 
-        const focused = c.focusLit(s.host_focused);
-        // Color resolution:
-        //   - Focused: everything inks accent.
-        //   - Unfocused, explicit fg: use the override.
-        //   - Unfocused, default: chrome = border, label = fg, close = danger.
-        const chrome: Color = if (focused) s.theme.color(.accent) else self.fg orelse s.theme.color(.border);
-        const label_col: Color = if (focused) s.theme.color(.accent) else self.fg orelse s.theme.color(.fg);
-        const close_col: Color = if (focused) s.theme.color(.accent) else self.fg orelse s.theme.color(.danger);
+        // Color resolution: the explicit fg override, else chrome = border, label = fg, close = danger. Focus is not an
+        // ink here (an ink an unstyled tag may already wear shows no change): `render.focusCue` reverses the whole tag.
+        const chrome: Color = self.fg orelse s.theme.color(.border);
+        const label_col: Color = self.fg orelse s.theme.color(.fg);
+        const close_col: Color = self.fg orelse s.theme.color(.danger);
 
         var x = render.drawText(s, r.x, r.y, end, "[ ", chrome);
         x = render.drawText(s, x, r.y, end, self.label, label_col);
@@ -141,7 +138,8 @@ pub const Tag = struct {
             x = render.drawText(s, x, r.y, end, " ", chrome);
             x = render.drawText(s, x, r.y, end, closeGlyph(), close_col);
         }
-        _ = render.drawText(s, x, r.y, end, " ]", chrome);
+        x = render.drawText(s, x, r.y, end, " ]", chrome);
+        render.focusCue(s, c, r.x, x, r.y);
     }
 
     fn onKeystroke(c: *Control, ks: Keystroke) bool {
@@ -166,8 +164,8 @@ pub const Tag = struct {
         const bevel = painter.bevelPairPx(theme, .raised);
         const lit_c = bevel.light;
         const dark_c = bevel.dark; // calculated shadow
-        // The chip face: accent when focused (or default), else the per-instance fg override.
-        const face_color: Color = if (c.focusLit(painter.ps.host_focused)) theme.color(.accent) else self.fg orelse theme.color(.accent);
+        // The chip face: the per-instance fg override, else accent. Focus is the bg-inked ring drawn last, not a face colour.
+        const face_color: Color = self.fg orelse theme.color(.accent);
         const face_rgba = painter.resolveColor(face_color, true);
         const label_rgba = painter.ink(theme, .bg);
 
@@ -197,6 +195,9 @@ pub const Tag = struct {
         // Clip the label at `label_right` by display width (not bytes: a multi-byte label stays valid, a proportional
         // atlas clips in pixels).
         painter.drawTextTo(tx, ty, label_right, self.label, label_rgba, face_rgba);
+
+        // 4) The keyboard-focus cue, last: a bg-inked ring on the accent face.
+        painter.focusCueInk(c, theme, r, m, .bg);
     }
 
     /// Draw a small `×` glyph inside a `side`×`side` box at `(x0,y0)` via two `strokeLine` diagonals.
@@ -262,7 +263,7 @@ test "Tag: render — chrome uses border token, label uses fg (unfocused, defaul
     try testing.expectEqual(core.Color.green, s.at(0, 0).fg); // border token = green (default theme)
 }
 
-test "Tag: render — focused tag inks everything in accent" {
+test "Tag: render — focused tag reverses (bg ink over an accent fill), not an accent ink" {
     const restore = glyphs.force(.ascii7);
     defer restore.restore();
 
@@ -273,9 +274,10 @@ test "Tag: render — focused tag inks everything in accent" {
     var s = try Surface.init(testing.allocator, 20, 1);
     defer s.deinit(testing.allocator);
     t.control.render(&s);
-    // Default theme accent = yellow
-    try testing.expectEqual(core.Color.yellow, s.at(0, 0).fg);
-    try testing.expectEqual(core.Color.yellow, s.at(2, 0).fg);
+    for ([_]u16{ 0, 2, 5 }) |x| {
+        try testing.expectEqual(s.theme.color(.accent), s.at(x, 0).bg);
+        try testing.expectEqual(s.theme.color(.bg), s.at(x, 0).fg);
+    }
 }
 
 test "Tag: closable — Enter invokes the close handler" {
