@@ -889,6 +889,12 @@ pub const PixelPainter = struct {
         return self.ps.theme.resolveCell(c, is_bg);
     }
 
+    /// The content ink for `cue` under `theme` (accent when lit, hover when hovered, else the override or
+    /// theme `fg`): `resolveColor(theme.ink(cue), false)`, the one precedence rule.
+    pub fn contentInk(self: *const PixelPainter, theme: *const core.Theme, cue: core.Theme.InkCue) Rgba {
+        return self.resolveColor(theme.ink(cue), false);
+    }
+
     /// Resolve a theme `ColorToken` as a FOREGROUND ink (text, edges, dividers) through the pixel
     /// theme — the named-intent spelling of `resolveColor(theme.color(token), false)`, the form a
     /// paint body repeats for `.fg`/`.accent`/`.border` (and `.bg` as the selected-row ink).
@@ -1660,6 +1666,12 @@ fn paintNode(
     const node_clip = intersectRect(clip, pixelRectOf(node.rect));
     if (node_clip.w == 0 or node_clip.h == 0) return; // fully clipped away — nothing of this node shows
     const node_outer = intersectRect(outer, pixelRectOf(node.rect));
+
+    // A set `style.bg` fills the node's rect before anything of the node draws, paint-capable or not.
+    // Children below get `theme` as given (never the node's styled one): a style does not cascade.
+    if (node.style.bg) |bg| {
+        ps.fillRect(node_clip, ps.theme.resolveCell(bg, true));
+    }
 
     if (dispatch.paintsNative(node, theme)) {
         // Native node: paint its OWN frame clipped to its rect, then descend. It painted no child cells,

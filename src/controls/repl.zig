@@ -487,7 +487,7 @@ pub fn ReplTyped(
             if (!c.paintEngages(theme)) return; // cell-only theme: leave the CellAdapter fallback
             const console_ctrl = @constCast(&self.console.control);
             console_ctrl.focused = c.focused;
-            self.console.control.vtable.paint.?(&self.console.control, painter_opaque, rect, theme);
+            self.console.control.paint(painter_opaque, rect, theme);
         }
     };
 }
