@@ -219,6 +219,11 @@ pub const ChecksView = struct {
     ctx_items: [1]prism.ContextMenuItem = undefined,
     ctx_row: ?prism.DataRow = null,
     ctx_requests: u32 = 0,
+    /// 20 the tree's "Copy label" menu and the node it was opened for.
+    tctx_menu: prism.ContextMenu = undefined,
+    tctx_items: [1]prism.ContextMenuItem = undefined,
+    tctx_node: ?*prism.TreeNode = null,
+    tctx_requests: u32 = 0,
     /// 20 Ctrl+C: the table's and tree's own `on_keystroke`, which the copy handlers wrap (the chord goes to the wrapper first).
     tbl_keys: ?*const fn (*Control, prism.Keystroke) bool = null,
     tv_keys: ?*const fn (*Control, prism.Keystroke) bool = null,
@@ -543,6 +548,12 @@ pub const ChecksView = struct {
         self.c_tv.on_expand = onExpand;
         self.c_tv.on_expand_ctx = self;
         self.c_tv.control.ctx = self;
+        self.c_tv.on_context = onTreeContext;
+        self.tctx_items = .{.{ .menu_item = .{ .label = "Copy &label", .action = copyLabel, .ctx = self } }};
+        self.tctx_menu = prism.ContextMenu.init(&self.tctx_items);
+        self.tctx_menu.right_button_activates = true;
+        self.tctx_node = null;
+        self.tctx_requests = 0;
         self.c_tv_filled = false;
         self.tv_keys = self.c_tv.control.on_keystroke;
         self.c_tv.control.on_keystroke = onTreeKey;
@@ -574,7 +585,7 @@ pub const ChecksView = struct {
             self.text("[17] ComboBox (below): the dropdown must open and show its items, with AND without the manifest (see the no-manifest exe)."),
             &self.combo.control,
             self.row(&.{self.button("Swap items (List + ComboBox)", swapItems)}),
-            self.text("[20] Right-click a row of the table above (or select one and press the Menu key / Shift+F10): 'Copy ID' puts its id on the clipboard (a right-click on the open 'Copy ID' menu runs it too: this menu sets right_button_activates). Ctrl+C in the cursor-page table or tree copies the cursor row."),
+            self.text("[20] Right-click a row of the table above (or select one and press the Menu key / Shift+F10): 'Copy ID' puts its id on the clipboard (a right-click on the open 'Copy ID' menu runs it too: this menu sets right_button_activates). The cursor-page tree does the same: right-click a node or press Shift+F10 on the cursor node for 'Copy label'; blank space below the last node opens nothing. Ctrl+C in the cursor-page table or tree copies the cursor row."),
         });
     }
 
@@ -754,6 +765,27 @@ pub const ChecksView = struct {
         if (self.layer.contains(&self.ctx_menu.control)) self.ctx_menu.close();
         self.ctx_menu.resetForOpen();
         self.ctx_menu.open(&self.layer, &self.c_tbl.control, x, y) catch |e| self.logf("table context menu: open failed ({s})", .{@errorName(e)});
+    }
+
+    /// The tree's `on_context`: a node opens the "Copy label" menu at the point; blank space (a null node) opens none, and logs it.
+    fn onTreeContext(_: *Control, node: ?*prism.TreeNode, x: u16, y: u16, ctx: ?*anyopaque) void {
+        const self: *ChecksView = @ptrCast(@alignCast(ctx.?));
+        self.tctx_requests += 1;
+        const n = node orelse {
+            self.logf("tree context request #{d}: no node at ({d},{d}) - no menu", .{ self.tctx_requests, x, y });
+            return;
+        };
+        self.tctx_node = n;
+        self.logf("tree context request #{d}: '{s}' at ({d},{d}) - Copy label menu pushed", .{ self.tctx_requests, n.label, x, y });
+        if (self.layer.contains(&self.tctx_menu.control)) self.tctx_menu.close();
+        self.tctx_menu.resetForOpen();
+        self.tctx_menu.open(&self.layer, &self.c_tv.control, x, y) catch |e| self.logf("tree context menu: open failed ({s})", .{@errorName(e)});
+    }
+
+    fn copyLabel(ctx: ?*anyopaque) void {
+        const self: *ChecksView = @ptrCast(@alignCast(ctx.?));
+        const n = self.tctx_node orelse return;
+        self.logf("Copy label: \"{s}\" -> clipboard {s}", .{ n.label, @tagName(prism.clipboard.setText(n.label)) });
     }
 
     /// The menu row: the id of the row the request was for goes to the OS clipboard.
@@ -1196,4 +1228,23 @@ test "Ctrl+C on the cursor page's table and tree copies the cursor row (01M9RQX5
     try testing.expectEqualStrings("group A", copied_buf[0..copied_len]);
     try testing.expect(v.c_tv.control.keystroke(prism.Keystroke.key(.arrow_down)));
     try testing.expectEqual(@as(usize, 2), v.c_tv.cursor);
+}
+
+test "tree context request: a node pushes the Copy label menu; the menu row copies that label; a null node opens none" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const v = try newView(&arena);
+    prism.clipboard.install(.{ .set = captureClip });
+    defer prism.clipboard.uninstall(null);
+    copied_len = 0;
+    try testing.expect(v.c_tv.requestContext(1, 5, 6)); // "group A"
+    try testing.expect(std.mem.find(u8, v.lastLog(), "tree context request #1: 'group A' at (5,6)") != null);
+    try testing.expect(v.layer.contains(&v.tctx_menu.control));
+    try testing.expect(v.tctx_menu.right_button_activates);
+    v.tctx_items[0].menu_item.action.?(v.tctx_items[0].menu_item.ctx);
+    try testing.expectEqualStrings("group A", copied_buf[0..copied_len]);
+    v.tctx_menu.close();
+    try testing.expect(v.c_tv.requestContext(null, 1, 1));
+    try testing.expect(std.mem.find(u8, v.lastLog(), "no node at (1,1)") != null);
+    try testing.expect(!v.layer.contains(&v.tctx_menu.control));
 }
