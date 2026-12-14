@@ -52,6 +52,7 @@ const table_cols = [_]prism.Column{ .{ .title = "Row", .width = 10 }, .{ .title 
 
 const sb_short = "fit: ok";
 const sb_long = "fit: this text is much longer than the short one";
+const sb_units = "units: 14 - this text overflows its fixed width";
 const sb_last = "last pane: a long message that cannot fit in what is left of the bar, so it must truncate (hover for a tip)";
 
 /// The cursor targets the "move from code" buttons use (far enough down that the reveal is visible).
@@ -165,7 +166,7 @@ pub const ChecksView = struct {
     repl_evals: u32 = 0,
 
     // ── 10 StatusBar ──
-    sb_panes: [3][]const u8 = .{ "units: 14", sb_short, sb_last },
+    sb_panes: [3][]const u8 = .{ sb_units, sb_short, sb_last },
     sb_sizes: [3]prism.StatusBar.PaneWidth = .{ .{ .units = 14 }, .fit, .{ .units = 0 } },
     status: prism.StatusBar = undefined,
     sb_long_on: bool = false,
@@ -325,7 +326,7 @@ pub const ChecksView = struct {
         self.popup_was_open = false;
         self.repl_pop_was_open = false;
         self.repl_evals = 0;
-        self.sb_panes = .{ "units: 14", sb_short, sb_last };
+        self.sb_panes = .{ sb_units, sb_short, sb_last };
         self.sb_sizes = .{ .{ .units = 14 }, .fit, .{ .units = 0 } };
         self.sb_long_on = false;
         self.mask_on = true;
@@ -422,8 +423,8 @@ pub const ChecksView = struct {
         self.ta.control.ctx = self;
 
         try self.bars.build(.{
-            self.text("[10] StatusBar: pane 1 is units (14); pane 2 is .fit - it must exactly hold its text; no clipping, no gap."),
-            self.text("Press short/long: pane 2 re-fits. The last pane truncates; hover it: a tooltip with the full text is expected."),
+            self.text("[10] StatusBar: pane 1 is units (14) and always truncates - hover it: a tooltip with its full text is expected; pane 2 is .fit - it must exactly hold its text; no clipping, no gap."),
+            self.text("Press short/long: pane 2 re-fits. The last pane fills the rest and truncates only when the window is narrow (then it has a tooltip too)."),
             &self.status.control,
             self.row(&.{ self.button("fit: short", fitShort), self.button("fit: long", fitLong) }),
             self.rule(),
@@ -1033,6 +1034,19 @@ test "status bar: the fit pane's text swaps short/long" {
     v.setFit(false);
     try testing.expectEqualStrings(sb_short, v.status.panes[1]);
     try testing.expectEqual(prism.StatusBar.PaneWidth.fit, v.sb_sizes[1]);
+}
+
+test "status bar: pane 0 truncates at the gallery's layout whatever the width" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const v = try newView(&arena);
+    try testing.expectEqualStrings(sb_units, v.status.panes[0]);
+    var cut: [3]bool = undefined;
+    for ([_]u16{ 200, 1000, 4000 }) |total| {
+        try testing.expectEqual(@as(usize, 3), v.status.truncatedIn(total, prism.layout.cell, null, &cut));
+        try testing.expect(cut[0]);
+        try testing.expect(!cut[1]);
+    }
 }
 
 test "masked input: typing counts on_change and logs the length only; toggle flips setMask" {
