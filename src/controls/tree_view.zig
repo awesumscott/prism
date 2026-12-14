@@ -117,14 +117,11 @@ pub const TreeView = struct {
     on_expand_ctx: ?*anyopaque = null,
     /// The program's context-request hook (a right-click or the Menu key on the tree), the TableView's `on_context`
     /// for a forest (01M93RDVZ): `node` is the node asked about (null on the blank area, or an empty tree), `x`, `y`
-    /// a point in the root's layout space that `ContextMenu.open` takes as it is, `ctx` is `control.ctx`. A
-    /// right-clicked row is selected first (cursor only; expansion is untouched). The program opens its menu from
-    /// here by pushing it. Unset, the request is not taken and continues outward.
-    on_context: ?*const fn (*Control, node: ?*TreeNode, x: u16, y: u16, ctx: ?*anyopaque) void = null,
-    /// How the request now reaching `on_context` arrived: the keyboard (Shift+F10, the Menu key) or the pointer. The cell
-    /// and pixel faces and the native window set it before the hook runs, so the hook reads it to open its menu with
-    /// `ContextMenu.openFor` (or by setting `opened_by`): a keyboard request highlights the menu's first item, a pointer one none.
-    context_source: core.ContextRequest.Source = .pointer,
+    /// a point in the root's layout space that `ContextMenu.open` takes as it is, `source` how the request arrived (the
+    /// keyboard or the pointer), `ctx` is `control.ctx`. A right-clicked row is selected first (cursor only; expansion is
+    /// untouched). The program opens its menu from here by pushing it, passing `source` to `ContextMenu.openFor`.
+    /// Unset, the request is not taken and continues outward.
+    on_context: ?*const fn (*Control, node: ?*TreeNode, x: u16, y: u16, source: core.ContextRequest.Source, ctx: ?*anyopaque) void = null,
 
     pub const vtable = Control.VTable{
         .measure = measureFn,
@@ -484,14 +481,14 @@ pub const TreeView = struct {
     /// moves, nothing expands), then the program's hook gets its node. `row` null leaves the cursor alone and
     /// reports a null node. False, with nothing done, when no hook is set, so the request continues outward and
     /// the platform keeps its default. A row past the end is a null row.
-    pub fn requestContext(self: *TreeView, row: ?usize, x: u16, y: u16) bool {
+    pub fn requestContext(self: *TreeView, row: ?usize, x: u16, y: u16, source: core.ContextRequest.Source) bool {
         const hook = self.on_context orelse return false;
         var node: ?*TreeNode = null;
         if (row) |r| if (r < self.rows.len) {
             if (r != self.cursor) self.moveCursor(r);
             node = self.rows[r].node;
         };
-        hook(&self.control, node, x, y, self.control.ctx);
+        hook(&self.control, node, x, y, source, self.control.ctx);
         return true;
     }
 
@@ -501,9 +498,8 @@ pub const TreeView = struct {
     fn onContextRequest(c: *Control, req: core.ContextRequest) bool {
         const self: *TreeView = @fieldParentPtr("control", c);
         if (self.on_context == null) return false;
-        self.context_source = req.source;
         if (req.source == .keyboard) {
-            if (self.rows.len == 0) return self.requestContext(null, req.x, req.y);
+            if (self.rows.len == 0) return self.requestContext(null, req.x, req.y, req.source);
             self.scrollToCursor();
             const row_shown: ?core.Rect = if (self.geo.native()) blk: {
                 // Native: the row is painted, not arranged; its band follows from the captured geometry.
@@ -513,12 +509,12 @@ pub const TreeView = struct {
                 break :blk band;
             } else core.shownRect(&self.pool.at(self.cursor).control);
             const at = scroll_cursor.contextAnchor(row_shown, req);
-            return self.requestContext(self.cursor, at.x, at.y);
+            return self.requestContext(self.cursor, at.x, at.y, req.source);
         }
-        const shown = core.shownRect(&self.control) orelse return self.requestContext(null, req.x, req.y);
+        const shown = core.shownRect(&self.control) orelse return self.requestContext(null, req.x, req.y, req.source);
         const off: i32 = @as(i32, req.y) - shown.y;
         const row: ?usize = if (off < 0) null else self.rowAtOffset(@intCast(off));
-        return self.requestContext(row, req.x, req.y);
+        return self.requestContext(row, req.x, req.y, req.source);
     }
 
     fn moveCursor(self: *TreeView, to: usize) void {
@@ -1665,7 +1661,9 @@ var tctx_node: ?*TreeNode = null;
 var tctx_x: u16 = 0;
 var tctx_y: u16 = 0;
 var tctx_tag: ?*anyopaque = null;
-fn tctxRecord(_: *Control, node: ?*TreeNode, x: u16, y: u16, tag: ?*anyopaque) void {
+var tctx_source: core.ContextRequest.Source = .pointer;
+fn tctxRecord(_: *Control, node: ?*TreeNode, x: u16, y: u16, source: core.ContextRequest.Source, tag: ?*anyopaque) void {
+    tctx_source = source;
     tctx_calls += 1;
     tctx_node = node;
     tctx_x = x;
@@ -1694,6 +1692,7 @@ fn treeContextProof(tv: *TreeView, roots: []TreeNode, x: i32, row3_y: i32, blank
     try testing.expectEqual(@as(u16, @intCast(x)), tctx_x);
     try testing.expectEqual(@as(u16, @intCast(row3_y)), tctx_y);
     try testing.expect(tctx_tag == @as(?*anyopaque, &tag));
+    try testing.expectEqual(core.ContextRequest.Source.pointer, tctx_source);
 
     // The blank area below the rows: a null node, the cursor unmoved.
     try testing.expect(r.input(sc, .{ .context = .{ .x = x, .y = blank_y } }).consumed);
@@ -1710,6 +1709,7 @@ fn treeContextProof(tv: *TreeView, roots: []TreeNode, x: i32, row3_y: i32, blank
     try testing.expectEqual(@as(?*TreeNode, &roots[0].children[0]), tctx_node); // "a1"
     try testing.expectEqual(kb_x, tctx_x);
     try testing.expectEqual(kb_y, tctx_y);
+    try testing.expectEqual(core.ContextRequest.Source.keyboard, tctx_source); // the hook is told how the request arrived
 
     // No hook: not taken, the request continues outward, the cursor stays.
     tv.on_context = null;

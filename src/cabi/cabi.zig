@@ -870,8 +870,10 @@ pub fn cellButtonTrampoline(_: *prism.Control, ctx: ?*anyopaque) void {
 
 /// `TableView.on_context`'s shape (`fn(*Control, ?DataRow, x, y, ctx) void`, `ctx` the node) — the library hook the
 /// C ABI's `prism_tableview_on_context` installs; forwards to the registered `row_context_cb`. New in ABI minor 7.
-pub fn tableContextTrampoline(_: *prism.Control, row: ?prism.DataRow, x: u16, y: u16, ctx: ?*anyopaque) void {
+pub fn tableContextTrampoline(_: *prism.Control, row: ?prism.DataRow, x: u16, y: u16, source: prism.ContextRequest.Source, ctx: ?*anyopaque) void {
     const node: *generated.Node = @ptrCast(@alignCast(ctx.?));
+    node.tree.pending_context_source = source;
+    defer node.tree.pending_context_source = null;
     const r: u32 = if (row) |d| std.math.cast(u32, d.index()) orelse PRISM_ROW_NONE else PRISM_ROW_NONE;
     _ = fire(node, "row_context_cb", .{ r, x, y });
 }
@@ -880,8 +882,10 @@ pub fn tableContextTrampoline(_: *prism.Control, row: ?prism.DataRow, x: u16, y:
 /// C ABI's `prism_treeview_on_context` installs; forwards to the registered `row_context_cb` with the VISIBLE row. The
 /// tree has already moved its cursor to the node's row (`TreeView.requestContext`), so the cursor IS that row. New in
 /// ABI minor 11.
-pub fn treeContextTrampoline(c: *prism.Control, node_: ?*prism.TreeNode, x: u16, y: u16, ctx: ?*anyopaque) void {
+pub fn treeContextTrampoline(c: *prism.Control, node_: ?*prism.TreeNode, x: u16, y: u16, source: prism.ContextRequest.Source, ctx: ?*anyopaque) void {
     const node: *generated.Node = @ptrCast(@alignCast(ctx.?));
+    node.tree.pending_context_source = source;
+    defer node.tree.pending_context_source = null;
     const tv = prism.TreeView.fromControl(c);
     const r: u32 = if (node_ != null and tv != null) std.math.cast(u32, tv.?.cursor) orelse PRISM_ROW_NONE else PRISM_ROW_NONE;
     _ = fire(node, "row_context_cb", .{ r, x, y });
@@ -1052,6 +1056,11 @@ pub const Tree = struct {
     /// (`PointerRouter.synth_context`), set by `prism_tree_set_context_synthesis` and carried into every
     /// session `prism_tree_layout_px` creates. Default on: a host that forwards only the buttons gets the request.
     synth_context: bool = true,
+    /// How the context request now running a row-context callback (`tableContextTrampoline` / `treeContextTrampoline`)
+    /// arrived, null outside one. `prism_contextmenu_open` reads it so a menu opened from that callback opens the
+    /// way the request came (a keyboard request highlights the first item) without a new symbol; any other open is a
+    /// pointer open.
+    pending_context_source: ?prism.ContextRequest.Source = null,
     /// Re-entry guard for `prism_tree_run` (`PRISM_ERR_STATE` on re-entry OR from a callback).
     running: bool = false,
     /// Depth counter incremented around every C callback invocation (the trampolines above);

@@ -501,8 +501,10 @@ pub const ContextMenu = struct {
         self.control.invalidate(.visual);
     }
 
-    /// Close this menu level (remove it from its layer). A no-op when it isn't open.
+    /// Close this menu level (remove it from its layer), and forget how it was opened: `opened_by` returns to the
+    /// pointer so a later plain `open` never inherits a stale keyboard open. A no-op on the layer when it isn't open.
     pub fn close(self: *ContextMenu) void {
+        self.opened_by = .pointer;
         if (self.layer) |l| _ = l.remove(&self.control);
     }
 
@@ -1110,6 +1112,18 @@ test "ContextMenu open: a keyboard request highlights the first selectable row (
         try testing.expectEqual(@as(?usize, null), cm.highlight);
         cm.close();
     }
+}
+
+test "ContextMenu close: forgets a keyboard open, so a later plain open highlights nothing (fix-menus 4)" {
+    const items = sampleItems();
+    var cm = ContextMenu.init(&items);
+    var layer = OverlayLayer{};
+    layer.bounds = .{ .w = 40, .h = 12 };
+    try cm.openFor(&layer, null, .{ .x = 1, .y = 1, .source = .keyboard });
+    try testing.expect(cm.highlight != null);
+    cm.close(); // no resetForOpen: close alone must clear how it was opened
+    try cm.open(&layer, null, 1, 1);
+    try testing.expectEqual(@as(?usize, null), cm.highlight);
 }
 
 test "ContextMenu open: a pointer-opened menu paints no highlighted row and projects no focused menuitem" {
