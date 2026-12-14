@@ -40,6 +40,7 @@ pub const Color = core.Color;
 pub const Cell = core.Cell;
 pub const MAX_CLUSTER_BYTES = core.MAX_CLUSTER_BYTES;
 pub const Surface = core.Surface;
+pub const Style = core.Style; // per-control appearance override (`Control.style`); no cascade into content
 pub const Instant = core.Instant; // opaque monotonic frame time (microseconds, unspecified origin); `fromMicros` is the one mint
 pub const Duration = core.Duration; // `Instant.since` result; `us()`/`ms()`
 pub const Tick = core.Tick; // what a host hands `on_tick`: `{ now: Instant }`

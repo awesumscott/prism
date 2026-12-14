@@ -26,6 +26,7 @@ pub const PreeditCursor = @import("../text/edit.zig").PreeditCursor;
 const pointer = @import("../input/pointer.zig");
 const LayoutContext = @import("layout.zig").LayoutContext;
 const Theme = @import("theme.zig").Theme;
+const Style = @import("style.zig").Style;
 const Color = @import("cell.zig").Color;
 const DEC_MAX = @import("buf.zig").DEC_MAX;
 const decimalPadded = @import("buf.zig").decimalPadded;
@@ -439,6 +440,9 @@ pub const Control = struct {
     // `align(8)` keeps Control at least as aligned as any parent control struct (which may hold 8-byte
     // fields), so `@fieldParentPtr` from a `*Control` is valid where pointers are 4 bytes (wasm32).
     vtable: *const VTable align(8),
+    /// Per-instance appearance override; see `Style`. Applies to this control and the parts it builds, never
+    /// to app-supplied content.
+    style: Style = .{},
     desired: Size = .{},
     rect: Rect = .{},
     // Dirty flags consumed by the frame loop (start dirty so the first frame lays out + paints).
@@ -752,8 +756,40 @@ pub const Control = struct {
         // so a rebuilt/retemplated subtree re-establishes the links the next pass.
         for (self.vtable.children(self)) |child| child.parent = self;
     }
+    /// Draw this control. Its `style` becomes the effective theme for the call (`Style.themed` over the base
+    /// theme, `s.styled_over orelse s.theme`) and is restored after, so nothing leaks into the content it
+    /// renders (no cascade; design 2026-12-14 §1). A set `bg` then fills the rect's still-default cells.
     pub fn render(self: *const Control, s: *Surface) void {
+        self.renderAs(s, .{});
+    }
+    /// `render` with `extra` laid over this control's own style (`Style.over`): the one way a style travels
+    /// from a composite to a part it built itself.
+    pub fn renderAs(self: *const Control, s: *Surface, extra: Style) void {
+        const st = extra.over(self.style);
+        const base = s.styled_over orelse s.theme;
+        if (st.isUnset()) {
+            const saved = .{ s.theme, s.styled_over };
+            defer {
+                s.theme = saved[0];
+                s.styled_over = saved[1];
+            }
+            s.theme = base;
+            s.styled_over = null;
+            self.vtable.render(self, s);
+            return;
+        }
+        var themed = st.themed(base);
+        const saved = .{ s.theme, s.styled_over };
+        defer {
+            s.theme = saved[0];
+            s.styled_over = saved[1];
+        }
+        s.theme = &themed;
+        s.styled_over = base;
         self.vtable.render(self, s);
+        s.theme = saved[0];
+        s.styled_over = saved[1];
+        if (st.bg) |bg| s.fillDefaultBg(self.rect, bg);
     }
     /// The control's actions: the `actions` field if set, else what `vtable.derivedActions` derives (if anything).
     /// Every reader of a control's actions (the projection, `invokeAction`, `verbHeld`) goes through here.
@@ -794,8 +830,17 @@ pub const Control = struct {
     /// Invoke the optional pixel-paint vtable. PRECONDITION: `hasPaint()` is true (the dispatcher checks).
     /// `painter` is a `*render.pixel_surface.PixelPainter` erased to `*anyopaque` (the `core`↔`render`
     /// import break); the control's `paint` body restores it. `rect` is the arranged PIXEL rect.
+    /// The vtable is handed the effective theme (`Style.themed(theme)`); content children are painted by the
+    /// caller with the unstyled `theme`, so a style never cascades.
     pub fn paint(self: *const Control, painter: *anyopaque, rect: Rect, theme: *const Theme) void {
-        self.vtable.paint.?(self, painter, rect, theme);
+        self.paintAs(painter, rect, theme, .{});
+    }
+    /// `paint` with `extra` laid over this control's own style: for a composite's own parts.
+    pub fn paintAs(self: *const Control, painter: *anyopaque, rect: Rect, theme: *const Theme, extra: Style) void {
+        const st = extra.over(self.style);
+        if (st.isUnset()) return self.vtable.paint.?(self, painter, rect, theme);
+        const themed = st.themed(theme);
+        self.vtable.paint.?(self, painter, rect, &themed);
     }
     /// Hand the IME composition to this control to draw at its caret (`VTable.text_preedit`). False when the
     /// control draws none.
