@@ -1157,13 +1157,18 @@ export function mount(canvas, app, { onlog = null, a11y = {} } = {}) {
       const wire = translateKey(e, keyMap);
       if (!wire) return;
       if (e.currentTarget === ta && isText(wire)) return;
+      // Shift+Insert on the element is the browser's paste (Ctrl+V is prevented, so this is the one native path from the
+      // system clipboard into a web text field): it arrives through `input`, so it is neither translated nor prevented.
+      if (e.currentTarget === ta && e.key === "Insert" && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) return;
       if (isContextKey(e)) {
         e.preventDefault();
         if (!e.repeat) app.translated(wire); // a held key's repeats ask for nothing
         return;
       }
       const verdict = app.translated(wire);
-      if (verdict !== TRANSLATED.DECLINED) e.preventDefault(); // a declined arrow keeps its default (the page scrolls)
+      // A declined arrow keeps its default (the page scrolls) only on the canvas or the mirror container; on a mirror
+      // form element it is still prevented, else the browser steps a range and its `input` presses an arrow.
+      if (verdict !== TRANSLATED.DECLINED || (e.target !== canvas && e.target !== mirror?.root)) e.preventDefault();
       if (verdict === TRANSLATED.UNCLAIMED) release();
     }
   };
