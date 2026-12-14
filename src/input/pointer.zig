@@ -541,7 +541,10 @@ pub const PointerRouter = struct {
     /// `down` does), then outward through `parent` to the first `on_context_request` that answers true.
     /// Dropped while a capture is held, and for a point outside the `u16` layout space.
     fn onContext(self: *PointerRouter, scene: Scene, x: i32, y: i32, mods: Mods) Result {
-        if (self.capture != null) return .{ .captured = true };
+        // A capture makes no request. One held by the SECONDARY button, though, is that very right-click's: the control took
+        // the press, so the platform's menu for the gesture (a browser's `contextmenu` arrives between the press and the
+        // release) is consumed with it.
+        if (self.capture != null) return .{ .captured = true, .consumed = self.capture_buttons.has(.secondary) };
         self.at(x, y, mods);
         const hit = hitAt(scene, self.x, self.y);
         if (self.x < 0 or self.y < 0 or self.x > std.math.maxInt(u16) or self.y > std.math.maxInt(u16)) return .{ .hit = hit };
@@ -921,6 +924,14 @@ test "router: a release elsewhere, a missed up, a consumed down and a held captu
     _ = r2.input(sc2, .{ .up = secondary(1, 1) });
     _ = r2.input(sc2, .{ .context = .{ .x = 1, .y = 1 } });
     try testing.expectEqual(@as(u32, 0), a.calls + b.calls);
+    try testing.expectEqual(@as(u32, 0), cap.calls);
+    // ...and a context request during it is NOT consumed: that capture is the primary's gesture
+    try testing.expect(!r2.input(sc2, .{ .context = .{ .x = 1, .y = 1 } }).consumed);
+    // a capture taken by the secondary press consumes the gesture's own request, still making none
+    var r3 = PointerRouter{};
+    _ = r3.input(sc2, .{ .down = secondary(1, 1) });
+    try testing.expect(r3.capture != null);
+    try testing.expect(r3.input(sc2, .{ .context = .{ .x = 1, .y = 1 } }).consumed);
     try testing.expectEqual(@as(u32, 0), cap.calls);
 }
 

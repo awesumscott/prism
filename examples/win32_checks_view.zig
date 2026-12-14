@@ -525,6 +525,7 @@ pub const ChecksView = struct {
         self.c_tbl.control.on_keystroke = onTableKey;
         self.ctx_items = .{.{ .menu_item = .{ .label = "Copy &ID", .action = copyId, .ctx = self } }};
         self.ctx_menu = prism.ContextMenu.init(&self.ctx_items);
+        self.ctx_menu.right_button_activates = true; // the classic context-menu convention: a right-click on 'Copy ID' runs it
         self.ctx_row = null;
         self.ctx_requests = 0;
 
@@ -572,7 +573,7 @@ pub const ChecksView = struct {
             self.text("[17] ComboBox (below): the dropdown must open and show its items, with AND without the manifest (see the no-manifest exe)."),
             &self.combo.control,
             self.row(&.{self.button("Swap items (List + ComboBox)", swapItems)}),
-            self.text("[20] Right-click a row of the table above (or select one and press the Menu key / Shift+F10): 'Copy ID' puts its id on the clipboard. Ctrl+C in the cursor-page table or tree copies the cursor row."),
+            self.text("[20] Right-click a row of the table above (or select one and press the Menu key / Shift+F10): 'Copy ID' puts its id on the clipboard (a right-click on the open 'Copy ID' menu runs it too: this menu sets right_button_activates). Ctrl+C in the cursor-page table or tree copies the cursor row."),
         });
     }
 
@@ -1089,6 +1090,7 @@ test "table context request: a row pushes the Copy ID menu at the point and logs
     try testing.expect(v.c_tbl.requestContext(.at(2), 7, 9));
     try testing.expect(std.mem.find(u8, v.lastLog(), "table context request #1: row row-002 at (7,9)") != null);
     try testing.expect(v.layer.contains(&v.ctx_menu.control));
+    try testing.expect(v.ctx_menu.right_button_activates); // the gallery keeps right-click-runs-the-item
     try testing.expectEqual(@as(usize, 2), v.c_tbl.row_cursor.index()); // a right-clicked row is selected
     v.ctx_items[0].menu_item.action.?(v.ctx_items[0].menu_item.ctx);
     try testing.expect(std.mem.find(u8, v.lastLog(), "Copy ID: \"row-002\" -> clipboard") != null);
