@@ -941,13 +941,11 @@ OSC 52 like any terminal.
 | browser | the page's `prism_web.clipboard` import (ABI 5): `navigator.clipboard.writeText`, or the `onclipboard` hook; `unsupported` where the page has no async clipboard (an insecure context) | `.sent`: the write was issued; a browser grants it only inside a user gesture (a key or pointer handler) and a later refusal cannot come back to prism, so it is not confirmed |
 | Enix console, pixel desktop window, semantic, headless seams | none | n/a: `.unsupported` |
 
-Native lists and trees: a focused SysListView32 or SysTreeView32 receives its keys from the OS, not through the focus ring, so the pump offers
-an unmodified Ctrl+C to a focused `.table`'s or `.tree`'s `on_keystroke` as the chord Ctrl+C, the one the terminal delivers, and
-swallows it when the handler takes it (`win32_keys.dispatchChildChord`). One `on_keystroke` that copies the selected row
-serves both projections, and the browser's (Ctrl+letter is its control code there too). In the terminal the byte reaches
-`on_keystroke` only when it is not a quit key: `runApp`'s default `quit_keys` is empty, but a direct `terminal.runOpts` caller
-keeps `RunOptions`' `q`/Ctrl-C default and must narrow it. A row context menu ("Copy ID") is the same copy
-reached from a menu row: "Context requests" below.
+Native lists and trees: a focused SysListView32, SysTreeView32 or LISTBOX receives its keys from the OS, not through the focus ring, so the
+pump offers an unmodified Ctrl+C or Ctrl+Insert to a focused `.table`'s, `.tree`'s or `.listbox`'s control as the same chord the terminal
+delivers, and swallows it when the control takes it (`win32_keys.dispatchChildChord`, `listCopyChord`). The copy itself is built in:
+`List`, `TableView` and `TreeView` copy their selection (`Copy`, `on_copied`; `src/controls/copy.zig`), so an app writes no key handler;
+the result is `.ok` on this host. A row context menu ("Copy ID") is the same copy reached from a menu row: "Context requests" below.
 
 ## Context requests: the secondary press and the Menu key
 
