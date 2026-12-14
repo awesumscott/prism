@@ -47,16 +47,16 @@ per-instance hooks on `Control`.**
    translated by (`dx`, `dy`) and cut to `clip`. `ScrollViewer` returns its rect origin minus the scroll and
    its viewport less the gutter; the native `List` returns its row offset and inner field, as does any
    other control that paints arranged children displaced. The native `List` arranges only the rows of its
-   visible window, `nat_lh` apart from the window's first row (re-arranged when `win.top` moves: a layout
+   visible window, `geo.pitch` apart from the window's first row (re-arranged when `win.top` moves: a layout
    pass, a wheel, cursor-follow), and gives every other row an empty rect, so a row index of any size stays in
    the u16 pixel range (arranging all rows from row 0 saturated at about row 8191 at an 8-pixel line); the
    cell look arranges the rows that fit from the first and empties the rest, so a `List` shrunk below its
    rows leaves none below it. The window state (`top`, follow, wheel remainder, the arranged `[lo, hi)`) is
    one `scroll_cursor.RowWindow` shared by `List`, `TableView` and `TreeView`. `TableView` and `TreeView`
    arrange their visible rows where they are shown, in both looks (`TreeView`'s native rows sit at
-   `rect.y + pad + k * nat_lh`, `nat_lh` tall, indented per depth, so `shownRect` and the semantic mirror
+   `rect.y + geo.inset + k * geo.pitch`, `geo.pitch` tall, indented per depth, so `shownRect` and the semantic mirror
    publish the painted band), so they set no `content_view`; a `TableView` re-places its rows when a sort
-   reorders them (arrange is memoized, so nothing else would). Paint reads the pitch and column advance that
+   reorders them (arrange is memoized, so nothing else would). Paint reads the row geometry (`scroll_cursor.RowStack`: pitch, inset, header) and column advance that
    `measure` captured, so a click lands on the band that was painted even under an atlas layout context. A `TreeView` inside a scrolled `ScrollViewer` maps its click row from the
    point in its own space, which `hit_test.Hit` carries to `activate_at` (`handler_x`, `handler_y`: the point after every
    enclosing `content_view` shift, not the surface point). Two readers:
@@ -137,8 +137,8 @@ per-instance hooks on `Control`.**
      viewport less one line per page; the gutter becomes draggable through `on_pointer_event` in both looks
      (a press on the thumb grabs it where it was pressed, one on the track takes it by its middle, the end
      arrows step a line).
-   - `List`, `TableView`, `TreeView`: `activate_at` maps the click to a row (`scroll_cursor.rowAt`, one rule for all
-     three: rows start `lead` in from the top edge, `pitch` apart, from `win.top`) and selects it in the cell and
+   - `List`, `TableView`, `TreeView`: `activate_at` maps the click to a row (`RowStack.rowAt` / `rowAtOffset`, one rule for
+     all three: the captured stack's rows start `lead` in from the top edge, `step` apart, from `win.top`) and selects it in the cell and
      pixel looks alike; a `List` click on the already-selected row fires `on_confirm` (the second click of a
      Win32 LISTBOX); a `TableView` click on the header band sorts by the column under it.
    - `List`, `TableView`, `TreeView`: `on_wheel` moves `win.top` by rows and never the selection.

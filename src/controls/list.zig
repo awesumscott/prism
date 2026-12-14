@@ -69,11 +69,10 @@ pub const List = struct {
     /// enclosing scroll view), so `win.top` is consulted only by the native paintFn.
     win: scroll_cursor.RowWindow = .{},
     /// NATIVE pixel geometry captured by `measureFn` so `scrollToSelected` can size the row window without
-    /// a painter. `nat_lh == 0` ⇒ CELL mode (no pixel ctx): scrolling is a no-op (the cell render is whole).
-    ///   * `nat_lh`  — pixel row pitch (`LayoutContext.line_height`; the native paint advances rows by it).
-    ///   * `nat_pad` — `bevel_width + control_pad` (the sunken frame + interior inset, both sides).
-    nat_lh: u16 = 0,
-    nat_pad: u16 = 0,
+    /// a painter. `geo.pitch == 0` ⇒ CELL mode (no pixel ctx): scrolling is a no-op (the cell render is whole).
+    ///   * `geo.pitch` — pixel row pitch (`LayoutContext.line_height`; paint, hit-test and arrange all advance rows by it).
+    ///   * `geo.inset` — `bevel_width + control_pad` (the sunken frame + interior inset, both sides).
+    geo: scroll_cursor.RowStack = .{},
     /// Cell-mode cursor-follow: if set, `setSelected` calls `sv.ensureVisible` with the selected row's
     /// content-space coordinates so the enclosing viewport scrolls to keep the item visible. Wire this
     /// when wrapping a long List in a `ScrollViewer` for cell-mode scrolling — native mode has its own
@@ -219,7 +218,7 @@ pub const List = struct {
     fn onKeystroke(c: *Control, ks: Keystroke) bool {
         const self: *List = @fieldParentPtr("control", c);
         if (self.items.len == 0) return false;
-        if (scroll_cursor.stepRow(ks, self.selectedIndex(), self.items.len, if (self.nat_lh == 0) 0 else self.viewportRows())) |to| {
+        if (scroll_cursor.stepRow(ks, self.selectedIndex(), self.items.len, if (self.geo.pitch == 0) 0 else self.viewportRows())) |to| {
             if (to != self.selectedIndex()) self.setSelected(to, false);
             return true;
         }
@@ -259,29 +258,23 @@ pub const List = struct {
         // r.h-pad, pad = bevel_width+control_pad) so the field is tall enough for ALL rows — else the
         // last row falls past `inner_bottom` and clips (the metal "last item missing" bug). Also capture
         // the row pitch + inset so `scrollToSelected` can size the viewport without a painter.
-        if (ctx.pixel) |m| {
-            self.nat_pad = m.fieldInset();
-            self.nat_lh = ctx.line_height;
-            h +|= 2 *| self.nat_pad;
-        } else {
-            self.nat_lh = 0;
-            self.nat_pad = 0;
-        }
+        self.geo = scroll_cursor.RowStack.field(ctx);
+        h +|= 2 *| self.geo.inset;
         return .{ .w = w, .h = h };
     }
 
     /// Rows that fit in the NATIVE viewport: the inner field height (rect.h minus the frame inset on both
     /// sides) divided by the row pitch — matching how many rows `paintFn` draws before breaking. At least 1.
     fn viewportRows(self: *const List) usize {
-        if (self.nat_lh == 0) return self.rows.len; // cell mode: the render paints every row
-        return scroll_cursor.nativeRowsFit(self.control.rect.h, self.nat_pad, self.nat_lh);
+        if (self.geo.pitch == 0) return self.rows.len; // cell mode: the render paints every row
+        return self.geo.rowsFit(self.control.rect.h);
     }
 
     /// NATIVE only: shift `win.top` so the selected row stays within the visible window (cursor-follow,
     /// mirroring `TableView.scrollToCursor`). No-op in CELL mode (the render paints every row) or before the
     /// first layout (rect.h == 0). Driven off `selectedIndex()` so a signal-driven selection follows too.
     fn scrollToSelected(self: *List) void {
-        if (self.nat_lh == 0 or self.control.rect.h == 0) return;
+        if (self.geo.pitch == 0 or self.control.rect.h == 0) return;
         const sel = self.selectedIndex() orelse return;
         self.win.followNow(sel, self.viewportRows());
         self.layoutRows(self.control.rect);
@@ -291,7 +284,7 @@ pub const List = struct {
     /// first layout, a resize, a selection a bound signal moved). A wheel moves `win.top` without the
     /// selection, and the layout that follows must leave it there.
     fn followIfChanged(self: *List) void {
-        if (self.nat_lh == 0 or self.control.rect.h == 0) return;
+        if (self.geo.pitch == 0 or self.control.rect.h == 0) return;
         const sel = self.selectedIndex() orelse return;
         self.win.followIfChanged(sel, self.viewportRows());
     }
@@ -300,16 +293,16 @@ pub const List = struct {
     /// window of its own (it paints every row), so it declines and the enclosing ScrollViewer takes it.
     fn onWheel(c: *Control, ev: pointer.WheelEvent) bool {
         const self: *List = @fieldParentPtr("control", c);
-        if (self.nat_lh == 0 or self.control.rect.h == 0) return false;
-        if (!self.win.wheel(ev, self.rows.len, self.viewportRows(), self.nat_lh)) return false;
+        if (self.geo.pitch == 0 or self.control.rect.h == 0) return false;
+        if (!self.win.wheel(ev, self.rows.len, self.viewportRows(), self.geo.pitch)) return false;
         self.layoutRows(self.control.rect);
         self.control.invalidate(.visual);
         return true;
     }
 
     /// Arrange the rows of the window and give every other row an EMPTY rect (which covers nothing), in both
-    /// looks. NATIVE: rows `[win.top, win.top + viewportRows)` at `final.y + (i - win.top) * nat_lh` (relative
-    /// to the window, so a row index of any size stays inside the u16 pixel range; an absolute `i * nat_lh`
+    /// looks. NATIVE: rows `[win.top, win.top + viewportRows)` at `final.y + (i - win.top) * geo.pitch` (relative
+    /// to the window, so a row index of any size stays inside the u16 pixel range; an absolute `i * geo.pitch`
     /// saturated past row ~8191 and every later row hit-tested as the List). CELL: from row 0 down while a
     /// cell line is left, so a List shrunk below its rows does not leave the later rows at stale rects drawn
     /// past its bottom. Re-run whenever the window moves (arrange, wheel, cursor-follow); only the old and new
@@ -318,13 +311,13 @@ pub const List = struct {
         const n = self.kids.len;
         var lo: usize = 0;
         var hi: usize = 0;
-        if (self.nat_lh != 0) {
+        if (self.geo.pitch != 0) {
             lo = @min(self.win.top, n);
             hi = @min(n, lo +| self.viewportRows());
-            var y = final.y;
+            const content = self.geo.content(); // kids sit in content space: `contentViewFn` adds the frame inset
             for (lo..hi) |i| {
-                self.kids[i].arrange(.{ .x = final.x, .y = y, .w = final.w, .h = self.nat_lh });
-                y +|= self.nat_lh;
+                const y: u16 = @intCast(@min(content.bandTop(final, i - lo), std.math.maxInt(u16)));
+                self.kids[i].arrange(.{ .x = final.x, .y = y, .w = final.w, .h = self.geo.pitch });
             }
         } else {
             var y = final.y;
@@ -352,18 +345,9 @@ pub const List = struct {
     /// it (`on_confirm`), as a second click does in a LISTBOX. A click that lands on no row is not taken.
     fn onPointer(c: *Control, _: u16, y: u16, _: core.CapSet) bool {
         const self: *List = @fieldParentPtr("control", c);
-        const row = scroll_cursor.rowAt(self.control.rect, y, self.rowLead(), self.rowPitch(), &self.win, self.viewportRows(), self.rows.len) orelse return false;
+        const row = self.geo.rowAt(self.control.rect, y, &self.win, self.viewportRows(), self.rows.len) orelse return false;
         self.setSelected(row, self.selectedIndex() == row);
         return true;
-    }
-
-    /// Row geometry shared by the click and the context request: rows begin `lead` units in and are `pitch` apart.
-    fn rowLead(self: *const List) usize {
-        return if (self.nat_lh != 0) self.nat_pad else 0;
-    }
-
-    fn rowPitch(self: *const List) usize {
-        return if (self.nat_lh != 0) self.nat_lh else 1;
     }
 
     /// The ONE model step of a context request, for every projection: a right-clicked row is selected, then the
@@ -394,7 +378,7 @@ pub const List = struct {
         }
         const shown = core.shownRect(&self.control) orelse return self.requestContext(null, req.x, req.y);
         if (req.y < shown.y) return self.requestContext(null, req.x, req.y);
-        const row = scroll_cursor.rowAtOffset(req.y - shown.y, self.rowLead(), self.rowPitch(), self.win.top, self.viewportRows(), self.rows.len);
+        const row = self.geo.rowAtOffset(req.y - shown.y, self.win.top, self.viewportRows(), self.rows.len);
         return self.requestContext(row, req.x, req.y);
     }
 
@@ -445,10 +429,10 @@ pub const List = struct {
     fn contentViewFn(c: *const Control) core.ContentView {
         const self: *const List = @fieldParentPtr("control", c);
         const r = c.rect;
-        if (self.nat_lh == 0) return .{ .dx = 0, .dy = 0, .clip = r };
-        const pad: u16 = self.nat_pad;
+        if (self.geo.pitch == 0) return .{ .dx = 0, .dy = 0, .clip = r };
+        const pad: u16 = self.geo.inset;
         const inner_h: u16 = r.h -| 2 *| pad;
-        const whole: u16 = @intCast(@min(self.viewportRows() * self.nat_lh, inner_h));
+        const whole: u16 = @intCast(@min(self.viewportRows() * self.geo.pitch, inner_h));
         return .{
             .dx = pad,
             .dy = pad,
@@ -516,26 +500,22 @@ pub const List = struct {
 
         // 2) Rows, one pixel-line-height apart, inset by the bevel + pad. The selected row gets an accent
         //    fill (the selection highlight) with the bg color inked over it; others ink fg over bg.
-        // The pitch layout captured (`measureFn`), so a painted row sits where its control was arranged (an atlas
-        // layout context's line height is not the painter font's); the painter's own only when never measured.
-        const lh: u32 = if (self.nat_lh > 0) self.nat_lh else painter.ps.metrics.line_height;
-        const x0 = inner.x;
-        const inner_right = inner.x +| inner.w;
-        const inner_bottom = inner.y +| inner.h;
+        // The geometry layout captured (`measureFn`), so a painted row sits where its control was arranged and
+        // hit-tests (an atlas layout context's line height is not the painter font's); the painter's own only when
+        // never measured.
+        const geo: scroll_cursor.RowStack = if (self.geo.native()) self.geo else .{ .pitch = painter.ps.metrics.line_height, .inset = @intCast(inner.x -| r.x) };
         const sel_idx = self.selectedIndex();
 
         // VIRTUALIZED: the visible window starts at `win.top` (cursor-follow keeps the selection inside
-        // it — synced in arrange / setSelected). Display row `i` paints at `inner.y + (i - win.top)×lh`.
+        // it — synced in arrange / setSelected). Display row `i` paints at the band of slot `i - win.top`.
         var i: usize = self.win.top;
         while (i < self.rows.len) : (i += 1) {
-            const rel: u32 = @intCast(i - self.win.top);
-            const ty = inner.y +| rel *| lh;
-            if (ty +| lh > inner_bottom) break; // past the inner field
+            const band = geo.rowRect(scroll_cursor.rectOf(r), i - self.win.top) orelse break; // past the inner field
             const is_sel = sel_idx != null and i == sel_idx.?;
             // Focused: accent-filled highlight row spanning the inner width. Unfocused: accent ink only.
             const cue = c.rowCue(is_sel, painter.ps.host_focused);
-            painter.rowBand(theme, .{ .x = x0, .y = ty, .w = inner_right -| x0, .h = lh }, cue);
-            painter.rowText(theme, x0, ty, self.items[i], cue);
+            painter.rowBand(theme, .{ .x = band.x, .y = band.y, .w = band.w, .h = band.h }, cue);
+            painter.rowText(theme, band.x, band.y, self.items[i], cue);
         }
     }
 };
@@ -1059,8 +1039,8 @@ test "List native viewport: viewportRows = inner_h / line_height (native); cell 
     // Native (font8x8): pad=6, lh=8. rect.h=40 → inner_h=28 → 3 rows fit.
     _ = list.control.measure(.{ .w = 200, .h = 40 }, nativeCtx());
     list.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 40 };
-    try testing.expectEqual(@as(u16, 8), list.nat_lh);
-    try testing.expectEqual(@as(u16, 6), list.nat_pad);
+    try testing.expectEqual(@as(u16, 8), list.geo.pitch);
+    try testing.expectEqual(@as(u16, 6), list.geo.inset);
     try testing.expectEqual(@as(usize, 3), list.viewportRows());
 }
 
@@ -1110,8 +1090,8 @@ test "List native virt: a list shorter than the viewport never scrolls (win.top 
 test "List native virt: an empty list does not scroll or panic (win.top stays 0)" {
     var fba = std.heap.FixedBufferAllocator.init(&[_]u8{});
     var list = try List.init(fba.allocator(), &.{});
-    list.nat_lh = 8; // pretend native; no rows, no selection
-    list.nat_pad = 6;
+    list.geo.pitch = 8; // pretend native; no rows, no selection
+    list.geo.inset = 6;
     list.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 40 };
     list.scrollToSelected(); // must be a no-op (selectedIndex() is null)
     try testing.expectEqual(@as(usize, 0), list.win.top);
@@ -1503,6 +1483,37 @@ test "List native: paint and arrange read the row pitch layout measured, not the
     try testing.expect(ps.get(8, band.y - 1) != accent);
 }
 
+test "List native: the painted band, the click and the arranged rect of a row agree under a taller layout line height (01M9V1JDS)" {
+    const ga = @import("../render/glyph_atlas.zig");
+    const hit_test = @import("../input/hit_test.zig");
+    var at = ga.test_atlas;
+    at.line_height = 12; // an atlas taller than the painter's 8px font
+    var actx = pixel_surface.AtlasContext{ .atlas = &at };
+    var lctx = pixel_surface.atlasLayoutContext(&at, &actx);
+    lctx.pixel = &native_pm;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var list = try List.init(arena.allocator(), &.{ "one", "two", "three", "four" });
+    list.control.focused = true;
+    _ = list.control.measure(.{ .w = 160, .h = 96 }, lctx);
+    list.control.arrange(.{ .x = 0, .y = 0, .w = 160, .h = 96 });
+    list.setSelected(2, false);
+    var ps = try PixelSurface.init(testing.allocator, 160, 96);
+    defer ps.deinit(testing.allocator);
+    ps.host_focused = true;
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 96 });
+    list.control.paint(&painter, list.control.rect, &pxt.native_theme);
+    const band = pxt.colorBand(&ps, 150, pxt.rgbaOf(.yellow, true)).?;
+    const rect = core.shownRect(list.kids[2]).?;
+    try testing.expectEqual(@as(u32, rect.y), band[0]);
+    try testing.expectEqual(@as(u32, rect.y) + rect.h, band[1]);
+    for ([_]u32{ band[0], band[1] - 1 }) |y| {
+        list.setSelected(0, false);
+        _ = hit_test.pointerDown(&list.control, 150, @intCast(y), .{});
+        try testing.expectEqual(@as(?usize, 2), list.selectedIndex());
+    }
+}
+
 // ── 01M970B8P: one stepRow, one selection source, a context request ────────────────────────────────
 
 var conf_idx: ?usize = null;
@@ -1563,8 +1574,8 @@ test "List: a native window pages by the viewport less a row" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     var list = try List.init(arena.allocator(), &.{ "a", "b", "c", "d", "e", "f", "g", "h", "i", "j" });
-    list.nat_lh = 10;
-    list.nat_pad = 2;
+    list.geo.pitch = 10;
+    list.geo.inset = 2;
     list.control.rect = .{ .x = 0, .y = 0, .w = 50, .h = 44 }; // (44 - 4) / 10 = 4 rows
     list.setSelected(0, false);
     try testing.expect(list.control.keystroke(Keystroke.key(.page_down)));

@@ -253,6 +253,13 @@ pub const ColorPicker = struct {
             // The selected swatch gets an accent focus ring (the selection cue).
             if (i == sel_idx) {
                 painter.focusRing(sw, accent, m.focus_ring_inset);
+                // The keyboard-focus cue (01M9V1JDR): the selection ring marks the swatch focused or not, so a focus-lit
+                // picker adds a second, bg-inked ring just inside it.
+                const pull: u32 = 2 *| (@as(u32, m.focus_ring_inset) + 1);
+                if (sw.w > pull and sw.h > pull) {
+                    const inner = PixelRect{ .x = sw.x +| pull / 2, .y = sw.y +| pull / 2, .w = sw.w - pull, .h = sw.h - pull };
+                    painter.focusCueInk(c, theme, inner, m, .bg);
+                }
             }
         }
     }

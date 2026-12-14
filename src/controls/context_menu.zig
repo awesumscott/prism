@@ -61,6 +61,9 @@
 //! fires it under `invoke_caps` and closes the whole cascade. Rows are in the menu's own unit
 //! (`unit()`): the pointer arrives menu-local in cells for the cell projection and in pixels for a pixel host, and
 //! `rowAt` maps it with that unit's `boxInset` and `line_height`. The native `TrackPopupMenuEx` menu owns its own pointer.
+//! A right-click on the open menu is swallowed unless `right_button_activates` (default false) is set, which makes the
+//! secondary button act as the primary and passes `TPM_RIGHTBUTTON` on win32; a context request (the browser's
+//! `contextmenu`) landing on the open menu is always consumed (01M9SY30V).
 //! **Dismiss contract** (host-owned): identical to `Popup` — Escape pops, an outside-click closes. The
 //! outside-click half is opt-in on the layer: `layer.setDismissOnOutside(&menu.control, true)` makes the
 //! `PointerRouter` close the menu (and its cascade, which inherits the flag) on a press that misses every entry.
@@ -80,6 +83,7 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const sem_items = @import("sem_items.zig");
+const scroll_cursor = @import("scroll_cursor.zig");
 const Keystroke = core.Keystroke;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
@@ -195,6 +199,12 @@ pub const ContextMenu = struct {
     control: Control,
     /// The menu entries, top→bottom. Caller-owned, must outlive the menu.
     items: []const Item,
+    /// Whether the secondary (right) button works the menu like the primary. Default false: a right-click on the open
+    /// menu is swallowed (nothing runs, the menu stays open), like Windows 11's own menus. True is the classic
+    /// context-menu convention: a right-button release over a leaf fires it, a right-press over a branch opens it, and
+    /// win32 passes `TPM_RIGHTBUTTON`. A cascade child inherits its parent's value. `init` sets it false;
+    /// `resetForOpen` leaves it.
+    right_button_activates: bool = false,
     /// The currently-highlighted row index (the keyboard cursor). Starts on the first selectable row.
     highlight: usize = 0,
     /// Set true by `activate` when a leaf fires — the host reads it, then pops + clears the overlay.
@@ -228,8 +238,10 @@ pub const ContextMenu = struct {
     invoke_caps: CapSet = .{},
     /// Screen bounds a keyboard-opened submenu is clamped to (recorded by `open`/`openSubmenu`).
     bounds: Size = .{ .w = 0xFFFF, .h = 0xFFFF },
-    /// The unit this menu was sized in at `open` (its anchor's context). A cascade child opens before anything has
-    /// measured this menu, when `control.last_ctx` is still unset, so it sizes in this, not in cells.
+    /// The unit this menu was sized in at `open`/`openIn` (the anchor's or the given context); public, read via
+    /// `unit()` and set by `open`, `openIn` and the cascade (`child.open_ctx = self.unit()`). A cascade child opens
+    /// before anything has measured this menu, when `control.last_ctx` is still unset, so it sizes in this, not in
+    /// cells. A host that places a child itself (the C ABI) may set it before pushing the child.
     open_ctx: core.LayoutContext = core.layout.cell,
     /// How Right/Enter on a branch gets the child's storage — the host's call, since the host owns it
     /// (`Cascade` for a Zig host; the C ABI supplies its per-row Node). null ⇒ a branch can't be entered
@@ -272,7 +284,7 @@ pub const ContextMenu = struct {
     /// value, copying it into a field or an arena slot, all need nothing further.
     pub fn init(items: []const Item) ContextMenu {
         return .{
-            .control = .{ .vtable = &vtable, .role = .list, .on_keystroke = onKeystrokeFn, .on_pointer_event = onPointerFn },
+            .control = .{ .vtable = &vtable, .role = .list, .on_keystroke = onKeystrokeFn, .on_pointer_event = onPointerFn, .on_context_request = onContextRequestFn },
             .items = items,
             .highlight = firstSelectableOf(items),
         };
@@ -363,17 +375,10 @@ pub const ContextMenu = struct {
             // The row's rect, where `renderFn` / `paintFn` draw it: inside the `boxInset` border, one
             // `line_height` per item (separators take a row too), in this menu's own unit. Without it a
             // stub's rect is empty and a rect-reading host (the web mirror) puts the element at the menu's corner.
-            const u = self.unit();
-            const inset: u16 = u.boxInset();
-            const lh: u16 = @max(1, u.line_height);
+            const geo = self.rowGeo();
             const mr = self.control.rect;
-            const row_y = mr.y +| inset +| @as(u16, @intCast(@min(item_index, 0xFFFF))) *| lh;
-            const row_rect: Rect = if (mr.w > 2 *| inset and row_y +| lh <= mr.y +| mr.h -| inset) .{
-                .x = mr.x +| inset,
-                .y = row_y,
-                .w = mr.w -| 2 *| inset,
-                .h = lh,
-            } else .{};
+            const band = geo.rowRect(mr, item_index);
+            const row_rect: Rect = if (mr.w > 2 *| geo.inset) band orelse .{} else .{};
 
             const highlighted = item_index == self.highlight;
             self.sem_nodes[n] = Control{
@@ -450,13 +455,16 @@ pub const ContextMenu = struct {
     /// `error.AlreadyOpen` if this menu is already in the layer (`close` or `resetForOpen` first to reopen
     /// elsewhere); `error.Full` past `MAX_OVERLAYS`.
     pub fn open(self: *ContextMenu, layer: *OverlayLayer, anchor: ?*const Control, ax: u16, ay: u16) OverlayLayer.OpenError!void {
-        return self.openIn(layer, anchor, unitOf(anchor), ax, ay);
+        return self.openIn(layer, anchor, ax, ay, unitOf(anchor));
     }
 
-    /// `open` with the sizing unit given: the menu's text, rows and border are `ctx` quantities and its pointer
-    /// handler reads `ctx` too. For a host whose anchor is null (the projected root, whatever it is) yet whose
-    /// surface is not cells: the C ABI passes its pixel session's `LayoutContext`.
-    pub fn openIn(self: *ContextMenu, layer: *OverlayLayer, anchor: ?*const Control, ctx: core.LayoutContext, ax: u16, ay: u16) OverlayLayer.OpenError!void {
+    /// `open` with the sizing unit given. Public API (parameter order matches `Popup.openIn`): the menu's text,
+    /// rows and border are `ctx` quantities (cells for `core.layout.cell`, pixels for a pixel context), `(ax, ay)`
+    /// is in the same unit, and the menu's pointer handler reads `ctx` too (recorded in `open_ctx`, read back by
+    /// `unit()`). Same errors as `open`. Callers: `open` (with the anchor's unit) and the C ABI's
+    /// `prism_contextmenu_open`, whose anchor is null (the projected root, whatever it is) yet whose surface is not
+    /// cells, so it passes its pixel session's `LayoutContext`.
+    pub fn openIn(self: *ContextMenu, layer: *OverlayLayer, anchor: ?*const Control, ax: u16, ay: u16, ctx: core.LayoutContext) OverlayLayer.OpenError!void {
         const bounds = layer.bounds orelse return error.NoBounds;
         _ = try layer.push(&self.control, rectForIn(self.items, ctx, ax, ay, bounds), anchor);
         self.layer = layer;
@@ -536,28 +544,40 @@ pub const ContextMenu = struct {
     /// overflow the right edge it falls back to the left of the parent. The y is the branch row's y.
     /// `parent_rect` is the absolute rect this ContextMenu is rendered at (from the overlay entry).
     pub fn subRectFor(child_items: []const Item, parent_rect: Rect, row_idx: usize, bounds: Size) Rect {
-        return subRectForIn(child_items, core.layout.cell, parent_rect, row_idx, bounds);
+        return subRectForIn(child_items, core.layout.cell, scroll_cursor.RowStack.box(core.layout.cell), parent_rect, row_idx, bounds);
     }
 
-    /// The unit this menu is sized in: what it was last measured under, else what it was opened in.
+    /// The unit this menu is sized in: what it was last measured under, else what it was opened in (`open_ctx`).
+    /// Public: `rowAt`, painting and the cascade read it, and a host that places or hit-tests the menu itself (the
+    /// C ABI, via `prism_contextmenu_*`) must use it so its rows agree with the menu's (cells or pixels).
     pub fn unit(self: *const ContextMenu) core.LayoutContext {
         return self.control.last_ctx orelse self.open_ctx;
     }
 
+    /// The row geometry of this menu: the one stack its paint, `rowAt` and semantic stub rects all derive their bands
+    /// from. It is taken from `unit()`, the layout context captured at measure (else at open), never from the
+    /// painter's font, whose line height an atlas layout context need not share. Rows are items, separators
+    /// included (a separator is a row whose ink is a rule).
+    fn rowGeo(self: *const ContextMenu) scroll_cursor.RowStack {
+        return scroll_cursor.RowStack.box(self.unit());
+    }
+
     /// `subRectFor` for a child of this menu's highlighted branch, in this menu's own unit (pixels when it was
-    /// opened under a pixel anchor) — the form a host that places the child itself (the C ABI) takes.
+    /// opened under a pixel anchor) — the form a host that places the child itself (the C ABI) takes. Public: the
+    /// child's rect is in the same unit as `parent_rect` and `bounds`, and the child is sized at this menu's
+    /// current `highlight` row.
     pub fn subRectOf(self: *const ContextMenu, child_items: []const Item, parent_rect: Rect, bounds: Size) Rect {
-        return subRectForIn(child_items, self.unit(), parent_rect, self.highlight, bounds);
+        return subRectForIn(child_items, self.unit(), self.rowGeo(), parent_rect, self.highlight, bounds);
     }
 
     /// `subRectFor` in `ctx`'s unit (a menu opened under a pixel anchor cascades in pixels).
-    fn subRectForIn(child_items: []const Item, ctx: core.LayoutContext, parent_rect: Rect, row_idx: usize, bounds: Size) Rect {
+    fn subRectForIn(child_items: []const Item, ctx: core.LayoutContext, parent_geo: scroll_cursor.RowStack, parent_rect: Rect, row_idx: usize, bounds: Size) Rect {
         // `rectFor` clamps the child back onto the screen, so its x says nothing about overflow: test the
         // UNCLAMPED right edge (parent's right edge + the child's width) instead.
         const child_w = rectForIn(child_items, ctx, 0, 0, bounds).w;
         const unclamped_right = @as(u32, parent_rect.x) + parent_rect.w + child_w;
         // The branch row's absolute y: border + row_idx rows + parent top.
-        const row_y: u16 = parent_rect.y +| ctx.boxInset() +| @as(u16, @intCast(@min(row_idx, 0xFFFD))) *| ctx.line_height;
+        const row_y: u16 = @intCast(@min(parent_geo.bandTop(parent_rect, row_idx), std.math.maxInt(u16)));
         // Prefer opening to the right of the parent.
         const ax_right: u16 = parent_rect.x +| parent_rect.w;
         // If right-side overflow AND there's enough room on the left, flip.
@@ -629,6 +649,7 @@ pub const ContextMenu = struct {
         child.parent_menu = self;
         self.open_child = child;
         child.invoke_caps = self.invoke_caps;
+        child.right_button_activates = self.right_button_activates;
         child.open_ctx = self.unit();
         child.bounds = bounds;
         child.submenu = self.submenu;
@@ -778,12 +799,11 @@ pub const ContextMenu = struct {
     /// draws them), in the menu's own `unit()`: cells under the cell look, pixels under a pixel host.
     fn rowAt(self: *const ContextMenu, lx: i32, ly: i32) ?usize {
         const r = self.control.rect;
-        const u = self.unit();
-        const inset: i32 = u.boxInset();
-        const lh: i32 = @max(1, u.line_height);
-        if (lx < inset or lx >= @as(i32, r.w) - inset or ly < inset or ly >= @as(i32, r.h) - inset) return null;
-        const row: usize = @intCast(@divTrunc(ly - inset, lh));
-        if (row >= self.items.len) return null;
+        const geo = self.rowGeo();
+        const inset: i32 = geo.inset;
+        if (lx < inset or lx >= @as(i32, r.w) - inset or ly < 0) return null;
+        const row = geo.rowAtOffset(@intCast(ly), 0, self.items.len, self.items.len) orelse return null;
+        _ = geo.rowRect(.{ .x = 0, .y = 0, .w = r.w, .h = r.h }, row) orelse return null; // an unpainted partial band is no row
         return row;
     }
 
@@ -809,7 +829,7 @@ pub const ContextMenu = struct {
                 return true;
             },
             .down => {
-                if (ev.button != .primary) return true;
+                if (!self.takesButton(ev.button)) return true;
                 const rw = row orelse return true;
                 if (!self.items[rw].selectable()) return true;
                 self.highlight = rw;
@@ -818,7 +838,7 @@ pub const ContextMenu = struct {
                 return true;
             },
             .up => {
-                if (ev.button != .primary or ev.synthetic) return true;
+                if (!self.takesButton(ev.button) or ev.synthetic) return true;
                 const rw = row orelse return true;
                 const it = self.items[rw];
                 if (!it.selectable() or it.isBranch()) return true;
@@ -828,6 +848,19 @@ pub const ContextMenu = struct {
             },
             .leave => return false,
         }
+    }
+
+    /// Whether a pointer button works the menu: the primary always, the secondary only under `right_button_activates`.
+    fn takesButton(self: *const ContextMenu, b: pointer_mod.Button) bool {
+        return b == .primary or (b == .secondary and self.right_button_activates);
+    }
+
+    /// A context request (the browser's `contextmenu`, a cell/pixel right-click) landing on an open menu is always
+    /// consumed, so no browser or host menu opens over this one, whatever `right_button_activates` says.
+    fn onContextRequestFn(c: *Control, req: core.ContextRequest) bool {
+        _ = c;
+        _ = req;
+        return true;
     }
 
     fn openFromKeyboard(self: *ContextMenu) bool {
@@ -928,16 +961,18 @@ pub const ContextMenu = struct {
 
         // 2) Rows: one pixel-line-height apart, inset by the bevel + pad. A separator is an etched 1px rule;
         //    the highlighted row gets an accent fill with bg-inked text; others ink fg over bg.
-        const pad = inner.x -| r.x;
-        const lh = @as(u32, painter.ps.metrics.line_height);
-        const x0 = inner.x;
-        const inner_right = r.x +| r.w -| pad;
-        const inner_bottom = r.y +| r.h -| pad;
+        // The geometry the layout unit captured (see `rowGeo`), so a painted row sits where `rowAt` and the stubs
+        // put it; the painter's own only for a menu that was never measured nor opened in a pixel unit.
+        const geo: scroll_cursor.RowStack = if (self.unit().pixel != null) self.rowGeo() else .{ .pitch = painter.ps.metrics.line_height, .inset = @intCast(inner.x -| r.x) };
+        const lh: u32 = geo.pitch;
+        const pr = scroll_cursor.rectOf(r);
 
         var row: usize = 0;
         for (self.items) |it| {
-            const ty = r.y +| pad +| @as(u32, @intCast(row)) *| lh;
-            if (ty +| lh > inner_bottom) break; // past the inner field
+            const band = geo.rowRect(pr, row) orelse break; // past the inner field
+            const ty: u32 = band.y;
+            const x0: u32 = band.x;
+            const inner_right: u32 = @as(u32, band.x) + band.w;
             if (it.menu_item.isSeparator()) {
                 // an etched 1px rule across the interior (dark wall traced by a lit wall).
                 const sy = ty +| lh / 2;
@@ -1947,6 +1982,141 @@ test "ContextMenu pointer: a press+release on a leaf fires it and closes the cas
     try testing.expect(res.consumed);
 }
 
+fn clickAs(router: *pointer_mod.PointerRouter, scene: pointer_mod.Scene, x: i32, y: i32, b: pointer_mod.Button) pointer_mod.Result {
+    _ = router.input(scene, .{ .move = .{ .x = x, .y = y } });
+    const d = router.input(scene, .{ .down = .{ .x = x, .y = y, .button = b } });
+    const u = router.input(scene, .{ .up = .{ .x = x, .y = y, .button = b } });
+    return .{ .hit = u.hit orelse d.hit, .consumed = d.consumed or u.consumed, .hover_changed = d.hover_changed or u.hover_changed };
+}
+
+test "ContextMenu pointer (cell): a right-click on a leaf is swallowed by default; right_button_activates makes it fire and close (01M9SY30V)" {
+    var root = ContextMenu.init(&.{});
+    const items = sampleItems();
+    var cm = ContextMenu.init(&items);
+    var layer = OverlayLayer{};
+    const r = try pointerMenuScene(&cm, &layer, &root.control, &items);
+    var router = pointer_mod.PointerRouter{};
+    const scene = pointer_mod.Scene{ .root = &root.control, .overlay = &layer };
+    cm_fired = 0;
+    const res = clickAs(&router, scene, r.x + 2, r.y + 2, .secondary);
+    try testing.expect(res.consumed);
+    try testing.expectEqual(@as(u32, 0), cm_fired);
+    try testing.expectEqual(@as(usize, 1), layer.count);
+    cm.right_button_activates = true;
+    _ = clickAs(&router, scene, r.x + 2, r.y + 2, .secondary);
+    try testing.expectEqual(@as(u32, 1), cm_fired);
+    try testing.expectEqual(@as(usize, 0), layer.count);
+}
+
+test "ContextMenu pointer (pixel): a right-click on a leaf is swallowed by default; right_button_activates makes it fire and close (01M9SY30V)" {
+    var root = ContextMenu.init(&.{});
+    const items = sampleItems();
+    var cm = ContextMenu.init(&items);
+    var layer = OverlayLayer{};
+    layer.bounds = .{ .w = 600, .h = 400 };
+    const pm = core.PixelMetrics{};
+    const wide = core.LayoutContext{
+        .textWidthFn = struct {
+            fn tw(_: ?*const anyopaque, str: []const u8) u16 {
+                return 8 * unicode.displayWidth(str);
+            }
+        }.tw,
+        .line_height = 16,
+        .pixel = &pm,
+    };
+    var anchor = ContextMenu.init(&items);
+    anchor.control.last_ctx = wide;
+    try cm.open(&layer, &anchor.control, 40, 30);
+    const r = layer.entries[0].rect;
+    cm.control.arrange(r);
+    var router = pointer_mod.PointerRouter{};
+    const scene = pointer_mod.Scene{ .root = &root.control, .overlay = &layer };
+    const y: i32 = r.y + wide.boxInset() + 16 + 4; // row 1, "Copy"
+    cm_fired = 0;
+    const res = clickAs(&router, scene, r.x + 12, y, .secondary);
+    try testing.expect(res.consumed);
+    try testing.expectEqual(@as(u32, 0), cm_fired);
+    try testing.expectEqual(@as(usize, 1), layer.count);
+    cm.right_button_activates = true;
+    _ = clickAs(&router, scene, r.x + 12, y, .secondary);
+    try testing.expectEqual(@as(u32, 1), cm_fired);
+    try testing.expectEqual(@as(usize, 0), layer.count);
+}
+
+var cm_ctx_under: u32 = 0;
+fn underContext(_: *Control, _: core.ContextRequest) bool {
+    cm_ctx_under += 1;
+    return true;
+}
+
+test "ContextMenu pointer: right_button_activates with the browser's contextmenu AFTER the release fires once and reopens nothing (01M9SY30V)" {
+    var root = ContextMenu.init(&.{});
+    root.control.on_context_request = underContext;
+    const items = sampleItems();
+    var cm = ContextMenu.init(&items);
+    var layer = OverlayLayer{};
+    const r = try pointerMenuScene(&cm, &layer, &root.control, &items);
+    root.control.arrange(.{ .x = 0, .y = 0, .w = 80, .h = 30 });
+    cm.right_button_activates = true;
+    var router = pointer_mod.PointerRouter{ .synth_context = false };
+    const scene = pointer_mod.Scene{ .root = &root.control, .overlay = &layer };
+    cm_fired = 0;
+    cm_ctx_under = 0;
+    const x = r.x + 2;
+    const y = r.y + 2;
+    _ = router.input(scene, .{ .move = .{ .x = x, .y = y } });
+    _ = router.input(scene, .{ .down = .{ .x = x, .y = y, .button = .secondary } });
+    _ = router.input(scene, .{ .up = .{ .x = x, .y = y, .button = .secondary } });
+    try testing.expectEqual(@as(usize, 0), layer.count);
+    const c = router.input(scene, .{ .context = .{ .x = x, .y = y } });
+    try testing.expect(c.consumed);
+    try testing.expectEqual(@as(u32, 1), cm_fired);
+    try testing.expectEqual(@as(u32, 0), cm_ctx_under);
+}
+
+test "ContextMenu pointer: a right-button press on a branch opens it only under right_button_activates (01M9SY30V)" {
+    const bounds = Size{ .w = 60, .h = 20 };
+    var root = ContextMenu.init(&.{});
+    var cm = ContextMenu.init(&branch_items_global);
+    var cascade = ContextMenu.Cascade(2){};
+    cm.submenu = cascade.hook();
+    var layer = OverlayLayer{};
+    layer.bounds = bounds;
+    try cm.open(&layer, null, 2, 2);
+    const r = ContextMenu.rectFor(&branch_items_global, 2, 2, bounds);
+    cm.control.arrange(r);
+    var router = pointer_mod.PointerRouter{};
+    const scene = pointer_mod.Scene{ .root = &root.control, .overlay = &layer };
+    _ = router.input(scene, .{ .down = .{ .x = r.x + 2, .y = r.y + 1, .button = .secondary } });
+    try testing.expectEqual(@as(usize, 1), layer.count);
+    _ = router.input(scene, .{ .up = .{ .x = r.x + 2, .y = r.y + 1, .button = .secondary } });
+    cm.right_button_activates = true;
+    _ = router.input(scene, .{ .down = .{ .x = r.x + 2, .y = r.y + 1, .button = .secondary } });
+    try testing.expectEqual(@as(usize, 2), layer.count);
+    try testing.expect(cascade.children[0].right_button_activates); // the cascade child inherits the flag
+}
+
+test "ContextMenu pointer: a context request on the open menu is consumed, flag or not (01M9SY30V)" {
+    var root = ContextMenu.init(&.{});
+    const items = sampleItems();
+    var cm = ContextMenu.init(&items);
+    var layer = OverlayLayer{};
+    const r = try pointerMenuScene(&cm, &layer, &root.control, &items);
+    var router = pointer_mod.PointerRouter{};
+    const scene = pointer_mod.Scene{ .root = &root.control, .overlay = &layer };
+    try testing.expect(router.input(scene, .{ .context = .{ .x = r.x + 2, .y = r.y + 2 } }).consumed);
+    cm.right_button_activates = true;
+    try testing.expect(router.input(scene, .{ .context = .{ .x = r.x + 2, .y = r.y + 2 } }).consumed);
+    try testing.expectEqual(@as(usize, 1), layer.count);
+    // the browser's `contextmenu` follows the secondary PRESS (Chromium on Linux: before the release) while the menu holds that
+    // press's capture; it is consumed then too
+    cm.right_button_activates = false;
+    _ = router.input(scene, .{ .down = .{ .x = r.x + 2, .y = r.y + 2, .button = .secondary } });
+    try testing.expect(router.input(scene, .{ .context = .{ .x = r.x + 2, .y = r.y + 2 } }).consumed);
+    _ = router.input(scene, .{ .up = .{ .x = r.x + 2, .y = r.y + 2, .button = .secondary } });
+    try testing.expectEqual(@as(usize, 1), layer.count);
+}
+
 test "ContextMenu pointer: hover moves the highlight, over a separator it stays" {
     var root = ContextMenu.init(&.{});
     const items = sampleItems();
@@ -2333,4 +2503,94 @@ test "ContextMenu pixel paint: a branch row draws an arrow at its right edge, a 
     };
     try testing.expectEqual(@as(usize, 0), try inkedRightHalf(&as_leaf)); // the labels sit well left of x=60
     try testing.expect(try inkedRightHalf(&as_branch) > 0);
+}
+
+test "ContextMenu: paint, hit-test and stub rects share one row pitch when the layout line height is not the painter's (01M9V1JDS)" {
+    const ga = @import("../render/glyph_atlas.zig");
+    var at = ga.test_atlas;
+    at.line_height = 12; // an atlas taller than the painter's 8px font
+    var actx = pixel_surface.AtlasContext{ .atlas = &at };
+    var lctx = pixel_surface.atlasLayoutContext(&at, &actx);
+    const pm = core.PixelMetrics{};
+    lctx.pixel = &pm;
+    const items = sampleItems(); // Cut, Copy, ---, Paste
+    var cm = ContextMenu.init(&items);
+    var layer = OverlayLayer{};
+    layer.bounds = .{ .w = 200, .h = 120 };
+    var anchor = ContextMenu.init(&items);
+    anchor.control.last_ctx = lctx;
+    try cm.open(&layer, &anchor.control, 10, 10);
+    cm.control.rect = layer.entries[0].rect;
+    const mr = cm.control.rect;
+    const accent = pxt.rgbaOf(.yellow, true);
+    const rows = [_]usize{ 0, 1, 3 };
+    for (rows) |row| {
+        cm.highlight = row;
+        var ps = try PixelSurface.init(testing.allocator, 200, 120);
+        defer ps.deinit(testing.allocator);
+        var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 200, .h = 120 });
+        cm.control.paint(&painter, mr, &pxt.native_theme);
+        // the painted highlight band, down the column just inside the left frame
+        const x: u32 = mr.x + 2 * pm.fieldInset();
+        var top: ?u32 = null;
+        var bot: u32 = 0;
+        var y: u32 = mr.y;
+        while (y < mr.y + mr.h) : (y += 1) {
+            if (ps.get(x, y) == accent) {
+                if (top == null) top = y;
+                bot = y + 1;
+            }
+        }
+        const t = top orelse return error.NoBandPainted;
+        // hit-test: both edges of the band land on the row
+        try testing.expectEqual(@as(?usize, row), cm.rowAt(@as(i32, @intCast(x)) - mr.x, @as(i32, @intCast(t)) - mr.y));
+        try testing.expectEqual(@as(?usize, row), cm.rowAt(@as(i32, @intCast(x)) - mr.x, @as(i32, @intCast(bot)) - 1 - mr.y));
+        // the semantic stub for the same row
+        const kids = cm.control.vtable.children(&cm.control);
+        const k = kids[if (row == 3) 2 else row];
+        try testing.expectEqual(@as(u16, @intCast(t)), k.rect.y);
+        try testing.expectEqual(@as(u16, @intCast(bot - t)), k.rect.h);
+    }
+}
+
+test "ContextMenu: a partially fitting last band (the menu clipped by layer.bounds) is not a row: rowAt is null and no row paints there (01M9V1JDS)" {
+    const pm = core.PixelMetrics{};
+    const lctx = core.LayoutContext{
+        .textWidthFn = struct {
+            fn tw(_: ?*const anyopaque, str: []const u8) u16 {
+                return 8 * unicode.displayWidth(str);
+            }
+        }.tw,
+        .line_height = 16,
+        .pixel = &pm,
+    };
+    const items = sampleItems(); // Cut, Copy, ---, Paste
+    var cm = ContextMenu.init(&items);
+    var layer = OverlayLayer{};
+    const inset: u16 = lctx.boxInset();
+    // three whole bands and half of the fourth
+    layer.bounds = .{ .w = 200, .h = 2 * inset + 3 * 16 + 8 };
+    var anchor = ContextMenu.init(&items);
+    anchor.control.last_ctx = lctx;
+    try cm.open(&layer, &anchor.control, 10, 0);
+    const mr = layer.entries[0].rect;
+    cm.control.arrange(mr);
+    try testing.expect(mr.h < 2 * inset + 4 * 16); // clipped: the Paste band does not fit
+    const lx: i32 = 12;
+    const last_top: i32 = inset + 3 * 16;
+    try testing.expectEqual(@as(?usize, null), cm.rowAt(lx, last_top + 2));
+    try testing.expectEqual(@as(?usize, null), cm.rowAt(lx, last_top + 7));
+    try testing.expectEqual(@as(?usize, 1), cm.rowAt(lx, inset + 16 + 2)); // whole bands still hit
+    // paint: highlighting the partial row paints no accent band at all
+    cm.highlight = 3;
+    var ps = try PixelSurface.init(testing.allocator, 200, 120);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 200, .h = 120 });
+    cm.control.paint(&painter, mr, &pxt.native_theme);
+    const accent = pxt.rgbaOf(.yellow, true);
+    var y: u32 = mr.y;
+    while (y < @as(u32, mr.y) + mr.h) : (y += 1) {
+        var x: u32 = mr.x;
+        while (x < @as(u32, mr.x) + mr.w) : (x += 1) try testing.expect(ps.get(x, y) != accent);
+    }
 }

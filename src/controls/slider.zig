@@ -325,10 +325,7 @@ pub const Slider = struct {
         painter.bevelFrame(thumb, light, dark, bw);
 
         // 5) Focus ring around the whole control when focused.
-        if (c.focusLit(painter.ps.host_focused)) {
-            const ring = painter.ink(theme, .accent);
-            painter.focusRing(r, ring, m.focus_ring_inset);
-        }
+        painter.focusCue(c, theme, r, m);
     }
 };
 

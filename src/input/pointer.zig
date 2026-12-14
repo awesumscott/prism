@@ -270,6 +270,10 @@ pub const PointerRouter = struct {
     synth_context: bool = true,
     /// The secondary press's target (an unconsumed secondary `down`), as `press` is the primary's.
     secondary_press: ?*Control = null,
+    /// A secondary `up` was just delivered to a capture: the platform's `contextmenu` for that gesture may still be
+    /// on its way (a browser on Windows fires it AFTER the release), and must not reach the tree the capture just
+    /// uncovered. The next `context` is consumed without a request; the next `down` clears the flag.
+    swallow_next_context: bool = false,
 
     fn hitAt(scene: Scene, x: i32, y: i32) ?*Control {
         if (scene.overlay) |layer| return layer.hitTestAtCombined(scene.root, x, y);
@@ -418,6 +422,7 @@ pub const PointerRouter = struct {
 
     fn onDown(self: *PointerRouter, scene: Scene, s: Sample) Result {
         self.at(s.x, s.y, s.mods);
+        self.swallow_next_context = false;
         const b = s.button;
         // A down for a button still held: its recipient is owed the up first.
         if (self.capture) |c| if (self.capture_buttons.has(b)) {
@@ -487,6 +492,7 @@ pub const PointerRouter = struct {
             if (!self.capture_buttons.has(b)) return .{ .hit = c, .captured = true };
             self.capture_buttons = self.capture_buttons.with(b, false);
             _ = self.deliver(scene, c, .up, b, s.missed);
+            if (b == .secondary) self.swallow_next_context = true;
             var r = Result{ .hit = c, .consumed = true, .captured = true };
             if (!self.capture_buttons.any()) {
                 self.capture = null;
@@ -539,9 +545,38 @@ pub const PointerRouter = struct {
 
     /// One context request at (x, y): the hit, focus to the nearest ring member at or above it (what a
     /// `down` does), then outward through `parent` to the first `on_context_request` that answers true.
-    /// Dropped while a capture is held, and for a point outside the `u16` layout space.
+    /// Dropped while a capture is held (see below), and for a point outside the `u16` layout space.
     fn onContext(self: *PointerRouter, scene: Scene, x: i32, y: i32, mods: Mods) Result {
-        if (self.capture != null) return .{ .captured = true };
+        // The request of a secondary gesture whose release a capture already took (the browser's `contextmenu` on
+        // Windows follows the release) is consumed with it.
+        if (self.swallow_next_context) {
+            self.swallow_next_context = false;
+            return .{ .consumed = true };
+        }
+        // A capture makes no request. One held by the SECONDARY button, though, is that very right-click's: the control took
+        // the press, so the platform's menu for the gesture (a `contextmenu` arrives between the press and the release on
+        // Linux and macOS, after the release on Windows) is consumed with it. A capture held by an overlay entry (an
+        // open menu, whose primary press a macOS Ctrl+click is) is offered the request alone: the menu answers true.
+        if (self.capture) |cap| {
+            var consumed = self.capture_buttons.has(.secondary);
+            if (!consumed) if (scene.overlay) |layer| {
+                var o: ?*Control = cap;
+                while (o) |n| : (o = n.parent) {
+                    if (!layer.contains(n)) continue;
+                    var h: ?*Control = cap;
+                    while (h) |m| : (h = m.parent) {
+                        const f = m.on_context_request orelse continue;
+                        if (f(m, .{ .x = @intCast(std.math.clamp(self.x, 0, std.math.maxInt(u16))), .y = @intCast(std.math.clamp(self.y, 0, std.math.maxInt(u16))), .source = .pointer, .hit = cap })) {
+                            consumed = true;
+                            break;
+                        }
+                        if (m == n) break;
+                    }
+                    break;
+                }
+            };
+            return .{ .captured = true, .consumed = consumed };
+        }
         self.at(x, y, mods);
         const hit = hitAt(scene, self.x, self.y);
         if (self.x < 0 or self.y < 0 or self.x > std.math.maxInt(u16) or self.y > std.math.maxInt(u16)) return .{ .hit = hit };
@@ -922,6 +957,70 @@ test "router: a release elsewhere, a missed up, a consumed down and a held captu
     _ = r2.input(sc2, .{ .context = .{ .x = 1, .y = 1 } });
     try testing.expectEqual(@as(u32, 0), a.calls + b.calls);
     try testing.expectEqual(@as(u32, 0), cap.calls);
+    // ...and a context request during it is NOT consumed: that capture is the primary's gesture
+    try testing.expect(!r2.input(sc2, .{ .context = .{ .x = 1, .y = 1 } }).consumed);
+    // a capture taken by the secondary press consumes the gesture's own request, still making none
+    var r3 = PointerRouter{};
+    _ = r3.input(sc2, .{ .down = secondary(1, 1) });
+    try testing.expect(r3.capture != null);
+    try testing.expect(r3.input(sc2, .{ .context = .{ .x = 1, .y = 1 } }).consumed);
+    try testing.expectEqual(@as(u32, 0), cap.calls);
+}
+
+test "router: a secondary up taken by a capture swallows the one context request that follows it, and a down clears the debt (01M9SY30V)" {
+    var cap = CtxProbe.init(.{ .w = 10, .h = 4 });
+    cap.rec.take_down = true;
+    var kids = [_]*Control{&cap.rec.control};
+    var root = Recorder.init();
+    root.kids = &kids;
+    root.control.on_pointer_event = null;
+    layout(&root.control, 20, 10);
+    var r = PointerRouter{};
+    const sc = Scene{ .root = &root.control };
+    // Windows browsers: press, release (the capture takes it), THEN `contextmenu`.
+    _ = r.input(sc, .{ .down = secondary(1, 1) });
+    _ = r.input(sc, .{ .up = secondary(1, 1) });
+    try testing.expect(r.capture == null);
+    const c = r.input(sc, .{ .context = .{ .x = 1, .y = 1 } });
+    try testing.expect(c.consumed);
+    try testing.expectEqual(@as(u32, 0), cap.calls);
+    // Spent: the next request is an ordinary one.
+    try testing.expect(r.input(sc, .{ .context = .{ .x = 1, .y = 1 } }).consumed);
+    try testing.expectEqual(@as(u32, 1), cap.calls);
+    // An unclaimed debt is cleared by the next down (Linux order: the request came before the release).
+    _ = r.input(sc, .{ .down = secondary(1, 1) });
+    _ = r.input(sc, .{ .up = secondary(1, 1) });
+    cap.rec.take_down = false;
+    _ = r.input(sc, .{ .down = .{ .x = 1, .y = 1 } });
+    _ = r.input(sc, .{ .up = .{ .x = 1, .y = 1 } });
+    _ = r.input(sc, .{ .context = .{ .x = 1, .y = 1 } });
+    try testing.expectEqual(@as(u32, 2), cap.calls);
+}
+
+test "router: a context request over a primary capture held by an open overlay entry is consumed, and reaches nothing beneath (01M9SY30V)" {
+    var under = CtxProbe.init(.{ .w = 20, .h = 10 });
+    layout(&under.rec.control, 20, 10);
+    var menu = CtxProbe.init(.{ .w = 6, .h = 3 });
+    menu.rec.take_down = true;
+    layout(&menu.rec.control, 6, 3);
+    var layer = overlay_mod.OverlayLayer{};
+    _ = try layer.push(&menu.rec.control, .{ .x = 2, .y = 2, .w = 6, .h = 3 }, null);
+    menu.rec.control.arrange(.{ .x = 2, .y = 2, .w = 6, .h = 3 });
+    var r = PointerRouter{};
+    const sc = Scene{ .root = &under.rec.control, .overlay = &layer };
+    // macOS Ctrl+click: a primary press on the menu, `contextmenu` while it is held.
+    _ = r.input(sc, .{ .down = .{ .x = 3, .y = 3 } });
+    try testing.expect(r.capture == &menu.rec.control);
+    const c = r.input(sc, .{ .context = .{ .x = 3, .y = 3 } });
+    try testing.expect(c.consumed);
+    try testing.expectEqual(@as(u32, 0), under.calls);
+    // A capture NOT held by an overlay entry is still the primary's gesture: not consumed.
+    var r2 = PointerRouter{};
+    var empty = overlay_mod.OverlayLayer{};
+    const sc2 = Scene{ .root = &menu.rec.control, .overlay = &empty };
+    _ = r2.input(sc2, .{ .down = .{ .x = 3, .y = 3 } });
+    try testing.expect(r2.capture != null);
+    try testing.expect(!r2.input(sc2, .{ .context = .{ .x = 3, .y = 3 } }).consumed);
 }
 
 test "router: with synthesis off the buttons make no request and a context input makes one" {

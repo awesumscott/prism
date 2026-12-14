@@ -242,6 +242,7 @@ pub const PropertyGrid = struct {
             if (ri >= r.h) break;
             const y = r.y +| @as(u16, @intCast(ri));
             const is_selected = if (self.selected) |sel| ri == sel else false;
+            defer if (is_selected) render.focusCue(s, c, r.x, end, y); // the focused element is the selected row
             const row_name_col: Color = if (is_selected) accent else name_col;
             const row_val_col: Color = if (is_selected) accent else val_col;
 
@@ -270,6 +271,8 @@ pub const PropertyGrid = struct {
                 }
             }
         }
+        // The focused element is the selected row (cued per row above); with none selected the first row carries it.
+        if (self.selected == null and self.rows.len > 0) render.focusCue(s, c, r.x, end, r.y);
     }
 
     /// Pixel-paint vtable body (Projection 2) — the native property sheet: a SUNKEN field around alternating
@@ -308,12 +311,14 @@ pub const PropertyGrid = struct {
         const div_x = x0 +| name_col_w;
 
         // 2) Rows.
+        var sel_row: ?PixelRect = null;
         for (self.rows, 0..) |row, ri| {
             const ry = r.y +| pad +| @as(u32, @intCast(ri)) *| lh;
             if (ry +| lh > inner_bottom) break;
             const is_sel = if (self.selected) |sel| ri == sel else false;
             if (is_sel) {
-                painter.fillRect(.{ .x = x0, .y = ry, .w = inner_right -| x0, .h = lh }, accent_rgba);
+                sel_row = .{ .x = x0, .y = ry, .w = inner_right -| x0, .h = lh };
+                painter.fillRect(sel_row.?, accent_rgba);
                 painter.drawText(x0, ry, row.name, sel_text, accent_rgba);
                 if (div_x < inner_right) {
                     if (self.state == .editing) {
@@ -339,6 +344,10 @@ pub const PropertyGrid = struct {
         if (div_x < inner_right and inner_bottom > r.y +| pad) {
             painter.fillRect(.{ .x = div_x, .y = r.y +| pad, .w = 1, .h = inner_bottom -| (r.y +| pad) }, border_rgba);
         }
+
+        // 4) Focus cue, last: a bg-ink ring on the (accent-filled) selected row; with no selected row, the
+        // whole grid.
+        if (sel_row) |sr| painter.focusCueInk(c, theme, sr, m, .bg) else painter.focusCue(c, theme, r, m);
     }
 };
 

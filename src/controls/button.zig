@@ -166,10 +166,7 @@ pub const Button = struct {
 
         // 4) Focus ring — the keyboard-focus affordance, inset by the theme's focus_ring metrics, drawn LAST
         //    so it sits above the face + label. Only when focused.
-        if (c.focusLit(painter.ps.host_focused)) {
-            const ring = painter.ink(theme, .accent);
-            painter.focusRing(r, ring, m.focus_ring_inset);
-        }
+        painter.focusCue(c, theme, r, m);
     }
 };
 

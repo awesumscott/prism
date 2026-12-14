@@ -1147,6 +1147,21 @@ pub const PixelPainter = struct {
         }
     }
 
+    /// The keyboard-focus cue every focusable control paints: the dotted accent `focusRing` over `r`, inset by
+    /// the theme's `focus_ring_inset`, when `c` is focus-lit (`Control.focusLit`: focused AND the host
+    /// window owns focus). A no-op otherwise. Draw it LAST so it sits above the face. Pass the inner focused
+    /// element's rect (a tab, a day, a page) rather than the whole control where there is one.
+    pub fn focusCue(self: *PixelPainter, c: *const core.Control, theme: *const core.Theme, r: PixelRect, m: core.PixelMetrics) void {
+        self.focusCueInk(c, theme, r, m, .accent);
+    }
+
+    /// `focusCue` with the ring inked in `token`: for an element already filled with the accent (a selected
+    /// day, page or row), where an accent ring would vanish, pass `.bg`.
+    pub fn focusCueInk(self: *PixelPainter, c: *const core.Control, theme: *const core.Theme, r: PixelRect, m: core.PixelMetrics, token: core.ColorToken) void {
+        if (!c.focusLit(self.ps.host_focused)) return;
+        self.focusRing(r, self.ink(theme, token), m.focus_ring_inset);
+    }
+
     // ── S10 geometric primitives (arc 01KW17S / task 01KW1FGEK) ─────────────────────────────────────
     //
     // fillTriangle / strokeLine / fillCircle / strokeCircle — the building blocks that let S5/S9 controls
@@ -4656,6 +4671,19 @@ test "chrome helpers: rowText inks by cue (plain fg, selected accent, selected_f
 /// cell-only theme, the palette lookup, and a native-shaped `LayoutContext` stub. Reference only from
 /// `test` blocks (these decls are lazy and never compiled into a non-test build).
 pub const testing = struct {
+    /// The vertical extent `[top, bottom)` of the first run of `color` down column `x` of `ps` (a painted highlight
+    /// band), or null when the column has none. Row-geometry tests compare it with the hit-test and semantic bands.
+    pub fn colorBand(ps: *const PixelSurface, x: u32, color: Rgba) ?[2]u32 {
+        var top: ?u32 = null;
+        var y: u32 = 0;
+        while (y < ps.height) : (y += 1) {
+            if (ps.get(x, y) == color) {
+                if (top == null) top = y;
+            } else if (top != null) return .{ top.?, y };
+        }
+        return if (top) |t| .{ t, ps.height } else null;
+    }
+
     /// A pixel-capable theme (`pixel` non-null, so `paintEngages` is true) with distinct, easy-to-sample
     /// bg / fg / accent / danger / hover / border and bevel pair (cyan light, red dark).
     pub const native_theme = core.Theme{

@@ -5351,7 +5351,7 @@ pub const Window = struct {
 
         const pt = self.entryScreenOrigin(entry);
         self.menu_session = &session;
-        const flags: UINT = w32.TPM_RETURNCMD | w32.TPM_RIGHTBUTTON;
+        const flags: UINT = overlay_plan.trackPopupFlags(cm);
         const chosen = TrackPopupMenuEx(hmenu, flags, pt.x, pt.y, self.hwnd, null);
         self.menu_session = null;
         if (chosen > 0) self.fireOsMenuChoice(&session, @intCast(chosen - 1));

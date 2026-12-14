@@ -576,6 +576,7 @@ pub const ScrollViewer = struct {
                 const gy = r.y + 1 + row;
                 const is_t = row >= start and row < start + thumb_h;
                 _ = render.drawText(s, gx, gy, gx + 1, if (is_t) thumb_g else " ", if (is_t) accent else track_col);
+                if (is_t) render.focusCue(s, &self.control, gx, gx + 1, gy); // the gutter thumb is the viewer's only own cell
             }
         }
     }
@@ -684,6 +685,14 @@ pub const ScrollViewer = struct {
         // Pixel scrollbar gutter (thumb) — mirrors `renderGutter`'s proportional math in pixel space.
         if (gutter_px > 0 and vp_h > 0) {
             self.renderGutterPx(painter, theme, r, gutter_px);
+        }
+
+        // Focus ring, last so it sits above the content: around the gutter when there is one, else the viewport.
+        const m = pc.m;
+        if (gutter_px > 0 and vp_h > 0) {
+            painter.focusCue(c, theme, .{ .x = r.x +| r.w -| gutter_px, .y = r.y, .w = gutter_px, .h = r.h }, m);
+        } else {
+            painter.focusCue(c, theme, r, m);
         }
     }
 

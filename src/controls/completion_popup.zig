@@ -66,7 +66,8 @@ const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const unicode = @import("../text/unicode.zig");
-const followCursor = @import("scroll_cursor.zig").followCursor;
+const scroll_cursor = @import("scroll_cursor.zig");
+const followCursor = scroll_cursor.followCursor;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -93,6 +94,11 @@ pub const CompletionPopup = struct {
     control: Control,
     /// The candidate strings. Caller-owned, must outlive the popup while it is visible.
     candidates: []const []const u8,
+    /// The row geometry captured at open and at measure (`RowStack.box` of the layout context): paint and the
+    /// semantic stubs' rects derive a candidate's band from it, so neither follows the painter's font, whose
+    /// line height an atlas layout context need not share. Unset (not `native()`) until a pixel context
+    /// measured or opened the popup; paint then falls back to the painter's metrics.
+    geo: scroll_cursor.RowStack = .{},
     /// Currently-selected candidate index (the keyboard cursor).
     selected: usize = 0,
     /// First visible candidate index (scroll window top). Kept in sync with `selected` by
@@ -163,9 +169,21 @@ pub const CompletionPopup = struct {
     /// Open this popup in `layer` at `(ax, ay)` (typically the anchor's bottom-left): `rectFor` against
     /// `layer.bounds` under `ctx`, pushed floating from `anchor`. Does NOT `show()` (the reset for another
     /// open is the caller's). `error.NoBounds` before the layer has bounds, `error.AlreadyOpen`, `error.Full`.
-    pub fn openIn(self: *CompletionPopup, layer: *OverlayLayer, anchor: ?*const Control, ctx: core.LayoutContext, ax: u16, ay: u16) OverlayLayer.OpenError!void {
+    pub fn openIn(self: *CompletionPopup, layer: *OverlayLayer, anchor: ?*const Control, ax: u16, ay: u16, ctx: core.LayoutContext) OverlayLayer.OpenError!void {
         const bounds = layer.bounds orelse return error.NoBounds;
         _ = try layer.push(&self.control, rectFor(self.candidates, self.max_visible, ctx, ax, ay, bounds), anchor);
+        self.captureGeo(ctx);
+    }
+
+    /// Capture the row geometry of `ctx` (a pixel one; the cell look keeps none: its rows are one cell and its
+    /// border one cell, which is what `rowGeo` falls back to).
+    fn captureGeo(self: *CompletionPopup, ctx: core.LayoutContext) void {
+        self.geo = if (ctx.pixel != null) scroll_cursor.RowStack.box(ctx) else .{};
+    }
+
+    /// The geometry the semantic stubs take their rects from.
+    fn rowGeo(self: *const CompletionPopup) scroll_cursor.RowStack {
+        return if (self.geo.native()) self.geo else scroll_cursor.RowStack.box(core.layout.cell);
     }
 
     /// Adjust `scroll_offset` so `selected` stays within the visible window of `max_visible` rows.
@@ -255,6 +273,8 @@ pub const CompletionPopup = struct {
     fn deriveSemFace(self: *CompletionPopup) void {
         self.sem_n = 0;
         self.sem_names = .{};
+        const geo = self.rowGeo();
+        const offset = @min(self.scroll_offset, if (self.candidates.len > 0) self.candidates.len - 1 else 0);
         for (self.candidates, 0..) |cand, i| {
             if (self.sem_n >= MAX_SEM_ITEMS) break;
             // A candidate whose whole name the arena cannot hold ends the face: a cut or empty stub would
@@ -262,7 +282,14 @@ pub const CompletionPopup = struct {
             if (cand.len > SEM_NAMES_CAP - self.sem_names.len) break;
             const n = self.sem_n;
             const name_slice = self.sem_names.push(cand);
+            // The candidate's painted band while it is in the visible window (else no rect): the same
+            // `rowRect` `paintFn` draws it at.
+            const slot: ?usize = if (i >= offset and i - offset < self.max_visible) i - offset else null;
+            const mr = self.control.rect;
+            const band: Rect = if (slot != null and mr.w > 2 *| geo.inset) geo.rowRect(mr, slot.?) orelse .{} else .{};
             self.sem_nodes[n] = Control{
+                .rect = band,
+                .parent = &self.control,
                 .vtable = &core.semantic_stub_vtable,
                 .role = .listitem,
                 .name = name_slice,
@@ -288,6 +315,7 @@ pub const CompletionPopup = struct {
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *CompletionPopup = @fieldParentPtr("control", c);
+        self.captureGeo(ctx);
         const want = rectFor(self.candidates, self.max_visible, ctx, 0, 0, .{ .w = 0xFFFF, .h = 0xFFFF });
         return .{ .w = @min(want.w, avail.w), .h = @min(want.h, avail.h) };
     }
@@ -349,11 +377,9 @@ pub const CompletionPopup = struct {
 
         // 2) Visible candidate rows, one line-height apart, inset by the bevel + pad. The selected row
         //    gets an accent fill with bg-inked text; others ink fg over bg.
-        const pad = inner.x -| r.x;
-        const lh = @as(u32, painter.ps.metrics.line_height);
-        const x0 = inner.x;
-        const inner_right = r.x +| r.w -| pad;
-        const inner_bottom = r.y +| r.h -| pad;
+        const geo: scroll_cursor.RowStack = if (self.geo.native()) self.geo else .{ .pitch = painter.ps.metrics.line_height, .inset = @intCast(inner.x -| r.x) };
+        const lh: u32 = geo.pitch;
+        const pr = scroll_cursor.rectOf(r);
 
         const n = self.candidates.len;
         if (n == 0) return;
@@ -362,8 +388,10 @@ pub const CompletionPopup = struct {
         var row: usize = 0;
         while (offset + row < n and row < self.max_visible) : (row += 1) {
             const cand_idx = offset + row;
-            const ty = r.y +| pad +| @as(u32, @intCast(row)) *| lh;
-            if (ty +| lh > inner_bottom) break; // past the inner field
+            const band = geo.rowRect(pr, row) orelse break; // past the inner field
+            const ty: u32 = band.y;
+            const x0: u32 = band.x;
+            const inner_right: u32 = @as(u32, band.x) + band.w;
             const is_sel = cand_idx == self.selected;
             const cue: core.RowCue = if (is_sel) .selected_focused else .plain; // the popup always shows its selection filled
             painter.rowBand(theme, .{ .x = x0, .y = ty, .w = inner_right -| x0, .h = lh }, cue);
@@ -893,9 +921,38 @@ test "CompletionPopup: Space accepts, other text does not" {
 test "CompletionPopup.openIn: rectFor against layer.bounds; NoBounds, then AlreadyOpen" {
     var cp = CompletionPopup.init(&sample_candidates);
     var layer = OverlayLayer{};
-    try testing.expectError(error.NoBounds, cp.openIn(&layer, null, core.layout.cell, 1, 1));
+    try testing.expectError(error.NoBounds, cp.openIn(&layer, null, 1, 1, core.layout.cell));
     layer.bounds = .{ .w = 40, .h = 20 };
-    try cp.openIn(&layer, null, core.layout.cell, 1, 1);
+    try cp.openIn(&layer, null, 1, 1, core.layout.cell);
     try testing.expectEqual(CompletionPopup.rectFor(&sample_candidates, cp.max_visible, core.layout.cell, 1, 1, layer.bounds.?), layer.entries[0].rect);
-    try testing.expectError(error.AlreadyOpen, cp.openIn(&layer, null, core.layout.cell, 1, 1));
+    try testing.expectError(error.AlreadyOpen, cp.openIn(&layer, null, 1, 1, core.layout.cell));
+}
+
+test "CompletionPopup native: the painted band and the stub rect of a candidate agree under a taller layout line height (01M9V1JDS)" {
+    const ga = @import("../render/glyph_atlas.zig");
+    var at = ga.test_atlas;
+    at.line_height = 12; // an atlas taller than the painter's 8px font
+    var actx = pixel_surface.AtlasContext{ .atlas = &at };
+    var lctx = pixel_surface.atlasLayoutContext(&at, &actx);
+    const pm = core.PixelMetrics{};
+    lctx.pixel = &pm;
+    const short = [_][]const u8{ "a", "b", "c", "d" }; // narrower than the band, so a glyph never crosses the scanned column
+    var cp = CompletionPopup.init(&short);
+    cp.show();
+    cp.move(2); // "c"
+    var layer = OverlayLayer{};
+    layer.bounds = .{ .w = 160, .h = 120 };
+    try cp.openIn(&layer, null, 4, 4, lctx);
+    cp.control.rect = layer.entries[0].rect;
+    var ps = try PixelSurface.init(testing.allocator, 160, 120);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 120 });
+    cp.control.paint(&painter, cp.control.rect, &pxt.native_theme);
+    const mr = cp.control.rect;
+    const band = pxt.colorBand(&ps, mr.x + mr.w - 7, pxt.rgbaOf(.yellow, true)).?;
+    const kids = cp.control.vtable.children(&cp.control);
+    try testing.expectEqual(@as(u32, kids[2].rect.y), band[0]);
+    try testing.expectEqual(@as(u32, kids[2].rect.y) + kids[2].rect.h, band[1]);
+    try testing.expectEqual(@as(u16, 12), kids[2].rect.h);
+    try testing.expectEqual(kids[1].rect.y + 12, kids[2].rect.y);
 }

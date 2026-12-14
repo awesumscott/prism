@@ -1015,10 +1015,7 @@ pub fn TextAreaTyped(comptime cap: usize) type {
             }
 
             // 4) Focus ring.
-            if (focused) {
-                const ring = painter.ink(theme, .accent);
-                painter.focusRing(r, ring, m.focus_ring_inset);
-            }
+            painter.focusCue(c, theme, r, m);
         }
 
         // ── construction ────────────────────────────────────────────────────────────────────────────

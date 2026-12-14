@@ -89,7 +89,7 @@ fn onFlyoutInvoked(c: *prism.Control, _: ?*anyopaque) void {
 fn onCompleteInvoked(c: *prism.Control, _: ?*anyopaque) void {
     _ = layer.remove(&completion.control);
     completion.show(); // the control's own "ready for another open" reset; the push is what OPENS it
-    completion.openIn(&layer, c, c.last_ctx orelse prism.layout.cell, c.rect.x, c.rect.y +| c.rect.h) catch |err| {
+    completion.openIn(&layer, c, c.rect.x, c.rect.y +| c.rect.h, c.last_ctx orelse prism.layout.cell) catch |err| {
         std.debug.print("overlay open failed: {}\n", .{err});
     };
 }

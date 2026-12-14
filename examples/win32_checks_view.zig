@@ -52,6 +52,7 @@ const table_cols = [_]prism.Column{ .{ .title = "Row", .width = 10 }, .{ .title 
 
 const sb_short = "fit: ok";
 const sb_long = "fit: this text is much longer than the short one";
+const sb_units = "units: 14 - this text overflows its fixed width";
 const sb_last = "last pane: a long message that cannot fit in what is left of the bar, so it must truncate (hover for a tip)";
 
 /// The cursor targets the "move from code" buttons use (far enough down that the reveal is visible).
@@ -165,7 +166,7 @@ pub const ChecksView = struct {
     repl_evals: u32 = 0,
 
     // ── 10 StatusBar ──
-    sb_panes: [3][]const u8 = .{ "units: 14", sb_short, sb_last },
+    sb_panes: [3][]const u8 = .{ sb_units, sb_short, sb_last },
     sb_sizes: [3]prism.StatusBar.PaneWidth = .{ .{ .units = 14 }, .fit, .{ .units = 0 } },
     status: prism.StatusBar = undefined,
     sb_long_on: bool = false,
@@ -325,7 +326,7 @@ pub const ChecksView = struct {
         self.popup_was_open = false;
         self.repl_pop_was_open = false;
         self.repl_evals = 0;
-        self.sb_panes = .{ "units: 14", sb_short, sb_last };
+        self.sb_panes = .{ sb_units, sb_short, sb_last };
         self.sb_sizes = .{ .{ .units = 14 }, .fit, .{ .units = 0 } };
         self.sb_long_on = false;
         self.mask_on = true;
@@ -422,8 +423,8 @@ pub const ChecksView = struct {
         self.ta.control.ctx = self;
 
         try self.bars.build(.{
-            self.text("[10] StatusBar: pane 1 is units (14); pane 2 is .fit - it must exactly hold its text; no clipping, no gap."),
-            self.text("Press short/long: pane 2 re-fits. The last pane truncates; hover it: a tooltip with the full text is expected."),
+            self.text("[10] StatusBar: pane 1 is units (14) and always truncates - hover it: a tooltip with its full text is expected; pane 2 is .fit - it must exactly hold its text; no clipping, no gap."),
+            self.text("Press short/long: pane 2 re-fits. The last pane fills the rest and truncates only when the window is narrow (then it has a tooltip too)."),
             &self.status.control,
             self.row(&.{ self.button("fit: short", fitShort), self.button("fit: long", fitLong) }),
             self.rule(),
@@ -525,6 +526,7 @@ pub const ChecksView = struct {
         self.c_tbl.control.on_keystroke = onTableKey;
         self.ctx_items = .{.{ .menu_item = .{ .label = "Copy &ID", .action = copyId, .ctx = self } }};
         self.ctx_menu = prism.ContextMenu.init(&self.ctx_items);
+        self.ctx_menu.right_button_activates = true; // the classic context-menu convention: a right-click on 'Copy ID' runs it
         self.ctx_row = null;
         self.ctx_requests = 0;
 
@@ -572,7 +574,7 @@ pub const ChecksView = struct {
             self.text("[17] ComboBox (below): the dropdown must open and show its items, with AND without the manifest (see the no-manifest exe)."),
             &self.combo.control,
             self.row(&.{self.button("Swap items (List + ComboBox)", swapItems)}),
-            self.text("[20] Right-click a row of the table above (or select one and press the Menu key / Shift+F10): 'Copy ID' puts its id on the clipboard. Ctrl+C in the cursor-page table or tree copies the cursor row."),
+            self.text("[20] Right-click a row of the table above (or select one and press the Menu key / Shift+F10): 'Copy ID' puts its id on the clipboard (a right-click on the open 'Copy ID' menu runs it too: this menu sets right_button_activates). Ctrl+C in the cursor-page table or tree copies the cursor row."),
         });
     }
 
@@ -1034,6 +1036,19 @@ test "status bar: the fit pane's text swaps short/long" {
     try testing.expectEqual(prism.StatusBar.PaneWidth.fit, v.sb_sizes[1]);
 }
 
+test "status bar: pane 0 truncates at the gallery's layout whatever the width" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const v = try newView(&arena);
+    try testing.expectEqualStrings(sb_units, v.status.panes[0]);
+    var cut: [3]bool = undefined;
+    for ([_]u16{ 200, 1000, 4000 }) |total| {
+        try testing.expectEqual(@as(usize, 3), v.status.truncatedIn(total, prism.layout.cell, null, &cut));
+        try testing.expect(cut[0]);
+        try testing.expect(!cut[1]);
+    }
+}
+
 test "masked input: typing counts on_change and logs the length only; toggle flips setMask" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -1089,6 +1104,7 @@ test "table context request: a row pushes the Copy ID menu at the point and logs
     try testing.expect(v.c_tbl.requestContext(.at(2), 7, 9));
     try testing.expect(std.mem.find(u8, v.lastLog(), "table context request #1: row row-002 at (7,9)") != null);
     try testing.expect(v.layer.contains(&v.ctx_menu.control));
+    try testing.expect(v.ctx_menu.right_button_activates); // the gallery keeps right-click-runs-the-item
     try testing.expectEqual(@as(usize, 2), v.c_tbl.row_cursor.index()); // a right-clicked row is selected
     v.ctx_items[0].menu_item.action.?(v.ctx_items[0].menu_item.ctx);
     try testing.expect(std.mem.find(u8, v.lastLog(), "Copy ID: \"row-002\" -> clipboard") != null);
