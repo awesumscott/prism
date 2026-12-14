@@ -36,7 +36,7 @@
   Needs: C1. Fulfils 01M9SXV0M.
 - [c] <a id="01M9V871A9AH237BCK45EM3CAC"></a>`01M9V871A` S1: Style on every control, resolved as an effective theme at Control.render / Control.paint, with no cascade #prism
   Needs: 01M9V1JDR merged. Signature change (adds `Control.style`; wraps `render` / `paint`). Fulfils 01M9V1JDV. Design §1.
-- [ ] <a id="01M9V871B61M4JD6S80WJEW8RR"></a>`01M9V871B` S1b: Themed, an explicit theme scope for a subtree #prism
+- [c] <a id="01M9V871B61M4JD6S80WJEW8RR"></a>`01M9V871B` S1b: Themed, an explicit theme scope for a subtree #prism
   Needs: S1. Signature change (`VTable.scope_theme`). Fulfils 01M9V1JDV. Design §1 "No cascade".
 - [ ] <a id="01M9V871C1CVCFV77272SRSJ3C"></a>`01M9V871C` M1: The mnemonic scanner moves to core with underline position, display, native text and label draw helpers #prism
   Needs: S1 (shares `pixel_surface.zig`, `surface.zig`). Signature change (`paintIndicatorLabel`). Fulfils 01M9V1JDT. Design §2 "API".
@@ -79,7 +79,7 @@ Design: desktop-host.md. Why: a prism program that shows a framebuffer (the FPGA
 - [ ] [`01M9V8718`](#01M9V8718D3TSXEEM0AE29MY63) C2: Win32 routes the copy chord to a native LISTBOX; the gallery's Ctrl+C wrappers are deleted
 - [c] [`01M9V8719`](#01M9V8719AT2E67AZHHPP5QEBW) C3: Web proof that Ctrl+C on a focused table reaches the page clipboard
 - [c] [`01M9V871A`](#01M9V871A9AH237BCK45EM3CAC) S1: Style on every control, resolved as an effective theme at Control.render / Control.paint, with no cascade
-- [ ] [`01M9V871B`](#01M9V871B61M4JD6S80WJEW8RR) S1b: Themed, an explicit theme scope for a subtree
+- [c] [`01M9V871B`](#01M9V871B61M4JD6S80WJEW8RR) S1b: Themed, an explicit theme scope for a subtree
 - [ ] [`01M9V871C`](#01M9V871C1CVCFV77272SRSJ3C) M1: The mnemonic scanner moves to core with underline position, display, native text and label draw helpers
 - [ ] [`01M9V871CY`](#01M9V871CYR90EW6R3H2B9CTFT) M2: The control mnemonic face, the router, and the Alt-chord step in every key router
 - [ ] [`01M9V871D`](#01M9V871DV0MBVW6TPTBW8MN39) M3: Button, Checkbox, RadioButton take mnemonics; TextBlock opts in
