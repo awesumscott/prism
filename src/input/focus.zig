@@ -12,6 +12,7 @@ fn setFocus(c: *Control, on: bool) void {
     const was = c.focused;
     c.focused = on;
     c.invalidate(.visual);
+    if (on) noteRoving(c);
     notifyFocus(c, was);
 }
 
@@ -39,6 +40,7 @@ fn transfer(old: ?*Control, new: *Control) void {
     }
     new.focused = true;
     new.invalidate(.visual);
+    noteRoving(new);
     var pending = Pending{ .c = new, .prev = gain_pending };
     gain_pending = &pending;
     if (old) |o| notifyFocus(o, was_old);
@@ -73,6 +75,7 @@ pub const FocusRing = struct {
     /// ONE stop.
     fn isTabStop(self: *const FocusRing, i: usize) bool {
         const c = self.items[i];
+        if (rovingOf(c)) |p| return self.isRovingStop(p, c);
         const g = groupOf(c) orelse return true;
         if (isChecked(c)) return true;
         var first: ?usize = null;
@@ -82,6 +85,39 @@ pub const FocusRing = struct {
             if (first == null) first = j;
         }
         return first.? == i;
+    }
+    /// Whether `c`, a child of the roving container `p`, is the container's one Tab stop: its current child when that is an
+    /// eligible ring member, else the first eligible one. An ineligible child (disabled, no key handler) is never one.
+    fn isRovingStop(self: *const FocusRing, p: *Control, c: *const Control) bool {
+        if (!rovingEligible(c)) return false;
+        const cur: ?*const Control = p.vtable.roving.?(p, null);
+        var first: ?*const Control = null;
+        var cur_in = false;
+        for (self.items) |o| {
+            if (rovingOf(o) != p or !rovingEligible(o)) continue;
+            if (first == null) first = o;
+            if (o == cur) cur_in = true;
+        }
+        return c == (if (cur_in) cur.? else first.?);
+    }
+    /// The eligible ring member of container `p` after (`forward`) or before the member at `from`, wrapping; or the
+    /// first/last when `edge`. Null when there is none other than `from`'s own.
+    fn rovingNeighbour(self: *const FocusRing, p: *Control, forward: bool, edge: bool) ?usize {
+        const n = self.items.len;
+        var best: ?usize = null;
+        if (edge) {
+            for (self.items, 0..) |o, i| {
+                if (rovingOf(o) != p or !rovingEligible(o)) continue;
+                if (forward) best = i else if (best == null) best = i;
+            }
+            return best;
+        }
+        const step: usize = if (forward) 1 else n - 1;
+        var i = (self.idx + step) % n;
+        while (i != self.idx) : (i = (i + step) % n) {
+            if (rovingOf(self.items[i]) == p and rovingEligible(self.items[i])) return i;
+        }
+        return null;
     }
     /// Move focus by `delta` (+1 next, -1 prev), wrapping, past the members that are not a Tab stop; repaint the
     /// controls losing/gaining focus.
@@ -141,7 +177,15 @@ pub const FocusRing = struct {
             self.move(1);
             return true;
         }
-        if (self.focused()) |f| return f.keystroke(ks);
+        const f = self.focused() orelse return false;
+        if (f.keystroke(ks)) return true;
+        // Home / End inside a roving group (a toolbar): its first / last eligible child, when the child declined them.
+        if (ks == .chord and (ks.chord.key == .home or ks.chord.key == .end) and @as(u8, @bitCast(ks.chord.mods)) == 0) {
+            if (rovingOf(f)) |p| if (self.rovingNeighbour(p, ks.chord.key == .end, true)) |i| {
+                _ = self.focus(self.items[i]);
+                return true;
+            };
+        }
         return false;
     }
 
@@ -174,9 +218,27 @@ pub const FocusRing = struct {
                 return true;
             }
         }
+        if (horizontal) if (rovingOf(f)) |p| if (self.rovingNeighbour(p, k == .arrow_right, false)) |i| {
+            _ = self.focus(self.items[i]); // no selection: Enter/Space activate, as on any control
+            return true;
+        };
         return false;
     }
 };
+
+/// The roving container (a ToolBar) `c` is a direct child of, if any.
+fn rovingOf(c: *const Control) ?*Control {
+    const p = c.parent orelse return null;
+    return if (p.vtable.roving != null) p else null;
+}
+
+fn rovingEligible(c: *const Control) bool {
+    return c.takesKeys() and !c.sem_state.disabled;
+}
+
+fn noteRoving(c: *Control) void {
+    if (rovingOf(c)) |p| _ = p.vtable.roving.?(p, c);
+}
 
 fn groupOf(c: *const Control) ?*const anyopaque {
     const f = c.vtable.radioGroup orelse return null;
