@@ -468,6 +468,32 @@ check('context-focus', 'after a ContextMenu choice (mouse or Enter) DOM focus re
 	}
 });
 
+check('copy-cdp', 'Ctrl+C and Ctrl+Insert on the focused table, through the browser\'s own input pipeline, put the cursor row on the page clipboard (01M9V8719)', async (t) => {
+	if (t.browser !== 'chromium') throw new Skip('CDP Input.dispatch* is Chromium-only');
+	const { page, ctx } = await t.openDsf(2.25);
+	await ctx.grantPermissions(['clipboard-read', 'clipboard-write']).catch(() => {});
+	const cdp = await ctx.newCDPSession(page);
+	const k = (type, key, code, vk, modifiers) => cdp.send('Input.dispatchKeyEvent', { type, key, code, windowsVirtualKeyCode: vk, modifiers });
+	for (let i = 0; i < 12 && await page.evaluate(() => document.activeElement.getAttribute('role')) !== 'grid'; i++) {
+		await k('rawKeyDown', 'Tab', 'Tab', 9, 0); await k('keyUp', 'Tab', 'Tab', 9, 0);
+		await sleep(60);
+	}
+	t.expect(await page.evaluate(() => document.activeElement.getAttribute('role')) === 'grid', 'Tab did not reach the table');
+	const read = () => page.evaluate(() => navigator.clipboard.readText().catch((e) => 'ERR ' + e.name));
+	await page.evaluate(() => navigator.clipboard.writeText('sentinel').catch(() => {}));
+	for (const [name, key, code, vk, text] of [['Ctrl+C', 'c', 'KeyC', 67, 'c'], ['Ctrl+Insert', 'Insert', 'Insert', 45, undefined]]) {
+		await page.evaluate(() => navigator.clipboard.writeText('sentinel').catch(() => {}));
+		await k('rawKeyDown', 'Control', 'ControlLeft', 17, 2);
+		await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode: vk, modifiers: 2, commands: [] , text });
+		await k('keyUp', key, code, vk, 2);
+		await k('keyUp', 'Control', 'ControlLeft', 17, 0);
+		await sleep(300);
+		const clip = await read();
+		if (String(clip).startsWith('ERR')) { console.log(`  (copy-cdp: clipboard unreadable here, ${clip})`); return; }
+		t.expect(clip !== 'sentinel' && clip.includes('\t'), `${name}: the clipboard holds ${JSON.stringify(clip)}, wanted the cursor row's cells joined by TAB`);
+	}
+});
+
 // ---- the browser's accessibility tree ------------------------------------------------------------------------------
 // Chromium: CDP Accessibility.getFullAXTree, the engine's own computed tree. Firefox: Playwright's Juggler carries no
 // accessibility domain (page.accessibility went with it), so the one thing Playwright offers there is

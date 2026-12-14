@@ -719,6 +719,21 @@ for (const tag of TAGS) {
     assert.equal(bi.defaultPrevented, true);
   });
 
+  await mountedTest("dom: Delete, Ctrl+Delete and Shift+Delete reach the TextInput as translated chords (01M9V8719)", async (m) => {
+    const press = (code, props = {}) => { const e = m.ta.fire("keydown", { code, key: code, ...props }); m.ta.fire("keyup", { code, key: code, ...props }); return e; };
+    m.ta.value = "ab cd";
+    m.ta.fire("input", { data: "ab cd", inputType: "insertText" });
+    assert.equal(inputValue(m.app), "ab cd");
+    press("Home");
+    const d = press("Delete");
+    assert.equal(d.defaultPrevented, true, "Delete is a command key: translated, its default prevented");
+    assert.equal(inputValue(m.app), "b cd", "Delete removed the character after the caret");
+    press("Delete", { ctrlKey: true });
+    assert.equal(inputValue(m.app), " cd", "Ctrl+Delete removed the word after the caret");
+    const sd = press("Delete", { shiftKey: true });
+    assert.equal(sd.defaultPrevented, true, "Shift+Delete reaches prism too");
+  });
+
   await mountedTest("dom: the element is placed at the caret rect and follows it", async (m) => {
     const a0 = m.app.textAnchor();
     assert.equal(m.ta.style.left, `${a0.x}px`);
@@ -1052,6 +1067,19 @@ for (const tag of TAGS) {
     assert.ok(!findEl(m, (e) => e.attrs.role === "menu"), "the menu closed");
     assert.equal(m.doc.activeElement, grid, "focus is on the table, not <body>");
   });
+  await mirrorTest("copy: Ctrl+C with DOM focus on the mirror's table grid hands the cursor row's text to onclipboard (01M9V8719)", async (m) => {
+    const clip = [];
+    m.app.host.onclipboard = (t) => { clip.push(t); return true; };
+    for (let i = 0; i < 12 && m.doc.activeElement.attrs.role !== "grid"; i += 1) press(m, "Tab");
+    const grid = m.doc.activeElement;
+    assert.equal(grid.attrs.role, "grid", "Tab reaches the table");
+    grid.fire("keydown", { code: "KeyC", key: "c", ctrlKey: true });
+    grid.fire("keyup", { code: "KeyC", key: "c", ctrlKey: true });
+    m.next();
+    assert.equal(clip.length, 1, "one copy");
+    assert.ok(clip[0].includes("\t"), `the row's cells joined by TAB, got ${JSON.stringify(clip[0])}`);
+  });
+
   await mirrorTest("mirror: a focus event the page did not cause moves the ring, and focusRect follows", async (m) => {
     const btn = byLabel(m, "Click me");
     btn.focus(); // a reader moved focus
@@ -1284,6 +1312,28 @@ for (const tag of TAGS) {
       r.m.dom.step(1032);
       r.key("keydown", { code: "Enter", key: "Enter" });
       assert.deepEqual(r.clip, ["B-202"]);
+    } finally { r.done(); }
+  });
+
+  await T("copy: Ctrl+C with the table focused (DOM focus on the canvas) hands the cursor row's text to onclipboard; Ctrl+Insert too; Ctrl+Shift+C does not (01M9V8719)", async () => {
+    const r = await ctxRig();
+    try {
+      r.m.tabTo(6);
+      assert.equal(r.m.app.focusRect().y, 408, "the table has focus");
+      r.key("keydown", { code: "ArrowDown", key: "ArrowDown" });
+      r.key("keyup", { code: "ArrowDown", key: "ArrowDown" });
+      const ev = r.key("keydown", { code: "KeyC", key: "c", ctrlKey: true });
+      r.key("keyup", { code: "KeyC", key: "c", ctrlKey: true });
+      assert.equal(r.clip.length, 1, "one copy");
+      assert.ok(r.clip[0].includes("B-202") && r.clip[0].includes("\t"), `the row's cells joined by TAB, got ${JSON.stringify(r.clip[0])}`);
+      assert.equal(ev.defaultPrevented, true, "the chord was taken");
+      const row = r.clip[0];
+      r.key("keydown", { code: "Insert", key: "Insert", ctrlKey: true });
+      r.key("keyup", { code: "Insert", key: "Insert", ctrlKey: true });
+      assert.deepEqual(r.clip, [row, row], "Ctrl+Insert copies the same row");
+      r.key("keydown", { code: "KeyC", key: "C", ctrlKey: true, shiftKey: true });
+      r.key("keyup", { code: "KeyC", key: "C", ctrlKey: true, shiftKey: true });
+      assert.equal(r.clip.length, 2, "Ctrl+Shift+C is not the copy chord");
     } finally { r.done(); }
   });
 
