@@ -64,14 +64,23 @@ pub const slot_cap: usize = 4096;
 var slot_buf: [slot_cap]u8 = undefined;
 var slot_len: usize = 0;
 
+/// Copy `utf8` and report what the host answered: `.unsupported` with no sink installed, the sink's own answer
+/// otherwise. The slot is filled whenever the text fits `slot_cap`, whatever the host said, so a copied row pastes
+/// into a prism text field on a host with no OS clipboard. A text over `slot_cap` leaves the slot untouched.
+pub fn copyReporting(utf8: []const u8) Result {
+    const r = setText(utf8);
+    if (utf8.len <= slot_cap) {
+        @memmove(slot_buf[0..utf8.len], utf8);
+        slot_len = utf8.len;
+    }
+    return r;
+}
+
 /// Cut/copy: offer `utf8` to the host clipboard when a sink is installed (any length), and keep it in the slot
 /// when it fits. False, slot untouched, when it is longer than `slot_cap` (a cut must then not delete).
 pub fn copy(utf8: []const u8) bool {
-    if (current_sink != null) _ = setText(utf8);
-    if (utf8.len > slot_cap) return false;
-    @memmove(slot_buf[0..utf8.len], utf8);
-    slot_len = utf8.len;
-    return true;
+    _ = copyReporting(utf8);
+    return utf8.len <= slot_cap;
 }
 
 /// The slot's text; valid until the next `copy`.
@@ -260,4 +269,19 @@ test "copy offers the text to an installed sink" {
     defer uninstall(&f);
     try testing.expect(copy("x"));
     try testing.expectEqualStrings("x", f.last[0..f.last_len]);
+}
+
+test "copyReporting: no sink is .unsupported and still fills the slot; a sink's answer comes back" {
+    clearSlot();
+    defer clearSlot();
+    try testing.expectEqual(Result.unsupported, copyReporting("row"));
+    try testing.expectEqualStrings("row", pasteText());
+    var f = Fake{ .answer = .sent };
+    install(.{ .ctx = &f, .set = Fake.set });
+    defer uninstall(&f);
+    try testing.expectEqual(Result.sent, copyReporting("two"));
+    try testing.expectEqualStrings("two", pasteText());
+    const big: [slot_cap + 1]u8 = @splat('a');
+    try testing.expectEqual(Result.sent, copyReporting(&big));
+    try testing.expectEqualStrings("two", pasteText()); // too long: slot untouched
 }
