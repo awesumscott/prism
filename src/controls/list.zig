@@ -4,6 +4,8 @@
 //! arena the owning View holds + frees on rebuild) and `init` is fallible. v1 rows are plain text; a
 //! generic `List(comptime T)` with a per-item row factory is the documented generalization.
 //!
+//! **Copy**: Ctrl+C / Ctrl+Insert copy the selected item (`copy`, `on_copied`; `copy.zig`), also on an empty list.
+//!
 //! **Selection model**: `sel` is the one source of the highlighted index (`selectedIndex()` reads it; `null` =
 //! nothing selected): a local index, or a bound `Signal(usize)` whose value `>= items.len` reads as none.
 //! Up/Down (`k`/`j`), Home/End and PgUp/PgDn (`scroll_cursor.stepRow`) move the selection (clamped; does not wrap). A cell-look
@@ -29,6 +31,9 @@ const unbindOptional = @import("../reactivity/reactivity.zig").unbindOptional;
 const TextBlock = @import("text_block.zig").TextBlock;
 const ScrollViewer = @import("scroll_viewer.zig").ScrollViewer;
 const scroll_cursor = @import("scroll_cursor.zig");
+const copy_mod = @import("copy.zig");
+const Copy = copy_mod.Copy;
+const OnCopied = copy_mod.OnCopied;
 const pointer = @import("../input/pointer.zig");
 const Control = core.Control;
 const Size = core.Size;
@@ -78,6 +83,10 @@ pub const List = struct {
     /// when wrapping a long List in a `ScrollViewer` for cell-mode scrolling — native mode has its own
     /// `scrollToSelected` / `paintFn` virtualization and does not use this link.
     follow_sv: ?*ScrollViewer = null,
+    /// What Ctrl+C / Ctrl+Insert does (`copy.zig`): the built-in text, nothing (the key goes on), or the app's writer.
+    copy: Copy = .selection,
+    /// Told what the clipboard answered, after a copy that offered text (an app words "copied" for `.ok`, "sent" for `.sent`).
+    on_copied: ?OnCopied = null,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -215,8 +224,20 @@ pub const List = struct {
         self.sel = .{ .local = was };
     }
 
+    /// The built-in copy text: the selected item, nothing when none is selected.
+    pub fn writeSelection(self: *const List, out: *std.Io.Writer) std.Io.Writer.Error!void {
+        const idx = self.selectedIndex() orelse return;
+        try copy_mod.writeCell(out, self.items[idx]);
+    }
+
+    /// What Ctrl+C does; also for a "Copy" menu row. null: `copy` is `.off`, or there was nothing to copy.
+    pub fn copySelection(self: *List) ?core.clipboard.Result {
+        return copy_mod.run(self, self.alloc);
+    }
+
     fn onKeystroke(c: *Control, ks: Keystroke) bool {
         const self: *List = @fieldParentPtr("control", c);
+        if (copy_mod.handleKey(self, self.alloc, ks)) return true; // before the empty early-out: see copy.zig
         if (self.items.len == 0) return false;
         if (scroll_cursor.stepRow(ks, self.selectedIndex(), self.items.len, if (self.geo.pitch == 0) 0 else self.viewportRows())) |to| {
             if (to != self.selectedIndex()) self.setSelected(to, false);

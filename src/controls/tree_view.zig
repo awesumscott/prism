@@ -5,6 +5,8 @@
 //! child); Enter/Space toggle. The cursor row inks the theme accent; branch markers ink the border
 //! token (▸ collapsed / ▾ expanded, or `+`/`-` on an ascii7 tier).
 //!
+//! COPY — Ctrl+C / Ctrl+Insert copy the cursor node's label (`copy`, `on_copied`; `copy.zig`).
+//!
 //! DECISION — collapsed children are NOT projected (confirming TabControl's "only the visible page is a
 //! child" ruling). The semantic face walks `children()`; this control returns ONE `.listitem` child per
 //! *visible* node (depth-first, pruning the subtree under any collapsed node). So an agent reads exactly
@@ -37,6 +39,9 @@ const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const scroll_cursor = @import("scroll_cursor.zig");
+const copy_mod = @import("copy.zig");
+const Copy = copy_mod.Copy;
+const OnCopied = copy_mod.OnCopied;
 const pointer = @import("../input/pointer.zig");
 const FieldLeaf = @import("field_leaf.zig").FieldLeaf;
 const Control = core.Control;
@@ -83,6 +88,10 @@ pub const TreeView = struct {
     node_descs: []core.TreeNodeDesc, // the native `.tree` descriptor's flattened forest (parallel to `rows`)
     /// Selection cursor: an index into `rows` (the visible-row order). Clamped to `rows.len - 1`.
     cursor: usize = 0,
+    /// What Ctrl+C / Ctrl+Insert does (`copy.zig`): the built-in text, nothing (the key goes on), or the app's writer.
+    copy: Copy = .selection,
+    /// Told what the clipboard answered, after a copy that offered text (an app words "copied" for `.ok`, "sent" for `.sent`).
+    on_copied: ?OnCopied = null,
     /// The row window: `win.top` is the first visible row (kept in sync with `cursor` so the cursor is always
     /// within the viewport), `[win.lo, win.hi)` the rows arranged at a real rect (every other row's rect is
     /// empty, so a row scrolled out never wins a hit-test over the row now shown there).
@@ -372,8 +381,20 @@ pub const TreeView = struct {
         self.control.invalidate(.measure); // collapse/expand changes the visible row count ⇒ re-layout
     }
 
+    /// The built-in copy text: the cursor node's label, no indent.
+    pub fn writeSelection(self: *const TreeView, out: *std.Io.Writer) std.Io.Writer.Error!void {
+        if (self.cursor >= self.rows.len) return;
+        try copy_mod.writeCell(out, self.rows[self.cursor].node.label);
+    }
+
+    /// What Ctrl+C does; also for a "Copy" menu row. null: `copy` is `.off`, or there was nothing to copy.
+    pub fn copySelection(self: *TreeView) ?core.clipboard.Result {
+        return copy_mod.run(self, self.alloc);
+    }
+
     fn onKeystroke(c: *Control, ks: Keystroke) bool {
         const self: *TreeView = @fieldParentPtr("control", c);
+        if (copy_mod.handleKey(self, self.alloc, ks)) return true; // before the empty early-out: see copy.zig
         if (self.rows.len == 0) return false;
         if (scroll_cursor.stepRow(ks, self.cursor, self.rows.len, self.viewportRows())) |to| {
             if (to != self.cursor) self.moveCursor(to);

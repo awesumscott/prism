@@ -7,6 +7,8 @@ pub const TextBlock = @import("text_block.zig").TextBlock;
 pub const Button = @import("button.zig").Button;
 pub const Checkbox = @import("checkbox.zig").Checkbox;
 pub const List = @import("list.zig").List;
+pub const Copy = @import("copy.zig").Copy; // List / TableView / TreeView copy mode
+pub const OnCopied = @import("copy.zig").OnCopied;
 // ── new controls (append-only; orchestrator may union-merge) ──────────────────────────────────────
 pub const TextInput = @import("text_input.zig").TextInput;
 pub const TextInputTyped = @import("text_input.zig").TextInputTyped;
@@ -142,6 +144,7 @@ test {
     std.testing.refAllDecls(@This()); // every exported control, so a control the lists below forget (Mount, Rebar) still runs its tests
     _ = @import("box_chrome.zig");
     _ = @import("scroll_cursor.zig");
+    _ = @import("copy.zig");
     _ = @import("line_ring.zig");
     _ = @import("sem_items.zig");
     _ = @import("frame_glyphs.zig");

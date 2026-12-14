@@ -10,6 +10,9 @@
 //! no new mechanism), and the semantic projection (an actionable `.button` child, not a `.field`). The
 //! per-row action handler rides `Control.ctx` (views.md), so it reaches the owning View/app knowing the row.
 //!
+//! COPY — Ctrl+C / Ctrl+Insert copy the cursor row (`copy`, `on_copied`; `copy.zig`): its text cells in column order
+//! joined by TAB, the displayed row under a sort, a button column skipped.
+//!
 //! CLICKS — a click on a data row selects it (cell and pixel looks); a click on the header band is
 //! `clickHeader` for the column under it. A click on a control-column cell button fires its action instead.
 //!
@@ -46,6 +49,9 @@ const PixelRect = pixel_surface.PixelRect;
 const FieldLeaf = @import("field_leaf.zig").FieldLeaf;
 const Button = @import("button.zig").Button;
 const scroll_cursor = @import("scroll_cursor.zig");
+const copy_mod = @import("copy.zig");
+const Copy = copy_mod.Copy;
+const OnCopied = copy_mod.OnCopied;
 const pointer = @import("../input/pointer.zig");
 const Control = core.Control;
 const Size = core.Size;
@@ -121,6 +127,10 @@ pub const TableView = struct {
     /// `columns`). Clamped to their lengths.
     row_cursor: DisplayRow = .first,
     col_cursor: usize = 0,
+    /// What Ctrl+C / Ctrl+Insert does (`copy.zig`): the built-in text, nothing (the key goes on), or the app's writer.
+    copy: Copy = .selection,
+    /// Told what the clipboard answered, after a copy that offered text (an app words "copied" for `.ok`, "sent" for `.sent`).
+    on_copied: ?OnCopied = null,
     /// The row window over DISPLAY rows: `win.top` is the first visible data row (the header row is always
     /// rendered above the viewport; kept in sync with `row_cursor` so the cursor stays visible), `[win.lo,
     /// win.hi)` the display rows arranged at a real rect (every other row's rect is empty, so a row scrolled
@@ -628,8 +638,28 @@ pub const TableView = struct {
         return .at(d.index());
     }
 
+    /// The built-in copy text: the cursor row's cells in column order, TAB-joined (the row under the cursor
+    /// under an active sort; a button column is an action, not data, and contributes no field).
+    pub fn writeSelection(self: *const TableView, out: *std.Io.Writer) std.Io.Writer.Error!void {
+        if (self.row_cursor.index() >= self.rows.len) return;
+        const row = self.rows[self.sortedRow(self.row_cursor).index()];
+        var first = true;
+        for (self.columns, 0..) |col, i| {
+            if (col.buttons != null or i >= row.len) continue;
+            if (!first) try out.writeByte('\t');
+            first = false;
+            try copy_mod.writeCell(out, row[i]);
+        }
+    }
+
+    /// What Ctrl+C does; also for a "Copy" menu row. null: `copy` is `.off`, or there was nothing to copy.
+    pub fn copySelection(self: *TableView) ?core.clipboard.Result {
+        return copy_mod.run(self, self.alloc);
+    }
+
     fn onKeystroke(c: *Control, ks: Keystroke) bool {
         const self: *TableView = @fieldParentPtr("control", c);
+        if (copy_mod.handleKey(self, self.alloc, ks)) return true; // before the empty early-out: see copy.zig
         if (self.rows.len == 0) return false;
         const at = self.row_cursor.index();
         if (scroll_cursor.stepRow(ks, at, self.rows.len, self.dataViewportRows())) |to| {
