@@ -2043,6 +2043,37 @@ test "ContextMenu pointer (pixel): a right-click on a leaf is swallowed by defau
     try testing.expectEqual(@as(usize, 0), layer.count);
 }
 
+var cm_ctx_under: u32 = 0;
+fn underContext(_: *Control, _: core.ContextRequest) bool {
+    cm_ctx_under += 1;
+    return true;
+}
+
+test "ContextMenu pointer: right_button_activates with the browser's contextmenu AFTER the release fires once and reopens nothing (01M9SY30V)" {
+    var root = ContextMenu.init(&.{});
+    root.control.on_context_request = underContext;
+    const items = sampleItems();
+    var cm = ContextMenu.init(&items);
+    var layer = OverlayLayer{};
+    const r = try pointerMenuScene(&cm, &layer, &root.control, &items);
+    root.control.arrange(.{ .x = 0, .y = 0, .w = 80, .h = 30 });
+    cm.right_button_activates = true;
+    var router = pointer_mod.PointerRouter{ .synth_context = false };
+    const scene = pointer_mod.Scene{ .root = &root.control, .overlay = &layer };
+    cm_fired = 0;
+    cm_ctx_under = 0;
+    const x = r.x + 2;
+    const y = r.y + 2;
+    _ = router.input(scene, .{ .move = .{ .x = x, .y = y } });
+    _ = router.input(scene, .{ .down = .{ .x = x, .y = y, .button = .secondary } });
+    _ = router.input(scene, .{ .up = .{ .x = x, .y = y, .button = .secondary } });
+    try testing.expectEqual(@as(usize, 0), layer.count);
+    const c = router.input(scene, .{ .context = .{ .x = x, .y = y } });
+    try testing.expect(c.consumed);
+    try testing.expectEqual(@as(u32, 1), cm_fired);
+    try testing.expectEqual(@as(u32, 0), cm_ctx_under);
+}
+
 test "ContextMenu pointer: a right-button press on a branch opens it only under right_button_activates (01M9SY30V)" {
     const bounds = Size{ .w = 60, .h = 20 };
     var root = ContextMenu.init(&.{});
