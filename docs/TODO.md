@@ -32,7 +32,7 @@
   Follow-up from 01M9VBGEE (2026-12-14): prism now treats a radio group as one Tab stop with arrows moving and selecting inside it (FocusRing…
 - [c] <a id="01M9V8717ES30S4WDSB79MVFF5"></a>`01M9V8717` C1: List, TableView and TreeView copy their selection on Ctrl+C / Ctrl+Insert, with Copy override and on_copied #prism
   Needs: none. Not concurrent with 01M9V1JDS (same three control files). Fulfils 01M9SXV0M. Design §3.
-- [ ] <a id="01M9V8718D3TSXEEM0AE29MY63"></a>`01M9V8718` C2: Win32 routes the copy chord to a native LISTBOX; the gallery's Ctrl+C wrappers are deleted #prism
+- [c] <a id="01M9V8718D3TSXEEM0AE29MY63"></a>`01M9V8718` C2: Win32 routes the copy chord to a native LISTBOX; the gallery's Ctrl+C wrappers are deleted #prism
   Needs: C1. Fulfils 01M9SXV0M.
 - [c] <a id="01M9V8719AT2E67AZHHPP5QEBW"></a>`01M9V8719` C3: Web proof that Ctrl+C on a focused table reaches the page clipboard #prism
   Needs: C1. Fulfils 01M9SXV0M.
@@ -78,7 +78,7 @@ Design: desktop-host.md. Why: a prism program that shows a framebuffer (the FPGA
 \# Build tasks, in dependency order
 
 - [c] [`01M9V8717`](#01M9V8717ES30S4WDSB79MVFF5) C1: List, TableView and TreeView copy their selection on Ctrl+C / Ctrl+Insert, with Copy override and on_copied
-- [ ] [`01M9V8718`](#01M9V8718D3TSXEEM0AE29MY63) C2: Win32 routes the copy chord to a native LISTBOX; the gallery's Ctrl+C wrappers are deleted
+- [c] [`01M9V8718`](#01M9V8718D3TSXEEM0AE29MY63) C2: Win32 routes the copy chord to a native LISTBOX; the gallery's Ctrl+C wrappers are deleted
 - [c] [`01M9V8719`](#01M9V8719AT2E67AZHHPP5QEBW) C3: Web proof that Ctrl+C on a focused table reaches the page clipboard
 - [c] [`01M9V871A`](#01M9V871A9AH237BCK45EM3CAC) S1: Style on every control, resolved as an effective theme at Control.render / Control.paint, with no cascade
 - [c] [`01M9V871B`](#01M9V871B61M4JD6S80WJEW8RR) S1b: Themed, an explicit theme scope for a subtree
