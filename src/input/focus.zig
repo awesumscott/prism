@@ -6,8 +6,6 @@ const std = @import("std");
 const core = @import("../core/core.zig");
 const Control = core.Control;
 const Keystroke = @import("key.zig").Keystroke;
-const RadioButton = @import("../controls/radio_button.zig").RadioButton;
-const invokeAction = @import("../semantic/semantic.zig").invokeAction;
 
 /// Write `c.focused` and tell the control, on a real transition only.
 fn setFocus(c: *Control, on: bool) void {
@@ -245,10 +243,9 @@ const Member = struct {
         };
     }
 
-    /// Select `o` (a radio): its toggle action with the radio's own invoke caps, as its keystroke does.
+    /// Select `o` through its own `VTable.radioSelect` (a radio's cap-checked toggle), if it has one.
     fn select(_: Member, o: *Control) void {
-        const r = RadioButton.fromControl(o) orelse return;
-        invokeAction(o, .toggle, r.invoke_caps) catch {};
+        if (o.vtable.radioSelect) |f| f(o);
     }
 };
 
@@ -551,6 +548,7 @@ test "FocusRing: text is never routing" {
     try testing.expect(b.control.focused);
 }
 
+const RadioButton = controls_mod.RadioButton;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 
 test "FocusRing: a radio group is ONE Tab stop; arrows select within it, wrap, and Tab leaves" {
@@ -645,6 +643,31 @@ test "FocusRing radio: selecting by arrow does not send the radio an Enter keyst
     try testing.expect(ring.focused().? == &r1.control);
     try testing.expectEqual(@as(usize, 1), sig.get()); // selected through the toggle action
     try testing.expectEqual(@as(u32, 0), enter_hits);
+}
+
+var gated_hits: u32 = 0;
+fn gatedSelect(c: *Control, _: ?*anyopaque) void {
+    _ = c;
+    gated_hits += 1;
+}
+
+test "FocusRing radio: arrow selection uses the radio's invoke_caps against a cap-gated toggle" {
+    const held = [_]core.Cap{@fromBackingInt(@intCast(7))};
+    const gated = [_]core.Action{.{ .verb = .toggle, .cap = @fromBackingInt(@intCast(7)), .handler = gatedSelect }};
+    var sig = Signal(usize).init(0);
+    var r0 = RadioButton.init("a", 0, &sig);
+    var r1 = RadioButton.init("b", 1, &sig);
+    r0.control.actions = &gated;
+    r1.control.actions = &gated;
+    const items = [_]*Control{ &r0.control, &r1.control };
+    var ring = FocusRing.init(&items);
+    gated_hits = 0;
+    try testing.expect(ring.handleArrow(Keystroke.key(.arrow_down))); // no cap held: moved, not selected
+    try testing.expectEqual(@as(u32, 0), gated_hits);
+    r0.invoke_caps = .{ .held = &held };
+    r1.invoke_caps = .{ .held = &held };
+    try testing.expect(ring.handleArrow(Keystroke.key(.arrow_up)));
+    try testing.expectEqual(@as(u32, 1), gated_hits);
 }
 
 test "FocusRing group resolver: radio group and toolbar roving share one behaviour table" {
