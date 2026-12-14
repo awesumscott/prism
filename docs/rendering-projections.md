@@ -1293,6 +1293,8 @@ and keeps them; it should decline what it does not use. A `raw_arrows` program (
 
 No cascade: a style applies to the control it is set on and to the parts it builds itself, never to children the app supplied (a GroupBox's child, a StackPanel's children). A `bg` still shows behind content because the container painted its surface; the content's ink does not change. A composite hands its style to its own parts with `renderAs` / `paintAs`. `style_census_test.zig` checks that fg and bg are visible per control and that a styled container leaves its content alone; its `known_gaps` list shrinks as controls move onto the style.
 
+A whole subtree in another look is a scope, `Themed { control, child, theme }` (`controls/decorators/themed.zig`). `Themed.render` installs `theme` as `s.theme` (clearing `s.styled_over`) for its child and restores both; for the pixel walk `VTable.scope_theme` makes `paintNode` hand that theme to the node's children instead of the one it was given. It replaces the whole token set including `pixel` (a scope theme with `pixel = null` draws its subtree as cells), a control's own `style` still wins inside, and a nested scope replaces the outer one. A `style` on the `Themed` itself has no effect.
+
 ## Known omissions (called out so they're not surprises)
 
 - **Pointer input: the router and the built-in controls' wheel and drag exist; most hosts do not cross it yet.**

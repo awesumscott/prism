@@ -62,6 +62,7 @@ pub const MAX_TILE_PEERS = panels.MAX_TILE_PEERS;
 
 const decorators = @import("decorators/decorators.zig");
 pub const Border = decorators.Border;
+pub const Themed = decorators.Themed;
 // ── long-tail controls (append-only; orchestrator may union-merge) ────────────────────────────────
 pub const Separator = @import("separator.zig").Separator;
 pub const NumericUpDown = @import("numeric_up_down.zig").NumericUpDown;
