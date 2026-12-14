@@ -1666,11 +1666,13 @@ fn paintNode(
     const node_clip = intersectRect(clip, pixelRectOf(node.rect));
     if (node_clip.w == 0 or node_clip.h == 0) return; // fully clipped away — nothing of this node shows
     const node_outer = intersectRect(outer, pixelRectOf(node.rect));
+    // A theme scope (`VTable.scope_theme`) replaces the theme for this node's children; any other node passes it on.
+    const child_theme = if (node.vtable.scope_theme) |f| f(node) else theme;
 
     if (dispatch.paintsNative(node, theme)) {
         // A set `style.bg` fills the node's rect before its paint body draws. A cell node needs no prefill:
         // its `render` already put the bg in its cells (`Surface.fillDefaultBg`), and the flush below would
-        // overwrite one. Children get `theme` as given (never the node's styled one): no cascade.
+        // overwrite one. Children get `theme` as given (never the node's styled one): no cascade; only a `scope_theme` node swaps it.
         if (node.style.bg) |bg| ps.fillRect(node_clip, ps.theme.resolveCell(bg, true));
         // Native node: paint its OWN frame clipped to its rect, then descend. It painted no child cells,
         // so children start with ancestor_flushed = false (they rasterize/paint themselves).
@@ -1684,7 +1686,7 @@ fn paintNode(
         for (node.vtable.children(node)) |child| {
             // A semantic stub is a leaf only the projections walk: it renders nothing, so its rect must never flush cells.
             if (child.vtable == &core.semantic_stub_vtable) continue;
-            paintNode(child, ps, theme, adapter, dispatch, node_clip, node_outer, false);
+            paintNode(child, ps, child_theme, adapter, dispatch, node_clip, node_outer, false);
         }
     } else {
         // Cell node/subtree. Its cell `render` already painted this whole subtree's cells into
@@ -1693,7 +1695,7 @@ fn paintNode(
         if (!ancestor_flushed) adapter.flushRegion(node_clip);
         for (node.vtable.children(node)) |child| {
             if (child.vtable == &core.semantic_stub_vtable) continue;
-            paintNode(child, ps, theme, adapter, dispatch, node_clip, node_outer, true);
+            paintNode(child, ps, child_theme, adapter, dispatch, node_clip, node_outer, true);
         }
     }
 }

@@ -164,6 +164,7 @@ pub const GridPos = controls.GridPos;
 pub const MAX_GRID_TRACKS = controls.MAX_GRID_TRACKS;
 pub const GridChildAttrs = controls.GridChildAttrs; // per-child margin attrs for Grid
 pub const Border = controls.Border;
+pub const Themed = controls.Themed; // explicit theme scope for a subtree (replaces the whole theme under it)
 // container controls: a titled frame, a tabbed page container, and a clipping scroll viewport
 pub const Mount = controls.Mount; // stable one-child mount point — swap a subtree behind a captured pointer
 pub const GroupBox = controls.GroupBox;
