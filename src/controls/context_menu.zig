@@ -255,6 +255,8 @@ pub const ContextMenu = struct {
         .render = renderFn,
         .children = childrenFn,
         .paint = paintFn,
+        // paintFn draws every row itself; the row stubs are semantic leaves, never painted (01M9STC93).
+        .paints_subtree = true,
         .native = .{ .widget = widgetFn },
     };
 
@@ -1636,6 +1638,37 @@ test "ContextMenu native paint: a RAISED panel + an accent-filled selection-high
         }
     }
     try testing.expect(found); // the selection highlight is present on the highlighted row
+}
+
+test "ContextMenu native paint: the pixel walk leaves the menu's own rows, not a cell flush over them (01M9STC93)" {
+    const items = sampleItems();
+    var cm = ContextMenu.init(&items);
+    var layer = OverlayLayer{};
+    layer.bounds = .{ .w = 200, .h = 120 };
+    const pm = core.PixelMetrics{};
+    const wide = core.LayoutContext{
+        .textWidthFn = struct {
+            fn tw(_: ?*const anyopaque, str: []const u8) u16 {
+                return 8 * unicode.displayWidth(str);
+            }
+        }.tw,
+        .line_height = 16,
+        .pixel = &pm,
+    };
+    var anchor = ContextMenu.init(&items);
+    anchor.control.last_ctx = wide;
+    try cm.open(&layer, &anchor.control, 10, 10);
+    cm.control.rect = layer.entries[0].rect; // the layer's arrange pass; the stubs then take real row rects
+    var own = try PixelSurface.init(testing.allocator, 200, 120);
+    defer own.deinit(testing.allocator);
+    var walked = try PixelSurface.init(testing.allocator, 200, 120);
+    defer walked.deinit(testing.allocator);
+    var painter = PixelPainter.init(&own, .{ .x = 0, .y = 0, .w = 200, .h = 120 });
+    cm.control.paint(&painter, cm.control.rect, &pxt.native_theme);
+    var adapter = try pixel_surface.CellAdapter.init(testing.allocator, &walked);
+    defer adapter.deinit(testing.allocator);
+    pixel_surface.paintControl(&cm.control, &walked, &pxt.native_theme, &adapter);
+    try testing.expectEqualSlices(pixel_surface.Rgba, own.pixels[0 .. 200 * 120], walked.pixels[0 .. 200 * 120]);
 }
 
 test "ContextMenu native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {

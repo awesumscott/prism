@@ -385,6 +385,23 @@ check('context-cdp', 'right-click and Shift+F10 through the browser\'s own input
 			t.expect(mi.w >= mb.w / 2 && mi.h >= 8, `right-click: the menuitem is ${mi.w}x${mi.h} in a ${mb.w}x${mb.h} menu, wanted the row's size`);
 			t.expect(mi.x >= mb.x - 0.5 && mi.x + mi.w <= mb.x + mb.w + 0.5 && mi.y >= mb.y - 0.5 && mi.y + mi.h <= mb.y + mb.h + 0.5, `right-click: the menuitem (${JSON.stringify(mi)}) leaves the menu (${JSON.stringify(mb)})`);
 			t.expect(Math.abs((mi.y + mi.h / 2) - (mb.y + mb.h / 2)) <= mi.h / 2, `right-click: the menuitem's centre y ${mi.y + mi.h / 2} is off the one painted row's centre ${mb.y + mb.h / 2}`);
+			// ...and the row has to be PAINTED, not an empty box (01M9STC93: a cell flush over the stubs' new rects erased the
+			// native rows): the screenshot of the row's rect has glyph ink in its label band
+			const shot = (await page.screenshot({ clip: { x: mi.x, y: mi.y, width: mi.w, height: mi.h } })).toString('base64');
+			const band = await page.evaluate(async (b64) => {
+				const img = new Image();
+				await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = 'data:image/png;base64,' + b64; });
+				const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+				const g = c.getContext('2d'); g.drawImage(img, 0, 0);
+				// only the label band (x 15%-85%, y 30%-70%): the empty box's interior there is one flat fill
+				const x0 = Math.floor(c.width * 0.15), x1 = Math.ceil(c.width * 0.85), y0 = Math.floor(c.height * 0.3), y1 = Math.ceil(c.height * 0.7);
+				const d = g.getImageData(x0, y0, x1 - x0, y1 - y0).data, count = new Map();
+				for (let i = 0; i < d.length; i += 4) { const k = (d[i] << 16) | (d[i + 1] << 8) | d[i + 2]; count.set(k, (count.get(k) || 0) + 1); }
+				const n = d.length / 4, top = Math.max(...count.values());
+				return { colours: count.size, off: (n - top) / n };
+			}, shot);
+			console.log(`  (context-cdp: label band ${band.colours} colour(s), ${(band.off * 100).toFixed(1)}% off the dominant)`);
+			t.expect(band.colours >= 2 && band.off >= 0.03, `right-click: the menuitem's label band is ${band.colours} colour(s), ${(band.off * 100).toFixed(1)}% off its dominant colour, wanted label ink over the row's fill`);
 			const item = [mi.x + mi.w / 2, mi.y + mi.h / 2];
 			await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: item[0], y: item[1] });
 			await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: item[0], y: item[1], button: 'left', buttons: 1, clickCount: 1 });
