@@ -358,8 +358,25 @@ pub const ContextMenu = struct {
             else
                 .{.{ .verb = .invoke, .cap = it.cap orelse core.PUBLIC, .handler = stubFireLeaf }};
 
+            // The row's rect, where `renderFn` / `paintFn` draw it: inside the `boxInset` border, one
+            // `line_height` per item (separators take a row too), in this menu's own unit. Without it a
+            // stub's rect is empty and a rect-reading host (the web mirror) puts the element at the menu's corner.
+            const u = self.unit();
+            const inset: u16 = u.boxInset();
+            const lh: u16 = @max(1, u.line_height);
+            const mr = self.control.rect;
+            const row_y = mr.y +| inset +| @as(u16, @intCast(@min(item_index, 0xFFFF))) *| lh;
+            const row_rect: Rect = if (mr.w > 2 *| inset and row_y +| lh <= mr.y +| mr.h -| inset) .{
+                .x = mr.x +| inset,
+                .y = row_y,
+                .w = mr.w -| 2 *| inset,
+                .h = lh,
+            } else .{};
+
             const highlighted = item_index == self.highlight;
             self.sem_nodes[n] = Control{
+                .rect = row_rect,
+                .parent = &self.control,
                 .vtable = &core.semantic_stub_vtable,
                 .role = .menuitem,
                 .name = name_slice,
@@ -1080,6 +1097,47 @@ test "ContextMenu.open under a pixel anchor sizes in pixels, not cells (01M9RTFE
     cm.close();
     try cm.open(&layer, null, 3, 4);
     try testing.expectEqual(ContextMenu.rectFor(&items, 3, 4, layer.bounds.?), layer.entries[0].rect);
+}
+
+test "ContextMenu: each menuitem stub's rect is its painted row, in the menu's own unit (01M9RY7G1)" {
+    const items = sampleItems();
+    var cm = ContextMenu.init(&items);
+    var layer = OverlayLayer{};
+    layer.bounds = .{ .w = 600, .h = 400 };
+    const pm = core.PixelMetrics{};
+    const wide = core.LayoutContext{
+        .textWidthFn = struct {
+            fn tw(_: ?*const anyopaque, str: []const u8) u16 {
+                return 8 * unicode.displayWidth(str);
+            }
+        }.tw,
+        .line_height = 16,
+        .pixel = &pm,
+    };
+    var anchor = ContextMenu.init(&items);
+    anchor.control.last_ctx = wide;
+    try cm.open(&layer, &anchor.control, 40, 30);
+    cm.control.rect = layer.entries[0].rect; // what the layer's arrange pass does before a semantic walk
+    const mr = cm.control.rect;
+    const inset = wide.boxInset();
+    const kids = cm.control.vtable.children(&cm.control);
+    try testing.expectEqual(@as(usize, 3), kids.len);
+    // Cut, Copy, [separator = row 2], Paste = row 3
+    const rows = [_]u16{ 0, 1, 3 };
+    for (kids, rows) |k, row| {
+        try testing.expectEqual(mr.x + inset, k.rect.x);
+        try testing.expectEqual(mr.y + inset + row * 16, k.rect.y);
+        try testing.expectEqual(mr.w - 2 * inset, k.rect.w);
+        try testing.expectEqual(@as(u16, 16), k.rect.h);
+    }
+    // the cell look: one row, one border cell
+    cm.close();
+    try cm.open(&layer, null, 3, 4);
+    cm.control.rect = layer.entries[0].rect;
+    const ck = cm.control.vtable.children(&cm.control);
+    try testing.expectEqual(cm.control.rect.x + 1, ck[0].rect.x);
+    try testing.expectEqual(cm.control.rect.y + 1 + 3, ck[2].rect.y);
+    try testing.expectEqual(@as(u16, 1), ck[2].rect.h);
 }
 
 test "ContextMenu: renders a bordered list, the highlighted row in accent (ascii7)" {

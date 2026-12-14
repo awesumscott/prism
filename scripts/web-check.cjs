@@ -377,8 +377,15 @@ check('context-cdp', 'right-click and Shift+F10 through the browser\'s own input
 			// release over "Copy ID" matched no row and the menu stayed open). The fired action puts the row's id on the
 			// clipboard and closes the menu; the clipboard half only counts when the page may read it.
 			await ctx.grantPermissions(['clipboard-read', 'clipboard-write']).catch(() => {});
-			// the menu has one row, so the middle of its box is the middle of the row (the mirror's menuitem rect is not the row's)
-			const item = [m.r - m.w / 2, m.b - m.h / 2];
+			// the menu has one row: its menuitem's rect has to lie on that row (01M9RY7G1: it was 1x1 at the menu's corner), so
+			// clicking its centre is clicking the painted row
+			const mi = await page.evaluate(() => { const e = document.querySelector('[role=menu] [role=menuitem], [role=menuitem]'); if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; });
+			t.expect(mi, 'right-click: the menu has no menuitem element');
+			const mb = await page.evaluate(() => { const r = document.querySelector('[role=menu]').getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; });
+			t.expect(mi.w >= mb.w / 2 && mi.h >= 8, `right-click: the menuitem is ${mi.w}x${mi.h} in a ${mb.w}x${mb.h} menu, wanted the row's size`);
+			t.expect(mi.x >= mb.x - 0.5 && mi.x + mi.w <= mb.x + mb.w + 0.5 && mi.y >= mb.y - 0.5 && mi.y + mi.h <= mb.y + mb.h + 0.5, `right-click: the menuitem (${JSON.stringify(mi)}) leaves the menu (${JSON.stringify(mb)})`);
+			t.expect(Math.abs((mi.y + mi.h / 2) - (mb.y + mb.h / 2)) <= mi.h / 2, `right-click: the menuitem's centre y ${mi.y + mi.h / 2} is off the one painted row's centre ${mb.y + mb.h / 2}`);
+			const item = [mi.x + mi.w / 2, mi.y + mi.h / 2];
 			await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: item[0], y: item[1] });
 			await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: item[0], y: item[1], button: 'left', buttons: 1, clickCount: 1 });
 			await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: item[0], y: item[1], button: 'left', buttons: 0, clickCount: 1 });
