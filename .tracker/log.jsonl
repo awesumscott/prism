@@ -1350,3 +1350,14 @@
 {"op":"setState","id":"01M9RXPD3SQNGP5D082B0WHR66","state":"leased","holder":"lane-fix","ts":1797206524138}
 {"op":"add","id":"01M9RY7G1BXD883BRA1Q7GPP0A","title":"Web accessibility mirror: an open ContextMenu's menuitem elements sit at the top of the menu box, not on their painted rows (a screen-reader or test click on one misses the row)","body":"Found 2026-12-13 by the 01M9RXPD3 fixA lane, while extending web-check `context-cdp`. With the demo's \"Copy ID\" menu open on web (pixel sizing, from 01M9RTFE2), the mirror's `role=menuitem` element's DOM rect sits at the top of the menu box, not on the painted row. `elementFromPoint` at its centre returned the CANVAS, and a click on it hit the menu's top edge. A first version of the check that clicked it passed against the old, broken code. Probable cause: the mirror places menu rows with cell-unit row offsets (one unit per row and border) while the menu is now in pixels. That is the same class as 01M9RXPD3 H1, in the mirror's placement code (src/backends/web/ and the semantic projection's row rects).\n\nReproduce first: a web-check case that opens the menu at DPR 1 and 2.25 and asserts each menuitem's DOM rect is centred on its painted row, within a row height. Then fix the row rects in whichever layer computes them, and have `context-cdp` click the menuitem's centre instead of the menu box's centre. NVDA (01M8QSBED) depends on this.","tags":["prism","bug","wasm","semantic"],"short":"01M9RY7G1","ts":1797207081003}
 {"op":"in","task":"01M9RY7G1BXD883BRA1Q7GPP0A","arc":"01M8QEP46JCWBG7KSKXTRAKPWA","seq":0,"ts":1797207081003}
+{"op":"setState","id":"01M9RQX5D5CS71HNQ3TKX7Z9RG","state":"done","ts":1797207539393}
+{"op":"setState","id":"01M9RQX5EB7HKWZ2W2XKP1646S","state":"done","ts":1797207539393}
+{"op":"setState","id":"01M9RQX5FFMSQXRMF7EJ1TWS4E","state":"done","ts":1797207539393}
+{"op":"setState","id":"01M9RQX5GJ4M3SERCX5SGWWBV9","state":"done","ts":1797207539393}
+{"op":"setState","id":"01M9RQX5HKE266PQ18ATPVRRKZ","state":"done","ts":1797207539393}
+{"op":"setState","id":"01M9RRGGV27E1CR7QGZWS2C4FH","state":"done","ts":1797207539393}
+{"op":"setState","id":"01M9RRSVNB89AJ8Z8JNF9PB9AV","state":"done","ts":1797207539393}
+{"op":"setState","id":"01M9RTFE26TC49SYNEAT9MNQ9M","state":"done","ts":1797207539393}
+{"op":"setState","id":"01M9RW7GSW42BX48GTHW2XN5Z8","state":"done","ts":1797207539393}
+{"op":"setState","id":"01M9RNJN84A2N0NBS12PCCWYBQ","state":"done","ts":1797207539393}
+{"op":"setState","id":"01M9RXPD3SQNGP5D082B0WHR66","state":"done","ts":1797207539393}
