@@ -354,7 +354,11 @@ uint32_t prism_abi_version(void);
                                 depth) -- and TreeView's depth parse tightened to the strict §3a rule (a
                                 behavior change a caller could observe): one bump, both changes (01M28J4MT,
                                 01M28K41M). */
-#define PRISM_ABI_MINOR 1u  /* major 5: (1, 01M972P74) prism_tree_preedit, prism_tree_text_anchor, prism_tree_take_composition_cancel
+#define PRISM_ABI_MINOR 2u  /* major 5: (2, 01M9VBGEE) a BEHAVIOR change, no new symbol -- arrows never move focus between controls (Tab and
+                                Shift+Tab only): prism_tree_key answers *out_consumed = 0 for an arrow no control took (a text caret
+                                edge and a radio group's move are still 1), and a radio group is one Tab stop. A caller that read
+                                consumed = 1 as "the arrow was used" must now read 0 as "the host may use it". An ABI-5.1 caller links
+                                and runs unchanged. (1, 01M972P74) prism_tree_preedit, prism_tree_text_anchor, prism_tree_take_composition_cancel
                                 (the pixel seam's IME composition, c-abi.md §9j); additive, an ABI-5.0 caller links and runs
                                 unchanged. (0, 01M970B84) the keystroke wire form (above). Previous, major 4: (11, 01M93SW0QV) the clipboard call that says what its OK was --
                                 prism_clipboard_set_text_ex(text, len, out_sent): out_sent 1 = the host sent a request
@@ -1099,10 +1103,11 @@ int32_t prism_tree_set_focus(PrismTree* t, PrismControl* const* controls, size_t
  * as the terminal loop would: Tab / Shift-Tab chords cycle (consumed = 0 on an EMPTY ring — nothing to move
  * focus to); every other keystroke goes to the focused control's on_keystroke. An arrow chord (Up/Down/Left/Right)
  * is offered to the focused control first and what its on_keystroke returns is the claim; an arrow it declines is still kept by a text control
- * (Left/Right, and Up/Down when multi-line: a caret at its edge stays in its field), and otherwise moves
- * focus (Up/Left back, Down/Right forward). So *out_consumed = 1 for a claimed arrow, a kept caret edge
- * and a focus move; 0 only on an empty ring. prism_tree_run's raw_arrows is a run option (an arrow never
- * moves focus) and this call has no such mode. *out_consumed = 1 if something took it. */
+ * (Left/Right, and Up/Down when multi-line: a caret at its edge stays in its field) and by a radio button, which
+ * moves to and selects the previous/next radio of its group. An arrow never moves focus between controls
+ * (Tab / Shift-Tab do): one nobody keeps is *out_consumed = 0, for the host to use. prism_tree_run's raw_arrows
+ * is a run option (an arrow goes to the focused control alone) and this call has no such mode.
+ * *out_consumed = 1 if something took it. */
 int32_t prism_tree_key(PrismTree* t, uint32_t key, uint8_t* out_consumed);
 /* The cap-gated semantic projection of `root` for a viewer holding `caps`, serialized through
  * SemanticWire into buf (byte 0 = PRISM_SEM_FLAG_* bits; at most PRISM_SEMANTIC_MAX_EVENTS events).
@@ -1257,7 +1262,7 @@ typedef struct PrismRunOptions {
     uint8_t         _pad0;
     uint16_t        width;        /* non-terminal modes: the cell grid / initial window size */
     uint16_t        height;
-    uint8_t         raw_arrows;   /* terminal: 1 = arrows go to the focused control's on_keystroke instead of moving focus */
+    uint8_t         raw_arrows;   /* terminal: 1 = arrows go to the focused control's on_keystroke alone (no text-caret or radio-group rule); no arrow moves focus either way */
     uint8_t         _pad1[5];
     const uint8_t*  quit_keys_ptr;/* terminal: raw bytes that quit the loop. NULL ⇒ { 0x03 } (Ctrl-C); non-NULL with
                                      quit_keys_len == 0 is a DELIBERATE empty set (Escape-only — the caller opted out

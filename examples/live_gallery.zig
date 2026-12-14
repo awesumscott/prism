@@ -4,8 +4,8 @@
 //! `terminal.runOpts`: buttons, a checkbox, a slider driving a progress bar, a radio group, a text field whose
 //! text echoes into a bound cell, a combo box, and the display-only toolbar, tree and status bar.
 //!
-//! Tab/Shift-Tab/arrows move focus (an arrow goes to the focused control first: it adjusts the Slider, moves the
-//! caret in the text field); Enter/Space drive the focused control. `m` pops a MessageBox modal and `q` quits,
+//! Tab/Shift-Tab move focus; arrows never do, they act inside the focused control (adjust the Slider, move the
+//! caret in the text field, select within the radio group, which is one Tab stop); Enter/Space drive the focused control. `m` pops a MessageBox modal and `q` quits,
 //! both only while the focused control is not a text field, where they type. Esc / Ctrl-C quit from anywhere.
 //!
 //! The two keys are one `RunOptions.on_loop_keystroke` hook, offered every key before the focus ring; the loop,
@@ -27,7 +27,7 @@ const App = struct {
         try self.view.initWith(&self.vm, alloc, .{
             .text_input = true,
             .compact = true, // the full View is 26 rows; a 24-row terminal clips the status bar
-            .sub = "Tab/arrows: move  Enter/Space: activate  m: MessageBox  q: quit",
+            .sub = "Tab: move  Enter/Space: activate  m: MessageBox  q: quit",
         });
         self.ring = prism.FocusRing.init(self.view.focus());
     }

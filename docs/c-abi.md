@@ -337,7 +337,7 @@ cheap in managed code and free in the native layer).
 of that size and renders it; `prism_tree_row_text(tree, y, buf, cap, &len)` reads a row back as
 UTF-8 (continuation cells skipped, a lone control byte, C1 included, shown as `?`: `Surface.rowGlyphs`, the rule `Surface.dumpPlain` shares); `prism_tree_key(tree, key)` routes
 a key through a `FocusRing` over `prism_tree_set_focus(tree, controls, n)` (an arrow by `handleArrow`, as a real
-run does: the focused control first, then the ring; ABI 4.9);
+run does: the focused control alone, never the ring; ABI 4.9, declined arrow 0 since 01M9VBGEE);
 `prism_control_invoke(control, verb, caps, n)` drives a verb the way an agent would. It answers `PRISM_ERR_DENIED` (cap not held), `PRISM_ERR_NOT_FOUND` (no such verb) and `PRISM_ERR_STATE` (the control is disabled: a disabled control refuses every verb, and so does a click or Enter on it). A verb registered with a NULL callback is a discoverable, cap-gated action with nothing to run: presenting the cap is `PRISM_OK`. (The web host answers `refused` for the same action, accessibility-web.md: its mirror cannot tell an unwired action from a refused one, while a C caller registered the verb itself and reads the status.) Together they let
 a C# test build a tree, assert the rendered text, click a button, and assert the bound text changed —
 on Linux, with no TTY, in milliseconds. The SHAPE is what an embedding host needs — host-driven,
@@ -1290,13 +1290,14 @@ button's edges (a WinForms host has `MouseDown`/`MouseUp` and `ContextMenu` even
 gesture is one request. It is a tree setting, held across every later `prism_tree_layout_px` and settable before the
 first, so a host sets it once. `PRISM_ERR_NULL` for a NULL tree. C#: `PrismTree.SetContextSynthesis(bool)`.
 
-`PRISM_ABI_MINOR` 8 → 9, a behavior change with no new symbol (the 5 → 6 precedent; 01M8Y1HC6): `prism_tree_key` routes
+`PRISM_ABI_MINOR` 8 → 9 (major 4), a behavior change with no new symbol (the 5 → 6 precedent; 01M8Y1HC6): `prism_tree_key` routes
 an arrow through `FocusRing.handleArrow`. The focused control's `on_keystroke` is offered it and its answer is the claim; a
-declined arrow is kept by a text control (Left/Right, and Up/Down for a TextArea), else it moves focus (Up/Left back,
-Down/Right forward), and `*consumed` is 1 for all three, 0 only on an empty ring. It used to answer 0 for an arrow
-nobody took and never moved focus. `prism_tree_run`'s `PrismRunOptions.raw_arrows` is passed to the loop's
+declined arrow is kept by a text control (Left/Right, and Up/Down for a TextArea) and by a radio (it selects the
+previous/next radio of its group). Arrows never move focus between controls (owner decision, 01M9VBGEE: Tab and
+Shift+Tab only): `*consumed` is 1 for a claimed arrow and 0 for one nobody keeps, as in 4.8, so a declined arrow
+is the host's to use. That later change is `PRISM_ABI_MINOR` 1 → 2 of major 5 (the 5 → 6 precedent: a behavior change, no new symbol). `prism_tree_run`'s `PrismRunOptions.raw_arrows` is passed to the loop's
 `raw_arrows` ("an arrow never moves focus"); the hook that offered the arrow to the control is gone, so it is offered once,
-and a declined arrow no longer moves focus under it.
+and a declined arrow does not move focus under it (nor without it).
 
 C#: `TableView.Context` (`row` an `int?`, null for `PRISM_ROW_NONE`), beside `ContextMenu.Open(x, y)`;
 `Prism.Sample`'s row menu is a "Copy ID" row calling `PrismTree.SetClipboardText` (§9g). Pinned by `cabi_test.zig`

@@ -17,7 +17,7 @@ public sealed class RunOptions
     /// <summary>Window title (Native and Window modes). Ignored in Terminal mode.</summary>
     public string Title { get; init; } = string.Empty;
 
-    /// <summary>Terminal: an arrow never moves focus: it goes to the focused control's on_keystroke and a decline is dropped.</summary>
+    /// <summary>Terminal: an arrow goes to the focused control's on_keystroke alone (no text-caret or radio-group rule) and a decline is dropped. No arrow moves focus.</summary>
     public bool RawArrows { get; init; }
 
     /// <summary>Terminal: raw bytes that quit the loop. Null (the default) ⇒ the native default, { 0x03 }
