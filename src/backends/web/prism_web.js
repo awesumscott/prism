@@ -410,7 +410,7 @@ export function chordWire(ordinal, mods = 0) {
 }
 
 // The keys the page translates to a chord, by DOM `key` name (for these also the DOM `code` keyMap() is keyed by).
-const NAMED = ["Enter", "Tab", "Backspace", "Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown", "ContextMenu"];
+const NAMED = ["Enter", "Tab", "Backspace", "Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "Insert", "PageUp", "PageDown", "ContextMenu"];
 
 /** "The context menu of what has focus": the Menu key, or Shift+F10. */
 export function isContextKey(ev) {
