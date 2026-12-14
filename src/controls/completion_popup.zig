@@ -169,7 +169,7 @@ pub const CompletionPopup = struct {
     /// Open this popup in `layer` at `(ax, ay)` (typically the anchor's bottom-left): `rectFor` against
     /// `layer.bounds` under `ctx`, pushed floating from `anchor`. Does NOT `show()` (the reset for another
     /// open is the caller's). `error.NoBounds` before the layer has bounds, `error.AlreadyOpen`, `error.Full`.
-    pub fn openIn(self: *CompletionPopup, layer: *OverlayLayer, anchor: ?*const Control, ctx: core.LayoutContext, ax: u16, ay: u16) OverlayLayer.OpenError!void {
+    pub fn openIn(self: *CompletionPopup, layer: *OverlayLayer, anchor: ?*const Control, ax: u16, ay: u16, ctx: core.LayoutContext) OverlayLayer.OpenError!void {
         const bounds = layer.bounds orelse return error.NoBounds;
         _ = try layer.push(&self.control, rectFor(self.candidates, self.max_visible, ctx, ax, ay, bounds), anchor);
         self.captureGeo(ctx);
@@ -921,11 +921,11 @@ test "CompletionPopup: Space accepts, other text does not" {
 test "CompletionPopup.openIn: rectFor against layer.bounds; NoBounds, then AlreadyOpen" {
     var cp = CompletionPopup.init(&sample_candidates);
     var layer = OverlayLayer{};
-    try testing.expectError(error.NoBounds, cp.openIn(&layer, null, core.layout.cell, 1, 1));
+    try testing.expectError(error.NoBounds, cp.openIn(&layer, null, 1, 1, core.layout.cell));
     layer.bounds = .{ .w = 40, .h = 20 };
-    try cp.openIn(&layer, null, core.layout.cell, 1, 1);
+    try cp.openIn(&layer, null, 1, 1, core.layout.cell);
     try testing.expectEqual(CompletionPopup.rectFor(&sample_candidates, cp.max_visible, core.layout.cell, 1, 1, layer.bounds.?), layer.entries[0].rect);
-    try testing.expectError(error.AlreadyOpen, cp.openIn(&layer, null, core.layout.cell, 1, 1));
+    try testing.expectError(error.AlreadyOpen, cp.openIn(&layer, null, 1, 1, core.layout.cell));
 }
 
 test "CompletionPopup native: the painted band and the stub rect of a candidate agree under a taller layout line height (01M9V1JDS)" {
@@ -942,7 +942,7 @@ test "CompletionPopup native: the painted band and the stub rect of a candidate 
     cp.move(2); // "c"
     var layer = OverlayLayer{};
     layer.bounds = .{ .w = 160, .h = 120 };
-    try cp.openIn(&layer, null, lctx, 4, 4);
+    try cp.openIn(&layer, null, 4, 4, lctx);
     cp.control.rect = layer.entries[0].rect;
     var ps = try PixelSurface.init(testing.allocator, 160, 120);
     defer ps.deinit(testing.allocator);
