@@ -60,6 +60,8 @@ const App = struct {
     /// The context requests the table's hook has seen, and the data row the last one named (-1 = none).
     ctx_n: u32 = 0,
     ctx_row: i32 = -1,
+    /// How many times "Copy ID" has fired (the web check tells a keyboard-opened menu's Enter from a pointer-opened one's).
+    copies: u32 = 0,
     kids: [8]*prism.Control = undefined,
     stack: prism.StackPanel = undefined,
     focus: [7]*prism.Control = undefined,
@@ -84,7 +86,7 @@ var app: *App = undefined;
 
 fn showHeld(a: *App) void {
     a.held_bi ^= 1;
-    const msg = std.mem.print(&a.held_buf[a.held_bi], "keys held: {d}  clicks: {d}  paused: {d}  slider: {d}  scroll: {d}  ctx: {d}  ctx_row: {d}", .{ a.held_n, a.clicks, @intFromBool(a.paused), a.slider_val, a.scroll_y, a.ctx_n, a.ctx_row }) catch "keys held";
+    const msg = std.mem.print(&a.held_buf[a.held_bi], "keys held: {d}  clicks: {d}  paused: {d}  slider: {d}  scroll: {d}  ctx: {d}  ctx_row: {d}  copies: {d}", .{ a.held_n, a.clicks, @intFromBool(a.paused), a.slider_val, a.scroll_y, a.ctx_n, a.ctx_row, a.copies }) catch "keys held";
     a.held_sig.set(msg);
     a.held_text.control.name = msg; // the semantic face names the counters too, so a page-side reader sees them
 }
@@ -110,6 +112,8 @@ fn onPause(_: *prism.Control, ctx: ?*anyopaque) void {
 fn copyId(_: ?*anyopaque) void {
     if (app.ctx_row < 0) return;
     _ = prism.clipboard.setText(tbl_rows[@intCast(app.ctx_row)][0]);
+    app.copies += 1;
+    showHeld(app);
 }
 
 fn onContext(c: *prism.Control, row: ?prism.DataRow, x: u16, y: u16, ctx: ?*anyopaque) void {
@@ -120,7 +124,7 @@ fn onContext(c: *prism.Control, row: ?prism.DataRow, x: u16, y: u16, ctx: ?*anyo
     if (row == null) return;
     menu.close(); // a request while it is up moves it: close, then open at the new point
     menu.resetForOpen();
-    menu.open(&layer, c, x, y) catch {}; // NoBounds before the first composite: nothing to show yet
+    menu.openFor(&layer, c, .{ .x = x, .y = y, .source = a.table.context_source }) catch {}; // NoBounds before the first composite: nothing to show yet
 }
 
 fn onEdge(_: *prism.Control, edge: prism.KeyEdge) bool {

@@ -573,6 +573,8 @@ export function createMirror(env) {
   let sx = 1;
   let sy = 1;
   let placed = "";
+  const within = (el, anc) => { for (let e = el; e; e = e.parentNode) if (e === anc) return true; return false; };
+  let menuEn = null; // the entry of the topmost open context menu in the last stream, or null
   let focused = null; // the entry of the node the module says holds focus
   let textNode = null; // the focused node that takes text, if any
   // Whether `focused`/`textNode` came from a ring member. A ring member outranks any other focused node: a TableView's
@@ -654,7 +656,7 @@ export function createMirror(env) {
       else if (leaf && (spec.role === "textbox" || spec.role === "gridcell" || (n.role === "field" && spec.role === "group"))) text = n.value;
     }
     // a ring member, or the node the projection says holds focus (a menu row: the menu owns the keys, not the ring)
-    if ((n.ring || n.state.focused) && !n.tomb) { if (!standing) want.tabindex = "-1"; }
+    if ((n.ring || n.state.focused || spec.role === "menu") && !n.tomb) { if (!standing) want.tabindex = "-1"; } // a menu: it takes DOM focus while none of its rows is highlighted
     if (standing) want["aria-hidden"] = "true";
     setAttrs(en, want);
     if (en.text !== text) { en.el.textContent = text; en.text = text; }
@@ -733,6 +735,7 @@ export function createMirror(env) {
       if (old) { old.box.remove(); byEl.delete(old.el); byEl.delete(old.box); }
       en.node = n;
       const org = write(en, n, spec, origin);
+      if (spec.role === "menu" && !n.tomb) menuEn = en;
       if (n.state.focused && !n.tomb && (n.ring || !focusFromRing)) {
         if (n.ring && !focusFromRing) {
           focusFromRing = true;
@@ -759,7 +762,11 @@ export function createMirror(env) {
       focused = null;
       textNode = null;
       focusFromRing = false;
+      menuEn = null;
       place(root, m.roots, null, { x: 0, y: 0 });
+      // A menu open with none of its rows highlighted (one the pointer opened) holds the keyboard on its container, as one
+      // with a highlighted row holds it on that row: the menu owns the keys either way, and Enter on it closes it unfired.
+      if (menuEn && !within(focused && focused.el, menuEn.el)) { focused = menuEn; textNode = null; }
       for (const [k, en] of entries) {
         if (seen.has(k)) continue;
         entries.delete(k);

@@ -179,6 +179,10 @@ pub const TableView = struct {
     /// layout space that `ContextMenu.open` takes as it is, `ctx` is `control.ctx`. The program opens its menu
     /// from here by pushing it. Unset, the request is not taken and continues outward.
     on_context: ?*const fn (*Control, row: ?DataRow, x: u16, y: u16, ctx: ?*anyopaque) void = null,
+    /// How the request now reaching `on_context` arrived: the keyboard (Shift+F10, the Menu key) or the pointer. The cell
+    /// and pixel faces and the native window set it before the hook runs, so the hook reads it to open its menu with
+    /// `ContextMenu.openFor` (or by setting `opened_by`): a keyboard request highlights the menu's first item, a pointer one none.
+    context_source: core.ContextRequest.Source = .pointer,
 
     // `paints_subtree = true`: the native paintFn draws the WHOLE grid itself — header, every data row,
     // the selection highlight, and each control-column cell button (via the embedded Button's own paint).
@@ -574,6 +578,7 @@ pub const TableView = struct {
     fn onContextRequest(c: *Control, req: core.ContextRequest) bool {
         const self: *TableView = @fieldParentPtr("control", c);
         if (self.on_context == null) return false;
+        self.context_source = req.source;
         if (req.source == .keyboard) {
             if (self.rows.len == 0) return self.requestContext(null, req.x, req.y);
             self.scrollToCursor();

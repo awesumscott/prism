@@ -764,7 +764,7 @@ pub const ChecksView = struct {
         self.logf("table context request #{d}: row {s} at ({d},{d}) - Copy ID menu pushed", .{ self.ctx_requests, self.c_tbl.rows[r.index()][0], x, y });
         if (self.layer.contains(&self.ctx_menu.control)) self.ctx_menu.close();
         self.ctx_menu.resetForOpen();
-        self.ctx_menu.open(&self.layer, &self.c_tbl.control, x, y) catch |e| self.logf("table context menu: open failed ({s})", .{@errorName(e)});
+        self.ctx_menu.openFor(&self.layer, &self.c_tbl.control, .{ .x = x, .y = y, .source = self.c_tbl.context_source }) catch |e| self.logf("table context menu: open failed ({s})", .{@errorName(e)});
     }
 
     /// The tree's `on_context`: a node opens the "Copy label" menu at the point; blank space (a null node) opens none, and logs it.
@@ -779,7 +779,7 @@ pub const ChecksView = struct {
         self.logf("tree context request #{d}: '{s}' at ({d},{d}) - Copy label menu pushed", .{ self.tctx_requests, n.label, x, y });
         if (self.layer.contains(&self.tctx_menu.control)) self.tctx_menu.close();
         self.tctx_menu.resetForOpen();
-        self.tctx_menu.open(&self.layer, &self.c_tv.control, x, y) catch |e| self.logf("tree context menu: open failed ({s})", .{@errorName(e)});
+        self.tctx_menu.openFor(&self.layer, &self.c_tv.control, .{ .x = x, .y = y, .source = self.c_tv.context_source }) catch |e| self.logf("tree context menu: open failed ({s})", .{@errorName(e)});
     }
 
     fn copyLabel(ctx: ?*anyopaque) void {

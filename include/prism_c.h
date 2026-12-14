@@ -895,6 +895,7 @@ PrismControl* prism_contextmenu_new(PrismTree* t, const PrismMenuItemDesc* items
 int32_t       prism_contextmenu_on_invoke(PrismControl* c, prism_index_fn fn);
 int32_t       prism_contextmenu_move(PrismControl* c, int32_t delta);        /* +1 down, -1 up; wraps, skips separators */
 int32_t       prism_contextmenu_activate(PrismControl* c, const uint16_t* caps, size_t n, uint8_t* out_fired);
+/* The highlighted row, or UINT32_MAX when nothing is (a menu opened without the keyboard). */
 int32_t       prism_contextmenu_highlight(PrismControl* c, uint32_t* out_index);
 /* Push the ROOT menu `c` at rectFor(items, ax, ay, area) (the library sizes it). PRISM_ERR_STATE on a
  * cascade child, on a root already in the overlay, or before any prism_tree_layout/_frame. */
