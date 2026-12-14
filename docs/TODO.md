@@ -20,30 +20,12 @@
   Owner decision 2026-12-14: mnemonics everywhere. Today Win32 creates STATIC/BUTTON (label, button, checkbox, radio, group box;…
 - [ ] `01M9V1JDV` Style overrides: one shared fg/bg/elevation override on every control with one resolver (replaces 24 per-control fg fields and the contentInk+resolveColor two-step) #prism #api #design
   Found 2026-12-14 (owner-requested controls review). Per-instance style overrides are per-control fields, inconsistently: 24 controls carry…
-- [c] `01M9VAW9A` Win32 gallery: the cursor tab's TreeView gets a context menu (Copy label), so tree right-click and Shift+F10 can be checked by hand #prism #win32
-  Hands-on 2026-12-14 (Scott, real Windows, gallery from main 696f2d4): right-click and Shift+F10 on the W32 Cursor tab's TreeView open no…
-- [c] `01M9VAYHQ` Context menus: first item highlighted when opened from the keyboard, nothing when opened by the pointer, on every target (prism menus and Win32 TrackPopupMenuEx) #prism #feature
-  Owner decision 2026-12-14: a context menu opened from the KEYBOARD (Shift+F10, the Menu key) opens with its first selectable item…
-- [c] `01M9VBD6K` ToolBar keyboard model (one Tab stop, arrows move among buttons, roving focus); the terminal gallery's toolbar, tree and table join the Tab order and mouse is on #prism #a11y #bug
-  Hands-on 2026-12-14 (Scott, prism-live_gallery.exe, the hosted-terminal gallery): New/Open/Save cannot be reached; Tab cycles only +, -,…
-- [c] `01M9VBGEE` Focus: arrows never move focus between controls (Tab/Shift+Tab only); a declined arrow is unconsumed; radio groups become one Tab stop with arrows inside #prism #a11y #feature
-  Owner decision 2026-12-14: moving between controls is Tab / Shift+Tab ONLY; arrow keys are only for interaction inside a control and never…
 - [ ] `01M9VC1N0` Web accessibility mirror: radio groups (role=radiogroup) and toolbars (role=toolbar) with roving tabindex, matching prism's one-Tab-stop groups #prism #a11y #wasm
   Follow-up from 01M9VBGEE (2026-12-14): prism now treats a radio group as one Tab stop with arrows moving and selecting inside it (FocusRing…
 - [ ] `01M9VDHAT` C ABI: List context requests (an on_context export for List, carrying the request source like TableView/TreeView) #prism #cabi
   Found 2026-12-14 by the review-fix lane: List gained on_context(..., source, ctx) and requestContext(row, x, y, source) in Zig, but the C…
 - [ ] `01M9VDHZT` paintNode: under .override=.native or .pure with a pixel-less theme, a node takes the native branch, its paint body no-ops, and neither it nor its descendants are flushed as cells (blank region) #prism #bug
   Found 2026-12-14 by the style review-fix lane (src/render/pixel_surface.zig paintNode). dispatch.paintsNative(node, theme) answers true…
-- [c] <a id="01M9V8717ES30S4WDSB79MVFF5"></a>`01M9V8717` C1: List, TableView and TreeView copy their selection on Ctrl+C / Ctrl+Insert, with Copy override and on_copied #prism
-  Needs: none. Not concurrent with 01M9V1JDS (same three control files). Fulfils 01M9SXV0M. Design §3.
-- [c] <a id="01M9V8718D3TSXEEM0AE29MY63"></a>`01M9V8718` C2: Win32 routes the copy chord to a native LISTBOX; the gallery's Ctrl+C wrappers are deleted #prism
-  Needs: C1. Fulfils 01M9SXV0M.
-- [c] <a id="01M9V8719AT2E67AZHHPP5QEBW"></a>`01M9V8719` C3: Web proof that Ctrl+C on a focused table reaches the page clipboard #prism
-  Needs: C1. Fulfils 01M9SXV0M.
-- [c] <a id="01M9V871A9AH237BCK45EM3CAC"></a>`01M9V871A` S1: Style on every control, resolved as an effective theme at Control.render / Control.paint, with no cascade #prism
-  Needs: 01M9V1JDR merged. Signature change (adds `Control.style`; wraps `render` / `paint`). Fulfils 01M9V1JDV. Design §1.
-- [c] <a id="01M9V871B61M4JD6S80WJEW8RR"></a>`01M9V871B` S1b: Themed, an explicit theme scope for a subtree #prism
-  Needs: S1. Signature change (`VTable.scope_theme`). Fulfils 01M9V1JDV. Design §1 "No cascade".
 - [ ] <a id="01M9V871C1CVCFV77272SRSJ3C"></a>`01M9V871C` M1: The mnemonic scanner moves to core with underline position, display, native text and label draw helpers #prism
   Needs: S1 (shares `pixel_surface.zig`, `surface.zig`). Signature change (`paintIndicatorLabel`). Fulfils 01M9V1JDT. Design §2 "API".
 - [ ] <a id="01M9V871CYR90EW6R3H2B9CTFT"></a>`01M9V871CY` M2: The control mnemonic face, the router, and the Alt-chord step in every key router #prism
@@ -81,11 +63,6 @@ Design: desktop-host.md. Why: a prism program that shows a framebuffer (the FPGA
 ## Arc: copy, mnemonics, no-cascade style, system theme, Win32 dark mode, UIA, native mappings (design 2026-12-14)  (01M9V8716)
 \# Build tasks, in dependency order
 
-- [c] [`01M9V8717`](#01M9V8717ES30S4WDSB79MVFF5) C1: List, TableView and TreeView copy their selection on Ctrl+C / Ctrl+Insert, with Copy override and on_copied
-- [c] [`01M9V8718`](#01M9V8718D3TSXEEM0AE29MY63) C2: Win32 routes the copy chord to a native LISTBOX; the gallery's Ctrl+C wrappers are deleted
-- [c] [`01M9V8719`](#01M9V8719AT2E67AZHHPP5QEBW) C3: Web proof that Ctrl+C on a focused table reaches the page clipboard
-- [c] [`01M9V871A`](#01M9V871A9AH237BCK45EM3CAC) S1: Style on every control, resolved as an effective theme at Control.render / Control.paint, with no cascade
-- [c] [`01M9V871B`](#01M9V871B61M4JD6S80WJEW8RR) S1b: Themed, an explicit theme scope for a subtree
 - [ ] [`01M9V871C`](#01M9V871C1CVCFV77272SRSJ3C) M1: The mnemonic scanner moves to core with underline position, display, native text and label draw helpers
 - [ ] [`01M9V871CY`](#01M9V871CYR90EW6R3H2B9CTFT) M2: The control mnemonic face, the router, and the Alt-chord step in every key router
 - [ ] [`01M9V871D`](#01M9V871DV0MBVW6TPTBW8MN39) M3: Button, Checkbox, RadioButton take mnemonics; TextBlock opts in

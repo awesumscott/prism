@@ -1598,3 +1598,12 @@
 {"op":"in","task":"01M9VDHATAVMK3F6Z7G6PF8D3Q","arc":"01M8QEP46JCWBG7KSKXTRAKPWA","seq":0,"ts":1797290240843}
 {"op":"add","id":"01M9VDHZTYCVKAGQ9T03SHR1Q4","title":"paintNode: under .override=.native or .pure with a pixel-less theme, a node takes the native branch, its paint body no-ops, and neither it nor its descendants are flushed as cells (blank region)","body":"Found 2026-12-14 by the style review-fix lane (src/render/pixel_surface.zig paintNode). dispatch.paintsNative(node, theme) answers true under .override=.native or the .pure seam whenever the node hasPaint(), even when theme.pixel is null; the paint body's beginPaint gate then returns early, so nothing draws, and the native branch recurses with ancestor_flushed=false while never flushing the node's own cells. Reproduce first (a pixel-less theme under .override=.native and under paintControl .pure, a Border/TextBlock subtree: assert its glyphs reach the PixelSurface). Fix: a node whose paint will not engage (paintEngages(theme) false) takes the cell branch. Check every dispatch mode. Re-read the code first; line numbers drift.","tags":["prism","bug"],"short":"01M9VDHZT","ts":1797290262366}
 {"op":"in","task":"01M9VDHZTYCVKAGQ9T03SHR1Q4","arc":"01M8QEP46JCWBG7KSKXTRAKPWA","seq":0,"ts":1797290262366}
+{"op":"setState","id":"01M9VAW9AH6RSM4GSWGJ6VYJEK","state":"done","ts":1797290765243}
+{"op":"setState","id":"01M9V8717ES30S4WDSB79MVFF5","state":"done","ts":1797290765272}
+{"op":"setState","id":"01M9V8719AT2E67AZHHPP5QEBW","state":"done","ts":1797290765301}
+{"op":"setState","id":"01M9V871A9AH237BCK45EM3CAC","state":"done","ts":1797290765327}
+{"op":"setState","id":"01M9VBGEEV62NGKDTNNV405RAT","state":"done","ts":1797290765353}
+{"op":"setState","id":"01M9VAYHQYVDSMRQEX81RV1P2D","state":"done","ts":1797290765381}
+{"op":"setState","id":"01M9V871B61M4JD6S80WJEW8RR","state":"done","ts":1797290765408}
+{"op":"setState","id":"01M9V8718D3TSXEEM0AE29MY63","state":"done","ts":1797290765440}
+{"op":"setState","id":"01M9VBD6K01MDA8NWMXVKST72D","state":"done","ts":1797290765466}
