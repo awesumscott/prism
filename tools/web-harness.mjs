@@ -719,6 +719,21 @@ for (const tag of TAGS) {
     assert.equal(bi.defaultPrevented, true);
   });
 
+  await mountedTest("dom: Delete, Ctrl+Delete and Shift+Delete reach the TextInput as translated chords (01M9V8719)", async (m) => {
+    const press = (code, props = {}) => { const e = m.ta.fire("keydown", { code, key: code, ...props }); m.ta.fire("keyup", { code, key: code, ...props }); return e; };
+    m.ta.value = "ab cd";
+    m.ta.fire("input", { data: "ab cd", inputType: "insertText" });
+    assert.equal(inputValue(m.app), "ab cd");
+    press("Home");
+    const d = press("Delete");
+    assert.equal(d.defaultPrevented, true, "Delete is a command key: translated, its default prevented");
+    assert.equal(inputValue(m.app), "b cd", "Delete removed the character after the caret");
+    press("Delete", { ctrlKey: true });
+    assert.equal(inputValue(m.app), " cd", "Ctrl+Delete removed the word after the caret");
+    const sd = press("Delete", { shiftKey: true });
+    assert.equal(sd.defaultPrevented, true, "Shift+Delete reaches prism too");
+  });
+
   await mountedTest("dom: the element is placed at the caret rect and follows it", async (m) => {
     const a0 = m.app.textAnchor();
     assert.equal(m.ta.style.left, `${a0.x}px`);
