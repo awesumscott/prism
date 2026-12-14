@@ -1367,3 +1367,5 @@
 {"op":"appendBody","id":"01M8QEP4EBJQ9VWZWW0ZEWCH4H","text":"2026-12-14 recheck in Edge after the wasm rebuild: SEEN WORKING: row selection, right-click on a row opens the prism menu (01M9RTFE2 confirmed), Shift+F10 on a selected row opens it. NOT WORKING: Shift+F10 again after choosing Copy shows the browser's menu (focus left on <body>), filed 01M9SQK0P. (An earlier 'nothing works' was a click on the demo's plain 'row 0..9' ScrollViewer list, which has no selection or menu.)","ts":1797233678598}
 {"op":"setState","id":"01M9SQK0PJ5WM83KMSGFTM6JPE","state":"leased","holder":"lane-webfocus","ts":1797233754989}
 {"op":"setState","id":"01M9RY7G1BXD883BRA1Q7GPP0A","state":"leased","holder":"lane-webfocus","ts":1797233755013}
+{"op":"setState","id":"01M9SQK0PJ5WM83KMSGFTM6JPE","state":"done","ts":1797235444075}
+{"op":"setState","id":"01M9RY7G1BXD883BRA1Q7GPP0A","state":"done","ts":1797235444097}
