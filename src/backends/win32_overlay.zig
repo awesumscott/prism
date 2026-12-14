@@ -22,6 +22,7 @@
 const std = @import("std");
 const prism = @import("prism");
 const realize_plan = @import("win32_realize.zig");
+const w32 = @import("win32_consts.zig");
 
 const Control = prism.Control;
 const OverlayLayer = prism.OverlayLayer;
@@ -51,6 +52,12 @@ pub const Realization = enum {
 /// (a vtable check: any control, a host's included, can report `.context_menu`, and a cast keyed on that kind is UB for it).
 pub fn contextMenuOf(c: *Control) ?*ContextMenu {
     return ContextMenu.fromControl(c);
+}
+
+/// The `TrackPopupMenuEx` flags for `cm`'s OS menu: `TPM_RETURNCMD`, plus `TPM_RIGHTBUTTON` only when the menu opts in with
+/// `right_button_activates` (without it the OS ignores a right-click on an item, as the portable menu does) (01M9SY30V).
+pub fn trackPopupFlags(cm: *const ContextMenu) u32 {
+    return w32.TPM_RETURNCMD | if (cm.right_button_activates) w32.TPM_RIGHTBUTTON else 0;
 }
 
 /// Is `cm` a cascade child of a menu THIS layer already holds — i.e. does some ancestor along its
@@ -196,6 +203,14 @@ fn realizationAt(layer: *const OverlayLayer, i: usize) ?Realization {
 fn indexOf(layer: *const OverlayLayer, control: *const Control) ?usize {
     for (layer.entries[0..layer.count], 0..) |e, i| if (e.control == control) return i;
     return null;
+}
+
+test "trackPopupFlags: TPM_RIGHTBUTTON follows right_button_activates (01M9SY30V)" {
+    const items = [_]prism.ContextMenuItem{.{ .menu_item = .{ .label = "A" } }};
+    var cm = ContextMenu.init(&items);
+    try std.testing.expectEqual(w32.TPM_RETURNCMD, trackPopupFlags(&cm));
+    cm.right_button_activates = true;
+    try std.testing.expectEqual(w32.TPM_RETURNCMD | w32.TPM_RIGHTBUTTON, trackPopupFlags(&cm));
 }
 
 test "realizationOf: each entry kind maps to its native primitive" {

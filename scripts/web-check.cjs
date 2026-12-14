@@ -403,6 +403,18 @@ check('context-cdp', 'right-click and Shift+F10 through the browser\'s own input
 			console.log(`  (context-cdp: label band ${band.colours} colour(s), ${(band.off * 100).toFixed(1)}% off the dominant)`);
 			t.expect(band.colours >= 2 && band.off >= 0.03, `right-click: the menuitem's label band is ${band.colours} colour(s), ${(band.off * 100).toFixed(1)}% off its dominant colour, wanted label ink over the row's fill`);
 			const item = [mi.x + mi.w / 2, mi.y + mi.h / 2];
+			// 01M9SY30V: a right-click on the open menu's item is swallowed (the default): the menu stays, nothing fires, no second
+			// request opens a menu over it, and the browser's own contextmenu is prevented
+			const before = await page.evaluate(() => window.__cm.length);
+			const ctxBefore = (await statusOf(page)).ctx;
+			await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: item[0], y: item[1] });
+			await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: item[0], y: item[1], button: 'right', buttons: 2, clickCount: 1 });
+			await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: item[0], y: item[1], button: 'right', buttons: 0, clickCount: 1 });
+			await sleep(400);
+			t.expect(await page.evaluate(() => !!document.querySelector('[role=menu]')), 'right-click on the menuitem: the menu closed (a right-click must be swallowed by default)');
+			const dp2 = await page.evaluate((n) => window.__cm.slice(n).map((e) => e.defaultPrevented), before);
+			t.expect(dp2.length >= 1 && dp2.every(Boolean), `right-click on the menuitem: the browser's contextmenu was not prevented (${dp2})`);
+			t.expect((await statusOf(page)).ctx === ctxBefore, 'right-click on the menuitem: a second context request reached the table');
 			await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: item[0], y: item[1] });
 			await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: item[0], y: item[1], button: 'left', buttons: 1, clickCount: 1 });
 			await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: item[0], y: item[1], button: 'left', buttons: 0, clickCount: 1 });

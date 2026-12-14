@@ -61,6 +61,9 @@
 //! fires it under `invoke_caps` and closes the whole cascade. Rows are in the menu's own unit
 //! (`unit()`): the pointer arrives menu-local in cells for the cell projection and in pixels for a pixel host, and
 //! `rowAt` maps it with that unit's `boxInset` and `line_height`. The native `TrackPopupMenuEx` menu owns its own pointer.
+//! A right-click on the open menu is swallowed unless `right_button_activates` (default false) is set, which makes the
+//! secondary button act as the primary and passes `TPM_RIGHTBUTTON` on win32; a context request (the browser's
+//! `contextmenu`) landing on the open menu is always consumed (01M9SY30V).
 //! **Dismiss contract** (host-owned): identical to `Popup` — Escape pops, an outside-click closes. The
 //! outside-click half is opt-in on the layer: `layer.setDismissOnOutside(&menu.control, true)` makes the
 //! `PointerRouter` close the menu (and its cascade, which inherits the flag) on a press that misses every entry.
@@ -195,6 +198,12 @@ pub const ContextMenu = struct {
     control: Control,
     /// The menu entries, top→bottom. Caller-owned, must outlive the menu.
     items: []const Item,
+    /// Whether the secondary (right) button works the menu like the primary. Default false: a right-click on the open
+    /// menu is swallowed (nothing runs, the menu stays open), like Windows 11's own menus. True is the classic
+    /// context-menu convention: a right-button release over a leaf fires it, a right-press over a branch opens it, and
+    /// win32 passes `TPM_RIGHTBUTTON`. A cascade child inherits its parent's value. `init` sets it false;
+    /// `resetForOpen` leaves it.
+    right_button_activates: bool = false,
     /// The currently-highlighted row index (the keyboard cursor). Starts on the first selectable row.
     highlight: usize = 0,
     /// Set true by `activate` when a leaf fires — the host reads it, then pops + clears the overlay.
@@ -274,7 +283,7 @@ pub const ContextMenu = struct {
     /// value, copying it into a field or an arena slot, all need nothing further.
     pub fn init(items: []const Item) ContextMenu {
         return .{
-            .control = .{ .vtable = &vtable, .role = .list, .on_keystroke = onKeystrokeFn, .on_pointer_event = onPointerFn },
+            .control = .{ .vtable = &vtable, .role = .list, .on_keystroke = onKeystrokeFn, .on_pointer_event = onPointerFn, .on_context_request = onContextRequestFn },
             .items = items,
             .highlight = firstSelectableOf(items),
         };
@@ -638,6 +647,7 @@ pub const ContextMenu = struct {
         child.parent_menu = self;
         self.open_child = child;
         child.invoke_caps = self.invoke_caps;
+        child.right_button_activates = self.right_button_activates;
         child.open_ctx = self.unit();
         child.bounds = bounds;
         child.submenu = self.submenu;
@@ -818,7 +828,7 @@ pub const ContextMenu = struct {
                 return true;
             },
             .down => {
-                if (ev.button != .primary) return true;
+                if (!self.takesButton(ev.button)) return true;
                 const rw = row orelse return true;
                 if (!self.items[rw].selectable()) return true;
                 self.highlight = rw;
@@ -827,7 +837,7 @@ pub const ContextMenu = struct {
                 return true;
             },
             .up => {
-                if (ev.button != .primary or ev.synthetic) return true;
+                if (!self.takesButton(ev.button) or ev.synthetic) return true;
                 const rw = row orelse return true;
                 const it = self.items[rw];
                 if (!it.selectable() or it.isBranch()) return true;
@@ -837,6 +847,19 @@ pub const ContextMenu = struct {
             },
             .leave => return false,
         }
+    }
+
+    /// Whether a pointer button works the menu: the primary always, the secondary only under `right_button_activates`.
+    fn takesButton(self: *const ContextMenu, b: pointer_mod.Button) bool {
+        return b == .primary or (b == .secondary and self.right_button_activates);
+    }
+
+    /// A context request (the browser's `contextmenu`, a cell/pixel right-click) landing on an open menu is always
+    /// consumed, so no browser or host menu opens over this one, whatever `right_button_activates` says.
+    fn onContextRequestFn(c: *Control, req: core.ContextRequest) bool {
+        _ = c;
+        _ = req;
+        return true;
     }
 
     fn openFromKeyboard(self: *ContextMenu) bool {
@@ -1954,6 +1977,110 @@ test "ContextMenu pointer: a press+release on a leaf fires it and closes the cas
     try testing.expectEqual(@as(usize, 1), cm.highlight);
     try testing.expectEqual(@as(usize, 0), layer.count);
     try testing.expect(res.consumed);
+}
+
+fn clickAs(router: *pointer_mod.PointerRouter, scene: pointer_mod.Scene, x: i32, y: i32, b: pointer_mod.Button) pointer_mod.Result {
+    _ = router.input(scene, .{ .move = .{ .x = x, .y = y } });
+    const d = router.input(scene, .{ .down = .{ .x = x, .y = y, .button = b } });
+    const u = router.input(scene, .{ .up = .{ .x = x, .y = y, .button = b } });
+    return .{ .hit = u.hit orelse d.hit, .consumed = d.consumed or u.consumed, .hover_changed = d.hover_changed or u.hover_changed };
+}
+
+test "ContextMenu pointer (cell): a right-click on a leaf is swallowed by default; right_button_activates makes it fire and close (01M9SY30V)" {
+    var root = ContextMenu.init(&.{});
+    const items = sampleItems();
+    var cm = ContextMenu.init(&items);
+    var layer = OverlayLayer{};
+    const r = try pointerMenuScene(&cm, &layer, &root.control, &items);
+    var router = pointer_mod.PointerRouter{};
+    const scene = pointer_mod.Scene{ .root = &root.control, .overlay = &layer };
+    cm_fired = 0;
+    const res = clickAs(&router, scene, r.x + 2, r.y + 2, .secondary);
+    try testing.expect(res.consumed);
+    try testing.expectEqual(@as(u32, 0), cm_fired);
+    try testing.expectEqual(@as(usize, 1), layer.count);
+    cm.right_button_activates = true;
+    _ = clickAs(&router, scene, r.x + 2, r.y + 2, .secondary);
+    try testing.expectEqual(@as(u32, 1), cm_fired);
+    try testing.expectEqual(@as(usize, 0), layer.count);
+}
+
+test "ContextMenu pointer (pixel): a right-click on a leaf is swallowed by default; right_button_activates makes it fire and close (01M9SY30V)" {
+    var root = ContextMenu.init(&.{});
+    const items = sampleItems();
+    var cm = ContextMenu.init(&items);
+    var layer = OverlayLayer{};
+    layer.bounds = .{ .w = 600, .h = 400 };
+    const pm = core.PixelMetrics{};
+    const wide = core.LayoutContext{
+        .textWidthFn = struct {
+            fn tw(_: ?*const anyopaque, str: []const u8) u16 {
+                return 8 * unicode.displayWidth(str);
+            }
+        }.tw,
+        .line_height = 16,
+        .pixel = &pm,
+    };
+    var anchor = ContextMenu.init(&items);
+    anchor.control.last_ctx = wide;
+    try cm.open(&layer, &anchor.control, 40, 30);
+    const r = layer.entries[0].rect;
+    cm.control.arrange(r);
+    var router = pointer_mod.PointerRouter{};
+    const scene = pointer_mod.Scene{ .root = &root.control, .overlay = &layer };
+    const y: i32 = r.y + wide.boxInset() + 16 + 4; // row 1, "Copy"
+    cm_fired = 0;
+    const res = clickAs(&router, scene, r.x + 12, y, .secondary);
+    try testing.expect(res.consumed);
+    try testing.expectEqual(@as(u32, 0), cm_fired);
+    try testing.expectEqual(@as(usize, 1), layer.count);
+    cm.right_button_activates = true;
+    _ = clickAs(&router, scene, r.x + 12, y, .secondary);
+    try testing.expectEqual(@as(u32, 1), cm_fired);
+    try testing.expectEqual(@as(usize, 0), layer.count);
+}
+
+test "ContextMenu pointer: a right-button press on a branch opens it only under right_button_activates (01M9SY30V)" {
+    const bounds = Size{ .w = 60, .h = 20 };
+    var root = ContextMenu.init(&.{});
+    var cm = ContextMenu.init(&branch_items_global);
+    var cascade = ContextMenu.Cascade(2){};
+    cm.submenu = cascade.hook();
+    var layer = OverlayLayer{};
+    layer.bounds = bounds;
+    try cm.open(&layer, null, 2, 2);
+    const r = ContextMenu.rectFor(&branch_items_global, 2, 2, bounds);
+    cm.control.arrange(r);
+    var router = pointer_mod.PointerRouter{};
+    const scene = pointer_mod.Scene{ .root = &root.control, .overlay = &layer };
+    _ = router.input(scene, .{ .down = .{ .x = r.x + 2, .y = r.y + 1, .button = .secondary } });
+    try testing.expectEqual(@as(usize, 1), layer.count);
+    _ = router.input(scene, .{ .up = .{ .x = r.x + 2, .y = r.y + 1, .button = .secondary } });
+    cm.right_button_activates = true;
+    _ = router.input(scene, .{ .down = .{ .x = r.x + 2, .y = r.y + 1, .button = .secondary } });
+    try testing.expectEqual(@as(usize, 2), layer.count);
+    try testing.expect(cascade.children[0].right_button_activates); // the cascade child inherits the flag
+}
+
+test "ContextMenu pointer: a context request on the open menu is consumed, flag or not (01M9SY30V)" {
+    var root = ContextMenu.init(&.{});
+    const items = sampleItems();
+    var cm = ContextMenu.init(&items);
+    var layer = OverlayLayer{};
+    const r = try pointerMenuScene(&cm, &layer, &root.control, &items);
+    var router = pointer_mod.PointerRouter{};
+    const scene = pointer_mod.Scene{ .root = &root.control, .overlay = &layer };
+    try testing.expect(router.input(scene, .{ .context = .{ .x = r.x + 2, .y = r.y + 2 } }).consumed);
+    cm.right_button_activates = true;
+    try testing.expect(router.input(scene, .{ .context = .{ .x = r.x + 2, .y = r.y + 2 } }).consumed);
+    try testing.expectEqual(@as(usize, 1), layer.count);
+    // the browser's `contextmenu` follows the secondary PRESS (Chromium on Linux: before the release) while the menu holds that
+    // press's capture; it is consumed then too
+    cm.right_button_activates = false;
+    _ = router.input(scene, .{ .down = .{ .x = r.x + 2, .y = r.y + 2, .button = .secondary } });
+    try testing.expect(router.input(scene, .{ .context = .{ .x = r.x + 2, .y = r.y + 2 } }).consumed);
+    _ = router.input(scene, .{ .up = .{ .x = r.x + 2, .y = r.y + 2, .button = .secondary } });
+    try testing.expectEqual(@as(usize, 1), layer.count);
 }
 
 test "ContextMenu pointer: hover moves the highlight, over a separator it stays" {
