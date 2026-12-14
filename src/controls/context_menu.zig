@@ -2552,3 +2552,45 @@ test "ContextMenu: paint, hit-test and stub rects share one row pitch when the l
         try testing.expectEqual(@as(u16, @intCast(bot - t)), k.rect.h);
     }
 }
+
+test "ContextMenu: a partially fitting last band (the menu clipped by layer.bounds) is not a row: rowAt is null and no row paints there (01M9V1JDS)" {
+    const pm = core.PixelMetrics{};
+    const lctx = core.LayoutContext{
+        .textWidthFn = struct {
+            fn tw(_: ?*const anyopaque, str: []const u8) u16 {
+                return 8 * unicode.displayWidth(str);
+            }
+        }.tw,
+        .line_height = 16,
+        .pixel = &pm,
+    };
+    const items = sampleItems(); // Cut, Copy, ---, Paste
+    var cm = ContextMenu.init(&items);
+    var layer = OverlayLayer{};
+    const inset: u16 = lctx.boxInset();
+    // three whole bands and half of the fourth
+    layer.bounds = .{ .w = 200, .h = 2 * inset + 3 * 16 + 8 };
+    var anchor = ContextMenu.init(&items);
+    anchor.control.last_ctx = lctx;
+    try cm.open(&layer, &anchor.control, 10, 0);
+    const mr = layer.entries[0].rect;
+    cm.control.arrange(mr);
+    try testing.expect(mr.h < 2 * inset + 4 * 16); // clipped: the Paste band does not fit
+    const lx: i32 = 12;
+    const last_top: i32 = inset + 3 * 16;
+    try testing.expectEqual(@as(?usize, null), cm.rowAt(lx, last_top + 2));
+    try testing.expectEqual(@as(?usize, null), cm.rowAt(lx, last_top + 7));
+    try testing.expectEqual(@as(?usize, 1), cm.rowAt(lx, inset + 16 + 2)); // whole bands still hit
+    // paint: highlighting the partial row paints no accent band at all
+    cm.highlight = 3;
+    var ps = try PixelSurface.init(testing.allocator, 200, 120);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 200, .h = 120 });
+    cm.control.paint(&painter, mr, &pxt.native_theme);
+    const accent = pxt.rgbaOf(.yellow, true);
+    var y: u32 = mr.y;
+    while (y < @as(u32, mr.y) + mr.h) : (y += 1) {
+        var x: u32 = mr.x;
+        while (x < @as(u32, mr.x) + mr.w) : (x += 1) try testing.expect(ps.get(x, y) != accent);
+    }
+}
