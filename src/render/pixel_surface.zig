@@ -1147,6 +1147,21 @@ pub const PixelPainter = struct {
         }
     }
 
+    /// The keyboard-focus cue every focusable control paints: the dotted accent `focusRing` over `r`, inset by
+    /// the theme's `focus_ring_inset`, when `c` is focus-lit (`Control.focusLit`: focused AND the host
+    /// window owns focus). A no-op otherwise. Draw it LAST so it sits above the face. Pass the inner focused
+    /// element's rect (a tab, a day, a page) rather than the whole control where there is one.
+    pub fn focusCue(self: *PixelPainter, c: *const core.Control, theme: *const core.Theme, r: PixelRect, m: core.PixelMetrics) void {
+        self.focusCueInk(c, theme, r, m, .accent);
+    }
+
+    /// `focusCue` with the ring inked in `token`: for an element already filled with the accent (a selected
+    /// day, page or row), where an accent ring would vanish, pass `.bg`.
+    pub fn focusCueInk(self: *PixelPainter, c: *const core.Control, theme: *const core.Theme, r: PixelRect, m: core.PixelMetrics, token: core.ColorToken) void {
+        if (!c.focusLit(self.ps.host_focused)) return;
+        self.focusRing(r, self.ink(theme, token), m.focus_ring_inset);
+    }
+
     // ── S10 geometric primitives (arc 01KW17S / task 01KW1FGEK) ─────────────────────────────────────
     //
     // fillTriangle / strokeLine / fillCircle / strokeCircle — the building blocks that let S5/S9 controls

@@ -331,6 +331,7 @@ pub const SplitView = struct {
                 const x = if (horizontal) r.x +| g.first +| k else r.x +| i;
                 const y = if (horizontal) r.y +| i else r.y +| g.first +| k;
                 _ = render.drawText(s, x, y, x +| 1, glyph, border_col);
+                render.focusCue(s, c, x, x +| 1, y); // the sash is what the arrow keys move: reverse it when focus-lit
             }
         }
 
@@ -376,6 +377,11 @@ pub const SplitView = struct {
         const sash = PixelRect{ .x = sr.x, .y = sr.y, .w = sr.w, .h = sr.h };
         painter.fillRect(sash, face);
         painter.bevelFrame(sash, edge_tl, edge_br, m.bevel_width);
+        // Focus ring on the sash (the whole control's rect also holds both panes, which must not be ringed). A
+        // sash too thin for the theme's inset still rings, hugging its edge.
+        var sash_m = m;
+        if (sash.w <= 2 *| m.focus_ring_inset or sash.h <= 2 *| m.focus_ring_inset) sash_m.focus_ring_inset = 0;
+        painter.focusCue(c, theme, sash, sash_m);
     }
 
     // ── keyboard ─────────────────────────────────────────────────────────────────────────────────────

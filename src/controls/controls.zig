@@ -186,6 +186,7 @@ test {
     _ = @import("property_grid.zig");
     _ = @import("spinner.zig");
     _ = @import("tier_glyphs_test.zig");
+    _ = @import("focus_cue_test.zig");
     _ = @import("calendar.zig");
     _ = @import("date_picker.zig");
     _ = @import("time_picker.zig");

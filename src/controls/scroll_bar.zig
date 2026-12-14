@@ -322,6 +322,7 @@ pub const ScrollBar = struct {
             const y: u16 = r.y + 1 + @as(u16, @intCast(row));
             const is_t = row >= start and row < start + g.thumb;
             _ = render.drawText(s, r.x, y, r.x + 1, if (is_t) thumb_g else " ", if (is_t) accent else track_col);
+            if (is_t) render.focusCue(s, &self.control, r.x, r.x + 1, y);
         }
     }
 
@@ -342,6 +343,7 @@ pub const ScrollBar = struct {
             const x: u16 = r.x + 1 + @as(u16, @intCast(col));
             const is_t = col >= start and col < start + g.thumb;
             _ = render.drawText(s, x, r.y, x + 1, if (is_t) thumb_g else track_g, if (is_t) accent else track_col);
+            if (is_t) render.focusCue(s, &self.control, x, x + 1, r.y);
         }
     }
 
@@ -403,6 +405,9 @@ pub const ScrollBar = struct {
             painter.fillRect(thumb_rect, face);
             painter.bevelFrame(thumb_rect, light, dark, bw);
         }
+
+        // 4) Focus ring around the whole gutter, last so it sits above the thumb and arrow buttons.
+        painter.focusCue(c, theme, r, m);
     }
 };
 

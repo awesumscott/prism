@@ -217,10 +217,7 @@ pub const RadioButton = struct {
         pixel_surface.paintIndicatorLabel(painter, lay, self.label, mark_rgba, bg_rgba);
 
         // 4) Focus ring around the whole control.
-        if (c.focusLit(painter.ps.host_focused)) {
-            const ring = painter.ink(theme, .accent);
-            painter.focusRing(r, ring, m.focus_ring_inset);
-        }
+        painter.focusCue(c, theme, r, m);
     }
 };
 

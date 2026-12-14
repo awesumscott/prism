@@ -208,11 +208,13 @@ pub const Calendar = struct {
 
         // Header row — always at row 0
         _ = render.drawText(s, r.x, r.y, end_x, CAL_HEADER, border);
+        const sel = self.currentDay();
+        // The focused element is the selected day (cued below); with none selected the header row carries the cue.
+        if (sel == 0) render.focusCue(s, c, r.x, end_x, r.y);
         if (r.h < 2) return;
 
         const first_dow = weekdayOfFirst(self.year, self.month);
         const days = daysIn(self.year, self.month);
-        const sel = self.currentDay();
 
         var day: u8 = 1;
         var grid_row: u16 = 1; // row 0 is the header
@@ -229,6 +231,7 @@ pub const Calendar = struct {
                 const day_str = std.mem.print(&buf, "{d:>2}", .{day}) catch "??";
                 const color: Color = if (sel != 0 and day == sel) accent else base;
                 _ = render.drawText(s, cell_x, r.y +| grid_row, cell_x +| 2, day_str, color);
+                if (sel != 0 and day == sel) render.focusCue(s, c, cell_x, cell_x +| 2, r.y +| grid_row);
                 col += 1;
                 day += 1;
             }
@@ -294,6 +297,7 @@ pub const Calendar = struct {
                     // Accent-filled highlight cell behind the day number.
                     painter.fillRect(.{ .x = cx, .y = cy, .w = col_w, .h = lh }, accent_rgba);
                     painter.drawText(cx, cy, day_str, sel_text, accent_rgba);
+                    painter.focusCueInk(c, theme, .{ .x = cx, .y = cy, .w = col_w, .h = lh }, m, .bg); // the focused element is the selected day (accent-filled, so a bg-ink ring)
                 } else {
                     painter.drawText(cx, cy, day_str, base_rgba, bg_rgba);
                 }
@@ -303,6 +307,8 @@ pub const Calendar = struct {
             col = 0;
             grid_row += 1;
         }
+        // No selected day: the whole grid carries the cue (the arrow keys will select the first day).
+        if (sel == 0) painter.focusCue(c, theme, r, m);
     }
 
     /// The semantic model's typed-value property (01M28M28Q, Scott 2026-09-11: "Calendar can expose a

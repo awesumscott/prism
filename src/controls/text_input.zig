@@ -415,10 +415,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
             text_row.paintRow(painter, inner.x, inner.y, self.slice(), 0, if (focused) self.deco() else .{ .mask = self.mask }, ink);
 
             // 4) Focus ring — keyboard-focus affordance, inset by the theme's focus_ring metrics.
-            if (focused) {
-                const ring = painter.ink(theme, .accent);
-                painter.focusRing(r, ring, m.focus_ring_inset);
-            }
+            painter.focusCue(c, theme, r, m);
         }
     };
 }
