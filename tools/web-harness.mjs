@@ -719,6 +719,21 @@ for (const tag of TAGS) {
     assert.equal(bi.defaultPrevented, true);
   });
 
+  await mountedTest("dom: Shift+Insert on the textarea is the browser's paste (not translated, not prevented); Ctrl+Insert and plain Insert still translate (01M9V8719)", async (m) => {
+    const sent = [];
+    const real = m.app.translated.bind(m.app);
+    m.app.translated = (w) => { sent.push(w); return real(w); };
+    const si = m.ta.fire("keydown", { code: "Insert", key: "Insert", shiftKey: true });
+    assert.equal(si.defaultPrevented, false, "the native paste runs and arrives through input");
+    assert.deepEqual(sent, [], "nothing was translated");
+    const ci = m.ta.fire("keydown", { code: "Insert", key: "Insert", ctrlKey: true });
+    assert.equal(ci.defaultPrevented, true, "Ctrl+Insert is still prism's");
+    assert.equal(sent.length, 1);
+    const pi = m.ta.fire("keydown", { code: "Insert", key: "Insert" });
+    assert.equal(pi.defaultPrevented, true, "plain Insert unchanged");
+    assert.equal(sent.length, 2);
+  });
+
   await mountedTest("dom: Delete, Ctrl+Delete and Shift+Delete reach the TextInput as translated chords (01M9V8719)", async (m) => {
     const press = (code, props = {}) => { const e = m.ta.fire("keydown", { code, key: code, ...props }); m.ta.fire("keyup", { code, key: code, ...props }); return e; };
     m.ta.value = "ab cd";
@@ -1131,6 +1146,20 @@ for (const tag of TAGS) {
     range.fire("input");
     m.next();
     assert.equal(m.slider(), 100, "an input at the maximum is End");
+  });
+
+  await mirrorTest("mirror: a declined arrow on a mirror form element is still default-prevented (the range does not step); on the canvas it keeps its default", async (m) => {
+    const range = findEl(m, (e) => e.tagName === "input" && e.attrs.type === "range");
+    m.app.key = () => KEY.TRANSLATED; // the module translates the press ...
+    m.app.translated = () => TRANSLATED.DECLINED; // ... and nobody keeps it
+    for (const code of ["ArrowLeft", "ArrowRight"]) {
+      const ev = range.fire("keydown", { code, key: code });
+      assert.equal(ev.defaultPrevented, true, `${code} declined on the range: the browser must not step it`);
+    }
+    const onCanvas = m.canvas.fire("keydown", { code: "ArrowLeft", key: "ArrowLeft" });
+    assert.equal(onCanvas.defaultPrevented, false, "a declined arrow on the canvas keeps its default (the page scrolls)");
+    const onRoot = m.running.a11y.root.fire("keydown", { code: "ArrowLeft", key: "ArrowLeft" });
+    assert.equal(onRoot.defaultPrevented, false, "and on the mirror container");
   });
 
   await mirrorTest("mirror: an unfocused range stepped twice before a frame takes both steps (the second focus act is not refused as stale)", async (m) => {
