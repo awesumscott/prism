@@ -224,7 +224,7 @@ pub export fn prism_contextmenu_open(c: ?*cabi.PrismControl, ax: u16, ay: u16) c
     const b = node.bodyOf(.contextmenu) orelse return cabi.PRISM_ERR_KIND;
     if (node.extra.contextmenu.is_cascade_child) return cabi.PRISM_ERR_STATE;
     // `OverlayLayer.push` bumps the layer's own generation (01M28PCSY finding 5) -- nothing separate to raise.
-    b.openIn(&node.tree.overlay, null, cabi.menuUnit(node.tree), ax, ay) catch |err| return switch (err) {
+    b.openIn(&node.tree.overlay, null, ax, ay, cabi.menuUnit(node.tree)) catch |err| return switch (err) {
         error.NoBounds, error.AlreadyOpen => cabi.PRISM_ERR_STATE,
         error.Full => cabi.PRISM_ERR_FULL,
     };
