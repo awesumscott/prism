@@ -3315,7 +3315,8 @@ pub const Window = struct {
         self.dpi = dpiForWindow(self.hwnd);
         self.pixel_metrics = win32_pixel_metrics.scaledFor(self.dpi);
         var old_font = self.reprimeMeasure();
-        releaseMeasureFont(&old_font); // `teardownRealization` above destroyed every child that held it
+        self.resendFont(); // the widgets are gone, but a completion shell survives (hidden) with its LISTBOX still holding the old font
+        releaseMeasureFont(&old_font);
         self.pixel_metrics.tab_display_inset = tabDisplayInset(self.hwnd, self.hinst, self.measure_ctx.font); // after the font: the strip height is the font's
         self.layoutTree();
         try self.realize(self.hwnd, root);
@@ -3910,13 +3911,22 @@ pub const Window = struct {
         self.pixel_metrics = win32_pixel_metrics.scaledFor(new_dpi);
         var old_font = self.reprimeMeasure(); // bumps `LayoutContext.generation`: the relayout below must re-measure, not read the old DPI's memo
         self.pixel_metrics.tab_display_inset = tabDisplayInset(self.hwnd, self.hinst, self.measure_ctx.font); // after the font: the strip height is the font's
-        if (self.measure_ctx.font) |font| {
-            for (self.widgets[0..self.n_widgets]) |e| {
-                if (e.hwnd != null) _ = SendMessageW(e.hwnd, w32.WM_SETFONT, @intFromPtr(font), 1);
-            }
-        }
+        self.resendFont();
         releaseMeasureFont(&old_font); // nothing holds it now
         self.relayout();
+    }
+
+    /// Hand the window's current font to every native child that draws with it: each `widgets` entry AND each popup shell's
+    /// completion LISTBOX (a shell child, not a widget entry, and kept hidden for reuse across re-presents). WM_SETFONT is a one-shot,
+    /// so this runs after every font replacement and BEFORE the old font is released (`releaseMeasureFont`).
+    fn resendFont(self: *Window) void {
+        const font = self.measure_ctx.font orelse return;
+        for (self.widgets[0..self.n_widgets]) |e| {
+            if (e.hwnd != null) _ = SendMessageW(e.hwnd, w32.WM_SETFONT, @intFromPtr(font), 1);
+        }
+        for (self.popup_shells[0..self.n_popup_shells]) |e| {
+            if (e.data.listbox_hwnd) |lb| _ = SendMessageW(lb, w32.WM_SETFONT, @intFromPtr(font), 1);
+        }
     }
 
     /// Re-lay-out the tree for the current client size and move every child widget to its new rect. A status bar is exempt from
@@ -5704,12 +5714,9 @@ pub const Window = struct {
             null,
         );
         if (listbox != null) {
-            // Same DPI-scaled font as every other child (see `realize`).
-            if (self.measure_ctx.font) |font| {
-                _ = SendMessageW(listbox, w32.WM_SETFONT, @intFromPtr(font), 1);
-            } else if (GetStockObject(w32.DEFAULT_GUI_FONT)) |font| {
-                _ = SendMessageW(listbox, w32.WM_SETFONT, @intFromPtr(font), 1);
-            }
+            // Same DPI-scaled font as every other child (see `realize`); `resendFont` keeps it current. `primeMeasureFont` falls back to
+            // the stock font itself, so a null font here means the stock object is gone too: nothing better to hand over.
+            if (self.measure_ctx.font) |font| _ = SendMessageW(listbox, w32.WM_SETFONT, @intFromPtr(font), 1);
             populateStrings(listbox, w32.LB_ADDSTRING, cp.candidates);
             if (cp.candidates.len > 0) _ = SendMessageW(listbox, w32.LB_SETCURSEL, @min(cp.selected, cp.candidates.len - 1), 0);
             data.listbox_hwnd = listbox;
@@ -5924,7 +5931,6 @@ pub const Window = struct {
     /// WS_CHILD, top-level window, so it does NOT die automatically with the main window.
     /// Safe to call after `pumpUntilClosed` returns; idempotent.
     pub fn deinit(self: *Window) void {
-        releaseMeasureFont(&self.measure_ctx); // the window's own font; its children are gone or going with the window
         // Hand the thread's DPI-awareness context back to whoever owned it before `open`.
         restoreDpiContext(self.prev_dpi_ctx);
         self.prev_dpi_ctx = null;
@@ -5952,6 +5958,7 @@ pub const Window = struct {
             _ = DestroyWindow(h);
             self.tooltip_hwnd = null;
         }
+        releaseMeasureFont(&self.measure_ctx); // last: the window's own font, once every child that drew with it (shells included) is gone
     }
 };
 
@@ -8260,7 +8267,8 @@ test "StatusBar: every part's text reads back as the model's, a truncated part c
     const panes = [_][]const u8{ "Ready", "Ln 1, Col 2", long };
     const sizes = [_]prism.StatusBar.PaneWidth{ .{ .units = 10 }, .fit, .{ .units = 0 } };
     var sb = prism.StatusBar.initSized(&panes, &sizes);
-    var w = try Window.open("verify statusbar text", 400, 200);
+    // Taller than any work area (reference px, scaled by the window's DPI on open): only the fit in `open` keeps the bottom-docked bar on screen.
+    var w = try Window.open("verify statusbar text", 400, 8000);
     defer {
         w.close();
         w.deinit();
@@ -8289,6 +8297,7 @@ test "StatusBar: every part's text reads back as the model's, a truncated part c
     _ = GetWindowRect(w.hwnd, &wr);
     var mi = MONITORINFO{ .rcMonitor = undefined, .rcWork = undefined, .dwFlags = 0 };
     try testing.expect(GetMonitorInfoW(MonitorFromWindow(w.hwnd, 2), &mi) != 0);
+    try testing.expect(scaleRefPx(8000, w.dpi) > mi.rcWork.bottom - mi.rcWork.top); // the premise: unfitted, the window would overrun the work area
     try testing.expect(wr.left >= mi.rcWork.left and wr.top >= mi.rcWork.top and wr.right <= mi.rcWork.right and wr.bottom <= mi.rcWork.bottom);
 }
 
@@ -9732,6 +9741,23 @@ test "fonts: every native child draws with the system message font at the window
         try testing.expect(@abs(vMessageFontHeight(w.dpi) - vChildFontHeight(e.hwnd)) <= 1);
         try testing.expect(@as(usize, @bitCast(SendMessageW(e.hwnd, w32.WM_GETFONT, 0, 0))) == @intFromPtr(w.measure_ctx.font));
     }
+    // A completion shell's LISTBOX is a shell child, not a `widgets` entry, and the shell survives (hidden) for reuse: it must
+    // follow the window's font too, on a DPI re-prime and on a re-present, or it keeps a font the window already deleted.
+    var layer = prism.OverlayLayer{};
+    w.setOverlay(&layer);
+    var cp = prism.CompletionPopup.init(&v_candidates);
+    cp.show();
+    _ = try layer.push(&cp.control, .{ .x = 300, .y = 200, .w = 80, .h = 60 }, null);
+    w.sync();
+    const lb = w.popup_shells[w.popupShellEntryIdx(&cp.control).?].data.listbox_hwnd;
+    try testing.expect(lb != null);
+    try testing.expect(@as(usize, @bitCast(SendMessageW(lb, w32.WM_GETFONT, 0, 0))) == @intFromPtr(w.measure_ctx.font));
+    w.dpi = 1;
+    w.reprimeForDpi();
+    try testing.expect(@as(usize, @bitCast(SendMessageW(lb, w32.WM_GETFONT, 0, 0))) == @intFromPtr(w.measure_ctx.font));
+    try testing.expect(@abs(vMessageFontHeight(w.dpi) - vChildFontHeight(lb)) <= 1);
+    try w.present(&stack.control); // a re-present frees the old font too
+    try testing.expect(@as(usize, @bitCast(SendMessageW(lb, w32.WM_GETFONT, 0, 0))) == @intFromPtr(w.measure_ctx.font));
 }
 
 // ── a REAL Ctrl+C through the OS input queue (01M9RQX5G) ──
@@ -9751,8 +9777,18 @@ fn vKey(vk: usize, up: bool) INPUT_KEYBD {
 }
 
 const VSendCopy = struct {
+    /// Set when the window lost the foreground before the keys were due: nothing was sent and the test skips.
+    var skipped = std.atomic.Value(bool).init(false);
+
     fn run(hwnd: HWND) void {
         Sleep(400); // the pump is up
+        // The foreground is re-checked at the moment of sending, not trusted from the test's earlier check: Ctrl+C typed into
+        // someone else's window is a CTRL_C_EVENT in a console, which can kill a gate run.
+        if (GetForegroundWindow() != hwnd) {
+            skipped.store(true, .release);
+            _ = PostMessageW(hwnd, w32.WM_CLOSE, 0, 0);
+            return;
+        }
         const seq = [_]INPUT_KEYBD{ vKey(w32.VK_CONTROL, false), vKey(w32.VK_C, false), vKey(w32.VK_C, true), vKey(w32.VK_CONTROL, true) };
         _ = SendInput(seq.len, &seq, @sizeOf(INPUT_KEYBD));
         Sleep(400);
@@ -9785,9 +9821,14 @@ test "a REAL Ctrl+C (SendInput, the real pump) reaches a focused native table's 
     }
     g_tree_keys = 0;
     g_tree_last_key = null;
+    VSendCopy.skipped.store(false, .release);
     const th = try std.Thread.spawn(.{}, VSendCopy.run, .{w.hwnd});
     w.pumpUntilClosed();
     th.join();
+    if (VSendCopy.skipped.load(.acquire)) {
+        std.debug.print("SKIP: the window lost the foreground before the keys were due; nothing was sent\n", .{});
+        return error.SkipZigTest;
+    }
     try testing.expectEqual(@as(u32, 1), g_tree_keys);
     try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.with(.c, .{ .ctrl = true })), g_tree_last_key);
 }
