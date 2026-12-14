@@ -8,6 +8,7 @@ const testing = std.testing;
 pub const RECT = extern struct { left: i32, top: i32, right: i32, bottom: i32 };
 
 pub const TME_LEAVE: u32 = 0x00000002;
+pub const SPI_GETNONCLIENTMETRICS: u32 = 0x0029; // NONCLIENTMETRICSW
 pub const SPI_GETWHEELSCROLLLINES: u32 = 0x0068; // UINT lines per detent; WHEEL_PAGESCROLL (UINT_MAX) means a page
 pub const SPI_GETWHEELSCROLLCHARS: u32 = 0x006C; // UINT characters per horizontal detent
 pub const CF_UNICODETEXT: u32 = 13;
@@ -327,6 +328,9 @@ pub const TVIF_STATE: u32 = 0x0008;
 pub const WM_GETFONT: u32 = 0x0031;
 pub const SB_GETRECT: u32 = 0x040A;
 pub const SB_GETPARTS: u32 = 0x0406;
+pub const SB_GETTEXTLENGTHW: u32 = 0x040C; // WM_USER+12 — wParam = part; LOWORD of the result = length, HIWORD = draw type
+pub const SB_GETTEXTW: u32 = 0x040D; // WM_USER+13 — wParam = part, lParam = LPWSTR buffer
+pub const SB_GETTIPTEXTW: u32 = 0x0413; // WM_USER+19 — wParam = MAKEWPARAM(part, cchTip), lParam = LPWSTR buffer
 pub const PW_CLIENTONLY: u32 = 1;
 pub const PW_RENDERFULLCONTENT: u32 = 2;
 pub const TRANSPARENT_BK: i32 = 1; // SetBkMode(hdc, TRANSPARENT): text bg is not painted (wingdi.h = 1)

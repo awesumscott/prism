@@ -596,3 +596,27 @@ test "updownPos: a NumericUpDown whose range is wider than i32 saturates its bou
     try std.testing.expectEqual(@as(i32, std.math.maxInt(i32)), updownPos(spec.payload.numericupdown.value));
     try std.testing.expectEqual(@as(i32, 0), updownPos(std.math.nan(f32)));
 }
+
+/// A window rect in screen pixels (left/top/right/bottom, like Win32's RECT).
+pub const ScreenRect = struct { left: i32, top: i32, right: i32, bottom: i32 };
+
+/// `win` moved (and shrunk, if it is larger than `work`) so it lies inside `work`. A window scaled to a high-DPI
+/// reference size (1040x880 -> 2340x1980 at 216 dpi) can be taller than a monitor's work area once the OS cascades it
+/// to its default position: its bottom edge, where a docked StatusBar sits, is then off screen (01M9RQX5F).
+pub fn fitIntoWork(win: ScreenRect, work: ScreenRect) ScreenRect {
+    const w = @min(win.right - win.left, work.right - work.left);
+    const h = @min(win.bottom - win.top, work.bottom - work.top);
+    const left = std.math.clamp(win.left, work.left, work.right - w);
+    const top = std.math.clamp(win.top, work.top, work.bottom - h);
+    return .{ .left = left, .top = top, .right = left + w, .bottom = top + h };
+}
+
+test "fitIntoWork: a window past the work area's bottom moves up; one bigger than it shrinks to it" {
+    const work: ScreenRect = .{ .left = 0, .top = 0, .right = 3840, .bottom = 2052 };
+    const moved = fitIntoWork(.{ .left = 275, .top = 275, .right = 2615, .bottom = 2255 }, work);
+    try std.testing.expectEqual(ScreenRect{ .left = 275, .top = 72, .right = 2615, .bottom = 2052 }, moved);
+    const shrunk = fitIntoWork(.{ .left = 10, .top = 10, .right = 2000, .bottom = 3000 }, work);
+    try std.testing.expectEqual(ScreenRect{ .left = 10, .top = 0, .right = 2000, .bottom = 2052 }, shrunk);
+    const inside: ScreenRect = .{ .left = 5, .top = 6, .right = 500, .bottom = 600 };
+    try std.testing.expectEqual(inside, fitIntoWork(inside, work));
+}

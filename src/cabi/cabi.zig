@@ -1783,6 +1783,15 @@ fn pixelConfigOf(tree: *Tree, o: *const PrismPixelOptions, v: PixelTags) prism.P
     return cfg;
 }
 
+/// The unit a menu opened from C is sized in: the pixel session's `LayoutContext` when the host-embed seam is laid
+/// out, cells otherwise (the headless seam's gate is the cell look). The menu keeps the null anchor (it floats from
+/// whatever root is projected, so `prism_tree_semantic` of any root still carries it) and takes the unit
+/// separately, through `ContextMenu.openIn`.
+pub fn menuUnit(tree: *Tree) prism.LayoutContext {
+    if (tree.px) |sess| return sess.gate.sched.ctx;
+    return prism.layout.cell;
+}
+
 /// One pixel-seam frame on the session. A running `prism_tree_run` loop owns the overlay's bounds (see
 /// `gateBegin`), so they are put back when the tree is running.
 fn pxFrame(tree: *Tree, sess: *prism.PixelSession) prism.PixelSession.FrameResult {

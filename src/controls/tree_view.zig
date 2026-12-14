@@ -114,7 +114,18 @@ pub const TreeView = struct {
     /// here by pushing it. Unset, the request is not taken and continues outward.
     on_context: ?*const fn (*Control, node: ?*TreeNode, x: u16, y: u16, ctx: ?*anyopaque) void = null,
 
-    pub const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .native = .{ .widget = widgetFn }, .activate_at = onPointer, .paint = paintFn };
+    pub const vtable = Control.VTable{
+        .measure = measureFn,
+        .arrange = arrangeFn,
+        .render = renderFn,
+        .children = childrenFn,
+        .native = .{ .widget = widgetFn },
+        .activate_at = onPointer,
+        .paint = paintFn,
+        // Content-owning paint leaf (as List): paintFn draws every row itself, so the pixel walk must not
+        // recurse into the row children, whose cell-look flush wiped the markers and labels it drew.
+        .paints_subtree = true,
+    };
 
     /// The native `.tree` descriptor: the flattened (pre-order, depth-tagged) PROJECTED forest — exactly the
     /// visible rows the cell render + the semantic face expose, so a SysTreeView32 enumerates the same nodes

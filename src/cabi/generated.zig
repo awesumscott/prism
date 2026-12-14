@@ -3458,13 +3458,14 @@ fn keyboardOpenSubmenu(_: ?*anyopaque, m: *prism.ContextMenu) bool {
 /// `prism_tree_run` runs, else the last `prism_tree_layout`), so a menu opened from `on_tick` clamps to
 /// the screen the user sees (01M28T85G RISK 10). `PRISM_ERR_STATE` on a cascade child, on a root already
 /// in the overlay (a new anchor is never silently ignored), or before any projection has composited
-/// (`error.NoBounds`); `PRISM_ERR_FULL` past `PRISM_MAX_OVERLAYS`.
+/// (`error.NoBounds`); `PRISM_ERR_FULL` past `PRISM_MAX_OVERLAYS`. The menu is sized in the pixel session's unit under
+/// the pixel seam, with a null anchor so every projected root carries it (01M9RQX5H: it was a cell-sized sliver there).
 pub export fn prism_contextmenu_open(c: ?*cabi.PrismControl, ax: u16, ay: u16) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.contextmenu) orelse return cabi.PRISM_ERR_KIND;
     if (node.extra.contextmenu.is_cascade_child) return cabi.PRISM_ERR_STATE;
     // `OverlayLayer.push` bumps the layer's own generation (01M28PCSY finding 5) -- nothing separate to raise.
-    b.open(&node.tree.overlay, null, ax, ay) catch |err| return switch (err) {
+    b.openIn(&node.tree.overlay, null, cabi.menuUnit(node.tree), ax, ay) catch |err| return switch (err) {
         error.NoBounds, error.AlreadyOpen => cabi.PRISM_ERR_STATE,
         error.Full => cabi.PRISM_ERR_FULL,
     };
@@ -3518,7 +3519,8 @@ fn openSubmenuOf(node: *Node, caps: prism.CapSet) OpenSubmenuError!*Node {
     cm.open_child = ccm; // so a leaf fired by a pointer press on `cm` closes this child too (01M93YAKB)
     try cabi.replaceBuf(u16, tree.galloc, &child_node.invoke_caps_buf, cabi.capsToRaw(cm.invoke_caps.held));
     ccm.invoke_caps = .{ .held = cabi.capsOf(child_node.invoke_caps_buf.items) };
-    const child_rect = prism.ContextMenu.subRectFor(ccm.items, parent_rect, cm.highlight, bounds);
+    ccm.open_ctx = cm.unit(); // a cascade child sizes in its parent's unit (pixels under the pixel seam), not cells
+    const child_rect = cm.subRectOf(ccm.items, parent_rect, bounds);
     // `OverlayLayer.push`/`remove` (above, on a branch switch) bump the layer's own generation
     // (01M28PCSY finding 5) -- no separate before/after compare needed.
     _ = tree.overlay.push(child_node.control(), child_rect, node.control()) catch |e| return switch (e) {
