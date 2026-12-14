@@ -1373,3 +1373,4 @@
 {"op":"in","task":"01M9STC932KD1R4PKB806NQ29Q","arc":"01M8QEP46JCWBG7KSKXTRAKPWA","seq":0,"ts":1797236597859}
 {"op":"setState","id":"01M9STC932KD1R4PKB806NQ29Q","state":"leased","holder":"lane-menupaint","ts":1797236597896}
 {"op":"setState","id":"01M9STC932KD1R4PKB806NQ29Q","state":"done","ts":1797239471670}
+{"op":"appendBody","id":"01M8QEP4EBJQ9VWZWW0ZEWCH4H","text":"2026-12-14, Scott, real Edge after 16a2334: the Copy ID menu shows its label (01M9STC93 confirmed); Shift+F10 after choosing Copy opens prism's menu again (01M9SQK0P confirmed).","ts":1797240120769}
