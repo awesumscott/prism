@@ -105,7 +105,7 @@ DOM focus follows it.**
 6. **Focus.** Ring members, and the node the projection says holds focus (a menu row: the menu owns the keys,
    its rows are not ring members), are the mirror's only focusable elements (`tabindex="-1"`). After each sync,
    while the host holds focus, DOM focus is put on the element of the node projected `focused` (the gate's
-   conjunction, so a menu that owns the keys takes it and gives it back). The key listeners move to the
+   conjunction, so a menu that owns the keys takes it and gives it back; when the focused element is removed with the menu, a sync hands focus to the focused ring member, else the container, rather than leaving it on `<body>`). The key listeners move to the
    container, so a key on any mirror element takes the path it takes on the canvas; Tab moves the ring and
    focus follows. A `focus` event the page did not cause (the reader moved it) calls `prism_web_act` with
    `focus`, which is `FocusRing.focus` on a member and nothing otherwise. Non-members are read by the
