@@ -9,6 +9,7 @@ const Color = @import("cell.zig").Color;
 const theme_mod = @import("theme.zig");
 const Theme = theme_mod.Theme;
 const Elevation = theme_mod.Elevation;
+const Control = @import("control.zig").Control;
 
 pub const Style = struct {
     /// Content ink (label, value text, marks, frame/title ink). null: the theme's `fg`.
@@ -20,6 +21,12 @@ pub const Style = struct {
 
     pub fn isUnset(self: Style) bool {
         return self.fg == null and self.bg == null and self.elevation == null;
+    }
+
+    /// True when `themed` would change the theme (`fg` or `bg` set). `elevation` never rides the theme, so an
+    /// elevation-only style needs no themed copy; the dispatch wrappers gate on this.
+    pub fn hasColors(self: Style) bool {
+        return self.fg != null or self.bg != null;
     }
 
     /// THE resolver: `base` with `fg` / `bg` replaced where set; every other token and `pixel` unchanged.
@@ -69,4 +76,37 @@ test "Style.over: top wins field by field, an unset field shows the under style"
     try std.testing.expectEqual(@as(?theme_mod.Elevation, .raised), o.elevation);
     try std.testing.expectEqual(Elevation.flat, (Style{}).elevationOr(.flat));
     try std.testing.expectEqual(Elevation.recessed, (Style{ .elevation = .recessed }).elevationOr(.flat));
+}
+
+test "Style.hasColors: an elevation-only style builds no themed copy in render or paint" {
+    try std.testing.expect(!(Style{}).hasColors());
+    try std.testing.expect(!(Style{ .elevation = .raised }).hasColors());
+    try std.testing.expect((Style{ .fg = .red }).hasColors());
+    try std.testing.expect((Style{ .bg = .red, .elevation = .raised }).hasColors());
+
+    const Probe = struct {
+        control: Control = .{ .vtable = &vt },
+        seen: ?*const Theme = null,
+        seen_over: ?*const Theme = null,
+        const vt = Control.VTable{ .measure = m, .arrange = a, .render = r, .children = ch };
+        fn m(_: *Control, _: @import("geometry.zig").Size, _: @import("layout.zig").LayoutContext) @import("geometry.zig").Size {
+            return .{ .w = 1, .h = 1 };
+        }
+        fn a(_: *Control, _: @import("geometry.zig").Rect) void {}
+        fn r(c: *const Control, s: *@import("surface.zig").Surface) void {
+            const self: *@This() = @constCast(@fieldParentPtr("control", c));
+            self.seen = s.theme;
+            self.seen_over = s.styled_over;
+        }
+        fn ch(_: *Control) []const *Control {
+            return &.{};
+        }
+    };
+    var p: Probe = .{};
+    p.control.style = .{ .elevation = .raised };
+    var s = try @import("surface.zig").Surface.init(std.testing.allocator, 2, 1);
+    defer s.deinit(std.testing.allocator);
+    p.control.render(&s);
+    try std.testing.expectEqual(s.theme, p.seen.?); // the surface's theme itself, not a copy
+    try std.testing.expectEqual(@as(?*const Theme, null), p.seen_over);
 }
