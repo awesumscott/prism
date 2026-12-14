@@ -39,6 +39,16 @@ pub fn tintSpan(s: *Surface, x0: u16, x1: u16, y: u16, fg: Color, bg: Color) voi
     }
 }
 
+/// The cell look's keyboard-focus cue for an inner element of a focusable control (the selected tab, a
+/// day, a page, a row): when `c` is focus-lit (`Control.focusLit`: focused AND the host owns focus), the
+/// cells `[x0, x1)` of row `y` reverse to the theme's bg ink over an accent fill (the same band a focused
+/// list row wears). Reverse, not accent ink, so it still reads on content already inked accent. A no-op
+/// otherwise. Call after the element is drawn: it recolours, keeping the glyphs.
+pub fn focusCue(s: *Surface, c: *const core.Control, x0: u16, x1: u16, y: u16) void {
+    if (!c.focusLit(s.host_focused)) return;
+    tintSpan(s, x0, x1, y, s.theme.color(.bg), s.theme.color(.accent));
+}
+
 /// The cell look's accent band for a `.selected_focused` row (columns `[x0, x1)` of row `y`: bg ink over an
 /// accent fill); a no-op for the other cues, whose ink alone (`RowCue.ink`) carries the selection.
 pub fn tintRow(s: *Surface, x0: u16, x1: u16, y: u16, cue: core.RowCue) void {

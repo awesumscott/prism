@@ -337,7 +337,8 @@ pub const TabControl = struct {
             // Selected tab is off-screen — render it first (accent, clipped to strip_end).
             x = render.drawText(s, x, r.y, strip_end, " ", accent);
             x = render.drawText(s, x, r.y, strip_end, self.pages[alone].title, accent);
-            _ = render.drawText(s, x, r.y, strip_end, " ", accent);
+            const end = render.drawText(s, x, r.y, strip_end, " ", accent);
+            render.focusCue(s, c, r.x, end, r.y); // the focused element is the selected tab
             if (self.selectedPage()) |pg| pg.render(s);
             return;
         }
@@ -345,9 +346,11 @@ pub const TabControl = struct {
         for (self.pages, 0..) |p, i| {
             if (x >= strip_end) break;
             const col: Color = if (i == sel) accent else fg; // selected tab highlighted via accent
+            const x0 = x;
             x = render.drawText(s, x, r.y, strip_end, " ", col);
             x = render.drawText(s, x, r.y, strip_end, p.title, col);
             x = render.drawText(s, x, r.y, strip_end, " ", col);
+            if (i == sel) render.focusCue(s, c, x0, x, r.y); // the focused element is the selected tab
         }
         // Only the selected page paints (it was the only one arranged).
         if (self.selectedPage()) |pg| pg.render(s);
@@ -448,6 +451,7 @@ pub const TabControl = struct {
             painter.bevelFrame(tab, edge_tl, edge_br, m.bevel_width);
             const inset: u32 = if (tab_w > text_w) (tab_w - text_w) / 2 else 0;
             painter.drawText(x +| inset, @as(u32, rect.y) +| @as(u32, m.control_pad) / 2, p.title, accent, face);
+            painter.focusCue(c, theme, tab, m);
             return;
         }
 
@@ -471,6 +475,7 @@ pub const TabControl = struct {
             // Center the label in the span (the span is " title "-derived, so this lands on the pad).
             const inset: u32 = if (tab_w > text_w) (tab_w - text_w) / 2 else 0;
             painter.drawText(x +| inset, @as(u32, rect.y) +| @as(u32, m.control_pad) / 2, p.title, label_col, face);
+            if (selected) painter.focusCue(c, theme, tab, m); // the focused element is the selected tab
             x +|= tab_w;
         }
     }

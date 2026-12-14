@@ -240,7 +240,9 @@ pub const Stepper = struct {
             // Determine color: done or current = accent; pending = fg
             const col: Color = if (i <= cur) accent else base_fg;
             const glyph = stepText(i, cur, &glyph_buf);
+            const gx = x;
             x = render.drawText(s, x, r.y, end, glyph, col);
+            if (i == cur) render.focusCue(s, c, gx, x, r.y); // the focused element is the current step
             if (i + 1 < self.idx.count) {
                 // Connector: color is accent if both endpoints are done-or-current (i <= cur),
                 // meaning the connector between step i and i+1 is "complete" when cur > i.
@@ -309,6 +311,7 @@ pub const Stepper = struct {
                 // The current step is a ring, not a filled (completed) box.
                 painter.fillRect(box, bg_rgba);
                 painter.bevelFrame(box, accent_rgba, accent_rgba, @max(1, marker / 4));
+                painter.focusCueInk(c, theme, box, m, .bg); // the focused element is the current step (accent bevel: bg-ink ring)
             } else {
                 painter.fillRect(box, bg_rgba);
                 painter.bevelFrame(box, border_rgba, border_rgba, 1);

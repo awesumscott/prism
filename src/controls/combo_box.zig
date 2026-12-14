@@ -214,10 +214,7 @@ pub const ComboBox = struct {
         painter.dropAffordance(split.button, theme, m, fg_rgba);
 
         // 4) Focus ring around the whole control when focused.
-        if (c.focusLit(painter.ps.host_focused)) {
-            const ring = painter.ink(theme, .accent);
-            painter.focusRing(r, ring, m.focus_ring_inset);
-        }
+        painter.focusCue(c, theme, r, m);
     }
 };
 

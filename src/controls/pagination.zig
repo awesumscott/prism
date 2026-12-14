@@ -212,9 +212,11 @@ pub const Pagination = struct {
             if (x +| wi +| arrow_w > end) break;
             const label = itemText(it, &buf);
             if (it == .page and it.page == cur) {
+                const x0 = x;
                 x = render.drawText(s, x, r.y, end, "[", accent);
                 x = render.drawText(s, x, r.y, end, label, accent);
                 x = render.drawText(s, x, r.y, end, "]", accent);
+                render.focusCue(s, c, x0, x, r.y); // the focused element is the current page
             } else {
                 x = render.drawText(s, x, r.y, end, label, base_fg);
             }
@@ -272,6 +274,7 @@ pub const Pagination = struct {
                 painter.fillRect(btn, painter.resolveColor(accent_cell, true));
                 painter.bevelFrame(btn, lit_c, dark_c, m.bevel_width);
                 painter.drawText(x, ty, label, painter.ink(theme, .bg), painter.resolveColor(accent_cell, true));
+                painter.focusCueInk(c, theme, btn, m, .bg); // the focused element is the current page (accent-filled: bg-ink ring)
             } else {
                 painter.drawText(x, ty, label, base_rgba, bg_rgba);
             }
