@@ -240,11 +240,12 @@ fn openSubmenuOf(node: *Node, caps: prism.CapSet) OpenSubmenuError!*Node {
     const parent_rect = overlayRectOf(tree, node) orelse return error.State;
     const bounds = tree.overlay.bounds orelse return error.State;
     const cm = node.bodyOf(.contextmenu) orelse return error.State;
-    if (cm.highlight >= cm.items.len) return error.State;
-    const it = cm.items[cm.highlight];
+    const hi = cm.highlight orelse return error.State; // nothing highlighted: no branch to open
+    if (hi >= cm.items.len) return error.State;
+    const it = cm.items[hi];
     if (!it.selectable() or !it.isBranch()) return error.State;
     if (!it.permits(caps)) return error.Denied;
-    const slot = &node.extra.contextmenu.children[cm.highlight];
+    const slot = &node.extra.contextmenu.children[hi];
     if (findOpenChild(tree, node)) |open_child| {
         if (slot.* != null and slot.*.? == open_child) return open_child; // the branch already open: unchanged
         closeCascadeFrom(tree, open_child);
@@ -253,7 +254,9 @@ fn openSubmenuOf(node: *Node, caps: prism.CapSet) OpenSubmenuError!*Node {
     const child_node: *Node = if (slot.*) |existing| reuse: {
         // Reset, never re-init: the Node owns `ctx`, the name/id and the caller's action slots on this
         // control, and every one must survive the reopen (01M28T85G BUG 3).
-        existing.bodyOf(.contextmenu).?.resetForOpen(); // a cascade child this file owns (01M2F31M8)
+        const reused = existing.bodyOf(.contextmenu).?; // a cascade child this file owns (01M2F31M8)
+        reused.resetForOpen();
+        reused.highlight = reused.firstSelectable(); // a cascade child opens on its first row, as `openSubmenu` leaves it
         break :reuse existing;
     } else fresh: {
         const child = try tree.arena.allocator().create(Node);
@@ -360,11 +363,12 @@ pub export fn prism_contextmenu_activate(c: ?*cabi.PrismControl, caps: ?[*]const
     if (out_fired) |o| o.* = @intFromBool(fired);
     return cabi.PRISM_OK;
 }
-/// The current highlight row index.
+/// The current highlight row index, or `0xFFFFFFFF` (`UINT32_MAX`) when nothing is highlighted -- the state of a menu
+/// opened without the keyboard (01M9VAYHQ).
 pub export fn prism_contextmenu_highlight(c: ?*cabi.PrismControl, out_v: ?*u32) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.contextmenu) orelse return cabi.PRISM_ERR_KIND;
     const out = out_v orelse return cabi.PRISM_ERR_NULL;
-    out.* = @intCast(b.highlight);
+    out.* = if (b.highlight) |h| @intCast(h) else std.math.maxInt(u32);
     return cabi.PRISM_OK;
 }

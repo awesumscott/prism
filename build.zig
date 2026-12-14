@@ -680,7 +680,7 @@ pub fn build(b: *std.Build) !void {
     // it would under the real app's actual (v6-manifested) runtime. Found 2026-07-16: the header-
     // forwarding probe never saw a header-sourced notification until this was added.
     addManifest(b, win32_verify_mod);
-    const win32_verify_test = b.addTest(.{ .root_module = win32_verify_mod, .name = "win32-verify" });
+    const win32_verify_test = b.addTest(.{ .root_module = win32_verify_mod, .name = "win32-verify", .filters = test_filters });
     const win32_verify_install = b.addInstallArtifact(win32_verify_test, .{
         .dest_dir = .{ .override = .{ .custom = "win32-verify" } },
     });

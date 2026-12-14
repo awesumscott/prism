@@ -4491,6 +4491,7 @@ pub const Window = struct {
                 var in_top = POINT{ .x = sp.x, .y = sp.y };
                 _ = ScreenToClient(self.hwnd, &in_top);
                 const row = if (ctxreq.rowFromItem(hit.item)) |r| prism.DisplayRow.at(r) else null;
+                tv.context_source = .pointer;
                 const took = tv.requestContext(row, std.math.lossyCast(u16, in_top.x), std.math.lossyCast(u16, in_top.y));
                 if (took) self.sync();
                 return took;
@@ -4504,6 +4505,7 @@ pub const Window = struct {
                 _ = SendMessageW(e.hwnd, w32.TVM_HITTEST, 0, @bitCast(@intFromPtr(&hit)));
                 var in_top = POINT{ .x = sp.x, .y = sp.y };
                 _ = ScreenToClient(self.hwnd, &in_top);
+                tv.context_source = .pointer;
                 const took = tv.requestContext(treeItemRow(e.hwnd, hit.item, tv.rowCount()), std.math.lossyCast(u16, in_top.x), std.math.lossyCast(u16, in_top.y));
                 if (took) self.sync();
                 return took;
@@ -4522,6 +4524,7 @@ pub const Window = struct {
                 var pt = POINT{ .x = a.x, .y = a.y };
                 _ = ClientToScreen(e.hwnd, &pt);
                 _ = ScreenToClient(self.hwnd, &pt);
+                tv.context_source = .keyboard;
                 const took = tv.requestContext(treeItemRow(e.hwnd, item, tv.rowCount()), std.math.lossyCast(u16, pt.x), std.math.lossyCast(u16, pt.y));
                 if (took) self.sync();
                 return took;
@@ -4540,6 +4543,7 @@ pub const Window = struct {
                 var pt = POINT{ .x = a.x, .y = a.y };
                 _ = ClientToScreen(e.hwnd, &pt);
                 _ = ScreenToClient(self.hwnd, &pt);
+                tv.context_source = .keyboard;
                 const took = tv.requestContext(if (ctxreq.rowFromItem(item)) |r| prism.DisplayRow.at(r) else null, std.math.lossyCast(u16, pt.x), std.math.lossyCast(u16, pt.y));
                 if (took) self.sync();
                 return took;
@@ -5352,6 +5356,10 @@ pub const Window = struct {
         const pt = self.entryScreenOrigin(entry);
         self.menu_session = &session;
         const flags: UINT = overlay_plan.trackPopupFlags(cm);
+        // A menu opened from the keyboard opens on its first item (01M9VAYHQ): TrackPopupMenuEx itself opens with none. One VK_DOWN
+        // posted to the owner is read by the menu's modal loop as its own first Down (the native menu stays, no owner-draw). A
+        // pointer-opened menu posts nothing and keeps the native none-highlighted start.
+        if (overlay_plan.preselectsFirstItem(cm)) _ = PostMessageW(self.hwnd, w32.WM_KEYDOWN, w32.VK_DOWN, 1);
         const chosen = TrackPopupMenuEx(hmenu, flags, pt.x, pt.y, self.hwnd, null);
         self.menu_session = null;
         if (chosen > 0) self.fireOsMenuChoice(&session, @intCast(chosen - 1));
@@ -7162,7 +7170,7 @@ fn vMenuSubProc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) callconv(.winapi)
             ev.popup = @ptrFromInt(@as(usize, @bitCast(lp)));
         }
         if (fx.w.menu_session) |s| {
-            if (s.levelOf(ev.popup)) |cm| ev.row = @intCast(cm.highlight);
+            if (s.levelOf(ev.popup)) |cm| ev.row = if (cm.highlight) |h| @intCast(h) else -1;
         }
         const n = fx.n_events.load(.acquire);
         if (n < fx.events.len) {
@@ -7385,6 +7393,31 @@ test "OS menu: a chosen row fires its action exactly once through the model (01M
     try testing.expectEqual(@as(u32, 0), v_cut_calls + v_paste_calls + v_sub_calls);
     try testing.expectEqual(@as(usize, 0), fx.layer.count); // the choice closed the level
     try testing.expectEqual(@as(u32, 1), fx.init_popups);
+}
+
+test "OS menu: opened from the keyboard it opens on its first item, so Enter fires it; opened by the pointer it opens on none, so Enter fires nothing (01M9VAYHQ)" {
+    // Keyboard: no key posted but Enter. The model's highlight is row 0 from the open, and Enter runs "Cut".
+    {
+        var fx: VMenuFx = undefined;
+        try vMenuSetup(&fx, "verify menu kbd open");
+        defer vMenuTeardown(&fx);
+        fx.cm.opened_by = .keyboard;
+        try vDrive(&fx, &.{w32.VK_RETURN});
+        try testing.expect(vMenuWindow(fx.tid) == null);
+        try testing.expectEqual(@as(u32, 1), v_cut_calls);
+        try testing.expectEqual(@as(u32, 0), v_copy_calls + v_paste_calls + v_sub_calls);
+        try testing.expectEqual(@as(usize, 0), fx.layer.count);
+    }
+    // Pointer: the same Enter closes the menu and fires nothing (Windows' own behaviour, kept).
+    {
+        var fx: VMenuFx = undefined;
+        try vMenuSetup(&fx, "verify menu pointer open");
+        defer vMenuTeardown(&fx);
+        try vDrive(&fx, &.{w32.VK_RETURN});
+        try testing.expect(vMenuWindow(fx.tid) == null);
+        try testing.expectEqual(@as(u32, 0), v_cut_calls + v_copy_calls + v_paste_calls + v_sub_calls);
+        try testing.expectEqual(@as(usize, 0), fx.layer.count);
+    }
 }
 
 /// Overwrite the stack below the caller with a recognisable pattern (a stand-in for the frames a real modal loop would run).

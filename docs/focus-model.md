@@ -99,7 +99,7 @@ prism; only the window's keyboard is outside it. Consequences:
 - An entry that does not own the keys projects no focus: a key-transparent tooltip or completion popup,
   and a cascade parent under its open child.
 - Inside the key owner, `Control.focused` means what it means in the base — the entry's own cursor. A
-  ContextMenu's highlighted row is that cursor (the `TableView` cell precedent), and it also carries
+  ContextMenu's highlighted row is that cursor (the `TableView` cell precedent; a menu the pointer opened has none highlighted, so none is focused), and it also carries
   `selected`: the row stays the menu's current row while the keyboard is elsewhere (a parent under its
   child, a background window), a window-independent fact like any selection.
 - The key owner is read from the ONE function routing reads (`keyOwner`), so the projected focus cannot

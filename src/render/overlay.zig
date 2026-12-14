@@ -791,6 +791,7 @@ test "routeLoopKey: a ContextMenu owning the keys over a focused List -- Down mo
     var cm = controls.ContextMenu.init(&menu_items);
     var layer = OverlayLayer{};
     layer.bounds = .{ .w = 40, .h = 10 };
+    cm.opened_by = .keyboard;
     try cm.open(&layer, null, 0, 0);
     try testing.expectEqual(@as(usize, 0), cm.highlight);
     const sel_before = list.selectedIndex();

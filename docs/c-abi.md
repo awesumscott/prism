@@ -463,7 +463,7 @@ immune to the array's own shape — which is exactly what `Item.id` is: copied o
 recomputed from `deriveSemFace`'s own loop index.
 
 The exports, all against `tree.overlay`:
-- `prism_contextmenu_open(c, ax, ay)` — push a ROOT menu (`ContextMenu.open`) at `ContextMenu.rectFor(items, ax, ay, area)`.
+- `prism_contextmenu_open(c, ax, ay)` — push a ROOT menu (`ContextMenu.open`; opened without the keyboard, so nothing is highlighted until `prism_contextmenu_move`, and `prism_contextmenu_highlight` reads `UINT32_MAX`; the C ABI's context callback carries no source yet) at `ContextMenu.rectFor(items, ax, ay, area)`.
   The library sizes it because only it can: the width is the widest mnemonic-stripped label in display
   cells plus the branch-glyph column, which a binding would otherwise re-derive from `parseMnemonic` and
   `displayWidth`. `area` is the live projection's surface — `OverlayLayer.bounds`, which the running

@@ -315,7 +315,7 @@ through `activate_at` (a TreeView row) offers no verb, so a reader operates it b
   Chromium via CDP `Accessibility.getFullAXTree`, Firefox via Playwright's `ariaSnapshot`, which is the ARIA name
   and role rules applied to the DOM, not Firefox's native tree: Playwright's Firefox exposes none): the computed
   roles and names of the demo's controls and the absence of the canvas; the Slider a range whose value follows the
-  module; focus in the tree following Tab; the opened context menu a `menu` of `menuitem`s with focus inside it. Each `menuitem` element's rect lies on its painted row.
+  module; focus in the tree following Tab; the opened context menu a `menu` of `menuitem`s, focus on its first item when the keyboard opened it and on the `menu` container (tabindex -1) when the pointer did, nothing being highlighted. Each `menuitem` element's rect lies on its painted row.
   Sabotage: a wrong role, a dropped name, a wrong range scale, no focus hand-off, a menu left a `list`, a menu row
   that cannot take focus. The Slider is asserted in its own units (0..100; the element's value equals its
   `aria-valuetext`); the DevTools `valuetext` and the ARIA snapshot are not asserted as text, which is the instruments and

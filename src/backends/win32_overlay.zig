@@ -60,6 +60,14 @@ pub fn trackPopupFlags(cm: *const ContextMenu) u32 {
     return w32.TPM_RETURNCMD | if (cm.right_button_activates) w32.TPM_RIGHTBUTTON else 0;
 }
 
+/// Does `cm`'s OS menu open with its first item highlighted? Only a menu opened from the keyboard (`opened_by`, set by
+/// `ContextMenu.openFor` from a Shift+F10 / Menu key request): `TrackPopupMenuEx` opens with nothing highlighted, which is what
+/// a pointer-opened menu keeps (01M9VAYHQ). The host realizes it by posting one VK_DOWN to the owner just before the modal
+/// call, which the menu loop takes as its own first Down (no owner-draw, the native menu is kept).
+pub fn preselectsFirstItem(cm: *const ContextMenu) bool {
+    return cm.opened_by == .keyboard;
+}
+
 /// Is `cm` a cascade child of a menu THIS layer already holds — i.e. does some ancestor along its
 /// `parent_menu` chain sit in the layer? That ancestor's OS menu object already contains this level, so
 /// `cm` is realized as part of it and never as a surface of its own (§3a item 2).
@@ -203,6 +211,14 @@ fn realizationAt(layer: *const OverlayLayer, i: usize) ?Realization {
 fn indexOf(layer: *const OverlayLayer, control: *const Control) ?usize {
     for (layer.entries[0..layer.count], 0..) |e, i| if (e.control == control) return i;
     return null;
+}
+
+test "preselectsFirstItem: a keyboard-opened OS menu starts on its first item, a pointer-opened one on none (01M9VAYHQ)" {
+    const items = [_]prism.ContextMenuItem{.{ .menu_item = .{ .label = "A" } }};
+    var cm = ContextMenu.init(&items);
+    try std.testing.expect(!preselectsFirstItem(&cm));
+    cm.opened_by = .keyboard;
+    try std.testing.expect(preselectsFirstItem(&cm));
 }
 
 test "trackPopupFlags: TPM_RIGHTBUTTON follows right_button_activates (01M9SY30V)" {

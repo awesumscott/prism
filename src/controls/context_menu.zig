@@ -3,6 +3,13 @@
 //! drop-down: arrow keys move the highlight, Enter activates, Escape closes, and activating a leaf fires
 //! its CAP-CHECKED action and closes the menu. A separator is a non-selectable divider the cursor skips.
 //!
+//! **How it was opened** (01M9VAYHQ): a menu opened from the keyboard (a `ContextRequest` whose `source` is `.keyboard`:
+//! Shift+F10, the Menu key; pass it with `openFor`, or set `opened_by`) starts with its first selectable row highlighted, so
+//! Enter runs it. One opened by the pointer (plain `open`, `.pointer`) starts with nothing highlighted (`highlight` is null,
+//! Windows' default): Down goes to the first row, Up to the last, hover sets it, and Enter / Space with nothing highlighted
+//! closes the menu without firing. A cascade child always opens on its first row. The Win32 native menu follows the same rule
+//! (`win32_overlay.preselectsFirstItem`).
+//!
 //! It REUSES `menu.MenuItem` (the same `&File` mnemonic + branch/leaf/separator model the menu bar uses)
 //! but pairs each entry with an optional `cap`: the neutral `MenuItem.action` is cap-agnostic by design
 //! ("the binding to a cap-checked Action lives where a menu is wired to a View" — menu.zig), and a
@@ -205,8 +212,15 @@ pub const ContextMenu = struct {
     /// win32 passes `TPM_RIGHTBUTTON`. A cascade child inherits its parent's value. `init` sets it false;
     /// `resetForOpen` leaves it.
     right_button_activates: bool = false,
-    /// The currently-highlighted row index (the keyboard cursor). Starts on the first selectable row.
-    highlight: usize = 0,
+    /// The currently-highlighted row index (the keyboard cursor); null = nothing highlighted, the state a menu
+    /// opened by the pointer starts in (Windows' default). A menu opened from the keyboard (`opened_by`) starts on
+    /// the first selectable row, so Enter runs it. Down from null goes to the first selectable row, Up to the last;
+    /// Enter / Space with null closes the menu without firing; hover sets it.
+    highlight: ?usize = null,
+    /// How the root menu is being opened, read by `open` / `openIn` to decide the starting `highlight`. `openFor`
+    /// sets it from a `ContextRequest`; plain `open` leaves it as is (`.pointer` from `init`, so nothing is
+    /// highlighted). A cascade child ignores it (see `openSubmenu`).
+    opened_by: core.ContextRequest.Source = .pointer,
     /// Set true by `activate` when a leaf fires — the host reads it, then pops + clears the overlay.
     activated: bool = false,
 
@@ -279,15 +293,18 @@ pub const ContextMenu = struct {
         return core.downcast(ContextMenu, c);
     }
 
-    /// A menu over `items`, highlight on the first selectable row. An ordinary value: the semantic face is
+    /// A menu over `items`, highlight on the first selectable row (a menu shown in the tree, or driven directly,
+    /// has a keyboard cursor from the start; `open` / `openIn` / `resetForOpen` then set the starting highlight by
+    /// how the menu is opened: the first row for the keyboard, none for the pointer). An ordinary value: the semantic face is
     /// derived at whatever address the menu lives at when it is walked (`childrenFn`), so returning it by
     /// value, copying it into a field or an arena slot, all need nothing further.
     pub fn init(items: []const Item) ContextMenu {
-        return .{
+        var m: ContextMenu = .{
             .control = .{ .vtable = &vtable, .role = .list, .on_keystroke = onKeystrokeFn, .on_pointer_event = onPointerFn, .on_context_request = onContextRequestFn },
             .items = items,
-            .highlight = firstSelectableOf(items),
         };
+        m.highlight = m.firstSelectable();
+        return m;
     }
 
     /// `init`, written straight into `self` — for storage that already exists (an overlay child slot)
@@ -297,12 +314,13 @@ pub const ContextMenu = struct {
         self.* = init(items);
     }
 
-    /// Ready an already-built menu for another open: highlight back on the first selectable row, the
-    /// `activated` latch cleared. Touches nothing else — a host that owns fields on the control (the C
+    /// Ready an already-built menu for another open: nothing highlighted (`open` sets the keyboard's first row),
+    /// `opened_by` back to the pointer, the `activated` latch cleared. Touches nothing else — a host that owns fields on the control (the C
     /// ABI's `ctx`, name, id, action slots) keeps them across every reopen (01M28T85G BUG 3: a reopen
     /// used to re-init in place and null them).
     pub fn resetForOpen(self: *ContextMenu) void {
-        self.highlight = self.firstSelectable();
+        self.highlight = null;
+        self.opened_by = .pointer;
         self.activated = false;
         self.open_child = null; // a stale child from the last open is not this open's
         self.control.invalidate(.visual);
@@ -380,7 +398,7 @@ pub const ContextMenu = struct {
             const band = geo.rowRect(mr, item_index);
             const row_rect: Rect = if (mr.w > 2 *| geo.inset) band orelse .{} else .{};
 
-            const highlighted = item_index == self.highlight;
+            const highlighted = if (self.highlight) |h| item_index == h else false;
             self.sem_nodes[n] = Control{
                 .rect = row_rect,
                 .parent = &self.control,
@@ -458,6 +476,15 @@ pub const ContextMenu = struct {
         return self.openIn(layer, anchor, ax, ay, unitOf(anchor));
     }
 
+    /// `open` for the menu a `ContextRequest` asked for: at the request's point, floating from `anchor`, and opened
+    /// the way the request came, so a keyboard request (Shift+F10, the Menu key) highlights the first selectable
+    /// row and a pointer request highlights nothing. Public API (01M9VAYHQ).
+    pub fn openFor(self: *ContextMenu, layer: *OverlayLayer, anchor: ?*const Control, req: core.ContextRequest) OverlayLayer.OpenError!void {
+        self.opened_by = req.source;
+        errdefer self.opened_by = .pointer;
+        return self.open(layer, anchor, req.x, req.y);
+    }
+
     /// `open` with the sizing unit given. Public API (parameter order matches `Popup.openIn`): the menu's text,
     /// rows and border are `ctx` quantities (cells for `core.layout.cell`, pixels for a pixel context), `(ax, ay)`
     /// is in the same unit, and the menu's pointer handler reads `ctx` too (recorded in `open_ctx`, read back by
@@ -470,6 +497,8 @@ pub const ContextMenu = struct {
         self.layer = layer;
         self.bounds = bounds;
         self.open_ctx = ctx;
+        self.highlight = if (self.opened_by == .keyboard) self.firstSelectable() else null;
+        self.control.invalidate(.visual);
     }
 
     /// Close this menu level (remove it from its layer). A no-op when it isn't open.
@@ -567,7 +596,7 @@ pub const ContextMenu = struct {
     /// child's rect is in the same unit as `parent_rect` and `bounds`, and the child is sized at this menu's
     /// current `highlight` row.
     pub fn subRectOf(self: *const ContextMenu, child_items: []const Item, parent_rect: Rect, bounds: Size) Rect {
-        return subRectForIn(child_items, self.unit(), self.rowGeo(), parent_rect, self.highlight, bounds);
+        return subRectForIn(child_items, self.unit(), self.rowGeo(), parent_rect, self.highlight orelse 0, bounds);
     }
 
     /// `subRectFor` in `ctx`'s unit (a menu opened under a pixel anchor cascades in pixels).
@@ -611,8 +640,9 @@ pub const ContextMenu = struct {
         bounds: Size,
         caps: CapSet,
     ) bool {
-        if (self.highlight >= self.items.len) return false;
-        const it = self.items[self.highlight];
+        const hi = self.highlight orelse return false;
+        if (hi >= self.items.len) return false;
+        const it = self.items[hi];
         if (!it.selectable()) return false;
         if (!it.isBranch()) return false;
         if (!it.permits(caps)) return false; // branch cap-gate (a null cap is held by no one)
@@ -642,6 +672,8 @@ pub const ContextMenu = struct {
             _ = layer.remove(&child.control);
         }
         child.initInPlace(child_slice);
+        // `initInPlace` left the child on its first selectable row: a cascade child opens that way however the
+        // branch was opened (the keyboard's Right / Enter, or a pointer press on the branch row: as before 01M9VAYHQ).
         // The cascade shares one keyboard context: the child closes into the same layer, clamps against
         // the same bounds, presents the same caps and gets its own children the same way; Left/Escape in
         // it hand the keyboard back to this menu (the new top).
@@ -710,12 +742,18 @@ pub const ContextMenu = struct {
         };
     }
 
-    fn firstSelectable(self: *const ContextMenu) usize {
-        return firstSelectableOf(self.items);
+    /// The first selectable row, or null when no row is selectable (an all-separator or empty menu).
+    pub fn firstSelectable(self: *const ContextMenu) ?usize {
+        for (self.items, 0..) |it, i| if (it.selectable()) return i;
+        return null;
     }
-    fn firstSelectableOf(items: []const Item) usize {
-        for (items, 0..) |it, i| if (it.selectable()) return i;
-        return 0;
+    fn lastSelectable(self: *const ContextMenu) ?usize {
+        var i = self.items.len;
+        while (i > 0) {
+            i -= 1;
+            if (self.items[i].selectable()) return i;
+        }
+        return null;
     }
 
     /// Move the highlight by `delta` (+1 down, -1 up), skipping separators, wrapping at the ends. A no-op
@@ -723,8 +761,13 @@ pub const ContextMenu = struct {
     pub fn move(self: *ContextMenu, delta: isize) void {
         const n = self.items.len;
         if (n == 0) return;
+        const from = self.highlight orelse { // from nothing: Down lands on the first selectable row, Up on the last
+            self.highlight = if (delta >= 0) self.firstSelectable() else self.lastSelectable();
+            self.control.invalidate(.visual);
+            return;
+        };
         var steps: usize = 0;
-        var idx: isize = @intCast(self.highlight);
+        var idx: isize = @intCast(from);
         while (steps < n) : (steps += 1) {
             idx = @mod(idx + delta, @as(isize, @intCast(n)));
             const ui: usize = @intCast(idx);
@@ -741,8 +784,9 @@ pub const ContextMenu = struct {
     /// branch fires nothing. Returns true iff an action fired (the menu should close). This is the
     /// cap-check enforcement point — the same gate `invokeAction` applies to a control's action.
     pub fn activate(self: *ContextMenu, caps: CapSet) bool {
-        if (self.highlight >= self.items.len) return false;
-        const it = self.items[self.highlight];
+        const hi = self.highlight orelse return false;
+        if (hi >= self.items.len) return false;
+        const it = self.items[hi];
         if (!it.selectable()) return false;
         if (!it.permits(caps)) return false; // cap-gated: not held (or attenuated to no cap) ⇒ no-op (projection==enforcement)
         if (it.menu_item.action) |action| {
@@ -787,7 +831,11 @@ pub const ContextMenu = struct {
 
     /// Enter / Space: open the highlighted branch, or fire the highlighted leaf and close the cascade.
     fn fireOrOpen(self: *ContextMenu) void {
-        if (self.highlight < self.items.len and self.items[self.highlight].isBranch()) {
+        const hi = self.highlight orelse { // nothing highlighted: close without firing (Windows)
+            self.closeCascade();
+            return;
+        };
+        if (hi < self.items.len and self.items[hi].isBranch()) {
             _ = self.openFromKeyboard();
         } else if (self.activate(self.invoke_caps)) {
             self.closeCascade(); // a fired leaf closes the whole menu
@@ -902,7 +950,7 @@ pub const ContextMenu = struct {
                 var x: u16 = r.x + 1;
                 while (x < interior_end) : (x += 1) s.putCluster(x, ry, sep_h, 1, border, bg);
             } else {
-                const highlighted = (row == @as(u16, @intCast(@min(self.highlight, 0xFFFF))));
+                const highlighted = (if (self.highlight) |h| row == @as(u16, @intCast(@min(h, 0xFFFF))) else false);
                 const ink: Color = if (highlighted) accent else fg;
                 var buf: [DISPLAY_BUF]u8 = undefined;
                 const text = displayLabel(&buf, it.menu_item.label);
@@ -979,7 +1027,7 @@ pub const ContextMenu = struct {
                 painter.fillRect(.{ .x = x0, .y = sy, .w = inner_right -| x0, .h = 1 }, dark);
                 painter.fillRect(.{ .x = x0, .y = sy +| 1, .w = inner_right -| x0, .h = 1 }, lit);
             } else {
-                const highlighted = (row == self.highlight);
+                const highlighted = (row == (self.highlight orelse std.math.maxInt(usize)));
                 var buf: [DISPLAY_BUF]u8 = undefined;
                 const text = displayLabel(&buf, it.menu_item.label);
                 const cue: core.RowCue = if (highlighted) .selected_focused else .plain;
@@ -1018,6 +1066,100 @@ fn sampleItems() [4]Item {
         .{ .menu_item = .{ .separator = true } },
         .{ .menu_item = .{ .label = "&Paste", .action = cmAction }, .cap = @fromBackingInt(@intCast(5)) }, // cap-gated
     };
+}
+
+// ── how the menu was opened (01M9VAYHQ): the keyboard highlights the first row, the pointer none ──────────
+
+fn leadingSepItems() [4]Item {
+    return .{
+        .{ .menu_item = .{ .separator = true } },
+        .{ .menu_item = .{ .label = "&Cut", .action = cmAction } },
+        .{ .menu_item = .{ .separator = true } },
+        .{ .menu_item = .{ .label = "C&opy", .action = cmAction } },
+    };
+}
+
+test "ContextMenu open: a keyboard request highlights the first selectable row (past a leading separator), a pointer request none, cell and pixel" {
+    const items = leadingSepItems();
+    const pm = core.PixelMetrics{};
+    const px = core.LayoutContext{
+        .textWidthFn = struct {
+            fn tw(_: ?*const anyopaque, str: []const u8) u16 {
+                return 8 * unicode.displayWidth(str);
+            }
+        }.tw,
+        .line_height = 16,
+        .pixel = &pm,
+    };
+    var anchor = ContextMenu.init(&items);
+    anchor.control.last_ctx = px;
+    var layer = OverlayLayer{};
+    layer.bounds = .{ .w = 600, .h = 400 };
+    for ([_]?*const Control{ null, &anchor.control }) |a| { // cell (no anchor) and pixel (a measured anchor)
+        var cm = ContextMenu.init(&items);
+        try cm.openFor(&layer, a, .{ .x = 4, .y = 4, .source = .keyboard });
+        try testing.expectEqual(@as(?usize, 1), cm.highlight);
+        cm.close();
+        cm.resetForOpen();
+        try testing.expectEqual(@as(?usize, null), cm.highlight);
+        try cm.openFor(&layer, a, .{ .x = 4, .y = 4, .source = .pointer });
+        try testing.expectEqual(@as(?usize, null), cm.highlight);
+        cm.close();
+        cm.resetForOpen();
+        try cm.open(&layer, a, 4, 4); // plain `open` is the pointer's
+        try testing.expectEqual(@as(?usize, null), cm.highlight);
+        cm.close();
+    }
+}
+
+test "ContextMenu open: a pointer-opened menu paints no highlighted row and projects no focused menuitem" {
+    const items = sampleItems();
+    var cm = ContextMenu.init(&items);
+    var layer = OverlayLayer{};
+    layer.bounds = .{ .w = 40, .h = 12 };
+    try cm.open(&layer, null, 1, 1);
+    try testing.expectEqual(@as(?usize, null), cm.highlight);
+    for (ContextMenu.childrenFn(&cm.control)) |k| {
+        try testing.expect(!k.focused);
+        try testing.expect(!k.sem_state.selected);
+    }
+}
+
+test "ContextMenu open: Enter and Space on a pointer-opened menu close it without firing" {
+    const items = sampleItems();
+    var cm = ContextMenu.init(&items);
+    var layer = OverlayLayer{};
+    layer.bounds = .{ .w = 40, .h = 12 };
+    for ([_]Keystroke{ Keystroke.key(.enter), .{ .text = ' ' } }) |ks| {
+        cm_fired = 0;
+        try cm.open(&layer, null, 1, 1);
+        try testing.expect(cm.control.on_keystroke.?(&cm.control, ks));
+        try testing.expectEqual(@as(u32, 0), cm_fired);
+        try testing.expectEqual(@as(usize, 0), layer.count);
+        cm.resetForOpen();
+    }
+    // opened from the keyboard, the same Enter runs the first row
+    cm_fired = 0;
+    try cm.openFor(&layer, null, .{ .x = 1, .y = 1, .source = .keyboard });
+    try testing.expect(cm.control.on_keystroke.?(&cm.control, Keystroke.key(.enter)));
+    try testing.expectEqual(@as(u32, 1), cm_fired);
+    try testing.expectEqual(@as(usize, 0), layer.count);
+}
+
+test "ContextMenu open: Down from nothing goes to the first row, Up to the last, separators skipped" {
+    const items = leadingSepItems();
+    var cm = ContextMenu.init(&items);
+    var layer = OverlayLayer{};
+    layer.bounds = .{ .w = 40, .h = 12 };
+    try cm.open(&layer, null, 1, 1);
+    try testing.expect(cm.control.on_keystroke.?(&cm.control, Keystroke.key(.arrow_down)));
+    try testing.expectEqual(@as(?usize, 1), cm.highlight);
+    cm.close();
+    cm.resetForOpen();
+    try cm.open(&layer, null, 1, 1);
+    try testing.expect(cm.control.on_keystroke.?(&cm.control, Keystroke.key(.arrow_up)));
+    try testing.expectEqual(@as(?usize, 3), cm.highlight);
+    cm.close();
 }
 
 test "ContextMenu: init highlights the first selectable row" {
@@ -1490,6 +1632,7 @@ test "ContextMenu keyboard: Right and Enter open a branch (no leaf fires), Left 
     cm.submenu = cascade.hook();
     var layer = OverlayLayer{};
     layer.bounds = bounds;
+    cm.opened_by = .keyboard;
     try cm.open(&layer, null, 2, 2);
     const child = &cascade.children[0];
     sub_fired = 0;
@@ -2240,6 +2383,7 @@ test "OverlayLayer dismiss_on_outside: only flagged entries close, and a cascade
     var layer = OverlayLayer{};
     _ = try layer.push(&plain.control, .{ .x = 40, .y = 15, .w = 5, .h = 3 }, null); // unflagged, stays
     layer.bounds = bounds;
+    cm.opened_by = .keyboard;
     try cm.open(&layer, null, 2, 2);
     try testing.expect(layer.setDismissOnOutside(&cm.control, true));
     try testing.expect(cm.openFromKeyboard());
@@ -2363,6 +2507,8 @@ test "ContextMenu cascade: two roots sharing one Cascade -- closing A's leaf lea
     b.submenu = cascade.hook();
     var layer = OverlayLayer{};
     layer.bounds = bounds;
+    a.opened_by = .keyboard;
+    b.opened_by = .keyboard;
     try a.open(&layer, null, 2, 2);
     try b.open(&layer, null, 30, 2);
     try testing.expect(a.openFromKeyboard()); // children[0] is A's child ...

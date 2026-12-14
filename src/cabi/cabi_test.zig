@@ -2926,6 +2926,7 @@ test "ContextMenu cascade: a 3-level menu builds the right tree and on_invoke re
 
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, root, 40, 20));
     try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_open(root, 2, 2));
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_move(root, 1)); // opened without the keyboard: nothing highlighted, Down lands on the first row
 
     // root.highlight starts on "File" (first selectable) -- open its submenu.
     const file_sub = generated.prism_contextmenu_open_submenu(root, null, 0).?;
@@ -3038,6 +3039,7 @@ test "ContextMenu cascade: reopening the branch already open returns the SAME ch
     const root = generated.prism_contextmenu_new(t, &items, items.len).?;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, root, 40, 20));
     try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_open(root, 0, 0));
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_move(root, 1)); // opened without the keyboard: nothing highlighted, Down lands on the first row
     const first = generated.prism_contextmenu_open_submenu(root, null, 0).?;
     const second = generated.prism_contextmenu_open_submenu(root, null, 0).?;
     try testing.expectEqual(first, second);
@@ -3146,6 +3148,7 @@ test "ContextMenu cascade: per-child cap attenuation is baked in at construction
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, root, 40, 20));
     const held5 = [_]u16{5};
     try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_open(root, 0, 0));
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_move(root, 1)); // opened without the keyboard: nothing highlighted, Down lands on the first row
     const child = generated.prism_contextmenu_open_submenu(root, &held5, held5.len).?;
     var out_fired: u8 = 0;
     // Holding cap 5 (the branch's own cap, NOT 9) still can't fire "Over" -- it was attenuated to no cap.
@@ -3167,6 +3170,7 @@ test "ContextMenu cascade: a REOPENED child keeps its Node-owned control fields 
     const root = generated.prism_contextmenu_new(t, &items, items.len).?;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, root, 40, 20));
     try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_open(root, 0, 0));
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_move(root, 1)); // opened without the keyboard: nothing highlighted, Down lands on the first row
     const child = generated.prism_contextmenu_open_submenu(root, null, 0).?;
     // A binding adopts the child once (c-abi.md §9b): a name, a user pointer, a caller action.
     try testing.expectEqual(PRISM_OK, cabi.prism_control_set_name(child, "Sub", 3));
@@ -3201,6 +3205,7 @@ test "ContextMenu cascade child and the Repl-owned popup are born parented -- no
     const root = generated.prism_contextmenu_new(t, &items, items.len).?;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, root, 40, 20));
     try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_open(root, 0, 0));
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_move(root, 1)); // opened without the keyboard: nothing highlighted, Down lands on the first row
     const child = generated.prism_contextmenu_open_submenu(root, null, 0).?;
     const kids = [_]?*PrismControl{child};
     try testing.expect(generated.prism_stackpanel_new(t, 0, &kids, kids.len) == null);
@@ -3238,6 +3243,7 @@ test "ContextMenu: a highlight move alone repaints -- the entry's own invalidati
     const menu = generated.prism_contextmenu_new(t, &items, items.len).?;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, base, 20, 6));
     try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_open(menu, 2, 1));
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_move(menu, 1)); // opened without the keyboard: nothing highlighted, Down lands on the first row
     var painted: u8 = 0;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame(t, &painted));
     try testing.expectEqual(@as(u8, 1), painted);
@@ -3308,6 +3314,7 @@ test "ContextMenu owns the keyboard as the top overlay entry: Down/Right/Enter/E
     try testing.expectEqual(PRISM_OK, cabi.prism_control_set_user(root, &fired));
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, base_btn, 40, 20));
     try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_open(root, 2, 2));
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_move(root, 1)); // opened without the keyboard: nothing highlighted, Down lands on the first row
     var consumed: u8 = 0;
     const key = struct {
         fn press(tt: ?*PrismTree, k: u32) !u8 {

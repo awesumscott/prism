@@ -423,6 +423,24 @@ check('context-cdp', 'right-click and Shift+F10 through the browser\'s own input
 			const clip = await page.evaluate(() => navigator.clipboard.readText().catch((e) => 'ERR ' + e.name));
 			if (!String(clip).startsWith('ERR')) t.expect(/^\S+$/.test(clip) && clip.length > 0, `right-click: the clipboard holds ${JSON.stringify(clip)}, wanted the row's id`);
 			else console.log(`  (context-cdp: clipboard unreadable here, ${clip}; the menu closing is the fired-action signal)`);
+			// 01M9VAYHQ: a pointer-opened menu has nothing highlighted, so Enter on it closes it without firing
+			const copies0 = (await statusOf(page)).copies;
+			const row2 = await page.evaluate(() => { const r = document.querySelector('[role=grid] [role=row]').getBoundingClientRect(); return [r.x + 30, r.y + r.height / 2]; });
+			await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: row2[0], y: row2[1], button: 'right', buttons: 2, clickCount: 1 });
+			await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: row2[0], y: row2[1], button: 'right', buttons: 0, clickCount: 1 });
+			t.expect(await until(() => page.evaluate(() => !!document.querySelector('[role=menu]')), 3000), 'right-click again: the menu did not reopen');
+			await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+			await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+			t.expect(await until(() => page.evaluate(() => !document.querySelector('[role=menu]')), 3000), 'right-click then Enter: the menu stayed open');
+			await sleep(200);
+			t.expect((await statusOf(page)).copies === copies0, `right-click then Enter fired Copy ID (copies ${copies0} -> ${(await statusOf(page)).copies}), nothing is highlighted`);
+		} else {
+			// 01M9VAYHQ: opened from the keyboard the first item is highlighted, so Enter runs it
+			const copies0 = s.copies;
+			await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+			await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+			t.expect(await until(() => page.evaluate(() => !document.querySelector('[role=menu]')), 3000), 'Shift+F10 then Enter: the menu stayed open');
+			t.expect(await until(async () => (await statusOf(page)).copies === copies0 + 1, 3000), `Shift+F10 then Enter did not fire Copy ID (copies ${copies0} -> ${(await statusOf(page)).copies})`);
 		}
 	}
 });
@@ -604,12 +622,23 @@ check('ax-states', 'focus follows Tab in the tree; the selected row is selected;
 	t.expect(other.length === 0, `nodes claiming checked, disabled or expanded: ${other.map(axDesc).join('; ')}`);
 });
 
-check('ax-menu', 'the context menu is a menu of menuitems with focus inside it, and leaves the tree on Escape', async (t) => {
+check('ax-menu', 'the context menu is a menu of menuitems: a keyboard-opened one has focus on its first item, a pointer-opened one on the menu itself; it leaves the tree on Escape', async (t) => {
 	if (axSkip(t)) return;
 	const { page, ctx } = await t.open({ viewport: { width: 800, height: 600 } });
 	const tb = await page.evaluate(() => { const r = document.querySelector('[role=grid]').getBoundingClientRect(); return { x: r.x, y: r.y }; });
 	t.expect(axFind(await axTree(t, page, ctx), 'menu').length === 0, 'a menu is in the tree before one is opened');
+	// pointer: nothing highlighted (01M9VAYHQ), so the menu container holds focus and no menuitem does
 	await page.mouse.click(tb.x + 30, tb.y + 40, { button: 'right' });
+	const ptree = await axUntil(t, page, ctx, (tr) => axFind(tr, 'menuitem').length > 0 && tr.some((n) => n.st.has('focused') && n.role === 'menu'));
+	const pf = ptree.filter((n) => n.st.has('focused') && n.role !== 'RootWebArea');
+	t.expect(pf.length === 1 && pf[0].role === 'menu', `pointer-opened, focused in the tree: ${pf.map(axDesc).join('; ') || 'nothing'}, wanted the menu and no item`);
+	const pdom = await page.evaluate(() => { const a = document.activeElement; return a && a.getAttribute('role'); });
+	t.expect(pdom === 'menu', `pointer-opened: document.activeElement is ${pdom}, wanted the menu container`);
+	await page.keyboard.press('Escape');
+	await axUntil(t, page, ctx, (tr) => axFind(tr, 'menu').length === 0);
+	// keyboard: the first item is highlighted and focused
+	await page.mouse.click(tb.x + 30, tb.y + 40);
+	await page.keyboard.press('Shift+F10');
 	const tree = await axUntil(t, page, ctx, (tr) => axFind(tr, 'menuitem').length > 0 && tr.some((n) => n.st.has('focused') && n.role === 'menuitem'));
 	t.expect(axFind(tree, 'menu').length === 1, `menus in the tree: ${axFind(tree, 'menu').length}`);
 	const items = axFind(tree, 'menuitem');
