@@ -2979,6 +2979,7 @@ test "prism_tree_semantic projects tree.overlay: an open menu and its cascade fl
     const menu = generated.prism_contextmenu_new(t, &items, items.len).?;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, btn, 40, 20));
     try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_open(menu, 1, 1));
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_move(menu, 1)); // a pointer open highlights nothing: Down lands on "File"
     _ = generated.prism_contextmenu_open_submenu(menu, null, 0).?; // "File" -> its child, above the root menu
 
     const Scan = struct { layers: usize = 0, keys_at: usize = 0, names: [8][]const u8 = undefined, n: usize = 0 };
@@ -6690,6 +6691,7 @@ test "pixel seam: a root menu opened from C cascades its submenu in PIXELS (01M9
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px_opts(t, panel, 640, 480, &o));
     // Opened BEFORE any frame has measured the menu in the tree: its own last_ctx is still unset.
     try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_open(menu, 40, 40));
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_move(menu, 1)); // a pointer open highlights nothing
     const sub = generated.prism_contextmenu_open_submenu(menu, null, 0).?;
     var painted: u8 = 0;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame_px(t, &painted)); // the entries are arranged at their pushed rects

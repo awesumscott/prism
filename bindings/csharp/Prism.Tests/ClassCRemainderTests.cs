@@ -342,6 +342,7 @@ public class ClassCRemainderTests
         menu.Invoked += (_, index) => fired = index;
 
         menu.Open(2, 2);
+        menu.Move(1); // a pointer open highlights nothing: Down lands on "File"
         var fileSub = menu.OpenSubmenu(); // "File" is highlighted first -> its child ("Open Recent")
         Assert.Same(fileSub, menu.OpenSubmenu()); // reopening the branch already open: unchanged, same object
         var openRecentSub = fileSub.OpenSubmenu(); // "Open Recent" is the only (branch) row at this level
