@@ -22,6 +22,7 @@
 //   context-cdp  (Chromium only) a right-click and Shift+F10 (reached by Tab) sent through CDP Input.dispatch*, the browser's own
 //            input pipeline, on a REAL devicePixelRatio 2.25: each is one request and opens a menu of visible size, and the
 //            right-click's contextmenu is prevented, and a click on the menu's row fires it (01M9RXPD3). The `context` group's rects, counts and tree cannot see a menu that is 9x3 pixels.
+//   context-focus  (Chromium only) choosing the menu item by mouse and by Enter leaves DOM focus on the table, and a second Shift+F10 is one more request with the browser menu prevented (01M9SQK0P).
 //   ax-roles, ax-values, ax-states, ax-menu   (Chromium: CDP Accessibility.getFullAXTree; Firefox: Playwright's ariaSnapshot,
 //            see "the browser's accessibility tree" below for what that is and is not; WebKit has neither: skipped)
 //            the engine's computed tree against accessibility-web.md's role table: roles and accessible names of
@@ -376,8 +377,15 @@ check('context-cdp', 'right-click and Shift+F10 through the browser\'s own input
 			// release over "Copy ID" matched no row and the menu stayed open). The fired action puts the row's id on the
 			// clipboard and closes the menu; the clipboard half only counts when the page may read it.
 			await ctx.grantPermissions(['clipboard-read', 'clipboard-write']).catch(() => {});
-			// the menu has one row, so the middle of its box is the middle of the row (the mirror's menuitem rect is not the row's)
-			const item = [m.r - m.w / 2, m.b - m.h / 2];
+			// the menu has one row: its menuitem's rect has to lie on that row (01M9RY7G1: it was 1x1 at the menu's corner), so
+			// clicking its centre is clicking the painted row
+			const mi = await page.evaluate(() => { const e = document.querySelector('[role=menu] [role=menuitem], [role=menuitem]'); if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; });
+			t.expect(mi, 'right-click: the menu has no menuitem element');
+			const mb = await page.evaluate(() => { const r = document.querySelector('[role=menu]').getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; });
+			t.expect(mi.w >= mb.w / 2 && mi.h >= 8, `right-click: the menuitem is ${mi.w}x${mi.h} in a ${mb.w}x${mb.h} menu, wanted the row's size`);
+			t.expect(mi.x >= mb.x - 0.5 && mi.x + mi.w <= mb.x + mb.w + 0.5 && mi.y >= mb.y - 0.5 && mi.y + mi.h <= mb.y + mb.h + 0.5, `right-click: the menuitem (${JSON.stringify(mi)}) leaves the menu (${JSON.stringify(mb)})`);
+			t.expect(Math.abs((mi.y + mi.h / 2) - (mb.y + mb.h / 2)) <= mi.h / 2, `right-click: the menuitem's centre y ${mi.y + mi.h / 2} is off the one painted row's centre ${mb.y + mb.h / 2}`);
+			const item = [mi.x + mi.w / 2, mi.y + mi.h / 2];
 			await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: item[0], y: item[1] });
 			await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: item[0], y: item[1], button: 'left', buttons: 1, clickCount: 1 });
 			await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: item[0], y: item[1], button: 'left', buttons: 0, clickCount: 1 });
@@ -387,6 +395,47 @@ check('context-cdp', 'right-click and Shift+F10 through the browser\'s own input
 			if (!String(clip).startsWith('ERR')) t.expect(/^\S+$/.test(clip) && clip.length > 0, `right-click: the clipboard holds ${JSON.stringify(clip)}, wanted the row's id`);
 			else console.log(`  (context-cdp: clipboard unreadable here, ${clip}; the menu closing is the fired-action signal)`);
 		}
+	}
+});
+
+check('context-focus', 'after a ContextMenu choice (mouse or Enter) DOM focus returns to the table, so the next Shift+F10 is prism\'s, not the browser\'s (01M9SQK0P)', async (t) => {
+	if (t.browser !== 'chromium') throw new Skip('CDP Input.dispatch* is Chromium-only');
+	for (const how of ['mouse', 'Enter']) {
+		const { page, ctx } = await t.openDsf(2.25);
+		await page.evaluate(() => {
+			window.__cm = [];
+			addEventListener('contextmenu', (e) => window.__cm.push(e), false);
+		});
+		const cdp = await ctx.newCDPSession(page);
+		const k = (type, key, code, vk, modifiers) => cdp.send('Input.dispatchKeyEvent', { type, key, code, windowsVirtualKeyCode: vk, modifiers });
+		const sf10 = async () => { await k('rawKeyDown', 'Shift', 'ShiftLeft', 16, 8); await k('rawKeyDown', 'F10', 'F10', 121, 8); await k('keyUp', 'F10', 'F10', 121, 8); await k('keyUp', 'Shift', 'ShiftLeft', 16, 0); };
+		const mouse = async (x, y) => { for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) await cdp.send('Input.dispatchMouseEvent', { type, x, y, button: type === 'mouseMoved' ? 'none' : 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: 1 }); };
+		const role = () => page.evaluate(() => document.activeElement.getAttribute('role'));
+		const row = await until(() => page.evaluate(() => { const r = document.querySelector('[role=grid] [role=row]').getBoundingClientRect(); return r.width > 1 && [r.x + 30, r.y + r.height / 2]; }), 3000);
+		t.expect(row, 'the table\'s first row was never placed');
+		await mouse(row[0], row[1]);
+		await sleep(300);
+		const base = await statusOf(page);
+		await sf10();
+		await statusWhere(page, (s) => s.ctx !== base.ctx);
+		await sleep(300);
+		const m = await page.evaluate(() => { const e = document.querySelector('[role=menu]'); if (!e) return null; const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; });
+		t.expect(m, `${how}: the menu did not open`);
+		if (how === 'mouse') await mouse(m[0], m[1]);
+		else { await k('rawKeyDown', 'Enter', 'Enter', 13, 0); await k('keyUp', 'Enter', 'Enter', 13, 0); }
+		t.expect(await until(() => page.evaluate(() => !document.querySelector('[role=menu]')), 3000), `${how}: the menu stayed open`);
+		await sleep(300);
+		const r1 = await role();
+		t.expect(r1 === 'grid', `${how}: after choosing, DOM focus is on ${r1 ?? 'BODY'}, wanted the grid`);
+		const s1 = await statusOf(page);
+		const n = await page.evaluate(() => window.__cm.length);
+		await sf10();
+		await statusWhere(page, (s) => s.ctx !== s1.ctx);
+		await sleep(1300);
+		const s2 = await statusOf(page);
+		t.expect(s2.ctx === s1.ctx + 1, `${how}: second Shift+F10: ctx ${s1.ctx} -> ${s2.ctx}, wanted +1`);
+		const dp = await page.evaluate((n) => window.__cm.slice(n).map((e) => e.defaultPrevented), n);
+		t.expect(dp.every(Boolean), `${how}: the browser's own menu was not prevented on the second Shift+F10 (${dp})`);
 	}
 });
 

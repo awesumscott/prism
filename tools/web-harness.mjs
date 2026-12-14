@@ -1042,6 +1042,16 @@ for (const tag of TAGS) {
     assert.equal(m.doc.activeElement, byLabel(m, "a frame-rate picture"));
   });
 
+  await mirrorTest("mirror: choosing a ContextMenu item (its element removed with the menu) hands DOM focus to the table, not <body> (01M9SQK0P)", async (m) => {
+    for (let i = 0; i < 12 && m.doc.activeElement.attrs.role !== "grid"; i += 1) press(m, "Tab");
+    const grid = m.doc.activeElement;
+    assert.equal(grid.attrs.role, "grid", "Tab reaches the table");
+    press(m, "ContextMenu");
+    assert.equal(m.doc.activeElement.attrs.role, "menuitem", "the menu's item holds focus");
+    press(m, "Enter");
+    assert.ok(!findEl(m, (e) => e.attrs.role === "menu"), "the menu closed");
+    assert.equal(m.doc.activeElement, grid, "focus is on the table, not <body>");
+  });
   await mirrorTest("mirror: a focus event the page did not cause moves the ring, and focusRect follows", async (m) => {
     const btn = byLabel(m, "Click me");
     btn.focus(); // a reader moved focus

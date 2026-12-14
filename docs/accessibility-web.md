@@ -105,7 +105,7 @@ DOM focus follows it.**
 6. **Focus.** Ring members, and the node the projection says holds focus (a menu row: the menu owns the keys,
    its rows are not ring members), are the mirror's only focusable elements (`tabindex="-1"`). After each sync,
    while the host holds focus, DOM focus is put on the element of the node projected `focused` (the gate's
-   conjunction, so a menu that owns the keys takes it and gives it back). The key listeners move to the
+   conjunction, so a menu that owns the keys takes it and gives it back; when the focused element is removed with the menu, a sync hands focus to the node projected focused, else the container, rather than leaving it on `<body>`). The key listeners move to the
    container, so a key on any mirror element takes the path it takes on the canvas; Tab moves the ring and
    focus follows. A `focus` event the page did not cause (the reader moved it) calls `prism_web_act` with
    `focus`, which is `FocusRing.focus` on a member and nothing otherwise. Non-members are read by the
@@ -315,7 +315,7 @@ through `activate_at` (a TreeView row) offers no verb, so a reader operates it b
   Chromium via CDP `Accessibility.getFullAXTree`, Firefox via Playwright's `ariaSnapshot`, which is the ARIA name
   and role rules applied to the DOM, not Firefox's native tree: Playwright's Firefox exposes none): the computed
   roles and names of the demo's controls and the absence of the canvas; the Slider a range whose value follows the
-  module; focus in the tree following Tab; the opened context menu a `menu` of `menuitem`s with focus inside it.
+  module; focus in the tree following Tab; the opened context menu a `menu` of `menuitem`s with focus inside it. Each `menuitem` element's rect lies on its painted row.
   Sabotage: a wrong role, a dropped name, a wrong range scale, no focus hand-off, a menu left a `list`, a menu row
   that cannot take focus. The Slider is asserted in its own units (0..100; the element's value equals its
   `aria-valuetext`); the DevTools `valuetext` and the ARIA snapshot are not asserted as text, which is the instruments and
