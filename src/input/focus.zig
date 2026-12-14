@@ -6,6 +6,8 @@ const std = @import("std");
 const core = @import("../core/core.zig");
 const Control = core.Control;
 const Keystroke = @import("key.zig").Keystroke;
+const RadioButton = @import("../controls/radio_button.zig").RadioButton;
+const invokeAction = @import("../semantic/semantic.zig").invokeAction;
 
 /// Write `c.focused` and tell the control, on a real transition only.
 fn setFocus(c: *Control, on: bool) void {
@@ -70,44 +72,33 @@ pub const FocusRing = struct {
     pub fn focused(self: *const FocusRing) ?*Control {
         return if (self.items.len == 0) null else self.items[self.idx];
     }
-    /// Whether the member at `i` is a Tab stop: every control is, except a radio of a group the ring holds
-    /// more than one radio of, unless it is the checked one (or, with none checked, the first): a group is
-    /// ONE stop.
-    fn isTabStop(self: *const FocusRing, i: usize) bool {
+    /// Whether the member at `i` is a Tab stop: every control is, except a member of a group (see `Member`) that is
+    /// not the group's one stop. A group's stop is its preferred eligible member (the checked radio, the toolbar's
+    /// last-focused child), else its first eligible one; an ineligible member (disabled, no key handler) is never one.
+    /// Public: a host mirroring the ring (the web projection) reads the same answer the ring's Tab uses.
+    pub fn isTabStop(self: *const FocusRing, i: usize) bool {
         const c = self.items[i];
-        if (rovingOf(c)) |p| return self.isRovingStop(p, c);
-        const g = groupOf(c) orelse return true;
-        if (isChecked(c)) return true;
-        var first: ?usize = null;
-        for (self.items, 0..) |o, j| {
-            if (groupOf(o) != g) continue;
-            if (isChecked(o)) return false; // another radio of the group is the stop
-            if (first == null) first = j;
-        }
-        return first.? == i;
-    }
-    /// Whether `c`, a child of the roving container `p`, is the container's one Tab stop: its current child when that is an
-    /// eligible ring member, else the first eligible one. An ineligible child (disabled, no key handler) is never one.
-    fn isRovingStop(self: *const FocusRing, p: *Control, c: *const Control) bool {
-        if (!rovingEligible(c)) return false;
-        const cur: ?*const Control = p.vtable.roving.?(p, null);
+        const m = memberOf(c) orelse return true;
+        if (!m.eligible) return false;
         var first: ?*const Control = null;
-        var cur_in = false;
+        var preferred: ?*const Control = null;
         for (self.items) |o| {
-            if (rovingOf(o) != p or !rovingEligible(o)) continue;
+            const om = memberOf(o) orelse continue;
+            if (om.key != m.key or !om.eligible) continue;
             if (first == null) first = o;
-            if (o == cur) cur_in = true;
+            if (preferred == null and m.isPreferred(o)) preferred = o;
         }
-        return c == (if (cur_in) cur.? else first.?);
+        return c == (preferred orelse first.?);
     }
-    /// The eligible ring member of container `p` after (`forward`) or before the member at `from`, wrapping; or the
-    /// first/last when `edge`. Null when there is none other than `from`'s own.
-    fn rovingNeighbour(self: *const FocusRing, p: *Control, forward: bool, edge: bool) ?usize {
+    /// The eligible ring member of `m`'s group after (`forward`) or before the focused one, wrapping; or the
+    /// first/last when `edge`. Null when there is none other than the focused one.
+    fn groupNeighbour(self: *const FocusRing, m: Member, forward: bool, edge: bool) ?usize {
         const n = self.items.len;
         var best: ?usize = null;
         if (edge) {
             for (self.items, 0..) |o, i| {
-                if (rovingOf(o) != p or !rovingEligible(o)) continue;
+                const om = memberOf(o) orelse continue;
+                if (om.key != m.key or !om.eligible) continue;
                 if (forward) best = i else if (best == null) best = i;
             }
             return best;
@@ -115,7 +106,8 @@ pub const FocusRing = struct {
         const step: usize = if (forward) 1 else n - 1;
         var i = (self.idx + step) % n;
         while (i != self.idx) : (i = (i + step) % n) {
-            if (rovingOf(self.items[i]) == p and rovingEligible(self.items[i])) return i;
+            const om = memberOf(self.items[i]) orelse continue;
+            if (om.key == m.key and om.eligible) return i;
         }
         return null;
     }
@@ -181,7 +173,7 @@ pub const FocusRing = struct {
         if (f.keystroke(ks)) return true;
         // Home / End inside a roving group (a toolbar): its first / last eligible child, when the child declined them.
         if (ks == .chord and (ks.chord.key == .home or ks.chord.key == .end) and @as(u8, @bitCast(ks.chord.mods)) == 0) {
-            if (rovingOf(f)) |p| if (self.rovingNeighbour(p, ks.chord.key == .end, true)) |i| {
+            if (memberOf(f)) |m| if (m.home_end) if (self.groupNeighbour(m, ks.chord.key == .end, true)) |i| {
                 _ = self.focus(self.items[i]);
                 return true;
             };
@@ -206,21 +198,12 @@ pub const FocusRing = struct {
             const multiline = if (f.vtable.text_multiline) |m| m(f) else false;
             if (horizontal or multiline) return true;
         }
-        if (groupOf(f)) |g| {
-            const n = self.items.len;
-            const step: usize = if (k == .arrow_up or k == .arrow_left) n - 1 else 1;
-            var i = (self.idx + step) % n;
-            while (i != self.idx) : (i = (i + step) % n) {
-                const o = self.items[i];
-                if (groupOf(o) != g) continue;
-                _ = self.focus(o);
-                _ = o.keystroke(Keystroke.key(.enter)); // select it
+        if (memberOf(f)) |m| if (horizontal or !m.horizontal_only) {
+            if (self.groupNeighbour(m, k == .arrow_down or k == .arrow_right, false)) |i| {
+                _ = self.focus(self.items[i]);
+                if (m.select_on_move) m.select(self.items[i]);
                 return true;
             }
-        }
-        if (horizontal) if (rovingOf(f)) |p| if (self.rovingNeighbour(p, k == .arrow_right, false)) |i| {
-            _ = self.focus(self.items[i]); // no selection: Enter/Space activate, as on any control
-            return true;
         };
         return false;
     }
@@ -232,21 +215,58 @@ fn rovingOf(c: *const Control) ?*Control {
     return if (p.vtable.roving != null) p else null;
 }
 
-fn rovingEligible(c: *const Control) bool {
-    return c.takesKeys() and !c.sem_state.disabled;
-}
-
 fn noteRoving(c: *Control) void {
     if (rovingOf(c)) |p| _ = p.vtable.roving.?(p, c);
 }
 
-fn groupOf(c: *const Control) ?*const anyopaque {
-    const f = c.vtable.radioGroup orelse return null;
-    return f(c);
-}
+/// What a ring member answers when it belongs to a "one Tab stop, arrows inside" group: a radio group
+/// (`VTable.radioGroup`) or a roving container's children (`VTable.roving`). The ring's `isTabStop`, `move` and
+/// `handleArrow` read only this, so both group kinds share one code path.
+const Member = struct {
+    /// Identity of the group (the shared signal, the container).
+    key: *const anyopaque,
+    /// How the group picks its one stop: the checked member, or the last-focused one.
+    policy: enum { checked, last_focused },
+    /// The group's own state for the `last_focused` policy (the container's current child).
+    current: ?*const Control = null,
+    /// Arrows move on both axes (radios) or only Left/Right (toolbar).
+    horizontal_only: bool,
+    /// Moving by arrow also selects the new member.
+    select_on_move: bool,
+    /// Home/End jump to the first/last eligible member.
+    home_end: bool,
+    /// Takes keys and is not disabled.
+    eligible: bool,
 
-fn isChecked(c: *const Control) bool {
-    return if (c.vtable.semChecked) |f| f(c) else false;
+    fn isPreferred(m: Member, o: *const Control) bool {
+        return switch (m.policy) {
+            .checked => if (o.vtable.semChecked) |f| f(o) else false,
+            .last_focused => o == m.current,
+        };
+    }
+
+    /// Select `o` (a radio): its toggle action with the radio's own invoke caps, as its keystroke does.
+    fn select(_: Member, o: *Control) void {
+        const r = RadioButton.fromControl(o) orelse return;
+        invokeAction(o, .toggle, r.invoke_caps) catch {};
+    }
+};
+
+fn memberOf(c: *const Control) ?Member {
+    const eligible = c.takesKeys() and !c.sem_state.disabled;
+    if (c.vtable.radioGroup) |f| {
+        if (f(c)) |g| return .{ .key = g, .policy = .checked, .horizontal_only = false, .select_on_move = true, .home_end = false, .eligible = eligible };
+    }
+    if (rovingOf(c)) |p| return .{
+        .key = p,
+        .policy = .last_focused,
+        .current = p.vtable.roving.?(p, null),
+        .horizontal_only = true,
+        .select_on_move = false,
+        .home_end = true,
+        .eligible = eligible,
+    };
+    return null;
 }
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
@@ -531,7 +551,6 @@ test "FocusRing: text is never routing" {
     try testing.expect(b.control.focused);
 }
 
-const RadioButton = controls_mod.RadioButton;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 
 test "FocusRing: a radio group is ONE Tab stop; arrows select within it, wrap, and Tab leaves" {
@@ -584,6 +603,84 @@ test "FocusRing: a group with nothing checked is entered at its first radio; a l
     try testing.expect(ring.focused().? == &lone.control);
     try testing.expect(!ring.handleArrow(Keystroke.key(.arrow_down)));
     try testing.expect(ring.focused().? == &lone.control);
+}
+
+var enter_hits: u32 = 0;
+fn countEnter(_: *Control, ks: Keystroke) bool {
+    if (ks == .chord and ks.chord.key == .enter) enter_hits += 1;
+    return false;
+}
+
+test "FocusRing radio: a disabled radio is skipped by arrows and is never the group's Tab stop" {
+    var sig = Signal(usize).init(0);
+    var before = controls_mod.Button.init("before", &.{});
+    var r0 = RadioButton.init("a", 0, &sig);
+    var r1 = RadioButton.init("b", 1, &sig);
+    var r2 = RadioButton.init("c", 2, &sig);
+    var after = controls_mod.Button.init("after", &.{});
+    r0.control.sem_state.disabled = true; // checked AND disabled: not the stop
+    r1.control.sem_state.disabled = true;
+    const items = [_]*Control{ &before.control, &r0.control, &r1.control, &r2.control, &after.control };
+    var ring = FocusRing.init(&items);
+    try testing.expect(ring.handleKey(Keystroke.key(.tab)));
+    try testing.expect(ring.focused().? == &r2.control); // the only eligible radio
+    try testing.expect(!ring.handleArrow(Keystroke.key(.arrow_down))); // nothing else eligible to move to
+    r1.control.sem_state.disabled = false;
+    try testing.expect(ring.handleArrow(Keystroke.key(.arrow_up)));
+    try testing.expect(ring.focused().? == &r1.control and sig.get() == 1); // r0 never entered
+    try testing.expect(ring.handleArrow(Keystroke.key(.arrow_up)));
+    try testing.expect(ring.focused().? == &r2.control and sig.get() == 2); // wraps past disabled r0
+}
+
+test "FocusRing radio: selecting by arrow does not send the radio an Enter keystroke" {
+    var sig = Signal(usize).init(0);
+    var r0 = RadioButton.init("a", 0, &sig);
+    var r1 = RadioButton.init("b", 1, &sig);
+    r0.control.on_keystroke = countEnter;
+    r1.control.on_keystroke = countEnter;
+    const items = [_]*Control{ &r0.control, &r1.control };
+    var ring = FocusRing.init(&items);
+    enter_hits = 0;
+    try testing.expect(ring.handleArrow(Keystroke.key(.arrow_down)));
+    try testing.expect(ring.focused().? == &r1.control);
+    try testing.expectEqual(@as(usize, 1), sig.get()); // selected through the toggle action
+    try testing.expectEqual(@as(u32, 0), enter_hits);
+}
+
+test "FocusRing group resolver: radio group and toolbar roving share one behaviour table" {
+    const Kind = enum { radio, toolbar };
+    for ([_]Kind{ .radio, .toolbar }) |kind| {
+        var sig = Signal(usize).init(0);
+        var before = controls_mod.Button.init("before", &.{});
+        var after = controls_mod.Button.init("after", &.{});
+        var r: [3]RadioButton = .{ RadioButton.init("a", 0, &sig), RadioButton.init("b", 1, &sig), RadioButton.init("c", 2, &sig) };
+        var b: [3]controls_mod.Button = .{ controls_mod.Button.init("a", &.{}), controls_mod.Button.init("b", &.{}), controls_mod.Button.init("c", &.{}) };
+        const m: [3]*Control = if (kind == .radio) .{ &r[0].control, &r[1].control, &r[2].control } else .{ &b[0].control, &b[1].control, &b[2].control };
+        var tb = controls_mod.ToolBar.init(&m);
+        if (kind == .toolbar) _ = tb.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell); // wires parents
+        const items = [_]*Control{ &before.control, m[0], m[1], m[2], &after.control };
+        var ring = FocusRing.init(&items);
+        m[1].sem_state.disabled = true;
+        // One Tab stop: Tab enters at the first member, the next Tab leaves.
+        try testing.expect(ring.handleKey(Keystroke.key(.tab)));
+        try testing.expect(ring.focused().? == m[0]);
+        try testing.expect(ring.isTabStop(1) and !ring.isTabStop(2) and !ring.isTabStop(3));
+        // Right skips the disabled member, wraps back.
+        try testing.expect(ring.handleArrow(Keystroke.key(.arrow_right)));
+        try testing.expect(ring.focused().? == m[2]);
+        try testing.expect(ring.handleArrow(Keystroke.key(.arrow_right)));
+        try testing.expect(ring.focused().? == m[0]);
+        // Only a radio group moves on the vertical axis.
+        try testing.expectEqual(kind == .radio, ring.handleArrow(Keystroke.key(.arrow_down)));
+        // Only a radio group selects on move.
+        try testing.expectEqual(kind == .radio, sig.get() == 2);
+        if (kind == .toolbar) {
+            try testing.expect(ring.handleKey(Keystroke.key(.end)));
+            try testing.expect(ring.focused().? == m[2]);
+        }
+        try testing.expect(ring.handleKey(Keystroke.key(.tab)));
+        try testing.expect(ring.focused().? == &after.control);
+    }
 }
 
 test "the routing functions take a Keystroke" {
