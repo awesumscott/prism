@@ -228,8 +228,10 @@ pub const ContextMenu = struct {
     invoke_caps: CapSet = .{},
     /// Screen bounds a keyboard-opened submenu is clamped to (recorded by `open`/`openSubmenu`).
     bounds: Size = .{ .w = 0xFFFF, .h = 0xFFFF },
-    /// The unit this menu was sized in at `open` (its anchor's context). A cascade child opens before anything has
-    /// measured this menu, when `control.last_ctx` is still unset, so it sizes in this, not in cells.
+    /// The unit this menu was sized in at `open`/`openIn` (the anchor's or the given context); public, read via
+    /// `unit()` and set by `open`, `openIn` and the cascade (`child.open_ctx = self.unit()`). A cascade child opens
+    /// before anything has measured this menu, when `control.last_ctx` is still unset, so it sizes in this, not in
+    /// cells. A host that places a child itself (the C ABI) may set it before pushing the child.
     open_ctx: core.LayoutContext = core.layout.cell,
     /// How Right/Enter on a branch gets the child's storage — the host's call, since the host owns it
     /// (`Cascade` for a Zig host; the C ABI supplies its per-row Node). null ⇒ a branch can't be entered
@@ -450,13 +452,16 @@ pub const ContextMenu = struct {
     /// `error.AlreadyOpen` if this menu is already in the layer (`close` or `resetForOpen` first to reopen
     /// elsewhere); `error.Full` past `MAX_OVERLAYS`.
     pub fn open(self: *ContextMenu, layer: *OverlayLayer, anchor: ?*const Control, ax: u16, ay: u16) OverlayLayer.OpenError!void {
-        return self.openIn(layer, anchor, unitOf(anchor), ax, ay);
+        return self.openIn(layer, anchor, ax, ay, unitOf(anchor));
     }
 
-    /// `open` with the sizing unit given: the menu's text, rows and border are `ctx` quantities and its pointer
-    /// handler reads `ctx` too. For a host whose anchor is null (the projected root, whatever it is) yet whose
-    /// surface is not cells: the C ABI passes its pixel session's `LayoutContext`.
-    pub fn openIn(self: *ContextMenu, layer: *OverlayLayer, anchor: ?*const Control, ctx: core.LayoutContext, ax: u16, ay: u16) OverlayLayer.OpenError!void {
+    /// `open` with the sizing unit given. Public API (parameter order matches `Popup.openIn`): the menu's text,
+    /// rows and border are `ctx` quantities (cells for `core.layout.cell`, pixels for a pixel context), `(ax, ay)`
+    /// is in the same unit, and the menu's pointer handler reads `ctx` too (recorded in `open_ctx`, read back by
+    /// `unit()`). Same errors as `open`. Callers: `open` (with the anchor's unit) and the C ABI's
+    /// `prism_contextmenu_open`, whose anchor is null (the projected root, whatever it is) yet whose surface is not
+    /// cells, so it passes its pixel session's `LayoutContext`.
+    pub fn openIn(self: *ContextMenu, layer: *OverlayLayer, anchor: ?*const Control, ax: u16, ay: u16, ctx: core.LayoutContext) OverlayLayer.OpenError!void {
         const bounds = layer.bounds orelse return error.NoBounds;
         _ = try layer.push(&self.control, rectForIn(self.items, ctx, ax, ay, bounds), anchor);
         self.layer = layer;
@@ -539,13 +544,17 @@ pub const ContextMenu = struct {
         return subRectForIn(child_items, core.layout.cell, parent_rect, row_idx, bounds);
     }
 
-    /// The unit this menu is sized in: what it was last measured under, else what it was opened in.
+    /// The unit this menu is sized in: what it was last measured under, else what it was opened in (`open_ctx`).
+    /// Public: `rowAt`, painting and the cascade read it, and a host that places or hit-tests the menu itself (the
+    /// C ABI, via `prism_contextmenu_*`) must use it so its rows agree with the menu's (cells or pixels).
     pub fn unit(self: *const ContextMenu) core.LayoutContext {
         return self.control.last_ctx orelse self.open_ctx;
     }
 
     /// `subRectFor` for a child of this menu's highlighted branch, in this menu's own unit (pixels when it was
-    /// opened under a pixel anchor) — the form a host that places the child itself (the C ABI) takes.
+    /// opened under a pixel anchor) — the form a host that places the child itself (the C ABI) takes. Public: the
+    /// child's rect is in the same unit as `parent_rect` and `bounds`, and the child is sized at this menu's
+    /// current `highlight` row.
     pub fn subRectOf(self: *const ContextMenu, child_items: []const Item, parent_rect: Rect, bounds: Size) Rect {
         return subRectForIn(child_items, self.unit(), parent_rect, self.highlight, bounds);
     }
