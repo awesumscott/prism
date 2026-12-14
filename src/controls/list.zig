@@ -62,9 +62,10 @@ pub const List = struct {
     sel: Selection = .{ .local = null },
     /// Optional context-request hook (a right-click or the Menu key on the list), the TableView's `on_context`
     /// shape: a pointer request selects the row under it, the keyboard asks about the selected row anchored at
-    /// the bottom-left of its shown rect. `row` is null for the blank area (or an empty list). Returning from
-    /// it consumes the request; unset, the request continues outward.
-    on_context: ?*const fn (*Control, row: ?usize, x: u16, y: u16, ctx: ?*anyopaque) void = null,
+    /// the bottom-left of its shown rect. `row` is null for the blank area (or an empty list); `source` is how the
+    /// request arrived (pass it to `ContextMenu.openFor`). Returning from it consumes the request; unset, the request
+    /// continues outward.
+    on_context: ?*const fn (*Control, row: ?usize, x: u16, y: u16, source: core.ContextRequest.Source, ctx: ?*anyopaque) void = null,
     /// Optional callback fired when the user confirms a selection (Enter key or click).
     /// Receives `(*Control, confirmed_index, ctx)`.
     on_confirm: ?*const fn (*Control, index: usize, ctx: ?*anyopaque) void = null,
@@ -374,14 +375,14 @@ pub const List = struct {
     /// The ONE model step of a context request, for every projection: a right-clicked row is selected, then the
     /// hook gets it. `row` null leaves the selection alone and reports a null row. False, with nothing done, when
     /// no hook is set, so the request continues outward.
-    pub fn requestContext(self: *List, row: ?usize, x: u16, y: u16) bool {
+    pub fn requestContext(self: *List, row: ?usize, x: u16, y: u16, source: core.ContextRequest.Source) bool {
         const hook = self.on_context orelse return false;
         var shown: ?usize = null;
         if (row) |r| if (r < self.rows.len) {
             if (self.selectedIndex() != r) self.setSelected(r, false);
             shown = r;
         };
-        hook(&self.control, shown, x, y, self.control.ctx);
+        hook(&self.control, shown, x, y, source, self.control.ctx);
         return true;
     }
 
@@ -392,15 +393,15 @@ pub const List = struct {
         const self: *List = @fieldParentPtr("control", c);
         if (self.on_context == null) return false;
         if (req.source == .keyboard) {
-            const sel = self.selectedIndex() orelse return self.requestContext(null, req.x, req.y);
+            const sel = self.selectedIndex() orelse return self.requestContext(null, req.x, req.y, req.source);
             self.scrollToSelected();
             const a = scroll_cursor.contextAnchor(self.rowShownRect(sel), req);
-            return self.requestContext(sel, a.x, a.y);
+            return self.requestContext(sel, a.x, a.y, req.source);
         }
-        const shown = core.shownRect(&self.control) orelse return self.requestContext(null, req.x, req.y);
-        if (req.y < shown.y) return self.requestContext(null, req.x, req.y);
+        const shown = core.shownRect(&self.control) orelse return self.requestContext(null, req.x, req.y, req.source);
+        if (req.y < shown.y) return self.requestContext(null, req.x, req.y, req.source);
         const row = self.geo.rowAtOffset(req.y - shown.y, self.win.top, self.viewportRows(), self.rows.len);
-        return self.requestContext(row, req.x, req.y);
+        return self.requestContext(row, req.x, req.y, req.source);
     }
 
     /// Where row `i` is shown: its arranged rect (both looks arrange the window's rows at real rects).
@@ -1611,7 +1612,9 @@ var lctx_calls: u32 = 0;
 var lctx_row: ?usize = null;
 var lctx_x: u16 = 0;
 var lctx_y: u16 = 0;
-fn lctxRecord(_: *Control, row: ?usize, x: u16, y: u16, _: ?*anyopaque) void {
+var lctx_source: core.ContextRequest.Source = .pointer;
+fn lctxRecord(_: *Control, row: ?usize, x: u16, y: u16, source: core.ContextRequest.Source, _: ?*anyopaque) void {
+    lctx_source = source;
     lctx_calls += 1;
     lctx_row = row;
     lctx_x = x;
@@ -1634,8 +1637,10 @@ test "List context request: the Menu key reports the selected row at its shown b
     try testing.expectEqual(@as(?usize, 1), lctx_row);
     try testing.expectEqual(@as(u16, 1), lctx_x);
     try testing.expectEqual(@as(u16, 3), lctx_y); // row 1 shows at y 2, its bottom edge is 3
+    try testing.expectEqual(core.ContextRequest.Source.keyboard, lctx_source);
     try testing.expect(req(&list.control, .{ .x = 2, .y = 3, .source = .pointer }));
     try testing.expectEqual(@as(?usize, 2), lctx_row);
+    try testing.expectEqual(core.ContextRequest.Source.pointer, lctx_source);
     try testing.expectEqual(@as(?usize, 2), list.selectedIndex()); // the right-clicked row is selected
     try testing.expectEqual(@as(u16, 3), lctx_y);
     try testing.expect(req(&list.control, .{ .x = 2, .y = 6, .source = .pointer })); // below the rows

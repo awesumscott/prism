@@ -3456,7 +3456,7 @@ fn keyboardOpenSubmenu(_: ?*anyopaque, m: *prism.ContextMenu) bool {
 /// widest mnemonic-stripped label + the branch-glyph column) because only the library can (c-abi.md §9b).
 /// `bounds` is the LIVE projection's surface (`tree.overlay.bounds`: the running loop's terminal while
 /// `prism_tree_run` runs, else the last `prism_tree_layout`), so a menu opened from `on_tick` clamps to
-/// the screen the user sees (01M28T85G RISK 10). `PRISM_ERR_STATE` on a cascade child, on a root already
+/// the screen the user sees (01M28T85G RISK 10). Opens on the first item when called from a keyboard-sourced row-context callback, on none otherwise. `PRISM_ERR_STATE` on a cascade child, on a root already
 /// in the overlay (a new anchor is never silently ignored), or before any projection has composited
 /// (`error.NoBounds`); `PRISM_ERR_FULL` past `PRISM_MAX_OVERLAYS`. The menu is sized in the pixel session's unit under
 /// the pixel seam, with a null anchor so every projected root carries it (01M9RQX5H: it was a cell-sized sliver there).
@@ -3465,6 +3465,7 @@ pub export fn prism_contextmenu_open(c: ?*cabi.PrismControl, ax: u16, ay: u16) c
     const b = node.bodyOf(.contextmenu) orelse return cabi.PRISM_ERR_KIND;
     if (node.extra.contextmenu.is_cascade_child) return cabi.PRISM_ERR_STATE;
     // `OverlayLayer.push` bumps the layer's own generation (01M28PCSY finding 5) -- nothing separate to raise.
+    b.opened_by = node.tree.pending_context_source orelse .pointer; // the row-context callback running now says how its request arrived
     b.openIn(&node.tree.overlay, null, ax, ay, cabi.menuUnit(node.tree)) catch |err| return switch (err) {
         error.NoBounds, error.AlreadyOpen => cabi.PRISM_ERR_STATE,
         error.Full => cabi.PRISM_ERR_FULL,

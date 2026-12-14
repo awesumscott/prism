@@ -749,7 +749,7 @@ pub const ChecksView = struct {
     }
     /// The table's `on_context` (a right-click or the Menu key, native and cell/pixel alike): a row opens the "Copy ID" menu at the point;
     /// the header or the blank area (a null row) opens none, and logs it.
-    fn onTableContext(_: *Control, hit: ?prism.DataRow, x: u16, y: u16, ctx: ?*anyopaque) void {
+    fn onTableContext(_: *Control, hit: ?prism.DataRow, x: u16, y: u16, source: prism.ContextRequest.Source, ctx: ?*anyopaque) void {
         const self: *ChecksView = @ptrCast(@alignCast(ctx.?));
         self.ctx_requests += 1;
         const r = hit orelse {
@@ -760,11 +760,11 @@ pub const ChecksView = struct {
         self.logf("table context request #{d}: row {s} at ({d},{d}) - Copy ID menu pushed", .{ self.ctx_requests, self.c_tbl.rows[r.index()][0], x, y });
         if (self.layer.contains(&self.ctx_menu.control)) self.ctx_menu.close();
         self.ctx_menu.resetForOpen();
-        self.ctx_menu.openFor(&self.layer, &self.c_tbl.control, .{ .x = x, .y = y, .source = self.c_tbl.context_source }) catch |e| self.logf("table context menu: open failed ({s})", .{@errorName(e)});
+        self.ctx_menu.openFor(&self.layer, &self.c_tbl.control, .{ .x = x, .y = y, .source = source }) catch |e| self.logf("table context menu: open failed ({s})", .{@errorName(e)});
     }
 
     /// The tree's `on_context`: a node opens the "Copy label" menu at the point; blank space (a null node) opens none, and logs it.
-    fn onTreeContext(_: *Control, node: ?*prism.TreeNode, x: u16, y: u16, ctx: ?*anyopaque) void {
+    fn onTreeContext(_: *Control, node: ?*prism.TreeNode, x: u16, y: u16, source: prism.ContextRequest.Source, ctx: ?*anyopaque) void {
         const self: *ChecksView = @ptrCast(@alignCast(ctx.?));
         self.tctx_requests += 1;
         const n = node orelse {
@@ -775,7 +775,7 @@ pub const ChecksView = struct {
         self.logf("tree context request #{d}: '{s}' at ({d},{d}) - Copy label menu pushed", .{ self.tctx_requests, n.label, x, y });
         if (self.layer.contains(&self.tctx_menu.control)) self.tctx_menu.close();
         self.tctx_menu.resetForOpen();
-        self.tctx_menu.openFor(&self.layer, &self.c_tv.control, .{ .x = x, .y = y, .source = self.c_tv.context_source }) catch |e| self.logf("tree context menu: open failed ({s})", .{@errorName(e)});
+        self.tctx_menu.openFor(&self.layer, &self.c_tv.control, .{ .x = x, .y = y, .source = source }) catch |e| self.logf("tree context menu: open failed ({s})", .{@errorName(e)});
     }
 
     fn copyLabel(ctx: ?*anyopaque) void {
@@ -1107,7 +1107,7 @@ test "table context request: a row pushes the Copy ID menu at the point and logs
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const v = try newView(&arena);
-    try testing.expect(v.c_tbl.requestContext(.at(2), 7, 9));
+    try testing.expect(v.c_tbl.requestContext(.at(2), 7, 9, .pointer));
     try testing.expect(std.mem.find(u8, v.lastLog(), "table context request #1: row row-002 at (7,9)") != null);
     try testing.expect(v.layer.contains(&v.ctx_menu.control));
     try testing.expect(v.ctx_menu.right_button_activates); // the gallery keeps right-click-runs-the-item
@@ -1115,7 +1115,7 @@ test "table context request: a row pushes the Copy ID menu at the point and logs
     v.ctx_items[0].menu_item.action.?(v.ctx_items[0].menu_item.ctx);
     try testing.expect(std.mem.find(u8, v.lastLog(), "Copy ID: \"row-002\" -> clipboard") != null);
     v.ctx_menu.close();
-    try testing.expect(v.c_tbl.requestContext(null, 1, 1)); // the header / blank area: reported, no menu
+    try testing.expect(v.c_tbl.requestContext(null, 1, 1, .pointer)); // the header / blank area: reported, no menu
     try testing.expect(std.mem.find(u8, v.lastLog(), "no row at (1,1)") != null);
     try testing.expect(!v.layer.contains(&v.ctx_menu.control));
 }
@@ -1217,14 +1217,14 @@ test "tree context request: a node pushes the Copy label menu; the menu row copi
     prism.clipboard.install(.{ .set = captureClip });
     defer prism.clipboard.uninstall(null);
     copied_len = 0;
-    try testing.expect(v.c_tv.requestContext(1, 5, 6)); // "group A"
+    try testing.expect(v.c_tv.requestContext(1, 5, 6, .pointer)); // "group A"
     try testing.expect(std.mem.find(u8, v.lastLog(), "tree context request #1: 'group A' at (5,6)") != null);
     try testing.expect(v.layer.contains(&v.tctx_menu.control));
     try testing.expect(v.tctx_menu.right_button_activates);
     v.tctx_items[0].menu_item.action.?(v.tctx_items[0].menu_item.ctx);
     try testing.expectEqualStrings("group A", copied_buf[0..copied_len]);
     v.tctx_menu.close();
-    try testing.expect(v.c_tv.requestContext(null, 1, 1));
+    try testing.expect(v.c_tv.requestContext(null, 1, 1, .pointer));
     try testing.expect(std.mem.find(u8, v.lastLog(), "no node at (1,1)") != null);
     try testing.expect(!v.layer.contains(&v.tctx_menu.control));
 }

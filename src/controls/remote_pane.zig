@@ -1309,7 +1309,7 @@ test "reconstruct: an open menu reconstructs as a keys LAYER after the base — 
     var menu = ContextMenu.init(&items);
     var layer = OverlayLayer{};
     layer.bounds = .{ .w = 30, .h = 8 };
-    try menu.open(&layer, &run_tb.control, 0, 2); // a menu FOR the Run button
+    try menu.openFor(&layer, &run_tb.control, .{ .x = 0, .y = 2, .source = .keyboard }); // a menu FOR the Run button, opened from the keyboard (first row highlighted)
 
     var sink = SemanticWire{};
     semanticView(&panel.control, .{ .host_focused = true, .overlay = &layer }, &sink);

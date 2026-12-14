@@ -3152,6 +3152,9 @@ pub const Window = struct {
     /// `WM_MENUSELECT`/`WM_INITMENUPOPUP` that arrive on THIS window during it can fold the OS's
     /// highlight and cascade back into the model (§3a item 7).
     menu_session: ?*OsMenuSession = null,
+    /// Armed by `runPendingOsMenu` for a keyboard-opened menu; the root menu's `WM_INITMENUPOPUP` (a point where the menu's modal
+    /// loop is live) posts the one VK_DOWN that lands the OS highlight on the first item, then clears it (01M9VAYHQ).
+    menu_preselect: bool = false,
     /// Re-entrancy guard: the reconcile runs from `sync`, which the OS menu's own modal loop re-enters
     /// through the sync timer. One reconcile at a time.
     reconciling: bool = false,
@@ -4491,8 +4494,7 @@ pub const Window = struct {
                 var in_top = POINT{ .x = sp.x, .y = sp.y };
                 _ = ScreenToClient(self.hwnd, &in_top);
                 const row = if (ctxreq.rowFromItem(hit.item)) |r| prism.DisplayRow.at(r) else null;
-                tv.context_source = .pointer;
-                const took = tv.requestContext(row, std.math.lossyCast(u16, in_top.x), std.math.lossyCast(u16, in_top.y));
+                const took = tv.requestContext(row, std.math.lossyCast(u16, in_top.x), std.math.lossyCast(u16, in_top.y), .pointer);
                 if (took) self.sync();
                 return took;
             },
@@ -4505,8 +4507,7 @@ pub const Window = struct {
                 _ = SendMessageW(e.hwnd, w32.TVM_HITTEST, 0, @bitCast(@intFromPtr(&hit)));
                 var in_top = POINT{ .x = sp.x, .y = sp.y };
                 _ = ScreenToClient(self.hwnd, &in_top);
-                tv.context_source = .pointer;
-                const took = tv.requestContext(treeItemRow(e.hwnd, hit.item, tv.rowCount()), std.math.lossyCast(u16, in_top.x), std.math.lossyCast(u16, in_top.y));
+                const took = tv.requestContext(treeItemRow(e.hwnd, hit.item, tv.rowCount()), std.math.lossyCast(u16, in_top.x), std.math.lossyCast(u16, in_top.y), .pointer);
                 if (took) self.sync();
                 return took;
             },
@@ -4524,8 +4525,7 @@ pub const Window = struct {
                 var pt = POINT{ .x = a.x, .y = a.y };
                 _ = ClientToScreen(e.hwnd, &pt);
                 _ = ScreenToClient(self.hwnd, &pt);
-                tv.context_source = .keyboard;
-                const took = tv.requestContext(treeItemRow(e.hwnd, item, tv.rowCount()), std.math.lossyCast(u16, pt.x), std.math.lossyCast(u16, pt.y));
+                const took = tv.requestContext(treeItemRow(e.hwnd, item, tv.rowCount()), std.math.lossyCast(u16, pt.x), std.math.lossyCast(u16, pt.y), .keyboard);
                 if (took) self.sync();
                 return took;
             },
@@ -4543,8 +4543,7 @@ pub const Window = struct {
                 var pt = POINT{ .x = a.x, .y = a.y };
                 _ = ClientToScreen(e.hwnd, &pt);
                 _ = ScreenToClient(self.hwnd, &pt);
-                tv.context_source = .keyboard;
-                const took = tv.requestContext(if (ctxreq.rowFromItem(item)) |r| prism.DisplayRow.at(r) else null, std.math.lossyCast(u16, pt.x), std.math.lossyCast(u16, pt.y));
+                const took = tv.requestContext(if (ctxreq.rowFromItem(item)) |r| prism.DisplayRow.at(r) else null, std.math.lossyCast(u16, pt.x), std.math.lossyCast(u16, pt.y), .keyboard);
                 if (took) self.sync();
                 return took;
             },
@@ -5357,10 +5356,13 @@ pub const Window = struct {
         self.menu_session = &session;
         const flags: UINT = overlay_plan.trackPopupFlags(cm);
         // A menu opened from the keyboard opens on its first item (01M9VAYHQ): TrackPopupMenuEx itself opens with none. One VK_DOWN
-        // posted to the owner is read by the menu's modal loop as its own first Down (the native menu stays, no owner-draw). A
+        // is read by the menu's modal loop as its own first Down (the native menu stays, no owner-draw). It is posted from the
+        // root's WM_INITMENUPOPUP (`onOsMenuPopup`), when the loop is live: posted before the call, a TrackPopupMenuEx that returns
+        // without running its loop would leave the key for the owner, where it would move the focused list's cursor. A
         // pointer-opened menu posts nothing and keeps the native none-highlighted start.
-        if (overlay_plan.preselectsFirstItem(cm)) _ = PostMessageW(self.hwnd, w32.WM_KEYDOWN, w32.VK_DOWN, 1);
+        self.menu_preselect = overlay_plan.preselectsFirstItem(cm);
         const chosen = TrackPopupMenuEx(hmenu, flags, pt.x, pt.y, self.hwnd, null);
+        self.menu_preselect = false;
         self.menu_session = null;
         if (chosen > 0) self.fireOsMenuChoice(&session, @intCast(chosen - 1));
     }
@@ -5433,6 +5435,10 @@ pub const Window = struct {
     /// cannot show that level) — the same limitation the keyboard path has always had.
     fn onOsMenuPopup(self: *Window, popup: HMENU) void {
         const session = self.menu_session orelse return;
+        if (self.menu_preselect and session.levelOf(popup) == session.root) {
+            self.menu_preselect = false;
+            _ = PostMessageW(self.hwnd, w32.WM_KEYDOWN, w32.VK_DOWN, 1);
+        }
         const site = session.siteOf(popup) orelse return;
         const parent = session.levelOf(site.owner) orelse return;
         if (site.row >= parent.items.len) return;
@@ -6631,7 +6637,7 @@ var g_ctx_row: ?prism.DataRow = null;
 var g_ctx_x: u16 = 0;
 var g_ctx_y: u16 = 0;
 
-fn verifyOnContext(_: *prism.Control, row: ?prism.DataRow, x: u16, y: u16, _: ?*anyopaque) void {
+fn verifyOnContext(_: *prism.Control, row: ?prism.DataRow, x: u16, y: u16, _: prism.ContextRequest.Source, _: ?*anyopaque) void {
     g_ctx_calls += 1;
     g_ctx_row = row;
     g_ctx_x = x;
@@ -6780,7 +6786,7 @@ var g_tctx_y: u16 = 0;
 var g_tree_keys: u32 = 0;
 var g_tree_last_key: ?prism.Keystroke = null;
 
-fn verifyTreeOnContext(_: *prism.Control, node: ?*prism.TreeNode, x: u16, y: u16, _: ?*anyopaque) void {
+fn verifyTreeOnContext(_: *prism.Control, node: ?*prism.TreeNode, x: u16, y: u16, _: prism.ContextRequest.Source, _: ?*anyopaque) void {
     g_tctx_calls += 1;
     g_tctx_node = node;
     g_tctx_x = x;

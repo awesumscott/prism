@@ -116,7 +116,7 @@ fn copyId(_: ?*anyopaque) void {
     showHeld(app);
 }
 
-fn onContext(c: *prism.Control, row: ?prism.DataRow, x: u16, y: u16, ctx: ?*anyopaque) void {
+fn onContext(c: *prism.Control, row: ?prism.DataRow, x: u16, y: u16, source: prism.ContextRequest.Source, ctx: ?*anyopaque) void {
     const a: *App = @ptrCast(@alignCast(ctx.?));
     a.ctx_n += 1;
     a.ctx_row = if (row) |r| @intCast(r.index()) else -1;
@@ -124,7 +124,7 @@ fn onContext(c: *prism.Control, row: ?prism.DataRow, x: u16, y: u16, ctx: ?*anyo
     if (row == null) return;
     menu.close(); // a request while it is up moves it: close, then open at the new point
     menu.resetForOpen();
-    menu.openFor(&layer, c, .{ .x = x, .y = y, .source = a.table.context_source }) catch {}; // NoBounds before the first composite: nothing to show yet
+    menu.openFor(&layer, c, .{ .x = x, .y = y, .source = source }) catch {}; // NoBounds before the first composite: nothing to show yet
 }
 
 fn onEdge(_: *prism.Control, edge: prism.KeyEdge) bool {

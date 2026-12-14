@@ -1292,12 +1292,21 @@ first, so a host sets it once. `PRISM_ERR_NULL` for a NULL tree. C#: `PrismTree.
 
 `PRISM_ABI_MINOR` 8 → 9 (major 4), a behavior change with no new symbol (the 5 → 6 precedent; 01M8Y1HC6): `prism_tree_key` routes
 an arrow through `FocusRing.handleArrow`. The focused control's `on_keystroke` is offered it and its answer is the claim; a
-declined arrow is kept by a text control (Left/Right, and Up/Down for a TextArea) and by a radio (it selects the
-previous/next radio of its group). Arrows never move focus between controls (owner decision, 01M9VBGEE: Tab and
-Shift+Tab only): `*consumed` is 1 for a claimed arrow and 0 for one nobody keeps, as in 4.8, so a declined arrow
-is the host's to use. That later change is `PRISM_ABI_MINOR` 1 → 2 of major 5 (the 5 → 6 precedent: a behavior change, no new symbol). `prism_tree_run`'s `PrismRunOptions.raw_arrows` is passed to the loop's
+declined arrow is kept by a text control (Left/Right, and Up/Down for a TextArea), else it moves focus (Up/Left back,
+Down/Right forward), and `*consumed` is 1 for all three, 0 only on an empty ring. It used to answer 0 for an arrow
+nobody took and never moved focus. `prism_tree_run`'s `PrismRunOptions.raw_arrows` is passed to the loop's
 `raw_arrows` ("an arrow never moves focus"); the hook that offered the arrow to the control is gone, so it is offered once,
-and a declined arrow does not move focus under it (nor without it).
+and a declined arrow no longer moves focus under it.
+
+`PRISM_ABI_MINOR` 1 → 2 of major 5 (01M9VBGEE), a behavior change with no new symbol (the 5 → 6 precedent):
+- Arrows never move focus between controls (Tab and Shift+Tab only). `*consumed` is 1 for a claimed arrow (a text caret, a
+  radio group's move) and 0 for one nobody keeps, so a declined arrow is the host's to use. A radio group is one Tab stop.
+- `prism_contextmenu_open` no longer highlights row 0: a pointer open starts with nothing highlighted, so `prism_contextmenu_activate`
+  right after it fires nothing and `prism_contextmenu_open_submenu` answers `PRISM_ERR_STATE` until a row is highlighted
+  (`prism_contextmenu_move`). A menu opened from a keyboard row-context request still opens on its first item: `prism_contextmenu_open`
+  called from inside `prism_tableview_on_context` / `prism_treeview_on_context`'s callback carries that request's source, so a
+  Menu-key or Shift+F10 request highlights the first item and a pointer request none (no new symbol).
+- `prism_toolbar_new`'s children are one Tab stop, with Left/Right moving among them.
 
 C#: `TableView.Context` (`row` an `int?`, null for `PRISM_ROW_NONE`), beside `ContextMenu.Open(x, y)`;
 `Prism.Sample`'s row menu is a "Copy ID" row calling `PrismTree.SetClipboardText` (§9g). Pinned by `cabi_test.zig`

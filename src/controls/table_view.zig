@@ -176,13 +176,11 @@ pub const TableView = struct {
     nat_cw: u16 = 0,
     /// The program's context-request hook (a right-click or the Menu key on the table): `row` is the DATA row
     /// asked about (null on the header, below the rows, or in an empty table), `x`, `y` a point in the root's
-    /// layout space that `ContextMenu.open` takes as it is, `ctx` is `control.ctx`. The program opens its menu
-    /// from here by pushing it. Unset, the request is not taken and continues outward.
-    on_context: ?*const fn (*Control, row: ?DataRow, x: u16, y: u16, ctx: ?*anyopaque) void = null,
-    /// How the request now reaching `on_context` arrived: the keyboard (Shift+F10, the Menu key) or the pointer. The cell
-    /// and pixel faces and the native window set it before the hook runs, so the hook reads it to open its menu with
-    /// `ContextMenu.openFor` (or by setting `opened_by`): a keyboard request highlights the menu's first item, a pointer one none.
-    context_source: core.ContextRequest.Source = .pointer,
+    /// layout space that `ContextMenu.open` takes as it is, `source` how the request arrived (the keyboard: Shift+F10,
+    /// the Menu key; or the pointer), `ctx` is `control.ctx`. The program opens its menu from here by pushing it, passing
+    /// `source` to `ContextMenu.openFor` so a keyboard request highlights the first item and a pointer one none.
+    /// Unset, the request is not taken and continues outward.
+    on_context: ?*const fn (*Control, row: ?DataRow, x: u16, y: u16, source: core.ContextRequest.Source, ctx: ?*anyopaque) void = null,
 
     // `paints_subtree = true`: the native paintFn draws the WHOLE grid itself — header, every data row,
     // the selection highlight, and each control-column cell button (via the embedded Button's own paint).
@@ -561,14 +559,14 @@ pub const TableView = struct {
     /// ListView selects it), then the program's hook gets the record shown there. `row` null leaves the cursor
     /// alone and reports a null row. False, with nothing done, when no hook is set, so the request continues
     /// outward and the platform keeps its default.
-    pub fn requestContext(self: *TableView, row: ?DisplayRow, x: u16, y: u16) bool {
+    pub fn requestContext(self: *TableView, row: ?DisplayRow, x: u16, y: u16, source: core.ContextRequest.Source) bool {
         const hook = self.on_context orelse return false;
         var data: ?DataRow = null;
         if (row) |d| if (d.index() < self.rows.len) {
             if (d.index() != self.row_cursor.index()) self.moveRow(d);
             data = self.sortedRow(d);
         };
-        hook(&self.control, data, x, y, self.control.ctx);
+        hook(&self.control, data, x, y, source, self.control.ctx);
         return true;
     }
 
@@ -578,13 +576,12 @@ pub const TableView = struct {
     fn onContextRequest(c: *Control, req: core.ContextRequest) bool {
         const self: *TableView = @fieldParentPtr("control", c);
         if (self.on_context == null) return false;
-        self.context_source = req.source;
         if (req.source == .keyboard) {
-            if (self.rows.len == 0) return self.requestContext(null, req.x, req.y);
+            if (self.rows.len == 0) return self.requestContext(null, req.x, req.y, req.source);
             self.scrollToCursor();
             const ri = self.sortedRow(self.row_cursor);
             const at = scroll_cursor.contextAnchor(core.shownRect(&self.items[ri.index()].control), req);
-            return self.requestContext(self.row_cursor, at.x, at.y);
+            return self.requestContext(self.row_cursor, at.x, at.y, req.source);
         }
         var n: ?*Control = req.hit;
         while (n) |k| : (n = k.parent) {
@@ -594,9 +591,9 @@ pub const TableView = struct {
             const base = @intFromPtr(self.items.ptr);
             const at = @intFromPtr(item);
             if (at < base or at >= base + self.items.len * @sizeOf(RowItem)) break;
-            return self.requestContext(self.displayRow(.at((at - base) / @sizeOf(RowItem))), req.x, req.y);
+            return self.requestContext(self.displayRow(.at((at - base) / @sizeOf(RowItem))), req.x, req.y, req.source);
         }
-        return self.requestContext(null, req.x, req.y);
+        return self.requestContext(null, req.x, req.y, req.source);
     }
 
     /// Click activation (`Control.VTable.activate_at`), reached by a click that hits no cell button: a click on the
@@ -2545,7 +2542,9 @@ var ctx_row: ?DataRow = null;
 var ctx_x: u16 = 0;
 var ctx_y: u16 = 0;
 var ctx_tag: ?*anyopaque = null;
-fn ctxRecord(_: *Control, row: ?DataRow, x: u16, y: u16, tag: ?*anyopaque) void {
+var ctx_source: core.ContextRequest.Source = .pointer;
+fn ctxRecord(_: *Control, row: ?DataRow, x: u16, y: u16, source: core.ContextRequest.Source, tag: ?*anyopaque) void {
+    ctx_source = source;
     ctx_calls += 1;
     ctx_row = row;
     ctx_x = x;
@@ -2578,6 +2577,7 @@ fn contextProof(tbl: *TableView, final: Rect, x: i32, header_y: i32, row2_y: i32
     try testing.expectEqual(@as(u16, @intCast(x)), ctx_x);
     try testing.expectEqual(@as(u16, @intCast(row2_y)), ctx_y);
     try testing.expect(ctx_tag == @as(?*anyopaque, &tag));
+    try testing.expectEqual(core.ContextRequest.Source.pointer, ctx_source);
 
     // The header and the blank area below the rows: a null row, the cursor unmoved.
     try testing.expect(r.input(sc, .{ .context = .{ .x = x, .y = header_y } }).consumed);
@@ -2597,6 +2597,7 @@ fn contextProof(tbl: *TableView, final: Rect, x: i32, header_y: i32, row2_y: i32
     try testing.expectEqual(@as(?DataRow, DataRow.at(2)), ctx_row);
     try testing.expectEqual(kb_x, ctx_x);
     try testing.expectEqual(kb_y, ctx_y);
+    try testing.expectEqual(core.ContextRequest.Source.keyboard, ctx_source); // the hook is told how the request arrived
 
     // No hook: not taken, the request continues outward, the cursor stays.
     tbl.on_context = null;
