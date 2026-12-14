@@ -1,9 +1,11 @@
 //! `Themed` — an explicit theme scope for a subtree (design 2026-12-14 §1, "No cascade"). It draws nothing and
-//! sizes to its child; everything under it reads `theme` as its base, replacing the WHOLE token set (a dark
-//! sidebar needs `border`, `hover`, `accent` and the bevel pair too, not only `fg`/`bg`). A control's own
-//! `style` still wins inside, and a nested `Themed` replaces an outer one. Cell projection: `render` installs
-//! the theme. Pixel projection: `VTable.scope_theme` makes `paintNode` hand it to the children.
-//! A `style` set on the `Themed` itself has no effect: the scope is the theme.
+//! sizes to its child; everything under it reads the outer theme with the scope's `Palette` (all eight colour
+//! tokens: a dark sidebar needs `border`, `hover`, `accent` and the bevel pair too, not only `fg`/`bg`).
+//! Non-colour fields (`pixel`, `density`) are inherited: a scope changes colours, never the drawing mode or
+//! metrics. A control's own `style` still wins inside, and a nested `Themed` replaces an outer one's colours.
+//! Cell projection: `render` installs the scoped theme and fills the scope's bg. Pixel projection:
+//! `VTable.scope_theme` makes `paintNode` hand it to the children.
+//! A `style` set on the `Themed` itself has no effect: the scope is the palette.
 
 const std = @import("std");
 const core = @import("../../core/core.zig");
@@ -12,16 +14,17 @@ const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Theme = core.Theme;
+const Palette = core.Palette;
 
 pub const Themed = struct {
     control: Control,
     child: *Control,
-    theme: *const Theme,
+    palette: *const Palette,
 
     const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .scope_theme = scopeFn };
 
-    pub fn init(child: *Control, theme: *const Theme) Themed {
-        return .{ .control = .{ .vtable = &vtable }, .child = child, .theme = theme };
+    pub fn init(child: *Control, palette: *const Palette) Themed {
+        return .{ .control = .{ .vtable = &vtable }, .child = child, .palette = palette };
     }
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
@@ -39,17 +42,19 @@ pub const Themed = struct {
             s.theme = saved[0];
             s.styled_over = saved[1];
         }
-        s.theme = self.theme;
+        const scoped = self.palette.over(saved[1] orelse saved[0]);
+        s.theme = &scoped;
         s.styled_over = null;
         self.child.render(s);
+        s.fillDefaultBg(c.rect, scoped.bg);
     }
     fn childrenFn(c: *Control) []const *Control {
         const self: *const Themed = @fieldParentPtr("control", c);
         return (&self.child)[0..1];
     }
-    fn scopeFn(c: *const Control) *const Theme {
+    fn scopeFn(c: *const Control, outer: *const Theme) Theme {
         const self: *const Themed = @fieldParentPtr("control", c);
-        return self.theme;
+        return self.palette.over(outer);
     }
 };
 
@@ -63,7 +68,7 @@ const TextBlock = @import("../text_block.zig").TextBlock;
 const Border = @import("border.zig").Border;
 const Checkbox = @import("../checkbox.zig").Checkbox;
 
-const scope: Theme = .{
+const scope: Palette = .{
     .bg = .white,
     .fg = .magenta,
     .accent = .cyan,
@@ -72,7 +77,6 @@ const scope: Theme = .{
     .border = .red,
     .bevel_light = .yellow,
     .bevel_dark = .magenta,
-    .pixel = .{}, // the scope replaces `pixel` too: without it the subtree paints as cells
 };
 
 fn cellsOf(c: *Control, w: u16, h: u16) !Surface {
@@ -91,6 +95,7 @@ test "Themed: cell render reads every token from the scope (border frame, fg tex
     var th = Themed.init(&bd.control, &scope);
     var s = try cellsOf(&th.control, 6, 3);
     defer s.deinit(testing.allocator);
+    try testing.expectEqual(core.Color.white, s.at(2, 1).bg); // the scope fills its rect with its `bg`
     try testing.expectEqual(core.Color.red, s.at(0, 0).fg); // the scope's `border` token (default theme's differs)
     try testing.expectEqual(core.Color.magenta, s.at(1, 1).fg); // the scope's `fg`
     try testing.expect(core.default_theme.border != .red and core.default_theme.fg != .magenta);
@@ -118,7 +123,7 @@ test "Themed: a control's own style wins inside the scope; nested scopes: the in
     defer s.deinit(testing.allocator);
     try testing.expectEqual(core.Color.green, s.at(0, 0).fg);
 
-    const inner: Theme = blk: {
+    const inner: Palette = blk: {
         var x = scope;
         x.fg = .blue;
         break :blk x;
@@ -171,4 +176,61 @@ test "Themed: pixel paint reads every token from the scope (ink, bevel); outside
     defer ps2.deinit(testing.allocator);
     try testing.expect(!has(ps2.pixels[0..n], ps2.theme.resolveCell(.magenta, false)));
     try testing.expect(!has(ps2.pixels[0..n], ps2.theme.resolveCell(.yellow, false)));
+
+    // the scope's bg reaches the flushed cells of a cell subtree (cell layout, up-front cell render, then the walk)
+    var tb = TextBlock.init("hi");
+    var th3 = Themed.init(&tb.control, &scope);
+    var ps3 = try PixelSurface.init(testing.allocator, 200, 80);
+    defer ps3.deinit(testing.allocator);
+    var adapter = try pixel_surface.CellAdapter.init(testing.allocator, &ps3);
+    defer adapter.deinit(testing.allocator);
+    _ = th3.control.measure(.{ .w = 6, .h = 2 }, core.layout.cell);
+    th3.control.arrange(.{ .x = 0, .y = 0, .w = 6, .h = 2 });
+    th3.control.render(&adapter.surface);
+    pixel_surface.paintControl(&th3.control, &ps3, &pxt.native_theme, &adapter);
+    try testing.expect(has(ps3.pixels[0..n], ps3.theme.resolveCell(.white, true)));
+}
+
+const DensityProbe = struct {
+    control: Control = .{ .vtable = &vt },
+    seen: Theme = undefined,
+    const vt = Control.VTable{ .measure = m, .arrange = a, .render = r, .children = ch };
+    fn m(_: *Control, _: Size, _: core.LayoutContext) Size {
+        return .{ .w = 1, .h = 1 };
+    }
+    fn a(c: *Control, f: Rect) void {
+        c.rect = f;
+    }
+    fn r(c: *const Control, s: *Surface) void {
+        const self: *DensityProbe = @constCast(@fieldParentPtr("control", c));
+        self.seen = s.theme.*;
+    }
+    fn ch(_: *Control) []const *Control {
+        return &.{};
+    }
+};
+
+test "Themed: a colours-only scope inherits density and pixel from the outer theme (cell render, scope_theme)" {
+    var outer = pxt.native_theme;
+    outer.density = .{ .pad = 2, .gap = 3 };
+    var probe: DensityProbe = .{};
+    var th = Themed.init(&probe.control, &scope);
+
+    // the pixel walk's value: outer's metrics, the scope's colours
+    const v = th.control.vtable.scope_theme.?(&th.control, &outer);
+    try testing.expectEqual(outer.density, v.density);
+    try testing.expectEqual(outer.pixel, v.pixel);
+    try testing.expect(v.pixel != null);
+    try testing.expectEqual(core.Color.magenta, v.fg);
+
+    // the cell render builds the same value from the surface's theme
+    var s = try Surface.init(testing.allocator, 4, 2);
+    defer s.deinit(testing.allocator);
+    s.theme = &outer;
+    _ = th.control.measure(.{ .w = 4, .h = 2 }, core.layout.cell);
+    th.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 2 });
+    th.control.render(&s);
+    try testing.expectEqual(outer.density, probe.seen.density);
+    try testing.expectEqual(outer.pixel, probe.seen.pixel);
+    try testing.expectEqual(core.Color.magenta, probe.seen.fg);
 }

@@ -23,6 +23,7 @@ pub const Tick = time.Tick;
 
 const theme = @import("theme.zig");
 pub const Theme = theme.Theme;
+pub const Palette = theme.Palette;
 pub const ColorToken = theme.ColorToken;
 pub const Density = theme.Density;
 pub const Elevation = theme.Elevation;

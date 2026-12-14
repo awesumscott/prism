@@ -2,6 +2,9 @@
 //! control that reads the theme's `fg` / `bg` needs no code of its own. This test is the net for a control
 //! that bypasses the theme: for each control, a style of `fg = red, bg = blue` must be visible in the cell
 //! render (some cell inked red, some cell on blue) and in the native pixel paint (red ink, blue fill).
+//! Every visual control in `controls.zig` is probed. Not probed: the layout-only panels (StackPanel, Grid, Canvas, DockPanel,
+//! WrapPanel, UniformGrid, TileBox; StackPanel's bg is covered by the no-cascade test), Mount and Themed (draw nothing),
+//! RemotePane and WindowLeaf (opaque / reconstructed content with no theme-coloured cells of their own).
 //! `known_gaps` lists the controls that do not yet show a channel; the test FAILS when a listed control
 //! passes, so a fix has to delete its entry. The no-cascade half: a styled container leaves the content
 //! child it was handed untouched, in both projections.
@@ -32,6 +35,42 @@ const StatusBar = @import("status_bar.zig").StatusBar;
 const TabControl = @import("tab_control.zig").TabControl;
 const Button = @import("button.zig").Button;
 const StackPanel = @import("panels/panels.zig").StackPanel;
+const List = @import("list.zig").List;
+const TextInput = @import("text_input.zig").TextInput;
+const TextArea = @import("text_area.zig").TextArea;
+const RadioButton = @import("radio_button.zig").RadioButton;
+const ComboBox = @import("combo_box.zig").ComboBox;
+const Slider = @import("slider.zig").Slider;
+const ScrollBar = @import("scroll_bar.zig").ScrollBar;
+const ScrollViewer = @import("scroll_viewer.zig").ScrollViewer;
+const TreeView = @import("tree_view.zig").TreeView;
+const TreeNode = @import("tree_view.zig").TreeNode;
+const TableView = @import("table_view.zig").TableView;
+const Column = @import("table_view.zig").Column;
+const NumericUpDown = @import("numeric_up_down.zig").NumericUpDown;
+const Image = @import("image.zig").Image;
+const Expander = @import("expander.zig").Expander;
+const ToolBar = @import("tool_bar.zig").ToolBar;
+const Rebar = @import("rebar.zig").Rebar;
+const SplitView = @import("split_view.zig").SplitView;
+const Accordion = @import("accordion.zig").Accordion;
+const AccordionSection = @import("accordion.zig").Section;
+const Avatar = @import("avatar.zig").Avatar;
+const PropertyGrid = @import("property_grid.zig").PropertyGrid;
+const PropertyRow = @import("property_grid.zig").PropertyRow;
+const Calendar = @import("calendar.zig").Calendar;
+const DatePicker = @import("date_picker.zig").DatePicker;
+const TimePicker = @import("time_picker.zig").TimePicker;
+const ColorPicker = @import("color_picker.zig").ColorPicker;
+const Tooltip = @import("tooltip.zig").Tooltip;
+const Popup = @import("popup.zig").Popup;
+const ContextMenu = @import("context_menu.zig").ContextMenu;
+const CompletionPopup = @import("completion_popup.zig").CompletionPopup;
+const RichText = @import("rich_text.zig").RichText;
+const Console = @import("console.zig").Console;
+const Repl = @import("repl.zig").Repl;
+const Border = @import("decorators/decorators.zig").Border;
+const Signal = @import("../reactivity/reactivity.zig").Signal;
 
 const probe: core.Style = .{ .fg = .red, .bg = .blue };
 
@@ -83,10 +122,38 @@ fn census(c: *Control, cw: u16, ch: u16, pw: u16, ph: u16) !Seen {
     return r;
 }
 
-/// Controls known not to show a channel yet (the S2 migration and the part targets close these).
+/// Controls known not to show a channel yet: the name and the channels observed missing (measured by this
+/// census, not root-caused control by control; the S2 migration and the part targets close them).
 /// Tag and Stepper: the pixel paint inks from other tokens (border / accent), not `fg`; Badge: a fixed chip
-/// colour in both projections. The S2 migration closes these.
-const known_gaps = [_][]const u8{ "Tag", "Badge", "Stepper" };
+/// colour in both projections.
+const Gap = struct { name: []const u8, why: []const u8 };
+const known_gaps = [_]Gap{
+    .{ .name = "Tag", .why = "pixel ink from border/accent" },
+    .{ .name = "Badge", .why = "fixed chip colour" },
+    .{ .name = "Stepper", .why = "pixel ink from border/accent" },
+    .{ .name = "Button", .why = "pixel face ignores style.bg" },
+    .{ .name = "ProgressBar", .why = "cell and pixel fill/frame ink not fg" },
+    .{ .name = "Spinner", .why = "pixel glyph ink not fg" },
+    .{ .name = "Separator", .why = "line ink from border, not fg" },
+    .{ .name = "List", .why = "cell row ink left default, not fg" },
+    .{ .name = "Slider", .why = "track/thumb ink not fg" },
+    .{ .name = "ScrollBar", .why = "pixel track/thumb ink not fg" },
+    .{ .name = "TreeView", .why = "cell and pixel row ink not fg" },
+    .{ .name = "TableView", .why = "cell and pixel row ink not fg" },
+    .{ .name = "Image", .why = "alt text cell ink and pixel bg not styled" },
+    .{ .name = "ToolBar", .why = "container: children keep their own ink; pixel neither channel" },
+    .{ .name = "Rebar", .why = "container: children keep their own ink; cell fg not shown" },
+    .{ .name = "SplitView", .why = "divider ink from border, not fg" },
+    .{ .name = "Accordion", .why = "header ink not fg" },
+    .{ .name = "Avatar", .why = "initials ink not fg" },
+    .{ .name = "Tooltip", .why = "cell text ink not fg" },
+    .{ .name = "Popup", .why = "frame ink from border, not fg" },
+    .{ .name = "ContextMenu", .why = "item ink not fg" },
+    .{ .name = "CompletionPopup", .why = "cell candidate ink not fg" },
+    .{ .name = "RichText", .why = "runs carry their own colours; unstyled cell ink left default" },
+    .{ .name = "Repl", .why = "cell output ink left default, not fg" },
+    .{ .name = "Border", .why = "frame ink from border, not fg" },
+};
 
 var failures: usize = 0;
 
@@ -94,7 +161,7 @@ fn expectSeen(name: []const u8, r: Seen) !void {
     const all = r.cell_fg and r.cell_bg and r.px_fg and r.px_bg;
     var gap = false;
     for (known_gaps) |g| {
-        if (std.mem.eql(u8, g, name)) gap = true;
+        if (std.mem.eql(u8, g.name, name)) gap = true;
     }
     if (gap) {
         if (all) {
@@ -134,6 +201,97 @@ test "style census: fg and bg are visible in cell render and pixel paint" {
     try expectSeen("Stepper", try census(&st.control, 20, 1, 200, 24));
     var sb = StatusBar.init(&.{ "ready", "ln 1" });
     try expectSeen("StatusBar", try census(&sb.control, 20, 1, 200, 24));
+    var btn = Button.init("ok", &.{});
+    try expectSeen("Button", try census(&btn.control, 8, 1, 80, 28));
+    var tabs_page = TextBlock.init("page");
+    const tab_pages = [_]@import("tab_control.zig").Page{ .{ .title = "one", .content = &tabs_page.control }, .{ .title = "two", .content = &tabs_page.control } };
+    var tabs = TabControl.init(&tab_pages);
+    try expectSeen("TabControl", try census(&tabs.control, 20, 4, 200, 80));
+    var pb = ProgressBar.init("p");
+    try expectSeen("ProgressBar", try census(&pb.control, 12, 1, 120, 24));
+    var spin = Spinner.init();
+    try expectSeen("Spinner", try census(&spin.control, 4, 1, 40, 24));
+    var sep = Separator.init(.horizontal);
+    try expectSeen("Separator", try census(&sep.control, 8, 1, 80, 8));
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const aa = arena.allocator();
+    var list = try List.init(aa, &.{ "one", "two" });
+    try expectSeen("List", try census(&list.control, 10, 3, 100, 70));
+    var ti = TextInput.init();
+    ti.setText("abc");
+    try expectSeen("TextInput", try census(&ti.control, 10, 1, 100, 24));
+    var ta = TextArea.init();
+    try ta.setText("abc");
+    try expectSeen("TextArea", try census(&ta.control, 10, 3, 100, 70));
+    var group = Signal(usize).init(0);
+    var radio = RadioButton.init("opt", 0, &group);
+    try expectSeen("RadioButton", try census(&radio.control, 10, 1, 100, 24));
+    var combo = ComboBox.initNamed("c", &.{ "one", "two" });
+    try expectSeen("ComboBox", try census(&combo.control, 12, 1, 120, 24));
+    var slider = try Slider.initRange(0, 10, 1, 4);
+    try expectSeen("Slider", try census(&slider.control, 12, 1, 120, 24));
+    var sbar = ScrollBar.init(.vertical);
+    try expectSeen("ScrollBar", try census(&sbar.control, 1, 6, 16, 120));
+    var sv_child = TextBlock.init("scroll");
+    var sv = ScrollViewer.init(aa, &sv_child.control);
+    try expectSeen("ScrollViewer", try census(&sv.control, 12, 3, 120, 70));
+    var roots = [_]TreeNode{.{ .label = "root" }};
+    var tree = try TreeView.init(aa, &roots);
+    try expectSeen("TreeView", try census(&tree.control, 12, 3, 120, 70));
+    const cols = [_]Column{.{ .title = "a", .width = 6 }};
+    const trow = [_][]const u8{"x"};
+    var table = try TableView.init(aa, &cols, &.{&trow});
+    try expectSeen("TableView", try census(&table.control, 12, 3, 120, 70));
+    var nud = try NumericUpDown.initRange(0, 10, 1, 3);
+    try expectSeen("NumericUpDown", try census(&nud.control, 8, 1, 100, 24));
+    var img = Image.initSized("alt", 4, 2);
+    try expectSeen("Image", try census(&img.control, 6, 2, 60, 40));
+    var ex = Expander.init("title", &inner.control);
+    try expectSeen("Expander", try census(&ex.control, 14, 3, 140, 70));
+    var tb_btn = Button.init("go", &.{});
+    var toolbar = ToolBar.init(&.{&tb_btn.control});
+    try expectSeen("ToolBar", try census(&toolbar.control, 14, 1, 140, 28));
+    var rebar = Rebar.init(&.{&tb_btn.control});
+    try expectSeen("Rebar", try census(&rebar.control, 14, 1, 140, 28));
+    var sp_a = TextBlock.init("a");
+    var sp_b = TextBlock.init("b");
+    var split = SplitView.init(&sp_a.control, &sp_b.control);
+    try expectSeen("SplitView", try census(&split.control, 12, 3, 120, 70));
+    var acc_secs = [_]AccordionSection{.{ .title = "sec", .content = &inner.control, .expanded = true }};
+    var acc = try Accordion.init(&acc_secs, false);
+    try expectSeen("Accordion", try census(&acc.control, 14, 4, 140, 80));
+    var avatar = Avatar.init("AB");
+    try expectSeen("Avatar", try census(&avatar.control, 6, 3, 60, 70));
+    const prow = [_]PropertyRow{.{ .name = "k", .value = "v" }};
+    var pgrid = PropertyGrid.init(&prow);
+    try expectSeen("PropertyGrid", try census(&pgrid.control, 14, 2, 140, 50));
+    var cal = try Calendar.init(2026, 12);
+    try expectSeen("Calendar", try census(&cal.control, 24, 9, 240, 200));
+    var dp = try DatePicker.init(2026, 12, 14);
+    try expectSeen("DatePicker", try census(&dp.control, 24, 3, 240, 80));
+    var tp = TimePicker.init(9, 30);
+    try expectSeen("TimePicker", try census(&tp.control, 12, 3, 120, 80));
+    var cpick = ColorPicker.init(.red);
+    try expectSeen("ColorPicker", try census(&cpick.control, 24, 6, 240, 140));
+    var tip = Tooltip.init("tip");
+    try expectSeen("Tooltip", try census(&tip.control, 8, 1, 80, 24));
+    var pop = Popup.init(&inner.control);
+    try expectSeen("Popup", try census(&pop.control, 10, 3, 100, 70));
+    var cmenu = ContextMenu.init(&.{.{ .menu_item = .{ .label = "Item" } }});
+    try expectSeen("ContextMenu", try census(&cmenu.control, 12, 3, 120, 70));
+    var cpop = CompletionPopup.init(&.{ "alpha", "beta" });
+    try expectSeen("CompletionPopup", try census(&cpop.control, 10, 3, 100, 70));
+    var rich = RichText.init(&.{.{ .text = "rich" }});
+    try expectSeen("RichText", try census(&rich.control, 8, 1, 80, 24));
+    var con = Console.init();
+    con.appendLine("out");
+    try expectSeen("Console", try census(&con.control, 12, 3, 120, 70));
+    var repl = Repl.init();
+    repl.appendLine("out");
+    try expectSeen("Repl", try census(&repl.control, 12, 3, 120, 70));
+    var border = Border.init(&inner.control);
+    try expectSeen("Border", try census(&border.control, 8, 3, 80, 70));
     try testing.expectEqual(@as(usize, 0), failures);
 }
 

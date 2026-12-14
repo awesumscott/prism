@@ -26,6 +26,26 @@ pub const ColorToken = enum {
     bevel_dark, // elevation: the shadowed edge of a raised bevel
 };
 
+/// The eight colour tokens alone: what a `Themed` scope replaces. Everything else a theme carries
+/// (`density`, `pixel`) is not a colour and is inherited from the outer theme (`over`).
+pub const Palette = struct {
+    bg: Color,
+    fg: Color,
+    accent: Color,
+    danger: Color,
+    hover: Color,
+    border: Color,
+    bevel_light: Color,
+    bevel_dark: Color,
+
+    /// `outer` with these colours; `density`, `pixel` and any other non-colour field stay `outer`'s.
+    pub fn over(self: Palette, outer: *const Theme) Theme {
+        var t = outer.*;
+        inline for (@typeInfo(Palette).@"struct".field_names) |name| @field(t, name) = @field(self, name);
+        return t;
+    }
+};
+
 /// Density: the default padding/gap a theme sets, which a control/panel may consult. The ruled default
 /// is MINIMAL (maximize the 1024×600 real estate); a theme may relax it. Carried whole from the first
 /// draft so the contract is versionable even before panels consume it.

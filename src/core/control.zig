@@ -577,10 +577,11 @@ pub const Control = struct {
         render: *const fn (*const Control, s: *Surface) void,
         /// The child controls, for tree walks (semantic projection, hit-testing). Leaves return `&.{}`.
         children: *const fn (*Control) []const *Control,
-        /// THEME SCOPE (`Themed`): the theme this node's children are painted with, replacing the whole token set
-        /// for the subtree. `paintNode` passes it to the node's children in place of the theme it was given; the
-        /// cell `render` of the same node installs it itself. null (default): children get the theme as given.
-        scope_theme: ?*const fn (*const Control) *const Theme = null,
+        /// THEME SCOPE (`Themed`): the theme this node's children are painted with: `outer` (the theme the node was
+        /// given) with the scope's colours; non-colour fields (`pixel`, `density`) stay `outer`'s. `paintNode`
+        /// keeps the value for the node's children; the cell `render` of the same node builds the same value itself.
+        /// null (default): children get the theme as given.
+        scope_theme: ?*const fn (*const Control, outer: *const Theme) Theme = null,
         /// How the native (USER32) backend realizes this control: `.none` (default) for a LAYOUT-ONLY panel/decorator that only positions
         /// its children (nothing of its own; the backend descends into them); `.widget` for a control that maps to a native widget, carrying
         /// the fn that builds its `NativeWidget` descriptor; `.owner_draw` for a COMPOSITE that draws its own cells but has no native mapping,
@@ -787,7 +788,7 @@ pub const Control = struct {
     pub fn renderAs(self: *const Control, s: *Surface, extra: Style) void {
         const st = extra.over(self.style);
         const base = s.styled_over orelse s.theme;
-        if (st.isUnset()) {
+        if (!st.hasColors()) {
             const saved = .{ s.theme, s.styled_over };
             defer {
                 s.theme = saved[0];
@@ -858,7 +859,7 @@ pub const Control = struct {
     /// `paint` with `extra` laid over this control's own style: for a composite's own parts.
     pub fn paintAs(self: *const Control, painter: *anyopaque, rect: Rect, theme: *const Theme, extra: Style) void {
         const st = extra.over(self.style);
-        if (st.isUnset()) return self.vtable.paint.?(self, painter, rect, theme);
+        if (!st.hasColors()) return self.vtable.paint.?(self, painter, rect, theme);
         const themed = st.themed(theme);
         self.vtable.paint.?(self, painter, rect, &themed);
     }
