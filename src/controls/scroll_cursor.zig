@@ -13,6 +13,10 @@
 //! that just re-encode the existing logic behind an indirection. Also NOT touched:
 //! `ScrollViewer.ensureVisible`, which follows a continuous pixel/cell RANGE rather than a discrete
 //! row cursor — a different algorithm, not a copy of this one.
+//!
+//! `RowStack` (below) is the shared row GEOMETRY: the captured pitch, inset and header from which paint,
+//! hit-test and arranged/semantic rects of every list-shaped control derive a row's band. It keeps the above
+//! deliberately explicit: it answers "how many rows fit" only from a captured pitch.
 
 const std = @import("std");
 const pointer = @import("../input/pointer.zig");
@@ -188,32 +192,106 @@ pub const RowWindow = struct {
     }
 };
 
-/// Whole rows of `pitch` that fit in a native field of height `rect_h` inset by `pad` on both sides; at least 1.
-pub fn nativeRowsFit(rect_h: u32, pad: u32, pitch: u32) usize {
-    if (pitch == 0) return 1;
-    const pad2: u32 = 2 *| pad;
-    const inner: u32 = rect_h -| pad2;
-    const fit = inner / pitch;
-    return if (fit == 0) 1 else @intCast(fit);
+/// A pixel painter's rect (wider integers) as the saturated `Rect` a `RowStack` takes: a surface fits the u16 range.
+pub fn rectOf(r: anytype) Rect {
+    const max = std.math.maxInt(u16);
+    return .{ .x = @intCast(@min(r.x, max)), .y = @intCast(@min(r.y, max)), .w = @intCast(@min(r.w, max)), .h = @intCast(@min(r.h, max)) };
 }
 
-/// The row under a point `rel` layout units below the control's top edge: rows begin `lead` units in (a frame
-/// inset, a header band) and are `pitch` apart, the window shows `viewport` of them from `top`, and `total`
-/// rows exist. Null in the lead, past the viewport, past the last row, or with no rows.
-pub fn rowAtOffset(rel: usize, lead: usize, pitch: usize, top: usize, viewport: usize, total: usize) ?usize {
-    if (total == 0 or pitch == 0 or rel < lead) return null;
-    const slot = (rel - lead) / pitch;
-    if (slot >= viewport) return null;
-    const row = top +| slot;
-    return if (row < total) row else null;
-}
+/// The geometry of a vertical stack of equal-pitch rows inside a framed field, CAPTURED at measure time from the
+/// layout context (an atlas context's line height is not the painter font's), so every consumer of row `i`
+/// (the paint, the hit-test, the arranged or semantic rect) derives its band from the same three numbers
+/// and cannot drift. All values are in the control's own unit.
+///   * `pitch`  — the row height; 0 means CELL mode / never captured (`native()` false), where rows are one unit.
+///   * `inset`  — the frame inset, each side (the sunken bevel + pad; a menu's `boxInset`).
+///   * `header` — extra height before the first row, inside the inset (a TableView's header band).
+/// A window of rows starts at some `top` row; row `i`'s `slot` is `i - top`. What stays per control, on purpose:
+/// how many rows the window shows when NOT native (List paints every row, TreeView uses the raw cell height,
+/// TableView `rect.h - 1`; see the header comment) and how a row is indented or divided into columns.
+/// A ContextMenu's separators are rows like any other (they keep their pitch; only their ink differs), so its
+/// row index is its item index.
+pub const RowStack = struct {
+    pitch: u16 = 0,
+    inset: u16 = 0,
+    header: u16 = 0,
 
-/// `rowAtOffset` for a click: `y` is in the control's own (arranged-rect) space, as `activate_at` hands it.
-/// Null above the rect or before layout (`rect.h == 0`).
-pub fn rowAt(rect: Rect, y: u16, lead: usize, pitch: usize, win: *const RowWindow, viewport: usize, total: usize) ?usize {
-    if (rect.h == 0 or y < rect.y) return null;
-    return rowAtOffset(y - rect.y, lead, pitch, win.top, viewport, total);
-}
+    /// A framed field (List, TreeView): the line height as the pitch and `fieldInset` as the inset under a pixel
+    /// look; the cell look has no captured geometry.
+    pub fn field(ctx: core.LayoutContext) RowStack {
+        const m = ctx.pixel orelse return .{};
+        return .{ .pitch = ctx.line_height, .inset = m.fieldInset() };
+    }
+
+    /// A bordered box (ContextMenu, CompletionPopup) in either look: `line_height` rows inside `boxInset`.
+    pub fn box(ctx: core.LayoutContext) RowStack {
+        return .{ .pitch = @max(ctx.line_height, 1), .inset = ctx.boxInset() };
+    }
+
+    /// The same rows seen from the control's content space, whose origin is already inside the frame (a
+    /// `ContentView` offsets by the inset): the inset and the header are gone, the pitch stays.
+    pub fn content(self: RowStack) RowStack {
+        return .{ .pitch = self.pitch };
+    }
+
+    /// Whether a pixel pitch was captured (false before measure and in the cell look).
+    pub fn native(self: RowStack) bool {
+        return self.pitch != 0;
+    }
+
+    /// The step between rows: the pitch, or one unit when none was captured.
+    pub fn step(self: RowStack) usize {
+        return @max(self.pitch, 1);
+    }
+
+    /// Units from the control's top edge to the first row.
+    pub fn lead(self: RowStack) usize {
+        return @as(usize, self.inset) + self.header;
+    }
+
+    /// Whole rows that fit a field `rect_h` tall (frame and header taken off); at least 1.
+    pub fn rowsFit(self: RowStack, rect_h: u16) usize {
+        const inner = @as(usize, rect_h) -| 2 *| @as(usize, self.inset) -| self.header;
+        return @max(inner / self.step(), 1);
+    }
+
+    /// Where window slot `slot` begins, with no fit check (the arrange pass places the rows `rowsFit` admits, which
+    /// is at least one even in a field too short for it).
+    pub fn bandTop(self: RowStack, rect: Rect, slot: usize) usize {
+        return @as(usize, rect.y) +| self.lead() +| slot *| self.step();
+    }
+
+    /// The band of window slot `slot` in a control arranged at `rect`: inside the inset, `pitch` tall, from the
+    /// frame's left to its right. Null when the band does not fit above the bottom inset: the row is not painted.
+    pub fn rowRect(self: RowStack, rect: Rect, slot: usize) ?Rect {
+        const top = self.bandTop(rect, slot);
+        const limit = @as(usize, rect.y) +| rect.h -| self.inset;
+        if (top +| self.step() > limit) return null;
+        return .{
+            .x = rect.x +| self.inset,
+            .y = @intCast(@min(top, std.math.maxInt(u16))),
+            .w = rect.w -| 2 *| self.inset,
+            .h = @intCast(@min(self.step(), std.math.maxInt(u16))),
+        };
+    }
+
+    /// The row under a point `rel` units below the control's top edge: the window shows `viewport` rows from
+    /// `top`, `total` rows exist. Null in the lead, past the viewport, past the last row, or with no rows.
+    pub fn rowAtOffset(self: RowStack, rel: usize, top: usize, viewport: usize, total: usize) ?usize {
+        const lead_ = self.lead();
+        if (total == 0 or rel < lead_) return null;
+        const slot = (rel - lead_) / self.step();
+        if (slot >= viewport) return null;
+        const row = top +| slot;
+        return if (row < total) row else null;
+    }
+
+    /// `rowAtOffset` for a click: `y` is in the control's own (arranged-rect) space, as `activate_at` hands it.
+    /// Null above the rect or before layout (`rect.h == 0`).
+    pub fn rowAt(self: RowStack, rect: Rect, y: u16, win: *const RowWindow, viewport: usize, total: usize) ?usize {
+        if (rect.h == 0 or y < rect.y) return null;
+        return self.rowAtOffset(y - rect.y, win.top, viewport, total);
+    }
+};
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
@@ -337,21 +415,38 @@ test "RowWindow.relayout: only the old window's rows outside the new one are emp
     try testing.expect(!log.emptied[4]);
 }
 
-test "nativeRowsFit: inner height over the pitch, at least one" {
-    try testing.expectEqual(@as(usize, 3), nativeRowsFit(40, 6, 8)); // (40 - 12) / 8
-    try testing.expectEqual(@as(usize, 1), nativeRowsFit(10, 6, 8)); // nothing fits: still one
-    try testing.expectEqual(@as(usize, 1), nativeRowsFit(0, 6, 8));
+test "RowStack.rowsFit: inner height over the pitch, at least one; a header band is taken off" {
+    const rs = RowStack{ .pitch = 8, .inset = 6 };
+    try testing.expectEqual(@as(usize, 3), rs.rowsFit(40)); // (40 - 12) / 8
+    try testing.expectEqual(@as(usize, 1), rs.rowsFit(10)); // nothing fits: still one
+    try testing.expectEqual(@as(usize, 1), rs.rowsFit(0));
+    const t = RowStack{ .pitch = 8, .inset = 6, .header = 8 };
+    try testing.expectEqual(@as(usize, 2), t.rowsFit(40)); // the header takes one of the three bands
+    try testing.expectEqual(@as(usize, 4), (RowStack{ .header = 1 }).rowsFit(5)); // cell TableView: rect.h - 1
 }
 
-test "rowAt: the lead, the window offset and the end of the rows are honoured" {
-    const rect = Rect{ .x = 0, .y = 4, .w = 10, .h = 20 };
+test "RowStack.rowRect: the band of a slot, null once it no longer fits above the bottom inset" {
+    const rs = RowStack{ .pitch = 8, .inset = 6 };
+    const rect = Rect{ .x = 10, .y = 4, .w = 50, .h = 40 };
+    const r1 = rs.rowRect(rect, 1).?;
+    try testing.expectEqual(Rect{ .x = 16, .y = 4 + 6 + 8, .w = 38, .h = 8 }, r1);
+    try testing.expect(rs.rowRect(rect, 2) != null); // 4+6+16+8 = 34 <= 4+40-6
+    try testing.expect(rs.rowRect(rect, 3) == null);
+}
+
+test "RowStack: rowAt inverts rowRect for every slot of the window, and the lead, the end and the frame are null" {
+    const rs = RowStack{ .pitch = 8, .inset = 6, .header = 8 };
+    const rect = Rect{ .x = 0, .y = 4, .w = 50, .h = 60 };
     var win = RowWindow{ .top = 3 };
-    try testing.expectEqual(@as(?usize, 3), rowAt(rect, 4 + 6, 6, 8, &win, 2, 10)); // first slot after a 6px frame
-    try testing.expectEqual(@as(?usize, 4), rowAt(rect, 4 + 6 + 8, 6, 8, &win, 2, 10));
-    try testing.expectEqual(@as(?usize, null), rowAt(rect, 4 + 5, 6, 8, &win, 2, 10)); // in the frame
-    try testing.expectEqual(@as(?usize, null), rowAt(rect, 4 + 6 + 16, 6, 8, &win, 2, 10)); // past the viewport
-    try testing.expectEqual(@as(?usize, null), rowAt(rect, 3, 6, 8, &win, 2, 10)); // above the rect
+    const fit = rs.rowsFit(rect.h);
+    for (0..fit) |slot| {
+        const band = rs.rowRect(rect, slot).?;
+        try testing.expectEqual(@as(?usize, 3 + slot), rs.rowAt(rect, band.y, &win, fit, 10));
+        try testing.expectEqual(@as(?usize, 3 + slot), rs.rowAt(rect, band.y + band.h - 1, &win, fit, 10));
+    }
+    try testing.expectEqual(@as(?usize, null), rs.rowAt(rect, 4 + 6 + 7, &win, fit, 10)); // in the header band
+    try testing.expectEqual(@as(?usize, null), rs.rowAt(rect, 3, &win, fit, 10)); // above the rect
     win.top = 9;
-    try testing.expectEqual(@as(?usize, null), rowAt(rect, 4 + 6 + 8, 6, 8, &win, 2, 10)); // past the last row
-    try testing.expectEqual(@as(?usize, null), rowAt(.{}, 0, 0, 1, &win, 2, 10)); // not laid out
+    try testing.expectEqual(@as(?usize, null), rs.rowAt(rect, 4 + 6 + 8 + 8, &win, fit, 10)); // past the last row
+    try testing.expectEqual(@as(?usize, null), rs.rowAt(.{}, 0, &win, fit, 10)); // not laid out
 }

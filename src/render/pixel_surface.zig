@@ -4671,6 +4671,19 @@ test "chrome helpers: rowText inks by cue (plain fg, selected accent, selected_f
 /// cell-only theme, the palette lookup, and a native-shaped `LayoutContext` stub. Reference only from
 /// `test` blocks (these decls are lazy and never compiled into a non-test build).
 pub const testing = struct {
+    /// The vertical extent `[top, bottom)` of the first run of `color` down column `x` of `ps` (a painted highlight
+    /// band), or null when the column has none. Row-geometry tests compare it with the hit-test and semantic bands.
+    pub fn colorBand(ps: *const PixelSurface, x: u32, color: Rgba) ?[2]u32 {
+        var top: ?u32 = null;
+        var y: u32 = 0;
+        while (y < ps.height) : (y += 1) {
+            if (ps.get(x, y) == color) {
+                if (top == null) top = y;
+            } else if (top != null) return .{ top.?, y };
+        }
+        return if (top) |t| .{ t, ps.height } else null;
+    }
+
     /// A pixel-capable theme (`pixel` non-null, so `paintEngages` is true) with distinct, easy-to-sample
     /// bg / fg / accent / danger / hover / border and bevel pair (cyan light, red dark).
     pub const native_theme = core.Theme{

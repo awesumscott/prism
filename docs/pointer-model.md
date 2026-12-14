@@ -47,16 +47,16 @@ per-instance hooks on `Control`.**
    translated by (`dx`, `dy`) and cut to `clip`. `ScrollViewer` returns its rect origin minus the scroll and
    its viewport less the gutter; the native `List` returns its row offset and inner field, as does any
    other control that paints arranged children displaced. The native `List` arranges only the rows of its
-   visible window, `nat_lh` apart from the window's first row (re-arranged when `win.top` moves: a layout
+   visible window, `geo.pitch` apart from the window's first row (re-arranged when `win.top` moves: a layout
    pass, a wheel, cursor-follow), and gives every other row an empty rect, so a row index of any size stays in
    the u16 pixel range (arranging all rows from row 0 saturated at about row 8191 at an 8-pixel line); the
    cell look arranges the rows that fit from the first and empties the rest, so a `List` shrunk below its
    rows leaves none below it. The window state (`top`, follow, wheel remainder, the arranged `[lo, hi)`) is
    one `scroll_cursor.RowWindow` shared by `List`, `TableView` and `TreeView`. `TableView` and `TreeView`
    arrange their visible rows where they are shown, in both looks (`TreeView`'s native rows sit at
-   `rect.y + pad + k * nat_lh`, `nat_lh` tall, indented per depth, so `shownRect` and the semantic mirror
+   `rect.y + geo.inset + k * geo.pitch`, `geo.pitch` tall, indented per depth, so `shownRect` and the semantic mirror
    publish the painted band), so they set no `content_view`; a `TableView` re-places its rows when a sort
-   reorders them (arrange is memoized, so nothing else would). Paint reads the pitch and column advance that
+   reorders them (arrange is memoized, so nothing else would). Paint reads the row geometry (`scroll_cursor.RowStack`: pitch, inset, header) and column advance that
    `measure` captured, so a click lands on the band that was painted even under an atlas layout context. A `TreeView` inside a scrolled `ScrollViewer` maps its click row from the
    point in its own space, which `hit_test.Hit` carries to `activate_at` (`handler_x`, `handler_y`: the point after every
    enclosing `content_view` shift, not the surface point). Two readers:
