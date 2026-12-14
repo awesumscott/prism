@@ -5876,7 +5876,7 @@ pub const Window = struct {
 
         pub fn listKey(k: ChordPump, ks: prism.Keystroke) bool {
             const e = k.win.widgetByHwnd(k.msg_hwnd) orelse return false;
-            if (e.kind != .table and e.kind != .tree) return false;
+            if (e.kind != .table and e.kind != .tree and e.kind != .listbox) return false;
             if (!e.control.takesKeys()) return false;
             if (!e.control.keystroke(ks)) return false;
             k.win.sync(); // the handler may have changed the model (a status line, a toast)
@@ -6791,6 +6791,18 @@ fn verifyTreeKey(_: *prism.Control, key: prism.Keystroke) bool {
     g_tree_keys += 1;
     g_tree_last_key = key;
     return true;
+}
+
+var g_copy_buf: [64]u8 = undefined;
+var g_copy_len: usize = 0;
+var g_copy_told: ?prism.clipboard.Result = null;
+fn verifyCaptureClip(_: ?*anyopaque, utf8: []const u8) prism.clipboard.Result {
+    g_copy_len = @min(utf8.len, g_copy_buf.len);
+    @memcpy(g_copy_buf[0..g_copy_len], utf8[0..g_copy_len]);
+    return .ok;
+}
+fn verifyOnCopied(_: *prism.Control, result: prism.clipboard.Result, _: ?*anyopaque) void {
+    g_copy_told = result;
 }
 
 fn verifyTreeRowRect(tree: HWND, row: usize) RECT {
@@ -9812,6 +9824,8 @@ fn vKey(vk: usize, up: bool) INPUT_KEYBD {
 const VSendCopy = struct {
     /// Set when the window lost the foreground before the keys were due: nothing was sent and the test skips.
     var skipped = std.atomic.Value(bool).init(false);
+    /// The key sent with Ctrl: `VK_C` or `VK_INSERT`.
+    var vk: usize = w32.VK_C;
 
     fn run(hwnd: HWND) void {
         Sleep(400); // the pump is up
@@ -9822,7 +9836,7 @@ const VSendCopy = struct {
             _ = PostMessageW(hwnd, w32.WM_CLOSE, 0, 0);
             return;
         }
-        const seq = [_]INPUT_KEYBD{ vKey(w32.VK_CONTROL, false), vKey(w32.VK_C, false), vKey(w32.VK_C, true), vKey(w32.VK_CONTROL, true) };
+        const seq = [_]INPUT_KEYBD{ vKey(w32.VK_CONTROL, false), vKey(vk, false), vKey(vk, true), vKey(w32.VK_CONTROL, true) };
         _ = SendInput(seq.len, &seq, @sizeOf(INPUT_KEYBD));
         Sleep(400);
         _ = PostMessageW(hwnd, w32.WM_CLOSE, 0, 0);
@@ -9864,4 +9878,96 @@ test "a REAL Ctrl+C (SendInput, the real pump) reaches a focused native table's 
     }
     try testing.expectEqual(@as(u32, 1), g_tree_keys);
     try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.with(.c, .{ .ctrl = true })), g_tree_last_key);
+}
+
+test "ChordPump.listKey: the built-in copy of a native table, tree and LISTBOX answers Ctrl+C and Ctrl+Insert (01M9V8718)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    prism.clipboard.install(.{ .set = verifyCaptureClip });
+    defer prism.clipboard.uninstall(null);
+    const ctrl_c = prism.Keystroke.with(.c, .{ .ctrl = true });
+    const ctrl_ins = prism.Keystroke.with(.insert, .{ .ctrl = true });
+
+    var tbl = try prism.TableView.init(arena.allocator(), &verify_ctx_cols, &verify_ctx_rows);
+    tbl.setRowCursor(.at(1));
+    tbl.on_copied = verifyOnCopied;
+    var roots = [_]prism.TreeNode{ .{ .label = "A" }, .{ .label = "B" } };
+    var tv = try prism.TreeView.init(arena.allocator(), &roots);
+    tv.setCursor(1);
+    var lst = try prism.List.init(arena.allocator(), &v_items_a);
+    lst.setSelected(2, false);
+    var kids = [_]*prism.Control{ &tbl.control, &tv.control, &lst.control };
+    var stack = prism.StackPanel.init(&kids);
+    var w = try Window.open("verify list copy", 400, 500);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&stack.control);
+    const cases = [_]struct { kind: prism.WidgetKind, want: []const u8 }{
+        .{ .kind = .table, .want = "r1\tv1" },
+        .{ .kind = .tree, .want = "B" },
+        .{ .kind = .listbox, .want = v_items_a[2] },
+    };
+    for (cases) |c| {
+        const h = vWidget(&w, c.kind);
+        try testing.expect(h != null);
+        for ([_]prism.Keystroke{ ctrl_c, ctrl_ins }) |ks| {
+            g_copy_len = 0;
+            try testing.expect((Window.ChordPump{ .win = &w, .msg_hwnd = h }).listKey(ks));
+            try testing.expectEqualStrings(c.want, g_copy_buf[0..g_copy_len]);
+        }
+    }
+    try testing.expectEqual(@as(?prism.clipboard.Result, .ok), g_copy_told);
+}
+
+/// One window with a table, a tree and a list; focus `kind`'s native control; send Ctrl+`vk` through `SendInput`.
+fn vRealCopy(kind: prism.WidgetKind, vk: usize, want: []const u8) !void {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var tbl = try prism.TableView.init(arena.allocator(), &verify_ctx_cols, &verify_ctx_rows);
+    tbl.setRowCursor(.at(1));
+    var roots = [_]prism.TreeNode{ .{ .label = "A" }, .{ .label = "B" } };
+    var tv = try prism.TreeView.init(arena.allocator(), &roots);
+    tv.setCursor(1);
+    var lst = try prism.List.init(arena.allocator(), &v_items_a);
+    lst.setSelected(2, false);
+    var kids = [_]*prism.Control{ &tbl.control, &tv.control, &lst.control };
+    var stack = prism.StackPanel.init(&kids);
+    var w = try Window.open("verify real copy", 400, 500);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&stack.control);
+    const h = vWidget(&w, kind);
+    try testing.expect(h != null);
+    keybd_event(0x87, 0, 0, 0);
+    keybd_event(0x87, 0, 2, 0);
+    _ = SetForegroundWindow(w.hwnd);
+    _ = SetFocus(h);
+    vPump(100);
+    if (GetForegroundWindow() != w.hwnd) {
+        std.debug.print("SKIP: the window could not be made foreground; real copy unverified\n", .{});
+        return error.SkipZigTest;
+    }
+    prism.clipboard.clearSlot(); // the pump installs the OS sink; the in-toolkit slot is what the copy filled
+    VSendCopy.vk = vk;
+    VSendCopy.skipped.store(false, .release);
+    const th = try std.Thread.spawn(.{}, VSendCopy.run, .{w.hwnd});
+    w.pumpUntilClosed();
+    th.join();
+    VSendCopy.vk = w32.VK_C;
+    if (VSendCopy.skipped.load(.acquire)) {
+        std.debug.print("SKIP: the window lost the foreground before the keys were due; nothing was sent\n", .{});
+        return error.SkipZigTest;
+    }
+    try testing.expectEqualStrings(want, prism.clipboard.pasteText());
+}
+
+test "a REAL Ctrl+C / Ctrl+Insert (SendInput, the real pump) copies from a focused native table, tree and LISTBOX with the built-in copy" {
+    try vRealCopy(.table, w32.VK_C, "r1\tv1");
+    try vRealCopy(.tree, w32.VK_C, "B");
+    try vRealCopy(.listbox, w32.VK_C, v_items_a[2]);
+    try vRealCopy(.listbox, w32.VK_INSERT, v_items_a[2]);
 }

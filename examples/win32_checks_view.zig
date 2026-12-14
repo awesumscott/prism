@@ -224,9 +224,6 @@ pub const ChecksView = struct {
     tctx_items: [1]prism.ContextMenuItem = undefined,
     tctx_node: ?*prism.TreeNode = null,
     tctx_requests: u32 = 0,
-    /// 20 Ctrl+C: the table's and tree's own `on_keystroke`, which the copy handlers wrap (the chord goes to the wrapper first).
-    tbl_keys: ?*const fn (*Control, prism.Keystroke) bool = null,
-    tv_keys: ?*const fn (*Control, prism.Keystroke) bool = null,
     c_tv_roots: [5]prism.TreeNode = undefined,
     c_tv_groups: [4][12]prism.TreeNode = undefined,
     c_tv_placeholder: [1]prism.TreeNode = undefined,
@@ -527,8 +524,7 @@ pub const ChecksView = struct {
         self.c_tbl = try prism.TableView.init(alloc, &table_cols, try rows(alloc, TABLE_ROWS, "row"));
         self.c_tbl.control.ctx = self;
         self.c_tbl.on_context = onTableContext;
-        self.tbl_keys = self.c_tbl.control.on_keystroke;
-        self.c_tbl.control.on_keystroke = onTableKey;
+        self.c_tbl.on_copied = onCopied;
         self.ctx_items = .{.{ .menu_item = .{ .label = "Copy &ID", .action = copyId, .ctx = self } }};
         self.ctx_menu = prism.ContextMenu.init(&self.ctx_items);
         self.ctx_menu.right_button_activates = true; // the classic context-menu convention: a right-click on 'Copy ID' runs it
@@ -555,13 +551,13 @@ pub const ChecksView = struct {
         self.tctx_node = null;
         self.tctx_requests = 0;
         self.c_tv_filled = false;
-        self.tv_keys = self.c_tv.control.on_keystroke;
-        self.c_tv.control.on_keystroke = onTreeKey;
+        self.c_tv.on_copied = onCopied;
 
         // List: starts with NO selection (item 15); double-click / Enter confirms (item 16).
         self.c_lst = try prism.List.init(alloc, &items_a);
         self.c_lst.on_confirm = onConfirm;
         self.c_lst.control.ctx = self;
+        self.c_lst.on_copied = onCopied;
 
         self.combo = prism.ComboBox.initNamed("fruit", &combo_a);
         self.combo.on_change = onCombo;
@@ -585,7 +581,7 @@ pub const ChecksView = struct {
             self.text("[17] ComboBox (below): the dropdown must open and show its items, with AND without the manifest (see the no-manifest exe)."),
             &self.combo.control,
             self.row(&.{self.button("Swap items (List + ComboBox)", swapItems)}),
-            self.text("[20] Right-click a row of the table above (or select one and press the Menu key / Shift+F10): 'Copy ID' puts its id on the clipboard (a right-click on the open 'Copy ID' menu runs it too: this menu sets right_button_activates). The cursor-page tree does the same: right-click a node or press Shift+F10 on the cursor node for 'Copy label'; blank space below the last node opens nothing. Ctrl+C in the cursor-page table or tree copies the cursor row."),
+            self.text("[20] Right-click a row of the table above (or select one and press the Menu key / Shift+F10): 'Copy ID' puts its id on the clipboard (a right-click on the open 'Copy ID' menu runs it too: this menu sets right_button_activates). The cursor-page tree does the same: right-click a node or press Shift+F10 on the cursor node for 'Copy label'; blank space below the last node opens nothing. Ctrl+C or Ctrl+Insert in the cursor-page table (the row's cells joined by TAB), tree (the label) or list (the item) copies the selection."),
         });
     }
 
@@ -796,33 +792,11 @@ pub const ChecksView = struct {
         self.logf("Copy ID: \"{s}\" -> clipboard {s}", .{ id, @tagName(prism.clipboard.setText(id)) });
     }
 
-    /// Ctrl+C on the focused table (the win32 pump offers the chord to a native ListView's `on_keystroke`, the cell and pixel faces
-    /// route it through the focus ring): the cursor row's id goes to the clipboard. Every other key is the table's own.
-    fn onTableKey(c: *Control, ks: prism.Keystroke) bool {
+    /// Ctrl+C / Ctrl+Insert on the cursor page's table, tree or list is the controls' built-in copy (the win32 pump offers the chord to
+    /// the native control's `Control`, the cell and pixel faces route it through the focus ring); this logs what the clipboard answered.
+    fn onCopied(c: *Control, result: prism.clipboard.Result, _: ?*anyopaque) void {
         const self: *ChecksView = @ptrCast(@alignCast(c.ctx.?));
-        if (isCopy(ks)) {
-            if (self.c_tbl.rows.len == 0) return false;
-            const id = self.c_tbl.rows[self.c_tbl.sortedRow(self.c_tbl.row_cursor).index()][0];
-            self.logf("Ctrl+C: \"{s}\" -> clipboard {s}", .{ id, @tagName(prism.clipboard.setText(id)) });
-            return true;
-        }
-        return self.tbl_keys.?(c, ks);
-    }
-
-    /// Ctrl+C on the focused tree: the cursor item's label.
-    fn onTreeKey(c: *Control, ks: prism.Keystroke) bool {
-        const self: *ChecksView = @ptrCast(@alignCast(c.ctx.?));
-        if (isCopy(ks)) {
-            if (self.c_tv.cursor >= self.c_tv.rows.len) return false;
-            const label = self.c_tv.rows[self.c_tv.cursor].node.label;
-            self.logf("Ctrl+C: \"{s}\" -> clipboard {s}", .{ label, @tagName(prism.clipboard.setText(label)) });
-            return true;
-        }
-        return self.tv_keys.?(c, ks);
-    }
-
-    fn isCopy(ks: prism.Keystroke) bool {
-        return std.meta.eql(ks, prism.Keystroke.with(.c, .{ .ctrl = true }));
+        self.logf("Ctrl+C -> clipboard {s}", .{@tagName(result)});
     }
 
     fn moveTree(self: *ChecksView) void {
@@ -1205,29 +1179,35 @@ fn captureClip(_: ?*anyopaque, utf8: []const u8) prism.clipboard.Result {
     return .ok;
 }
 
-test "Ctrl+C on the cursor page's table and tree copies the cursor row (01M9RQX5G: the gallery wired no copy handler)" {
+test "Ctrl+C and Ctrl+Insert on the cursor page's table, tree and list copy the selection through the built-in copy (01M9V8718)" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const v = try newView(&arena);
     prism.clipboard.install(.{ .set = captureClip });
     defer prism.clipboard.uninstall(null);
     const ctrl_c = prism.Keystroke.with(.c, .{ .ctrl = true });
+    const ctrl_ins = prism.Keystroke.with(.insert, .{ .ctrl = true });
 
     copied_len = 0;
     v.c_tbl.setRowCursor(.at(3));
     try testing.expect(v.c_tbl.control.keystroke(ctrl_c));
-    try testing.expectEqualStrings("row-003", copied_buf[0..copied_len]);
-    try testing.expect(std.mem.find(u8, v.lastLog(), "Ctrl+C: \"row-003\" -> clipboard ok") != null);
-    // The control's own keys still work through the wrapper.
+    try testing.expectEqualStrings("row-003\tvalue 21", copied_buf[0..copied_len]);
+    try testing.expect(std.mem.find(u8, v.lastLog(), "Ctrl+C -> clipboard ok") != null);
+    // The control's own keys still work.
     try testing.expect(v.c_tbl.control.keystroke(prism.Keystroke.key(.arrow_down)));
     try testing.expectEqual(@as(usize, 4), v.c_tbl.row_cursor.index());
 
     copied_len = 0;
     v.c_tv.setCursor(1); // "group A"
-    try testing.expect(v.c_tv.control.keystroke(ctrl_c));
+    try testing.expect(v.c_tv.control.keystroke(ctrl_ins));
     try testing.expectEqualStrings("group A", copied_buf[0..copied_len]);
     try testing.expect(v.c_tv.control.keystroke(prism.Keystroke.key(.arrow_down)));
     try testing.expectEqual(@as(usize, 2), v.c_tv.cursor);
+
+    copied_len = 0;
+    v.c_lst.setSelected(LIST_TARGET, false);
+    try testing.expect(v.c_lst.control.keystroke(ctrl_c));
+    try testing.expectEqualStrings(items_a[LIST_TARGET], copied_buf[0..copied_len]);
 }
 
 test "tree context request: a node pushes the Copy label menu; the menu row copies that label; a null node opens none" {
