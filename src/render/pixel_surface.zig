@@ -1657,6 +1657,8 @@ fn paintNode(
         // bug). The children remain real controls for hit-test/semantics; only the paint recursion stops.
         if (node.paintsSubtree()) return;
         for (node.vtable.children(node)) |child| {
+            // A semantic stub is a leaf only the projections walk: it renders nothing, so its rect must never flush cells.
+            if (child.vtable == &core.semantic_stub_vtable) continue;
             paintNode(child, ps, theme, adapter, dispatch, node_clip, node_outer, false);
         }
     } else {
@@ -1665,6 +1667,7 @@ fn paintNode(
         // already covered it — then recurse so any NATIVE descendant can overpaint its pixels.
         if (!ancestor_flushed) adapter.flushRegion(node_clip);
         for (node.vtable.children(node)) |child| {
+            if (child.vtable == &core.semantic_stub_vtable) continue;
             paintNode(child, ps, theme, adapter, dispatch, node_clip, node_outer, true);
         }
     }
@@ -4339,6 +4342,34 @@ test "paintControl: a paints_subtree container is a paint LEAF — its child's p
     paintControl(&container, &ps, &theme, &adapter);
     try std.testing.expectEqual(@as(u32, 1), subtree_counters.container_paints);
     try std.testing.expectEqual(@as(u32, 1), subtree_counters.child_paints); // recursion reaches the child
+}
+
+test "paintNode: a semantic stub child with a rect is never flushed or painted over its native parent (01M9STC93)" {
+    subtree_counters.reset();
+    var stub = core.Control{ .vtable = &core.semantic_stub_vtable, .rect = .{ .x = 2, .y = 2, .w = 8, .h = 8 } };
+    subtree_counters.kids[0] = &stub;
+    var plain_vt = subtree_container_vt;
+    plain_vt.paints_subtree = false;
+    var container = core.Control{ .vtable = &plain_vt, .rect = .{ .x = 0, .y = 0, .w = 20, .h = 20 } };
+    const theme = core.Theme{
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .green,
+        .bevel_light = .white,
+        .bevel_dark = .black,
+        .pixel = .{},
+    };
+    var ps = try PixelSurface.init(std.testing.allocator, 20, 20);
+    defer ps.deinit(std.testing.allocator);
+    var adapter = try CellAdapter.init(std.testing.allocator, &ps);
+    defer adapter.deinit(std.testing.allocator);
+    const mark: Rgba = 0xFF123456;
+    for (ps.pixels[0 .. 20 * 20]) |*px| px.* = mark; // stands in for what the container painted
+    paintNode(&container, &ps, &theme, &adapter, .pure, pixelRectOf(container.rect), pixelRectOf(container.rect), false);
+    try std.testing.expectEqual(mark, ps.get(5, 5)); // under the stub: the container's pixel survives
 }
 
 test "PixelPainter.blitScaled: nearest blocks, cropped by dst, and a scrolled band shows the right source rows" {
