@@ -22,6 +22,8 @@ const Calendar = @import("calendar.zig").Calendar;
 const PropertyGrid = @import("property_grid.zig").PropertyGrid;
 const PropertyRow = @import("property_grid.zig").PropertyRow;
 const Stepper = @import("stepper.zig").Stepper;
+const ColorPicker = @import("color_picker.zig").ColorPicker;
+const Tag = @import("tag.zig").Tag;
 const TextBlock = @import("text_block.zig").TextBlock;
 const ScrollViewer = @import("scroll_viewer.zig").ScrollViewer;
 const StackPanel = @import("panels/panels.zig").StackPanel;
@@ -163,4 +165,16 @@ test "focus cue: ScrollViewer gutter (cell and pixel) and no-gutter viewport (pi
     var plit = try pixelDraw(&sv.control, 120, 80, true, true);
     defer plit.deinit(testing.allocator);
     try testing.expect(!std.mem.eql(u32, poff.pixels, plit.pixels));
+}
+
+test "focus cue: ColorPicker (the selection ring marks the swatch focused or not; the cue is a second ring) (01M9V1JDR)" {
+    var cp = ColorPicker.init(.green);
+    try expectCue(&cp.control, 40, 2, 240, 32);
+}
+
+test "focus cue: closable Tag, plain and with an fg override (an unstyled tag already inks accent; the cue is a reverse and a ring) (01M9V1JDR)" {
+    var t = Tag.initClosable("zig", .{ .verb = .invoke });
+    try expectCue(&t.control, 12, 1, 120, 24);
+    t.fg = .green;
+    try expectCue(&t.control, 12, 1, 120, 24);
 }

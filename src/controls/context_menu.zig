@@ -2043,6 +2043,37 @@ test "ContextMenu pointer (pixel): a right-click on a leaf is swallowed by defau
     try testing.expectEqual(@as(usize, 0), layer.count);
 }
 
+var cm_ctx_under: u32 = 0;
+fn underContext(_: *Control, _: core.ContextRequest) bool {
+    cm_ctx_under += 1;
+    return true;
+}
+
+test "ContextMenu pointer: right_button_activates with the browser's contextmenu AFTER the release fires once and reopens nothing (01M9SY30V)" {
+    var root = ContextMenu.init(&.{});
+    root.control.on_context_request = underContext;
+    const items = sampleItems();
+    var cm = ContextMenu.init(&items);
+    var layer = OverlayLayer{};
+    const r = try pointerMenuScene(&cm, &layer, &root.control, &items);
+    root.control.arrange(.{ .x = 0, .y = 0, .w = 80, .h = 30 });
+    cm.right_button_activates = true;
+    var router = pointer_mod.PointerRouter{ .synth_context = false };
+    const scene = pointer_mod.Scene{ .root = &root.control, .overlay = &layer };
+    cm_fired = 0;
+    cm_ctx_under = 0;
+    const x = r.x + 2;
+    const y = r.y + 2;
+    _ = router.input(scene, .{ .move = .{ .x = x, .y = y } });
+    _ = router.input(scene, .{ .down = .{ .x = x, .y = y, .button = .secondary } });
+    _ = router.input(scene, .{ .up = .{ .x = x, .y = y, .button = .secondary } });
+    try testing.expectEqual(@as(usize, 0), layer.count);
+    const c = router.input(scene, .{ .context = .{ .x = x, .y = y } });
+    try testing.expect(c.consumed);
+    try testing.expectEqual(@as(u32, 1), cm_fired);
+    try testing.expectEqual(@as(u32, 0), cm_ctx_under);
+}
+
 test "ContextMenu pointer: a right-button press on a branch opens it only under right_button_activates (01M9SY30V)" {
     const bounds = Size{ .w = 60, .h = 20 };
     var root = ContextMenu.init(&.{});
@@ -2519,5 +2550,47 @@ test "ContextMenu: paint, hit-test and stub rects share one row pitch when the l
         const k = kids[if (row == 3) 2 else row];
         try testing.expectEqual(@as(u16, @intCast(t)), k.rect.y);
         try testing.expectEqual(@as(u16, @intCast(bot - t)), k.rect.h);
+    }
+}
+
+test "ContextMenu: a partially fitting last band (the menu clipped by layer.bounds) is not a row: rowAt is null and no row paints there (01M9V1JDS)" {
+    const pm = core.PixelMetrics{};
+    const lctx = core.LayoutContext{
+        .textWidthFn = struct {
+            fn tw(_: ?*const anyopaque, str: []const u8) u16 {
+                return 8 * unicode.displayWidth(str);
+            }
+        }.tw,
+        .line_height = 16,
+        .pixel = &pm,
+    };
+    const items = sampleItems(); // Cut, Copy, ---, Paste
+    var cm = ContextMenu.init(&items);
+    var layer = OverlayLayer{};
+    const inset: u16 = lctx.boxInset();
+    // three whole bands and half of the fourth
+    layer.bounds = .{ .w = 200, .h = 2 * inset + 3 * 16 + 8 };
+    var anchor = ContextMenu.init(&items);
+    anchor.control.last_ctx = lctx;
+    try cm.open(&layer, &anchor.control, 10, 0);
+    const mr = layer.entries[0].rect;
+    cm.control.arrange(mr);
+    try testing.expect(mr.h < 2 * inset + 4 * 16); // clipped: the Paste band does not fit
+    const lx: i32 = 12;
+    const last_top: i32 = inset + 3 * 16;
+    try testing.expectEqual(@as(?usize, null), cm.rowAt(lx, last_top + 2));
+    try testing.expectEqual(@as(?usize, null), cm.rowAt(lx, last_top + 7));
+    try testing.expectEqual(@as(?usize, 1), cm.rowAt(lx, inset + 16 + 2)); // whole bands still hit
+    // paint: highlighting the partial row paints no accent band at all
+    cm.highlight = 3;
+    var ps = try PixelSurface.init(testing.allocator, 200, 120);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 200, .h = 120 });
+    cm.control.paint(&painter, mr, &pxt.native_theme);
+    const accent = pxt.rgbaOf(.yellow, true);
+    var y: u32 = mr.y;
+    while (y < @as(u32, mr.y) + mr.h) : (y += 1) {
+        var x: u32 = mr.x;
+        while (x < @as(u32, mr.x) + mr.w) : (x += 1) try testing.expect(ps.get(x, y) != accent);
     }
 }

@@ -137,8 +137,8 @@ per-instance hooks on `Control`.**
      viewport less one line per page; the gutter becomes draggable through `on_pointer_event` in both looks
      (a press on the thumb grabs it where it was pressed, one on the track takes it by its middle, the end
      arrows step a line).
-   - `List`, `TableView`, `TreeView`: `activate_at` maps the click to a row (`scroll_cursor.rowAt`, one rule for all
-     three: rows start `lead` in from the top edge, `pitch` apart, from `win.top`) and selects it in the cell and
+   - `List`, `TableView`, `TreeView`: `activate_at` maps the click to a row (`RowStack.rowAt` / `rowAtOffset`, one rule for
+     all three: the captured stack's rows start `lead` in from the top edge, `step` apart, from `win.top`) and selects it in the cell and
      pixel looks alike; a `List` click on the already-selected row fires `on_confirm` (the second click of a
      Win32 LISTBOX); a `TableView` click on the header band sorts by the column under it.
    - `List`, `TableView`, `TreeView`: `on_wheel` moves `win.top` by rows and never the selection.

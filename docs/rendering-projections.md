@@ -996,7 +996,14 @@ calling the program, which opens a menu by pushing it.**
 2. **Pointer.** `PointerInput` and `pointer.Kind` gain `context` (appended; the kind crosses the web and C ABIs).
    `PointerRouter` routes it like a wheel: the hit at the point, focus to the nearest ring member at or above it
    (what a `down` does, so the keyboard then acts on what was right-clicked), then outward through `parent` to the
-   first `on_context_request` that returns true, which sets `consumed`. It is dropped while a capture is held.
+   first `on_context_request` that returns true, which sets `consumed`. A capture held by the primary
+   button drops it (that is the primary's gesture), with two exceptions that consume it without making a request: a
+   capture held by the SECONDARY button (the control took the press, so the platform's menu for it goes with it), and
+   a capture held by an overlay entry (an open menu: a macOS Ctrl+click is a primary press, and no platform menu may
+   open over it; the entry is offered the request alone and a ContextMenu answers true). When a secondary `up` is
+   delivered to a capture, `swallow_next_context` consumes the next `context` without a request (a browser on
+   Windows fires `contextmenu` after the release, when the capture is already gone; on Linux and macOS it arrives
+   between press and release); the next `down` clears it.
    Where the platform has no such event the router makes it: a secondary `down` that nothing consumed, released
    (not `missed`, not synthetic) over the control it hit, is one `context` at the release point
    (`PointerRouter.synth_context`, default true: the click gesture's pairing on the other button). A host whose
