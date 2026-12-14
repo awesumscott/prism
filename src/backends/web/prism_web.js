@@ -770,6 +770,9 @@ export function createMirror(env) {
       // A moved or replaced element loses focus in a browser: put it back where it was.
       const now = activeKey !== null ? entries.get(activeKey) : null;
       if (now && document.activeElement !== now.el && now.attrs.tabindex !== undefined) handOff(now.el);
+      // The focused element was dropped (a closed menu's item): the browser parks focus on <body>, where no prism
+      // listener hears keys and the browser's own context menu wins. Hand it to the module's focused member.
+      else if (activeEn && !now && !active.isConnected) handOff(me.focusTarget());
     } finally {
       me.syncing = false;
     }
