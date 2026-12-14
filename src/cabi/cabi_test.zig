@@ -6695,3 +6695,81 @@ test "pixel seam: a root menu opened from C cascades its submenu in PIXELS (01M9
     try testing.expect(rs.h >= rm.h / 3);
     try testing.expect(rs.w >= 40);
 }
+
+var g_menu_px_fired: [4]u32 = .{ 0, 0, 0, 0 };
+fn menuPxCb(_: ?*PrismControl, index: u32, _: ?*anyopaque) callconv(.c) void {
+    g_menu_px_fired[@min(index, 3)] += 1;
+}
+
+test "pixel seam: a primary press and release over menu row N fires that leaf once; hover highlights N (H1: rows were cell-sized)" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const btn = generated.prism_button_new(t, "Anchor", 6).?;
+    const kids = [_]?*PrismControl{btn};
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 1).?;
+    const items = [_]generated.PrismMenuItemDesc{
+        .{ .label_ptr = "Copy ID", .label_len = 7, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 },
+        .{ .label_ptr = "Rename", .label_len = 6, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 },
+        .{ .label_ptr = "Delete", .label_len = 6, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 },
+    };
+    const menu = generated.prism_contextmenu_new(t, &items, items.len).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_on_invoke(menu, menuPxCb));
+    var o = pxOpts(PRISM_THEME_NATIVE);
+    o.dpi = 216;
+    o.font_scale = 2;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px_opts(t, panel, 640, 480, &o));
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_open(menu, 40, 40));
+    var painted: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame_px(t, &painted));
+    const r = try ctrlRect(menu);
+    const u = tree.px.?.gate.sched.ctx;
+    try testing.expect(u.line_height > 8); // pixels, not cells
+    g_menu_px_fired = .{ 0, 0, 0, 0 };
+    var flags: u32 = 0;
+    const rowY = struct {
+        fn at(rr: anytype, uu: prism.LayoutContext, row: u32) i32 {
+            return rr.y + @as(i32, uu.boxInset()) + @as(i32, @intCast(row * uu.line_height)) + uu.line_height / 2;
+        }
+    }.at;
+    const x: i32 = r.x + @as(i32, u.boxInset()) + 4;
+    for ([_]u32{ 0, 1, 2 }) |row| {
+        try testing.expectEqual(PRISM_OK, pev(t, PK_MOVE, x, rowY(r, u, row), 0, &flags));
+        var hi: u32 = 99;
+        try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_highlight(menu, &hi));
+        try testing.expectEqual(row, hi);
+    }
+    const y = rowY(r, u, 1);
+    try testing.expectEqual(PRISM_OK, pev(t, PK_DOWN, x, y, MASK_PRIMARY, &flags));
+    try testing.expectEqual(PRISM_OK, pev(t, PK_UP, x, y, 0, &flags));
+    try testing.expectEqual(@as(u32, 1), g_menu_px_fired[1]);
+    try testing.expectEqual(@as(u32, 0), g_menu_px_fired[0] + g_menu_px_fired[2]);
+    try testing.expectEqual(@as(usize, 0), tree.overlay.count);
+}
+
+test "pixel seam: an open menu stays in prism_tree_semantic of a root that is not the px root (M2)" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const btn = generated.prism_button_new(t, "Anchor", 6).?;
+    const other = generated.prism_button_new(t, "Other", 5).?;
+    const kids = [_]?*PrismControl{btn};
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 1).?;
+    const items = [_]generated.PrismMenuItemDesc{
+        .{ .label_ptr = "Copy ID", .label_len = 7, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 },
+    };
+    const menu = generated.prism_contextmenu_new(t, &items, items.len).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, panel, 400, 300, PRISM_THEME_NATIVE));
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_open(menu, 10, 10));
+    const top = tree.overlay.entries[0].rect;
+    try testing.expect(top.h >= 16); // still sized in pixels
+    var buf: [1024]u8 = undefined;
+    var len: usize = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_semantic(t, other, null, 0, &buf, buf.len, &len));
+    var layers: usize = 0;
+    var rd = prism.SemWireReader.init(buf[0..len]);
+    while (rd.next()) |e| if (e.kind == .layer) {
+        layers += 1;
+    };
+    try testing.expectEqual(@as(usize, 1), layers);
+}

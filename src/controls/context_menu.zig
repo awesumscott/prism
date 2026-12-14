@@ -58,8 +58,9 @@
 //! closes this level. Closing is a `layer.remove` — open-state is overlay membership, never a flag here.
 //! **Pointer** (cell projection, 01M93RT8J): `on_pointer_event` is the mouse twin of `on_keystroke` — hover (and a
 //! drag across the menu) moves the highlight, a press on a branch opens it, a primary release over a leaf
-//! fires it under `invoke_caps` and closes the whole cascade. Rows are cell units; the native
-//! `TrackPopupMenuEx` menu owns its own pointer.
+//! fires it under `invoke_caps` and closes the whole cascade. Rows are in the menu's own unit
+//! (`unit()`): the pointer arrives menu-local in cells for the cell projection and in pixels for a pixel host, and
+//! `rowAt` maps it with that unit's `boxInset` and `line_height`. The native `TrackPopupMenuEx` menu owns its own pointer.
 //! **Dismiss contract** (host-owned): identical to `Popup` — Escape pops, an outside-click closes. The
 //! outside-click half is opt-in on the layer: `layer.setDismissOnOutside(&menu.control, true)` makes the
 //! `PointerRouter` close the menu (and its cascade, which inherits the flag) on a press that misses every entry.
@@ -424,15 +425,24 @@ pub const ContextMenu = struct {
     /// `OverlayLayer.Entry.anchor`: the menu is projected only where its anchor is, and `(ax, ay)` is in the
     /// anchor's layout space), and record the layer + bounds its keyboard path closes and cascades against.
     /// The surface it sizes and clamps against is `layer.bounds` — whatever projection composites the layer
-    /// publishes it, so no caller passes (or invents) a size. `error.NoBounds` before any projection has
-    /// (the C ABI's `PRISM_ERR_STATE`); `error.AlreadyOpen` if this menu is already in the layer (`close` or
-    /// `resetForOpen` first to reopen elsewhere); `error.Full` past `MAX_OVERLAYS`.
+    /// publishes it, so no caller passes (or invents) a size. The menu is sized in the unit `anchor` was last
+    /// measured under (a pixel projection's pixels), cells for no anchor or an unmeasured one; `openIn` names
+    /// the unit explicitly. `error.NoBounds` before any projection has (the C ABI's `PRISM_ERR_STATE`);
+    /// `error.AlreadyOpen` if this menu is already in the layer (`close` or `resetForOpen` first to reopen
+    /// elsewhere); `error.Full` past `MAX_OVERLAYS`.
     pub fn open(self: *ContextMenu, layer: *OverlayLayer, anchor: ?*const Control, ax: u16, ay: u16) OverlayLayer.OpenError!void {
+        return self.openIn(layer, anchor, unitOf(anchor), ax, ay);
+    }
+
+    /// `open` with the sizing unit given: the menu's text, rows and border are `ctx` quantities and its pointer
+    /// handler reads `ctx` too. For a host whose anchor is null (the projected root, whatever it is) yet whose
+    /// surface is not cells: the C ABI passes its pixel session's `LayoutContext`.
+    pub fn openIn(self: *ContextMenu, layer: *OverlayLayer, anchor: ?*const Control, ctx: core.LayoutContext, ax: u16, ay: u16) OverlayLayer.OpenError!void {
         const bounds = layer.bounds orelse return error.NoBounds;
-        _ = try layer.push(&self.control, rectForIn(self.items, unitOf(anchor), ax, ay, bounds), anchor);
+        _ = try layer.push(&self.control, rectForIn(self.items, ctx, ax, ay, bounds), anchor);
         self.layer = layer;
         self.bounds = bounds;
-        self.open_ctx = unitOf(anchor);
+        self.open_ctx = ctx;
     }
 
     /// Close this menu level (remove it from its layer). A no-op when it isn't open.
@@ -745,12 +755,15 @@ pub const ContextMenu = struct {
     }
 
     /// The item row under a menu-local point, or null on the border, past the last row or off the menu.
-    /// Rows are one cell each inside the border, separators included (the order `renderFn` draws them).
-    /// Cell units: the pointer handler serves the cell projection; a pixel/native menu owns its own pointer.
+    /// Rows are one `line_height` each inside the `boxInset` border, separators included (the order `renderFn`
+    /// draws them), in the menu's own `unit()`: cells under the cell look, pixels under a pixel host.
     fn rowAt(self: *const ContextMenu, lx: i32, ly: i32) ?usize {
         const r = self.control.rect;
-        if (lx < 1 or lx >= @as(i32, r.w) - 1 or ly < 1 or ly >= @as(i32, r.h) - 1) return null;
-        const row: usize = @intCast(ly - 1);
+        const u = self.unit();
+        const inset: i32 = u.boxInset();
+        const lh: i32 = @max(1, u.line_height);
+        if (lx < inset or lx >= @as(i32, r.w) - inset or ly < inset or ly >= @as(i32, r.h) - inset) return null;
+        const row: usize = @intCast(@divTrunc(ly - inset, lh));
         if (row >= self.items.len) return null;
         return row;
     }

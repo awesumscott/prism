@@ -21,7 +21,7 @@
 //   layout   a short, wide window at devicePixelRatio 1 and 2.25: the page has no scrollbar and the status footer ends inside it.
 //   context-cdp  (Chromium only) a right-click and Shift+F10 (reached by Tab) sent through CDP Input.dispatch*, the browser's own
 //            input pipeline, on a REAL devicePixelRatio 2.25: each is one request and opens a menu of visible size, and the
-//            right-click's contextmenu is prevented. The `context` group's rects, counts and tree cannot see a menu that is 9x3 pixels.
+//            right-click's contextmenu is prevented, and a click on the menu's row fires it (01M9RXPD3). The `context` group's rects, counts and tree cannot see a menu that is 9x3 pixels.
 //   ax-roles, ax-values, ax-states, ax-menu   (Chromium: CDP Accessibility.getFullAXTree; Firefox: Playwright's ariaSnapshot,
 //            see "the browser's accessibility tree" below for what that is and is not; WebKit has neither: skipped)
 //            the engine's computed tree against accessibility-web.md's role table: roles and accessible names of
@@ -371,6 +371,22 @@ check('context-cdp', 'right-click and Shift+F10 through the browser\'s own input
 		t.expect(m, `${how}: no menu in the page`);
 		t.expect(m.w >= 40 && m.h >= 20, `${how}: the menu is ${m.w}x${m.h} CSS px, too small to see or hit`);
 		t.expect(m.r <= m.iw && m.b <= m.ih, `${how}: the menu leaves the window`);
+		if (how === 'right-click') {
+			// ...and a click on its row has to FIRE it (01M9RXPD3: a pixel menu's rows were hit-tested in cells, so the
+			// release over "Copy ID" matched no row and the menu stayed open). The fired action puts the row's id on the
+			// clipboard and closes the menu; the clipboard half only counts when the page may read it.
+			await ctx.grantPermissions(['clipboard-read', 'clipboard-write']).catch(() => {});
+			// the menu has one row, so the middle of its box is the middle of the row (the mirror's menuitem rect is not the row's)
+			const item = [m.r - m.w / 2, m.b - m.h / 2];
+			await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: item[0], y: item[1] });
+			await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: item[0], y: item[1], button: 'left', buttons: 1, clickCount: 1 });
+			await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: item[0], y: item[1], button: 'left', buttons: 0, clickCount: 1 });
+			const gone = await until(() => page.evaluate(() => !document.querySelector('[role=menu]')), 3000);
+			t.expect(gone, 'right-click: clicking "Copy ID" left the menu open (the click matched no row)');
+			const clip = await page.evaluate(() => navigator.clipboard.readText().catch((e) => 'ERR ' + e.name));
+			if (!String(clip).startsWith('ERR')) t.expect(/^\S+$/.test(clip) && clip.length > 0, `right-click: the clipboard holds ${JSON.stringify(clip)}, wanted the row's id`);
+			else console.log(`  (context-cdp: clipboard unreadable here, ${clip}; the menu closing is the fired-action signal)`);
+		}
 	}
 });
 

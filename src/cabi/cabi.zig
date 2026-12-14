@@ -1783,14 +1783,13 @@ fn pixelConfigOf(tree: *Tree, o: *const PrismPixelOptions, v: PixelTags) prism.P
     return cfg;
 }
 
-/// The root a menu opened from C is anchored to: the pixel session's root when the host-embed seam is laid out (its
-/// last measure holds the pixel `LayoutContext`, which `ContextMenu.open` sizes the menu in), else the headless
-/// seam's. Null before any layout (cells, as before). An overlay entry anchored to the projected root projects exactly
-/// as an unanchored one does (`OverlayLayer.Entry.anchor`: null = the root).
-pub fn menuAnchor(tree: *Tree) ?*const prism.Control {
-    if (tree.px) |sess| return sess.root;
-    if (tree.gate) |g| return g.sched.root;
-    return null;
+/// The unit a menu opened from C is sized in: the pixel session's `LayoutContext` when the host-embed seam is laid
+/// out, cells otherwise (the headless seam's gate is the cell look). The menu keeps the null anchor (it floats from
+/// whatever root is projected, so `prism_tree_semantic` of any root still carries it) and takes the unit
+/// separately, through `ContextMenu.openIn`.
+pub fn menuUnit(tree: *Tree) prism.LayoutContext {
+    if (tree.px) |sess| return sess.gate.sched.ctx;
+    return prism.layout.cell;
 }
 
 /// One pixel-seam frame on the session. A running `prism_tree_run` loop owns the overlay's bounds (see
