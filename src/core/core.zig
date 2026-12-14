@@ -14,6 +14,7 @@ pub const Cell = cell.Cell;
 pub const MAX_CLUSTER_BYTES = cell.MAX_CLUSTER_BYTES;
 
 pub const Surface = @import("surface.zig").Surface;
+pub const Style = @import("style.zig").Style;
 
 const time = @import("time.zig");
 pub const Instant = time.Instant;
@@ -22,6 +23,7 @@ pub const Tick = time.Tick;
 
 const theme = @import("theme.zig");
 pub const Theme = theme.Theme;
+pub const Palette = theme.Palette;
 pub const ColorToken = theme.ColorToken;
 pub const Density = theme.Density;
 pub const Elevation = theme.Elevation;
@@ -102,6 +104,7 @@ test {
     _ = @import("control.zig");
     _ = @import("buf.zig");
     _ = @import("theme.zig");
+    _ = @import("style.zig");
     _ = glyphs;
     _ = clipboard;
     _ = layout;

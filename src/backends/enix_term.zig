@@ -789,7 +789,7 @@ pub fn pumpInput(src: anytype, st: *InputState, h: InputHost) PumpResult {
 fn routeKey(st: *InputState, h: InputHost, ks: key_mod.Keystroke) PumpResult {
     if (ks == .chord and !ks.chord.mods.isNone() and st.edges.tap(h.overlay, h.edge_hook, h.ring, ks.chord.key, ks.chord.mods)) return .more;
     return switch (render.routeLoopKey(h.overlay, h.hook, h.ring, ks, h.raw_arrows)) {
-        .handled => .more,
+        .handled, .declined => .more,
         .quit => .quit,
     };
 }
@@ -1639,7 +1639,7 @@ test "pumpInput: a modified key reaches the edge hook as a down and a synthetic 
     try testing.expectEqual(@as(usize, 0), f.st.edges.heldCount()); // nothing stays recorded
 }
 
-test "pumpInput: a chord no hook takes is routed as itself: Ctrl+Down moves focus like Down, Alt+x a Button declines (01M93SW0Q)" {
+test "pumpInput: a chord no hook takes is routed as itself: Ctrl+Down is declined like Down (no focus move), Alt+x a Button declines (01M93SW0Q)" {
     var a = ctl.Button.init("A", &.{});
     var b = ctl.Button.init("B", &.{});
     const kids = [_]*Control{ &a.control, &b.control };
@@ -1652,14 +1652,14 @@ test "pumpInput: a chord no hook takes is routed as itself: Ctrl+Down moves focu
     const h: InputHost = .{ .quit_keys = &.{}, .overlay = null, .hook = null, .edge_hook = .{ .f = takeEdge }, .ring = &ring, .router = &router, .root = &panel.control, .caps = .{} };
     const plan = bytesPlan("\x1b[1;5B\x1bx");
     var t = ScriptTerm{ .plan = &plan };
-    _ = pumpInput(&t, &st, h); // Ctrl+Down, declined: moves focus exactly as Down does
-    try testing.expectEqual(@as(usize, 1), ring.idx);
+    _ = pumpInput(&t, &st, h); // Ctrl+Down, declined: moves nothing, exactly as Down does
+    try testing.expectEqual(@as(usize, 0), ring.idx);
     _ = pumpInput(&t, &st, h); // Alt+x, declined by the Button: nothing moves
-    try testing.expectEqual(@as(usize, 1), ring.idx);
+    try testing.expectEqual(@as(usize, 0), ring.idx);
     try testing.expectEqual(@as(usize, 2), edge_n); // each offered once (a declined down has no up)
 }
 
-test "pumpInput: raw_arrows keeps a declined arrow from moving focus; without it the arrow moves the ring (01M8Y1HC6)" {
+test "pumpInput: a declined arrow never moves focus, raw_arrows or not (01M8Y1HC6)" {
     var a = ctl.Button.init("A", &.{});
     var b = ctl.Button.init("B", &.{});
     const kids = [_]*Control{ &a.control, &b.control };
@@ -1675,7 +1675,7 @@ test "pumpInput: raw_arrows keeps a declined arrow from moving focus; without it
     try testing.expectEqual(@as(usize, 0), ring.idx);
     h.raw_arrows = false;
     _ = pumpInput(&t, &st, h);
-    try testing.expectEqual(@as(usize, 1), ring.idx);
+    try testing.expectEqual(@as(usize, 0), ring.idx);
 }
 
 test "pumpInput: ESC [ B on a focused List selects the next row and leaves focus on the List (01M8Y1HC4)" {
@@ -1692,11 +1692,12 @@ test "pumpInput: ESC [ B on a focused List selects the next row and leaves focus
     var st: InputState = .{ .dec = .{} };
     const h: InputHost = .{ .quit_keys = &.{}, .overlay = null, .hook = null, .ring = &ring, .router = &router, .root = &panel.control, .caps = .{} };
     const down = bytesPlan("\x1b[B");
-    // Paired positive: the same bytes on a Button move the ring, so "focus stayed" is over a ring that can move.
+    // The same bytes on a Button move nothing (the Tab twin shows the ring can move).
     _ = ring.focus(&b1.control);
     var t0 = ScriptTerm{ .plan = &down };
     _ = pumpInput(&t0, &st, h);
-    try testing.expect(ring.focused().? == &list.control);
+    try testing.expect(ring.focused().? == &b1.control);
+    _ = ring.focus(&list.control);
     // On the List they select the next row and focus stays.
     list.setSelected(0, false);
     var t = ScriptTerm{ .plan = &down };

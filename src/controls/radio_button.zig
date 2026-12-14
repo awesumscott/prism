@@ -10,6 +10,10 @@
 //! `unbindGroup` before the `RadioButton` (or the group signal) is freed/reused, or the group's
 //! next `set()` walks a dangling `*Control` — mirrors `ComboBox.unbind` / `Calendar.unbindDay`.
 //!
+//! **Keyboard**: the radios of a group a `FocusRing` holds are ONE Tab stop (the checked radio, or the first when none is
+//! checked); Up/Left and Down/Right move to the previous/next radio of the group (wrapping) and select it
+//! (`FocusRing.handleArrow`, through `VTable.radioGroup`); Tab leaves the group. Enter/Space select the focused radio.
+//!
 //! **Checked state**: `isChecked()` = `group.get() == index`. The semantic projection reads it live
 //! through the `semChecked` vtable hook, so it cannot go stale: no `sem_state.checked` copy is kept
 //! or re-synced (a sibling's `select` or an app `group.set` is visible to the very next projection).
@@ -63,6 +67,8 @@ pub const RadioButton = struct {
         .native = .{ .widget = widgetFn },
         .paint = paintFn,
         .semChecked = semCheckedFn,
+        .radioGroup = radioGroupFn,
+        .radioSelect = radioSelectFn,
     };
 
     // The toggle action is auto-wired (public) so an agent can select this radio by verb.
@@ -72,6 +78,16 @@ pub const RadioButton = struct {
         const self: *const RadioButton = @fieldParentPtr("control", c);
         const checked = self.isChecked();
         return .{ .text = self.label, .payload = .{ .radio = .{ .checked = checked } } };
+    }
+
+    fn radioGroupFn(c: *const Control) ?*const anyopaque {
+        const self: *const RadioButton = @fieldParentPtr("control", c);
+        return self.group;
+    }
+
+    fn radioSelectFn(c: *Control) void {
+        const self: *RadioButton = @fieldParentPtr("control", c);
+        invokeAction(c, .toggle, self.invoke_caps) catch {};
     }
 
     fn semCheckedFn(c: *const Control) bool {
@@ -144,8 +160,7 @@ pub const RadioButton = struct {
 
     fn onKeystroke(c: *Control, ks: Keystroke) bool {
         if (ks.isActivate()) {
-            const self: *RadioButton = @fieldParentPtr("control", c);
-            invokeAction(c, .toggle, self.invoke_caps) catch {};
+            radioSelectFn(c);
             return true;
         }
         return false;

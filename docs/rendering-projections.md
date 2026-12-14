@@ -545,9 +545,8 @@ calls it. The browser host is that session behind a dozen wasm exports.**
      and swallows that `compositionend`.
      A consumed or translated key has its default prevented; any other keeps the browser's. The clipboard
      chords map to the in-toolkit slot, as on every host; the OS clipboard is a host service (`prism.clipboard`, below). An arrow key is offered to the focused control
-     first (a Slider steps, a TextInput moves its caret) and moves the ring only when the control declines
-     it (`FocusRing.handleArrow`, the one rule every host that routes translated keys shares); a text control that
-     declines Left or Right is at its edge, and the arrow stays in the field (Up and Down too for a multi-line one, a TextArea, which alone answers `VTable.text_multiline`; a TextInput lets them move focus). Shift-Tab is the Tab chord with Shift. The canvas holds DOM focus whenever the focused
+     (a Slider steps, a TextInput moves its caret) and never moves the ring: a decline is not consumed (`FocusRing.handleArrow`, the one rule every host that routes translated keys shares; 01M9VBGEE); a text control that
+     declines Left or Right is at its edge, and the arrow stays in the field (Up and Down too for a multi-line one, a TextArea, which alone answers `VTable.text_multiline`; a TextInput declines them). Shift-Tab is the Tab chord with Shift. The canvas holds DOM focus whenever the focused
      control takes no text, so a touch device raises its keyboard only for a text control. With the
      accessibility mirror on, DOM focus sits on the mirror element of the focused control instead and the
      canvas is `aria-hidden`.
@@ -942,13 +941,11 @@ OSC 52 like any terminal.
 | browser | the page's `prism_web.clipboard` import (ABI 5): `navigator.clipboard.writeText`, or the `onclipboard` hook; `unsupported` where the page has no async clipboard (an insecure context) | `.sent`: the write was issued; a browser grants it only inside a user gesture (a key or pointer handler) and a later refusal cannot come back to prism, so it is not confirmed |
 | Enix console, pixel desktop window, semantic, headless seams | none | n/a: `.unsupported` |
 
-Native lists and trees: a focused SysListView32 or SysTreeView32 receives its keys from the OS, not through the focus ring, so the pump offers
-an unmodified Ctrl+C to a focused `.table`'s or `.tree`'s `on_keystroke` as the chord Ctrl+C, the one the terminal delivers, and
-swallows it when the handler takes it (`win32_keys.dispatchChildChord`). One `on_keystroke` that copies the selected row
-serves both projections, and the browser's (Ctrl+letter is its control code there too). In the terminal the byte reaches
-`on_keystroke` only when it is not a quit key: `runApp`'s default `quit_keys` is empty, but a direct `terminal.runOpts` caller
-keeps `RunOptions`' `q`/Ctrl-C default and must narrow it. A row context menu ("Copy ID") is the same copy
-reached from a menu row: "Context requests" below.
+Native lists and trees: a focused SysListView32, SysTreeView32 or LISTBOX receives its keys from the OS, not through the focus ring, so the
+pump offers an unmodified Ctrl+C or Ctrl+Insert to a focused `.table`'s, `.tree`'s or `.listbox`'s control as the same chord the terminal
+delivers, and swallows it when the control takes it (`win32_keys.dispatchChildChord`, `listCopyChord`). The copy itself is built in:
+`List`, `TableView` and `TreeView` copy their selection (`Copy`, `on_copied`; `src/controls/copy.zig`), so an app writes no key handler;
+the result is `.ok` on this host. A row context menu ("Copy ID") is the same copy reached from a menu row: "Context requests" below.
 
 ## Context requests: the secondary press and the Menu key
 
@@ -1146,6 +1143,8 @@ calling the program, which opens a menu by pushing it.**
 
 ## Arrow keys: the focused control first, then the ring
 
+**Superseded in part (01M9VBGEE, owner decision 2026-12-14): arrows never move focus between controls.** Wherever this section says the ring moves on a declined arrow, read: the arrow is not consumed (`handleArrow` false, `LoopKey.declined`, `prism_tree_key` 0) and focus stays. The offer-first order, the text-caret rule and the edge rule below stand; a radio group is one Tab stop whose arrows select within it. `raw_arrows` now differs only in skipping the caret and radio rules.
+
 `[built]` (01M8Y11V0), in eight steps: `FocusRing.handleArrow` (`01M8Y1HBY`, be2f2a5); `routeLoopKey`'s arrow arm
 (`01M8Y1HC0`, 8c8afc7); `PixelSession.Config.arrows_to_control` deleted (`01M8Y1HC3`, f9ddd8e); the scripted terminal
 test (`01M8Y1HC4`, 43398cc); `prism_tree_key` and `rawArrowsOnKey`, `PRISM_ABI_MINOR` 9 (`01M8Y1HC6`, 709070a);
@@ -1285,6 +1284,14 @@ and keeps them; it should decline what it does not use. A `raw_arrows` program (
 - Browser and desktop: the existing arrow tests (a Slider steps, a Button's declined arrow moves focus, the
   text-edge pair) pass unchanged with the option gone; they are the regression net for the move.
 - `grep -rn arrows_to_control src` and `grep -rn rawArrowsOnKey src` find nothing; in `docs` only history remains.
+
+## Style overrides
+
+`Control.style` (`core.Style`: `fg`, `bg`, `elevation`, each null for "the theme's") overrides one control's appearance. The dispatch wrappers resolve it, not each control: `Control.render` installs `style.themed(base)` as `s.theme` for the call (`base` is `s.styled_over orelse s.theme`, so a child starts from the base again) and then `Surface.fillDefaultBg`s the rect when `bg` is set; `Control.paint` hands the paint body `style.themed(theme)`, and `paintNode` fills a native node's `style.bg` first. A control reads `theme.fg` / `theme.bg` as always and the override arrives through it; content ink goes through `Theme.ink(cue)` (accent when lit, `hover` when hovered, else `fg`), pixel `PixelPainter.contentInk`. Elevation cannot ride the theme (each bevel site has its own default): sites read `style.elevationOr(default)`. Nothing reads `elevation` yet: it is honoured starting with S2, which migrates the elevation fields; until then setting it changes nothing, and an elevation-only style builds no themed copy (`Style.hasColors` gates the wrappers).
+
+No cascade: a style applies to the control it is set on and to the parts it builds itself, never to children the app supplied (a GroupBox's child, a StackPanel's children). A `bg` still shows behind content because the container painted its surface; the content's ink does not change. A composite hands its style to its own parts with `renderAs` / `paintAs`. `style_census_test.zig` checks that fg and bg are visible per control and that a styled container leaves its content alone; its `known_gaps` list shrinks as controls move onto the style.
+
+A whole subtree in another look is a scope, `Themed { control, child, palette }` (`controls/decorators/themed.zig`), where `palette` is a `core.Palette`: the eight colour tokens only. The scope is the outer theme with those colours (`Palette.over`); `pixel` and `density` and any other non-colour field stay the outer theme's, so a scope changes colours, never the drawing mode or metrics (themes are universal). `Themed.render` installs that value as `s.theme` (clearing `s.styled_over`) for its child, restores both, then `fillDefaultBg`s its rect with the scope's `bg`; for the pixel walk `VTable.scope_theme(node, outer) Theme` returns the same value and `paintNode` hands it to the node's children instead of the theme it was given. A control's own `style` still wins inside, and a nested scope replaces the outer one's colours. A `style` on the `Themed` itself has no effect.
 
 ## Known omissions (called out so they're not surprises)
 

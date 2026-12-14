@@ -698,7 +698,7 @@ test "cabi: NIT -- tree_key Tab on an empty focus ring reports consumed=0" {
     try testing.expectEqual(@as(u8, 0), consumed);
 }
 
-test "cabi: prism_tree_key routes an arrow through the control first, then the ring (01M8Y1HC6)" {
+test "cabi: prism_tree_key offers an arrow to the focused control only; a decline is 0 and moves no focus (01M9VBGEE)" {
     var tree = ts.tree();
     defer tree.deinit();
     const t = ts.treePtr(&tree);
@@ -714,44 +714,42 @@ test "cabi: prism_tree_key routes an arrow through the control first, then the r
     const cl = cabi.nodeOf(list).?.control();
     const cb = cabi.nodeOf(b).?.control();
     const cf = cabi.nodeOf(field).?.control();
-    var consumed: u8 = 0;
+    var consumed: u8 = 1;
 
-    // A Button declines every arrow: Down moves focus to the List, and says so.
+    // A Button declines every arrow: 0, and focus stays.
     try testing.expect(ca.focused);
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.arrow_down)), &consumed));
-    try testing.expectEqual(@as(u8, 1), consumed);
-    try testing.expect(cl.focused and !ca.focused);
-    // The List keeps Down (cursor 0 -> 1), and at its last row keeps it still: focus stays.
+    try testing.expectEqual(@as(u8, 0), consumed);
+    try testing.expect(ca.focused and !cl.focused);
+    // Tab moves to the List (the twin: the ring can move). The List keeps Down (cursor 0 -> 1), and at its last row
+    // keeps it still: focus stays.
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.tab)), &consumed));
+    try testing.expect(cl.focused);
     consumed = 0;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.arrow_down)), &consumed));
     try testing.expectEqual(@as(u8, 1), consumed);
-    try testing.expect(cl.focused);
     consumed = 0;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.arrow_down)), &consumed));
     try testing.expectEqual(@as(u8, 1), consumed);
     try testing.expect(cl.focused); // the edge keeps the arrow
-    // The List declines Right, so the ring moves forward to B; Up from B walks back to the List.
-    consumed = 0;
+    // The List declines Right: 0, focus stays on the List.
+    consumed = 1;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.arrow_right)), &consumed));
-    try testing.expectEqual(@as(u8, 1), consumed);
-    try testing.expect(cb.focused);
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.arrow_up)), &consumed));
-    try testing.expect(cl.focused);
-    // A single-line TextInput keeps Left at the caret's edge (focus stays) and declines Up (the ring moves).
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.arrow_right)), &consumed)); // List -> B
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.arrow_right)), &consumed)); // B -> field
+    try testing.expectEqual(@as(u8, 0), consumed);
+    try testing.expect(cl.focused and !cb.focused);
+    // A single-line TextInput keeps Left at the caret's edge and declines Up (0, focus stays).
+    try testing.expect(tree.ring.focus(cf));
     try testing.expect(cf.focused);
     consumed = 0;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.arrow_left)), &consumed));
     try testing.expectEqual(@as(u8, 1), consumed);
-    try testing.expect(cf.focused);
-    consumed = 0;
+    consumed = 1;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.arrow_up)), &consumed));
-    try testing.expectEqual(@as(u8, 1), consumed);
-    try testing.expect(cb.focused);
+    try testing.expectEqual(@as(u8, 0), consumed);
+    try testing.expect(cf.focused);
 }
 
-test "cabi: prism_tree_key answers 0 for an arrow on an empty ring (nothing to move focus to)" {
+test "cabi: prism_tree_key answers 0 for an arrow on an empty ring (nothing focused to offer it to)" {
     var tree = ts.tree();
     defer tree.deinit();
     const t = ts.treePtr(&tree);
@@ -2926,6 +2924,7 @@ test "ContextMenu cascade: a 3-level menu builds the right tree and on_invoke re
 
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, root, 40, 20));
     try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_open(root, 2, 2));
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_move(root, 1)); // opened without the keyboard: nothing highlighted, Down lands on the first row
 
     // root.highlight starts on "File" (first selectable) -- open its submenu.
     const file_sub = generated.prism_contextmenu_open_submenu(root, null, 0).?;
@@ -2980,6 +2979,7 @@ test "prism_tree_semantic projects tree.overlay: an open menu and its cascade fl
     const menu = generated.prism_contextmenu_new(t, &items, items.len).?;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, btn, 40, 20));
     try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_open(menu, 1, 1));
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_move(menu, 1)); // a pointer open highlights nothing: Down lands on "File"
     _ = generated.prism_contextmenu_open_submenu(menu, null, 0).?; // "File" -> its child, above the root menu
 
     const Scan = struct { layers: usize = 0, keys_at: usize = 0, names: [8][]const u8 = undefined, n: usize = 0 };
@@ -3038,6 +3038,7 @@ test "ContextMenu cascade: reopening the branch already open returns the SAME ch
     const root = generated.prism_contextmenu_new(t, &items, items.len).?;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, root, 40, 20));
     try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_open(root, 0, 0));
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_move(root, 1)); // opened without the keyboard: nothing highlighted, Down lands on the first row
     const first = generated.prism_contextmenu_open_submenu(root, null, 0).?;
     const second = generated.prism_contextmenu_open_submenu(root, null, 0).?;
     try testing.expectEqual(first, second);
@@ -3146,6 +3147,7 @@ test "ContextMenu cascade: per-child cap attenuation is baked in at construction
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, root, 40, 20));
     const held5 = [_]u16{5};
     try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_open(root, 0, 0));
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_move(root, 1)); // opened without the keyboard: nothing highlighted, Down lands on the first row
     const child = generated.prism_contextmenu_open_submenu(root, &held5, held5.len).?;
     var out_fired: u8 = 0;
     // Holding cap 5 (the branch's own cap, NOT 9) still can't fire "Over" -- it was attenuated to no cap.
@@ -3167,6 +3169,7 @@ test "ContextMenu cascade: a REOPENED child keeps its Node-owned control fields 
     const root = generated.prism_contextmenu_new(t, &items, items.len).?;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, root, 40, 20));
     try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_open(root, 0, 0));
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_move(root, 1)); // opened without the keyboard: nothing highlighted, Down lands on the first row
     const child = generated.prism_contextmenu_open_submenu(root, null, 0).?;
     // A binding adopts the child once (c-abi.md §9b): a name, a user pointer, a caller action.
     try testing.expectEqual(PRISM_OK, cabi.prism_control_set_name(child, "Sub", 3));
@@ -3201,6 +3204,7 @@ test "ContextMenu cascade child and the Repl-owned popup are born parented -- no
     const root = generated.prism_contextmenu_new(t, &items, items.len).?;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, root, 40, 20));
     try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_open(root, 0, 0));
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_move(root, 1)); // opened without the keyboard: nothing highlighted, Down lands on the first row
     const child = generated.prism_contextmenu_open_submenu(root, null, 0).?;
     const kids = [_]?*PrismControl{child};
     try testing.expect(generated.prism_stackpanel_new(t, 0, &kids, kids.len) == null);
@@ -3238,6 +3242,7 @@ test "ContextMenu: a highlight move alone repaints -- the entry's own invalidati
     const menu = generated.prism_contextmenu_new(t, &items, items.len).?;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, base, 20, 6));
     try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_open(menu, 2, 1));
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_move(menu, 1)); // opened without the keyboard: nothing highlighted, Down lands on the first row
     var painted: u8 = 0;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame(t, &painted));
     try testing.expectEqual(@as(u8, 1), painted);
@@ -3308,6 +3313,7 @@ test "ContextMenu owns the keyboard as the top overlay entry: Down/Right/Enter/E
     try testing.expectEqual(PRISM_OK, cabi.prism_control_set_user(root, &fired));
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, base_btn, 40, 20));
     try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_open(root, 2, 2));
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_move(root, 1)); // opened without the keyboard: nothing highlighted, Down lands on the first row
     var consumed: u8 = 0;
     const key = struct {
         fn press(tt: ?*PrismTree, k: u32) !u8 {
@@ -5634,6 +5640,55 @@ test "prism_tree_set_context_synthesis(0): a host sending kind 5 and the seconda
     try testing.expectEqual(@as(usize, 1), RowCtx.n);
 }
 
+/// A row-context callback that opens `OpenFromCtx.menu` the way a C host does: a plain `prism_contextmenu_open`.
+const OpenFromCtx = struct {
+    var menu: ?*PrismControl = null;
+    fn cb(_: ?*PrismControl, _: u32, x: u16, y: u16, _: ?*anyopaque) callconv(.c) void {
+        _ = generated.prism_contextmenu_open(menu, x, y);
+    }
+    fn highlight() ?usize {
+        return cabi.nodeOf(menu).?.bodyOf(.contextmenu).?.highlight;
+    }
+};
+
+test "prism_contextmenu_open from a row-context callback carries the request's source: the Menu key opens on the first item, a pointer request on none (fix-menus 3)" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const h = (try tvNew(t, &.{})).?;
+    const items = [_]generated.PrismMenuItemDesc{
+        .{ .label_ptr = "Copy", .label_len = 4, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 },
+        .{ .label_ptr = "Paste", .label_len = 5, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 },
+    };
+    OpenFromCtx.menu = generated.prism_contextmenu_new(t, &items, items.len).?;
+    defer OpenFromCtx.menu = null;
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_on_context(h, OpenFromCtx.cb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 30, 10));
+    var focus = [_]?*PrismControl{h};
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &focus, 1));
+
+    // The key path (Menu key) is a keyboard request: the callback's plain open highlights row 0.
+    var consumed: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.context_menu)), &consumed));
+    try testing.expectEqual(@as(u8, 1), consumed);
+    try testing.expectEqual(@as(?usize, 0), OpenFromCtx.highlight());
+    try testing.expect(cabi.nodeOf(OpenFromCtx.menu).?.tree.pending_context_source == null); // cleared after the callback
+
+    // Close and reopen from a pointer request: nothing highlighted.
+    cabi.nodeOf(OpenFromCtx.menu).?.bodyOf(.contextmenu).?.close(); // the model close (no C export)
+    var flags: u32 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, h, 120, 140, PRISM_THEME_NATIVE));
+    try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_CONTEXT, BTN_PRIMARY, 0, 10, tvRowY(h, 1), &flags));
+    try testing.expect(flags & PF_CONSUMED != 0);
+    try testing.expect(cabi.nodeOf(OpenFromCtx.menu).?.bodyOf(.contextmenu).?.layer != null);
+    try testing.expectEqual(@as(?usize, null), OpenFromCtx.highlight());
+
+    // A plain open outside any callback is a pointer open.
+    cabi.nodeOf(OpenFromCtx.menu).?.bodyOf(.contextmenu).?.close(); // the model close (no C export)
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_open(OpenFromCtx.menu, 1, 1));
+    try testing.expectEqual(@as(?usize, null), OpenFromCtx.highlight());
+}
+
 test "TableView context, the Menu-key chord through prism_tree_key: the cursor's data row at its shown bottom-left" {
     var tree = ts.tree();
     defer tree.deinit();
@@ -6685,6 +6740,7 @@ test "pixel seam: a root menu opened from C cascades its submenu in PIXELS (01M9
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px_opts(t, panel, 640, 480, &o));
     // Opened BEFORE any frame has measured the menu in the tree: its own last_ctx is still unset.
     try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_open(menu, 40, 40));
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_move(menu, 1)); // a pointer open highlights nothing
     const sub = generated.prism_contextmenu_open_submenu(menu, null, 0).?;
     var painted: u8 = 0;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame_px(t, &painted)); // the entries are arranged at their pushed rects

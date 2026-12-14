@@ -97,8 +97,8 @@ DOM focus follows it.**
    never shown). A hover or a leave does not retire it. A range input's change becomes
    focus on its node (skipped when it already holds it, or took it from the previous step of the same generation: the first step's arrow retires the generation, and a second step before the next frame must not be refused as stale) and one translated arrow key, so the control's own key
    path moves the value: Right or Left, Up or Down for a vertical scroll bar (the stream names the axis;
-   its value grows downward and it declines Left and Right, which would move focus), Home or End at an end. The browser
-   host offers an arrow key to the focused control before the ring does (`FocusRing.handleArrow`); a text field that declines an arrow at its edge keeps it (Left and Right always, Up and Down too for a TextArea, the only control that answers `VTable.text_multiline`) instead of letting it move focus away.
+   its value grows downward and it declines Left and Right), Home or End at an end. The browser
+   host offers an arrow key to the focused control (`FocusRing.handleArrow`); an arrow never moves focus (Tab and Shift+Tab do), so one the control declines is answered `declined` and the page leaves its default alone. A text field that declines an arrow at its edge keeps it (Left and Right always, Up and Down too for a TextArea, the only control that answers `VTable.text_multiline`). A radio group is one Tab stop and its arrows select within it; the mirror names each radio (`role=radio`, `aria-checked`) but has no group node, so no `radiogroup` role or roving tabindex is emitted (the semantic wire carries no group).
    `set_value`, `scroll` and `text` have no assistive-technology event and are reached through focus and
    keys.
 
@@ -315,7 +315,7 @@ through `activate_at` (a TreeView row) offers no verb, so a reader operates it b
   Chromium via CDP `Accessibility.getFullAXTree`, Firefox via Playwright's `ariaSnapshot`, which is the ARIA name
   and role rules applied to the DOM, not Firefox's native tree: Playwright's Firefox exposes none): the computed
   roles and names of the demo's controls and the absence of the canvas; the Slider a range whose value follows the
-  module; focus in the tree following Tab; the opened context menu a `menu` of `menuitem`s with focus inside it. Each `menuitem` element's rect lies on its painted row.
+  module; focus in the tree following Tab; the opened context menu a `menu` of `menuitem`s, focus on its first item when the keyboard opened it and on the `menu` container (tabindex -1) when the pointer did, nothing being highlighted. Each `menuitem` element's rect lies on its painted row.
   Sabotage: a wrong role, a dropped name, a wrong range scale, no focus hand-off, a menu left a `list`, a menu row
   that cannot take focus. The Slider is asserted in its own units (0..100; the element's value equals its
   `aria-valuetext`); the DevTools `valuetext` and the ARIA snapshot are not asserted as text, which is the instruments and

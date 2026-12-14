@@ -7,6 +7,8 @@ pub const TextBlock = @import("text_block.zig").TextBlock;
 pub const Button = @import("button.zig").Button;
 pub const Checkbox = @import("checkbox.zig").Checkbox;
 pub const List = @import("list.zig").List;
+pub const Copy = @import("copy.zig").Copy; // List / TableView / TreeView copy mode
+pub const OnCopied = @import("copy.zig").OnCopied;
 // ── new controls (append-only; orchestrator may union-merge) ──────────────────────────────────────
 pub const TextInput = @import("text_input.zig").TextInput;
 pub const TextInputTyped = @import("text_input.zig").TextInputTyped;
@@ -60,6 +62,7 @@ pub const MAX_TILE_PEERS = panels.MAX_TILE_PEERS;
 
 const decorators = @import("decorators/decorators.zig");
 pub const Border = decorators.Border;
+pub const Themed = decorators.Themed;
 // ── long-tail controls (append-only; orchestrator may union-merge) ────────────────────────────────
 pub const Separator = @import("separator.zig").Separator;
 pub const NumericUpDown = @import("numeric_up_down.zig").NumericUpDown;
@@ -142,6 +145,7 @@ test {
     std.testing.refAllDecls(@This()); // every exported control, so a control the lists below forget (Mount, Rebar) still runs its tests
     _ = @import("box_chrome.zig");
     _ = @import("scroll_cursor.zig");
+    _ = @import("copy.zig");
     _ = @import("line_ring.zig");
     _ = @import("sem_items.zig");
     _ = @import("frame_glyphs.zig");
@@ -187,6 +191,7 @@ test {
     _ = @import("spinner.zig");
     _ = @import("tier_glyphs_test.zig");
     _ = @import("focus_cue_test.zig");
+    _ = @import("style_census_test.zig");
     _ = @import("calendar.zig");
     _ = @import("date_picker.zig");
     _ = @import("time_picker.zig");

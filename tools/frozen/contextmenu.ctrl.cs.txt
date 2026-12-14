@@ -148,6 +148,7 @@ public sealed class ContextMenu : Control, IIndexInvoked
         return fired != 0;
     }
 
+    /// <summary>The highlighted row, or <c>uint.MaxValue</c> when nothing is (a menu opened without the keyboard).</summary>
     public unsafe uint Highlight
     {
         get

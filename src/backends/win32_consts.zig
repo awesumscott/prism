@@ -99,6 +99,7 @@ pub const VK_UP: usize = 0x26;
 pub const VK_RIGHT: usize = 0x27;
 pub const VK_DOWN: usize = 0x28;
 pub const VK_DELETE: usize = 0x2E;
+pub const VK_INSERT: usize = 0x2D;
 pub const WS_EX_TOOLWINDOW: u32 = 0x00000080; // no taskbar entry / no Alt-Tab slot — a transient flyout shell
 pub const TPM_RIGHTBUTTON: u32 = 0x0002; // track right-clicks too (only a menu with `right_button_activates` passes it)
 pub const TPM_RETURNCMD: u32 = 0x0100; // block and return the chosen command id instead of posting WM_COMMAND

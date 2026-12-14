@@ -40,6 +40,7 @@ pub const Color = core.Color;
 pub const Cell = core.Cell;
 pub const MAX_CLUSTER_BYTES = core.MAX_CLUSTER_BYTES;
 pub const Surface = core.Surface;
+pub const Style = core.Style; // per-control appearance override (`Control.style`); no cascade into content
 pub const Instant = core.Instant; // opaque monotonic frame time (microseconds, unspecified origin); `fromMicros` is the one mint
 pub const Duration = core.Duration; // `Instant.since` result; `us()`/`ms()`
 pub const Tick = core.Tick; // what a host hands `on_tick`: `{ now: Instant }`
@@ -142,6 +143,8 @@ pub const TextBlock = controls.TextBlock;
 pub const Button = controls.Button;
 pub const Checkbox = controls.Checkbox;
 pub const List = controls.List;
+pub const Copy = controls.Copy; // `List.copy` / `TableView.copy` / `TreeView.copy`: selection, off, or a custom writer
+pub const OnCopied = controls.OnCopied;
 // ── new controls (append-only; orchestrator may union-merge) ──────────────────────────────────────
 pub const TextInput = controls.TextInput;
 pub const TextInputTyped = controls.TextInputTyped;
@@ -161,6 +164,7 @@ pub const GridPos = controls.GridPos;
 pub const MAX_GRID_TRACKS = controls.MAX_GRID_TRACKS;
 pub const GridChildAttrs = controls.GridChildAttrs; // per-child margin attrs for Grid
 pub const Border = controls.Border;
+pub const Themed = controls.Themed; // explicit theme scope for a subtree (replaces the whole theme under it)
 // container controls: a titled frame, a tabbed page container, and a clipping scroll viewport
 pub const Mount = controls.Mount; // stable one-child mount point — swap a subtree behind a captured pointer
 pub const GroupBox = controls.GroupBox;

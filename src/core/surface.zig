@@ -28,6 +28,9 @@ pub const Surface = struct {
     /// stated the other way: a render surface that no windowed harness ever configures should paint as a
     /// focus owner, not silently suppress every cue.
     host_focused: bool = true,
+    /// The base theme while `Control.render` has a styled theme installed in `theme` (null otherwise). A
+    /// control rendered inside a styled parent starts from this base again, so a style never leaks down.
+    styled_over: ?*const theme_mod.Theme = null,
     /// Vertical origin offset for row-band rendering. When non-zero, `set(x, y, c)` and `at(x, y)`
     /// translate `y` by subtracting `origin_y` before the bounds check and cell index. A write to
     /// row `origin_y` lands at row 0 in `cells`; rows before `origin_y` wrap to huge values and are
@@ -44,6 +47,22 @@ pub const Surface = struct {
     }
     pub fn deinit(self: *Surface, alloc: std.mem.Allocator) void {
         alloc.free(self.cells);
+    }
+    /// Every cell of `r` whose bg is still `.default` takes `bg` (a selected row's accent fill is not
+    /// `.default` and stays). Clipped to the surface.
+    pub fn fillDefaultBg(self: *Surface, r: @import("geometry.zig").Rect, bg: Color) void {
+        var y: u16 = r.y;
+        const y_end = r.y +| r.h;
+        while (y < y_end) : (y += 1) {
+            var x: u16 = r.x;
+            const x_end = r.x +| r.w;
+            while (x < x_end) : (x += 1) {
+                const ty = y -% self.origin_y;
+                if (x >= self.w or ty >= self.h) continue;
+                const c = &self.cells[@as(usize, ty) * self.w + x];
+                if (c.bg == .default) c.bg = bg;
+            }
+        }
     }
     pub fn set(self: *Surface, x: u16, y: u16, c: Cell) void {
         const ty = y -% self.origin_y; // wrapping: rows before origin_y become huge ⇒ clipped
@@ -258,4 +277,18 @@ test "rowGlyphs: skips a wide glyph's continuation, shows controls (C0, DEL, C1)
     try testing.expectEqualStrings("a", g.next().?);
     try testing.expect(g.next() != null); // the blank last cell
     try testing.expect(g.next() == null);
+}
+
+test "Surface.fillDefaultBg: only default-bg cells in the rect take the colour, clipped to the surface" {
+    var s = try Surface.init(std.testing.allocator, 4, 3);
+    defer s.deinit(std.testing.allocator);
+    var accent = Cell{};
+    accent.bg = .yellow;
+    s.set(1, 1, accent);
+    s.fillDefaultBg(.{ .x = 1, .y = 1, .w = 10, .h = 10 }, .blue); // overshoots the surface
+    try std.testing.expectEqual(Color.blue, s.at(2, 1).bg);
+    try std.testing.expectEqual(Color.blue, s.at(3, 2).bg);
+    try std.testing.expectEqual(Color.yellow, s.at(1, 1).bg); // not default: kept
+    try std.testing.expectEqual(Color.default, s.at(0, 1).bg); // outside the rect
+    try std.testing.expectEqual(Color.default, s.at(2, 0).bg);
 }

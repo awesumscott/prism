@@ -26,6 +26,7 @@ pub const PreeditCursor = @import("../text/edit.zig").PreeditCursor;
 const pointer = @import("../input/pointer.zig");
 const LayoutContext = @import("layout.zig").LayoutContext;
 const Theme = @import("theme.zig").Theme;
+const Style = @import("style.zig").Style;
 const Color = @import("cell.zig").Color;
 const DEC_MAX = @import("buf.zig").DEC_MAX;
 const decimalPadded = @import("buf.zig").decimalPadded;
@@ -439,6 +440,9 @@ pub const Control = struct {
     // `align(8)` keeps Control at least as aligned as any parent control struct (which may hold 8-byte
     // fields), so `@fieldParentPtr` from a `*Control` is valid where pointers are 4 bytes (wasm32).
     vtable: *const VTable align(8),
+    /// Per-instance appearance override; see `Style`. Applies to this control and the parts it builds, never
+    /// to app-supplied content.
+    style: Style = .{},
     desired: Size = .{},
     rect: Rect = .{},
     // Dirty flags consumed by the frame loop (start dirty so the first frame lays out + paints).
@@ -573,6 +577,11 @@ pub const Control = struct {
         render: *const fn (*const Control, s: *Surface) void,
         /// The child controls, for tree walks (semantic projection, hit-testing). Leaves return `&.{}`.
         children: *const fn (*Control) []const *Control,
+        /// THEME SCOPE (`Themed`): the theme this node's children are painted with: `outer` (the theme the node was
+        /// given) with the scope's colours; non-colour fields (`pixel`, `density`) stay `outer`'s. `paintNode`
+        /// keeps the value for the node's children; the cell `render` of the same node builds the same value itself.
+        /// null (default): children get the theme as given.
+        scope_theme: ?*const fn (*const Control, outer: *const Theme) Theme = null,
         /// How the native (USER32) backend realizes this control: `.none` (default) for a LAYOUT-ONLY panel/decorator that only positions
         /// its children (nothing of its own; the backend descends into them); `.widget` for a control that maps to a native widget, carrying
         /// the fn that builds its `NativeWidget` descriptor; `.owner_draw` for a COMPOSITE that draws its own cells but has no native mapping,
@@ -602,6 +611,22 @@ pub const Control = struct {
         /// and no render pass in between; a Checkbox answers from its own state. `null` (default) ⇒ the
         /// plain `sem_state.checked` (Button's armed/pressed affordance, Accordion's expanded flag).
         semChecked: ?*const fn (*const Control) bool = null,
+        /// The identity of the radio group this control belongs to (RadioButton: its shared `Signal(usize)`), or
+        /// null for a control in none. The `FocusRing` makes the members it holds ONE Tab stop (the checked one,
+        /// or the first when none is) and moves among them on an arrow, selecting as it goes; `semChecked` is
+        /// the checked answer it reads.
+        radioGroup: ?*const fn (*const Control) ?*const anyopaque = null,
+        /// Sibling of `radioGroup`: select this member (RadioButton: its own cap-checked toggle with its `invoke_caps`, as its
+        /// keystroke does). The `FocusRing` calls it on the member an arrow lands on, so the input layer names no concrete control
+        /// and sends no synthetic key. A member without it is moved to but not selected.
+        radioSelect: ?*const fn (*Control) void = null,
+        /// ON A CONTAINER whose children are a roving-focus group (a ToolBar: the WAI-ARIA toolbar pattern): the
+        /// `FocusRing` makes the container's children it holds ONE Tab stop, the one this answers, and moves among them on
+        /// Left/Right/Home/End without selecting. Called with a child, it records that child as the current one (the ring does
+        /// so whenever it lands focus on a child); called with null, it only answers. The answer is null before any child has
+        /// been focused (the ring then uses the first focusable child). Children are found through `Control.parent`, which
+        /// `measure` wires.
+        roving: ?*const fn (self: *Control, entered: ?*Control) ?*Control = null,
         /// The control's semantic `name`, read live at every projection walk instead of the plain `name`
         /// field — the SAME "no stored copy to go stale" shape `semanticValue` uses, for a control whose
         /// displayed identity derives from ANOTHER field a host mutates directly with no setter (Tooltip's
@@ -668,7 +693,7 @@ pub const Control = struct {
         /// Whether this text control is MULTI-LINE right now (Enter inserts a line break and Up/Down move the caret
         /// between lines). The arrow rule (`FocusRing.handleArrow`) keeps
         /// Up/Down in such a field when it declines them at its first or last line, as a native multi-line field does,
-        /// where a single-line one lets them move focus. Null reads as single-line; read live (TextInput's flag is set
+        /// where a single-line one declines them (no arrow moves focus). Null reads as single-line; read live (TextInput's flag is set
         /// after init).
         text_multiline: ?*const fn (*const Control) bool = null,
         /// Where this control SHOWS its children, when that is not where it arranged them: the children's
@@ -752,8 +777,40 @@ pub const Control = struct {
         // so a rebuilt/retemplated subtree re-establishes the links the next pass.
         for (self.vtable.children(self)) |child| child.parent = self;
     }
+    /// Draw this control. Its `style` becomes the effective theme for the call (`Style.themed` over the base
+    /// theme, `s.styled_over orelse s.theme`) and is restored after, so nothing leaks into the content it
+    /// renders (no cascade; design 2026-12-14 §1). A set `bg` then fills the rect's still-default cells.
     pub fn render(self: *const Control, s: *Surface) void {
+        self.renderAs(s, .{});
+    }
+    /// `render` with `extra` laid over this control's own style (`Style.over`): the one way a style travels
+    /// from a composite to a part it built itself.
+    pub fn renderAs(self: *const Control, s: *Surface, extra: Style) void {
+        const st = extra.over(self.style);
+        const base = s.styled_over orelse s.theme;
+        if (!st.hasColors()) {
+            const saved = .{ s.theme, s.styled_over };
+            defer {
+                s.theme = saved[0];
+                s.styled_over = saved[1];
+            }
+            s.theme = base;
+            s.styled_over = null;
+            self.vtable.render(self, s);
+            return;
+        }
+        var themed = st.themed(base);
+        const saved = .{ s.theme, s.styled_over };
+        defer {
+            s.theme = saved[0];
+            s.styled_over = saved[1];
+        }
+        s.theme = &themed;
+        s.styled_over = base;
         self.vtable.render(self, s);
+        s.theme = saved[0];
+        s.styled_over = saved[1];
+        if (st.bg) |bg| s.fillDefaultBg(self.rect, bg);
     }
     /// The control's actions: the `actions` field if set, else what `vtable.derivedActions` derives (if anything).
     /// Every reader of a control's actions (the projection, `invokeAction`, `verbHeld`) goes through here.
@@ -794,8 +851,17 @@ pub const Control = struct {
     /// Invoke the optional pixel-paint vtable. PRECONDITION: `hasPaint()` is true (the dispatcher checks).
     /// `painter` is a `*render.pixel_surface.PixelPainter` erased to `*anyopaque` (the `core`↔`render`
     /// import break); the control's `paint` body restores it. `rect` is the arranged PIXEL rect.
+    /// The vtable is handed the effective theme (`Style.themed(theme)`); content children are painted by the
+    /// caller with the unstyled `theme`, so a style never cascades.
     pub fn paint(self: *const Control, painter: *anyopaque, rect: Rect, theme: *const Theme) void {
-        self.vtable.paint.?(self, painter, rect, theme);
+        self.paintAs(painter, rect, theme, .{});
+    }
+    /// `paint` with `extra` laid over this control's own style: for a composite's own parts.
+    pub fn paintAs(self: *const Control, painter: *anyopaque, rect: Rect, theme: *const Theme, extra: Style) void {
+        const st = extra.over(self.style);
+        if (!st.hasColors()) return self.vtable.paint.?(self, painter, rect, theme);
+        const themed = st.themed(theme);
+        self.vtable.paint.?(self, painter, rect, &themed);
     }
     /// Hand the IME composition to this control to draw at its caret (`VTable.text_preedit`). False when the
     /// control draws none.

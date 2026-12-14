@@ -716,6 +716,7 @@ const Forest = struct {
     }
     fn open(self: *Forest) !void {
         self.layer.bounds = .{ .w = 40, .h = 12 };
+        self.menu.opened_by = .keyboard;
         try self.menu.open(&self.layer, null, 1, 1);
     }
     fn view(self: *const Forest, caps: CapSet, host_focused: bool) ViewCtx {
@@ -878,6 +879,7 @@ test "forest: a cascade parent under its open child keeps its row selected but n
     var root = ContextMenu.init(&items);
     var layer = OverlayLayer{};
     layer.bounds = .{ .w = 40, .h = 12 };
+    root.opened_by = .keyboard;
     try root.open(&layer, null, 0, 0);
     root.move(1); // onto the "More" branch
     var child: ContextMenu = undefined;

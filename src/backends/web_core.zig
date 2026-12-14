@@ -99,6 +99,8 @@ pub const Translated = enum(u32) {
     handled = 1,
     /// An Escape nothing claimed: the page releases DOM focus from the canvas.
     unclaimed = 2,
+    /// An arrow no control took (arrows never move focus between controls): the page leaves its default alone.
+    declined = 3,
 };
 
 pub const Level = enum(u32) { err, warn, info, debug };
@@ -323,6 +325,7 @@ pub const WebApp = struct {
                 break :blk .handled;
             },
             .quit => .unclaimed,
+            .declined => .declined,
         };
     }
 
@@ -1267,7 +1270,7 @@ test "act: a click or a key the module consumed retires the generation too; a ho
     try testing.expectEqual(ActResult.stale, a.act(key, inv, g));
 }
 
-test "translated: a vertical ScrollBar takes Down and Up (what the mirror's range input sends) and declines Right, which would move focus" {
+test "translated: a vertical ScrollBar takes Down and Up (what the mirror's range input sends) and declines Right, which the page then keeps for itself" {
     var bar = prism.ScrollBar.initNamed("pos", .vertical);
     var btn = prism.Button.init("go", &.{});
     var items = [_]*prism.Control{ &bar.control, &btn.control };
@@ -1283,9 +1286,9 @@ test "translated: a vertical ScrollBar takes Down and Up (what the mirror's rang
     try testing.expect(ring.focused().? == &bar.control);
     try testing.expectEqual(Translated.handled, app.translated(prism.Keystroke.key(.arrow_up).toWire()));
     try testing.expectEqual(@as(f32, 0), bar.value);
-    // The page therefore never sends Right for a vertical bar: the bar declines it and focus moves on.
-    try testing.expectEqual(Translated.handled, app.translated(prism.Keystroke.key(.arrow_right).toWire()));
-    try testing.expect(ring.focused().? == &btn.control);
+    // The page therefore never sends Right for a vertical bar: the bar declines it, nothing moves and the page may use it.
+    try testing.expectEqual(Translated.declined, app.translated(prism.Keystroke.key(.arrow_right).toWire()));
+    try testing.expect(ring.focused().? == &bar.control);
 }
 
 test "pointer: a missed up the page recovers ends the gesture and clicks nothing; a real up still clicks" {
@@ -1316,7 +1319,7 @@ test "pointer: a missed up the page recovers ends the gesture and clicks nothing
     try testing.expectEqual(@as(u32, 1), act_runs);
 }
 
-test "translated: Left and Right at a text field's edge stay in the field (the arrow is not a focus move there); Up still leaves a single-line field" {
+test "translated: Left and Right at a text field's edge stay in the field (the arrow is not a focus move there); Up is declined by a single-line field" {
     var ti = prism.TextInput.init();
     var btn = prism.Button.init("go", &.{});
     var items = [_]*prism.Control{ &ti.control, &btn.control };
@@ -1332,9 +1335,9 @@ test "translated: Left and Right at a text field's edge stay in the field (the a
     try testing.expect(ring.focused().? == &ti.control);
     try testing.expectEqual(Translated.handled, app.translated(prism.Keystroke.key(.arrow_right).toWire()));
     try testing.expect(ring.focused().? == &ti.control);
-    // A single-line field has no Up or Down of its own: those still move focus.
-    try testing.expectEqual(Translated.handled, app.translated(prism.Keystroke.key(.arrow_down).toWire()));
-    try testing.expect(ring.focused().? == &btn.control);
+    // A single-line field has no Up or Down of its own: declined, and focus stays.
+    try testing.expectEqual(Translated.declined, app.translated(prism.Keystroke.key(.arrow_down).toWire()));
+    try testing.expect(ring.focused().? == &ti.control);
 }
 
 test "act: focus moves the ring to a member and refuses a non-member; with the mirror off nothing is acted" {
@@ -1396,7 +1399,7 @@ test "mirror: off runs no projection walk and answers nothing; turning it on ann
     try testing.expect(app.mirror().len > 0);
 }
 
-test "translated: an arrow steps the focused Slider; one a Button declines still moves focus" {
+test "translated: an arrow steps the focused Slider; one a Button declines is declined and moves nothing" {
     var sl = try prism.Slider.init(.{ .min = 0, .max = 100, .step = 5, .value = 0, .name = "level" });
     var btn = prism.Button.init("go", &.{});
     var items = [_]*prism.Control{ &sl.control, &btn.control };
@@ -1410,8 +1413,8 @@ test "translated: an arrow steps the focused Slider; one a Button declines still
     try testing.expectEqual(@as(f32, 5), sl.currentValue());
     try testing.expect(ring.focused().? == &sl.control);
     _ = ring.focus(&btn.control);
-    try testing.expectEqual(Translated.handled, app.translated(prism.Keystroke.key(.arrow_right).toWire()));
-    try testing.expect(ring.focused().? == &sl.control); // the Button declined: focus moved on (wrapped)
+    try testing.expectEqual(Translated.declined, app.translated(prism.Keystroke.key(.arrow_right).toWire()));
+    try testing.expect(ring.focused().? == &btn.control); // the Button declined: focus stays
     try testing.expectEqual(@as(f32, 5), sl.currentValue());
 }
 

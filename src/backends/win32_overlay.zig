@@ -60,6 +60,14 @@ pub fn trackPopupFlags(cm: *const ContextMenu) u32 {
     return w32.TPM_RETURNCMD | if (cm.right_button_activates) w32.TPM_RIGHTBUTTON else 0;
 }
 
+/// Does `cm`'s OS menu open with its first item highlighted? Only a menu opened from the keyboard (`opened_by`, set by
+/// `ContextMenu.openFor` from a Shift+F10 / Menu key request): `TrackPopupMenuEx` opens with nothing highlighted, which is what
+/// a pointer-opened menu keeps (01M9VAYHQ). The host realizes it by posting one VK_DOWN to the owner just before the modal
+/// call, which the menu loop takes as its own first Down (no owner-draw, the native menu is kept).
+pub fn preselectsFirstItem(cm: *const ContextMenu) bool {
+    return cm.opened_by == .keyboard;
+}
+
 /// Is `cm` a cascade child of a menu THIS layer already holds — i.e. does some ancestor along its
 /// `parent_menu` chain sit in the layer? That ancestor's OS menu object already contains this level, so
 /// `cm` is realized as part of it and never as a surface of its own (§3a item 2).
@@ -205,6 +213,14 @@ fn indexOf(layer: *const OverlayLayer, control: *const Control) ?usize {
     return null;
 }
 
+test "preselectsFirstItem: a keyboard-opened OS menu starts on its first item, a pointer-opened one on none (01M9VAYHQ)" {
+    const items = [_]prism.ContextMenuItem{.{ .menu_item = .{ .label = "A" } }};
+    var cm = ContextMenu.init(&items);
+    try std.testing.expect(!preselectsFirstItem(&cm));
+    cm.opened_by = .keyboard;
+    try std.testing.expect(preselectsFirstItem(&cm));
+}
+
 test "trackPopupFlags: TPM_RIGHTBUTTON follows right_button_activates (01M9SY30V)" {
     const items = [_]prism.ContextMenuItem{.{ .menu_item = .{ .label = "A" } }};
     var cm = ContextMenu.init(&items);
@@ -253,7 +269,7 @@ test "cascade-child subsumption is by LINEAGE, not stack position (§3a item 2)"
 
     var layer = OverlayLayer{};
     layer.bounds = .{ .w = 40, .h = 20 };
-    try root.open(&layer, null, 0, 0);
+    try root.openFor(&layer, null, .{ .x = 0, .y = 0, .source = .keyboard });
     try testing.expect(root.openSubmenu(&child, &child_buf, &layer, root.control.rect, .{ .w = 40, .h = 20 }, .{}));
 
     // The child is subsumed into its parent's ONE OS menu object; the root is its own surface.
@@ -291,7 +307,7 @@ test "subsumption walks the WHOLE lineage: a grandchild of a layer-held root is 
 
     var layer = OverlayLayer{};
     layer.bounds = bounds;
-    try root.open(&layer, null, 0, 0);
+    try root.openFor(&layer, null, .{ .x = 0, .y = 0, .source = .keyboard });
     try testing.expect(root.openSubmenu(&c1, &b1, &layer, root.control.rect, bounds, .{}));
     try testing.expect(c1.openSubmenu(&c2, &b2, &layer, c1.control.rect, bounds, .{}));
     try testing.expectEqual(Realization.subsumed, realizationOf(&layer, &c2.control));

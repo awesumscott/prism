@@ -26,6 +26,26 @@ pub const ColorToken = enum {
     bevel_dark, // elevation: the shadowed edge of a raised bevel
 };
 
+/// The eight colour tokens alone: what a `Themed` scope replaces. Everything else a theme carries
+/// (`density`, `pixel`) is not a colour and is inherited from the outer theme (`over`).
+pub const Palette = struct {
+    bg: Color,
+    fg: Color,
+    accent: Color,
+    danger: Color,
+    hover: Color,
+    border: Color,
+    bevel_light: Color,
+    bevel_dark: Color,
+
+    /// `outer` with these colours; `density`, `pixel` and any other non-colour field stay `outer`'s.
+    pub fn over(self: Palette, outer: *const Theme) Theme {
+        var t = outer.*;
+        inline for (@typeInfo(Palette).@"struct".field_names) |name| @field(t, name) = @field(self, name);
+        return t;
+    }
+};
+
 /// Density: the default padding/gap a theme sets, which a control/panel may consult. The ruled default
 /// is MINIMAL (maximize the 1024×600 real estate); a theme may relax it. Carried whole from the first
 /// draft so the contract is versionable even before panels consume it.
@@ -161,8 +181,8 @@ pub fn tabStripLayout(g: ChromeGeometry, width: u32, ntabs: u32) TabStripLayout 
 /// bottom/right (a control that pops toward you — an unpressed button); `recessed` inverts that (a sunken
 /// input field, a pressed button). On a cell grid a "bevel" is the frame edges INKED in the bevel_light
 /// vs bevel_dark tokens (no half-cell shading), so the affordance reads on a 4-bit palette too. This is
-/// a PER-CONTROL field, not a Control-base one: only the bevel-drawers (Border/Button/GroupBox) have a
-/// frame to light — carrying it on every control would waste a field the way `child_attrs` would have.
+/// per-control-TYPE default, overridden per instance by `Control.style.elevation` (`Style.elevationOr`);
+/// it cannot ride the effective theme because each bevel-drawer has its own default.
 pub const Elevation = enum { flat, raised, recessed };
 
 /// The two edge colors a bevel paints, resolved from the theme's elevation tokens for an `Elevation`.
@@ -315,6 +335,17 @@ pub const Theme = struct {
     /// themes leave this null; a "native" theme sets it to a `PixelMetrics` value. The dual-mode
     /// invariant: the CELL token fields above are UNCHANGED by the presence or absence of `pixel`.
     pixel: ?PixelMetrics = null,
+
+    /// Which cues a content ink answers to; see `ink`.
+    pub const InkCue = struct { lit: bool = false, hovered: bool = false };
+
+    /// The ONE content-ink precedence: accent when `lit`; else the `hover` token when `hovered`; else `fg`
+    /// (which is the control's style override when the theme was derived by `Style.themed`).
+    pub fn ink(self: *const Theme, cue: InkCue) Color {
+        if (cue.lit) return self.accent;
+        if (cue.hovered) return self.hover;
+        return self.fg;
+    }
 
     /// The ink a control's content (label / value text) is drawn in: the accent when focus-lit, else the
     /// per-instance `override` (null = unset), else the theme foreground. The one focus-lit/content-ink rule.
@@ -473,6 +504,13 @@ test "default theme: the ruled black/green hacker identity resolves expected tok
     try testing.expectEqual(Color.red, default.color(.danger));
     try testing.expectEqual(Color.green, default.color(.border)); // visible green frames
     try testing.expectEqual(@as(u16, 0), default.density.pad); // minimal density
+}
+
+test "Theme.ink: lit beats hovered beats fg (the override)" {
+    const t = (@import("style.zig").Style{ .fg = .red }).themed(&default);
+    try testing.expectEqual(t.accent, t.ink(.{ .lit = true, .hovered = true }));
+    try testing.expectEqual(t.hover, t.ink(.{ .hovered = true }));
+    try testing.expectEqual(Color.red, t.ink(.{}));
 }
 
 test "Theme.contentInk: focus-lit wins (accent), then the override, then the theme foreground" {

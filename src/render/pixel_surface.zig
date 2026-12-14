@@ -889,6 +889,12 @@ pub const PixelPainter = struct {
         return self.ps.theme.resolveCell(c, is_bg);
     }
 
+    /// The content ink for `cue` under `theme` (accent when lit, hover when hovered, else the override or
+    /// theme `fg`): `resolveColor(theme.ink(cue), false)`, the one precedence rule.
+    pub fn contentInk(self: *const PixelPainter, theme: *const core.Theme, cue: core.Theme.InkCue) Rgba {
+        return self.resolveColor(theme.ink(cue), false);
+    }
+
     /// Resolve a theme `ColorToken` as a FOREGROUND ink (text, edges, dividers) through the pixel
     /// theme — the named-intent spelling of `resolveColor(theme.color(token), false)`, the form a
     /// paint body repeats for `.fg`/`.accent`/`.border` (and `.bg` as the selected-row ink).
@@ -1660,8 +1666,16 @@ fn paintNode(
     const node_clip = intersectRect(clip, pixelRectOf(node.rect));
     if (node_clip.w == 0 or node_clip.h == 0) return; // fully clipped away — nothing of this node shows
     const node_outer = intersectRect(outer, pixelRectOf(node.rect));
+    // A theme scope (`VTable.scope_theme`) replaces the theme for this node's children; any other node passes it on.
+    const scoped: ?core.Theme = if (node.vtable.scope_theme) |f| f(node, theme) else null;
+    const child_theme: *const core.Theme = if (scoped) |*t| t else theme;
 
     if (dispatch.paintsNative(node, theme)) {
+        // A set `style.bg` fills the node's rect before its paint body draws, but only when the body engages: a
+        // body that will not draw (`.pure` on a pixel-less theme) would leave the fill over cells a parent just
+        // flushed. A cell node needs no prefill: its `render` already put the bg in its cells
+        // (`Surface.fillDefaultBg`), and the flush below would overwrite one. Children get `theme` as given (never the node's styled one): no cascade; only a `scope_theme` node swaps it.
+        if (node.style.bg) |bg| if (node.paintEngages(theme)) ps.fillRect(node_clip, ps.theme.resolveCell(bg, true));
         // Native node: paint its OWN frame clipped to its rect, then descend. It painted no child cells,
         // so children start with ancestor_flushed = false (they rasterize/paint themselves).
         var painter = PixelPainter.initCut(ps, node_clip, node_outer);
@@ -1674,7 +1688,7 @@ fn paintNode(
         for (node.vtable.children(node)) |child| {
             // A semantic stub is a leaf only the projections walk: it renders nothing, so its rect must never flush cells.
             if (child.vtable == &core.semantic_stub_vtable) continue;
-            paintNode(child, ps, theme, adapter, dispatch, node_clip, node_outer, false);
+            paintNode(child, ps, child_theme, adapter, dispatch, node_clip, node_outer, false);
         }
     } else {
         // Cell node/subtree. Its cell `render` already painted this whole subtree's cells into
@@ -1683,7 +1697,7 @@ fn paintNode(
         if (!ancestor_flushed) adapter.flushRegion(node_clip);
         for (node.vtable.children(node)) |child| {
             if (child.vtable == &core.semantic_stub_vtable) continue;
-            paintNode(child, ps, theme, adapter, dispatch, node_clip, node_outer, true);
+            paintNode(child, ps, child_theme, adapter, dispatch, node_clip, node_outer, true);
         }
     }
 }
@@ -4322,6 +4336,53 @@ const subtree_container_vt = core.Control.VTable{
     .paint = subtree_counters.containerPaint,
     .paints_subtree = true, // the leaf signal under test
 };
+
+test "paintNode: a native node's style.bg fills its rect before its paint body; its child is not restyled" {
+    subtree_counters.reset();
+    var plain_vt = subtree_container_vt;
+    plain_vt.paints_subtree = false;
+    subtree_counters.child_ctrl = .{ .vtable = &subtree_child_vt, .rect = .{ .x = 10, .y = 0, .w = 10, .h = 20 } };
+    subtree_counters.kids[0] = &subtree_counters.child_ctrl;
+    var container = core.Control{ .vtable = &plain_vt, .rect = .{ .x = 0, .y = 0, .w = 20, .h = 20 }, .style = .{ .bg = .blue } };
+    const theme = core.Theme{ .bg = .black, .fg = .green, .accent = .yellow, .danger = .red, .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black, .pixel = .{} };
+    var ps = try PixelSurface.init(std.testing.allocator, 20, 20);
+    defer ps.deinit(std.testing.allocator);
+    var adapter = try CellAdapter.init(std.testing.allocator, &ps);
+    defer adapter.deinit(std.testing.allocator);
+    const mark: Rgba = 0xFF123456;
+    for (ps.pixels[0 .. 20 * 20]) |*px| px.* = mark;
+    paintNode(&container, &ps, &theme, &adapter, .pure, pixelRectOf(container.rect), pixelRectOf(container.rect), false);
+    try std.testing.expectEqual(ps.theme.resolveCell(.blue, true), ps.get(2, 2)); // the container's bg, painted first
+    try std.testing.expectEqual(ps.theme.resolveCell(.blue, true), ps.get(15, 15)); // under the (no-op painting) child too
+    // Unstyled: nothing is filled.
+    container.style = .{};
+    for (ps.pixels[0 .. 20 * 20]) |*px| px.* = mark;
+    paintNode(&container, &ps, &theme, &adapter, .pure, pixelRectOf(container.rect), pixelRectOf(container.rect), false);
+    try std.testing.expectEqual(mark, ps.get(2, 2));
+}
+
+test "paintNode: the style.bg prefill is skipped when the paint body will not engage (pixel-less theme)" {
+    subtree_counters.reset();
+    var plain_vt = subtree_container_vt;
+    plain_vt.paints_subtree = false;
+    subtree_counters.child_ctrl = .{ .vtable = &subtree_child_vt, .rect = .{ .x = 10, .y = 0, .w = 10, .h = 20 } };
+    subtree_counters.kids[0] = &subtree_counters.child_ctrl;
+    var node = core.Control{ .vtable = &plain_vt, .rect = .{ .x = 0, .y = 0, .w = 20, .h = 20 }, .style = .{ .bg = .blue } };
+    var theme = core.Theme{ .bg = .black, .fg = .green, .accent = .yellow, .danger = .red, .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black };
+    try std.testing.expect(!node.paintEngages(&theme));
+    var ps = try PixelSurface.init(std.testing.allocator, 20, 20);
+    defer ps.deinit(std.testing.allocator);
+    var adapter = try CellAdapter.init(std.testing.allocator, &ps);
+    defer adapter.deinit(std.testing.allocator);
+    const mark: Rgba = 0xFF123456; // stands for cells a parent just flushed
+    for (ps.pixels[0 .. 20 * 20]) |*px| px.* = mark;
+    paintNode(&node, &ps, &theme, &adapter, .pure, pixelRectOf(node.rect), pixelRectOf(node.rect), false);
+    try std.testing.expectEqual(mark, ps.get(2, 2));
+    // the same node on a pixel theme still prefills (the existing behaviour)
+    theme.pixel = .{};
+    paintNode(&node, &ps, &theme, &adapter, .pure, pixelRectOf(node.rect), pixelRectOf(node.rect), false);
+    try std.testing.expectEqual(ps.theme.resolveCell(.blue, true), ps.get(2, 2));
+}
 
 test "paintControl: a paints_subtree container is a paint LEAF — its child's paint body fires 0 times" {
     subtree_counters.reset();

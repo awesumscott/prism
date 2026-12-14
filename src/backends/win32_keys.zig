@@ -78,13 +78,17 @@ pub fn dispatch(ctx: anytype, msg: u32, wparam: usize, lparam: isize, to_top_lev
     return .pass;
 }
 
-/// The keystroke a native list's Ctrl+C reaches the control's `on_keystroke` as: the chord Ctrl+C, the one a
-/// terminal delivers, so one handler serves both projections. Only an unmodified Ctrl+C (no Shift, Alt) on a key DOWN;
-/// null for anything else. The OS ListView does nothing with Ctrl+C itself, and Ctrl+A / Ctrl+X stay the OS's.
+/// The keystroke a native list's copy chord reaches the control's `on_keystroke` as: the chord Ctrl+C or Ctrl+Insert, the
+/// ones a terminal delivers, so one handler serves both projections. Only an unmodified Ctrl+C / Ctrl+Insert (no Shift, Alt)
+/// on a key DOWN; null for anything else. The OS controls do nothing with these themselves, and Ctrl+A / Ctrl+X stay the OS's.
 pub fn listCopyChord(msg: u32, wparam: usize, mods: prism.Mods) ?prism.Keystroke {
-    if (msg != w32.WM_KEYDOWN or wparam != w32.VK_C) return null;
+    if (msg != w32.WM_KEYDOWN) return null;
     if (!mods.ctrl or mods.shift or mods.alt) return null;
-    return prism.Keystroke.with(.c, .{ .ctrl = true });
+    return switch (wparam) {
+        w32.VK_C => prism.Keystroke.with(.c, .{ .ctrl = true }),
+        w32.VK_INSERT => prism.Keystroke.with(.insert, .{ .ctrl = true }),
+        else => null,
+    };
 }
 
 /// The arrow a virtual-key code names, or null. Arrows generate no WM_CHAR, so every window procedure maps the VK itself.
@@ -282,6 +286,11 @@ test "listCopyChord: an unmodified Ctrl+C key-down is the chord Ctrl+C; every ot
     try testing.expectEqual(@as(?prism.Keystroke, null), listCopyChord(w32.WM_KEYDOWN, 0x41, ctrl)); // Ctrl+A stays the OS's
     try testing.expectEqual(@as(?prism.Keystroke, null), listCopyChord(w32.WM_KEYUP, w32.VK_C, ctrl));
     try testing.expectEqual(@as(?prism.Keystroke, null), listCopyChord(w32.WM_SYSKEYDOWN, w32.VK_C, ctrl));
+    // Ctrl+Insert is the same copy.
+    try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.with(.insert, .{ .ctrl = true })), listCopyChord(w32.WM_KEYDOWN, w32.VK_INSERT, ctrl));
+    try testing.expectEqual(@as(?prism.Keystroke, null), listCopyChord(w32.WM_KEYDOWN, w32.VK_INSERT, .{})); // plain Insert is the OS's
+    try testing.expectEqual(@as(?prism.Keystroke, null), listCopyChord(w32.WM_KEYDOWN, w32.VK_INSERT, .{ .ctrl = true, .shift = true })); // Shift+Ctrl+Insert
+    try testing.expectEqual(@as(?prism.Keystroke, null), listCopyChord(w32.WM_KEYUP, w32.VK_INSERT, ctrl));
 }
 
 const ListFake = struct {

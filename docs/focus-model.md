@@ -99,7 +99,7 @@ prism; only the window's keyboard is outside it. Consequences:
 - An entry that does not own the keys projects no focus: a key-transparent tooltip or completion popup,
   and a cascade parent under its open child.
 - Inside the key owner, `Control.focused` means what it means in the base — the entry's own cursor. A
-  ContextMenu's highlighted row is that cursor (the `TableView` cell precedent), and it also carries
+  ContextMenu's highlighted row is that cursor (the `TableView` cell precedent; a menu the pointer opened has none highlighted, so none is focused), and it also carries
   `selected`: the row stays the menu's current row while the keyboard is elsewhere (a parent under its
   child, a background window), a window-independent fact like any selection.
 - The key owner is read from the ONE function routing reads (`keyOwner`), so the projected focus cannot
@@ -199,6 +199,12 @@ rejects is a mask racing an INDEPENDENT recompute; here the competing recompute 
 out-raced.)
 
 `FocusRing.replace(items)` re-points an existing ring at a new list in one step: the current target loses the cue and item 0 gains it, so reused controls never end with two lit (`init` alone lights item 0 and clears nothing; the C ABI's `prism_tree_set_focus` uses `replace`). Shift+Tab is always the ring's, on both key channels: the translated `FocusRing.handleKey` never offers it to a `wants_tab` control, and the edge path no longer does either (Tab itself is offered to a `wants_tab` control on both).
+
+Moving between controls is Tab and Shift+Tab only (owner decision 2026-12-14, 01M9VBGEE). `FocusRing.handleArrow` offers an arrow to the focused control and never moves the ring: the control's answer is the claim, a text control keeps Left/Right (Up/Down too when `text_multiline`), and a declined arrow is not consumed, so the host may use it (`routeLoopKey` answers `LoopKey.declined`; the web host's `translated` answers `declined` and the page leaves the key's default alone; `prism_tree_key` answers 0). A radio group is one Tab stop: the ring skips every member of a group (`VTable.radioGroup`, a RadioButton's shared signal) but the checked one, or the first when none is checked; an arrow on a radio moves to the previous or next enabled radio of its group, wrapping, and selects it through `VTable.radioSelect` (the radio's own cap-checked toggle with its `invoke_caps`, not a synthetic Enter; the input layer names no concrete control). A disabled radio is never the group's stop.
+
+A toolbar is a roving-focus group (`VTable.roving`, set on the container, 01M9VBD6K): the ring finds the container through a member's `Control.parent` (wired by `measure`) and makes its children one Tab stop, the last-focused one (the ring records each landing through the hook; the first eligible child before any). Left/Right move to the previous or next eligible child, wrapping, and Home/End to the first or last, without activating; Up/Down are declined. Eligible means it takes keys and is not disabled. The children, not the container, are ring members, so a click focuses the child directly and the child draws its own cue.
+
+Both group kinds run one resolver in `focus.zig`: a member answers its group key, how the group picks its stop (checked / last-focused), its axes (radios both, toolbar horizontal), whether a move selects, whether Home/End apply, and whether it is eligible; `isTabStop`, `move` and `handleArrow` read only that. `FocusRing.isTabStop(i)` is public so a host mirroring the ring (the web projection) reads the same answer Tab uses.
 
 `unlight`/`relight` are not deleted — they keep their original, still-correct purpose (clearing and
 re-asserting the cue across a rebuild that re-initialises controls). What ends is their use as a

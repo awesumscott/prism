@@ -3152,6 +3152,9 @@ pub const Window = struct {
     /// `WM_MENUSELECT`/`WM_INITMENUPOPUP` that arrive on THIS window during it can fold the OS's
     /// highlight and cascade back into the model (§3a item 7).
     menu_session: ?*OsMenuSession = null,
+    /// Armed by `runPendingOsMenu` for a keyboard-opened menu; the root menu's `WM_INITMENUPOPUP` (a point where the menu's modal
+    /// loop is live) posts the one VK_DOWN that lands the OS highlight on the first item, then clears it (01M9VAYHQ).
+    menu_preselect: bool = false,
     /// Re-entrancy guard: the reconcile runs from `sync`, which the OS menu's own modal loop re-enters
     /// through the sync timer. One reconcile at a time.
     reconciling: bool = false,
@@ -4491,7 +4494,7 @@ pub const Window = struct {
                 var in_top = POINT{ .x = sp.x, .y = sp.y };
                 _ = ScreenToClient(self.hwnd, &in_top);
                 const row = if (ctxreq.rowFromItem(hit.item)) |r| prism.DisplayRow.at(r) else null;
-                const took = tv.requestContext(row, std.math.lossyCast(u16, in_top.x), std.math.lossyCast(u16, in_top.y));
+                const took = tv.requestContext(row, std.math.lossyCast(u16, in_top.x), std.math.lossyCast(u16, in_top.y), .pointer);
                 if (took) self.sync();
                 return took;
             },
@@ -4504,7 +4507,7 @@ pub const Window = struct {
                 _ = SendMessageW(e.hwnd, w32.TVM_HITTEST, 0, @bitCast(@intFromPtr(&hit)));
                 var in_top = POINT{ .x = sp.x, .y = sp.y };
                 _ = ScreenToClient(self.hwnd, &in_top);
-                const took = tv.requestContext(treeItemRow(e.hwnd, hit.item, tv.rowCount()), std.math.lossyCast(u16, in_top.x), std.math.lossyCast(u16, in_top.y));
+                const took = tv.requestContext(treeItemRow(e.hwnd, hit.item, tv.rowCount()), std.math.lossyCast(u16, in_top.x), std.math.lossyCast(u16, in_top.y), .pointer);
                 if (took) self.sync();
                 return took;
             },
@@ -4522,7 +4525,7 @@ pub const Window = struct {
                 var pt = POINT{ .x = a.x, .y = a.y };
                 _ = ClientToScreen(e.hwnd, &pt);
                 _ = ScreenToClient(self.hwnd, &pt);
-                const took = tv.requestContext(treeItemRow(e.hwnd, item, tv.rowCount()), std.math.lossyCast(u16, pt.x), std.math.lossyCast(u16, pt.y));
+                const took = tv.requestContext(treeItemRow(e.hwnd, item, tv.rowCount()), std.math.lossyCast(u16, pt.x), std.math.lossyCast(u16, pt.y), .keyboard);
                 if (took) self.sync();
                 return took;
             },
@@ -4540,7 +4543,7 @@ pub const Window = struct {
                 var pt = POINT{ .x = a.x, .y = a.y };
                 _ = ClientToScreen(e.hwnd, &pt);
                 _ = ScreenToClient(self.hwnd, &pt);
-                const took = tv.requestContext(if (ctxreq.rowFromItem(item)) |r| prism.DisplayRow.at(r) else null, std.math.lossyCast(u16, pt.x), std.math.lossyCast(u16, pt.y));
+                const took = tv.requestContext(if (ctxreq.rowFromItem(item)) |r| prism.DisplayRow.at(r) else null, std.math.lossyCast(u16, pt.x), std.math.lossyCast(u16, pt.y), .keyboard);
                 if (took) self.sync();
                 return took;
             },
@@ -5352,7 +5355,14 @@ pub const Window = struct {
         const pt = self.entryScreenOrigin(entry);
         self.menu_session = &session;
         const flags: UINT = overlay_plan.trackPopupFlags(cm);
+        // A menu opened from the keyboard opens on its first item (01M9VAYHQ): TrackPopupMenuEx itself opens with none. One VK_DOWN
+        // is read by the menu's modal loop as its own first Down (the native menu stays, no owner-draw). It is posted from the
+        // root's WM_INITMENUPOPUP (`onOsMenuPopup`), when the loop is live: posted before the call, a TrackPopupMenuEx that returns
+        // without running its loop would leave the key for the owner, where it would move the focused list's cursor. A
+        // pointer-opened menu posts nothing and keeps the native none-highlighted start.
+        self.menu_preselect = overlay_plan.preselectsFirstItem(cm);
         const chosen = TrackPopupMenuEx(hmenu, flags, pt.x, pt.y, self.hwnd, null);
+        self.menu_preselect = false;
         self.menu_session = null;
         if (chosen > 0) self.fireOsMenuChoice(&session, @intCast(chosen - 1));
     }
@@ -5425,6 +5435,10 @@ pub const Window = struct {
     /// cannot show that level) — the same limitation the keyboard path has always had.
     fn onOsMenuPopup(self: *Window, popup: HMENU) void {
         const session = self.menu_session orelse return;
+        if (self.menu_preselect and session.levelOf(popup) == session.root) {
+            self.menu_preselect = false;
+            _ = PostMessageW(self.hwnd, w32.WM_KEYDOWN, w32.VK_DOWN, 1);
+        }
         const site = session.siteOf(popup) orelse return;
         const parent = session.levelOf(site.owner) orelse return;
         if (site.row >= parent.items.len) return;
@@ -5868,7 +5882,7 @@ pub const Window = struct {
 
         pub fn listKey(k: ChordPump, ks: prism.Keystroke) bool {
             const e = k.win.widgetByHwnd(k.msg_hwnd) orelse return false;
-            if (e.kind != .table and e.kind != .tree) return false;
+            if (e.kind != .table and e.kind != .tree and e.kind != .listbox) return false;
             if (!e.control.takesKeys()) return false;
             if (!e.control.keystroke(ks)) return false;
             k.win.sync(); // the handler may have changed the model (a status line, a toast)
@@ -6623,7 +6637,7 @@ var g_ctx_row: ?prism.DataRow = null;
 var g_ctx_x: u16 = 0;
 var g_ctx_y: u16 = 0;
 
-fn verifyOnContext(_: *prism.Control, row: ?prism.DataRow, x: u16, y: u16, _: ?*anyopaque) void {
+fn verifyOnContext(_: *prism.Control, row: ?prism.DataRow, x: u16, y: u16, _: prism.ContextRequest.Source, _: ?*anyopaque) void {
     g_ctx_calls += 1;
     g_ctx_row = row;
     g_ctx_x = x;
@@ -6772,7 +6786,7 @@ var g_tctx_y: u16 = 0;
 var g_tree_keys: u32 = 0;
 var g_tree_last_key: ?prism.Keystroke = null;
 
-fn verifyTreeOnContext(_: *prism.Control, node: ?*prism.TreeNode, x: u16, y: u16, _: ?*anyopaque) void {
+fn verifyTreeOnContext(_: *prism.Control, node: ?*prism.TreeNode, x: u16, y: u16, _: prism.ContextRequest.Source, _: ?*anyopaque) void {
     g_tctx_calls += 1;
     g_tctx_node = node;
     g_tctx_x = x;
@@ -6783,6 +6797,18 @@ fn verifyTreeKey(_: *prism.Control, key: prism.Keystroke) bool {
     g_tree_keys += 1;
     g_tree_last_key = key;
     return true;
+}
+
+var g_copy_buf: [64]u8 = undefined;
+var g_copy_len: usize = 0;
+var g_copy_told: ?prism.clipboard.Result = null;
+fn verifyCaptureClip(_: ?*anyopaque, utf8: []const u8) prism.clipboard.Result {
+    g_copy_len = @min(utf8.len, g_copy_buf.len);
+    @memcpy(g_copy_buf[0..g_copy_len], utf8[0..g_copy_len]);
+    return .ok;
+}
+fn verifyOnCopied(_: *prism.Control, result: prism.clipboard.Result, _: ?*anyopaque) void {
+    g_copy_told = result;
 }
 
 fn verifyTreeRowRect(tree: HWND, row: usize) RECT {
@@ -7162,7 +7188,7 @@ fn vMenuSubProc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) callconv(.winapi)
             ev.popup = @ptrFromInt(@as(usize, @bitCast(lp)));
         }
         if (fx.w.menu_session) |s| {
-            if (s.levelOf(ev.popup)) |cm| ev.row = @intCast(cm.highlight);
+            if (s.levelOf(ev.popup)) |cm| ev.row = if (cm.highlight) |h| @intCast(h) else -1;
         }
         const n = fx.n_events.load(.acquire);
         if (n < fx.events.len) {
@@ -7385,6 +7411,31 @@ test "OS menu: a chosen row fires its action exactly once through the model (01M
     try testing.expectEqual(@as(u32, 0), v_cut_calls + v_paste_calls + v_sub_calls);
     try testing.expectEqual(@as(usize, 0), fx.layer.count); // the choice closed the level
     try testing.expectEqual(@as(u32, 1), fx.init_popups);
+}
+
+test "OS menu: opened from the keyboard it opens on its first item, so Enter fires it; opened by the pointer it opens on none, so Enter fires nothing (01M9VAYHQ)" {
+    // Keyboard: no key posted but Enter. The model's highlight is row 0 from the open, and Enter runs "Cut".
+    {
+        var fx: VMenuFx = undefined;
+        try vMenuSetup(&fx, "verify menu kbd open");
+        defer vMenuTeardown(&fx);
+        fx.cm.opened_by = .keyboard;
+        try vDrive(&fx, &.{w32.VK_RETURN});
+        try testing.expect(vMenuWindow(fx.tid) == null);
+        try testing.expectEqual(@as(u32, 1), v_cut_calls);
+        try testing.expectEqual(@as(u32, 0), v_copy_calls + v_paste_calls + v_sub_calls);
+        try testing.expectEqual(@as(usize, 0), fx.layer.count);
+    }
+    // Pointer: the same Enter closes the menu and fires nothing (Windows' own behaviour, kept).
+    {
+        var fx: VMenuFx = undefined;
+        try vMenuSetup(&fx, "verify menu pointer open");
+        defer vMenuTeardown(&fx);
+        try vDrive(&fx, &.{w32.VK_RETURN});
+        try testing.expect(vMenuWindow(fx.tid) == null);
+        try testing.expectEqual(@as(u32, 0), v_cut_calls + v_copy_calls + v_paste_calls + v_sub_calls);
+        try testing.expectEqual(@as(usize, 0), fx.layer.count);
+    }
 }
 
 /// Overwrite the stack below the caller with a recognisable pattern (a stand-in for the frames a real modal loop would run).
@@ -9779,6 +9830,8 @@ fn vKey(vk: usize, up: bool) INPUT_KEYBD {
 const VSendCopy = struct {
     /// Set when the window lost the foreground before the keys were due: nothing was sent and the test skips.
     var skipped = std.atomic.Value(bool).init(false);
+    /// The key sent with Ctrl: `VK_C` or `VK_INSERT`.
+    var vk: usize = w32.VK_C;
 
     fn run(hwnd: HWND) void {
         Sleep(400); // the pump is up
@@ -9789,7 +9842,7 @@ const VSendCopy = struct {
             _ = PostMessageW(hwnd, w32.WM_CLOSE, 0, 0);
             return;
         }
-        const seq = [_]INPUT_KEYBD{ vKey(w32.VK_CONTROL, false), vKey(w32.VK_C, false), vKey(w32.VK_C, true), vKey(w32.VK_CONTROL, true) };
+        const seq = [_]INPUT_KEYBD{ vKey(w32.VK_CONTROL, false), vKey(vk, false), vKey(vk, true), vKey(w32.VK_CONTROL, true) };
         _ = SendInput(seq.len, &seq, @sizeOf(INPUT_KEYBD));
         Sleep(400);
         _ = PostMessageW(hwnd, w32.WM_CLOSE, 0, 0);
@@ -9831,4 +9884,96 @@ test "a REAL Ctrl+C (SendInput, the real pump) reaches a focused native table's 
     }
     try testing.expectEqual(@as(u32, 1), g_tree_keys);
     try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.with(.c, .{ .ctrl = true })), g_tree_last_key);
+}
+
+test "ChordPump.listKey: the built-in copy of a native table, tree and LISTBOX answers Ctrl+C and Ctrl+Insert (01M9V8718)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    prism.clipboard.install(.{ .set = verifyCaptureClip });
+    defer prism.clipboard.uninstall(null);
+    const ctrl_c = prism.Keystroke.with(.c, .{ .ctrl = true });
+    const ctrl_ins = prism.Keystroke.with(.insert, .{ .ctrl = true });
+
+    var tbl = try prism.TableView.init(arena.allocator(), &verify_ctx_cols, &verify_ctx_rows);
+    tbl.setRowCursor(.at(1));
+    tbl.on_copied = verifyOnCopied;
+    var roots = [_]prism.TreeNode{ .{ .label = "A" }, .{ .label = "B" } };
+    var tv = try prism.TreeView.init(arena.allocator(), &roots);
+    tv.setCursor(1);
+    var lst = try prism.List.init(arena.allocator(), &v_items_a);
+    lst.setSelected(2, false);
+    var kids = [_]*prism.Control{ &tbl.control, &tv.control, &lst.control };
+    var stack = prism.StackPanel.init(&kids);
+    var w = try Window.open("verify list copy", 400, 500);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&stack.control);
+    const cases = [_]struct { kind: prism.WidgetKind, want: []const u8 }{
+        .{ .kind = .table, .want = "r1\tv1" },
+        .{ .kind = .tree, .want = "B" },
+        .{ .kind = .listbox, .want = v_items_a[2] },
+    };
+    for (cases) |c| {
+        const h = vWidget(&w, c.kind);
+        try testing.expect(h != null);
+        for ([_]prism.Keystroke{ ctrl_c, ctrl_ins }) |ks| {
+            g_copy_len = 0;
+            try testing.expect((Window.ChordPump{ .win = &w, .msg_hwnd = h }).listKey(ks));
+            try testing.expectEqualStrings(c.want, g_copy_buf[0..g_copy_len]);
+        }
+    }
+    try testing.expectEqual(@as(?prism.clipboard.Result, .ok), g_copy_told);
+}
+
+/// One window with a table, a tree and a list; focus `kind`'s native control; send Ctrl+`vk` through `SendInput`.
+fn vRealCopy(kind: prism.WidgetKind, vk: usize, want: []const u8) !void {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var tbl = try prism.TableView.init(arena.allocator(), &verify_ctx_cols, &verify_ctx_rows);
+    tbl.setRowCursor(.at(1));
+    var roots = [_]prism.TreeNode{ .{ .label = "A" }, .{ .label = "B" } };
+    var tv = try prism.TreeView.init(arena.allocator(), &roots);
+    tv.setCursor(1);
+    var lst = try prism.List.init(arena.allocator(), &v_items_a);
+    lst.setSelected(2, false);
+    var kids = [_]*prism.Control{ &tbl.control, &tv.control, &lst.control };
+    var stack = prism.StackPanel.init(&kids);
+    var w = try Window.open("verify real copy", 400, 500);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&stack.control);
+    const h = vWidget(&w, kind);
+    try testing.expect(h != null);
+    keybd_event(0x87, 0, 0, 0);
+    keybd_event(0x87, 0, 2, 0);
+    _ = SetForegroundWindow(w.hwnd);
+    _ = SetFocus(h);
+    vPump(100);
+    if (GetForegroundWindow() != w.hwnd) {
+        std.debug.print("SKIP: the window could not be made foreground; real copy unverified\n", .{});
+        return error.SkipZigTest;
+    }
+    prism.clipboard.clearSlot(); // the pump installs the OS sink; the in-toolkit slot is what the copy filled
+    VSendCopy.vk = vk;
+    VSendCopy.skipped.store(false, .release);
+    const th = try std.Thread.spawn(.{}, VSendCopy.run, .{w.hwnd});
+    w.pumpUntilClosed();
+    th.join();
+    VSendCopy.vk = w32.VK_C;
+    if (VSendCopy.skipped.load(.acquire)) {
+        std.debug.print("SKIP: the window lost the foreground before the keys were due; nothing was sent\n", .{});
+        return error.SkipZigTest;
+    }
+    try testing.expectEqualStrings(want, prism.clipboard.pasteText());
+}
+
+test "a REAL Ctrl+C / Ctrl+Insert (SendInput, the real pump) copies from a focused native table, tree and LISTBOX with the built-in copy" {
+    try vRealCopy(.table, w32.VK_C, "r1\tv1");
+    try vRealCopy(.tree, w32.VK_C, "B");
+    try vRealCopy(.listbox, w32.VK_C, v_items_a[2]);
+    try vRealCopy(.listbox, w32.VK_INSERT, v_items_a[2]);
 }

@@ -215,7 +215,7 @@ fn keyboardOpenSubmenu(_: ?*anyopaque, m: *prism.ContextMenu) bool {
 /// widest mnemonic-stripped label + the branch-glyph column) because only the library can (c-abi.md §9b).
 /// `bounds` is the LIVE projection's surface (`tree.overlay.bounds`: the running loop's terminal while
 /// `prism_tree_run` runs, else the last `prism_tree_layout`), so a menu opened from `on_tick` clamps to
-/// the screen the user sees (01M28T85G RISK 10). `PRISM_ERR_STATE` on a cascade child, on a root already
+/// the screen the user sees (01M28T85G RISK 10). Opens on the first item when called from a keyboard-sourced row-context callback, on none otherwise. `PRISM_ERR_STATE` on a cascade child, on a root already
 /// in the overlay (a new anchor is never silently ignored), or before any projection has composited
 /// (`error.NoBounds`); `PRISM_ERR_FULL` past `PRISM_MAX_OVERLAYS`. The menu is sized in the pixel session's unit under
 /// the pixel seam, with a null anchor so every projected root carries it (01M9RQX5H: it was a cell-sized sliver there).
@@ -224,6 +224,7 @@ pub export fn prism_contextmenu_open(c: ?*cabi.PrismControl, ax: u16, ay: u16) c
     const b = node.bodyOf(.contextmenu) orelse return cabi.PRISM_ERR_KIND;
     if (node.extra.contextmenu.is_cascade_child) return cabi.PRISM_ERR_STATE;
     // `OverlayLayer.push` bumps the layer's own generation (01M28PCSY finding 5) -- nothing separate to raise.
+    b.opened_by = node.tree.pending_context_source orelse .pointer; // the row-context callback running now says how its request arrived
     b.openIn(&node.tree.overlay, null, ax, ay, cabi.menuUnit(node.tree)) catch |err| return switch (err) {
         error.NoBounds, error.AlreadyOpen => cabi.PRISM_ERR_STATE,
         error.Full => cabi.PRISM_ERR_FULL,
@@ -240,11 +241,12 @@ fn openSubmenuOf(node: *Node, caps: prism.CapSet) OpenSubmenuError!*Node {
     const parent_rect = overlayRectOf(tree, node) orelse return error.State;
     const bounds = tree.overlay.bounds orelse return error.State;
     const cm = node.bodyOf(.contextmenu) orelse return error.State;
-    if (cm.highlight >= cm.items.len) return error.State;
-    const it = cm.items[cm.highlight];
+    const hi = cm.highlight orelse return error.State; // nothing highlighted: no branch to open
+    if (hi >= cm.items.len) return error.State;
+    const it = cm.items[hi];
     if (!it.selectable() or !it.isBranch()) return error.State;
     if (!it.permits(caps)) return error.Denied;
-    const slot = &node.extra.contextmenu.children[cm.highlight];
+    const slot = &node.extra.contextmenu.children[hi];
     if (findOpenChild(tree, node)) |open_child| {
         if (slot.* != null and slot.*.? == open_child) return open_child; // the branch already open: unchanged
         closeCascadeFrom(tree, open_child);
@@ -253,7 +255,9 @@ fn openSubmenuOf(node: *Node, caps: prism.CapSet) OpenSubmenuError!*Node {
     const child_node: *Node = if (slot.*) |existing| reuse: {
         // Reset, never re-init: the Node owns `ctx`, the name/id and the caller's action slots on this
         // control, and every one must survive the reopen (01M28T85G BUG 3).
-        existing.bodyOf(.contextmenu).?.resetForOpen(); // a cascade child this file owns (01M2F31M8)
+        const reused = existing.bodyOf(.contextmenu).?; // a cascade child this file owns (01M2F31M8)
+        reused.resetForOpen();
+        reused.highlight = reused.firstSelectable(); // a cascade child opens on its first row, as `openSubmenu` leaves it
         break :reuse existing;
     } else fresh: {
         const child = try tree.arena.allocator().create(Node);
@@ -360,11 +364,12 @@ pub export fn prism_contextmenu_activate(c: ?*cabi.PrismControl, caps: ?[*]const
     if (out_fired) |o| o.* = @intFromBool(fired);
     return cabi.PRISM_OK;
 }
-/// The current highlight row index.
+/// The current highlight row index, or `0xFFFFFFFF` (`UINT32_MAX`) when nothing is highlighted -- the state of a menu
+/// opened without the keyboard (01M9VAYHQ).
 pub export fn prism_contextmenu_highlight(c: ?*cabi.PrismControl, out_v: ?*u32) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.contextmenu) orelse return cabi.PRISM_ERR_KIND;
     const out = out_v orelse return cabi.PRISM_ERR_NULL;
-    out.* = @intCast(b.highlight);
+    out.* = if (b.highlight) |h| @intCast(h) else std.math.maxInt(u32);
     return cabi.PRISM_OK;
 }
