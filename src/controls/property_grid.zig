@@ -13,7 +13,7 @@
 //! edit buffer is never edited (it would be truncated, mid-character, and committed): Enter on it does
 //! nothing and the row stays read-only. Pressing Enter again commits (fires `on_commit` with the row
 //! index and new value, then exits edit mode). Pressing Escape cancels without firing `on_commit`. Losing
-//! focus (Tab, Shift+Tab, an arrow the field declines: the ring moves, `on_focus`) commits the edit too.
+//! focus (Tab, Shift+Tab: the ring moves, `on_focus`) commits the edit too.
 //! Enter with no row selected is a no-op.
 //!
 //! **Layout**: fixed column split: `name_width` cells for the name column (including one trailing

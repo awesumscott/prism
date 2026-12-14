@@ -986,7 +986,7 @@ fn routeKeyHandler(_: *prism.Control, ks: prism.Keystroke) bool {
     return !(ks == .chord and ks.chord.key == .escape);
 }
 
-// Counts every key and declines all of them: a control with no use for an arrow, so the ring moves on it.
+// Counts every key and declines all of them: a control with no use for an arrow (nothing moves on it).
 fn declineKeyHandler(_: *prism.Control, _: prism.Keystroke) bool {
     route_key_hits += 1;
     return false;
@@ -1216,7 +1216,7 @@ test "runEnixTerminal (fake Io, raw_arrows=false): a plain key + a byte-by-byte 
     // without invalidating, so iters 2 and 3 are idle and skipped. Total: 2.
     try testing.expectEqual(@as(u32, 2), io_state.write_calls);
     // The Up arrow was OFFERED to the focused control and its handler consumed it: both keys reached
-    // on_keystroke and focus stayed on `a` (the ring moves only on a decline: the next test).
+    // on_keystroke and focus stayed on `a` (a decline moves nothing either: the next test).
     try testing.expect(a.control.focused);
     try testing.expect(!b.control.focused);
     try testing.expectEqual(@as(u32, 2), route_key_hits);

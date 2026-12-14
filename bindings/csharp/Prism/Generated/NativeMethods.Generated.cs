@@ -11,7 +11,7 @@ internal static unsafe partial class NativeMethods
     /// <summary>prism_c.h's PRISM_ABI_MINOR — the minor this binding's declarations were generated
     /// against. A native library reporting a lower minor lacks exports this file binds, so
     /// EnsureLoaded rejects it (c-abi.md §10a).</summary>
-    public const uint AbiMinor = 1u;
+    public const uint AbiMinor = 2u;
 
     /// <summary>prism_c.h's PRISM_ABI_MAJOR — the major version this binding was generated against. prism_abi_version() packs
     /// (major &lt;&lt; 16) | minor; the major must match exactly (c-abi.md §10a).</summary>

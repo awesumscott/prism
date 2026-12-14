@@ -1290,12 +1290,12 @@ button's edges (a WinForms host has `MouseDown`/`MouseUp` and `ContextMenu` even
 gesture is one request. It is a tree setting, held across every later `prism_tree_layout_px` and settable before the
 first, so a host sets it once. `PRISM_ERR_NULL` for a NULL tree. C#: `PrismTree.SetContextSynthesis(bool)`.
 
-`PRISM_ABI_MINOR` 8 → 9, a behavior change with no new symbol (the 5 → 6 precedent; 01M8Y1HC6): `prism_tree_key` routes
+`PRISM_ABI_MINOR` 8 → 9 (major 4), a behavior change with no new symbol (the 5 → 6 precedent; 01M8Y1HC6): `prism_tree_key` routes
 an arrow through `FocusRing.handleArrow`. The focused control's `on_keystroke` is offered it and its answer is the claim; a
 declined arrow is kept by a text control (Left/Right, and Up/Down for a TextArea) and by a radio (it selects the
 previous/next radio of its group). Arrows never move focus between controls (owner decision, 01M9VBGEE: Tab and
 Shift+Tab only): `*consumed` is 1 for a claimed arrow and 0 for one nobody keeps, as in 4.8, so a declined arrow
-is the host's to use. This later change bumped no ABI version (no symbol or struct moved; it restores 4.8's answer). `prism_tree_run`'s `PrismRunOptions.raw_arrows` is passed to the loop's
+is the host's to use. That later change is `PRISM_ABI_MINOR` 1 → 2 of major 5 (the 5 → 6 precedent: a behavior change, no new symbol). `prism_tree_run`'s `PrismRunOptions.raw_arrows` is passed to the loop's
 `raw_arrows` ("an arrow never moves focus"); the hook that offered the arrow to the control is gone, so it is offered once,
 and a declined arrow does not move focus under it (nor without it).
 

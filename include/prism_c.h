@@ -354,7 +354,11 @@ uint32_t prism_abi_version(void);
                                 depth) -- and TreeView's depth parse tightened to the strict §3a rule (a
                                 behavior change a caller could observe): one bump, both changes (01M28J4MT,
                                 01M28K41M). */
-#define PRISM_ABI_MINOR 1u  /* major 5: (1, 01M972P74) prism_tree_preedit, prism_tree_text_anchor, prism_tree_take_composition_cancel
+#define PRISM_ABI_MINOR 2u  /* major 5: (2, 01M9VBGEE) a BEHAVIOR change, no new symbol -- arrows never move focus between controls (Tab and
+                                Shift+Tab only): prism_tree_key answers *out_consumed = 0 for an arrow no control took (a text caret
+                                edge and a radio group's move are still 1), and a radio group is one Tab stop. A caller that read
+                                consumed = 1 as "the arrow was used" must now read 0 as "the host may use it". An ABI-5.1 caller links
+                                and runs unchanged. (1, 01M972P74) prism_tree_preedit, prism_tree_text_anchor, prism_tree_take_composition_cancel
                                 (the pixel seam's IME composition, c-abi.md §9j); additive, an ABI-5.0 caller links and runs
                                 unchanged. (0, 01M970B84) the keystroke wire form (above). Previous, major 4: (11, 01M93SW0QV) the clipboard call that says what its OK was --
                                 prism_clipboard_set_text_ex(text, len, out_sent): out_sent 1 = the host sent a request

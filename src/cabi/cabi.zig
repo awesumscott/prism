@@ -77,7 +77,9 @@ pub const PRISM_ABI_MAJOR: u32 = 5; // 01M970B84: `key` in `prism_tree_key` and 
 // rule ("major bumps on an incompatible change; minor on an additive one" -- prism_c.h).
 // `include/prism_c.h` states these two numbers too; cabi_test.zig fails the build when they disagree
 // (01M28T85G BUG 8 — the header once said minor 0 while this said 1).
-pub const PRISM_ABI_MINOR: u32 = 1; // major 5, minor 1 (01M972P74), see above.
+pub const PRISM_ABI_MINOR: u32 = 2; // major 5, minor 2 (01M9VBGEE), see above.
+// major 5, minor 2 (01M9VBGEE): a BEHAVIOR change, no new symbol -- arrows never move focus between controls (Tab and
+// Shift+Tab only); `prism_tree_key` answers 0 for an arrow no control took, and a radio group is one Tab stop (c-abi.md §9).
 // major 5, minor 1 (01M972P74): additive (c-abi.md §9j) -- `prism_tree_preedit`, `prism_tree_text_anchor`,
 // `prism_tree_take_composition_cancel`: the pixel seam's IME composition. Three new symbols, nothing existing touched.
 // (previous: major 5, minor 0 (01M970B84).)
@@ -90,8 +92,8 @@ pub const PRISM_ABI_MINOR: u32 = 1; // major 5, minor 1 (01M972P74), see above.
 // `PRISM_MODE_WINDOW` opens the desktop window in a library built with `-Ddesktop=wgz` (desktop-host.md; c-abi.md §9i);
 // every other build still answers PRISM_ERR_UNSUPPORTED for it.
 // (previous: major 4, minor 9 (01M8Y1HC6): a BEHAVIOR change, no new symbol -- `prism_tree_key` routes an
-// arrow through `FocusRing.handleArrow` (the control's `on_keystroke` is the claim, a text caret keeps its edge; since
-// 01M9VBGEE a decline answers 0 and never moves the ring, with no ABI bump) and `prism_tree_run` passes `raw_arrows` to the loop ("an arrow never moves focus")
+// arrow through `FocusRing.handleArrow` (the control's `on_keystroke` is the claim, a text caret keeps its edge, else the
+// ring moved; minor 2 later made a decline answer 0 and never move the ring) and `prism_tree_run` passes `raw_arrows` to the loop ("an arrow never moves focus")
 // instead of a hook that offered the arrow to the control (c-abi.md §9; rendering-projections.md "Arrow keys").
 // (previous: major 4, minor 8 (review of 01M8XMBKG): `prism_tree_set_context_synthesis(t, on)`,
 // additive (c-abi.md §9h) -- the switch for the router's context synthesis, so a host that reports kind 5 and
