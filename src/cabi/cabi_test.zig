@@ -5534,14 +5534,14 @@ fn ctxPointer(t: ?*PrismTree, kind: u8, button: u8, buttons: u8, x: i32, y: i32,
 }
 
 /// Pixel y inside a TableView's header band, display row `n`'s band, and the blank area below its rows: from the body's own
-/// `nat_pad` / `nat_row_h` (read after a layout_px), like the TreeView twin below, so a metrics change moves the probe too.
+/// `geo.inset` / `geo.pitch` (read after a layout_px), like the TreeView twin below, so a metrics change moves the probe too.
 fn tvHeaderY(h: ?*PrismControl) i32 {
     const b = cabi.nodeOf(h).?.bodyOf(.tableview).?;
-    return @as(i32, b.nat_pad) + @divTrunc(@as(i32, b.nat_row_h), 2);
+    return @as(i32, b.geo.inset) + @divTrunc(@as(i32, b.geo.pitch), 2);
 }
 fn tvRowY(h: ?*PrismControl, display_row: i32) i32 {
     const b = cabi.nodeOf(h).?.bodyOf(.tableview).?;
-    return @as(i32, b.nat_pad) + @as(i32, b.nat_row_h) * (display_row + 1) + @divTrunc(@as(i32, b.nat_row_h), 2);
+    return @as(i32, b.geo.inset) + @as(i32, b.geo.pitch) * (display_row + 1) + @divTrunc(@as(i32, b.geo.pitch), 2);
 }
 
 test "TableView context, pointer kind 5: the data row under a sort, the cursor follows, header and blank are PRISM_ROW_NONE" {
@@ -5559,7 +5559,7 @@ test "TableView context, pointer kind 5: the data row under a sort, the cursor f
     const body = cabi.nodeOf(h).?.bodyOf(.tableview).?;
     var flags: u32 = 0;
 
-    // Pixel rows: the header band, then one `nat_row_h` band per row; display row 1 is the second.
+    // Pixel rows: the header band, then one `geo.pitch` band per row; display row 1 is the second.
     RowCtx.reset();
     try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_CONTEXT, BTN_PRIMARY, 0, 10, tvRowY(h, 1), &flags));
     try testing.expect(flags & PF_CONSUMED != 0); // consumed
@@ -5696,8 +5696,8 @@ test "TreeView context, pointer kind 5: the VISIBLE row under the point, the cur
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, h, 120, 140, PRISM_THEME_NATIVE));
     try testing.expectEqual(PRISM_OK, cabi.prism_control_set_user(h, &tag));
     const body = cabi.nodeOf(h).?.bodyOf(.treeview).?;
-    const pad: i32 = body.nat_pad;
-    const lh: i32 = body.nat_lh;
+    const pad: i32 = body.geo.inset;
+    const lh: i32 = body.geo.pitch;
     try testing.expect(lh > 0);
     var flags: u32 = 0;
 

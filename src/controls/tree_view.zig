@@ -91,12 +91,11 @@ pub const TreeView = struct {
     sem_cursor: usize = 0,
     /// Indentation per depth level, in the layout unit (cells). The marker + a space precede the label.
     indent: u16 = 2,
-    /// NATIVE pixel geometry captured by `measureFn` (mirrors `List.nat_lh` / `List.nat_pad`).
-    /// `nat_lh == 0` ⇒ CELL mode: pointer and scroll math treat the rect in cell units.
-    /// `nat_lh > 0` ⇒ NATIVE mode: `nat_lh` is the pixel row pitch (line_height); `nat_pad` is
+    /// NATIVE pixel geometry captured by `measureFn` (mirrors `List.geo`).
+    /// `geo.pitch == 0` ⇒ CELL mode: pointer and scroll math treat the rect in cell units.
+    /// `geo.pitch > 0` ⇒ NATIVE mode: `geo.pitch` is the pixel row pitch (line_height); `geo.inset` is
     /// the frame inset (bevel_width + control_pad) used to offset into the row region.
-    nat_lh: u16 = 0,
-    nat_pad: u16 = 0,
+    geo: scroll_cursor.RowStack = .{},
     /// Optional prism `Theme` override for the native owner-draw path (mirrors `Button.theme`). When
     /// non-null, the win32 backend themes the SysTreeView32 rows via NM_CUSTOMDRAW (item text/bg colors
     /// from this theme's tokens) instead of the OS system colors. `null` ⇒ OS visual style (the default).
@@ -317,7 +316,7 @@ pub const TreeView = struct {
     }
 
     /// Adjust `scroll_top` so that `cursor` is within the viewport. Uses `viewportRows()` which
-    /// is pixel-aware in NATIVE mode (divides inner_h by nat_lh) and cell-unit in CELL mode
+    /// is pixel-aware in NATIVE mode (divides inner_h by geo.pitch) and cell-unit in CELL mode
     /// (rect.h IS the row count). If the control has not been arranged yet (rect.h = 0), defer
     /// the scroll adjustment to the next arrange pass — avoids premature update before first layout.
     fn scrollToCursor(self: *TreeView) void {
@@ -337,7 +336,7 @@ pub const TreeView = struct {
     fn onWheel(c: *Control, ev: pointer.WheelEvent) bool {
         const self: *TreeView = @fieldParentPtr("control", c);
         if (self.control.rect.h == 0) return false;
-        const px: i32 = if (self.nat_lh > 0) self.nat_lh else 1;
+        const px: i32 = if (self.geo.pitch > 0) self.geo.pitch else 1;
         if (!self.win.wheel(ev, self.rows.len, self.viewportRows(), px)) return false;
         self.layoutRows(self.control.rect);
         self.control.invalidate(.visual);
@@ -431,8 +430,8 @@ pub const TreeView = struct {
     ///
     /// Row mapping (CELL mode): each visible row occupies exactly 1 cell (h=1 in arrangeFn), so the row
     /// index is `scroll_top + (y - rect.y)` directly. Row mapping (NATIVE mode): rows start at `rect.y +
-    /// nat_pad` (the sunken-frame inset) and advance by `nat_lh` pixels each, so the row index is
-    /// `scroll_top + (y - rect.y - nat_pad) / nat_lh`. `nat_lh == 0` (the CELL sentinel) means divide by 1.
+    /// geo.inset` (the sunken-frame inset) and advance by `geo.pitch` pixels each, so the row index is
+    /// `scroll_top + (y - rect.y - geo.inset) / geo.pitch`. `geo.pitch == 0` (the CELL sentinel) means divide by 1.
     ///
     /// `caps` is honored for symmetry with the cap invariant (TreeView toggling is PUBLIC today, so the
     /// check is trivially satisfied; the parameter keeps the enforcement contract explicit). Returns true
@@ -441,7 +440,7 @@ pub const TreeView = struct {
         _ = x;
         _ = caps; // TreeView activation is PUBLIC; no cap-gated action to deny (contract-explicit).
         const self: *TreeView = @fieldParentPtr("control", c);
-        const row = scroll_cursor.rowAt(self.control.rect, y, self.nat_pad, self.rowPitch(), &self.win, self.viewportRows(), self.rows.len) orelse return false;
+        const row = self.geo.rowAt(self.control.rect, y, &self.win, self.viewportRows(), self.rows.len) orelse return false;
         self.moveCursor(row); // a click selects the clicked row (mirrors Up/Down)
         const node = self.rows[row].node;
         if (node.isBranch()) self.setExpanded(node, !node.expanded); // …and toggles it (mirrors Enter)
@@ -449,15 +448,11 @@ pub const TreeView = struct {
     }
 
     /// The visible row at `rel_raw` layout units below the control's top edge, or null in the frame, past the
-    /// last row, or before layout. In NATIVE mode rows begin `nat_pad` pixels in and are `nat_lh` apart; in CELL
-    /// mode `nat_pad == 0` and the unit is 1, so the same arithmetic is the identity.
+    /// last row, or before layout. In NATIVE mode rows begin `geo.inset` pixels in and are `geo.pitch` apart; in CELL
+    /// mode `geo.inset == 0` and the unit is 1, so the same arithmetic is the identity.
     fn rowAtOffset(self: *const TreeView, rel_raw: usize) ?usize {
         if (self.control.rect.h == 0) return null;
-        return scroll_cursor.rowAtOffset(rel_raw, self.nat_pad, self.rowPitch(), self.win.top, self.viewportRows(), self.rows.len);
-    }
-
-    fn rowPitch(self: *const TreeView) usize {
-        return if (self.nat_lh > 0) self.nat_lh else 1;
+        return self.geo.rowAtOffset(rel_raw, self.win.top, self.viewportRows(), self.rows.len);
     }
 
     /// The ONE model step of a context request, for every projection: a right-clicked row is selected (the cursor
@@ -484,13 +479,12 @@ pub const TreeView = struct {
         if (req.source == .keyboard) {
             if (self.rows.len == 0) return self.requestContext(null, req.x, req.y);
             self.scrollToCursor();
-            const row_shown: ?core.Rect = if (self.nat_lh > 0) blk: {
-                // Native: the row is painted, not arranged; its band follows from the pitch inside the frame.
+            const row_shown: ?core.Rect = if (self.geo.native()) blk: {
+                // Native: the row is painted, not arranged; its band follows from the captured geometry.
                 const shown = core.shownRect(&self.control) orelse break :blk null;
-                const k: i32 = @intCast(self.cursor -| self.win.top);
-                const y0 = @as(i32, shown.y) + self.nat_pad + k * self.nat_lh;
-                if (y0 < 0 or y0 > std.math.maxInt(u16)) break :blk null;
-                break :blk .{ .x = shown.x +| self.nat_pad, .y = @intCast(y0), .w = shown.w, .h = self.nat_lh };
+                var band = self.geo.rowRect(shown, self.cursor -| self.win.top) orelse break :blk null;
+                band.w = shown.w;
+                break :blk band;
             } else core.shownRect(&self.pool.at(self.cursor).control);
             const at = scroll_cursor.contextAnchor(row_shown, req);
             return self.requestContext(self.cursor, at.x, at.y);
@@ -531,13 +525,7 @@ pub const TreeView = struct {
         const row_h = ctx.line_height;
         // Native: capture the row pitch + frame inset for pointer hit-math and scroll viewport sizing.
         // Mirrors `List.measureFn` exactly: bevel_width+control_pad gives the sunken-field offset.
-        if (ctx.pixel) |m| {
-            self.nat_pad = m.fieldInset();
-            self.nat_lh = ctx.line_height;
-        } else {
-            self.nat_lh = 0;
-            self.nat_pad = 0;
-        }
+        self.geo = scroll_cursor.RowStack.field(ctx);
         var w: u16 = 0;
         for (self.rows) |row| {
             // row width = indent*depth + marker(1) + space(1) + label
@@ -546,15 +534,15 @@ pub const TreeView = struct {
             w = @max(w, rw);
         }
         var h = row_h *| @as(u16, @intCast(@min(self.rows.len, std.math.maxInt(u16))));
-        if (self.nat_lh > 0) h +|= 2 *| self.nat_pad; // add the sunken frame inset (mirrors List)
+        if (self.geo.pitch > 0) h +|= 2 *| self.geo.inset; // add the sunken frame inset (mirrors List)
         return .{ .w = @min(w, avail.w), .h = @min(h, avail.h) };
     }
 
     /// Rows visible in the NATIVE viewport: (inner field height) / row pitch. In CELL mode
-    /// (`nat_lh == 0`) rect.h IS the row count — return it directly. Mirrors `List.viewportRows`.
+    /// (`geo.pitch == 0`) rect.h IS the row count — return it directly. Mirrors `List.viewportRows`.
     fn viewportRows(self: *const TreeView) usize {
-        if (self.nat_lh == 0) return @as(usize, self.control.rect.h);
-        return scroll_cursor.nativeRowsFit(self.control.rect.h, self.nat_pad, self.nat_lh);
+        if (self.geo.pitch == 0) return @as(usize, self.control.rect.h);
+        return self.geo.rowsFit(self.control.rect.h);
     }
 
     /// The native indent step per depth level, in pixels: the cell `indent` scaled by half the row pitch (a
@@ -573,26 +561,26 @@ pub const TreeView = struct {
     /// down is arranged (virtualization) and every row that left the window gets an EMPTY rect, so a row
     /// scrolled out never keeps a stale rect that wins hit-test over the row now shown there. Re-run on every
     /// arrange and whenever `win.top` moves between arranges (wheel, cursor-follow). CELL: one cell row each,
-    /// indented `indent` cells per depth. NATIVE: where `paintFn` draws it, `nat_lh` tall at
-    /// `final.y + nat_pad + (k - lo) * nat_lh`, `indentPx` per depth in from the frame (so `shownRect` and the
+    /// indented `indent` cells per depth. NATIVE: where `paintFn` draws it, `geo.pitch` tall at
+    /// `final.y + geo.inset + (k - lo) * geo.pitch`, `indentPx` per depth in from the frame (so `shownRect` and the
     /// semantic mirror publish the painted band, not a strip).
     fn layoutRows(self: *TreeView, final: Rect) void {
         const lo = @min(self.win.top, self.rows.len);
         var hi = lo;
-        if (self.nat_lh > 0) {
-            const lh: u32 = self.nat_lh;
+        if (self.geo.pitch > 0) {
+            const lh: u32 = self.geo.pitch;
             const indent_px = self.indentPx(lh);
-            const pad: u32 = self.nat_pad;
+            const pad: u32 = self.geo.inset;
             const limit = @min(self.rows.len, lo +| self.viewportRows());
             while (hi < limit) : (hi += 1) {
                 const row = self.rows[hi];
                 const dx: u32 = pad +| indent_px *| row.depth;
-                const y: u32 = @as(u32, final.y) +| pad +| @as(u32, @intCast(hi - lo)) *| lh;
+                const y: usize = self.geo.bandTop(final, hi - lo);
                 self.pool.at(hi).control.arrange(.{
                     .x = @intCast(@min(@as(u32, final.x) +| dx, std.math.maxInt(u16))),
                     .y = @intCast(@min(y, std.math.maxInt(u16))),
                     .w = @intCast(@min(@as(u32, final.w) -| dx -| pad, std.math.maxInt(u16))),
-                    .h = self.nat_lh,
+                    .h = self.geo.pitch,
                 });
             }
         } else {
@@ -685,22 +673,21 @@ pub const TreeView = struct {
         // The geometry layout captured (`measureFn`), so a hit lands on the band painted here; the painter's own
         // metrics only when the tree was never measured in the pixel look (an atlas layout context's line height
         // is not the painter font's).
-        const pad = if (self.nat_lh > 0) @as(u32, self.nat_pad) else field.x -| r.x;
-        const lh = if (self.nat_lh > 0) @as(u32, self.nat_lh) else @as(u32, painter.ps.metrics.line_height);
-        const x0 = r.x +| pad;
-        const inner_right = r.x +| r.w -| pad;
-        const inner_bottom = r.y +| r.h -| pad;
+        const geo: scroll_cursor.RowStack = if (self.geo.native()) self.geo else .{ .pitch = painter.ps.metrics.line_height, .inset = @intCast(field.x -| r.x) };
+        const lh: u32 = geo.pitch;
         // Indent step in pixels: the cell `indent` scaled by the font advance (≈ line_height/2 per level
         // gives a readable native step; use the font's space advance so it tracks the metric).
         const indent_px: u32 = self.indentPx(lh);
         const marker: u32 = @max(lh / 2, 6); // the +/- marker box is ~half a line tall, ≥6px to read
 
         const start = @min(self.win.top, self.rows.len);
-        const stop = @min(self.rows.len, start +| scroll_cursor.nativeRowsFit(r.h, pad, lh));
+        const stop = self.rows.len; // the loop ends at the first band that no longer fits
         var i: usize = start;
         while (i < stop) : (i += 1) {
-            const ty = r.y +| pad +| @as(u32, @intCast(i - start)) *| lh;
-            if (ty +| lh > inner_bottom) break; // past the inner field
+            const band = geo.rowRect(scroll_cursor.rectOf(r), i - start) orelse break; // past the inner field
+            const ty: u32 = band.y;
+            const x0: u32 = band.x;
+            const inner_right: u32 = @as(u32, band.x) + band.w;
             const row = self.rows[i];
             const depth = @as(u32, row.depth);
             const row_x = x0 +| depth *| indent_px;
@@ -981,16 +968,16 @@ test "TreeView: a rebuild that shrinks the rows after a wheel leaves the cursor 
 
 // ── native pointer activation — 01KWJ743 ────────────────────────────────────────────────────────
 
-/// Default PixelMetrics: bevel_width=2, control_pad=4 → nat_pad=6; font8x8 line_height=8.
+/// Default PixelMetrics: bevel_width=2, control_pad=4 → geo.inset=6; font8x8 line_height=8.
 const native_pm_ptr = core.PixelMetrics{};
 fn nativeCtxPtr() core.LayoutContext {
     return pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &native_pm_ptr);
 }
 
-test "TreeView native pointer: pixel y resolves to the correct row via nat_lh division" {
+test "TreeView native pointer: pixel y resolves to the correct row via geo.pitch division" {
     // 3 nodes (two leaves, one branch in the middle). In native mode, pad=6px, row pitch=8px.
     // Row k starts at inner_y = k × 8 (offset from the inner-field start at rect.y + pad).
-    // The fix: onPointer subtracts nat_pad then divides by nat_lh — a click at y=16 maps to
+    // The fix: onPointer subtracts geo.inset then divides by geo.pitch — a click at y=16 maps to
     // inner_rel=10, rel=10/8=1 → row 1. Before the fix rel_raw=16 exceeded rows.len and no-opped.
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -1006,8 +993,8 @@ test "TreeView native pointer: pixel y resolves to the correct row via nat_lh di
     tv.control.arrange(.{ .x = 0, .y = 0, .w = 200, .h = 200 });
 
     // Verify the pixel geometry was captured at measure time.
-    try testing.expectEqual(@as(u16, 8), tv.nat_lh);
-    try testing.expectEqual(@as(u16, 6), tv.nat_pad);
+    try testing.expectEqual(@as(u16, 8), tv.geo.pitch);
+    try testing.expectEqual(@as(u16, 6), tv.geo.inset);
 
     // Click inside row 1 ("two", a branch): y = pad + 1×lh + 2 = 6 + 8 + 2 = 16.
     // inner_rel = 16 − 6 = 10; rel = 10 / 8 = 1 → row 1.
@@ -1737,7 +1724,7 @@ test "TreeView context request, pixel look: the same proof at the native pixel r
     defer tv.deinit();
     _ = tv.control.measure(.{ .w = 100, .h = 100 }, nativeCtxPtr());
     tv.control.arrange(.{ .x = 0, .y = 0, .w = 100, .h = 100 });
-    try testing.expectEqual(@as(u16, 8), tv.nat_lh);
+    try testing.expectEqual(@as(u16, 8), tv.geo.pitch);
     // pad 6, pitch 8: row n spans y 6 + 8n .. 14 + 8n. Row 3 (B) is y 30..38; the blank below row 4 starts at 46.
     // Row 1 (a1) spans 14..22, so its bottom-left is (pad, 22).
     try treeContextProof(&tv, &roots, 10, 33, 60, 6, 22);
@@ -1838,7 +1825,7 @@ test "TreeView native: a row's shown rect is the band paintFn draws, indented pe
     tv.control.arrange(.{ .x = 0, .y = 0, .w = 160, .h = 96 });
     const pad: u16 = 6; // bevel_width 2 + control_pad 4
     const lh: u16 = 8;
-    // The rects: nat_lh tall at pad + k*lh, depth-1 rows pushed in by one indent step.
+    // The rects: geo.pitch tall at pad + k*lh, depth-1 rows pushed in by one indent step.
     const r0 = core.shownRect(&tv.item(0).control).?;
     const r1 = core.shownRect(&tv.item(1).control).?;
     try testing.expectEqual(core.Rect{ .x = pad, .y = pad, .w = 160 - 2 * pad, .h = lh }, r0);
@@ -1938,7 +1925,7 @@ test "TreeView native: paint and arrange read the row pitch layout measured, not
     tv.control.focused = true;
     _ = tv.control.measure(.{ .w = 160, .h = 96 }, lctx);
     tv.control.arrange(.{ .x = 0, .y = 0, .w = 160, .h = 96 });
-    try testing.expectEqual(@as(u16, 12), tv.nat_lh);
+    try testing.expectEqual(@as(u16, 12), tv.geo.pitch);
     tv.setCursor(1);
     var ps = try PixelSurface.init(testing.allocator, 160, 96);
     defer ps.deinit(testing.allocator);
@@ -1950,6 +1937,35 @@ test "TreeView native: paint and arrange read the row pitch layout measured, not
     try testing.expectEqual(@as(u16, 6 + 12), band.y);
     try testing.expectEqual(accent, ps.get(8, band.y)); // the highlight starts where the row was arranged
     try testing.expect(ps.get(8, band.y - 1) != accent);
+}
+
+test "TreeView native: the painted band, the click and the arranged rect of a row agree under a taller layout line height (01M9V1JDS)" {
+    var at = ga.test_atlas;
+    at.line_height = 12; // an atlas taller than the painter's 8px font
+    var actx = pixel_surface.AtlasContext{ .atlas = &at };
+    var lctx = pixel_surface.atlasLayoutContext(&at, &actx);
+    lctx.pixel = &native_pm_ptr;
+    var roots = [_]TreeNode{ .{ .label = "one" }, .{ .label = "two" }, .{ .label = "three" }, .{ .label = "four" } };
+    var tv = try TreeView.init(testing.allocator, &roots);
+    defer tv.deinit();
+    tv.control.focused = true;
+    _ = tv.control.measure(.{ .w = 160, .h = 96 }, lctx);
+    tv.control.arrange(.{ .x = 0, .y = 0, .w = 160, .h = 96 });
+    tv.setCursor(2);
+    var ps = try PixelSurface.init(testing.allocator, 160, 96);
+    defer ps.deinit(testing.allocator);
+    ps.host_focused = true;
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 96 });
+    tv.control.paint(&painter, tv.control.rect, &pxt.native_theme);
+    const band = pxt.colorBand(&ps, 150, pxt.rgbaOf(.yellow, true)).?;
+    const rect = core.shownRect(&tv.item(2).control).?;
+    try testing.expectEqual(@as(u32, rect.y), band[0]);
+    try testing.expectEqual(@as(u32, rect.y) + rect.h, band[1]);
+    for ([_]u32{ band[0], band[1] - 1 }) |y| {
+        tv.setCursor(0);
+        _ = prism_pointerDown(&tv.control, 150, @intCast(y), .{});
+        try testing.expectEqual(@as(usize, 2), tv.cursor);
+    }
 }
 
 test "TreeView.init: a failure at any allocation frees what was allocated so far" {

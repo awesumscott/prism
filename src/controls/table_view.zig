@@ -154,16 +154,15 @@ pub const TableView = struct {
     /// from this theme's tokens) instead of the OS system colors. `null` ⇒ OS visual style (the default).
     /// Pointer must outlive the realize pass; typically `&theme.default`, `&theme.classic`, etc.
     theme: ?*const core.Theme = null,
-    /// NATIVE pixel-geometry captured by `measureFn` (from the pixel `LayoutContext`) so `arrangeFn` can
-    /// place the RowItem + cell-button rects at the SAME pixel positions the native `paintFn` draws — the
-    /// arranged-rect == painted-rect invariant a click hit-tests against (the metal "buttons don't activate"
-    /// bug). `nat_row_h == 0` means CELL mode (no pixel ctx): `arrangeFn` takes the legacy cell-unit branch.
-    ///   * `nat_row_h` — bevel-inclusive row height in px (`line_height + 2×(bevel_width + control_pad)`),
-    ///     matching `LayoutContext.nativeControlH`, so a cell button gets full height + rows don't overlap.
-    ///   * `nat_pad`   — `bevel_width + control_pad` (the grid frame + interior inset).
-    ///   * `nat_cw`    — one cell-column advance in px (the column-x scale; `colStart` is in cell units).
-    nat_row_h: u16 = 0,
-    nat_pad: u16 = 0,
+    /// The row geometry captured by `measureFn` (from the pixel `LayoutContext`) so `arrangeFn` places the RowItem +
+    /// cell-button rects at the SAME pixel positions the native `paintFn` draws and a click hit-tests (the
+    /// arranged-rect == painted-rect invariant; the metal "buttons don't activate" bug). Pixel look: `pitch` is the
+    /// bevel-inclusive row height (`line_height + 2×(bevel_width + control_pad)`, `LayoutContext.nativeControlH`, so a
+    /// cell button gets full height and rows don't overlap), `header` the same (the column-title band is one row),
+    /// `inset` the grid frame (`bevel_width + control_pad`). The cell look (`pitch == 0`, the default) is one header
+    /// line and rows one cell tall, and `arrangeFn` takes the legacy cell-unit branch.
+    geo: scroll_cursor.RowStack = .{ .header = 1 },
+    /// One cell-column advance in px (the column-x scale; `colStart` is in cell units).
     nat_cw: u16 = 0,
     /// The program's context-request hook (a right-click or the Menu key on the table): `row` is the DATA row
     /// asked about (null on the header, below the rows, or in an empty table), `x`, `y` a point in the root's
@@ -513,12 +512,7 @@ pub const TableView = struct {
     /// the header band — matching exactly how many data rows `paintFn`/`layoutNative` fit before breaking.
     /// At least 1 either way.
     fn dataViewportRows(self: *const TableView) usize {
-        if (self.nat_row_h > 0) { // native pixel mode: header + data bands that fit, less the header
-            const fit = scroll_cursor.nativeRowsFit(self.control.rect.h, self.nat_pad, self.nat_row_h);
-            return @max(fit -| 1, 1);
-        }
-        const h: u32 = self.control.rect.h;
-        return if (h > 1) @as(usize, h - 1) else 1; // cell mode
+        return self.geo.rowsFit(self.control.rect.h);
     }
 
     /// Adjust `scroll_top` so that `row_cursor` is within the data-row viewport (cursor-follow), serving
@@ -542,7 +536,7 @@ pub const TableView = struct {
     fn onWheel(c: *Control, ev: pointer.WheelEvent) bool {
         const self: *TableView = @fieldParentPtr("control", c);
         if (self.control.rect.h == 0) return false;
-        const px: i32 = if (self.nat_row_h > 0) self.nat_row_h else 1;
+        const px: i32 = @intCast(self.geo.step());
         if (!self.win.wheel(ev, self.rows.len, self.dataViewportRows(), px)) return false;
         self.layoutRows(self.control.rect);
         self.control.invalidate(.visual);
@@ -598,18 +592,14 @@ pub const TableView = struct {
         const self: *TableView = @fieldParentPtr("control", c);
         const r = self.control.rect;
         if (r.h == 0 or y < r.y) return false;
-        const native = self.nat_row_h > 0;
-        const lead: usize = if (native) @as(usize, self.nat_pad) + self.nat_row_h else 1; // the header band's end
-        const pitch: usize = if (native) self.nat_row_h else 1;
         const rel: usize = y - r.y;
-        if (rel < lead) { // the header band (or the native frame above it)
-            const band_top: usize = if (native) self.nat_pad else 0;
-            if (rel < band_top) return false;
+        if (rel < self.geo.lead()) { // the header band (or the native frame above it)
+            if (rel < self.geo.inset) return false;
             const col = self.columnAt(x) orelse return false;
             self.clickHeader(col);
             return true;
         }
-        const row = scroll_cursor.rowAt(r, y, lead, pitch, &self.win, self.dataViewportRows(), self.rows.len) orelse return false;
+        const row = self.geo.rowAt(r, y, &self.win, self.dataViewportRows(), self.rows.len) orelse return false;
         self.moveRow(.at(row));
         return true;
     }
@@ -618,8 +608,8 @@ pub const TableView = struct {
     /// past the last column.
     fn columnAt(self: *const TableView, x: u16) ?usize {
         const r = self.control.rect;
-        const native = self.nat_row_h > 0;
-        const origin: usize = r.x + (if (native) @as(usize, self.nat_pad) else 0);
+        const native = self.geo.native();
+        const origin: usize = @as(usize, r.x) + self.geo.inset;
         if (x < origin) return null;
         const unit: usize = if (native) @max(self.nat_cw, 1) else 1;
         const rel = (x - origin) / unit; // in cells
@@ -714,8 +704,7 @@ pub const TableView = struct {
             const pad = m.fieldInset();
             const row_h = ctx.nativeControlH(avail.h); // line_height + 2×(bevel_width + control_pad), 0 if avail.h==0
             self.nat_cw = cw;
-            self.nat_pad = pad;
-            self.nat_row_h = row_h;
+            self.geo = if (row_h == 0) .{ .header = 1 } else .{ .pitch = row_h, .inset = pad, .header = row_h };
             if (row_h == 0) return .{ .w = 0, .h = 0 };
             const w_px: u32 = @as(u32, w_cells) *| cw +| 2 *| @as(u32, pad);
             const h_px: u32 = 2 *| @as(u32, pad) +| @as(u32, row_h) *| @as(u32, lines_u16);
@@ -725,8 +714,7 @@ pub const TableView = struct {
             };
         }
         // CELL measure (legacy, unchanged): one cell row per line. Clear nat_* so arrange takes the cell branch.
-        self.nat_row_h = 0;
-        self.nat_pad = 0;
+        self.geo = .{ .header = 1 };
         self.nat_cw = 0;
         const h = ctx.line_height *| lines_u16;
         return .{ .w = @min(w_cells, avail.w), .h = @min(h, avail.h) };
@@ -746,7 +734,7 @@ pub const TableView = struct {
     /// `paintFn` draw with (01M28J533: placing by data order put a click on the wrong record's cell button).
     fn layoutRows(self: *TableView, final: Rect) void {
         const lo = @min(self.win.top, self.items.len);
-        const hi = if (self.nat_row_h > 0) self.layoutNative(final, lo) else self.layoutCell(final, lo);
+        const hi = if (self.geo.native()) self.layoutNative(final, lo) else self.layoutCell(final, lo);
         self.win.relayout(lo, hi, self, arrangeDisplayEmpty);
     }
 
@@ -799,23 +787,16 @@ pub const TableView = struct {
     /// `x0 + colStart(ci)*cw`. Returns the end of the arranged display window.
     fn layoutNative(self: *TableView, final: Rect, lo: usize) usize {
         const u16max = std.math.maxInt(u16);
-        const pad: u32 = self.nat_pad;
+        const pad: u32 = self.geo.inset;
         const cw: u32 = self.nat_cw;
-        const rh: u32 = self.nat_row_h;
         const x0: u32 = @as(u32, final.x) + pad;
         const inner_right: u32 = @as(u32, final.x) +| @as(u32, final.w) -| pad;
-        const inner_bottom: u32 = @as(u32, final.y) +| @as(u32, final.h) -| pad;
-        const hdr_y: u32 = @as(u32, final.y) + pad;
         var di: usize = lo;
         while (di < self.items.len) : (di += 1) {
-            const rel: u32 = @intCast(di - lo);
-            const ty: u32 = hdr_y + rh + rel *| rh;
-            if (ty +| rh > inner_bottom) break; // past the field bottom (paint breaks identically)
+            const band = self.geo.rowRect(final, di - lo) orelse break; // past the field bottom (paint breaks identically)
             const ri = self.sortedRow(.at(di));
-            const ty_u16: u16 = @intCast(@min(ty, u16max));
-            const rh_u16: u16 = @intCast(@min(rh, u16max));
             // The RowItem spans the full grid width on its pixel row (so hitTest descends into its cells).
-            self.items[ri.index()].control.arrange(.{ .x = final.x, .y = ty_u16, .w = final.w, .h = rh_u16 });
+            self.items[ri.index()].control.arrange(.{ .x = final.x, .y = band.y, .w = final.w, .h = band.h });
             for (self.columns, 0..) |col, ci| {
                 if (self.cellButton(ri, ci)) |cell| {
                     const cx: u32 = x0 + @as(u32, self.colStart(ci)) *| cw;
@@ -823,9 +804,9 @@ pub const TableView = struct {
                     const bw: u32 = @min(@as(u32, col.width) *| cw, inner_right - cx);
                     cell.arrange(.{
                         .x = @intCast(@min(cx, u16max)),
-                        .y = ty_u16,
+                        .y = band.y,
                         .w = @intCast(@min(bw, u16max)),
-                        .h = rh_u16,
+                        .h = band.h,
                     });
                 }
             }
@@ -917,14 +898,15 @@ pub const TableView = struct {
         // The geometry layout captured (`measureFn`), so a painted cell sits where its button was arranged: with an
         // atlas layout context `textWidth("M")` is not the painter font's cell width. The painter's own metrics
         // only when the table was never measured in the pixel look.
-        const measured = self.nat_row_h > 0;
+        const measured = self.geo.native();
         const lh = @as(u32, painter.ps.metrics.line_height);
         const cw: u32 = if (measured) self.nat_cw else @as(u32, painter.ps.metrics.cellW());
-        const pad: u32 = if (measured) self.nat_pad else @as(u32, m.fieldInset());
+        const pad: u32 = if (measured) self.geo.inset else @as(u32, m.fieldInset());
         // Bevel-INCLUSIVE row height: a beveled cell button (or a highlight band) needs more than the bare
         // glyph line, or it's a sliver and adjacent rows overlap (the metal bug). Matches the native measure
         // (`LayoutContext.nativeControlH` = line_height + 2×(bevel_width + control_pad)) so arrange/paint agree.
-        const row_h: u32 = if (measured) self.nat_row_h else lh + 2 * pad;
+        const row_h: u32 = if (measured) self.geo.pitch else lh + 2 * pad;
+        const geo: scroll_cursor.RowStack = if (measured) self.geo else .{ .pitch = @intCast(row_h), .inset = @intCast(pad), .header = @intCast(row_h) };
         const tdy = pixel_surface.centerOffset(row_h, lh); // vertical inset to centre the glyph line in the taller row
 
         // 1) The recessed grid field fill + the SUNKEN frame (the LISTVIEW border); `inner` is the grid content rect.
@@ -959,9 +941,8 @@ pub const TableView = struct {
         const stop = @min(self.rows.len, top +| self.dataViewportRows());
         var di: usize = top;
         while (di < stop) : (di += 1) {
-            const rel: u32 = @intCast(di - top);
-            const ty = hdr_y +| row_h +| rel *| row_h;
-            if (ty +| row_h > inner_bottom) break;
+            const band = geo.rowRect(scroll_cursor.rectOf(r), di - top) orelse break;
+            const ty: u32 = band.y;
             const d = DisplayRow.at(di);
             const ri = self.sortedRow(d);
             const row = self.rows[ri.index()];
@@ -2198,8 +2179,8 @@ test "TableView native measure: rows are bevel-inclusive (row_h = line_height + 
 
     _ = tbl.control.measure(.{ .w = 400, .h = 300 }, nativeCtx());
     // Captured geometry: bevel-inclusive row height (the buttons-overlap fix — a bare 8px row is a sliver).
-    try testing.expectEqual(@as(u16, 20), tbl.nat_row_h); // 8 + 2×(2+4)
-    try testing.expectEqual(@as(u16, 6), tbl.nat_pad);
+    try testing.expectEqual(@as(u16, 20), tbl.geo.pitch); // 8 + 2×(2+4)
+    try testing.expectEqual(@as(u16, 6), tbl.geo.inset);
     try testing.expectEqual(@as(u16, 8), tbl.nat_cw);
     // Measured height fits header + 2 data rows at row_h, plus the frame inset.
     try testing.expectEqual(@as(u16, 2 * 6 + 20 * 3), tbl.control.desired.h); // 72
@@ -2409,10 +2390,10 @@ test "TableView wheel: scrolls the data rows (header stays) and never the cursor
     var nat = try TableView.init(a, &cols, &row_ptrs);
     _ = nat.control.measure(.{ .w = 100, .h = 112 }, nativeCtx());
     nat.control.arrange(.{ .x = 0, .y = 0, .w = 100, .h = 112 });
-    try testing.expect(nat.nat_row_h > 0);
+    try testing.expect(nat.geo.pitch > 0);
     try testing.expect(nat.control.on_wheel.?(&nat.control, .{ .dy = 120 }));
     try testing.expectEqual(@as(usize, 1), nat.win.top);
-    try testing.expect(nat.control.on_wheel.?(&nat.control, .{ .dy = @as(i32, nat.nat_row_h) * 2, .unit = .pixel }));
+    try testing.expect(nat.control.on_wheel.?(&nat.control, .{ .dy = @as(i32, nat.geo.pitch) * 2, .unit = .pixel }));
     try testing.expectEqual(@as(usize, 3), nat.win.top);
 }
 
@@ -2489,13 +2470,13 @@ test "TableView: a wheel down then up leaves no stale rect (native pixel mode)" 
     const tbl = try scrollTable(a, &rb, &ptrs, &labels);
     _ = tbl.control.measure(.{ .w = 100, .h = 112 }, nativeCtx());
     tbl.control.arrange(.{ .x = 0, .y = 0, .w = 100, .h = 112 });
-    const rh = tbl.nat_row_h;
+    const rh = tbl.geo.pitch;
     try testing.expect(tbl.control.on_wheel.?(&tbl.control, .{ .dy = 120 * 3 }));
     tbl.control.needs_arrange = true;
     tbl.control.arrange(.{ .x = 0, .y = 0, .w = 100, .h = 112 });
     try testing.expect(tbl.control.on_wheel.?(&tbl.control, .{ .dy = -120 * 3 }));
     // Data row 2 sits at hdr_y + rh + 2*rh; probe its middle.
-    const y: u16 = tbl.nat_pad + rh + 2 * rh + rh / 2;
+    const y: u16 = tbl.geo.inset + rh + 2 * rh + rh / 2;
     try testing.expectEqual(@as(?*Control, &tbl.items[2].control), hit_test.hitTest(&tbl.control, 20, y));
 }
 
@@ -2607,7 +2588,7 @@ test "TableView context request, pixel look: the same proof at the native pixel 
     var tbl = try TableView.init(arena.allocator(), &ctx_cols, &ctx_rows);
     _ = tbl.control.measure(.{ .w = 100, .h = 140 }, nativeCtx());
     tbl.control.arrange(.{ .x = 0, .y = 0, .w = 100, .h = 140 });
-    try testing.expectEqual(@as(u16, 20), tbl.nat_row_h);
+    try testing.expectEqual(@as(u16, 20), tbl.geo.pitch);
     // pad 6: header band y 6..26, display row n at 26 + 20n; the blank below the 4 rows starts at 106.
     // Display row 1 shows at y 46..66, so its bottom-left is (0, 66).
     try contextProof(&tbl, .{ .x = 0, .y = 0, .w = 100, .h = 140 }, 10, 10, 70, 120, 0, 66);
@@ -2691,8 +2672,8 @@ test "TableView native: a sort re-places the cell buttons at the new display ord
     const tbl = &fx.tbl;
     _ = tbl.control.measure(.{ .w = 200, .h = 120 }, nativeCtx());
     tbl.control.arrange(.{ .x = 0, .y = 0, .w = 200, .h = 120 });
-    const px: u16 = tbl.nat_pad + 7 * tbl.nat_cw + 3; // inside the button column
-    const py: u16 = tbl.nat_pad + 2 * tbl.nat_row_h + tbl.nat_row_h / 2; // display row 1
+    const px: u16 = tbl.geo.inset + 7 * tbl.nat_cw + 3; // inside the button column
+    const py: u16 = tbl.geo.inset + 2 * tbl.geo.pitch + tbl.geo.pitch / 2; // display row 1
     _ = hit_test.pointerDown(&tbl.control, px, py, .{});
     try testing.expectEqual(@as(usize, 1), fired); // unsorted: display 1 is data 1
     tbl.clickHeader(0); // display 1 is now data row 2
@@ -2734,8 +2715,8 @@ test "TableView: a click selects rows and sorts headers in the pixel look (frame
     var tbl = try TableView.init(arena.allocator(), &click_cols, &click_rows);
     _ = tbl.control.measure(.{ .w = 200, .h = 76 }, nativeCtx()); // header + 2 data rows
     tbl.control.arrange(.{ .x = 0, .y = 0, .w = 200, .h = 76 });
-    const pad = tbl.nat_pad;
-    const rh = tbl.nat_row_h;
+    const pad = tbl.geo.inset;
+    const rh = tbl.geo.pitch;
     _ = hit_test.pointerDown(&tbl.control, 10, pad + 2 * rh + 2, .{}); // the second data row
     try testing.expectEqual(DisplayRow.at(1), tbl.row_cursor);
     _ = hit_test.pointerDown(&tbl.control, 3, 1, .{}); // the frame above the header: nothing
@@ -2851,7 +2832,7 @@ test "TableView native: paint places each cell at the column advance layout meas
     // The embedded button's raised bevel runs along its top edge, from the arranged rect's x.
     const lit = pxt.rgbaOf(.cyan, false);
     var left: ?u32 = null;
-    var x: u32 = 2 * tbl.nat_pad + 20; // right of the text column's contents
+    var x: u32 = 2 * tbl.geo.inset + 20; // right of the text column's contents
     while (x < 200) : (x += 1) {
         if (ps.get(x, cell.rect.y) == lit) {
             left = x;
@@ -2859,6 +2840,36 @@ test "TableView native: paint places each cell at the column advance layout meas
         }
     }
     try testing.expectEqual(@as(?u32, cell.rect.x), left);
+}
+
+test "TableView native: the painted band, the click and the arranged rect of a row agree under a taller layout line height (01M9V1JDS)" {
+    const ga = @import("../render/glyph_atlas.zig");
+    var at = ga.test_atlas;
+    at.line_height = 12; // an atlas taller than the painter's 8px font
+    var actx = pixel_surface.AtlasContext{ .atlas = &at };
+    var lctx = pixel_surface.atlasLayoutContext(&at, &actx);
+    lctx.pixel = &native_pm;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var tbl = try TableView.init(arena.allocator(), &click_cols, &click_rows);
+    tbl.control.focused = true;
+    _ = tbl.control.measure(.{ .w = 200, .h = 200 }, lctx);
+    tbl.control.arrange(.{ .x = 0, .y = 0, .w = 200, .h = 200 });
+    tbl.moveRow(.at(2));
+    var ps = try PixelSurface.init(testing.allocator, 200, 200);
+    defer ps.deinit(testing.allocator);
+    ps.host_focused = true;
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 200, .h = 200 });
+    tbl.control.paint(&painter, tbl.control.rect, &pxt.native_theme);
+    const band = pxt.colorBand(&ps, 190, pxt.rgbaOf(.yellow, true)).?;
+    const rect = core.shownRect(&tbl.items[tbl.sortedRow(.at(2)).index()].control).?;
+    try testing.expectEqual(@as(u32, rect.y), band[0]);
+    try testing.expectEqual(@as(u32, rect.y) + rect.h, band[1]);
+    for ([_]u32{ band[0], band[1] - 1 }) |y| {
+        tbl.moveRow(.at(0));
+        _ = hit_test.pointerDown(&tbl.control, 190, @intCast(y), .{});
+        try testing.expectEqual(@as(usize, 2), tbl.row_cursor.index());
+    }
 }
 
 test "TableView: Home/End/PgUp/PgDn move the row cursor (a page is the viewport less a row)" {
