@@ -1659,6 +1659,7 @@ test "ContextMenu native paint: the pixel walk leaves the menu's own rows, not a
     anchor.control.last_ctx = wide;
     try cm.open(&layer, &anchor.control, 10, 10);
     cm.control.rect = layer.entries[0].rect; // the layer's arrange pass; the stubs then take real row rects
+    try testing.expect(cm.control.paintsSubtree()); // the menu owns its rows' paint, not only by paintNode's stub skip
     var own = try PixelSurface.init(testing.allocator, 200, 120);
     defer own.deinit(testing.allocator);
     var walked = try PixelSurface.init(testing.allocator, 200, 120);
