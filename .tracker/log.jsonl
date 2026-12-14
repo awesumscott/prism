@@ -1361,3 +1361,4 @@
 {"op":"setState","id":"01M9RW7GSW42BX48GTHW2XN5Z8","state":"done","ts":1797207539393}
 {"op":"setState","id":"01M9RNJN84A2N0NBS12PCCWYBQ","state":"done","ts":1797207539393}
 {"op":"setState","id":"01M9RXPD3SQNGP5D082B0WHR66","state":"done","ts":1797207539393}
+{"op":"appendBody","id":"01M8QEP4EBJQ9VWZWW0ZEWCH4H","text":"2026-12-14 recheck, Scott, real Edge after main 0a1c761: SEEN WORKING: the page no longer overflows and the status bar is visible (01M9RRSVN confirmed).","ts":1797233021184}
