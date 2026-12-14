@@ -14,27 +14,109 @@
   Hands-on checks of prism's desktop window (docs/desktop-host.md, "What each tier can prove" > Hands-on). Record each one as seen or not…
 - [ ] `01M8QSBED` prism web host: screen-reader validation of the accessibility mirror (NVDA, VoiceOver, TalkBack) — the hands-on list no harness reaches #prism #wasm #semantic #scott-testing
   The hands-on list at the end of accessibility-web.md, each item recorded seen / not seen (fits beside 01M8QEP4E). Two items decide a named…
-- [c] `01M9SXV0M` TableView, TreeView and List copy the selection on Ctrl+C themselves, on every host, with an app override #prism #feature
+- [ ] `01M9SXV0M` TableView, TreeView and List copy the selection on Ctrl+C themselves, on every host, with an app override #prism #feature
   Owner decision 2026-12-14: copying belongs in the controls, not in each app. Today only examples/win32_checks_view.zig copies (it wraps the…
-- [c] `01M9SY30V` ContextMenu: a right-click on an open menu is swallowed by default; a per-menu opt-in flag makes it run the item (win32 TPM_RIGHTBUTTON follows the flag); the browser's contextmenu over an open menu is always consumed #prism #feature #wasm
+- [c] <a id="01M9SY30V5AMRK5CTJ1GY7XRPJ"></a>`01M9SY30V` ContextMenu: a right-click on an open menu is swallowed by default; a per-menu opt-in flag makes it run the item (win32 TPM_RIGHTBUTTON follows the flag); the browser's contextmenu over an open menu is always consumed #prism #feature #wasm
   Owner decision 2026-12-14 (revised): by DEFAULT a right-click on an open prism ContextMenu is swallowed (nothing runs; like Windows 11's…
-- [c] `01M9SY804` ContextMenu.openIn: parameter order (layer, anchor, ax, ay, ctx) to match Popup.openIn; keep openIn/unit/subRectOf/open_ctx as documented public API #prism #api
+- [c] <a id="01M9SY804B11DQVEBFPN6WE6EP"></a>`01M9SY804` ContextMenu.openIn: parameter order (layer, anchor, ax, ay, ctx) to match Popup.openIn; keep openIn/unit/subRectOf/open_ctx as documented public API #prism #api
   Owner decision 2026-12-14: keep ContextMenu's public `openIn`, `unit()`, `subRectOf()` and the `open_ctx` field as supported API (the C…
 - [c] `01M9SYCEX` Win32 gallery: StatusBar tooltip check works at any window width (a fixed-width pane whose text always truncates) #prism #win32
   Owner decision 2026-12-14: the gallery's StatusBar tooltip check must not depend on the window width. Today (examples/win32_checks_view.zig…
 - [c] `01M9V1JDR` Focus cue: one shared helper (pixel ring + cell cue); TabControl, ScrollBar, SplitView, Pagination, Calendar, PropertyGrid and Stepper show keyboard focus at all #prism #bug #a11y
   Found 2026-12-14 (owner-requested controls review). Seven controls take keyboard focus (they set on_keystroke) but draw identically focused…
-- [c] `01M9V1JDS` Row geometry: one captured row-stack (pitch, inset, rowRect, rowAt, rowsFit) in scroll_cursor.zig for List, TableView, TreeView, ContextMenu, CompletionPopup; menu paint vs hit-test pitch mismatch #prism #bug #dedup
+- [c] <a id="01M9V1JDS86X0VK6TJEX3W9R7B"></a>`01M9V1JDS` Row geometry: one captured row-stack (pitch, inset, rowRect, rowAt, rowsFit) in scroll_cursor.zig for List, TableView, TreeView, ContextMenu, CompletionPopup; menu paint vs hit-test pitch mismatch #prism #bug #dedup
   Found 2026-12-14 (owner-requested controls review). Row geometry for list-shaped controls is computed in three different ways:
-- [c] `01M9V1JDT` Mnemonics everywhere: labelled controls interpret & like menus on every host (stripped text, underline, Alt+letter), fixing Win32's divergent & handling #prism #feature #design
+- [ ] `01M9V1JDT` Mnemonics everywhere: labelled controls interpret & like menus on every host (stripped text, underline, Alt+letter), fixing Win32's divergent & handling #prism #feature #design
   Owner decision 2026-12-14: mnemonics everywhere. Today Win32 creates STATIC/BUTTON (label, button, checkbox, radio, group box;…
-- [c] `01M9V1JDV` Style overrides: one shared fg/bg/elevation override on every control with one resolver (replaces 24 per-control fg fields and the contentInk+resolveColor two-step) #prism #api #design
+- [ ] `01M9V1JDV` Style overrides: one shared fg/bg/elevation override on every control with one resolver (replaces 24 per-control fg fields and the contentInk+resolveColor two-step) #prism #api #design
   Found 2026-12-14 (owner-requested controls review). Per-instance style overrides are per-control fields, inconsistently: 24 controls carry…
+- [ ] <a id="01M9V8717ES30S4WDSB79MVFF5"></a>`01M9V8717` C1: List, TableView and TreeView copy their selection on Ctrl+C / Ctrl+Insert, with Copy override and on_copied #prism
+  Needs: none. Not concurrent with 01M9V1JDS (same three control files). Fulfils 01M9SXV0M. Design §3.
+- [ ] <a id="01M9V8718D3TSXEEM0AE29MY63"></a>`01M9V8718` C2: Win32 routes the copy chord to a native LISTBOX; the gallery's Ctrl+C wrappers are deleted #prism
+  Needs: C1. Fulfils 01M9SXV0M.
+- [ ] <a id="01M9V8719AT2E67AZHHPP5QEBW"></a>`01M9V8719` C3: Web proof that Ctrl+C on a focused table reaches the page clipboard #prism
+  Needs: C1. Fulfils 01M9SXV0M.
+- [ ] <a id="01M9V871A9AH237BCK45EM3CAC"></a>`01M9V871A` S1: Style on every control, resolved as an effective theme at Control.render / Control.paint, with no cascade #prism
+  Needs: 01M9V1JDR merged. Signature change (adds `Control.style`; wraps `render` / `paint`). Fulfils 01M9V1JDV. Design §1.
+- [ ] <a id="01M9V871B61M4JD6S80WJEW8RR"></a>`01M9V871B` S1b: Themed, an explicit theme scope for a subtree #prism
+  Needs: S1. Signature change (`VTable.scope_theme`). Fulfils 01M9V1JDV. Design §1 "No cascade".
+- [ ] <a id="01M9V871C1CVCFV77272SRSJ3C"></a>`01M9V871C` M1: The mnemonic scanner moves to core with underline position, display, native text and label draw helpers #prism
+  Needs: S1 (shares `pixel_surface.zig`, `surface.zig`). Signature change (`paintIndicatorLabel`). Fulfils 01M9V1JDT. Design §2 "API".
+- [ ] <a id="01M9V871CYR90EW6R3H2B9CTFT"></a>`01M9V871CY` M2: The control mnemonic face, the router, and the Alt-chord step in every key router #prism
+  Needs: M1. Signature change (`LoopKey.passed`: every `switch` on it; `Control.VTable` fields). Fulfils 01M9V1JDT. Design §2.
+- [ ] <a id="01M9V871DV0MBVW6TPTBW8MN39"></a>`01M9V871D` M3: Button, Checkbox, RadioButton take mnemonics; TextBlock opts in #prism
+  Needs: M2. Fulfils 01M9V1JDT.
+- [ ] <a id="01M9V871EQJQQGZ0NPAWKD8SQP"></a>`01M9V871E` M4: GroupBox, Expander, Accordion, TabControl and ToolBar take mnemonics #prism
+  Needs: M3, 01M9V1JDS merged (`table_view.zig`). Fulfils 01M9V1JDT.
+- [ ] <a id="01M9V871GH0ZTB86PGPJWW4K78"></a>`01M9V871G` S1c: Part style targets on List, TableView, TreeView and TabControl #prism
+  Needs: S1, C1, M4, 01M9V1JDS merged. Fulfils 01M9V1JDV. Design §1 "No cascade".
+- [ ] <a id="01M9V871HF4VZKK4CWRXM3V7BC"></a>`01M9V871H` S2: Per-control fg and elevation fields become style, batch 1 #prism
+  Needs: S1, M4. Fulfils 01M9V1JDV.
+- [ ] <a id="01M9V871JFQQ32R6K7GVM89JCP"></a>`01M9V871J` S3: fg fields become style, batch 2 #prism
+  Needs: S2. Fulfils 01M9V1JDV.
+- [ ] <a id="01M9V871KANGYC345HT2WCS8W9"></a>`01M9V871K` S4: fg fields become style, batch 3; Theme.contentInk deleted #prism
+  Needs: S3. Fulfils 01M9V1JDV.
+- [ ] <a id="01M9V871M5VFK3EKRFT2ENND33"></a>`01M9V871M` M5: Win32 native mnemonics: canonical text to USER32 and Alt+letter from the pump #prism
+  Needs: M4, C2 (same pump). Fulfils 01M9V1JDT. Design §2 "Hosts".
+- [ ] <a id="01M9V871N39CM5WSYT64GBXKF8"></a>`01M9V871N` M6: Desktop and web mnemonics; the mirror's aria-keyshortcuts #prism
+  Needs: M4. Fulfils 01M9V1JDT. Design §2 "Hosts".
+- [ ] <a id="01M9V871NZDDSJ9B9SCHFETET0"></a>`01M9V871NZ` A1: C ABI and C# for style, mnemonics and copy #prism
+  Needs: S4, S1b, S1c, M4, C1, 01M9SY804 merged. Fulfils the C ABI parts of 01M9V1JDV, 01M9V1JDT, 01M9SXV0M.
+- [ ] <a id="01M9V871PWHFYZN43EDASCTZGG"></a>`01M9V871P` Y1: The system theme: sys_* role colours, theme.system, SystemColors, and "no theme" on every target #prism
+  Needs: S4. Signature change (`Color` grows: every exhaustive `switch`, the C ABI colour range). New work. Design §4 "No theme set".
+- [ ] <a id="01M9V871QSNG0HP8V8PDXQ8MQ3"></a>`01M9V871Q` W1: Win32 takes a window theme; system colours live; the contained dark-mode module #prism
+  Needs: Y1. New work (the style half fulfils 01M9V1JDV). Design §4.
+- [ ] <a id="01M9V871RPNMBAWXY8ZSCNF877"></a>`01M9V871R` W2: Win32 native controls adhere to theme and style through colour hooks and the dark levers; owner-draw theme paths removed #prism
+  Needs: W1, S1c, M5. Fulfils 01M9V1JDV (native half); the rest is new work. Design §1 "Native projection", §4.
 
 ## prism: the desktop window host — DesktopApp core behind a Shell, Mode.window on hosted targets, and a wgz shell (Windows first; Linux/macOS when wgz has those windows)  (01M8QSBE9)
 Design: desktop-host.md. Why: a prism program that shows a framebuffer (the FPGA emulator front end) has no desktop host; `.window` on a…
 
 *(no open members under this arc)*
+
+## Arc: copy, mnemonics, no-cascade style, system theme, Win32 dark mode, UIA, native mappings (design 2026-12-14)  (01M9V8716)
+\# Build tasks, in dependency order
+
+- [ ] [`01M9V8717`](#01M9V8717ES30S4WDSB79MVFF5) C1: List, TableView and TreeView copy their selection on Ctrl+C / Ctrl+Insert, with Copy override and on_copied
+- [ ] [`01M9V8718`](#01M9V8718D3TSXEEM0AE29MY63) C2: Win32 routes the copy chord to a native LISTBOX; the gallery's Ctrl+C wrappers are deleted
+- [ ] [`01M9V8719`](#01M9V8719AT2E67AZHHPP5QEBW) C3: Web proof that Ctrl+C on a focused table reaches the page clipboard
+- [ ] [`01M9V871A`](#01M9V871A9AH237BCK45EM3CAC) S1: Style on every control, resolved as an effective theme at Control.render / Control.paint, with no cascade
+- [ ] [`01M9V871B`](#01M9V871B61M4JD6S80WJEW8RR) S1b: Themed, an explicit theme scope for a subtree
+- [ ] [`01M9V871C`](#01M9V871C1CVCFV77272SRSJ3C) M1: The mnemonic scanner moves to core with underline position, display, native text and label draw helpers
+- [ ] [`01M9V871CY`](#01M9V871CYR90EW6R3H2B9CTFT) M2: The control mnemonic face, the router, and the Alt-chord step in every key router
+- [ ] [`01M9V871D`](#01M9V871DV0MBVW6TPTBW8MN39) M3: Button, Checkbox, RadioButton take mnemonics; TextBlock opts in
+- [ ] [`01M9V871E`](#01M9V871EQJQQGZ0NPAWKD8SQP) M4: GroupBox, Expander, Accordion, TabControl and ToolBar take mnemonics
+- [ ] `01M9V871F` U1: A platform-free snapshot of the semantic projection, its diff, and the UIA mapping table #prism
+  Needs: M2. New work (UI Automation). Design §5.
+- [ ] [`01M9V871G`](#01M9V871GH0ZTB86PGPJWW4K78) S1c: Part style targets on List, TableView, TreeView and TabControl
+- [ ] [`01M9V871H`](#01M9V871HF4VZKK4CWRXM3V7BC) S2: Per-control fg and elevation fields become style, batch 1
+- [ ] [`01M9V871J`](#01M9V871JFQQ32R6K7GVM89JCP) S3: fg fields become style, batch 2
+- [ ] [`01M9V871K`](#01M9V871KANGYC345HT2WCS8W9) S4: fg fields become style, batch 3; Theme.contentInk deleted
+- [ ] [`01M9V871M`](#01M9V871M5VFK3EKRFT2ENND33) M5: Win32 native mnemonics: canonical text to USER32 and Alt+letter from the pump
+- [ ] [`01M9V871N`](#01M9V871N39CM5WSYT64GBXKF8) M6: Desktop and web mnemonics; the mirror's aria-keyshortcuts
+- [ ] [`01M9V871NZ`](#01M9V871NZDDSJ9B9SCHFETET0) A1: C ABI and C# for style, mnemonics and copy
+- [ ] [`01M9V871P`](#01M9V871PWHFYZN43EDASCTZGG) Y1: The system theme: sys_* role colours, theme.system, SystemColors, and "no theme" on every target
+- [ ] [`01M9V871Q`](#01M9V871QSNG0HP8V8PDXQ8MQ3) W1: Win32 takes a window theme; system colours live; the contained dark-mode module
+- [ ] [`01M9V871R`](#01M9V871RPNMBAWXY8ZSCNF877) W2: Win32 native controls adhere to theme and style through colour hooks and the dark levers; owner-draw theme paths removed
+- [ ] `01M9V871S` Y2: Web and C ABI system colours #prism
+  Needs: Y1, M6, A1 (same files). New work. Design §4 "No theme set".
+- [ ] `01M9V871T` U2: UIA providers for prism-drawn islands: COM plumbing, navigation, properties #prism
+  Needs: U1. Serialize with W2 (`win32.zig`). New work. Design §5.
+- [ ] `01M9V871V` U3: UIA patterns and focus #prism
+  Needs: U2. New work. Design §5.
+- [ ] `01M9V871W` U4: UIA events, popup shells, top-level composites, NVDA drive #prism
+  Needs: U3. New work. Design §5.
+- [ ] `01M9V871X` N1: Per-target native split: realizes(kind), the island fallback, four new widget kinds #prism
+  Needs: U2, W2. Signature change (`WidgetKind` grows). New work. Design §6.
+- [ ] `01M9V871Y` N2: Calendar is a native SysMonthCal32 on Win32 #prism
+  Needs: N1. New work.
+- [ ] `01M9V871YZ` N3: DatePicker and TimePicker are native SysDateTimePick32 on Win32 #prism
+  Needs: N1. New work.
+- [ ] `01M9V871Z` N4: Separator is a native etched STATIC on Win32 #prism
+  Needs: N1. New work.
+- [c] [`01M9SY30V`](#01M9SY30V5AMRK5CTJ1GY7XRPJ) ContextMenu: a right-click on an open menu is swallowed by default; a per-menu opt-in flag makes it run the item (win32 TPM_RIGHTBUTTON follows the flag); the browser's contextmenu over an open menu is always consumed
+- [c] [`01M9SY804`](#01M9SY804B11DQVEBFPN6WE6EP) ContextMenu.openIn: parameter order (layer, anchor, ax, ay, ctx) to match Popup.openIn; keep openIn/unit/subRectOf/open_ctx as documented public API
+- [c] [`01M9V1JDS`](#01M9V1JDS86X0VK6TJEX3W9R7B) Row geometry: one captured row-stack (pitch, inset, rowRect, rowAt, rowsFit) in scroll_cursor.zig for List, TableView, TreeView, ContextMenu, CompletionPopup; menu paint vs hit-test pitch mismatch
 
 ## prism C ABI + C# bindings — author prism programs from C# over a shared library built from the Zig tree  (01M8QEP47)
 Design: c-abi.md; contract: include/prism_c.h. Slice 1 = five controls end to end (TextBlock, Button, Checkbox, StackPanel, Border) + four…
