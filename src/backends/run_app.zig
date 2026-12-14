@@ -197,10 +197,10 @@ pub const Options = struct {
     /// when `mode == .terminal` resolves on a freestanding target — `runApp` returns
     /// `error.MissingEnixTerminal` otherwise. Ignored on every hosted target.
     enix_terminal: ?EnixTerminal = null,
-    /// `.terminal` mode, both arms: `false` (default): an arrow is offered to the focused
-    /// control's `on_keystroke` first and moves the `FocusRing` only on a decline (`FocusRing.handleArrow`).
-    /// `true`: an arrow never moves focus; it goes to the focused control's `on_keystroke` like any other key
-    /// and a decline is dropped (Tab/Shift-Tab still cycle focus), for a program whose one control owns
+    /// `.terminal` mode, both arms: an arrow never moves focus (Tab/Shift-Tab do). `false` (default): it is
+    /// offered to the focused control's `on_keystroke`, then the text-caret and radio-group rules
+    /// (`FocusRing.handleArrow`); a decline is dropped. `true`: it goes to the focused control's `on_keystroke`
+    /// alone, like any other key (no caret or radio rule), for a program whose one control owns
     /// the arrows (prismsh-TUI's Repl history recall, 01M0TMZ71). Ignored outside `.terminal` mode; the C ABI's
     /// `PrismRunOptions.raw_arrows` rides it.
     raw_arrows: bool = false,
@@ -978,7 +978,7 @@ var route_key_hits: u32 = 0;
 /// offered as a `KeyEdge` first). True = the loop keeps running.
 fn enixRouteKey(edges: *prism.KeyEdges, hook: ?prism.HostEdgeHook, ring: *prism.FocusRing, ks: prism.Keystroke, raw_arrows: bool, overlay: ?*prism.OverlayLayer) bool {
     if (ks == .chord and !ks.chord.mods.isNone() and edges.tap(overlay, hook, ring, ks.chord.key, ks.chord.mods)) return true;
-    return prism.routeLoopKey(overlay, null, ring, ks, raw_arrows) == .handled;
+    return prism.routeLoopKey(overlay, null, ring, ks, raw_arrows) != .quit;
 }
 
 fn routeKeyHandler(_: *prism.Control, ks: prism.Keystroke) bool {
@@ -992,7 +992,7 @@ fn declineKeyHandler(_: *prism.Control, _: prism.Keystroke) bool {
     return false;
 }
 
-test "enixRouteKey: table — Escape-only quit (Ks.char('q') is an ordinary printable now), an arrow is offered to the focused control and moves focus only on a decline, raw_arrows never moves focus, tab/printables always reach FocusRing, k>=0x100 unmodeled reaches the focused control" {
+test "enixRouteKey: table — Escape-only quit (Ks.char('q') is an ordinary printable now), an arrow is offered to the focused control and never moves focus, raw_arrows skips the caret/radio rules, tab/printables always reach FocusRing, k>=0x100 unmodeled reaches the focused control" {
     const Ks = prism.Keystroke;
     var edges: prism.KeyEdges = .{};
     var a = prism.TextBlock.init("a");
@@ -1024,7 +1024,7 @@ test "enixRouteKey: table — Escape-only quit (Ks.char('q') is an ordinary prin
     try testing.expectEqual(@as(u32, 4), route_key_hits);
     try testing.expect(a.control.focused);
 
-    // ...and a control that DECLINES the arrow lets the ring move: up/left by -1, down/right by +1.
+    // ...and a control that DECLINES the arrow leaves focus where it is, in every direction.
     var c = prism.TextBlock.init("c");
     var d = prism.TextBlock.init("d");
     c.control.on_keystroke = declineKeyHandler;
@@ -1033,13 +1033,10 @@ test "enixRouteKey: table — Escape-only quit (Ks.char('q') is an ordinary prin
     var decl_ring = prism.FocusRing.init(&decl_items);
     route_key_hits = 0;
     try testing.expect(enixRouteKey(&edges, null, &decl_ring, Ks.key(.arrow_up), false, null));
-    try testing.expect(d.control.focused);
     try testing.expect(enixRouteKey(&edges, null, &decl_ring, Ks.key(.arrow_left), false, null));
-    try testing.expect(c.control.focused);
     try testing.expect(enixRouteKey(&edges, null, &decl_ring, Ks.key(.arrow_down), false, null));
-    try testing.expect(d.control.focused);
     try testing.expect(enixRouteKey(&edges, null, &decl_ring, Ks.key(.arrow_right), false, null));
-    try testing.expect(c.control.focused);
+    try testing.expect(c.control.focused and !d.control.focused);
     try testing.expectEqual(@as(u32, 4), route_key_hits); // offered every time, declined every time
 
     // raw_arrows = true on the declining ring: the offer is made, the decline moves nothing.
@@ -1228,7 +1225,7 @@ test "runEnixTerminal (fake Io, raw_arrows=false): a plain key + a byte-by-byte 
     try testing.expect(io_state.write_len > 0);
 }
 
-test "runEnixTerminal (fake Io, raw_arrows=false): an arrow escape on a control that DECLINES it moves focus, and the move re-presents" {
+test "runEnixTerminal (fake Io, raw_arrows=false): an arrow escape on a control that DECLINES it moves nothing" {
     var a = prism.TextBlock.init("a");
     var b = prism.TextBlock.init("b");
     a.control.on_keystroke = declineKeyHandler;
@@ -1269,12 +1266,11 @@ test "runEnixTerminal (fake Io, raw_arrows=false): an arrow escape on a control 
     });
 
     try testing.expectEqual(@as(u32, 3), iter_count);
-    // iter 1 presents (2 writes); 'a' is declined and invalidates nothing; the Up arrow's `ring.move`
-    // (after iter 2's gate check) invalidates, so iter 3 presents the delta (1 write). Total: 3.
-    try testing.expectEqual(@as(u32, 3), io_state.write_calls);
-    // Up was offered to `a`'s handler, declined, and moved focus a -> b (move(-1) wraps on 2 items).
-    try testing.expect(b.control.focused);
-    try testing.expect(!a.control.focused);
+    // iter 1 presents (2 writes); 'a' and the declined Up invalidate nothing, so no later present. Total: 2.
+    try testing.expectEqual(@as(u32, 2), io_state.write_calls);
+    // Up was offered to `a`'s handler and declined: focus stays on a.
+    try testing.expect(a.control.focused);
+    try testing.expect(!b.control.focused);
     try testing.expectEqual(@as(u32, 2), route_key_hits); // 'a' and the declined Up were both offered
     // The sink saw the first present's full-screen clear (force_full on frame 1).
     try testing.expect(std.mem.find(u8, io_state.sink(), "\x1b[2J") != null);
@@ -2612,7 +2608,7 @@ test "runEnixTerminal: the caller's ring is the loop's ring, and force_full is s
     try testing.expect(std.mem.indexOf(u8, io_state.sink(), "\x1b[2J") != null); // the first frame cleared and painted in full
 }
 
-test "runEnixTerminal: raw_arrows = true routes an arrow to the focused control and never moves focus; false moves the ring on a decline" {
+test "runEnixTerminal: an arrow goes to the focused control and never moves focus, raw_arrows or not" {
     for ([_]bool{ true, false }) |raw| {
         var a = prism.Button.init("A", &.{});
         var b = prism.Button.init("B", &.{});
@@ -2640,7 +2636,7 @@ test "runEnixTerminal: raw_arrows = true routes an arrow to the focused control 
             },
         });
         try testing.expectEqual(@as(u32, 1), route_key_hits); // the control saw the arrow either way
-        try testing.expectEqual(@as(usize, if (raw) 0 else 1), ring.idx);
+        try testing.expectEqual(@as(usize, 0), ring.idx);
     }
 }
 

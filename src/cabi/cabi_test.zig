@@ -698,7 +698,7 @@ test "cabi: NIT -- tree_key Tab on an empty focus ring reports consumed=0" {
     try testing.expectEqual(@as(u8, 0), consumed);
 }
 
-test "cabi: prism_tree_key routes an arrow through the control first, then the ring (01M8Y1HC6)" {
+test "cabi: prism_tree_key offers an arrow to the focused control only; a decline is 0 and moves no focus (01M9VBGEE)" {
     var tree = ts.tree();
     defer tree.deinit();
     const t = ts.treePtr(&tree);
@@ -714,44 +714,42 @@ test "cabi: prism_tree_key routes an arrow through the control first, then the r
     const cl = cabi.nodeOf(list).?.control();
     const cb = cabi.nodeOf(b).?.control();
     const cf = cabi.nodeOf(field).?.control();
-    var consumed: u8 = 0;
+    var consumed: u8 = 1;
 
-    // A Button declines every arrow: Down moves focus to the List, and says so.
+    // A Button declines every arrow: 0, and focus stays.
     try testing.expect(ca.focused);
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.arrow_down)), &consumed));
-    try testing.expectEqual(@as(u8, 1), consumed);
-    try testing.expect(cl.focused and !ca.focused);
-    // The List keeps Down (cursor 0 -> 1), and at its last row keeps it still: focus stays.
+    try testing.expectEqual(@as(u8, 0), consumed);
+    try testing.expect(ca.focused and !cl.focused);
+    // Tab moves to the List (the twin: the ring can move). The List keeps Down (cursor 0 -> 1), and at its last row
+    // keeps it still: focus stays.
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.tab)), &consumed));
+    try testing.expect(cl.focused);
     consumed = 0;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.arrow_down)), &consumed));
     try testing.expectEqual(@as(u8, 1), consumed);
-    try testing.expect(cl.focused);
     consumed = 0;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.arrow_down)), &consumed));
     try testing.expectEqual(@as(u8, 1), consumed);
     try testing.expect(cl.focused); // the edge keeps the arrow
-    // The List declines Right, so the ring moves forward to B; Up from B walks back to the List.
-    consumed = 0;
+    // The List declines Right: 0, focus stays on the List.
+    consumed = 1;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.arrow_right)), &consumed));
-    try testing.expectEqual(@as(u8, 1), consumed);
-    try testing.expect(cb.focused);
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.arrow_up)), &consumed));
-    try testing.expect(cl.focused);
-    // A single-line TextInput keeps Left at the caret's edge (focus stays) and declines Up (the ring moves).
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.arrow_right)), &consumed)); // List -> B
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.arrow_right)), &consumed)); // B -> field
+    try testing.expectEqual(@as(u8, 0), consumed);
+    try testing.expect(cl.focused and !cb.focused);
+    // A single-line TextInput keeps Left at the caret's edge and declines Up (0, focus stays).
+    try testing.expect(tree.ring.focus(cf));
     try testing.expect(cf.focused);
     consumed = 0;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.arrow_left)), &consumed));
     try testing.expectEqual(@as(u8, 1), consumed);
-    try testing.expect(cf.focused);
-    consumed = 0;
+    consumed = 1;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.arrow_up)), &consumed));
-    try testing.expectEqual(@as(u8, 1), consumed);
-    try testing.expect(cb.focused);
+    try testing.expectEqual(@as(u8, 0), consumed);
+    try testing.expect(cf.focused);
 }
 
-test "cabi: prism_tree_key answers 0 for an arrow on an empty ring (nothing to move focus to)" {
+test "cabi: prism_tree_key answers 0 for an arrow on an empty ring (nothing focused to offer it to)" {
     var tree = ts.tree();
     defer tree.deinit();
     const t = ts.treePtr(&tree);

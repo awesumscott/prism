@@ -387,7 +387,13 @@ pub const OverlayLayer = struct {
 };
 
 /// What a run loop does with one decoded key.
-pub const LoopKey = enum { handled, quit };
+pub const LoopKey = enum {
+    handled,
+    quit,
+    /// An arrow the focused control (and the caret and radio rules) did not take: arrows never move focus between
+    /// controls, so nothing used it and the host may (a browser page scrolls).
+    declined,
+};
 
 /// An app's own key hook, offered a keystroke after the overlay's key owner and before the focus ring (the
 /// terminal loop's `RunOptions.on_keystroke`). True = consumed.
@@ -409,8 +415,8 @@ pub const HostKeyHook = struct {
 ///   3. the chord Escape → the focus ring; unconsumed ⇒ `.quit` (a control with its own use for Escape — a
 ///      Repl closing its completion popup — keeps the loop alive, RISK-2/01M0VHVAX);
 ///   4. an arrow chord → `FocusRing.handleArrow` (the focused control first; a text field keeps its
-///      caret arrows; an arrow nobody keeps moves focus), or (`raw_arrows`) `handleKey` alone: the
-///      focused control, and a declined arrow moves nothing;
+///      caret arrows; a radio moves within its group), or (`raw_arrows`) `handleKey` alone: the focused
+///      control. An arrow never moves focus between controls; one nobody keeps answers `.declined`;
 ///   5. a context request (`Keystroke.isContextRequest`: the Menu key, Shift+F10) → the ring like any key;
 ///      declined, a keyboard `ContextRequest` at the bottom-left of the focused control's shown rect (the
 ///      cell below its first column), offered from the focused control outward through `parent` to the
@@ -422,7 +428,8 @@ pub fn routeLoopKey(overlay: ?*OverlayLayer, host: ?HostKeyHook, ring: *FocusRin
     if (host) |hk| if (hk.offer(ks)) return .handled;
     if (ks == .chord and ks.chord.key == .escape) return if (ring.handleKey(ks)) .handled else .quit;
     if (ks.isArrow()) {
-        if (raw_arrows) _ = ring.handleKey(ks) else _ = ring.handleArrow(ks);
+        const taken = if (raw_arrows) ring.handleKey(ks) else ring.handleArrow(ks);
+        return if (taken) .handled else .declined;
     } else if (ks.isContextRequest()) {
         if (!ring.handleKey(ks)) _ = keyboardContextRequest(ring);
     } else {

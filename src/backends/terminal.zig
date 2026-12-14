@@ -77,9 +77,10 @@ pub const RunOptions = struct {
     /// Null = no hook.
     on_key_edge: ?*const fn (ctx: ?*anyopaque, edge: prism.KeyEdge) bool = null,
     key_edge_ctx: ?*anyopaque = null,
-    /// An arrow never moves focus: it goes to the focused control's `on_keystroke` like any other key and a
-    /// decline is dropped (a lone Repl whose history recall owns the arrows). `false`: an arrow the
-    /// focused control declines moves the ring. The same option `run_app.Options.raw_arrows` forwards.
+    /// An arrow never moves focus (Tab/Shift-Tab do), either way. `true`: it goes to the focused control's
+    /// `on_keystroke` alone like any other key and a decline is dropped (a lone Repl whose history recall owns the
+    /// arrows). `false`: the text-caret and radio-group rules apply too (`FocusRing.handleArrow`). The same option
+    /// `run_app.Options.raw_arrows` forwards.
     raw_arrows: bool = false,
     /// Caller-owned "please end the loop" flag, checked at the TOP of every iteration (before the
     /// next `readByte`, which otherwise blocks until a keystroke). `null` (default) = no external

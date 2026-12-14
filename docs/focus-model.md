@@ -200,6 +200,8 @@ out-raced.)
 
 `FocusRing.replace(items)` re-points an existing ring at a new list in one step: the current target loses the cue and item 0 gains it, so reused controls never end with two lit (`init` alone lights item 0 and clears nothing; the C ABI's `prism_tree_set_focus` uses `replace`). Shift+Tab is always the ring's, on both key channels: the translated `FocusRing.handleKey` never offers it to a `wants_tab` control, and the edge path no longer does either (Tab itself is offered to a `wants_tab` control on both).
 
+Moving between controls is Tab and Shift+Tab only (owner decision 2026-12-14, 01M9VBGEE). `FocusRing.handleArrow` offers an arrow to the focused control and never moves the ring: the control's answer is the claim, a text control keeps Left/Right (Up/Down too when `text_multiline`), and a declined arrow is not consumed, so the host may use it (`routeLoopKey` answers `LoopKey.declined`; the web host's `translated` answers `declined` and the page leaves the key's default alone; `prism_tree_key` answers 0). A radio group is one Tab stop: the ring skips every member of a group (`VTable.radioGroup`, a RadioButton's shared signal) but the checked one, or the first when none is checked; an arrow on a radio moves to the previous or next radio of its group, wrapping, and selects it.
+
 `unlight`/`relight` are not deleted — they keep their original, still-correct purpose (clearing and
 re-asserting the cue across a rebuild that re-initialises controls). What ends is their use as a
 *window-focus mirror*: under this ruling an application does not mirror window focus into its tree at

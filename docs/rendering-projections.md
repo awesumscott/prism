@@ -545,9 +545,8 @@ calls it. The browser host is that session behind a dozen wasm exports.**
      and swallows that `compositionend`.
      A consumed or translated key has its default prevented; any other keeps the browser's. The clipboard
      chords map to the in-toolkit slot, as on every host; the OS clipboard is a host service (`prism.clipboard`, below). An arrow key is offered to the focused control
-     first (a Slider steps, a TextInput moves its caret) and moves the ring only when the control declines
-     it (`FocusRing.handleArrow`, the one rule every host that routes translated keys shares); a text control that
-     declines Left or Right is at its edge, and the arrow stays in the field (Up and Down too for a multi-line one, a TextArea, which alone answers `VTable.text_multiline`; a TextInput lets them move focus). Shift-Tab is the Tab chord with Shift. The canvas holds DOM focus whenever the focused
+     (a Slider steps, a TextInput moves its caret) and never moves the ring: a decline is not consumed (`FocusRing.handleArrow`, the one rule every host that routes translated keys shares; 01M9VBGEE); a text control that
+     declines Left or Right is at its edge, and the arrow stays in the field (Up and Down too for a multi-line one, a TextArea, which alone answers `VTable.text_multiline`; a TextInput declines them). Shift-Tab is the Tab chord with Shift. The canvas holds DOM focus whenever the focused
      control takes no text, so a touch device raises its keyboard only for a text control. With the
      accessibility mirror on, DOM focus sits on the mirror element of the focused control instead and the
      canvas is `aria-hidden`.
@@ -1145,6 +1144,8 @@ calling the program, which opens a menu by pushing it.**
   still shows the browser's menu.
 
 ## Arrow keys: the focused control first, then the ring
+
+**Superseded in part (01M9VBGEE, owner decision 2026-12-14): arrows never move focus between controls.** Wherever this section says the ring moves on a declined arrow, read: the arrow is not consumed (`handleArrow` false, `LoopKey.declined`, `prism_tree_key` 0) and focus stays. The offer-first order, the text-caret rule and the edge rule below stand; a radio group is one Tab stop whose arrows select within it. `raw_arrows` now differs only in skipping the caret and radio rules.
 
 `[built]` (01M8Y11V0), in eight steps: `FocusRing.handleArrow` (`01M8Y1HBY`, be2f2a5); `routeLoopKey`'s arrow arm
 (`01M8Y1HC0`, 8c8afc7); `PixelSession.Config.arrows_to_control` deleted (`01M8Y1HC3`, f9ddd8e); the scripted terminal

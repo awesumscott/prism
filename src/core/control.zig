@@ -602,6 +602,11 @@ pub const Control = struct {
         /// and no render pass in between; a Checkbox answers from its own state. `null` (default) ⇒ the
         /// plain `sem_state.checked` (Button's armed/pressed affordance, Accordion's expanded flag).
         semChecked: ?*const fn (*const Control) bool = null,
+        /// The identity of the radio group this control belongs to (RadioButton: its shared `Signal(usize)`), or
+        /// null for a control in none. The `FocusRing` makes the members it holds ONE Tab stop (the checked one,
+        /// or the first when none is) and moves among them on an arrow, selecting as it goes; `semChecked` is
+        /// the checked answer it reads.
+        radioGroup: ?*const fn (*const Control) ?*const anyopaque = null,
         /// The control's semantic `name`, read live at every projection walk instead of the plain `name`
         /// field — the SAME "no stored copy to go stale" shape `semanticValue` uses, for a control whose
         /// displayed identity derives from ANOTHER field a host mutates directly with no setter (Tooltip's
@@ -668,7 +673,7 @@ pub const Control = struct {
         /// Whether this text control is MULTI-LINE right now (Enter inserts a line break and Up/Down move the caret
         /// between lines). The arrow rule (`FocusRing.handleArrow`) keeps
         /// Up/Down in such a field when it declines them at its first or last line, as a native multi-line field does,
-        /// where a single-line one lets them move focus. Null reads as single-line; read live (TextInput's flag is set
+        /// where a single-line one declines them (no arrow moves focus). Null reads as single-line; read live (TextInput's flag is set
         /// after init).
         text_multiline: ?*const fn (*const Control) bool = null,
         /// Where this control SHOWS its children, when that is not where it arranged them: the children's

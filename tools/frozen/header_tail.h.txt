@@ -39,10 +39,11 @@ int32_t prism_tree_set_focus(PrismTree* t, PrismControl* const* controls, size_t
  * as the terminal loop would: Tab / Shift-Tab chords cycle (consumed = 0 on an EMPTY ring — nothing to move
  * focus to); every other keystroke goes to the focused control's on_keystroke. An arrow chord (Up/Down/Left/Right)
  * is offered to the focused control first and what its on_keystroke returns is the claim; an arrow it declines is still kept by a text control
- * (Left/Right, and Up/Down when multi-line: a caret at its edge stays in its field), and otherwise moves
- * focus (Up/Left back, Down/Right forward). So *out_consumed = 1 for a claimed arrow, a kept caret edge
- * and a focus move; 0 only on an empty ring. prism_tree_run's raw_arrows is a run option (an arrow never
- * moves focus) and this call has no such mode. *out_consumed = 1 if something took it. */
+ * (Left/Right, and Up/Down when multi-line: a caret at its edge stays in its field) and by a radio button, which
+ * moves to and selects the previous/next radio of its group. An arrow never moves focus between controls
+ * (Tab / Shift-Tab do): one nobody keeps is *out_consumed = 0, for the host to use. prism_tree_run's raw_arrows
+ * is a run option (an arrow goes to the focused control alone) and this call has no such mode.
+ * *out_consumed = 1 if something took it. */
 int32_t prism_tree_key(PrismTree* t, uint32_t key, uint8_t* out_consumed);
 /* The cap-gated semantic projection of `root` for a viewer holding `caps`, serialized through
  * SemanticWire into buf (byte 0 = PRISM_SEM_FLAG_* bits; at most PRISM_SEMANTIC_MAX_EVENTS events).
@@ -197,7 +198,7 @@ typedef struct PrismRunOptions {
     uint8_t         _pad0;
     uint16_t        width;        /* non-terminal modes: the cell grid / initial window size */
     uint16_t        height;
-    uint8_t         raw_arrows;   /* terminal: 1 = arrows go to the focused control's on_keystroke instead of moving focus */
+    uint8_t         raw_arrows;   /* terminal: 1 = arrows go to the focused control's on_keystroke alone (no text-caret or radio-group rule); no arrow moves focus either way */
     uint8_t         _pad1[5];
     const uint8_t*  quit_keys_ptr;/* terminal: raw bytes that quit the loop. NULL ⇒ { 0x03 } (Ctrl-C); non-NULL with
                                      quit_keys_len == 0 is a DELIBERATE empty set (Escape-only — the caller opted out

@@ -90,8 +90,8 @@ pub const PRISM_ABI_MINOR: u32 = 1; // major 5, minor 1 (01M972P74), see above.
 // `PRISM_MODE_WINDOW` opens the desktop window in a library built with `-Ddesktop=wgz` (desktop-host.md; c-abi.md §9i);
 // every other build still answers PRISM_ERR_UNSUPPORTED for it.
 // (previous: major 4, minor 9 (01M8Y1HC6): a BEHAVIOR change, no new symbol -- `prism_tree_key` routes an
-// arrow through `FocusRing.handleArrow` (the control's `on_keystroke` is the claim, a text caret keeps its edge, else the
-// ring moves; consumed 1 for each) and `prism_tree_run` passes `raw_arrows` to the loop ("an arrow never moves focus")
+// arrow through `FocusRing.handleArrow` (the control's `on_keystroke` is the claim, a text caret keeps its edge; since
+// 01M9VBGEE a decline answers 0 and never moves the ring, with no ABI bump) and `prism_tree_run` passes `raw_arrows` to the loop ("an arrow never moves focus")
 // instead of a hook that offered the arrow to the control (c-abi.md §9; rendering-projections.md "Arrow keys").
 // (previous: major 4, minor 8 (review of 01M8XMBKG): `prism_tree_set_context_synthesis(t, on)`,
 // additive (c-abi.md §9h) -- the switch for the router's context synthesis, so a host that reports kind 5 and
@@ -1652,9 +1652,10 @@ pub export fn prism_tree_key(t: ?*PrismTree, key: u32, out_consumed: ?*u8) callc
         out.* = @intFromBool(consumed);
         return PRISM_OK;
     }
-    // An arrow is the focused control's first, then the ring's (`FocusRing.handleArrow`): a claimed arrow, a
-    // text caret's edge and a ring move all answer 1; 0 only on an empty ring. `raw_arrows` is a RUN option
-    // (an arrow never moves focus): this headless call has no such mode and always applies the rule.
+    // An arrow is the focused control's alone (`FocusRing.handleArrow`): a claimed arrow, a text caret's edge and
+    // a radio group's move answer 1; one nobody keeps answers 0, and no arrow moves focus between controls.
+    // `raw_arrows` is a RUN option (the control alone, no caret or radio rule): this headless call has no such
+    // mode and always applies the rule.
     if (ks.isArrow()) {
         out.* = @intFromBool(tree.ring.handleArrow(ks));
         return PRISM_OK;

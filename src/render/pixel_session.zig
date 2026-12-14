@@ -556,7 +556,7 @@ pub const PixelSession = struct {
     }
 
     /// One translated key through the shared loop rule (`routeLoopKey`): an open overlay's owner, then
-    /// an arrow to the focused control before the ring (`FocusRing.handleArrow`), then the ring. `.quit` is an Escape nothing claimed; a host that does not quit on it ignores it.
+    /// an arrow to the focused control (`FocusRing.handleArrow`; it never moves focus, and one nobody keeps is `.declined`), else the ring. `.quit` is an Escape nothing claimed; a host that does not quit on it ignores it.
     pub fn key(self: *PixelSession, ks: key_mod.Keystroke) overlay_mod.LoopKey {
         var none = FocusRing{ .items = &.{} };
         return overlay_mod.routeLoopKey(self.cfg.overlay, null, self.cfg.ring orelse &none, ks, false);
@@ -2081,11 +2081,11 @@ test "key: Up/Down stay in a multi-line text field at its first/last line and st
     try sess.resize(320, 96, 0);
     _ = sess.frame(core.Instant.fromMicros(0));
 
-    // Single-line: Down at its only line is declined by the field and moves focus on, as before.
+    // Single-line: Down at its only line is declined by the field: `.declined`, focus stays.
     _ = row.ring.focus(&row.a.control);
-    _ = sess.key(Keystroke.key(.arrow_down));
-    try testing.expect(row.ring.focused().? == &row.b.control);
-    _ = sess.key(Keystroke.key(.arrow_up));
+    try testing.expectEqual(overlay_mod.LoopKey.declined, sess.key(Keystroke.key(.arrow_down)));
+    try testing.expect(row.ring.focused().? == &row.a.control);
+    try testing.expectEqual(overlay_mod.LoopKey.declined, sess.key(Keystroke.key(.arrow_up)));
     try testing.expect(row.ring.focused().? == &row.a.control);
 
     // A multi-line TextArea likewise.

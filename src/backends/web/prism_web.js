@@ -24,7 +24,7 @@ export const POINTER_BUTTON = Object.freeze({ PRIMARY: 0, SECONDARY: 1, MIDDLE: 
 export const BUTTONS = Object.freeze({ PRIMARY: 1, SECONDARY: 2, MIDDLE: 4 });
 export const WHEEL_UNIT = Object.freeze({ LINE: 0, PIXEL: 1, PAGE: 2 });
 export const KEY_ACTION = Object.freeze({ DOWN: 0, REPEAT: 1, UP: 2 });
-export const TRANSLATED = Object.freeze({ REJECTED: 0, HANDLED: 1, UNCLAIMED: 2 });
+export const TRANSLATED = Object.freeze({ REJECTED: 0, HANDLED: 1, UNCLAIMED: 2, DECLINED: 3 });
 export const MODS = Object.freeze({ SHIFT: 1, CTRL: 2, ALT: 4, META: 8 });
 /** The module's `Verb` ordinals, for `act`; `VERBS` are the bits of a mirror node's `verbs`. */
 export const VERB = Object.freeze({ INVOKE: 0, TOGGLE: 1, SET_VALUE: 2, FOCUS: 3, SCROLL: 4, TEXT: 5 });
@@ -1150,12 +1150,14 @@ export function mount(canvas, app, { onlog = null, a11y = {} } = {}) {
       const wire = translateKey(e, keyMap);
       if (!wire) return;
       if (e.currentTarget === ta && isText(wire)) return;
-      e.preventDefault();
       if (isContextKey(e)) {
+        e.preventDefault();
         if (!e.repeat) app.translated(wire); // a held key's repeats ask for nothing
         return;
       }
-      if (app.translated(wire) === TRANSLATED.UNCLAIMED) release();
+      const verdict = app.translated(wire);
+      if (verdict !== TRANSLATED.DECLINED) e.preventDefault(); // a declined arrow keeps its default (the page scrolls)
+      if (verdict === TRANSLATED.UNCLAIMED) release();
     }
   };
   for (const el of [canvas, ta, ...(mirror ? [mirror.root] : [])]) {
