@@ -278,3 +278,17 @@ test "rowGlyphs: skips a wide glyph's continuation, shows controls (C0, DEL, C1)
     try testing.expect(g.next() != null); // the blank last cell
     try testing.expect(g.next() == null);
 }
+
+test "Surface.fillDefaultBg: only default-bg cells in the rect take the colour, clipped to the surface" {
+    var s = try Surface.init(std.testing.allocator, 4, 3);
+    defer s.deinit(std.testing.allocator);
+    var accent = Cell{};
+    accent.bg = .yellow;
+    s.set(1, 1, accent);
+    s.fillDefaultBg(.{ .x = 1, .y = 1, .w = 10, .h = 10 }, .blue); // overshoots the surface
+    try std.testing.expectEqual(Color.blue, s.at(2, 1).bg);
+    try std.testing.expectEqual(Color.blue, s.at(3, 2).bg);
+    try std.testing.expectEqual(Color.yellow, s.at(1, 1).bg); // not default: kept
+    try std.testing.expectEqual(Color.default, s.at(0, 1).bg); // outside the rect
+    try std.testing.expectEqual(Color.default, s.at(2, 0).bg);
+}

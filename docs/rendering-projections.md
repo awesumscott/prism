@@ -1286,6 +1286,12 @@ and keeps them; it should decline what it does not use. A `raw_arrows` program (
   text-edge pair) pass unchanged with the option gone; they are the regression net for the move.
 - `grep -rn arrows_to_control src` and `grep -rn rawArrowsOnKey src` find nothing; in `docs` only history remains.
 
+## Style overrides
+
+`Control.style` (`core.Style`: `fg`, `bg`, `elevation`, each null for "the theme's") overrides one control's appearance. The dispatch wrappers resolve it, not each control: `Control.render` installs `style.themed(base)` as `s.theme` for the call (`base` is `s.styled_over orelse s.theme`, so a child starts from the base again) and then `Surface.fillDefaultBg`s the rect when `bg` is set; `Control.paint` hands the paint body `style.themed(theme)`, and `paintNode` fills a native node's `style.bg` first. A control reads `theme.fg` / `theme.bg` as always and the override arrives through it; content ink goes through `Theme.ink(cue)` (accent when lit, `hover` when hovered, else `fg`), pixel `PixelPainter.contentInk`. Elevation cannot ride the theme (each bevel site has its own default): sites read `style.elevationOr(default)`.
+
+No cascade: a style applies to the control it is set on and to the parts it builds itself, never to children the app supplied (a GroupBox's child, a StackPanel's children). A `bg` still shows behind content because the container painted its surface; the content's ink does not change. A composite hands its style to its own parts with `renderAs` / `paintAs`. `style_census_test.zig` checks that fg and bg are visible per control and that a styled container leaves its content alone; its `known_gaps` list shrinks as controls move onto the style.
+
 ## Known omissions (called out so they're not surprises)
 
 - **Pointer input: the router and the built-in controls' wheel and drag exist; most hosts do not cross it yet.**
