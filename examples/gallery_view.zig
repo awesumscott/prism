@@ -17,8 +17,9 @@
 //!     load-bearing binding the revert-proof test below guards.
 //!   - `Signal([]const u8)` compares by CONTENT, so each text signal double-buffers its formatted bytes
 //!     in the VM (the prior value must survive the compare) — the `*_buf`/`*_bi` pattern from views.md.
-//!   - Display-only decoration (tree/table/status/toolbar) is owned by the View as a static subtree; it
-//!     carries no VM binding, so it stays a plain part of `root()`.
+//!   - The toolbar (one roving Tab stop, Left/Right/Home/End among its buttons) and the tree are in the focus ring,
+//!     in reading order; the status bar is display-only decoration. All are a static subtree the View owns; they
+//!     carry no VM binding beyond the toolbar's click counter, so they stay a plain part of `root()`.
 
 const std = @import("std");
 const prism = @import("prism");
@@ -32,7 +33,7 @@ pub const GalleryVM = struct {
     count_buf: [2][32]u8 = undefined,
     count_bi: u1 = 0,
 
-    // display-only toolbar buttons: each click is counted so the verb has a live handler
+    // toolbar buttons: each click is counted so the verb has a live handler
     toolbar_clicks: u32 = 0,
 
     // checkbox flag
@@ -205,7 +206,7 @@ pub const GalleryView = struct {
     form_n: usize,
     form: prism.Grid,
 
-    // display-only decoration (a static subtree the View owns; no VM binding)
+    // toolbar, tree and status (a static subtree the View owns; no VM binding)
     toolbar_new: prism.Button,
     toolbar_open: prism.Button,
     toolbar_save: prism.Button,
@@ -227,7 +228,7 @@ pub const GalleryView = struct {
     border: prism.Border,
 
     // focus ring (the interactive controls, in tab order): the first `focus_n`
-    focus_items: [10]*prism.Control,
+    focus_items: [14]*prism.Control,
     focus_n: usize,
 
     // The tree's row arena (a dynamic control needs an allocator — held so it outlives the View).
@@ -348,7 +349,7 @@ pub const GalleryView = struct {
         self.formRow(&self.lbl_combo, &self.combo.control);
         self.form = try prism.Grid.init(&form_cols, form_rows[0..self.form_n], self.form_kids[0 .. 2 * self.form_n], form_place[0 .. 2 * self.form_n]);
 
-        // display-only decoration: toolbar (top), tree, status (bottom)
+        // toolbar (top), tree, status (bottom)
         self.toolbar_new = prism.Button.init("[New]", &.{.{ .verb = .invoke, .handler = onToolbar }});
         self.toolbar_open = prism.Button.init("[Open]", &.{.{ .verb = .invoke, .handler = onToolbar }});
         self.toolbar_save = prism.Button.init("[Save]", &.{.{ .verb = .invoke, .handler = onToolbar }});
@@ -401,6 +402,8 @@ pub const GalleryView = struct {
 
         // focus ring
         self.focus_n = 0;
+        for (self.toolbar_kids) |c| self.focusAdd(c); // one Tab stop (ToolBar's roving focus), Left/Right among the buttons
+        self.focusAdd(&self.tree.control);
         for ([_]*prism.Control{ &self.btn_inc.control, &self.btn_dec.control, &self.btn_reset.control, &self.cb_flag.control, &self.slider.control, &self.rb0.control, &self.rb1.control, &self.rb2.control }) |c| self.focusAdd(c);
         if (opts.text_input) self.focusAdd(&self.text_input.control);
         self.focusAdd(&self.combo.control);
@@ -569,6 +572,16 @@ test "GalleryView: compact lays out cleanly in 24 rows with the text rows" {
     // compact leaves the status bar off the Echo row and the Fruit row
     try testing.expect(std.mem.find(u8, w.buffered(), "Echo ") != null);
     try testing.expect(std.mem.find(u8, w.buffered(), "Fruit ") != null);
+}
+
+test "GalleryView: the toolbar buttons and the tree are in the focus ring, in reading order, before the form" {
+    var vm = GalleryVM.init();
+    var gv: GalleryView = undefined;
+    try gv.initWith(&vm, testing.allocator, .{ .text_input = true });
+    defer gv.deinit();
+    const f = gv.focus();
+    try testing.expect(f[0] == &gv.toolbar_new.control and f[1] == &gv.toolbar_open.control and f[2] == &gv.toolbar_save.control);
+    try testing.expect(f[3] == &gv.tree.control and f[4] == &gv.btn_inc.control);
 }
 
 test "GalleryView: every radio is in the focus ring" {

@@ -202,6 +202,8 @@ out-raced.)
 
 Moving between controls is Tab and Shift+Tab only (owner decision 2026-12-14, 01M9VBGEE). `FocusRing.handleArrow` offers an arrow to the focused control and never moves the ring: the control's answer is the claim, a text control keeps Left/Right (Up/Down too when `text_multiline`), and a declined arrow is not consumed, so the host may use it (`routeLoopKey` answers `LoopKey.declined`; the web host's `translated` answers `declined` and the page leaves the key's default alone; `prism_tree_key` answers 0). A radio group is one Tab stop: the ring skips every member of a group (`VTable.radioGroup`, a RadioButton's shared signal) but the checked one, or the first when none is checked; an arrow on a radio moves to the previous or next radio of its group, wrapping, and selects it.
 
+A toolbar is a roving-focus group (`VTable.roving`, set on the container, 01M9VBD6K): the ring finds the container through a member's `Control.parent` (wired by `measure`) and makes its children one Tab stop, the last-focused one (the ring records each landing through the hook; the first eligible child before any). Left/Right move to the previous or next eligible child, wrapping, and Home/End to the first or last, without activating; Up/Down are declined. Eligible means it takes keys and is not disabled. The children, not the container, are ring members, so a click focuses the child directly and the child draws its own cue.
+
 `unlight`/`relight` are not deleted — they keep their original, still-correct purpose (clearing and
 re-asserting the cue across a rebuild that re-initialises controls). What ends is their use as a
 *window-focus mirror*: under this ruling an application does not mirror window focus into its tree at

@@ -611,6 +611,13 @@ pub const Control = struct {
         /// or the first when none is) and moves among them on an arrow, selecting as it goes; `semChecked` is
         /// the checked answer it reads.
         radioGroup: ?*const fn (*const Control) ?*const anyopaque = null,
+        /// ON A CONTAINER whose children are a roving-focus group (a ToolBar: the WAI-ARIA toolbar pattern): the
+        /// `FocusRing` makes the container's children it holds ONE Tab stop, the one this answers, and moves among them on
+        /// Left/Right/Home/End without selecting. Called with a child, it records that child as the current one (the ring does
+        /// so whenever it lands focus on a child); called with null, it only answers. The answer is null before any child has
+        /// been focused (the ring then uses the first focusable child). Children are found through `Control.parent`, which
+        /// `measure` wires.
+        roving: ?*const fn (self: *Control, entered: ?*Control) ?*Control = null,
         /// The control's semantic `name`, read live at every projection walk instead of the plain `name`
         /// field — the SAME "no stored copy to go stale" shape `semanticValue` uses, for a control whose
         /// displayed identity derives from ANOTHER field a host mutates directly with no setter (Tooltip's

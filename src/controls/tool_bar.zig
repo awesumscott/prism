@@ -9,8 +9,15 @@
 //! to keep the struct size small). Spacing between children defaults to 1 abstract unit, scaled by the
 //! layout context's `unit_w` (1 cell in the cell look).
 //!
-//! **role = .group**. No focusable on the toolbar itself (individual children handle their own
-//! focus). Maps to `WidgetKind.toolbar` (win32 → `ToolbarWindow32` via `TB_ADDBUTTONS`; children
+//! **Keyboard (WAI-ARIA toolbar, roving focus)**. The toolbar is not itself focusable: the app lists its
+//! children (the focusable ones) in its `FocusRing` and the ring, through `VTable.roving`, makes them ONE Tab stop,
+//! the last-focused child (the first at first entry). Left/Right move to the previous/next focusable child
+//! (wrapping), Home/End to the first/last; Tab/Shift+Tab leave; Enter/Space go to the focused child as ever. Up/Down
+//! are declined. A disabled child (or one with no key handler) is skipped. The ring finds the group through
+//! `Control.parent`, which `measure` wires, so it applies once the tree has been laid out. Each child keeps its own
+//! focus cue. Native Win32 `ToolbarWindow32` keeps the OS's own keyboard model.
+//!
+//! **role = .group**. Maps to `WidgetKind.toolbar` (win32 → `ToolbarWindow32` via `TB_ADDBUTTONS`; children
 //! with a `widget()` descriptor supply their `.text` as the button label).
 
 const std = @import("std");
@@ -44,6 +51,8 @@ pub const ToolBar = struct {
     /// Scratch the descriptor's `items` slice points at — the button labels, packed from children that
     /// carry a `widget()` descriptor. Repacked on each `widget()` read (like `TabControl.title_cache`).
     label_cache: [MAX_TB_BUTTONS][]const u8 = undefined,
+    /// The child last focused by the ring (the roving Tab stop); null until one is.
+    current: ?*Control = null,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -52,7 +61,14 @@ pub const ToolBar = struct {
         .children = childrenFn,
         .native = .{ .widget = widgetFn },
         .paint = paintFn,
+        .roving = rovingFn,
     };
+
+    fn rovingFn(c: *Control, entered: ?*Control) ?*Control {
+        const self: *ToolBar = @fieldParentPtr("control", c);
+        if (entered) |e| self.current = e;
+        return self.current;
+    }
 
     pub fn init(children: []const *Control) ToolBar {
         return .{
@@ -306,4 +322,90 @@ test "ToolBar: spacing is 1 abstract unit and scales with unit_w (a pixel unit g
     try testing.expectEqual(@as(u16, 2 + 8 + 2), d.w);
     tb.control.arrange(.{ .x = 0, .y = 0, .w = 12, .h = 1 });
     try testing.expectEqual(@as(u16, 2 + 8), b.control.rect.x);
+}
+
+// ── roving focus (the WAI-ARIA toolbar keyboard model) ────────────────────────────────────────────
+const FocusRing = @import("../input/focus.zig").FocusRing;
+const Keystroke = @import("../input/key.zig").Keystroke;
+
+const RovingFx = struct {
+    a: Button,
+    b: Button,
+    c: Button,
+    tail: Button,
+    kids: [3]*Control,
+    tb: ToolBar,
+    items: [4]*Control,
+    ring: FocusRing,
+
+    fn setup(self: *RovingFx) void {
+        self.a = Button.init("A", &.{});
+        self.b = Button.init("B", &.{});
+        self.c = Button.init("C", &.{});
+        self.tail = Button.init("T", &.{});
+        self.kids = .{ &self.a.control, &self.b.control, &self.c.control };
+        self.tb = ToolBar.init(&self.kids);
+        self.items = .{ &self.a.control, &self.b.control, &self.c.control, &self.tail.control };
+        _ = self.tb.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell); // wires the children's parent
+        self.tb.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 1 });
+        self.ring = FocusRing.init(&self.items);
+    }
+};
+
+test "ToolBar roving: one Tab stop; Left/Right wrap, Home/End, Tab leaves, re-entry returns to the last child" {
+    var fx: RovingFx = undefined;
+    fx.setup();
+    try testing.expect(fx.a.control.focused); // enters on the first child
+    try testing.expect(fx.ring.handleArrow(Keystroke.key(.arrow_right)));
+    try testing.expect(fx.b.control.focused and !fx.a.control.focused);
+    try testing.expect(fx.ring.handleArrow(Keystroke.key(.arrow_right)));
+    try testing.expect(fx.c.control.focused);
+    try testing.expect(fx.ring.handleArrow(Keystroke.key(.arrow_right))); // wraps
+    try testing.expect(fx.a.control.focused);
+    try testing.expect(fx.ring.handleArrow(Keystroke.key(.arrow_left))); // wraps back
+    try testing.expect(fx.c.control.focused);
+    try testing.expect(!fx.ring.handleArrow(Keystroke.key(.arrow_down))); // vertical: declined
+    try testing.expect(fx.ring.handleKey(Keystroke.key(.home)));
+    try testing.expect(fx.a.control.focused);
+    try testing.expect(fx.ring.handleKey(Keystroke.key(.end)));
+    try testing.expect(fx.c.control.focused);
+    try testing.expect(fx.ring.handleArrow(Keystroke.key(.arrow_left)));
+    try testing.expect(fx.b.control.focused);
+    // Tab leaves the whole toolbar in one step; Shift+Tab re-enters on the last-focused child (B), not the first.
+    try testing.expect(fx.ring.handleKey(Keystroke.key(.tab)));
+    try testing.expect(fx.tail.control.focused and !fx.b.control.focused);
+    try testing.expect(fx.ring.handleKey(Keystroke.with(.tab, .{ .shift = true })));
+    try testing.expect(fx.b.control.focused);
+    try testing.expect(fx.ring.handleKey(Keystroke.key(.tab)));
+    try testing.expect(fx.ring.handleKey(Keystroke.key(.tab))); // wraps to the toolbar: B again
+    try testing.expect(fx.b.control.focused);
+}
+
+test "ToolBar roving: a disabled child is skipped by arrows, Home/End and Tab" {
+    var fx: RovingFx = undefined;
+    fx.setup();
+    fx.b.control.sem_state.disabled = true;
+    try testing.expect(fx.ring.handleArrow(Keystroke.key(.arrow_right)));
+    try testing.expect(fx.c.control.focused); // B skipped
+    fx.a.control.sem_state.disabled = true;
+    try testing.expect(fx.ring.handleKey(Keystroke.key(.home)));
+    try testing.expect(fx.c.control.focused); // the only eligible child
+    try testing.expect(fx.ring.handleKey(Keystroke.key(.tab))); // to the tail
+    try testing.expect(fx.ring.handleKey(Keystroke.key(.tab))); // back on C
+    try testing.expect(fx.c.control.focused);
+}
+
+test "ToolBar roving: the cue is on the focused child (cell and pixel), and the toolbar is never focused" {
+    var fx: RovingFx = undefined;
+    fx.setup();
+    _ = fx.ring.handleArrow(Keystroke.key(.arrow_right));
+    try testing.expect(!fx.tb.control.focused);
+    var s = try Surface.init(testing.allocator, 40, 1);
+    defer s.deinit(testing.allocator);
+    fx.tb.control.render(&s);
+    const accent = s.theme.color(.accent);
+    try testing.expect(s.at(fx.b.control.rect.x + 2, 0).fg == accent); // B lit
+    try testing.expect(s.at(fx.a.control.rect.x + 2, 0).fg != accent); // A not
+    // pixel cue: focus ring drawn by the Button's own paint, driven by the same flag
+    try testing.expect(fx.b.control.focusLit(true) and !fx.a.control.focusLit(true));
 }
