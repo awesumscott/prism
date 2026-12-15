@@ -125,6 +125,11 @@ fn byKind(k: WidgetKind) ControlType {
         .flyout_popup => .pane,
         .completion_list => .list,
         .tooltip => .tool_tip,
+        // Prism-drawn islands on this target, answered as their roles were before they carried a kind (group, field, field,
+        // region); the native mappings (N2-N4) give each its own type.
+        .calendar => .group,
+        .datepicker, .timepicker => .edit,
+        .separator => .pane,
     };
 }
 

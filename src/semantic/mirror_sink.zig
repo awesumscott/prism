@@ -43,6 +43,8 @@
 //!   version 7 added `mnemonic` after `group_size`: the ASCII-lowercase access key (`Control.mnemonicChar`) of a control whose access key
 //!   activates it (`on_mnemonic == .activate`), when `mnemonic_cues` is on; 0 otherwise. The page sets `aria-keyshortcuts="Alt+S"`.
 //!   A v6 stream reads as nothing.
+//!   version 8 added kind codes 23 (calendar), 24 (datepicker), 25 (timepicker) and 26 (separator): the controls a target may draw itself
+//!   or realize natively. A v7 stream reads as nothing.
 //!   verbs: bit i is `Verb` ordinal i (a byte: `Verb` may not outgrow 8 members without a version bump — checked
 //!   at compile time below). A rect of zero width or height is empty (clipped or unarranged).
 
@@ -57,7 +59,7 @@ const WidgetKind = core.WidgetKind;
 const Verb = core.Verb;
 const FocusRing = @import("../input/focus.zig").FocusRing;
 
-pub const version: u32 = 7;
+pub const version: u32 = 8;
 
 // The verb field is one byte, bit i = `Verb` ordinal i. A ninth verb would shift past it: widen the field
 // and bump `version` first.
@@ -83,7 +85,8 @@ const kind_codes = [_]struct { WidgetKind, u8 }{
     .{ .radio, 6 },          .{ .combo, 7 },      .{ .slider, 8 },        .{ .group, 9 },            .{ .tab, 10 },
     .{ .listbox, 11 },       .{ .statusbar, 12 }, .{ .tree, 13 },         .{ .table, 14 },           .{ .scrollbar, 15 },
     .{ .numericupdown, 16 }, .{ .textarea, 17 },  .{ .context_menu, 18 }, .{ .completion_list, 19 }, .{ .tooltip, 20 },
-    .{ .scrollviewer, 21 },  .{ .toolbar, 22 },
+    .{ .scrollviewer, 21 },  .{ .toolbar, 22 },   .{ .calendar, 23 },     .{ .datepicker, 24 },      .{ .timepicker, 25 },
+    .{ .separator, 26 },
 };
 
 pub fn kindCode(k: WidgetKind) u8 {
@@ -637,6 +640,11 @@ test "mirror: every wire kind code round-trips and is unique" {
         try testing.expectEqual(e[1], kindCode(e[0]));
         try testing.expectEqual(@as(?WidgetKind, e[0]), kindFromCode(e[1]));
     }
+    // the four kinds a target may draw itself or realize natively are wire-stable from version 8
+    try testing.expectEqual(@as(u8, 23), kindCode(.calendar));
+    try testing.expectEqual(@as(u8, 24), kindCode(.datepicker));
+    try testing.expectEqual(@as(u8, 25), kindCode(.timepicker));
+    try testing.expectEqual(@as(u8, 26), kindCode(.separator));
     try testing.expectEqual(kind_other, kindCode(.rebar));
     try testing.expect(kindFromCode(kind_other) == null);
 }

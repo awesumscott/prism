@@ -17,6 +17,7 @@
 
 const std = @import("std");
 const prism = @import("prism");
+const realize_plan = @import("win32_realize.zig");
 const Control = prism.Control;
 const BitmapFont = prism.framebuffer.BitmapFont;
 
@@ -145,9 +146,10 @@ pub fn islandPxSize(slot: HostRect) Size(.island_px) {
     return .{ .w = s.w, .h = s.h };
 }
 
-/// Does `c` project as an owner-draw island? A composite with no native widget (the `realize` rule).
+/// Does `c` project as an island? An `.owner_draw` composite, or a `.widget` control of a kind this backend does not realize
+/// (`win32_realize.realizes`): the `realize` rule.
 pub fn isIsland(c: *const Control) bool {
-    return c.nativeWidget() == null and c.isOwnerDraw();
+    return realize_plan.isIsland(c);
 }
 
 /// The island containing `c`, walking up to and including `root`, or null if `c` is in host space.

@@ -18,6 +18,37 @@ const prism = @import("prism");
 const Control = prism.Control;
 const WidgetKind = prism.WidgetKind;
 
+/// Whether this backend realizes `kind` as a native control. A `.widget` control of a kind answered false here takes the island path
+/// (`isIsland`: one `PrismOwnerDraw` child painted from the control's own `render` / `paint`), exactly as an `.owner_draw` composite
+/// does; a kind answered true must have a `mappedClass` arm. The calendar, the two pickers and the separator are prism-drawn until
+/// their mappings land (N2 `SysMonthCal32`, N3 `SysDateTimePick32`, N4 an etched STATIC). The switch has NO `else`: a new
+/// `WidgetKind` forces the decision.
+pub fn realizes(kind: WidgetKind) bool {
+    return switch (kind) {
+        .label, .button, .checkbox, .edit, .progress, .radio, .combo, .slider, .group, .tab, .listbox, .statusbar => true,
+        .tree, .table, .scrollbar, .numericupdown, .toolbar, .rebar, .scrollviewer, .textarea => true,
+        // Owned overlay surfaces: realized by the overlay reconcile, never by the static walk.
+        .context_menu, .flyout_popup, .completion_list, .tooltip => true,
+        .calendar, .datepicker, .timepicker, .separator => false,
+    };
+}
+
+/// Does `c` project as an island: a composite no native widget stands for (`.owner_draw`), or a `.widget` control whose kind
+/// this backend does not `realizes`? One `PrismOwnerDraw` child paints its whole subtree from the cell render.
+pub fn isIsland(c: *const Control) bool {
+    return switch (c.vtable.native) {
+        .none => false,
+        .owner_draw => true,
+        .widget => !realizes(c.nativeWidget().?.kind()),
+    };
+}
+
+/// The descriptor of the native widget `c` realizes as, or null when it has none or is an island.
+pub fn realizedWidget(c: *const Control) ?prism.NativeWidget {
+    const w = c.nativeWidget() orelse return null;
+    return if (realizes(w.kind())) w else null;
+}
+
 /// Whether `Window.sync` may push `spec` into an entry realized as `kind`. The sync arms read payload fields by the REALIZE-TIME kind
 /// (`spec.payload.slider`, `.scrollbar`, ...), and a control's descriptor can change kind after it was realized; reading the wrong union
 /// arm is a panic, so a mismatch is skipped (and logged by the caller). The kinds whose arm reads no payload at all pass whatever the
@@ -27,6 +58,8 @@ pub fn syncReadsPayloadOf(kind: WidgetKind, spec: prism.NativeWidget) bool {
         // No payload read in `sync` (the text arms read `text`/`isPassword()`, which every arm answers).
         .tab, .toolbar, .rebar, .context_menu, .flyout_popup, .tooltip, .button, .group, .edit => true,
         .label, .checkbox, .progress, .radio, .combo, .slider, .listbox, .statusbar, .tree, .table, .scrollbar, .numericupdown, .scrollviewer, .textarea, .completion_list => spec.kind() == kind,
+        // Never realized natively here: no entry of these kinds exists, so nothing is pushed.
+        .calendar, .datepicker, .timepicker, .separator => false,
     };
 }
 
@@ -46,6 +79,8 @@ pub fn descendsIntoChildren(kind: WidgetKind) bool {
         .tab, .scrollviewer, .rebar, .toolbar => false,
         // Owned overlay surfaces: `realize` returns before creating anything.
         .context_menu, .flyout_popup, .tooltip => false,
+        // Not realized (`realizes`): an island, whose subtree is never walked.
+        .calendar, .datepicker, .timepicker, .separator => false,
     };
 }
 
@@ -67,6 +102,7 @@ pub fn clipsSiblings(kind: WidgetKind) bool {
         .label, .button, .checkbox, .edit, .textarea, .progress, .radio, .slider, .scrollbar, .numericupdown => false,
         .scrollviewer, .rebar, .toolbar => false,
         .context_menu, .flyout_popup, .tooltip => false,
+        .calendar, .datepicker, .timepicker, .separator => false,
     };
 }
 
@@ -74,7 +110,7 @@ pub fn clipsSiblings(kind: WidgetKind) bool {
 /// a child without a descriptor, and `populateToolbar` skips blanks). `Window.realize` records one table entry per such child,
 /// so the command ids line up with the buttons the OS holds; this is the one predicate both use.
 pub fn toolbarButton(child: *const Control, label: []const u8) bool {
-    return child.hasNativeWidget() and label.len != 0;
+    return realizedWidget(child) != null and label.len != 0;
 }
 
 /// The widget-table entries `Window.realize` records for a control of `kind`: one, plus one per button of a ToolBar. Checked against
@@ -101,6 +137,7 @@ pub fn listViewExStyles(kind: WidgetKind) u32 {
         .label, .button, .checkbox, .edit, .textarea, .progress, .radio, .slider, .scrollbar, .numericupdown => 0,
         .scrollviewer, .rebar, .toolbar => 0,
         .context_menu, .flyout_popup, .tooltip => 0,
+        .calendar, .datepicker, .timepicker, .separator => 0,
     };
 }
 
@@ -108,8 +145,8 @@ pub fn listViewExStyles(kind: WidgetKind) u32 {
 /// with no native widget and no sash): its subtree is the composite's own cell structure, painted into ONE child window
 /// (`realizeOwnerDraw`), so nothing under it is ever a native widget. The focus walk and the tests share this answer.
 pub fn childrenToRealize(c: *Control) []const *Control {
-    if (c.nativeWidget() == null and c.vtable.sash == null and c.isOwnerDraw()) return &.{};
-    if (c.nativeWidget()) |wgt| {
+    if (c.vtable.sash == null and isIsland(c)) return &.{};
+    if (realizedWidget(c)) |wgt| {
         if (!descendsIntoChildren(wgt.kind())) return &.{};
     }
     return c.vtable.children(c);
@@ -117,7 +154,7 @@ pub fn childrenToRealize(c: *Control) []const *Control {
 
 /// Test helper: how many mapped (widget-bearing) controls a realize walk from `c` would create.
 fn countWidgets(c: *Control, out: []*Control, n: *usize) void {
-    if (c.hasNativeWidget()) {
+    if (realizedWidget(c) != null) {
         out[n.*] = c;
         n.* += 1;
     }
@@ -155,7 +192,7 @@ test "childrenToRealize: an owner-draw island realizes no children, a native con
 }
 
 fn coordsIsland(c: *const Control) bool {
-    return c.nativeWidget() == null and c.isOwnerDraw();
+    return isIsland(c);
 }
 
 test "descendsIntoChildren: only a group walks its children in the trailing recursion" {
@@ -307,4 +344,37 @@ test "syncReadsPayloadOf: an entry realized as one kind refuses a descriptor of 
     try std.testing.expect(!syncReadsPayloadOf(.checkbox, label));
     // A toolbar's shared-HWND button entries carry the toolbar kind and read no payload.
     try std.testing.expect(syncReadsPayloadOf(.toolbar, label));
+}
+
+test "realizes: answers every kind; only the prism-drawn four are false here, and a false kind is an island" {
+    var n_false: usize = 0;
+    inline for (@typeInfo(WidgetKind).@"enum".field_values) |v| {
+        const k: WidgetKind = @fromBackingInt(@intCast(v));
+        if (!realizes(k)) {
+            n_false += 1;
+            try testing.expect(k == .calendar or k == .datepicker or k == .timepicker or k == .separator);
+        }
+    }
+    try testing.expectEqual(@as(usize, 4), n_false);
+}
+
+test "isIsland: a .widget control of an unrealized kind is an island, realizes no children, and is no widget entry" {
+    var cal = try prism.Calendar.init(2025, 6);
+    var dp = try prism.DatePicker.init(2025, 6, 15);
+    var tp = prism.TimePicker.init(9, 30);
+    var sep = prism.Separator.init(.horizontal);
+    inline for (.{ &cal.control, &dp.control, &tp.control, &sep.control }) |c| {
+        try testing.expect(c.hasNativeWidget()); // it carries a descriptor...
+        try testing.expect(isIsland(c)); // ...and this backend draws it itself
+        try testing.expect(realizedWidget(c) == null);
+        try testing.expectEqual(@as(usize, 0), childrenToRealize(c).len);
+        var seen: [4]*Control = undefined;
+        var count: usize = 0;
+        countWidgets(c, &seen, &count);
+        try testing.expectEqual(@as(usize, 0), count);
+        try testing.expect(!toolbarButton(c, "label"));
+    }
+    var btn = prism.Button.init("Go", &.{.{ .verb = .invoke }});
+    try testing.expect(!isIsland(&btn.control)); // a realized kind is not
+    try testing.expect(realizedWidget(&btn.control) != null);
 }
