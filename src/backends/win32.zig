@@ -26,6 +26,8 @@ const win32_statusbar = @import("win32_statusbar.zig");
 // The native projection's coordinate spaces (host px / island px / island cells) and the click and
 // owner-draw island layout math, typed per space (same extraction reason).
 const coords = @import("win32_coords.zig");
+const com = @import("win32_com.zig"); // COM by hand: the UI Automation providers' vtables, VARIANT/BSTR/SAFEARRAY (U2)
+const uia = @import("win32_uia.zig"); // the UI Automation providers for prism-drawn islands, over `win32_uia_map` (U2)
 const tab_page = @import("win32_tabpage.zig");
 const win32_textscroll = @import("win32_textscroll.zig"); // what a native TextArea keeps of scroll + selection on a text push (01M970S55)
 const win32_scroll = @import("win32_scroll.zig"); // scroll-code step arithmetic + the follow-tail bottom test: the platform-free half
@@ -796,7 +798,10 @@ const WidgetEntry = struct {
     /// Free the heap this entry owns (owner-draw, scroll-host, LISTBOX-hook and sash data), once, after its window is gone.
     /// `destroyEntry` and `Window.deinit` both call it, so no teardown path frees a different subset.
     fn freeHeap(self: WidgetEntry, gpa: std.mem.Allocator) void {
-        if (self.od_data) |d| gpa.destroy(d);
+        if (self.od_data) |d| {
+            if (d.uia) |i| i.drop(); // disconnects first when the window's own WM_DESTROY did not
+            gpa.destroy(d);
+        }
         if (self.sh_data) |d| gpa.destroy(d);
         if (self.lb_hook) |h| gpa.destroy(h);
         switch (self.role) {
@@ -2113,7 +2118,42 @@ const OwnerDrawData = struct {
     window: *Window,
     router: prism.PointerRouter = .{ .synth_context = false }, // WM_CONTEXTMENU is the request (`onContextMenu`)
     track: ptr.Tracker = .{},
+    /// The UI Automation side of this island, made when UI Automation first asks (`WM_GETOBJECT`); null until then.
+    uia: ?*uia.Island = null,
+
+    /// The island's UI Automation state, made on first use.
+    fn uiaIsland(self: *OwnerDrawData, hwnd: HWND) ?*uia.Island {
+        if (self.uia == null) self.uia = uia.Island.create(hwnd, .{ .ctx = self, .build = uiaBuild });
+        return self.uia;
+    }
+
+    /// The island is going: UI Automation gets a null provider and the root is disconnected. Idempotent.
+    fn uiaDisconnect(self: *OwnerDrawData) void {
+        if (self.uia) |i| i.disconnect();
+    }
 };
+
+/// Rebuild an island's `SemanticNodeTable` from its live subtree for the UI Automation providers: the projection walk
+/// (`semanticView`, the one the web mirror reads) inside the island's layout scope, with the window's focus ring and keyboard
+/// state. Rects come out in island pixels (cells times the island font's cell).
+fn uiaBuild(ctx: *anyopaque, table: *prism.SemanticNodeTable) bool {
+    const d: *OwnerDrawData = @ptrCast(@alignCast(ctx));
+    const win = d.window;
+    const font = odFontFor(win.dpi);
+    table.begin(win.focus_ring);
+    table.cell_w = font.cellW();
+    table.cell_h = font.cellH();
+    const Walk = struct {
+        table: *prism.SemanticNodeTable,
+        control: *prism.Control,
+        host_focused: bool,
+        fn run(self: @This()) void {
+            prism.semanticView(self.control, .{ .host_focused = self.host_focused, .overlay = null }, self.table);
+        }
+    };
+    coords.inIslandScope(d.control, font, Walk{ .table = table, .control = d.control, .host_focused = GetFocus() == win.hwnd }, Walk.run);
+    return table.finish();
+}
 
 /// Register the `PrismOwnerDraw` window class once (CS_HREDRAW|CS_VREDRAW so a resize triggers a full
 /// repaint). No class background brush — we clear + paint the whole client area ourselves in WM_PAINT.
@@ -2136,6 +2176,17 @@ fn ensureOwnerDrawClass(hinst: HINSTANCE) void {
 fn ownerDrawProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.winapi) LRESULT {
     switch (msg) {
         w32.WM_ERASEBKGND => return 1, // claim it: our WM_PAINT clears + fills, so no flicker from a default erase
+        w32.WM_GETOBJECT => {
+            // UI Automation asks the island for its root provider: the island's projected subtree, answered from a snapshot table.
+            if (@as(i32, @truncate(lparam)) == com.UiaRootObjectId) {
+                if (userData(OwnerDrawData, hwnd)) |d| if (d.uiaIsland(hwnd)) |i| return i.getObject(@bitCast(wparam), lparam);
+            }
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        },
+        w32.WM_DESTROY => {
+            if (userData(OwnerDrawData, hwnd)) |d| d.uiaDisconnect();
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        },
         w32.WM_PAINT => {
             const data = userData(OwnerDrawData, hwnd);
             var ps: PAINTSTRUCT = .{};
@@ -3081,6 +3132,8 @@ pub const Window = struct {
     /// The thread's DPI-awareness context from BEFORE this window entered PMv2, restored in `deinit`
     /// so a host thread that opens a prism window gets its own context back afterwards.
     prev_dpi_ctx: ?DpiAwarenessContext = null,
+    /// `open` entered this thread's COM apartment (an STA, which UI Automation's `UseComThreading` providers need): `deinit` leaves it.
+    com_entered: bool = false,
     // Menu command table: index = (menu command id − MENU_ID_BASE). A leaf MenuItem's {action, ctx} is
     // recorded at its assigned id when the bar is built, so a WM_COMMAND whose id ≥ MENU_ID_BASE routes
     // to its action. Menu ids live ABOVE the widget id range, so the two never collide.
@@ -3215,9 +3268,11 @@ pub const Window = struct {
             );
             _ = SetWindowPos(hwnd, null, fit.left, fit.top, fit.right - fit.left, fit.bottom - fit.top, w32.SWP_NOZORDER | w32.SWP_NOACTIVATE);
         }
+        const com_entered = com.initializeApartment(); // before the window can be asked for its provider
         _ = ShowWindow(hwnd, w32.SW_SHOW);
         _ = UpdateWindow(hwnd);
         return .{
+            .com_entered = com_entered,
             .hwnd = hwnd,
             .hinst = hinst,
             .dpi = dpi,
@@ -4125,6 +4180,7 @@ pub const Window = struct {
             // touched node, and a composite's dirty node is usually a CHILD (a Repl keystroke dirties its Console, never the root),
             // so gating on the root's flag missed keystrokes. Its WM_PAINT re-renders the whole Surface; flags clear here.
             if (e.owner_draw) {
+                if (e.od_data) |d| if (d.uia) |i| i.noteSync(); // a client's next read sees the tree as this sync left it
                 if (subtreeNeedsRender(e.control)) {
                     _ = InvalidateRect(e.hwnd, null, 1);
                     clearSubtreeRender(e.control);
@@ -5090,7 +5146,10 @@ pub const Window = struct {
             .owns_hwnd => {
                 // An island's data goes with the entry, but the window's last messages (WM_CAPTURECHANGED from its own destroy, a handler
                 // that closed it from inside its own press) must find none: clear it before the destroy.
-                if (e.od_data != null) _ = SetWindowLongPtrW(e.hwnd, w32.GWLP_USERDATA, 0);
+                if (e.od_data) |d| {
+                    d.uiaDisconnect(); // while the HWND is whole: UI Automation gets its null provider
+                    _ = SetWindowLongPtrW(e.hwnd, w32.GWLP_USERDATA, 0);
+                }
                 // For a `.numericupdown`, `buddy_hwnd` is the updown spinner; destroy it first so it's unlinked before the buddy EDIT
                 // goes away (avoids a stale-buddy notification on teardown).
                 if (e.buddy_hwnd) |bh| _ = DestroyWindow(bh);
@@ -5973,6 +6032,10 @@ pub const Window = struct {
             self.tooltip_hwnd = null;
         }
         releaseMeasureFont(&self.measure_ctx); // last: the window's own font, once every child that drew with it (shells included) is gone
+        if (self.com_entered) {
+            self.com_entered = false;
+            com.uninitialize();
+        }
     }
 };
 
@@ -6998,6 +7061,8 @@ test "the Menu key on a TableView inside an owner-draw island: the request names
     try testing.expectEqual(@as(u16, @intCast(row_rect.y + row_rect.h)), g_ctx_y);
 }
 
+extern "user32" fn WindowFromPoint(POINT) callconv(.winapi) HWND;
+extern "user32" fn IsWindowVisible(HWND) callconv(.winapi) BOOL;
 extern "user32" fn GetUpdateRect(HWND, ?*RECT, BOOL) callconv(.winapi) BOOL;
 extern "user32" fn ValidateRect(HWND, ?*const RECT) callconv(.winapi) BOOL;
 
@@ -7065,7 +7130,6 @@ test "island focus cue: a focused TableView in a Card island shows its cue only 
 extern "user32" fn PeekMessageW(*MSG, HWND, UINT, UINT, UINT) callconv(.winapi) BOOL;
 extern "user32" fn GetClassNameW(HWND, [*]u16, i32) callconv(.winapi) i32;
 extern "user32" fn EnumThreadWindows(DWORD, *const fn (HWND, LPARAM) callconv(.winapi) BOOL, LPARAM) callconv(.winapi) BOOL;
-extern "user32" fn IsWindowVisible(HWND) callconv(.winapi) BOOL;
 extern "user32" fn IsWindow(HWND) callconv(.winapi) BOOL;
 extern "user32" fn GetActiveWindow() callconv(.winapi) HWND;
 extern "user32" fn GetCursor() callconv(.winapi) HCURSOR;
@@ -9976,4 +10040,322 @@ test "a REAL Ctrl+C / Ctrl+Insert (SendInput, the real pump) copies from a focus
     try vRealCopy(.tree, w32.VK_C, "B");
     try vRealCopy(.listbox, w32.VK_C, v_items_a[2]);
     try vRealCopy(.listbox, w32.VK_INSERT, v_items_a[2]);
+}
+
+// ── UI Automation through UI Automation itself (U2, 01M9V871T) ──────────────────────────────────────────────
+// A real `CUIAutomation` client in this process walks a prism island through `ElementFromHandle` and the control-view tree walker,
+// so the names, control types, rectangles and children asserted are what a screen reader is told, not what the provider says to
+// itself. The client and the provider share this thread (an STA `Window.open` entered), so a call only completes while the thread
+// can pump: each client call is a COM call into this same apartment.
+
+const UiaNode = struct {
+    name: [64]u8 = undefined,
+    name_len: usize = 0,
+    id: [32]u8 = undefined,
+    id_len: usize = 0,
+    ctype: i32 = 0,
+    rect: com.Rect = .{ .left = 0, .top = 0, .right = 0, .bottom = 0 },
+    depth: u32 = 0,
+    focused: bool = false,
+    enabled: bool = true,
+    fn nameStr(self: *const UiaNode) []const u8 {
+        return self.name[0..self.name_len];
+    }
+    fn idStr(self: *const UiaNode) []const u8 {
+        return self.id[0..self.id_len];
+    }
+};
+
+const UiaClient = struct {
+    au: *com.IUIAutomation,
+    walker: *com.IUIAutomationTreeWalker,
+
+    fn open() !UiaClient {
+        const raw = com.createInstance(&com.CLSID_CUIAutomation, &com.IID_IUIAutomation) orelse return error.NoUiaClient;
+        const au: *com.IUIAutomation = @ptrCast(@alignCast(raw));
+        var walker: ?*com.IUIAutomationTreeWalker = null;
+        if (au.vtbl.get_ControlViewWalker(au, &walker) != com.S_OK or walker == null) return error.NoWalker;
+        return .{ .au = au, .walker = walker.? };
+    }
+
+    fn close(self: UiaClient) void {
+        com.release(self.walker);
+        com.release(self.au);
+    }
+
+    fn describe(el: *com.IUIAutomationElement, depth: u32) UiaNode {
+        var n = UiaNode{ .depth = depth };
+        var ct: i32 = 0;
+        _ = el.vtbl.get_CurrentControlType(el, &ct);
+        n.ctype = ct;
+        var b: ?[*:0]u16 = null;
+        if (el.vtbl.get_CurrentName(el, &b) == com.S_OK) {
+            const s = com.bstrToUtf8(b, &n.name);
+            n.name_len = s.len;
+            com.freeBstr(b);
+        }
+        b = null;
+        if (el.vtbl.get_CurrentAutomationId(el, &b) == com.S_OK) {
+            const s = com.bstrToUtf8(b, &n.id);
+            n.id_len = s.len;
+            com.freeBstr(b);
+        }
+        _ = el.vtbl.get_CurrentBoundingRectangle(el, &n.rect);
+        var f: i32 = 0;
+        _ = el.vtbl.get_CurrentHasKeyboardFocus(el, &f);
+        n.focused = f != 0;
+        _ = el.vtbl.get_CurrentIsEnabled(el, &f);
+        n.enabled = f != 0;
+        return n;
+    }
+
+    /// Every element at or under `el`, pre-order, into `out`; the count.
+    fn walk(self: UiaClient, el: *com.IUIAutomationElement, depth: u32, out: []UiaNode, n: *usize) void {
+        if (n.* < out.len) {
+            out[n.*] = describe(el, depth);
+            n.* += 1;
+        }
+        var child: ?*com.IUIAutomationElement = null;
+        if (self.walker.vtbl.GetFirstChildElement(self.walker, el, &child) != com.S_OK) return;
+        while (child) |c| {
+            self.walk(c, depth + 1, out, n);
+            var next: ?*com.IUIAutomationElement = null;
+            const hr = self.walker.vtbl.GetNextSiblingElement(self.walker, c, &next);
+            com.release(c);
+            child = if (hr == com.S_OK) next else null;
+        }
+    }
+};
+
+const UiaFixture = struct {
+    card: prism.Card,
+    text: prism.TextBlock,
+    save: prism.Button,
+    remember: prism.Checkbox,
+    kids: [3]*prism.Control = undefined,
+    stack: prism.StackPanel = undefined,
+
+    fn init(self: *UiaFixture) void {
+        self.text = prism.TextBlock.init("Signed in as ada");
+        self.save = prism.Button.init("Save", &.{.{ .verb = .invoke }});
+        self.save.control.id = "save";
+        self.remember = prism.Checkbox.init("Remember me", true);
+        self.kids = .{ &self.text.control, &self.save.control, &self.remember.control };
+        self.stack = prism.StackPanel.init(&self.kids);
+        self.card = prism.Card.init("Account", &self.stack.control);
+    }
+};
+
+test "uia: ElementFromHandle on a prism island walks its children with their names, control types, ids and rectangles" {
+    var fx: UiaFixture = undefined;
+    fx.init();
+    var w = try Window.open("verify uia island", 520, 380);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    var outer = [_]*prism.Control{&fx.card.control};
+    var root = prism.StackPanel.init(&outer);
+    try w.present(&root.control);
+    w.sync();
+    vPump(50);
+    const isl = vOwnerDraw(&w) orelse return error.NoIsland;
+    try testing.expect(isl.control == &fx.card.control);
+
+    const ui = try UiaClient.open();
+    defer ui.close();
+    var el: ?*com.IUIAutomationElement = null;
+    try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, isl.hwnd, &el));
+    defer com.release(el.?);
+    var seen: [32]UiaNode = undefined;
+    var n: usize = 0;
+    ui.walk(el.?, 0, &seen, &n);
+    try testing.expectEqual(@as(usize, 5), n);
+    var wr: RECT = undefined;
+    _ = GetWindowRect(isl.hwnd, &wr);
+    const cell_h: i32 = odFontFor(w.dpi).cellH();
+    // The island itself: the card, named by its title, a Group, covering exactly the island's window.
+    try testing.expectEqualStrings("Account", seen[0].nameStr());
+    try testing.expectEqual(@as(i32, 50026), seen[0].ctype);
+    try testing.expectEqual(@as(i32, wr.left), seen[0].rect.left);
+    try testing.expectEqual(@as(i32, wr.top), seen[0].rect.top);
+    try testing.expectEqual(@as(i32, wr.right), seen[0].rect.right);
+    try testing.expectEqual(@as(i32, wr.bottom), seen[0].rect.bottom);
+    // Its panel, then the three controls, one cell row each, stacked, inside the island.
+    try testing.expectEqual(@as(i32, 50026), seen[1].ctype);
+    const want = [_]struct { name: []const u8, id: []const u8, ctype: i32 }{
+        .{ .name = "Signed in as ada", .id = "", .ctype = 50020 }, // Text
+        .{ .name = "Save", .id = "save", .ctype = 50000 }, // Button, with the author's id
+        .{ .name = "Remember me", .id = "", .ctype = 50002 }, // CheckBox
+    };
+    for (want, 0..) |wnt, i| {
+        const s = seen[2 + i];
+        try testing.expectEqualStrings(wnt.name, s.nameStr());
+        try testing.expectEqualStrings(wnt.id, s.idStr());
+        try testing.expectEqual(wnt.ctype, s.ctype);
+        try testing.expectEqual(@as(u32, 2), s.depth);
+        try testing.expect(s.enabled);
+        try testing.expectEqual(cell_h, s.rect.bottom - s.rect.top);
+        try testing.expect(s.rect.left >= seen[0].rect.left and s.rect.right <= seen[0].rect.right);
+        try testing.expect(s.rect.top >= seen[1].rect.top and s.rect.bottom <= seen[1].rect.bottom);
+        if (i > 0) try testing.expectEqual(seen[1 + i].rect.bottom, s.rect.top);
+    }
+}
+
+test "uia: ElementFromPoint finds the control under a point: through UI Automation where the island is on top, and through the provider always" {
+    var fx: UiaFixture = undefined;
+    fx.init();
+    var w = try Window.open("verify uia point", 520, 380);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    var outer = [_]*prism.Control{&fx.card.control};
+    var root = prism.StackPanel.init(&outer);
+    try w.present(&root.control);
+    w.sync();
+    // A point on the real screen is answered by whatever window is on top there: raise the test window above the owner's.
+    _ = SetWindowPos(w.hwnd, @ptrFromInt(@as(usize, @bitCast(@as(isize, -1)))), 0, 0, 0, 0, w32.SWP_NOMOVE | w32.SWP_NOSIZE | w32.SWP_NOACTIVATE); // HWND_TOPMOST
+    vPump(100);
+    const isl = vOwnerDraw(&w) orelse return error.NoIsland;
+    const ui = try UiaClient.open();
+    defer ui.close();
+    var el: ?*com.IUIAutomationElement = null;
+    try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, isl.hwnd, &el));
+    defer com.release(el.?);
+    var seen: [8]UiaNode = undefined;
+    var n: usize = 0;
+    ui.walk(el.?, 0, &seen, &n);
+    try testing.expectEqual(@as(usize, 5), n);
+    const save = seen[3];
+    try testing.expectEqualStrings("Save", save.nameStr());
+    const pt = com.Point{ .x = @divTrunc(save.rect.left + save.rect.right, 2), .y = @divTrunc(save.rect.top + save.rect.bottom, 2) };
+
+    // The provider's own hit test, called through its COM interface with the same screen point.
+    const root_fr = uia.rootFragmentRoot(isl.od_data.?.uia orelse return error.NoUia) orelse return error.NoProvider;
+    defer com.release(root_fr);
+    var frag: ?*com.IRawElementProviderFragment = null;
+    try testing.expectEqual(com.S_OK, root_fr.vtbl.ElementProviderFromPoint(root_fr, @floatFromInt(pt.x), @floatFromInt(pt.y), &frag));
+    defer com.release(frag.?);
+    var simple_raw: ?*anyopaque = null;
+    try testing.expectEqual(com.S_OK, frag.?.vtbl.base.QueryInterface(frag.?, &com.IID_IRawElementProviderSimple, &simple_raw));
+    const simple: *com.IRawElementProviderSimple = @ptrCast(@alignCast(simple_raw.?));
+    defer com.release(simple);
+    var v = com.VARIANT{};
+    try testing.expectEqual(com.S_OK, simple.vtbl.GetPropertyValue(simple, 30005, &v)); // UIA_NamePropertyId
+    try testing.expectEqual(com.VT_BSTR, v.vt);
+    var nb: [32]u8 = undefined;
+    try testing.expectEqualStrings("Save", com.bstrToUtf8(v.data.bstr, &nb));
+    com.freeBstr(v.data.bstr);
+    var outside: ?*com.IRawElementProviderFragment = null;
+    try testing.expectEqual(com.S_OK, root_fr.vtbl.ElementProviderFromPoint(root_fr, -50, -50, &outside));
+    try testing.expect(outside == null);
+
+    // And UI Automation itself, when the island is what is on screen there (a window of the owner's above it answers for itself).
+    if (WindowFromPoint(.{ .x = pt.x, .y = pt.y }) == isl.hwnd) {
+        var hit: ?*com.IUIAutomationElement = null;
+        try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromPoint(ui.au, pt, &hit));
+        defer com.release(hit.?);
+        const got = UiaClient.describe(hit.?, 0);
+        try testing.expectEqualStrings("Save", got.nameStr());
+        try testing.expectEqualStrings("save", got.idStr());
+        try testing.expectEqual(@as(i32, 50000), got.ctype);
+    } else std.debug.print("(the island is occluded at the point, e.g. a locked desktop; UI Automation's ElementFromPoint not asserted)\n", .{});
+}
+
+test "uia: an element the island no longer holds, and one whose island is gone, answer not-available" {
+    var fx: UiaFixture = undefined;
+    fx.init();
+    var w = try Window.open("verify uia stale", 520, 380);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    var outer = [_]*prism.Control{&fx.card.control};
+    var root = prism.StackPanel.init(&outer);
+    try w.present(&root.control);
+    w.sync();
+    vPump(50);
+    const isl = vOwnerDraw(&w) orelse return error.NoIsland;
+    const ui = try UiaClient.open();
+    defer ui.close();
+    var el: ?*com.IUIAutomationElement = null;
+    try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, isl.hwnd, &el));
+    defer com.release(el.?);
+    // Hold the Save and the Remember elements: walk to them by hand so they stay alive past the tree change.
+    var panel: ?*com.IUIAutomationElement = null;
+    try testing.expectEqual(com.S_OK, ui.walker.vtbl.GetFirstChildElement(ui.walker, el.?, &panel));
+    defer com.release(panel.?);
+    var text: ?*com.IUIAutomationElement = null;
+    try testing.expectEqual(com.S_OK, ui.walker.vtbl.GetFirstChildElement(ui.walker, panel.?, &text));
+    defer com.release(text.?);
+    var save: ?*com.IUIAutomationElement = null;
+    try testing.expectEqual(com.S_OK, ui.walker.vtbl.GetNextSiblingElement(ui.walker, text.?, &save));
+    defer com.release(save.?);
+    try testing.expectEqualStrings("Save", UiaClient.describe(save.?, 0).nameStr());
+
+    // The Save button leaves the panel: the same island, a tree without its key.
+    fx.kids = .{ &fx.text.control, &fx.remember.control, &fx.remember.control };
+    fx.stack.children = fx.kids[0..2];
+    w.relayout();
+    w.sync();
+    vPump(20);
+    var b: ?[*:0]u16 = null;
+    try testing.expectEqual(com.UIA_E_ELEMENTNOTAVAILABLE, save.?.vtbl.get_CurrentName(save.?, &b));
+    // The tree itself reads as it now is.
+    var after: [8]UiaNode = undefined;
+    var n: usize = 0;
+    ui.walk(el.?, 0, &after, &n);
+    try testing.expectEqual(@as(usize, 4), n);
+    try testing.expectEqualStrings("Remember me", after[3].nameStr());
+
+    // The island is destroyed (a new present): every element UI Automation still holds answers not-available.
+    var other = prism.TextBlock.init("another screen");
+    try w.present(&other.control);
+    w.sync();
+    vPump(20);
+    var ct: i32 = 0;
+    try testing.expectEqual(com.UIA_E_ELEMENTNOTAVAILABLE, text.?.vtbl.get_CurrentControlType(text.?, &ct));
+    b = null;
+    try testing.expectEqual(com.UIA_E_ELEMENTNOTAVAILABLE, el.?.vtbl.get_CurrentName(el.?, &b));
+}
+
+test "uia: the radios of one group are children of a Group element in the island, in order" {
+    var sig = @import("prism").Signal(usize).init(1);
+    var r0 = prism.RadioButton.init("Small", 0, &sig);
+    var r1 = prism.RadioButton.init("Large", 1, &sig);
+    var kids = [_]*prism.Control{ &r0.control, &r1.control };
+    var stack = prism.StackPanel.init(&kids);
+    var card = prism.Card.init("Size", &stack.control);
+    var w = try Window.open("verify uia radios", 520, 380);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    var outer = [_]*prism.Control{&card.control};
+    var root = prism.StackPanel.init(&outer);
+    try w.present(&root.control);
+    var ring_items = [_]*prism.Control{ &r0.control, &r1.control };
+    var ring = prism.FocusRing.init(&ring_items);
+    w.setFocusRing(&ring);
+    w.sync();
+    vPump(50);
+    const isl = vOwnerDraw(&w) orelse return error.NoIsland;
+    const ui = try UiaClient.open();
+    defer ui.close();
+    var el: ?*com.IUIAutomationElement = null;
+    try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, isl.hwnd, &el));
+    defer com.release(el.?);
+    var seen: [8]UiaNode = undefined;
+    var n: usize = 0;
+    ui.walk(el.?, 0, &seen, &n);
+    // card, its panel, the synthesized Group, then the two radios under it (RadioButton 50013).
+    try testing.expectEqual(@as(usize, 5), n);
+    try testing.expectEqual(@as(i32, 50026), seen[2].ctype);
+    try testing.expectEqual(@as(u32, 2), seen[2].depth);
+    try testing.expectEqual(@as(i32, 50013), seen[3].ctype);
+    try testing.expectEqualStrings("Small", seen[3].nameStr());
+    try testing.expectEqual(@as(u32, 3), seen[3].depth);
+    try testing.expectEqualStrings("Large", seen[4].nameStr());
+    try testing.expectEqual(@as(u32, 3), seen[4].depth);
 }

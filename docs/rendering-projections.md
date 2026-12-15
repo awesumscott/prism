@@ -139,7 +139,11 @@ What it reuses + supplies (the genuine value — these are what raw USER32 *lack
 - **Semantic/cap face** — `invokeAction(verb)` maps cleanly to UIA `InvokePattern`/`TogglePattern` (the
   strongest native binding). Caveat: UIA wants a *retained provider object per element* answering
   navigation/property queries, and a richer `ControlType` vocabulary than prism's 8 `Role`s — so it's a
-  real bridge to write, not a free derive.
+  real bridge to write, not a free derive. For a prism-drawn island the bridge is `win32_uia.zig`: no retained
+  provider per element, one object holding `(island, key)` that resolves against the island's current
+  `SemanticNodeTable` on every call (a key no longer present answers `UIA_E_ELEMENTNOTAVAILABLE`), over the
+  `win32_uia_map.zig` mapping; native controls keep their own UIA. The island thread is a COM STA and the providers
+  declare `UseComThreading`, so calls arrive on it. Patterns, `SetFocus` and events follow in U3 / U4.
 
 What it **discards** (why it's a third framework, not cheap reuse):
 - **The event loop inverts.** `runLive` owns a poll loop; Win32 owns the message pump (`GetMessage`/
