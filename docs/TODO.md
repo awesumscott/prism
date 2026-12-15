@@ -86,7 +86,7 @@ Design: desktop-host.md. Why: a prism program that shows a framebuffer (the FPGA
 - [c] [`01M9V871P`](#01M9V871PWHFYZN43EDASCTZGG) Y1: The system theme: sys_* role colours, theme.system, SystemColors, and "no theme" on every target
 - [ ] [`01M9V871Q`](#01M9V871QSNG0HP8V8PDXQ8MQ3) W1: Win32 takes a window theme; system colours live; the contained dark-mode module
 - [ ] [`01M9V871R`](#01M9V871RPNMBAWXY8ZSCNF877) W2: Win32 native controls adhere to theme and style through colour hooks and the dark levers; owner-draw theme paths removed
-- [ ] `01M9V871S` Y2: Web and C ABI system colours #prism
+- [c] `01M9V871S` Y2: Web and C ABI system colours #prism
   Needs: Y1, M6, A1 (same files). New work. Design §4 "No theme set".
 - [c] [`01M9V871T`](#01M9V871TJMP5EEBNQGRVN1075) U2: UIA providers for prism-drawn islands: COM plumbing, navigation, properties
 - [c] `01M9V871V` U3: UIA patterns and focus #prism
