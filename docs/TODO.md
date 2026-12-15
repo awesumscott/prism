@@ -60,7 +60,7 @@
   \### G1: `FocusRing` answers a radio group's host, a member's position, and a member's stop; a caption's access key lands on the stop
 - [c] <a id="01M9VJ85X190ZNM897TA16SH1B"></a>`01M9VJ85X` G2: Mirror stream v6: the host is the radiogroup, radios carry position and size, the synthesized element is removed #prism #a11y
   \### G2: Mirror stream v6: the host is the `radiogroup`, radios carry position and size, the synthesized element is removed
-- [ ] <a id="01M9VJ8606QKKTCNN5PAKQDNQQ"></a>`01M9VJ860` G4: Win32 native: the group box precedes its members in z-order; WS_GROUP follows the group key #prism #a11y
+- [c] <a id="01M9VJ8606QKKTCNN5PAKQDNQQ"></a>`01M9VJ860` G4: Win32 native: the group box precedes its members in z-order; WS_GROUP follows the group key #prism #a11y
   \### G4: Win32 native: the group box precedes its members in z-order; `WS_GROUP` follows the group key
 
 ## prism: the desktop window host — DesktopApp core behind a Shell, Mode.window on hosted targets, and a wgz shell (Windows first; Linux/macOS when wgz has those windows)  (01M8QSBE9)
@@ -110,7 +110,7 @@ Design: desktop-host.md. Why: a prism program that shows a framebuffer (the FPGA
 - [c] [`01M9VJ85X`](#01M9VJ85X190ZNM897TA16SH1B) G2: Mirror stream v6: the host is the radiogroup, radios carry position and size, the synthesized element is removed
 - [c] `01M9VJ85Y` G3: The UIA snapshot and map carry the radio group host and set position (replaces U1's synthesized Group) #prism #a11y
   \### G3: The UIA snapshot and map carry the host and the set position
-- [ ] [`01M9VJ860`](#01M9VJ8606QKKTCNN5PAKQDNQQ) G4: Win32 native: the group box precedes its members in z-order; WS_GROUP follows the group key
+- [c] [`01M9VJ860`](#01M9VJ8606QKKTCNN5PAKQDNQQ) G4: Win32 native: the group box precedes its members in z-order; WS_GROUP follows the group key
 
 ## prism C ABI + C# bindings — author prism programs from C# over a shared library built from the Zig tree  (01M8QEP47)
 Design: c-abi.md; contract: include/prism_c.h. Slice 1 = five controls end to end (TextBlock, Button, Checkbox, StackPanel, Border) + four…
