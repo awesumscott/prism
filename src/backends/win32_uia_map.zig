@@ -1,5 +1,5 @@
 //! Win32 UI Automation mapping (design U1, section 5): the role + `WidgetKind` to ControlType table, the pattern set,
-//! the property values and the synthesized radio-group elements, all over a `SemanticNodeTable`. Platform-free (no
+//! and the property values (a radio group's host is an ordinary node), all over a `SemanticNodeTable`. Platform-free (no
 //! externs, no COM): the provider (`win32_uia.zig`, U2) asks this file and answers with the result, and its host-unit
 //! tests run under `zig build test` on any host. `build.zig` lists it in `win32_host_roots`.
 
@@ -178,116 +178,38 @@ pub fn accessKey(buf: *[8]u8, mnemonic: ?u8) []const u8 {
     return std.fmt.bufPrint(buf, "Alt+{c}", .{std.ascii.toUpper(c)}) catch "";
 }
 
-// ── elements: the nodes, plus one synthesized Group per (parent, group key) of radios ───────────────
+// ── elements: the nodes ────────────────────────────────────────────────────────────────────────
 
-/// A radio group has no UI Automation control type, so each (parent, group key) of radios becomes a synthetic Group element
-/// that parents them (the radios are SelectionItem children). It has no AutomationId and no node of its own.
-pub const SynthGroup = struct {
-    /// The node the radios are children of; null when they are roots.
-    parent: ?u32,
-    /// `Node.group`: the radios' shared signal.
-    group: u64,
-    /// The group's accessible name: left empty until radio group naming is designed (a name would come from here, so the
-    /// provider reads one field). Filled by `groupName`.
-    name: []const u8 = "",
-};
+/// An element is a node of the table (by index). A radio group has no UI Automation control type and nothing is synthesized
+/// for it: a group with a host (`Node.group_host`) is that ordinary node, a Group with the host's name; a group without one has
+/// its radios under their real parents. Either way each radio carries its position and the set size (`Properties`).
+pub const Element = u32;
 
-pub const Element = union(enum) {
-    node: u32,
-    group: SynthGroup,
-
-    pub fn eql(a: Element, b: Element) bool {
-        return switch (a) {
-            .node => |x| b == .node and b.node == x,
-            .group => |x| b == .group and b.group.parent == x.parent and b.group.group == x.group,
-        };
-    }
-};
-
-fn grouped(n: Node) bool {
-    return n.kind == .radio and n.group != 0 and !n.tomb;
-}
-
-/// The name of a synthesized radio group. Empty until the design for group naming lands; `Properties.name` reads it.
-pub fn groupName(t: *const Table, g: SynthGroup) []const u8 {
-    _ = t;
-    return g.name;
-}
-
-/// The element `node` is a child of: its node parent, or the synthetic group when it is a grouped radio. Null for a root.
+/// The element `e` is a child of; null for a root.
 pub fn parentOf(t: *const Table, e: Element) ?Element {
-    switch (e) {
-        .group => |g| return if (g.parent) |p| .{ .node = p } else null,
-        .node => |i| {
-            const n = t.get(i).*;
-            if (grouped(n)) return .{ .group = .{ .parent = n.parent, .group = n.group } };
-            return if (n.parent) |p| .{ .node = p } else null;
-        },
-    }
+    return t.get(e).parent;
 }
 
-/// Append the children of `parent` (null: the roots) to `out`, in tree order, a group's radios folded into one group element
-/// at the first radio's position.
+/// Append the children of `parent` (null: the roots) to `out`, in tree order.
 pub fn childrenOf(alloc: std.mem.Allocator, t: *const Table, parent: ?Element, out: *std.ArrayList(Element)) std.mem.Allocator.Error!void {
-    const start = out.items.len;
-    const p = parent orelse {
-        var it = t.roots();
-        while (it.next()) |c| try appendChild(alloc, t, null, c, out, start);
-        return;
-    };
-    switch (p) {
-        .group => |g| {
-            var it = if (g.parent) |gp| t.children(gp) else t.roots();
-            while (it.next()) |c| {
-                const n = t.get(c);
-                if (grouped(n.*) and n.group == g.group) try out.append(alloc, .{ .node = c });
-            }
-        },
-        .node => |i| {
-            var it = t.children(i);
-            while (it.next()) |c| try appendChild(alloc, t, i, c, out, start);
-        },
-    }
+    var it = if (parent) |p| t.children(p) else t.roots();
+    while (it.next()) |c| try out.append(alloc, c);
 }
 
-fn appendChild(alloc: std.mem.Allocator, t: *const Table, parent: ?u32, c: u32, out: *std.ArrayList(Element), start: usize) !void {
-    const n = t.get(c);
-    if (!grouped(n.*)) return out.append(alloc, .{ .node = c });
-    const g = SynthGroup{ .parent = parent, .group = n.group };
-    for (out.items[start..]) |e| if (e.eql(.{ .group = g })) return;
-    try out.append(alloc, .{ .group = g });
-}
-
-/// The stable key of an element for its runtime id: a node's key; a synthetic group's a mix of its parent's key and the
-/// group key (non-zero, and distinct from every node key in practice: keys are addresses, this is a hash).
+/// The stable key of an element for its runtime id: the node's key.
 pub fn elementKey(t: *const Table, e: Element) u64 {
-    switch (e) {
-        .node => |i| return t.get(i).key,
-        .group => |g| {
-            const pk: u64 = if (g.parent) |p| t.get(p).key else 0;
-            var buf: [16]u8 = undefined;
-            std.mem.writeInt(u64, buf[0..8], pk, .little);
-            std.mem.writeInt(u64, buf[8..16], g.group, .little);
-            return std.hash.Wyhash.hash(0x756961, &buf) | 1;
-        },
-    }
+    return t.get(e).key;
 }
 
-/// Resolve a key against the table (a node's or a synthetic group's), or null when it is no longer present.
+/// Resolve a key against the table, or null when it is no longer present.
 pub fn resolve(t: *const Table, key: u64) ?Element {
-    if (t.find(key)) |i| return .{ .node = i };
-    for (t.nodes.items) |n| {
-        if (!grouped(n)) continue;
-        const e = Element{ .group = .{ .parent = n.parent, .group = n.group } };
-        if (elementKey(t, e) == key) return e;
-    }
-    return null;
+    return t.find(key);
 }
 
 pub const Properties = struct {
     control_type: ControlType,
     name: []const u8,
-    /// `Control.id`; empty for none and always for a synthetic group.
+    /// `Control.id`; empty for none.
     automation_id: []const u8,
     is_enabled: bool,
     has_keyboard_focus: bool,
@@ -300,66 +222,30 @@ pub const Properties = struct {
     rect: nt.Rect32,
     /// Offscreen: clipped or unarranged.
     is_offscreen: bool,
+    /// `UIA_PositionInSetPropertyId` / `UIA_SizeOfSetPropertyId`: a radio's 1-based position and its group's size; 0, 0 (the
+    /// properties are not supported) for a node in no radio group.
+    position_in_set: u32,
+    size_of_set: u32,
 };
 
 /// The property values of an element. `key_buf` backs `access_key`.
 pub fn properties(t: *const Table, e: Element, key_buf: *[8]u8) Properties {
-    switch (e) {
-        .node => |i| {
-            const n = t.get(i).*;
-            return .{
-                .control_type = controlTypeOf(t, i),
-                .name = n.name,
-                .automation_id = n.id,
-                .is_enabled = !n.state.tree.disabled,
-                .has_keyboard_focus = n.state.focused,
-                .is_keyboard_focusable = n.ring,
-                .is_password = n.password,
-                .access_key = accessKey(key_buf, n.mnemonic),
-                .patterns = patterns(n),
-                .rect = n.rect,
-                .is_offscreen = n.rect.w == 0 or n.rect.h == 0,
-            };
-        },
-        .group => |g| {
-            var r: nt.Rect32 = .{};
-            var focused = false;
-            var any = false;
-            var disabled = true;
-            var it = if (g.parent) |p| t.children(p) else t.roots();
-            while (it.next()) |c| {
-                const n = t.get(c);
-                if (!grouped(n.*) or n.group != g.group) continue;
-                focused = focused or n.state.focused;
-                disabled = disabled and n.state.tree.disabled;
-                if (n.rect.w == 0 or n.rect.h == 0) continue;
-                if (!any) {
-                    r = n.rect;
-                    any = true;
-                } else {
-                    const x1 = @max(r.x + r.w, n.rect.x + n.rect.w);
-                    const y1 = @max(r.y + r.h, n.rect.y + n.rect.h);
-                    r.x = @min(r.x, n.rect.x);
-                    r.y = @min(r.y, n.rect.y);
-                    r.w = x1 - r.x;
-                    r.h = y1 - r.y;
-                }
-            }
-            return .{
-                .control_type = .group,
-                .name = groupName(t, g),
-                .automation_id = "",
-                .is_enabled = !disabled,
-                .has_keyboard_focus = false, // focus is on a radio: a Group is not itself focusable
-                .is_keyboard_focusable = false,
-                .is_password = false,
-                .access_key = "",
-                .patterns = PatternSet.empty,
-                .rect = r,
-                .is_offscreen = !any,
-            };
-        },
-    }
+    const n = t.get(e).*;
+    return .{
+        .control_type = controlTypeOf(t, e),
+        .name = n.name,
+        .automation_id = n.id,
+        .is_enabled = !n.state.tree.disabled,
+        .has_keyboard_focus = n.state.focused,
+        .is_keyboard_focusable = n.ring,
+        .is_password = n.password,
+        .access_key = accessKey(key_buf, n.mnemonic),
+        .patterns = patterns(n),
+        .rect = n.rect,
+        .is_offscreen = n.rect.w == 0 or n.rect.h == 0,
+        .position_in_set = if (n.kind == .radio) n.group_pos else 0,
+        .size_of_set = if (n.kind == .radio) n.group_size else 0,
+    };
 }
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
@@ -410,7 +296,7 @@ test "uia map: a button, toggle, list and disclosure answer the expected Control
     try build(&t, &root.control, &ring);
 
     var kb: [8]u8 = undefined;
-    const pb = properties(&t, .{ .node = t.find(@intFromPtr(&btn.control)).? }, &kb);
+    const pb = properties(&t, t.find(@intFromPtr(&btn.control)).?, &kb);
     try testing.expectEqual(ControlType.button, pb.control_type);
     try testing.expectEqualStrings("Go", pb.name);
     try testing.expectEqualStrings("", pb.access_key);
@@ -420,70 +306,94 @@ test "uia map: a button, toggle, list and disclosure answer the expected Control
     try testing.expect(pb.patterns.contains(.invoke) and !pb.patterns.contains(.toggle));
     try testing.expect(pb.is_keyboard_focusable and pb.is_enabled);
 
-    const pc = properties(&t, .{ .node = t.find(@intFromPtr(&chk.control)).? }, &kb);
+    const pc = properties(&t, t.find(@intFromPtr(&chk.control)).?, &kb);
     try testing.expectEqual(ControlType.check_box, pc.control_type);
     try testing.expect(pc.patterns.contains(.toggle) and !pc.patterns.contains(.invoke));
     try testing.expectEqualStrings("", pc.access_key);
 
-    const pl = properties(&t, .{ .node = t.find(@intFromPtr(&list.control)).? }, &kb);
+    const pl = properties(&t, t.find(@intFromPtr(&list.control)).?, &kb);
     try testing.expectEqual(ControlType.list, pl.control_type);
     try testing.expect(pl.patterns.contains(.selection));
-    const pr = properties(&t, .{ .node = t.find(@intFromPtr(&list.rows[0].control)).? }, &kb);
+    const pr = properties(&t, t.find(@intFromPtr(&list.rows[0].control)).?, &kb);
     try testing.expectEqual(ControlType.list_item, pr.control_type);
     try testing.expect(pr.patterns.contains(.selection_item));
 
-    const pe = properties(&t, .{ .node = t.find(@intFromPtr(&exp.control)).? }, &kb);
+    const pe = properties(&t, t.find(@intFromPtr(&exp.control)).?, &kb);
     try testing.expect(pe.patterns.contains(.expand_collapse));
     try testing.expectEqual(ControlType.group, pe.control_type); // an Expander is a Group that expands
     // a TreeView branch row: a list item that reports `expanded`
-    const pt = properties(&t, .{ .node = t.find(@intFromPtr(&row.control)).? }, &kb);
+    const pt = properties(&t, t.find(@intFromPtr(&row.control)).?, &kb);
     try testing.expectEqual(ControlType.tree_item, pt.control_type);
     try testing.expect(pt.patterns.contains(.expand_collapse) and pt.patterns.contains(.selection_item));
 }
 
-test "uia map: a radio group is one synthesized Group with the radios as children; every radio is keyboard focusable" {
+test "uia map: a GroupBox over three radios: the box is the Group host with its caption, the radios are its children 1..3 of 3" {
+    var s = prism.Signal(usize).init(1);
+    var r0 = controls.RadioButton.init("a", 0, &s);
+    var r1 = controls.RadioButton.init("b", 1, &s);
+    var r2 = controls.RadioButton.init("c", 2, &s);
+    var kids = [_]*Control{ &r0.control, &r1.control, &r2.control };
+    var sp = controls.StackPanel.init(&kids);
+    for (kids) |k| k.parent = &sp.control;
+    var gb = controls.GroupBox.init("Size", &sp.control);
+    sp.control.parent = &gb.control;
+    var outer = [_]*Control{&gb.control};
+    var root = controls.StackPanel.init(&outer);
+    gb.control.parent = &root.control;
+    var t = Table.init(testing.allocator);
+    defer t.deinit();
+    try build(&t, &root.control, &kids);
+
+    const gi = t.find(@intFromPtr(&gb.control)).?;
+    try testing.expect(t.get(gi).group_host);
+    var kb: [8]u8 = undefined;
+    const pg = properties(&t, gi, &kb);
+    try testing.expectEqual(ControlType.group, pg.control_type);
+    try testing.expectEqualStrings("Size", pg.name);
+    try testing.expectEqual(@as(u32, 0), pg.size_of_set);
+    for (kids, 1..) |k, want| {
+        const ri = t.find(@intFromPtr(k)).?;
+        const p = properties(&t, ri, &kb);
+        try testing.expectEqual(ControlType.radio_button, p.control_type);
+        try testing.expect(p.patterns.contains(.selection_item) and !p.patterns.contains(.toggle));
+        try testing.expect(p.is_keyboard_focusable); // the Tab-stop bit is advisory
+        try testing.expectEqual(@as(u32, @intCast(want)), p.position_in_set);
+        try testing.expectEqual(@as(u32, 3), p.size_of_set);
+        try testing.expect(!t.get(ri).group_host);
+        try testing.expectEqual(t.get(gi).group, t.get(ri).group);
+    }
+    // the radios sit under the panel under the box: no element between them and their real parent
+    const ri0 = t.find(@intFromPtr(&r0.control)).?;
+    try testing.expectEqual(t.find(@intFromPtr(&sp.control)).?, parentOf(&t, ri0).?);
+    // a node's key resolves back to it
+    try testing.expectEqual(gi, resolve(&t, elementKey(&t, gi)).?);
+}
+
+test "uia map: an unhosted radio group has no Group element; its radios keep their real parent and group-wide positions" {
     var s = prism.Signal(usize).init(1);
     var r0 = controls.RadioButton.init("a", 0, &s);
     var r1 = controls.RadioButton.init("b", 1, &s);
     var b0 = controls.Button.init("x", &.{.{ .verb = .invoke }});
     var kids = [_]*Control{ &b0.control, &r0.control, &r1.control };
     var root = controls.StackPanel.init(&kids);
-    var ring = [_]*Control{ &b0.control, &r0.control, &r1.control };
+    for (kids) |k| k.parent = &root.control;
     var t = Table.init(testing.allocator);
     defer t.deinit();
-    try build(&t, &root.control, &ring);
+    try build(&t, &root.control, &kids);
 
     const root_i = t.find(@intFromPtr(&root.control)).?;
     var out: std.ArrayList(Element) = .empty;
     defer out.deinit(testing.allocator);
-    try childrenOf(testing.allocator, &t, .{ .node = root_i }, &out);
-    try testing.expectEqual(@as(usize, 2), out.items.len); // the button, then one Group (two radios folded)
-    try testing.expect(out.items[0] == .node and out.items[1] == .group);
-    const g = out.items[1];
+    try childrenOf(testing.allocator, &t, root_i, &out);
+    try testing.expectEqual(@as(usize, 3), out.items.len); // the button and the two radios, no Group between
     var kb: [8]u8 = undefined;
-    const pg = properties(&t, g, &kb);
-    try testing.expectEqual(ControlType.group, pg.control_type);
-    try testing.expectEqualStrings("", pg.automation_id);
-    try testing.expectEqualStrings("", pg.name);
-    try testing.expect(!pg.is_keyboard_focusable);
-
-    var radios: std.ArrayList(Element) = .empty;
-    defer radios.deinit(testing.allocator);
-    try childrenOf(testing.allocator, &t, g, &radios);
-    try testing.expectEqual(@as(usize, 2), radios.items.len);
-    for (radios.items) |e| {
-        const p = properties(&t, e, &kb);
-        try testing.expectEqual(ControlType.radio_button, p.control_type);
-        try testing.expect(p.patterns.contains(.selection_item) and !p.patterns.contains(.toggle));
-        try testing.expect(p.is_keyboard_focusable); // the Tab-stop bit is advisory
-        try testing.expect(parentOf(&t, e).?.eql(g));
-    }
-    try testing.expect(parentOf(&t, g).?.eql(.{ .node = root_i }));
-    try testing.expect(!t.get(radios.items[0].node).tab_stop or !t.get(radios.items[1].node).tab_stop);
-    // the group resolves by its own key
-    const gk = elementKey(&t, g);
-    try testing.expect(resolve(&t, gk).?.eql(g));
-    try testing.expect(gk != t.get(root_i).key);
+    for (t.nodes.items) |n| try testing.expect(!n.group_host);
+    const p1 = properties(&t, out.items[2], &kb);
+    try testing.expectEqual(@as(u32, 2), p1.position_in_set);
+    try testing.expectEqual(@as(u32, 2), p1.size_of_set);
+    const pb = properties(&t, out.items[0], &kb);
+    try testing.expectEqual(@as(u32, 0), pb.size_of_set); // a button is in no set
+    try testing.expect(parentOf(&t, out.items[1]).? == root_i);
 }
 
 test "uia map: a toolbar is a ToolBar and its buttons are plain children (no synthesized group)" {
@@ -501,8 +411,7 @@ test "uia map: a toolbar is a ToolBar and its buttons are plain children (no syn
     try testing.expectEqual(ControlType.tool_bar, controlTypeOf(&t, ti));
     var out: std.ArrayList(Element) = .empty;
     defer out.deinit(testing.allocator);
-    try childrenOf(testing.allocator, &t, .{ .node = ti }, &out);
+    try childrenOf(testing.allocator, &t, ti, &out);
     try testing.expectEqual(@as(usize, 1), out.items.len);
-    try testing.expect(out.items[0] == .node);
-    try testing.expect(t.get(out.items[0].node).group != 0); // grouped for Tab, not for UIA
+    try testing.expect(t.get(out.items[0]).group != 0); // grouped for Tab, not for UIA
 }
