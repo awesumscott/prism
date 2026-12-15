@@ -295,6 +295,22 @@ fn nativeText(buf: *[prism.mnemonic.native_cap]u8, kind: prism.WidgetKind, marke
     return .{ .s = prism.mnemonic.toNative(buf, raw, marked) };
 }
 
+/// Re-push a native caption through `nativeText` when the window text no longer matches it (a runtime label change); equal text is left
+/// alone, so a sync does not repaint a button every tick.
+fn pushCaptionIfChanged(hwnd: HWND, kind: prism.WidgetKind, marked: bool, raw: []const u8) void {
+    var nb: [prism.mnemonic.native_cap]u8 = undefined;
+    const caption = nativeText(&nb, kind, marked, raw);
+    defer caption.deinit();
+    var buf: [512]u16 = undefined;
+    const w = wide_mod.Wide.init(&buf, caption.s, std.heap.page_allocator) catch return;
+    defer w.deinit(std.heap.page_allocator);
+    const want = std.mem.span(w.z.ptr);
+    var cur: [512]u16 = undefined;
+    const n: usize = @intCast(GetWindowTextW(hwnd, &cur, cur.len));
+    if (n < cur.len - 1 and std.mem.eql(u16, cur[0..n], want)) return;
+    _ = SetWindowTextW(hwnd, w.z.ptr);
+}
+
 // The `.textarea` sync push scratch: a chat-log TextArea is thousands of bytes (LF from the model; converted here), far past
 // the 512-unit stack idiom every other text push uses, so this saves an allocation per push; a longer log
 // allocates (`wide_mod.Wide`). Module-level is safe — sync runs only on the UI/message-loop thread.
@@ -4219,6 +4235,11 @@ pub const Window = struct {
     /// The app calls this from its message loop (a `WM_TIMER` tick, see `startSync`) or after dispatching input. It does NOT
     /// relayout: the widget keeps its arranged rect, so a measure-affecting change must also call `relayout`.
     pub fn sync(self: *Window) void {
+        self.syncPush();
+        self.followTabSelection(); // a model-side tab change (a chord, a bound Signal) moves the strip too, so the two never disagree
+    }
+
+    fn syncPush(self: *Window) void {
         // The overlay reconcile rides the SAME model->view fold (rendering-projections.md §3a item 1), gated on the layer's change
         // generation read through this window's OWN last-seen value. `bounds` is published here so a control that opens an entry
         // sizes and clamps it against the LIVE surface, which under a native run is the client area in PIXELS.
@@ -4328,6 +4349,7 @@ pub const Window = struct {
                     } else |_| {}
                 },
                 .checkbox, .radio => {
+                    pushCaptionIfChanged(e.hwnd, e.kind, e.control.mnemonics, spec.text); // a label changed at runtime
                     _ = SendMessageW(e.hwnd, w32.BM_SETCHECK, if (spec.payload == .checkbox) (if (spec.payload.checkbox.checked) 1 else 0) else (if (spec.payload.radio.checked) 1 else 0), 0);
                 },
                 .progress => {
@@ -6015,9 +6037,18 @@ pub const Window = struct {
         if (self.menu_mnemonics.has(ch)) return false;
         const ring = self.focus_ring orelse return false;
         const root = self.mnemonicScope() orelse return false;
+        // Router step 2a: the focused control gets the chord first when the keyboard is on this window or an owner-draw island (a native
+        // child keeps its own keys): a control with its own use for the Alt chord keeps it.
+        const fh = GetFocus();
+        const on_island = fh == self.hwnd or (if (self.widgetByHwnd(fh)) |fe| fe.owner_draw else false);
+        if (on_island) if (keys.mnemonicChord(ch)) |chord| {
+            if (ring.handleKey(chord)) {
+                self.afterKey();
+                return true;
+            }
+        };
         const host = prism.mnemonic_router.Host{ .ctx = self, .focus = mnemonicFocus, .focused = mnemonicFocused };
         if (!prism.mnemonic_router.route(root, ring, ch, host)) return false;
-        self.followTabSelection();
         self.sync();
         return true;
     }
@@ -11082,4 +11113,92 @@ test "M5: a native toolbar button holds the canonical text: marked '&x' as is, '
         for (text[0..len], 0..) |c, j| narrow[j] = @intCast(c);
         try testing.expectEqualStrings(wt, narrow[0..len]);
     }
+}
+
+test "M5: a checkbox's and a radio's label changed at runtime is pushed by sync, canonical" {
+    var sig = @import("prism").Signal(usize).init(0);
+    var cb = prism.Checkbox.init("Old", false);
+    var rb = prism.RadioButton.init("Old too", 0, &sig);
+    var kids = [_]*prism.Control{ &cb.control, &rb.control };
+    var stack = prism.StackPanel.init(&kids);
+    var w = try Window.open("verify m5 relabel", 400, 200);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&stack.control);
+    var buf: [64]u8 = undefined;
+    cb.label = "&New check";
+    cb.control.needs_render = true;
+    rb.label = "R&&D radio";
+    rb.control.needs_render = true;
+    w.sync();
+    try testing.expectEqualStrings("&New check", vText(verifyLabelHwnd(&w, &cb.control), &buf));
+    try testing.expectEqualStrings("R&&D radio", vText(verifyLabelHwnd(&w, &rb.control), &buf));
+    cb.control.mnemonics = false;
+    cb.control.needs_render = true;
+    w.sync();
+    try testing.expectEqualStrings("&&New check", vText(verifyLabelHwnd(&w, &cb.control), &buf));
+}
+
+var v_alt_keys: u32 = 0;
+fn vAltKey(_: *prism.Control, ks: prism.Keystroke) bool {
+    if (prism.mnemonic_router.chordChar(ks) == 'x') {
+        v_alt_keys += 1;
+        return true;
+    }
+    return false;
+}
+
+test "M5: Alt+letter is offered to the ring's focused control first (step 2a); a decline falls to the router" {
+    v_btn_clicks = 0;
+    v_alt_keys = 0;
+    var btn = prism.Button.init("E&xit", &.{.{ .verb = .invoke, .handler = vBtnClicked }});
+    var island = prism.TextBlock.init("island");
+    island.control.on_keystroke = vAltKey;
+    var kids = [_]*prism.Control{ &btn.control, &island.control };
+    var stack = prism.StackPanel.init(&kids);
+    var ring_items = [_]*prism.Control{ &island.control, &btn.control };
+    var ring = prism.FocusRing.init(&ring_items);
+    var w = try Window.open("verify m5 step2a", 400, 200);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&stack.control);
+    w.setFocusRing(&ring);
+    _ = SetFocus(w.hwnd);
+    try testing.expect(GetFocus() == w.hwnd);
+    try testing.expect(w.mnemonic('x')); // the focused control took it
+    try testing.expectEqual(@as(u32, 1), v_alt_keys);
+    try testing.expectEqual(@as(u32, 0), v_btn_clicks); // the button's own mnemonic did not run
+    try testing.expect(w.mnemonic('e') == false); // declined by the control, nothing marks 'e'
+    island.control.on_keystroke = null;
+    try testing.expect(w.mnemonic('x')); // no control use: the router clicks the button
+    try testing.expectEqual(@as(u32, 1), v_btn_clicks);
+}
+
+test "M5: a model-side tab change (a bound Signal) moves the native strip and swaps the page on sync" {
+    var a = prism.TextBlock.init("a");
+    var b = prism.TextBlock.init("b");
+    const pages = [_]prism.TabPage{ .{ .title = "One", .content = &a.control }, .{ .title = "Two", .content = &b.control } };
+    var sel = @import("prism").Signal(usize).init(0);
+    var tc = prism.TabControl.init(&pages);
+    try tc.bindSelected(&sel);
+    var w = try Window.open("verify m5 tabsync", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&tc.control);
+    const th = vWidget(&w, .tab);
+    try testing.expect(th != null);
+    try testing.expectEqual(@as(isize, 0), SendMessageW(th, w32.TCM_GETCURSEL, 0, 0));
+    sel.set(1);
+    w.sync();
+    try testing.expectEqual(@as(isize, 1), SendMessageW(vWidget(&w, .tab), w32.TCM_GETCURSEL, 0, 0));
+    try testing.expectEqual(@as(isize, 1), SendMessageW(vWidget(&w, .tab), w32.TCM_GETCURSEL, 0, 0));
+    sel.set(0);
+    w.sync();
+    try testing.expectEqual(@as(isize, 0), SendMessageW(vWidget(&w, .tab), w32.TCM_GETCURSEL, 0, 0));
 }

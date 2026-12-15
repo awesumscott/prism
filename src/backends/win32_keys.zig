@@ -138,6 +138,18 @@ pub fn mnemonicChar(vk: usize) ?u8 {
     };
 }
 
+/// The Alt chord an access key `ch` ('a'..'z', '0'..'9') is, as the ring's focused control sees it first (router step 2a).
+pub fn mnemonicChord(ch: u8) ?prism.Keystroke {
+    const base: Key = switch (ch) {
+        'a'...'z' => .a,
+        '0'...'9' => .digit0,
+        else => return null,
+    };
+    const first: u8 = if (ch >= 'a') 'a' else '0';
+    const key: Key = @enumFromInt(@backingInt(base) + (ch - first));
+    return prism.Keystroke.with(key, .{ .alt = true });
+}
+
 /// What the pump does with an Alt+letter/digit: offered through `ctx.mnemonic(ch) bool` BEFORE `TranslateAcceleratorW` and the
 /// system's own handling. Only a `WM_SYSKEYDOWN` of an access-key VK with Alt and no Ctrl (Ctrl+Alt is AltGr on many layouts, which types
 /// text); a chord the context declines (the menu bar owns the letter, nothing matches) passes to the system untouched.
@@ -445,4 +457,12 @@ test "MenuMnemonics: the bar's top-level letters and its leaf accelerators are t
     set.clear();
     try testing.expect(!set.has('f'));
     try testing.expect(!set.has('?'));
+}
+
+test "mnemonicChord: every access key round-trips through the router's chordChar; others have none" {
+    var ch: u8 = 'a';
+    while (ch <= 'z') : (ch += 1) try testing.expectEqual(@as(?u8, ch), prism.mnemonic_router.chordChar(mnemonicChord(ch).?));
+    ch = '0';
+    while (ch <= '9') : (ch += 1) try testing.expectEqual(@as(?u8, ch), prism.mnemonic_router.chordChar(mnemonicChord(ch).?));
+    try testing.expectEqual(@as(?prism.Keystroke, null), mnemonicChord('-'));
 }
