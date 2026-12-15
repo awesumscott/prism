@@ -97,7 +97,7 @@ Design: desktop-host.md. Why: a prism program that shows a framebuffer (the FPGA
   Needs: U2, W2. Signature change (`WidgetKind` grows). New work. Design §6.
 - [c] `01M9V871Y` N2: Calendar is a native SysMonthCal32 on Win32 #prism
   Needs: N1. New work.
-- [ ] `01M9V871YZ` N3: DatePicker and TimePicker are native SysDateTimePick32 on Win32 #prism
+- [c] `01M9V871YZ` N3: DatePicker and TimePicker are native SysDateTimePick32 on Win32 #prism
   Needs: N1. New work.
 - [ ] `01M9V871Z` N4: Separator is a native etched STATIC on Win32 #prism
   Needs: N1. New work.
