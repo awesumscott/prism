@@ -1317,6 +1317,13 @@ Also at `PRISM_ABI_MINOR` 11 (01M93RDVZ), additive: `prism_treeview_on_context(c
 the blank area below the rows or an empty tree; the tree has moved its cursor to the row first, and nothing expands.
 C#: `TreeView.Context` (`row` an `int?`).
 
+`PRISM_ABI_MINOR` 2 → 3 of major 5 (01M9VDHAT), additive: `prism_list_on_context(c, fn)`, List's twin, with the same
+`prism_row_context_fn`. `row` is the row index (a right-clicked row is selected first) or `PRISM_ROW_NONE` for the frame,
+the blank area below the rows, or a keyboard request with nothing selected. Like the table's and tree's, the callback
+carries the request's source, so `prism_contextmenu_open` called from inside it opens on the first item for a Menu-key
+or Shift+F10 request and on none for a pointer one. C#: `List.Context` (`row` an `int?`). Pinned by `cabi_test.zig` and
+`ListContextTests`.
+
 ### 9i. The desktop window (01M8XMCPN)
 
 `PRISM_ABI_MINOR` 9 → 10, a behavior change with no new symbol: `prism_tree_run` with `PRISM_MODE_WINDOW` opens a pixel

@@ -2952,6 +2952,18 @@ pub export fn prism_list_on_confirm(c: ?*cabi.PrismControl, fn_: ?cabi.PrismInde
     b.on_confirm = if (fn_ != null) cabi.onListConfirmTrampoline else null;
     return cabi.PRISM_OK;
 }
+
+/// Register List's context hook (new in ABI minor 3, 01M9VDHAT). The library's `List.on_context` is
+/// `cabi.listContextTrampoline`, installed here and cleared with a NULL `fn_`, so with no hook the request is not
+/// taken and continues outward. `row` is the row index (the list has selected it) or `PRISM_ROW_NONE` for the frame,
+/// the blank area below the rows, or a keyboard request with nothing selected.
+pub export fn prism_list_on_context(c: ?*cabi.PrismControl, fn_: ?cabi.PrismRowContextFn) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    const b = node.bodyOf(.list) orelse return cabi.PRISM_ERR_KIND;
+    node.row_context_cb = fn_;
+    b.on_context = if (fn_ != null) cabi.listContextTrampoline else null;
+    return cabi.PRISM_OK;
+}
 // ── TableView (class C hand adapter, 01M1SZMYSK; control columns 01M28J533) ──────────────────────────
 // `init(alloc, columns, rows) !TableView` needs an ALLOCATOR (like List/TreeView). `rows` is
 // `[]const []const []const u8` (row x cell); the wire shape is a FLAT `items_str`-style `(ptrs, lens, n)`

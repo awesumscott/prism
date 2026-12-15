@@ -354,7 +354,10 @@ uint32_t prism_abi_version(void);
                                 depth) -- and TreeView's depth parse tightened to the strict §3a rule (a
                                 behavior change a caller could observe): one bump, both changes (01M28J4MT,
                                 01M28K41M). */
-#define PRISM_ABI_MINOR 2u  /* major 5: (2, 01M9VBGEE) a BEHAVIOR change, no new symbol -- arrows never move focus between controls (Tab and
+#define PRISM_ABI_MINOR 3u  /* major 5: (3, 01M9VDHAT) prism_list_on_context(c, fn) -- List's context request, the twin of
+                                prism_tableview_on_context with the same prism_row_context_fn (`row` the row index or PRISM_ROW_NONE); a
+                                menu opened from its callback follows the request's source like the table's and tree's. One new symbol,
+                                nothing existing touched; an ABI-5.2 caller links and runs unchanged. (2, 01M9VBGEE) a BEHAVIOR change, no new symbol -- arrows never move focus between controls (Tab and
                                 Shift+Tab only): prism_tree_key answers *out_consumed = 0 for an arrow no control took (a text caret
                                 edge and a radio group's move are still 1), and a radio group is one Tab stop. A caller that read
                                 consumed = 1 as "the arrow was used" must now read 0 as "the host may use it". Also at 2: prism_contextmenu_open no longer
@@ -856,6 +859,10 @@ int32_t       prism_list_set_selected(PrismControl* c, uint8_t has_value, uint32
 int32_t       prism_list_bind_selected(PrismControl* c, PrismSignal* sig);   /* PrismSignal must be a u32 signal */
 int32_t       prism_list_unbind_selected(PrismControl* c);
 int32_t       prism_list_on_confirm(PrismControl* c, prism_index_fn fn);    /* Enter, or a click, on a row */
+/* The context request (a right-click or the Menu key / Shift+F10), new at PRISM_ABI_MINOR 3: prism_tableview_on_context's
+ * twin, the same prism_row_context_fn. `row` is the row asked about (a right-clicked row is selected first) or
+ * PRISM_ROW_NONE (the frame, below the rows, a keyboard request with nothing selected). NULL removes the hook. */
+int32_t       prism_list_on_context(PrismControl* c, prism_row_context_fn fn);
 
 /* ── TableView (class C hand adapter, 01M1SZMYSK; control columns 01M28J533) — init needs an allocator;
  *    cells cross as a FLAT (ptrs, lens, n = rows_n * cols_n) triple, sliced into cols_n-wide rows on the

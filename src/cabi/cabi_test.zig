@@ -5689,6 +5689,71 @@ test "prism_contextmenu_open from a row-context callback carries the request's s
     try testing.expectEqual(@as(?usize, null), OpenFromCtx.highlight());
 }
 
+fn listRowY(h: ?*PrismControl, row: i32) i32 {
+    const b = cabi.nodeOf(h).?.bodyOf(.list).?;
+    return @as(i32, b.geo.inset) + @as(i32, b.geo.pitch) * row + @divTrunc(@as(i32, b.geo.pitch), 2);
+}
+
+test "List context (01M9VDHAT): the Menu key reports the selected row and opens a menu on its first item, a pointer request the row under it on none; no hook is not taken" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const strs = [_][]const u8{ "aa", "bb", "cc" };
+    const sa = ts.strArray(&strs);
+    const h = generated.prism_list_new(t, &sa.ptrs, &sa.lens, strs.len).?;
+    const items = [_]generated.PrismMenuItemDesc{
+        .{ .label_ptr = "Copy", .label_len = 4, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 },
+        .{ .label_ptr = "Paste", .label_len = 5, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 },
+    };
+    OpenFromCtx.menu = generated.prism_contextmenu_new(t, &items, items.len).?;
+    defer OpenFromCtx.menu = null;
+    try testing.expectEqual(PRISM_OK, generated.prism_list_on_context(h, RowCtx.cb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 20, 10));
+    var focus = [_]?*PrismControl{h};
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &focus, 1));
+    try testing.expectEqual(PRISM_OK, generated.prism_list_set_selected(h, 1, 1, 0));
+
+    var consumed: u8 = 0;
+    RowCtx.reset();
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.context_menu)), &consumed));
+    try testing.expectEqual(@as(u8, 1), consumed);
+    try testing.expectEqual(@as(usize, 1), RowCtx.n);
+    try testing.expectEqual(@as(u32, 1), RowCtx.last_row);
+
+    // The same hook opening a menu: a keyboard request highlights row 0, a pointer request none.
+    try testing.expectEqual(PRISM_OK, generated.prism_list_on_context(h, OpenFromCtx.cb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.context_menu)), &consumed));
+    try testing.expectEqual(@as(?usize, 0), OpenFromCtx.highlight());
+    try testing.expect(cabi.nodeOf(OpenFromCtx.menu).?.tree.pending_context_source == null);
+    cabi.nodeOf(OpenFromCtx.menu).?.bodyOf(.contextmenu).?.close();
+
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, h, 120, 140, PRISM_THEME_NATIVE));
+    var flags: u32 = 0;
+    try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_CONTEXT, BTN_PRIMARY, 0, 10, listRowY(h, 2), &flags));
+    try testing.expect(flags & PF_CONSUMED != 0);
+    try testing.expect(cabi.nodeOf(OpenFromCtx.menu).?.bodyOf(.contextmenu).?.layer != null);
+    try testing.expectEqual(@as(?usize, null), OpenFromCtx.highlight());
+    try testing.expectEqual(@as(?usize, 2), cabi.nodeOf(h).?.bodyOf(.list).?.selectedIndex()); // the right-clicked row is selected
+
+    // A pointer request below the rows reports PRISM_ROW_NONE.
+    try testing.expectEqual(PRISM_OK, generated.prism_list_on_context(h, RowCtx.cb));
+    RowCtx.reset();
+    try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_CONTEXT, BTN_PRIMARY, 0, 10, 130, &flags));
+    try testing.expectEqual(@as(usize, 1), RowCtx.n);
+    try testing.expectEqual(cabi.PRISM_ROW_NONE, RowCtx.last_row);
+
+    // No hook: not taken.
+    try testing.expectEqual(PRISM_OK, generated.prism_list_on_context(h, null));
+    RowCtx.reset();
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.context_menu)), &consumed));
+    try testing.expectEqual(@as(u8, 0), consumed);
+    try testing.expectEqual(@as(usize, 0), RowCtx.n);
+
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, generated.prism_list_on_context(null, RowCtx.cb));
+    const other = generated.prism_textblock_new(t, "x", 1).?;
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_list_on_context(other, RowCtx.cb));
+}
+
 test "TableView context, the Menu-key chord through prism_tree_key: the cursor's data row at its shown bottom-left" {
     var tree = ts.tree();
     defer tree.deinit();
