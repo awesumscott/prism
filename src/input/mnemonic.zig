@@ -60,10 +60,11 @@ const Walk = struct {
         }
         for (c.vtable.children(c)) |k| self.collect(k);
     }
-    /// The first control after `after` in the pre-order walk of `c` that takes focus.
+    /// The first control after `after` in the pre-order walk of `c` that takes focus (its group's stop, when it is in one).
     fn focusAfter(self: *Walk, c: *Control, after: *Control, seen: *bool) bool {
         if (seen.*) {
-            if (self.focus(c)) return true;
+            // A radio group's caption lands where Tab would: the group's stop, not the first member.
+            if (self.focus(self.ring.stopOf(c) orelse c)) return true;
         } else if (c == after) seen.* = true;
         for (c.vtable.children(c)) |k| if (self.focusAfter(k, after, seen)) return true;
         return false;
@@ -291,4 +292,39 @@ test "routeLoopKey: an open ContextMenu keeps the chord" {
     try cm.open(&layer, null, 0, 0);
     try testing.expectEqual(overlay_mod.LoopKey.handled, overlay_mod.routeLoopKey(&layer, null, &ring, alt(.s), false));
     try testing.expectEqual(@as(u32, 0), b.acted);
+}
+
+test "mnemonic: a caption's access key lands on the radio group's stop (the checked one) and selects nothing" {
+    const controls = @import("../controls/controls.zig");
+    const Signal = @import("../reactivity/reactivity.zig").Signal;
+    var sig = Signal(usize).init(1);
+    var root = Probe.caption("");
+    var cap = controls.TextBlock.init("&Size");
+    cap.control.mnemonics = true;
+    var r0 = controls.RadioButton.init("S", 0, &sig);
+    var r1 = controls.RadioButton.init("M", 1, &sig);
+    var r2 = controls.RadioButton.init("L", 2, &sig);
+    wire(&root, &.{ &cap.control, &r0.control, &r1.control, &r2.control });
+    var ring = FocusRing.init(&.{ &r0.control, &r1.control, &r2.control });
+    try testing.expect(route(&root.control, &ring, 's', .{}));
+    try testing.expectEqual(&r1.control, ring.focused().?);
+    try testing.expectEqual(@as(usize, 1), sig.get());
+}
+
+test "mnemonic: a GroupBox caption's Alt+letter over a radio group focuses the checked radio" {
+    const controls = @import("../controls/controls.zig");
+    const Signal = @import("../reactivity/reactivity.zig").Signal;
+    var sig = Signal(usize).init(2);
+    var r0 = controls.RadioButton.init("S", 0, &sig);
+    var r1 = controls.RadioButton.init("M", 1, &sig);
+    var r2 = controls.RadioButton.init("L", 2, &sig);
+    const kids = [_]*Control{ &r0.control, &r1.control, &r2.control };
+    var sp = controls.StackPanel.init(&kids);
+    for (kids) |k| k.parent = &sp.control;
+    var gb = controls.GroupBox.init("&Size", &sp.control);
+    sp.control.parent = &gb.control;
+    var ring = FocusRing.init(&.{ &r0.control, &r1.control, &r2.control });
+    try testing.expect(route(&gb.control, &ring, 's', .{}));
+    try testing.expectEqual(&r2.control, ring.focused().?);
+    try testing.expectEqual(@as(usize, 2), sig.get());
 }
