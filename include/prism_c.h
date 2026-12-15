@@ -110,7 +110,7 @@ enum prism_role {
     PRISM_ROLE_LISTITEM = 7,
     PRISM_ROLE_MENUITEM = 8,
 };
-/* core/cell.zig Color = enum(u8) { default, black, red, green, yellow, blue, magenta, cyan, white, sys_accent, sys_danger, sys_hover, sys_border, sys_bevel_light, sys_bevel_dark } */
+/* core/cell.zig Color = enum(u8) { default, black, red, green, yellow, blue, magenta, cyan, white, sys_accent, sys_danger, sys_hover, sys_border, sys_bevel_light, sys_bevel_dark, sys_bg, sys_fg } */
 enum prism_color {
     PRISM_COLOR_DEFAULT = 0,
     PRISM_COLOR_BLACK = 1,
@@ -127,6 +127,8 @@ enum prism_color {
     PRISM_COLOR_SYS_BORDER = 12,
     PRISM_COLOR_SYS_BEVEL_LIGHT = 13,
     PRISM_COLOR_SYS_BEVEL_DARK = 14,
+    PRISM_COLOR_SYS_BG = 15,
+    PRISM_COLOR_SYS_FG = 16,
 };
 enum prism_orientation {
     PRISM_ORIENT_VERTICAL = 0,
@@ -312,7 +314,7 @@ enum prism_elevation { PRISM_ELEVATION_DEFAULT = 0, PRISM_ELEVATION_FLAT = 1, PR
 typedef struct PrismStyle { uint8_t fg; uint8_t bg; uint8_t elevation; uint8_t _pad; } PrismStyle;
 /* prism_control_on_row_style's hook, for a List, TableView or TreeView: `row` is the List's row index, the TableView's DATA row
  * (right under a sort) or the TreeView's VISIBLE row. Fill *out (a byte that is not a colour or elevation reads as unset); it is
- * laid over the control's own style. Called while the control draws: be quick, never touch the tree. */
+ * laid over the control's own style. Called while the control draws: be quick. A call back into the tree that frees or replaces what is being drawn (prism_tree_layout*, _frame*, _set_focus, _destroy) or rewrites what the draw reads (prism_tree_set_system_colors) returns PRISM_ERR_STATE (ABI 5.3). */
 typedef void (*prism_row_style_fn)(PrismControl* control, uint32_t row, PrismStyle* out, void* user);
 /* The writer a prism_copy_fn fills; valid only inside that call. */
 typedef struct PrismCopyOut PrismCopyOut;
@@ -384,7 +386,7 @@ uint32_t prism_abi_version(void);
                                 part targets (prism_tableview_set_column_style / _set_header_style, prism_tabcontrol_set_selected_tab_style,
                                 prism_control_on_row_style with prism_row_style_fn), prism_themed_new / _new_colors (a theme scope), prism_control_set_mnemonics
                                 (and the `&` label rule, c-abi.md §9k), and the list copy surface (prism_control_set_copy / _on_copy / prism_copy_put /
-                                _on_copied, c-abi.md §9k); the colour enum gained the six sys_* roles 9..14 (Y1); prism_tree_set_system_colors and PRISM_THEME_SYSTEM = 5, the host's own colours for the pixel seam (Y2, c-abi.md §9l). The four per-kind set_fg exports stay and
+                                _on_copied, c-abi.md §9k); the colour enum gained the eight sys_* roles 9..16 (Y1; sys_bg / sys_fg: the host's background / foreground); prism_tree_run's null theme is the system theme (terminal: the terminal's own colours; window: the host's colours, native look; native: the OS's), no longer black/green; prism_tree_set_system_colors and PRISM_THEME_SYSTEM = 5, the host's own colours for the pixel seam (Y2, c-abi.md §9l). The four per-kind set_fg exports stay and
                                 write the same field. (2, 01M9VBGEE) a BEHAVIOR change, no new symbol -- arrows never move focus between controls (Tab and
                                 Shift+Tab only): prism_tree_key answers *out_consumed = 0 for an arrow no control took (a text caret
                                 edge and a radio group's move are still 1), and a radio group is one Tab stop. A caller that read
@@ -1315,7 +1317,7 @@ uint8_t prism_tree_take_composition_cancel(PrismTree* t);
  * border, bevel_light, bevel_dark (the same order as PrismPixelOptions.colors). They are what PRISM_THEME_SYSTEM and every
  * PRISM_COLOR_SYS_* cell colour paint in on the pixel seam (until a host reports, the built-in classic light set); a tree
  * on a fixed theme with no sys_* colour repaints the same pixels. Valid before the first prism_tree_layout_px (the session
- * it creates takes them) and at any time after, from any callback: the surface repaints on the next frame, with no layout
+ * it creates takes them) and at any time after, from any callback but a row-style one (PRISM_ERR_STATE): the surface repaints on the next frame, with no layout
  * pass. Call it again whenever the host's colours change (OS theme, high contrast, light and dark). NULL colours is
  * PRISM_ERR_NULL; an unknown flags bit is PRISM_ERR_ARG and nothing changes. */
 int32_t prism_tree_set_system_colors(PrismTree* t, const uint32_t* colors, uint8_t flags);

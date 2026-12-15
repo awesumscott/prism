@@ -857,7 +857,8 @@ pub const Control = struct {
         self.vtable.render(self, s);
         s.theme = saved[0];
         s.styled_over = saved[1];
-        if (st.bg) |bg| s.fillDefaultBg(self.rect, bg);
+        // A theme scope (`Themed`) is the palette: a `style` on it has no effect, so it fills nothing either.
+        if (st.bg) |bg| if (self.vtable.scope_theme == null) s.fillDefaultBg(self.rect, bg);
     }
     /// The control's actions: the `actions` field if set, else what `vtable.derivedActions` derives (if anything).
     /// Every reader of a control's actions (the projection, `invokeAction`, `verbHeld`) goes through here.

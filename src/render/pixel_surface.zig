@@ -156,6 +156,8 @@ pub const PixelTheme = struct {
             .sys_border => self.system.border,
             .sys_bevel_light => self.system.bevel_light,
             .sys_bevel_dark => self.system.bevel_dark,
+            .sys_bg => self.system.bg,
+            .sys_fg => self.system.fg,
             // A per-theme palette overrides the dim-ANSI default for the named colors; null → default.
             else => (self.palette orelse &default_palette)[paletteIndex(c, is_bg)],
         };
@@ -233,6 +235,8 @@ pub fn pixelThemeFromSys(t: *const core.Theme, sys: *const core.SystemColors) Pi
             .sys_border => sys.border,
             .sys_bevel_light => sys.bevel_light,
             .sys_bevel_dark => sys.bevel_dark,
+            .sys_bg => sys.bg,
+            .sys_fg => sys.fg,
             else => default_palette[paletteIndex(c, is_bg)],
         };
     }

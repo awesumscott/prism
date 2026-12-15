@@ -18,9 +18,14 @@ const framebuffer = @import("framebuffer.zig");
 
 const ESC = "\x1b";
 
+/// `.default` and every host role that IS the terminal's default colour (`sys_border`, `sys_bg`, `sys_fg`).
+fn isTerminalDefault(c: Color) bool {
+    return c == .default or (framebuffer.terminalRole(c) orelse c) == .default;
+}
+
 fn sgrCode(c: Color) u16 {
     // 9 = 39 / 49, the terminal's default foreground / background.
-    return if (c == .default or c == .sys_border) 9 else framebuffer.paletteIndex(c, false);
+    return if (isTerminalDefault(c)) 9 else framebuffer.paletteIndex(c, false);
 }
 
 /// A fixed-capacity ANSI delta buffer over a `FixedBuf` (one chunk of a diff; a frame that needs more
@@ -144,13 +149,16 @@ const testing = std.testing;
 test "sgrCode and paletteIndex agree for every non-default colour (one ANSI order)" {
     inline for (@typeInfo(Color).@"enum".field_names) |name| {
         const c = @field(Color, name);
-        if (c == .default or c == .sys_border) {
+        if (isTerminalDefault(c)) {
             try testing.expectEqual(@as(u16, 9), sgrCode(c));
         } else {
             try testing.expectEqual(@as(u16, framebuffer.paletteIndex(c, false)), sgrCode(c));
             try testing.expectEqual(@as(u16, framebuffer.paletteIndex(c, true)), sgrCode(c));
         }
     }
+    // the host's bg / fg roles are the terminal's defaults (SGR 49 / 39)
+    try testing.expectEqual(@as(u16, 9), sgrCode(.sys_bg));
+    try testing.expectEqual(@as(u16, 9), sgrCode(.sys_fg));
     // the ANSI SGR digits themselves: 30 black, 31 red, ... 37 white
     try testing.expectEqual(@as(u16, 1), sgrCode(.red));
     try testing.expectEqual(@as(u16, 3), sgrCode(.yellow));

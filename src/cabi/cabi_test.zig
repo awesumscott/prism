@@ -918,13 +918,13 @@ test "cabi: prism_textblock_set_fg / prism_border_set_fg accept a valid Color, r
     try testing.expectEqual(PRISM_ERR_ARG, generated.prism_border_set_fg(border, 250));
 }
 
-test "cabi: the colour enum accepts the six sys_* host roles (9..14) and rejects 15 (5.3 batch, Y1)" {
+test "cabi: the colour enum accepts the eight sys_* host roles (9..16) and rejects 17 (5.3 batch, Y1)" {
     var tree = ts.tree();
     defer tree.deinit();
     const t = ts.treePtr(&tree);
     const tb = generated.prism_textblock_new(t, "x", 1).?;
     var v: u8 = @backingInt(prism.Color.sys_accent);
-    while (v <= @backingInt(prism.Color.sys_bevel_dark)) : (v += 1)
+    while (v <= @backingInt(prism.Color.sys_fg)) : (v += 1)
         try testing.expectEqual(PRISM_OK, generated.prism_textblock_set_fg(tb, v));
     try testing.expectEqual(PRISM_ERR_ARG, generated.prism_textblock_set_fg(tb, v));
 }
@@ -4182,6 +4182,49 @@ test "pixel seam: PRISM_THEME_SYSTEM paints the host's colours, repaints on pris
     try testing.expectEqual(@as(u8, 0), painted);
 }
 
+test "pixel seam: a fixed theme's sys_* colours are the host's PUSHED colours (F1)" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const tb = generated.prism_textblock_new(t, "xxxxxxxx", 8).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_bg(tb, @backingInt(prism.Color.sys_accent)));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_system_colors(t, &dark_system, cabi.PRISM_SYSTEM_COLORS_DARK));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, tb, 120, 40, PRISM_THEME_NATIVE));
+    var v = try pxView(t);
+    try testing.expectEqual(@as(u32, 0x3584E4), pxAt(v.pixels, v.pitch, 0, 0));
+    // A later push repaints the accent with no layout.
+    var other = dark_system;
+    other[2] = 0x11AA33;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_system_colors(t, &other, 0));
+    var painted: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame_px(t, &painted));
+    v = try pxView(t);
+    try testing.expectEqual(@as(u32, 0x11AA33), pxAt(v.pixels, v.pitch, 0, 0));
+}
+
+test "pixel seam: Themed(SYSTEM) inside a fixed theme paints the host's bg and fg (F2)" {
+    const PRISM_THEME_SYSTEM: u8 = @backingInt(cabi.ThemeTag.system);
+    for ([_]u8{ PRISM_THEME_DEFAULT, PRISM_THEME_NATIVE }) |tag| {
+        var tree = ts.tree();
+        defer tree.deinit();
+        const t = ts.treePtr(&tree);
+        const tb = generated.prism_textblock_new(t, "xxxxxxxx", 8).?;
+        const th = generated.prism_themed_new(t, tb, PRISM_THEME_SYSTEM).?;
+        try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_system_colors(t, &dark_system, cabi.PRISM_SYSTEM_COLORS_DARK));
+        try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, th, 120, 40, tag));
+        const v = try pxView(t);
+        const n = v.pitch * v.h;
+        var host_bg: u32 = 0;
+        var host_fg: u32 = 0;
+        for (v.pixels[0..n]) |p| {
+            if (p == 0x121212) host_bg += 1;
+            if (p == 0xEEEEEE) host_fg += 1;
+        }
+        try testing.expect(host_bg > 0); // the scope's field is the host's bg, not DEFAULT's black / NATIVE's grey
+        try testing.expect(host_fg > 0); // and the ink the host's fg
+    }
+}
+
 test "pixel seam: a resize is reflected in the buffer, the stride, and the arranged geometry" {
     var tree = ts.tree();
     defer tree.deinit();
@@ -5759,6 +5802,51 @@ const OpenFromCtx = struct {
     }
 };
 
+/// A row-context callback that itself makes a POINTER context request on the same view (a nested request), then opens
+/// `NestedCtx.menu` the way a C host does.
+const NestedCtx = struct {
+    var menu: ?*PrismControl = null;
+    var tree: ?*PrismTree = null;
+    var view: ?*PrismControl = null;
+    var depth: u32 = 0;
+    var after_nested: ?prism.ContextRequest.Source = null;
+    fn cb(_: ?*PrismControl, _: u32, x: u16, y: u16, _: ?*anyopaque) callconv(.c) void {
+        depth += 1;
+        defer depth -= 1;
+        if (depth != 1) return; // the nested request: nothing
+        var flags: u32 = 0;
+        _ = ctxPointer(tree, PK_CONTEXT, @backingInt(prism.MouseButton.primary), 0, 10, tvRowY(view, 1), &flags);
+        after_nested = cabi.treeOf(tree).?.pending_context_source;
+        _ = generated.prism_contextmenu_open(menu, x, y);
+    }
+};
+
+test "F4: a nested row-context request restores the outer request's source, not null" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const h = (try tvNew(t, &.{})).?;
+    const items = [_]generated.PrismMenuItemDesc{
+        .{ .label_ptr = "Copy", .label_len = 4, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 },
+        .{ .label_ptr = "Paste", .label_len = 5, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 },
+    };
+    NestedCtx.menu = generated.prism_contextmenu_new(t, &items, items.len).?;
+    NestedCtx.tree = t;
+    NestedCtx.view = h;
+    NestedCtx.depth = 0;
+    NestedCtx.after_nested = null;
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_on_context(h, NestedCtx.cb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, h, 120, 140, PRISM_THEME_NATIVE));
+    var focus = [_]?*PrismControl{h};
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &focus, 1));
+    var consumed: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.context_menu)), &consumed));
+    // Back in the outer (keyboard) callback after the nested pointer request: still a keyboard request, so its open highlights row 0.
+    try testing.expectEqual(@as(?prism.ContextRequest.Source, .keyboard), NestedCtx.after_nested);
+    try testing.expectEqual(@as(?usize, 0), cabi.nodeOf(NestedCtx.menu).?.bodyOf(.contextmenu).?.highlight);
+    try testing.expect(cabi.treeOf(t).?.pending_context_source == null); // and cleared once the outermost returns
+}
+
 test "prism_contextmenu_open from a row-context callback carries the request's source: the Menu key opens on the first item, a pointer request on none (fix-menus 3)" {
     var tree = ts.tree();
     defer tree.deinit();
@@ -7130,10 +7218,10 @@ test "A1 style: prism_control_set_fg/bg/elevation write Control.style on any kin
     try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_control_set_fg(null, COLOR_RED));
     try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_control_set_bg(null, COLOR_RED));
     try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_control_set_elevation(null, ELEV_FLAT));
-    // The six sys_* roles are valid ink on every control.
+    // The eight sys_* roles are valid ink on every control.
     try testing.expectEqual(PRISM_OK, cabi.prism_control_set_fg(tb, @backingInt(prism.Color.sys_accent)));
     try testing.expectEqual(PRISM_OK, cabi.prism_control_set_bg(tb, @backingInt(prism.Color.sys_bevel_dark)));
-    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_control_set_fg(tb, @backingInt(prism.Color.sys_bevel_dark) + 1));
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_control_set_fg(tb, @backingInt(prism.Color.sys_fg) + 1));
 }
 
 test "A1 style: the legacy per-kind set_fg and the generic one write the same field" {
@@ -7331,6 +7419,60 @@ test "A1 style: prism_control_on_row_style colours a List row" {
     const tb = generated.prism_textblock_new(t, "x", 1).?;
     try testing.expectEqual(PRISM_ERR_KIND, cabi.prism_control_on_row_style(tb, RowStyleProbe.cb));
     try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_control_on_row_style(null, RowStyleProbe.cb));
+}
+
+const DrawReentry = struct {
+    var tree: ?*PrismTree = null;
+    var root: ?*PrismControl = null;
+    var calls: u32 = 0;
+    var st: [9]i32 = @splat(-1000);
+    fn cb(_: ?*PrismControl, _: u32, _: ?*cabi.PrismStyle, _: ?*anyopaque) callconv(.c) void {
+        calls += 1;
+        if (calls != 1) return; // the first draw-time call records; later ones (the re-entry's own paint, if any) do not recurse
+        const t = tree;
+        st[0] = cabi.prism_tree_layout(t, root, 30, 9); // a DIFFERENT size: the surface would be freed mid-render
+        st[1] = cabi.prism_tree_layout_px(t, root, 200, 100, PRISM_THEME_NATIVE);
+        var painted: u8 = 0;
+        st[2] = cabi.prism_tree_frame(t, &painted);
+        st[3] = cabi.prism_tree_frame_px(t, &painted);
+        const focus = [_]?*PrismControl{root};
+        st[4] = cabi.prism_tree_set_focus(t, &focus, 1);
+        st[5] = cabi.prism_tree_set_system_colors(t, &dark_system, 0);
+        st[6] = cabi.prism_tree_destroy(t);
+        const o = cabi.PrismPixelOptions{ .struct_size = @sizeOf(cabi.PrismPixelOptions), .theme = PRISM_THEME_NATIVE };
+        st[7] = cabi.prism_tree_layout_px_opts(t, root, 200, 100, &o);
+        st[8] = PRISM_OK;
+    }
+};
+
+test "F3 style: a row-style callback that re-enters layout / frame / set_focus / set_system_colors / destroy is refused (PRISM_ERR_STATE), the render survives, and the guard lifts after" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const strs = [_][]const u8{ "aa", "bb", "cc" };
+    const sa = ts.strArray(&strs);
+    const h = generated.prism_list_new(t, &sa.ptrs, &sa.lens, strs.len).?;
+    DrawReentry.tree = t;
+    DrawReentry.root = h;
+    DrawReentry.calls = 0;
+    DrawReentry.st = @splat(-1000);
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_on_row_style(h, DrawReentry.cb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 20, 5));
+    try testing.expect(DrawReentry.calls > 0);
+    for (DrawReentry.st[0..8]) |s| try testing.expectEqual(PRISM_ERR_STATE, s);
+    try testing.expectEqual(@as(u16, 20), tree.surface.?.w); // untouched: the refused layout never replaced it
+    // The same from a callback fired by a pixel-seam paint (a session now exists, so frame_px would otherwise run on it).
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, h, 200, 100, PRISM_THEME_NATIVE));
+    DrawReentry.calls = 0;
+    DrawReentry.st = @splat(-1000);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, h, 200, 100, PRISM_THEME_NATIVE));
+    try testing.expect(DrawReentry.calls > 0);
+    for (DrawReentry.st[0..8]) |s| try testing.expectEqual(PRISM_ERR_STATE, s);
+    // The bracket is released: a layout from outside any callback works, at a new size.
+    try testing.expectEqual(@as(u32, 0), tree.in_draw);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 30, 9));
+    try testing.expectEqual(@as(u16, 30), tree.surface.?.w);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_system_colors(t, &dark_system, 0));
 }
 
 test "A1 style: prism_control_on_row_style on a TableView is the DATA row (right under a sort), on a TreeView the visible row" {

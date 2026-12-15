@@ -304,11 +304,14 @@ internal static unsafe class Trampolines
     public static void RowStyle(nint control, uint row, PrismStyle* style, nint user)
     {
         object? target = null;
+        PrismTree? drawing = null;
         try
         {
             target = Target<object>(user);
             if (target is IRowControlHooks h)
             {
+                drawing = (target as Control)?.Tree;
+                drawing?.EnterDraw(); // the tree is mid-paint: a Layout / Frame / Dispose from here throws State
                 var s = h.RaiseRowStyle(row);
                 style->Fg = (byte)s.Foreground;
                 style->Bg = (byte)s.Background;
@@ -318,6 +321,10 @@ internal static unsafe class Trampolines
         catch (Exception ex)
         {
             Guard(target as Control, ex);
+        }
+        finally
+        {
+            drawing?.ExitDraw();
         }
     }
 
