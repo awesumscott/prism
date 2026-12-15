@@ -149,7 +149,7 @@ pub const RichText = struct {
                 }
                 pub fn piece(k: *@This(), run: Run, bytes: []const u8, adv: u32) void {
                     if (adv >= k.r.w) return;
-                    _ = render.drawTextOn(k.s, k.r.x +| @as(u16, @intCast(adv)), k.y, k.r.x +| k.r.w, bytes, run.fg orelse .default, run.bg orelse .default);
+                    _ = render.drawTextOn(k.s, k.r.x +| @as(u16, @intCast(adv)), k.y, k.r.x +| k.r.w, bytes, run.fg orelse k.s.theme.ink(.{}), run.bg orelse .default);
                 }
             }{ .runs = runs, .s = s, .r = r, .y = r.y };
             wrap.forEachLine(runs, r.w, wrap.Columns{}, &sink);
@@ -160,7 +160,7 @@ pub const RichText = struct {
         var x = r.x;
         for (runs) |run| {
             if (x >= end) break;
-            x = render.drawTextOn(s, x, r.y, end, run.text, run.fg orelse .default, run.bg orelse .default);
+            x = render.drawTextOn(s, x, r.y, end, run.text, run.fg orelse s.theme.ink(.{}), run.bg orelse .default);
         }
     }
 
@@ -226,7 +226,7 @@ pub const RichText = struct {
                     return true;
                 }
                 pub fn piece(k: *@This(), run: Run, bytes: []const u8, adv: u32) void {
-                    const fg = k.painter.resolveColor(k.theme.contentInk(run.fg, false), false);
+                    const fg = k.painter.resolveColor(run.fg orelse k.theme.ink(.{}), false);
                     const bg = k.painter.resolveColor(run.bg orelse k.theme.color(.bg), true);
                     k.painter.drawText(k.x +| adv, k.y, bytes, fg, bg);
                 }
@@ -241,7 +241,7 @@ pub const RichText = struct {
         for (runs) |run| {
             if (x >= right) break;
             if (run.text.len == 0) continue; // empty run: no columns (matches the cell render)
-            const fg = painter.resolveColor(theme.contentInk(run.fg, false), false);
+            const fg = painter.resolveColor(run.fg orelse theme.ink(.{}), false);
             const bg = painter.resolveColor(run.bg orelse theme.color(.bg), true);
             painter.drawText(x, ty, run.text, fg, bg);
             x +|= @as(u32, painter.ps.metrics.textWidth(run.text));
@@ -285,6 +285,22 @@ test "RichText: two runs — total width is the sum of both" {
     var rt = RichText.init(&runs);
     const d = rt.control.measure(.{ .w = 80, .h = 1 }, core.layout.cell);
     try testing.expectEqual(@as(u16, 6), d.w); // 3 + 3
+}
+
+test "RichText: a run without fg inks the theme fg, or the control's style.fg; a run's own fg wins" {
+    const runs = [_]Run{ .{ .text = "a" }, .{ .text = "b", .fg = .blue } };
+    var rt = RichText.init(&runs);
+    _ = rt.control.measure(.{ .w = 20, .h = 1 }, core.layout.cell);
+    rt.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 1 });
+    var s = try Surface.init(testing.allocator, 20, 1);
+    defer s.deinit(testing.allocator);
+    rt.control.render(&s);
+    try testing.expectEqual(core.default_theme.fg, s.at(0, 0).fg);
+    try testing.expectEqual(Color.blue, s.at(1, 0).fg);
+    rt.control.style.fg = .red;
+    rt.control.render(&s);
+    try testing.expectEqual(Color.red, s.at(0, 0).fg);
+    try testing.expectEqual(Color.blue, s.at(1, 0).fg);
 }
 
 test "RichText: each run renders in its own fg color" {

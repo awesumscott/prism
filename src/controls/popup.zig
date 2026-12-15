@@ -162,7 +162,7 @@ pub const Popup = struct {
         const painter = pc.painter;
 
         // Opaque field (so the popup occludes the tree beneath it) + the raised bevel frame.
-        _ = painter.raisedPanel(pc.r, theme, pc.m);
+        _ = painter.raisedPanel(pc.r, theme, pc.m, .raised);
     }
 };
 

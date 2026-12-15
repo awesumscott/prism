@@ -20,6 +20,11 @@ const Checkbox = @import("checkbox.zig").Checkbox;
 const RadioButton = @import("radio_button.zig").RadioButton;
 const GroupBox = @import("group_box.zig").GroupBox;
 const Border = @import("decorators/decorators.zig").Border;
+const TextInput = @import("text_input.zig").TextInput;
+const TextArea = @import("text_area.zig").TextArea;
+const ComboBox = @import("combo_box.zig").ComboBox;
+const NumericUpDown = @import("numeric_up_down.zig").NumericUpDown;
+const Console = @import("console.zig").Console;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 
 const theme = blk: {
@@ -168,4 +173,55 @@ test "style.elevation: GroupBox groove (flat) vs bevel" {
     var rec = try paintOf(&gb.control);
     defer rec.deinit(testing.allocator);
     try testing.expectEqual(shadow(), rec.get(0, notch));
+}
+
+/// A sunken field's frame: shadow top-left and lit bottom-right by default (`.recessed`); `.raised` flips it,
+/// `.flat` draws the plain border on both. `right` is the field's right edge, `bottom` its last row.
+fn expectFieldElevation(c: *Control, right: u32, bottom: u32) !void {
+    var def = try paintOf(c);
+    defer def.deinit(testing.allocator);
+    try testing.expectEqual(shadow(), def.get(0, 0));
+    try testing.expectEqual(lit, def.get(right, bottom));
+    c.style.elevation = .raised;
+    var raised = try paintOf(c);
+    defer raised.deinit(testing.allocator);
+    try testing.expectEqual(lit, raised.get(0, 0));
+    try testing.expectEqual(shadow(), raised.get(right, bottom));
+    c.style.elevation = .flat;
+    var flat = try paintOf(c);
+    defer flat.deinit(testing.allocator);
+    try testing.expectEqual(edge, flat.get(0, 0));
+    try testing.expectEqual(edge, flat.get(right, bottom));
+}
+
+test "style.elevation: TextInput, TextArea and Console sunken field" {
+    var ti = TextInput.init();
+    var ta = TextArea.init();
+    var con = Console.init();
+    inline for (.{ &ti.control, &ta.control, &con.control }) |c| {
+        // the painted rect is the whole W x H; its last pixel is the far corner of the frame
+        try expectFieldElevation(c, W - 1, H - 1);
+    }
+}
+
+test "style.elevation: ComboBox and NumericUpDown value field" {
+    var cb = ComboBox.initNamed("c", &.{ "one", "two" });
+    var nud = try NumericUpDown.initRange(0, 10, 1, 3);
+    // the value field is the left part: its right edge is the split column, so check the bottom-left corner pair
+    inline for (.{ &cb.control, &nud.control }) |c| {
+        var def = try paintOf(c);
+        defer def.deinit(testing.allocator);
+        try testing.expectEqual(shadow(), def.get(0, 0));
+        try testing.expectEqual(lit, def.get(0, H - 1)); // bottom edge: lit
+        c.style.elevation = .raised;
+        var raised = try paintOf(c);
+        defer raised.deinit(testing.allocator);
+        try testing.expectEqual(lit, raised.get(0, 0));
+        try testing.expectEqual(shadow(), raised.get(0, H - 1));
+        c.style.elevation = .flat;
+        var flat = try paintOf(c);
+        defer flat.deinit(testing.allocator);
+        try testing.expectEqual(edge, flat.get(0, 0));
+        try testing.expectEqual(edge, flat.get(0, H - 1));
+    }
 }

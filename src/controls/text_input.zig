@@ -77,8 +77,6 @@ pub fn TextInputTyped(comptime cap: usize) type {
         buf: [cap]u8 = undefined,
         /// Length, caret and selection anchor over `buf` (`text/edit.zig`).
         ed: edit.State = .{},
-        /// Per-instance foreground override; null ⇒ use `s.theme.color(.fg)`.
-        fg: ?Color = null,
         /// Optional callback fired on every change. Receives the current text slice.
         on_change: ?*const fn (*Control, text: []const u8, ctx: ?*anyopaque) void = null,
         /// Optional submit hook (the prompt-line contract, 01KZYVNDZ): Enter fires this with the current
@@ -368,7 +366,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
             const r = c.rect;
             if (r.w == 0 or r.h == 0) return;
             const end = r.x +| r.w;
-            const base: Color = s.theme.contentInk(self.fg, false);
+            const base: Color = s.theme.ink(.{});
             const focused = c.focusLit(s.host_focused);
             const col: Color = if (focused) s.theme.color(.accent) else base;
 
@@ -396,12 +394,12 @@ pub fn TextInputTyped(comptime cap: usize) type {
 
             // 1+2) The recessed field: flat bg fill + SUNKEN frame; `inner` is the content rect inside the
             //      bevel + control pad.
-            const inner = painter.sunkenField(r, theme, m);
+            const inner = painter.sunkenField(r, theme, m, c.style.elevationOr(.recessed));
             const bg_rgba = painter.fill(theme, .bg);
 
             // 3) Text + caret/selection, inset by the bevel + control pad. fg unfocused, accent focused.
             //    Mask mode paints the star view (the native face must not leak the secret).
-            const base: Color = theme.contentInk(self.fg, false);
+            const base: Color = theme.ink(.{});
             const focused = c.focusLit(painter.ps.host_focused);
             const text_color: Color = if (focused) theme.color(.accent) else base;
             const text_rgba = painter.resolveColor(text_color, false);

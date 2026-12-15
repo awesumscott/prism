@@ -226,7 +226,7 @@ pub const TimePicker = struct {
 
         // Sunken value field (left) + the stacked spin buttons (right), NumericUpDown's own affordance.
         const split = painter.spinSplit(r);
-        const inner = painter.sunkenField(split.field, theme, m);
+        const inner = painter.sunkenField(split.field, theme, m, .recessed);
         const bg_rgba = painter.fill(theme, .bg);
         painter.spinAffordance(split.button, theme, m, painter.ink(theme, .fg));
 

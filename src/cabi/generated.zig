@@ -420,9 +420,9 @@ pub export fn prism_textblock_unbind_text(c: ?*cabi.PrismControl) callconv(.c) i
 }
 pub export fn prism_textblock_set_fg(c: ?*cabi.PrismControl, color: u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    const b = node.bodyOf(.textblock) orelse return cabi.PRISM_ERR_KIND;
+    _ = node.bodyOf(.textblock) orelse return cabi.PRISM_ERR_KIND;
     const col = std.enums.fromInt(prism.Color, color) orelse return cabi.PRISM_ERR_ARG;
-    b.fg = if (col == .default) null else col; // wire byte 0 (`default`) is the unset override
+    node.control().style.fg = if (col == .default) null else col; // wire byte 0 (`default`) is the unset override
     node.control().invalidate(.visual);
     return cabi.PRISM_OK;
 }
@@ -2159,9 +2159,9 @@ pub export fn prism_textinput_set_mask(c: ?*cabi.PrismControl, v: u8) callconv(.
 }
 pub export fn prism_textinput_set_fg(c: ?*cabi.PrismControl, color: u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    const b = node.bodyOf(.textinput) orelse return cabi.PRISM_ERR_KIND;
+    _ = node.bodyOf(.textinput) orelse return cabi.PRISM_ERR_KIND;
     const col = std.enums.fromInt(prism.Color, color) orelse return cabi.PRISM_ERR_ARG;
-    b.fg = if (col == .default) null else col; // wire byte 0 (`default`) is the unset override
+    node.control().style.fg = if (col == .default) null else col; // wire byte 0 (`default`) is the unset override
     node.control().invalidate(.visual);
     return cabi.PRISM_OK;
 }

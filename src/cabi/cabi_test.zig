@@ -893,11 +893,11 @@ test "cabi: wire colour byte 0 (default) is the unset override (null); a RichTex
     defer tree.deinit();
     const t = ts.treePtr(&tree);
     const tb = generated.prism_textblock_new(t, "x", 1).?;
-    const body = cabi.nodeOf(tb).?.bodyOf(.textblock).?;
+    const ctl = cabi.nodeOf(tb).?.control();
     try testing.expectEqual(PRISM_OK, generated.prism_textblock_set_fg(tb, @backingInt(prism.Color.red)));
-    try testing.expectEqual(@as(?prism.Color, .red), body.fg);
+    try testing.expectEqual(@as(?prism.Color, .red), ctl.style.fg);
     try testing.expectEqual(PRISM_OK, generated.prism_textblock_set_fg(tb, 0));
-    try testing.expectEqual(@as(?prism.Color, null), body.fg);
+    try testing.expectEqual(@as(?prism.Color, null), ctl.style.fg);
     const runs = [_]generated.PrismRichTextRun{.{ .text_ptr = "a", .text_len = 1, .fg = 0, .bg = @backingInt(prism.Color.blue) }};
     const rt = generated.prism_richtext_new(t, &runs, runs.len).?;
     const rbody = cabi.nodeOf(rt).?.bodyOf(.richtext).?;
@@ -916,6 +916,21 @@ test "cabi: prism_textblock_set_fg / prism_border_set_fg accept a valid Color, r
     const border = generated.prism_border_new(t, child).?;
     try testing.expectEqual(PRISM_OK, generated.prism_border_set_fg(border, @backingInt(prism.Color.blue)));
     try testing.expectEqual(PRISM_ERR_ARG, generated.prism_border_set_fg(border, 250));
+}
+
+test "cabi: prism_textblock_set_fg / prism_textinput_set_fg write the control's style.fg; 0 unsets" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const tb = generated.prism_textblock_new(t, "x", 1).?;
+    const ti = generated.prism_textinput_new(t).?;
+    inline for (.{ tb, ti }, .{ &generated.prism_textblock_set_fg, &generated.prism_textinput_set_fg }) |h, set| {
+        const ctl = cabi.nodeOf(h).?.control();
+        try testing.expectEqual(PRISM_OK, set(h, @backingInt(prism.Color.blue)));
+        try testing.expectEqual(@as(?prism.Color, .blue), ctl.style.fg);
+        try testing.expectEqual(PRISM_OK, set(h, 0));
+        try testing.expectEqual(@as(?prism.Color, null), ctl.style.fg);
+    }
 }
 
 test "cabi: prism_border_set_fg / prism_radiobutton_set_fg write the control's style.fg; 0 unsets" {

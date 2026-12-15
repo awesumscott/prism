@@ -145,7 +145,6 @@ const known_gaps = [_]Gap{
     .{ .name = "Popup", .why = "frame ink from border, not fg" },
     .{ .name = "ContextMenu", .why = "item ink not fg" },
     .{ .name = "CompletionPopup", .why = "cell candidate ink not fg" },
-    .{ .name = "RichText", .why = "runs carry their own colours; unstyled cell ink left default" },
     .{ .name = "Repl", .why = "cell output ink left default, not fg" },
 };
 

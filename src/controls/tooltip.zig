@@ -141,7 +141,7 @@ pub const Tooltip = struct {
         const r = pc.r;
 
         // Opaque field + raised bevel frame; the advisory text sits in the content rect, inked fg over the bg.
-        const inner = painter.raisedPanel(r, theme, m);
+        const inner = painter.raisedPanel(r, theme, m, .raised);
         painter.drawText(inner.x, inner.y, self.text, painter.ink(theme, .fg), painter.fill(theme, .bg));
     }
 };
