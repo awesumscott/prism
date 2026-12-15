@@ -128,6 +128,62 @@ pub fn dispatchChildChord(ctx: anytype, msg: u32, wparam: usize, mods: prism.Mod
     return if (ctx.listKey(ks)) .swallow else .pass;
 }
 
+/// The access key a `WM_SYSKEYDOWN` virtual-key code names: 'a'..'z' for VK_A..VK_Z, '0'..'9' for the top-row digits; null for
+/// any other key. The VK is the layout's character (Windows maps it), so AZERTY's A is `a`; numpad digits are not access keys.
+pub fn mnemonicChar(vk: usize) ?u8 {
+    return switch (vk) {
+        0x41...0x5A => @as(u8, @intCast(vk)) - 'A' + 'a',
+        0x30...0x39 => @intCast(vk),
+        else => null,
+    };
+}
+
+/// The Alt chord an access key `ch` ('a'..'z', '0'..'9') is, as the ring's focused control sees it first (router step 2a).
+pub fn mnemonicChord(ch: u8) ?prism.Keystroke {
+    const base: Key = switch (ch) {
+        'a'...'z' => .a,
+        '0'...'9' => .digit0,
+        else => return null,
+    };
+    const first: u8 = if (ch >= 'a') 'a' else '0';
+    const key: Key = @fromBackingInt(@intCast(@backingInt(base) + (ch - first)));
+    return prism.Keystroke.with(key, .{ .alt = true });
+}
+
+/// What the pump does with an Alt+letter/digit: offered through `ctx.mnemonic(ch) bool` BEFORE `TranslateAcceleratorW` and the
+/// system's own handling. Only a `WM_SYSKEYDOWN` of an access-key VK with Alt and no Ctrl (Ctrl+Alt is AltGr on many layouts, which types
+/// text); a chord the context declines (the menu bar owns the letter, nothing matches) passes to the system untouched.
+pub fn dispatchMnemonic(ctx: anytype, msg: u32, wparam: usize, mods: prism.Mods) Outcome {
+    if (msg != w32.WM_SYSKEYDOWN or !mods.alt or mods.ctrl) return .pass;
+    const ch = mnemonicChar(wparam) orelse return .pass;
+    return if (ctx.mnemonic(ch)) .swallow else .pass;
+}
+
+/// The 36 access keys (a-z, 0-9) the menu owns: filled when a bar is set from its top-level labels and its leaf commands'
+/// accelerators, so the bar wins a letter a control also marks.
+pub const MenuMnemonics = struct {
+    bits: u64 = 0,
+
+    fn bit(ch: u8) ?u6 {
+        return switch (ch) {
+            'a'...'z' => @intCast(ch - 'a'),
+            '0'...'9' => @intCast(26 + ch - '0'),
+            else => null,
+        };
+    }
+    pub fn add(self: *MenuMnemonics, label: []const u8) void {
+        const ch = prism.mnemonic.mnemonicOf(label) orelse return;
+        if (bit(ch)) |b| self.bits |= @as(u64, 1) << b;
+    }
+    pub fn has(self: MenuMnemonics, ch: u8) bool {
+        const b = bit(ch) orelse return false;
+        return self.bits & (@as(u64, 1) << b) != 0;
+    }
+    pub fn clear(self: *MenuMnemonics) void {
+        self.bits = 0;
+    }
+};
+
 pub fn edge(d: Decoded, mods: prism.Mods) KeyEdge {
     return .{ .key = d.key, .action = d.action, .mods = mods };
 }
@@ -345,4 +401,68 @@ test "navKeystroke: arrows, Home, End and Delete carry the live modifiers; other
     try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.key(.end)), navKeystroke(w32.VK_END, .{}));
     try testing.expectEqual(@as(?prism.Keystroke, prism.Keystroke.key(.delete)), navKeystroke(w32.VK_DELETE, .{}));
     try testing.expectEqual(@as(?prism.Keystroke, null), navKeystroke(w32.VK_RETURN, .{}));
+}
+
+test "mnemonicChar: letters and top-row digits are access keys, lowercased; everything else is not" {
+    try testing.expectEqual(@as(?u8, 'a'), mnemonicChar(0x41));
+    try testing.expectEqual(@as(?u8, 'z'), mnemonicChar(0x5A));
+    try testing.expectEqual(@as(?u8, '0'), mnemonicChar(0x30));
+    try testing.expectEqual(@as(?u8, '9'), mnemonicChar(0x39));
+    try testing.expectEqual(@as(?u8, null), mnemonicChar(0x40)); // '@' sits below A
+    try testing.expectEqual(@as(?u8, null), mnemonicChar(0x5B)); // VK_LWIN above Z
+    try testing.expectEqual(@as(?u8, null), mnemonicChar(0x60)); // VK_NUMPAD0
+    try testing.expectEqual(@as(?u8, null), mnemonicChar(w32.VK_MENU));
+    try testing.expectEqual(@as(?u8, null), mnemonicChar(w32.VK_RETURN));
+}
+
+const MnemonicProbe = struct {
+    takes: bool,
+    got: ?u8 = null,
+    pub fn mnemonic(p: *MnemonicProbe, ch: u8) bool {
+        p.got = ch;
+        return p.takes;
+    }
+};
+
+test "dispatchMnemonic: an Alt+letter the context takes is swallowed; one it declines passes" {
+    var yes = MnemonicProbe{ .takes = true };
+    try testing.expectEqual(Outcome.swallow, dispatchMnemonic(&yes, w32.WM_SYSKEYDOWN, 0x53, .{ .alt = true }));
+    try testing.expectEqual(@as(?u8, 's'), yes.got);
+    var no = MnemonicProbe{ .takes = false };
+    try testing.expectEqual(Outcome.pass, dispatchMnemonic(&no, w32.WM_SYSKEYDOWN, 0x53, .{ .alt = true }));
+    try testing.expectEqual(@as(?u8, 's'), no.got); // it was offered
+}
+
+test "dispatchMnemonic: only WM_SYSKEYDOWN of an access key with Alt and no Ctrl is offered" {
+    var p = MnemonicProbe{ .takes = true };
+    try testing.expectEqual(Outcome.pass, dispatchMnemonic(&p, w32.WM_KEYDOWN, 0x53, .{ .alt = true }));
+    try testing.expectEqual(Outcome.pass, dispatchMnemonic(&p, w32.WM_SYSKEYUP, 0x53, .{ .alt = true }));
+    try testing.expectEqual(Outcome.pass, dispatchMnemonic(&p, w32.WM_SYSKEYDOWN, 0x53, .{}));
+    try testing.expectEqual(Outcome.pass, dispatchMnemonic(&p, w32.WM_SYSKEYDOWN, 0x53, .{ .alt = true, .ctrl = true })); // AltGr
+    try testing.expectEqual(Outcome.pass, dispatchMnemonic(&p, w32.WM_SYSKEYDOWN, w32.VK_RETURN, .{ .alt = true })); // Alt+Enter
+    try testing.expectEqual(@as(?u8, null), p.got); // none of them reached the context
+    try testing.expectEqual(Outcome.swallow, dispatchMnemonic(&p, w32.WM_SYSKEYDOWN, 0x53, .{ .alt = true, .shift = true }));
+}
+
+test "MenuMnemonics: the bar's top-level letters and its leaf accelerators are the menu's; the rest are not" {
+    var set = MenuMnemonics{};
+    try testing.expect(!set.has('f'));
+    set.add("&File");
+    set.add("E&xit");
+    set.add("No mnemonic");
+    set.add("a && b");
+    set.add("&9 lives");
+    try testing.expect(set.has('f') and set.has('x') and set.has('9'));
+    try testing.expect(!set.has('n') and !set.has('a') and !set.has('b'));
+    set.clear();
+    try testing.expect(!set.has('f'));
+    try testing.expect(!set.has('?'));
+}
+
+test "mnemonicChord: every access key round-trips through the router's chordChar; others have none" {
+    var ch: u8 = 'a';
+    while (ch <= 'z') : (ch += 1) try testing.expectEqual(@as(?u8, ch), prism.mnemonic_router.chordChar(mnemonicChord(ch).?));
+    ch = '0';
+    while (ch <= '9') : (ch += 1) try testing.expectEqual(@as(?u8, ch), prism.mnemonic_router.chordChar(mnemonicChord(ch).?));
+    try testing.expectEqual(@as(?prism.Keystroke, null), mnemonicChord('-'));
 }
