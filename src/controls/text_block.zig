@@ -7,6 +7,7 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const wrap = @import("../text/text.zig").wrap;
+const mnemonic = @import("../core/mnemonic.zig");
 const rich_text = @import("rich_text.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
@@ -31,7 +32,14 @@ pub const TextBlock = struct {
     /// Word-wrap to the arranged width (off: one row, clipped). Set before layout, or via `setWrap`.
     wrap: bool = false,
 
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = core.noopArrange, .render = renderFn, .children = core.noopChildren, .native = .{ .widget = widgetFn }, .paint = paintFn, .semanticName = semanticNameFn };
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = core.noopArrange, .render = renderFn, .children = core.noopChildren, .native = .{ .widget = widgetFn }, .paint = paintFn, .semanticName = semanticNameFn, .label = labelFn };
+
+    /// The raw text, as `&`-marked when the author opted in (`control.mnemonics`): a caption whose chord focuses the
+    /// next field (the default `on_mnemonic`).
+    fn labelFn(c: *const Control) []const u8 {
+        const self: *const TextBlock = @fieldParentPtr("control", c);
+        return currentText(self);
+    }
 
     /// The semantic name: the author's own `name` when one is set, else the text shown (the bound signal's
     /// current value, read fresh) — a TextBlock is a label named by its text, never a nameless node.
@@ -73,16 +81,24 @@ pub const TextBlock = struct {
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *TextBlock = @fieldParentPtr("control", c);
-        if (avail.h == 0) return .{ .w = @min(ctx.textWidth(currentText(self)), avail.w), .h = 0 };
-        if (!self.wrap) return .{ .w = @min(ctx.textWidth(currentText(self)), avail.w), .h = ctx.line_height };
-        const e = wrap.extent(&[_][]const u8{currentText(self)}, avail.w, ctx);
+        var buf: [mnemonic.display_cap]u8 = undefined;
+        const text = mnemonic.display(&buf, currentText(self), c.mnemonics).text; // stripped when it opted in
+        if (avail.h == 0) return .{ .w = @min(ctx.textWidth(text), avail.w), .h = 0 };
+        if (!self.wrap) return .{ .w = @min(ctx.textWidth(text), avail.w), .h = ctx.line_height };
+        const e = wrap.extent(&[_][]const u8{text}, avail.w, ctx);
         return .{ .w = @min(e.width, avail.w), .h = e.lines *| ctx.line_height };
     }
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const TextBlock = @fieldParentPtr("control", c);
         var run: [1]rich_text.Run = undefined;
         // Body text inks in the theme's fg unless this block sets an explicit per-instance `fg`.
-        run[0] = .{ .text = currentText(self), .fg = s.theme.contentInk(self.fg, false) };
+        var buf: [mnemonic.display_cap]u8 = undefined;
+        const m = mnemonic.display(&buf, currentText(self), c.mnemonics);
+        if (c.mnemonics and !self.wrap and c.rect.w > 0 and c.rect.h > 0) { // one row: the mnemonic's cell is underlined
+            _ = render.drawLabel(s, c.rect.x, c.rect.y, c.rect.x +| c.rect.w, currentText(self), true, s.theme.contentInk(self.fg, false));
+            return;
+        }
+        run[0] = .{ .text = m.text, .fg = s.theme.contentInk(self.fg, false) };
         rich_text.RichText.renderRuns(&run, self.wrap, s, c.rect);
     }
 
@@ -96,7 +112,17 @@ pub const TextBlock = struct {
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const self: *const TextBlock = @fieldParentPtr("control", c);
         const pc = pixel_surface.beginPaint(c, painter_opaque, rect, theme) orelse return;
-        const run = [1]rich_text.Run{.{ .text = currentText(self), .fg = self.fg }};
+        var buf: [mnemonic.display_cap]u8 = undefined;
+        const m = mnemonic.display(&buf, currentText(self), c.mnemonics);
+        if (c.mnemonics and !self.wrap) { // one row: the mnemonic's glyph is underlined (RichText.paintRuns' placement)
+            const painter = pc.painter;
+            const lh = @as(u32, painter.ps.metrics.line_height);
+            const ty = if (pc.r.h > lh) pc.r.y +| (pc.r.h - lh) / 2 else pc.r.y;
+            const fg = painter.resolveColor(theme.contentInk(self.fg, false), false);
+            painter.drawLabel(pc.r.x, ty, currentText(self), true, fg, painter.resolveColor(theme.color(.bg), true));
+            return;
+        }
+        const run = [1]rich_text.Run{.{ .text = m.text, .fg = self.fg }};
         rich_text.RichText.paintRuns(&run, self.wrap, pc.painter, theme, pc.r);
     }
 };
