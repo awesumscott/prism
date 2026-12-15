@@ -69,12 +69,50 @@ const Walk = struct {
         for (c.vtable.children(c)) |k| if (self.focusAfter(k, after, seen)) return true;
         return false;
     }
+    /// What `focusAfter` would land on, without moving focus (ring members only).
+    fn targetAfter(self: *Walk, c: *Control, after: *Control, seen: *bool) ?*Control {
+        if (seen.*) {
+            if (self.ring.stopOf(c)) |t| return t;
+        } else if (c == after) seen.* = true;
+        for (c.vtable.children(c)) |k| if (self.targetAfter(k, after, seen)) |t| return t;
+        return null;
+    }
+    /// The ring member a match stands for in the cycle: itself or its nearest ring-member ancestor (`.activate`), the
+    /// stop `focusAfter` reaches (`.focus_next`).
+    fn target(self: *Walk, root: *Control, m: *Control) ?*Control {
+        switch (m.vtable.on_mnemonic) {
+            .focus_next => {
+                var seen = false;
+                return self.targetAfter(root, m, &seen);
+            },
+            .activate => {
+                var t: ?*Control = m;
+                while (t) |x| : (t = x.parent) if (self.ring.stopOf(x)) |s| return s;
+                return null;
+            },
+        }
+    }
+    /// Move focus as a match's single-match path does, without running its function.
+    fn land(self: *Walk, root: *Control, m: *Control) bool {
+        switch (m.vtable.on_mnemonic) {
+            .focus_next => {
+                var seen = false;
+                return self.focusAfter(root, m, &seen);
+            },
+            .activate => {
+                var t: ?*Control = m;
+                while (t) |x| : (t = x.parent) if (self.focus(x)) return true;
+                return false;
+            },
+        }
+    }
 };
 
 /// Act on the control whose access key is `ch` (an ASCII-lowercase letter or digit) under `root`, walking
 /// `children()` pre-order. One match acts: `.activate` focuses it (or its nearest focusable ancestor) then runs its
 /// function, `.focus_next` focuses the next control that takes focus. Several matches cycle focus to the one
-/// after the focused control (wrapping) and activate nothing. A control not reachable through `children()` (an
+/// after the focused control (wrapping) and activate nothing; a `.focus_next` match stands for the control it would
+/// focus, an `.activate` one for the nearest ancestor that takes focus, and one that cannot land is skipped. A control not reachable through `children()` (an
 /// unselected tab page) does not match. True when the chord was used.
 pub fn route(root: *Control, ring: *FocusRing, ch: u8, host: Host) bool {
     var w = Walk{ .ring = ring, .host = host, .ch = ch };
@@ -98,14 +136,11 @@ pub fn route(root: *Control, ring: *FocusRing, ch: u8, host: Host) bool {
     const cur: ?*Control = if (host.focused) |f| f(host.ctx) else ring.focused();
     var start: usize = 0;
     if (cur) |f| for (w.matches[0..w.n], 0..) |m, i| {
-        if (m == f) {
-            start = i + 1;
-            break;
-        }
+        if (m == f or w.target(root, m) == f) start = i + 1;
     };
     var i: usize = 0;
     while (i < w.n) : (i += 1) {
-        if (w.focus(w.matches[(start + i) % w.n])) return true;
+        if (w.land(root, w.matches[(start + i) % w.n])) return true;
     }
     return false;
 }
@@ -327,4 +362,34 @@ test "mnemonic: a GroupBox caption's Alt+letter over a radio group focuses the c
     try testing.expect(route(&gb.control, &ring, 's', .{}));
     try testing.expectEqual(&r2.control, ring.focused().?);
     try testing.expectEqual(@as(usize, 2), sig.get());
+}
+
+test "mnemonic: a caption joins the cycle as its target (Alt+N: New, then the field, then New)" {
+    var root = Probe.caption("");
+    var cap = Probe.caption("&Name");
+    var field = Probe.init("Field", true);
+    var new = Probe.init("&New", true);
+    wire(&root, &.{ &new.control, &cap.control, &field.control });
+    var ring = FocusRing.init(&.{ &new.control, &field.control });
+    try testing.expect(route(&root.control, &ring, 'n', .{}));
+    try testing.expectEqual(&field.control, ring.focused().?);
+    try testing.expect(route(&root.control, &ring, 'n', .{}));
+    try testing.expectEqual(&new.control, ring.focused().?);
+    try testing.expect(route(&root.control, &ring, 'n', .{}));
+    try testing.expectEqual(&field.control, ring.focused().?);
+    try testing.expectEqual(@as(u32, 0), new.acted + field.acted);
+}
+
+test "mnemonic: a cycle match that cannot take focus lands on its nearest focusable ancestor" {
+    var root = Probe.caption("");
+    var tabs = Probe.init("Tabs", true);
+    var t1 = Probe.init("&Sales", true);
+    var t2 = Probe.init("&Support", true);
+    wire(&root, &.{&tabs.control});
+    wire(&tabs, &.{ &t1.control, &t2.control });
+    var ring = FocusRing.init(&.{&tabs.control});
+    try testing.expect(route(&root.control, &ring, 's', .{}));
+    try testing.expectEqual(&tabs.control, ring.focused().?);
+    try testing.expect(route(&root.control, &ring, 's', .{}));
+    try testing.expectEqual(&tabs.control, ring.focused().?);
 }
