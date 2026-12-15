@@ -39,9 +39,19 @@ pub const ord = struct {
     pub const flush_menu_themes: u16 = 136; // FlushMenuThemes()
 };
 
-/// DWMWA_USE_IMMERSIVE_DARK_MODE: 20 from build 19041; 19 on the builds before it (18985 and older).
+/// DWMWA_USE_IMMERSIVE_DARK_MODE: 20 from build 18985 (documented); 19 on the builds before it, from 18362.
 const dwma_dark_new: u32 = 20;
 const dwma_dark_old: u32 = 19;
+const title_bar_new_from: u32 = 18985;
+
+/// Which DWM attribute carries the title bar's dark flag on `build`, or null before 18362. The title bar is the one lever that is a
+/// documented API, so it is gated by the build number alone, not by the undocumented ordinals; only the kill switch (which turns
+/// every lever off) also applies.
+pub fn titleBarAttr(build: u32) ?u32 {
+    if (build >= title_bar_new_from) return dwma_dark_new;
+    if (build >= min_build) return dwma_dark_old;
+    return null;
+}
 
 /// The visual-style classes a dark control takes (`SetWindowTheme(hwnd, class, null)`).
 pub const class_explorer: [:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("DarkMode_Explorer");
@@ -130,6 +140,8 @@ pub fn controlClass(kind: []const u8) ?[:0]const u16 {
 
 var live_table: Table = .{ .api = null };
 var live_resolved = false;
+var live_build: u32 = 0;
+var live_killed = false;
 
 const win = if (is_windows) struct {
     const HMODULE = ?*anyopaque;
@@ -181,8 +193,10 @@ fn live() Table {
     if (!live_resolved) {
         live_resolved = true;
         if (is_windows) {
+            live_build = buildNumber();
+            live_killed = killSwitchSet();
             uxtheme_module = win.LoadLibraryW(std.unicode.utf8ToUtf16LeStringLiteral("uxtheme.dll"));
-            live_table = .{ .api = resolveApi(buildNumber(), killSwitchSet(), uxthemeOrdinal) };
+            live_table = .{ .api = resolveApi(live_build, live_killed, uxthemeOrdinal) };
         }
     }
     return live_table;
@@ -242,14 +256,15 @@ pub fn refreshPolicy() void {
     live().refreshPolicy();
 }
 
-/// The title bar and frame's dark flag (`DWMWA_USE_IMMERSIVE_DARK_MODE`): attribute 20, and 19 when 20 is refused. A failure is
-/// ignored. A no-op unless `available()`.
+/// The title bar and frame's dark flag (`DWMWA_USE_IMMERSIVE_DARK_MODE`, `titleBarAttr`). Gated by the build number only (and the kill
+/// switch), not by the ordinals; a failure is ignored.
 pub fn setTitleBar(hwnd: HWND, dark: bool) void {
-    if (!is_windows or !available()) return;
+    if (!is_windows) return;
+    _ = live();
+    if (live_killed) return;
+    const attr = titleBarAttr(live_build) orelse return;
     const v: i32 = @intFromBool(dark);
-    if (win.DwmSetWindowAttribute(hwnd, dwma_dark_new, &v, @sizeOf(i32)) != 0) {
-        _ = win.DwmSetWindowAttribute(hwnd, dwma_dark_old, &v, @sizeOf(i32));
-    }
+    _ = win.DwmSetWindowAttribute(hwnd, attr, &v, @sizeOf(i32));
 }
 
 /// What the window's dark flag reads back as (attribute 20, then 19), null when neither can be read. Not gated: a read.
@@ -387,6 +402,15 @@ test "win32_darkmode: with the build and all ordinals the calls reach the ordina
     try testing.expect(!t.shouldAppsUseDark(true)); // high contrast: never dark
     Fake.dark_answer = 0;
     try testing.expect(!t.shouldAppsUseDark(false));
+}
+
+test "win32_darkmode: the title bar attribute is chosen by the build number alone" {
+    try testing.expectEqual(@as(?u32, null), titleBarAttr(17763));
+    try testing.expectEqual(@as(?u32, null), titleBarAttr(min_build - 1));
+    try testing.expectEqual(@as(?u32, 19), titleBarAttr(min_build));
+    try testing.expectEqual(@as(?u32, 19), titleBarAttr(18984));
+    try testing.expectEqual(@as(?u32, 20), titleBarAttr(18985));
+    try testing.expectEqual(@as(?u32, 20), titleBarAttr(26300));
 }
 
 test "win32_darkmode: the dark class per widget kind" {

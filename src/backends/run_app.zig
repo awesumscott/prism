@@ -756,11 +756,10 @@ fn runNative(root: *prism.Control, opts: Options) RunError!void {
         // an embedding host doesn't want unsolicited output for a condition its own status check names.
         return error.Unsupported;
     }
-    var w = win32.Window.open(opts.title, @as(i32, opts.width) * 8, @as(i32, opts.height) * 16) catch |e| return nativeError(e);
-    errdefer w.deinit(); // a failed present must not leak the window
     // No theme is the system theme (the OS's colours, live); a set theme is the program's, applied to islands, popups, the window
-    // background and the OS's light / dark levers (`win32.Window.setTheme`).
-    w.setTheme(if (opts.theme) |*t| t else &prism.theme.system);
+    // background and the OS's light / dark levers before the window is first shown (`win32.Window.openThemed`).
+    var w = win32.Window.openThemed(opts.title, @as(i32, opts.width) * 8, @as(i32, opts.height) * 16, if (opts.theme) |*t| t else &prism.theme.system) catch |e| return nativeError(e);
+    errdefer w.deinit(); // a failed present must not leak the window
     w.present(root) catch |e| return nativeError(e);
     // 01M28MT3F / rendering-projections.md §3a item 1: the layer drives, the view follows. `.native`
     // takes `Options.overlay` exactly as the terminal arms do — the window reconciles its native surface

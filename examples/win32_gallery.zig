@@ -60,9 +60,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
     root.ratio = 0.8;
     root.min_pane = 4;
 
-    var w = try win32.Window.open("prism control gallery — native (win32) + Win32 checks", 1040, 880);
+    var w = try win32.Window.openThemed("prism control gallery — native (win32) + Win32 checks", 1040, 880, &theme);
     defer w.deinit();
-    w.setTheme(&theme);
     w.setOverlay(&view.layer); // menus / popups / the Repl completion popup are pushed here
     w.on_tick = checks.ChecksView.tickHook; // the timed menu close + transition logging ride the sync tick
     w.tick_ctx = view;

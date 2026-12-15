@@ -260,6 +260,9 @@ extern "user32" fn DestroyAcceleratorTable(HACCEL) callconv(.winapi) BOOL;
 extern "user32" fn BeginPaint(HWND, *PAINTSTRUCT) callconv(.winapi) HDC;
 extern "user32" fn EndPaint(HWND, *const PAINTSTRUCT) callconv(.winapi) BOOL;
 extern "user32" fn InvalidateRect(HWND, ?*const RECT, BOOL) callconv(.winapi) BOOL;
+extern "user32" fn SetPropW(HWND, [*:0]const u16, ?*anyopaque) callconv(.winapi) BOOL;
+extern "user32" fn GetPropW(HWND, [*:0]const u16) callconv(.winapi) ?*anyopaque;
+extern "user32" fn RemovePropW(HWND, [*:0]const u16) callconv(.winapi) ?*anyopaque;
 extern "user32" fn FillRect(HDC, *const RECT, HBRUSH) callconv(.winapi) i32;
 extern "gdi32" fn SetDIBitsToDevice(HDC, i32, i32, DWORD, DWORD, i32, i32, UINT, UINT, ?*const anyopaque, *const BITMAPINFO, UINT) callconv(.winapi) i32;
 
@@ -1820,6 +1823,8 @@ pub fn messageBox(owner: ?*Window, req: mb.Request) mb.Result {
 /// The top-level window's WndProc: WM_DESTROY posts WM_QUIT so the message loop ends; resize, DPI change,
 /// commands, notifications, scrolls, owner-draw items, timers, keys, menus and context menus are routed
 /// to the bound prism tree. Anything else (incl. WM_CLOSE → default destroy) is the OS default.
+const bg_prop = std.unicode.utf8ToUtf16LeStringLiteral("PrismWindowBg"); // the window's background brush, a property of the HWND
+
 /// Does a `WM_SETTINGCHANGE` change the OS's look: `SPI_SETHIGHCONTRAST` in wParam, or the string "ImmersiveColorSet" in lParam
 /// (the apps light / dark setting; a NUL-terminated wide string when lParam is non-zero).
 fn settingChangeIsLook(wparam: WPARAM, lparam: LPARAM) bool {
@@ -1848,9 +1853,13 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             return 0;
         },
         w32.WM_ERASEBKGND => {
-            // The window's own colour (the theme's `bg`), not the class brush: the top-level client area is prism's.
-            if (userData(Window, hwnd)) |w| return w.eraseBackground(hwnd, @ptrFromInt(wparam));
-            return DefWindowProcW(hwnd, msg, wparam, lparam);
+            // The window's own colour (the theme's `bg`), not the class brush: the top-level client area is prism's. The brush rides a window
+            // property, set by `applyLook` at `open`, so the very first paint (before `present` binds the window) is already in the theme.
+            const brush = GetPropW(hwnd, bg_prop) orelse return DefWindowProcW(hwnd, msg, wparam, lparam);
+            var rc: RECT = undefined;
+            if (GetClientRect(hwnd, &rc) == 0) return 0;
+            _ = FillRect(@ptrFromInt(wparam), &rc, brush);
+            return 1;
         },
         w32.WM_SYSCOLORCHANGE, w32.WM_THEMECHANGED => {
             if (userData(Window, hwnd)) |w| w.systemColorsChanged();
@@ -3406,6 +3415,12 @@ pub const Window = struct {
     /// Open a top-level window with the native title bar. `title` is the caption text; `width`/`height`
     /// are the outer window size in pixels. Shows the window; call `pumpUntilClosed` to run it.
     pub fn open(title: []const u8, width: i32, height: i32) !Window {
+        return openThemed(title, width, height, null);
+    }
+
+    /// `open` with the window's theme (null: the system theme), applied before the window is first shown: its first paint, title
+    /// bar included, is already in that theme.
+    pub fn openThemed(title: []const u8, width: i32, height: i32, theme: ?*const prism.Theme) !Window {
         refreshDebugLayoutFlag();
         const hinst = GetModuleHandleW(null);
         ensureCommonControls(); // load comctl32's tab/trackbar/status + tree/list classes before any create
@@ -3465,6 +3480,7 @@ pub const Window = struct {
             .pixel_metrics = win32_pixel_metrics.scaledFor(dpi),
             .prev_dpi_ctx = prev_dpi_ctx,
         };
+        if (theme) |t| win.theme = t.*;
         win.applyLook(); // the OS's colours and light / dark scheme, before the window is first seen (the title bar's flag included)
         _ = ShowWindow(hwnd, w32.SW_SHOW);
         _ = UpdateWindow(hwnd);
@@ -3514,8 +3530,10 @@ pub const Window = struct {
         const was_dark = self.dark_levers;
         self.dark_levers = dark;
         if (dark or was_dark) self.applyControlThemes(dark);
+        _ = RemovePropW(self.hwnd, bg_prop);
         if (self.bg_brush) |b| _ = DeleteObject(b);
         self.bg_brush = null;
+        _ = SetPropW(self.hwnd, bg_prop, self.backgroundBrush());
         // Every surface: the client area (erase), the islands (their pixels) and the native children.
         _ = RedrawWindow(self.hwnd, null, null, w32.RDW_INVALIDATE | w32.RDW_ERASE | w32.RDW_ALLCHILDREN | w32.RDW_FRAME);
     }
@@ -6406,6 +6424,7 @@ pub const Window = struct {
             _ = DestroyWindow(h);
             self.tooltip_hwnd = null;
         }
+        _ = RemovePropW(self.hwnd, bg_prop);
         if (self.bg_brush) |b| _ = DeleteObject(b);
         self.bg_brush = null;
         releaseMeasureFont(&self.measure_ctx); // last: the window's own font, once every child that drew with it (shells included) is gone
@@ -8955,6 +8974,24 @@ test "W1 darkmode (real Windows): a dark theme gives a native push button the da
     try testing.expect(vLuma(light_face) > 200);
     w.setTheme(&prism.theme.default); // and back: a live control goes dark
     try testing.expect(vLuma(try vFaceOf(h)) < 90);
+}
+
+test "W1: a window opened with a theme is dark from its first capture: the title-bar flag, the background brush and the first paint" {
+    defer test_host_colors = null;
+    test_host_colors = null;
+    var w = try Window.openThemed("verify first paint", 400, 300, &prism.theme.default); // black on green: dark
+    defer {
+        w.close();
+        w.deinit();
+    }
+    if (dm.titleBarAttr(dm.buildNumber()) != null) try testing.expectEqual(@as(?bool, true), dm.readTitleBar(w.hwnd));
+    try testing.expectEqual(@as(u32, 0x000000), vBrushColor(w.backgroundBrush()));
+    vPump(100);
+    var cw: i32 = 0;
+    const px = try vCaptureClient(testing.allocator, w.hwnd, &cw);
+    defer testing.allocator.free(px);
+    try testing.expectEqual(@as(u32, 0x000000), px[0] & 0xFFFFFF); // the very first capture: the theme's black, not the class brush's face
+    try testing.expectEqual(@as(u32, 0x000000), px[px.len - 1] & 0xFFFFFF);
 }
 
 test "StatusBar: the bar draws with the font the layout measured with, and a .fit part holds its text without clipping it (01M8QEP4K item 10)" {
@@ -11765,7 +11802,7 @@ test "group box z-order: from each radio inside a GroupBox the GW_HWNDPREV walk 
     var kids = [_]*prism.Control{ &r0.control, &r1.control };
     var stack = prism.StackPanel.init(&kids);
     var gb = prism.GroupBox.init("Size", &stack.control);
-    var w = try Window.open("verify group order", 400, 300);
+    var w = try Window.openThemed("verify group order", 400, 300, &prism.theme.light); // the ink test reads dark marks on a light page, whatever the desktop's mode
     defer {
         w.close();
         w.deinit();
