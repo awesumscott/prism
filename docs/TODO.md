@@ -34,9 +34,9 @@
   Needs: M3, 01M9V1JDS merged (`table_view.zig`). Fulfils 01M9V1JDT.
 - [c] <a id="01M9V871FPEF5GAFXQRB22N4R7"></a>`01M9V871F` U1: A platform-free snapshot of the semantic projection, its diff, and the UIA mapping table #prism
   Needs: M2. New work (UI Automation). Design §5.
-- [ ] <a id="01M9V871GH0ZTB86PGPJWW4K78"></a>`01M9V871G` S1c: Part style targets on List, TableView, TreeView and TabControl #prism
+- [c] <a id="01M9V871GH0ZTB86PGPJWW4K78"></a>`01M9V871G` S1c: Part style targets on List, TableView, TreeView and TabControl #prism
   Needs: S1, C1, M4, 01M9V1JDS merged. Fulfils 01M9V1JDV. Design §1 "No cascade".
-- [ ] <a id="01M9V871HF4VZKK4CWRXM3V7BC"></a>`01M9V871H` S2: Per-control fg and elevation fields become style, batch 1 #prism
+- [c] <a id="01M9V871HF4VZKK4CWRXM3V7BC"></a>`01M9V871H` S2: Per-control fg and elevation fields become style, batch 1 #prism
   Needs: S1, M4. Fulfils 01M9V1JDV.
 - [ ] <a id="01M9V871JFQQ32R6K7GVM89JCP"></a>`01M9V871J` S3: fg fields become style, batch 2 #prism
   Needs: S2. Fulfils 01M9V1JDV.
@@ -76,8 +76,8 @@ Design: desktop-host.md. Why: a prism program that shows a framebuffer (the FPGA
 - [c] [`01M9V871D`](#01M9V871DV0MBVW6TPTBW8MN39) M3: Button, Checkbox, RadioButton take mnemonics; TextBlock opts in
 - [c] [`01M9V871E`](#01M9V871EQJQQGZ0NPAWKD8SQP) M4: GroupBox, Expander, Accordion, TabControl and ToolBar take mnemonics
 - [c] [`01M9V871F`](#01M9V871FPEF5GAFXQRB22N4R7) U1: A platform-free snapshot of the semantic projection, its diff, and the UIA mapping table
-- [ ] [`01M9V871G`](#01M9V871GH0ZTB86PGPJWW4K78) S1c: Part style targets on List, TableView, TreeView and TabControl
-- [ ] [`01M9V871H`](#01M9V871HF4VZKK4CWRXM3V7BC) S2: Per-control fg and elevation fields become style, batch 1
+- [c] [`01M9V871G`](#01M9V871GH0ZTB86PGPJWW4K78) S1c: Part style targets on List, TableView, TreeView and TabControl
+- [c] [`01M9V871H`](#01M9V871HF4VZKK4CWRXM3V7BC) S2: Per-control fg and elevation fields become style, batch 1
 - [ ] [`01M9V871J`](#01M9V871JFQQ32R6K7GVM89JCP) S3: fg fields become style, batch 2
 - [ ] [`01M9V871K`](#01M9V871KANGYC345HT2WCS8W9) S4: fg fields become style, batch 3; Theme.contentInk deleted
 - [ ] [`01M9V871M`](#01M9V871M5VFK3EKRFT2ENND33) M5: Win32 native mnemonics: canonical text to USER32 and Alt+letter from the pump

@@ -1648,3 +1648,5 @@
 {"op":"dep","from":"01M9V871M5VFK3EKRFT2ENND33","to":"01M9VJ8606QKKTCNN5PAKQDNQQ","ts":1797295208237}
 {"op":"appendBody","id":"01M9V871TJMP5EEBNQGRVN1075","text":"Order note (2026-12-14): U2 ran before W2 (both edit win32.zig); the serialize edge now points W2 -> U2.","ts":1797295208263}
 {"op":"appendBody","id":"01M9V871M5VFK3EKRFT2ENND33","text":"From M4 (2026-12-14): TabControl.widgetFn's title_cache hands raw '&' titles to the native tab strip; TCM_INSERTITEM does not parse '&', so native tabs show it literally. M5 sends mnemonic.display text there (Win32 tabs have no native access-key underline; the Alt+letter still routes through prism's router via the pump).","ts":1797295265179}
+{"op":"setState","id":"01M9V871GH0ZTB86PGPJWW4K78","state":"leased","holder":"lane-s1c","ts":1797295313258}
+{"op":"setState","id":"01M9V871HF4VZKK4CWRXM3V7BC","state":"leased","holder":"lane-s2","ts":1797295313363}
