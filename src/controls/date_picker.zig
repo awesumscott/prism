@@ -202,7 +202,7 @@ pub const DatePicker = struct {
         const split = pixel_surface.PixelPainter.dropSplit(.{ .x = r.x, .y = r.y, .w = r.w, .h = field_h }, m);
 
         // 1) Sunken recessed field (left) + 2) the raised drop button (right), ComboBox's own affordance.
-        const inner = painter.sunkenField(split.field, theme, m);
+        const inner = painter.sunkenField(split.field, theme, m, .recessed);
         const bg_rgba = painter.fill(theme, .bg);
         painter.dropAffordance(split.button, theme, m, painter.ink(theme, .fg));
 

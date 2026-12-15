@@ -44,8 +44,6 @@ pub const Slider = struct {
     /// The bounded value (min, max, step, current value or bound signal). Reached through the accessors
     /// below; `min`/`max`/`value` are no longer public fields.
     range: RangeValue,
-    /// Per-instance foreground override. null ⇒ `s.theme.color(.fg)`.
-    fg: ?Color = null,
     /// Optional callback fired on value change. Receives `(*Control, new_value, ctx)`.
     on_change: ?*const fn (*Control, value: f32, ctx: ?*anyopaque) void = null,
     /// A pointer drag of the thumb is in progress.

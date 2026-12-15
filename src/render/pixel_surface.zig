@@ -1034,16 +1034,16 @@ pub const PixelPainter = struct {
     }
 
     /// The recessed input-field idiom shared by List / TableView / StatusBar: fill `r` with the `.bg`
-    /// token, stroke a SUNKEN bevel frame at `m.bevel_width` (lit/shadow from `bevelPairPx(.raised)`),
+    /// token, stroke a bevel frame at `m.bevel_width` for `elevation` (a field's default is `.recessed`, sunken: shadow top-left),
     /// and return the CONTENT rect inset by `bevel_width + control_pad` on every side. The returned
     /// rect's far edges (`x +| w`, `y +| h`) ARE the field's inner-right / inner-bottom — bit-identical
     /// to the per-side `r.x +| pad` / `r.x +| r.w -| pad` math these controls previously open-coded.
     /// (ProgressBar is intentionally NOT a caller: it strokes the frame LAST, over the fill, and insets
     /// the trough by `bevel_width` alone — a different sequence, so forcing it here would change pixels.)
-    pub fn sunkenField(self: *PixelPainter, r: PixelRect, theme: *const core.Theme, m: core.PixelMetrics) PixelRect {
+    pub fn sunkenField(self: *PixelPainter, r: PixelRect, theme: *const core.Theme, m: core.PixelMetrics, elevation: core.Elevation) PixelRect {
         self.fillRect(r, self.fill(theme, .bg));
-        const bevel = self.bevelPairPx(theme, .raised);
-        self.sunkenFrame(r, bevel.light, bevel.dark, m.bevel_width);
+        const bevel = self.bevelPairPx(theme, elevation);
+        self.bevelFrame(r, bevel.light, bevel.dark, m.bevel_width);
         return PixelPainter.insetField(r, m);
     }
 
@@ -1107,11 +1107,11 @@ pub const PixelPainter = struct {
     }
 
     /// The raised-panel idiom shared by Popup / Tooltip / ContextMenu: fill `r` with the `.bg` token, stroke a
-    /// RAISED bevel frame at `m.bevel_width`, and return the CONTENT rect inset by `bevel_width + control_pad`
+    /// bevel frame for `elevation` (a panel's default is `.raised`) at `m.bevel_width`, and return the CONTENT rect inset by `bevel_width + control_pad`
     /// on every side (the twin of `sunkenField`).
-    pub fn raisedPanel(self: *PixelPainter, r: PixelRect, theme: *const core.Theme, m: core.PixelMetrics) PixelRect {
+    pub fn raisedPanel(self: *PixelPainter, r: PixelRect, theme: *const core.Theme, m: core.PixelMetrics, elevation: core.Elevation) PixelRect {
         self.fillRect(r, self.fill(theme, .bg));
-        const bevel = self.bevelPairPx(theme, .raised);
+        const bevel = self.bevelPairPx(theme, elevation);
         self.bevelFrame(r, bevel.light, bevel.dark, m.bevel_width);
         return PixelPainter.insetField(r, m);
     }
@@ -4724,18 +4724,18 @@ test "chrome helpers: sunkenField / raisedPanel return the bevel+pad content rec
     const dark = painter.bevelPairPx(&t, .raised).dark;
     const r = PixelRect{ .x = 3, .y = 4, .w = 30, .h = 20 };
 
-    const s = painter.sunkenField(r, &t, m);
+    const s = painter.sunkenField(r, &t, m, .recessed);
     try std.testing.expectEqual(PixelRect{ .x = 3 + pad, .y = 4 + pad, .w = 30 - 2 * pad, .h = 20 - 2 * pad }, s);
     try std.testing.expectEqual(dark, ps.get(3, 4)); // sunken: shadow top-left
     try std.testing.expectEqual(lit, ps.get(32, 23)); // lit bottom-right
 
-    const p = painter.raisedPanel(r, &t, m);
+    const p = painter.raisedPanel(r, &t, m, .raised);
     try std.testing.expectEqual(s, p);
     try std.testing.expectEqual(lit, ps.get(3, 4)); // raised: lit top-left
     try std.testing.expectEqual(dark, ps.get(32, 23));
 
     // A rect smaller than twice the inset collapses to zero, never wraps.
-    const tiny = painter.sunkenField(.{ .x = 0, .y = 0, .w = 5, .h = 5 }, &t, m);
+    const tiny = painter.sunkenField(.{ .x = 0, .y = 0, .w = 5, .h = 5 }, &t, m, .recessed);
     try std.testing.expectEqual(@as(u32, 0), tiny.w);
     try std.testing.expectEqual(@as(u32, 0), tiny.h);
 }

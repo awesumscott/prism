@@ -697,7 +697,7 @@ pub const TreeView = struct {
         const r = pc.r;
 
         // 1) Recessed field fill + the sunken frame (the SysTreeView32 border).
-        const field = painter.sunkenField(r, theme, m);
+        const field = painter.sunkenField(r, theme, m, .recessed);
 
         // 2) Rows, one pixel line-height apart, inset by the bevel + pad. Each row is virtualized from
         //    `scroll_top` (the cell render's window), depth-indented, with an indent-guide line per level,

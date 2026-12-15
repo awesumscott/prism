@@ -102,7 +102,6 @@ pub fn ConsoleTyped(
         /// The IME composition in progress (`VTable.text_preedit`): drawn on the input row at the caret, never in the input.
         preedit: edit.Preedit = .{},
 
-        fg: ?Color = null, // output text; null → theme `.fg`
         prompt_fg: ?Color = null, // prompt string; null → theme `.accent`
 
         const vtable = Control.VTable{
@@ -441,7 +440,7 @@ pub fn ConsoleTyped(
             const r = c.rect;
             if (r.w == 0 or r.h == 0) return;
 
-            const base_col: Color = s.theme.contentInk(self.fg, false);
+            const base_col: Color = s.theme.ink(.{});
             const prm_col: Color = self.prompt_fg orelse s.theme.color(.accent);
             const end_x = r.x +| r.w;
 
@@ -501,12 +500,12 @@ pub fn ConsoleTyped(
             const r = pc.r;
 
             // 1) Recessed field fill + the sunken frame (the terminal-pane border); `inner` is content.
-            const inner = painter.sunkenField(r, theme, m);
+            const inner = painter.sunkenField(r, theme, m, c.style.elevationOr(.recessed));
             const lh = @as(u32, painter.ps.metrics.line_height);
             if (lh == 0 or inner.h < lh) return; // no room for even the input row
 
             const bg_rgba = painter.fill(theme, .bg);
-            const base_col: Color = theme.contentInk(self.fg, false);
+            const base_col: Color = theme.ink(.{});
             const base_rgba = painter.resolveColor(base_col, false);
             const prm_col: Color = self.prompt_fg orelse theme.color(.accent);
             const prm_rgba = painter.resolveColor(prm_col, false);

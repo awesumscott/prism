@@ -28,7 +28,6 @@ pub const TextBlock = struct {
     /// The text shown: the control's own (`text.local`, a borrowed slice) or read through a bound
     /// `Signal` (`text.sig`, explicit-deps). Read it with `currentText`.
     text: Bound([]const u8),
-    fg: ?Color = null,
     /// Word-wrap to the arranged width (off: one row, clipped). Set before layout, or via `setWrap`.
     wrap: bool = false,
 
@@ -111,7 +110,7 @@ pub const TextBlock = struct {
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const TextBlock = @fieldParentPtr("control", c);
         const raw = currentText(self);
-        const ink = s.theme.contentInk(self.fg, false); // body text inks in the theme's fg unless `fg` is set
+        const ink = s.theme.ink(.{}); // body text inks in the theme's fg (`style.fg` arrives as that fg)
         if (mnemonic.Spans.applies(raw, c.mnemonics)) { // the stripped spans, drawn without a copy, the mnemonic underlined
             const r = c.rect;
             if (r.w == 0 or r.h == 0) return;
@@ -139,7 +138,7 @@ pub const TextBlock = struct {
             wrap.forEachLine(mnemonic.Spans.init(raw), r.w, wrap.Columns{}, &sink);
             return;
         }
-        const run = [1]rich_text.Run{.{ .text = raw, .fg = ink }};
+        const run = [1]rich_text.Run{.{ .text = raw, .fg = null }};
         rich_text.RichText.renderRuns(&run, self.wrap, s, c.rect);
     }
 
@@ -159,7 +158,7 @@ pub const TextBlock = struct {
             const r = pc.r;
             const metrics = painter.ps.metrics;
             const lh = @as(u32, metrics.line_height);
-            const fg = painter.resolveColor(theme.contentInk(self.fg, false), false);
+            const fg = painter.contentInk(theme, .{});
             const bg = painter.resolveColor(theme.color(.bg), true);
             if (!self.wrap) {
                 const ty = if (r.h > lh) r.y +| (r.h - lh) / 2 else r.y;
@@ -191,7 +190,7 @@ pub const TextBlock = struct {
             wrap.forEachLine(mnemonic.Spans.init(raw), max_w, metrics, &sink);
             return;
         }
-        const run = [1]rich_text.Run{.{ .text = raw, .fg = self.fg }};
+        const run = [1]rich_text.Run{.{ .text = raw, .fg = null }};
         rich_text.RichText.paintRuns(&run, self.wrap, pc.painter, theme, pc.r);
     }
 };

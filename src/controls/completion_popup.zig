@@ -373,7 +373,7 @@ pub const CompletionPopup = struct {
         const r = pc.r;
 
         // 1) The SUNKEN panel: a recessed field fill + sunken frame (the popup border).
-        const inner = painter.sunkenField(r, theme, m);
+        const inner = painter.sunkenField(r, theme, m, .recessed);
 
         // 2) Visible candidate rows, one line-height apart, inset by the bevel + pad. The selected row
         //    gets an accent fill with bg-inked text; others ink fg over bg.
