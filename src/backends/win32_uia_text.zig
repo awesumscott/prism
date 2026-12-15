@@ -327,7 +327,25 @@ pub const Frame = struct {
     view: usize,
     shown: usize = std.math.maxInt(usize),
     tail_row: ?usize = null,
+    /// A one-row field drawn from this byte sideways (`SemanticCaret.hview`): the text left of it is off the frame's left edge and column 0 is
+    /// this byte's; null for text that is not scrolled that way.
+    hview: ?usize = null,
+    /// The drawn caret glyph's byte (`SemanticCaret.hcaret`): a one-cell `|` sits before it, so the text from it on is a column right of
+    /// where its columns put it. Only with `hview`.
+    caret_glyph: ?usize = null,
 };
+
+/// The column byte `p` of a line whose column 0 is `org` starts at, or (`end`) a span ends at: the glyph's cell pushes the text after it one right.
+fn colAt(d: Doc, f: Frame, org: usize, p: usize, end: bool) u32 {
+    const c = columns(d.t, org, @max(p, org));
+    const g = f.caret_glyph orelse return c;
+    return c + @intFromBool(if (end) p > g else p >= g);
+}
+
+/// Where column 0 of the line `[ls, le)` is: its start, or the horizontal view's byte when the frame scrolls sideways.
+fn colOrigin(f: Frame, ls: usize, le: usize) usize {
+    return if (f.hview) |h| @max(ls, @min(h, le)) else ls;
+}
 
 pub const Box = struct { x: i32, y: i32, w: u32, h: u32 };
 
@@ -360,7 +378,6 @@ fn lineAtRow(d: Doc, f: Frame, row: usize) ?usize {
 /// The boxes (island pixels) a span covers, one per line (a screen row, with rows) it touches that is drawn, clipped to the frame; an
 /// empty span is one box of no width where it sits. At most `out.len` are written; the count is returned.
 pub fn boxes(d: Doc, f: Frame, sp: Span, out: []Box) usize {
-    const t = d.t;
     if (f.cell_w == 0 or f.cell_h == 0 or f.w == 0 or f.h == 0) return 0;
     var n: usize = 0;
     var li = lineIndex(d, sp.start);
@@ -369,9 +386,13 @@ pub fn boxes(d: Doc, f: Frame, sp: Span, out: []Box) usize {
         const le = textEndOf(d, ls);
         const a = @max(sp.start, ls);
         const b = @min(sp.end, le);
-        if (screenRow(d, f, li)) |row| if (a <= b) {
-            const x0 = columns(t, ls, a) * f.cell_w;
-            const x1 = columns(t, ls, b) * f.cell_w;
+        const org = colOrigin(f, ls, le);
+        // a span wholly left of the horizontal view is not drawn (an empty one at its edge is)
+        const seen = f.hview == null or b > org or (a == b and b == org);
+        if (screenRow(d, f, li)) |row| if (a <= b and seen) {
+            const empty = a == b;
+            const x0 = colAt(d, f, org, @max(a, org), empty) * f.cell_w;
+            const x1 = colAt(d, f, org, b, true) * f.cell_w;
             if (x0 < f.w) {
                 out[n] = .{ .x = f.x + @as(i32, @intCast(x0)), .y = f.y + @as(i32, @intCast(row * f.cell_h)), .w = @min(x1, f.w) - x0, .h = f.cell_h };
                 n += 1;
@@ -394,7 +415,15 @@ pub fn offsetAtPoint(d: Doc, f: Frame, px: i32, py: i32) usize {
     const li = lineAtRow(d, f, @intCast(row)) orelse return d.t.len;
     const ls = lineStartOf(d, li) orelse return d.t.len;
     const te = textEndOf(d, ls);
-    const at = offsetAtColumn(d.t, ls, te, @intCast(@max(col, 0)));
+    var c: u32 = @intCast(@max(col, 0));
+    const org = colOrigin(f, ls, te);
+    if (f.caret_glyph) |g| if (g >= org and g <= te) {
+        // the glyph's own cell is the caret; right of it the text is a column to the left of where the cells say
+        const gc = columns(d.t, org, g);
+        if (c == gc) return g;
+        if (c > gc) c -= 1;
+    };
+    const at = offsetAtColumn(d.t, org, te, c);
     if (at == te and at > ls and d.rows.len > 0 and rowAfter(d.rows, ls) == te) return prevScalarStart(d.t, te); // soft break: stay on this row
     return at;
 }
@@ -424,6 +453,21 @@ pub fn visibleSpans(d: Doc, f: Frame, out: []Span) usize {
         out[0] = .{ .start = view, .end = view };
         n = 1;
     }
+    if (f.hview != null and f.tail_row == null and f.cell_w > 0) {
+        // a field scrolled sideways shows the text from its view to where the frame's right edge cuts it
+        const ls = lineStartOf(d, lineIndex(d, view)) orelse 0;
+        const te = textEndOf(d, ls);
+        const org = colOrigin(f, ls, te);
+        const room: u32 = @intCast(f.w / f.cell_w);
+        out[0].start = @max(out[0].start, org);
+        var e = org;
+        while (e < te) {
+            const nx = prism.unicode.nextScalar(d.t, e, te);
+            if (colAt(d, f, org, nx, true) > room) break;
+            e = nx;
+        }
+        out[0].end = @min(out[0].end, @max(e, out[0].start));
+    }
     return n;
 }
 
@@ -441,7 +485,10 @@ pub fn isShown(d: Doc, f: Frame, p: usize) bool {
     if (screenRow(d, f, li) == null) return false;
     if (f.cell_w == 0 or f.w == 0) return true;
     const ls = lineStartOf(d, li) orelse return true;
-    return columns(d.t, ls, @min(p, textEndOf(d, ls))) * f.cell_w < f.w or p == ls;
+    const te = textEndOf(d, ls);
+    const org = colOrigin(f, ls, te);
+    if (p < org) return false; // left of the horizontal view
+    return colAt(d, f, org, @min(p, te), false) * f.cell_w < f.w or p == org;
 }
 
 /// UTF-16 units of `s` cut at `max` (a negative `max` is no limit), at a scalar: the length `GetText(max)` returns.
@@ -867,4 +914,85 @@ test "text model rows: a CRLF break ends its row, belongs to it, and is no part 
     // characters still step over the pair
     const m = move(d, .{ .start = 2, .end = 2 }, .character, 1);
     try testing.expectEqual(@as(usize, 4), m.span.start);
+}
+
+test "text model: a field scrolled sideways draws from its view: boxes, a point, shown and the visible range follow it" {
+    const d = Doc{ .t = "abcdefghijklmno" };
+    // ten columns of 8 px: the view starts at byte 6, so column 0 is 'g' and the text ends at column 9
+    const f = Frame{ .x = 100, .y = 40, .w = 80, .h = 16, .cell_w = 8, .cell_h = 16, .view = 0, .hview = 6 };
+    try testing.expect(!isShown(d, f, 5));
+    try testing.expect(isShown(d, f, 6));
+    try testing.expect(isShown(d, f, 15));
+    var out: [4]Box = undefined;
+    // "ij" is columns 2 and 3
+    try testing.expectEqual(@as(usize, 1), boxes(d, f, .{ .start = 8, .end = 10 }, &out));
+    try testing.expectEqual(Box{ .x = 116, .y = 40, .w = 16, .h = 16 }, out[0]);
+    // a span reaching in from the left is cut at the frame's edge; one wholly left of the view has no box
+    try testing.expectEqual(@as(usize, 1), boxes(d, f, .{ .start = 4, .end = 8 }, &out));
+    try testing.expectEqual(Box{ .x = 100, .y = 40, .w = 16, .h = 16 }, out[0]);
+    try testing.expectEqual(@as(usize, 0), boxes(d, f, .{ .start = 0, .end = 3 }, &out));
+    try testing.expectEqual(@as(usize, 0), boxes(d, f, .{ .start = 3, .end = 6 }, &out));
+    // the insertion point at the view's edge and at the end of the text
+    try testing.expectEqual(@as(usize, 1), boxes(d, f, .{ .start = 6, .end = 6 }, &out));
+    try testing.expectEqual(@as(i32, 100), out[0].x);
+    try testing.expectEqual(@as(usize, 1), boxes(d, f, .{ .start = 15, .end = 15 }, &out));
+    try testing.expectEqual(@as(i32, 172), out[0].x);
+    // the point over column 3 is byte 9; left of the frame is the view's start
+    try testing.expectEqual(@as(usize, 9), offsetAtPoint(d, f, 100 + 3 * 8 + 1, 48));
+    try testing.expectEqual(@as(usize, 6), offsetAtPoint(d, f, 90, 48));
+    // visible: the view to the end of the text, which fits
+    var sp: [2]Span = undefined;
+    try testing.expectEqual(@as(usize, 1), visibleSpans(d, f, &sp));
+    try testing.expectEqual(Span{ .start = 6, .end = 15 }, sp[0]);
+    // scrolled to the head of a text wider than the frame: the visible range stops where the frame does
+    var h = f;
+    h.hview = 0;
+    try testing.expectEqual(@as(usize, 1), visibleSpans(d, h, &sp));
+    try testing.expectEqual(Span{ .start = 0, .end = 10 }, sp[0]);
+    try testing.expect(isShown(d, h, 9));
+    try testing.expect(!isShown(d, h, 10));
+    // no horizontal view: the whole line is visible, as before
+    h.hview = null;
+    _ = visibleSpans(d, h, &sp);
+    try testing.expectEqual(Span{ .start = 0, .end = 15 }, sp[0]);
+}
+
+test "text model: the drawn caret glyph is a cell of its own: the text from it on is a column right of where its bytes put it" {
+    const d = Doc{ .t = "abcdefghijklmno" };
+    // at Home the row is "|abcdefghi": ten columns of 8 px, the glyph in column 0, 'a' in column 1 and 'i' in column 9
+    var f = Frame{ .x = 100, .y = 40, .w = 80, .h = 16, .cell_w = 8, .cell_h = 16, .view = 0, .hview = 0, .caret_glyph = 0 };
+    var sp: [2]Span = undefined;
+    try testing.expectEqual(@as(usize, 1), visibleSpans(d, f, &sp));
+    try testing.expectEqual(Span{ .start = 0, .end = 9 }, sp[0]);
+    try testing.expect(isShown(d, f, 8)); // 'i'
+    try testing.expect(!isShown(d, f, 9)); // 'j' is past the last column: ScrollIntoView has to scroll
+    // 'b' is column 2; the insertion point at the caret is the glyph's own cell, the one after 'a' is column 2
+    var out: [4]Box = undefined;
+    try testing.expectEqual(@as(usize, 1), boxes(d, f, .{ .start = 1, .end = 2 }, &out));
+    try testing.expectEqual(@as(i32, 100 + 2 * 8), out[0].x);
+    try testing.expectEqual(@as(u32, 8), out[0].w);
+    try testing.expectEqual(@as(usize, 1), boxes(d, f, .{ .start = 0, .end = 0 }, &out));
+    try testing.expectEqual(@as(i32, 100), out[0].x);
+    try testing.expectEqual(@as(usize, 1), boxes(d, f, .{ .start = 1, .end = 1 }, &out));
+    try testing.expectEqual(@as(i32, 100 + 2 * 8), out[0].x);
+    // a span over "ab" runs from the 'a' (column 1) to the end of 'b' (column 3)
+    try testing.expectEqual(@as(usize, 1), boxes(d, f, .{ .start = 0, .end = 2 }, &out));
+    try testing.expectEqual(@as(i32, 100 + 8), out[0].x);
+    try testing.expectEqual(@as(u32, 16), out[0].w);
+    // points: the glyph's cell is the caret, column 2 is 'b'
+    try testing.expectEqual(@as(usize, 0), offsetAtPoint(d, f, 100 + 4, 48));
+    try testing.expectEqual(@as(usize, 0), offsetAtPoint(d, f, 100 + 8 + 4, 48));
+    try testing.expectEqual(@as(usize, 1), offsetAtPoint(d, f, 100 + 2 * 8 + 4, 48));
+    // a caret mid-view: the glyph before byte 9 ('j') in a view from 6 ("ghi|jklmno"): 'j' is column 4, 'o' column 9
+    f.hview = 6;
+    f.caret_glyph = 9;
+    try testing.expectEqual(@as(usize, 1), visibleSpans(d, f, &sp));
+    try testing.expectEqual(Span{ .start = 6, .end = 15 }, sp[0]);
+    try testing.expectEqual(@as(usize, 1), boxes(d, f, .{ .start = 9, .end = 10 }, &out));
+    try testing.expectEqual(@as(i32, 100 + 4 * 8), out[0].x);
+    try testing.expectEqual(@as(usize, 9), offsetAtPoint(d, f, 100 + 3 * 8 + 1, 48)); // the glyph cell
+    try testing.expectEqual(@as(usize, 10), offsetAtPoint(d, f, 100 + 5 * 8 + 1, 48)); // 'k'
+    // no glyph (an unlit field): columns are the bytes' own, as before
+    f.caret_glyph = null;
+    try testing.expectEqual(@as(usize, 9), offsetAtPoint(d, f, 100 + 3 * 8 + 1, 48));
 }

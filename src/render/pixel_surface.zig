@@ -1771,7 +1771,7 @@ fn paintNode(
 }
 
 /// Intersect two pixel rects (saturating; empty result has w or h == 0).
-fn intersectRect(a: PixelRect, b: PixelRect) PixelRect {
+pub fn intersectRect(a: PixelRect, b: PixelRect) PixelRect {
     const x0 = @max(a.x, b.x);
     const y0 = @max(a.y, b.y);
     const x1 = @min(a.x +| a.w, b.x +| b.w);

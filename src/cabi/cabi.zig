@@ -2051,7 +2051,7 @@ pub fn menuUnit(tree: *Tree) prism.LayoutContext {
 /// `gateBegin`), so they are put back when the tree is running.
 fn pxFrame(tree: *Tree, sess: *prism.PixelSession) prism.PixelSession.FrameResult {
     const live = tree.overlay.bounds;
-    const r = sess.frame(prism.Instant.fromMicros(0)); // the C ABI seam has no clock and sets no on_tick
+    const r = sess.frame(@import("prism_terminal").hostNow()); // the OS clock: it times the held press's repeat (`PointerRouter.held`); the seam sets no on_tick
     if (tree.running) tree.overlay.bounds = live;
     return r;
 }

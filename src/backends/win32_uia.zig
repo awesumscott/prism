@@ -911,6 +911,8 @@ fn txFrame(x: Tx) txt.Frame {
         .cell_w = x.t.cell_w,
         .cell_h = x.t.cell_h,
         .view = x.n.view,
+        .hview = if (x.n.hview) |v| v else null,
+        .caret_glyph = if (x.n.hcaret) |v| v else null,
         .shown = if (x.n.view_rows) |v| v else std.math.maxInt(usize),
         .tail_row = if (x.n.tail_row) |v| v else null,
     };

@@ -278,6 +278,12 @@ pub const PixelSession = struct {
         return true;
     }
 
+    /// Whether a primary press is held in a capture the frame repeats (`PointerRouter.held`): a host that sleeps between events
+    /// keeps calling `frame` while this holds.
+    pub fn repeating(self: *const PixelSession) bool {
+        return self.router.repeating();
+    }
+
     /// Whether an internal focus move committed a composition into its old owner since the last call; clears the
     /// flag. The host then tells the IME to discard the composition it still holds.
     pub fn takeCompositionCancel(self: *PixelSession) bool {
@@ -292,6 +298,8 @@ pub const PixelSession = struct {
         commit_if_moved,
         /// A commit arrived: the composition ends wherever its owner is; its text is inserted only after a focus move.
         commit,
+        /// A primary press: the composition is committed into its owner, which keeps the focus, as after a focus move.
+        pointer,
         /// The host lost focus: its commit already arrived (the platform delivers empty preedit, then the
         /// text, then focus loss), so only the drawing is cleared; the text is never inserted.
         host_focus_lost,
@@ -304,7 +312,7 @@ pub const PixelSession = struct {
         const owner = self.preedit_owner orelse return;
         const focused = if (self.cfg.ring) |r| r.focused() else null;
         if (when == .commit_if_moved and focused == owner) return;
-        const moved = when != .host_focus_lost and focused != owner;
+        const moved = when == .pointer or (when != .host_focus_lost and focused != owner);
         self.preedit_owner = null;
         const n = self.preedit_len;
         self.preedit_len = 0;
@@ -478,6 +486,8 @@ pub const PixelSession = struct {
         if (self.cfg.on_tick) |tick| tick(self.cfg.tick_ctx, .{ .now = now });
         if (self.cfg.quit_requested) |qr| if (qr.*) return .quit;
         if (self.cells == null) return .idle;
+        // A press held still is repeated to the control that captured it (a text field's drag past its edge), before the gate sees what it dirtied.
+        _ = self.router.held(self.scene(), now);
         if (!self.gate.begin(self.area(), self.force)) return .idle;
         self.force = false;
         // A layout pass moved or resized controls under a still pointer: the hover follows them.
@@ -502,6 +512,12 @@ pub const PixelSession = struct {
     /// runs, otherwise the click gesture is unchanged (a primary `up` over the `down` control clicks). A
     /// wheel is offered outward to each `on_wheel` until one moves.
     pub fn pointer(self: *PixelSession, in: PointerInput) PointerResult {
+        // A primary press ends a composition in progress, as Windows and macOS do: its text is committed into its owner (before the
+        // press moves anything) and the platform's own commit of it is swallowed (`takeCompositionCancel`).
+        switch (in) {
+            .down => |s| if (s.button == .primary) self.dropPreedit(.pointer),
+            else => {},
+        }
         const mapped: PointerInput = switch (in) {
             .move => |s| .{ .move = self.sampleToArea(s) },
             .down => |s| .{ .down = self.sampleToArea(s) },
@@ -2556,4 +2572,96 @@ test "PixelSession: a tree on a fixed theme is byte-identical whatever the host'
     b.systemColorsChanged();
     _ = b.frame(core.Instant.fromMicros(1));
     try testing.expectEqualSlices(u32, snap, b.pixels());
+}
+
+// ── a held press repeats; a press commits a composition (01M9XJFQ0) ───────────────────────────────
+
+/// One TextInput as the whole tree, 40 cells wide (the cell look), holding sixty characters.
+const WideField = struct {
+    ti: controls.TextInput = undefined,
+    items: [1]*Control = undefined,
+    ring: FocusRing = undefined,
+    sess: *PixelSession = undefined,
+    fn init(self: *WideField) !void {
+        self.ti = controls.TextInput.init();
+        self.ti.setText("012345678901234567890123456789012345678901234567890123456789");
+        self.items = .{&self.ti.control};
+        self.ring = FocusRing.init(&self.items);
+        self.sess = try PixelSession.init(testing.allocator, &self.ti.control, .{ .ring = &self.ring });
+        try self.sess.resize(320, 16, 0);
+        _ = self.sess.frame(core.Instant.fromMicros(0));
+        _ = self.ring.focus(&self.ti.control);
+        _ = self.sess.frame(core.Instant.fromMicros(1000));
+    }
+    fn deinit(self: *WideField) void {
+        self.sess.deinit();
+    }
+    fn press(self: *WideField, kind: pointer_mod.Kind, col: i32) void {
+        const cw: i32 = @intCast(self.sess.cellSize().w);
+        _ = self.sess.pointerReported(kind, col * cw + 1, 1, .primary, .{ .primary = kind != .up }, .{});
+    }
+};
+
+fn msAt(ms: u64) core.Instant {
+    return core.Instant.fromMicros(ms * 1000);
+}
+
+test "a frame repeats a held press, so a drag resting past the field's edge scrolls on a host that has no timer in its controls" {
+    var f: WideField = undefined;
+    try f.init();
+    defer f.deinit();
+    try testing.expect(!f.sess.repeating());
+    f.press(.down, 10);
+    try testing.expect(f.sess.repeating());
+    const first0 = f.ti.first;
+    const anchor0 = f.ti.ed.caret; // the press put the caret, which a drag keeps as its anchor
+    f.press(.move, -5); // past the left edge: a real move only clamps to the first shown boundary
+    const clamped = f.ti.ed.caret;
+    try testing.expectEqual(first0, clamped);
+    // frames: the first starts the wait, one 50 ms later steps, frames inside the interval do not
+    _ = f.sess.frame(msAt(100));
+    try testing.expectEqual(clamped, f.ti.ed.caret);
+    _ = f.sess.frame(msAt(120));
+    try testing.expectEqual(clamped, f.ti.ed.caret);
+    _ = f.sess.frame(msAt(150));
+    try testing.expectEqual(clamped - 1, f.ti.ed.caret);
+    _ = f.sess.frame(msAt(187));
+    try testing.expectEqual(clamped - 1, f.ti.ed.caret);
+    _ = f.sess.frame(msAt(188));
+    _ = f.sess.frame(msAt(238));
+    try testing.expectEqual(clamped - 3, f.ti.ed.caret);
+    try testing.expect(f.ti.first < first0); // and the view followed it
+    try testing.expectEqual(@as(?usize, anchor0), f.ti.ed.anchor);
+    // the release ends it
+    f.press(.up, -5);
+    try testing.expect(!f.sess.repeating());
+    const at = f.ti.ed.caret;
+    _ = f.sess.frame(msAt(400));
+    _ = f.sess.frame(msAt(500));
+    try testing.expectEqual(at, f.ti.ed.caret);
+}
+
+test "a primary press commits a composition into its owner and asks the host to cancel the IME's own" {
+    var f: WideField = undefined;
+    try f.init();
+    defer f.deinit();
+    f.ti.setText("abc");
+    _ = f.sess.frame(msAt(10));
+    try testing.expect(f.sess.preedit("にほ", .{ .start = 6, .end = 6 }));
+    try testing.expect(f.sess.preedit_owner != null);
+    f.press(.down, 30); // far right of the text: the press lands in the field
+    // the composition is committed where it stood, and the press then moves the caret
+    try testing.expectEqualStrings("abcにほ", f.ti.slice());
+    try testing.expect(!f.ti.preedit.active());
+    try testing.expect(f.sess.preedit_owner == null);
+    // the platform's own commit of the same text, arriving before the host takes the cancel, is swallowed, not typed twice
+    try testing.expectEqual(@as(u32, 0), f.sess.text("にほ"));
+    try testing.expectEqualStrings("abcにほ", f.ti.slice());
+    try testing.expect(f.sess.takeCompositionCancel());
+    try testing.expect(!f.sess.takeCompositionCancel());
+    // a secondary press or a press with no composition changes nothing
+    f.press(.up, 30);
+    try testing.expect(!f.sess.takeCompositionCancel());
+    f.press(.down, 2);
+    try testing.expect(!f.sess.takeCompositionCancel());
 }

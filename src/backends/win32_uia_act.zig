@@ -309,6 +309,6 @@ test "uia act: scrollText scrolls a text area and a Console, is gated by the scr
     con.control.rect = .{ .x = 0, .y = 0, .w = 10, .h = 3 };
     try testing.expectEqual(Outcome.done, scrollText(.{ .control = &con.control }, 2, true, .{}));
     try testing.expectEqual(@as(usize, 2), con.control.vtable.semanticCaret.?(&con.control).view);
-    var ti = prism.TextInput.init();
-    try testing.expectEqual(Outcome.unsupported, scrollText(.{ .control = &ti.control }, 0, true, .{}));
+    var label = prism.TextBlock.init("plain");
+    try testing.expectEqual(Outcome.unsupported, scrollText(.{ .control = &label.control }, 0, true, .{}));
 }
