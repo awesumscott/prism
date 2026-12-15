@@ -93,7 +93,7 @@ Design: desktop-host.md. Why: a prism program that shows a framebuffer (the FPGA
   Needs: U2. New work. Design §5.
 - [c] `01M9V871W` U4: UIA events, popup shells, top-level composites, NVDA drive #prism
   Needs: U3. New work. Design §5.
-- [ ] `01M9V871X` N1: Per-target native split: realizes(kind), the island fallback, four new widget kinds #prism
+- [c] `01M9V871X` N1: Per-target native split: realizes(kind), the island fallback, four new widget kinds #prism
   Needs: U2, W2. Signature change (`WidgetKind` grows). New work. Design §6.
 - [ ] `01M9V871Y` N2: Calendar is a native SysMonthCal32 on Win32 #prism
   Needs: N1. New work.
@@ -111,7 +111,7 @@ Design: desktop-host.md. Why: a prism program that shows a framebuffer (the FPGA
 - [c] `01M9VJ85Y` G3: The UIA snapshot and map carry the radio group host and set position (replaces U1's synthesized Group) #prism #a11y
   \### G3: The UIA snapshot and map carry the host and the set position
 - [c] [`01M9VJ860`](#01M9VJ8606QKKTCNN5PAKQDNQQ) G4: Win32 native: the group box precedes its members in z-order; WS_GROUP follows the group key
-- [ ] `01M9VPQDG` UIA Text pattern (ITextProvider/ITextRangeProvider) for Console, Repl, TextArea and TextInput, so a screen reader reads by line/word and follows the caret #prism #a11y #win32
+- [c] `01M9VPQDG` UIA Text pattern (ITextProvider/ITextRangeProvider) for Console, Repl, TextArea and TextInput, so a screen reader reads by line/word and follows the caret #prism #a11y #win32
   From U3 (2026-12-14): Console and Repl expose their scrollback as one read-only Value on a Document (VTable.semanticText); there is no…
 
 ## prism C ABI + C# bindings — author prism programs from C# over a shared library built from the Zig tree  (01M8QEP47)
