@@ -20,8 +20,8 @@ const WidgetKind = prism.WidgetKind;
 
 /// Whether this backend realizes `kind` as a native control. A `.widget` control of a kind answered false here takes the island path
 /// (`isIsland`: one `PrismOwnerDraw` child painted from the control's own `render` / `paint`), exactly as an `.owner_draw` composite
-/// does; a kind answered true must have a `mappedClass` arm. The calendar is `SysMonthCal32` (N2) and the two pickers `SysDateTimePick32` (N3);
-/// the separator is prism-drawn until its mapping lands (N4 an etched STATIC). The switch has NO `else`: a new
+/// does; a kind answered true must have a `mappedClass` arm. The calendar is `SysMonthCal32` (N2), the two pickers `SysDateTimePick32` (N3) and
+/// the separator an etched STATIC (N4): every kind is native here today, and the island fallback stays for a kind added later. The switch has NO `else`: a new
 /// `WidgetKind` forces the decision.
 pub fn realizes(kind: WidgetKind) bool {
     return switch (kind) {
@@ -29,8 +29,7 @@ pub fn realizes(kind: WidgetKind) bool {
         .tree, .table, .scrollbar, .numericupdown, .toolbar, .rebar, .scrollviewer, .textarea => true,
         // Owned overlay surfaces: realized by the overlay reconcile, never by the static walk.
         .context_menu, .flyout_popup, .completion_list, .tooltip => true,
-        .calendar, .datepicker, .timepicker => true,
-        .separator => false,
+        .calendar, .datepicker, .timepicker, .separator => true,
     };
 }
 
@@ -58,9 +57,7 @@ pub fn syncReadsPayloadOf(kind: WidgetKind, spec: prism.NativeWidget) bool {
     return switch (kind) {
         // No payload read in `sync` (the text arms read `text`/`isPassword()`, which every arm answers).
         .tab, .toolbar, .rebar, .context_menu, .flyout_popup, .tooltip, .button, .group, .edit => true,
-        .label, .checkbox, .progress, .radio, .combo, .slider, .listbox, .statusbar, .tree, .table, .scrollbar, .numericupdown, .scrollviewer, .textarea, .completion_list, .calendar, .datepicker, .timepicker => spec.kind() == kind,
-        // Never realized natively here: no entry of these kinds exists, so nothing is pushed.
-        .separator => false,
+        .label, .checkbox, .progress, .radio, .combo, .slider, .listbox, .statusbar, .tree, .table, .scrollbar, .numericupdown, .scrollviewer, .textarea, .completion_list, .calendar, .datepicker, .timepicker, .separator => spec.kind() == kind,
     };
 }
 
@@ -100,7 +97,7 @@ pub fn descendsIntoChildren(kind: WidgetKind) bool {
         .tab, .scrollviewer, .rebar, .toolbar => false,
         // Owned overlay surfaces: `realize` returns before creating anything.
         .context_menu, .flyout_popup, .tooltip => false,
-        // Not realized (`realizes`): an island, whose subtree is never walked.
+        // Leaves: the OS control carries the whole model.
         .calendar, .datepicker, .timepicker, .separator => false,
     };
 }
@@ -380,39 +377,24 @@ test "pickerDate: no day is none only where the picker allows it (else the month
     try std.testing.expectEqual(PickerDate.none, pickerDate(.{ .year = 5, .month = 6, .day = 0, .allow_none = true }).?);
 }
 
-test "realizes: answers every kind; only the separator is false here, and a false kind is an island" {
-    var n_false: usize = 0;
+test "realizes: answers every kind, and every kind is native here today (a kind answered false would be an island)" {
     inline for (@typeInfo(WidgetKind).@"enum".field_values) |v| {
         const k: WidgetKind = @fromBackingInt(@intCast(v));
-        if (!realizes(k)) {
-            n_false += 1;
-            try testing.expect(k == .separator);
-        }
+        try testing.expect(realizes(k));
     }
-    try testing.expectEqual(@as(usize, 1), n_false);
 }
 
-test "isIsland: a .widget control of an unrealized kind is an island, realizes no children, and is no widget entry" {
+test "isIsland: a .widget control of a native kind is no island, realizes no children, and is one widget entry" {
     var cal = try prism.Calendar.init(2025, 6);
     var dp = try prism.DatePicker.init(2025, 6, 15);
     var tp = prism.TimePicker.init(9, 30);
     var sep = prism.Separator.init(.horizontal);
-    // The calendar and the two pickers are native here: not islands, one widget entry each, and a DatePicker's embedded Calendar is not realized.
-    inline for (.{ &cal.control, &dp.control, &tp.control }) |c| {
+    // The calendar, the two pickers and the separator are native here: not islands, one widget entry each, and a DatePicker's embedded Calendar is not realized.
+    inline for (.{ &cal.control, &dp.control, &tp.control, &sep.control }) |c| {
+        try testing.expect(c.hasNativeWidget());
         try testing.expect(!isIsland(c));
         try testing.expect(realizedWidget(c) != null);
         try testing.expectEqual(@as(usize, 0), childrenToRealize(c).len);
-    }
-    inline for (.{&sep.control}) |c| {
-        try testing.expect(c.hasNativeWidget()); // it carries a descriptor...
-        try testing.expect(isIsland(c)); // ...and this backend draws it itself
-        try testing.expect(realizedWidget(c) == null);
-        try testing.expectEqual(@as(usize, 0), childrenToRealize(c).len);
-        var seen: [4]*Control = undefined;
-        var count: usize = 0;
-        countWidgets(c, &seen, &count);
-        try testing.expectEqual(@as(usize, 0), count);
-        try testing.expect(!toolbarButton(c, "label"));
     }
     var btn = prism.Button.init("Go", &.{.{ .verb = .invoke }});
     try testing.expect(!isIsland(&btn.control)); // a realized kind is not

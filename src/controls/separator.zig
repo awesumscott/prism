@@ -54,14 +54,16 @@ pub const Separator = struct {
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *Separator = @fieldParentPtr("control", c);
+        // A native rule is as thick as the OS's etched edge (`PixelMetrics.separator_thick_*`, win32's `SM_CYEDGE` / `SM_CXEDGE` at the window's DPI).
+        const native = if (ctx.pixel) |m| (if (self.orientation == .horizontal) m.separator_thick_h else m.separator_thick_v) else null;
         return switch (self.orientation) {
             .horizontal => .{
                 .w = avail.w,
-                .h = if (avail.h == 0) 0 else ctx.line_height,
+                .h = if (avail.h == 0) 0 else if (native) |t| @min(t, avail.h) else ctx.line_height,
             },
             .vertical => .{
                 // The etched groove is two pixel columns (dark, lit); one cell in the cell look.
-                .w = if (ctx.pixel != null) @min(2, avail.w) else 1,
+                .w = if (native) |t| @min(t, avail.w) else if (ctx.pixel != null) @min(2, avail.w) else 1,
                 .h = avail.h,
             },
         };
@@ -289,4 +291,20 @@ test "Separator native (vertical): measures the 2 px groove wide, and both groov
     }
     // The cell look keeps one column.
     try testing.expectEqual(@as(u16, 1), sep.control.measure(.{ .w = 50, .h = 20 }, core.layout.cell).w);
+}
+
+test "Separator native: a host that measured the OS's etched edge (PixelMetrics.separator_thick_*) gets a rule exactly that thick, on its own axis" {
+    const pm = core.PixelMetrics{ .separator_thick_h = 4, .separator_thick_v = 6 };
+    const ctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
+    var h = Separator.init(.horizontal);
+    const dh = h.control.measure(.{ .w = 50, .h = 20 }, ctx);
+    try testing.expectEqual(@as(u16, 50), dh.w);
+    try testing.expectEqual(@as(u16, 4), dh.h);
+    var v = Separator.init(.vertical);
+    const dv = v.control.measure(.{ .w = 50, .h = 20 }, ctx);
+    try testing.expectEqual(@as(u16, 6), dv.w);
+    try testing.expectEqual(@as(u16, 20), dv.h);
+    // Room smaller than the edge: the rule takes what there is; no room at all stays no height.
+    try testing.expectEqual(@as(u16, 3), h.control.measure(.{ .w = 50, .h = 3 }, ctx).h);
+    try testing.expectEqual(@as(u16, 0), h.control.measure(.{ .w = 50, .h = 0 }, ctx).h);
 }

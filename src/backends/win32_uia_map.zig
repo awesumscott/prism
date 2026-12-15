@@ -127,11 +127,11 @@ fn byKind(k: WidgetKind) ControlType {
         .completion_list => .list,
         .tooltip => .tool_tip,
         // A calendar is the OS's own `SysMonthCal32` on this target, which answers its own UIA (never reached for a realized one); the type
-        // is Calendar (50001) for a host that draws it. The pickers and the separator are prism-drawn islands here until N3 / N4, answered
-        // as their roles were before they carried a kind (field, field, region).
+        // is Calendar (50001) for a host that draws it. The pickers and the separator are native here too (N3, N4), so these answers serve a
+        // host that draws them; a Separator is UIA Separator (50038), as Windows reports its own etched STATIC.
         .calendar => .calendar,
         .datepicker, .timepicker => .edit,
-        .separator => .pane,
+        .separator => .separator,
     };
 }
 
