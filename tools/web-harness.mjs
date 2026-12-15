@@ -1038,7 +1038,7 @@ for (const tag of TAGS) {
     const pause = byLabel(m, "Pause");
     assert.ok(pause, "the Pause button has an element");
     assert.equal(pause.attrs.role, "button");
-    assert.equal(pause.attrs.tabindex, "-1", "a ring member is focusable, never by Tab");
+    assert.equal(pause.attrs.tabindex, "0", "a ring member the ring's Tab stops on is tabbable");
     assert.equal(m.canvas.attrs["aria-hidden"], "true", "the canvas is out of the tree");
     assert.equal(m.running.a11y.root.attrs["aria-label"], "Application");
     assert.equal(m.running.a11y.root.attrs.role, "group", "never role=application");
@@ -1070,6 +1070,20 @@ for (const tag of TAGS) {
     assert.equal(m.doc.activeElement, byLabel(m, "Pause"));
     press(m, "Tab");
     assert.equal(m.doc.activeElement, byLabel(m, "a frame-rate picture"));
+  });
+
+  await mirrorTest("mirror: the demo's radios sit in one radiogroup with one tabbable radio (the checked one), and its toolbar is role=toolbar with one tabbable button", async (m) => {
+    const radios = ["Small", "Medium", "Large"].map((l) => byLabel(m, l));
+    assert.ok(radios.every((r) => r && r.attrs.role === "radio"), "three role=radio elements");
+    const grp = radios[0].parentNode;
+    assert.equal(grp.attrs.role, "radiogroup", "the radios' parent is a radiogroup");
+    assert.ok(radios.every((r) => r.parentNode === grp), "all three in the one group");
+    assert.deepEqual(radios.map((r) => r.attrs.tabindex), ["-1", "0", "-1"], "one tabbable radio: the checked one");
+    assert.deepEqual(radios.map((r) => r.attrs["aria-checked"]), ["false", "true", "false"]);
+    const tb = byLabel(m, "Bold").parentNode;
+    assert.equal(tb.attrs.role, "toolbar");
+    assert.equal(tb.attrs["aria-orientation"], "horizontal");
+    assert.deepEqual(["Bold", "Italic"].map((l) => byLabel(m, l).attrs.tabindex), ["0", "-1"], "the toolbar's first button is its stop until another is focused");
   });
 
   await mirrorTest("mirror: choosing a ContextMenu item (its element removed with the menu) hands DOM focus to the table, not <body> (01M9SQK0P)", async (m) => {
@@ -1582,6 +1596,46 @@ await test("mirror diff: a disclosure's expanded state is aria-expanded; a node 
     assert.equal(open.attrs["aria-expanded"], "true");
     assert.equal(shut.attrs["aria-expanded"], "false");
     assert.equal(leaf.attrs["aria-expanded"], undefined, "a leaf is not a disclosure");
+  } finally { r.restore(); }
+});
+
+await test("mirror diff: radios of one group share one radiogroup element, one is tabbable and follows the stop; a toolbar is role=toolbar", async () => {
+  const r = diffRig();
+  try {
+    const radio = (key, group, stop, checked) => r.node(key, "toggle", `r${key}`, [], {
+      kind: "radio", ring: true, stop, group, state: { focused: false, disabled: false, checked, selected: false, expanded: null }, rect: { x: key * 10, y: 0, w: 10, h: 5 },
+    });
+    const tree = (stop) => [r.node(1, "group", "", [radio(2, 77, stop === 2, stop === 2), radio(3, 77, stop === 3, stop === 3), radio(4, 78, true, true),
+      r.node(5, "group", "", [r.node(6, "button", "b", [], { kind: "button", ring: true, stop: true, group: 5 })], { kind: "toolbar" })])];
+    r.show(tree(2));
+    const top = r.mirror.root.children[0];
+    const g77 = top.children[0];
+    assert.equal(g77.attrs.role, "radiogroup");
+    assert.equal(g77.children.length, 2, "the group's two radios");
+    assert.deepEqual(g77.children.map((c) => c.attrs.tabindex), ["0", "-1"]);
+    assert.equal(top.children[1].attrs.role, "radiogroup", "a second group is its own element");
+    assert.equal(top.children[1].children.length, 1);
+    assert.equal(top.children[2].attrs.role, "toolbar");
+    assert.equal(top.children[2].attrs["aria-orientation"], "horizontal");
+    assert.equal(top.children[2].children[0].attrs.tabindex, "0");
+    const [a, b] = g77.children;
+    r.show(tree(3));
+    assert.equal(top.children[0], g77, "the group element is reused");
+    assert.deepEqual([a.attrs.tabindex, b.attrs.tabindex], ["-1", "0"], "the tab stop follows the module's");
+    assert.equal(g77.children[0], a);
+  } finally { r.restore(); }
+});
+
+await test("mirror diff: park drops every stop to tabindex -1 (Escape leaves the page's Tab sequence clear); the next focus inside re-arms them", async () => {
+  const r = diffRig();
+  try {
+    r.show([r.node(1, "group", "", [r.node(2, "button", "b", [], { kind: "button", ring: true, stop: true })])]);
+    const b = r.mirror.root.children[0].children[0];
+    assert.equal(b.attrs.tabindex, "0");
+    r.mirror.park();
+    assert.equal(b.attrs.tabindex, "-1");
+    r.mirror.unpark();
+    assert.equal(b.attrs.tabindex, "0");
   } finally { r.restore(); }
 });
 

@@ -52,7 +52,7 @@ DOM focus follows it.**
    (ring member, accepts text), the shown rect in surface pixels (`core.shownRect`, multiplied out in the
    cell look; empty when clipped or unarranged), the attenuated verbs as a bitset, name, live value, the
    typed value, the numeric value (normalized for a scroll bar or progress bar; in the control's units with min, max and step for a slider or numeric up-down), and a scroll bar's axis
-   (a flag; stream version 3) and a disclosure's `expanded` state (stream version 4). `tomb`, `close`
+   (a flag; stream version 3), a disclosure's `expanded` state (stream version 4), and a ring member's Tab-stop bit and group key (stream version 5). `tomb`, `close`
    and `layer` as on the wire. It does not apply the automation-id gate: that rule protects a cross-process
    address, and the mirror's address is the key. The stream opens with its version and a generation.
 
@@ -98,16 +98,18 @@ DOM focus follows it.**
    focus on its node (skipped when it already holds it, or took it from the previous step of the same generation: the first step's arrow retires the generation, and a second step before the next frame must not be refused as stale) and one translated arrow key, so the control's own key
    path moves the value: Right or Left, Up or Down for a vertical scroll bar (the stream names the axis;
    its value grows downward and it declines Left and Right), Home or End at an end. The browser
-   host offers an arrow key to the focused control (`FocusRing.handleArrow`); an arrow never moves focus (Tab and Shift+Tab do), so one the control declines is answered `declined` and the page leaves its default alone. A text field that declines an arrow at its edge keeps it (Left and Right always, Up and Down too for a TextArea, the only control that answers `VTable.text_multiline`). A radio group is one Tab stop and its arrows select within it; the mirror names each radio (`role=radio`, `aria-checked`) but has no group node, so no `radiogroup` role or roving tabindex is emitted (the semantic wire carries no group).
+   host offers an arrow key to the focused control (`FocusRing.handleArrow`); an arrow never moves focus (Tab and Shift+Tab do), so one the control declines is answered `declined` and the page leaves its default alone. A text field that declines an arrow at its edge keeps it (Left and Right always, Up and Down too for a TextArea, the only control that answers `VTable.text_multiline`). A radio group and a ToolBar are each one Tab stop with arrows inside (item 6 for how the mirror shows that).
    `set_value`, `scroll` and `text` have no assistive-technology event and are reached through focus and
    keys.
 
 6. **Focus.** Ring members, and the node the projection says holds focus (a menu row: the menu owns the keys,
-   its rows are not ring members), are the mirror's only focusable elements (`tabindex="-1"`). After each sync,
+   its rows are not ring members), are the mirror's only focusable elements. After each sync,
    while the host holds focus, DOM focus is put on the element of the node projected `focused` (the gate's
    conjunction, so a menu that owns the keys takes it and gives it back; when the focused element is removed with the menu, a sync hands focus to the node projected focused, else the container, rather than leaving it on `<body>`). The key listeners move to the
    container, so a key on any mirror element takes the path it takes on the canvas; Tab moves the ring and
-   focus follows. A `focus` event the page did not cause (the reader moved it) calls `prism_web_act` with
+   focus follows.
+
+   *Groups and the roving tabindex.* Each ring member carries a Tab-stop bit (`FocusRing.isTabStop`: the one member of a group the ring's Tab stops on, every ungrouped member) and a group key (`FocusRing.groupKey`: `VTable.radioGroup` for a radio, a shared `Signal`; `VTable.roving` for a ToolBar's children, the ToolBar's own address), one concept for both group kinds. A member's `tabindex` is `0` on a stop and `-1` otherwise, so the page's Tab sequence has the one stop per group the ring has (the module still takes every Tab: the key listener consumes it). A ToolBar is a container node, kind code 22: `role=toolbar` with `aria-orientation=horizontal`. Radios share a signal, not a container, so there is no node to carry `role=radiogroup`: the page synthesizes one `div` per (parent, group key), at the first member's place, boxed to the union of the members' shown rects, holding that parent's radios of the group (a group's radios under different parents get one element each). It carries no name: a radio has no group-name field, and prism offers no API for one. After Escape leaves the mirror (`release`), `park` writes every `tabindex` `-1` until the next focus inside, so the next native Tab does not land on a stop after the blurred element and the page can still be left. A `focus` event the page did not cause (the reader moved it) calls `prism_web_act` with
    `focus`, which is `FocusRing.focus` on a member and nothing otherwise. Non-members are read by the
    virtual cursor and never hold focus. No `role=application`: browse mode reads the tree and its Enter
    arrives as the `click` of item 5.
@@ -135,12 +137,12 @@ DOM focus follows it.**
 
 | prism | DOM |
 |---|---|
-| `group` | `role=group` when named, else a bare element |
+| `group` | `role=group` when named, else a bare element; kind `toolbar`: `role=toolbar` with `aria-orientation=horizontal` |
 | `region` | `role=region` when named (ARIA requires the name), else bare; `progress` kind: `progressbar` with `aria-valuenow`; a tooltip entry: `tooltip` |
 | `region` of kind `scrollviewer` | `region` always, named by the control, else by the page's `a11y.labels.scrollArea` (default `Scrollable area`): it is a ring member, so a focusable stop must not be a bare node |
 | `label` | a bare element whose text is the name (a `TextBlock` is a label named by its text, a `RichText` by its runs joined) |
 | `button` | `button` |
-| `toggle` | `checkbox`, or `radio` for the `radio` kind, with `aria-checked` |
+| `toggle` | `checkbox`, or `radio` for the `radio` kind, with `aria-checked`; radios with a group key sit in a synthesized `radiogroup` (item 6) |
 | `field` | `edit`: `textbox`; `textarea`: `textbox` with `aria-multiline`, its text as the value like `edit` (a read-only TextArea is not marked `aria-readonly`: the projection carries no read-only state bit); `slider`, `scrollbar`: native `<input type=range>` (a scroll bar adds `aria-orientation`); `numericupdown`: `spinbutton`; no kind: `group` whose text is the value |
 | `list` | `listbox`, `completion_list`: `listbox`; `combo`: `combobox`; `tree`: `tree`; `table`: `grid`; `context_menu`: `menu`; else `list` |
 | `listitem` | by its parent: `option`, `treeitem`, `row` (a `grid`'s) or `listitem`, with `aria-selected` where the role takes it |
@@ -211,12 +213,12 @@ was measured (`Prism.UiaCheck --probe` on `examples/web/range-probe.html`, Edge 
 
 A scroll bar has no units of its own: it is 0..100 with the text "n%".
 
-*The stream, version 4* (`mirror_sink.zig`, `MIRROR_VERSION` in `prism_web.js`). `has_num` is `num_kind`: 0 none; 1 a fraction, `num` in 0..1 (scroll bar, progress
+*The stream, version 5* (`mirror_sink.zig`, `MIRROR_VERSION` in `prism_web.js`). `has_num` is `num_kind`: 0 none; 1 a fraction, `num` in 0..1 (scroll bar, progress
 bar); 2 ranged, `num` in the control's units (Slider, NumericUpDown). Three `f32` follow `num` in every `open`:
 `min`, `max`, `step`, zero unless ranged. `NativeWidget` carries them in the `slider` and `numericupdown` payloads (`range_min`, `range_max`,
 `range_step`, formerly `nud_*`; the Slider and NumericUpDown fill them) with `range_value`, the value
-in those units; `value` stays normalized for a Slider, which the Win32 trackbar and agents read. Version 4 added state bits 4 and 5 (`expanded` is known; its value) so a TreeView branch row carries `State.expanded` (`?bool`, `null` = not a disclosure; it was `checked`); `SemanticWire`'s state byte carries it too since wire v3 (bits 5 and 6). A page built for
-version 3 reads nothing from a version 4 stream, and the reverse. The module ABI does not change.
+in those units; `value` stays normalized for a Slider, which the Win32 trackbar and agents read. Version 4 added state bits 4 and 5 (`expanded` is known; its value) so a TreeView branch row carries `State.expanded` (`?bool`, `null` = not a disclosure; it was `checked`); `SemanticWire`'s state byte carries it too since wire v3 (bits 5 and 6). Version 5 added flag bit 3 (Tab stop), a `u64` group key after `flags` (0 for none) and kind code 22 (toolbar). A page built for
+version 4 reads nothing from a version 5 stream, and the reverse. The module ABI does not change.
 
 *The page* (`rangeAttrs`). Numbers from the stream are `f32`; each is written as a seven-digit decimal.
 - Slider: `min` and `max` are the control's. `step` is a display grid, a hundredth of the control's step (never

@@ -14,7 +14,7 @@
 //! is the one thing the header carries that the body does not, so a rebuilt-identical stream hashes equal):
 //!
 //!   header: u32 version, u32 generation, u32 body_len, u32 node_count
-//!   open:   u8 1, u64 key, u8 role, u8 kind (`kind_codes`; 255 none, 0 other), u8 state, u8 flags, u8 verbs, u8 num_kind,
+//!   open:   u8 1, u64 key, u8 role, u8 kind (`kind_codes`; 255 none, 0 other), u8 state, u8 flags, u64 group, u8 verbs, u8 num_kind,
 //!           u8 typed_tag, u32 x, y, w, h, f32 num, f32 min, f32 max, f32 step, str name, str value, typed payload
 //!   tomb:   u8 2, u64 key, u8 role, u32 x, y, w, h
 //!   close:  u8 3
@@ -22,7 +22,9 @@
 //!   str:    u32 len, bytes;  typed payload: date u16 year, u8 month, u8 day | index u32 index, u32 count,
 //!           str label | text str
 //!   state bits: 0 focused, 1 disabled, 2 checked, 3 selected, 4 expanded is known (a disclosure), 5 expanded. flags: 0 ring member, 1 accepts text, 2 horizontal
-//!   (a scroll bar's axis; a vertical bar and every other node leave it clear).
+//!   (a scroll bar's axis; a vertical bar and every other node leave it clear), 3 Tab stop (a ring member the ring's Tab stops on:
+//!   `FocusRing.isTabStop`). `group` is the key of the "one Tab stop, arrows inside" group a ring member belongs to
+//!   (`FocusRing.groupKey`: a radio group's shared signal, a ToolBar's own address), 0 for none.
 //!
 //!   version 2 added flag bit 2. A reader fails closed on a version it does not know, so a page built for
 //!   version 1 reads nothing from a version 2 stream rather than a vertical bar's arrows as horizontal ones.
@@ -30,6 +32,8 @@
 //!   `num` in the control's units: Slider, NumericUpDown) and added `min`, `max`, `step` after `num`, zero unless ranged.
 //!   version 4 added the state bits 4 and 5: a disclosure (a TreeView branch row) carries `expanded` (bit 4 set, bit 5 the value);
 //!   a node that is not one leaves both clear.
+//!   version 5 added flag bit 3 (Tab stop), the `group` u64 after `flags`, and kind code 22 (toolbar), so a page can
+//!   emit `role=radiogroup` / `role=toolbar` and a roving tabindex.
 //!   verbs: bit i is `Verb` ordinal i (a byte: `Verb` may not outgrow 8 members without a version bump — checked
 //!   at compile time below). A rect of zero width or height is empty (clipped or unarranged).
 
@@ -42,8 +46,9 @@ const VerbSet = core.VerbSet;
 const SemanticValue = core.SemanticValue;
 const WidgetKind = core.WidgetKind;
 const Verb = core.Verb;
+const FocusRing = @import("../input/focus.zig").FocusRing;
 
-pub const version: u32 = 4;
+pub const version: u32 = 5;
 
 // The verb field is one byte, bit i = `Verb` ordinal i. A ninth verb would shift past it: widen the field
 // and bump `version` first.
@@ -69,7 +74,7 @@ const kind_codes = [_]struct { WidgetKind, u8 }{
     .{ .radio, 6 },          .{ .combo, 7 },      .{ .slider, 8 },        .{ .group, 9 },            .{ .tab, 10 },
     .{ .listbox, 11 },       .{ .statusbar, 12 }, .{ .tree, 13 },         .{ .table, 14 },           .{ .scrollbar, 15 },
     .{ .numericupdown, 16 }, .{ .textarea, 17 },  .{ .context_menu, 18 }, .{ .completion_list, 19 }, .{ .tooltip, 20 },
-    .{ .scrollviewer, 21 },
+    .{ .scrollviewer, 21 },  .{ .toolbar, 22 },
 };
 
 pub fn kindCode(k: WidgetKind) u8 {
@@ -93,6 +98,7 @@ pub const state_expanded: u8 = 32;
 pub const flag_ring: u8 = 1;
 pub const flag_text: u8 = 2;
 pub const flag_horizontal: u8 = 4;
+pub const flag_stop: u8 = 8;
 
 pub const SemanticMirror = struct {
     alloc: std.mem.Allocator,
@@ -253,13 +259,18 @@ pub const SemanticMirror = struct {
         if (state.tree.expanded) |e| st |= state_expandable | (if (e) state_expanded else 0);
         self.p8(st);
         var fl: u8 = 0;
-        for (self.ring) |m| if (m == n) {
+        var group: u64 = 0;
+        const ring = FocusRing{ .items = self.ring };
+        for (self.ring, 0..) |m, i| if (m == n) {
             fl |= flag_ring;
+            if (ring.isTabStop(i)) fl |= flag_stop;
+            if (FocusRing.groupKey(n)) |g| group = @intFromPtr(g);
             break;
         };
         if (n.acceptsText()) fl |= flag_text;
         if (horizontal) fl |= flag_horizontal;
         self.p8(fl);
+        self.p64(group);
         var verbs: u8 = 0;
         var vit = verb_set.iterator();
         while (vit.next()) |v| verbs |= @as(u8, 1) << @intCast(@backingInt(v));
@@ -331,6 +342,10 @@ pub const Open = struct {
     kind: ?WidgetKind,
     state: State,
     ring: bool,
+    /// A ring member the ring's Tab stops on (`FocusRing.isTabStop`); the group's one member for a grouped control.
+    tab_stop: bool,
+    /// The key of the group a ring member belongs to (a radio group, a ToolBar); 0 for none.
+    group: u64,
     accepts_text: bool,
     /// A scroll bar laid out left to right; false for a vertical bar and for every other node.
     horizontal: bool,
@@ -446,6 +461,7 @@ pub const Reader = struct {
                 const kind_b = self.g8() orelse return null;
                 const st = self.g8() orelse return null;
                 const fl = self.g8() orelse return null;
+                const group = self.g64() orelse return null;
                 const verbs = self.g8() orelse return null;
                 const num_kind = self.g8() orelse return null;
                 if (num_kind > num_ranged) {
@@ -494,6 +510,8 @@ pub const Reader = struct {
                         },
                     },
                     .ring = fl & flag_ring != 0,
+                    .tab_stop = fl & flag_stop != 0,
+                    .group = group,
                     .accepts_text = fl & flag_text != 0,
                     .horizontal = fl & flag_horizontal != 0,
                     .verbs = verbs,
@@ -553,7 +571,7 @@ test "mirror: every wire kind code round-trips and is unique" {
         try testing.expectEqual(e[1], kindCode(e[0]));
         try testing.expectEqual(@as(?WidgetKind, e[0]), kindFromCode(e[1]));
     }
-    try testing.expectEqual(kind_other, kindCode(.toolbar));
+    try testing.expectEqual(kind_other, kindCode(.rebar));
     try testing.expect(kindFromCode(kind_other) == null);
 }
 
@@ -580,6 +598,64 @@ test "mirror: a node carries its key, kind, verbs under caps, name and value; ho
     projection.semanticView(&root.control, .{ .host_focused = true, .overlay = null }, &m);
     _ = m.finish(bld2, 2);
     try testing.expectEqual(h0, m.hash()); // generation 2 vs 1 and a hover: the same body
+}
+
+test "mirror: a radio group and a toolbar carry one group key per member and exactly one Tab stop, the checked radio and the last-focused button" {
+    var sig = @import("../reactivity/signal.zig").Signal(usize).init(1);
+    var r0 = controls.RadioButton.init("a", 0, &sig);
+    var r1 = controls.RadioButton.init("b", 1, &sig);
+    var r2 = controls.RadioButton.init("c", 2, &sig);
+    var b0 = controls.Button.init("x", &.{.{ .verb = .invoke }});
+    var b1 = controls.Button.init("y", &.{.{ .verb = .invoke }});
+    var tb_kids = [_]*Control{ &b0.control, &b1.control };
+    var tb = controls.ToolBar.init(&tb_kids);
+    var plain = controls.Button.init("p", &.{.{ .verb = .invoke }});
+    var kids = [_]*Control{ &r0.control, &r1.control, &r2.control, &tb.control, &plain.control };
+    var root = controls.StackPanel.init(&kids);
+    b0.control.parent = &tb.control; // `measure` wires this; the ring finds the roving container through it
+    b1.control.parent = &tb.control;
+    var ring_items = [_]*Control{ &r0.control, &r1.control, &r2.control, &b0.control, &b1.control, &plain.control };
+    tb.current = &b1.control; // the toolbar's roving stop is its last-focused child
+    var m = SemanticMirror.init(testing.allocator);
+    defer m.deinit();
+    m.ring = &ring_items;
+    const bld = m.begin();
+    projection.semanticView(&root.control, .{ .host_focused = true, .overlay = null }, &m);
+    try testing.expect(m.finish(bld, 1) != null);
+    var rd = Reader.init(m.slice()).?;
+    var radios: [3]Open = undefined;
+    var rn: usize = 0;
+    var tool: ?Open = null;
+    var btns: [2]Open = undefined;
+    var bn: usize = 0;
+    var pl: ?Open = null;
+    while (rd.next()) |r| if (r == .open) {
+        const o = r.open;
+        switch (o.kind orelse continue) {
+            .radio => {
+                radios[rn] = o;
+                rn += 1;
+            },
+            .toolbar => tool = o,
+            .button => if (o.name.len == 1 and o.name[0] == 'p') {
+                pl = o;
+            } else {
+                btns[bn] = o;
+                bn += 1;
+            },
+            else => {},
+        }
+    };
+    try testing.expectEqual(@as(usize, 3), rn);
+    try testing.expect(radios[0].group != 0 and radios[0].group == radios[1].group and radios[1].group == radios[2].group);
+    try testing.expectEqual(@as(u64, @intFromPtr(&sig)), radios[0].group);
+    try testing.expect(!radios[0].tab_stop and radios[1].tab_stop and !radios[2].tab_stop); // the checked radio
+    try testing.expectEqual(@as(u64, @intFromPtr(&tb.control)), tool.?.key);
+    try testing.expectEqual(tool.?.key, btns[0].group);
+    try testing.expectEqual(tool.?.key, btns[1].group);
+    try testing.expect(!btns[0].tab_stop and btns[1].tab_stop);
+    try testing.expectEqual(@as(u64, 0), pl.?.group); // an ungrouped control is its own stop
+    try testing.expect(pl.?.tab_stop);
 }
 
 test "mirror: a scroll bar carries its axis, so a page can send the arrow that moves it" {
@@ -613,7 +689,7 @@ test "mirror: a ranged node carries its units, a fraction its normalized value, 
     const bld = m.begin();
     projection.semanticView(&root.control, .{ .host_focused = true, .overlay = null }, &m);
     try testing.expect(m.finish(bld, 1) != null);
-    try testing.expectEqual(@as(u32, 4), std.mem.readInt(u32, m.slice()[0..4], .little));
+    try testing.expectEqual(@as(u32, 5), std.mem.readInt(u32, m.slice()[0..4], .little));
     var rd = Reader.init(m.slice()).?;
     _ = rd.next(); // the panel
     const a = rd.next().?.open;
@@ -762,5 +838,5 @@ test "prism_web.js: VERB, the record tags and the state and flag bits are the Zi
         .{ "FOCUSED", state_focused },   .{ "DISABLED", state_disabled },     .{ "CHECKED", state_checked },
         .{ "SELECTED", state_selected }, .{ "EXPANDABLE", state_expandable }, .{ "EXPANDED", state_expanded },
     });
-    try expectJsInts("MIRROR_FLAG", .{ .{ "RING", flag_ring }, .{ "TEXT", flag_text }, .{ "HORIZONTAL", flag_horizontal } });
+    try expectJsInts("MIRROR_FLAG", .{ .{ "RING", flag_ring }, .{ "TEXT", flag_text }, .{ "HORIZONTAL", flag_horizontal }, .{ "STOP", flag_stop } });
 }
