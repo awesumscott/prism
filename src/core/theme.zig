@@ -193,6 +193,9 @@ pub const Bevel = struct { light: Color, dark: Color };
 /// The inset of a native tab control's display rect. See `PixelMetrics.tab_display_inset`.
 pub const TabDisplayInset = struct { left: u16, top: u16, right: u16, bottom: u16 };
 
+/// The smallest size a native month calendar draws one month in, in device px. See `PixelMetrics.calendar_min`.
+pub const CalendarMin = struct { w: u16, h: u16 };
+
 /// How a bevel edge is inked: a single colour, or a highlight/shadow gradient. A MODE, not a length, so
 /// `PixelMetrics.scaledFor` carries it through unscaled.
 pub const BevelDepth = enum(u8) { solid, gradient };
@@ -261,6 +264,10 @@ pub const PixelMetrics = struct {
     /// plus the frame's top edge. Null (the default, and every drawn projection) = `TabControl` estimates it from
     /// `line_height + control_pad` and a 3 px frame.
     tab_display_inset: ?TabDisplayInset = null,
+    /// A native month calendar's own minimum size (win32: `MCM_GETMINREQRECT` on a probe calendar with the window's font), in DEVICE px, so
+    /// `scaledFor` leaves it alone: the host sets it after scaling. Null (the default, and every drawn projection) = `Calendar` measures its
+    /// own text grid.
+    calendar_min: ?CalendarMin = null,
 
     // ── hover face ─────────────────────────────────────────────────────────────────────────────
     /// How far a hovered Button / Checkbox / RadioButton's face (the lit gradient stop; the indicator box
@@ -274,7 +281,7 @@ pub const PixelMetrics = struct {
     pub const reference_dpi: u16 = 96;
 
     /// `u16` fields that are NOT reference-dpi lengths and so stay as written. Empty today: every `u16`
-    /// here is a length, and the non-length fields (`bevel_depth`, `hover_mix`, `tab_display_inset`) are
+    /// here is a length, and the non-length fields (`bevel_depth`, `hover_mix`, `tab_display_inset`, `calendar_min`) are
     /// other types, which `scaledFor` skips by type. A future `u16` that is not a length is listed here.
     const unscaled = [_][]const u8{};
 

@@ -179,14 +179,14 @@ pub fn itemDraw(ink: Ink, selected: bool) ItemDraw {
     };
 }
 
-/// A trackbar or progress bar draws its channel, track and fill from its visual style whatever the window colours are, so on a dark window
+/// A trackbar, progress bar or month calendar draws its channel, track and fill from its visual style whatever the window colours are, so on a dark window
 /// (`dark`) or under a `style` that sets a colour it is realized without one, where the trackbar takes its background from the hook
-/// (`WM_CTLCOLORSTATIC`) and the progress bar its colours from `PBM_SETBARCOLOR` / `PBM_SETBKCOLOR`. A light window with no style keeps the
+/// (`WM_CTLCOLORSTATIC`), the progress bar its colours from `PBM_SETBARCOLOR` / `PBM_SETBKCOLOR` and the month calendar its from `MCM_SETCOLOR`. A light window with no style keeps the
 /// visual style. `ink` is what the control is asked for (empty under high contrast).
 pub fn rangeClassic(kind: prism.WidgetKind, ink: Ink, dark: bool, style: prism.Style) bool {
     const asked = switch (kind) {
         .slider => ink.bg != null,
-        .progress => ink.fg != null or ink.bg != null,
+        .progress, .calendar => ink.fg != null or ink.bg != null,
         else => return false,
     };
     return asked and (dark or style.hasColors());
@@ -204,11 +204,22 @@ pub const StyleSet = packed struct {
     selected_tab_style: bool = false,
 };
 
+/// The colour halfway between `a` and `b` (`0x00RRGGBB`): a month calendar's trailing days, which are neither the ink nor the face.
+pub fn mixRgb(a: u32, b: u32) u32 {
+    var out: u32 = 0;
+    inline for ([_]u5{ 16, 8, 0 }) |sh| {
+        const ca: u32 = (a >> sh) & 0xFF;
+        const cb: u32 = (b >> sh) & 0xFF;
+        out |= ((ca + cb) / 2) << sh;
+    }
+    return out;
+}
+
 /// What a native control of `kind` takes of `want`, and what it refuses (the same table `rendering-projections.md` prints for Win32). A
 /// field the OS control has no way to colour is not drawn over (the allowed line): it is dropped, and `PRISM_WIN32_DEBUG_STYLE=1` says so.
 pub fn dropped(kind: prism.WidgetKind, want: StyleSet) StyleSet {
     const ink_fg = switch (kind) {
-        .label, .edit, .textarea, .numericupdown, .listbox, .table, .tree, .checkbox, .radio, .group, .progress => true,
+        .label, .edit, .textarea, .numericupdown, .listbox, .table, .tree, .checkbox, .radio, .group, .progress, .calendar => true,
         else => false,
     };
     const ink_bg = ink_fg or kind == .slider;
@@ -275,6 +286,11 @@ test "systemColorsFrom: dark apps mode is the fixed dark set whatever GetSysColo
     // A light contrast theme reads light.
     FakeSys.load(0xFFFFFF, 0x000000, 0x800000, 0x800000, 0, 0, 0, 0);
     try testing.expectEqual(prism.Scheme.light, systemColorsFrom(FakeSys.get, true, false).scheme);
+}
+
+test "mixRgb: halfway per channel" {
+    try testing.expectEqual(@as(u32, 0x808080), mixRgb(0xFFFFFF, 0x010101));
+    try testing.expectEqual(@as(u32, 0x204060), mixRgb(0x204060, 0x204060));
 }
 
 test "windowScheme: a system theme is the host's, a set theme its own, and an author override beats the host" {

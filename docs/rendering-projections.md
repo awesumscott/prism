@@ -118,7 +118,7 @@ property of the control's role, not a backlog; read the per-control `VTable.nati
 
 | kind | control | Win32 | web, wgz desktop, terminal |
 |---|---|---|---|
-| `calendar` | Calendar | island (a `SysMonthCal32` mapping is N2) | drawn |
+| `calendar` | Calendar | native `SysMonthCal32` (N2): `MCM_SETCURSEL` from the model, `MCN_SELCHANGE` / `MCN_SELECT` back through `showMonth` + `setDay`; the control has no "no day" state, so a model day of 0 shows the month's 1st selected and writes nothing until the user picks; one month at `MCM_GETMINREQRECT` size at the slot's origin (a larger rect would show more months); its keyboard, mouse and UI Automation tree are the OS's | drawn |
 | `datepicker`, `timepicker` | DatePicker, TimePicker | island (`SysDateTimePick32` is N3) | drawn |
 | `separator` | Separator | island (an etched STATIC is N4) | drawn |
 | every other kind | | native (`mappedClass`) | drawn |
@@ -1371,12 +1371,13 @@ What a native control takes of `Control.style` (measured on Windows 11 build 263
 | checkbox, radio, group box | yes, classic: the visual style inks the text whatever the hook says, so a hook whose ink or face differs from the system's realizes the control unthemed | yes, classic | |
 | trackbar (Slider) | no | yes, classic (`WM_CTLCOLORSTATIC`; the themed bar ignores it) | |
 | progress bar | yes, classic: the bar (`PBM_SETBARCOLOR`) | yes, classic: the track (`PBM_SETBKCOLOR`) | |
+| month calendar (Calendar) | yes, classic (`MCM_SETCOLOR`: day text; the title bar is the ink and its text the face, since the weekday names are drawn in the title's colour) | yes, classic (`MCM_SETCOLOR`: month and background) | the selected day's highlight and the previous / next buttons have no colour: system |
 | push button, combo face, tab strip, status bar, toolbar, rebar, scrollbar, menus, tooltip | no | no | `selected_tab_style`: no |
 | `elevation` | no, on every native control | | |
 | a layout-only panel (no window of its own) | n/a | no | |
 | a control Win32 has no counterpart for (an island) | yes | yes | yes |
 
-A trackbar and a progress bar go classic only on a dark window or under a style colour; a check box, radio and group box only when the answer differs from the system's. A light window with no style keeps every visual style.
+A trackbar, a progress bar and a month calendar go classic only on a dark window or under a style colour (the visual style ignores `MCM_SETCOLOR`: measured, the themed calendar kept a white grid under a black look); a check box, radio and group box only when the answer differs from the system's. A light window with no style keeps every visual style.
 
 What Windows does with a set theme, per piece (`dark` = the theme's `scheme()` is dark; the OS apps mode does not matter for a set theme). Each row is from a capture of the control's own paint on a real desktop (`PRISM_W2_SHOT` pictures and the `W2 (real Windows)` tests in `win32.zig`); a row marked not seen was not captured:
 
@@ -1393,6 +1394,7 @@ What Windows does with a set theme, per piece (`dark` = the theme's `scheme()` i
 | ListView / TreeView selection colours and lines | `DarkMode_Explorer` | not seen |
 | checkbox, radio, group box | classic: `fg`, `bg` | yes |
 | trackbar, progress bar | classic when dark: trackbar `bg`; progress bar bar = `fg`, track = `bg` | yes |
+| month calendar | classic when dark: `MCM_SETCOLOR` day text `fg`, grid and background `bg`, title bar `fg` with `bg` text, trailing days halfway; light unstyled: visual style and system colours | yes (`n2-calendar-*` captures) |
 | tab strip, status bar | stay in the system look: no class darkens them, and `SB_SETBKCOLOR` would leave black text on a dark face | yes |
 | toolbar, rebar | no lever; stay in the system look | not seen |
 | standalone scrollbar, tooltip | `DarkMode_Explorer` when dark | not seen |
