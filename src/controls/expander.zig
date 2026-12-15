@@ -46,6 +46,8 @@ pub const Expander = struct {
         .render = renderFn,
         .children = childrenFn,
         .paint = paintFn,
+        .label = labelFn,
+        .on_mnemonic = .{ .activate = mnemonicFn },
         // widget = null — no direct native mapping in this wave
         .native = .owner_draw,
     };
@@ -55,7 +57,10 @@ pub const Expander = struct {
             .control = .{
                 .vtable = &vtable,
                 .role = .group,
+                .name = title,
                 .on_keystroke = onKeystroke,
+                .mnemonics = true,
+                .sem_state = .{ .expanded = false },
             },
             .title = title,
             .content = content,
@@ -66,7 +71,20 @@ pub const Expander = struct {
     /// because the visible content height changes.
     pub fn toggle(self: *Expander) void {
         self.expanded = !self.expanded;
+        self.control.sem_state.expanded = self.expanded;
         self.control.invalidate(.measure);
+    }
+
+    /// The raw `&`-marked title (Control.mnemonics says whether it is read as marked).
+    fn labelFn(c: *const Control) []const u8 {
+        const self: *const Expander = @fieldParentPtr("control", c);
+        return self.title;
+    }
+
+    /// Alt+letter: toggle, as Enter does.
+    fn mnemonicFn(c: *Control) void {
+        const self: *Expander = @fieldParentPtr("control", c);
+        self.toggle();
     }
 
     // ── header row height is ctx.nativeControlH, kept in `_header_h` ───────────────────────────────
@@ -78,7 +96,7 @@ pub const Expander = struct {
         self._header_h = header_h;
         // Header width: arrow glyph + space + title, through ctx so a pixel projection scales it.
         const arrow_w: u16 = ctx.indicatorW("> ");
-        const header_w: u16 = arrow_w +| ctx.textWidth(self.title);
+        const header_w: u16 = arrow_w +| ctx.labelWidth(self.title, c.mnemonics);
 
         if (!self.expanded) {
             return .{
@@ -122,7 +140,7 @@ pub const Expander = struct {
 
         // Header row: the tier's disclosure arrow (▸/▾ unicode, ►/▼ cp437, > / v ascii7), a space, the title.
         const hdr_col: Color = s.theme.contentInk(self.fg, c.focusLit(s.host_focused));
-        disclosure.drawHeader(s, r, self.expanded, self.title, hdr_col);
+        disclosure.drawHeader(s, r, self.expanded, self.title, c.mnemonics, hdr_col);
 
         // Content (only when expanded and there's room below the header)
         if (self.expanded and r.h >= 2) {
@@ -186,7 +204,7 @@ pub const Expander = struct {
 
         // 2) The header label, to the right of the marker box.
         const label_x = r.x +| pad +| box_side +| @as(u32, m.control_pad);
-        painter.drawText(label_x, r.y +| pad, self.title, hdr_rgba, bg_rgba);
+        painter.drawLabel(label_x, r.y +| pad, self.title, c.mnemonics, hdr_rgba, bg_rgba);
 
         // 3) When expanded, a thin content frame below the header (the content child paints inside it).
         const header_h: u32 = self._header_h;

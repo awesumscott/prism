@@ -250,6 +250,7 @@ pub const TableView = struct {
                         acts[0] = .{ .verb = .invoke, .cap = cb.cap, .handler = cb.handler };
                         const btn = try alloc.create(Button);
                         btn.* = Button.init(cb.label, acts);
+                        btn.control.mnemonics = false; // cell text is data, and one chord per row would be N duplicates
                         btn.control.ctx = cb.ctx; // handler reaches its target without @fieldParentPtr
                         btn.invoke_caps = cb.invoke_caps;
                         field_kids[ci] = &btn.control;

@@ -16,11 +16,11 @@ pub fn arrowGlyph(expanded: bool) []const u8 {
 }
 
 /// Draw the cell header on the first row of `r`: arrow, space, `title`, all in `col`, clipped at `r`'s right edge.
-pub fn drawHeader(s: *Surface, r: Rect, expanded: bool, title: []const u8, col: Color) void {
+pub fn drawHeader(s: *Surface, r: Rect, expanded: bool, title: []const u8, marked: bool, col: Color) void {
     const end = r.x +| r.w;
     var x = render.drawText(s, r.x, r.y, end, arrowGlyph(expanded), col);
     x = render.drawText(s, x, r.y, end, " ", col);
-    _ = render.drawText(s, x, r.y, end, title, col);
+    _ = render.drawLabel(s, x, r.y, end, title, marked, col);
 }
 
 /// Paint the `+` (collapsed) / `-` (expanded) marker in the `size` x `size` square at `(x, y)`: a horizontal bar,
@@ -41,7 +41,7 @@ test "disclosure: arrowGlyph follows the tier; drawHeader lays arrow, space, tit
     try testing.expectEqualStrings(">", arrowGlyph(false));
     var s = try Surface.init(testing.allocator, 8, 1);
     defer s.deinit(testing.allocator);
-    drawHeader(&s, .{ .x = 1, .y = 0, .w = 6, .h = 1 }, false, "Hi", .green);
+    drawHeader(&s, .{ .x = 1, .y = 0, .w = 6, .h = 1 }, false, "Hi", false, .green);
     try testing.expectEqualStrings(">", s.at(1, 0).glyph());
     try testing.expectEqualStrings("H", s.at(3, 0).glyph());
     try testing.expectEqual(Color.green, s.at(3, 0).fg);
