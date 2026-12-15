@@ -48,7 +48,7 @@
   Needs: M4. Fulfils 01M9V1JDT. Design §2 "Hosts".
 - [ ] <a id="01M9V871NZDDSJ9B9SCHFETET0"></a>`01M9V871NZ` A1: C ABI and C# for style, mnemonics and copy #prism
   Needs: S4, S1b, S1c, M4, C1, 01M9SY804 merged. Fulfils the C ABI parts of 01M9V1JDV, 01M9V1JDT, 01M9SXV0M.
-- [ ] <a id="01M9V871PWHFYZN43EDASCTZGG"></a>`01M9V871P` Y1: The system theme: sys_* role colours, theme.system, SystemColors, and "no theme" on every target #prism
+- [c] <a id="01M9V871PWHFYZN43EDASCTZGG"></a>`01M9V871P` Y1: The system theme: sys_* role colours, theme.system, SystemColors, and "no theme" on every target #prism
   Needs: S4. Signature change (`Color` grows: every exhaustive `switch`, the C ABI colour range). New work. Design §4 "No theme set".
 - [ ] <a id="01M9V871QSNG0HP8V8PDXQ8MQ3"></a>`01M9V871Q` W1: Win32 takes a window theme; system colours live; the contained dark-mode module #prism
   Needs: Y1. New work (the style half fulfils 01M9V1JDV). Design §4.
@@ -83,7 +83,7 @@ Design: desktop-host.md. Why: a prism program that shows a framebuffer (the FPGA
 - [c] [`01M9V871M`](#01M9V871M5VFK3EKRFT2ENND33) M5: Win32 native mnemonics: canonical text to USER32 and Alt+letter from the pump
 - [c] [`01M9V871N`](#01M9V871N39CM5WSYT64GBXKF8) M6: Desktop and web mnemonics; the mirror's aria-keyshortcuts
 - [ ] [`01M9V871NZ`](#01M9V871NZDDSJ9B9SCHFETET0) A1: C ABI and C# for style, mnemonics and copy
-- [ ] [`01M9V871P`](#01M9V871PWHFYZN43EDASCTZGG) Y1: The system theme: sys_* role colours, theme.system, SystemColors, and "no theme" on every target
+- [c] [`01M9V871P`](#01M9V871PWHFYZN43EDASCTZGG) Y1: The system theme: sys_* role colours, theme.system, SystemColors, and "no theme" on every target
 - [ ] [`01M9V871Q`](#01M9V871QSNG0HP8V8PDXQ8MQ3) W1: Win32 takes a window theme; system colours live; the contained dark-mode module
 - [ ] [`01M9V871R`](#01M9V871RPNMBAWXY8ZSCNF877) W2: Win32 native controls adhere to theme and style through colour hooks and the dark levers; owner-draw theme paths removed
 - [ ] `01M9V871S` Y2: Web and C ABI system colours #prism

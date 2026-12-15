@@ -1659,3 +1659,4 @@
 {"op":"appendBody","id":"01M9V871WBKVE98JQXTHXNH2Q7","text":"From G4 (2026-12-14): add to the NVDA drive: entering a native radio group inside a BS_GROUPBOX speaks the caption as a grouping (NVDA's findGroupboxObject GW_HWNDPREV walk; G4 put the group box above its members). Also re-run on an unlocked desktop the ElementFromPoint halves U2 and G4 had to skip (UIA ElementFromPoint on a prism island; a screen-level click on a radio inside a group box reaches the radio).","ts":1797295990143}
 {"op":"setState","id":"01M9V871M5VFK3EKRFT2ENND33","state":"leased","holder":"lane-m5","ts":1797295990368}
 {"op":"setState","id":"01M9V871KANGYC345HT2WCS8W9","state":"leased","holder":"lane-s4","ts":1797296037515}
+{"op":"setState","id":"01M9V871PWHFYZN43EDASCTZGG","state":"leased","holder":"lane-y1","ts":1797296534967}
