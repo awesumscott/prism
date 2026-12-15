@@ -251,6 +251,9 @@ pub fn build(b: *std.Build) !void {
         prism_c.linkSystemLibrary("user32", .{});
         prism_c.linkSystemLibrary("gdi32", .{});
         prism_c.linkSystemLibrary("comctl32", .{});
+        prism_c.linkSystemLibrary("ole32", .{}); // CoInitializeEx: the island thread is a COM STA (U2)
+        prism_c.linkSystemLibrary("oleaut32", .{}); // BSTR / SAFEARRAY for the UI Automation providers (U2)
+        prism_c.linkSystemLibrary("uiautomationcore", .{}); // UiaReturnRawElementProvider and the host provider (U2)
         // No manifest here on purpose (01M8SGNB3): Windows reads RT_MANIFEST id 1 only to create the PROCESS default
         // activation context, and only from the EXE; a DLL's id-1 resource is merely a dependency declaration for the
         // loader, and its id-2 resource applies only to an isolation-aware activation. Neither makes a window that
@@ -359,6 +362,9 @@ pub fn build(b: *std.Build) !void {
                 mod.linkSystemLibrary("user32", .{}); // CreateWindowExW, messages, …
                 mod.linkSystemLibrary("gdi32", .{}); // GetStockObject, the DIB blit (SetDIBitsToDevice)
                 mod.linkSystemLibrary("comctl32", .{}); // InitCommonControlsEx + the tab/tree/list/status classes
+                mod.linkSystemLibrary("ole32", .{}); // CoInitializeEx: the island thread is a COM STA (U2)
+                mod.linkSystemLibrary("oleaut32", .{}); // BSTR / SAFEARRAY for the UI Automation providers (U2)
+                mod.linkSystemLibrary("uiautomationcore", .{}); // UiaReturnRawElementProvider and the host provider (U2)
             }
             const exe = b.addExecutable(.{ .name = b.fmt("prism-{s}", .{ex.name}), .root_module = mod });
             // Win32 GUI exes: suppress the console window by default (WINDOWS subsystem).
@@ -403,6 +409,9 @@ pub fn build(b: *std.Build) !void {
         nm_mod.linkSystemLibrary("user32", .{});
         nm_mod.linkSystemLibrary("gdi32", .{});
         nm_mod.linkSystemLibrary("comctl32", .{});
+        nm_mod.linkSystemLibrary("ole32", .{}); // CoInitializeEx: the island thread is a COM STA (U2)
+        nm_mod.linkSystemLibrary("oleaut32", .{}); // BSTR / SAFEARRAY for the UI Automation providers (U2)
+        nm_mod.linkSystemLibrary("uiautomationcore", .{}); // UiaReturnRawElementProvider and the host provider (U2)
         const nm_exe = b.addExecutable(.{ .name = "prism-win32_gallery_nomanifest", .root_module = nm_mod });
         nm_exe.subsystem = if (win32console) .console else .windows;
         b.installArtifact(nm_exe);
@@ -468,6 +477,8 @@ pub fn build(b: *std.Build) !void {
     // their host-unit tests run on any host; win32.zig re-exports them. `prism` is whether the root imports the library (the
     // pure ones import nothing). Add one by appending here: a root left out of this table is a test file no leg reaches.
     const win32_host_roots = [_]struct { file: []const u8, prism: bool, wgz_input: bool = false }{
+        .{ .file = "win32_com", .prism = false }, // COM by hand: GUIDs, VARIANT/BSTR/SAFEARRAY, the provider and client vtables, checked against the headers (U2, 01M9V871T)
+        .{ .file = "win32_uia", .prism = true }, // the UI Automation providers: hit test, runtime ids (U2, 01M9V871T)
         .{ .file = "win32_uia_map", .prism = true }, // UI Automation: role + kind to ControlType, patterns, properties, synthesized radio groups (U1, 01M9V871F)
         .{ .file = "win32_theme", .prism = true }, // colorToGdiRgb / themedButtonColors / themedItemColors
         .{ .file = "win32_tooltip", .prism = false }, // Tooltip TTM_*/TOOLINFOW helpers (01KXK2Q75)
@@ -571,6 +582,9 @@ pub fn build(b: *std.Build) !void {
         cabi_test_mod.linkSystemLibrary("user32", .{});
         cabi_test_mod.linkSystemLibrary("gdi32", .{});
         cabi_test_mod.linkSystemLibrary("comctl32", .{});
+        cabi_test_mod.linkSystemLibrary("ole32", .{}); // CoInitializeEx: the island thread is a COM STA (U2)
+        cabi_test_mod.linkSystemLibrary("oleaut32", .{}); // BSTR / SAFEARRAY for the UI Automation providers (U2)
+        cabi_test_mod.linkSystemLibrary("uiautomationcore", .{}); // UiaReturnRawElementProvider and the host provider (U2)
     }
     cabi_test_mod.addAnonymousImport("prism_c_h", .{ .root_source_file = b.path("include/prism_c.h") });
     cabi_test_mod.addAnonymousImport("native_methods_generated_cs", .{ .root_source_file = b.path("bindings/csharp/Prism/Generated/NativeMethods.Generated.cs") });
@@ -675,6 +689,9 @@ pub fn build(b: *std.Build) !void {
     win32_verify_mod.linkSystemLibrary("user32", .{});
     win32_verify_mod.linkSystemLibrary("gdi32", .{});
     win32_verify_mod.linkSystemLibrary("comctl32", .{});
+    win32_verify_mod.linkSystemLibrary("ole32", .{}); // CoInitializeEx: the island thread is a COM STA (U2)
+    win32_verify_mod.linkSystemLibrary("oleaut32", .{}); // BSTR / SAFEARRAY for the UI Automation providers (U2)
+    win32_verify_mod.linkSystemLibrary("uiautomationcore", .{}); // UiaReturnRawElementProvider and the host provider (U2)
     // Embed the SAME comctl32-v6 manifest the real examples use (win32.rc) — without it this test binary
     // runs against the legacy (v5) unthemed comctl32 codepath, which behaves differently enough that a
     // behavioral check (e.g. the header NM_CUSTOMDRAW forwarding) can validly pass/fail differently than
