@@ -849,7 +849,7 @@ test "uia map: a Console and a Repl surface their scrollback as a read-only Valu
     try testing.expectEqual(ControlType.document, controlTypeOf(&t, ci));
     try testing.expect(properties(&t, ci, &kb).patterns.contains(.value) and valueReadOnly(t.get(ci).*));
     const ri = t.find(@intFromPtr(&repl.control)).?;
-    try testing.expectEqualStrings("ok\n", valueText(t.get(ri).*, &vb));
+    try testing.expectEqualStrings("ok\n> ", valueText(t.get(ri).*, &vb)); // the scrollback and the input row (the prompt)
     try testing.expect(valueReadOnly(t.get(ri).*));
     // new output is read on the next build
     con.appendLine("third");
@@ -1070,7 +1070,8 @@ test "uia text: an unmasked field, an area, a Console and a Repl offer the Text 
     try testing.expect(properties(&t, t.find(@intFromPtr(&con.control)).?, &kb).patterns.contains(.text));
     const rp = t.get(t.find(@intFromPtr(&repl.control)).?);
     try testing.expect(rp.text and !rp.text_sel);
-    try testing.expectEqualStrings("ok\n", rp.value);
+    try testing.expectEqualStrings("ok\n> ", rp.value); // the scrollback, then the input row (the prompt)
+    try testing.expectEqual(@as(u32, 5), rp.caret);
     // an empty Console is still a Document with the pattern
     var empty = controls.Console.init();
     var k2 = [_]*Control{&empty.control};
@@ -1144,4 +1145,49 @@ test "uia text: a caret move raises TextSelectionChanged, typing raises TextChan
     try testing.expectEqual(@as(usize, 1), console_changed);
     try testing.expectEqual(@as(usize, 0), console_sel); // the scrollback has no selection to change
     try testing.expectEqual(@as(usize, 0), value_events);
+}
+
+test "uia text: a Repl's typing is TextChanged on it, the Console beside it stays output-only, and a wrapped area's rows reach the node" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var repl = controls.Repl.init();
+    repl.console.appendLine("ok");
+    var con = controls.Console.init();
+    con.appendLine("one");
+    var ta = controls.TextArea.init();
+    try ta.setText("aaaa bbbb cccc\nxx");
+    ta.control.last_ctx = prism.layout.cell;
+    ta.control.rect = .{ .x = 0, .y = 0, .w = 6, .h = 2 };
+    var kids = [_]*Control{ &repl.control, &con.control, &ta.control };
+    var root = controls.StackPanel.init(&kids);
+    var old = Table.init(testing.allocator);
+    defer old.deinit();
+    var new = Table.init(testing.allocator);
+    defer new.deinit();
+    try build(&old, &root.control, &.{});
+    for ("ls") |ch| _ = repl.control.keystroke(prism.Keystroke.char(ch));
+    try build(&new, &root.control, &.{});
+    var rs: std.ArrayList(Raise) = .empty;
+    try diffOf(a, &old, &new, &rs);
+    var repl_changed: usize = 0;
+    var console_changed: usize = 0;
+    for (rs.items) |r| switch (r) {
+        .automation => |e| {
+            if (e.id == evt.text_changed and e.key == @intFromPtr(&repl.control)) repl_changed += 1;
+            if (e.id == evt.text_changed and e.key == @intFromPtr(&con.control)) console_changed += 1;
+        },
+        else => {},
+    };
+    try testing.expectEqual(@as(usize, 1), repl_changed);
+    try testing.expectEqual(@as(usize, 0), console_changed);
+    const rn = new.get(new.find(@intFromPtr(&repl.control)).?);
+    try testing.expectEqualStrings("ok\n> ls", rn.value);
+    try testing.expectEqual(@as(u32, 7), rn.caret);
+    const cn = new.get(new.find(@intFromPtr(&con.control)).?);
+    try testing.expectEqualStrings("one\n", cn.value); // no input row
+    try testing.expect(cn.rows.len == 0 and !cn.text_sel and cn.text_scroll);
+    const tn = new.get(new.find(@intFromPtr(&ta.control)).?);
+    try testing.expectEqualSlices(u32, &.{ 0, 5, 10, 15 }, tn.rows); // the control's own wrap: "aaaa" "bbbb" "cccc" "xx"
+    try testing.expect(tn.text_scroll and tn.text_sel);
 }

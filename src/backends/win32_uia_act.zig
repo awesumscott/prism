@@ -160,6 +160,16 @@ pub fn selectText(t: Target, lo: usize, hi: usize) Outcome {
     return .done;
 }
 
+/// TextRange.ScrollIntoView: the control scrolls its text so `offset` is at the top of its view or at the bottom (`VTable.semanticScroll`),
+/// gated by the `scroll` verb like the other pattern verbs and by the disabled flag. A control with no such hook offers nothing.
+pub fn scrollText(t: Target, offset: usize, top: bool, caps: CapSet) Outcome {
+    const c = t.control;
+    const f = c.vtable.semanticScroll orelse return .unsupported;
+    if (gate(c, .scroll, caps)) |o| return o;
+    f(c, offset, top);
+    return .done;
+}
+
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
 const ADMIN: prism.Cap = @fromBackingInt(@intCast(1));
@@ -267,4 +277,29 @@ test "uia act: selectText puts the selection and caret of a field and an area, s
     try testing.expectEqual(Outcome.disabled, selectText(.{ .control = &ta.control }, 0, 1));
     var con = prism.Console.init();
     try testing.expectEqual(Outcome.unsupported, selectText(.{ .control = &con.control }, 0, 0));
+}
+
+test "uia act: scrollText scrolls a text area and a Console, is gated by the scroll verb, and a control that cannot scroll offers nothing" {
+    var ta = prism.TextArea.init();
+    try ta.setText("one\ntwo\nthree\nfour");
+    ta.control.last_ctx = prism.layout.cell;
+    ta.control.rect = .{ .x = 0, .y = 0, .w = 10, .h = 2 };
+    var surf = try prism.Surface.init(testing.allocator, 10, 2);
+    defer surf.deinit(testing.allocator);
+    ta.control.render(&surf);
+    try testing.expectEqual(Outcome.done, scrollText(.{ .control = &ta.control }, 8, true, .{})); // "three" first
+    try testing.expectEqual(@as(usize, 8), ta.control.vtable.semanticCaret.?(&ta.control).view);
+    ta.control.actions = &.{.{ .verb = .scroll, .cap = ADMIN }};
+    try testing.expectEqual(Outcome.denied, scrollText(.{ .control = &ta.control }, 0, true, .{}));
+    try testing.expectEqual(@as(usize, 8), ta.control.vtable.semanticCaret.?(&ta.control).view);
+    ta.control.actions = &.{};
+    ta.control.sem_state.disabled = true;
+    try testing.expectEqual(Outcome.disabled, scrollText(.{ .control = &ta.control }, 0, true, .{}));
+    var con = prism.Console.init();
+    for ([_][]const u8{ "a", "b", "c", "d" }) |l| con.appendLine(l);
+    con.control.rect = .{ .x = 0, .y = 0, .w = 10, .h = 3 };
+    try testing.expectEqual(Outcome.done, scrollText(.{ .control = &con.control }, 2, true, .{}));
+    try testing.expectEqual(@as(usize, 2), con.control.vtable.semanticCaret.?(&con.control).view);
+    var ti = prism.TextInput.init();
+    try testing.expectEqual(Outcome.unsupported, scrollText(.{ .control = &ti.control }, 0, true, .{}));
 }

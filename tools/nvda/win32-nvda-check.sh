@@ -134,6 +134,13 @@ sync || bad "NVDA failed to read the Console by word"
 expect words '(^|[ ])build' 'a word of the scrollback is spoken'
 if seg words | grep -E 'tests' | grep -q 'build'; then bad 'the words are spoken one at a time'; else ok 'the words are spoken one at a time'; fi
 
+echo "== a wrapped TextArea read line by line: a screen row, not the paragraph (01M9VVWG4) =="
+send "mark wrapped" "readlines Notes 2"
+sync || bad "NVDA failed to read the wrapped TextArea by line"
+expect wrapped 'aa01' 'the first screen row of the paragraph is spoken'
+if seg wrapped | grep -E 'aa01' | grep -q 'aa40'; then bad 'the current line is a screen row, not the whole soft-wrapped paragraph'; else ok 'the current line is a screen row, not the whole soft-wrapped paragraph'; fi
+if [ "$(seg wrapped | grep -c 'aa')" -ge 2 ]; then ok 'the next line is the next screen row of the same paragraph'; else bad 'the next line is the next screen row of the same paragraph'; fi
+
 echo "== what NVDA spoke (speech.txt) =="
 sed 's/^/   /' "${WORK}/speech.txt"
 errs

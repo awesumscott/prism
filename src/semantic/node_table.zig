@@ -86,8 +86,15 @@ pub const Node = struct {
     caret: u32 = 0,
     /// The selection's other end; equal to `caret` for none.
     anchor: u32 = 0,
-    /// The first visible line's offset.
+    /// The first visible row's offset (a row start of `rows`).
     view: u32 = 0,
+    /// How many rows are shown from `view`; 0 for as many as the rect holds.
+    view_rows: u32 = 0,
+    /// The text's screen rows as byte offsets of their first bytes (`VTable.semanticRows`: the control's own wrap); empty for a
+    /// control that does not wrap, whose rows are its hard lines.
+    rows: []const u32 = &.{},
+    /// A client can scroll the text (`VTable.semanticScroll`).
+    text_scroll: bool = false,
     /// A scroll bar laid out left to right.
     horizontal: bool = false,
     /// `num_none`, `num_fraction` (`num` in 0..1) or `num_ranged` (`num` in the control's units, with `min`, `max`, `step`).
@@ -113,6 +120,13 @@ pub const Node = struct {
         return self.verbs.contains(v);
     }
 };
+
+/// Row starts a reader can trust: the first 0, strictly ascending, none past the text.
+fn validRows(rows: []const u32, len: usize) bool {
+    if (rows.len == 0 or rows[0] != 0) return false;
+    for (rows[1..], 0..) |r, i| if (r <= rows[i] or r > len) return false;
+    return true;
+}
 
 fn finite(f: f32) f32 {
     return if (std.math.isFinite(f)) f else 0;
@@ -334,7 +348,14 @@ pub const SemanticNodeTable = struct {
             node.caret = @intCast(@min(c.caret, vlen));
             node.anchor = @intCast(@min(c.anchor, vlen));
             node.view = @intCast(@min(c.view, vlen));
+            node.view_rows = @intCast(@min(c.view_rows, std.math.maxInt(u32)));
             node.text_sel = n.vtable.semanticSelect != null;
+            node.text_scroll = n.vtable.semanticScroll != null;
+            if (n.vtable.semanticRows) |f| {
+                if (f(n, self.arena.allocator())) |rows| {
+                    if (validRows(rows, vlen)) node.rows = rows; // a hook that answers nonsense leaves the hard lines
+                } else |_| self.failed = true;
+            }
         }
         node.typed = switch (typed) {
             .none => .none,

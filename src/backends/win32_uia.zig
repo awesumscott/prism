@@ -68,6 +68,7 @@ pub const Request = union(enum) {
     set_text: []const u8,
     set_range: f64,
     select_text: struct { lo: usize, hi: usize },
+    scroll_text: struct { offset: usize, top: bool },
 };
 
 pub fn run(req: Request, t: act.Target, caps: prism.CapSet) act.Outcome {
@@ -79,6 +80,7 @@ pub fn run(req: Request, t: act.Target, caps: prism.CapSet) act.Outcome {
         .set_text => |text| act.setText(t, text, caps),
         .set_range => |v| act.setRange(t, v, caps),
         .select_text => |r| act.selectText(t, r.lo, r.hi),
+        .scroll_text => |r| act.scrollText(t, r.offset, r.top, caps),
     };
 }
 
@@ -894,6 +896,17 @@ fn txOf(p: *Provider) ?Tx {
     return .{ .p = p, .t = v.t, .e = v.e, .n = n, .body = n.value };
 }
 
+/// The text as the model walks it: the bytes and the control's own screen rows (none: hard lines).
+fn txDoc(x: Tx) txt.Doc {
+    return .{ .t = x.body, .rows = x.n.rows };
+}
+
+/// How many rows are shown from the node's `view`.
+fn txRows(x: Tx) usize {
+    if (x.n.view_rows > 0) return x.n.view_rows;
+    return if (x.t.cell_h == 0) 1 else @max(1, x.n.rect.h / x.t.cell_h);
+}
+
 fn txFrame(x: Tx) txt.Frame {
     const r = x.n.rect;
     return .{ .x = @intCast(r.x), .y = @intCast(r.y), .w = r.w, .h = r.h, .cell_w = x.t.cell_w, .cell_h = x.t.cell_h, .view = x.n.view };
@@ -1001,7 +1014,7 @@ fn rCompareEndpoints(this: *anyopaque, ep: i32, other: ?*com.ITextRangeProvider,
 fn rExpand(this: *anyopaque, unit: i32) callconv(.winapi) HRESULT {
     const q = rx(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
     const u = txt.unitOf(unit) orelse return com.E_INVALIDARG;
-    q.r.span = txt.expand(q.x.body, q.sp, u);
+    q.r.span = txt.expand(txDoc(q.x), q.sp, u);
     return com.S_OK;
 }
 
@@ -1041,7 +1054,7 @@ fn rBounds(this: *anyopaque, out: *?*com.SAFEARRAY) callconv(.winapi) HRESULT {
     out.* = null;
     const q = rx(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
     var bx: [256]txt.Box = undefined;
-    const n = txt.boxes(q.x.body, txFrame(q.x), q.sp, &bx);
+    const n = txt.boxes(txDoc(q.x), txFrame(q.x), q.sp, &bx);
     var vals: [256 * 4]f64 = undefined;
     const o = q.r.prov.origin();
     for (bx[0..n], 0..) |b, i| {
@@ -1075,7 +1088,7 @@ fn rMove(this: *anyopaque, unit: i32, count: i32, moved: *i32) callconv(.winapi)
     moved.* = 0;
     const q = rx(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
     const u = txt.unitOf(unit) orelse return com.E_INVALIDARG;
-    const m = txt.move(q.x.body, q.sp, u, count);
+    const m = txt.move(txDoc(q.x), q.sp, u, count);
     q.r.span = m.span;
     moved.* = m.moved;
     return com.S_OK;
@@ -1090,7 +1103,7 @@ fn rMoveEndpoint(this: *anyopaque, ep: i32, unit: i32, count: i32, moved: *i32) 
         1 => .end,
         else => return com.E_INVALIDARG,
     };
-    const m = txt.moveEndpoint(q.x.body, q.sp, which, u, count);
+    const m = txt.moveEndpoint(txDoc(q.x), q.sp, which, u, count);
     q.r.span = m.span;
     moved.* = m.moved;
     return com.S_OK;
@@ -1129,9 +1142,13 @@ fn rAdd(this: *anyopaque) callconv(.winapi) HRESULT {
     return if (rx(this) == null) com.UIA_E_ELEMENTNOTAVAILABLE else com.UIA_E_INVALIDOPERATION;
 }
 
+/// ScrollIntoView: a control that scrolls its text (`VTable.semanticScroll`) puts the range's start at the top or the bottom of its view
+/// (gated like the other verbs); one that cannot is done when the start is already shown, and otherwise says it cannot.
 fn rScroll(this: *anyopaque, top: i32) callconv(.winapi) HRESULT {
-    _ = top;
-    return if (rx(this) == null) com.UIA_E_ELEMENTNOTAVAILABLE else com.UIA_E_NOTSUPPORTED;
+    const q = rx(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    if (q.x.n.text_scroll) return doAct(txCur(q.x), .{ .scroll_text = .{ .offset = q.sp.start, .top = top != 0 } });
+    if (txt.isShown(txDoc(q.x), q.x.n.view, txRows(q.x), q.sp.start)) return com.S_OK;
+    return com.UIA_E_NOTSUPPORTED;
 }
 
 fn rChildren(this: *anyopaque, out: *?*com.SAFEARRAY) callconv(.winapi) HRESULT {
@@ -1196,8 +1213,7 @@ fn tSelection(this: *anyopaque, out: *?*com.SAFEARRAY) callconv(.winapi) HRESULT
 fn tVisible(this: *anyopaque, out: *?*com.SAFEARRAY) callconv(.winapi) HRESULT {
     out.* = null;
     const x = tPat(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
-    const rows: usize = if (x.t.cell_h == 0) 1 else @max(1, x.n.rect.h / x.t.cell_h);
-    return rangeArray(patSelf(this).prov, &.{txt.visible(x.body, x.n.view, rows)}, out);
+    return rangeArray(patSelf(this).prov, &.{txt.visible(txDoc(x), x.n.view, txRows(x))}, out);
 }
 
 fn tFromChild(this: *anyopaque, child: ?*com.IRawElementProviderSimple, out: *?*com.ITextRangeProvider) callconv(.winapi) HRESULT {
@@ -1214,7 +1230,7 @@ fn tFromPoint(this: *anyopaque, pt: com.UiaPoint, out: *?*com.ITextRangeProvider
     if (!std.math.isFinite(pt.x) or !std.math.isFinite(pt.y)) return com.E_INVALIDARG;
     var cp = POINT{ .x = @intFromFloat(std.math.clamp(pt.x, -1e9, 1e9)), .y = @intFromFloat(std.math.clamp(pt.y, -1e9, 1e9)) };
     _ = ScreenToClient(x.p.island.hwnd, &cp);
-    const at = txt.offsetAtPoint(x.body, txFrame(x), cp.x, cp.y);
+    const at = txt.offsetAtPoint(txDoc(x), txFrame(x), cp.x, cp.y);
     out.* = newRange(patSelf(this).prov, .{ .start = at, .end = at }) orelse return com.E_OUTOFMEMORY;
     return com.S_OK;
 }

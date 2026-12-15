@@ -341,7 +341,15 @@ pub const NativeWidget = struct {
 };
 
 /// A text control's caret, selection anchor and first visible line (`VTable.semanticCaret`), as byte offsets into its text.
-pub const SemanticCaret = struct { caret: usize, anchor: usize, view: usize = 0 };
+pub const SemanticCaret = struct {
+    caret: usize,
+    anchor: usize,
+    /// The first visible row's offset: a row start (`VTable.semanticRows`), or a hard line's start with no hook.
+    view: usize = 0,
+    /// How many rows of the text the control shows from `view`; 0 (default) ⇒ as many as its rect holds. A Console shows one row less
+    /// than its rect (the input row is not in its text), a scrolled-up Repl too.
+    view_rows: usize = 0,
+};
 
 /// A control's own current VALUE, published as a TYPED semantic property — general mechanism, not a
 /// Calendar/Stepper special case (Scott, 2026-09-11, tracker 01M28M28Q: "Calendar can expose a
@@ -687,6 +695,15 @@ pub const Control = struct {
         /// Put the selection at `[lo, hi)` (the caret at `hi`, the anchor at `lo`; equal is a caret): the Text pattern's `Select`. The
         /// control repaints. `null` (default) ⇒ the control has no selection a client can set.
         semanticSelect: ?*const fn (*Control, lo: usize, hi: usize) void = null,
+        /// The screen rows of the text the node carries, for the control's CURRENT wrap width: the byte offset of each row's first byte,
+        /// ascending, the first 0 (a hard break starts a row, a soft wrap starts one, an empty last line after a final break is a row).
+        /// Taken from the control's own wrap code, so a reader's Line unit is what the user sees. The slice is allocated from `alloc`
+        /// (the snapshot's arena). `null` (default) ⇒ a hard line is a row (a control that does not wrap).
+        semanticRows: ?*const fn (*const Control, alloc: std.mem.Allocator) std.mem.Allocator.Error![]const u32 = null,
+        /// Scroll the control so the byte offset `offset` of the text the node carries is visible, at the top of its view (`align_top`)
+        /// or at the bottom: the Text pattern's `ScrollIntoView`. The control repaints. `null` (default) ⇒ the control cannot scroll
+        /// its text for a client.
+        semanticScroll: ?*const fn (*Control, offset: usize, align_top: bool) void = null,
         /// The control's actions when they are DERIVED from the control's own state (a closable Tag's close),
         /// read at the live address on every use, so no stored slice can dangle after a move. Consulted by
         /// `actionList` only when the `actions` field is empty: a host that installs `actions` itself wins.

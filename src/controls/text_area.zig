@@ -117,12 +117,69 @@ pub fn TextAreaTyped(comptime cap: usize) type {
             .native = .{ .widget = widgetFn }, // WidgetKind.textarea (see the file-header doc comment)
             .semanticCaret = semanticCaretFn,
             .semanticSelect = semanticSelectFn,
+            .semanticRows = semanticRowsFn,
+            .semanticScroll = semanticScrollFn,
         };
+
+        /// `VTable.semanticRows`: the start of every screen row at the wrap width last laid out in, from `rowsOfLine` (the rows drawn),
+        /// one logical line after another. While a composition is active the rows are the display rows and each start is read as the
+        /// buffer offset it draws from, a row the composition alone fills folding into the one before it.
+        fn semanticRowsFn(c: *const Control, alloc: std.mem.Allocator) std.mem.Allocator.Error![]const u32 {
+            const self: *const Self = @fieldParentPtr("control", c);
+            const t = self.slice();
+            const Collect = struct {
+                self: *const Self,
+                list: *std.ArrayList(u32),
+                alloc: std.mem.Allocator,
+                failed: bool = false,
+                pub fn row(f: *@This(), r: Row) bool {
+                    const at: u32 = @intCast(f.self.unkey(r.start));
+                    if (f.list.items.len > 0 and at <= f.list.items[f.list.items.len - 1]) return true;
+                    f.list.append(f.alloc, at) catch {
+                        f.failed = true;
+                        return false;
+                    };
+                    return true;
+                }
+            };
+            var list: std.ArrayList(u32) = .empty;
+            errdefer list.deinit(alloc);
+            var col = Collect{ .self = self, .list = &list, .alloc = alloc };
+            const w = self.wrapW();
+            const m = self.measurer();
+            var ls: usize = 0;
+            while (true) {
+                const before = list.items.len;
+                self.rowsOfLine(ls, w, m, &col);
+                if (col.failed) return error.OutOfMemory;
+                if (list.items.len == before and (before == 0 or ls > list.items[before - 1])) try list.append(alloc, @intCast(ls)); // an empty line is a row
+                const le = edit.lineEnd(t, ls);
+                if (le >= t.len) break;
+                ls = le + 1;
+            }
+            return list.toOwnedSlice(alloc);
+        }
+
+        /// `VTable.semanticScroll`: the row holding `offset` at the top of the viewport (or the bottom), as far as the text allows, as a reader
+        /// scrolling would leave it. Nothing before the first render, when the viewport's height is not known.
+        fn semanticScrollFn(c: *Control, offset: usize, align_top: bool) void {
+            const self: *Self = @fieldParentPtr("control", c);
+            const rows = self.last_view_rows;
+            if (rows == 0) return;
+            const t = self.slice();
+            const row = self.rowStart(self.key(unicode.floorScalar(t, @min(offset, t.len))));
+            const tail_top = self.rowsBack(self.rowStart(self.key(self.ed.len)), rows - 1);
+            var target = if (align_top) row else self.rowsBack(row, rows - 1);
+            if (target > tail_top) target = tail_top;
+            self.view_off = self.unkey(target);
+            self.view = if (self.follow_tail and target == tail_top) .tail else .free;
+            self.control.invalidate(.visual);
+        }
 
         /// `VTable.semanticCaret`: the caret, the selection anchor and the first visible row, as bytes of `slice()`.
         fn semanticCaretFn(c: *const Control) core.SemanticCaret {
             const self: *const Self = @fieldParentPtr("control", c);
-            return .{ .caret = self.ed.caret, .anchor = self.ed.anchor orelse self.ed.caret, .view = self.unkey(self.resolveTop(self.viewRows())) };
+            return .{ .caret = self.ed.caret, .anchor = self.ed.anchor orelse self.ed.caret, .view = self.unkey(self.resolveTop(self.viewRows())), .view_rows = self.last_view_rows };
         }
 
         /// `VTable.semanticSelect`: the selection `[lo, hi)` with the caret at `hi` (UI Automation's `Select`); both ends snap down to a scalar.
@@ -2368,4 +2425,63 @@ test "the caret after trailing spaces stays inside the field" {
     try testing.expectEqualStrings("abcde|", rowStr(&s, 0, 6, &b));
     const cr = ta.control.vtable.text_caret.?(&ta.control);
     try testing.expect(cr.x + cr.w <= 6);
+}
+
+test "semanticRows is the screen rows the render draws, and the semanticCaret view is one of them" {
+    var ta = TextAreaTyped(128).init();
+    try wrapped(128, &ta, "aaaa bbbb cccc\nxx\n", 6, 2);
+    caretAt(&ta, 0);
+    var s = try Surface.init(testing.allocator, 6, 2);
+    defer s.deinit(testing.allocator);
+    ta.control.render(&s); // two rows shown: the viewport height is known
+    var b: [32]u8 = undefined;
+    // the rows the cell face draws: the same breaks, row by row (its own wrap code)
+    try testing.expectEqualStrings("|aaaa", rowStr(&s, 0, 6, &b)); // the caret is drawn in the first row
+    try testing.expectEqualStrings("bbbb", rowStr(&s, 1, 6, &b));
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const rows = try ta.control.vtable.semanticRows.?(&ta.control, arena.allocator());
+    try testing.expectEqualSlices(u32, &.{ 0, 5, 10, 15, 18 }, rows); // the last: the empty row after the final break
+    // a narrower field breaks sooner, and the rows follow it
+    ta.control.rect.w = 4;
+    const narrow = try ta.control.vtable.semanticRows.?(&ta.control, arena.allocator());
+    try testing.expect(narrow.len > rows.len);
+    try testing.expectEqual(@as(u32, 0), narrow[0]);
+    for (narrow[1..], 0..) |r, i| try testing.expect(r > narrow[i]);
+    // the view is always a row start
+    const sc = ta.control.vtable.semanticCaret.?(&ta.control);
+    for (narrow) |r| if (r == sc.view) break else {} else return error.ViewNotARowStart;
+    // no layout yet: nothing wraps, one row per hard line
+    var fresh = TextAreaTyped(128).init();
+    try fresh.setText("aaaa bbbb cccc\nxx");
+    const hard = try fresh.control.vtable.semanticRows.?(&fresh.control, arena.allocator());
+    try testing.expectEqualSlices(u32, &.{ 0, 15 }, hard);
+    var empty = TextAreaTyped(128).init();
+    try testing.expectEqualSlices(u32, &.{0}, try empty.control.vtable.semanticRows.?(&empty.control, arena.allocator()));
+}
+
+test "semanticScroll puts the row holding an offset at the top or the bottom of the viewport, as far as the text allows" {
+    var ta = TextAreaTyped(128).init();
+    try wrapped(128, &ta, "aaaa bbbb cccc\nxx\nyy", 6, 2);
+    var s = try Surface.init(testing.allocator, 6, 2);
+    defer s.deinit(testing.allocator);
+    ta.control.render(&s);
+    const f = ta.control.vtable.semanticScroll.?;
+    // rows: 0 "aaaa", 5 "bbbb", 10 "cccc", 15 "xx", 18 "yy"
+    f(&ta.control, 5, true);
+    try testing.expectEqual(@as(usize, 5), ta.control.vtable.semanticCaret.?(&ta.control).view);
+    f(&ta.control, 12, true);
+    try testing.expectEqual(@as(usize, 10), ta.control.vtable.semanticCaret.?(&ta.control).view);
+    f(&ta.control, 12, false); // at the bottom: the row above is the top
+    try testing.expectEqual(@as(usize, 5), ta.control.vtable.semanticCaret.?(&ta.control).view);
+    f(&ta.control, 19, true); // the last row cannot be the top of a full screen: the last screen
+    try testing.expectEqual(@as(usize, 15), ta.control.vtable.semanticCaret.?(&ta.control).view);
+    f(&ta.control, 0, true);
+    try testing.expectEqual(@as(usize, 0), ta.control.vtable.semanticCaret.?(&ta.control).view);
+    // before the first render the viewport height is unknown: nothing moves
+    var cold = TextAreaTyped(128).init();
+    try wrapped(128, &cold, "aaaa bbbb cccc", 6, 2);
+    const was = cold.control.vtable.semanticCaret.?(&cold.control).view;
+    cold.control.vtable.semanticScroll.?(&cold.control, 0, true);
+    try testing.expectEqual(was, cold.control.vtable.semanticCaret.?(&cold.control).view);
 }
