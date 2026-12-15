@@ -1719,3 +1719,4 @@
 {"op":"setState","id":"01M9VVWG4YQFC238VF9D38JFJX","state":"done","ts":1797362539459}
 {"op":"setState","id":"01M9V871688DAR9P6Q6XJ76QKV","state":"done","ts":1797362539493}
 {"op":"add","id":"01M9XJFQ05X7XZ10SW4WDZFCE3","title":"TextInput: scroll horizontally to keep the caret visible","body":"A prism-drawn TextInput draws from column 0 and cuts at its width, so typing past the width puts the caret off-screen and the text after it is never shown (found by 01M9VVWG4). Do: a horizontal first-visible column the control keeps so the caret stays visible (cell and pixel paths), published through SemanticCaret for the UIA Text pattern (visible range, boxes, isShown), and a semanticScroll so ScrollIntoView brings an offset into view; tests per projection. Re-read the code first.","tags":["prism","a11y"],"short":"01M9XJFQ0","ts":1797362539525}
+{"op":"setState","id":"01M9XJFQ05X7XZ10SW4WDZFCE3","state":"leased","holder":"lane-hscroll","ts":1797363452406}

@@ -36,6 +36,6 @@ ARC. The OS-hosted native-widget projection (USER32 + comctl32) — prism's Cont
 
 ## Arc-less
 
-- [ ] `01M9XJFQ0` TextInput: scroll horizontally to keep the caret visible #prism #a11y
+- [c] `01M9XJFQ0` TextInput: scroll horizontally to keep the caret visible #prism #a11y
   A prism-drawn TextInput draws from column 0 and cuts at its width, so typing past the width puts the caret off-screen and the text after it…
 
