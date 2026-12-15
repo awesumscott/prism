@@ -4,7 +4,7 @@
 > mutate via `trk add`/`dep`/`in`/`edit`/`state` and regenerate.
 > Brief form: a title and a one-line summary per arc and task; read a body with `trk show <id>`.
 
-> Arc-less drift: 1 remaining task(s) belong to no arc (`trk list --no-arc`).
+> Arc-less drift: 0 remaining task(s) belong to no arc (`trk list --no-arc`).
 
 ## Arc: prism hosts, input and the browser host (moved from Enix arc 01KVKHBYS, Display / WM / prism)  (01M8QEP46)
 
@@ -33,9 +33,4 @@ ARC. The OS-hosted native-widget projection (USER32 + comctl32) — prism's Cont
   01KW1811F is BUILT and verified complete on main (host units + x86_64-windows-gnu cross-build both green, re-run 2026-07-29). What has…
 - [ ] `01M8XMES1` At the Zig 0.18 upgrade: port manifest embedding from the removed b.addWin32ResourceFile to codeberg.org/ziglang/rc (saved patch in the body) #zig-0.18 #win32 #build
   Ruled in 01M8X9JZW (2026-12-03): keep addWin32ResourceFile through 0.17 and port at the 0.18 upgrade (removed there). Measured on 0.17.1…
-
-## Arc-less
-
-- [c] `01M9XJFQ0` TextInput: scroll horizontally to keep the caret visible #prism #a11y
-  A prism-drawn TextInput draws from column 0 and cuts at its width, so typing past the width puts the caret off-screen and the text after it…
 
