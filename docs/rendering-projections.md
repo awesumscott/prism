@@ -118,8 +118,9 @@ property of the control's role, not a backlog; read the per-control `VTable.nati
 
 | kind | control | Win32 | web, wgz desktop, terminal |
 |---|---|---|---|
-| `calendar` | Calendar | native `SysMonthCal32` (N2): `MCM_SETCURSEL` from the model, `MCN_SELCHANGE` / `MCN_SELECT` back through `showMonth` + `setDay`; the control has no "no day" state, so a model day of 0 shows the month's 1st selected and writes nothing until the user picks; one month at `MCM_GETMINREQRECT` size at the slot's origin (a larger rect would show more months); its keyboard, mouse and UI Automation tree are the OS's | drawn |
-| `datepicker`, `timepicker` | DatePicker, TimePicker | island (`SysDateTimePick32` is N3) | drawn |
+| `calendar` | Calendar | native `SysMonthCal32` (N2): `MCM_SETCURSEL` from the model, `MCN_SELCHANGE` / `MCN_SELECT` back through `showMonth` + `setDay`; the control has no "no day" state, so a model day of 0 shows the month's 1st selected and writes nothing until the user picks; one month at `MCM_GETMINREQRECT` size at the slot's origin (a larger rect would show more months); its keyboard, mouse and UI Automation tree are the OS's, named by the control's `name` through `IAccPropServices` (Windows alone says "Calendar Control") | drawn |
+| `datepicker` | DatePicker | native `SysDateTimePick32` (N3), the locale's short date with a four-digit year; `DatePicker.allow_none` (default off) adds `DTS_SHOWNONE`, the box that clears it (the model's day 0 is the box cleared, and the drawn picker clears on Delete / Backspace), and without it a day-0 model shows the month's 1st and writes nothing back until the user picks, as for Calendar; `DTM_SETSYSTEMTIME` from the model, `DTN_DATETIMECHANGE` back through `Calendar.showMonth` + `setDay` (or `setDay(0)`); one field at `DTM_GETIDEALSIZE` size, no calendar grid below it (the drop-down is the control's); a year before 1601 cannot be shown (`SYSTEMTIME`), so the control keeps its last value; the date text follows the locale, not `YYYY-MM-DD`, and prism's `[` / `]` month keys do not apply; keyboard, mouse and UI Automation tree are the OS's | drawn |
+| `timepicker` | TimePicker | native `SysDateTimePick32` (N3), `DTS_TIMEFORMAT \| DTS_UPDOWN` with `DTM_SETFORMATW` set to the user's `LOCALE_SSHORTTIME` (minute resolution, 12 or 24-hour as the locale has it; read at realize and re-probe, not followed live); the control holds a date-time, so the model's time rides on a fixed date (2000-01-01); `DTN_DATETIMECHANGE` back through `setHour` + `setMinute` (`on_change` can fire once per field); one field at `DTM_GETIDEALSIZE` size; keyboard, mouse and UI Automation tree are the OS's; Windows names it from the nearest preceding STATIC, so a control with a prism `name` is named through `IAccPropServices` (`PROPID_ACC_NAME`), re-set on every push | drawn |
 | `separator` | Separator | island (an etched STATIC is N4) | drawn |
 | every other kind | | native (`mappedClass`) | drawn |
 
@@ -1384,6 +1385,7 @@ What a native control takes of `Control.style` (measured on Windows 11 build 263
 | checkbox, radio, group box | yes, classic: the visual style inks the text whatever the hook says, so a hook whose ink or face differs from the system's realizes the control unthemed | yes, classic | |
 | trackbar (Slider) | no | yes, classic (`WM_CTLCOLORSTATIC`; the themed bar ignores it) | |
 | progress bar | yes, classic: the bar (`PBM_SETBARCOLOR`) | yes, classic: the track (`PBM_SETBKCOLOR`) | |
+| date picker (DatePicker), time picker (TimePicker) | no: the field has no lever (measured: no `WM_CTLCOLOR*`, no custom draw, no `DarkMode_*` class darkens it); its drop-down calendar takes the month calendar's row | no | the field keeps the system look on a dark window; the time picker has no drop-down |
 | month calendar (Calendar) | yes, classic (`MCM_SETCOLOR`: day text; the title bar is the ink and its text the face, since the weekday names are drawn in the title's colour) | yes, classic (`MCM_SETCOLOR`: month and background) | the selected day's highlight and the previous / next buttons have no colour: system |
 | push button, combo face, tab strip, status bar, toolbar, rebar, scrollbar, menus, tooltip | no | no | `selected_tab_style`: no |
 | `elevation` | no, on every native control | | |
@@ -1407,6 +1409,8 @@ What Windows does with a set theme, per piece (`dark` = the theme's `scheme()` i
 | ListView / TreeView selection colours and lines | `DarkMode_Explorer` | not seen |
 | checkbox, radio, group box | classic: `fg`, `bg` | yes |
 | trackbar, progress bar | classic when dark: trackbar `bg`; progress bar bar = `fg`, track = `bg` | yes |
+| date picker field, time picker | stays in the system look (white on a dark window): no hook, no custom draw, no dark class | yes (`n3-dark` / `n3-light` captures) |
+| date picker drop-down calendar | as the month calendar: `DTM_SETMCCOLOR` at look change, and unthemed with `MCM_SETCOLOR` at each `DTN_DROPDOWN` (`DTM_GETMONTHCAL`) when dark or under a style colour; light unstyled: visual style and system colours | yes (`n3-drop-dark` / `n3-drop-light` captures) |
 | month calendar | classic when dark: `MCM_SETCOLOR` day text `fg`, grid and background `bg`, title bar `fg` with `bg` text, trailing days halfway; light unstyled: visual style and system colours | yes (`n2-calendar-*` captures) |
 | tab strip, status bar | stay in the system look: no class darkens them, and `SB_SETBKCOLOR` would leave black text on a dark face | yes |
 | toolbar, rebar | no lever; stay in the system look | not seen |

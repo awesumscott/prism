@@ -20,8 +20,8 @@ const WidgetKind = prism.WidgetKind;
 
 /// Whether this backend realizes `kind` as a native control. A `.widget` control of a kind answered false here takes the island path
 /// (`isIsland`: one `PrismOwnerDraw` child painted from the control's own `render` / `paint`), exactly as an `.owner_draw` composite
-/// does; a kind answered true must have a `mappedClass` arm. The calendar is `SysMonthCal32` (N2); the two pickers and the separator are
-/// prism-drawn until their mappings land (N3 `SysDateTimePick32`, N4 an etched STATIC). The switch has NO `else`: a new
+/// does; a kind answered true must have a `mappedClass` arm. The calendar is `SysMonthCal32` (N2) and the two pickers `SysDateTimePick32` (N3);
+/// the separator is prism-drawn until its mapping lands (N4 an etched STATIC). The switch has NO `else`: a new
 /// `WidgetKind` forces the decision.
 pub fn realizes(kind: WidgetKind) bool {
     return switch (kind) {
@@ -29,8 +29,8 @@ pub fn realizes(kind: WidgetKind) bool {
         .tree, .table, .scrollbar, .numericupdown, .toolbar, .rebar, .scrollviewer, .textarea => true,
         // Owned overlay surfaces: realized by the overlay reconcile, never by the static walk.
         .context_menu, .flyout_popup, .completion_list, .tooltip => true,
-        .calendar => true,
-        .datepicker, .timepicker, .separator => false,
+        .calendar, .datepicker, .timepicker => true,
+        .separator => false,
     };
 }
 
@@ -58,9 +58,9 @@ pub fn syncReadsPayloadOf(kind: WidgetKind, spec: prism.NativeWidget) bool {
     return switch (kind) {
         // No payload read in `sync` (the text arms read `text`/`isPassword()`, which every arm answers).
         .tab, .toolbar, .rebar, .context_menu, .flyout_popup, .tooltip, .button, .group, .edit => true,
-        .label, .checkbox, .progress, .radio, .combo, .slider, .listbox, .statusbar, .tree, .table, .scrollbar, .numericupdown, .scrollviewer, .textarea, .completion_list, .calendar => spec.kind() == kind,
+        .label, .checkbox, .progress, .radio, .combo, .slider, .listbox, .statusbar, .tree, .table, .scrollbar, .numericupdown, .scrollviewer, .textarea, .completion_list, .calendar, .datepicker, .timepicker => spec.kind() == kind,
         // Never realized natively here: no entry of these kinds exists, so nothing is pushed.
-        .datepicker, .timepicker, .separator => false,
+        .separator => false,
     };
 }
 
@@ -69,6 +69,20 @@ pub fn syncReadsPayloadOf(kind: WidgetKind, spec: prism.NativeWidget) bool {
 pub fn calendarSelection(date: prism.NativeWidget.Date) prism.NativeWidget.Date {
     return .{ .year = date.year, .month = date.month, .day = @max(date.day, 1) };
 }
+
+/// What a native date picker is told for the model's `date`: its day, or "none" (`day` 0 on a picker that `allow_none`: the control's `DTS_SHOWNONE`
+/// box cleared). A picker that does not allow none has no such state, so a day-0 model shows the month's 1st, as a Calendar does. Null when the control
+/// cannot hold the date at all (`SYSTEMTIME` starts in 1601), which leaves the control as it is.
+pub const PickerDate = union(enum) { none, set: prism.NativeWidget.Date };
+pub fn pickerDate(date: prism.NativeWidget.Date) ?PickerDate {
+    if (date.day == 0 and date.allow_none) return .none;
+    if (date.year < 1601) return null;
+    return .{ .set = .{ .year = date.year, .month = date.month, .day = @max(date.day, 1), .allow_none = date.allow_none } };
+}
+
+/// The date half of the `SYSTEMTIME` a native time picker is given: the control holds a full date-time and the model only a time of day, so
+/// the date is fixed (2000-01-01) and only the time is read back.
+pub const time_picker_date: prism.NativeWidget.Date = .{ .year = 2000, .month = 1, .day = 1 };
 
 /// Whether the trailing `children()` recursion in `Window.realize` applies to a mapped control of this
 /// kind. The switch has NO `else`: a new `WidgetKind` is a compile error here, forcing the decision.
@@ -358,16 +372,24 @@ test "syncReadsPayloadOf: an entry realized as one kind refuses a descriptor of 
     try std.testing.expect(syncReadsPayloadOf(.toolbar, label));
 }
 
-test "realizes: answers every kind; only the prism-drawn four are false here, and a false kind is an island" {
+test "pickerDate: no day is none only where the picker allows it (else the month's 1st), a date the control can hold is set, an earlier year is refused" {
+    try std.testing.expectEqual(PickerDate{ .set = .{ .year = 2025, .month = 6, .day = 1 } }, pickerDate(.{ .year = 2025, .month = 6, .day = 0 }).?);
+    try std.testing.expectEqual(PickerDate.none, pickerDate(.{ .year = 2025, .month = 6, .day = 0, .allow_none = true }).?);
+    try std.testing.expectEqual(PickerDate{ .set = .{ .year = 2025, .month = 6, .day = 9 } }, pickerDate(.{ .year = 2025, .month = 6, .day = 9 }).?);
+    try std.testing.expect(pickerDate(.{ .year = 1600, .month = 6, .day = 9 }) == null);
+    try std.testing.expectEqual(PickerDate.none, pickerDate(.{ .year = 5, .month = 6, .day = 0, .allow_none = true }).?);
+}
+
+test "realizes: answers every kind; only the separator is false here, and a false kind is an island" {
     var n_false: usize = 0;
     inline for (@typeInfo(WidgetKind).@"enum".field_values) |v| {
         const k: WidgetKind = @fromBackingInt(@intCast(v));
         if (!realizes(k)) {
             n_false += 1;
-            try testing.expect(k == .calendar or k == .datepicker or k == .timepicker or k == .separator);
+            try testing.expect(k == .separator);
         }
     }
-    try testing.expectEqual(@as(usize, 4), n_false);
+    try testing.expectEqual(@as(usize, 1), n_false);
 }
 
 test "isIsland: a .widget control of an unrealized kind is an island, realizes no children, and is no widget entry" {
@@ -375,7 +397,13 @@ test "isIsland: a .widget control of an unrealized kind is an island, realizes n
     var dp = try prism.DatePicker.init(2025, 6, 15);
     var tp = prism.TimePicker.init(9, 30);
     var sep = prism.Separator.init(.horizontal);
-    inline for (.{ &cal.control, &dp.control, &tp.control, &sep.control }) |c| {
+    // The calendar and the two pickers are native here: not islands, one widget entry each, and a DatePicker's embedded Calendar is not realized.
+    inline for (.{ &cal.control, &dp.control, &tp.control }) |c| {
+        try testing.expect(!isIsland(c));
+        try testing.expect(realizedWidget(c) != null);
+        try testing.expectEqual(@as(usize, 0), childrenToRealize(c).len);
+    }
+    inline for (.{&sep.control}) |c| {
         try testing.expect(c.hasNativeWidget()); // it carries a descriptor...
         try testing.expect(isIsland(c)); // ...and this backend draws it itself
         try testing.expect(realizedWidget(c) == null);

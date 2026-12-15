@@ -196,6 +196,9 @@ pub const TabDisplayInset = struct { left: u16, top: u16, right: u16, bottom: u1
 /// The smallest size a native month calendar draws one month in, in device px. See `PixelMetrics.calendar_min`.
 pub const CalendarMin = struct { w: u16, h: u16 };
 
+/// The size a native date or time picker draws its one line in, in device px. See `PixelMetrics.date_picker_min`.
+pub const DateTimeMin = struct { w: u16, h: u16 };
+
 /// How a bevel edge is inked: a single colour, or a highlight/shadow gradient. A MODE, not a length, so
 /// `PixelMetrics.scaledFor` carries it through unscaled.
 pub const BevelDepth = enum(u8) { solid, gradient };
@@ -268,6 +271,10 @@ pub const PixelMetrics = struct {
     /// `scaledFor` leaves it alone: the host sets it after scaling. Null (the default, and every drawn projection) = `Calendar` measures its
     /// own text grid.
     calendar_min: ?CalendarMin = null,
+    /// A native date picker's and time picker's own size (win32: `DTM_GETIDEALSIZE` on a probe picker with the window's font), in DEVICE px, set by
+    /// the host after scaling like `calendar_min`. Null (the default, and every drawn projection) = the control measures its own text grid.
+    date_picker_min: ?DateTimeMin = null,
+    time_picker_min: ?DateTimeMin = null,
 
     // ── hover face ─────────────────────────────────────────────────────────────────────────────
     /// How far a hovered Button / Checkbox / RadioButton's face (the lit gradient stop; the indicator box
@@ -281,7 +288,7 @@ pub const PixelMetrics = struct {
     pub const reference_dpi: u16 = 96;
 
     /// `u16` fields that are NOT reference-dpi lengths and so stay as written. Empty today: every `u16`
-    /// here is a length, and the non-length fields (`bevel_depth`, `hover_mix`, `tab_display_inset`, `calendar_min`) are
+    /// here is a length, and the non-length fields (`bevel_depth`, `hover_mix`, `tab_display_inset`, `calendar_min`, `date_picker_min`, `time_picker_min`) are
     /// other types, which `scaledFor` skips by type. A future `u16` that is not a length is listed here.
     const unscaled = [_][]const u8{};
 
