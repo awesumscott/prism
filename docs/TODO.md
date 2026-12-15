@@ -99,7 +99,7 @@ Design: desktop-host.md. Why: a prism program that shows a framebuffer (the FPGA
   Needs: N1. New work.
 - [c] `01M9V871YZ` N3: DatePicker and TimePicker are native SysDateTimePick32 on Win32 #prism
   Needs: N1. New work.
-- [ ] `01M9V871Z` N4: Separator is a native etched STATIC on Win32 #prism
+- [c] `01M9V871Z` N4: Separator is a native etched STATIC on Win32 #prism
   Needs: N1. New work.
 - [c] [`01M9VC1N0`](#01M9VC1N0Y20KTV87ED9DQWVNZ) Web accessibility mirror: radio groups (role=radiogroup) and toolbars (role=toolbar) with roving tabindex, matching prism's one-Tab-stop groups
 - [c] [`01M9VDHAT`](#01M9VDHATAVMK3F6Z7G6PF8D3Q) C ABI: List context requests (an on_context export for List, carrying the request source like TableView/TreeView)
