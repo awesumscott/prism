@@ -1300,7 +1300,7 @@ and a declined arrow no longer moves focus under it.
 
 `PRISM_ABI_MINOR` 1 → 2 of major 5 (01M9VBGEE), a behavior change with no new symbol (the 5 → 6 precedent):
 - Arrows never move focus between controls (Tab and Shift+Tab only). `*consumed` is 1 for a claimed arrow (a text caret, a
-  radio group's move) and 0 for one nobody keeps, so a declined arrow is the host's to use. A radio group is one Tab stop.
+  radio group's move) and 0 for one nobody keeps, so a declined arrow is the host's to use. A radio group is one Tab stop. A radio group is named by naming the container that holds its radios (`prism_control_set_name`; `Control.Name` in C#) or by framing them in a GroupBox, whose title is then the name.
 - `prism_contextmenu_open` no longer highlights row 0: a pointer open starts with nothing highlighted, so `prism_contextmenu_activate`
   right after it fires nothing and `prism_contextmenu_open_submenu` answers `PRISM_ERR_STATE` until a row is highlighted
   (`prism_contextmenu_move`). A menu opened from a keyboard row-context request still opens on its first item: `prism_contextmenu_open`

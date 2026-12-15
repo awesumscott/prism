@@ -1072,11 +1072,13 @@ for (const tag of TAGS) {
     assert.equal(m.doc.activeElement, byLabel(m, "a frame-rate picture"));
   });
 
-  await mirrorTest("mirror: the demo's radios sit in one radiogroup with one tabbable radio (the checked one), and its toolbar is role=toolbar with one tabbable button", async (m) => {
+  await mirrorTest("mirror: the demo's radios sit in the named radiogroup Size with one tabbable radio (the checked one), and its toolbar is role=toolbar with one tabbable button", async (m) => {
     const radios = ["Small", "Medium", "Large"].map((l) => byLabel(m, l));
     assert.ok(radios.every((r) => r && r.attrs.role === "radio"), "three role=radio elements");
     const grp = radios[0].parentNode;
     assert.equal(grp.attrs.role, "radiogroup", "the radios' parent is a radiogroup");
+    assert.equal(grp.attrs["aria-label"], "Size", "the radiogroup is named by its host");
+    assert.deepEqual(radios.map((r) => [r.attrs["aria-posinset"], r.attrs["aria-setsize"]]), [["1", "3"], ["2", "3"], ["3", "3"]]);
     assert.ok(radios.every((r) => r.parentNode === grp), "all three in the one group");
     assert.deepEqual(radios.map((r) => r.attrs.tabindex), ["-1", "0", "-1"], "one tabbable radio: the checked one");
     assert.deepEqual(radios.map((r) => r.attrs["aria-checked"]), ["false", "true", "false"]);
@@ -1599,31 +1601,66 @@ await test("mirror diff: a disclosure's expanded state is aria-expanded; a node 
   } finally { r.restore(); }
 });
 
-await test("mirror diff: radios of one group share one radiogroup element, one is tabbable and follows the stop; a toolbar is role=toolbar", async () => {
+await test("mirror diff: a named exclusive container is the radiogroup and holds its radios through unnamed intermediates; the roving tabindex follows the stop; a toolbar is role=toolbar", async () => {
   const r = diffRig();
   try {
-    const radio = (key, group, stop, checked) => r.node(key, "toggle", `r${key}`, [], {
-      kind: "radio", ring: true, stop, group, state: { focused: false, disabled: false, checked, selected: false, expanded: null }, rect: { x: key * 10, y: 0, w: 10, h: 5 },
+    const radio = (key, group, pos, size, stop, checked) => r.node(key, "toggle", `r${key}`, [], {
+      kind: "radio", ring: true, stop, group, groupPos: pos, groupSize: size, state: { focused: false, disabled: false, checked, selected: false, expanded: null }, rect: { x: key * 10, y: 0, w: 10, h: 5 },
     });
-    const tree = (stop) => [r.node(1, "group", "", [radio(2, 77, stop === 2, stop === 2), radio(3, 77, stop === 3, stop === 3), radio(4, 78, true, true),
+    const tree = (stop) => [r.node(1, "group", "", [
+      r.node(7, "group", "Size", [radio(2, 77, 1, 3, stop === 2, stop === 2), r.node(8, "group", "", [radio(3, 77, 2, 3, stop === 3, stop === 3), radio(4, 77, 3, 3, false, false)])], { group: 77, groupHost: true }),
       r.node(5, "group", "", [r.node(6, "button", "b", [], { kind: "button", ring: true, stop: true, group: 5 })], { kind: "toolbar" })])];
     r.show(tree(2));
     const top = r.mirror.root.children[0];
     const g77 = top.children[0];
     assert.equal(g77.attrs.role, "radiogroup");
-    assert.equal(g77.children.length, 2, "the group's two radios");
-    assert.deepEqual(g77.children.map((c) => c.attrs.tabindex), ["0", "-1"]);
-    assert.equal(top.children[1].attrs.role, "radiogroup", "a second group is its own element");
-    assert.equal(top.children[1].children.length, 1);
-    assert.equal(top.children[2].attrs.role, "toolbar");
-    assert.equal(top.children[2].attrs["aria-orientation"], "horizontal");
-    assert.equal(top.children[2].children[0].attrs.tabindex, "0");
-    const [a, b] = g77.children;
+    assert.equal(g77.attrs["aria-label"], "Size");
+    assert.equal(g77.children.length, 2, "the radio and the unnamed intermediate");
+    assert.equal(g77.children[1].attrs.role, undefined, "the intermediate is not a group");
+    const radios = [g77.children[0], ...g77.children[1].children];
+    assert.deepEqual(radios.map((c) => c.attrs.role), ["radio", "radio", "radio"]);
+    assert.deepEqual(radios.map((c) => c.attrs.tabindex), ["0", "-1", "-1"]);
+    assert.deepEqual(radios.map((c) => c.attrs["aria-setsize"]), ["3", "3", "3"]);
+    assert.deepEqual(radios.map((c) => c.attrs["aria-posinset"]), ["1", "2", "3"]);
+    assert.equal(top.children[1].attrs.role, "toolbar");
+    assert.equal(top.children[1].attrs["aria-orientation"], "horizontal");
+    assert.equal(top.children[1].children[0].attrs.tabindex, "0");
     r.show(tree(3));
     assert.equal(top.children[0], g77, "the group element is reused");
-    assert.deepEqual([a.attrs.tabindex, b.attrs.tabindex], ["-1", "0"], "the tab stop follows the module's");
-    assert.equal(g77.children[0], a);
+    assert.deepEqual(radios.map((c) => c.attrs.tabindex), ["-1", "0", "-1"], "the tab stop follows the module's");
   } finally { r.restore(); }
+});
+
+await test("mirror diff: radios in split columns under one host are one radiogroup with the whole group's size; an unnamed group has no radiogroup element and its radios still carry position and size", async () => {
+  const r = diffRig();
+  try {
+    const radio = (key, group, pos, size) => r.node(key, "toggle", `r${key}`, [], {
+      kind: "radio", ring: true, stop: pos === 1, group, groupPos: pos, groupSize: size, rect: { x: key * 10, y: 0, w: 10, h: 5 },
+    });
+    r.show([r.node(1, "group", "", [
+      r.node(2, "group", "Colour", [r.node(3, "group", "", [radio(4, 90, 1, 3), radio(5, 90, 2, 3)]), r.node(6, "group", "", [radio(7, 90, 3, 3)])], { group: 90, groupHost: true }),
+      r.node(8, "group", "", [radio(9, 91, 1, 2), radio(10, 91, 2, 2)]),
+    ])]);
+    const top = r.mirror.root.children[0];
+    const host = top.children[0];
+    assert.equal(host.attrs.role, "radiogroup");
+    assert.equal(host.attrs["aria-label"], "Colour");
+    const split = [...host.children[0].children, ...host.children[1].children];
+    assert.deepEqual(split.map((c) => c.attrs["aria-setsize"]), ["3", "3", "3"], "the whole group's size across both columns");
+    assert.deepEqual(split.map((c) => c.attrs["aria-posinset"]), ["1", "2", "3"]);
+    const loose = top.children[1];
+    assert.equal(loose.attrs.role, undefined, "an unnamed group has no group element");
+    assert.equal(loose.children.length, 2);
+    assert.deepEqual(loose.children.map((c) => [c.attrs.role, c.attrs["aria-posinset"], c.attrs["aria-setsize"]]), [["radio", "1", "2"], ["radio", "2", "2"]]);
+    const walk = (e) => [e.attrs.role, ...e.children.flatMap(walk)];
+    assert.equal(walk(top).filter((x) => x === "radiogroup").length, 1, "one radiogroup in the whole tree");
+  } finally { r.restore(); }
+});
+
+await test("mirror decode: a v5 stream reads as nothing; a v6 header with no nodes reads as empty", () => {
+  const hdr = (v) => { const b = new Uint8Array(16); new DataView(b.buffer).setUint32(0, v, true); return b; };
+  assert.equal(decodeMirror(hdr(5)), null);
+  assert.deepEqual(decodeMirror(hdr(6)).roots, []);
 });
 
 await test("mirror diff: park drops every stop to tabindex -1 (Escape leaves the page's Tab sequence clear); the next focus inside re-arms them", async () => {

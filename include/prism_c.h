@@ -814,7 +814,8 @@ int32_t       prism_repl_key(PrismControl* c, uint32_t key, uint8_t* out_consume
 
 /* ── RadioButton (class D hand adapter, 01M1ST0E4) — group is a u32/usize PrismSignal, shared by every
  *    radio in the group; PRISM_ERR_KIND if `group` is not a u32 signal; each radio subscribes to it, so a
- *    group holds at most PRISM_MAX_SUBS radios (one more: prism_radiobutton_new is NULL with PRISM_ERR_FULL) ─────────────────────────── */
+ *    group holds at most PRISM_MAX_SUBS radios (one more: prism_radiobutton_new is NULL with PRISM_ERR_FULL).
+ *    A radio group is named by naming the container that holds its radios (prism_control_set_name) or by a GroupBox ─────────────────────────── */
 PrismControl* prism_radiobutton_new(PrismTree* t, const uint8_t* ptr, size_t len, uint32_t index, PrismSignal* group);
 int32_t       prism_radiobutton_on_change(PrismControl* c, prism_u32_fn fn);  /* fires when THIS radio becomes selected */
 int32_t       prism_radiobutton_set_fg(PrismControl* c, uint8_t color);

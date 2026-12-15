@@ -289,12 +289,12 @@ class PrismApp {
   }
 }
 
-const MIRROR_VERSION = 5;
+const MIRROR_VERSION = 6;
 /** A mirror record's tag byte, and the bits of a node's `state` and `flags` bytes (mirror_sink.zig `Tag`, `state_*`, `flag_*`;
  * a host test in mirror_sink.zig compares these tables with the Zig ones, as it does ROLES, KINDS and VERB). */
 const MIRROR_TAG = Object.freeze({ OPEN: 1, TOMB: 2, CLOSE: 3, LAYER: 4 });
 const MIRROR_STATE = Object.freeze({ FOCUSED: 1, DISABLED: 2, CHECKED: 4, SELECTED: 8, EXPANDABLE: 16, EXPANDED: 32 });
-const MIRROR_FLAG = Object.freeze({ RING: 1, TEXT: 2, HORIZONTAL: 4, STOP: 8 });
+const MIRROR_FLAG = Object.freeze({ RING: 1, TEXT: 2, HORIZONTAL: 4, STOP: 8, GROUP_HOST: 16 });
 const ROLES = ["group", "region", "label", "button", "field", "toggle", "list", "listitem", "menuitem"];
 const KINDS = {
   1: "label", 2: "button", 3: "checkbox", 4: "edit", 5: "progress", 6: "radio", 7: "combo", 8: "slider", 9: "group",
@@ -304,8 +304,8 @@ const KINDS = {
 
 /**
  * Decode a mirror stream (src/semantic/mirror_sink.zig) into `{ generation, roots }`. A node is
- * `{ key, tomb, role, kind, state: { focused, disabled, checked, selected, expanded }, ring, stop, group, text, horizontal, verbs, num,
- * rect, name, value, typed, layer, children }` (plus `min`, `max`, `step`, zero unless the node is ranged); `stop` is a ring member the ring's Tab stops on and `group` the key of the radio group or ToolBar it belongs to (0 for none); `horizontal` is a scroll bar's axis (false for a vertical bar and every other node); `key` is the control's address (opaque: matched, never used as
+ * `{ key, tomb, role, kind, state: { focused, disabled, checked, selected, expanded }, ring, stop, group, groupPos, groupSize, groupHost, text, horizontal, verbs, num,
+ * rect, name, value, typed, layer, children }` (plus `min`, `max`, `step`, zero unless the node is ranged); `stop` is a ring member the ring's Tab stops on and `group` the key of the radio group or ToolBar it belongs to (0 for none; on a `groupHost` node, the key of the radio group it is the `radiogroup` of); `groupPos` / `groupSize` a radio's 1-based place in its group and the group's size (0 for a non-radio); `horizontal` is a scroll bar's axis (false for a vertical bar and every other node); `key` is the control's address (opaque: matched, never used as
  * anything else), `rect` is in surface pixels (zero width or height = empty), `num` is the normalized value
  * of a scroll bar or progress bar, the value in the control's own units of a slider or numeric up-down, or null, and `layer` is true on
  * the first top-level node of each floating entry. Returns null for a stream that does not decode whole.
@@ -337,7 +337,7 @@ export function decodeMirror(bytes) {
         if (tag === MIRROR_TAG.TOMB) {
           node.role = ROLES[u8()];
           node.rect = rect();
-          Object.assign(node, { kind: null, state: { focused: false, disabled: true, checked: false, selected: false, expanded: null }, ring: false, stop: false, group: 0, text: false, horizontal: false, verbs: 0, num: null, min: 0, max: 0, step: 0, name: "", value: "", typed: null });
+          Object.assign(node, { kind: null, state: { focused: false, disabled: true, checked: false, selected: false, expanded: null }, ring: false, stop: false, group: 0, groupPos: 0, groupSize: 0, groupHost: false, text: false, horizontal: false, verbs: 0, num: null, min: 0, max: 0, step: 0, name: "", value: "", typed: null });
         } else {
           node.role = ROLES[u8()];
           const kind = u8();
@@ -345,6 +345,8 @@ export function decodeMirror(bytes) {
           const fl = u8();
           const glo = u32();
           node.group = u32() * 4294967296 + glo;
+          node.groupPos = u16();
+          node.groupSize = u16();
           node.verbs = u8();
           const numKind = u8();
           if (numKind > 2) return null;
@@ -358,6 +360,7 @@ export function decodeMirror(bytes) {
           node.state = { focused: !!(st & MIRROR_STATE.FOCUSED), disabled: !!(st & MIRROR_STATE.DISABLED), checked: !!(st & MIRROR_STATE.CHECKED), selected: !!(st & MIRROR_STATE.SELECTED), expanded: st & MIRROR_STATE.EXPANDABLE ? !!(st & MIRROR_STATE.EXPANDED) : null };
           node.ring = !!(fl & MIRROR_FLAG.RING);
           node.stop = !!(fl & MIRROR_FLAG.STOP);
+          node.groupHost = !!(fl & MIRROR_FLAG.GROUP_HOST);
           node.text = !!(fl & MIRROR_FLAG.TEXT);
           node.horizontal = !!(fl & MIRROR_FLAG.HORIZONTAL);
           node.num = numKind ? num : null;
@@ -511,6 +514,7 @@ function domSpec(n, parentRole) {
   const div = (role) => ({ tag: "div", role: role ?? null, range: false });
   switch (n.role) {
     case "group":
+      if (n.groupHost) return div("radiogroup"); // the named container that holds one radio group (FocusRing.groupHost); it has a name by rule
       if (k === "toolbar") return div("toolbar"); // a ToolBar: one Tab stop, arrows inside (the roving tabindex is in `write`)
       return div(n.name ? "group" : null);
     case "region":
@@ -648,6 +652,7 @@ export function createMirror(env) {
       else if (n.kind === "scrollviewer") want["aria-label"] = scrollArea;
       if (n.state.disabled) want["aria-disabled"] = "true";
       if (spec.role === "checkbox" || spec.role === "radio") want["aria-checked"] = String(n.state.checked);
+      if (spec.role === "radio" && n.groupSize) { want["aria-posinset"] = String(n.groupPos); want["aria-setsize"] = String(n.groupSize); }
       if (SELECTABLE.has(spec.role)) want["aria-selected"] = String(n.state.selected);
       if (n.state.expanded != null) want["aria-expanded"] = String(n.state.expanded);
       if (n.kind === "textarea") want["aria-multiline"] = "true";
@@ -697,35 +702,10 @@ export function createMirror(env) {
     for (let k = tails.length ? tails[tails.length - 1] : -1; k >= 0; k = prev[k]) keep.add(k);
     return keep;
   };
-  /** The synthetic `role=radiogroup` element for the radios of one group under one parent (radios share a signal, not a container). */
-  const groupEntry = (key) => {
-    let en = entries.get(key);
-    if (!en) {
-      const el = document.createElement("div");
-      Object.assign(el.style, STYLE_BASE);
-      en = { el, box: el, sig: "radiogroup", node: null, attrs: {}, text: "", css: "", rangeValue: 0 };
-      entries.set(key, en);
-    }
-    return en;
-  };
-  const place = (parentEl, nodes, parentRole, origin, parentKey = "root") => {
-    const slots = []; // what the parent holds: a node, or the radiogroup wrapping the radios of one group
-    const wraps = new Map();
+  const place = (parentEl, nodes, parentRole, origin) => {
+    const slots = []; // what the parent holds
     for (const n of nodes) {
       const spec = domSpec(n, parentRole);
-      // Radios share a signal, not a container: those of one group under this parent sit in one radiogroup element.
-      if (parentRole !== "radiogroup" && spec.role === "radio" && n.group && !n.tomb) {
-        let w = wraps.get(n.group);
-        if (!w) {
-          const key = `rg|${parentKey}|${n.group}`;
-          w = { en: groupEntry(key), key, nodes: [] };
-          wraps.set(n.group, w);
-          seen.add(key);
-          slots.push({ wrap: w, en: w.en });
-        }
-        w.nodes.push(n);
-        continue;
-      }
       // A row owns cells only (ARIA): any other child of a row (a control column's button) sits in a gridcell
       // wrapper that carries the box, so the element keeps its own role, name and focus.
       const cell = parentRole === "row" && spec.role !== "gridcell";
@@ -764,20 +744,7 @@ export function createMirror(env) {
       if (!keep.has(i)) parentEl.insertBefore(el, ref);
       ref = el;
     }
-    for (const { en, n, spec, old, wrap } of slots) {
-      if (wrap) {
-        // The group's box is the union of its radios' shown boxes; the radios are placed against it.
-        let r = null;
-        for (const m of wrap.nodes) {
-          if (m.rect.w === 0 || m.rect.h === 0) continue;
-          r = r ? { x: Math.min(r.x, m.rect.x), y: Math.min(r.y, m.rect.y), x2: Math.max(r.x2, m.rect.x + m.rect.w), y2: Math.max(r.y2, m.rect.y + m.rect.h) }
-            : { x: m.rect.x, y: m.rect.y, x2: m.rect.x + m.rect.w, y2: m.rect.y + m.rect.h };
-        }
-        setAttrs(en, { role: "radiogroup" });
-        const org = css(en, r ? { x: r.x, y: r.y, w: r.x2 - r.x, h: r.y2 - r.y } : { x: 0, y: 0, w: 0, h: 0 }, origin);
-        place(en.el, wrap.nodes, "radiogroup", org, wrap.key);
-        continue;
-      }
+    for (const { en, n, spec, old } of slots) {
       if (old) { old.box.remove(); byEl.delete(old.el); byEl.delete(old.box); }
       en.node = n;
       const org = write(en, n, spec, origin);
@@ -791,7 +758,7 @@ export function createMirror(env) {
         if (n.text) textNode = n;
         else focused = en;
       }
-      place(en.el, n.children, spec.role, org, String(n.key));
+      place(en.el, n.children, spec.role, org);
     }
   };
 

@@ -212,6 +212,7 @@ fn buildTree(alloc: std.mem.Allocator) anyerror!*prism.Control {
     }
     a.radio_row = prism.StackPanel.init(&a.radio_kids);
     a.radio_row.orientation = .horizontal;
+    a.radio_row.control.name = "Size";
     const tool_labels = [2][]const u8{ "Bold", "Italic" };
     for (&a.tool_btns, &a.tool_kids, tool_labels) |*b, *k, label| {
         b.* = prism.Button.init(label, &.{.{ .verb = .invoke }});
