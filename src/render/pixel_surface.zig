@@ -1588,8 +1588,9 @@ pub const BackendPolicy = struct {
 /// `CellAdapter` cell→pixel rasterization (`adapter` must already hold `root`'s rendered cells — the
 /// caller renders the cell tree into `adapter.surface` first).
 ///
-/// This is the PURE SEAM (arc S1): it dispatches ONLY on `root.hasPaint()`, with no backend policy — a
-/// control that carries a `paint` body is always painted. For the S7 LAYERED selection (theme-default +
+/// This is the PURE SEAM (arc S1): it applies no backend policy: a node paints natively only when it
+/// `hasPaint()` AND its paint engages `theme` (`paintEngages`, a pixel-capable theme); otherwise its cells flush
+/// (a paint-bodied node on a pixel-less theme is rasterized from its cells, never left blank). For the S7 LAYERED selection (theme-default +
 /// per-surface program-override), call `paintControlPolicy` instead: it resolves a `BackendPolicy` to an
 /// effective `Backend` first, so a force-cell surface (or a cell theme) flushes the adapter EVEN for a
 /// paint-capable control. `theme` is the cell appearance theme (`PixelTheme` colors live on `ps`; `theme`
@@ -1604,7 +1605,7 @@ pub fn paintControl(
         // Native root: paint its frame, THEN descend the MIXED subtree (a native container's cell or
         // native children each render independently — `paintNode`). The PURE seam ignores the backend
         // policy entirely (S1 contract: no backend policy; a node paints iff `hasPaint()` and its paint engages), so the walk
-        // runs in `.pure` mode — each node paints iff it `hasPaint()`, else its cells rasterize per-region.
+        // runs in `.pure` mode — each node paints iff it `hasPaint()` and engages, else its cells rasterize per-region.
         // The root's own rect is the initial clip.
         paintNode(root, ps, theme, adapter, .pure, pixelRectOf(root.rect), pixelRectOf(root.rect), false);
     } else {
