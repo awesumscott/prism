@@ -63,6 +63,9 @@ pub const WM_GETOBJECT: u32 = 0x003D; // UI Automation / MSAA: lParam is the obj
 pub const WM_CLOSE: u32 = 0x0010;
 pub const WM_QUIT: u32 = 0x0012;
 pub const WM_SIZE: u32 = 0x0005;
+pub const WM_SYSCOLORCHANGE: u32 = 0x0015; // (winuser.h) a system colour changed (Control Panel, a high-contrast switch)
+pub const WM_SETTINGCHANGE: u32 = 0x001A; // (winuser.h) a system setting changed; lParam "ImmersiveColorSet" for the dark / light switch
+pub const WM_THEMECHANGED: u32 = 0x031A; // (winuser.h) the visual style changed
 pub const WM_DPICHANGED: u32 = 0x02E0; // (winuser.h) PMv2: this window's DPI changed; lParam = the OS's suggested new window RECT*
 pub const WM_COMMAND: u32 = 0x0111;
 pub const WM_SETFONT: u32 = 0x0030;

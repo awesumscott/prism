@@ -18,6 +18,7 @@ const input = @import("wgz_input"); // wgz's UTF-16 assembler for WM_CHAR (the s
 const hostNow = @import("prism_terminal").hostNow; // the OS monotonic clock as a frame `Instant`: one home, terminal.zig
 // Platform-free theme helpers (extracted so their tests run on the host under `zig build test`).
 const win32_theme = @import("win32_theme.zig");
+const dm = @import("win32_darkmode.zig"); // the dark-mode ordinals and classes: nothing else in the backend names one (W1)
 // Platform-free Tooltip TTM_*/TOOLINFOW helpers (same extraction reason — see its module doc for the
 // TRACK-mode scope-fence rationale).
 const win32_tooltip = @import("win32_tooltip.zig");
@@ -788,7 +789,8 @@ fn odFontFor(dpi: u16) prism.framebuffer.BitmapFont {
     const k: u8 = @intCast(@max(1, @min(@as(u32, dpi) / prism.PixelMetrics.reference_dpi, 8)));
     return od_font_base.scaled(k);
 }
-const od_palette = &prism.framebuffer.default_palette;
+/// A test's stand-in for what the OS reports (`Window.readHostColors`): null reads the real OS.
+var test_host_colors: ?prism.SystemColors = null;
 const OD_MAX_PX = 4096 * 4096; // a sanity cap on a single owner-draw child's pixel buffer (16 MP)
 
 // ── MENU (HMENU) — bar/popup builders + attach (winuser.h). ──────────────────────────────────────────
@@ -1233,9 +1235,9 @@ fn scrollbarNormalize(pos: i32, page: UINT) f32 {
 
 // ── OS theme bridge ──────────────────────────────────────────────────────────────────────────────────
 
-// win32 lets the app theme only the window CLASS background brush and controls it owner-draws or answers WM_CTLCOLOR* for;
-// STANDARD controls draw from the OS visual style. So the window/panel bg follows COLOR_BTNFACE (set at class registration)
-// and the owner-draw/themed-draw paths read the OS system colors (`GetSysColor`); app colors are never pushed into standard controls.
+// The window's own look is `Window.theme` (the system theme unless `setTheme`) over `Window.sys` (the colours the OS reports): islands, popups and the
+// panel backgrounds paint from it (`paintOwnerDraw`, `eraseBackground`), the title bar, popup menus and a few control classes take the scheme's dark
+// levers (`win32_darkmode`). STANDARD controls otherwise draw from the OS visual style; their colour hooks are a separate layer (W2).
 
 // ── Themed owner-draw helpers (platform-free; definitions in win32_theme.zig) ──────────────────────
 // Extracted to `win32_theme.zig` so the host-unit tests run under `zig build test` on any platform.
@@ -1818,6 +1820,21 @@ pub fn messageBox(owner: ?*Window, req: mb.Request) mb.Result {
 /// The top-level window's WndProc: WM_DESTROY posts WM_QUIT so the message loop ends; resize, DPI change,
 /// commands, notifications, scrolls, owner-draw items, timers, keys, menus and context menus are routed
 /// to the bound prism tree. Anything else (incl. WM_CLOSE → default destroy) is the OS default.
+/// Does a `WM_SETTINGCHANGE` change the OS's look: `SPI_SETHIGHCONTRAST` in wParam, or the string "ImmersiveColorSet" in lParam
+/// (the apps light / dark setting; a NUL-terminated wide string when lParam is non-zero).
+fn settingChangeIsLook(wparam: WPARAM, lparam: LPARAM) bool {
+    const spi_sethighcontrast = 0x0043;
+    if (wparam == spi_sethighcontrast) return true;
+    if (lparam == 0) return false;
+    const s: [*:0]const u16 = @ptrFromInt(@as(usize, @bitCast(lparam)));
+    const want = std.unicode.utf8ToUtf16LeStringLiteral("ImmersiveColorSet");
+    var i: usize = 0;
+    while (i < want.len) : (i += 1) {
+        if (s[i] != want[i]) return false; // stops at the string's own NUL before reading past it
+    }
+    return s[want.len] == 0;
+}
+
 fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.winapi) LRESULT {
     switch (msg) {
         w32.WM_DESTROY => {
@@ -1829,6 +1846,20 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             // `present` runs, USERDATA is null and we skip — the OS default suffices.)
             if (userData(Window, hwnd)) |w| w.relayout();
             return 0;
+        },
+        w32.WM_ERASEBKGND => {
+            // The window's own colour (the theme's `bg`), not the class brush: the top-level client area is prism's.
+            if (userData(Window, hwnd)) |w| return w.eraseBackground(hwnd, @ptrFromInt(wparam));
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        },
+        w32.WM_SYSCOLORCHANGE, w32.WM_THEMECHANGED => {
+            if (userData(Window, hwnd)) |w| w.systemColorsChanged();
+            return if (msg == w32.WM_THEMECHANGED) 0 else DefWindowProcW(hwnd, msg, wparam, lparam);
+        },
+        w32.WM_SETTINGCHANGE => {
+            // Many settings change; two matter here: the dark / light switch ("ImmersiveColorSet") and high contrast (SPI_SETHIGHCONTRAST).
+            if (userData(Window, hwnd)) |w| if (settingChangeIsLook(wparam, lparam)) w.systemColorsChanged();
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
         w32.WM_DPICHANGED => {
             // The window moved to a monitor with a different DPI (or the scale changed). Under PMv2 this is the ONLY notice; ignoring it
@@ -2322,7 +2353,7 @@ fn ownerDrawProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv
             var ps: PAINTSTRUCT = .{};
             const hdc = BeginPaint(hwnd, &ps);
             defer _ = EndPaint(hwnd, &ps);
-            if (data) |d| paintOwnerDraw(hwnd, hdc, d.control);
+            if (data) |d| paintOwnerDraw(hwnd, hdc, d.control, d.window);
             return 0;
         },
         w32.WM_MOUSEMOVE, w32.WM_LBUTTONDOWN, w32.WM_LBUTTONUP, w32.WM_RBUTTONDOWN, w32.WM_RBUTTONUP, w32.WM_MBUTTONDOWN, w32.WM_MBUTTONUP, w32.WM_MOUSEWHEEL, w32.WM_MOUSEHWHEEL, w32.WM_MOUSELEAVE, w32.WM_CAPTURECHANGED => {
@@ -2390,6 +2421,7 @@ fn sashForward(d: *SashData, phase: prism.PointerPhase, lparam: LPARAM) bool {
 fn sashProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.winapi) LRESULT {
     const d = userData(SashData, hwnd) orelse return DefWindowProcW(hwnd, msg, wparam, lparam);
     switch (msg) {
+        w32.WM_ERASEBKGND => return d.window.eraseBackground(hwnd, @ptrFromInt(wparam)),
         w32.WM_SETCURSOR => {
             if ((@as(usize, @bitCast(lparam)) & 0xFFFF) != w32.HTCLIENT) return DefWindowProcW(hwnd, msg, wparam, lparam);
             const sf = d.control.vtable.sash orelse return DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -2508,6 +2540,10 @@ fn scrollHostProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callcon
     // return ITS result: a veto, CDRF_* flags and a brush travel in it. The host's own frame-bar WM_HSCROLL/WM_VSCROLL (lParam 0) stay here.
     if (notify_fwd.forwardsToParent(msg, lparam)) return SendMessageW(GetParent(hwnd), msg, wparam, lparam);
     switch (msg) {
+        w32.WM_ERASEBKGND => {
+            const d = userData(ScrollHostData, hwnd) orelse return DefWindowProcW(hwnd, msg, wparam, lparam);
+            return d.window.eraseBackground(hwnd, @ptrFromInt(wparam)); // the panel behind an under-scrolled sliver: the window's colour
+        },
         w32.WM_CONTEXTMENU => {
             // Measured on real Windows (verify): a WM_CONTEXTMENU sent to this class does NOT reach its parent through `DefWindowProc`, so a
             // TableView's ListView inside a ScrollViewer would never be asked. Hand it up with its source HWND in wParam intact; the top level
@@ -2582,11 +2618,11 @@ fn scrollHostRangeInfo(content: u16, viewport: u16, pos: u16) SCROLLINFO {
 
 /// An etched rule through the middle of `rc` (already cleared to the window colour): a shadow line with a highlight line beside it,
 /// each `dpi / 96` pixels thick (at least 1), across the width (horizontal) or down the height (vertical).
-fn paintEtchedRule(hdc: HDC, rc: RECT, vertical: bool, dpi: u32) void {
+fn paintEtchedRule(hdc: HDC, rc: RECT, vertical: bool, dpi: u32, sys: *const prism.SystemColors) void {
     const t: i32 = @intCast(@max(1, (dpi + 48) / 96));
-    const sides = [2]struct { color: usize, off: i32 }{ .{ .color = w32.COLOR_BTNSHADOW, .off = -t }, .{ .color = w32.COLOR_BTNHIGHLIGHT, .off = 0 } };
+    const sides = [2]struct { color: u32, off: i32 }{ .{ .color = sys.bevel_dark, .off = -t }, .{ .color = sys.bevel_light, .off = 0 } };
     for (sides) |s| {
-        const brush = CreateSolidBrush(GetSysColor(@intCast(s.color))) orelse continue;
+        const brush = CreateSolidBrush(win32_theme.colorrefFromRgb(s.color)) orelse continue;
         defer _ = DeleteObject(brush);
         var bar = rc;
         if (vertical) {
@@ -2606,15 +2642,18 @@ fn paintEtchedRule(hdc: HDC, rc: RECT, vertical: bool, dpi: u32) void {
 /// cells sized to the client area (px / cell), renders it into a transient cell Surface, rasterizes to a
 /// top-down 32bpp DIB, and blits. Transient buffers come from `page_allocator` (Windows-only path) and are
 /// freed before returning; on OOM (or a degenerate size) it clears to the window bg and returns (no crash).
-fn paintOwnerDraw(hwnd: HWND, hdc: HDC, control: *prism.Control) void {
+fn paintOwnerDraw(hwnd: HWND, hdc: HDC, control: *prism.Control, win: *const Window) void {
     const od_font = odFontFor(dpiForWindow(hwnd));
     var rc: RECT = undefined;
     _ = GetClientRect(hwnd, &rc);
     const px = coords.sizeFromExtent(.island_px, rc.right - rc.left, rc.bottom - rc.top);
     const w_px: u32 = px.w;
     const h_px: u32 = px.h;
+    // The window's own look: its theme (the system theme, unless the author set one) over the host colours it last read.
+    const th = win32_theme.paintTheme(&win.theme, &win.sys);
+    const bg_rgb = win32_theme.backgroundRgb(th, &win.sys);
     // Always clear first (so a smaller-than-rect surface leaves a clean bg, and OOM still looks intentional).
-    if (CreateSolidBrush(GetSysColor(@intCast(w32.COLOR_BTNFACE)))) |brush| {
+    if (CreateSolidBrush(win32_theme.colorrefFromRgb(bg_rgb))) |brush| {
         _ = FillRect(hdc, &rc, brush);
         _ = DeleteObject(brush);
     }
@@ -2622,7 +2661,7 @@ fn paintOwnerDraw(hwnd: HWND, hdc: HDC, control: *prism.Control) void {
 
     // A Separator is a rule, not a cell picture: its cell render would paint the terminal theme's black behind a one-glyph line. Draw the
     // OS's etched rule on the window colour instead.
-    if (prism.Separator.fromControl(control)) |sep| return paintEtchedRule(hdc, rc, sep.orientation == .vertical, dpiForWindow(hwnd));
+    if (prism.Separator.fromControl(control)) |sep| return paintEtchedRule(hdc, rc, sep.orientation == .vertical, dpiForWindow(hwnd), &win.sys);
 
     const alloc = std.heap.page_allocator;
 
@@ -2632,9 +2671,7 @@ fn paintOwnerDraw(hwnd: HWND, hdc: HDC, control: *prism.Control) void {
         const npix_src = @as(usize, w_px) * @as(usize, h_px);
         const buf = alloc.alloc(u32, npix_src) catch return;
         defer alloc.free(buf);
-        const c: u32 = GetSysColor(@intCast(w32.COLOR_BTNFACE));
-        const bg: u32 = ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF);
-        if (img.renderSourceInto(buf, w_px, h_px, bg)) {
+        if (img.renderSourceInto(buf, w_px, h_px, bg_rgb)) {
             var bmi = BITMAPINFO{ .bmiHeader = .{ .biWidth = @intCast(w_px), .biHeight = -@as(i32, @intCast(h_px)) } };
             _ = SetDIBitsToDevice(hdc, 0, 0, w_px, h_px, 0, 0, 0, h_px, buf.ptr, &bmi, w32.DIB_RGB_COLORS);
             return;
@@ -2646,6 +2683,8 @@ fn paintOwnerDraw(hwnd: HWND, hdc: HDC, control: *prism.Control) void {
 
     var surface = prism.Surface.init(alloc, grid.w, grid.h) catch return;
     defer surface.deinit(alloc);
+    surface.theme = th; // every control in the island reads the window's theme, as it would in the host tree
+    th.fillBackground(&surface, .{ .x = 0, .y = 0, .w = grid.w, .h = grid.h }); // an unwritten cell is the theme's bg, not the palette's black
     // An island never takes the OS keyboard itself: its keys arrive at the top-level window's own key path, so a focus cue is lit exactly
     // while that window holds the keyboard (not while another window is active, nor while a native child, an EDIT or the sash, holds it).
     if (userData(OwnerDrawData, hwnd)) |d| surface.host_focused = (GetFocus() == d.window.hwnd);
@@ -2656,8 +2695,8 @@ fn paintOwnerDraw(hwnd: HWND, hdc: HDC, control: *prism.Control) void {
     const npix = @as(usize, w_px) * @as(usize, h_px);
     const pixels = alloc.alloc(u32, npix) catch return;
     defer alloc.free(pixels);
-    @memset(pixels, 0); // black behind any unwritten edge cells (rare; the bg fill already covered it)
-    _ = prism.framebuffer.rasterizeToDib(&surface, pixels, w_px, h_px, od_font, od_palette);
+    @memset(pixels, bg_rgb); // the window colour behind any edge the grid does not reach
+    _ = win32_theme.rasterizeIsland(&surface, pixels, w_px, h_px, od_font, th, &win.sys);
 
     var bmi = BITMAPINFO{
         .bmiHeader = .{
@@ -3245,6 +3284,16 @@ fn appendMenuItems(b: *MenuBuild, hmenu: HMENU, items: []const menu_mod.MenuItem
 pub const Window = struct {
     hwnd: HWND,
     hinst: HINSTANCE,
+    /// The window's theme (`setTheme`), held by value so the caller's lifetime does not matter. Until one is set it is `theme.system`: the
+    /// OS's own colours, as a VB form takes the desktop's.
+    theme: prism.Theme = prism.theme.system,
+    /// The host colours the system theme resolves to (`sys_*` roles and `.default`), read from `GetSysColor`, the dark apps mode and high
+    /// contrast at `open` and again by `systemColorsChanged`. Islands and the window background paint from it.
+    sys: prism.SystemColors = prism.theme.classic_system_colors,
+    /// The brush of the window's own background (the theme's `bg`), made on demand and remade when the theme or the host colours change.
+    bg_brush: HBRUSH = null,
+    /// The window's native children took the dark visual style at the last `applyLook`.
+    dark_levers: bool = false,
     /// Where this window's entry heap data (owner-draw, scroll-host, sash and LISTBOX-hook records) comes from and goes back to. The page
     /// allocator; a test sets the leak-checking one right after `open` to see that every teardown path frees what its realize allocated.
     heap: std.mem.Allocator = std.heap.page_allocator,
@@ -3409,15 +3458,94 @@ pub const Window = struct {
             _ = SetWindowPos(hwnd, null, fit.left, fit.top, fit.right - fit.left, fit.bottom - fit.top, w32.SWP_NOZORDER | w32.SWP_NOACTIVATE);
         }
         _ = com.initializeApartment(); // an STA for the life of the thread (`deinit` keeps it): UI Automation's `UseComThreading` providers need it, before the window can be asked for its provider
-        _ = ShowWindow(hwnd, w32.SW_SHOW);
-        _ = UpdateWindow(hwnd);
-        return .{
+        var win: Window = .{
             .hwnd = hwnd,
             .hinst = hinst,
             .dpi = dpi,
             .pixel_metrics = win32_pixel_metrics.scaledFor(dpi),
             .prev_dpi_ctx = prev_dpi_ctx,
         };
+        win.applyLook(); // the OS's colours and light / dark scheme, before the window is first seen (the title bar's flag included)
+        _ = ShowWindow(hwnd, w32.SW_SHOW);
+        _ = UpdateWindow(hwnd);
+        return win;
+    }
+
+    /// The host colours as the OS reports them now (or the test's stand-in): `GetSysColor`, high contrast and the dark apps mode.
+    fn readHostColors() prism.SystemColors {
+        if (builtin.is_test) if (test_host_colors) |h| return h;
+        return win32_theme.systemColorsFrom(GetSysColor, dm.highContrast(), dm.shouldAppsUseDark());
+    }
+
+    /// The theme islands, popups and the window background paint with: the window's own, or the system theme under high contrast.
+    fn paintLook(self: *const Window) *const prism.Theme {
+        return win32_theme.paintTheme(&self.theme, &self.sys);
+    }
+
+    /// Give the window a theme (copied: the caller's value need not outlive the call). Islands, popups and the window background paint
+    /// with it from the next paint, and the window's native levers follow its scheme: the title bar, popup menus and the controls
+    /// that take a dark visual style (`win32_darkmode`; none of it unless the OS offers it). A theme that holds no host colour
+    /// (a set theme) is unaffected by later `systemColorsChanged` calls; the system theme (the default) follows them.
+    pub fn setTheme(self: *Window, t: *const prism.Theme) void {
+        self.theme = t.*;
+        self.applyLook();
+    }
+
+    /// The OS changed its colours, its light / dark setting or its visual style (`WM_SYSCOLORCHANGE`, `WM_SETTINGCHANGE`,
+    /// `WM_THEMECHANGED`; a host with its own message loop calls this on them): the host colours are read again and the whole window
+    /// repaints from them, colours only, no measure pass.
+    pub fn systemColorsChanged(self: *Window) void {
+        self.applyLook();
+    }
+
+    /// Re-read the host colours, make the window's brush, scheme levers and children follow, and repaint everything.
+    fn applyLook(self: *Window) void {
+        // The OS's own light / dark preference only shows through while the process mode is not forced: `ShouldAppsUseDarkMode`
+        // answers the current mode (see `win32_darkmode`).
+        dm.setPreferredAppMode(.allow_dark);
+        dm.refreshPolicy();
+        self.sys = readHostColors();
+        const scheme = win32_theme.windowScheme(&self.theme, &self.sys);
+        // High contrast wins: Windows draws its own palette, and none of the dark levers would agree with it.
+        const dark = scheme == .dark and !self.sys.high_contrast;
+        dm.setPreferredAppMode(if (self.sys.high_contrast) .default else if (dark) .force_dark else .force_light);
+        dm.flushMenuThemes(); // popup menus already themed re-theme
+        dm.setTitleBar(self.hwnd, dark); // the window itself is not `allowDarkForWindow`'d: the controls that take a dark class are (`setControlTheme`)
+        const was_dark = self.dark_levers;
+        self.dark_levers = dark;
+        if (dark or was_dark) self.applyControlThemes(dark);
+        if (self.bg_brush) |b| _ = DeleteObject(b);
+        self.bg_brush = null;
+        // Every surface: the client area (erase), the islands (their pixels) and the native children.
+        _ = RedrawWindow(self.hwnd, null, null, w32.RDW_INVALIDATE | w32.RDW_ERASE | w32.RDW_ALLCHILDREN | w32.RDW_FRAME);
+    }
+
+    /// The dark (or, back to light, the default) visual style on every native child that has one (`win32_darkmode.controlClass`).
+    fn applyControlThemes(self: *Window, dark: bool) void {
+        for (self.widgets[0..self.n_widgets]) |e| self.themeEntry(e, dark);
+        if (self.tooltip_hwnd) |h| dm.setControlTheme(h, "tooltip", dark);
+    }
+
+    fn themeEntry(self: *const Window, e: WidgetEntry, dark: bool) void {
+        _ = self;
+        const kind = @tagName(e.kind);
+        dm.setControlTheme(e.hwnd, kind, dark);
+        if (e.buddy_hwnd) |b| dm.setControlTheme(b, kind, dark);
+    }
+
+    /// The brush a window's background is filled with: the theme's `bg`, made on first use.
+    fn backgroundBrush(self: *Window) HBRUSH {
+        if (self.bg_brush == null) self.bg_brush = CreateSolidBrush(win32_theme.colorrefFromRgb(win32_theme.backgroundRgb(self.paintLook(), &self.sys)));
+        return self.bg_brush;
+    }
+
+    /// `WM_ERASEBKGND` for the window itself and its panel hosts: the client area in the window's colour.
+    fn eraseBackground(self: *Window, hwnd: HWND, hdc: HDC) LRESULT {
+        var rc: RECT = undefined;
+        if (GetClientRect(hwnd, &rc) == 0) return 0;
+        const brush = self.backgroundBrush() orelse return 0;
+        _ = FillRect(hdc, &rc, brush);
+        return 1;
     }
 
     /// Close the window (destroy it ⇒ WM_DESTROY ⇒ the message loop ends). Used by a menu/command that
@@ -3591,6 +3719,7 @@ pub const Window = struct {
     fn record(self: *Window, e: WidgetEntry) void {
         self.widgets[self.n_widgets] = e;
         self.n_widgets += 1;
+        if (self.dark_levers) self.themeEntry(e, true); // a control realized into a dark window is dark from its first paint
     }
 
     /// Mark the entries from `from` as living under a host window that destroys them (`rebar_child`/`scroll_child` say which host,
@@ -6277,6 +6406,8 @@ pub const Window = struct {
             _ = DestroyWindow(h);
             self.tooltip_hwnd = null;
         }
+        if (self.bg_brush) |b| _ = DeleteObject(b);
+        self.bg_brush = null;
         releaseMeasureFont(&self.measure_ctx); // last: the window's own font, once every child that drew with it (shells included) is gone
         // The thread's COM apartment is NOT left here: it lives as long as the thread. UI Automation ties a `UseComThreading` provider to the
         // apartment it first saw, and a thread whose last window left the apartment (the count reaching zero) then re-entered it for the
@@ -8540,7 +8671,8 @@ fn vPrintClient(alloc: std.mem.Allocator, h: HWND, control: *prism.Control, w_ou
     defer _ = DeleteObject(bmp);
     const old = SelectObject(mem, bmp);
     defer _ = SelectObject(mem, old);
-    paintOwnerDraw(h, mem, control);
+    const od = userData(OwnerDrawData, h) orelse return error.NoIsland;
+    paintOwnerDraw(h, mem, control, od.window);
     const src: [*]const u32 = @ptrCast(@alignCast(bits.?));
     w_out.* = cw;
     h_out.* = ch;
@@ -8560,8 +8692,7 @@ test "Separator island: its slot is the window colour with a rule drawn across i
     var ph: i32 = 0;
     const px = try vPrintClient(testing.allocator, isl.hwnd, isl.control, &pw, &ph);
     defer testing.allocator.free(px);
-    const face_c = GetSysColor(@intCast(w32.COLOR_BTNFACE)); // 0x00BBGGRR
-    const face: u32 = ((face_c & 0xFF) << 16) | (face_c & 0xFF00) | ((face_c >> 16) & 0xFF);
+    const face: u32 = w.sys.bg; // the system theme's window colour: COLOR_BTNFACE in light, the fixed dark set when the OS apps mode is dark
     // The slot's own corners are the window colour: the island must not fill its whole slot with the cell theme's background.
     try testing.expectEqual(face, px[0] & 0xFFFFFF);
     try testing.expectEqual(face, px[@intCast(pw * ph - 1)] & 0xFFFFFF);
@@ -8574,6 +8705,256 @@ test "Separator island: its slot is the window colour with a rule drawn across i
     try testing.expect(ink);
     // No pixel of the slot is the cell theme's black.
     for (px) |p| try testing.expect(p & 0xFFFFFF != 0);
+}
+
+/// The colour most pixels of an island's paint are, and how many pixels carry `want`.
+fn vDominant(px: []const u32) struct { color: u32, count: usize } {
+    var best: u32 = 0;
+    var best_n: usize = 0;
+    for (px, 0..) |p, i| {
+        if (i > 4096) break; // a sample of the first rows is enough to find the field
+        var n: usize = 0;
+        for (px[0..@min(px.len, 4096)]) |q| {
+            if (q & 0xFFFFFF == p & 0xFFFFFF) n += 1;
+        }
+        if (n > best_n) {
+            best_n = n;
+            best = p & 0xFFFFFF;
+        }
+    }
+    return .{ .color = best, .count = best_n };
+}
+
+fn vCountColor(px: []const u32, want: u32) usize {
+    var n: usize = 0;
+    for (px) |p| {
+        if (p & 0xFFFFFF == want) n += 1;
+    }
+    return n;
+}
+
+fn vBrushColor(brush: HBRUSH) u32 { // the RGB of a solid brush, `0x00RRGGBB`
+    var lb: extern struct { style: u32, color: u32, hatch: usize } = undefined;
+    _ = GetObjectW(brush, @sizeOf(@TypeOf(lb)), &lb);
+    return win32_theme.rgbFromColorref(lb.color);
+}
+
+fn vThemedIsland(w: *Window, text: *prism.TextBlock, card: *prism.Card) !WidgetEntry {
+    _ = text;
+    try w.present(&card.control);
+    return vOwnerDraw(w) orelse error.NoIsland;
+}
+
+test "W1: an island under a set theme paints that theme's bg and fg (both ways); the window background and brush follow" {
+    test_host_colors = null;
+    var text = prism.TextBlock.init("Island ink on the theme field");
+    var card = prism.Card.init("themed", &text.control);
+    var w = try Window.open("verify island theme", 480, 320);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    w.setTheme(&prism.theme.default); // green on black
+    const isl = try vThemedIsland(&w, &text, &card);
+    var pw: i32 = 0;
+    var ph: i32 = 0;
+    const dark = try vPrintClient(testing.allocator, isl.hwnd, isl.control, &pw, &ph);
+    defer testing.allocator.free(dark);
+    try testing.expectEqual(@as(u32, 0x000000), vDominant(dark).color); // the theme's bg: black
+    try testing.expect(vCountColor(dark, 0x00AA00) > 0); // its fg: green ink (text, border)
+    try testing.expectEqual(@as(u32, 0x000000), vBrushColor(w.backgroundBrush()));
+    // The other way: a light theme on the same island, the same window.
+    w.setTheme(&prism.theme.light); // black on white
+    const light = try vPrintClient(testing.allocator, isl.hwnd, isl.control, &pw, &ph);
+    defer testing.allocator.free(light);
+    try testing.expectEqual(@as(u32, 0xAAAAAA), vDominant(light).color); // palette white
+    try testing.expect(vCountColor(light, 0x000000) > 0); // black ink
+    try testing.expectEqual(@as(u32, 0xAAAAAA), vBrushColor(w.backgroundBrush()));
+}
+
+test "W1: with no theme an island's pixels are the system colours (a fake table: light, dark apps mode, high contrast) and change after systemColorsChanged" {
+    defer test_host_colors = null;
+    var host = prism.theme.classic_system_colors;
+    host.bg = 0x336699;
+    host.fg = 0xFFEEDD;
+    test_host_colors = host;
+    var text = prism.TextBlock.init("Island ink on the system field");
+    var card = prism.Card.init("system", &text.control);
+    var w = try Window.open("verify island system", 480, 320);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    const isl = try vThemedIsland(&w, &text, &card);
+    var pw: i32 = 0;
+    var ph: i32 = 0;
+    const light = try vPrintClient(testing.allocator, isl.hwnd, isl.control, &pw, &ph);
+    defer testing.allocator.free(light);
+    try testing.expectEqual(@as(u32, 0x336699), vDominant(light).color);
+    try testing.expect(vCountColor(light, 0xFFEEDD) > 0);
+    try testing.expectEqual(@as(u32, 0x336699), vBrushColor(w.backgroundBrush()));
+    const rect_before = isl.control.rect;
+    const font_before = w.measure_ctx.font;
+
+    // Dark apps mode: the fixed dark set, reported through the same call; nothing is measured again.
+    test_host_colors = win32_theme.dark_system_colors;
+    w.systemColorsChanged();
+    const dark = try vPrintClient(testing.allocator, isl.hwnd, isl.control, &pw, &ph);
+    defer testing.allocator.free(dark);
+    try testing.expectEqual(win32_theme.dark_system_colors.bg, vDominant(dark).color);
+    try testing.expect(vCountColor(dark, win32_theme.dark_system_colors.fg) > 0);
+    try testing.expectEqual(win32_theme.dark_system_colors.bg, vBrushColor(w.backgroundBrush()));
+    try testing.expectEqual(rect_before, isl.control.rect); // colours only: no measure / arrange pass
+    try testing.expect(font_before == w.measure_ctx.font);
+
+    // High contrast: the OS palette, flagged.
+    var hc = prism.theme.classic_system_colors;
+    hc.bg = 0x000000;
+    hc.fg = 0x00FF00;
+    hc.high_contrast = true;
+    hc.scheme = .dark;
+    test_host_colors = hc;
+    w.systemColorsChanged();
+    const high = try vPrintClient(testing.allocator, isl.hwnd, isl.control, &pw, &ph);
+    defer testing.allocator.free(high);
+    try testing.expectEqual(@as(u32, 0x000000), vDominant(high).color);
+    try testing.expect(vCountColor(high, 0x00FF00) > 0);
+}
+
+test "W1: a set theme does not react to a system colour change, except that high contrast wins over it" {
+    defer test_host_colors = null;
+    var host = prism.theme.classic_system_colors;
+    test_host_colors = host;
+    var text = prism.TextBlock.init("Island ink on a set theme");
+    var card = prism.Card.init("set", &text.control);
+    var w = try Window.open("verify set theme", 480, 320);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    w.setTheme(&prism.theme.default);
+    const isl = try vThemedIsland(&w, &text, &card);
+    var pw: i32 = 0;
+    var ph: i32 = 0;
+    const before = try vPrintClient(testing.allocator, isl.hwnd, isl.control, &pw, &ph);
+    defer testing.allocator.free(before);
+    host.bg = 0x445566; // the user changed the desktop
+    host.fg = 0xCCBBAA;
+    host.accent = 0x778899;
+    test_host_colors = host;
+    w.systemColorsChanged();
+    const after = try vPrintClient(testing.allocator, isl.hwnd, isl.control, &pw, &ph);
+    defer testing.allocator.free(after);
+    try testing.expectEqualSlices(u32, before, after); // byte-identical: the theme holds no host colour
+    // High contrast is the user's accessibility setting: it wins over the author's theme.
+    host.high_contrast = true;
+    host.bg = 0x000000;
+    host.fg = 0xFFFF00;
+    test_host_colors = host;
+    w.systemColorsChanged();
+    const hc = try vPrintClient(testing.allocator, isl.hwnd, isl.control, &pw, &ph);
+    defer testing.allocator.free(hc);
+    try testing.expectEqual(@as(u32, 0x000000), vDominant(hc).color);
+    try testing.expect(vCountColor(hc, 0xFFFF00) > 0);
+    try testing.expectEqual(@as(usize, 0), vCountColor(hc, 0x00AA00)); // none of the theme's green
+}
+
+test "W1 darkmode (real Windows): available() matches the build and the ordinals; every ordinal resolves; the app-mode calls return without fault" {
+    const build = dm.buildNumber();
+    const ux = LoadLibraryA("uxtheme.dll");
+    try testing.expect(ux != null);
+    var all_present = true;
+    for ([_]u16{ dm.ord.refresh_policy, dm.ord.should_apps_use_dark, dm.ord.allow_dark_for_window, dm.ord.set_preferred_app_mode, dm.ord.flush_menu_themes }) |o| {
+        const p = GetProcAddress(ux, @ptrFromInt(@as(usize, o)));
+        std.debug.print("  uxtheme ordinal {d}: {s}\n", .{ o, if (p != null) "resolved" else "MISSING" });
+        if (p == null) all_present = false;
+    }
+    const gate = dm.gateOpen(build, dm.killSwitchSet());
+    std.debug.print("  build {d}, gate {}, ordinals {}, available() {}\n", .{ build, gate, all_present, dm.available() });
+    try testing.expectEqual(gate and all_present, dm.available());
+    if (!dm.available()) return;
+    // The two calls the app makes around a window: neither faults, in either order.
+    dm.setPreferredAppMode(.allow_dark);
+    dm.setPreferredAppMode(.default);
+    dm.flushMenuThemes();
+    dm.refreshPolicy();
+    // The OS's setting: ordinal 132 against the registry, in each mode, as measured.
+    const reg = dm.appsUseDarkRegistry() and !dm.highContrast();
+    for ([_]dm.AppMode{ .default, .allow_dark, .force_dark, .force_light }) |m| {
+        dm.setPreferredAppMode(m);
+        dm.refreshPolicy();
+        std.debug.print("  mode {s}: shouldAppsUseDark() {} (registry {})\n", .{ @tagName(m), dm.shouldAppsUseDark(), reg });
+    }
+    dm.setPreferredAppMode(.allow_dark);
+    dm.refreshPolicy();
+    try testing.expectEqual(reg, dm.shouldAppsUseDark());
+    dm.setPreferredAppMode(.default);
+}
+
+test "W1 darkmode (real Windows): a dark theme sets the title-bar flag, a light one clears it; the system theme follows the OS apps mode" {
+    defer test_host_colors = null;
+    test_host_colors = null;
+    var w = try Window.open("verify dark title", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    if (!dm.available()) return error.SkipZigTest;
+    std.debug.print("  system theme: scheme {s}, registry dark {}, title bar reads {?}\n", .{ @tagName(w.sys.scheme), dm.appsUseDarkRegistry(), dm.readTitleBar(w.hwnd) });
+    // No theme: the OS's own scheme.
+    try testing.expectEqual(dm.appsUseDarkRegistry() and !dm.highContrast(), w.sys.scheme == .dark);
+    try testing.expectEqual(@as(?bool, w.sys.scheme == .dark and !w.sys.high_contrast), dm.readTitleBar(w.hwnd));
+    // A dark theme on a light OS or a dark one: dark. A light theme: light.
+    w.setTheme(&prism.theme.default);
+    try testing.expectEqual(@as(?bool, true), dm.readTitleBar(w.hwnd));
+    w.setTheme(&prism.theme.light);
+    try testing.expectEqual(@as(?bool, false), dm.readTitleBar(w.hwnd));
+    var forced = prism.theme.light;
+    forced.native_hints.scheme = .dark; // the author's override wins over the colours
+    w.setTheme(&forced);
+    try testing.expectEqual(@as(?bool, true), dm.readTitleBar(w.hwnd));
+    // Back to the system theme: the OS's again.
+    w.setTheme(&prism.theme.system);
+    try testing.expectEqual(@as(?bool, w.sys.scheme == .dark), dm.readTitleBar(w.hwnd));
+}
+
+/// The colour at the centre of a native child's own paint, `0x00RRGGBB`, taken after the OS has repainted it.
+fn vFaceOf(h: HWND) !u32 {
+    vRepaint(h);
+    vPump(150);
+    var cw: i32 = 0;
+    const px = try vCaptureClient(testing.allocator, h, &cw);
+    defer testing.allocator.free(px);
+    const ch: i32 = @intCast(px.len / @as(usize, @intCast(cw)));
+    return px[@intCast(@divTrunc(ch, 6) * cw + @divTrunc(cw, 2))] & 0xFFFFFF; // an upper-middle point: face, not the label
+}
+
+fn vLuma(rgb: u32) u32 {
+    return (299 * ((rgb >> 16) & 0xFF) + 587 * ((rgb >> 8) & 0xFF) + 114 * (rgb & 0xFF)) / 1000;
+}
+
+test "W1 darkmode (real Windows): a dark theme gives a native push button the dark visual style, a light theme the light one, both on a live window and on a control realized after" {
+    defer test_host_colors = null;
+    test_host_colors = null;
+    if (!dm.available()) return error.SkipZigTest;
+    var btn = prism.Button.init("Run", &.{});
+    var w = try Window.open("verify dark button", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    w.setTheme(&prism.theme.default); // dark BEFORE the control exists: `record` applies the class
+    try w.present(&btn.control);
+    const h = vWidget(&w, .button);
+    const dark_face = try vFaceOf(h);
+    std.debug.print("  button face, dark theme: 0x{x:0>6} (luma {d})\n", .{ dark_face, vLuma(dark_face) });
+    w.setTheme(&prism.theme.light); // the walk resets it on a live control
+    const light_face = try vFaceOf(h);
+    std.debug.print("  button face, light theme: 0x{x:0>6} (luma {d})\n", .{ light_face, vLuma(light_face) });
+    try testing.expect(vLuma(dark_face) < 90);
+    try testing.expect(vLuma(light_face) > 200);
+    w.setTheme(&prism.theme.default); // and back: a live control goes dark
+    try testing.expect(vLuma(try vFaceOf(h)) < 90);
 }
 
 test "StatusBar: the bar draws with the font the layout measured with, and a .fit part holds its text without clipping it (01M8QEP4K item 10)" {
