@@ -19,6 +19,10 @@ int32_t       prism_tableview_on_cell_invoke(PrismControl* c, prism_cell_fn fn);
  * table with the DATA row (or PRISM_ROW_NONE) and a point a menu can open at. One per control; registering
  * replaces, NULL clears it (the request then continues outward and the platform keeps its default). */
 int32_t       prism_tableview_on_context(PrismControl* c, prism_row_context_fn fn);
+/* Part styles (A1): column `col`'s data cells and the header row take fg/bg (prism_color, 0 = unset). PRISM_ERR_ARG for a
+ * column past the last or a byte that is not a colour. Row style over both: prism_control_on_row_style. */
+int32_t       prism_tableview_set_column_style(PrismControl* c, uint32_t col, uint8_t fg, uint8_t bg);
+int32_t       prism_tableview_set_header_style(PrismControl* c, uint8_t fg, uint8_t bg);
 int32_t       prism_tableview_set_row_cursor(PrismControl* c, uint32_t row_index);   /* a DISPLAY position (sorted order), not a data row; PRISM_ERR_ARG if out of range */
 int32_t       prism_tableview_click_header(PrismControl* c, uint32_t col_index);     /* toggle/activate sort on that column; PRISM_ERR_ARG if out of range */
 /* Route one key through the control's own on_keystroke: Up/Down move the row cursor, Left/Right the column

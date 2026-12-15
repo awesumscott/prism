@@ -19,7 +19,7 @@ public readonly record struct CellButton(uint Row, uint Col, string Label, ushor
 // HAND ADAPTER (class C, 01M1SZMYSK; control columns 01M28J533) from src/cabi/spec.zig's FROZEN tableview
 // entry — `init` needs an allocator (like List/TreeView). Cells cross as a FLAT row-major array
 // (rows.Length * columns.Length); cell buttons cross as a flat (row, col)-keyed descriptor array.
-public sealed class TableView : Control, ICellInvoked, IRowContext
+public sealed class TableView : RowControl, ICellInvoked, IRowContext
 {
     private Action<TableView, int?, ushort, ushort>? _context;
     private Action<TableView, uint, uint>? _cellInvoked;
@@ -132,6 +132,21 @@ public sealed class TableView : Control, ICellInvoked, IRowContext
     }
 
     void ICellInvoked.RaiseCellInvoked(uint row, uint col) => _cellInvoked?.Invoke(this, row, col);
+
+    /// <summary>The data cells of column <paramref name="col"/> take these colours over the table's own style and
+    /// under <see cref="RowControl.RowStyle"/> (<see cref="Color.Default"/> leaves a field unset).</summary>
+    public void SetColumnStyle(uint col, Color foreground = Color.Default, Color background = Color.Default)
+    {
+        Tree.CheckThread();
+        PrismException.ThrowIfError(NativeMethods.prism_tableview_set_column_style(Handle, col, (byte)foreground, (byte)background));
+    }
+
+    /// <summary>The header row's own colours.</summary>
+    public void SetHeaderStyle(Color foreground = Color.Default, Color background = Color.Default)
+    {
+        Tree.CheckThread();
+        PrismException.ThrowIfError(NativeMethods.prism_tableview_set_header_style(Handle, (byte)foreground, (byte)background));
+    }
 
     public void SetRowCursor(uint rowIndex)
     {

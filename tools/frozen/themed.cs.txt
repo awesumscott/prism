@@ -1,0 +1,6 @@
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_themed_new(nint t, nint child, byte theme);
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_themed_new_colors(nint t, nint child, byte* colors, nuint n);
+

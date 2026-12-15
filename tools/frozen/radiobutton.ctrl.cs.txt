@@ -31,11 +31,6 @@ public sealed class RadioButton : Control, IUInt32Changed
         }
     }
 
-    public Color Foreground
-    {
-        set { Tree.CheckThread(); PrismException.ThrowIfError(NativeMethods.prism_radiobutton_set_fg(Handle, (byte)value)); }
-    }
-
     /// <summary>Fires with the selected index when THIS radio becomes selected (not on deselect).</summary>
     public event Action<RadioButton, uint>? Changed
     {

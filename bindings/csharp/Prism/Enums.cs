@@ -11,6 +11,30 @@ public enum ClipboardResult
     Sent,
 }
 
+/// <summary>A control's frame affordance override (<see cref="Controls.Control.Elevation"/>). The wire byte is 0 for unset,
+/// then flat, raised, recessed (prism_elevation).</summary>
+public enum Elevation : byte
+{
+    /// <summary>Unset: the control type's own default (a button raised, a text field recessed, a group box flat).</summary>
+    Default = 0,
+    Flat = 1,
+    Raised = 2,
+    Recessed = 3,
+}
+
+/// <summary>What the copy chord does on a List, TableView or TreeView (<see cref="Controls.RowControl.Copy"/>).</summary>
+public enum CopyMode : byte
+{
+    /// <summary>The control's built-in text for the selection.</summary>
+    Selection = 0,
+    /// <summary>The control does not handle the chord; the key goes on as any unclaimed key.</summary>
+    Off = 1,
+}
+
+/// <summary>An appearance override: <see cref="Color.Default"/> and <see cref="Elevation.Default"/> leave a field unset.
+/// What a <see cref="Controls.RowControl.RowStyle"/> callback returns for a row.</summary>
+public readonly record struct Style(Color Foreground = Color.Default, Color Background = Color.Default, Elevation Elevation = Elevation.Default);
+
 /// <summary>TileBox's own axis enum (tile_box.zig's `Orientation`) — a DISTINCT wire encoding from
 /// <see cref="Orientation"/> above (reversed ordinals: Horizontal=0, Vertical=1), so it needs its own
 /// C# type rather than reusing <see cref="Orientation"/> the way ScrollBar/Separator do.</summary>

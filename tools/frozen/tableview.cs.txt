@@ -10,6 +10,12 @@
     public static partial int prism_tableview_on_context(nint c, delegate* unmanaged[Cdecl]<nint, uint, ushort, ushort, nint, void> fn);
 
     [LibraryImport(LibraryName)]
+    public static partial int prism_tableview_set_column_style(nint c, uint col, byte fg, byte bg);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_tableview_set_header_style(nint c, byte fg, byte bg);
+
+    [LibraryImport(LibraryName)]
     public static partial int prism_tableview_set_row_cursor(nint c, uint rowIndex);
 
     [LibraryImport(LibraryName)]

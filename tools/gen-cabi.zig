@@ -1001,6 +1001,11 @@ pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
         \\    // New in ABI minor 7 (01M8XMBKFP): TableView's context hook (`prism_tableview_on_context`); the
         \\    // library's `on_context` is `cabi.tableContextTrampoline`, which reads this slot at fire time.
         \\    row_context_cb: ?cabi.PrismRowContextFn = null,
+        \\    // New in ABI minor 3 (5.3, A1): the row-style, copy-writer and on_copied hooks of the three list kinds
+        \\    // (`prism_control_on_row_style` / `_on_copy` / `_on_copied`); the library hooks are `cabi.*Trampoline`s.
+        \\    row_style_cb: ?cabi.PrismRowStyleFn = null,
+        \\    copy_cb: ?cabi.PrismCopyFn = null,
+        \\    copied_cb: ?cabi.PrismCopiedFn = null,
         \\    eval_cb: ?cabi.PrismEvalFn = null,
         \\    // Repl's popup seam (c-abi.md §9b): `strlist_cb` parallels `eval_cb`'s pattern (a §4a PrismStrSink
         \\    // instead of an out-buffer); `complete_cb` is a SEPARATE prism_eval_fn slot from `eval_cb` (on_complete
@@ -1788,7 +1793,7 @@ pub fn writeNativeMethodsGenerated(alloc: std.mem.Allocator) ![]u8 {
 // — see BUG-F's closing report for the exact rename list).
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════
 
-const HYBRID_CONTROLS = [_][]const u8{ "tag", "propertygrid", "completionpopup", "statusbar", "image" };
+const HYBRID_CONTROLS = [_][]const u8{ "tag", "propertygrid", "completionpopup", "statusbar", "image", "tabcontrol" };
 fn isHybridControl(name: []const u8) bool {
     for (HYBRID_CONTROLS) |n| {
         if (std.mem.eql(u8, n, name)) return true;

@@ -1,0 +1,6 @@
+/* A scope over one child (c-abi.md §9k): everything under it draws with the palette, an outer theme's non-colour
+ * fields kept, and a control's own style still wins inside. `theme` is a prism_theme preset (its eight colours);
+ * _new_colors takes `colors[8]` as prism_color values in prism_color_token order (bg, fg, accent, danger, hover,
+ * border, bevel_light, bevel_dark), n must be PRISM_PIXEL_COLORS (8). A garbage tag or colour is NULL + PRISM_ERR_ARG. */
+PrismControl* prism_themed_new(PrismTree* t, PrismControl* child, uint8_t theme);
+PrismControl* prism_themed_new_colors(PrismTree* t, PrismControl* child, const uint8_t* colors, size_t n);

@@ -122,7 +122,9 @@ public sealed class PrismTree : IDisposable
     {
         CheckThread(); // R1: disposal is checked INSIDE CheckThread now (01M1TAHM6C) -- no separate call needed
         if (Root is null) throw new InvalidOperationException("PrismTree.Root must be set before Layout.");
-        PrismException.ThrowIfError(NativeMethods.prism_tree_layout(Handle, Root.Handle, w, h));
+        int status = NativeMethods.prism_tree_layout(Handle, Root.Handle, w, h);
+        RethrowIfParked(); // a row-style hook fires while the tree draws (A1): rethrow a parked exception before the status
+        PrismException.ThrowIfError(status);
         _lastHeight = h;
     }
 
@@ -220,7 +222,9 @@ public sealed class PrismTree : IDisposable
         CheckThread();
         if (Root is null) throw new InvalidOperationException("PrismTree.Root must be set before LayoutPixels.");
         PixelGeneration++;
-        PrismException.ThrowIfError(NativeMethods.prism_tree_layout_px(Handle, Root.Handle, width, height, (byte)theme));
+        int status = NativeMethods.prism_tree_layout_px(Handle, Root.Handle, width, height, (byte)theme);
+        RethrowIfParked(); // a row-style hook fires while the tree draws (A1)
+        PrismException.ThrowIfError(status);
     }
 
     /// <summary><see cref="LayoutPixels(ushort, ushort, PrismTheme)"/> with the host's OWN palette, box
@@ -266,7 +270,9 @@ public sealed class PrismTree : IDisposable
             o.ScrollbarThick = m.ScrollbarThick;
         }
 
-        PrismException.ThrowIfError(NativeMethods.prism_tree_layout_px_opts(Handle, Root.Handle, width, height, &o));
+        int status = NativeMethods.prism_tree_layout_px_opts(Handle, Root.Handle, width, height, &o);
+        RethrowIfParked(); // a row-style hook fires while the tree draws (A1)
+        PrismException.ThrowIfError(status);
     }
 
     /// <summary>One incremental frame over the last <see cref="LayoutPixels"/>'d root — the pixel twin

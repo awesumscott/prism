@@ -534,6 +534,12 @@ internal static unsafe partial class NativeMethods
     public static partial int prism_tableview_on_context(nint c, delegate* unmanaged[Cdecl]<nint, uint, ushort, ushort, nint, void> fn);
 
     [LibraryImport(LibraryName)]
+    public static partial int prism_tableview_set_column_style(nint c, uint col, byte fg, byte bg);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_tableview_set_header_style(nint c, byte fg, byte bg);
+
+    [LibraryImport(LibraryName)]
     public static partial int prism_tableview_set_row_cursor(nint c, uint rowIndex);
 
     [LibraryImport(LibraryName)]
@@ -574,6 +580,12 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName)]
     public static partial int prism_contextmenu_close_submenu(nint c);
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_themed_new(nint t, nint child, byte theme);
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_themed_new_colors(nint t, nint child, byte* colors, nuint n);
 
 }
 

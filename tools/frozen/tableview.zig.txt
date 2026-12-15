@@ -198,6 +198,31 @@ pub export fn prism_tableview_on_context(c: ?*cabi.PrismControl, fn_: ?cabi.Pris
     return cabi.PRISM_OK;
 }
 
+/// The data cells of column `col` take `fg`/`bg` (`prism_color`, 0 = unset) over the table's own style and under its row
+/// style (`Column.style`, A1). `col` past the last column or a byte that is not a colour is PRISM_ERR_ARG; nothing is written.
+pub export fn prism_tableview_set_column_style(c: ?*cabi.PrismControl, col: u32, fg: u8, bg: u8) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    const b = node.bodyOf(.tableview) orelse return cabi.PRISM_ERR_KIND;
+    if (col >= b.columns.len) return cabi.PRISM_ERR_ARG;
+    const f = cabi.colorArg(fg) catch return cabi.PRISM_ERR_ARG;
+    const g = cabi.colorArg(bg) catch return cabi.PRISM_ERR_ARG;
+    // `columns` was allocated from the tree's arena at construction (above), so it is writable storage behind a const slice.
+    const cols: []prism.Column = @constCast(b.columns);
+    cols[col].style = .{ .fg = f, .bg = g };
+    node.control().invalidate(.visual);
+    return cabi.PRISM_OK;
+}
+/// The header row's own `fg`/`bg` (`prism_color`, 0 = unset), `TableView.header_style` (A1).
+pub export fn prism_tableview_set_header_style(c: ?*cabi.PrismControl, fg: u8, bg: u8) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    const b = node.bodyOf(.tableview) orelse return cabi.PRISM_ERR_KIND;
+    const f = cabi.colorArg(fg) catch return cabi.PRISM_ERR_ARG;
+    const g = cabi.colorArg(bg) catch return cabi.PRISM_ERR_ARG;
+    b.header_style = .{ .fg = f, .bg = g };
+    node.control().invalidate(.visual);
+    return cabi.PRISM_OK;
+}
+
 pub export fn prism_tableview_set_row_cursor(c: ?*cabi.PrismControl, row_index: u32) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.tableview) orelse return cabi.PRISM_ERR_KIND;

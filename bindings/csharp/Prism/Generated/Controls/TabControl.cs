@@ -7,7 +7,9 @@ namespace Prism.Controls;
 public readonly record struct TabPage(string Title, Control Content);
 
 // GENERATED (c-abi.md §12) from src/cabi/spec.zig's tabcontrol entry.
-public sealed class TabControl : Control
+// TabControl also carries a HAND export beside this mechanical entry (spec.zig's module doc
+// comment) -- see bindings/csharp/Prism/Controls/TabControl.Extra.cs for that half.
+public sealed partial class TabControl : Control
 {
     private UIntSignal? _bound;
 
