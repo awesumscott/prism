@@ -111,6 +111,8 @@ Design: desktop-host.md. Why: a prism program that shows a framebuffer (the FPGA
 - [c] `01M9VJ85Y` G3: The UIA snapshot and map carry the radio group host and set position (replaces U1's synthesized Group) #prism #a11y
   \### G3: The UIA snapshot and map carry the host and the set position
 - [c] [`01M9VJ860`](#01M9VJ8606QKKTCNN5PAKQDNQQ) G4: Win32 native: the group box precedes its members in z-order; WS_GROUP follows the group key
+- [ ] `01M9VPQDG` UIA Text pattern (ITextProvider/ITextRangeProvider) for Console, Repl, TextArea and TextInput, so a screen reader reads by line/word and follows the caret #prism #a11y #win32
+  From U3 (2026-12-14): Console and Repl expose their scrollback as one read-only Value on a Document (VTable.semanticText); there is no…
 
 ## prism C ABI + C# bindings — author prism programs from C# over a shared library built from the Zig tree  (01M8QEP47)
 Design: c-abi.md; contract: include/prism_c.h. Slice 1 = five controls end to end (TextBlock, Button, Checkbox, StackPanel, Border) + four…
