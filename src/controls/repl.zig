@@ -161,17 +161,25 @@ pub fn ReplTyped(
             .native = .owner_draw,
             .semanticText = semanticTextFn,
             .semanticCaret = semanticCaretFn,
+            .semanticScroll = semanticScrollFn,
         };
 
+        /// The caret is the input row's: see `Console.documentCaret`.
         fn semanticCaretFn(c: *const Control) core.SemanticCaret {
             const self: *const Self = @fieldParentPtr("control", c);
-            return self.console.scrollbackCaret(self.console.control.rect.h);
+            return self.console.documentCaret(self.console.control.rect.h);
         }
 
-        /// The scrollback (its own console's), for a screen reader: see `Console.writeScrollback`.
+        fn semanticScrollFn(c: *Control, offset: usize, align_top: bool) void {
+            const self: *Self = @fieldParentPtr("control", c);
+            self.console.scrollIntoView(offset, align_top, self.console.control.rect.h);
+            c.invalidate(.visual);
+        }
+
+        /// The scrollback and the input row (its own console's), for a screen reader: see `Console.writeDocument`.
         fn semanticTextFn(c: *const Control, w: *std.Io.Writer) std.Io.Writer.Error!void {
             const self: *const Self = @fieldParentPtr("control", c);
-            return self.console.writeScrollback(w);
+            return self.console.writeDocument(w);
         }
 
         pub fn init() Self {
@@ -1315,4 +1323,69 @@ test "Repl: a composition reaches the embedded Console's input row, is drawn the
     try testing.expectEqualStrings("", r.console.inputSlice());
     _ = r.control.keystroke(Keystroke.key(.arrow_up)); // history navigation the Console never sees
     try testing.expect(!r.console.preedit.active());
+}
+
+fn docOf(r: anytype, buf: *[256]u8) ![]const u8 {
+    var w: std.Io.Writer = .fixed(buf);
+    try r.control.vtable.semanticText.?(&r.control, &w);
+    return w.buffered();
+}
+
+test "Repl: the document is the scrollback then the prompt and the typed input, with the caret and selection at the input cursor" {
+    var r = Repl.init();
+    r.console.prompt = "% ";
+    r.console.appendLine("ok");
+    r.control.rect = .{ .x = 0, .y = 0, .w = 20, .h = 5 };
+    r.console.control.rect = r.control.rect;
+    var buf: [256]u8 = undefined;
+    try testing.expectEqualStrings("ok\n% ", try docOf(&r, &buf)); // an empty input: the prompt row
+    var sc = r.control.vtable.semanticCaret.?(&r.control);
+    try testing.expectEqual(@as(usize, 5), sc.caret);
+    for ("hey") |ch| _ = r.control.keystroke(Keystroke.char(ch));
+    try testing.expectEqualStrings("ok\n% hey", try docOf(&r, &buf)); // what a reader follows as it is typed
+    sc = r.control.vtable.semanticCaret.?(&r.control);
+    try testing.expectEqual(@as(usize, 8), sc.caret);
+    try testing.expectEqual(sc.caret, sc.anchor);
+    _ = r.control.keystroke(Keystroke.key(.arrow_left));
+    _ = r.control.keystroke(Keystroke.key(.arrow_left));
+    sc = r.control.vtable.semanticCaret.?(&r.control);
+    try testing.expectEqual(@as(usize, 6), sc.caret); // between "h" and "e"
+    r.console.ed.caret = 0; // a selection over "h" (the field has no shifted key; a host or a click sets it)
+    r.console.ed.anchor = 1;
+    sc = r.control.vtable.semanticCaret.?(&r.control);
+    try testing.expectEqual(@as(usize, 5), sc.caret);
+    try testing.expectEqual(@as(usize, 6), sc.anchor);
+    // an open partial line is a row of its own before the input row
+    r.console.append("par");
+    try testing.expectEqualStrings("ok\npar\n% hey", try docOf(&r, &buf));
+    sc = r.control.vtable.semanticCaret.?(&r.control);
+    try testing.expectEqual(@as(usize, 9), sc.caret); // the selection is still "h": caret before it, anchor after
+    try testing.expectEqual(@as(usize, 10), sc.anchor);
+    // the scrollback lines drawn are the one committed line; the input row is the bottom row of the control, the partial line is not drawn
+    try testing.expectEqual(@as(usize, 1), sc.view_rows.?);
+    try testing.expectEqual(@as(usize, 4), sc.tail_row.?);
+    try testing.expect(sc.live);
+    var up = Repl.init();
+    up.console.appendLine("a");
+    up.console.appendLine("b");
+    up.console.control.rect = r.control.rect;
+    up.control.rect = r.control.rect;
+    up.console.scrollUp(1);
+    const usc = up.control.vtable.semanticCaret.?(&up.control);
+    try testing.expectEqual(@as(usize, 1), usc.view_rows.?); // "a" only: "b" is below the view
+    try testing.expectEqual(@as(usize, 4), usc.tail_row.?); // the input row is still drawn on the bottom row
+}
+
+test "Repl: semanticScroll scrolls the scrollback, and the input row's offset is the bottom" {
+    var r = Repl.init();
+    for ([_][]const u8{ "a", "b", "c", "d", "e", "f" }) |l| r.console.appendLine(l);
+    r.console.control.rect = .{ .x = 0, .y = 0, .w = 20, .h = 3 }; // two scrollback rows and the input row
+    r.control.rect = r.console.control.rect;
+    r.control.vtable.semanticScroll.?(&r.control, 0, true);
+    try testing.expectEqual(@as(usize, 0), r.control.vtable.semanticCaret.?(&r.control).view);
+    r.control.vtable.semanticScroll.?(&r.control, 4, true); // "c" first
+    try testing.expectEqual(@as(usize, 4), r.control.vtable.semanticCaret.?(&r.control).view);
+    r.control.vtable.semanticScroll.?(&r.control, 1000, true); // the input row
+    try testing.expectEqual(@as(usize, 0), r.console.scroll_up);
+    try testing.expectEqual(@as(usize, 8), r.control.vtable.semanticCaret.?(&r.control).view); // "e" "f"
 }

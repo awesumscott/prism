@@ -14880,6 +14880,7 @@ test "uia text: a client reads a Console by line and word, moves a TextArea's ca
             try testing.expectEqual(com.S_OK, tdoc.?.vtbl.Select(tdoc.?));
             try testing.expectEqual(@as(usize, 12), self.fx.name.ed.caret);
             try testing.expectEqual(@as(?usize, 0), self.fx.name.ed.anchor);
+            try testing.expectEqual(com.S_OK, tdoc.?.vtbl.ScrollIntoView(tdoc.?, 1)); // a one-line field cannot scroll its text; it is shown, so nothing to do
 
             // ── a password field has no Text pattern, and says so ──
             const secret = try uiaMust(ui, top.?, "Secret");
@@ -14903,6 +14904,291 @@ test "uia text: a client reads a Console by line and word, moves a TextArea's ca
         }
     };
     var job = Job{ .fx = &fx, .win = &w, .sink = &sink, .hwnd = isl.hwnd };
+    try uiaOnWorker(&job);
+}
+
+/// The text of the first visible range of `tp` (the rows the control shows).
+fn uiaVisibleText(tp: *com.IUIAutomationTextPattern, buf: []u8) ![]const u8 {
+    var vis: ?*com.IUIAutomationTextRangeArray = null;
+    try testing.expectEqual(com.S_OK, tp.vtbl.GetVisibleRanges(tp, &vis));
+    defer com.release(vis.?);
+    var n: i32 = 0;
+    try testing.expectEqual(com.S_OK, vis.?.vtbl.get_Length(vis.?, &n));
+    try testing.expectEqual(@as(i32, 1), n);
+    var one: ?*com.IUIAutomationTextRange = null;
+    try testing.expectEqual(com.S_OK, vis.?.vtbl.GetElement(vis.?, 0, &one));
+    defer com.release(one.?);
+    return uiaRangeText(one.?, buf);
+}
+
+/// A paragraph of numbered words (it wraps in any window), then one numbered line per row.
+const uia_para = "w00 w01 w02 w03 w04 w05 w06 w07 w08 w09 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 w32 w33 w34 w35 w36 w37 w38 w39";
+const uia_wrapped_text = uia_para ++ "\nL01\nL02\nL03\nL04\nL05\nL06\nL07\nL08\nL09\nL10\nL11\nL12\nL13\nL14\nL15\nL16\nL17\nL18\nL19\nL20\nL21\nL22\nL23\nL24\nL25\nL26\nL27\nL28\nL29\nL30";
+
+test "uia text: a client reads a wrapped TextArea by screen row, and ScrollIntoView changes the visible range" {
+    var notes = prism.TextArea.init();
+    notes.control.name = "Wrapped";
+    try notes.setText(uia_wrapped_text);
+    var ring_items = [_]*prism.Control{&notes.control};
+    var ring = prism.FocusRing.init(&ring_items);
+    var w = try Window.open("verify uia wrapped", 520, 380);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    var inner = [_]*prism.Control{&notes.control};
+    const cols = [_]prism.Track{.{ .star = 1 }};
+    const rows = [_]prism.Track{.{ .fixed = 6 }}; // a few rows tall: the text is far taller, so the area scrolls
+    const place = [_]prism.GridPos{.{}};
+    var grid = try prism.Grid.init(&cols, &rows, &inner, &place);
+    var card = prism.Card.init("Wrapped text", &grid.control);
+    var outer = [_]*prism.Control{&card.control};
+    var root = prism.StackPanel.init(&outer);
+    const isl = try uiaOpenIsland(&w, &root.control, &ring);
+    const Job = struct {
+        hwnd: HWND,
+
+        fn run(self: *@This()) !void {
+            const ui = try UiaClient.open();
+            defer ui.close();
+            var top: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, self.hwnd, &top));
+            defer com.release(top.?);
+            var buf: [2048]u8 = undefined;
+            var buf2: [2048]u8 = undefined;
+            var moved: i32 = 0;
+            const el = try uiaMust(ui, top.?, "Wrapped");
+            defer com.release(el);
+            const tp = uiaPattern(com.IUIAutomationTextPattern, el, uia_pat.text, &com.IID_IUIAutomationTextPattern) orelse return error.NoText;
+            defer com.release(tp);
+            var doc: ?*com.IUIAutomationTextRange = null;
+            try testing.expectEqual(com.S_OK, tp.vtbl.get_DocumentRange(tp, &doc));
+            defer com.release(doc.?);
+            try testing.expectEqualStrings(uia_wrapped_text, try uiaRangeText(doc.?, &buf));
+
+            // ── the Line unit is the screen row: the first one stops inside the paragraph, at a soft break, with no newline ──
+            const first = try uiaCollapsed(doc.?);
+            defer com.release(first);
+            try testing.expectEqual(com.S_OK, first.vtbl.ExpandToEnclosingUnit(first, uia_unit.line));
+            const row0 = try std.testing.allocator.dupe(u8, try uiaRangeText(first, &buf));
+            defer std.testing.allocator.free(row0);
+            try testing.expect(row0.len > 0 and row0.len < uia_para.len); // a row, not the whole paragraph
+            try testing.expect(std.mem.startsWith(u8, uia_para, row0));
+            try testing.expect(std.mem.indexOfScalar(u8, row0, '\n') == null);
+            try testing.expectEqual(com.S_OK, first.vtbl.Move(first, uia_unit.line, 1, &moved));
+            try testing.expectEqual(@as(i32, 1), moved);
+            const row1 = try std.testing.allocator.dupe(u8, try uiaRangeText(first, &buf));
+            defer std.testing.allocator.free(row1);
+            try testing.expect(row1.len > 0 and std.mem.startsWith(u8, uia_para[row0.len..], row1));
+            try testing.expect(std.mem.indexOfScalar(u8, row1, '\n') == null);
+
+            // the area starts scrolled to the caret at the end; rows above the view have no box, so show the start first
+            const home = try uiaCollapsed(doc.?);
+            defer com.release(home);
+            try testing.expectEqual(com.S_OK, home.vtbl.ScrollIntoView(home, 1));
+            vPump(100);
+            // one box per row: the two rows are two boxes, the second lower, and a point on the second finds the second row
+            try testing.expectEqual(com.S_OK, first.vtbl.MoveEndpointByUnit(first, 0, uia_unit.line, -1, &moved)); // Start back one row: rows 0 and 1
+            try testing.expectEqualStrings(uia_para[0 .. row0.len + row1.len], try uiaRangeText(first, &buf));
+            var rects: ?*com.SAFEARRAY = null;
+            try testing.expectEqual(com.S_OK, first.vtbl.GetBoundingRectangles(first, &rects));
+            var rv: [32]f64 = undefined;
+            const got = com.takeDoubles(rects.?, &rv);
+            try testing.expectEqual(@as(usize, 8), got.len);
+            try testing.expect(got[5] > got[1] and got[2] > 0 and got[6] > 0);
+            var at: ?*com.IUIAutomationTextRange = null;
+            try testing.expectEqual(com.S_OK, tp.vtbl.RangeFromPoint(tp, .{ .x = @as(i32, @intFromFloat(got[4])) + 2, .y = @as(i32, @intFromFloat(got[5] + got[7] / 2)) }, &at));
+            defer com.release(at.?);
+            try testing.expectEqual(com.S_OK, at.?.vtbl.ExpandToEnclosingUnit(at.?, uia_unit.line));
+            try testing.expectEqualStrings(row1, try uiaRangeText(at.?, &buf));
+
+            // ── ScrollIntoView: a row far down at the top, then the first row at the top, then a row at the bottom ──
+            const far = try uiaCollapsed(doc.?);
+            defer com.release(far);
+            try testing.expectEqual(com.S_OK, far.vtbl.Move(far, uia_unit.line, 9999, &moved));
+            try testing.expectEqual(com.S_OK, far.vtbl.Move(far, uia_unit.line, -20, &moved)); // L11 (30 numbered rows; the last is L30)
+            try testing.expectEqual(com.S_OK, far.vtbl.ExpandToEnclosingUnit(far, uia_unit.line));
+            try testing.expectEqualStrings("L11\n", try uiaRangeText(far, &buf));
+            try testing.expectEqual(com.S_OK, far.vtbl.ScrollIntoView(far, 1));
+            vPump(100);
+            try testing.expect(std.mem.startsWith(u8, try uiaVisibleText(tp, &buf), "L11\n"));
+            try testing.expectEqual(com.S_OK, home.vtbl.ScrollIntoView(home, 1));
+            vPump(100);
+            const shown0 = try std.testing.allocator.dupe(u8, try uiaVisibleText(tp, &buf));
+            defer std.testing.allocator.free(shown0);
+            try testing.expect(std.mem.startsWith(u8, shown0, row0)); // back at the start of the paragraph
+            try testing.expectEqual(com.S_OK, far.vtbl.ScrollIntoView(far, 0)); // L11 at the bottom
+            vPump(100);
+            const shown1 = try uiaVisibleText(tp, &buf2);
+            try testing.expect(std.mem.endsWith(u8, shown1, "L11\n"));
+            try testing.expect(!std.mem.eql(u8, shown0, shown1)); // the visible range moved
+            try testing.expect(std.mem.indexOf(u8, shown1, "L12") == null);
+        }
+    };
+    var job = Job{ .hwnd = isl.hwnd };
+    try uiaOnWorker(&job);
+}
+
+test "uia text: a client follows a Repl's typing and reads its geometry: the input row has its box and a point, the undrawn partial line none, and ScrollIntoView scrolls a Repl and a Console" {
+    var shell = prism.Repl.init();
+    shell.control.name = "Shell";
+    shell.console.prompt = "% ";
+    var log = prism.Console.init();
+    log.control.name = "Output";
+    var nb: [8]u8 = undefined;
+    for (0..10) |i| {
+        shell.console.appendLine(std.fmt.bufPrint(&nb, "r{d:0>2}", .{i}) catch "");
+        log.appendLine(std.fmt.bufPrint(&nb, "c{d:0>2}", .{i}) catch "");
+    }
+    shell.console.append("par"); // an open partial line: never drawn
+    var ring_items = [_]*prism.Control{&shell.control};
+    var ring = prism.FocusRing.init(&ring_items);
+    var w = try Window.open("verify uia repl", 520, 380);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    var inner = [_]*prism.Control{ &shell.control, &log.control };
+    const cols = [_]prism.Track{.{ .star = 1 }};
+    const rows = [_]prism.Track{ .{ .fixed = 5 }, .{ .fixed = 5 } };
+    const place = [_]prism.GridPos{ .{ .row = 0 }, .{ .row = 1 } };
+    var grid = try prism.Grid.init(&cols, &rows, &inner, &place);
+    var card = prism.Card.init("Repl", &grid.control);
+    var outer = [_]*prism.Control{&card.control};
+    var root = prism.StackPanel.init(&outer);
+    const isl = try uiaOpenIsland(&w, &root.control, &ring);
+    var sink = UiaSink{};
+    const Job = struct {
+        shell: *prism.Repl,
+        win: *Window,
+        sink: *UiaSink,
+        hwnd: HWND,
+        /// 0: nothing asked; 1: the window's thread types "ls"; 2: done.
+        req: std.atomic.Value(u32) = .init(0),
+
+        pub fn tick(self: *@This()) void {
+            if (self.req.load(.acquire) != 1) return;
+            self.shell.console.appendInput("ls");
+            self.win.sync();
+            self.req.store(2, .release);
+        }
+
+        /// The texts of the visible ranges of `tp`.
+        fn visibleTexts(tp: *com.IUIAutomationTextPattern, bufs: *[2][128]u8, texts: *[2][]const u8) !usize {
+            var vis: ?*com.IUIAutomationTextRangeArray = null;
+            try testing.expectEqual(com.S_OK, tp.vtbl.GetVisibleRanges(tp, &vis));
+            defer com.release(vis.?);
+            var n: i32 = 0;
+            try testing.expectEqual(com.S_OK, vis.?.vtbl.get_Length(vis.?, &n));
+            for (0..@min(@as(usize, @intCast(n)), 2)) |i| {
+                var one: ?*com.IUIAutomationTextRange = null;
+                try testing.expectEqual(com.S_OK, vis.?.vtbl.GetElement(vis.?, @intCast(i), &one));
+                defer com.release(one.?);
+                texts[i] = try uiaRangeText(one.?, &bufs[i]);
+            }
+            return @intCast(n);
+        }
+
+        fn run(self: *@This()) !void {
+            const s = self.sink;
+            const ui = try UiaClient.open();
+            defer ui.close();
+            var top: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, self.hwnd, &top));
+            defer com.release(top.?);
+            defer _ = ui.au.vtbl.RemoveAllEventHandlers(ui.au);
+            var buf: [256]u8 = undefined;
+            var bufs: [2][128]u8 = undefined;
+            var texts: [2][]const u8 = undefined;
+            var moved: i32 = 0;
+            const el = try uiaMust(ui, top.?, "Shell");
+            defer com.release(el);
+            const tp = uiaPattern(com.IUIAutomationTextPattern, el, uia_pat.text, &com.IID_IUIAutomationTextPattern) orelse return error.NoText;
+            defer com.release(tp);
+            var supported: i32 = -1;
+            try testing.expectEqual(com.S_OK, tp.vtbl.get_SupportedTextSelection(tp, &supported));
+            try testing.expectEqual(@as(i32, 1), supported); // the input caret is the one selection
+            var doc: ?*com.IUIAutomationTextRange = null;
+            try testing.expectEqual(com.S_OK, tp.vtbl.get_DocumentRange(tp, &doc));
+            defer com.release(doc.?);
+            try testing.expectEqualStrings("r00\nr01\nr02\nr03\nr04\nr05\nr06\nr07\nr08\nr09\npar\n% ", try uiaRangeText(doc.?, &buf));
+
+            // the visible ranges: the four scrollback lines drawn, apart from the input row; the undrawn partial line is in neither
+            try testing.expectEqual(@as(usize, 2), try visibleTexts(tp, &bufs, &texts));
+            try testing.expectEqualStrings("r06\nr07\nr08\nr09\n", texts[0]);
+            try testing.expectEqualStrings("% ", texts[1]);
+            try s.attachText(ui, top.?);
+
+            self.req.store(1, .release);
+            const end = GetTickCount64() + 5000;
+            while (self.req.load(.acquire) != 2 and GetTickCount64() < end) Sleep(5);
+            try testing.expectEqual(@as(u32, 2), self.req.load(.acquire));
+            try testing.expect(s.waitFor(.automation, uia_evt.text_changed, "Shell") != null);
+            try testing.expect(s.waitFor(.automation, uia_evt.text_selection_changed, "Shell") != null); // the input caret moved with the typing
+            var again: ?*com.IUIAutomationTextRange = null;
+            try testing.expectEqual(com.S_OK, tp.vtbl.get_DocumentRange(tp, &again));
+            defer com.release(again.?);
+            try testing.expectEqualStrings("r00\nr01\nr02\nr03\nr04\nr05\nr06\nr07\nr08\nr09\npar\n% ls", try uiaRangeText(again.?, &buf));
+            var sel: ?*com.IUIAutomationTextRangeArray = null;
+            try testing.expectEqual(com.S_OK, tp.vtbl.GetSelection(tp, &sel));
+            defer com.release(sel.?);
+            var one: ?*com.IUIAutomationTextRange = null;
+            try testing.expectEqual(com.S_OK, sel.?.vtbl.GetElement(sel.?, 0, &one));
+            defer com.release(one.?);
+            try testing.expectEqualStrings("", try uiaRangeText(one.?, &buf));
+            var cmp: i32 = -9;
+            try testing.expectEqual(com.S_OK, one.?.vtbl.CompareEndpoints(one.?, 0, again.?, 1, &cmp));
+            try testing.expectEqual(@as(i32, 0), cmp);
+
+            // the caret has a box, on the control's bottom row, and a point there finds the input row (not the undrawn partial line)
+            var er: com.Rect = undefined;
+            try testing.expectEqual(com.S_OK, el.vtbl.get_CurrentBoundingRectangle(el, &er));
+            var rects: ?*com.SAFEARRAY = null;
+            try testing.expectEqual(com.S_OK, one.?.vtbl.GetBoundingRectangles(one.?, &rects));
+            var rv: [16]f64 = undefined;
+            const got = com.takeDoubles(rects.?, &rv);
+            try testing.expectEqual(@as(usize, 4), got.len);
+            try testing.expect(got[3] > 0 and got[1] + got[3] <= @as(f64, @floatFromInt(er.bottom)) + 1);
+            try testing.expect(got[1] >= @as(f64, @floatFromInt(er.bottom)) - 2 * got[3]); // the last row of the control
+            var at: ?*com.IUIAutomationTextRange = null;
+            try testing.expectEqual(com.S_OK, tp.vtbl.RangeFromPoint(tp, .{ .x = @as(i32, @intFromFloat(got[0])) - 1, .y = @as(i32, @intFromFloat(got[1] + got[3] / 2)) }, &at));
+            defer com.release(at.?);
+            try testing.expectEqual(com.S_OK, at.?.vtbl.ExpandToEnclosingUnit(at.?, uia_unit.line));
+            try testing.expectEqualStrings("% ls", try uiaRangeText(at.?, &buf));
+
+            // ScrollIntoView on the Repl: the scrollback moves (the input row stays its own range), top and bottom
+            const first = try uiaCollapsed(doc.?);
+            defer com.release(first);
+            try testing.expectEqual(com.S_OK, first.vtbl.ScrollIntoView(first, 1));
+            vPump(100);
+            try testing.expectEqual(@as(usize, 2), try visibleTexts(tp, &bufs, &texts));
+            try testing.expectEqualStrings("r00\nr01\nr02\nr03\n", texts[0]);
+            try testing.expectEqualStrings("% ls", texts[1]);
+            try testing.expectEqual(com.S_OK, first.vtbl.Move(first, uia_unit.line, 5, &moved));
+            try testing.expectEqual(com.S_OK, first.vtbl.ScrollIntoView(first, 0)); // r05 at the bottom
+            vPump(100);
+            _ = try visibleTexts(tp, &bufs, &texts);
+            try testing.expectEqualStrings("r02\nr03\nr04\nr05\n", texts[0]);
+
+            // ... and on a Console: c04 at the top
+            const out = try uiaMust(ui, top.?, "Output");
+            defer com.release(out);
+            const otp = uiaPattern(com.IUIAutomationTextPattern, out, uia_pat.text, &com.IID_IUIAutomationTextPattern) orelse return error.NoText;
+            defer com.release(otp);
+            var odoc: ?*com.IUIAutomationTextRange = null;
+            try testing.expectEqual(com.S_OK, otp.vtbl.get_DocumentRange(otp, &odoc));
+            defer com.release(odoc.?);
+            try testing.expectEqualStrings("c00\nc01\nc02\nc03\nc04\nc05\nc06\nc07\nc08\nc09\n", try uiaRangeText(odoc.?, &buf)); // no input row
+            const oc = try uiaCollapsed(odoc.?);
+            defer com.release(oc);
+            try testing.expectEqual(com.S_OK, oc.vtbl.Move(oc, uia_unit.line, 4, &moved));
+            try testing.expectEqual(com.S_OK, oc.vtbl.ScrollIntoView(oc, 1));
+            vPump(100);
+            try testing.expectEqual(@as(usize, 1), try visibleTexts(otp, &bufs, &texts));
+            try testing.expectEqualStrings("c04\nc05\nc06\nc07\n", texts[0]);
+        }
+    };
+    var job = Job{ .shell = &shell, .win = &w, .sink = &sink, .hwnd = isl.hwnd };
     try uiaOnWorker(&job);
 }
 
@@ -15047,7 +15333,7 @@ fn vWriteIn(dir: []const u8, name: []const u8, text: []const u8) void {
 }
 
 // The window `tools/nvda/win32-nvda-check.sh` reads with a portable NVDA (U4, 01M9V871W): an island (a Card with a button and a checkbox) beside a native
-// radio group in a GroupBox, and a Console of three lines in a Card of its own (read line by line, 01M9VPQDG). Held open until `<PRISM_NVDA_DIR>\stop` exists (or 4 minutes); nothing runs without the variable.
+// radio group in a GroupBox, and a Console of three lines and a soft-wrapped TextArea in a Card of their own (read line by line, 01M9VPQDG and 01M9VVWG4). Held open until `<PRISM_NVDA_DIR>\stop` exists (or 4 minutes); nothing runs without the variable.
 test "nvda target: the window the NVDA drive reads, held open while PRISM_NVDA_DIR holds no stop file" {
     var dir_buf: [300]u8 = undefined;
     const dir = vEnv(std.unicode.utf8ToUtf16LeStringLiteral("PRISM_NVDA_DIR"), &dir_buf) orelse return error.SkipZigTest;
@@ -15064,7 +15350,10 @@ test "nvda target: the window the NVDA drive reads, held open while PRISM_NVDA_D
     log.appendLine("build started");
     log.appendLine("build ok");
     log.appendLine("tests passed");
-    var lkids = [_]*prism.Control{&log.control};
+    var notes = prism.TextArea.init(); // one paragraph that soft-wraps: read by line, NVDA speaks a screen row (01M9VVWG4)
+    notes.control.name = "Notes";
+    try notes.setText("aa01 aa02 aa03 aa04 aa05 aa06 aa07 aa08 aa09 aa10 aa11 aa12 aa13 aa14 aa15 aa16 aa17 aa18 aa19 aa20 aa21 aa22 aa23 aa24 aa25 aa26 aa27 aa28 aa29 aa30 aa31 aa32 aa33 aa34 aa35 aa36 aa37 aa38 aa39 aa40");
+    var lkids = [_]*prism.Control{ &log.control, &notes.control };
     var lstack = prism.StackPanel.init(&lkids);
     var lcard = prism.Card.init("Output", &lstack.control);
     var kids = [_]*prism.Control{ &fx.card.control, &gb.control, &lcard.control };

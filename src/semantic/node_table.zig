@@ -86,8 +86,19 @@ pub const Node = struct {
     caret: u32 = 0,
     /// The selection's other end; equal to `caret` for none.
     anchor: u32 = 0,
-    /// The first visible line's offset.
+    /// The first visible row's offset (a row start of `rows`).
     view: u32 = 0,
+    /// How many lines (rows) are drawn from `view`; null for as many as the rect holds (`SemanticCaret.view_rows`).
+    view_rows: ?u32 = null,
+    /// The screen row the last line is drawn on, apart from `view_rows` (a Repl's input row); null for none (`SemanticCaret.tail_row`).
+    tail_row: ?u32 = null,
+    /// The caret changes are the node's to report: a client can select, or the caret is live (a Repl's input).
+    text_caret: bool = false,
+    /// The text's screen rows as byte offsets of their first bytes (`VTable.semanticRows`: the control's own wrap); empty for a
+    /// control that does not wrap, whose rows are its hard lines.
+    rows: []const u32 = &.{},
+    /// A client can scroll the text (`VTable.semanticScroll`).
+    text_scroll: bool = false,
     /// A scroll bar laid out left to right.
     horizontal: bool = false,
     /// `num_none`, `num_fraction` (`num` in 0..1) or `num_ranged` (`num` in the control's units, with `min`, `max`, `step`).
@@ -113,6 +124,23 @@ pub const Node = struct {
         return self.verbs.contains(v);
     }
 };
+
+/// Row starts a reader can trust for `t`: the first 0, strictly ascending, none past the text, none inside a CRLF pair or a UTF-8
+/// scalar, and a row starting after every `\n`.
+pub fn validRows(rows: []const u32, t: []const u8) bool {
+    if (rows.len == 0 or rows[0] != 0) return false;
+    for (rows[1..], 0..) |r, i| {
+        if (r <= rows[i] or r > t.len) return false;
+        if (r < t.len and (t[r] & 0xC0) == 0x80) return false;
+        if (r < t.len and t[r] == '\n' and t[r - 1] == '\r') return false;
+    }
+    var k: usize = 0; // every break is followed by a row start
+    for (t, 0..) |ch, i| if (ch == '\n') {
+        while (k < rows.len and rows[k] < i + 1) k += 1;
+        if (k >= rows.len or rows[k] != i + 1) return false;
+    };
+    return true;
+}
 
 fn finite(f: f32) f32 {
     return if (std.math.isFinite(f)) f else 0;
@@ -334,7 +362,16 @@ pub const SemanticNodeTable = struct {
             node.caret = @intCast(@min(c.caret, vlen));
             node.anchor = @intCast(@min(c.anchor, vlen));
             node.view = @intCast(@min(c.view, vlen));
+            node.view_rows = if (c.view_rows) |v| @intCast(@min(v, std.math.maxInt(u32))) else null;
+            node.tail_row = if (c.tail_row) |v| @intCast(@min(v, std.math.maxInt(u32))) else null;
+            node.text_caret = c.live or n.vtable.semanticSelect != null;
             node.text_sel = n.vtable.semanticSelect != null;
+            node.text_scroll = n.vtable.semanticScroll != null;
+            if (n.vtable.semanticRows) |f| {
+                if (f(n, self.arena.allocator())) |rows| {
+                    if (validRows(rows, node.value)) node.rows = rows; // a hook that answers nonsense leaves the hard lines
+                } else |_| self.failed = true;
+            }
         }
         node.typed = switch (typed) {
             .none => .none,
@@ -491,7 +528,7 @@ pub fn diff(alloc: std.mem.Allocator, old: *const SemanticNodeTable, new: *const
         if (o.state.tree.expanded != n.state.tree.expanded) try out.append(alloc, .{ .property = .{ .key = n.key, .prop = .expanded } });
         if (o.state.tree.selected != n.state.tree.selected) try out.append(alloc, .{ .property = .{ .key = n.key, .prop = .selected } });
         if (o.state.tree.disabled != n.state.tree.disabled) try out.append(alloc, .{ .property = .{ .key = n.key, .prop = .enabled } });
-        if (n.text_sel and (o.caret != n.caret or o.anchor != n.anchor)) try out.append(alloc, .{ .property = .{ .key = n.key, .prop = .caret } });
+        if (n.text_caret and (o.caret != n.caret or o.anchor != n.anchor)) try out.append(alloc, .{ .property = .{ .key = n.key, .prop = .caret } });
         if (!std.meta.eql(o.rect, n.rect)) try out.append(alloc, .{ .property = .{ .key = n.key, .prop = .bounds } });
         if (o.group_host != n.group_host or o.group_pos != n.group_pos or o.group_size != n.group_size)
             try out.append(alloc, .{ .property = .{ .key = n.key, .prop = .group } });
@@ -804,4 +841,17 @@ test "node_table: diff reports a group change when a host appears or a set grows
         try diff(testing.allocator, &b, &b, &out);
         break :blk out.items.len;
     });
+}
+
+test "validRows: row starts a reader can trust, and the ones it refuses" {
+    try testing.expect(validRows(&.{ 0, 5 }, "abc\r\ndef"));
+    try testing.expect(validRows(&.{0}, ""));
+    try testing.expect(validRows(&.{ 0, 4, 6 }, "abc\nd\n")); // a row after every break, the empty last one included
+    try testing.expect(!validRows(&.{ 0, 4, 5 }, "abc\r\ndef")); // inside a CRLF pair
+    try testing.expect(!validRows(&.{ 0, 2 }, "a\xc3\xa9b")); // inside a scalar
+    try testing.expect(!validRows(&.{ 0, 3 }, "abc\ndef")); // a break with no row after it
+    try testing.expect(!validRows(&.{ 0, 4 }, "abc\ndef\nx")); // the second break's next row is missing
+    try testing.expect(!validRows(&.{ 1, 4 }, "abc\ndef")); // the first is not 0
+    try testing.expect(!validRows(&.{ 0, 4, 4 }, "abc\ndef")); // not ascending
+    try testing.expect(!validRows(&.{ 0, 9 }, "abc")); // past the text
 }
