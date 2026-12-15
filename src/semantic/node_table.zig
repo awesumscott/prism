@@ -27,6 +27,15 @@ pub const num_none = mirror.num_none;
 pub const num_fraction = mirror.num_fraction;
 pub const num_ranged = mirror.num_ranged;
 
+pub const Synth = enum { none, col_header_row, col_header };
+
+/// The key of a synthesized header node: the table's key under the top bit (a control address never has it), with the column
+/// plus one in bits 48..62 (0 for the header band). Addresses use 47 bits.
+pub fn headerKey(table_key: u64, col: ?u32) u64 {
+    const c: u64 = if (col) |x| @as(u64, x) + 1 else 0;
+    return (1 << 63) | (c << 48) | (table_key & ((1 << 48) - 1));
+}
+
 pub const Node = struct {
     /// The control's address: stable while the control lives, so equal across rebuilds of the same tree.
     key: u64,
@@ -79,6 +88,16 @@ pub const Node = struct {
     step: f32 = 0,
     /// A text area the model does not let the user edit.
     read_only: bool = false,
+    /// Not a control: a node the table adds for a `.table` widget's column header (UI Automation's Table pattern reads the
+    /// headers as elements). `col_header_row` is the header band (first child of the table), `col_header` one column's title.
+    synth: Synth = .none,
+    /// A row of a `.table` node: where it is shown, when that is not its place among the table's children (a sorted TableView keeps
+    /// its row children in data order). Set by the host after the build; null reads as the child's own place.
+    display_row: ?u32 = null,
+    /// A `col_header`'s column.
+    col: u32 = 0,
+    /// A `.table` node's column count.
+    col_count: u32 = 0,
 
     pub fn has(self: Node, v: Verb) bool {
         return self.verbs.contains(v);
@@ -288,8 +307,14 @@ pub const SemanticNodeTable = struct {
                     node.step = finite(p.range_step);
                 },
                 .textarea => |p| node.read_only = p.read_only,
+                .combo => node.value = self.copy(wgt.text), // the selected text, which the projection's `value` leaves out
+                .table => |p| node.col_count = @intCast(p.columns.len),
                 else => {},
             }
+        }
+        if (n.vtable.semanticText) |f| {
+            var buf: std.Io.Writer.Allocating = .init(self.arena.allocator());
+            if (f(n, &buf.writer)) |_| node.value = buf.written() else |_| self.failed = true;
         }
         node.typed = switch (typed) {
             .none => .none,
@@ -317,6 +342,46 @@ pub const SemanticNodeTable = struct {
         self.stack.append(self.alloc, i) catch {
             self.failed = true;
         };
+        if (n.nativeWidget()) |wgt| switch (wgt.payload) {
+            .table => |p| self.headers(i, node, p.columns),
+            else => {},
+        };
+    }
+
+    /// A `.table` widget's column headers as nodes under the table, before its rows: a band, then one header per column, each in
+    /// the table's first row (its rect: the columns' widths laid left to right, cut at the table's edge).
+    fn headers(self: *SemanticNodeTable, table: u32, tn: Node, columns: []const core.ColumnDesc) void {
+        if (columns.len == 0) return;
+        const band_h: u32 = @min(tn.rect.h, self.cell_h);
+        const band = self.append(.{
+            .key = headerKey(tn.key, null),
+            .parent = table,
+            .layer = tn.layer,
+            .role = .group,
+            .kind = null,
+            .state = .{},
+            .verbs = .empty,
+            .rect = .{ .x = tn.rect.x, .y = tn.rect.y, .w = tn.rect.w, .h = band_h },
+            .synth = .col_header_row,
+        }) orelse return;
+        var x: u32 = 0;
+        for (columns, 0..) |col, ci| {
+            const w = @min(@as(u32, col.width) * self.cell_w, tn.rect.w -| x);
+            _ = self.append(.{
+                .key = headerKey(tn.key, @intCast(ci)),
+                .parent = band,
+                .layer = tn.layer,
+                .role = .label,
+                .kind = null,
+                .state = .{},
+                .verbs = .empty,
+                .name = self.copy(col.title),
+                .rect = if (w == 0 or band_h == 0) .{} else .{ .x = tn.rect.x + x, .y = tn.rect.y, .w = w, .h = band_h },
+                .synth = .col_header,
+                .col = @intCast(ci),
+            });
+            x +|= @as(u32, col.width) * self.cell_w;
+        }
     }
 
     pub fn tomb(self: *SemanticNodeTable, role: Role) void {

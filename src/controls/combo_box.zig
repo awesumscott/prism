@@ -46,7 +46,7 @@ pub const ComboBox = struct {
     /// Optional callback fired on selection change. Receives `(*Control, new_index, ctx)`.
     on_change: ?*const fn (*Control, index: usize, ctx: ?*anyopaque) void = null,
 
-    const vtable = Control.VTable{
+    pub const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = core.noopArrange,
         .render = renderFn,
@@ -79,6 +79,11 @@ pub const ComboBox = struct {
     /// whichever control happens to be bound to it — c-abi.md §6) and an unclamped out-of-range read here
     /// crashed `selectedText`'s `self.items[...]` (found via the C ABI's generated bind-then-set
     /// mechanical test, 01M1ST0DX).
+    /// `c` as the `ComboBox` embedding it, only if it really is one (vtable identity, not a descriptor kind).
+    pub fn fromControl(c: *Control) ?*ComboBox {
+        return core.downcast(ComboBox, c);
+    }
+
     pub fn selectedIndex(self: *const ComboBox) usize {
         const raw = self.index.get(null);
         return if (self.items.len == 0) 0 else @min(raw, self.items.len - 1);

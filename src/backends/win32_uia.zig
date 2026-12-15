@@ -7,7 +7,11 @@
 //! element and none holds the tree (the lifetime problem rendering-projections.md warns of): the only shared state is the
 //! `Island`, refcounted separately so a provider UI Automation still holds after the window died is safe to call and release.
 //! Key 0 is the island's root: the island composite's own node, which implements the fragment root as well, with the host
-//! provider (`UiaHostProviderFromHwnd`) as its link into the window tree. Patterns, `SetFocus` and events are U3.
+//! provider (`UiaHostProviderFromHwnd`) as its link into the window tree. The patterns and `SetFocus` (U3) are further small COM
+//! objects over the same `(island, key)`: each call resolves the node, asks the host to act on the live control (`Host.act`, which
+//! goes through `win32_uia_act`: prism's own cap-checked verbs and setters, never around them), and answers the outcome as an
+//! HRESULT (`E_ACCESSDENIED` for a cap not held, `UIA_E_ELEMENTNOTENABLED` for a disabled control, `UIA_E_NOTSUPPORTED` for
+//! nothing to do). Events are U4.
 //!
 //! Threading: the island's thread is a COM STA (`win32_com.initializeApartment`) and the providers declare
 //! `ProviderOptions_UseComThreading`, so UI Automation calls arrive on that thread; prism is single-threaded and a call on an RPC
@@ -17,6 +21,7 @@ const std = @import("std");
 const prism = @import("prism");
 const com = @import("win32_com.zig");
 const map = @import("win32_uia_map.zig");
+const act = @import("win32_uia_act.zig");
 
 const Table = prism.SemanticNodeTable;
 const Element = map.Element;
@@ -36,7 +41,34 @@ const gpa = std.heap.smp_allocator;
 pub const Host = struct {
     ctx: *anyopaque,
     build: *const fn (ctx: *anyopaque, table: *Table) bool,
+    /// Do `req` to the control whose node key is `key` (its container `parent_key`, 0 for none, and its place `index` among the
+    /// container's rows), with the caps the user's own activation presents, then sync the window. `.unsupported` when the control is
+    /// no longer there. The island may be gone when this returns: the caller touches nothing of the host afterwards.
+    act: *const fn (ctx: *anyopaque, key: u64, parent_key: u64, index: usize, req: Request) act.Outcome,
+    /// Move keyboard focus to the control with node key `key`: the ring, and the island's HWND. False when it cannot take focus.
+    focus: *const fn (ctx: *anyopaque, key: u64) bool,
 };
+
+/// What a pattern asks of a control (see `win32_uia_act`).
+pub const Request = union(enum) {
+    invoke,
+    toggle,
+    expand: bool,
+    select,
+    set_text: []const u8,
+    set_range: f64,
+};
+
+pub fn run(req: Request, t: act.Target, caps: prism.CapSet) act.Outcome {
+    return switch (req) {
+        .invoke => act.invoke(t, caps),
+        .toggle => act.toggle(t, caps),
+        .expand => |want| act.expandCollapse(t, want, caps),
+        .select => act.select(t, caps),
+        .set_text => |text| act.setText(t, text, caps),
+        .set_range => |v| act.setRange(t, v, caps),
+    };
+}
 
 pub const Island = struct {
     /// The owner's reference plus one per provider.
@@ -260,9 +292,13 @@ fn providerOptions(this: *anyopaque, out: *u32) callconv(.winapi) HRESULT {
 }
 
 fn patternProvider(this: *anyopaque, id: i32, out: *?*anyopaque) callconv(.winapi) HRESULT {
-    _ = this;
-    _ = id;
-    out.* = null; // the patterns are U3
+    const p = Thunks("simple").self(this);
+    out.* = null;
+    const v = p.view() orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    const pat = std.enums.fromInt(map.Pattern, @as(u32, @bitCast(id))) orelse return com.S_OK;
+    var key_buf: [8]u8 = undefined;
+    if (!map.properties(v.t, v.e, &key_buf).patterns.contains(pat)) return com.S_OK;
+    out.* = newPattern(p, pat) orelse return com.E_OUTOFMEMORY;
     return com.S_OK;
 }
 
@@ -329,6 +365,372 @@ const simple_vtbl = com.IRawElementProviderSimple.Vtbl{
     .GetPropertyValue = propertyValue,
     .get_HostRawElementProvider = hostProvider,
 };
+
+// ── the patterns ────────────────────────────────────────────────────────────────────────────────────
+// One small refcounted object per pattern handed out: its interface pointer is the object (the vtable pointer first), it holds a
+// reference to the provider it came from and resolves that provider's `(island, key)` on every call, as the provider does.
+
+const Pat = struct {
+    vtbl: *const anyopaque,
+    refs: std.atomic.Value(u32) = .init(1),
+    prov: *Provider,
+    iid: *const GUID,
+};
+
+fn newPat(p: *Provider, iid: *const GUID, vtbl: *const anyopaque) ?*anyopaque {
+    const o = gpa.create(Pat) catch return null;
+    p.ref();
+    o.* = .{ .vtbl = vtbl, .prov = p, .iid = iid };
+    return o;
+}
+
+fn patSelf(this: *anyopaque) *Pat {
+    return @ptrCast(@alignCast(this));
+}
+
+fn patQueryInterface(this: *anyopaque, iid: *const GUID, out: *?*anyopaque) callconv(.winapi) HRESULT {
+    const o = patSelf(this);
+    out.* = null;
+    if (!(iid.eql(&com.IID_IUnknown) or iid.eql(o.iid))) return com.E_NOINTERFACE;
+    out.* = this;
+    _ = o.refs.fetchAdd(1, .monotonic);
+    return com.S_OK;
+}
+
+fn patAddRef(this: *anyopaque) callconv(.winapi) u32 {
+    return patSelf(this).refs.fetchAdd(1, .monotonic) + 1;
+}
+
+fn patRelease(this: *anyopaque) callconv(.winapi) u32 {
+    const o = patSelf(this);
+    const left = o.refs.fetchSub(1, .acq_rel) - 1;
+    if (left == 0) {
+        _ = o.prov.unref();
+        gpa.destroy(o);
+    }
+    return left;
+}
+
+const pat_base = com.IUnknownVtbl{ .QueryInterface = patQueryInterface, .AddRef = patAddRef, .Release = patRelease };
+
+/// The pattern object for `pat` over provider `p`, as the interface pointer UI Automation expects.
+fn newPattern(p: *Provider, pat: map.Pattern) ?*anyopaque {
+    return switch (pat) {
+        .invoke => newPat(p, &com.IID_IInvokeProvider, &invoke_vtbl),
+        .toggle => newPat(p, &com.IID_IToggleProvider, &toggle_vtbl),
+        .expand_collapse => newPat(p, &com.IID_IExpandCollapseProvider, &expand_vtbl),
+        .selection_item => newPat(p, &com.IID_ISelectionItemProvider, &selitem_vtbl),
+        .selection => newPat(p, &com.IID_ISelectionProvider, &selection_vtbl),
+        .value => newPat(p, &com.IID_IValueProvider, &value_vtbl),
+        .range_value => newPat(p, &com.IID_IRangeValueProvider, &range_vtbl),
+        .grid => newPat(p, &com.IID_IGridProvider, &grid_vtbl),
+        .grid_item => newPat(p, &com.IID_IGridItemProvider, &griditem_vtbl),
+        .table => newPat(p, &com.IID_ITableProvider, &table_vtbl),
+        .table_item => newPat(p, &com.IID_ITableItemProvider, &tableitem_vtbl),
+    };
+}
+
+const Cur = struct { p: *Provider, v: Provider.View };
+
+fn curOf(this: *anyopaque) ?Cur {
+    const p = patSelf(this).prov;
+    const v = p.view() orelse return null;
+    return .{ .p = p, .v = v };
+}
+
+fn flag(b: bool) i32 {
+    return if (b) 1 else 0;
+}
+
+/// The place of `e` among its parent's rows (a synthesized header band is not a row).
+fn siblingIndex(t: *const Table, e: Element) usize {
+    var it = if (t.get(e).parent) |par| t.children(par) else t.roots();
+    var i: usize = 0;
+    while (it.next()) |c| {
+        if (c == e) return i;
+        if (t.get(c).synth == .none) i += 1;
+    }
+    return 0;
+}
+
+/// Run `req` on the node's live control through the host: `act`, answered as an HRESULT.
+fn doAct(c: Cur, req: Request) HRESULT {
+    const n = c.v.t.get(c.v.e);
+    if (n.state.tree.disabled) return com.UIA_E_ELEMENTNOTENABLED;
+    const pk: u64 = if (n.parent) |par| c.v.t.get(par).key else 0;
+    const idx: usize = map.rowOf(c.v.t, c.v.e) orelse siblingIndex(c.v.t, c.v.e); // a table's row by where it is shown
+    const host = c.p.island.host;
+    return switch (host.act(host.ctx, n.key, pk, idx, req)) {
+        .done => com.S_OK,
+        .denied => com.E_ACCESSDENIED,
+        .disabled => com.UIA_E_ELEMENTNOTENABLED,
+        .unsupported => com.UIA_E_NOTSUPPORTED,
+    };
+}
+
+fn simpleFor(c: Cur, e: Element) ?*com.IRawElementProviderSimple {
+    const q = Provider.create(c.p.island, Provider.keyOf(c.v.t, e)) orelse return null;
+    return &q.simple;
+}
+
+fn doubleOut(out: *f64, v: f64) HRESULT {
+    out.* = v;
+    return com.S_OK;
+}
+
+// Invoke
+fn invokeInvoke(this: *anyopaque) callconv(.winapi) HRESULT {
+    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    return doAct(c, .invoke);
+}
+const invoke_vtbl = com.IInvokeProvider.Vtbl{ .base = pat_base, .Invoke = invokeInvoke };
+
+// Toggle
+fn toggleToggle(this: *anyopaque) callconv(.winapi) HRESULT {
+    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    return doAct(c, .toggle);
+}
+fn toggleState(this: *anyopaque, out: *i32) callconv(.winapi) HRESULT {
+    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    out.* = if (c.v.t.get(c.v.e).state.tree.checked) com.ToggleState.on else com.ToggleState.off;
+    return com.S_OK;
+}
+const toggle_vtbl = com.IToggleProvider.Vtbl{ .base = pat_base, .Toggle = toggleToggle, .get_ToggleState = toggleState };
+
+// ExpandCollapse
+fn expandExpand(this: *anyopaque) callconv(.winapi) HRESULT {
+    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    return doAct(c, .{ .expand = true });
+}
+fn expandCollapse(this: *anyopaque) callconv(.winapi) HRESULT {
+    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    return doAct(c, .{ .expand = false });
+}
+fn expandState(this: *anyopaque, out: *i32) callconv(.winapi) HRESULT {
+    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    out.* = if (c.v.t.get(c.v.e).state.tree.expanded) |x| (if (x) com.ExpandCollapseState.expanded else com.ExpandCollapseState.collapsed) else com.ExpandCollapseState.leaf;
+    return com.S_OK;
+}
+const expand_vtbl = com.IExpandCollapseProvider.Vtbl{ .base = pat_base, .Expand = expandExpand, .Collapse = expandCollapse, .get_ExpandCollapseState = expandState };
+
+// SelectionItem: only Select. A single-selection container has no add or remove.
+fn selSelect(this: *anyopaque) callconv(.winapi) HRESULT {
+    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    return doAct(c, .select);
+}
+fn selAdd(this: *anyopaque) callconv(.winapi) HRESULT {
+    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    return if (map.isSelected(c.v.t.get(c.v.e).*)) com.S_OK else doAct(c, .select);
+}
+fn selRemove(this: *anyopaque) callconv(.winapi) HRESULT {
+    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    return if (map.isSelected(c.v.t.get(c.v.e).*)) com.UIA_E_INVALIDOPERATION else com.S_OK; // a selection that is required cannot be emptied
+}
+fn selIsSelected(this: *anyopaque, out: *i32) callconv(.winapi) HRESULT {
+    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    out.* = flag(map.isSelected(c.v.t.get(c.v.e).*));
+    return com.S_OK;
+}
+fn selContainer(this: *anyopaque, out: *?*com.IRawElementProviderSimple) callconv(.winapi) HRESULT {
+    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    out.* = null;
+    const e = map.selectionContainer(c.v.t, c.v.e) orelse return com.S_OK;
+    out.* = simpleFor(c, e) orelse return com.E_OUTOFMEMORY;
+    return com.S_OK;
+}
+const selitem_vtbl = com.ISelectionItemProvider.Vtbl{ .base = pat_base, .Select = selSelect, .AddToSelection = selAdd, .RemoveFromSelection = selRemove, .get_IsSelected = selIsSelected, .get_SelectionContainer = selContainer };
+
+// Selection (the container): the selected items under it
+fn collectSelected(c: Cur, e: Element, out: *std.ArrayList(*anyopaque)) std.mem.Allocator.Error!void {
+    var it = c.v.t.children(e);
+    while (it.next()) |k| {
+        const n = c.v.t.get(k);
+        if (n.synth != .none) continue;
+        var key_buf: [8]u8 = undefined;
+        if (map.properties(c.v.t, k, &key_buf).patterns.contains(.selection_item)) {
+            if (map.isSelected(n.*)) if (simpleFor(c, k)) |s| try out.append(gpa, s);
+        } else try collectSelected(c, k, out); // a tree's rows nest under non-items; an item holds no selectable of its own
+    }
+}
+fn selectionGet(this: *anyopaque, out: *?*com.SAFEARRAY) callconv(.winapi) HRESULT {
+    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    out.* = null;
+    var items: std.ArrayList(*anyopaque) = .empty;
+    defer {
+        for (items.items) |s| _ = @as(*com.IRawElementProviderSimple, @ptrCast(@alignCast(s))).vtbl.base.Release(s); // the array took its own
+        items.deinit(gpa);
+    }
+    collectSelected(c, c.v.e, &items) catch return com.E_OUTOFMEMORY;
+    out.* = com.safeArrayOfUnknown(items.items) orelse return com.E_OUTOFMEMORY;
+    return com.S_OK;
+}
+fn selectionMulti(this: *anyopaque, out: *i32) callconv(.winapi) HRESULT {
+    _ = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    out.* = 0;
+    return com.S_OK;
+}
+fn selectionRequired(this: *anyopaque, out: *i32) callconv(.winapi) HRESULT {
+    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    out.* = flag(c.v.t.get(c.v.e).kind == .tab); // a tab control always shows a page
+    return com.S_OK;
+}
+const selection_vtbl = com.ISelectionProvider.Vtbl{ .base = pat_base, .GetSelection = selectionGet, .get_CanSelectMultiple = selectionMulti, .get_IsSelectionRequired = selectionRequired };
+
+// Value
+fn valueSet(this: *anyopaque, w: ?[*:0]const u16) callconv(.winapi) HRESULT {
+    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    const src = w orelse return com.E_INVALIDARG;
+    if (map.valueReadOnly(c.v.t.get(c.v.e).*)) return com.UIA_E_NOTSUPPORTED;
+    const len = std.mem.len(src);
+    if (len > 1 << 16) return com.E_INVALIDARG;
+    const text = std.unicode.utf16LeToUtf8Alloc(gpa, src[0..len]) catch |e| return if (e == error.OutOfMemory) com.E_OUTOFMEMORY else com.E_INVALIDARG;
+    defer gpa.free(text);
+    return doAct(c, .{ .set_text = text });
+}
+fn valueGet(this: *anyopaque, out: *?[*:0]u16) callconv(.winapi) HRESULT {
+    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    var buf: [64]u8 = undefined;
+    out.* = com.bstrFromUtf8(map.valueText(c.v.t.get(c.v.e).*, &buf)) orelse return com.E_OUTOFMEMORY;
+    return com.S_OK;
+}
+fn valueReadOnly(this: *anyopaque, out: *i32) callconv(.winapi) HRESULT {
+    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    out.* = flag(map.valueReadOnly(c.v.t.get(c.v.e).*));
+    return com.S_OK;
+}
+const value_vtbl = com.IValueProvider.Vtbl{ .base = pat_base, .SetValue = valueSet, .get_Value = valueGet, .get_IsReadOnly = valueReadOnly };
+
+// RangeValue
+fn rangeOf(this: *anyopaque) ?struct { c: Cur, r: map.Range } {
+    const c = curOf(this) orelse return null;
+    return .{ .c = c, .r = map.rangeOf(c.v.t.get(c.v.e).*) orelse return null };
+}
+fn rangeSet(this: *anyopaque, v: f64) callconv(.winapi) HRESULT {
+    const x = rangeOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    if (x.r.read_only) return com.UIA_E_NOTSUPPORTED;
+    if (!std.math.isFinite(v) or v < x.r.min or v > x.r.max) return com.E_INVALIDARG;
+    return doAct(x.c, .{ .set_range = v });
+}
+fn rangeValue(this: *anyopaque, out: *f64) callconv(.winapi) HRESULT {
+    const x = rangeOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    return doubleOut(out, x.r.value);
+}
+fn rangeReadOnly(this: *anyopaque, out: *i32) callconv(.winapi) HRESULT {
+    const x = rangeOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    out.* = flag(x.r.read_only);
+    return com.S_OK;
+}
+fn rangeMax(this: *anyopaque, out: *f64) callconv(.winapi) HRESULT {
+    const x = rangeOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    return doubleOut(out, x.r.max);
+}
+fn rangeMin(this: *anyopaque, out: *f64) callconv(.winapi) HRESULT {
+    const x = rangeOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    return doubleOut(out, x.r.min);
+}
+fn rangeLarge(this: *anyopaque, out: *f64) callconv(.winapi) HRESULT {
+    const x = rangeOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    return doubleOut(out, @max(x.r.step, (x.r.max - x.r.min) / 10));
+}
+fn rangeSmall(this: *anyopaque, out: *f64) callconv(.winapi) HRESULT {
+    const x = rangeOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    return doubleOut(out, x.r.step);
+}
+const range_vtbl = com.IRangeValueProvider.Vtbl{ .base = pat_base, .SetValue = rangeSet, .get_Value = rangeValue, .get_IsReadOnly = rangeReadOnly, .get_Maximum = rangeMax, .get_Minimum = rangeMin, .get_LargeChange = rangeLarge, .get_SmallChange = rangeSmall };
+
+// Grid (a DataGrid)
+fn gridGetItem(this: *anyopaque, row: i32, col: i32, out: *?*com.IRawElementProviderSimple) callconv(.winapi) HRESULT {
+    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    out.* = null;
+    if (row < 0 or col < 0) return com.E_INVALIDARG;
+    const e = map.gridItem(c.v.t, c.v.e, @intCast(row), @intCast(col)) orelse return com.E_INVALIDARG;
+    out.* = simpleFor(c, e) orelse return com.E_OUTOFMEMORY;
+    return com.S_OK;
+}
+fn gridRows(this: *anyopaque, out: *i32) callconv(.winapi) HRESULT {
+    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    out.* = @intCast(map.gridSize(c.v.t, c.v.e).rows);
+    return com.S_OK;
+}
+fn gridCols(this: *anyopaque, out: *i32) callconv(.winapi) HRESULT {
+    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    out.* = @intCast(map.gridSize(c.v.t, c.v.e).cols);
+    return com.S_OK;
+}
+const grid_vtbl = com.IGridProvider.Vtbl{ .base = pat_base, .GetItem = gridGetItem, .get_RowCount = gridRows, .get_ColumnCount = gridCols };
+
+/// The column header elements `cols` of a table as a SAFEARRAY of providers (empty for none).
+fn headerArray(c: Cur, table: Element, only: ?u32, out: *?*com.SAFEARRAY) HRESULT {
+    var items: std.ArrayList(*anyopaque) = .empty;
+    defer {
+        for (items.items) |s| _ = @as(*com.IRawElementProviderSimple, @ptrCast(@alignCast(s))).vtbl.base.Release(s);
+        items.deinit(gpa);
+    }
+    const n_cols = c.v.t.get(table).col_count;
+    var col: u32 = 0;
+    while (col < n_cols) : (col += 1) {
+        if (only) |o| if (o != col) continue;
+        const h = map.columnHeader(c.v.t, table, col) orelse continue;
+        const s = simpleFor(c, h) orelse return com.E_OUTOFMEMORY;
+        items.append(gpa, s) catch return com.E_OUTOFMEMORY;
+    }
+    out.* = com.safeArrayOfUnknown(items.items) orelse return com.E_OUTOFMEMORY;
+    return com.S_OK;
+}
+fn tableRowHeaders(this: *anyopaque, out: *?*com.SAFEARRAY) callconv(.winapi) HRESULT {
+    _ = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    out.* = com.safeArrayOfUnknown(&.{}) orelse return com.E_OUTOFMEMORY;
+    return com.S_OK;
+}
+fn tableColHeaders(this: *anyopaque, out: *?*com.SAFEARRAY) callconv(.winapi) HRESULT {
+    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    out.* = null;
+    return headerArray(c, c.v.e, null, out);
+}
+fn tableMajor(this: *anyopaque, out: *i32) callconv(.winapi) HRESULT {
+    _ = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    out.* = 0; // row major
+    return com.S_OK;
+}
+const table_vtbl = com.ITableProvider.Vtbl{ .base = pat_base, .GetRowHeaders = tableRowHeaders, .GetColumnHeaders = tableColHeaders, .get_RowOrColumnMajor = tableMajor };
+
+// GridItem / TableItem (a cell)
+fn itemRow(this: *anyopaque, out: *i32) callconv(.winapi) HRESULT {
+    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    out.* = @intCast((map.cellOf(c.v.t, c.v.e) orelse return com.UIA_E_NOTSUPPORTED).row);
+    return com.S_OK;
+}
+fn itemCol(this: *anyopaque, out: *i32) callconv(.winapi) HRESULT {
+    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    out.* = @intCast((map.cellOf(c.v.t, c.v.e) orelse return com.UIA_E_NOTSUPPORTED).col);
+    return com.S_OK;
+}
+fn itemSpan(this: *anyopaque, out: *i32) callconv(.winapi) HRESULT {
+    _ = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    out.* = 1;
+    return com.S_OK;
+}
+fn itemGrid(this: *anyopaque, out: *?*com.IRawElementProviderSimple) callconv(.winapi) HRESULT {
+    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    out.* = null;
+    const cell = map.cellOf(c.v.t, c.v.e) orelse return com.UIA_E_NOTSUPPORTED;
+    out.* = simpleFor(c, cell.table) orelse return com.E_OUTOFMEMORY;
+    return com.S_OK;
+}
+const griditem_vtbl = com.IGridItemProvider.Vtbl{ .base = pat_base, .get_Row = itemRow, .get_Column = itemCol, .get_RowSpan = itemSpan, .get_ColumnSpan = itemSpan, .get_ContainingGrid = itemGrid };
+
+fn itemRowHeaders(this: *anyopaque, out: *?*com.SAFEARRAY) callconv(.winapi) HRESULT {
+    _ = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    out.* = com.safeArrayOfUnknown(&.{}) orelse return com.E_OUTOFMEMORY;
+    return com.S_OK;
+}
+fn itemColHeaders(this: *anyopaque, out: *?*com.SAFEARRAY) callconv(.winapi) HRESULT {
+    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    out.* = null;
+    const cell = map.cellOf(c.v.t, c.v.e) orelse return com.UIA_E_NOTSUPPORTED;
+    return headerArray(c, cell.table, cell.col, out);
+}
+const tableitem_vtbl = com.ITableItemProvider.Vtbl{ .base = pat_base, .GetRowHeaderItems = itemRowHeaders, .GetColumnHeaderItems = itemColHeaders };
 
 // ── IRawElementProviderFragment ─────────────────────────────────────────────────────────────────────
 
@@ -404,9 +806,16 @@ fn embeddedRoots(this: *anyopaque, out: *?*com.SAFEARRAY) callconv(.winapi) HRES
     return com.S_OK;
 }
 
+/// Fragment `SetFocus`: the focus ring moves to the control and the island's window takes the keyboard, as an access key does. A node
+/// that is no ring member takes no focus (`UIA_E_NOTSUPPORTED`), a disabled one is not enabled.
 fn setFocus(this: *anyopaque) callconv(.winapi) HRESULT {
-    _ = this;
-    return com.UIA_E_NOTSUPPORTED; // U3
+    const p = Thunks("frag").self(this);
+    const v = p.view() orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    const n = v.t.get(v.e);
+    if (n.state.tree.disabled) return com.UIA_E_ELEMENTNOTENABLED;
+    if (!n.ring and p.key != 0) return com.UIA_E_NOTSUPPORTED;
+    const host = p.island.host;
+    return if (host.focus(host.ctx, n.key)) com.S_OK else com.UIA_E_NOTSUPPORTED;
 }
 
 fn fragmentRoot(this: *anyopaque, out: *?*com.IRawElementProviderFragmentRoot) callconv(.winapi) HRESULT {

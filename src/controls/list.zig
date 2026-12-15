@@ -92,7 +92,7 @@ pub const List = struct {
     /// only for rows being drawn; `ctx` is `control.ctx`. The selection rule (`rowCue`) stays above it.
     row_style: ?*const fn (list: *const List, index: usize, ctx: ?*anyopaque) core.Style = null,
 
-    const vtable = Control.VTable{
+    pub const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = arrangeFn,
         .render = renderFn,
@@ -164,6 +164,11 @@ pub const List = struct {
             self.win.top = items.len - 1;
         }
         self.control.invalidate(.measure);
+    }
+
+    /// `c` as the `List` embedding it, only if it really is one (vtable identity, not a descriptor kind).
+    pub fn fromControl(c: *Control) ?*List {
+        return core.downcast(List, c);
     }
 
     /// The effective selected index (reads through the bound signal if one is set).

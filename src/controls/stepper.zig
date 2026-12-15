@@ -99,7 +99,7 @@ pub const Stepper = struct {
         self.idx.next(&self.control, .visual, self.on_change);
     }
 
-    const vtable = Control.VTable{
+    pub const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = core.noopArrange,
         .render = renderFn,
@@ -120,6 +120,11 @@ pub const Stepper = struct {
             },
             .idx = ClampedIndex.init(step_count, current),
         };
+    }
+
+    /// `c` as the `Stepper` embedding it, only if it really is one (vtable identity, not a descriptor kind).
+    pub fn fromControl(c: *Control) ?*Stepper {
+        return core.downcast(Stepper, c);
     }
 
     pub fn currentStep(self: *const Stepper) usize {

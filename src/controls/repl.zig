@@ -159,7 +159,14 @@ pub fn ReplTyped(
             .text_preedit = preeditFn,
             // widget = null — cell-composite only
             .native = .owner_draw,
+            .semanticText = semanticTextFn,
         };
+
+        /// The scrollback (its own console's), for a screen reader: see `Console.writeScrollback`.
+        fn semanticTextFn(c: *const Control, w: *std.Io.Writer) std.Io.Writer.Error!void {
+            const self: *const Self = @fieldParentPtr("control", c);
+            return self.console.writeScrollback(w);
+        }
 
         pub fn init() Self {
             var self: Self = .{

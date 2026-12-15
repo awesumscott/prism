@@ -61,13 +61,17 @@ pub const Pattern = enum(u32) {
     value = 10002,
     range_value = 10003,
     expand_collapse = 10005,
+    grid = 10006,
+    grid_item = 10007,
+    table = 10012,
+    table_item = 10013,
     selection_item = 10010,
     toggle = 10015,
 };
 pub const PatternSet = std.EnumSet(Pattern);
 
-/// ControlType for a role and kind (`.table` answers List with ListItem rows until U3 maps it to DataGrid with the Grid and Table
-/// patterns, so column headers are announced): the kind when the control maps to a native widget kind, else the role. Exhaustive over
+/// ControlType for a role and kind (a `.table` is a DataGrid: its Grid and Table patterns and header elements announce the column
+/// headers, as Windows' report-mode ListView does): the kind when the control maps to a native widget kind, else the role. Exhaustive over
 /// both enums (a new `Role` or `WidgetKind` member is a compile error here until it is mapped).
 pub fn controlType(role: Role, kind: ?WidgetKind) ControlType {
     // A `.label` kind is every TextBlock, including a List's row stubs and a menu's items: a role that says more wins.
@@ -110,7 +114,7 @@ fn byKind(k: WidgetKind) ControlType {
         .listbox => .list,
         .statusbar => .status_bar,
         .tree => .tree,
-        .table => .list, // DataGrid with Grid/Table patterns (column headers announced) is U3's; until then a List of ListItems
+        .table => .data_grid,
         .scrollbar => .scroll_bar,
         .numericupdown => .spinner,
         .toolbar => .tool_bar,
@@ -125,18 +129,35 @@ fn byKind(k: WidgetKind) ControlType {
 }
 
 /// ControlType of node `i`: `controlType`, refined by where the node sits (a row of a TreeView is a TreeItem, a stub of a
-/// TabControl a TabItem).
+/// TabControl a TabItem, a row of a TableView a DataItem) and by what it is (a synthesized column header).
 pub fn controlTypeOf(t: *const Table, i: u32) ControlType {
     const n = t.get(i);
+    switch (n.synth) {
+        .col_header_row => return .header,
+        .col_header => return .header_item,
+        .none => {},
+    }
     const base = controlType(n.role, n.kind);
+    if (isTabStub(t, i)) return .tab_item;
+    // a region that carries text of its own (a Console's scrollback) is a Document, whose Value a screen reader reads
+    if (base == .pane and n.kind == null and n.value.len > 0) return .document;
     if (base != .list_item) return base;
     if (n.state.tree.expanded != null) return .tree_item;
     const p = n.parent orelse return base;
     return switch (t.get(p).kind orelse return base) {
         .tree => .tree_item,
         .tab => .tab_item,
+        .table => .data_item,
         else => base,
     };
+}
+
+/// A TabControl's title stub: a button under a `.tab` node whose one verb switches to it (`.scroll`).
+fn isTabStub(t: *const Table, i: u32) bool {
+    const n = t.get(i);
+    if (n.role != .button or !n.has(.scroll)) return false;
+    const p = n.parent orelse return false;
+    return t.get(p).kind == .tab;
 }
 
 fn isToggleLike(n: Node) bool {
@@ -154,9 +175,9 @@ pub fn patterns(n: Node) PatternSet {
     if (n.has(.invoke) and !toggle and !radio) s.insert(.invoke);
     if (n.state.tree.expanded != null) s.insert(.expand_collapse);
     if (n.role == .listitem or radio) s.insert(.selection_item);
-    if (n.num_kind != nt.num_none) {
+    if (n.num_kind != nt.num_none or (n.typed == .index and n.typed.index.count > 0)) {
         s.insert(.range_value);
-    } else if (n.kind == .edit or n.kind == .textarea or n.kind == .combo or n.role == .field or n.has(.set_value) or n.typed != .none) {
+    } else if (n.kind == .edit or n.kind == .textarea or n.kind == .combo or n.role == .field or n.has(.set_value) or n.typed != .none or n.value.len > 0) {
         s.insert(.value);
     }
     if (n.role == .list) s.insert(.selection);
@@ -167,15 +188,164 @@ pub fn patterns(n: Node) PatternSet {
     return s;
 }
 
+/// The patterns node `i` offers: `patterns` of the node, refined by its place (a tab stub is selectable, a DataGrid has the Grid
+/// and Table patterns and its cells the GridItem and TableItem ones). A synthesized header offers none.
+pub fn patternsOf(t: *const Table, i: u32) PatternSet {
+    const n = t.get(i).*;
+    var s = patterns(n);
+    if (n.synth != .none) return s;
+    if (isTabStub(t, i)) {
+        s.remove(.invoke);
+        s.insert(.selection_item);
+    }
+    if (n.kind == .table) {
+        s.insert(.grid);
+        s.insert(.table);
+    }
+    if (cellOf(t, i) != null) {
+        s.insert(.grid_item);
+        s.insert(.table_item);
+    }
+    return s;
+}
+
 /// A Value pattern is read-only unless the node carries the `set_value` verb (and a text area is not read-only).
 pub fn valueReadOnly(n: Node) bool {
-    return !n.has(.set_value) or n.read_only;
+    if (n.read_only) return true;
+    // a text field takes typing without any verb, a combo takes an item's text; a node that offers `set_value` takes a value;
+    // anything else is read-only
+    return !(n.has(.set_value) or n.has(.text) or n.kind == .combo or ((n.kind == .edit or n.kind == .textarea) and n.accepts_text));
+}
+
+/// The text of a node's Value pattern: the live text of an edit or combo, else the typed value (a date as `YYYY-MM-DD`, an index
+/// as `n of count`, free text). `buf` backs a formatted one; "" when there is none.
+pub fn valueText(n: Node, buf: []u8) []const u8 {
+    if (n.value.len > 0) return n.value;
+    return switch (n.typed) {
+        .none => "",
+        .text => |t| t,
+        .date => |d| std.fmt.bufPrint(buf, "{d:0>4}-{d:0>2}-{d:0>2}", .{ d.year, d.month, d.day }) catch "",
+        .index => |ix| if (ix.label.len > 0) ix.label else std.fmt.bufPrint(buf, "{d} of {d}", .{ ix.index + 1, ix.count }) catch "",
+    };
+}
+
+/// A RangeValue pattern's numbers: the ranged controls' own, or an index (a Stepper's step, a Pagination's page) as 0..count-1.
+pub const Range = struct { value: f64, min: f64, max: f64, step: f64, read_only: bool };
+
+pub fn rangeOf(n: Node) ?Range {
+    if (n.num_kind != nt.num_none) {
+        const ranged = n.num_kind == nt.num_ranged;
+        const ro = !n.has(.set_value);
+        if (ranged) return .{ .value = n.num, .min = n.min, .max = n.max, .step = n.step, .read_only = ro };
+        return .{ .value = n.num, .min = 0, .max = 1, .step = 0, .read_only = true }; // a progress bar or scroll bar: shown, not set
+    }
+    switch (n.typed) {
+        .index => |ix| if (ix.count > 0) return .{
+            .value = @floatFromInt(ix.index),
+            .min = 0,
+            .max = @floatFromInt(ix.count - 1),
+            .step = 1,
+            .read_only = !n.has(.set_value),
+        },
+        else => {},
+    }
+    return null;
 }
 
 /// `AccessKey` for a node's mnemonic: `"Alt+S"`; empty for none.
 pub fn accessKey(buf: *[8]u8, mnemonic: ?u8) []const u8 {
     const c = mnemonic orelse return "";
     return std.fmt.bufPrint(buf, "Alt+{c}", .{std.ascii.toUpper(c)}) catch "";
+}
+
+// ── the DataGrid: rows, cells, header elements ───────────────────────────────────────────────────
+
+/// A cell of a DataGrid: a child of a row (a child of a `.table` node) at `row`, `col` (0-based, the header band not counted).
+pub const Cell = struct { table: u32, row: u32, col: u32 };
+
+fn isGridRow(t: *const Table, i: u32) bool {
+    const n = t.get(i);
+    if (n.synth != .none) return false;
+    const p = n.parent orelse return false;
+    return t.get(p).kind == .table;
+}
+
+/// The row index of `i` as the table shows it (header band excluded), or null when `i` is no row of a table: the host's
+/// `display_row` (a sorted table), else its place among the table's children.
+pub fn rowOf(t: *const Table, i: u32) ?u32 {
+    if (!isGridRow(t, i)) return null;
+    if (t.get(i).display_row) |d| return d;
+    var it = t.children(t.get(i).parent.?);
+    var r: u32 = 0;
+    while (it.next()) |c| {
+        if (c == i) return r;
+        if (t.get(c).synth == .none) r += 1;
+    }
+    return null;
+}
+
+/// The cell `i` is, or null.
+pub fn cellOf(t: *const Table, i: u32) ?Cell {
+    const n = t.get(i);
+    if (n.synth != .none) return null;
+    const p = n.parent orelse return null;
+    const row = rowOf(t, p) orelse return null;
+    var it = t.children(p);
+    var c: u32 = 0;
+    while (it.next()) |k| : (c += 1) if (k == i) return .{ .table = t.get(p).parent.?, .row = row, .col = c };
+    return null;
+}
+
+/// The grid's size: the rows (header band excluded) and the columns the schema names.
+pub fn gridSize(t: *const Table, table: u32) struct { rows: u32, cols: u32 } {
+    var it = t.children(table);
+    var r: u32 = 0;
+    while (it.next()) |c| if (t.get(c).synth == .none) {
+        r += 1;
+    };
+    return .{ .rows = r, .cols = t.get(table).col_count };
+}
+
+/// The cell at (`row`, `col`) of the table (`row` as displayed), or null past either edge.
+pub fn gridItem(t: *const Table, table: u32, row: u32, col: u32) ?Element {
+    var it = t.children(table);
+    while (it.next()) |rc| {
+        if (t.get(rc).synth != .none or rowOf(t, rc) != row) continue;
+        var ci = t.children(rc);
+        var c: u32 = 0;
+        while (ci.next()) |cc| : (c += 1) if (c == col) return cc;
+        return null;
+    }
+    return null;
+}
+
+/// The header element of column `col`, or null (a table with no schema, or a column past it).
+pub fn columnHeader(t: *const Table, table: u32, col: u32) ?Element {
+    var it = t.children(table);
+    while (it.next()) |b| if (t.get(b).synth == .col_header_row) {
+        var hi = t.children(b);
+        while (hi.next()) |h| if (t.get(h).col == col) return h;
+    };
+    return null;
+}
+
+// ── selection ────────────────────────────────────────────────────────────────────────────────────
+
+/// SelectionItem.IsSelected: a row's or tab's `selected`, a radio's checked.
+pub fn isSelected(n: Node) bool {
+    return if (n.kind == .radio) n.state.tree.checked else n.state.tree.selected;
+}
+
+/// SelectionItem.SelectionContainer: a radio's is the group's host (a plain container or GroupBox that holds exactly the group),
+/// none for an unhosted group; any other selectable item's is its parent (the list, tree, tab control or grid).
+pub fn selectionContainer(t: *const Table, i: u32) ?Element {
+    const n = t.get(i);
+    if (n.kind == .radio) {
+        if (n.group == 0) return null;
+        for (t.nodes.items, 0..) |h, hi| if (h.group_host and h.group == n.group) return @intCast(hi);
+        return null;
+    }
+    return n.parent;
 }
 
 // ── elements: the nodes ────────────────────────────────────────────────────────────────────────
@@ -240,7 +410,7 @@ pub fn properties(t: *const Table, e: Element, key_buf: *[8]u8) Properties {
         .is_keyboard_focusable = n.ring,
         .is_password = n.password,
         .access_key = accessKey(key_buf, n.mnemonic),
-        .patterns = patterns(n),
+        .patterns = patternsOf(t, e),
         .rect = n.rect,
         .is_offscreen = n.rect.w == 0 or n.rect.h == 0,
         .position_in_set = if (n.kind == .radio) n.group_pos else 0,
@@ -414,4 +584,126 @@ test "uia map: a toolbar is a ToolBar and its buttons are plain children (no syn
     try childrenOf(testing.allocator, &t, ti, &out);
     try testing.expectEqual(@as(usize, 1), out.items.len);
     try testing.expect(t.get(out.items[0]).group != 0); // grouped for Tab, not for UIA
+}
+
+test "uia map: a TableView is a DataGrid with header elements, its rows DataItems and its cells GridItems with column and row" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const cols = [_]controls.Column{ .{ .title = "Name", .width = 6 }, .{ .title = "Size", .width = 5 } };
+    const rows = [_][]const []const u8{ &.{ "a.txt", "12" }, &.{ "b.zig", "340" }, &.{ "c.txt", "7" } };
+    var tv = try controls.TableView.init(arena.allocator(), &cols, &rows);
+    tv.control.rect = .{ .x = 1, .y = 2, .w = 20, .h = 4 };
+    var kids = [_]*Control{&tv.control};
+    var root = controls.StackPanel.init(&kids);
+    var t = Table.init(testing.allocator);
+    defer t.deinit();
+    t.cell_w = 8;
+    t.cell_h = 16;
+    try build(&t, &root.control, &.{});
+
+    const ti = t.find(@intFromPtr(&tv.control)).?;
+    try testing.expectEqual(ControlType.data_grid, controlTypeOf(&t, ti));
+    var kb: [8]u8 = undefined;
+    const pt = properties(&t, ti, &kb);
+    try testing.expect(pt.patterns.contains(.grid) and pt.patterns.contains(.table) and pt.patterns.contains(.selection));
+    const size = gridSize(&t, ti);
+    try testing.expectEqual(@as(u32, 3), size.rows); // the header band is not a row
+    try testing.expectEqual(@as(u32, 2), size.cols);
+
+    // the headers: a band then one HeaderItem per column, named by the title, laid left to right in the table's first row
+    const h0 = columnHeader(&t, ti, 0).?;
+    const h1 = columnHeader(&t, ti, 1).?;
+    try testing.expectEqual(ControlType.header_item, controlTypeOf(&t, h0));
+    try testing.expectEqualStrings("Name", t.get(h0).name);
+    try testing.expectEqualStrings("Size", t.get(h1).name);
+    try testing.expectEqual(@as(u32, 8), t.get(h0).rect.x);
+    try testing.expectEqual(@as(u32, 6 * 8), t.get(h0).rect.w);
+    try testing.expectEqual(@as(u32, 8 + 6 * 8), t.get(h1).rect.x);
+    try testing.expect(columnHeader(&t, ti, 2) == null);
+    try testing.expectEqual(ControlType.header, controlTypeOf(&t, t.get(h0).parent.?));
+    try testing.expect(properties(&t, h0, &kb).patterns.count() == 0);
+
+    // rows and cells: row 1, column 1 is the "340" cell; it is a GridItem and a TableItem and reads back its position
+    const c11 = gridItem(&t, ti, 1, 1).?;
+    try testing.expectEqualStrings("340", t.get(c11).value);
+    try testing.expectEqualStrings("Size", t.get(c11).name); // a cell is named by its column
+    const cell = cellOf(&t, c11).?;
+    try testing.expectEqual(ti, cell.table);
+    try testing.expectEqual(@as(u32, 1), cell.row);
+    try testing.expectEqual(@as(u32, 1), cell.col);
+    const pc = properties(&t, c11, &kb);
+    try testing.expect(pc.patterns.contains(.grid_item) and pc.patterns.contains(.table_item));
+    try testing.expect(pc.patterns.contains(.value) and valueReadOnly(t.get(c11).*)); // the text is there, read-only
+    const row1 = parentOf(&t, c11).?;
+    try testing.expectEqual(ControlType.data_item, controlTypeOf(&t, row1));
+    try testing.expectEqual(@as(?u32, 1), rowOf(&t, row1));
+    try testing.expect(properties(&t, row1, &kb).patterns.contains(.selection_item));
+    try testing.expect(gridItem(&t, ti, 3, 0) == null and gridItem(&t, ti, 0, 2) == null);
+    try testing.expect(cellOf(&t, ti) == null and cellOf(&t, row1) == null);
+    try testing.expectEqual(ti, selectionContainer(&t, row1).?);
+}
+
+test "uia map: a tab stub is a TabItem that selects, a combo's text is its value, a Pagination and a Stepper are ranges over their index" {
+    var page = controls.TextBlock.init("page one");
+    var pages = [_]controls.TabPage{.{ .title = "One", .content = &page.control }};
+    var tc = controls.TabControl.init(&pages);
+    var combo = controls.ComboBox.initNamed("Colour", &.{ "red", "green" });
+    combo.setIndex(1);
+    var pg = controls.Pagination.init(5, 2);
+    var stp = controls.Stepper.init(4, 3);
+    var kids = [_]*Control{ &tc.control, &combo.control, &pg.control, &stp.control };
+    var root = controls.StackPanel.init(&kids);
+    var t = Table.init(testing.allocator);
+    defer t.deinit();
+    try build(&t, &root.control, &.{});
+    var kb: [8]u8 = undefined;
+
+    const tci = t.find(@intFromPtr(&tc.control)).?;
+    var it = t.children(tci);
+    const stub = it.next().?;
+    try testing.expectEqual(ControlType.tab_item, controlTypeOf(&t, stub));
+    const ps = properties(&t, stub, &kb);
+    try testing.expect(ps.patterns.contains(.selection_item) and !ps.patterns.contains(.invoke));
+    try testing.expectEqual(tci, selectionContainer(&t, stub).?);
+
+    const ci = t.find(@intFromPtr(&combo.control)).?;
+    var vb: [32]u8 = undefined;
+    try testing.expectEqualStrings("green", valueText(t.get(ci).*, &vb));
+    try testing.expect(!valueReadOnly(t.get(ci).*));
+
+    const pi = t.find(@intFromPtr(&pg.control)).?;
+    try testing.expect(properties(&t, pi, &kb).patterns.contains(.range_value));
+    const pr = rangeOf(t.get(pi).*).?;
+    try testing.expectEqual(@as(f64, 2), pr.value);
+    try testing.expectEqual(@as(f64, 4), pr.max);
+    try testing.expect(!pr.read_only);
+    const si = t.find(@intFromPtr(&stp.control)).?;
+    try testing.expectEqual(@as(f64, 3), rangeOf(t.get(si).*).?.value);
+}
+
+test "uia map: a Console and a Repl surface their scrollback as a read-only Value on a Document" {
+    var con = controls.Console.init();
+    con.appendLine("first line");
+    con.appendLine("second line");
+    con.append("partial");
+    var repl = controls.Repl.init();
+    repl.console.appendLine("ok");
+    var kids = [_]*Control{ &con.control, &repl.control };
+    var root = controls.StackPanel.init(&kids);
+    var t = Table.init(testing.allocator);
+    defer t.deinit();
+    try build(&t, &root.control, &.{});
+    var kb: [8]u8 = undefined;
+    var vb: [8]u8 = undefined;
+    const ci = t.find(@intFromPtr(&con.control)).?;
+    try testing.expectEqualStrings("first line\nsecond line\npartial", valueText(t.get(ci).*, &vb));
+    try testing.expectEqual(ControlType.document, controlTypeOf(&t, ci));
+    try testing.expect(properties(&t, ci, &kb).patterns.contains(.value) and valueReadOnly(t.get(ci).*));
+    const ri = t.find(@intFromPtr(&repl.control)).?;
+    try testing.expectEqualStrings("ok\n", valueText(t.get(ri).*, &vb));
+    try testing.expect(valueReadOnly(t.get(ri).*));
+    // new output is read on the next build
+    con.appendLine("third");
+    try build(&t, &root.control, &.{});
+    try testing.expect(std.mem.find(u8, valueText(t.get(t.find(@intFromPtr(&con.control)).?).*, &vb), "third") != null);
 }

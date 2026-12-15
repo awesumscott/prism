@@ -49,7 +49,7 @@ pub const Pagination = struct {
         self.idx.next(&self.control, .measure, self.on_change);
     }
 
-    const vtable = Control.VTable{
+    pub const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = core.noopArrange,
         .render = renderFn,
@@ -57,7 +57,16 @@ pub const Pagination = struct {
         .paint = paintFn,
         // widget = null — cell-composite only
         .native = .owner_draw,
+        .semanticValue = semanticValueFn,
     };
+
+    /// The page as a typed index (0-based, with the page count), read fresh on every walk like Stepper's step, so a UI Automation
+    /// RangeValue (and any reader of the typed value) sees the page a bound signal moved without a render pass in between.
+    fn semanticValueFn(c: *const Control) core.SemanticValue {
+        const self: *const Pagination = @fieldParentPtr("control", c);
+        const max = std.math.maxInt(u32);
+        return .{ .index = .{ .index = @intCast(@min(self.currentPage(), max)), .count = @intCast(@min(self.idx.count, max)) } };
+    }
 
     /// Initialise with a total page count and starting page (0-based, clamped).
     pub fn init(page_count: usize, current: usize) Pagination {
@@ -82,6 +91,11 @@ pub const Pagination = struct {
     }
 
     // ── page-index logic ────────────────────────────────────────────────────────────────────────
+
+    /// `c` as the `Pagination` embedding it, only if it really is one (vtable identity, not a descriptor kind).
+    pub fn fromControl(c: *Control) ?*Pagination {
+        return core.downcast(Pagination, c);
+    }
 
     pub fn currentPage(self: *const Pagination) usize {
         return self.idx.get();

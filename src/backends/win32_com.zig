@@ -17,6 +17,9 @@ pub const E_INVALIDARG: HRESULT = @bitCast(@as(u32, 0x80070057));
 pub const E_OUTOFMEMORY: HRESULT = @bitCast(@as(u32, 0x8007000E));
 pub const UIA_E_ELEMENTNOTAVAILABLE: HRESULT = @bitCast(@as(u32, 0x80040201));
 pub const UIA_E_NOTSUPPORTED: HRESULT = @bitCast(@as(u32, 0x80040204));
+pub const UIA_E_ELEMENTNOTENABLED: HRESULT = @bitCast(@as(u32, 0x80040200));
+pub const E_ACCESSDENIED: HRESULT = @bitCast(@as(u32, 0x80070005));
+pub const UIA_E_INVALIDOPERATION: HRESULT = @bitCast(@as(u32, 0x80131509));
 
 pub const GUID = extern struct {
     d1: u32,
@@ -47,8 +50,29 @@ pub const IID_IUnknown = guid("00000000-0000-0000-c000-000000000046");
 pub const IID_IRawElementProviderSimple = guid("d6dd68d1-86fd-4332-8666-9abedea2d24c");
 pub const IID_IRawElementProviderFragment = guid("f7063da8-8359-439c-9297-bbc5299a7d87");
 pub const IID_IRawElementProviderFragmentRoot = guid("620ce2a5-ab8f-40a9-86cb-de3c75599b58");
+pub const IID_IInvokeProvider = guid("54fcb24b-e18e-47a2-b4d3-eccbe77599a2");
+pub const IID_IToggleProvider = guid("56d00bd0-c4f4-433c-a836-1a52a57e0892");
+pub const IID_IExpandCollapseProvider = guid("d847d3a5-cab0-4a98-8c32-ecb45c59ad24");
+pub const IID_ISelectionItemProvider = guid("2acad808-b2d4-452d-a407-91ff1ad167b2");
+pub const IID_ISelectionProvider = guid("fb8b03af-3bdf-48d4-bd36-1a65793be168");
+pub const IID_IValueProvider = guid("c7935180-6fb3-4201-b174-7df73adbf64a");
+pub const IID_IRangeValueProvider = guid("36dc7aef-33e6-4691-afe1-2be7274b3d33");
+pub const IID_IGridProvider = guid("b17d6187-0907-464b-a168-0ef17a1572b1");
+pub const IID_ITableProvider = guid("9c860395-97b3-490a-b52a-858cc22af166");
+pub const IID_IGridItemProvider = guid("d02541f1-fb81-4d64-ae32-f520f8a6dbd1");
+pub const IID_ITableItemProvider = guid("b9734fa6-771f-4d78-9c90-2517999349cd");
 pub const CLSID_CUIAutomation = guid("ff48dba4-60ef-4201-aa87-54103eef594e");
 pub const IID_IUIAutomation = guid("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee");
+pub const IID_IUIAutomationInvokePattern = guid("fb377fbe-8ea6-46d5-9c73-6499642d3059");
+pub const IID_IUIAutomationTogglePattern = guid("94cf8058-9b8d-4ab9-8bfd-4cd0a33c8c70");
+pub const IID_IUIAutomationExpandCollapsePattern = guid("619be086-1f4e-4ee4-bafa-210128738730");
+pub const IID_IUIAutomationSelectionItemPattern = guid("a8efa66a-0fda-421a-9194-38021f3578ea");
+pub const IID_IUIAutomationValuePattern = guid("a94cd8b1-0844-4cd6-9d2d-640537ab39e9");
+pub const IID_IUIAutomationRangeValuePattern = guid("59213f4f-7346-49e5-b120-80555987a148");
+pub const IID_IUIAutomationGridPattern = guid("414c3cdc-856b-4f5b-8538-3131c6302550");
+pub const IID_IUIAutomationGridItemPattern = guid("78f8ef57-66c3-4e09-bd7c-e79b2004894d");
+pub const IID_IUIAutomationTablePattern = guid("620e691c-ea96-4710-a850-754b24ce2417");
+pub const IID_IUIAutomationTableItemPattern = guid("0b964eb3-ef2e-4464-9c79-61d61737a27e");
 
 // ── VARIANT, BSTR, SAFEARRAY ────────────────────────────────────────────────────────────────────────
 
@@ -56,6 +80,7 @@ pub const VT_EMPTY: u16 = 0;
 pub const VT_I4: u16 = 3;
 pub const VT_BSTR: u16 = 8;
 pub const VT_BOOL: u16 = 11;
+pub const VT_UNKNOWN: u16 = 13;
 pub const VT_R8: u16 = 5;
 pub const VARIANT_TRUE: i16 = -1;
 pub const VARIANT_FALSE: i16 = 0;
@@ -70,6 +95,7 @@ pub const VARIANT = extern struct {
         b: i16,
         bstr: ?[*:0]u16,
         ptr: ?*anyopaque,
+        r8: f64,
         raw: [2]usize,
     } = .{ .raw = .{ 0, 0 } },
 
@@ -78,6 +104,9 @@ pub const VARIANT = extern struct {
     }
     pub fn boolean(v: bool) VARIANT {
         return .{ .vt = VT_BOOL, .data = .{ .b = if (v) VARIANT_TRUE else VARIANT_FALSE } };
+    }
+    pub fn float(v: f64) VARIANT {
+        return .{ .vt = VT_R8, .data = .{ .r8 = v } };
     }
     pub fn string(b: [*:0]u16) VARIANT {
         return .{ .vt = VT_BSTR, .data = .{ .bstr = b } };
@@ -92,6 +121,7 @@ extern "oleaut32" fn SysStringLen(?[*:0]const u16) callconv(.winapi) c_uint;
 extern "oleaut32" fn SafeArrayCreateVector(u16, i32, c_uint) callconv(.winapi) ?*SAFEARRAY;
 extern "oleaut32" fn SafeArrayAccessData(*SAFEARRAY, *?*anyopaque) callconv(.winapi) HRESULT;
 extern "oleaut32" fn SafeArrayUnaccessData(*SAFEARRAY) callconv(.winapi) HRESULT;
+extern "oleaut32" fn SafeArrayPutElement(*SAFEARRAY, *const i32, ?*anyopaque) callconv(.winapi) HRESULT;
 extern "oleaut32" fn SafeArrayDestroy(*SAFEARRAY) callconv(.winapi) HRESULT;
 extern "ole32" fn CoInitializeEx(?*anyopaque, u32) callconv(.winapi) HRESULT;
 extern "ole32" fn CoUninitialize() callconv(.winapi) void;
@@ -104,6 +134,13 @@ pub const CLSCTX_INPROC_SERVER: u32 = 0x1;
 /// the same way); false when the thread is already in another apartment model (`RPC_E_CHANGED_MODE`), which stays as it is.
 pub fn initializeApartment() bool {
     const hr = CoInitializeEx(null, COINIT_APARTMENTTHREADED);
+    return hr == S_OK or hr == S_FALSE;
+}
+
+/// `CoInitializeEx` for the multithreaded apartment: a UI Automation client on a worker thread, as a screen reader's is. True when
+/// this call must be balanced by `uninitialize`.
+pub fn initializeMultithreaded() bool {
+    const hr = CoInitializeEx(null, 0);
     return hr == S_OK or hr == S_FALSE;
 }
 
@@ -159,6 +196,20 @@ pub fn safeArrayOfI4(vals: []const i32) ?*SAFEARRAY {
     return sa;
 }
 
+/// A one-dimensional SAFEARRAY of `VT_UNKNOWN` holding `items` (each AddRef'd by the array), the shape a pattern's header and
+/// selection lists take; null on failure. The caller keeps its own references.
+pub fn safeArrayOfUnknown(items: []const *anyopaque) ?*SAFEARRAY {
+    const sa = SafeArrayCreateVector(VT_UNKNOWN, 0, @intCast(items.len)) orelse return null;
+    for (items, 0..) |it, i| {
+        const idx: i32 = @intCast(i);
+        if (SafeArrayPutElement(sa, &idx, it) != S_OK) {
+            _ = SafeArrayDestroy(sa);
+            return null;
+        }
+    }
+    return sa;
+}
+
 // ── the provider interfaces (uiautomationcore.h): a vtable per interface, `*anyopaque` as `This` ─────────────
 
 pub const UiaRect = extern struct { left: f64, top: f64, width: f64, height: f64 };
@@ -207,6 +258,119 @@ pub const IRawElementProviderFragmentRoot = extern struct {
     };
 };
 
+// ── the pattern provider interfaces: IUnknown's three, then the methods in header order ──────────────────
+
+pub const ExpandCollapseState = struct {
+    pub const collapsed: i32 = 0;
+    pub const expanded: i32 = 1;
+    pub const leaf: i32 = 3;
+};
+pub const ToggleState = struct {
+    pub const off: i32 = 0;
+    pub const on: i32 = 1;
+};
+
+pub const IInvokeProvider = extern struct {
+    vtbl: *const Vtbl,
+    pub const Vtbl = extern struct { base: IUnknownVtbl, Invoke: *const fn (*anyopaque) callconv(.winapi) HRESULT };
+};
+pub const IToggleProvider = extern struct {
+    vtbl: *const Vtbl,
+    pub const Vtbl = extern struct {
+        base: IUnknownVtbl,
+        Toggle: *const fn (*anyopaque) callconv(.winapi) HRESULT,
+        get_ToggleState: *const fn (*anyopaque, *i32) callconv(.winapi) HRESULT,
+    };
+};
+pub const IExpandCollapseProvider = extern struct {
+    vtbl: *const Vtbl,
+    pub const Vtbl = extern struct {
+        base: IUnknownVtbl,
+        Expand: *const fn (*anyopaque) callconv(.winapi) HRESULT,
+        Collapse: *const fn (*anyopaque) callconv(.winapi) HRESULT,
+        get_ExpandCollapseState: *const fn (*anyopaque, *i32) callconv(.winapi) HRESULT,
+    };
+};
+pub const ISelectionItemProvider = extern struct {
+    vtbl: *const Vtbl,
+    pub const Vtbl = extern struct {
+        base: IUnknownVtbl,
+        Select: *const fn (*anyopaque) callconv(.winapi) HRESULT,
+        AddToSelection: *const fn (*anyopaque) callconv(.winapi) HRESULT,
+        RemoveFromSelection: *const fn (*anyopaque) callconv(.winapi) HRESULT,
+        get_IsSelected: *const fn (*anyopaque, *i32) callconv(.winapi) HRESULT,
+        get_SelectionContainer: *const fn (*anyopaque, *?*IRawElementProviderSimple) callconv(.winapi) HRESULT,
+    };
+};
+pub const ISelectionProvider = extern struct {
+    vtbl: *const Vtbl,
+    pub const Vtbl = extern struct {
+        base: IUnknownVtbl,
+        GetSelection: *const fn (*anyopaque, *?*SAFEARRAY) callconv(.winapi) HRESULT,
+        get_CanSelectMultiple: *const fn (*anyopaque, *i32) callconv(.winapi) HRESULT,
+        get_IsSelectionRequired: *const fn (*anyopaque, *i32) callconv(.winapi) HRESULT,
+    };
+};
+pub const IValueProvider = extern struct {
+    vtbl: *const Vtbl,
+    pub const Vtbl = extern struct {
+        base: IUnknownVtbl,
+        SetValue: *const fn (*anyopaque, ?[*:0]const u16) callconv(.winapi) HRESULT,
+        get_Value: *const fn (*anyopaque, *?[*:0]u16) callconv(.winapi) HRESULT,
+        get_IsReadOnly: *const fn (*anyopaque, *i32) callconv(.winapi) HRESULT,
+    };
+};
+pub const IRangeValueProvider = extern struct {
+    vtbl: *const Vtbl,
+    pub const Vtbl = extern struct {
+        base: IUnknownVtbl,
+        SetValue: *const fn (*anyopaque, f64) callconv(.winapi) HRESULT,
+        get_Value: *const fn (*anyopaque, *f64) callconv(.winapi) HRESULT,
+        get_IsReadOnly: *const fn (*anyopaque, *i32) callconv(.winapi) HRESULT,
+        get_Maximum: *const fn (*anyopaque, *f64) callconv(.winapi) HRESULT,
+        get_Minimum: *const fn (*anyopaque, *f64) callconv(.winapi) HRESULT,
+        get_LargeChange: *const fn (*anyopaque, *f64) callconv(.winapi) HRESULT,
+        get_SmallChange: *const fn (*anyopaque, *f64) callconv(.winapi) HRESULT,
+    };
+};
+pub const IGridProvider = extern struct {
+    vtbl: *const Vtbl,
+    pub const Vtbl = extern struct {
+        base: IUnknownVtbl,
+        GetItem: *const fn (*anyopaque, i32, i32, *?*IRawElementProviderSimple) callconv(.winapi) HRESULT,
+        get_RowCount: *const fn (*anyopaque, *i32) callconv(.winapi) HRESULT,
+        get_ColumnCount: *const fn (*anyopaque, *i32) callconv(.winapi) HRESULT,
+    };
+};
+pub const ITableProvider = extern struct {
+    vtbl: *const Vtbl,
+    pub const Vtbl = extern struct {
+        base: IUnknownVtbl,
+        GetRowHeaders: *const fn (*anyopaque, *?*SAFEARRAY) callconv(.winapi) HRESULT,
+        GetColumnHeaders: *const fn (*anyopaque, *?*SAFEARRAY) callconv(.winapi) HRESULT,
+        get_RowOrColumnMajor: *const fn (*anyopaque, *i32) callconv(.winapi) HRESULT,
+    };
+};
+pub const IGridItemProvider = extern struct {
+    vtbl: *const Vtbl,
+    pub const Vtbl = extern struct {
+        base: IUnknownVtbl,
+        get_Row: *const fn (*anyopaque, *i32) callconv(.winapi) HRESULT,
+        get_Column: *const fn (*anyopaque, *i32) callconv(.winapi) HRESULT,
+        get_RowSpan: *const fn (*anyopaque, *i32) callconv(.winapi) HRESULT,
+        get_ColumnSpan: *const fn (*anyopaque, *i32) callconv(.winapi) HRESULT,
+        get_ContainingGrid: *const fn (*anyopaque, *?*IRawElementProviderSimple) callconv(.winapi) HRESULT,
+    };
+};
+pub const ITableItemProvider = extern struct {
+    vtbl: *const Vtbl,
+    pub const Vtbl = extern struct {
+        base: IUnknownVtbl,
+        GetRowHeaderItems: *const fn (*anyopaque, *?*SAFEARRAY) callconv(.winapi) HRESULT,
+        GetColumnHeaderItems: *const fn (*anyopaque, *?*SAFEARRAY) callconv(.winapi) HRESULT,
+    };
+};
+
 // ── uiautomationcore.dll (uiautomationcoreapi.h) ─────────────────────────────────────────────────────
 
 pub const UiaRootObjectId: i32 = -25;
@@ -226,9 +390,12 @@ pub const IUIAutomationElement = extern struct {
     vtbl: *const Vtbl,
     pub const Vtbl = extern struct {
         base: IUnknownVtbl,
-        _p1a: [7]Slot, // SetFocus .. BuildUpdatedCache
+        SetFocus: *const fn (*anyopaque) callconv(.winapi) HRESULT,
+        _p1a: [6]Slot, // GetRuntimeId .. BuildUpdatedCache
         GetCurrentPropertyValue: *const fn (*anyopaque, i32, *VARIANT) callconv(.winapi) HRESULT,
-        _p1b: [10]Slot, // GetCurrentPropertyValueEx .. get_CurrentProcessId
+        _p1b: [5]Slot, // GetCurrentPropertyValueEx .. GetCachedPatternAs
+        GetCurrentPattern: *const fn (*anyopaque, i32, *?*anyopaque) callconv(.winapi) HRESULT,
+        _p1c: [4]Slot, // GetCachedPattern .. get_CurrentProcessId
         get_CurrentControlType: *const fn (*anyopaque, *i32) callconv(.winapi) HRESULT,
         _p2: [1]Slot,
         get_CurrentName: *const fn (*anyopaque, *?[*:0]u16) callconv(.winapi) HRESULT,
@@ -244,6 +411,108 @@ pub const IUIAutomationElement = extern struct {
         get_CurrentIsOffscreen: *const fn (*anyopaque, *i32) callconv(.winapi) HRESULT,
         _p7: [4]Slot,
         get_CurrentBoundingRectangle: *const fn (*anyopaque, *Rect) callconv(.winapi) HRESULT,
+    };
+};
+
+/// The client-side pattern interfaces (UIAutomationClient.h), as far as the real-Windows tests drive them: `Current*` getters only.
+/// Any COM object by its `IUnknown`, for a test to `QueryInterface` and `release` through.
+pub const IUnknownObj = extern struct {
+    vtbl: *const Vtbl,
+    pub const Vtbl = extern struct { base: IUnknownVtbl };
+};
+pub const IUIAutomationInvokePattern = extern struct {
+    vtbl: *const Vtbl,
+    pub const Vtbl = extern struct { base: IUnknownVtbl, Invoke: *const fn (*anyopaque) callconv(.winapi) HRESULT };
+};
+pub const IUIAutomationTogglePattern = extern struct {
+    vtbl: *const Vtbl,
+    pub const Vtbl = extern struct {
+        base: IUnknownVtbl,
+        Toggle: *const fn (*anyopaque) callconv(.winapi) HRESULT,
+        get_CurrentToggleState: *const fn (*anyopaque, *i32) callconv(.winapi) HRESULT,
+    };
+};
+pub const IUIAutomationExpandCollapsePattern = extern struct {
+    vtbl: *const Vtbl,
+    pub const Vtbl = extern struct {
+        base: IUnknownVtbl,
+        Expand: *const fn (*anyopaque) callconv(.winapi) HRESULT,
+        Collapse: *const fn (*anyopaque) callconv(.winapi) HRESULT,
+        get_CurrentExpandCollapseState: *const fn (*anyopaque, *i32) callconv(.winapi) HRESULT,
+    };
+};
+pub const IUIAutomationSelectionItemPattern = extern struct {
+    vtbl: *const Vtbl,
+    pub const Vtbl = extern struct {
+        base: IUnknownVtbl,
+        Select: *const fn (*anyopaque) callconv(.winapi) HRESULT,
+        AddToSelection: *const fn (*anyopaque) callconv(.winapi) HRESULT,
+        RemoveFromSelection: *const fn (*anyopaque) callconv(.winapi) HRESULT,
+        get_CurrentIsSelected: *const fn (*anyopaque, *i32) callconv(.winapi) HRESULT,
+        get_CurrentSelectionContainer: *const fn (*anyopaque, *?*IUIAutomationElement) callconv(.winapi) HRESULT,
+    };
+};
+pub const IUIAutomationValuePattern = extern struct {
+    vtbl: *const Vtbl,
+    pub const Vtbl = extern struct {
+        base: IUnknownVtbl,
+        SetValue: *const fn (*anyopaque, ?[*:0]const u16) callconv(.winapi) HRESULT,
+        get_CurrentValue: *const fn (*anyopaque, *?[*:0]u16) callconv(.winapi) HRESULT,
+        get_CurrentIsReadOnly: *const fn (*anyopaque, *i32) callconv(.winapi) HRESULT,
+    };
+};
+pub const IUIAutomationRangeValuePattern = extern struct {
+    vtbl: *const Vtbl,
+    pub const Vtbl = extern struct {
+        base: IUnknownVtbl,
+        SetValue: *const fn (*anyopaque, f64) callconv(.winapi) HRESULT,
+        get_CurrentValue: *const fn (*anyopaque, *f64) callconv(.winapi) HRESULT,
+        get_CurrentIsReadOnly: *const fn (*anyopaque, *i32) callconv(.winapi) HRESULT,
+        get_CurrentMaximum: *const fn (*anyopaque, *f64) callconv(.winapi) HRESULT,
+        get_CurrentMinimum: *const fn (*anyopaque, *f64) callconv(.winapi) HRESULT,
+    };
+};
+pub const IUIAutomationElementArray = extern struct {
+    vtbl: *const Vtbl,
+    pub const Vtbl = extern struct {
+        base: IUnknownVtbl,
+        get_Length: *const fn (*anyopaque, *i32) callconv(.winapi) HRESULT,
+        GetElement: *const fn (*anyopaque, i32, *?*IUIAutomationElement) callconv(.winapi) HRESULT,
+    };
+};
+pub const IUIAutomationGridPattern = extern struct {
+    vtbl: *const Vtbl,
+    pub const Vtbl = extern struct {
+        base: IUnknownVtbl,
+        GetItem: *const fn (*anyopaque, i32, i32, *?*IUIAutomationElement) callconv(.winapi) HRESULT,
+        get_CurrentRowCount: *const fn (*anyopaque, *i32) callconv(.winapi) HRESULT,
+        get_CurrentColumnCount: *const fn (*anyopaque, *i32) callconv(.winapi) HRESULT,
+    };
+};
+pub const IUIAutomationGridItemPattern = extern struct {
+    vtbl: *const Vtbl,
+    pub const Vtbl = extern struct {
+        base: IUnknownVtbl,
+        get_CurrentContainingGrid: *const fn (*anyopaque, *?*IUIAutomationElement) callconv(.winapi) HRESULT,
+        get_CurrentRow: *const fn (*anyopaque, *i32) callconv(.winapi) HRESULT,
+        get_CurrentColumn: *const fn (*anyopaque, *i32) callconv(.winapi) HRESULT,
+    };
+};
+pub const IUIAutomationTablePattern = extern struct {
+    vtbl: *const Vtbl,
+    pub const Vtbl = extern struct {
+        base: IUnknownVtbl,
+        GetCurrentRowHeaders: *const fn (*anyopaque, *?*IUIAutomationElementArray) callconv(.winapi) HRESULT,
+        GetCurrentColumnHeaders: *const fn (*anyopaque, *?*IUIAutomationElementArray) callconv(.winapi) HRESULT,
+        get_CurrentRowOrColumnMajor: *const fn (*anyopaque, *i32) callconv(.winapi) HRESULT,
+    };
+};
+pub const IUIAutomationTableItemPattern = extern struct {
+    vtbl: *const Vtbl,
+    pub const Vtbl = extern struct {
+        base: IUnknownVtbl,
+        GetCurrentRowHeaderItems: *const fn (*anyopaque, *?*IUIAutomationElementArray) callconv(.winapi) HRESULT,
+        GetCurrentColumnHeaderItems: *const fn (*anyopaque, *?*IUIAutomationElementArray) callconv(.winapi) HRESULT,
     };
 };
 
@@ -295,11 +564,23 @@ comptime {
     std.debug.assert(slot(V, "get_ControlViewWalker") == 15);
     // IUIAutomationElement: ControlType 22, Name 24, AccessKey 26, HasKeyboardFocus 27, IsEnabled 29, AutomationId 30,
     // IsPassword 36, IsOffscreen 39, BoundingRectangle 44.
+    std.debug.assert(slot(E, "SetFocus") == 4 and slot(E, "GetCurrentPattern") == 17);
     std.debug.assert(slot(E, "GetCurrentPropertyValue") == 11 and slot(E, "get_CurrentControlType") == 22 and slot(E, "get_CurrentName") == 24 and slot(E, "get_CurrentAccessKey") == 26);
     std.debug.assert(slot(E, "get_CurrentHasKeyboardFocus") == 27 and slot(E, "get_CurrentIsEnabled") == 29 and slot(E, "get_CurrentAutomationId") == 30);
     std.debug.assert(slot(E, "get_CurrentIsPassword") == 36 and slot(E, "get_CurrentIsOffscreen") == 39 and slot(E, "get_CurrentBoundingRectangle") == 44);
     // IUIAutomationTreeWalker: Parent 4, FirstChild 5, LastChild 6, NextSibling 7, PreviousSibling 8.
     std.debug.assert(slot(T, "GetParentElement") == 4 and slot(T, "GetFirstChildElement") == 5 and slot(T, "GetPreviousSiblingElement") == 8);
+    // Client patterns (headers' orders): Invoke 4; Toggle 4,5; ExpandCollapse 4..6; SelectionItem 4..8; Value 4..6; RangeValue 4..8;
+    // Grid GetItem 4, RowCount 5, ColumnCount 6; GridItem ContainingGrid 4, Row 5, Column 6; Table 4..6; TableItem 4, 5; array 4, 5.
+    std.debug.assert(slot(IUIAutomationSelectionItemPattern.Vtbl, "get_CurrentSelectionContainer") == 8);
+    std.debug.assert(slot(IUIAutomationRangeValuePattern.Vtbl, "get_CurrentMinimum") == 8 and slot(IUIAutomationValuePattern.Vtbl, "get_CurrentIsReadOnly") == 6);
+    std.debug.assert(slot(IUIAutomationGridPattern.Vtbl, "get_CurrentColumnCount") == 6 and slot(IUIAutomationGridItemPattern.Vtbl, "get_CurrentColumn") == 6);
+    std.debug.assert(slot(IUIAutomationTablePattern.Vtbl, "get_CurrentRowOrColumnMajor") == 6 and slot(IUIAutomationElementArray.Vtbl, "GetElement") == 5);
+    // Provider patterns (headers' orders).
+    std.debug.assert(slot(ISelectionItemProvider.Vtbl, "get_SelectionContainer") == 8 and slot(IRangeValueProvider.Vtbl, "get_SmallChange") == 10);
+    std.debug.assert(slot(IGridProvider.Vtbl, "get_ColumnCount") == 6 and slot(IGridItemProvider.Vtbl, "get_ContainingGrid") == 8);
+    std.debug.assert(slot(ITableProvider.Vtbl, "get_RowOrColumnMajor") == 6 and slot(ITableItemProvider.Vtbl, "GetColumnHeaderItems") == 5);
+    std.debug.assert(slot(IValueProvider.Vtbl, "get_IsReadOnly") == 6 and slot(IExpandCollapseProvider.Vtbl, "get_ExpandCollapseState") == 6);
     // Provider vtables: IUnknown's three, then the interface's own in header order.
     std.debug.assert(slot(IRawElementProviderSimple.Vtbl, "get_HostRawElementProvider") == 7);
     std.debug.assert(slot(IRawElementProviderFragment.Vtbl, "get_FragmentRoot") == 9 and slot(IRawElementProviderFragment.Vtbl, "Navigate") == 4);

@@ -2174,7 +2174,7 @@ const OwnerDrawData = struct {
 
     /// The island's UI Automation state, made on first use.
     fn uiaIsland(self: *OwnerDrawData, hwnd: HWND) ?*uia.Island {
-        if (self.uia == null) self.uia = uia.Island.create(hwnd, .{ .ctx = self, .build = uiaBuild });
+        if (self.uia == null) self.uia = uia.Island.create(hwnd, .{ .ctx = self, .build = uiaBuild, .act = uiaAct, .focus = uiaFocus });
         return self.uia;
     }
 
@@ -2183,6 +2183,15 @@ const OwnerDrawData = struct {
         if (self.uia) |i| i.disconnect();
     }
 };
+
+/// Does the keyboard sit with this window: the window itself, or the island (an island takes the keyboard for its own keys, and
+/// `SetFocus` through UI Automation puts it there).
+fn uiaHostFocused(d: *OwnerDrawData, win: *Window) bool {
+    const f = GetFocus();
+    if (f == win.hwnd) return true;
+    const own = if (d.uia) |i| i.hwnd else null;
+    return own != null and f == own;
+}
 
 /// Rebuild an island's `SemanticNodeTable` from its live subtree for the UI Automation providers: the projection walk
 /// (`semanticView`, the one the web mirror reads) inside the island's layout scope, with the window's focus ring and keyboard
@@ -2202,8 +2211,78 @@ fn uiaBuild(ctx: *anyopaque, table: *prism.SemanticNodeTable) bool {
             prism.semanticView(self.control, .{ .host_focused = self.host_focused, .overlay = null }, self.table);
         }
     };
-    coords.inIslandScope(d.control, font, Walk{ .table = table, .control = d.control, .host_focused = GetFocus() == win.hwnd }, Walk.run);
-    return table.finish();
+    coords.inIslandScope(d.control, font, Walk{ .table = table, .control = d.control, .host_focused = uiaHostFocused(d, win) }, Walk.run);
+    if (!table.finish()) return false;
+    uiaRefine(table);
+    return true;
+}
+
+/// What the table cannot know, added by the host right after a build, while the tree it was built from is live (each key is a control
+/// address of this very walk). Node VISIBILITY stays under the table's public caps; but a verb the user holds under the caps its own
+/// activation presents (`activationCaps`, what the keyboard presents) is offered as well, so a screen reader can do what the keyboard can
+/// (a cap not held stays hidden and refuses at call time). And a sorted TableView's rows get the place they are shown at.
+fn uiaRefine(table: *prism.SemanticNodeTable) void {
+    for (table.nodes.items, 0..) |*n, i| {
+        if (n.tomb or n.synth != .none) continue;
+        const c: *prism.Control = @ptrFromInt(@as(usize, @intCast(n.key)));
+        const caps = activation.activationCaps(c);
+        if (caps.held.len > 0) for (c.actionList()) |a| {
+            if (caps.has(a.cap)) n.verbs.insert(a.verb);
+        };
+        if (n.kind == .table) if (prism.TableView.fromControl(c)) |tv| {
+            var it = table.children(@intCast(i));
+            var data: usize = 0;
+            while (it.next()) |row| {
+                if (table.nodes.items[row].synth != .none) continue;
+                table.nodes.items[row].display_row = @intCast(tv.displayRow(prism.DataRow.at(data)).index());
+                data += 1;
+            }
+        };
+    }
+}
+
+/// The live control whose node key is `key` in the island's own subtree (the projection's resolver: a key is an address, compared and
+/// never dereferenced, so a key from a tree since rebuilt resolves to whatever now sits there or to nothing).
+fn uiaControl(d: *OwnerDrawData, key: u64) ?*prism.Control {
+    if (key == 0) return null;
+    return prism.resolveByKey(d.control, null, .{}, @fromBackingInt(@intCast(key)));
+}
+
+/// A UI Automation pattern acts on a control (design U3): through `win32_uia_act`, which runs prism's own cap-checked verbs and
+/// typed setters with the caps the user's activation presents (`activationCaps`, as the keyboard), then the window syncs and the
+/// island repaints, as after a key or a click. The island, even the window, may be gone afterwards: nothing of `d` is read after the sync.
+fn uiaAct(ctx: *anyopaque, key: u64, parent_key: u64, index: usize, req: uia.Request) @import("win32_uia_act.zig").Outcome {
+    const d: *OwnerDrawData = @ptrCast(@alignCast(ctx));
+    const c = uiaControl(d, key) orelse return .unsupported;
+    const parent = uiaControl(d, parent_key);
+    const caps = activation.activationCaps(c);
+    const out = uia.run(req, .{ .control = c, .parent = parent, .index = index }, caps);
+    if (out == .done) {
+        const win = d.window;
+        const hwnd = if (d.uia) |i| i.hwnd else null;
+        if (hwnd != null) _ = InvalidateRect(hwnd, null, 1);
+        win.sync();
+    }
+    return out;
+}
+
+/// Fragment `SetFocus`: the ring takes the control and the island's window the keyboard (the access key's own move, `mnemonicFocus`).
+fn uiaFocus(ctx: *anyopaque, key: u64) bool {
+    const d: *OwnerDrawData = @ptrCast(@alignCast(ctx));
+    const hwnd = if (d.uia) |i| i.hwnd else return false;
+    const win = d.window;
+    const ring = win.focus_ring orelse return false;
+    if (key == @intFromPtr(d.control)) { // the island's own root takes the window focus even when it is not a ring stop
+        _ = ring.focus(d.control);
+        _ = SetFocus(hwnd);
+        return true;
+    }
+    const c = uiaControl(d, key) orelse return false;
+    if (!ring.focus(c)) return false;
+    _ = SetFocus(hwnd);
+    _ = InvalidateRect(hwnd, null, 1);
+    win.sync();
+    return true;
 }
 
 /// Register the `PrismOwnerDraw` window class once (CS_HREDRAW|CS_VREDRAW so a resize triggers a full
@@ -3190,8 +3269,6 @@ pub const Window = struct {
     /// The thread's DPI-awareness context from BEFORE this window entered PMv2, restored in `deinit`
     /// so a host thread that opens a prism window gets its own context back afterwards.
     prev_dpi_ctx: ?DpiAwarenessContext = null,
-    /// `open` entered this thread's COM apartment (an STA, which UI Automation's `UseComThreading` providers need): `deinit` leaves it.
-    com_entered: bool = false,
     // Menu command table: index = (menu command id − MENU_ID_BASE). A leaf MenuItem's {action, ctx} is
     // recorded at its assigned id when the bar is built, so a WM_COMMAND whose id ≥ MENU_ID_BASE routes
     // to its action. Menu ids live ABOVE the widget id range, so the two never collide.
@@ -3331,11 +3408,10 @@ pub const Window = struct {
             );
             _ = SetWindowPos(hwnd, null, fit.left, fit.top, fit.right - fit.left, fit.bottom - fit.top, w32.SWP_NOZORDER | w32.SWP_NOACTIVATE);
         }
-        const com_entered = com.initializeApartment(); // before the window can be asked for its provider
+        _ = com.initializeApartment(); // an STA for the life of the thread (`deinit` keeps it): UI Automation's `UseComThreading` providers need it, before the window can be asked for its provider
         _ = ShowWindow(hwnd, w32.SW_SHOW);
         _ = UpdateWindow(hwnd);
         return .{
-            .com_entered = com_entered,
             .hwnd = hwnd,
             .hinst = hinst,
             .dpi = dpi,
@@ -6202,10 +6278,10 @@ pub const Window = struct {
             self.tooltip_hwnd = null;
         }
         releaseMeasureFont(&self.measure_ctx); // last: the window's own font, once every child that drew with it (shells included) is gone
-        if (self.com_entered) {
-            self.com_entered = false;
-            com.uninitialize();
-        }
+        // The thread's COM apartment is NOT left here: it lives as long as the thread. UI Automation ties a `UseComThreading` provider to the
+        // apartment it first saw, and a thread whose last window left the apartment (the count reaching zero) then re-entered it for the
+        // next window gets `E_INVALIDARG` from `UiaReturnRawElementProvider`, so every later window is a bare pane to a screen reader
+        // (reproduced: a client reads one window, it closes and is `deinit`ed, the next window's root request fails).
     }
 };
 
@@ -10571,6 +10647,663 @@ test "uia: a hosted radio group is a Group holding the radios, which carry posit
     try testing.expectEqualStrings("", after[1].nameStr());
     try testing.expectEqual(@as(i32, 50013), after[2].ctype);
     try testing.expectEqual(@as(?i32, 2), uiaIntProperty(first.?, 30153)); // positions stay group-wide without a host
+}
+
+// ── UI Automation patterns and focus (U3, 01M9V871V) ─────────────────────────────────────────────────────────
+// The same client, now driving: `GetCurrentPattern` hands back UI Automation's own client pattern objects, so each call below
+// crosses the real UI Automation core into the provider, which acts through prism's cap-checked verbs and setters.
+
+const uia_pat = struct {
+    const invoke: i32 = 10000;
+    const selection: i32 = 10001;
+    const value: i32 = 10002;
+    const range: i32 = 10003;
+    const expand: i32 = 10005;
+    const grid: i32 = 10006;
+    const grid_item: i32 = 10007;
+    const selection_item: i32 = 10010;
+    const table: i32 = 10012;
+    const table_item: i32 = 10013;
+    const toggle: i32 = 10015;
+};
+
+/// The Name of `el` into `buf`: one property read where `describe` reads eight.
+fn uiaName(el: *com.IUIAutomationElement, buf: []u8) []const u8 {
+    var b: ?[*:0]u16 = null;
+    if (el.vtbl.get_CurrentName(el, &b) != com.S_OK) return "";
+    defer com.freeBstr(b);
+    return com.bstrToUtf8(b, buf);
+}
+
+/// The first element at or under `el` (pre-order) with this name; a new reference, or null.
+fn uiaFind(ui: UiaClient, el: *com.IUIAutomationElement, name: []const u8) ?*com.IUIAutomationElement {
+    var name_buf: [64]u8 = undefined;
+    if (std.mem.eql(u8, uiaName(el, &name_buf), name)) {
+        _ = el.vtbl.base.AddRef(el);
+        return el;
+    }
+    var child: ?*com.IUIAutomationElement = null;
+    if (ui.walker.vtbl.GetFirstChildElement(ui.walker, el, &child) != com.S_OK) return null;
+    while (child) |c| {
+        if (uiaFind(ui, c, name)) |hit| {
+            com.release(c);
+            return hit;
+        }
+        var next: ?*com.IUIAutomationElement = null;
+        const hr = ui.walker.vtbl.GetNextSiblingElement(ui.walker, c, &next);
+        com.release(c);
+        child = if (hr == com.S_OK) next else null;
+    }
+    return null;
+}
+
+/// The client pattern `T` (its interface `iid`) of `el` for pattern id `pid`, or null when the element offers none.
+fn uiaPattern(comptime T: type, el: *com.IUIAutomationElement, pid: i32, iid: *const com.GUID) ?*T {
+    var unk: ?*anyopaque = null;
+    if (el.vtbl.GetCurrentPattern(el, pid, &unk) != com.S_OK or unk == null) return null;
+    const u: *com.IUnknownObj = @ptrCast(@alignCast(unk.?));
+    defer com.release(u);
+    var out: ?*anyopaque = null;
+    if (u.vtbl.base.QueryInterface(u, iid, &out) != com.S_OK) return null;
+    return @ptrCast(@alignCast(out.?));
+}
+
+/// Run `job.run()` on a worker thread in the multithreaded apartment while this thread pumps: the client then reaches the
+/// provider as a screen reader does (a call from another thread, marshalled to the window's own through the message queue). A
+/// client on the window's own thread blocks that thread in each call, and UI Automation then waits seconds per pattern for it.
+fn uiaOnWorker(job: anytype) !void {
+    const Job = @typeInfo(@TypeOf(job)).pointer.child;
+    const Run = struct {
+        fn go(j: *Job, done: *std.atomic.Value(bool), err: *?anyerror) void {
+            const own = com.initializeMultithreaded();
+            defer if (own) com.uninitialize();
+            j.run() catch |e| {
+                err.* = e;
+            };
+            done.store(true, .release);
+        }
+    };
+    var done = std.atomic.Value(bool).init(false);
+    var err: ?anyerror = null;
+    const th = try std.Thread.spawn(.{}, Run.go, .{ job, &done, &err });
+    const finished = vPumpUntil(&done, 120_000);
+    if (!finished) std.debug.print("uia worker: still running after 120s\n", .{});
+    th.join();
+    if (err) |e| return e;
+}
+
+fn uiaMust(ui: UiaClient, root: *com.IUIAutomationElement, name: []const u8) !*com.IUIAutomationElement {
+    return uiaFind(ui, root, name) orelse {
+        std.debug.print("uia: no element named \"{s}\"\n", .{name});
+        return error.NoElement;
+    };
+}
+
+const UiaPatFixture = struct {
+    closes: u32 = 0,
+    tag: prism.Tag = undefined,
+    gated_tag: prism.Tag = undefined,
+    held_tag: prism.Tag = undefined,
+    check: prism.Checkbox = undefined,
+    inner: prism.TextBlock = undefined,
+    exp: prism.Expander = undefined,
+    pager: prism.Pagination = undefined,
+    step: prism.Stepper = undefined,
+    one: prism.Button = undefined,
+    two: prism.Button = undefined,
+    kids: [9]*prism.Control = undefined,
+    stack: prism.StackPanel = undefined,
+    card: prism.Card = undefined,
+    ring_items: [6]*prism.Control = undefined,
+    ring: prism.FocusRing = undefined,
+
+    const ADMIN: prism.Cap = @fromBackingInt(@intCast(1));
+    const admin_held = [_]prism.Cap{ADMIN};
+
+    fn close(_: *prism.Control, ctx: ?*anyopaque) void {
+        const n: *u32 = @ptrCast(@alignCast(ctx.?));
+        n.* += 1;
+    }
+
+    fn init(self: *UiaPatFixture) void {
+        self.tag = prism.Tag.initClosable("filter", .{ .verb = .invoke, .handler = close });
+        self.tag.control.ctx = &self.closes;
+        self.gated_tag = prism.Tag.initClosable("secret", .{ .verb = .invoke, .cap = ADMIN, .handler = close });
+        self.gated_tag.control.ctx = &self.closes;
+        // gated behind a cap the user's own activation presents (as the keyboard would): offered and runs
+        self.held_tag = prism.Tag.initClosable("trusted", .{ .verb = .invoke, .cap = ADMIN, .handler = close });
+        self.held_tag.control.ctx = &self.closes;
+        self.held_tag.invoke_caps = .{ .held = &admin_held };
+        self.check = prism.Checkbox.init("Wrap", false);
+        self.inner = prism.TextBlock.init("inner");
+        self.exp = prism.Expander.init("More", &self.inner.control);
+        self.pager = prism.Pagination.init(5, 0);
+        self.pager.control.name = "Pages";
+        self.step = prism.Stepper.init(4, 0);
+        self.step.control.name = "Steps";
+        self.one = prism.Button.init("One", &.{.{ .verb = .invoke }});
+        self.two = prism.Button.init("Two", &.{.{ .verb = .invoke }});
+        self.kids = .{ &self.tag.control, &self.gated_tag.control, &self.held_tag.control, &self.check.control, &self.exp.control, &self.pager.control, &self.step.control, &self.one.control, &self.two.control };
+        self.stack = prism.StackPanel.init(&self.kids);
+        self.card = prism.Card.init("Patterns", &self.stack.control);
+        self.ring_items = .{ &self.tag.control, &self.check.control, &self.exp.control, &self.pager.control, &self.one.control, &self.two.control };
+        self.ring = prism.FocusRing.init(&self.ring_items);
+    }
+};
+
+fn uiaOpenIsland(w: *Window, fx_root: *prism.Control, ring: ?*prism.FocusRing) !WidgetEntry {
+    try w.present(fx_root);
+    if (ring) |r| w.setFocusRing(r);
+    w.sync();
+    vPump(50);
+    const e = vOwnerDraw(w) orelse return error.NoIsland;
+    return e;
+}
+
+test "uia patterns: the client invokes a Tag's close, toggles a Checkbox, expands an Expander, sets a page and a step; a refused action says so" {
+    var fx = UiaPatFixture{};
+    fx.init();
+    var w = try Window.open("verify uia patterns", 520, 380);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    var outer = [_]*prism.Control{&fx.card.control};
+    var root = prism.StackPanel.init(&outer);
+    const isl = try uiaOpenIsland(&w, &root.control, &fx.ring);
+    const Job = struct {
+        fx: *UiaPatFixture,
+        hwnd: HWND,
+        fn run(self: *@This()) !void {
+            const f = self.fx;
+            const ui = try UiaClient.open();
+            defer ui.close();
+            var top: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, self.hwnd, &top));
+            defer com.release(top.?);
+
+            // Invoke: the closable Tag's close runs its handler once.
+            const tag = try uiaMust(ui, top.?, "filter");
+            defer com.release(tag);
+            const inv = uiaPattern(com.IUIAutomationInvokePattern, tag, uia_pat.invoke, &com.IID_IUIAutomationInvokePattern) orelse return error.NoInvoke;
+            defer com.release(inv);
+            try testing.expectEqual(com.S_OK, inv.vtbl.Invoke(inv));
+            try testing.expectEqual(@as(u32, 1), f.closes);
+
+            // A close gated by a cap the viewer does not hold is not offered as a pattern at all.
+            const secret = try uiaMust(ui, top.?, "secret");
+            defer com.release(secret);
+            try testing.expect(uiaPattern(com.IUIAutomationInvokePattern, secret, uia_pat.invoke, &com.IID_IUIAutomationInvokePattern) == null);
+            // A close gated behind a cap the user's own activation holds (what the keyboard presents) is offered, and runs.
+            const trusted = try uiaMust(ui, top.?, "trusted");
+            defer com.release(trusted);
+            const tinv = uiaPattern(com.IUIAutomationInvokePattern, trusted, uia_pat.invoke, &com.IID_IUIAutomationInvokePattern) orelse return error.NoInvoke;
+            defer com.release(tinv);
+            try testing.expectEqual(com.S_OK, tinv.vtbl.Invoke(tinv));
+            try testing.expectEqual(@as(u32, 2), f.closes);
+            f.held_tag.invoke_caps = .{}; // the user stops holding it: the call refuses
+            try testing.expectEqual(com.E_ACCESSDENIED, tinv.vtbl.Invoke(tinv));
+            try testing.expectEqual(@as(u32, 2), f.closes);
+            // The close turns cap-gated after the client took its pattern: the action is refused, not run.
+            f.tag.kind = .{ .closable = .{ .verb = .invoke, .cap = UiaPatFixture.ADMIN, .handler = UiaPatFixture.close } };
+            try testing.expectEqual(com.E_ACCESSDENIED, inv.vtbl.Invoke(inv));
+            try testing.expectEqual(@as(u32, 2), f.closes);
+
+            // Toggle: the state flips through the checkbox's own toggle verb, and the next read shows it.
+            const wrap = try uiaMust(ui, top.?, "Wrap");
+            defer com.release(wrap);
+            const tg = uiaPattern(com.IUIAutomationTogglePattern, wrap, uia_pat.toggle, &com.IID_IUIAutomationTogglePattern) orelse return error.NoToggle;
+            defer com.release(tg);
+            var st: i32 = -1;
+            try testing.expectEqual(com.S_OK, tg.vtbl.get_CurrentToggleState(tg, &st));
+            try testing.expectEqual(@as(i32, 0), st);
+            try testing.expectEqual(com.S_OK, tg.vtbl.Toggle(tg));
+            try testing.expect(f.check.isChecked());
+            try testing.expectEqual(com.S_OK, tg.vtbl.get_CurrentToggleState(tg, &st));
+            try testing.expectEqual(@as(i32, 1), st);
+
+            // ExpandCollapse: the Expander opens and closes, the state follows.
+            const more = try uiaMust(ui, top.?, "More");
+            defer com.release(more);
+            const ec = uiaPattern(com.IUIAutomationExpandCollapsePattern, more, uia_pat.expand, &com.IID_IUIAutomationExpandCollapsePattern) orelse return error.NoExpand;
+            defer com.release(ec);
+            try testing.expectEqual(com.S_OK, ec.vtbl.get_CurrentExpandCollapseState(ec, &st));
+            try testing.expectEqual(@as(i32, 0), st);
+            try testing.expectEqual(com.S_OK, ec.vtbl.Expand(ec));
+            try testing.expect(f.exp.expanded);
+            try testing.expectEqual(com.S_OK, ec.vtbl.get_CurrentExpandCollapseState(ec, &st));
+            try testing.expectEqual(@as(i32, 1), st);
+            try testing.expectEqual(com.S_OK, ec.vtbl.Collapse(ec));
+            try testing.expect(!f.exp.expanded);
+
+            // RangeValue on a Pagination (the page) and a Stepper (the step): SetValue moves the model; a value outside the range is refused.
+            const pages = try uiaMust(ui, top.?, "Pages");
+            defer com.release(pages);
+            const pr = uiaPattern(com.IUIAutomationRangeValuePattern, pages, uia_pat.range, &com.IID_IUIAutomationRangeValuePattern) orelse return error.NoRange;
+            defer com.release(pr);
+            var d: f64 = -1;
+            try testing.expectEqual(com.S_OK, pr.vtbl.get_CurrentMaximum(pr, &d));
+            try testing.expectEqual(@as(f64, 4), d);
+            try testing.expectEqual(com.S_OK, pr.vtbl.SetValue(pr, 3));
+            try testing.expectEqual(@as(usize, 3), f.pager.currentPage());
+            try testing.expectEqual(com.S_OK, pr.vtbl.get_CurrentValue(pr, &d));
+            try testing.expectEqual(@as(f64, 3), d);
+            try testing.expect(pr.vtbl.SetValue(pr, 9) != com.S_OK);
+            try testing.expectEqual(@as(usize, 3), f.pager.currentPage());
+            const steps = try uiaMust(ui, top.?, "Steps");
+            defer com.release(steps);
+            const sr = uiaPattern(com.IUIAutomationRangeValuePattern, steps, uia_pat.range, &com.IID_IUIAutomationRangeValuePattern) orelse return error.NoRange;
+            defer com.release(sr);
+            try testing.expectEqual(com.S_OK, sr.vtbl.SetValue(sr, 2));
+            try testing.expectEqual(@as(usize, 2), f.step.currentStep());
+        }
+    };
+    var job = Job{ .fx = &fx, .hwnd = isl.hwnd };
+    try uiaOnWorker(&job);
+}
+
+test "uia patterns: Value.SetValue types into a field and picks a combo item, RangeValue sets a slider; a gated or read-only value refuses" {
+    var field = prism.TextInput.init();
+    field.control.name = "Path";
+    var slider = try prism.Slider.init(.{ .min = 0, .max = 10, .step = 1, .value = 2 });
+    slider.control.name = "Volume";
+    var combo = prism.ComboBox.initNamed("Colour", &.{ "red", "green", "blue" });
+    var label = prism.TextBlock.init("fixed");
+    label.control.role = .field;
+    var kids = [_]*prism.Control{ &field.control, &slider.control, &combo.control, &label.control };
+    var stack = prism.StackPanel.init(&kids);
+    var card = prism.Card.init("Values", &stack.control);
+    var ring_items = [_]*prism.Control{ &field.control, &slider.control, &combo.control };
+    var ring = prism.FocusRing.init(&ring_items);
+    var w = try Window.open("verify uia values", 520, 380);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    var outer = [_]*prism.Control{&card.control};
+    var root = prism.StackPanel.init(&outer);
+    const isl = try uiaOpenIsland(&w, &root.control, &ring);
+    const Job = struct {
+        field: *prism.TextInput,
+        slider: *prism.Slider,
+        combo: *prism.ComboBox,
+        hwnd: HWND,
+        fn run(self: *@This()) !void {
+            const ui = try UiaClient.open();
+            defer ui.close();
+            var top: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, self.hwnd, &top));
+            defer com.release(top.?);
+
+            const path = try uiaMust(ui, top.?, "Path");
+            defer com.release(path);
+            const vp = uiaPattern(com.IUIAutomationValuePattern, path, uia_pat.value, &com.IID_IUIAutomationValuePattern) orelse return error.NoValue;
+            defer com.release(vp);
+            var ro: i32 = -1;
+            try testing.expectEqual(com.S_OK, vp.vtbl.get_CurrentIsReadOnly(vp, &ro));
+            try testing.expectEqual(@as(i32, 0), ro);
+            try testing.expectEqual(com.S_OK, vp.vtbl.SetValue(vp, std.unicode.utf8ToUtf16LeStringLiteral("hello é")));
+            try testing.expectEqualStrings("hello é", self.field.slice());
+            var b: ?[*:0]u16 = null;
+            try testing.expectEqual(com.S_OK, vp.vtbl.get_CurrentValue(vp, &b));
+            var buf: [32]u8 = undefined;
+            try testing.expectEqualStrings("hello é", com.bstrToUtf8(b, &buf));
+            com.freeBstr(b);
+            // a field whose `text` verb turns gated refuses without the cap
+            self.field.control.actions = &.{.{ .verb = .text, .cap = UiaPatFixture.ADMIN }};
+            try testing.expectEqual(com.E_ACCESSDENIED, vp.vtbl.SetValue(vp, std.unicode.utf8ToUtf16LeStringLiteral("nope")));
+            try testing.expectEqualStrings("hello é", self.field.slice());
+
+            const vol = try uiaMust(ui, top.?, "Volume");
+            defer com.release(vol);
+            const rp = uiaPattern(com.IUIAutomationRangeValuePattern, vol, uia_pat.range, &com.IID_IUIAutomationRangeValuePattern) orelse return error.NoRange;
+            defer com.release(rp);
+            try testing.expectEqual(com.S_OK, rp.vtbl.SetValue(rp, 7));
+            try testing.expectEqual(@as(f32, 7), self.slider.currentValue());
+            var d: f64 = 0;
+            try testing.expectEqual(com.S_OK, rp.vtbl.get_CurrentValue(rp, &d));
+            try testing.expectEqual(@as(f64, 7), d);
+
+            const col = try uiaMust(ui, top.?, "Colour");
+            defer com.release(col);
+            const cp = uiaPattern(com.IUIAutomationValuePattern, col, uia_pat.value, &com.IID_IUIAutomationValuePattern) orelse return error.NoValue;
+            defer com.release(cp);
+            try testing.expectEqual(com.S_OK, cp.vtbl.SetValue(cp, std.unicode.utf8ToUtf16LeStringLiteral("blue")));
+            try testing.expectEqual(@as(usize, 2), self.combo.selectedIndex());
+            try testing.expectEqual(com.S_OK, cp.vtbl.get_CurrentValue(cp, &b));
+            try testing.expectEqualStrings("blue", com.bstrToUtf8(b, &buf));
+            com.freeBstr(b);
+
+            // a text block that merely carries the field role has no way to type: read-only, and SetValue says so
+            const fixed = try uiaMust(ui, top.?, "fixed");
+            defer com.release(fixed);
+            if (uiaPattern(com.IUIAutomationValuePattern, fixed, uia_pat.value, &com.IID_IUIAutomationValuePattern)) |fp| {
+                defer com.release(fp);
+                try testing.expectEqual(com.S_OK, fp.vtbl.get_CurrentIsReadOnly(fp, &ro));
+                try testing.expectEqual(@as(i32, 1), ro);
+                try testing.expect(fp.vtbl.SetValue(fp, std.unicode.utf8ToUtf16LeStringLiteral("x")) != com.S_OK);
+            }
+        }
+    };
+    var job = Job{ .field = &field, .slider = &slider, .combo = &combo, .hwnd = isl.hwnd };
+    try uiaOnWorker(&job);
+}
+
+test "uia patterns: SelectionItem selects a list row and a radio (its container the group host); SetFocus moves the ring and the island's window" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var list = try prism.List.init(arena.allocator(), &.{ "alpha", "beta", "gamma" });
+    list.control.name = "Letters";
+    var sig = prism.Signal(usize).init(0);
+    var r0 = prism.RadioButton.init("Small", 0, &sig);
+    var r1 = prism.RadioButton.init("Large", 1, &sig);
+    var rkids = [_]*prism.Control{ &r0.control, &r1.control };
+    var rstack = prism.StackPanel.init(&rkids);
+    rstack.control.name = "Size";
+    var one = prism.Button.init("One", &.{.{ .verb = .invoke }});
+    var two = prism.Button.init("Two", &.{.{ .verb = .invoke }});
+    var plain = prism.TextBlock.init("Plain");
+    var kids = [_]*prism.Control{ &list.control, &rstack.control, &one.control, &two.control, &plain.control };
+    var stack = prism.StackPanel.init(&kids);
+    var card = prism.Card.init("Select", &stack.control);
+    var ring_items = [_]*prism.Control{ &r0.control, &r1.control, &one.control, &two.control };
+    var ring = prism.FocusRing.init(&ring_items);
+    var w = try Window.open("verify uia selection", 520, 380);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    var outer = [_]*prism.Control{&card.control};
+    var root = prism.StackPanel.init(&outer);
+    r0.control.parent = &rstack.control;
+    r1.control.parent = &rstack.control;
+    rstack.control.parent = &stack.control;
+    stack.control.parent = &card.control;
+    card.control.parent = &root.control;
+    const isl = try uiaOpenIsland(&w, &root.control, &ring);
+    const Job = struct {
+        list: *prism.List,
+        sig: *prism.Signal(usize),
+        ring: *prism.FocusRing,
+        one: *prism.Button,
+        two: *prism.Button,
+        hwnd: HWND,
+        fn run(self: *@This()) !void {
+            const ui = try UiaClient.open();
+            defer ui.close();
+            var top: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, self.hwnd, &top));
+            defer com.release(top.?);
+
+            // a list row: Select sets the List's selection; IsSelected follows; the container is the List
+            const beta = try uiaMust(ui, top.?, "beta");
+            defer com.release(beta);
+            const bp = uiaPattern(com.IUIAutomationSelectionItemPattern, beta, uia_pat.selection_item, &com.IID_IUIAutomationSelectionItemPattern) orelse return error.NoSelItem;
+            defer com.release(bp);
+            var sel: i32 = -1;
+            try testing.expectEqual(com.S_OK, bp.vtbl.Select(bp));
+            try testing.expectEqual(@as(?usize, 1), self.list.selectedIndex());
+            try testing.expectEqual(com.S_OK, bp.vtbl.get_CurrentIsSelected(bp, &sel));
+            try testing.expectEqual(@as(i32, 1), sel);
+            var cont: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, bp.vtbl.get_CurrentSelectionContainer(bp, &cont));
+            defer com.release(cont.?);
+            var nb: [32]u8 = undefined;
+            try testing.expectEqualStrings("Letters", uiaName(cont.?, &nb));
+
+            // a radio: Select picks it; its SelectionContainer is the group host (the named container "Size")
+            const large = try uiaMust(ui, top.?, "Large");
+            defer com.release(large);
+            const rp = uiaPattern(com.IUIAutomationSelectionItemPattern, large, uia_pat.selection_item, &com.IID_IUIAutomationSelectionItemPattern) orelse return error.NoSelItem;
+            defer com.release(rp);
+            try testing.expectEqual(com.S_OK, rp.vtbl.Select(rp));
+            try testing.expectEqual(@as(usize, 1), self.sig.get());
+            try testing.expectEqual(com.S_OK, rp.vtbl.get_CurrentIsSelected(rp, &sel));
+            try testing.expectEqual(@as(i32, 1), sel);
+            var rc: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, rp.vtbl.get_CurrentSelectionContainer(rp, &rc));
+            defer com.release(rc.?);
+            try testing.expectEqualStrings("Size", uiaName(rc.?, &nb));
+            var ct: i32 = 0;
+            _ = rc.?.vtbl.get_CurrentControlType(rc.?, &ct);
+            try testing.expectEqual(@as(i32, 50026), ct);
+
+            // SetFocus: the ring moves to the element and the island's window holds the keyboard; the element reports it
+            const two_el = try uiaMust(ui, top.?, "Two");
+            defer com.release(two_el);
+            try testing.expectEqual(com.S_OK, two_el.vtbl.SetFocus(two_el));
+            try testing.expect(self.ring.focused().? == &self.two.control);
+            try testing.expect(UiaClient.describe(two_el, 0).focused);
+            const one_el = try uiaMust(ui, top.?, "One");
+            defer com.release(one_el);
+            try testing.expectEqual(com.S_OK, one_el.vtbl.SetFocus(one_el));
+            try testing.expect(self.ring.focused().? == &self.one.control);
+            try testing.expect(!UiaClient.describe(two_el, 0).focused);
+            // an element that takes no focus says so, and the ring stays
+            const plain_el = try uiaMust(ui, top.?, "Plain");
+            defer com.release(plain_el);
+            try testing.expect(plain_el.vtbl.SetFocus(plain_el) != com.S_OK);
+            try testing.expect(self.ring.focused().? == &self.one.control);
+        }
+    };
+    var job = Job{ .list = &list, .sig = &sig, .ring = &ring, .one = &one, .two = &two, .hwnd = isl.hwnd };
+    try uiaOnWorker(&job);
+    try testing.expect(GetFocus() == isl.hwnd); // the island's window holds the keyboard
+}
+
+test "uia patterns: a TableView is a DataGrid: Grid.GetItem reaches a cell, GridItem gives its row and column, TableItem and Table name the column headers" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const cols = [_]prism.Column{ .{ .title = "Name", .width = 8 }, .{ .title = "Size", .width = 6 } };
+    const rows = [_][]const []const u8{ &.{ "a.txt", "12" }, &.{ "b.zig", "340" }, &.{ "c.txt", "7" } };
+    var tv = try prism.TableView.init(arena.allocator(), &cols, &rows);
+    tv.control.name = "Files";
+    var kids = [_]*prism.Control{&tv.control};
+    var stack = prism.StackPanel.init(&kids);
+    var card = prism.Card.init("Grid", &stack.control);
+    var w = try Window.open("verify uia grid", 520, 380);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    var outer = [_]*prism.Control{&card.control};
+    var root = prism.StackPanel.init(&outer);
+    const isl = try uiaOpenIsland(&w, &root.control, null);
+    const Job = struct {
+        hwnd: HWND,
+        fn names(arr: *com.IUIAutomationElementArray, want: []const []const u8) !void {
+            var len: i32 = 0;
+            try testing.expectEqual(com.S_OK, arr.vtbl.get_Length(arr, &len));
+            try testing.expectEqual(@as(i32, @intCast(want.len)), len);
+            for (want, 0..) |nm, i| {
+                var el: ?*com.IUIAutomationElement = null;
+                try testing.expectEqual(com.S_OK, arr.vtbl.GetElement(arr, @intCast(i), &el));
+                defer com.release(el.?);
+                var nb: [32]u8 = undefined;
+                try testing.expectEqualStrings(nm, uiaName(el.?, &nb));
+                var ct: i32 = 0;
+                _ = el.?.vtbl.get_CurrentControlType(el.?, &ct);
+                try testing.expectEqual(@as(i32, 50035), ct); // HeaderItem
+            }
+        }
+        fn run(self: *@This()) !void {
+            const ui = try UiaClient.open();
+            defer ui.close();
+            var top: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, self.hwnd, &top));
+            defer com.release(top.?);
+            const grid_el = try uiaMust(ui, top.?, "Files");
+            defer com.release(grid_el);
+            var ct: i32 = 0;
+            _ = grid_el.vtbl.get_CurrentControlType(grid_el, &ct);
+            try testing.expectEqual(@as(i32, 50028), ct); // DataGrid
+
+            const gp = uiaPattern(com.IUIAutomationGridPattern, grid_el, uia_pat.grid, &com.IID_IUIAutomationGridPattern) orelse return error.NoGrid;
+            defer com.release(gp);
+            var n: i32 = 0;
+            try testing.expectEqual(com.S_OK, gp.vtbl.get_CurrentRowCount(gp, &n));
+            try testing.expectEqual(@as(i32, 3), n);
+            try testing.expectEqual(com.S_OK, gp.vtbl.get_CurrentColumnCount(gp, &n));
+            try testing.expectEqual(@as(i32, 2), n);
+            var cell: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, gp.vtbl.GetItem(gp, 1, 1, &cell));
+            defer com.release(cell.?);
+            var nb: [32]u8 = undefined;
+            try testing.expectEqualStrings("Size", uiaName(cell.?, &nb));
+            var none: ?*com.IUIAutomationElement = null;
+            try testing.expect(gp.vtbl.GetItem(gp, 3, 0, &none) != com.S_OK and none == null);
+
+            const vp = uiaPattern(com.IUIAutomationValuePattern, cell.?, uia_pat.value, &com.IID_IUIAutomationValuePattern) orelse return error.NoValue;
+            defer com.release(vp);
+            var b: ?[*:0]u16 = null;
+            try testing.expectEqual(com.S_OK, vp.vtbl.get_CurrentValue(vp, &b));
+            try testing.expectEqualStrings("340", com.bstrToUtf8(b, &nb));
+            com.freeBstr(b);
+
+            const gi = uiaPattern(com.IUIAutomationGridItemPattern, cell.?, uia_pat.grid_item, &com.IID_IUIAutomationGridItemPattern) orelse return error.NoGridItem;
+            defer com.release(gi);
+            try testing.expectEqual(com.S_OK, gi.vtbl.get_CurrentRow(gi, &n));
+            try testing.expectEqual(@as(i32, 1), n);
+            try testing.expectEqual(com.S_OK, gi.vtbl.get_CurrentColumn(gi, &n));
+            try testing.expectEqual(@as(i32, 1), n);
+            var owner: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, gi.vtbl.get_CurrentContainingGrid(gi, &owner));
+            defer com.release(owner.?);
+            try testing.expectEqualStrings("Files", uiaName(owner.?, &nb));
+
+            // the column header of the cell's column, and every column's through the Table pattern
+            const ti = uiaPattern(com.IUIAutomationTableItemPattern, cell.?, uia_pat.table_item, &com.IID_IUIAutomationTableItemPattern) orelse return error.NoTableItem;
+            defer com.release(ti);
+            var arr: ?*com.IUIAutomationElementArray = null;
+            try testing.expectEqual(com.S_OK, ti.vtbl.GetCurrentColumnHeaderItems(ti, &arr));
+            defer com.release(arr.?);
+            try names(arr.?, &.{"Size"});
+            const tp = uiaPattern(com.IUIAutomationTablePattern, grid_el, uia_pat.table, &com.IID_IUIAutomationTablePattern) orelse return error.NoTable;
+            defer com.release(tp);
+            var all: ?*com.IUIAutomationElementArray = null;
+            try testing.expectEqual(com.S_OK, tp.vtbl.GetCurrentColumnHeaders(tp, &all));
+            defer com.release(all.?);
+            try names(all.?, &.{ "Name", "Size" });
+            try testing.expectEqual(com.S_OK, tp.vtbl.get_CurrentRowOrColumnMajor(tp, &n));
+            try testing.expectEqual(@as(i32, 0), n);
+        }
+    };
+    var job = Job{ .hwnd = isl.hwnd };
+    try uiaOnWorker(&job);
+}
+
+test "uia patterns: a Console's scrollback is a read-only Value on a Document" {
+    var con = prism.Console.init();
+    con.control.name = "Log";
+    con.appendLine("build started");
+    con.appendLine("build ok");
+    var kids = [_]*prism.Control{&con.control};
+    var stack = prism.StackPanel.init(&kids);
+    var card = prism.Card.init("Output", &stack.control);
+    var w = try Window.open("verify uia console", 520, 380);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    var outer = [_]*prism.Control{&card.control};
+    var root = prism.StackPanel.init(&outer);
+    const isl = try uiaOpenIsland(&w, &root.control, null);
+    const Job = struct {
+        hwnd: HWND,
+        fn run(self: *@This()) !void {
+            const ui = try UiaClient.open();
+            defer ui.close();
+            var top: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, self.hwnd, &top));
+            defer com.release(top.?);
+            const log = try uiaMust(ui, top.?, "Log");
+            defer com.release(log);
+            var ct: i32 = 0;
+            _ = log.vtbl.get_CurrentControlType(log, &ct);
+            try testing.expectEqual(@as(i32, 50030), ct); // Document
+            const vp = uiaPattern(com.IUIAutomationValuePattern, log, uia_pat.value, &com.IID_IUIAutomationValuePattern) orelse return error.NoValue;
+            defer com.release(vp);
+            var b: ?[*:0]u16 = null;
+            try testing.expectEqual(com.S_OK, vp.vtbl.get_CurrentValue(vp, &b));
+            var buf: [64]u8 = undefined;
+            try testing.expectEqualStrings("build started\nbuild ok\n", com.bstrToUtf8(b, &buf));
+            com.freeBstr(b);
+            var ro: i32 = 0;
+            try testing.expectEqual(com.S_OK, vp.vtbl.get_CurrentIsReadOnly(vp, &ro));
+            try testing.expectEqual(@as(i32, 1), ro);
+            try testing.expect(vp.vtbl.SetValue(vp, std.unicode.utf8ToUtf16LeStringLiteral("x")) != com.S_OK);
+        }
+    };
+    var job = Job{ .hwnd = isl.hwnd };
+    try uiaOnWorker(&job);
+}
+
+test "uia patterns: a sorted TableView is addressed in display order: GetItem, GridItem.Row and Select name the row as shown" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const cols = [_]prism.Column{ .{ .title = "Name", .width = 8 }, .{ .title = "Size", .width = 6 } };
+    const rows = [_][]const []const u8{ &.{ "a.txt", "12" }, &.{ "b.zig", "340" }, &.{ "c.txt", "7" } };
+    var tv = try prism.TableView.init(arena.allocator(), &cols, &rows);
+    tv.control.name = "Files";
+    tv.clickHeader(1);
+    tv.clickHeader(1); // Size, descending as text: "7", "340", "12" (data rows 2, 1, 0)
+    tv.setRowCursor(prism.DisplayRow.at(2));
+    var kids = [_]*prism.Control{&tv.control};
+    var stack = prism.StackPanel.init(&kids);
+    var card = prism.Card.init("Sorted", &stack.control);
+    var w = try Window.open("verify uia sorted grid", 520, 380);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    var outer = [_]*prism.Control{&card.control};
+    var root = prism.StackPanel.init(&outer);
+    const isl = try uiaOpenIsland(&w, &root.control, null);
+    const Job = struct {
+        tv: *prism.TableView,
+        hwnd: HWND,
+        fn run(self: *@This()) !void {
+            const ui = try UiaClient.open();
+            defer ui.close();
+            var top: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, self.hwnd, &top));
+            defer com.release(top.?);
+            const grid_el = try uiaMust(ui, top.?, "Files");
+            defer com.release(grid_el);
+            const gp = uiaPattern(com.IUIAutomationGridPattern, grid_el, uia_pat.grid, &com.IID_IUIAutomationGridPattern) orelse return error.NoGrid;
+            defer com.release(gp);
+            // display row 0 is the "7" row (data row 2)
+            var cell: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, gp.vtbl.GetItem(gp, 0, 1, &cell));
+            defer com.release(cell.?);
+            const vp = uiaPattern(com.IUIAutomationValuePattern, cell.?, uia_pat.value, &com.IID_IUIAutomationValuePattern) orelse return error.NoValue;
+            defer com.release(vp);
+            var b: ?[*:0]u16 = null;
+            try testing.expectEqual(com.S_OK, vp.vtbl.get_CurrentValue(vp, &b));
+            var nb: [32]u8 = undefined;
+            try testing.expectEqualStrings("7", com.bstrToUtf8(b, &nb));
+            com.freeBstr(b);
+            const gi = uiaPattern(com.IUIAutomationGridItemPattern, cell.?, uia_pat.grid_item, &com.IID_IUIAutomationGridItemPattern) orelse return error.NoGridItem;
+            defer com.release(gi);
+            var n: i32 = -1;
+            try testing.expectEqual(com.S_OK, gi.vtbl.get_CurrentRow(gi, &n));
+            try testing.expectEqual(@as(i32, 0), n);
+            // Select the row the cell sits in: the displayed first row becomes the selected one (it was the third)
+            var row_el: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, ui.walker.vtbl.GetParentElement(ui.walker, cell.?, &row_el));
+            defer com.release(row_el.?);
+            const sp = uiaPattern(com.IUIAutomationSelectionItemPattern, row_el.?, uia_pat.selection_item, &com.IID_IUIAutomationSelectionItemPattern) orelse return error.NoSelItem;
+            defer com.release(sp);
+            try testing.expectEqual(com.S_OK, sp.vtbl.Select(sp));
+            try testing.expectEqual(@as(usize, 0), self.tv.row_cursor.index());
+            try testing.expectEqual(@as(usize, 2), self.tv.sortedRow(self.tv.row_cursor).index());
+            var sel: i32 = 0;
+            try testing.expectEqual(com.S_OK, sp.vtbl.get_CurrentIsSelected(sp, &sel));
+            try testing.expectEqual(@as(i32, 1), sel);
+        }
+    };
+    var job = Job{ .tv = &tv, .hwnd = isl.hwnd };
+    try uiaOnWorker(&job);
 }
 
 // -- G4 (01M9VJ860): the group box stays ABOVE its members; WS_GROUP follows the group key --
