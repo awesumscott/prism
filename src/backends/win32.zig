@@ -392,6 +392,10 @@ const NMHDR = extern struct {
     idFrom: UINT_PTR,
     code: UINT,
 };
+// SYSTEMTIME (minwinbase.h) and NMSELCHANGE (commctrl.h): the date a SysMonthCal32 is told to select and the one it reports (a single-select
+// control has start = end).
+const SYSTEMTIME = extern struct { wYear: u16 = 0, wMonth: u16 = 0, wDayOfWeek: u16 = 0, wDay: u16 = 0, wHour: u16 = 0, wMinute: u16 = 0, wSecond: u16 = 0, wMilliseconds: u16 = 0 };
+const NMSELCHANGE = extern struct { hdr: NMHDR, stSelStart: SYSTEMTIME, stSelEnd: SYSTEMTIME };
 // TCITEMW — the tab item descriptor (commctrl.h). Only TCIF_TEXT/pszText is set, but the layout must be exact so
 // TCM_INSERTITEMW reads the right offsets. Verified on real Windows: see the "TCITEMW: real TCM_INSERTITEMW…" test below.
 const TCITEMW = extern struct {
@@ -602,7 +606,7 @@ var common_controls_inited = false;
 /// to whatever the OS auto-loaded (the legacy v5 behaviour), so the call never blocks window creation.
 fn ensureCommonControls() void {
     if (common_controls_inited) return;
-    const icc = INITCOMMONCONTROLSEX{ .dwICC = w32.ICC_LISTVIEW_CLASSES | w32.ICC_TREEVIEW_CLASSES | w32.ICC_BAR_CLASSES | w32.ICC_TAB_CLASSES | w32.ICC_UPDOWN_CLASS | w32.ICC_COOL_CLASSES };
+    const icc = INITCOMMONCONTROLSEX{ .dwICC = w32.ICC_LISTVIEW_CLASSES | w32.ICC_TREEVIEW_CLASSES | w32.ICC_BAR_CLASSES | w32.ICC_TAB_CLASSES | w32.ICC_UPDOWN_CLASS | w32.ICC_COOL_CLASSES | w32.ICC_DATE_CLASSES };
     _ = InitCommonControlsEx(&icc);
     common_controls_inited = true;
 }
@@ -869,6 +873,7 @@ const cls_progress: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("msc
 const cls_combo: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("COMBOBOX");
 const cls_listbox: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("LISTBOX");
 const cls_trackbar: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("msctls_trackbar32"); // TRACKBAR_CLASS
+const cls_monthcal: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("SysMonthCal32"); // MONTHCAL_CLASS
 const cls_tab: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("SysTabControl32"); // WC_TABCONTROL
 const cls_status: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("msctls_statusbar32"); // STATUSCLASSNAME
 
@@ -1690,6 +1695,10 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
                     // Fires BEFORE the position changes (lParam -> NMUPDOWN); hwndFrom is the updown spinner (no control id), looked
                     // up via buddy_hwnd. iDelta (+1/-1) is scaled by the control's range_step and applied through setValue.
                     return @intFromBool(w.onNudDelta(nm.hwndFrom, lparam)); // non-zero rejects the OS's own +-1 step: the model is the value
+                }
+                if (nm.code == w32.MCN_SELCHANGE or nm.code == w32.MCN_SELECT) {
+                    w.onCalendarChange(lparam);
+                    return 0;
                 }
                 if (nm.code == w32.TVN_SELCHANGEDW) {
                     w.onTreeSelChange(lparam);
@@ -2855,6 +2864,36 @@ fn maskChar(parent: HWND, hinst: HINSTANCE) u16 {
     return g_mask_char;
 }
 
+/// Select the model's day in a month calendar (`MCM_SETCURSEL`, which shows that month and sends no notification). The control always has a
+/// selection, so a model with no day shows the month's first (`win32_realize.calendarSelection`).
+fn pushCalendar(h: HWND, date: prism.NativeWidget.Date) void {
+    const d = realize_plan.calendarSelection(date);
+    var st = SYSTEMTIME{ .wYear = d.year, .wMonth = d.month, .wDay = d.day };
+    _ = SendMessageW(h, w32.MCM_SETCURSEL, 0, @bitCast(@intFromPtr(&st)));
+}
+
+/// The room a `.calendar` realized under `parent` with `font` needs for one month: the larger of what `MCM_GETMINREQRECT` answers on a hidden
+/// probe in its visual style and on one unthemed (the classic look a dark theme or a style colour gives it is a different size, so the slot
+/// fits either; the HWND itself takes the live control's size, `extentOf`). Probes are destroyed before returning. Null when a probe fails,
+/// which leaves `Calendar` measuring its text grid. The size is a function of the font, the DPI and the comctl32 version, none of which the
+/// static `PixelMetrics` know.
+fn calendarMin(parent: HWND, hinst: HINSTANCE, font: HFONT) ?prism.CalendarMin {
+    var best: ?prism.CalendarMin = null;
+    for ([_]bool{ false, true }) |classic| {
+        const probe = CreateWindowExW(0, cls_monthcal, std.unicode.utf8ToUtf16LeStringLiteral(""), mappedClass(.calendar)[1] & ~w32.WS_VISIBLE, 0, 0, 0, 0, parent, null, hinst, null);
+        if (probe == null) return null;
+        defer _ = DestroyWindow(probe);
+        if (classic) _ = SetWindowTheme(probe, std.unicode.utf8ToUtf16LeStringLiteral(""), std.unicode.utf8ToUtf16LeStringLiteral(""));
+        if (font) |f| _ = SendMessageW(probe, w32.WM_SETFONT, @intFromPtr(f), 0);
+        var rc = RECT{ .left = 0, .top = 0, .right = 0, .bottom = 0 };
+        if (SendMessageW(probe, w32.MCM_GETMINREQRECT, 0, @bitCast(@intFromPtr(&rc))) == 0) return null;
+        if (rc.right <= rc.left or rc.bottom <= rc.top) return null;
+        const got = prism.CalendarMin{ .w = @intCast(rc.right - rc.left), .h = @intCast(rc.bottom - rc.top) };
+        best = if (best) |b| .{ .w = @max(b.w, got.w), .h = @max(b.h, got.h) } else got;
+    }
+    return best;
+}
+
 /// The display-rect inset a `.tab` realized under `parent` with `font` will have (`TCM_ADJUSTRECT` on a hidden one-tab probe of
 /// the same class and style, destroyed before returning), or null when the probe fails, which keeps `TabControl`'s estimate. The
 /// inset is a function of the comctl32 version, the theme, the font and the DPI, none of which the static `PixelMetrics` know:
@@ -2930,7 +2969,9 @@ fn mappedClass(kind: prism.WidgetKind) struct { [*:0]const u16, DWORD } {
         // Popup-family kinds and Tooltip are OWNED surfaces, not fixed-class WS_CHILD widgets: `realize()` returns before
         // calling this, so the arm is dead. It stays (rather than an `else`) so a genuinely new `WidgetKind` still
         // cannot fall through unmapped.
-        .context_menu, .flyout_popup, .completion_list, .tooltip, .calendar, .datepicker, .timepicker, .separator => unreachable,
+        .context_menu, .flyout_popup, .completion_list, .tooltip, .datepicker, .timepicker, .separator => unreachable,
+        // A month calendar: one day selected, no "Today" line (prism's Calendar has none); the date is pushed after create (MCM_SETCURSEL).
+        .calendar => .{ cls_monthcal, w32.WS_CHILD | w32.WS_VISIBLE | w32.MCS_NOTODAY },
     };
 }
 
@@ -3449,6 +3490,33 @@ pub const Window = struct {
                 const ans = win32_theme.ctlAnswer(e.kind, w32.WM_CTLCOLORSTATIC, ink, window_rgb, os);
                 setClassic(e, win32_theme.wantsClassic(e.kind, ans, os, window_rgb));
             },
+            .calendar => {
+                // The visual style ignores `MCM_SETCOLOR`, so a dark window or a style colour realizes the calendar unthemed; the colours it
+                // is handed are the look's, the OS's own for a role the look leaves alone (a light unstyled window hands it all back). The weekday names
+                // are drawn in the title's background colour, so the title is the ink on a face-coloured text.
+                const want = win32_theme.rangeClassic(e.kind, ink, self.dark_levers, e.control.style);
+                setClassic(e, want);
+                const os = osColors();
+                const fg = if (want) ink.fg orelse os.window_text else null;
+                const bg = if (want) ink.bg orelse os.window else null;
+                const roles = [_]struct { role: u32, color: ?u32, sys: i32 }{
+                    .{ .role = w32.MCSC_BACKGROUND, .color = bg, .sys = @intCast(w32.COLOR_BTNFACE) },
+                    .{ .role = w32.MCSC_MONTHBK, .color = bg, .sys = @intCast(w32.COLOR_WINDOW) },
+                    .{ .role = w32.MCSC_TEXT, .color = fg, .sys = w32.COLOR_WINDOWTEXT },
+                    .{ .role = w32.MCSC_TITLEBK, .color = fg, .sys = w32.COLOR_ACTIVECAPTION },
+                    .{ .role = w32.MCSC_TITLETEXT, .color = bg, .sys = w32.COLOR_CAPTIONTEXT },
+                    .{ .role = w32.MCSC_TRAILINGTEXT, .color = if (fg != null and bg != null) win32_theme.mixRgb(fg.?, bg.?) else null, .sys = w32.COLOR_GRAYTEXT },
+                };
+                for (roles) |r| {
+                    const cref: u32 = if (r.color) |c| win32_theme.colorrefFromRgb(c) else GetSysColor(r.sys);
+                    _ = SendMessageW(e.hwnd, w32.MCM_SETCOLOR, r.role, @intCast(cref));
+                }
+                // The classic look is a little smaller than the visual style's: the window takes the control's size as it now is.
+                const r = e.control.rect;
+                const ext = self.extentOf(e.hwnd, .calendar, r.w, @intCast(r.h));
+                _ = SetWindowPos(e.hwnd, null, 0, 0, ext.w, ext.h, w32.SWP_NOMOVE | w32.SWP_NOZORDER | w32.SWP_NOACTIVATE);
+                _ = InvalidateRect(e.hwnd, null, 1);
+            },
             .slider, .progress => {
                 const want = win32_theme.rangeClassic(e.kind, ink, self.dark_levers, e.control.style);
                 setClassic(e, want);
@@ -3568,6 +3636,7 @@ pub const Window = struct {
         self.resendFont(); // the widgets are gone, but a completion shell survives (hidden) with its LISTBOX still holding the old font
         releaseMeasureFont(&old_font);
         self.pixel_metrics.tab_display_inset = tabDisplayInset(self.hwnd, self.hinst, self.measure_ctx.font); // after the font: the strip height is the font's
+        self.pixel_metrics.calendar_min = calendarMin(self.hwnd, self.hinst, self.measure_ctx.font);
         self.layoutTree();
         try self.realize(self.hwnd, root);
         // First-present correction for the status-bar chrome: the pre-realize layoutTree had no bar HWND to measure
@@ -3815,7 +3884,12 @@ pub const Window = struct {
                     .scrollviewer => {}, // handled below (swapped-parent recursion + SCROLLINFO setup)
                     // Popup-family kinds + Tooltip never reach this switch — `realize()` returns before
                     // `mappedClass` (and thus before any `CreateWindowExW`/this population switch) runs for them.
-                    .context_menu, .flyout_popup, .completion_list, .tooltip, .calendar, .datepicker, .timepicker, .separator => unreachable,
+                    .context_menu, .flyout_popup, .completion_list, .tooltip, .datepicker, .timepicker, .separator => unreachable,
+                    .calendar => |d| {
+                        pushCalendar(child, d);
+                        const ext = self.extentOf(child, .calendar, r.w, @intCast(r.h));
+                        _ = MoveWindow(child, @intCast(r.x), @intCast(r.y), ext.w, ext.h, 1);
+                    },
                 }
                 // NumericUpDown needs a companion updown spinner HWND: create it separately, link it to
                 // the buddy EDIT via UDM_SETBUDDY (auto-positions the spinner, resizes both), and record
@@ -4141,6 +4215,7 @@ pub const Window = struct {
         self.pixel_metrics = win32_pixel_metrics.scaledFor(new_dpi);
         var old_font = self.reprimeMeasure(); // bumps `LayoutContext.generation`: the relayout below must re-measure, not read the old DPI's memo
         self.pixel_metrics.tab_display_inset = tabDisplayInset(self.hwnd, self.hinst, self.measure_ctx.font); // after the font: the strip height is the font's
+        self.pixel_metrics.calendar_min = calendarMin(self.hwnd, self.hinst, self.measure_ctx.font);
         self.resendFont();
         releaseMeasureFont(&old_font); // nothing holds it now
         self.relayout();
@@ -4197,7 +4272,8 @@ pub const Window = struct {
             // skipped: a nested ScrollViewer entry still refreshes its own range and children below, a spinner still re-links.
             if (!e.scroll_child) {
                 const hwnd_h: i32 = if (e.kind == .combo) comboHwndHeight(e.hwnd, r.h, self.dpi) else @intCast(r.h);
-                _ = MoveWindow(e.hwnd, @intCast(r.x), @intCast(r.y), @intCast(r.w), hwnd_h, 1);
+                const ext = self.extentOf(e.hwnd, e.kind, r.w, hwnd_h);
+                _ = MoveWindow(e.hwnd, @intCast(r.x), @intCast(r.y), ext.w, ext.h, 1);
             }
             // For a numericupdown, re-issue UDM_SETBUDDY so the spinner auto-repositions alongside the
             // newly moved EDIT (UDS_ALIGNRIGHT positions it on initial link; a re-link re-positions it).
@@ -4264,7 +4340,8 @@ pub const Window = struct {
             const rc = entryRect(we);
             const pl = list_scroll.placement(shape, rc, scroll_x, scroll_y, vp.w, vp.h);
             const hwnd_h: i32 = if (we.kind == .combo) comboHwndHeight(we.hwnd, pl.h, self.dpi) else @intCast(pl.h);
-            _ = MoveWindow(we.hwnd, pl.x, pl.y, @intCast(pl.w), hwnd_h, 1);
+            const ext = self.extentOf(we.hwnd, we.kind, pl.w, hwnd_h);
+            _ = MoveWindow(we.hwnd, pl.x, pl.y, ext.w, ext.h, 1);
         }
     }
 
@@ -4533,7 +4610,9 @@ pub const Window = struct {
                 .scrollviewer => self.pushScrollHost(e),
                 // Popup-family kinds + Tooltip never produce a WidgetEntry (`realize()` returns before
                 // pushing one for them — see there), so `e.kind` can never actually be one of these.
-                .context_menu, .flyout_popup, .completion_list, .tooltip, .calendar, .datepicker, .timepicker, .separator => unreachable,
+                .context_menu, .flyout_popup, .completion_list, .tooltip, .datepicker, .timepicker, .separator => unreachable,
+                // The model's date drives the control (MCM_SETCURSEL, which sends no notification, so there is no echo to guard).
+                .calendar => pushCalendar(e.hwnd, spec.payload.calendar),
             }
             e.control.needs_render = false; // pushed ⇒ clean, so we don't re-push every tick
         }
@@ -4977,8 +5056,40 @@ pub const Window = struct {
             // Same readback as `.edit`; a read-only log's only EN_CHANGEs are echoes of our own pushes.
             .textarea => if (notify == w32.EN_CHANGE) self.onEditChange(e),
             // Popup-family kinds + Tooltip never produce a WidgetEntry (see `sync()`'s matching arm above).
-            .context_menu, .flyout_popup, .completion_list, .tooltip, .calendar, .datepicker, .timepicker, .separator => unreachable,
+            .context_menu, .flyout_popup, .completion_list, .tooltip, .datepicker, .timepicker, .separator => unreachable,
+            // A month calendar's changes are WM_NOTIFY (MCN_SELCHANGE / MCN_SELECT, `onCalendarChange`), never WM_COMMAND.
+            .calendar => {},
         }
+    }
+
+    /// The pixel size the HWND of a `kind` control takes in a slot of `w` x `h`. A month calendar draws one month at the size the OS gives it
+    /// (`MCM_GETMINREQRECT`, `PixelMetrics.calendar_min`) and shows more months in a larger rect, so it keeps that size at the slot's origin
+    /// whatever the layout stretched the slot to; every other kind fills its slot.
+    fn extentOf(self: *const Window, hwnd: HWND, kind: prism.WidgetKind, w: u32, h: i32) struct { w: i32, h: i32 } {
+        if (kind == .calendar) {
+            // The live control's own minimum (it differs a little between its visual style and the classic look the dark themes give it);
+            // the probe's (`calendar_min`) stands in until it answers.
+            var rc = RECT{ .left = 0, .top = 0, .right = 0, .bottom = 0 };
+            if (hwnd != null and SendMessageW(hwnd, w32.MCM_GETMINREQRECT, 0, @bitCast(@intFromPtr(&rc))) != 0 and rc.right > rc.left and rc.bottom > rc.top)
+                return .{ .w = @min(@as(i32, @intCast(w)), rc.right - rc.left), .h = @min(h, rc.bottom - rc.top) };
+            if (self.pixel_metrics.calendar_min) |mn| return .{ .w = @min(@as(i32, @intCast(w)), mn.w), .h = @min(h, mn.h) };
+        }
+        return .{ .w = @intCast(w), .h = h };
+    }
+
+    /// The month calendar `from` reported a new selection (MCN_SELCHANGE: a click, an arrow key, a month paged to; MCN_SELECT: a chosen
+    /// day): the model shows that month and takes that day, through the control's own setters (the bound signal and the visual
+    /// invalidate follow). The OS control keeps its keyboard and mouse; only the result comes back.
+    fn onCalendarChange(self: *Window, lparam: LPARAM) void {
+        const nm: *const NMSELCHANGE = @ptrFromInt(@as(usize, @bitCast(lparam)));
+        const e = self.widgetByHwnd(nm.hdr.hwndFrom) orelse return;
+        if (e.kind != .calendar) return;
+        const cal: *prism.Calendar = @fieldParentPtr("control", e.control);
+        const st = nm.stSelStart;
+        if (st.wMonth < 1 or st.wMonth > 12 or st.wDay > 31) return;
+        cal.showMonth(st.wYear, @fromBackingInt(@intCast(st.wMonth)));
+        cal.setDay(@intCast(st.wDay));
+        self.sync();
     }
 
     /// EN_CHANGE on a TextInput/TextArea EDIT: read the whole text back and let `win32_edit.applyEnChange` decide whether it is
@@ -6152,7 +6263,7 @@ pub const Window = struct {
     /// Whether the control's own HWND is a keyboard stop a caption's access key can move to.
     fn takesNativeFocus(kind: prism.WidgetKind) bool {
         return switch (kind) {
-            .button, .checkbox, .radio, .edit, .textarea, .combo, .listbox, .tab, .tree, .table, .slider, .numericupdown => true,
+            .button, .checkbox, .radio, .edit, .textarea, .combo, .listbox, .tab, .tree, .table, .slider, .numericupdown, .calendar => true,
             else => false,
         };
     }
@@ -8518,12 +8629,11 @@ test "Separator island: its slot is the window colour with a rule drawn across i
     for (px) |p| try testing.expect(p & 0xFFFFFF != 0);
 }
 
-test "N1: a Calendar, a DatePicker, a TimePicker and a Separator carry a widget kind this backend does not realize, so each is one island that paints its own render" {
-    var cal = try prism.Calendar.init(2025, 6);
+test "N1: a DatePicker, a TimePicker and a Separator carry a widget kind this backend does not realize, so each is one island that paints its own render" {
     var dp = try prism.DatePicker.init(2025, 6, 15);
     var tp = prism.TimePicker.init(9, 30);
     var sep = prism.Separator.init(.horizontal);
-    const cases = [_]*prism.Control{ &cal.control, &dp.control, &tp.control, &sep.control };
+    const cases = [_]*prism.Control{ &dp.control, &tp.control, &sep.control };
     for (cases) |c| {
         try testing.expect(c.hasNativeWidget() and !realize_plan.realizes(c.nativeWidget().?.kind()));
         var w = try Window.open("verify unrealized kind", 400, 300);
@@ -8546,6 +8656,193 @@ test "N1: a Calendar, a DatePicker, a TimePicker and a Separator carry a widget 
         }
         try testing.expect(ink);
     }
+}
+
+/// The day a month calendar HWND has selected: `{year, month, day}`.
+fn vCalSel(h: HWND) [3]u16 {
+    var st = SYSTEMTIME{};
+    _ = SendMessageW(h, w32.MCM_GETCURSEL, 0, @bitCast(@intFromPtr(&st)));
+    return .{ st.wYear, st.wMonth, st.wDay };
+}
+
+fn vCalSet(h: HWND, y: u16, m: u16, d: u16) void {
+    var st = SYSTEMTIME{ .wYear = y, .wMonth = m, .wDay = d };
+    _ = SendMessageW(h, w32.MCM_SETCURSEL, 0, @bitCast(@intFromPtr(&st)));
+}
+
+/// What the control sends its parent when the user changes the selection, delivered to the window by hand.
+fn vCalNotify(w: *Window, h: HWND, code: u32, y: u16, m: u16, d: u16) void {
+    var nm = NMSELCHANGE{ .hdr = .{ .hwndFrom = h, .idFrom = 0, .code = code }, .stSelStart = .{ .wYear = y, .wMonth = m, .wDay = d }, .stSelEnd = .{ .wYear = y, .wMonth = m, .wDay = d } };
+    _ = SendMessageW(w.hwnd, w32.WM_NOTIFY, 0, @bitCast(@intFromPtr(&nm)));
+}
+
+test "N2 (real Windows): a Calendar realizes as SysMonthCal32, shows the model's date, and is its own window rather than an island" {
+    var sig = prism.Signal(u8).init(15);
+    var cal = try prism.Calendar.init(2025, 6);
+    try cal.bindDay(&sig);
+    try testing.expect(realize_plan.realizes(.calendar));
+    var kids = [_]*prism.Control{&cal.control};
+    var stack = prism.StackPanel.init(&kids);
+    var w = try Window.open("verify calendar", 400, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&stack.control);
+    try testing.expect(vOwnerDraw(&w) == null); // not an island
+    const h = vWidget(&w, .calendar);
+    try testing.expect(h != null);
+    var cls: [32]u16 = undefined;
+    const n: usize = @intCast(GetClassNameW(h, &cls, cls.len));
+    try testing.expectEqualSlices(u16, std.unicode.utf8ToUtf16LeStringLiteral("SysMonthCal32")[0..13], cls[0..n]);
+    try testing.expectEqual([3]u16{ 2025, 6, 15 }, vCalSel(h));
+    // Sized to the control's own minimum, not to prism's cell grid.
+    var min = RECT{ .left = 0, .top = 0, .right = 0, .bottom = 0 };
+    _ = SendMessageW(h, w32.MCM_GETMINREQRECT, 0, @bitCast(@intFromPtr(&min)));
+    try testing.expect(min.right > 0 and min.bottom > 0);
+    const cr = vClientRect(h);
+    try testing.expectEqual(min.right - min.left, cr.right); // the HWND is one month at the OS's own size, in a slot the layout may have stretched
+    try testing.expectEqual(min.bottom - min.top, cr.bottom);
+    try testing.expect(cal.control.rect.h >= @as(u16, @intCast(min.bottom - min.top))); // and the slot measured to hold it, in either look
+}
+
+test "N2 (real Windows): a month calendar's change reaches the model (a notification, and the control's own arrow key), and a model change moves the control" {
+    var sig = prism.Signal(u8).init(15);
+    var cal = try prism.Calendar.init(2025, 6);
+    try cal.bindDay(&sig);
+    var w = try Window.open("verify calendar bind", 400, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&cal.control);
+    const h = vWidget(&w, .calendar);
+    // A set on the control plus the notification the control would send: the bound signal and the shown month follow.
+    vCalSet(h, 2025, 6, 20);
+    vCalNotify(&w, h, w32.MCN_SELCHANGE, 2025, 6, 20);
+    try testing.expectEqual(@as(u8, 20), sig.get());
+    // The user paged to another month: the model shows that month, and its day is written back clamped where the month is shorter.
+    vCalSet(h, 2025, 2, 28);
+    vCalNotify(&w, h, w32.MCN_SELECT, 2025, 2, 28);
+    try testing.expectEqual(@as(u16, 2025), cal.year);
+    try testing.expectEqual(@as(u8, 2), @backingInt(cal.month));
+    try testing.expectEqual(@as(u8, 28), sig.get());
+    // The control's own keyboard: Right moves one day and the control itself sends MCN_SELCHANGE (no notification built here).
+    _ = SetFocus(h);
+    _ = SendMessageW(h, w32.WM_KEYDOWN, w32.VK_RIGHT, 1);
+    vPump(50);
+    try testing.expectEqual(@as(u8, 1), sig.get());
+    try testing.expectEqual(@as(u8, 3), @backingInt(cal.month));
+    try testing.expectEqual([3]u16{ 2025, 3, 1 }, vCalSel(h));
+    // A model change moves the control: a day, then a month and a day.
+    sig.set(9);
+    w.sync();
+    try testing.expectEqual([3]u16{ 2025, 3, 9 }, vCalSel(h));
+    cal.showMonth(2026, .jan);
+    cal.setDay(31);
+    w.sync();
+    try testing.expectEqual([3]u16{ 2026, 1, 31 }, vCalSel(h));
+}
+
+test "N2 (real Windows): a Calendar with no day selected shows its month with day 1 and leaves the model's 0 alone until the user picks" {
+    var sig = prism.Signal(u8).init(0);
+    var cal = try prism.Calendar.init(2025, 6);
+    try cal.bindDay(&sig);
+    var w = try Window.open("verify calendar none", 400, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&cal.control);
+    const h = vWidget(&w, .calendar);
+    try testing.expectEqual([3]u16{ 2025, 6, 1 }, vCalSel(h)); // the control always has a selection: the month's first day
+    w.sync();
+    try testing.expectEqual(@as(u8, 0), sig.get());
+    vCalNotify(&w, h, w32.MCN_SELECT, 2025, 6, 12);
+    try testing.expectEqual(@as(u8, 12), sig.get());
+}
+
+test "N2 (real Windows): a month calendar takes the look's colours unthemed on a dark theme, and gives them back with its visual style on a light one" {
+    var cal = try prism.Calendar.init(2025, 6);
+    var kids = [_]*prism.Control{&cal.control};
+    var stack = prism.StackPanel.init(&kids);
+    var w = try Window.open("verify calendar theme", 500, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&stack.control);
+    w.setTheme(&prism.theme.default);
+    vSettle(&w);
+    const e = vEntry(&w, .calendar).?;
+    const want = vInk(&prism.theme.default, &w.sys, .{});
+    try testing.expect(e.classic);
+    try testing.expect(GetWindowTheme(e.hwnd) == null);
+    const get = struct {
+        fn color(h: HWND, role: u32) u32 {
+            return @truncate(@as(usize, @bitCast(SendMessageW(h, w32.MCM_GETCOLOR, role, 0))));
+        }
+    }.color;
+    try testing.expectEqual(win32_theme.colorrefFromRgb(want.bg.?), get(e.hwnd, w32.MCSC_MONTHBK));
+    try testing.expectEqual(win32_theme.colorrefFromRgb(want.fg.?), get(e.hwnd, w32.MCSC_TEXT));
+    // What the control painted: the look's background fills the day grid and its ink is in the day numbers.
+    const cr = vClientRect(e.hwnd);
+    try testing.expectEqual(want.bg.?, vPixel(e.hwnd, cr.right - 6, cr.bottom - 6));
+    try testing.expect(vShows(e.hwnd, cr, want.fg.?, 40));
+    try vShot(&w, "n2-calendar-dark");
+    // Light: the visual style returns and the control's own colours with it.
+    w.setTheme(&prism.theme.light);
+    vSettle(&w);
+    const e2 = vEntry(&w, .calendar).?;
+    try testing.expect(!e2.classic);
+    try testing.expect(GetWindowTheme(e2.hwnd) != null);
+    try testing.expectEqual(GetSysColor(@intCast(w32.COLOR_WINDOW)), get(e2.hwnd, w32.MCSC_MONTHBK));
+    try vShot(&w, "n2-calendar-light");
+}
+
+test "N2 (real Windows): a UI Automation client reads the native month calendar's own tree from Windows (previous / next buttons, a table of day items), and no prism provider covers it" {
+    var cal = try prism.Calendar.init(2025, 6);
+    var kids = [_]*prism.Control{&cal.control};
+    var stack = prism.StackPanel.init(&kids);
+    var w = try Window.open("verify calendar uia", 500, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&stack.control);
+    w.sync();
+    vPump(50);
+    try testing.expect(vOwnerDraw(&w) == null); // no island: nothing of prism's provider is attached to this control
+    const h = vWidget(&w, .calendar);
+    const ui = try UiaClient.open();
+    defer ui.close();
+    var el: ?*com.IUIAutomationElement = null;
+    try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, h, &el));
+    defer com.release(el.?);
+    var seen: [96]UiaNode = undefined;
+    var n: usize = 0;
+    ui.walk(el.?, 0, &seen, &n);
+    // Measured on Windows 11 (26300): the root is a Pane named "Calendar Control" (not ControlType Calendar), its children the Previous and Next
+    // buttons, the selected date as a Custom node, the title (a button too), and a Table whose rows hold the weekday headers and the day DataItems. Prism's
+    // own provider would have answered a Group named by the control and a node per day it does not carry.
+    try testing.expectEqualStrings("Calendar Control", seen[0].nameStr());
+    try testing.expectEqual(@as(i32, 50033), seen[0].ctype);
+    var next = false;
+    var previous = false;
+    var tables: usize = 0;
+    var days: usize = 0;
+    for (seen[1..n]) |nd| switch (nd.ctype) {
+        50000 => {
+            if (std.mem.eql(u8, nd.nameStr(), "Next")) next = true;
+            if (std.mem.eql(u8, nd.nameStr(), "Previous")) previous = true;
+        },
+        50036 => tables += 1,
+        50029 => days += 1,
+        else => {},
+    };
+    try testing.expect(next and previous);
+    try testing.expectEqual(@as(usize, 1), tables);
+    try testing.expect(days >= 30);
 }
 
 /// The colour most pixels of an island's paint are, and how many pixels carry `want`.
@@ -12863,7 +13160,7 @@ test "W2 (real Windows): every row of the design's section 4 table, under a dark
     }
     Rec.not("standalone scroll bar, tooltip (DarkMode_Explorer)", "the class is applied; neither was on screen in this matrix", &not_seen);
     Rec.not("toolbar, rebar", "no lever; stays in the system look (not captured: the toolbar was not visible in this matrix)", &not_seen);
-    Rec.not("date / time pickers, month calendar", "prism has no native mapping for them", &not_seen);
+    Rec.not("date / time pickers", "prism has no native mapping for them yet (N3); the month calendar is captured by the N2 tests", &not_seen);
     Rec.not("popup menus (setPreferredAppMode + flushMenuThemes)", "applied by applyLook; an open menu is modal and was not captured", &not_seen);
     Rec.not("menu bar, MessageBox", "system-drawn, stay light by construction; not captured", &not_seen);
     Rec.not("accent, border, bevel pair, hover, danger on native controls", "no lever, so no capture", &not_seen);

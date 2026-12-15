@@ -20,8 +20,8 @@ const WidgetKind = prism.WidgetKind;
 
 /// Whether this backend realizes `kind` as a native control. A `.widget` control of a kind answered false here takes the island path
 /// (`isIsland`: one `PrismOwnerDraw` child painted from the control's own `render` / `paint`), exactly as an `.owner_draw` composite
-/// does; a kind answered true must have a `mappedClass` arm. The calendar, the two pickers and the separator are prism-drawn until
-/// their mappings land (N2 `SysMonthCal32`, N3 `SysDateTimePick32`, N4 an etched STATIC). The switch has NO `else`: a new
+/// does; a kind answered true must have a `mappedClass` arm. The calendar is `SysMonthCal32` (N2); the two pickers and the separator are
+/// prism-drawn until their mappings land (N3 `SysDateTimePick32`, N4 an etched STATIC). The switch has NO `else`: a new
 /// `WidgetKind` forces the decision.
 pub fn realizes(kind: WidgetKind) bool {
     return switch (kind) {
@@ -29,7 +29,8 @@ pub fn realizes(kind: WidgetKind) bool {
         .tree, .table, .scrollbar, .numericupdown, .toolbar, .rebar, .scrollviewer, .textarea => true,
         // Owned overlay surfaces: realized by the overlay reconcile, never by the static walk.
         .context_menu, .flyout_popup, .completion_list, .tooltip => true,
-        .calendar, .datepicker, .timepicker, .separator => false,
+        .calendar => true,
+        .datepicker, .timepicker, .separator => false,
     };
 }
 
@@ -57,10 +58,16 @@ pub fn syncReadsPayloadOf(kind: WidgetKind, spec: prism.NativeWidget) bool {
     return switch (kind) {
         // No payload read in `sync` (the text arms read `text`/`isPassword()`, which every arm answers).
         .tab, .toolbar, .rebar, .context_menu, .flyout_popup, .tooltip, .button, .group, .edit => true,
-        .label, .checkbox, .progress, .radio, .combo, .slider, .listbox, .statusbar, .tree, .table, .scrollbar, .numericupdown, .scrollviewer, .textarea, .completion_list => spec.kind() == kind,
+        .label, .checkbox, .progress, .radio, .combo, .slider, .listbox, .statusbar, .tree, .table, .scrollbar, .numericupdown, .scrollviewer, .textarea, .completion_list, .calendar => spec.kind() == kind,
         // Never realized natively here: no entry of these kinds exists, so nothing is pushed.
-        .calendar, .datepicker, .timepicker, .separator => false,
+        .datepicker, .timepicker, .separator => false,
     };
+}
+
+/// The day a native month calendar is told to select for the model's `date`. The control always has a selection, so a model with no day
+/// (`day` 0) shows its month on the 1st (a recorded difference); nothing is written back to the model until the user picks.
+pub fn calendarSelection(date: prism.NativeWidget.Date) prism.NativeWidget.Date {
+    return .{ .year = date.year, .month = date.month, .day = @max(date.day, 1) };
 }
 
 /// Whether the trailing `children()` recursion in `Window.realize` applies to a mapped control of this
@@ -333,6 +340,11 @@ test "slotsNeeded: one entry per control, a ToolBar adds one per labelled button
     // a blank label is no button; a label list shorter than the children leaves the rest blank
     try std.testing.expectEqual(@as(usize, 2), slotsNeeded(.toolbar, &kids, &.{ "Open", "" }));
     try std.testing.expectEqual(@as(usize, 1), slotsNeeded(.toolbar, &.{}, &.{}));
+}
+
+test "calendarSelection: no day selected shows the month's first day; a day is kept" {
+    try std.testing.expectEqual(prism.NativeWidget.Date{ .year = 2025, .month = 6, .day = 1 }, calendarSelection(.{ .year = 2025, .month = 6, .day = 0 }));
+    try std.testing.expectEqual(prism.NativeWidget.Date{ .year = 2025, .month = 6, .day = 17 }, calendarSelection(.{ .year = 2025, .month = 6, .day = 17 }));
 }
 
 test "syncReadsPayloadOf: an entry realized as one kind refuses a descriptor of another that its arm would read" {

@@ -185,6 +185,8 @@ pub const Calendar = struct {
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         _ = c;
         if (avail.h == 0 or avail.w == 0) return .{ .w = 0, .h = 0 };
+        // A native month calendar has its own size (`PixelMetrics.calendar_min`, win32's `MCM_GETMINREQRECT`): the slot is the control's.
+        if (ctx.pixel) |m| if (m.calendar_min) |mn| return .{ .w = @min(mn.w, avail.w), .h = @min(mn.h, avail.h) };
         return .{
             .w = @min(naturalW(ctx), avail.w),
             .h = @min(ctx.nativeLinesH(CAL_ROWS, avail.h), avail.h),

@@ -125,9 +125,10 @@ fn byKind(k: WidgetKind) ControlType {
         .flyout_popup => .pane,
         .completion_list => .list,
         .tooltip => .tool_tip,
-        // Prism-drawn islands on this target, answered as their roles were before they carried a kind (group, field, field,
-        // region); the native mappings (N2-N4) give each its own type.
-        .calendar => .group,
+        // A calendar is the OS's own `SysMonthCal32` on this target, which answers its own UIA (never reached for a realized one); the type
+        // is Calendar (50001) for a host that draws it. The pickers and the separator are prism-drawn islands here until N3 / N4, answered
+        // as their roles were before they carried a kind (field, field, region).
+        .calendar => .calendar,
         .datepicker, .timepicker => .edit,
         .separator => .pane,
     };
@@ -1002,4 +1003,9 @@ test "uia events: a text change raises Name and Value as text with the old and t
         else => {},
     };
     try testing.expectEqual(@as(usize, 1), inv2);
+}
+
+test "byKind: a calendar is the UIA Calendar control type (50001)" {
+    try std.testing.expectEqual(ControlType.calendar, byKind(.calendar));
+    try std.testing.expectEqual(@as(u32, 50001), @backingInt(byKind(.calendar)));
 }

@@ -179,6 +179,22 @@ pub const TCM_SETCURSEL: u32 = TCM_FIRST + 12; // 0x130C — select tab wParam (
 pub const TCIF_TEXT: u32 = 0x0001; // the TCITEMW.pszText field is valid
 pub const TCN_FIRST: u32 = @as(u32, 0) -% 550; // (0U - 550) — the tab-control notification base
 pub const TCN_SELCHANGE: u32 = TCN_FIRST -% 1; // 0xFFFFFDD9 — the selected tab changed (user clicked a tab)
+// SysMonthCal32 (commctrl.h). MCN_FIRST = (0U - 750): the month calendar's notifications count UP from it (MCN_SELCHANGE = FIRST + 1, observed on Windows 11 as the code an arrow key sends).
+pub const MCM_GETCURSEL: u32 = 0x1001; // lParam = *SYSTEMTIME: the selected day (TRUE, or FALSE for a multiselect control)
+pub const MCM_SETCURSEL: u32 = 0x1002; // lParam = *const SYSTEMTIME: select that day and show its month; sends no notification
+pub const MCM_GETMINREQRECT: u32 = 0x1009; // lParam = *RECT: the smallest rect that shows one month (left/top 0)
+pub const MCM_SETCOLOR: u32 = 0x100A; // wParam = MCSC_*, lParam = COLORREF: a colour the control draws with
+pub const MCM_GETCOLOR: u32 = 0x100B; // wParam = MCSC_*: that colour (CLR_INVALID for a bad index)
+pub const MCSC_BACKGROUND: u32 = 0; // the gap between months and behind the control
+pub const MCSC_TEXT: u32 = 1; // a day number
+pub const MCSC_TITLEBK: u32 = 2; // the title's background
+pub const MCSC_TITLETEXT: u32 = 3; // the title's text
+pub const MCSC_MONTHBK: u32 = 4; // behind the day grid
+pub const MCSC_TRAILINGTEXT: u32 = 5; // the days of the neighbouring months
+pub const MCN_FIRST: u32 = @as(u32, 0) -% 750;
+pub const MCN_SELCHANGE: u32 = MCN_FIRST +% 1; // 0xFFFFFD13: the selected day (or the shown month) changed by the user
+pub const MCN_SELECT: u32 = MCN_FIRST +% 4; // 0xFFFFFD16: the user chose a day (a click, or Enter)
+pub const MCS_NOTODAY: u32 = 0x0010; // no "Today" line under the grid
 pub const SBARS_SIZEGRIP: u32 = 0x0100; // a sizing grip at the bottom-right (matches an overlapped window)
 pub const CCS_BOTTOM: u32 = 0x00000003; // auto-dock to the parent's bottom edge (the status-bar default)
 pub const SB_SETPARTS: u32 = 0x0404; // WM_USER+4 — set the part boundaries: wParam = nParts, lParam = *i32[nParts]
@@ -259,6 +275,7 @@ pub const ICC_LISTVIEW_CLASSES: u32 = 0x0001; // SysListView32 (+ header)
 pub const ICC_TREEVIEW_CLASSES: u32 = 0x0002; // SysTreeView32
 pub const ICC_BAR_CLASSES: u32 = 0x0004; // toolbar/status bar/trackbar
 pub const ICC_TAB_CLASSES: u32 = 0x0008; // SysTabControl32
+pub const ICC_DATE_CLASSES: u32 = 0x0100; // SysMonthCal32 and SysDateTimePick32
 pub const ICC_UPDOWN_CLASS: u32 = 0x0010; // msctls_updown32 (for the deferred spinner mapping)
 pub const WM_USER: u32 = 0x0400; // base for private control messages (winuser.h)
 pub const UDM_SETBUDDY: u32 = WM_USER + 105; // 0x0469 — set the buddy HWND (wParam = buddy HWND, lParam = 0)
@@ -294,6 +311,9 @@ pub const MF_SEPARATOR: u32 = 0x00000800; // a separator line (uIDNewItem + lpNe
 pub const FVIRTKEY: u8 = 0x01; // ACCEL.key is a virtual-key code (not a char)
 pub const FALT: u8 = 0x10; // the Alt modifier must be down
 pub const COLOR_WINDOW: usize = 5; // window client-area background (white) — standard-control default
+pub const COLOR_ACTIVECAPTION: i32 = 2; // the month calendar's default title background (GetSysColor)
+pub const COLOR_CAPTIONTEXT: i32 = 9; // its default title text
+pub const COLOR_GRAYTEXT: i32 = 17; // its default trailing-day text
 pub const COLOR_WINDOWTEXT: i32 = 8; // text in a field (GetSysColor)
 pub const COLOR_BTNTEXT: i32 = 18; // text on a face
 pub const COLOR_BTNFACE: usize = 15; // 3D face / dialog + panel background — the correct panel default
@@ -439,6 +459,8 @@ test "the derived message and notification values equal the header literals" {
     try testing.expectEqual(@as(u32, 0x0469), UDM_SETBUDDY);
     try testing.expectEqual(@as(u32, 0xFFFFFDDA), TCN_FIRST);
     try testing.expectEqual(@as(u32, 0xFFFFFDD9), TCN_SELCHANGE);
+    try testing.expectEqual(@as(u32, 0xFFFFFD13), MCN_SELCHANGE);
+    try testing.expectEqual(@as(u32, 0xFFFFFD16), MCN_SELECT);
     try testing.expectEqual(@as(u32, 0xFFFFFD2F), UDN_FIRST);
     try testing.expectEqual(@as(u32, 0xFFFFFD2E), UDN_DELTAPOS);
     try testing.expectEqual(@as(u32, 0xFFFFFE3D), TVN_SELCHANGEDW);
