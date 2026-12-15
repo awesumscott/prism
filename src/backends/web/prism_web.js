@@ -433,7 +433,7 @@ export function isContextKey(ev) {
  * The keystroke wire form for a keydown-shaped `{ key, shiftKey, ctrlKey, altKey, metaKey }`, or 0 when the
  * press has none (a lone modifier, F-keys, a chord the page leaves to the browser). `keyMap` is `app.keyMap()`.
  */
-export function translateKey(ev, keyMap) {
+export function translateKey(ev, keyMap, apple = isApplePlatform(globalThis.navigator)) {
   const key = ev.key;
   if (typeof key !== "string" || key === "") return 0;
   const mods = (ev.shiftKey ? MODS.SHIFT : 0) | (ev.ctrlKey ? MODS.CTRL : 0) | (ev.altKey ? MODS.ALT : 0) | (ev.metaKey ? MODS.META : 0);
@@ -447,6 +447,9 @@ export function translateKey(ev, keyMap) {
   // Alt (+Shift) with an ASCII letter or digit is the access-key chord, keyed by the character the layout produced (AZERTY's A
   // is `KeyA` whatever the physical key); macOS Option's composed character is not ASCII, so it stays text.
   if (ev.altKey && !ev.ctrlKey && !ev.metaKey && /^[A-Za-z0-9]$/.test(key)) return chord((/[0-9]/.test(key) ? "Digit" : "Key") + key.toUpperCase(), mods & ~MODS.META);
+  // Alt with a non-ASCII character off Apple platforms is a non-Latin layout (Cyrillic, Greek): the physical letter or digit key names
+  // the Latin mnemonic, as the host does. Option on Apple composes the character: text.
+  if (ev.altKey && !ev.ctrlKey && !ev.metaKey && !apple && key.codePointAt(0) > 0x7f && /^(Key[A-Z]|Digit[0-9])$/.test(ev.code || "")) return chord(ev.code, mods);
   // AltGr reads as Ctrl+Alt on Windows browsers: the character is text, as on the host.
   if (ev.ctrlKey && ev.altKey && !ev.metaKey) return key.codePointAt(0);
   // Ctrl alone on a layout whose key types a non-ASCII character (a Cyrillic or Greek layout): the physical letter key, as the
@@ -471,8 +474,10 @@ export function isApplePlatform(nav) {
 }
 
 /** An Alt (+Shift) chord with an ASCII letter or digit: a mnemonic, which the page leaves to the browser unless a control takes it. */
-export function isAccessChord(ev) {
-  return !!ev.altKey && !ev.ctrlKey && !ev.metaKey && typeof ev.key === "string" && /^[A-Za-z0-9]$/.test(ev.key);
+export function isAccessChord(ev, wire) {
+  if (!ev.altKey || ev.ctrlKey || ev.metaKey || typeof ev.key !== "string") return false;
+  // a non-Latin layout's character reaches here as the physical key's chord (`translateKey`); on Apple it is text
+  return /^[A-Za-z0-9]$/.test(ev.key) || (Array.from(ev.key).length === 1 && ev.key.codePointAt(0) > 0x7f && !isText(wire));
 }
 
 /** A wire value that is text (the input element produces it), not a chord. */
@@ -1207,7 +1212,7 @@ export function mount(canvas, app, { onlog = null, a11y = {}, mnemonicCues = !is
         return;
       }
       const verdict = app.translated(wire);
-      if (isAccessChord(e)) { // an Alt chord is the browser's (its menus, Firefox's menu bar) unless a visible control took it
+      if (isAccessChord(e, wire)) { // an Alt chord is the browser's (its menus, Firefox's menu bar) unless a visible control took it
         if (verdict === TRANSLATED.HANDLED) e.preventDefault();
         else if (verdict === TRANSLATED.UNCLAIMED) release();
         return;

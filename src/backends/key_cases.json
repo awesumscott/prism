@@ -604,16 +604,76 @@
    }
   },
   {
-   "name": "macOS Option+a types its composed character",
+   "name": "Alt+ф on a Cyrillic layout (Windows/Linux) is the chord of the physical A key",
    "page": {
-    "key": "å",
+    "key": "ф",
+    "code": "KeyA",
     "altKey": true
    },
    "host": {
     "key": "a",
     "mods": "a",
-    "char": 229,
+    "char": 1092,
     "text_focused": false
+   },
+   "expect": {
+    "chord": "a",
+    "dom": "KeyA",
+    "mods": "a"
+   }
+  },
+  {
+   "name": "Alt+Shift+Ф on a Cyrillic layout is the chord too",
+   "page": {
+    "key": "Ф",
+    "code": "KeyA",
+    "altKey": true,
+    "shiftKey": true
+   },
+   "host": {
+    "key": "a",
+    "mods": "as",
+    "char": 1060,
+    "text_focused": false
+   },
+   "expect": {
+    "chord": "a",
+    "dom": "KeyA",
+    "mods": "as"
+   }
+  },
+  {
+   "name": "Alt+3 on a Greek layout key reaching a non-ASCII digit row character is the physical digit chord",
+   "page": {
+    "key": "γ",
+    "code": "Digit3",
+    "altKey": true
+   },
+   "host": {
+    "key": "digit3",
+    "mods": "a",
+    "char": 947,
+    "text_focused": false
+   },
+   "expect": {
+    "chord": "digit3",
+    "dom": "Digit3",
+    "mods": "a"
+   }
+  },
+  {
+   "name": "macOS Option+a types its composed character",
+   "page": {
+    "key": "å",
+    "altKey": true,
+    "apple": true
+   },
+   "host": {
+    "key": "a",
+    "mods": "a",
+    "char": 229,
+    "text_focused": false,
+    "apple": true
    },
    "expect": {
     "text": 229

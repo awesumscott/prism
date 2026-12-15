@@ -5,6 +5,7 @@
 //! done) is here, so it is host-tested against a recording `Shell` on every platform.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const prism = @import("prism");
 
 const PixelSession = prism.PixelSession;
@@ -195,12 +196,14 @@ fn ctrlLetter(key: Key, char: u21) ?Key {
 
 /// The letter or digit key an Alt chord names, keyed by the layout's character as `ctrlLetter` is: AZERTY's A key is
 /// `q`'s physical key and chords as `a`. A printable ASCII character that is neither letter nor digit names none, and
-/// a non-ASCII one (macOS Option's composed character, a non-Latin layout) is text; with no character (none, a control
-/// code) the physical letter or digit key counts.
-fn altKey(key: Key, char: u21) ?Key {
+/// a non-ASCII one is text on Apple (Option's composed character) and the physical key elsewhere (a non-Latin layout); with no character (none, a control
+/// code) the physical letter or digit key counts. A non-ASCII character counts the same way unless `apple`.
+fn altKey(key: Key, char: u21, apple: bool) ?Key {
     comptime std.debug.assert(@backingInt(Key.digit9) - @backingInt(Key.digit0) == 9);
-    if (char > 0x7E) return null; // Option's composed character (or a non-Latin layout's): text, not a chord
-    if (char >= 0x20) {
+    // Option's composed character is text on Apple; elsewhere Alt composes nothing, so a non-ASCII character is a non-Latin
+    // layout's (Cyrillic, Greek) and the physical letter or digit key names the Latin mnemonic.
+    if (char > 0x7E and apple) return null;
+    if (char >= 0x20 and char <= 0x7E) {
         if (ctrlLetter(key, char)) |letter| return letter;
         if (char >= '0' and char <= '9') return @fromBackingInt(@intCast(@backingInt(Key.digit0) + @as(u8, @intCast(char - '0'))));
         return null;
@@ -217,16 +220,22 @@ fn altKey(key: Key, char: u21) ?Key {
 /// not while a text control is focused (`text_focused`), where text enters once, as committed text, and not
 /// under Ctrl or Meta, which make a chord rather than text (AltGr reads as Ctrl+Alt and keeps the
 /// character the platform reported). Alt (with or without Shift) and no Ctrl or Meta, with an ASCII letter or digit
-/// (`altKey`), is a chord, in a text field too: the mnemonic router's access key. Any other Alt character
-/// (macOS Option's composed one) is text.
+/// (`altKey`), is a chord, in a text field too: the mnemonic router's access key. A non-ASCII Alt character is the physical
+/// key's chord on a non-Apple host (a Cyrillic or Greek layout reaches the Latin mnemonic) and text on macOS (Option's
+/// composed one); any other Alt character is text.
 pub fn translate(key: Key, mods: Mods, char: u21, text_focused: bool) ?Keystroke {
+    return translateFor(builtin.os.tag == .macos, key, mods, char, text_focused);
+}
+
+/// `translate` for a platform: `apple` is where Option composes text (macOS), known to the host from its build target.
+pub fn translateFor(apple: bool, key: Key, mods: Mods, char: u21, text_focused: bool) ?Keystroke {
     const m = key_map.get(key);
     if (m.plain == 0) return Keystroke.fromKey(key, mods);
     if (mods.eql(.{ .ctrl = true })) {
         if (ctrlLetter(key, char)) |letter| return Keystroke.with(letter, mods);
     }
     if (mods.alt and !mods.ctrl and !mods.meta) {
-        if (altKey(key, char)) |k| return Keystroke.with(k, mods);
+        if (altKey(key, char, apple)) |k| return Keystroke.with(k, mods);
     }
     if (text_focused) return null;
     if (mods.meta or (mods.ctrl and !mods.alt)) return null;
@@ -877,7 +886,7 @@ test "translate: every case of the shared key table (key_cases.json, also run th
     const web_core = @import("web_core.zig"); // only for the page's key codes
     const Case = struct {
         name: []const u8,
-        host: struct { key: []const u8, mods: []const u8, char: u21, text_focused: bool },
+        host: struct { key: []const u8, mods: []const u8, char: u21, text_focused: bool, apple: bool = false },
         /// A reason the host deliberately produces nothing where the page produces `expect`.
         host_declines: ?[]const u8 = null,
         expect: ?struct { text: ?u21 = null, chord: ?[]const u8 = null, dom: ?[]const u8 = null, mods: []const u8 = "", context: ?bool = null },
@@ -888,7 +897,7 @@ test "translate: every case of the shared key table (key_cases.json, also run th
     for (parsed.value.cases) |c| {
         errdefer std.debug.print("key_cases.json: case \"{s}\"\n", .{c.name});
         const key = std.meta.stringToEnum(Key, c.host.key) orelse return error.UnknownKeyName;
-        const got = translate(key, modsOf(c.host.mods), c.host.char, c.host.text_focused);
+        const got = translateFor(c.host.apple, key, modsOf(c.host.mods), c.host.char, c.host.text_focused);
         const e = c.expect orelse {
             try testing.expectEqual(@as(?Keystroke, null), got);
             continue;
@@ -988,6 +997,10 @@ test "translate: Alt (+Shift) with an ASCII letter or digit is the chord, keyed 
     try testing.expectEqual(@as(?Keystroke, Keystroke.with(.a, alt)), translate(.a, alt, 0, false)); // no character: the physical key
     try testing.expectEqual(@as(?Keystroke, Keystroke.char('&')), translate(.digit1, alt, '&', false)); // AZERTY's unshifted 1 key types '&': no chord
     try testing.expectEqual(@as(?Keystroke, Keystroke.char('@')), translate(.q, .{ .ctrl = true, .alt = true }, '@', false)); // AltGr is text
-    try testing.expectEqual(@as(?Keystroke, Keystroke.char(0xE5)), translate(.a, alt, 0xE5, false)); // macOS Option+a
+    try testing.expectEqual(@as(?Keystroke, Keystroke.char(0xE5)), translateFor(true, .a, alt, 0xE5, false)); // macOS Option+a
+    try testing.expectEqual(@as(?Keystroke, Keystroke.with(.a, alt)), translateFor(false, .a, alt, 0x444, false)); // Cyrillic ф on the A key
+    try testing.expectEqual(@as(?Keystroke, Keystroke.with(.a, alt_shift)), translateFor(false, .a, alt_shift, 0x424, false));
+    try testing.expectEqual(@as(?Keystroke, Keystroke.with(.digit3, alt)), translateFor(false, .digit3, alt, 0x3B3, false));
+    try testing.expectEqual(@as(?Keystroke, Keystroke.char(0x444)), translateFor(true, .a, alt, 0x444, false)); // Apple: text
     try testing.expectEqual(@as(?Keystroke, null), translate(.a, .{ .alt = true, .meta = true }, 'a', false));
 }

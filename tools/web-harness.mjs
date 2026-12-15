@@ -511,7 +511,7 @@ for (const tag of TAGS) {
     assert.ok(table.cases.length > 20);
     const modsOf = (letters) => [...letters].reduce((m, ch) => m | { s: MODS.SHIFT, c: MODS.CTRL, a: MODS.ALT, m: MODS.META }[ch], 0);
     for (const c of table.cases) {
-      const wire = translateKey(c.page, h.keys);
+      const wire = translateKey(c.page, h.keys, !!c.page.apple);
       const e = c.expect;
       if (e === null) assert.equal(wire, 0, c.name);
       else if ("text" in e) assert.equal(wire, e.text, c.name);
@@ -1061,6 +1061,14 @@ for (const tag of TAGS) {
     m.app.mnemonicCues(true);
     m.next(); m.next();
     assert.equal(byLabel(m, "Pause").attrs["aria-keyshortcuts"], "Alt+P");
+  });
+
+  await mirrorTest("mirror: Alt+ф on a Cyrillic layout (physical KeyA) is the Latin chord of that key: handled and prevented when a control claims it", async (m) => {
+    const hit = m.canvas.fire("keydown", { code: "KeyP", key: "з", altKey: true }); // Cyrillic з sits on the P key
+    assert.equal(hit.defaultPrevented, true);
+    m.canvas.fire("keyup", { code: "KeyP", key: "з", altKey: true });
+    const miss = m.canvas.fire("keydown", { code: "KeyZ", key: "я", altKey: true });
+    assert.equal(miss.defaultPrevented, false, "no control has the Z access key: the browser's");
   });
 
   T("isApplePlatform: Option composes text on Apple platforms, so the page turns the cues off there", () => {
