@@ -91,7 +91,7 @@ controls mapped onto real HWND classes (button/edit/tree/table/tab/toolbar/rebar
 `win32_window`/`win32_gallery` examples, gated by the `x86_64-windows-gnu` cross-build. A control that
 is composite, transparent, or layout-only maps to no native widget **by design** — the unmapped set is a
 property of the control's role, not a backlog; read the per-control `VTable.native` for the current truth.
-`VTable.native` is one tagged field, `none` (layout-only), `widget` (a fn returning the `NativeWidget` descriptor) or `owner_draw`, so a control cannot be both a widget and owner-draw. `NativeWidget` is `text` + an optional `theme` + a `payload` union keyed by `WidgetKind`, so a field exists only on the kind that reads it:
+`VTable.native` is one tagged field, `none` (layout-only), `widget` (a fn returning the `NativeWidget` descriptor) or `owner_draw`, so a control cannot be both a widget and owner-draw. `NativeWidget` is `text` + a `payload` union keyed by `WidgetKind`, so a field exists only on the kind that reads it:
 
 | payload | fields |
 |---|---|
@@ -1313,7 +1313,7 @@ On by default (`init` sets `mnemonics`): Button, Checkbox, RadioButton, whose la
 
 Also on by default: GroupBox title (a caption: its chord focuses the first field inside), Expander title and Accordion section headers (the chord toggles and focuses the header), TabControl page titles (one flag on the TabControl, copied to its tab stubs; the chord selects the tab and focuses the TabControl), ToolBar's Button children (a Button's own chord: it lands focus on the button, so the roving group's stop follows). Card, Breadcrumb, Tag, Badge, StatusBar, TableView column titles and cell text, TableView cell buttons (the table clears the flag: one chord per row would be N duplicates) and List / TreeView / ComboBox items stay literal. Expander and Accordion headers report `sem_state.expanded`, so the web mirror's `aria-expanded` and the node table's `expanded` follow them.
 
-Win32 native (`win32.zig`, `win32_keys.zig`): every caption pushed to a USER32 class that parses prefixes goes through `mnemonic.toNative` with the control's flag. `.label` (STATIC), `.button`, `.checkbox`, `.radio`, `.group` and toolbar buttons get the canonical form (one `&` before the matched character, literal `&` doubled), so USER32 underlines what prism matched; a control with the flag off gets every `&` doubled, so USER32 shows it literally (no `SS_NOPREFIX`, no style change: BUTTON has no off switch, and one rule serves all). A themed owner-draw button's `DrawTextW` gets the same text. Measured on Windows (`M5 record` in `win32.zig`): `ToolbarWindow32` and `SysTabControl32` parse `&` (a tab's width follows the stripped text; the strip gets the canonical form, the underline included); `msctls_statusbar32` draws it literally (a pane is sent as is, never doubled); `WM_QUERYUISTATE` on a button has `UISF_HIDEACCEL` clear (cues show always). The pump offers `WM_SYSKEYDOWN` of a letter or digit with Alt and no Ctrl to `Window.mnemonic(ch)` before `TranslateAcceleratorW`: the menu's letters (a `keys.MenuMnemonics` set filled in `setMenu` from the bar's top-level labels and its leaf accelerators) are declined, so the bar wins a letter a control also marks; otherwise `route` runs over the popup shell holding the keyboard or the main root, with a `Host` whose `focus` is `SetFocus` on the control's own HWND (a native stop) and whose `focused` reads `GetFocus`, falling back to the ring for a control inside an owner-draw island. A taken chord is swallowed with the Alt key's release, so the system does not take the release as a lone Alt. Before `route`, a keyboard on the window or an owner-draw island offers the chord to the ring's focused control (router step 2a: its `handleKey` first). Every `sync` ends in `followTabSelection`: a model-side tab change (a tab stub's chord, a bound `Signal`) moves the strip with `TCM_SETCURSEL` and swaps the page as a click would. `sync` also re-pushes a checkbox's and a radio's caption when it changed.
+Win32 native (`win32.zig`, `win32_keys.zig`): every caption pushed to a USER32 class that parses prefixes goes through `mnemonic.toNative` with the control's flag. `.label` (STATIC), `.button`, `.checkbox`, `.radio`, `.group` and toolbar buttons get the canonical form (one `&` before the matched character, literal `&` doubled), so USER32 underlines what prism matched; a control with the flag off gets every `&` doubled, so USER32 shows it literally (no `SS_NOPREFIX`, no style change: BUTTON has no off switch, and one rule serves all). Measured on Windows (`M5 record` in `win32.zig`): `ToolbarWindow32` and `SysTabControl32` parse `&` (a tab's width follows the stripped text; the strip gets the canonical form, the underline included); `msctls_statusbar32` draws it literally (a pane is sent as is, never doubled); `WM_QUERYUISTATE` on a button has `UISF_HIDEACCEL` clear (cues show always). The pump offers `WM_SYSKEYDOWN` of a letter or digit with Alt and no Ctrl to `Window.mnemonic(ch)` before `TranslateAcceleratorW`: the menu's letters (a `keys.MenuMnemonics` set filled in `setMenu` from the bar's top-level labels and its leaf accelerators) are declined, so the bar wins a letter a control also marks; otherwise `route` runs over the popup shell holding the keyboard or the main root, with a `Host` whose `focus` is `SetFocus` on the control's own HWND (a native stop) and whose `focused` reads `GetFocus`, falling back to the ring for a control inside an owner-draw island. A taken chord is swallowed with the Alt key's release, so the system does not take the release as a lone Alt. Before `route`, a keyboard on the window or an owner-draw island offers the chord to the ring's focused control (router step 2a: its `handleKey` first). Every `sync` ends in `followTabSelection`: a model-side tab change (a tab stub's chord, a bound `Signal`) moves the strip with `TCM_SETCURSEL` and swaps the page as a click would. `sync` also re-pushes a checkbox's and a radio's caption when it changed.
 
 ## Style overrides
 
@@ -1321,9 +1321,64 @@ Win32 native (`win32.zig`, `win32_keys.zig`): every caption pushed to a USER32 c
 
 No cascade: a style applies to the control it is set on and to the parts it builds itself, never to children the app supplied (a GroupBox's child, a StackPanel's children). A `bg` still shows behind content because the container painted its surface; the content's ink does not change. A composite hands its style to its own parts with `renderAs` / `paintAs`. `style_census_test.zig` checks that fg and bg are visible per control and that a styled container leaves its content alone; its `known_gaps` list is the controls that cannot show a channel, each with its reason.
 
-Part targets: where an app needs one part styled, the composite has a typed target. `List.row_style`, `TreeView.row_style` (per node) and `TableView.row_style` (per `DataRow`) are callbacks asked only for rows being drawn (`ctx` is `control.ctx`); `TableView.header_style` and `Column.style` (the column's data cells, not its header) are plain fields; `TabControl.selected_tab_style` styles the selected tab's cell (`fg` replaces the accent ink, `bg` fills the tab; `elevation` does nothing there). Each is laid over the control's own `style`. A table cell resolves row over column over table; the selection rule (`rowCue`: accent ink, or the cell's `bg` as ink over the accent band) stays above all of them. Cell renders hand the resolved style to the parts they build (`renderAs` for a List's row TextBlocks and a table's button cells, `Style.themed` for the cells and rows they draw themselves; pixel button cells take `paintAs`). On Win32 a native LISTVIEW, TREEVIEW or tab strip draws itself: these part styles reach it only through the colour hooks the control offers (W2); S1c adds no owner-draw path.
+Part targets: where an app needs one part styled, the composite has a typed target. `List.row_style`, `TreeView.row_style` (per node) and `TableView.row_style` (per `DataRow`) are callbacks asked only for rows being drawn (`ctx` is `control.ctx`); `TableView.header_style` and `Column.style` (the column's data cells, not its header) are plain fields; `TabControl.selected_tab_style` styles the selected tab's cell (`fg` replaces the accent ink, `bg` fills the tab; `elevation` does nothing there). Each is laid over the control's own `style`. A table cell resolves row over column over table; the selection rule (`rowCue`: accent ink, or the cell's `bg` as ink over the accent band) stays above all of them. Cell renders hand the resolved style to the parts they build (`renderAs` for a List's row TextBlocks and a table's button cells, `Style.themed` for the cells and rows they draw themselves; pixel button cells take `paintAs`). On Win32 a native LISTVIEW, TREEVIEW or tab strip draws itself: a part style reaches it only through the colour hooks the control offers (`NM_CUSTOMDRAW` colour fields for the row and column styles; none for `header_style`, `selected_tab_style` or a List's `row_style`), and S1c adds no owner-draw path (see "Native projection: style is a request").
 
 A whole subtree in another look is a scope, `Themed { control, child, palette }` (`controls/decorators/themed.zig`), where `palette` is a `core.Palette`: the eight colour tokens only. The scope is the outer theme with those colours (`Palette.over`); `pixel` and `density` and any other non-colour field stay the outer theme's, so a scope changes colours, never the drawing mode or metrics (themes are universal). `Themed.render` installs that value as `s.theme` (clearing `s.styled_over`) for its child, restores both, then `fillDefaultBg`s its rect with the scope's `bg`; for the pixel walk `VTable.scope_theme(node, outer) Theme` returns the same value and `paintNode` hands it to the node's children instead of the theme it was given. A control's own `style` still wins inside, and a nested scope replaces the outer one's colours. A `style` on the `Themed` itself has no effect.
+
+## Native projection: style is a request
+
+Where the target has a native control, only that control is used, styled or not; prism draws a control only where the target has none. This covers the native-widget projection; the cell and pixel projections draw everything. The line: prism may hand a native control VALUES it then paints itself with; prism never paints in a native control's place.
+
+| allowed (the control still draws itself) | not allowed (prism draws), none of it remains in `win32.zig` |
+|---|---|
+| `WM_CTLCOLORSTATIC/EDIT/LISTBOX` (text colour, background colour, brush) | `BS_OWNERDRAW`, `LBS_OWNERDRAW*`, `TCS_OWNERDRAWFIXED`, `SS_OWNERDRAW` |
+| `LVM_SETTEXTCOLOR/SETTEXTBKCOLOR/SETBKCOLOR`, `TVM_SETTEXTCOLOR/SETBKCOLOR`, `PBM_SETBARCOLOR/SETBKCOLOR` | `NM_CUSTOMDRAW` that draws into the HDC or returns `CDRF_SKIPDEFAULT` |
+| `NM_CUSTOMDRAW` that only writes `clrText` / `clrTextBk` and returns `CDRF_NEWFONT` | subclassing `WM_PAINT` / `WM_ERASEBKGND` of a control |
+| `SetWindowTheme` (`DarkMode_Explorer`, `DarkMode_CFD`, and `"", ""` for a control's classic rendering) | |
+
+`Button.theme`, `TableView.theme`, `TreeView.theme` and `NativeWidget.theme` are gone (the owner-draw button, the trackbar's and header's filled custom draw and the toolbar's colour fields went with them); `Control.style` and the window's theme are the only mechanisms. While Windows is in high contrast (`SPI_GETHIGHCONTRAST`) no hook answers: every control draws the system palette. Under `theme.system` on a light OS no hook answers either, except for the fields a control's own `style` sets; under the dark system set (OS apps mode dark) the dark colours are answered, since the OS does not paint in them. `PRISM_WIN32_DEBUG_STYLE=1` logs, once per (kind, field), a style a native control cannot take. Colour never carries meaning alone, so a dropped style loses decoration, not information. The decisions are `win32_theme` (`inkFor`, `ctlAnswer`, `wantsClassic`, `rangeClassic`, `itemDraw`, `dropped`), host-tested; the calls are `Window.onCtlColor`, `lookEntry` and `handleCustomDraw`.
+
+What a native control takes of `Control.style` (measured on Windows 11 build 26300 with visual styles on; "classic" is the control realized with `SetWindowTheme(hwnd, "", "")`, which it draws itself in its unthemed look):
+
+| native control | `fg` | `bg` | parts |
+|---|---|---|---|
+| STATIC (TextBlock), EDIT (TextInput, TextArea, NumericUpDown's buddy) | yes (`WM_CTLCOLOR*`) | yes | |
+| LISTBOX (List) | yes | yes | `row_style`: no (needs owner-draw) |
+| SysListView32 (TableView) | yes (`LVM_SETTEXTCOLOR`) | yes (`LVM_SETBKCOLOR`) | `row_style`, `Column.style`: yes (colour-only custom draw, never on the selected row); `header_style`: no |
+| SysTreeView32 (TreeView) | yes | yes | `row_style`: yes |
+| checkbox, radio, group box | yes, classic: the visual style inks the text whatever the hook says, so a hook whose ink or face differs from the system's realizes the control unthemed | yes, classic | |
+| trackbar (Slider) | no | yes, classic (`WM_CTLCOLORSTATIC`; the themed bar ignores it) | |
+| progress bar | yes, classic: the bar (`PBM_SETBARCOLOR`) | yes, classic: the track (`PBM_SETBKCOLOR`) | |
+| push button, combo face, tab strip, status bar, toolbar, rebar, scrollbar, menus, tooltip | no | no | `selected_tab_style`: no |
+| `elevation` | no, on every native control | | |
+| a layout-only panel (no window of its own) | n/a | no | |
+| a control Win32 has no counterpart for (an island) | yes | yes | yes |
+
+A trackbar and a progress bar go classic only on a dark window or under a style colour; a check box, radio and group box only when the answer differs from the system's. A light window with no style keeps every visual style.
+
+What Windows does with a set theme, per piece (`dark` = the theme's `scheme()` is dark; the OS apps mode does not matter for a set theme). Each row is from a capture of the control's own paint on a real desktop (`PRISM_W2_SHOT` pictures and the `W2 (real Windows)` tests in `win32.zig`); a row marked not seen was not captured:
+
+| piece | what takes effect | seen |
+|---|---|---|
+| prism-drawn islands, popups, cell composites | the window's theme, every token | W1 tests |
+| window background, panels | `bg` | yes |
+| title bar and frame | `DWMWA_USE_IMMERSIVE_DARK_MODE` by `scheme()`; clear with `PRISM_WIN32_NO_DARKMODE=1` | yes |
+| STATIC, EDIT, NumericUpDown's field, LISTBOX | `fg`, `bg`; EDIT and single-line fields also `DarkMode_CFD` when dark | yes |
+| push button, updown spinner | `DarkMode_Explorer` when dark: dark face, no colours | yes |
+| combo face | `DarkMode_CFD` when dark: dark, no colours | yes |
+| scroll bars of a TextArea or List | `DarkMode_Explorer` when dark | yes (TextArea) |
+| ListView, TreeView | `fg`, `bg` read back (`LVM_GETTEXTCOLOR`, `TVM_GETBKCOLOR`); the ListView header stays light | yes |
+| ListView / TreeView selection colours and lines | `DarkMode_Explorer` | not seen |
+| checkbox, radio, group box | classic: `fg`, `bg` | yes |
+| trackbar, progress bar | classic when dark: trackbar `bg`; progress bar bar = `fg`, track = `bg` | yes |
+| tab strip, status bar | stay in the system look: no class darkens them, and `SB_SETBKCOLOR` would leave black text on a dark face | yes |
+| toolbar, rebar | no lever; stay in the system look | not seen |
+| standalone scrollbar, tooltip | `DarkMode_Explorer` when dark | not seen |
+| popup menus | `SetPreferredAppMode` + `FlushMenuThemes` by `scheme()` | not seen |
+| menu bar, MessageBox | system-drawn; stay light | not seen |
+| `accent`, `border`, bevel pair, `hover`, `danger` on native controls | none | n/a |
+
+A custom draw reads the window's theme and the control's style at draw time, and `lookEntry` re-applies on `systemColorsChanged`, so a change needs no re-realize. A list view reports every row `CDIS_SELECTED` in `uItemState` (measured), so the table asks `LVM_GETITEMSTATE` instead.
 
 ## The system theme
 

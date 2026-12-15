@@ -109,7 +109,12 @@ pub const TabControl = struct {
     /// Combined children slice: sem_tabs[0..n] pointers + the selected page pointer. Rebuilt each call.
     sem_all: [MAX_TAB_TITLES + 1]*Control = undefined,
 
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .native = .{ .widget = widgetFn }, .paint = paintFn };
+    pub const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .native = .{ .widget = widgetFn }, .paint = paintFn };
+
+    /// Recover the `*TabControl` from its embedded control ONLY if `c` is genuinely one (its vtable matches).
+    pub fn fromControl(c: *Control) ?*TabControl {
+        return core.downcast(TabControl, c);
+    }
 
     pub fn init(pages: []const Page) TabControl {
         return .{

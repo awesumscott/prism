@@ -24,11 +24,6 @@ pub const Button = struct {
     control: Control,
     label: []const u8,
     invoke_caps: CapSet = .{}, // caps the button presents when the user activates it (PUBLIC by default)
-    /// Optional prism `Theme` override for the native-widget draw path. When set, a native backend that
-    /// supports owner-draw (win32 BS_OWNERDRAW + WM_DRAWITEM) paints the button using this theme's color
-    /// tokens instead of the OS visual style. `null` (default) = OS draws with the system visual style.
-    /// Pointer must outlive the realize pass; typically `&theme.default`, `&theme.classic`, etc.
-    theme: ?*const core.Theme = null,
 
     pub const vtable = Control.VTable{ .measure = measureFn, .arrange = core.noopArrange, .render = renderFn, .children = core.noopChildren, .native = .{ .widget = widgetFn }, .paint = paintFn, .label = labelFn, .on_mnemonic = .{ .activate = mnemonicFn } };
 
@@ -46,7 +41,7 @@ pub const Button = struct {
 
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const Button = @fieldParentPtr("control", c);
-        return .{ .text = self.label, .theme = self.theme, .payload = .button };
+        return .{ .text = self.label, .payload = .button };
     }
 
     /// Recover the `*Button` from its embedded control ONLY if `c` is genuinely one (its vtable matches). A host control

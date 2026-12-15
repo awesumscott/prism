@@ -260,6 +260,7 @@ extern "user32" fn DestroyAcceleratorTable(HACCEL) callconv(.winapi) BOOL;
 extern "user32" fn BeginPaint(HWND, *PAINTSTRUCT) callconv(.winapi) HDC;
 extern "user32" fn EndPaint(HWND, *const PAINTSTRUCT) callconv(.winapi) BOOL;
 extern "user32" fn InvalidateRect(HWND, ?*const RECT, BOOL) callconv(.winapi) BOOL;
+extern "uxtheme" fn SetWindowTheme(HWND, ?[*:0]const u16, ?[*:0]const u16) callconv(.winapi) i32; // documented: "" / "" = no visual style
 extern "user32" fn SetPropW(HWND, [*:0]const u16, ?*anyopaque) callconv(.winapi) BOOL;
 extern "user32" fn GetPropW(HWND, [*:0]const u16) callconv(.winapi) ?*anyopaque;
 extern "user32" fn RemovePropW(HWND, [*:0]const u16) callconv(.winapi) ?*anyopaque;
@@ -500,15 +501,13 @@ const NMLISTVIEW = extern struct {
     lParam: LPARAM = 0,
 };
 
-// ── NM_CUSTOMDRAW themed common-control path (commctrl.h) ─────────────────────────────────────────
+// ── NM_CUSTOMDRAW: colour-only item styling for the tree and the list view (commctrl.h) ───────────────
 
-// Tree/list controls draw in the OS system colors. To honor a prism Theme the parent handles NM_CUSTOMDRAW, a staged draw protocol steered by the
-// returned CDRF_* flags: at the item-prepaint stage it may overwrite the item's COLORREFs in the NM{TV,LV}CUSTOMDRAW payload. This is the WM_DRAWITEM
-// analogue for classes that can't be BS_OWNERDRAW. NM_CUSTOMDRAW = NM_FIRST - 12 = 0xFFFFFFF4 (commctrl.h).
-// Draw stages (NMCUSTOMDRAW.dwDrawStage) + return flags (the LRESULT the parent returns). commctrl.h:
-// CDRF_NOTIFYSUBITEMDRAW shares CDRF_NOTIFYITEMDRAW's bit (0x20) — commctrl.h: "flags are the same, we
-// can distinguish by context". Returned from a LISTVIEW item-prepaint to also get per-column callbacks.
-// Sub-item (column) draw stage bits for SysListView32 report mode (commctrl.h):
+// The parent handles NM_CUSTOMDRAW, a staged draw protocol steered by the returned CDRF_* flags: at the item-prepaint stage it may write the item's
+// COLORREFs in the NM{TV,LV}CUSTOMDRAW payload and return CDRF_NEWFONT, and the control does all the drawing (the documented way to give a row its
+// own colours). It never draws into the HDC and never returns CDRF_SKIPDEFAULT (rendering-projections.md, "the allowed line").
+// NM_CUSTOMDRAW = NM_FIRST - 12 = 0xFFFFFFF4 (commctrl.h). CDRF_NOTIFYSUBITEMDRAW shares CDRF_NOTIFYITEMDRAW's bit (0x20): "flags are the
+// same, we can distinguish by context"; returned from a LISTVIEW item-prepaint it also asks for per-column callbacks.
 // NMCUSTOMDRAW — the base custom-draw payload every NM_CUSTOMDRAW lParam points at (commctrl.h tag
 // _NMCUSTOMDRAW). x64 layout (extern, pointer/8-byte fields force padding): hdr(0,24) dwDrawStage(24,4)
 // pad(28,4) hdc(32,8) rc(40,16) dwItemSpec(56,8) uItemState(64,4) pad(68,4) lItemlParam(72,8) = 80 bytes.
@@ -555,36 +554,6 @@ comptime {
     std.debug.assert(@offsetOf(NMLVCUSTOMDRAW, "iSubItem") == 88);
 }
 
-// ── NM_CUSTOMDRAW themed TOOLBAR / TRACKBAR / HEADER path (commctrl.h) ───────────────────────────────
-
-// Extends the themed custom-draw so a `Theme` paints a uniform surface across every comctl32 class. The toolbar carries its colors in
-// NMTBCUSTOMDRAW; the trackbar + header have no color fields, so the parent paints them with GDI.
-
-// NMTBCUSTOMDRAW (commctrl.h), x64: nmcd(0,80) hbrMonoDither@80 hbrLines@88 hpenLines@96 (8-byte HANDLEs) clrText@104 clrMark@108 clrTextHighlight@112
-// clrBtnFace@116 clrBtnHighlight@120 clrHighlightHotTrack@124 rcText(128,16) nStringBkMode@144 nHLStringBkMode@148 iListGap@152 = 156, padded to 160.
-// Header-checked against MinGW commctrl.h; not runtime-exercised (the real-Windows probe never forces a toolbar customdraw).
-const NMTBCUSTOMDRAW = extern struct {
-    nmcd: NMCUSTOMDRAW, // 0..80
-    hbrMonoDither: ?*anyopaque, // 80  HBRUSH (mono-dither brush; unused)
-    hbrLines: ?*anyopaque, // 88  HBRUSH (etched-line brush; unused)
-    hpenLines: ?*anyopaque, // 96  HPEN  (etched-line pen; unused)
-    clrText: DWORD, // 104 button label text
-    clrMark: DWORD, // 108 marked-button color (unused)
-    clrTextHighlight: DWORD, // 112 text on a highlighted button (unused)
-    clrBtnFace: DWORD, // 116 the button face fill
-    clrBtnHighlight: DWORD, // 120 a pressed/checked button fill
-    clrHighlightHotTrack: DWORD, // 124 a hot-tracked (hovered) button fill
-    rcText: RECT, // 128..144 the label rect (unused; we don't relayout text)
-    nStringBkMode: i32, // 144 TRANSPARENT/OPAQUE for the string bg (unused)
-    nHLStringBkMode: i32, // 148 the highlighted-string bg mode (unused)
-    iListGap: i32, // 152 list-style icon↔text gap (unused)
-};
-comptime {
-    std.debug.assert(@offsetOf(NMTBCUSTOMDRAW, "clrText") == 104);
-    std.debug.assert(@offsetOf(NMTBCUSTOMDRAW, "clrBtnFace") == 116);
-    std.debug.assert(@offsetOf(NMTBCUSTOMDRAW, "clrHighlightHotTrack") == 124);
-}
-
 // ── owner-draw bridge (DIB blit of a composite's cell render) — GDI structs/consts (wingdi.h). ──────
 const BITMAPINFOHEADER = extern struct {
     biSize: DWORD = @sizeOf(BITMAPINFOHEADER),
@@ -615,49 +584,11 @@ const PAINTSTRUCT = extern struct {
 extern "gdi32" fn CreateSolidBrush(DWORD) callconv(.winapi) HBRUSH;
 extern "gdi32" fn DeleteObject(HGDIOBJ) callconv(.winapi) BOOL;
 
-// ── owner-draw themed path: WM_DRAWITEM + GDI paint helpers (winuser.h / wingdi.h) ─────────────────
-
-// To honor a prism Theme natively the backend sets BS_OWNERDRAW on the button at realize time (when spec.theme != null)
-// and paints it from WM_DRAWITEM using the theme's color tokens. Constants below are transcribed verbatim from
-// winuser.h / wingdi.h; ODS_DEFAULT=0x0020, ODA_SELECT=0x0002 and ODA_FOCUS=0x0004 stay unused in dispatch (header-checked only).
-
-// DRAWITEMSTRUCT layout (x64): five UINTs (20 bytes) + a 4-byte pad to align HWND, then HWND@24, HDC@32, RECT@40,
-// ULONG_PTR@56 = 64 bytes. Locked by the comptime asserts below. The active dispatch path is runtime-verified by the
-// "DRAWITEMSTRUCT: real WM_DRAWITEM dispatch…" test, which reads a real owner-draw BUTTON's payload back through this struct.
-const DRAWITEMSTRUCT = extern struct {
-    CtlType: UINT, // ODT_BUTTON = 4
-    CtlID: UINT, // the child control's command id (matches our widget id)
-    itemID: UINT, // unused for buttons (menu/list item index for those kinds)
-    itemAction: UINT, // ODA_DRAWENTIRE / ODA_SELECT / ODA_FOCUS
-    itemState: UINT, // ODS_* flags: ODS_SELECTED (pressed), ODS_FOCUS (keyboard focus), …
-    _pad: u32 = 0, // explicit pad: 5×UINT=20 bytes + 4 bytes → HWND@24 (aligns to 8 on x64)
-    hwndItem: HWND, // handle to the button being drawn (offset 24 on x64)
-    hDC: HDC, // device context to draw into (offset 32 on x64)
-    rcItem: RECT, // bounding rect of the control in parent-client coords (offset 40)
-    itemData: usize, // application-defined value (ULONG_PTR; offset 56 on x64)
-};
-comptime {
-    // ABI guard: DRAWITEMSTRUCT layout must match winuser.h on x64. If padding drifts, WM_DRAWITEM
-    // would dereference the wrong hDC or rcItem. Checked at cross-compile time (x64-windows-gnu);
-    // the "DRAWITEMSTRUCT:" runtime test validates the same offsets on real Windows.
-    std.debug.assert(@sizeOf(DRAWITEMSTRUCT) == 64);
-    std.debug.assert(@offsetOf(DRAWITEMSTRUCT, "hwndItem") == 24);
-    std.debug.assert(@offsetOf(DRAWITEMSTRUCT, "hDC") == 32);
-    std.debug.assert(@offsetOf(DRAWITEMSTRUCT, "rcItem") == 40);
-    std.debug.assert(@offsetOf(DRAWITEMSTRUCT, "itemData") == 56);
-}
-// GDI text drawing + color setup (wingdi.h / winuser.h):
+// The colour hooks' GDI calls (wingdi.h): `WM_CTLCOLOR*` sets the text colour and the background of the DC it is handed.
 extern "gdi32" fn SetTextColor(HDC, DWORD) callconv(.winapi) DWORD; // sets the text fg; returns prev
 extern "gdi32" fn SetBkColor(HDC, DWORD) callconv(.winapi) DWORD; // sets the text bg; returns prev
 extern "gdi32" fn SetBkMode(HDC, i32) callconv(.winapi) i32; // TRANSPARENT(1)/OPAQUE(2); returns prev
-extern "gdi32" fn DrawFocusRect(HDC, *const RECT) callconv(.winapi) BOOL; // XOR-draws the focus dotted rect
-extern "user32" fn DrawTextW(HDC, [*]const u16, i32, *RECT, UINT) callconv(.winapi) i32;
-// CreatePen + drawing primitives for the themed border:
-const HPEN = ?*anyopaque;
-extern "gdi32" fn CreatePen(i32, i32, DWORD) callconv(.winapi) HPEN; // CreatePen(style, width, color)
-extern "gdi32" fn MoveToEx(HDC, i32, i32, ?*POINT) callconv(.winapi) BOOL;
-extern "gdi32" fn LineTo(HDC, i32, i32) callconv(.winapi) BOOL;
-extern "user32" fn InflateRect(*RECT, i32, i32) callconv(.winapi) BOOL; // shrink/grow a RECT in place
+extern "gdi32" fn DrawFocusRect(HDC, *const RECT) callconv(.winapi) BOOL; // XOR-draws the focus dotted rect (an island's own focus cue)
 
 // ── common-control registration (comctl32) ───────────────────────────────────────────────────────
 
@@ -871,16 +802,9 @@ const WidgetEntry = struct {
     owner_draw: bool = false,
     od_data: ?*OwnerDrawData = null,
     buddy_hwnd: HWND = null, // companion HWND for multi-HWND controls (.numericupdown updown spinner)
-    /// True when the control was created with BS_OWNERDRAW and the themed-draw path paints it (the
-    /// spec.theme was non-null at realize time). WM_DRAWITEM routes to `paintThemedButton` for these.
-    themed_draw: bool = false,
-    /// True when this is a common control (tree/list) whose rows the NM_CUSTOMDRAW path themes (the
-    /// spec.theme was non-null at realize time). WM_NOTIFY/NM_CUSTOMDRAW writes theme colors for these.
-    themed_customdraw: bool = false,
-    /// Cached theme pointer from realize time — used by WM_DRAWITEM (themed_draw) and NM_CUSTOMDRAW
-    /// (themed_customdraw) to paint with the right colors.
-    /// Lifetime: the theme pointed to must outlive the window (same contract as NativeWidget.theme).
-    theme_ptr: ?*const prism.Theme = null,
+    /// The control realized without its visual style (`SetWindowTheme(hwnd, "", "")`, `win32_theme.wantsClassic`): a check box, radio button or
+    /// group box under a colour hook, whose text the visual style would ink whatever the hook says.
+    classic: bool = false,
     /// Tab-page index for the per-page HWND show/hide cache. −1 = not a tab-page widget;
     /// ≥ 0 = the page index this widget belongs to (set by `realizeTabPages`; the owning TabControl is `tab_owner`). On tab switch,
     /// `onTabSelChange` hides that TabControl's entries whose `tab_page` differs from the new index and shows those
@@ -893,9 +817,8 @@ const WidgetEntry = struct {
     /// Rebar child toolbars are positioned by the rebar itself (band geometry); `relayout` skips their
     /// MoveWindow call to avoid clobbering the rebar's internal band layout. (Who destroys it is `role`.)
     rebar_child: bool = false,
-    /// For a themed `.table` (SysListView32): the HWND of its embedded SysHeader32 column-header band
-    /// (fetched via LVM_GETHEADER at realize). `null` for every other kind. The NM_CUSTOMDRAW handler
-    /// matches a header notification's `hwndFrom` against this so the header paints in the theme too.
+    /// For a `.table` (SysListView32): the HWND of its embedded SysHeader32 column-header band (fetched via LVM_GETHEADER at realize), which
+    /// is the source of a right-click on the column headers. `null` for every other kind.
     header_hwnd: HWND = null,
     /// Heap `ScrollHostData` for a `.scrollviewer` entry's GWLP_USERDATA (freed by `freeHeap`, mirroring
     /// `od_data`). `null` for every other kind.
@@ -1239,185 +1162,29 @@ fn scrollbarNormalize(pos: i32, page: UINT) f32 {
 // ── OS theme bridge ──────────────────────────────────────────────────────────────────────────────────
 
 // The window's own look is `Window.theme` (the system theme unless `setTheme`) over `Window.sys` (the colours the OS reports): islands, popups and the
-// panel backgrounds paint from it (`paintOwnerDraw`, `eraseBackground`), the title bar, popup menus and a few control classes take the scheme's dark
-// levers (`win32_darkmode`). STANDARD controls otherwise draw from the OS visual style; their colour hooks are a separate layer (W2).
-
-// ── Themed owner-draw helpers (platform-free; definitions in win32_theme.zig) ──────────────────────
-// Extracted to `win32_theme.zig` so the host-unit tests run under `zig build test` on any platform.
-// Re-exported here so callers importing `prism_win32` see the same public API unchanged.
-pub const ThemedButtonColors = win32_theme.ThemedButtonColors;
-pub const colorToGdiRgb = win32_theme.colorToGdiRgb;
-pub const ColorRole = win32_theme.ColorRole;
-pub const disabledInk = win32_theme.disabledInk;
-pub const themedButtonColors = win32_theme.themedButtonColors;
-
-/// Paint a themed owner-draw button into `hdc` using the resolved `ThemedButtonColors`. Called from
-/// `WM_DRAWITEM` when `themed_draw == true`. GDI-only; not host-testable (win32 is Windows-only).
-/// Paints: background fill (FillRect) → top+left bevel lines (lit edge) → bottom+right bevel lines
-/// (shadow edge) → centered label text (DrawTextW) → focus rect if focused (DrawFocusRect).
-///
-/// HOST-TEST SPLIT: the semantic/mapping logic (state → fill/text/bevel colors) lives
-/// in `win32_theme.themedButtonColors` and is fully host-tested there. The rect arithmetic here
-/// (r=right-1, b=bottom-1, 2-pixel bevel segments, InflateRect(-3,-3) for the focus rect) is too
-/// trivial to extract independently. The GDI draw calls (FillRect/CreateSolidBrush/CreatePen/LineTo/
-/// DrawTextW/DrawFocusRect) are win32-only with no pure-logic analog — verified on real Windows only.
-/// `DRAWITEMSTRUCT` ABI is comptime-guarded (offsets/size) + runtime-tested ("DRAWITEMSTRUCT:" test).
-fn paintThemedButton(hdc: HDC, rc: RECT, colors: ThemedButtonColors, focused: bool, text: []const u8) void {
-    // 1. Fill the background.
-    if (CreateSolidBrush(colors.fill)) |br| {
-        _ = FillRect(hdc, &rc, br);
-        _ = DeleteObject(br);
-    }
-
-    // 2. Draw the bevel border. Two-pixel bevel: outer and inner lines on two edges each.
-    //    top + left edges: `border_light`; bottom + right edges: `border_dark`.
-    const r = rc.right - 1;
-    const b_edge = rc.bottom - 1;
-
-    // top-left lit edge (outer then inner for a 2-pixel raised look)
-    if (CreatePen(w32.PS_SOLID, 1, colors.border_light)) |pen| {
-        const prev = SelectObject(hdc, pen);
-        _ = MoveToEx(hdc, rc.left, rc.top, null);
-        _ = LineTo(hdc, r, rc.top); // top edge
-        _ = MoveToEx(hdc, rc.left, rc.top, null);
-        _ = LineTo(hdc, rc.left, b_edge); // left edge
-        // inner pixel of the lit edge (1 pixel in from the outer)
-        _ = MoveToEx(hdc, rc.left + 1, rc.top + 1, null);
-        _ = LineTo(hdc, r - 1, rc.top + 1);
-        _ = MoveToEx(hdc, rc.left + 1, rc.top + 1, null);
-        _ = LineTo(hdc, rc.left + 1, b_edge - 1);
-        _ = SelectObject(hdc, prev);
-        _ = DeleteObject(pen);
-    }
-    // bottom-right shadow edge
-    if (CreatePen(w32.PS_SOLID, 1, colors.border_dark)) |pen| {
-        const prev = SelectObject(hdc, pen);
-        _ = MoveToEx(hdc, rc.left, b_edge, null);
-        _ = LineTo(hdc, r, b_edge); // bottom edge
-        _ = MoveToEx(hdc, r, rc.top, null);
-        _ = LineTo(hdc, r, b_edge); // right edge
-        // inner shadow pixel
-        _ = MoveToEx(hdc, rc.left + 1, b_edge - 1, null);
-        _ = LineTo(hdc, r - 1, b_edge - 1);
-        _ = MoveToEx(hdc, r - 1, rc.top + 1, null);
-        _ = LineTo(hdc, r - 1, b_edge - 1);
-        _ = SelectObject(hdc, prev);
-        _ = DeleteObject(pen);
-    }
-
-    // 3. Draw the label text centered in the button rect.
-    _ = SetTextColor(hdc, colors.text);
-    _ = SetBkMode(hdc, w32.TRANSPARENT_BK);
-    if (text.len != 0) {
-        var wbuf: [512]u16 = undefined;
-        if (toWide(&wbuf, text)) |wide| {
-            var tr = rc;
-            _ = DrawTextW(hdc, wide, @intCast(std.mem.len(wide)), &tr, w32.DT_CENTER | w32.DT_VCENTER | w32.DT_SINGLELINE);
-        } else |_| {}
-    }
-
-    // 4. Draw the focus rectangle (a dotted rect inset 3px) when the button has keyboard focus.
-    if (focused) {
-        var fr = rc;
-        _ = InflateRect(&fr, -3, -3);
-        _ = DrawFocusRect(hdc, &fr);
-    }
-}
-
-// ThemedItemColors + themedItemColors: definitions in win32_theme.zig (re-exported here).
-pub const ThemedItemColors = win32_theme.ThemedItemColors;
-pub const themedItemColors = win32_theme.themedItemColors;
-// ThemedToolbar/Trackbar color helpers (re-exported from the pure, host-tested win32_theme module).
-pub const ThemedToolbarColors = win32_theme.ThemedToolbarColors;
-pub const themedToolbarColors = win32_theme.themedToolbarColors;
-pub const ThemedTrackbarColors = win32_theme.ThemedTrackbarColors;
-pub const themedTrackbarColors = win32_theme.themedTrackbarColors;
+// panel backgrounds paint from it (`paintOwnerDraw`, `eraseBackground`); the title bar, popup menus and the controls that take a dark class follow the
+// scheme (`win32_darkmode`). A STANDARD control is never drawn over: where the target has a native control, only that control is used. prism hands it
+// the VALUES it paints itself with (the `WM_CTLCOLOR*` answer, `LVM_` / `TVM_` / `PBM_` colours, a custom draw that only writes `clrText` /
+// `clrTextBk`, `SetWindowTheme`) and what a control cannot take is dropped (rendering-projections.md, "Native projection: style is a request").
 
 // Tooltip TTM_*/TOOLINFOW: definitions in win32_tooltip.zig (re-exported here so callers that already
 // import `prism_win32` see the whole surface without a second import).
 pub const TOOLINFOW = win32_tooltip.TOOLINFOW;
 pub const trackToolInfo = win32_tooltip.trackToolInfo;
 
+/// Write the colours `ink` asks for into a tree or list item's custom-draw payload (a role it leaves alone keeps the control's own colour, which
+/// `lookEntry` set with `LVM_` / `TVM_`) and answer `CDRF_NEWFONT` | `extra`. The control draws; this only chooses its colours.
+fn writeItemInk(cd: anytype, draw: win32_theme.ItemDraw, extra: isize) LRESULT {
+    if (draw.clr_text) |c| cd.clrText = c;
+    if (draw.clr_text_bk) |c| cd.clrTextBk = c;
+    return if (draw.newfont) w32.CDRF_NEWFONT | extra else extra;
+}
+
 /// Read the `dwDrawStage` from an NM_CUSTOMDRAW lParam (every payload begins with NMCUSTOMDRAW), so the
 /// dispatcher can branch on the stage before casting to the per-control payload struct.
 fn stageOf(lp: LPARAM) DWORD {
     const base: *const NMCUSTOMDRAW = @ptrFromInt(@as(usize, @bitCast(lp)));
     return base.dwDrawStage;
-}
-
-/// Fill `rc` in `hdc` with a solid brush of GDI `color`. The trackbar + header themed custom-draw paths
-/// have no color fields in their payload, so they paint surfaces directly. GDI-only; not host-testable.
-fn fillRectColor(hdc: HDC, rc: RECT, color: u32) void {
-    if (CreateSolidBrush(color)) |br| {
-        var r = rc;
-        _ = FillRect(hdc, &r, br);
-        _ = DeleteObject(br);
-    }
-}
-
-/// Theme a `ToolbarWindow32` custom-draw (NMTBCUSTOMDRAW). At prepaint ask for per-item callbacks; at
-/// item-prepaint write the four button COLORREFs and return USECDCOLORS so the toolbar honors them.
-/// `lp` is the WM_NOTIFY lParam (the live NMTBCUSTOMDRAW). GDI-touching → win32-only, not host-testable.
-fn themeToolbarCustomDraw(th: *const prism.Theme, lp: LPARAM, stage: DWORD) LRESULT {
-    switch (stage) {
-        w32.CDDS_PREPAINT => return w32.CDRF_NOTIFYITEMDRAW,
-        w32.CDDS_ITEMPREPAINT => {
-            const cd: *NMTBCUSTOMDRAW = @ptrFromInt(@as(usize, @bitCast(lp)));
-            const colors = themedToolbarColors(th);
-            cd.clrText = colors.text;
-            cd.clrBtnFace = colors.btn_face;
-            cd.clrBtnHighlight = colors.btn_highlight;
-            cd.clrHighlightHotTrack = colors.hot_track;
-            // USECDCOLORS makes the toolbar use our clr* fields; HILITEHOTTRACK uses clrHighlightHotTrack.
-            return w32.CDRF_NEWFONT | w32.TBCDRF_USECDCOLORS | w32.TBCDRF_HILITEHOTTRACK;
-        },
-        else => return w32.CDRF_DODEFAULT,
-    }
-}
-
-/// Theme an `msctls_trackbar32` custom-draw. The payload is the bare NMCUSTOMDRAW (no color fields), so
-/// we FillRect the channel + thumb parts ourselves (dwItemSpec names the part) and SKIPDEFAULT those;
-/// the tick gutter falls through. `lp` is the live NMCUSTOMDRAW. GDI-touching → win32-only.
-fn themeTrackbarCustomDraw(th: *const prism.Theme, lp: LPARAM, stage: DWORD) LRESULT {
-    switch (stage) {
-        w32.CDDS_PREPAINT => return w32.CDRF_NOTIFYITEMDRAW,
-        w32.CDDS_ITEMPREPAINT => {
-            const cd: *const NMCUSTOMDRAW = @ptrFromInt(@as(usize, @bitCast(lp)));
-            const colors = themedTrackbarColors(th);
-            switch (cd.dwItemSpec) {
-                w32.TBCD_CHANNEL => {
-                    fillRectColor(cd.hdc, cd.rc, colors.channel);
-                    return w32.CDRF_SKIPDEFAULT;
-                },
-                w32.TBCD_THUMB => {
-                    fillRectColor(cd.hdc, cd.rc, colors.thumb);
-                    return w32.CDRF_SKIPDEFAULT;
-                },
-                else => return w32.CDRF_DODEFAULT, // tics: leave to the control
-            }
-        },
-        else => return w32.CDRF_DODEFAULT,
-    }
-}
-
-/// Theme a `SysHeader32` (the listview column-header band) custom-draw. The payload is the bare
-/// NMCUSTOMDRAW: at item-prepaint we FillRect the header-cell background, set the text fg/bg, and return
-/// CDRF_NEWFONT so the control draws its label text in our colors. A header is non-selectable, so it uses
-/// the unselected-row surface (`themedItemColors(theme, false)`). `lp` is the live NMCUSTOMDRAW. win32-only.
-fn themeHeaderCustomDraw(th: *const prism.Theme, lp: LPARAM) LRESULT {
-    const cd: *const NMCUSTOMDRAW = @ptrFromInt(@as(usize, @bitCast(lp)));
-    switch (cd.dwDrawStage) {
-        w32.CDDS_PREPAINT => return w32.CDRF_NOTIFYITEMDRAW,
-        w32.CDDS_ITEMPREPAINT => {
-            const colors = themedItemColors(th, false); // fg-on-bg surface (a header isn't a selection)
-            fillRectColor(cd.hdc, cd.rc, colors.text_bk);
-            _ = SetTextColor(cd.hdc, colors.text);
-            _ = SetBkColor(cd.hdc, colors.text_bk);
-            _ = SetBkMode(cd.hdc, w32.TRANSPARENT_BK);
-            return w32.CDRF_NEWFONT;
-        },
-        else => return w32.CDRF_DODEFAULT,
-    }
 }
 
 const class_name = std.unicode.utf8ToUtf16LeStringLiteral("PrismWindow");
@@ -1730,7 +1497,7 @@ fn popupShellProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callcon
             };
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
-        w32.WM_COMMAND, w32.WM_NOTIFY, w32.WM_HSCROLL, w32.WM_VSCROLL, w32.WM_DRAWITEM => {
+        w32.WM_COMMAND, w32.WM_NOTIFY, w32.WM_HSCROLL, w32.WM_VSCROLL, w32.WM_DRAWITEM, w32.WM_CTLCOLORSTATIC, w32.WM_CTLCOLOREDIT, w32.WM_CTLCOLORLISTBOX, w32.WM_CTLCOLORBTN => {
             const d = userData(PopupShellData, hwnd) orelse return DefWindowProcW(hwnd, msg, wparam, lparam);
             // The completion shell's one native child is the LISTBOX the backend made: its double-click is a pointer choice.
             if (msg == w32.WM_COMMAND and d.kind == .completion) {
@@ -1738,8 +1505,8 @@ fn popupShellProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callcon
                 if (notify == w32.LBN_DBLCLK) acceptCompletionChoice(d);
                 return 0;
             }
-            // Every other notification from a native control inside a Popup is the main tree's own: the window's WndProc answers
-            // it by control id / child HWND (`widgets` holds the shell's entries too), exactly as for a ScrollViewer host's children.
+            // Every other notification from a native control inside a Popup (its colour requests included) is the main tree's own: the window's
+            // WndProc answers it by control id / child HWND (`widgets` holds the shell's entries too), exactly as for a ScrollViewer host's children.
             return wndProc(d.win.hwnd, msg, wparam, lparam);
         },
         else => return DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -1861,6 +1628,12 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             _ = FillRect(@ptrFromInt(wparam), &rc, brush);
             return 1;
         },
+        w32.WM_CTLCOLORSTATIC, w32.WM_CTLCOLOREDIT, w32.WM_CTLCOLORLISTBOX, w32.WM_CTLCOLORBTN => {
+            // A native child asks its parent which colours to draw with. The hook answers only where the window's theme or the control's
+            // `style` has something to say (`win32_theme.ctlAnswer`); every other answer is the OS's own.
+            if (userData(Window, hwnd)) |w| if (w.onCtlColor(msg, @ptrFromInt(wparam), @ptrFromInt(@as(usize, @bitCast(lparam))))) |brush| return brush;
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        },
         w32.WM_SYSCOLORCHANGE, w32.WM_THEMECHANGED => {
             if (userData(Window, hwnd)) |w| w.systemColorsChanged();
             return if (msg == w32.WM_THEMECHANGED) 0 else DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -1958,34 +1731,6 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
                 if (bar != null) {
                     w.onScrollBarScroll(bar, wparam);
                     return 0;
-                }
-            }
-            return DefWindowProcW(hwnd, msg, wparam, lparam);
-        },
-        w32.WM_DRAWITEM => {
-            // An owner-draw control needs painting. lParam → DRAWITEMSTRUCT. We only handle ODT_BUTTON
-            // entries for controls that were realized with BS_OWNERDRAW (themed_draw == true). All other
-            // owner-draw notifications fall through to the OS default (we don't owner-draw any other kind).
-            if (userData(Window, hwnd)) |w| {
-                const dis: *const DRAWITEMSTRUCT = @ptrFromInt(@as(usize, @bitCast(lparam)));
-                if (dis.CtlType == w32.ODT_BUTTON) {
-                    // Find the widget entry by HWND. If it's themed_draw, paint it; otherwise let the OS handle it.
-                    if (w.widgetByHwnd(dis.hwndItem)) |e| {
-                        if (e.themed_draw) {
-                            if (e.theme_ptr) |th| {
-                                const pressed = (dis.itemState & w32.ODS_SELECTED) != 0;
-                                const focused = (dis.itemState & w32.ODS_FOCUS) != 0;
-                                const disabled = (dis.itemState & w32.ODS_DISABLED) != 0;
-                                const colors = themedButtonColors(th, pressed, disabled);
-                                // Retrieve the label from the control's current widget descriptor.
-                                // DrawTextW parses `&` itself, so the label goes in the same canonical form as a plain button's.
-                                var native_buf: [prism.mnemonic.native_cap]u8 = undefined;
-                                const lbl: []const u8 = if (e.control.nativeWidget()) |nw| prism.mnemonic.toNative(&native_buf, nw.text, e.control.mnemonics) else "";
-                                paintThemedButton(dis.hDC, dis.rcItem, colors, focused, lbl);
-                                return 1; // non-zero return = we handled it
-                            }
-                        }
-                    }
                 }
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -3290,6 +3035,65 @@ fn appendMenuItems(b: *MenuBuild, hmenu: HMENU, items: []const menu_mod.MenuItem
     }
 }
 
+/// `PRISM_WIN32_DEBUG_STYLE=1`: log, once per (kind, field), a style a native control cannot take (`win32_theme.dropped`). Read once.
+var debug_style_state: enum { unread, off, on } = .unread;
+fn debugStyleOn() bool {
+    if (debug_style_state == .unread) {
+        var buf: [4]u16 = undefined;
+        const n = GetEnvironmentVariableW(std.unicode.utf8ToUtf16LeStringLiteral("PRISM_WIN32_DEBUG_STYLE"), &buf, buf.len);
+        debug_style_state = if (n == 1 and buf[0] == '1') .on else .off;
+    }
+    return debug_style_state == .on;
+}
+var debug_style_seen: [@typeInfo(prism.WidgetKind).@"enum".field_names.len]u8 = @splat(0);
+
+/// The appearance requests entry `e`'s control carries, as the OS control sees them.
+fn styleRequested(e: WidgetEntry) win32_theme.StyleSet {
+    var set = win32_theme.StyleSet{
+        .fg = e.control.style.fg != null,
+        .bg = e.control.style.bg != null,
+        .elevation = e.control.style.elevation != null,
+    };
+    switch (e.kind) {
+        .table => if (prism.TableView.fromControl(e.control)) |t| {
+            set.row_style = t.row_style != null;
+            set.header_style = !t.header_style.isUnset();
+            for (t.columns) |col| if (!col.style.isUnset()) {
+                set.column_style = true;
+            };
+        },
+        .tree => if (prism.TreeView.fromControl(e.control)) |t| {
+            set.row_style = t.row_style != null;
+        },
+        .listbox => if (prism.List.fromControl(e.control)) |l| {
+            set.row_style = l.row_style != null;
+        },
+        .tab => if (prism.TabControl.fromControl(e.control)) |t| {
+            set.selected_tab_style = !t.selected_tab_style.isUnset();
+        },
+        else => {},
+    }
+    return set;
+}
+
+fn reportDroppedStyle(e: WidgetEntry) void {
+    if (e.owner_draw) return; // an island is prism-drawn: it takes every field
+    const d = win32_theme.dropped(e.kind, styleRequested(e));
+    inline for (@typeInfo(win32_theme.StyleSet).@"struct".field_names, 0..) |name, bit| {
+        if (@field(d, name)) {
+            const mask: u8 = 1 << bit;
+            const seen = &debug_style_seen[@backingInt(e.kind)];
+            if (seen.* & mask == 0) {
+                seen.* |= mask;
+                std.debug.print("prism win32: style.{s} dropped on a native {s} (the OS control cannot take it; see rendering-projections.md)\n", .{ name, @tagName(e.kind) });
+            }
+        }
+    }
+}
+
+const ctl_brush_cap = 32;
+const CtlBrush = struct { colorref: u32, brush: HBRUSH };
+
 pub const Window = struct {
     hwnd: HWND,
     hinst: HINSTANCE,
@@ -3303,6 +3107,10 @@ pub const Window = struct {
     bg_brush: HBRUSH = null,
     /// The window's native children took the dark visual style at the last `applyLook`.
     dark_levers: bool = false,
+    /// The brushes `WM_CTLCOLOR*` answers returned, one per colour, kept until the look changes or the cache fills (a brush must outlive the
+    /// message that returned it: the control paints with it after). The hook never makes a brush it cannot keep.
+    ctl_brushes: [ctl_brush_cap]CtlBrush = undefined,
+    n_ctl_brushes: usize = 0,
     /// Where this window's entry heap data (owner-draw, scroll-host, sash and LISTBOX-hook records) comes from and goes back to. The page
     /// allocator; a test sets the leak-checking one right after `open` to see that every teardown path frees what its realize allocated.
     heap: std.mem.Allocator = std.heap.page_allocator,
@@ -3530,6 +3338,8 @@ pub const Window = struct {
         const was_dark = self.dark_levers;
         self.dark_levers = dark;
         if (dark or was_dark) self.applyControlThemes(dark);
+        self.dropCtlBrushes();
+        for (0..self.n_widgets) |i| self.lookEntry(i);
         _ = RemovePropW(self.hwnd, bg_prop);
         if (self.bg_brush) |b| _ = DeleteObject(b);
         self.bg_brush = null;
@@ -3555,6 +3365,101 @@ pub const Window = struct {
     fn backgroundBrush(self: *Window) HBRUSH {
         if (self.bg_brush == null) self.bg_brush = CreateSolidBrush(win32_theme.colorrefFromRgb(win32_theme.backgroundRgb(self.paintLook(), &self.sys)));
         return self.bg_brush;
+    }
+
+    // ── what a native control is handed (W2): the colour hooks, the list and tree colours, the classic lever ──────────────────────────
+    // The line: prism hands a native control values it paints itself with (`WM_CTLCOLOR*`, `LVM_` / `TVM_` colours, a custom draw that only
+    // writes `clrText` / `clrTextBk`, `SetWindowTheme`); it never paints in the control's place. What a control cannot take is dropped, and
+    // `rendering-projections.md` records which. While Windows is in high contrast every hook is silent. `win32_theme` holds the decisions.
+
+    fn osColors() win32_theme.OsColors {
+        return .{
+            .window = win32_theme.rgbFromColorref(GetSysColor(@intCast(w32.COLOR_WINDOW))),
+            .window_text = win32_theme.rgbFromColorref(GetSysColor(w32.COLOR_WINDOWTEXT)),
+            .btn_face = win32_theme.rgbFromColorref(GetSysColor(@intCast(w32.COLOR_BTNFACE))),
+            .btn_text = win32_theme.rgbFromColorref(GetSysColor(w32.COLOR_BTNTEXT)),
+        };
+    }
+
+    /// What a control's `style` over the window's theme asks of its native control.
+    fn inkOf(self: *const Window, c: *const prism.Control) win32_theme.Ink {
+        return win32_theme.inkFor(&self.theme, &self.sys, c.style);
+    }
+
+    fn dropCtlBrushes(self: *Window) void {
+        for (self.ctl_brushes[0..self.n_ctl_brushes]) |b| _ = DeleteObject(b.brush);
+        self.n_ctl_brushes = 0;
+    }
+
+    /// The cached brush of `colorref`, made on first use. A full cache is emptied first: the brushes in it were returned by earlier messages,
+    /// which have finished painting with them.
+    fn ctlBrush(self: *Window, colorref: u32) HBRUSH {
+        for (self.ctl_brushes[0..self.n_ctl_brushes]) |b| if (b.colorref == colorref) return b.brush;
+        if (self.n_ctl_brushes == ctl_brush_cap) self.dropCtlBrushes();
+        const br = CreateSolidBrush(colorref) orelse return null;
+        self.ctl_brushes[self.n_ctl_brushes] = .{ .colorref = colorref, .brush = br };
+        self.n_ctl_brushes += 1;
+        return br;
+    }
+
+    /// `WM_CTLCOLORSTATIC` / `EDIT` / `LISTBOX` / `BTN` for the child `child`: the brush to answer, after setting the DC's text colour and
+    /// background, or null for the OS's own (a kind with no hook, the system theme with no style, high contrast).
+    fn onCtlColor(self: *Window, msg: UINT, hdc: HDC, child: HWND) ?LRESULT {
+        const e = self.widgetByHwnd(child) orelse return null;
+        const ans = win32_theme.ctlAnswer(e.kind, msg, self.inkOf(e.control), win32_theme.backgroundRgb(self.paintLook(), &self.sys), osColors()) orelse return null;
+        const br = self.ctlBrush(ans.bg) orelse return null;
+        _ = SetTextColor(hdc, ans.fg);
+        _ = SetBkColor(hdc, ans.bg);
+        _ = SetBkMode(hdc, w32.OPAQUE_BK);
+        return @bitCast(@intFromPtr(br));
+    }
+
+    /// Realize the entry's control without its visual style (`want`), or give it back.
+    fn setClassic(e: *WidgetEntry, want: bool) void {
+        if (want == e.classic) return;
+        e.classic = want;
+        const empty = std.unicode.utf8ToUtf16LeStringLiteral("");
+        _ = SetWindowTheme(e.hwnd, if (want) empty else null, if (want) empty else null);
+        _ = InvalidateRect(e.hwnd, null, 1);
+    }
+
+    /// Apply what entry `i`'s control takes of the window's look that is not a per-message hook: the list's and tree's colours, and the classic
+    /// lever of a check box, radio button or group box. Run when the entry is realized and again whenever the look changes.
+    fn lookEntry(self: *Window, i: usize) void {
+        const e = &self.widgets[i];
+        if (e.role == .sash or e.owner_draw) return;
+        const ink = self.inkOf(e.control);
+        switch (e.kind) {
+            .table => {
+                const os = osColors();
+                const bk = win32_theme.colorrefFromRgb(ink.bg orelse os.window);
+                _ = SendMessageW(e.hwnd, w32.LVM_SETBKCOLOR, 0, @intCast(bk));
+                _ = SendMessageW(e.hwnd, w32.LVM_SETTEXTBKCOLOR, 0, @intCast(w32.CLR_NONE));
+                _ = SendMessageW(e.hwnd, w32.LVM_SETTEXTCOLOR, 0, @intCast(win32_theme.colorrefFromRgb(ink.fg orelse os.window_text)));
+                _ = InvalidateRect(e.hwnd, null, 1);
+            },
+            .tree => {
+                _ = SendMessageW(e.hwnd, w32.TVM_SETBKCOLOR, 0, @bitCast(@as(isize, if (ink.bg) |b| win32_theme.colorrefFromRgb(b) else -1)));
+                _ = SendMessageW(e.hwnd, w32.TVM_SETTEXTCOLOR, 0, @bitCast(@as(isize, if (ink.fg) |f| win32_theme.colorrefFromRgb(f) else -1)));
+                _ = InvalidateRect(e.hwnd, null, 1);
+            },
+            .checkbox, .radio, .group => {
+                const os = osColors();
+                const window_rgb = win32_theme.backgroundRgb(self.paintLook(), &self.sys);
+                const ans = win32_theme.ctlAnswer(e.kind, w32.WM_CTLCOLORSTATIC, ink, window_rgb, os);
+                setClassic(e, win32_theme.wantsClassic(e.kind, ans, os, window_rgb));
+            },
+            .slider, .progress => {
+                const want = win32_theme.rangeClassic(e.kind, ink, self.dark_levers, e.control.style);
+                setClassic(e, want);
+                if (e.kind == .progress) {
+                    // Only a progress bar without its visual style takes these; with one they are ignored, so they are always sent.
+                    _ = SendMessageW(e.hwnd, w32.PBM_SETBKCOLOR, 0, if (want and ink.bg != null) @intCast(win32_theme.colorrefFromRgb(ink.bg.?)) else @intCast(w32.CLR_DEFAULT));
+                    _ = SendMessageW(e.hwnd, w32.PBM_SETBARCOLOR, 0, if (want and ink.fg != null) @intCast(win32_theme.colorrefFromRgb(ink.fg.?)) else @intCast(w32.CLR_DEFAULT));
+                }
+            },
+            else => {},
+        }
     }
 
     /// `WM_ERASEBKGND` for the window itself and its panel hosts: the client area in the window's colour.
@@ -3738,6 +3643,8 @@ pub const Window = struct {
         self.widgets[self.n_widgets] = e;
         self.n_widgets += 1;
         if (self.dark_levers) self.themeEntry(e, true); // a control realized into a dark window is dark from its first paint
+        self.lookEntry(self.n_widgets - 1);
+        if (debugStyleOn()) reportDroppedStyle(e);
     }
 
     /// Mark the entries from `from` as living under a host window that destroys them (`rebar_child`/`scroll_child` say which host,
@@ -3792,20 +3699,6 @@ pub const Window = struct {
             if (spec.kind() == .label) style = labelStyle(style, spec.payload.label.wrap);
             if (realize_plan.clipsSiblings(spec.kind())) style |= w32.WS_CLIPSIBLINGS;
             if (spec.isPassword()) style |= w32.ES_PASSWORD;
-            // Themed owner-draw: when a button carries a prism Theme override, replace the default
-            // BS_PUSHBUTTON style with BS_OWNERDRAW so the parent window handles all painting via
-            // WM_DRAWITEM. Only the `.button` kind is owner-drawn here.
-            const is_themed_button = (spec.kind() == .button and spec.theme != null);
-            // Themed common controls cannot be flipped to BS_OWNERDRAW; the parent honors the theme via NM_CUSTOMDRAW (WM_NOTIFY ->
-            // `handleCustomDraw`), so we only remember the theme and flag the entry. tree/list theme rows; trackbar + toolbar theme parts.
-            const is_themed_customdraw = ((spec.kind() == .tree or spec.kind() == .table or
-                spec.kind() == .slider or spec.kind() == .toolbar) and spec.theme != null);
-            if (is_themed_button) {
-                // Clear the button-class style bits and set BS_OWNERDRAW (= 0x0B). WS_CHILD | WS_VISIBLE
-                // are not button-style bits; mask them out, keep them, and OR in BS_OWNERDRAW.
-                const WS_STYLE_MASK: DWORD = 0x0000FFFF; // the lower 16 bits of a BUTTON style are the BS_* bits
-                style = (style & ~WS_STYLE_MASK) | w32.WS_CHILD | w32.WS_VISIBLE | w32.BS_OWNERDRAW;
-            }
             if (spec.kind() == .radio) {
                 const key = (if (c.vtable.radioGroup) |f| f(c) else null);
                 if (key != null and self.prev_radio == key) style &= ~w32.WS_GROUP; // a continuing radio is NOT a group boundary
@@ -3849,8 +3742,7 @@ pub const Window = struct {
                 } else if (GetStockObject(w32.DEFAULT_GUI_FONT)) |font| {
                     _ = SendMessageW(child, w32.WM_SETFONT, @intFromPtr(font), 1);
                 }
-                // A themed `.table`'s embedded column header (SysHeader32) HWND, captured below for the
-                // NM_CUSTOMDRAW header-theming path. `null` for every other kind.
+                // A `.table`'s embedded column header (SysHeader32) HWND, captured below. `null` for every other kind.
                 var table_header_hwnd: HWND = null;
                 switch (spec.payload) {
                     .label, .button, .edit, .group => {}, // caption-only: set by the window text already
@@ -3905,11 +3797,8 @@ pub const Window = struct {
                         const lv_ex = realize_plan.listViewExStyles(spec.kind());
                         if (lv_ex != 0) _ = SendMessageW(child, w32.LVM_SETEXTENDEDLISTVIEWSTYLE, 0, lv_ex);
                         populateTable(child, tbl.columns, tbl.rows, tbl.selected orelse 0);
-                        // The header is the listview's own child; record its HWND so a header NM_CUSTOMDRAW
-                        // (if forwarded to us) themes via `themeForHeaderHwnd`. LVM_GETHEADER → HWND.
-                        if (is_themed_customdraw) {
-                            table_header_hwnd = @ptrFromInt(@as(usize, @bitCast(SendMessageW(child, w32.LVM_GETHEADER, 0, 0))));
-                        }
+                        // The header is the listview's own child; record its HWND (a right-click on it reports it as the source). LVM_GETHEADER → HWND.
+                        table_header_hwnd = @ptrFromInt(@as(usize, @bitCast(SendMessageW(child, w32.LVM_GETHEADER, 0, 0))));
                     },
                     .scrollbar => |sb| {
                         // Set range + page + initial position via SetScrollInfo (SIF_RANGE_PAGE_POS). The control
@@ -3968,16 +3857,7 @@ pub const Window = struct {
                     // then populate the button strip and record one entry PER CHILD so WM_COMMAND(id) routes
                     // to the right prism child. Children are NOT separately realized (we stop the recursion).
                     const bar_idx = self.n_widgets;
-                    // The toolbar ROOT entry carries the themed-customdraw flag (its HWND is what
-                    // NM_CUSTOMDRAW reports as hwndFrom; `widgetByHwnd` returns this first-pushed entry).
-                    self.record(.{
-                        .control = c,
-                        .hwnd = child,
-                        .kind = .toolbar,
-                        .themed_customdraw = is_themed_customdraw,
-                        .theme_ptr = if (is_themed_customdraw) spec.theme else null,
-                        .tab_page = self.realize_tab_page,
-                    });
+                    self.record(.{ .control = c, .hwnd = child, .kind = .toolbar, .tab_page = self.realize_tab_page });
                     // Button ids begin AFTER the toolbar entry itself. The first child button gets id
                     // `self.n_widgets + 1` (next available slot id). `populateToolbar` fills the HWND.
                     const tb_base_id: i32 = @intCast(self.n_widgets + 1);
@@ -4059,11 +3939,8 @@ pub const Window = struct {
                             .control = c,
                             .hwnd = child,
                             .kind = spec.kind(),
-                            .themed_draw = is_themed_button,
-                            .themed_customdraw = is_themed_customdraw,
-                            .theme_ptr = if (is_themed_button or is_themed_customdraw) spec.theme else null,
                             .tab_page = self.realize_tab_page,
-                            .header_hwnd = table_header_hwnd, // non-null only for a themed `.table`
+                            .header_hwnd = table_header_hwnd, // non-null only for a `.table`
                             .items_seen = list_plan.Seen.of(switch (spec.payload) {
                                 inline .combo, .tab, .listbox, .statusbar, .completion_list => |p| p.items_gen,
                                 else => 0,
@@ -5285,81 +5162,45 @@ pub const Window = struct {
         return null;
     }
 
-    /// The theme of the realized `.table` whose embedded SysHeader32 is `from`, or null. Used by the
-    /// NM_CUSTOMDRAW handler to theme a column-header notification (its `hwndFrom` is the header, NOT the
-    /// listview, so `widgetByHwnd` won't match it — we scan the recorded `header_hwnd` instead).
-    fn themeForHeaderHwnd(self: *Window, from: HWND) ?*const prism.Theme {
-        if (from == null) return null;
-        for (self.widgets[0..self.n_widgets]) |e| {
-            if (e.themed_customdraw and e.header_hwnd != null and e.header_hwnd == from) return e.theme_ptr;
-        }
-        return null;
-    }
-
-    /// Dispatch an NM_CUSTOMDRAW (sent for a themed common control) by the realized control kind; each native class carries its
-    /// colors in a different payload:
-    ///   - tree    — color the whole item at item-prepaint (clrText/clrTextBk), CDRF_NEWFONT.
-    ///   - table   — report mode paints only column 0 at the item stage; ask for per-subitem callbacks and theme EACH column.
-    ///   - toolbar — write the NMTBCUSTOMDRAW button colors + USECDCOLORS.
-    ///   - slider  — FillRect the trackbar channel/thumb (no color fields).
-    /// A header notification (the listview's column band) is matched separately via `themeForHeaderHwnd`. Non-themed controls and
-    /// unmatched senders fall through to CDRF_DODEFAULT (the OS default paint).
+    /// Dispatch an NM_CUSTOMDRAW (asked for only by a table or a tree whose rows carry a style) by the realized control kind. The answer only
+    /// ever writes the item's `clrText` / `clrTextBk` and returns `CDRF_NEWFONT`: the control does all the drawing, so its visual-style states,
+    /// selection and focus rectangle are the OS's own. A selected row keeps the OS's selection colours. Everything else is `CDRF_DODEFAULT`.
     fn handleCustomDraw(self: *Window, from: HWND, lp: LPARAM) LRESULT {
-        if (self.widgetByHwnd(from)) |e| {
-            if (e.themed_customdraw) {
-                if (e.theme_ptr) |th| {
-                    const stage = stageOf(lp);
-                    switch (e.kind) {
-                        .tree => switch (stage) {
-                            w32.CDDS_PREPAINT => return w32.CDRF_NOTIFYITEMDRAW,
-                            w32.CDDS_ITEMPREPAINT => {
-                                const cd: *NMTVLVCUSTOMDRAW = @ptrFromInt(@as(usize, @bitCast(lp)));
-                                const selected = (cd.nmcd.uItemState & w32.CDIS_SELECTED) != 0;
-                                const colors = themedItemColors(th, selected);
-                                cd.clrText = colors.text;
-                                cd.clrTextBk = colors.text_bk;
-                                return w32.CDRF_NEWFONT;
-                            },
-                            else => return w32.CDRF_DODEFAULT,
-                        },
-                        .table => {
-                            const cd: *NMLVCUSTOMDRAW = @ptrFromInt(@as(usize, @bitCast(lp)));
-                            switch (stage) {
-                                w32.CDDS_PREPAINT => return w32.CDRF_NOTIFYITEMDRAW,
-                                w32.CDDS_ITEMPREPAINT => {
-                                    // Set the row's column-0 colors AND request per-column callbacks so the
-                                    // whole row is themed (report mode only paints column 0 at this stage).
-                                    const selected = (cd.nmcd.uItemState & w32.CDIS_SELECTED) != 0;
-                                    const colors = themedItemColors(th, selected);
-                                    cd.clrText = colors.text;
-                                    cd.clrTextBk = colors.text_bk;
-                                    return w32.CDRF_NEWFONT | w32.CDRF_NOTIFYSUBITEMDRAW;
-                                },
-                                w32.CDDS_SUBITEMPREPAINT => {
-                                    // One column's cell. The themed surface is uniform, so every subitem
-                                    // gets the row's themed colors (full-row theming). `cd.iSubItem` names
-                                    // the column if a future per-column tint is wanted.
-                                    const selected = (cd.nmcd.uItemState & w32.CDIS_SELECTED) != 0;
-                                    const colors = themedItemColors(th, selected);
-                                    cd.clrText = colors.text;
-                                    cd.clrTextBk = colors.text_bk;
-                                    return w32.CDRF_NEWFONT;
-                                },
-                                else => return w32.CDRF_DODEFAULT,
-                            }
-                        },
-                        .toolbar => return themeToolbarCustomDraw(th, lp, stage),
-                        .slider => return themeTrackbarCustomDraw(th, lp, stage),
-                        else => return w32.CDRF_DODEFAULT,
-                    }
+        if (self.sys.high_contrast) return w32.CDRF_DODEFAULT;
+        const e = self.widgetByHwnd(from) orelse return w32.CDRF_DODEFAULT;
+        const stage = stageOf(lp);
+        switch (e.kind) {
+            .tree => {
+                const tv = prism.TreeView.fromControl(e.control) orelse return w32.CDRF_DODEFAULT;
+                switch (stage) {
+                    w32.CDDS_PREPAINT => return if (tv.row_style != null) w32.CDRF_NOTIFYITEMDRAW else w32.CDRF_DODEFAULT,
+                    w32.CDDS_ITEMPREPAINT => {
+                        const cd: *NMTVLVCUSTOMDRAW = @ptrFromInt(@as(usize, @bitCast(lp)));
+                        const ink = win32_theme.inkFor(&self.theme, &self.sys, tv.nativeRowStyle(@intCast(cd.nmcd.lItemlParam))); // the item's lParam is its row
+                        return writeItemInk(cd, win32_theme.itemDraw(ink, cd.nmcd.uItemState & w32.CDIS_SELECTED != 0), 0);
+                    },
+                    else => return w32.CDRF_DODEFAULT,
                 }
-            }
+            },
+            .table => {
+                const tbl = prism.TableView.fromControl(e.control) orelse return w32.CDRF_DODEFAULT;
+                if (!tbl.hasPartStyles()) return w32.CDRF_DODEFAULT;
+                const cd: *NMLVCUSTOMDRAW = @ptrFromInt(@as(usize, @bitCast(lp)));
+                switch (stage) {
+                    w32.CDDS_PREPAINT => return w32.CDRF_NOTIFYITEMDRAW,
+                    w32.CDDS_ITEMPREPAINT, w32.CDDS_SUBITEMPREPAINT => {
+                        const col: usize = if (stage == w32.CDDS_SUBITEMPREPAINT) @intCast(@max(0, cd.iSubItem)) else 0;
+                        const ink = win32_theme.inkFor(&self.theme, &self.sys, tbl.nativeCellStyle(.at(@intCast(cd.nmcd.dwItemSpec)), col));
+                        // A list view's `uItemState` flags every row selected (comctl32 v6, measured), so ask the control which rows are.
+                        const selected = SendMessageW(from, w32.LVM_GETITEMSTATE, cd.nmcd.dwItemSpec, w32.LVIS_SELECTED) & w32.LVIS_SELECTED != 0;
+                        // Report mode paints only column 0 at the item stage: ask for each column's own callback too.
+                        return writeItemInk(cd, win32_theme.itemDraw(ink, selected), if (stage == w32.CDDS_ITEMPREPAINT) w32.CDRF_NOTIFYSUBITEMDRAW else 0);
+                    },
+                    else => return w32.CDRF_DODEFAULT,
+                }
+            },
+            else => return w32.CDRF_DODEFAULT,
         }
-        // A SysListView32 forwards its embedded SysHeader32's NM_CUSTOMDRAW to the listview's parent with `hwndFrom` = the HEADER, so
-        // `widgetByHwnd(from)` misses it and `themeForHeaderHwnd` matches the recorded `header_hwnd`; no subclassing. Verified on real
-        // Windows ("LVCOLUMNW/LVITEMW + LVM_GETHEADER hwndFrom forwarding…" in the probe below, which needs the comctl32-v6 manifest).
-        if (self.themeForHeaderHwnd(from)) |th| return themeHeaderCustomDraw(th, lp);
-        return w32.CDRF_DODEFAULT;
     }
 
     /// Find a realized widget entry by its `buddy_hwnd` (the companion HWND, e.g. the updown spinner for
@@ -6427,6 +6268,7 @@ pub const Window = struct {
         _ = RemovePropW(self.hwnd, bg_prop);
         if (self.bg_brush) |b| _ = DeleteObject(b);
         self.bg_brush = null;
+        self.dropCtlBrushes();
         releaseMeasureFont(&self.measure_ctx); // last: the window's own font, once every child that drew with it (shells included) is gone
         // The thread's COM apartment is NOT left here: it lives as long as the thread. UI Automation ties a `UseComThreading` provider to the
         // apartment it first saw, and a thread whose last window left the apartment (the count reaching zero) then re-entered it for the
@@ -6452,28 +6294,10 @@ test "NMTVLVCUSTOMDRAW: clrText/clrTextBk sit at the expected x64 offsets past t
     try testing.expectEqual(@as(UINT, 0xFFFFFFF4), w32.NM_CUSTOMDRAW);
 }
 
-test "DRAWITEMSTRUCT: x64 layout — five-UINT prefix + pointer-field offsets match winuser.h" {
-    // winuser.h DRAWITEMSTRUCT on x64: five UINTs (20 bytes) + a 4-byte pad -> HWND@24, HDC@32, RECT@40, ULONG_PTR@56 = 64 bytes. Drifting
-    // offsets make WM_DRAWITEM dereference the wrong hDC or rcItem and silently corrupt the themed paint. Pairs with the comptime asserts
-    // that fire during the cross-build; this runtime form validates on real Windows.
-    try testing.expectEqual(@as(usize, 64), @sizeOf(DRAWITEMSTRUCT));
-    try testing.expectEqual(@as(usize, 24), @offsetOf(DRAWITEMSTRUCT, "hwndItem"));
-    try testing.expectEqual(@as(usize, 32), @offsetOf(DRAWITEMSTRUCT, "hDC"));
-    try testing.expectEqual(@as(usize, 40), @offsetOf(DRAWITEMSTRUCT, "rcItem"));
-    try testing.expectEqual(@as(usize, 56), @offsetOf(DRAWITEMSTRUCT, "itemData"));
-    // winuser.h verbatim constants used by WM_DRAWITEM dispatch and the BS_OWNERDRAW realize path:
-    try testing.expectEqual(@as(UINT, 0x002B), w32.WM_DRAWITEM);
-    try testing.expectEqual(@as(UINT, 4), w32.ODT_BUTTON);
-    try testing.expectEqual(@as(UINT, 0x0001), w32.ODS_SELECTED);
-    try testing.expectEqual(@as(UINT, 0x0004), w32.ODS_DISABLED);
-    try testing.expectEqual(@as(UINT, 0x0010), w32.ODS_FOCUS);
-    try testing.expectEqual(@as(DWORD, 0x0000000B), w32.BS_OWNERDRAW);
-}
-
 // ── real-Windows verify probe ────────────────────────────────────────────────────────────────────────
 
 // The tests above are pure ABI-layout checks. These exercise the BEHAVIORAL half: real comctl32 message round-trips, WM_NOTIFY/WM_DRAWITEM
-// payloads written by the OS, and the hwndFrom-forwarding assumption at `themeForHeaderHwnd`. Windows are headless (no GUI interaction) and
+// payloads written by the OS, and the hwndFrom-forwarding assumption behind `header_hwnd`. Windows are headless (no GUI interaction) and
 // WM_PAINT is forced synchronously via `UpdateWindow`/`RedrawWindow(.., RDW_UPDATENOW)`, so no GetMessage pump is needed.
 
 // Run (cross-compiled; WSL executes a Windows PE transparently):
@@ -6495,10 +6319,6 @@ var g_lvn_itemchanged_seen = false;
 var g_lv_itemchange_iitem: i32 = -1;
 var g_lv_itemchange_newstate: UINT = 0;
 var g_updown_delta: i32 = 0;
-var g_drawitem_ctltype: UINT = 0xFFFFFFFF;
-var g_drawitem_hwnditem: HWND = null;
-var g_drawitem_hdc: HDC = null;
-var g_drawitem_itemaction: UINT = 0;
 // The header-forwarding check watches for one SPECIFIC hwndFrom across a whole batch (the listview's OWN customdraw stream is interleaved
 // with its header's), so a single "last seen" field is not enough.
 var g_watch_hwndFrom: HWND = null;
@@ -6516,10 +6336,6 @@ fn verifyResetCapture() void {
     g_lv_itemchange_iitem = -1;
     g_lv_itemchange_newstate = 0;
     g_updown_delta = 0;
-    g_drawitem_ctltype = 0xFFFFFFFF;
-    g_drawitem_hwnditem = null;
-    g_drawitem_hdc = null;
-    g_drawitem_itemaction = 0;
     g_watch_hwndFrom = null;
     g_watch_hwndFrom_seen = false;
 }
@@ -6566,14 +6382,6 @@ fn verifyWndProc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) callconv(.winapi
                 },
                 else => {},
             }
-        },
-        w32.WM_DRAWITEM => {
-            const dis: *const DRAWITEMSTRUCT = @ptrFromInt(@as(usize, @bitCast(lp)));
-            g_drawitem_ctltype = dis.CtlType;
-            g_drawitem_hwnditem = dis.hwndItem;
-            g_drawitem_hdc = dis.hDC;
-            g_drawitem_itemaction = dis.itemAction;
-            return 1; // TRUE: we "handled" it (no actual paint needed for the probe)
         },
         else => {},
     }
@@ -6737,8 +6545,8 @@ test "LVCOLUMNW/LVITEMW + LVM_GETHEADER hwndFrom forwarding: real listview inser
     try testing.expect(rowr >= 0);
     try testing.expectEqual(@as(LRESULT, 1), SendMessageW(list, w32.LVM_GETITEMCOUNT, 0, 0));
 
-    // The header's forwarded WM_NOTIFY.hwndFrom must equal the HWND LVM_GETHEADER returns: that is the ONLY way `themeForHeaderHwnd`
-    // can match a header custom-draw notification back to its owning listview's theme.
+    // The header's forwarded WM_NOTIFY.hwndFrom must equal the HWND LVM_GETHEADER returns: that is the ONLY way a header's own
+    // notification can be matched to the table that realized it (`WidgetEntry.header_hwnd`).
     const header_hwnd: HWND = @ptrFromInt(@as(usize, @bitCast(SendMessageW(list, w32.LVM_GETHEADER, 0, 0))));
     try testing.expect(header_hwnd != null);
     // Watch for `header_hwnd` specifically: the forced repaint interleaves the LISTVIEW's own NM_CUSTOMDRAW stream with its header's,
@@ -6846,22 +6654,6 @@ test "NMUPDOWN/UDM_*: real EDIT+UPDOWN buddy link and position round-trip" {
     try testing.expectEqual(@as(i32, 42), @as(i32, @truncate(pos)));
     // UDN_DELTAPOS (an arrow-button click) is not exercised: a reliable click position is flaky headlessly. The NMUPDOWN layout is
     // comptime-verified above and matches commctrl.h field-for-field.
-}
-
-test "DRAWITEMSTRUCT: real WM_DRAWITEM dispatch for an owner-draw BS_OWNERDRAW button" {
-    verifyResetCapture();
-    const parent = verifyMakeParent();
-    try testing.expect(parent != null);
-    defer _ = DestroyWindow(parent);
-    const btn = verifyChild(parent, std.unicode.utf8ToUtf16LeStringLiteral("BUTTON"), w32.BS_OWNERDRAW, 1, 80, 24);
-    try testing.expect(btn != null);
-    verifyForcePaint(btn);
-    // These are fields the OS itself populates in a struct WE define but never allocate — the only
-    // genuine way to confirm our offset transcription matches what USER32 actually writes.
-    try testing.expectEqual(w32.ODT_BUTTON, g_drawitem_ctltype);
-    try testing.expectEqual(btn, g_drawitem_hwnditem);
-    try testing.expect(g_drawitem_hdc != null);
-    try testing.expect((g_drawitem_itemaction & w32.ODA_DRAWENTIRE) != 0);
 }
 
 extern "user32" fn GetWindow(HWND, UINT) callconv(.winapi) HWND; // verify-only: walk a parent's children in z-order
@@ -12352,4 +12144,743 @@ test "M5: a model-side tab change (a bound Signal) moves the native strip and sw
     sel.set(0);
     w.sync();
     try testing.expectEqual(@as(isize, 0), SendMessageW(vWidget(&w, .tab), w32.TCM_GETCURSEL, 0, 0));
+}
+
+// ── W2 (01M9V871R): the per-control matrix on the real desktop ───────────────────────────────────────
+
+extern "gdi32" fn GetPixel(HDC, i32, i32) callconv(.winapi) DWORD;
+extern "kernel32" fn CreateFileW([*:0]const u16, DWORD, DWORD, ?*anyopaque, DWORD, DWORD, ?*anyopaque) callconv(.winapi) ?*anyopaque;
+extern "kernel32" fn WriteFile(?*anyopaque, [*]const u8, DWORD, *DWORD, ?*anyopaque) callconv(.winapi) BOOL;
+extern "kernel32" fn CloseHandle(?*anyopaque) callconv(.winapi) BOOL;
+
+/// Where a probe saves its captures (`PRISM_W2_SHOT=<prefix>`), or null: no file is written unless the env var is set.
+fn vShotPrefix(buf: []u8) ?[]const u8 {
+    var wbuf: [260]u16 = undefined;
+    const n = GetEnvironmentVariableW(std.unicode.utf8ToUtf16LeStringLiteral("PRISM_W2_SHOT"), &wbuf, wbuf.len);
+    if (n == 0 or n >= wbuf.len) return null;
+    const len = std.unicode.utf16LeToUtf8(buf, wbuf[0..n]) catch return null;
+    return buf[0..len];
+}
+
+/// A 32-bit top-down BMP of `px` (`0x00RRGGBB`): a probe's picture of what the OS drew, for a person to look at.
+fn vSaveBmp(path: []const u8, px: []const u32, w_px: i32) void {
+    var wpath: [300]u16 = undefined;
+    const n = std.unicode.utf8ToUtf16Le(&wpath, path) catch return;
+    wpath[n] = 0;
+    const f = CreateFileW(@ptrCast(&wpath), 0x40000000, 0, null, 2, 0x80, null);
+    if (f == null or @intFromPtr(f) == std.math.maxInt(usize)) return;
+    defer _ = CloseHandle(f);
+    const h_px: i32 = @intCast(px.len / @as(usize, @intCast(w_px)));
+    var hdr: [54]u8 = @splat(0);
+    hdr[0] = 'B';
+    hdr[1] = 'M';
+    std.mem.writeInt(u32, hdr[2..6], @intCast(54 + px.len * 4), .little);
+    std.mem.writeInt(u32, hdr[10..14], 54, .little);
+    std.mem.writeInt(u32, hdr[14..18], 40, .little);
+    std.mem.writeInt(i32, hdr[18..22], w_px, .little);
+    std.mem.writeInt(i32, hdr[22..26], -h_px, .little);
+    std.mem.writeInt(u16, hdr[26..28], 1, .little);
+    std.mem.writeInt(u16, hdr[28..30], 32, .little);
+    var wrote: DWORD = 0;
+    _ = WriteFile(f, &hdr, 54, &wrote, null);
+    _ = WriteFile(f, @ptrCast(px.ptr), @intCast(px.len * 4), &wrote, null);
+}
+
+extern "user32" fn GetWindowDC(HWND) callconv(.winapi) HDC;
+extern "gdi32" fn BitBlt(HDC, i32, i32, i32, i32, HDC, i32, i32, DWORD) callconv(.winapi) BOOL;
+
+/// Lay every visible descendant of `parent` over the bitmap `mem` at its place (client px of `top`), reading each from its OWN device context:
+/// what the control painted for itself. (A top-level `PrintWindow` takes a STATIC through `WM_PRINTCLIENT`, which does not draw what the screen
+/// shows, so the picture of a window is its own paint with every child's laid over it.)
+fn vLayerChildren(mem: HDC, top: HWND, parent: HWND, origin: POINT) void {
+    var h = GetWindow(parent, w32.GW_CHILD);
+    // GW_CHILD is the top of the z-order; paint bottom-up.
+    var last: HWND = null;
+    while (h != null) : (h = GetWindow(h, w32.GW_HWNDNEXT)) last = h;
+    h = last;
+    while (h != null) : (h = GetWindow(h, w32.GW_HWNDPREV)) {
+        if (IsWindowVisible(h) == 0) continue;
+        var r: RECT = undefined;
+        _ = GetWindowRect(h, &r);
+        const dc = GetWindowDC(h);
+        if (dc != null) {
+            _ = BitBlt(mem, r.left - origin.x, r.top - origin.y, r.right - r.left, r.bottom - r.top, dc, 0, 0, 0x00CC0020);
+            _ = ReleaseDC(h, dc);
+        }
+        vLayerChildren(mem, top, h, origin);
+    }
+}
+
+/// The window's client as its own controls painted it, saved as `<PRISM_W2_SHOT><name>.bmp` when that is set.
+fn vShot(w: *Window, name: []const u8) !void {
+    var prefix_buf: [200]u8 = undefined;
+    const prefix = vShotPrefix(&prefix_buf) orelse return;
+    var path_buf: [300]u8 = undefined;
+    const path = std.fmt.bufPrint(&path_buf, "{s}{s}.bmp", .{ prefix, name }) catch return;
+    vRepaint(w.hwnd);
+    vPump(250);
+    vRepaint(w.hwnd);
+    var cw: i32 = 0;
+    const px = try vComposeClient(testing.allocator, w.hwnd, &cw);
+    defer testing.allocator.free(px);
+    vSaveBmp(path, px, cw);
+}
+
+/// The client area of `top` as its controls paint themselves: its own paint, each visible descendant's device context over it, `0x00RRGGBB`.
+fn vComposeClient(alloc: std.mem.Allocator, top: HWND, w_out: *i32) ![]u32 {
+    var cr: RECT = undefined;
+    _ = GetClientRect(top, &cr);
+    const cw = cr.right - cr.left;
+    const ch = cr.bottom - cr.top;
+    if (cw <= 0 or ch <= 0) return error.EmptyClient;
+    const screen = GetDC(null);
+    defer _ = ReleaseDC(null, screen);
+    const mem = CreateCompatibleDC(screen);
+    defer _ = DeleteDC(mem);
+    var bmi = BITMAPINFO{ .bmiHeader = .{ .biWidth = cw, .biHeight = -ch } };
+    var bits: ?*anyopaque = null;
+    const bmp = CreateDIBSection(mem, &bmi, w32.DIB_RGB_COLORS, &bits, null, 0);
+    if (bmp == null or bits == null) return error.NoBitmap;
+    defer _ = DeleteObject(bmp);
+    const old = SelectObject(mem, bmp);
+    defer _ = SelectObject(mem, old);
+    if (PrintWindow(top, mem, w32.PW_CLIENTONLY | w32.PW_RENDERFULLCONTENT) == 0) return error.PrintWindowFailed;
+    var origin = POINT{ .x = 0, .y = 0 };
+    _ = ClientToScreen(top, &origin);
+    vLayerChildren(mem, top, top, origin);
+    const src: [*]const u32 = @ptrCast(@alignCast(bits.?));
+    w_out.* = cw;
+    return alloc.dupe(u32, src[0..@intCast(cw * ch)]);
+}
+
+const Matrix2 = struct {
+    arena: std.heap.ArenaAllocator,
+    // text-ish
+    label: prism.TextBlock = undefined,
+    button: prism.Button = undefined,
+    check: prism.Checkbox = undefined,
+    sig: prism.Signal(usize) = undefined,
+    radio: prism.RadioButton = undefined,
+    edit: prism.TextInput = undefined,
+    combo: prism.ComboBox = undefined,
+    slider: prism.Slider = undefined,
+    progress: prism.ProgressBar = undefined,
+    nud: prism.NumericUpDown = undefined,
+    gb_inner: prism.TextBlock = undefined,
+    group: prism.GroupBox = undefined,
+    kids_a: [10]*prism.Control = undefined,
+    stack_a: prism.StackPanel = undefined,
+    // list-ish
+    list: prism.List = undefined,
+    area: prism.TextArea = undefined,
+    tree_kids: [2]prism.TreeNode = undefined,
+    tree_roots: [2]prism.TreeNode = undefined,
+    tree: prism.TreeView = undefined,
+    table: prism.TableView = undefined,
+    page_a: prism.TextBlock = undefined,
+    tab_pages: [1]prism.TabPage = undefined,
+    tab: prism.TabControl = undefined,
+    tb_btn: prism.Button = undefined,
+    tool_kids: [1]*prism.Control = undefined,
+    toolbar: prism.ToolBar = undefined,
+    status: prism.StatusBar = undefined,
+    kids_b: [8]*prism.Control = undefined,
+    stack_b: prism.StackPanel = undefined,
+
+    const combo_items = [_][]const u8{ "Apples", "Oranges" };
+    const list_items = [_][]const u8{ "alpha", "beta", "gamma" };
+    const pages_store: [1][]const u8 = .{"One"};
+    const panes = [_][]const u8{ "Ready", "Ln 1" };
+    const cols = [_]prism.Column{ .{ .title = "Name", .width = 10 }, .{ .title = "Size", .width = 8 } };
+    const rows = [_][]const []const u8{ &.{ "one", "1" }, &.{ "two", "2" }, &.{ "three", "3" } };
+
+    fn build(m: *Matrix2) !void {
+        const a = m.arena.allocator();
+        m.label = prism.TextBlock.init("A label (STATIC)");
+        m.button = prism.Button.init("Push button", &.{});
+        m.check = prism.Checkbox.init("A check box", true);
+        m.sig = prism.Signal(usize).init(0);
+        m.radio = prism.RadioButton.init("A radio button", 0, &m.sig);
+        m.edit = prism.TextInput.init();
+        m.combo = prism.ComboBox.initNamed("combo", &combo_items);
+        m.slider = try prism.Slider.initRange(0, 10, 1, 4);
+        m.progress = prism.ProgressBar.init("progress");
+        m.progress.setValue(0.6);
+        m.nud = try prism.NumericUpDown.initRange(0, 50, 1, 7);
+        m.gb_inner = prism.TextBlock.init("inside a group");
+        m.group = prism.GroupBox.init("A group box", &m.gb_inner.control);
+        m.kids_a = .{ &m.label.control, &m.button.control, &m.check.control, &m.radio.control, &m.edit.control, &m.combo.control, &m.slider.control, &m.progress.control, &m.nud.control, &m.group.control };
+        m.stack_a = prism.StackPanel.init(&m.kids_a);
+
+        m.list = try prism.List.init(a, &list_items);
+        m.area = prism.TextArea.init();
+        try m.area.setText("line one\nline two\nline three\nline four\nline five\nline six\nline seven");
+        m.tree_kids = .{ .{ .label = "child 1" }, .{ .label = "child 2" } };
+        m.tree_roots = .{ .{ .label = "Root A", .children = &m.tree_kids, .expanded = true }, .{ .label = "Root B" } };
+        m.tree = try prism.TreeView.init(a, &m.tree_roots);
+        m.table = try prism.TableView.init(a, &cols, &rows);
+        m.page_a = prism.TextBlock.init("page one");
+        m.tab_pages = .{.{ .title = "One", .content = &m.page_a.control }};
+        m.tab = prism.TabControl.init(&m.tab_pages);
+        m.tb_btn = prism.Button.init("Tool", &.{});
+        m.tool_kids = .{&m.tb_btn.control};
+        m.toolbar = prism.ToolBar.init(&m.tool_kids);
+        m.status = prism.StatusBar.init(&panes);
+        m.kids_b = .{ &m.list.control, &m.area.control, &m.tree.control, &m.table.control, &m.tab.control, &m.toolbar.control, &m.status.control, &m.status.control };
+        m.stack_b = prism.StackPanel.init(m.kids_b[0..7]);
+    }
+
+    fn styleAll(m: *Matrix2, st: prism.Style) void {
+        for (m.kids_a) |c| c.style = st;
+        for (m.kids_b[0..7]) |c| c.style = st;
+        m.gb_inner.control.style = st;
+        m.page_a.control.style = st;
+        m.tb_btn.control.style = st;
+    }
+};
+
+fn vMatrixRun(tag: []const u8, theme: ?*const prism.Theme, st: prism.Style) !void {
+    defer test_host_colors = null;
+    test_host_colors = null;
+    var m = Matrix2{ .arena = std.heap.ArenaAllocator.init(testing.allocator) };
+    defer m.arena.deinit();
+    try m.build();
+    m.styleAll(st);
+    for ([_]struct { name: []const u8, root: *prism.Control }{ .{ .name = "A", .root = &m.stack_a.control }, .{ .name = "B", .root = &m.stack_b.control } }) |pass| {
+        var w = try Window.openThemed("W2 matrix", 480, 520, theme);
+        defer {
+            w.close();
+            w.deinit();
+        }
+        try w.present(pass.root);
+        var nb: [64]u8 = undefined;
+        try vShot(&w, try std.fmt.bufPrint(&nb, "{s}-{s}", .{ tag, pass.name }));
+    }
+}
+
+/// A pixel of what `h` painted for itself (its own device context), `0x00RRGGBB`.
+fn vPixel(h: HWND, x: i32, y: i32) u32 {
+    const dc = GetDC(h);
+    defer _ = ReleaseDC(h, dc);
+    return win32_theme.rgbFromColorref(GetPixel(dc, x, y));
+}
+
+/// Does `h` show a pixel near `want` (`0x00RRGGBB`, each channel within `tol`) inside `r` (client px)? Text is antialiased: a glyph's core is the colour,
+/// its edge a blend, so the test is for a pixel that is the colour, not for all of them.
+fn vShows(h: HWND, r: RECT, want: u32, tol: i32) bool {
+    const dc = GetDC(h);
+    defer _ = ReleaseDC(h, dc);
+    var y = r.top;
+    while (y < r.bottom) : (y += 1) {
+        var x = r.left;
+        while (x < r.right) : (x += 1) {
+            const c = win32_theme.rgbFromColorref(GetPixel(dc, x, y));
+            if (@abs(@as(i32, @intCast(c >> 16 & 0xFF)) - @as(i32, @intCast(want >> 16 & 0xFF))) <= tol and
+                @abs(@as(i32, @intCast(c >> 8 & 0xFF)) - @as(i32, @intCast(want >> 8 & 0xFF))) <= tol and
+                @abs(@as(i32, @intCast(c & 0xFF)) - @as(i32, @intCast(want & 0xFF))) <= tol) return true;
+        }
+    }
+    return false;
+}
+
+fn vClientRect(h: HWND) RECT {
+    var r: RECT = undefined;
+    _ = GetClientRect(h, &r);
+    return r;
+}
+
+fn vEntry(w: *Window, kind: prism.WidgetKind) ?WidgetEntry {
+    for (w.widgets[0..w.n_widgets]) |e| if (e.kind == kind) return e;
+    return null;
+}
+
+/// The colour a `Color` token paints as under `theme` on `sys`, `0x00RRGGBB`: what the hooks are expected to hand a control.
+fn vInk(theme: *const prism.Theme, sys: *const prism.SystemColors, st: prism.Style) win32_theme.Ink {
+    return win32_theme.inkFor(theme, sys, st);
+}
+
+fn vSettle(w: *Window) void {
+    vRepaint(w.hwnd);
+    vPump(120);
+    for (w.widgets[0..w.n_widgets]) |e| vRepaint(e.hwnd);
+    vPump(60);
+}
+
+extern "uxtheme" fn GetWindowTheme(HWND) callconv(.winapi) ?*anyopaque;
+extern "user32" fn SetEnvironmentVariableW([*:0]const u16, ?[*:0]const u16) callconv(.winapi) BOOL;
+
+const MatrixHalf = enum { a, b };
+
+/// Open a window on the matrix's text-ish half under `theme`, with `st` on every control, and settle it.
+fn vOpenMatrix(m: *Matrix2, theme: ?*const prism.Theme, st: prism.Style, which: MatrixHalf) !Window {
+    m.styleAll(st);
+    var w = try Window.openThemed("W2 verify", 480, 520, theme);
+    errdefer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(if (which == .a) &m.stack_a.control else &m.stack_b.control);
+    vSettle(&w);
+    return w;
+}
+
+test "W2 (real Windows): no realized child is owner-drawn, under a dark theme, a light one, the system theme and a style" {
+    for ([_]struct { t: ?*const prism.Theme, st: prism.Style }{
+        .{ .t = &prism.theme.default, .st = .{} },
+        .{ .t = &prism.theme.light, .st = .{} },
+        .{ .t = null, .st = .{} },
+        .{ .t = null, .st = .{ .fg = .red, .bg = .blue } },
+    }) |look| {
+        var m = Matrix2{ .arena = std.heap.ArenaAllocator.init(testing.allocator) };
+        defer m.arena.deinit();
+        try m.build();
+        for ([_]MatrixHalf{ .a, .b }) |which| {
+            var w = try vOpenMatrix(&m, look.t, look.st, which);
+            defer {
+                w.close();
+                w.deinit();
+            }
+            var seen: usize = 0;
+            for (w.widgets[0..w.n_widgets]) |e| {
+                if (e.owner_draw) continue; // a prism island is its own window class, not a native control
+                var cls_buf: [64]u16 = undefined;
+                const cls = vWinClass(e.hwnd, &cls_buf);
+                const style: u32 = @truncate(@as(usize, @bitCast(GetWindowLongPtrW(e.hwnd, w32.GWL_STYLE))));
+                const is = struct {
+                    fn named(got: []const u16, comptime want: []const u8) bool {
+                        return std.mem.eql(u16, got, std.unicode.utf8ToUtf16LeStringLiteral(want));
+                    }
+                };
+                if (is.named(cls, "Button")) try testing.expect(style & 0xF != w32.BS_OWNERDRAW);
+                if (is.named(cls, "ListBox")) try testing.expectEqual(@as(u32, 0), style & 0x30); // LBS_OWNERDRAWFIXED | LBS_OWNERDRAWVARIABLE
+                if (is.named(cls, "ComboBox")) try testing.expectEqual(@as(u32, 0), style & 0x30); // CBS_OWNERDRAWFIXED | CBS_OWNERDRAWVARIABLE
+                if (is.named(cls, "SysTabControl32")) try testing.expectEqual(@as(u32, 0), style & 0x2000); // TCS_OWNERDRAWFIXED
+                if (is.named(cls, "Static")) try testing.expect(style & 0x1F != 0xD); // SS_OWNERDRAW
+                seen += 1;
+            }
+            try testing.expect(seen >= 7);
+            // A push button is a plain BS_PUSHBUTTON (or BS_DEFPUSHBUTTON), whatever the window's theme.
+            const bw = vWidget(&w, .button);
+            if (bw != null) try testing.expect(@as(u32, @truncate(@as(usize, @bitCast(GetWindowLongPtrW(bw, w32.GWL_STYLE))))) & 0xF <= 1);
+        }
+    }
+}
+
+test "W2 (real Windows): the hooks reach the paint: a label, an edit and a list box take a set theme, a style over the system theme, and nothing under the OS's own" {
+    var m = Matrix2{ .arena = std.heap.ArenaAllocator.init(testing.allocator) };
+    defer m.arena.deinit();
+    try m.build();
+    // A set theme: black field, green ink.
+    {
+        var w = try vOpenMatrix(&m, &prism.theme.default, .{}, .a);
+        defer {
+            w.close();
+            w.deinit();
+        }
+        const want = vInk(&prism.theme.default, &w.sys, .{});
+        for ([_]prism.WidgetKind{ .label, .edit, .numericupdown }) |k| {
+            const e = vEntry(&w, k).?;
+            try testing.expectEqual(want.bg.?, vPixel(e.hwnd, 2, 2));
+        }
+        const lbl = vEntry(&w, .label).?;
+        try testing.expect(vShows(lbl.hwnd, vClientRect(lbl.hwnd), want.fg.?, 10)); // the glyphs
+    }
+    // A style over the system theme: only its fields; here both.
+    {
+        var w = try vOpenMatrix(&m, null, .{ .fg = .red, .bg = .blue }, .a);
+        defer {
+            w.close();
+            w.deinit();
+        }
+        const want = vInk(&w.theme, &w.sys, .{ .fg = .red, .bg = .blue });
+        const lbl = vEntry(&w, .label).?;
+        try testing.expectEqual(want.bg.?, vPixel(lbl.hwnd, 2, 2));
+        try testing.expect(vShows(lbl.hwnd, vClientRect(lbl.hwnd), want.fg.?, 10));
+        const ed = vEntry(&w, .edit).?;
+        try testing.expectEqual(want.bg.?, vPixel(ed.hwnd, 4, 4));
+    }
+    // High contrast (emulated: the window reads the host colours from a stand-in): every hook is silent, the OS's own colours show.
+    {
+        defer test_host_colors = null;
+        var hc = prism.theme.classic_system_colors;
+        hc.high_contrast = true;
+        test_host_colors = hc;
+        var w = try vOpenMatrix(&m, &prism.theme.default, .{ .fg = .red, .bg = .blue }, .a);
+        defer {
+            w.close();
+            w.deinit();
+        }
+        const lbl = vEntry(&w, .label).?;
+        try testing.expectEqual(win32_theme.rgbFromColorref(GetSysColor(@intCast(w32.COLOR_BTNFACE))), vPixel(lbl.hwnd, 2, 2));
+        const cb = vEntry(&w, .checkbox).?;
+        try testing.expect(!cb.classic); // high contrast keeps the visual style
+        try testing.expect(GetWindowTheme(cb.hwnd) != null);
+    }
+}
+
+test "W2 (real Windows): LVM_GETTEXTCOLOR / TVM_GETTEXTCOLOR read back what the look hands a table and a tree" {
+    var m = Matrix2{ .arena = std.heap.ArenaAllocator.init(testing.allocator) };
+    defer m.arena.deinit();
+    try m.build();
+    // A set theme.
+    {
+        var w = try vOpenMatrix(&m, &prism.theme.default, .{}, .b);
+        defer {
+            w.close();
+            w.deinit();
+        }
+        const want = vInk(&prism.theme.default, &w.sys, .{});
+        const tbl = vEntry(&w, .table).?;
+        try testing.expectEqual(win32_theme.colorrefFromRgb(want.fg.?), @as(u32, @truncate(@as(usize, @bitCast(SendMessageW(tbl.hwnd, w32.LVM_GETTEXTCOLOR, 0, 0))))));
+        try testing.expectEqual(win32_theme.colorrefFromRgb(want.bg.?), @as(u32, @truncate(@as(usize, @bitCast(SendMessageW(tbl.hwnd, w32.LVM_GETBKCOLOR, 0, 0))))));
+        const tree = vEntry(&w, .tree).?;
+        try testing.expectEqual(win32_theme.colorrefFromRgb(want.fg.?), @as(u32, @truncate(@as(usize, @bitCast(SendMessageW(tree.hwnd, w32.TVM_GETTEXTCOLOR, 0, 0))))));
+        try testing.expectEqual(win32_theme.colorrefFromRgb(want.bg.?), @as(u32, @truncate(@as(usize, @bitCast(SendMessageW(tree.hwnd, w32.TVM_GETBKCOLOR, 0, 0))))));
+    }
+    // A style (here, the system theme, so only its fields), then back: setting a new theme re-applies, and the system theme gives the OS's own.
+    {
+        var w = try vOpenMatrix(&m, null, .{ .fg = .red }, .b);
+        defer {
+            w.close();
+            w.deinit();
+        }
+        const want = vInk(&w.theme, &w.sys, .{ .fg = .red });
+        const tbl = vEntry(&w, .table).?;
+        try testing.expectEqual(win32_theme.colorrefFromRgb(want.fg.?), @as(u32, @truncate(@as(usize, @bitCast(SendMessageW(tbl.hwnd, w32.LVM_GETTEXTCOLOR, 0, 0))))));
+        // The window changes its look: the colours follow without a re-realize.
+        w.setTheme(&prism.theme.light);
+        const lit = vInk(&prism.theme.light, &w.sys, .{ .fg = .red });
+        try testing.expectEqual(win32_theme.colorrefFromRgb(lit.bg.?), @as(u32, @truncate(@as(usize, @bitCast(SendMessageW(tbl.hwnd, w32.LVM_GETBKCOLOR, 0, 0))))));
+        m.styleAll(.{});
+        w.systemColorsChanged();
+        w.setTheme(&prism.theme.system);
+        // The system theme on a light OS hands nothing (the OS's own text colour); on a dark one, the dark set.
+        const sys_ink = vInk(&prism.theme.system, &w.sys, .{});
+        const expect_fg = if (sys_ink.fg) |f| win32_theme.colorrefFromRgb(f) else GetSysColor(w32.COLOR_WINDOWTEXT);
+        try testing.expectEqual(expect_fg, @as(u32, @truncate(@as(usize, @bitCast(SendMessageW(tbl.hwnd, w32.LVM_GETTEXTCOLOR, 0, 0))))));
+    }
+}
+
+/// What the table-row test saw of one control: the pixel at (x, y) of its own paint.
+fn vLumaAt(h: HWND, x: i32, y: i32) u32 {
+    return vLuma(vPixel(h, x, y));
+}
+
+test "W2 (real Windows): the classic lever: a check box, radio, group box, trackbar and progress bar leave the visual style under a dark theme or a style colour, and keep it on a light unstyled window" {
+    var m = Matrix2{ .arena = std.heap.ArenaAllocator.init(testing.allocator) };
+    defer m.arena.deinit();
+    try m.build();
+    const kinds = [_]prism.WidgetKind{ .checkbox, .radio, .group, .slider, .progress };
+    // Dark theme: all five unthemed.
+    {
+        var w = try vOpenMatrix(&m, &prism.theme.default, .{}, .a);
+        defer {
+            w.close();
+            w.deinit();
+        }
+        for (kinds) |k| try testing.expect(vEntry(&w, k).?.classic);
+        for ([_]prism.WidgetKind{ .checkbox, .group, .slider }) |k| try testing.expect(GetWindowTheme(vEntry(&w, k).?.hwnd) == null);
+        // The text of an unthemed radio button and check box is the look's ink: the green the visual style would have refused.
+        const ink = vInk(&prism.theme.default, &w.sys, .{}).fg.?;
+        for ([_]prism.WidgetKind{ .radio, .checkbox }) |k| {
+            const e = vEntry(&w, k).?;
+            try testing.expect(vShows(e.hwnd, vClientRect(e.hwnd), ink, 10));
+        }
+        // The progress bar took the look's colours: bar = fg, track = bg.
+        const want = vInk(&prism.theme.default, &w.sys, .{});
+        const pb = vEntry(&w, .progress).?;
+        try testing.expectEqual(win32_theme.colorrefFromRgb(want.fg.?), @as(u32, @truncate(@as(usize, @bitCast(SendMessageW(pb.hwnd, 0x040F, 0, 0)))))); // PBM_GETBARCOLOR
+        try testing.expectEqual(win32_theme.colorrefFromRgb(want.bg.?), @as(u32, @truncate(@as(usize, @bitCast(SendMessageW(pb.hwnd, 0x040E, 0, 0)))))); // PBM_GETBKCOLOR
+        // The trackbar's background is the look's (the hook answers its WM_CTLCOLORSTATIC once it has no visual style).
+        const sl = vEntry(&w, .slider).?;
+        try testing.expectEqual(want.bg.?, vPixel(sl.hwnd, 2, 2));
+        // Back to a light theme with a light scheme: the visual style returns, live.
+        w.setTheme(&prism.theme.light);
+        vSettle(&w);
+        for (kinds) |k| {
+            const e = vEntry(&w, k).?;
+            try testing.expect(!e.classic or k == .checkbox or k == .radio or k == .group);
+        }
+        try testing.expect(GetWindowTheme(vEntry(&w, .slider).?.hwnd) != null);
+        // (A progress bar keeps no theme handle `GetWindowTheme` can see in either state: its colours going back to the system's say it.)
+        const pb2 = vEntry(&w, .progress).?;
+        try testing.expectEqual(w32.CLR_DEFAULT, @as(u32, @truncate(@as(usize, @bitCast(SendMessageW(pb2.hwnd, 0x040F, 0, 0))))));
+    }
+    // A light theme from the start: the same two keep the visual style, a check box too (black on the window's own colour is what it draws).
+    {
+        var w = try vOpenMatrix(&m, &prism.theme.light, .{}, .a);
+        defer {
+            w.close();
+            w.deinit();
+        }
+        for (kinds) |k| try testing.expect(!vEntry(&w, k).?.classic);
+        for ([_]prism.WidgetKind{ .checkbox, .group, .slider }) |k| try testing.expect(GetWindowTheme(vEntry(&w, k).?.hwnd) != null); // (a radio button keeps none `GetWindowTheme` can see)
+    }
+    // A style colour over the system theme on a light OS would unstyle them; on this dark one the system set is dark already, so every one is.
+    {
+        var w = try vOpenMatrix(&m, null, .{ .fg = .red, .bg = .blue }, .a);
+        defer {
+            w.close();
+            w.deinit();
+        }
+        for ([_]prism.WidgetKind{ .checkbox, .radio, .group }) |k| try testing.expect(GetWindowTheme(vEntry(&w, k).?.hwnd) == null);
+        try testing.expect(vEntry(&w, .progress).?.classic);
+    }
+}
+
+test "W2 (real Windows): a styled table row and column take their colours through the custom draw, the OS draws the rest and the selected row stays the OS's" {
+    var m = Matrix2{ .arena = std.heap.ArenaAllocator.init(testing.allocator) };
+    defer m.arena.deinit();
+    try m.build();
+    const Pick = struct {
+        fn third(_: *const prism.TableView, row: prism.DataRow, _: ?*anyopaque) prism.Style {
+            return if (row.index() == 2) .{ .fg = .red } else .{};
+        }
+    };
+    m.table.row_style = Pick.third;
+    const cols = [_]prism.Column{ .{ .title = "Name", .width = 10 }, .{ .title = "Size", .width = 8, .style = .{ .bg = .blue } } };
+    m.table.columns = &cols;
+    var w = try vOpenMatrix(&m, &prism.theme.light, .{}, .b);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    // Light theme (white bg, black fg) except where styled. Row 0 is the cursor row: selected, so the OS's own colours.
+    const tbl = vEntry(&w, .table).?;
+    const red = vInk(&prism.theme.light, &w.sys, .{ .fg = .red }).fg.?;
+    const blue = vInk(&prism.theme.light, &w.sys, .{ .bg = .blue }).bg.?;
+    const base_bg = vInk(&prism.theme.light, &w.sys, .{}).bg.?;
+    var r: RECT = .{ .left = w32.LVIR_BOUNDS, .top = 1, .right = 0, .bottom = 0 }; // row 1, column 1
+    try testing.expect(SendMessageW(tbl.hwnd, w32.LVM_GETSUBITEMRECT, 1, @bitCast(@intFromPtr(&r))) != 0);
+    // Column 1, row 1 (not selected, not the styled row): the column's blue behind its text, away from the glyphs.
+    try testing.expectEqual(blue, vPixel(tbl.hwnd, r.right - 3, r.top + 2));
+    // Column 0 of the same row, just left of column 1: the table's own (white) background.
+    try testing.expectEqual(base_bg, vPixel(tbl.hwnd, r.left - 3, r.top + 2));
+    // The third row's glyphs are red, in column 0 and column 1.
+    var r2: RECT = .{ .left = w32.LVIR_BOUNDS, .top = 0, .right = 0, .bottom = 0 };
+    try testing.expect(SendMessageW(tbl.hwnd, w32.LVM_GETSUBITEMRECT, 2, @bitCast(@intFromPtr(&r2))) != 0);
+    try testing.expect(vShows(tbl.hwnd, r2, red, 40));
+    // The first row's glyphs (selected) are not red.
+    var rs: RECT = .{ .left = w32.LVIR_BOUNDS, .top = 0, .right = 0, .bottom = 0 };
+    try testing.expect(SendMessageW(tbl.hwnd, w32.LVM_GETSUBITEMRECT, 0, @bitCast(@intFromPtr(&rs))) != 0);
+    try testing.expect(!vShows(tbl.hwnd, rs, red, 40));
+}
+
+test "W2 (real Windows): a styled tree row takes its colours through the custom draw" {
+    var m = Matrix2{ .arena = std.heap.ArenaAllocator.init(testing.allocator) };
+    defer m.arena.deinit();
+    try m.build();
+    const Pick = struct {
+        fn child2(_: *const prism.TreeView, node: *const prism.TreeNode, _: ?*anyopaque) prism.Style {
+            return if (std.mem.eql(u8, node.label, "child 2")) .{ .fg = .red, .bg = .blue } else .{};
+        }
+    };
+    m.tree.row_style = Pick.child2;
+    var w = try vOpenMatrix(&m, &prism.theme.light, .{}, .b);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    const tree = vEntry(&w, .tree).?;
+    // Root A (row 0) is the cursor, child 1 is row 1, child 2 is row 2: the third visible item. Find it by walking.
+    var item: HTREEITEM = nextTreeItem(tree.hwnd, w32.TVGN_ROOT, null);
+    item = nextPreorder(tree.hwnd, item); // child 1
+    item = nextPreorder(tree.hwnd, item); // child 2
+    try testing.expect(item != null);
+    var rc: RECT = undefined;
+    @as(*HTREEITEM, @ptrCast(@alignCast(&rc))).* = item; // TVM_GETITEMRECT takes the HTREEITEM in the RECT's first bytes
+    try testing.expect(SendMessageW(tree.hwnd, w32.TVM_GETITEMRECT, 1, @bitCast(@intFromPtr(&rc))) != 0);
+    const red = vInk(&prism.theme.light, &w.sys, .{ .fg = .red }).fg.?;
+    const blue = vInk(&prism.theme.light, &w.sys, .{ .bg = .blue }).bg.?;
+    try testing.expect(vShows(tree.hwnd, rc, red, 40));
+    try testing.expect(vShows(tree.hwnd, rc, blue, 0));
+}
+
+test "W2 (real Windows): the title-bar flag follows a dark theme and stays clear with PRISM_WIN32_NO_DARKMODE=1" {
+    if (dm.titleBarAttr(dm.buildNumber()) == null) return error.SkipZigTest;
+    var m = Matrix2{ .arena = std.heap.ArenaAllocator.init(testing.allocator) };
+    defer m.arena.deinit();
+    try m.build();
+    {
+        var w = try vOpenMatrix(&m, &prism.theme.default, .{}, .a);
+        defer {
+            w.close();
+            w.deinit();
+        }
+        try testing.expectEqual(@as(?bool, true), dm.readTitleBar(w.hwnd));
+    }
+    const name = std.unicode.utf8ToUtf16LeStringLiteral("PRISM_WIN32_NO_DARKMODE");
+    _ = SetEnvironmentVariableW(name, std.unicode.utf8ToUtf16LeStringLiteral("1"));
+    dm.resetForTest();
+    defer {
+        _ = SetEnvironmentVariableW(name, null);
+        dm.resetForTest();
+    }
+    try testing.expect(!dm.available());
+    var w = try vOpenMatrix(&m, &prism.theme.default, .{}, .a);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try testing.expectEqual(@as(?bool, false), dm.readTitleBar(w.hwnd)); // the flag stays clear
+    // The controls stay light too: no dark class on the push button, though the colour hooks (documented) still answer.
+    const btn = vEntry(&w, .button).?;
+    try testing.expect(vLumaAt(btn.hwnd, 40, 4) > 200);
+}
+
+/// A pixel of `h` including its non-client area (a scroll bar, a frame), `0x00RRGGBB`.
+fn vWindowPixel(h: HWND, x: i32, y: i32) u32 {
+    const dc = GetWindowDC(h);
+    defer _ = ReleaseDC(h, dc);
+    return win32_theme.rgbFromColorref(GetPixel(dc, x, y));
+}
+
+test "W2 (real Windows): every row of the design's section 4 table, under a dark theme, recorded as seen or not seen" {
+    var m = Matrix2{ .arena = std.heap.ArenaAllocator.init(testing.allocator) };
+    defer m.arena.deinit();
+    try m.build();
+    const dark = &prism.theme.default; // black field, green ink: a dark theme
+    const want = vInk(dark, &prism.theme.classic_system_colors, .{});
+    const bg = want.bg.?;
+    const out = std.debug.print;
+    var seen: u32 = 0;
+    var not_seen: u32 = 0;
+    const Rec = struct {
+        fn row(name: []const u8, ok: bool, note: []const u8, s: *u32, n: *u32) !void {
+            std.debug.print("  [{s}] {s}: {s}\n", .{ if (ok) "SEEN" else "FAIL", name, note });
+            if (ok) s.* += 1 else n.* += 1;
+            try testing.expect(ok);
+        }
+        fn not(name: []const u8, why: []const u8, n: *u32) void {
+            std.debug.print("  [NOT SEEN] {s}: {s}\n", .{ name, why });
+            n.* += 1;
+        }
+    };
+    out("\n  -- section 4 table, dark theme (default: green on black), Windows build {d} --\n", .{dm.buildNumber()});
+    // The two halves share the matrix's controls, so each gets its own window in turn.
+    var a = try vOpenMatrix(&m, dark, .{}, .a);
+    var a_open = true;
+    defer if (a_open) {
+        a.close();
+        a.deinit();
+    };
+    Rec.not("prism-drawn islands, popups, cell composites", "covered by the W1 island tests, not part of this matrix", &not_seen);
+    {
+        var cw: i32 = 0;
+        const px = try vCaptureClient(testing.allocator, a.hwnd, &cw);
+        defer testing.allocator.free(px);
+        try Rec.row("window background, layout panels", px[px.len - 1] & 0xFFFFFF == bg, "client corner is the theme's bg", &seen, &not_seen);
+    }
+    try Rec.row("title bar and frame", dm.readTitleBar(a.hwnd) == true, "DwmGetWindowAttribute reads the dark flag", &seen, &not_seen);
+    try Rec.row("STATIC", vPixel(vEntry(&a, .label).?.hwnd, 2, 2) == bg, "bg and fg answered", &seen, &not_seen);
+    try Rec.row("EDIT (single line, and NumericUpDown's buddy)", vPixel(vEntry(&a, .edit).?.hwnd, 4, 4) == bg and vPixel(vEntry(&a, .numericupdown).?.hwnd, 4, 4) == bg, "bg answered; DarkMode_CFD on the field", &seen, &not_seen);
+    try Rec.row("push button", vLumaAt(vEntry(&a, .button).?.hwnd, 40, 4) < 90, "dark by DarkMode_Explorer", &seen, &not_seen);
+    {
+        const cb = vEntry(&a, .combo).?;
+        try Rec.row("combo face", vLumaAt(cb.hwnd, 6, 6) < 90, "dark by DarkMode_CFD", &seen, &not_seen);
+    }
+    {
+        const nud = vEntry(&a, .numericupdown).?;
+        const ok = nud.buddy_hwnd != null and vLumaAt(nud.buddy_hwnd, 6, 6) < 150;
+        try Rec.row("updown spinner", ok, "arrows dark by DarkMode_Explorer", &seen, &not_seen);
+    }
+    {
+        const e = vEntry(&a, .checkbox).?;
+        const g = vEntry(&a, .group).?;
+        const r = vEntry(&a, .radio).?;
+        const ok = e.classic and g.classic and r.classic and vShows(e.hwnd, vClientRect(e.hwnd), want.fg.?, 10);
+        try Rec.row("checkbox, radio, group box", ok, "unthemed (classic rendering); the look's ink on the text", &seen, &not_seen);
+    }
+    try Rec.row("trackbar", vPixel(vEntry(&a, .slider).?.hwnd, 2, 2) == bg, "bg answered once it has no visual style", &seen, &not_seen);
+    {
+        const pb = vEntry(&a, .progress).?;
+        const bar = @as(u32, @truncate(@as(usize, @bitCast(SendMessageW(pb.hwnd, 0x040F, 0, 0)))));
+        try Rec.row("progress bar", bar == win32_theme.colorrefFromRgb(want.fg.?) and pb.classic, "unthemed; PBM_SETBARCOLOR / PBM_SETBKCOLOR", &seen, &not_seen);
+    }
+    // The second half.
+    a.close();
+    a.deinit();
+    a_open = false;
+    var bw_val = try vOpenMatrix(&m, dark, .{}, .b);
+    const bw = &bw_val;
+    defer {
+        bw.close();
+        bw.deinit();
+    }
+    {
+        const lb = vEntry(bw, .listbox).?;
+        const r = vClientRect(lb.hwnd);
+        try Rec.row("LISTBOX", vPixel(lb.hwnd, r.right - 12, 3) == bg, "bg answered", &seen, &not_seen);
+        const ta = vEntry(bw, .textarea).?;
+        const tr = vClientRect(ta.hwnd);
+        var wr: RECT = undefined;
+        _ = GetWindowRect(ta.hwnd, &wr);
+        const track_luma = vLuma(vWindowPixel(ta.hwnd, wr.right - wr.left - 8, @divTrunc(tr.bottom, 2)));
+        try Rec.row("scroll bars of a field / list (by theme class)", track_luma < 90, "dark by DarkMode_Explorer (the TextArea's bar)", &seen, &not_seen);
+    }
+    {
+        const tbl = vEntry(bw, .table).?;
+        const lv = @as(u32, @truncate(@as(usize, @bitCast(SendMessageW(tbl.hwnd, w32.LVM_GETTEXTCOLOR, 0, 0)))));
+        try Rec.row("ListView colours", lv == win32_theme.colorrefFromRgb(want.fg.?), "LVM_GETTEXTCOLOR reads back the look's fg", &seen, &not_seen);
+        const tree = vEntry(bw, .tree).?;
+        const tv = @as(u32, @truncate(@as(usize, @bitCast(SendMessageW(tree.hwnd, w32.TVM_GETBKCOLOR, 0, 0)))));
+        try Rec.row("TreeView colours", tv == win32_theme.colorrefFromRgb(bg), "TVM_GETBKCOLOR reads back the look's bg", &seen, &not_seen);
+        try Rec.row("ListView header", tbl.header_hwnd != null and vLumaAt(tbl.header_hwnd, 4, 4) > 200, "stays light, as documented (no colour hook on the header)", &seen, &not_seen);
+    }
+    Rec.not("ListView / TreeView selection and lines by DarkMode_Explorer", "the class is applied (win32_darkmode.controlClass); the selected row's pixels were not captured", &not_seen);
+    {
+        const tab = vEntry(bw, .tab).?;
+        try Rec.row("tab control", vLumaAt(tab.hwnd, 40, 14) > 200, "stays in the system look: no class, hook or message darkens it", &seen, &not_seen);
+        const sb = vEntry(bw, .statusbar).?;
+        try Rec.row("status bar", vLumaAt(sb.hwnd, 6, 6) > 200, "stays in the system look (SB_SETBKCOLOR would leave black text on dark)", &seen, &not_seen);
+    }
+    Rec.not("standalone scroll bar, tooltip (DarkMode_Explorer)", "the class is applied; neither was on screen in this matrix", &not_seen);
+    Rec.not("toolbar, rebar", "no lever; stays in the system look (not captured: the toolbar was not visible in this matrix)", &not_seen);
+    Rec.not("date / time pickers, month calendar", "prism has no native mapping for them", &not_seen);
+    Rec.not("popup menus (setPreferredAppMode + flushMenuThemes)", "applied by applyLook; an open menu is modal and was not captured", &not_seen);
+    Rec.not("menu bar, MessageBox", "system-drawn, stay light by construction; not captured", &not_seen);
+    Rec.not("accent, border, bevel pair, hover, danger on native controls", "no lever, so no capture", &not_seen);
+    out("  -- {d} rows seen, {d} not seen --\n", .{ seen, not_seen });
+}
+
+test "W2 (real Windows): a light theme on a dark OS returns every controlled kind to the light look" {
+    var m = Matrix2{ .arena = std.heap.ArenaAllocator.init(testing.allocator) };
+    defer m.arena.deinit();
+    try m.build();
+    var a = try vOpenMatrix(&m, &prism.theme.light, .{}, .a);
+    const light_bg = vInk(&prism.theme.light, &a.sys, .{}).bg.?;
+    try testing.expectEqual(light_bg, vPixel(vEntry(&a, .label).?.hwnd, 2, 2));
+    try testing.expectEqual(light_bg, vPixel(vEntry(&a, .edit).?.hwnd, 4, 4));
+    try testing.expect(vLumaAt(vEntry(&a, .button).?.hwnd, 40, 4) > 200); // the dark class is taken back
+    try testing.expect(vLumaAt(vEntry(&a, .combo).?.hwnd, 6, 6) > 200);
+    try testing.expectEqual(@as(?bool, false), dm.readTitleBar(a.hwnd));
+    a.close();
+    a.deinit();
+}
+
+// `PRISM_W2_SHOT=<prefix>` saves the matrix under four looks as `<prefix><look>-A.bmp` / `-B.bmp`: what each native control painted for itself
+// (`vComposeClient`), for a person to look at when the docs table is refreshed. Nothing runs without the variable.
+test "W2 pictures: the control matrix under a dark theme, a light theme, the system theme and a style, saved when PRISM_W2_SHOT is set" {
+    var prefix_buf: [200]u8 = undefined;
+    if (vShotPrefix(&prefix_buf) == null) return error.SkipZigTest;
+    const looks = [_]struct { name: []const u8, t: ?*const prism.Theme, st: prism.Style }{
+        .{ .name = "dark", .t = &prism.theme.default, .st = .{} },
+        .{ .name = "light", .t = &prism.theme.light, .st = .{} },
+        .{ .name = "system", .t = null, .st = .{} },
+        .{ .name = "style", .t = null, .st = .{ .fg = .red, .bg = .blue } },
+    };
+    for (looks) |look| {
+        var m = Matrix2{ .arena = std.heap.ArenaAllocator.init(testing.allocator) };
+        defer m.arena.deinit();
+        try m.build();
+        for ([_]MatrixHalf{ .a, .b }) |which| {
+            var w = try vOpenMatrix(&m, look.t, look.st, which);
+            defer {
+                w.close();
+                w.deinit();
+            }
+            var nb: [64]u8 = undefined;
+            try vShot(&w, try std.fmt.bufPrint(&nb, "{s}-{s}", .{ look.name, if (which == .a) "A" else "B" }));
+        }
+    }
 }

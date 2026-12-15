@@ -481,7 +481,7 @@ pub fn build(b: *std.Build) !void {
         .{ .file = "win32_uia", .prism = true }, // the UI Automation providers: hit test, runtime ids (U2, 01M9V871T)
         .{ .file = "win32_uia_act", .prism = true }, // what a UI Automation pattern does to a control: cap-checked verbs, typed setters (U3, 01M9V871V)
         .{ .file = "win32_uia_map", .prism = true }, // UI Automation: role + kind to ControlType, patterns, properties, synthesized radio groups (U1, 01M9V871F)
-        .{ .file = "win32_theme", .prism = true }, // colorToGdiRgb / themedButtonColors / themedItemColors
+        .{ .file = "win32_theme", .prism = true }, // what a native control is handed: WM_CTLCOLOR* answers, LVM_/TVM_ colours, the classic lever, the system colours (W1, W2)
         .{ .file = "win32_darkmode", .prism = false }, // the dark-mode ordinals behind one gate: build, kill switch, a partial set is none (W1, 01M9V871Q)
         .{ .file = "win32_tooltip", .prism = false }, // Tooltip TTM_*/TOOLINFOW helpers (01KXK2Q75)
         .{ .file = "win32_coords", .prism = true }, // host px / island px / island cells; click and owner-draw layout (01M28TC8H)

@@ -108,11 +108,6 @@ pub const TreeView = struct {
     /// `geo.pitch > 0` ⇒ NATIVE mode: `geo.pitch` is the pixel row pitch (line_height); `geo.inset` is
     /// the frame inset (bevel_width + control_pad) used to offset into the row region.
     geo: scroll_cursor.RowStack = .{},
-    /// Optional prism `Theme` override for the native owner-draw path (mirrors `Button.theme`). When
-    /// non-null, the win32 backend themes the SysTreeView32 rows via NM_CUSTOMDRAW (item text/bg colors
-    /// from this theme's tokens) instead of the OS system colors. `null` ⇒ OS visual style (the default).
-    /// Pointer must outlive the realize pass; typically `&theme.default`, `&theme.classic`, etc.
-    theme: ?*const core.Theme = null,
     /// Called when a branch's expansion changes (keyboard, click, or the native tree's own +/- button), AFTER `node.expanded` is set and
     /// BEFORE the rows are re-flattened, so a lazy-loading app can fill `node.children` here and have them projected at once. The slice
     /// the app assigns must outlive the control, like every node slice.
@@ -146,7 +141,6 @@ pub const TreeView = struct {
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const TreeView = @fieldParentPtr("control", c);
         return .{
-            .theme = self.theme,
             .payload = .{
                 .tree = .{
                     .nodes = self.node_descs,
@@ -640,6 +634,13 @@ pub const TreeView = struct {
         const own = self.control.style;
         const f = self.row_style orelse return own;
         return f(self, node, self.control.ctx).over(own);
+    }
+
+    /// The effective style of the visible row at `index` (the order of the native descriptor), for a host that colours a native tree
+    /// itself (win32's `NM_CUSTOMDRAW`). A row past the end is the tree's own style.
+    pub fn nativeRowStyle(self: *const TreeView, index: usize) core.Style {
+        if (index >= self.rows.len) return self.control.style;
+        return self.styleOf(self.rows[index].node);
     }
 
     fn renderFn(c: *const Control, s: *Surface) void {

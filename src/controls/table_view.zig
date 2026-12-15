@@ -173,11 +173,6 @@ pub const TableView = struct {
     /// The sort permutation's own arena (seeded from `alloc`, the `TreeView.scratch` shape): `rebuildPerm` resets
     /// it before every sort, so clicking a header N times retains one `perm` + `perm_rows`, not N. Freed by
     /// `deinit`. A caller that resets the arena behind `alloc` and then calls `setRows` gets a fresh one.
-    /// Optional prism `Theme` override for the native owner-draw path (mirrors `Button.theme`). When
-    /// non-null, the win32 backend themes the SysListView32 rows via NM_CUSTOMDRAW (item text/bg colors
-    /// from this theme's tokens) instead of the OS system colors. `null` ⇒ OS visual style (the default).
-    /// Pointer must outlive the realize pass; typically `&theme.default`, `&theme.classic`, etc.
-    theme: ?*const core.Theme = null,
     /// The row geometry captured by `measureFn` (from the pixel `LayoutContext`) so `arrangeFn` places the RowItem +
     /// cell-button rects at the SAME pixel positions the native `paintFn` draws and a click hit-tests (the
     /// arranged-rect == painted-rect invariant; the metal "buttons don't activate" bug). Pixel look: `pitch` is the
@@ -213,7 +208,6 @@ pub const TableView = struct {
         const self: *const TableView = @fieldParentPtr("control", c);
         const display_rows = self.perm_rows orelse self.rows;
         return .{
-            .theme = self.theme,
             .payload = .{
                 .table = .{
                     .columns = self.col_descs,
@@ -867,6 +861,19 @@ pub const TableView = struct {
         const under = col.over(self.control.style);
         const f = self.row_style orelse return under;
         return f(self, row, self.control.ctx).over(under);
+    }
+
+    /// The style of the data cell at display row `d`, column `ci`, for a host that colours a native list itself (win32's `NM_CUSTOMDRAW`):
+    /// `cellStyle` of the record shown there.
+    pub fn nativeCellStyle(self: *const TableView, d: DisplayRow, ci: usize) core.Style {
+        return self.cellStyle(self.sortedRow(d), ci);
+    }
+
+    /// Whether any row or column carries a style of its own (so a native list needs its per-item colour callbacks at all).
+    pub fn hasPartStyles(self: *const TableView) bool {
+        if (self.row_style != null) return true;
+        for (self.columns) |col| if (!col.style.isUnset()) return true;
+        return false;
     }
 
     fn renderFn(c: *const Control, s: *Surface) void {

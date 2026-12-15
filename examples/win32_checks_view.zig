@@ -202,7 +202,7 @@ pub const ChecksView = struct {
     sv13: prism.ScrollViewer = undefined,
     slider_changes: u32 = 0,
     nud_changes: u32 = 0,
-    themed_clicks: u32 = 0,
+    button_clicks: u32 = 0,
 
     // ── 14 List paging ──
     sh_lst: prism.List = undefined,
@@ -338,7 +338,7 @@ pub const ChecksView = struct {
         self.ta_changes = 0;
         self.slider_changes = 0;
         self.nud_changes = 0;
-        self.themed_clicks = 0;
+        self.button_clicks = 0;
         self.confirms = 0;
         self.expands = 0;
         self.ticks = 0;
@@ -478,9 +478,8 @@ pub const ChecksView = struct {
         self.sv13_nud = try prism.NumericUpDown.init(.{ .min = 0, .max = 50, .step = 1, .value = 10 });
         self.sv13_nud.on_change = onNud;
         self.sv13_nud.control.ctx = self;
-        self.sv13_btn = prism.Button.init("themed owner-draw button", actFor(themedClick));
+        self.sv13_btn = prism.Button.init("plain push button", actFor(buttonClick));
         self.sv13_btn.control.ctx = self;
-        self.sv13_btn.theme = prism.default_theme;
         self.sv13_kids = .{
             self.text("scroll content top"),
             &self.sv13_tv.control,
@@ -511,7 +510,7 @@ pub const ChecksView = struct {
 
         try self.scroll.build(.{
             self.text("[13] Controls inside a ScrollViewer (content taller than viewport): select tree/table rows, drag slider, spin the"),
-            self.text("number box, click the themed button; each reaches the log; the scroll bars still scroll the content."),
+            self.text("number box, click the push button (a plain BS_PUSHBUTTON, drawn by the OS in every theme); each reaches the log; the scroll bars still scroll the content."),
             &self.sv13.control,
             self.text("[14] List sharing a ScrollViewer (above): click a row, PgUp/PgDn page by the viewport; caret stays right."),
             &self.sh.control,
@@ -735,9 +734,9 @@ pub const ChecksView = struct {
         v.nud_changes += 1;
         v.logf("number box (in ScrollViewer): {d:.0} (change #{d})", .{ value, v.nud_changes });
     }
-    fn themedClick(self: *ChecksView) void {
-        self.themed_clicks += 1;
-        self.logf("themed owner-draw button (in ScrollViewer): click #{d}", .{self.themed_clicks});
+    fn buttonClick(self: *ChecksView) void {
+        self.button_clicks += 1;
+        self.logf("push button (in ScrollViewer): click #{d}", .{self.button_clicks});
     }
 
     // ── handlers: cursor page ──
@@ -1164,7 +1163,7 @@ test "scroll page controls reach the log" {
     v.sv13_nud.setValue(12);
     try press(&v.sv13_btn.control);
     try testing.expect(v.slider_changes >= 1 and v.nud_changes >= 1);
-    try testing.expectEqual(@as(u32, 1), v.themed_clicks);
+    try testing.expectEqual(@as(u32, 1), v.button_clicks);
     v.sv13_tbl.setRowCursor(.at(2));
     v.onTick(prism.Instant.fromMicros(1));
     v.onTick(prism.Instant.fromMicros(2));
