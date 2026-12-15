@@ -66,7 +66,8 @@ pub const Pattern = enum(u32) {
 };
 pub const PatternSet = std.EnumSet(Pattern);
 
-/// ControlType for a role and kind: the kind when the control maps to a native widget kind, else the role. Exhaustive over
+/// ControlType for a role and kind (`.table` answers List with ListItem rows until U3 maps it to DataGrid with the Grid and Table
+/// patterns, so column headers are announced): the kind when the control maps to a native widget kind, else the role. Exhaustive over
 /// both enums (a new `Role` or `WidgetKind` member is a compile error here until it is mapped).
 pub fn controlType(role: Role, kind: ?WidgetKind) ControlType {
     // A `.label` kind is every TextBlock, including a List's row stubs and a menu's items: a role that says more wins.
@@ -109,7 +110,7 @@ fn byKind(k: WidgetKind) ControlType {
         .listbox => .list,
         .statusbar => .status_bar,
         .tree => .tree,
-        .table => .list, // a ListView in report mode is a List of ListItems to Windows; no Grid or Table pattern is offered
+        .table => .list, // DataGrid with Grid/Table patterns (column headers announced) is U3's; until then a List of ListItems
         .scrollbar => .scroll_bar,
         .numericupdown => .spinner,
         .toolbar => .tool_bar,
@@ -366,9 +367,9 @@ const testing = std.testing;
 const Control = prism.Control;
 const controls = prism; // the controls are exported flat
 
-fn build(t: *Table, root: *Control, ring: []const *Control) !void {
-    t.ring = ring;
-    t.begin();
+fn build(t: *Table, root: *Control, items: []const *Control) !void {
+    const ring = prism.FocusRing{ .items = items };
+    t.begin(&ring);
     prism.semanticView(root, .{ .host_focused = true, .overlay = null }, t);
     try testing.expect(t.finish());
 }

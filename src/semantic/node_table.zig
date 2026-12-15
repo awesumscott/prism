@@ -89,8 +89,8 @@ pub const SemanticNodeTable = struct {
     index: std.AutoHashMapUnmanaged(u64, u32) = .empty,
     first_root: ?u32 = null,
     last_root: ?u32 = null,
-    /// The focus ring's members (`FocusRing.items`).
-    ring: []const *Control = &.{},
+    /// The focus ring's members (`FocusRing.items`), set only by `begin`, which makes the caller state the ring.
+    ring_items: []const *Control = &.{},
     /// What a control's cell rect is multiplied by to reach surface pixels.
     cell_w: u32 = 1,
     cell_h: u32 = 1,
@@ -111,8 +111,11 @@ pub const SemanticNodeTable = struct {
         self.arena.deinit();
     }
 
-    /// Start a fresh table (capacity is kept).
-    pub fn begin(self: *SemanticNodeTable) void {
+    /// Start a fresh table (capacity is kept). `ring` is the island's focus ring, whose members are the keyboard-focusable
+    /// nodes and whose Tab stops and groups the nodes carry; null only for a host that has none (a static snapshot), where
+    /// no node is a ring member.
+    pub fn begin(self: *SemanticNodeTable, ring: ?*const FocusRing) void {
+        self.ring_items = if (ring) |r| r.items else &.{};
         _ = self.arena.reset(.retain_capacity);
         self.nodes.clearRetainingCapacity();
         self.index.clearRetainingCapacity();
@@ -265,8 +268,8 @@ pub const SemanticNodeTable = struct {
             .index => |ix| .{ .index = .{ .index = ix.index, .count = ix.count, .label = self.copy(ix.label) } },
             .text => |t| .{ .text = self.copy(t) },
         };
-        const ring = FocusRing{ .items = self.ring };
-        for (self.ring, 0..) |m, i| if (m == n) {
+        const ring = FocusRing{ .items = self.ring_items };
+        for (self.ring_items, 0..) |m, i| if (m == n) {
             node.ring = true;
             node.tab_stop = ring.isTabStop(i);
             if (FocusRing.groupKey(n)) |g| node.group = @intFromPtr(g);
@@ -415,9 +418,9 @@ const testing = std.testing;
 const projection = @import("projection.zig");
 const controls = @import("../controls/controls.zig");
 
-fn build(t: *SemanticNodeTable, root: *Control, ring: []const *Control) !void {
-    t.ring = ring;
-    t.begin();
+fn build(t: *SemanticNodeTable, root: *Control, items: ?[]const *Control) !void {
+    var ring: ?FocusRing = if (items) |i| .{ .items = i } else null;
+    t.begin(if (ring) |*r| r else null);
     projection.semanticView(root, .{ .host_focused = true, .overlay = null }, t);
     try testing.expect(t.finish());
 }
@@ -471,7 +474,7 @@ test "node_table: keys are the control addresses, stable across rebuilds, with p
     defer t.deinit();
     t.cell_w = 8;
     t.cell_h = 16;
-    try build(&t, &f.root.control, &.{});
+    try build(&t, &f.root.control, null);
     const r = t.get(t.find(@intFromPtr(&f.root.control)).?);
     const bi = t.find(@intFromPtr(&f.btn.control)).?;
     const b = t.get(bi);
@@ -486,7 +489,7 @@ test "node_table: keys are the control addresses, stable across rebuilds, with p
     try testing.expectEqual(core.Role.listitem, row.role);
     const n = t.len();
     const k_btn = b.key;
-    try build(&t, &f.root.control, &.{});
+    try build(&t, &f.root.control, null);
     try testing.expectEqual(n, t.len());
     try testing.expectEqual(@as(?u32, bi), t.find(k_btn));
 }
@@ -497,7 +500,7 @@ test "node_table: a rebuilt table owns its strings (the tree can change under it
     defer f.deinit();
     var t = SemanticNodeTable.init(testing.allocator);
     defer t.deinit();
-    try build(&t, &f.root.control, &.{});
+    try build(&t, &f.root.control, null);
     f.chk.control.name = "changed";
     try testing.expect(!std.mem.eql(u8, t.get(t.find(@intFromPtr(&f.chk.control)).?).name, "changed"));
 }
@@ -566,9 +569,9 @@ test "node_table: a removed child and a re-ordered list are structure changes" {
     defer a.deinit();
     var b = SemanticNodeTable.init(testing.allocator);
     defer b.deinit();
-    try build(&a, &root.control, &.{});
+    try build(&a, &root.control, null);
     kids = .{ &y.control, &x.control };
-    try build(&b, &root.control, &.{});
+    try build(&b, &root.control, null);
     var out: std.ArrayList(Change) = .empty;
     defer out.deinit(testing.allocator);
     try diff(testing.allocator, &a, &b, &out);
@@ -577,7 +580,7 @@ test "node_table: a removed child and a re-ordered list are structure changes" {
     try testing.expectEqual(@intFromPtr(&root.control), out.items[0].structure.key);
     var one = [_]*Control{&x.control};
     var root2 = controls.StackPanel.init(&one);
-    try build(&b, &root2.control, &.{});
+    try build(&b, &root2.control, null);
     out.clearRetainingCapacity();
     try diff(testing.allocator, &a, &b, &out);
     var removed: usize = 0;
