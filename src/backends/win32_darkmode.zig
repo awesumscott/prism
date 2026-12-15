@@ -130,9 +130,10 @@ pub const Table = struct {
 /// The class a dark control of `kind` takes, or null when it has no dark class (a prism-drawn or colour-hook control, or one with no
 /// lever at all). Names are `WidgetKind` tags, so this file takes no dependency on `prism`.
 pub fn controlClass(kind: []const u8) ?[:0]const u16 {
-    const explorer = [_][]const u8{ "button", "numericupdown", "scrollbar", "tree", "table", "scrollviewer" };
+    const explorer = [_][]const u8{ "button", "numericupdown", "scrollbar", "tree", "table", "scrollviewer", "listbox", "textarea", "tooltip" };
     for (explorer) |k| if (std.mem.eql(u8, kind, k)) return class_explorer;
-    if (std.mem.eql(u8, kind, "combo")) return class_cfd;
+    const cfd = [_][]const u8{ "combo", "edit" };
+    for (cfd) |k| if (std.mem.eql(u8, kind, k)) return class_cfd;
     return null;
 }
 
@@ -200,6 +201,14 @@ fn live() Table {
         }
     }
     return live_table;
+}
+
+/// Forget what the process resolved, so the next call reads the build, the kill switch and the ordinals again (a test that flips
+/// `PRISM_WIN32_NO_DARKMODE`).
+pub fn resetForTest() void {
+    if (!builtin.is_test) @compileError("resetForTest is for tests");
+    live_resolved = false;
+    live_table = .{ .api = null };
 }
 
 /// The gate passed and the ordinals resolved: dark mode is switched on for this process.
@@ -414,13 +423,14 @@ test "win32_darkmode: the title bar attribute is chosen by the build number alon
 }
 
 test "win32_darkmode: the dark class per widget kind" {
-    try testing.expectEqualSlices(u16, class_explorer, controlClass("button").?);
-    try testing.expectEqualSlices(u16, class_explorer, controlClass("table").?);
-    try testing.expectEqualSlices(u16, class_explorer, controlClass("tree").?);
-    try testing.expectEqualSlices(u16, class_cfd, controlClass("combo").?);
-    try testing.expect(controlClass("label") == null);
-    try testing.expect(controlClass("checkbox") == null);
-    try testing.expect(controlClass("statusbar") == null);
+    // The Explorer family: the controls whose scroll bars, selection or face the class darkens.
+    for ([_][]const u8{ "button", "numericupdown", "scrollbar", "tree", "table", "scrollviewer", "listbox", "textarea", "tooltip" }) |k|
+        try testing.expectEqualSlices(u16, class_explorer, controlClass(k).?);
+    // The combo box and the single-line field: the CFD (combo / field / dropdown) class.
+    for ([_][]const u8{ "combo", "edit" }) |k| try testing.expectEqualSlices(u16, class_cfd, controlClass(k).?);
+    // No class darkens these (measured on Windows 11 build 26300, W2): the colour hooks, the classic lever or nothing takes them.
+    for ([_][]const u8{ "label", "checkbox", "radio", "group", "slider", "progress", "tab", "statusbar", "toolbar", "rebar" }) |k|
+        try testing.expect(controlClass(k) == null);
 }
 
 test "win32_darkmode: off Windows the module is inert" {

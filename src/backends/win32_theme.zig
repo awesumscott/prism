@@ -1,367 +1,13 @@
-//! Win32 theme helpers — platform-free mapping from `prism.Theme` color tokens to GDI COLORREFs.
-//! These are the pure portions of the win32 backend (no externs, no GDI calls, no `@compileError`
-//! guard), extracted so their host-unit tests run under `zig build test` on any host and so this
-//! logic is reusable without pulling in the full win32 module.
-//!
-//! `win32.zig` re-exports everything here, so callers that already import `prism_win32` see no API
-//! change. Only the test wiring is new: `build.zig` adds this file as a separate test root.
+//! Win32 theme helpers: the platform-free decisions behind what a native control is handed. The system colours the window reads
+//! (`systemColorsFrom`), the window's scheme and paint theme, and, for each native control, what its `Style` over the window's theme asks of it:
+//! the `WM_CTLCOLOR*` answer (`ctlAnswer`), the list / tree / progress colours (`inkFor`), the custom-draw item colours (`itemDraw`), the classic
+//! lever (`wantsClassic`, `rangeClassic`) and the table of what each kind refuses (`dropped`). No extern, no GDI: `build.zig` adds this file as a
+//! host test root, so these run under `zig build test` on any platform; `win32.zig` makes the calls.
 
 const std = @import("std");
 const prism = @import("prism");
-
-// ── Themed owner-draw helpers ─────────────────────────────────────────────────────────────────────
-
-/// The resolved paint colors for one themed button draw call. Pure (no GDI), host-testable.
-/// `fill`/`text`/`border_light`/`border_dark` are GDI `0x00BBGGRR` values (NOT `0x00RRGGBB`):
-/// GDI's COLORREF byte order is B, G, R from low to high — the INVERSE of framebuffer `0x00RRGGBB`.
-/// The `colorToGdiRgb` helper does the swap; callers pass theme tokens, receive GDI-ready values.
-pub const ThemedButtonColors = struct {
-    fill: u32, // the fill color for FillRect (GDI COLORREF: 0x00BBGGRR)
-    text: u32, // the text color for SetTextColor (GDI COLORREF)
-    border_light: u32, // the top/left bevel edge (GDI COLORREF)
-    border_dark: u32, // the bottom/right bevel edge (GDI COLORREF)
-};
-
-/// What a token is painted AS: `.default` resolves to the terminal's light-grey ink as a foreground and to black as a
-/// background (`framebuffer.paletteIndex`'s `is_bg`), so a fill, a row background or a button face passes `.bg`.
-pub const ColorRole = enum { fg, bg };
-
-/// Map a prism `Color` to a GDI `COLORREF` (`0x00BBGGRR`). Uses the same `default_palette` the
-/// owner-draw DIB path uses, but swaps R and B to match GDI's byte order. Pure; host-testable.
-pub fn colorToGdiRgb(c: prism.Color, role: ColorRole) u32 {
-    // `default_palette` is `0x00RRGGBB`; GDI COLORREF is `0x00BBGGRR` — swap R and B.
-    const rgb = prism.framebuffer.default_palette[prism.framebuffer.paletteIndex(c, role == .bg)];
-    const r: u32 = (rgb >> 16) & 0xFF;
-    const g: u32 = (rgb >> 8) & 0xFF;
-    const b: u32 = (rgb) & 0xFF;
-    return (b << 16) | (g << 8) | r; // GDI COLORREF: B in the top byte, R in the low byte
-}
-
-/// Derive the four GDI paint colors for a themed button from a `Theme` and item state. Pure function
-/// — no GDI calls, no win32 — so it is directly host-testable. The state fields mirror WM_DRAWITEM's
-/// `itemState` flags: `pressed` = ODS_SELECTED, `disabled` = ODS_DISABLED. ODS_FOCUS is not an input: the focus cue is drawn
-/// separately (DrawFocusRect) and does not affect the fill/text colors.
-///
-/// Color policy (the theme→button mapping contract):
-///   • fill: `theme.bg` normally; swapped to `theme.accent` when pressed (a pressed button inverts
-///     the accent — the selection highlight reads as "active/engaged" and draws the eye).
-///   • text: `theme.fg` normally; `theme.bg` when pressed (invert fg/bg for pressed state so the
-///     label stays readable against the accent fill); `disabledInk` when disabled (dimmed look).
-///   • border_light (top/left bevel):
-///     `theme.bevel_dark` when pressed (the bevel inverts — a pressed button reads as recessed);
-///     `theme.bevel_light` otherwise (the default raised look).
-///   • border_dark (bottom/right bevel): the inverse of border_light (recessed inverts raised).
-///
-/// This mapping is intentionally close to the `Theme.bevel(Elevation)` + color token semantics the
-/// cell render uses for the bracket chrome — owner-draw is the pixel projection of the same contract.
-pub fn themedButtonColors(theme: *const prism.Theme, pressed: bool, disabled: bool) ThemedButtonColors {
-    const fill_token: prism.Color = if (pressed) theme.accent else theme.bg;
-    const fill = colorToGdiRgb(fill_token, .bg);
-    const text: u32 = if (disabled) disabledInk(theme, fill) else colorToGdiRgb(if (pressed) theme.bg else theme.fg, if (pressed) .bg else .fg);
-    // Bevel: pressed → recessed (dark on top-left, light on bottom-right); normal → raised (light on top-left).
-    const bv = theme.bevel(if (pressed) .recessed else .raised);
-    return .{
-        .fill = fill,
-        .text = text,
-        .border_light = colorToGdiRgb(bv.light, .fg),
-        .border_dark = colorToGdiRgb(bv.dark, .fg),
-    };
-}
-
-/// The ink of a disabled themed control, as a GDI `COLORREF`, drawn on `fill`: the first of `bevel_dark`, `bevel_light` and
-/// `border` that differs from BOTH the theme's `fg` and the fill (so it neither reads as enabled nor vanishes); when none
-/// does (a two-colour theme such as `light`), `fg` blended 50% toward the fill. Derived from existing tokens on purpose: no
-/// `disabled` Theme role for one backend.
-pub fn disabledInk(theme: *const prism.Theme, fill: u32) u32 {
-    const fg = colorToGdiRgb(theme.fg, .fg);
-    const candidates = [_]prism.Color{ theme.bevel_dark, theme.bevel_light, theme.border };
-    for (candidates) |c| {
-        const v = colorToGdiRgb(c, .fg);
-        if (v != fg and v != fill) return v;
-    }
-    const f_r = (fg & 0xFF) + (fill & 0xFF);
-    const f_g = ((fg >> 8) & 0xFF) + ((fill >> 8) & 0xFF);
-    const f_b = ((fg >> 16) & 0xFF) + ((fill >> 16) & 0xFF);
-    return (f_b / 2 << 16) | (f_g / 2 << 8) | (f_r / 2);
-}
-
-// ── Themed NM_CUSTOMDRAW item helpers ─────────────────────────────────────────────────────────────
-
-/// The resolved item colors for one themed common-control (tree/list) NM_CUSTOMDRAW item paint.
-/// Both fields are GDI `COLORREF` (`0x00BBGGRR`) values, ready to write into NM{TV,LV}CUSTOMDRAW.
-pub const ThemedItemColors = struct {
-    text: u32, // clrText  — the item's foreground text color
-    text_bk: u32, // clrTextBk — the item's row background
-};
-
-/// Derive the GDI item colors for a themed tree/list row from a `Theme` and selection state. Pure —
-/// no GDI, no win32 — so it is directly host-testable. The mapping mirrors `themedButtonColors`'
-/// pressed-state inversion so the native projection is visually consistent across control kinds:
-///   • normal row: `theme.fg` text on `theme.bg` background.
-///   • selected row: the selection inverts — `theme.bg` text on a `theme.accent` fill (the row reads
-///     as "active/engaged", the same cue a pressed button gives).
-pub fn themedItemColors(theme: *const prism.Theme, selected: bool) ThemedItemColors {
-    const text_token: prism.Color = if (selected) theme.bg else theme.fg;
-    const bk_token: prism.Color = if (selected) theme.accent else theme.bg;
-    return .{
-        .text = colorToGdiRgb(text_token, if (selected) .bg else .fg),
-        .text_bk = colorToGdiRgb(bk_token, .bg),
-    };
-}
-
-// ── Themed NM_CUSTOMDRAW toolbar helpers (NMTBCUSTOMDRAW) ──────────────────────────────────────────
-
-/// The resolved colors for a themed `ToolbarWindow32` custom-draw item paint. All four are GDI
-/// `COLORREF` (`0x00BBGGRR`) values, written into the NMTBCUSTOMDRAW payload at CDDS_ITEMPREPAINT (the
-/// toolbar honors them only when the parent also returns `TBCDRF_USECDCOLORS`).
-pub const ThemedToolbarColors = struct {
-    text: u32, // clrText — the button label text
-    btn_face: u32, // clrBtnFace — the button face fill (the normal, un-hot button background)
-    btn_highlight: u32, // clrBtnHighlight — the pressed/checked button fill
-    hot_track: u32, // clrHighlightHotTrack — the hovered (hot-tracked) button fill
-};
-
-/// Derive the GDI colors for a themed toolbar from a `Theme`. Pure — no GDI, no win32 — host-testable.
-/// The mapping mirrors the item/button contract so the toolbar reads as the same themed surface:
-/// label text = `theme.fg`, the button face = `theme.bg`, a pressed button = `theme.accent` (the same
-/// "engaged" cue a pressed button / selected row gives), and the hover highlight = `theme.hover`.
-pub fn themedToolbarColors(theme: *const prism.Theme) ThemedToolbarColors {
-    return .{
-        .text = colorToGdiRgb(theme.fg, .fg),
-        .btn_face = colorToGdiRgb(theme.bg, .bg),
-        .btn_highlight = colorToGdiRgb(theme.accent, .bg),
-        .hot_track = colorToGdiRgb(theme.hover, .bg),
-    };
-}
-
-// ── Themed NM_CUSTOMDRAW trackbar helpers (the channel + thumb, painted via GDI) ──────────────────
-
-/// The resolved colors for a themed `msctls_trackbar32` custom-draw paint. A trackbar's custom-draw
-/// payload is the bare NMCUSTOMDRAW (no color fields), so the parent paints the channel + thumb itself
-/// with `FillRect`; these two GDI `COLORREF`s are the brush colors.
-pub const ThemedTrackbarColors = struct {
-    channel: u32, // the groove the thumb slides in (a recessed surface — the `theme.border` tone)
-    thumb: u32, // the draggable thumb (the `theme.accent` cue, like a pressed button / selected row)
-};
-
-/// Derive the GDI colors for a themed trackbar from a `Theme`. Pure — host-testable. The channel reads
-/// as a recessed groove (`theme.border`); the thumb carries the accent (the "engaged/active" cue).
-pub fn themedTrackbarColors(theme: *const prism.Theme) ThemedTrackbarColors {
-    return .{
-        .channel = colorToGdiRgb(theme.border, .bg), // both are brush fills
-        .thumb = colorToGdiRgb(theme.accent, .bg),
-    };
-}
-
-// ── tests (host-side, pure logic only — no GDI calls) ────────────────────────────────────────────
-// Covers: theme→draw-color mapping (themedButtonColors/themedItemColors/themedToolbarColors/
-// themedTrackbarColors), Color→GDI RGB conversion (colorToGdiRgb), and vtable propagation of theme
-// pointers in prism controls (Button/TreeView/TableView). Extracted from win32.zig so these run
-// under `zig build test` on the host.
-//
-// HOST-TEST RULING — paintThemedButton (task 01KWJDMS, 2026-07-05):
-//   The semantic/mapping logic (state → fill/text/bevel colors) is this file: themedButtonColors.
-//   The GDI draw sequence in paintThemedButton (FillRect/CreatePen/LineTo/DrawTextW/DrawFocusRect)
-//   is win32-only. The rect arithmetic (right-1, bottom-1, 2-px bevel segments, focus-rect inset-3)
-//   is too trivial to extract into a separate pure helper. DRAWITEMSTRUCT ABI is comptime-guarded
-//   (size/offsets) in win32.zig and runtime-tested there ("DRAWITEMSTRUCT:" test) for real Windows.
-//   Nothing further is extractable to this file — the GDI paint is the documented real-Windows item.
 const testing = std.testing;
-
-test "colorToGdiRgb: swaps R and B from the 0x00RRGGBB palette to GDI's 0x00BBGGRR COLORREF" {
-    // The classic VGA palette:
-    //   .black   = 0x000000 → GDI 0x000000
-    //   .red     = 0xAA0000 → GDI 0x0000AA  (R=0xAA → low byte; B=0x00 → high byte)
-    //   .green   = 0x00AA00 → GDI 0x00AA00  (G unchanged in the middle)
-    //   .blue    = 0x0000AA → GDI 0xAA0000  (B=0xAA → high byte; R=0x00 → low byte)
-    //   .white   = 0xAAAAAA → GDI 0xAAAAAA  (all channels the same)
-    try testing.expectEqual(@as(u32, 0x000000), colorToGdiRgb(.black, .fg));
-    try testing.expectEqual(@as(u32, 0x0000AA), colorToGdiRgb(.red, .fg)); // R=AA in low byte; B=00 in high
-    try testing.expectEqual(@as(u32, 0x00AA00), colorToGdiRgb(.green, .fg)); // G unchanged
-    try testing.expectEqual(@as(u32, 0xAA0000), colorToGdiRgb(.blue, .fg)); // B=AA in high byte; R=00 in low
-    try testing.expectEqual(@as(u32, 0xAAAAAA), colorToGdiRgb(.white, .fg)); // symmetric
-}
-
-test "themedButtonColors: default theme, normal state → bg fill, fg text, bevel_light top-left, bevel_dark bottom-right" {
-    // The default theme: bg=.black, fg=.green, bevel_light=.white, bevel_dark=.black, accent=.yellow.
-    // Normal (not pressed, not focused, not disabled): fill=bg, text=fg, bevel=raised (light on top-left).
-    const colors = themedButtonColors(&prism.theme.default, false, false);
-    try testing.expectEqual(colorToGdiRgb(prism.theme.default.bg, .bg), colors.fill); // fill = bg token
-    try testing.expectEqual(colorToGdiRgb(prism.theme.default.fg, .fg), colors.text); // text = fg token
-    try testing.expectEqual(colorToGdiRgb(prism.theme.default.bevel_light, .fg), colors.border_light); // lit top-left
-    try testing.expectEqual(colorToGdiRgb(prism.theme.default.bevel_dark, .fg), colors.border_dark); // shadow btm-right
-}
-
-test "themedButtonColors: pressed state → accent fill, bg text, bevel RECESSED (dark on top-left)" {
-    // Pressed: fill=accent, text=bg (inverted for contrast), bevel inverts to recessed.
-    // default theme: accent=.yellow, bg=.black; recessed = bevel_dark on top-left, bevel_light on btm-right.
-    const colors = themedButtonColors(&prism.theme.default, true, false);
-    try testing.expectEqual(colorToGdiRgb(prism.theme.default.accent, .bg), colors.fill); // fill = accent (engaged)
-    try testing.expectEqual(colorToGdiRgb(prism.theme.default.bg, .bg), colors.text); // text = bg (inverted)
-    // Recessed bevel: bevel_dark on top-left, bevel_light on bottom-right (inverted vs raised).
-    try testing.expectEqual(colorToGdiRgb(prism.theme.default.bevel_dark, .fg), colors.border_light); // recessed top-left
-    try testing.expectEqual(colorToGdiRgb(prism.theme.default.bevel_light, .fg), colors.border_dark); // recessed btm-right
-}
-
-test "themedButtonColors: disabled state → fill=bg, dimmed ink that is neither fg nor the fill, bevel=raised" {
-    // The default theme's first candidate that is neither fg nor the fill is bevel_light; its disabled ink must NOT be its enabled ink
-    // (the old `theme.border` equalled `fg` in every preset, so a disabled button looked enabled).
-    const colors = themedButtonColors(&prism.theme.default, false, true);
-    try testing.expectEqual(colorToGdiRgb(prism.theme.default.bg, .bg), colors.fill); // fill unchanged
-    try testing.expectEqual(colorToGdiRgb(prism.theme.default.bevel_light, .fg), colors.text);
-    try testing.expectEqual(colorToGdiRgb(prism.theme.default.bevel_light, .fg), colors.border_light); // raised
-}
-
-test "themedButtonColors: disabled ink differs from the enabled ink and the fill in every preset" {
-    const presets = [_]*const prism.Theme{ &prism.theme.default, &prism.theme.light, &prism.theme.high_contrast, &prism.theme.classic, &prism.theme.native };
-    for (presets) |th| {
-        const on = themedButtonColors(th, false, false);
-        const off = themedButtonColors(th, false, true);
-        try testing.expect(off.text != on.text);
-        try testing.expect(off.text != off.fill);
-        try testing.expectEqual(on.fill, off.fill);
-    }
-}
-
-test "disabledInk: a two-colour theme blends fg 50% toward the fill; a free bevel/border token is used as is" {
-    // light: bevels are white/black, border black; fg black on white: nothing is free, so the blend (black + white)/2.
-    const fill = colorToGdiRgb(prism.theme.light.bg, .bg);
-    try testing.expectEqual(@as(u32, 0x555555), disabledInk(&prism.theme.light, fill)); // white is 0xAA per channel in the 8-colour palette
-    // A theme whose border is its own colour: bevel_dark = black (the fill), bevel_light = white (fg), border = red is the first free token.
-    var th = prism.theme.high_contrast;
-    th.border = .red;
-    try testing.expectEqual(colorToGdiRgb(.red, .fg), disabledInk(&th, colorToGdiRgb(th.bg, .bg)));
-}
-
-test "colorToGdiRgb: .default is light-grey ink as a foreground and black as a background" {
-    try testing.expectEqual(@as(u32, 0xAAAAAA), colorToGdiRgb(.default, .fg));
-    try testing.expectEqual(@as(u32, 0x000000), colorToGdiRgb(.default, .bg));
-    // a button fill / row background / toolbar face of `.default` is black, not grey
-    var th = prism.theme.default;
-    th.bg = .default;
-    try testing.expectEqual(@as(u32, 0), themedButtonColors(&th, false, false).fill);
-    try testing.expectEqual(@as(u32, 0), themedItemColors(&th, false).text_bk);
-    try testing.expectEqual(@as(u32, 0), themedToolbarColors(&th).btn_face);
-}
-
-test "themedButtonColors: light theme → white fill, black text, white/black bevel (normal state)" {
-    // light theme: bg=.white, fg=.black, bevel_light=.white, bevel_dark=.black
-    const colors = themedButtonColors(&prism.theme.light, false, false);
-    try testing.expectEqual(colorToGdiRgb(prism.theme.light.bg, .bg), colors.fill);
-    try testing.expectEqual(colorToGdiRgb(prism.theme.light.fg, .fg), colors.text);
-    try testing.expectEqual(colorToGdiRgb(prism.theme.light.bevel_light, .fg), colors.border_light);
-    try testing.expectEqual(colorToGdiRgb(prism.theme.light.bevel_dark, .fg), colors.border_dark);
-}
-
-test "themedButtonColors: classic theme pressed → blue accent fill, bevel recessed" {
-    // classic: accent=.blue; pressed = accent fill + recessed bevel.
-    const colors = themedButtonColors(&prism.theme.classic, true, false);
-    try testing.expectEqual(colorToGdiRgb(prism.theme.classic.accent, .bg), colors.fill);
-    try testing.expectEqual(colorToGdiRgb(prism.theme.classic.bg, .bg), colors.text); // bg ink on accent fill
-}
-
-test "Button: widgetFn propagates theme pointer when set" {
-    // When a Button.theme is non-null, the NativeWidget descriptor must carry the same pointer
-    // so the win32 realize path knows to use BS_OWNERDRAW + the themed draw path.
-    const th = &prism.theme.default;
-    var b = prism.Button.init("OK", &.{});
-    b.theme = th;
-    const wgt = b.control.nativeWidget().?;
-    try testing.expectEqual(th, wgt.theme);
-    // A button with no theme override carries null (the default OS-visual-style path).
-    var b2 = prism.Button.init("Cancel", &.{});
-    const wgt2 = b2.control.nativeWidget().?;
-    try testing.expectEqual(@as(?*const prism.Theme, null), wgt2.theme);
-}
-
-// ── NM_CUSTOMDRAW themed common-control (tree/list) path ─────────────────────────────────────────
-// These cover `themedItemColors` (the theme→row-color mapping) and the descriptor propagation that
-// lets the realize path flag a tree/list for the NM_CUSTOMDRAW theming. The GDI write-back itself
-// (NM{TV,LV}CUSTOMDRAW.clrText/clrTextBk + the CDRF_* return values) is win32-only and verified on metal.
-
-test "themedItemColors: default theme, unselected row → fg text on bg background" {
-    // default theme: bg=.black, fg=.green, accent=.yellow. A normal row is fg ink on the bg field.
-    const colors = themedItemColors(&prism.theme.default, false);
-    try testing.expectEqual(colorToGdiRgb(prism.theme.default.fg, .fg), colors.text); // text = fg token
-    try testing.expectEqual(colorToGdiRgb(prism.theme.default.bg, .bg), colors.text_bk); // bg   = bg token
-}
-
-test "themedItemColors: default theme, selected row → bg text inverted on accent fill" {
-    // A selected row inverts like a pressed button: bg ink on an accent fill (the "engaged" cue).
-    const colors = themedItemColors(&prism.theme.default, true);
-    try testing.expectEqual(colorToGdiRgb(prism.theme.default.bg, .bg), colors.text); // text = bg (inverted)
-    try testing.expectEqual(colorToGdiRgb(prism.theme.default.accent, .bg), colors.text_bk); // bg   = accent fill
-}
-
-test "themedItemColors: light theme selected → black ink on a blue accent fill" {
-    // light theme: bg=.white, fg=.black, accent=.blue. Proves the mapping tracks the active theme.
-    const colors = themedItemColors(&prism.theme.light, true);
-    try testing.expectEqual(colorToGdiRgb(prism.theme.light.bg, .bg), colors.text); // black ink
-    try testing.expectEqual(colorToGdiRgb(prism.theme.light.accent, .bg), colors.text_bk); // blue fill
-}
-
-test "TreeView/TableView: widgetFn propagates theme pointer for the NM_CUSTOMDRAW path" {
-    var arena = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const th = &prism.theme.default;
-
-    var nodes = [_]prism.TreeNode{.{ .label = "root" }};
-    var tv = try prism.TreeView.init(a, &nodes);
-    tv.theme = th;
-    const twgt = tv.control.nativeWidget().?;
-    try testing.expectEqual(th, twgt.theme);
-    try testing.expectEqual(prism.WidgetKind.tree, twgt.kind());
-
-    const cols = [_]prism.Column{.{ .title = "A", .width = 4 }};
-    const rows = [_][]const []const u8{&.{"x"}};
-    var tbl = try prism.TableView.init(a, &cols, &rows);
-    tbl.theme = th;
-    const lwgt = tbl.control.nativeWidget().?;
-    try testing.expectEqual(th, lwgt.theme);
-    try testing.expectEqual(prism.WidgetKind.table, lwgt.kind());
-
-    // No-theme controls carry null → the OS-visual-style path (realize won't flag themed_customdraw).
-    var tv2 = try prism.TreeView.init(a, &nodes);
-    const twgt2 = tv2.control.nativeWidget().?;
-    try testing.expectEqual(@as(?*const prism.Theme, null), twgt2.theme);
-}
-
-// ── NM_CUSTOMDRAW trackbar/toolbar/header theme-color mapping (the 01KW49SRZ uniform-surface pass) ──
-// Cover the pure theme→GDI-color helpers for the new control kinds. The GDI write-back / FillRect paint
-// itself (NMTBCUSTOMDRAW.clr* fields, the trackbar channel/thumb FillRect, the header HDC paint) is
-// win32-only and verified on real Windows — those are the documented guess-list items.
-
-test "themedToolbarColors: default theme → fg text, bg face, accent pressed, hover hot-track" {
-    // default theme: bg=.black, fg=.green, accent=.yellow, hover=<theme.hover>. The toolbar mirrors the
-    // button/item contract: label=fg, face=bg, pressed=accent, hovered=hover.
-    const colors = themedToolbarColors(&prism.theme.default);
-    try testing.expectEqual(colorToGdiRgb(prism.theme.default.fg, .fg), colors.text);
-    try testing.expectEqual(colorToGdiRgb(prism.theme.default.bg, .bg), colors.btn_face);
-    try testing.expectEqual(colorToGdiRgb(prism.theme.default.accent, .bg), colors.btn_highlight);
-    try testing.expectEqual(colorToGdiRgb(prism.theme.default.hover, .bg), colors.hot_track);
-}
-
-test "themedToolbarColors: light theme tracks the active theme tokens" {
-    const colors = themedToolbarColors(&prism.theme.light);
-    try testing.expectEqual(colorToGdiRgb(prism.theme.light.fg, .fg), colors.text);
-    try testing.expectEqual(colorToGdiRgb(prism.theme.light.bg, .bg), colors.btn_face);
-    try testing.expectEqual(colorToGdiRgb(prism.theme.light.accent, .bg), colors.btn_highlight);
-}
-
-test "themedTrackbarColors: default theme → border channel, accent thumb" {
-    // The groove reads as a recessed surface (border token); the thumb carries the accent "engaged" cue.
-    const colors = themedTrackbarColors(&prism.theme.default);
-    try testing.expectEqual(colorToGdiRgb(prism.theme.default.border, .fg), colors.channel);
-    try testing.expectEqual(colorToGdiRgb(prism.theme.default.accent, .bg), colors.thumb);
-}
-
-test "themedTrackbarColors: classic theme → blue accent thumb" {
-    // classic: accent=.blue — proves the thumb tracks the active theme's accent.
-    const colors = themedTrackbarColors(&prism.theme.classic);
-    try testing.expectEqual(colorToGdiRgb(prism.theme.classic.border, .fg), colors.channel);
-    try testing.expectEqual(colorToGdiRgb(prism.theme.classic.accent, .bg), colors.thumb);
-}
+const w32 = @import("win32_consts.zig");
 
 // ── The system theme on Windows (W1, 01M9V871Q): SystemColors from GetSysColor, dark app mode, high contrast ──────────
 // Pure: the table lookup is a parameter, so the host tests run it over a fake `GetSysColor`.
@@ -452,6 +98,129 @@ pub fn rasterizeIsland(surface: *const prism.Surface, pixels: []u32, w_px: u32, 
 /// The colour a window's background is: the theme's `bg` as pixels.
 pub fn backgroundRgb(theme: *const prism.Theme, sys: *const prism.SystemColors) u32 {
     return prism.pixel_surface.pixelThemeFromSys(theme, sys).bg;
+}
+
+// ── What a native control is handed (W2, 01M9V871R) ──────────────────────────────────────────────────
+// The line (design 2026-12-14 §1): prism hands a native control VALUES it paints itself with; it never paints in its place.
+
+/// The colours a native control takes, `0x00RRGGBB`; null leaves the OS's own for that role.
+pub const Ink = struct { fg: ?u32 = null, bg: ?u32 = null };
+
+/// What `style` over the window's look asks of a native control. High contrast: nothing, whatever is set (Windows draws its own
+/// palette, and an accessibility setting is not the author's to override). A set theme, or the system theme in the dark set (whose
+/// colours the OS does not paint in), supplies both roles; the system theme in the light set supplies none, so only a style's own
+/// fields leave the OS's colours.
+pub fn inkFor(theme: *const prism.Theme, sys: *const prism.SystemColors, style: prism.Style) Ink {
+    if (sys.high_contrast) return .{};
+    const active = !theme.isSystem() or sys.scheme == .dark;
+    if (!active and !style.hasColors()) return .{};
+    const eff = style.themed(theme);
+    const px = prism.pixel_surface.pixelThemeFromSys(&eff, sys);
+    return .{
+        .fg = if (active or style.fg != null) px.fg else null,
+        .bg = if (active or style.bg != null) px.bg else null,
+    };
+}
+
+/// The OS's own colours a hook falls back on for the role a style left alone, `0x00RRGGBB` (`GetSysColor`).
+pub const OsColors = struct { window: u32, window_text: u32, btn_face: u32, btn_text: u32 };
+
+/// An answer to a `WM_CTLCOLOR*`: the text colour and the background, both `COLORREF`s.
+pub const CtlAnswer = struct { fg: u32, bg: u32 };
+
+/// Whether the control of `kind` takes `msg` as its colour hook, and whether it is a field (an EDIT or LISTBOX: the OS's own
+/// background is the window colour) or a face (the surface behind it is the window's).
+const CtlClass = enum { face, field };
+fn ctlClass(kind: prism.WidgetKind, msg: u32) ?CtlClass {
+    return switch (kind) {
+        .label, .checkbox, .radio, .group, .slider => if (msg == w32.WM_CTLCOLORSTATIC) .face else null,
+        // A read-only or disabled EDIT asks as a STATIC.
+        .edit, .textarea, .numericupdown => if (msg == w32.WM_CTLCOLOREDIT or msg == w32.WM_CTLCOLORSTATIC) .field else null,
+        .listbox => if (msg == w32.WM_CTLCOLORLISTBOX) .field else null,
+        else => null,
+    };
+}
+
+/// The `WM_CTLCOLOR*` answer for a control of `kind` asked with `msg`, or null for the OS's own. `window_rgb` is the window's
+/// background (what a face's role falls back on).
+pub fn ctlAnswer(kind: prism.WidgetKind, msg: u32, ink: Ink, window_rgb: u32, os: OsColors) ?CtlAnswer {
+    const class = ctlClass(kind, msg) orelse return null;
+    if (ink.fg == null and ink.bg == null) return null;
+    const field = class == .field;
+    return .{
+        .fg = colorrefFromRgb(ink.fg orelse if (field) os.window_text else os.btn_text),
+        .bg = colorrefFromRgb(ink.bg orelse if (field) os.window else window_rgb),
+    };
+}
+
+/// A check box, radio button or group box has its text inked by the visual style whatever the hook says, so under a hook whose ink or
+/// face differs from what the style draws it is realized without one (`SetWindowTheme(hwnd, "", "")`), where the control honours the
+/// hook. The control is still the OS's own.
+pub fn wantsClassic(kind: prism.WidgetKind, answer: ?CtlAnswer, os: OsColors, window_rgb: u32) bool {
+    switch (kind) {
+        .checkbox, .radio, .group => {},
+        else => return false,
+    }
+    const a = answer orelse return false;
+    return a.fg != colorrefFromRgb(os.btn_text) or a.bg != colorrefFromRgb(window_rgb);
+}
+
+/// What a custom-draw item stage writes: the two COLORREFs it changes (null: leave the control's own) and whether it asks for the new
+/// colours (`CDRF_NEWFONT`). It never draws and never skips the default: `skip_default` does not exist. A selected row keeps the OS's selection
+/// colours.
+pub const ItemDraw = struct { clr_text: ?u32 = null, clr_text_bk: ?u32 = null, newfont: bool = false };
+
+pub fn itemDraw(ink: Ink, selected: bool) ItemDraw {
+    if (selected or (ink.fg == null and ink.bg == null)) return .{};
+    return .{
+        .clr_text = if (ink.fg) |f| colorrefFromRgb(f) else null,
+        .clr_text_bk = if (ink.bg) |b| colorrefFromRgb(b) else null,
+        .newfont = true,
+    };
+}
+
+/// A trackbar or progress bar draws its channel, track and fill from its visual style whatever the window colours are, so on a dark window
+/// (`dark`) or under a `style` that sets a colour it is realized without one, where the trackbar takes its background from the hook
+/// (`WM_CTLCOLORSTATIC`) and the progress bar its colours from `PBM_SETBARCOLOR` / `PBM_SETBKCOLOR`. A light window with no style keeps the
+/// visual style. `ink` is what the control is asked for (empty under high contrast).
+pub fn rangeClassic(kind: prism.WidgetKind, ink: Ink, dark: bool, style: prism.Style) bool {
+    const asked = switch (kind) {
+        .slider => ink.bg != null,
+        .progress => ink.fg != null or ink.bg != null,
+        else => return false,
+    };
+    return asked and (dark or style.hasColors());
+}
+
+/// The appearance requests a control can carry: its own `Style` fields and the part styles (`row_style`, `Column.style`, `header_style`,
+/// `selected_tab_style`). One bit each, so a set of them is a value.
+pub const StyleSet = packed struct {
+    fg: bool = false,
+    bg: bool = false,
+    elevation: bool = false,
+    row_style: bool = false,
+    column_style: bool = false,
+    header_style: bool = false,
+    selected_tab_style: bool = false,
+};
+
+/// What a native control of `kind` takes of `want`, and what it refuses (the same table `rendering-projections.md` prints for Win32). A
+/// field the OS control has no way to colour is not drawn over (the allowed line): it is dropped, and `PRISM_WIN32_DEBUG_STYLE=1` says so.
+pub fn dropped(kind: prism.WidgetKind, want: StyleSet) StyleSet {
+    const ink_fg = switch (kind) {
+        .label, .edit, .textarea, .numericupdown, .listbox, .table, .tree, .checkbox, .radio, .group, .progress => true,
+        else => false,
+    };
+    const ink_bg = ink_fg or kind == .slider;
+    return .{
+        .fg = want.fg and !ink_fg,
+        .bg = want.bg and !ink_bg,
+        .elevation = want.elevation, // no native control takes it
+        .row_style = want.row_style and !(kind == .table or kind == .tree), // a LISTBOX would need owner-draw
+        .column_style = want.column_style and kind != .table,
+        .header_style = want.header_style, // the ListView header has no colour hook
+        .selected_tab_style = want.selected_tab_style, // nor has the tab strip
+    };
 }
 
 // ── tests ────────────────────────────────────────────────────────────────────────────────────────
@@ -568,4 +337,242 @@ test "backgroundRgb: the system theme's bg is the host's, a set theme's is its o
     host.bg = 0x222222;
     try testing.expectEqual(@as(u32, 0x222222), backgroundRgb(&prism.theme.system, &host));
     try testing.expectEqual(@as(u32, 0xAAAAAA), backgroundRgb(&prism.theme.light, &host)); // white is palette index 7
+}
+
+// ── W2 (01M9V871R): what a native control is handed ──────────────────────────────────────────────────
+
+const light_os = OsColors{ .window = 0xFFFFFF, .window_text = 0x000000, .btn_face = 0xF0F0F0, .btn_text = 0x000000 };
+
+fn answerFor(kind: prism.WidgetKind, msg: u32, theme: *const prism.Theme, sys: *const prism.SystemColors, style: prism.Style) ?CtlAnswer {
+    return ctlAnswer(kind, msg, inkFor(theme, sys, style), backgroundRgb(paintTheme(theme, sys), sys), light_os);
+}
+
+test "W2 WM_CTLCOLOR: a set theme answers fg and bg for STATIC, EDIT and LISTBOX kinds, as COLORREFs" {
+    const sys = prism.theme.classic_system_colors;
+    const th = prism.theme.light; // white field, black ink
+    const label = answerFor(.label, w32.WM_CTLCOLORSTATIC, &th, &sys, .{}).?;
+    try testing.expectEqual(colorrefFromRgb(prism.pixel_surface.pixelThemeFromSys(&th, &sys).fg), label.fg);
+    try testing.expectEqual(colorrefFromRgb(prism.pixel_surface.pixelThemeFromSys(&th, &sys).bg), label.bg);
+    const dark = prism.theme.default; // black field, green ink
+    const dpx = prism.pixel_surface.pixelThemeFromSys(&dark, &sys);
+    for ([_]struct { k: prism.WidgetKind, m: u32 }{
+        .{ .k = .label, .m = w32.WM_CTLCOLORSTATIC },
+        .{ .k = .edit, .m = w32.WM_CTLCOLOREDIT },
+        .{ .k = .textarea, .m = w32.WM_CTLCOLOREDIT },
+        .{ .k = .numericupdown, .m = w32.WM_CTLCOLOREDIT },
+        .{ .k = .edit, .m = w32.WM_CTLCOLORSTATIC }, // a read-only or disabled EDIT asks as a STATIC
+        .{ .k = .listbox, .m = w32.WM_CTLCOLORLISTBOX },
+        .{ .k = .checkbox, .m = w32.WM_CTLCOLORSTATIC },
+        .{ .k = .radio, .m = w32.WM_CTLCOLORSTATIC },
+        .{ .k = .group, .m = w32.WM_CTLCOLORSTATIC },
+        .{ .k = .slider, .m = w32.WM_CTLCOLORSTATIC },
+    }) |c| {
+        const a = answerFor(c.k, c.m, &dark, &sys, .{}) orelse return error.TestUnexpectedResult;
+        try testing.expectEqual(colorrefFromRgb(dpx.fg), a.fg);
+        try testing.expectEqual(colorrefFromRgb(dpx.bg), a.bg);
+    }
+}
+
+test "W2 WM_CTLCOLOR: a kind or message that has no hook is never answered" {
+    const sys = prism.theme.classic_system_colors;
+    const th = prism.theme.default;
+    // A kind the hook does not reach: the OS draws it (push button, combo face, progress, status bar, tab, toolbar, scrollbar).
+    for ([_]prism.WidgetKind{ .button, .combo, .progress, .statusbar, .tab, .toolbar, .scrollbar, .tree, .table, .rebar }) |k| {
+        for ([_]u32{ w32.WM_CTLCOLORSTATIC, w32.WM_CTLCOLOREDIT, w32.WM_CTLCOLORLISTBOX, w32.WM_CTLCOLORBTN }) |m|
+            try testing.expect(answerFor(k, m, &th, &sys, .{ .fg = .red }) == null);
+    }
+    // The right kind, the wrong message: a LISTBOX is asked as a LISTBOX, an EDIT as an EDIT (or a STATIC), a label only as a STATIC.
+    try testing.expect(answerFor(.listbox, w32.WM_CTLCOLORSTATIC, &th, &sys, .{}) == null);
+    try testing.expect(answerFor(.label, w32.WM_CTLCOLOREDIT, &th, &sys, .{}) == null);
+    try testing.expect(answerFor(.label, w32.WM_CTLCOLORBTN, &th, &sys, .{}) == null);
+}
+
+test "W2 WM_CTLCOLOR: a style over a theme answers its fields and the theme's the rest, both ways" {
+    const sys = prism.theme.classic_system_colors;
+    const th = prism.theme.light;
+    const base = prism.pixel_surface.pixelThemeFromSys(&th, &sys);
+    const red = prism.pixel_surface.pixelThemeFromSys(&prism.Style.themed(.{ .fg = .red }, &th), &sys).fg;
+    const only_fg = answerFor(.label, w32.WM_CTLCOLORSTATIC, &th, &sys, .{ .fg = .red }).?;
+    try testing.expectEqual(colorrefFromRgb(red), only_fg.fg);
+    try testing.expectEqual(colorrefFromRgb(base.bg), only_fg.bg); // the theme's bg stays
+    const blue = prism.pixel_surface.pixelThemeFromSys(&prism.Style.themed(.{ .bg = .blue }, &th), &sys).bg;
+    const only_bg = answerFor(.edit, w32.WM_CTLCOLOREDIT, &th, &sys, .{ .bg = .blue }).?;
+    try testing.expectEqual(colorrefFromRgb(base.fg), only_bg.fg);
+    try testing.expectEqual(colorrefFromRgb(blue), only_bg.bg);
+    const both = answerFor(.listbox, w32.WM_CTLCOLORLISTBOX, &th, &sys, .{ .fg = .red, .bg = .blue }).?;
+    try testing.expectEqual(colorrefFromRgb(red), both.fg);
+    try testing.expectEqual(colorrefFromRgb(blue), both.bg);
+}
+
+test "W2 WM_CTLCOLOR: the system theme answers nothing, except the fields a style sets, over the OS's own for the rest" {
+    const sys = prism.theme.classic_system_colors;
+    const th = prism.theme.system;
+    for ([_]prism.WidgetKind{ .label, .edit, .listbox, .checkbox }) |k| {
+        const m: u32 = switch (k) {
+            .edit => w32.WM_CTLCOLOREDIT,
+            .listbox => w32.WM_CTLCOLORLISTBOX,
+            else => w32.WM_CTLCOLORSTATIC,
+        };
+        try testing.expect(answerFor(k, m, &th, &sys, .{}) == null);
+    }
+    const red = prism.pixel_surface.pixelThemeFromSys(&prism.Style.themed(.{ .fg = .red }, &th), &sys).fg;
+    // An EDIT with only fg set keeps the OS's own field colour behind it, a label the window's face.
+    const e = answerFor(.edit, w32.WM_CTLCOLOREDIT, &th, &sys, .{ .fg = .red }).?;
+    try testing.expectEqual(colorrefFromRgb(red), e.fg);
+    try testing.expectEqual(colorrefFromRgb(light_os.window), e.bg);
+    const l = answerFor(.label, w32.WM_CTLCOLORSTATIC, &th, &sys, .{ .fg = .red }).?;
+    try testing.expectEqual(colorrefFromRgb(sys.bg), l.bg);
+}
+
+test "W2 WM_CTLCOLOR: the dark system set answers, so a label on a dark window is light on dark" {
+    const sys = dark_system_colors;
+    const a = answerFor(.label, w32.WM_CTLCOLORSTATIC, &prism.theme.system, &sys, .{}).?;
+    try testing.expectEqual(colorrefFromRgb(sys.fg), a.fg);
+    try testing.expectEqual(colorrefFromRgb(sys.bg), a.bg);
+    const e = answerFor(.edit, w32.WM_CTLCOLOREDIT, &prism.theme.system, &sys, .{}).?;
+    try testing.expectEqual(colorrefFromRgb(sys.bg), e.bg);
+}
+
+test "W2 WM_CTLCOLOR: high contrast answers nothing, whatever the theme and the style say" {
+    var sys = prism.theme.classic_system_colors;
+    sys.high_contrast = true;
+    for ([_]prism.Theme{ prism.theme.default, prism.theme.system, prism.theme.light }) |th| {
+        try testing.expect(answerFor(.label, w32.WM_CTLCOLORSTATIC, &th, &sys, .{}) == null);
+        try testing.expect(answerFor(.edit, w32.WM_CTLCOLOREDIT, &th, &sys, .{ .fg = .red, .bg = .blue }) == null);
+        try testing.expectEqual(Ink{}, inkFor(&th, &sys, .{ .fg = .red }));
+    }
+}
+
+test "W2 classic lever: a check box, radio or group box leaves the visual style only when the answer's ink or face differs from the system's" {
+    const sys = prism.theme.classic_system_colors;
+    const win = backgroundRgb(&prism.theme.light, &sys);
+    const light = answerFor(.checkbox, w32.WM_CTLCOLORSTATIC, &prism.theme.light, &sys, .{}).?;
+    try testing.expect(!wantsClassic(.checkbox, light, light_os, win)); // black on the window's own colour: what the style draws anyway
+    const green = answerFor(.checkbox, w32.WM_CTLCOLORSTATIC, &prism.theme.default, &sys, .{}).?;
+    try testing.expect(wantsClassic(.checkbox, green, light_os, win));
+    try testing.expect(wantsClassic(.radio, green, light_os, win));
+    try testing.expect(wantsClassic(.group, green, light_os, win));
+    const red = answerFor(.radio, w32.WM_CTLCOLORSTATIC, &prism.theme.light, &sys, .{ .fg = .red }).?;
+    try testing.expect(wantsClassic(.radio, red, light_os, win)); // a style fg over a light theme
+    const blue_face = answerFor(.group, w32.WM_CTLCOLORSTATIC, &prism.theme.light, &sys, .{ .bg = .blue }).?;
+    try testing.expect(wantsClassic(.group, blue_face, light_os, win));
+    try testing.expect(!wantsClassic(.label, green, light_os, win)); // only the three the visual style inks
+    try testing.expect(!wantsClassic(.checkbox, null, light_os, win)); // no hook, no change
+}
+
+test "W2 LVM_/TVM_ colours: the ink a list or tree takes is the style over the window look, nothing under the system theme" {
+    const sys = prism.theme.classic_system_colors;
+    const none = inkFor(&prism.theme.system, &sys, .{});
+    try testing.expect(none.fg == null and none.bg == null);
+    const th = prism.theme.default;
+    const px = prism.pixel_surface.pixelThemeFromSys(&th, &sys);
+    const set = inkFor(&th, &sys, .{});
+    try testing.expectEqual(@as(?u32, px.fg), set.fg);
+    try testing.expectEqual(@as(?u32, px.bg), set.bg);
+    const styled = inkFor(&prism.theme.system, &sys, .{ .bg = .blue });
+    try testing.expect(styled.fg == null);
+    try testing.expectEqual(@as(?u32, prism.pixel_surface.pixelThemeFromSys(&prism.Style.themed(.{ .bg = .blue }, &prism.theme.system), &sys).bg), styled.bg);
+}
+
+test "W2 classic lever: a trackbar or progress bar leaves the visual style on a dark window or under a style colour, never on a light unstyled one" {
+    const sys = prism.theme.classic_system_colors;
+    const lit = inkFor(&prism.theme.light, &sys, .{});
+    const dim = inkFor(&prism.theme.default, &sys, .{});
+    try testing.expect(!rangeClassic(.slider, lit, false, .{}));
+    try testing.expect(!rangeClassic(.progress, lit, false, .{}));
+    try testing.expect(rangeClassic(.slider, dim, true, .{}));
+    try testing.expect(rangeClassic(.progress, dim, true, .{}));
+    const styled = prism.Style{ .bg = .blue };
+    try testing.expect(rangeClassic(.slider, inkFor(&prism.theme.system, &sys, styled), false, styled));
+    // A trackbar takes no ink: only a style fg leaves it alone; a progress bar takes the fg for its fill.
+    const fg_only = prism.Style{ .fg = .red };
+    try testing.expect(!rangeClassic(.slider, inkFor(&prism.theme.system, &sys, fg_only), false, fg_only));
+    try testing.expect(rangeClassic(.progress, inkFor(&prism.theme.system, &sys, fg_only), false, fg_only));
+    // High contrast asks nothing, so nothing changes.
+    var hc = sys;
+    hc.high_contrast = true;
+    try testing.expect(!rangeClassic(.progress, inkFor(&prism.theme.default, &hc, styled), true, styled));
+    try testing.expect(!rangeClassic(.label, dim, true, styled));
+}
+
+test "W2 dropped: what each native kind refuses of a style request, the table the docs print" {
+    const all = StyleSet{ .fg = true, .bg = true, .elevation = true, .row_style = true, .column_style = true, .header_style = true, .selected_tab_style = true };
+    // Takes fg and bg: the colour hooks and the list / tree messages.
+    for ([_]prism.WidgetKind{ .label, .edit, .textarea, .numericupdown, .listbox, .checkbox, .radio, .group, .table, .tree }) |k| {
+        const d = dropped(k, all);
+        try testing.expect(!d.fg and !d.bg);
+        try testing.expect(d.elevation); // no native control takes elevation
+    }
+    // A trackbar takes only its background, a progress bar its fill and track.
+    try testing.expect(dropped(.slider, all).fg and !dropped(.slider, all).bg);
+    try testing.expect(!dropped(.progress, all).fg and !dropped(.progress, all).bg);
+    // Refused: ink and face of the controls the OS draws wholly itself.
+    for ([_]prism.WidgetKind{ .button, .combo, .tab, .statusbar, .toolbar, .scrollbar, .rebar, .scrollviewer }) |k| {
+        const d = dropped(k, all);
+        try testing.expect(d.fg and d.bg and d.elevation);
+    }
+    // Part styles: rows and columns on a table, rows on a tree, nothing on a list, a header or a tab strip.
+    try testing.expect(!dropped(.table, all).row_style and !dropped(.table, all).column_style);
+    try testing.expect(dropped(.table, all).header_style);
+    try testing.expect(!dropped(.tree, all).row_style and dropped(.tree, all).column_style);
+    try testing.expect(dropped(.listbox, all).row_style);
+    try testing.expect(dropped(.tab, all).selected_tab_style);
+    // Nothing requested, nothing dropped.
+    try testing.expectEqual(StyleSet{}, dropped(.button, .{}));
+}
+
+test "W2 custom draw: a styled row writes its colours and asks for them, a selected or unstyled one writes nothing" {
+    const sys = prism.theme.classic_system_colors;
+    const sys_theme = prism.theme.system;
+    const red = inkFor(&sys_theme, &sys, .{ .fg = .red });
+    const d = itemDraw(red, false);
+    try testing.expect(d.newfont and d.clr_text != null and d.clr_text_bk == null);
+    try testing.expectEqual(colorrefFromRgb(red.fg.?), d.clr_text.?);
+    const both = itemDraw(inkFor(&sys_theme, &sys, .{ .fg = .red, .bg = .blue }), false);
+    try testing.expect(both.newfont and both.clr_text != null and both.clr_text_bk != null);
+    try testing.expectEqual(ItemDraw{}, itemDraw(red, true)); // the OS's selection colours
+    try testing.expectEqual(ItemDraw{}, itemDraw(inkFor(&sys_theme, &sys, .{}), false)); // the system theme, no style: nothing
+    var hc = sys;
+    hc.high_contrast = true;
+    try testing.expectEqual(ItemDraw{}, itemDraw(inkFor(&sys_theme, &hc, .{ .fg = .red }), false)); // high contrast: nothing
+}
+
+test "W2 custom draw: a table cell's style is the row over the column over the table's, in display order under a sort; a tree row's is its own over the tree's" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cols = [_]prism.Column{ .{ .title = "A", .width = 4, .style = .{ .fg = .green, .bg = .blue } }, .{ .title = "B", .width = 4 } };
+    const rows = [_][]const []const u8{ &.{ "z", "1" }, &.{ "a", "2" }, &.{ "m", "3" } };
+    var tbl = try prism.TableView.init(a, &cols, &rows);
+    tbl.control.style = .{ .bg = .white };
+    try testing.expect(tbl.hasPartStyles()); // a column style
+    // No row style: the column over the table.
+    const c0 = tbl.nativeCellStyle(.at(1), 0);
+    try testing.expectEqual(@as(?prism.Color, .green), c0.fg);
+    try testing.expectEqual(@as(?prism.Color, .blue), c0.bg);
+    try testing.expectEqual(@as(?prism.Color, .white), tbl.nativeCellStyle(.at(1), 1).bg); // column B: only the table's
+    // A row style lies over both, for the DATA row at that display position.
+    const Pick = struct {
+        fn second(_: *const prism.TableView, row: prism.DataRow, _: ?*anyopaque) prism.Style {
+            return if (row.index() == 1) .{ .fg = .red } else .{};
+        }
+    };
+    tbl.row_style = Pick.second;
+    try testing.expectEqual(@as(?prism.Color, .red), tbl.nativeCellStyle(.at(1), 0).fg); // identity order: display 1 is data 1
+    try testing.expectEqual(@as(?prism.Color, .blue), tbl.nativeCellStyle(.at(1), 0).bg); // the column's bg still shows through
+    try testing.expectEqual(@as(?prism.Color, .green), tbl.nativeCellStyle(.at(0), 0).fg);
+    // A tree: the row's own over the tree's.
+    var nodes = [_]prism.TreeNode{ .{ .label = "r0" }, .{ .label = "r1" } };
+    var tv = try prism.TreeView.init(a, &nodes);
+    tv.control.style = .{ .bg = .white };
+    const TPick = struct {
+        fn second(_: *const prism.TreeView, node: *const prism.TreeNode, _: ?*anyopaque) prism.Style {
+            return if (std.mem.eql(u8, node.label, "r1")) .{ .fg = .red } else .{};
+        }
+    };
+    tv.row_style = TPick.second;
+    try testing.expectEqual(@as(?prism.Color, .red), tv.nativeRowStyle(1).fg);
+    try testing.expectEqual(@as(?prism.Color, .white), tv.nativeRowStyle(1).bg);
+    try testing.expectEqual(@as(?prism.Color, null), tv.nativeRowStyle(0).fg);
+    try testing.expectEqual(@as(?prism.Color, .white), tv.nativeRowStyle(99).bg); // past the end: the tree's own
 }

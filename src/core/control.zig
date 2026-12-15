@@ -212,19 +212,13 @@ pub const ColumnDesc = struct {
     width: u16,
 };
 /// The descriptor of the native widget a control maps to (`VTable.native = .{ .widget = fn }`). What every kind
-/// shares sits on the struct (`text`, the optional `theme`); everything a kind alone reads rides its `payload`
+/// shares sits on the struct (`text`); everything a kind alone reads rides its `payload`
 /// arm, so a field is only reachable on the kind that owns it and no backend can read a stale default from
 /// another kind. Payload slices are caller-owned and must outlive the realize/sync pass.
 pub const NativeWidget = struct {
     /// The caption / text content (the label text, a button caption, an edit's DISPLAY text, a group title, a combo's selected
     /// text). For a masked `.edit` this is the star string; the real secret rides `payload.edit.password_text`.
     text: []const u8 = "",
-    /// Optional prism `Theme` override for the native-widget draw path. When non-null, a native backend
-    /// that supports owner-draw (win32 WM_DRAWITEM / BS_OWNERDRAW for buttons) paints the control using
-    /// this theme's color tokens instead of the OS visual style, overriding system colors. `null` means
-    /// "draw with the OS visual style" (the default for all kinds). Pointer must outlive the realize pass;
-    /// typically points at a long-lived theme constant (`&theme.default`, `&theme.classic`, etc.).
-    theme: ?*const Theme = null,
     payload: Payload,
 
     /// Rows of an item-bearing widget (List → LISTBOX, ComboBox → COMBOBOX, TabControl → the tab strip titles, StatusBar panes).
@@ -250,7 +244,7 @@ pub const NativeWidget = struct {
         range_value: f32 = 0,
     };
 
-    /// One arm per `WidgetKind`; `void` where the kind carries nothing beyond `text`/`theme`.
+    /// One arm per `WidgetKind`; `void` where the kind carries nothing beyond `text`.
     pub const Payload = union(WidgetKind) {
         /// `wrap`: word-wrap to the rect (`TextBlock.wrap`); off, the native label clips to one row.
         label: struct { wrap: bool = false },

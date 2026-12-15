@@ -54,6 +54,8 @@ pub const EM_LINESCROLL: u32 = 0x00B6; // EDIT: scroll by lParam lines RELATIVE 
 pub const WM_GETTEXTLENGTH: u32 = 0x000E; // the text length in UTF-16 units
 pub const EM_SETREADONLY: u32 = 0x00CF; // EDIT: set/clear ES_READONLY at runtime (the log stance)
 pub const PBM_SETRANGE32: u32 = 0x0406; // commctrl: set the progress range as two i32s (wParam=low, lParam=high)
+pub const PBM_SETBARCOLOR: u32 = 0x0409; // WM_USER+9 — lParam = COLORREF (CLR_DEFAULT: the system's); ignored while the bar has a visual style
+pub const PBM_SETBKCOLOR: u32 = 0x2001; // CCM_SETBKCOLOR — lParam = COLORREF, likewise
 pub const PBM_SETPOS: u32 = 0x0402; // commctrl: set the progress position (wParam=pos)
 pub const CW_USEDEFAULT: i32 = @bitCast(@as(u32, 0x80000000));
 pub const SW_SHOW: i32 = 5;
@@ -225,8 +227,19 @@ pub const CDRF_NOTIFYSUBITEMDRAW: isize = 0x00000020;
 pub const CDIS_SELECTED: u32 = 0x0001; // NMCUSTOMDRAW.uItemState: the item is selected (commctrl.h CDIS_*)
 pub const CDDS_SUBITEM: u32 = 0x00020000; // a sub-item (column) stage bit, ORed with the item paint phase
 pub const CDDS_SUBITEMPREPAINT: u32 = CDDS_ITEMPREPAINT | CDDS_SUBITEM; // 0x00030001 — about to paint one column
-pub const TBCDRF_HILITEHOTTRACK: isize = 0x00020000; // use clrHighlightHotTrack for the hot button
-pub const TBCDRF_USECDCOLORS: isize = 0x00800000; // honor the clr* fields we wrote in NMTBCUSTOMDRAW
+pub const LVM_GETBKCOLOR: u32 = LVM_FIRST + 0; // 0x1000 — the list's background COLORREF
+pub const LVM_SETBKCOLOR: u32 = LVM_FIRST + 1; // 0x1001 — lParam = COLORREF (CLR_NONE: transparent)
+pub const LVM_GETTEXTCOLOR: u32 = LVM_FIRST + 35; // 0x1023
+pub const LVM_SETTEXTCOLOR: u32 = LVM_FIRST + 36; // 0x1024 — lParam = COLORREF
+pub const LVM_GETTEXTBKCOLOR: u32 = LVM_FIRST + 37; // 0x1025
+pub const LVM_SETTEXTBKCOLOR: u32 = LVM_FIRST + 38; // 0x1026 — lParam = COLORREF (CLR_NONE: the item's text is drawn transparent)
+pub const TVM_SETBKCOLOR: u32 = TV_FIRST + 29; // 0x111D — lParam = COLORREF (-1 / CLR_DEFAULT: the system's)
+pub const TVM_SETTEXTCOLOR: u32 = TV_FIRST + 30; // 0x111E
+pub const TVM_GETBKCOLOR: u32 = TV_FIRST + 31; // 0x111F
+pub const TVM_GETTEXTCOLOR: u32 = TV_FIRST + 32; // 0x1120
+pub const CLR_NONE: u32 = 0xFFFFFFFF;
+pub const CLR_DEFAULT: u32 = 0xFF000000;
+pub const OPAQUE_BK: i32 = 2; // SetBkMode(hdc, OPAQUE) (wingdi.h = 2)
 pub const TBCD_THUMB: usize = 0x0002; // the draggable thumb
 pub const TBCD_CHANNEL: usize = 0x0003; // the groove the thumb slides in
 pub const BI_RGB: u32 = 0; // an uncompressed RGB DIB
@@ -281,6 +294,8 @@ pub const MF_SEPARATOR: u32 = 0x00000800; // a separator line (uIDNewItem + lpNe
 pub const FVIRTKEY: u8 = 0x01; // ACCEL.key is a virtual-key code (not a char)
 pub const FALT: u8 = 0x10; // the Alt modifier must be down
 pub const COLOR_WINDOW: usize = 5; // window client-area background (white) — standard-control default
+pub const COLOR_WINDOWTEXT: i32 = 8; // text in a field (GetSysColor)
+pub const COLOR_BTNTEXT: i32 = 18; // text on a face
 pub const COLOR_BTNFACE: usize = 15; // 3D face / dialog + panel background — the correct panel default
 pub const IDC_ARROW: usize = 32512;
 pub const DEFAULT_GUI_FONT: i32 = 17;
@@ -352,6 +367,7 @@ pub const RB_GETBANDINFO_W: u32 = WM_USER + 28;
 pub const WM_CONTEXTMENU: u32 = 0x007B;
 pub const LVM_SUBITEMHITTEST: u32 = LVM_FIRST + 57;
 pub const LVM_GETITEMRECT: u32 = LVM_FIRST + 14;
+pub const LVM_GETITEMSTATE: u32 = LVM_FIRST + 44; // 0x102C — wParam = item, lParam = the LVIS_* mask; returns the state bits in the mask
 pub const LVNI_FOCUSED: u32 = 0x0001;
 pub const LVIR_BOUNDS: i32 = 0;
 pub const TVM_HITTEST: u32 = TV_FIRST + 17;
