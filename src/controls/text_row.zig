@@ -272,6 +272,220 @@ pub fn caretAdvance(m: anytype, bytes: []const u8, off: usize, d: Deco) u16 {
     return @intCast(@min(w, std.math.maxInt(u16)));
 }
 
+// ── horizontal view ───────────────────────────────────────────────────────────────────────────────
+
+/// The start of the cluster of `bytes` that holds `p` (`bytes.len` for `p` at or past the end).
+pub fn floorCluster(bytes: []const u8, p: usize) usize {
+    if (p >= bytes.len) return bytes.len;
+    var it = text_mod.GraphemeIterator.init(bytes);
+    var at: usize = 0;
+    while (it.next()) |cl| {
+        if (p < at + cl.bytes.len) return at;
+        at += cl.bytes.len;
+    }
+    return bytes.len;
+}
+
+/// The smallest cluster start at or after `p` (`bytes.len` past the end).
+fn ceilCluster(bytes: []const u8, p: usize) usize {
+    if (p >= bytes.len) return bytes.len;
+    var it = text_mod.GraphemeIterator.init(bytes);
+    var at: usize = 0;
+    while (it.next()) |cl| {
+        if (p <= at) return at;
+        at += cl.bytes.len;
+    }
+    return bytes.len;
+}
+
+/// Where a one-row field's drawing starts. `first` is a cluster start of the text; `pre_first` is a scalar start of the composition when
+/// the composition is longer than the room: the text before the caret is then off the left edge too (`first` is the caret) and the
+/// composition is drawn from `pre_first`.
+pub const View = struct { first: usize = 0, pre_first: usize = 0 };
+
+/// How `fitView` places the view. `follow`: the caret (and the composition's cursor or clause) is in the room with its own cell free at
+/// the right and a margin of text around it where there is text. `tight`: the same with no margin (a pointer placed the caret where it
+/// was drawn, so the text must not move under it). `hold`: the view stays where a client or an earlier fit put it, except that it never
+/// starts later than the point from which the rest fits.
+pub const Fit = enum { follow, tight, hold };
+
+/// `d` with its composition drawn from `pre_first`: the cursor range moves with it.
+pub fn clipDeco(d: Deco, pre_first: usize) Deco {
+    if (pre_first == 0 or d.preedit.len == 0) return d;
+    const f = @min(pre_first, d.preedit.len);
+    var o = d;
+    o.preedit = d.preedit[f..];
+    if (d.pre_cur) |c| o.pre_cur = .{ .start = @intCast(@as(usize, c.start) -| f), .end = @intCast(@as(usize, c.end) -| f) };
+    return o;
+}
+
+/// The width of what the composition adds to a row: itself, plus the cell of its `|` when it has a caret cursor.
+pub fn preeditDrawn(m: anytype, d: Deco) u32 {
+    if (d.preedit.len == 0) return 0;
+    const a, const b = preSplit(d);
+    const glyph: u32 = if (d.pre_cur != null and a == b) pieceWidth(m, "|", false) else 0;
+    return pieceWidth(m, d.preedit, d.mask) + glyph;
+}
+
+/// The width of `bytes[a..b]` as one run: a face that kerns does not add up per cluster, and measure and paint draw whole runs, so
+/// every search below measures the candidate run itself.
+fn runW(m: anytype, bytes: []const u8, a: usize, b: usize, mask: bool) u32 {
+    return pieceWidth(m, bytes[a..b], mask);
+}
+
+/// The smallest cluster start `s` in `[0, top]` with `ok(s)`, else `top`; `ok` is false up to a point and true from it.
+fn firstTrue(bytes: []const u8, top: usize, ctx: anytype, comptime ok: anytype) usize {
+    var lo: usize = 0;
+    var hi: usize = top;
+    while (lo < hi) {
+        const mid = lo + (hi - lo) / 2;
+        const s = ceilCluster(bytes, mid);
+        if (s <= top and ok(ctx, s)) hi = mid else lo = mid + 1;
+    }
+    return @min(ceilCluster(bytes, lo), top);
+}
+
+/// The largest cluster start `s` in `[0, top]` with `ok(s)`, else 0; `ok` is true up to a point and false from it.
+fn lastTrue(bytes: []const u8, top: usize, ctx: anytype, comptime ok: anytype) usize {
+    var lo: usize = 0;
+    var hi: usize = top;
+    while (lo < hi) {
+        const mid = lo + (hi - lo + 1) / 2;
+        if (ok(ctx, floorCluster(bytes, mid))) lo = mid else hi = mid - 1;
+    }
+    return floorCluster(bytes, lo);
+}
+
+/// Where a one-row field's text starts being drawn so the caret stays in `avail` units of room (`m` measures: cells or pixels), moved
+/// only as far as needed from `prev` (see `Fit`). A view never starts later than the point from which everything after it fits, so a
+/// delete pulls the text back from the left rather than leave room empty. `d` is the row's whole decoration (`d.caret`, `d.preedit`).
+pub fn fitView(m: anytype, bytes: []const u8, d: Deco, prev: View, avail: u32, mode: Fit) View {
+    const rel = caretRel(bytes, 0, d) orelse bytes.len;
+    const cw: u32 = pieceWidth(m, "|", false);
+    const has_pre = d.preedit.len > 0;
+    var pre_a: usize = 0;
+    var pre_b: usize = 0;
+    if (has_pre and d.pre_cur != null) pre_a, pre_b = preSplit(d);
+    // what the composition's cursor needs: a caret's own cell, or the clause (which can be wider than the room)
+    const cur_w: u32 = if (has_pre and pre_a != pre_b) pieceWidth(m, d.preedit[pre_a..pre_b], d.mask) else cw;
+    const prev_s = floorCluster(bytes, @min(prev.first, bytes.len));
+    if (mode == .hold) {
+        var v = View{ .first = prev_s };
+        if (has_pre and prev.pre_first > 0) {
+            v.pre_first = unicode.floorScalar(d.preedit, @min(prev.pre_first, d.preedit.len));
+            if (v.pre_first > 0) {
+                v.first = rel;
+                return v;
+            }
+        }
+        v.first = holdFirst(m, bytes, d, prev_s, avail);
+        return v;
+    }
+    // the composition alone can be longer than the room: the view starts inside it, at the point that shows its cursor or clause
+    if (has_pre) {
+        const before: u32 = pieceWidth(m, d.preedit[0..pre_a], d.mask);
+        if (before + cur_w > avail) {
+            var pf: usize = pre_a;
+            var at: usize = 0;
+            while (at < pre_a) {
+                if (pieceWidth(m, d.preedit[at..pre_a], d.mask) + cur_w <= avail) {
+                    pf = at;
+                    break;
+                }
+                at = unicode.nextScalar(d.preedit, at, d.preedit.len);
+            }
+            return .{ .first = rel, .pre_first = pf };
+        }
+    }
+    const pre_before: u32 = if (has_pre and d.pre_cur != null) pieceWidth(m, d.preedit[0..pre_a], d.mask) else 0;
+    const margin: u32 = if (mode == .tight) 0 else @min(2 * pieceWidth(m, "0", false), (avail -| cw) / 4);
+    const m_right: u32 = @min(margin, runW(m, bytes, rel, bytes.len, d.mask));
+    const Ctx = struct {
+        m: @TypeOf(m),
+        bytes: []const u8,
+        d: Deco,
+        rel: usize,
+        pre_before: u32,
+        cur_w: u32,
+        m_right: u32,
+        margin: u32,
+        avail: u32,
+        tail_extra: u32,
+        fn right(c: @This(), s: usize) bool {
+            return runW(c.m, c.bytes, s, c.rel, c.d.mask) + c.pre_before + c.cur_w + c.m_right <= c.avail;
+        }
+        fn left(c: @This(), s: usize) bool {
+            return runW(c.m, c.bytes, s, c.rel, c.d.mask) >= c.margin;
+        }
+        fn all(c: @This(), s: usize) bool {
+            return runW(c.m, c.bytes, s, c.bytes.len, c.d.mask) + c.tail_extra <= c.avail;
+        }
+    };
+    const c = Ctx{ .m = m, .bytes = bytes, .d = d, .rel = rel, .pre_before = pre_before, .cur_w = cur_w, .m_right = m_right, .margin = margin, .avail = avail, .tail_extra = preeditDrawn(m, d) + (if (has_pre) 0 else cw) };
+    const lo = firstTrue(bytes, rel, c, Ctx.right);
+    const hi_left = lastTrue(bytes, rel, c, Ctx.left);
+    const p_fit = firstTrue(bytes, bytes.len, c, Ctx.all);
+    const hi = @min(rel, @min(hi_left, p_fit));
+    return .{ .first = @max(lo, @min(prev_s, hi)) };
+}
+
+/// A held view: `prev`, or the point from which everything after it fits when that is earlier.
+fn holdFirst(m: anytype, bytes: []const u8, d: Deco, prev_s: usize, avail: u32) usize {
+    const cw: u32 = pieceWidth(m, "|", false);
+    const extra: u32 = preeditDrawn(m, d) + (if (d.preedit.len > 0) 0 else cw);
+    const Ctx = struct {
+        m: @TypeOf(m),
+        bytes: []const u8,
+        mask: bool,
+        avail: u32,
+        extra: u32,
+        fn all(c: @This(), s: usize) bool {
+            return runW(c.m, c.bytes, s, c.bytes.len, c.mask) + c.extra <= c.avail;
+        }
+    };
+    const c = Ctx{ .m = m, .bytes = bytes, .mask = d.mask, .avail = avail, .extra = extra };
+    return @min(prev_s, firstTrue(bytes, bytes.len, c, Ctx.all));
+}
+
+/// The first start of `bytes` from which the cluster ending at `end` (a cluster boundary) is inside `avail`: a view whose last shown
+/// cluster is that one. The caret's `|` is counted when `glyph_at` (the cluster it is drawn before) is in the run. 0 when all of it fits.
+pub fn firstEndingAt(m: anytype, bytes: []const u8, mask: bool, end: usize, avail: u32, glyph_at: ?usize) usize {
+    const cw: u32 = pieceWidth(m, "|", false);
+    const Ctx = struct {
+        m: @TypeOf(m),
+        bytes: []const u8,
+        mask: bool,
+        end: usize,
+        avail: u32,
+        glyph_at: ?usize,
+        cw: u32,
+        fn ok(c: @This(), s: usize) bool {
+            const g: u32 = if (c.glyph_at) |at| (if (at >= s and at < c.end) c.cw else 0) else 0;
+            return runW(c.m, c.bytes, s, c.end, c.mask) + g <= c.avail;
+        }
+    };
+    const e = @min(end, bytes.len);
+    return firstTrue(bytes, e, Ctx{ .m = m, .bytes = bytes, .mask = mask, .end = e, .avail = avail, .glyph_at = glyph_at, .cw = cw }, Ctx.ok);
+}
+
+/// The offset of the cluster boundary nearest the point `x` (`m` units from the left of the drawn text, which starts at `first`) in a
+/// row drawn with `d`: from the caret on, the row is a caret glyph (or the composition) to the right of where its text would be, so a
+/// point on that gap is the caret. `first` for a point left of the row, the end for one past the text.
+pub fn offsetAtX(m: anytype, bytes: []const u8, first: usize, d: Deco, x: i32) usize {
+    const crel = caretRel(bytes, 0, d);
+    const shift: i64 = if (crel == null) 0 else if (d.preedit.len > 0) preeditDrawn(m, d) else if (d.sel == null) pieceWidth(m, "|", false) else 0;
+    var it = text_mod.GraphemeIterator.init(bytes[@min(first, bytes.len)..]);
+    var at: usize = @min(first, bytes.len);
+    while (it.next()) |cl| {
+        const sh: i64 = if (crel != null and at >= crel.?) shift else 0;
+        const start: i64 = @as(i64, runW(m, bytes, first, at, d.mask)) + sh;
+        const stop: i64 = @as(i64, runW(m, bytes, first, at + cl.bytes.len, d.mask)) + sh;
+        if (2 * @as(i64, x) < start + stop) return at;
+        at += cl.bytes.len;
+    }
+    return bytes.len;
+}
+
 // ── tests ─────────────────────────────────────────────────────────────────────────────────────────
 
 const testing = std.testing;

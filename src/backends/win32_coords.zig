@@ -218,6 +218,15 @@ pub fn routeIsland(
     return router.input(.{ .root = composite, .ring = ring }, islandInput(in, font));
 }
 
+/// Repeat an island's held press (`PointerRouter.held`) inside its layout scope, as `routeIsland` routes: the router holds the last
+/// position in island cells, and the control it delivers to reads cell rects. True when a repeat was delivered.
+pub fn heldIsland(composite: *Control, grid: IslandGrid, router: *prism.PointerRouter, ring: ?*prism.FocusRing, now: prism.Instant) bool {
+    if (!router.repeating()) return false;
+    const isl = Island.enter(composite, grid);
+    defer isl.leave();
+    return router.held(.{ .root = composite, .ring = ring }, now);
+}
+
 /// What the host window's own router does with a pointer input whose point may lie in an owner-draw island's
 /// slot (`Window.onPointer`): `.decline` hands the message back to `DefWindowProc`, `.route` is the input to
 /// feed the router (possibly rewritten), `.forward_island` a wheel over an island's slot that belongs to the island's own HWND

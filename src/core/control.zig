@@ -354,6 +354,12 @@ pub const SemanticCaret = struct {
     /// control's bottom row); every other line outside `view_rows`, an undrawn partial line included, has no row. `null` (default) ⇒
     /// the last line has no place of its own.
     tail_row: ?usize = null,
+    /// A one-row field's horizontal view: the byte offset the text is drawn from (a cluster start). `null` (default) ⇒ the text is not
+    /// scrolled sideways (every control but a TextInput).
+    hview: ?usize = null,
+    /// The byte whose cluster the caret's one-cell `|` is drawn before (the text from it on is a cell to the right of where the columns would put
+    /// it); null when no such glyph is drawn (an unfocused field, a selection, a composition). Only with `hview`.
+    hcaret: ?usize = null,
     /// The caret moves on its own (a typed input row) though a client cannot set a selection: the node reports caret changes.
     live: bool = false,
 };
